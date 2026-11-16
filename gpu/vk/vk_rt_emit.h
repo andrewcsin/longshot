@@ -43,6 +43,21 @@ struct Unlit {
 };
 bool unlit_of(const NvnState& s, const Program& p, Unlit& out);
 
+/// What a lit program's emission with the lights off is for a draw (rt_emit_spirv.h: verdict emits, class solid, dependence solid: draw words, textures at the
+/// vertex stage's coordinates and nothing per pixel, so the same from every camera position), folded with the draw's words, the texture channels taken as 1.
+/// kPending: the program has not been read yet (at most 3 programs are read a frame; ask again next frame); kNo: it is not such a program
+struct Lit {
+    float rgb[3] = {0, 0, 0};
+    bool exact = false;
+    uint64_t shape = 0;
+};
+enum class LitAnswer { kNo, kPending, kYes };
+LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out);
+
+/// The draw's triangles in the world (nine floats each): an indexed triangle list with a position of RGB32F or RGBA16F, at most `max_tris` triangles,
+/// the object block's matrix with its origin when `add_origin`. false: the draw is not that, or has more
+bool triangles_of(const NvnState& s, const DrawArgs& d, bool add_origin, uint32_t max_tris, std::vector<float>& out);
+
 /// A program translated in this run (its code is in no file yet): read at once, so that a draw of it finds it
 void program(const Program& p, const std::vector<std::vector<uint32_t>>& spirv);
 

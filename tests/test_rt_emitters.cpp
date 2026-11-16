@@ -132,6 +132,88 @@ int main() {
         CHECK("a place that is not a number", re::make_bulb(d, t, eye, 1, e) == re::kNoPlace);
     }
 
+    // the panes: a 1 m x 1 m window of the Market's kind (colour 1 1 1 folded, the texture taken as 1, share 0.5) facing +z
+    {
+        re::PaneDraw w;
+        w.rgb[0] = w.rgb[1] = w.rgb[2] = 1.0f;
+        const float q[4][3] = {{3, 102, 18.9f}, {4, 102, 18.9f}, {4, 103, 18.9f}, {3, 103, 18.9f}};   // (counter-clockwise seen from +z)
+        w.surface.add(q[0], q[1], q[2]);
+        w.surface.add(q[0], q[2], q[3]);
+        w.surface.finish();
+        CHECK("two triangles make a square metre", near(w.surface.area, 1.0f) && w.surface.tris == 2 && near(w.surface.centre[0], 3.5f) && near(w.surface.centre[1], 102.5f) && near(w.surface.centre[2], 18.9f));
+        CHECK("by the counter-clockwise winding it faces +z", near(w.surface.sum[2], 1.0f) && near(w.surface.sum[0], 0.0f));
+        re::PaneDraw back = w;
+        back.surface = {};
+        back.surface.ccw = false;
+        back.surface.add(q[0], q[1], q[2]);
+        back.surface.add(q[0], q[2], q[3]);
+        back.surface.finish();
+        CHECK("with clockwise front faces it faces -z", near(back.surface.sum[2], -1.0f));
+        CHECK("a pane is taken", re::make_pane(w, t, eye, 0x6632b6fd1c32da37ull, e) == re::kTaken && e.kind == re::kPane && e.flat);
+        CHECK("its place is the surface's centroid, its normal +z, its area 1", near(e.place[0], 3.5f) && near(e.place[1], 102.5f) && near(e.normal[2], 1.0f) && near(e.area, 1.0f));
+        CHECK("its radiance is the folded colour times the share", near(e.colour[0], 0.5f) && near(e.colour[1], 0.5f));
+        CHECK("its radius is the disc of that area", near(e.radius, std::sqrt(1.0f / 3.14159265f), 1e-3f));
+        CHECK("its range is where L A / (d^2 + A) = cutoff: sqrt(0.5 / 0.02 - 1) = 4.9", near(e.range, std::sqrt(24.0f), 1e-3f));
+        const rl::GpuLight g = re::gpu_light(e);
+        CHECK("its record is an area of ours", g.type == rl::kTypeArea && g.origin == rl::kOriginEmitter && near(g.direction[2], 1.0f) && near(g.quad[0], 1.0f) && near(g.colour[0], 0.5f));
+        const float front[3] = {3.5f, 102.5f, 19.9f}, behind[3] = {3.5f, 102.5f, 17.9f}, side[3] = {3.5f + 2.0f, 102.5f, 18.9f};
+        float to[3];
+        CHECK("1 m in front: L A / (d^2 + A) = 0.25 of the colour's 0.5, windowed", near(rl::incident(g, front, to) * g.colour[0], 0.25f * (1.0f - std::pow(1.0f / e.range, 4.0f)) * (1.0f - std::pow(1.0f / e.range, 4.0f)), 2e-3f));
+        CHECK("nothing behind the pane", rl::incident(g, behind, to) == 0.0f);
+        CHECK("none edge-on", rl::incident(g, side, to) == 0.0f);
+        const float oblique[3] = {3.5f + 1.0f, 102.5f, 18.9f + 1.0f};
+        const float cos_e = 1.0f / std::sqrt(2.0f), d2 = 2.0f;
+        CHECK("45 degrees off the axis: the cosine at the emitter", near(rl::incident(g, oblique, to), cos_e * 1.0f / (d2 + 1.0f) * std::pow(1.0f - std::pow(std::sqrt(d2) / e.range, 4.0f), 2.0f), 2e-3f));
+        const float far10[3] = {3.5f, 102.5f, 28.9f}, far20[3] = {3.5f, 102.5f, 38.9f};
+        re::Emitter big = e;
+        big.range = 1000.0f;
+        const rl::GpuLight h = re::gpu_light(big);
+        CHECK("beyond a few times its size it is inverse-square", near(rl::incident(h, far10, to) / rl::incident(h, far20, to), 4.0f, 0.02f));
+        CHECK("an area is shown in the Lamps picture", rs::lamp_shown(rl::kTypeArea, 0) && !rs::lamp_shown(201, 0));
+        // the two draws of one window (glass and its inner layer) are one place; two windows 3.3 m apart are two
+        re::PaneDraw w2 = w;
+        for (float& c : w2.surface.centre) c += 0.01f;
+        re::Emitter e2;
+        CHECK("the layers of a window are one light", re::make_pane(w2, t, eye, 0x73a306738ebf18baull, e2) == re::kTaken && e2.key == e.key);
+        w2 = w;
+        w2.surface.centre[0] += 3.3f;
+        CHECK("windows 3.3 m apart are two", re::make_pane(w2, t, eye, 1, e2) == re::kTaken && e2.key != e.key);
+        // a sibling of the stronger by the area's weight
+        // by day the draw words give 0: the pane is dim, its place and key are still told so that the light can be dropped
+        re::PaneDraw off = w;
+        off.rgb[0] = off.rgb[1] = off.rgb[2] = 0.0f;
+        CHECK("a window whose words give 0 is dim, with its key", re::make_pane(off, t, eye, 1, e2) == re::kDim && e2.key == e.key);
+        re::List list;
+        re::Stats stats;
+        list.note(5, e, stats);
+        CHECK("and drops its light", list.drop(e2.key) && list.size() == 0 && !list.drop(e2.key));
+        // size: the fairy's parts and the world's
+        re::PaneDraw tiny;
+        tiny.rgb[0] = tiny.rgb[1] = tiny.rgb[2] = 1.0f;
+        const float t0[3] = {0, 0, 0}, t1[3] = {0.05f, 0, 0}, t2[3] = {0, 0.05f, 0};
+        tiny.surface.add(t0, t1, t2);
+        tiny.surface.finish();
+        CHECK("a surface of a few square centimetres is no window", re::make_pane(tiny, t, eye, 1, e2) == re::kShape);
+        CHECK("with no surface (the draw was not an indexed triangle list), none", re::make_pane(re::PaneDraw{}, t, eye, 1, e2) == re::kShape);
+        re::PaneDraw far_pane = w;
+        for (float& c : far_pane.surface.centre) c += 5000.0f;
+        CHECK("a pane 5 km away is no place", re::make_pane(far_pane, t, eye, 1, e2) == re::kFar);
+        t.pane_share = 1.0f;
+        CHECK("the share switch", re::make_pane(w, t, eye, 1, e2) == re::kTaken && near(e2.colour[0], 1.0f));
+        t.pane_share = 0.5f;
+        // a closed object (a cube of 1 m: area 6, the normals cancel) is a sphere of the same area with colour pi L
+        re::PaneDraw cube;
+        cube.rgb[0] = cube.rgb[1] = cube.rgb[2] = 1.0f;
+        const float c[8][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+        const int f[12][3] = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4}, {1, 2, 6}, {1, 6, 5}, {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}};
+        for (const auto& tri : f) cube.surface.add(c[tri[0]], c[tri[1]], c[tri[2]]);
+        cube.surface.finish();
+        CHECK("a cube's normals cancel", near(cube.surface.area, 6.0f) && std::fabs(cube.surface.sum[0]) < 1e-4f && std::fabs(cube.surface.sum[2]) < 1e-4f);
+        CHECK("a closed object is a sphere", re::make_pane(cube, t, eye, 1, e2) == re::kTaken && !e2.flat && re::gpu_light(e2).type == rl::kTypeSphere);
+        CHECK("of the same area, colour pi L: the far field C R^2 = L A / 4", near(e2.radius, std::sqrt(6.0f / (4.0f * 3.14159265f)), 1e-3f) && near(e2.colour[0], 3.14159265f * 0.5f, 1e-3f) &&
+              near(e2.colour[0] * e2.radius * e2.radius, 0.5f * 6.0f / 4.0f, 1e-3f));
+    }
+
     // a game lamp near a bulb: the bulb's own light
     {
         const std::vector<rl::Lamp> lamps = {lamp(rl::kTypeSpot, -14.62f, 103.24f, 6.86f), lamp(rl::kTypeFairy, 5, 5, 5), lamp(rl::kTypeSphere, 1.88f, 106.3f, 61.67f)};
@@ -227,10 +309,14 @@ int main() {
     // the switches
     {
         const auto tune = [](bool lights, const char* on, const char* gain = nullptr, const char* cutoff = nullptr, const char* range = nullptr, const char* keep = nullptr,
-                             const char* max = nullptr, const char* radius = nullptr) { return re::tuning_from(lights, on, gain, cutoff, range, keep, max, radius); };
+                             const char* max = nullptr, const char* radius = nullptr, const char* share = nullptr, const char* panes = nullptr) {
+            return re::tuning_from(lights, on, gain, cutoff, range, keep, max, radius, share, panes);
+        };
         CHECK("off without the lamp list", !tune(false, nullptr).on && !tune(false, "1").on);
         CHECK("on by default with it", tune(true, nullptr).on && tune(true, "").on);
         CHECK("RX_VK_RT_EMITTERS=0 and 1", !tune(true, "0").on && tune(true, "1").on);
+        CHECK("the panes' switches: on, with half the colour", tune(true, nullptr).panes && near(tune(true, nullptr).pane_share, 0.5f) && !tune(true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, "0").panes &&
+              near(tune(true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, "0.25").pane_share, 0.25f) && near(tune(true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, "-1").pane_share, 0.5f));
         const re::Tuning u = tune(true, nullptr, "2.5", "0.1", "12", "60", "40", "0.2");
         CHECK("the numbers", near(u.gain, 2.5f) && near(u.cutoff, 0.1f) && near(u.range_max, 12.0f) && u.keep == 60 && near(u.colour_max, 40.0f) && near(u.bulb_radius, 0.2f));
         const re::Tuning bad = tune(true, nullptr, "-1", "0", "nan", "x", "0", "9");

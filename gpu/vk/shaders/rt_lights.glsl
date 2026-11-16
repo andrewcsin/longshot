@@ -15,6 +15,7 @@
 const uint RT_LIGHT_POINT = 0u;     // (type: a point light)
 const uint RT_LIGHT_SPOT = 1u;      // (a spot: the direction, cones, exponent and near fade are its)
 const uint RT_LIGHT_SPHERE = 2u;    // (inv_radius is its)
+const uint RT_LIGHT_AREA = 200u;    // (ours, never in the game's list: a one-sided area emitter, rt_emitters_policy.h: direction its outward normal, quad.x its area, colour its radiance)
 const uint RT_LIGHT_VOLUME = 100u;  // (100 and up: the fairy (100) and volume lights; the model is not determined, see rt_light_attenuation)
 
 const uint RT_LIGHT_ORIGIN_GAME = 0u;
@@ -68,6 +69,11 @@ float rt_light_attenuation(RtLight l, float d, float cone_cos) {
     if (l.type == RT_LIGHT_SPHERE) {
         float m = max(d * l.inv_radius, 1.0);
         return win / (m * m);
+    }
+    if (l.type == RT_LIGHT_AREA) {
+        // (L A cos(theta_e) / (d^2 + A): inverse-square beyond a few times its size, the near field bounded, nothing behind the pane; rt_lights_policy.h attenuation)
+        float area = l.quad.x;
+        return cone_cos > 0.0 && area > 0.0 ? win * cone_cos * area / (d * d + area) : 0.0;
     }
     if (l.type >= RT_LIGHT_VOLUME) {
         float e = max(d - l.near_fade, 0.001);

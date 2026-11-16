@@ -65,7 +65,8 @@ def main():
 
     # 2. the bulb: blended draws only, a program with nothing but draw words in its colour, the matrix of the object block without its origin
     draw = function(part, "void draw(")
-    need("if (!(s.color.blend_en & 1)) return;" in draw and "emit::unlit_of(s, p, u)" in draw and "emit::bounds_of(s, d, false)" in draw and
+    bulb = function(part, "void bulb_draw(")
+    need("if (s.color.blend_en & 1) {" in draw and "bulb_draw(s, p, d, v);" in draw and "emit::unlit_of(s, p, u)" in bulb and "emit::bounds_of(s, d, false)" in bulb and
          "bounds_of(s, d, true)" in census, "emitters: a bulb's place is the bounds through the object block's matrix with no origin added (the census adds it)")
     need("Bounds bounds_of(const NvnState& s, const DrawArgs& d, bool add_origin)" in census and "if (add_origin) b.m[3] += block[16], b.m[7] += block[17], b.m[11] += block[18];" in census and
          "const nvn_p_bind_buf& object = s.ubo[0][1];" in census, "census: the object block is ubo[0][1], its words 16 to 18 added only when asked")
@@ -83,6 +84,21 @@ def main():
     for name in ("RX_VK_RT_EMITTERS", "RX_VK_RT_EMITTER_GAIN", "RX_VK_RT_EMITTER_CUTOFF", "RX_VK_RT_EMITTER_RANGE", "RX_VK_RT_EMITTER_KEEP", "RX_VK_RT_EMITTER_MAX", "RX_VK_RT_BULB_RADIUS"):
         need('getenv("%s")' % name in part, "emitters: " + name + " is not read")
 
+    # 2b. the panes: a lit program whose emission is draw words and textures with nothing per pixel, switched by a draw word; the lit programs' origin added
+    lit = function(census, "LitAnswer lit_of(")
+    need("pg.e.verdict != re::Verdict::kEmits || pg.e.cls != re::Cls::kSolid || pg.e.dep != re::Dep::kSolid" in lit and "constant_buffer_used_sizes[5]" in lit and
+         "kReadsAFrame" in lit and "kReadsAFrame = 3" in census, "census: lit_of's program test, or its budget of reads a frame, changed")
+    pane = function(part, "void pane_draw(")
+    need("emit::triangles_of(s, d, true, rt_emitters::kPaneTrisMax, world)" in pane and "pd.surface.ccw = s.poly.front == NVN_FRONT_FACE_CCW;" in pane and
+         "S.list.drop(e.key)" in pane and "S.list.drop(e.key)" in function(part, "void bulb_draw("), "emitters: a pane is made of the draw's triangles with the origin, by the winding, and a dim draw drops the light")
+    need("if (add_origin) m[3] += block[16], m[7] += block[17], m[11] += block[18];" in function(census, "bool triangles_of("), "census: triangles_of adds the origin only when asked")
+    need('getenv("RX_VK_RT_PANE_SHARE")' in part and 'getenv("RX_VK_RT_PANES")' in part, "emitters: the panes' switches are not read")
+    need("constexpr uint32_t kTypeArea = 200;" in (VK / "rt_lights_policy.h").read_text(encoding="utf-8") and "const uint RT_LIGHT_AREA = 200u;" in glsl and
+         "return cone_cos > 0.0f && area > 0.0f ? win * cone_cos * area / (d * d + area) : 0.0f;" in (VK / "rt_lights_policy.h").read_text(encoding="utf-8") and
+         "return cone_cos > 0.0 && area > 0.0 ? win * cone_cos * area / (d * d + area) : 0.0;" in glsl and "type == RT_LIGHT_AREA" in lamp_shader,
+         "the area light's attenuation is not the policy's in the shader, or the Lamps picture does not show it")
+    need(glsl.index("l.type == RT_LIGHT_AREA") < glsl.index("l.type >= RT_LIGHT_VOLUME"), "the area branch is after the volume types' (200 is above 100)")
+
     # 3. the hooks in the scene's file: an include and two lines behind the switch (the draw, the camera)
     need(len(re.findall(r"(?<![\w])emitters::", scene)) == 4 and scene.count('#include "vk_rt_emitters.h"') == 1, "scene: more than the include and two hooks of the emitter lights")
     need("    if (scene && emit::on()) emit::draw(s, p, d, at);" in scene and "    if (scene && emitters::wanted()) emitters::draw(s, p, d);" in scene and
@@ -98,7 +114,7 @@ def main():
          "emitters::pick(eye, plan.emitters, S.lamps, S.picked);" in lights, "lights: the emitters are not added behind wanted() through the plan, with the game's lamps for the match")
     need("const uint32_t n = rt_lights::gpu_bytes_of(records, S.bytes);" in lights and "S.bytes != S.sent" in lights, "lights: the buffer is not sent when its bytes changed")
     need(re.search(r"vkCmdUpdateBuffer\(cmd, S\.buffer, 0, S\.bytes\.size\(\), S\.bytes\.data\(\)\);[^\n]*\n\s*full_barrier\(cmd,", lights), "lights: the upload is not followed by a full barrier")
-    need("g.type = rt_lights::kTypeSphere" in policy and "g.origin = rt_lights::kOriginEmitter" in policy, "emitters: the record is not a sphere marked as ours")
+    need("rt_lights::kTypeArea : rt_lights::kTypeSphere;" in policy and "g.origin = rt_lights::kOriginEmitter" in policy, "emitters: the record is not a sphere or an area marked as ours")
     need("constexpr uint32_t kOriginGame = 0, kOriginEmitter = 1;" in (VK / "rt_lights_policy.h").read_text(encoding="utf-8") and
          "const uint RT_LIGHT_ORIGIN_GAME = 0u;" in glsl and "const uint RT_LIGHT_ORIGIN_EMITTER = 1u;" in glsl, "the origin's values are not the shader's")
     for name in ("vk_rt_lamps.cpp", "shaders/rt_lamp_visibility.frag"):
@@ -120,10 +136,10 @@ def main():
 
     # 6. the status line and the switches are written down
     need('"vk: rt emitters: frame %llu:' in part and "kLogEvery = 600" in policy and "++S.frames >= rt_emitters::kLogEvery" in part and "kLogNew = 20" in policy and
-         "S.told_new < rt_emitters::kLogNew" in part, "emitters: the status line every 600 frames and at most 20 lines of new lights")
+         "S.told_new >= rt_emitters::kLogNew" in part, "emitters: the status line every 600 frames and at most 20 lines of new lights")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     for name in ("RX_VK_RT_EMITTERS", "RX_VK_RT_EMITTER_GAIN", "RX_VK_RT_EMITTER_CUTOFF", "RX_VK_RT_EMITTER_RANGE", "RX_VK_RT_EMITTER_KEEP", "RX_VK_RT_EMITTER_MAX", "RX_VK_RT_BULB_RADIUS",
-                 "RX_VK_RT_SHOW_LAMPS", "vk: rt emitters:"):
+                 "RX_VK_RT_PANE_SHARE", "RX_VK_RT_PANES", "RX_VK_RT_SHOW_LAMPS", "vk: rt emitters:"):
         need("`%s" % name in docs, "docs/ray-tracing.md does not list " + name)
     need("## Lantern lights" in docs or "## Emitter lights" in docs, "docs/ray-tracing.md has no section on the emitter lights")
     print("PASS rt emitters: the rules on worked numbers, the bulb's place without an origin, the two hook lines, the marked records, the Lamps filter and stop, the switches documented")

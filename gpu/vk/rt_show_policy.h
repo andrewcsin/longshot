@@ -22,8 +22,8 @@ constexpr float kSkyTerm = 1.0f;
 /// The record types of the game's lamp list the lamp shadows trace (vk_rt_lamps.cpp, shaders/rt_lamp_visibility.frag): a point (0), a
 /// spot (1), a sphere (2), and the fairy (100) only with RX_VK_RT_LAMPS_FAIRY=1; the volume types above 100 are not traced (and type 5
 /// is no light). The Lamps picture shows these and no others, each with its shadow
-constexpr uint32_t kTypeSphere = 2, kTypeFairy = 100;
-inline bool lamp_shown(uint32_t type, int fairy) { return type <= kTypeSphere || (type == kTypeFairy && fairy == 1); }
+constexpr uint32_t kTypeSphere = 2, kTypeFairy = 100, kTypeArea = 200;   // (an area emitter is ours: rt_emitters_policy.h)
+inline bool lamp_shown(uint32_t type, int fairy) { return type <= kTypeSphere || type == kTypeArea || (type == kTypeFairy && fairy == 1); }
 
 /// The Lamps picture's scale: rt_light_radiance is colour * attenuation * max(N . L, 0) / pi, and the picture shows pi times the sum,
 /// so a pixel of 1 (times RX_VK_RT_DEBUG_GAIN) is a lamp's colour at its full attenuation straight on to the surface

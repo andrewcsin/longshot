@@ -200,8 +200,8 @@ def main():
 
     # (the shaders' rules are the policy's, which the C++ test above runs)
     need("const float kScale = 3.14159265;" in lamp_shader and "constexpr float kLampScale = 3.14159265f;" in policy, "the lamps' scale: pi, in the shader and the policy")
-    need("bool lamp_shown(uint type) { return type <= RT_LIGHT_SPHERE || (type == 100u && (pc.flags & 1) == 1); }" in lamp_shader and
-         "return type <= kTypeSphere || (type == kTypeFairy && fairy == 1);" in policy and "kTypeSphere = 2, kTypeFairy = 100" in policy,
+    need("bool lamp_shown(uint type) { return type <= RT_LIGHT_SPHERE || type == RT_LIGHT_AREA || (type == 100u && (pc.flags & 1) == 1); }" in lamp_shader and
+         "return type <= kTypeSphere || type == kTypeArea || (type == kTypeFairy && fairy == 1);" in policy and "kTypeSphere = 2, kTypeFairy = 100, kTypeArea = 200" in policy,
          "the lamps shown: the policy's rule is the shader's (points, spots, spheres, the fairy when she is shadowed too)")
     need("term = pc.mode == 0 ? m.r : m.g * m.b * m.a;" in term and "return std::min(std::max(mask_g * mask_b * mask_a, 0.0f), 1.0f);" in policy,
          "AO is the mask's r and the sun the product of g, b and a, in the shader and the policy")

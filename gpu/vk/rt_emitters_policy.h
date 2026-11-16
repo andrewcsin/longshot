@@ -29,6 +29,20 @@
 // is held for the area, until the camera jumps more than kJump metres between two frames of the scene or kGap frames pass with no scene (a loading screen: the
 // models of the next area stand at the same coordinates), or, when RX_VK_RT_EMITTER_KEEP is set, until it has not been drawn for that many frames. kCap lights at
 // most (a light beyond it is counted and refused).
+//
+// The panes (windows). A lit glowing material the game switches by a draw word: its fragment program's emission with the lights off is a product of draw words
+// and textures with no per-pixel factor (rt_emit_spirv.h: class `solid`, dependence `solid`: a tint, an intensity c5[106] that is 0 when the glow is off, a
+// texture), so it is the same from every camera position. The draw's own words fold it (the Market's windows: programs 6632b6fd1c32da37, fdc8e3a0c08d599d,
+// 73a306738ebf18ba, colour 1 with the texture taken as 1); the texture's mean is not known, so the radiance is `rgb * pane_share` (RX_VK_RT_PANE_SHARE, 0.5:
+// chosen, not the game's). The draw's triangles, through the object block's matrix with its origin (the lit programs' vertex stages add it), give the
+// surface: its area A, its centroid, and the sum of its triangles' area-weighted normals by the winding (the front face the game draws: toward the street).
+// A surface whose normals mostly agree (|sum| / A >= kFlat) is a pane, an area emitter facing the normal, one-sided; else a closed object, a sphere of the same
+// area. The pane's light at a point at distance d on the side it faces: E = L * A * cos(theta_e) / (d^2 + A) (inverse-square beyond a few times its size, the
+// near field bounded by L; nothing behind it), L the radiance in the game's lamp units; as a record: type 200, colour L, direction the normal, quad.x the area,
+// inv_radius 1 / sqrt(A / pi) (the shadow ray's stop). A closed object is a sphere of radius sqrt(A / 4 pi) and colour pi * L (radiance to a lamp's irradiance).
+// The light is the surface's, not the camera's: the same every frame the draw's words give the same, and held for the area like the bulbs (the draw words
+// follow the time of day: a pane whose words give 0 is dropped). The view-dependent windows (an interior seen through the pane: program edd50455bcaa915d,
+// drawn only at night, instanced from storage blocks) are not made lights of: their draws give no place (docs/ray-tracing.md, Emitter lights).
 #pragma once
 
 #include <algorithm>
@@ -46,6 +60,12 @@ constexpr uint32_t kCap = 256;             // (the lights the list holds)
 constexpr uint32_t kLogEvery = 600;        // (frames between status lines)
 constexpr uint32_t kLogNew = 20;           // (new lights told in full)
 constexpr float kCell = 0.05f;             // (metres: lights within a cell of each other are one)
+constexpr float kPaneCell = 0.5f;          // (metres: panes within a cell are one window: its glass and its inner layer are two draws)
+constexpr float kPaneAreaMin = 0.1f;       // (square metres: a smaller surface is no window; the fairy's parts are 0.004)
+constexpr float kPaneAreaMax = 400.0f;     // (square metres: a larger one is the world's)
+constexpr uint32_t kPaneTrisMax = 1024;    // (triangles a pane's draw may have)
+constexpr float kFlat = 0.6f;              // (|sum of area-weighted normals| / area at or above this: one-sided, a pane)
+constexpr float kPaneMin = 0.02f;          // (a pane whose radiance is under this is off)
 constexpr float kLampMatch = 0.6f;         // (metres: a game lamp this near a bulb is the bulb's own light)
 constexpr float kMinColour = 0.05f;        // (a bulb whose weighted colour is under this is out)
 constexpr float kFarMax = 500.0f;          // (metres from the camera: a place beyond is no place)
@@ -67,6 +87,8 @@ struct Tuning {
     uint32_t keep = 0;          // RX_VK_RT_EMITTER_KEEP (frames; 0: for the area)
     float colour_max = 100.0f;  // RX_VK_RT_EMITTER_MAX (a light's colour at its surface)
     float bulb_radius = 0.15f;  // RX_VK_RT_BULB_RADIUS (metres)
+    float pane_share = 0.5f;    // RX_VK_RT_PANE_SHARE (the part of a pane's folded colour that is light: the texture's mean, unknown)
+    bool panes = true;          // RX_VK_RT_PANES
 };
 inline float positive(const char* text, float otherwise, float low, float high) {
     if (!text || !*text) return otherwise;
@@ -75,7 +97,7 @@ inline float positive(const char* text, float otherwise, float low, float high) 
 }
 /// RX_VK_RT_EMITTERS: 0 or 1; unset (null or empty): on when the lamp list is read (RX_VK_RT_LIGHTS), else off. It never works without the list
 inline Tuning tuning_from(bool lights_on, const char* on, const char* gain, const char* cutoff, const char* range, const char* keep, const char* colour_max,
-                          const char* bulb_radius) {
+                          const char* bulb_radius, const char* pane_share = nullptr, const char* panes = nullptr) {
     Tuning t;
     t.on = lights_on && (on && *on ? std::atoi(on) != 0 : true);
     t.gain = positive(gain, t.gain, 0.0f, 1e4f);
@@ -84,6 +106,8 @@ inline Tuning tuning_from(bool lights_on, const char* on, const char* gain, cons
     t.keep = static_cast<uint32_t>(positive(keep, 0.0f, 0.0f, 1e7f));
     t.colour_max = positive(colour_max, t.colour_max, 1e-3f, 1e6f);
     t.bulb_radius = positive(bulb_radius, t.bulb_radius, 0.01f, 5.0f);
+    t.pane_share = positive(pane_share, t.pane_share, 0.0f, 100.0f);
+    t.panes = panes && *panes ? std::atoi(panes) != 0 : true;
     return t;
 }
 
@@ -98,9 +122,9 @@ struct BulbDraw {
     uint32_t tris = 0;
 };
 /// Why a draw gave no light (the status line counts them)
-enum Verdict : uint32_t { kTaken = 0, kNotBulb, kNoBlend, kBlendUnknown, kNotExact, kDim, kShape, kNoPlace, kFar, kHasLamp, kCapped, kVerdicts };
+enum Verdict : uint32_t { kTaken = 0, kNotBulb, kNoBlend, kBlendUnknown, kNotExact, kDim, kShape, kNoPlace, kFar, kHasLamp, kCapped, kPending, kVerdicts };
 inline const char* verdict_name(uint32_t v) {
-    static const char* names[kVerdicts] = {"taken", "not a bulb", "not blended", "blend unknown", "colour not exact", "dim", "shape", "no place", "far", "has a game lamp", "list full"};
+    static const char* names[kVerdicts] = {"taken", "not a bulb", "not blended", "blend unknown", "colour not exact", "dim", "shape", "no place", "far", "has a game lamp", "list full", "program not read yet"};
     return v < kVerdicts ? names[v] : "?";
 }
 /// The weight of a blend: what fraction of the colour reaches the picture; negative when the blend is not one we know
@@ -117,19 +141,21 @@ struct Emitter {
     float place[3]{};
     float colour[3]{};          // (as a lamp record's, the game's units)
     float radius = 0, range = 0;   // (world, metres)
-    float normal[3]{}, half[2]{};  // (a pane: its outward normal and its half extents along the two tangents, tangent_u x tangent_v = normal)
-    float tangent_u[3]{};
+    float normal[3]{}, area = 0;   // (a flat pane: its outward normal (unit) and its area, square metres)
+    bool flat = false;             // (a pane: an area emitter; else a sphere)
     uint64_t program = 0;
     uint64_t key = 0;
     uint64_t seen = 0;          // (the frame of its last draw)
     float shown[3]{};           // (the colour it was drawn with, before the weights: for the log)
 };
 inline float peak(const Emitter& e) { return std::max({e.colour[0], e.colour[1], e.colour[2]}); }
+inline float strength(const Emitter& e) { return peak(e) * (e.kind == kPane && e.flat ? e.area : 1.0f); }
 
 inline uint64_t key_of(const float place[3], uint32_t kind = kBulb) {
     uint64_t h = 0x9e3779b97f4a7c15ull ^ kind;
+    const float cell = kind == kPane ? kPaneCell : kCell;
     for (int i = 0; i < 3; i++) {
-        const uint64_t q = static_cast<uint64_t>(static_cast<int64_t>(std::llround(static_cast<double>(place[i]) / kCell)));
+        const uint64_t q = static_cast<uint64_t>(static_cast<int64_t>(std::llround(static_cast<double>(place[i]) / cell)));
         h = (h ^ q) * 0x100000001b3ull;
         h ^= h >> 29;
     }
@@ -147,14 +173,16 @@ inline Verdict make_bulb(const BulbDraw& d, const Tuning& t, const float* eye, u
         c[i] = std::isfinite(d.rgb[i]) ? std::max(d.rgb[i], 0.0f) * w * t.gain : 0.0f;
         cmax = std::max(cmax, c[i]);
     }
-    if (!(cmax >= kMinColour * t.gain) || !std::isfinite(cmax)) return kDim;
     if (!d.placed) return kNoPlace;
-    if (d.tris == 0 || d.tris > kBulbTrisMax || !(d.radius <= kBulbRadiusMax)) return kShape;
     Emitter e;
     for (int i = 0; i < 3; i++) {
         if (!std::isfinite(d.centre[i])) return kNoPlace;
         e.place[i] = d.centre[i];
     }
+    e.kind = kBulb, e.program = program, e.key = key_of(e.place);
+    out = e;   // (its place and key, for a caller that drops the light a dim draw leaves)
+    if (!(cmax >= kMinColour * t.gain) || !std::isfinite(cmax)) return kDim;
+    if (d.tris == 0 || d.tris > kBulbTrisMax || !(d.radius <= kBulbRadiusMax)) return kShape;
     if (eye) {
         const float dx = e.place[0] - eye[0], dy = e.place[1] - eye[1], dz = e.place[2] - eye[2];
         if (!(dx * dx + dy * dy + dz * dz <= kFarMax * kFarMax)) return kFar;
@@ -168,6 +196,78 @@ inline Verdict make_bulb(const BulbDraw& d, const Tuning& t, const float* eye, u
     e.kind = kBulb, e.program = program, e.key = key_of(e.place);
     out = e;
     return std::isfinite(e.range) ? kTaken : kNoPlace;
+}
+
+/// The triangles of a draw, in the world: their area, area-weighted normal sum and centroid, as `add` takes them
+struct Surface {
+    float area = 0, sum[3]{}, centre[3]{};   // (centre: sum of area * the triangle's centroid, divided by the area by `finish`)
+    uint32_t tris = 0;
+    bool ccw = true;
+    void add(const float* a, const float* b, const float* c) {
+        const float u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+        float n[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};   // (twice the area, by the counter-clockwise winding)
+        if (!ccw) n[0] = -n[0], n[1] = -n[1], n[2] = -n[2];
+        const float twice = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (!std::isfinite(twice)) return;
+        tris++;
+        area += 0.5f * twice;
+        for (int i = 0; i < 3; i++) sum[i] += 0.5f * n[i], centre[i] += 0.5f * twice * (a[i] + b[i] + c[i]) / 3.0f;
+    }
+    void finish() {
+        if (area > 0.0f)
+            for (float& x : centre) x /= area;
+    }
+};
+
+/// A lit glowing draw: its folded colour and surface (rt_emit_spirv.h class solid / dependence solid)
+struct PaneDraw {
+    float rgb[3]{};
+    Surface surface;
+};
+/// The light for a lit glowing draw: a pane (area emitter) or a closed object's sphere, or why not. `eye`: the camera (null: no distance test)
+inline Verdict make_pane(const PaneDraw& d, const Tuning& t, const float* eye, uint64_t program, Emitter& out) {
+    const Surface& sf = d.surface;
+    if (!(sf.area >= kPaneAreaMin) || sf.area > kPaneAreaMax || sf.tris == 0 || sf.tris > kPaneTrisMax) return kShape;
+    Emitter e;
+    for (int i = 0; i < 3; i++) {
+        if (!std::isfinite(sf.centre[i])) return kNoPlace;
+        e.place[i] = sf.centre[i];
+    }
+    e.kind = kPane, e.program = program, e.key = key_of(e.place, kPane);
+    out = e;   // (its place and key, for a caller that drops the light a dim draw leaves)
+    if (eye) {
+        const float dx = e.place[0] - eye[0], dy = e.place[1] - eye[1], dz = e.place[2] - eye[2];
+        if (!(dx * dx + dy * dy + dz * dz <= kFarMax * kFarMax)) return kFar;
+    }
+    float l[3], lmax = 0.0f;
+    for (int i = 0; i < 3; i++) {
+        l[i] = std::isfinite(d.rgb[i]) ? std::max(d.rgb[i], 0.0f) * t.pane_share * t.gain : 0.0f;
+        lmax = std::max(lmax, l[i]);
+    }
+    if (!(lmax >= kPaneMin) || !std::isfinite(lmax)) return kDim;
+    const float nlen = std::sqrt(sf.sum[0] * sf.sum[0] + sf.sum[1] * sf.sum[1] + sf.sum[2] * sf.sum[2]);
+    e.area = sf.area, e.flat = nlen / sf.area >= kFlat;
+    for (int i = 0; i < 3; i++) e.shown[i] = d.rgb[i];
+    if (e.flat) {
+        for (int i = 0; i < 3; i++) e.normal[i] = sf.sum[i] / nlen, e.colour[i] = l[i];
+        e.radius = std::sqrt(sf.area / 3.14159265f);   // (the disc of the same area: the ray's stop)
+        // (where the unwindowed E = L A / (d^2 + A) has fallen to cutoff)
+        e.range = std::clamp(std::sqrt(std::max(lmax * sf.area / t.cutoff - sf.area, 0.0f)), 2.0f * e.radius, std::max(t.range_max, 2.0f * e.radius));
+    } else {
+        // (a closed object: a sphere of the same area, colour pi * L: its far field C R^2 = L A / 4)
+        e.radius = std::sqrt(sf.area / (4.0f * 3.14159265f));
+        float cmax = 0.0f;
+        for (int i = 0; i < 3; i++) e.colour[i] = 3.14159265f * l[i], cmax = std::max(cmax, e.colour[i]);
+        if (cmax > t.colour_max) {
+            const float grow = std::sqrt(cmax / t.colour_max);
+            e.radius *= grow;
+            for (float& c : e.colour) c *= t.colour_max / cmax;
+            cmax = t.colour_max;
+        }
+        e.range = std::clamp(e.radius * std::sqrt(cmax / t.cutoff), 2.0f * e.radius, std::max(t.range_max, 2.0f * e.radius));
+    }
+    out = e;
+    return std::isfinite(e.range) && e.range > 0.0f ? kTaken : kNoPlace;
 }
 
 /// A game lamp near a place: the bulb's own light, so ours is left out
@@ -188,7 +288,7 @@ inline bool has_lamp(const float place[3], const std::vector<rt_lights::Lamp>& l
 
 /// The counts of the status line, since the last one
 struct Stats {
-    uint64_t draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, held_back = 0;
+    uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0;
 };
 
 /// The list: lights by key
@@ -209,7 +309,7 @@ public:
         Emitter& have = it->second;
         const bool again = have.seen == frame;   // (a second draw of the frame: the stronger stands)
         if (again) stats.merged++;
-        if (!again || peak(e) > peak(have)) have = e;
+        if (!again || strength(e) > strength(have)) have = e;
         have.seen = frame;
         return kTaken;
     }
@@ -223,6 +323,8 @@ public:
         }
         return gone;
     }
+    /// A light a draw now gives no colour (the time of day turned it off): gone; whether there was one
+    bool drop(uint64_t key) { return by_key_.erase(key) != 0; }
     /// Another area: every light goes; returns how many
     uint32_t clear() {
         const uint32_t n = static_cast<uint32_t>(by_key_.size());
@@ -285,7 +387,12 @@ inline bool area_changed(const float eye[3], const float last_eye[3], uint64_t f
 inline rt_lights::GpuLight gpu_light(const Emitter& e) {
     rt_lights::GpuLight g{};
     for (int i = 0; i < 3; i++) g.position[i] = e.place[i], g.colour[i] = e.colour[i];
-    g.type = rt_lights::kTypeSphere, g.inv_range = 1.0f / e.range, g.inv_radius = 1.0f / e.radius, g.origin = rt_lights::kOriginEmitter;
+    g.type = e.kind == kPane && e.flat ? rt_lights::kTypeArea : rt_lights::kTypeSphere;
+    g.inv_range = 1.0f / e.range, g.inv_radius = 1.0f / e.radius, g.origin = rt_lights::kOriginEmitter;
+    if (g.type == rt_lights::kTypeArea) {
+        for (int i = 0; i < 3; i++) g.direction[i] = e.normal[i];
+        g.quad[0] = e.area;
+    }
     return g;
 }
 

@@ -44,6 +44,9 @@ constexpr uint32_t kGpuMost = 64;
 
 /// A record's type, word 0
 constexpr uint32_t kTypePoint = 0, kTypeSpot = 1, kTypeSphere = 2, kTypeSkip = 5, kTypeFairy = 100, kTypeVolume = 100;   // (100 and up)
+/// A type of ours, never in the game's list (decode_record does not take it): a one-sided area emitter, rt_emitters_policy.h. direction: its outward
+/// normal (unit), quad.x its area, colour its radiance, inv_radius one over the radius of the disc of that area
+constexpr uint32_t kTypeArea = 200;
 inline bool is_volume(uint32_t type) { return type >= kTypeVolume; }
 /// The type by name, for the log
 inline const char* type_name(uint32_t type) {
@@ -245,6 +248,10 @@ inline float attenuation(const GpuLight& g, float d, float cone_cos) {
     if (g.type == kTypeSphere) {
         const float m = std::max(d * g.inv_radius, 1.0f);
         return win / (m * m);
+    }
+    if (g.type == kTypeArea) {   // (ours: E = L A cos(theta_e) / (d^2 + A), nothing behind the pane; the window as the others)
+        const float area = g.quad[0];
+        return cone_cos > 0.0f && area > 0.0f ? win * cone_cos * area / (d * d + area) : 0.0f;
     }
     if (is_volume(g.type)) {
         const float e = std::max(d - g.near_fade, 0.001f);

@@ -62,7 +62,7 @@ vec3 world_of(vec2 texel, float depth) {
 }
 
 /// rt_show_policy.h lamp_shown
-bool lamp_shown(uint type) { return type <= RT_LIGHT_SPHERE || (type == 100u && (pc.flags & 1) == 1); }
+bool lamp_shown(uint type) { return type <= RT_LIGHT_SPHERE || type == RT_LIGHT_AREA || (type == 100u && (pc.flags & 1) == 1); }
 
 /// 1 when nothing stands between the pixel's place and the lamp, as rt_lamp_visibility.frag's rt_lamp_main finds it (the same arithmetic)
 float lamp_visible(vec3 from, vec3 to, float stop_x) {

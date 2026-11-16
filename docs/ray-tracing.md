@@ -638,7 +638,8 @@ the game's lamp list`).
 Most of a town's lanterns have no lamp in the game's list (it holds a few spot lights; the warm light around the rest at night is the game's
 ambient), and the lamp shadows and the passes that read the lamps see black there. An emitter light is a light of ours made of something the
 game draws as glowing: for the lanterns, the bulb. They join the game's lamps in `rt::lights()` and the Lamps picture; they are not in the
-final picture yet (`gpu/vk/vk_rt_emitters.cpp`, the rules with no Vulkan in `rt_emitters_policy.h`, `tests/test_rt_emitters.py`).
+final picture yet (`gpu/vk/vk_rt_emitters.cpp`, the rules with no Vulkan in `rt_emitters_policy.h`, `tests/test_rt_emitters.py`). Two kinds: the bulbs of the
+lanterns, and the panes (windows and other lit surfaces that glow by a draw word).
 
 **The bulb** (read from the program cache's SPIR-V, `work/rt/research/emitters-notebook.md` has the readings and the numbers). The lanterns' bulb is a
 small ball (80 triangles, radius 5 cm) drawn by an unlit program (program `38cdd9d8563b16eb` in the census; a sibling, `59ec5d3f2d533912`, by day).
@@ -678,15 +679,46 @@ wall lanterns have spot lamps of 16.5 with that hue; the bulbs next to them show
   change. The game's lamp shadows inside its lit programs read the game's own list in the game's own buffer and do not know ours. In the Lamps picture
   each has its ray, which stops short of the light by its radius plus 0.1 m (it sits inside its housing; the game's lamps keep the lamp shadows' 0.15 m).
 - **Switches.** `RX_VK_RT_EMITTERS=<0|1>` (on by default when `RX_VK_RT_LIGHTS` is on, and never without it), `RX_VK_RT_EMITTER_GAIN`,
-  `RX_VK_RT_EMITTER_CUTOFF`, `RX_VK_RT_EMITTER_RANGE`, `RX_VK_RT_EMITTER_KEEP`, `RX_VK_RT_EMITTER_MAX`, `RX_VK_RT_BULB_RADIUS`, and
-  `RX_VK_RT_SHOW_LAMPS=<all|game|emitters>` (the Lamps picture: both, the game's lamps alone, or ours alone).
+  `RX_VK_RT_EMITTER_CUTOFF`, `RX_VK_RT_EMITTER_RANGE`, `RX_VK_RT_EMITTER_KEEP`, `RX_VK_RT_EMITTER_MAX`, `RX_VK_RT_BULB_RADIUS`, `RX_VK_RT_PANES=<0|1>` (1),
+  `RX_VK_RT_PANE_SHARE` (0.5), and `RX_VK_RT_SHOW_LAMPS=<all|game|emitters>` (the Lamps picture: both, the game's lamps alone, or ours alone).
 - **The log.** The first 20 new lights are told (`vk: rt emitters: new light <n> (a bulb of program <key>) at <x y z>: drawn colour ... alpha ... (blend src
   <n> dst <n>), light colour ..., radius ... m, range ... m; the block's words 16-18 (not added) ...`), a change of area (`another area ...: <n> lights let
   go`), and every 600 frames one line: `vk: rt emitters: frame <f>: <n> unlit draws looked at; bulb draws by program: <key> x<n> ...; <n> new lights, <n>
   merged; not made: <reason> <n> ...; <n> lights held (cap 256; ...), <n> of them have a game lamp; brightest colour ... at ... radius ... range ...`.
 
+**The panes (windows and other lit glowing surfaces)** (`pane_draw` in `vk_rt_emitters.cpp`; the numbers and the reading are in the notebook). Some lit
+materials glow by a draw word: the Market street's `6632b6fd1c32da37`, `fdc8e3a0c08d599d`, `73a306738ebf18ba` (`solid:c1+gate`, 64 to 278 triangles, radius
+0.3 to 0.55 m, three objects at `3.2 / 6.5 / 7.4, 102.3, 18.9`: one wall, 2.3 m up, 3.3 m apart, two layers each: windows). Read from the SPIR-V of
+`6632b6fd1c32da37`: the output is the lit sum plus `texture * c5[106]` (and alpha `c5[107] * c4[24]`): the glow is a colour texture times the draw's intensity
+word `c5[106]`, which the CPU sets (0 when the glow is off), with no per-pixel factor, so it is the same from every camera position.
+
+- **Which draws.** A draw into the scene's colour whose lit program the emission analysis calls `emits`, class `solid`, dependence `solid` (`rt_emit_spirv.h`;
+  at most 3 programs are read a frame, the others wait: `program not read yet` in the status line), folded with the draw's words, the texture taken as 1: a
+  draw whose words give 0 (by day, if the CPU switches the window so) gives no light and drops the one it had.
+- **The surface** is the draw's triangles through the object block's matrix with its origin (lit vertex stages add it), by the winding (`s.poly.front`, as the
+  scene's instances take it: the front face the game draws, toward the street): its area `A`, its centroid and the area-weighted normal sum. Under 0.1 m2
+  (the fairy's parts) or over 400 m2, or over 1024 triangles, it is no window. `|sum| / A >= 0.6`: a **pane**, one-sided; else a closed glowing object.
+- **The light.** Radiance `L = rgb * share * gain`, `share` = `RX_VK_RT_PANE_SHARE` (0.5: the texture's mean, which is not known; a choice). A pane is an
+  **area record** (type 200, ours: `rt_lights_policy.h` `kTypeArea`, `rt_lights.glsl` `RT_LIGHT_AREA`): colour `L`, direction the outward normal, `quad.x` the
+  area, and its irradiance at distance `d` on the side it faces is `L * A * cos(theta_e) / (d^2 + A)` times the lamp window (inverse-square beyond a few times its
+  size, the near field bounded by `L`, nothing behind the pane or edge-on); range where that falls to the cutoff (a 1 m2 pane of `L` 0.5 reaches 4.9 m). A
+  closed object is a sphere of the same area (`R = sqrt(A / 4 pi)`, colour `pi * L`, far field `L A / 4`).
+- **Not the camera's.** Nothing of it depends on the view: the program is `solid`, the surface and the words are the draw's. It is held for the area like the
+  bulbs (a window behind the camera or round a corner still lights the street): until the camera jumps 30 m, 120 frames pass with no scene, or its words give 0.
+  Panes within 0.5 m are one window (the glass and its inner layer are two draws; the stronger by `L A` stands).
+- **The Lamps picture** shows an area light with its shadow ray to the pane's centre, stopping short of it by the radius of the disc of its area plus 0.1 m: one
+  sample; sampling the area for soft shadows is a later step.
+- **Not made lights**: the *view-dependent* windows (an interior seen through the pane). `edd50455bcaa915d` (Market gate; `396ca2ff2f50755f` is its Zora
+  sibling) is drawn at night and absent by day, unlit by the census' count (no lamp loop) but forward-lit from the probe, a cube lookup and the light block,
+  blended, 8 triangles an instance, **instanced from storage blocks** (its vertex stage reads a 272-byte record from a storage block by instance): its draw
+  gives no place and no transform, so a run cannot say where its panes are, and its colour (4.3 at night) is the lit colour of the object under the
+  lights, not an emission word. Making lights of them needs the instance records decoded (the 272-byte layout from that vertex stage) and a fixed
+  emission for them from a draw word or a time-of-day term: not done. The `residue` programs at the gate (`6dd1...`, `268e...`, `ee2b...`, `b426...`) are the
+  same by day and by night: not windows.
+
 Not determined: the choices above; whether the bulb's colour is the strength a lamp at that lantern would have (the log's `has a game lamp` count and the
-Lamps picture next to the game's lamps tell); the windows' lights (below).
+Lamps picture next to the game's lamps tell); whether the Market's three objects glow by night only (no day census of the street: the gate's pair has none of their
+programs), which way a pane's winding faces, and the panes' texture mean.
 
 ## Census
 
@@ -864,6 +896,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_LIGHTS_LOG=<n>` | every n-th frame with a list, a `vk: rt: lights:` line: the count and the first four lamps |
 | `RX_VK_RT_EMITTERS=<0\|1>` | our emitter lights (the lanterns' bulbs) join the lamp list of `rt::lights()`; on by default when `RX_VK_RT_LIGHTS` is on: [Emitter lights](#emitter-lights) |
 | `RX_VK_RT_EMITTER_GAIN=<x>`, `RX_VK_RT_EMITTER_CUTOFF=<x>`, `RX_VK_RT_EMITTER_RANGE=<m>`, `RX_VK_RT_EMITTER_KEEP=<n>`, `RX_VK_RT_EMITTER_MAX=<x>`, `RX_VK_RT_BULB_RADIUS=<m>` | the colour scale (1), the irradiance where a light's range ends (0.02), the longest range (30 m), the frames after which an undrawn light goes (0: held for the area), the colour a light has at its surface (100), a bulb light's radius (0.15 m) |
+| `RX_VK_RT_PANES=<0\|1>`, `RX_VK_RT_PANE_SHARE=<x>` | the panes (lit surfaces that glow by a draw word) are lights of ours (1), and the part of their folded colour that is light (0.5) |
 | `RX_VK_RT_SHOW_LAMPS=<all\|game\|emitters>` | the Lamps picture shows the game's lamps and ours (`all`, the default), the game's alone, or ours alone |
 | `RX_VK_RT_CENSUS=<n>` | every n-th frame, a line for each distinct program the scene takes (vertex attributes, textures, the colour and alpha picks) and totals by class: [Census](#census) |
 | `RX_VK_RT_EMIT_CENSUS=<n>` | every n-th frame, a `vk: rt emit:` line (key=value words) for each distinct draw whose fragment program emits light of its own, and a summary: [Emission census](#emission-census) |

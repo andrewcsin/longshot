@@ -36,6 +36,7 @@ constexpr const char* kVerdicts[6] = {"refused", "none", "literal", "emits", "un
 constexpr int kUnread = 5;
 constexpr uint32_t kSamples = 384;           // (vertices read of a draw to bound it)
 constexpr uint32_t kProgramsMax = 6000;      // (programs kept)
+constexpr uint32_t kReadsAFrame = 3;         // (programs lit_of reads a frame: each is read once, 1 to 10 ms)
 
 struct Program_ {
     re::Emission e;
@@ -49,6 +50,8 @@ struct State {
     rt_emit::Report report;
     std::unordered_set<uint64_t> programs_told;   // (the report's programs, each counted once)
     std::atomic<uint64_t> open_frame{0};
+    uint64_t read_frame = ~0ull;   // (the frame lit_of's reads are counted for)
+    uint32_t read_now = 0;
 };
 State& st() {
     static State s;
@@ -210,6 +213,72 @@ bool unlit_of(const NvnState& s, const Program& p, Unlit& out) {
     out.src = static_cast<int>(s.blend[0].src_rgb), out.dst = static_cast<int>(s.blend[0].dst_rgb);
     out.blended = (s.color.blend_en & 1) != 0;
     out.shape = pg.e.shape;
+    return true;
+}
+
+LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out) {
+    const Stage* fs = fragment_of(p);
+    if (!fs || !fs->info.constant_buffer_used_sizes[5]) return LitAnswer::kNo;   // (a glow gated by a material word has the material block)
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    auto it = S.programs.find(p.key);
+    if (it == S.programs.end()) {
+        const uint64_t frame = texture_frame_no();
+        if (S.read_frame != frame) S.read_frame = frame, S.read_now = 0;
+        if (S.read_now >= kReadsAFrame || S.programs.size() >= kProgramsMax) return LitAnswer::kPending;
+        S.read_now++;
+        auto pg = std::make_unique<Program_>();
+        std::vector<uint32_t> code;
+        if (read_code(*fs, code)) analyse(*pg, code);
+        it = S.programs.emplace(p.key, std::move(pg)).first;
+    }
+    const Program_& pg = *it->second;
+    if (!pg.read || pg.e.verdict != re::Verdict::kEmits || pg.e.cls != re::Cls::kSolid || pg.e.dep != re::Dep::kSolid) return LitAnswer::kNo;
+    const re::Folded f = fold_for(s, *fs, pg.e);
+    out = {};
+    for (int c = 0; c < 3; c++) out.rgb[c] = f.v[c];
+    out.exact = f.exact, out.shape = pg.e.shape;
+    return LitAnswer::kYes;
+}
+
+bool triangles_of(const NvnState& s, const DrawArgs& d, bool add_origin, uint32_t max_tris, std::vector<float>& out) {
+    out.clear();
+    if (d.mesh || !d.indexed || d.count < 3 || (d.itype != 1 && d.itype != 2) || s.nvattr < 1 || !d.ibuf || static_cast<uint32_t>(d.count) / 3 > max_tris) return false;
+    const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[0]);
+    const bool half = a.fmt == NVN_FORMAT_RGBA16F;
+    if (a.fmt != NVN_FORMAT_RGB32F && !half) return false;
+    const uint32_t stream = a.stream & 15, stride = s.vstream[stream].stride, unit = half ? 2 : 4;
+    const uint64_t vbuf = s.vbuf[stream].address;
+    if (!vbuf || !stride || a.offset + 3 * unit > stride) return false;
+    const nvn_p_bind_buf& object = s.ubo[0][1];
+    float block[19];
+    if (!object.addr || object.size < sizeof block || !ub_read(object.addr, block, sizeof block)) return false;
+    for (const float f : block)
+        if (!std::isfinite(f)) return false;
+    float m[12];
+    std::memcpy(m, block, sizeof m);
+    if (add_origin) m[3] += block[16], m[7] += block[17], m[11] += block[18];
+    const uint32_t isz = 1u << d.itype, count = static_cast<uint32_t>(d.count) / 3 * 3;
+    out.reserve(count * 3);
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t index = 0;
+        if (!memory_read_as_submitted(d.ibuf + static_cast<uint64_t>(i) * isz, &index, isz)) return out.clear(), false;
+        if (isz == 2) index &= 0xffffu;
+        uint8_t v[12];
+        if (!memory_read_as_submitted(vbuf + static_cast<uint64_t>(static_cast<int64_t>(index) + d.base_vertex) * stride + a.offset, v, 3 * unit)) return out.clear(), false;
+        float p[3];
+        for (int k = 0; k < 3; k++) {
+            if (half) {
+                uint16_t h;
+                std::memcpy(&h, v + 2 * k, 2);
+                p[k] = half_to_float(h);
+            } else {
+                std::memcpy(&p[k], v + 4 * k, 4);
+            }
+            if (!std::isfinite(p[k])) return out.clear(), false;
+        }
+        for (int r = 0; r < 3; r++) out.push_back(m[4 * r] * p[0] + m[4 * r + 1] * p[1] + m[4 * r + 2] * p[2] + m[4 * r + 3]);
+    }
     return true;
 }
 

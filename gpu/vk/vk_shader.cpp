@@ -35,6 +35,7 @@
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/ir_opt/fragment_output_guard.h"
 #include "shader_recompiler/ir_opt/scene_tonemap_pass.h"
+#include "shader_recompiler/ir_opt/output_encode_pass.h"
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
@@ -139,6 +140,9 @@ struct Code {
     // (longshot) a fragment stage with the game's tone map fit's five constants in its code: a scene mapping program, which
     // PsychoV35 may take (scene_tonemap_for)
     bool scene_fit = false;
+    // (longshot) a fragment stage with PQ's constants and its 1e-4 in its code: the HDR10 output encoder, which PsychoV35's
+    // output encoder may take (output_encode_pass.h)
+    bool pq_fit = false;
     uint8_t sph[sizeof(Shader::ProgramHeader)]{};
     bool ok = false;
     std::string why;   // (longshot) not ok: why, for the log ("1 failed" alone said nothing of which program, or why)
@@ -193,6 +197,13 @@ Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area) {
             uint8_t bits[4];
             std::memcpy(bits, &f, 4);
             c.scene_fit = c.scene_fit && std::search(area.begin(), area.end(), bits, bits + 4) != area.end();
+        }
+        static constexpr float kPq[] = {0.1593017578125f, 78.84375f, 0.8359375f, 18.8515625f, 18.6875f, 1e-4f};
+        c.pq_fit = !c.scene_fit;
+        for (const float f : kPq) {
+            uint8_t bits[4];
+            std::memcpy(bits, &f, 4);
+            c.pq_fit = c.pq_fit && std::search(area.begin(), area.end(), bits, bits + 4) != area.end();
         }
     }
     if (st == 6 || st == 7) {
@@ -1121,9 +1132,10 @@ void written_types(const Code* fs, const uint8_t color_types[8], uint8_t out[8])
     for (int i = 0; i < 8; i++) out[i] = fs && header_of(*fs).ps.HasOutputComponents(i) ? color_types[i] : 0;
 }
 /// A vertex and fragment program's key: their code, and the vertex input and colour output types that change what they translate to
-/// (longshot) Whether this fragment stage's program is to have PsychoV35 for its scene tone map (scene_tonemap_pass.h): a scene
-/// mapping program while the Tone mapper row asks for it. Its own key, so the row's change translates only these programs
-bool scene_tonemap_for(const Code* fs) { return fs && fs->scene_fit && scene_tonemap_on(); }
+/// (longshot) Whether this fragment stage's program is to have PsychoV35 for its scene tone map (scene_tonemap_pass.h), or the
+/// mod's output encoder (output_encode_pass.h): a scene mapping program or the HDR10 encoder while the Tone mapper row asks for
+/// it. Its own key, so the row's change translates only these programs
+bool scene_tonemap_for(const Code* fs) { return fs && (fs->scene_fit || fs->pq_fit) && scene_tonemap_on(); }
 uint64_t graphics_key(const Code& vs, const Code* fs, const uint32_t vattr[16], const uint8_t color_types[8],
                       bool tonemap = false) {
     uint64_t key = vs.key ^ (fs ? fs->key * 31 : 0);
@@ -1532,11 +1544,13 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 frt.previous_stage_stores = vs->program.info.stores;
                 for (int i = 0; i < 8; i++) frt.color_output_types[i] = static_cast<Shader::AttributeType>(color_types[i]);
                 if (p.scene_tonemap) {   // (the HDR tone mapper row: PsychoV35; before the NaN guard, which then guards it)
-                    const char* why = Shader::Optimization::SceneToneMapPass(fs->program);
+                    const bool encoder = fsc->pq_fit;   // (else a scene mapping program: scene_tonemap_for)
+                    const char* why = encoder ? Shader::Optimization::OutputEncodePass(fs->program)
+                                              : Shader::Optimization::SceneToneMapPass(fs->program);
                     static std::atomic<int> told{0};
                     if (told++ < 64)
-                        logf("vk: program %016llx: scene tone map %s%s", (unsigned long long)p.key, why ? "left as the game's: " : "PsychoV35",
-                             why ? why : "");
+                        logf("vk: program %016llx: %s %s%s", (unsigned long long)p.key, encoder ? "output encoder" : "scene tone map",
+                             why ? "left as the game's: " : "PsychoV35", why ? why : "");
                 }
                 if (Shader::Backend::SPIRV::frag_nan_guard) {   // (RX_VK_NAN_GUARD=0: off, vk_coopmat.cpp coopmat_init)
                     uint32_t float_targets = 0;
@@ -2667,6 +2681,13 @@ Code read_code_head(const nvn_stage_data& sd) {
             uint8_t bits[4];
             std::memcpy(bits, &f, 4);
             c.scene_fit = c.scene_fit && std::search(area.begin(), area.end(), bits, bits + 4) != area.end();
+        }
+        static constexpr float kPq[] = {0.1593017578125f, 78.84375f, 0.8359375f, 18.8515625f, 18.6875f, 1e-4f};
+        c.pq_fit = !c.scene_fit;
+        for (const float f : kPq) {
+            uint8_t bits[4];
+            std::memcpy(bits, &f, 4);
+            c.pq_fit = c.pq_fit && std::search(area.begin(), area.end(), bits, bits + 4) != area.end();
         }
     }
     const bool graphics = st != 5;

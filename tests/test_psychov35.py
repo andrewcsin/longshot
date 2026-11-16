@@ -82,15 +82,62 @@ def response_logs(log_q, k, n, h):
     return log_u, math.log(d)
 
 
-def psychotm_test35(x, peak, cone, a_in, a_out):
-    """test35.hlsl's psychotm_test35 as zelda-oot-oz calls it: exposure, highlights, shadows, contrast and purity 1, BT.2020
-    target, gamut compression 1, compression 1, no conditioning, exact fit"""
+YF_WEIGHTS = [.68990272, .34832189, 0.0]
+PURITY_BOUND = False   # (the last call's purity gain was cut where a cone reaches zero)
+
+
+def psychotm_test35(x, peak, cone, a_in, a_out, highlights=1.0, shadows=1.0, contrast=1.0, purity=1.0):
+    """test35.hlsl's psychotm_test35 as zelda-oot-oz calls it: exposure 1, its highlights, shadows, contrast and purity
+    (saturation), BT.2020 target, gamut compression 1, compression 1, no conditioning, exact fit"""
     lms = mul(BT709_TO_LMS, x)
     anchor_in = mul(BT709_TO_LMS, [a_in] * 3)
     anchor_out = mul(BT709_TO_LMS, [a_out] * 3)
+    if highlights != 1 or shadows != 1:
+        input_yf, anchor_yf = dot(YF_WEIGHTS, lms), dot(YF_WEIGHTS, anchor_in)
+        graded = input_yf
+
+        def smooth(t):
+            return t * t * t * (t * (t * 6 - 15) + 10)
+
+        if highlights != 1:
+            ratio = graded / anchor_yf
+            blend = min(1.0, max(0.0, math.log2(ratio) / math.log2(1 / anchor_yf))) if graded > anchor_yf else 0.0
+            blend = smooth(blend)
+            shaped = ratio ** abs(highlights - 1) if graded > anchor_yf else 1.0
+            factor = 1 + (shaped - 1) * blend
+            graded = graded * factor if highlights > 1 else graded / factor
+        if shadows != 1:
+            ratio = graded / anchor_yf
+            blend = min(1.0, max(0.0, math.log2(ratio) / -4)) if graded > anchor_yf * 2 ** -4 else 1.0
+            blend = smooth(blend)
+            a = anchor_yf
+            if shadows > 1:
+                target = graded * (1 - a * a) + a * a * a * max(ratio, 1e-30) ** (2 - shadows)
+            else:
+                target = graded * (1 + a * a) - a * a * a * max(ratio, 1e-30) ** shadows
+            graded = graded + (target - graded) * blend
+        if input_yf != 0:
+            lms = [v * graded / input_yf for v in lms]
     sr = [lms[i] / anchor_in[i] for i in range(3)]
+    global PURITY_BOUND
+    PURITY_BOUND = False
+    if purity != contrast:
+        neutral = dot(YF_WEIGHTS, lms) / dot(YF_WEIGHTS, anchor_in)
+        direction = [v - neutral for v in sr]
+        amount = purity / contrast
+        if all(v >= 0 for v in sr) and neutral > 0 and amount > 1:
+            for c in range(3):
+                if direction[c] < 0 and neutral / -direction[c] < amount:
+                    amount = neutral / -direction[c]
+                    PURITY_BOUND = True
+            sr = [max(neutral + amount * d, 0.0) for d in direction]
+        else:
+            sr = [neutral + amount * d for d in direction]
+    # (a cone below zero, as Shadows under 1 gives the darkest pixels: the HLSL takes its log, NaN; the header's clamp at 0
+    # makes it black, which is what is compared)
+    sr = [max(v, 0.0) for v in sr]
     k = [anchor_out[i] / (WHITE[i] * peak) for i in range(3)]
-    n = [cone / (1 - k[i]) for i in range(3)]
+    n = [contrast * cone / (1 - k[i]) for i in range(3)]
     if all(v == 0 for v in sr):
         return [0.0] * 3
     drive = max(abs(v) for v in sr)
@@ -135,9 +182,22 @@ def aces(m):
     return min(1.0, max(0.0, m * (2.51 * m + .03) / (m * (2.43 * m + .59) + .14)))
 
 
-def scene_tonemap(scene, gain, peak):
-    """scene_tonemap.slangi's ApplySceneToneMap at the defaults: hue clip 50%, vanilla midgray and slope, exposure 1, white
-    and graphics white the same; the scene pass's clamp at 0 after it"""
+DEFAULTS = {"hue_clip": .5, "highlights": 1.0, "shadows": 1.0, "contrast": 1.0, "saturation": 1.0, "tone_slope": 1.0,
+            "exposure": 1.0, "vanilla_midgray": True, "vanilla_slope": True}
+
+
+def bank(st):
+    """The renderer's settings bank for these settings, in psychov35.h's kSetting order (vk_menu.cpp psychov35_bank)"""
+    return [st["hue_clip"], st["highlights"], st["shadows"], st["contrast"], st["saturation"],
+            (1.3355037565264822 if st["vanilla_slope"] else 1.0) * st["tone_slope"],
+            st["exposure"] * (aces(.18) / .18 if st["vanilla_midgray"] else 1.0)]
+
+
+def scene_tonemap(scene, gain, peak, st=DEFAULTS):
+    """scene_tonemap.slangi's ApplySceneToneMap with the mod's settings st, white and graphics white the same; the scene
+    pass's clamp at 0 after it"""
+    if st["exposure"] == 0:
+        return [0.0] * 3
     u = list(scene)
     m = [abs(v) for v in u]
     r = [aces(v) for v in m]
@@ -147,13 +207,16 @@ def scene_tonemap(scene, gain, peak):
     t = [math.copysign(t[i], u[i]) for i in range(3)]
     if neutral:
         t = u
-    bent = [u[i] + (t[i] - u[i]) * .5 for i in range(3)]
-    w = [.2126390059, .7151686788, .0721923154]
-    y, yb = dot(w, u), dot(w, bent)
-    if y > 0 and yb > 0:
-        u = [v * (y / yb) for v in bent]
-    a_out = .18 * gain * aces(.18) / .18
-    out = psychotm_test35(u, peak, 1.3355037565264822, .18, a_out)
+    if st["hue_clip"] > 0:
+        bent = [u[i] + (t[i] - u[i]) * st["hue_clip"] for i in range(3)]
+        w = [.2126390059, .7151686788, .0721923154]
+        y, yb = dot(w, u), dot(w, bent)
+        if y > 0 and yb > 0:
+            u = [v * (y / yb) for v in bent]
+    reference = aces(.18) / .18 if st["vanilla_midgray"] else 1.0
+    a_out = .18 * gain * reference * st["exposure"]
+    cone = (1.3355037565264822 if st["vanilla_slope"] else 1.0) * st["tone_slope"]
+    out = psychotm_test35(u, peak, cone, .18, a_out, st["highlights"], st["shadows"], st["contrast"], st["saturation"])
     return [max(0.0, v) for v in out]
 
 
@@ -179,15 +242,22 @@ FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS   /* (Windows: scanf is not deprec
 #include <cmath>
 #include <cstdio>
 #include "psychov35.h"
+#ifdef DOUBLE   // (the same header in double: its logic against the reference, without float rounding)
+using Real = double;
+#define READ "%lf"
+#else
+using Real = float;
+#define READ "%f"
+#endif
 struct Ops {
-    using F = float;
+    using F = Real;
     using B = bool;
     F Imm(float v) { return v; }
     F Add(F a, F b) { return a + b; }
     F Sub(F a, F b) { return a - b; }
     F Mul(F a, F b) { return a * b; }
     F Fma(F a, F b, F c) { return std::fma(a, b, c); }
-    F Div(F a, F b) { return a * (1.0f / b); }   // (as the pass: a reciprocal)
+    F Div(F a, F b) { return a * (F(1) / b); }   // (as the pass: a reciprocal)
     F Neg(F a) { return -a; }
     F Abs(F a) { return std::fabs(a); }
     F Min(F a, F b) { return std::fmin(a, b); }
@@ -202,12 +272,18 @@ struct Ops {
     B And(B a, B b) { return a && b; }
 };
 int main() {
-    float r, g, b, gain, peak;
+    Real r, g, b, gain, peak, v[7];
     Ops o;
-    while (std::scanf("%f %f %f %f %f", &r, &g, &b, &gain, &peak) == 5) {
-        const auto out = Shader::Optimization::PsychoV35::SceneToneMap(o, {r, g, b}, gain, peak);
-        std::printf("%.9g %.9g %.9g\n", out[0], out[1], out[2]);
+    while (std::scanf(READ READ READ READ READ READ READ READ READ READ READ READ, &r, &g, &b, &gain, &peak, &v[0], &v[1], &v[2],
+                      &v[3], &v[4], &v[5], &v[6]) == 12) {
+        const Shader::Optimization::PsychoV35::Settings<Real> settings{v[0], v[1], v[2], v[3], v[4], v[5], v[6]};
+        const auto out = Shader::Optimization::PsychoV35::SceneToneMap(o, {r, g, b}, gain, peak, settings);
+        std::printf("%.17g %.17g %.17g\n", (double)out[0], (double)out[1], (double)out[2]);
     }
+    // (the bank's defaults are the header's own)
+    const auto d = Shader::Optimization::PsychoV35::Defaults(o);
+    std::printf("defaults %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", (double)d.hue_clip, (double)d.highlights, (double)d.shadows,
+                (double)d.contrast, (double)d.purity, (double)d.cone_exponent, (double)d.anchor_scale);
 }
 '''
 
@@ -222,29 +298,75 @@ def fixture_checks(cxx):
         if rng.random() < .1:
             c[rng.randrange(3)] = 0.0
         cases.append((*c, 10 ** rng.uniform(-.5, .8), rng.uniform(2, 50)))
+    cases = [(c, DEFAULTS) for c in cases]
+    # (the grading: each setting alone at its ends and between, then all of them at random. An output anchor past the
+    # header's kMaxAnchor (0.95 of the peak) is left out: the reference has no such limit)
+    singles = [("hue_clip", v) for v in (0.0, .25, 1.0)] + \
+              [(k, v) for k in ("highlights", "shadows", "contrast", "saturation", "tone_slope") for v in (0.0, .5, 1.5, 2.0)] + \
+              [("exposure", v) for v in (0.0, .5, 2.0)] + [("vanilla_midgray", False), ("vanilla_slope", False)]
+    for _ in range(3000):
+        st = dict(DEFAULTS)
+        if rng.random() < .6:
+            k, v = rng.choice(singles)
+            st[k] = v
+        else:
+            for k in ("highlights", "shadows", "contrast", "saturation", "tone_slope"):
+                st[k] = rng.uniform(0, 2)
+            st["hue_clip"], st["exposure"] = rng.random(), rng.uniform(0, 2)
+            st["vanilla_midgray"], st["vanilla_slope"] = rng.random() < .5, rng.random() < .5
+        if st["contrast"] == 0 or st["tone_slope"] == 0:
+            continue   # (no response at all: the mod divides by them)
+        if not .25 <= st["saturation"] / st["contrast"] <= 4 and st["saturation"] != st["contrast"]:
+            # (a purity gain past 4, as a contrast near 0 gives: the bound's near-cancelling cones carry float rounding
+            # past the tolerance, on the GPU as in the mod's own HLSL)
+            continue
+        scale = 10 ** rng.uniform(-3, 2.5)
+        c = (*[rng.random() ** 3 * scale for _ in range(3)], 10 ** rng.uniform(-.5, .8), rng.uniform(2, 50))
+        if c[3] * .18 * bank(st)[6] / c[4] > .95:
+            continue
+        cases.append((c, st))
+    results = {}
     with tempfile.TemporaryDirectory(prefix="psychov35-") as tmp:
-        src, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture"
+        src = Path(tmp) / "fixture.cpp"
         src.write_text(FIXTURE, encoding="utf-8")
-        subprocess.run([cxx, "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(HEADER.parent), str(src), "-o",
-                        str(exe)], check=True)
-        inp = "".join("%.9g %.9g %.9g %.9g %.9g\n" % c for c in cases)
-        lines = subprocess.run([str(exe)], input=inp, capture_output=True, text=True, check=True).stdout.splitlines()
-    if len(lines) != len(cases):
-        raise SystemExit("FAIL: %d results for %d cases" % (len(lines), len(cases)))
-    worst = 0.0
-    for case, line in zip(cases, lines):
-        got = [float(v) for v in line.split()]
-        want = scene_tonemap(case[:3], case[3], case[4])
-        if any(math.isnan(v) for v in got):
-            raise SystemExit("FAIL: NaN for %s" % (case,))
-        err = max(abs(a - b) for a, b in zip(got, want)) / max(1e-3, max(abs(v) for v in want))
-        worst = max(worst, err)
-        if err > 2e-4:
-            raise SystemExit("FAIL: %s gives %s, RenoDX's path %s" % (case, got, want))
-    midgray = [float(v) for v in lines[0].split()]
+        inp = "".join("%.17g %.17g %.17g %.17g %.17g " % c + "%.17g %.17g %.17g %.17g %.17g %.17g %.17g\n" % tuple(bank(st))
+                      for c, st in cases)
+        for real, flags in (("float", []), ("double", ["-DDOUBLE"])):
+            exe = Path(tmp) / ("fixture_" + real)
+            subprocess.run([cxx, "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", *flags, "-I", str(HEADER.parent), str(src),
+                            "-o", str(exe)], check=True)
+            results[real] = subprocess.run([str(exe)], input=inp, capture_output=True, text=True,
+                                           check=True).stdout.splitlines()
+    for real, lines in results.items():
+        defaults = [float(v) for v in lines.pop().split()[1:]]
+        if any(abs(a - b) > 1e-6 for a, b in zip(defaults, bank(DEFAULTS))):
+            raise SystemExit("FAIL: the header's Defaults %s are not the mod's %s" % (defaults, bank(DEFAULTS)))
+        if len(lines) != len(cases):
+            raise SystemExit("FAIL: %d results for %d cases (%s)" % (len(lines), len(cases), real))
+    # (in float, as the GPU runs it, at the mod's defaults; in double, every grading: the header's logic is the mod's. A
+    # strong grading (the purity bound, a low contrast) carries float rounding past the tolerance, as the HLSL's own does)
+    # A purity gain cut where a cone reaches zero sits on that cone's near-cancelling difference: the constants' float
+    # rounding moves it, so such a colour is only checked for NaN.
+    worst, compared = 0.0, 0
+    for i, (case, st) in enumerate(cases):
+        want = scene_tonemap(case[:3], case[3], case[4], st)
+        bound = PURITY_BOUND
+        for real, tolerance in (("float", 2e-4), ("double", 1e-5)):
+            got = [float(v) for v in results[real][i].split()]
+            if any(math.isnan(v) for v in got):
+                raise SystemExit("FAIL: NaN for %s %s (%s)" % (case, st, real))
+            if (real == "float" and st is not DEFAULTS) or bound:
+                continue
+            compared += 1
+            err = max(abs(a - b) for a, b in zip(got, want)) / max(1e-3, max(abs(v) for v in want))
+            worst = max(worst, err)
+            if err > tolerance:
+                raise SystemExit("FAIL: %s %s gives %s in %s, RenoDX's path %s" % (case, st, got, real, want))
+    midgray = [float(v) for v in results["float"][0].split()]
     if any(abs(v - aces(.18)) > 1e-5 for v in midgray):
         raise SystemExit("FAIL: midgray is not the game's (%s, not %s)" % (midgray, aces(.18)))
-    print("PASS: PsychoV35 as RenoDX's zelda-oot-oz has it (%d colours, worst relative difference %.2g)" % (len(cases), worst))
+    print("PASS: PsychoV35 as RenoDX's zelda-oot-oz has it (%d colours and gradings, %d comparisons, worst relative "
+          "difference %.2g)" % (len(cases), compared, worst))
 
 
 def main():

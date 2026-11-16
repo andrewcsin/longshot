@@ -428,7 +428,9 @@ choices and starts the game again, so progress since your last save is lost.
 
 A row for something this PC cannot use is not shown: NVIDIA Reflex and AMD Anti-Lag 2 without a GPU and driver that
 have them, the DLSS model where DLSS does not run. HDR paper white and
-HDR peak brightness and HDR contrast show only while HDR is on, the HDR tone mapper only with HDR set to Native.
+HDR peak brightness and HDR contrast show only while HDR is on, the HDR tone mapper only with HDR set to Native,
+and the PsychoV35 rows only with that tone mapper on PsychoV35: they apply at once, with no new translation, and HDR
+contrast is hidden then (PsychoV35 has its own Contrast).
 
 The Graphics tab groups its rows under section titles: Resolution and upscaling, Frame generation and latency, Screen,
 HDR, Detail, and GPU and memory (last: the rows to change when something is wrong). The table lists them in that order.
@@ -462,6 +464,19 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | HDR peak brightness | 400 to 4000 nits, in steps of 100 (while HDR is on) | 1000 nits |
 | | HDR contrast | 50% to 200% around mid grey, in steps of 5 (while HDR is on) | 100% |
 | | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA and shared-chain FSR 3.1 upscaling run automatically; `RX_VK_PSYCHOV35_DLSS=0` disables that compatibility route. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
+| | PsychoV35 UI brightness | 80 to 500 nits: the menus' and HUD's white; the scene keeps the paper white (RenoDX's UI Brightness, its 203 by default) | 203 nits |
+| | PsychoV35 color space | Vanilla (the game's own matrix), BT.709, DCI-P3 (RenoDX's Global Color Space) | BT.709 |
+| | PsychoV35 midgray | Render, Vanilla (mid grey where the game's own curve puts it) | Vanilla |
+| | PsychoV35 match tone slope | Off, On (the game's own slope at mid grey) | On |
+| | PsychoV35 tone slope | 0 to 100: how steeply tones rise through mid grey (RenoDX's Tone Slope) | 50 |
+| | PsychoV35 hue clip emulation | 0 to 100: how much of the game's colour shift in its brightest parts is kept | 50 |
+| | PsychoV35 exposure | 0% to 200%: the scene's brightness at mid grey (RenoDX's Exposure; with the PsychoV35 tone mapper) | 100% |
+| | PsychoV35 highlights | 0 to 100: brighter or softer highlights (RenoDX's Highlights) | 50 |
+| | PsychoV35 shadows | 0 to 100: deeper or lifted shadows (RenoDX's Shadows) | 50 |
+| | PsychoV35 contrast | 0 to 100: contrast around mid grey (RenoDX's Contrast) | 50 |
+| | PsychoV35 saturation | 0 to 100: the colours' strength (RenoDX's Saturation) | 50 |
+| | PsychoV35 bloom | 0 to 100: the glow around bright things (RenoDX's Bloom) | 50 |
+| | PsychoV35 reset all | Puts every PsychoV35 row back to RenoDX's defaults | |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once | Auto |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |

@@ -3,6 +3,7 @@
 // a constant buffer exposure, the Narkowicz fit, the luminance, target 0 under a peak of the same bank), its channels' fits
 // emitted out of order. The pass's IR is interpreted here and compared with psychov35.h on floats; the shapes it must not
 // take are left as they are. tests/test_scene_tonemap_pass.py builds and runs it.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -20,7 +21,7 @@ namespace PV = Shader::Optimization::PsychoV35;
 constexpr u32 kBank = 3, kGain = 0x38, kPeak = 0x40;
 
 enum class Shape { Game, NoLuminance, TwoExposures, GainFirst, RedFirst, Adapted, AdaptedFirst,
-                   AdaptedRedFirst, DifferentAdaptation, MixedAdaptation, NonExposureScale, AdaptedTwoExposures };
+                   AdaptedRedFirst, DifferentAdaptation, MixedAdaptation, NonExposureScale, AdaptedTwoExposures, Bloom };
 
 struct Built {
     ObjectPool<IR::Inst> insts{256};
@@ -49,7 +50,9 @@ void build(Built& b, Shape shape) {
     const IR::F32 early_peak = red_first ? ir.GetFloatCbuf(ir.Imm32(kBank), ir.Imm32(kPeak)) : IR::F32{};
     for (const int c : red_first ? std::array<int, 3>{0, 2, 1} : std::array<int, 3>{2, 0, 1}) {
         // (the fits out of the channels' order: the luminance names them)
-        const IR::F32 scene = ir.GetAttribute(IR::Attribute(int(IR::Attribute::Generic0X) + c));
+        const IR::F32 read = ir.GetAttribute(IR::Attribute(int(IR::Attribute::Generic0X) + c));
+        // (Bloom: the game's decoded bloom, exp2 of its level, added to the scene before the exposure)
+        const IR::F32 scene = shape == Shape::Bloom ? IR::F32{ir.FPAdd(read, ir.FPExp2(other_gain))} : read;
         const IR::F32 g = (shape == Shape::TwoExposures || shape == Shape::AdaptedTwoExposures) && c == 1 ? other_gain : gain;
         const IR::F32 base = shape == Shape::GainFirst || shape == Shape::AdaptedFirst
                                  ? IR::F32{ir.FPMul(g, scene)} : IR::F32{ir.FPMul(scene, g)};
@@ -95,6 +98,10 @@ struct Eval {
     std::array<float, 3> scene;
     float gain, other_gain, peak;
     std::unordered_map<const IR::Inst*, double> memo;
+    // (the renderer's bank, PV::kSettingsBank: the grading; the mod's defaults unless a case sets it)
+    // (its peak slot, kSettingPeak, reads the case's peak: the program's own word, which the pass no longer uses)
+    std::array<float, PV::kSettingCount> settings{PV::kHueClip, 1.0f, 1.0f, 1.0f, 1.0f, PV::kConeExponent,
+                                                  PV::kReferenceExposure, 0.0f, 1.0f, 1.0f, 1.0f, 0.02f};
     double operator()(const IR::Value& v) {
         if (v.IsImmediate()) {
             const IR::Value r = v.Resolve();
@@ -110,6 +117,12 @@ struct Eval {
         case IR::Opcode::GetAttribute: r = scene[int(n->Arg(0).Attribute()) - int(IR::Attribute::Generic0X)]; break;
         case IR::Opcode::GetCbufF32: {
             const u32 at = n->Arg(1).U32();
+            if (n->Arg(0).U32() == PV::kSettingsBank) {
+                r = at % 4 != 0 || at / 4 >= PV::kSettingCount ? throw std::runtime_error("settings bank")
+                    : at / 4 == PV::kSettingPeak                ? peak
+                                                                : settings[at / 4];
+                break;
+            }
             r = at == kGain ? gain : at == kGain + 4 ? other_gain : at == kPeak ? peak : throw std::runtime_error("cbuf");
             break;
         }
@@ -172,7 +185,7 @@ int main() {
         for (const auto& k : cases) {
             Eval e{{k[0], k[1], k[2]}, k[3], 0.0f, k[4], {}};
             FloatOps o;
-            const auto want = PV::SceneToneMap(o, std::array<float, 3>{k[0], k[1], k[2]}, k[3], std::fmax(k[4], 1.0f));
+            const auto want = PV::SceneToneMap(o, std::array<float, 3>{k[0], k[1], k[2]}, k[3], std::fmax(k[4], 1.0f), PV::Defaults(o));
             for (int c = 0; c < 3; c++) {
                 const float got = float(e(b.writes[c]->Arg(2)));
                 if (!(std::fabs(got - want[c]) <= 1e-5f * std::fmax(1.0f, std::fabs(want[c])))) {
@@ -183,6 +196,34 @@ int main() {
             }
         }
         std::printf("the game's shape: PsychoV35, channels by their luminance weights, the peak its own\n");
+        // (the grading from the renderer's bank, read by the program: a bank other than the defaults gives what the header
+        // gives for it; and the bank is one of the program's constant buffers, as the info pass would have made it)
+        const Info& info = b.program.info;
+        CHECK((info.constant_buffer_mask & (1u << PV::kSettingsBank)) != 0);
+        CHECK(std::count_if(info.constant_buffer_descriptors.begin(), info.constant_buffer_descriptors.end(),
+                            [](const auto& d) { return d.index == PV::kSettingsBank && d.count == 1; }) == 1);
+        CHECK(info.constant_buffer_used_sizes[PV::kSettingsBank] >= PV::kSettingCount * 4);
+        const std::array<float, PV::kSettingCount> graded{0.25f, 1.4f, 0.7f, 1.2f, 1.5f, 1.1f, 0.9f, 0.0f, 1.0f, 1.0f, 1.0f, 0.02f};
+        for (const auto& k : cases) {
+            Eval e{{k[0], k[1], k[2]}, k[3], 0.0f, k[4], {}};
+            e.settings = graded;
+            FloatOps o;
+            const PV::Settings<float> settings{graded[0], graded[1], graded[2], graded[3], graded[4], graded[5], graded[6]};
+            const auto want =
+                PV::SceneToneMap(o, std::array<float, 3>{k[0], k[1], k[2]}, k[3], std::fmax(k[4], 1.0f), settings);
+            for (int c = 0; c < 3; c++)
+                CHECK(std::fabs(float(e(b.writes[c]->Arg(2))) - want[c]) <= 1e-5f * std::fmax(1.0f, std::fabs(want[c])));
+        }
+        std::printf("the grading: read from the renderer's bank, as the header has it\n");
+        for (const auto& k : cases) {
+            Eval e{{k[0], k[1], k[2]}, k[3], 0.0f, k[4], {}};
+            e.settings[PV::kSettingSceneScale] = 0.5f;
+            FloatOps o;
+            const auto want = PV::SceneToneMap(o, std::array<float, 3>{k[0], k[1], k[2]}, k[3], std::fmax(k[4], 1.0f), PV::Defaults(o));
+            for (int c = 0; c < 3; c++)
+                CHECK(std::fabs(float(e(b.writes[c]->Arg(2))) - want[c] * 0.5f) <= 1e-5f * std::fmax(1.0f, std::fabs(want[c])));
+        }
+        std::printf("the scene in the UI's white: times the paper white over it\n");
     }
     {
         Built b;
@@ -190,7 +231,7 @@ int main() {
         CHECK(Optimization::SceneToneMapPass(b.program) == nullptr);
         Eval e{{2.0f, 1.0f, 0.5f}, 1.0f, 0.0f, 5.0f, {}};
         FloatOps o;
-        const auto want = PV::SceneToneMap(o, std::array<float, 3>{2.0f, 1.0f, 0.5f}, 1.0f, 5.0f);
+        const auto want = PV::SceneToneMap(o, std::array<float, 3>{2.0f, 1.0f, 0.5f}, 1.0f, 5.0f, PV::Defaults(o));
         for (int c = 0; c < 3; c++) CHECK(std::fabs(float(e(b.writes[c]->Arg(2))) - want[c]) < 1e-5f);
         std::printf("the exposure first in the product: the same\n");
     }
@@ -201,7 +242,7 @@ int main() {
         CHECK(defined_before_use(*b.program.blocks[0]));
         Eval e{{0.6f, 3.0f, 0.1f}, 1.2f, 0.0f, 6.0f, {}};
         FloatOps o;
-        const auto want = PV::SceneToneMap(o, std::array<float, 3>{0.6f, 3.0f, 0.1f}, 1.2f, 6.0f);
+        const auto want = PV::SceneToneMap(o, std::array<float, 3>{0.6f, 3.0f, 0.1f}, 1.2f, 6.0f, PV::Defaults(o));
         for (int c = 0; c < 3; c++) CHECK(std::fabs(float(e(b.writes[c]->Arg(2))) - want[c]) < 1e-5f);
     }
     std::printf("red written before the other channels' fits: PsychoV35 made before the last write, each value before its use\n");
@@ -214,12 +255,32 @@ int main() {
             const std::array<float, 3> scene{0.6f, 3.0f, 0.1f};
             Eval e{scene, 1.2f, stops, 6.0f, {}};
             FloatOps ops;
-            const float gain = 1.2f * std::exp2(std::fmin(stops, 1.0f));
-            const auto want = PV::SceneToneMap(ops, scene, gain, 6.0f);
+            // (as zelda-oot-oz under PsychoV35: the local exposure, `stops`, left out; blue times the exposure again)
+            const float gain = 1.2f;
+            const std::array<float, 3> weighted{scene[0], scene[1], scene[2] * gain};
+            const auto want = PV::SceneToneMap(ops, weighted, gain, 6.0f, PV::Defaults(ops));
             for (int c = 0; c < 3; c++) CHECK(std::fabs(float(e(b.writes[c]->Arg(2))) - want[c]) < 1e-5f);
         }
     }
-    std::printf("adapted exposure: complete gain preserved, either product order and early colour write\n");
+    std::printf("adapted exposure: the local exposure left out and blue's native gain, either product order and early colour write\n");
+    {
+        Built b;
+        build(b, Shape::Bloom);
+        CHECK(Optimization::SceneToneMapPass(b.program) == nullptr);
+        CHECK(defined_before_use(*b.program.blocks[0]));
+        for (const float strength : {0.0f, 1.0f, 2.0f}) {
+            const std::array<float, 3> scene{0.6f, 3.0f, 0.1f};
+            const float level = -1.5f;
+            Eval e{scene, 1.2f, level, 6.0f, {}};
+            e.settings[PV::kSettingBloom] = strength;
+            FloatOps ops;
+            std::array<float, 3> bloomed;
+            for (int c = 0; c < 3; c++) bloomed[c] = scene[c] + std::exp2(level) * strength;
+            const auto want = PV::SceneToneMap(ops, bloomed, 1.2f, 6.0f, PV::Defaults(ops));
+            for (int c = 0; c < 3; c++) CHECK(std::fabs(float(e(b.writes[c]->Arg(2))) - want[c]) < 1e-5f);
+        }
+    }
+    std::printf("bloom: its term scaled by the Bloom setting, 0 none and 1 the game's\n");
     for (const Shape shape : {Shape::NoLuminance, Shape::TwoExposures, Shape::DifferentAdaptation,
                               Shape::MixedAdaptation, Shape::NonExposureScale, Shape::AdaptedTwoExposures}) {
         Built b;

@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <unordered_map>
@@ -89,6 +90,20 @@ struct IrOps {
     B Eq(F a, F b) { return ir.FPEqual(a, b); }
     B And(B a, B b) { return ir.LogicalAnd(a, b); }
 };
+
+/// The renderer's PsychoV35 bank (PsychoV35::kSettingsBank) added to the program's constant buffers, as the info pass would
+/// have added a bank the program reads
+inline void UseSettingsBank(Info& info) {
+    if (!(info.constant_buffer_mask & (1u << PsychoV35::kSettingsBank))) {
+        info.constant_buffer_mask |= 1u << PsychoV35::kSettingsBank;
+        auto& cbufs{info.constant_buffer_descriptors};
+        cbufs.insert(std::ranges::lower_bound(cbufs, PsychoV35::kSettingsBank, {}, &ConstantBufferDescriptor::index),
+                     ConstantBufferDescriptor{.index = PsychoV35::kSettingsBank, .count = 1});
+    }
+    u32& bank_size{info.constant_buffer_used_sizes[PsychoV35::kSettingsBank]};
+    bank_size = std::max(bank_size, (PsychoV35::kSettingCount * 4u + 15u) & ~15u);
+    info.used_constant_buffer_types |= IR::Type::F32;
+}
 
 } // namespace scene_tonemap_detail
 
@@ -213,16 +228,47 @@ inline const char* SceneToneMapPass(IR::Program& program) {
     auto& list{block->Instructions()};
     IR::IREmitter ir{*block, list.iterator_to(*last)};
     IrOps ops{ir};
-    if (adapted) gain = ir.FPMul(gain, IR::F32{adaptation});
-    // (a peak under the paper white, or none: the game's SDR range)
-    const IR::F32 safe_peak{ir.FPMax(peak, ir.Imm32(1.0f))};
-    const auto out = PsychoV35::SceneToneMap(ops, scene, gain, safe_peak);
+    // The mod's grading from the renderer's bank (vk_draw.cpp uniform_range), read at each draw: a change in the menu needs
+    // no translation. The bank is added to the program's constant buffers as the info pass would have.
+    const auto setting = [&](unsigned at) {
+        return ir.GetFloatCbuf(ir.Imm32(PsychoV35::kSettingsBank), ir.Imm32(at * 4u));
+    };
+    // As zelda-oot-oz's scene programs with a custom tone mapper (scene_mapping_hdr_0x09EB4538, 0xED732BB7):
+    // - the adapted permutation's local exposure (its exp2 factor) is left out: the mod's is 1 under PsychoV35, the exposure
+    //   its base alone; and its native gain is (g, g, g*g): blue times the exposure once more;
+    // - the bloom's term (exp2 of its level, added to the scene) is scaled by the Bloom setting;
+    // - the peak is the mod's Peak over its Game brightness, not the word the game was given.
+    if (adapted) scene[2] = ir.FPMul(scene[2], gain);
+    const IR::F32 bloom{setting(PsychoV35::kSettingBloom)};
+    for (IR::F32& channel : scene) {
+        if (channel.IsImmediate() || channel.InstRecursive()->GetOpcode() != IR::Opcode::FPAdd32) continue;
+        const IR::Inst* add{channel.InstRecursive()};
+        for (size_t side = 0; side < 2; side++) {
+            const IR::Value term{add->Arg(side)};
+            if (term.IsImmediate() || term.InstRecursive()->GetOpcode() != IR::Opcode::FPExp2) continue;
+            channel = ir.FPAdd(IR::F32{add->Arg(1 - side)}, ir.FPMul(IR::F32{term}, bloom));
+            break;
+        }
+    }
+    (void)peak;   // (the game's: what it was told, kept as the shape's check)
+    const IR::F32 safe_peak{ir.FPMax(setting(PsychoV35::kSettingPeak), ir.Imm32(1.0f))};
+    const PsychoV35::Settings<IR::F32> settings{
+        setting(PsychoV35::kSettingHueClip),      setting(PsychoV35::kSettingHighlights),
+        setting(PsychoV35::kSettingShadows),      setting(PsychoV35::kSettingContrast),
+        setting(PsychoV35::kSettingPurity),       setting(PsychoV35::kSettingConeExponent),
+        setting(PsychoV35::kSettingAnchorScale)};
+    UseSettingsBank(program.info);
+    const auto out = PsychoV35::SceneToneMap(ops, scene, gain, safe_peak, settings);
+    // (in the UI's white, as the mod's scene: the output encoder, output_encode_pass.h, scales by the UI's white)
+    const IR::F32 scene_scale{setting(PsychoV35::kSettingSceneScale)};
+    std::array<IR::F32, 3> scaled;
+    for (int c = 0; c < 3; c++) scaled[c] = ir.FPMul(out[c], scene_scale);
     for (int c = 0; c < 3; c++) {
         if (writes[c] != last) {
             list.erase(list.iterator_to(*writes[c]));
             list.insert(list.iterator_to(*last), *writes[c]);
         }
-        writes[c]->SetArg(2, out[c]);
+        writes[c]->SetArg(2, scaled[c]);
     }
     return nullptr;
 }

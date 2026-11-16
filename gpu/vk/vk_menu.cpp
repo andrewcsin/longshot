@@ -44,6 +44,7 @@
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
 #include "vk_framegen.h"   // (Frame generation by: who makes the frames now, framegen_maker)
+#include "shader_recompiler/ir_opt/psychov35.h"   // (PsychoV35's grading bank: psychov35_bank)
 #include "vk_bug_report.h"   // (the Gameplay tab's Bug report: what it writes, and how)
 #include "../../host/hos_wide_size.h"   // (the widescreen picture's size, as host/hos_main.c works it out)
 #include "../../host/audio_output_devices.h"
@@ -153,6 +154,13 @@ const char* tx_compact_menu_key(int v) {
 }
 const char* tx_hdr(int v) { return v == 1 ? "Expanded" : v == 2 ? "Native (the game's)" : "Off"; }
 const char* tx_tonemap(int v) { return v == 1 ? "PsychoV35" : "Vanilla"; }
+const char* tx_midgray(int v) { return v == 1 ? "Vanilla" : "Render"; }
+const char* tx_color_space(int v) { return v == 2 ? "DCI-P3" : v == 1 ? "BT.709" : "Vanilla"; }
+const char* tx_grade(int v) {   // (PsychoV35's grading rows: RenoDX's 0 to 100)
+    static char b[8];
+    snprintf(b, sizeof b, "%d", v);
+    return b;
+}
 const char* tx_nits(int v) {
     static char b[24];
     snprintf(b, sizeof b, "%d nits", v);
@@ -1568,6 +1576,37 @@ Row rows[] = {
      "With Native, how the game's scene meets the peak brightness. Vanilla: the game's own curve. PsychoV35: RenoDX's "
      "tone mapper, the same mid grey with highlights that roll off into the peak and keep their colour.",
      nullptr, false, true},
+    // (PsychoV35's grading, RenoDX's zelda-oot-oz settings: shown with it, read by the scene each draw, psychov35_bank)
+    {TAB_GRAPHICS, "PsychoV35 UI brightness", &opts.pv35_ui_white, 80, 500, 1, tx_nits,
+     "PsychoV35: how bright the menus and the HUD's white is. The scene keeps the paper white.", nullptr, false, true},
+    {TAB_GRAPHICS, "PsychoV35 color space", &opts.pv35_color_space, 0, 2, 1, tx_color_space,
+     "PsychoV35: the picture's colours on the display. BT.709: as made, RenoDX's default; Vanilla: through the game's own "
+     "matrix; DCI-P3: read as P3, more vivid.",
+     nullptr, false, true},
+    {TAB_GRAPHICS, "PsychoV35 midgray", &opts.pv35_midgray, 0, 1, 1, tx_midgray,
+     "PsychoV35: Vanilla keeps mid grey where the game's own curve puts it; Render keeps the scene's own.", nullptr, false,
+     true},
+    {TAB_GRAPHICS, "PsychoV35 match tone slope", &opts.pv35_match_slope, 0, 1, 1, tx_onoff,
+     "PsychoV35: On follows the game's own curve's slope at mid grey; Off a neutral one.", nullptr, false, true},
+    {TAB_GRAPHICS, "PsychoV35 tone slope", &opts.pv35_tone_slope, 0, 100, 1, tx_grade,
+     "PsychoV35: how steeply the tones rise through mid grey. 50 is the game's.", nullptr, false, true},
+    {TAB_GRAPHICS, "PsychoV35 hue clip emulation", &opts.pv35_hue_clip, 0, 100, 1, tx_grade,
+     "PsychoV35: how much of the game's own colour shift in its brightest parts is kept. 50 is RenoDX's.", nullptr, false,
+     true},
+    {TAB_GRAPHICS, "PsychoV35 exposure", &opts.pv35_exposure, 0, 200, 5, tx_percent,
+     "PsychoV35: the scene's brightness at mid grey. 100% is the game's.", nullptr, false, true},
+    {TAB_GRAPHICS, "PsychoV35 highlights", &opts.pv35_highlights, 0, 100, 1, tx_grade,
+     "PsychoV35: above 50 brighter highlights, below it softer ones. 50 leaves them as they are.", nullptr, false, true},
+    {TAB_GRAPHICS, "PsychoV35 shadows", &opts.pv35_shadows, 0, 100, 1, tx_grade,
+     "PsychoV35: above 50 deeper shadows, below it lifted ones. 50 leaves them as they are.", nullptr, false, true},
+    {TAB_GRAPHICS, "PsychoV35 contrast", &opts.pv35_contrast, 0, 100, 1, tx_grade,
+     "PsychoV35: the contrast around mid grey. 50 is the game's.", nullptr, false, true},
+    {TAB_GRAPHICS, "PsychoV35 saturation", &opts.pv35_saturation, 0, 100, 1, tx_grade,
+     "PsychoV35: the colours' strength. 50 is the game's.", nullptr, false, true},
+    {TAB_GRAPHICS, "PsychoV35 bloom", &opts.pv35_bloom, 0, 100, 1, tx_grade,
+     "PsychoV35: the glow around bright things. 50 is the game's; 0 none.", nullptr, false, true},
+    {TAB_GRAPHICS, "PsychoV35 reset all", nullptr, 0, 0, 0, nullptr,
+     "PsychoV35: every row above back to RenoDX's defaults."},
     {TAB_GRAPHICS, "Detail", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "Anisotropic filtering", &opts.anisotropy, 0, 4, 1, tx_anisotropy,
      "Keeps textures sharp on surfaces seen at a slant, such as the ground ahead: higher is sharper in the distance, for a "
@@ -2096,7 +2135,8 @@ bool row_shown(int i) {
            (v != &opts.dlss || ur::upscaler_shown(upscalers_available())) &&
            (v != &opts.dlss_model || ur::model_shown(dlss_why() == DLSS_OK)) &&
            ((v != &opts.hdr_white && v != &opts.hdr_peak && v != &opts.hdr_contrast) || opts.hdr != 0) &&
-           (v != &opts.hdr_tonemap || opts.hdr == 2) &&
+           (v != &opts.hdr_tonemap || opts.hdr == 2) && (strncmp(rows[i].name, "PsychoV35 ", 10) || (opts.hdr == 2 && opts.hdr_tonemap == 1)) &&
+           (v != &opts.hdr_contrast || opts.hdr != 2 || opts.hdr_tonemap != 1) &&   // (PsychoV35: its grading, and its own Contrast)
            // (longshot) who makes the frames only with Frame generation on; the CRT raster only with a CRT filter
            (v != &opts.framegen_by || opts.framegen != 0) && (v != &opts.crt_lines || opts.crt_filter != 0);
 }
@@ -2131,9 +2171,9 @@ constexpr int64_t kMarqueeStep = 150000000LL, kMarqueeRest = 1200000000LL;   // 
 int hover_tab = -1;
 int drag_row = -1;
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
-bool is_slider(const Row& r) { return !strcmp(r.name, "Microphone gain") || r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
+bool is_slider(const Row& r) { return !strcmp(r.name, "Microphone gain") || (!strncmp(r.name, "PsychoV35 ", 10) && r.hi > 2) || r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
 /// (a scale: the arrows and a click stop at its ends; Rumble strength would go from Off to its strongest)
-bool stops_at_ends(const Row& r) { return !strcmp(r.name, "Microphone gain") || r.value == &opts.ultrawide || r.value == &opts.mouse_sens || r.value == &opts.rumble || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
+bool stops_at_ends(const Row& r) { return !strcmp(r.name, "Microphone gain") || (!strncmp(r.name, "PsychoV35 ", 10) && r.hi > 2) || r.value == &opts.ultrawide || r.value == &opts.mouse_sens || r.value == &opts.rumble || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
 /// (the ini's Rumble strength on the menu's steps: 0 to 150, the nearest 25)
 int rumble_step(int v) { return (std::min(std::max(v, 0), 150) + 12) / 25 * 25; }
 // (longshot) A run's environment over a saved row (RX_VK_PACE=1, HOS_OUTPUT_RES=...): for that run only. save() writes the
@@ -2547,6 +2587,17 @@ void share_finish() {
     menu_refresh = true;
 }
 bool is_share_row(const Row& r) { return !r.value && r.tab == TAB_DEBUG && !strcmp(r.name, "Save my pipeline list"); }
+bool is_psychov35_reset_row(const Row& r) { return !r.value && r.tab == TAB_GRAPHICS && !strcmp(r.name, "PsychoV35 reset all"); }
+/// PsychoV35's grading back to RenoDX's defaults (the Options' own)
+void psychov35_reset() {
+    const Options defaults;
+    opts.pv35_exposure = defaults.pv35_exposure, opts.pv35_highlights = defaults.pv35_highlights;
+    opts.pv35_shadows = defaults.pv35_shadows, opts.pv35_contrast = defaults.pv35_contrast;
+    opts.pv35_saturation = defaults.pv35_saturation, opts.pv35_tone_slope = defaults.pv35_tone_slope;
+    opts.pv35_hue_clip = defaults.pv35_hue_clip, opts.pv35_midgray = defaults.pv35_midgray;
+    opts.pv35_match_slope = defaults.pv35_match_slope, opts.pv35_bloom = defaults.pv35_bloom;
+    opts.pv35_ui_white = defaults.pv35_ui_white, opts.pv35_color_space = defaults.pv35_color_space;
+}
 // (longshot) Set up for a weak laptop (the Debug tab, integrated graphics: row_shown): Minimum's rows and mip trimming, then
 // lighter still. An i3-1115G4's UHD Graphics (2 cores, 4 threads, 16 GB shared) ran Kokiri Forest and the Deku Tree at 3-6 fps
 // with 120-200 ms of GPU time a frame on the game's own dynamic resolution, docked at 2048 x 1152
@@ -3878,6 +3929,7 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
             choice_cell(c, va, vb, !host || !host->mic_test ? "Unavailable" : opts.mic == 0 ? "Microphone Off" : mic_testing ? "Stop test" : "Start test", selected, false, false);
         else if (pending == &r) choice_cell(c, va, vb, "Press again to confirm", selected, false, false);
         else if (is_share_row(r)) choice_cell(c, va, vb, share_value.empty() ? "Save" : share_value, selected, false, false);   // (an action, not a page)
+        else if (is_psychov35_reset_row(r)) choice_cell(c, va, vb, "Reset", selected, false, false);
         else if (&r == &rows[kBugReportRow]) choice_cell(c, va, vb, bug_report_cell(), selected, false, false);   // (how the last report went)
         else {
             choice_cell(c, va, vb, "", selected, false, false);
@@ -5468,6 +5520,26 @@ bool menu_is_open() { return open_now.load(std::memory_order_relaxed); }
 double menu_target_ms() { return fps_target_ms(); }   // (the performance summary's: perf_report.cpp)
 int menu_fps_cap() { return fps_cap_now(); }          // (likewise: its fps_cap label)
 bool scene_tonemap_on() { return dev.hdr && opts.hdr == 2 && opts.hdr_tonemap == 1; }
+void psychov35_bank(float* out) {
+    namespace pv = Shader::Optimization::PsychoV35;
+    const Options& o = opts;
+    out[pv::kSettingHueClip] = o.pv35_hue_clip * 0.01f;
+    out[pv::kSettingHighlights] = o.pv35_highlights * 0.02f;
+    out[pv::kSettingShadows] = o.pv35_shadows * 0.02f;
+    out[pv::kSettingContrast] = o.pv35_contrast * 0.02f;
+    out[pv::kSettingPurity] = o.pv35_saturation * 0.02f;
+    out[pv::kSettingConeExponent] = (o.pv35_match_slope ? pv::kConeExponent : 1.0f) * (o.pv35_tone_slope * 0.02f);
+    out[pv::kSettingAnchorScale] = (o.pv35_midgray ? pv::kReferenceExposure : 1.0f) * (o.pv35_exposure * 0.01f);
+    // (the mod's Peak and Game brightness are the HDR rows': the peak brightness over the paper white)
+    const float white = (float)std::clamp(o.hdr_white, 80, 500);
+    out[pv::kSettingPeak] = std::max((float)std::clamp(o.hdr_peak, 400, 10000), white) / white;
+    out[pv::kSettingBloom] = o.pv35_bloom * 0.02f;
+    // (the mod's UI Brightness: the scene in its units, the encoder scaling by it)
+    const float ui = (float)std::clamp(o.pv35_ui_white, 80, 500);
+    out[pv::kSettingSceneScale] = white / ui;
+    out[pv::kSettingColorSpace] = (float)std::clamp(o.pv35_color_space, 0, 2);
+    out[pv::kSettingOutputScale] = ui / 10000.0f;
+}
 // (the tools off on the Debug tab: flight, the free camera and heart protection put away; -1, heart protection never set, is the
 // host's own HOS_OOT_PROTECT_HEARTS)
 int menu_heart_protection() {
@@ -6492,6 +6564,7 @@ void menu_tick() {
         else if (press[7] && is_motion_row(r)) cur_tab = TAB_MOTION, tab_selected[TAB_MOTION] = 0, press[7] = false, changed = true;
         else if (press[7] && is_fps_dev_row(r)) cur_tab = TAB_FPS_DEV, tab_selected[TAB_FPS_DEV] = 0, press[7] = false, changed = true;
         else if (press[7] && is_share_row(r)) share_pipeline_list(), press[7] = false, changed = true;
+        else if (press[7] && is_psychov35_reset_row(r)) psychov35_reset(), save(), press[7] = false, changed = true;
         else if (press[7] && is_laptop_row(r)) weak_laptop_apply(), press[7] = false, changed = true;
         else if (press[7] && &r == &rows[kBugReportRow]) bug_report_save(), press[7] = false, changed = true;
         else if (const FieldRow* f = press[7] ? field_row(r) : nullptr) edit_start(*f->field, f->apply), changed = true;   // (longshot)

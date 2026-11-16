@@ -19,7 +19,10 @@ GRAPHICS = [
     ("Frame generation and latency", ["Frame generation", "Frame generation by", "Game frame rate cap",
                                       "NVIDIA Reflex", "AMD Anti-Lag 2"]),
     ("Screen", ["Fullscreen", "Fullscreen monitor", "V-Sync", "Window scaling filter", "CRT filter", "CRT lines", "Ultrawide menus"]),
-    ("HDR", ["HDR", "HDR paper white", "HDR peak brightness", "HDR contrast", "HDR tone mapper"]),
+    ("HDR", ["HDR", "HDR paper white", "HDR peak brightness", "HDR contrast", "HDR tone mapper",
+             "PsychoV35 UI brightness", "PsychoV35 color space", "PsychoV35 midgray", "PsychoV35 match tone slope",
+             "PsychoV35 tone slope", "PsychoV35 hue clip emulation", "PsychoV35 exposure", "PsychoV35 highlights",
+             "PsychoV35 shadows", "PsychoV35 contrast", "PsychoV35 saturation", "PsychoV35 bloom", "PsychoV35 reset all"]),
     ("Detail", ["Anisotropic filtering", "Shadow resolution"]),
     ("GPU and memory", ["GPU device"]),
 ]

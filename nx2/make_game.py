@@ -1978,7 +1978,7 @@ def lift_reads_env(name):
             and name not in COMPILE_ONLY_ENV)
 
 
-LIFT_SCRIPTS = ("lift.py", "split_hot.py")   # (in nx2/: the two steps of the lift)
+LIFT_SCRIPTS = ("lift.py", "split_hot.py", "compact_emit.py")   # (in nx2/: the steps of the lift, after lift.py: split_hot, compact_emit)
 LIFT_DATA = (".c", ".h", ".cpp", ".hpp", ".txt", ".json")
 
 
@@ -2869,6 +2869,9 @@ def main(a=None):
                     run(PY + ["nx2/lift.py", "--standalone", "--write", "--exefs", exefs, "--work", work], env, lift_progress(work))
                     if os.path.isfile(os.path.join(work, "sa", "gen", "code_hot.c")):
                         run(PY + ["nx2/split_hot.py", os.path.join(work, "sa", "gen")], env)   # (eight files side by side: ~6 minutes, not 79)
+                    # (nx2/compact_emit.py: the lane-permute idioms the emitter writes as memcpy runs, written as one or
+                    # two statements. Text only, and exact: the same bytes move. A person and an agent read this C)
+                    run(PY + ["nx2/compact_emit.py", os.path.join(work, "sa", "gen")], env)
                     # (the lift writes inputs of the next one: split_hot's kept pieces, image/hot_pieces.txt, which the key hashes. Its key is
                     # taken again now, from what the next build reads: taken before, in a fresh work folder (no hot_pieces.txt yet) it never
                     # matched the next build's, which translated the game again for nothing, ~5 minutes on Windows, and a player's first

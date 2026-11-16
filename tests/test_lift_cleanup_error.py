@@ -61,6 +61,11 @@ class LiftCleanupErrorTests(unittest.TestCase):
             self.actual_write(work, key)
 
         def run(command, environment, on_line=None):
+            if len(command) > 1 and command[1] == "nx2/compact_emit.py":
+                # (nx2/compact_emit.py: the text pass over the lift's C, right after it; it takes no progress line and
+                # cannot fail the cleanup this test is about)
+                self.assertEqual((command, environment), (["authored-python", "nx2/compact_emit.py", str(self.gen)], {}))
+                return
             self.assertEqual(on_line, "lift progress")   # (Translate's progress, lift_progress: make_game's own, not this branch's)
             self.assertEqual(command, ["authored-python", "nx2/lift.py", "--standalone", "--write", "--exefs",
                                        str(self.root / "exefs"), "--work", str(self.work)])

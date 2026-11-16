@@ -130,7 +130,11 @@ const char* tx_framegen(int v) {
 }
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
 const char* tx_fps_level(int v) { return fps_stats::level_name(v); }
-const char* tx_fps_corner(int v) { return fps_stats::corner_name(v); }   // (the FPS counter row: Off, FPS, Frame time, Graph, Breakdown)
+const char* tx_fps_corner(int v) { return fps_stats::corner_name(v); }
+const char* tx_fps_size(int v) {   // (the FPS counter size row: Auto, then the Menu size row's names)
+    static const char* t[] = {"Auto", "Small", "Medium", "Large"};
+    return v >= 0 && v <= 3 ? t[v] : t[0];
+}   // (the FPS counter row: Off, FPS, Frame time, Graph, Breakdown)
 const char* tx_profile(int v) { return v ? "Handheld" : "Docked"; }   // (opts.handheld: the Profile row)
 const char* tx_menu_shortcut(int v) {
     // (F1 is never turned off: the menu is always one key away. Esc as well, as a PC game's pause menu)
@@ -1423,6 +1427,9 @@ Row rows[] = {
      "Frames per second in the top right corner, and as much more as you choose.", hn_fps, false, true},
     {TAB_GAMEPLAY, "FPS counter position", &opts.fps_corner, 0, 3, 1, tx_fps_corner,
      "The corner the FPS counter shows in. While this menu is open it shows at the top right.", nullptr, false, true},
+    {TAB_GAMEPLAY, "FPS counter size", &opts.fps_size, 0, 3, 1, tx_fps_size,
+     "How large the FPS counter is drawn. Auto grows with the window, as the menu does; Small, Medium and Large keep one size "
+     "whatever the window, the size Auto has in a 720p, 1080p and 1440p window.", nullptr, false, true},
     {TAB_GAMEPLAY, "Menu size", &opts.menu_size, 1, 3, 1, tx_menu_size,
      "How large this menu, the FPS counter and the start-up screen are drawn.", hn_menu_size, false, true},
     {TAB_GAMEPLAY, "Game speed", &opts.realtime, 0, 1, 1, tx_speed, "How the game keeps time when it runs below 60 fps.",
@@ -4345,10 +4352,18 @@ static std::string hardware_gpu_name(std::string t) {
 /// faint dashed line at the cap's frame time, red ticks over frames past twice it; the Breakdown, where the time goes
 /// stacked in the graph's columns, its legend with the values, the GPU's time and the stutters' causes (their columns get a
 /// red tick too). Dev adds the CPU, GPU and driver under the frame time, and the renderer's own numbers.
+/// The FPS counter's scale (pixels per point): the menu's with Auto; else a fixed one, Small, Medium and Large the counter's
+/// size in a 720p, 1080p and 1440p window at the Medium menu size, at most what Auto gives at the Large menu size
+float fps_scale(const ui::Ctx& c) {
+    if (opts.fps_size < 1 || opts.fps_size > 3) return c.s;
+    static const float fixed[] = {1.0f, 1.5f, 2.0f};
+    return std::min(fixed[opts.fps_size - 1], c.h / 720.0f * 1.3f);
+}
+
 void draw_fps(ui::Ctx& c, bool under_banner) {
     namespace fs = fps_stats;
     int level = fs::level_of(opts.show_fps);
-    const float s = c.s, big = 28 * s, small = 13 * s, label = 12 * s;
+    const float s = fps_scale(c), big = 28 * s, small = 13 * s, label = 12 * s;
     const ImU32 green = ui::rgba(72, 255, 110), ink = ui::kInkBright, dim = ui::kSoft, soft = ui::kInk;
     const Tab num(c.f.strong, big), tab(c.f.strong, small), lab(c.f.strong, label);
     const float nw = num.width(fps_text), lw = ui::size_of(c.f.strong, small, "FPS").x;

@@ -172,7 +172,7 @@ MODES = (("allholes", {}), ("holes", {}), ("data", {}), ("tail", {}), ("outside"
 def cut_upload_all_zero():
     src = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
     start = src.index("bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool widened_format) {")
-    end = src.index("\nbool upload_inner(Texture& tex, const Ranges* dirty) {", start)
+    end = src.index("\nbool upload_never(const Texture& tex) {", start)
     return src[start:end] + "\n"
 
 

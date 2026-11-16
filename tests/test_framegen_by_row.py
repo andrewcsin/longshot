@@ -28,8 +28,12 @@ import argparse
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from srccut import block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -39,20 +43,6 @@ VK = ROOT / "gpu" / "vk"
 
 def fail(why):
     raise SystemExit("FAIL: " + why)
-
-
-def block(text, marker):
-    if marker not in text:
-        fail("not found: " + marker)
-    start = text.index(marker)
-    opening = text.index("{", start)
-    depth = 0
-    for at in range(opening, len(text)):
-        depth += text[at] == "{"
-        depth -= text[at] == "}"
-        if depth == 0:
-            return text[start:at + 1]
-    fail("unterminated block: " + marker)
 
 
 def found(pattern, text, why, flags=re.S):
@@ -262,11 +252,11 @@ def main():
           "probe_upscalers_soon: NGX is not asked about frame generation at the start-up screen")
     found(r"if \(open_now\.load\(\)\)\s*dlss_probe\(\),\s*dlss_fg_probe\(\)", menu,
           "the menu's open does not ask NGX about frame generation")
-    found(r"std::lock_guard\s*lk\(g\.mu\);[^\n]*\n\s*if \(!g\.closed\)\s*fg_start\(g\);", block(dlss, "void dlss_fg_probe() {"),
+    found(r"std::lock_guard\s*lk\(g\.mu\);[^\n]*\n\s*if \(!g\.closed\)\s*fg_start\(g\);", block(dlss, "void dlss_fg_probe() {\n"),
           "dlss_fg_probe: NGX is not asked under the Fg lock (as dlss_fg_frames)")
     found(r"g\.answered\.store\(true", block(dlss, "bool fg_start(Fg& g) {"),
           "fg_start: the menu's thread is not told that NGX has answered")
-    unavailable_fn = block(dlss, "int dlss_fg_unavailable() {")
+    unavailable_fn = block(dlss, "int dlss_fg_unavailable() {\n")
     for want in ("FG_SKIP_OFF", "FG_SKIP_DEVICE", "g.answered.load(", "FG_SKIP_REFUSED", "FG_SKIP_START"):
         if want not in unavailable_fn:
             fail("dlss_fg_unavailable: no %s" % want)

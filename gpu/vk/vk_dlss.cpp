@@ -1159,7 +1159,9 @@ void dlss_fg_idle() {
 }
 
 void dlss_fg_close() {
-    if (!fg_asked()) return;
+    // (not only where it is asked for now: dlss_fg_probe asks NGX at the start-up screen at Built-in FG too, and closed stops
+    // a probe still running at the exit)
+    if (!fg_possible()) return;
     Fg& g = fgs();
     std::lock_guard lk(g.mu);
     if (g.closed) return;

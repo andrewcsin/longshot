@@ -1198,6 +1198,24 @@ draw's light block and environment cube are read once a frame), the bit and two 
 - **What the status line counts for P1**: pixels written, rays (the sun's and the sky's), sky rays that met a surface, the frames accumulated, frames the picture was held back, the resets by cause.
 - **Switches**: `RX_VK_RT_PT=probe|sun|off`, `RX_VK_RT_PT_VIEW`, `_SUNGAIN`, `_SKY`, `_FACTOR` (0: measured), `_CALPCT`, `_SKYLEVEL`, `_CONE`, `_CAP`, `_SETTLE`, `_LOG`, `_SKYCOLOR=r,g,b`; and the control file `RX_VK_RT_PT_CTL`
   (its words once a frame: `probe`, `sun`, `off`, `reset`, `view=`, `sungain=`, `sky=`, `factor=`, `calpct=`, `skylevel=`, `skycolor=`, `cone=`, `cap=`, `settle=`, `log=`). Profile spans (`RX_VK_PASS_TIMING=1`): `rt path: ...`.
+- **P2: the lights** (`lights=1`, the default; `RX_VK_RT_PT_LIGHTS`, `_CANDS`, `_LIGHTGAIN`): the grid's lights of the cell a pixel's place is in (the lights we make from glowing materials: lanterns' glass, window panes) and the
+  game's lamp list (up to 64: torches, the fairy) are the candidates of a **reservoir** (resampled importance sampling): `cands` (4) candidates are drawn uniformly from the cell's lights and the list, each weighed by its unshadowed
+  contribution `luma(incident) * N.L * unit`, one is kept (weighted reservoir sampling, no reuse between frames: the accumulation does that), its shadow ray is traced (the Lamps picture's: its start, stop and mask), and its diffuse
+  and highlight (the game's GGX lobe, `rt_di_def.comp`'s functions) are scaled by `total * mean target / target` (the estimator is unbiased). **One shadow ray for the lights a pixel a frame**, plus the sun's and the sky's: three rays a
+  pixel without a bounce. Units: a light of ours is in the picture's units (`rt_di_policy.h kInjectScale`, the lantern pass's), a game's lamp in the light block's units like the sun's, times the calibrated factor; `lightgain` on both.
+  **A pixel on an emitter's own surface keeps the game's colour** (a lantern's glass, a window pane: the glow is not in the guides): the pixel's place inside a sphere light's radius (x 1.15) or on a pane's plane within 8 cm
+  and its extent. The emitters are lit by the reservoir only and never counted again as glowing surfaces (a bounce ray that meets one brings its albedo lit like any surface, no emission), so **a grid light is counted once**.
+  The lantern lights' deferred pass **stands aside** on the frames the picture shows (it would add the same light on top); on the frames the picture is held back (the camera moves) it runs as before. The game's lamp list and the grid
+  are read for bit 64 on its own (`rt_di_policy.h lamp_list_wanted`).
+- **What the other rows do under the mode.** The mode overwrites the colour of the covered pixels, so everything that only changes the game's own lit colour there is overridden and nothing of it is counted twice: the AO and sun
+  shadows (they write the light mask the lit programs read), global illumination (it changes the lit programs' ambient), the reflections (the specular lookup of the lit programs), the lamp shadows; they still act on the pixels the mode
+  leaves (no guide, the water, glass, particles: **the reflections stay on for the water**) and on every frame the picture is held back. Global illumination's capture of the lit colour keeps whatever the scene's colour is
+  at its time. The one that adds on top and must not is the **lantern lights' deferred pass**: it stands aside as above. The picture does not depend on bit 8, 4, 2, 1 or 16 being on or off.
+- **The calibration's and the ambient's diagnostics** (the status line, from the day run's questions): the **game's own lit colour's mean luminance over the covered pixels** (it must not change when the mode changes: a change would mean the
+  game's colour follows our output), the **ambient the game's colour implies** where the sun does not light a pixel (its lit luminance over the albedo's, p10 .. p90) against **what the cube gives a lit program's diffuse lookup along the
+  normal** (the blurriest level, decoded) and the light block's hemisphere colours and ambient scale: the baked probe, not the cube, is the game's ambient where the sun does not reach, so the picture's shadows are dark until the bounce (P3)
+  and the sky carry what the baked probe did; the **fog's two samples are both taken after our pass** (just before and just after the composite), so the composite's effect is measured on the same image; `over 0.999` and `0.9999`
+  count the far pixels where the sky's own pixels may be though their depth is not 1.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   per-pixel resets, any filter, the menu row.
 

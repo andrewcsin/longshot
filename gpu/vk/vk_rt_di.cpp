@@ -27,6 +27,7 @@
 //                                      `dispec=<x>`, `difallback=<0|1>`, `dimid=<x>`
 // Bit 32 reads the game's lamp list on its own (RX_VK_RT_LIGHTS=1 is not needed). With the Ray tracing: show row Off (F8) global illumination makes no light and neither does this.
 #include "vk_rt_di.h"
+#include "vk_rt_path.h"   // (the path-traced mode: its picture has the lights)
 
 #include <algorithm>
 #include <atomic>
@@ -391,6 +392,10 @@ void deferred_at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::I
     std::lock_guard lk(k.mu);
     if (way_now(k) != rt_guide::Way::kDeferred) return;
     k.ran = true;
+    if (path::replaces_lanterns()) {   // (the path-traced mode's picture has these lights in it: the covered pixels would have them twice)
+        k.why = rt_di::Why::kPath;
+        return;
+    }
     const rt_di::Quality q = rt_di::quality_now(k.live, opts.rt_di);   // (the row's step every frame, the control file's and the environment's words over it)
     const int div = rt_di::size_div(k.live.size, rt_guide::Way::kDeferred, q.div);
     if (!k.live.enabled) k.why = rt_di::Why::kOff;

@@ -31,8 +31,12 @@ int main() {
                          pt::live_word(l, "log=5") && l.log_frames == 5);
     CHECK("out of range words keep the value", pt::live_word(l, "sky=-1") && l.sky == 0.5f && pt::live_word(l, "calpct=7") && l.calpct == 0.5f);
     CHECK("the sky colour and the view", pt::live_word(l, "skycolor=0.1,0.2,0.3") && l.sky_color[1] == 0.2f && pt::live_word(l, "view=ratio") && l.view == pt::View::kRatio);
+    CHECK("the lights' words", pt::live_word(l, "lights=0") && !l.lights && pt::live_word(l, "lights=1") && l.lights && pt::live_word(l, "cands=99") && l.cands == 8 && pt::live_word(l, "cands=0") && l.cands == 1 &&
+                                   pt::live_word(l, "lightgain=3") && l.light_gain == 3.0f);
+    CHECK("the bounce's words", pt::live_word(l, "bounce=1") && l.bounce && pt::live_word(l, "bouncegain=2") && l.bounce_gain == 2.0f && pt::live_word(l, "bounceamb=0.5") && l.bounce_ambient == 0.5f &&
+                                    pt::live_word(l, "hit=2") && l.hit == 2 && pt::live_word(l, "hitsteps=500") && l.hit_steps == 128 && pt::live_word(l, "hitlod=-9") && l.hit_lod == 0.0f);
     CHECK("reset is a request", pt::live_word(l, "reset") && l.reset);
-    CHECK("others' words are not ours", !pt::live_word(l, "strength=1") && !pt::live_word(l, "hit=1") && !pt::live_word(l, "view") && !pt::live_word(l, ""));
+    CHECK("others' words are not ours", !pt::live_word(l, "strength=1") && !pt::live_word(l, "hits=1") && !pt::live_word(l, "view") && !pt::live_word(l, ""));
 
     // the histogram: bins, the middle of a bin, quantiles
     CHECK("the bins' range", pt::bin_of(1.0f) == 64 && pt::bin_of(1e-30f) == 0 && pt::bin_of(1e30f) == pt::kBins - 1 && pt::bin_of(std::exp2(pt::kLo + 0.01f)) == 0);
@@ -68,6 +72,8 @@ int main() {
     CHECK("the sun's colour does", pt::reset_between(a, b, false) == pt::Reset::kSun);
     b = a, b.width = 1280;
     CHECK("a resize does", pt::reset_between(a, b, false) == pt::Reset::kSize && pt::reset_between(a, a, true) == pt::Reset::kAsked);
+    b = a, b.lights = 7;
+    CHECK("a change of the lights does", pt::reset_between(a, b, false) == pt::Reset::kLights);
     CHECK("the picture shows after the settling frames", !pt::shows(0, 2) && !pt::shows(1, 2) && pt::shows(2, 2) && pt::shows(0, 0));
     CHECK("the running mean's step", pt::step_of(1, 1024) == 1.0f && pt::step_of(4, 1024) == 0.25f && pt::step_of(5000, 1024) == 1.0f / 1024.0f && pt::step_of(0, 8) == 1.0f);
 
@@ -81,14 +87,18 @@ int main() {
     c.w[pt::kCntClass2] = 80000, c.w[pt::kCntClass3] = 20000, c.w[pt::kCntLit] = 300000, c.w[pt::kCntShadowed] = 60000, c.w[pt::kCntWritten] = 830000, c.w[pt::kCntPaths] = 1660000, c.w[pt::kCntSkyHit] = 90000;
     c.w[pt::kCntFogBefore] = 1000 * 8, c.w[pt::kCntFogBeforeN] = 100, c.w[pt::kCntFogAfter] = 900 * 8, c.w[pt::kCntFogAfterN] = 100;
     c.w[pt::kHistAt + 64] = 300000;
+    c.w[pt::kCntLightPicks] = 700000, c.w[pt::kCntLightNone] = 11, c.w[pt::kCntLightRays] = 690000, c.w[pt::kCntEmissive] = 4321, c.w[pt::kCntBounceHit] = 500, c.w[pt::kCntBounceSun] = 400, c.w[pt::kCntBounceLight] = 300,
+    c.w[pt::kCntHitRecord] = 7, c.w[pt::kCntHitTexture] = 8, c.w[pt::kCntHitMean] = 9, c.w[pt::kCntGameLuma] = 5 * 8 * 100, c.w[pt::kCntGameN] = 100, c.w[pt::kCntFar3] = 50000, c.w[pt::kCntFar4] = 40000;
     pt::Snapshot s;
     s.frame = 600, s.frames_run = 77, s.mode = pt::Mode::kSun, s.width = 1707, s.height = 960, s.factor_used = 0.0654f, s.accumulated = 40, s.cap = 1024, s.held = 3, s.cube = true, s.sun_known = true;
+    s.lights = true, s.cands = 4, s.game_lamps = 3, s.grid_lights = 124, s.grid = true, s.list = true, s.di_aside = 9, s.bounce = true, s.hit_pipe = true, s.ambient_scale = 0.7f;
     s.sun_colour[0] = 12.7f, s.decode[0] = 1.0f, s.decode[1] = 1.0f, s.resets[1] = 1, s.resets[2] = 2;
     const std::string line = pt::status_line(s, c);
     for (const char* word : {"vk: rt path: sun, 1707x960", "frame 600", "10.0 % sky", "5.0 % lit with no guide", "2.0 % normal and roughness only", "83.0 % full guides", "60.0 % F0 0.04", "13.0 % order a guess",
                              "8.0 % a material's F0", "2.0 % a material's F0 not found", "sun read (colour 12.7", "cube found", "300000 sunlit unshadowed full-guide pixels (60000 shadowed)", "factor used 0.0654 (measured)",
                              "mean luminance 10 before the composite, 9 after (ratio 0.9000", "830000 pixels written", "1660000 rays", "90000 sky rays met a surface", "accumulated 40 of at most 1024", "3 frames held back",
-                             "first 1, camera 2"})
+                             "first 1, camera 2", "5.0 % over 0.999, 4.0 % over 0.9999", "mean luminance 5 over the covered pixels", "ambient scale 0.7", "lights on (4 candidates, 3 game lamps, 124 in the grid)", "700000 pixels with a light kept",
+                             "11 with candidates none of which reached them", "690000 shadow rays", "4321 pixels on an emitter's own surface", "stood aside 9 frames", "bounce on, hits by the game's textures: 500 rays met a surface (400 sun rays, 300 light rays; colour from a residual 7, a texture 8, the mean albedo 9)"})
         CHECK(word, line.find(word) != std::string::npos);
     s.cube = false, s.cube_why = "no lit draw this frame bound a cube", s.factor_knob = true, s.mode = pt::Mode::kProbe;
     const std::string line2 = pt::status_line(s, c);

@@ -54,6 +54,17 @@ struct Live {
     int settle = 2;            // (frames the camera must have stood before the picture shows)
     int log_frames = 60;       // (frames a line is logged every frame for, from the first the mode runs)
     bool reset = false;        // (a request: the accumulation restarts once)
+    // P2: the lights
+    bool lights = true;        // (the grid's lights and the game's lamps, by a reservoir with a shadow ray)
+    int cands = 4;             // (the reservoir's candidates, 1..8)
+    float light_gain = 1.0f;   // (the lights' gain, on top of their units)
+    // P3: the bounce
+    bool bounce = false;       // (the sky term's ray, where it meets a surface, brings that surface's light)
+    float bounce_gain = 1.0f;  // (the bounce's gain)
+    float bounce_ambient = 0.0f;   // (the share of the sky's ambient a bounce hit has besides the sun and the lights: 0 none)
+    int hit = 1;               // (the hit's colour from the game's textures: 0 off, 1 on, 2 on without the one-texture guess; needs RX_VK_RT_HIT=1)
+    int hit_steps = 128;
+    float hit_lod = 0.0f;
 };
 /// Whole-line word parser shared by the environment and the control file: name=value
 inline bool live_word(Live& l, const char* w) {
@@ -80,6 +91,15 @@ inline bool live_word(Live& l, const char* w) {
         float c[3];
         if (std::sscanf(v, "%f,%f,%f", &c[0], &c[1], &c[2]) == 3) std::memcpy(l.sky_color, c, sizeof c);
     } else if ((v = value("cone"))) l.cone_deg = num(v, 0.0f, 10.0f, l.cone_deg);
+    else if ((v = value("lights"))) l.lights = std::atoi(v) != 0;
+    else if ((v = value("cands"))) l.cands = std::min(std::max(std::atoi(v), 1), 8);
+    else if ((v = value("lightgain"))) l.light_gain = num(v, 0.0f, 1000.0f, l.light_gain);
+    else if ((v = value("bounce"))) l.bounce = std::atoi(v) != 0;
+    else if ((v = value("bouncegain"))) l.bounce_gain = num(v, 0.0f, 1000.0f, l.bounce_gain);
+    else if ((v = value("bounceamb"))) l.bounce_ambient = num(v, 0.0f, 100.0f, l.bounce_ambient);
+    else if ((v = value("hit"))) l.hit = std::min(std::max(std::atoi(v), 0), 2);
+    else if ((v = value("hitsteps"))) l.hit_steps = std::min(std::max(std::atoi(v), 0), 128);
+    else if ((v = value("hitlod"))) l.hit_lod = num(v, -4.0f, 8.0f, l.hit_lod);
     else if ((v = value("cap"))) l.cap = std::min(std::max(std::atoi(v), 1), 65535);
     else if ((v = value("settle"))) l.settle = std::min(std::max(std::atoi(v), 0), 600);
     else if ((v = value("log"))) l.log_frames = std::min(std::max(std::atoi(v), 0), 100000);
@@ -92,7 +112,9 @@ inline Live live_from_env() {
     l.mode = mode_from(std::getenv("RX_VK_RT_PT"));
     const struct { const char* env; const char* word; } map[] = {{"RX_VK_RT_PT_VIEW", "view"},       {"RX_VK_RT_PT_SUNGAIN", "sungain"},   {"RX_VK_RT_PT_SKY", "sky"},   {"RX_VK_RT_PT_FACTOR", "factor"},
                                                                   {"RX_VK_RT_PT_CALPCT", "calpct"},   {"RX_VK_RT_PT_SKYLEVEL", "skylevel"}, {"RX_VK_RT_PT_CONE", "cone"}, {"RX_VK_RT_PT_CAP", "cap"},
-                                                                  {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"}};
+                                                                  {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
+                                                                  {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
+                                                                  {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
         if (!e || !*e) continue;
@@ -149,10 +171,11 @@ struct Camera {
     float view[16]{}, eye[3]{}, scale[2]{};
     float sun[3]{}, sun_colour[3]{};
     uint32_t width = 0, height = 0;
+    uint32_t lights = 0;   // (a signature of the lights: the game's lamps, the grid's lights)
 };
-enum class Reset : uint8_t { kNone, kFirst, kCamera, kSun, kSize, kAsked };
+enum class Reset : uint8_t { kNone, kFirst, kCamera, kSun, kSize, kAsked, kLights };
 inline const char* reset_name(Reset r) {
-    static const char* const t[] = {"none", "first frame", "camera moved", "sun changed", "size changed", "asked"};
+    static const char* const t[] = {"none", "first frame", "camera moved", "sun changed", "size changed", "asked", "lights changed"};
     return t[static_cast<int>(r)];
 }
 inline bool same(float a, float b, float tol) { return std::fabs(a - b) <= tol * (1.0f + std::fabs(a) + std::fabs(b)); }
@@ -168,6 +191,7 @@ inline Reset reset_between(const Camera& was, const Camera& now, bool asked) {
         if (!same(was.scale[i], now.scale[i], 1e-5f)) return Reset::kCamera;
     for (int i = 0; i < 3; i++)
         if (!same(was.sun[i], now.sun[i], 1e-4f) || !same(was.sun_colour[i], now.sun_colour[i], 1e-3f)) return Reset::kSun;
+    if (was.lights != now.lights) return Reset::kLights;
     return Reset::kNone;
 }
 /// The picture shows once the camera has stood `settle` frames (the frames since a reset, counting from 0)
@@ -189,11 +213,23 @@ enum : uint32_t {
     kCntWritten,      // (pixels the picture was written to)
     kCntPaths,        // (rays traced: the sun's and the sky's)
     kCntSkyHit,       // (the sky ray met something: the sky is not seen there)
+    kCntFar3, kCntFar4,   // (depth over 0.999, over 0.9999: far pixels, where the sky's own pixels may be, though their depth is not 1)
+    kCntLightRays = 20,   // (P2: the reservoir's shadow rays)
+    kCntLightPicks,       // (pixels that had a light kept)
+    kCntLightNone,        // (pixels with candidates and none that reaches them)
+    kCntEmissive,         // (pixels on an emitter's own surface: the game's colour stays)
+    kCntBounceHit,        // (P3: bounce rays that met a surface and were shaded)
+    kCntBounceSun,        // (their sun rays)
+    kCntBounceLight,      // (their reservoir rays)
+    kCntGameLuma = 27, kCntGameN = 28,   // (the game's own lit colour's luminance summed over the covered pixels, x 8, and their number: the game's colour must not change with the mode)
+    kCntHitRecord = 29, kCntHitTexture = 30, kCntHitMean = 31,   // (hits by where the colour came from: a residual, a texture, the instance's mean albedo)
     kCntFogBefore = 16, kCntFogBeforeN = 17, kCntFogAfter = 18, kCntFogAfterN = 19,   // (the scene's colour's luminance over the opaque world, before and after the fog's composite, x 8, and the pixels)
     kHistAt = 32,     // (kClasses x kBins words)
-    kCntWords = 512,
+    kAmbHistAt = kHistAt + kClasses * kBins,   // (kBins words: on pixels the sun does not light, log2 of the game's lit luminance over the guide's albedo luminance: the irradiance over pi the game's ambient implies, in the picture's units)
+    kCubeHistAt = kAmbHistAt + kBins,          // (kBins words: on the same pixels, log2 of the cube's luminance along the normal at the blurriest level, decoded: what the sky gives a lit program's diffuse lookup)
+    kCntWords = kCubeHistAt + kBins,
 };
-static_assert(kHistAt + kClasses * kBins <= kCntWords, "the histograms fit");
+static_assert(kCntWords == 608 && kCntWords <= 640, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -225,34 +261,53 @@ struct Snapshot {
     float factor_used = 0.0f;   // (the factor the pass used: the measured one, or the knob's)
     bool factor_knob = false;
     uint32_t accumulated = 0, cap = 0;   // (the frames of the accumulation now)
-    uint32_t resets[6]{};                // (by Reset)
+    uint32_t resets[7]{};                // (by Reset)
     uint32_t held = 0;                   // (frames the picture was held back: the camera moved, or was not settled)
     bool cube = false;
     const char* cube_why = "";
-    float sun_colour[3]{}, decode[2]{}, ambient[3]{};
+    float sun_colour[3]{}, decode[2]{}, ambient[3]{}, ground[3]{}, ambient_scale = 0.0f;
     bool sun_known = false;
+    // P2, P3
+    bool lights = false;                 // (the reservoir runs)
+    int cands = 0;
+    uint32_t game_lamps = 0, grid_lights = 0, di_aside = 0;   // (the game's lamps in the list, the grid's lights, the frames the lantern pass stood aside)
+    bool grid = false, list = false;
+    bool bounce = false, hit_pipe = false;
+    const char* hit_why = "";
 };
+inline double mean_luma(const Counts& c, uint32_t sum_at, uint32_t n_at) { return c.w[n_at] ? static_cast<double>(c.w[sum_at]) / kLumaScale / c.w[n_at] : 0.0; }
 inline std::string status_line(const Snapshot& s, const Counts& c) {
-    char buf[1800];
+    char buf[4200];
     const uint64_t pixels = c.w[kCntPixels];
     const auto pct = [&](uint32_t n) { return pixels ? 100.0 * static_cast<double>(n) / static_cast<double>(pixels) : 0.0; };
     uint32_t total[kBins];
     add_classes(c, total);
-    const double fog_before = c.w[kCntFogBeforeN] ? static_cast<double>(c.w[kCntFogBefore]) / kLumaScale / c.w[kCntFogBeforeN] : 0.0;
-    const double fog_after = c.w[kCntFogAfterN] ? static_cast<double>(c.w[kCntFogAfter]) / kLumaScale / c.w[kCntFogAfterN] : 0.0;
-    std::snprintf(buf, sizeof buf,
-                  "vk: rt path: %s, %ux%u, frame %llu (the pass has run %llu frames); pixels %llu: %.1f %% sky, %.1f %% lit with no guide, %.1f %% normal and roughness only, %.1f %% full guides "
-                  "(%.1f %% F0 0.04 and the channel order proven, %.1f %% order a guess, %.1f %% a material's F0, %.1f %% a material's F0 not found); sun %s (colour %.4g %.4g %.4g), cube %s%s, decode s %.4g k %.4g; "
+    const double fog_before = mean_luma(c, kCntFogBefore, kCntFogBeforeN), fog_after = mean_luma(c, kCntFogAfter, kCntFogAfterN);
+    int at = std::snprintf(buf, sizeof buf,
+                  "vk: rt path: %s, %ux%u, frame %llu (the pass has run %llu frames); pixels %llu: %.1f %% sky (depth 1; %.1f %% over 0.999, %.1f %% over 0.9999), %.1f %% lit with no guide, %.1f %% normal and roughness only, %.1f %% full guides "
+                  "(%.1f %% F0 0.04 and the channel order proven, %.1f %% order a guess, %.1f %% a material's F0, %.1f %% a material's F0 not found); sun %s (colour %.4g %.4g %.4g), cube %s%s, decode s %.4g k %.4g, "
+                  "the game's hemisphere sky %.3g %.3g %.3g ground %.3g %.3g %.3g ambient scale %.4g; "
                   "calibration: %u sunlit unshadowed full-guide pixels (%u shadowed), ratio game/predicted p10 p25 p50 p75 p90 %s; all classes; class 0: %s, 1: %s, 2: %s, 3: %s; factor used %.4g (%s); "
+                  "the game's own lit colour: mean luminance %.5g over the covered pixels (it must not change with the mode); "
+                  "the game's ambient where the sun does not light: its lit luminance over the albedo's, p10 .. p90 %s, the cube's diffuse luminance along the normal %s; "
                   "fog: the opaque world's mean luminance %.5g before the composite, %.5g after (ratio %.4f over %u / %u pixels); "
-                  "picture: %u pixels written, %u rays, %u sky rays met a surface, accumulated %u of at most %u frames, %u frames held back; resets: first %u, camera %u, sun %u, size %u, asked %u",
+                  "picture: %u pixels written, %u rays, %u sky rays met a surface, accumulated %u of at most %u frames, %u frames held back; resets: first %u, camera %u, sun %u, size %u, asked %u, lights %u",
                   mode_name(s.mode), s.width, s.height, static_cast<unsigned long long>(s.frame), static_cast<unsigned long long>(s.frames_run), static_cast<unsigned long long>(pixels), pct(c.w[kCntSky]),
-                  pct(c.w[kCntNone]), pct(c.w[kCntShading]), pct(c.w[kCntFull]), pct(c.w[kCntClass0]), pct(c.w[kCntClass1]), pct(c.w[kCntClass2]), pct(c.w[kCntClass3]), s.sun_known ? "read" : "NOT READ",
-                  static_cast<double>(s.sun_colour[0]), static_cast<double>(s.sun_colour[1]), static_cast<double>(s.sun_colour[2]), s.cube ? "found" : "not found", s.cube ? "" : s.cube_why,
-                  static_cast<double>(s.decode[0]), static_cast<double>(s.decode[1]), c.w[kCntLit], c.w[kCntShadowed], quantiles_text(total).c_str(), quantiles_text(c.w + kHistAt).c_str(),
-                  quantiles_text(c.w + kHistAt + kBins).c_str(), quantiles_text(c.w + kHistAt + 2 * kBins).c_str(), quantiles_text(c.w + kHistAt + 3 * kBins).c_str(), static_cast<double>(s.factor_used),
-                  s.factor_knob ? "the knob" : "measured", fog_before, fog_after, fog_before > 0.0 ? fog_after / fog_before : 0.0, c.w[kCntFogAfterN], c.w[kCntFogBeforeN], c.w[kCntWritten], c.w[kCntPaths],
-                  c.w[kCntSkyHit], s.accumulated, s.cap, s.held, s.resets[1], s.resets[2], s.resets[3], s.resets[4], s.resets[5]);
+                  pct(c.w[kCntFar3]), pct(c.w[kCntFar4]), pct(c.w[kCntNone]), pct(c.w[kCntShading]), pct(c.w[kCntFull]), pct(c.w[kCntClass0]), pct(c.w[kCntClass1]), pct(c.w[kCntClass2]), pct(c.w[kCntClass3]),
+                  s.sun_known ? "read" : "NOT READ", static_cast<double>(s.sun_colour[0]), static_cast<double>(s.sun_colour[1]), static_cast<double>(s.sun_colour[2]), s.cube ? "found" : "not found",
+                  s.cube ? "" : s.cube_why, static_cast<double>(s.decode[0]), static_cast<double>(s.decode[1]), static_cast<double>(s.ambient[0]), static_cast<double>(s.ambient[1]), static_cast<double>(s.ambient[2]),
+                  static_cast<double>(s.ground[0]), static_cast<double>(s.ground[1]), static_cast<double>(s.ground[2]), static_cast<double>(s.ambient_scale), c.w[kCntLit], c.w[kCntShadowed],
+                  quantiles_text(total).c_str(), quantiles_text(c.w + kHistAt).c_str(), quantiles_text(c.w + kHistAt + kBins).c_str(), quantiles_text(c.w + kHistAt + 2 * kBins).c_str(),
+                  quantiles_text(c.w + kHistAt + 3 * kBins).c_str(), static_cast<double>(s.factor_used), s.factor_knob ? "the knob" : "measured", mean_luma(c, kCntGameLuma, kCntGameN),
+                  quantiles_text(c.w + kAmbHistAt).c_str(), quantiles_text(c.w + kCubeHistAt).c_str(), fog_before, fog_after, fog_before > 0.0 ? fog_after / fog_before : 0.0, c.w[kCntFogAfterN],
+                  c.w[kCntFogBeforeN], c.w[kCntWritten], c.w[kCntPaths], c.w[kCntSkyHit], s.accumulated, s.cap, s.held, s.resets[1], s.resets[2], s.resets[3], s.resets[4], s.resets[5], s.resets[6]);
+    if (at > 0 && static_cast<size_t>(at) < sizeof buf)
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "; lights %s (%d candidates, %u game lamps%s, %u in the grid%s): %u pixels with a light kept, %u with candidates none of which reached them, %u shadow rays, %u pixels on an emitter's own surface (the game's colour stays), "
+                      "the lantern lights' pass stood aside %u frames; bounce %s%s: %u rays met a surface (%u sun rays, %u light rays; colour from a residual %u, a texture %u, the mean albedo %u)",
+                      s.lights ? "on" : "off", s.cands, s.game_lamps, s.list ? "" : " (no list)", s.grid_lights, s.grid ? "" : " (no grid)", c.w[kCntLightPicks], c.w[kCntLightNone], c.w[kCntLightRays], c.w[kCntEmissive],
+                      s.di_aside, s.bounce ? "on" : "off", s.bounce ? (s.hit_pipe ? ", hits by the game's textures" : (std::string(", hits by the mean albedo (") + s.hit_why + ")").c_str()) : "", c.w[kCntBounceHit],
+                      c.w[kCntBounceSun], c.w[kCntBounceLight], c.w[kCntHitRecord], c.w[kCntHitTexture], c.w[kCntHitMean]);
     return buf;
 }
 

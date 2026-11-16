@@ -3,7 +3,7 @@
 // quantile push.pct taken (rt_pt_policy.h quantile: the first bin whose running sum reaches the share, its middle), and the factor the pass uses kept as an average in the logarithm
 // (rt_pt_policy.h smoothed: only where there are kMinPixels sunlit pixels at least). calib.v: 0 the factor, 1 the ratio measured this frame, 2 the pixels, 3.. the quantiles 0.1, 0.25, 0.5, 0.75, 0.9.
 layout(local_size_x = 96) in;
-layout(binding = 0, std430) readonly buffer Counts { uint c[512]; } counts;
+layout(binding = 0, std430) readonly buffer Counts { uint c[640]; } counts;
 layout(binding = 1, std430) buffer Calib { float v[16]; } calib;
 layout(push_constant) uniform P { float pct; float knob; uint min_pixels; uint pad; } pc;
 const int kBins = 96, kClasses = 4;

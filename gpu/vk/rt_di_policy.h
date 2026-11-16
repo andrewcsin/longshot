@@ -33,7 +33,7 @@ inline bool refused(int mode, const char* way, const char* guides) { return (mod
 inline bool refused(int mode) { return refused(mode, std::getenv("RX_VK_RT_DI_WAY"), std::getenv("RX_VK_RT_GUIDES")); }
 
 /// The game's lamp list (RX_VK_RT_LIGHTS) is read when its switch says so or bit 32 is on: the lights we make are in `rt::lights()` and the grid only with it
-inline bool lamp_list_wanted(bool switch_on, int mode) { return switch_on || (mode & kBit) != 0; }
+inline bool lamp_list_wanted(bool switch_on, int mode) { return switch_on || (mode & kBit) != 0 || (mode & 64) != 0; }   // (bit 64: the path-traced mode lights its pixels by the lamps and the grid)
 
 /// The term's strength. rt_light_radiance (shaders/rt_lights.glsl) is colour * attenuation * max(N . L, 0) / pi, the game's own lamp term before the albedo (lit-shader-lamps.md:
 /// `colour * att * N.L * albedo / pi`). The added term of global illumination is in the same units: "the game's whole diffuse ambient, as irradiance over pi, before the albedo"
@@ -234,11 +234,12 @@ inline float deferred_diffuse(float albedo, float radiance_sum) { return albedo 
 inline float deferred_specular(float lobe_sum, float strength) { return strength * lobe_sum * kInjectScale; }
 
 /// Why a frame has no term from the pass, or null when it has one (the status line's words)
-enum class Why : uint8_t { kNone, kOff, kNoGi, kNoLights, kNoDevice, kNoPipe, kNoTlas, kNoList, kNoImages, kNoViews, kNoBits, kNoGuides, kNoFog };
+enum class Why : uint8_t { kNone, kOff, kNoGi, kNoLights, kNoDevice, kNoPipe, kNoTlas, kNoList, kNoImages, kNoViews, kNoBits, kNoGuides, kNoFog, kPath };
 inline const char* why_text(Why w) {
     switch (w) {
     case Why::kNone: return nullptr;
     case Why::kOff: return "switched off (di=0)";
+    case Why::kPath: return "the path-traced mode lit the covered pixels with these lights this frame";
     case Why::kNoGi: return "global illumination made no frame (the game's own picture is shown, or there is no scene)";
     case Why::kNoLights: return "no lights in the grid";
     case Why::kNoDevice: return "the device does not trace";

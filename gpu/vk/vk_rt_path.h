@@ -14,6 +14,9 @@ bool wanted();
 /// At the fog's composite into the scene (vk_rt_guides.cpp guides_before_draw, before the lantern lights' deferred pass, which adds on top of the picture until the sun and the lights are one picture, P2),
 /// with this frame's guides: the pass runs, outside a render pass (ended here)
 void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& guides);
+/// The path-traced picture of this frame lights its pixels with the grid's lights and the game's lamps (bit 64, lights on, the picture shown): the lantern lights' deferred pass stands aside (vk_rt_di.cpp
+/// deferred_at_fog), it would add the same light on top. Counted by the status line
+bool replaces_lanterns();
 /// Every draw's top (vk_rt_guides.cpp guides_before_draw): the first draw into the scene after the fog's composite is where the fog's effect on the colour is measured (outside a render pass: ended here)
 void after_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
 /// A lit draw's bindings: the light block (the sun's colour, the cube's decode) and the environment cube are read once a frame (called from vk_draw.cpp beside the lamp list's note)

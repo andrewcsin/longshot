@@ -1,0 +1,64 @@
+--- a/nx2/build.py
++++ b/nx2/build.py
+@@ -1063,9 +1063,47 @@
+     return largest
+
+
++# LONGSHOT_CHUNK_OPT ("", the default: the levels as they are): "all" compiles every lifted chunk at -O2 with the light
++# flags off, or a file of lifted function names (one f_ a line) compiles every chunk that defines one of them so. A chunk's
++# object key names its flags, so a -O2 chunk is never taken for its -O1 object. The hot pieces keep their RX_HOT_OPT either way
++CHUNK_OPT_O2 = None
++
++
++def chunk_opt_o2(gen):
++    """The lifted chunks LONGSHOT_CHUNK_OPT sends to -O2 (the light flags off with it): every one ("all"), or the ones a file
++    names — a code_*.c a line, or f_ names one a line for the chunks defining them (a definition is the lift's own head line,
++    lifted_c.HEAD_BYTES, so the calls of other chunks never count); None: the levels as they are. The scan reads each chunk once,
++    as the build reads them anyway for its memory estimate"""
++    raw = os.environ.get("LONGSHOT_CHUNK_OPT", "").strip()
++    if not raw or raw.lower() in ("0", "false", "off", "no"):
++        return None
++    if raw.lower() == "all":
++        return "*"
++    want, chunks = set(), set()
++    with open(raw, encoding="utf-8", errors="replace") as f:
++        for line in f:
++            n = line.strip()
++            if n.startswith("code_"):
++                chunks.add(n)
++            elif n:
++                want.add(n.encode())
++    if want:
++        for name in sorted(x for x in os.listdir(gen) if x.startswith("code_") and x.endswith(".c")):
++            if name in chunks:
++                continue
++            with open(os.path.join(gen, name), "rb") as f:
++                text = f.read()
++            if any(m.group(1) in want for m in lifted_c.HEAD_BYTES.finditer(text)):
++                chunks.add(name)
++    return chunks
++
++
+ def lifted_flags(src, fl, deps, bar_kb):
+     """A lifted chunk's flags: fl, or fl + LIGHT_FLAGS (light_passes_kb). A kept file that is not on disk gets the flags whose
+-    part its list recorded (so the kept objects still fit)"""
++    part its list recorded (so the kept objects still fit). LONGSHOT_CHUNK_OPT lifts whole chunks to -O2, the light flags off"""
++    o2 = CHUNK_OPT_O2
++    if o2 is not None and (o2 == "*" or os.path.basename(src) in o2):
++        return [("-O2" if f == "-" + OPT else f) for f in fl]
+     if bar_kb is None:
+         return fl
+     light = fl + LIGHT_FLAGS
+@@ -1538,6 +1576,12 @@
+             print("the list of the kept translation is empty or from another translation: translating the game again", flush=True)
+             return KEPT_STALE
+         chunks = sorted(os.path.basename(s) for s in KEPT)
++    global CHUNK_OPT_O2
++    CHUNK_OPT_O2 = chunk_opt_o2(gen)
++    if CHUNK_OPT_O2 == "*":
++        print("build: LONGSHOT_CHUNK_OPT=all: every lifted chunk (%d) at -O2" % len(chunks), flush=True)
++    elif CHUNK_OPT_O2:
++        print("build: LONGSHOT_CHUNK_OPT: %d lifted chunks at -O2: %s" % (len(CHUNK_OPT_O2), " ".join(sorted(CHUNK_OPT_O2))), flush=True)
+     srcs = [os.path.join(gen, c) for c in chunks]
+     host_srcs = []
+     srcs += [os.path.join(gen, f) for f in ("a64_table.c", "a64_hooks.c", "a64_suyu.c")] + \

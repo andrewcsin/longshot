@@ -381,7 +381,7 @@ At half the scene's size, before the first lit draw: `rt_gi_trace.comp` (1 cosin
 and a 16-step depth march, the nearer hit counting; a hit's light is the frame before's lit colour where it was on
 screen, else a world-space cache of what that place shone with when last seen, a hashed grid of half-metre cells by
 facing, 16 MB, forgotten over 30 s; back faces and misses bring nothing; rays reach 8 m; a hit within 15 cm of the ray's start, fading in by 30 cm, counts for neither light nor cover, so a clump such as hair cards or a fern's fronds does not light itself with its own sunlit colour: `RX_VK_RT_GI_SELF`), `rt_gi_temporal.comp` (32
-frames), `rt_gi_atrous.comp` (4 steps of 3 x 3 taps; `RX_VK_RT_GI_KERNEL=5` for 5 x 5), region means by blits, and `rt_gi_upsample.comp` to the scene's size. The lit
+frames; a pixel with under 3 frames of history, a character's hair above all, takes the mean of this frame's rays round it on the same surface, so a lone ray that escapes the hair's clump is not a bright speck), `rt_gi_atrous.comp` (4 steps of 3 x 3 taps; `RX_VK_RT_GI_KERNEL=5` for 5 x 5), region means by blits, and `rt_gi_upsample.comp` to the scene's size (each of the four texels by its plane's nearness plus a floor of 0.02, so a pixel none of them fits, hair again, blends them rather than taking one at random). The lit
 colour is kept before the fog's composite by `rt_gi_capture.comp`, so light bounces again over the frames. A hit's own
 sun ray is traced only where neither the screen nor the cache knows the hit.
 

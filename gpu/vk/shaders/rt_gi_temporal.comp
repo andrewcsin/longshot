@@ -100,7 +100,28 @@ void main() {
     } else {
         frames = 0.0;
     }
+    // (no history, or one or two frames of it: a surface seen afresh, or one that moves by itself, a character's hair
+    // above all, whose cards fail the depth and normal tests every frame. Its one ray is then all it has, and among cards
+    // that send nothing (the rays that end on their own clump count for nothing: rt_gi_trace.comp) the one that escapes
+    // to the room was a bright speck on the hair, a new one each frame (Link's hair in Dodongo's Cavern by the fairy's
+    // light, 2026-11-16). So such a pixel takes the mean of this frame's rays round it on the same surface, its own among
+    // them, 5 x 5 texels two apart: a speck is spread over its neighbours, light they share stays. Frames: 0 without
+    // history; with one or two frames of it a speck still weighed a half or a third. A surface with history gathers its
+    // rays as before)
+    vec4 fresh = now;
+    if (frames < 3.0 && fb.eye.w > 0.0) {
+        vec4 m = vec4(0.0);
+        float n = 0.0;
+        for (int y = -2; y <= 2; y++)
+            for (int x = -2; x <= 2; x++) {
+                const ivec2 q = clamp(g + ivec2(x, y) * 2, ivec2(0), hs - 1);
+                const vec4 nq = texelFetch(gbuf, q, 0);
+                if (nq.w >= 1.0 || abs(view_depth(nq.w) - vd) > 0.1 * vd + 0.05) continue;
+                m += texelFetch(raw, q, 0), n += 1.0;
+            }
+        if (n > 0.0) fresh = m / n;
+    }
     const float count = min(frames + 1.0, max(fb.tune.y, 1.0));
-    imageStore(history, g, mix(kept, now, 1.0 / count));
+    imageStore(history, g, mix(kept, fresh, 1.0 / count));
     imageStore(frames_now, g, vec4(count));
 }

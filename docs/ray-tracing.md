@@ -453,7 +453,8 @@ from roughness 0.2. The dither is fixed to the pixel, so nothing changes frame t
 rays through quad subgroup swaps (`RX_VK_RT_REFL_SHARE`, 2 by default): for the material-`F0` class each pixel traces 2
 rays and the 2 x 2 quad averages them, which smooths rough armour without a temporal filter (as steady frame to frame as
 the game's own on Kakariko's guard), and a single-ray pixel takes the quad leader's answer when they are on the same
-surface. A device without quad operations in fragment shaders gets no reflections (the log says so). Without opacity
+surface and its vector is within two pixels' angle of the leader's (more on a rough surface, by half its blur lobe), so
+rippled water traces every pixel instead of drawing 2 x 2 tiles (`RX_VK_RT_REFL_SHARE=3`: the old 18-degree test). A device without quad operations in fragment shaders gets no reflections (the log says so). Without opacity
 micromaps the rays leave the cut classes out (mask `0x85` in place of `0x97`), as GI does.
 
 Shown: ten water surfaces (Lake Hylia, Zora's River, Zora's Fountain, Zora's Domain's pool, the Market's fountain,

@@ -242,6 +242,9 @@ void rt_refl_main() {
     const vec4 h = rf.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, gl_FragCoord.z * 2.0 - 1.0, 1.0);
     const vec3 p = h.xyz / h.w;
     const vec3 face = cross(dFdx(p), dFdy(p));
+    // (the angle between the view rays of two pixels side by side: how far apart a mirror's vectors are on a flat surface)
+    const vec3 view_dir = normalize(p - rf.eye.xyz);
+    const float pixel_angle = max(length(dFdx(view_dir)), length(dFdy(view_dir)));
     if (rf.eye.w == 0.0) return;
     const int view = rf.flags.x;
     const ivec2 texel = ivec2(gl_FragCoord.xy);
@@ -288,8 +291,14 @@ void rt_refl_main() {
     // the same surface (its vector and distance close). One ray a pixel: the quad's first pixel (even x and y) traces and
     // the others take its answer, so a quarter of the rays (pairs: half); one that cannot take it traces its own. Several
     // rays (the material-F0 class's cone): each pixel traces its own and the answers of the quad are averaged, four times
-    // the rays for the grain of the cone without one more traced)
-    const int share_mode = rf.count.w;
+    // the rays for the grain of the cone without one more traced). A pixel takes the first pixel's answer only when their
+    // vectors are within two pixels' angle, or within half the lobe a rough surface blurs over anyway: the answer is then
+    // off by no more than shows. A rippled or bumpy smooth surface turns its vectors far more than that from one pixel to the
+    // next, and an answer taken there draws the quad as one block: a mosaic of 2 x 2 tiles over shallow water (mode 3: the
+    // wide test that drew it, for comparison)
+    const bool wide = rf.count.w == 3;
+    const int share_mode = wide ? 2 : rf.count.w;
+    const float take_by = wide ? 2.0 : max(2.0 * pixel_angle, 0.5 * rough * rough * rf.tune.w) + 1e-4;
     bool ok_h = false, ok_v = false, ok_d = false, take = false;
     const bool odd_x = (int(gl_FragCoord.x) & 1) != 0, odd_y = (int(gl_FragCoord.y) & 1) != 0;
     if (share_mode != 0) {
@@ -301,9 +310,11 @@ void rt_refl_main() {
         ok_v = abs(mv.x - me.x) < 0.5 && abs(abs(mv.y - me.y) - 1.0) < 0.5 && mv.w == me.w && abs(mv.z - far) < near && dot(rv, r) > 0.95;
         ok_d = abs(abs(md.x - me.x) - 1.0) < 0.5 && abs(abs(md.y - me.y) - 1.0) < 0.5 && md.w == me.w && abs(md.z - far) < near && dot(rd, r) > 0.95;
         if (share_mode == 1) ok_v = ok_d = false;
-        if (rays == 1)
-            take = share_mode == 1 ? odd_x && ok_h
-                                   : (odd_x && !odd_y && ok_h) || (!odd_x && odd_y && ok_v) || (odd_x && odd_y && ok_d);
+        if (rays == 1) {
+            const bool near_h = ok_h && length(rh - r) < take_by, near_v = ok_v && length(rv - r) < take_by, near_d = ok_d && length(rd - r) < take_by;
+            take = share_mode == 1 ? odd_x && near_h
+                                   : (odd_x && !odd_y && near_h) || (!odd_x && odd_y && near_v) || (odd_x && odd_y && near_d);
+        }
     }
     if (take) {
         found = vec4(0.0);

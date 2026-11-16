@@ -170,9 +170,9 @@ uint32_t slot_for(const nvn_tex* t, const nvn_view* v, bool has_view, uint64_t f
     uint32_t answer = rt_hitrec::kNoSlot;
     s.counts.resolved++;
     Texture* tex = texture_get(t, false);   // (the image if there is one: never an upload)
-    // (resident only: uploaded, not rendered by the GPU, a plain 2D texture of one sample. A sparse array is borrowed too: the game's draws made its layers resident,
+    // (resident only: uploaded, not rendered by the GPU, a plain 2D texture of one sample. `cube` is CUBE_COMPATIBLE, which every square array has: not a reason, a 2D array view of it is as good. A sparse array is borrowed too: the game's draws made its layers resident,
     // and a sampled read of a tile that is not is a zero or undefined, not a fault)
-    const char* why = !tex ? "no image (not made, or a format with no Vulkan one)" : !tex->uploaded ? "not uploaded" : tex->gpu_written ? "written by the GPU" : tex->cube ? "a cube" :
+    const char* why = !tex ? "no image (not made, or a format with no Vulkan one)" : !tex->uploaded ? "not uploaded" : tex->gpu_written ? "written by the GPU" :
                       tex->type != VK_IMAGE_TYPE_2D ? "not a 2D image" : tex->samples != VK_SAMPLE_COUNT_1_BIT ? "multisampled" : tex->depth != 1 ? "a volume" : nullptr;
     if (!why) {
         const VkImageView view = texture_view(tex, t, has_view ? v : nullptr, VK_IMAGE_VIEW_TYPE_2D_ARRAY, ViewUse::Sample);

@@ -151,7 +151,7 @@ def main():
     for feature in ("descriptorBindingPartiallyBound", "descriptorBindingSampledImageUpdateAfterBind", "descriptorBindingUpdateUnusedWhilePending", "runtimeDescriptorArray",
                     "shaderSampledImageArrayNonUniformIndexing", "bufferDeviceAddress", "shaderInt64"):
         need(feature in bind, "vk_rt_bindless.cpp does not check " + feature)
-    need("texture_get(t, false)" in bind and "texture_get(t, true)" not in bind and "!tex->uploaded ? \"not uploaded\" : tex->gpu_written ?" in bind and "tex->sparse ?" not in bind.split("const char* why")[1].split("if (!why)")[0],
+    need("texture_get(t, false)" in bind and "texture_get(t, true)" not in bind and "!tex->uploaded ? \"not uploaded\" : tex->gpu_written ?" in bind and "tex->cube" not in bind.split("const char* why")[1].split("if (!why)")[0] and "tex->sparse ?" not in bind.split("const char* why")[1].split("if (!why)")[0],
          "the table borrows: texture_get(false), only what is resident")
     need("(base & 3)" in hrec, "a buffer whose address is not a multiple of 4 is refused")
     # the build script and its headers
@@ -196,6 +196,7 @@ def main():
     calls = [i for i, line in enumerate(lines) if "hrec::" in line]
     expected = ["hrec::Uv tex_uv;", "hrec::wanted()) hrec::lit_draw(gh, s, p);", "hrec::wanted() && alpha && S.mesh_uv && S.mesh_tex)", "hrec::card_capture(", "hrec::mode_of(v)", "hrec::wanted()) n.tex_uv = hrec::uv_of(s);", "hrec::wanted()) hrec::begin(frame);", "if (hrec::wanted())   //", "hrec::place(",
                 "n.skinned ? hrec::kSkinned", "hrec::wanted()) hrec::mesh(", "hrec::wanted()) hrec::mesh(", "hrec::wanted()) hrec::flush(cmd, count);",
+                "hrec::is_mode(dm) && !getenv(\"RX_VK_RT_DEBUG_MASK\")",
                 "return hrec::debug("]
     need(len(calls) == len(expected), "the scene's hooks changed: %d lines name hrec::, %d expected" % (len(calls), len(expected)))
     for i, e in zip(calls, expected):

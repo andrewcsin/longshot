@@ -79,6 +79,8 @@ struct NoColour {
     uint32_t state = 0, why = 0, ntex = 0;
     bool lit_seen = false, unlit = false;
     uint8_t types[4] = {};
+    uint32_t masks = 0;      // (the instance masks seen, ORed)
+    uint64_t geo = 0;        // (the last record's geometry hash)
 };
 /// A game texture borrowed for a recipe's sample: the copies the bindless table's slot_for is asked by (the table keeps what it was asked by the address, for the frame)
 struct TexCopy {
@@ -184,6 +186,9 @@ uint32_t slot_of(State& S, uint32_t handle) {
     if (fresh) {
         t.ok = texture_of(static_cast<int>(id), &t.tex, &t.view, &t.has_view);
         if (t.ok) t.slot = bindless::slot_for(&t.tex, &t.view, t.has_view, S.frame);
+        static std::unordered_set<uint32_t> told;   // (a handle that got no slot by a way bindless::slot_for does not tell: once each)
+        if (t.slot == rt_hitrec::kNoSlot && told.size() < 100 && told.insert(id).second)
+            logf("vk: rt hit: texture handle #%u got no slot: %s", id, !t.ok ? "texture_of finds no texture of that handle (not registered yet, or its view is not known)" : "the table refused it (told above by rt bindless, or the table is not prepared yet)");
     }
     return t.slot;
 }
@@ -355,7 +360,10 @@ void lit_draw(uint64_t geo, const NvnState& s, const Program& p) {
                 l.ntex = static_cast<uint32_t>(st.info.texture_descriptors.size());
                 for (uint32_t i = 0; i < 4 && i < l.ntex; i++) l.types[i] = static_cast<uint8_t>(st.info.texture_descriptors[i].type);
             }
-        ground_of(s, p, S.frame, l.ground);   // (the ground's own material: its lit programs have no recipe a hit can run, the layer is read from the map per pixel)
+        const Ground kept = l.ground;
+        ground_of(s, p, S.frame, l.ground);
+        // (a patch is drawn again with other programs, the holes' stage of Kokiri's among them, which has the map and no albedo: it must not take the lit program's material away)
+        if (!l.ground.ok && kept.ok && recipe::use_raw(kept.entry, kept.gen, S.frame)) l.ground = kept;   // (the ground's own material: its lit programs have no recipe a hit can run, the layer is read from the map per pixel)
         l.use = recipe::use_of(s, p, S.frame);   // (the program's recipe, folded with this draw's words)
         for (uint32_t k = 0; k < l.use.nstreams; k++) l.streams[k] = stream_of(s, l.use.stream_loc[k]);
         S.lit[geo] = l;
@@ -446,7 +454,7 @@ void place(uint32_t instance, const Draw& d) {
     const rt_hitrec::Rec made = rt_hitrec::make(in);
     if (rt_hitrec::kind_of(made) == rt_hitrec::kKindUvOnly && rt_hitrec::why_of(made) == rt_hitrec::kWhyNoColour && S.no_colour.size() < 4096) {   // (yellow in hitc)
         NoColour& n = S.no_colour[in.program];
-        n.n++, n.state = rt_hitrec::rstate_of(made), n.why = rt_hitrec::rwhy_of(made), n.lit_seen = l != nullptr, n.unlit = l && l->use.unlit, n.ntex = l ? l->ntex : 0;
+        n.n++, n.masks |= d.mask, n.geo = d.geo, n.state = rt_hitrec::rstate_of(made), n.why = rt_hitrec::rwhy_of(made), n.lit_seen = l != nullptr, n.unlit = l && l->use.unlit, n.ntex = l ? l->ntex : 0;
         if (l) std::memcpy(n.types, l->types, sizeof n.types);
     }
     set_record(S, instance, made);
@@ -525,8 +533,8 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
         std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.second.n > b.second.n; });
         for (size_t i = 0; i < top.size() && i < 10; i++) {   // (the programs of the records with a coordinate and no colour texture, which hitc draws yellow)
             const NoColour& n = top[i].second;
-            logf("vk: rt hit: no colour texture, #%zu: program %016llx, %llu records in 600 frames; recipe state %u (%s), %s; %s, %u fragment textures, types of the first %u %u %u %u", i + 1,
-                 static_cast<unsigned long long>(top[i].first), static_cast<unsigned long long>(n.n), n.state,
+            logf("vk: rt hit: no colour texture, #%zu: program %016llx (geometry %016llx, instance masks %#x), %llu records in 600 frames; recipe state %u (%s), %s; %s, %u fragment textures, types of the first %u %u %u %u", i + 1,
+                 static_cast<unsigned long long>(top[i].first), static_cast<unsigned long long>(n.geo), n.masks, static_cast<unsigned long long>(n.n), n.state,
                  n.state == rt_hitrec::kRFallback || n.state == rt_hitrec::kRRefused ? rt_recipe::why_text(n.why) : "no recipe made", n.unlit ? "unlit" : "lit",
                  n.lit_seen ? "a lit draw of its geometry was seen" : "no lit draw of its geometry was seen", n.ntex, n.types[0], n.types[1], n.types[2], n.types[3]);
         }

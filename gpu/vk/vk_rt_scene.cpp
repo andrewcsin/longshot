@@ -3332,7 +3332,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
             hrec::place(static_cast<uint32_t>(instances.size() - 1),
                         {n.tex_uv, n.g.ibuf, n.g.count, n.g.base_vertex, n.g.itype, n.skinned ? hrec::kSkinned : n.terrain ? hrec::kTerrain : hrec::kStatic,
-                         n.c.format && n.c.format != kHoles && !n.skinned ? n.c.m : nullptr, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g)), n.program, GeoHash{}(n.g)});
+                         n.c.format && n.c.format != kHoles && !n.skinned ? n.c.m : nullptr, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g)), n.program, GeoHash{}(n.g), in.mask});
         if (S.log_frame)   // (a logged frame: every instance, to see what stays out of view)
             logf("vk: rt scene placed: prog %016llx %u idx mask %#x %s%s%s%s%s kept %u at %.2f %.2f %.2f geo %016llx vb %llx ib %llx bv %d rot %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f",
                  (unsigned long long)n.program, n.g.count, in.mask, n.skinned ? "skinned " : "", n.terrain ? "terrain " : "",
@@ -4706,6 +4706,7 @@ void scene_after_draw(VkCommandBuffer cmd, const NvnState&, const Program& p, co
     static const uint32_t cull = getenv("RX_VK_RT_DEBUG_MASK") ? (uint32_t)strtoul(getenv("RX_VK_RT_DEBUG_MASK"), nullptr, 0) & 0xff : 0xff;
     pc.mask = S.debug_now.load(std::memory_order_relaxed) >= 0 ? S.debug_mask.load(std::memory_order_relaxed) : cull;
     end_pass(cmd);
+    if (hrec::is_mode(dm) && !getenv("RX_VK_RT_DEBUG_MASK") && S.debug_now.load(std::memory_order_relaxed) < 0) pc.mask = kOpaque | kCutout | kSkinned | kFoliage | kLate;   // (ours, not #727's: the textured hit views take what the camera sees, not the shadow casters and blockers: they have no lit draw, so no colour)
     if (hrec::is_mode(dm)) return hrec::debug(cmd, tlas, S.point, dv, cv, &pc, at.width, at.height);   // (RX_VK_RT_HIT: vk_rt_hitrec.h)
     GprofSpan gp(cmd, "rt scene: the debug picture");
     VkWriteDescriptorSetAccelerationStructureKHR wa{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};

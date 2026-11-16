@@ -42,6 +42,7 @@ struct Draw {
     census::Pick colour;                 // (the scene's colour texture for the geometry, null when none)
     uint64_t program = 0;                // (the draw's program key)
     uint64_t geo = 0;                    // (the draw's geometry's hash, the scene's GeoHash: what the lit draw's values are found by)
+    uint32_t mask = 0;                   // (the instance's mask in the top level, vk_rt.h: what the draw is to the rays)
 };
 
 /// A lit draw's program and the values its stages read (the scene's material_note, with its geometry's hash): the depth pre-pass's draw of the same geometry

@@ -58,12 +58,19 @@ static ::auto_settings::Hardware detect(const Props& p) {
 @DETECT@
     return hw;
 }
+static void steamdeck_env(const char* v) {   // (setenv and unsetenv are POSIX: on Windows an empty value removes it)
+#ifdef _WIN32
+    _putenv_s("SteamDeck", v ? v : "");
+#else
+    if (v) setenv("SteamDeck", v, 1); else unsetenv("SteamDeck");
+#endif
+}
 static int fails;
 static void check(const char* what, int type, const char* name, const char* steamdeck, int handheld, int tier, unsigned vram) {
     // (handheld -1: either; an integrated GPU is Minimum whichever)
     Props p{type, {}, 0x1002};
     std::snprintf(p.deviceName, sizeof p.deviceName, "%s", name);
-    if (steamdeck) setenv("SteamDeck", steamdeck, 1); else unsetenv("SteamDeck");
+    steamdeck_env(steamdeck);
     ::auto_settings::Hardware hw = detect(p);
     hw.vram_mb = vram, hw.ram_mb = 32768, hw.mesh_native = true;
     const ::auto_settings::Choice c = ::auto_settings::choose(hw);

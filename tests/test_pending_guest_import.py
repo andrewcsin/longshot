@@ -24,8 +24,11 @@ def main():
 #include <mutex>
 #include <vector>
 
+#include "gpu/vk/import_reach.h"
+
 struct Pool { uint64_t lo, hi, memory; };
 std::map<uint64_t, Pool> imported;
+import_reach::Reach live_reach;   // (vk_memory.cpp keeps it with imported: imported_add, imported_take)
 std::deque<decltype(imported)::node_type> retired_pools, evicted_pools;
 std::mutex pools_mu, bg_mu;
 std::map<uint64_t, uint64_t> bg_inflight;
@@ -59,7 +62,7 @@ int main() {
         cpp = Path(tmp) / "check.cpp"
         exe = Path(tmp) / "check.exe"
         cpp.write_text(fixture, encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++17", str(cpp), "-o", str(exe)], check=True)
+        subprocess.run([args.cxx, "-std=c++20", "-I", str(ROOT), str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], cwd=tmp, check=True)
 
 

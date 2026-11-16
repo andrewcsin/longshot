@@ -114,6 +114,20 @@ uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uin
 
 namespace mkwvk::rt {
 
+// (vk_rt.h's makers' helpers: here, after vk_work.h, as no header calls vkDestroy*)
+TempSetLayout::~TempSetLayout() {
+    if (set) vkDestroyDescriptorSetLayout(dev.device, set, nullptr);
+}
+void unmake(VkPipeline& p) {
+    if (p) vkDestroyPipeline(dev.device, p, nullptr), p = VK_NULL_HANDLE;
+}
+void unmake(VkPipelineLayout& l) {
+    if (l) vkDestroyPipelineLayout(dev.device, l, nullptr), l = VK_NULL_HANDLE;
+}
+void unmake(VkSampler& s) {
+    if (s) vkDestroySampler(dev.device, s, nullptr), s = VK_NULL_HANDLE;
+}
+
 int mode() {
     // (RX_VK_RT over the Graphics tab's Ray tracing rows, vk_menu.h opts.rt_*: those are loaded by menu_init, before the
     // device is made and its extensions chosen, the first call. Read once: every part decides at the start)

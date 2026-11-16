@@ -41,20 +41,12 @@ struct TempSetLayout {
     TempSetLayout() = default;
     TempSetLayout(const TempSetLayout&) = delete;
     TempSetLayout& operator=(const TempSetLayout&) = delete;
-    ~TempSetLayout() {
-        if (set) vkDestroyDescriptorSetLayout(dev.device, set, nullptr);
-    }
+    ~TempSetLayout();   // (vk_rt_scene.cpp: a header calls no vkDestroy*, tests/test_recorder_sync.py)
 };
-/// What a part's maker made before a later step failed, destroyed, each handle set back to none
-inline void unmake(VkPipeline& p) {
-    if (p) vkDestroyPipeline(dev.device, p, nullptr), p = VK_NULL_HANDLE;
-}
-inline void unmake(VkPipelineLayout& l) {
-    if (l) vkDestroyPipelineLayout(dev.device, l, nullptr), l = VK_NULL_HANDLE;
-}
-inline void unmake(VkSampler& s) {
-    if (s) vkDestroySampler(dev.device, s, nullptr), s = VK_NULL_HANDLE;
-}
+/// What a part's maker made before a later step failed, destroyed, each handle set back to none (vk_rt_scene.cpp)
+void unmake(VkPipeline& p);
+void unmake(VkPipelineLayout& l);
+void unmake(VkSampler& s);
 inline void unmake(VkBuffer& b, VmaAllocation& m) {
     if (b) destroy_buffer(b, m);
     b = VK_NULL_HANDLE, m = nullptr;

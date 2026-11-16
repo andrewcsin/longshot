@@ -320,7 +320,7 @@ static void deliver_owner_msg(FzIn *f) {
         n = coop_owner_owners_pack(b, sizeof b, &w);
     } else {
         CoopOwnerCtl c = {(uint8_t)type, area, id, epoch, 0};
-        c.arg = type == COOP_OWNER_CLAIM ? fz_u8(f) % 6 : type == COOP_OWNER_ACK ? fz_u8(f) & 1 : 0;
+        c.arg = type == COOP_OWNER_CLAIM ? fz_u8(f) % (COOP_CLAIM_FLOOR + 1u) : type == COOP_OWNER_ACK ? fz_u8(f) & 1 : 0;
         n = coop_owner_ctl_pack(b, sizeof b, &c);
     }
     if (!n) return;
@@ -499,10 +499,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     }
     tick_ms = 50;
     for (unsigned t = 0; t < 40000; t += 50) step(50), answer_asks();   // 40 simulated seconds: three rounds of digest comparison and every silence there can be
-    // The exact comparison below is on with FZ_WORLD_CONVERGE=1 (tests/test_coop_fuzz.py --replay shows each): the first inputs it found are open
-    // questions about the engines (an object listed by a game that stays without an owner after 40 s; see reports/PortWorldEngine.md), not
-    // something to hide in a default run that must be steady. Every check above, on every tick, is always on.
-    if (taint || !getenv("FZ_WORLD_CONVERGE")) return 0;
+    // The exact comparison below is on by default; FZ_WORLD_CONVERGE=0 skips it (to look past one finding for another while it is being
+    // fixed). Every check above, on every tick, is always on.
+    const char *converge = getenv("FZ_WORLD_CONVERGE");
+    if (taint || (converge && !strcmp(converge, "0"))) return 0;
     for (unsigned k = 1; k <= KEYS; k++) {
         int owner = 0, ready = 0;
         uint32_t epoch = 0;

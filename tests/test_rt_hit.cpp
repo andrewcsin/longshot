@@ -105,6 +105,26 @@ int main() {
     CHECK("words of a level", rt_hit::words_of(3) == 2 && rt_hit::words_of(4) == 8 && rt_hit::words_of(5) == 32);
     std::printf("words %u %u %u\n", rt_hit::words_of(3), rt_hit::words_of(4), rt_hit::words_of(5));
 
+    // 4b. the level a cut-out is baked at: a small draw a level finer while the arena has room, never when the level is forced, and the budget's weights
+    CHECK("a card is baked a level finer", rt_hit::pick_level(4, false, 2, 0, 1000) == 5);
+    CHECK("up to the fine limit", rt_hit::pick_level(4, false, rt_hit::kFineTris, 100, 1000) == 5);
+    CHECK("past it the base level", rt_hit::pick_level(4, false, rt_hit::kFineTris + 1, 0, 1000) == 4);
+    CHECK("a full arena the base level", rt_hit::pick_level(4, false, 2, 625, 1000) == 4 && rt_hit::pick_level(4, false, 2, 624, 1000) == 5);
+    CHECK("a forced level stands", rt_hit::pick_level(4, true, 2, 0, 1000) == 4 && rt_hit::pick_level(3, true, 2, 0, 1000) == 3);
+    CHECK("the finest base is the finest", rt_hit::pick_level(5, false, 2, 0, 1000) == 5);
+    CHECK("no overflow in a big arena", rt_hit::pick_level(4, false, 2, 0xffffffffu, 0xffffffffu) == 4);
+    CHECK("weights", rt_hit::weight_of(5, 4) == 4 && rt_hit::weight_of(4, 4) == 1 && rt_hit::weight_of(3, 4) == 1 && rt_hit::weight_of(5, 3) == 16);
+    // the census's classes by mask (vk_rt.h's values)
+    CHECK("classes", rt_hit::class_of(0x01) == 0 && rt_hit::class_of(0x02) == 1 && rt_hit::class_of(0x04) == 2 && rt_hit::class_of(0x88) == 3 &&
+                         rt_hit::class_of(0x08) == 3 && rt_hit::class_of(0x10) == 4 && rt_hit::class_of(0x20) == 5 && rt_hit::class_of(0x40) == 6 &&
+                         rt_hit::class_of(0x80) == 7 && rt_hit::class_of(0) == 8);
+    {
+        // (every mask value has one class in range)
+        bool all = true;
+        for (uint32_t m = 0; m < 256; m++) all = all && rt_hit::class_of(m) <= 8;
+        CHECK("every mask has a class", all);
+    }
+
     // 5. the arena: against a model (a bitmap of words), with random allocations and releases, then whole again
     {
         constexpr uint32_t total = 4096;

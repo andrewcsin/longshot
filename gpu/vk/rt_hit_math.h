@@ -110,6 +110,17 @@ inline void set_record(std::vector<Rec>& table, size_t instance, const Rec& r) {
     table[instance] = r;
 }
 
+constexpr uint32_t kFineTris = 4096;   // (a draw of this many triangles or fewer is baked a level finer than the base level: a card's texture holds many leaves)
+
+/// The level a cut-out draw's bits are made at when it is first met (its range keeps it): the base level (RX_VK_RT_ALPHA_LEVEL's, or 4), or kMaxLevel for a
+/// draw small enough that the arena can bear it, while the arena is under 5/8 full. A card of two triangles at level 4 has 16 cells to a side
+inline uint32_t pick_level(uint32_t base, bool forced, uint32_t prims, uint32_t arena_used, uint32_t arena_total) {
+    if (forced || prims > kFineTris || base >= kMaxLevel) return base;
+    return static_cast<uint64_t>(arena_used) * 8 < static_cast<uint64_t>(arena_total) * 5 ? kMaxLevel : base;
+}
+/// What a bake of a level costs against one of the base level's (the number of micro-triangles a triangle, as a multiple), for the frame's budget of triangles
+inline uint64_t weight_of(uint32_t level, uint32_t base) { return level > base ? 1ull << (2 * (level - base)) : 1ull; }
+
 /// The class of a top level instance by its mask (vk_rt.h: kCascade 0x08 comes always with kCaster 0x80), for the census: 0 opaque, 1 cutout, 2 skinned,
 /// 3 cascade, 4 foliage, 5 late, 6 blocker, 7 caster, 8 any other
 inline size_t class_of(uint32_t mask) {

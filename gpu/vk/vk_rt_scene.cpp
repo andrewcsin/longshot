@@ -1995,7 +1995,7 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     static const float alpha_threshold = getenv("RX_VK_RT_OMM_ALPHA") ? (float)atof(getenv("RX_VK_RT_OMM_ALPHA")) : 0.5f;
     if (cards && scene_alpha()) {   // (no micromaps: the same states, into the arena of bits that lasts as long as the bottom level)
         hit::MeshBake mb;
-        mb.records = records, mb.words = p.fallback_record_words, mb.uv = S.mesh_uv, mb.level = mesh_omm_level(), mb.prims = e.cap / 3;
+        mb.records = records, mb.words = p.fallback_record_words, mb.uv = S.mesh_uv, mb.level = hit::mesh_level(), mb.prims = e.cap / 3;
         mb.threshold = shape ? S.mesh_threshold : alpha_threshold, mb.shape = shape, mb.alpha = alpha;
         e.alpha = hit::mesh_bake(cmd, md.key, mb, frame, &e.alpha_why);
         md.cards = (bool)e.alpha;

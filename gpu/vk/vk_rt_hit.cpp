@@ -81,6 +81,7 @@ static_assert(sizeof(MeshPush) == 48, "rt_scene_omm.comp's push constants");
 struct MeshSet {
     Region region;
     uint64_t used = 0;
+    uint32_t level = 0;   // (the level its range could be had at when the arena had no room for the one asked: 0 as asked)
 };
 struct Job {
     Push push;
@@ -106,6 +107,8 @@ struct State {
     uint64_t bits_address = 0, scratch_address = 0;
     uint32_t table_capacity = 0;
     uint32_t level = 4;
+    bool level_forced = false;   // (RX_VK_RT_ALPHA_LEVEL is set: that level for every draw)
+    uint32_t mesh_level = 5;
     uint64_t tris_a_frame = 200000;
     rt_hit::Arena arena;
     std::unordered_map<uint64_t, Entry> entries;
@@ -125,7 +128,7 @@ struct State {
     // the census (RX_VK_RT_ALPHA_CENSUS=1): instances placed by class and what they got, and what was baked, since the last line
     bool census = false;
     uint64_t cls[kClasses][static_cast<size_t>(Why::kCount)]{};
-    uint64_t st_micro = 0, st_mesh_tris = 0, st_mesh_micro = 0, st_tris_census = 0, st_census_frames = 0;
+    uint64_t st_micro = 0, st_mesh_tris = 0, st_mesh_micro = 0, st_fine = 0, st_tris_census = 0, st_census_frames = 0;
 };
 State& st() {
     static State& s = *new State;   // (never destroyed: the process leaves with the device alive, as the scene part's)
@@ -213,10 +216,12 @@ bool make_once(State& S) {
     S.tried = true;
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || !dev.null_descriptor) return logf("vk: rt alpha: no push or null descriptors: off"), false;
     S.level = static_cast<uint32_t>(env_int("RX_VK_RT_ALPHA_LEVEL", 4, static_cast<int>(rt_hit::kMinLevel), static_cast<int>(rt_hit::kMaxLevel)));
+    S.level_forced = getenv("RX_VK_RT_ALPHA_LEVEL") && *getenv("RX_VK_RT_ALPHA_LEVEL");
+    S.mesh_level = static_cast<uint32_t>(env_int("RX_VK_RT_ALPHA_MESH_LEVEL", 5, static_cast<int>(rt_hit::kMinLevel), static_cast<int>(rt_hit::kMaxLevel)));
     S.census = env_int("RX_VK_RT_ALPHA_CENSUS", 0, 0, 1) != 0;
     S.tris_a_frame = static_cast<uint64_t>(env_int("RX_VK_RT_ALPHA_TRIS", 200000, 1000, 4000000));
     S.rebake = env_int("RX_VK_RT_ALPHA_REBAKE", 1, 0, 1) != 0;
-    const uint64_t bytes = static_cast<uint64_t>(env_int("RX_VK_RT_ALPHA_MB", 64, 4, 1024)) << 20;
+    const uint64_t bytes = static_cast<uint64_t>(env_int("RX_VK_RT_ALPHA_MB", 128, 4, 1024)) << 20;
     if (!make_pipeline(S)) return logf("vk: rt alpha: the bake's pipeline was not made: off"), false;
     if (!create_device_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, S.bits, S.bits_memory, true) ||
         !create_device_buffer(kScratchBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, S.scratch,
@@ -226,10 +231,10 @@ bool make_once(State& S) {
         return logf("vk: rt alpha: its buffers were not made (%llu MB of bits): off", static_cast<unsigned long long>(bytes >> 20)), false;
     S.bits_address = address_of(S.bits), S.scratch_address = address_of(S.scratch), S.table_capacity = kRecordsMin;
     S.arena.reset(static_cast<uint32_t>(bytes / 4));
-    logf("vk: rt alpha: on: the cut-outs' opacity baked at level %u (%u words a triangle) into %llu MB, at most %llu triangles a frame; the "
-         "rays test it in their candidate loop%s",
-         S.level, rt_hit::words_of(S.level), static_cast<unsigned long long>(bytes >> 20), static_cast<unsigned long long>(S.tris_a_frame),
-         S.census ? "; census on (a line every 600 frames)" : "");
+    logf("vk: rt alpha: on: the cut-outs' opacity baked at level %u (%u words a triangle)%s, the mesh cards' at level %u, into %llu MB, at most %llu "
+         "triangles a frame; the rays test it in their candidate loop%s",
+         S.level, rt_hit::words_of(S.level), S.level_forced ? "" : ", level 5 for draws of up to 4096 triangles while the arena is under 5/8 full", S.mesh_level,
+         static_cast<unsigned long long>(bytes >> 20), static_cast<unsigned long long>(S.tris_a_frame), S.census ? "; census on (a line every 600 frames)" : "");
     return S.ready = true;
 }
 
@@ -327,21 +332,23 @@ Region cut(const Source& s, uint64_t frame, Why* why) {
     }
     if (e.valid) S.st_retextured++;
     const uint32_t prims = static_cast<uint32_t>(s.count) / 3;
-    const uint32_t words = rt_hit::words_of(S.level);
-    if ((S.tris_frame + prims > S.tris_a_frame && !S.jobs.empty()) ||   // (a frame's budget: the rest wait their turn; one alone may exceed it)
+    const uint32_t level = e.region ? e.region.level : rt_hit::pick_level(S.level, S.level_forced, prims, S.arena.used(), S.arena.total());
+    if ((S.tris_frame + prims * rt_hit::weight_of(level, S.level) > S.tris_a_frame && !S.jobs.empty()) ||   // (a frame's budget: the rest wait their turn; one alone may exceed it)
         S.scratch_used + static_cast<uint64_t>(prims) * 8 > kScratchBytes) {
         S.st_waiting++;
         return done(e.valid ? e.region : Region{}, Why::kWaiting);
     }
     if (!e.region) {
-        const uint32_t at = S.arena.alloc(prims * words);
+        uint32_t made = level, at = S.arena.alloc(prims * rt_hit::words_of(made));
+        if (at == rt_hit::Arena::kNone && made > S.level) made = S.level, at = S.arena.alloc(prims * rt_hit::words_of(made));
         if (at == rt_hit::Arena::kNone) {
             e.retry = frame + 300, e.why = Why::kArenaFull;
             if (!S.told_full)
                 S.told_full = true, logf("vk: rt alpha: the arena is full (%u of %u words): this draw stays opaque", S.arena.used(), S.arena.total());
             return done({}, Why::kArenaFull);
         }
-        e.region = {S.level, prims, at};
+        e.region = {made, prims, at};
+        S.st_fine += made > S.level;
     }
     Job j{};
     const uint64_t ua = ca + s.coffset;
@@ -351,17 +358,24 @@ Region cut(const Source& s, uint64_t frame, Why* why) {
     std::memcpy(j.push.m, s.m, sizeof j.push.m);
     j.push.threshold = s.threshold, j.push.stride = s.cstride;
     j.push.vbytes = static_cast<uint32_t>(std::min<uint64_t>(s.csize - s.coffset + j.push.vskew, UINT32_MAX));
-    j.push.base_vertex = static_cast<uint32_t>(s.base_vertex), j.push.count = prims, j.push.format = s.cformat, j.push.level = S.level, j.push.wide = s.itype == 2;
+    j.push.base_vertex = static_cast<uint32_t>(s.base_vertex), j.push.count = prims, j.push.format = s.cformat, j.push.level = e.region.level, j.push.wide = s.itype == 2;
     j.view = view, j.key = h;
     S.jobs.push_back(j);
     S.scratch_used += (static_cast<uint64_t>(prims) * 8 + 15) & ~15ull;
-    S.tris_frame += prims;
+    S.tris_frame += prims * rt_hit::weight_of(e.region.level, S.level);
     e.valid = true, e.queued = frame, e.retry = 0, e.why = Why::kBits;
     e.gen = memory_generation(), e.textures = textures, e.texture_id = texture_id, e.view = view;
     e.guest[0] = guest_of(s.vbuf), e.bytes[0] = s.vsize, e.guest[1] = guest_of(s.ibuf), e.bytes[1] = ibytes;
     e.guest[2] = guest_of(s.cbuf), e.bytes[2] = s.csize;
-    S.st_baked++, S.st_tris += prims, S.st_tris_census += prims, S.st_micro += static_cast<uint64_t>(prims) << (2 * S.level);
+    S.st_baked++, S.st_tris += prims, S.st_tris_census += prims, S.st_micro += static_cast<uint64_t>(prims) << (2 * e.region.level);
     return done(e.region, Why::kBits);
+}
+
+uint32_t mesh_level() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    make_once(S);
+    return S.mesh_level;
 }
 
 Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t frame, Why* why) {
@@ -376,22 +390,25 @@ Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t 
     if (!pipeline || (!b.shape && !b.alpha) || static_cast<uint64_t>(b.prims) * 8 > kScratchBytes) return refused(Why::kNotBaked);
     MeshSet& m = S.meshes[key];
     m.used = frame;
-    const uint32_t words = rt_hit::words_of(b.level);
-    if (m.region && (m.region.prims != b.prims || m.region.level != b.level)) {   // (sized for another count: another range)
-        S.dead.push_back({S.frame, m.region.offset, m.region.prims * words, VK_NULL_HANDLE, nullptr});
+    // (the level asked for, or the finest the arena had room for when it was asked: the range is made again only when the count or that level changes)
+    const uint32_t level = m.level && m.level < b.level ? m.level : b.level;
+    if (m.region && (m.region.prims != b.prims || m.region.level != level)) {   // (sized for another count: another range)
+        S.dead.push_back({S.frame, m.region.offset, m.region.prims * rt_hit::words_of(m.region.level), VK_NULL_HANDLE, nullptr});
         m.region = {};
     }
     if (!m.region) {
-        const uint32_t at = S.arena.alloc(b.prims * words);
+        uint32_t made = level, at = S.arena.alloc(b.prims * rt_hit::words_of(made));
+        while (at == rt_hit::Arena::kNone && made > rt_hit::kMinLevel) at = S.arena.alloc(b.prims * rt_hit::words_of(--made));
         if (at == rt_hit::Arena::kNone) {
             if (!S.told_full) S.told_full = true, logf("vk: rt alpha: the arena is full (%u of %u words): these cards stay whole", S.arena.used(), S.arena.total());
             return refused(Why::kArenaFull);
         }
-        m.region = {b.level, b.prims, at};
+        m.region = {made, b.prims, at};
+        m.level = made < b.level ? made : 0;
     }
     MeshPush mp{};
     mp.records = b.records, mp.data = S.bits_address + static_cast<uint64_t>(m.region.offset) * 4, mp.triangles = S.scratch_address;
-    mp.words = b.words, mp.count = b.prims, mp.uv = b.uv, mp.header = 8 | b.level << 16, mp.threshold = b.threshold, mp.lod = b.lod;
+    mp.words = b.words, mp.count = b.prims, mp.uv = b.uv, mp.header = 8 | m.region.level << 16, mp.threshold = b.threshold, mp.lod = b.lod;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     if (!b.shape) {
         const VkDescriptorImageInfo ii{S.mesh_sampler, b.alpha, VK_IMAGE_LAYOUT_GENERAL};
@@ -403,7 +420,7 @@ Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t 
     vkCmdDispatch(cmd, (b.prims + 63) / 64, 1, 1);
     full_barrier(cmd, "barrier (rt alpha: a mesh draw's bits written)");
     descriptors_disturbed();
-    S.st_mesh++, S.st_mesh_tris += b.prims, S.st_mesh_micro += static_cast<uint64_t>(b.prims) << (2 * b.level);
+    S.st_mesh++, S.st_mesh_tris += b.prims, S.st_mesh_micro += static_cast<uint64_t>(b.prims) << (2 * m.region.level);
     if (why) *why = Why::kBits;
     return m.region;
 }
@@ -488,12 +505,12 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
             n += snprintf(line + n, sizeof line - n, ");");
         }
         logf("%s", line);
-        logf("vk: rt alpha census: baked in those frames: cut-outs %llu triangles = %llu micro-triangles, mesh cards %llu triangles = %llu "
-             "micro-triangles; the arena %u of %u KB",
-             static_cast<unsigned long long>(S.st_tris_census), static_cast<unsigned long long>(S.st_micro),
-             static_cast<unsigned long long>(S.st_mesh_tris), static_cast<unsigned long long>(S.st_mesh_micro), S.arena.used() / 256, S.arena.total() / 256);
+        logf("vk: rt alpha census: baked in those frames: cut-outs %llu triangles = %llu micro-triangles (%llu sets a level finer than %u), mesh cards %llu triangles = %llu "
+             "micro-triangles at level %u; the arena %u of %u KB",
+             static_cast<unsigned long long>(S.st_tris_census), static_cast<unsigned long long>(S.st_micro), static_cast<unsigned long long>(S.st_fine), S.level,
+             static_cast<unsigned long long>(S.st_mesh_tris), static_cast<unsigned long long>(S.st_mesh_micro), S.mesh_level, S.arena.used() / 256, S.arena.total() / 256);
         std::memset(S.cls, 0, sizeof S.cls);
-        S.st_micro = S.st_mesh_tris = S.st_mesh_micro = S.st_tris_census = 0;
+        S.st_micro = S.st_mesh_tris = S.st_mesh_micro = S.st_fine = S.st_tris_census = 0;
         S.st_census_frames = 0;
     }
 }

@@ -70,8 +70,9 @@ def main():
     code = "\n".join(line.split("//")[0] for line in ranges.splitlines())
     if "static const bool snapshot = ub_snapshot_wanted();" not in code:
         raise SystemExit("FAIL: uniform_range no longer asks ub_snapshot_wanted whether to snapshot the uniforms")
-    if "snapshot ? BufferRef{} : gpu_buffer_bind(" not in code:
-        raise SystemExit("FAIL: uniform_range binds a uniform buffer in place although the snapshot is on")
+    if "snapshot && !gpu_written ? BufferRef{} : gpu_buffer_bind(" not in code:
+        raise SystemExit("FAIL: uniform_range binds a uniform buffer in place although the snapshot is on (and the GPU did "
+                         "not write it earlier in the submission: tests/test_ub_snapshot_gpu_writes.py)")
     print("source: uniform_range copies the uniforms into the stream when ub_snapshot_wanted says so")
 
     decision = block(src, "bool ub_snapshot_wanted() {")

@@ -17,6 +17,8 @@ void begin(uint64_t frame);
 void note_cut(uint64_t key, const hit::Source& s);
 /// Instance `instance` has bits of that draw / of that mesh draw's cards (their threshold, and whether they are outline-only): true when it has an exact record
 bool place_cut(uint32_t instance, uint64_t key);
+/// The instance store's row that had a record has none now (vk_rt_inst.h)
+void clear(uint32_t instance);
 bool place_card(uint32_t instance, uint64_t key, float threshold, bool outline);
 /// A terrain patch's (vk_rt_holes.h) record for the exact test: its map's handle, the matrix from the world's (x, z) to the map, the triangles; noted each frame the patch is placed, and
 /// placed on the instance that has its bits (hit::place). RX_VK_RT_ALPHA_CTL's holes=0|1 is read by holes_on()

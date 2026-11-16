@@ -1231,6 +1231,34 @@ GPU time a frame, 4K scene with DLAA, RTX 5090, `RX_VK_PASS_TIMING=1` and the lo
 
 The reflections run inside the game's lit passes, so the pass report cannot name them apart.
 
+### Persistent instances (`RX_VK_RT_PERSIST`)
+
+The top level was made again each frame from every instance, though 90 % of them (the models the camera drew once and the static shadow map's casters, 8,283 and 1,815 in the Market) do not change, at
+1.4 to 1.7 microseconds each; more than half of that is the near-duplicate search (`near_first`), run for each kept instance each frame to reach the same answer. With `RX_VK_RT_PERSIST=1` (default
+`0`: nothing changes) those kept instances keep a **slot**: a row of the instance array that lasts (`vk_rt_inst.cpp`, the logic in `rt_inst_policy.h`). The rows come first, `stable()` of them in 256s
+with room for a frame's new ones; the instances placed this frame (the camera's draws, the characters, the ground, the mesh cards) come after, as before, so the number of an instance
+(`InstanceId`, what the tables of `rt::hit` and the exact test are indexed by) is its slot for a kept one and `stable() + i` for the others: no shader changes. A frame writes the rows that changed
+(`vkCmdUpdateBuffer` of each run, the same for the tables' rows), builds the top level (mode BUILD, over the rows and the frame's instances; a free row is inactive: mask 0, reference 0) and nothing else.
+
+What is looked at when. A kept instance is looked at **once in 16 frames** (the slot's number mod the frame's; once in 4 with bits or an exact record, whose bindless texture slot lives 8 frames) and at
+once when its bottom level changed or went (`bottom_changed`, from `drop_blas` and from `b.shown`, which turns a kBlocker into a kCaster); then the old rules run for it as they did every frame: the
+memory written since, the bottom level's rebuild, the mask, the custom index (a material slot that is known later), the bits; the row is written only if its 64 bytes differ. The near-duplicate search
+runs **once, when a slot is made**, against the stored instances' cells (`near_dup`) and the frame's own. An instance the camera draws that stands where a stored one does (the same key, or a near
+duplicate) **hides** it for the frame (mask 0, reference 0 in its row, written back the frame after): the rule that the camera's draw wins over a kept one at its place. A bottom level a slot uses is
+**pinned**: the idle rule (900 frames) and the budget do not let it go. A loading screen lets the remembered slots go, another area's batch the static ones, as their old sets did.
+
+Kept out of it (the old path, one line in the log says which): `RX_VK_RT_HIT` (its records hold addresses of the recording and bindless slots), `RX_VK_RT_SCENE_BIG`, `_LEAVE`, `_CTL`, `_WHO` and
+`RX_VK_RT_DEBUG` (they list instances by number). Terrain patches and characters, mesh cards and falling leaves are placed each frame as before (they change, or are few); so are the frame's own draws.
+The census counters of `rt::hit` (`RX_VK_RT_ALPHA_CENSUS`) count the kept instances when they are written, not each frame.
+
+`RX_VK_RT_PERSIST=check` uses the store and, each frame, compares it with what the old rules say it should hold, over the kept sets without their side effects (every slot looked at every frame): a
+slot with no source (a caster or remembered model that is gone), a source the old rules would place that has no slot and that no stored or camera instance stands at, a slot whose transform,
+custom index, mask, flags or reference differ from what `place` gives now, a slot hidden with no camera instance at its place or not hidden with one. `vk: rt inst: check, frame <n>: ...` tells the
+first 40 in full (which slot, which key, which field, the values); the status line counts them. Not compared: the opaque bit of the flags (the bits' business), and which of two near duplicates
+among the kept ones stands (the old loops took the first the map gave: nothing says it was the right one). `vk: rt inst: <n> slots live ...` every 600 frames: the slots (static casters,
+remembered models), the hidden, the rows and their room, and a frame's rows written, runs and instances placed fresh after the rows, and the full writes (the first frame, a new buffer, a gap, every 256 frames,
+which keep the CPU's copy and the buffer in step whatever was recorded and not submitted).
+
 ### Where the top level's CPU time goes (`RX_VK_RT_COST=1`)
 
 `scene_tlas` costs about 1.4 to 1.7 microseconds an instance on the render thread, in the Market by day 8 to 17 ms. With `RX_VK_RT_COST=1` (off; with it off each hook is one load)
@@ -1253,6 +1281,7 @@ on the kept set is chosen from. The spans nest (the loops contain `place` and th
 | `RX_VK_RT_VIEW_GAMMA=<x>`, `RX_VK_RT_VIEW_DETAIL=<degrees>` | the guide views' display encode undone (2.2) and the Normal-map detail view's white angle (30) |
 | `RX_VK_RT_DI_SPECULAR=<x>`, the control file's `dispec=<x>` | the lantern lights' highlights' strength against the diffuse term's (1; 0: none; deferred way only): the first sets the Highlights look row for the run (its nearest step), the second is over the row while it is set |
 | `RX_VK_RT_DI_SIZE=<half\|full>`, the control file's `di=0\|1`, `disize=half\|full` | the lantern lights in the picture: the size the pass is computed at (half), and while the game runs whether the term is added and at what size: see [Lantern lights in the picture](#lantern-lights-in-the-picture) |
+| `RX_VK_RT_PERSIST=0\|1\|check` | the [persistent instances](#persistent-instances-rx_vk_rt_persist): the models the camera drew and the static shadow map's casters keep a slot in the top level, written when they change. `0` the old path exactly (default), `1` the store, `check` the store and its comparison with the old rules each frame, logged. Read once |
 | `RX_VK_RT_COST=<0\|1>` | where the top level's CPU time goes, and the kept instances by distance, class and age: [Where the top level's CPU time goes](#where-the-top-levels-cpu-time-goes-rx_vk_rt_cost1). Off |
 | `RX_VK_RT_SCENE_BIG=<n>`, `RX_VK_RT_SCENE_LEAVE=<key>,...`, `RX_VK_RT_SCENE_CTL=<file>`, `RX_VK_RT_SCENE_WHO=x,y;...` | the n largest instances of the top level and the n largest above the camera told every 600 frames with the passes that drew them; a test that leaves named geometries out, and the sun probes: what the mask part's sun ray meets at points of the picture; the live file's `leave=<key>,mesh,nobox,class:<mask>,...` / `leave=` / `who=`: see [Big geometry](#big-geometry-rx_vk_rt_scene_big) |
 | <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |

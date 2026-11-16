@@ -102,7 +102,7 @@ def main():
          "const uint sun_mask = ((uint(u.mode.z) >> 8) & 0xffu) & ~sun_drop;" in ao and ao.index("sun_drop") > ao.index("kFlagShadow"), "the sun ray's mask in rt_ao_trace.comp")
     need("sun_drop" not in gi, "only the mask part's sun rays hold the rule: GI leaves it")
     need("q.extra3[0] = scene_alpha() ? alphax::blocker_near() : 0.0f," in mask, "R does not reach the mask pass's block")
-    need("if (in.mask == kBlocker && scene_alpha()) hit::note_blocker();" in scene and "hit::place(static_cast<uint32_t>(instances.size() - 1), alpha);" in scene and
+    need("if (in.mask == kBlocker && scene_alpha()) hit::note_blocker();" in scene and "hit::place(row, alpha);" in scene and
          "(alpha ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR)" in scene, "a blocker is opaque again, and counted")
     need("from_static" not in scene and "is_shadow_model" not in math and "blockerbig" not in math, "what the blocker rule dropped is gone")
     need('env_float("RX_VK_RT_BLOCKER_NEAR", 50.0f)' in alphax and "S.tune.blocker_near <= 0.0f" in alphax, "RX_VK_RT_BLOCKER_NEAR's default or its part in choosing the EXACT builds")

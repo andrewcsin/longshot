@@ -19,6 +19,7 @@
 
 #include "rt_alpha_exact_math.h"
 #include "vk_rt_alphax.h"
+#include "vk_rt_inst.h"   // (ours, not #727's: the rows the instance store keeps from frame to frame)
 #include "vk_texture.h"
 
 #include "shaders/rt_ao_trace_rq_alpha_comp_spv.h"
@@ -122,6 +123,7 @@ struct State {
     VmaAllocation bits_memory = nullptr, scratch_memory = nullptr, table_memory = nullptr;
     uint64_t bits_address = 0, scratch_address = 0;
     uint32_t table_capacity = 0;
+    bool table_new = false;   // (ours, not #727's: the table was made new this frame: the instance store writes every row)
     uint32_t level = 4;
     bool level_forced = false;   // (RX_VK_RT_ALPHA_LEVEL is set: that level for every draw)
     uint32_t mesh_level = 5;
@@ -314,7 +316,8 @@ void begin(uint64_t frame) {
     // (bakes of a frame whose top level was not made: never recorded, so the bits are not there)
     for (const Job& j : S.jobs)
         if (const auto it = S.entries.find(j.key); it != S.entries.end()) it->second.valid = false, it->second.queued = 0;
-    S.jobs.clear(), S.records.clear();
+    S.jobs.clear();
+    S.records.resize(std::min<size_t>(S.records.size(), inst::kept_rows()));   // (ours, not #727's: the instance store's rows stay, the frame's placed ones are made again)
     S.scratch_used = S.tris_frame = 0;
     if (!S.ready) return;
     free_dead(S);
@@ -566,7 +569,15 @@ void note_blocker() {
 }
 
 void place(uint32_t instance, const Region& r) {
-    if (!r) return;
+    if (!r) {
+        if (instance < inst::stable()) {   // (ours, not #727's: a row of the instance store that had bits and has none now)
+            State& S = st();
+            std::lock_guard lk(S.mu);
+            if (instance < S.records.size()) S.records[instance] = {};
+            alphax::clear(instance);
+        }
+        return;
+    }
     State& S = st();
     std::lock_guard lk(S.mu);
     bool exact = false;   // (the exact test's record of the instance: vk_rt_alphax.h)
@@ -613,14 +624,28 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
             }
             S.dead.push_back({S.frame, 0, 0, S.table, S.table_memory});
             S.table = table, S.table_memory = memory, S.table_capacity = capacity;
+            S.table_new = true;
         }
         S.records.resize(instances);
         full_barrier(cmd, "barrier (rt alpha: before the instances' table)");   // (the rays of the frames before have read it)
-        for (uint32_t at = 0; at < instances; at += kRecordsMin) {   // (65536 bytes an update at most)
-            const uint32_t n = std::min<uint32_t>(kRecordsMin, instances - at);
-            vkCmdUpdateBuffer(cmd, S.table, static_cast<uint64_t>(at) * sizeof(rt_hit::Rec), static_cast<uint64_t>(n) * sizeof(rt_hit::Rec),
-                              &S.records[at]);
+        const auto write = [&](uint32_t first, uint32_t count) {
+            for (uint32_t at = first; at < first + count; at += kRecordsMin) {   // (65536 bytes an update at most)
+                const uint32_t n = std::min<uint32_t>(kRecordsMin, first + count - at);
+                vkCmdUpdateBuffer(cmd, S.table, static_cast<uint64_t>(at) * sizeof(rt_hit::Rec), static_cast<uint64_t>(n) * sizeof(rt_hit::Rec),
+                                  &S.records[at]);
+            }
+        };
+        if (const uint32_t stable = inst::stable(); stable) {   // (ours, not #727's: the instance store's rows that changed, and the frame's placed instances after them)
+            bool all = false;
+            const std::vector<inst::Run>& runs = inst::table_runs(&all);
+            if (all || S.table_new || runs.size() > 256) write(0, stable);
+            else
+                for (const inst::Run& r : runs) write(r.first, std::min(r.second + 1, stable) - r.first);
+            if (instances > stable) write(stable, instances - stable);
+        } else {
+            write(0, instances);
         }
+        S.table_new = false;
         alphax::flush(cmd, instances);   // (the exact test's records, after the barrier above)
     }
     S.st_frames++;

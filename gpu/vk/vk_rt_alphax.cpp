@@ -1,5 +1,6 @@
 // The exact alpha test of the scene's rays: see vk_rt_alphax.h and rt_alpha_exact_math.h.
 #include "vk_rt_alphax.h"
+#include "vk_rt_inst.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -66,6 +67,7 @@ struct State {
     VkBuffer table = VK_NULL_HANDLE;
     VmaAllocation memory = nullptr;
     uint32_t capacity = 0;
+    bool table_new = false;   // (made new this frame: the instance store's rows are all written)
     std::vector<Dead> dead;
     // the log: instances placed since the last line
     uint64_t st_frames = 0, st_static = 0, st_skinned = 0, st_cards = 0, st_holes = 0, st_why[kWhys]{};
@@ -179,7 +181,8 @@ void begin(uint64_t frame) {
     std::lock_guard lk(S.mu);
     if (!decide(S)) return;
     S.frame = frame;
-    S.textures.clear(), S.recs.clear();
+    S.textures.clear();
+    S.recs.resize(std::min<size_t>(S.recs.size(), inst::kept_rows()));   // (the instance store's rows stay, the frame's placed ones are made again)
     if (frame % 64 == 0)
         for (auto it = S.made.begin(); it != S.made.end();) it = S.frame - it->second.frame > 600 ? S.made.erase(it) : std::next(it);
     if (frame % 64 == 0)
@@ -205,6 +208,12 @@ void note_cut(uint64_t key, const hit::Source& s) {
     in.threshold = s.threshold;
     std::memcpy(in.m, s.m, sizeof in.m);
     m.why = rt_alphax::make_cut(in, &m.rec);
+}
+
+void clear(uint32_t instance) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (S.active && instance < S.recs.size()) S.recs[instance] = rt_alphax::none();
 }
 
 bool place_cut(uint32_t instance, uint64_t key) {
@@ -286,16 +295,39 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
         }
         if (S.table) S.dead.push_back({S.frame, S.table, S.memory});
         S.table = table, S.memory = memory, S.capacity = capacity;
+        S.table_new = true;
     }
     S.recs.resize(instances, rt_alphax::none());
-    S.words.assign(static_cast<size_t>(rt_alphax::kHeader) * 4 + static_cast<size_t>(instances) * sizeof(rt_alphax::Rec) / 4, 0u);
-    rt_alphax::header_words(S.tune, bindless::usable(), S.words.data());
-    std::memcpy(S.words.data() + rt_alphax::kHeader * 4, S.recs.data(), static_cast<size_t>(instances) * sizeof(rt_alphax::Rec));
-    // (after the barrier hit::flush made before its own table: the rays of the frames before have read the old words)
-    for (size_t at = 0; at < S.words.size(); at += 16384) {   // (65536 bytes an update at most)
-        const size_t n = std::min<size_t>(16384, S.words.size() - at);
-        vkCmdUpdateBuffer(cmd, S.table, static_cast<uint64_t>(at) * 4, static_cast<uint64_t>(n) * 4, &S.words[at]);
+    if (const uint32_t stable = inst::stable(); stable && !S.table_new) {
+        // (the instance store's rows that changed, and the frame's placed instances after them: the header, then the records. Ours, not #727's)
+        std::vector<uint32_t> head(static_cast<size_t>(rt_alphax::kHeader) * 4, 0u);
+        rt_alphax::header_words(S.tune, bindless::usable(), head.data());
+        vkCmdUpdateBuffer(cmd, S.table, 0, head.size() * 4, head.data());
+        const auto write = [&](uint32_t first, uint32_t count) {
+            constexpr uint32_t kPer = 65536 / sizeof(rt_alphax::Rec);
+            for (uint32_t at = first; at < first + count; at += kPer) {
+                const uint32_t n = std::min<uint32_t>(kPer, first + count - at);
+                vkCmdUpdateBuffer(cmd, S.table, static_cast<uint64_t>(rt_alphax::kHeader) * 16 + static_cast<uint64_t>(at) * sizeof(rt_alphax::Rec),
+                                  static_cast<uint64_t>(n) * sizeof(rt_alphax::Rec), &S.recs[at]);
+            }
+        };
+        bool all = false;
+        const std::vector<inst::Run>& runs = inst::table_runs(&all);
+        if (all || runs.size() > 256) write(0, std::min(stable, instances));
+        else
+            for (const inst::Run& r : runs) write(r.first, std::min(r.second + 1, std::min(stable, instances)) - std::min(r.first, instances));
+        if (instances > stable) write(stable, instances - stable);
+    } else {
+        S.words.assign(static_cast<size_t>(rt_alphax::kHeader) * 4 + static_cast<size_t>(instances) * sizeof(rt_alphax::Rec) / 4, 0u);
+        rt_alphax::header_words(S.tune, bindless::usable(), S.words.data());
+        std::memcpy(S.words.data() + rt_alphax::kHeader * 4, S.recs.data(), static_cast<size_t>(instances) * sizeof(rt_alphax::Rec));
+        // (after the barrier hit::flush made before its own table: the rays of the frames before have read the old words)
+        for (size_t at = 0; at < S.words.size(); at += 16384) {   // (65536 bytes an update at most)
+            const size_t n = std::min<size_t>(16384, S.words.size() - at);
+            vkCmdUpdateBuffer(cmd, S.table, static_cast<uint64_t>(at) * 4, static_cast<uint64_t>(n) * 4, &S.words[at]);
+        }
     }
+    S.table_new = false;
     if (++S.st_frames % 600 == 0) {
         const double f = 600.0;
         char b[1400];

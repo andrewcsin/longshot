@@ -1,0 +1,153 @@
+// The ray tracing scene's persistent instance store: the mode, the frame's begin and end, the upload of the rows that changed (vk_rt_inst.h).
+#include "vk_rt_inst.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <utility>
+
+#include "vk_internal.h"
+
+namespace mkwvk::rt::inst {
+namespace {
+
+struct State {
+    Mode mode = Mode::kOff;
+    bool read = false, active = false, again = true, told_forced = false, reset = false;
+    uint64_t frame = 0, resynced = 0;
+    uint32_t kept = 0;
+    std::vector<Run> runs, tab;
+    bool tab_taken = false, tab_all = false;
+    // the period's numbers
+    uint64_t frames = 0, rows = 0, run_n = 0, placed = 0, resyncs = 0, checked_frames = 0, compared = 0, bad_frames = 0, bad_total = 0, told = 0, bad_period = 0;
+    Store store;
+};
+State& st() {
+    static State& s = *new State;   // (never destroyed: the process leaves with the device alive)
+    return s;
+}
+
+Mode read_mode() {
+    const char* e = getenv("RX_VK_RT_PERSIST");
+    if (!e || !*e) return Mode::kOff;
+    if (!strcmp(e, "check")) return Mode::kCheck;
+    return atoi(e) != 0 ? Mode::kOn : Mode::kOff;
+}
+
+}   // namespace
+
+Mode mode() {
+    State& S = st();
+    if (!S.read) {
+        S.read = true;
+        S.mode = read_mode();
+        if (S.mode != Mode::kOff)
+            logf("vk: rt inst: RX_VK_RT_PERSIST=%s: the models the camera drew and the static shadow map's casters keep their slots in the top level", S.mode == Mode::kCheck ? "check" : "1");
+    }
+    return S.mode;
+}
+
+Store& store() { return st().store; }
+bool active() { return st().active; }
+bool checking() { return st().active && st().mode == Mode::kCheck; }
+uint32_t stable() { return st().active ? st().store.base() : 0; }
+bool was_reset() {
+    State& S = st();
+    return std::exchange(S.reset, false);
+}
+uint32_t kept_rows() { return st().active ? st().kept : 0; }
+
+void frame_begin(uint64_t frame, const char* forced) {
+    State& S = st();
+    const bool want = mode() != Mode::kOff && !forced;
+    if (mode() != Mode::kOff && forced && !S.told_forced) {
+        S.told_forced = true;
+        logf("vk: rt inst: the instance store is off while %s: the top level is made as before", forced);
+    }
+    if (S.active && !want) {   // (on and not now: the tables and the array are the frame's again; the store starts over when it is back)
+        S.store = Store{};
+        S.again = true;
+        S.reset = true;
+    }
+    const uint32_t before = S.active && want ? S.store.base() : 0;
+    S.active = want;
+    S.kept = before;
+    S.tab_taken = false;
+    S.frame = frame;
+    if (!want) return;
+    if (frame - S.resynced >= 256) S.again = true, S.resynced = frame;   // (the CPU's copy and the buffer agree again whatever was recorded and not submitted)
+    S.resyncs += S.again;
+    S.store.begin(512, S.again);
+    S.again = false;
+}
+
+const std::vector<Run>& table_runs(bool* all) {
+    State& S = st();
+    if (!S.tab_taken) {
+        S.tab_taken = true;
+        S.tab_all = S.store.take_tab_runs(S.tab);
+    }
+    *all = S.tab_all;
+    return S.tab;
+}
+
+void buffer_made() { st().again = true; }
+void gap() {
+    State& S = st();
+    S.again = true;
+    S.store.release_kind(kRemembered);
+}
+
+void upload(VkCommandBuffer cmd, VkBuffer buffer, const VkAccelerationStructureInstanceKHR* dyn, uint32_t ndyn) {
+    State& S = st();
+    static_assert(sizeof(VkAccelerationStructureInstanceKHR) == 64, "the store's rows are instances");
+    const bool all = S.store.take_inst_runs(S.runs);
+    const auto write = [&](uint32_t first, uint32_t n, const void* data) {
+        for (uint32_t at = 0; at < n; at += 1024) {   // (65536 bytes an update at most)
+            const uint32_t k = std::min<uint32_t>(1024, n - at);
+            vkCmdUpdateBuffer(cmd, buffer, (uint64_t)(first + at) * 64, (uint64_t)k * 64, (const uint8_t*)data + (size_t)at * 64);
+        }
+        S.rows += n, S.run_n++;
+    };
+    if (all || S.runs.size() > 256) {
+        write(0, S.store.base(), S.store.gpu_data());
+    } else {
+        for (const Run& r : S.runs) write(r.first, r.second - r.first + 1, S.store.gpu_data() + r.first);
+    }
+    if (ndyn) write(S.store.base(), ndyn, dyn);
+}
+
+void frame_end(uint32_t placed_fresh) {
+    State& S = st();
+    if (!S.active) return;
+    S.frames++, S.placed += placed_fresh;
+}
+
+void mismatch(const char* text) {
+    State& S = st();
+    S.bad_period++, S.bad_total++;
+    if (S.told < 40) {
+        S.told++;
+        logf("vk: rt inst: check, frame %llu: %s", (unsigned long long)S.frame, text);
+    }
+}
+void check_done(uint32_t compared) {
+    State& S = st();
+    S.checked_frames++, S.compared += compared;
+    if (S.bad_period) S.bad_frames++;
+}
+
+void report() {
+    State& S = st();
+    if (!S.active || !S.frames) return;
+    const double f = (double)S.frames;
+    const Store& T = S.store;
+    logf("vk: rt inst: %u slots live (%u casters of the static shadow map, %u remembered models), %u hidden by what the camera draws, %u of %u rows; a frame: %.1f rows written in %.1f runs, "
+         "%.1f instances placed fresh after them; %llu full writes",
+         T.live(), T.live_of(kStatic), T.live_of(kRemembered), T.suppressed_now(), T.high_water(), T.base(), S.rows / f, S.run_n / f, S.placed / f, (unsigned long long)S.resyncs);
+    if (S.mode == Mode::kCheck)
+        logf("vk: rt inst: check over %llu frames (%.1f slots compared a frame): %llu frames with a mismatch, %llu mismatches in all (this period %llu)", (unsigned long long)S.checked_frames,
+             S.checked_frames ? (double)S.compared / (double)S.checked_frames : 0.0, (unsigned long long)S.bad_frames, (unsigned long long)S.bad_total, (unsigned long long)S.bad_period);
+    S.frames = S.rows = S.run_n = S.placed = S.resyncs = S.checked_frames = S.compared = S.bad_frames = S.bad_period = 0;
+}
+
+}   // namespace mkwvk::rt::inst

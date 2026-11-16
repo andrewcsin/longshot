@@ -98,6 +98,7 @@
 #include "vk_rt_scene_who.h"
 #include "vk_rt_holes.h"   // (ours, not #727's: a terrain patch open at the game's holes, without micromaps)
 #include "vk_rt_cost.h"   // (ours, not #727's: RX_VK_RT_COST, where the top level's CPU time goes)
+#include "vk_rt_inst.h"   // (ours, not #727's: RX_VK_RT_PERSIST, the instances that keep their slot in the top level)
 #include "vk_rt_omm.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -324,6 +325,7 @@ struct Note {
     bool checked = false;
     uint32_t noted = 0;
     uint64_t noted_frame = 0;
+    uint32_t inst = 0;       // (ours, not #727's: the instance store's slot + 1 while a static shadow map caster is kept there, vk_rt_inst.h)
     uint64_t object = 0;     // (its object block's address: a tinted record's key with the geometry, material_note)
 };
 
@@ -332,6 +334,7 @@ struct Remembered {
     Note n;
     uint64_t seen = 0;     // (the frame the camera's pass last drew it at this place)
     uint32_t frames = 0;   // (how many it has: what moves is at a place for one)
+    uint32_t inst = 0;     // (ours, not #727's: the instance store's slot + 1 while it is kept there)
 };
 
 /// A strip's triangles as a list, in a buffer of ours
@@ -741,6 +744,7 @@ uint64_t guest_of(uint64_t gpu) { return gpu < (1ull << 40) ? gpu : host->gpu_gu
 
 void drop_blas(State& S, Blas& b) {
     if (!b.as) return;
+    if (inst::active()) inst::store().bottom_changed(&b, true);   // (ours, not #727's: its slots in the instance store are inactive until written again)
     const VkAccelerationStructureKHR as = b.as;
     const VkBuffer buffer = b.buffer;
     const VmaAllocation memory = b.memory;
@@ -2503,6 +2507,7 @@ void log_candidate(const NvnState& s, const Program& p, const DrawArgs& d, Reaso
 // an area that has none)
 void let_statics_go(State& S) {
     S.statics.clear(), S.static_keys.clear(), S.statics_gone.clear();
+    inst::store().release_kind(inst::kStatic);   // (ours, not #727's)
     std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0, S.static_added = 0;
     for (const uint64_t key : S.static_mesh_keys) {
         const auto it = S.meshes.find(key);
@@ -2533,6 +2538,7 @@ void begin_frame(State& S, uint64_t frame) {
     // (frames with no scene between: a loading screen, another area, whose models stand at the same coordinates)
     if (frame != S.frame + 1)
         S.remembered.clear(), S.skin_notes.clear(), S.gap_from = S.scene_frame, S.gap_at = frame, S.gap_stale = 0;
+    if (frame != S.frame + 1) inst::gap();   // (ours, not #727's: the remembered slots go, every row is written again)
     S.late.clear(), S.geos.clear(), S.cam_block = 0, S.cascade_blocks.clear();
     S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.mesh_pending = false, S.omm_arena_used = 0;
     S.xfb_used = 0;
@@ -3252,6 +3258,8 @@ hit::Region cut_bits(const Note& n, uint64_t frame, hit::Why* why = nullptr) {
     return hit::cut(s, frame, why);
 }
 
+#include "vk_rt_scene_inst.inc"   // (ours, not #727's: the instance store's check, which needs this file's types)
+
 VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     if (!scene_supported()) return VK_NULL_HANDLE;
     State& S = st();
@@ -3261,6 +3269,21 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     if (S.frame != frame || S.notes.empty()) return VK_NULL_HANDLE;   // (nothing noted yet: a later call of the frame may have it)
     S.tlas_frame = frame, S.tlas_ok = false;
     big::frame(S.cam.eye, S.cam.valid);   // (ours, not #727's: the frame's list of the biggest instances starts again)
+    // (ours, not #727's: the instance store, RX_VK_RT_PERSIST. What lists instances by their number in the array keeps it off)
+    inst::frame_begin(frame, hrec::wanted() ? "RX_VK_RT_HIT is on (its records hold addresses of this recording)"
+                             : big::wanted() ? "RX_VK_RT_SCENE_BIG, _LEAVE, _CTL or _WHO is on (they list instances by number)"   // (ours, not #727's)
+                             : debug_mode()  ? "RX_VK_RT_DEBUG is on (its picture names instances by number)"
+                                             : nullptr);
+    const bool persist = inst::active(), persist_check = inst::checking();
+    const uint32_t inst_base = inst::stable();
+    inst::Store& T = inst::store();
+    uint32_t put_slot = inst::kNoSlot;   // (the instance place() writes goes to this slot, not after the frame's)
+    bool probe_store = false;            // (near_first of a candidate for a slot also looks at the stored instances)
+    if (inst::was_reset()) {             // (the store was let go: the slots its notes name are not its now)
+        for (Note& x : S.statics) x.inst = 0;
+        for (auto& kv : S.remembered) kv.second.inst = 0;
+    }
+    std::vector<std::pair<uint64_t, inst::Near>> own_now;   // (RX_VK_RT_PERSIST=check: the frame's own placed instances)
     if (scene_alpha()) hit::begin(frame);
     if (hrec::wanted()) hrec::begin(frame);
     const auto t0 = std::chrono::steady_clock::now();
@@ -3313,6 +3336,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         const cost::Span cost_near(S.cost.search, cost_on);   // (ours, not #727's)
         if (cost_on) S.cost.near_calls++, S.cost.near_kept += kept;
         const uint64_t gh = GeoHash{}(g);
+        if (probe_store && T.near_dup(inst::near_of(gh, m))) return false;   // (ours, not #727's: a stored instance is within the test)
         uint64_t h = gh ^ 0x6e3aull;
         for (int i : {0, 1, 2, 4, 5, 6, 8, 9, 10}) h = mix(h, (uint64_t)(int64_t)std::llround((double)m[i] * 256.0));
         int64_t c[3];
@@ -3386,13 +3410,21 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                    (alpha ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
                    (n.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
         in.accelerationStructureReference = reference;
-        instances.push_back(in);
+        uint32_t row = inst_base + static_cast<uint32_t>(instances.size());   // (ours, not #727's: the instance's number: a kept one's slot, or after the store's rows)
+        if (put_slot != inst::kNoSlot) {
+            inst::Bytes bytes;
+            std::memcpy(bytes.b.data(), &in, 64);
+            T.put(put_slot, bytes, (bool)alpha, n.mask == kCutout ? 1 : n.mask == kSkinned ? 2 : 0);
+            row = put_slot;
+        } else {
+            instances.push_back(in);
+        }
         const cost::Span cost_hooks(S.cost.hooks, cost_on);   // (ours, not #727's: to the end of the lambda's hooks)
         if (cost_on) {
             S.cost.placed++;
             if (kept_gen && kept_gen != UINT32_MAX) cost::kept(S.cost, in.mask, m, S.cam.eye, cost_age);
         }
-        hit::place(static_cast<uint32_t>(instances.size() - 1), alpha);
+        hit::place(row, alpha);
         hit::tally(in.mask, alpha, why);
         if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
             hrec::place(static_cast<uint32_t>(instances.size() - 1),
@@ -3409,6 +3441,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             std::memcpy(pl.m, m, 48);
             S.placed_now.push_back(pl);
         }
+        if (put_slot != inst::kNoSlot) return;   // (ours, not #727's: a stored instance is counted with the store's, once a frame)
         S.st_masks[n.mask == kCutout ? 1 : n.mask == kSkinned ? 2 : 0]++;
         if (cut) S.st_cut++;
         if (n.cascade) S.st_offview++;
@@ -3443,6 +3476,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     const int64_t cost_main0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
     for (size_t at = 0; at < own + carried + S.statics.size(); at++) {
         const Note& n = at < own ? S.notes[at] : at < own + carried ? S.carried[at - own] : S.statics[at - own - carried];
+        if (persist && n.inst && at >= own + carried && !T.due(n.inst - 1, frame, persist_check)) continue;   // (ours, not #727's: a caster in its slot, not looked at this frame)
         const Geo& g = n.g;
         const uint64_t unit = (uint64_t)1 << g.itype, ibytes = (uint64_t)g.count * unit;
         // (a note not drawn this frame whose vertex or index stream was written since it was noted may hold other geometry
@@ -3467,6 +3501,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             }
             if (bad) {
                 if (at >= own + carried) S.statics_gone.push_back(at - own - carried), S.gap_stale += before_gap;
+                if (n.inst) T.release(n.inst - 1);   // (ours, not #727's)
                 S.st_stale++, S.gone_last++;
                 static std::atomic<int> told{0};
                 if (told++ < 8)
@@ -3832,10 +3867,13 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         bool stale = !b.built;
         if (b.built && b.queued != frame &&
             (memory_written_since(guest_of(g.vbuf), g.vsize, b.gen) || memory_written_since(guest_of(g.ibuf), ibytes, b.gen)))
-            stale = true, b.shown = false;   // (other geometry in that memory now)
+            stale = true, b.shown = false, inst::store().bottom_changed(&b, false);   // (other geometry in that memory now; the last: ours, not #727's)
         // (drawn by the scene's own pre-pass: when later only a cascade draws it, it is the world out of view, no blocker.
         // Kept with the bottom level, so it goes when the geometry does: a set of addresses outlived the area they were of)
-        if (!n.cascade && !n.late) b.shown = true;
+        if (!n.cascade && !n.late) {
+            if (!b.shown) inst::store().bottom_changed(&b, false);   // (ours, not #727's: its caster slots are kCaster now, not kBlocker)
+            b.shown = true;
+        }
         if (stale && b.queued != frame && frame >= b.retry) {
             const uint32_t prims = (uint32_t)g.count / 3;
             Build k{};
@@ -3961,10 +3999,29 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (r.seen != frame) r.frames++, r.seen = frame;
             if (r.frames == 1) r.n = n;
         }
-        if (!placed.insert(h).second || !near_first(g, n.m, at >= own)) continue;
+        const bool stored = persist && n.inst && at >= own + carried;   // (ours, not #727's: a stored caster is written again in its slot, its place found before)
+        probe_store = persist && at >= own + carried;
+        if (!stored && (!placed.insert(h).second || !near_first(g, n.m, at >= own))) {
+            probe_store = false;
+            continue;
+        }
+        probe_store = false;
+        if (stored) {
+            put_slot = n.inst - 1;
+        } else if (persist && at < own + carried) {   // (ours, not #727's: the kept instances at this place stand aside while the camera's is drawn)
+            const inst::Near nr = inst::near_of(GeoHash{}(g), n.m);
+            T.hide_for(h, nr, near_dedupe);
+            if (persist_check) own_now.push_back({h, nr});
+        } else if (persist) {   // (ours, not #727's: a new caster takes a slot)
+            const uint32_t slot = T.alloc(h, inst::near_of(GeoHash{}(g), n.m), inst::kStatic, &b, 60000, false);
+            if (slot == inst::kNoSlot) continue;
+            S.statics[at - own - carried].inst = slot + 1;
+            put_slot = slot;
+        }   // (what follows is as it was)
         hit::Why why;
         const hit::Region bits = cut_bits(n, frame, &why);
         place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown, at >= own ? std::max<uint32_t>(b.gen, 1) : 0, bits, why);
+        put_slot = inst::kNoSlot;
     }
     if (cost_on) S.cost.main += prof_now() - cost_main0, S.cost.own += own + carried, S.cost.statics += S.statics.size();   // (ours, not #727's)
     // (the static models the camera's pass has drawn and does not now: out of its view, they still stand and cast. The game
@@ -3981,8 +4038,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         for (int i = 0; i < 3; i++) jump += (S.cam.eye[i] - S.remembered_eye[i]) * (S.cam.eye[i] - S.remembered_eye[i]);
         std::memcpy(S.remembered_eye, S.cam.eye, sizeof S.remembered_eye);
         if (emitters::wanted()) emitters::camera(S.cam.eye, frame);   // (another area lets our lights go)
-        if (!(jump <= 30.0f * 30.0f)) S.remembered.clear(), S.skin_notes.clear();
-        const bool check = frame % 16 == 0;
+        if (!(jump <= 30.0f * 30.0f)) S.remembered.clear(), S.skin_notes.clear(), T.release_kind(inst::kRemembered);   // (the last: ours, not #727's)
+        const bool check = frame % 16 == 0 || (persist && !persist_check);   // (ours, not #727's: a slot is looked at once in 16 frames, and then it is checked)
         const int64_t cost_rem0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
         if (cost_on) S.cost.remembered_n += S.remembered.size();
         for (auto it = S.remembered.begin(); it != S.remembered.end();) {
@@ -3990,7 +4047,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (S.log_frame)
                 logf("vk: rt scene remembered: prog %016llx %u idx frames %u unseen %llu at %.2f %.2f %.2f", (unsigned long long)r.n.program,
                      r.n.g.count, r.frames, (unsigned long long)(frame - r.seen), r.n.m[3], r.n.m[7], r.n.m[11]);
-            if (r.seen == frame) {
+            if (r.seen == frame || (persist && r.inst && !T.due(r.inst - 1, frame, persist_check))) {   // (the second: ours, not #727's)
                 ++it;
                 continue;
             }
@@ -4001,12 +4058,26 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 gone = memory_written_since(guest_of(g.vbuf), g.vsize, b->second.gen) ||
                        memory_written_since(guest_of(g.ibuf), (uint64_t)g.count << g.itype, b->second.gen);
             if (gone) {
+                if (r.inst) T.release(r.inst - 1);   // (ours, not #727's)
                 it = S.remembered.erase(it);
                 continue;
             }
-            if (r.frames >= 8 && instances.size() < 60000) {
+            if (r.frames >= 8 && (persist ? T.live() : 0) + instances.size() < 60000) {
                 b->second.used = frame;   // (its bottom level is in use: not let go)
-                if (placed.insert(it->first).second && near_first(g, r.n.m, true)) {
+                const bool stored = persist && r.inst;   // (ours, not #727's: written again in its slot, its place found before)
+                probe_store = persist;   // (ours, not #727's)
+                const bool placing = stored || (placed.insert(it->first).second && near_first(g, r.n.m, true));
+                probe_store = false;
+                if (placing) {
+                    if (persist && !stored) {
+                        const uint32_t slot = T.alloc(it->first, inst::near_of(GeoHash{}(g), r.n.m), inst::kRemembered, &b->second, 60000, false);
+                        if (slot == inst::kNoSlot) {
+                            ++it;
+                            continue;
+                        }
+                        r.inst = slot + 1;
+                    }
+                    if (persist) put_slot = r.inst - 1;
                     Note c = r.n;
                     c.cascade = true;   // (placed as what only a cascade drew, and the camera has shown: a caster)
                     hit::Why why;
@@ -4014,6 +4085,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                     cost_age = (int64_t)(frame - r.seen);   // (ours, not #727's)
                     place(c, c.m, b->second.address, b->second.mm != VK_NULL_HANDLE && b->second.cut, true, std::max<uint32_t>(b->second.gen, 1), bits, why);
                     cost_age = -1;
+                    put_slot = inst::kNoSlot;
                     S.st_remembered++;
                 }
             }
@@ -4306,7 +4378,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             in.accelerationStructureReference = b.address;
             if (mesh_big(md, e, in)) continue;   // (ours, not #727's)
             instances.push_back(in);
-            hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
+            hit::place(inst_base + static_cast<uint32_t>(instances.size() - 1), e.alpha);   // (inst_base: ours, not #727's)
             hit::tally(in.mask, e.alpha, e.alpha_why);
             if (hrec::wanted()) hrec::mesh(static_cast<uint32_t>(instances.size() - 1), md.key);   // (ours, not #727's: the card draw's kept coordinates, vk_rt_hitmesh.h)
             if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
@@ -4419,7 +4491,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         in.accelerationStructureReference = b.address;
         if (mesh_big(md, e, in)) continue;   // (ours, not #727's)
         instances.push_back(in);
-        hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
+        hit::place(inst_base + static_cast<uint32_t>(instances.size() - 1), e.alpha);   // (inst_base: ours, not #727's)
         hit::tally(in.mask, e.alpha, e.alpha_why);
         if (hrec::wanted()) hrec::mesh(static_cast<uint32_t>(instances.size() - 1), md.key);   // (ours, not #727's: the card draw's kept coordinates, vk_rt_hitmesh.h)
         if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
@@ -4496,10 +4568,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     S.st_waiting += waiting;
     S.st_notes += S.notes.size();
     for (int i = 0; i < R_COUNT; i++) S.st_reasons[i] += S.reasons[i];
-    if (instances.empty()) return VK_NULL_HANDLE;
+    if (persist_check) inst_check(S, frame, own_now, near_dedupe);   // (ours, not #727's)
+    const uint32_t dyn = (uint32_t)instances.size();   // (ours, not #727's: the instances placed this frame, after the store's rows)
+    if (!inst_base && instances.empty()) return VK_NULL_HANDLE;
 
     // (the instances: written into their buffer in the command buffer's own order, so no frame in flight reads another's)
-    const uint32_t count = (uint32_t)instances.size();
+    const uint32_t count = inst_base + dyn;
     if (count > S.instances_capacity) {
         if (S.instances) {
             const VkBuffer b = S.instances;
@@ -4513,6 +4587,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                                   S.instances, S.instances_memory))
             return S.instances = VK_NULL_HANDLE, S.instances_capacity = 0, VK_NULL_HANDLE;
         S.instances_address = address_of(S.instances), S.instances_capacity = cap;
+        if (persist) T.resync();   // (ours, not #727's: the buffer is new, every row is written)
     }
     VkAccelerationStructureGeometryKHR tg{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
     tg.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
@@ -4542,10 +4617,14 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         S.tlas_capacity = S.instances_capacity, S.tlas_bytes = sz.accelerationStructureSize, S.tlas_scratch = sz.buildScratchSize;
     }
     const int64_t cost_flush0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
-    for (uint32_t at = 0; at < count; at += 1024) {   // (65536 bytes an update at most)
-        const uint32_t n = std::min<uint32_t>(1024, count - at);
-        vkCmdUpdateBuffer(cmd, S.instances, (uint64_t)at * sizeof instances[0], (uint64_t)n * sizeof instances[0], &instances[at]);
-    }
+    if (persist) T.settle();   // (ours, not #727's: what the camera's draws hid and no longer hide shows again, in this frame's rows)
+    if (persist)   // (ours, not #727's: the store's rows that changed, then the frame's placed instances after them)
+        inst::upload(cmd, S.instances, instances.data(), dyn);
+    else
+        for (uint32_t at = 0; at < count; at += 1024) {   // (65536 bytes an update at most)
+            const uint32_t n = std::min<uint32_t>(1024, count - at);
+            vkCmdUpdateBuffer(cmd, S.instances, (uint64_t)at * sizeof instances[0], (uint64_t)n * sizeof instances[0], &instances[at]);
+        }
     hit::flush(cmd, count);   // (the cut-outs' bits made, and the instances' table written, as the instances were)
     if (hrec::wanted()) hrec::flush(cmd, count);
     if (cost_on)   // (ours, not #727's: what the frame wrote for each instance: the instance, the bits' table, the exact records, the hit records)
@@ -4561,7 +4640,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     note_work();
     full_barrier(cmd, "barrier (rt scene: the top level built)");
     S.tlas_ok = true, S.tlas_count = count;
-    S.frames++, S.st_frames++, S.st_instances += count;
+    S.frames++, S.st_frames++, S.st_instances += persist ? T.live() - T.suppressed_now() + dyn : count;
+    if (persist) {   // (ours, not #727's: the stored instances, counted once a frame as place() counts the others)
+        for (int i = 0; i < 3; i++) S.st_masks[i] += T.class_count(i);
+        S.st_offview += T.live();
+        inst::frame_end(dyn);
+    }
     if (S.frames == 1)
         logf("vk: rt scene: the first top level: %u instances of %zu draws noted (%zu bottom levels built in it, %llu waiting), the scene "
              "%ux%u, the camera at %.2f %.2f %.2f",
@@ -4856,7 +4940,7 @@ void scene_present() {
         }();
         const uint64_t now = texture_frame_no();
         for (auto it = S.blas.begin(); it != S.blas.end();) {
-            if (now - it->second.used > keep) {
+            if (now - it->second.used > keep && !inst::store().pinned(&it->second)) {   // (the last: ours, not #727's: a slot of the instance store uses it)
                 drop_blas(S, it->second);
                 it = S.blas.erase(it);
                 S.st_evicted++;
@@ -4879,7 +4963,7 @@ void scene_present() {
         if (S.blas_bytes > budget) {
             std::vector<std::pair<uint64_t, const Geo*>> by_age;
             for (auto& kv : S.blas)
-                if (kv.second.as && now - kv.second.used > 2) by_age.push_back({kv.second.used, &kv.first});
+                if (kv.second.as && now - kv.second.used > 2 && !inst::store().pinned(&kv.second)) by_age.push_back({kv.second.used, &kv.first});
             std::sort(by_age.begin(), by_age.end());
             for (const auto& [used, geo] : by_age) {
                 if (S.blas_bytes <= budget) break;
@@ -4958,6 +5042,7 @@ void scene_present() {
         std::memset(S.st_cascade_left, 0, sizeof S.st_cascade_left);
         std::memset(S.st_reasons, 0, sizeof S.st_reasons);
     }
+    if (S.presents % 600 == 0) inst::report();   // (ours, not #727's)
     if (cost::on() && S.presents % 600 == 0) cost::report(S.cost);   // (ours, not #727's)
     big::present(S.presents);   // (ours, not #727's: the leave list's control file every 30 presents, the biggest instances told every 600)
     who::present();   // (ours, not #727's: the sun probes' answers, vk_rt_scene_who.h)

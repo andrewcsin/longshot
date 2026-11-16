@@ -50,7 +50,7 @@ int main() {
                                                                                   rb::vector_weight(2.0f * tol, tol) == 0.0f && rb::vector_weight(0.75f * tol, tol) > 0.0f && rb::vector_weight(0.75f * tol, tol) < 1.0f);
 
     // the counters
-    CHECK("the words fit", rb::kOutcomeAt + rb::kOutcomes <= rb::kCntWords && rb::kCntMissed < rb::kOutcomeAt);
+    CHECK("the words fit", rb::kOutcomeAt + rb::kOutcomes <= rb::kCntWords && rb::kCntMissed < rb::kOutcomeAt && rb::kSlotAt >= rb::kCntWords && rb::kCounterWords == 256);
     CHECK("the first frame is sampled, then every 600", rb::sampled(5, 0) && !rb::sampled(5, 4) && rb::sampled(600, 4) && rb::sampled(1200, 600) && !rb::sampled(601, 600));
     rb::Counts c;
     c.w[rb::kOutcomeAt + rb::kOutTook] = 40, c.w[rb::kOutcomeAt + rb::kOutGate] = 7, c.w[rb::kOutcomeAt + rb::kOutDepth] = 3;
@@ -62,6 +62,9 @@ int main() {
     for (const char* word : {"vk: rt refl buffer:", "way buffer", "full size (1707x960)", "480 opaque", "2 opaque with depth write", "31 blended", "3 of the water programs", "3 into other targets", "sampled frame 1200",
                              "90 requests in 1638720 pixels", "30 by the water programs", "own fragment depth", "counted the requests only", "lookups 50", "40 took", "7 gate", "3 depth disagreed"})
         CHECK(word, line.find(word) != std::string::npos);
+    c.slot[1] = 900, c.slot[2] = 50, c.slot[3] = 7000;
+    const std::string top = rb::programs_line({0x1111ull, 0x51b56e5cab37da1full, 0x3333ull}, c);
+    CHECK("the top programs, most first, the water marked", top.find("0000000000003333 7000") < top.find("0000000000001111 900") && top.find("51b56e5cab37da1f 50 (water)") != std::string::npos);
     CHECK("a traced line says the rays", rb::status_line(rb::Size::kHalf, 854, 480, d, 600, 1, c, true, 10.0f).find("ray queries") != std::string::npos);
 
     // the lookup's module, read by #727's linker: the five names, no gem sphere map, early tests asked for by the build that links it

@@ -110,7 +110,7 @@ def main():
     need("if (valid && !take)" in trace and "take" in trace, "a request that takes its leader's answer does not trace")
     need("imageStore(rt_refl_out_b2, t, b2);" in trace and "max(depth, 1e-3)" in trace, "a request's reflecting depth is above 0 (0 is no request)")
     need(host.count("make_pipe(k.trace,") == 4 and "scene_alpha()" in function(host, "bool make_trace_pipe(") and "scene_cuts() && scene_position_fetch()" in function(host, "bool make_trace_pipe("), "the four builds, picked as the inline lookup picks")
-    need("mat4 reproj;" in lookup and "mul(k.req_view_proj, v.inv_view_proj, reproj)" in function(host, "void begin_frame("), "the lookup reprojects from this frame's clip to the requests' camera")
+    need("mat4 req_view_proj;" in lookup and "rb.req_view_proj * vec4(p, 1.0)" in lookup and "write_extras(k, now, k.req_view_proj, traced, sampled)" in function(host, "void begin_frame("), "the lookup puts the surface's world place through the requests' camera (the clip of this frame's pixel through a matrix product is the same clip, w 1: that was the depth test failing for every lookup)")
     need("depth_agrees" in policy and "abs(b2.y - c.w) > 0.05 * c.w + 0.02" in lookup, "the lookup's depth test is the policy's")
     need("x * x * (3.0 - 2.0 * x)" in lookup and "t * t * (3.0f - 2.0f * t)" in policy, "the lookup's vector weight is the policy's")
     need("rt_refl_out = vec4((own * (1.0 - w) + got.rgb * (share * weight)) / s, 1.0);" in lookup and "rt_refl_out = vec4((own * (1.0 - w) + found.rgb * share) / s, 1.0);" in inline, "the lookup ends as the inline one")

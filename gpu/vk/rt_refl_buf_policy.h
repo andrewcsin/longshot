@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace mkwvk::rt_refl_buf {
 
@@ -140,14 +141,33 @@ constexpr uint32_t kCntRequests = 0,   // (requests: pixels that hold one)
 /// Whether this frame is a sampled one: the first frame the buffer is made for, then every kSampleEvery
 inline bool sampled(uint64_t now, uint64_t last_sample) { return !last_sample || now % kSampleEvery == 0; }
 
+/// The counters' buffer holds kSlotAt + kSlots words: the counters' words, then the lookups' fragments by the program's slot (1..kSlots - 1, assigned in order on a sampled frame)
+constexpr uint32_t kSlots = 128, kSlotAt = 128, kCounterWords = kSlotAt + kSlots;
 struct Counts {
     uint32_t w[kCntWords]{};
+    uint32_t slot[kSlots]{};
 };
 /// How many fragments of a sampled frame had a lookup that stored an outcome (every outcome but none)
 inline uint64_t fragments(const Counts& c) {
     uint64_t n = 0;
     for (uint32_t i = 1; i < kOutcomes; i++) n += c.w[kOutcomeAt + i];
     return n;
+}
+
+/// `vk: rt refl buffer: lookup fragments by program on the sampled frame: <key> <n> [water], ...`: the five programs whose lit draws had the most (keys by slot, slot 1 is keys[0])
+inline std::string programs_line(const std::vector<uint64_t>& keys, const Counts& c, uint32_t top = 5) {
+    std::vector<uint32_t> order;
+    for (uint32_t i = 0; i < keys.size() && i + 1 < kSlots; i++)
+        if (c.slot[i + 1]) order.push_back(i);
+    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return c.slot[a + 1] > c.slot[b + 1]; });
+    std::string s = "vk: rt refl buffer: lookup fragments by program on the sampled frame:";
+    char t[96];
+    for (uint32_t i = 0; i < order.size() && i < top; i++) {
+        std::snprintf(t, sizeof t, "%s %016llx %u%s", i ? "," : "", static_cast<unsigned long long>(keys[order[i]]), c.slot[order[i] + 1], is_water(keys[order[i]]) ? " (water)" : "");
+        s += t;
+    }
+    if (order.empty()) s += " none";
+    return s;
 }
 
 /// What a frame's draws were (counted on the recording thread: the lit draws of programs the buffer way patched)

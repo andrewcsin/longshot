@@ -50,8 +50,9 @@ constexpr VkDescriptorType kSampler = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                            kUniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kStructure = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
 constexpr uint32_t kSets = 16;                          // (the lit programs' real set: the next of a ring when the images are made again)
 constexpr uint32_t kBindings = 7;                       // (rt_refl_buf_lookup.frag's set: #727's block, ours, the two requests, the buffer and its second image, the outcomes)
-constexpr uint32_t kFrameSlots = 8, kExtrasStride = 256, kExtrasSlots = 1 + kFrameSlots * pol::kClasses;   // (slot 0: zero, "off"; then a frame's classes in turn)
-constexpr uint32_t kCountersBytes = 256;
+constexpr uint32_t kFrameSlots = 8, kExtrasStride = 256, kSampledBase = 1 + kFrameSlots * pol::kClasses;   // (slot 0: zero, "off"; then a frame's classes in turn; then a sampled frame's, a program and class each)
+constexpr uint32_t kExtrasSlots = kSampledBase + pol::kSlots * pol::kClasses;
+constexpr uint32_t kCountersBytes = pol::kCounterWords * 4;
 
 struct Pipe {
     VkPipeline pipeline = VK_NULL_HANDLE;
@@ -66,7 +67,7 @@ struct Image {
 };
 /// The block of ours a lit lookup reads (rt_refl_buf_lookup.frag BufFrame, std140, row major): 96 bytes
 struct Extras {
-    float reproj[16];
+    float req_view_proj[16];   // (the camera the requests were stored in)
     float kind[4];   // (x: the draw's class; y: the buffer is valid; z: the vector tolerance's chord; w: a sampled frame)
     float spare[4];
 };
@@ -107,6 +108,9 @@ struct State {
     uint64_t last_sample = 0, sample_frame = 0, count_frame = 0;
     bool counted = false, traced_when_counted = false;
     pol::Counts counts;
+    bool sampling = false;                // (this frame is a sampled one: the programs get slots)
+    std::vector<uint64_t> slot_keys, counted_keys;   // (the program keys of the sampled frame's slots, 1.., and of the one counted)
+    uint32_t draw_extras_slot = 0;
     uint64_t pixels = 0;
     pol::Draws draws, last_draws;
     uint32_t told = 0;
@@ -128,18 +132,6 @@ pol::Size size_step() {
 bool scene_sized(const DrawTargets& at) {
     const View& v = view();
     return at.n && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && v.valid && v.frame == texture_frame_no() && at.width == v.width && at.height == v.height;
-}
-
-/// A product of two row-major 4 x 4 matrices (clip = M * position): a then b applied first, i.e. a * b
-void mul(const float* a, const float* b, float* out) {
-    float t[16];
-    for (int r = 0; r < 4; r++)
-        for (int c = 0; c < 4; c++) {
-            float s = 0.0f;
-            for (int k = 0; k < 4; k++) s += a[r * 4 + k] * b[k * 4 + c];
-            t[r * 4 + c] = s;
-        }
-    std::memcpy(out, t, sizeof t);
 }
 
 void free_dead(State& k) {
@@ -370,11 +362,11 @@ bool make_sized(VkCommandBuffer cmd, State& k, uint32_t width, uint32_t height) 
 }
 
 /// The frame's blocks of ours, one for each class of draw (k.mu held)
-void write_extras(State& k, uint64_t now, const float* reproj, bool buffer_valid, bool sampled) {
+void write_extras(State& k, uint64_t now, const float* req_view_proj, bool buffer_valid, bool sampled) {
     k.extras_frame_slot = 1 + static_cast<uint32_t>(now % kFrameSlots) * pol::kClasses;
     for (uint32_t c = 0; c < pol::kClasses; c++) {
         Extras e{};
-        std::memcpy(e.reproj, reproj, sizeof e.reproj);
+        std::memcpy(e.req_view_proj, req_view_proj, sizeof e.req_view_proj);
         e.kind[0] = static_cast<float>(pol::class_flags(c)), e.kind[1] = buffer_valid ? 1.0f : 0.0f, e.kind[2] = chord(), e.kind[3] = sampled ? 1.0f : 0.0f;
         std::memcpy(k.extras_at + static_cast<size_t>(k.extras_frame_slot + c) * kExtrasStride, &e, sizeof e);
     }
@@ -386,7 +378,9 @@ void read_counts(State& k, uint64_t now) {
     k.counted = false;
     invalidate_mapped(k.counters_memory, kCountersBytes);
     std::memcpy(k.counts.w, k.counters_at, sizeof k.counts.w);
+    std::memcpy(k.counts.slot, k.counters_at + pol::kSlotAt * 4, sizeof k.counts.slot);
     logf("%s", pol::status_line(size_step(), k.width, k.height, k.last_draws, k.sample_frame, static_cast<uint64_t>(k.width) * k.height, k.counts, k.traced_when_counted, pol::vector_degrees_from(getenv("RX_VK_RT_REFL_BUF_VECTOR"))).c_str());
+    logf("%s", pol::programs_line(k.counted_keys, k.counts).c_str());
 }
 
 /// The frame's work, at the first lit draw into the scene's colour of a prepared frame (k.mu held)
@@ -444,16 +438,16 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
         w.run(cmd, k.trace, k.buf_width, k.buf_height, &pc, sizeof pc);
         traced = true;
     }
-    if (counting) k.counted = true, k.count_frame = now, k.traced_when_counted = traced;
+    if (counting) k.counted = true, k.count_frame = now, k.traced_when_counted = traced, k.counted_keys = k.slot_keys;
     // the requests of this frame come: cleared (a pixel no lit fragment wrote is "no request"), and on a sampled frame the outcomes
     const bool sampled = pol::sampled(now, k.last_sample);
     full_barrier(cmd, "barrier (rt refl buffer: the buffer made, before the clear)");   // (the lit draws read the buffer; the clear is after what read the requests)
     clear_image(cmd, k.req0), clear_image(cmd, k.req1);
     if (sampled) clear_image(cmd, k.outcome), k.sample_frame = k.last_sample = now;
     full_barrier(cmd, "barrier (rt refl buffer: the requests cleared)");   // (the lit draws store into them)
-    float reproj[16];
-    mul(k.req_view_proj, v.inv_view_proj, reproj);
-    write_extras(k, now, reproj, traced, sampled);
+    write_extras(k, now, k.req_view_proj, traced, sampled);
+    k.sampling = sampled;
+    if (sampled) k.slot_keys.clear();
     k.req_frame = now, k.req_width = k.width, k.req_height = k.height;
     std::memcpy(k.req_view_proj, v.view_proj, sizeof k.req_view_proj);
 }
@@ -539,6 +533,21 @@ void after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const 
     if (!k.began) begin_frame(cmd, k, f, now);
     if (!k.ready || !k.set_real) return;
     k.draw_scene = true, k.draw_class = pol::class_index(pol::draw_flags(blended, water, dw)), k.draw_inline_offset = f.block_offset;
+    k.draw_extras_slot = k.extras_frame_slot + k.draw_class;
+    if (k.sampling) {   // (a sampled frame: the program has a slot, stored beside each lookup's outcome; its block is the class's with the slot in it)
+        uint32_t slot = 0;
+        for (uint32_t i = 0; i < k.slot_keys.size() && !slot; i++)
+            if (k.slot_keys[i] == p.key) slot = i + 1;
+        if (!slot) {
+            if (k.slot_keys.size() + 1 < pol::kSlots) k.slot_keys.push_back(p.key), slot = static_cast<uint32_t>(k.slot_keys.size());
+            else slot = pol::kSlots - 1;
+        }
+        k.draw_extras_slot = kSampledBase + slot * pol::kClasses + k.draw_class;
+        Extras e;
+        std::memcpy(&e, k.extras_at + static_cast<size_t>(k.extras_frame_slot + k.draw_class) * kExtrasStride, sizeof e);
+        e.spare[0] = static_cast<float>(slot);
+        std::memcpy(k.extras_at + static_cast<size_t>(k.draw_extras_slot) * kExtrasStride, &e, sizeof e);
+    }
 }
 
 void bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets&) {
@@ -546,7 +555,7 @@ void bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets&) {
     // (no lock: the set is made before the first draw is recorded (after_draw), and the draw's own flags are the recording thread's)
     VkDescriptorSet set = k.set_none;
     uint32_t offsets[2] = {0, 0};
-    if (k.draw_scene && k.set_real) set = k.set_real, offsets[0] = k.draw_inline_offset, offsets[1] = (k.extras_frame_slot + k.draw_class) * kExtrasStride;
+    if (k.draw_scene && k.set_real) set = k.set_real, offsets[0] = k.draw_inline_offset, offsets[1] = k.draw_extras_slot * kExtrasStride;
     k.draw_scene = false;
     if (!set) return;
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, p.rt_refl, 1, &set, 2, offsets);

@@ -5,16 +5,18 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0, rgba8) uniform readonly image2D req1;       // (the roughness, the flags byte over 255, the normal)
 layout(binding = 1, rgba8) uniform readonly image2D outcome;       // (the outcome over 255: 0, no fragment)
-layout(binding = 2, std430) buffer Counts { uint c[32]; } counts;
+layout(binding = 2, std430) buffer Counts { uint c[256]; } counts;   // (0..31 the counters; 128..255 the lookups' fragments by program slot)
 layout(push_constant) uniform P { ivec2 size; } pc;
 
 const uint kFlagMetal = 1u, kFlagBlended = 2u, kFlagWater = 4u, kFlagDepthWrite = 8u, kFlagValid = 128u;   // (rt_refl_buf_policy.h)
 const uint kCntRequests = 0u, kCntMetal = 1u, kCntBlended = 2u, kCntWater = 3u, kCntDepthWrite = 4u, kOutcomeAt = 16u, kOutcomes = 9u;
 shared uint s_count[32];
+shared uint s_slot[128];
 
 void main() {
     const uint lid = gl_LocalInvocationIndex;
     if (lid < 32u) s_count[lid] = 0u;
+    if (lid < 64u) s_slot[lid] = 0u, s_slot[lid + 64u] = 0u;
     memoryBarrierShared();
     barrier();
     const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
@@ -28,9 +30,13 @@ void main() {
             if ((flags & kFlagDepthWrite) != 0u) atomicAdd(s_count[kCntDepthWrite], 1u);
         }
         const uint what = uint(imageLoad(outcome, g).x * 255.0 + 0.5);
+        const vec4 o = imageLoad(outcome, g);
         if (what > 0u && what < kOutcomes) atomicAdd(s_count[kOutcomeAt + what], 1u);
+        if (what > 0u && what < kOutcomes) atomicAdd(s_slot[uint(o.y * 255.0 + 0.5) & 127u], 1u);
     }
     memoryBarrierShared();
     barrier();
     if (lid < 32u && s_count[lid] != 0u) atomicAdd(counts.c[lid], s_count[lid]);
+    if (lid < 64u && s_slot[lid] != 0u) atomicAdd(counts.c[128u + lid], s_slot[lid]);
+    if (lid < 64u && s_slot[lid + 64u] != 0u) atomicAdd(counts.c[192u + lid], s_slot[lid + 64u]);
 }

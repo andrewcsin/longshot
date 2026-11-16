@@ -657,8 +657,8 @@ started with one.
   averaged), because a rippled water traced in 2 x 2 tiles was seen with the inline lookup. `RX_VK_RT_REFL_SIZE=half`: a thread a 2 x 2 block, that block's first pixel's request, no sharing, the buffer at half size.
   It writes `buf` RGBA16F (the radiance times its share, the share) and `buf2` RGBA16F (the hit's distance, the reflecting surface's view depth in the camera the requests were stored in, the
   vector): the hit distance is what DLSS Ray Reconstruction and FSR Ray Regeneration will want. Then the request images are cleared for this frame's stores.
-- **The lookup reads the buffer** by the surface's own reprojection: its place is taken through the clip space of this frame to the one of the requests' (`prev_view_proj` as the frame's matrices have it,
-  jitter included), one texel of `buf` and `buf2` is fetched there, and the answer counts where that texel holds a request (`buf2.y > 0`), the reflecting surface's depth agrees (5 % and 2 cm: global
+- **The lookup reads the buffer** by the surface's own reprojection: the surface's world place (from `gl_FragCoord` through #727's `inv_view_proj`) is put through the view-projection of the camera the requests were stored in (as drawn, jitter
+  included; its w is the view depth the requests hold), one texel of `buf` and `buf2` is fetched there, and the answer counts where that texel holds a request (`buf2.y > 0`), the reflecting surface's depth agrees (5 % and 2 cm: global
   illumination's temporal test) and the request's vector is within `RX_VK_RT_REFL_BUF_VECTOR` degrees of this pixel's (weight 1 up to half of it, 0 at it). What it returns is what the inline lookup
   returned with that answer: `out = (own * (1 - w) + found.rgb * share) / s`, `w = share * found.a`, own the game's cube lookup decoded; where there is no valid answer (no buffer this frame, off the
   screen, no request, another depth or vector, nothing found) the game's own result, untouched. **This reprojection is exact for the surface and not for its image**: a camera that moves turns a
@@ -668,7 +668,8 @@ started with one.
   of the water programs `51b56e5cab37da1f` and `77882e71868293d1`, into other targets), the requests of a sampled frame and how many are of each flag, what each lookup's fragment did (took the
   buffer's answer, gate, no buffer, off screen, no request, depth or vector disagreed), and the pass's ray queries, the requests that took a neighbour's answer and those whose ray found nothing.
   The lit programs cannot count (the linker has no atomics): on a sampled frame each fragment stores its outcome into an image and `rt_refl_buf_count.comp` counts it the frame after, with the requests.
-  `RX_VK_PASS_TIMING=1` times the pass (`rt refl buffer: rays`).
+  `RX_VK_PASS_TIMING=1` times the pass (`rt refl buffer: rays`). A second line, `vk: rt refl buffer: lookup fragments by program on the sampled frame:`, gives the five programs (their keys) whose lit draws had the most lookup fragments: on a sampled frame each
+  program gets a slot, stored beside the outcome.
 - **Switches and the control file**: see the [Switches](#switches) table. A word of #727's control file that acts on the frame block (`off`, `on`, `strength`, `rough`, `metal`, `length`, `mask`, `rays`,
   `metalrays`, `cone`, `share`, `dither`, `sun`, `ambient`, `bound`, `near`, `nearfar`, `glow`, `own`, `screen`, `steps`, `stride`, `thickness`, `marchall`) reaches the buffer way, the roughness
   limits (`rough`, `metal`, the Graphics tab's **Reflections: max roughness** row) at once, on the lookup's gate; the rest are read by the pass, the next frame. `view=` (the debug pictures) and

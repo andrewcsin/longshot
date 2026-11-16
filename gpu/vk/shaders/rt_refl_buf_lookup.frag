@@ -35,10 +35,10 @@ layout(set = 7, binding = 0, std140, row_major) uniform ReflFrame {
 } rf;
 // (ours: a block a draw's class a frame)
 layout(set = 7, binding = 1, std140, row_major) uniform BufFrame {
-    mat4 reproj;     // (this frame's clip space to the one the buffer's requests were stored in)
+    mat4 req_view_proj;   // (the world to the clip space of the camera the buffer's requests were stored in: its w is the view depth there)
     vec4 kind;       // (x: the draw's class, rt_refl_buf_policy.h kFlagBlended | kFlagWater | kFlagDepthWrite; y: 1 when the pass made a buffer this frame; z: the vector tolerance, a chord;
                      //  w: 1 on a sampled frame: the outcomes are stored)
-    vec4 spare;
+    vec4 spare;      // (x: the program's slot on a sampled frame, 1..127: stored beside the outcome, so that the counting pass can say which programs the lookups are of)
 } rb;
 layout(set = 7, binding = 2, rgba32ui) uniform writeonly uimage2D rt_refl_req0;     // (the origin's three words, the vector packed)
 layout(set = 7, binding = 3, rgba8) uniform writeonly image2D rt_refl_req1;         // (the roughness, the flags, the geometric normal)
@@ -71,7 +71,7 @@ vec3 oct_decode(vec2 e) {
 }
 
 void note(ivec2 texel, int what) {
-    if (rb.kind.w != 0.0) imageStore(rt_refl_outcome, texel, vec4(float(what) / 255.0));
+    if (rb.kind.w != 0.0) imageStore(rt_refl_outcome, texel, vec4(float(what) / 255.0, rb.spare.x / 255.0, 0.0, 0.0));
 }
 
 void rt_refl_main() {
@@ -120,7 +120,7 @@ void rt_refl_main() {
     vec4 got = vec4(0.0);   // (rgb the radiance times its share, a the share)
     float weight = 0.0;
     if (rb.kind.y != 0.0) {
-        const vec4 c = rb.reproj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, gl_FragCoord.z * 2.0 - 1.0, 1.0);
+        const vec4 c = rb.req_view_proj * vec4(p, 1.0);   // (the surface's place in the requests' camera: w is the view depth the requests hold. NOT the clip of this frame's pixel through a matrix product: that is the same clip, w 1)
         const vec2 puv = vec2(c.x, -c.y) / c.w * 0.5 + 0.5;
         if (!(c.w > 0.05) || any(lessThan(puv, vec2(0.0))) || any(greaterThanEqual(puv, vec2(1.0)))) {
             outcome = kOutOffScreen;

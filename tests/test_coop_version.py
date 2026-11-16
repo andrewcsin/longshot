@@ -44,6 +44,16 @@ MUTATIONS = [
     ("number-never-sent", "if (n) send_sealed(s, COOP_DST_ALL, COOP_K_BUILD, bytes, n);", "(void)n;"),
     ("status-without-words", "copy_str(v->status, sizeof v->status, w.line1);", ""),
     ("a-layer-may-take-build", "kind == COOP_K_PATH || kind == COOP_K_BUILD) return 0;", "kind == COOP_K_PATH) return 0;"),
+    ("mods-not-judged", "if (verdict == COOP_COMPAT_SAME) verdict = coop_mods_judge(&s->mods, &b->mods);", ""),
+    ("mods-judged-before-version", "if (verdict == COOP_COMPAT_SAME) verdict = coop_mods_judge(&s->mods, &b->mods);",
+     "{ const int m = coop_mods_judge(&s->mods, &b->mods); if (m == COOP_COMPAT_MODS) verdict = m; }"),
+    ("a-digest-not-known-is-the-same", "verdict = coop_mods_judge(&s->mods, &b->mods);", "verdict = b->mods.known ? coop_mods_judge(&s->mods, &b->mods) : COOP_COMPAT_SAME;"),
+    ("digest-not-sent", "b.mods = s->mods;", ""),
+    ("own-digest-never-taken", "    s->mods = digest;\n", "    (void)digest;\n"),
+    ("digest-change-not-said-at-once", "s->build_at = 0, s->build_sent = 0, s->dirty = 1;\n}", "s->dirty = 1;\n}"),
+    ("mods-words-not-in-the-view", "copy_str(v->member[i].mods_line1, sizeof v->member[i].mods_line1, mw.line1);", ""),
+    ("mods-refusal-not-in-the-log", 'say(s, "member %d (%s) has other mods than this game: the pair is refused, nothing crosses it. %s", id, name, w.full);', "(void)w;"),
+    ("mods-match-not-in-the-log", 'say(s, "member %d (%s) has the same mods as this game now: the pair is no longer refused", id, name);', "(void)name;"),
     ("direct-path-ignores-gate", "(m->flags & COOP_FLAG_AWAY) || !gate_open(s, member)) return 0;", "(m->flags & COOP_FLAG_AWAY)) return 0;"),
 ]
 

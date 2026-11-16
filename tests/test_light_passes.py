@@ -11,10 +11,12 @@ and the lifter's header helpers that need no inliner to be inlined.
        the other way round; a kept lifted file (not on disk) takes the flags its list recorded;
      - the largest function is remembered with the file's record (hash_cache.json: save_hashes, load_hashes), so a build that
        knows a file does not read it again.
-  2. a64_lift.fpx_header (what the lift writes to a64_fpx.h): every `static inline` helper is always_inline, the 7 a64_v_*
+  2. build.py light_flags_work: a compiler that rejects -opt-disable (LLVM 21 and older: a Linux system's clang) or does not start
+     gives no light passes, and main() asks it; a real clang here takes the flags exactly when it is LLVM 22 or newer.
+  3. a64_lift.fpx_header (what the lift writes to a64_fpx.h): every `static inline` helper is always_inline, the 7 a64_v_*
      helpers of the vector float code (VFPX_HEADER) by name: without the module inliner they were left as calls (bold/passes
      round 1: +4.6% game CPU).
-  3. nx2/fastfp.py's FASTFP_HEADER (appended to a64_fpx.h): every static helper it defines is always_inline, apart from the
+  4. nx2/fastfp.py's FASTFP_HEADER (appended to a64_fpx.h): every static helper it defines is always_inline, apart from the
      ones marked noinline (cold), a64_ff_enabled_ by name (A64_FF_ON calls it at every fast float region).
 
 python -I -B tests/test_light_passes.py
@@ -152,6 +154,34 @@ def build_checks():
         build.HASHES.clear()
 
 
+def compiler_checks():
+    """light_flags_work: a compiler without -opt-disable (LLVM 21 and older, a Linux system's) builds with every pass, not at all"""
+    import subprocess
+    import toolchain
+    real_run = build.subprocess.run
+    try:
+        build.subprocess.run = lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, "", "clang (LLVM option parsing): Unknown "
+                                                                             "command line argument '-opt-disable=inline'.\n")
+        check(build.light_flags_work("clang") is False, "a compiler that rejects -opt-disable: no light passes")
+        build.subprocess.run = lambda cmd, **k: (_ for _ in ()).throw(FileNotFoundError(cmd[0]))
+        check(build.light_flags_work("clang") is False, "a compiler that does not start: no light passes")
+    finally:
+        build.subprocess.run = real_run
+    src = Path(build.__file__).read_text(encoding="utf-8")
+    check("if bar_kb is not None and not light_flags_work(cc):" in src, "main() asks the compiler before choosing light flags")
+    # (a real clang, when there is one: LLVM 22 or newer takes the flags, an older one does not)
+    cc = toolchain.find("clang")
+    try:
+        version = subprocess.run([cc, "--version"], capture_output=True, text=True).stdout
+    except OSError:
+        print("light passes: no clang here, the compiler's own answer not checked")
+        return
+    m = re.search(r"clang version (\d+)", version)
+    if m:
+        check(build.light_flags_work(cc) == (int(m.group(1)) >= 22),
+              "clang %s %s the light flags" % (m.group(1), "takes" if int(m.group(1)) >= 22 else "rejects"))
+
+
 def header_checks():
     used = {("add32", "add32", 2, 2), ("sub32", "sub32", 2, 2), ("mul32", "fma32", 2, 3)}
     text = a64_lift.fpx_header(used)
@@ -180,6 +210,7 @@ def fastfp_checks():
 
 def main():
     build_checks()
+    compiler_checks()
     header_checks()
     fastfp_checks()
     print("light passes: ok")

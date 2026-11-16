@@ -1035,6 +1035,21 @@ def light_passes_kb():
     return kb
 
 
+def light_flags_work(cc):
+    """Whether cc takes LIGHT_FLAGS: one tiny compile. -opt-disable is LLVM 22's, and a Linux system's older clang (README: it
+    builds, without the play profile) stops at it, so every light chunk would fail: with such a compiler they keep every pass"""
+    try:
+        r = subprocess.run([cc, "-x", "c", "-O1", "-Wno-everything", "-S", "-o", "-", "-"] + LIGHT_FLAGS,
+                           input="int f(int x) { return x + 1; }\n", capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+    except OSError as e:
+        r = subprocess.CompletedProcess([cc], 1, "", str(e))
+    if r.returncode:
+        print("build: this compiler does not take the light passes' flags (%s): every lifted chunk keeps -O1's module passes"
+              % (r.stderr.strip().splitlines() or ["?"])[0], flush=True)
+    return r.returncode == 0
+
+
 def lifted_largest(src):
     """A lifted file's largest function in bytes (largest_function), from the record (HASHES) while it still describes the file,
     so a build reads no lifted file it already knows"""
@@ -1559,7 +1574,9 @@ def main():
             hot_fl = hot_fl + ["-fprofile-instr-use=" + PGO, "-DLONGSHOT_PROFILE_SHA1=" + hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()[:16]]
     split_fl = fl + split_giants_flags()   # (the lifted chunks; not the hot pieces, whose profile was counted on the whole functions)
     bar_kb = light_passes_kb()
-    jobs = [(cc, s, os.path.join(obj_dir, os.path.basename(s)[:-2] + ".o"), source_flags(s, gen, fl, split_fl, hot_fl, deps, bar_kb),
+    if bar_kb is not None and not light_flags_work(cc):
+        bar_kb = None
+    jobs =[(cc, s, os.path.join(obj_dir, os.path.basename(s)[:-2] + ".o"), source_flags(s, gen, fl, split_fl, hot_fl, deps, bar_kb),
              shim_deps if os.path.dirname(s) == NX2_RT else deps) for s in srcs]
     if bar_kb is not None:
         light = sorted(os.path.basename(j[1]) for j in jobs if j[3][-len(LIGHT_FLAGS):] == LIGHT_FLAGS)

@@ -320,6 +320,189 @@ static void delay_state(void) {
     printf("coop players on a link: the delay is the member's own, starts anew with a new session, and odd stamps keep it inside its bounds\n");
 }
 
+/* ---- how fast the place moves (CoopPlaceInfo.vel: what the follower, host/coop_follow.h, carries the body by) */
+
+static void place_velocity(void) {
+    CoopPlayers p;
+    CoopPos at;
+    CoopPlaceInfo info;
+    rig(&p);
+    /* a body at 6 m/s along x: 0.4 m a message, 66 ms apart, each arriving 40 ms after it was sent (offset 40 ms) */
+    for (uint32_t i = 0; i < 3; i++) CHECK(rx(&p, i + 1, 1000 + 66 * i, 1040 + 66 * i, "Field", 0.4f * (float)i, 0, COOP_POS_IN_WORLD));
+    const double v = 0.4 * 1000.0 / 66.0;   /* the slope of the last two poses: 6.06 m/s */
+    /* between the last two: their slope */
+    CHECK(show(&p, 1271, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN);
+    CHECK(fabs(info.vel[0] - v) < 1e-3 && info.vel[1] == 0 && info.vel[2] == 0);
+    /* between the first two: the same body, the same slope, and not the other pair's */
+    CHECK(show(&p, 1205, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN && fabs(info.vel[0] - v) < 1e-3);
+    /* past the newest pose: carried on at that slope while it is carried on, still once it is held where the carrying on ends */
+    CHECK(show(&p, 1311, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_EXTRAPOLATED && fabs(info.vel[0] - v) < 1e-3);
+    CHECK(show(&p, 1371, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_EXTRAPOLATED && fabs(info.vel[0] - v) < 1e-3);   /* 99 ms past */
+    CHECK(show(&p, 1372, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_EXTRAPOLATED && info.f == 1.0f && !info.vel[0] && !info.vel[1] && !info.vel[2]);
+    CHECK(show(&p, 1372 + 1500, "Field", &at, &info) == COOP_PLAYER_SHOWN && !info.vel[0] && !info.vel[1] && !info.vel[2]);
+    /* one pose, or a body held at the oldest or the newest: no speed */
+    rig(&p);
+    CHECK(rx(&p, 1, 1000, 1040, "Field", 5, 5, COOP_POS_IN_WORLD));
+    CHECK(show(&p, 1500, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_NEWEST && !info.vel[0] && !info.vel[2]);
+    rig(&p);
+    CHECK(rx(&p, 1, 1000, 1040, "Field", 0, 0, COOP_POS_IN_WORLD) && rx(&p, 2, 1066, 1106, "Field", 0.4f, 0, COOP_POS_IN_WORLD));
+    CHECK(show(&p, 1130, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_OLDEST && !info.vel[0]);   /* the time shown (990) is before every pose kept */
+    /* the slope of two poses that are too far apart in space for any speed (a cutscene's move, a teleport, a hostile number) is none, whatever the stamps */
+    const float over = 61.0f * 0.066f, under = 59.0f * 0.066f;   /* metres in 66 ms: 61 and 59 m/s */
+    rig(&p);
+    CHECK(rx(&p, 1, 1000, 1040, "Field", 0, 0, COOP_POS_IN_WORLD) && rx(&p, 2, 1066, 1106, "Field", over, 0, COOP_POS_IN_WORLD));
+    CHECK(show(&p, 1171, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN && !info.vel[0] && at.pos[0] > 0 && at.pos[0] < over);
+    rig(&p);
+    CHECK(rx(&p, 1, 1000, 1040, "Field", 0, 0, COOP_POS_IN_WORLD) && rx(&p, 2, 1066, 1106, "Field", under, 0, COOP_POS_IN_WORLD));
+    CHECK(show(&p, 1171, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN && info.vel[0] > 58.0f);
+    /* not between maps or ages (no blend: no speed) */
+    rig(&p);
+    CHECK(rx(&p, 1, 1000, 1040, "Forest", 0, 0, COOP_POS_IN_WORLD) && rx(&p, 2, 1066, 1106, "Field", 9, 9, COOP_POS_IN_WORLD));
+    CHECK(show(&p, 1400, "Field", &at, &info) == COOP_PLAYER_SHOWN && !info.vel[0] && !info.vel[2]);
+    /* a speed across all three axes */
+    rig(&p);
+    uint8_t b[COOP_MAX_MESSAGE];
+    for (uint32_t i = 0; i < 2; i++) {
+        CoopPos c = {.pseq = i + 1, .t_ms = 1000 + 100 * i, .flags = COOP_POS_IN_WORLD, .pos = {1.0f * (float)i, 0.5f * (float)i, -2.0f * (float)i}};
+        snprintf(c.area, sizeof c.area, "Field");
+        const size_t n = coop_pos_pack(b, sizeof b, &c);
+        CHECK(n && coop_players_receive(&p, THEM, b, n, 1040 + 100 * i));
+    }
+    CHECK(show(&p, 1235, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_BETWEEN && fabs(info.vel[0] - 10) < 1e-3 && fabs(info.vel[1] - 5) < 1e-3 &&
+          fabs(info.vel[2] + 20) < 1e-3);
+    printf("coop players on a link: the place says how fast it moves (the slope of the poses it is between or carried on from; none when held, alone, across maps or past %.0f m/s)\n",
+           COOP_PLAYERS_VEL_MAX);
+}
+
+/* ---- the one call the body adapter makes */
+
+static void follow_hook(void) {
+    CoopFollowBody body;
+    coop_follow_body_reset(&body);
+    CoopCadence cadence = {0};
+    CoopFollowDrawn d;
+    CoopPos at = {.pos = {1, 2, 3}, .yaw = 0.5f, .flags = COOP_POS_IN_WORLD};
+    CoopPlaceInfo info = {0};
+    /* a new body is drawn where the place says; the drawn report is optional */
+    coop_players_follow(&body, &cadence, &at, &info, NULL, 0, 1000, &d);
+    CHECK(at.pos[0] == 1 && at.pos[1] == 2 && at.pos[2] == 3 && at.yaw == 0.5f && d.pos[0] == 1 && d.yaw == 0.5f);
+    /* a quick turn (3 rad a second) is followed a little behind: as of COOP_TURN_LAG_MS before the frame, the position's own slope fed forward */
+    float yaw = 0;
+    for (int i = 1; i <= 60; i++) {
+        const uint64_t now = 1000 + 16u * (uint64_t)i;
+        yaw = 0.5f + 3.0f * (float)(now - 1000) / 1000.0f;
+        at.pos[0] = 1.0f + 6.0f * (float)(now - 1000) / 1000.0f, at.yaw = yaw, info.vel[0] = 6.0f;
+        coop_players_follow(&body, &cadence, &at, &info, NULL, 0, now, i % 2 ? &d : NULL);
+        if (i > 30) {
+            CHECK(fabsf(remainderf(at.yaw - (yaw - 3.0f * (float)COOP_TURN_LAG_MS / 1000.0f), 6.2831853f)) < 0.01f);   /* (the heading goes past pi: drawn between -pi and pi) */
+            CHECK(fabsf(at.pos[0] - (1.0f + 6.0f * (float)(now - 1000) / 1000.0f)) < 0.05f);   /* on the path, the velocity fed forward: no lag */
+        }
+    }
+    /* held (an event runs): a jump is drawn at once and the follower is afresh */
+    CoopPos far = {.pos = {5, 2, 3}, .yaw = yaw, .flags = COOP_POS_IN_WORLD};
+    coop_players_follow(&body, &cadence, &far, &info, NULL, 1, 2000, &d);
+    CHECK(far.pos[0] == 5 && d.jump > 0 && !d.eased);
+    printf("coop players on a link: the adapter's one call draws the place and the heading as the follower makes them\n");
+}
+
+/* ---- the body drawn on a link: what the follower makes of a place that is worked out at each game frame (coop_players_follow) */
+
+/* The sender's path: it runs at 6 m/s for 3 s, stands for 1.5 s, and again. */
+static float path_x(uint32_t stamp) {
+    const uint32_t t = stamp - 1000, cycle = 4500;
+    const uint32_t r = t % cycle;
+    return (float)((double)(t / cycle) * 18.0 + (r < 3000 ? 6.0 * (double)r / 1000.0 : 18.0));
+}
+
+typedef struct { double mean_err, max_err, uneven; unsigned frames, snaps; } FollowScore;
+
+/* One member walking that path, 15 poses a second, over a link (seg: delay, jitter, loss; one segment), seen by a receiver whose game frames are gaps[] apart in turn:
+   the body drawn straight at the place worked out (follow 0: what a body is drawn at without the follower) or by coop_players_follow. The error is metres from where
+   the sender's path was at the time shown; uneven the mean |1 - step / last step| over frames that both moved; snaps the steps past COOP_SNAP_M. */
+static FollowScore follow_on_a_link_score(const Seg *seg, uint64_t seed, const uint32_t *gaps, int ngaps, int follow) {
+    static Msg msg[4000];
+    CoopPlayers p;
+    int n = 0;
+    uint32_t stamp = 1000;
+    rng_state = seed * 0x9E3779B97F4A7C15ull + 1;
+    for (int i = 0; stamp < 1000 + (uint32_t)(seg->seconds * 1000) && n < 3990; i++) {
+        const double u_loss = rnd(), u_j = rnd();
+        double d = seg->delay_ms + (2 * u_j - 1) * seg->jitter_ms;
+        if (d < 0) d = 0;
+        if (u_loss * 100 >= seg->loss_pct) msg[n].stamp = stamp, msg[n].arrive = stamp + 1 + (uint32_t)d, msg[n].pseq = (uint32_t)i + 1, n++;
+        stamp += 66 + (i % 3 == 0);
+    }
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && msg[j].arrive < msg[j - 1].arrive; j--) { Msg t = msg[j]; msg[j] = msg[j - 1], msg[j - 1] = t; }
+    rig(&p);
+    CoopFollowBody body;
+    coop_follow_body_reset(&body);
+    CoopCadence cadence = {0};
+    FollowScore s = {0};
+    double err_sum = 0, uneven_sum = 0;
+    unsigned uneven_n = 0;
+    int next = 0, have = 0;
+    float last = 0, last_step = 0;
+    uint64_t t = 1000;
+    for (int f = 0; t < 1000 + (uint64_t)(seg->seconds * 1000); f++) {
+        t += gaps[f % ngaps];
+        while (next < n && msg[next].arrive <= t) {
+            const Msg *m = &msg[next++];
+            rx(&p, m->pseq, m->stamp, m->arrive, "Field", path_x(m->stamp), 0, COOP_POS_IN_WORLD);
+        }
+        CoopPos at;
+        CoopPlaceInfo info;
+        if (show(&p, t, "Field", &at, &info) != COOP_PLAYER_SHOWN || t < 1000 + 3000) continue;
+        if (follow) coop_players_follow(&body, &cadence, &at, &info, NULL, 0, t, NULL);
+        const double err = fabs((double)at.pos[0] - (double)path_x(info.target_t_ms));
+        s.frames++, err_sum += err;
+        if (err > s.max_err) s.max_err = err;
+        if (have) {
+            const float step = fabsf(at.pos[0] - last);
+            if (step > COOP_SNAP_M) s.snaps++;
+            if (step > 0.01f && last_step > 0.01f) uneven_sum += fabs(1.0 - step / last_step), uneven_n++;
+            last_step = step;
+        }
+        last = at.pos[0], have = 1;
+    }
+    s.mean_err = s.frames ? err_sum / s.frames : 0;
+    s.uneven = uneven_n ? uneven_sum / uneven_n : 0;
+    return s;
+}
+
+static void follow_on_a_link(void) {
+    static const uint32_t g28[] = {24, 38, 27, 33, 23, 41, 30, 36, 22, 35, 29, 45};   /* the owner's ~28 fps */
+    static const uint32_t g60[] = {16, 17, 16, 17, 17, 16};
+    static const uint32_t g10[] = {55, 140, 70, 120, 90, 60, 130, 80};                /* 7 to 18 fps */
+    const Seg links[3] = {{60, 40, 0, 0}, {60, 80, 40, 2}, {60, 150, 80, 5}};
+    const char *link_names[3] = {"clean (40 ms)", "home Wi-Fi (80 +- 40 ms, 2% lost)", "bad (150 +- 80 ms, 5% lost)"};
+    const uint32_t *gaps[3] = {g28, g60, g10};
+    const int ngaps[3] = {12, 6, 8};
+    const char *gap_names[3] = {"~28 fps", "60 fps", "7-18 fps"};
+    for (int l = 0; l < 3; l++)
+        for (int g = 0; g < 3; g++) {
+            FollowScore raw = {0}, fol = {0};
+            const int seeds = 4;
+            double raw_u = 0, fol_u = 0, raw_e = 0, fol_e = 0, worst = 0;
+            unsigned raw_s = 0, fol_s = 0;
+            for (int seed = 1; seed <= seeds; seed++) {
+                raw = follow_on_a_link_score(&links[l], (uint64_t)seed, gaps[g], ngaps[g], 0);
+                fol = follow_on_a_link_score(&links[l], (uint64_t)seed, gaps[g], ngaps[g], 1);
+                raw_u += raw.uneven / seeds, fol_u += fol.uneven / seeds, raw_e += raw.mean_err / seeds, fol_e += fol.mean_err / seeds;
+                raw_s += raw.snaps, fol_s += fol.snaps;
+                if (fol.max_err > worst) worst = fol.max_err;
+                CHECK(fol.frames > (g == 0 ? 1500u : g == 1 ? 3000u : 400u));
+                CHECK(fol.snaps <= raw.snaps);
+            }
+            printf("  %s, %s: uneven raw %.3f followed %.3f; mean error raw %.3f m followed %.3f m (worst %.2f m); snaps raw %u followed %u\n", link_names[l], gap_names[g], raw_u,
+                   fol_u, raw_e, fol_e, worst, raw_s, fol_s);
+            CHECK(fol_u < raw_u);                      /* the steps are more even than the place as it is, on every link and at every frame rate */
+            CHECK(fol_e < raw_e + 0.35);               /* and no farther from the sender's path than the even frame time puts it */
+            CHECK(worst < 2.0);
+        }
+    printf("coop players on a link: the follower draws more even steps than the place as it is on a clean link, a Wi-Fi and a bad one, at 7 to 60 frames a second\n");
+}
+
 /* ---- replay mode: a stream from a file through the real code */
 
 static int replay(const char *path) {
@@ -357,6 +540,9 @@ int main(int argc, char **argv) {
     extrapolation();
     link_behaviour();
     delay_state();
+    place_velocity();
+    follow_hook();
+    follow_on_a_link();
     if (failures) {
         fprintf(stderr, "%d checks failed\n", failures);
         return 1;

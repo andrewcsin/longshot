@@ -86,7 +86,7 @@ def main():
         temp = Path(temp)
         exe = temp / "coop_pose_trace_test"
         cmd = [a.cc, "-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I" + str(host),
-               str(ROOT / "tests" / "coop_pose_trace_test.c"), str(host / "coop_pose_trace.c"), str(host / "coop_players.c"),
+               str(ROOT / "tests" / "coop_pose_trace_test.c"), str(host / "coop_pose_trace.c"), str(host / "coop_players.c"), str(host / "coop_follow.c"),
                str(host / "coop_proto.c"), str(ROOT / "third_party" / "monocypher" / "monocypher.c"), "-lm", "-o", str(exe)]
         tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" else [[]]
         for i, extra in enumerate(tries):

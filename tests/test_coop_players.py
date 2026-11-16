@@ -72,6 +72,9 @@ MUTATIONS = {
     "shown-why-grant": ('if (!same) return *why = "the body writer holds an older grant than the current one", 0;', 'if (!same) return 0;'),
     "shown-why-lock": ('if (!TryAcquireSRWLockExclusive(&P.lock)) return *why = "the players lock was busy", 0;', 'if (!TryAcquireSRWLockExclusive(&P.lock)) return 0;'),
     "shown-why-stale": ('        if (why) *why = coop_players_why(shown);', '        if (0) *why = coop_players_why(shown);'),
+    "follow-draws-the-raw-place": ('    actor_place(c, p, drawn.pos, drawn.yaw);', '    actor_place(c, p, at->pos, at->yaw);'),
+    "follow-switch-ignored": ('P.follow = !follow || !env_value_off(follow);', 'P.follow = 1; (void)follow;'),
+    "follow-switch-inverted": ('P.follow = !follow || !env_value_off(follow);', 'P.follow = follow && !env_value_off(follow);'),
 }
 
 STEPS = """# seconds what
@@ -117,7 +120,7 @@ def main():
         exe = temp / "oot_coop_players_test.exe"
         base = [a.cc, "-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I" + str(host),
                 '-DOOT_COOP_PLAYERS_BODY="%s"' % body.as_posix(), str(ROOT / "tests" / "oot_coop_players_test.c"),
-                str(host / "coop_players.c"), str(host / "coop_pose_trace.c"), str(host / "coop_proto.c"), str(host / "coop_state.c"),
+                str(host / "coop_players.c"), str(host / "coop_follow.c"), str(host / "coop_pose_trace.c"), str(host / "coop_proto.c"), str(host / "coop_state.c"),
                 str(ROOT / "third_party" / "monocypher" / "monocypher.c"),
                 "-lm", "-o", str(exe)]
         tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" else [[]]

@@ -125,6 +125,15 @@ static float turn_between(float a, float b, float t) {   // from angle a toward 
     return a + (d - 3.14159265f) * t;
 }
 
+// How fast the path from a to b goes, span ms apart, metres a second, into vel; 0 for a slope that is no speed (COOP_PLAYERS_VEL_MAX).
+static void slope(const CoopPos *a, const CoopPos *b, int32_t span, float vel[3]) {
+    float v[3] = {0}, sq = 0.0f;
+    if (span > 0)
+        for (int i = 0; i < 3; i++) v[i] = (b->pos[i] - a->pos[i]) * 1000.0f / (float)span, sq += v[i] * v[i];
+    const int ok = span > 0 && isfinite(sq) && sq <= COOP_PLAYERS_VEL_MAX * COOP_PLAYERS_VEL_MAX;
+    for (int i = 0; i < 3; i++) vel[i] = ok ? v[i] : 0.0f;
+}
+
 // The time shown is at or past the newest position: carry on from it at the speed of the last two, for at most
 // COOP_PLAYERS_EXTRAP_MS, in one map and age and from two near enough in time. past (ms, 0 or more) is how far.
 static void carry_on(const CoopPlayerTrack *r, int32_t past, CoopPos *out, CoopPlaceInfo *info) {
@@ -136,7 +145,10 @@ static void carry_on(const CoopPlayerTrack *r, int32_t past, CoopPos *out, CoopP
         return;
     const double ahead = past < COOP_PLAYERS_EXTRAP_MS ? past : COOP_PLAYERS_EXTRAP_MS;
     for (int i = 0; i < 3; i++) out->pos[i] = (float)(newest->pos[i] + ((double)newest->pos[i] - before->pos[i]) / span * ahead);
-    if (info) info->at = COOP_PLACE_EXTRAPOLATED, info->f = (float)(ahead / COOP_PLAYERS_EXTRAP_MS);
+    if (info) {
+        info->at = COOP_PLACE_EXTRAPOLATED, info->f = (float)(ahead / COOP_PLAYERS_EXTRAP_MS);
+        if (past < COOP_PLAYERS_EXTRAP_MS) slope(before, newest, span, info->vel);   // (past the carrying on it holds where it is: still)
+    }
 }
 
 // The place of r shown at now: between the two positions around its delay ago by the sender's clock, carried on from the newest
@@ -170,6 +182,7 @@ static void place_at(const CoopPlayerTrack *r, uint64_t now_ms, CoopPos *out, Co
         if (strcmp(a->area, b->area) || ((a->flags ^ b->flags) & COOP_POS_ADULT) || !(a->flags & b->flags & COOP_POS_IN_WORLD)) return;
         for (int i = 0; i < 3; i++) out->pos[i] = a->pos[i] + (b->pos[i] - a->pos[i]) * f;
         out->yaw = turn_between(a->yaw, b->yaw, f);
+        if (info && span > 0) slope(a, b, span, info->vel);
         for (int i = 0; i < out->nslots && i < a->nslots && i < b->nslots; i++)
             if (!strcmp(a->slot[i].node, b->slot[i].node) && b->slot[i].frame >= a->slot[i].frame)
                 out->slot[i].frame = (float)((double)a->slot[i].frame + ((double)b->slot[i].frame - a->slot[i].frame) * f);
@@ -197,6 +210,16 @@ int coop_players_show_info(const CoopPlayers *p, int id, uint32_t accepted, cons
     if (!(at.flags & COOP_POS_IN_WORLD) || !at.area[0]) return COOP_PLAYER_NOT_IN_MAP;
     if (!map || strcmp(at.area, map)) return COOP_PLAYER_OTHER_MAP;
     return COOP_PLAYER_SHOWN;
+}
+
+void coop_players_follow(CoopFollowBody *body, CoopCadence *cadence, CoopPos *at, const CoopPlaceInfo *info, const float *read, int held, uint64_t now_ms,
+                         CoopFollowDrawn *drawn) {
+    static const float still[3] = {0};
+    CoopFollowDrawn local;
+    if (!drawn) drawn = &local;
+    coop_follow_body_frame(body, read, at->pos, info ? info->vel : still, at->yaw, held, now_ms, coop_cadence_at(cadence, now_ms), drawn);
+    memcpy(at->pos, drawn->pos, sizeof at->pos);
+    at->yaw = drawn->yaw;
 }
 
 int coop_players_show(const CoopPlayers *p, int id, uint32_t accepted, const char *map, uint64_t now_ms, CoopPos *out) {

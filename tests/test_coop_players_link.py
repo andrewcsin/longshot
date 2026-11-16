@@ -51,6 +51,17 @@ MUTATIONS = {
     "need-ignores-the-gap": ("coop_players.c", "late = late < 0 ? 0", "gap = 0, late = late < 0 ? 0"),
     "one-late-pose-raises-it": ("coop_players.h", "#define COOP_PLAYERS_NEED_RANK 3", "#define COOP_PLAYERS_NEED_RANK 1"),
     "longer-carrying-on": ("coop_players.h", "#define COOP_PLAYERS_EXTRAP_MS 100", "#define COOP_PLAYERS_EXTRAP_MS 400"),
+    # the place's speed and the one call the body adapter makes (coop_follow.h)
+    "velocity-over-the-cap": ("coop_players.c", "sq <= COOP_PLAYERS_VEL_MAX * COOP_PLAYERS_VEL_MAX", "1"),
+    "velocity-cap-too-high": ("coop_players.h", "#define COOP_PLAYERS_VEL_MAX 60.0f", "#define COOP_PLAYERS_VEL_MAX 6000.0f"),
+    "velocity-per-millisecond": ("coop_players.c", "* 1000.0f / (float)span", "/ (float)span"),
+    "velocity-of-the-held-carry-on": ("coop_players.c", "if (past < COOP_PLAYERS_EXTRAP_MS) slope(before, newest, span, info->vel);", "slope(before, newest, span, info->vel);"),
+    "velocity-not-carried-on": ("coop_players.c", "if (past < COOP_PLAYERS_EXTRAP_MS) slope(before, newest, span, info->vel);", "(void)0;"),
+    "velocity-between-not-given": ("coop_players.c", "if (info && span > 0) slope(a, b, span, info->vel);", ""),
+    "follow-without-the-velocity": ("coop_players.c", "info ? info->vel : still", "((void)info, still)"),
+    "follow-on-the-raw-time": ("coop_players.c", "coop_cadence_at(cadence, now_ms), drawn);", "((void)cadence, (double)now_ms), drawn);"),
+    "follow-heading-not-written": ("coop_players.c", "    at->yaw = drawn->yaw;\n}", "}"),
+    "follow-place-not-written": ("coop_players.c", "    memcpy(at->pos, drawn->pos, sizeof at->pos);\n", ""),
 }
 
 
@@ -286,7 +297,7 @@ def main():
                 sources = [temp / "coop_players.c"]
         exe = temp / "coop_players_link_test.exe"
         base = [a.cc, "-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-O1", "-g", "-Wall", "-Wextra", "-Werror"] + includes + [str(root / "tests" / "coop_players_link_test.c")] + [str(s) for s in sources] + [
-            str(host / "coop_proto.c"), str(root / "third_party" / "monocypher" / "monocypher.c"), "-lm", "-o", str(exe)]
+            str(host / "coop_follow.c"), str(host / "coop_proto.c"), str(root / "third_party" / "monocypher" / "monocypher.c"), "-lm", "-o", str(exe)]
         tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" else [[]]
         for i, extra in enumerate(tries):
             r = subprocess.run(base[:1] + extra + base[1:], capture_output=True, text=True, timeout=300)

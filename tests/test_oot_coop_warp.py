@@ -332,7 +332,7 @@ def main():
         (folder / "a64.h").write_text("#pragma once\n#include <stdint.h>\ntypedef struct { uint64_t x[32]; } Ctx;\n")
         mono = folder / "mono.o"
         subprocess.run([args.cc, "-std=c99", "-O1", "-w", "-c", str(root / "third_party/monocypher/monocypher.c"), "-o", str(mono)], check=True)
-        extra = [str(root / "host" / f) for f in ("coop_state.c", "coop_players.c", "coop_proto.c")] + [str(mono), "-lm"]
+        extra = [str(root / "host" / f) for f in ("coop_state.c", "coop_players.c", "coop_follow.c", "coop_proto.c")] + [str(mono), "-lm"]
 
         def run(name, text, objects, broken=False):
             file, exe = folder / (name + ".c"), folder / (name + ".exe")

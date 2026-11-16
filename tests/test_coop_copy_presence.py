@@ -92,7 +92,7 @@ def main():
                    "-I" + str(folder), "-I" + str(root / "host"),
                    '-DCOPY_PRESENCE_HOST="' + extracted.as_posix() + '"',
                    str(ROOT / "tests/coop_copy_presence_test.c"), str(root / "host/coop_proto.c"),
-                   str(root / "host/coop_players.c"), str(root / "third_party/monocypher/monocypher.c"), "-lm", "-o", str(exe)]
+                   str(root / "host/coop_players.c"), str(root / "host/coop_follow.c"), str(root / "third_party/monocypher/monocypher.c"), "-lm", "-o", str(exe)]
         print("compile:", " ".join(command), flush=True)
         subprocess.run(command, check=True)
         print("compiled copy-presence fixture", flush=True)

@@ -16,6 +16,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "coop_follow.h"
 #include "coop_proto.h"
 
 #define COOP_PLAYERS_HIST 8          // positions kept per member
@@ -43,6 +44,9 @@
 // apart (a sender that stalls tells nothing about its speed).
 #define COOP_PLAYERS_EXTRAP_MS 100
 #define COOP_PLAYERS_EXTRAP_GAP_MS 200
+// The speed of a place that is more than a run, a roll, a fall or a horse can do (metres a second) is two poses a jump apart (a cutscene,
+// a teleport, a hostile number), not a speed: the follower is given none and no pose is carried past its hull.
+#define COOP_PLAYERS_VEL_MAX 60.0f
 #define COOP_PLAYERS_SEND_MS 66      // at most one position sent in this time (15 a second)
 // The reduced rate: when every other member of the room last said, within COOP_PLAYERS_FRESH_MS, that its Link stands in another map
 // than this player's, one position in this time. Those members' games show nobody of this map (coop_players_show: OTHER_MAP), so a
@@ -124,14 +128,25 @@ int coop_players_show(const CoopPlayers *p, int id, uint32_t accepted, const cha
 // when it was older than every pose kept (held at the oldest), COOP_PLACE_EXTRAPOLATED when it was past the newest and the place is
 // that pose carried on at the speed of the last two (f: how far, as a share of COOP_PLAYERS_EXTRAP_MS). target_t_ms is the
 // sender-clock time shown, offset_ms the clock offset the receiver tracked (this clock minus the sender's), behind_ms the delay.
+// vel is how fast the place moves there, metres a second: the slope of the two poses it is between (or carried on from), 0 when it is
+// held at a pose (the follower, coop_follow.h, takes the place forward by it); a slope above COOP_PLAYERS_VEL_MAX is no speed but a
+// jump between two poses and reads 0.
 enum { COOP_PLACE_NEWEST = 1, COOP_PLACE_BETWEEN, COOP_PLACE_OLDEST, COOP_PLACE_EXTRAPOLATED };
 typedef struct {
     uint32_t newest_pseq, newest_t_ms, a_pseq, b_pseq, target_t_ms;
     int32_t offset_ms, behind_ms;     // the clock offset tracked, and the delay (ms) the time shown is behind it
     float f;
+    float vel[3];
     uint8_t n, at;
 } CoopPlaceInfo;
 int coop_players_show_info(const CoopPlayers *p, int id, uint32_t accepted, const char *map, uint64_t now_ms, CoopPos *out, CoopPlaceInfo *info);
+// A member that coop_players_show_info said is SHOWN, drawn this game frame: *at (the place and heading as show_info worked them out for
+// now_ms, with info, not NULL) is replaced by what to write into the game, body keeps the follower, the turner and the smoother of that
+// one body (coop_follow.h; coop_follow_body_reset when its actor is new or gone), cadence is this game's frame time (one per game, one
+// step per game frame whatever the number of bodies), read is where the game had the actor before this write (NULL: not known). drawn
+// says what to log: a jump, a snap, the metrics' reports. held: the member's game says an event runs (nothing sends that yet: 0).
+void coop_players_follow(CoopFollowBody *body, CoopCadence *cadence, CoopPos *at, const CoopPlaceInfo *info, const float *read, int held, uint64_t now_ms,
+                         CoopFollowDrawn *drawn);
 const char *coop_players_why(int reason);
 // For the Co-op tab: 1 when a position was taken from member id in its current session (since it joined or this game
 // did), with the newest one in out (its area, flags: ADULT, IN_WORLD, LOADED, SLOW) and how long ago it arrived in

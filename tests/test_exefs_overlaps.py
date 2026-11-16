@@ -12,7 +12,7 @@ Modelled on a real case: two HUD mods put a stub at 0x83c66700-0x83c66778, insid
   - an "empty" file (every byte the game's) that puts bytes back is code now;
   - a file that is off, another version's, or a byte into a relocated word: no clash;
   - many places: the note names the first three and counts the rest; a byte both write alike does not split a place;
-  - collect() over mods folders with longshot_mods.txt's order: the notes reach exefs_patches.txt.
+  - collect() over mods folders with mods.json's order: the notes reach exefs_patches.txt.
 
 python -I -B tests/test_exefs_overlaps.py
 """
@@ -141,8 +141,8 @@ class Collect(unittest.TestCase):
                 text = "@nsobid-%s\n@enabled\n" % BID + "".join("%08X %02X\n" % (o + ep.NSO_HEADER, byte) for o in rng)
                 with open(os.path.join(tmp, "mods", mod, "exefs", "p.pchtxt"), "w") as o:
                     o.write(text)
-            with open(os.path.join(tmp, "longshot_mods.txt"), "w") as o:
-                o.write("on HUD\non Characters\n")              # (the character mod lower: it wins)
+            with open(os.path.join(tmp, "mods.json"), "w") as o:    # (the character mod lower: it wins)
+                json.dump({"mods": [{"id": "local/HUD", "enabled": True}, {"id": "local/Characters", "enabled": True}]}, o)
             real, nso.Nso = nso.Nso, lambda _path: FakeNso()
             try:
                 lines = []

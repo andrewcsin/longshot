@@ -112,6 +112,7 @@
 #include "shaders/rt_gi_trace_comp_spv.h"
 #include "shaders/rt_gi_trace_full_comp_spv.h"
 #include "shaders/rt_gi_trace_rq_comp_spv.h"
+#include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
 #include "shaders/rt_gi_upsample_comp_spv.h"
 
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
@@ -535,11 +536,15 @@ bool make_once(VkCommandBuffer cmd, State& k) {
     // (the full module, with the cards cut by their alpha, the world out of view and a hit's own face, only where the device
     // has opacity micromaps and position fetch: a module that declares those extensions is not made elsewhere)
     const bool full = scene_cuts() && scene_position_fetch();
+    // (no micromaps and RX_VK_RT_ALPHA: the build that tests the cut-outs' bits in its rays, with two more buffers: the table and the bits)
+    size_t alpha_words = 0;
+    const uint32_t* alpha_code = scene_alpha() ? hit::gi_shader(scene_position_fetch(), &alpha_words) : nullptr;
+    std::vector<VkDescriptorType> rq_bindings = {U, S, S, S, I, I, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    if (alpha_code) rq_bindings.insert(rq_bindings.end(), 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
     if (scene_supported() && tune().trace != 1 &&
-        !make_pipe(k.trace_rq, full ? RT_GI_TRACE_FULL_COMP_SPV : RT_GI_TRACE_RQ_COMP_SPV,
-                   full ? sizeof RT_GI_TRACE_FULL_COMP_SPV : sizeof RT_GI_TRACE_RQ_COMP_SPV,
-                   {U, S, S, S, I, I, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, 0))
+        !make_pipe(k.trace_rq, alpha_code ? alpha_code : full ? RT_GI_TRACE_FULL_COMP_SPV : RT_GI_TRACE_RQ_COMP_SPV,
+                   alpha_code ? alpha_words * 4 : full ? sizeof RT_GI_TRACE_FULL_COMP_SPV : sizeof RT_GI_TRACE_RQ_COMP_SPV, rq_bindings, 0))
         logf("vk: rt gi: the ray query pipeline was not made: rays against the depth buffer");
     if (!make_image(cmd, k.none_scale, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, 1, 1.0f) ||
         !make_image(cmd, k.none_added, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, 1))
@@ -609,8 +614,8 @@ bool make_sized(VkCommandBuffer cmd, State& k, uint32_t width, uint32_t height) 
 }
 
 struct Writes {
-    VkWriteDescriptorSet w[10]{};
-    VkDescriptorImageInfo image[10]{};
+    VkWriteDescriptorSet w[12]{};
+    VkDescriptorImageInfo image[12]{};
     VkDescriptorBufferInfo buffer{};
     VkWriteDescriptorSetAccelerationStructureKHR as{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
@@ -638,6 +643,12 @@ struct Writes {
     void cells(VkBuffer b) {
         kept = {b, 0, VK_WHOLE_SIZE};
         next(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo = &kept;
+    }
+    VkDescriptorBufferInfo alpha_table{}, alpha_bits{};   // (rt::hit's, for the ray pass of a device with no micromaps)
+    void alpha(VkBuffer table, VkBuffer bits) {
+        alpha_table = {table, 0, VK_WHOLE_SIZE}, alpha_bits = {bits, 0, VK_WHOLE_SIZE};
+        next(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo = &alpha_table;
+        next(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo = &alpha_bits;
     }
     VkDescriptorBufferInfo records{};
     void materials(VkBuffer b, VkDeviceSize size) {
@@ -734,6 +745,7 @@ bool compute(VkCommandBuffer cmd, State& k) {
         w.stored(k.gbuf[cur].view);
         w.stored(k.raw.view);
         if (tlas) w.structure(tlas), w.materials(materials, materials_size), w.cells(k.cells);
+        if (tlas && scene_alpha()) w.alpha(hit::table(), hit::bits());
         w.run(cmd, tlas ? k.trace_rq : k.trace, hw, hh);
     }
     full_barrier(cmd);

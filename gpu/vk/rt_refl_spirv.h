@@ -34,8 +34,9 @@ namespace rt_refl_spirv {
 
 constexpr uint32_t kMip = 388;              // (the light block's word: the environment cube's blurriest level)
 constexpr uint32_t kPlaceholderSet = 7;     // (the descriptor set rt_refl_lookup.frag names: the program's free one goes over it)
-constexpr uint32_t kBindings = 6;           // (that set's bindings, 0..5: the frame's block, the top level, the kept colour and
-                                            //  depth, the materials, the debug picture)
+constexpr uint32_t kBindings = 8;           // (that set's bindings, 0..7: the frame's block, the top level, the kept colour and
+                                            //  depth, the materials, the debug picture, the instances' table and the cut-outs' bits:
+                                            //  the last two for the ALPHA build, vk_rt_hit.h, null otherwise)
 constexpr uint32_t kVersion = 1;
 
 namespace detail {

@@ -100,6 +100,7 @@
 #include "shaders/rt_refl_lookup_basic_frag_spv.h"
 #include "shaders/rt_refl_lookup_basic_views_frag_spv.h"
 #include "shaders/rt_refl_lookup_views_frag_spv.h"
+#include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
 
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
@@ -186,7 +187,7 @@ bool refl_on() { return (mode() & kRefl) != 0; }
 
 /// The rays' instance mask: without opacity micromaps the cut classes would hit as whole triangles, so they go
 uint32_t ray_mask(int mask) {
-    if (scene_cuts()) return (uint32_t)mask;
+    if (scene_cuts() || scene_alpha()) return (uint32_t)mask;
     const uint32_t m = (uint32_t)mask & ~(uint32_t)(kCutout | kFoliage | kCascade);
     return m ? m : (uint32_t)(kOpaque | kSkinned);
 }
@@ -323,7 +324,7 @@ struct State {
     struct Named {
         VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
         VkImageView color = VK_NULL_HANDLE, depth = VK_NULL_HANDLE, found = VK_NULL_HANDLE;
-        VkBuffer materials = VK_NULL_HANDLE;
+        VkBuffer materials = VK_NULL_HANDLE, alpha_table = VK_NULL_HANDLE, alpha_bits = VK_NULL_HANDLE;
         bool operator==(const Named&) const = default;
     } named;
     // the frame
@@ -353,6 +354,13 @@ State& st() {
     return s;
 }
 
+/// The build that tests the cut-outs' bits in its rays (no micromaps: rt::scene_alpha()), with the hit's triangle where the device gives it
+rt_refl_spirv::Lookup alpha_lookup(bool views) {
+    size_t words = 0;
+    const uint32_t* code = hit::refl_lookup(views, scene_position_fetch(), &words);
+    return rt_refl_spirv::Lookup(code, words, views);
+}
+
 const rt_refl_spirv::Lookup& lookup() {
     // (with a debug picture asked for at the start, the build that stores them, under early fragment tests; the pictures
     // cannot be switched on later by RX_VK_RT_REFL_CTL in a run started without one)
@@ -360,7 +368,7 @@ const rt_refl_spirv::Lookup& lookup() {
     // (and the build with the opacity micromap and position fetch extensions only on a device where the scene has both)
     static const bool full = scene_cuts() && scene_position_fetch();
 #define RT_REFL_BUILD(name, early) rt_refl_spirv::Lookup(name, sizeof name / 4, early)
-    static const rt_refl_spirv::Lookup lk = views ? (full ? RT_REFL_BUILD(RT_REFL_LOOKUP_VIEWS_FRAG_SPV, true) : RT_REFL_BUILD(RT_REFL_LOOKUP_BASIC_VIEWS_FRAG_SPV, true))
+    static const rt_refl_spirv::Lookup lk = scene_alpha() ? alpha_lookup(views) : views ? (full ? RT_REFL_BUILD(RT_REFL_LOOKUP_VIEWS_FRAG_SPV, true) : RT_REFL_BUILD(RT_REFL_LOOKUP_BASIC_VIEWS_FRAG_SPV, true))
                                                   : (full ? RT_REFL_BUILD(RT_REFL_LOOKUP_FRAG_SPV, false) : RT_REFL_BUILD(RT_REFL_LOOKUP_BASIC_FRAG_SPV, false));
 #undef RT_REFL_BUILD
     return lk;
@@ -475,7 +483,8 @@ bool make_set_layout(State& k) {
     const VkDescriptorSetLayoutBinding b[rt_refl_spirv::kBindings] = {
         {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, f, nullptr},     {1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, f, nullptr},
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, f, nullptr},     {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, f, nullptr},
-        {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, f, nullptr},             {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, f, nullptr}};
+        {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, f, nullptr},             {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, f, nullptr},
+        {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, f, nullptr},             {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, f, nullptr}};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = rt_refl_spirv::kBindings, li.pBindings = b;
     return vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &k.set_layout) == VK_SUCCESS;
@@ -489,17 +498,19 @@ void write_set(State& k, VkDescriptorSet set, const State::Named& n) {
     as.accelerationStructureCount = 1, as.pAccelerationStructures = &n.tlas;
     const VkDescriptorImageInfo color{k.linear, n.color, VK_IMAGE_LAYOUT_GENERAL}, depth{k.nearest, n.depth, VK_IMAGE_LAYOUT_GENERAL},
         found{VK_NULL_HANDLE, n.found, VK_IMAGE_LAYOUT_GENERAL};
-    const VkDescriptorBufferInfo materials{n.materials, 0, VK_WHOLE_SIZE};
+    const VkDescriptorBufferInfo materials{n.materials, 0, VK_WHOLE_SIZE}, alpha_table{n.alpha_table, 0, VK_WHOLE_SIZE},
+                                 alpha_bits{n.alpha_bits, 0, VK_WHOLE_SIZE};
     VkWriteDescriptorSet w[rt_refl_spirv::kBindings]{};
     const VkDescriptorType types[rt_refl_spirv::kBindings] = {
         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
     for (uint32_t i = 0; i < rt_refl_spirv::kBindings; i++) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, w[i].dstSet = set, w[i].dstBinding = i, w[i].descriptorCount = 1;
         w[i].descriptorType = types[i];
     }
     w[0].pBufferInfo = &block, w[1].pNext = &as, w[2].pImageInfo = &color, w[3].pImageInfo = &depth, w[4].pBufferInfo = &materials;
-    w[5].pImageInfo = &found;
+    w[5].pImageInfo = &found, w[6].pBufferInfo = &alpha_table, w[7].pBufferInfo = &alpha_bits;
     vkUpdateDescriptorSets(dev.device, rt_refl_spirv::kBindings, w, 0, nullptr);
 }
 
@@ -520,7 +531,7 @@ bool make_once(VkCommandBuffer cmd, State& k) {
     const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, sets},
                                           {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, sets},
                                           {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * sets},
-                                          {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, sets},
+                                          {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 * sets},
                                           {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sets}};
     VkDescriptorPoolCreateInfo pc{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pc.maxSets = sets, pc.poolSizeCount = 5, pc.pPoolSizes = sizes;
@@ -665,6 +676,7 @@ int prepare(VkCommandBuffer cmd, State& k, const NvnState& s, const Program& p) 
     const Tune& t = tune();
     const bool kept = k.kept_frame && now - k.kept_frame <= 2;
     n.color = k.color.view, n.depth = k.depth.view, n.materials = scene_materials();
+    n.alpha_table = hit::table(), n.alpha_bits = hit::bits();   // (the cut-outs' bits, with scene_alpha(); null otherwise)
     n.found = t.debug && k.found.image ? k.found.view : k.none_color.view;
     if (!(n == k.named) || !k.set_scene) {
         k.set_turn = (k.set_turn + 1) % kSets;

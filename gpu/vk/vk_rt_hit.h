@@ -1,0 +1,60 @@
+// The alpha test of the scene's rays on a device with no opacity micromaps (docs/ray-tracing.md, Cut-outs without micromaps; stage 1 of
+// the design for ray hits). What the scene part cuts a card by with a micromap where the device has one, it cuts here by bits:
+// the same per-micro-triangle opacity (shaders/rt_scene_cut.comp, run as it is), kept in a buffer, tested by the ray's own shader in
+// the loop over its candidate hits (shaders/rt_alpha.glsl). A bottom level's instance that has bits is FORCE_NO_OPAQUE, so a ray
+// without the Opaque flag is offered its triangles; the others stay opaque and the rays take them at once.
+// RX_VK_RT_ALPHA=1 turns it on (default off: tests/test_rt_hit.py, docs/ray-tracing.md). Nothing here runs without it.
+#pragma once
+
+#include "rt_hit_math.h"
+#include "vk_rt.h"
+
+namespace mkwvk::rt::hit {
+
+/// RX_VK_RT_ALPHA, read once: 1 on, 0 off (the default)
+bool wanted();
+
+/// A cut-out draw as the scene noted it (vk_rt_scene.cpp): the geometry's own identity and where its texture coordinates and alpha are
+struct Source {
+    uint64_t geometry = 0;               // (the scene's hash of the vertex stream and the index range)
+    uint64_t vbuf = 0, vsize = 0;        // (the position stream: what the bottom level was built from; GPU addresses)
+    uint64_t ibuf = 0;                   // (the draw's first index)
+    int32_t count = 0, base_vertex = 0;  // (indices; the index added to each vertex)
+    uint8_t itype = 0;                   // (1: 16-bit indices, 2: 32-bit)
+    uint64_t cbuf = 0, csize = 0;        // (the texture coordinates' vertex stream)
+    uint32_t cstride = 0, coffset = 0, cformat = 0, ctexture = 0;   // (its stride, the coordinates' place in it, NVN's format, the alpha texture's handle)
+    float m[6]{};                        // (the coordinates' 2 x 3 matrix)
+    float threshold = 0.5f;              // (alpha at or over it is opaque)
+};
+
+/// A draw's bits in the arena: level 0 is none (the instance stays opaque, a whole triangle as it was)
+struct Region {
+    uint32_t level = 0, prims = 0;
+    explicit operator bool() const { return level != 0; }
+    friend bool operator==(const Region&, const Region&) = default;
+    uint32_t offset = 0;
+};
+
+/// The top level's frame starts (scene_tlas, once a frame): last frame's unfinished bakes are forgotten, what no frame used for long goes
+void begin(uint64_t frame);
+/// The bits of a cut-out draw, baked when there are none or the memory they were made from was written since (the bake runs in flush(),
+/// before any ray of the frame). Level 0 when it cannot be had (no texture yet, no room, the budget of the frame used)
+Region cut(const Source& s, uint64_t frame);
+/// An instance of this frame's top level, by its number in it, has these bits
+void place(uint32_t instance, const Region& r);
+/// The frame's bakes and the table of instances' records, recorded into cmd (outside a render pass), before the top level is built
+void flush(VkCommandBuffer cmd, uint32_t instances);
+
+/// The ALPHA builds of the shaders (shaders/rt_alpha_build.sh), by the device's position fetch and whether the reflections' debug pictures are
+/// asked for: the SPIR-V of rt_refl_lookup.frag to be linked into the game's lit modules, and its words' count
+const uint32_t* refl_lookup(bool views, bool fetch, size_t* words);
+/// The scene's debug picture, the AO / sun pass and the global illumination's: the same, by the device's position fetch
+const uint32_t* debug_shader(bool fetch, size_t* words);
+const uint32_t* ao_shader(size_t* words);
+const uint32_t* gi_shader(bool fetch, size_t* words);
+
+/// The two buffers a ray's shader reads: the table (a uvec4 an instance) and the bits. VK_NULL_HANDLE before the first flush
+VkBuffer table();
+VkBuffer bits();
+
+}   // namespace mkwvk::rt::hit

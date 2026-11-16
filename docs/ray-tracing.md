@@ -545,8 +545,20 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_NEAR_DEDUPE=0` | a geometry placed once at its exact place only, not within 2 cm |
 | `RX_VK_RT_REMEMBER_SKINNED=0` | skinned objects out of the camera's view not kept |
 | `RX_VK_RT_STATIC_MAP=0`, `RX_VK_RT_STATIC_MESH=0` | the static shadow map's casters, or its mesh draws, not taken |
+| `RX_VK_RT_ALPHA=1` | on a device with no opacity micromaps, the cut-outs' opacity is baked into a buffer (the micromaps' bake, level 4) and tested in the rays' candidate loop: fences, plant cards and leaves have their shapes in the AO, sun shadows, global illumination and reflections. Off by default. Skinned cut-outs, mesh-shader cards and terrain holes stay whole triangles: [Cut-outs without micromaps](#cut-outs-without-micromaps) |
+| `RX_VK_RT_ALPHA_LEVEL=<3..5>`, `RX_VK_RT_ALPHA_MB=<n>`, `RX_VK_RT_ALPHA_TRIS=<n>`, `RX_VK_RT_ALPHA_REBAKE=0` | the bits' subdivision level (4), the arena's size (64 MB), triangles baked a frame at most (200000), and not baking again when textures were made again (default: bits are made again when their texture is another) |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
 | `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |
 
 The other `RX_VK_RT_*` switches (memory budgets, history and filter lengths, march steps, biases, logs and probes) are
 for testing only: see the code near their `getenv`, and the head of each part's `.cpp` file.
+
+## Cut-outs without micromaps
+
+With `RX_VK_RT_ALPHA=1`, on a device without `VK_EXT_opacity_micromap`, the alpha-tested models' (the cut family of `rt_scene_cut.comp`) opacity is baked
+by that same shader into a buffer of ours (`vk_rt_hit.cpp`; 4^level bits a triangle, set: opaque) instead of a micromap. Their instances are
+`FORCE_NO_OPAQUE`, the rays of the `ALPHA` shader builds (`shaders/rt_alpha_build.sh`, `rt_alpha.glsl`) have no Opaque flag, and each candidate hit is
+confirmed where the micro-triangle its barycentrics fall in is opaque (`rt_hit::micro_of`, the inverse of the micromap's order, proven in
+`tests/test_rt_hit.py`), passed over where it is not; past 24 candidates the rest are confirmed. The instance's number in the top level keys a 16-byte
+table. The reflection lookup gets two more bindings (6, 7) in its set. Not covered: skinned cut-outs, mesh-shader cards, the terrain's holes, cut-out
+families whose attribute 8 `cut_note` does not read (whole triangles as before).

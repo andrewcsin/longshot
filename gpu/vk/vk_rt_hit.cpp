@@ -1,0 +1,395 @@
+// The alpha test of the scene's rays on a device with no opacity micromaps: see vk_rt_hit.h, rt_hit_math.h and shaders/rt_alpha.glsl.
+//
+// A cut-out's triangles' opacity is baked by shaders/rt_scene_cut.comp, the shader that makes the micromaps' states elsewhere, run
+// here as it is: its states go into an arena that lasts as long as the draw is used instead of into a micromap, and the triangle
+// array it writes (two words a triangle, for the micromap build) into a scratch buffer nobody reads. A set of bits is kept per
+// (geometry, coordinates, texture, threshold): made when a cut-out draw is first met, made again when the memory it was made from was
+// written since, or the textures were made again (a placeholder replaced: texture_destroy_generation). The top level's instances
+// that have bits get a record, by their number in the top level, in a table uploaded with the instances.
+#include "vk_rt_hit.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+#include "vk_texture.h"
+
+#include "shaders/rt_ao_trace_rq_alpha_comp_spv.h"
+#include "shaders/rt_gi_trace_alpha_comp_spv.h"
+#include "shaders/rt_gi_trace_alpha_fetch_comp_spv.h"
+#include "shaders/rt_refl_lookup_alpha_fetch_frag_spv.h"
+#include "shaders/rt_refl_lookup_alpha_fetch_views_frag_spv.h"
+#include "shaders/rt_refl_lookup_alpha_frag_spv.h"
+#include "shaders/rt_refl_lookup_alpha_views_frag_spv.h"
+#include "shaders/rt_scene_cut_comp_spv.h"
+#include "shaders/rt_scene_debug_alpha_comp_spv.h"
+#include "shaders/rt_scene_debug_alpha_fetch_comp_spv.h"
+#include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
+
+namespace mkwvk::rt::hit {
+namespace {
+
+int env_int(const char* name, int unset, int low, int high) {
+    const char* e = getenv(name);
+    return e && *e ? std::clamp(atoi(e), low, high) : unset;
+}
+
+/// shaders/rt_scene_cut.comp's push constants
+struct Push {
+    uint64_t vertices, indices, data, triangles;
+    float m[6], threshold;
+    uint32_t vskew, iskew, stride, vbytes, base_vertex, count, format, level, wide;
+};
+static_assert(sizeof(Push) == 96, "rt_scene_cut.comp's push constants");
+
+constexpr uint64_t kScratchBytes = 16 << 20;   // (the triangle arrays of a frame's bakes: 8 bytes a triangle)
+constexpr uint32_t kRecordsMin = 4096;         // (one vkCmdUpdateBuffer's worth)
+constexpr uint64_t kIdleFrames = 600;          // (frames a set of bits is kept after the last draw that used it)
+constexpr uint64_t kCheckFrames = 60;          // (frames between a set of bits' look at whether its texture is the one it was made from)
+constexpr uint64_t kDeadFrames = 8;            // (frames a buffer or a range is kept after it was let go: the recordings that named it are done)
+
+struct Entry {
+    Region region;               // (where its bits are: allocated once and made again in place)
+    bool valid = false;          // (the bits are as made from what is now there)
+    uint64_t used = 0, retry = 0, queued = 0, checked = 0;   // (the last draw's frame; asked again from this frame; the frame whose flush bakes it)
+    uint32_t gen = 0;            // (memory_generation when it was baked)
+    uint64_t textures = 0;       // (texture_destroy_generation then)
+    uint32_t texture_id = 0;     // (the alpha texture it was made from, and its view then)
+    VkImageView view = VK_NULL_HANDLE;
+    uint64_t guest[3]{}, bytes[3]{};   // (the memory it was made from: position stream, indices, coordinates)
+};
+struct Job {
+    Push push;
+    VkImageView view;
+    uint64_t key;
+};
+struct Dead {
+    uint64_t frame;
+    uint32_t offset = 0, words = 0;   // (a range of the arena)
+    VkBuffer buffer = VK_NULL_HANDLE;   // (or a buffer)
+    VmaAllocation memory = nullptr;
+};
+
+struct State {
+    std::mutex mu;
+    bool tried = false, ready = false;
+    VkDescriptorSetLayout set = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkSampler sampler = VK_NULL_HANDLE;
+    VkBuffer bits = VK_NULL_HANDLE, scratch = VK_NULL_HANDLE, table = VK_NULL_HANDLE;
+    VmaAllocation bits_memory = nullptr, scratch_memory = nullptr, table_memory = nullptr;
+    uint64_t bits_address = 0, scratch_address = 0;
+    uint32_t table_capacity = 0;
+    uint32_t level = 4;
+    uint64_t tris_a_frame = 200000;
+    rt_hit::Arena arena;
+    std::unordered_map<uint64_t, Entry> entries;
+    std::vector<Job> jobs;
+    std::vector<rt_hit::Rec> records;
+    std::vector<Dead> dead;
+    uint64_t frame = 0, scratch_used = 0, tris_frame = 0;
+    // the log: since the last line, and a few said once
+    uint64_t st_baked = 0, st_tris = 0, st_placed = 0, st_frames = 0, st_waiting = 0, st_rewritten = 0, st_retextured = 0;
+    bool rebake = true;   // (RX_VK_RT_ALPHA_REBAKE=0: the bits stand when the textures were made again; only memory written makes them again)
+    bool told_full = false, told_texture = false;
+};
+State& st() {
+    static State& s = *new State;   // (never destroyed: the process leaves with the device alive, as the scene part's)
+    return s;
+}
+
+uint64_t address_of(VkBuffer b) {
+    VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    da.buffer = b;
+    return vkGetBufferDeviceAddress(dev.device, &da);
+}
+/// A range of guest memory as this recording binds it, by its device address; 0: in no pool (vk_rt_scene.cpp's guest_address)
+uint64_t guest_address(uint64_t gpu, uint64_t size) {
+    const BufferRef r = gpu_buffer_bind(gpu, size, false);
+    if (!r) return 0;
+    const uint64_t base = address_of(r.buffer);
+    return base ? base + r.offset : 0;
+}
+uint64_t guest_of(uint64_t gpu) { return gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu); }
+
+void free_dead(State& S) {
+    for (size_t i = 0; i < S.dead.size();) {
+        Dead& d = S.dead[i];
+        if (S.frame - d.frame <= kDeadFrames) {
+            i++;
+            continue;
+        }
+        if (d.words) S.arena.release(d.offset, d.words);
+        if (d.buffer) destroy_buffer(d.buffer, d.memory);
+        d = S.dead.back();
+        S.dead.pop_back();
+    }
+}
+
+bool make_pipeline(State& S) {
+    const VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    li.bindingCount = 1, li.pBindings = &b;
+    if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &S.set) != VK_SUCCESS) return false;
+    const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Push)};
+    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pi.setLayoutCount = 1, pi.pSetLayouts = &S.set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+    if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.layout) != VK_SUCCESS) return false;
+    // (a model's coordinates may tile: the micromaps' bake's own sampler)
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR, si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST, si.maxLod = VK_LOD_CLAMP_NONE;
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    if (vkCreateSampler(dev.device, &si, nullptr, &S.sampler) != VK_SUCCESS) return false;
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = sizeof RT_SCENE_CUT_COMP_SPV, mi.pCode = RT_SCENE_CUT_COMP_SPV;
+    VkShaderModule m{};
+    if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
+    ci.layout = S.layout;
+    const VkResult r = vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &S.pipeline);
+    vkDestroyShaderModule(dev.device, m, nullptr);
+    return r == VK_SUCCESS && S.pipeline;
+}
+
+/// Everything that is made once (S.mu held), when the first top level of a run asks. False: no bits, the scene is as it was
+bool make_once(State& S) {
+    if (S.tried) return S.ready;
+    S.tried = true;
+    if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || !dev.null_descriptor) return logf("vk: rt alpha: no push or null descriptors: off"), false;
+    S.level = static_cast<uint32_t>(env_int("RX_VK_RT_ALPHA_LEVEL", 4, static_cast<int>(rt_hit::kMinLevel), static_cast<int>(rt_hit::kMaxLevel)));
+    S.tris_a_frame = static_cast<uint64_t>(env_int("RX_VK_RT_ALPHA_TRIS", 200000, 1000, 4000000));
+    S.rebake = env_int("RX_VK_RT_ALPHA_REBAKE", 1, 0, 1) != 0;
+    const uint64_t bytes = static_cast<uint64_t>(env_int("RX_VK_RT_ALPHA_MB", 64, 4, 1024)) << 20;
+    if (!make_pipeline(S)) return logf("vk: rt alpha: the bake's pipeline was not made: off"), false;
+    if (!create_device_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, S.bits, S.bits_memory, true) ||
+        !create_device_buffer(kScratchBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, S.scratch,
+                              S.scratch_memory, true) ||
+        !create_device_buffer(static_cast<uint64_t>(kRecordsMin) * sizeof(rt_hit::Rec), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                              S.table, S.table_memory))
+        return logf("vk: rt alpha: its buffers were not made (%llu MB of bits): off", static_cast<unsigned long long>(bytes >> 20)), false;
+    S.bits_address = address_of(S.bits), S.scratch_address = address_of(S.scratch), S.table_capacity = kRecordsMin;
+    S.arena.reset(static_cast<uint32_t>(bytes / 4));
+    logf("vk: rt alpha: on: the cut-outs' opacity baked at level %u (%u words a triangle) into %llu MB, at most %llu triangles a frame; the "
+         "rays test it in their candidate loop",
+         S.level, rt_hit::words_of(S.level), static_cast<unsigned long long>(bytes >> 20), static_cast<unsigned long long>(S.tris_a_frame));
+    return S.ready = true;
+}
+
+/// A set of bits is let go: its range is given back to the arena once the frames that may read it are done
+void let_go(State& S, Entry& e) {
+    if (e.region) S.dead.push_back({S.frame, e.region.offset, e.region.prims * rt_hit::words_of(e.region.level), VK_NULL_HANDLE, nullptr});
+    e.region = {};
+    e.valid = false;
+}
+
+}   // namespace
+
+bool wanted() {
+    static const bool on = env_int("RX_VK_RT_ALPHA", 0, 0, 1) != 0;
+    return on;
+}
+
+void begin(uint64_t frame) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    S.frame = frame;
+    // (bakes of a frame whose top level was not made: never recorded, so the bits are not there)
+    for (const Job& j : S.jobs)
+        if (const auto it = S.entries.find(j.key); it != S.entries.end()) it->second.valid = false, it->second.queued = 0;
+    S.jobs.clear(), S.records.clear();
+    S.scratch_used = S.tris_frame = 0;
+    if (!S.ready) return;
+    free_dead(S);
+    if (frame % 64 == 0) {
+        for (auto it = S.entries.begin(); it != S.entries.end();) {
+            if (frame - it->second.used > kIdleFrames) {
+                let_go(S, it->second);
+                it = S.entries.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+}
+
+Region cut(const Source& s, uint64_t frame) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (!make_once(S) || s.count < 3 || s.itype < 1 || s.itype > 2) return {};
+    rt_hit::CutKey key;
+    key.geometry = s.geometry, key.buffer = s.cbuf, key.offset = s.coffset, key.stride = s.cstride, key.format = s.cformat;
+    key.texture = s.ctexture, key.level = S.level, key.threshold = s.threshold;
+    std::memcpy(key.m, s.m, sizeof key.m);
+    const uint64_t h = key.hash();
+    Entry& e = S.entries[h];
+    e.used = frame;
+    if (e.queued == frame) return e.valid ? e.region : Region{};   // (another instance of the same draw: baked in this frame's flush)
+    const uint64_t textures = texture_destroy_generation();
+    bool written = false;
+    if (e.valid) {
+        written = memory_written_since(e.guest[0], e.bytes[0], e.gen) || memory_written_since(e.guest[1], e.bytes[1], e.gen) ||
+                  memory_written_since(e.guest[2], e.bytes[2], e.gen);
+        if (!written && (e.textures == textures || !S.rebake)) return e.region;
+        if (written) e.valid = false, S.st_rewritten++;
+        else if (frame < e.retry || frame - e.checked < kCheckFrames) return e.region;   // (not asked again at every texture that goes)
+        e.checked = frame;
+    }
+    if (frame < e.retry) return {};
+    // (what it is made from, as this recording binds it)
+    const uint64_t unit = static_cast<uint64_t>(1) << s.itype, ibytes = static_cast<uint64_t>(s.count) * unit;
+    const uint64_t ia = guest_address(s.ibuf, ibytes), ca = s.coffset < s.csize ? guest_address(s.cbuf, s.csize) : 0;
+    nvn_tex nt;
+    nvn_view nv;
+    bool has_view = false;
+    VkImageView view = VK_NULL_HANDLE;
+    uint32_t texture_id = 0;
+    if (ia && ca && texture_of(static_cast<int>(s.ctexture & 0xFFFFF), &nt, &nv, &has_view))
+        if (Texture* t = texture_get(&nt, true))
+            view = texture_view(t, &nt, has_view ? &nv : nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample), texture_id = t->id;
+    if (!view) {   // (its texture is not there yet: asked again in a little while)
+        e.retry = frame + 30;
+        return e.valid ? e.region : Region{};
+    }
+    // (some texture was made again: when it is not this one's, the bits stand)
+    if (e.valid && e.texture_id == texture_id && e.view == view) {
+        e.textures = textures;
+        return e.region;
+    }
+    if (e.valid) S.st_retextured++;
+    const uint32_t prims = static_cast<uint32_t>(s.count) / 3;
+    const uint32_t words = rt_hit::words_of(S.level);
+    if ((S.tris_frame + prims > S.tris_a_frame && !S.jobs.empty()) ||   // (a frame's budget: the rest wait their turn; one alone may exceed it)
+        S.scratch_used + static_cast<uint64_t>(prims) * 8 > kScratchBytes) {
+        S.st_waiting++;
+        return e.valid ? e.region : Region{};
+    }
+    if (!e.region) {
+        const uint32_t at = S.arena.alloc(prims * words);
+        if (at == rt_hit::Arena::kNone) {
+            e.retry = frame + 300;
+            if (!S.told_full)
+                S.told_full = true, logf("vk: rt alpha: the arena is full (%u of %u words): this draw stays opaque", S.arena.used(), S.arena.total());
+            return {};
+        }
+        e.region = {S.level, prims, at};
+    }
+    Job j{};
+    const uint64_t ua = ca + s.coffset;
+    j.push.vertices = ua & ~3ull, j.push.vskew = static_cast<uint32_t>(ua & 3), j.push.indices = ia & ~3ull, j.push.iskew = static_cast<uint32_t>(ia & 3);
+    j.push.data = S.bits_address + static_cast<uint64_t>(e.region.offset) * 4;
+    j.push.triangles = S.scratch_address + S.scratch_used;
+    std::memcpy(j.push.m, s.m, sizeof j.push.m);
+    j.push.threshold = s.threshold, j.push.stride = s.cstride;
+    j.push.vbytes = static_cast<uint32_t>(std::min<uint64_t>(s.csize - s.coffset + j.push.vskew, UINT32_MAX));
+    j.push.base_vertex = static_cast<uint32_t>(s.base_vertex), j.push.count = prims, j.push.format = s.cformat, j.push.level = S.level, j.push.wide = s.itype == 2;
+    j.view = view, j.key = h;
+    S.jobs.push_back(j);
+    S.scratch_used += (static_cast<uint64_t>(prims) * 8 + 15) & ~15ull;
+    S.tris_frame += prims;
+    e.valid = true, e.queued = frame, e.retry = 0;
+    e.gen = memory_generation(), e.textures = textures, e.texture_id = texture_id, e.view = view;
+    e.guest[0] = guest_of(s.vbuf), e.bytes[0] = s.vsize, e.guest[1] = guest_of(s.ibuf), e.bytes[1] = ibytes;
+    e.guest[2] = guest_of(s.cbuf), e.bytes[2] = s.csize;
+    S.st_baked++, S.st_tris += prims;
+    return e.region;
+}
+
+void place(uint32_t instance, const Region& r) {
+    if (!r) return;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    rt_hit::set_record(S.records, instance, {r.offset, r.level, r.prims, 0});
+    S.st_placed++;
+}
+
+void flush(VkCommandBuffer cmd, uint32_t instances) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (!S.ready) return;
+    if (!S.jobs.empty()) {
+        full_barrier(cmd, "barrier (rt alpha: before the cut-outs' bits)");   // (the game's vertex streams as this frame has them; the rays that read the bits before)
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.pipeline);
+        for (const Job& j : S.jobs) {
+            const VkDescriptorImageInfo ii{S.sampler, j.view, VK_IMAGE_LAYOUT_GENERAL};
+            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w.dstBinding = 0, w.descriptorCount = 1, w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w.pImageInfo = &ii;
+            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.layout, 0, 1, &w);
+            vkCmdPushConstants(cmd, S.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof j.push, &j.push);
+            vkCmdDispatch(cmd, (j.push.count + 63) / 64, 1, 1);
+        }
+        descriptors_disturbed();   // (the push constants are ours now: the next dispatch pushes all of its own again)
+        S.jobs.clear();
+    }
+    if (instances) {
+        if (instances > S.table_capacity) {   // (grown: the old one is let go when the frames that read it are done)
+            const uint32_t capacity = std::max<uint32_t>(kRecordsMin, instances + instances / 2);
+            VkBuffer table = VK_NULL_HANDLE;
+            VmaAllocation memory = nullptr;
+            if (!create_device_buffer(static_cast<uint64_t>(capacity) * sizeof(rt_hit::Rec),
+                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, table, memory)) {
+                logf("vk: rt alpha: the instances' table was not made for %u instances", instances);
+                return;
+            }
+            S.dead.push_back({S.frame, 0, 0, S.table, S.table_memory});
+            S.table = table, S.table_memory = memory, S.table_capacity = capacity;
+        }
+        S.records.resize(instances);
+        full_barrier(cmd, "barrier (rt alpha: before the instances' table)");   // (the rays of the frames before have read it)
+        for (uint32_t at = 0; at < instances; at += kRecordsMin) {   // (65536 bytes an update at most)
+            const uint32_t n = std::min<uint32_t>(kRecordsMin, instances - at);
+            vkCmdUpdateBuffer(cmd, S.table, static_cast<uint64_t>(at) * sizeof(rt_hit::Rec), static_cast<uint64_t>(n) * sizeof(rt_hit::Rec),
+                              &S.records[at]);
+        }
+    }
+    S.st_frames++;
+    if (S.st_frames % 600 == 0) {
+        logf("vk: rt alpha: %zu sets of bits (%u of %u KB), in the last %llu frames %llu baked (%llu triangles; %llu as memory was written, %llu as textures were made again), %llu instances with bits, %llu waiting",
+             S.entries.size(), S.arena.used() / 256, S.arena.total() / 256, static_cast<unsigned long long>(S.st_frames), static_cast<unsigned long long>(S.st_baked),
+             static_cast<unsigned long long>(S.st_tris), static_cast<unsigned long long>(S.st_rewritten),
+             static_cast<unsigned long long>(S.st_retextured), static_cast<unsigned long long>(S.st_placed), static_cast<unsigned long long>(S.st_waiting));
+        S.st_baked = S.st_tris = S.st_placed = S.st_waiting = S.st_frames = S.st_rewritten = S.st_retextured = 0;
+    }
+}
+
+const uint32_t* refl_lookup(bool views, bool fetch, size_t* words) {
+    const auto pick = [&](const uint32_t* code, size_t bytes) {
+        *words = bytes / 4;
+        return code;
+    };
+    if (views) return fetch ? pick(RT_REFL_LOOKUP_ALPHA_FETCH_VIEWS_FRAG_SPV, sizeof RT_REFL_LOOKUP_ALPHA_FETCH_VIEWS_FRAG_SPV)
+                            : pick(RT_REFL_LOOKUP_ALPHA_VIEWS_FRAG_SPV, sizeof RT_REFL_LOOKUP_ALPHA_VIEWS_FRAG_SPV);
+    return fetch ? pick(RT_REFL_LOOKUP_ALPHA_FETCH_FRAG_SPV, sizeof RT_REFL_LOOKUP_ALPHA_FETCH_FRAG_SPV)
+                 : pick(RT_REFL_LOOKUP_ALPHA_FRAG_SPV, sizeof RT_REFL_LOOKUP_ALPHA_FRAG_SPV);
+}
+const uint32_t* debug_shader(bool fetch, size_t* words) {
+    *words = (fetch ? sizeof RT_SCENE_DEBUG_ALPHA_FETCH_COMP_SPV : sizeof RT_SCENE_DEBUG_ALPHA_COMP_SPV) / 4;
+    return fetch ? RT_SCENE_DEBUG_ALPHA_FETCH_COMP_SPV : RT_SCENE_DEBUG_ALPHA_COMP_SPV;
+}
+const uint32_t* ao_shader(size_t* words) {
+    *words = sizeof RT_AO_TRACE_RQ_ALPHA_COMP_SPV / 4;
+    return RT_AO_TRACE_RQ_ALPHA_COMP_SPV;
+}
+const uint32_t* gi_shader(bool fetch, size_t* words) {
+    *words = (fetch ? sizeof RT_GI_TRACE_ALPHA_FETCH_COMP_SPV : sizeof RT_GI_TRACE_ALPHA_COMP_SPV) / 4;
+    return fetch ? RT_GI_TRACE_ALPHA_FETCH_COMP_SPV : RT_GI_TRACE_ALPHA_COMP_SPV;
+}
+
+VkBuffer table() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.table;
+}
+VkBuffer bits() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.bits;
+}
+
+}   // namespace mkwvk::rt::hit

@@ -209,6 +209,8 @@ bool wanted() {
     return on;
 }
 
+bool cards_wanted() { return wanted() || hit::exact_wanted(); }
+
 int mode_of(const char* view) {
     static const char* const views[] = {"hitc", "hitu", "hitp", "hitc0", "hitv", "hitb", "hita"};   // (debug_mode numbers 12 to 18)
     for (int i = 0; wanted() && i < 7; i++)

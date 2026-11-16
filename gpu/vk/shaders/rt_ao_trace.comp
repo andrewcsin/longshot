@@ -20,11 +20,19 @@
 #define RQ_OPAQUE RT_FLAGS(gl_RayFlagsOpaqueEXT)   // (rt_alpha.glsl: with ALPHA, no Opaque flag: the cut-outs are tested in the ray's loop)
 #endif
 #endif
+#ifdef EXACT   // (ours, not #727's: the cut-outs' candidates looked at in the game's texture, rt_alpha.glsl)
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_nonuniform_qualifier : require
+#endif
 #extension GL_GOOGLE_include_directive : require
 #include "rt_ao_common.glsl"
 #ifdef ALPHA
 layout(binding = 6, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
 layout(binding = 7, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
+#ifdef EXACT   // (ours, not #727's)
+layout(binding = 8, std430) readonly buffer AlphaExact { uvec4 rec[]; } rt_alpha_exact;
+#endif
 #include "rt_alpha.glsl"
 #else
 #define RT_FLAGS(flags) (flags)   // (rt_alpha.glsl is for the ALPHA builds: the other builds are what they were)
@@ -137,6 +145,9 @@ void main() {
     }
     const vec3 P = world_of(vec2(g), d);
     const float z = view_depth(d);
+#ifdef EXACT
+    rt_alpha_dist = z;   // (ours, not #727's: the texture's level grows with the distance from the camera)
+#endif
     // (the normal: across each axis, the neighbour whose depth is nearer this texel's is on the same surface more often)
     const float dl = depth_at(g - ivec2(1, 0)), dr = depth_at(g + ivec2(1, 0));
     const float du = depth_at(g - ivec2(0, 1)), dd = depth_at(g + ivec2(0, 1));
@@ -211,6 +222,9 @@ void main() {
 #ifdef RAY_QUERY
         const int rays = clamp(int(u.shadow.z), 1, 8);
         float seen = 0.0;
+#ifdef EXACT
+        rt_alpha_near = u.extra3.x > 0.0 && distance(P, u.eye.xyz) <= u.extra3.x;   // (ours, not #727's: the blockers only the static shadow map draws pass a sun ray from a near receiver)
+#endif
         for (int i = 0; i < rays; i++) {
             // (a point of the sun's disc: its angular radius makes the penumbra, wider the further the caster)
             const vec2 xi = fract(noise.yx + r2(frame * uint(rays) + uint(i) + 7919u));
@@ -221,7 +235,10 @@ void main() {
             // broad-leaf plants at the Kokiri spawn lit 0.95 of their corner of the picture, the game's 0.87; without the
             // rule on them 0.88). So the cards and the foliage (vk_rt.h kCutout | kFoliage, and kCascade: since scene's a232c89
             // the leaves the cascades draw, above and behind the view) are asked apart, every hit a hit)
-            const uint sun_mask = (uint(u.mode.z) >> 8) & 0xffu;
+            uint sun_mask = (uint(u.mode.z) >> 8) & 0xffu;
+#ifdef EXACT
+            if ((rt_alpha_exact.rec[0].x & 4u) != 0u) sun_mask &= ~0x40u;   // (ours, not #727's: blockertest=2, the sun query without kBlocker, a control)
+#endif
             bool dark = occluded(Os + N * u.extra.x, dir, u.shadow.y, sun_mask & ~0x1au);
             if (!dark && (sun_mask & 0x1au) != 0u) {
                 rayQueryEXT q;

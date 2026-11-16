@@ -17,6 +17,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "rt_alpha_exact_math.h"
+#include "vk_rt_alphax.h"
 #include "vk_texture.h"
 
 #include "shaders/rt_ao_trace_rq_alpha_comp_spv.h"
@@ -151,6 +153,8 @@ struct State {
     bool census = false;
     uint64_t cls[kClasses][static_cast<size_t>(Why::kCount)]{};
     uint64_t st_micro = 0, st_mesh_tris = 0, st_mesh_micro = 0, st_fine = 0, st_tris_census = 0, st_census_frames = 0;
+    uint64_t blk_far = 0, blk_all = 0;   // (blockers placed: all, and those flagged far only)
+    uint64_t cop_total = 0, cop_alpha = 0, cop_solid = 0, cop_plain = 0, cop_discard = 0;   // (caster and cascade-only instances: copies of cut-outs, with alpha, whole; no texture to cut by; unread discards)
     uint64_t st_mesh_asked = 0, st_mesh_baked = 0, st_mesh_reused = 0;   // (captures asked for bits, and what the GPU decided: baked or the bits stood)
 };
 State& st() {
@@ -295,6 +299,8 @@ void let_go(State& S, Entry& e) {
 
 }   // namespace
 
+bool exact_wanted() { return wanted() && alphax::variants(); }
+
 bool wanted() {
     static const bool on = env_int("RX_VK_RT_ALPHA", 0, 0, 1) != 0;
     return on;
@@ -304,6 +310,7 @@ void begin(uint64_t frame) {
     State& S = st();
     std::lock_guard lk(S.mu);
     S.frame = frame;
+    alphax::begin(frame);
     // (bakes of a frame whose top level was not made: never recorded, so the bits are not there)
     for (const Job& j : S.jobs)
         if (const auto it = S.entries.find(j.key); it != S.entries.end()) it->second.valid = false, it->second.queued = 0;
@@ -339,8 +346,10 @@ void begin(uint64_t frame) {
 Region cut(const Source& s, uint64_t frame, Why* why) {
     State& S = st();
     std::lock_guard lk(S.mu);
+    uint64_t exact_key = 0;   // (the draw's key once it is known: the exact test's record is made at every exit that has bits)
     const auto done = [&](const Region& r, Why w) {
         if (why) *why = r ? Why::kBits : w;
+        if (r && exact_key) alphax::note_cut(exact_key, s);
         return r;
     };
     if (!make_once(S) || s.count < 3 || s.itype < 1 || s.itype > 2) return done({}, Why::kNotBaked);
@@ -349,6 +358,7 @@ Region cut(const Source& s, uint64_t frame, Why* why) {
     key.texture = s.ctexture, key.level = S.level, key.threshold = s.threshold;
     std::memcpy(key.m, s.m, sizeof key.m);
     const uint64_t h = key.hash();
+    exact_key = h;
     Entry& e = S.entries[h];
     e.used = frame;
     if (e.queued == frame) return done(e.valid ? e.region : Region{}, e.why);   // (another instance of the same draw: baked in this frame's flush)
@@ -401,6 +411,7 @@ Region cut(const Source& s, uint64_t frame, Why* why) {
             return done({}, Why::kArenaFull);
         }
         e.region = {made, prims, at};
+        e.region.key = h, e.region.kind = Region::kKindCut;
         S.st_fine += made > S.level;
     }
     Job j{};
@@ -459,6 +470,7 @@ Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t 
             return refused(Why::kArenaFull);
         }
         m.region = {made, b.prims, at};
+        m.region.key = key, m.region.kind = Region::kKindMesh;
         m.level = made < asked ? made : 0;
         m.force_at = 0;   // (a new range holds nothing)
     }
@@ -509,17 +521,41 @@ Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t 
     return m.region;
 }
 
+void note_unread_discard() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    S.cop_discard++;
+}
+
 void tally(uint8_t mask, const Region& r, Why why) {
     State& S = st();
     std::lock_guard lk(S.mu);
+    if (const size_t c = rt_hit::class_of(mask); c == 3 || c == 6 || c == 7) {   // (a cascade's, a blocker, a caster: a copy of a cut-out is one with a texture to cut by)
+        if (r || (why != Why::kNone && why != Why::kPooled && why != Why::kSolidMesh)) S.cop_total++, (r ? S.cop_alpha : S.cop_solid)++;
+        else S.cop_plain++;
+    }
     if (S.census) S.cls[rt_hit::class_of(mask)][static_cast<size_t>(r ? Why::kBits : why)]++;
 }
 
-void place(uint32_t instance, const Region& r) {
-    if (!r) return;
+void note_blocker(bool far_only) {
     State& S = st();
     std::lock_guard lk(S.mu);
-    rt_hit::set_record(S.records, instance, {r.offset, r.level, r.prims, 0});
+    S.blk_all++, S.blk_far += far_only;
+}
+
+void place(uint32_t instance, const Region& r, bool far_only) {
+    if (!r && !far_only) return;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    bool exact = false;   // (the exact test's record of the instance: vk_rt_alphax.h)
+    if (r.kind == Region::kKindCut) {
+        exact = alphax::place_cut(instance, r.key);
+    } else if (r.kind == Region::kKindMesh) {
+        const auto m = S.meshes.find(r.key);
+        if (m != S.meshes.end()) m->second.used = S.frame;   // (a static draw is baked once: placed, it is in use)
+        if (m != S.meshes.end()) exact = alphax::place_card(instance, r.key, m->second.threshold, m->second.shape);
+    }
+    rt_hit::set_record(S.records, instance, {r.offset, r.level, r.prims, (exact ? rt_alphax::kHasExact : 0u) | (far_only ? rt_alphax::kFarOnly : 0u)});
     S.st_placed++;
 }
 
@@ -561,6 +597,7 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
             vkCmdUpdateBuffer(cmd, S.table, static_cast<uint64_t>(at) * sizeof(rt_hit::Rec), static_cast<uint64_t>(n) * sizeof(rt_hit::Rec),
                               &S.records[at]);
         }
+        alphax::flush(cmd, instances);   // (the exact test's records, after the barrier above)
     }
     S.st_frames++;
     if (S.st_frames % 600 == 0) {
@@ -568,6 +605,15 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
              S.entries.size(), S.arena.used() / 256, S.arena.total() / 256, static_cast<unsigned long long>(S.st_frames), static_cast<unsigned long long>(S.st_baked),
              static_cast<unsigned long long>(S.st_tris), static_cast<unsigned long long>(S.st_rewritten),
              static_cast<unsigned long long>(S.st_retextured), static_cast<unsigned long long>(S.st_placed), static_cast<unsigned long long>(S.st_mesh), static_cast<unsigned long long>(S.st_waiting));
+        logf("vk: rt alpha: a frame's caster and cascade-only instances (the sun's cascades, blockers, the static shadow map's casters): %.1f are copies of cut-outs (a texture to cut by), %.1f of them with "
+             "the alpha and %.1f whole; %.1f have no texture to cut by (the solid world); %.1f draw notes a frame discard by something the cut family does not read (no 2D colour texture) and stay whole",
+             static_cast<double>(S.cop_total) / 600.0, static_cast<double>(S.cop_alpha) / 600.0, static_cast<double>(S.cop_solid) / 600.0, static_cast<double>(S.cop_plain) / 600.0,
+             static_cast<double>(S.cop_discard) / 600.0);
+        logf("vk: rt alpha: blockers a frame (the sun's kBlocker class): %.1f, %.1f of them far only (a sun ray from a receiver within R = %.0f m of the camera passes them; RX_VK_RT_BLOCKER_NEAR, blockernear= in the "
+             "control file, 0: the rule is off)",
+             static_cast<double>(S.blk_all) / 600.0, static_cast<double>(S.blk_far) / 600.0, static_cast<double>(alphax::blocker_near()));
+        S.blk_far = S.blk_all = 0;
+        S.cop_total = S.cop_alpha = S.cop_solid = S.cop_plain = S.cop_discard = 0;
         S.st_baked = S.st_tris = S.st_placed = S.st_waiting = S.st_frames = S.st_rewritten = S.st_retextured = S.st_mesh = 0;
     }
     if (S.census && S.st_census_frames++ >= 599) {

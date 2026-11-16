@@ -988,6 +988,8 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_SHOW_LAMPS=<all\|game\|emitters>` | the Lamps picture shows the game's lamps and ours (`all`, the default), the game's alone, or ours alone |
 | `RX_VK_RT_CENSUS=<n>` | every n-th frame, a line for each distinct program the scene takes (vertex attributes, textures, the colour and alpha picks) and totals by class: [Census](#census) |
 | `RX_VK_RT_EMIT_CENSUS=<n>` | every n-th frame, a `vk: rt emit:` line (key=value words) for each distinct draw whose fragment program emits light of its own, and a summary: [Emission census](#emission-census) |
+| `RX_VK_RT_BLOCKER_NEAR=<metres>` (50; 0: off), `blockernear=` in the control file | with `RX_VK_RT_ALPHA=1`: the kBlocker class counts for a sun ray only when its receiver is further from the camera than this: [Blockers](#blockers) |
+| `RX_VK_RT_ALPHA_EXACT=0\|1`, `RX_VK_RT_ALPHA_CTL=<file>`, `RX_VK_RT_ALPHA_LOD`, `RX_VK_RT_ALPHA_LOD_NEAR`, `RX_VK_RT_ALPHA_LOD_MAX` | with `RX_VK_RT_ALPHA=1`, a candidate in a covered cell is looked at in the game's texture (on by default), the live words and the texture's level: [The exact test](#the-exact-test-rx_vk_rt_alpha_exact) |
 | `RX_VK_RT_HIT=1` | the scene's instances get a record that says where a hit's texture coordinate and colour texture are, and the game's textures a bindless table; the views `RX_VK_RT_DEBUG=hitc` (primary rays shaded with each hit's colour texture, level 0, no light) and `hitu` (the coordinate as red and green) show them; `hitc` draws a lit program's whole base colour where the [recipe](#the-recipe-at-a-hit) is understood, and `hita` shows which instances have one; the height-field ground and the mesh-shader cards have records of their own ([the ground and the mesh cards](#textured-hits)). Nothing else changes. Off by default: [Textured hits](#textured-hits) |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
 | `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |
@@ -1025,6 +1027,72 @@ late, blocker, caster; a frame's mean), how many were placed and how many of the
 `no texture yet`, `waiting` (the frame's budget of bakes), `arena full`, `not baked`, `solid mesh` (a mesh draw that is not cards), `static map's`. A second line
 says the triangles and micro-triangles baked in those frames (cut-outs, mesh cards) and the arena's fill. The scene's own line's "cut by a micromap" counts
 the mesh draws captured (not kept) this frame that have cards, not the instances with bits.
+
+### The exact test (`RX_VK_RT_ALPHA_EXACT`)
+
+The baked bits are one sample of the texture at each micro-triangle's centre, 3 to 9 cm of a card at level 5, and a pine's fronds (cards of 1 to 3 m with needles a few
+millimetres wide) come out nearly solid; stacked, the traced shadow went black where the game's own shadow map, which tests the alpha at the texture's own detail, lets light
+between the needles. With the exact test the bits stay the quick "may be covered" test (a clear cell is passed over with no fetch) and a candidate in a covered cell is
+looked at the way an any-hit shader would: the triangle's three texture coordinates are read from the game's own vertex and index memory by device address (the record below),
+interpolated with the candidate's barycentrics, put through the coordinate's matrix, and the alpha of the game's texture, through the bindless table of
+`vk_rt_bindless.cpp` (set 1 of the pass), is tested against the threshold the bake used (`>= threshold` is opaque). The rule is the bake's (`rt_scene_cut.comp`: attribute 8
+through the 2 x 3 matrix, the alpha of the first colour texture; `rt_scene_omm.comp`: the card soup's coordinates and layer, the open unit square, the card array's alpha), so
+that a cell the bake calls clear is never opaque (`tests/test_rt_alphax.py` proves it at every cell's centre of levels 3 to 5 on invented memory). It is in `rt_alpha.glsl`
+(`rt_alpha_texel`, under `EXACT`), in `vk_rt_alphax.cpp` (the records) and `rt_alpha_exact_math.h` (the arithmetic and a C++ copy of the rule for the test); it needs neither
+`RX_VK_RT_HIT=1` nor its records (it makes the card soups and the table's slots it needs itself; the debug pictures stay behind their switch).
+
+| Switch | What |
+|---|---|
+| `RX_VK_RT_ALPHA_EXACT=0\|1` | with `RX_VK_RT_ALPHA=1`: on by default (the tree's shadow is the point, and it cannot be had without it; the build without it is unchanged). `0` builds the passes as before, with no table and no cost |
+| `RX_VK_RT_ALPHA_CTL=<file>` | the live words, read once a frame (read again when the file's text changed): `exact=0`, `exact=1` (or `off`, `on`), `lod=<bias>`, `lodnear=<metres>`, `lodmax=<level>`. With the file set the EXACT builds are used even from `RX_VK_RT_ALPHA_EXACT=0`, so that it can be switched on in a run; the builds' cost with the words off is the two descriptor sets and the extra code, not the fetches |
+| `RX_VK_RT_ALPHA_LOD` (0), `RX_VK_RT_ALPHA_LOD_NEAR` (24 m), `RX_VK_RT_ALPHA_LOD_MAX` (6) | the texture's level: `log2(1 + (the receiver's distance from the camera + the distance along the ray) / lodnear) + bias`, from 0 to the largest. Level 0 near the camera (the bake's own), one more level each time the distance doubles past `lodnear` |
+
+Which rays have it: the mask part's AO and sun-shadow rays (`rt_ao_trace.comp`, all four of its queries: AO, the sun's solid, foliage and cut-out passes), and the global illumination's
+rays (`rt_gi_trace.comp`, with and without position fetch, its hit and its sun ray). Not: the reflections' lookup (`rt_refl_lookup.frag`) and the lamp shadows' function
+(`rt_lamp_visibility.frag`) run linked into the game's own lit programs, whose pipeline layouts the game owns: a bindless set cannot be added to them without a set past the
+ones they already take (the game's, the global illumination's, the reflections', the lamps'), so they keep the bits alone; the Lamps view (`rt_show_lamps.comp`) and the scene's debug
+picture (`rt_scene_debug.comp`) keep them too (the former is under change elsewhere and takes no extra binding from this one). The records: static and skinned cut-outs (the coordinates and indices
+are the model's, whatever the pose), and mesh-shader cards through the card soup (`rt_hit_cardsuv.comp`); a card whose texture the table refused (slot 65535) keeps the bits alone,
+and so does every instance with no record or whose texture, coordinates or streams cannot be read, and the outline-only cards (no texture). The candidates' cap (64) is as before and
+counts the exact looks too. Every candidate in a covered cell is looked at: the bake tells only clear from covered (one bit, the centre's), so there is no third state "fully covered" to
+skip the fetch by.
+
+**Copies in the sun's cascades and the static shadow map.** The game draws its trees and plants into the sun's shadow maps with depth-only programs; #727 keeps those
+draws as casters (kCaster, kCascade, kBlocker: its sun gate depends on the classes and masks, which stay as they are). A pine's fronds there are mesh-shader draws of the static map
+(`capture_static_mesh`, kept in a pool, one capture when the area loads): they are other geometry than the lit copies (the map's own records), so they cannot be matched to a lit draw;
+what tells them is their own program, as for the frame's cards (a card array texture its fragment stage discards by, or the large leaves' outline). Where the program says one,
+`static_cards_alpha` bakes their bits and keeps their coordinates (the soup) from that capture's records, as `capture_mesh` does for the frame's cards, for their first 16384 triangles
+(the draw's count is read back four frames later; a triangle past them stays whole), and the instance gets the bits and the exact record; its mask and class do not change. Ordinary
+(vertex-buffer) draws of the cascades whose program discards by a 2D colour texture were cut-outs (kCutout) already. `vk: rt alpha:` says every 600 frames how many caster and cascade-only
+instances a frame are copies of cut-outs, how many of them have the alpha and how many stay whole, how many have no texture to cut by (the solid world), and how many draw notes discard by
+something not read (no 2D colour texture): those stay whole.
+
+### Blockers
+
+The game's low-detail shadow models (a canopy's leaf cards as solid polygons) are drawn by its static shadow map, which its lit programs use only far from the camera; near it the cascades
+shadow, with the real leaves. #727 keeps them as casters in the top level (class kBlocker, 0x40, a model only the cascades draw: "a caster the camera has not seen yet") and a sun ray hits them at every
+distance, which fills a tree's shadow solid (measured at a pine: with the class masked out the shadow is the game's, about 81 against about 84; with it, about 60). They cannot be told from real geometry the
+camera has not shown yet: not by the pass that drew them (the cascades draw them too, at times), not by their size, not by their vertex layout (the shadow models are ordinary meshes with normals and
+coordinates), and not matched to the lit leaves by geometry or by place (the static map batches at the level's own matrix). So with `RX_VK_RT_ALPHA=1` the whole class is "far only": a kBlocker instance is
+written with `FORCE_NO_OPAQUE` and a flag in its record of the alpha table (bit 1 of the last word); in the EXACT builds `rt_alpha_solid` passes over such an instance's candidate, before the candidates'
+cap, when `rt_alpha_near` is set; the sun ray of the mask part's trace (`rt_ao_trace.comp`) sets it from `distance(receiver, eye) <= R`, R in word x of the pass's `extra3`. `RX_VK_RT_BLOCKER_NEAR`
+(metres, default 50) is R; 0 turns the rule off (the blockers count everywhere, as #727 has them); `blockernear=<metres>` in the `RX_VK_RT_ALPHA_CTL` file flips it live. R should be about where the game's
+cascades end; 50 is a guess to be tuned. On a device with opacity micromaps nothing changes. The EXACT builds are used for the rule even with `RX_VK_RT_ALPHA_EXACT=0` (the exact test then stays off).
+
+The price: a real object the camera has never drawn (behind the player since the area loaded) casts no shadow onto receivers within R of the camera until the camera has seen it once and #727 makes it a
+kCaster. The nearest sun cascade's own draws could be told apart (real geometry close to the camera) if the scene knew which split a draw belongs to; it keeps no such number for a note (only the
+mesh draws' camera blocks, by order), so that would need each cascade's projection volume recorded when its first draw comes; not built. Only the mask part's sun rays hold this switch: global
+illumination's sun-shade ray toward a hit (`0xdf`, with position fetch) also holds kBlocker and still counts the blockers everywhere (a hit near the camera would deserve the same rule; not now);
+the other rays' masks have no kBlocker. `blockertest=2` in the control file makes the sun query's mask drop kBlocker in the shader (the picture the rule should come near: a control; `blockertest=0` ends it).
+`vk: rt alpha: blockers a frame` says, a frame's mean, how many blockers there are, how many of them are far only, and R.
+
+A limit worth knowing: a clear bit is a sample at the cell's centre, so a needle that passes between centres is lost whatever the exact test does, and a covered cell is then
+tested at the ray's own point, which can only take cover away. Where the texture is finer than the cells the result lies under the game's coverage by about the share of covered cells
+that are mixed.
+
+`vk: rt alpha exact:` says at the start whether it is on and the level's numbers, at every control-file change the switches, and every 600 frames how many instances (a frame's mean) had an
+exact record (static, skinned, mesh cards) and how many kept the bits alone, by reason (`no texture slot`, `no usable coordinates`, `streams not readable`, `no kept card coordinates`,
+`outline-only cards`).
 
 ## Textured hits
 

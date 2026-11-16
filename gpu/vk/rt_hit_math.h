@@ -100,7 +100,7 @@ struct Rec {
     uint32_t offset;   // (the first word of its bits in the arena)
     uint32_t level;    // (kMinLevel..kMaxLevel; 0: none)
     uint32_t prims;    // (triangles: a primitive past it is solid)
-    uint32_t pad;
+    uint32_t exact;    // (bit 0: the instance has an exact record, vk_rt_alphax.h; bit 1: a blocker only the static shadow map draws, which a sun ray from a near receiver passes: rt_alpha_exact_math.h's kFarOnly; EXACT builds of shaders/rt_alpha.glsl read it)
 };
 static_assert(sizeof(Rec) == 16, "shaders/rt_alpha.glsl's AlphaTable is a uvec4 a record");
 

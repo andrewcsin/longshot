@@ -147,6 +147,7 @@
 #include "shaders/rt_ao_trace_rq_comp_spv.h"
 #include "shaders/rt_ao_trace_rq_plain_comp_spv.h"
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
+#include "vk_rt_alphax.h"   // (ours, not #727's: and their exact test in the game's texture)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk::rt {
@@ -173,6 +174,7 @@ struct Pipe {
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipe = VK_NULL_HANDLE;
     bool tried = false;
+    bool textures = false;   // (ours, not #727's: the layout has the bindless table of textures as its set 1, rt_alpha.glsl's EXACT)
 };
 
 /// The pass's numbers (the switches in this file's head)
@@ -557,11 +559,11 @@ bool make_image(VkCommandBuffer cmd, Image& im, VkFormat format, uint32_t w, uin
 }
 
 /// One compute pipeline with push descriptors, tried once
-bool make_pipe(Pipe& p, const uint32_t* code, size_t size, const VkDescriptorType* types, uint32_t n, uint32_t push, const char* what) {
+bool make_pipe(Pipe& p, const uint32_t* code, size_t size, const VkDescriptorType* types, uint32_t n, uint32_t push, const char* what, bool textures = false) {
     if (p.pipe) return true;
     if (p.tried) return false;
     p.tried = true;
-    VkDescriptorSetLayoutBinding b[8]{};
+    VkDescriptorSetLayoutBinding b[10]{};
     for (uint32_t i = 0; i < n; i++) b[i] = {i, types[i], 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
@@ -569,7 +571,8 @@ bool make_pipe(Pipe& p, const uint32_t* code, size_t size, const VkDescriptorTyp
     if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &p.set) != VK_SUCCESS) return false;
     const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, push};
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pi.setLayoutCount = 1, pi.pSetLayouts = &p.set;
+    const VkDescriptorSetLayout sets[2] = {p.set, alphax::texture_layout()};
+    pi.setLayoutCount = textures ? 2 : 1, pi.pSetLayouts = sets, p.textures = textures;
     if (push) pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &p.layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -612,7 +615,11 @@ bool make_pipes() {
 /// that declares opacity micromaps where the scene cuts cards with them (scene_cuts: the device has VK_EXT_opacity_micromap),
 /// the plain one otherwise: a module with that capability is invalid on a device without the extension
 bool make_rq_pipe() {
-    const VkDescriptorType types[8] = {kU, kS, kI, kI, kA, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    const VkDescriptorType types[9] = {kU, kS, kI, kI, kA, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    size_t exact_words = 0;
+    if (const uint32_t* exact = scene_alpha() ? alphax::ao_shader(&exact_words) : nullptr)   // (ours, not #727's: the build that also looks at the texture where the bits cover)
+        return make_pipe(st().trace_rq, exact, exact_words * 4, types, 9, 0, "ray query, cut-outs by their bits and the texture", true);
     if (scene_alpha()) {   // (no micromaps and RX_VK_RT_ALPHA: the cut-outs' bits are tested in the rays, with the table and the bits as two more buffers)
         size_t words = 0;
         const uint32_t* code = hit::ao_shader(&words);
@@ -689,8 +696,8 @@ void not_now(const char* why) {   // (why, when it changes)
 }
 
 struct Bind {
-    VkWriteDescriptorSet w[8]{};
-    VkDescriptorImageInfo image[8]{};
+    VkWriteDescriptorSet w[10]{};
+    VkDescriptorImageInfo image[10]{};
     VkDescriptorBufferInfo buffer{};
     VkWriteDescriptorSetAccelerationStructureKHR as{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
@@ -707,7 +714,8 @@ struct Bind {
     void stored_buffer(VkBuffer b, VkDeviceSize bytes) {
         records = {b, 0, bytes}, next(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo = &records;
     }
-    VkDescriptorBufferInfo alpha_table{}, alpha_bits{};   // (rt::hit's: the instances' table and the cut-outs' bits)
+    VkDescriptorBufferInfo alpha_table{}, alpha_bits{}, alpha_exact{};   // (rt::hit's: the instances' table and the cut-outs' bits; ours: the exact test's records)
+    void exact(VkBuffer b) { alpha_exact = {b, 0, VK_WHOLE_SIZE}, next(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo = &alpha_exact; }
     void alpha(VkBuffer table, VkBuffer bits) {
         alpha_table = {table, 0, VK_WHOLE_SIZE}, alpha_bits = {bits, 0, VK_WHOLE_SIZE};
         next(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo = &alpha_table;
@@ -859,7 +867,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
     channels_default(bits, traced != 0, t.sun_keep != 0, chan);
     for (int i = 0; i < 4; i++) q.chan[i] = t.chan[i] >= 0 ? t.chan[i] : chan[i];
     q.extra2[0] = std::max(t.leaf_min, 0.0f), q.extra2[1] = std::max(t.leaf_min_far, 0.0f), q.extra2[2] = std::max(t.sun_gate_far, 1.0f), q.extra2[3] = std::max(t.sun_fade, 0.0f);
-    q.extra3[0] = q.extra3[1] = 0, q.extra3[2] = std::max(t.ao_contact, 0.0f), q.extra3[3] = (float)scale;
+    q.extra3[0] = scene_alpha() ? alphax::blocker_near() : 0.0f, q.extra3[1] = 0, q.extra3[2] = std::max(t.ao_contact, 0.0f), q.extra3[3] = (float)scale;
     q.extra[0] = t.lift, q.extra[1] = t.ao_march_weight, q.extra[2] = std::max(t.ao_far, 1.0f), q.extra[3] = t.back;
     flush_mapped(up.memory, sizeof(Params));
 
@@ -934,8 +942,10 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
         b.params(up.buffer), b.sampled(k.depth_view), b.stored(P.cur.view), b.stored(P.nrm.view);
         if (traced) b.scene(tlas), b.stored_buffer(materials, materials_bytes);
         if (traced && scene_alpha()) b.alpha(hit::table(), hit::bits());
+        if (traced && p.textures) b.exact(alphax::table());
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, b.n, b.w);
+        if (traced && p.textures) alphax::bind_textures(cmd, p.layout);
         vkCmdDispatch(cmd, gx, gy, 1);
     }
     full_barrier(cmd, "rt mask");

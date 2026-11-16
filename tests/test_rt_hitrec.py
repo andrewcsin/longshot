@@ -194,7 +194,7 @@ def main():
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     lines = scene.splitlines()
     calls = [i for i, line in enumerate(lines) if "hrec::" in line]
-    expected = ["hrec::Uv tex_uv;", "hrec::wanted()) hrec::lit_draw(gh, s, p);", "hrec::wanted() && alpha && S.mesh_uv && S.mesh_tex)", "hrec::card_capture(", "hrec::mode_of(v)", "hrec::wanted()) n.tex_uv = hrec::uv_of(s);", "hrec::wanted()) hrec::begin(frame);", "if (hrec::wanted())   //", "hrec::place(",
+    expected = ["hrec::Uv tex_uv;", "hrec::wanted()) hrec::lit_draw(gh, s, p);", "hrec::cards_wanted()) hrec::card_capture(cmd, key", "hrec::cards_wanted() && alpha && S.mesh_uv && S.mesh_tex)", "hrec::card_capture(", "hrec::mode_of(v)", "hrec::wanted()) n.tex_uv = hrec::uv_of(s);", "hrec::wanted()) hrec::begin(frame);", "if (hrec::wanted())   //", "hrec::place(",
                 "n.skinned ? hrec::kSkinned", "hrec::wanted()) hrec::mesh(", "hrec::wanted()) hrec::mesh(", "hrec::wanted()) hrec::flush(cmd, count);",
                 "hrec::is_mode(dm) && !getenv(\"RX_VK_RT_DEBUG_MASK\")",
                 "return hrec::debug("]
@@ -205,12 +205,12 @@ def main():
     at = next(i for i, e in enumerate(expected) if e == "hrec::place(")
     need(lines[calls[at] - 1].lstrip().startswith("if (hrec::wanted())") and calls[at - 1] == calls[at] - 1, "hrec::place is not behind the switch")
     at = next(i for i, e in enumerate(expected) if e == "hrec::card_capture(")
-    need(lines[calls[at - 1]].lstrip().startswith("if (hrec::wanted() && alpha") and calls[at] == calls[at - 1] + 1, "hrec::card_capture is not behind the switch")
+    need(lines[calls[at - 1]].lstrip().startswith("if (hrec::cards_wanted() && alpha") and calls[at] == calls[at - 1] + 1, "hrec::card_capture is not behind the switch")
     need("if (hrec::is_mode(dm)) return hrec::debug(" in scene, "the debug dispatch")
     need(sum(1 for line in lines if "include \"vk_rt_hitrec.h\"" in line) == 1, "the scene includes the record's header once")
-    # the other users of the table and the records are hrec's own: bindless is touched from vk_rt_hitrec.cpp only, and each of its entry points is behind a hook that is behind the switch
+    # the other users of the table and the records are hrec's own: bindless is touched from vk_rt_hitrec.cpp and vk_rt_alphax.cpp only, and each of its entry points is behind a hook that is behind the switch
     users = [p.name for p in VK.glob("*.cpp") if "bindless::" in p.read_text(encoding="utf-8") and p.name not in ("vk_rt_bindless.cpp",)]
-    need(users == ["vk_rt_hitrec.cpp"], "the bindless table is used by %r" % users)
+    need(users == ["vk_rt_alphax.cpp", "vk_rt_hitrec.cpp"], "the bindless table is used by %r (hrec's, and the exact alpha test's: vk_rt_alphax.cpp, which runs only with RX_VK_RT_ALPHA=1)" % users)
     # the table's makes happen only from hrec's functions, which the scene calls only behind wanted(): begin, place, flush, debug
     need(hrec.count("bindless::ready()") >= 4, "hrec's use of the table")
     includes = re.findall(r'#include "([^"]+)"', hrec)

@@ -25,6 +25,7 @@ struct Source {
     uint32_t cstride = 0, coffset = 0, cformat = 0, ctexture = 0;   // (its stride, the coordinates' place in it, NVN's format, the alpha texture's handle)
     float m[6]{};                        // (the coordinates' 2 x 3 matrix)
     float threshold = 0.5f;              // (alpha at or over it is opaque)
+    bool skinned = false;                // (a skinned cut-out: the exact test's status line says so)
 };
 
 /// Why an instance of the top level has no bits (or that it has them), for the census of RX_VK_RT_ALPHA_CENSUS=1: the instance classes' lines say it
@@ -49,7 +50,13 @@ struct Region {
     explicit operator bool() const { return level != 0; }
     friend bool operator==(const Region&, const Region&) = default;
     uint32_t offset = 0;
+    uint64_t key = 0;       // (what the exact test finds the draw's record by, vk_rt_alphax.h: hit::cut's key, or a mesh draw's)
+    uint8_t kind = 0;       // (kKindCut or kKindMesh: whose key it is; 0: none)
+    static constexpr uint8_t kKindCut = 1, kKindMesh = 2;
 };
+
+/// RX_VK_RT_ALPHA_EXACT is on (vk_rt_alphax.h): the cards' coordinates are kept for the exact test (vk_rt_hitmesh.h)
+bool exact_wanted();
 
 /// The top level's frame starts (scene_tlas, once a frame): last frame's unfinished bakes are forgotten, what no frame used for long goes
 void begin(uint64_t frame);
@@ -57,9 +64,14 @@ void begin(uint64_t frame);
 /// before any ray of the frame). Level 0 when it cannot be had (no texture yet, no room, the budget of the frame used)
 Region cut(const Source& s, uint64_t frame, Why* why = nullptr);
 /// An instance of this frame's top level, by its number in it, has these bits
-void place(uint32_t instance, const Region& r);
+void place(uint32_t instance, const Region& r, bool far_only = false);
+/// A kBlocker instance is placed (the sun's mask alone holds them, with GI's sun ray toward a hit): far_only when a sun ray from a receiver near the camera passes it (RX_VK_RT_BLOCKER_NEAR); counted for the status line
+void note_blocker(bool far_only);
 /// The frame's bakes and the table of instances' records, recorded into cmd (outside a render pass), before the top level is built
 void flush(VkCommandBuffer cmd, uint32_t instances);
+
+/// A cascade's or the static shadow map's draw whose fragment stage discards by something the cut family does not read (no 2D colour texture): left whole, counted for the status line
+void note_unread_discard();
 
 /// The census: an instance of the top level placed, by its mask (vk_rt.h) and what it got. Counted only with RX_VK_RT_ALPHA_CENSUS=1
 void tally(uint8_t mask, const Region& r, Why why);

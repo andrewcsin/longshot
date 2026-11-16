@@ -92,8 +92,8 @@ int main() {
     // 4. the record: 16 bytes, four words; set_record pads with zeros (no bits)
     static_assert(sizeof(rt_hit::Rec) == 16);
     std::printf("size Rec %zu\n", sizeof(rt_hit::Rec));
-    std::printf("offset offset %zu\noffset level %zu\noffset prims %zu\noffset pad %zu\n", offsetof(rt_hit::Rec, offset), offsetof(rt_hit::Rec, level),
-                offsetof(rt_hit::Rec, prims), offsetof(rt_hit::Rec, pad));
+    std::printf("offset offset %zu\noffset level %zu\noffset prims %zu\noffset exact %zu\n", offsetof(rt_hit::Rec, offset), offsetof(rt_hit::Rec, level),
+                offsetof(rt_hit::Rec, prims), offsetof(rt_hit::Rec, exact));
     std::printf("cap %u\n", rt_hit::kCandidateCap);
     std::vector<rt_hit::Rec> table;
     rt_hit::set_record(table, 5, {10, 4, 7, 0});

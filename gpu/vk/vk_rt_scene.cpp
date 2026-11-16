@@ -88,6 +88,7 @@
 #include "rt_budget.h"
 #include "vk_rt_emit.h"
 #include "vk_rt_emitters.h"   // (the emitter lights: the hooks of scene_note_draw and scene_tlas)
+#include "vk_rt_alphax.h"   // (ours, not #727's: the blockers only the static shadow map draws)
 #include "vk_rt_hit.h"
 #include "vk_rt_census.h"
 #include "vk_rt_hitrec.h"
@@ -1791,6 +1792,30 @@ bool make_pool(State& S) {
     return true;
 }
 
+/// (ours, not #727's) A static shadow map's mesh draw, on a device with no micromaps: the bits and the exact test's coordinates of its cards, as a frame's cards get them
+/// (capture_mesh), from the records of this capture, for the first kStaticCardTris triangles (the draw's count is read back four frames on; a triangle past them stays
+/// whole). Its mask and class are as they were: only the alpha of the instance changes. why: kBits, or what kept it whole (kPooled: no texture to cut by)
+constexpr uint32_t kStaticCardTris = 16384;
+hit::Region static_cards_alpha(State& S, VkCommandBuffer cmd, uint64_t key, uint64_t records, uint32_t words, uint64_t frame, hit::Why* why) {
+    *why = hit::Why::kPooled;
+    if (!S.mesh_uv) return {};
+    VkImageView alpha = VK_NULL_HANDLE;
+    nvn_tex nt;
+    nvn_view nv;
+    bool has_view = false;
+    if (S.mesh_tex && texture_of((int)(S.mesh_tex & 0xFFFFF), &nt, &nv, &has_view))
+        if (Texture* t = texture_get(&nt, true)) alpha = texture_view(t, &nt, has_view ? &nv : nullptr, VK_IMAGE_VIEW_TYPE_2D_ARRAY, ViewUse::Sample);
+    const bool shape = !alpha && S.mesh_shape;
+    if (!alpha && !shape) return {};
+    static const float threshold = getenv("RX_VK_RT_OMM_ALPHA") ? (float)atof(getenv("RX_VK_RT_OMM_ALPHA")) : 0.5f;
+    hit::MeshBake mb;
+    mb.records = records, mb.words = words, mb.uv = S.mesh_uv, mb.level = hit::mesh_level(), mb.prims = kStaticCardTris;
+    mb.threshold = shape ? S.mesh_threshold : threshold, mb.shape = shape, mb.alpha = alpha;
+    const hit::Region r = hit::mesh_bake(cmd, key, mb, frame, why);
+    if (r && alpha && S.mesh_tex && hrec::cards_wanted()) hrec::card_capture(cmd, key, records, words, S.mesh_uv, kStaticCardTris, S.mesh_tex, frame);
+    return r;
+}
+
 void capture_static_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     const uint64_t records = fallback_records_now();
     if (!records || !p.fallback_record_words || p.fallback_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || !make_mesh(S) || !make_pool(S)) return;
@@ -1863,6 +1888,7 @@ void capture_static_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
         vkCmdDispatch(cmd, (op.count + 63) / 64, 1, 1);
         full_barrier(cmd, "barrier (rt scene: a static mesh draw's opacity written)");
     }
+    if (scene_alpha() && !e.cards) e.alpha = static_cards_alpha(S, cmd, key, records, p.fallback_record_words, frame, &e.alpha_why);   // (ours, not #727's: no micromaps)
     descriptors_disturbed();
     S.static_mesh_keys.push_back(key);
     S.static_mesh_done++;
@@ -2030,7 +2056,7 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
         S.omm_arena_used += obytes;
         S.st_cards++;
     }
-    if (hrec::wanted() && alpha && S.mesh_uv && S.mesh_tex)   // (ours, not #727's: the cards' coordinates kept for the hit shader, vk_rt_hitmesh.h)
+    if (hrec::cards_wanted() && alpha && S.mesh_uv && S.mesh_tex)   // (ours, not #727's: the cards' coordinates kept for the hit shader, vk_rt_hitmesh.h)
         hrec::card_capture(cmd, md.key, records, p.fallback_record_words, S.mesh_uv, e.cap / 3, S.mesh_tex, frame);
     S.mesh_draws.push_back(md);
     S.mesh_arena_used += bytes;
@@ -3107,6 +3133,9 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         for (const auto& td : st.info.texture_descriptors)
             if (td.type == Shader::TextureType::Color2D) cutout = true;
     }
+    if (cascade && !cutout && scene_alpha())   // (ours, not #727's: a caster that discards by something we do not read stays whole: counted, vk_rt_hit.h)
+        for (const Stage& st : p.stages)
+            if (st.nvn_stage == 1 && st.info.uses_demote_to_helper_invocation) hit::note_unread_discard();
     const bool ccw = s.poly.front == NVN_FRONT_FACE_CCW;
     if (d.prim == NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP) {   // (the height field ground)
         Note t;
@@ -3205,7 +3234,7 @@ hit::Region cut_bits(const Note& n, uint64_t frame, hit::Why* why = nullptr) {
     hit::Source s;
     s.geometry = GeoHash{}(n.g), s.vbuf = n.g.vbuf, s.vsize = n.g.vsize, s.ibuf = n.g.ibuf, s.count = n.g.count, s.base_vertex = n.g.base_vertex;
     s.itype = n.g.itype, s.cbuf = n.c.buf, s.csize = n.c.size, s.cstride = n.c.stride, s.coffset = n.c.offset, s.cformat = n.c.format;
-    s.ctexture = n.c.tex, s.threshold = n.c.threshold;
+    s.ctexture = n.c.tex, s.threshold = n.c.threshold, s.skinned = n.skinned;
     std::memcpy(s.m, n.c.m, sizeof s.m);
     return hit::cut(s, frame, why);
 }
@@ -3322,12 +3351,16 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (terrain_mask && n.terrain) in.mask = (uint8_t)terrain_mask;
 
         // (an instance with baked bits is not opaque: the rays that test them are offered its triangles, vk_rt_hit.h)
+        // (ours, not #727's: a blocker is not opaque either: a sun ray from a receiver near the camera is offered it and passes it, rt_alpha.glsl's far-only flag; docs/ray-tracing.md, Blockers)
+        const bool blocker = in.mask == kBlocker && scene_alpha();
+        const bool far_only = blocker && alphax::blocker_near() > 0.0f;
+        if (blocker) hit::note_blocker(far_only);
         in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
-                   (alpha ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
+                   (alpha || far_only ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
                    (n.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
         in.accelerationStructureReference = reference;
         instances.push_back(in);
-        hit::place(static_cast<uint32_t>(instances.size() - 1), alpha);
+        hit::place(static_cast<uint32_t>(instances.size() - 1), alpha, far_only);
         hit::tally(in.mask, alpha, why);
         if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
             hrec::place(static_cast<uint32_t>(instances.size() - 1),

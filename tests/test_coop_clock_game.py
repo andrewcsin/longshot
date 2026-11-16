@@ -39,6 +39,10 @@ FIXTURE = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32   /* (the CRT has no setenv or unsetenv; an empty value removes the variable there) */
+static int setenv(const char *name, const char *value, int overwrite) { return !overwrite && getenv(name) ? 0 : _putenv_s(name, value); }
+static int unsetenv(const char *name) { return _putenv_s(name, ""); }
+#endif
 #include "coop.h"
 #include "coop_state.h"
 #include "coop_gameplay.h"

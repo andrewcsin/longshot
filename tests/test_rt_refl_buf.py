@@ -135,6 +135,12 @@ def main():
     need("lamp_visible(at + face * 0.01, l.position, stop_x)" in trace and "n_top == rays_at_most" in trace and "sum * hx.lights.z" in trace, "the lights at a hit: the heaviest get a shadow ray, the rest are left out")
     need(host.count("make_pipe(k.trace_hit,") == 4 and "bindless::set()" in function(host, "void begin_frame(") and "w.storage_buffer(records), w.storage_buffer(resids);" in function(host, "void begin_frame("), "the hit pass's four builds, the bindless table as set 1")
     need("hrec::wanted()" in function(host, "void begin_frame(") and "VkBuffer table();" in read(VK / "vk_rt_hitrec.h") and "VkBuffer resids();" in read(VK / "vk_rt_hitrec.h"), "the records are read through hitrec's accessors")
+    begin = function(host, "void begin_frame(")
+    need("w.storage_buffer(list.buffer ? list.buffer : k.dummy, 0, list.buffer ? VK_WHOLE_SIZE : kDummyBytes)" in begin and "w.storage_buffer(list.grid ? list.grid : k.dummy, 0, list.grid ? VK_WHOLE_SIZE : kDummyBytes)" in begin,
+         "a lights' list or grid the frame has none of is the zeroed stand-in with an explicit range, never a null buffer (AMD's driver read 0x18 from a null one in a push descriptor write)")
+    for what in ("hrec::table()", "hrec::resids()", "bindless::set()", "bindless::layout()", "k.hit_extra", "k.dummy", "f.materials", "make_hit_pipe(k)"):
+        need(what in begin[begin.index("const char* missing = nullptr;"):begin.index("if (want_hit && !missing)")], "the hit pass is not taken until it exists: " + what)
+    need("storage_buffer(VK_NULL_HANDLE" not in host and "w.storage_buffer(list.buffer), w.storage_buffer(list.grid)" not in host, "nothing is pushed null")
     for name, var in (("hit", "RT_REFL_BUF_TRACE_HIT_COMP_SPV"), ("hit_full", "RT_REFL_BUF_TRACE_HIT_FULL_COMP_SPV"), ("hit_alpha", "RT_REFL_BUF_TRACE_HIT_ALPHA_COMP_SPV"), ("hit_alpha_fetch", "RT_REFL_BUF_TRACE_HIT_ALPHA_FETCH_COMP_SPV")):
         need("build rt_refl_buf_trace.comp rt_refl_buf_trace_%s_comp %s" % (name, var) in read(SH / "rt_refl_buf_build.sh"), "rt_refl_buf_build.sh makes the " + name + " build")
         h = (SH / ("rt_refl_buf_trace_%s_comp_spv.h" % name)).read_bytes()

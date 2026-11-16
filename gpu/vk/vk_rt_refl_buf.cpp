@@ -63,6 +63,7 @@ constexpr uint32_t kBindings = 7;                       // (rt_refl_buf_lookup.f
 constexpr uint32_t kFrameSlots = 8, kExtrasStride = 256, kSampledBase = 1 + kFrameSlots * pol::kClasses;   // (slot 0: zero, "off"; then a frame's classes in turn; then a sampled frame's, a program and class each)
 constexpr uint32_t kExtrasSlots = kSampledBase + pol::kSlots * pol::kClasses;
 constexpr uint32_t kCountersBytes = pol::kCounterWords * 4;
+constexpr uint32_t kDummyBytes = 256;
 
 struct Pipe {
     VkPipeline pipeline = VK_NULL_HANDLE;
@@ -97,6 +98,9 @@ struct State {
     VkBuffer hit_extra = VK_NULL_HANDLE;   // (the hit pass's block, a slot a frame in turn: rt_refl_buf_trace.comp HitExtra)
     VmaAllocation hit_extra_memory = nullptr;
     uint8_t* hit_extra_at = nullptr;
+    VkBuffer dummy = VK_NULL_HANDLE;   // (zeroed, kDummyBytes: stands in for a lights' list or grid the frame has none of)
+    VmaAllocation dummy_memory = nullptr;
+    const char* hit_missing = nullptr;
     bool hit_told = false, hit_on_told = false, hit_traced = false, hit_traced_when_counted = false;
     uint32_t hit_extra_slot = 0;
     VkBuffer extras = VK_NULL_HANDLE, counters = VK_NULL_HANDLE;
@@ -370,6 +374,9 @@ bool make_once(VkCommandBuffer cmd, State& k, const Frame& f) {
     if (!create_buffer(8 * 256, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, k.hit_extra, k.hit_extra_memory, &at) || !at) return false;
     k.hit_extra_at = static_cast<uint8_t*>(at);
     std::memset(k.hit_extra_at, 0, 8 * 256);
+    at = nullptr;
+    if (create_buffer(kDummyBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, k.dummy, k.dummy_memory, &at) && at) std::memset(at, 0, kDummyBytes);
+    else k.dummy = VK_NULL_HANDLE;
     const VkFormat formats[5] = {VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R8G8B8A8_UNORM};
     for (int i = 0; i < 5; i++)
         if (!make_image(cmd, k.none[i], formats[i], 1, 1)) return logf("vk: rt refl buffer: the 1 x 1 images were not made"), false;
@@ -493,14 +500,28 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
         const bool want_hit = k.live.hit != 0 || k.live.hit_lights != 0;
         bool hit_use = false;
         Lights list{};
-        if (want_hit && hrec::wanted() && bindless::ready() && bindless::usable() && (records = hrec::table()) && (resids = hrec::resids()) && make_hit_pipe(k)) {
+        // (EVERY object the pass pushes or binds must exist: a null buffer in a push descriptor write took the driver's own pointer to 0x18 (AMD, at the pond by day, where the grid has no lights: its buffer is null).
+        // None is pushed null: a missing lights' list or grid is the zeroed buffer of ours, 256 bytes, with an explicit range, and the block says "no lights". Anything else missing: the plain pass this frame, said once)
+        const char* missing = nullptr;
+        if (want_hit) {
+            if (!hrec::wanted()) missing = "the instances' records are made only with RX_VK_RT_HIT=1";
+            else if (!bindless::ready()) missing = bindless::missing();
+            else if (!bindless::usable()) missing = "the bindless table is not ready yet";
+            else if (!bindless::set()) missing = "the bindless table's descriptor set";
+            else if (!bindless::layout()) missing = "the bindless table's set layout";
+            else if (!(records = hrec::table())) missing = "the records' buffer (no frame has made it yet)";
+            else if (!(resids = hrec::resids())) missing = "the residuals' buffer (no frame has made it yet)";
+            else if (!k.hit_extra || !k.hit_extra_at) missing = "the hit pass's block";
+            else if (!k.dummy) missing = "the zeroed stand-in buffer";
+            else if (!f.materials) missing = "the scene's materials buffer";
+            else if (!make_hit_pipe(k)) missing = "the hit pass's pipeline";
+        }
+        if (want_hit && !missing) {
             hit_use = true;
             list = lights(cmd);   // (the frame's lamps and the grid, uploaded into cmd when they changed; it ends with a barrier)
-            if ((!list.buffer || !list.grid) && !dev.null_descriptor) hit_use = false;   // (no lights this frame and no null descriptors to bind in their place: the plain pass)
-        } else if (want_hit && !k.hit_told) {
-            k.hit_told = true;
-            logf("vk: rt refl buffer: the hit's colour from the game's textures and the grid's lights are not in this pass (%s): hits are lit flat from the instances' mean albedo",
-                 !hrec::wanted() ? "the instances' records are made only with RX_VK_RT_HIT=1" : !bindless::ready() ? bindless::missing() : !bindless::usable() ? "the bindless table is not ready yet" : !records || !resids ? "no records yet" : "its pipeline was not made");
+        } else if (want_hit && missing && (!k.hit_told || k.hit_missing != missing)) {
+            k.hit_told = true, k.hit_missing = missing;
+            logf("vk: rt refl buffer: the hit's colour from the game's textures and the grid's lights are not in this pass: %s is missing; hits are lit flat from the instances' mean albedo (said again when what is missing changes)", missing);
         }
         if (hit_use && !k.hit_on_told) {
             k.hit_on_told = true;
@@ -534,7 +555,8 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
         if (hit_use) {
             w.storage_buffer(records), w.storage_buffer(resids);
             w.uniform_buffer(k.hit_extra, static_cast<VkDeviceSize>(k.hit_extra_slot) * 256, 256);
-            w.storage_buffer(list.buffer), w.storage_buffer(list.grid);   // (null descriptors where there is none: the block says "no lights")
+            w.storage_buffer(list.buffer ? list.buffer : k.dummy, 0, list.buffer ? VK_WHOLE_SIZE : kDummyBytes);   // (never null: the block says "no lights" where there are none)
+            w.storage_buffer(list.grid ? list.grid : k.dummy, 0, list.grid ? VK_WHOLE_SIZE : kDummyBytes);
             w.run(cmd, k.trace_hit, k.buf_width, k.buf_height, &pc, sizeof pc, bindless::set());
         } else {
             w.run(cmd, k.trace, k.buf_width, k.buf_height, &pc, sizeof pc);

@@ -77,6 +77,10 @@ enum { HOS_OPT_TRANSITION_AUTOSAVE = 59 };
    as the right stick) read it by its number, as they read 8. The existing option callback: no new member. 59 is the
    transition autosave's and 60 stays the item wheel's.) */
 enum { HOS_OPT_MOUSE_INVERT_X = 61 };
+/* (longshot) host/hos_thread.c asks option(HOS_OPT_INTEGRATED_GPU) once when sleep_ns chooses how the game's short sleeps
+   wait on Windows: 1 when the chosen Vulkan device is VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU (CPU and GPU share one package
+   power budget), 0 otherwise (or before a device is chosen). */
+enum { HOS_OPT_INTEGRATED_GPU = 62 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

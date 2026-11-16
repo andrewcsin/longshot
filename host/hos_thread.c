@@ -1099,19 +1099,25 @@ int64_t hos_now_ns(void) {
     return (int64_t)((now.QuadPart / freq.QuadPart) * 1000000000LL + (now.QuadPart % freq.QuadPart) * 1000000000LL / freq.QuadPart);
 }
 
+int rx_option(int id, int otherwise);
 static void sleep_ns(int64_t ns, int guest);
 /* How sleeps under a millisecond wait: 0, all yield until their time; 1, the game's own (SleepThread) wait on the timer,
    which wakes about 0.5 ms late, and the host's (the frame limiter, the audio renderer) yield; 2, all wait on the timer.
-   asked: the value of HOS_SHORT_SLEEP_TIMER, NULL when it is not set; set, it is read by env_on's rule (on: the timer for
-   all, 2; off: yielding for all, 0). threads: the logical processors this process may run on, 0 when not known. Not set:
-   1 with SHORT_SLEEP_TIMER_THREADS of them or fewer, which is no more than the game's six cores, else 0.
+   asked: the value of HOS_SHORT_SLEEP_TIMER, NULL when it is not set; explicit HOS_SHORT_SLEEP_TIMER=1 (or any on value
+   by env_on's rule) puts all short sleeps on the timer (2, cap = 0), and explicit =0 (or off) makes all yield (0,
+   cap = 0). threads: the logical processors this process may run on, 0 when not known. When unset, this helper returns
+   1 with SHORT_SLEEP_TIMER_THREADS (6) logical processors or fewer (no more than the game's six cores), else 0;
+   sleep_ns also defaults unset HOS_SHORT_SLEEP_TIMER to 1 on Linux and on Windows with an integrated GPU
+   (HOS_OPT_INTEGRATED_GPU), so the unset default is 1 across Linux, Windows integrated GPUs, and Windows with <= 6
+   logical processors, and 0 on Windows discrete GPUs with > 6 processors (where at most HOS_SHORT_SLEEP_POLLERS of the
+   game's threads yield at once, or when the count is unknown).
    OoT's idle job workers sleep 20 us and look again, about 7,600 times a second, and a yielding loop keeps a processor
    busy for each: with so few processors that is time the frame's threads need. Measured with the game held to part of a
    5700X3D: on 4 threads Hyrule Field went from 47 to 51 fps and lost its long frames (over 250 ms in 2 of 4 runs
    yielding, in none with the timer), Kokiri's worst frame went from 53-422 ms to 30 ms; on 6 the frame rate stayed and a
-   frame's CPU time fell 9 %. On 8 threads and more yielding stays: with the timer for all sleeps there were no long
-   frames either way and Kokiri lost 0.2 fps under its cap, and the timer made TOTK's 20 us waits for its job workers 25x
-   longer, ~2000 a second on the frame's critical path. */
+   frame's CPU time fell 9 %. On 8 threads and more on a discrete GPU yielding stays: with the timer for all sleeps there
+   were no long frames either way and Kokiri lost 0.2 fps under its cap, and the timer made TOTK's 20 us waits for its
+   job workers 25x longer, ~2000 a second on the frame's critical path. */
 static int hos_short_sleep_timer(const char *asked, int threads) {
     if (asked) return env_value_off(asked) ? 0 : 2;
     return threads > 0 && threads <= SHORT_SLEEP_TIMER_THREADS ? 1 : 0;
@@ -1172,8 +1178,11 @@ static void sleep_ns(int64_t ns, int guest) {
     while (hos_now_ns() < until) sched_yield();
     return;
 #endif
-    /* Under a millisecond: yielded away until the time, or the timer for the game's own sleeps where the processors
-       are few (hos_short_sleep_timer). HOS_SHORT_SLEEP_TIMER=1: the timer always, 0: never, not set: by the processors */
+    /* Under a millisecond: yielded away until the time, or the timer for the game's own sleeps (1) on Linux, Windows
+       integrated GPUs (HOS_OPT_INTEGRATED_GPU), and Windows with SHORT_SLEEP_TIMER_THREADS (6) logical processors or
+       fewer; Windows discrete GPUs with > 6 processors yield (0) with at most HOS_SHORT_SLEEP_POLLERS of the game's
+       threads yielding at once. Explicit HOS_SHORT_SLEEP_TIMER=1 puts all on the timer (2, cap = 0), =0 makes all yield
+       (0, cap = 0). */
     /* (the choice, how | the cap << 2: one atomic word, so a thread sees both or neither) */
     static int choice = -1;
     int chosen = __atomic_load_n(&choice, __ATOMIC_RELAXED);
@@ -1189,6 +1198,13 @@ static void sleep_ns(int64_t ns, int guest) {
            nothing measured; on 4-8 thread CPUs (the Steam Deck: 8) those yields took processors the frame needs.
            HOS_SHORT_SLEEP_TIMER=0: all yield, as before; =1: all on the timer */
         if (!getenv("HOS_SHORT_SLEEP_TIMER")) how = 1;
+#else
+        /* (longshot) Windows with an integrated GPU (HOS_OPT_INTEGRATED_GPU, 62: gpu/vk/vk_api.h): the CPU and GPU share
+           one package power budget, where the yielding pollers starve the integrated GPU of clocks (+15% fps, -22% GPU
+           time on a 16-thread Radeon 860M APU with the timer). sead::MainThread itself yields 3.3-3.6 ms a frame while
+           waiting on GPU readbacks, so putting guest sleeps on the timer stops MainThread from burning a core during
+           readbacks as well. Discrete GPUs keep the processor rule and HOS_SHORT_SLEEP_POLLERS (#2709) */
+        if (!getenv("HOS_SHORT_SLEEP_TIMER") && rx_option(62, 0)) how = 1;
 #endif
         /* (the line says what was chosen, before any thread has made its timer: where the high-resolution timer cannot
            be made, Windows before 10 1803, a short sleep falls through to the yield loop at the end and nothing changes) */

@@ -539,7 +539,7 @@ struct State {
         uint32_t corners = 0;
         float vp[16]{};            // (its pass's view-projection, row major)
         bool ccw = false;
-    } xfb_pending;
+    };   // (one a thread: xfb_pending, before xfb_note)
     struct XfbModule {
         VkShaderModule module = VK_NULL_HANDLE;
         uint64_t retry = 0;        // (0: asked of the program cache, not answered yet; else the frame to ask again)
@@ -1946,6 +1946,10 @@ bool make_xfb(State& S) {
 /// column major, read from the stages of the Lost Woods' falling leaves (e5d0b50dac040b67, 962f21bb3f31cb13). On the frames
 /// its bottom level is kept nothing is asked. True: taken (kept, or its capture asked for)
 void log_candidate(const NvnState& s, const Program& p, const DrawArgs& d, Reason why);
+/// The capture this thread's last draw asked for (xfb_note), taken by the same thread's draw (scene_xfb_wanted, then
+/// rt_xfb_capture into that draw's own cmd): one a thread, as xfb_wanted, so with RX_VK_PARALLEL's workers one worker's note
+/// is never taken by another's draw
+thread_local State::XfbPending xfb_pending;
 bool xfb_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame) {
     // (off by default since 11-16: the device was lost in the Market on the run's first capture of two particle draws; until
     // the cause is found and fixed, RX_VK_RT_XFB=1 turns it on to test)
@@ -1985,7 +1989,7 @@ bool xfb_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, 
         return true;
     }
     x.on = true, x.pk = pk, x.corners = (uint32_t)d.count / 3 * 3 * (uint32_t)d.instances, x.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
-    S.xfb_pending = x;
+    xfb_pending = x;
     xfb_wanted = true;
     if (S.xfb_told.size() < 24 && S.xfb_told.insert(p.key).second)
         logf("vk: rt scene: a draw of a sun cascade taken by transform feedback (program id %016llx), next line:",
@@ -3901,8 +3905,8 @@ bool scene_xfb_wanted(const Program& p) {
     State& M = st();
     std::lock_guard mk(M.mu);
     // (asked for by this program's note: a draw left out between its note and its record leaves the asking behind)
-    if (M.xfb_pending.on && M.xfb_pending.pk == mix(p.key, 0xfeedbacc0ull)) return true;
-    M.xfb_pending = {};
+    if (xfb_pending.on && xfb_pending.pk == mix(p.key, 0xfeedbacc0ull)) return true;
+    xfb_pending = {};
     return false;
 }
 
@@ -3960,30 +3964,37 @@ void scene_xfb_drop() {
     State& M = st();
     std::lock_guard mk(M.mu);
     // (its draw's number taken all the same; a caster of a cascade the top level lacks this time: counted with those left out)
-    if (M.xfb_pending.on) M.mesh_nth[M.xfb_pending.pk]++, M.st_xfb_dropped++, M.st_cascade_left[R_CAPTURE]++;
-    M.xfb_pending = {};
+    if (xfb_pending.on) M.mesh_nth[xfb_pending.pk]++, M.st_xfb_dropped++, M.st_cascade_left[R_CAPTURE]++;
+    xfb_pending = {};
 }
 
 bool scene_xfb_begin(VkCommandBuffer cmd) {
     State& M = st();
     std::lock_guard mk(M.mu);
-    State::XfbPending& x = M.xfb_pending;
+    State::XfbPending& x = xfb_pending;
     const uint64_t bytes = (32 + (uint64_t)x.corners * 16 + 63) & ~63ull;
     if (!x.on || !M.xfb || M.xfb_used + bytes > M.xfb_bytes) return false;
     x.at = M.xfb_used, x.begun = true;
     M.xfb_used += bytes;
     const VkDeviceSize offset = x.at + 32, size = (VkDeviceSize)x.corners * 16;
+    // (the transform feedback calls record into cmd itself, not through vk_work.h, as the builds do: with RX_VK_RECORDER=thread
+    // the pass's begin, the capture pipeline's bind and the draw before are still packets in the ring until this boundary, and
+    // without it these calls reached cmd first, outside the pass, from this thread while the recorder thread used its pool:
+    // the Market's device lost of 11-16, VUID-vkCmdBeginTransformFeedbackEXT-None-04128 and -renderpass)
+    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);
     xfb_bind(cmd, 0, 1, &M.xfb, &offset, &size);
+    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (nothing queued since: a no-op; tests/test_recorder_sync.py wants it at each call)
     xfb_begin(cmd, 0, 0, nullptr, nullptr);
     return true;
 }
 
 void scene_xfb_end(VkCommandBuffer cmd) {
+    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the captured draw, a packet, reaches cmd before the capture ends)
     xfb_end(cmd, 0, 0, nullptr, nullptr);
     State& M = st();
     std::lock_guard mk(M.mu);
-    const State::XfbPending x = M.xfb_pending;
-    M.xfb_pending = {};
+    const State::XfbPending x = xfb_pending;
+    xfb_pending = {};
     if (!x.on || !x.begun) return;
     MeshEntry& e = M.meshes[mix(x.pk, M.mesh_nth[x.pk]++)];
     e.cascade = true, e.ccw = x.ccw, e.program = x.pk, e.xfb = true;

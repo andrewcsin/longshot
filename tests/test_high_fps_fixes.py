@@ -13,11 +13,17 @@ Solver: the game cuts frame step * n + 0.001 to its solver steps (n a 60 fps fra
 wanders; with n = 4, 0 above 240). With the frames' own time and a step under 1 it is rounded up (10% leeway for the frame time's
 jitter) and at least 1, never under the game's; a step of 1 or more, or no frame time (a cap of 60), keeps the game's count.
 
-The patches put the gate at the job's head and the step through the host, hook both solver places, declare the hooks, and leave
-a file patched before, or whose code differs, as it is.
+Music manager: its update (f_83373400, game::Bgm) runs inside the gated job but reads the step (+16) and the seconds (+24) from the
+game's time object itself. Lifted as the game has it, run through patch_file, and called on the frames the gate runs it, its clock
+keeps the real one: at 120 and 240 fps a whole step and that step's seconds each run (handed the frame's own, it ran at 0.5 and
+0.25 of real time); at 60 fps, on a slow frame, and at a cap of 60 it reads the game's own values.
+
+The patches put the gate at the job's head and the step through the host, hook both solver places and the music manager's two
+loads, declare the hooks, and leave a file patched before, or whose code differs, as it is.
 
 python -I -B tests/test_high_fps_fixes.py
 """
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +34,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
+from srccut import block  # noqa: E402
 
 FIXTURE = r"""
 #include "oot_high_fps.h"
@@ -121,6 +129,70 @@ int main(void) {
 LIFTED_SOUND = ('#include "a64.h"\n' + oot_patches.SOUND_HEAD + "    /* nop/hint */\nif ((uint32_t)c->x[2] != 0) { goto L_1; }\n"
                 + oot_patches.SOUND_OLD + "L_1:;\n    return;\n}\nvoid f_80435360(Ctx *__restrict A64_NOESC c) {\n"
                 + oot_patches.SOUND_OLD + "}\n")
+# (the music manager's update as the lift writes its head: the time object's pointer, its step into s8 and its seconds into s9)
+LIFTED_BGM = """#include "a64.h"
+void f_83373400(Ctx *__restrict A64_NOESC c) {
+    c->x[8]=g_module_base + 0x83373000ULL + (int64_t)26390528;
+    { uint64_t _r = ((uint64_t)0 | ((c->x[0]) << 0)); c->x[19] = _r; }
+    c->x[8]=recomp_load64(c,c->x[8] + 2192);
+    c->x[8]=recomp_load64(c,c->x[8] + 0);
+    { { uint64_t _v=recomp_load32(c,(c->x[8]+16ULL)); a64_vset64(c->vreg[8],_v); } }
+    { { uint64_t _v=recomp_load32(c,(c->x[8]+24ULL)); a64_vset64(c->vreg[9],_v); } }
+    return;
+}
+"""
+
+# (stand-ins for the lift's runtime: the time object at 0x2000 behind the pointer at 0x84c9e890; then the host's hos_oot_sound_*
+# functions cut from host/oot_high_fps.c, the patched update, and the frames: the clock the update counts against the real one)
+BGM_RUNTIME = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include "oot_high_fps.h"
+typedef struct { uint64_t x[32]; uint64_t vreg[32][2]; } Ctx;
+#define A64_NOESC
+static const uint64_t g_module_base = 0;
+static uint32_t step_bits, seconds_bits;
+static int is_timed;
+static int timed(void) { return is_timed; }
+static uint64_t recomp_load64(Ctx *c, uint64_t a) { (void)c; return a == 0x84c9e890ULL ? 0x1000 : a == 0x1000 ? 0x2000 : 0; }
+static uint64_t recomp_load32(Ctx *c, uint64_t a) { (void)c; return a == 0x2010 ? step_bits : a == 0x2018 ? seconds_bits : 0; }
+static void a64_vset64(uint64_t *v, uint64_t value) { v[0] = value; v[1] = 0; }
+"""
+
+BGM_FRAMES = r"""
+/* fps frames of the game's step (60 / fps) and seconds (1 / fps): the update's steps and seconds over the real ones */
+static void clock(float step, int frames, int timed_now, double *steps, double *seconds) {
+    OotSoundGate g = OOT_SOUND_GATE_INIT;
+    Ctx c = {0};
+    double s = 0, t = 0;
+    is_timed = timed_now;
+    step_bits = oot_float_bits(step), seconds_bits = oot_float_bits(step / 60.0f);
+    for (int i = 0; i < frames; i++)
+        if (oot_sound_gate(&g, 0, step, timed_now)) {
+            f_83373400(&c);
+            s += oot_bits_float((uint32_t)c.vreg[8][0]), t += oot_bits_float((uint32_t)c.vreg[9][0]);
+        }
+    *steps = s / (step * frames), *seconds = t / (step / 60.0f * frames);
+}
+int main(void) {
+    const float steps[] = {0.5f, 0.25f, 1.0f, 1.5f, 0.5f};
+    const int timed_now[] = {1, 1, 1, 1, 0};
+    for (int i = 0; i < 5; i++) {
+        double s, t;
+        clock(steps[i], 2400, timed_now[i], &s, &t);
+        printf("%g %d %.4f %.4f\n", steps[i], timed_now[i], s, t);
+    }
+    return 0;
+}
+"""
+
+
+def hos_sound_functions(source):
+    """host/oot_high_fps.c's hos_oot_sound_* functions that return the float's bits (the step, and the seconds when there)"""
+    names = sorted(set(m.group(1) for m in re.finditer(r"^uint32_t (hos_oot_sound_\w+)\(", source, re.M)))
+    return "\n".join(block(source, "uint32_t %s(" % name) for name in names)
+
+
 LIFTED_SOLVER = '#include "a64.h"\n' + "".join(head + "    c->x[8]=1;\n" + oot_patches.SOLVER_OLD + "}\n"
                                                for head in oot_patches.SOLVER_HEADS)
 
@@ -154,6 +226,32 @@ class HighFpsTests(unittest.TestCase):
         self.assertEqual(oot_patches.patch_sound_job(other), (other, 0))
         none = LIFTED_SOUND.replace("void f_80435300", "void f_90435300")
         self.assertEqual(oot_patches.patch_sound_job(none), (none, 0))
+
+    def test_music_manager_clock(self):
+        compiler = shutil.which("gcc") or shutil.which("clang")
+        if not compiler:
+            self.skipTest("no C compiler")
+        patched = oot_patches.patch_file(LIFTED_BGM, "code_bgm.c", False)[0]
+        host = (ROOT / "host" / "oot_high_fps.c").read_text(encoding="utf-8")
+        program = (BGM_RUNTIME + hos_sound_functions(host) + "\n" + patched.replace('#include "a64.h"\n', "")
+                   + BGM_FRAMES)
+        with tempfile.TemporaryDirectory(prefix="longshot-high-fps-") as tmp:
+            tmp = Path(tmp)
+            (tmp / "bgm.c").write_text(program, encoding="utf-8")
+            binary = tmp / "bgm.exe"
+            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-O1", "-I", str(ROOT / "host"), str(tmp / "bgm.c"),
+                                    "-o", str(binary), "-lm"], text=True, capture_output=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        lines = [line for line in run.stdout.split("\n") if line]
+        self.assertEqual(len(lines), 5, run.stdout)
+        for line in lines:
+            step, timed, steps, seconds = line.split()
+            what = "music manager clock at a step of %s%s" % (step, "" if timed == "1" else ", a cap of 60")
+            # (each ratio: what the update counted over the real time; a step of 0.5 at a cap of 60 runs every frame with it)
+            self.assertAlmostEqual(float(steps), 1.0, delta=0.01, msg="%s: %s of the real steps" % (what, steps))
+            self.assertAlmostEqual(float(seconds), 1.0, delta=0.01, msg="%s: %s of the real seconds" % (what, seconds))
 
     def test_solver_patch(self):
         out, n = oot_patches.patch_solver_steps(LIFTED_SOLVER)

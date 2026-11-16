@@ -3603,7 +3603,9 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         static std::atomic<int64_t> after_gpu[2][2];
         if (gpu_written) after_gpu[gpu_written - 1][b && b.offset % align == 0 ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
         if (b && b.offset % align == 0) return {b.buffer, b.offset, n};
-        static const int dedup = ub_snap_dedup_mode();   // (the recording's earlier copy of the range: ub_snap_slot)
+        // (the sharing and the batched reads are the snapshot's alone: with it off, a range that can't be bound in place, unaligned
+        // or outside the pools, is read and copied at its binding as before, and bind_descriptors keeps its delta push)
+        static const int dedup = snapshot ? ub_snap_dedup_mode() : 0;   // (the recording's earlier copy of the range: ub_snap_slot)
         bool hit = false;
         const uint64_t view = dedup ? memory_capture_view() : 0;
         UbSnap* memo = dedup ? ub_snap_slot(u.addr, n, view, hit) : nullptr;
@@ -3614,7 +3616,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         FINE_N(FC_UBO_STREAM, 1);
         // (as the submission had it, not as the game has rewritten it since: the captures' pages. A range the GPU wrote that
         // can't be bound in place, unaligned or outside the pools, is copied all the same, without that write, as before)
-        static const int batch = ub_read_batch_mode();
+        static const int batch = snapshot ? ub_read_batch_mode() : 0;
         if (dedup == 2) {
             ub_snap_check(memo, hit, u.addr, cur->mapped + at, n);
         } else {

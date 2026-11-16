@@ -558,6 +558,26 @@ C++, which the test checks on numbers. Nothing uses it yet: `RX_VK_RT_LIGHTS=1` 
 `(glow)` (a range under half a unit: an effect's glow, not a lamp) marks a lamp. A block that is not the list is logged once (`... is not
 the game's lamp list`).
 
+## Census
+
+`RX_VK_RT_CENSUS=<n>` reads every n-th frame's draws into the scene and tells, once for each distinct program of a geometry class (static,
+skinned, terrain, mesh), instance mask, role (`scene`: a draw into the scene's colour target, which the depth pre-pass's programs bind too;
+`depth`: a draw into the sun's cascades) and cascade, a head line `vk: rt census: <class> <role> mask <m> prog <id> vs <id> fs <id> a2c <0|1>
+discard <0|1> | uv attr8 <l> first2 <l> read2 <l> (<n>) | picks: colour ... alpha ...` and, under the tag `vk: rt census: <prog> `, the attributes
+(`L<location>:<format>+<offset>`, `r` where the vertex stage reads it, `/s<n>` for a stream other than 0, a format 0 left out, then each stream's
+stride) and the fragment stage's textures (`[c<buffer>+<offset> <type> #<texture> n<NVN format> i<image format> v<view format>[S: sRGB] <w>x<h>x<layers>/<mips>`,
+`rt` for one the GPU rendered, `arr:ok` where a `2D_ARRAY` view of a 2D texture is served]). The `uv` words are the attribute that looks like the texture
+coordinate under each rule (`attr8`: the cut-out family's, attribute 8 in one of its five formats; `first2`: the first attribute after the position
+with two components; `read2`: the first such attribute that the vertex stage reads and that is not an integer, with the number of those in brackets).
+`COLOUR` marks the texture the scene's colour rule picked for the geometry (what `material_note` kept for the mean), `ALPHA` the one `cut_note`'s rule
+takes for the alpha test (read again here: `cut_note` itself returns at once without opacity micromaps), `MAP` and `GROUND-ALBEDO` the ground's map and
+albedo; for a mesh draw the alpha pick is the one the scene noted for its cards. A depth-only program waits up to three sampled frames for its geometry's
+colour, which a scene draw gives. At most 700 lines are told a run, then a count. Every 240 frames, and at that limit, one summary line a class (draws,
+programs and rows, rows by mask, the coordinate by each rule, textures resolved, colour and alpha picks, rows with more than one sRGB 2D texture, draws
+whose vertex stream is in no memory pool) and one for the memory pools that hold vertex streams (their number and sizes); at the start the device's
+descriptor limits and whether position fetch and micromaps are on. It reads and logs only: no texture is uploaded for it (`texture_get(..., false)`),
+and off it costs one load in each of the three hooks in `vk_rt_scene.cpp`. `tests/test_rt_census.py`.
+
 ## Cost
 
 GPU time a frame, 4K scene with DLAA, RTX 5090, `RX_VK_PASS_TIMING=1` and the log's GPU time line:
@@ -609,6 +629,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_ALPHA_MESH_LEVEL=<3..5>`, `RX_VK_RT_ALPHA_SKINNED=0`, `RX_VK_RT_ALPHA_CENSUS=1` | the mesh cards' bits' level (5), skinned cut-outs left whole (default: they have bits), and every 600 frames a census of the top level's instances by class and by why an instance has no bits: [Cut-outs without micromaps](#cut-outs-without-micromaps) |
 | `RX_VK_RT_LIGHTS=1` | reads the game's list of local lights each frame, on its own (no other part is needed; nothing uses it yet): [Local lights](#local-lights) |
 | `RX_VK_RT_LIGHTS_LOG=<n>` | every n-th frame with a list, a `vk: rt: lights:` line: the count and the first four lamps |
+| `RX_VK_RT_CENSUS=<n>` | every n-th frame, a line for each distinct program the scene takes (vertex attributes, textures, the colour and alpha picks) and totals by class: [Census](#census) |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
 | `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |
 

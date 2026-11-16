@@ -87,6 +87,7 @@
 #include "vk_gprof.h"
 #include "rt_budget.h"
 #include "vk_rt_hit.h"
+#include "vk_rt_census.h"
 #include "vk_rt_omm.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -3077,6 +3078,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
                 }
             }
             S.mesh_shape = two && bare;
+            if (census::on()) census::note(s, p, {census::kMesh, cascade ? (S.mesh_uv ? 0x88u : 0x80u) : S.mesh_uv ? kFoliage : kOpaque, false, cascade, {}, 0, S.mesh_uv, S.mesh_tex});
             if (two && !bare) S.mesh_uv = 0;   // (two coordinates and a texture: not a layout known here)
             return;
         }
@@ -3101,6 +3103,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         Note t;
         if (S.notes.size() >= 32768 || !terrain_note(s, p, d, t)) return leave(R_PRIM);
         if (lit) material_note(S, s, p, t.g, true);
+        if (census::on()) for (const Stage& st : p.stages) if (st.nvn_stage == 1) census::note(s, p, {census::kTerrain, kOpaque, lit, cascade, {}, ground_map(s, st)});
         if (!solid || late || material_only) return;   // (the ground is in the pre-pass)
         t.mask = kOpaque, t.ccw = ccw, t.cascade = cascade;   // (the ground is solid, whatever its fragment stage fades)
         holes_note(s, p, t.c);
@@ -3130,6 +3133,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     n.g.count = d.count - d.count % 3, n.g.base_vertex = d.base_vertex, n.g.itype = (uint8_t)d.itype, n.g.half = half;
     n.object = s.ubo[0][1].addr;
     if (lit) material_note(S, s, p, n.g);
+    if (census::on()) census::note(s, p, {skinned(s) >= 0 ? census::kSkinned : census::kStatic, cutout ? kCutout : skinned(s) >= 0 ? kSkinned : kOpaque, lit, cascade, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g))});
     if (!solid || material_only) return;
     const uint64_t gh = GeoHash{}(n.g);
     if (late) {

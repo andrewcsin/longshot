@@ -28,9 +28,14 @@ using VkDeviceMemory = VkDeviceMemory_T*;
 using VkBuffer = VkBuffer_T*;
 using VmaAllocation = void*;
 #define VK_NULL_HANDLE nullptr
+#define VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU 1
 struct Device {
     int device = 0;
+    struct {
+        int deviceType = 0;
+    } props;
 };
+bool linux_pressed = false;   // (Linux's memory pressure, decided each tenth present after the budget's rules: vk_texture.cpp)
 Device dev;
 uint64_t frame_no = 1;
 int destroyed_images = 0, destroyed_views = 0;
@@ -278,6 +283,26 @@ static void frame_checks() {
     frame(10);
     CHECK(seen.reached && !seen.known && !pool_pressed);
     vram_known = true;
+
+    // Linux's memory pressure holding an integrated GPU's budget, decided on a tenth present and kept till the next: the pool
+    // takes nothing on the presents between either, VRAM short or not, as when only the tenth present's look set it
+    dev.props.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, linux_pressed = true;
+    frame_no = 191;
+    vram_used = 5000 * MB, vram_block_free = 0;
+    Dead held = gone(0x81, 8 * MB);
+    held.value = 5;
+    dead.push_back(std::move(held));
+    frame(10);
+    CHECK(!seen.reached && pool_pressed && pool_n == 0 && dead.size() == 1);
+    // (on a discrete GPU the hold cuts no budget of VRAM's, and the pool takes the image)
+    dev.props.deviceType = 0;
+    frame_no = 192;
+    Dead taken = gone(0x81, 8 * MB);
+    taken.value = 5;
+    dead.push_back(std::move(taken));
+    frame(10);
+    CHECK(!pool_pressed && pool_n == 1 && pool_take(0x81, image, allocation, views) && pool_n == 0);
+    linux_pressed = false;
 
     CHECK(dead.size() == 1 && !pool_take(0x81, image, allocation, views));
     dead.clear();

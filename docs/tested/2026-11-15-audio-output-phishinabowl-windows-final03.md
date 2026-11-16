@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-15 | audio topic ca70a6b82831f78c8147e558b1d59fd55e94b827; base main 3dec76818058c2c3eb66b4aca302962b79d96305 | Windows 10 Pro 19045; game-free | NVIDIA RTX 3080; driver 32.0.16.2124; not exercised | Ryzen 9 5900XT; 63.9 GiB usable RAM | Four workers; clean ca70a6b8; default platform skips | windows-final03; full game-free suite; selected failed checks compared with pinned main 3dec7681 | 577 passed, 28 failed, 41 skipped; 296.92 s; source hashes unchanged; all failed names reproduced in main controls, no topic-only or untested failure names; not proof of identical causes |

@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-15 | audio topic ca70a6b82831f78c8147e558b1d59fd55e94b827; base main 3dec76818058c2c3eb66b4aca302962b79d96305 | Ubuntu 26.04.1; native Linux; no game launch | RX Vega M GH; RADV Mesa 26.0.8; not exercised | Intel i7-8809G; 32 GB RAM | Full host build; LLVM 23.1.6; shader preparation disabled | linux-utf8build01; non-ASCII work and output path suffix validation-utf8-音; ASCII clean source path | Exit 0; 203.02 s; source hashes unchanged; validates work/output path handling, not every input path; no launch |

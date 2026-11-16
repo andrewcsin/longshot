@@ -10,9 +10,13 @@ links to those public files.
 `manifest.json` records each image's dimensions, SHA-256, capture conditions, application release and reviewed UI
 source hashes. All six launcher images are UI-only captures built from Launcher nightly-52-b1d9f7a9 source
 `b1d9f7a9b19fa99b91ec3e8cd24455d4703d6d25`; they replace the earlier official-AppImage and rc.3 fixture captures.
-The Graphics image is rendered from Longshot main `b2911d33405e84fdad97248b409814a40dce69cb`.
-It was subsequently retained after [source review against main e9bed614](source-review-e9bed614.md).
-That review records the new dependency and the limits of retaining an older, explicitly captioned example.
+The Graphics image is rendered from Longshot audio topic `ca70a6b82831f78c8147e558b1d59fd55e94b827`,
+based on main `3dec76818058c2c3eb66b4aca302962b79d96305`, using a WSL2 UI-only capture.
+The [source review against ca70a6b8](source-review-ca70a6b8.md) records the replacement, current labels/help,
+compiled dependencies, explicit SDR/XeSS fixture stand-ins and compiler adapter. The fixture patch is fingerprinted
+separately from the named UI-source revision. The [rebase review against 05bc3681](source-review-05bc3681.md)
+retains that capture after inspecting the four changed UI inputs; captured and reviewed revisions remain distinct.
+Older source-review files remain historical.
 These are real maintained views rendered with synthetic state, not screenshots of a running game or a claim of
 reproducible official binaries. `captured_source` and `reviewed_source` record the exact sources used.
 

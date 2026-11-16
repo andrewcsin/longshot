@@ -15,7 +15,9 @@ for the regions below its own (host/hos_svc.c answers svcQueryMemory module by m
 may ship the same file name: the names only say that the file is a module.
 
 A module is unsupported, and left out with a note, when
-- it is not an NSO this loader reads;
+- it is not an NSO this loader reads, or one the image builder cannot place: a size in its header no code module has, its
+  two headers disagreeing about its size, a relocation of a kind hos/nx_image.py does not apply or one that points outside
+  the module (a mod's file is from anywhere: what would stop the lift is found here, and the mod left out);
 - it holds a system call that maps the game's code a second time or makes code memory (MapProcessMemory, MapProcessCodeMemory,
   SetProcessMemoryPermission, CreateCodeMemory, ControlCodeMemory): such a module installs its hooks by writing instructions
   into the game while it runs (exlaunch and the like), and translated code has no instructions to write into;
@@ -25,9 +27,11 @@ exefs/main, exefs/sdk and exefs/rtld in a mod (a replaced module of the game) ar
 
 The game's addresses a module reaches: a function it calls by address is found by the lift already when it is a function
 of the game (nearly always). An address in the MIDDLE of a function, which a module jumps back to after its patch's stub,
-is not: the lift is told every constant the module's code builds (MOVZ + MOVK on one register) that is a code address of
-main when added to main's start, as an extra entry (EdenImage.entries). A constant that is no jump target costs a second
-translation of the rest of one function, nothing else.
+is not: the lift is told every constant the module's code builds (MOVZ + MOVK on one register) and then adds to another
+register (the game's start: `add x16, x16, x17`), when it is a code address of main, as an extra entry
+(EdenImage.entries). An entry in the middle of a game function cuts that function in two there, the first part going on
+into the second by a tail call: correct, and a call slower at that place. So only constants that are added to something
+count; a number the module merely uses (a size, a speed) is no address.
 
   python -I nx2/exefs_modules.py --exefs <dir> --game <game folder> [--work <dir>]
 """
@@ -52,6 +56,49 @@ HOST_SVC = os.path.join(HERE, "..", "host", "hos_svc.c")
 # (system calls a module uses to write instructions while the game runs)
 CODE_WRITERS = {0x4B: "CreateCodeMemory", 0x4C: "ControlCodeMemory", 0x73: "SetProcessMemoryPermission",
                 0x74: "MapProcessMemory", 0x77: "MapProcessCodeMemory"}
+RELOCATIONS = ("RELATIVE", "ABS64", "GLOB_DAT", "JUMP_SLOT")   # (the kinds hos/nx_image.py _relocate applies)
+MAX_IMAGE = 64 << 20   # (a module's size in memory; the game's own largest but main is 17 MB, a mod's module a few hundred KB)
+
+
+def _line(text):
+    """A text for one line of a list or a log: no tab, no line break"""
+    return " ".join(str(text).replace("\t", " ").split())
+
+
+def header_refusal(raw):
+    """Why a file with these bytes is not read at all, or "": an NSO header that asks for more memory than a code module
+    has (the loader would allocate what the header says, before anything else is looked at)"""
+    if raw[:4] != b"NSO0" or len(raw) < 0x40:
+        return ""   # (the loader says what it is not)
+    end = 0
+    for i in range(3):
+        _, mem, size = struct.unpack_from("<III", raw, 0x10 + 0x10 * i)
+        end = max(end, mem + size)
+    end += struct.unpack_from("<I", raw, 0x3C)[0]
+    return "its header asks for %d MB of memory: no code module is that large" % (end >> 20) if end > MAX_IMAGE else ""
+
+
+def slot_size(module):
+    """A module's size in the image (nx2/image.py eden_size): its .data segment's end and the header's .bss size, in pages"""
+    off, size, _ = module.segments[2]
+    return (off + size + module.bss_size + 0xFFF) & ~0xFFF
+
+
+def malformed(module):
+    """Why the image builder cannot place a loaded module, or "": what would stop the lift (hos/nx_image.py raises on an
+    unknown relocation), write into another module, or make the image longer than its slot"""
+    size = slot_size(module)
+    if size > MAX_IMAGE:
+        return "its header asks for %d MB of memory: no code module is that large" % (size >> 20)
+    if len(module.image) > size:
+        return "its two headers disagree about its size (%#x bytes loaded, %#x in the file's header)" % (len(module.image), size)
+    odd = sorted({str(r["type"]) for r in module.relocs if r["type"] not in RELOCATIONS})
+    if odd:
+        return "it has a relocation of a kind the build does not apply (%s)" % _line(odd[0])[:40]
+    out = [r["offset"] for r in module.relocs if not 0 <= r["offset"] <= size - 8]
+    if out:
+        return "a relocation of it points outside the module (at +%#x of %#x bytes)" % (out[0], size)
+    return ""
 
 
 def module_files(mod_path):
@@ -82,19 +129,29 @@ def svcs_of(module):
 
 
 def code_constants(module):
-    """The 32-bit constants a module's code builds with MOVZ + MOVK (lsl 16) on one register, 32- or 64-bit forms"""
+    """The 32-bit constants a module's code builds with MOVZ + MOVK (lsl 16) on one register, 32- or 64-bit forms, and
+    adds to another register within the next four instructions (ADD Xd, Xn, Xm): an offset from an address"""
     lo, hi = module.code_range()
     words = struct.unpack_from("<%dI" % ((hi - lo) // 4), module.image, lo)
     out = set()
-    for w, w2 in zip(words, words[1:]):
+    for i, (w, w2) in enumerate(zip(words, words[1:])):
         if (w & 0x7FE00000) == 0x52800000 and (w2 & 0x7FE00000) == 0x72A00000 and (w & 31) == (w2 & 31):
-            out.add(((w >> 5) & 0xFFFF) | (((w2 >> 5) & 0xFFFF) << 16))
+            r = w & 31
+            for w3 in words[i + 2:i + 6]:
+                if (w3 & 0xFF20FC00) == 0x8B000000 and r in ((w3 >> 16) & 31, (w3 >> 5) & 31) and ((w3 >> 16) & 31) != ((w3 >> 5) & 31):
+                    out.add(((w >> 5) & 0xFFFF) | (((w2 >> 5) & 0xFFFF) << 16))
+                    break
+                if (w3 & 0x7F800000) == 0x52800000 and (w3 & 31) == r:   # (the register is set again: another constant)
+                    break
     return out
 
 
 def classify(module, have_svcs, defined):
     """(kind, note) of a loaded module: module, or unsupported with why. defined(name): whether a module of the game
     defines the symbol or host/ has it (asked only for the module's imports)"""
+    bad = malformed(module)
+    if bad:
+        return "unsupported", bad
     used = svcs_of(module)
     writers = sorted(used & set(CODE_WRITERS))
     if writers:
@@ -108,7 +165,7 @@ def classify(module, have_svcs, defined):
                   if not s["defined"] and s["name"] and s["bind"] != "weak" and s["name"] not in own and not defined(s["name"]))
     if lost:
         return "unsupported", "it imports %d symbol%s the game does not have (%s)" % (
-            len(lost), "" if len(lost) == 1 else "s", lost[0][:80])
+            len(lost), "" if len(lost) == 1 else "s", _line(lost[0])[:80])
     return "module", ""
 
 
@@ -142,12 +199,14 @@ def collect(exefs, game, work=None, log=print):
             kind, note = "off", ""
         elif replaced:
             kind, note = "unsupported", "it replaces the game's %s module: not possible in a translated game" % f.lower()
+        elif header_refusal(raw):
+            kind, note = "unsupported", header_refusal(raw)
         else:
             try:
                 kind, note = classify(nso.Nso(src), have, defined)
             except Exception as e:   # (a file from anywhere: whatever its bytes do to the loader, it is left out, not the build stopped)
                 kind, note = "unsupported", "not a code module this build reads (%s)" % (
-                    str(e).replace(src, f).replace("\t", " ").replace("\n", " ")[:80] or type(e).__name__)
+                    _line(str(e).replace(src, f))[:80] or type(e).__name__)
         entry = {"mod": name, "file": f, "hash": "%08x" % exefs_patches.fnv32(raw), "kind": kind, "note": note, "on": on,
                  "sha1": hashlib.sha1(raw, usedforsecurity=False).hexdigest(), "copy": ""}
         if kind == "module":

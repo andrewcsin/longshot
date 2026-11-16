@@ -787,12 +787,16 @@ const char* tx_fov(int v) { return v == 100 ? "100% (original)" : tx_percent(v);
 // (longshot) Walk mode: how the Walk key (the Controls page) makes Link walk with the movement keys (host/nn_hid.c walk_held)
 const char* tx_walk_mode(int v) { return v == 1 ? "Toggle" : "Hold"; }
 MENU_HINTS(hn_walk_mode, 0, "Link walks while the Walk key is held.", "One press of the Walk key walks, the next runs again.")
-/// Shadow resolution: the sun's cascades at the game's own sizes (host/oot_shadow.c)
+/// Shadow resolution: the sun's cascades at the game's own sizes (host/oot_shadow.c). Auto, the default, takes the size
+/// for the card's memory (menu_shadow_res)
 const char* tx_shadow_res(int v) {
-    static const char* t[] = {"Game's", "High", "Highest"};
-    return (unsigned)v < 3 ? t[v] : t[0];
+    static const char* t[] = {"Auto", "Game's", "High", "Highest"};
+    return (unsigned)v < 4 ? t[v] : t[0];
 }
-MENU_HINTS(hn_shadow_res, 0, "1600 pixels a side, the console's. About 31 MB of video memory.",
+MENU_HINTS(hn_shadow_res, 0,
+           "Chosen from the graphics card's memory: the game's size on 4 and 6 GB, High on 8 GB, Highest on 12 GB or "
+           "more.",
+           "1600 pixels a side, the console's. About 31 MB of video memory.",
            "2200 pixels a side. About 58 MB of video memory.",
            "3072 pixels a side, the game's own highest. About 113 MB of video memory.")
 const char* tx_prompts(int v) {
@@ -918,9 +922,6 @@ uint64_t auto_tuned = 0;             // (the fingerprint the measured tuning in 
 ::auto_settings::Tuning auto_tuning;   // (the measured tuning in play, menu_auto_tune; its steps kept as auto_steps=)
 std::string gpu_saved_card;           // (the GPU device row's card as the options file saved it, gpu_device_id=: gpu_choice.h)
 bool gpu_card_missing = false;        // (that card is not among this run's GPUs: menu_set_gpu_count)
-// (an options file from before the Shadow resolution row: it follows the preset the settings came from, Game's on Minimum and
-// Low, as apply_preset sets it; Auto's tier is known in menu_auto_for_gpu)
-bool shadow_res_unsaved = false;
 void apply_auto();   // (below: the Auto preset's rows)
 void apply_preset(int p) {
     if (p == kAutoPreset) {
@@ -931,31 +932,27 @@ void apply_preset(int p) {
     if (p > 0)
         for (const int* v : {&opts.resolution, &opts.upscale, &opts.sharpness, &opts.pace, &opts.realtime, &opts.handheld})
             env_release(v);
+    if (p > 0) opts.shadow_res = 0;   // (Shadow resolution back to Auto: the size for this preset's memory, menu_shadow_res)
     switch (p) {
     case 1: // Minimum (4GB VRAM / iGPU)
         opts.resolution = 4; opts.upscale = 2; opts.sharpness = 30;
         opts.pace = 1;    opts.realtime = 1; opts.handheld = 1;
-        opts.shadow_res = 0;
         break;
     case 2: // Low (6GB VRAM)
         opts.resolution = 2; opts.upscale = 2; opts.sharpness = 30;
         opts.pace = 1;    opts.realtime = 1; opts.handheld = 1;
-        opts.shadow_res = 0;
         break;
     case 3: // Balanced (8GB VRAM)
         opts.resolution = 1; opts.upscale = 1; opts.sharpness = 30;
         opts.pace = 1;    opts.realtime = 1; opts.handheld = 0;
-        opts.shadow_res = 2;
         break;
     case 4: // High (12GB VRAM)
         opts.resolution = 1; opts.upscale = 2; opts.sharpness = 40;
         opts.pace = 1;    opts.realtime = 1; opts.handheld = 0;
-        opts.shadow_res = 2;
         break;
     case 5: // Ultra (16GB+ VRAM)
         opts.resolution = 1; opts.upscale = 2; opts.sharpness = 50;
         opts.pace = 1;    opts.realtime = 1; opts.handheld = 0;
-        opts.shadow_res = 2;
         break;
     default:
         break;
@@ -983,11 +980,11 @@ void apply_auto() {
 }
 
 MENU_HINTS(hn_preset, 0, "Each row as you set it. Changing most rows yourself comes back to Custom.",
-           "Resolution 50% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile, the game's shadows.",
-           "Resolution 75% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile, the game's shadows.",
-           "Resolution 100% (with DLSS its nearest mode), Catmull-Rom, Sharpness 30%, Highest shadows.",
-           "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 40%, Highest shadows.",
-           "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 50%, Highest shadows.",
+           "Resolution 50% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile.",
+           "Resolution 75% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile.",
+           "Resolution 100% (with DLSS its nearest mode), Catmull-Rom, Sharpness 30%.",
+           "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 40%.",
+           "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 50%.",
            "Chosen for this PC from its graphics card, video memory and screen, and chosen again when they change. The log's "
            "\"Auto (this PC)\" line says why.")
 MENU_HINTS(hn_gpu, 0, "The best dedicated GPU.")
@@ -1396,7 +1393,7 @@ Row rows[] = {
     {TAB_GRAPHICS, "Anisotropic filtering", &opts.anisotropy, 0, 4, 1, tx_anisotropy,
      "Keeps textures sharp on surfaces seen at a slant, such as the ground ahead: higher is sharper in the distance, for a "
      "little GPU time. Game's is the console's own (1x or 2x).", nullptr, false, true},
-    {TAB_GRAPHICS, "Shadow resolution", &opts.shadow_res, 0, 2, 1, tx_shadow_res,
+    {TAB_GRAPHICS, "Shadow resolution", &opts.shadow_res, 0, 3, 1, tx_shadow_res,
      "The size of the sun's shadow maps: higher keeps the shadows of thin things near you, such as chains, fences and "
      "leaves, smooth instead of stair-stepped, for more video memory and a little GPU time. Applies at once.",
      hn_shadow_res},
@@ -3405,7 +3402,7 @@ void draw_debug_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, 
 // report_default has the Aspect ratio's, the Game language's and Frame generation by's.
 bool report_default_depends_on_pc(const Row& r) {
     if (r.value == &opts.sharpness || r.value == &opts.pace || r.value == &opts.realtime ||
-        r.value == &opts.handheld || r.value == &opts.shadow_res)
+        r.value == &opts.handheld)
         return opts.preset != 0 || auto_for != 0;
     return r.value == &opts.output_res || r.value == &opts.resolution || r.value == &opts.dlss ||
            r.value == &opts.preset || r.value == &opts.upscale ||
@@ -4757,7 +4754,6 @@ void menu_init() {
     bool has_options = false;
     bool has_output = false;   // (an output_res= line: the Output resolution chosen; none: hos_output_default, as the host)
     bool has_memory_budget = false;   // (a file from before memory_budget: its preset's)
-    bool has_shadow_res = false;      // (a file from before shadow_resolution: its preset's, shadow_res_unsaved)
     const char* cheats = getenv("HOS_OOT_CHEATS");
     cheats_env = cheats && !strcmp(cheats, "1");
     if (cheats_env) {
@@ -4804,7 +4800,6 @@ void menu_init() {
                     auto_tuning.steps = std::max(steps, 0), auto_tuning.went_down = down != 0;
             }
             if (!strcmp(line, "memory_budget")) opts.budget = std::min(std::max(atoi(eq + 1), 0), 5), has_memory_budget = true;
-            has_shadow_res |= !strcmp(line, "shadow_resolution");
             if (!strcmp(line, "microphone_device")) {   // (longshot: the microphone, by its name)
                 mic_want = mic_key(eq + 1);
             }
@@ -4863,8 +4858,6 @@ void menu_init() {
     }
     if (opts.preset > 0 && !has_memory_budget) opts.budget = opts.preset;   // (a file from before memory_budget: its preset's)
     if (opts.preset == kAutoPreset && !has_memory_budget) opts.budget = 0;   // (Auto: its tier's, menu_auto_for_gpu)
-    shadow_res_unsaved = has_options && !has_shadow_res;
-    if (shadow_res_unsaved && (opts.budget == 1 || opts.budget == 2)) opts.shadow_res = 0;   // (Minimum's or Low's)
     menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);   // (the Debug rows that apply in play: what was loaded)
     fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);
     output_field_show();   // (longshot: Custom output size, the size of the player's own, as the file has it)
@@ -4918,8 +4911,6 @@ void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings:
     // (an options file from the VRAM budget row, set under Auto: memory_budget=0, the preset Auto's tier is again, for Minimum's
     // mip trimming: low_vram_texture_mips)
     if (opts.budget == 0) opts.budget = auto_choice.tier;
-    if (shadow_res_unsaved && (opts.budget == 1 || opts.budget == 2)) opts.shadow_res = 0;   // (Auto on Minimum's or Low's tier)
-    shadow_res_unsaved = false;   // (once, at the start: from then on the row is the player's or the preset's)
     if (fp == auto_for) {
         logf("vk: Auto (this PC): the settings chosen for this PC before (%s)", hw_line);
         return;
@@ -5029,6 +5020,14 @@ int menu_heart_protection() {
 int menu_player_flight() { return cheats_on() ? player_flight.load(std::memory_order_relaxed) : -1; }
 int menu_free_camera() { return cheats_on() ? free_camera.load(std::memory_order_relaxed) : 0; }
 int menu_link_speed() { return cheats_on() ? link_speeds[std::clamp(link_speed.load(std::memory_order_relaxed), 0, kLinkSpeeds - 1)] : 100; }
+/// The size the host draws the sun's cascades at (HOS_OPT_SHADOW_RES: 0 the game's 1600, 1 2200, 2 3072): the row's, or for
+/// Auto the one for the card's memory tier, the preset's (opts.budget) or else Auto's own for this PC (auto_choice): the
+/// game's on Minimum and Low (4 and 6 GB, where 113 MB is a lot), 2200 on Balanced (8 GB), 3072 from High (12 GB) up
+int menu_shadow_res() {
+    if (opts.shadow_res > 0) return std::min(opts.shadow_res, 3) - 1;
+    const int tier = opts.budget > 0 ? opts.budget : auto_choice.tier;
+    return tier == 1 || tier == 2 ? 0 : tier >= 4 ? 2 : 1;   // (an unknown tier: 2200, the middle)
+}
 int menu_transition_autosave() { return transition_autosave_enabled.load(std::memory_order_relaxed); }
 int menu_damage_taken() { return cheats_on() ? opts.damage_taken : 1; }   // (Normal while the tools are off; the choice is kept)
 int menu_take_cheat_action() { return cheat_action.exchange(0, std::memory_order_relaxed); }

@@ -225,7 +225,6 @@ static int loaded_as(int shortcut, int version, const char* toggles = "") {
     mic_want.clear();
     bool has_options = false, has_memory_budget = false;
     [[maybe_unused]] bool has_output = false;   // (menu_init's: an output_res= line read)
-    [[maybe_unused]] bool has_shadow_res = false;   // (menu_init's: a shadow_resolution= line read)
     // LOAD_OPTIONS
     CHECK(has_options && !has_memory_budget);
     return opts.menu_shortcut;

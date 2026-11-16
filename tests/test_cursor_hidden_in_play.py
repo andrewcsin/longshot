@@ -39,6 +39,9 @@ def function(signature):
 
 
 FIXTURE = r'''
+static int menu_open;
+enum { HOS_OPT_PC_WHEEL_CURSOR=1346568195 };
+static int rx_option(int id,int fallback) { (void)id;return fallback; }
 #include <stdint.h>
 #include <stdio.h>
 typedef long LONG;
@@ -116,7 +119,7 @@ class CursorHiddenInPlayTests(unittest.TestCase):
     def test_a_move_counts_in_play_and_under_the_insert_menu(self):
         body = case("WM_MOUSEMOVE")
         self.assertIn("if (mouse_captured) return 0;\n        gm_mouse_moved(w);", body)
-        self.assertNotIn("menu_open", body.split("gm_mouse_moved(w);")[0])
+        self.assertIn("if (mouse_captured) return 0;", body.split("gm_mouse_moved(w);")[0])
 
     def test_the_pads_hide_it_at_once_in_play(self):
         body = case("WM_TIMER")

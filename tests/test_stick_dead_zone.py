@@ -131,7 +131,7 @@ int main(void) {
 #include <cstring>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 enum MenuTab { TAB_CONTROLS };
-struct Options { int pc_controls = 0, item_wheels = 0, output_res = 0, vsync = 0, resolution = 0, fps_cap = 0, upscale = 0, dlss = 0, handheld = 0, ultrawide = 0, stick_dead_zone = 0, game_lang = 0, audio_output = 0; } opts;   // (renamed rows retain their keys by value)
+struct Options { int pc_wheel_quick=0, pc_wheel_hold_ms=180, pc_wheel_deadzone=75, pc_wheel_sensitivity=100, pc_wheel_feedback=1, pc_controls = 0, item_wheels = 0, output_res = 0, vsync = 0, resolution = 0, fps_cap = 0, upscale = 0, dlss = 0, handheld = 0, ultrawide = 0, stick_dead_zone = 0, game_lang = 0, audio_output = 0; } opts;   // (renamed rows retain their keys by value)
 static int parse_output(const char* text) { return atoi(text); }   // (the Output row's own parse: not what this checks)
 ''' + block(menu, "struct Row {") + ";\n" + block(menu, "const char* tx_stick_dead_zone(") + "\n" + \
         "Row rows[] = {" + row.group(0) + "};\n" + block(menu, "const char* ini_key(") + r'''

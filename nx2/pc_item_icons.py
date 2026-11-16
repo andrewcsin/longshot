@@ -9,9 +9,12 @@ def prepare_image(image,name):
     image=image.convert("RGBA")
     if name.startswith("SelectItem"):
         # R8 borders/glows encode opacity in red; convert their mask, not an opaque black rectangle.
-        alpha=image.getchannel("A") if name=="SelectItemBase_00" else image.getchannel("R")
-        image=Image.new("RGBA",image.size,(255,255,255,255) if name=="SelectItemBase_00" else (205,180,128,255))
-        image.putalpha(alpha)
+        if name!="SelectItemBase_00":
+            alpha=image.getchannel("R")
+            image=Image.new("RGBA",image.size,(255,255,255,255))
+            image.putalpha(alpha)
+        # The backing's grayscale grain and original alpha are artwork, not a mask.
+        # Keeping RGB lets the wheel use the same textured tiles as the native list.
         image.thumbnail((256,256),Image.Resampling.LANCZOS)
     else:
         image.thumbnail((192,192),Image.Resampling.LANCZOS)
@@ -39,6 +42,9 @@ def extract(romfs,out):
         for name,t in assets.bntx_textures(raw).items():
             if name in ("SelectItemBase_00","SelectItemBase_01","SelectItemBaseGlow_00"):
                 write(raw,name,t);count+=1
+            elif name=="AmiiboIcon_01":
+                # This quick-selector entry is a pouch action, not an Icon/ item file.
+                write(raw,"Pouch_Amiibo",t);count+=1
     print("PC wheel: %d local icons"%count)
     return count
 

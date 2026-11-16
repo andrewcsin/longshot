@@ -84,3 +84,13 @@ int hos_pc_mouse(int *x, int *y, int *w, int *h, uint32_t *pressed, int *scroll)
     hos_mouse_game_menu();
     return hos_mouse_game_pointer(x, y, w, h, pressed, scroll);
 }
+
+uint32_t hos_pad_raw(void);
+int hos_pc_wheel_hide(Ctx *c) {
+    if (!rx_option(HOS_OPT_PC_CONTROLS, 0) || !rx_option(HOS_OPT_ITEM_WHEEL, 0) || hos_pad_raw()) {
+        __atomic_store_n(&controls.wheel_native_hidden, 0, __ATOMIC_RELEASE);
+        return 0;
+    }
+    return __atomic_load_n(&controls.wheel_native_hidden, __ATOMIC_ACQUIRE) &&
+           c->x[0] >= 0x100000 && recomp_load64(c, c->x[0]) == 0x84c0d430ULL;
+}

@@ -49,7 +49,7 @@ static int device_channels, device_asked;
 static int au_device_channels(void) { device_asked++; return device_channels; }
 HOST
 struct Row { int tab; const char* name; int* value; };
-struct { int pc_controls, item_wheels, output_res, vsync, resolution, fps_cap, upscale, dlss, handheld, ultrawide, audio_output; } opts;   // (ultrawide: the Aspect ratio row's key)
+struct { int pc_wheel_quick, pc_wheel_hold_ms, pc_wheel_deadzone, pc_wheel_sensitivity, pc_wheel_feedback, pc_controls, item_wheels, output_res, vsync, resolution, fps_cap, upscale, dlss, handheld, ultrawide, audio_output; } opts;   // (ultrawide: the Aspect ratio row's key)
 MENU
 int main(int argc, char **argv) {
     assert(argc == 7);

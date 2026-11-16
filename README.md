@@ -482,6 +482,11 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Bug report | Saves a report into a new folder in `bug-reports` (below) | |
 | Controls | PC keyboard controls | Off, On: separate keyboard actions and keyboard D-pad labels; controllers stay native | Off |
 | | Mouse item wheels | Off, On: keyboard Q/R mouse selectors with local item artwork; requires PC keyboard controls | Off |
+| | Tap Q/R to cycle items | Quick tap cycles available items without opening or pausing a menu; Q previous, R next | On (only with PC controls + wheels) |
+| | Wheel hold delay | 120–400 ms before a held binding opens the wheel | 180 ms |
+| | Wheel mouse dead zone | Centre radius as a percentage of window height | 7.5% |
+| | Wheel mouse sensitivity | Virtual wheel pointer movement; independent of camera sensitivity | 100% |
+| | Wheel selection feedback | Short visual selection pulse | On |
 | | Controller in background | Off, On | Off |
 | | Mouse camera | As the stick, Native, Off | As the stick |
 | | Disable camera centering | Off, On | Off |
@@ -1388,3 +1393,5 @@ people:
 PC keyboard controls is opt-in. Interact follows Switch A (E by default); Sprint (hold) starts unbound, Sprint (toggle) defaults to T, and Roll to Mouse 4. Bindings take effect immediately. Controller A keeps its native interaction, roll and sprint behavior. Movement, Walk, camera and ocarina bindings remain available on the keyboard page; ocarina bindings also remain on the controller page.
 
 With PC keyboard controls and Mouse item wheels enabled, hold the L/R keyboard bindings (Q/R), point at an item, and release to equip. Scroll for more pages. Controller selectors retain their original layout. The build decodes the player’s own item and menu textures into `pc-ui/icons`; none is distributed. Missing artwork falls back to text.
+
+Mouse item wheels show locally extracted item icons and live stack/ammo counts. Empty stacks are dimmed with a red zero; the center marks them Empty. The Windows pointer stays hidden over the active wheel. A brief background hold prevents the native closing-frame dark flash. Tap cycling skips empty stacks and the non-equippable Amiibo action. Controller selectors and ocarina notes keep native input handling.

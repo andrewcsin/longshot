@@ -210,8 +210,10 @@ def option_ids():
     if not re.search(r"\bid == 9 \? opts\.rumble\b", table):
         raise SystemExit("vk_replay.cpp: option 9 is not the menu's Rumble strength")
     base = int(re.search(r"#define OOT_CHEAT_ITEM_BASE (\d+)", read("gpu", "vk", "oot_cheat_items.h")).group(1))
-    if any(i >= base for i in ids):
+    private = {value[n] for n in ("HOS_OPT_PC_CONTROLS", "HOS_OPT_PC_WHEEL_BLOCK", "HOS_OPT_PC_WHEEL_CURSOR")}
+    if any(i >= base and i not in private for i in ids):
         raise SystemExit("vk_replay.cpp: an option id is among the cheat items'")
+    # Private PC action queries are handled before the inventory range.
     users = []
     for folder in ("host", "gpu"):
         for path in (ROOT / folder).rglob("*.c*"):

@@ -364,6 +364,12 @@ constexpr const char* kMicLevelHelp =
     "- First percentage: incoming peak before gain.\n"
     "- Second percentage: peak after Microphone gain, also shown by the bar.\n\n"
     "At 100% gain they match. Increasing gain also raises noise and can clip the signal.";
+const char* tx_wheel_hold(int v) {
+    static char b[16];snprintf(b,sizeof b,"%d ms",v);return b;
+}
+const char* tx_wheel_deadzone(int v) {
+    static char b[16];snprintf(b,sizeof b,"%.1f%%",v/10.f);return b;
+}
 const char* tx_percent(int v) {
     static char b[8];
     snprintf(b, sizeof b, "%d%%", v);
@@ -1618,6 +1624,16 @@ Row rows[] = {
      "Separate keyboard sprint and roll from interaction and show keyboard D-pad labels. Controllers keep their original actions. Bind sprint and cancel to different keys on the Keyboard & Mouse page.", nullptr, false, true},
     {TAB_CONTROLS, "Mouse item wheels", &opts.item_wheels, 0, 1, 1, tx_onoff,
      "With PC keyboard controls enabled, hold Q/R (the keyboard L/R bindings) for a mouse item wheel. Release to equip; scroll for more pages. Controller selectors stay native.", nullptr, false, true},
+    {TAB_CONTROLS, "Tap Q/R to cycle items", &opts.pc_wheel_quick, 0, 1, 1, tx_onoff,
+     "Keyboard only: tap the R binding for the next item or the Q binding for the previous item; hold either to use the mouse wheel. Off opens the wheel immediately. Controller actions stay native.", nullptr, false, true},
+    {TAB_CONTROLS, "Wheel hold delay", &opts.pc_wheel_hold_ms, 120, 400, 20, tx_wheel_hold,
+     "Milliseconds before a held key opens the wheel when tap-to-cycle is on. A short tap cycles once, with wraparound.", nullptr, false, true},
+    {TAB_CONTROLS, "Wheel mouse dead zone", &opts.pc_wheel_deadzone, 20, 180, 5, tx_wheel_deadzone,
+     "Centre dead zone as a percentage of window height. Inside it the current selection stays unchanged. Independent of the camera and controller stick dead zone.", nullptr, false, true},
+    {TAB_CONTROLS, "Wheel mouse sensitivity", &opts.pc_wheel_sensitivity, 25, 300, 25, tx_percent,
+     "How quickly the wheel pointer moves. 100% is one-to-one mouse movement. The pointer is bounded to the wheel; camera sensitivity and controllers are unchanged.", nullptr, false, true},
+    {TAB_CONTROLS, "Wheel selection feedback", &opts.pc_wheel_feedback, 0, 1, 1, tx_onoff,
+     "A brief, soft highlight pulse when the selected item changes. Off keeps the steady selection outline.", nullptr, false, true},
     {TAB_CONTROLS, "Controller in background", &opts.pad_background, 0, 1, 1, tx_onoff,
      "Whether the controller plays the game while another window has the focus.", hn_background, false, true},
     {TAB_CONTROLS, "Mouse camera", &opts.mouse_native, 0, 2, 1, tx_mousecam, "How the captured mouse turns the camera.",
@@ -2136,6 +2152,11 @@ std::string ini_path() { return options_path(); }   // (the user folder's when -
 const char* ini_key(const Row& r) {
     if (r.value == &opts.pc_controls) return "pc_controls";
     if (r.value == &opts.item_wheels) return "item_wheels";
+    if (r.value == &opts.pc_wheel_quick) return "pc_wheel_quick";
+    if (r.value == &opts.pc_wheel_hold_ms) return "pc_wheel_hold_ms";
+    if (r.value == &opts.pc_wheel_deadzone) return "pc_wheel_deadzone";
+    if (r.value == &opts.pc_wheel_sensitivity) return "pc_wheel_sensitivity";
+    if (r.value == &opts.pc_wheel_feedback) return "pc_wheel_feedback";
     if (r.value == &opts.output_res) return "output_res";   // (host/nn_applet.c reads it at the start)
     if (r.value == &opts.vsync) return "vsync";
     // (rows renamed since their values were first saved keep their keys: an options file from before still loads)
@@ -2222,311 +2243,396 @@ void output_chosen() {
     host->audio_output_select(output_want.c_str());
     refresh_outputs();
 }
-// (longshot) Keyboard HUD labels follow the most recently used input device.
-std::atomic<uint64_t> pc_hud_stamp{0};
-std::atomic<bool> pc_keyboard_device{true};
-const char* key_name(int vk);
 // The code-only wheel fragment has no includes or Vulkan API declarations.
 
 // v2.1.0 PC quick selector. All guest calls run on the game's input thread.
 struct PcWheelView {
     bool active = false;
+    uint64_t changed_at = 0;
+    float pointer_x = 0, pointer_y = 0;
     int selected = 0, page = 0, pages = 1, trigger_button = HOS_SW_R;
     std::vector<std::string> labels, keys;
 };
 std::mutex pc_wheel_mutex;
 PcWheelView pc_wheel_view;
-std::atomic<uint64_t> pc_wheel_stamp{0};
-template <class T> T pc_read(uint64_t a) {
-    if (!host || !host->guest_base || !host->guest_size || a < 0x100000 || a >= host->guest_size() ||
-        sizeof(T) > host->guest_size() - a)
-        return T{};
-    T value;
-    std::memcpy(&value, host->guest_base() + a, sizeof value);
-    return value;
+std::atomic<uint64_t> pc_wheel_stamp{0}, pc_hud_stamp{0};
+std::atomic<bool> pc_keyboard_device{true};
+template<class T> T pc_read(uint64_t a) {
+    if(!host || !host->guest_base || !host->guest_size || a<0x100000 ||
+       a>=host->guest_size() || sizeof(T)>host->guest_size()-a)return T{};
+    T value; std::memcpy(&value,host->guest_base()+a,sizeof value);return value;
 }
-uint64_t pc_guest_call(void* ctx, uint64_t entry, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0, uint64_t d = 0,
-                       uint64_t e = 0) {
-    const uint64_t args[] = {a, b, c, d, e};
-    return host && host->pc_game_call ? host->pc_game_call(ctx, entry, args) : 0;
+uint64_t pc_guest_call(void* ctx,uint64_t entry,uint64_t a=0,uint64_t b=0,uint64_t c=0,uint64_t d=0,uint64_t e=0) {
+    const uint64_t args[]={a,b,c,d,e};
+    return host && host->pc_game_call ? host->pc_game_call(ctx,entry,args) : 0;
 }
 std::string pc_item_key(uint64_t key) {
     std::string name;
-    if (key < 0x100000 || key >= 0x8000000000ull - 160)
-        return "Item";
-    const char* str = reinterpret_cast<const char*>(0x100000000000ull + key);
-    for (int i = 0; i < 128 && str[i]; ++i)
-        name += str[i];
+    if(key<0x100000 || !host || !host->guest_size || key>=host->guest_size())return name;
+    for(size_t i=0;i<128 && i<host->guest_size()-key;++i) {
+        const char c=(char)pc_read<uint8_t>(key+i);if(!c)break;name+=c;
+    }
     return name;
 }
 std::string pc_item_label(uint64_t key) {
-    std::string name = pc_item_key(key);
-    struct Label {
-        const char* label;
-        const char* key;
-    };
+    std::string name=pc_item_key(key);
+    if(name=="Pouch_Amiibo")return "amiibo";
+    struct Label {const char* label;const char* key;};
 #define PC_WHEEL_SECTION(s)
-#define PC_WHEEL_LABEL(label, key, kind) {label, key},
-    static constexpr Label known[] = {OOT_CHEAT_ITEMS(PC_WHEEL_SECTION, PC_WHEEL_LABEL)};
+#define PC_WHEEL_LABEL(label,key,kind) {label,key},
+    static constexpr Label known[]={OOT_CHEAT_ITEMS(PC_WHEEL_SECTION,PC_WHEEL_LABEL)};
 #undef PC_WHEEL_SECTION
 #undef PC_WHEEL_LABEL
-    for (const auto& item : known)
-        if (name == item.key)
-            return item.label;
-    for (char& c : name)
-        if (c == '_')
-            c = ' ';
-    return name.empty() ? "Item" : name;
+    for(const auto& item:known) if(name==item.key) return item.label;
+    for(char& c:name) if(c=='_')c=' ';
+    return name.empty()?"Item":name;
+}
+int pc_wheel_quantity(const std::string& key) {
+    // Reuse the host's read-only inventory snapshot, refreshed while playing.
+    // Ranged weapons display their ammunition, not their ownership flag.
+    const char* amount_key=key.c_str();
+    if(key=="Weapon_Range_SlingShot")amount_key="Item_DekuSeed";
+    else if(key=="Weapon_Range_Bow" || key=="Item_Arrow_Fire" || key=="Item_Arrow_Ice" || key=="Item_Arrow_Light")amount_key="Item_Arrow_Normal";
+#define PC_AMOUNT_SECTION(title)
+#define PC_AMOUNT_KEY(label,name,kind) name,
+    static constexpr const char* keys[]={OOT_CHEAT_ITEMS(PC_AMOUNT_SECTION,PC_AMOUNT_KEY)};
+#undef PC_AMOUNT_SECTION
+#undef PC_AMOUNT_KEY
+    static_assert(sizeof keys/sizeof keys[0]==kItems);
+    for(int i=0;i<kItems;++i)if(item_kinds[i] && !strcmp(keys[i],amount_key)) {
+        const int count=item_counts[i].load(std::memory_order_relaxed);
+        return count>=0 ? count : -1;
+    }
+    return -1; // Equipment, amiibo actions and unknown data have no stack count.
+}
+// Keep ownership when a key is released: the original column is still animating
+// out. Controller input or disabling the replacement restores native drawing.
+void pc_wheel_native_visibility(bool claim, bool reset) {
+    if (!host || !host->pc_controls) return;
+    auto* data = host->pc_controls();
+    if (!data) return;
+    if (reset) __atomic_store_n(&data->wheel_native_hidden, 0, __ATOMIC_RELEASE);
+    else if (claim) __atomic_store_n(&data->wheel_native_hidden, 1, __ATOMIC_RELEASE);
+    else { int open=1; __atomic_compare_exchange_n(&data->wheel_native_hidden,&open,2,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE); }
+}
+void pc_wheel_close(void* ctx, uint64_t screen) {
+    // Use the screen's native close method: retire its modal/blur state as well
+    // as the overlay, without sending Back into the player's or controller's input.
+    if (pc_read<uint64_t>(screen)!=0x84c0d430ULL) return;
+    // Do not restart a transition already started by trigger release.
+    if (pc_read<uint8_t>(screen+422)!=1) return; // Only Open needs a close request.
+    const uint64_t close=pc_read<uint64_t>(0x84c0d430ULL+0x240);
+    if (close==0x802eda10ULL) pc_guest_call(ctx,close,screen);
+}
+int pc_wheel_cycle_index(int current, int count, int direction) {
+    if(count<=0 || current<0 || current>=count)return -1;
+    return (current+(direction<0 ? count-1 : 1))%count;
+}
+void pc_wheel_select(void* ctx,uint64_t widget,uint64_t generic,int wanted) {
+    const int previous=pc_read<int>(generic+0x4c);
+    if(previous==wanted)return;
+    pc_guest_call(ctx,0x83794350,generic,wanted,1,0,0);
+    pc_guest_call(ctx,0x833e9800,widget,previous,wanted);
+    pc_guest_call(ctx,0x833e8f50,widget,wanted);
+}
+// A bounded virtual pointer gives sensitivity a real effect as movement reaches
+// the rim, rather than changing only an angle's irrelevant radial scale.
+void pc_wheel_pointer(float& x,float& y,float dx,float dy,float gain,float limit) {
+    x+=dx*gain;y+=dy*gain;
+    const float length=std::sqrt(x*x+y*y);
+    if(length>limit && length>0){x*=limit/length;y*=limit/length;}
+}
+// A tap equips directly on the game thread. It never instantiates the native
+// shortcut screen, pauses world time, moves the mouse, or claims its background.
+bool pc_wheel_cycle_live(void* ctx,int direction) {
+    const uint64_t db=pc_read<uint64_t>(pc_read<uint64_t>(0x84c9e0d0ULL));
+    const int count=pc_read<int>(db+0x498);
+    const uint64_t pairs=pc_read<uint64_t>(db+0x4a0);
+    if(!db || !pairs || count<1 || count>32)return false;
+    const uint64_t list=pc_guest_call(ctx,0x80a8f690,db,0);
+    const int groups_count=pc_read<int>(list+8);
+    const uint64_t groups=pc_read<uint64_t>(list+0x10);
+    const uint64_t game=pc_read<uint64_t>(pc_read<uint64_t>(0x84c9e2a8ULL));
+    if(!game || groups_count<1 || groups_count>1024 || !groups)return false;
+    const int age=pc_read<uint8_t>(game+1472)&1;
+    const int current_id=(int)pc_guest_call(ctx,0x8019b6e0,db,age,1);
+    std::vector<int> items;std::vector<std::string> keys;
+    for(int i=0;i<count;++i) {
+        const uint64_t pair=pc_read<uint64_t>(pairs+i*8);
+        const int group=pc_read<int>(pair),variation=pc_read<int>(pair+4);
+        if(group<0 || group>=groups_count || variation<0 || variation>=128)continue;
+        const uint64_t entry=pc_read<uint64_t>(groups+group*8);
+        const uint64_t keylist=pc_guest_call(ctx,0x8002a520,entry);
+        const uint64_t keyentry=pc_guest_call(ctx,0x80d666a0,keylist,variation);
+        const uint64_t key=pc_guest_call(ctx,0x8002a4c0,keyentry);
+        const std::string name=pc_item_key(pc_read<uint64_t>(key));
+        // Amiibo is a menu action, not an equippable inventory item.
+        if(!key || name.empty() || name=="Pouch_Amiibo" || pc_wheel_quantity(name)==0)continue;
+        const int id=(int)pc_guest_call(ctx,0x833c6860,db,key);
+        if(id<0 || id>4095)continue;
+        items.push_back(id);keys.push_back(name);
+    }
+    if(items.empty())return false;
+    int selected=-1;
+    for(int i=0;i<(int)keys.size();++i)if(items[i]==current_id){selected=i;break;}
+    const int wanted=selected<0 ? (direction<0 ? (int)items.size()-1 : 0) : pc_wheel_cycle_index(selected,(int)items.size(),direction);
+    pc_guest_call(ctx,0x81231c00,db,age,items[wanted],1,1);
+    return true;
+}
+std::atomic<int> pc_wheel_key_block{0};
+void pc_wheel_quick_tick(void* ctx,bool suspended=false) {
+    struct Key {bool down=false,held=false;uint64_t began=0;};
+    static Key keys[2];static bool armed=false;
+    const int buttons[2]={HOS_SW_L,HOS_SW_R};
+    const int all=(1<<HOS_SW_L)|(1<<HOS_SW_R);
+    const uint64_t now=GetTickCount64();
+    const bool play=pc_hud_stamp.load()!=0 && now-pc_hud_stamp.load()<250;
+    if(suspended || !opts.pc_controls || !opts.item_wheels || !opts.pc_wheel_quick || open_now.load() || !host || !host->binding ||
+       GetForegroundWindow()!=app_window() || (host->pad_raw && host->pad_raw()) || !play) {
+        keys[0]=Key{};keys[1]=Key{};armed=false;pc_wheel_key_block.store(0);return;
+    }
+    bool down[2]={false,false};
+    for(int i=0;i<2;++i)for(int slot=0;slot<2;++slot) {
+        const int key=host->binding(HOS_BIND_KEY,buttons[i],slot);
+        if(key>0 && (GetAsyncKeyState(key)&0x8000))down[i]=true;
+    }
+    if(!armed){pc_wheel_key_block.store(all);if(!down[0] && !down[1])armed=true;return;}
+    int blocked=all;
+    for(int i=0;i<2;++i) {
+        if(down[i] && !keys[i].down){keys[i].began=now;keys[i].held=false;}
+        if(down[i] && now-keys[i].began>=(uint64_t)opts.pc_wheel_hold_ms)keys[i].held=true;
+        if(down[i] && keys[i].held)blocked&=~(1<<buttons[i]);
+        if(!down[i] && keys[i].down && !keys[i].held)pc_wheel_cycle_live(ctx,i==0 ? -1 : 1);
+        keys[i].down=down[i];
+    }
+    pc_wheel_key_block.store(blocked);
 }
 void pc_wheel_tick_impl(void* ctx, uint64_t screen) {
-    const uint64_t screen_vt = pc_read<uint64_t>(screen);
-    if (!opts.pc_controls)
-        return;
-    if (screen_vt == 0x84c08300) {
-        pc_hud_stamp.store(GetTickCount64());
-        return;
-    }
-    if (screen_vt != 0x84c0d430 || !opts.item_wheels)
-        return;
-    static bool was_open = false;
-    static uint64_t old_screen = 0;
-    static int old_trigger = HOS_SW_R;
-    static int wheel_page = 0;
+    if(screen==UINT64_MAX){pc_wheel_quick_tick(ctx,true);return;}
+    if(!screen){pc_wheel_quick_tick(ctx);return;}
+    const uint64_t screen_vt=pc_read<uint64_t>(screen);
+    if(!opts.pc_controls || !opts.item_wheels){pc_wheel_native_visibility(false,true);return;}
+    if(screen_vt==0x84c08300){pc_hud_stamp.store(GetTickCount64());return;}
+    if(screen_vt!=0x84c0d430)return;
+    static bool was_open=false;
+    static uint64_t old_screen=0;
+    static int old_trigger=HOS_SW_R;
+    static int wheel_page=0, last_selected=-1;
+    static uint64_t changed_at=0;
+    static float pointer_x=0,pointer_y=0;
+    static int last_x=0,last_y=0;
+    static bool pointer_ready=false;
     static std::vector<std::string> labels, keys;
     PcWheelView next;
-    auto finish = [&] {
-        std::lock_guard lock(pc_wheel_mutex);
-        pc_wheel_view = next;
-        pc_wheel_stamp.store(GetTickCount64());
-    };
-    bool down = false;
-    int trigger = HOS_SW_R;
-    if (host && host->binding && !open_now.load() && GetForegroundWindow() == app_window()) {
-        for (int button : {HOS_SW_R, HOS_SW_L}) {
-            bool held = false;
-            for (int k = 0; k < 2; ++k) {
-                int key = host->binding(HOS_BIND_KEY, button, k);
-                if (key > 0 && (GetAsyncKeyState(key) & 0x8000))
-                    held = true;
+    auto finish=[&]{std::lock_guard lock(pc_wheel_mutex);pc_wheel_view=next;pc_wheel_stamp.store(GetTickCount64());};
+    if(host && host->pad_raw && host->pad_raw()) {
+        was_open=false;pc_wheel_native_visibility(false,true);finish();return;
+    }
+    bool down=false;
+    int trigger=HOS_SW_R;
+    if(host && host->binding && !open_now.load() && GetForegroundWindow()==app_window()) {
+        for(int button:{HOS_SW_R,HOS_SW_L}) {
+            bool held=false;
+            for(int k=0;k<2;++k) {int key=host->binding(HOS_BIND_KEY,button,k);
+                if(key>0 && (GetAsyncKeyState(key)&0x8000))held=true;}
+            int pad=host->binding(HOS_BIND_PAD,button,0);
+            if(pad>=0 && pad<HOS_PAD_N && host->pad_raw && (host->pad_raw()&(1u<<pad)))held=false;
+            if(held){down=true;trigger=button;break;}
+        }
+    }
+    if(!down) {if(was_open && old_screen==screen)pc_wheel_close(ctx,screen);pc_wheel_native_visibility(false,false);was_open=false;finish();return;}
+    if(host->pc_menu_focus)host->pc_menu_focus(screen);
+    const uint64_t widget=pc_read<uint64_t>(screen+0x2b0), generic=pc_read<uint64_t>(widget+0x68);
+    const uint64_t db=pc_read<uint64_t>(pc_read<uint64_t>(0x84c9e0d0));
+    int count=pc_read<int>(db+0x498);
+    if(!widget || !generic || count<1 || count>32) {pc_wheel_native_visibility(false,true);finish();return;}
+    const bool opening=!was_open || old_screen!=screen || old_trigger!=trigger || (int)labels.size()!=count;
+    if(opening) {
+        labels.clear();keys.clear();wheel_page=0;
+        const uint64_t list=pc_guest_call(ctx,0x80a8f690,db,0), entries=pc_read<uint64_t>(db+0x4a0);
+        const uint64_t groups=pc_read<uint64_t>(list+0x10);
+        const int groups_count=pc_read<int>(list+8);
+        for(int i=0;i<count;++i) {
+            const uint64_t pair=pc_read<uint64_t>(entries+i*8);
+            int group=pc_read<int>(pair),variation=pc_read<int>(pair+4);
+            std::string label="Item "+std::to_string(i+1), icon_key;
+            if(group>=0 && group<groups_count && variation>=0 && variation<128) {
+                auto entry=pc_read<uint64_t>(groups+group*8);
+                auto keylist=pc_guest_call(ctx,0x8002a520,entry);
+                auto keyentry=pc_guest_call(ctx,0x80d666a0,keylist,variation);
+                auto key=pc_guest_call(ctx,0x8002a4c0,keyentry);
+                icon_key=pc_item_key(pc_read<uint64_t>(key));
+                label=pc_item_label(pc_read<uint64_t>(key));
             }
-            int pad = host->binding(HOS_BIND_PAD, button, 0);
-            if (pad >= 0 && pad < HOS_PAD_N && host->pad_raw && (host->pad_raw() & (1u << pad)))
-                held = false;
-            if (held) {
-                down = true;
-                trigger = button;
-                break;
-            }
+            labels.push_back(label);keys.push_back(icon_key);
+        }
+        pointer_x=pointer_y=0;pointer_ready=false;
+        last_selected=pc_read<int>(generic+0x4c);changed_at=GetTickCount64();
+        POINT at;RECT rect;
+        if(GetClientRect(app_window(),&rect)) {
+            at={(rect.right-rect.left)/2,(rect.bottom-rect.top)/2};ClientToScreen(app_window(),&at);SetCursorPos(at.x,at.y);
         }
     }
-    if (!down) {
-        was_open = false;
-        finish();
-        return;
+    was_open=true;old_screen=screen;old_trigger=trigger;
+    int x=0,y=0,w=0,h=0,scroll=0;uint32_t pressed=0;
+    if(host->pc_mouse)host->pc_mouse(&x,&y,&w,&h,&pressed,&scroll);
+    const int pages=(count+7)/8;
+    if(scroll)wheel_page=(wheel_page+(scroll<0?1:pages-1))%pages;
+    POINT cursor;RECT rect;
+    if(GetCursorPos(&cursor) && ScreenToClient(app_window(),&cursor) && GetClientRect(app_window(),&rect)) {
+        w=rect.right;h=rect.bottom;x=cursor.x;y=cursor.y;
     }
-    if (host->pc_menu_focus)
-        host->pc_menu_focus(screen);
-    const uint64_t widget = pc_read<uint64_t>(screen + 0x2b0), generic = pc_read<uint64_t>(widget + 0x68);
-    const uint64_t db = pc_read<uint64_t>(pc_read<uint64_t>(0x84c9e0d0));
-    int count = pc_read<int>(db + 0x498);
-    if (!widget || !generic || count < 1 || count > 32) {
-        finish();
-        return;
-    }
-    if (!was_open || old_screen != screen || old_trigger != trigger || (int)labels.size() != count) {
-        labels.clear();
-        keys.clear();
-        wheel_page = 0;
-        const uint64_t list = pc_guest_call(ctx, 0x80a8f690, db, 0), entries = pc_read<uint64_t>(db + 0x4a0);
-        const uint64_t groups = pc_read<uint64_t>(list + 0x10);
-        const int groups_count = pc_read<int>(list + 8);
-        for (int i = 0; i < count; ++i) {
-            const uint64_t pair = pc_read<uint64_t>(entries + i * 8);
-            int group = pc_read<int>(pair), variation = pc_read<int>(pair + 4);
-            std::string label = "Item " + std::to_string(i + 1), icon_key;
-            if (group >= 0 && group < groups_count && variation >= 0 && variation < 128) {
-                auto entry = pc_read<uint64_t>(groups + group * 8);
-                auto keylist = pc_guest_call(ctx, 0x8002a520, entry);
-                auto keyentry = pc_guest_call(ctx, 0x80d666a0, keylist, variation);
-                auto key = pc_guest_call(ctx, 0x8002a4c0, keyentry);
-                icon_key = pc_item_key(pc_read<uint64_t>(key));
-                label = pc_item_label(pc_read<uint64_t>(key));
-            }
-            labels.push_back(label);
-            keys.push_back(icon_key);
-        }
-        POINT at;
-        RECT rect;
-        if (GetClientRect(app_window(), &rect)) {
-            at = {(rect.right - rect.left) / 2, (rect.bottom - rect.top) / 2};
-            ClientToScreen(app_window(), &at);
-            SetCursorPos(at.x, at.y);
+    const uint64_t now=GetTickCount64();
+    if(!pointer_ready){last_x=x;last_y=y;pointer_ready=true;}
+    if(w>0 && h>0)pc_wheel_pointer(pointer_x,pointer_y,float(x-last_x)/h,float(y-last_y)/h,
+                                   opts.pc_wheel_sensitivity/100.f,.42f);
+    last_x=x;last_y=y;
+    pc_wheel_native_visibility(true,false);
+    int selected=pc_read<int>(generic+0x4c);
+    int first=wheel_page*8,n=std::min(8,count-first);
+    const float dx=pointer_x,dy=pointer_y,dead=opts.pc_wheel_deadzone/1000.f;
+    if(w>0 && h>0 && dx*dx+dy*dy>dead*dead) {
+        const float tau=6.28318530718f;
+        float angle=std::atan2(dy,dx)+tau*.25f+tau/(2*n);
+        while(angle<0)angle+=tau;
+        const int wanted=first+(int)(angle/tau*n)%n;
+        if(wanted!=selected) {
+            pc_wheel_select(ctx,widget,generic,wanted);
+            selected=wanted;
         }
     }
-    was_open = true;
-    old_screen = screen;
-    old_trigger = trigger;
-    int x = 0, y = 0, w = 0, h = 0, scroll = 0;
-    uint32_t pressed = 0;
-    if (host->pc_mouse)
-        host->pc_mouse(&x, &y, &w, &h, &pressed, &scroll);
-    const int pages = (count + 7) / 8;
-    if (scroll)
-        wheel_page = (wheel_page + (scroll < 0 ? 1 : pages - 1)) % pages;
-    POINT cursor;
-    RECT rect;
-    if (GetCursorPos(&cursor) && ScreenToClient(app_window(), &cursor) && GetClientRect(app_window(), &rect)) {
-        w = rect.right;
-        h = rect.bottom;
-        x = cursor.x;
-        y = cursor.y;
-    }
-    int selected = pc_read<int>(generic + 0x4c);
-    int first = wheel_page * 8, n = std::min(8, count - first);
-    const float dx = x - w * .5f, dy = y - h * .5f, dead = h * .075f;
-    if (w > 0 && h > 0 && dx * dx + dy * dy > dead * dead) {
-        const float tau = 6.28318530718f;
-        float angle = std::atan2(dy, dx) + tau * .25f + tau / (2 * n);
-        while (angle < 0)
-            angle += tau;
-        const int wanted = first + (int)(angle / tau * n) % n;
-        if (wanted != selected) {
-            pc_guest_call(ctx, 0x83794350, generic, wanted, 1, 0, 1);
-            pc_guest_call(ctx, 0x833e8f50, widget, wanted);
-            selected = wanted;
-        }
-    }
-    next.trigger_button = trigger;
-    next.active = true;
-    next.selected = selected;
-    next.page = wheel_page;
-    next.pages = pages;
-    next.labels = labels;
-    next.keys = keys;
-    finish();
+    pc_wheel_native_visibility(true,false);
+    if(selected!=last_selected){changed_at=now;last_selected=selected;}
+    next.changed_at=changed_at;next.pointer_x=pointer_x;next.pointer_y=pointer_y;
+    next.trigger_button=trigger;next.active=true;next.selected=selected;next.page=wheel_page;next.pages=pages;next.labels=labels;next.keys=keys;finish();
 }
-bool pc_wheel_active() {
-    std::lock_guard lock(pc_wheel_mutex);
-    return pc_wheel_view.active && GetTickCount64() - pc_wheel_stamp.load() < 150;
-}
+bool pc_wheel_active() {std::lock_guard lock(pc_wheel_mutex);return pc_wheel_view.active && GetTickCount64()-pc_wheel_stamp.load()<150;}
 
 const char* key_name(int vk);
 ImTextureData* pc_icon_texture(const std::string& key, ImU32 tint) {
-    const std::string cache_key = key + std::to_string(tint);
-    static std::vector<std::pair<std::string, ImTextureData*>> cache;
-    for (const auto& t : cache)
-        if (t.first == cache_key)
-            return t.second;
-    ImTextureData* tex = nullptr;
+    const std::string cache_key=key+std::to_string(tint);
+    static std::vector<std::pair<std::string,ImTextureData*>> cache;
+    for(const auto& t:cache)if(t.first==cache_key)return t.second;
+    ImTextureData* tex=nullptr;
     // Only keys read from the item database or fixed menu artwork names are accepted.
-    bool safe = !key.empty() && key.size() < 128;
-    for (char c : key)
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'))
-            safe = false;
-    if (safe) {
-        char path[MAX_PATH];
-        game_module_path(path, MAX_PATH);
-        char* slash = strrchr(path, 92);
-        if (!slash)
-            slash = strrchr(path, '/');
-        std::string dir = slash ? std::string(path, slash - path + 1) : "";
-        FILE* file = fopen((dir + "pc-ui/icons/" + key + ".rgba").c_str(), "rb");
-        if (file) {
-            uint32_t wh[2];
-            if (fread(wh, 4, 2, file) == 2 && wh[0] > 0 && wh[0] <= 512 && wh[1] > 0 && wh[1] <= 512) {
-                std::vector<unsigned char> pixels((size_t)wh[0] * wh[1] * 4);
-                if (fread(pixels.data(), 1, pixels.size(), file) == pixels.size()) {
-                    for (size_t i = 0; i < pixels.size(); i += 4) {
-                        pixels[i] = (unsigned)pixels[i] * (tint >> IM_COL32_R_SHIFT & 255) / 255;
-                        pixels[i + 1] = (unsigned)pixels[i + 1] * (tint >> IM_COL32_G_SHIFT & 255) / 255;
-                        pixels[i + 2] = (unsigned)pixels[i + 2] * (tint >> IM_COL32_B_SHIFT & 255) / 255;
-                        pixels[i + 3] = (unsigned)pixels[i + 3] * (tint >> IM_COL32_A_SHIFT & 255) / 255;
+    bool safe=!key.empty() && key.size()<128;
+    for(char c:key)if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'))safe=false;
+    if(safe) {
+        char path[MAX_PATH];game_module_path(path,MAX_PATH);
+        char* slash=strrchr(path,92);if(!slash)slash=strrchr(path,'/');
+        std::string dir=slash?std::string(path,slash-path+1):"";
+        FILE* file=fopen((dir+"pc-ui/icons/"+key+".rgba").c_str(),"rb");
+        if(file){uint32_t wh[2];
+            if(fread(wh,4,2,file)==2 && wh[0]>0 && wh[0]<=512 && wh[1]>0 && wh[1]<=512){
+                std::vector<unsigned char> pixels((size_t)wh[0]*wh[1]*4);
+                if(fread(pixels.data(),1,pixels.size(),file)==pixels.size()){
+                    for(size_t i=0;i<pixels.size();i+=4) {
+                        pixels[i]=(unsigned)pixels[i]*(tint>>IM_COL32_R_SHIFT&255)/255;
+                        pixels[i+1]=(unsigned)pixels[i+1]*(tint>>IM_COL32_G_SHIFT&255)/255;
+                        pixels[i+2]=(unsigned)pixels[i+2]*(tint>>IM_COL32_B_SHIFT&255)/255;
+                        pixels[i+3]=(unsigned)pixels[i+3]*(tint>>IM_COL32_A_SHIFT&255)/255;
                     }
-                    tex = IM_NEW(ImTextureData)();
-                    tex->Create(ImTextureFormat_RGBA32, wh[0], wh[1]);
-                    memcpy(tex->GetPixels(), pixels.data(), pixels.size());
-                    tex->UseColors = true;
-                    ImGui::RegisterUserTexture(tex);
+                    tex=IM_NEW(ImTextureData)();tex->Create(ImTextureFormat_RGBA32,wh[0],wh[1]);
+                    memcpy(tex->GetPixels(),pixels.data(),pixels.size());tex->UseColors=true;ImGui::RegisterUserTexture(tex);
                 }
-            }
-            fclose(file);
+            }fclose(file);
         }
     }
-    cache.emplace_back(cache_key, tex);
-    return tex;
+    cache.emplace_back(cache_key,tex);return tex;
 }
-void pc_art(ui::Ctx& c, const std::string& key, ImVec2 center, float size, ImU32 tint = IM_COL32_WHITE) {
-    auto* tex = pc_icon_texture(key, tint);
-    if (!tex)
-        return;
-    float w = size, h = size;
-    if (tex->Width > tex->Height)
-        h = size * tex->Height / tex->Width;
-    else
-        w = size * tex->Width / tex->Height;
-    c.d->AddImage(tex->GetTexRef(), ImVec2(center.x - w * .5f, center.y - h * .5f),
-                  ImVec2(center.x + w * .5f, center.y + h * .5f), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE);
+void pc_art(ui::Ctx& c,const std::string& key,ImVec2 center,float size,ImU32 tint=IM_COL32_WHITE) {
+    auto* tex=pc_icon_texture(key,tint);if(!tex)return;
+    float w=size,h=size;
+    if(tex->Width>tex->Height)h=size*tex->Height/tex->Width;else w=size*tex->Width/tex->Height;
+    c.d->AddImage(tex->GetTexRef(),ImVec2(center.x-w*.5f,center.y-h*.5f),ImVec2(center.x+w*.5f,center.y+h*.5f),ImVec2(0,0),ImVec2(1,1),IM_COL32_WHITE);
 }
 void pc_wheel_draw(ui::Ctx& c) {
-    PcWheelView v;
-    {
-        std::lock_guard lock(pc_wheel_mutex);
-        v = pc_wheel_view;
-    }
-    if (!v.active || v.labels.empty() || GetTickCount64() - pc_wheel_stamp.load() >= 150)
-        return;
-    const float tau = 6.28318530718f, scale = c.h / 1080.f, cx = c.w * .5f, cy = c.h * .51f;
-    const float inner = 106 * scale, outer = 330 * scale;
-    const auto ink = ui::kInkBright;
-    c.d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(c.w, c.h), ui::rgba(41, 32, 22), ui::rgba(41, 32, 22),
-                                 ui::rgba(18, 15, 11), ui::rgba(18, 15, 11));
-    c.d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(c.w, 78 * scale), ui::kBannerTop, ui::kBannerTop, ui::kBanner,
-                                 ui::kBanner);
-    c.d->AddLine(ImVec2(0, 80 * scale), ImVec2(c.w, 80 * scale), ui::kBannerEdge, 3 * scale);
-    ui::text_mid_centre(c, c.f.heading, 38 * scale, cx, 40 * scale, ui::kBannerInk, "Item selection");
-    c.d->AddCircle(ImVec2(cx, cy), outer + 12 * scale, ui::rgba(153, 125, 77, 180), 128, 1.5f * scale);
-    c.d->AddCircle(ImVec2(cx, cy), inner - 3 * scale, ui::rgba(153, 125, 77, 120), 96, 1.5f * scale);
-    const int first = v.page * 8, n = std::min(8, (int)v.labels.size() - first);
-    for (int i = 0; i < n; ++i) {
-        const bool selected = v.selected == first + i;
-        const float center = -tau * .25f + tau * i / n, a = center - tau / (2 * n) + .014f,
-                    b = center + tau / (2 * n) - .014f;
-        c.d->PathClear();
-        for (int j = 0; j <= 24; ++j) {
-            float t = a + (b - a) * j / 24;
-            c.d->PathLineTo(ImVec2(cx + outer * std::cos(t), cy + outer * std::sin(t)));
+    PcWheelView v; { std::lock_guard lock(pc_wheel_mutex); v=pc_wheel_view; }
+    if (!v.active || v.labels.empty() || GetTickCount64()-pc_wheel_stamp.load()>=150) return;
+    const float tau=6.28318530718f, s=c.h/1080.f, cx=c.w*.5f, cy=c.h*.5f;
+    const ImVec2 centre(cx,cy);
+    const int first=v.page*8, n=std::min(8,(int)v.labels.size()-first);
+    if (n<1) return;
+    const float radius=252*s, card=(n>6 ? 158.f : 180.f)*s, inner=105*s;
+    // The world remains visible, like the game's selector. Its own textured
+    // backings and curled frames carry the design rather than a settings banner.
+    c.d->AddRectFilled(ImVec2(0,0),ImVec2(c.w,c.h),ui::rgba(8,12,12,45));
+    c.d->AddCircle(centre,radius,ui::rgba(208,191,144,42),128,1.f*s);
+    c.d->AddCircle(centre,inner+9*s,ui::rgba(208,191,144,65),96,1.f*s);
+    auto label=[&](const char* text,float px,float x,float y,ImU32 color,ImFont* font=nullptr) {
+        if(!font)font=c.f.body;
+        ui::text_mid_centre(c,font,px,x+1.5f*s,y+2*s,ui::rgba(0,0,0,220),text);
+        ui::text_mid_centre(c,font,px,x,y,color,text);
+    };
+    for (int i=0;i<n;++i) {
+        const int index=first+i;
+        const bool selected=v.selected==index;
+        const int amount=index<(int)v.keys.size() ? pc_wheel_quantity(v.keys[index]) : -1;
+        const bool empty=amount==0;
+        const float pulse=selected && opts.pc_wheel_feedback ? std::max(0.f,1.f-float(GetTickCount64()-v.changed_at)/180.f) : 0.f;
+        const float angle=-tau*.25f+tau*i/n;
+        const ImVec2 at(cx+radius*std::cos(angle),cy+radius*std::sin(angle));
+        const float size=card*(selected ? 1.09f+.035f*pulse : 1.f);
+        // A restrained radial highlight points at the selected tile.
+        if (selected) {
+            const float a=angle-tau/(2*n)+.035f,b=angle+tau/(2*n)-.035f;
+            c.d->PathClear();
+            for (int j=0;j<=24;++j) {float t=a+(b-a)*j/24; c.d->PathLineTo(ImVec2(cx+(radius+card*.48f)*std::cos(t),cy+(radius+card*.48f)*std::sin(t)));}
+            for (int j=24;j>=0;--j) {float t=a+(b-a)*j/24; c.d->PathLineTo(ImVec2(cx+(inner+15*s)*std::cos(t),cy+(inner+15*s)*std::sin(t)));}
+            c.d->PathFillConcave(ui::rgba(216,192,126,25+int(25*pulse)));
+            if(pulse>0)c.d->AddCircle(at,size*.51f,ui::rgba(255,245,207,int(90*pulse)),64,1.5f*s);
+            pc_art(c,"SelectItemBaseGlow_00",at,size*1.20f,ui::rgba(255,242,185));
         }
-        for (int j = 24; j >= 0; --j) {
-            float t = a + (b - a) * j / 24;
-            c.d->PathLineTo(ImVec2(cx + inner * std::cos(t), cy + inner * std::sin(t)));
+        pc_art(c,"SelectItemBase_00",at,size,selected?ui::rgba(178,164,120,238):ui::rgba(90,83,65,225));
+        pc_art(c,"SelectItemBase_01",at,size,selected?ui::rgba(255,250,223):ui::rgba(195,185,150,205));
+        if (selected) {
+            pc_art(c,"SelectItemBase_01",at,size,ui::rgba(255,250,223,170));
+            const float edge=size*.414f;
+            c.d->AddRect(ImVec2(at.x-edge,at.y-edge),ImVec2(at.x+edge,at.y+edge),empty?ui::rgba(202,125,111,220):ui::rgba(232,249,255,245),1*s,0,2.f*s);
         }
-        c.d->PathFillConcave(selected ? ui::rgba(85, 65, 39, 235) : ui::rgba(37, 30, 22, 230));
-        float rr = 220 * scale, card = (n > 6 ? 143.f : 180.f) * scale;
-        ImVec2 at(cx + rr * std::cos(center), cy + rr * std::sin(center));
-        if (selected)
-            pc_art(c, "SelectItemBaseGlow_00", at, card + 25 * scale, ui::rgba(255, 240, 191));
-        pc_art(c, "SelectItemBase_00", at, card, selected ? ui::rgba(187, 134, 55) : ui::rgba(82, 63, 39));
-        pc_art(c, "SelectItemBase_01", at, card, selected ? ui::rgba(255, 244, 209) : ui::rgba(207, 178, 125));
-        if (selected)
-            c.d->AddRect(ImVec2(at.x - card * .5f, at.y - card * .5f), ImVec2(at.x + card * .5f, at.y + card * .5f),
-                         ui::rgba(251, 247, 229), 2 * scale, 3.5f * scale);
-        if (first + i < (int)v.keys.size())
-            pc_art(c, v.keys[first + i], at, card * .87f);
-        ui::text_mid_centre(c, c.f.heading, (n > 6 ? 17.f : 22.f) * scale, at.x, at.y + card * .5f + 23 * scale, ink,
-                            v.labels[first + i].c_str());
+        if (index<(int)v.keys.size()) pc_art(c,v.keys[index],at,size*.87f,empty?ui::rgba(139,132,120,135):IM_COL32_WHITE);
+        if(amount>=0) {
+            const std::string text=std::to_string(amount);
+            const float px=31*s, x=at.x+size*.33f, y=at.y+size*.29f, stroke=1.8f*s;
+            for(ImVec2 offset:{ImVec2(-stroke,0),ImVec2(stroke,0),ImVec2(0,-stroke),ImVec2(0,stroke)})
+                ui::text_mid_right(c,c.f.heading,px,x+offset.x,y+offset.y,ui::rgba(0,0,0,250),text.c_str());
+            ui::text_mid_right(c,c.f.heading,px,x,y,empty?ui::rgba(255,91,76):(selected?ui::rgba(117,255,90):ui::rgba(255,250,230)),text.c_str());
+        }
+        if (selected) {
+            const float r=inner+20*s;
+            ImVec2 tip(cx+(r+10*s)*std::cos(angle),cy+(r+10*s)*std::sin(angle));
+            ImVec2 a(cx+r*std::cos(angle)+6*s*std::sin(angle),cy+r*std::sin(angle)-6*s*std::cos(angle));
+            ImVec2 b(cx+r*std::cos(angle)-6*s*std::sin(angle),cy+r*std::sin(angle)+6*s*std::cos(angle));
+            c.d->AddTriangleFilled(tip,a,b,ui::rgba(255,241,191,220));
+        }
     }
-    c.d->AddCircleFilled(ImVec2(cx, cy), inner - 6 * scale, ui::rgba(28, 23, 17), 96);
-    ui::text_mid_centre(c, c.f.heading, 24 * scale, cx, cy - 18 * scale, ink, "Select item");
-    int key = host && host->binding ? host->binding(HOS_BIND_KEY, v.trigger_button, 0) : 'R';
-    std::string hint = "Release " + std::string(key_name(key)) + " to equip";
-    ui::text_mid_centre(c, c.f.body, 15 * scale, cx, cy + 22 * scale, ui::kSoft, hint.c_str());
-    if (v.selected >= 0 && v.selected < (int)v.labels.size())
-        ui::text_mid_centre(c, c.f.heading, 35 * scale, cx, cy + outer + 62 * scale, ink, v.labels[v.selected].c_str());
-    if (v.pages > 1) {
-        std::string p = "Mouse wheel: page " + std::to_string(v.page + 1) + " / " + std::to_string(v.pages);
-        ui::text_mid_centre(c, c.f.body, 18 * scale, cx, cy + outer + 104 * scale, ui::kSoft, p.c_str());
+    const float pointer_distance=std::sqrt(v.pointer_x*v.pointer_x+v.pointer_y*v.pointer_y);
+    if(pointer_distance>=opts.pc_wheel_deadzone/1000.f) {
+        const float distance=std::min(pointer_distance*c.h,radius+card*.5f);
+        c.d->AddCircleFilled(ImVec2(cx+v.pointer_x/pointer_distance*distance,cy+v.pointer_y/pointer_distance*distance),3*s,ui::rgba(255,246,210,190),16);
+    }
+    c.d->AddCircleFilled(centre,inner,ui::rgba(15,20,19,200),96);
+    c.d->AddCircle(centre,inner,ui::rgba(210,194,149,120),96,1.2f*s);
+    label("Select item",18*s,cx,cy-65*s,ui::rgba(224,219,201));
+    const bool selected_empty=v.selected>=0 && v.selected<(int)v.keys.size() && pc_wheel_quantity(v.keys[v.selected])==0;
+    if (v.selected>=0 && v.selected<(int)v.keys.size()) pc_art(c,v.keys[v.selected],ImVec2(cx,cy-5*s),97*s,selected_empty?ui::rgba(139,132,120,135):IM_COL32_WHITE);
+    if(selected_empty)label("Empty",15*s,cx,cy+43*s,ui::rgba(255,110,94));
+    const int key=host&&host->binding?host->binding(HOS_BIND_KEY,v.trigger_button,0):'R';
+    const std::string hint="Release "+std::string(key_name(key))+" to equip";
+    label(hint.c_str(),16*s,cx,cy+66*s,ui::rgba(240,235,216));
+    if (v.selected>=0 && v.selected<(int)v.labels.size()) {
+        const char* name=v.labels[v.selected].c_str();
+        const float width=620*s;
+        const float px=ui::fit_px(29*s,18*s,.5f*s,width,[&](float p){return ui::size_of(c.f.heading,p,name).x;});
+        label(name,px,cx,cy+radius+card*.62f+34*s,ui::rgba(255,250,232),c.f.heading);
+    }
+    if (v.pages>1) {
+        const std::string page="Mouse wheel   "+std::to_string(v.page+1)+" / "+std::to_string(v.pages);
+        label(page.c_str(),17*s,cx,cy+radius+card*.62f+69*s,ui::rgba(218,211,185));
     }
 }
+
+
 extern int sprint_toggle_key;
 void pc_cancel_toggle();
 void pc_prompt_input_tick() {
@@ -5478,6 +5584,15 @@ void draw_startup(ui::Ctx& c) {
 }
 
 } // namespace
+int menu_pc_wheel_block() { return pc_wheel_key_block.load(); }
+int menu_pc_wheel_cursor() {
+    return opts.item_wheels && opts.pc_controls && !open_now.load() && GetForegroundWindow()==app_window() &&
+           !(host && host->pad_raw && host->pad_raw()) && pc_wheel_active();
+}
+int menu_pc_wheel_phase() {
+    auto* data=host && host->pc_controls ? host->pc_controls() : nullptr;
+    return opts.item_wheels && opts.pc_controls && !open_now.load() && data && !(host->pad_raw && host->pad_raw()) ? __atomic_load_n(&data->wheel_native_hidden,__ATOMIC_ACQUIRE) : 0;
+}
 
 void startup_fade_to(float f) { startup_fade.store(f, std::memory_order_relaxed); }
 

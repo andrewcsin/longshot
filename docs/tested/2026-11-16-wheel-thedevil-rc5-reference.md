@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-16 | v3.0.0-rc.5 + all-in-one-live-tap-cursor-rc5-20261116 (reference implementation, not the refreshed PR branch) | Windows 11 | RTX 4070 SUPER / unknown | i7-14700F / 16 GB | PC wheel enabled, tap cycle, native HDR and DLSS 5 | Hyrule Field, stationary; Q/R tap and hold, mouse selection | rc5-reference: 11 sampled tap presents retained world rendering with no native selector ownership; R advanced and Q returned; cursor hidden in 10 active-wheel samples; closing captures had no dark outlier. Exact current-main port and Linux runtime remain untested. |

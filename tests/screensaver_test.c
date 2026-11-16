@@ -122,6 +122,8 @@ static void pointer_update(HWND w, uint32_t pressed, int wheel) {
     pointer_updates++;
 }
 static int menu_open;
+enum { HOS_OPT_PC_WHEEL_CURSOR=1346568195 };
+static int rx_option(int id,int fallback) { (void)id;return fallback; }
 static BOOL TrackMouseEvent(TRACKMOUSEEVENT *t) { (void)t; unexpected(); return FALSE; }
 static HWND GetCapture(void) { unexpected(); return NULL; }
 static BOOL ReleaseCapture(void) { unexpected(); return FALSE; }

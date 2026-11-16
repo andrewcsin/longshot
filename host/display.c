@@ -12,6 +12,7 @@
    wheel for that menu (hos_mouse_game_pointer). */
 #include "hos.h"
 void hos_input_clear_toggles(void);
+int rx_option(int id, int otherwise);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,6 +79,7 @@ static volatile LONG gm_shown = 1, gm_mx = -1, gm_my = -1;
 static volatile LONG64 gm_mouse_ns;
 static void gm_mouse_used(void) { InterlockedExchange64(&gm_mouse_ns, (LONG64)hos_now_ns()); InterlockedExchange(&gm_shown, 1); }
 static int gm_cursor_shown(void) {
+    if (!menu_open && rx_option(HOS_OPT_PC_WHEEL_CURSOR, 0)) return 0;
     if (gm_shown && hos_player_input_ns() > InterlockedCompareExchange64(&gm_mouse_ns, 0, 0)) InterlockedExchange(&gm_shown, 0);
     return (int)gm_shown;
 }
@@ -311,6 +313,7 @@ void hos_display_paste(void) {
 static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_MOUSEMOVE: {
+        if (!menu_open && rx_option(HOS_OPT_PC_WHEEL_CURSOR, 0)) gm_cursor_off(w);
         if (mouse_captured) return 0;
         gm_mouse_moved(w);
         if (!pointer_tracking) {

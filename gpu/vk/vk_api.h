@@ -15,7 +15,7 @@ extern "C" {
 #endif
 
 #define MKWVK_API_VERSION 26
-enum { HOS_OPT_PC_CONTROLS = 0x50430001, HOS_OPT_PC_WHEEL_BLOCK, HOS_OPT_PC_WHEEL_CURSOR };
+enum { HOS_OPT_PC_CONTROLS = 1346568193, HOS_OPT_PC_WHEEL_BLOCK, HOS_OPT_PC_WHEEL_CURSOR };
 enum { HOS_OPT_ITEM_WHEEL = 60 };
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA, HOS_OPT_CHEAT_SPEED };
 /* (longshot) the Gameplay tab's Text size (host/oot_text_size.c): 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% */
@@ -143,6 +143,7 @@ enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
 typedef struct MkwVkPcControls {
     int32_t hold_key, roll_key, toggle_key;
     int32_t toggle_previous, toggle_latch, roll_previous, controller;
+    int32_t wheel_native_hidden; /* 0 native, 1 held, 2 closing; atomic. */
 } MkwVkPcControls;
 
 typedef struct MkwVkHost {

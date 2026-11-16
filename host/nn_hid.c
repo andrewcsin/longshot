@@ -1081,8 +1081,9 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
             player_used();
     }
     binds_load();   /* (the keys: key_default's, or longshot_options.ini's; the mouse's buttons once its capture is known) */
+    const uint32_t pc_wheel_block = (uint32_t)rx_option(HOS_OPT_PC_WHEEL_BLOCK, 0);
     for (int i = 0; i < HOS_SW_N; i++)
-        if (bound_down(i, 0)) *buttons |= 1ULL << i, player_used();
+        if (!(pc_wheel_block & (1u << i)) && bound_down(i, 0)) *buttons |= 1ULL << i, player_used();
     int32_t mouse[4] = {0};
     /* the mouse's motion: the camera itself (mouse_native.c) with the menu's Mouse camera on Native, else the right
        stick; also the stick while the game does not give the camera free control (a menu, a lock-on, the pause menu,
@@ -1111,7 +1112,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     mouse_buttons_arm(captured);
     if (captured)
         for (int i = 0; i < HOS_SW_N; i++)
-            if (bound_down(i, 1)) *buttons |= 1ULL << i;
+            if (!(pc_wheel_block & (1u << i)) && bound_down(i, 1)) *buttons |= 1ULL << i;
     /* (the left stick's and the camera's keys: WASD and the arrows or IJKL by default; the movement keys tilt the stick
        less while Link walks: walk_held) */
     const int walk = walk_held(bound_down(HOS_KEY_WALK, captured), !rx_option(1, 0), rx_option(HOS_OPT_WALK_MODE, 0) == 1);
@@ -1160,6 +1161,8 @@ static void npad_states(Ctx *c) {
         }
     }
     if (connected) {
+        void rx_pc_menu_tick(void *ctx, uint64_t screen);
+        rx_pc_menu_tick(c, hos_oc_wait ? UINT64_MAX : 0); /* The instrument retains its native note bindings. */
         read_input(&buttons, &taps, stick);
         uint64_t axes = 0;
         uint64_t flight = 0;

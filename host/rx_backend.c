@@ -14,6 +14,7 @@
 #include "audio_output_devices.h"
 #include "pc_controls.h"
 int hos_sdl_pads(uint64_t*,int32_t*);
+uint32_t hos_pad_raw(void);
 
 /* the stand-ins when there is no Vulkan back end (host/rx_nowgpu.c, host/posix/linux_stubs.c) */
 int wgr_start(void *hwnd);

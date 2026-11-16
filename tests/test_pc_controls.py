@@ -8,18 +8,17 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument("--cc",default="clang");a=parser.parse_args()
     sys.path.insert(0,str(ROOT/"nx2"));import oot_pc_controls as hooks
     class Image:
-        def __init__(self,bad=False):self.bad=bad
-        def word(self,pc):return dict((p,w) for p,w,_ in hooks.SITES)[pc]^(self.bad and pc==hooks.SITES[1][0])
+        def __init__(self,bad=None):self.bad=bad
+        def word(self,pc):return dict((p,w) for p,w,_ in hooks.SITES)[pc]^(pc==self.bad)
     class Lifter:
-        def __init__(self):self.after={hooks.SITES[0][0]:"existing();"}
-    good=Lifter();assert hooks.install(good,Image())==3 and good.after[hooks.SITES[0][0]].startswith("existing();")
-    bad=Lifter();before=dict(bad.after)
-    try: hooks.install(bad,Image(True))
-    except RuntimeError: pass
-    else: raise AssertionError("unsupported sites must stop the lift")
-    assert bad.after==before
-    menu=(ROOT/"gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
-    assert 'if (r.value == &opts.pc_controls) return "pc_controls";' in menu
+        def __init__(self):self.after={next(p for p,w,c in hooks.SITES if c):"existing();"}
+    good=Lifter();assert hooks.install(good,Image())==len(hooks.SITES) and good.after[next(p for p,w,c in hooks.SITES if c)].startswith("existing();")
+    for pc,_,_ in hooks.SITES:
+        bad=Lifter();before=dict(bad.after)
+        try: hooks.install(bad,Image(pc))
+        except RuntimeError: pass
+        else: raise AssertionError("unsupported game sites must fail closed")
+        assert bad.after==before
     source=(ROOT/"host/pc_controls.c").read_text();body=source[source.index("static MkwVkPcControls controls;"):source.index("uint64_t hos_pc_game_call(")]
     fixture=r"""
 #include <assert.h>

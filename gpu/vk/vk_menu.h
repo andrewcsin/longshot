@@ -10,6 +10,8 @@ namespace mkwvk {
 // (out of the box every feature is off: what the game does on its own. The ini beside the executable keeps a player's choices)
 struct Options {
     int item_wheels = 0; // (longshot) Opt-in mouse selectors; needs PC keyboard controls.
+    int pc_wheel_quick = 1, pc_wheel_hold_ms = 180, pc_wheel_deadzone = 75;
+    int pc_wheel_sensitivity = 100, pc_wheel_feedback = 1;
     int pc_controls = 0; // (longshot) Opt-in keyboard actions and HUD labels.
     int framegen = 0;     // made frames: 0 off, 1 Auto (to the display's refresh), or 2 to 8 times the game's frames
     int framegen_by = 0;  // (longshot) who makes them at 2x and up: 0 DLSS FG (NVIDIA DLSS Frame Generation), 1 Built-in FG

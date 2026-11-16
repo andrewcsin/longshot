@@ -60,6 +60,10 @@
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
+int menu_pc_wheel_phase();
+int menu_pc_wheel_block();
+int menu_pc_wheel_cursor();
+extern std::atomic<int64_t> world_drawn_at;
 extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie networks left out, issue 109)
 int64_t presents_now;   // (the presents so far, for SlowWatch)
 void hang_watch_start();   // (EvilOOT, vk_hangdump.cpp: RX_VK_HANG_DUMP)
@@ -4363,6 +4367,65 @@ void image_barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkIma
     vkCmdPipelineBarrier2(cmd, &d);
 }
 
+// (longshot) The native quick-select background can present a nearly black last
+// closing frame before world drawing resumes. Hold its last open picture through
+// that transition only; never infer a flash from scene brightness.
+struct PcWheelPicture {
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation allocation = nullptr;
+    uint32_t width = 0, height = 0;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    uint64_t last_value = 0;
+    int phase = 0, world_frames = 0;
+    int64_t released_at = 0;
+    bool valid = false, holding = false;
+} pc_wheel_picture;
+void pc_wheel_present_picture(VkCommandBuffer cmd, Texture* tex, uint64_t value) {
+    auto& p = pc_wheel_picture;
+    const int phase = menu_pc_wheel_phase();
+    if (!phase || !tex) {
+        p.phase=0; p.valid=p.holding=false;
+        if (p.image && completed()>=p.last_value) {
+            destroy_image(p.image,p.allocation); p.image=VK_NULL_HANDLE;
+        }
+        return;
+    }
+    if (p.image && (p.width!=tex->width || p.height!=tex->height || p.format!=tex->format)) {
+        p.valid=p.holding=false;
+        if (completed()<p.last_value) return; // Resize fails open until the old copy is retired.
+        destroy_image(p.image,p.allocation); p.image=VK_NULL_HANDLE;
+    }
+    if (!p.image && phase==1) {
+        VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ci.imageType=VK_IMAGE_TYPE_2D; ci.format=tex->format;
+        ci.extent={tex->width,tex->height,1}; ci.mipLevels=ci.arrayLayers=1;
+        ci.samples=VK_SAMPLE_COUNT_1_BIT;
+        ci.usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (!create_image(ci,p.image,p.allocation)) return;
+        p.width=tex->width; p.height=tex->height; p.format=tex->format;
+        image_barrier(cmd,p.image,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL);
+    }
+    if (phase==2 && p.phase==1 && p.valid) {
+        p.holding=true; p.released_at=presents; p.world_frames=0;
+    }
+    p.phase=phase;
+    if (phase==1) { p.holding=false; p.world_frames=0; }
+    if (p.holding) {
+        p.world_frames=world_drawn_at.load(std::memory_order_relaxed)==presents ? p.world_frames+1 : 0;
+        if (p.world_frames>=3 || presents-p.released_at>=120) p.holding=false;
+    }
+    if (!p.image || (phase!=1 && !p.holding)) return;
+    image_barrier(cmd,tex->image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
+    image_barrier(cmd,p.image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
+    const VkImageCopy region{{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},
+                            {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{p.width,p.height,1}};
+    const VkImage from=p.holding ? p.image : tex->image;
+    const VkImage to=p.holding ? tex->image : p.image;
+    vkCmdCopyImage(cmd,from,VK_IMAGE_LAYOUT_GENERAL,to,VK_IMAGE_LAYOUT_GENERAL,1,&region);
+    image_barrier(cmd,to,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
+    p.last_value=value; if(phase==1)p.valid=true;
+}
+
 // A completed capture copy must also be made available in the host memory domain.
 void capture_host_read_barrier(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize bytes) {
     VkBufferMemoryBarrier2 b{};
@@ -5015,6 +5078,7 @@ void do_present(const nvn_tex* t, const int crop[4]) {
                  t ? t->d.width : 0, t ? t->d.height : 0, t ? t->d.format : 0,
                  tex ? (tex->gpu_written ? "rendered" : "never rendered") : "no image");
         if (tex) src = tex->image, sw = tex->width, sh = tex->height;
+        pc_wheel_present_picture(r.cmd,tex,value);
         // (the Insert menu's HDR set to Native: the game, told its display is HDR10, presents PQ codes in RGB10A2 (vk
         // A2B10G10R10); that picture goes to the HDR10 swapchain as PQ, not through the SDR-to-HDR expansion. Told by the format
         // the game presents, the one its view is made in (direct_view below), not by the cached image's: images are shared by
@@ -6970,6 +7034,8 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.pc_menu_tick = pc_menu_tick;
     t.option = [](int id) -> int {
         if (id == HOS_OPT_PC_CONTROLS) return opts.pc_controls;
+        if (id == HOS_OPT_PC_WHEEL_BLOCK) return menu_pc_wheel_block();
+        if (id == HOS_OPT_PC_WHEEL_CURSOR) return menu_pc_wheel_cursor();
         if (id == HOS_OPT_ITEM_WHEEL) return opts.item_wheels;   // (3: the fixed path's scale in 1/10000, vk_menu.cpp; DLAA: full scale, vk_dlss.cpp)
         if (id == 11) return opts.stick_dead_zone;
         if (id == HOS_OPT_WALK_MODE) return opts.walk_mode;

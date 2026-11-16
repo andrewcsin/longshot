@@ -165,6 +165,44 @@ int main() {
             CHECK("a pane's ray stops outside its bounds when they are wider than its disc", re::make_pane(big, t, eye, 1, eb) == re::kTaken && near(eb.stop, 0.75f) && near(eb.radius, e.radius) &&
                   near(re::gpu_light(eb).quad[1], 0.75f) && re::gpu_light(eb).quad[2] == 2.0f);
         }
+        {   // (a window: the same pane of a program whose colour depends on the view: an area light facing outward along its own winding normal, whatever the camera)
+            re::PaneDraw win = w;
+            win.view = true;
+            re::Emitter ew;
+            const float behind[3] = {3.5f, 102.5f, 12.0f}, front[3] = {3.5f, 102.5f, 25.0f};   // (the camera behind the pane and in front of it)
+            CHECK("a view-dependent program's flat pane is a window", re::make_pane(win, t, eye, 0x7b79f7353d5c033dull, ew) == re::kTaken && ew.kind == re::kWindow && ew.flat &&
+                  std::string(re::kind_name(ew.kind)) == "window");
+            re::Emitter eb, ef;
+            CHECK("it is the same light from either side of the pane: the camera is not in it", re::make_pane(win, t, behind, 1, eb) == re::kTaken && re::make_pane(win, t, front, 1, ef) == re::kTaken &&
+                  near(eb.normal[2], 1.0f) && near(ef.normal[2], 1.0f) && near(eb.colour[0], ef.colour[0]) && near(eb.range, ef.range) && near(eb.place[2], ef.place[2]) && eb.key == ef.key);
+            CHECK("its radiance, range and area are the pane's of the same colour", near(ew.colour[0], e.colour[0]) && near(ew.range, e.range) && near(ew.area, e.area) && near(ew.stop, e.stop));
+            CHECK("a window and a pane at one place are two lights (the keys name the kind)", ew.key != e.key);
+            const rl::GpuLight gw = re::gpu_light(ew);
+            CHECK("its record is an area of ours marked 4 (the Lamps picture's yellow)", gw.type == rl::kTypeArea && near(gw.direction[2], 1.0f) && near(gw.quad[0], 1.0f) && gw.quad[2] == 4.0f && re::marker_kind(ew) == 4);
+            CHECK("a window's weight and strength are the pane's", near(re::weight(ew), 1.0f) && near(re::strength(ew), 0.5f) && re::is_pane(ew) && !re::is_pane(re::Emitter{}));
+            re::PaneDraw closed_view = win;
+            closed_view.surface = {};
+            const float cube[8][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+            const int tri[12][3] = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4}, {2, 3, 7}, {2, 7, 6}, {0, 4, 7}, {0, 7, 3}, {1, 2, 6}, {1, 6, 5}};
+            for (const auto& q : tri) closed_view.surface.add(cube[q[0]], cube[q[1]], cube[q[2]]);
+            closed_view.surface.finish();
+            re::Emitter ec;
+            CHECK("a closed object of a view-dependent program is no window", re::make_pane(closed_view, t, eye, 1, ec) == re::kTaken && ec.kind != re::kWindow);
+            re::List list;
+            re::Stats stats;
+            list.note(1, ew, stats);
+            list.note(1, e, stats);
+            CHECK("the list counts its windows", list.count_kind(re::kWindow) == 1 && list.count_kind(re::kPane) == 1 && list.size() == 2);
+            re::Row row;
+            row.e = ew, row.strength = 0.5f;
+            const std::string line = re::format_light(2, row);
+            CHECK("the list's line says window, with its normal", line.find("kind=window prog=7b79f7353d5c033d") != std::string::npos && line.find("normal=0.00,0.00,1.00") != std::string::npos && line.find("(closed)") == std::string::npos);
+            re::ProgramTable table;
+            table.add(0x7b79f7353d5c033dull, "window", re::kTaken, true);
+            table.add(0x7b79f7353d5c033dull, "window", re::kDim);
+            CHECK("the program's row is a window's, with its refusals", re::format_program(table.rows()[0]).find("program 7b79f7353d5c033d (window): 2 draws, 1 gave a light (1 new") != std::string::npos &&
+                  re::format_program(table.rows()[0]).find("dim 1") != std::string::npos);
+        }
         CHECK("its range is where L A / (d^2 + A) = cutoff: sqrt(0.5 / 0.02 - 1) = 4.9", near(e.range, std::sqrt(24.0f), 1e-3f));
         const rl::GpuLight g = re::gpu_light(e);
         CHECK("its record is an area of ours", g.type == rl::kTypeArea && g.origin == rl::kOriginEmitter && near(g.direction[2], 1.0f) && near(g.quad[0], 1.0f) && near(g.colour[0], 0.5f));
@@ -526,6 +564,8 @@ int main() {
         float c[3];
         rs::mark_colour(3, c);
         CHECK("a glass is magenta, bright", c[0] == rs::kMarkValue && c[1] == 0.0f && c[2] == rs::kMarkValue);
+        rs::mark_colour(4, c);
+        CHECK("a window is yellow, bright", c[0] == rs::kMarkValue && c[1] == rs::kMarkValue && c[2] == 0.0f);
         rs::mark_colour(9, c);
         CHECK("an unknown kind is white", c[0] == c[1] && c[1] == c[2]);
         CHECK("the shader's flags with marks", rs::lamp_flags(0, rs::kShowAll, true) == 8 && rs::lamp_flags(1, rs::kShowEmitters, true) == 13);

@@ -5,7 +5,7 @@
 // The full list (RX_VK_RT_EMITTER_LIST=<n>, or `list=<n>` in the lamp shadows' control file RX_VK_RT_LAMPS_CTL; 0 none): every n-th frame the passes' list is made
 // in, a head line and one line a held light (see format_light), the given ones first, most important first:
 //   vk: rt emitters: list frame <f>: <n> lights held, <g> given to the passes (<slots> slots), <l> left out, <a> with a game lamp, <m> merged, camera <x y z>
-//   vk: rt emitters: light <i> kind=<bulb|pane|glass> prog=<key> place=<x,y,z> radius=<m> range=<m> colour=<r,g,b> stop=<m> [area= normal=] src=<game|texture> gpu=<yes|no (...)> imp=<x>
+//   vk: rt emitters: light <i> kind=<bulb|pane|window|glass> prog=<key> place=<x,y,z> radius=<m> range=<m> colour=<r,g,b> stop=<m> [area= normal=] src=<game|texture> gpu=<yes|no (...)> imp=<x>
 // The table of programs (format_program, with the status line, every 600 frames): for each program looked at, how many draws it had, how many gave a light
 // (new, merged with another draw of the frame, or carried), and how many were refused, by reason.
 #pragma once
@@ -40,14 +40,14 @@ inline std::string format_light(uint32_t index, const Row& row) {
     const Emitter& e = row.e;
     char b[760];
     int n = std::snprintf(b, sizeof b, "vk: rt emitters: light %u kind=%s%s prog=%016llx place=%.3f,%.3f,%.3f radius=%.3f range=%.2f colour=%.4g,%.4g,%.4g stop=%.3f src=%s gpu=%s str=%.4g", index,
-                          kind_name(e.kind), e.kind == kPane && !e.flat ? "(closed)" : "", static_cast<unsigned long long>(e.program), static_cast<double>(e.place[0]),
+                          kind_name(e.kind), is_pane(e) && !e.flat ? "(closed)" : "", static_cast<unsigned long long>(e.program), static_cast<double>(e.place[0]),
                           static_cast<double>(e.place[1]), static_cast<double>(e.place[2]), static_cast<double>(e.radius), static_cast<double>(e.range), static_cast<double>(e.colour[0]),
                           static_cast<double>(e.colour[1]), static_cast<double>(e.colour[2]), static_cast<double>(std::max(e.stop, e.radius)), e.textured ? "texture-share" : "game",
                           fate_name(row.fate), static_cast<double>(row.strength));
     if (n > 0 && static_cast<size_t>(n) < sizeof b && e.kind != kBulb)
         n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " area=%.3f bound=%.3f shown=%.4g,%.4g,%.4g islands=%u/%u", static_cast<double>(e.area), static_cast<double>(e.bound), static_cast<double>(e.shown[0]),
                            static_cast<double>(e.shown[1]), static_cast<double>(e.shown[2]), e.pieces, e.groups);
-    if (n > 0 && static_cast<size_t>(n) < sizeof b && e.kind == kPane && e.flat)
+    if (n > 0 && static_cast<size_t>(n) < sizeof b && is_pane(e) && e.flat)
         n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " normal=%.2f,%.2f,%.2f", static_cast<double>(e.normal[0]), static_cast<double>(e.normal[1]), static_cast<double>(e.normal[2]));
     if (n > 0 && static_cast<size_t>(n) < sizeof b && e.absorbed)
         std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " merged-into=%016llx", static_cast<unsigned long long>(e.absorbed));
@@ -57,7 +57,7 @@ inline std::string format_light(uint32_t index, const Row& row) {
 /// The programs the hooks looked at since the last status line: what they were, and what came of their draws
 struct ProgramRow {
     uint64_t key = 0;
-    const char* what = "";   // ("bulb" an unlit blended draw, "glow" a lit glowing draw)
+    const char* what = "";   // ("bulb" an unlit blended draw, "glow" a lit glowing draw, "window" a lit draw whose colour depends on the view)
     uint64_t looked = 0, taken = 0, fresh = 0, merged = 0, refused[kVerdicts]{};
     uint32_t example_verdict = 0;   // (the first refusal that was told with an example: what the shape was)
     std::string example;

@@ -194,8 +194,10 @@ inline float blend_weight(int src, int dst, float alpha) {
 }
 
 /// A light of the list
-enum Kind : uint32_t { kBulb = 0, kPane = 1, kGlass = 2 };
-inline const char* kind_name(uint32_t k) { return k == kBulb ? "bulb" : k == kPane ? "pane" : k == kGlass ? "glass" : "?"; }
+/// kWindow: a flat pane made from a program whose colour depends on the view (a fade by the angle of the normal and the view: the game's view-dependent windows), lit at the value it has
+/// looked at head-on, from the pane's own side: an area light like kPane's, told apart for the list, the marks and the counts
+enum Kind : uint32_t { kBulb = 0, kPane = 1, kGlass = 2, kWindow = 3 };
+inline const char* kind_name(uint32_t k) { return k == kBulb ? "bulb" : k == kPane ? "pane" : k == kGlass ? "glass" : k == kWindow ? "window" : "?"; }
 struct Emitter {
     uint32_t kind = kBulb;
     float place[3]{};
@@ -214,9 +216,11 @@ struct Emitter {
     float shown[3]{};           // (the colour it was drawn with, before the weights: for the log)
 };
 inline float peak(const Emitter& e) { return std::max({e.colour[0], e.colour[1], e.colour[2]}); }
-inline float strength(const Emitter& e) { return peak(e) * (e.kind == kPane && e.flat ? e.area : 1.0f); }
+/// A pane's kinds: a window is a pane whose program depends on the view
+inline bool is_pane(const Emitter& e) { return e.kind == kPane || e.kind == kWindow; }
+inline float strength(const Emitter& e) { return peak(e) * (is_pane(e) && e.flat ? e.area : 1.0f); }
 /// The weight of a light's size: the area of a flat pane, else the radius squared (a sphere's far field is C R^2)
-inline float weight(const Emitter& e) { return e.kind == kPane && e.flat ? e.area : e.radius * e.radius; }
+inline float weight(const Emitter& e) { return is_pane(e) && e.flat ? e.area : e.radius * e.radius; }
 /// The live gain (the Ray tracing: lantern light row, rt_emitter_gain.h) on a light as the passes get it: its colour times `gain`, nothing else (not its range, radius
 /// or place, nor whether it is made or given). The held light keeps the colour it was made with
 inline void apply_gain(Emitter& e, float gain) {
@@ -236,7 +240,7 @@ struct Rank {
 
 inline uint64_t key_of(const float place[3], uint32_t kind = kBulb) {
     uint64_t h = 0x9e3779b97f4a7c15ull ^ kind;
-    const float cell = kind == kPane ? kPaneCell : kind == kGlass ? kGlassCell : kCell;
+    const float cell = kind == kPane || kind == kWindow ? kPaneCell : kind == kGlass ? kGlassCell : kCell;
     for (int i = 0; i < 3; i++) {
         const uint64_t q = static_cast<uint64_t>(static_cast<int64_t>(std::llround(static_cast<double>(place[i]) / cell)));
         h = (h ^ q) * 0x100000001b3ull;
@@ -308,6 +312,7 @@ struct PaneDraw {
     Surface surface;
     float bound_centre[3]{}, bound_radius = 0;   // (the draw's vertices' bounds in the world: the box's centre, the farthest vertex from it; 0: not known)
     bool textured = true;                        // (a texture channel was taken as 1 in the colour: it is the program's way, and the folded colour says so)
+    bool view = false;                           // (the program's colour depends on the view: the colour is the head-on value, rt_emit_eval.h fold_bound; a flat shape is a window)
     uint32_t pieces = 1;                         // (islands of the draw that are this shape: rt_emit_islands.h groups the ones that touch)
 };
 /// The programs of the fairy that follows the player (the notebook: 2fd8c7ca964e5a1d, 2e3752b6acfa862a, 47bce1c7f3afec66, 48b1b70072b315bf, in every area, radius 4 to 10
@@ -333,7 +338,7 @@ inline Verdict make_pane(const PaneDraw& d, const Tuning& t, const float* eye, u
         e.place[i] = glass ? d.bound_centre[i] : sf.centre[i];
         if (!std::isfinite(e.place[i])) return kNoPlace;
     }
-    e.kind = glass ? kGlass : kPane, e.program = program, e.key = key_of(e.place, e.kind);
+    e.kind = glass ? kGlass : flat && d.view ? kWindow : kPane, e.program = program, e.key = key_of(e.place, e.kind);
     out = e;   // (its place and key, for a caller that drops the light a dim draw leaves)
     if (eye) {
         const float dx = e.place[0] - eye[0], dy = e.place[1] - eye[1], dz = e.place[2] - eye[2];
@@ -392,6 +397,7 @@ inline bool has_lamp(const float place[3], const std::vector<rt_lights::Lamp>& l
 /// The counts of the status line, since the last one
 struct Stats {
     uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0;
+    uint64_t window_shapes = 0, window_new = 0, window_refused[kVerdicts]{};   // (the shapes of view-dependent programs' draws: given a light, new, and refused by reason)
 };
 
 /// The list: lights by key
@@ -435,6 +441,12 @@ public:
         return n;
     }
     size_t size() const { return by_key_.size(); }
+    /// How many held lights are of a kind
+    uint32_t count_kind(uint32_t kind) const {
+        uint32_t n = 0;
+        for (const auto& kv : by_key_) n += kv.second.kind == kind ? 1u : 0u;
+        return n;
+    }
     /// The brightest light (by its peak colour), null for an empty list
     const Emitter* brightest() const {
         const Emitter* best = nullptr;
@@ -511,13 +523,13 @@ inline bool area_changed(const float eye[3], const float last_eye[3], uint64_t f
     return !(dx * dx + dy * dy + dz * dz <= kJump * kJump);
 }
 
-/// The mark's kind in the Lamps picture (rt_show_lamps.comp): 1 a bulb, 2 a pane, 3 a glass (0 is a game lamp's: the record's quad is the game's own there)
-inline uint32_t marker_kind(const Emitter& e) { return e.kind == kBulb ? 1u : e.kind == kPane ? 2u : 3u; }
+/// The mark's kind in the Lamps picture (rt_show_lamps.comp): 1 a bulb, 2 a pane, 3 a glass, 4 a window (0 is a game lamp's: the record's quad is the game's own there)
+inline uint32_t marker_kind(const Emitter& e) { return e.kind == kBulb ? 1u : e.kind == kPane ? 2u : e.kind == kWindow ? 4u : 3u; }
 /// The record the passes read for a light: a sphere of the light's radius and range, marked as ours (GpuLight::origin)
 inline rt_lights::GpuLight gpu_light(const Emitter& e) {
     rt_lights::GpuLight g{};
     for (int i = 0; i < 3; i++) g.position[i] = e.place[i], g.colour[i] = e.colour[i];
-    g.type = e.kind == kPane && e.flat ? rt_lights::kTypeArea : rt_lights::kTypeSphere;
+    g.type = is_pane(e) && e.flat ? rt_lights::kTypeArea : rt_lights::kTypeSphere;
     g.inv_range = 1.0f / e.range, g.inv_radius = 1.0f / e.radius, g.origin = rt_lights::kOriginEmitter;
     if (g.type == rt_lights::kTypeArea) {
         for (int i = 0; i < 3; i++) g.direction[i] = e.normal[i];

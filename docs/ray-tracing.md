@@ -675,8 +675,8 @@ the game's lamp list`).
 Most of a town's lanterns have no lamp in the game's list (it holds a few spot lights; the warm light around the rest at night is the game's
 ambient), and the lamp shadows and the passes that read the lamps see black there. An emitter light is a light of ours made of something the
 game draws as glowing: for the lanterns, the bulb. They are in the light grid and the Lamps picture, and in the final picture with the
-bit 32 ([Lantern lights in the picture](#lantern-lights-in-the-picture)) (`gpu/vk/vk_rt_emitters.cpp`, the rules with no Vulkan in `rt_emitters_policy.h`, `tests/test_rt_emitters.py`). Two kinds: the bulbs of the
-lanterns, and the panes (windows and other lit surfaces that glow by a draw word).
+bit 32 ([Lantern lights in the picture](#lantern-lights-in-the-picture)) (`gpu/vk/vk_rt_emitters.cpp`, the rules with no Vulkan in `rt_emitters_policy.h`, `tests/test_rt_emitters.py`). Four kinds: the bulbs of the
+lanterns, the panes (lit surfaces that glow by a draw word), the glass of a lantern, and the **windows** (a pane of a program whose colour depends on the view: [The windows](#the-windows)).
 
 **The bulb** (read from the program cache's SPIR-V, `work/rt/research/emitters-notebook.md` has the readings and the numbers). The lanterns' bulb is a
 small ball (80 triangles, radius 5 cm) drawn by an unlit program (program `38cdd9d8563b16eb` in the census; a sibling, `59ec5d3f2d533912`, by day).
@@ -730,12 +730,12 @@ wall lanterns have spot lamps of 16.5 with that hue; the bulbs next to them show
 - **Looking at the lights** (the lantern lights' own switches; all read in `vk_rt_emitters.cpp`, `rt_emitters_report.h`, `tests/test_rt_emitters.py`):
   - `RX_VK_RT_EMITTER_LIST=<n>` (or `list=<n>` in the lamp shadows' control file `RX_VK_RT_LAMPS_CTL`, while the game runs; 0 never) tells the **full list** every n-th frame
     that the passes ask for the lights (the Lamps picture asks every frame): `vk: rt emitters: list frame <f>: <n> lights held, <g> in the grid, <a> with a game lamp, <m> merged`,
-    then a line a held light by key: `vk: rt emitters: light <i> kind=<bulb|pane|glass> prog=<key> place=<x,y,z> radius= range= colour=<r,g,b> stop= src=<game|texture-share>
+    then a line a held light by key: `vk: rt emitters: light <i> kind=<bulb|pane|window|glass> prog=<key> place=<x,y,z> radius= range= colour=<r,g,b> stop= src=<game|texture-share>
     gpu=<yes (in the grid)|no (a game lamp is there)|no (merged)> str=<peak colour x weight>` and `area= bound= normal= merged-into=` where they apply.
   - The status line (every 600 frames) is followed by a line for the **light grid** (below) and one line a
-    program looked at, up to 48: `vk: rt emitters: program <key> (bulb|glow): <n> draws, <n> gave a light (<n> new, <n> merged with another draw of the frame); refused: <reason> <n> ...`.
+    program looked at, up to 48: `vk: rt emitters: program <key> (bulb|glow|window): <n> draws, <n> gave a light (<n> new, <n> merged with another draw of the frame); refused: <reason> <n> ...`.
   - `RX_VK_RT_SHOW_MARKS=1` (or `marks=<0|1>` in the control file) puts a **mark** at each light's place in the Lamps picture: a disc 5 pixels wide, over everything and
-    through walls (the camera's ray through a pixel that passes within 5 pixels of the light), orange for a bulb, cyan for a pane, magenta for a glass, white for a game lamp,
+    through walls (the camera's ray through a pixel that passes within 5 pixels of the light), orange for a bulb, cyan for a pane, magenta for a glass, yellow for a window, white for a game lamp,
     4 times as bright as the picture's unit. A lantern with no mark has no light; a mark away from its lantern says where the light sits. The marks follow `RX_VK_RT_SHOW_LAMPS`.
 
 **Islands.** A draw is split into islands before its lights are made: triangles that share a vertex place (to a millimetre) are one island, each island its own shape with its own
@@ -809,13 +809,38 @@ word `c5[106]`, which the CPU sets (0 when the glow is off), with no per-pixel f
   Panes within 0.5 m are one window (the glass and its inner layer are two draws; the stronger by `L A` stands).
 - **The Lamps picture** shows an area light with its shadow ray to the pane's centre, stopping short of it by the radius of the disc of its area plus 0.1 m: one
   sample; sampling the area for soft shadows is a later step.
-- **Not made lights**: the *view-dependent* windows (an interior seen through the pane). `edd50455bcaa915d` (Market gate; `396ca2ff2f50755f` is its Zora
-  sibling) is drawn at night and absent by day, unlit by the census' count (no lamp loop) but forward-lit from the probe, a cube lookup and the light block,
-  blended, 8 triangles an instance, **instanced from storage blocks** (its vertex stage reads a 272-byte record from a storage block by instance): its draw
-  gives no place and no transform, so a run cannot say where its panes are, and its colour (4.3 at night) is the lit colour of the object under the
-  lights, not an emission word. Making lights of them needs the instance records decoded (the 272-byte layout from that vertex stage) and a fixed
-  emission for them from a draw word or a time-of-day term: not done. The `residue` programs at the gate (`6dd1...`, `268e...`, `ee2b...`, `b426...`) are the
-  same by day and by night: not windows.
+- **Not made lights**: the unlit view-dependent programs the census listed at night, `edd50455bcaa915d` and `396ca2ff2f50755f` (Zora's) in Kakariko and the Market's `0d0e66bdcf5884a9`,
+  `66e4128dab66d64a`, `9d8bf44efb1d4845`, `cb18946c308c5f72`, `80184a071ec0d1f5`, were thought to be windows with an interior. They are **not windows**: see [The windows](#the-windows).
+  The `residue` programs at the gate (`6dd1...`, `268e...`, `ee2b...`, `b426...`) are the same by day and by night: not windows either.
+
+#### The windows
+
+A **window** is a flat pane (an area light, as above) whose program's colour depends on the view: the emission analysis calls its class `pixel` and its dependence `view`
+(`RX_VK_RT_GLOW=view`, on by default), and its colour is `tint * intensity * (a rim of the normal and the view) * (a texture)`. The rim is `c5[73] + |N.V|^c5[72]`, in some programs
+clamped by `* c5[74]`: bright looked at head-on, dark at a grazing angle, the game's fade of a window by the angle. Those are the programs `f76f461080f8dc36` (the Market's door),
+`591ff526842d6e54`, `6aaa30c5e1ef7654` (the square's 36 panes), `7b79f7353d5c033d`, `1ab87149dd1694af` and the like (the glow rows of `emitters3-notebook.md`).
+
+- **The light** is the window's **head-on** colour, the same from every camera position: the rim factor at `|N.V| = 1` (`rt_emit_eval.h fold_bound`: a factor of the pixel is taken at its
+  largest, so `c5[73] + |N.V|^c5[72]` is `c5[73] + 1`, a clamp above it keeps it), the texture taken as 1 and then `RX_VK_RT_PANE_SHARE` (0.5) times it, times the pane's area, as an area
+  light facing outward along the pane's **own** normal (its winding by `s.poly.front`), never along the direction to the camera: a camera behind the pane gives the same light. A window
+  of a texture that is a cube map of an interior, or a parallax room, would be taken by that texture's mean in the same way; no program read has one.
+- **Where it lives.** A window light is held like every pane: a static draw's shapes are kept by the draw's geometry, the light exists once the game has drawn the window (not while it is on
+  screen) and until the camera jumps 30 m, 120 frames pass with no scene (a loading screen), or its gate says 0. The gate is the program's own: the draw words that kill its emission
+  (`c5[106]`, the draw's intensity; `c5[74]` for some; and the product `c5[106] * c6[225]` of the frame's emission scale) are folded every frame it is drawn, and a window whose colour is under
+  `kPaneMin` (0.02) is `dim`: its light is dropped at once (`dropped (switched off)`) and comes back when the game draws it lit again: the game's switching of the windows with the time of day.
+  A window the game is not drawing (round a corner, behind the camera) keeps the colour it was last drawn with.
+- **What is told.** The list's line says `kind=window`, the program table's row `(window)`, the Lamps picture's mark is yellow, and the status line (every 600 frames) says `windows (view-dependent
+  panes, lit head-on): <n> shapes made a light (<m> new), <k> held; windows not made: <reason> <n> ...`: the reasons are the table's (`dim`, `far`, `no place`, `shape: ...`).
+- **What the instanced draws of `edd50455bcaa915d` and its kin are.** Read from their SPIR-V (`work/rt/research/windows-notebook.md`): the vertex stage takes a particle's state from a 256, 272 or
+  288 byte record of a storage block picked by an instance table, reads a clock (a word every instance shares) and compares it with the record's start time and lifetime to cull the particle,
+  orients and scales a sprite from the record and moves its texture coordinate with the particle's age; the fragment stage lights it in six directions from the probe and the light block, with
+  a dissolve by a noise texture and the alpha of the sprite's texture. By what they do they are smoke, mist or dust: `0d0e66bdcf5884a9`, `66e4128dab66d64a`, `9d8bf44efb1d4845`, `cb18946c308c5f72`
+  and `80184a071ec0d1f5` are the same system as `edd50455bcaa915d` (not seen in the game: read from the code). `0b5964d24dc14649` is the night sky's stars (a 32-byte record a star by the vertex number, a
+  hashed jitter, a colour from a temperature curve, a ray against a sphere in the fragment stage). **None emits**: their colour is the world's light on a sprite (every term of it is scaled by the
+  light block's words), and a particle has no pane and no normal to light from. The rule that keeps them out is the analysis': *a draw whose vertex stage reads per-instance records from storage
+  blocks and a word that is the same for every instance (a clock) is a particle system's* (`rt_emit_records.h Map::particle()`), found from the stage's reads and never by a program's name; the
+  census tells `particle=1` on its lines for them and counts them in the summary (`particles=`). They are drawn instanced, and an instanced draw never reaches the emitters' hook (`vk_rt_scene.cpp`
+  returns for it before the material), so no light of ours can come of one.
 
 Not determined: the choices above; whether the bulb's colour is the strength a lamp at that lantern would have (the log's `has a game lamp` count and the
 Lamps picture next to the game's lamps tell); whether the Market's three objects glow by night only (no day census of the street: the gate's pair has none of their

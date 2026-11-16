@@ -46,12 +46,12 @@ inline bool lamp_skipped(LampFilter filter, bool emitter) { return (filter == kS
 inline uint32_t lamp_flags(int fairy, LampFilter filter, bool marks = false) { return (fairy == 1 ? 1u : 0u) | static_cast<uint32_t>(filter) << 1 | (marks ? 8u : 0u); }
 /// The marks (RX_VK_RT_SHOW_MARKS=1, or `marks=1` in the lamp shadows' control file): each light of the list is drawn as a disc of kMarkPixels pixels' radius at its
 /// place, over the picture and whatever stands in front of it (the camera's ray through the pixel passes within that many pixels of the light), in the colour of its
-/// kind: 1 a bulb orange, 2 a pane cyan, 3 a glass magenta, 0 a game lamp white (RtLight.quad.z of ours, rt_emitters_policy.h marker_kind). A mark is kMarkValue bright
+/// kind: 1 a bulb orange, 2 a pane cyan, 3 a glass magenta, 4 a window yellow, 0 a game lamp white (RtLight.quad.z of ours, rt_emitters_policy.h marker_kind). A mark is kMarkValue bright
 /// (above the gain's scale: the game's exposure follows the picture)
 constexpr float kMarkPixels = 5.0f, kMarkValue = 4.0f;
 inline void mark_colour(uint32_t kind, float out[3]) {
-    static const float c[4][3] = {{1.0f, 1.0f, 1.0f}, {1.0f, 0.45f, 0.0f}, {0.0f, 1.0f, 1.0f}, {1.0f, 0.0f, 1.0f}};
-    for (int i = 0; i < 3; i++) out[i] = c[kind < 4 ? kind : 0][i] * kMarkValue;
+    static const float c[5][3] = {{1.0f, 1.0f, 1.0f}, {1.0f, 0.45f, 0.0f}, {0.0f, 1.0f, 1.0f}, {1.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 0.0f}};
+    for (int i = 0; i < 3; i++) out[i] = c[kind < 5 ? kind : 0][i] * kMarkValue;
 }
 /// Whether the camera's ray through a pixel, of direction `dir` (unit) and `pixel_angle` radians a pixel, hits the mark of a light at `to_light` (the vector from the
 /// camera to it): in front of the camera, and its distance from the ray under kMarkPixels pixels

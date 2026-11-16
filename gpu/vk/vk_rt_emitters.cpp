@@ -58,7 +58,7 @@ State& st() {
 /// The status line, every kLogEvery frames with a hook call: the bulb draws by program, the lights made, merged, dropped by reason, held, the brightest
 void tell(State& S, uint64_t frame) {
     const rt_emitters::Stats& n = S.stats;
-    char line[1100];
+    char line[1500];
     int at = std::snprintf(line, sizeof line, "vk: rt emitters: frame %llu: %llu unlit blended draws and %llu glowing lit draws looked at; draws by program:",
                            static_cast<unsigned long long>(frame), static_cast<unsigned long long>(n.draws), static_cast<unsigned long long>(n.pane_draws));
     for (const auto& kv : S.by_program)
@@ -71,6 +71,16 @@ void tell(State& S, uint64_t frame) {
     for (uint32_t v = 1; v < rt_emitters::kVerdicts && at > 0 && static_cast<size_t>(at) < sizeof line; v++)
         if (n.verdicts[v] && v != rt_emitters::kNotBulb)
             at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), " %s %llu", rt_emitters::verdict_name(v), static_cast<unsigned long long>(n.verdicts[v]));
+    if (at > 0 && static_cast<size_t>(at) < sizeof line)
+        at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), "; windows (view-dependent panes, lit head-on): %llu shapes made a light (%llu new), %u held; windows not made:",
+                            static_cast<unsigned long long>(n.window_shapes), static_cast<unsigned long long>(n.window_new), S.list.count_kind(rt_emitters::kWindow));
+    bool window_none = true;
+    for (uint32_t v = 1; v < rt_emitters::kVerdicts && at > 0 && static_cast<size_t>(at) < sizeof line; v++)
+        if (n.window_refused[v]) {
+            at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), " %s %llu", rt_emitters::verdict_name(v), static_cast<unsigned long long>(n.window_refused[v]));
+            window_none = false;
+        }
+    if (window_none && at > 0 && static_cast<size_t>(at) < sizeof line) at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), " none");
     if (at > 0 && static_cast<size_t>(at) < sizeof line)
         at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), "; %zu lights held (cap %u; %llu aged out, %llu let go with an area), %u of them have a game lamp",
                             S.list.size(), grid_params().capacity, static_cast<unsigned long long>(n.aged), static_cast<unsigned long long>(n.cleared), S.lamped);
@@ -131,8 +141,9 @@ void keep_light(State& S, uint64_t frame, const rt_emitters::Emitter& e, const c
     bool is_new = false;
     const uint64_t merged_before = S.stats.merged;
     const rt_emitters::Verdict r = S.list.note(frame, e, S.stats, &is_new);
-    S.table.add(e.program, e.kind == rt_emitters::kBulb ? "bulb" : "glow", r, is_new, S.stats.merged != merged_before);
+    S.table.add(e.program, e.kind == rt_emitters::kBulb ? "bulb" : e.kind == rt_emitters::kWindow ? "window" : "glow", r, is_new, S.stats.merged != merged_before);
     if (r != rt_emitters::kTaken) return void(S.stats.verdicts[r]++);
+    if (is_new && e.kind == rt_emitters::kWindow) S.stats.window_new++;
     if (!is_new || S.told_new >= rt_emitters::kLogNew) return;
     S.told_new++;
     logf("vk: rt emitters: new light %u (%s of program %016llx) at %.2f %.2f %.2f: drawn colour %.4g %.4g %.4g, light colour %.4g %.4g %.4g, radius %.3f m, range %.2f m; %s",
@@ -217,17 +228,25 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
     count_program(S, p.key);
     if (!miss) S.cache_hits++;
     const auto found = geometry ? S.islands.find(geometry) : S.islands.end();
-    if (found == S.islands.end() || found->second.empty()) return S.table.add(p.key, "glow", rt_emitters::kNoPlace), void(S.stats.verdicts[rt_emitters::kNoPlace]++);
+    const bool window = std::strcmp(lit.dep, "view") == 0;   // (the program's colour depends on the view: lit at its head-on value, a window where the shape is flat)
+    if (found == S.islands.end() || found->second.empty()) {
+        if (window) S.stats.window_refused[rt_emitters::kNoPlace]++;
+        return S.table.add(p.key, window ? "window" : "glow", rt_emitters::kNoPlace), void(S.stats.verdicts[rt_emitters::kNoPlace]++);
+    }
     const std::vector<rt_emitters::PaneDraw>& shapes = found->second;
     for (const rt_emitters::PaneDraw& shape : shapes) {
         rt_emitters::PaneDraw pd = shape;
         std::memcpy(pd.rgb, lit.rgb, sizeof pd.rgb);
-        pd.textured = lit.assumed_textures > 0;
+        pd.textured = lit.assumed_textures > 0, pd.view = window;
         rt_emitters::Emitter e;
         const rt_emitters::Verdict verdict = rt_emitters::make_pane(pd, tuning(), v.valid ? v.eye : nullptr, p.key, e);
         if (verdict == rt_emitters::kDim) S.stats.dropped += S.list.drop(e.key) ? 1 : 0;   // (the draw words turned it off: by day)
+        if (window) {   // (the counts of the status line: a view-dependent program's shapes that became windows, and why the others did not)
+            if (verdict != rt_emitters::kTaken) S.stats.window_refused[verdict]++;
+            else if (e.kind == rt_emitters::kWindow) S.stats.window_shapes++;
+        }
         if (verdict != rt_emitters::kTaken) {
-            S.table.add(p.key, "glow", verdict), S.stats.verdicts[verdict]++;
+            S.table.add(p.key, window ? "window" : "glow", verdict), S.stats.verdicts[verdict]++;
             if (verdict >= rt_emitters::kShapeArea) {   // (the numbers of the first shape refused for a program: which rule, and how near)
                 char text[200];
                 const float nl = std::sqrt(pd.surface.sum[0] * pd.surface.sum[0] + pd.surface.sum[1] * pd.surface.sum[1] + pd.surface.sum[2] * pd.surface.sum[2]);

@@ -234,6 +234,9 @@ static struct {
     int mend_lift_rank;               /* the grade the room's strength item gives (1 Low to 3 High) */
     int32_t meter_want;               /* the size the room's magic meter has and this game does not yet (0 none): given by the game's own pickup from Link's update */
     unsigned meter_wait, meter_gives; /* updates of Link left before the next give (the game's drain shows the last one); gives made for this size */
+    uint64_t event_since;             /* an event is playing: when the present first saw it (ms); what the room has waits until it ends (events_hold) */
+    int event_on, event_said, event_released;   /* one is being waited for; its wait was said; the cap passed and the room's values are set while it goes on */
+    unsigned event_held;              /* the values the room owes this game, at the last look during the event */
     uint64_t applied_log_at;
     uint32_t schema;        /* of the table: games merge only with the same */
     int probed;
@@ -722,6 +725,44 @@ static const char *const meter_items[2] = {"Item_FairyBless_MP", "Item_FairyBles
 static int events_idle(Ctx *c) {
     const uint64_t holder = recomp_load64(c, 0x84c9e090ULL), events = rd_ok(holder, 8) ? recomp_load64(c, holder) : 0;
     return rd_ok(events, 112) && !recomp_load64(c, events + 104);
+}
+
+/* An event is playing in this game (events_idle: the one test of the chat's feed, the kit's give and the meter's): what the room has waits.
+   The present goes on reading this game's flags and sending them, and calls no apply while the event lasts: the values stay queued in the
+   engine (coop_sync_pending counts them; none is lost, a flag the game got itself meanwhile is not set again) and are set in the first
+   frame after it ends. A cutscene or a conversation watches and changes flags as it plays (a door that opens in it, a chest it shows); a
+   value set from outside in the middle of it is not what the scene was written for. One event holds at most EVENT_HOLD_MS (a
+   conversation left open, a scene that does not end, an event manager that does not read: events_idle is false then too): after that
+   the values are set while it goes on, with a line, and the next event is held again from its start. 1: hold this frame. It is called
+   once a frame while Link is in play, so a pause menu or a load in the middle of an event ends the count (events_forget). */
+enum { EVENT_HOLD_MS = 300000 };
+
+static void events_forget(void) {
+    G.event_since = 0, G.event_on = G.event_said = G.event_released = 0, G.event_held = 0;
+}
+
+static int events_hold(Ctx *c, uint64_t now) {
+    if (events_idle(c)) {
+        if (G.event_said) hos_log("coop: sync: the event ended after %.1f s: the room's values (%u) are set now", (double)(now - G.event_since) / 1000.0, G.event_held);
+        events_forget();
+        return 0;
+    }
+    if (G.event_released) return 0;
+    if (!G.event_on) G.event_on = 1, G.event_since = now;
+    if (G.eng && TryAcquireSRWLockExclusive(&G.lock)) {   /* (the co-op thread has the engine some frames: the last count stands) */
+        G.event_held = (unsigned)coop_sync_pending(G.eng);
+        ReleaseSRWLockExclusive(&G.lock);
+    }
+    if (now - G.event_since >= EVENT_HOLD_MS) {
+        G.event_released = 1, G.event_said = 0;
+        hos_log("coop: sync: an event has played for %u s: the room's values (%u) are set now, while it plays", EVENT_HOLD_MS / 1000, G.event_held);
+        return 0;
+    }
+    if (!G.event_said && G.event_held) {
+        G.event_said = 1;
+        hos_log("coop: sync: an event is playing: the room's values (%u) are set when it ends (at most %u s)", G.event_held, EVENT_HOLD_MS / 1000);
+    }
+    return 1;
 }
 
 static void meter_clear(void) {
@@ -2229,13 +2270,23 @@ void hos_oot_coop_present(Ctx *c) {
         if (open) hos_oot_current_map(area, sizeof area);
         hos_oot_hits_frame(area, open);
     }
-    if (!open) return;
+    if (!open) {
+        events_forget();
+        return;
+    }
     if (!G.bound) bind_tables(c, mgr);
-    if (!G.bound) return;
+    if (!G.bound) {
+        events_forget();
+        return;
+    }
     if (G.probe && !G.probed) G.probed = 1, probe(c, mgr);
     G.frames++;
     run_test_aid(c, mgr);
-    if (!on) return;
-    scan(c, mgr, coop_now_ms());
-    apply(c, mgr);
+    if (!on) {
+        events_forget();
+        return;
+    }
+    const uint64_t now = coop_now_ms();
+    scan(c, mgr, now);
+    if (!events_hold(c, now)) apply(c, mgr);   /* an event is playing: the room's values wait (they are read and sent all the same) */
 }

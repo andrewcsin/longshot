@@ -30,6 +30,9 @@
 // 10. Hostile members and an attacker who hold the secret, at random, against a ledger the harness keeps itself.
 // 11. The fifth review: sections in another member's name, sessions that no roster or replay ends, claims made again
 //    after a removal, another save that joins the pools only once accepted.
+// 12. A game that takes nothing for a while (an event is playing there): what the room has stays queued and is counted
+//    (coop_sync_pending) without being taken, only values the game lacks and only once the room is open to it, and every one
+//    is handed out after, none lost and none lowered.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,6 +83,7 @@ typedef struct {
     int n;
     int lowered;                    // an apply lowered a flag or an item: never allowed
     int hold_pools;                 // no save played yet (the title screen): its pool counters are not reported
+    int hold_apply;                 // an event is playing: the game takes nothing from its engine this frame (the host's present)
     unsigned applied;
     unsigned applied_closed;        // values handed out while the room was not open to it: never allowed
     struct Adv *ledger;             // the randomised run's ledger of its pools (section 10), NULL elsewhere
@@ -170,7 +174,7 @@ static void game_frame(Game *g, uint64_t now) {
     }
     CoopApply a[64];
     int n, open = coop_sync_open(g->eng);
-    while ((n = coop_sync_take(g->eng, a, 64)) > 0) {
+    while (!g->hold_apply && (n = coop_sync_take(g->eng, a, 64)) > 0) {
         if (!open) g->applied_closed += (unsigned)n;
         for (int i = 0; i < n; i++) {
             Flag *f = flag_of(g, a[i].hash);
@@ -758,6 +762,77 @@ static void check_carry_over(void) {
     game_free(&x), game_free(&p), game_free(&q);
     free(net.q);
     printf("coop-sync-test: sync carry-over: a new room and a new save start with nothing of the last ones\n");
+}
+
+// ---- 5b. a game that takes nothing while an event plays
+
+// The host's present does not call coop_sync_take while an event plays in that game (host/oot_coop.c, events_hold); it asks
+// coop_sync_pending how many values wait, to say so in the log. The engine keeps them: every value arrives once the game
+// takes again, and the count is a look, not a take.
+static void check_event_hold(void) {
+    Net net = {0};
+    static Game a, b;   // (static: a Game holds a table of 8,000 flags, and clang with AddressSanitizer puts every inlined check's locals in main's frame)
+    game_init(&a, 1, 0xE1), game_init(&b, 2, 0xE2);
+    defaults(&a, 1), defaults(&b, 0);
+    b.ask = 1;   // B's player has not accepted the room yet
+    const uint32_t item0 = a.f[300].hash, item1 = a.f[301].hash;
+    net.games[0] = &a, net.games[1] = &b, net.present[0] = net.present[1] = 1;
+    CHECK(coop_sync_pending(NULL) == 0, "pending: no engine, nothing waits");
+    uint64_t now = run(&net, (net_roster(&net, "HOLD01", 1000), 1000), 4000);
+    for (int k = 0; k < 3; k++) a.f[k].value = 1;     // progress flags 1..3
+    a.f[300].value = 2;                                  // and an item
+    now = run(&net, now, 3000);
+    CHECK(coop_sync_pending(b.eng) == 0 && !b.applied, "pending: a room B's player did not accept is owed nothing (%u)", coop_sync_pending(b.eng));
+    CoopOffer o;
+    CHECK(coop_sync_offer(b.eng, &o, now) && !o.accepted, "pending: B has a room to accept");
+    b.hold_apply = 1;
+    CHECK(coop_sync_accept(b.eng, o.token), "pending: B accepts");
+    now = run(&net, now, 3000);                          // (B's copy is made by its frame; it takes nothing)
+    CHECK(coop_sync_open(b.eng), "pending: B's room is open to it");
+    CHECK(coop_sync_pending(b.eng) == 4 && coop_sync_pending(b.eng) == 4, "pending: the four values wait, and counting takes none (%u)", coop_sync_pending(b.eng));
+    CHECK(!b.applied && value_of(&b, 1) == 0 && value_of(&b, item0) == 0, "pending: nothing was taken while the game held (%u)", b.applied);
+    // A keeps playing meanwhile: what it adds waits too
+    a.f[3].value = 1, a.f[301].value = 1;
+    now = run(&net, now, 3000);
+    CHECK(coop_sync_pending(b.eng) == 6, "pending: the room's later values queue behind (%u)", coop_sync_pending(b.eng));
+    // A gets one more, and B gets that same one itself meanwhile: the game takes only what it lacks, so it stops counting (and a value B has
+    // before it ever reaches B is not queued at all)
+    a.f[4].value = 1;
+    now = run(&net, now, 3000);
+    CHECK(coop_sync_pending(b.eng) == 7, "pending: the room's flag 5 waits too (%u)", coop_sync_pending(b.eng));
+    b.f[4].value = 1;
+    b.f[5].value = 1, a.f[5].value = 1;
+    now = run(&net, now, 3000);
+    CHECK(coop_sync_pending(b.eng) == 6, "pending: a value the game got itself in the meantime is not counted any more (%u)", coop_sync_pending(b.eng));
+    // the event ends: B takes them all, none lost, none lowered
+    b.hold_apply = 0;
+    now = run(&net, now, 1000);
+    CHECK(coop_sync_pending(b.eng) == 0 && b.applied == 6 && !b.lowered, "pending: after the event every value was taken (%u taken, %u waiting)", b.applied, coop_sync_pending(b.eng));
+    CHECK(value_of(&b, 1) == 1 && value_of(&b, 2) == 1 && value_of(&b, 3) == 1 && value_of(&b, 4) == 1 && value_of(&b, 5) == 1 && value_of(&b, 6) == 1,
+          "pending: B holds A's progress flags");
+    CHECK(value_of(&b, item0) == 2 && value_of(&b, item1) == 1, "pending: B holds A's items (%d %d)", value_of(&b, item0), value_of(&b, item1));
+    // a second event: nothing waits at first, a flag and a pooled counter (the small keys) arrive during it, and both are taken at the end
+    b.hold_apply = 1;
+    now = run(&net, now, 1000);
+    CHECK(coop_sync_pending(b.eng) == 0, "pending: nothing waits when the room has nothing new");
+    a.f[10].value = 1;
+    flag_of(&a, KEYS_FOREST)->value = 3;
+    now = run(&net, now, 3000);
+    CHECK(coop_sync_pending(b.eng) == 2 && value_of(&b, 11) == 0 && value_of(&b, KEYS_FOREST) == 0, "pending: a flag and the keys of the pool arrived during the event and wait (%u)", coop_sync_pending(b.eng));
+    b.hold_apply = 0;
+    now = run(&net, now, 1000);
+    CHECK(coop_sync_pending(b.eng) == 0 && value_of(&b, 11) == 1 && value_of(&b, KEYS_FOREST) == 3 && !b.lowered, "pending: and both are taken at the end (keys %d)", value_of(&b, KEYS_FOREST));
+    // the maker changes the rules: B's player has not accepted the new offer, so the room is not open to B and nothing counts
+    settings(&a, 1, COOP_MODE_SHARED, COOP_MODE_POOL, COOP_MODE_POOL, COOP_MODE_OWN, COOP_MODE_SHARED);   // (the rupees into a pool: another offer)
+    a.f[20].value = 1;
+    b.hold_apply = 1;
+    now = run(&net, now, 3000);
+    CHECK(coop_sync_offer(b.eng, &o, now) && !o.accepted, "pending: B has not accepted the new rules (accepted %d)", o.accepted);
+    CHECK(!coop_sync_open(b.eng), "pending: the room is not open to B");
+    CHECK(coop_sync_pending(b.eng) == 0 && !b.applied_closed, "pending: a room that is not open to B is owed nothing (%u)", coop_sync_pending(b.eng));
+    game_free(&a), game_free(&b);
+    free(net.q);
+    printf("coop-sync-test: event hold: what a game that takes nothing for a while is owed is counted, kept, and taken after it\n");
 }
 
 // ---- 6. a hostile member
@@ -3784,6 +3859,7 @@ int main(int argc, char **argv) {
     check_rules();
     check_keys();
     check_carry_over();
+    check_event_hold();
     check_hostile();
     check_pool_hostile();
     check_identities();

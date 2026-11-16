@@ -2470,6 +2470,23 @@ int coop_sync_take(CoopSync *s, CoopApply *out, int max) {
     return n;
 }
 
+// (the same tests as coop_sync_take, whose queue it walks, and none of its effects)
+int coop_sync_pending(CoopSync *s) {
+    if (!s || !coop_sync_open(s)) return 0;
+    int n = 0;
+    for (unsigned i = s->apply_head; i != s->apply_tail; i++) {
+        const int code = s->apply[i % s->apply_cap];
+        if (code >= 0) {
+            const Reg *r = &s->regs[code];
+            n += flag_synced(s, r) && r->s > r->l && r->s != r->applied;
+        } else {
+            const Pool *p = &s->pools[-1 - code];
+            n += p->bound && pool_target(s, p) != p->expected;
+        }
+    }
+    return n;
+}
+
 void coop_sync_pool_wrote(CoopSync *s, uint32_t hash, int32_t value) {
     Pool *p = pool_get(s, hash, 0, 0);
     if (!p) return;

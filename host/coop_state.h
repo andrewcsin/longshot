@@ -316,6 +316,9 @@ typedef struct {
 // Up to max values the local game should take. A flag is handed out once per merged value, so the game may lower it
 // afterwards (spend, lose) without getting it back; a pool counter until the game shows it (coop_sync_pool_wrote).
 int coop_sync_take(CoopSync *s, CoopApply *out, int max);
+// How many values coop_sync_take would hand out now (all of the queue, not capped by a batch), without taking any: for a
+// game that waits to take them (an event is playing) and says so. 0 while the room is not open to this game, as for take.
+int coop_sync_pending(CoopSync *s);
 // The game was given the value of a pool counter (coop_sync_take): it is the expected local value from now on.
 void coop_sync_pool_wrote(CoopSync *s, uint32_t hash, int32_t value);
 // Put a taken apply back (the game could not take it this frame).

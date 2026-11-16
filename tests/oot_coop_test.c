@@ -197,7 +197,15 @@ static void temporary_kit_present(Ctx *c, uint64_t mgr, int open) { (void)c; (vo
 static void run_test_aid(Ctx *c, uint64_t m) { (void)c, (void)m; }
 static void probe(Ctx *c, uint64_t m) { (void)c, (void)m; probes++; }
 static void scan(Ctx *c, uint64_t m, uint64_t now) { (void)c, (void)m, (void)now; scans++; }
-static void apply(Ctx *c, uint64_t m) { (void)c, (void)m; applies++; }
+/* (the game's takes: the present's apply, counted; a test that gives it an engine takes from that, as the real one does: coop_sync_take) */
+static CoopSync *apply_engine;
+static unsigned taken;
+static void apply(Ctx *c, uint64_t m) {
+    (void)c, (void)m;
+    applies++;
+    CoopApply a[8];
+    for (int n; apply_engine && (n = coop_sync_take(apply_engine, a, 8)) > 0;) taken += (unsigned)n;
+}
 
 #include OOT_COOP_PIECES
 
@@ -512,6 +520,49 @@ static void check_consent_keep_publication(void) {
     G.eng = NULL;
     for (int id = 1; id <= 3; id++) coop_sync_free(m.e[id]);
     if (!failures) puts("PASS: three real engines: a newcomer (silent, identified, accepted) and a leave move nobody else's body, chat or ticket; the rules take everyone");
+}
+
+static uint32_t any_limit(int cat, uint32_t hash, void *user) { (void)cat, (void)hash, (void)user; return 1; }
+
+/* Two real engines in one room, both players accepted it and both saves are copied; the second one set a progress flag the first
+   does not have, so the room owes the first one a value. */
+static void pair_up(CoopSync **out_one, CoopSync **out_two) {
+    CoopSync *e[2] = {coop_sync_new(1, 77), coop_sync_new(2, 77)};
+    static const uint8_t index_key[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    uint8_t seed[32] = {1};
+    const int ids[] = {1, 2};
+    const uint64_t sessions[] = {101, 202};
+    CoopRules rules;
+    coop_rules_default(&rules);
+    for (int i = 0; i < 2; i++) {
+        seed[0] = (uint8_t)(i + 1);
+        coop_sync_index_key(e[i], index_key), coop_sync_seed(e[i], seed), coop_sync_limits(e[i], any_limit, NULL);
+        coop_sync_name(e[i], i ? "Two" : "One");
+        coop_sync_rebind(e[i]);
+        coop_sync_settings(e[i], &rules, i == 0);
+        coop_sync_room(e[i], "HOLDEV", i + 1, ids, sessions, 2, 1, now_ms);
+    }
+    ConsentLink to_one = {e[0], 2}, to_two = {e[1], 1};
+    for (int round = 0; round < 3; round++) {
+        for (int i = 0; i < 80; i++) {
+            now_ms += 100;
+            coop_sync_tick(e[0], now_ms, consent_send, &to_two);
+            coop_sync_tick(e[1], now_ms, consent_send, &to_one);
+        }
+        for (int i = 0; i < 2; i++) {
+            CoopOffer o;
+            if (coop_sync_offer(e[i], &o, now_ms) && !o.accepted) coop_sync_accept(e[i], o.token);
+            if (coop_sync_copy_wanted(e[i])) coop_sync_copied(e[i], 1);
+        }
+    }
+    CHECK(coop_sync_open(e[0]) && coop_sync_open(e[1]));
+    coop_sync_local(e[1], COOP_CAT_PROGRESS, 0x10001234u, 1, now_ms);
+    for (int i = 0; i < 80; i++) {
+        now_ms += 100;
+        coop_sync_tick(e[0], now_ms, consent_send, &to_two);
+        coop_sync_tick(e[1], now_ms, consent_send, &to_one);
+    }
+    *out_one = e[0], *out_two = e[1];
 }
 
 static void check_accept_log(int mode) {
@@ -1175,17 +1226,18 @@ int main(int argc, char **argv) {
         CHECK(!G.bound && G.loaded);
         CHECK(hooks.players_ticks == 1 && hooks.tick_loaded == 1 && !hooks.tick_open);   /* the layer hears the gate: loaded, not in play */
         TICK(), hos_oot_coop_present(&c);
-        CHECK(G.bound && scans == 1 && applies == 1);            /* the save in play is read and shared */
+        CHECK(G.bound && scans == 1 && applies == 0);            /* the save in play is read; nothing is set while the event manager does not read (the chat's feed, the kit's give and the meter's give treat that as unsafe too) */
         CHECK(hooks.view == 1);
         CHECK(hooks.players_ticks == 2 && hooks.tick_loaded == 1 && hooks.tick_open == 1);
         CHECK(!chat_safe); /* unknown event manager hides the feed */
         const uint64_t chat_holder = galloc(8), chat_events = galloc(112);
         st(0x84c9e090ULL, chat_holder, 8), st(chat_holder, chat_events, 8);
         TICK(), hos_oot_coop_present(&c);
-        CHECK(chat_safe);
+        CHECK(chat_safe && scans == 2 && applies == 1);          /* no event: what the room has is set */
         st(chat_events + 104, 1, 8);
         TICK(), hos_oot_coop_present(&c);
         CHECK(!chat_safe); /* dialogue/cutscene hides it immediately, not after a pose timeout */
+        CHECK(scans == 3 && applies == 1);                       /* and the room's values wait: read, not set */
         st(0x84c9e090ULL, 0, 8);
         TICK(), hos_oot_coop_present(&c);
         CHECK(!chat_safe);
@@ -1240,6 +1292,124 @@ int main(int argc, char **argv) {
         TICK(), hos_oot_coop_present(&c);
         CHECK(!G.bound && !scans && !applies);
         temporary_profile = 0;
+
+        /* an event plays in this game (a cutscene, a conversation: the event manager's current event, the one convention of the chat's feed,
+           the kit's give and the meter's): the room's values are read all the same and wait, are set the frame after it ends, and are set
+           anyway after HOLD_SECONDS (EVENT_HOLD_MS in host/oot_coop.c: five minutes) of one event, once, with a line */
+        enum { HOLD_SECONDS = 300 };
+        FRESH(1);
+        ini_coop = 1;
+        const uint64_t hold_holder = galloc(8), hold_events = galloc(112);
+        st(0x84c9e090ULL, hold_holder, 8), st(hold_holder, hold_events, 8), st(hold_events + 104, 0, 8);
+        TICK(), hos_oot_coop_present(&c);                        /* switched on; the save's clock appears */
+        TICK(), hos_oot_coop_present(&c);
+        CHECK(G.bound && scans == 1 && applies == 1);            /* no event: set */
+        TICK(), hos_oot_coop_present(&c);
+        CHECK(scans == 2 && applies == 2);
+        st(hold_events + 104, 1, 8);                             /* a cutscene starts */
+        for (int i = 0; i < 5; i++) TICK(), hos_oot_coop_present(&c);
+        CHECK(scans == 7 && applies == 2);                       /* read every frame, set none */
+        st(hold_events + 104, 0, 8);                             /* it ends: set at once, from that frame on */
+        TICK(), hos_oot_coop_present(&c);
+        CHECK(scans == 8 && applies == 3);
+        TICK(), hos_oot_coop_present(&c);
+        CHECK(scans == 9 && applies == 4);
+
+        /* the cap: held for HOLD_SECONDS, then set while the event goes on (it stays released), held again for the next event */
+        st(hold_events + 104, 1, 8);
+        logat = 0, logbuf[0] = 0;
+        const int a1 = applies;
+        TICK(), hos_oot_coop_present(&c);
+        for (int i = 1; i < HOLD_SECONDS; i++) TICK(), hos_oot_coop_present(&c);
+        CHECK(applies == a1 && !strstr(logbuf, "has played for"));     /* the 300th second of the event is not over yet */
+        TICK(), hos_oot_coop_present(&c);
+        CHECK(applies == a1 + 1 && strstr(logbuf, "an event has played for 300 s: the room's values (0) are set now, while it plays"));
+        TICK(), hos_oot_coop_present(&c);
+        TICK(), hos_oot_coop_present(&c);
+        CHECK(applies == a1 + 3);                                /* released: every frame, as without an event */
+        {
+            unsigned lines = 0;
+            for (const char *at = logbuf; (at = strstr(at, "has played for")) != NULL; at++) lines++;
+            CHECK(lines == 1);
+        }
+        st(hold_events + 104, 0, 8);
+        TICK(), hos_oot_coop_present(&c);
+        CHECK(applies == a1 + 4);
+        st(hold_events + 104, 1, 8);                             /* the next event is held from the start again */
+        for (int i = 0; i < 10; i++) TICK(), hos_oot_coop_present(&c);
+        CHECK(applies == a1 + 4);
+        st(hold_events + 104, 0, 8);
+        TICK(), hos_oot_coop_present(&c);
+        CHECK(applies == a1 + 5);
+
+        /* the manager's current event is not readable (no holder, none in it): held like an event, and the cap frees it */
+        st(0x84c9e090ULL, 0, 8);
+        const int a2 = applies;
+        for (int i = 0; i < 10; i++) TICK(), hos_oot_coop_present(&c);
+        CHECK(applies == a2);
+        for (int i = 10; i < HOLD_SECONDS + 1; i++) TICK(), hos_oot_coop_present(&c);
+        CHECK(applies > a2);
+        st(0x84c9e090ULL, hold_holder, 8);
+        TICK(), hos_oot_coop_present(&c);
+
+        /* the pause menu (the play clock stands) in the middle of an event closes the gate and ends the count: the cap is HOLD_SECONDS of play */
+        st(hold_events + 104, 1, 8);
+        const int a3 = applies;
+        for (int i = 0; i < 200; i++) TICK(), hos_oot_coop_present(&c);
+        CHECK(applies == a3);
+        now_ms += CLOCK_MS + 1000;                               /* a menu: no tick of the clock for a while */
+        hos_oot_coop_present(&c);
+        for (int i = 0; i < 2; i++) TICK(), hos_oot_coop_present(&c);
+        CHECK(applies == a3);
+        for (int i = 0; i < HOLD_SECONDS - 10; i++) TICK(), hos_oot_coop_present(&c);
+        CHECK(applies == a3);                                    /* 500 s after the event began, but it began again when play did */
+        for (int i = 0; i < 20; i++) TICK(), hos_oot_coop_present(&c);
+        CHECK(applies > a3);
+        st(hold_events + 104, 0, 8);
+        TICK(), hos_oot_coop_present(&c);
+
+        /* sync switched off, or the save unbound (the flags made anew), in the middle of an event ends the count the same way */
+        for (int how = 0; how < 2; how++) {
+            st(hold_events + 104, 1, 8);
+            const int a4 = applies;
+            for (int i = 0; i < 200; i++) TICK(), hos_oot_coop_present(&c);
+            CHECK(applies == a4);
+            if (how == 0) G.on = 0, TICK(), hos_oot_coop_present(&c), G.on = 1;
+            else G.bound = 0, lock_held = 1, TICK(), hos_oot_coop_present(&c), lock_held = 0;   /* (the co-op thread has the engine: bound again next frame) */
+            for (int i = 0; i < HOLD_SECONDS - 10; i++) TICK(), hos_oot_coop_present(&c);
+            CHECK(applies == a4);
+            for (int i = 0; i < 20; i++) TICK(), hos_oot_coop_present(&c);
+            CHECK(applies > a4);
+            st(hold_events + 104, 0, 8);
+            TICK(), hos_oot_coop_present(&c);
+        }
+
+        /* the log, with an engine that owes this game a value (two real engines, both players accepted, both saves copied): the hold says
+           how many values wait once, the end says it too, and the engine's value is taken only after it */
+        {
+            CoopSync *one, *two;
+            pair_up(&one, &two);
+            apply_engine = one, G.eng = one, taken = 0;
+            logat = 0, logbuf[0] = 0;
+            st(hold_events + 104, 1, 8);
+            for (int i = 0; i < 5; i++) TICK(), hos_oot_coop_present(&c);
+            CHECK(taken == 0 && strstr(logbuf, "coop: sync: an event is playing: the room's values (1) are set when it ends (at most 300 s)"));
+            unsigned lines = 0;
+            for (const char *at = logbuf; (at = strstr(at, "an event is playing")) != NULL; at++) lines++;
+            CHECK(lines == 1);                                   /* said once per event */
+            CHECK(!strstr(logbuf, "the event ended"));
+            st(hold_events + 104, 0, 8);
+            TICK(), hos_oot_coop_present(&c);
+            CHECK(taken == 1 && strstr(logbuf, "coop: sync: the event ended after 5.0 s: the room's values (1) are set now"));
+            const unsigned said = (unsigned)logat;
+            st(hold_events + 104, 1, 8);                         /* a conversation with nothing waiting: no line either way */
+            for (int i = 0; i < 3; i++) TICK(), hos_oot_coop_present(&c);
+            st(hold_events + 104, 0, 8);
+            TICK(), hos_oot_coop_present(&c);
+            CHECK(logat == said);
+            G.eng = NULL, apply_engine = NULL;
+            coop_sync_free(one), coop_sync_free(two);
+        }
 #undef FRESH
 #undef TICK
     }

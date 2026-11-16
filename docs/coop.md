@@ -1111,6 +1111,21 @@ scene changes, while the game's play clock stands (the pause menu), or before Li
 meanwhile is set afterwards. A chest another player opened shows open at once (seen for one chest; doors not tried);
 an item shows in the menu the next time it opens. With co-op off the per-frame call reads one value and returns.
 
+**A cutscene or a conversation in your game holds what the room has.** While an event plays in your game (the game's
+event manager has a current event: a cutscene, a conversation, the text of a picked-up item, a map change's own event; the
+test that hides the chat feed and refuses Go to friend with "An event is playing here") your flags are still read and sent to
+the room, but none of the room's is set: they wait in the engine, and a flag your game got itself meanwhile is not set again.
+They are set in the first frame after the event ends (also between two events that follow each other, in any frame with none
+playing), so a door or a chest another player opened does not change under a scene that is playing. The other players are
+not held for you: only this game waits. One event holds for at most five minutes (`EVENT_HOLD_MS`): a conversation left
+open, a scene that does not end or an event manager that does not read (read as an event playing, like the chat feed does)
+would otherwise keep your game from the room for good. After that the values are set while the event goes on, once, and
+the next event is held again from its start. The pause menu or a load in the middle of an event ends the count; the held
+values stay queued. The log says it when values waited (the cap's line is written for every event that reaches it):
+`coop: sync: an event is playing: the room's values (N) are set when it ends (at most 300 s)`, then `coop: sync: the event
+ended after S s: the room's values (N) are set now`, or, at the cap, `coop: sync: an event has played for 300 s: the room's
+values (N) are set now, while it plays`. The magic meter's give and the sword kit's give already waited for the same test.
+
 What one room merged belongs to that room and that save: leaving the room, joining another or loading another save
 forgets it. A save loaded while in a room is a new offer, and the save is copied again first. Games merge only with
 the same schema (this layer's version, the game's build and the whole table of what is shared and up to which value).
@@ -1286,7 +1301,8 @@ the title screen came back: progress is shared once a save is loaded`.
 
 `coop: sync: playing a save: N progress flags, ...` when a save is bound; `the flag table reads as the game's getter
 does (N flags checked)` before anything is shared; `room accepted (...)`, `the save as it was before this room is in
-<folder>`, `took N values from the room (...)` every 5 s while values arrive; `N values from the room were refused`.
+<folder>`, `took N values from the room (...)` every 5 s while values arrive; `N values from the room were refused`; the three
+`an event is playing` / `the event ended` / `an event has played for 300 s` lines of an event that held values back.
 
 ### Gameplay ownership
 

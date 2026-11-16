@@ -15,6 +15,11 @@ flag database in a fake guest memory (a getter and setters stand in for the game
 - the table checked against the game's getter before anything is shared (a table that reads otherwise is refused);
 - the gate: nothing read while no save is played, on the title screen (its event flow opened), while a save loads, a
   scene changes or the play clock stands, or while Link is not in the world;
+- the event hold: while an event plays in this game (the event manager's current event, or a manager that does not read) the present
+  reads and sends this game's flags and sets none of the room's, sets them the frame after it ends, and after five minutes of one
+  event sets them while it goes on, once, with a line (the next event is held again from its start; a pause menu or a load in
+  the middle ends the count); with an engine that owes values the log says how many wait and how many were set at the end, and
+  says nothing for an event that held nothing;
 - independent area and total clocks: an area reset keeps the real engine's acceptance/copy; another slot, the same
   slot loaded again with unchanged time, and a new game each need a new offer and a copy before application;
 - the switch: progress sync on at the game's start by HOS_COOP or by coop= in the options file (the environment wins),
@@ -69,7 +74,7 @@ PIECES = [
     "static int game_get_bool(", "static int call_set(", "static int set_flag(", "static int set_enum(", "enum { MEND_FRAMES", "static void mend_note(",
     "static int lift_rank(", "static int mend_lift_step(", "static int mend_lift(", "static int string_text(", "static int push_string(",
     "static const char *const ocarina_names[2]", "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina(", "enum { METER_WAIT",
-    "static const char *const meter_items[2]", "static int events_idle(", "static void meter_clear(", "static void meter_note(", "static int mend_meter(",
+    "static const char *const meter_items[2]", "static int events_idle(", "enum { EVENT_HOLD_MS", "static void events_forget(", "static int events_hold(", "static void meter_clear(", "static void meter_note(", "static int mend_meter(",
     "static int check_table(", "static uint32_t limit_fn(",
     "static int presentation_locked(", "static int kit_consent_locked(", "static void gameplay_revoke_locked(", "static void publish_members(", "static void publish_none(", "static void sync_on(", "static void on_view(",
     "static int accept_always(", "static int offer_of(", "static int key_accepted(", "static uint32_t shown_of(",
@@ -83,7 +88,7 @@ PIECES = [
 
 OPTIONAL_PIECES = {"int hos_oot_coop_presence_play(", "static const uint32_t unshared_flags[]", "static int ring_room(", "#define S64_PUSH_FN", "#define F_EQUIP_OCARINA",
                    "#define F_OCARINA_FAIRY", "#define F_OCARINA_TIME", "static int string_text(", "static int push_string(", "static const char *const ocarina_names[2]",
-                   "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina("}
+                   "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina(", "enum { EVENT_HOLD_MS", "static void events_forget(", "static int events_hold("}
 
 
 def piece(text, marker):
@@ -127,6 +132,14 @@ def wiring(fs, nvn, coop, main):
         body = fs[fs.index(hle):]
         body = body[:body.index("\n}\n")]
         assert call in body, "%s takes the save lock (%s)" % (hle, call)
+    # (an event holds the room's values back: read and sent every frame, set when no event plays, one test for an event as the chat's feed has)
+    present = piece(coop, "void hos_oot_coop_present(")
+    assert "scan(c, mgr, now);\n    if (!events_hold(c, now)) apply(c, mgr);" in present, "the present sets the room's values only when no event holds them"
+    assert present.count("apply(c, mgr)") == 1 and coop.count("coop_sync_take(") == 1 and "coop_sync_take(" in piece(coop, "static void apply("), \
+        "values leave the engine in one place, behind the hold"
+    assert "events_idle(c)" in piece(coop, "static int events_hold(") and "coop_sync_pending(G.eng)" in piece(coop, "static int events_hold("), \
+        "the hold reads the same event test as the chat and the kit, and counts what waits without taking it"
+    assert "enum { EVENT_HOLD_MS = 300000 };" in coop, "the cap is five minutes (docs/coop.md says so)"
     # (the game's own setters only: never a write of the flag table)
     assert not re.search(r"recomp_store(8|16|32|64)\s*\(", coop), "host/oot_coop.c writes guest memory only through the game's routines"
     assert not re.search(r"oot_gamedata_set_bool\s*\(", coop), "host/oot_coop.c never calls the debug tools' direct table write"

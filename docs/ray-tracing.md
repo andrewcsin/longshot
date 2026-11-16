@@ -769,7 +769,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_LIGHTS=1` | reads the game's list of local lights each frame, on its own (no other part is needed; nothing uses it yet): [Local lights](#local-lights) |
 | `RX_VK_RT_LIGHTS_LOG=<n>` | every n-th frame with a list, a `vk: rt: lights:` line: the count and the first four lamps |
 | `RX_VK_RT_CENSUS=<n>` | every n-th frame, a line for each distinct program the scene takes (vertex attributes, textures, the colour and alpha picks) and totals by class: [Census](#census) |
-| `RX_VK_RT_HIT=1` | the scene's instances get a record that says where a hit's texture coordinate and colour texture are, and the game's textures a bindless table; the views `RX_VK_RT_DEBUG=hitc` (primary rays shaded with each hit's colour texture, level 0, no light) and `hitu` (the coordinate as red and green) show them. Nothing else changes. Off by default: [Textured hits](#textured-hits) |
+| `RX_VK_RT_HIT=1` | the scene's instances get a record that says where a hit's texture coordinate and colour texture are, and the game's textures a bindless table; the views `RX_VK_RT_DEBUG=hitc` (primary rays shaded with each hit's colour texture, level 0, no light) and `hitu` (the coordinate as red and green) show them; `hitc` draws a lit program's whole base colour where the [recipe](#the-recipe-at-a-hit) is understood, and `hita` shows which instances have one. Nothing else changes. Off by default: [Textured hits](#textured-hits) |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
 | `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |
 
@@ -812,7 +812,7 @@ the mesh draws captured (not kept) this frame that have cards, not the instances
 Stage 2 of making the rays' hits textured (`RX_VK_RT_HIT=1`, off by default; with it off nothing is made, bound or recorded). Two things are made, and one
 debug picture reads them; the AO, sun, global illumination and reflection passes are as they were.
 
-**The record** (`rt_hitrec_math.h`, `vk_rt_hitrec.cpp`): one 64-byte record for each instance of the top level, in a buffer indexed by the instance's number
+**The record** (`rt_hitrec_math.h`, `vk_rt_hitrec.cpp`): one record (208 bytes since the recipe, below) for each instance of the top level, in a buffer indexed by the instance's number
 (`rayQueryGetIntersectionInstanceIdEXT`, as `rt::hit`'s table is; `instanceCustomIndex` is untouched). For a static or skinned draw it names, by device
 address, the game's own index buffer (the bottom level was built from it, so the primitive number is the triangle's number in it) and the stream of vertex
 attribute 8, the texture coordinate of every static and skinned program the [census](#census) found (RG16, RG16F, RG16SN, RG32F, RG8), with its stride,
@@ -845,3 +845,43 @@ to eight points of the picture, 0 to 1) logs the program, the record's flags and
 loads the x, y and z of attribute 12 and the draw has an RGBA8 stream there, the vertex colour: `hitv` shows it and `hitb` multiplies the texture by it. That
 product is the base colour of some programs (timber) and not of others (where attribute 12 is a blend weight or data), and which is which is not told by the
 draw: the views are for finding out, no lighting pass uses it.
+
+**The recipe at a hit** (`rt_recipe_fold.h`, `vk_rt_recipe.cpp`, `shaders/rt_recipe_eval.glsl`; the part of the record from `resid` on). The single colour texture
+and the vertex colour are a guess at what a lit program multiplies; `rt_roles_spirv.h` reads the program's own base colour from its SPIR-V as an exact tree (the
+census: 79 % of the lit fragment stages), and this turns that tree into something a hit evaluates.
+
+*Per program, once.* When a lit draw of a program is first met, `roles_find` runs on its fragment and vertex modules (read from the program cache's file where
+the stage says its code is, or from the copy made when the program was translated in this run: `vk_progcache.cpp`'s one hook line), within a budget of 3 ms a
+frame (one program a frame at least; a draw whose program waits keeps today's picture and says so). The recipe is kept, or the analyser's reason: such a draw keeps
+today's picture, the one texture at the matrix coordinate, and is counted by reason in the log.
+
+*Per draw.* The constant words the recipe names are read from the draw's blocks (the fragment stage's, and the vertex stage's for the coordinates' matrices: a
+median of 13 words), hashed with the program, and the cache asked. A miss folds the tree with the words: constants become literals, `x * 0`, `x * 1`, `x + 0`,
+`x - x`, `fma(0, x, c)` and a select on a known condition (the arm the words switch off is not even looked at: the rim and wet gates) simplify, `a + t * (b - a)`
+becomes a `lerp` and `min(max(x, 0), 1)` a `clamp`. What is left is a *residual*: at most 24 ops (the table in `rt_recipe_eval.glsl`: add, sub, mul, fma, min,
+max, neg, abs, sqrt, rsqrt, exp2, log2, rcp, div, pow, floor, fract, ceil, select, lerp, clamp, the comparisons and and / or / not, and the leaves: a literal, a
+sample of one of at most 4 textures by channel, a component of one of at most 4 vertex attributes), kept in a table of residuals (`recipe::kTableEntries` entries of
+304 bytes, shared by every instance whose draw made the same). A tree that leaves more than 24 ops, 4 textures or 4 attributes, a gather or a sample of an array,
+volume or cube, a coordinate the instance's record makes, an op with no op of the table on a value that is not known: the draw keeps today's picture, with the reason.
+A per-pixel leaf the words do not decide (a screen-space mask, a normal or view vector the vertex stage derives, the fragment position) is replaced, as a whole
+subtree of such leaves, by the neutral value of the place it stands in (a factor: 1; the weight of a lerp, a term of a sum, a select's condition: 0; the operand
+of a min: 1), and the record says *approximate*. No such guess is made unflagged; a colour with no material leaf left is not guessed at at all. The cache is
+keyed by the program and the words; a table word read at an index the words made is read again and compared; nothing is folded again while they are the same.
+
+*The record* names the residual's entry, its state (`rflags`: none, exact, approximate, fell back with a reason, refused with the analyser's reason; a bit when the
+channel order of the three accumulators is the analyser's guess, in 6 % of the understood programs), up to four vertex attribute streams (address, stride, the
+vertices that may be read, the format: a coordinate's or an RGBA8 colour; the same buffer as the coordinate's, as the vertex colour has to be), the bindless slots of up
+to four textures, and the recipe's discard compare (texture, channel, comparison, the value folded; **not used by the rays yet**: the log counts how often it names
+another texture or channel than the cut bake takes). The textures are sampled at their own coordinate: attribute through the matrix of the program's vertex stage.
+
+*In the hit shader* (`rt_hit_debug.comp`) `hitc` interpolates the attributes the residual names, samples through the bindless table at level 0, and runs the ops in
+a loop of the shared `rr_run` (the CPU's fold and tests run the same text); the old picture is drawn where the record has no residual. `hita` shows the state:
+green exact (teal when the channel order is a guess), yellow approximate (amber when guessed), magenta fell back, red refused, dark grey no recipe. With the switch
+on and no view, the records are made and nothing is drawn.
+
+*Proof, offline.* `gpu/vk/tests/rt_recipe_test.cpp` (in `tests/run_all.py`): the fold of invented trees (a texture alone, a tint, a vertex colour, `tex.rgb * tex.a`, a
+gate off and on, a rim with a per-pixel weight, a lerp and a clamp, a table read, too many textures, too long, refusals) and a fuzz of random trees, run by the
+shader's own evaluator, equals the whole tree evaluated with the same words and leaf values where the residual is exact (under two different per-pixel
+assignments) and equals the neutral reference, with the flag, where it is approximate. The census over the program cache (a scratch tool, not in the tree) repeats
+it for every understood program with all words 0, all words 1 and random words. The cost is logged every 600 frames (`vk: rt recipe: CPU in those frames`):
+the words read a draw, the folds and their microseconds.

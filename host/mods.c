@@ -85,11 +85,13 @@ static Entry *find(const char *key) {
     }
 }
 
-/* ---- the mods: the folders under root, in the list's order (a mod: a folder holding romfs, exefs or cheats) */
+/* ---- the mods: the folders under root, in the list's order (a mod: a folder holding romfs, exefs or cheats, or a patch
+   set: atmosphere/exefs_patches/<name>/ with its patch files right in it) */
 typedef struct {
     char path[MAX_PATH], name[MAX_PATH];
     int enabled, start_enabled;
     int romfs, exefs, cheats;               /* what it has */
+    int patch_set;                          /* its patch files are in the folder itself (exefs_patches/<name>), not in exefs */
     int files, replaced, added, overridden; /* its RomFS files; those the game has, those it has not; those a mod below takes */
     int merged, inner_lost;                 /* its archives served as one with other mods' copies; the files in them a mod below takes */
     int exefs_files, exefs_built, exefs_waiting, exefs_other, exefs_bad;   /* its ExeFS patch files, by their state */
@@ -286,6 +288,31 @@ static int dir_exists(const char *path) {
     return at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+/* a folder in an "exefs_patches" folder (any case) that holds .ips or .pchtxt files: Atmosphere's
+   atmosphere/exefs_patches/<name>/ (nx2/exefs_patches.py patch_set) */
+static int patch_set(const char *dir) {
+    const char *last = strrchr(dir, '\\'), *slash = strrchr(dir, '/');
+    if (slash > last) last = slash;
+    if (!last) return 0;
+    const char *parent = last;
+    while (parent > dir && parent[-1] != '\\' && parent[-1] != '/') parent--;
+    if (last - parent != 13 || _strnicmp(parent, "exefs_patches", 13)) return 0;
+    char pat[MAX_PATH];
+    snprintf(pat, sizeof pat, "%s\\*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    int found = 0;
+    do {
+        const size_t n = strlen(fd.cFileName);
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            && ((n > 4 && !_stricmp(fd.cFileName + n - 4, ".ips")) || (n > 7 && !_stricmp(fd.cFileName + n - 7, ".pchtxt"))))
+            found = 1;
+    } while (!found && FindNextFileA(f, &fd));
+    FindClose(f);
+    return found;
+}
+
 static void find_mods(const char *dir, const char *name, int depth) {
     char probe[MAX_PATH];
     snprintf(probe, sizeof probe, "%s\\romfs", dir);
@@ -294,13 +321,14 @@ static void find_mods(const char *dir, const char *name, int depth) {
     const int has_exefs = dir_exists(probe);
     snprintf(probe, sizeof probe, "%s\\cheats", dir);
     const int has_cheats = dir_exists(probe);
-    if ((has_romfs || has_exefs || has_cheats) && depth > 0) {
+    const int is_set = depth > 0 && !has_romfs && !has_exefs && !has_cheats && patch_set(dir);
+    if ((has_romfs || has_exefs || has_cheats || is_set) && depth > 0) {
         if (nmods == cap_mods) mods = (Mod *)realloc(mods, sizeof *mods * (size_t)(cap_mods = cap_mods ? cap_mods * 2 : 16));
         Mod *m = &mods[nmods++];
         memset(m, 0, sizeof *m);
         snprintf(m->path, MAX_PATH, "%s", dir);
         snprintf(m->name, MAX_PATH, "%s", name);
-        m->romfs = has_romfs, m->exefs = has_exefs, m->cheats = has_cheats;
+        m->romfs = has_romfs, m->exefs = has_exefs || is_set, m->cheats = has_cheats, m->patch_set = is_set;
         m->enabled = 1;
         return;
     }
@@ -887,7 +915,7 @@ static void exefs_status(const char *game_dir) {
         Mod *m = &mods[i];
         if (!m->exefs) continue;
         char pat[MAX_PATH];
-        snprintf(pat, sizeof pat, "%s\\exefs\\*", m->path);
+        snprintf(pat, sizeof pat, m->patch_set ? "%s\\*" : "%s\\exefs\\*", m->path);   /* (a patch set: its files in it) */
         WIN32_FIND_DATAA fd;
         HANDLE f = FindFirstFileA(pat, &fd);
         if (f == INVALID_HANDLE_VALUE) continue;
@@ -939,7 +967,7 @@ static void exefs_status(const char *game_dir) {
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !(ends_ci(fd.cFileName, ".ips") || ends_ci(fd.cFileName, ".pchtxt")))
                 continue;
             char path[MAX_PATH], want[MAX_PATH + 64];
-            snprintf(path, sizeof path, "%s/exefs/%s", m->path, fd.cFileName);
+            snprintf(path, sizeof path, m->patch_set ? "%s/%s" : "%s/exefs/%s", m->path, fd.cFileName);
             for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
             int ok;
             const uint32_t h = fnv32_file(path, &ok);

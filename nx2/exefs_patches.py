@@ -9,7 +9,9 @@ patched data. A new patch file, a changed one or a mod switched on or off applie
 the Insert menu's Mods tab (host/mods.c reads exefs_patches.txt, which this writes into the game folder).
 
 The mods are those host/mods.c finds: <mods>/<name>/exefs/*.ips and *.pchtxt, <mods> the game folder's "mods" folder (or
-HOS_MODS), a mod any folder up to four deep holding romfs, exefs or cheats, folders starting with '-' or '_' left out, the
+HOS_MODS), a mod any folder up to four deep holding romfs, exefs or cheats, or a patch set as console packs lay it out:
+a folder in an "exefs_patches" folder that holds patch files (atmosphere/exefs_patches/<name>/*.ips, its files right in
+it), folders starting with '-' or '_' left out, the
 order and switches of mods.json (the Mods tab's: list_file), the rest after the named ones by name and on. Where two files
 write the same byte the later one in the list wins, also where it writes the game's own byte, and both files' notes and the
 build's log say where (overlaps). A file is for the game when its build id is main's: an IPS file's name,
@@ -63,13 +65,24 @@ def mods_root(game):
     return os.environ.get("HOS_MODS") or os.path.join(game, "mods")
 
 
+def patch_set(path):
+    """True for a folder in an "exefs_patches" folder (any case) that holds .ips or .pchtxt files: Atmosphere's
+    atmosphere/exefs_patches/<name>/, a mod whose patch files are right in it (host/mods.c patch_set)"""
+    if os.path.basename(os.path.dirname(os.path.normpath(path))).lower() != "exefs_patches":
+        return False
+    try:
+        return any(n.lower().endswith((".ips", ".pchtxt")) and os.path.isfile(os.path.join(path, n)) for n in os.listdir(path))
+    except OSError:
+        return False
+
+
 def find_mods(root):
-    """[(name, path)] of the mod folders under root: a folder holding romfs, exefs or cheats, up to four deep; '-' and '_'
-    left out (host/mods.c find_mods)"""
+    """[(name, path)] of the mod folders under root: a folder holding romfs, exefs or cheats, or a patch set (patch_set), up to
+    four deep; '-' and '_' left out (host/mods.c find_mods)"""
     out = []
 
     def walk(d, name, depth):
-        if depth > 0 and any(os.path.isdir(os.path.join(d, p)) for p in ("romfs", "exefs", "cheats")):
+        if depth > 0 and (any(os.path.isdir(os.path.join(d, p)) for p in ("romfs", "exefs", "cheats")) or patch_set(d)):
             out.append((name, d))
             return
         if depth >= 4:
@@ -285,9 +298,14 @@ def ordered(mods, state_path, old_path=None, log=None, beside=None, accepted=Non
     return out
 
 
+def patch_dir(mod_path):
+    """Where a mod's patch files are: its exefs folder, or the patch set itself"""
+    return mod_path if patch_set(mod_path) else os.path.join(mod_path, "exefs")
+
+
 def patch_files(mod_path):
-    """The .ips and .pchtxt files of a mod's exefs folder, by name"""
-    d = os.path.join(mod_path, "exefs")
+    """The .ips and .pchtxt files of a mod's exefs folder (or of a patch set), by name"""
+    d = patch_dir(mod_path)
     try:
         names = sorted(os.listdir(d))
     except OSError:
@@ -864,7 +882,8 @@ def collect(exefs, game, log=print, user=None, mods=None):
     main = Main(nso.Nso(os.path.join(exefs, "main")))
     out, written = [], []
     for name, path, on, f in files:
-        raw = open(os.path.join(path, "exefs", f), "rb").read()
+        with open(os.path.join(patch_dir(path), f), "rb") as src:
+            raw = src.read()
         kind, note, writes = (("unaccepted", asks[name], {}) if name in asks else
                               classify_file(main, f, raw) if on else ("off", "", {}))
         out.append({"mod": name, "file": f, "hash": "%08x" % fnv32(raw), "kind": kind, "note": note, "on": on,

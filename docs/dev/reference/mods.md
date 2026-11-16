@@ -56,6 +56,11 @@ from a mod.
   the game and stay until it is built again.
 - **Depth.** A mod sits one to four levels below the root, e.g. `mods/<name>/romfs` or
   `mods/contents/<title id>/<name>/romfs`. The search does not go below a folder it took as a mod.
+- **Patch sets.** A folder inside one named `exefs_patches` (any case) that holds `.ips` or `.pchtxt` files is a mod
+  too, with its patch files right in it: Atmosphere's `atmosphere/exefs_patches/<name>/`, as in
+  `mods/<pack>/atmosphere/exefs_patches/<name>/<build id>.ips`, the layout of a pack made for a Switch SD card. It is
+  named by its path like any mod, so a pack's `atmosphere/contents/<title id>` (its `romfs`) and each of its patch sets
+  are separate rows. The build (`nx2/exefs_patches.py`) and `host/mods.c` find it the same way.
 - **Off.** A folder whose name starts with `-` or `_` is skipped with everything below it (logged as off); one starting
   with `.` is skipped silently. Prefixes inside a mod's `romfs` mean nothing. The Mods tab switches a mod off too.
 - **Order.** The order is `mods.json`'s: the Mods tab's, the last to supply a path wins. A mod the file does not name is

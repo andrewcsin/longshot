@@ -824,6 +824,9 @@ static DWORD WINAPI sample_all_thread(void *p) {
        5 s (threads come and go), nothing written here */
     const int ring = path == hos_slow_frames_path();
     int64_t listed_at = 0;
+    /* (with HOS_CHAIN: "# at <ns>" before each sample, when its thread was stopped, as host/posix/prof.c does: one sweep
+       takes a millisecond or more, so the sweep's own millisecond put samples off scripts/chain.py's exact path) */
+    const int at = getenv("HOS_CHAIN") != NULL;
     for (;;) {
         if (!ring && GetFileAttributesA(go) == INVALID_FILE_ATTRIBUTES) {
             if (out) { fclose(out); out = NULL; hos_log("prof: all-thread sampling stopped"); }
@@ -886,6 +889,7 @@ static DWORD WINAPI sample_all_thread(void *p) {
             ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
             const BOOL got = GetThreadContext(th[i], &ctx);
             const StackRange stack = got ? thread_stack(th[i]) : (StackRange){0, 0};   /* (#383: the walk stays on it) */
+            const int64_t when = at ? hos_now_ns() : 0;
             char line[1024];
             int len = snprintf(line, sizeof line, "%ld %s|", ms, tn[i]);
             for (int depth = 0; got && depth < 16 && ctx.Rip && len < (int)sizeof line - 96; depth++) {
@@ -908,7 +912,10 @@ static DWORD WINAPI sample_all_thread(void *p) {
             }
             ResumeThread(th[i]);
             if (ring) hos_slow_sample(sweep_ns, strchr(line, ' ') + 1);
-            else hos_sample_write(out, line);   /* (packed with HOS_SAMPLE_PACKED: host/profiling.c) */
+            else {
+                if (at) fprintf(out, "# at %lld\n", (long long)when);
+                hos_sample_write(out, line);   /* (packed with HOS_SAMPLE_PACKED: host/profiling.c) */
+            }
         }
         if (ring) hos_slow_sweep_done();
     }

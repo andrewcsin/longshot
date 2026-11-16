@@ -436,7 +436,9 @@ A hit is lit from the structure alone: its instance's mean albedo lit by the sun
 own face's normal where the device has position fetch, plus its material's own light where the scene's emission block
 has one (the lanterns: `RX_VK_RT_REFL_GLOW` scales it, 1); a miss keeps the game's cube. A hit within 0.1 m (and 0.004 m a
 metre of the pixel's distance) of the ray's start fades to the game's lookup, so a grazing ray does not draw a floor's own
-rims and seams (`RX_VK_RT_REFL_NEAR`, `RX_VK_RT_REFL_NEAR_FAR`). There are no screen-space hits, so
+rims and seams (`RX_VK_RT_REFL_NEAR`, `RX_VK_RT_REFL_NEAR_FAR`). A hit lit flat is no brighter than 1.5 times the kept picture's light
+around its place (a coarse level of it; `RX_VK_RT_REFL_BOUND`, 0 no bound): lit by the whole picture's mean, a sun-facing
+pebble at the shaded edge of the Kokiri stream came out white under the bright canopy. There are no screen-space hits, so
 nothing that exists only on screen (Navi's glow, particles, a lamp's halo) shows in a reflection, and a hit does not
 change as it leaves the screen. The frame before's picture (kept after the fog's composite by `rt_refl_capture.comp`)
 only sets the light level of a hit. `RX_VK_RT_REFL_SCREEN=1` brings back the screen-space hits for comparison: a hit's
@@ -499,7 +501,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_GI_ADD`, `RX_VK_RT_GI_STRENGTH`, `RX_VK_RT_GI_LENGTH`, `RX_VK_RT_GI_AREA=<map>` | the light added (2), the scale's strength (1), the rays' reach (8 m), an area's row |
 | `RX_VK_RT_REFL_STRENGTH`, `RX_VK_RT_REFL_ROUGH`, `RX_VK_RT_REFL_METAL_ROUGH`, `RX_VK_RT_REFL_MASK` | the traced share (1), the roughness cutoffs (0.35, and 0.35 for material `F0`; set, they hold over the max roughness row), the rays' mask (151) |
 | `RX_VK_RT_REFL_SCREEN=1` | screen-space hits back in the reflections (off: every hit from the structure) |
-| `RX_VK_RT_REFL_GLOW`, `RX_VK_RT_REFL_NEAR`, `RX_VK_RT_REFL_NEAR_FAR` | a hit's emission scale (1); the near-hit fade, metres and metres a metre of distance (0.1, 0.004) |
+| `RX_VK_RT_REFL_GLOW`, `RX_VK_RT_REFL_NEAR`, `RX_VK_RT_REFL_NEAR_FAR`, `RX_VK_RT_REFL_BOUND` | a hit's emission scale (1); the near-hit fade, metres and metres a metre of distance (0.1, 0.004); a flat-lit hit's bound against the kept picture around it (1.5, 0 none) |
 | `RX_VK_RT_MESH_EVERY=<n>` | a mesh draw, or a draw captured by transform feedback, captured every n-th frame (4) |
 | `RX_VK_RT_XFB=1` | transform feedback capture on (the Lost Woods' falling leaves in; off by default until the Market's device lost is understood) |
 | `RX_VK_RT_REMEMBER=0` | static models out of the camera's view not kept as casters (interiors lose their roofs) |

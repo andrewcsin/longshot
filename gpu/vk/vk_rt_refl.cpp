@@ -154,6 +154,9 @@ struct Tune {
     float close = env_float("RX_VK_RT_REFL_NEAR", 0.1f, 0.0f, 10.0f);
     float near_far = env_float("RX_VK_RT_REFL_NEAR_FAR", 0.004f, 0.0f, 1.0f);
     float glow = env_float("RX_VK_RT_REFL_GLOW", 1.0f, 0.0f, 1000.0f);   // (a hit's emission, the scene's, times this)
+    // (a top level's hit lit flat is no brighter than this times the kept picture around its place: lit by the whole
+    // picture's mean, a sun-facing pebble at a shaded water's edge came out white under a bright canopy; 0: no bound)
+    float bound = env_float("RX_VK_RT_REFL_BOUND", 1.5f, 0.0f, 64.0f);
     static int view_of(const char* name) {
         static const char* const names[] = {"refl", "reflr", "reflh", "reflw", "reflt", "refln", "reflv"};
         for (int i = 0; i < 7; i++)
@@ -231,6 +234,7 @@ void read_ctl() {
         else if ((v = value("near"))) t.close = std::clamp((float)atof(v), 0.0f, 10.0f);
         else if ((v = value("nearfar"))) t.near_far = std::clamp((float)atof(v), 0.0f, 1.0f);
         else if ((v = value("glow"))) t.glow = std::clamp((float)atof(v), 0.0f, 1000.0f);
+        else if ((v = value("bound"))) t.bound = std::clamp((float)atof(v), 0.0f, 64.0f), logf("vk: rt refl: flat hits bound at %.2f", t.bound);
         else if ((v = value("clock"))) {   // (a test's: the world clock set to that hour once, as the Cheats page does)
             static int asked = -1;
             const int hour = std::clamp(atoi(v), 0, 23);
@@ -671,7 +675,7 @@ int prepare(VkCommandBuffer cmd, State& k, const NvnState& s, const Program& p) 
     // (a world unit across the view at depth 1, in texels of the kept picture: the projection's [1][1] is 1 / tan(half fov))
     fb.march[0] = t.screen ? (float)t.steps : 0.0f, fb.march[1] = t.thickness, fb.march[2] = t.stride, fb.march[3] = std::fabs(v.proj[5]) * 0.5f * (float)k.color.height;
     fb.flags[0] = t.debug, fb.flags[1] = ray_mask(t.mask), fb.flags[2] = (int32_t)(now & 0xffff), fb.flags[3] = t.dither;
-    fb.close[0] = t.close, fb.close[1] = t.near_far, fb.close[2] = t.glow;
+    fb.close[0] = t.close, fb.close[1] = t.near_far, fb.close[2] = t.glow, fb.close[3] = t.bound;
     fb.count[0] = t.rays, fb.count[1] = t.metal_rays, fb.count[2] = t.march_all, fb.count[3] = t.share;
     k.block_slot = k.block_slot % (kBlockSlots - 1) + 1;   // (1 .. kBlockSlots - 1: slot 0 is "off")
     k.block_offset = k.block_slot * kBlockStride;

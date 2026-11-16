@@ -47,7 +47,8 @@ layout(set = 7, binding = 0, std140, row_major) uniform ReflFrame {
                            //  pixel of a program with a material F0; z: 1 = every ray marches, 0 = only one the top level misses;
                            //  w: neighbours share, 0 no, 1 pairs side by side, 2 the 2 x 2 quad: see rt_refl_main)
     vec4 near;             // (x: metres, y: metres a metre of the pixel's distance: a top level's hit nearer than x + y * distance
-                           //  fades to the game's lookup; z: the scale of a hit's emission; w unused)
+                           //  fades to the game's lookup; z: the scale of a hit's emission; w: a top level's hit lit flat is no brighter
+                           //  than this times the kept picture around it, 0 no bound)
 } rf;
 layout(set = 7, binding = 1) uniform accelerationStructureEXT rt_refl_tlas;
 layout(set = 7, binding = 2) uniform sampler2D rt_refl_color;   // (the frame before's lit picture, its levels blurrier)
@@ -218,6 +219,17 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
             // says: 4096 records more); rgb in the albedo's scale, so lit by the same level; zero for a material not emissive)
             const uint glow = 4096u + min(record, 4095u);
             if (uint(rt_refl_materials.m.length()) > glow) flat_light += rt_refl_materials.m[glow].rgb * rt_refl_level() * rf.near.z;
+            // (no brighter than near.w times the kept picture around the hit's place, at a coarse level: the whole picture's
+            // mean is the light of a middle surface, and under a bright canopy or haze a sun-facing hit at a shaded water's
+            // edge, a pebble a few centimetres off, came out white beside the dim pebbles the picture shows)
+            const vec4 cl = rf.prev_view_proj * vec4(at, 1.0);
+            if (rf.near.w > 0.0 && cl.w > 0.0) {
+                const vec2 around_at = clamp(vec2(cl.x, -cl.y) / cl.w * 0.5 + 0.5, vec2(0.0), vec2(1.0));
+                const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+                const float most = rf.near.w * max(dot(textureLod(rt_refl_color, around_at, 4.0).rgb, luma), 1e-5);
+                const float own = dot(flat_light, luma);
+                if (own > most) flat_light *= most / own;
+            }
         } else {
             flat_light = rt_refl_level() * 0.3;
         }

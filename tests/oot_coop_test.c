@@ -305,6 +305,252 @@ static GFlag *must(uint32_t hash) {
     return f;
 }
 
+/* ---- what one player's game owns is not what the group has done: flags a game sets and clears again stay out of the room.
+   Saved Bools like the rest (reset 8, file 0, default 0 in the game's own list), so classify would share every one of them and
+   only a list tells them apart: where one player stands, what he is fighting, a record of his failed try, a refill that came back
+   for him. Shared, another player's "Link stands here" lands in this game (another co-op's report 108: one player's song event took
+   the other Link's side of the Song of Time block). */
+
+/* MurmurHash3 x86 32-bit, seed 0: how the game names its flags. This test's own copy, so that every name below must give the hash
+   the source lists, and "Sequence_IsChildhood" the one it already has for Link's age. */
+static uint32_t murmur3(const char *s) {
+    const uint32_t c1 = 0xcc9e2d51u, c2 = 0x1b873593u;
+    const size_t n = strlen(s), rest = n & 3;
+    const uint8_t *b = (const uint8_t *)s;
+    uint32_t h = 0, k;
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        k = (uint32_t)b[i] | (uint32_t)b[i + 1] << 8 | (uint32_t)b[i + 2] << 16 | (uint32_t)b[i + 3] << 24;
+        k *= c1, k = k << 15 | k >> 17, k *= c2;
+        h ^= k, h = h << 13 | h >> 19, h = h * 5 + 0xe6546b64u;
+    }
+    if (rest) {
+        k = 0;
+        if (rest == 3) k ^= (uint32_t)b[i + 2] << 16;
+        if (rest >= 2) k ^= (uint32_t)b[i + 1] << 8;
+        k ^= (uint32_t)b[i];
+        k *= c1, k = k << 15 | k >> 17, k *= c2;
+        h ^= k;
+    }
+    h ^= (uint32_t)n, h ^= h >> 16, h *= 0x85ebca6bu, h ^= h >> 13, h *= 0xc2b2ae35u, h ^= h >> 16;
+    return h;
+}
+
+/* what the table left out before these lists: the six flags of where one player stands in a boss fight, and Link's age (a saved Bool
+   that STARTS true (reset 8, file 0), so an adult is "changed from its default": shared, it made every child player adult at the
+   accept (B's log of reports/BandwidthUx-files/sessions/bw-after-burst-apart: "applied progress cea220d3 = 0", the map still
+   KokiriForest_Child)) */
+static const uint32_t boss_area[] = {0xe44433dc, 0x88b1b922, 0xf0adbc2e, 0x3822d87a, 0x8046b089, 0x0d94327f};
+static const uint32_t own_state[] = {0xcea220d3};
+
+/* the groups, each with the names the game uses (nothing of the game's data: a name is a string, and the hash is the game's own):
+   PG_PLACE: 28 flags a room graph's area or sensor nodes set true and false as Link comes and goes ("Link is left of the Song of Time
+   block", "Link is in the falling-ceiling room", the Spirit Temple's PlayerPosChange, the Fire Temple's IsAtCorrectArea, ...), read
+   by that player's own event and by no room graph;
+   PG_SIDE: 7 more of the kind, found by the words the other co-op leaves out as "one player alone" (IsPlayerIn, InBattle, DoorSide,
+   RightSide, InTheWater): the Water Temple's Dark Link room (where Link stands, the fight is on, which side of the door), its room 02's
+   side, the Ice Cavern's room 07 side, the Well's water source;
+   PG_TRY: 5 records a room graph sets when one player's try failed or reset (the Deku Tree's room K, three Fire Temple switches, a
+   Ganon's Castle candle), read by no graph;
+   PG_ROOM: 15 saved Bools of a room graph's unnamed gimmicks (members of the game's struct "AutogenGameDataLogicNode": the game's list
+   keeps the hash and the name of the struct, no name of its own) that are one player's own: a pot or grass that comes back for the player
+   who has no bombs, arrows or sticks, a gossip stone's fairy, a walked-in record. */
+enum { PG_PLACE, PG_SIDE, PG_TRY, PG_ROOM, PG_GROUPS };
+typedef struct { int group; const char *name; uint32_t hash; } PerGame;
+static const PerGame per_game[] = {
+    {PG_PLACE, "ForestTemple_IsInFallingCeilingRoom", 0xece4e747},
+    {PG_PLACE, "ForestTemple_IsLeftOfTimeBLock", 0xaa70c440},
+    {PG_PLACE, "BottomOfTheWell_Level_Room_01_InTheCenterArea", 0x4777f331},
+    {PG_PLACE, "BottomOfTheWell_Level_Room_01_InTheDivingArea", 0xc6a4aa65},
+    {PG_PLACE, "BottomOfTheWell_Level_Room_01_InTheReturnArea", 0x99da5f45},
+    {PG_PLACE, "BottomOfTheWell_Level_Room_09_NearRock", 0x5601772d},
+    {PG_PLACE, "DodongoCavern_Room10_PlayerOutOfRoom", 0x7d1f6539},
+    {PG_PLACE, "FireTemple_Room04_IsAtCorrectArea", 0x6aaaf7d2},
+    {PG_PLACE, "FireTemple_Room12_IsAtCorrectArea", 0xbfe66553},
+    {PG_PLACE, "ForestTemple_Room08_ClimbIvy_Near", 0x7c5d6ee1},
+    {PG_PLACE, "GerudoTrainingGround_Dungeon_Room03_InSecretRoom", 0xef8de0e5},
+    {PG_PLACE, "GerudoTrainingGround_Dungeon_Room08_InSecretRoom", 0xfe3d998c},
+    {PG_PLACE, "IceCavern_Room01Demo_Far", 0x111201d5},
+    {PG_PLACE, "InsideJabuJabuBelly_Room09_TBoxNearRuto", 0xf99477ee},
+    {PG_PLACE, "InsideJabuJabuBelly_Room12_TBoxNearRuto", 0xc3cf4176},
+    {PG_PLACE, "InsideJabuJabuBelly_Room14_IsNearGimmick", 0xd0440e02},
+    {PG_PLACE, "InsideJabuJabuBelly_Room14_PlayerIsUnder", 0xafd95a4a},
+    {PG_PLACE, "InsideJabuJabuBelly_Room18_IsInHiddenArea", 0x3d1102e5},
+    {PG_PLACE, "InsideTheDekuTree_RoomA_NearScaffold", 0xe27b79a0},
+    {PG_PLACE, "ShadowTemple_Level_Room_09_Away", 0x645bf023},
+    {PG_PLACE, "ShadowTemple_Level_Room_13_PlayerPosCheck", 0x89758470},
+    {PG_PLACE, "SpiritTemple_LevelRoom_02_PlayerPosChange1_2", 0x9121e5ba},
+    {PG_PLACE, "SpiritTemple_LevelRoom_02_PlayerPosChange2", 0x58b66e09},
+    {PG_PLACE, "SpiritTemple_LevelRoom_02_PlayerPosChange2_2", 0x1632014b},
+    {PG_PLACE, "SpiritTemple_Level_Room_02_PlayerPosChange1", 0x2ea866dc},
+    {PG_PLACE, "SpiritTemple_Room16_PlayerPosCheck", 0x833295b6},
+    {PG_PLACE, "WaterTemple_Room00_Switch_NearThePlatform", 0xc0f55710},
+    {PG_PLACE, "WaterTemple_Room00_Switch_NearTheShutter", 0x2f3bb3de},
+    {PG_SIDE, "WaterTemple_IsPlayerInDarkLinkRoom", 0x3b9398e7},
+    {PG_SIDE, "WaterTemple_DarkLink_InBattle", 0x127c57f8},
+    {PG_SIDE, "WaterTemple_DarkLinkRoom_DoorSide", 0x670a179c},
+    {PG_SIDE, "WaterTemple_DarkLinkRoom_RightSide", 0x3ff7a89a},
+    {PG_SIDE, "WaterTemple_Room02_IsRightSide", 0xe1006e4c},
+    {PG_SIDE, "IceCavern_Room07_RightSide", 0xa0c0e173},
+    {PG_SIDE, "BottomOfTheWell_Level_Room_01_InTheWaterSource", 0x15c45ec4},
+    {PG_TRY, "InsideTheDekuTree_RoomK_Failure", 0xf0368aad},
+    {PG_TRY, "FireTemple_Room08_SwitchWasReset", 0x55e67eba},
+    {PG_TRY, "FireTemple_Room10_SwitchWasReset", 0x92ac81e8},
+    {PG_TRY, "FireTemple_Room13_SwitchWasReset", 0x0e86f3db},
+    {PG_TRY, "InsideGanonCastle_Dungeon_Room08_CandleWasReset", 0xe5ba1fc5},
+    {PG_ROOM, NULL, 0x85dc97ff},   /* BottomOfTheWell: a refill respawn */
+    {PG_ROOM, NULL, 0x9c7297e5},   /* BottomOfTheWell: a refill respawn */
+    {PG_ROOM, NULL, 0xbf6652d9},   /* BottomOfTheWell: a refill respawn */
+    {PG_ROOM, NULL, 0xaecf3cfe},   /* DodongoCavern: a gossip stone's fairy */
+    {PG_ROOM, NULL, 0xbd902a5b},   /* ForestTemple: a refill respawn */
+    {PG_ROOM, NULL, 0x58445aa7},   /* GerudoTrainingGround: a refill respawn */
+    {PG_ROOM, NULL, 0xcfcfd932},   /* GerudoTrainingGround: a refill respawn */
+    {PG_ROOM, NULL, 0x9de51737},   /* InsideGanonCastle: one player walked into an area */
+    {PG_ROOM, NULL, 0x21958973},   /* InsideTheDekuTree: a refill respawn */
+    {PG_ROOM, NULL, 0xfe6d1779},   /* InsideTheDekuTree: a refill respawn */
+    {PG_ROOM, NULL, 0x0fa9d971},   /* ShadowTemple: a refill respawn */
+    {PG_ROOM, NULL, 0x20062808},   /* ShadowTemple: a refill respawn */
+    {PG_ROOM, NULL, 0x47c1b028},   /* ShadowTemple: a refill respawn */
+    {PG_ROOM, NULL, 0x695215f6},   /* ShadowTemple: a refill respawn */
+    {PG_ROOM, NULL, 0x186adf43},   /* SpiritTemple: a refill respawn */
+};
+#define PER_GAME_N (sizeof per_game / sizeof per_game[0])
+
+#define CHECK_FLAG(x, f) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s (%s %08x)\n", __LINE__, #x, (f)->name ? (f)->name : "a room Bool, no name", (f)->hash); failures++; } } while (0)
+
+/* a hash that is not one of the lists' (checked below), the control of a listed one: the same entry, shared */
+static uint32_t control_of(uint32_t hash) { return hash ^ 0x00408000u; }
+/* and one for the struct path */
+static uint32_t member_of(uint32_t hash) { return hash ^ 0x00020400u; }
+
+/* The schema as the source forms it (host/oot_coop.c build_table): FNV-1a over the domain, the build and every flag of the table in the
+   order of its hash (hash, category, type, limit). This copy is checked against the real one on the table below, and then asked what
+   the table that shared the listed flags would have had. */
+typedef struct { uint32_t hash; int cat; } Row;
+static int cmp_row(const void *a, const void *b) {
+    const uint32_t x = ((const Row *)a)->hash, y = ((const Row *)b)->hash;
+    return x < y ? -1 : x > y;
+}
+static uint32_t schema_of(Row *rows, size_t n) {
+    qsort(rows, n, sizeof *rows, cmp_row);
+    uint64_t sh = 0xcbf29ce484222325ull;
+    for (const char *p = "longshot-coop-sync/1 "; *p; p++) sh = (sh ^ (uint8_t)*p) * 0x100000001b3ull;
+    for (const char *p = hos_main_build_id; *p; p++) sh = (sh ^ (uint8_t)*p) * 0x100000001b3ull;
+    for (size_t i = 0; i < n; i++) {
+        const uint64_t row[2] = {rows[i].hash | (uint64_t)rows[i].cat << 32, 1};
+        for (int b = 0; b < 16; b++) sh = (sh ^ (uint8_t)(row[b / 8] >> 8 * (b % 8))) * 0x100000001b3ull;
+    }
+    const uint32_t schema = (uint32_t)(sh ^ sh >> 32);
+    return schema ? schema : 1;
+}
+
+static void check_per_game_flags(Ctx *c) {
+    const int failed_before = failures;
+    int counts[PG_GROUPS] = {0};
+    CHECK(murmur3("Sequence_IsChildhood") == 0xcea220d3u);
+
+    /* the lists: each hash is the game's hash of its name, is in the source's list, and is there once; the source's list holds these,
+       the boss six and the age and nothing else (a flag that is not here and should stay shared must not be unshared by accident) */
+    for (size_t i = 0; i < PER_GAME_N; i++) {
+        const PerGame *f = &per_game[i];
+        counts[f->group]++;
+        if (f->name) CHECK_FLAG(murmur3(f->name) == f->hash, f);
+        CHECK_FLAG(COOP_FLAG_IN(unshared_flags, f->hash), f);
+        for (size_t j = 0; j < i; j++) CHECK_FLAG(per_game[j].hash != f->hash, f);
+        CHECK_FLAG(!COOP_FLAG_IN(boss_area, f->hash) && !COOP_FLAG_IN(own_state, f->hash), f);
+        CHECK_FLAG(!COOP_FLAG_IN(unshared_flags, control_of(f->hash)) && !COOP_FLAG_IN(unshared_flags, member_of(f->hash)), f);
+        for (size_t j = 0; j < PER_GAME_N; j++) CHECK_FLAG(per_game[j].hash != control_of(f->hash) && per_game[j].hash != member_of(f->hash), f);
+    }
+    CHECK(counts[PG_PLACE] == 28 && counts[PG_SIDE] == 7 && counts[PG_TRY] == 5 && counts[PG_ROOM] == 15);
+    const size_t nlist = sizeof unshared_flags / sizeof *unshared_flags;
+    CHECK(nlist == sizeof boss_area / sizeof *boss_area + sizeof own_state / sizeof *own_state + PER_GAME_N);
+    for (size_t i = 0; i < nlist; i++) {
+        int known = COOP_FLAG_IN(boss_area, unshared_flags[i]) || COOP_FLAG_IN(own_state, unshared_flags[i]);
+        for (size_t j = 0; j < PER_GAME_N; j++) known |= per_game[j].hash == unshared_flags[i];
+        for (size_t j = 0; j < i; j++) CHECK(unshared_flags[j] != unshared_flags[i]);
+        if (!known) fprintf(stderr, "FAIL: unshared_flags holds %08x, which no group names\n", unshared_flags[i]), failures++;
+    }
+
+    /* classify: an entry shaped like the real ones (a saved Bool, reset by a new game, a load or both, file 0, default 0) is left out;
+       the same entry with a hash that is not listed is progress (so only the list keeps it out) */
+    Sets none;
+    memset(&none, 0, sizeof none);
+    static const uint32_t resets[] = {8, 16, 32};
+    for (size_t i = 0; i < PER_GAME_N; i++) {
+        const PerGame *f = &per_game[i];
+        for (size_t r = 0; r < sizeof resets / sizeof *resets; r++) {
+            CHECK_FLAG(classify(0, f->hash, resets[r], 0, 0, &none).cat < 0, f);
+            const Class k = classify(0, control_of(f->hash), resets[r], 0, 0, &none);
+            CHECK_FLAG(k.cat == COOP_CAT_PROGRESS && k.max == 1 && !k.inv, f);
+        }
+    }
+
+    /* the table: the listed flags set, as while a player stands there, with their controls; four listed ones (one of each group) and
+       four more controls are also members of the "got it once" struct, which classify reads: a list hash that is in a shared struct is
+       not shared by that path either (the room Bools are members of another struct, AutogenGameDataLogicNode, that it never reads) */
+    make_database();
+    kind_init(0, 0x008, 0x18, 512, 400);   /* a Bool table that holds all of these (the made-up one holds 100) */
+    uint32_t first_get[2 * PG_GROUPS][2];
+    Row rows[2 * PER_GAME_N + 8];
+    size_t nrows = 0;
+    for (size_t i = 0; i < PER_GAME_N; i++) {
+        add(0, per_game[i].hash, 8, 0, 0, 1);
+        add(0, control_of(per_game[i].hash), 8, 0, 0, 1);
+        rows[nrows++] = (Row){control_of(per_game[i].hash), COOP_CAT_PROGRESS};
+    }
+    for (int g = 0; g < PG_GROUPS; g++) {
+        size_t first = 0;
+        while (per_game[first].group != g) first++;
+        const uint32_t listed = per_game[first].hash, member = member_of(listed);
+        add(0, member, 8, 0, 0, 1);
+        rows[nrows++] = (Row){member, COOP_CAT_ITEMS};
+        first_get[2 * g][0] = 0x5101 + 2u * (uint32_t)g, first_get[2 * g][1] = listed;
+        first_get[2 * g + 1][0] = 0x5102 + 2u * (uint32_t)g, first_get[2 * g + 1][1] = member;
+    }
+    add_struct(S_FIRST_GET, (const uint32_t (*)[2])first_get, 2 * PG_GROUPS);
+    for (size_t i = 0; i < sizeof boss_area / sizeof *boss_area; i++) add(0, boss_area[i], 8, 0, 0, 1);
+    for (size_t i = 0; i < sizeof own_state / sizeof *own_state; i++) add(0, own_state[i], 8, 0, 1, 0);
+    CHECK(build_table(c, mgr) == 1);
+    CHECK(G.nflags == (int)(PER_GAME_N + PG_GROUPS) && G.count[COOP_CAT_PROGRESS] == (unsigned)PER_GAME_N &&
+          G.count[COOP_CAT_ITEMS] == (unsigned)PG_GROUPS);
+    for (size_t i = 0; i < PER_GAME_N; i++) {
+        const PerGame *f = &per_game[i];
+        CHECK_FLAG(!flag_by_hash(f->hash) && limit_fn(COOP_CAT_PROGRESS, f->hash, NULL) == 0, f);   /* not in the table: the engine would refuse it too */
+        GFlag *g = must(control_of(f->hash));
+        if (g) CHECK_FLAG(g->cat == COOP_CAT_PROGRESS && raw_of(c, g) == 1 && reg_of(g, 1) == 1 && limit_fn(COOP_CAT_PROGRESS, g->hash, NULL) == 1, f);
+    }
+    for (int g = 0; g < PG_GROUPS; g++) {
+        GFlag *m = must(first_get[2 * g + 1][1]);
+        if (m) CHECK(m->cat == COOP_CAT_ITEMS);   /* the struct path is live: a member that is not listed is shared */
+        CHECK(!flag_by_hash(first_get[2 * g][1]));
+    }
+    for (size_t i = 0; i < sizeof boss_area / sizeof *boss_area; i++) CHECK(!flag_by_hash(boss_area[i]));
+    CHECK(!flag_by_hash(own_state[0]));
+
+    /* the schema: this table's is the one the source forms; the table that shared the listed flags too (the one before: a listed
+       flag that is a member of the "got it once" struct was an item there, the others progress) has another, so has the table with
+       any one of them back: games of this head and of the one before refuse each other's progress */
+    const uint32_t schema = G.schema;
+    CHECK(schema != 0 && schema_of(rows, nrows) == schema);
+    int before_cat[PER_GAME_N];
+    for (size_t i = 0; i < PER_GAME_N; i++) {
+        before_cat[i] = COOP_CAT_PROGRESS;
+        for (int g = 0; g < PG_GROUPS; g++)
+            if (first_get[2 * g][1] == per_game[i].hash) before_cat[i] = COOP_CAT_ITEMS;
+    }
+    Row old[sizeof rows / sizeof *rows];
+    memcpy(old, rows, nrows * sizeof *rows);
+    for (size_t i = 0; i < PER_GAME_N; i++) old[nrows + i] = (Row){per_game[i].hash, before_cat[i]};
+    CHECK(schema_of(old, nrows + PER_GAME_N) != schema);
+    for (size_t i = 0; i < PER_GAME_N; i++) {
+        memcpy(old, rows, nrows * sizeof *rows);
+        old[nrows] = (Row){per_game[i].hash, before_cat[i]};
+        CHECK_FLAG(schema_of(old, nrows + 1) != schema, &per_game[i]);
+    }
+    if (failures == failed_before)
+        printf("PASS: %zu flags of what one player's game owns (places, sides, failed tries, room Bools) are not shared, their controls are, and the schema moves\n", PER_GAME_N);
+}
+
 static int discard_message(int member, uint8_t kind, const uint8_t *bytes, size_t size, void *user) {
     (void)member, (void)kind, (void)bytes, (void)size, (void)user;
     return 1;
@@ -761,6 +1007,7 @@ int main(int argc, char **argv) {
     Ctx c;
     memset(&c, 0, sizeof c);
     c.x[31] = 0x10f00000ull;
+    check_per_game_flags(&c);
 
     /* ---- the classification of a made-up table */
     make_database();
@@ -775,12 +1022,10 @@ int main(int argc, char **argv) {
     add(0, B_COLLIDE, 8, 0, 0, 1);        /* the same slot as B_FIRSTGET: found by probing */
     add(0, song_flags[3], 8, 0, 0, 0);
     add(0, heart_reward_flags[2], 8, 0, 0, 0);
-    static const uint32_t boss_area[] = {0xe44433dc, 0x88b1b922, 0xf0adbc2e, 0x3822d87a, 0x8046b089, 0x0d94327f};
     for (size_t i = 0; i < sizeof boss_area / sizeof *boss_area; i++) add(0, boss_area[i], 8, 0, 0, 0);   /* saved, reset by a new game: the boss fights' */
     /* what one player's own game owns: Link's age, Sequence_IsChildhood, a saved Bool that STARTS true (reset 8, file 0), so an adult
        is "changed from its default": shared, it made every child player adult at the accept (B's log of reports/BandwidthUx-files/
        sessions/bw-after-burst-apart: "applied progress cea220d3 = 0", the map still KokiriForest_Child) */
-    static const uint32_t own_state[] = {0xcea220d3};
     for (size_t i = 0; i < sizeof own_state / sizeof *own_state; i++) add(0, own_state[i], 8, 0, 1, 1);
     add(0, F_LOADING, 1, -1, 0, 0);
     for (int i = 0; i < 4; i++) add(0, transition_flags[i], 1, -1, 0, 0);

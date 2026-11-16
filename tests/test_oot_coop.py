@@ -6,6 +6,13 @@ flag database in a fake guest memory (a getter and setters stand in for the game
   songs, quest items, key, rupee and ammunition counters; temporary, other-file, option and per-player flags left out;
   a table slot found by probing; a damaged entry index or a container outside the guest skipped, not read;
 - the schema follows the classification (a flag classified otherwise is another schema);
+- what one player's game owns is not shared (55 flags beside the boss six and the age: the places a room graph sets true and false as
+  Link comes and goes, the Water Temple's Dark Link room and other sides, the records of a failed try, the unnamed room Bools that are one
+  player's refills): every one of them, made up as the real entry (a saved Bool, reset by a new game, file 0, default 0), is left out
+  while the same entry with another hash is progress; each hash is the hash of its name, is once in the list, and the list holds nothing
+  else; one that is also a member of a shared struct is not shared by that path; the schema is another than the table that shared them
+  (games of this head and of the one before do not merge); and no other source of the program names a listed hash (a flag that
+  something else needs shared stays out of the list), but the age, which the debug tools read and set through the game;
 - the apply rules: a flag only set, never cleared, a Bool only to its "changed" value (false for one that starts true),
   a count only raised and never past the game's counters (999, small keys 15), another category or a value of another
   kind refused, a pool counter written to the pool's value within its limit; the engine's limits the same;
@@ -166,6 +173,21 @@ def wiring(fs, nvn, coop, main):
     assert "coop_accept_members(NULL, 0);" in piece(coop, "static void publish_none(")
 
 
+def left_out_flags_are_named_nowhere_else(root, host, coop):
+    """The list of flags left out of the room (unshared_flags) holds no flag that another source here needs shared: none of its hashes is
+    written in any other host source or in nx2/. Link's age is the one (the debug tools and the state tap read it, and the debug tools set
+    it through the game: they never share it). A source that comes to read one of the others writes its hash, and this fails."""
+    listed = {h.lower() for h in re.findall(r"0x[0-9a-fA-F]{8}", piece(coop, "static const uint32_t unshared_flags[]"))}
+    assert listed, "unshared_flags lists no hash"
+    others = [p for p in list(host.glob("*.c")) + list(host.glob("*.h")) + list((root / "nx2").glob("*.py")) if p.name != "oot_coop.c"]
+    for path in sorted(others):
+        text = path.read_text(encoding="utf-8", errors="replace").lower()
+        for h in sorted(listed - {"0xcea220d3"}):
+            if h in text:
+                return "%s names %s, a flag left out of the room: either it is read as shared there, or it must come off the list" % (path.name, h)
+    return None
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "gcc")
@@ -181,6 +203,11 @@ def main():
         print("FAIL: %s" % e)
         return 1
     print("the wiring: the present's last call, OpenFile's hook, the save lock in the save mount's writes, no direct write")
+    named = left_out_flags_are_named_nowhere_else(a.source_root.resolve(), host, coop)
+    if named:
+        print("FAIL: %s" % named)
+        return 1
+    print("the flags left out of the room are named in no other source (but the age)")
     with tempfile.TemporaryDirectory(prefix="longshot-oot-coop-") as temp:
         temp = Path(temp)
         pieces = temp / "oot_coop_pieces.c"

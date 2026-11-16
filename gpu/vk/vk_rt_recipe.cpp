@@ -19,6 +19,7 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "rt_recipe_unlit.h"
 #include "vk_progcache.h"
 #include "vk_rt_hitrec.h"
 
@@ -35,6 +36,7 @@ using Clock = std::chrono::steady_clock;
 constexpr int64_t kAnalysisBudgetNs = 3'000'000;   // (a frame's: the first program of a frame is analysed whatever it takes)
 constexpr size_t kStashMax = 64, kProgramsMax = 4096, kCacheMax = 8192;
 constexpr uint32_t kWordsMax = 1u << 20;
+constexpr uint64_t kFoldTold = 120;   // (folds the log tells: a line each for the first ones, the programs' first draws)
 
 int64_t since(Clock::time_point t) { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t).count(); }
 uint64_t mix(uint64_t h, uint64_t v) {
@@ -46,6 +48,7 @@ uint64_t mix(uint64_t h, uint64_t v) {
 struct ProgramRecipe {
     enum State { kReady, kRefused, kNoSpirv } state = kNoSpirv;
     uint32_t why = 0;
+    bool unlit = false;                      // (no lighting loop: the recipe is the output's colour, rt_recipe_unlit.h)
     rs::Roles roles;
     std::vector<rt_recipe::WordRef> words;   // (sorted: the fold's key is made of them in this order)
 };
@@ -63,6 +66,8 @@ struct Window {   // (what the log's line tells, since the last)
     uint64_t draws = 0, folds = 0, refolds = 0, hits = 0, words_read = 0, analysed = 0, pending = 0, table_full = 0;
     int64_t use_ns = 0, fold_ns = 0, analysis_ns = 0, frames = 0;
     uint64_t records[5]{};
+    uint64_t unlit_exact = 0, unlit_approx = 0;   // (of the records: those of programs with no lighting loop)
+    std::map<uint32_t, uint64_t> approx_kinds;   // (approximate records, by the PixelKind bits of what was replaced)
     std::map<uint32_t, uint64_t> why;       // (records that fell back or were refused, by reason)
     std::map<uint32_t, uint64_t> fold_why;  // (folds that made no residual)
     uint64_t discard_draws = 0, alpha_same = 0, alpha_other = 0, alpha_channel = 0, alpha_none = 0;
@@ -82,7 +87,7 @@ struct State {
     Window w;
     uint64_t total_programs = 0, total_ready = 0, total_refused = 0;
     std::map<uint32_t, uint64_t> refused_why;
-    uint64_t alpha_told = 0;
+    uint64_t alpha_told = 0, fold_told = 0;   // (folds the log has told: kFoldTold at most)
     std::mutex stash_mu;
     std::deque<Stashed> stash;
     State() {
@@ -160,7 +165,12 @@ ProgramRecipe* program_of(State& S, const Program& p, uint64_t id, bool* waiting
     if (!have || frag.empty()) {
         r.state = ProgramRecipe::kNoSpirv, r.why = rt_recipe::kPlNoAnalysis;
     } else {
-        const rs::Reason why = rs::roles_find(frag.data(), frag.size(), vert.empty() ? nullptr : vert.data(), vert.size(), r.roles);
+        const uint32_t* vsrc = vert.empty() ? nullptr : vert.data();
+        rs::Reason why = rs::roles_find(frag.data(), frag.size(), vsrc, vert.size(), r.roles);
+        if (why == rs::Reason::kNoLoop) {   // (a program with no lighting loop outputs its surface's colour itself: the emission analysis lifts it)
+            rs::Roles unlit;
+            if (rt_recipe_unlit::find(frag.data(), frag.size(), vsrc, vert.size(), unlit) == rs::Reason::kFound) r.roles = std::move(unlit), r.unlit = true, why = rs::Reason::kFound;
+        }
         if (why != rs::Reason::kFound) {
             r.state = ProgramRecipe::kRefused, r.why = static_cast<uint32_t>(why);
             r.roles = rs::Roles();   // (the refused tree is not kept)
@@ -175,7 +185,7 @@ ProgramRecipe* program_of(State& S, const Program& p, uint64_t id, bool* waiting
     S.analysis_ns_frame += ns, S.analysed_frame++, S.w.analysed++, S.w.analysis_ns += ns;
     if (S.total_programs <= 40)
         logf_at(log_debug, "vk: rt recipe: program %016llx: %s (%zu nodes, %zu textures, %zu words, %.2f ms)", static_cast<unsigned long long>(p.key),
-                r.state == ProgramRecipe::kReady ? "understood" : rt_recipe::why_text(r.why), r.roles.nodes.size(), r.roles.samples.size(), r.words.size(), static_cast<double>(ns) / 1e6);
+                r.state == ProgramRecipe::kReady ? (r.unlit ? "understood (unlit)" : "understood") : rt_recipe::why_text(r.why), r.roles.nodes.size(), r.roles.samples.size(), r.words.size(), static_cast<double>(ns) / 1e6);
     return &r;
 }
 
@@ -240,9 +250,40 @@ void begin(uint64_t frame) {
 
 namespace {
 
+/// The log's line for a fold: what the residual is (exact or approximate and made of what, its size), or why there is none, and the words it was made from, which the
+/// next census can read back (work/rt/research/recipe-census/real_words.py): block:word=value of every word the recipe names
+void tell_fold(State& S, const ProgramRecipe& pr, const Program& p, const rt_recipe::Folded& f, bool made, DrawWords& words) {
+    S.fold_told++;
+    char head[400];
+    int n;
+    if (!made) {
+        n = snprintf(head, sizeof head, "vk: rt recipe: program %016llx%s: no residual: %s (detail %u)", static_cast<unsigned long long>(p.key), pr.unlit ? " (unlit)" : "", rt_recipe::why_text(f.why), f.detail);
+    } else {
+        std::string kinds;
+        for (uint32_t b = 1; b < 256; b <<= 1)
+            if (f.pixel_kinds & b) kinds += std::string(kinds.empty() ? "" : ", ") + rt_recipe::pixel_kind_name(b);
+        n = snprintf(head, sizeof head, "vk: rt recipe: program %016llx%s: %s%s%s, %u ops, %u textures, %u attributes%s", static_cast<unsigned long long>(p.key), pr.unlit ? " (unlit)" : "",
+                     f.approx ? "approximate by " : "exact", f.approx ? (kinds.empty() ? "a neutral cancellation" : kinds.c_str()) : "", f.channels_known ? "" : ", channel order guessed", f.n, f.nsamples,
+                     f.nstreams, f.alpha ? ", a discard" : "");
+    }
+    std::string line(head, static_cast<size_t>(std::min<int>(n, static_cast<int>(sizeof head) - 1)));
+    line += "; words";
+    char b[48];
+    for (const rt_recipe::WordRef& ref : pr.words) {
+        const uint32_t v = ref.stage ? words.vert(ref.block, ref.word) : words.frag(ref.block, ref.word);
+        const int m = snprintf(b, sizeof b, " %c%u:%u=%g", ref.stage ? 'v' : 'f', static_cast<unsigned>(ref.block), static_cast<unsigned>(ref.word), static_cast<double>(rt_hitrec::bits_to_float(v)));
+        if (line.size() + static_cast<size_t>(m) > 3000) {
+            line += " ...";
+            break;
+        }
+        line += b;
+    }
+    logf("%s", line.c_str());
+}
+
 /// The cache's entry for the draw's words: found by the program and a hash of them (a table word read at an index the words made is read again and compared), or the
 /// fold made now. nullptr: the table is full, and nothing was kept
-Entry* entry_for(State& S, const ProgramRecipe& pr, uint64_t id, DrawWords& words, uint64_t frame) {
+Entry* entry_for(State& S, const ProgramRecipe& pr, const Program& p, uint64_t id, DrawWords& words, uint64_t frame) {
     uint64_t key = id;
     for (const rt_recipe::WordRef& ref : pr.words) key = mix(key, ref.stage ? words.vert(ref.block, ref.word) : words.frag(ref.block, ref.word));
     const auto found = S.cache.find(key);
@@ -258,6 +299,7 @@ Entry* entry_for(State& S, const ProgramRecipe& pr, uint64_t id, DrawWords& word
     S.w.folds++;
     S.w.fold_ns += since(t1);
     if (!made) S.w.fold_why[fresh.f.why]++;
+    if (S.fold_told < kFoldTold) tell_fold(S, pr, p, fresh.f, made, words);
     if (made) {
         const uint32_t slot = take_slot(S, frame);
         if (slot == rt_hitrec::kNoResid) return S.w.table_full++, nullptr;
@@ -283,10 +325,10 @@ Entry* entry_for(State& S, const ProgramRecipe& pr, uint64_t id, DrawWords& word
 }
 
 /// What an entry tells at this draw: the textures' handles are the draw's own, read now
-Use use_from(const NvnState& s, const Program& p, const Stage& fs, const Entry& e, State& S) {
+Use use_from(const NvnState& s, const Program& p, const Stage& fs, const Entry& e, State& S, bool unlit) {
     const rt_recipe::Folded& f = e.f;
     Use u;
-    u.guess = !f.channels_known;
+    u.guess = !f.channels_known, u.unlit = unlit;
     if (f.alpha) {
         u.alpha = true, u.alpha_chan = f.alpha_chan, u.alpha_cmp = f.alpha_cmp, u.alpha_desc = f.alpha_cbuf << 16 | (f.alpha_offset & 0xffffu), u.alpha_ref = f.alpha_ref;
         u.alpha_handle = stage_cbuf_word(s, fs, f.alpha_cbuf, f.alpha_offset);
@@ -296,7 +338,7 @@ Use use_from(const NvnState& s, const Program& p, const Stage& fs, const Entry& 
         u.state = rt_hitrec::kRFallback, u.why = f.why;
         return u;
     }
-    u.state = f.approx ? rt_hitrec::kRApprox : rt_hitrec::kRExact, u.resid = e.slot, u.gen = e.gen;
+    u.state = f.approx ? rt_hitrec::kRApprox : rt_hitrec::kRExact, u.resid = e.slot, u.gen = e.gen, u.kinds = f.pixel_kinds;
     u.nsamples = f.nsamples, u.nstreams = f.nstreams;
     for (uint32_t k = 0; k < f.nsamples; k++) u.handle[k] = stage_cbuf_word(s, fs, f.samples[k].cbuf, f.samples[k].offset);
     for (uint32_t k = 0; k < f.nstreams; k++) u.stream_loc[k] = f.stream_loc[k];
@@ -329,10 +371,10 @@ Use use_of(const NvnState& s, const Program& p, uint64_t frame) {
             u.state = rt_hitrec::kRRefused, u.why = pr->why;
         } else {
             DrawWords words(s, fs, vs);
-            const Entry* e = entry_for(S, *pr, id, words, frame);
+            const Entry* e = entry_for(S, *pr, p, id, words, frame);
             S.w.words_read += words.reads;
             if (!e) u.state = rt_hitrec::kRFallback, u.why = rt_recipe::kPlTableFull;
-            else u = use_from(s, p, *fs, *e, S);
+            else u = use_from(s, p, *fs, *e, S, pr->unlit);
         }
     }
     S.w.use_ns += since(t0);
@@ -374,10 +416,18 @@ Dirty take_dirty() {
     return d;
 }
 
-void note_record(uint32_t state, uint32_t why) {
+void note_approx(uint32_t kinds) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    S.w.approx_kinds[kinds]++;
+}
+
+void note_record(uint32_t state, uint32_t why, bool unlit) {
     State& S = st();
     std::lock_guard lk(S.mu);
     S.w.records[std::min(state, 4u)]++;
+    if (unlit && state == rt_hitrec::kRExact) S.w.unlit_exact++;
+    if (unlit && state == rt_hitrec::kRApprox) S.w.unlit_approx++;
     if (state == rt_hitrec::kRFallback || state == rt_hitrec::kRRefused) S.w.why[why]++;
 }
 
@@ -398,8 +448,20 @@ void log_stats() {
          static_cast<double>(w.fold_ns) / 1000.0 / frames, static_cast<double>(w.fold_ns) / 1000.0 / static_cast<double>(std::max<uint64_t>(1, w.folds)),
          static_cast<unsigned long long>(w.analysed), static_cast<double>(w.analysis_ns) / 1e6, static_cast<unsigned long long>(S.total_programs),
          static_cast<unsigned long long>(S.total_ready), static_cast<unsigned long long>(S.total_refused));
+    if (w.unlit_exact || w.unlit_approx)
+        logf("vk: rt recipe: of those records, programs with no lighting loop (their output colour is the residual): %llu exact, %llu approximate", static_cast<unsigned long long>(w.unlit_exact),
+             static_cast<unsigned long long>(w.unlit_approx));
     std::string why;
     char b[160];
+    for (const auto& k : w.approx_kinds) {
+        std::string kinds;
+        for (uint32_t bit = 1; bit < 256; bit <<= 1)
+            if (k.first & bit) kinds += std::string(kinds.empty() ? "" : " + ") + rt_recipe::pixel_kind_name(bit);
+        snprintf(b, sizeof b, "%s%llu", why.empty() ? "" : ", ", static_cast<unsigned long long>(k.second));
+        why += std::string(b) + " " + (kinds.empty() ? "a neutral cancellation" : kinds);
+    }
+    if (!why.empty()) logf("vk: rt recipe: approximate records, by what was replaced by its neutral value: %s", why.c_str());
+    why.clear();
     for (const auto& r : w.why) {
         snprintf(b, sizeof b, "%s%s: %llu", why.empty() ? "" : ", ", rt_recipe::why_text(r.first), static_cast<unsigned long long>(r.second));
         why += b;

@@ -68,11 +68,11 @@ def main():
     res_body = re.search(r"struct Resid \{(.*?)\};", shader, re.S).group(1)
     glsl_res, glsl_res_size = std430_offsets(res_body)
     sizes = re.search(r"size Rec (\d+) Resid (\d+)", out)
-    need(int(sizes.group(1)) == glsl_rec_size == 208 and int(sizes.group(2)) == glsl_res_size == 304, "the record or the residual is not the same size in C++ and GLSL")
-    for name in ("resid", "rflags", "sfmt", "s_addr", "s_stride", "s_count", "rslot", "alpha_slot", "alpha_info", "alpha_ref", "alpha_desc"):
+    need(int(sizes.group(1)) == glsl_rec_size == 208 and int(sizes.group(2)) == glsl_res_size == 1200, "the record or the residual is not the same size in C++ and GLSL")
+    for name in ("resid", "rflags", "sfmt", "s_addr", "s_stride", "s_count", "rslot", "rslot45", "alpha_slot", "alpha_info", "alpha_ref", "alpha_desc"):
         cpp = int(re.search(r"offset Rec\.%s (\d+)" % name, out).group(1))
         need(cpp == glsl_rec[name], "the record's %s: C++ offset %d, GLSL %d" % (name, cpp, glsl_rec[name]))
-    for name in ("op", "meta", "smeta", "m"):
+    for name in ("op", "meta", "smeta", "m", "layer"):
         cpp = int(re.search(r"offset Resid\.%s (\d+)" % name, out).group(1))
         need(cpp == glsl_res[name], "the residual's %s: C++ offset %d, GLSL %d" % (name, cpp, glsl_res[name]))
 
@@ -81,23 +81,25 @@ def main():
     need('#include "shaders/rt_recipe_eval.glsl"' in shim and 'rt_recipe_shim.h' in fold, "the C++ side does not include the ops' text")
     need("rr_run(ops, meta & 255u, meta >> 8u, smp, vtx)" in shader, "the shader runs the residual by the shared evaluator")
     ops = dict((m.group(1), int(m.group(2))) for m in re.finditer(r"\b(RR_[A-Z0-9_]+) = (\d+)u", evaluator))
-    need(ops.get("RR_LIT") == 1 and ops.get("RR_LAST") == max(v for k, v in ops.items() if k not in ("RR_LAST", "RR_MAX_OPS")) and ops.get("RR_MAX_OPS") == 24, "the ops' numbers: %r" % ops)
+    need(ops.get("RR_LIT") == 1 and ops.get("RR_LAST") == max(v for k, v in ops.items() if k not in ("RR_LAST", "RR_MAX_OPS")) and ops.get("RR_MAX_OPS") == 128, "the ops' numbers: %r" % ops)
     numbers = sorted(v for k, v in ops.items() if k not in ("RR_LAST", "RR_MAX_OPS"))
     need(numbers == list(range(1, len(numbers) + 1)), "the ops' numbers are not 1 .. n")
     for name in ops:
         if name not in ("RR_LAST", "RR_MAX_OPS", "RR_LIT", "RR_SAMPLE", "RR_VERT"):
             need(re.search(r"case %s:" % name, evaluator), "the evaluator has no case for %s" % name)
     need("ops RR_LIT %d RR_LAST %d RR_MAX_OPS %d" % (ops["RR_LIT"], ops["RR_LAST"], ops["RR_MAX_OPS"]) in out, "the C++ side reads other op numbers than the text has")
-    for name in ("rt_recipe_shim.h", "rt_recipe_fold.h", "rt_hitrec_math.h"):
+    for name in ("rt_recipe_shim.h", "rt_recipe_fold.h", "rt_hitrec_math.h", "rt_recipe_unlit.h"):
         text = (VK / name).read_text(encoding="utf-8")
         for inc in re.findall(r'#include [<"]([^>"]+)[>"]', text):
             need(not inc.startswith("vk") and "vulkan" not in inc, "%s includes %s" % (name, inc))
 
     # 3. what the shader reads of the residual is bounded: by the table's length, the record's counts, the slot table
-    for text in ("r.resid >= uint(resids.res.length())", "prim >= r.prims", "nstreams > 4u || nsamples > 4u", "v[k] >= uint64_t(r.s_count[s])", "slot >= kSlots", "any(isnan(uv))",
+    for text in ("r.resid >= uint(resids.res.length())", "prim >= r.prims", "nstreams > 4u || nsamples > 6u", "v[k] >= uint64_t(r.s_count[s])", "slot >= kSlots", "any(isnan(uv))",
                  "!(any(isnan(colour)) || any(isinf(colour)))", "layout(binding = 7, std430) readonly buffer Resids"):
         need(text in shader, "rt_hit_debug.comp: " + text)
     need("a < k ? r[a] : 0.0" in evaluator and "k < RR_MAX_OPS" in evaluator and "% RR_MAX_OPS" in evaluator, "the evaluator guards its registers")
+    need("uvec2 ops[128];" in shader and "k < 128u" in shader and "uint op[256];" in shader and "resids.res[r.resid].layer[s]" in shader, "the shader's ops are the evaluator's 96, and a sample gets its layer")
+    need("float r[128];" in evaluator and "uvec2 ops[128]" in evaluator and "o0 < m ? r[o0]" in evaluator, "the evaluator's registers are its 128 ops, each read one that was written")
     need("pc.mode == 17" in shader and "recipe_marker" in shader and "pc.mode == 11 && hit_recipe(" in shader, "the views of the recipe")
 
     # 4. the C++ side: bindings, the table's size and its updates (a vkCmdUpdateBuffer takes 65536 bytes at most), nothing without the switch
@@ -108,6 +110,7 @@ def main():
     need("static_cast<uint64_t>(recipe::kTableEntries) * sizeof(rt_hitrec::Resid)" in hrec, "the residuals' table is sized by its entries")
     need("S.resids" in hrec.split("if (!make_debug(S)")[1].split("return;")[0], "the picture waits for the table")
     need("bool wanted() { return hrec::wanted(); }" in recipe, "the recipe is off with RX_VK_RT_HIT")
+    need('#include "rt_recipe_unlit.h"' in recipe and "rt_recipe_unlit::find(" in recipe and "r.unlit = true" in recipe, "an unlit program's recipe is the emission analysis's output colour")
     prog = (VK / "vk_progcache.cpp").read_text(encoding="utf-8")
     need(sum("rt::recipe::" in line for line in prog.splitlines()) == 1 and "if (rt::recipe::wanted()) rt::recipe::program_translated(p, spirv);" in prog, "vk_progcache.cpp: one hook, behind the switch")
     need(prog.count('#include "vk_rt_recipe.h"') == 1, "vk_progcache.cpp includes the recipe's header once")

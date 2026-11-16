@@ -127,9 +127,14 @@ private:
         }
         case rs::Kind::kSample: {
             const rs::Sample& sm = r_.samples[n.word];
-            if (sm.gather || sm.lanes != 2 || sm.coord[2] != rs::kNone) return refused = true, Val();
+            const bool layered = sm.coord[2] != rs::kNone;
+            if (sm.gather || sm.lanes != (layered ? 3u : 2u)) return refused = true, Val();
             if (n.word < r_.uv.size() && r_.uv[n.word].kind == rs::UvForm::kComputed) return pixel(i);
             if (!sample_is_material(r_, n.word)) return refused = true, Val();
+            if (layered) {   // (an array layer: one of the draw's words, as it is)
+                const Val layer = ev(sm.coord[2]);
+                if (!layer.known || layer.approx || !std::isfinite(layer.v)) return refused = true, Val();
+            }
             return material(l_.sample(n.word, n.comp));
         }
         case rs::Kind::kVertex: return material(l_.vertex(n.loc, n.comp));

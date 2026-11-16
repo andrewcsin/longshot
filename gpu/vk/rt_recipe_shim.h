@@ -28,8 +28,13 @@ using std::exp2;
 using std::floor;
 using std::fma;
 using std::log2;
+using std::cos;
 using std::pow;
+using std::sin;
 using std::sqrt;
+using std::trunc;
+/// GLSL's roundEven (halves to the even integer: the default rounding of nearbyint)
+inline float roundEven(float a) { return std::nearbyint(a); }
 
 #define RR_INLINE inline
 #include "shaders/rt_recipe_eval.glsl"

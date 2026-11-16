@@ -161,7 +161,7 @@ uint32_t slot_of(State& S, uint32_t handle) {
 }
 
 void set_record(State& S, uint32_t instance, const rt_hitrec::Rec& r) {
-    recipe::note_record(rt_hitrec::rstate_of(r), rt_hitrec::rwhy_of(r));
+    recipe::note_record(rt_hitrec::rstate_of(r), rt_hitrec::rwhy_of(r), (r.rflags & rt_hitrec::kRUnlit) != 0);
     if (S.records.size() <= instance) S.records.resize(static_cast<size_t>(instance) + 1, rt_hitrec::no_texture(rt_hitrec::kWhyNoRecord, 0));
     S.records[instance] = r;
     S.st_records[std::min(rt_hitrec::kind_of(r), 2u)]++;
@@ -306,13 +306,14 @@ void place(uint32_t instance, const Draw& d) {
     if (in.has_uv && l) {   // (the recipe: its textures' slots, its attributes' streams in the buffer the coordinate's is, as this recording binds them, and the discard's compare)
         const recipe::Use& u = l->use;
         rt_hitrec::Inputs::Recipe& k = in.recipe;
-        k.state = u.state, k.why = u.why, k.resid = u.resid, k.guess = u.guess, k.nsamples = u.nsamples, k.nstreams = u.nstreams;
+        k.state = u.state, k.why = u.why, k.resid = u.resid, k.guess = u.guess, k.unlit = u.unlit, k.nsamples = u.nsamples, k.nstreams = u.nstreams;
         if (u.resid != rt_hitrec::kNoResid && !recipe::current(u)) k.state = rt_hitrec::kRFallback, k.why = rt_recipe::kPlStale, k.resid = rt_hitrec::kNoResid;
         for (uint32_t i = 0; i < u.nsamples; i++) k.slot[i] = slot_of(S, u.handle[i]);
         for (uint32_t i = 0; i < u.nstreams; i++) {
             const Uv& st = l->streams[i];
             if (st.format && st.buffer == d.uv.buffer) k.stream[i] = {guest_address(S, st.buffer, st.size), st.size, st.stride, st.offset, st.format};
         }
+        if (u.state == rt_hitrec::kRApprox) recipe::note_approx(u.kinds);
         if (u.alpha) k.alpha = true, k.alpha_slot = slot_of(S, u.alpha_handle), k.alpha_chan = u.alpha_chan, k.alpha_cmp = u.alpha_cmp, k.alpha_desc = u.alpha_desc, k.alpha_ref = u.alpha_ref;
     }
     set_record(S, instance, rt_hitrec::make(in));

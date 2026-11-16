@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../rt_recipe_fold.h"
+#include "../rt_recipe_unlit.h"
 #include "rt_recipe_ref.h"
 
 using namespace rt_recipe;
@@ -138,7 +139,7 @@ struct Trial {
 
 /// A residual's leaves as the shader gets them: the samples and streams of the folded record
 static gl::vec3 run(const Folded& f, const ref::Leaves& l, const rs::Roles& r, std::vector<uint32_t>* sample_ids) {
-    float smp[16] = {}, vtx[16] = {};
+    float smp[24] = {}, vtx[16] = {};
     for (uint32_t s = 0; s < f.nsamples; s++) {
         // (the roles' sample the residual's k-th is: the first with its descriptor and stream; leaves are functions of the descriptor and the attribute)
         uint32_t id = 0;
@@ -149,8 +150,8 @@ static gl::vec3 run(const Folded& f, const ref::Leaves& l, const rs::Roles& r, s
     }
     for (uint32_t s = 0; s < f.nstreams; s++)
         for (uint32_t c = 0; c < 4; c++) vtx[s * 4 + c] = l.vertex(f.stream_loc[s], c);
-    gl::uvec2 ops[24];
-    for (uint32_t k = 0; k < 24; k++) ops[k].x = f.op[k][0], ops[k].y = f.op[k][1];
+    gl::uvec2 ops[gl::RR_MAX_OPS];
+    for (uint32_t k = 0; k < f.n && k < gl::RR_MAX_OPS; k++) ops[k].x = f.op[k][0], ops[k].y = f.op[k][1];
     return gl::rr_run(ops, f.n, f.outs, smp, vtx);
 }
 
@@ -242,7 +243,7 @@ static void check_tree_body(const Tree& t, const Words& w, int trials, uint32_t 
         tl.refused++, tl.why[f.why]++;
         CHECK(!expect_ok, "%s: refused: %s", name, why_text(f.why));
         // (a refusal for the tree's own content is the reference's too: the size and no-material reasons are the fold's alone)
-        if (f.why == kFbOp || f.why == kFbSampleShape || f.why == kFbInstanced || f.why == kFbCoordinate || f.why == kFbUnknown || f.why == kFbTable) {
+        if (f.why == kFbOp || f.why == kFbSampleShape || f.why == kFbInstanced || f.why == kFbCoordinate || f.why == kFbUnknown || f.why == kFbTable || f.why == kFbLayer) {
             const Trial tr{seed, seed ^ 0x5555u};
             const ref::Leaves l = tr.leaves(t.r);
             ref::Neutral n(t.r, w, l);
@@ -385,22 +386,22 @@ static void shapes(Tally& tl) {
         CHECK(lerps == 3 && clamps == 3, "lerp %u clamp %u", lerps, clamps);
         check_tree(t, w, 30, 7, tl, "lerp and clamp", true);
     }
-    // a tree too big: 30 distinct textures' sums (more than 24 ops and more than 4 samples)
+    // a tree too big: 7 distinct textures' sums (more than 6 samples)
     {
         Tree t;
         uint32_t sum = rs::kNone;
-        for (uint32_t i = 0; i < 6; i++) {
+        for (uint32_t i = 0; i < 7; i++) {
             const uint32_t s = t.texture(2, 0x20 + 8 * i, rs::UvForm::kIdentity, 8);
             sum = sum == rs::kNone ? t.samp(s, 0) : t.op(Op::kAdd, sum, t.samp(s, 0));
         }
         t.roots(sum, sum, sum);
         Folded f;
-        CHECK(!fold(t.r, w, f) && f.why == kFbSamples, "six textures: %s", why_text(f.why));
-        check_tree(t, w, 1, 8, tl, "six textures");
+        CHECK(!fold(t.r, w, f) && f.why == kFbSamples, "seven textures: %s", why_text(f.why));
+        check_tree(t, w, 1, 8, tl, "seven textures");
         Tree u;
         const uint32_t s = u.texture(2, 0x20, rs::UvForm::kIdentity);
         uint32_t x = u.samp(s, 0);
-        for (uint32_t i = 0; i < 30; i++) x = u.op(Op::kAdd, x, u.op(Op::kMul, u.cst(5, 100 + i), u.samp(s, i & 3)));
+        for (uint32_t i = 0; i < 60; i++) x = u.op(Op::kAdd, x, u.op(Op::kMul, u.cst(5, 100 + i), u.samp(s, i & 3)));   // (60 terms: past the 128 ops)
         u.roots(x, x, x);
         CHECK(!fold(u.r, w, f) && f.why == kFbOps, "a long sum: %s", why_text(f.why));
     }
@@ -531,9 +532,255 @@ static Tree random_tree(std::mt19937& g, bool allow_bad) {
     return t;
 }
 
+
+// ---- what the second version adds: the ops the real programs need, the larger budget, the array layers, the unlit programs --------------------------------
+static void more_ops(Tally& tl) {
+    Words w;
+    // the unordered compares and the ordered not-equal on materials (OpFUnord*, OpFOrdNotEqual): one op each, equal to the whole tree
+    struct Cmp {
+        Op op;
+        uint8_t bits;
+        uint32_t want;
+    };
+    const Cmp cmps[] = {{Op::kLt, 3, gl::RR_LTU}, {Op::kLe, 3, gl::RR_LEU}, {Op::kGt, 3, gl::RR_GTU}, {Op::kGe, 3, gl::RR_GEU}, {Op::kEq, 3, gl::RR_EQU}, {Op::kNe, 3, gl::RR_NE}, {Op::kNe, 4, gl::RR_NEO}};
+    for (const Cmp& c : cmps) {
+        Tree t;
+        const uint32_t s = t.texture(2, 0x20, rs::UvForm::kIdentity), u = t.texture(2, 0x28, rs::UvForm::kIdentity);
+        const uint32_t gate = t.op(c.op, t.samp(s, 0), t.samp(u, 0), rs::kNone, c.bits);
+        t.roots(t.op(Op::kSelect, gate, t.samp(s, 0), t.samp(u, 0)), t.op(Op::kSelect, gate, t.samp(s, 1), t.samp(u, 1)), t.op(Op::kSelect, gate, t.samp(s, 2), t.samp(u, 2)));
+        Folded f;
+        CHECK(fold(t.r, w, f), "compare %s bits %u: %s", rs::op_name(c.op), c.bits, why_text(f.why));
+        uint32_t found = 0;
+        for (uint32_t k = 0; k < f.n; k++) found += (f.op[k][0] & 255u) == c.want;
+        CHECK(found == 1, "compare %s bits %u: %u ops of its number", rs::op_name(c.op), c.bits, found);
+        check_tree(t, w, 40, 100 + c.want, tl, "compare on materials", true);
+    }
+    {   // (a comparison of words, bits 1 and 2, has no op)
+        Tree t;
+        const uint32_t s = t.texture(2, 0x20, rs::UvForm::kIdentity);
+        for (const uint8_t bits : {1, 2}) {
+            const uint32_t gate = t.op(Op::kGe, t.samp(s, 0), t.lit(0.5f), rs::kNone, bits);
+            t.roots(t.op(Op::kSelect, gate, t.samp(s, 0), t.samp(s, 1)), t.samp(s, 1), t.samp(s, 2));
+            Folded f;
+            CHECK(!fold(t.r, w, f) && f.why == kFbOp, "a compare of words, bits %u: %s", bits, why_text(f.why));
+        }
+    }
+    // the NaN rules, of the evaluator and of the analyser's apply() (which had the unordered compares wrong: it took them as compares of words with nothing to compare)
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK(gl::rr_op(gl::RR_GEU, nan, 1.0f, 0) == 1.0f && gl::rr_op(gl::RR_GE, nan, 1.0f, 0) == 0.0f && gl::rr_op(gl::RR_GEU, 0.0f, 1.0f, 0) == 0.0f && gl::rr_op(gl::RR_GEU, 1.0f, 0.0f, 0) == 1.0f,
+          "unordered >=");
+    CHECK(gl::rr_op(gl::RR_LTU, nan, 1.0f, 0) == 1.0f && gl::rr_op(gl::RR_LTU, 1.0f, 2.0f, 0) == 1.0f && gl::rr_op(gl::RR_LTU, 2.0f, 1.0f, 0) == 0.0f, "unordered <");
+    CHECK(gl::rr_op(gl::RR_EQU, nan, nan, 0) == 1.0f && gl::rr_op(gl::RR_EQU, 1.0f, 2.0f, 0) == 0.0f && gl::rr_op(gl::RR_EQU, 2.0f, 2.0f, 0) == 1.0f, "unordered ==");
+    CHECK(gl::rr_op(gl::RR_NEO, nan, 1.0f, 0) == 0.0f && gl::rr_op(gl::RR_NEO, 1.0f, 2.0f, 0) == 1.0f && gl::rr_op(gl::RR_NEO, 2.0f, 2.0f, 0) == 0.0f, "ordered !=");
+    CHECK(rs::detail::apply(Op::kGe, 3, 0.0f, 1.0f, 0.0f) == 0.0f && rs::detail::apply(Op::kGe, 3, 1.0f, 0.0f, 0.0f) == 1.0f && rs::detail::apply(Op::kLt, 3, nan, 0.0f, 0.0f) == 1.0f &&
+              rs::detail::apply(Op::kLt, 3, 0.0f, 1.0f, 0.0f) == 1.0f && rs::detail::apply(Op::kLt, 3, 1.0f, 0.0f, 0.0f) == 0.0f && rs::detail::apply(Op::kGt, 3, 0.0f, 1.0f, 0.0f) == 0.0f &&
+              rs::detail::apply(Op::kEq, 3, 2.0f, 2.0f, 0.0f) == 1.0f && rs::detail::apply(Op::kNe, 4, 1.0f, 2.0f, 0.0f) == 1.0f && rs::detail::apply(Op::kNe, 4, nan, 2.0f, 0.0f) == 0.0f,
+          "apply(): the unordered compares on numbers");
+    CHECK(gl::rr_op(gl::RR_TRUNC, -2.7f, 0, 0) == -2.0f && gl::rr_op(gl::RR_ROUNDEVEN, 2.5f, 0, 0) == 2.0f && gl::rr_op(gl::RR_ROUNDEVEN, 3.5f, 0, 0) == 4.0f && gl::rr_op(gl::RR_ISNAN, nan, 0, 0) == 1.0f &&
+              gl::rr_op(gl::RR_ISNAN, 1.0f, 0, 0) == 0.0f && close(gl::rr_op(gl::RR_SIN, 0.5f, 0, 0), std::sin(0.5f)) && close(gl::rr_op(gl::RR_COS, 0.5f, 0, 0), std::cos(0.5f)), "trunc, roundEven, isnan, sin, cos");
+    for (const Op o : {Op::kSin, Op::kCos, Op::kTrunc, Op::kRoundEven, Op::kIsNan}) {
+        Tree t;
+        const uint32_t s = t.texture(2, 0x20, rs::UvForm::kIdentity);
+        const auto scaled = [&](uint32_t c) { return t.op(Op::kMul, t.samp(s, c), t.cst(5, 77)); };
+        t.roots(t.op(o, scaled(0)), t.op(o, scaled(1)), t.op(o, scaled(2)));
+        Words x;
+        x.put(5, 77, 4.3f);
+        Folded f;
+        CHECK(fold(t.r, x, f), "%s: %s", rs::op_name(o), why_text(f.why));
+        check_tree(t, x, 40, 200 + static_cast<uint32_t>(o), tl, "a float op", true);
+    }
+}
+
+template <class Texel>
+static bool hit_one(const Folded& f, uint32_t slot0, Texel&& texel, float out[3]);
+
+/// A chain of `n` products of a draw word and a texture channel, summed: 4 sample leaves and three ops a term (the word's literal, the product, the sum)
+static Tree long_sum(uint32_t n, Words& x) {
+    Tree u;
+    const uint32_t s = u.texture(2, 0x20, rs::UvForm::kIdentity);
+    uint32_t sum = u.samp(s, 0);
+    for (uint32_t i = 0; i < n; i++) {
+        x.put(5, 100 + i, 0.3f + 0.011f * static_cast<float>(i));
+        sum = u.op(Op::kAdd, sum, u.op(Op::kMul, u.cst(5, 100 + i), u.samp(s, i & 3)));
+    }
+    u.roots(sum, sum, sum);
+    return u;
+}
+
+static void budget(Tally& tl) {
+    Words x;
+    const Tree at = long_sum(41, x);
+    Folded f;
+    CHECK(fold(at.r, x, f) && f.n == 127 && !f.approx, "41 terms: %u ops (%s)", f.n, why_text(f.why));
+    check_tree(at, x, 30, 300, tl, "127 ops", true);
+    Tree full = at;   // (one op more: 128, the table's own limit)
+    const uint32_t negated = full.op(Op::kNeg, full.r.albedo[0]);
+    full.roots(negated, negated, negated);
+    CHECK(fold(full.r, x, f) && f.n == kMaxOps, "the table's own limit: %u ops (%s)", f.n, why_text(f.why));
+    check_tree(full, x, 30, 301, tl, "128 ops", true);
+    const Tree over = long_sum(42, x);
+    CHECK(!fold(over.r, x, f) && f.why == kFbOps, "42 terms: %s", why_text(f.why));
+    // (the census's own limits: what a residual needs is measurable beyond the table's)
+    CHECK(fold(over.r, x, f, Limits{kCapOps, kCapSamples, kCapStreams}) && f.n == 130, "42 terms under the census's limits: %u ops", f.n);
+    {   // (six textures, the most a residual holds: each at its own bindless slot, in a hit)
+        Tree t;
+        uint32_t sum = rs::kNone;
+        for (uint32_t i = 0; i < 6; i++) {
+            const uint32_t s = t.texture(2, 0x20 + 8 * i, rs::UvForm::kIdentity, 8);
+            sum = sum == rs::kNone ? t.samp(s, 0) : t.op(Op::kAdd, sum, t.op(Op::kMul, t.samp(s, 0), t.lit(static_cast<float>(i + 1))));
+        }
+        t.roots(sum, sum, sum);
+        Folded f2;
+        CHECK(fold(t.r, x, f2) && f2.nsamples == 6 && kMaxSamples == 6, "six textures: %u samples (%s)", f2.nsamples, why_text(f2.why));
+        check_tree(t, x, 20, 310, tl, "six textures", true);
+        const rt_hitrec::Resid res = pack(f2);
+        CHECK(((res.smeta >> 16) & 7u) == 6 && ((res.smeta >> 12) & 15u) == 1, "the counts in smeta");
+        rt_hitrec::Rec rec = rt_hitrec::no_texture(0, 0);
+        for (uint32_t s = 0; s < 6; s++) CHECK(rt_hitrec::rslot_of(rec, s) == rt_hitrec::kNoSlot, "a record with no texture has no slot %u", s);
+        for (uint32_t s = 0; s < 6; s++) rt_hitrec::set_rslot(rec, s, 100 + s);
+        for (uint32_t s = 0; s < 6; s++) CHECK(rt_hitrec::rslot_of(rec, s) == 100 + s, "slot %u: %u", s, rt_hitrec::rslot_of(rec, s));
+        float out[3] = {};
+        const auto texel = [](uint32_t slot, float, float, float, uint32_t c) { return c == 0 ? static_cast<float>(slot - 40) * 0.125f : 0.0f; };   // (slots 41..46: 1/8 to 6/8)
+        CHECK(hit_one(f2, 41, texel, out), "a hit with six textures");
+        float want = 0.125f;   // (the first texture's, then i + 1 times each of the others)
+        for (uint32_t i = 1; i < 6; i++) want += static_cast<float>(i + 1) * static_cast<float>(i + 1) * 0.125f;
+        CHECK(close(out[0], want) && close(out[1], want) && close(out[2], want), "six textures' sum: %g, expected %g", static_cast<double>(out[0]), static_cast<double>(want));
+    }
+    CHECK(kMaxOps == 128 && gl::RR_MAX_OPS == 128 && sizeof(rt_hitrec::Resid) == 1200 && 65536 / sizeof(rt_hitrec::Resid) == 54 && 54 * sizeof(rt_hitrec::Resid) <= 65536, "the budget and the entry's size");
+}
+
+/// A hit from invented memory, one texture at the coordinate stream: the layer the residual gives the texel function
+static void layers(Tally& tl) {
+    Words w;
+    {   // (the layer is a word of the draw; two samples of one texture at two layers are two samples, at one layer one)
+        Tree t;
+        const uint32_t s = t.texture(2, 0x20, rs::UvForm::kIdentity), u = t.texture(2, 0x20, rs::UvForm::kIdentity);
+        t.r.samples[s].lanes = 3, t.r.samples[s].coord[2] = t.cst(5, 50);
+        t.r.samples[u].lanes = 3, t.r.samples[u].coord[2] = t.cst(5, 51);
+        t.roots(t.op(Op::kMul, t.samp(s, 0), t.samp(u, 0)), t.samp(s, 1), t.samp(u, 2));
+        Words x;
+        x.put(5, 50, 2.0f), x.put(5, 51, 3.0f);
+        Folded f;
+        CHECK(fold(t.r, x, f) && f.nsamples == 2 && f.samples[0].layer != f.samples[1].layer && !f.approx, "two layers: %u samples (%s)", f.nsamples, why_text(f.why));
+        CHECK((f.samples[0].layer == 2.0f && f.samples[1].layer == 3.0f) || (f.samples[0].layer == 3.0f && f.samples[1].layer == 2.0f), "the layers are the words'");
+        const rt_hitrec::Resid res = pack(f);
+        CHECK(res.layer[0] == f.samples[0].layer && res.layer[1] == f.samples[1].layer, "the layers are packed");
+        check_tree(t, x, 20, 400, tl, "two layers", true);
+        x.put(5, 51, 2.0f);
+        CHECK(fold(t.r, x, f) && f.nsamples == 1, "one layer twice is one sample: %u", f.nsamples);
+        check_tree(t, x, 20, 401, tl, "one layer", true);
+        bool listed = false;
+        for (const WordRef& r : detail::word_list(t.r)) listed = listed || (r.stage == 0 && r.block == 5 && r.word == 50);
+        CHECK(listed, "the layer's word is among the words the draw is read by (the cache's key)");
+        // (a layer made of anything but the draw's words is not guessed)
+        for (int k = 0; k < 3; k++) {
+            Tree v;
+            const uint32_t sv = v.texture(2, 0x20, rs::UvForm::kIdentity);
+            v.r.samples[sv].lanes = 3, v.r.samples[sv].coord[2] = k == 0 ? v.vert(10, 0) : k == 1 ? v.derived(3, 0) : v.op(Op::kSelect, v.derived(3, 1), v.lit(1.0f), v.lit(2.0f));
+            v.roots(v.samp(sv, 0), v.samp(sv, 1), v.samp(sv, 2));
+            CHECK(!fold(v.r, w, f) && f.why == kFbLayer, "a layer from %s: %s", k == 0 ? "a vertex attribute" : k == 1 ? "a varying" : "a per-pixel select", why_text(f.why));
+            check_tree(v, w, 1, 402, tl, "a layer that is not a word");
+        }
+        Tree z;   // (three components where lanes says two, and the reverse)
+        const uint32_t sz = z.texture(2, 0x20, rs::UvForm::kIdentity);
+        z.r.samples[sz].lanes = 3;
+        z.roots(z.samp(sz, 0), z.samp(sz, 1), z.samp(sz, 2));
+        CHECK(!fold(z.r, w, f) && f.why == kFbSampleShape, "three lanes and no layer: %s", why_text(f.why));
+    }
+    {   // (the hit: the texel function gets the layer)
+        Tree t;
+        const uint32_t s = t.texture(2, 0x20, rs::UvForm::kIdentity);
+        t.r.samples[s].lanes = 3, t.r.samples[s].coord[2] = t.cst(5, 50);
+        t.roots(t.samp(s, 0), t.samp(s, 1), t.samp(s, 2));
+        Words x;
+        x.put(5, 50, 5.0f);
+        Folded f;
+        CHECK(fold(t.r, x, f), "a layered texture alone");
+        float seen_layer = -1.0f, out[3] = {};
+        const auto texel = [&](uint32_t, float, float, float layer, uint32_t) { return seen_layer = layer, 0.5f; };
+        CHECK(hit_one(f, 9, texel, out) && seen_layer == 5.0f && out[0] == 0.5f, "the texel function is given the layer: %g", static_cast<double>(seen_layer));
+    }
+}
+
+/// A hit on the first triangle of a draw of invented memory (indices of 16 bits, the one coordinate stream RG16F every texture of the residual reads): the residual's colour,
+/// the textures in the bindless slots slot0, slot0 + 1, ...
+template <class Texel>
+static bool hit_one(const Folded& f, uint32_t slot0, Texel&& texel, float out[3]) {
+    using namespace rt_hitrec;
+    const Resid res = pack(f);
+    std::vector<uint32_t> mem(64, 0);
+    const uint64_t base = 0x20000, ia = base, va = base + 32;
+    mem[0] = 0u | 1u << 16, mem[1] = 2u | 0u << 16, mem[2] = 1u | 2u << 16;   // (two triangles of 16-bit indices: the words of the indices end by the range, rt_hitrec_math.h)
+    const auto half = [](float v) { return v == 0.0f ? 0u : 0x3c00u; };
+    for (uint32_t i = 0; i < 3; i++) mem[(va - base) / 4 + i] = half(i == 1 ? 1.0f : 0.0f) | half(i == 2 ? 1.0f : 0.0f) << 16;
+    Inputs in;
+    in.cls = kStatic, in.index_address = ia, in.index_unit = 2, in.count = 6, in.vertex_address = va, in.vertex_bytes = 12, in.stride = 4, in.format = kRG16F;
+    in.has_uv = true, in.has_colour = true, in.slot = 7;
+    in.recipe.state = kRExact, in.recipe.resid = 0, in.recipe.nsamples = f.nsamples, in.recipe.nstreams = f.nstreams;
+    in.recipe.stream[0] = {va, 12, 4, 0, kRG16F};
+    for (uint32_t s = 0; s < f.nsamples; s++) in.recipe.slot[s] = slot0 + s;
+    const Rec r = make(in);
+    const auto read = [&](uint64_t a) { return mem[(a - base) / 4]; };
+    return has_residual(r) && hit_recipe(r, res, 0, 0.25f, 0.25f, read, texel, out);
+}
+
+/// An unlit program's colour as the fold takes it: the emission analysis's tree (a texture times a draw's tint at a coordinate the vertex stage makes) with the
+/// samples' coordinates classified by rt_roles_spirv.h's coordinate_forms, as rt_recipe_unlit.h's find does after the analysis
+static void unlit(Tally& tl) {
+    Words w;
+    {
+        Tree t;
+        const uint32_t u = t.vert(8, 0), v = t.vert(8, 1);   // (the varying 9, from attribute 8)
+        rs::Sample sm;
+        sm.cbuf = 2, sm.offset = 0x20, sm.coord[0] = u, sm.coord[1] = v;
+        t.r.samples.push_back(sm);
+        const auto sample = [&](uint32_t c) {
+            rs::Node n;
+            n.kind = Kind::kSample, n.word = 0, n.comp = static_cast<uint8_t>(c);
+            return t.add(n);
+        };
+        t.roots(t.op(Op::kMul, sample(0), t.cst(5, 32)), t.op(Op::kMul, sample(1), t.cst(5, 33)), t.op(Op::kMul, sample(2), t.cst(5, 34)));
+        const std::vector<uint32_t> used = rt_recipe_unlit::samples_of(t.r, t.r.albedo);
+        CHECK(used.size() == 1 && used[0] == 0, "the unlit tree reads one sample");
+        CHECK(rs::coordinate_forms(t.r, used) == rs::Reason::kFound && t.r.uv.size() == 1 && t.r.uv[0].kind == rs::UvForm::kIdentity && t.r.uv[0].attr == 8, "the coordinate is attribute 8 as it is");
+        t.r.channels_known = true;
+        Words x;
+        x.put(5, 32, 1.0f), x.put(5, 33, 0.5f), x.put(5, 34, 0.25f);
+        Folded f;
+        CHECK(fold(t.r, x, f) && !f.approx && f.nsamples == 1 && f.nstreams == 1 && f.channels_known, "an unlit texture times a tint: %s", why_text(f.why));
+        check_tree(t, x, 20, 500, tl, "unlit: texture x tint", true);
+        // (the same with a fog factor of the fragment position: the neutral value, approximate)
+        const uint32_t fog = t.op(Op::kExp2, t.op(Op::kMul, t.fragcoord(2), t.lit(-3.0f)));
+        const uint32_t foggy[3] = {t.op(Op::kMul, t.r.albedo[0], fog), t.op(Op::kMul, t.r.albedo[1], fog), t.op(Op::kMul, t.r.albedo[2], fog)};
+        t.roots(foggy[0], foggy[1], foggy[2]);
+        CHECK(fold(t.r, x, f) && f.approx && (f.pixel_kinds & kPxFragCoord) && f.nsamples == 1, "an unlit texture with a fog of the fragment position is approximate: %s", why_text(f.why));
+        check_tree(t, x, 20, 501, tl, "unlit: fog", true, true);
+    }
+    {   // (an unlit colour with no texture or attribute at all: constants alone fold to a residual; a program with only a screen buffer has no material)
+        Tree t;
+        rs::Sample sm;
+        sm.cbuf = 2, sm.offset = 0x20, sm.coord[0] = t.fragcoord(0), sm.coord[1] = t.fragcoord(1);
+        t.r.samples.push_back(sm);
+        rs::Node n;
+        n.kind = Kind::kSample, n.word = 0, n.comp = 0;
+        const uint32_t smp = t.add(n);
+        t.roots(smp, smp, smp);
+        CHECK(rs::coordinate_forms(t.r, rt_recipe_unlit::samples_of(t.r, t.r.albedo)) == rs::Reason::kFound && t.r.uv[0].kind == rs::UvForm::kComputed, "a screen coordinate");
+        Folded f;
+        CHECK(!fold(t.r, w, f) && f.why == kFbNoMaterial, "a screen buffer alone has no material: %s", why_text(f.why));
+    }
+    CHECK((rt_hitrec::rflags_of(rt_hitrec::kRApprox, 0, false, false, true) & rt_hitrec::kRUnlit) && !(rt_hitrec::rflags_of(rt_hitrec::kRApprox, 0, false, false) & rt_hitrec::kRUnlit) &&
+              rt_hitrec::kRUnlit == 64,
+          "the record's unlit flag");
+}
+
 int main() {
     Tally tl;
     shapes(tl);
+    more_ops(tl);
+    budget(tl);
+    layers(tl);
+    unlit(tl);
     std::mt19937 g(12345);
     Tally fz;
     for (int i = 0; i < 6000; i++) {
@@ -560,10 +807,10 @@ int main() {
     CHECK(gl::rr_min(NAN, 1.0f) == 1.0f && gl::rr_max(2.0f, NAN) == 2.0f, "NaN rules");
     // a program with an out-of-range operand reads 0 rather than past its registers
     {
-        gl::uvec2 ops[24];
+        gl::uvec2 ops[gl::RR_MAX_OPS];
         ops[0].x = gl::RR_LIT, ops[0].y = detail::as_bits(5.0f);
         ops[1].x = gl::RR_ADD | 7u << 8 | 9u << 16;   // (registers 7 and 9 are not below op 1)
-        float smp[16] = {}, vtx[16] = {};
+        float smp[24] = {}, vtx[16] = {};
         const gl::vec3 c = gl::rr_run(ops, 2, 0u | 1u << 8 | 200u << 16, smp, vtx);
         CHECK(c.x == 5.0f && c.y == 0.0f && c.z == 0.0f, "operand guards: %g %g %g", static_cast<double>(c.x), static_cast<double>(c.y), static_cast<double>(c.z));
     }
@@ -581,7 +828,7 @@ int main() {
         CHECK(fold(t.r, w, f), "end to end: %s", why_text(f.why));
         CHECK(f.samples[0].m[0] == 2.0f && f.samples[0].m[3] == 3.0f && f.samples[0].m[4] == 0.25f && f.samples[0].m[5] == -0.5f, "the matrix from the vertex stage's words");
         const Resid res = pack(f);
-        CHECK(sizeof(Rec) == 208 && sizeof(Resid) == 304, "sizes");
+        CHECK(sizeof(Rec) == 208 && sizeof(Resid) == 1200, "sizes");
         // memory: indices (16-bit), the coordinate stream (RG16F, stride 8: two bytes of padding after it... the colour at 4), the colour stream (RGBA8 in the same buffer)
         std::vector<uint32_t> mem(256, 0);
         const uint64_t base = 0x10000;
@@ -613,7 +860,7 @@ int main() {
         CHECK(has_residual(r) && rstate_of(r) == kRExact && r.resid == 3 && r.rslot[0] == 9, "the record's recipe: state %u", rstate_of(r));
         float out[3] = {};
         const auto read = [&](uint64_t a) { return mem[(a - base) / 4]; };
-        const auto texel = [](uint32_t slot, float u, float v, uint32_t c) { return slot == 9 ? std::fmod(std::fabs(u) * 0.5f + std::fabs(v) * 0.25f + 0.125f * static_cast<float>(c), 1.0f) : 0.0f; };
+        const auto texel = [](uint32_t slot, float u, float v, float, uint32_t c) { return slot == 9 ? std::fmod(std::fabs(u) * 0.5f + std::fabs(v) * 0.25f + 0.125f * static_cast<float>(c), 1.0f) : 0.0f; };
         const float b1 = 0.25f, b2 = 0.5f, w0 = 1.0f - b1 - b2;
         CHECK(hit_recipe(r, res, 0, b1, b2, read, texel, out), "a hit");
         const float u = w0 * 0.0f + b1 * 1.0f + b2 * 0.0f, v = w0 * 0.0f + b1 * 0.0f + b2 * 1.0f;
@@ -621,7 +868,7 @@ int main() {
         for (uint32_t c = 0; c < 3; c++) {
             float colour = 0.0f;
             for (uint32_t k = 0; k < 3; k++) colour += (k == 0 ? w0 : k == 1 ? b1 : b2) * (static_cast<float>((colours[k] >> (8 * c)) & 255u) / 255.0f);
-            const float want = colour * texel(9, tu, tv, c);
+            const float want = colour * texel(9, tu, tv, 0.0f, c);
             CHECK(close(out[c], want), "hit channel %u: %g, expected %g", c, static_cast<double>(out[c]), static_cast<double>(want));
         }
         CHECK(hit_recipe(r, res, 1, b1, b2, read, texel, out) && !hit_recipe(r, res, 2, b1, b2, read, texel, out), "a triangle past the draw's");
@@ -656,8 +903,8 @@ int main() {
     using rt_hitrec::Resid;
     std::printf("size Rec %zu Resid %zu\n", sizeof(Rec), sizeof(Resid));
 #define OFF(T, m) std::printf("offset %s.%s %zu\n", #T, #m, offsetof(T, m))
-    OFF(Rec, resid), OFF(Rec, rflags), OFF(Rec, sfmt), OFF(Rec, s_addr), OFF(Rec, s_stride), OFF(Rec, s_count), OFF(Rec, rslot), OFF(Rec, alpha_slot), OFF(Rec, alpha_info), OFF(Rec, alpha_ref),
-        OFF(Rec, alpha_desc), OFF(Resid, op), OFF(Resid, meta), OFF(Resid, smeta), OFF(Resid, m);
+    OFF(Rec, resid), OFF(Rec, rflags), OFF(Rec, sfmt), OFF(Rec, s_addr), OFF(Rec, s_stride), OFF(Rec, s_count), OFF(Rec, rslot), OFF(Rec, rslot45), OFF(Rec, alpha_slot), OFF(Rec, alpha_info), OFF(Rec, alpha_ref),
+        OFF(Rec, alpha_desc), OFF(Resid, op), OFF(Resid, meta), OFF(Resid, smeta), OFF(Resid, m), OFF(Resid, layer);
     std::printf("ops RR_LIT %u RR_LAST %u RR_MAX_OPS %u\n", gl::RR_LIT, gl::RR_LAST, gl::RR_MAX_OPS);
     std::printf("ok\n");
     return 0;

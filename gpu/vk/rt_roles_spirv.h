@@ -768,6 +768,30 @@ inline bool material_leaf(const Roles& r) {
     return material || !pixel;
 }
 
+/// The forms of the coordinates of the samples `used` names (Roles::uv, made for all of Roles::samples: a sample not named is left kUnknown). kCoordinate, with the
+/// failure set, when a coordinate is the vertex stage's and is not of a form the lifting knows
+inline Reason coordinate_forms(Roles& out, const std::vector<uint32_t>& used) {
+    out.uv.assign(out.samples.size(), UvForm());
+    for (const uint32_t s : used) {
+        const Sample& smp = out.samples[s];
+        UvForm& f = out.uv[s];
+        const Node& u = out.nodes[smp.coord[0]];
+        const Node& v = out.nodes[smp.coord[1]];
+        const bool plain = u.kind == Kind::kVarying && v.kind == Kind::kVarying && u.loc == v.loc && u.comp == 0 && v.comp == 1;
+        if (!plain) { f.kind = UvForm::kComputed; continue; }
+        f.varying = u.loc;
+        if (u.a != kNone && v.a != kNone && (detail::reads_instance(out.nodes, u.a) || detail::reads_instance(out.nodes, v.a))) {
+            f.kind = UvForm::kInstanced;
+            continue;
+        }
+        if (u.a == kNone || v.a == kNone || !uv_from_vertex(out.nodes, u.a, v.a, f)) {
+            out.fail.reason = Reason::kCoordinate, out.fail.detail = u.loc, out.fail.id = s;
+            return Reason::kCoordinate;
+        }
+    }
+    return Reason::kFound;
+}
+
 /// Reads a lit fragment program's base colour and the rest (the header's comment). `vert` may be null (no coordinates then). Returns
 /// kFound or the reason; out.fail has the detail. The module's text (OpName) must be present.
 inline Reason roles_find(const uint32_t* frag, size_t frag_words, const uint32_t* vert, size_t vert_words, Roles& out) {
@@ -813,24 +837,7 @@ inline Reason roles_find(const uint32_t* frag, size_t frag_words, const uint32_t
     if (out.discard != kNone) an.cone_of({out.discard}, out.discard_cone);
     if (out.discard_cone.unknown != kNone) out.discard_fail = out.unknowns[out.discard_cone.unknown];
     // (the textures' coordinates: needed for the base colour's samples, reported for the others)
-    out.uv.assign(out.samples.size(), UvForm());
-    for (const uint32_t s : out.albedo_cone.samples) {
-        const Sample& smp = out.samples[s];
-        UvForm& f = out.uv[s];
-        const Node& u = out.nodes[smp.coord[0]];
-        const Node& v = out.nodes[smp.coord[1]];
-        const bool plain = u.kind == Kind::kVarying && v.kind == Kind::kVarying && u.loc == v.loc && u.comp == 0 && v.comp == 1;
-        if (!plain) { f.kind = UvForm::kComputed; continue; }
-        f.varying = u.loc;
-        if (u.a != kNone && v.a != kNone && (detail::reads_instance(out.nodes, u.a) || detail::reads_instance(out.nodes, v.a))) {
-            f.kind = UvForm::kInstanced;
-            continue;
-        }
-        if (u.a == kNone || v.a == kNone || !uv_from_vertex(out.nodes, u.a, v.a, f)) {
-            out.fail.reason = Reason::kCoordinate, out.fail.detail = u.loc, out.fail.id = s;
-            return Reason::kCoordinate;
-        }
-    }
+    if (coordinate_forms(out, out.albedo_cone.samples) != Reason::kFound) return Reason::kCoordinate;
     if (!material_leaf(out)) return out.fail.reason = Reason::kNoMaterial, Reason::kNoMaterial;
     if (!kill_ok) return out.fail = out.discard_fail, out.fail.reason;
     return Reason::kFound;

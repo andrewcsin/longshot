@@ -24,8 +24,10 @@ struct Use {
     uint32_t resid = rt_hitrec::kNoResid; // (the residual's index in the table)
     uint32_t gen = 0;                     // (the table entry's generation when this was made: it is the residual's while `current` says so)
     bool guess = false;                   // (the channel order is the analyser's guess)
+    bool unlit = false;                   // (the program has no lighting loop: the residual is its output colour)
+    uint32_t kinds = 0;                   // (an approximate residual: rt_recipe_fold.h's PixelKind bits of what was replaced by its neutral value)
     uint32_t nsamples = 0, nstreams = 0;
-    uint32_t handle[4] = {};              // (the textures' handles at this draw: the low 20 bits name the texture; 0: none)
+    uint32_t handle[6] = {};              // (the textures' handles at this draw: the low 20 bits name the texture; 0: none)
     uint32_t stream_loc[4] = {};          // (the vertex attributes the residual reads, by location)
     bool alpha = false;                   // (the recipe names the discard's compare)
     uint32_t alpha_handle = 0, alpha_chan = 0, alpha_cmp = 0, alpha_desc = 0;   // (alpha_desc: constant block << 16 | offset)
@@ -56,8 +58,9 @@ struct Dirty {
 };
 Dirty take_dirty();
 
-/// An instance record made, by the recipe's state and reason
-void note_record(uint32_t state, uint32_t why);
+/// An instance record made, by the recipe's state and reason (and whether the program is unlit); an approximate one's kinds
+void note_record(uint32_t state, uint32_t why, bool unlit);
+void note_approx(uint32_t kinds);
 
 /// The log's lines since the last (every 600 frames: hit_rec's own line says when)
 void log_stats();

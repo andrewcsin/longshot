@@ -896,9 +896,13 @@ alone, stage it beside the game, and start the game again with `HOS_DEV_DLL_SWAP
 ```
 RX_VK_ONLY=1 OOT_WORK=<work> python -I nx2/build.py --standalone      (the renderer alone, no lift)
 python -I scripts/stage_renderer.py <game folder>                       (from <work>/sa/build, or name the file)
-HOS_DEV_DLL_SWAP=1 <game folder>/longshot.exe                           (or the Insert menu's Restart, with it set)
+HOS_DEV_DLL_SWAP=1 <game folder>/longshot.exe                           (once; the game started with the switch set)
+python -I scripts/longshot_ctl.py relaunch                              (each time after: same command and environment)
 python -I scripts/stage_renderer.py --undo <game folder>                (if the new one is bad: the old one back)
 ```
+
+The game keeps playing while the renderer builds; `relaunch` (or the Insert menu's Restart now) starts it again with
+the environment it had, the switch included, so the staged renderer is taken.
 
 - **Checked against the game first.** `stage_renderer.py` stages the new renderer as `longshot_vk.dll.new`
   (`longshot_vk.so.new` on Linux) only when it pairs with that folder's executable. On both platforms the vk interface

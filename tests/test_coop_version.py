@@ -139,6 +139,14 @@ def check_docs():
     for text in ("COOP_POS_EVENT", "r21", "refuse each other"):
         if text not in row5.group(1):
             raise SystemExit("FAIL: docs/coop.md: the row of version 5 (r22) does not say %r" % text)
+    # the story scenes' progress schema (each flag's story-scene bit, room rule 66) is version 6, r23: an r22 game makes another table and merges nothing with
+    # this one, so the two refuse each other in words instead of staying silent
+    row6 = re.search(r"^\|\s*6\s*\|\s*r23\s*\|(.*)\|\s*$", section, re.M)
+    if number < 6 or len(rows) < 7 or rows[6][1] != "r23" or not row6:
+        raise SystemExit("FAIL: docs/coop.md: version 6 must be r23, the story scenes' schema row (got %r)" % rows)
+    for text in ("story-scene", "rule 66", "coop_story_scenes", "r22", "refuse each other"):
+        if text not in row6.group(1):
+            raise SystemExit("FAIL: docs/coop.md: the row of version 6 (r23) does not say %r" % text)
     # the words, as the game says them (tests/coop_proto_test.c pins the game's side of the same strings)
     for text in ("PlayerX uses an older co-op version (r17 or earlier). Both players need the same Longshot test build: ask PlayerX to update to the newest one.",
                  "PlayerX uses a newer co-op version (r19). Both players need the same Longshot test build: update your game to the newest one."):

@@ -431,6 +431,7 @@ struct State {
     std::unordered_set<uint64_t> static_keys;
     uint64_t static_frame = 0;   // (the frame of the last such draw: a new batch after a pause and a loading screen is another area's)
     bool static_merge = false;   // (the batch now is the same area's map drawn again in part: joins the set, no mesh captures)
+    uint64_t static_added = 0;   // (casters the batch now added to the set: its log line)
     uint64_t static_left[R_COUNT]{}, static_draws = 0, static_mesh = 0;   // (the batch's draws: all, mesh draws, left out by reason)
     // (the static shadow map's mesh draws: captured once when the area loads into a pool that lasts the area)
     VkBuffer pool = VK_NULL_HANDLE;
@@ -2491,7 +2492,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
             h = mix(h, x.tex);
         }
         if (S.statics.size() < 30000 && S.static_keys.insert(h).second) {
-            S.statics.push_back(x);
+            S.statics.push_back(x), S.static_added++;
             S.statics.back().checked = true, S.statics.back().noted = memory_generation(), S.statics.back().noted_frame = frame;
         }
     };
@@ -2524,11 +2525,11 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
             if (told++ < 24)
                 logf("vk: rt scene: the static shadow map is drawn again in part (no loading screen since): its casters join the "
                      "%zu kept", S.statics.size());
-            std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0;
+            std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0, S.static_added = 0;
         } else if (frame > S.static_frame + 30 && (!S.statics.empty() || !S.static_mesh_keys.empty())) {
             logf("vk: rt scene: the static shadow map is drawn again: %zu casters of the area before let go", S.statics.size());
             S.statics.clear(), S.static_keys.clear(), S.statics_gone.clear();
-            std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0;
+            std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0, S.static_added = 0;
             for (const uint64_t key : S.static_mesh_keys) {
                 const auto it = S.meshes.find(key);
                 if (it == S.meshes.end()) continue;
@@ -4262,6 +4263,13 @@ void scene_present() {
                 size_t mesh_built = 0, mesh_tris = 0;
                 for (const uint64_t key : S.static_mesh_keys)
                     if (const auto it = S.meshes.find(key); it != S.meshes.end() && it->second.b.built) mesh_built++, mesh_tris += it->second.cap / 3;
+                if (S.static_merge)   // (a part drawn again: no mesh draw of it captured; the pool's are the area's first batch's)
+                    logf("vk: rt scene: the static shadow map's last batch, drawn again in part: %llu draws (%llu mesh draws, not captured "
+                         "again), %llu casters added; the area's: %zu mesh draws built (%zu triangles), %zu casters kept (%zu terrain "
+                         "patches); by reason: %s",
+                         (unsigned long long)S.static_draws, (unsigned long long)S.static_mesh, (unsigned long long)S.static_added,
+                         mesh_built, mesh_tris, S.statics.size(), terrain, left);
+                else
                 logf("vk: rt scene: the static shadow map's last batch: %llu draws, %llu of them mesh draws (%llu asked to run their "
                      "fallback, %llu captured, %zu built: %zu triangles), %zu casters kept (%zu terrain patches); by reason: %s",
                      (unsigned long long)S.static_draws, (unsigned long long)S.static_mesh, (unsigned long long)S.static_mesh_asked,

@@ -184,6 +184,7 @@ def main():
 static DWORD last_error;
 static char game_root[1024];
 const char *hos_options_file(void) { return ""; }   /* (host/options_path.c: no settings file, so mods.json is the game folder's) */
+void Sleep(DWORD ms) { usleep(ms * 1000); }   /* (host/mods.c waits before it tries a write again) */
 const char *hos_romfs_dir;
 static void hos_log(const char *f, ...) { if (getenv("MODS_TEST_LOG")) { va_list a; va_start(a, f); vfprintf(stderr, f, a); va_end(a); fputc(10, stderr); } }
 static int64_t hos_now_ns(void) { return 0; }

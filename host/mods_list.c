@@ -224,9 +224,10 @@ static void keep(ModsListExtra **extra, int *n, char *key, Scan *s) {   /* (take
     *extra = grown;
     grown[(*n)++] = (ModsListExtra){key, raw};
 }
-static ModsListCheat *cheat_slot(ModsList *list, const char *key) {   /* key's cheat, added when new; NULL out of memory */
-    for (int i = 0; i < list->ncheats; i++)
-        if (!strcmp(list->cheats[i].key, key)) return &list->cheats[i];
+/* One more cheat with this key; NULL out of memory. Reading adds each key as it comes, with no search for it (a file of
+   a hundred thousand keys took the game's start 20 seconds that way): a key that is there twice is kept twice, and the
+   later one counts (cheat_of) */
+static ModsListCheat *cheat_slot(ModsList *list, const char *key) {
     char *own = copy(key, strlen(key));
     ModsListCheat *grown = own ? (ModsListCheat *)realloc(list->cheats, sizeof *grown * (size_t)(list->ncheats + 1)) : NULL;
     if (!grown) {
@@ -300,7 +301,6 @@ static void read_cheats(ModsList *list, Scan *s) {
             fail(s, "out of memory");
             return;
         }
-        free(c->value);   /* (a key twice: the later one counts) */
         c->value = raw, c->on = on;
     }
 }
@@ -355,13 +355,18 @@ void mods_list_free(ModsList *list) {
     memset(list, 0, sizeof *list);
 }
 
+static ModsListCheat *cheat_of(const ModsList *list, const char *key) {   /* key's cheat: the last one with it, or NULL */
+    for (int i = list->ncheats; i-- > 0;)
+        if (!strcmp(list->cheats[i].key, key)) return &list->cheats[i];
+    return NULL;
+}
 int mods_list_cheat(const ModsList *list, const char *key, int otherwise) {
-    for (int i = 0; i < list->ncheats; i++)
-        if (!strcmp(list->cheats[i].key, key)) return list->cheats[i].value ? otherwise : list->cheats[i].on;
-    return otherwise;
+    const ModsListCheat *c = cheat_of(list, key);
+    return c && !c->value ? c->on : otherwise;
 }
 void mods_list_cheat_set(ModsList *list, const char *key, int on) {
-    ModsListCheat *c = cheat_slot(list, key);
+    ModsListCheat *c = cheat_of(list, key);
+    if (!c) c = cheat_slot(list, key);
     if (!c) return;
     free(c->value);
     c->value = NULL, c->on = on != 0;

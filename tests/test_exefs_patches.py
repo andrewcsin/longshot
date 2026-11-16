@@ -103,8 +103,24 @@ def main():
              "the order and switches of mods.json (the old file no longer read): %r" % order)
         said = []
         open(state, "w").write('{"mods": [{"id": "local/b-mod", "enabled": "no"}]}')
-        need([(n, on) for n, _, on in ep.ordered(found, state, old, said.append)] == by_name and len(said) == 1 and state in said[0],
+        need([(n, on) for n, _, on in ep.ordered(found, state, old, said.append)] == by_name
+             and sum("is not a list of mods" in line and state in line for line in said) == 1,
              "a mods.json that is not a list: every mod on, by name, and said: %r" % said)
+        # (the user folder has no list: the game folder's, which the game copies there at its next start; then the old file)
+        user = os.path.join(tmp, "u", "mods.json")
+        said = []
+        json.dump({"mods": [{"id": "local/b-mod", "enabled": False}]}, open(state, "w"))
+        need([(n, on) for n, _, on in ep.ordered(found, user, old, said.append, state)] ==
+             [("b-mod", False), ("a-mod", True), ("deep/contents/0400486024DEC000/c-mod", True)] and said[-1].endswith(state),
+             "the game folder's list while the user folder has none: %r" % said)
+        os.remove(state)
+        need([(n, on) for n, _, on in ep.ordered(found, user, old, said.append, state)] == want and said[-1].endswith(old),
+             "the old file while there is no mods.json anywhere: %r" % said)
+        need(ep.name_key("Zeta/É") == "zeta/É".encode() and sorted(["B", "a", "ä", "É"], key=ep.name_key) ==
+             ["a", "B", "É", "ä"], "the mods no list names are not sorted as host/mods.c sorts them (bytes, A to Z lowered)")
+        need(ep.old_list("on a\x0boff b\r\noff c\x85\ron d") == [("local/a\x0boff b", True), ("local/c\x85", False), ("local/d", True)],
+             "longshot_mods.txt's lines do not end at \\r and \\n only")
+        need(ep.LIST_MAX == 1 << 20, "the size from which a file is not a list is not host/mods_list.h's")
         need(ep.list_file(tmp, None, {}) == state and ep.list_file(tmp, "u", {}) == os.path.join(tmp, "u", "mods.json")
              and ep.list_file(tmp, "u", {"HOS_OPTIONS_FILE": os.path.join(tmp, "own", "x.ini")}) == os.path.join(tmp, "own", "mods.json"),
              "where mods.json is: the game folder, the user folder the build is given, beside HOS_OPTIONS_FILE")

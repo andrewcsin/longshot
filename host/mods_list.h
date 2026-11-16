@@ -11,11 +11,13 @@
 
    Read strictly: the text is one JSON object (RFC 8259) in UTF-8, a byte order mark before it allowed; "mods" an array of
    objects, each with one "id" that is a string and at most one "enabled" that is true or false (none: on); "cheats" an
-   object; "mods" and "cheats" at most once. Anything else is not a list, and nothing of it is used. */
+   object; "mods" and "cheats" at most once. Anything else is not a list, and nothing of it is used. An id twice: its
+   first entry is the mod's. A cheat's key twice: the later one counts, and both are kept. */
 #pragma once
 #include <stddef.h>
 
 enum { MODS_LIST_DEPTH = 64 };   /* arrays and objects inside each other: more is not a list */
+enum { MODS_LIST_MAX = 1 << 20 };   /* a file of this many bytes or more is not a list (a thousand mods are about 60 KB) */
 
 typedef struct { char *key, *value; } ModsListExtra;   /* a key this code does not know, and its value as the file has it */
 typedef struct {

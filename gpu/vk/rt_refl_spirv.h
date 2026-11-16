@@ -56,7 +56,7 @@ enum : uint32_t {
     OpRayQueryTerminateKHR = 4474, OpRayQueryGenerateIntersectionKHR = 4475, OpRayQueryConfirmIntersectionKHR = 4476,
     OpRayQueryProceedKHR = 4477, OpRayQueryGetIntersectionTypeKHR = 4479, OpTypeAccelerationStructureKHR = 5341,
 };
-constexpr uint32_t kMagic = 0x07230203, kFragment = 4, kBuiltIn = 11, kFragCoord = 15, kDescriptorSet = 34, kLod = 2, kCube = 3,
+constexpr uint32_t kMagic = 0x07230203, kFragment = 4, kBuiltIn = 11, kFragCoord = 15, kDescriptorSet = 34, kLod = 2, kCube = 3, kDim2D = 1,
                    kPrivate = 6, kEarlyFragmentTests = 9;
 
 /// Which words of an instruction are ids. result: 0 none, 1 the result is word 1 (a type, a label), 2 the type is word 1 and
@@ -149,6 +149,7 @@ struct Lookup {
     uint32_t version = 0, bound = 0, glsl = 0, main = 0, entry = 0, frag_coord = 0;
     uint32_t in_sample = 0, in_dir = 0, in_rough = 0, out = 0;           // (the four globals the call goes through)
     uint32_t in_metal = 0;   // (and a fifth: 1 for a program whose environment BRDF takes its F0 from the material)
+    uint32_t in_mean = 0, sheen = 0;   // (a gem's sphere map: the map's mean, and the function called after its lookup; 0: none)
     uint32_t t_sample = 0, t_rough = 0, t_void = 0;                       // (the types of two of them, and of the call)
     bool early_tests = false;   // (the module it goes into is given early fragment tests: for the build that stores debug pictures)
     std::vector<uint32_t> capabilities;
@@ -181,7 +182,9 @@ struct Lookup {
                 else if (name_is(a, count_, "rt_refl_in_rough")) in_rough = a[1];
                 else if (name_is(a, count_, "rt_refl_in_metal")) in_metal = a[1];
                 else if (name_is(a, count_, "rt_refl_out")) out = a[1];
+                else if (name_is(a, count_, "rt_refl_in_mean")) in_mean = a[1];
                 else if (name_is(a, count_, "rt_refl_main(", true)) entry = a[1];
+                else if (name_is(a, count_, "rt_refl_sheen(", true)) sheen = a[1];
                 break;
             case OpDecorate:
                 if (count_ == 4 && a[2] == kBuiltIn && a[3] == kFragCoord) frag_coord = a[1];
@@ -211,6 +214,7 @@ struct Lookup {
         if (!main || !entry || !in_sample || !in_dir || !in_rough || !in_metal || !out || !t_void) return why = "the lookup: a name is missing", false;
         t_sample = pointee[var_type[in_sample]], t_rough = pointee[var_type[in_rough]];
         if (!t_sample || !t_rough || pointee[var_type[out]] != t_sample) return why = "the lookup: its globals' types", false;
+        if (!in_mean || pointee[var_type[in_mean]] != t_sample) in_mean = sheen = 0;   // (no gems: the rest as before)
         return why = "", ok = true;
     }
 };
@@ -236,6 +240,12 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, c
     std::unordered_set<uint32_t> ints, cube_images, cube_sampled, cube_values, capabilities;
     std::map<std::vector<uint32_t>, uint32_t> types;                          // (a type's opcode and operands -> its id)
     std::vector<Match> matches;
+    // (a gem's sphere map, the rupees': a 2D lookup whose red, green and blue are each multiplied by 30, that factor a
+    // float constant: c5[106] x 30 x the map in their lit sum (the Eden IR of a5ab9e9efb5f0553). sample -> its 3 bits seen)
+    std::unordered_map<uint32_t, size_t> samples_2d;                          // (a 2D lookup's result -> its place)
+    std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> extracts;     // (a component of one: id -> (lookup, index))
+    std::unordered_map<uint32_t, uint32_t> thirty_seen;                       // (lookup -> bits of its components times 30)
+    std::unordered_set<uint32_t> thirties, images_2d, sampled_2d, values_2d;
     uint32_t glsl = 0, frag_coord = 0;
     size_t entry_at = 0, entry_end = 0, last_capability_end = 0, last_decorate_end = 0, first_function = 0;
     bool fragment = false, early_tests = false, fixed_f0 = false;
@@ -274,13 +284,16 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, c
         case OpTypeInt: ints.insert(a[1]); break;
         case OpTypeImage:
             if (count >= 9 && a[3] == kCube) cube_images.insert(a[1]);
+            if (count >= 9 && a[3] == kDim2D && a[5] == 0 && a[6] == 0) images_2d.insert(a[1]);   // (not arrayed, not multisampled)
             break;
         case OpTypeSampledImage:
             if (cube_images.count(a[2])) cube_sampled.insert(a[1]);
+            if (images_2d.count(a[2])) sampled_2d.insert(a[1]);
             break;
         case OpConstant:
             if (count == 4 && ints.count(a[1])) constants[a[2]] = a[3];
             if (count == 4 && a[3] == 0x3d23d70a) f0_constants.insert(a[2]);
+            if (count == 4 && a[3] == 0x41f00000 && !ints.count(a[1])) thirties.insert(a[2]);
             break;
         case OpFunction:
             if (!first_function) first_function = at;
@@ -291,6 +304,13 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, c
         case OpLoad:
             loads[a[2]] = a[3];
             if (cube_sampled.count(a[1])) cube_values.insert(a[2]);
+            if (sampled_2d.count(a[1])) values_2d.insert(a[2]);
+            break;
+        case OpImageSampleImplicitLod:   // (a gem's sphere map: a plain lookup, no operands)
+            if (count == 5 && values_2d.count(a[3]) && first_function) samples_2d[a[2]] = at;
+            break;
+        case OpCompositeExtract:
+            if (count == 5 && a[4] < 3 && samples_2d.count(a[3])) extracts[a[2]] = {a[3], a[4]};
             break;
         case OpSampledImage:
             if (cube_sampled.count(a[1])) cube_values.insert(a[2]);
@@ -301,6 +321,10 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, c
             break;
         case OpFMul:
             if (count == 5) muls[a[2]] = {a[3], a[4]}, mul_type[a[2]] = a[1];
+            if (count == 5 && (thirties.count(a[3]) || thirties.count(a[4]))) {
+                const auto e = extracts.find(thirties.count(a[4]) ? a[3] : a[4]);
+                if (e != extracts.end()) thirty_seen[e->second.first] |= 1u << e->second.second;
+            }
             break;
         case OpImageSampleExplicitLod: {
             if (count != 7 || a[5] != kLod || !cube_values.count(a[3]) || !first_function) break;
@@ -328,7 +352,11 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, c
         at += count;
     }
     if (!fragment || !entry_at) return reason = "not a fragment module", false;
-    if (matches.empty()) return reason = "no specular environment lookup", false;
+    std::vector<size_t> gems;   // (the sphere maps' lookups, by their place)
+    if (lk.sheen)
+        for (const auto& [sample, bits] : thirty_seen)
+            if (bits == 7) gems.push_back(samples_2d[sample]);
+    if (matches.empty() && gems.empty()) return reason = "no specular environment lookup", false;
     if (!first_function || !last_decorate_end || !last_capability_end) return reason = "no function or no decoration", false;
 
     // ---- the lookup's ids in this module: a type the module has keeps the module's id, everything else gets a new one ----
@@ -409,6 +437,13 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, c
     }
     std::unordered_map<size_t, uint32_t> places;
     for (const Match& m : matches) places[m.at] = m.rough;
+    std::unordered_set<size_t> gem_places;
+    for (const size_t at : gems) {
+        if (in[at + 1] != t_sample) return reason = "a sphere map's lookup is not a vec4", false;
+        gem_places.insert(at);
+    }
+    const uint32_t last_level = gems.empty() ? 0 : bound++;   // (a float constant 16: the map's last level, its mean)
+    if (last_level) Out{globals}.op(OpConstant, {t_rough, last_level, 0x41800000u});
 
     out.clear();
     out.reserve(n + head.size() + decorations.size() + globals.size() + functions.size() + matches.size() * 16 + added.size());
@@ -431,6 +466,15 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, c
             o.op(OpStore, {id[lk.in_rough], place->second});
             o.op(OpStore, {id[lk.in_metal], metal});
             o.op(OpFunctionCall, {id[lk.t_void], bound++, id[lk.entry]});
+            o.op(OpLoad, {t_sample, result, id[lk.out]});
+        } else if (gem_places.count(at)) {
+            const uint32_t result = in[at + 2], inner = bound++, mean = bound++;
+            out.insert(out.end(), in.begin() + at, in.begin() + at + count);
+            out[out.size() - count + 2] = inner;
+            o.op(OpImageSampleExplicitLod, {t_sample, mean, in[at + 3], in[at + 4], kLod, last_level});
+            o.op(OpStore, {id[lk.in_mean], mean});
+            o.op(OpStore, {id[lk.in_sample], inner});
+            o.op(OpFunctionCall, {id[lk.t_void], bound++, id[lk.sheen]});
             o.op(OpLoad, {t_sample, result, id[lk.out]});
         } else {
             out.insert(out.end(), in.begin() + at, in.begin() + at + count);

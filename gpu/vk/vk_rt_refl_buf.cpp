@@ -34,6 +34,10 @@
 
 #include "shaders/rt_refl_buf_count_comp_spv.h"
 #include "shaders/rt_refl_buf_lookup_frag_spv.h"
+#include "shaders/rt_refl_buf_trace_alpha_comp_spv.h"
+#include "shaders/rt_refl_buf_trace_alpha_fetch_comp_spv.h"
+#include "shaders/rt_refl_buf_trace_comp_spv.h"
+#include "shaders/rt_refl_buf_trace_full_comp_spv.h"
 
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
@@ -42,7 +46,8 @@ namespace {
 
 namespace pol = mkwvk::rt_refl_buf;
 
-constexpr VkDescriptorType kSampler = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kStorage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kBuffer = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+constexpr VkDescriptorType kSampler = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kStorage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kBuffer = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                           kUniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kStructure = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
 constexpr uint32_t kSets = 16;                          // (the lit programs' real set: the next of a ring when the images are made again)
 constexpr uint32_t kBindings = 7;                       // (rt_refl_buf_lookup.frag's set: #727's block, ours, the two requests, the buffer and its second image, the outcomes)
 constexpr uint32_t kFrameSlots = 8, kExtrasStride = 256, kExtrasSlots = 1 + kFrameSlots * pol::kClasses;   // (slot 0: zero, "off"; then a frame's classes in turn)
@@ -75,7 +80,7 @@ struct State {
     VkDescriptorSet set_none = VK_NULL_HANDLE, ring[kSets]{}, set_real = VK_NULL_HANDLE;
     uint32_t turn = 0;
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
-    Pipe count;
+    Pipe count, trace;
     VkBuffer extras = VK_NULL_HANDLE, counters = VK_NULL_HANDLE;
     VmaAllocation extras_memory = nullptr, counters_memory = nullptr;
     uint8_t* extras_at = nullptr;
@@ -247,6 +252,8 @@ struct Writes {
     VkWriteDescriptorSet w[16]{};
     VkDescriptorImageInfo image[16]{};
     VkDescriptorBufferInfo buffer[8]{};
+    VkWriteDescriptorSetAccelerationStructureKHR as{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+    VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
     uint32_t n = 0, buffers = 0;
     VkWriteDescriptorSet& next(VkDescriptorType type) {
         VkWriteDescriptorSet& x = w[n];
@@ -267,6 +274,14 @@ struct Writes {
         buffer[buffers] = {b, offset, range};
         next(kBuffer).pBufferInfo = &buffer[buffers++];
     }
+    void uniform_buffer(VkBuffer b, VkDeviceSize offset, VkDeviceSize range) {
+        buffer[buffers] = {b, offset, range};
+        next(kUniform).pBufferInfo = &buffer[buffers++];
+    }
+    void structure(VkAccelerationStructureKHR a) {
+        tlas = a, as.accelerationStructureCount = 1, as.pAccelerationStructures = &tlas;
+        next(kStructure).pNext = &as;
+    }
     void run(VkCommandBuffer cmd, const Pipe& p, uint32_t width, uint32_t height, const void* push, uint32_t push_size) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, n, w);
@@ -274,6 +289,20 @@ struct Writes {
         vkCmdDispatch(cmd, (width + 7) / 8, (height + 7) / 8, 1);
     }
 };
+
+/// The trace pass's pipeline for the device's cut-out build (k.mu held), the builds the inline lookup has (vk_rt_refl.cpp lookup()): with opacity micromaps and position fetch, the cut-outs' bits in the
+/// ray's loop where there are no micromaps and RX_VK_RT_ALPHA is on (with the hit's triangle where the device gives it), else the plain one
+bool make_trace_pipe(State& k) {
+    std::vector<VkDescriptorType> b = {kUniform, kStructure, kSampler, kSampler, kBuffer, kStorage, kStorage, kStorage, kStorage, kBuffer};
+    if (scene_alpha()) b.push_back(kBuffer), b.push_back(kBuffer);
+    const uint32_t push = 96;
+    if (scene_alpha()) {
+        if (scene_position_fetch()) return make_pipe(k.trace, RT_REFL_BUF_TRACE_ALPHA_FETCH_COMP_SPV, sizeof RT_REFL_BUF_TRACE_ALPHA_FETCH_COMP_SPV, b, push, "trace, cut-outs by their bits, position fetch");
+        return make_pipe(k.trace, RT_REFL_BUF_TRACE_ALPHA_COMP_SPV, sizeof RT_REFL_BUF_TRACE_ALPHA_COMP_SPV, b, push, "trace, cut-outs by their bits");
+    }
+    if (scene_cuts() && scene_position_fetch()) return make_pipe(k.trace, RT_REFL_BUF_TRACE_FULL_COMP_SPV, sizeof RT_REFL_BUF_TRACE_FULL_COMP_SPV, b, push, "trace, micromaps and position fetch");
+    return make_pipe(k.trace, RT_REFL_BUF_TRACE_COMP_SPV, sizeof RT_REFL_BUF_TRACE_COMP_SPV, b, push, "trace");
+}
 
 /// Everything that does not depend on the scene's size (k.mu held; outside a pass: the 1 x 1 images are cleared here)
 bool make_once(VkCommandBuffer cmd, State& k, const Frame& f) {
@@ -309,7 +338,8 @@ bool make_once(VkCommandBuffer cmd, State& k, const Frame& f) {
     k.counters_at = static_cast<uint8_t*>(at);
     std::memset(k.counters_at, 0, kCountersBytes);
     if (!make_pipe(k.count, RT_REFL_BUF_COUNT_COMP_SPV, sizeof RT_REFL_BUF_COUNT_COMP_SPV, {kStorage, kStorage, kBuffer}, 8, "request counter")) return false;
-    const VkFormat formats[5] = {VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R8_UNORM};
+    if (!make_trace_pipe(k)) return false;
+    const VkFormat formats[5] = {VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R8G8B8A8_UNORM};
     for (int i = 0; i < 5; i++)
         if (!make_image(cmd, k.none[i], formats[i], 1, 1)) return logf("vk: rt refl buffer: the 1 x 1 images were not made"), false;
     k.block = f.block, k.block_range = f.block_range;
@@ -328,14 +358,14 @@ bool make_sized(VkCommandBuffer cmd, State& k, uint32_t width, uint32_t height) 
     const uint32_t bw = pol::size_of(width, div), bh = pol::size_of(height, div);
     if (!make_image(cmd, k.req0, VK_FORMAT_R32G32B32A32_UINT, width, height) || !make_image(cmd, k.req1, VK_FORMAT_R8G8B8A8_UNORM, width, height) ||
         !make_image(cmd, k.buf, VK_FORMAT_R16G16B16A16_SFLOAT, bw, bh) || !make_image(cmd, k.buf2, VK_FORMAT_R16G16B16A16_SFLOAT, bw, bh) ||
-        !make_image(cmd, k.outcome, VK_FORMAT_R8_UNORM, width, height)) {
+        !make_image(cmd, k.outcome, VK_FORMAT_R8G8B8A8_UNORM, width, height)) {
         for (Image* im : {&k.req0, &k.req1, &k.buf, &k.buf2, &k.outcome}) let_go(k, *im);
         return logf("vk: rt refl buffer: the images were not made (%ux%u)", width, height), false;
     }
     k.set_real = k.ring[k.turn++ % kSets];   // (the next of 16: the one before may be in a recording still)
     write_set(k, k.set_real, k.req0, k.req1, k.buf, k.buf2, k.outcome);
     k.width = width, k.height = height, k.buf_width = bw, k.buf_height = bh;
-    logf("vk: rt refl buffer: images for a scene of %ux%u: requests RGBA32UI and RGBA8, outcomes R8, the buffer %ux%u (%s size) RGBA16F twice", width, height, bw, bh, pol::size_name(size_step()));
+    logf("vk: rt refl buffer: images for a scene of %ux%u: requests RGBA32UI and RGBA8, outcomes RGBA8, the buffer %ux%u (%s size) RGBA16F twice", width, height, bw, bh, pol::size_name(size_step()));
     return true;
 }
 
@@ -372,26 +402,52 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
         return;
     }
     const bool requests = k.req_frame && now - k.req_frame <= 2 && k.req_width == k.width && k.req_height == k.height;
+    const bool counting = k.sample_frame && now > k.sample_frame && !k.counted && requests && now - k.sample_frame <= 2;
     bool traced = false;
+    full_barrier(cmd, "barrier (rt refl buffer: the requests, before they are read)");   // (the lit draws' stores of the frame before, what read the buffer then)
     // the counters: the frame after a sampled one counts that frame's requests and outcomes (they are still in the images: the clear is below)
-    if (k.sample_frame && now > k.sample_frame && !k.counted && requests && now - k.sample_frame <= 2) {
+    if (counting) {
         vkCmdFillBuffer(cmd, k.counters, 0, kCountersBytes, 0);
-        full_barrier(cmd, "barrier (rt refl buffer: the requests, before they are counted)");   // (the lit draws' stores, the counters' clear)
-        {
-            GprofSpan timed(cmd, "rt refl buffer: the requests counted");
-            Writes w;
-            w.stored(k.req1.view);
-            w.stored(k.outcome.view);
-            w.storage_buffer(k.counters, 0, kCountersBytes);
-            const int32_t size[2] = {static_cast<int32_t>(k.width), static_cast<int32_t>(k.height)};
-            w.run(cmd, k.count, k.width, k.height, size, sizeof size);
-        }
-        full_barrier(cmd, "barrier (rt refl buffer: the counters)");
-        k.counted = true, k.count_frame = now, k.traced_when_counted = traced;
+        full_barrier(cmd, "barrier (rt refl buffer: the counters cleared)");
+        GprofSpan timed(cmd, "rt refl buffer: the requests counted");
+        Writes w;
+        w.stored(k.req1.view);
+        w.stored(k.outcome.view);
+        w.storage_buffer(k.counters, 0, kCountersBytes);
+        const int32_t size[2] = {static_cast<int32_t>(k.width), static_cast<int32_t>(k.height)};
+        w.run(cmd, k.count, k.width, k.height, size, sizeof size);
     }
+    // the trace: the requests of the frame before, against this frame's top level, with the frame before's lit picture for the light level and the hits on it
+    if (requests && f.kept && f.tlas && f.block && f.materials && f.kept_color && f.kept_depth && k.trace.pipeline && (!scene_alpha() || (f.alpha_table && f.alpha_bits))) {
+        struct {
+            float req_view_proj[16];
+            int32_t size[2];
+            int32_t step;
+            int32_t count;
+            float more[4];
+        } pc{};
+        static_assert(sizeof pc == 96, "rt_refl_buf_trace.comp's push constants");
+        std::memcpy(pc.req_view_proj, k.req_view_proj, sizeof pc.req_view_proj);
+        const int div = pol::size_div(size_step());
+        pc.size[0] = static_cast<int32_t>(k.width), pc.size[1] = static_cast<int32_t>(k.height), pc.step = div, pc.count = counting ? 1 : 0;
+        pc.more[0] = 2.0f / (std::max(std::fabs(v.proj[5]), 1e-3f) * static_cast<float>(k.height));   // (a pixel's angle at the picture's middle)
+        GprofSpan timed(cmd, "rt refl buffer: rays");
+        Writes w;
+        w.uniform_buffer(f.block, f.block_offset, f.block_range);
+        w.structure(f.tlas);
+        w.sampled(k.linear, f.kept_color);
+        w.sampled(k.nearest, f.kept_depth);
+        w.storage_buffer(f.materials);
+        w.stored(k.req0.view), w.stored(k.req1.view), w.stored(k.buf.view), w.stored(k.buf2.view);
+        w.storage_buffer(k.counters, 0, kCountersBytes);
+        if (scene_alpha()) w.storage_buffer(f.alpha_table), w.storage_buffer(f.alpha_bits);
+        w.run(cmd, k.trace, k.buf_width, k.buf_height, &pc, sizeof pc);
+        traced = true;
+    }
+    if (counting) k.counted = true, k.count_frame = now, k.traced_when_counted = traced;
     // the requests of this frame come: cleared (a pixel no lit fragment wrote is "no request"), and on a sampled frame the outcomes
     const bool sampled = pol::sampled(now, k.last_sample);
-    if (!traced) full_barrier(cmd, "barrier (rt refl buffer: before the clear)");
+    full_barrier(cmd, "barrier (rt refl buffer: the buffer made, before the clear)");   // (the lit draws read the buffer; the clear is after what read the requests)
     clear_image(cmd, k.req0), clear_image(cmd, k.req1);
     if (sampled) clear_image(cmd, k.outcome), k.sample_frame = k.last_sample = now;
     full_barrier(cmd, "barrier (rt refl buffer: the requests cleared)");   // (the lit draws store into them)
@@ -400,7 +456,6 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
     write_extras(k, now, reproj, traced, sampled);
     k.req_frame = now, k.req_width = k.width, k.req_height = k.height;
     std::memcpy(k.req_view_proj, v.view_proj, sizeof k.req_view_proj);
-    (void)f;
 }
 
 }  // namespace
@@ -460,6 +515,13 @@ void after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const 
         read_counts(k, now);
     }
     k.draw_scene = false;
+    if (!k.tried) {   // (the "off" set and the rest, before the first lit draw is recorded with it: a lit draw into another target, before the scene's, binds it)
+        struct Disturbed {
+            ~Disturbed() { descriptors_disturbed(); }
+        } disturbed;
+        end_pass(cmd);
+        make_once(cmd, k, f);
+    }
     if (!p.rt_refl) return;
     // (the draw's class)
     const bool sized = scene_sized(at);
@@ -473,13 +535,6 @@ void after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const 
     else k.draws.opaque++;
     if (water) k.draws.water++;
     if (!f.prepared || !sized) return;
-    if (!k.tried) {   // (the "off" set and the rest, before the first lit draw is recorded with it)
-        struct Disturbed {
-            ~Disturbed() { descriptors_disturbed(); }
-        } disturbed;
-        end_pass(cmd);
-        make_once(cmd, k, f);
-    }
     if (!k.ready) return;
     if (!k.began) begin_frame(cmd, k, f, now);
     if (!k.ready || !k.set_real) return;

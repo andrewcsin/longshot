@@ -42,7 +42,9 @@ layout(set = 7, binding = 1, std140, row_major) uniform BufFrame {
 } rb;
 layout(set = 7, binding = 2, rgba32ui) uniform writeonly uimage2D rt_refl_req0;     // (the origin's three words, the vector packed)
 layout(set = 7, binding = 3, rgba8) uniform writeonly image2D rt_refl_req1;         // (the roughness, the flags, the geometric normal)
-layout(set = 7, binding = 6, r8) uniform writeonly image2D rt_refl_outcome;         // (a sampled frame: the outcome over 255)
+layout(set = 7, binding = 4) uniform sampler2D rt_refl_buf;                          // (what the pass traced for the requests of the frame before: rgb the radiance times its share, a the share)
+layout(set = 7, binding = 5) uniform sampler2D rt_refl_buf2;                         // (the hit's distance, the reflecting surface's view depth in the camera the requests were stored in, the vector)
+layout(set = 7, binding = 6, rgba8) uniform writeonly image2D rt_refl_outcome;         // (a sampled frame: the outcome over 255)
 
 vec4 rt_refl_in_sample;
 vec3 rt_refl_in_dir;
@@ -51,7 +53,7 @@ float rt_refl_in_metal;   // (1: the program's environment BRDF takes F0 from th
 vec4 rt_refl_out;
 
 const uint kFlagMetal = 1u, kFlagNormal = 16u, kFlagValid = 128u;   // (rt_refl_buf_policy.h)
-const int kOutGate = 1, kOutNoBuffer = 2;
+const int kOutGate = 1, kOutNoBuffer = 2, kOutOffScreen = 3, kOutNoRequest = 4, kOutDepth = 5, kOutVector = 6, kOutTook = 7, kOutMiss = 8;
 
 /// Octahedral encoding of a unit vector into -1..1 (rt_refl_buf_policy.h oct_encode, and the trace pass's)
 vec2 oct_encode(vec3 v) {
@@ -59,6 +61,13 @@ vec2 oct_encode(vec3 v) {
     vec2 e = v.xy;
     if (v.z < 0.0) e = (1.0 - abs(v.yx)) * vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
     return e;
+}
+
+/// Octahedral decoding of a vector from -1..1 (rt_refl_buf_policy.h oct_decode)
+vec3 oct_decode(vec2 e) {
+    vec3 v = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+    if (v.z < 0.0) v.xy = (1.0 - abs(v.yx)) * vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
+    return normalize(v);
 }
 
 void note(ivec2 texel, int what) {
@@ -105,7 +114,43 @@ void rt_refl_main() {
     const uint flags = uint(rb.kind.x + 0.5) | kFlagValid | (metal ? kFlagMetal : 0u) | (nl > 0.0 ? kFlagNormal : 0u);
     imageStore(rt_refl_req0, texel, uvec4(floatBitsToUint(o.x), floatBitsToUint(o.y), floatBitsToUint(o.z), packSnorm2x16(oct_encode(r))));
     imageStore(rt_refl_req1, texel, vec4(rough, float(flags) / 255.0, oct_encode(n) * 0.5 + 0.5));
-    note(texel, kOutNoBuffer);
+    // THE BUFFER: what the pass traced at the start of this frame for the requests of the frame before, at the place the surface was then (its own reprojection: exact for the surface, and for its
+    // image only while the camera does not move; rt_refl_buf_policy.h). Taken only where it holds a request of a surface at the depth this one has, and a vector near this pixel's
+    int outcome = kOutNoBuffer;
+    vec4 got = vec4(0.0);   // (rgb the radiance times its share, a the share)
+    float weight = 0.0;
+    if (rb.kind.y != 0.0) {
+        const vec4 c = rb.reproj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, gl_FragCoord.z * 2.0 - 1.0, 1.0);
+        const vec2 puv = vec2(c.x, -c.y) / c.w * 0.5 + 0.5;
+        if (!(c.w > 0.05) || any(lessThan(puv, vec2(0.0))) || any(greaterThanEqual(puv, vec2(1.0)))) {
+            outcome = kOutOffScreen;
+        } else {
+            const ivec2 bt = min(ivec2(puv * vec2(textureSize(rt_refl_buf, 0))), textureSize(rt_refl_buf, 0) - 1);
+            const vec4 b = texelFetch(rt_refl_buf, bt, 0);
+            const vec4 b2 = texelFetch(rt_refl_buf2, bt, 0);
+            if (!(b2.y > 0.0)) {
+                outcome = kOutNoRequest;   // (the pass wrote zeros: no request there)
+            } else if (abs(b2.y - c.w) > 0.05 * c.w + 0.02) {   // (rt_refl_buf_policy.h depth_agrees: the global illumination's temporal test)
+                outcome = kOutDepth;
+            } else {
+                // (the vector: weight 1 up to half the tolerance, 0 at it, rt_refl_buf_policy.h vector_weight)
+                const float chord = length(oct_decode(b2.zw) - r);
+                const float x = clamp((chord - 0.5 * rb.kind.z) / (0.5 * rb.kind.z), 0.0, 1.0);
+                weight = 1.0 - x * x * (3.0 - 2.0 * x);
+                if (!(weight > 0.0)) outcome = kOutVector;
+                else outcome = b.a > 0.0 ? kOutTook : kOutMiss, got = b;
+            }
+        }
+    }
+    note(texel, outcome);
+    // (the game decodes rgb * pow(a, k) * s: its own lookup decoded here, the two mixed, and handed back over s with a = 1: rt_refl_lookup.frag's last lines, with the share a lookup has
+    // against the roughness's limit, and the weight of the vector)
+    const float w = share * got.a * weight;
+    if (w <= 0.0) return;
+    const float s = rf.decode.x;
+    if (!(s > 0.0)) return;
+    const vec3 own = rt_refl_in_sample.rgb * pow(abs(rt_refl_in_sample.a), rf.decode.y) * s;
+    rt_refl_out = vec4((own * (1.0 - w) + got.rgb * (share * weight)) / s, 1.0);
 }
 
 void main() { rt_refl_main(); }

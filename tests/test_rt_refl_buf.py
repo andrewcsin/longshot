@@ -63,6 +63,7 @@ def main():
     policy = read(VK / "rt_refl_buf_policy.h")
     lookup = read(SH / "rt_refl_buf_lookup.frag")
     count = read(SH / "rt_refl_buf_count.comp")
+    trace = read(SH / "rt_refl_buf_trace.comp")
     host = read(VK / "vk_rt_refl_buf.cpp")
     inline = read(SH / "rt_refl_lookup.frag")
     refl = read(VK / "vk_rt_refl.cpp")
@@ -90,15 +91,41 @@ def main():
                  "const vec3 o = p + n * (0.002 * far + 0.005);", "if (share <= 0.0 || !(h.w != 0.0)) {"):
         need(line in lookup and line in inline, "the lookup's line is the inline lookup's: " + line)
 
+    # 3b. the trace pass: #727's block, #727's functions line for line (the like-for-like comparison of inline against buffer), its own sharing and its own writes
+    need(block(trace, "uniform ReflFrame") == block(inline, "uniform ReflFrame").replace("set = 7, ", ""), "the trace pass's ReflFrame is rt_refl_lookup.frag's, member for member")
+    def functions_of(text):
+        start = text.index("// (interleaved gradient noise")
+        end = text.index("vec4 rt_refl_trace(")
+        return (text[start:end] + function(text[end:], "vec4 rt_refl_trace(")).strip()
+    need(functions_of(trace) == functions_of(inline), "the trace pass's rt_refl_noise, rt_refl_screen, rt_refl_level, rt_refl_march and rt_refl_trace are rt_refl_lookup.frag's, line for line")
+    for line in ("const int rays = clamp(metal && rough >= rf.decode.w ? max(rf.count.x, rf.count.y) : rf.count.x, 1, 16);", "const bool wide = rf.count.w == 3;",
+                 "ok_h = mh.y == me.y && abs(mh.x - far) < near && dot(rh, r) > 0.95;", "if (share_mode == 1) ok_v = ok_d = false;",
+                 "found = rt_refl_trace(start, r, rough, dither, kind, hit_t);", "found.rgb *= found.a;",
+                 "const float out_by = sqrt((float(i) + 0.5) / float(rays)) * rough * rough * rf.tune.w;", "const vec4 f = rt_refl_trace(start, ri, rough * 0.7, dither, ki, ti);"):
+        need(line in trace, "the trace pass's line: " + line)
+    for line in ("const bool wide = rf.count.w == 3;", "const int rays = clamp(metal && rough >= rf.decode.w ? max(rf.count.x, rf.count.y) : rf.count.x, 1, 16);", "if (share_mode == 1) ok_v = ok_d = false;"):
+        need(line in inline, "the inline lookup still has: " + line)
+    need("layout(push_constant) uniform P {" in trace and "static_assert(sizeof pc == 96" in host and "mat4 req_view_proj;" in trace, "the trace pass's push constants are 96 bytes")
+    need(re.search(r"kCntRays = 5,", policy) and "counts.c[5u + lid]" in trace and "kCntTaken = 6," in policy and "kCntMissed = 7," in policy, "the trace pass's counter words are the policy's")
+    need("if (valid && !take)" in trace and "take" in trace, "a request that takes its leader's answer does not trace")
+    need("imageStore(rt_refl_out_b2, t, b2);" in trace and "max(depth, 1e-3)" in trace, "a request's reflecting depth is above 0 (0 is no request)")
+    need(host.count("make_pipe(k.trace,") == 4 and "scene_alpha()" in function(host, "bool make_trace_pipe(") and "scene_cuts() && scene_position_fetch()" in function(host, "bool make_trace_pipe("), "the four builds, picked as the inline lookup picks")
+    need("mat4 reproj;" in lookup and "mul(k.req_view_proj, v.inv_view_proj, reproj)" in function(host, "void begin_frame("), "the lookup reprojects from this frame's clip to the requests' camera")
+    need("depth_agrees" in policy and "abs(b2.y - c.w) > 0.05 * c.w + 0.02" in lookup, "the lookup's depth test is the policy's")
+    need("x * x * (3.0 - 2.0 * x)" in lookup and "t * t * (3.0f - 2.0f * t)" in policy, "the lookup's vector weight is the policy's")
+    need("rt_refl_out = vec4((own * (1.0 - w) + got.rgb * (share * weight)) / s, 1.0);" in lookup and "rt_refl_out = vec4((own * (1.0 - w) + found.rgb * share) / s, 1.0);" in inline, "the lookup ends as the inline one")
+
     # 4. the headers: ours, by our script, from the sources named; none of #727's changed
     script = read(SH / "rt_refl_buf_build.sh")
-    for src, header, var in (("rt_refl_buf_lookup.frag", "rt_refl_buf_lookup_frag", "RT_REFL_BUF_LOOKUP_FRAG_SPV"), ("rt_refl_buf_count.comp", "rt_refl_buf_count_comp", "RT_REFL_BUF_COUNT_COMP_SPV")):
+    for src, header, var in (("rt_refl_buf_lookup.frag", "rt_refl_buf_lookup_frag", "RT_REFL_BUF_LOOKUP_FRAG_SPV"), ("rt_refl_buf_count.comp", "rt_refl_buf_count_comp", "RT_REFL_BUF_COUNT_COMP_SPV"),
+                             ("rt_refl_buf_trace.comp", "rt_refl_buf_trace_comp", "RT_REFL_BUF_TRACE_COMP_SPV"), ("rt_refl_buf_trace.comp", "rt_refl_buf_trace_full_comp", "RT_REFL_BUF_TRACE_FULL_COMP_SPV"),
+                             ("rt_refl_buf_trace.comp", "rt_refl_buf_trace_alpha_comp", "RT_REFL_BUF_TRACE_ALPHA_COMP_SPV"), ("rt_refl_buf_trace.comp", "rt_refl_buf_trace_alpha_fetch_comp", "RT_REFL_BUF_TRACE_ALPHA_FETCH_COMP_SPV")):
         need("build %s %s %s" % (src, header, var) in script, "rt_refl_buf_build.sh makes " + header)
         h = (SH / (header + "_spv.h")).read_bytes()
         need(b"\r" not in h and var.encode() in h, header + "_spv.h: LF line ends, the variable named")
     for other in re.findall(r"^build (\S+) (\S+) ", script, re.M):
         need(other[1].startswith("rt_refl_buf"), "rt_refl_buf_build.sh makes only the headers of the names it owns")
-    need("#version 460" in lookup and "#version 460" in count, "the shaders' version")
+    need("#version 460" in lookup and "#version 460" in count and "#version 460" in trace, "the shaders' version")
 
     # 5. the hooks in #727's file: four places, each marked, where the design says; the other files of #727's are as they were
     need(refl.count("reflbuf::") == 9 and refl.count("ours, not #727's") >= 5, "vk_rt_refl.cpp: the hooks are few and marked (patch, set layout, bind, the frame's hand-over)")

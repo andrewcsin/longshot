@@ -1,5 +1,5 @@
 #!/bin/sh
-# The reflection buffer's shaders (rt_refl_buf_lookup.frag, rt_refl_buf_count.comp: vk_rt_refl_buf.cpp) into their committed headers (run in this folder after changing one):
+# The reflection buffer's shaders (rt_refl_buf_lookup.frag, rt_refl_buf_count.comp, rt_refl_buf_trace.comp: vk_rt_refl_buf.cpp) into their committed headers (run in this folder after changing one):
 #   sh rt_refl_buf_build.sh [path to glslangValidator]
 # Headers of their own, apart from #727's (rt_refl_build.sh, rt_alpha_build.sh: the committed ones are not made again; ours is not #727's).
 # rt_refl_buf_lookup.frag is not a program of its own: rt_refl_spirv.h links it into the game's lit fragment modules, so it is compiled for the same SPIR-V they are (1.6), with its names kept
@@ -15,3 +15,9 @@ build() {
 
 build rt_refl_buf_lookup.frag rt_refl_buf_lookup_frag RT_REFL_BUF_LOOKUP_FRAG_SPV
 build rt_refl_buf_count.comp rt_refl_buf_count_comp RT_REFL_BUF_COUNT_COMP_SPV
+# The trace pass (rt_refl_buf_trace.comp), in the four builds the inline lookup has: FULL (opacity micromaps and position fetch), the plain one, ALPHA (the cut-outs' bits in the ray's loop) and ALPHA with
+# position fetch; vk_rt_refl_buf.cpp picks as vk_rt_refl.cpp does (scene_alpha(), scene_cuts() with scene_position_fetch())
+build rt_refl_buf_trace.comp rt_refl_buf_trace_comp RT_REFL_BUF_TRACE_COMP_SPV
+build rt_refl_buf_trace.comp rt_refl_buf_trace_full_comp RT_REFL_BUF_TRACE_FULL_COMP_SPV -DFULL
+build rt_refl_buf_trace.comp rt_refl_buf_trace_alpha_comp RT_REFL_BUF_TRACE_ALPHA_COMP_SPV -DALPHA
+build rt_refl_buf_trace.comp rt_refl_buf_trace_alpha_fetch_comp RT_REFL_BUF_TRACE_ALPHA_FETCH_COMP_SPV -DALPHA -DFETCH

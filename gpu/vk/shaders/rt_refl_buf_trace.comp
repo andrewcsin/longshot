@@ -1,0 +1,404 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#ifdef FULL   // (the build for a device with both: rt::scene_cuts() and rt::scene_position_fetch(); vk_rt_refl_buf.cpp picks, as vk_rt_refl.cpp does)
+#define OMM
+#define FETCH
+#endif
+// (ALPHA, FETCH: -DALPHA -DFETCH for a device with position fetch and no micromaps: the cut-outs are cut by their baked bits in the ray's loop, rt_alpha.glsl, rt::scene_alpha(); ALPHA alone where it
+// has no position fetch either; neither: the plain build)
+#ifdef OMM
+#extension GL_EXT_opacity_micromap : require   // (the scene's cutouts and foliage are cut by the game's alpha in the structure itself: only for a shader that declares this, with the flag on each ray)
+#define RAYS (gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT)
+#else
+#define RAYS RT_FLAGS(gl_RayFlagsOpaqueEXT)
+#endif
+#ifdef FETCH
+#extension GL_EXT_ray_tracing_position_fetch : require   // (a hit's three corners: its own normal, to light it by)
+#endif
+#ifdef ALPHA
+#extension GL_GOOGLE_include_directive : require
+#endif
+// The reflection buffer's trace pass (vk_rt_refl_buf.cpp, rt_refl_buf_policy.h, docs/ray-tracing.md, Reflection buffer; ours, not #727's): at the start of a frame, over the requests the lit programs
+// stored in the frame before (rt_refl_buf_lookup.frag), the ray of each, with rt_refl_lookup.frag's own shading, into the buffer the lit programs read this frame.
+//   - rt_refl_noise, rt_refl_screen, rt_refl_level, rt_refl_march and rt_refl_trace below are rt_refl_lookup.frag's, line for line (tests/test_rt_refl_buf.py compares them): the same kinds (nothing, the
+//     top level's hit lit flat, the march's, the kept picture), the same near and far fades, the same bound, so that the inline way and this one are a like-for-like comparison. Textured hits and the
+//     light grid are for later.
+//   - the sharing is rt_refl_main's, done in shared memory: a workgroup of 8 x 8 is sixteen 2 x 2 quads, the quad's first pixel traces and the others on the same surface (distance and vector close)
+//     take its answer when their vector is within two pixels' angle of it, or within half the lobe a rough surface blurs over anyway; more rays (the material-F0 class's cone): each pixel traces its
+//     own and the answers of the quad are averaged. Half size (pc.step 2): a thread a 2 x 2 block, its first pixel's request, no sharing.
+//   - it writes buf (rgb the radiance times its share, a the share), buf2 (the hit's distance, the reflecting surface's view depth in the camera the requests were stored in, the vector), both
+//     at the pass's size; a pixel with no request writes zeros (buf2.y = 0: "no request").
+// The set's frame block is #727's (the buffer holds the frame's slot of it): its words are the inline lookup's.
+layout(binding = 0, std140, row_major) uniform ReflFrame {
+    mat4 inv_view_proj;    // (this frame's, as drawn: gl_FragCoord to the world)
+    mat4 prev_view_proj;   // (the world to the kept picture's clip space: the frame before's camera, as drawn)
+    vec4 eye;              // (xyz: the camera; w: 1 for a draw into the scene's colour, 0 anything else: the lookup is the game's)
+    vec4 size;             // (the scene's size, and 1 / it)
+    vec4 sun;              // (xyz: towards the sun; w: 1 when the sun lights this scene)
+    vec4 sun_light;        // (rgb: the sun's share of the scene's mean light on a hit lit flat, for one facing it; w: the kept picture,
+                           //  0 not usable, 1 for its light level only, 2 its colours too: screen-space hits)
+    vec4 ambient;          // (rgb: the ambient's share of it; w: 1 = a top level's hit on a material that lights itself takes its
+                           //  colour from the kept picture where it is on it, as with screen-space hits; see rt_refl_trace)
+    vec4 decode;           // (x: s, y: k of the game's decode rgb * pow(a, k) * s; z: the roughness limit of a program with a
+                           //  material F0, where a rough reflection still weighs; w: the roughness from which such a pixel takes count.y rays)
+    vec4 tune;             // (x: strength, y: the roughness past which the lookup is the game's, z: the ray's length, w: the cone's width)
+    vec4 march;            // (x: steps at most, 0 no march; y: a surface's thickness as a share of its depth; z: texels a step;
+                           //  w: texels of the kept picture a world unit covers at depth 1)
+    ivec4 flags;           // (x: the debug picture, 0 none; y: the rays' instance mask; z: the frame's number; w: the dither, see rt_refl_main)
+    ivec4 count;           // (x: rays a pixel: 1 is the vector itself, more are spread over the roughness's cone; y: rays of a rough
+                           //  pixel of a program with a material F0; z: 1 = every ray marches, 0 = only one the top level misses;
+                           //  w: neighbours share, 0 no, 1 pairs side by side, 2 the 2 x 2 quad: see rt_refl_main)
+    vec4 near;             // (x: metres, y: metres a metre of the pixel's distance: a top level's hit nearer than x + y * distance
+                           //  fades to the game's lookup; z: the scale of a hit's emission; w: a top level's hit lit flat is no brighter
+                           //  than this times the kept picture around it, 0 no bound)
+    vec4 sheen;            // (a gem's sphere map traced instead, rt_refl_sheen: x the gain, 0 none; y the map's tint; z the share)
+} rf;
+layout(binding = 1) uniform accelerationStructureEXT rt_refl_tlas;
+layout(binding = 2) uniform sampler2D rt_refl_color;   // (the frame before's lit picture, its levels blurrier)
+layout(binding = 3) uniform sampler2D rt_refl_depth;   // (the frame before's depth as a distance along the view, world units)
+layout(binding = 4, std430) readonly buffer ReflMaterials { vec4 m[]; } rt_refl_materials;
+layout(binding = 5, rgba32ui) uniform readonly uimage2D rt_refl_req0;   // (the requests: the origin's three words, the vector packed)
+layout(binding = 6, rgba8) uniform readonly image2D rt_refl_req1;       // (the roughness, the flags byte, the geometric normal)
+layout(binding = 7, rgba16f) uniform writeonly image2D rt_refl_out_b;   // (the buffer)
+layout(binding = 8, rgba16f) uniform writeonly image2D rt_refl_out_b2;  // (its second image)
+layout(binding = 9, std430) buffer Counts { uint c[32]; } counts;
+#ifdef ALPHA
+layout(binding = 10, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
+layout(binding = 11, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
+#include "rt_alpha.glsl"
+#else
+#define RT_FLAGS(flags) (flags)   // (rt_alpha.glsl is for the ALPHA builds: the other builds are what they were)
+#define RT_PROCEED(q) while (rayQueryProceedEXT(q)) {}
+#endif
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform P {
+    layout(row_major) mat4 req_view_proj;   // (the camera the requests were stored in: the world to its clip space)
+    ivec2 size;                              // (the scene's size: the requests')
+    int step;                                // (1: a thread a pixel; 2: a thread a 2 x 2 block)
+    int count;                               // (1 on the frame the counters are made)
+    vec4 more;                               // (x: the angle of a pixel at the picture's middle, radians)
+} pc;
+
+const uint kFlagMetal = 1u, kFlagNormal = 16u, kFlagValid = 128u;   // (rt_refl_buf_policy.h)
+
+// (interleaved gradient noise: a dither that the upscaler's own accumulation evens out)
+float rt_refl_noise(vec2 p, int frame) {
+    p += float(frame & 63) * 5.588238;
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+/// The kept picture at a place of the world, when it was on screen there at this depth. a: how much it is to be trusted.
+/// A place up to a quarter of the picture past its edge takes the edge's own texel, trusted less the further out: what is
+/// cut by the screen's edge mostly goes on as it is (a cliff, a wall), and a reflection that ended at the edge, or faded
+/// to the flat answer inside it, drew a straight seam down the water (seen at Lake Hylia's right edge)
+vec4 rt_refl_screen(vec3 p, float level) {
+    const vec4 c = rf.prev_view_proj * vec4(p, 1.0);
+    if (c.w <= 0.0) return vec4(0.0);
+    const vec2 uv = vec2(c.x, -c.y) / c.w * 0.5 + 0.5;
+    const vec2 past = max(max(-uv, uv - 1.0), vec2(0.0));
+    const float out_by = max(past.x, past.y);
+    if (out_by >= 0.25) return vec4(0.0);
+    const vec2 on = clamp(uv, vec2(0.0), vec2(1.0));
+    if (out_by == 0.0) {
+        const float seen = textureLod(rt_refl_depth, on, 0.0).r;
+        // (the same surface: within the thickness, and a little more the blurrier the level is, whose texels reach further)
+        const float slack = max(c.w * rf.march.y, 0.05) * (1.0 + 0.5 * level);
+        if (abs(seen - c.w) > slack) return vec4(0.0);
+    }
+    return vec4(textureLod(rt_refl_color, on, level).rgb, 1.0 - out_by * 4.0);
+}
+
+/// The light a middle surface of the scene has: the kept picture's mean over a middle albedo (0.3). The game's light
+/// values are not in the picture's units (the scene's colour is pre-exposed; the sun's colour in the light block read 12.7
+/// where the lit lake is 0.05), so a hit that is not on the picture is lit by the picture's own level: right in any exposure
+vec3 rt_refl_level() {
+    vec3 m = textureLod(rt_refl_color, vec2(0.5), 16.0).rgb * 2.0;
+    m += textureLod(rt_refl_color, vec2(0.25, 0.3), 16.0).rgb + textureLod(rt_refl_color, vec2(0.75, 0.3), 16.0).rgb;
+    m += textureLod(rt_refl_color, vec2(0.25, 0.7), 16.0).rgb + textureLod(rt_refl_color, vec2(0.75, 0.7), 16.0).rgb;
+    return m / (6.0 * 0.3);
+}
+
+/// The march against the kept depth from o along d up to t_end: the distance of the first place the ray goes behind what
+/// the screen showed, or -1; at: where on the picture. A ray that leaves the picture by its left or right side goes on
+/// along that side's last column, as if the world went on past the edge as it is there (a cliff cut by the screen's edge
+/// is still a cliff a little further): without it the reflection ends in a straight seam a few per cent inside the picture
+float rt_refl_march(vec3 o, vec3 d, float t_end, float dither, out vec2 at) {
+    at = vec2(0.0);
+    vec4 a = rf.prev_view_proj * vec4(o, 1.0);
+    vec4 b = rf.prev_view_proj * vec4(o + d * t_end, 1.0);
+    const float near = 0.05;
+    if (a.w < near) return -1.0;
+    if (b.w < near) {   // (the ray goes behind the kept camera: cut where it crosses its near plane)
+        const float k = (a.w - near) / (a.w - b.w);
+        b = mix(a, b, k), t_end *= k;
+    }
+    const vec2 sa = vec2(a.x, -a.y) / a.w * 0.5 + 0.5, sb = vec2(b.x, -b.y) / b.w * 0.5 + 0.5;
+    const vec2 span = (sb - sa) * vec2(textureSize(rt_refl_depth, 0));
+    const float texels = max(abs(span.x), abs(span.y));
+    const int steps = int(clamp(texels / max(rf.march.z, 1.0), 4.0, rf.march.x));
+    // (along the screen the ray's 1 / w is a straight line)
+    const float ka = 1.0 / a.w, kb = 1.0 / b.w;
+    float last = 0.0;
+    for (int i = 0; i < steps; i++) {
+        const float s = (float(i) + dither) / float(steps);
+        vec2 uv = mix(sa, sb, s);
+        if (uv.y < 0.0 || uv.y > 1.0 || uv.x < -0.5 || uv.x > 1.5) return -1.0;
+        uv.x = clamp(uv.x, 0.0, 1.0);
+        const float w = 1.0 / mix(ka, kb, s);
+        const float seen = textureLod(rt_refl_depth, uv, 0.0).r;
+        const float behind = w - seen;
+        if (behind > w * 0.002 && behind < max(seen * rf.march.y, 0.05) * 2.0 + w * 0.002) {
+            // (between the last step and this one: halved four times)
+            float lo = last, hi = s;
+            for (int j = 0; j < 4; j++) {
+                const float m = 0.5 * (lo + hi);
+                vec2 um = mix(sa, sb, m);
+                um.x = clamp(um.x, 0.0, 1.0);
+                if (1.0 / mix(ka, kb, m) > textureLod(rt_refl_depth, um, 0.0).r) hi = m; else lo = m;
+            }
+            at = mix(sa, sb, hi);
+            at.x = clamp(at.x, 0.0, 1.0);
+            return t_end * (hi * kb) / mix(ka, kb, hi);   // (the ray's distance at the screen's share hi)
+        }
+        last = s;
+    }
+    return -1.0;
+}
+
+/// One ray from o along r: rgb the radiance found, a its share against the game's own lookup (0: nothing found).
+/// kind: 0 nothing, 1 the top level's hit lit flat, 2 the march's hit lit flat, 3 the kept picture; t: the hit's distance
+vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out float t) {
+    const float reach = rf.tune.z;
+    t = reach, kind = 0;
+    uint record = 0;
+    vec3 face = -r;   // (the hit's own normal, facing the ray; without position fetch: taken to face the ray)
+    vec2 on_picture = vec2(0.0);
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, rt_refl_tlas, RAYS, uint(rf.flags.y), o, 0.0, r, reach);
+    RT_PROCEED(q);
+    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+        t = rayQueryGetIntersectionTEXT(q, true);
+        record = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true));
+        kind = 1;
+#ifdef FETCH
+        vec3 corner[3];
+        rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, corner);
+        const mat3 turn = mat3(rayQueryGetIntersectionObjectToWorldEXT(q, true));
+        const vec3 cr = cross(turn * (corner[1] - corner[0]), turn * (corner[2] - corner[0]));
+        if (dot(cr, cr) > 0.0) face = normalize(cr) * (dot(cr, r) > 0.0 ? -1.0 : 1.0);
+#endif
+    }
+    const bool kept = rf.sun_light.w != 0.0;
+    // (the march is for what the top level lacks. count.z 0: only for a ray the top level has no answer for, which is where
+    // it matters and a third of the lookup's cost at Lake Hylia when every ray marched; 1: every ray, so that grass the
+    // structure does not hold also stands in front of a wall it does)
+    if (kept && rf.march.x > 0.0 && (kind == 0 || rf.count.z != 0)) {
+        const float m = rt_refl_march(o, r, t, dither, on_picture);
+        if (m >= 0.0) t = m, kind = 2;
+    }
+    if (kind == 0 || !kept) return vec4(0.0);   // (nothing found; or no kept picture to take a colour or a light level from)
+    const vec3 at = o + r * t;
+    // (the cone: its width at the hit, in texels of the kept picture as the kept camera saw it)
+    const float width = 2.0 * t * rough * rough * rf.tune.w;
+    const vec4 c = rf.prev_view_proj * vec4(at, 1.0);
+    const float level = clamp(log2(max(width * rf.march.w / max(c.w, 0.05), 1.0)), 0.0, 8.0);
+    // (a march's hit is on the picture where the march found it; a top level's where its place was drawn, at its depth.
+    // Without screen-space hits a top level's hit still takes the picture's colour when its material lights itself: the
+    // emissions' record by the same record, w 1 for a glow (a lantern's glass), 2 for a tinted program's own shading (a
+    // rupee's gem); lit flat from the mean albedo either came out a fraction of what the game draws)
+    const uint glow = 4096u + min(record, 4095u);
+    const vec4 own_light = kind == 1 && uint(rt_refl_materials.m.length()) > glow ? rt_refl_materials.m[glow] : vec4(0.0);
+    const bool self_lit = rf.ambient.w > 0.5 && own_light.w > 0.5 && (own_light.w > 1.5 || dot(own_light.rgb, vec3(1.0)) > 0.0);
+    const vec4 seen = kind == 2 ? vec4(textureLod(rt_refl_color, on_picture, level).rgb, 1.0)
+                    : rf.sun_light.w > 1.5 || self_lit ? rt_refl_screen(at, level) : vec4(0.0);
+    vec3 light = seen.rgb;
+    if (seen.a < 1.0) {
+        // (not on the kept picture: the instance's mean albedo, lit; a march's hit has no instance: the picture's own mean)
+        vec3 flat_light;
+        if (kind == 1) {
+            const vec3 albedo = rt_refl_materials.m[min(record, 4095u)].rgb;
+            float sun = 0.0;
+            if (rf.sun.w != 0.0) {
+                rayQueryEXT s;
+                rayQueryInitializeEXT(s, rt_refl_tlas, RAYS | gl_RayFlagsTerminateOnFirstHitEXT, 0x9fu,
+                                      at + face * (0.01 + 0.002 * t), 0.0, rf.sun.xyz, 300.0);
+                RT_PROCEED(s);
+#ifdef FETCH
+                const float facing = max(dot(face, rf.sun.xyz), 0.0);
+#else
+                const float facing = 0.5;   // (the facing of a surface whose normal is not known)
+#endif
+                if (facing > 0.0 && rayQueryGetIntersectionTypeEXT(s, true) == gl_RayQueryCommittedIntersectionNoneEXT) sun = facing;
+            }
+            // (the ambient: more from above than from below, as the game's hemisphere term)
+            flat_light = albedo * rt_refl_level() * (rf.ambient.rgb * (0.75 + 0.25 * face.y) + rf.sun_light.rgb * sun);
+            // (no brighter than near.w times the kept picture around the hit's place, at a coarse level: the whole picture's
+            // mean is the light of a middle surface, and under a bright canopy or haze a sun-facing hit at a shaded water's
+            // edge, a pebble a few centimetres off, came out white beside the dim pebbles the picture shows. The bound is on
+            // the light the hit takes, not on its own: a lantern's glow over dark water stays a glow)
+            const vec4 cl = rf.prev_view_proj * vec4(at, 1.0);
+            if (rf.near.w > 0.0 && cl.w > 0.0) {
+                const vec2 around_at = clamp(vec2(cl.x, -cl.y) / cl.w * 0.5 + 0.5, vec2(0.0), vec2(1.0));
+                const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+                const float most = rf.near.w * max(dot(textureLod(rt_refl_color, around_at, 4.0).rgb, luma), 1e-5);
+                const float own = dot(flat_light, luma);
+                if (own > most) flat_light *= most / own;
+            }
+            // (its own light: the materials' second block, by the same record, where the scene has one (the buffer's length
+            // says: 4096 records more); rgb in the albedo's scale, so lit by the same level; zero for a material not emissive)
+            flat_light += own_light.rgb * rt_refl_level() * rf.near.z;
+        } else {
+            flat_light = rt_refl_level() * 0.3;
+        }
+        light = mix(flat_light, seen.rgb, seen.a);
+    } else {
+        kind = 3;
+    }
+    // (the ray's last fifth fades to the game's lookup: no edge where the reach ends; and a top level's hit right by the ray's
+    // start too: the surface's own rims and seams, see rf.near)
+    float share = 1.0 - smoothstep(0.8 * reach, reach, t);
+    if (kind == 1) {
+        const float near = rf.near.x + rf.near.y * distance(o, rf.eye.xyz);
+        share *= smoothstep(0.5 * near, near, t);
+    }
+    return vec4(light, share);
+}
+
+/// Octahedral decoding of a vector from -1..1 (rt_refl_buf_policy.h oct_decode; the lookup has oct_encode)
+vec3 oct_decode(vec2 e) {
+    vec3 v = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+    if (v.z < 0.0) v.xy = (1.0 - abs(v.yx)) * vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
+    return normalize(v);
+}
+vec2 oct_encode(vec3 v) {
+    v /= abs(v.x) + abs(v.y) + abs(v.z);
+    vec2 e = v.xy;
+    if (v.z < 0.0) e = (1.0 - abs(v.yx)) * vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
+    return e;
+}
+
+shared vec4 s_me[64];      // (x: the request's distance from the camera, y: its rays a pixel, 0 where there is no request)
+shared vec3 s_r[64];       // (its vector)
+shared vec4 s_found[64];   // (what its thread traced: rgb times the share, the share)
+shared vec2 s_kt[64];      // (the kind and the distance)
+shared uint s_count[4];    // (rays, requests that took a neighbour's answer, requests whose ray found nothing)
+
+void main() {
+    const ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    const uint lid = gl_LocalInvocationIndex;
+    const ivec2 pass_size = (pc.size + (pc.step - 1)) / pc.step;
+    const bool inside = all(lessThan(t, pass_size));
+    const ivec2 g = min(t * pc.step, pc.size - 1);   // (the pass's texel i is the scene's texel step * i)
+    if (lid < 4u) s_count[lid] = 0u;
+    // the request
+    bool valid = false;
+    vec3 o = vec3(0.0), r = vec3(0.0, 1.0, 0.0), n = vec3(0.0, 1.0, 0.0);
+    float rough = 0.0;
+    uint flags = 0u;
+    if (inside) {
+        const vec4 q1 = imageLoad(rt_refl_req1, g);
+        flags = uint(q1.y * 255.0 + 0.5);
+        if ((flags & kFlagValid) != 0u) {
+            const uvec4 q0 = imageLoad(rt_refl_req0, g);
+            o = uintBitsToFloat(q0.xyz);
+            r = oct_decode(unpackSnorm2x16(q0.w));
+            rough = q1.x;
+            n = oct_decode(q1.zw * 2.0 - 1.0);
+            valid = !any(isnan(o)) && !any(isinf(o)) && !any(isnan(r));
+        }
+    }
+    const bool metal = (flags & kFlagMetal) != 0u, has_n = (flags & kFlagNormal) != 0u;
+    const float far = distance(o, rf.eye.xyz);
+    const int rays = clamp(metal && rough >= rf.decode.w ? max(rf.count.x, rf.count.y) : rf.count.x, 1, 16);
+    const bool wide = rf.count.w == 3;
+    const int share_mode = pc.step != 1 ? 0 : (wide ? 2 : rf.count.w);
+    const float take_by = wide ? 2.0 : max(2.0 * pc.more.x, 0.5 * rough * rough * rf.tune.w) + 1e-4;
+    // (the dither of the march's start and of the cone's rays: 1, the default, a pattern fixed to the pixel; 2 moves it every frame)
+    const float dither = rf.flags.w == 0 ? 0.5 : rt_refl_noise(vec2(g) + 0.5, rf.flags.w == 2 ? rf.flags.z : 0);
+    s_me[lid] = vec4(far, valid ? float(rays) : 0.0, 0.0, 0.0);
+    s_r[lid] = r;
+    memoryBarrierShared();
+    barrier();
+    // NEIGHBOURS SHARE (rt_refl_lookup.frag's rule): a neighbour counts only when it holds a request, takes as many rays, and is on the same surface (its vector and distance close). One ray a
+    // pixel: the quad's first pixel (even x and y of the workgroup, which is a multiple of 2) traces and the others take its answer when their vectors are within take_by of it; one that cannot
+    // takes its own. Several rays: each traces its own and the quad's answers are averaged
+    const bool odd_x = (lid & 1u) != 0u, odd_y = (lid & 8u) != 0u;
+    bool ok_h = false, ok_v = false, ok_d = false, take = false;
+    if (valid && share_mode != 0) {
+        const vec4 me = s_me[lid], mh = s_me[lid ^ 1u], mv = s_me[lid ^ 8u], md = s_me[lid ^ 9u];
+        const vec3 rh = s_r[lid ^ 1u], rv = s_r[lid ^ 8u], rd = s_r[lid ^ 9u];
+        const float near = 0.03 * far + 0.05;
+        ok_h = mh.y == me.y && abs(mh.x - far) < near && dot(rh, r) > 0.95;
+        ok_v = mv.y == me.y && abs(mv.x - far) < near && dot(rv, r) > 0.95;
+        ok_d = md.y == me.y && abs(md.x - far) < near && dot(rd, r) > 0.95;
+        if (share_mode == 1) ok_v = ok_d = false;
+        if (rays == 1) {
+            const bool near_h = ok_h && length(rh - r) < take_by, near_v = ok_v && length(rv - r) < take_by, near_d = ok_d && length(rd - r) < take_by;
+            take = share_mode == 1 ? odd_x && near_h : (odd_x && !odd_y && near_h) || (!odd_x && odd_y && near_v) || (odd_x && odd_y && near_d);
+        }
+    }
+    int kind = 0;
+    float hit_t = rf.tune.z;
+    vec4 found = vec4(0.0);   // (rgb: the radiance times its share, a: the share)
+    if (valid && !take) {
+        const vec3 start = o;
+        if (rays == 1) {
+            found = rt_refl_trace(start, r, rough, dither, kind, hit_t);
+            found.rgb *= found.a;
+            if (pc.count != 0) atomicAdd(s_count[0], 1u);
+        } else {
+            // (the cone's rays: a spiral over a disc across the vector, as wide as the roughness's lobe; each a mirror's)
+            const vec3 side = normalize(cross(abs(r.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), r));
+            const vec3 up = cross(r, side);
+            for (int i = 0; i < rays; i++) {
+                const float turn = 6.2831853 * (dither + float(i) * 0.61803399);
+                const float out_by = sqrt((float(i) + 0.5) / float(rays)) * rough * rough * rf.tune.w;
+                vec3 ri = normalize(r + (side * cos(turn) + up * sin(turn)) * out_by);
+                if (has_n && dot(ri, n) < 0.02) ri = normalize(ri + n * (0.02 - dot(ri, n)));
+                int ki;
+                float ti;
+                const vec4 f = rt_refl_trace(start, ri, rough * 0.7, dither, ki, ti);   // (each still a narrower cone: the rays are few)
+                found += vec4(f.rgb * f.a, f.a);
+                if (i == 0) kind = ki, hit_t = ti;
+            }
+            found /= float(rays);
+            if (pc.count != 0) atomicAdd(s_count[0], uint(rays));
+        }
+    }
+    s_found[lid] = found;
+    s_kt[lid] = vec2(float(kind), hit_t);
+    memoryBarrierShared();
+    barrier();
+    if (valid) {
+        if (take) {
+            const bool h = share_mode == 1 || (odd_x && !odd_y), v = !odd_x && odd_y;
+            const uint from = lid ^ (h ? 1u : v ? 8u : 9u);
+            found = s_found[from];
+            const vec2 k = s_kt[from];
+            kind = int(k.x), hit_t = k.y;
+            if (pc.count != 0) atomicAdd(s_count[1], 1u);
+        } else if (rays > 1 && share_mode != 0) {
+            vec4 sum = found;
+            float n_of = 1.0;
+            if (ok_h) sum += s_found[lid ^ 1u], n_of += 1.0;
+            if (ok_v) sum += s_found[lid ^ 8u], n_of += 1.0;
+            if (ok_d) sum += s_found[lid ^ 9u], n_of += 1.0;
+            found = sum / n_of;
+        }
+        if (kind == 0 && pc.count != 0) atomicAdd(s_count[2], 1u);
+    }
+    if (inside) {
+        vec4 b = vec4(0.0), b2 = vec4(0.0);
+        if (valid) {
+            if (any(isnan(found)) || any(isinf(found))) found = vec4(0.0);
+            const float depth = (pc.req_view_proj * vec4(o, 1.0)).w;
+            b = vec4(min(found.rgb, vec3(65000.0)), min(found.a, 1.0));
+            b2 = vec4(min(hit_t, 65000.0), max(depth, 1e-3), oct_encode(r));
+        }
+        imageStore(rt_refl_out_b, t, b);
+        imageStore(rt_refl_out_b2, t, b2);
+    }
+    memoryBarrierShared();
+    barrier();
+    if (pc.count != 0 && lid < 3u && s_count[lid] != 0u) atomicAdd(counts.c[5u + lid], s_count[lid]);
+}

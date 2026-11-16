@@ -633,7 +633,7 @@ started with one.
 
 `RX_VK_RT_REFL_WAY=buffer` (read once at the start; unset or `inline`: #727's lookup, a ray query in every lit fragment) moves the reflections' rays out of the lit programs. Design:
 `work/rt/research/design-reflection-buffer.md`. The code is ours, not #727's: `gpu/vk/vk_rt_refl_buf.cpp` (`vk_rt_refl_buf.h`), the rules without Vulkan `rt_refl_buf_policy.h`, the shaders
-`shaders/rt_refl_buf_lookup.frag` and `rt_refl_buf_count.comp` (`shaders/rt_refl_buf_build.sh`, headers of its own: #727's are never made again), `tests/test_rt_refl_buf.py`. In #727's
+`shaders/rt_refl_buf_lookup.frag`, `rt_refl_buf_trace.comp` and `rt_refl_buf_count.comp` (`shaders/rt_refl_buf_build.sh`, headers of its own: #727's are never made again), `tests/test_rt_refl_buf.py`. In #727's
 `vk_rt_refl.cpp` there are four hooks (`refl_patch_fragment`, `refl_set_layout`, `refl_bind_set`, the end of `refl_before_draw`), each marked `ours, not #727's`; nothing else of #727's knows it.
 
 - **The lookup** is linked into the lit programs by #727's own linker (`rt_refl_spirv.h`, unchanged) in place of `rt_refl_lookup.frag`, at the same place (right after the game's specular
@@ -647,12 +647,32 @@ started with one.
   the lookup returns before the store, as #727's does (the frame block's slot 0 is zero).
 - **The set** is #727's reflection set slot (the number follows `after_gi` as before), our layout: #727's frame block (bound as it is: the limits, strength, decode and camera are the same words),
   a block of ours (a class of draw a frame), the two request images, the buffer and the outcome image.
+- **The pass** (`shaders/rt_refl_buf_trace.comp`, four builds as the inline lookup has: micromaps and position fetch, plain, cut-outs by their bits with and without position fetch) runs at the first
+  lit draw into the scene of a frame, right after #727's `prepare()` (the frame's block, this frame's top level and the kept picture of the frame before are there): **the requests of the frame before**
+  are traced against **this** frame's top level, so a moving thing in a reflection is one frame fresher than at the end of the frame before. Its functions (`rt_refl_noise`, `rt_refl_screen`,
+  `rt_refl_level`, `rt_refl_march`, `rt_refl_trace`) are `rt_refl_lookup.frag`'s, line for line (the test compares them): the same kinds (nothing, the top level's hit lit flat by the instance's mean
+  albedo with the sun's shadow ray and the ambient, the march's, the kept picture where the hit was on it), the same near and far fades and bound, so that inline against buffer is a like-for-like
+  comparison of cost and picture. Textured hits and the light grid are not in it yet. The quad sharing is the inline rule done in shared memory (a workgroup of 8 x 8 is sixteen 2 x 2 quads: the first
+  pixel traces, the others on the same surface take its answer when their vector is within two pixels' angle, or half the lobe; the material-F0 class's cone: each its own rays, the quad's answers
+  averaged), because a rippled water traced in 2 x 2 tiles was seen with the inline lookup. `RX_VK_RT_REFL_SIZE=half`: a thread a 2 x 2 block, that block's first pixel's request, no sharing, the buffer at half size.
+  It writes `buf` RGBA16F (the radiance times its share, the share) and `buf2` RGBA16F (the hit's distance, the reflecting surface's view depth in the camera the requests were stored in, the
+  vector): the hit distance is what DLSS Ray Reconstruction and FSR Ray Regeneration will want. Then the request images are cleared for this frame's stores.
+- **The lookup reads the buffer** by the surface's own reprojection: its place is taken through the clip space of this frame to the one of the requests' (`prev_view_proj` as the frame's matrices have it,
+  jitter included), one texel of `buf` and `buf2` is fetched there, and the answer counts where that texel holds a request (`buf2.y > 0`), the reflecting surface's depth agrees (5 % and 2 cm: global
+  illumination's temporal test) and the request's vector is within `RX_VK_RT_REFL_BUF_VECTOR` degrees of this pixel's (weight 1 up to half of it, 0 at it). What it returns is what the inline lookup
+  returned with that answer: `out = (own * (1 - w) + found.rgb * share) / s`, `w = share * found.a`, own the game's cube lookup decoded; where there is no valid answer (no buffer this frame, off the
+  screen, no request, another depth or vector, nothing found) the game's own result, untouched. **This reprojection is exact for the surface and not for its image**: a camera that moves turns a
+  mirror's vector (the surface slides on the screen by more than a far image does), so a walking camera at a pond shows the reflection a frame late; the vector tolerance is wide (10 degrees) so that
+  it shows as that lag and not as a flicker to the game's cube. The virtual position (the previous hit distance is in `buf2`) is the next stage.
 - **Counters** (`vk: rt refl buffer:` status line, a few frames after each sampled frame: the first, then every 600): the lit draws of a frame by kind (opaque, opaque with depth write, blended,
-  of the water programs `51b56e5cab37da1f` and `77882e71868293d1`, into other targets), the requests of a sampled frame and how many are of each flag, and what each lookup's fragment did.
-  The lit programs cannot count (the linker has no atomics): on a sampled frame each fragment stores its outcome into an image and `rt_refl_buf_count.comp` counts it the frame after.
-- **The files' formats and the switches**: see the [Switches](#switches) table. A control-file word of #727's that acts on the lookup's block (`off`, `on`, `strength`, `rough`, `metal`, `length`,
-  `mask`, `rays`, `metalrays`, `cone`, `share`, `dither`, `sun`, `ambient`, `bound`, `near`, `nearfar`, `glow`, `own`, `screen`, `steps`, `stride`, `thickness`, `marchall`) still reaches the buffer way,
-  where the pass uses it; `view=` (the debug pictures) does nothing in it: they need #727's slower lookup build.
+  of the water programs `51b56e5cab37da1f` and `77882e71868293d1`, into other targets), the requests of a sampled frame and how many are of each flag, what each lookup's fragment did (took the
+  buffer's answer, gate, no buffer, off screen, no request, depth or vector disagreed), and the pass's ray queries, the requests that took a neighbour's answer and those whose ray found nothing.
+  The lit programs cannot count (the linker has no atomics): on a sampled frame each fragment stores its outcome into an image and `rt_refl_buf_count.comp` counts it the frame after, with the requests.
+  `RX_VK_PASS_TIMING=1` times the pass (`rt refl buffer: rays`).
+- **Switches and the control file**: see the [Switches](#switches) table. A word of #727's control file that acts on the frame block (`off`, `on`, `strength`, `rough`, `metal`, `length`, `mask`, `rays`,
+  `metalrays`, `cone`, `share`, `dither`, `sun`, `ambient`, `bound`, `near`, `nearfar`, `glow`, `own`, `screen`, `steps`, `stride`, `thickness`, `marchall`) reaches the buffer way, the roughness
+  limits (`rough`, `metal`, the Graphics tab's **Reflections: max roughness** row) at once, on the lookup's gate; the rest are read by the pass, the next frame. `view=` (the debug pictures) and
+  `RX_VK_RT_DEBUG=refl...` do nothing in it: they need #727's slower lookup build. `sheen`, `sheentint`, `sheenshare`, `sheenbits` (the gems) do nothing either, below.
 - **A gem's sphere map** (the rupees, `RX_VK_RT_REFL_SHEEN`) is #727's hook in the inline lookup (`rt_refl_sheen`, linked where the program has a sphere-map lookup with a factor 30); our lookup has no such
   function, so the linker leaves those lookups alone: a gem keeps the game's own texel in the buffer way.
 

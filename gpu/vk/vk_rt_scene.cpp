@@ -1265,6 +1265,45 @@ bool material_tint(const NvnState& s, const Stage& fs, uint64_t program, float t
     return any;
 }
 
+/// A tinted program's own light, its emission record (the materials' second block, shaders/rt_scene_emission.comp with
+/// scale.w 2): the rupees' program (a5ab9e9efb5f0553, its Eden IR) adds c5[106] x (30 x S + M x G x c5[32..34]) to its lit
+/// sum, S a sphere map's colour (sampled where the view-space normal points, turned by c5[79]), M x G a glow mask's red channel
+/// times a falloff about a point (the lanterns' kind, small on a rupee). The record is c5[106] x 30 x the sphere map's mean,
+/// so a reflection's ray that hits a rupee off the screen finds it about as bright as the screen shows it, not its albedo lit
+/// flat (dark green). The sphere map is the program's second sRGB colour texture in the material block's textures (c2: the
+/// first is the albedo; the normal, height and mask maps are linear), or RX_VK_RT_TINT_SHEEN=<c2 offset, hex>; 0: none
+void tinted_sheen(State& S, const NvnState& s, const Stage& fs, const Program& p, uint32_t slot, uint32_t albedo_cbuf, uint32_t albedo_offset) {
+    static const char* const want = getenv("RX_VK_RT_TINT_SHEEN");
+    static const long offset = want ? strtol(want, nullptr, 16) : -1;
+    if (offset == 0 || fs.info.constant_buffer_used_sizes[5] < 107 * 4) return;
+    uint32_t c5w = stage_cbuf_word(s, fs, 5, 106 * 4);
+    float intensity;
+    std::memcpy(&intensity, &c5w, 4);
+    if (!std::isfinite(intensity) || intensity <= 0 || intensity > 10) return;
+    for (const auto& td : fs.info.texture_descriptors) {
+        if (td.type != Shader::TextureType::Color2D || td.cbuf_index != 2 || (td.cbuf_index == albedo_cbuf && td.cbuf_offset == albedo_offset))
+            continue;
+        if (offset > 0 ? td.cbuf_offset != (uint32_t)offset : td.cbuf_offset < 0x20 || td.cbuf_offset > 0x68) continue;
+        const uint32_t handle = stage_cbuf_word(s, fs, td.cbuf_index, td.cbuf_offset);
+        EmissionJob job{};
+        if (!(handle & 0xFFFFF) || !texture_of((int)(handle & 0xFFFFF), &job.tex, &job.view, &job.has_view)) continue;
+        Texture* t = texture_get(&job.tex, true);
+        if (!t || t->type != VK_IMAGE_TYPE_2D) continue;
+        VkFormat vf = VK_FORMAT_UNDEFINED;
+        if (!texture_view(t, &job.tex, job.has_view ? &job.view : nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, &vf) || (offset < 0 && !is_srgb(vf)))
+            continue;
+        job.slot = slot;
+        for (int i = 0; i < 3; i++) job.scale[i] = 30.0f * intensity;
+        job.scale[3] = 2.0f;   // (its colour's mean, and the record marked as the program's own light)
+        S.emission_jobs.push_back(job);
+        static std::atomic<int> told{0};
+        if (told++ < 16)
+            logf("vk: rt scene: material slot %u's own light: c5[106] %g x 30 x texture #%u's mean (c2+%#x, %ux%u, program %016llx)", slot,
+                 intensity, t->id, td.cbuf_offset, t->width, t->height, (unsigned long long)p.key);
+        return;
+    }
+}
+
 /// A tinted lit draw's record: its albedo's mean times the tint, a slot a texture and tint, kept for its geometry and object
 /// block (scene_tlas places the instance with it ahead of the geometry's own)
 void tinted_material(State& S, const NvnState& s, const Stage& fs, const Program& p, uint64_t gh, const float tint[3]) {
@@ -1300,6 +1339,7 @@ void tinted_material(State& S, const NvnState& s, const Stage& fs, const Program
         if (told++ < 16)
             logf("vk: rt scene: material slot %u: texture #%u's mean times the draw's colour %.3g %.3g %.3g (program %016llx)", slot, t->id,
                  tint[0], tint[1], tint[2], (unsigned long long)p.key);
+        tinted_sheen(S, s, fs, p, slot, td.cbuf_index, td.cbuf_offset);
         return;
     }
 }

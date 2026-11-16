@@ -2836,6 +2836,42 @@ Tests: `tests/test_coop_owner.py`, `tests/test_coop_ledger.py` (both also `--mut
 the fixture), `tests/test_coop_world_loopback.py` (real sealed sessions, loss, reordering, duplicates, replays and forged senders) and
 the `world` fuzz harness (`tests/fuzz/fuzz_world.c`).
 
+### What is shared, and what is not (design)
+
+The status of each part is said where it is described: **built** means the code and its game-free tests are in this branch and the
+two-game proof of its round exists; **design** means this text is the contract the round will be checked against.
+
+- **Shared: things that have one true state for everyone in the same area.** A broken pot or crate (design: round 1), an enemy and its
+  death (design: round 2), a boss and its fight (design: round 3). **Not shared, each game's own:** hearts, magic, the damage Link
+  takes, the player's own death, drops and pickups (a pot's rupee is rolled in each game; sharing drops is a later change), progress
+  sync's pools and counts, anything a player moves without breaking it, platform timing, enemy shots and bombs, cutscenes.
+- **One owner per shared object, no host.** An enemy or boss has one owner at a time, chosen by the rules of "Owner election" above: the
+  lowest accepted session among the members in the same area that list it and are fit, epoch+1 after 2.5 s of silence or at once when
+  the owner leaves, changes area, loads or is downed; a nearer player may ask for it out of a fight. A hand-over carries every
+  player's damage total, so it never heals. A broken thing has **no owner**: a break is true for everyone the moment anyone does it.
+- **Damage is counted once** by the cumulative totals of "Ledgers": each player's running total per enemy life, merged by the highest,
+  then summed, applied by the owner through the game's own life step; a copy that a player hits is held at 1 life until the owner's sum
+  says dead; a kill is a set entry (object, life generation). A boss kill is never a write: it is the owner's own death flow, and the
+  boss's end set (its beaten flags and played events) is applied once in each game from one proven death.
+- **A forged death must not become progress.** A kill or a break is applied only when the signed room rule is present and on for that kind,
+  this game has not opted out, the room is accepted and backed up on a normal save (never a temporary copy), the sender is a current
+  accepted session in this game's area and fit, the object exists in this game's own listing, and, for a kill, the sender owns the object or
+  the merged totals reach its life; at a bounded rate and age; and the effect goes in through the game's own routine, so the game's rules
+  decide what it sets. The room key is shared: this limits what a lie costs (one object, once) and is not protection against a dishonest
+  invited player.
+- **Room rule and default.** `coop_world` is signed rule 48, 0 to 63, **default 0 and absent means off**: bit 1 breakables, 2 enemies,
+  townspeople and animals, 4 drops, 8 enemy shots, 16 made objects, 32 bosses (bosses are their own bit so ordinary enemies can be shared
+  before a boss is). A game opts out locally with `coop_world=0` (`longshot_options.ini`) or `HOS_COOP_WORLD=0` (the environment wins);
+  an opted-out game sends nothing, applies nothing and runs no world engine. With co-op off, the rule absent or the opt-out, Link's update
+  returns before any read of the game.
+- **No temporary copies.** The world writer is durable (slot 2): the room accepted, the backup completed, a normal save. A temporary copy
+  has presentation only, so it neither sends nor applies a world effect.
+- **Difficulty by the number of players in the area** (rule 51 `coop_difficulty`, design: round 2): per extra accepted player in the
+  same area, enemy life +40% (cap 300%), damage Link takes +20% (cap 200%), boss life +100% (cap 800%), snapshotted when an enemy's life
+  starts and never changed during that life, applied once by the owner with a fixed-point carry (small hits are not rounded away, healing
+  and scripted changes are not scaled). The numbers are the other project's starting point and are **not measured here**.
+- **New message kinds, new version.** Kinds 11 and 12 raise the co-op version in the first commit that sends them (see "Co-op version").
+
 ### Reserved numbers
 
 Every new rule defaults to 0 and **absent means off**. Numbers in use today are 16, 18–21, 30–47, 57 (`coop_clock`), 64, 66 (`coop_story_scenes`), 72, 80, 83–99 and 101.

@@ -4047,7 +4047,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         for (auto& [key, lc] : S.leaf_cuts) {
             if (lc.built || frame < lc.retry || lc.prims != 2 || !make_omm(S) || !S.cut || !S.repeat) continue;
             lc.retry = frame + 120;
-            const uint64_t bytes = ((uint64_t)lc.prims * (words * 4 + 8) + 15) & ~15ull;
+            // (its data and its triangle array each at a multiple of 256 bytes, VUID-vkCmdBuildMicromapsEXT-pInfos-07515: the
+            // states from an aligned start, the array after them at the next multiple, the whole rounded up)
+            const auto align256 = [](uint64_t x) { return (x + 255) & ~255ull; };
+            const uint64_t ostart = align256(S.omm_arena_used), states = align256((uint64_t)lc.prims * words * 4);
+            const uint64_t bytes = align256(states + (uint64_t)lc.prims * 8);
+            if (S.omm_arena_address % 256) continue;
             const uint32_t unit = lc.itype == 2 ? 4 : 2;
             const uint64_t ua0 = guest_address(lc.c.buf, lc.c.size), ia = guest_address(lc.ibuf, (uint64_t)lc.prims * 3 * unit);
             nvn_tex nt;
@@ -4056,7 +4061,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             VkImageView view = VK_NULL_HANDLE;
             if (ua0 && ia && texture_of((int)(lc.c.tex & 0xFFFFF), &nt, &nv, &has_view))
                 if (Texture* t = texture_get(&nt, true)) view = texture_view(t, &nt, has_view ? &nv : nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample);
-            if (!view || S.omm_arena_used + bytes > S.omm_arena_bytes) continue;
+            if (!view || ostart + bytes > S.omm_arena_bytes) continue;
             VkMicromapUsageEXT usage{lc.prims, leaf_level, VK_OPACITY_MICROMAP_FORMAT_2_STATE_EXT};
             VkMicromapBuildInfoEXT mb{VK_STRUCTURE_TYPE_MICROMAP_BUILD_INFO_EXT};
             mb.type = VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT, mb.flags = VK_BUILD_MICROMAP_PREFER_FAST_TRACE_BIT_EXT;
@@ -4084,7 +4089,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             CutJob j{};
             const uint64_t ua = ua0 + lc.c.offset;
             j.push.vertices = ua & ~3ull, j.push.vskew = (uint32_t)(ua & 3), j.push.indices = ia & ~3ull, j.push.iskew = (uint32_t)(ia & 3);
-            j.push.data = S.omm_arena_address + S.omm_arena_used, j.push.triangles = j.push.data + (uint64_t)lc.prims * words * 4;
+            j.push.data = S.omm_arena_address + ostart, j.push.triangles = j.push.data + states;
+            if (j.push.data % 256 || j.push.triangles % 256) continue;   // (the CPU's last look before the build is recorded)
             std::memcpy(j.push.m, lc.c.m, sizeof j.push.m);
             j.push.threshold = lc.c.threshold, j.push.stride = lc.c.stride;
             j.push.vbytes = (uint32_t)std::min<uint64_t>(lc.c.size - lc.c.offset + j.push.vskew, UINT32_MAX);
@@ -4098,12 +4104,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             mb.scratchData.deviceAddress = S.omm_scratch_address + omm_scratch_used;
             micromaps.push_back(mb);
             micromap_usage.push_back(usage);
-            S.omm_arena_used += bytes, omm_scratch_used += lc.scratch;
+            S.omm_arena_used = ostart + bytes, omm_scratch_used += lc.scratch;
             lc.built = true;
             static std::atomic<int> told{0};
             if (told++ < 8)
-                logf("vk: rt scene: a falling leaf's quad cut by its texture's alpha (texture #%u, coordinates format %#x, level %u)",
-                     lc.c.tex & 0xFFFFF, lc.c.format, leaf_level);
+                logf("vk: rt scene: a falling leaf's quad cut by its texture's alpha (texture #%u, coordinates format %#x, level %u; data %#llx, "
+                     "triangles %#llx)", lc.c.tex & 0xFFFFF, lc.c.format, leaf_level, (unsigned long long)j.push.data, (unsigned long long)j.push.triangles);
         }
         S.mesh_draws.insert(S.mesh_draws.end(), S.leaf_now.begin(), S.leaf_now.end());
         S.leaf_now.clear();

@@ -283,3 +283,4 @@ The memory budget and its `vk: budget:` lines are in [architecture](architecture
 | `RX_VK_REFLEX_LOG=1`, `RX_VK_DLSS_LOG=1` | NVIDIA Reflex's latency timings, NGX's own lines ([upscalers](upscalers.md#dlsss-log-and-memory)) |
 | `HOS_MIC_LOG=1` | Each microphone stream's frames read and its peak, once a second (`audio in:`) |
 | `HOS_MOTION_DEBUG=1` | The motion sensors: what the game gets, twice a second |
+| `HOS_ZSTD_NATIVE=0/2` | The main module's zstd 1.4 sequence loop (`f_801102e0`, decoding and executing a block's sequences, `host/zstd_native.c`), on by default: 0 runs the lifted body as before, 2 runs both and compares every call (`zstd_compare`), logging a difference. Not the same code path as `HOS_NATIVE_ZSTD`/`HOS_NATIVE_ZSTD_FRAMES` (a different zstd version and a different function) |

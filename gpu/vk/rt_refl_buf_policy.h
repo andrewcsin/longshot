@@ -172,7 +172,9 @@ constexpr uint32_t kOutNone = 0,
                    kOutcomes = 11;
 /// The reflecting surface's depth in the buffer's camera against the one this pixel's place has there: the same surface (the global illumination's temporal test, rt_gi_temporal.comp)
 /// (the virtual position's texel and its neighbours are tested by a plane: the request's place, rebuilt from its depth, must be within 0.03 of the distance and 0.05 m of this pixel's tangent plane)
-inline bool plane_agrees(float distance_from_plane, float far) { return std::fabs(distance_from_plane) <= 0.03f * far + 0.05f; }
+inline bool plane_agrees(float distance_from_plane, float far, float footprint = 0.0f) { return std::fabs(distance_from_plane) <= 0.03f * far + 0.05f + 1.5f * footprint; }
+/// The vector tolerance (a chord) of a pixel of roughness `rough`: the base one (a smooth surface), or the lobe a rough one blurs over, 2 rough^2 times the cone, held at 1 (60 degrees)
+inline float vector_tolerance(float base_chord, float rough, float cone) { return std::min(std::max(base_chord, 2.0f * rough * rough * cone), 1.0f); }
 inline bool depth_agrees(float stored, float now) { return std::fabs(stored - now) <= 0.05f * now + 0.02f; }
 /// The weight of an answer whose vector is `chord` from this pixel's, for the tolerance `tol` (both chords): 1 up to half of it, 0 at it
 inline float vector_weight(float chord, float tol) {

@@ -74,13 +74,13 @@ vec3 oct_decode(vec2 e) {
 
 /// Whether a request's reflecting surface, put back in the world from its texel and its view depth in the requests' camera, is on this pixel's tangent plane
 /// (rt_refl_buf_policy.h plane_agrees). uvt: the texel's centre in that camera; w1: the depth its request holds
-bool plane_ok(vec2 uvt, float w1, vec3 p, vec3 n, float far) {
+bool plane_ok(vec2 uvt, float w1, vec3 p, vec3 n, float far, float foot) {
     const vec4 h = rb.req_inv_view_proj * vec4(uvt.x * 2.0 - 1.0, 1.0 - uvt.y * 2.0, 0.0, 1.0);
     const vec3 a = h.xyz / h.w;
     const float wa = (rb.req_view_proj * vec4(a, 1.0)).w;   // (the view depth is linear along a ray from the eye, 0 at the eye: the ray's point at depth w1 is a scaled)
     if (!(wa > 1e-4)) return false;
     const vec3 x = rb.req_eye.xyz + (a - rb.req_eye.xyz) * (w1 / wa);
-    return abs(dot(n, x - p)) <= 0.03 * far + 0.05;
+    return abs(dot(n, x - p)) <= 0.03 * far + 0.05 + 1.5 * foot;
 }
 
 void note(ivec2 texel, int what) {
@@ -94,6 +94,9 @@ void rt_refl_main() {
     const vec4 h = rf.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, gl_FragCoord.z * 2.0 - 1.0, 1.0);
     const vec3 p = h.xyz / h.w;
     const vec3 face = cross(dFdx(p), dFdy(p));
+    // (the angle between the view rays of two pixels side by side: how far a pixel reaches on the surface it sees, for the plane test's slope allowance)
+    const vec3 view_dir = normalize(p - rf.eye.xyz);
+    const float pixel_angle = max(length(dFdx(view_dir)), length(dFdy(view_dir)));
     if (rf.eye.w == 0.0) return;
     const ivec2 texel = ivec2(gl_FragCoord.xy);
     const float rough = clamp(rt_refl_in_rough, 0.0, 1.0);
@@ -157,6 +160,10 @@ void rt_refl_main() {
                 }
                 const ivec2 tc = min(ivec2(uvc * vec2(bsize)), bsize - 1);
                 const int radius = int(rb.spare.y + 0.5), n_side = 2 * radius + 1, n_all = n_side * n_side;
+                // (the plane's tolerance grows with the footprint a pixel has on this surface, far * pixel angle / cos: a texel two pixels off, or the same one under the upscaler's jitter, is that far along
+                // a slanted surface; and the vector's with the lobe a rough surface blurs over: the normal map's texel the jitter picks is another one each frame, and within the lobe that is no change)
+                const float foot = far * pixel_angle / max(abs(dot(n, to_eye / max(far, 1e-6))), 0.1);
+                const float tol = min(max(rb.kind.z, 2.0 * rough * rough * rf.tune.w), 1.0);
                 float best = 0.0;
                 int best_i = -1;
                 ivec2 best_t = tc;
@@ -168,9 +175,9 @@ void rt_refl_main() {
                     const ivec2 tt = i == 0 ? tc : clamp(tc + ivec2(j % n_side - radius, j / n_side - radius), ivec2(0), bsize - 1);
                     const vec4 b2 = texelFetch(rt_refl_buf2, tt, 0);
                     if (!(b2.y > 0.0)) continue;
-                    if (!plane_ok((vec2(tt) + 0.5) / vec2(bsize), b2.y, p, n, far)) continue;
+                    if (!plane_ok((vec2(tt) + 0.5) / vec2(bsize), b2.y, p, n, far, foot)) continue;
                     on_plane = true;
-                    const float x = clamp((length(oct_decode(b2.zw) - r) - 0.5 * rb.kind.z) / (0.5 * rb.kind.z), 0.0, 1.0);
+                    const float x = clamp((length(oct_decode(b2.zw) - r) - 0.5 * tol) / (0.5 * tol), 0.0, 1.0);
                     const float wt = 1.0 - x * x * (3.0 - 2.0 * x);   // (the vector's weight: 1 up to half the tolerance, 0 at it, rt_refl_buf_policy.h vector_weight)
                     if (wt > best) best = wt, best_i = i, best_t = tt;
                     if (best >= 0.999) break;

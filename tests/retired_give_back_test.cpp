@@ -124,6 +124,31 @@ int main() {
         std::vector<Retired> pools{{400 * kMB, 0}};
         expect(pass(pools, Mode::KEEP, 1 << 30, kGB) == 0, "kept under pressure too");
     }
+    {   // (a retired pool's record: goes once it holds nothing, nothing waits for it, and the GPU is past it)
+        using retired_give_back::Leftover;
+        using retired_give_back::record_done;
+        const Leftover empty{false, false, false, false, false, 10, 8};
+        expect(record_done(empty, 10), "nothing left and the GPU past it: the record goes");
+        expect(!record_done(empty, 9), "the GPU not past the submission that retired it: kept");
+        expect(!record_done({false, false, false, false, false, 10, 12}, 11), "bound by a submission the GPU is not past: kept");
+        expect(!record_done({true, false, false, false, false, 1, 1}, 10), "its import still held (kept, or waiting): kept");
+        expect(!record_done({false, true, false, false, false, 1, 1}, 10), "its mirror still held: kept");
+        expect(!record_done({false, false, true, false, false, 1, 1}, 10), "its shadow still held: kept");
+        expect(!record_done({false, false, false, true, false, 1, 1}, 10), "a pool waiting to inherit its mirror: kept");
+        expect(!record_done({false, false, false, false, true, 1, 1}, 10), "a trim's parts waiting on it: kept");
+        // (a session's tour: 10 records an area change, each emptied two submissions later; reaped, the list stays short)
+        std::vector<Leftover> records;
+        size_t most = 0;
+        for (uint64_t s = 1; s <= 610; s++) {
+            if (s % 30 == 0 && s <= 600)
+                for (int i = 0; i < 10; i++) records.push_back({true, false, false, false, false, s, s});
+            for (Leftover& r : records)
+                if (r.memory && s >= r.retired_value + 2) r.memory = false;
+            std::erase_if(records, [s](const Leftover& r) { return record_done(r, s - 1); });
+            most = std::max(most, records.size());
+        }
+        expect(most == 10 && records.empty(), "reaped: never more than one area change's records, none at the end");
+    }
     if (failures) return std::printf("%d failed\n", failures), 1;
     std::printf("retired_give_back: ok\n");
     return 0;

@@ -63,4 +63,20 @@ constexpr uint64_t live_budget(uint64_t budget, bool env_pct_set, int env_cap_mb
     return budget < kLiveBudgetCap ? budget : kLiveBudgetCap;
 }
 
+/// What is left of a retired pool's record (retired_pools_reap): its import, mirror and shadow, whether a pool that took
+/// in its range still wants its mirror (inherit_pending, trimmed), and the newest submissions that used it.
+struct Leftover {
+    bool memory, mirror, shadow, inherit_pending, trimmed;
+    uint64_t retired_value, last_value;
+};
+
+/// Whether a retired pool's record can go (RX_VK_REAP_RETIRED). The records were kept for the session and walked at every
+/// submission: about 10 per area change, 159 in a 25-minute tour, though their imports and mirrors had all gone back. One
+/// goes once it holds nothing (what it held is queued in dead_imports and dead_mirrors by value), no pool waits for its
+/// mirror, and the GPU is past every submission that used it, so no recording still points at it.
+constexpr bool record_done(const Leftover& p, uint64_t completed) {
+    return !p.memory && !p.mirror && !p.shadow && !p.inherit_pending && !p.trimmed &&
+           p.retired_value <= completed && p.last_value <= completed;
+}
+
 } // namespace retired_give_back

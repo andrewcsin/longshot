@@ -32,7 +32,12 @@ def check_source():
                    "const uint64_t cap = retired_give_back::live_budget(budget, (env_high && *env_high) || (env_low && *env_low), cap_mb);",
                    "const uint64_t want = retired_give_back::want(used, cap, high, low);",
                    "dead_import_bytes += p.hi - p.lo;",
-                   "dead_import_bytes -= std::min(dead_import_bytes, dead_imports.front().bytes);"):
+                   "dead_import_bytes -= std::min(dead_import_bytes, dead_imports.front().bytes);",
+                   # (records reaped by the rule, after the per-submission lists that point at pools are cleared)
+                   'static const bool on = env_on("RX_VK_REAP_RETIRED");',
+                   "return retired_give_back::record_done({p.memory != VK_NULL_HANDLE, p.mirror != VK_NULL_HANDLE, "
+                   "p.shadow != VK_NULL_HANDLE,",
+                   "    writebacks.clear();\n    retired_pools_reap();"):
         if needle not in src:
             raise SystemExit("vk_memory.cpp no longer has: " + needle)
     give = src[src.index("void retired_imports_give_back() {"):]

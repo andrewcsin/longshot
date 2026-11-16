@@ -5339,6 +5339,22 @@ void trims_settle() {
     }
 }
 
+int64_t st_retired_reaped = 0;
+/// (pools_mu held, after the submission's per-submission lists are cleared) The records of retired pools that hold nothing
+/// any more (retired_give_back::record_done). RX_VK_REAP_RETIRED=1; off, they stay for the session, as before
+void retired_pools_reap() {
+    static const bool on = env_on("RX_VK_REAP_RETIRED");
+    if (!on) return;
+    const size_t before = retired_pools.size();
+    std::erase_if(retired_pools, [](const std::map<uint64_t, Pool>::node_type& nh) {
+        const Pool& p = nh.mapped();
+        return retired_give_back::record_done({p.memory != VK_NULL_HANDLE, p.mirror != VK_NULL_HANDLE, p.shadow != VK_NULL_HANDLE,
+                                               p.inherit_pending, p.trimmed, p.retired_value, p.last_value},
+                                              mem_completed);
+    });
+    st_retired_reaped += (int64_t)(before - retired_pools.size());
+}
+
 void memory_begin_submission() {
     std::lock_guard lk(pools_mu);
     reap_mirrors();
@@ -5348,6 +5364,7 @@ void memory_begin_submission() {
     mirror_upload = true;
     mirror_synced.clear();
     writebacks.clear();
+    retired_pools_reap();
     imports_give_back();
     if (tex_capture_on()) publish_tex_spans(texture_frame_no());
     if (!mirror_on()) return;
@@ -6317,12 +6334,13 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
                 for (const auto& nh : retired_pools) ret_bytes += nh.mapped().hi - nh.mapped().lo, ret_mirrors += nh.mapped().mirror != VK_NULL_HANDLE;
                 vram_usage(&vram, &vram_budget);
                 logf("vk: renderer memory (600 submits): captures %zu, %llu MB (spares %zu, %llu MB); staging spares %llu MB; mirrors %llu "
-                     "of %llu MB; imports %zu, %llu MB; retired pools %zu, %llu MB (%llu mirrors), %llu MB waiting to go back; shadows "
-                     "%llu MB, stamps %llu MB; VRAM %llu of %llu MB",
+                     "of %llu MB; imports %zu, %llu MB; retired pools %zu, %llu MB (%llu mirrors; %lld records reaped), %llu MB waiting "
+                     "to go back; shadows %llu MB, stamps %llu MB; VRAM %llu of %llu MB",
                      cap_bufs.size(), (unsigned long long)(cap_bytes >> 20), spares, (unsigned long long)(spare_bytes >> 20),
                      (unsigned long long)(stage_spare >> 20), (unsigned long long)(mirror_bytes >> 20),
                      (unsigned long long)(mirror_budget() >> 20), imported.size(), (unsigned long long)(live_bytes >> 20),
                      retired_pools.size(), (unsigned long long)(ret_bytes >> 20), (unsigned long long)ret_mirrors,
+                     (long long)st_retired_reaped,
                      (unsigned long long)(dead_import_bytes >> 20), (unsigned long long)(shadow_bytes >> 20),
                      (unsigned long long)(stamp_bytes >> 20), (unsigned long long)(vram >> 20), (unsigned long long)(vram_budget >> 20));
             }

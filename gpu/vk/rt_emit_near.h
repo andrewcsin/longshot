@@ -68,6 +68,14 @@ inline bool is_near(const float* pos, const float* eye, float metres = kNearMetr
     return dx * dx + dy * dy + dz * dz <= metres * metres;
 }
 
+/// RX_VK_RT_EMIT_NEAR=<metres>: how far from the camera a draw the analysis cannot use is told (default kNearMetres; a number from 1 to 1000, else the default)
+inline float near_from(const char* text) {
+    if (!text || !*text) return kNearMetres;
+    char* end = nullptr;
+    const float v = std::strtof(text, &end);
+    return end != text && v >= 1.0f && v <= 1000.0f ? v : kNearMetres;
+}
+
 /// RX_VK_RT_EMIT_PROBE="x,y;x,y;...": picture points (pixels of the scene's colour, x right, y down) whose draws the census names. At most 8 points
 inline std::vector<std::pair<int, int>> probes_from(const char* text) {
     std::vector<std::pair<int, int>> out;

@@ -963,7 +963,7 @@ an indexed triangle list with a position stream has its triangles projected with
 smallest `z` is the nearest, unless a blended draw lies over it; `island` is the connected group of triangles, by vertex places to a millimetre, that the triangle belongs to: the
 lights' islands). A draw that is not such a list (skinned, instanced, mesh) cannot be projected here. `rt_emit_near.h` `probe_hits`.
 
-**The draws it cannot use.** A draw within 15 m of the camera whose program the analysis *refused* (its reason and the opcode), judged dark (`none`: with every light off its
+**The draws it cannot use.** A draw within 15 m of the camera (`RX_VK_RT_EMIT_NEAR=<metres>`, 1 to 1000: a village's far windows) whose program the analysis *refused* (its reason and the opcode), judged dark (`none`: with every light off its
 colour is 0; `literal`) or did not read (`unread`: its code is not in the program cache's file) is told once a read frame for a place, at most 4 a program with a place and 2 with
 none, 160 a read frame: `vk: rt emit: near frame=<f> prog=<key> verdict=<refused|none|literal|unread> why=<text> detail=<opcode> dist=<m> pos=<x>,<y>,<z> radius=<r> tris=<n>
 inst=<n> blend=<0|1> src=<n> dst=<n> eq=<n> dw=<depth write> tex=[c<buffer>+<offset> @<storage address> <w>x<h>/<levels> n<NVN format>] ... sb=c5=<bytes> cmask=<mask> [vs=<storage

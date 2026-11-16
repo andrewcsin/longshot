@@ -343,7 +343,8 @@ void near_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d,
     if (b.ok) {
         place(b, b.centre, l.pos);
         l.has_pos = true, l.radius = b.radius * scale_of(b);
-        if (!rt_emit::is_near(l.pos, v.valid ? v.eye : nullptr)) return;
+        static const float metres = rt_emit::near_from(getenv("RX_VK_RT_EMIT_NEAR"));
+        if (!rt_emit::is_near(l.pos, v.valid ? v.eye : nullptr, metres)) return;
         if (v.valid) l.dist = std::sqrt((l.pos[0] - v.eye[0]) * (l.pos[0] - v.eye[0]) + (l.pos[1] - v.eye[1]) * (l.pos[1] - v.eye[1]) + (l.pos[2] - v.eye[2]) * (l.pos[2] - v.eye[2]));
         key = rt_emit::mix_key(key, b.key, static_cast<uint64_t>(std::llround(l.pos[0] * 8.0f)) ^ static_cast<uint64_t>(std::llround(l.pos[1] * 8.0f)) << 16 ^
                                                  static_cast<uint64_t>(std::llround(l.pos[2] * 8.0f)) << 32);

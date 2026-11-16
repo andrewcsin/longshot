@@ -70,7 +70,7 @@ def main():
     if "texture_get(" in code:
         raise SystemExit("vk_rt_emit.cpp: a texture is made for the census")
     near = part[part.index("void near_note("):part.index("void roll(")]
-    for need_text in ("S.nearby.begin(frame);", "rt_emit::is_near(l.pos, v.valid ? v.eye : nullptr)", "S.nearby.take(p.key, key, b.ok)", "rt_emit::format_near(l)", "re::rr::reason_text(pg.e.why)"):
+    for need_text in ("S.nearby.begin(frame);", "rt_emit::is_near(l.pos, v.valid ? v.eye : nullptr, metres)", "S.nearby.take(p.key, key, b.ok)", "rt_emit::format_near(l)", "re::rr::reason_text(pg.e.why)"):
         if need_text not in near:
             raise SystemExit("vk_rt_emit.cpp: near_note lost " + need_text)
     if "return near_note(S, s, p, d, *fs, pg, verdict, particle, frame);" not in draw or "records_note(S, s, p, d, frame);" not in draw:

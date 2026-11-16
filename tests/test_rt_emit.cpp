@@ -70,6 +70,8 @@ int main() {
         CHECK("near is 15 m; with no place or no camera, near", re::is_near(nullptr, nullptr) && re::is_near(nullptr, zero) && re::is_near(zero, nullptr));
         const float eye[3] = {0, 100, 0}, close[3] = {3, 100, 4}, edge[3] = {15, 100, 0}, far[3] = {15.1f, 100, 0};
         CHECK("within 15 m", re::is_near(close, eye) && re::is_near(edge, eye) && !re::is_near(far, eye));
+        CHECK("RX_VK_RT_EMIT_NEAR: the distance told, 1 to 1000 m", re::near_from(nullptr) == 15.0f && re::near_from("") == 15.0f && re::near_from("60") == 60.0f && re::near_from("0.5") == 15.0f &&
+                                                                       re::near_from("5000") == 15.0f && re::near_from("x") == 15.0f && re::is_near(far, eye, re::near_from("40")));
         re::NearBudget b;
         b.begin(60);
         uint32_t told = 0;

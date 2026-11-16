@@ -12,6 +12,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32   /* (the Windows C library has no setenv/unsetenv: an empty value removes a variable) */
+#define setenv(name, value, overwrite) _putenv_s(name, value)
+#define unsetenv(name) _putenv_s(name, "")
+#endif
+
 #include "coop.h"
 #include "coop_gameplay.h"
 #include "coop_state.h"
@@ -427,7 +432,10 @@ static void walk_and_classify(void) {
     CHECK(W.n.listed == 3 && item_of(0xA001) && item_of(0xA002) && item_of(0xA00D));
     CHECK(!item_of(0xA003) && !item_of(0xA005) && !item_of(0xA006) && !item_of(0xA007) && !item_of(0xA009) && !item_of(0xA00A) && !item_of(0xA00B) &&
           !item_of(0xA00C));
-    CHECK(logged("placement 000000000000a001, life 1, kept by its placement, death armed") && logged("placement 000000000000a00d, life 1, not kept by its placement"));
+    CHECK(logged("placement 000000000000a001, life 1, kept by its placement, death armed, death flags 0x2000") &&
+          logged("placement 000000000000a00d, life 1, not kept by its placement"));
+    /* the walk's census names how many actors had a family's name and why one was left out (what a first run in the real game reads when nothing is listed) */
+    CHECK(logged("the last walk saw 8 named for a family (3 listed, 2 with no placement, 2 with no life component, 1 with no death component)"));
     CHECK(calls[FN_LOCK] == calls[FN_UNLOCK] && calls[FN_LOCK] > 5 && !locked);   /* the system's lock is held around each walk, and let go */
     CHECK(W.n.breaks == 0 && !stores);                                           /* looking changes nothing */
     CHECK(ctx.x[1] == 0x11 && ctx.x[31] == 0x7000);                              /* (the registers are as they were) */
@@ -484,6 +492,7 @@ static void vanish(void) {
 
 static void room_breaks(void) {
     fresh();
+    W.trace = 1;
     const uint64_t a = pot_at(0xD001, 1), b = add_actor("Obj_BrokenBox_A_01", 0xD002, 4, 2, 0, 0, 4), keep = pot_at(0xD003, 3);
     join_settle();
     coop_world_break(&peer, idof(0xD001), now_ms);                               /* the other game broke a pot and a crate */
@@ -491,9 +500,13 @@ static void room_breaks(void) {
     step(200, &ctx);
     CHECK(life_of(a) == 0 && life_of(b) == 0 && life_of(keep) == 1);             /* each broke the game's own way: its life is 0 */
     CHECK(W.n.applied == 2 && deletes == 0 && W.world.stats.breaks_applied == 2);
+    step(200, &ctx);                                                             /* (a walk later it sees the game's own death under way: 300 ms before the actor is gone) */
+    CHECK(logged("placement 000000000000d001: the room's break started its death") && logged("placement 000000000000d002: the room's break started its death"));
     step(2500, &ctx);
     CHECK(deletes == 0 && W.n.deleted == 0);                                     /* the game's own death took them out: nothing to delete */
     CHECK(!fake_find(a) || !fake_find(a)->actor);
+    CHECK(logged("placement 000000000000d001: left the map"));
+    W.trace = 0;
     CHECK(W.n.breaks == 0);                                                      /* what the room did here is not this game's own break */
     CHECK(!coop_world_room_broke(&peer, idof(0xD003)) && life_of(keep) == 1);
     puts("PASS world game side: a pot and a crate the room broke have their life written 0 and break by themselves; nothing is deleted and nothing else is touched");

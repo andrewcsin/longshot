@@ -87,9 +87,12 @@ typedef struct {
     uint32_t number;
     float first[3], pos[3];
     int32_t life;
-    uint64_t seen_ms, gone_ms, tried_ms;
-    uint8_t used, listed, reported, applied, removed, dying, refused;
+    uint64_t seen_ms, gone_ms, tried_ms, applied_ms;
+    uint8_t used, listed, reported, applied, removed, dying, refused, death_said, left_said;
 } Item;
+
+/* What one walk saw: the actors a family's name picked out (in the map), and how many of them were listed and why each of the others was not. */
+typedef struct { unsigned named, listed, no_placement, no_life, no_death; } Census;
 
 typedef struct { uint64_t actor, hash; uint32_t number; int mode; } WorldWrite;
 enum { WRITE_LIFE, WRITE_DELETE };
@@ -105,6 +108,7 @@ static struct {
     Item item[ITEMS];
     unsigned full;               /* breakables not tracked for want of room */
     struct { unsigned listed, breaks, vanished, applied, deleted, refused, walks; } n, said;
+    Census census;               /* the last walk's: what a first run in the real game reads when nothing is listed */
     CoopGameplayTicket ticket;
     int ticketed;
 } W = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT};
@@ -153,23 +157,27 @@ static int is_breakable_name(const char *name) {
 
 /* One actor of the registry: 1 when it is a placed breakable in the map; its facts in out. dying: its death component says a death was requested.
    armed: the death component is idle and armed, so a life that runs out starts a death. keyed: the record says the game keeps this placement's state by
-   its hash (only logged: a wrong guess at that bit must not take a pot out of the world). */
-typedef struct { uint64_t actor, hash; uint32_t number; int32_t life; float pos[3]; uint8_t dying, armed, keyed; } Seen;
-static int seen_of(Ctx *c, uint64_t actor, Seen *out) {
+   its hash (only logged: a wrong guess at that bit must not take a pot out of the world). flags: the death component's word as it is (logged).
+   census (may be NULL): counts the actors a family's name picked out and why each was or was not listed. */
+typedef struct { uint64_t actor, hash; uint32_t number, flags; int32_t life; float pos[3]; uint8_t dying, armed, keyed; } Seen;
+static int seen_of(Ctx *c, uint64_t actor, Seen *out, Census *census) {
     if (!rd_ok(actor, A_SIZE) || rd32(c, actor + A_STATE) != 4) return 0;
     char name[NAME_MAX_LEN + 1];
     text_at(c, rd64(c, actor + A_FILE), name, sizeof name);
     if (!is_breakable_name(name)) return 0;
+    if (census) census->named++;
     const uint64_t record = rd64(c, actor + A_RECORD);
     const uint64_t hash = rd_ok(record + RECORD_HASH, 8) ? rd64(c, record + RECORD_HASH) : ~0ULL;
-    if (hash == ~0ULL || !hash) return 0;   /* an actor the game made (a thrown or a dropped one) has no placement */
+    if (hash == ~0ULL || !hash) { if (census) census->no_placement++; return 0; }   /* an actor the game made (a thrown or a dropped one) has no placement */
     const uint64_t parts = rd64(c, actor + A_PARTS);
     const uint64_t life = rd64(c, parts + PARTS_LIFE), death = rd64(c, parts + PARTS_DEATH);
-    if (!rd_ok(life, LIFE_CELL + 8) || rd64(c, life) != LIFE_VTABLE || rd64(c, life + LIFE_OWNER) != actor || !rd_ok(death, DEATH_FLAGS + 4)) return 0;
+    if (!rd_ok(life, LIFE_CELL + 8) || rd64(c, life) != LIFE_VTABLE || rd64(c, life + LIFE_OWNER) != actor) { if (census) census->no_life++; return 0; }
+    if (!rd_ok(death, DEATH_FLAGS + 4)) { if (census) census->no_death++; return 0; }
     const uint64_t cell = rd64(c, life + LIFE_CELL);
-    if (!rd_ok(cell, CELL_VALUE + 4)) return 0;
+    if (!rd_ok(cell, CELL_VALUE + 4)) { if (census) census->no_life++; return 0; }
     const uint32_t flags = rd32(c, death + DEATH_FLAGS);
-    out->actor = actor, out->hash = hash, out->number = rd32(c, actor + A_ID), out->life = (int32_t)rd32(c, cell + CELL_VALUE);
+    if (census) census->listed++;
+    out->actor = actor, out->hash = hash, out->number = rd32(c, actor + A_ID), out->life = (int32_t)rd32(c, cell + CELL_VALUE), out->flags = flags;
     out->dying = (flags & DEATH_REQUESTED) != 0;
     out->armed = (flags & (DEATH_ARMED | DEATH_REQUESTED)) == DEATH_ARMED && (flags & DEATH_STAGE) == 0;
     out->keyed = (uint8_t)(rd_ok(record + RECORD_FLAGS, 4) && (rd32(c, record + RECORD_FLAGS) >> RECORD_KEYED_BIT & 1));
@@ -178,7 +186,7 @@ static int seen_of(Ctx *c, uint64_t actor, Seen *out) {
 }
 
 /* The registry walk: every placed breakable in the map into out (up to cap). */
-static unsigned walk(Ctx *c, Seen *out, unsigned cap) {
+static unsigned walk(Ctx *c, Seen *out, unsigned cap, Census *census) {
     const uint64_t system = rd64(c, ACTOR_SYS);
     if (!rd_ok(system, SYS_TREE + 8)) return 0;
     const int locked = a64_lookup(SYS_LOCK_FN) && a64_lookup(SYS_UNLOCK_FN);
@@ -194,7 +202,7 @@ static unsigned walk(Ctx *c, Seen *out, unsigned cap) {
         uint64_t entry = node - 8;
         for (; entry && visited < WALK_MAX && n < cap; visited++) {
             if (!rd_ok(entry, ENTRY_NEXT + 8)) { visited = WALK_MAX; break; }
-            if (seen_of(c, rd64(c, entry + ENTRY_ACTOR), &out[n])) n++;
+            if (seen_of(c, rd64(c, entry + ENTRY_ACTOR), &out[n], census)) n++;
             entry = rd64(c, entry + ENTRY_NEXT);
         }
         node = left;
@@ -210,7 +218,7 @@ static int world_write(void *game, const void *payload) {
     const WorldWrite *w = payload;
     if (!w->actor || !w->hash || (w->mode != WRITE_LIFE && w->mode != WRITE_DELETE)) return 0;
     Seen s;
-    if (!seen_of(c, w->actor, &s) || s.hash != w->hash || s.number != w->number) return 0;   /* the actor this game listed, still that one */
+    if (!seen_of(c, w->actor, &s, NULL) || s.hash != w->hash || s.number != w->number) return 0;   /* the actor this game listed, still that one */
     if (w->mode == WRITE_LIFE) {
         if (s.life <= 0 || s.dying || !s.armed) return 0;           /* already breaking, or not in a state a life that runs out starts a death in */
         const uint64_t cell = rd64(c, rd64(c, rd64(c, w->actor + A_PARTS) + PARTS_LIFE) + LIFE_CELL);
@@ -329,12 +337,17 @@ static void note(const Seen *seen, unsigned n, const float link[3], uint64_t now
             it->number = s->number;
             memcpy(it->first, s->pos, sizeof it->first);
             W.n.listed++;
-            if (W.trace) hos_log("coop: world: lists a breakable at %.2f %.2f %.2f (placement %016llx, life %d, %s, %s)", s->pos[0], s->pos[1], s->pos[2],
+            if (W.trace) hos_log("coop: world: lists a breakable at %.2f %.2f %.2f (placement %016llx, life %d, %s, %s, death flags 0x%x)", s->pos[0], s->pos[1], s->pos[2],
                                  (unsigned long long)s->hash, (int)s->life, s->keyed ? "kept by its placement" : "not kept by its placement",
-                                 s->armed ? "death armed" : "death not armed");
+                                 s->armed ? "death armed" : "death not armed", (unsigned)s->flags);
         }
         it->actor = s->actor, it->life = s->life, it->dying = s->dying, it->listed = 1, it->seen_ms = now, it->gone_ms = 0;
         memcpy(it->pos, s->pos, sizeof it->pos);
+        if (W.trace && it->applied && s->dying && !it->death_said) {
+            it->death_said = 1;
+            hos_log("coop: world: placement %016llx: the room's break started its death %llu ms after the write", (unsigned long long)it->hash,
+                    (unsigned long long)(now - it->applied_ms));
+        }
         if (!it->reported && s->dying) told_break(it, "its death was requested", now);
         else if (!it->reported && !it->applied && s->life <= 0) told_break(it, "its life reads 0", now);   /* (not the life this game wrote itself) */
     }
@@ -342,6 +355,10 @@ static void note(const Seen *seen, unsigned n, const float link[3], uint64_t now
         Item *it = &W.item[i];
         if (!it->used || it->listed) continue;
         if (!it->gone_ms) it->gone_ms = now;
+        if (W.trace && it->applied && !it->left_said) {
+            it->left_said = 1;
+            hos_log("coop: world: placement %016llx: left the map %llu ms after the write", (unsigned long long)it->hash, (unsigned long long)(now - it->applied_ms));
+        }
         if (!it->reported && !it->removed && it->life > 0 && now - it->gone_ms >= BREAK_HOLD_MS) {
             const float near = dist(it->first, it->pos) > MOVED_M ? BREAK_NEAR_MOVED_M : BREAK_NEAR_M;
             if (dist(it->pos, link) <= near && W.area[0]) {
@@ -370,7 +387,7 @@ static void carry_out(Ctx *c, uint64_t now) {
         if (!it->applied) {
             const int r = hos_oot_coop_gameplay_dispatch(&W.ticket, &w, sizeof w, c);
             if (r > 0) {
-                it->applied = 1, done++, W.n.applied++;
+                it->applied = 1, it->applied_ms = now, done++, W.n.applied++;
                 AcquireSRWLockExclusive(&W.lock);
                 coop_world_applied(&W.world);
                 ReleaseSRWLockExclusive(&W.lock);
@@ -395,9 +412,10 @@ static void say(uint64_t now) {
     if (!memcmp(&W.n, &W.said, sizeof W.n)) return;
     W.said = W.n;
     hos_log("coop: world: breakables listed %u, broken here %u (%u left the map beside Link), the room's applied %u and removed %u, refused %u, "
-            "%u walks, %u untracked for want of room; the layer pushed %u, took %u, refused %u, kept %u of the room's",
+            "%u walks, %u untracked for want of room; the layer pushed %u, took %u, refused %u, kept %u of the room's; "
+            "the last walk saw %u named for a family (%u listed, %u with no placement, %u with no life component, %u with no death component)",
             W.n.listed, W.n.breaks, W.n.vanished, W.n.applied, W.n.deleted, W.n.refused, W.n.walks, W.full, W.world.stats.pushed, W.world.stats.taken,
-            W.world.stats.refused, W.world.stats.breaks_known);
+            W.world.stats.refused, W.world.stats.breaks_known, W.census.named, W.census.listed, W.census.no_placement, W.census.no_life, W.census.no_death);
 }
 
 void hos_oot_coop_world_update(Ctx *c, uint64_t actor) {
@@ -420,7 +438,9 @@ void hos_oot_coop_world_update(Ctx *c, uint64_t actor) {
         W.walk_ms = now;
         W.n.walks++;
         Seen seen[ITEMS];
-        const unsigned n = walk(c, seen, ITEMS);
+        Census census = {0};
+        const unsigned n = walk(c, seen, ITEMS, &census);
+        W.census = census;
         float link[3];
         for (int i = 0; i < 3; i++) link[i] = rdf(c, actor + A_POS + 4u * (unsigned)i);
         note(seen, n, link, now);

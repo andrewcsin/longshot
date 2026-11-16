@@ -26,13 +26,16 @@ ROOT = Path(__file__).resolve().parents[1]
 MUTATIONS = {
     "no-death-signal": ("out->dying = (flags & DEATH_REQUESTED) != 0;", "out->dying = 0;"),
     "respawn-listed": ('return strstr(name, "Respawn") == NULL && strstr(name, "Dream") == NULL;', "return 1;"),
-    "made-actor-listed": ("if (hash == ~0ULL || !hash) return 0;", "if (!hash) return 0;"),
+    "made-actor-listed": ("if (hash == ~0ULL || !hash) {", "if (!hash) {"),
     "written-while-dying": ("if (s.life <= 0 || s.dying || !s.armed) return 0;", "if (s.life <= 0) return 0;"),
-    "stale-actor-written": ("if (!seen_of(c, w->actor, &s) || s.hash != w->hash || s.number != w->number) return 0;", "if (!seen_of(c, w->actor, &s)) return 0;"),
+    "stale-actor-written": ("if (!seen_of(c, w->actor, &s, NULL) || s.hash != w->hash || s.number != w->number) return 0;", "if (!seen_of(c, w->actor, &s, NULL)) return 0;"),
     "no-delete-fallback": ("if (now - it->tried_ms >= APPLY_DELETE_MS) {", "if (0) {"),
     "unloaded-is-a-break": ("if (dist(it->pos, link) <= near && W.area[0]) {", "if (1) {"),
     "no-consent-check": ("!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, &ticket)) {", "0) {"),
     "opt-out-ignored": ("if (!playing || !W.share ||", "if (!playing ||"),
+    "census-not-counted": ("if (census) census->named++;", ""),
+    "death-never-said": ("if (W.trace && it->applied && s->dying && !it->death_said) {", "if (0) {"),
+    "left-never-said": ("if (W.trace && it->applied && !it->left_said) {", "if (0) {"),
 }
 
 

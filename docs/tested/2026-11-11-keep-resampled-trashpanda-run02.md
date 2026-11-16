@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-11 | v2.1.0-rc.3-151-g3dded741 host + renderer of main `49f75dc` with this change as first opened (1 GB cap, oldest first, no age limit; before the review rework), and 33 open PRs | Ubuntu 26.04.1, KDE Plasma 6.6 Wayland, `HOS_HEADLESS=1` | RTX 4070 Ti 12 GB, 595.99.02 | Ryzen 7 9800X3D, 32 GB | 2560x1440, DLAA, `RX_VK_VRAM_MB=512 RX_VK_LOG_REMADE=1`, scripted walk 5 min | Dodongo's Cavern | Before: the 12288x12288 and 4096x4096 NVN 0x32 shadow maps evicted, made again and sampled EMPTY (2), 91 GPU-drawn textures gone with no copy. With `keep_resampled`: 0 sampled EMPTY, 46 gone with no copy, 20 kept lines; 60 fps both, no errors |

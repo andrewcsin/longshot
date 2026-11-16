@@ -2196,9 +2196,61 @@ game-free checks; a real freeze/slow-window observation remains separate evidenc
 
 The native adapter is build-guarded and range-checks guest pointers. Missing animation/equipment components,
 excessive slot counts, malformed strings, non-finite poses and stale actor or equipment-holder generations are refused
-or left untouched. Loading, title screens and events do not create or move a body. This is not full skeletal-pose
+or left untouched. Loading, title screens and events of this game's own do not create or move a body (the bodies of the others stay where
+they were while this game plays an event). This is not full skeletal-pose
 replication, masks, boots, tunic colours, other held items, companions, mounts, shared enemies or PvP.
 The receiver's clock offset saturates at the signed-integer limit rather than overflowing on a peer timestamp.
+
+### While a player is in a cutscene
+
+A cutscene plays only in the game that triggered it: every other player goes on playing, and nobody is pulled into the scene. The same goes
+for a conversation, and for the short event a map change plays on arrival: they are all one thing to co-op, an **event** the game's event
+manager is playing. What the others see of a player in an event is a small label over that player's body, and the body standing where
+the scene began until it ends.
+
+**What is sent.** While this game's event plays, Link's own place is not read (the scene moves him). The game sends the last place and
+animation it read before the event instead, with the flag `COOP_POS_EVENT` (16, `host/coop_proto.h`): the same message as every pose, the
+counter and the clock moving on, the place, the facing and the animation slots exactly those of that last read. It is held only when that
+read was made in the update just before the event began, no more than 500 ms before it (`COOP_PLAYERS_EVENT_START_MS`, the bound the overlay already
+uses for this game's own place being current: Link is read at every frame, so an older read means a stall, or a load or a stop in between), and
+in the map the game is still in. Otherwise nothing is sent for that event, as before, and that includes an event that starts a moment after
+a load (its first update has no read before it) and a game with no event manager to ask, which is not a cutscene.
+
+**The rate.** The first message of the event goes at once (but not within 66 ms of the last one), then one every 500 ms
+(`COOP_PLAYERS_EVENT_MS`: under the 3 s after which a pose is stale, and not the full rate, since a held pose says the same thing again). At the
+event's end the first ordinary message has the flag clear and goes at once too, with the new place; the usual rate follows.
+
+**Consent.** The held pose goes through the same filter as every other (`place_hidden` in `host/oot_coop_players.c`): the permissions
+decide what it carries, and the flag is a part of the place. Where no place is disclosed (this player's own display switch is off and the
+maker did not allow arrows) the flag is dropped with it, and the game sends its usual slow message, its map and play state every 2 s, during the event as at any other
+time. A message with the flag also has to carry a place: the sender never makes one without, and the parser refuses one. Chat and notices
+are not changed by any of this.
+
+**What the others see.** The body stays where it was when the scene began, in the animation frame it had, and is not carried on past it: the
+receiver does not extrapolate from a held pose or from the pose before it, nothing moves between two identical poses, and the animation frame
+is set again every update, so the actor's own animation cannot run on in between. The poses of an event are 500 ms apart, which says nothing
+about the link, so they do not enter the delay the receiver keeps to (`COOP_PLAYERS_BEHIND_MS`); the delay stays where it was. After the
+player's poses have carried the flag for one second on the receiver's clock (`COOP_PLAYERS_EVENT_LABEL_MS`) the body wears a label,
+**in a cutscene** in the game's language (the Insert menu's translations: the one text of the overlay that is translated; names stay as
+they are), under the name box, or alone where there is no name (the maker's names rule is off). It needs the Friend labels
+setting to be Names or Names and arrows, and a body shown in the receiver's map: a member in another map, an old pose, a member that is not
+accepted or a body this game has not made yet has no label. The second of waiting is so that the short events of a map change, which
+also play for a moment, never flash one. This game's own event hides every mark after half a second, as before (its own place is then no longer current).
+
+**The end.** The first pose without the flag takes the label off at once and the body follows the player again. The body goes to the place the
+player is at now, between the last held pose and that one, as it would across a gap of a lost pose: if the scene moved Link far, that is
+one step of what it moved, over at most half a second, and never a step past the new place (a pose that is not held after a held one is a
+new place, not a speed to carry on at). The delay is as it was before the event.
+
+**Co-op version.** The flag is why the co-op version is 2 (r19): r18 and r19 refuse each other ([Co-op version](#co-op-version)).
+
+**What the checks cover and what they do not.** `tests/test_coop_players.py` (with `tests/oot_coop_players_test.c`) runs the sender on a fake
+game (the cadence, the immediate change at both ends, the frozen place and animation, the bound, the map, the stop and the missing event manager, and
+the consent for every permission), the receiver (still place and frame, no extrapolation, the delay, the end without overshoot) and the overlay
+snapshot (the second, the pose that ends it, names off, arrows, the other map, the old pose, the member not accepted, the body not made yet);
+`tests/coop_proto_test.c` and `tests/test_coop_relay.py` with `tests/coop_vectors.txt` the flag's wire rules; `tests/test_coop_hud_renderer.py`
+the label as drawn (the localized text, the name unchanged, its place and bounds); `tests/test_menu_i18n.py` its translation in every table. None of
+them shows what the label looks like or how the puppet's pose looks while it holds; that needs two games.
 
 ### The pose trace (a test switch)
 

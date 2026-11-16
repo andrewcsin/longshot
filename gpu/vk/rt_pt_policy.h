@@ -30,10 +30,10 @@ inline Mode mode_from(const char* text) {
 inline const char* mode_name(Mode m) { return m == Mode::kProbe ? "probe" : m == Mode::kSun ? "sun" : "off"; }
 
 /// The views (written over the scene's colour for the covered pixels; the game's exposure and tone map run over them: the values are raised to 2.2 first, as the guide views are)
-enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo };
-inline constexpr int kViews = 11;
+enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion };
+inline constexpr int kViews = 12;
 inline View view_from(const char* name) {
-    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo"};
+    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion"};
     if (name)
         for (int i = 0; i < kViews; i++)
             if (!std::strcmp(name, names[i])) return static_cast<View>(i);
@@ -44,7 +44,7 @@ inline View view_from(const char* name) {
 // The signals a denoiser takes (P5): this frame's samples, not accumulated, in the planes kPlaneDiffuse and kPlaneSpecular: the diffuse irradiance (the albedo taken out: radiance = albedo * it), the specular light
 // divided by the specular albedo (the split-sum fit of the BRDF's integral, F0 A + B), each with its hit distance in the alpha (metres; kNoHit where the ray met nothing or there was none). With the guides'
 // albedo and normal and roughness and the depth they are the inputs of a denoiser (NRD's, DLSS-RR's, FSR Ray Regeneration's).
-inline constexpr int kPlaneColour = 0, kPlaneSurface = 1, kPlaneFlags = 2, kPlaneDiffuse = 3, kPlaneSpecular = 4, kPlanes = 5;
+inline constexpr int kPlaneColour = 0, kPlaneSurface = 1, kPlaneFlags = 2, kPlaneDiffuse = 3, kPlaneSpecular = 4, kPlaneStampB = 5, kPlanes = 6;   // (the surface stamps, kPlaneSurface and kPlaneStampB, alternate with the frame: this frame's in one, the frame before's in the other)
 inline constexpr float kNoHit = 1000.0f;
 
 // ---- the live words (RX_VK_RT_PT_CTL, read once a frame; the same names are the environment's at the start: RX_VK_RT_PT_<WORD>) ----------------------------------------------------------
@@ -83,6 +83,7 @@ struct Live {
     int move_keep = 8;         // (frames a neighbour of a mover, or a pixel whose game colour changed, keeps at most)
     float move_luma = 0.35f;   // (the change of the game's own lit luma, as a share, that shortens a pixel's history)
     float move_dist = 0.01f;   // (the change of the distance to the eye, as a share, that is another surface)
+    float motion_dist = 0.03f; // (D0: the distance's tolerance, as a share, where a pixel is looked for in the frame before: a slanted surface changes within a texel)
 };
 /// Whole-line word parser shared by the environment and the control file: name=value
 inline bool live_word(Live& l, const char* w) {
@@ -125,6 +126,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("movers"))) l.movers = std::atoi(v) != 0;
     else if ((v = value("movekeep"))) l.move_keep = std::min(std::max(std::atoi(v), 1), 1024);
     else if ((v = value("moveluma"))) l.move_luma = num(v, 0.01f, 100.0f, l.move_luma);
+    else if ((v = value("motiondist"))) l.motion_dist = num(v, 0.0001f, 1.0f, l.motion_dist);
     else if ((v = value("movedist"))) l.move_dist = num(v, 0.0001f, 1.0f, l.move_dist);
     else if ((v = value("cap"))) l.cap = std::min(std::max(std::atoi(v), 1), 65535);
     else if ((v = value("settle"))) l.settle = std::min(std::max(std::atoi(v), 0), 600);
@@ -142,7 +144,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
                                                                   {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
-                                                                  {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}};
+                                                                  {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
         if (!e || !*e) continue;
@@ -207,16 +209,22 @@ inline const char* reset_name(Reset r) {
     return t[static_cast<int>(r)];
 }
 inline bool same(float a, float b, float tol) { return std::fabs(a - b) <= tol * (1.0f + std::fabs(a) + std::fabs(b)); }
+/// Whether the camera moved between two frames (the view, the eye, the projection's scales, as reset_between tells it)
+inline bool camera_moved(const Camera& was, const Camera& now) {
+    for (int i = 0; i < 16; i++)
+        if (!same(was.view[i], now.view[i], 1e-5f)) return true;
+    for (int i = 0; i < 3; i++)
+        if (!same(was.eye[i], now.eye[i], 1e-5f)) return true;
+    for (int i = 0; i < 2; i++)
+        if (!same(was.scale[i], now.scale[i], 1e-5f)) return true;
+    return false;
+}
 /// Why the accumulation restarts between two frames (kNone: it goes on). The jitter is not in the view matrix, so a camera that stands is the same to within a float's rounding
-inline Reset reset_between(const Camera& was, const Camera& now, bool asked) {
+/// (camera_counts false: a camera that moved is no reason, the history is carried through the motion: D1)
+inline Reset reset_between(const Camera& was, const Camera& now, bool asked, bool camera_counts = true) {
     if (asked) return Reset::kAsked;
     if (was.width != now.width || was.height != now.height) return Reset::kSize;
-    for (int i = 0; i < 16; i++)
-        if (!same(was.view[i], now.view[i], 1e-5f)) return Reset::kCamera;
-    for (int i = 0; i < 3; i++)
-        if (!same(was.eye[i], now.eye[i], 1e-5f)) return Reset::kCamera;
-    for (int i = 0; i < 2; i++)
-        if (!same(was.scale[i], now.scale[i], 1e-5f)) return Reset::kCamera;
+    if (camera_counts && camera_moved(was, now)) return Reset::kCamera;
     for (int i = 0; i < 3; i++)
         if (!same(was.sun[i], now.sun[i], 1e-4f) || !same(was.sun_colour[i], now.sun_colour[i], 1e-3f)) return Reset::kSun;
     if (was.lights != now.lights) return Reset::kLights;
@@ -265,9 +273,13 @@ enum : uint32_t {
     kCntSpecMet,                               // (of them, those that met a surface: the rest met the sky)
     kCntDiffDist,                              // (P5: the diffuse sky ray's hit distances summed, in centimetres; their number is kCntSkyHit)
     kCntSpecDist,                              // (the specular rays' hit distances summed, in centimetres; their number is kCntSpecMet)
+    kCntMotionOn,                              // (D0: covered pixels whose place in the frame before is on the screen)
+    kCntMotionOk,                              // (of them, those whose surface there is the same: distance, normal and albedo within the tolerances)
+    kCntMotionMoved,                           // (of them, those that moved by more than half a texel)
+    kCntMotionShift,                           // (the moved ones' shift, in 1/16 texels, summed)
     kCntWords,
 };
-static_assert(kCntMoved == 608 && kCntWords == 618 && kCntWords <= 640, "the counters' words");
+static_assert(kCntMoved == 608 && kCntWords == 622 && kCntWords <= 640, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -310,13 +322,13 @@ struct Snapshot {
     int cands = 0;
     uint32_t game_lamps = 0, grid_lights = 0, di_aside = 0;   // (the game's lamps in the list, the grid's lights, the frames the lantern pass stood aside)
     bool grid = false, list = false;
-    bool bounce = false, hit_pipe = false, movers = false, spec = false;
+    bool bounce = false, hit_pipe = false, movers = false, spec = false, camera_moved = false;
     int depth = 1;
     const char* hit_why = "";
 };
 inline double mean_luma(const Counts& c, uint32_t sum_at, uint32_t n_at) { return c.w[n_at] ? static_cast<double>(c.w[sum_at]) / kLumaScale / c.w[n_at] : 0.0; }
 inline std::string status_line(const Snapshot& s, const Counts& c) {
-    char buf[4200];
+    char buf[5200];
     const uint64_t pixels = c.w[kCntPixels];
     const auto pct = [&](uint32_t n) { return pixels ? 100.0 * static_cast<double>(n) / static_cast<double>(pixels) : 0.0; };
     uint32_t total[kBins];
@@ -360,6 +372,12 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       c.w[kCntRouletteKilled] + c.w[kCntRouletteKept] ? 100.0 * c.w[kCntRouletteKept] / (c.w[kCntRouletteKilled] + c.w[kCntRouletteKept]) : 0.0, s.spec ? "on" : "off", c.w[kCntSpecRays], c.w[kCntSpecMet],
                       c.w[kCntWritten] ? static_cast<double>(c.w[kCntPaths] + c.w[kCntBounceSun] + c.w[kCntBounceLight]) / c.w[kCntWritten] : 0.0,
                       c.w[kCntSkyHit] ? 0.01 * c.w[kCntDiffDist] / c.w[kCntSkyHit] : 0.0, c.w[kCntSkyHit], c.w[kCntSpecMet] ? 0.01 * c.w[kCntSpecDist] / c.w[kCntSpecMet] : 0.0, c.w[kCntSpecMet]);
+    at = static_cast<int>(std::strlen(buf));
+    if (at > 0 && static_cast<size_t>(at) < sizeof buf)
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "; motion (camera %s): %u covered pixels have their place on the screen in the frame before, %u of them (%.1f %%) the same surface there, %u moved by over half a texel (%.2f texels on average)",
+                      s.camera_moved ? "moved" : "still", c.w[kCntMotionOn], c.w[kCntMotionOk], c.w[kCntMotionOn] ? 100.0 * c.w[kCntMotionOk] / c.w[kCntMotionOn] : 0.0, c.w[kCntMotionMoved],
+                      c.w[kCntMotionMoved] ? c.w[kCntMotionShift] / (16.0 * c.w[kCntMotionMoved]) : 0.0);
     return buf;
 }
 

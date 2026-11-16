@@ -50,7 +50,7 @@ layout(binding = 2) uniform sampler2D guide_normal;     // (RGBA16F: the shading
 layout(binding = 3) uniform sampler2D guide_albedo;     // (RGBA8: the diffuse albedo)
 layout(binding = 4) uniform sampler2D guide_specular;   // (RGBA8: F0; the flags byte over 255: rt_guide_policy.h kFlag*)
 layout(binding = 5, r11f_g11f_b10f) uniform image2D scene;   // (the scene's colour: read and written by the invocation of its pixel alone)
-layout(binding = 6, rgba32f) uniform image2D accum;     // (five planes of the scene's width, rt_pt_policy.h kPlanes: the running mean's rgb and the frames it holds; at +width the surface it holds (distance, normal x y, albedo's luminance); at +2 width (a restart's flag, the game's luminance); at +3 width this frame's diffuse irradiance and its hit distance; at +4 width its specular light over the specular albedo and its hit distance)
+layout(binding = 6, rgba32f) uniform image2D accum;     // (six planes of the scene's width, rt_pt_policy.h kPlanes: the running mean's rgb and the frames it holds; at +width and at +5 width the surface stamps, this frame's and the frame before's in turn by the frame's parity (distance, normal x y, albedo's luminance); at +2 width (a restart's flag, the game's luminance); at +3 width this frame's diffuse irradiance and its hit distance; at +4 width its specular light over the specular albedo and its hit distance)
 layout(binding = 7, std430) buffer Counts { uint c[640]; } counts;      // (this frame's slot: rt_pt_policy.h kCnt*, then the histograms from kHistAt)
 layout(binding = 8, std430) readonly buffer Calib { float v[16]; } calib;   // (v[0]: the factor the median pass measured)
 layout(binding = 9) uniform samplerCube sky_cube;       // (the game's environment cube, or a 1 x 1 stand-in: flags.z bit 0 says which)
@@ -71,6 +71,8 @@ layout(binding = 10, std140, row_major) uniform PtFrame {
     vec4 bounce;          // (P3: x bounces, 0 none; y the angle of a pixel at the picture's middle, radians; z the ray's reach; w the instances' mean albedo's scale)
     vec4 more;            // (P4: x the bounces a path may have, 1 is P3's; y the Russian roulette's least chance; z the specular ray on; w the roughness below which a surface gets one)
     vec4 mover;           // (the per-pixel reset: x on; y the frames a cut-short history keeps; z the change of the game's luminance, as a share, that cuts it short; w the change of the distance, as a share, that is another surface)
+    mat4 prev_view_proj;  // (D0: the frame before's, as drawn: a world point to its place in that frame)
+    vec4 prev_eye;        // (xyz: the camera's place in the frame before; w: the distance's tolerance where a pixel is looked for there)
 } pt;
 #define RT_LIGHTS_SET 0
 #define RT_LIGHTS_BINDING 11   // (the game's list)
@@ -101,7 +103,7 @@ const int kBins = 96, kClasses = 4;
 const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;
 const uint kCntPixels = 0u, kCntSky = 1u, kCntNone = 2u, kCntShading = 3u, kCntFull = 4u, kCntClass0 = 5u, kCntLit = 9u, kCntShadowed = 10u, kCntWritten = 11u, kCntPaths = 12u, kCntSkyHit = 13u, kCntFar3 = 14u, kCntFar4 = 15u,
                 kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u,
-                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u;
+                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u, kCntMotionOn = 618u, kCntMotionOk = 619u, kCntMotionMoved = 620u, kCntMotionShift = 621u;
 const float kPi = 3.14159265359;
 const float kNoHit = 1000.0;   // (the hit distance of a ray that met nothing, or of a pixel with no ray of that kind)
 const uint kMaskSun = 0x9fu;   // (the sun's and the sky's rays' instance mask: the inline reflection's sun ray's, rt_refl_lookup.frag)
@@ -110,7 +112,7 @@ shared uint s_cnt[32];
 shared uint s_hist[kClasses * kBins];
 shared uint s_amb[kBins], s_cubeh[kBins];
 shared uint s_gsum, s_gn;
-shared uint s_more[8];   // (P4's counters, kCntBounceMore on: the words after the histograms')
+shared uint s_more[16];   // (P4's counters, kCntBounceMore on: the words after the histograms')
 
 vec3 world_of(ivec2 g, float depth) {
     const vec2 uv = (vec2(g) + 0.5) / vec2(pt.size.xy);
@@ -414,7 +416,7 @@ vec3 specular_ray(vec3 from, vec3 N, vec3 V, float rough, vec3 f0, ivec2 g, floa
 void main() {
     const uint lid = gl_LocalInvocationIndex;
     if (lid < 32u) s_cnt[lid] = 0u;
-    if (lid < 8u) s_more[lid] = 0u;
+    if (lid < 16u) s_more[lid] = 0u;
     for (uint i = lid; i < uint(kClasses * kBins); i += 64u) s_hist[i] = 0u;
     for (uint i = lid; i < uint(kBins); i += 64u) s_amb[i] = 0u, s_cubeh[i] = 0u;
     if (lid == 0u) s_gsum = 0u, s_gn = 0u;
@@ -426,6 +428,7 @@ void main() {
         const float d = texelFetch(scene_depth, g, 0).r;
         const int view = pt.size.w;
         const bool picture = pt.size.z == 1 && (pt.frame.z & 2) != 0;
+        const int cur_plane = (pt.frame.w & 1) == 0 ? 1 : 5, prev_plane = 6 - cur_plane;   // (the surface stamps: this frame's plane and the frame before's)
         if (d > 0.999) atomicAdd(s_cnt[kCntFar3], 1u);
         if (d > 0.9999) atomicAdd(s_cnt[kCntFar4], 1u);
         if (d >= 1.0) {
@@ -436,6 +439,7 @@ void main() {
                 imageStore(scene, g, vec4(pow(sky_radiance(dir), vec3(1.0 / 2.2)), 1.0));
             }
             if (picture) imageStore(accum, g, vec4(0.0));
+            if (pt.mover.x > 0.0) imageStore(accum, g + ivec2(cur_plane * pt.size.x, 0), vec4(0.0));
         } else {
             const vec4 sp = texelFetch(guide_specular, g, 0);
             const uint flags = uint(sp.a * 255.0 + 0.5);
@@ -459,6 +463,7 @@ void main() {
             }
             if (view == 1) imageStore(scene, g, vec4(cover_colour(cover), 1.0));
             if (!full) {
+                if (pt.mover.x > 0.0) imageStore(accum, g + ivec2(cur_plane * pt.size.x, 0), vec4(0.0));
                 if (picture) imageStore(accum, g, vec4(0.0));   // (not ours: the game's colour stays, and the pixel's memory restarts when it is covered again)
                 if (view == 4) imageStore(scene, g, vec4(0.0, 0.0, 0.0, 1.0));
             } else {
@@ -481,6 +486,30 @@ void main() {
                     const float phi = 6.2831853 * xi.y, r = tan(pt.sun.w) * sqrt(xi.x);
                     vis = escapes(from, normalize(L + t * (r * cos(phi)) + b * (r * sin(phi)))) ? 1.0 : 0.0;
                     atomicAdd(s_cnt[kCntPaths], 1u);
+                }
+                if (pt.mover.x > 0.0) {
+                    // D0: where this pixel's surface was in the frame before (the game's own matrices, jitter included, through the world place), and whether it was the same surface there
+                    imageStore(accum, g + ivec2(cur_plane * pt.size.x, 0), vec4(dist, N.xy, luma(albedo)));
+                    const vec4 pc = pt.prev_view_proj * vec4(P, 1.0);
+                    vec2 shift = vec2(0.0);
+                    bool same_surface = false;
+                    if (pc.w > 1e-6) {
+                        const vec2 uvp = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - 0.5 * pc.y / pc.w) * vec2(pt.size.xy);
+                        const ivec2 pg = ivec2(floor(uvp));
+                        if (all(greaterThanEqual(pg, ivec2(0))) && all(lessThan(pg, pt.size.xy))) {
+                            atomicAdd(s_more[kCntMotionOn - kCntBounceMore], 1u);
+                            const vec4 ps = imageLoad(accum, pg + ivec2(prev_plane * pt.size.x, 0));
+                            const float expect = length(P - pt.prev_eye.xyz);
+                            same_surface = ps.x > 0.0 && abs(ps.x - expect) <= pt.prev_eye.w * expect && length(N.xy - ps.yz) <= 0.2 && abs(luma(albedo) - ps.w) <= 0.12;
+                            shift = uvp - (vec2(g) + 0.5);
+                            if (same_surface) atomicAdd(s_more[kCntMotionOk - kCntBounceMore], 1u);
+                            if (dot(shift, shift) > 0.25) {
+                                atomicAdd(s_more[kCntMotionMoved - kCntBounceMore], 1u);
+                                atomicAdd(s_more[kCntMotionShift - kCntBounceMore], uint(min(length(shift), 4000.0) * 16.0));
+                            }
+                        }
+                    }
+                    if (view == 11) imageStore(scene, g, vec4(clamp(0.5 + shift / 32.0, 0.0, 1.0), same_surface ? 1.0 : 0.0, 1.0));   // (grey 0.5: no motion, 32 texels a full step; blue: the same surface in the frame before)
                 }
                 const vec3 sun_term = albedo * pt.sun_col.rgb * (n_dot_l / kPi);   // (the game's own sun term in the light block's units, before the factor)
                 if (n_dot_l > kLitMin) {
@@ -574,7 +603,7 @@ void main() {
                             uint n = pt.frame.x == 0 || old.a <= 0.0 ? 0u : uint(old.a + 0.5);
                             if (pt.mover.x > 0.0) {
                                 // the per-pixel reset: what the pixel shows now against what its history was of
-                                const ivec2 plane_a = g + ivec2(pt.size.x, 0), plane_b = g + ivec2(2 * pt.size.x, 0);
+                                const ivec2 plane_a = g + ivec2(prev_plane * pt.size.x, 0), plane_b = g + ivec2(2 * pt.size.x, 0);
                                 const vec4 was = imageLoad(accum, plane_a), then = imageLoad(accum, plane_b);
                                 const float game_now = luma(imageLoad(scene, g).rgb), albedo_now = luma(albedo);
                                 bool restart = false;
@@ -593,7 +622,6 @@ void main() {
                                         else if (changed && n > uint(pt.mover.y)) n = uint(pt.mover.y), atomicAdd(counts.c[kCntLumaShort], 1u);
                                     }
                                 }
-                                imageStore(accum, plane_a, vec4(dist, N.xy, albedo_now));
                                 imageStore(accum, plane_b, vec4(restart ? 1.0 : 0.0, game_now, 0.0, 0.0));
                             }
                             const uint n_new = min(n + 1u, uint(pt.frame.y));
@@ -618,7 +646,7 @@ void main() {
     memoryBarrierShared();
     barrier();
     if (lid < 32u && s_cnt[lid] != 0u) atomicAdd(counts.c[lid], s_cnt[lid]);
-    if (lid < 8u && s_more[lid] != 0u) atomicAdd(counts.c[kCntBounceMore + lid], s_more[lid]);
+    if (lid < 16u && s_more[lid] != 0u) atomicAdd(counts.c[kCntBounceMore + lid], s_more[lid]);
     for (uint i = lid; i < uint(kClasses * kBins); i += 64u)
         if (s_hist[i] != 0u) atomicAdd(counts.c[kHistAt + i], s_hist[i]);
     for (uint i = lid; i < uint(kBins); i += 64u) {

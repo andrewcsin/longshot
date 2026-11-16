@@ -36,9 +36,18 @@ int main() {
                                    pt::live_word(l, "lightgain=3") && l.light_gain == 3.0f);
     CHECK("the signals' views", pt::view_from("diffuse") == pt::View::kDiffuse && pt::view_from("specular") == pt::View::kSpecular && pt::view_from("distance") == pt::View::kDistance &&
                                   pt::view_from("specalbedo") == pt::View::kSpecAlbedo && pt::view_from("diffalbedo") == pt::View::kDiffAlbedo && pt::view_from("nonsense") == pt::View::kNone &&
-                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::kPlanes == 5 && pt::kPlaneSpecular == pt::kPlanes - 1);
+                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::view_from("motion") == pt::View::kMotion && pt::kPlanes == 6 && pt::kPlaneSpecular < pt::kPlanes && pt::kPlaneStampB == pt::kPlanes - 1);
     CHECK("the bounces' words", l.depth == 3 && l.spec && l.rr_min == 0.1f && l.spec_rough == 0.4f && pt::live_word(l, "depth=99") && l.depth == 8 && pt::live_word(l, "depth=1") && l.depth == 1 &&
                                   pt::live_word(l, "rrmin=0.5") && l.rr_min == 0.5f && pt::live_word(l, "rrmin=0") && l.rr_min == 0.5f && pt::live_word(l, "spec=0") && !l.spec && pt::live_word(l, "specrough=0.2") && l.spec_rough == 0.2f);
+    {
+        pt::Camera a, b;
+        a.width = b.width = 100, a.height = b.height = 100, a.view[0] = b.view[0] = 1.0f;
+        b.view[3] = 2.0f;
+        CHECK("a camera that moved: a reset, unless the history is carried", pt::camera_moved(a, b) && pt::reset_between(a, b, false) == pt::Reset::kCamera && pt::reset_between(a, b, false, false) == pt::Reset::kNone);
+        b.sun[0] = 1.0f;
+        CHECK("a moved camera does not hide the sun's change", pt::reset_between(a, b, false, false) == pt::Reset::kSun && pt::reset_between(a, b, true, false) == pt::Reset::kAsked);
+    }
+    CHECK("the motion's tolerance word", l.motion_dist == 0.03f && pt::live_word(l, "motiondist=0.1") && l.motion_dist == 0.1f);
     CHECK("the per-pixel reset is on, with its words", l.movers && l.move_keep == 8 && pt::live_word(l, "movers=0") && !l.movers && pt::live_word(l, "movekeep=99999") && l.move_keep == 1024 &&
                                                           pt::live_word(l, "moveluma=0.5") && l.move_luma == 0.5f && pt::live_word(l, "movedist=7") && l.move_dist == 0.01f);
     CHECK("the bounce's words", pt::live_word(l, "bounce=1") && l.bounce && pt::live_word(l, "bouncegain=2") && l.bounce_gain == 2.0f && pt::live_word(l, "bounceamb=0.5") && l.bounce_ambient == 0.5f &&

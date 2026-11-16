@@ -145,9 +145,11 @@ struct Frame {
     float bias[4], stop[4], lunit[4];
     int32_t lights[4];
     float hit[4], bounce[4], more[4], mover[4];
+    float prev_view_proj[16];
+    float prev_eye[4];
 };
 static_assert(sizeof(Frame) <= kFrameBytes);
-static_assert(sizeof(Frame) == 304, "rt_pt.comp's block");
+static_assert(sizeof(Frame) == 384, "rt_pt.comp's block");
 
 struct State {
     std::mutex mu;
@@ -191,7 +193,9 @@ struct State {
     uint32_t slot_now = 0;
     // the accumulation
     pol::Camera cam;
-    bool have_cam = false, need_clear = true, sun_dir_known = false;
+    bool have_cam = false, need_clear = true, sun_dir_known = false, camera_moved = false;
+    uint64_t cam_frame = 0;   // (the frame k.cam is of)
+    float prev_eye[3]{};
     uint32_t since_reset = 0, acc_frames = 0, held = 0;
     uint32_t resets[6]{};
     // the log
@@ -475,7 +479,7 @@ void read_log(State& k, uint64_t now) {
     s.sun_known = k.light.known && k.sun_dir_known;
     for (int i = 0; i < 3; i++) s.sun_colour[i] = k.light.sun[i], s.ambient[i] = k.light.sky[i], s.ground[i] = k.light.ground[i];
     s.ambient_scale = k.light.ambient_scale, s.lights = k.live.lights, s.cands = k.live.cands, s.game_lamps = k.game_lamps, s.grid_lights = k.grid_lights, s.di_aside = k.di_aside, s.grid = k.lights_grid, s.list = k.lights_list;
-    s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.camera_moved = k.camera_moved, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -632,7 +636,10 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     k.live.reset = false;
     if (why != pol::Reset::kNone) k.since_reset = 0, k.acc_frames = 0, k.need_clear = true, k.resets[static_cast<int>(why)]++;
     else k.since_reset++;
-    k.cam = cam, k.have_cam = true;
+    k.camera_moved = k.have_cam && pol::camera_moved(k.cam, cam);
+    const bool consecutive = k.have_cam && k.cam_frame + 1 == now;
+    for (int i = 0; i < 3; i++) k.prev_eye[i] = consecutive ? k.cam.eye[i] : cam.eye[i];
+    k.cam = cam, k.have_cam = true, k.cam_frame = now;
     const bool show = k.live.mode == pol::Mode::kSun && pol::shows(k.since_reset, k.live.settle);
     if (k.live.mode == pol::Mode::kSun && !show) k.held++;
     const bool first_picture = show && k.need_clear;
@@ -673,6 +680,9 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         fr.hit[0] = use_hit ? static_cast<float>(k.live.hit) : 0.0f, fr.hit[1] = static_cast<float>(k.live.hit_steps), fr.hit[2] = k.live.hit_lod, fr.hit[3] = static_cast<float>(bindless::capacity());
         fr.bounce[0] = use_bounce ? 1.0f : 0.0f, fr.bounce[1] = 2.0f / (std::max(std::fabs(v.proj[5]), 1e-3f) * static_cast<float>(v.height)), fr.bounce[2] = 300.0f, fr.bounce[3] = 1.0f;
         fr.more[0] = use_bounce ? static_cast<float>(k.live.depth) : 1.0f, fr.more[1] = k.live.rr_min, fr.more[2] = k.live.spec ? 1.0f : 0.0f, fr.more[3] = k.live.spec_rough;
+        std::memcpy(fr.prev_view_proj, v.prev_view_proj, sizeof fr.prev_view_proj);
+        for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
+        fr.prev_eye[3] = k.live.motion_dist;
         fr.mover[0] = k.live.movers ? 1.0f : 0.0f, fr.mover[1] = static_cast<float>(k.live.move_keep), fr.mover[2] = k.live.move_luma, fr.mover[3] = k.live.move_dist;
         fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = k.live.cap, fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
         const uint32_t fslot = static_cast<uint32_t>(now % kFrameSlots);

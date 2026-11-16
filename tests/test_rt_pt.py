@@ -65,9 +65,9 @@ def main():
     need("const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;" in main_cs and "kLo = -16.0f, kStep = 0.25f, kLitMin = 0.3f;" in policy and "kLumaScale = 8.0f, kLumaMax = 16.0f;" in policy,
          "the bins' range, the lit threshold and the luminance's fixed point")
     need("const float kLo = -16.0, kStep = 0.25, kAverage = 0.9;" in median and "kAverage = 0.9f" in policy and "exp2(kAverage * log2(factor) + (1.0 - kAverage) * log2(measured))" in median, "the median pass's average is the policy's")
-    need("kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u,\n                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u;" in main_cs and
+    need("kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u,\n                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u, kCntMotionOn = 618u, kCntMotionOk = 619u, kCntMotionMoved = 620u, kCntMotionShift = 621u;" in main_cs and
          "kCntFar3 = 14u, kCntFar4 = 15u" in main_cs, "the pass's counters' words")
-    need("kCntLightRays = 20," in policy and "kCntGameLuma = 27, kCntGameN = 28," in policy and "kCntHitRecord = 29, kCntHitTexture = 30, kCntHitMean = 31," in policy and "kAmbHistAt = kHistAt + kClasses * kBins" in policy and "kCntWords == 618" in policy, "the policy's P2 words")
+    need("kCntLightRays = 20," in policy and "kCntGameLuma = 27, kCntGameN = 28," in policy and "kCntHitRecord = 29, kCntHitTexture = 30, kCntHitMean = 31," in policy and "kAmbHistAt = kHistAt + kClasses * kBins" in policy and "kCntWords == 622" in policy, "the policy's P2 words")
     for text in ("kCntPixels = 0,", "kCntSky,", "kCntNone,", "kCntShading,", "kCntFull,", "kCntClass0, kCntClass1, kCntClass2, kCntClass3,", "kCntLit,", "kCntShadowed,", "kCntWritten,", "kCntPaths,", "kCntSkyHit,",
                  "kCntFogBefore = 16", "kHistAt = 32,", "kCntMoved = kCubeHistAt + kBins,"):
         need(text in policy, "the policy's words: " + text)
@@ -83,8 +83,8 @@ def main():
 
     # 2. the block and the writes
     block = main_cs[main_cs.index("uniform PtFrame {"):main_cs.index("} pt;")]
-    need(block.count("mat4") == 1 and block.count("vec4") == 15 and block.count("ivec4") == 3, "the pass's block: a matrix, twelve vectors, three integer vectors (304 bytes)")
-    need("static_assert(sizeof(Frame) == 304" in host and "float inv_view_proj[16];" in function(host, "struct Frame {") and "float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];" in function(host, "struct Frame {") and
+    need(block.count("mat4") == 2 and block.count("vec4") == 16 and block.count("ivec4") == 3, "the pass's block: two matrices, thirteen vectors, three integer vectors (384 bytes)")
+    need("static_assert(sizeof(Frame) == 384" in host and "float inv_view_proj[16];" in function(host, "struct Frame {") and "float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];" in function(host, "struct Frame {") and
          "int32_t size[4], frame[4];" in function(host, "struct Frame {") and "float bias[4], stop[4], lunit[4];" in function(host, "struct Frame {") and "int32_t lights[4];" in function(host, "struct Frame {") and "float hit[4], bounce[4], more[4], mover[4];" in function(host, "struct Frame {"), "the host's block is the shader's")
     need("kMaxWrites = 24, kMaxBuffers = 16" in host and "bool overflow = false;" in host and "if (w.overflow) return;" in function(host, "void run(") and "if (!w.overflow)" in host, "a push past the writes' arrays is refused")
     # (the main pass: 11 writes, 13 with the cut-outs' tables; buffers 3 + 2; both under the arrays)
@@ -132,11 +132,13 @@ def main():
     need("rt_pt" not in scene.replace("opts.rt_pt", "") and "path::" not in scene and scene.count("opts.rt_pt") == 1 and "(opts.rt_pt ? kPath : 0);   // (ours, not #727's" in scene,
          "vk_rt_scene.cpp: the row's bit is one marked word in mode() (the gate is rt_di::gate's, which leaves bit 64 as it is)")
     need("vec3 sky_and_bounces(" in main_cs and "vec3 specular_ray(" in main_cs and "bool nearest_hit(" in main_cs and "square(g, 80u + uint(k)).x >= chance" in main_cs and "weight /= chance;" in main_cs and
-         "k < int(pt.more.x)" in main_cs and "shared uint s_more[8];" in main_cs, "P4: the chain with its Russian roulette, the specular ray")
-    need("kPlanes = 5" in policy and "static_cast<uint32_t>(pol::kPlanes) * width" in host and "g + ivec2(3 * pt.size.x, 0), vec4(diff, diff_t)" in main_cs and "g + ivec2(4 * pt.size.x, 0), vec4(spec / spec_albedo, spec_t)" in main_cs and
+         "k < int(pt.more.x)" in main_cs and "shared uint s_more[16];" in main_cs, "P4: the chain with its Russian roulette, the specular ray")
+    need("kPlanes = 6" in policy and "static_cast<uint32_t>(pol::kPlanes) * width" in host and "g + ivec2(3 * pt.size.x, 0), vec4(diff, diff_t)" in main_cs and "g + ivec2(4 * pt.size.x, 0), vec4(spec / spec_albedo, spec_t)" in main_cs and
          "vec3 specular_albedo(" in main_cs and "const vec3 colour = albedo * diff + spec;" in main_cs and "kPlaneDiffuse = 3, kPlaneSpecular = 4" in policy, "P5: the diffuse and specular signals, apart, in the accumulation image's planes 3 and 4")
     for view in ("diffuse", "specular", "distance", "specalbedo", "diffalbedo"):
         need('"%s"' % view in policy, "P5: the view " + view)
+    need("pt.prev_view_proj * vec4(P, 1.0)" in main_cs and "float prev_view_proj[16];" in function(host, "struct Frame {") and "float prev_eye[4];" in function(host, "struct Frame {") and "std::memcpy(fr.prev_view_proj, v.prev_view_proj" in host and
+         "view == 11" in main_cs and '"motion"' in policy, "D0: the frame before's matrix through the world place, the motion view, the stamps of both frames")
     menu = read(VK / "vk_menu.cpp")
     row = re.search(r'\{TAB_GRAPHICS, "Ray tracing: path-traced \(preview\)", &opts\.rt_pt, 0, 1, 1, tx_onoff,.*?nullptr, (\w+), (\w+)\}', menu, re.S)
     need(row and row.group(1) == "true" and row.group(2) == "true" and menu.count("&opts.rt_pt") == 1, "the row: Off / On, read once (a restart), the preset leaves it alone")

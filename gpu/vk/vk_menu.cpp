@@ -4116,13 +4116,13 @@ void draw_debug_warning(ui::Ctx& c) {
     c.d->AddRectFilled(a, ImVec2(b.x, a.y + 48 * s), ui::kBanner);
     ui::text_mid_centre(c, c.f.heading, 23 * s, (a.x + b.x) * .5f, a.y + 24 * s, ui::kBannerInk, "Enable Debug Tools?");
     ui::para(c, c.f.body, 18 * s, a + ImVec2(24 * s, 62 * s), ui::kInk,
-             "Debug tools can change your progress. Use a backup save. You can turn off autosave without enabling Debug tools. "
-             "Choose Autosave Off below to enable Debug tools and turn off autosave together.", width - 48 * s);
-    const char* labels[] = {"Cancel", "Enable", "Autosave Off"};
-    const float half = (width - 72 * s) / 3;
-    for (int i = 0; i < 3; ++i) {
-        const ImVec2 p(a.x + 24 * s + i * (half + 12 * s), b.y - 66 * s);
-        const ImVec2 q = p + ImVec2(half, 42 * s);
+             "Debug tools can change your progress. Use a backup save. Enabling Debug tools turns off autosave. "
+             "You can turn it back on in the Debug tab.", width - 48 * s);
+    const char* labels[] = {"Cancel", "Enable Debug Tools"};
+    const float button_w = (width - 60 * s) / 2;
+    for (int i = 0; i < 2; ++i) {
+        const ImVec2 p(a.x + 24 * s + i * (button_w + 12 * s), b.y - 66 * s);
+        const ImVec2 q = p + ImVec2(button_w, 42 * s);
         ui::button(c, p, q, labels[i], i == debug_warning_choice);
         hits.add(p.x, p.y, q.x, q.y, menu_hit::kButton, i);
     }
@@ -5514,10 +5514,10 @@ void menu_tick() {
         if (open_now.load()) refresh_mics();   // (the microphones as they are now)
     }
     if (open_now.load() && debug_warning) {
-        if (press[3] || press[4]) debug_warning_choice = (debug_warning_choice + (press[3] ? 2 : 1)) % 3, changed = true;
+        if (press[3] || press[4]) debug_warning_choice = 1 - debug_warning_choice, changed = true;
         if (mouse) {
             const auto hit = hits.at((float)mx, (float)my);
-            if (hit.part == menu_hit::kButton && hit.index >= 0 && hit.index < 3 && (moved || ptr.pressed)) {
+            if (hit.part == menu_hit::kButton && hit.index >= 0 && hit.index < 2 && (moved || ptr.pressed)) {
                 debug_warning_choice = hit.index;
                 changed = true;
                 if (ptr.pressed & HOS_MOUSE_LEFT) press[7] = true;
@@ -5527,7 +5527,7 @@ void menu_tick() {
         if (press[5] || press[7]) {
             if (!press[5] && debug_warning_choice != 0) {
                 opts.debug_tools = 1;
-                if (debug_warning_choice == 2) opts.transition_autosave = 0;
+                opts.transition_autosave = 0;
                 sync_transition_autosave();
                 save();
             }

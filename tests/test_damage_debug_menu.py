@@ -67,8 +67,48 @@ bool model_shown(bool available) { return available; }
     for name in ("void sync_transition_autosave(", "int menu_transition_autosave("):
         source += block(menu, name) + '\n'
     source += menu[menu.index("struct DebugGroup {"):menu.index("/// (longshot) The Debug tab's rows from top down")]
+    warning = block(menu, "if (open_now.load() && debug_warning) {")
+    source += '''
+std::atomic<bool> open_now{true};
+bool debug_warning = true, changed = false, mouse = false, moved = false;
+int debug_warning_choice = 0, mx = 0, my = 0, saves = 0;
+bool press[8]{};
+struct { int pressed; } ptr{};
+enum { HOS_MOUSE_LEFT = 1, HOS_MOUSE_RIGHT = 2 };
+namespace menu_hit { constexpr int kButton = 1; }
+struct {
+    struct Hit { int part, index; } hit{};
+    Hit at(float, float) const { return hit; }
+} hits;
+void save() { ++saves; }
+void warning_input() {
+''' + warning + '''
+}
+'''
     source += r'''
 int main() {
+    opts.debug_tools = 0;
+    opts.transition_autosave = 1;
+    sync_transition_autosave();
+    press[7] = true;
+    warning_input();
+    assert(!debug_warning && opts.debug_tools == 0 && menu_transition_autosave() == 1 && saves == 0);
+    press[7] = false;
+    debug_warning = true;
+    press[4] = true;
+    warning_input();
+    assert(debug_warning_choice == 1);
+    warning_input();
+    assert(debug_warning_choice == 0);
+    press[4] = false;
+    press[3] = true;
+    warning_input();
+    assert(debug_warning_choice == 1);
+    press[3] = false;
+    press[7] = true;
+    warning_input();
+    assert(!debug_warning && opts.debug_tools == 1 && opts.transition_autosave == 0);
+    assert(menu_transition_autosave() == 0 && saves == 1);
     int order[64], dev, heading;
     const char* expected[] = {"Debug tools", "Autosave:", "Heart protection", "Damage taken", "No-clip flight",
         "Movement speed", "Switch age", "Inventory", "Teleport", "Mark position", "Return to mark",
@@ -117,7 +157,7 @@ int main() {
         cpp.write_text(source, encoding="utf-8")
         subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-    print("PASS: Debug Player order, visibility, choices, default and keyboard traversal")
+    print("PASS: Debug navigation, visibility, and autosave behavior when enabling or cancelling")
 
 
 if __name__ == "__main__":

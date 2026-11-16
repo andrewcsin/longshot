@@ -120,8 +120,23 @@ typedef struct {
     uint64_t deadline;                        // save events only; monotonic local deadline
     uint8_t transfer[16];                     // scoped cancellation, never another application's event
     EventTarget target[COOP_MAX_MEMBERS + 1];
+    uint64_t queued_ms;                       // chat only: when it was first queued, on the events' clock (CoopSess.event_now)
+    char name[COOP_MAX_MEMBERS + 1][COOP_NAME_MAX + 1];   // chat only: each recipient's name when it was queued
     uint8_t bytes[COOP_EVENT_MAX];
 } EventOut;
+// A chat line queued for a member whose session then ended (the relay dropped the player, which joined again as a new session of the same member id)
+// before the line was acknowledged is kept, and queued for the member's next session: the same member id and name, bound by the consent owner,
+// within CHAT_CARRY_MS (the relay keeps a dropped member's id for that long: it is the same player's) of the line first being queued, at most
+// CHAT_CARRY_LINES lines in all, the oldest going first. Chat only: every other kind, and a chat line whose consent is revoked, is given up with the
+// session as before. docs/coop.md, "Reliable events".
+enum { CHAT_CARRY_MS = 60000, CHAT_CARRY_LINES = 4, CHAT_CARRY_BYTES = 256 };
+typedef struct {
+    uint64_t event, queued_ms, session;   // the id of the event it was (the lines keep their order), when it was first queued, the session it was queued for (gone)
+    uint16_t len;
+    uint8_t id;                           // the member it was queued for
+    char name[COOP_NAME_MAX + 1];
+    uint8_t bytes[CHAT_CARRY_BYTES];
+} ChatCarry;
 typedef struct {
     uint64_t session, id, high, ack_at, epoch, consent_epoch;
     uint16_t len, parts;
@@ -199,6 +214,9 @@ struct CoopSess {
     EventIn event_in[COOP_MAX_MEMBERS + 1];
     uint64_t event_next_send;
     unsigned event_turn;
+    ChatCarry chat_carry[CHAT_CARRY_LINES];    // the kept lines, the oldest first (under lock)
+    unsigned n_chat_carry;
+    uint64_t event_now;                        // the clock of the last events_tick, which tells the age of a kept line wherever the call that needs it comes from (under lock)
 
     // ---- the stepping thread's
     CoopState state;
@@ -782,6 +800,51 @@ int coop_sess_member_present(CoopSess *s, int member) {
     return ok;
 }
 
+// ---- a chat line across a rejoin (CHAT_CARRY_MS): these hold s->lock
+
+static const CoopPeer *view_peer(const CoopSess *s, int id) {
+    for (int i = 0; i < s->view.n; i++)
+        if (s->view.member[i].id == id) return &s->view.member[i];
+    return NULL;
+}
+// Whether member id is gone from the published view, or has another session than session
+static int departed_in_view(const CoopSess *s, int id, uint64_t session) {
+    const CoopPeer *p = view_peer(s, id);
+    return !p || p->session != session;
+}
+static uint64_t event_age(uint64_t now, uint64_t then) { return now > then ? now - then : 0; }
+
+// The line of event e, queued for member id, is kept for the member's next session instead of being given up: 1 when it was (the oldest kept line
+// is given up and counted for it when all CHAT_CARRY_LINES places were taken), 0 when it is too old, is no chat line or is older than every kept one.
+static int chat_carry_push(CoopSess *s, const EventOut *e, int id) {
+    if (e->kind != COOP_K_CHAT || e->len > CHAT_CARRY_BYTES || event_age(s->event_now, e->queued_ms) >= CHAT_CARRY_MS) return 0;
+    ChatCarry c = {.event = e->id, .queued_ms = e->queued_ms, .session = e->target[id].session, .len = e->len, .id = (uint8_t)id};
+    copy_str(c.name, sizeof c.name, e->name[id]);
+    memcpy(c.bytes, e->bytes, e->len);
+    unsigned at = s->n_chat_carry;
+    while (at && s->chat_carry[at - 1].event > c.event) at--;   // (in the order the lines were queued)
+    if (s->n_chat_carry == CHAT_CARRY_LINES) {
+        if (!at) return 0;
+        s->n_event_given_up++;
+        memmove(&s->chat_carry[0], &s->chat_carry[1], sizeof(ChatCarry) * (CHAT_CARRY_LINES - 1));
+        s->n_chat_carry--, at--;
+    }
+    memmove(&s->chat_carry[at + 1], &s->chat_carry[at], sizeof(ChatCarry) * (s->n_chat_carry - at));
+    s->chat_carry[at] = c;
+    s->n_chat_carry++;
+    return 1;
+}
+
+// The delivery of event e to member id ends: the member's session is not the one the event was queued for (departed: it is gone from the roster or
+// listed with another), or it is no longer bound to this player. Given up and counted, except a chat line whose member departed: kept for its next
+// session (chat_carry_push), counted if it is never delivered.
+static void event_retire(CoopSess *s, EventOut *e, int id, int departed) {
+    EventTarget *t = &e->target[id];
+    if (!t->session) return;
+    if (departed && chat_carry_push(s, e, id)) t->session = 0;
+    else event_drop_target(s, t);
+}
+
 void coop_sess_presence_members(CoopSess *s, const CoopView *view, uint32_t members) {
     coop_lock(&s->lock);
     if (view && (view->version != s->view.version || view->session != s->view.session)) {
@@ -805,7 +868,7 @@ void coop_sess_presence_members(CoopSess *s, const CoopView *view, uint32_t memb
         if (!presentation_kind(e->kind)) continue;
         int any = 0;
         for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
-            if (!bound_locked(s, id, e->kind)) event_drop_target(s, &e->target[id]);
+            if (!bound_locked(s, id, e->kind)) event_retire(s, e, id, departed_in_view(s, id, e->target[id].session));
             any |= e->target[id].session != 0;
         }
         if (!any) e->id = 0;
@@ -839,7 +902,7 @@ void coop_sess_accept_members(CoopSess *s, const CoopView *view, uint32_t member
         if (save_kind(e->kind)) continue;
         int any = 0;
         for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
-            if (!bound_locked(s, id, e->kind)) event_drop_target(s, &e->target[id]);
+            if (!bound_locked(s, id, e->kind)) event_retire(s, e, id, departed_in_view(s, id, e->target[id].session));
             any |= e->target[id].session != 0;
         }
         if (!any) e->id = 0;
@@ -891,6 +954,8 @@ static void events_reset(CoopSess *s) {
         event_out_discard(s, &s->event_out[i]);
         memset(s->event_out[i].target, 0, sizeof s->event_out[i].target);
     }
+    s->n_event_given_up += s->n_chat_carry;   // (a line kept for a member's next session is cancelled with the rest: a new local session, or leaving)
+    s->n_chat_carry = 0;
     coop_unlock(&s->lock);
     // No payload clearing: lengths/ids make the old storage unreachable.
     for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
@@ -917,10 +982,8 @@ int coop_sess_on_save_event(CoopSess *s, uint8_t kind, CoopEventFn fn, void *use
     return 1;
 }
 
-static int enqueue_event(CoopSess *s, int member, uint8_t kind, const uint8_t transfer[16], uint64_t deadline, const void *bytes, size_t n) {
-    if (!coop_event_kind(kind) || n > COOP_EVENT_MAX || (n && !bytes) || member < 0 ||
-        (member > COOP_MAX_MEMBERS && member != COOP_DST_ALL)) return COOP_EVENT_INVALID;
-    coop_lock(&s->lock);
+// s->lock held. member and kind are valid (enqueue_event checks them).
+static int enqueue_event_locked(CoopSess *s, int member, uint8_t kind, const uint8_t transfer[16], uint64_t deadline, const void *bytes, size_t n) {
     if (save_kind(kind)) {
         unsigned saves = 0;
         for (int i = 0; i < COOP_EVENT_SLOTS; i++) {
@@ -929,11 +992,9 @@ static int enqueue_event(CoopSess *s, int member, uint8_t kind, const uint8_t tr
             saves += save_kind(e->kind);
             /* At most one data chunk per recipient; never jump the current FIFO.
                Do not enqueue a new data event ahead of ordinary work. */
-            if (kind == COOP_K_SAVE_CHUNK && (!save_kind(e->kind) || (e->kind == kind && e->target[member].session))) {
-                coop_unlock(&s->lock); return COOP_EVENT_FULL;
-            }
+            if (kind == COOP_K_SAVE_CHUNK && (!save_kind(e->kind) || (e->kind == kind && e->target[member].session))) return COOP_EVENT_FULL;
         }
-        if (saves >= 2) { coop_unlock(&s->lock); return COOP_EVENT_FULL; }
+        if (saves >= 2) return COOP_EVENT_FULL;
     }
     uint64_t recipients[COOP_MAX_MEMBERS + 1] = {0};
     int any = 0;
@@ -952,10 +1013,26 @@ static int enqueue_event(CoopSess *s, int member, uint8_t kind, const uint8_t tr
             e->deadline = deadline;
             if (transfer) memcpy(e->transfer, transfer, 16); else memset(e->transfer, 0, 16);
             if (n) memcpy(e->bytes, bytes, n);
+            if (kind == COOP_K_CHAT) {   // (what a line kept for a returning member needs: when it was queued, and whom it was for)
+                e->queued_ms = s->event_now;
+                memset(e->name, 0, sizeof e->name);
+                for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
+                    const CoopPeer *p = recipients[id] ? view_peer(s, id) : NULL;
+                    if (p) copy_str(e->name[id], sizeof e->name[id], p->name);
+                }
+            }
             result = COOP_EVENT_QUEUED;
             break;
         }
     }
+    return result;
+}
+
+static int enqueue_event(CoopSess *s, int member, uint8_t kind, const uint8_t transfer[16], uint64_t deadline, const void *bytes, size_t n) {
+    if (!coop_event_kind(kind) || n > COOP_EVENT_MAX || (n && !bytes) || member < 0 ||
+        (member > COOP_MAX_MEMBERS && member != COOP_DST_ALL)) return COOP_EVENT_INVALID;
+    coop_lock(&s->lock);
+    const int result = enqueue_event_locked(s, member, kind, transfer, deadline, bytes, n);
     coop_unlock(&s->lock);
     return result;
 }
@@ -1073,6 +1150,36 @@ static int event_receive(CoopSess *s, int from, uint64_t session, uint8_t kind, 
     return 1;
 }
 
+// The lines kept for returning members (chat_carry_push), s->lock held: one whose time is over is given up and counted; one whose member is back, under
+// the same name and a session the consent owner has bound, is queued again for it as an event of its own (the new session knows nothing of the old one's
+// ids), with the age it had; a full queue is tried again at the next step.
+static void chat_carry_step(CoopSess *s, uint64_t now) {
+    for (unsigned i = 0; i < s->n_chat_carry;) {
+        ChatCarry *c = &s->chat_carry[i];
+        if (!c->queued_ms) c->queued_ms = now;   // (queued before the first step of the session: the clock was not known yet)
+        const CoopPeer *p = view_peer(s, c->id);
+        int done = 0;
+        if (event_age(now, c->queued_ms) >= CHAT_CARRY_MS) {
+            s->n_event_given_up++, done = 1;
+        } else if (p && p->session != c->session && !strcmp(p->name, c->name) && bound_locked(s, c->id, COOP_K_CHAT)) {
+            const int r = enqueue_event_locked(s, c->id, COOP_K_CHAT, NULL, 0, c->bytes, c->len);
+            if (r == COOP_EVENT_QUEUED) {
+                for (int k = 0; k < COOP_EVENT_SLOTS; k++)
+                    if (s->event_out[k].id == s->event_id) s->event_out[k].queued_ms = c->queued_ms;
+                done = 1;
+            } else if (r != COOP_EVENT_FULL) {
+                s->n_event_given_up++, done = 1;
+            }
+        }
+        if (done) {
+            memmove(c, c + 1, sizeof *c * (s->n_chat_carry - i - 1));
+            s->n_chat_carry--;
+        } else {
+            i++;
+        }
+    }
+}
+
 static void events_tick(CoopSess *s, uint64_t now) {
     if (s->state != COOP_JOINED) return;
     for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
@@ -1099,19 +1206,23 @@ static void events_tick(CoopSess *s, uint64_t now) {
     }
     // Drop departed recipients even when there is no send due. No new peer inherits queued events.
     coop_lock(&s->lock);
+    s->event_now = now;
     for (int i = 0; i < COOP_EVENT_SLOTS; i++) {
         EventOut *e = &s->event_out[i];
         if (!e->id) continue;
+        if (e->kind == COOP_K_CHAT && !e->queued_ms) e->queued_ms = now;   // (queued before the first step of the session: the clock was not known yet)
         if (e->deadline && now >= e->deadline) { event_out_discard(s, e); continue; }
         int any = 0;
         for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
             EventTarget *t = &e->target[id];
             const CoopMemberInfo *m = member_of(s, id);
-            if (!m || m->session != t->session || !bound_locked(s, id, e->kind)) event_drop_target(s, t);
+            if (!m || m->session != t->session) event_retire(s, e, id, 1);   // (the member left, or is listed with another session)
+            else if (!bound_locked(s, id, e->kind)) event_retire(s, e, id, 0);
             any |= t->session != 0;
         }
         if (!any) e->id = 0;
     }
+    chat_carry_step(s, now);
     uint8_t bytes[COOP_EVENT_HEAD + COOP_EVENT_PART];
     size_t n = 0;
     int dst = 0;

@@ -1,6 +1,8 @@
 """Game-free reliable session events over real sealed loopback datagrams and a simulated relay clock.
 No loss, 30 percent loss, reordering, duplicate/new envelopes, missing fragments, queue pressure,
-member departure, consent/session binding, codec rejection and concurrent callers. Linux runs use
+member departure, consent/session binding, codec rejection and concurrent callers; a chat line kept for a member
+who goes and comes back as a new session (the chat-* cases: kept, once, only chat, not after a revoked consent,
+a minute at most, the last four, not for another player's name, not past the local session). Linux runs use
 ASan/UBSan and a separate ThreadSanitizer build, as test_coop_session.py does.
 
 python -I -B tests/test_coop_events.py [--cc gcc] [--source-root path/to/other/source]
@@ -15,7 +17,8 @@ import tempfile
 RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("no-loss", "loss", "reorder", "parts", "duplicate", "queue", "acceptance", "codec", "threads",
-         "cancel", "cancel-accept", "reset-ack", "delayed-ack", "reaccept-step", "save-scope", "presence-scope", "counters", "routes")
+         "cancel", "cancel-accept", "reset-ack", "delayed-ack", "reaccept-step", "save-scope", "presence-scope", "counters", "routes",
+         "chat-rejoin", "chat-direct", "chat-kinds", "chat-revoked", "chat-age", "chat-bound", "chat-other", "chat-reset")
 
 
 def compile_fixture(cc, source, folder, tsan=False, mutation=None):

@@ -460,6 +460,181 @@ static void test_counters(void) {
     puts("PASS events: retry attempts, acknowledged success, cancellation/deadline/revoke/leave abandonment once, and complete stats line");
 }
 
+// ---- a chat line across a rejoin: queued for a member and not delivered when that member's session ended, it is queued again for the member's
+// next session (the same member id and name, bound by the consent owner) for CHAT_CARRY_MS and at most CHAT_CARRY_LINES lines; no other kind is
+
+static uint8_t chat_seen[16][8];
+static size_t chat_seen_n[16];
+static unsigned chat_count;
+static void receive_chat(int from, uint64_t session, uint64_t id, const uint8_t *bytes, size_t n, void *user) {
+    (void)user;
+    assert(from == 1 && session == 101 && id > last_id && n <= 8 && chat_count < 16);
+    memcpy(chat_seen[chat_count], bytes, n), chat_seen_n[chat_count++] = n;
+    last_id = id;
+}
+static CoopRoster bob_roster(unsigned members, uint64_t session, const char *name) {
+    CoopRoster r = {.n = (int)members, .m = {{.id = 1, .session = 101}, {.id = 2, .session = session}}};
+    snprintf(r.m[1].name, sizeof r.m[1].name, "%s", name);
+    return r;
+}
+static void chat_start(void) {   // a and b in a room, Bob (member 2, session 202) accepted by Alice, and the other way
+    assert(coop_sess_on_event(b, COOP_K_CHAT, receive_chat, NULL));
+    CoopRoster r = bob_roster(2, 202, "Bob");
+    apply_roster(a, &r), publish(a), grant(a, 1u << 2);
+}
+static void bob_leaves(void) {   // the relay dropped Bob: Alice's roster lists member 1 only
+    CoopRoster r = bob_roster(1, 202, "Bob");
+    apply_roster(a, &r), publish(a);
+    events_tick(a, clock_ms);
+}
+static void bob_returns(uint64_t session, const char *name) {   // a session of a member 2 named name: Alice's roster lists it, and nothing binds it yet
+    CoopRoster r = bob_roster(2, session, name);
+    apply_roster(a, &r), publish(a);
+}
+static void bob_game_rejoins(uint64_t session) {   // Bob's own game: a new session, which has accepted Alice
+    events_reset(b);
+    b->session = b->room_session = session;
+    CoopRoster r = bob_roster(2, session, "Bob");
+    snprintf(r.m[1].name, sizeof r.m[1].name, "%s", "Bob");
+    apply_roster(b, &r), publish(b), grant(b, 1u << 1);
+}
+static unsigned say_chat(const char *text) {
+    return (unsigned)coop_sess_send_event(a, 2, COOP_K_CHAT, text, strlen(text));
+}
+
+static void test_chat_rejoin(int direct) {
+    chat_start();
+    assert(say_chat("hello") == COOP_EVENT_QUEUED);
+    const uint64_t given = a->n_event_given_up;
+    if (!direct) {
+        bob_leaves();
+        assert(a->n_event_given_up == given && !queued());   // kept for Bob, no longer sent to a session that is gone
+        pump(2000, 0, 0);
+        assert(!chat_count);
+    }
+    bob_returns(303, "Bob");
+    pump(500, 0, 0);
+    assert(!chat_count && !queued() && a->n_event_given_up == given);   // nothing is queued for a session nobody has bound
+    bob_game_rejoins(303);
+    grant(a, 1u << 2);
+    pump(2000, 0, 0);
+    assert(chat_count == 1 && chat_seen_n[0] == 5 && !memcmp(chat_seen[0], "hello", 5) && !queued() && a->n_event_given_up == given);
+    pump(4000, 0, 0);
+    assert(chat_count == 1 && a->n_event_given_up == given);   // once
+    puts(direct ? "PASS events: a chat line queued for a member whose session changes is queued for the new session once Alice binds it"
+                : "PASS events: a chat line queued for a member who left and came back is queued for its new session, once, not given up");
+}
+
+static void test_chat_kinds(void) {
+    chat_start();
+    assert(coop_sess_on_event(b, COOP_K_HIT, receive_event, NULL));
+    expected_n = 5, expect_pattern = 1, memcpy(expected, "hello", 5);
+    assert(coop_sess_send_event(a, 2, COOP_K_TEST, "hello", 5) == COOP_EVENT_QUEUED);
+    assert(coop_sess_send_event(a, 2, COOP_K_HIT, "hello", 5) == COOP_EVENT_QUEUED);
+    assert(say_chat("hello") == COOP_EVENT_QUEUED);
+    const uint64_t given = a->n_event_given_up;
+    bob_leaves();
+    assert(a->n_event_given_up == given + 2);   // the two others are given up with the session, as before
+    bob_returns(303, "Bob");
+    bob_game_rejoins(303);
+    grant(a, 1u << 2);
+    pump(3000, 0, 0);
+    assert(chat_count == 1 && received == 0 && !queued() && a->n_event_given_up == given + 2);
+    puts("PASS events: only a chat line is kept for a member's next session: progress, hits and every other kind are given up with the old one");
+}
+
+static void test_chat_revoked(void) {
+    chat_start();
+    assert(say_chat("hello") == COOP_EVENT_QUEUED);
+    const uint64_t given = a->n_event_given_up;
+    grant(a, 0);   // Alice stops accepting Bob: the same session, no consent
+    assert(!queued() && a->n_event_given_up == given + 1);
+    bob_leaves();
+    bob_returns(303, "Bob");
+    bob_game_rejoins(303);
+    grant(a, 1u << 2);
+    pump(3000, 0, 0);
+    assert(!chat_count && a->n_event_given_up == given + 1);   // revoked consent cancels, and nothing comes back with the new session
+    puts("PASS events: a chat line is not kept when Alice revokes her consent: it is given up at once and a new session of Bob gets nothing of it");
+}
+
+static void test_chat_age(void) {
+    chat_start();
+    assert(say_chat("hello") == COOP_EVENT_QUEUED);
+    const uint64_t given = a->n_event_given_up;
+    bob_leaves();
+    clock_ms += CHAT_CARRY_MS + 1000;   // longer away than a line is kept
+    events_tick(a, clock_ms);
+    assert(a->n_event_given_up == given + 1);   // given up when its time runs out, once
+    bob_returns(303, "Bob");
+    bob_game_rejoins(303);
+    grant(a, 1u << 2);
+    pump(3000, 0, 0);
+    assert(!chat_count && !queued() && a->n_event_given_up == given + 1);
+    // and one that is back in time is delivered
+    assert(say_chat("again") == COOP_EVENT_QUEUED);
+    bob_leaves();
+    clock_ms += CHAT_CARRY_MS - 2000;
+    events_tick(a, clock_ms);
+    assert(a->n_event_given_up == given + 1);
+    bob_returns(404, "Bob");
+    bob_game_rejoins(404);
+    grant(a, 1u << 2);
+    pump(3000, 0, 0);
+    assert(chat_count == 1 && !memcmp(chat_seen[0], "again", 5) && a->n_event_given_up == given + 1);
+    puts("PASS events: a chat line is kept for a minute at most, and given up once when that is over");
+}
+
+static void test_chat_bound(void) {
+    chat_start();
+    char line[2] = {'0', 0};
+    for (int i = 0; i < 6; i++, line[0]++) assert(say_chat(line) == COOP_EVENT_QUEUED);
+    const uint64_t given = a->n_event_given_up;
+    bob_leaves();
+    assert(a->n_event_given_up == given + 2 && !queued());   // the two oldest are given up: the last CHAT_CARRY_LINES (4) are kept
+    bob_returns(303, "Bob");
+    bob_game_rejoins(303);
+    grant(a, 1u << 2);
+    pump(8000, 0, 0);
+    assert(chat_count == CHAT_CARRY_LINES && !queued() && a->n_event_given_up == given + 2);
+    for (unsigned i = 0; i < CHAT_CARRY_LINES; i++) assert(chat_seen_n[i] == 1 && chat_seen[i][0] == (uint8_t)('2' + i));   // in order, the newest four
+    puts("PASS events: at most the last four chat lines are kept, in order, and the older ones are given up");
+}
+
+static void test_chat_other(void) {
+    chat_start();
+    assert(say_chat("hello") == COOP_EVENT_QUEUED);
+    const uint64_t given = a->n_event_given_up;
+    bob_leaves();
+    bob_returns(404, "Mallory");   // another player has the member id, and Alice accepted it too
+    bob_game_rejoins(404);
+    grant(a, 1u << 2);
+    pump(3000, 0, 0);
+    assert(!chat_count && a->n_event_given_up == given);   // nothing is sent to it...
+    clock_ms += CHAT_CARRY_MS + 1000;
+    events_tick(a, clock_ms);
+    assert(a->n_event_given_up == given + 1);               // ...and the line is given up when its time is over
+    puts("PASS events: a chat line is not queued for another player who took the member id: only the same name gets it");
+}
+
+static void test_chat_reset(void) {
+    chat_start();
+    assert(say_chat("hello") == COOP_EVENT_QUEUED);
+    const uint64_t given = a->n_event_given_up;
+    bob_leaves();
+    assert(a->n_event_given_up == given);
+    events_reset(a);   // Alice's own session ends (a reconnect, leaving the room): outstanding delivery is cancelled, the kept line too
+    assert(a->n_event_given_up == given + 1);
+    events_reset(a);
+    assert(a->n_event_given_up == given + 1);
+    bob_returns(303, "Bob");
+    bob_game_rejoins(303);
+    grant(a, 1u << 2);
+    pump(3000, 0, 0);
+    assert(!chat_count && !queued());
+    puts("PASS events: Alice's own new session or leaving cancels a kept chat line too, once");
+}
+
 // ---- a message that comes by the relay and over a pair (coop_direct=on sends both while a pair is suspect)
 
 static unsigned stub_dups, stub_relay_only;
@@ -551,6 +726,14 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "presence-scope")) test_presence_scope();
     else if (!strcmp(argv[1], "counters")) test_counters();
     else if (!strcmp(argv[1], "routes")) test_routes();
+    else if (!strcmp(argv[1], "chat-rejoin")) test_chat_rejoin(0);
+    else if (!strcmp(argv[1], "chat-direct")) test_chat_rejoin(1);
+    else if (!strcmp(argv[1], "chat-kinds")) test_chat_kinds();
+    else if (!strcmp(argv[1], "chat-revoked")) test_chat_revoked();
+    else if (!strcmp(argv[1], "chat-age")) test_chat_age();
+    else if (!strcmp(argv[1], "chat-bound")) test_chat_bound();
+    else if (!strcmp(argv[1], "chat-other")) test_chat_other();
+    else if (!strcmp(argv[1], "chat-reset")) test_chat_reset();
     else assert(0);
     coop_sess_free(a), coop_sess_free(b), coop_udp_close(relay);
     return 0;

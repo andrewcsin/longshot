@@ -774,7 +774,8 @@ handler. It never dispatches an event through `coop_on_message`, nor lets an ord
   their separate bound. An event stuck at one recipient does not hold up delivery to the others or ordinary messages.
   The stats line counts repeated fragment-send attempts as **reliable retries**. **Events given up** counts
   unacknowledged recipient deliveries retired by leave/session/consent change, an explicit cancellation or a save
-  deadline, once each. Successful final ACKs do not count. These session-lifetime totals are not packet loss:
+  deadline, once each (a chat line kept for a returning member, below, is counted only if it is never delivered). Successful final
+  ACKs do not count. These session-lifetime totals are not packet loss:
   deliberate cancellations count too, and a still-pending ordinary event is not called lost.
 - Eight outgoing events fit; `COOP_EVENT_FULL` (-1) means none was queued. `COOP_EVENT_QUEUED` (1), `UNAVAILABLE` (0,
   no accepted recipient) and `INVALID` (-2, bad kind/size/destination or exhausted ids) are distinct. Never treat a
@@ -787,8 +788,17 @@ handler. It never dispatches an event through `coop_on_message`, nor lets an ord
   eventually passing and a handler registered at the receiver. Dispatch is at least once under that condition,
   without duplicates in that receiving session. The receiver remembers the highest delivered event id, not a
   time-limited replay window. Leaving, a new local session (including reconnect), or a recipient's departure,
-  changed session or revoked acceptance cancels outstanding delivery. There is no durable delivery across restarts.
-  Parts also name the recipient's session, so a new occupant of its member id cannot inherit an old event.
+  changed session or revoked acceptance cancels outstanding delivery, except for one kind of event (the next item). There is no durable
+  delivery across restarts. Parts also name the recipient's session, so a new occupant of its member id cannot inherit an old event.
+- **A chat line across a rejoin.** A player the relay dropped (15 s without a datagram: its game paused, its network down) joins again as a
+  new session of the same member id. A chat line queued for the old session and not acknowledged was retried until the session changed and then
+  given up, and its typist was told nothing. A `COOP_K_CHAT` event (no other kind: progress, hits and the rest are given up as above) whose
+  recipient's session ends this way is kept instead, and when the roster lists that member id again under the same name and a session the
+  consent owner has bound (accepted or present, as for any chat line) it is queued for it again as a new event, once. A line is kept for 60 s
+  from the time it was first queued (the relay keeps a dropped member's id for the same time, so within it the member id is the same player's)
+  and at most four lines are kept in all, the oldest given up first. A revoked acceptance (the same session, no consent), this player's
+  own new session or leaving, and a time that is over cancel a kept line as before; another name under the member id gets nothing. A kept
+  line is not counted as given up while it waits. The receiving game shows it as a new line when it arrives, for the usual 8 s.
 
 Callbacks run on the co-op thread and borrow the bytes only until they return. They must validate and copy bounded
 work for the game's own update, never write game state there. Check area/encounter generations, authority, the signed
@@ -801,7 +811,10 @@ a gameplay authority or protection against a trusted member lying.
 deterministic relay clock: loss, reordering, duplicated envelopes, full queues, departure, consent and fragmentation.
 Reset cases cancel partial sends and deliver later ids in order, revoke between halves without combining ACK masks,
 replay an older assembly's ACK and revoke/reaccept between socket steps. The original loss and concurrent caller
-cases remain; the concurrent caller also runs under ThreadSanitizer on Linux when the compiler provides it.
+cases remain; the concurrent caller also runs under ThreadSanitizer on Linux when the compiler provides it. The `chat-*` cases cover a chat
+line across a rejoin: kept and delivered once to the new session (the member gone from the roster for a moment, and listed directly with
+another session), not before the consent owner binds it, only chat (the other kinds are given up), not after a revoked acceptance, a minute at
+most, the last four in order, not for another name under the member id, and cancelled with this player's own session.
 
 ### Accepted members
 

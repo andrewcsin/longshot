@@ -287,6 +287,8 @@ def cpp_checks(tools, timeout):
     out.append((roles, build_and_run(roles, ["-Wall", "-Wextra", "-Werror", "-I" + os.path.join(ROOT, "gpu", "vk")], [])))
     recipe = "gpu/vk/tests/rt_recipe_test.cpp"   # (a draw's base colour folded to a residual and run by the hit shader's own evaluator, on trees and words the test makes)
     out.append((recipe, build_and_run(recipe, ["-O1", "-Wall", "-Wextra", "-Werror", "-I" + os.path.join(ROOT, "gpu", "vk")], [])))
+    emit = "gpu/vk/tests/rt_emit_spirv_test.cpp"   # (the emission analysis, on modules the test makes: no game data)
+    out.append((emit, build_and_run(emit, ["-Wall", "-Wextra", "-Werror", "-I" + os.path.join(ROOT, "gpu", "vk")], [])))
     return out, ([] if cxx else ["a C++ compiler"])
 
 

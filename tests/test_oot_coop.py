@@ -38,13 +38,19 @@ flag database in a fake guest memory (a getter and setters stand in for the game
   tests/test_coop_gameplay_progress.py) gives the game's own pickup by name: the Magic Meter for a room's 240 to a player with none, else Double Magic
   (a room's 480 to a player with none: Double Magic at once, which fills from size 0), only upward, after each give a wait for the game's drain, at most six
   gives, not while an event plays, a ring is full or the manager changed, and a rebind drops the size;
+- the ocarina's piece: the name pushed into PlayerStatus.EquipOcarina is not what takes the ocarina out (the game puts it into Link's equipment only when it is
+  asked for the accessory kinds, f_82e16c80 kinds 13 and 16); once the mend has the name right the game is asked, by Link's update under the progress ticket
+  (tested in tests/test_coop_gameplay_progress.py), once for both kinds when the live name read as the same ocarina's for 30 updates in a row, with no event
+  playing, Link's equipment user at hand and the manager the bound one; never before the mend concluded, never twice for a wish, nothing called (and no crash)
+  for a name that does not read, is none, is not an ocarina's or changes, an equipment chain that does not read as Link's or a build without the routine; a
+  save that changes drops the wish; --mutations breaks the ocarina's ask in 25 places (MUTATIONS) and requires the fixture to fail each;
 - and the wiring: one call at the end of the present (host/nvn_native.c), the RomFS open hook and the save-writer
   bookkeeping in host/nn_fs.c, no direct write of the flag table (HOS_COOP_ACCEPT and HOS_COOP_TEST_SET refused from
   longshot_env.txt: tests/test_env_file.py).
 - acceptance logs run the real offer_update and signed progress engine: Co-op still reports copy/apply, while PvP
   describes setup only both before and after a completed copy; the PvP progress gate stays closed.
 
-    python -I -B tests/test_oot_coop.py [--cc gcc] [--source-root OLD_CHECKOUT]
+    python -I -B tests/test_oot_coop.py [--cc gcc] [--source-root OLD_CHECKOUT] [--mutations]
     Add --case accept-log-coop or --case accept-log-pvp to isolate the actual acceptance log.
 """
 import argparse
@@ -62,7 +68,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # the parts of host/oot_coop.c the fixture runs, in source order (constants, tables, state and functions)
 PIECES = [
-    "#define GAMEDATA_SLOT", "#define GET_BOOL_FN", "#define SET_BOOL_FN", "#define SET_INT_FN", "#define SET_ENUM_FN", "#define PLAYER_PTR", "#define S64_PUSH_FN",
+    "#define GAMEDATA_SLOT", "#define GET_BOOL_FN", "#define SET_BOOL_FN", "#define SET_INT_FN", "#define SET_ENUM_FN", "#define PLAYER_PTR", "#define S64_PUSH_FN", "#define REFRESH_KIND_FN",
     "enum {\n    C_BOOL", "#define S_POUCH", "#define M_STOCK", "#define S_FIRST_GET", "#define S_DUNGEON", "#define M_SMALL_KEYS",
     "#define S_CAPACITY", "#define F_RUPEES", "#define F_MAGIC_SIZE", "#define F_LIFT_GRADE", "#define F_EQUIP_OCARINA", "#define F_OCARINA_FAIRY",
     "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define CAP_RUPEES",
@@ -80,22 +86,25 @@ PIECES = [
     "static uint32_t reg_of(", "static GFlag *flag_by_hash(", "static int int_pending(", "static int ring_room(", "static int apply_value(",
     "static int game_get_bool(", "static int call_set(", "static int set_flag(", "static int set_enum(", "enum { MEND_FRAMES", "static void mend_note(",
     "static int lift_rank(", "static int mend_lift_step(", "static int mend_lift(", "static int string_text(", "static int push_string(",
-    "static const char *const ocarina_names[2]", "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina(", "enum { METER_WAIT",
+    "static const char *const ocarina_names[2]", "enum { OCARINA_WAIT", "static int item_held(", "static int ocarina_known(", "static void ocarina_wish(", "static void ocarina_drop(",
+    "static int mend_ocarina(", "enum { METER_WAIT",
     "static const char *const meter_items[2]", "static int events_idle(", "enum { EVENT_HOLD_MS", "static void events_forget(", "static int events_hold(", "static void meter_clear(", "static void meter_note(", "static int mend_meter(",
+    "static uint64_t link_equipment(", "static int mend_equip(",
     "static int check_table(", "static uint32_t limit_fn(",
     "static int presentation_locked(", "static int kit_consent_locked(", "static void gameplay_revoke_locked(", "static void publish_members(", "static void publish_none(", "static void sync_on(", "static void on_view(",
     "static int accept_always(", "static int offer_of(", "static int key_accepted(", "static uint32_t shown_of(",
     "static void publish(", "static void offer_update(",
     "int hos_oot_coop_presence_play(",
     "static void unbind(", "static void say_counts(", "static void bind_tables(", "static int player_in_world(",
-    "static volatile int title_starts;", "void hos_oot_coop_rom_open(", "static int gate(", "typedef struct { Ctx *ctx; uint64_t mgr; } ProgressWrite;", "static int progress_write(",
+    "static volatile int title_starts;", "void hos_oot_coop_rom_open(", "static int gate(", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
     "static void gameplay_context_locked(", "static int start(", "static void copy_present(", "void hos_oot_coop_present(",
 ]
 
 
 OPTIONAL_PIECES = {"int hos_oot_coop_presence_play(", "static const uint32_t unshared_flags[]", "static int ring_room(", "#define S64_PUSH_FN", "#define F_EQUIP_OCARINA",
                    "#define F_OCARINA_FAIRY", "#define F_OCARINA_TIME", "static int string_text(", "static int push_string(", "static const char *const ocarina_names[2]",
-                   "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina(", "enum { EVENT_HOLD_MS", "static void events_forget(", "static int events_hold("}
+                   "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina(", "enum { EVENT_HOLD_MS", "static void events_forget(", "static int events_hold(",
+                   "#define REFRESH_KIND_FN", "static int ocarina_known(", "static void ocarina_wish(", "static void ocarina_drop(", "static uint64_t link_equipment(", "static int mend_equip("}
 
 
 def piece(text, marker):
@@ -165,6 +174,20 @@ def wiring(fs, nvn, coop, main):
     link = link[:link.index("\n}\n")]
     assert "hos_oot_coop_meter_update(c);" in link and "__atomic_load_n(&hos_oot_coop_meter_wanted, __ATOMIC_ACQUIRE)" in link, "Link's update gives the meter, when one is wanted"
     assert link.index("hos_oot_coop_meter_update(c);") < link.index("static SRWLOCK cheats_lock"), "before the debug tools' lock, as the kit's update"
+    # (the ocarina's piece: PlayerStatus.EquipOcarina is pushed through the String64 queue, but the game puts the ocarina into Link's hands only when it is asked
+    # for the accessory kinds (f_82e16c80); the ask is made once from Link's update under the progress ticket, never from the present, never on a copy)
+    assert coop.count("a64_lookup(REFRESH_KIND_FN)") == 1 and "a64_lookup(REFRESH_KIND_FN)" in piece(coop, "static int mend_equip("), \
+        "the game's equipment refresh is called in one place: the ocarina's mend"
+    assert "mend_equip(" not in piece(coop, "void hos_oot_coop_present(") and "mend_equip(" not in piece(coop, "static void apply("), "the present thread never asks the game's equipment"
+    ocarina = piece(coop, "void hos_oot_coop_ocarina_update(")
+    assert "coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS" in ocarina and "coop_gameplay_dispatch(" in ocarina, "the ocarina's ask goes through the progress ticket"
+    assert "coop_profile_active()" in ocarina and "gameplay_revoke_locked(&view);" in ocarina and "G.bound && G.mgr" in ocarina, \
+        "never on a temporary copy or an unbound save; consent revoked is seen first"
+    assert "hos_oot_coop_ocarina_update(c, actor);" in link and "__atomic_load_n(&hos_oot_coop_ocarina_wanted, __ATOMIC_ACQUIRE)" in link, \
+        "Link's update asks the game's equipment for the ocarina, when one is wished"
+    assert link.index("hos_oot_coop_ocarina_update(c, actor);") < link.index("static SRWLOCK cheats_lock"), "before the debug tools' lock, as the meter's give"
+    assert "ocarina_drop();" in piece(coop, "static void bind_tables("), "a save that changes drops the wish, where the meter's size is dropped"
+    assert "ocarina_wish();" in piece(coop, "static int mend_ocarina("), "the mend wishes the ask when it has the name right"
     tick = coop[coop.index("static void on_tick("):]
     assert tick[:tick.index("\n}\n")].split("\n")[2].strip() == "sync_on();", "the session's tick switches sync on, as its view hook does"
     for marker in ("static void on_message(", "static void view_changed(", "static void publish(",
@@ -188,12 +211,61 @@ def left_out_flags_are_named_nowhere_else(root, host, coop):
     return None
 
 
+# broken copies of host/oot_coop.c's ocarina ask (anchor text, its replacement): the fixture must fail every one (python -I -B tests/test_oot_coop.py --mutations).
+# The anchors are each once in the source.
+MUTATIONS = {
+    "asked-at-once": ("    if (G.ocarina_seen < OCARINA_STABLE) return 0;", "    if (G.ocarina_seen < 1) return 0;"),
+    "asked-one-update-late": ("    if (G.ocarina_seen < OCARINA_STABLE) return 0;", "    if (G.ocarina_seen < OCARINA_STABLE + 1) return 0;"),
+    "name-change-not-seen": ("    if (G.ocarina_seen && !strcmp(now, G.ocarina_read)) G.ocarina_seen++;", "    if (G.ocarina_seen) G.ocarina_seen++;"),
+    "count-not-started-again": ("        G.ocarina_seen = 0;\n        return 0;\n    }\n    if (G.ocarina_seen && !strcmp(now, G.ocarina_read))", "        return 0;\n    }\n    if (G.ocarina_seen && !strcmp(now, G.ocarina_read))"),
+    "name-not-an-ocarina-asked": ("|| !string_text(c, mgr, F_EQUIP_OCARINA, now) || !ocarina_known(now)) {", "|| !string_text(c, mgr, F_EQUIP_OCARINA, now)) {"),
+    "event-ignored": ("|| !events_idle(c) || !eu ||", "|| !eu ||"),
+    "manager-not-the-bound-one": ("!rd_ok(holder, 8) || recomp_load64(c, holder) != mgr || !events_idle(c) || !eu", "!rd_ok(holder, 8) || !events_idle(c) || !eu"),
+    "equipment-owner-unchecked": ("return rd_ok(eu, 0x13c4) && recomp_load64(c, eu + 0x18) == actor ? eu : 0;", "return rd_ok(eu, 0x13c4) ? eu : 0;"),
+    "equipment-unreadable-read": ("return rd_ok(eu, 0x13c4) && recomp_load64(c, eu + 0x18) == actor ? eu : 0;", "return recomp_load64(c, eu + 0x18) == actor ? eu : 0;"),
+    "components-unreadable-read": ("const uint64_t eu = rd_ok(parts, 0x208) ? recomp_load64(c, parts + 0x200) : 0;", "const uint64_t eu = parts ? recomp_load64(c, parts + 0x200) : 0;"),
+    "routine-missing-keeps-the-wish": ("comes out of the next load\");\n        ocarina_drop();", "comes out of the next load\");"),
+    "second-slot-wrong": ("const unsigned slot[2] = {OCARINA_SLOT_A, OCARINA_SLOT_B};", "const unsigned slot[2] = {OCARINA_SLOT_A, OCARINA_SLOT_A};"),
+    "first-slot-wrong": ("const unsigned slot[2] = {OCARINA_SLOT_A, OCARINA_SLOT_B};", "const unsigned slot[2] = {OCARINA_SLOT_B, OCARINA_SLOT_B};"),
+    "one-slot-only": ("    for (int i = 0; i < 2; i++) {\n        const Ctx saved = *c;", "    for (int i = 0; i < 1; i++) {\n        const Ctx saved = *c;"),
+    "equipment-user-not-passed": ("c->x[0] = eu, c->x[1] = slot[i], c->x[30] = 0;", "c->x[1] = slot[i], c->x[30] = 0;"),
+    "registers-not-restored": ("        answer[i] = (int)(c->x[0] & 1);\n        *c = saved;", "        answer[i] = (int)(c->x[0] & 1);\n        (void)saved;"),
+    "answer-not-read": ("answer[i] = (int)(c->x[0] & 1);", "answer[i] = 1;"),
+    "wish-kept-after-the-call": ("answer[0], answer[1]);\n    ocarina_drop();", "answer[0], answer[1]);"),
+    "named-name-not-the-live-one": ("slots %u and %u, the game answered %d and %d)\", now,", "slots %u and %u, the game answered %d and %d)\", G.ocarina_read[0] ? \"Item_Ocarina_Fairy\" : now,"),
+    "no-wish-when-the-mend-concludes": ("        if (ocarina_known(now)) ocarina_wish();", "        (void)0;"),
+    "unknown-name-wished": ("        if (ocarina_known(now)) ocarina_wish();", "        ocarina_wish();"),
+    "wished-at-the-push": ("    G.ocarina_wait = OCARINA_WAIT, G.ocarina_pushed = 1;", "    G.ocarina_wait = OCARINA_WAIT, G.ocarina_pushed = 1;\n    ocarina_wish();"),
+    "wish-flag-not-raised": ("    __atomic_store_n(&hos_oot_coop_ocarina_wanted, 1, __ATOMIC_RELEASE);", "    (void)0;"),
+    "wish-flag-not-lowered": ("    __atomic_store_n(&hos_oot_coop_ocarina_wanted, 0, __ATOMIC_RELEASE);", "    (void)0;"),
+    "another-save-keeps-the-wish": ("    ocarina_drop();  /* nor is the game's equipment asked for the ocarina the room gave another save */\n", ""),
+}
+
+
+def run_fixture(a, host, coop, temp, name, tries, argv=()):
+    """The pieces of coop (host/oot_coop.c's text), compiled with the fixture by the first of tries that compiles, and run: (the flags it compiled with,
+    the finished process); None and the compiler's process when none compiles."""
+    pieces = temp / (name + "_pieces.c")
+    # (pieces a source before a change lacks stay optional, so that a failing-before run reaches the behaviour's checks)
+    pieces.write_text("\n".join(piece(coop, m) for m in PIECES if m not in OPTIONAL_PIECES or m in coop) + "\n", encoding="utf-8")
+    exe = temp / (name + ".exe")
+    base = [a.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I" + str(host),
+            '-DOOT_COOP_PIECES="%s"' % pieces.as_posix(), str(ROOT / "tests" / "oot_coop_test.c"), str(host / "coop_state.c"),
+            str(host / "coop_proto.c"), str(ROOT / "third_party" / "monocypher" / "monocypher.c"), "-lm", "-o", str(exe)]
+    for extra in tries:
+        r = subprocess.run(base + extra, capture_output=True, text=True, timeout=300)
+        if r.returncode == 0:
+            return extra, subprocess.run([str(exe)] + list(argv), capture_output=True, text=True, timeout=300)
+    return None, r
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "gcc")
     p.add_argument("--source-root", type=Path, default=ROOT, help="production sources for a failing-before check; this checkout's fixture is retained")
     p.add_argument("--case", choices=("all", "accept-log-coop", "accept-log-pvp"), default="all",
                    help="run only the selected acceptance-log regression")
+    p.add_argument("--mutations", action="store_true", help="also break the ocarina's ask in the ways MUTATIONS lists and require the fixture to fail each")
     a = p.parse_args()
     host = a.source_root.resolve() / "host"
     coop = (host / "oot_coop.c").read_text(encoding="utf-8")
@@ -210,28 +282,33 @@ def main():
     print("the flags left out of the room are named in no other source (but the age)")
     with tempfile.TemporaryDirectory(prefix="longshot-oot-coop-") as temp:
         temp = Path(temp)
-        pieces = temp / "oot_coop_pieces.c"
-        # (pieces a source before a change lacks stay optional, so that a failing-before run reaches the behaviour's checks)
-        pieces.write_text("\n".join(piece(coop, m) for m in PIECES if m not in OPTIONAL_PIECES or m in coop) + "\n", encoding="utf-8")
-        exe = temp / "oot_coop_test.exe"
-        base = [a.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I" + str(host),
-                '-DOOT_COOP_PIECES="%s"' % pieces.as_posix(), str(ROOT / "tests" / "oot_coop_test.c"), str(host / "coop_state.c"),
-                str(host / "coop_proto.c"), str(ROOT / "third_party" / "monocypher" / "monocypher.c"), "-lm", "-o", str(exe)]
         tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" else [["-D_CRT_SECURE_NO_WARNINGS"]]
-        for i, extra in enumerate(tries):
-            r = subprocess.run(base + extra, capture_output=True, text=True, timeout=300)
-            if r.returncode == 0:
-                print("compiled%s" % (" with " + " ".join(extra) if extra else ""))
-                break
-            if i + 1 == len(tries):
-                print(r.stdout + r.stderr)
-                print("FAIL: the fixture does not compile")
-                return 1
-        r = subprocess.run([str(exe)] + ([a.case] if a.case != "all" else []), capture_output=True, text=True, timeout=300)
+        extra, r = run_fixture(a, host, coop, temp, "oot_coop", tries, [a.case] if a.case != "all" else [])
+        if extra is None:
+            print(r.stdout + r.stderr)
+            print("FAIL: the fixture does not compile")
+            return 1
+        print("compiled%s" % (" with " + " ".join(extra) if extra else ""))
         sys.stdout.write(r.stdout + r.stderr)
         if r.returncode:
             print("FAIL: tests/oot_coop_test.c exited %d" % r.returncode)
             return 1
+        if a.mutations:
+            # (a broken copy compiles without -Werror and without the sanitizers: it is the fixture's checks that must fail it, not the compiler)
+            for name, (old, new) in MUTATIONS.items():
+                if coop.count(old) != 1:
+                    print("FAIL: the anchor of the mutation %s is %d times in host/oot_coop.c, not once" % (name, coop.count(old)))
+                    return 1
+                extra, r = run_fixture(a, host, coop.replace(old, new, 1), temp, name, [["-Wno-error"]])
+                if extra is None:
+                    print(r.stdout + r.stderr)
+                    print("FAIL: the broken copy %s does not compile" % name)
+                    return 1
+                if r.returncode == 0:
+                    print("FAIL: the broken copy %s passes the fixture" % name)
+                    return 1
+                print("CAUGHT:", name, flush=True)
+            print("PASS: %d broken copies of the ocarina's ask caught" % len(MUTATIONS))
     return 0
 
 

@@ -1,11 +1,26 @@
-"""Execute the runtime's actual progress writer/dispatch with a recording native boundary."""
+"""Execute the runtime's actual progress writer/dispatch with a recording native boundary: the room's writes, the meter's give and the ocarina's ask from Link's
+update, each under the one progress ticket.
+
+    python -I -B tests/test_coop_gameplay_progress.py [--cc gcc] [--mutations]
+"""
 import argparse
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+if os.name != "nt":
+    import resource
+
+    def no_cores():
+        # One byte, not zero (as tests/test_coop_clock_game.py and hs-nocore.sh do): with a limit of one the kernel does not hand a crash to systemd-coredump.
+        hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+        resource.setrlimit(resource.RLIMIT_CORE, (1 if hard == resource.RLIM_INFINITY or hard >= 1 else 0, hard))
+else:
+    no_cores = None
+
+RUN_ALL_ARGS = ["--cc", "gcc", "--mutations"]
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = r'''
 #include <assert.h>
@@ -19,10 +34,10 @@ FIXTURE = r'''
 typedef struct { int unused; } Ctx;
 typedef struct { uint32_t hash; int cat, is_int; } GFlag;
 static GFlag flag = {123, COOP_CAT_ITEMS, 0};
-static int locked, guest_calls, writes, takes, cancel_after_take, untaken;
+static int locked, guest_calls, writes, takes, cancel_after_take, untaken, tries;
 static int temporary;
 int coop_profile_active(void) { return temporary; }
-static int TryAcquireSRWLockExclusive(int *lock) { (void)lock; assert(!locked); locked = 1; return 1; }
+static int TryAcquireSRWLockExclusive(int *lock) { (void)lock; assert(!locked); locked = 1; tries++; return 1; }
 static void ReleaseSRWLockExclusive(int *lock) { (void)lock; assert(locked); locked = 0; }
 static struct {
     int lock, open, bound, gate, loaded, presence, on;
@@ -33,9 +48,9 @@ static struct {
     uint32_t kit_offer, kit_epoch;
     uint64_t kit_session, kit_generation;
     unsigned applied[COOP_CAT_N], applied_total;
-    unsigned ring_waits, mend_lift, mend_ocarina;
+    unsigned ring_waits, mend_lift, mend_ocarina, ocarina_seen;
     uint64_t ring_said, mgr;
-    int mend_lift_rank, meter_want;
+    int mend_lift_rank, meter_want, ocarina_wish;
     OotCoopKitRun kit;
 } G;
 static CoopOffer current;
@@ -79,7 +94,7 @@ static int int_pending(Ctx *ctx, uint64_t mgr, uint32_t hash) { (void)ctx; (void
 static int32_t raw_of(Ctx *ctx, const GFlag *f) { (void)ctx; (void)f; guest_calls++; return 0; }
 static int apply_value(const GFlag *f, const CoopApply *value, int32_t raw, int32_t *out) { (void)raw; *out = value->value; return f != NULL; }
 static int mends;
-static volatile int hos_oot_coop_kit_active, hos_oot_coop_meter_wanted;
+static volatile int hos_oot_coop_kit_active, hos_oot_coop_meter_wanted, hos_oot_coop_ocarina_wanted;
 static void mend_note(uint32_t hash, int32_t value) { (void)hash; (void)value; }
 static void meter_note(int32_t value) { (void)value; }
 static int mend_lift(Ctx *ctx, uint64_t mgr) { (void)ctx; (void)mgr; if (!G.mend_lift) return 0; assert(locked); mends++; return 1; }
@@ -87,6 +102,10 @@ static int mend_ocarina(Ctx *ctx, uint64_t mgr) { (void)ctx; (void)mgr; if (!G.m
 /* the meter's mend (the game's own pickup, given from Link's update): once, then nothing is wanted any more */
 static int mend_meter(Ctx *ctx, uint64_t mgr) {
     (void)ctx; if (!G.meter_want) return 0; assert(locked && mgr == 1234); mends += 10000; G.meter_want = 0; hos_oot_coop_meter_wanted = 0; return 1;
+}
+/* the ocarina's ask (the game's equipment, from Link's update with Link's actor): once, then nothing is wished any more */
+static int mend_equip(Ctx *ctx, uint64_t mgr, uint64_t actor) {
+    (void)ctx; if (!G.ocarina_wish) return 0; assert(locked && mgr == 1234 && actor == 0x4321); mends += 1000000; G.ocarina_wish = 0; hos_oot_coop_ocarina_wanted = 0; return 1;
 }
 static int set_flag(Ctx *ctx, uint64_t mgr, int integer, uint32_t hash, int32_t value) {
     (void)ctx; (void)mgr; (void)integer; assert(locked && hash == 123 && value == 1); writes++; guest_calls++; return 1;
@@ -200,33 +219,100 @@ int main(void) {
     G.meter_want = 240; hos_oot_coop_meter_wanted = 1; G.gate = 0; apply(&ctx, 1234);   // the game is not being played: the present closed the context
     hos_oot_coop_meter_update(&ctx); assert(mends == base_mends + 20000 && G.meter_want == 240 && !locked);
     G.gate = 1; G.meter_want = 0; hos_oot_coop_meter_wanted = 0;
+    // the game's equipment asked for the ocarina the room gave (mend_equip) from Link's update, with Link's actor: the same ticket and held in the same places as the
+    // meter's give: not before an ask is wished, not with sync off, not for a save that is not bound, not on a temporary copy, not after consent was revoked, not
+    // while the game is not played; a look that goes no further starts the count of updates again, and the wish stays for the next
+    G.on = 1; G.mgr = 1234; G.bound = 1; temporary = 0; current.accepted = current.presence_accepted = 1; terms_on = 1;
+    apply(&ctx, 1234); assert(G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE && !locked);
+    const int ocarina_base = mends, ocarina_tries = tries;
+    hos_oot_coop_ocarina_update(&ctx, 0x4321); assert(mends == ocarina_base && tries == ocarina_tries && !locked);   // nothing wished: the lock is not even tried
+    G.ocarina_wish = 1; G.ocarina_seen = 5; hos_oot_coop_ocarina_wanted = 1;
+    G.on = 0; hos_oot_coop_ocarina_update(&ctx, 0x4321); assert(mends == ocarina_base && !locked && G.ocarina_wish && G.ocarina_seen == 5); G.on = 1;
+    G.mgr = 0; hos_oot_coop_ocarina_update(&ctx, 0x4321); assert(mends == ocarina_base && G.ocarina_wish && !G.ocarina_seen); G.mgr = 1234; G.ocarina_seen = 5;
+    G.bound = 0; hos_oot_coop_ocarina_update(&ctx, 0x4321); assert(mends == ocarina_base && G.ocarina_wish && !G.ocarina_seen); G.bound = 1; G.ocarina_seen = 5;
+    temporary = 1; hos_oot_coop_ocarina_update(&ctx, 0x4321);   // a copy: no progress is shared and the durable ticket does not survive it
+    assert(mends == ocarina_base && G.ocarina_wish && !G.ocarina_seen && !locked && !(G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE));
+    temporary = 0; apply(&ctx, 1234); assert(G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE); G.ocarina_seen = 5;
+    hos_oot_coop_ocarina_update(&ctx, 0x4321); assert(mends == ocarina_base + 1000000 && !G.ocarina_wish && !hos_oot_coop_ocarina_wanted && !locked);   // asked once, with Link and the manager
+    hos_oot_coop_ocarina_update(&ctx, 0x4321); assert(mends == ocarina_base + 1000000);   // nothing wished any more
+    G.ocarina_wish = 1; hos_oot_coop_ocarina_wanted = 1; G.ocarina_seen = 5;
+    current.accepted = 0; hos_oot_coop_ocarina_update(&ctx, 0x4321);   // the whole offer's acceptance withdrawn since the last present: seen first, no durable ticket
+    assert(mends == ocarina_base + 1000000 && G.ocarina_wish && !G.ocarina_seen && !(G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE) && !locked);
+    terms_on = 0; hos_oot_coop_ocarina_update(&ctx, 0x4321);   // the terms withdrawn too: nothing at all
+    assert(mends == ocarina_base + 1000000 && G.ocarina_wish && !G.gameplay.context.capabilities && !locked);
+    terms_on = 1; current.accepted = 1; hos_oot_coop_ocarina_update(&ctx, 0x4321); assert(mends == ocarina_base + 1000000 && G.ocarina_wish);   // (the present publishes it again)
+    apply(&ctx, 1234); hos_oot_coop_ocarina_update(&ctx, 0x4321); assert(mends == ocarina_base + 2000000 && !G.ocarina_wish && !locked);
+    G.ocarina_wish = 1; hos_oot_coop_ocarina_wanted = 1; G.gate = 0; apply(&ctx, 1234);   // the game is not being played: the present closed the context
+    hos_oot_coop_ocarina_update(&ctx, 0x4321); assert(mends == ocarina_base + 2000000 && G.ocarina_wish && !locked);
+    G.gate = 1; G.ocarina_wish = 0; hos_oot_coop_ocarina_wanted = 0;
     puts("PASS: actual progress apply uses one registered writer; off, revoked queued ticket, revoked acceptance and invalid game context make no native calls; "
-         "the meter's give from Link's update uses the same ticket and never runs on a temporary copy");
+         "the meter's give and the ocarina's ask from Link's update use the same ticket and never run on a temporary copy");
 }
 '''
+
+
+# broken copies of the ocarina's hook and of its payload's route (anchor text in host/oot_coop.c, its replacement): the fixture must fail every one
+MUTATIONS = {
+    "hook-ignores-the-switch": ("if (!__atomic_load_n(&G.on, __ATOMIC_ACQUIRE) || !__atomic_load_n(&hos_oot_coop_ocarina_wanted, __ATOMIC_ACQUIRE) ||",
+                                "if (!__atomic_load_n(&hos_oot_coop_ocarina_wanted, __ATOMIC_ACQUIRE) ||"),
+    "hook-ignores-the-wish": ("if (!__atomic_load_n(&G.on, __ATOMIC_ACQUIRE) || !__atomic_load_n(&hos_oot_coop_ocarina_wanted, __ATOMIC_ACQUIRE) ||",
+                              "if (!__atomic_load_n(&G.on, __ATOMIC_ACQUIRE) ||"),
+    "hook-reads-the-meters-flag": ("!__atomic_load_n(&hos_oot_coop_ocarina_wanted, __ATOMIC_ACQUIRE) ||", "!__atomic_load_n(&hos_oot_coop_meter_wanted, __ATOMIC_ACQUIRE) ||"),
+    "hook-ignores-the-bound-save": ("    if (G.bound && G.mgr && !coop_profile_active() &&\n        coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS, 0, view.session, &ticket)) {\n        ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = actor};",
+                                    "    if (!coop_profile_active() &&\n        coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS, 0, view.session, &ticket)) {\n        ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = actor};"),
+    # (the copy's own test alone is a second line behind the revocation: gameplay_revoke_locked drops the durable capability of a copy, so only both together are the mutation)
+    "hook-runs-on-a-copy": ("    gameplay_revoke_locked(&view);\n    CoopGameplayTicket ticket;\n    if (G.bound && G.mgr && !coop_profile_active() &&\n        coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS, 0, view.session, &ticket)) {\n        ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = actor};",
+                            "    CoopGameplayTicket ticket;\n    if (G.bound && G.mgr &&\n        coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS, 0, view.session, &ticket)) {\n        ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = actor};"),
+    "hook-never-sees-a-revocation": ("    gameplay_revoke_locked(&view);\n    CoopGameplayTicket ticket;\n    if (G.bound && G.mgr && !coop_profile_active() &&\n        coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS, 0, view.session, &ticket)) {\n        ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = actor};",
+                                     "    CoopGameplayTicket ticket;\n    if (G.bound && G.mgr && !coop_profile_active() &&\n        coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS, 0, view.session, &ticket)) {\n        ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = actor};"),
+    "hook-another-writers-ticket": ("coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS, 0, view.session, &ticket)) {\n        ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = actor};",
+                                    "coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_KIT, 0, view.session, &ticket)) {\n        ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = actor};"),
+    "hook-another-actor": ("ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = actor};", "ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = 0};"),
+    "hook-another-manager": ("ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = actor};", "ProgressWrite game = {.ctx = c, .mgr = G.mgr + 8, .actor = actor};"),
+    "hook-keeps-the-count": ("        coop_gameplay_dispatch(&G.gameplay, &ticket, &ask, sizeof ask, &game);\n    } else G.ocarina_seen = 0;", "        coop_gameplay_dispatch(&G.gameplay, &ticket, &ask, sizeof ask, &game);\n    }"),
+    "hook-asks-the-mends": ("const CoopApply ask = {.cat = COOP_CAT_N, .hash = F_EQUIP_OCARINA};", "const CoopApply ask = {.cat = COOP_CAT_N};"),
+    "writer-routes-the-payload-to-the-mends": ("a->hash == F_EQUIP_OCARINA ? mend_equip(w->ctx, w->mgr, w->actor) :", "a->hash == F_EQUIP_OCARINA ? 0 :"),
+    "writer-gives-no-actor": ("mend_equip(w->ctx, w->mgr, w->actor)", "mend_equip(w->ctx, w->mgr, 0)"),
+}
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
     p.add_argument("--source-root", type=Path, default=ROOT)
+    p.add_argument("--mutations", action="store_true")
     args = p.parse_args()
     spec = importlib.util.spec_from_file_location("oot_fixture", ROOT / "tests/test_oot_coop.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     source = (args.source_root / "host/oot_coop.c").read_text()
-    # (the writer, the meter's hook and what they need of the engine, cut out of the source by their text)
-    markers = ["#define F_MAGIC_SIZE", "typedef struct { Ctx *ctx; uint64_t mgr; } ProgressWrite;", "static int progress_write(",
+    # (the writer, the meter's and the ocarina's hooks and what they need of the engine, cut out of the source by their text)
+    markers = ["#define F_MAGIC_SIZE", "#define F_EQUIP_OCARINA", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
                "static int presentation_locked(", "static int kit_consent_locked(", "static void gameplay_revoke_locked(",
-               "static void gameplay_context_locked(", "static void apply(", "void hos_oot_coop_meter_update("]
-    production = "\n".join(module.piece(source, marker) for marker in markers)
+               "static void gameplay_context_locked(", "static void apply(", "void hos_oot_coop_meter_update(", "void hos_oot_coop_ocarina_update("]
     with tempfile.TemporaryDirectory(prefix="coop-progress-owner-") as name:
         folder = Path(name)
-        fixture, exe = folder / "fixture.c", folder / "fixture.exe"
-        fixture.write_text(FIXTURE.replace("@@PRODUCTION@@", production))
-        subprocess.run([args.cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + str(args.source_root / "host"),
-                        str(fixture), "-o", str(exe)], check=True)
-        subprocess.run([str(exe)], check=True)
+
+        def run(label, text, broken=False):
+            production = "\n".join(module.piece(text, marker) for marker in markers)
+            fixture, exe = folder / (label + ".c"), folder / (label + ".exe")
+            fixture.write_text(FIXTURE.replace("@@PRODUCTION@@", production))
+            flags = ["-std=c11", "-O1", "-Wall", "-Wextra"] + (["-Wno-error"] if broken else ["-Werror"])
+            subprocess.run([args.cc] + flags + ["-I" + str(args.source_root / "host"), str(fixture), "-o", str(exe)], check=True)
+            # a broken copy ends in assert()'s abort: no core dump (one desktop notification each), the soft limit only
+            result = subprocess.run([str(exe)], capture_output=True, text=True, preexec_fn=no_cores) if broken else subprocess.run([str(exe)])
+            if broken:
+                assert result.returncode != 0, "mutation survived: " + label
+                print("CAUGHT:", label, "exit", result.returncode, flush=True)
+            else:
+                result.check_returncode()
+
+        run("fixture", source)
+        if args.mutations:
+            for label, (old, new) in MUTATIONS.items():
+                assert source.count(old) == 1, "mutation anchor missing or ambiguous: " + label
+                run(label, source.replace(old, new, 1), True)
+            print("PASS: %d broken copies of the ocarina's hook caught" % len(MUTATIONS), flush=True)
 
 
 if __name__ == "__main__":

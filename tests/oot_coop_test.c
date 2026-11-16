@@ -131,7 +131,17 @@ static int oot_pouch_change(Ctx *c, const char *name, int delta) {
     if (npouch < 16) snprintf(pouch[npouch].name, sizeof pouch[npouch].name, "%s", name), pouch[npouch++].delta = delta;
     return pouch_status;
 }
+/* the game's equipment refresh (f_82e16c80, EquipmentUser_RefreshKind(eu, kind)): what it is asked (the equipment user in x0, the kind in x1), the answer it
+   gives (a bool in x0) and the registers a callee may leave behind, the stack pointer included. refresh_missing: a build without the routine. */
+static struct { uint64_t eu, kind; } refreshes[8];
+static int nrefresh, refresh_answer = 1, refresh_missing;
+static void fake_refresh_kind(Ctx *c) {
+    if (nrefresh < 8) refreshes[nrefresh].eu = c->x[0], refreshes[nrefresh].kind = c->x[1];
+    nrefresh++;
+    c->x[0] = (uint64_t)refresh_answer, c->x[1] = c->x[5] = c->x[19] = c->x[20] = c->x[29] = 0xdead, c->x[30] = 0xbad, c->x[31] -= 0x140;
+}
 static A64Fn a64_lookup(uint64_t addr) {
+    if (addr == 0x82e16c80ull) return refresh_missing ? NULL : fake_refresh_kind;
     return addr == 0x8022d9c0ull ? fake_get : addr == 0x806a2b20ull ? fake_set_bool : addr == 0x80183b70ull ? fake_set_int :
            addr == 0x80400980ull ? fake_set_enum : addr == 0x8378b9b0ull ? fake_push_string : NULL;
 }
@@ -164,6 +174,7 @@ void coop_presence_members(const CoopView *v, uint32_t members) { presented_memb
 static int temporary_profile;
 static volatile int hos_oot_coop_kit_active;
 static volatile int hos_oot_coop_meter_wanted;   /* (host/oot_coop.c: 1 while the room's meter size waits for Link's update to give it) */
+static volatile int hos_oot_coop_ocarina_wanted;   /* (host/oot_coop.c: 1 while the game's equipment waits to be asked for the ocarina the room gave) */
 int coop_profile_active(void) { return temporary_profile; }
 static int hos_oot_hits_active, hits_share;
 static void hos_oot_hits_start(void) {}
@@ -209,6 +220,17 @@ static void apply(Ctx *c, uint64_t m) {
 }
 
 #include OOT_COOP_PIECES
+
+/* Link's update looking n times at the ocarina's wish: what the progress writer is asked with the mends' category and F_EQUIP_OCARINA, one look per update
+   of Link, with Link's actor in the write's game; how many of the looks asked the game's equipment. */
+static int looks(const ProgressWrite *w, int n) {
+    ProgressWrite game = *w;
+    const CoopApply ask = {.cat = COOP_CAT_N, .hash = F_EQUIP_OCARINA};
+    int asked = 0;
+    for (int i = 0; i < n; i++) asked += progress_write(&game, &ask);
+    return asked;
+}
+static void put_text(uint64_t at, const char *text) { memcpy(GP(at), text, strlen(text) + 1); }
 
 /* ---- the made-up database (the layout the source's header comment gives) */
 static uint64_t mgr;
@@ -1265,7 +1287,7 @@ int main(int argc, char **argv) {
         const uint64_t size = entry_of(&c, mgr, C_INT, INT_SIZE, F_MAGIC_SIZE);
         const uint64_t events_holder = galloc(8), events = galloc(112);   /* the event manager: [[0x84c9e090] + 104] is the playing event */
         st(0x84c9e090ull, events_holder, 8), st(events_holder, events, 8), st(events + 104, 0, 8);
-        ProgressWrite w = {&c, mgr};
+        ProgressWrite w = {.ctx = &c, .mgr = mgr};
         const CoopApply size240 = {0, COOP_CAT_ITEMS, F_MAGIC_SIZE, 240}, size480 = {0, COOP_CAT_ITEMS, F_MAGIC_SIZE, 480};
         const CoopApply meter = {.cat = COOP_CAT_N, .hash = F_MAGIC_SIZE}, mend = {.cat = COOP_CAT_N};
         nsets = npouch = 0, pouch_status = 2, hos_oot_coop_meter_wanted = 0, logat = 0, logbuf[0] = 0;
@@ -1400,6 +1422,126 @@ int main(int argc, char **argv) {
               strlen(pushes[3].text) == 63);
     }
 
+    /* ---- the ocarina's piece in Link's hands. The name in PlayerStatus.EquipOcarina is not what takes the ocarina out: the game puts it into Link's equipment only when
+       it asks the equipment user for the accessory kinds (f_82e16c80(eu, kind); 13 and 16 read EquipOcarina), at a load and each time Link is made. A name pushed while
+       Link stands there asks nothing by itself (the squadala pair: the name read back, D-pad Left took nothing out). So once the mend has the name right, Link's
+       update asks the game for kinds 13 and 16, once, under the progress writer's ticket (the payload F_EQUIP_OCARINA of the mends' category, with Link's actor):
+       when the live name read as the same ocarina's for OCARINA_STABLE updates in a row, with no event playing, Link's equipment user at hand and the manager the
+       bound one. Never before the mend concluded, never twice for a wish, and a save that changes drops the wish (the bind, below). */
+    {
+        const uint64_t equip = entry_of(&c, mgr, C_STRING64, S64_SIZE, F_EQUIP_OCARINA), text = ld(equip + 0x68, 8);
+        const uint64_t fairy = entry_of(&c, mgr, C_INT, INT_SIZE, F_OCARINA_FAIRY), time = entry_of(&c, mgr, C_INT, INT_SIZE, F_OCARINA_TIME);
+        const uint64_t actor = galloc(0x400), parts = galloc(0x300), eu = galloc(0x1400);   /* Link, his components (+0x270), the equipment user ([+0x200], +0x18 the owner) */
+        const uint64_t events_holder = galloc(8), events = galloc(112);
+        st(actor + 0x270, parts, 8), st(parts + 0x200, eu, 8), st(eu + 0x18, actor, 8);
+        st(0x84c9e090ull, events_holder, 8), st(events_holder, events, 8), st(events + 104, 0, 8);
+        const ProgressWrite w = {.ctx = &c, .mgr = mgr, .actor = actor};
+        c.x[19] = 7;
+        const uint64_t sp0 = c.x[31];
+        const unsigned stray0 = stray;                               /* (a link of Link's chain that does not read is never followed) */
+        nrefresh = 0, refresh_answer = 1, refresh_missing = 0, G.ocarina_wish = 0, G.ocarina_seen = 0, hos_oot_coop_ocarina_wanted = 0, logat = 0, logbuf[0] = 0;
+        put_text(text, "Item_Ocarina_Time"), st(time + I_CURRENT, 1, 4);
+        CHECK(looks(&w, 60) == 0 && nrefresh == 0 && !G.ocarina_seen && !strstr(logbuf, "equipment"));   /* nothing wished: nothing asked, whatever the name is */
+        /* the mend: the name pushed, the drain's text shown, the mend's wait not over: it has not concluded, so nothing is wished or asked */
+        put_text(text, ""), st(fairy + I_CURRENT, 1, 4), st(time + I_CURRENT, 0, 4);
+        G.mend_ocarina = G.ocarina_wait = 0, G.ocarina_pushed = 0, npushes = 0;
+        mend_note(F_OCARINA_FAIRY, 1);
+        CHECK(mend_ocarina(&c, mgr) == 1 && npushes == 1 && !G.ocarina_wish);
+        put_text(text, "Item_Ocarina_Fairy");
+        for (int i = 0; i < OCARINA_WAIT; i++) CHECK(mend_ocarina(&c, mgr) == 0 && !G.ocarina_wish && !hos_oot_coop_ocarina_wanted);
+        CHECK(looks(&w, 2 * OCARINA_STABLE) == 0 && nrefresh == 0 && !G.ocarina_seen);
+        CHECK(mend_ocarina(&c, mgr) == 0 && !G.mend_ocarina && G.ocarina_wish && hos_oot_coop_ocarina_wanted);   /* concluded, the name is right: wanted */
+        CHECK(looks(&w, OCARINA_STABLE - 1) == 0 && nrefresh == 0 && G.ocarina_seen == OCARINA_STABLE - 1);   /* 29 updates in a row: not yet */
+        CHECK(looks(&w, 1) == 1 && nrefresh == 2);                                                           /* the 30th: asked */
+        CHECK(refreshes[0].eu == eu && refreshes[0].kind == 13 && refreshes[1].eu == eu && refreshes[1].kind == 16);   /* both slots, with Link's equipment user, in this order */
+        CHECK(c.x[31] == sp0 && c.x[19] == 7);                                                               /* the registers come back */
+        CHECK(!G.ocarina_wish && !G.ocarina_seen && !hos_oot_coop_ocarina_wanted);
+        CHECK(strstr(logbuf, "coop: sync: Link's equipment asked for the ocarina 'Item_Ocarina_Fairy' (slots 13 and 16, the game answered 1 and 1)"));
+        CHECK(looks(&w, 200) == 0 && nrefresh == 2);                                                         /* one wish, one call */
+        ocarina_wish(), ocarina_wish();                                                                      /* a wish made twice is one */
+        CHECK(looks(&w, OCARINA_STABLE) == 1 && nrefresh == 4 && looks(&w, 100) == 0 && nrefresh == 4);
+        /* the other ends of the mend: a name that was there already (nothing pushed), a better one than asked; a name this file does not know and a text that is not
+           a name are left alone and not asked for */
+        G.mend_ocarina = G.ocarina_wait = 0, G.ocarina_pushed = 0, npushes = 0, nrefresh = 0;
+        mend_note(F_OCARINA_FAIRY, 1);
+        CHECK(mend_ocarina(&c, mgr) == 0 && !G.mend_ocarina && npushes == 0 && G.ocarina_wish && hos_oot_coop_ocarina_wanted);
+        ocarina_drop();
+        put_text(text, "Item_Ocarina_Time"), mend_note(F_OCARINA_FAIRY, 1);
+        CHECK(mend_ocarina(&c, mgr) == 0 && !G.mend_ocarina && npushes == 0 && G.ocarina_wish);
+        ocarina_drop();
+        put_text(text, "Item_Something_Else"), mend_note(F_OCARINA_FAIRY, 1);
+        CHECK(mend_ocarina(&c, mgr) == 0 && !G.mend_ocarina && !G.ocarina_wish && !hos_oot_coop_ocarina_wanted);
+        st(text, 0x01, 1), mend_note(F_OCARINA_FAIRY, 1);
+        CHECK(mend_ocarina(&c, mgr) == 0 && !G.mend_ocarina && !G.ocarina_wish && !hos_oot_coop_ocarina_wanted);
+        put_text(text, "Item_Ocarina_Fairy"), st(fairy + I_CURRENT, 0, 4), mend_note(F_OCARINA_FAIRY, 1);
+        CHECK(mend_ocarina(&c, mgr) == 0 && G.mend_ocarina == MEND_FRAMES - 1 && !G.ocarina_wish);           /* the counts show nothing yet: the mend looks again */
+        G.mend_ocarina = 0, st(fairy + I_CURRENT, 1, 4);
+        /* an event playing: nothing is asked, and the count starts again when it ends (an event in the middle of the count too) */
+        ocarina_wish();
+        st(events + 104, 1, 8);
+        CHECK(looks(&w, 100) == 0 && nrefresh == 0 && G.ocarina_wish && !G.ocarina_seen);
+        st(events + 104, 0, 8);
+        CHECK(looks(&w, OCARINA_STABLE - 1) == 0 && nrefresh == 0 && looks(&w, 1) == 1 && nrefresh == 2);
+        ocarina_wish(), nrefresh = 0;
+        CHECK(looks(&w, 20) == 0);
+        st(events + 104, 1, 8);
+        CHECK(looks(&w, 1) == 0 && !G.ocarina_seen);
+        st(events + 104, 0, 8);
+        CHECK(looks(&w, OCARINA_STABLE - 1) == 0 && nrefresh == 0 && looks(&w, 1) == 1 && nrefresh == 2);
+        /* the name does not read, is none, is not an ocarina's, or changes at each update: never asked; then it reads the same 30 times, and what it reads is named */
+        ocarina_wish(), nrefresh = 0;
+        st(text, 0x01, 1);
+        CHECK(looks(&w, 100) == 0 && nrefresh == 0 && G.ocarina_wish && !G.ocarina_seen);
+        put_text(text, "");
+        CHECK(looks(&w, 100) == 0 && nrefresh == 0 && !G.ocarina_seen);
+        put_text(text, "Item_Something_Else");
+        CHECK(looks(&w, 100) == 0 && nrefresh == 0 && !G.ocarina_seen);
+        for (int i = 0; i < 100; i++) {
+            put_text(text, i & 1 ? "Item_Ocarina_Time" : "Item_Ocarina_Fairy");
+            CHECK(looks(&w, 1) == 0);
+        }
+        CHECK(nrefresh == 0 && G.ocarina_wish);
+        put_text(text, ""), looks(&w, 1);                            /* (the changing name's last count ends) */
+        put_text(text, "Item_Ocarina_Time"), logat = 0, logbuf[0] = 0;
+        CHECK(looks(&w, OCARINA_STABLE - 1) == 0 && nrefresh == 0 && looks(&w, 1) == 1 && nrefresh == 2);
+        CHECK(strstr(logbuf, "asked for the ocarina 'Item_Ocarina_Time' (slots 13 and 16"));
+        /* Link's equipment user that does not read as his: another owner, none, outside the guest; Link's components none or outside; no actor */
+        ocarina_wish(), nrefresh = 0;
+        st(eu + 0x18, actor + 8, 8);
+        CHECK(looks(&w, 100) == 0 && nrefresh == 0 && G.ocarina_wish && !G.ocarina_seen);
+        st(eu + 0x18, actor, 8), st(parts + 0x200, 0, 8);
+        CHECK(looks(&w, 100) == 0 && nrefresh == 0 && !G.ocarina_seen);
+        st(parts + 0x200, 0x1234, 8);
+        CHECK(looks(&w, 100) == 0 && nrefresh == 0 && !G.ocarina_seen);
+        st(parts + 0x200, eu, 8), st(actor + 0x270, 0, 8);
+        CHECK(looks(&w, 100) == 0 && nrefresh == 0 && !G.ocarina_seen);
+        st(actor + 0x270, 0x1234, 8);
+        CHECK(looks(&w, 100) == 0 && nrefresh == 0 && !G.ocarina_seen);
+        st(actor + 0x270, parts, 8);
+        const ProgressWrite none = {.ctx = &c, .mgr = mgr, .actor = 0};
+        CHECK(looks(&none, 100) == 0 && nrefresh == 0 && !G.ocarina_seen);
+        CHECK(looks(&w, OCARINA_STABLE - 1) == 0 && nrefresh == 0 && looks(&w, 1) == 1 && nrefresh == 2);   /* it reads again: the count starts from nothing */
+        /* the game's flags made anew (the manager is not the one bound): nothing is asked */
+        ocarina_wish(), nrefresh = 0;
+        const uint64_t holder = ld(0x84c9e180ull, 8), kept = ld(holder, 8);
+        st(holder, mgr + 8, 8);
+        CHECK(looks(&w, 100) == 0 && nrefresh == 0 && G.ocarina_wish && !G.ocarina_seen);
+        st(holder, kept, 8);
+        CHECK(looks(&w, OCARINA_STABLE - 1) == 0 && nrefresh == 0 && looks(&w, 1) == 1 && nrefresh == 2);
+        /* a build without the routine: nothing is called, nothing crashes, the wish is dropped (with a line) */
+        ocarina_wish(), nrefresh = 0, refresh_missing = 1, logat = 0, logbuf[0] = 0;
+        CHECK(looks(&w, 2 * OCARINA_STABLE) == 0 && nrefresh == 0 && !G.ocarina_wish && !hos_oot_coop_ocarina_wanted && strstr(logbuf, "equipment refresh"));
+        refresh_missing = 0;
+        /* the routine's answer is in the line: a game that does not take the request says so, and the wish is over all the same */
+        ocarina_wish(), nrefresh = 0, refresh_answer = 0, logat = 0, logbuf[0] = 0;
+        CHECK(looks(&w, OCARINA_STABLE) == 1 && nrefresh == 2 && !G.ocarina_wish && strstr(logbuf, "the game answered 0 and 0"));
+        CHECK(looks(&w, 100) == 0 && nrefresh == 2);
+        refresh_answer = 1;
+        CHECK(stray == stray0);
+        st(0x84c9e090ull, 0, 8);
+        ocarina_drop();
+    }
+
     /* ---- the check before anything is shared: the table against the game's getter */
     {
         int n = 0;
@@ -1422,9 +1564,11 @@ int main(int argc, char **argv) {
         CHECK(!G.bound && G.refused);                             /* the same table: still refused */
         G.mgr = 0;                                                /* the game made its flags anew: checked again */
         G.meter_want = 480, G.meter_wait = 5, G.meter_gives = 2, hos_oot_coop_meter_wanted = 1;   /* (a size the room gave the save before) */
+        G.ocarina_wish = 1, G.ocarina_seen = 7, hos_oot_coop_ocarina_wanted = 1;                  /* (an ocarina the room gave the save before: the game's equipment is not asked for another) */
         bind_tables(&c, mgr);
         CHECK(G.bound && !G.refused && G.nflags == 55 && strstr(logbuf, "the flag table reads as the game's getter does"));
         CHECK(!G.meter_want && !G.meter_wait && !G.meter_gives && !hos_oot_coop_meter_wanted);   /* another save is never given it */
+        CHECK(!G.ocarina_wish && !G.ocarina_seen && !hos_oot_coop_ocarina_wanted);                 /* nor asked for its ocarina */
         G.bound = 0, lock_held = 1;
         bind_tables(&c, mgr);
         CHECK(!G.bound);                                          /* the co-op thread holds the engine: the next frame */

@@ -78,10 +78,9 @@ download is genuine.
 
 ### Linux: the game doesn't start, or the picture is broken
 
-1. **Check the graphics driver.** Longshot needs Vulkan 1.3 and the features in the
-   [system requirements](../README.md#what-you-need). Native mesh shaders are optional with the compute fallback;
-   a missing `VK_EXT_mesh_shader` line alone does not mean the GPU cannot run Longshot.
-2. **Update Mesa or the NVIDIA driver**, then check `longshot_log.txt` for the actual device or driver error.
+1. **Check Vulkan and mesh shaders.** `vulkaninfo | grep mesh` should list `VK_EXT_mesh_shader`. The game needs a
+   Vulkan 1.3 driver, ideally with mesh shaders.
+2. **Update Mesa or the NVIDIA driver** if it doesn't.
 
 [Search Linux reports](https://longshot.magicbean.dev/progress/#problem-search?q=linux)
 

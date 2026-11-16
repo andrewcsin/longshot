@@ -74,9 +74,7 @@ link to the team's Forgejo source tree; website instructions link to this fork b
 published.
 
 The System requirements page (`src/content/docs/requirements.mdx`) is a copy of the root README's "What you need":
-when one changes, change the other to match. `tests/requirements.test.ts` checks that the complete shared text
-stays in sync, allowing only the site-specific link destinations. Evidence and update rules live in
-[`docs/requirements-evidence.md`](../docs/requirements-evidence.md).
+when one changes, change the other to match.
 
 The progress board and the front page's release and activity panels are collected from Forgejo when the site is
 built; see `PROGRESS.md`.
@@ -92,9 +90,9 @@ source text and heading anchors; linked sections open automatically. Expand/coll
 controls and print handling keep the full reference accessible. The getting-started
 guide uses cards while retaining its original source in `docs/`.
 
-The manual renders the README's compatibility and starting-guidance table; the System requirements page has its own
-copy (see above). Preset targets and memory/storage estimates are not validated hardware minimums. Neither page
-establishes performance targets or replaces GPU-status caveats.
+The manual renders the README's minimum/recommended specs table; the System requirements page has its own copy
+(see above). Requirements without a published minimum or separate recommended tier are labelled explicitly; the table
+does not establish performance targets or replace GPU-status caveats.
 
 Save and update guides use Easy beans for everyday launcher steps and Advanced beans
 for optional reference details. Their canonical sources remain `docs/saves.md` and

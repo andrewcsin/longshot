@@ -35,7 +35,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
-    bound = re.search(r"ROMFS_READ_MAX = (\d+) << 20", (ROOT / "host/nn_fs.c").read_text(encoding="utf-8")) if (ROOT / "host/nn_fs.c").exists() else None
+    bound = re.search(r"ROMFS_READ_MAX = (\d+)u? << 20", (ROOT / "host/nn_fs.c").read_text(encoding="utf-8")) if (ROOT / "host/nn_fs.c").exists() else None
     if not bound or int(bound.group(1)) != 512:
         print("FAIL: host/nn_fs.c's ROMFS_READ_MAX is not 512 MiB (the fixture's bound)")
         return 1

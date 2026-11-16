@@ -418,3 +418,106 @@ int hos_zstd_frames(Ctx *c) {
     c->x[0] = r;
     return 1;
 }
+
+/* ---- (longshot, co-op story scenes) the game's .zs files read whole on the host: host/oot_coop.c hands this to host/coop_scenes.c as the
+   decoder of the RomFS files it reads. Not the game's decode (no guest memory, no stream objects): a file's bytes in, its content out.
+
+   The game keeps its dictionaries in one pack (Pack/ZsDic.pack.zs): a zstd frame made without a dictionary, of a SARC archive whose files
+   are the dictionaries. Every other .zs file is one or more frames made with the dictionary its first frame's header names (its ID),
+   or with none. hos_zs_reader_open makes a libzstd DDict of each dictionary the pack holds that has an ID (a file in it that is no
+   dictionary has none and is left out), at most ZS_READER_DICTS of them. hos_zs_read answers 1 with *out malloc'd (the caller frees
+   it) and the content's size, or 0 and nothing: a frame that is cut or damaged, made with a dictionary the pack does not hold, or
+   claiming more content than ZS_READER_MAX. One reader is used by one thread at a time. */
+#define ZS_READER_DICTS 32
+#define ZS_READER_MAX ((size_t)256 << 20)   /* the most content one file may decode to */
+
+typedef struct HosZsReader {
+    ZSTD_DCtx *dctx;
+    ZSTD_DDict *dict[ZS_READER_DICTS];
+    unsigned id[ZS_READER_DICTS];
+    int n;
+} HosZsReader;
+
+static uint32_t zs_le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint32_t zs_be32(const uint8_t *p) { return (uint32_t)p[3] | (uint32_t)p[2] << 8 | (uint32_t)p[1] << 16 | (uint32_t)p[0] << 24; }
+
+/* The files of the SARC in b[0, n): each's range, to fn. 0 when the archive does not hold together (a size, a count or a range outside it). */
+static int zs_sarc_each(const uint8_t *b, size_t n, int (*fn)(void *user, const uint8_t *data, size_t size), void *user) {
+    if (n < 0x14 || memcmp(b, "SARC", 4)) return 0;
+    const int be = b[6] == 0xFE && b[7] == 0xFF;   /* (the byte order mark: 0xFEFF as the archive writes it) */
+    if (!be && !(b[6] == 0xFF && b[7] == 0xFE)) return 0;
+    uint32_t (*u32)(const uint8_t *) = be ? zs_be32 : zs_le32;
+    const size_t head = be ? (size_t)(b[4] << 8 | b[5]) : (size_t)(b[4] | b[5] << 8), data_at = u32(b + 12);
+    if (head < 0x14 || head > n || n - head < 12 || memcmp(b + head, "SFAT", 4) || data_at > n) return 0;
+    const size_t count = be ? (size_t)(b[head + 6] << 8 | b[head + 7]) : (size_t)(b[head + 6] | b[head + 7] << 8);
+    if (count > (n - head - 12) / 16) return 0;
+    for (size_t i = 0; i < count; i++) {
+        const uint8_t *node = b + head + 12 + 16 * i;
+        const uint64_t start = (uint64_t)data_at + u32(node + 8), end = (uint64_t)data_at + u32(node + 12);
+        if (start > end || end > n) return 0;
+        if (!fn(user, b + start, (size_t)(end - start))) return 1;
+    }
+    return 1;
+}
+
+static int zs_reader_add(void *user, const uint8_t *data, size_t size) {
+    HosZsReader *r = user;
+    ZSTD_DDict *d = ZSTD_createDDict(data, size);
+    if (!d) return 1;
+    const unsigned id = ZSTD_getDictID_fromDDict(d);
+    if (!id || r->n == ZS_READER_DICTS) {   /* (a file that is no dictionary, or one past what is kept) */
+        ZSTD_freeDDict(d);
+        return r->n < ZS_READER_DICTS;
+    }
+    r->dict[r->n] = d, r->id[r->n++] = id;
+    return 1;
+}
+
+void hos_zs_reader_close(HosZsReader *r) {
+    if (!r) return;
+    for (int i = 0; i < r->n; i++) ZSTD_freeDDict(r->dict[i]);
+    ZSTD_freeDCtx(r->dctx);
+    free(r);
+}
+
+/* Content of the frames in in[0, n) with the DDict d (NULL: none): 1 and the bytes, else 0. */
+static int zs_decode(ZSTD_DCtx *z, const ZSTD_DDict *d, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
+    const unsigned long long bound = ZSTD_decompressBound(in, n);
+    if (bound == ZSTD_CONTENTSIZE_ERROR || bound > ZS_READER_MAX) return 0;
+    uint8_t *buf = malloc(bound ? (size_t)bound : 1);
+    if (!buf) return 0;
+    const size_t got = d ? ZSTD_decompress_usingDDict(z, buf, (size_t)bound, in, n, d) : ZSTD_decompressDCtx(z, buf, (size_t)bound, in, n);
+    if (ZSTD_isError(got)) {
+        free(buf);
+        return 0;
+    }
+    *out = buf, *out_n = got;
+    return 1;
+}
+
+/* pack: the bytes of the dictionary pack as its file holds them (a frame of a SARC); NULL and 0: no dictionaries, only frames made without
+   one decode. NULL when the pack is not one. */
+HosZsReader *hos_zs_reader_open(const uint8_t *pack, size_t n) {
+    HosZsReader *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->dctx = ZSTD_createDCtx();
+    uint8_t *sarc = NULL;
+    size_t sarc_n = 0;
+    if (!r->dctx || (pack && !zs_decode(r->dctx, NULL, pack, n, &sarc, &sarc_n)) || (pack && !zs_sarc_each(sarc, sarc_n, zs_reader_add, r))) {
+        free(sarc);
+        hos_zs_reader_close(r);
+        return NULL;
+    }
+    free(sarc);
+    return r;
+}
+
+int hos_zs_read(HosZsReader *r, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
+    if (!r || !in || !n || !out || !out_n) return 0;
+    const unsigned id = ZSTD_getDictID_fromFrame(in, n);
+    const ZSTD_DDict *d = NULL;
+    for (int i = 0; id && i < r->n && !d; i++)
+        if (r->id[i] == id) d = r->dict[i];
+    if (id && !d) return 0;   /* a dictionary this reader has not got */
+    return zs_decode(r->dctx, d, in, n, out, out_n);
+}

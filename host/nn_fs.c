@@ -208,6 +208,60 @@ static int host_path(const char *guest_mem, char *out, size_t cap, int *writable
     return ok;
 }
 
+/* (longshot, co-op story scenes) The game's RomFS as the host reads it, for host/oot_coop.c's list of the played flags that stay each
+   player's own (host/coop_scenes.h): the entries of a folder and a file whole, through the host paths the game's own reads use (the wide,
+   long and non-ASCII forms on Windows), of the folder the game was started with and not a mod's. rel is a RomFS path with '/' and no
+   slash at its ends ("" the root), checked as a guest's path is (guest_path_ok). Called on a thread of co-op's own, never the game's. */
+enum { ROMFS_READ_MAX = 512u << 20 };   /* the largest file read whole: the game's biggest .zs file is far smaller */
+static int romfs_host_path(const char *rel, char *out, size_t cap) {
+    if (!hos_romfs_dir || !guest_path_ok(rel)) return 0;
+    while (*rel == '/') rel++;
+    if ((size_t)snprintf(out, cap, rel[0] ? "%s/%s" : "%s", hos_romfs_dir, rel) >= cap) return 0;
+    for (char *p = out; *p; p++) if (*p == '/') *p = '\\';
+    return 1;
+}
+/* each(ctx, name, is_dir, size) for every entry of the folder (not . or ..; a link to a folder is a folder); an each that answers 0 ends the
+   listing. 0 when the folder cannot be listed. */
+int hos_romfs_list(const char *rel, int (*each)(void *ctx, const char *name, int is_dir, uint64_t size), void *ctx) {
+    char pat[HOS_FS_PATH];
+    if (!romfs_host_path(rel, pat, sizeof pat - 2)) return 0;
+    strcat(pat, "\\*");
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+        if (!each(ctx, fd.cFileName, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0, (uint64_t)fd.nFileSizeHigh << 32 | fd.nFileSizeLow)) break;
+    } while (FindNextFileA(f, &fd));
+    FindClose(f);
+    return 1;
+}
+/* The file whole: 1 with *data malloc'd (free it) and *size; 0, with nothing allocated, when it cannot be opened or read, is a folder or past
+   ROMFS_READ_MAX. */
+int hos_romfs_read(const char *rel, uint8_t **data, size_t *size) {
+    char path[HOS_FS_PATH];
+    if (!data || !size || !rel[0] || !romfs_host_path(rel, path, sizeof path)) return 0;
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD high = 0;
+    const DWORD low = GetFileSize(h, &high);
+    uint8_t *buf = NULL;
+    int ok = 0;
+    if (low != INVALID_FILE_SIZE && !high && low <= ROMFS_READ_MAX && (buf = malloc(low ? low : 1)) != NULL) {
+        DWORD done = 0;
+        ok = 1;
+        while (ok && done < low) {
+            DWORD got = 0;
+            ok = ReadFile(h, buf + done, low - done > 0x40000000 ? 0x40000000 : low - done, &got, NULL) && got;
+            done += got;
+        }
+        if (ok) *data = buf, *size = low;
+        else free(buf);
+    }
+    CloseHandle(h);
+    return ok;
+}
+
 /* For other OS layer parts that open game files themselves (videos): "mount:/a/b" -> host path, 0 if unknown. */
 int hos_fs_host_path(const char *guest, char *out, size_t cap) { return host_path(guest, out, cap, NULL); }
 

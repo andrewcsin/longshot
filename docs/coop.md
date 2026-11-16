@@ -2127,16 +2127,20 @@ is drawn 0.7 to 1.5 steps a frame: "jittering a little". Three small machines fr
 time goes on by the mean frame time and pulls a tenth of its distance to the clock each frame, a frame far off starts it from the clock again), follow it
 with the speed of the two poses it was worked out from fed forward (the velocity smoothed over 60 ms, never past the place followed by more than 2 cm
 while moving, exactly there and held exactly still when the other player stops, so a standing body does not twitch), follow the heading the same way,
-and ease a jump of 0.75 to 20 m in the place (the end of a cutscene that moved the other player through a door; a body the game made a metre from where
+and ease a jump of 0.75 to 20 m in the place (a pose that comes after a long gap; a body the game made a metre from where
 its player is) over at least a quarter second, so no drawn frame steps past 0.75 m at 20 frames a second or more; a jump of 20 m or more is a warp and
 is drawn at once. The adaptive delay above is kept (daurosk's is a fixed 100 ms); `coop_players_show_info` now also says how fast the place moves there
 (`CoopPlaceInfo.vel`: the slope of the two poses, none when it is held at a pose or the slope is more than a run, a roll or a horse could do, 60 m/s), and
 `coop_players_follow` is the one call the body adapter makes. Nothing is added to the wire and nothing is written but the place and heading the body was
 already given. With `HOS_COOP_TRACE=1` the log says `coop: puppet: member N steps: ... uneven ...` every 5 s (how uneven the steps of a moving body are:
 0 for a steady run, 0.5 for a 0.5x/1.5x wobble), `still: ...` for a standing body (frames drawn exactly still), `target jump ...` for every eased jump and
-`snap ...` for a step of the body past 0.75 m that the game read back; the pose trace's DRAWN record is the place written. Not part of this: telling
-the other game that an event runs (the POS flag the plan asks for), so a body is not held during their cutscene yet: it keeps following the poses, and
-the jump when the poses resume is eased. `tests/test_coop_follow.py` runs the machines with daurosk's cases and 65 deliberately broken copies; it is
+`snap ...` for a step of the body past 0.75 m that the game read back; the pose trace's DRAWN record is the place written. While the other player's game
+plays an event (the POS flag EVENT, [While a player is in a cutscene](#while-a-player-is-in-a-cutscene)) the place says so (`CoopPlaceInfo.held`: at a held pose,
+going from one, or going on from the first pose after the event's last one for the gap that follows it, whichever pose is the newest), and `coop_players_follow` is
+told (`held`): the follower and the turner stand aside, nothing is eased, and the body is drawn exactly where the poses say. The end of an event is not eased a
+second time: the poses' own sweep from the last held pose to the new place (at most half a second) is the movement, so a scene that moved the player 40 m is that
+sweep, not a glide of 2.7 s at 15 m/s, which is what the ease of 0.75 to 20 m made of each step of it (a step of 4.4 m a frame is past 0.75 m and under 20 m); the
+poses after the gap that follows the event are followed afresh from where the body is, with no jump. `tests/test_coop_follow.py` runs the machines with daurosk's cases and 65 deliberately broken copies; it is
 game-free: how the body looks in a pair of real games is measured with the pose trace (the coop-play runner's `jank` detector), and
 `HOS_COOP_FOLLOW=0` draws a body at the place as it is worked out (a diagnostic, so one build gives both sides of a before/after trace).
 
@@ -2242,14 +2246,18 @@ also play for a moment, never flash one. This game's own event hides every mark 
 **The end.** The first pose without the flag takes the label off at once and the body follows the player again. The body goes to the place the
 player is at now, between the last held pose and that one, as it would across a gap of a lost pose: if the scene moved Link far, that is
 one step of what it moved, over at most half a second, and never a step past the new place (a pose that is not held after a held one is a
-new place, not a speed to carry on at). The delay is as it was before the event.
+new place, not a speed to carry on at). The delay is as it was before the event. The follower of [smooth movement](#player-bodies-swords-and-shields) is told
+that the place is a held pose's from the last held pose to the new place and for the gap after it, and stands aside: the sweep is the movement, it is not eased
+again, and the poses after that gap are followed afresh from where the body is.
 
 **Co-op version.** The flag is why the co-op version is 5 (r22): r21 and r22 refuse each other ([Co-op version](#co-op-version)).
 
 **What the checks cover and what they do not.** `tests/test_coop_players.py` (with `tests/oot_coop_players_test.c`) runs the sender on a fake
 game (the cadence, the immediate change at both ends, the frozen place and animation, the bound, the map, the stop and the missing event manager, and
-the consent for every permission), the receiver (still place and frame, no extrapolation, the delay, the end without overshoot) and the overlay
+the consent for every permission), the receiver (still place and frame, no extrapolation, the delay, the end without overshoot, and the follower told that
+the event runs: `event_follow`, which also fails when the body is eased on its way out of an event of 12 m or 40 m) and the overlay
 snapshot (the second, the pose that ends it, names off, arrows, the other map, the old pose, the member not accepted, the body not made yet);
+`tests/coop_players_link_test.c` (with `tests/test_coop_players_link.py`) the place's `held` for every way a place is worked out and the body drawn through `coop_players_follow` with it;
 `tests/coop_proto_test.c` and `tests/test_coop_relay.py` with `tests/coop_vectors.txt` the flag's wire rules; `tests/test_coop_hud_renderer.py`
 the label as drawn (the localized text, the name unchanged, its place and bounds); `tests/test_menu_i18n.py` its translation in every table. None of
 them shows what the label looks like or how the puppet's pose looks while it holds; that needs two games.

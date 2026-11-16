@@ -96,6 +96,11 @@ MUTATIONS = {
     "event-carried-on": ("|| ((before->flags | newest->flags) & COOP_POS_EVENT))", ")", "coop_players.c"),
     "event-delay": ("} else if (!((pos.flags | r->pose[r->head].flags) & COOP_POS_EVENT)) {", "} else {", "coop_players.c"),
     "event-run": ("if ((pos.flags & COOP_POS_EVENT) && !was_held) r->event_ms = now_ms;", "if (pos.flags & COOP_POS_EVENT) r->event_ms = now_ms + 0 * (uint64_t)was_held;", "coop_players.c"),
+    # the follower told that the event runs (CoopPlaceInfo.held, from coop_players.c; the adapter passes it)
+    "follow-told-no-event": ("coop_players_follow(&p->follow, &P.cadence, &drawn, &P.place[id], was, P.place[id].held, now, &followed);", "coop_players_follow(&p->follow, &P.cadence, &drawn, &P.place[id], was, 0, now, &followed);"),
+    "held-not-along-the-sweep": ("info->at = COOP_PLACE_BETWEEN, info->held = (uint8_t)held_from(r, k + 1);", "info->at = COOP_PLACE_BETWEEN;", "coop_players.c"),
+    "held-not-in-the-gap-after-the-event": ("(k + 1 < r->n && (before->flags & COOP_POS_EVENT) != 0);", "(k + 1 < r->n && (before->flags & COOP_POS_EVENT) != 0 && 0);", "coop_players.c"),
+    "held-always": ("return (at->flags & COOP_POS_EVENT) != 0 || (k + 1 < r->n && (before->flags & COOP_POS_EVENT) != 0);", "return 1 + 0 * (at->flags | before->flags);", "coop_players.c"),
 }
 
 STEPS = """# seconds what

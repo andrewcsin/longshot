@@ -142,21 +142,26 @@ int coop_players_show(const CoopPlayers *p, int id, uint32_t accepted, const cha
 // sender-clock time shown, offset_ms the clock offset the receiver tracked (this clock minus the sender's), behind_ms the delay.
 // vel is how fast the place moves there, metres a second: the slope of the two poses it is between (or carried on from), 0 when it is
 // held at a pose (the follower, coop_follow.h, takes the place forward by it); a slope above COOP_PLAYERS_VEL_MAX is no speed but a
-// jump between two poses and reads 0.
+// jump between two poses and reads 0. held is 1 when the place is a held pose's (COOP_POS_EVENT, the member's game plays an event): at a held pose
+// or going from one, or going on from the first pose after the event's last held one, for the gap that follows it (the poses' own sweep to a pose that is
+// not held after a held one is a new place, not a speed, and it lands in that gap), whichever pose is the newest. A body walking into the place of its
+// event is not held, nor is one that walks on after that gap.
 enum { COOP_PLACE_NEWEST = 1, COOP_PLACE_BETWEEN, COOP_PLACE_OLDEST, COOP_PLACE_EXTRAPOLATED };
 typedef struct {
     uint32_t newest_pseq, newest_t_ms, a_pseq, b_pseq, target_t_ms;
     int32_t offset_ms, behind_ms;     // the clock offset tracked, and the delay (ms) the time shown is behind it
     float f;
     float vel[3];
-    uint8_t n, at;
+    uint8_t n, at, held;
 } CoopPlaceInfo;
 int coop_players_show_info(const CoopPlayers *p, int id, uint32_t accepted, const char *map, uint64_t now_ms, CoopPos *out, CoopPlaceInfo *info);
 // A member that coop_players_show_info said is SHOWN, drawn this game frame: *at (the place and heading as show_info worked them out for
 // now_ms, with info, not NULL) is replaced by what to write into the game, body keeps the follower, the turner and the smoother of that
 // one body (coop_follow.h; coop_follow_body_reset when its actor is new or gone), cadence is this game's frame time (one per game, one
 // step per game frame whatever the number of bodies), read is where the game had the actor before this write (NULL: not known). drawn
-// says what to log: a jump, a snap, the metrics' reports. held: the member's game says an event runs (nothing sends that yet: 0).
+// says what to log: a jump, a snap, the metrics' reports. held: the place is a held pose's (info->held, host/oot_coop_players.c passes it): the follower
+// and the turner stand aside and the body is drawn where the poses say, the poses' own sweep from the last held pose to the new place being the
+// movement at the end of an event, which the smoother must not ease again (a 40 m move is no ease of 2.7 s at 15 m/s).
 void coop_players_follow(CoopFollowBody *body, CoopCadence *cadence, CoopPos *at, const CoopPlaceInfo *info, const float *read, int held, uint64_t now_ms,
                          CoopFollowDrawn *drawn);
 const char *coop_players_why(int reason);

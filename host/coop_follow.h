@@ -28,6 +28,9 @@
 // eased from where the game made it. CoopSnapMeter, CoopFollowSteps and CoopFollowStillness are the proof metrics that the log
 // prints: drawn steps past COOP_SNAP_M, how uneven the steps of a moving body are (0 for a steady run, 0.5 for a 0.5x/1.5x wobble),
 // and how still a standing body is drawn.
+// (Longshot: the other game does say that an event runs, the POS flag COOP_POS_EVENT, and coop_players_follow passes it as `held` below. From the last held pose
+// to the place the event ends at the follower, the turner and the ease all stand aside: the receiver's own sweep between the two poses is the movement, and easing
+// it again drew a move of 40 m at COOP_SNAP_EASE_SPEED for 2.7 s. The ease is for the jumps that are no event's: a late pose, a body made away from its player.)
 //
 // tests/coop_follow_test.c runs every rule with no game; the constants and comments are daurosk's, from the four rounds of
 // owner re-tests he iterated them over (jitter-b, jitter-2, jitter-3, idle-twitch, issue 194).

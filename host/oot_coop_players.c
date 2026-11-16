@@ -913,8 +913,8 @@ static void puppet_step(Ctx *c, int id, int reason, const CoopPos *at, uint64_t 
     floats_at(p->actor + A_POS, was, 3);
     CoopPos drawn = *at;   /* the place worked out for this frame, followed in even steps (coop_follow.h) */
     CoopFollowDrawn followed;
-    if (P.follow) {
-        coop_players_follow(&p->follow, &P.cadence, &drawn, &P.place[id], was, 0, now, &followed);
+    if (P.follow) {   /* (held: the place is a held pose's, the member's game plays an event: the follower stands aside, the poses' own sweep to where the event ends is the movement) */
+        coop_players_follow(&p->follow, &P.cadence, &drawn, &P.place[id], was, P.place[id].held, now, &followed);
     } else {   /* (HOS_COOP_FOLLOW=0: as it is worked out; the steps metric still reads what is drawn, so the log's numbers compare) */
         memset(&followed, 0, sizeof followed);
         followed.steps_report = coop_follow_steps_step(&p->follow.steps, was, drawn.pos, now, &followed.steps);

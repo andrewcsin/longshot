@@ -421,6 +421,13 @@ static void place_held(void) {
     CHECK(show(&p, 1060, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_NEWEST && info.held && at.pos[0] == 5);
     CHECK(rx(&p, 2, 1066, 1106, "Field", 9, 9, FREE));
     CHECK(show(&p, 1110, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_OLDEST && info.held && at.pos[0] == 5);
+    /* the oldest of three, held, with the time shown before all of them and the other two not held: the held one's place, held (the poses came faster than the delay is long) */
+    rig(&p);
+    CHECK(rx(&p, 1, 1000, 1040, "Field", 5, 5, HELD) && rx(&p, 2, 1010, 1050, "Field", 6, 5, FREE) && rx(&p, 3, 1020, 1060, "Field", 7, 5, FREE));
+    CHECK(show(&p, 1070, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_OLDEST && info.held && at.pos[0] == 5);
+    rig(&p);
+    CHECK(rx(&p, 1, 1000, 1040, "Field", 5, 5, FREE) && rx(&p, 2, 1010, 1050, "Field", 6, 5, FREE) && rx(&p, 3, 1020, 1060, "Field", 7, 5, FREE));
+    CHECK(show(&p, 1070, "Field", &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_OLDEST && !info.held && at.pos[0] == 5);
     /* no event, no hold: poses that are not held never say so (a stream, a stop, a pose alone) */
     rig(&p);
     CHECK(rx(&p, 1, 1000, 1040, "Field", 5, 5, FREE));

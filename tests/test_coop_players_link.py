@@ -62,6 +62,14 @@ MUTATIONS = {
     "follow-on-the-raw-time": ("coop_players.c", "coop_cadence_at(cadence, now_ms), drawn);", "((void)cadence, (double)now_ms), drawn);"),
     "follow-heading-not-written": ("coop_players.c", "    at->yaw = drawn->yaw;\n}", "}"),
     "follow-place-not-written": ("coop_players.c", "    memcpy(at->pos, drawn->pos, sizeof at->pos);\n", ""),
+    # the place says when it is a held pose's (an event): the follower is told by it (CoopPlaceInfo.held)
+    "held-not-along-the-sweep": ("coop_players.c", "info->at = COOP_PLACE_BETWEEN, info->held = (uint8_t)held_from(r, k + 1);", "info->at = COOP_PLACE_BETWEEN;"),
+    "held-on-the-way-in": ("coop_players.c", "info->at = COOP_PLACE_BETWEEN, info->held = (uint8_t)held_from(r, k + 1);", "info->at = COOP_PLACE_BETWEEN, info->held = (uint8_t)held_from(r, k);"),
+    "held-not-at-the-oldest": ("coop_players.c", "info->at = COOP_PLACE_OLDEST, info->held = (uint8_t)held_from(r, k + 1);", "info->at = COOP_PLACE_OLDEST;"),
+    "held-not-at-the-newest": ("coop_players.c", ".held = (uint8_t)held_from(r, 0)};", ".held = 0};"),
+    "held-not-in-the-gap-after-the-event": ("coop_players.c", "(k + 1 < r->n && (before->flags & COOP_POS_EVENT) != 0);", "(k + 1 < r->n && (before->flags & COOP_POS_EVENT) != 0 && 0);"),
+    "held-not-at-a-held-pose": ("coop_players.c", "return (at->flags & COOP_POS_EVENT) != 0 ||", "return ((at->flags & COOP_POS_EVENT) != 0 && 0) ||"),
+    "held-always": ("coop_players.c", "return (at->flags & COOP_POS_EVENT) != 0 || (k + 1 < r->n && (before->flags & COOP_POS_EVENT) != 0);", "return 1 + 0 * (at->flags | before->flags);"),
 }
 
 

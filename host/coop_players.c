@@ -155,8 +155,18 @@ static void carry_on(const CoopPlayerTrack *r, int32_t past, CoopPos *out, CoopP
     }
 }
 
+// 1 when the pose k back from the newest (0: the newest) is a held one (COOP_POS_EVENT) or the first after one: a place that is at it, or goes on from it, is the
+// event's. (A pose that is not held after a held one is a new place, not a speed: nothing is carried on from it, and the place goes there from the last held pose
+// in the poses' own gap, and for the next gap on from it.)
+static int held_from(const CoopPlayerTrack *r, int k) {
+    const CoopPos *at = &r->pose[(r->head - k + COOP_PLAYERS_HIST) % COOP_PLAYERS_HIST];
+    const CoopPos *before = &r->pose[(r->head - k - 1 + COOP_PLAYERS_HIST) % COOP_PLAYERS_HIST];
+    return (at->flags & COOP_POS_EVENT) != 0 || (k + 1 < r->n && (before->flags & COOP_POS_EVENT) != 0);
+}
+
 // The place of r shown at now: between the two positions around its delay ago by the sender's clock, carried on from the newest
-// one when that is older, the oldest kept when all are newer. info (NULL: not wanted) says which poses it used.
+// one when that is older, the oldest kept when all are newer. info (NULL: not wanted) says which poses it used, and whether the place
+// is a held pose's (info->held: COOP_POS_EVENT; the follower, coop_follow.h, is told, so that it neither runs over the event's place nor eases the way out of it).
 static void place_at(const CoopPlayerTrack *r, uint64_t now_ms, CoopPos *out, CoopPlaceInfo *info) {
     const int behind = (int)behind_now(r, now_ms);
     const uint32_t t = (uint32_t)now_ms - (uint32_t)r->offset - (uint32_t)behind;
@@ -164,7 +174,8 @@ static void place_at(const CoopPlayerTrack *r, uint64_t now_ms, CoopPos *out, Co
     *out = *newest;
     if (info) {
         *info = (CoopPlaceInfo){.newest_pseq = newest->pseq, .newest_t_ms = newest->t_ms, .a_pseq = newest->pseq, .b_pseq = newest->pseq,
-                                .target_t_ms = t, .offset_ms = r->offset, .behind_ms = behind, .f = 1.0f, .n = (uint8_t)r->n, .at = COOP_PLACE_NEWEST};
+                                .target_t_ms = t, .offset_ms = r->offset, .behind_ms = behind, .f = 1.0f, .n = (uint8_t)r->n, .at = COOP_PLACE_NEWEST,
+                                .held = (uint8_t)held_from(r, 0)};
     }
     if ((int32_t)(t - newest->t_ms) >= 0) {
         carry_on(r, (int32_t)(t - newest->t_ms), out, info);
@@ -175,12 +186,12 @@ static void place_at(const CoopPlayerTrack *r, uint64_t now_ms, CoopPos *out, Co
         const CoopPos *a = &r->pose[(r->head - k - 1 + COOP_PLAYERS_HIST) % COOP_PLAYERS_HIST];
         if ((int32_t)(t - a->t_ms) < 0) {
             *out = *a;
-            if (info) info->a_pseq = info->b_pseq = a->pseq, info->f = 0.0f, info->at = COOP_PLACE_OLDEST;
+            if (info) info->a_pseq = info->b_pseq = a->pseq, info->f = 0.0f, info->at = COOP_PLACE_OLDEST, info->held = (uint8_t)held_from(r, k + 1);
             continue;
         }
         const int32_t span = (int32_t)(b->t_ms - a->t_ms);
         const float f = span > 0 ? fminf(1.0f, fmaxf(0.0f, (float)(int32_t)(t - a->t_ms) / (float)span)) : 1.0f;
-        if (info) info->a_pseq = a->pseq, info->b_pseq = b->pseq, info->f = f, info->at = COOP_PLACE_BETWEEN;
+        if (info) info->a_pseq = a->pseq, info->b_pseq = b->pseq, info->f = f, info->at = COOP_PLACE_BETWEEN, info->held = (uint8_t)held_from(r, k + 1);
         *out = f < 0.5f ? *a : *b;
         // Never blend different ages/maps or a pose with no place. Gear remains discrete, not an interpolated ID.
         if (strcmp(a->area, b->area) || ((a->flags ^ b->flags) & COOP_POS_ADULT) || !(a->flags & b->flags & COOP_POS_IN_WORLD)) return;

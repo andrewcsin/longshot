@@ -491,6 +491,8 @@ def read_sums(text):
         m = re.match(r"^([0-9a-f]{64}) [ *]([^/\\]+)$", line)
         if not m:
             fail("not a SHA256SUMS line: %r" % line)
+        if m.group(2) in out:
+            fail("duplicate SHA256SUMS name: %s" % m.group(2))
         out[m.group(2)] = m.group(1)
     return out
 
@@ -780,10 +782,14 @@ def main(argv=None):
             sys.stdout.write(text)
     elif a.cmd == "sums":
         lines = []
+        names = set()
         for path in a.files:
             name = os.path.basename(path)
             if name in (SUMS, SIG):
                 continue
+            if name in names:
+                fail("duplicate SHA256SUMS name: %s" % name)
+            names.add(name)
             lines.append("%s  %s\n" % (sha256_file(path), name))
         with open(a.out, "w", encoding="utf-8", newline="\n") as f:
             f.writelines(sorted(lines, key=lambda l: l[66:]))

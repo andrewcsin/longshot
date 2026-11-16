@@ -747,7 +747,7 @@ def behaviour(cc, tmp):
                   "[hos host] vk: driver: NVIDIA 580.95.05", "[hos Main] map: Kokiri Forest", folder=folder, buttons="1,0,1")
     kinds = [e[0] for e in got]
     assert kinds == ["BOX", "OPEN", "BOX", "CLIP", "OPEN", "BOX", "END"], kinds
-    assert got[1][1] == str(folder / "logs"), "Open the log folder opens the run's logs folder"
+    assert got[1][1] == str(folder / "logs"), "Log folder opens the run's logs folder"
     clip, link = got[3][1], got[4][1]
     for section in ("### What happened", "### Longshot version", "### Graphics card and driver version",
                     "### CPU, RAM and operating system", "### Changes from the defaults", "### Crash record",

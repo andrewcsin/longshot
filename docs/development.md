@@ -400,7 +400,7 @@ even the dedicated worker can fail or stall after heap/loader corruption.
 
 Right after the game crashes, at start or in play, a window says so: **Longshot closed unexpectedly** (or **Longshot
 couldn't start**), when (during the start, while it prepared the shaders, while playing; nothing when the run's log
-isn't found), what went wrong where that is known, and **Report**, **Open the log folder**, **Close** (`host/hos_crash_dialog.c`; what decides is
+isn't found), what went wrong where that is known, and **Report**, **Log folder**, **Close** (`host/hos_crash_dialog.c`; what decides is
 `host/hos_crash_dialog.h`).
 
 It is shown by a helper the game starts early in `game_main`, once the crash record and its run id are set up and before

@@ -229,7 +229,7 @@ means a guess, not a known virus.
    the game again). **Report** copies a report to your clipboard (the error, your PC's hardware and the end of the log,
    with your home folder and user name taken out; no saves or game files) and opens the issue form in your browser:
    paste it into the form's `longshot_log.txt` box, then say what you were doing. The game sends nothing itself.
-   **Open the log folder** shows the logs. The report is also saved in the game folder's `bug-reports/pending` folder.
+   **Log folder** shows the logs. The report is also saved in the game folder's `bug-reports/pending` folder.
 2. **Make a bug report.** Open the menu (<kbd>F1</kbd>), go to **Gameplay** and choose **Bug report**. It saves a folder
    in `bug-reports` in the game folder with the log, a picture and `report.txt`, which ends with a link that opens the
    report form already filled in. Your home folder and user name are taken out.

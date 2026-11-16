@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* (longshot) The window right after a crash, at start or in play: "Longshot closed unexpectedly", when, why where it is known,
-   and Report, Open the log folder, Close. Report puts a redacted plain-text report on the clipboard, writes it next to the
+   and Report, Log folder, Close. Report puts a redacted plain-text report on the clipboard, writes it next to the
    crash records (bug-reports/pending/report-<UTC>.txt) and opens the issue form for game problems in the browser; the game
    itself sends nothing. What decides is host/hos_crash_dialog.h.
 
@@ -953,7 +953,9 @@ static void report(const Shown *s) {
 static void show(Shown *s) {
     char message[1400];
     hos_crash_message(message, sizeof message, s->verdict, s->stage, s->cause);
-    const char *const buttons[] = {"Report", "Open the log folder", "Close"};
+    /* (short labels: SDL's message box gives every button the width the longest needs, measured narrower than drawn on a
+       scaled Windows screen, which cut "Open the log folder" to "pen the log fold", issue 1058) */
+    const char *const buttons[] = {"Report", "Log folder", "Close"};
     for (;;) {
         const int hit = ui_box(hos_crash_title(s->verdict), message, buttons, 3);
         if (hit == 1) {

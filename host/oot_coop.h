@@ -59,6 +59,10 @@ void hos_oot_coop_kit_update(Ctx *c);
    Magic Meter or Double Magic, given through the progress ticket, never on a temporary copy; docs/coop.md. */
 extern volatile int hos_oot_coop_meter_wanted;
 void hos_oot_coop_meter_update(Ctx *c);
+/* The game's equipment asked for the ocarina the room gave, from Link's update (actor: Link) when hos_oot_coop_ocarina_wanted is set (the mend ended with the
+   ocarina's name right): the game's own refresh of the accessory kinds 13 and 16, once, through the progress ticket, never on a temporary copy; docs/coop.md. */
+extern volatile int hos_oot_coop_ocarina_wanted;
+void hos_oot_coop_ocarina_update(Ctx *c, uint64_t actor);
 
 /* The other players in the world (host/oot_coop_players.c; docs/coop.md). _start: once, from co-op's start, whether
    co-op is on or not (the Co-op tab may switch it on later): registers the sole body writer on the supported build.

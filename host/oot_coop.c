@@ -39,7 +39,8 @@
      unshared_flags); life, the magic in the meter, bottle contents, equipment worn, the time of day, Link's place and his age.
 
    Threads: the game's presenting thread reads and applies (hos_oot_coop_present), never waiting on the co-op thread (a
-   frame in which the engine is busy reads nothing); Link's update gives the magic meter the room has (hos_oot_coop_meter_update, under the same ticket);
+   frame in which the engine is busy reads nothing); Link's update gives the magic meter the room has (hos_oot_coop_meter_update, under the same ticket) and
+   asks the game's equipment for the ocarina the room gave (hos_oot_coop_ocarina_update, the same ticket);
    the co-op thread (host/coop.c's hooks) carries the engine's messages, the offer, the acceptance and the copy of the save.
 
    Progress sync is on with co-op: from the first present when HOS_COOP=1 or coop=1 in the options file asks for it (as
@@ -88,6 +89,7 @@ int hos_ini_option(const char *key, int otherwise);  /* (nn_applet.c: the option
 #define SET_ENUM_FN 0x80400980ULL     /* SetEnum(mgr, hash of the value's name, flag hash) */
 #define PLAYER_PTR 0x84e571d0ULL      /* [PLAYER_PTR] + 0x480: the Player actor, none before the first load */
 #define S64_PUSH_FN 0x8378b9b0ULL     /* the game's String64 queue push (container at manager + 0x608, &{char *text, u32 hash at +8}) */
+#define REFRESH_KIND_FN 0x82e16c80ULL /* EquipmentUser_RefreshKind(eu, kind): re-derives one kind's piece from what the player has chosen; a bool in x0 (mend_equip) */
 
 enum {
     C_BOOL = 0x008, C_INT = 0x0c8, C_ENUM = 0x248, C_UINT = 0x788, C_STRING64 = 0x608,
@@ -307,6 +309,9 @@ static struct {
     unsigned mend_lift;               /* presents left to raise the lift grade after the room gave the item */
     unsigned mend_ocarina, ocarina_wait; /* presents left to equip the ocarina the room gave; presents a pushed name waits for the game's drain */
     int ocarina_pushed;                  /* a name was pushed: the next look says it showed */
+    int ocarina_wish;                    /* the mend ended with the ocarina's name right: the game's equipment is asked for it once, from Link's update (mend_equip) */
+    unsigned ocarina_seen;               /* updates of Link in a row that read the same ocarina name (ocarina_read) */
+    char ocarina_read[64];
     int mend_lift_rank;               /* the grade the room's strength item gives (1 Low to 3 High) */
     int32_t meter_want;               /* the size the room's magic meter has and this game does not yet (0 none): given by the game's own pickup from Link's update */
     unsigned meter_wait, meter_gives; /* updates of Link left before the next give (the game's drain shows the last one); gives made for this size */
@@ -746,16 +751,33 @@ static int push_string(Ctx *c, uint64_t mgr, uint32_t hash, const char *text) {
 }
 
 static const char *const ocarina_names[2] = {"Item_Ocarina_Fairy", "Item_Ocarina_Time"};
-enum { OCARINA_WAIT = 20 };   /* presents a pushed name waits for the game's drain before the mend looks again */
+/* OCARINA_WAIT: presents a pushed name waits for the game's drain before the mend looks again. OCARINA_STABLE: updates of Link in a row that read the same ocarina name
+   before the game's equipment is asked for it (mend_equip). OCARINA_SLOT_A and _B: the two accessory kinds of EquipmentUser_RefreshKind that read EquipOcarina. */
+enum { OCARINA_WAIT = 20, OCARINA_STABLE = 30, OCARINA_SLOT_A = 13, OCARINA_SLOT_B = 16 };
 
 static int item_held(Ctx *c, uint64_t mgr, uint32_t hash) {
     const uint64_t e = entry_of(c, mgr, C_INT, INT_SIZE, hash);
     return e && (int32_t)recomp_load32(c, e + I_CURRENT) > 0;
 }
 
+static int ocarina_known(const char *name) { return !strcmp(name, ocarina_names[0]) || !strcmp(name, ocarina_names[1]); }
+
+/* The game's equipment is asked once for the ocarina's piece, from Link's update (mend_equip, hos_oot_coop_ocarina_update): wanted from now on, until it was asked,
+   the routine is missing or another save is played (ocarina_drop). */
+static void ocarina_wish(void) {
+    G.ocarina_wish = 1;
+    __atomic_store_n(&hos_oot_coop_ocarina_wanted, 1, __ATOMIC_RELEASE);
+}
+
+static void ocarina_drop(void) {
+    G.ocarina_wish = 0, G.ocarina_seen = 0, G.ocarina_read[0] = 0;
+    __atomic_store_n(&hos_oot_coop_ocarina_wanted, 0, __ATOMIC_RELEASE);
+}
+
 /* The ocarina the room gave, named in PlayerStatus.EquipOcarina: the Ocarina of Time when it is held, else the Fairy Ocarina,
    when the name is "" (or the Fairy Ocarina and the Ocarina of Time is held). Never lowered; a name this file does not know, or a flag
-   that does not read, is left alone. 1 when a name was pushed. */
+   that does not read, is left alone. 1 when a name was pushed. When it ends with the name an ocarina's (the one it pushed shows, or it was there, or a better
+   one is), the game's equipment is asked for the piece, once (ocarina_wish): a name alone puts nothing into Link's hands (mend_equip). */
 static int mend_ocarina(Ctx *c, uint64_t mgr) {
     if (!G.mend_ocarina) return 0;
     G.mend_ocarina--;
@@ -773,6 +795,7 @@ static int mend_ocarina(Ctx *c, uint64_t mgr) {
     }
     if (!strcmp(now, want) || (now[0] && strcmp(now, ocarina_names[0]))) {   /* there, or better than asked, or a name this file does not know */
         if (G.ocarina_pushed && !strcmp(now, want)) hos_log("coop: sync: Link's ocarina is '%s', as the ocarina the room gave needs", want);
+        if (ocarina_known(now)) ocarina_wish();
         G.mend_ocarina = G.ocarina_pushed = 0;
         return 0;
     }
@@ -885,6 +908,53 @@ static int mend_meter(Ctx *c, uint64_t mgr) {
     G.meter_gives++, G.meter_wait = METER_WAIT;
     hos_log("coop: sync: Link's magic meter is %d, the room's %d: %s given through the game's own pickup (event status %d)", now, G.meter_want, item, status);
     return status >= 0;
+}
+
+/* Link's equipment user, [[actor + 0x270] + 0x200], whose +0x18 names the actor as its owner (as host/oot_coop_players.c reads it for the bodies): 0 when a link of the
+   chain does not read or does not lead back to the actor, so that the game is never called with something that is not Link's. */
+static uint64_t link_equipment(Ctx *c, uint64_t actor) {
+    const uint64_t parts = rd_ok(actor, 0x278) ? recomp_load64(c, actor + 0x270) : 0;
+    const uint64_t eu = rd_ok(parts, 0x208) ? recomp_load64(c, parts + 0x200) : 0;
+    return rd_ok(eu, 0x13c4) && recomp_load64(c, eu + 0x18) == actor ? eu : 0;
+}
+
+/* The ocarina in Link's hands. PlayerStatus.EquipOcarina names the ocarina D-pad Left takes out, but the game puts the piece into Link's equipment only when it asks the
+   equipment user for the accessory kinds (EquipmentUser_RefreshKind, f_82e16c80(eu, kind); kinds 13 to 16, of which 13 and 16 read EquipOcarina): when a save loads and
+   when the equipment user is set up with its actor (f_82e16290, read in the lifted code and not seen in a run), not because a name was written while he stands there (a
+   pair run: the name read back, D-pad Left took nothing out). So once the mend has the name right (ocarina_wish), Link's update asks the game for kinds 13 and 16, once (the
+   game's own refresh of every slot asks the same, and its AI node that equips one slot from the game's data asks for one kind): when the live name has read as the same
+   ocarina's for OCARINA_STABLE updates of Link in a row, with no event playing, his equipment user at hand and the manager the bound one
+   (hos_oot_coop_ocarina_update has seen to the ticket: a save played, no pause or load, consent, never a copy).
+   A name that does not read, is none, is not an ocarina's or changes starts the count again; a build without the routine drops the wish. 1 when the game was asked. */
+static int mend_equip(Ctx *c, uint64_t mgr, uint64_t actor) {
+    if (!G.ocarina_wish) return 0;
+    const A64Fn refresh = a64_lookup(REFRESH_KIND_FN);
+    if (!refresh) {
+        hos_log("coop: sync: the game's equipment refresh (f_82e16c80) is missing in this build: the ocarina the room gave comes out of the next load");
+        ocarina_drop();
+        return 0;
+    }
+    const uint64_t holder = recomp_load64(c, GAMEDATA_SLOT), eu = link_equipment(c, actor);
+    char now[64];
+    if (!rd_ok(holder, 8) || recomp_load64(c, holder) != mgr || !events_idle(c) || !eu || !string_text(c, mgr, F_EQUIP_OCARINA, now) || !ocarina_known(now)) {
+        G.ocarina_seen = 0;
+        return 0;
+    }
+    if (G.ocarina_seen && !strcmp(now, G.ocarina_read)) G.ocarina_seen++;
+    else G.ocarina_seen = 1, snprintf(G.ocarina_read, sizeof G.ocarina_read, "%s", now);
+    if (G.ocarina_seen < OCARINA_STABLE) return 0;
+    const unsigned slot[2] = {OCARINA_SLOT_A, OCARINA_SLOT_B};
+    int answer[2];
+    for (int i = 0; i < 2; i++) {
+        const Ctx saved = *c;
+        c->x[0] = eu, c->x[1] = slot[i], c->x[30] = 0;
+        refresh(c);
+        answer[i] = (int)(c->x[0] & 1);
+        *c = saved;
+    }
+    hos_log("coop: sync: Link's equipment asked for the ocarina '%s' (slots %u and %u, the game answered %d and %d)", now, slot[0], slot[1], answer[0], answer[1]);
+    ocarina_drop();
+    return 1;
 }
 
 /* The table read both ways before a save is shared: CHECK_FLAGS Bool flags spread over the table and the scene-change
@@ -1806,6 +1876,7 @@ static void bind_tables(Ctx *c, uint64_t mgr) {
     if (G.eng) coop_sync_schema(G.eng, G.schema), coop_sync_rebind(G.eng);
     G.save_generation++;
     meter_clear();   /* a size the room gave another save is not given to this one */
+    ocarina_drop();  /* nor is the game's equipment asked for the ocarina the room gave another save */
     publish_members();   /* another save must be accepted before its members count again */
     for (int i = 0; i < G.nflags; i++) {
         GFlag *f = &G.flags[i];
@@ -1927,15 +1998,18 @@ static void run_test_aid(Ctx *c, uint64_t mgr) {
     }
 }
 
-typedef struct { Ctx *ctx; uint64_t mgr; } ProgressWrite;
+typedef struct { Ctx *ctx; uint64_t mgr, actor; } ProgressWrite;   /* (actor: Link, from his update; 0 on the present thread) */
 
 /* Called only by the registered progress owner, with G.lock held. Native setters do not re-enter this engine. A request of category COOP_CAT_N is not from
-   the room: it asks the mends of the items the room gave (apply makes it, once a frame), or, with the hash F_MAGIC_SIZE, the give of the room's magic meter
-   (Link's update makes it: hos_oot_coop_meter_update; never the present, which only notes the size). */
+   the room: it asks the mends of the items the room gave (apply makes it, once a frame), or, with the hash F_MAGIC_SIZE, the give of the room's magic meter, or, with
+   the hash F_EQUIP_OCARINA, the game's equipment for the ocarina the room gave (Link's update makes these two: hos_oot_coop_meter_update and
+   hos_oot_coop_ocarina_update; never the present, which only notes the size and wishes the ask). */
 static int progress_write(void *game, const void *payload) {
     const ProgressWrite *w = game;
     const CoopApply *a = payload;
-    if (a->cat == COOP_CAT_N) return a->hash == F_MAGIC_SIZE ? mend_meter(w->ctx, w->mgr) : mend_lift(w->ctx, w->mgr) + mend_ocarina(w->ctx, w->mgr);
+    if (a->cat == COOP_CAT_N)
+        return a->hash == F_MAGIC_SIZE ? mend_meter(w->ctx, w->mgr) : a->hash == F_EQUIP_OCARINA ? mend_equip(w->ctx, w->mgr, w->actor) :
+               mend_lift(w->ctx, w->mgr) + mend_ocarina(w->ctx, w->mgr);
     const GFlag *f = flag_by_hash(a->hash);
     int32_t value = 0;
     if (f && a->pool && int_pending(w->ctx, w->mgr, f->hash)) {
@@ -2019,7 +2093,7 @@ static void apply(Ctx *c, uint64_t mgr) {
     const int allowed = coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS, 0,
                                             G.gameplay.context.room_session, &ticket);
     const int n = allowed ? coop_sync_take(G.eng, a, APPLY_PER_FRAME) : 0;
-    ProgressWrite game = {c, mgr};
+    ProgressWrite game = {.ctx = c, .mgr = mgr};
     // Keep the existing engine lock across this bounded batch, not a second lock with inverse lock order.
     // Revocation cannot race a native write after a receive-time-only check.
     for (int i = 0; i < n; i++)
@@ -2143,6 +2217,7 @@ static void probe(Ctx *c, uint64_t mgr) {
 
 volatile int hos_oot_coop_kit_active;
 volatile int hos_oot_coop_meter_wanted;
+volatile int hos_oot_coop_ocarina_wanted;
 
 /* The isolated profile uses the existing native load gate, but never binds or
    scans progress. The central owner is the only way into its bounded writer. */
@@ -2209,10 +2284,31 @@ void hos_oot_coop_meter_update(Ctx *c) {
     CoopGameplayTicket ticket;
     if (G.bound && G.mgr && !coop_profile_active() &&
         coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS, 0, view.session, &ticket)) {
-        ProgressWrite game = {c, G.mgr};
+        ProgressWrite game = {.ctx = c, .mgr = G.mgr};
         const CoopApply meter = {.cat = COOP_CAT_N, .hash = F_MAGIC_SIZE};
         coop_gameplay_dispatch(&G.gameplay, &ticket, &meter, sizeof meter, &game);
     }
+    ReleaseSRWLockExclusive(&G.lock);
+}
+
+/* The game's equipment asked for the ocarina the room gave (mend_equip) from Link's update, on the guest thread that runs it, as the meter's give above and under the
+   same progress ticket: never on a temporary copy, never after consent was revoked, only for the save the ticket was published for and while the game is played
+   (a pause, a load and a scene change close the context). actor is Link, as the update has him. A look that does not go through (no ticket, not the bound manager,
+   nothing to ask for yet) starts the count of updates again; a wish waits for the next one. Only while one is wanted: one read otherwise (host/hos_main.c reads
+   the flag first). */
+void hos_oot_coop_ocarina_update(Ctx *c, uint64_t actor) {
+    if (!__atomic_load_n(&G.on, __ATOMIC_ACQUIRE) || !__atomic_load_n(&hos_oot_coop_ocarina_wanted, __ATOMIC_ACQUIRE) ||
+        !TryAcquireSRWLockExclusive(&G.lock)) return;
+    CoopView view;
+    coop_view_get(&view);
+    gameplay_revoke_locked(&view);
+    CoopGameplayTicket ticket;
+    if (G.bound && G.mgr && !coop_profile_active() &&
+        coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS, 0, view.session, &ticket)) {
+        ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = actor};
+        const CoopApply ask = {.cat = COOP_CAT_N, .hash = F_EQUIP_OCARINA};
+        coop_gameplay_dispatch(&G.gameplay, &ticket, &ask, sizeof ask, &game);
+    } else G.ocarina_seen = 0;
     ReleaseSRWLockExclusive(&G.lock);
 }
 

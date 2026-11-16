@@ -1902,6 +1902,9 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
         extern volatile int hos_oot_coop_meter_wanted;
         void hos_oot_coop_meter_update(Ctx *c);
         if (__atomic_load_n(&hos_oot_coop_meter_wanted, __ATOMIC_ACQUIRE)) hos_oot_coop_meter_update(c);
+        extern volatile int hos_oot_coop_ocarina_wanted;
+        void hos_oot_coop_ocarina_update(Ctx *c, uint64_t actor);
+        if (__atomic_load_n(&hos_oot_coop_ocarina_wanted, __ATOMIC_ACQUIRE)) hos_oot_coop_ocarina_update(c, actor);
     }
 
     // Link can be updated by different guest workers on successive frames.

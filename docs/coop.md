@@ -1311,6 +1311,22 @@ player given one by the room had it in the menu and nothing came out). The name 
 Time over the Fairy Ocarina, never lowered, a name the game does not know left alone. A game that was never given such an item is
 left as it is.
 
+The name alone does not take the ocarina out. The game puts it into Link's hands when it asks his equipment for the accessory slots
+(`EquipmentUser_RefreshKind`, `f_82e16c80`, kinds 13 to 16, of which 13 and 16 read `EquipOcarina`): for every slot when a save loads and when the
+equipment user is set up with its actor (`f_82e16290`), for one slot from one of its AI nodes (all read in the game's code, none seen in a run). A name
+written while Link stands there asks for nothing (in a pair run the name read back and
+D-pad Left still took nothing out). So once the mend has the name right (the one it pushed shows, or it was there, or a better one is), Link's
+update asks the game for kinds 13 and 16, once. It is a call on the game's thread, under the same ticket as the writes above (never on a copy of the
+save, never after consent was revoked, only for the save played), and it is made only when the name has read as the same ocarina's for 30 updates in
+a row, with Link's equipment at hand (the equipment user the bodies' adapter reads, which has to name Link as its owner), no event playing and the
+manager the one bound. A name that does not read, is none, is not an ocarina's or changes starts the count again; a build without the routine drops
+the ask, with a line; another save drops it too. The log says it once, with the name, the slots and what the game answered (`coop: sync: Link's
+equipment asked for the ocarina 'Item_Ocarina_Time' (slots 13 and 16, the game answered 1 and 1)`). It is not asked again at each stay of Link (a scene
+change, a load): the game asks every slot itself when it sets Link's equipment up, from the saved name that the queue wrote, so only the stay in which the name was
+written needs this ask; the mend runs after every write of the room, so no write is left without one. The ask only asks: the game's own refresh of
+every slot first removes the slot's old piece, which this one does not, so an Ocarina of Time given over a Fairy Ocarina that is already out is the
+case to look at in a game.
+
 A magic meter the room gave arrives full. The game writes the magic Link holds back into `PlayerStatus.MP` at every frame, behind any set from
 outside, so a set of the magic never shows and a set of the meter's size alone leaves the bar empty (and blocks the Magic Meter's own pickup, which
 writes size and magic together only while the size is 0; Double Magic always writes, 480). So the size is not set like a flag: the sync notes the size
@@ -2386,3 +2402,14 @@ from, whether those files are marked, and what was done with it.
   GPL-3.0-or-later, used with his permission. Nothing of his code was taken: the names are the game's, each hash is the game's own
   MurmurHash3 of its name (the test hashes every name again), each flag was checked against the player's own game data to be a saved
   Bool of the kind `classify` shares, and the list, the tests and this text are ours.
+
+- **The shared ocarina is asked of the game's equipment** (`mend_equip` and `hos_oot_coop_ocarina_update` in `host/oot_coop.c`, its fixture and its broken copies
+  in `tests/oot_coop_test.c`, `tests/test_oot_coop.py` and `tests/test_coop_gameplay_progress.py`): the finding that a shared ocarina with every flag and its name
+  written still does not come out on D-pad Left, because the game puts it into Link's hands only when it asks his equipment for the slot, and that asking the game
+  once for the slots that read the name, after the mend wrote it, from the game's thread, when the written name has read the same for 30 frames and no event, menu,
+  pause or load is on, makes it come out. It comes from his notes, `docs/items.md` ("The ocarina (issue 190)"), and from the messages of his commits `f42fdc7d`,
+  `0a4bba92`, `99cfa455` and `21beebc7` (0.11.3) and `808f3be0` (an unreleased branch: the same ask once per stay of Link, which is not taken, see "What is
+  shared"). `docs/items.md` has no SPDX line of its own; the code of those commits was not read for this, and none of it was used (the files that hold his ask,
+  `coop/host/src/game_items.cpp` and `lichii/hook/coop_hook.cpp`, carry no SPDX line either; a small accessor in `lichii/hook/coop_objects.cpp` is marked
+  `GPL-3.0-or-later`). His project is licensed under the GNU General Public License version 3 (its `LICENSE` file), and many of its files are marked
+  `SPDX-License-Identifier: GPL-3.0-or-later`; nothing here claims "or later" for a file that is not. It is used with his permission.

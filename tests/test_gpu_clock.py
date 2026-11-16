@@ -60,9 +60,11 @@ def check_source():
     after = after[after.index("}") + 1:]
     if "close(fd)" in after:
         raise SystemExit("gpu_clock_device_created: the render node's file must stay open once the state is held")
-    # (off by default: nothing is opened or read unless RX_VK_GPU_CLOCK asks for it)
-    if not held.index("gpu_clock::asked(f.env)") < held.index("vkGetPhysicalDeviceProperties2("):
-        raise SystemExit("gpu_clock_device_created: unset, RX_VK_GPU_CLOCK must return before anything is asked or read")
+    # (on by default on the Steam Deck only: elsewhere nothing is opened or read unless RX_VK_GPU_CLOCK asks for it)
+    if not held.index("gpu_clock::looked_at(f)") < held.index("vkGetPhysicalDeviceProperties2("):
+        raise SystemExit("gpu_clock_device_created: off the Deck and unset, it must return before anything is asked or read")
+    if not held.index("f.deck_apu = gpu_clock::deck_apu(p.deviceName);") < held.index("gpu_clock::looked_at(f)"):
+        raise SystemExit("gpu_clock_device_created: the Deck's APU must be known before the default is chosen")
     need("gpu_clock_device_created", held, ["VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU"])
     need("auto_profile", profile, ["hw.integrated"])
     need("docs/development.md", (ROOT / "docs/development.md").read_text(encoding="utf-8"), ["`RX_VK_GPU_CLOCK=1`"])

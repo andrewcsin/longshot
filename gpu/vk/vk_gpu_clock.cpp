@@ -5,8 +5,9 @@
 // stable power state (AMDGPU_CTX_OP_SET_STABLE_PSTATE), which the driver applies to the whole device. The file stays open
 // until the process ends: then the driver frees the context and puts back the level it found (auto), whether the game closed
 // or crashed. Nothing is submitted on the context. The level is read from sysfs first (/sys/dev/char/<major>:<minor>/device/
-// power_dpm_force_performance_level, readable by every user), so that a level someone chose is left alone. Only when
-// RX_VK_GPU_CLOCK asks for it (gpu_clock.h choose): unset, nothing is opened or read.
+// power_dpm_force_performance_level, readable by every user), so that a level someone chose is left alone. On the Steam Deck
+// by default, elsewhere only when RX_VK_GPU_CLOCK asks for it (gpu_clock.h looked_at, choose): there, unset, nothing is
+// opened or read.
 #include "vk_gpu_clock.h"
 
 #include <cerrno>
@@ -76,8 +77,9 @@ void gpu_clock_device_created(bool drm) {
     gpu_clock::Facts f;
     f.amd = p.vendorID == 0x1002;
     f.deck = gpu_clock::steam_deck(p.deviceName, getenv("SteamDeck"), p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+    f.deck_apu = gpu_clock::deck_apu(p.deviceName);
     f.env = getenv("RX_VK_GPU_CLOCK");
-    if (!f.amd || !gpu_clock::asked(f.env)) return;   // (no line: off by default, and the other vendors have no such state here)
+    if (!gpu_clock::looked_at(f)) return;   // (no line: not the Deck and not asked, =0, or another vendor, with no such state)
     VkPhysicalDeviceDrmPropertiesEXT node{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
     if (drm) {
         VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};

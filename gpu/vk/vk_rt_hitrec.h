@@ -3,12 +3,14 @@
 // buffer the ray's shader reads by the instance's number (as rt::hit's table is, vk_rt_hit.h), and the bindless table of the game's textures the
 // records name (vk_rt_bindless.h). The one reader so far is a debug picture, RX_VK_RT_DEBUG=hitc (primary rays shaded with each hit's colour texture at its
 // coordinate) or hitu (the coordinate as red and green): no pass of the normal picture changes. Static and skinned geometry is recorded (the game's own index
-// buffer and its attribute 8, the coordinate every program of the census has); the height-field ground and the mesh-shader cards are recorded as having
-// no texture, with the reason.
+// buffer and its attribute 8, the coordinate every program of the census has). The height-field ground (the world's x and z through the patch's table of materials) and
+// the mesh-shader cards (a soup of their coordinates, vk_rt_hitmesh.h) have records of their own kinds (rt_hitrec_math.h: kKindGround, kKindCard); where either is not
+// known (a ground program of another family, a mesh draw that is not cards) the record says so with a reason.
 #pragma once
 
 #include "rt_hitrec_math.h"
 #include "vk_rt.h"
+#include "vk_rt_hitmesh.h"
 #include "vk_rt_census.h"
 
 namespace mkwvk::rt::hrec {
@@ -50,8 +52,9 @@ void lit_draw(uint64_t geo, const NvnState& s, const Program& p);
 void begin(uint64_t frame);
 /// Instance number `instance` of this frame's top level
 void place(uint32_t instance, const Draw& d);
-/// ... is a mesh-shader card draw: no texture, said so
-void mesh(uint32_t instance);
+/// ... is a mesh-shader draw (key: the scene's, as vk_rt_hitmesh.h keeps its cards' coordinates by): a record with the card soup and the card array's slot where the draw's
+/// cards were kept, else no texture, said so
+void mesh(uint32_t instance, uint64_t key);
 /// The frame's records written to the table's buffer and the bindless table made ready, recorded into cmd (outside a render pass), before the top level is built
 void flush(VkCommandBuffer cmd, uint32_t instances);
 /// The debug picture (mode 12 or 13): the camera's primary rays over the scene's colour. pc: the scene's debug push constants (128 bytes, vk_rt_scene.cpp).

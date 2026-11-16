@@ -416,6 +416,39 @@ Dirty take_dirty() {
     return d;
 }
 
+uint32_t put_raw(const uint32_t* words, uint64_t frame, uint32_t* gen) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    uint64_t key = 0x67726f756e64ull;   // ("ground": not a program's key)
+    for (uint32_t i = 0; i < rt_hitrec::kGroundWords; i++) key = mix(key, words[i]);
+    const auto found = S.cache.find(key);
+    if (found != S.cache.end() && found->second.slot != rt_hitrec::kNoResid && S.slot_key[found->second.slot] == key) {
+        found->second.used = frame;
+        *gen = found->second.gen;
+        return found->second.slot;
+    }
+    const uint32_t slot = take_slot(S, frame);
+    if (slot == rt_hitrec::kNoResid) return rt_hitrec::kNoResid;
+    Entry fresh;
+    fresh.slot = slot, fresh.gen = S.slot_gen[slot], fresh.used = frame;
+    std::memcpy(&S.table[slot], words, sizeof(rt_hitrec::Resid));
+    S.slot_key[slot] = key;
+    S.dirty_lo = std::min(S.dirty_lo, slot), S.dirty_hi = std::max(S.dirty_hi, slot + 1);
+    *gen = fresh.gen;
+    S.cache[key] = std::move(fresh);   // (an entry of the cache like a fold's: reclaimed as one, when nothing asks for 2 frames and the table is full)
+    return slot;
+}
+
+bool use_raw(uint32_t index, uint32_t gen, uint64_t frame) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (index >= kTableEntries || S.slot_gen[index] != gen) return false;
+    const auto it = S.cache.find(S.slot_key[index]);
+    if (it == S.cache.end() || it->second.slot != index) return false;
+    it->second.used = frame;
+    return true;
+}
+
 void note_approx(uint32_t kinds) {
     State& S = st();
     std::lock_guard lk(S.mu);

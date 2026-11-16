@@ -2030,6 +2030,8 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
         S.omm_arena_used += obytes;
         S.st_cards++;
     }
+    if (hrec::wanted() && alpha && S.mesh_uv && S.mesh_tex)   // (ours, not #727's: the cards' coordinates kept for the hit shader, vk_rt_hitmesh.h)
+        hrec::card_capture(cmd, md.key, records, p.fallback_record_words, S.mesh_uv, e.cap / 3, S.mesh_tex, frame);
     S.mesh_draws.push_back(md);
     S.mesh_arena_used += bytes;
     S.st_mesh++, S.st_mesh_tris += seen / 3, S.st_mesh_cap += e.cap / 3;
@@ -4215,7 +4217,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             instances.push_back(in);
             hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
             hit::tally(in.mask, e.alpha, e.alpha_why);
-            if (hrec::wanted()) hrec::mesh(static_cast<uint32_t>(instances.size() - 1));
+            if (hrec::wanted()) hrec::mesh(static_cast<uint32_t>(instances.size() - 1), md.key);   // (ours, not #727's: the card draw's kept coordinates, vk_rt_hitmesh.h)
             if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
             if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
             S.st_foliage++;
@@ -4327,7 +4329,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         instances.push_back(in);
         hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
         hit::tally(in.mask, e.alpha, e.alpha_why);
-        if (hrec::wanted()) hrec::mesh(static_cast<uint32_t>(instances.size() - 1));
+        if (hrec::wanted()) hrec::mesh(static_cast<uint32_t>(instances.size() - 1), md.key);   // (ours, not #727's: the card draw's kept coordinates, vk_rt_hitmesh.h)
         if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
         if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
         S.st_foliage++;

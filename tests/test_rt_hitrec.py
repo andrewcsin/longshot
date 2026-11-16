@@ -126,7 +126,7 @@ def main():
                  "const uint64_t base = address & ~3ul;", "Words(base).w[0]", "Words(base + 4ul).w[0]", "shift / 8u + bytes > 4u", "isnan", "isinf",
                  "layout(constant_id = 0) const uint kSlots"):
         need(text in shader, "rt_hit_debug.comp: " + text)
-    need(len(re.findall(r"Words\(", shader)) == 2, "rt_hit_debug.comp reads memory by an address somewhere other than value_at")
+    need(len(re.findall(r"Words\(", shader)) == 3, "rt_hit_debug.comp reads memory by an address somewhere other than value_at and the card soup")
     need(len(re.findall(r"value_at\(", shader)) == 8, "rt_hit_debug.comp: the reads by value_at are the index, the coordinate, its second half and the vertex colour, and the recipe's: "
          "the indices, a stream's value and its second half")
     need("v >= uint64_t(r.vcol_vertices)" in shader and "(r.xflags & kXVcol) != 0u" in shader, "the shader bounds the vertex colour by the record's count and reads it only when the record says so")
@@ -138,7 +138,7 @@ def main():
     need("binding = 5, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;" in shader and "binding = 6, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;" in shader,
          "the alpha bindings are the other debug picture's")
     need("layout(set = 1, binding = 0) uniform texture2DArray rt_tex[];" in shader and "layout(set = 1, binding = 1) uniform sampler rt_smp;" in shader, "the table's bindings in the shader")
-    need("textureLod(sampler2DArray(rt_tex[nonuniformEXT(slot)], rt_smp), vec3(pc.mode == 14 ? raw : uv, 0.0), 0.0)" in shader, "the shader samples level 0 of layer 0, non-uniformly indexed")
+    need("textureLod(sampler2DArray(rt_tex[nonuniformEXT(slot)], rt_smp), vec3(pc.mode == 14 ? raw : uv, layer), 0.0)" in shader, "the shader samples level 0 of the hit's layer, non-uniformly indexed")
     hrec = (VK / "vk_rt_hitrec.cpp").read_text(encoding="utf-8")
     bind = (VK / "vk_rt_bindless.cpp").read_text(encoding="utf-8")
     for i, ty in enumerate(("ACCELERATION_STRUCTURE_KHR", "COMBINED_IMAGE_SAMPLER", "STORAGE_IMAGE", "STORAGE_BUFFER", "STORAGE_BUFFER", "STORAGE_BUFFER", "STORAGE_BUFFER", "STORAGE_BUFFER")):
@@ -156,10 +156,31 @@ def main():
     need("(base & 3)" in hrec, "a buffer whose address is not a multiple of 4 is refused")
     # the build script and its headers
     build = (VK / "shaders" / "rt_hit_build.sh").read_text(encoding="utf-8")
-    need(build.count("\nbuild ") == 2, "rt_hit_build.sh builds 2 variants")
+    need(build.count("\nbuild ") == 3, "rt_hit_build.sh builds 3 shaders: the debug picture's two variants and the cards' coordinates")
     for f in re.findall(r"^build \S+ (\S+) ", build, re.M):
         need((VK / "shaders" / (f + "_spv.h")).is_file(), "the header %s_spv.h is missing" % f)
         need(b"\r" not in (VK / "shaders" / (f + "_spv.h")).read_bytes(), "%s_spv.h has CRLF" % f)
+
+    # 3b. the mesh cards' soup and the ground's table: the shader reads what rt_hit_cardsuv.comp writes and what rt_hitrec_math.h packs
+    need(re.search(r"card words (\d+) ground ids (\d+) words (\d+) scales (\d+) resid words (\d+) kinds (\d+) (\d+)", out).groups() == ("8", "124", "300", "31", "300", "3", "4"),
+         "the soup's and the table's sizes")
+    kinds_shader = "kind == 3u || kind == 4u" in shader and "kind == 3u ? hit_card(" in shader
+    need(kinds_shader, "the shader's kinds 3 (a card) and 4 (the ground)")
+    need("uint64_t(prim) * 32ul" in shader and "soup.w[7] == 0u" in shader and "soup.w[6]" in shader and "prim >= r.prims" in shader, "the shader reads the soup eight words (32 bytes) a triangle, bounded by the record's count")
+    cards = (VK / "shaders" / "rt_hit_cardsuv.comp").read_text(encoding="utf-8")
+    need("o.w[t * 8u + 2u * c]" in cards and "o.w[t * 8u + 6u] = floatBitsToUint(layer)" in cards and "o.w[t * 8u + 7u] = ok ? 1u : 0u" in cards and "t >= pc.count" in cards,
+         "rt_hit_cardsuv.comp writes the soup's eight words a triangle as the shader reads them, bounded by its count")
+    need("floor(uintBitsToFloat(r.w[pc.header + t * 3u * pc.words + pc.uv + 2u]))" in cards, "the soup's layer is the omm bake's (rt_scene_omm.comp, the third word of the first corner, floored)")
+    omm = (VK / "shaders" / "rt_scene_omm.comp").read_text(encoding="utf-8")
+    need("layer = floor(uintBitsToFloat(r.w[header + t * 3u * pc.words + pc.uv + 2u]));" in omm and "uv[c] = vec2(uintBitsToFloat(r.w[at + pc.uv]), uintBitsToFloat(r.w[at + pc.uv + 1u]));" in omm,
+         "rt_scene_omm.comp reads a card's coordinates and layer otherwise than rt_hit_cardsuv.comp does")
+    off = {k: int(v) for k, v in re.findall(r"(op|meta|smeta|m|layer) (\d+)", re.search(r"resid offsets (.*)", out).group(1))}
+    need(off["op"] == 0 and off["meta"] == 1024 and off["smeta"] == 1028 and off["m"] == 1032 and off["layer"] == 1176, "the residual entry's layout")
+    need("if (k < 256u) return resids.res[entry].op[k];" in shader and "if (k == 256u) return resids.res[entry].meta;" in shader and "if (k == 257u) return resids.res[entry].smeta;" in shader and
+         "resids.res[entry].m[k - 258u]" in shader and "resids.res[entry].layer[k - 294u]" in shader and "k < 294u" in shader, "resid_word reads the entry's 300 words in the layout of the C++ Resid")
+    need("resid_word(r.resid, id >> 2u) >> ((id & 3u) * 8u)) & 0xffu" in shader and "resid_word(r.resid, 31u + 2u * id)" in shader and "resid_word(r.resid, 32u + 2u * id)" in shader and "if (id >= 124u) return 7u;" in shader,
+         "the shader reads the ground's table as ground_pack packs it")
+    need("r.resid >= uint(resids.res.length())" in shader and "const ivec2 texel = clamp(ivec2(floor(at * vec2(size))), ivec2(0), size - 1);" in shader, "the ground's reads are bounded")
 
     # 4. the pure part has no Vulkan in it
     for name in ("rt_hitrec_math.h", "rt_bindless_math.h"):
@@ -173,14 +194,17 @@ def main():
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     lines = scene.splitlines()
     calls = [i for i, line in enumerate(lines) if "hrec::" in line]
-    expected = ["hrec::Uv tex_uv;", "hrec::wanted()) hrec::lit_draw(gh, s, p);", "hrec::mode_of(v)", "hrec::wanted()) n.tex_uv = hrec::uv_of(s);", "hrec::wanted()) hrec::begin(frame);", "if (hrec::wanted())   //", "hrec::place(",
+    expected = ["hrec::Uv tex_uv;", "hrec::wanted()) hrec::lit_draw(gh, s, p);", "hrec::wanted() && alpha && S.mesh_uv && S.mesh_tex)", "hrec::card_capture(", "hrec::mode_of(v)", "hrec::wanted()) n.tex_uv = hrec::uv_of(s);", "hrec::wanted()) hrec::begin(frame);", "if (hrec::wanted())   //", "hrec::place(",
                 "n.skinned ? hrec::kSkinned", "hrec::wanted()) hrec::mesh(", "hrec::wanted()) hrec::mesh(", "hrec::wanted()) hrec::flush(cmd, count);",
                 "return hrec::debug("]
     need(len(calls) == len(expected), "the scene's hooks changed: %d lines name hrec::, %d expected" % (len(calls), len(expected)))
     for i, e in zip(calls, expected):
         need(e in lines[i], "the scene's hook at line %d is not %r: %r" % (i + 1, e, lines[i]))
     # (the place hook is a statement behind the switch: the line before its call is the if)
-    need(lines[calls[6] - 1].lstrip().startswith("if (hrec::wanted())") and calls[5] == calls[6] - 1, "hrec::place is not behind the switch")
+    at = next(i for i, e in enumerate(expected) if e == "hrec::place(")
+    need(lines[calls[at] - 1].lstrip().startswith("if (hrec::wanted())") and calls[at - 1] == calls[at] - 1, "hrec::place is not behind the switch")
+    at = next(i for i, e in enumerate(expected) if e == "hrec::card_capture(")
+    need(lines[calls[at - 1]].lstrip().startswith("if (hrec::wanted() && alpha") and calls[at] == calls[at - 1] + 1, "hrec::card_capture is not behind the switch")
     need("if (hrec::is_mode(dm)) return hrec::debug(" in scene, "the debug dispatch")
     need(sum(1 for line in lines if "include \"vk_rt_hitrec.h\"" in line) == 1, "the scene includes the record's header once")
     # the other users of the table and the records are hrec's own: bindless is touched from vk_rt_hitrec.cpp only, and each of its entry points is behind a hook that is behind the switch

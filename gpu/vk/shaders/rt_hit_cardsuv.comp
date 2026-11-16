@@ -1,0 +1,45 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+// A mesh draw's cards' texture coordinates, kept (vk_rt_hitmesh.cpp), for the hit shader (rt_hit_debug.comp, RX_VK_RT_HIT=1). The mesh stage's records (the compute fallback's
+// buffer: a validity word, then the stage's output lines a primitive corner, #727's rt_scene_mesh.comp turns their positions into the bottom level's triangles) live until the
+// next mesh draw takes the buffer; the bottom level and the draw's bits live on. The same words rt_scene_omm.comp and rt_hit_uvhash.comp read (a card's coordinates in the last
+// generic of a corner's record: x, y, then the layer + 0.1) are copied here, a triangle's eight words (rt_hitrec_math.h's kCardWords): u0 v0 u1 v1 u2 v2, the layer
+// (floored, as the bake does), and 1 when the triangle's three records were valid (0 else: the bottom level has left it out). Triangle t of the soup is primitive t of the
+// draw's bottom level, as t is of the bits.
+layout(local_size_x = 64) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Words { uint w[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Out { uint w[]; };
+layout(push_constant) uniform P {
+    uint64_t records;   // (the draw's records: the header, then a record a corner)
+    uint64_t soup;      // (eight words a triangle)
+    uint words;         // (a record's words)
+    uint count;         // (triangles the soup is made for)
+    uint uv;            // (the coordinates' first word in a record; the layer is the third)
+    uint header;        // (the header's words)
+} pc;
+
+void main() {
+    const uint t = gl_GlobalInvocationID.x;
+    if (t >= pc.count) return;
+    Words r = Words(pc.records);
+    Out o = Out(pc.soup);
+    const uint n = r.w[0];
+    bool ok = t * 3u + 2u < n;
+    vec2 uv[3] = vec2[3](vec2(0.0), vec2(0.0), vec2(0.0));
+    float layer = 0.0;
+    if (ok) {
+        for (uint c = 0u; c < 3u; c++) {
+            const uint at = pc.header + (t * 3u + c) * pc.words;
+            ok = ok && r.w[at] != 0u;
+            uv[c] = vec2(uintBitsToFloat(r.w[at + pc.uv]), uintBitsToFloat(r.w[at + pc.uv + 1u]));
+        }
+        layer = floor(uintBitsToFloat(r.w[pc.header + t * 3u * pc.words + pc.uv + 2u]));
+    }
+    for (uint c = 0u; c < 3u; c++) {
+        o.w[t * 8u + 2u * c] = floatBitsToUint(uv[c].x);
+        o.w[t * 8u + 2u * c + 1u] = floatBitsToUint(uv[c].y);
+    }
+    o.w[t * 8u + 6u] = floatBitsToUint(layer);
+    o.w[t * 8u + 7u] = ok ? 1u : 0u;
+}

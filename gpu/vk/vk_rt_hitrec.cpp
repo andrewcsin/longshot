@@ -2,6 +2,8 @@
 #include "vk_rt_hitrec.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -33,6 +35,7 @@ int env_int(const char* name, int unset, int low, int high) {
 constexpr uint32_t kRecordsMin = 1024;                                           // (records a new table is sized for at least)
 constexpr uint32_t kRecordsPerUpdate = 65536 / sizeof(rt_hitrec::Rec);          // (vkCmdUpdateBuffer takes 65536 bytes at most)
 constexpr uint32_t kResidsPerUpdate = 65536 / sizeof(rt_hitrec::Resid);
+constexpr uint64_t kGroundReread = 60;   // (frames a ground patch's table of materials is trusted before its uniform words are read again)
 constexpr uint64_t kDeadFrames = 8;      // (frames a buffer is kept after it was let go: the recordings that named it are done)
 constexpr uint32_t kProbesMax = 8, kProbeWords = 8, kCounters = 16 + kProbesMax * kProbeWords;   // (the counters, then what each probe's pixel hit)
 
@@ -45,6 +48,14 @@ struct Cached {
     uint64_t gpu = 0, size = 0, address = 0;
 };
 
+/// A height-field ground patch's material as its lit draw has it (ground_of): the map's matrix, the handles of the map and the albedo array, and the table of the map's
+/// ids in an entry of the table of residuals (rt_hitrec_math.h's ground_pack)
+struct Ground {
+    bool ok = false;
+    float m[6] = {1, 0, 0, 1, 0, 0};
+    uint32_t map_handle = 0, albedo_handle = 0, entry = rt_hitrec::kNoResid, gen = 0;
+    uint64_t read = 0;       // (the frame its words were read: the table is read again after kGroundReread frames)
+};
 /// What a geometry's lit draw told (lit_draw): the program, and the frame it was seen
 struct Lit {
     uint64_t program = 0, frame = 0;
@@ -53,6 +64,7 @@ struct Lit {
     bool m_ok = false;       // (m is the vertex stage's uniform words 0 to 5, and a usable matrix)
     recipe::Use use;         // (the recipe of the program: its residual, textures' handles and the attributes it reads)
     Uv streams[4];           // (the lit draw's own streams of those attributes, by recipe::Use::stream_loc: format 0 when it has none a record can read)
+    Ground ground;           // (a height-field ground patch's material, where the lit program is of the ground's family)
 };
 /// A game texture borrowed for a recipe's sample: the copies the bindless table's slot_for is asked by (the table keeps what it was asked by the address, for the frame)
 struct TexCopy {
@@ -89,7 +101,7 @@ struct State {
     uint32_t counters_last[kCounters]{};
     uint64_t debug_frames = 0;
     // the log: records made since the last line
-    uint64_t st_vcol_told = 0, st_vcol_other = 0, st_frames = 0, st_records[3]{}, st_why[rt_hitrec::kWhys]{}, st_class[5]{};
+    uint64_t st_vcol_told = 0, st_vcol_other = 0, st_frames = 0, st_records[4]{}, st_why[rt_hitrec::kWhys]{}, st_class[5]{};
 };
 State& st() {
     static State& s = *new State;   // (never destroyed: the process leaves with the device alive)
@@ -164,8 +176,8 @@ void set_record(State& S, uint32_t instance, const rt_hitrec::Rec& r) {
     recipe::note_record(rt_hitrec::rstate_of(r), rt_hitrec::rwhy_of(r), (r.rflags & rt_hitrec::kRUnlit) != 0);
     if (S.records.size() <= instance) S.records.resize(static_cast<size_t>(instance) + 1, rt_hitrec::no_texture(rt_hitrec::kWhyNoRecord, 0));
     S.records[instance] = r;
-    S.st_records[std::min(rt_hitrec::kind_of(r), 2u)]++;
-    if (rt_hitrec::kind_of(r) != rt_hitrec::kKindTextured) S.st_why[rt_hitrec::why_of(r) % rt_hitrec::kWhys]++;
+    S.st_records[std::min(rt_hitrec::kind_of(r), 3u)]++;   // (kinds 3 and 4, the cards' and the ground's, are counted together)
+    if (rt_hitrec::kind_of(r) < rt_hitrec::kKindCard && rt_hitrec::kind_of(r) != rt_hitrec::kKindTextured) S.st_why[rt_hitrec::why_of(r) % rt_hitrec::kWhys]++;
     S.st_class[std::min(rt_hitrec::class_of(r), 4u)]++;
 }
 
@@ -226,10 +238,65 @@ void begin(uint64_t frame) {
     S.frame = frame;
     S.records.clear(), S.addresses.clear(), S.textures.clear();
     recipe::begin(frame);
+    cards_begin(frame);
     for (auto it = S.lit.begin(); it != S.lit.end();)   // (a geometry no lit draw has been seen of for 600 frames is let go)
         it = frame - it->second.frame > 600 ? S.lit.erase(it) : std::next(it);
     free_dead(S);
     if (bindless::ready()) bindless::frame(frame);
+}
+
+/// The height-field ground's material from a lit draw of its program family (c47fca91e9571382, de97d1daff5eb7a7: shaders/rt_scene_mean_ground.comp has their rule): the
+/// fragment stage's array textures at constant buffer 2's 0x40 (the patch's map: red a material id, 128 and over a hole) and 0x20 (the ground's albedo array), the map's
+/// matrix in block 9 (floats 20, 22, 23 and 32, 34, 35, as holes_note has them), and the albedo layer and planar scale of each id in block 8 (floats at byte 168, 160 and 164
+/// + 16 id). The words are read when the patch is new and every kGroundReread frames, else the entry is asked to stay. A program that has not these is no ground: ok false
+static void ground_of(const NvnState& s, const Program& p, uint64_t frame, Ground& g) {
+    if (g.ok && frame - g.read < kGroundReread && recipe::use_raw(g.entry, g.gen, frame)) return;
+    g.ok = false;
+    const Stage* fs = nullptr;
+    for (const Stage& st : p.stages)
+        if (st.nvn_stage == 1) fs = &st;
+    if (!fs || !(fs->info.constant_buffer_mask & (1u << 8)) || !(fs->info.constant_buffer_mask & (1u << 9)) || fs->info.constant_buffer_used_sizes[9] < 36 * 4) return;
+    uint32_t albedo = 0, map = 0;
+    for (const auto& td : fs->info.texture_descriptors) {
+        if (td.type != Shader::TextureType::ColorArray2D || td.cbuf_index != 2) continue;
+        if (td.cbuf_offset == 0x20) albedo = stage_cbuf_word(s, *fs, td.cbuf_index, td.cbuf_offset);
+        if (td.cbuf_offset == 0x40) map = stage_cbuf_word(s, *fs, td.cbuf_index, td.cbuf_offset);
+    }
+    if (!(albedo & 0xFFFFF) || !(map & 0xFFFFF)) return;
+    float f[36] = {};
+    for (uint32_t i : {20u, 22u, 23u, 32u, 34u, 35u}) {
+        f[i] = rt_hitrec::bits_to_float(stage_cbuf_word(s, *fs, 9, i * 4));
+        if (!std::isfinite(f[i])) return;
+    }
+    if (f[20] * f[32] == 0.0f) return;
+    const float a = f[20] * f[32];
+    const float m[6] = {a, 0.0f, 0.0f, a, f[22] * f[32] + f[34], f[23] * f[32] + f[35]};
+    uint8_t layer[rt_hitrec::kGroundIds] = {};
+    float scale[rt_hitrec::kGroundIds][2] = {};
+    const uint32_t used = fs->info.constant_buffer_used_sizes[8];
+    for (uint32_t id = 0; id < rt_hitrec::kGroundIds && 168 + 16 * id + 4 <= used; id++) {   // (an id past the block's use has no layer: scale 0, the coordinate 0)
+        const float l = rt_hitrec::bits_to_float(stage_cbuf_word(s, *fs, 8, 168 + 16 * id));
+        scale[id][0] = rt_hitrec::bits_to_float(stage_cbuf_word(s, *fs, 8, 160 + 16 * id));
+        scale[id][1] = rt_hitrec::bits_to_float(stage_cbuf_word(s, *fs, 8, 164 + 16 * id));
+        if (!std::isfinite(scale[id][0]) || !std::isfinite(scale[id][1])) scale[id][0] = scale[id][1] = 0.0f;
+        layer[id] = std::isfinite(l) ? static_cast<uint8_t>(std::clamp(std::nearbyint(l), 0.0f, 255.0f)) : 0;   // (as the game rounds it: to even)
+    }
+    uint32_t words[rt_hitrec::kGroundWords];
+    rt_hitrec::ground_pack(layer, scale, words);
+    g.entry = recipe::put_raw(words, frame, &g.gen);
+    if (g.entry == rt_hitrec::kNoResid) return;
+    std::memcpy(g.m, m, sizeof g.m);
+    g.map_handle = map, g.albedo_handle = albedo, g.read = frame, g.ok = true;
+    static std::atomic<int> told{0};
+    if (told++ < 6) {   // (what the first patches' words were, to read beside the program's SPIR-V)
+        char line[700];
+        int n = snprintf(line, sizeof line, "vk: rt hit: ground program %016llx: map texture #%u, albedo array #%u, map matrix %g %g %g %g %g %g, block 8 used %u bytes; layer and scale of ids 0-5:",
+                         static_cast<unsigned long long>(p.key), map & 0xFFFFF, albedo & 0xFFFFF, static_cast<double>(m[0]), static_cast<double>(m[1]), static_cast<double>(m[2]),
+                         static_cast<double>(m[3]), static_cast<double>(m[4]), static_cast<double>(m[5]), used);
+        for (uint32_t id = 0; id < 6 && n < 640; id++)
+            n += snprintf(line + n, sizeof line - n, " %u:%u/%g,%g", id, layer[id], static_cast<double>(scale[id][0]), static_cast<double>(scale[id][1]));
+        logf("%s", line);
+    }
 }
 
 void lit_draw(uint64_t geo, const NvnState& s, const Program& p) {
@@ -251,6 +318,9 @@ void lit_draw(uint64_t geo, const NvnState& s, const Program& p) {
                 l.m_ok = rt_hitrec::matrix_usable(l.m);
             }
         }
+        const auto before = S.lit.find(geo);
+        if (before != S.lit.end()) l.ground = before->second.ground;
+        ground_of(s, p, S.frame, l.ground);   // (the ground's own material: its lit programs have no recipe a hit can run, the layer is read from the map per pixel)
         l.use = recipe::use_of(s, p, S.frame);   // (the program's recipe, folded with this draw's words)
         for (uint32_t k = 0; k < l.use.nstreams; k++) l.streams[k] = stream_of(s, l.use.stream_loc[k]);
         S.lit[geo] = l;
@@ -279,6 +349,15 @@ void place(uint32_t instance, const Draw& d) {
     const auto lit = S.lit.find(d.geo);
     in.program = lit != S.lit.end() ? lit->second.program : d.program;
     const Lit* l = lit != S.lit.end() ? &lit->second : nullptr;
+    if (d.cls == rt_hitrec::kTerrain && l && l->ground.ok && recipe::use_raw(l->ground.entry, l->ground.gen, S.frame)) {   // (the ground: its patch's table, the map's and the albedo's slots)
+        const Ground& g = l->ground;
+        in.ground = {true, g.entry, slot_of(S, g.albedo_handle), slot_of(S, g.map_handle), {}};
+        std::memcpy(in.ground.m, g.m, sizeof in.ground.m);
+        static std::atomic<int> told{0};
+        if (told++ < 8)   // (whether the two textures could be borrowed: kNoSlot is 65535)
+            logf("vk: rt hit: ground patch instance %u: albedo array #%u slot %u, map #%u slot %u, table entry %u", instance, g.albedo_handle & 0xFFFFF, in.ground.albedo_slot, g.map_handle & 0xFFFFF,
+                 in.ground.map_slot, g.entry);
+    }
     in.has_uv = d.uv.format != 0 && d.count > 0 && (d.itype == 1 || d.itype == 2);
     if (in.has_uv) {
         in.index_unit = 1u << d.itype, in.count = static_cast<uint32_t>(d.count), in.base_vertex = static_cast<uint32_t>(std::max(d.base_vertex, 0));
@@ -319,10 +398,21 @@ void place(uint32_t instance, const Draw& d) {
     set_record(S, instance, rt_hitrec::make(in));
 }
 
-void mesh(uint32_t instance) {
+void mesh(uint32_t instance, uint64_t key) {
     State& S = st();
     std::lock_guard lk(S.mu);
-    set_record(S, instance, rt_hitrec::no_texture(rt_hitrec::kWhyMesh, rt_hitrec::kMesh));
+    rt_hitrec::Inputs in;
+    in.cls = rt_hitrec::kMesh;
+    Card c;
+    if (card_of(key, &c)) {   // (a card draw: its soup of coordinates and its card array)
+        in.card = {c.address, c.prims, slot_of(S, c.handle)};
+        static std::atomic<int> told{0};
+        if (told++ < 8) logf("vk: rt hit: mesh card instance %u: %u triangles, card array #%u slot %u", instance, c.prims, c.handle & 0xFFFFF, in.card.slot);
+    } else {
+        static std::atomic<int> told_none{0};
+        if (told_none++ < 4) logf("vk: rt hit: mesh instance %u: no card coordinates kept for draw %016llx (a solid mesh draw, a pooled one, or not captured yet)", instance, static_cast<unsigned long long>(key));
+    }
+    set_record(S, instance, rt_hitrec::make(in));
 }
 
 void flush(VkCommandBuffer cmd, uint32_t instances) {
@@ -363,11 +453,11 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
     }
     if (++S.st_frames % 600 == 0) {
         const bindless::Stats b = bindless::stats();
-        logf("vk: rt hit: in the last 600 frames %llu instance records (%llu textured, %llu with the coordinate alone, %llu with none: terrain %llu, mesh %llu, "
-             "no coordinate %llu, no colour %llu, texture not borrowable %llu, address %llu, none made %llu), static %llu, characters %llu; bindless table: %u of %u "
+        logf("vk: rt hit: in the last 600 frames %llu instance records (%llu textured, %llu with the coordinate alone, %llu mesh cards or ground with a texture of their own, %llu with none: terrain %llu, "
+             "mesh %llu, no coordinate %llu, no colour %llu, texture not borrowable %llu, address %llu, none made %llu), static %llu, characters %llu; bindless table: %u of %u "
              "slots, %llu given, %llu let go, %llu textures looked at (%llu refused, %llu while full)",
-             static_cast<unsigned long long>(S.st_records[0] + S.st_records[1] + S.st_records[2]), static_cast<unsigned long long>(S.st_records[1]),
-             static_cast<unsigned long long>(S.st_records[2]), static_cast<unsigned long long>(S.st_records[0]),
+             static_cast<unsigned long long>(S.st_records[0] + S.st_records[1] + S.st_records[2] + S.st_records[3]), static_cast<unsigned long long>(S.st_records[1]),
+             static_cast<unsigned long long>(S.st_records[2]), static_cast<unsigned long long>(S.st_records[3]), static_cast<unsigned long long>(S.st_records[0]),
              static_cast<unsigned long long>(S.st_why[rt_hitrec::kWhyTerrain]), static_cast<unsigned long long>(S.st_why[rt_hitrec::kWhyMesh]),
              static_cast<unsigned long long>(S.st_why[rt_hitrec::kWhyNoUv]), static_cast<unsigned long long>(S.st_why[rt_hitrec::kWhyNoColour]),
              static_cast<unsigned long long>(S.st_why[rt_hitrec::kWhyNoSlot]), static_cast<unsigned long long>(S.st_why[rt_hitrec::kWhyAddress]),

@@ -900,7 +900,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_SHOW_LAMPS=<all\|game\|emitters>` | the Lamps picture shows the game's lamps and ours (`all`, the default), the game's alone, or ours alone |
 | `RX_VK_RT_CENSUS=<n>` | every n-th frame, a line for each distinct program the scene takes (vertex attributes, textures, the colour and alpha picks) and totals by class: [Census](#census) |
 | `RX_VK_RT_EMIT_CENSUS=<n>` | every n-th frame, a `vk: rt emit:` line (key=value words) for each distinct draw whose fragment program emits light of its own, and a summary: [Emission census](#emission-census) |
-| `RX_VK_RT_HIT=1` | the scene's instances get a record that says where a hit's texture coordinate and colour texture are, and the game's textures a bindless table; the views `RX_VK_RT_DEBUG=hitc` (primary rays shaded with each hit's colour texture, level 0, no light) and `hitu` (the coordinate as red and green) show them; `hitc` draws a lit program's whole base colour where the [recipe](#the-recipe-at-a-hit) is understood, and `hita` shows which instances have one. Nothing else changes. Off by default: [Textured hits](#textured-hits) |
+| `RX_VK_RT_HIT=1` | the scene's instances get a record that says where a hit's texture coordinate and colour texture are, and the game's textures a bindless table; the views `RX_VK_RT_DEBUG=hitc` (primary rays shaded with each hit's colour texture, level 0, no light) and `hitu` (the coordinate as red and green) show them; `hitc` draws a lit program's whole base colour where the [recipe](#the-recipe-at-a-hit) is understood, and `hita` shows which instances have one; the height-field ground and the mesh-shader cards have records of their own ([the ground and the mesh cards](#textured-hits)). Nothing else changes. Off by default: [Textured hits](#textured-hits) |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
 | `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |
 
@@ -949,7 +949,7 @@ address, the game's own index buffer (the bottom level was built from it, so the
 attribute 8, the texture coordinate of every static and skinned program the [census](#census) found (RG16, RG16F, RG16SN, RG32F, RG8), with its stride,
 the number of triangles and vertices a shader may read, the draw's base vertex, the coordinate's 2 x 3 matrix (the one `cut_note` finds for the cut family
 with `RX_VK_RT_ALPHA=1`, else the identity) and the colour texture's slot: the texture the scene's colour rule already picked for the geometry (the
-first sRGB-view 2D texture of the lit program, `material_note`). The height-field ground and the mesh-shader cards are recorded as having no texture.
+first sRGB-view 2D texture of the lit program, `material_note`). The height-field ground and the mesh-shader cards have records of their own kinds, below.
 Every address is of a range `gpu_buffer_bind` found in one buffer, whose address is a multiple of 4; the shader reads 32-bit words of it only, and the
 counts in the record are chosen so that no word it reads ends after the range (`rt_hitrec_math.h`'s header; proven in `tests/test_rt_hitrec.py`).
 
@@ -963,10 +963,33 @@ and the view then draws nothing (the game's own picture stays).
 
 **The views.** `RX_VK_RT_DEBUG=hitc` shades each primary ray's hit with its colour texture at the hit's coordinate, mip level 0, no lighting (the game's
 exposure and tone map run over it, as over the other scene views); `hitu` shows the coordinate as red (u) and green (v), each repeating. A hit with no texture
-is a flat marker colour: orange terrain, cyan mesh-shader cards, magenta no coordinate in a format read, yellow no colour texture known for the geometry, red
+is a flat marker colour: orange terrain (a ground program of another family than the one read, or a patch whose lit draw was not seen), cyan a mesh-shader draw that has no card coordinates (a solid draw, one of the static shadow map's pool, one not captured yet), magenta no coordinate in a format read, yellow no colour texture known for the geometry, red
 the colour texture cannot be borrowed now, violet a stream or the indices not readable, white a coordinate out of range, grey no record; a ray that misses
 where the game drew is dark blue, in the sky black. `hitu` shows the coordinate wherever it is known, even where the texture is not. A line every 120 frames
 tells the shares: hits with a texture, without (by reason), misses. With `RX_VK_RT_ALPHA=1` the view's rays test the cut-outs' bits as the other views do.
+
+**The ground and the mesh cards** (`vk_rt_hitrec.cpp`, `vk_rt_hitmesh.cpp`). Neither has a vertex buffer of the game's with the coordinate in it, and neither has a recipe a hit can
+run, so each has a record of its own kind (`rt_hitrec_math.h`: kind 4 and kind 3), made with the same 208 bytes.
+
+*The height-field ground.* The patches' vertices are our own (`rt_scene_terrain.comp`: a grid, the height texture, the level-of-detail morph), so a vertex has no coordinate to read, and the
+ground's lit programs (`c47fca91e9571382`, `de97d1daff5eb7a7`, read from their SPIR-V) take the albedo array's layer from the patch's *map* texture per pixel (the red of the map's texel is a
+material id, the id's layer and planar scale are floats of uniform block 8): a layer made per pixel, which the recipe refuses (`a layer made per pixel`), and a triplanar mapping of the world position,
+which is what the coordinate is. A hit knows its world position (the ray's origin and distance), which is all the ground's colour needs. The record of a patch (kind 4, `ground_of` in
+`vk_rt_hitrec.cpp`, from the lit draw of the patch's geometry, found by its program's shape: array textures at constant block 2's `0x20` (the ground's albedo array) and `0x40` (the map), blocks 8
+and 9 used) holds: the map's matrix (the world's x and z to the map, block 9's floats 20, 22, 23, 32, 34, 35 as `holes_note` has them), the two textures' bindless slots, and the entry of the table of
+residuals that holds the patch's table of materials (`ground_pack`: the layer and the planar scale of each of the 124 ids, in the 300 words of an entry: the residuals' table is
+shared, its entry is kept while the patch is seen and read again every 60 frames). The hit shader (`hit_ground`) reads the map's texel at the hit's (x, z) (the nearest, level 0), takes the id's layer
+and scale from the table, and samples the albedo array at (x, z) times the scale in that layer: the ground's own texture at its own coordinate. A hole (an id of 124 and over) is white
+(coordinate out of range). **Not in it**: the game's triplanar choice of axes by the macro normal (the hit's is always the vertical one, so steep ground is stretched), the far tint (the albedo is laid over
+a ramp by view angle beyond 10 m and a macro texture's mask), the macro texture's darkening, and the map's gather (the id of the nearest texel, not the game's four-texel pick).
+
+*The mesh cards.* A card's texture coordinates and layer are words of the mesh stage's records, as the opacity bits read them. Right after `capture_mesh` turned the records into triangles
+(`rt_scene_mesh.comp`) `rt_hit_cardsuv.comp` copies each triangle's three coordinates, its layer and whether its records were valid into the draw's *card soup* (`vk_rt_hitmesh.cpp`: eight
+words a triangle, one buffer a draw, made again when the draw's triangle count outgrows it, let go after 600 idle frames); triangle t of the soup is primitive t of the draw's bottom level, as
+t is of the bits. The instance's record (kind 3) names the soup, its triangles and the card array's slot (the program's first array texture of the fragment stage, the one the bits are cut by),
+and the hit shader (`hit_card`) interpolates the coordinate, clamps it to the unit square (a card is a triangle larger than its texture) and samples the array at the card's layer. Draws that
+are not cards (trunks and rocks: no coordinate word), the static shadow map's pooled draws and the transform-feedback captures keep the cyan marker. The soup is as old as the capture
+(every 4th frame by default, as the bottom level is); **not in it**: the vertex colour, wind tint and fade the game's foliage programs multiply the texture by.
 
 **The base colour beyond the texture.** The coordinate is the stream's attribute 8 through a matrix: for a static draw the matrix is the lit draw's vertex stage's
 uniform words 0 to 5 (u' = m0 u + m2 v + m4, v' = m1 u + m3 v + m5) when they are a usable matrix, as for the cut-outs; a character's coordinate is not

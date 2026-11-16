@@ -174,8 +174,14 @@ inline bool has_residual(const Rec& r) { return (rstate_of(r) == kRExact || rsta
 constexpr uint32_t kXVcol = 1;     // (the lit draw's fragment stage loads attribute 12's x, y and z, which is an RGBA8 colour in the draw's vertices: vcol is the stream)
 constexpr uint32_t kXMatrix = 2;   // (m is the lit draw's own: the vertex stage's uniform words 0 to 5, a static draw's coordinate matrix)
 
-// flags: bits 0..3 kind (0: nothing, 1: textured, 2: the coordinate alone), bit 4: 32-bit indices, bits 8..15 the coordinate's format, bits 16..19 why (kinds 0 and 2), bits 20..23 class
+// flags: bits 0..3 kind (0: nothing, 1: textured, 2: the coordinate alone, 3: a mesh card, 4: the ground), bit 4: 32-bit indices, bits 8..15 the coordinate's format, bits 16..19 why (kinds 0 and 2), bits 20..23 class
 constexpr uint32_t kKindNone = 0, kKindTextured = 1, kKindUvOnly = 2;   // (uv only: the coordinate is known, the colour texture is not: why says why)
+// Kind 3, a mesh-shader card (grass, ferns, leaves): the coordinates are not in a vertex buffer of the game's but in the card soup of vk_rt_hitmesh.cpp, made from the
+// mesh stage's records when the draw was captured: `index` is its device address, `prims` its triangles, `slot` the card array texture's bindless slot.
+// Kind 4, the height-field ground: no vertex coordinates at all; the colour texture's coordinate is the world's (x, z) through the patch's scale, and its layer is
+// read from the patch's map: `m` takes the world's (x, z) to the map, `rslot[0]` is the map's slot, `slot` the ground's albedo array's, `resid` the entry of the table
+// of residuals that holds the patch's table of materials (ground_pack).
+constexpr uint32_t kKindCard = 3, kKindGround = 4;
 inline uint32_t flags_of(uint32_t kind, bool wide, uint32_t format, uint32_t why, uint32_t cls) {
     return (kind & 15u) | (wide ? 16u : 0u) | ((format & 255u) << 8) | ((why & 15u) << 16) | ((cls & 15u) << 20);
 }
@@ -233,6 +239,15 @@ struct Inputs {
         uint64_t address = 0, bytes = 0;   // (the attribute's stream: its first byte as this recording binds it, and the bound size; 0: in no buffer)
         uint32_t stride = 0, offset = 0, format = 0;
     };
+    struct Card {   // (a mesh card draw's soup: vk_rt_hitmesh.cpp)
+        uint64_t address = 0;
+        uint32_t prims = 0, slot = kNoSlot;
+    } card;
+    struct Ground {   // (a terrain patch's material: vk_rt_hitrec.cpp's ground_of)
+        bool ok = false;
+        uint32_t entry = kNoResid, albedo_slot = kNoSlot, map_slot = kNoSlot;
+        float m[6] = {1, 0, 0, 1, 0, 0};
+    } ground;
     struct Recipe {
         uint32_t state = kRNone, why = 0, resid = kNoResid;
         bool guess = false, alpha = false, unlit = false;
@@ -256,6 +271,8 @@ inline Rec no_texture(uint32_t why, uint32_t cls) {
 /// A draw's record: textured when everything is there; the coordinate alone (kind 2) when the colour texture is missing; else kind 0, with the first
 /// reason that applies
 inline Rec make_base(const Inputs& in);
+inline Rec make_card(const Inputs& in);
+inline Rec make_ground(const Inputs& in);
 /// The recipe's part of a record whose geometry is there: the residual when every stream it reads and every texture it samples can be read (else the state
 /// falls back, saying which), and the discard's compare either way
 inline void apply_recipe(Rec& r, const Inputs::Recipe& k) {
@@ -289,7 +306,7 @@ inline void apply_recipe(Rec& r, const Inputs::Recipe& k) {
 }
 inline Rec make(const Inputs& in) {
     Rec r = make_base(in);
-    if (kind_of(r) != kKindNone) {
+    if (kind_of(r) != kKindNone && kind_of(r) < kKindCard) {   // (a card's or the ground's has no vertex colour and no recipe of its own)
         if (in.has_vcol && in.vcol_address && in.vcol_stride) {
             const uint32_t n = safe_vertices(in.vcol_address, in.vcol_bytes, in.vcol_stride, in.vcol_offset, 4);
             const uint64_t va = in.vcol_address + in.vcol_offset;
@@ -302,8 +319,8 @@ inline Rec make(const Inputs& in) {
     return r;
 }
 inline Rec make_base(const Inputs& in) {
-    if (in.cls == kTerrain) return no_texture(kWhyTerrain, in.cls);
-    if (in.cls == kMesh) return no_texture(kWhyMesh, in.cls);
+    if (in.cls == kTerrain) return in.ground.ok ? make_ground(in) : no_texture(kWhyTerrain, in.cls);
+    if (in.cls == kMesh) return in.card.address && in.card.prims ? make_card(in) : no_texture(kWhyMesh, in.cls);
     if (!in.has_uv || !uv_format_ok(in.format)) return no_texture(kWhyNoUv, in.cls);
     if (!in.index_address || !in.vertex_address || (in.index_unit != 2 && in.index_unit != 4)) return no_texture(kWhyAddress, in.cls);
     const uint32_t prims = safe_prims(in.index_address, in.index_unit, in.count);
@@ -318,6 +335,25 @@ inline Rec make_base(const Inputs& in) {
     r.flags = flags_of(colour ? kKindTextured : kKindUvOnly, in.index_unit == 4, in.format, colour ? 0u : in.has_colour ? kWhyNoSlot : kWhyNoColour, in.cls);
     r.slot = colour ? in.slot : kNoSlot;
     std::memcpy(r.m, in.m, sizeof r.m);
+    return r;
+}
+
+/// A mesh card draw's record (kind 3): the soup, its triangles and the card array's slot (kNoSlot: no colour texture, the reason says why)
+inline Rec make_card(const Inputs& in) {
+    Rec r = no_texture(0, in.cls);
+    const bool colour = in.card.slot != kNoSlot;
+    r.index[0] = static_cast<uint32_t>(in.card.address), r.index[1] = static_cast<uint32_t>(in.card.address >> 32);
+    r.prims = in.card.prims, r.slot = in.card.slot;
+    r.flags = flags_of(colour ? kKindCard : kKindNone, false, 0, colour ? 0u : kWhyNoSlot, in.cls);
+    return r;
+}
+/// A terrain patch's record (kind 4): the map's matrix, the map's slot, the albedo array's slot and the table of materials' entry. Either slot missing: no texture
+inline Rec make_ground(const Inputs& in) {
+    Rec r = no_texture(0, in.cls);
+    const bool colour = in.ground.albedo_slot != kNoSlot && in.ground.map_slot != kNoSlot && in.ground.entry != kNoResid;
+    r.prims = 0xffffffffu, r.slot = in.ground.albedo_slot, r.rslot[0] = in.ground.map_slot, r.resid = in.ground.entry;
+    std::memcpy(r.m, in.ground.m, sizeof r.m);
+    r.flags = flags_of(colour ? kKindGround : kKindNone, false, 0, colour ? 0u : kWhyNoSlot, in.cls);
     return r;
 }
 
@@ -362,6 +398,53 @@ inline bool hit_uv(const Rec& r, uint32_t prim, float b1, float b2, Read&& read,
     }
     out->u = r.m[0] * u + r.m[2] * v + r.m[4];
     out->v = r.m[1] * u + r.m[3] * v + r.m[5];
+    return std::isfinite(out->u) && std::isfinite(out->v);
+}
+
+// ---- mesh cards and the ground -----------------------------------------------------------------------------------------------------------
+/// The card soup: eight words a triangle of the draw's records (shaders/rt_hit_cardsuv.comp writes them, shaders/rt_hit_debug.comp reads them): the three corners'
+/// coordinates (u0 v0 u1 v1 u2 v2), the card's layer (a float), and whether the triangle's records were valid (1) or not (0)
+constexpr uint32_t kCardWords = 8;
+/// A card hit's coordinate and layer by the record, in a memory of words (`read(address)` the 32-bit word at a 4-aligned address). False: a triangle past the soup, records
+/// that were not valid, or a coordinate that is not finite
+template <class Read>
+inline bool hit_card(const Rec& r, uint32_t prim, float b1, float b2, Read&& read, Uv* out, float* layer) {
+    if (kind_of(r) != kKindCard || prim >= r.prims) return false;
+    const uint64_t at = (r.index[0] | static_cast<uint64_t>(r.index[1]) << 32) + static_cast<uint64_t>(prim) * kCardWords * 4;
+    if (read(at + 28) == 0u) return false;
+    float f[7];
+    for (uint32_t k = 0; k < 7; k++) f[k] = bits_to_float(read(at + 4ull * k));
+    const float w0 = 1.0f - b1 - b2;
+    const float u = w0 * f[0] + b1 * f[2] + b2 * f[4], v = w0 * f[1] + b1 * f[3] + b2 * f[5];
+    if (!std::isfinite(u) || !std::isfinite(v) || !std::isfinite(f[6])) return false;
+    out->u = u < 0.0f ? 0.0f : u > 1.0f ? 1.0f : u;   // (a card is one triangle larger than its texture: the hits that matter are inside it)
+    out->v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+    *layer = f[6];
+    return true;
+}
+
+/// The ground's table of materials, in the 300 words of a table-of-residuals entry (Resid): the albedo layer of each map id (0 to 123, a byte each, four to a word) in
+/// words 0 to 30, then the scale of the layer's planar coordinate (two floats an id: x, z) from word 31. layer/scale are the patch's uniform block 8 (floats at byte
+/// 168 + 16 id, 160 + 16 id and 164 + 16 id), as the game's lit ground programs read them
+constexpr uint32_t kGroundIds = 124, kGroundWords = 300, kGroundScales = 31;
+static_assert(kGroundWords * 4 == sizeof(Resid) && kGroundScales + 2 * kGroundIds <= kGroundWords && kGroundScales == (kGroundIds + 3) / 4, "a Resid entry holds the ground's table");
+inline void ground_pack(const uint8_t layer[kGroundIds], const float scale[kGroundIds][2], uint32_t words[kGroundWords]) {
+    for (uint32_t i = 0; i < kGroundWords; i++) words[i] = 0;
+    for (uint32_t id = 0; id < kGroundIds; id++) {
+        words[id >> 2] |= static_cast<uint32_t>(layer[id]) << ((id & 3u) * 8u);
+        std::memcpy(&words[kGroundScales + 2 * id], &scale[id][0], 4);
+        std::memcpy(&words[kGroundScales + 2 * id + 1], &scale[id][1], 4);
+    }
+}
+/// A ground hit's coordinate and layer by the record and the patch's table: the world's (x, z) through the record's matrix is the map's coordinate, the map's texel there
+/// (its red, 0 to 255: `id_at(u, v)`) names the layer and the scale, and the albedo array is sampled at (x, z) times the scale. False: an id over the table (a hole)
+template <class IdAt>
+inline bool hit_ground(const Rec& r, const uint32_t table[kGroundWords], float x, float z, IdAt&& id_at, Uv* out, float* layer) {
+    if (kind_of(r) != kKindGround) return false;
+    const uint32_t id = id_at(r.m[0] * x + r.m[2] * z + r.m[4], r.m[1] * x + r.m[3] * z + r.m[5]);
+    if (id >= kGroundIds) return false;
+    *layer = static_cast<float>((table[id >> 2] >> ((id & 3u) * 8u)) & 0xffu);
+    out->u = x * bits_to_float(table[kGroundScales + 2 * id]), out->v = z * bits_to_float(table[kGroundScales + 2 * id + 1]);
     return std::isfinite(out->u) && std::isfinite(out->v);
 }
 

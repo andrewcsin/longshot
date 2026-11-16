@@ -58,6 +58,12 @@ struct Dirty {
 };
 Dirty take_dirty();
 
+/// A table entry that holds words of its own, not a residual (the ground's table of materials, rt_hitrec_math.h's ground_pack): `words` is rt_hitrec::kGroundWords long, the entry
+/// found by them or made now. Returns its index (kNoResid: the table is full) and its generation in *gen; it is kept while something asks again within 2 frames (use_raw)
+uint32_t put_raw(const uint32_t* words, uint64_t frame, uint32_t* gen);
+/// Whether entry `index` is still the one of generation `gen`, marking it used this frame (false: it was given to another)
+bool use_raw(uint32_t index, uint32_t gen, uint64_t frame);
+
 /// An instance record made, by the recipe's state and reason (and whether the program is unlit); an approximate one's kinds
 void note_record(uint32_t state, uint32_t why, bool unlit);
 void note_approx(uint32_t kinds);

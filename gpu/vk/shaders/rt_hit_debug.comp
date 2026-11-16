@@ -4,6 +4,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require   // (rt_recipe_eval.glsl, and under ALPHA rt_alpha.glsl)
+#extension GL_EXT_samplerless_texture_functions : require   // (textureSize and texelFetch of the bindless table's images: the ground's map)
 // (-DALPHA for a device with no opacity micromaps and RX_VK_RT_ALPHA=1: the cut-outs' bits are tested in the ray's loop, rt_alpha.glsl)
 // RX_VK_RT_HIT=1 with RX_VK_RT_DEBUG=hitc | hitu | hitp | hitc0 | hitv | hitb (vk_rt_hitrec.cpp): a copy of rt_scene_debug.comp's camera and primary ray (the camera as the scene's
 // own debug picture reads it, its depth for the sky), where the hit is shaded by what the hit record says of its texture and no light at all.
@@ -19,7 +20,8 @@
 //                   to the old picture, red the analyser refused the program, dark grey no recipe
 //   hitc (mode 11) is the residual of the recipe where the record has one (a draw's base colour: its textures at their own coordinates, the vertex attributes, the
 //   draw's words folded in), else the old picture, the one colour texture at the record's coordinate
-//   A hit with no texture is a flat marker colour by the reason (markers below); a ray that misses where the game drew is dark blue, in the sky black
+//   A hit with no texture is a flat marker colour by the reason (markers below). Two more kinds of record have a colour texture at their own coordinate: a mesh card (kind 3: its
+//   coordinate and layer from the card soup of vk_rt_hitmesh.cpp, by the primitive) and the height-field ground (kind 4: the world's x and z through the patch's table of materials); a ray that misses where the game drew is dark blue, in the sky black
 // What a hit's shader follows. The record of the instance (rt_hitrec_math.h's Rec, by the instance's number in the top level) names the indices and
 // the coordinates' stream by device address; every read is bounded by the record's counts (primitives, vertices), which the scene made so that no word
 // read ends after the range the draw's buffer holds, and a coordinate out of them, a slot out of the table, or one that is not finite is no texture.
@@ -48,7 +50,7 @@ struct HitRec {   // (rt_hitrec_math.h's Rec: 208 bytes)
     uint vertices;        // 20
     uint prims;           // 24
     uint base_vertex;     // 28
-    uint flags;           // 32: kind (bits 0..3), 32-bit indices (4), format (8..15), why (16..19), class (20..23)
+    uint flags;           // 32: kind (bits 0..3: 1 textured, 2 the coordinate alone, 3 a mesh card, 4 the ground), 32-bit indices (4), format (8..15), why (16..19), class (20..23)
     uint slot;            // 36
     float m[6];           // 40: the 2 x 3 matrix
     uvec2 program;        // 64: the lit draw's program key
@@ -79,6 +81,13 @@ struct Resid {   // (rt_hitrec_math.h's Resid: 1200 bytes)
     float layer[6];       // 1176: the array layer of samples 0..5
 };
 layout(binding = 7, std430) readonly buffer Resids { Resid res[]; } resids;   // (binding 7 in both builds: 5 and 6 are the ALPHA build's)
+/// Word k (0 to 299) of an entry, whatever it holds: the ground's table of materials is packed in the words of a residual's entry (rt_hitrec_math.h's ground_pack)
+uint resid_word(uint entry, uint k) {
+    if (k < 256u) return resids.res[entry].op[k];
+    if (k == 256u) return resids.res[entry].meta;
+    if (k == 257u) return resids.res[entry].smeta;
+    return floatBitsToUint(k < 294u ? resids.res[entry].m[k - 258u] : resids.res[entry].layer[k - 294u]);
+}
 #ifdef ALPHA
 layout(binding = 5, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
 layout(binding = 6, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
@@ -127,15 +136,52 @@ vec2 decode_uv(uint format, uint lo, uint hi) {
 
 const uint kXVcol = 1u;   // (xflags: a colour per vertex, rt_hitrec_math.h's kXVcol)
 const uint kTextured = 15u;   // (hit_uv's answer for a hit with a coordinate and a texture)
-/// The coordinate of a hit (the instance's number, the triangle's, the barycentrics of the corners 1 and 2) and its texture's slot. Returns kTextured,
-/// or why there is no texture (the record's reason, or 7: out of range); has_uv: the coordinate is known all the same
-uint hit_uv(uint instance, uint prim, vec2 bary, out vec2 uv, out vec2 raw, out vec3 vcol, out bool has_vcol, out uint slot, out uint cls, out bool has_uv, out uvec4 info) {
-    uv = vec2(0.0), raw = vec2(0.0), vcol = vec3(1.0), has_vcol = false, slot = 0u, cls = 0u, has_uv = false, info = uvec4(0u);
+/// A mesh card hit (kind 3): the coordinate and layer from the card soup (rt_hitrec_math.h's hit_card). Returns kTextured or 7
+uint hit_card(HitRec r, uint prim, vec2 bary, out vec2 uv, out float layer) {
+    uv = vec2(0.0), layer = 0.0;
+    if (prim >= r.prims) return 7u;
+    Words soup = Words(packUint2x32(r.index) + uint64_t(prim) * 32ul);
+    if (soup.w[7] == 0u) return 7u;   // (the triangle's records were not valid when the soup was made)
+    const vec3 w = vec3(1.0 - bary.x - bary.y, bary);
+    const vec2 p = w.x * vec2(uintBitsToFloat(soup.w[0]), uintBitsToFloat(soup.w[1])) + w.y * vec2(uintBitsToFloat(soup.w[2]), uintBitsToFloat(soup.w[3])) +
+                   w.z * vec2(uintBitsToFloat(soup.w[4]), uintBitsToFloat(soup.w[5]));
+    layer = uintBitsToFloat(soup.w[6]);
+    if (any(isnan(p)) || any(isinf(p)) || isnan(layer) || isinf(layer)) return 7u;
+    uv = clamp(p, vec2(0.0), vec2(1.0));
+    return kTextured;
+}
+/// A ground hit (kind 4): the world's x and z through the record's matrix name the map's texel, whose red is the material id; its layer and scale are in the patch's table
+/// (rt_hitrec_math.h's hit_ground). Returns kTextured, 5 (a slot the table does not have) or 7 (an id over the table: a hole)
+uint hit_ground(HitRec r, vec3 world, out vec2 uv, out float layer) {
+    uv = vec2(0.0), layer = 0.0;
+    const uint map = r.rslot[0];
+    if (r.slot >= kSlots || map >= kSlots || r.resid >= uint(resids.res.length())) return 5u;
+    const vec2 at = vec2(r.m[0] * world.x + r.m[2] * world.z + r.m[4], r.m[1] * world.x + r.m[3] * world.z + r.m[5]);
+    const ivec2 size = textureSize(rt_tex[nonuniformEXT(map)], 0).xy;
+    const ivec2 texel = clamp(ivec2(floor(at * vec2(size))), ivec2(0), size - 1);   // (the game's map is read at the nearest texel)
+    const uint id = uint(texelFetch(rt_tex[nonuniformEXT(map)], ivec3(texel, 0), 0).r * 255.0 + 0.5);
+    if (id >= 124u) return 7u;
+    layer = float((resid_word(r.resid, id >> 2u) >> ((id & 3u) * 8u)) & 0xffu);
+    uv = world.xz * vec2(uintBitsToFloat(resid_word(r.resid, 31u + 2u * id)), uintBitsToFloat(resid_word(r.resid, 32u + 2u * id)));
+    return any(isnan(uv)) || any(isinf(uv)) ? 7u : kTextured;
+}
+
+/// The coordinate of a hit (the instance's number, the triangle's, the barycentrics of the corners 1 and 2, the hit's place in the world) and its texture's slot and array layer.
+/// Returns kTextured, or why there is no texture (the record's reason, or 7: out of range); has_uv: the coordinate is known all the same
+uint hit_uv(uint instance, uint prim, vec2 bary, vec3 world, out vec2 uv, out vec2 raw, out vec3 vcol, out bool has_vcol, out uint slot, out float layer, out uint cls, out bool has_uv,
+            out uvec4 info) {
+    uv = vec2(0.0), raw = vec2(0.0), vcol = vec3(1.0), has_vcol = false, slot = 0u, layer = 0.0, cls = 0u, has_uv = false, info = uvec4(0u);
     if (instance >= uint(hits.rec.length())) return 0u;   // (no record)
     const HitRec r = hits.rec[instance];
     info = uvec4(r.program, r.flags, r.slot);
     const uint kind = r.flags & 15u;
     cls = (r.flags >> 20) & 15u;
+    if (kind == 3u || kind == 4u) {   // (a mesh card, the ground: their own coordinates)
+        const uint why = kind == 3u ? hit_card(r, prim, bary, uv, layer) : hit_ground(r, world, uv, layer);
+        if (why != kTextured) return why;
+        raw = uv, has_uv = true, slot = r.slot;
+        return r.slot >= kSlots ? 5u : kTextured;
+    }
     if (kind != 1u && kind != 2u) return (r.flags >> 16) & 15u;
     if (prim >= r.prims || r.stride == 0u) return 7u;
     const bool wide = (r.flags & 16u) != 0u;
@@ -312,11 +358,13 @@ void main() {
         vec2 uv, raw;
         vec3 vcol;
         uint slot, cls;
+        float layer;
         bool has_uv, has_vcol;
         uvec4 info;
         const uint instance = uint(rayQueryGetIntersectionInstanceIdEXT(q, true)), prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
         const vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, true);
-        const uint why = hit_uv(instance, prim, bary, uv, raw, vcol, has_vcol, slot, cls, has_uv, info);
+        const vec3 world = pc.eye.xyz + dir_of(centre) * rayQueryGetIntersectionTEXT(q, true);   // (the hit's place: the ground's coordinates are the world's)
+        const uint why = hit_uv(instance, prim, bary, world, uv, raw, vcol, has_vcol, slot, layer, cls, has_uv, info);
         const uint rflags = instance < uint(hits.rec.length()) ? hits.rec[instance].rflags : 0u;
         for (uint i = 0u; i < min(kProbes, 8u); i++)
             if (probe_pixel(i) == px) {
@@ -340,7 +388,7 @@ void main() {
             // (hitc: the residual's colour, which hit_recipe has written)
         } else if (why == kTextured) {
             // (11 hitc: the texture at the coordinate with the matrix; 14 hitc0: at the coordinate as the stream has it; 16 hitb: hitc times the vertex colour)
-            c = textureLod(sampler2DArray(rt_tex[nonuniformEXT(slot)], rt_smp), vec3(pc.mode == 14 ? raw : uv, 0.0), 0.0).rgb;
+            c = textureLod(sampler2DArray(rt_tex[nonuniformEXT(slot)], rt_smp), vec3(pc.mode == 14 ? raw : uv, layer), 0.0).rgb;
             if (pc.mode == 16) c *= vcol;
         } else c = marker(why);
     }

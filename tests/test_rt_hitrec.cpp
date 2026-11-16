@@ -294,6 +294,82 @@ int main() {
         CHECK("no record", kind_of(none) == kKindNone && none.slot == kNoSlot);
     }
 
+    // 5b. the mesh cards' and the ground's records: the soup and the table of materials, as the shader reads them
+    {
+        std::printf("card words %u ground ids %u words %u scales %u resid words %zu kinds %u %u\n", kCardWords, kGroundIds, kGroundWords, kGroundScales, sizeof(Resid) / 4, kKindCard, kKindGround);
+        std::printf("resid offsets op %zu meta %zu smeta %zu m %zu layer %zu\n", offsetof(Resid, op), offsetof(Resid, meta), offsetof(Resid, smeta), offsetof(Resid, m), offsetof(Resid, layer));
+        // a card: eight words a triangle, read by the primitive; the barycentrics weigh the corners; a coordinate over the unit square is clamped; invalid records are no hit
+        const uint64_t base = 0x4000'0000ull;
+        Memory mem{base, std::vector<uint8_t>(3 * kCardWords * 4, 0)};
+        const float tri[3][8] = {{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 2.0f, 1.0f},     // (a triangle of layer 2)
+                                 {0.25f, 0.5f, 0.75f, 0.5f, 0.5f, 1.5f, 7.0f, 1.0f},   // (a corner over the unit square)
+                                 {0.1f, 0.1f, 0.2f, 0.2f, 0.3f, 0.3f, 1.0f, 0.0f}};   // (the records were not valid)
+        for (uint32_t t = 0; t < 3; t++)
+            for (uint32_t k = 0; k < 8; k++) mem.put(base + (t * 8 + k) * 4, k == 7 ? uint32_t(tri[t][k]) : float_bits(tri[t][k]), 4);
+        Inputs in;
+        in.cls = kMesh;
+        in.card = {base, 3, 9};
+        Rec r = make(in);
+        CHECK("a card record", kind_of(r) == kKindCard && class_of(r) == kMesh && r.slot == 9 && r.prims == 3 && (r.index[0] | uint64_t(r.index[1]) << 32) == base && r.resid == kNoResid && !has_residual(r));
+        const auto read = [&](uint64_t a) { return mem.word(a); };
+        Uv uv;
+        float layer = -1;
+        CHECK("a card hit at the first corner", hit_card(r, 0, 0.0f, 0.0f, read, &uv, &layer) && uv.u == 0.0f && uv.v == 0.0f && layer == 2.0f);
+        CHECK("a card hit at the second", hit_card(r, 0, 1.0f, 0.0f, read, &uv, &layer) && uv.u == 1.0f && uv.v == 0.0f);
+        CHECK("a card hit in the middle", hit_card(r, 0, 0.25f, 0.5f, read, &uv, &layer) && std::fabs(uv.u - 0.25f) < 1e-6f && std::fabs(uv.v - 0.5f) < 1e-6f);
+        CHECK("a card's coordinate is clamped", hit_card(r, 1, 0.0f, 1.0f, read, &uv, &layer) && uv.v == 1.0f && layer == 7.0f);
+        CHECK("records that were not valid are no hit", !hit_card(r, 2, 0.3f, 0.3f, read, &uv, &layer));
+        CHECK("a primitive past the soup is no hit", !hit_card(r, 3, 0.3f, 0.3f, read, &uv, &layer));
+        in.card.slot = kNoSlot;
+        r = make(in);
+        CHECK("a card array that cannot be borrowed is no texture, with that reason", kind_of(r) == kKindNone && why_of(r) == kWhyNoSlot && class_of(r) == kMesh);
+        in.card = {};
+        r = make(in);
+        CHECK("a mesh draw that is not cards keeps the old reason", kind_of(r) == kKindNone && why_of(r) == kWhyMesh);
+        CHECK("a card record is not read as a coordinate record", !hit_card(r, 0, 0.0f, 0.0f, read, &uv, &layer));
+
+        // the ground: a table of 124 ids' layers and scales packed in the words of an entry; the map's texel names the id
+        uint8_t layers[kGroundIds];
+        float scales[kGroundIds][2];
+        for (uint32_t id = 0; id < kGroundIds; id++) layers[id] = uint8_t(id * 7 + 3), scales[id][0] = 0.01f * float(id + 1), scales[id][1] = 0.02f * float(id + 1);
+        uint32_t words[kGroundWords];
+        ground_pack(layers, scales, words);
+        Resid entry;
+        std::memcpy(&entry, words, sizeof entry);
+        CHECK("the table packs layers four to a word", (words[0] & 0xffu) == 3u && ((words[0] >> 8) & 0xffu) == 10u && ((words[30] >> 24) & 0xffu) == uint8_t(123 * 7 + 3));
+        CHECK("the table packs scales from word 31", words[kGroundScales] == float_bits(0.01f) && words[kGroundScales + 1] == float_bits(0.02f) &&
+                                                       words[kGroundScales + 2 * 123 + 1] == float_bits(0.02f * 124.0f) && kGroundScales + 2 * kGroundIds <= kGroundWords);
+        Inputs gi;
+        gi.cls = kTerrain;
+        gi.ground.ok = true, gi.ground.entry = 17, gi.ground.albedo_slot = 5, gi.ground.map_slot = 6;
+        const float gm[6] = {0.001f, 0.0f, 0.0f, 0.001f, 0.5f, 0.25f};
+        std::memcpy(gi.ground.m, gm, sizeof gm);
+        Rec g = make(gi);
+        CHECK("a ground record", kind_of(g) == kKindGround && class_of(g) == kTerrain && g.slot == 5 && g.rslot[0] == 6 && g.resid == 17 && g.m[4] == 0.5f && !has_residual(g));
+        float asked_u = 0, asked_v = 0;
+        uint32_t id_is = 4;
+        const auto id_at = [&](float u, float v) { asked_u = u, asked_v = v; return id_is; };
+        CHECK("a ground hit", hit_ground(g, words, 1000.0f, 500.0f, id_at, &uv, &layer));
+        CHECK("the map is read at the world's x and z through the matrix", std::fabs(asked_u - 1.5f) < 1e-5f && std::fabs(asked_v - 0.75f) < 1e-5f);
+        CHECK("its layer and planar coordinate are the id's", layer == float(uint8_t(4 * 7 + 3)) && std::fabs(uv.u - 1000.0f * 0.05f) < 1e-3f && std::fabs(uv.v - 500.0f * 0.10f) < 1e-3f);
+        id_is = 123;
+        CHECK("the last id", hit_ground(g, words, 2.0f, 3.0f, id_at, &uv, &layer) && layer == float(uint8_t(123 * 7 + 3)));
+        id_is = 124;
+        CHECK("an id past the table is a hole", !hit_ground(g, words, 2.0f, 3.0f, id_at, &uv, &layer));
+        id_is = 255;
+        CHECK("an id of a hole (128 and over) too", !hit_ground(g, words, 2.0f, 3.0f, id_at, &uv, &layer));
+        gi.ground.map_slot = kNoSlot;
+        g = make(gi);
+        CHECK("a map that cannot be borrowed is no texture", kind_of(g) == kKindNone && why_of(g) == kWhyNoSlot && class_of(g) == kTerrain);
+        gi.ground = {};
+        g = make(gi);
+        CHECK("a patch of another family keeps the old reason", kind_of(g) == kKindNone && why_of(g) == kWhyTerrain);
+        // the recipe of a lit draw is not put over a card's or the ground's record (it would overwrite the entry)
+        gi.ground.ok = true, gi.ground.entry = 17, gi.ground.albedo_slot = 5, gi.ground.map_slot = 6;
+        gi.has_uv = true, gi.format = kRG16F, gi.recipe.state = kRExact, gi.recipe.resid = 3, gi.recipe.nsamples = 1, gi.recipe.slot[0] = 2;
+        g = make(gi);
+        CHECK("the recipe does not touch the ground's entry", g.resid == 17 && rstate_of(g) == kRNone && kind_of(g) == kKindGround);
+    }
     // 6. the slots: the prototype's cases, adapted (a slot let go is given again at once: the idle frames were its quarantine)
     {
         using namespace rt_bindless;

@@ -395,6 +395,12 @@ The plants are traced in both mesh modes (`foliage_traced()`: the scene's native
 `RX_VK_RT_SUN_FADE=<m>` hands it back to the game's value from that depth to twice it. `RX_VK_RT_SUN_KEEP=1` is a debug switch that adds
 the traced shadow to the game's instead (the darker of the two), which shows what the rays miss.
 
+The traced shadow is written into two of the mask's channels, the static map's (a) and the cascades' (g), and the characters' (b) is
+one. With a alone, as it was at first, a character some 30 m from the camera cast nothing on the ground while a planter beside her
+did (the Market, an RX 9070 XT, 2026-11-16; `RX_VK_RT_CHANNELS=1353` brought her shadow back): the lit programs stop taking a past
+the static map's range, where their far map holds the static world only, and take g at every distance. Where both are taken a
+penumbra is squared.
+
 The sun gate is a safety net for a broken structure, not a match for the game: every frame the sunlight of the
 picture's texels nearer than 80 m (`RX_VK_RT_SUN_GATE_FAR`) is summed with the game's shadow and with the traced one,
 and the game's own shadow comes back only if the traced one keeps under 25 % of the game's sunlight (it returns over

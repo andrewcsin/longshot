@@ -492,7 +492,11 @@ void channels_default(int bits, bool traced, bool keep, int chan[4]) {
     // shadowed twice and a penumbra is not squared. All three under the sun gate and the far hand-over)
     const bool all = bits & kShadow && traced && foliage_traced() && !keep;
     chan[0] = bits & kAO ? 1 : 0;
-    chan[1] = all ? 7 : 0;
+    // (ours, not #727's: the traced shadow into g as well, 3 where #727 has 7. Seen in the Market on 2026-11-16: with a alone a
+    // character 30 m off casts nothing on the ground while a planter beside her does, and with RX_VK_RT_CHANNELS=1353 she
+    // casts: the lit programs stop taking a past the static map's range, where their far map has the static world only, and g
+    // is taken at every distance. The price is the squared penumbra the note above avoids, where both are taken)
+    chan[1] = all ? 3 : 0;
     chan[2] = all ? 7 : 0;
     chan[3] = bits & kShadow ? (traced ? (keep ? 6 : 3) : 4) : 0;
 }

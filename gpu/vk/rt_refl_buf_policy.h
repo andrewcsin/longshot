@@ -61,6 +61,7 @@ struct Live {
     int search = kSearchDefault;
     bool virtual_on = true;
     int hit = 1, hit_lights = 1, hit_rays = 2, hit_steps = 128;
+    bool hit_pipe = false;   // (the hit pass's pipeline even with the hit's colour and the lights both off: to time what the variant costs by itself)
     float hit_lod = 0.0f;
 };
 inline Live live_from_env() {
@@ -70,6 +71,7 @@ inline Live live_from_env() {
     if ((e = std::getenv("RX_VK_RT_REFL_BUF_SEARCH")) && *e) l.search = std::min(std::max(std::atoi(e), 0), kSearchMax);
     if ((e = std::getenv("RX_VK_RT_REFL_HIT")) && *e) l.hit = std::min(std::max(std::atoi(e), 0), 2);
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHTS")) && *e) l.hit_lights = std::atoi(e) != 0;
+    if ((e = std::getenv("RX_VK_RT_REFL_HIT_PIPE")) && *e) l.hit_pipe = std::atoi(e) != 0;
     l.vector_deg = [&] {
         const double v = (e = std::getenv("RX_VK_RT_REFL_BUF_VECTOR")) && *e ? std::atof(e) : 0.0;
         return v >= 0.5 && v <= 90.0 ? static_cast<float>(v) : kVectorDegrees;
@@ -90,6 +92,7 @@ inline bool live_word(Live& l, const char* w) {
         l.vector_deg = d >= 0.5 && d <= 90.0 ? static_cast<float>(d) : kVectorDegrees;
     } else if ((v = value("hit"))) l.hit = std::min(std::max(std::atoi(v), 0), 2);
     else if ((v = value("hitlights"))) l.hit_lights = std::atoi(v) != 0;
+    else if ((v = value("hitpipe"))) l.hit_pipe = std::atoi(v) != 0;
     else if ((v = value("hitrays"))) l.hit_rays = std::min(std::max(std::atoi(v), 0), 8);
     else if ((v = value("hitsteps"))) l.hit_steps = std::min(std::max(std::atoi(v), 0), 128);
     else if ((v = value("hitlod"))) l.hit_lod = std::min(std::max(static_cast<float>(std::atof(v)), -4.0f), 8.0f);

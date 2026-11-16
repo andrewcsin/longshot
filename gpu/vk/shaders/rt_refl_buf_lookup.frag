@@ -72,15 +72,21 @@ vec3 oct_decode(vec2 e) {
     return normalize(v);
 }
 
-/// Whether a request's reflecting surface, put back in the world from its texel and its view depth in the requests' camera, is on this pixel's tangent plane
-/// (rt_refl_buf_policy.h plane_agrees). uvt: the texel's centre in that camera; w1: the depth its request holds
+/// The place of a request's reflecting surface, put back in the world from its texel and its view depth w1 in the requests' camera: the point whose clip x and y are the texel's NDC times w1 and whose
+/// clip w is w1, the three equations of (x, y, w) rows of the requests' view-projection solved for the three coordinates. (Not from a point of the texel's ray taken at a fixed depth and scaled: that point
+/// is a fraction of a metre from the eye, and the difference of two large world coordinates it is rebuilt from loses the digits the ray's direction needs: metres at the water's distance)
+vec3 req_place(vec2 uvt, float w1) {
+    const vec2 ndc = vec2(uvt.x * 2.0 - 1.0, 1.0 - uvt.y * 2.0);
+    const mat4 m = rb.req_view_proj;   // (clip = m * position: the rows are the components across the columns)
+    const vec3 r0 = vec3(m[0][0], m[1][0], m[2][0]), r1 = vec3(m[0][1], m[1][1], m[2][1]), r3 = vec3(m[0][3], m[1][3], m[2][3]);
+    const vec3 b = vec3(ndc.x * w1 - m[3][0], ndc.y * w1 - m[3][1], w1 - m[3][3]);
+    const vec3 c13 = cross(r1, r3), c30 = cross(r3, r0), c01 = cross(r0, r1);
+    return (b.x * c13 + b.y * c30 + b.z * c01) / dot(r0, c13);
+}
+
+/// Whether a request's reflecting surface is on this pixel's tangent plane (rt_refl_buf_policy.h plane_agrees). uvt: the texel's centre in the requests' camera; w1: the depth its request holds
 bool plane_ok(vec2 uvt, float w1, vec3 p, vec3 n, float far, float foot) {
-    const vec4 h = rb.req_inv_view_proj * vec4(uvt.x * 2.0 - 1.0, 1.0 - uvt.y * 2.0, 0.0, 1.0);
-    const vec3 a = h.xyz / h.w;
-    const float wa = (rb.req_view_proj * vec4(a, 1.0)).w;   // (the view depth is linear along a ray from the eye, 0 at the eye: the ray's point at depth w1 is a scaled)
-    if (!(wa > 1e-4)) return false;
-    const vec3 x = rb.req_eye.xyz + (a - rb.req_eye.xyz) * (w1 / wa);
-    return abs(dot(n, x - p)) <= 0.03 * far + 0.05 + 1.5 * foot;
+    return abs(dot(n, req_place(uvt, w1) - p)) <= 0.03 * far + 0.05 + 1.5 * foot;
 }
 
 void note(ivec2 texel, int what) {
@@ -144,7 +150,8 @@ void rt_refl_main() {
         if (!(c0.w > 0.05) || any(lessThan(uv0, vec2(0.0))) || any(greaterThanEqual(uv0, vec2(1.0)))) {
             outcome = kOutOffScreen;
         } else {
-            const vec4 b20 = texelFetch(rt_refl_buf2, min(ivec2(uv0 * vec2(bsize)), bsize - 1), 0);
+            const ivec2 t0 = min(ivec2(uv0 * vec2(bsize)), bsize - 1);   // (the surface's own texel: the depth test below says it holds this surface)
+            const vec4 b20 = texelFetch(rt_refl_buf2, t0, 0);
             if (!(b20.y > 0.0)) {
                 outcome = kOutNoRequest;   // (the pass wrote zeros: no request there)
             } else if (abs(b20.y - c0.w) > 0.05 * c0.w + 0.02) {   // (rt_refl_buf_policy.h depth_agrees: the global illumination's temporal test)
@@ -175,7 +182,8 @@ void rt_refl_main() {
                     const ivec2 tt = i == 0 ? tc : clamp(tc + ivec2(j % n_side - radius, j / n_side - radius), ivec2(0), bsize - 1);
                     const vec4 b2 = texelFetch(rt_refl_buf2, tt, 0);
                     if (!(b2.y > 0.0)) continue;
-                    if (!plane_ok((vec2(tt) + 0.5) / vec2(bsize), b2.y, p, n, far, foot)) continue;
+                    // (the surface's own texel passed the depth test: it needs no plane; the virtual position's, when it is another, and the neighbours do)
+                    if (tt != t0 && !plane_ok((vec2(tt) + 0.5) / vec2(bsize), b2.y, p, n, far, foot)) continue;
                     on_plane = true;
                     const float x = clamp((length(oct_decode(b2.zw) - r) - 0.5 * tol) / (0.5 * tol), 0.0, 1.0);
                     const float wt = 1.0 - x * x * (3.0 - 2.0 * x);   // (the vector's weight: 1 up to half the tolerance, 0 at it, rt_refl_buf_policy.h vector_weight)

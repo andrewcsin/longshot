@@ -508,7 +508,7 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
         pc.more[0] = 2.0f / (std::max(std::fabs(v.proj[5]), 1e-3f) * static_cast<float>(k.height));   // (a pixel's angle at the picture's middle)
         // the hit's colour (RX_VK_RT_HIT=1 makes the records) and the grid's lights: the pipeline that has them, where the device and the scene can serve it and the switch says so
         VkBuffer records = VK_NULL_HANDLE, resids = VK_NULL_HANDLE;
-        const bool want_hit = k.live.hit != 0 || k.live.hit_lights != 0;
+        const bool want_hit = k.live.hit != 0 || k.live.hit_lights != 0 || k.live.hit_pipe;
         bool hit_use = false;
         Lights list{};
         // (EVERY object the pass pushes or binds must exist: a null buffer in a push descriptor write took the driver's own pointer to 0x18 (AMD, at the pond by day, where the grid has no lights: its buffer is null).

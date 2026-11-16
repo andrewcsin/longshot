@@ -27,6 +27,7 @@ int main() {
     CHECK("vector=", rb::live_word(live, "vector=25") && live.vector_deg == 25.0f && rb::live_word(live, "vector=0") && live.vector_deg == 10.0f);
     CHECK("the hit's words", rb::live_word(live, "hit=2") && live.hit == 2 && rb::live_word(live, "hit=7") && live.hit == 2 && rb::live_word(live, "hitlights=0") && live.hit_lights == 0 &&
                                  rb::live_word(live, "hitrays=3") && live.hit_rays == 3 && rb::live_word(live, "hitsteps=500") && live.hit_steps == 128 && rb::live_word(live, "hitlod=-9") && live.hit_lod == -4.0f);
+    CHECK("hitpipe", rb::live_word(live, "hitpipe=1") && live.hit_pipe && rb::live_word(live, "hitpipe=0") && !live.hit_pipe);
     CHECK("#727's words are not ours", !rb::live_word(live, "strength=1") && !rb::live_word(live, "rough=0.3") && !rb::live_word(live, "off") && !rb::live_word(live, "view=refl") && !rb::live_word(live, "hitless=1"));
     CHECK("the plane test's footprint allowance", !rb::plane_agrees(0.5f, 10.0f) && rb::plane_agrees(0.5f, 10.0f, 0.1f) && !rb::plane_agrees(0.5f, 10.0f, 0.01f));
     CHECK("the vector tolerance of a rough pixel is its lobe's, held", near(rb::vector_tolerance(0.17f, 0.1f, 1.0f), 0.17f) && near(rb::vector_tolerance(0.17f, 0.5f, 1.0f), 0.5f) && rb::vector_tolerance(0.17f, 0.9f, 1.0f) == 1.0f &&

@@ -1,10 +1,9 @@
 /* The Vulkan back end (longshot_vk.dll, longshot_vk.so on Linux) and the game executable: what each gives the other.
 
    The executable records the game's NVN command buffers (host/nvn_native.c) and calls a renderer through the rx_*
-   functions (gpu/render/rx_nvn.h). Unless RX_BACKEND names another, host/rx_backend.c loads it, hands it the host
-   functions below and routes the rx_* calls to the table it returns; otherwise they go to the WebGPU renderer in
-   the executable. The DLL carries Eden's shader recompiler (gpu/vk/eden, SPIR-V back end) and sirit: their C++
-   namespaces are the same as those of the WebGPU renderer's suyu copy, so the two live in different binaries. */
+   functions (gpu/render/rx_nvn.h). host/rx_backend.c loads it, the only renderer, hands it the host functions below
+   and routes the rx_* calls to the table it returns (without it they go to stand-ins that draw nothing). The DLL
+   carries Eden's shader recompiler (gpu/vk/eden, SPIR-V back end) and sirit. */
 #pragma once
 
 #include <stdint.h>
@@ -15,8 +14,8 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 24
-enum { HOS_OPT_PC_CONTROLS = 61 };
+#define MKWVK_API_VERSION 26
+enum { HOS_OPT_PC_CONTROLS = 0x50430001, HOS_OPT_PC_WHEEL_BLOCK, HOS_OPT_PC_WHEEL_CURSOR };
 enum { HOS_OPT_ITEM_WHEEL = 60 };
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA, HOS_OPT_CHEAT_SPEED };
 /* (longshot) the Gameplay tab's Text size (host/oot_text_size.c): 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% */
@@ -66,10 +65,20 @@ enum { HOS_OPT_HOLD_TOGGLE = 54 };
 enum { HOS_OPT_AUDIO_OUTPUT = 57 };
 /* Damage taken: 0 Half, 1 Normal (unchanged), 2 Double, 3 Quadruple. */
 enum { HOS_OPT_DAMAGE_TAKEN = 55 };
+/* (HOS_OPT_SHADOW_RES, 56: Graphics' Shadow resolution, host/oot_shadow.c: the sun's cascades as drawn, its Auto resolved
+   (gpu/vk/vk_menu.cpp menu_shadow_res), 0 the game's 1600, 1 2200, 2 3072, read each frame. The existing option callback:
+   no new member.) */
+enum { HOS_OPT_SHADOW_RES = 56 };
 /* (HOS_OPT_RENDER_THREAD, 58: whether the render thread runs on this run, 1 or 0, as the renderer resolved it once at the
    start (gpu/vk/vk_replay.cpp async_on: RX_VK_ASYNC=1, or unset and the Insert menu's Threaded rendering On, or its Auto's
    choice). host/nvn_native.c answers the game's present poll at once with it. The existing option callback: no new member.) */
 enum { HOS_OPT_RENDER_THREAD = 58 };
+enum { HOS_OPT_TRANSITION_AUTOSAVE = 59 };
+/* (HOS_OPT_MOUSE_INVERT_X, 61: Controls' Invert mouse horizontal, 1 on: the mouse's left and right swapped, as option
+   8, Invert mouse vertical, swaps its up and down. host/mouse_native.c (the camera's yaw) and host/nn_hid.c (the mouse
+   as the right stick) read it by its number, as they read 8. The existing option callback: no new member. 59 is the
+   transition autosave's and 60 stays the item wheel's.) */
+enum { HOS_OPT_MOUSE_INVERT_X = 61 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:
@@ -235,6 +244,21 @@ typedef struct MkwVkHost {
        max, in order (characters and HOS_TEXT_KEY editing keys, repeats included; Ctrl+V and Shift+Insert paste): the count.
        host/display.c (WM_CHAR, WM_KEYDOWN) and host/posix/display_sdl.c (SDL's text input and key events) put them in */
     int (*take_text)(int focus, uint32_t *out, int max);
+    /* (version 23, longshot) the player's settings file, longshot_options.ini in the user folder (host/options_path.c): the
+       Insert menu's (gpu/vk/vk_menu.cpp ini_path) and the switches its rows read before it loads. "" when none could be chosen:
+       every row at its default, and nothing saved */
+    const char *(*options_path)(void);
+    /* Version 24: playback metadata and requests, appended after version 23's settings path.
+       Only the audio thread changes playback handles.
+       info copies an opaque ID and UTF-8 name. State: 1 default fallback, 2 environment override, 4 no output. */
+    int (*audio_output_count)(void);
+    int (*audio_output_info)(int index, char *id, int id_capacity, char *name, int name_capacity);
+    void (*audio_output_select)(const char *id);
+    int (*audio_output_state)(void);
+    /* Version 25: explicit microphone test; gain 0..400 percent, levels[2] pre/post gain peak permille.
+       Call every menu tick (enabled=0 releases only the test reference). Does not play or save capture.
+       Result: 1 testing, 2 capture open, 4 default fallback, 8 fresh samples, 16 clipping, 32 mic Off. */
+    int (*mic_test)(int enabled, int gain, int *levels);
     /* (longshot, version 23) Calls below run on the game's menu/input thread, never the replay thread.
        game_call preserves the complete guest context; entry is a guest PC, not a native address. */
     MkwVkPcControls *(*pc_controls)(void);
@@ -323,7 +347,7 @@ typedef struct MkwVkRenderer {
     void (*pc_menu_tick)(void *ctx, uint64_t screen);
 } MkwVkRenderer;
 
-/* the DLL's one export: null when Vulkan is not usable (the executable then falls back to WebGPU) */
+/* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */
 typedef const MkwVkRenderer *(*mkwvk_init_fn)(const MkwVkHost *host);
 #ifdef MKWVK_BUILDING
 #ifdef _WIN32

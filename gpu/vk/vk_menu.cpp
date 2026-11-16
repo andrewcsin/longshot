@@ -4415,10 +4415,28 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     if (level >= fs::kGraph) h += 8 * s + gh + 4 * s;
     const bool rt_lane = fps_render_thread_on();   // (no render thread, threaded rendering off: no lane, no legend section)
     if (level >= fs::kBreakdown) h += (rt_lane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;   // (the render lane, the legend's rows)
-    int dev_shown = 0, grid_shown = 0;   // (the Dev lines the details page leaves on: VRAM on a row of its own, the rest two to a row)
-    for (int i = 0; i < fs::kDevLines; i++) dev_shown += opts.fps_dev_show[i] != 0;
-    for (int g : fs::kDevGrid) grid_shown += opts.fps_dev_show[g] != 0;
-    const int dev_rows = (opts.fps_dev_show[fs::kVram] ? 1 : 0) + (grid_shown + 1) / 2;
+    // (the Dev lines the details page leaves on, laid out by their width: VRAM on a row of its own, the rest two to a row while the
+    // name and the value fit in half the column, a row of their own when not ("2089, 3.9 GB"). A line that went wide stays wide
+    // until it fits with room to spare: its value changes every half second, and it would jump between the two)
+    struct DevRow { int a, b; };   // (b: the right half's line; -1 a row of its own, -2 the left half alone)
+    static DevRow dev_layout[fs::kDevLines];
+    static bool dev_wide[fs::kDevLines];
+    int dev_shown = 0, dev_rows = 0;
+    if (level >= fs::kDev) {
+        const float room = gw * 0.5f - 8 * s;
+        int pending = -1;
+        for (int i = 0; i < fs::kDevLines; i++) dev_shown += opts.fps_dev_show[i] != 0;
+        if (opts.fps_dev_show[fs::kVram]) dev_layout[dev_rows++] = {fs::kVram, -1};
+        for (int g : fs::kDevGrid) {
+            if (!opts.fps_dev_show[g]) continue;
+            const float need = lab.width(fs::dev_short(g)) + tab.width(fps_dev_text[g]) + 8 * s;
+            dev_wide[g] = need > room || (dev_wide[g] && need > room * 0.85f);
+            if (dev_wide[g]) dev_layout[dev_rows++] = {g, -1};
+            else if (pending < 0) pending = g;
+            else dev_layout[dev_rows++] = {pending, g}, pending = -1;
+        }
+        if (pending >= 0) dev_layout[dev_rows++] = {pending, -2};
+    }
     if (level >= fs::kDev && dev_shown) h += 6 * s + dev_rows * lh;
     // (the footer, under everything: the version, the CPU, the GPU and its driver, what the counter ran on: at Dev, or at every
     // level with Version and hardware at every level; the CPU and GPU lines row turns the last three off)
@@ -4746,15 +4764,12 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         const bool alarm = (i == fs::kVram && fps_vram_over) || (i == fs::kSkipped && strcmp(fps_dev_text[i], "0") && strcmp(fps_dev_text[i], "-"));
         cell(column, 0, false, fs::dev_short(i), fps_dev_text[i], alarm ? red : ink);
     };
-    if (opts.fps_dev_show[fs::kVram]) dev_cell(-1, fs::kVram), by += lh;
-    int column = 0;
-    for (int g : fs::kDevGrid) {
-        if (!opts.fps_dev_show[g]) continue;
-        dev_cell(column, g);
-        if (column) by += lh;
-        column ^= 1;
+    for (int r = 0; r < dev_rows; r++) {   // (as laid out with the column's height, above)
+        const DevRow& d = dev_layout[r];
+        dev_cell(d.b == -1 ? -1 : 0, d.a);
+        if (d.b >= 0) dev_cell(1, d.b);
+        by += lh;
     }
-    if (column) by += lh;
 }
 
 /// The start-up screen: the logo, the wordmark, what the start is doing, a bar, on a warm dark. A little below the middle; what

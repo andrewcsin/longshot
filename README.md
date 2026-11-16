@@ -706,7 +706,8 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   textures held and their memory, draws, dispatches and render passes a frame, draws skipped a frame (red when any),
   texture uploads a second, the pipelines built since the start, and the renderer's pressure a frame: its waits for a
   recording slot (the GPU behind), its queue submits (the driver's and the kernel's time) and the GPU's results written
-  back to the game's memory (VRAM on a line of its own, the rest two to a line); at the counter's foot four lines: the
+  back to the game's memory (VRAM on a line of its own, the rest two to a line while they fit, else on a line of
+  their own); at the counter's foot four lines: the
   version (as the menu's banner shows it), the CPU, the GPU and its driver, at every level too with **FPS counter details**'
   Version and hardware at every level. The details page turns each of the Dev level's lines on or off.
 - **Volume** scales the game's whole sound, on top of the game's own sound settings and Windows' volume. Its steps

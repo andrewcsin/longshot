@@ -28,18 +28,9 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 import longshot_ctl  # noqa: E402
-
-
-def block(text, marker):
-    start = text.index(marker)
-    assert text.count(marker) == 1, marker
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
+from srccut import block  # noqa: E402
 
 
 FIXTURE = r"""

@@ -34,7 +34,9 @@
      (a highest-count merge would hand back what the game took away); heart pieces and gold skulltula tokens, and the 11
      heart reward flags (their pickups are mostly per-object flags this layer does not write, so a shared count would
      pay a piece twice); six flags that say where one player stands in a boss fight (shared, they shut the boss door on a
-     player outside it); life, the magic in the meter, bottle contents, equipment worn, the time of day, Link's place and his age.
+     player outside it) and 55 more of that kind (saved Bools a game sets and clears again as its player moves, fights and
+     fails: the places a room's areas set, the Water Temple's Dark Link room, the records of a failed try, a refill's respawn;
+     unshared_flags); life, the magic in the meter, bottle contents, equipment worn, the time of day, Link's place and his age.
 
    Threads: the game's presenting thread reads and applies (hos_oot_coop_present), never waiting on the co-op thread (a
    frame in which the engine is busy reads nothing); Link's update gives the magic meter the room has (hos_oot_coop_meter_update, under the same ticket);
@@ -136,8 +138,82 @@ static const uint32_t heart_reward_flags[] = {0x6b8fc751, 0x1d1793e9, 0xb5127e75
    STARTS true, so an adult is "changed from its default"): shared, it made every child player adult at the accept while the
    map stayed the child's (bw-after-burst-apart: B's log "applied progress cea220d3 = 0", its state "age adult" in
    KokiriForest_Child), and a player's age is his own to change (the Temple of Time's event, the Debug tab's age row). */
-static const uint32_t unshared_flags[] = {0xe44433dc, 0x88b1b922, 0xf0adbc2e, 0x3822d87a, 0x8046b089, 0x0d94327f,
-                                          0xcea220d3};
+/* And a flag the game sets and clears again is not progress. Fifty-five more saved Bools, each about ONE player: where he stands (a
+   room graph's area or sensor nodes set the flag as Link comes and goes and clear it as he leaves, and only that player's own event
+   reads it, no room graph), what his own game is fighting, that his try failed or was reset, or the refill of a pot that comes back
+   for the player who has none. Shared, one player's "Link stands here" lands in the others' games (the other co-op's report 108: one
+   player's Song of Time event took the other Link's side of the block). They are saved Bools like the rest, reset 8, file 0, default
+   0 in the game's list, so classify would share every one and no mark of the game tells them apart: they are listed, by the hash
+   of the name the game uses (docs/coop.md names the groups and credits the project whose findings they are, and tests/oot_coop_test.c
+   hashes every name again). What a graph sets both ways for the room (switches, fires, air walls, lifts) is the room's state and
+   stays shared. The list is part of the table, so of the schema: a game with another list does not merge with this one. */
+static const uint32_t unshared_flags[] = {
+    /* where one player stands in a boss fight (6) */
+    0xe44433dc, 0x88b1b922, 0xf0adbc2e, 0x3822d87a, 0x8046b089, 0x0d94327f,
+    /* Link's age, Sequence_IsChildhood */
+    0xcea220d3,
+    /* places: where one player stands, set and cleared by a room graph's area and sensor nodes (28) */
+    0xece4e747,   /* ForestTemple_IsInFallingCeilingRoom */
+    0xaa70c440,   /* ForestTemple_IsLeftOfTimeBLock */
+    0x4777f331,   /* BottomOfTheWell_Level_Room_01_InTheCenterArea */
+    0xc6a4aa65,   /* BottomOfTheWell_Level_Room_01_InTheDivingArea */
+    0x99da5f45,   /* BottomOfTheWell_Level_Room_01_InTheReturnArea */
+    0x5601772d,   /* BottomOfTheWell_Level_Room_09_NearRock */
+    0x7d1f6539,   /* DodongoCavern_Room10_PlayerOutOfRoom */
+    0x6aaaf7d2,   /* FireTemple_Room04_IsAtCorrectArea */
+    0xbfe66553,   /* FireTemple_Room12_IsAtCorrectArea */
+    0x7c5d6ee1,   /* ForestTemple_Room08_ClimbIvy_Near */
+    0xef8de0e5,   /* GerudoTrainingGround_Dungeon_Room03_InSecretRoom */
+    0xfe3d998c,   /* GerudoTrainingGround_Dungeon_Room08_InSecretRoom */
+    0x111201d5,   /* IceCavern_Room01Demo_Far */
+    0xf99477ee,   /* InsideJabuJabuBelly_Room09_TBoxNearRuto */
+    0xc3cf4176,   /* InsideJabuJabuBelly_Room12_TBoxNearRuto */
+    0xd0440e02,   /* InsideJabuJabuBelly_Room14_IsNearGimmick */
+    0xafd95a4a,   /* InsideJabuJabuBelly_Room14_PlayerIsUnder */
+    0x3d1102e5,   /* InsideJabuJabuBelly_Room18_IsInHiddenArea */
+    0xe27b79a0,   /* InsideTheDekuTree_RoomA_NearScaffold */
+    0x645bf023,   /* ShadowTemple_Level_Room_09_Away */
+    0x89758470,   /* ShadowTemple_Level_Room_13_PlayerPosCheck */
+    0x9121e5ba,   /* SpiritTemple_LevelRoom_02_PlayerPosChange1_2 */
+    0x58b66e09,   /* SpiritTemple_LevelRoom_02_PlayerPosChange2 */
+    0x1632014b,   /* SpiritTemple_LevelRoom_02_PlayerPosChange2_2 */
+    0x2ea866dc,   /* SpiritTemple_Level_Room_02_PlayerPosChange1 */
+    0x833295b6,   /* SpiritTemple_Room16_PlayerPosCheck */
+    0xc0f55710,   /* WaterTemple_Room00_Switch_NearThePlatform */
+    0x2f3bb3de,   /* WaterTemple_Room00_Switch_NearTheShutter */
+    /* the same kind by the other co-op's words for "one player alone" (IsPlayerIn, InBattle, DoorSide, RightSide, InTheWater): the
+       Water Temple's Dark Link room, two rooms' sides, the Well's water source (7) */
+    0x3b9398e7,   /* WaterTemple_IsPlayerInDarkLinkRoom */
+    0x127c57f8,   /* WaterTemple_DarkLink_InBattle */
+    0x670a179c,   /* WaterTemple_DarkLinkRoom_DoorSide */
+    0x3ff7a89a,   /* WaterTemple_DarkLinkRoom_RightSide */
+    0xe1006e4c,   /* WaterTemple_Room02_IsRightSide */
+    0xa0c0e173,   /* IceCavern_Room07_RightSide */
+    0x15c45ec4,   /* BottomOfTheWell_Level_Room_01_InTheWaterSource */
+    /* records of one player's failed or reset try, set by a room graph and read by none (5) */
+    0xf0368aad,   /* InsideTheDekuTree_RoomK_Failure */
+    0x55e67eba,   /* FireTemple_Room08_SwitchWasReset */
+    0x92ac81e8,   /* FireTemple_Room10_SwitchWasReset */
+    0x0e86f3db,   /* FireTemple_Room13_SwitchWasReset */
+    0xe5ba1fc5,   /* InsideGanonCastle_Dungeon_Room08_CandleWasReset */
+    /* room Bools of a graph's unnamed gimmicks that are one player's own (15): the game's list has the hash and keeps the name in
+       its struct AutogenGameDataLogicNode, none of its own, so each says what it is and where */
+    0x85dc97ff,   /* Bottom of the Well: a refill respawn */
+    0x9c7297e5,   /* Bottom of the Well: a refill respawn */
+    0xbf6652d9,   /* Bottom of the Well: a refill respawn */
+    0xaecf3cfe,   /* Dodongo's Cavern: a gossip stone's fairy */
+    0xbd902a5b,   /* Forest Temple: a refill respawn */
+    0x58445aa7,   /* Gerudo Training Ground: a refill respawn */
+    0xcfcfd932,   /* Gerudo Training Ground: a refill respawn */
+    0x9de51737,   /* Ganon's Castle: one player walked into an area */
+    0x21958973,   /* Deku Tree: a refill respawn */
+    0xfe6d1779,   /* Deku Tree: a refill respawn */
+    0x0fa9d971,   /* Shadow Temple: a refill respawn */
+    0x20062808,   /* Shadow Temple: a refill respawn */
+    0x47c1b028,   /* Shadow Temple: a refill respawn */
+    0x695215f6,   /* Shadow Temple: a refill respawn */
+    0x186adf43,   /* Spirit Temple: a refill respawn */
+};
 /* PlayerStatus.LiftGrade's values (the hashes of their names, None to High) and the strength items that give Low, Middle and
    High: the Goron's Bracelet, the Silver and the Golden Gauntlets (their counts). */
 static const uint32_t lift_values[] = {0xb6eede09, 0xd9e40095, 0xb6a1ccdf, 0x165af889};

@@ -1249,13 +1249,18 @@ the same schema (this layer's version, the game's build and the whole table of w
 An area change within the same save (including an ordinary door or loading zone) keeps the accepted room and its
 existing backup. The gate uses total play time, not the counter that restarts in each area.
 
+The table is part of the schema, so a change to which flags are shared (a flag added to the list of what stays each player's own, a
+rule that classifies another way) moves it: two games on builds that differ in that list do not merge, whatever the room, and nothing
+of one reaches the other. The co-op version does not change for it (no message of any layer did), so two such builds still show the
+same label: both players of a room run the same head. The per-player flags below are such a change.
+
 ### What is shared
 
 Which flags are which is worked out from the player's own game at run time: from each flag's reset kinds and save file
 (a flag that goes to the save and is reset only by a new game or a load is progress), and the game's own groups of
-flags (the item counts, the "got it once" markers, each dungeon's small keys, the capacities). A few dozen flag hashes
-name what the groups cannot tell (the songs, the quest items, the counters that stay with each player). No list of the
-game's flags is in the source.
+flags (the item counts, the "got it once" markers, each dungeon's small keys, the capacities). About a hundred and fifty flag
+hashes name what the groups cannot tell (the songs, the quest items, the counters that stay with each player, and the flags that
+are one player's own: places, failed tries, refills). No list of the game's flags is in the source, only these hashes.
 
 | Category | Rule key | Modes (default first) | What |
 |---|---|---|---|
@@ -1282,7 +1287,16 @@ bottle contents and the equipment worn; heart containers and pieces and gold sku
 not write, so a shared count would pay twice); items the game takes away again (the trade sequence, rented masks, the
 knife that breaks, amiibo items); six flags of where one player stands in a boss fight (the door that shuts behind whoever went
 in, the arena's floor as the fight starts: shared, they would shut the boss door on a player who is still outside, as
-another co-op's players found in the Deku Tree); flags the game resets itself at a scene change, a new day or a load.
+another co-op's players found in the Deku Tree); fifty-five more saved flags that a game sets and clears again as its player moves,
+fights and fails, because a flag the game sets and clears again is not progress: where one player stands in a dungeon room (28 flags
+a room's area sensors set true and false, as "Link is left of the Song of Time block" or the Spirit Temple's room 02 position flags),
+seven of the same kind (the Water Temple's Dark Link room: where Link stands, that the fight is on, which side of the door; two
+rooms' sides and the Bottom of the Well's water source), the records of a failed or reset try (the Deku Tree's room K failure, three
+Fire Temple switch-was-reset flags, a Ganon's Castle candle) and fifteen unnamed room flags that are one player's own (the refill of
+a pot or grass that comes back for the player who has no bombs, arrows or sticks, a gossip stone's fairy, a record that a player
+walked in). Shared, one player's "Link stands here" would land in the other games: in the other co-op, one player's song event took
+the other Link's side of the Song of Time block. What a room sets both ways for everyone (switches, fires, air walls, lifts) stays
+shared. Each one's name is beside its hash in `unshared_flags` (`host/oot_coop.c`); flags the game resets itself at a scene change, a new day or a load are left out too.
 
 An item another player got arrives in your inventory as if you had picked it up, but without the game's message and
 pose for it (your game only sets the flags; no event runs); which sword, shield, tunic or boots you hold or wear stays
@@ -1317,9 +1331,8 @@ never set; a player's own spending stays his own.
   again; leaving and entering the room makes it from the flag. Another co-op's players met a softlock this way (their issue
   129). These flags are plain saved Bools like the other 11,000: no mark of the game tells them apart, and a list of about 400
   hashes is game data that stays out of the source, so there is no rule for them yet.
-- **Records of one player's failed or reset try** that a room sets (the Deku Tree's room K failure, the Fire Temple's
-  switch-was-reset flags, the Ganon's Castle candle) are shared like any flag; the other co-op leaves them out (their issue
-  149). Not met in this co-op.
+- **Navi's tutorial hints and two camera looks** (the saved flags named `NaviHelp...`, `NaviHint...` and two `FocusOn...`: 44 and 2 in
+  the game's list) are shared like any flag; the other co-op leaves them out as one player's own. Not met in this co-op.
 - **A set can meet the game's drain.** Progress sets run on the presenting thread, the game's drain of the pending sets on a
   worker of the frame's module phase, and nothing orders them. A set that lands between a setter taking a ring slot and
   finishing (about twenty instructions) ends the game, one that lands just before the drain's exchange is lost. Making the
@@ -2355,3 +2368,21 @@ These come from files of his with no notice of their own at either commit; each 
 | `host/coop_upnp.c`, `host/coop_upnp.h` | `server/upnp.cpp`, `server/upnp.hpp` | the search targets, the order of preference of the WAN services, the shape of the SOAP requests, the handling of a chunked or length-counted reply, error 725 (only permanent leases) and 718 (the port is taken), the reading of the PC's own address from the connection and the list of addresses that are not public, translated to C and fitted to Longshot co-op's rules (the gateway is the only host it talks to, nothing blocks, the XML is scanned and never expanded) | used with the author's permission |
 | `scripts/coop_netsim.py` | `tools/netsim/netsim.py` | the bad-connection proxy's idea and its knobs (lag, jitter, loss, duplicates, reordering, a rate, a freeze), changed for Longshot's co-op: it stands in front of the co-op relay instead of an ENet server, writes its counts as JSON and ends with a final report on SIGTERM; its tests are written again | used with the author's permission |
 | `gpu/vk/vk_bug_report.cpp` (the address, name and secret masks of the Bug report), `tests/test_bug_report_masks.py` (his regular expressions written again in Python, as the reference the scanners are compared with) | `tools/release/kit/scripts/log-mask.ps1`, `tools/release/tests/log_mask_test.ps1` | their kinds of address and which addresses stay, one tag per address for the whole report, hardware addresses, the names as whole words and removed passwords, translated from PowerShell regular expressions to scanners, with invite codes and room secrets added | used with the author's permission |
+
+### Findings used, no code taken
+
+What was taken from daurosk's project in these is a finding about the game, not code; each bullet says which of his files or commits it is
+from, whether those files are marked, and what was done with it.
+
+- **The flags a game sets and clears again** (the 55 saved flags beside the boss six and the age that `unshared_flags` in
+  `host/oot_coop.c` keeps out of the room, with a comment beside each hash; the groups are in [What is shared](#what-is-shared)).
+  Which flags are one player's own comes from daurosk's oot-remake-multiplayer. From his `lichii/hook/coop_dungeon.cpp`, which is marked
+  `SPDX-License-Identifier: GPL-3.0-or-later` at every commit named here: the 28 places a room's area sensors set true and false
+  (commits `0e79bc50` and `72aa31d7`), the five records of a failed or reset try (`74e2eca2`, his issue 149) and the 15 unnamed room
+  flags that are one player's own (`00a7936e`). From his `docs/dungeon.md` (`36f2cc48`), which has no notice of its own: the words he
+  leaves out of his shared list as "one player alone" (`IsPlayerIn`, `InBattle`, `DoorSide`, `RightSide`, `InTheWater`), which led to
+  seven more flags of the Water Temple's Dark Link room and other sides in the player's own flag list. These come from his project,
+  which is licensed under the GNU General Public License version 3 (its `LICENSE` file) and whose other files are marked
+  GPL-3.0-or-later, used with his permission. Nothing of his code was taken: the names are the game's, each hash is the game's own
+  MurmurHash3 of its name (the test hashes every name again), each flag was checked against the player's own game data to be a saved
+  Bool of the kind `classify` shares, and the list, the tests and this text are ours.

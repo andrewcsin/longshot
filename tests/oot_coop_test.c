@@ -548,7 +548,7 @@ static void check_per_game_flags(Ctx *c) {
         CHECK_FLAG(schema_of(old, nrows + 1) != schema, &per_game[i]);
     }
     if (failures == failed_before)
-        printf("PASS: %zu flags of what one player's game owns (places, sides, failed tries, room Bools) are not shared, their controls are, and the schema moves\n", PER_GAME_N);
+        printf("PASS: %u flags of what one player's game owns (places, sides, failed tries, room Bools) are not shared, their controls are, and the schema moves\n", (unsigned)PER_GAME_N);
 }
 
 static int discard_message(int member, uint8_t kind, const uint8_t *bytes, size_t size, void *user) {

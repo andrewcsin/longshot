@@ -104,7 +104,7 @@ int main() {
         CHECK("the temple's candle", re::make_bulb(bulb(0.8295f, 0.396f, 0.1269f), t, eye, 1, e) == re::kTaken && near(e.colour[0], 0.8295f));
         CHECK("the gate's lantern by day", re::make_bulb(bulb(0.1609f, 0.07f, 0.02f), t, eye, 1, e) == re::kTaken);
         t.gain = 2.0f;
-        CHECK("the gain doubles the colour", re::make_bulb(bulb(1, 0.5f, 0.2f), t, eye, 1, e) == re::kTaken && near(e.colour[0], 2.0f));
+        CHECK("the switch's gain is the row's start: a light is made without it", re::make_bulb(bulb(1, 0.5f, 0.2f), t, eye, 1, e) == re::kTaken && near(e.colour[0], 1.0f));
         t.gain = 1.0f;
         t.bulb_radius = 0.3f;
         CHECK("the radius switch", re::make_bulb(bulb(1, 0.5f, 0.2f), t, eye, 1, e) == re::kTaken && near(e.radius, 0.3f));
@@ -552,45 +552,39 @@ int main() {
         CHECK("the buffer holds 64 records at most", rl::gpu_bytes_of(v, bytes) == 64 && bytes.size() == rl::kGpuHeadBytes + 64 * sizeof(rl::GpuLight));
     }
 
-    // the live gain (rt_emitter_gain.h): made at gain 1 and applied to a copy, a light's colour is the gain's times it and its range the one a light made at that gain has
+    // the live gain (rt_emitter_gain.h): a light is made without it, and the passes get its colour times the gain and nothing else; the same lights are given at any gain
     {
         re::Tuning one, twice;
-        twice.gain = 2.0f;
+        twice.gain = 2.0f;   // (the row's start: no light is made with it)
         const re::BulbDraw b = bulb(0.4f, 0.3f, 0.2f);
-        re::Emitter made1, made2, live;
-        CHECK("a bulb made at gain 1", re::make_bulb(b, one, nullptr, 7, made1) == re::kTaken);
-        CHECK("a bulb made at gain 2", re::make_bulb(b, twice, nullptr, 7, made2) == re::kTaken);
-        live = made1;
-        re::apply_gain(live, 1.0f, one);
-        CHECK("gain 1 changes nothing", live.colour[0] == made1.colour[0] && live.range == made1.range);
-        re::apply_gain(live, 2.0f, one);
-        CHECK("the colour is the gain's times it", near(live.colour[0], made2.colour[0]) && near(live.colour[2], made2.colour[2]) && near(live.colour[0], 2.0f * made1.colour[0]));
-        CHECK("the range is the one a light made at that gain has", near(live.range, made2.range) && live.range > made1.range);
-        re::apply_gain(live, 0.25f, one);
-        CHECK("a weaker gain shortens the range and keeps its two radii at least", live.range < made1.range && live.range >= 2.0f * live.radius && near(live.colour[0], 0.5f * made1.colour[0]));
-        re::Emitter held = made1;   // (the held light is not changed by the rank: it works on its copy)
+        re::Emitter made1, made2;
+        CHECK("a bulb made", re::make_bulb(b, one, nullptr, 7, made1) == re::kTaken && re::make_bulb(b, twice, nullptr, 7, made2) == re::kTaken);
+        CHECK("the switch's gain changes nothing of the making", made1.colour[0] == made2.colour[0] && made1.range == made2.range && made1.radius == made2.radius);
+        re::Emitter live = made1;
+        re::apply_gain(live, 0.25f);
+        CHECK("the colour is the gain's times it", near(live.colour[0], 0.25f * made1.colour[0]) && near(live.colour[2], 0.25f * made1.colour[2]));
+        CHECK("range, radius, place and kind stay", live.range == made1.range && live.radius == made1.radius && live.place[0] == made1.place[0] && live.kind == made1.kind);
+        // a list of lights of several strengths: the given ones, their order and ranges are the same at any gain
         re::List list;
         re::Stats stats;
-        list.note(1, made1, stats);
-        std::vector<re::Row> rows;
-        const float eye[3] = {0, 0, 1};
-        list.rank(eye, 4, {}, rows, 4.0f, one);
-        CHECK("rank gives the light with the gain", rows.size() == 1 && near(rows[0].e.colour[0], 4.0f * held.colour[0]));
-        list.rank(eye, 4, {}, rows);
-        CHECK("and the list is not changed by it", near(rows[0].e.colour[0], held.colour[0]));
-        // a flat pane's range follows its colour and area, as make_pane's
-        re::PaneDraw pd;
-        pd.rgb[0] = pd.rgb[1] = pd.rgb[2] = 1.0f;
-        const float a[3] = {0, 0, 0}, c[3] = {1, 0, 0}, d[3] = {0, 1, 0};
-        pd.surface.add(a, c, d);
-        pd.surface.add(c, d, a);
-        pd.surface.finish();
-        pd.textured = false;
-        re::Emitter p1, p2;
-        if (re::make_pane(pd, one, nullptr, 9, p1) == re::kTaken && re::make_pane(pd, twice, nullptr, 9, p2) == re::kTaken && p1.flat) {
-            re::apply_gain(p1, 2.0f, one);
-            CHECK("a flat pane at gain 2", near(p1.colour[0], p2.colour[0]) && near(p1.range, p2.range));
+        for (int i = 0; i < 6; i++) {
+            re::Emitter e;
+            CHECK("a bulb of the list", re::make_bulb(bulb(0.1f + 0.5f * static_cast<float>(i), 0.1f, 0.1f, static_cast<float>(i) * 3.0f), one, nullptr, 7, e) == re::kTaken);
+            list.note(1, e, stats);
         }
+        const float eye[3] = {0, 0, 1};
+        std::vector<re::Row> at1, other;
+        const re::Rank r1 = list.rank(eye, 3, {}, at1);
+        for (const float g : {0.018f, 0.2f, 4.0f, 55.5f}) {
+            const re::Rank rg = list.rank(eye, 3, {}, other, g);
+            bool same = r1.given == rg.given && r1.left_out == rg.left_out && at1.size() == other.size();
+            for (size_t i = 0; same && i < at1.size(); i++)
+                same = at1[i].e.key == other[i].e.key && at1[i].fate == other[i].fate && at1[i].e.range == other[i].e.range && at1[i].e.radius == other[i].e.radius &&
+                       near(other[i].e.colour[0], g * at1[i].e.colour[0]);
+            CHECK("the same lights are given, in the same order, at any gain: only the colour is the gain's times it", same);
+        }
+        list.rank(eye, 3, {}, other);
+        CHECK("and the list itself is not changed by it", near(other[0].e.colour[0], at1[0].e.colour[0]));
     }
 
     // the switches

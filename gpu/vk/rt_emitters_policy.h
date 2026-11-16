@@ -13,12 +13,12 @@
 //
 // The light made of it: a sphere record (type 2) in the game's units, marked as ours.
 //   weight   w = 1 for a blend with source factor one, alpha for source alpha (a blend we do not know has none: the draw is no bulb)
-//   colour   C = gain * rgb * w   (a lamp's colour is an irradiance at the sphere's radius, the game's own lanterns' records are of the size the bulbs show
+//   colour   C = rgb * w   (a lamp's colour is an irradiance at the sphere's radius, the game's own lanterns' records are of the size the bulbs show
 //                                  with no factor: kRadianceToLight, pi, would make them 3 times the game's)
 //   radius   R = kBulbRadius (15 cm: the game's gate lamps are 10 cm), larger where C would pass colour_max: R = kBulbRadius * sqrt(Cmax / colour_max) and
 //            C = colour_max * C / Cmax, which keeps the far field C * R^2
 //   range    = clamp(R * sqrt(Cmax / cutoff), 2 R, range_max)   (where the window cuts the light off: the sphere's irradiance C R^2 / d^2 has fallen to cutoff)
-// What the game does not give, chosen here and switchable: the gain (RX_VK_RT_EMITTER_GAIN, 1), the radius (RX_VK_RT_BULB_RADIUS, 0.15 m), cutoff
+// What the game does not give, chosen here and switchable: the radius (RX_VK_RT_BULB_RADIUS, 0.15 m), cutoff
 // (RX_VK_RT_EMITTER_CUTOFF, 0.02 of a unit lamp), range_max (RX_VK_RT_EMITTER_RANGE, 30 m), colour_max (RX_VK_RT_EMITTER_MAX, 100: the game's brightest lamp
 // seen is 60), kLampMatch (0.6 m), kMinColour (0.05: a bulb dimmer than that is a lantern that is out).
 //
@@ -130,7 +130,7 @@ inline float glow_scale(float intensity, float power, float radius, float fallof
 /// What the switches ask for
 struct Tuning {
     bool on = false;
-    float gain = 1.0f;          // RX_VK_RT_EMITTER_GAIN
+    float gain = 1.0f;          // RX_VK_RT_EMITTER_GAIN: the start of the Ray tracing: lantern light row; no light is made with it (apply_gain gives it)
     float cutoff = 0.02f;       // RX_VK_RT_EMITTER_CUTOFF
     float range_max = 30.0f;    // RX_VK_RT_EMITTER_RANGE (metres)
     uint32_t keep = 0;          // RX_VK_RT_EMITTER_KEEP (frames; 0: for the area)
@@ -224,18 +224,10 @@ inline float importance(const Emitter& e, const float eye[3]) {
     const float v = peak(e) * w / (d2 + w) * win * win;
     return std::isfinite(v) ? v : 0.0f;
 }
-/// The light's range for its colour: where the unwindowed fall-off (a flat pane's E = L A / (d^2 + A), else a sphere's C R^2 / d^2) has dropped to cutoff
-inline float range_of(const Emitter& e, const Tuning& t) {
-    const float p = peak(e);
-    const float reach = e.kind == kPane && e.flat ? std::sqrt(std::max(p * e.area / t.cutoff - e.area, 0.0f)) : e.radius * std::sqrt(p / t.cutoff);
-    return std::clamp(reach, 2.0f * e.radius, std::max(t.range_max, 2.0f * e.radius));
-}
-/// The live gain (the Ray tracing: lantern light row, rt_emitter_gain.h) on a light as the passes get it: its colour times `gain`, its range made again for that colour.
-/// The held light keeps the colour it was made with (at gain 1); 1 changes nothing
-inline void apply_gain(Emitter& e, float gain, const Tuning& t) {
-    if (gain == 1.0f) return;
+/// The live gain (the Ray tracing: lantern light row, rt_emitter_gain.h) on a light as the passes get it: its colour times `gain`, nothing else (not its range, radius
+/// or place, nor whether it is made or given). The held light keeps the colour it was made with
+inline void apply_gain(Emitter& e, float gain) {
     for (float& c : e.colour) c *= gain;
-    e.range = range_of(e, t);
 }
 /// What becomes of a held light when the passes' list is made
 enum class Fate : uint8_t { kGiven, kLeftOut, kLamp, kMerged };
@@ -268,7 +260,7 @@ inline Verdict make_bulb(const BulbDraw& d, const Tuning& t, const float* eye, u
     if (!d.exact || !d.alpha_exact) return kNotExact;
     float c[3], cmax = 0.0f;
     for (int i = 0; i < 3; i++) {
-        c[i] = std::isfinite(d.rgb[i]) ? std::max(d.rgb[i], 0.0f) * w * t.gain : 0.0f;
+        c[i] = std::isfinite(d.rgb[i]) ? std::max(d.rgb[i], 0.0f) * w : 0.0f;
         cmax = std::max(cmax, c[i]);
     }
     if (!d.placed) return kNoPlace;
@@ -279,7 +271,7 @@ inline Verdict make_bulb(const BulbDraw& d, const Tuning& t, const float* eye, u
     }
     e.kind = kBulb, e.program = program, e.key = key_of(e.place);
     out = e;   // (its place and key, for a caller that drops the light a dim draw leaves)
-    if (!(cmax >= kMinColour * t.gain) || !std::isfinite(cmax)) return kDim;
+    if (!(cmax >= kMinColour) || !std::isfinite(cmax)) return kDim;
     if (d.tris == 0 || d.tris > kBulbTrisMax || !(d.radius <= kBulbRadiusMax)) return kShape;
     if (eye) {
         const float dx = e.place[0] - eye[0], dy = e.place[1] - eye[1], dz = e.place[2] - eye[2];
@@ -356,7 +348,7 @@ inline Verdict make_pane(const PaneDraw& d, const Tuning& t, const float* eye, u
     }
     float l[3], lmax = 0.0f;
     for (int i = 0; i < 3; i++) {
-        l[i] = std::isfinite(d.rgb[i]) ? std::max(d.rgb[i], 0.0f) * t.pane_share * t.gain : 0.0f;
+        l[i] = std::isfinite(d.rgb[i]) ? std::max(d.rgb[i], 0.0f) * t.pane_share : 0.0f;
         lmax = std::max(lmax, l[i]);
     }
     if (!(lmax >= kPaneMin) || !std::isfinite(lmax)) return kDim;
@@ -461,11 +453,10 @@ public:
     /// so that the pick does not change between equal frames), then the ones left out, then the ones with a game lamp (`lamps`: a bulb or a glass near one) and the
     /// merged ones. A bulb inside a glass's bounds stands for its lantern: the glass is merged into it and the bulb's ray stops outside the glass; two glasses
     /// of one place are one (the stronger stands)
-    Rank rank(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>& lamps, std::vector<Row>& rows, float gain = 1.0f, const Tuning& tuning = Tuning{}) const {
+    Rank rank(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>& lamps, std::vector<Row>& rows, float gain = 1.0f) const {
         rows.clear();
         rows.reserve(by_key_.size());
         for (const auto& kv : by_key_) rows.push_back({kv.second, 0.0f, Fate::kLeftOut});
-        for (Row& row : rows) apply_gain(row.e, gain, tuning);   // (before the ranking: a light's importance is for the colour and range it is given with)
         std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.e.key < b.e.key; });
         merge_glass(rows);
         Rank r;
@@ -488,6 +479,8 @@ public:
             if (r.given < slots) row.fate = Fate::kGiven, r.given++;
             else r.left_out++;
         }
+        if (gain != 1.0f)
+            for (Row& row : rows) apply_gain(row.e, gain);   // (after the ranking: the same lights are given at any gain, importance and all)
         return r;
     }
     /// The `slots` lights that matter most to a camera at `eye` (rank's given ones). The lights with a game lamp of their own are left out (counted in `lamped`)

@@ -51,12 +51,13 @@ def main():
     part = (VK / "vk_rt_emitters.cpp").read_text(encoding="utf-8")
     policy = (VK / "rt_emitters_policy.h").read_text(encoding="utf-8")
     tuning = function(part, "const rt_emitters::Tuning& tuning()")
-    need("made.gain = 1.0f;" in tuning, "the lights are made at gain 1: the row's gain is not in a stored light")
+    need("* t.gain" not in policy and "kMinColour *" not in policy, "no light is made with a gain: the switch's is the row's start")
     pick = function(part, "void pick(")
-    need("S.list.rank(eye, slots, lamps, rows, gain_of(opts.rt_emitter_gain), tuning())" in pick, "pick ranks with the row's gain")
+    need("S.list.rank(eye, slots, lamps, rows, gain_of(opts.rt_emitter_gain))" in pick, "pick ranks with the row's gain")
     need('logf("vk: rt emitters: gain now %s", gain_text(opts.rt_emitter_gain))' in pick and "gain_changed(opts.rt_emitter_gain)" in pick, "pick logs a change of the gain")
-    need("for (Row& row : rows) apply_gain(row.e, gain, tuning);" in policy, "rank gives the lights with the gain, on its copies")
-    need("float start_gain()" in (VK / "vk_rt_emitters.h").read_text(encoding="utf-8") and '"RX_VK_RT_EMITTER_GAIN"' in function(part, "float start_gain()"),
+    need("for (Row& row : rows) apply_gain(row.e, gain);" in policy and policy.index("apply_gain(row.e, gain)") > policy.index("std::sort(rows.begin(), rows.end(), before);"),
+         "rank gives the lights with the gain, on its copies, after the ranking")
+    need("float start_gain()" in (VK / "vk_rt_emitters.h").read_text(encoding="utf-8") and '"RX_VK_RT_EMITTER_GAIN"' in part and "return tuning().gain;" in function(part, "float start_gain()"),
          "RX_VK_RT_EMITTER_GAIN is the row's start")
 
     # 3. the row: not saved, the start's nearest step, not a restart row; the keys: read as the menu's keys, free, never bindable

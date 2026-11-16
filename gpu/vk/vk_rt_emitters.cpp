@@ -99,18 +99,14 @@ void count_program(State& S, uint64_t key) {
 }  // namespace
 
 const rt_emitters::Tuning& tuning() {
-    // (the gain is not the lights': they are made at 1 and pick applies the Ray tracing: lantern light row's, so a change needs no relight; RX_VK_RT_EMITTER_GAIN is the row's start, start_gain)
-    static const rt_emitters::Tuning t = [] {
-        rt_emitters::Tuning made = rt_emitters::tuning_from(lights_on(), getenv("RX_VK_RT_EMITTERS"), getenv("RX_VK_RT_EMITTER_GAIN"), getenv("RX_VK_RT_EMITTER_CUTOFF"),
+    // (its gain is not the lights': they are made at 1 and pick applies the Ray tracing: lantern light row's, so a change needs no relight; it is the row's start, start_gain)
+    static const rt_emitters::Tuning t = rt_emitters::tuning_from(lights_on(), getenv("RX_VK_RT_EMITTERS"), getenv("RX_VK_RT_EMITTER_GAIN"), getenv("RX_VK_RT_EMITTER_CUTOFF"),
                                                             getenv("RX_VK_RT_EMITTER_RANGE"), getenv("RX_VK_RT_EMITTER_KEEP"), getenv("RX_VK_RT_EMITTER_MAX"),
                                                             getenv("RX_VK_RT_BULB_RADIUS"), getenv("RX_VK_RT_PANE_SHARE"), getenv("RX_VK_RT_PANES"), getenv("RX_VK_RT_GLOW"), getenv("RX_VK_RT_ISLAND_GAP"));
-        made.gain = 1.0f;
-        return made;
-    }();
     return t;
 }
 
-float start_gain() { return rt_emitters::positive(getenv("RX_VK_RT_EMITTER_GAIN"), 1.0f, 0.0f, 1e4f); }
+float start_gain() { return tuning().gain; }
 
 namespace {
 
@@ -270,7 +266,7 @@ void pick(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>
     rt_emitters::Rank rank;
     {
         std::lock_guard lk(S.mu);
-        rank = S.list.rank(eye, slots, lamps, rows, gain_of(opts.rt_emitter_gain), tuning());
+        rank = S.list.rank(eye, slots, lamps, rows, gain_of(opts.rt_emitter_gain));
         held = S.list.size(), S.lamped = rank.lamped, S.last_rank = rank, S.last_slots = slots;
     }
     out.clear();

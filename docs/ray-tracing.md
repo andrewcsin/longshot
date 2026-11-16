@@ -659,7 +659,7 @@ wall lanterns have spot lamps of 16.5 with that hue; the bulbs next to them show
   no constant block 5 or 6) leaves a handful of programs, each read once.
 - **Where it is.** The centre of the ball's vertices through the object block's matrix with no origin added; a place more than 500 m from the camera
   is no place. The first 20 new lights tell the block's words 16 to 18 too, so that a run settles the origin.
-- **Its strength**, in the game's lamp units: **colour `C = gain * rgb * weight`** (a lamp record's colour is an irradiance, and the game's own lantern
+- **Its strength**, in the game's lamp units: **colour `C = rgb * weight`** (times the live gain when it is given to the passes) (a lamp record's colour is an irradiance, and the game's own lantern
   lamps have the size the bulbs show, with no factor: a factor of pi, which radiance to irradiance would give, makes them 3 times the game's),
   a **sphere of radius `R = 15 cm`** (`RX_VK_RT_BULB_RADIUS`; the game's gate lamps are 10 cm), larger where `C` would pass `colour_max` (100: the game's
   brightest lamp seen is 60): `R = 0.15 * sqrt(Cmax / 100)` and the colour scaled to 100, which keeps the far field `C R^2`. A bulb under 0.05 is a
@@ -682,10 +682,7 @@ wall lanterns have spot lamps of 16.5 with that hue; the bulbs next to them show
   each has its ray, which stops short of the light by its radius plus 0.1 m (it sits inside its housing; the game's lamps keep the lamp shadows' 0.15 m).
 - **The gain, live.** The row **Ray tracing: lantern light** (Graphics tab, after Ray tracing: view) and the keys <kbd>F5</kbd> (one step weaker) and <kbd>F6</kbd> (one step stronger)
   scale every light of ours while the game runs, with the lamp list read (`RX_VK_RT_LIGHTS=1`; without it the keys do nothing). A step is a factor 1.25, from x0.018 to x55.5, the
-  middle step exactly x1, shown as `x0.64`. The held lights keep the colour they were made with (at gain 1); `pick` multiplies the colour by the gain and makes the range
-  again for it (the same rule as at gain 1) as it ranks and gives them to the passes (`apply_gain`, `rt_emitters_policy.h`), so a change needs no relight and no restart, and the log's
-  light list shows the lights as given. What the gain does not do: the dim and size rules that decide whether a light is made at all (they see the game's colour), and `colour_max`
-  (the light's colour at its surface is 100 at gain 1; a stronger gain goes past it). Each change is logged, `vk: rt emitters: gain now x0.64` (also once at the start). Not saved:
+  middle step exactly x1, shown as `x0.64`. The held lights keep the colour they were made with, and `pick` gives the passes a copy with the colour times the gain (`apply_gain`, `rt_emitters_policy.h`): a brightness control and nothing else, so a change needs no relight and no restart. Range, radius, place and kind are the ones at gain 1, the lights are ranked at gain 1 (the same lights get the slots at any gain), and which lights are made is the game's colour's doing (the dim, size and `colour_max` rules never see the gain); a weaker light reaches as far, only dimmer, and a stronger one past `colour_max` stays as far as before. The log's light list shows the colours as given. Each change is logged, `vk: rt emitters: gain now x0.64` (also once at the start). Not saved:
   every start is `RX_VK_RT_EMITTER_GAIN`'s nearest step (x1 unset; the row cannot hold a value between steps, so a gain of 1.1 starts at x1, the nearer step by ratio). F5 and F6 cannot be bound to a game button.
 - **Switches.** `RX_VK_RT_EMITTERS=<0|1>` (on by default when `RX_VK_RT_LIGHTS` is on, and never without it), `RX_VK_RT_EMITTER_GAIN`,
   `RX_VK_RT_EMITTER_CUTOFF`, `RX_VK_RT_EMITTER_RANGE`, `RX_VK_RT_EMITTER_KEEP`, `RX_VK_RT_EMITTER_MAX`, `RX_VK_RT_BULB_RADIUS`, `RX_VK_RT_PANES=<0|1>` (1),

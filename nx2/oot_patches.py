@@ -561,12 +561,15 @@ def patch_whole_frames(s):
     return s, done
 
 
-# Above a Frame rate cap of 60, two places that need whole 60 fps frames (host/oot_high_fps.h has why and the logic; at a cap of
+# Above a Frame rate cap of 60, three places that need whole 60 fps frames (host/oot_high_fps.h has why and the logic; at a cap of
 # 60 the host hands back what the game computed):
 # - the sound manager's job, f_80435300 (phase in w2; phase 0 loads the game step, [[slot]]+0x10, and hands it to the sound
 #   engine): its head asks hos_oot_sound_gate whether to run now (60 Hz above 60 fps, the other phases following phase 0), and
 #   the step it loads goes through hos_oot_sound_step (a whole one while the gate holds the job). After zortos293/Lichii PR #1289
 #   (auz466), which does the same as a code patch for the emulator.
+# - the music manager's update, f_83373400 (game::Bgm, run by that job, so at 60 Hz too): its own loads of the time object's step
+#   (+16) and seconds (+24) go through hos_oot_sound_step and hos_oot_sound_seconds, so while the gate holds the job it counts a
+#   whole step, not the frame's part of one (handed the part, its clock ran at 60 / fps of the real one).
 # - the physics solver's step count, set each update from the frame step in f_838ceb80 and f_838cfc10 (the same code in both):
 #   hos_oot_solver_steps rounds it up instead of down, at least 1, so Link stays on moving platforms (issue 1798).
 SOUND_HEAD = "void f_80435300(Ctx *__restrict A64_NOESC c) {\n"
@@ -581,6 +584,14 @@ SOUND_NEW = SOUND_OLD.replace("uint64_t _v=recomp_load32(c,(c->x[8]+16ULL));",
 SOUND_GATE = ("    if (!hos_oot_sound_gate(c, (uint32_t)c->x[2], " + SOUND_SLOT + " + 2192)) return;"
               "   /* (nx2/oot_patches.py: the sound job at 60 Hz above 60 fps) */\n")
 SOUND_DECL = "extern int hos_oot_sound_gate(Ctx *c, uint32_t phase, uint64_t slot);\nextern uint32_t hos_oot_sound_step(uint32_t step_bits);\n"
+BGM_HEAD = "void f_83373400(Ctx *__restrict A64_NOESC c) {\n"
+BGM_OLD = ("    { { uint64_t _v=recomp_load32(c,(c->x[8]+16ULL)); a64_vset64(c->vreg[8],_v); } }\n"
+           "    { { uint64_t _v=recomp_load32(c,(c->x[8]+24ULL)); a64_vset64(c->vreg[9],_v); } }\n")
+BGM_NEW = ("    { { uint64_t _v=hos_oot_sound_step((uint32_t)recomp_load32(c,(c->x[8]+16ULL))); a64_vset64(c->vreg[8],_v); } }"
+           "   /* (nx2/oot_patches.py: the music manager's whole step above 60 fps) */\n"
+           "    { { uint64_t _v=hos_oot_sound_seconds((uint32_t)recomp_load32(c,(c->x[8]+24ULL)), "
+           "(uint32_t)recomp_load32(c,(c->x[8]+16ULL))); a64_vset64(c->vreg[9],_v); } }\n")
+BGM_DECL = "extern uint32_t hos_oot_sound_step(uint32_t step_bits);\nextern uint32_t hos_oot_sound_seconds(uint32_t seconds_bits, uint32_t step_bits);\n"
 SOLVER_HEADS = ("void f_838ceb80(Ctx *__restrict A64_NOESC c) {\n", "void f_838cfc10(Ctx *__restrict A64_NOESC c) {\n")
 # (the cut of frame step * steps a frame + 0.001, then its store into the solver: vreg 0 the float cut, vreg 1 the steps a frame)
 SOLVER_OLD = ("    c->x[1]=recomp_fp_to_int(c->vreg[0][0]&UINT64_C(0xffffffff),32,32,1,3,c->fpcr,&c->fpsr);\n"
@@ -617,6 +628,24 @@ def patch_sound_job(s):
     s = s[:head] + body + s[end:]
     if SOUND_DECL not in s:
         s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + SOUND_DECL, 1)
+    return s, 1
+
+
+def patch_bgm_time(s):
+    """The music manager's step and seconds through the host: (s, 1) when its update is in s with them (made now or before),
+    (s, 0) when it is not here or its code differs (another game version: left as it is)"""
+    at = _function(s, BGM_HEAD)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    if body.count(BGM_NEW) == 1:
+        return s, 1
+    if body.count(BGM_OLD) != 1:
+        return s, 0
+    s = s[:head] + body.replace(BGM_OLD, BGM_NEW, 1) + s[end:]
+    if BGM_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + BGM_DECL, 1)
     return s, 1
 
 
@@ -1020,6 +1049,11 @@ def patch_file(s, name, protect_hearts=False):
     if sound != out:
         lines.append("oot_patches: the sound job at 60 Hz above 60 fps in " + name)
     out = sound
+    bgm, found = patch_bgm_time(out)
+    counts["music manager time"] += found
+    if bgm != out:
+        lines.append("oot_patches: the music manager's whole step above 60 fps in " + name)
+    out = bgm
     solver, found = patch_solver_steps(out)
     counts["solver sites"] += found
     if solver != out:
@@ -1065,6 +1099,8 @@ def report(paths, counts, protect_hearts=False):
     whole_sites = total["whole sites"]   # (the counters of WHOLE_SITES with the whole frames: patch_whole_frames)
     if total["sound jobs"] != 1:   # (without it, above 60 fps sounds and then the music can stop after a few loading zones)
         print("oot_patches: WARNING: the sound job was found %d times, not once" % total["sound jobs"])
+    if total["music manager time"] != 1:   # (without it, above 60 fps the music manager's timers run at 60 / fps of real time)
+        print("oot_patches: WARNING: the music manager's time was found %d times, not once" % total["music manager time"])
     if total["solver sites"] != len(SOLVER_HEADS):   # (without them, above 60 fps moving platforms can drop Link)
         print("oot_patches: WARNING: the solver step count was found at %d of %d places" % (total["solver sites"], len(SOLVER_HEADS)))
     for what, n in done.items():

@@ -1,5 +1,5 @@
 /* (longshot) The sound manager's job at 60 Hz and the physics solver's steps rounded up, under a Frame rate cap above 60: the
-   lifted f_80435300, f_838ceb80 and f_838cfc10 call these (nx2/oot_patches.py); host/oot_high_fps.h has why and the logic.
+   lifted f_80435300, f_83373400, f_838ceb80 and f_838cfc10 call these (nx2/oot_patches.py); host/oot_high_fps.h has why and the logic.
    HOS_FPS_LOG (on, by the switches' rule: =0 is off): what they do, every 600 calls. */
 #include "hos.h"
 #include "oot_high_fps.h"
@@ -48,9 +48,14 @@ int hos_oot_sound_gate(Ctx *c, uint32_t phase, uint64_t slot) {
     return run;
 }
 
-/* The step f_80435300's phase 0 hands to the sound engine (its float's bits) */
+/* The step f_80435300's phase 0 hands to the sound engine, and the music manager's update f_83373400 reads (its float's bits) */
 uint32_t hos_oot_sound_step(uint32_t step_bits) {
     return oot_sound_step(step_bits, timed());
+}
+
+/* The frame's seconds f_83373400 reads, with the step beside it (floats' bits) */
+uint32_t hos_oot_sound_seconds(uint32_t seconds_bits, uint32_t step_bits) {
+    return oot_sound_seconds(seconds_bits, step_bits, timed());
 }
 
 /* The solver steps of f_838ceb80 / f_838cfc10: game, the game's count; scaled_bits, the float it cut; per_frame_bits, the steps

@@ -71,10 +71,12 @@
 // ordinary message after its end). The place is held only when it was sampled at most COOP_PLAYERS_EVENT_START_MS before the event's first update,
 // the bound the overlay already uses for this game's own place being current: Link's update samples at every frame, so an older sample means a
 // stall, or a load or a stop between, and the event began somewhere that place is not. A receiver puts a label over a body whose newest pose has
-// carried EVENT for COOP_PLAYERS_EVENT_LABEL_MS on its own clock: a change of map plays an event for a moment too, and must not flash it.
+// carried EVENT for COOP_PLAYERS_EVENT_LABEL_MS on its own clock: a change of map plays an event of its own for a moment too, and must not flash it.
+// That event plays in the world for about 1.2 s before the game leaves it (measured in a two-game hold: 1.21 s from the first pose with EVENT to the
+// pose of the load), and for as many frames, so a game at 30 frames a second takes twice as long: the wait is 2 s, over both.
 #define COOP_PLAYERS_EVENT_MS 500
 #define COOP_PLAYERS_EVENT_START_MS 500
-#define COOP_PLAYERS_EVENT_LABEL_MS 1000
+#define COOP_PLAYERS_EVENT_LABEL_MS 2000
 #define COOP_PLAYERS_FAR 100000.0f   // metres from the origin: no map of the game is this large
 
 // Native presentation state is separate from the stricter progress/travel play gate.

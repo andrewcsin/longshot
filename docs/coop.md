@@ -2236,12 +2236,12 @@ are not changed by any of this.
 receiver does not extrapolate from a held pose or from the pose before it, nothing moves between two identical poses, and the animation frame
 is set again every update, so the actor's own animation cannot run on in between. The poses of an event are 500 ms apart, which says nothing
 about the link, so they do not enter the delay the receiver keeps to (`COOP_PLAYERS_BEHIND_MS`); the delay stays where it was. After the
-player's poses have carried the flag for one second on the receiver's clock (`COOP_PLAYERS_EVENT_LABEL_MS`) the body wears a label,
+player's poses have carried the flag for two seconds on the receiver's clock (`COOP_PLAYERS_EVENT_LABEL_MS`) the body wears a label,
 **in a cutscene** in the game's language (the Insert menu's translations: the one text of the overlay that is translated; names stay as
 they are), under the name box, or alone where there is no name (the maker's names rule is off). It needs the Friend labels
 setting to be Names or Names and arrows, and a body shown in the receiver's map: a member in another map, an old pose, a member that is not
-accepted or a body this game has not made yet has no label. The second of waiting is so that the short events of a map change, which
-also play for a moment, never flash one. This game's own event hides every mark after half a second, as before (its own place is then no longer current).
+accepted or a body this game has not made yet has no label. The two seconds of waiting are so that the event a map change plays before the load, which
+lasts about 1.2 s in the world at the game's own speed (measured in a two-game hold), never flashes one. This game's own event hides every mark after half a second, as before (its own place is then no longer current).
 
 **The end.** The first pose without the flag takes the label off at once and the body follows the player again. The body goes to the place the
 player is at now, between the last held pose and that one, as it would across a gap of a lost pose: if the scene moved Link far, that is

@@ -97,6 +97,10 @@ enum { HOS_OPT_VIBRATION_STATUS = 64 };
    screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
    member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
 enum { HOS_OPT_HUD_LAYOUT = 71 };
+/* (HOS_OPT_RUN_SPEED, 96: Gameplay's Run speed, Link's speed while the player steers him in percent of his own, 100 to 200;
+   host/hos_main.c oot_player_speed, the Debug tab's Movement speed above 1x going first. 62 to 90 are taken by open pull
+   requests. The existing option callback: no new member.) */
+enum { HOS_OPT_RUN_SPEED = 96 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

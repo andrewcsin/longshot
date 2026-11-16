@@ -45,6 +45,17 @@ MENU_MODULE(gameplay) {
               .step = 5,
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_fov(v)); }}, menu::before("bug_report").order(310))
+        .row({.key = "run_speed",
+              .label = "Run speed",
+              .help = "How fast Link runs, walks and swims while you steer him: 100% is his own speed. Changes apply at once. "
+                      "Cutscenes and ledge climbs keep their pace. The Debug tab's Movement speed, when above 1x, is used "
+                      "instead.",
+              .kind = menu::Kind::Slider,
+              .value = &opts.run_speed,
+              .lo = 100, .hi = 200,
+              .step = 5,
+              .preset_exempt = true,
+              .text = [](int v) { return std::string(tx_fov(v)); }}, menu::before("bug_report").order(315))
         .row({.key = "text_speed",
               .label = "Text speed",
               .help = "How fast the letters of dialogue and other messages appear.",

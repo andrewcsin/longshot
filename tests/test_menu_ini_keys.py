@@ -98,6 +98,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "resolution": "&opts.resolution",
     "robust_buffers": "&opts.robust",
     "rumble_strength": "&opts.rumble",
+    "run_speed": "&opts.run_speed",
     "sampler_cache": "&opts.sampler_cache",
     "shadow_resolution": "&opts.shadow_res",
     "sharpness": "&opts.sharpness",

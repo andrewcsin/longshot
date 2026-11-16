@@ -649,8 +649,8 @@ int hos_oot_is_player(Ctx *c, uint64_t actor) {
            recomp_load8(c, resource + 94) == 0;
 }
 
-/* Movement speed (the Debug tab's row): Link's character controller and the row's percent, as oot_player_speed saw them on
-   his last update (0: none, or 1x) */
+/* Movement speed (the Debug tab's row) or Run speed (Gameplay's): Link's character controller and the percent, as
+   oot_player_speed saw them on his last update (0: none, or 1x) */
 static uint64_t oot_speed_controller;
 static int oot_speed_percent = 100;
 
@@ -1491,18 +1491,27 @@ static uint64_t oot_player_controller(Ctx *c, uint64_t components) {
     return recomp_load64(c, controller) == 0x84c54f10ULL ? controller : 0;
 }
 
-/* Movement speed (the Debug tab's row, HOS_OPT_CHEAT_SPEED in percent): Link's controller and the percent for
-   hos_oot_cct_speed, which scales the forward speed the game sets on it. (The controller's speed rate beside it, +476, is no
-   use: the game sets it again before each step.) */
+/* Link's speed in percent from the Debug tab's Movement speed (HOS_OPT_CHEAT_SPEED, 100 while the tools are off) and
+   Gameplay's Run speed (HOS_OPT_RUN_SPEED): Movement speed above 1x goes first, else Run speed, 100 to 200. Anything else
+   (no Vulkan renderer's menu to ask) is 100. *from_debug: 1 when Movement speed chose. */
+static int oot_speed_choice(int cheat, int run, int *from_debug) {
+    *from_debug = cheat > 100 && cheat <= 400;
+    if (*from_debug) return cheat;
+    return run >= 100 && run <= 200 ? run : 100;
+}
+
+/* Movement speed and Run speed: Link's controller and the percent for hos_oot_cct_speed, which scales the forward speed the
+   game sets on it. (The controller's speed rate beside it, +476, is no use: the game sets it again before each step.) */
 static void oot_player_speed(Ctx *c, uint64_t components) {
     int rx_option(int id, int otherwise);
-    static int logged = 100;
-    int percent = rx_option(HOS_OPT_CHEAT_SPEED, 100);
-    if (percent < 100 || percent > 400) percent = 100;
+    static int logged = 100, logged_debug;
+    int from_debug;
+    const int percent = oot_speed_choice(rx_option(HOS_OPT_CHEAT_SPEED, 100), rx_option(HOS_OPT_RUN_SPEED, 100), &from_debug);
     __atomic_store_n(&oot_speed_controller, percent > 100 ? oot_player_controller(c, components) : 0, __ATOMIC_RELAXED);
     __atomic_store_n(&oot_speed_percent, percent, __ATOMIC_RELAXED);
-    if (percent != logged) hos_log("cheats: movement speed %d%%", percent);
-    logged = percent;
+    if (percent != logged || from_debug != logged_debug)
+        hos_log(from_debug ? "cheats: movement speed %d%%" : "gameplay: run speed %d%%", percent);
+    logged = percent, logged_debug = from_debug;
 }
 
 /* Whether the game moved Link since the flight last placed him: he is more than 2 units (the flight moves him 4 a second)

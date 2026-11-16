@@ -18,7 +18,7 @@ from menu_model_fixture import module_rows  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 STOPS = {"microphone_gain", "ultrawide", "mouse_sensitivity", "rumble_strength", "motion_sensitivity_x",
-         "motion_sensitivity_y", "volume", "camera_speed", "field_of_view"}
+         "motion_sensitivity_y", "volume", "camera_speed", "field_of_view", "run_speed"}
 WRAPS = {"sharpness"}
 
 

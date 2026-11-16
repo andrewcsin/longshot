@@ -17,6 +17,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "nx2"), str(ROOT / "third_party" / "a64-kit" / "tools")]
+sys.path.insert(0, str(ROOT / "tests"))   # (tests/srccut.py: python -I leaves this folder off the path)
+import srccut  # noqa: E402
+
 spec = importlib.util.spec_from_file_location("build_host_depfiles", ROOT / "nx2" / "build.py")
 build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
@@ -108,9 +111,8 @@ class HostDepfileTests(unittest.TestCase):
     def test_the_build_uses_them(self):
         """The host's files get -MD, renderer_deps over host_roots and DEPFILE_JOBS; the blob covers host/ and gpu/"""
         src = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-        main = src[src.index("\ndef main("):]
-        part = main[main.index("    host_roots = "):]
-        part = part[:part.index("    # libopus")]
+        main = src[srccut.find(src, "\ndef main(", "nx2/build.py"):]
+        part = srccut.between(main, "    host_roots = ", "    # libopus", "nx2/build.py main()")
         roots = part[:part.index("\n")]
         for root in ("HOST", "gen", "rt64", "GPU"):
             self.assertIn(root, roots)

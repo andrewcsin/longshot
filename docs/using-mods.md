@@ -58,6 +58,11 @@ new order applies at the next start. Until you move something, the list is in th
 `01-hd-textures` for any file they both have. Files that only one mod has are used either way, and the tab says
 how many of a mod's files a lower mod takes.
 
+Many of the game's files are archives: one file that holds many (an actor's pack, the menus' layouts, a
+language's texts). When two mods each change such an archive, Longshot serves one archive with each mod's changes
+in it, so both mods work; only where both changed the same file inside it does the lower mod win. The tab says
+how many of a mod's archives are served that way.
+
 ## Mods that make files bigger
 
 The game sets aside a fixed amount of memory for each of its files, in a resource size table

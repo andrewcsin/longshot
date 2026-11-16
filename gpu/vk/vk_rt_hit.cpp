@@ -21,6 +21,7 @@
 
 #include "shaders/rt_ao_trace_rq_alpha_comp_spv.h"
 #include "shaders/rt_gi_trace_alpha_comp_spv.h"
+#include "shaders/rt_hit_uvhash_comp_spv.h"
 #include "shaders/rt_gi_trace_alpha_fetch_comp_spv.h"
 #include "shaders/rt_refl_lookup_alpha_fetch_frag_spv.h"
 #include "shaders/rt_refl_lookup_alpha_fetch_views_frag_spv.h"
@@ -78,9 +79,22 @@ struct MeshPush {
     float threshold, lod;
 };
 static_assert(sizeof(MeshPush) == 48, "rt_scene_omm.comp's push constants");
+/// shaders/rt_hit_uvhash.comp's push constants, and the words of a draw's state there (16 of them, 64 bytes)
+struct HashPush {
+    uint64_t records, state;
+    uint32_t words, count, uv, header, force, pad;
+};
+static_assert(sizeof(HashPush) == 40, "rt_hit_uvhash.comp's push constants");
+constexpr uint32_t kStateSlots = 1024, kStateBytes = 64, kStateBaked = 6, kStateRuns = 7, kStateGroups = 8, kStateTris = 13;
 struct MeshSet {
     Region region;
     uint64_t used = 0;
+    uint32_t slot = ~0u;               // (its place in the state buffer: the hashes of the cards its bits were baked from; none: baked at every capture)
+    VkImageView view = VK_NULL_HANDLE; // (the texture, threshold and shape it was baked with: another of them is a bake whatever the hashes)
+    float threshold = 0;
+    bool shape = false, churn = false;
+    uint64_t force_at = 0;             // (the frame its bits are baked again whatever the hashes say: a texture's pixels may change under the same view)
+    uint32_t seen_baked = 0, seen_runs = 0, seen_tris = 0, win_baked = 0, win_runs = 0;   // (the state's counters when last read)
     uint32_t level = 0;   // (the level its range could be had at when the arena had no room for the one asked: 0 as asked)
 };
 struct Job {
@@ -115,6 +129,14 @@ struct State {
     std::unordered_map<uint64_t, MeshSet> meshes;   // (a mesh draw's bits, by the scene's key of its bottom level)
     VkPipelineLayout mesh_layout = VK_NULL_HANDLE;
     VkPipeline mesh_card = VK_NULL_HANDLE, mesh_shape = VK_NULL_HANDLE;
+    VkPipelineLayout hash_layout = VK_NULL_HANDLE;
+    VkPipeline hash_pipe = VK_NULL_HANDLE;
+    VkBuffer state = VK_NULL_HANDLE;   // (kStateSlots draws' state: host visible, the GPU decides in it and the CPU reads the counters)
+    VmaAllocation state_memory = nullptr;
+    uint32_t* state_map = nullptr;
+    uint64_t state_address = 0;
+    uint32_t state_next = 0;
+    std::vector<uint32_t> state_free;
     VkSampler mesh_sampler = VK_NULL_HANDLE;
     std::vector<Job> jobs;
     std::vector<rt_hit::Rec> records;
@@ -129,6 +151,7 @@ struct State {
     bool census = false;
     uint64_t cls[kClasses][static_cast<size_t>(Why::kCount)]{};
     uint64_t st_micro = 0, st_mesh_tris = 0, st_mesh_micro = 0, st_fine = 0, st_tris_census = 0, st_census_frames = 0;
+    uint64_t st_mesh_asked = 0, st_mesh_baked = 0, st_mesh_reused = 0;   // (captures asked for bits, and what the GPU decided: baked or the bits stood)
 };
 State& st() {
     static State& s = *new State;   // (never destroyed: the process leaves with the device alive, as the scene part's)
@@ -197,6 +220,31 @@ bool make_pipeline(State& S) {
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.mesh_layout) != VK_SUCCESS ||
         vkCreateSampler(dev.device, &ms, nullptr, &S.mesh_sampler) != VK_SUCCESS)
         return true;   // (the cut-outs' bits stand without the mesh draws')
+    // (the hash that says whether a mesh draw's cards are the cards its bits stand from: no descriptors, push constants alone)
+    {
+        const VkPushConstantRange hr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(HashPush)};
+        VkPipelineLayoutCreateInfo hi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        hi.pushConstantRangeCount = 1, hi.pPushConstantRanges = &hr;
+        VkShaderModuleCreateInfo hm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        hm.codeSize = sizeof RT_HIT_UVHASH_COMP_SPV, hm.pCode = RT_HIT_UVHASH_COMP_SPV;
+        VkShaderModule hs{};
+        void* map = nullptr;
+        if (vkCreatePipelineLayout(dev.device, &hi, nullptr, &S.hash_layout) == VK_SUCCESS && vkCreateShaderModule(dev.device, &hm, nullptr, &hs) == VK_SUCCESS &&
+            create_buffer(static_cast<uint64_t>(kStateSlots) * kStateBytes,
+                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, true, S.state,
+                          S.state_memory, &map) &&
+            map) {
+            VkComputePipelineCreateInfo hc{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            hc.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, hs, "main", nullptr};
+            hc.layout = S.hash_layout;
+            if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &hc, nullptr, &S.hash_pipe) != VK_SUCCESS) S.hash_pipe = VK_NULL_HANDLE;
+            S.state_map = static_cast<uint32_t*>(map), S.state_address = address_of(S.state);
+            std::memset(map, 0, static_cast<size_t>(kStateSlots) * kStateBytes);
+            flush_mapped(S.state_memory, static_cast<uint64_t>(kStateSlots) * kStateBytes);
+        }
+        if (hs) vkDestroyShaderModule(dev.device, hs, nullptr);
+        if (!S.hash_pipe || !S.state_map) S.hash_pipe = VK_NULL_HANDLE, S.state_map = nullptr;   // (every capture bakes, as before)
+    }
     ci.layout = S.mesh_layout;
     for (const bool shape : {false, true}) {
         mi.codeSize = shape ? sizeof RT_SCENE_OMM_SHAPE_COMP_SPV : sizeof RT_SCENE_OMM_COMP_SPV;
@@ -267,6 +315,11 @@ void begin(uint64_t frame) {
         for (auto it = S.meshes.begin(); it != S.meshes.end();) {
             if (frame - it->second.used > kIdleFrames) {
                 if (it->second.region) S.dead.push_back({S.frame, it->second.region.offset, it->second.region.prims * rt_hit::words_of(it->second.region.level), VK_NULL_HANDLE, nullptr});
+                if (it->second.slot != ~0u) {   // (its state made new for the next draw that has the place)
+                    std::memset(S.state_map + static_cast<size_t>(it->second.slot) * kStateBytes / 4, 0, kStateBytes);
+                    flush_mapped(S.state_memory, static_cast<uint64_t>(it->second.slot + 1) * kStateBytes);
+                    S.state_free.push_back(it->second.slot);
+                }
                 it = S.meshes.erase(it);
             } else {
                 ++it;
@@ -391,7 +444,9 @@ Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t 
     MeshSet& m = S.meshes[key];
     m.used = frame;
     // (the level asked for, or the finest the arena had room for when it was asked: the range is made again only when the count or that level changes)
-    const uint32_t level = m.level && m.level < b.level ? m.level : b.level;
+    // (a draw whose cards change from capture to capture has nothing to keep: a cheaper level, see rt_hit::churning)
+    const uint32_t asked = m.churn ? std::min<uint32_t>(b.level, 4) : b.level;
+    const uint32_t level = m.level && m.level < asked ? m.level : asked;
     if (m.region && (m.region.prims != b.prims || m.region.level != level)) {   // (sized for another count: another range)
         S.dead.push_back({S.frame, m.region.offset, m.region.prims * rt_hit::words_of(m.region.level), VK_NULL_HANDLE, nullptr});
         m.region = {};
@@ -404,11 +459,39 @@ Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t 
             return refused(Why::kArenaFull);
         }
         m.region = {made, b.prims, at};
-        m.level = made < b.level ? made : 0;
+        m.level = made < asked ? made : 0;
+        m.force_at = 0;   // (a new range holds nothing)
     }
+    const bool gate = S.hash_pipe && (m.slot != ~0u || !S.state_free.empty() || S.state_next < kStateSlots);
+    if (gate && m.slot == ~0u) {
+        if (!S.state_free.empty()) m.slot = S.state_free.back(), S.state_free.pop_back();
+        else m.slot = S.state_next++;
+    }
+    S.st_mesh_asked++;
+    if (gate) {   // (what the GPU decided at the captures before: read a few frames late, which is as good for a rate)
+        invalidate_mapped(S.state_memory, static_cast<uint64_t>(m.slot + 1) * kStateBytes);
+        const uint32_t* w = S.state_map + static_cast<size_t>(m.slot) * kStateBytes / 4;
+        const uint32_t baked = w[kStateBaked], runs = w[kStateRuns], tris = w[kStateTris];
+        S.st_mesh_baked += baked - m.seen_baked, S.st_mesh_reused += (runs - m.seen_runs) - (baked - m.seen_baked);
+        S.st_mesh_tris += tris - m.seen_tris, S.st_mesh_micro += static_cast<uint64_t>(tris - m.seen_tris) << (2 * m.region.level);
+        m.win_baked += baked - m.seen_baked, m.win_runs += runs - m.seen_runs;
+        m.seen_baked = baked, m.seen_runs = runs, m.seen_tris = tris;
+        if (m.win_runs >= rt_hit::kChurnWindow) m.churn = rt_hit::churning(m.win_baked, m.win_runs), m.win_baked = m.win_runs = 0;
+    } else {
+        S.st_mesh_baked++, S.st_mesh_tris += b.prims, S.st_mesh_micro += static_cast<uint64_t>(b.prims) << (2 * m.region.level);
+    }
+    const bool force = frame >= m.force_at || m.view != b.alpha || m.threshold != b.threshold || m.shape != b.shape;
+    if (force) m.view = b.alpha, m.threshold = b.threshold, m.shape = b.shape, m.force_at = frame + 600 + (key & 255);
     MeshPush mp{};
     mp.records = b.records, mp.data = S.bits_address + static_cast<uint64_t>(m.region.offset) * 4, mp.triangles = S.scratch_address;
     mp.words = b.words, mp.count = b.prims, mp.uv = b.uv, mp.header = 8 | m.region.level << 16, mp.threshold = b.threshold, mp.lod = b.lod;
+    if (gate) {   // (are the cards the cards the bits stand from? the GPU says, and orders the bake or none)
+        const HashPush hp{b.records, S.state_address + static_cast<uint64_t>(m.slot) * kStateBytes, b.words, b.prims, b.uv, 8, force ? 1u : 0u, 0};
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.hash_pipe);
+        vkCmdPushConstants(cmd, S.hash_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof hp, &hp);
+        vkCmdDispatch(cmd, (b.prims + 63) / 64, 1, 1);
+        full_barrier(cmd, "barrier (rt alpha: a mesh draw's cards' coordinates hashed)");
+    }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     if (!b.shape) {
         const VkDescriptorImageInfo ii{S.mesh_sampler, b.alpha, VK_IMAGE_LAYOUT_GENERAL};
@@ -417,10 +500,11 @@ Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t 
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.mesh_layout, 0, 1, &w);
     }
     vkCmdPushConstants(cmd, S.mesh_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof mp, &mp);
-    vkCmdDispatch(cmd, (b.prims + 63) / 64, 1, 1);
+    if (gate) vkCmdDispatchIndirect(cmd, S.state, static_cast<uint64_t>(m.slot) * kStateBytes + kStateGroups * 4);
+    else vkCmdDispatch(cmd, (b.prims + 63) / 64, 1, 1);
     full_barrier(cmd, "barrier (rt alpha: a mesh draw's bits written)");
     descriptors_disturbed();
-    S.st_mesh++, S.st_mesh_tris += b.prims, S.st_mesh_micro += static_cast<uint64_t>(b.prims) << (2 * m.region.level);
+    S.st_mesh++;
     if (why) *why = Why::kBits;
     return m.region;
 }
@@ -505,12 +589,17 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
             n += snprintf(line + n, sizeof line - n, ");");
         }
         logf("%s", line);
-        logf("vk: rt alpha census: baked in those frames: cut-outs %llu triangles = %llu micro-triangles (%llu sets a level finer than %u), mesh cards %llu triangles = %llu "
-             "micro-triangles at level %u; the arena %u of %u KB",
+        size_t churning = 0;
+        for (const auto& kv : S.meshes) churning += kv.second.churn;
+        logf("vk: rt alpha census: baked in those frames: cut-outs %llu triangles = %llu micro-triangles (%llu sets a level finer than %u); mesh cards: %llu captures asked for "
+             "bits, %llu baked (%llu triangles = %llu micro-triangles, at level %u or 4), %llu reused (their coordinates the same as at the bake), %zu of %zu draws "
+             "churning (baked again on most captures: level 4); the arena %u of %u KB",
              static_cast<unsigned long long>(S.st_tris_census), static_cast<unsigned long long>(S.st_micro), static_cast<unsigned long long>(S.st_fine), S.level,
-             static_cast<unsigned long long>(S.st_mesh_tris), static_cast<unsigned long long>(S.st_mesh_micro), S.mesh_level, S.arena.used() / 256, S.arena.total() / 256);
+             static_cast<unsigned long long>(S.st_mesh_asked), static_cast<unsigned long long>(S.st_mesh_baked), static_cast<unsigned long long>(S.st_mesh_tris),
+             static_cast<unsigned long long>(S.st_mesh_micro), S.mesh_level, static_cast<unsigned long long>(S.st_mesh_reused), churning, S.meshes.size(),
+             S.arena.used() / 256, S.arena.total() / 256);
         std::memset(S.cls, 0, sizeof S.cls);
-        S.st_micro = S.st_mesh_tris = S.st_mesh_micro = S.st_fine = S.st_tris_census = 0;
+        S.st_micro = S.st_mesh_tris = S.st_mesh_micro = S.st_fine = S.st_tris_census = S.st_mesh_asked = S.st_mesh_baked = S.st_mesh_reused = 0;
         S.st_census_frames = 0;
     }
 }

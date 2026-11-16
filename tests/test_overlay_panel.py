@@ -80,6 +80,9 @@ def main():
          "draw_pilot_panel does not take the text, or place it by the counter's box")
     need("i18n::tr" not in draw and "ui::text(" not in draw and "ui::size_of(" not in draw,
          "the panel's text is a client's, not a menu string: it must not go through the menu's translation (ui::text, ui::size_of)")
+    # (the pictures right after a Menu size change had a line cut to "..." that fitted: a new size is measured once to settle, and a
+    # line is cut only past a little over its room)
+    need("settled_px" in draw and "room * 1.02f" in draw, "draw_pilot_panel cuts a line the moment it measures over its room again")
     for rec in ("void menu_record(", "void menu_record_image("):
         text = body(menu, rec)
         need("pilot_store.active()" in text, rec + " does not look at the panel's text when deciding whether anything shows")

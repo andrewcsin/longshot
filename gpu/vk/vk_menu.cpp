@@ -3524,6 +3524,14 @@ void draw_pilot_panel(ui::Ctx& c) {
     ImFont* font = c.f.strong;
     const float s = c.s, px = op::kPx * s, pitch = px * op::kLineK, pad = op::kPad * s;
     const auto width = [&](float size, const char* b, const char* e) { return font->CalcTextSizeA(size, FLT_MAX, 0, b, e).x; };
+    // (the first measure of a size the font has not baked yet can come out a pixel or two short of what is drawn once it is: measured once
+    // to settle when the size changes, and a line is cut only past 2% over its room (about the pad). The pictures right after a Menu size change had a
+    // line ending in "..." that fitted)
+    static float settled_px = 0;
+    if (settled_px != px) {
+        for (const Line& l : lines) (void)width(px, l.b, l.e);
+        settled_px = px;
+    }
     float text_w = 0;
     for (const Line& l : lines) text_w = std::max(text_w, std::min(width(px, l.b, l.e), op::kMaxTextPt * s));
     const float n = (float)lines.size();
@@ -3539,7 +3547,7 @@ void draw_pilot_panel(ui::Ctx& c) {
     for (const Line& l : lines) {
         const char* e = l.e;
         bool cut = false;
-        if (width(ps, l.b, e) > room) {   // (the longest prefix that leaves room for the dots, on a character's edge)
+        if (width(ps, l.b, e) > room * 1.02f) {   // (the longest prefix that leaves room for the dots, on a character's edge)
             cut = true;
             size_t lo = 0, hi = (size_t)(l.e - l.b);
             while (lo < hi) {

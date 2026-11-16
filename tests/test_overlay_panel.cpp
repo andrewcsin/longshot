@@ -182,6 +182,15 @@ int main() {
                                                "%dx%d menu %d counter size %d level %d corner %d lines %d variant %d: panel %g %g %g %g, counter %g %g %g %g",
                                                win.w, win.h, size, fps_size, level, corner, lines, variant, b.x0, b.y0, b.x1, b.y1,
                                                counter.x0, counter.y0, counter.x1, counter.y1);
+                                        // (a panel under a tall counter would sit on the HUD's map, low in the same corner: where it fits beside
+                                        // the counter, at 16:9 and wider with the counter's own size, it goes there: it ends within the top
+                                        // kStackReach of the window, or from a bottom corner starts within the bottom kStackReach)
+                                        if (win.w >= win.h * 16 / 9 - 1 && fps_size == 0 && level <= fs::kBreakdown && lines <= 14 && !p.beside) {
+                                            CHECKF("under the counter only within reach",
+                                                   corner >= 2 ? b.y0 >= win.h * (1 - op::kStackReach) - 0.5f : b.y1 <= win.h * op::kStackReach + 0.5f,
+                                                   "%dx%d menu %d level %d corner %d lines %d variant %d: %g %g", win.w, win.h, size, level, corner,
+                                                   lines, variant, b.y0, b.y1);
+                                        }
                                     } else {   // (no counter: the corner's own, at the safe edge)
                                         const bool left = corner & 1, bottom = corner >= 2;
                                         CHECK("no counter: in the corner", (left ? b.x0 == safe : std::fabs(b.x1 - (win.w - safe)) < 0.5f) &&

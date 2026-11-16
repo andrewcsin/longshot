@@ -97,6 +97,7 @@
 #include "vk_rt_scene_big.h"
 #include "vk_rt_scene_who.h"
 #include "vk_rt_holes.h"   // (ours, not #727's: a terrain patch open at the game's holes, without micromaps)
+#include "vk_rt_cost.h"   // (ours, not #727's: RX_VK_RT_COST, where the top level's CPU time goes)
 #include "vk_rt_omm.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -697,6 +698,7 @@ struct State {
     int64_t st_ns = 0, st_note_ns = 0;
     uint64_t st_note_frames = 0;
     uint64_t presents = 0;
+    cost::Acc cost;   // (ours, not #727's: RX_VK_RT_COST's period)
     // diagnostics
     bool log_frame = false;          // (this frame's candidates are logged: RX_VK_RT_SCENE_LOG)
     bool log_done = false;
@@ -3267,6 +3269,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         std::chrono::steady_clock::time_point t0;
         ~Timed() { S.st_ns += (std::chrono::steady_clock::now() - t0).count(); }
     } timed{S, t0};
+    const bool cost_on = cost::on();   // (ours, not #727's: RX_VK_RT_COST)
+    const cost::Span cost_total(S.cost.total, cost_on);
+    if (cost_on) S.cost.frames++;
     end_pass(cmd);
     GprofSpan gp(cmd, "rt scene: bottom levels built, the top level");
 
@@ -3305,6 +3310,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     static const bool near_dedupe = env_int("RX_VK_RT_NEAR_DEDUPE", 1) != 0;   // (0: the exact hash alone)
     const auto near_first = [&](const Geo& g, const float* m, bool kept = false) {
         if (!near_dedupe) return true;
+        const cost::Span cost_near(S.cost.search, cost_on);   // (ours, not #727's)
+        if (cost_on) S.cost.near_calls++, S.cost.near_kept += kept;
         const uint64_t gh = GeoHash{}(g);
         uint64_t h = gh ^ 0x6e3aull;
         for (int i : {0, 1, 2, 4, 5, 6, 8, 9, 10}) h = mix(h, (uint64_t)(int64_t)std::llround((double)m[i] * 256.0));
@@ -3341,8 +3348,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     std::vector<CutJob> cut_jobs;
     // (kept_gen: not 0 for an instance not drawn this frame (remembered, of the static shadow map, carried, a skinned object
     // out of view); the logged frame names it)
+    int64_t cost_age = -1;   // (ours, not #727's: the frames since the camera drew the kept model place() is called for, RX_VK_RT_COST)
     const auto place = [&](const Note& n, const float* m, uint64_t reference, bool cut = false, bool shown = false, uint32_t kept_gen = 0,
                            const hit::Region& alpha = {}, hit::Why why = hit::Why::kNone) {
+        const cost::Span cost_place(S.cost.place, cost_on);   // (ours, not #727's)
         VkAccelerationStructureInstanceKHR in{};
         std::memcpy(in.transform.matrix, m, 48);
         const auto material = S.geo_material.find(GeoHash{}(n.g));
@@ -3378,6 +3387,11 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                    (n.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
         in.accelerationStructureReference = reference;
         instances.push_back(in);
+        const cost::Span cost_hooks(S.cost.hooks, cost_on);   // (ours, not #727's: to the end of the lambda's hooks)
+        if (cost_on) {
+            S.cost.placed++;
+            if (kept_gen && kept_gen != UINT32_MAX) cost::kept(S.cost, in.mask, m, S.cam.eye, cost_age);
+        }
         hit::place(static_cast<uint32_t>(instances.size() - 1), alpha);
         hit::tally(in.mask, alpha, why);
         if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
@@ -3426,6 +3440,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (S.statics_gone[i] < S.statics.size()) S.statics.erase(S.statics.begin() + (ptrdiff_t)S.statics_gone[i]);
         S.statics_gone.clear();
     }
+    const int64_t cost_main0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
     for (size_t at = 0; at < own + carried + S.statics.size(); at++) {
         const Note& n = at < own ? S.notes[at] : at < own + carried ? S.carried[at - own] : S.statics[at - own - carried];
         const Geo& g = n.g;
@@ -3951,6 +3966,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         const hit::Region bits = cut_bits(n, frame, &why);
         place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown, at >= own ? std::max<uint32_t>(b.gen, 1) : 0, bits, why);
     }
+    if (cost_on) S.cost.main += prof_now() - cost_main0, S.cost.own += own + carried, S.cost.statics += S.statics.size();   // (ours, not #727's)
     // (the static models the camera's pass has drawn and does not now: out of its view, they still stand and cast. The game
     // culls each pass to its own view, and indoors no cascade draws what is over the camera: inside the Temple of Time the
     // vault was in the top level only while looked at, and the sun's rays reached the floor. Kept at their place as casters
@@ -3967,6 +3983,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (emitters::wanted()) emitters::camera(S.cam.eye, frame);   // (another area lets our lights go)
         if (!(jump <= 30.0f * 30.0f)) S.remembered.clear(), S.skin_notes.clear();
         const bool check = frame % 16 == 0;
+        const int64_t cost_rem0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
+        if (cost_on) S.cost.remembered_n += S.remembered.size();
         for (auto it = S.remembered.begin(); it != S.remembered.end();) {
             Remembered& r = it->second;
             if (S.log_frame)
@@ -3993,12 +4011,15 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                     c.cascade = true;   // (placed as what only a cascade drew, and the camera has shown: a caster)
                     hit::Why why;
                     const hit::Region bits = cut_bits(c, frame, &why);
+                    cost_age = (int64_t)(frame - r.seen);   // (ours, not #727's)
                     place(c, c.m, b->second.address, b->second.mm != VK_NULL_HANDLE && b->second.cut, true, std::max<uint32_t>(b->second.gen, 1), bits, why);
+                    cost_age = -1;
                     S.st_remembered++;
                 }
             }
             ++it;
         }
+        if (cost_on) S.cost.remembered += prof_now() - cost_rem0;   // (ours, not #727's)
         // (the skinned objects out of view: lanterns on their chains, a sign, a character standing by. Each drawn on 8 frames
         // or more stays where and as it was last drawn: its bottom level is ours and holds that pose. Let go of when its
         // place is in the camera's view, within 40 m, and the game has not drawn it for 3 frames (it is gone: picked up,
@@ -4520,12 +4541,15 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             return S.tlas = VK_NULL_HANDLE, S.tlas_capacity = 0, VK_NULL_HANDLE;
         S.tlas_capacity = S.instances_capacity, S.tlas_bytes = sz.accelerationStructureSize, S.tlas_scratch = sz.buildScratchSize;
     }
+    const int64_t cost_flush0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
     for (uint32_t at = 0; at < count; at += 1024) {   // (65536 bytes an update at most)
         const uint32_t n = std::min<uint32_t>(1024, count - at);
         vkCmdUpdateBuffer(cmd, S.instances, (uint64_t)at * sizeof instances[0], (uint64_t)n * sizeof instances[0], &instances[at]);
     }
     hit::flush(cmd, count);   // (the cut-outs' bits made, and the instances' table written, as the instances were)
     if (hrec::wanted()) hrec::flush(cmd, count);
+    if (cost_on)   // (ours, not #727's: what the frame wrote for each instance: the instance, the bits' table, the exact records, the hit records)
+        S.cost.flush += prof_now() - cost_flush0, S.cost.flush_bytes += (uint64_t)count * (64 + 16 + (hit::exact_wanted() ? 80 : 0) + (hrec::wanted() ? 208 : 0));
     full_barrier(cmd, "barrier (rt scene: before the top level)");   // (the bottom levels built, the instances written; the scratch free again)
     ti.dstAccelerationStructure = S.tlas;
     ti.scratchData.deviceAddress = S.scratch_address;
@@ -4934,6 +4958,7 @@ void scene_present() {
         std::memset(S.st_cascade_left, 0, sizeof S.st_cascade_left);
         std::memset(S.st_reasons, 0, sizeof S.st_reasons);
     }
+    if (cost::on() && S.presents % 600 == 0) cost::report(S.cost);   // (ours, not #727's)
     big::present(S.presents);   // (ours, not #727's: the leave list's control file every 30 presents, the biggest instances told every 600)
     who::present();   // (ours, not #727's: the sun probes' answers, vk_rt_scene_who.h)
 }

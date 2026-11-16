@@ -1231,6 +1231,16 @@ GPU time a frame, 4K scene with DLAA, RTX 5090, `RX_VK_PASS_TIMING=1` and the lo
 
 The reflections run inside the game's lit passes, so the pass report cannot name them apart.
 
+### Where the top level's CPU time goes (`RX_VK_RT_COST=1`)
+
+`scene_tlas` costs about 1.4 to 1.7 microseconds an instance on the render thread, in the Market by day 8 to 17 ms. With `RX_VK_RT_COST=1` (off; with it off each hook is one load)
+the log has, every 600 frames beside the scene's status line, `vk: rt scene cost (a frame, over <n>)`: the top level's CPU time and how it divides, in milliseconds: the loop over the
+frame's notes, carried draws and the static shadow map's casters; the near-duplicate search (`near_first`) summed over its calls, with the number of calls and how many were for kept
+instances; the walk of the remembered models; `place` and, inside it, the hooks' records (`hit::place`, `hit::tally`, `hrec::place`); the instances' upload and flushes with the bytes they
+write; and how many notes, statics and remembered entries a frame looked at. Three more lines say the **kept** instances placed in a frame (the remembered models and the static map's casters)
+by class (casters 0x80, blockers 0x40, cutouts, others) and distance from the camera (under 25, 50, 100, 200, 400 m, farther), and by frames since the camera drew them: the numbers a bound
+on the kept set is chosen from. The spans nest (the loops contain `place` and the search), so they do not add up to the total; the clock is `prof_now()`, about 15 ns a read.
+
 ## Switches
 
 | Switch | What it does |
@@ -1243,6 +1253,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_VIEW_GAMMA=<x>`, `RX_VK_RT_VIEW_DETAIL=<degrees>` | the guide views' display encode undone (2.2) and the Normal-map detail view's white angle (30) |
 | `RX_VK_RT_DI_SPECULAR=<x>`, the control file's `dispec=<x>` | the lantern lights' highlights' strength against the diffuse term's (1; 0: none; deferred way only): the first sets the Highlights look row for the run (its nearest step), the second is over the row while it is set |
 | `RX_VK_RT_DI_SIZE=<half\|full>`, the control file's `di=0\|1`, `disize=half\|full` | the lantern lights in the picture: the size the pass is computed at (half), and while the game runs whether the term is added and at what size: see [Lantern lights in the picture](#lantern-lights-in-the-picture) |
+| `RX_VK_RT_COST=<0\|1>` | where the top level's CPU time goes, and the kept instances by distance, class and age: [Where the top level's CPU time goes](#where-the-top-levels-cpu-time-goes-rx_vk_rt_cost1). Off |
 | `RX_VK_RT_SCENE_BIG=<n>`, `RX_VK_RT_SCENE_LEAVE=<key>,...`, `RX_VK_RT_SCENE_CTL=<file>`, `RX_VK_RT_SCENE_WHO=x,y;...` | the n largest instances of the top level and the n largest above the camera told every 600 frames with the passes that drew them; a test that leaves named geometries out, and the sun probes: what the mask part's sun ray meets at points of the picture; the live file's `leave=<key>,mesh,nobox,class:<mask>,...` / `leave=` / `who=`: see [Big geometry](#big-geometry-rx_vk_rt_scene_big) |
 | <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |
 | <kbd>F4</kbd>, <kbd>F5</kbd>, <kbd>F6</kbd> (not a switch) | the look settings' keys: F4 chooses the next setting, F5 and F6 step it down and up, while the game runs ([Look settings](#look-settings)) |

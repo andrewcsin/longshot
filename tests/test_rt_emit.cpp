@@ -85,6 +85,18 @@ int main() {
         b.begin(120);
         CHECK("a new read frame starts again", b.lines() == 0 && b.take(0xaa, 100, true));
         CHECK("records: once a program, 6 programs a frame", b.take_record(1) && !b.take_record(1) && b.take_record(2) && b.take_record(3) && b.take_record(4) && b.take_record(5) && b.take_record(6) && !b.take_record(7));
+        // the picture points and what lies under them
+        const auto pts = re::probes_from("960,540;1000,500;x,3;7,8");
+        CHECK("points parsed up to the first bad one", pts.size() == 2 && pts[0].first == 960 && pts[0].second == 540 && pts[1].first == 1000 && pts[1].second == 500);
+        CHECK("none, none", re::probes_from(nullptr).empty() && re::probes_from("").empty() && re::probes_from("12").empty() && re::probes_from("-3,4").empty());
+        CHECK("a point alone", re::probes_from("5,6").size() == 1);
+        // a triangle covering the screen's centre of a 100 x 100 picture: clip corners (-0.5,-0.5), (0.5,-0.5), (0,0.5) at w 2, z/w 0.25, 0.5, 0.75
+        const float c0[4] = {-1, -1, 0.5f, 2}, c1[4] = {1, -1, 1.0f, 2}, c2[4] = {0, 1, 1.5f, 2};
+        float z = 0;
+        CHECK("the middle of the picture is in it, its depth between the corners'", re::probe_hits(c0, c1, c2, 49.5f, 49.5f, 100, 100, &z) && z > 0.25f && z < 0.75f);
+        CHECK("a corner of the picture is not", !re::probe_hits(c0, c1, c2, 1, 1, 100, 100, &z) && !re::probe_hits(c0, c1, c2, 99, 99, 100, 100, &z));
+        const float behind[4] = {-1, -1, 0.5f, -2};
+        CHECK("a corner behind the camera is no hit", !re::probe_hits(behind, c1, c2, 49.5f, 49.5f, 100, 100, &z));
         re::NearLine n;
         n.frame = 6000, n.prog = 0x6632b6fd1c32da37ull, n.verdict = "refused", n.why = "an instruction the lifting does not know", n.detail = 89, n.has_pos = true, n.dist = 4.5f;
         n.pos[0] = 3.2f, n.pos[1] = 102.4f, n.pos[2] = 18.9f, n.radius = 0.3f, n.tris = 278, n.instances = 1, n.blend = 1, n.src = 5, n.dst = 6, n.eq = 1, n.depth_write = 0;

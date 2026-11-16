@@ -3,6 +3,7 @@
 // hand, a game lamp near a bulb, the list (dedupe by place, values carried from frame to frame, the cap, ageing, the area's end, the pick for a camera), the
 // share of the passes' list with the game's lamps, the record the passes read and the switches. tests/test_rt_emitters.py builds and runs this. No Vulkan,
 // no game.
+#include "../gpu/vk/rt_emit_islands.h"
 #include "../gpu/vk/rt_emitters_policy.h"
 #include "../gpu/vk/rt_emitters_report.h"
 #include "../gpu/vk/rt_show_policy.h"
@@ -245,10 +246,10 @@ int main() {
         CHECK("a small lantern's glass is taken", re::make_pane(lantern, t, eye, 1, e2) == re::kTaken && e2.kind == re::kGlass);
         re::PaneDraw flat_small = w;
         flat_small.surface = {};
-        const float f0[3] = {0, 0, 0}, f1[3] = {0.4f, 0, 0}, f2[3] = {0, 0.4f, 0};
-        flat_small.surface.add(f0, f1, f2);   // (a flat bit of 0.08 m2)
+        const float f0[3] = {0, 0, 0}, f1[3] = {0.2f, 0, 0}, f2[3] = {0, 0.3f, 0};
+        flat_small.surface.add(f0, f1, f2);   // (a flat bit of 0.03 m2)
         flat_small.surface.finish();
-        CHECK("a flat surface under 0.1 m2 is still no pane", re::make_pane(flat_small, t, eye, 1, e2) == re::kShape);
+        CHECK("a flat surface under 0.04 m2 is no pane", re::make_pane(flat_small, t, eye, 1, e2) == re::kShape);
     }
 
     // a game lamp near a bulb: the bulb's own light
@@ -419,6 +420,36 @@ int main() {
             CHECK("the falloff is the mean of min(1, (r/d)^2)", near(re::glow_falloff(pts, 0.02f, point), 0.625f) && re::glow_falloff({}, 0.02f, point) < 0.0f);
             CHECK("the glow's colour as emission_note has it", near(re::glow_scale(1.0f, 0.08f, 0.02f, 0.01937f, 1.0f), 1.0f * 0.08f / 0.0004f * 0.01937f * 0.5f, 1e-4f) && re::glow_scale(1, 1000, 0.01f, 1, 1) == 1000.0f);
         }
+    }
+    // islands: a batched draw of three lanterns is three shapes
+    {
+        std::vector<float> world;
+        const auto octa = [&](float cx, float cy, float cz, float h) {
+            const float v[6][3] = {{cx + h, cy, cz}, {cx - h, cy, cz}, {cx, cy + h, cz}, {cx, cy - h, cz}, {cx, cy, cz + h}, {cx, cy, cz - h}};
+            const int ft[8][3] = {{0, 2, 4}, {2, 1, 4}, {1, 3, 4}, {3, 0, 4}, {2, 0, 5}, {1, 2, 5}, {3, 1, 5}, {0, 3, 5}};
+            for (const auto& tri : ft)
+                for (int k = 0; k < 3; k++) world.insert(world.end(), v[tri[k]], v[tri[k]] + 3);
+        };
+        octa(0, 100, 0, 0.1f), octa(0.7f, 100, 0, 0.12f), octa(3.0f, 101, 2.0f, 0.1f);
+        std::vector<uint32_t> of;
+        CHECK("three lanterns, three islands, 8 triangles each", re::split_islands(world, of) == 3 && of.size() == 24 && of[0] == 0 && of[7] == 0 && of[8] == 1 && of[16] == 2 && of[23] == 2);
+        const std::vector<re::PaneDraw> shapes = re::island_shapes(world, true);
+        CHECK("their bounds: centre and radius", shapes.size() == 3 && near(shapes[0].bound_centre[1], 100.0f) && near(shapes[0].bound_radius, 0.1f) && near(shapes[1].bound_centre[0], 0.7f) &&
+              near(shapes[1].bound_radius, 0.12f) && near(shapes[2].bound_centre[2], 2.0f) && shapes[1].surface.tris == 8);
+        // touching lanterns (a chain sharing a vertex place) are one island
+        std::vector<float> chain;
+        world.swap(chain);
+        octa(0, 100, 0, 0.1f), octa(0.2f, 100, 0, 0.1f);
+        CHECK("lanterns that share a vertex are one island", re::split_islands(world, of) == 1);
+        // an island's glass: taken as a glass by make_pane, each with its place
+        re::Tuning tu;
+        tu.on = true;
+        const float eye0[3] = {0, 100, 5};
+        re::Emitter ea, eb;
+        re::PaneDraw pa = shapes[0], pb = shapes[1];
+        for (float* rgb : {pa.rgb, pb.rgb}) rgb[0] = rgb[1] = rgb[2] = 4.0f;
+        CHECK("each island is its own glass at its own bounds", re::make_pane(pa, tu, eye0, 0xa1c74226a51fb7ceull, ea) == re::kTaken && re::make_pane(pb, tu, eye0, 0xa1c74226a51fb7ceull, eb) == re::kTaken &&
+              ea.kind == re::kGlass && eb.kind == re::kGlass && ea.key != eb.key && near(eb.place[0], 0.7f) && near(eb.stop, 0.12f));
     }
     // the marks of the Lamps picture
     {

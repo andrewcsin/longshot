@@ -38,6 +38,8 @@ inline const char* cls_text(Cls c) {
     static const char* const t[] = {"none", "solid", "pixel", "residue"};
     return t[static_cast<size_t>(c)];
 }
+/// The light block's word that scales the emission (not a light: the dark evaluation keeps it as a draw's word; rt_emit_spirv.h Dark::scale_word)
+constexpr uint32_t kEmissionScaleWord = 225;
 constexpr uint32_t kMaterialBlock = 5;   // (the constant block of the draw's material words: lit programs read it as c5)
 
 /// How E (or an unlit colour) depends on the pixel: kSolid: draw words, per-vertex data and textures at coordinates the vertex stage makes;

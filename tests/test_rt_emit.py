@@ -80,7 +80,17 @@ def main():
 
     # 5. the switch is written down where the other ray tracing switches are
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
-    for word in ("vk: rt emit: near", "vk: rt emit: record"):
+    probe = part[part.index("void probe_note("):part.index("void near_note(") if part.index("void near_note(") > part.index("void probe_note(") else len(part)]
+    for need_text in ("rt_emit::probes_from(getenv(\"RX_VK_RT_EMIT_PROBE\"))", "rt_emit::probe_hits(", "rt_emitters::split_islands(world, island_of)", "vk: rt emit: probe frame="):
+        if need_text not in probe:
+            raise SystemExit("vk_rt_emit.cpp: probe_note lost " + need_text)
+    if "probe_note(S, s, p, d, pg, verdict, frame);" not in draw:
+        raise SystemExit("vk_rt_emit.cpp: draw() does not probe the picture points")
+    spirv = (VK / "rt_emit_spirv.h").read_text(encoding="utf-8")
+    for need_text in ("find_scale_products()", "scale_products.count(id) ? 0 :", "dark.exempt = exempt;", "if (first != Verdict::kNone) return first;", "!= Verdict::kEmits) return first;", "kEmissionScaleWord"):
+        if need_text not in spirv:
+            raise SystemExit("rt_emit_spirv.h: the emission scale's retry lost " + need_text)
+    for word in ("vk: rt emit: near", "vk: rt emit: record", "vk: rt emit: probe", "RX_VK_RT_EMIT_PROBE"):
         if word not in docs:
             raise SystemExit("docs/ray-tracing.md does not describe " + word)
     if "`RX_VK_RT_EMIT_CENSUS=<n>`" not in docs or "## Emission census" not in docs:

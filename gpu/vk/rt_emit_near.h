@@ -12,10 +12,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace mkwvk::rt_emit {
 
@@ -62,6 +64,36 @@ inline bool is_near(const float* pos, const float* eye, float metres = kNearMetr
     if (!pos || !eye) return true;
     const float dx = pos[0] - eye[0], dy = pos[1] - eye[1], dz = pos[2] - eye[2];
     return dx * dx + dy * dy + dz * dz <= metres * metres;
+}
+
+/// RX_VK_RT_EMIT_PROBE="x,y;x,y;...": picture points (pixels of the scene's colour, x right, y down) whose draws the census names. At most 8 points
+inline std::vector<std::pair<int, int>> probes_from(const char* text) {
+    std::vector<std::pair<int, int>> out;
+    while (text && *text && out.size() < 8) {
+        char* end = nullptr;
+        const long x = std::strtol(text, &end, 10);
+        if (end == text || *end != ',') break;
+        const char* second = end + 1;
+        const long y = std::strtol(second, &end, 10);
+        if (end == second) break;
+        if (x >= 0 && y >= 0 && x < 16384 && y < 16384) out.emplace_back(static_cast<int>(x), static_cast<int>(y));
+        if (*end != ';') break;
+        text = end + 1;
+    }
+    return out;
+}
+/// Whether the point (px, py) of the picture (width w, height h) lies in the triangle whose clip-space corners are c0, c1, c2 (x, y, z, w each; every w positive): the depth there
+/// (clip z / w by the barycentric weights of the screen position) in `z`. Perspective-correct depth is z/w interpolated by 1/w, which this does
+inline bool probe_hits(const float c0[4], const float c1[4], const float c2[4], float px, float py, uint32_t w, uint32_t h, float* z) {
+    if (!(c0[3] > 1e-4f && c1[3] > 1e-4f && c2[3] > 1e-4f)) return false;
+    const float nx = (px + 0.5f) / static_cast<float>(w) * 2.0f - 1.0f, ny = 1.0f - (py + 0.5f) / static_cast<float>(h) * 2.0f;
+    const float x0 = c0[0] / c0[3], y0 = c0[1] / c0[3], x1 = c1[0] / c1[3], y1 = c1[1] / c1[3], x2 = c2[0] / c2[3], y2 = c2[1] / c2[3];
+    const float det = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+    if (!(std::fabs(det) > 1e-12f)) return false;
+    const float l0 = ((y1 - y2) * (nx - x2) + (x2 - x1) * (ny - y2)) / det, l1 = ((y2 - y0) * (nx - x2) + (x0 - x2) * (ny - y2)) / det, l2 = 1.0f - l0 - l1;
+    if (l0 < 0.0f || l1 < 0.0f || l2 < 0.0f) return false;
+    *z = l0 * c0[2] / c0[3] + l1 * c1[2] / c1[3] + l2 * c2[2] / c2[3];
+    return true;
 }
 
 struct NearLine {

@@ -4,6 +4,7 @@
 // tests give them in their own way.
 #pragma once
 
+#include <algorithm>
 #include <cstring>
 #include <functional>
 #include <unordered_map>
@@ -86,6 +87,78 @@ inline Folded fold(const Emission& e, const WordReader& words, float texture_val
         f.out.assumed_pixel = before.assumed_pixel, f.out.missing_words = before.missing_words;
     }
     return f.out;
+}
+
+/// E folded as an UPPER BOUND where it depends on the pixel (a rim's `(c5[73] + |N.V|^c5[72]) * c5[74]`, a normal-mapped term): a subtree that has a leaf the draw does not decide (a
+/// texture sample, a varying, a vertex value, the fragment position, a storage word) is 1 unless it is a sum, product, difference, quotient, negation, minimum, maximum, fma or
+/// select of such subtrees, which are folded structurally (a clamp above it keeps the bound at most 1: min(1, max(0, 1 + c5[73]) ...)); a subtree with only the draw's words and literals
+/// is folded exactly. The ordinary fold puts 1 in each varying and a function of it (a power of an absolute value of a dot of 1s) comes out as an arbitrary number
+struct BoundFolder {
+    const rr::Roles& r;
+    Folder exact;
+    std::unordered_map<uint32_t, int8_t> frees;
+    std::unordered_map<uint64_t, float> memo;
+    uint32_t assumed = 0;
+    BoundFolder(const rr::Roles& roles, const WordReader& w) : r(roles), exact(roles, w) {}
+
+    bool free(uint32_t i, int depth = 0) {
+        if (i == kNone || depth > 1500) return false;
+        const auto k = frees.find(i);
+        if (k != frees.end()) return k->second != 0;
+        const rr::Node& n = r.nodes[i];
+        bool f = false;
+        switch (n.kind) {
+        case rr::Kind::kLit: case rr::Kind::kConst: break;
+        case rr::Kind::kConstAt: f = free(n.a, depth + 1); break;
+        case rr::Kind::kOp: f = free(n.a, depth + 1) || free(n.b, depth + 1) || free(n.c, depth + 1); break;
+        default: f = true; break;
+        }
+        frees[i] = f ? 1 : 0;
+        return f;
+    }
+    /// `low`: the value is wanted as small as it can be (it stands under an odd number of negations: `1 - texture.a`), so a free leaf is 0 there and 1 otherwise
+    float go(uint32_t i, bool low = false, int depth = 0) {
+        if (i == kNone || depth > 1500) return 0.0f;
+        const uint64_t key = static_cast<uint64_t>(i) << 1 | (low ? 1u : 0u);
+        const auto k = memo.find(key);
+        if (k != memo.end()) return k->second;
+        float v;
+        const rr::Node& n = r.nodes[i];
+        if (!free(i)) v = exact.go(i);
+        else if (n.kind != rr::Kind::kOp) assumed++, v = low ? 0.0f : 1.0f;
+        else {
+            const auto a = [&](bool l) { return n.a != kNone ? go(n.a, l, depth + 1) : 0.0f; };
+            const auto b = [&](bool l) { return n.b != kNone ? go(n.b, l, depth + 1) : 0.0f; };
+            const auto c = [&](bool l) { return n.c != kNone ? go(n.c, l, depth + 1) : 0.0f; };
+            switch (n.op) {
+            case rr::Op::kMul: v = a(low) * b(low); break;
+            case rr::Op::kAdd: v = a(low) + b(low); break;
+            case rr::Op::kSub: v = a(low) - b(!low); break;
+            case rr::Op::kNeg: v = -a(!low); break;
+            case rr::Op::kMin: v = std::min(a(low), b(low)); break;
+            case rr::Op::kMax: v = std::max(a(low), b(low)); break;
+            case rr::Op::kFma: v = a(low) * b(low) + c(low); break;
+            case rr::Op::kDiv: v = free(n.b) ? a(low) : a(low) / b(low); break;   // (a free denominator: 1)
+            case rr::Op::kSelect:
+                if (!free(n.a)) v = exact.go(n.a) != 0.0f ? b(low) : c(low);   // (the draw decides)
+                else v = std::max(b(low), c(low));                              // (the pixel decides: the larger arm)
+                break;
+            default: assumed++, v = low ? 0.0f : 1.0f; break;
+            }
+        }
+        if (v != v) v = 0.0f;
+        return memo[key] = v;
+    }
+};
+/// E's colour for a draw as an upper bound (BoundFolder); `assumed_*` count the free leaves taken as 1, `exact` is false when any was
+inline Folded fold_bound(const Emission& e, const WordReader& words) {
+    BoundFolder f(e.roles, words);
+    Folded out;
+    for (int c = 0; c < 3; c++) out.v[c] = f.go(e.colour[c]);
+    out.assumed_textures = f.assumed;
+    out.missing_words = f.exact.out.missing_words;
+    out.exact = !f.assumed && !out.missing_words;
+    return out;
 }
 
 }   // namespace rt_emit_spirv

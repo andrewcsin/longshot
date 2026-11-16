@@ -7,7 +7,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <unordered_map>
 
+#include "rt_emit_islands.h"
 #include "rt_emitters_report.h"
 #include "vk_rt_emit.h"
 #include "vk_shader.h"
@@ -26,6 +28,7 @@ struct State {
     float last_eye[3]{};
     uint32_t told_new = 0, lamped = 0;
     rt_emitters::ProgramTable table;   // (the programs looked at since the last status line, and what came of their draws)
+    std::unordered_map<uint64_t, std::vector<rt_emitters::PaneDraw>> islands;   // (a draw's islands by its geometry's key: the triangles of a static draw are read once)
     rt_emitters::Rank last_rank;       // (what the last pick for the passes' list did: given, left out, with a game lamp, merged)
     uint32_t last_slots = 0;
 };
@@ -163,40 +166,49 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         S.table.add(p.key, "glow", rt_emitters::kPending);
         return;
     }
-    std::vector<float> world;
-    const bool ok = emit::triangles_of(s, d, true, rt_emitters::kPaneTrisMax, world);   // (the lit programs' vertex stages add the block's origin)
-    rt_emitters::PaneDraw pd;
-    std::memcpy(pd.rgb, lit.rgb, sizeof pd.rgb);
-    pd.textured = lit.assumed_textures > 0;
-    pd.surface.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
-    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
-    for (size_t i = 0; ok && i + 9 <= world.size(); i += 9) {
-        pd.surface.add(&world[i], &world[i + 3], &world[i + 6]);
-        for (size_t k = 0; k < 9; k++) lo[k % 3] = std::min(lo[k % 3], world[i + k]), hi[k % 3] = std::max(hi[k % 3], world[i + k]);
+    // (the draw's islands: the lanterns' glass is several lanterns in one mesh, so each island of connected triangles is its own shape)
+    const uint64_t geometry = emit::geometry_key(s, d);
+    std::vector<rt_emitters::PaneDraw> shapes;
+    bool ok = geometry != 0;
+    if (ok) {
+        std::lock_guard lk(S.mu);
+        const auto hit = S.islands.find(geometry);
+        if (hit != S.islands.end()) shapes = hit->second;
+        else ok = false;
     }
-    pd.surface.finish();
-    if (ok && !world.empty()) {   // (the box's centre and the farthest vertex from it: the draw's bounds, which a ray to the light must stay outside of)
-        for (int k = 0; k < 3; k++) pd.bound_centre[k] = 0.5f * (lo[k] + hi[k]);
-        for (size_t i = 0; i + 3 <= world.size(); i += 3)
-            pd.bound_radius = std::max(pd.bound_radius, std::sqrt((world[i] - pd.bound_centre[0]) * (world[i] - pd.bound_centre[0]) + (world[i + 1] - pd.bound_centre[1]) * (world[i + 1] - pd.bound_centre[1]) +
-                                                                  (world[i + 2] - pd.bound_centre[2]) * (world[i + 2] - pd.bound_centre[2])));
+    if (!ok && geometry) {
+        std::vector<float> world;
+        if (emit::triangles_of(s, d, true, rt_emitters::kDrawTrisMax, world)) {   // (the lit programs' vertex stages add the block's origin)
+            shapes = rt_emitters::island_shapes(world, s.poly.front == NVN_FRONT_FACE_CCW);
+            ok = true;
+            std::lock_guard lk(S.mu);
+            if (S.islands.size() >= 512) S.islands.clear();
+            S.islands[geometry] = shapes;
+        }
     }
     std::lock_guard lk(S.mu);
     frame_begin(S, frame);
     S.stats.pane_draws++;
     count_program(S, p.key);
-    if (!ok) return S.table.add(p.key, "glow", rt_emitters::kNoPlace), void(S.stats.verdicts[rt_emitters::kNoPlace]++);
-    rt_emitters::Emitter e;
-    const rt_emitters::Verdict verdict = rt_emitters::make_pane(pd, tuning(), v.valid ? v.eye : nullptr, p.key, e);
-    if (verdict == rt_emitters::kDim) S.stats.dropped += S.list.drop(e.key) ? 1 : 0;   // (the draw words turned it off: by day)
-    if (verdict != rt_emitters::kTaken) return S.table.add(p.key, "glow", verdict), void(S.stats.verdicts[verdict]++);
-    char detail[300];
-    std::snprintf(detail, sizeof detail, "area %.2f m2, bounds radius %.3f m, %s, normal %.2f %.2f %.2f (|sum|/area %.2f), %u triangles, class %s/%s, colour %s", static_cast<double>(e.area),
-                  static_cast<double>(pd.bound_radius), e.kind == rt_emitters::kGlass ? "a glass" : e.flat ? "a pane" : "closed", static_cast<double>(e.normal[0]),
-                  static_cast<double>(e.normal[1]), static_cast<double>(e.normal[2]),
-                  static_cast<double>(std::sqrt(pd.surface.sum[0] * pd.surface.sum[0] + pd.surface.sum[1] * pd.surface.sum[1] + pd.surface.sum[2] * pd.surface.sum[2]) / pd.surface.area),
-                  pd.surface.tris, lit.cls, lit.dep, lit.exact ? "exact" : "texture taken as 1");
-    keep_light(S, frame, e, e.kind == rt_emitters::kGlass ? "a glass" : e.flat ? "a pane" : "a glowing object", detail);
+    if (!ok || shapes.empty()) return S.table.add(p.key, "glow", rt_emitters::kNoPlace), void(S.stats.verdicts[rt_emitters::kNoPlace]++);
+    for (rt_emitters::PaneDraw& pd : shapes) {
+        std::memcpy(pd.rgb, lit.rgb, sizeof pd.rgb);
+        pd.textured = lit.assumed_textures > 0;
+        rt_emitters::Emitter e;
+        const rt_emitters::Verdict verdict = rt_emitters::make_pane(pd, tuning(), v.valid ? v.eye : nullptr, p.key, e);
+        if (verdict == rt_emitters::kDim) S.stats.dropped += S.list.drop(e.key) ? 1 : 0;   // (the draw words turned it off: by day)
+        if (verdict != rt_emitters::kTaken) {
+            S.table.add(p.key, "glow", verdict), S.stats.verdicts[verdict]++;
+            continue;
+        }
+        char detail[300];
+        std::snprintf(detail, sizeof detail, "area %.2f m2, bounds radius %.3f m, %s, normal %.2f %.2f %.2f (|sum|/area %.2f), %u triangles of %zu islands, class %s/%s, colour %s",
+                      static_cast<double>(e.area), static_cast<double>(pd.bound_radius), e.kind == rt_emitters::kGlass ? "a glass" : e.flat ? "a pane" : "closed", static_cast<double>(e.normal[0]),
+                      static_cast<double>(e.normal[1]), static_cast<double>(e.normal[2]),
+                      static_cast<double>(std::sqrt(pd.surface.sum[0] * pd.surface.sum[0] + pd.surface.sum[1] * pd.surface.sum[1] + pd.surface.sum[2] * pd.surface.sum[2]) / pd.surface.area),
+                      pd.surface.tris, shapes.size(), lit.cls, lit.dep, lit.exact ? "exact" : "texture taken as 1");
+        keep_light(S, frame, e, e.kind == rt_emitters::kGlass ? "a glass" : e.flat ? "a pane" : "a glowing object", detail);
+    }
 }
 
 }  // namespace
@@ -214,6 +226,7 @@ void camera(const float eye[3], uint64_t frame) {
     State& S = st();
     std::lock_guard lk(S.mu);
     if (S.last_camera_frame && rt_emitters::area_changed(eye, S.last_eye, frame, S.last_camera_frame)) {
+        S.islands.clear();
         const uint32_t gone = S.list.clear();
         S.stats.cleared += gone;
         S.told_new = 0;

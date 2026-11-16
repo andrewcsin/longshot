@@ -64,6 +64,10 @@ LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out, unsigned accept 
 /// decision as `emission_note`'s, so that a glass it gives a glowing material slot gets a light too; the lanterns' glass, the doors' panes. false: not that family, or not glowing
 bool glow_family_of(const NvnState& s, const Program& p, const DrawArgs& d, Lit& out);
 
+/// A key for a draw's geometry: its index range, its position stream, the winding and the object block's matrix with its origin; 0 for a draw that is not an indexed triangle list
+/// with a position of RGB32F or RGBA16F. Two draws of one key have the same triangles in the world (the cache of a draw's islands)
+uint64_t geometry_key(const NvnState& s, const DrawArgs& d);
+
 /// The draw's triangles in the world (nine floats each): an indexed triangle list with a position of RGB32F or RGBA16F, at most `max_tris` triangles,
 /// the object block's matrix with its origin when `add_origin`. false: the draw is not that, or has more
 bool triangles_of(const NvnState& s, const DrawArgs& d, bool add_origin, uint32_t max_tris, std::vector<float>& out);

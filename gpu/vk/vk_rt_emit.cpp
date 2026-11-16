@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -19,6 +20,7 @@
 
 #include "rt_emit_eval.h"
 #include "rt_emit_near.h"
+#include "rt_emit_islands.h"
 #include "rt_emitters_policy.h"
 #include "rt_emit_spirv.h"
 #include "vk_internal.h"
@@ -52,6 +54,8 @@ struct State {
     rt_emit::Report report;
     std::unordered_set<uint64_t> programs_told;   // (the report's programs, each counted once)
     std::atomic<uint64_t> open_frame{0};
+    uint64_t probe_frame = ~0ull;   // (RX_VK_RT_EMIT_PROBE: the read frame its hits are counted for)
+    uint32_t probe_hits[8]{};
     rt_emit::NearBudget nearby;   // (the draws near the camera that the analysis refused or judged dark, told in a read frame)
     uint64_t read_frame = ~0ull;   // (the frame lit_of's reads are counted for)
     uint32_t read_now = 0;
@@ -207,6 +211,55 @@ void records_note(State& S, const NvnState& s, const Program& p, const DrawArgs&
     }
 }
 
+/// The draws under the picture points RX_VK_RT_EMIT_PROBE names (S.mu held): for each scene draw that is an indexed triangle list with a position, its triangles projected with the
+/// frame's view-projection; a point that lies in one is told with the draw's program, its verdict, the triangle's island of the draw, and the depth there (the smallest is the
+/// nearest: what a picture shows, unless the draw is blended over it). At most 8 hits a point and read frame
+void probe_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, const Program_& pg, int verdict, uint64_t frame) {
+    static const std::vector<std::pair<int, int>> points = rt_emit::probes_from(getenv("RX_VK_RT_EMIT_PROBE"));
+    if (points.empty()) return;
+    const View& v = view();
+    if (!v.valid || !v.width || !v.height) return;
+    if (S.probe_frame != frame) S.probe_frame = frame, std::fill(std::begin(S.probe_hits), std::end(S.probe_hits), 0u);
+    const Bounds b = bounds_of(s, d, true);
+    if (!b.ok) return;
+    float c[3], clip[4];
+    place(b, b.centre, c);
+    const float r = b.radius * scale_of(b);
+    for (int i = 0; i < 4; i++) clip[i] = v.view_proj[4 * i] * c[0] + v.view_proj[4 * i + 1] * c[1] + v.view_proj[4 * i + 2] * c[2] + v.view_proj[4 * i + 3];
+    std::vector<size_t> near_points;
+    for (size_t k = 0; k < points.size(); k++) {
+        if (S.probe_hits[k] >= 8) continue;
+        if (clip[3] > 1e-3f) {   // (the sphere's pixel radius at its depth, with room; a draw round the camera is not turned away)
+            const float px = (clip[0] / clip[3] * 0.5f + 0.5f) * static_cast<float>(v.width), py = (0.5f - clip[1] / clip[3] * 0.5f) * static_cast<float>(v.height);
+            const float rr = r / clip[3] * std::max(std::fabs(v.proj[0]) * static_cast<float>(v.width), std::fabs(v.proj[5]) * static_cast<float>(v.height)) * 0.5f * 1.5f + 3.0f;
+            if (std::fabs(px - static_cast<float>(points[k].first)) > rr || std::fabs(py - static_cast<float>(points[k].second)) > rr) continue;
+        }
+        near_points.push_back(k);
+    }
+    if (near_points.empty()) return;
+    std::vector<float> world;
+    if (!triangles_of(s, d, true, rt_emitters::kDrawTrisMax, world)) return;
+    std::vector<uint32_t> island_of;
+    const uint32_t islands = rt_emitters::split_islands(world, island_of);
+    for (const size_t k : near_points) {
+        for (size_t t = 0; t * 9 + 9 <= world.size() && S.probe_hits[k] < 8; t++) {
+            float cl[3][4];
+            for (int q = 0; q < 3; q++)
+                for (int i = 0; i < 4; i++) {
+                    const float* w = &world[t * 9 + static_cast<size_t>(q) * 3];
+                    cl[q][i] = v.view_proj[4 * i] * w[0] + v.view_proj[4 * i + 1] * w[1] + v.view_proj[4 * i + 2] * w[2] + v.view_proj[4 * i + 3];
+                }
+            float z = 0;
+            if (!rt_emit::probe_hits(cl[0], cl[1], cl[2], static_cast<float>(points[k].first), static_cast<float>(points[k].second), v.width, v.height, &z)) continue;
+            S.probe_hits[k]++;
+            logf("vk: rt emit: probe frame=%llu point=%d,%d prog=%016llx verdict=%s%s%s tris=%u tri=%zu island=%u/%u z=%.5f inst=%d blend=%d src=%d dst=%d dw=%d%s",
+                 static_cast<unsigned long long>(frame), points[k].first, points[k].second, static_cast<unsigned long long>(p.key), kVerdicts[verdict], pg.read ? " fam=" : "",
+                 pg.read ? pg.e.family.c_str() : "", static_cast<unsigned>(d.count / 3), t, island_of[t], islands, static_cast<double>(z), d.instances, (s.color.blend_en & 1) ? 1 : 0,
+                 static_cast<int>(s.blend[0].src_rgb), static_cast<int>(s.blend[0].dst_rgb), s.ds.dw ? 1 : 0, pg.read && pg.e.verdict == re::Verdict::kRefused ? " (refused)" : "");
+        }
+    }
+}
+
 /// A draw of a program the analysis refused, judged dark or did not read, told when it is within kNearMetres of the camera (S.mu held)
 void near_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, const Stage& fs, const Program_& pg, int verdict, uint64_t frame) {
     S.nearby.begin(frame);
@@ -359,7 +412,12 @@ LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out, unsigned accept)
     const bool solid = pg.e.cls == re::Cls::kSolid && pg.e.dep == re::Dep::kSolid, view = pg.e.cls == re::Cls::kPixel && pg.e.dep == re::Dep::kView,
                residue = pg.e.cls == re::Cls::kResidue && pg.e.dep == re::Dep::kSolid;
     if (!((solid && (accept & kGlowSolid)) || (view && (accept & kGlowView)) || (residue && (accept & kGlowResidue)))) return LitAnswer::kNo;
-    const re::Folded f = fold_for(s, *fs, pg.e);
+    const re::WordReader words = [&](uint32_t block, uint32_t word, uint32_t* bits) {
+        if (block >= fs->info.constant_buffer_used_sizes.size() || !(fs->info.constant_buffer_mask & (1u << block)) || (word + 1) * 4 > fs->info.constant_buffer_used_sizes[block]) return false;
+        *bits = stage_cbuf_word(s, *fs, block, word * 4);
+        return true;
+    };
+    const re::Folded f = re::fold_bound(pg.e, words);   // (an upper bound: what depends on the pixel is taken as its largest, not as a function of ones)
     out = {};
     for (int c = 0; c < 3; c++) out.rgb[c] = f.v[c];
     out.exact = f.exact, out.shape = pg.e.shape, out.cls = re::cls_text(pg.e.cls), out.dep = re::dep_text(pg.e.dep);
@@ -368,6 +426,24 @@ LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out, unsigned accept)
 }
 
 /// The draw's vertices in the model's space (no matrix), up to kSamples of the index range, evenly, three floats each; false: not an indexed draw with a position stream
+uint64_t geometry_key(const NvnState& s, const DrawArgs& d) {
+    if (d.mesh || !d.indexed || d.count < 3 || (d.itype != 1 && d.itype != 2) || s.nvattr < 1 || !d.ibuf) return 0;
+    const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[0]);
+    if (a.fmt != NVN_FORMAT_RGB32F && a.fmt != NVN_FORMAT_RGBA16F) return 0;
+    const uint32_t stream = a.stream & 15;
+    const nvn_p_bind_buf& object = s.ubo[0][1];
+    float block[19];
+    if (!object.addr || object.size < sizeof block || !ub_read(object.addr, block, sizeof block)) return 0;
+    uint64_t k = rt_emit::mix_key(d.ibuf, static_cast<uint64_t>(d.count) << 32 | static_cast<uint32_t>(d.base_vertex), s.vbuf[stream].address);
+    k = rt_emit::mix_key(k, a.offset | static_cast<uint64_t>(s.vstream[stream].stride) << 32, (s.poly.front ? 1u : 0u) | static_cast<uint64_t>(d.itype) << 4);
+    for (int i = 0; i < 19; i += 3) {
+        uint32_t w[3] = {0, 0, 0};
+        std::memcpy(w, block + i, sizeof(float) * (i + 3 <= 19 ? 3 : 1));
+        k = rt_emit::mix_key(k, static_cast<uint64_t>(w[0]) << 32 | w[1], w[2]);
+    }
+    return k ? k : 1;
+}
+
 static bool model_points_of(const NvnState& s, const DrawArgs& d, std::vector<float>& out) {
     out.clear();
     if (d.mesh || !d.indexed || d.count < 3 || (d.itype != 1 && d.itype != 2) || s.nvattr < 1 || !d.ibuf) return false;
@@ -502,6 +578,7 @@ void draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTarg
     if (S.programs_told.insert(p.key).second) S.report.programs++, S.report.verdicts[verdict]++;
     const bool emits = pg.read && pg.e.verdict == re::Verdict::kEmits, unlit = pg.read && pg.e.verdict == re::Verdict::kUnlit;
     S.nearby.begin(frame);
+    probe_note(S, s, p, d, pg, verdict, frame);
     if (d.instances > 1 && (s.color.blend_en & 1) && !d.mesh) records_note(S, s, p, d, frame);   // (instanced from storage blocks: the first records, for a later decoding)
     if (!emits && !unlit) return near_note(S, s, p, d, *fs, pg, verdict, frame);
     const re::Folded f = fold_for(s, *fs, pg.e);

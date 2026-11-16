@@ -700,6 +700,19 @@ wall lanterns have spot lamps of 16.5 with that hue; the bulbs next to them show
     through walls (the camera's ray through a pixel that passes within 5 pixels of the light), orange for a bulb, cyan for a pane, magenta for a glass, white for a game lamp,
     4 times as bright as the picture's unit. A lantern with no mark has no light; a mark away from its lantern says where the light sits. The marks follow `RX_VK_RT_SHOW_LAMPS`.
 
+**Islands.** A draw is split into islands before its lights are made: triangles that share a vertex place (to a millimetre) are one island, each island its own shape with its own
+surface, bounds and light (`rt_emit_islands.h`). The door's four lattice lanterns are one batched draw of program `a1c74226a51fb7ce` (one instance under three lanterns of 80, 62 and 64
+triangles): one draw, one light for each lantern. An island of 1024 triangles or fewer; a draw of 4096 or fewer; 64 islands. A draw's islands are kept by its geometry's key (its index
+range, position stream, winding and object block), so a static draw's triangles are read once; the cache goes with the area.
+
+**What lights the glass (the lantern glass `a1c74226a51fb7ce`, the door's panes `f76f461080f8dc36`)**, read from their SPIR-V (`work/rt/research/emitters3-notebook.md`): the colour they
+store is `lit + emission`, `emission = c5[32..34] * c5[106] * c6[225] * (a rim factor of the normal and the view: (c5[73] + |N.V|^c5[72]) [* c5[74]], clamped to 1 in the glass) * (a
+texture)`, where `c5[106]` is the draw's intensity and `c6[225]`, a word of the light block, the frame's scale of the emission. The analysis counted every word of the light block as a light's
+source, 0 with the lights off, so it called both programs `none`; a lit program that is `none` is now read again with the product `c5[106] * c6[225]` kept (`rt_emit_spirv.h`; the
+second reading stands only if it finds an emission, so no other program changes: 45 of the cache's 46,412 fragment stages go from `none` to `emits`). Their class is `pixel` with
+dependence `view` (the rim), folded as an upper bound (`fold_bound`: a factor of the pixel is its largest, the rim `c5[73] + 1` clamped where the program clamps it, a texture 1 or, under a
+negation (`1 - t.a`), 0). The light is the glass's: its strength is that emission, `RX_VK_RT_PANE_SHARE` standing for the texture's mean.
+
 **The glass.** A closed glowing object (the normals of its triangles cancel; area from 0.02 m2, bounds within 1.5 m; the fairy's four programs are never one) is a
 lantern's glass: **one sphere light at the centre of its bounds with the bounds' radius**, colour `C = L A / (4 R^2)` (the far field `L A / 4` of the sphere of its area, kept
 whatever `R`, at most `pi L`), `L` the folded colour times `RX_VK_RT_PANE_SHARE`. A **bulb whose centre lies inside** the glass's bounds (5 cm slack) is the same lantern: its
@@ -802,6 +815,12 @@ draw's own words, a texture channel taken as 1 (`assumed`: the texture channels,
 whose words put E at 0 is not told. An unlit draw is told when it blends or its folded colour exceeds 1. `fam` is the class and its parts (`tbl` a colour table,
 `vtx` vertex colour, `m<n>` masks, `c<n>` colour textures, `x<n>` other textures, `point`, `gate`). At most 400 lines a read frame, then the count goes on. The `summary`: the
 programs read by verdict (`emits` and the others), the draws, the distinct emitters, those that are `solid`, and the emitters by family.
+
+**The draws under picture points.** `RX_VK_RT_EMIT_PROBE="x,y;x,y;..."` (up to 8 points, pixels of the scene's colour, x right, y down) names the draws under each: every scene draw that is
+an indexed triangle list with a position stream has its triangles projected with the frame's view-projection, and a point in one is told, at most 8 hits a point and read frame:
+`vk: rt emit: probe frame=<f> point=<x>,<y> prog=<key> verdict=<verdict> fam=<family> tris=<n> tri=<i> island=<k>/<n> z=<clip depth> inst=<n> blend=<0|1> src= dst= dw=` (the
+smallest `z` is the nearest, unless a blended draw lies over it; `island` is the connected group of triangles, by vertex places to a millimetre, that the triangle belongs to: the
+lights' islands). A draw that is not such a list (skinned, instanced, mesh) cannot be projected here. `rt_emit_near.h` `probe_hits`.
 
 **The draws it cannot use.** A draw within 15 m of the camera whose program the analysis *refused* (its reason and the opcode), judged dark (`none`: with every light off its
 colour is 0; `literal`) or did not read (`unread`: its code is not in the program cache's file) is told once a read frame for a place, at most 4 a program with a place and 2 with

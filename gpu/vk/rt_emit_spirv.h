@@ -181,7 +181,46 @@ struct Dark {
         return v && (v[3] == rr::detail::kUniform || v[3] == rr::detail::kStorage) && (v[3] == rr::detail::kStorage || m.name_of(var) == light_block);
     }
 
+    /// A product of the light block's word 225 and the material block's word 106 (the draw's emission intensity): `c5[106] * c6[225]`. The lit programs with
+    /// an emissive texture multiply it with that product (the lantern glass a1c74226a51fb7ce: `v5266 = c6.f[225u] * c5.f[106u]`, the door's panes f76f461080f8dc36:
+    /// `v7355 = c5.f[106u] * c6.f[225u]`, stored as `emissive * that + lit`): the frame's scale of the emission, a word of the draw like c5[106], not a light's source. Treated as 0
+    /// with the lights off it made every such glass `none`. The same word elsewhere (a lit term's scale: the shadowed sun, the ambient) stays a source, and one load serves all its
+    /// uses: so it is the PRODUCT that is exempt (its mask is 0, and emit_find seeds the lifter's memo with c6[225] * c5[106] for it). The value of c6[225] is read from the draw with
+    /// the other words (block 6)
+    std::unordered_set<uint32_t> scale_products;
+    bool exempt = false;   // (the retry's: emit_find looks for scale products only when a first reading found no emission)
+    /// The scalar word a load reads from a constant block's variable: false when it is not one (the variable's name in `block`)
+    bool load_word(uint32_t id, std::string* block, uint32_t* word) const {
+        const int32_t d = m.def_of(id);
+        if (d < 0 || m.op(static_cast<uint32_t>(d)) != rd::OpLoad) return false;
+        const int32_t c = m.def_of(m.a(static_cast<uint32_t>(d))[3]);
+        if (c < 0) return false;
+        const uint32_t ci = static_cast<uint32_t>(c), code = m.op(ci);
+        if ((code != rd::OpAccessChain && code != rd::OpInBoundsAccessChain) || m.len(ci) != 6) return false;
+        const uint32_t* a = m.a(ci);
+        const auto k = m.value.find(a[5]);
+        const auto res = m.type.find(a[1]);
+        if (k == m.value.end() || res == m.type.end() || res->second.op != rd::OpTypePointer || m.lanes(res->second.y) != 1) return false;
+        *block = m.name_of(a[3]);
+        *word = k->second;
+        return true;
+    }
+    void find_scale_products() {
+        for (uint32_t i = cfg.first; i < cfg.end; i++) {
+            if (m.op(i) != OpFMul || m.len(i) != 5) continue;
+            const uint32_t* a = m.a(i);
+            for (int side = 0; side < 2; side++) {
+                std::string scale, intensity;
+                uint32_t sw = 0, iw = 0;
+                if (load_word(a[3 + side], &scale, &sw) && load_word(a[4 - side], &intensity, &iw) && scale == light_block && sw == kEmissionScaleWord &&
+                    intensity == "c" + std::to_string(kMaterialBlock) && iw == 106)
+                    scale_products.insert(a[2]);
+            }
+        }
+    }
+
     void run() {
+        if (exempt) find_scale_products();
         for (uint32_t i = cfg.first; i < cfg.end; i++) {
             const uint32_t code = m.op(i);
             const uint32_t* a = m.a(i);
@@ -197,7 +236,7 @@ struct Dark {
                 if (light_pointer(a[3])) mask = fm;
                 break;
             case OpFAdd: case OpFSub: mask = get(a[3]) & get(a[4]); break;
-            case OpFMul: mask = get(a[3]) | get(a[4]); break;
+            case OpFMul: mask = scale_products.count(id) ? 0 : get(a[3]) | get(a[4]); break;
             case OpFDiv: case OpFNegate: case OpBitcast: case rd::OpCopyObject: mask = get(a[3]); break;
             case OpSelect: mask = get(a[4]) & get(a[5]); break;
             case rd::OpCompositeConstruct: mask = construct(a, n); break;
@@ -235,6 +274,7 @@ struct Dark {
 struct Simplify {
     Ctx& ctx;
     std::unordered_map<uint32_t, uint32_t> memo;
+    uint32_t work = 400000;   // (nodes the same-condition substitution may visit in all: it is quadratic on a tree of many selects)
     explicit Simplify(Ctx& c) : ctx(c) {}
     rr::detail::Pool& P() { return ctx.pool; }
     bool zero(uint32_t x) {
@@ -263,6 +303,31 @@ struct Simplify {
         const Node& hi = P().n[m];
         return big(hi.a, -1.0f) ? hi.b : big(hi.b, -1.0f) ? hi.a : kNone;
     }
+    /// whether a select of condition `cond` stands within `depth` operations below node i
+    bool inner(uint32_t i, uint32_t cond, int depth) {
+        if (i == kNone || depth < 0) return false;
+        const Node& n = P().n[i];
+        if (n.kind != Kind::kOp) return false;
+        if (n.op == Op::kSelect && n.a == cond) return true;
+        return inner(n.a, cond, depth - 1) || inner(n.b, cond, depth - 1) || inner(n.c, cond, depth - 1);
+    }
+    /// node i with every select of condition `cond` replaced by its arm for `value`
+    uint32_t subst(uint32_t i, uint32_t cond, bool value, std::unordered_map<uint32_t, uint32_t>& memo, int depth = 0) {
+        if (i == kNone || depth > 1400 || work == 0) return i;
+        const auto k = memo.find(i);
+        if (k != memo.end()) return k->second;
+        work--;
+        const Node n = P().n[i];
+        uint32_t out = i;
+        if (n.kind == Kind::kOp) {
+            if (n.op == Op::kSelect && n.a == cond) out = subst(value ? n.b : n.c, cond, value, memo, depth + 1);
+            else {
+                const uint32_t a = subst(n.a, cond, value, memo, depth + 1), b = subst(n.b, cond, value, memo, depth + 1), c = subst(n.c, cond, value, memo, depth + 1);
+                if (a != n.a || b != n.b || c != n.c) out = build(n.op, a, b, c, n.bits);
+            }
+        }
+        return memo[i] = out;
+    }
     uint32_t build(Op op, uint32_t a, uint32_t b, uint32_t c, uint8_t bits) {
         switch (op) {
         case Op::kAdd: if (zero(a)) return b; if (zero(b)) return a; break;
@@ -276,6 +341,12 @@ struct Simplify {
             if (zero(c)) return build(Op::kMul, a, b, kNone, 0);
             break;
         case Op::kSelect: {
+            // (select(c, x + select(c, 0, 1), x): inside the arm the same condition is known, so the inner select is its arm, and the two arms are one: the door's panes f76f461080f8dc36)
+            if (b != c && work > 0 && (inner(b, a, 3) || inner(c, a, 3))) {
+                std::unordered_map<uint32_t, uint32_t> m1, m2;
+                const uint32_t tb = subst(b, a, true, m1), tc = subst(c, a, false, m2);
+                if (tb == tc) return tb;
+            }
             const Node& q = P().n[a];
             if (q.kind == Kind::kOp && q.op == Op::kIsNan && zero(b) && (q.a == c || unclamped(c) == q.a)) return q.a;
             if (q.kind == Kind::kOp && q.op == Op::kIsNan && zero(c) && q.a == b) return b;
@@ -291,7 +362,7 @@ struct Simplify {
 
 /// Reads a fragment program's emission (the file's comment). `vert` may be null. Returns the verdict; out.why and out.fail say what stopped it
 /// when it is kRefused.
-inline Verdict emit_find(const uint32_t* frag, size_t frag_words, const uint32_t* vert, size_t vert_words, Emission& out) {
+inline Verdict emit_find_impl(const uint32_t* frag, size_t frag_words, const uint32_t* vert, size_t vert_words, Emission& out, bool exempt) {
     const bool want_map = out.roles.keep_map;   // (a checker's: which node each module id and lane was lifted to, Roles::id_map)
     out = Emission();
     out.roles.keep_map = want_map;
@@ -318,6 +389,7 @@ inline Verdict emit_find(const uint32_t* frag, size_t frag_words, const uint32_t
     detail::Dark dark(fm, fc);
     const std::string cap = detail::find_light_block(fm, fc);
     if (!cap.empty()) dark.light_block = cap;
+    dark.exempt = exempt;
     out.light_block = cap;
     for (uint32_t b = 0; b < fc.b.size(); b++) {
         if (fc.b[b].merge_op != detail::rd::OpLoopMerge) continue;
@@ -354,6 +426,13 @@ inline Verdict emit_find(const uint32_t* frag, size_t frag_words, const uint32_t
             out.zero_ids++;
             for (uint32_t lane = 0; lane < 4; lane++)
                 if (dark.z[id] >> lane & 1) fl.memo[static_cast<uint64_t>(id) << 3 | lane] = ctx.pool.lit(0);
+        }
+        // (the emission's own scale c6[225] * c5[106]: the product stands as it is, its factor c6[225] being 0 elsewhere)
+        for (const uint32_t id : dark.scale_products) {
+            Node w6, w5;
+            w6.kind = Kind::kConst, w6.block = static_cast<uint16_t>(std::atoi(dark.light_block.c_str() + 1)), w6.word = kEmissionScaleWord;
+            w5.kind = Kind::kConst, w5.block = kMaterialBlock, w5.word = 106;
+            fl.memo[static_cast<uint64_t>(id) << 3] = ctx.pool.op(Op::kMul, ctx.pool.put(w6), ctx.pool.put(w5));
         }
         // (an accumulator that starts from something that is not 0 (a visibility, a transmittance that starts at 1) is that in the dark: the value
         // it starts from, lifted, stands for its header phi, for what the loop's body hands on and for the phis that merge it after the loop)
@@ -422,6 +501,19 @@ inline Verdict emit_find(const uint32_t* frag, size_t frag_words, const uint32_t
     out.verdict = !out.lit ? Verdict::kUnlit : zero ? Verdict::kNone : leafless ? Verdict::kLiteral : Verdict::kEmits;
     if (out.verdict == Verdict::kEmits) out.cls = !out.gated ? Cls::kResidue : out.dep == Dep::kSolid ? Cls::kSolid : Cls::kPixel;
     out.family = family_name(out);
+    return out.verdict;
+}
+
+/// The reading of a program's emission. A lit program whose colour is 0 with every light off is read again with the emission's own scale `c5[106] * c6[225]` kept (Dark::scale_products):
+/// the lantern glass and the door's panes multiply their emissive texture by it, and are `none` without. The second reading stands only when it finds an emission (a program
+/// that the retry refuses, or finds nothing in, keeps its first verdict: the same word scales lit terms too, whose cones the lifting may not know)
+inline Verdict emit_find(const uint32_t* frag, size_t frag_words, const uint32_t* vert, size_t vert_words, Emission& out) {
+    const Verdict first = emit_find_impl(frag, frag_words, vert, vert_words, out, false);
+    if (first != Verdict::kNone) return first;
+    Emission retry;
+    retry.roles.keep_map = out.roles.keep_map;
+    if (emit_find_impl(frag, frag_words, vert, vert_words, retry, true) != Verdict::kEmits) return first;
+    out = std::move(retry);
     return out.verdict;
 }
 

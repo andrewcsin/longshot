@@ -30,8 +30,9 @@
 //   RX_VK_RT_LAMPS_MASK=<n>        the rays' instance mask (151, as the reflections': vk_rt.h's kOpaque | kCutout | kSkinned |
 //                                  kFoliage | kCaster; the cut classes (kCutout, kFoliage, kCascade) are taken out where the device has no
 //                                  opacity micromaps, as for the sun's and the reflections' rays: a cut card would shadow whole)
-//   RX_VK_RT_LAMPS_CUTS=1          a test, for such a device: the cut classes stay in the mask. The characters cast then (their programs
-//                                  discard, so the scene has them as kCutout), and a cut card shadows whole
+//   RX_VK_RT_LAMPS_CUTS=1          a test, for such a device: the cut classes stay in the mask. What the scene has as cut-outs casts then
+//                                  (the characters' hair and straps, the lanterns' housings, banners, fences: their bodies are kSkinned
+//                                  and cast either way), and a cut card shadows whole
 //   RX_VK_RT_LAMPS_FAIRY=<0|1|2>   the fairy that follows the player (record type 100) is shadowed too (0): her light stays the game's
 //                                  own, unshadowed, as every volume-shaped light's (types above 100); shadowed, she puts the shadows of
 //                                  everything around the player over the lanterns' own. 2, a test: her light is off where the patch is

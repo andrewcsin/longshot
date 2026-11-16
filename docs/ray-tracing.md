@@ -620,8 +620,8 @@ reflections' (opaque, cut-out, skinned, foliage, the world outside the view); th
 micromaps. Nothing is traced for a draw that is not into the scene's colour, and with the Ray tracing: show row Off the answer is 1.
 
 Switches: `RX_VK_RT_LAMPS_BIAS`, `_BIAS_VIEW`, `_BIAS_RAY`, `_BIAS_MAX`, `_STOP`, `_STOP_SHARE`, `_LENGTH`, `_MASK`; `RX_VK_RT_LAMPS_CUTS=1` (a test, for a
-device with no opacity micromaps: the cut classes stay in the rays' mask, so the characters cast, whose programs discard and which the scene
-therefore has as cut-outs, and a cut card shadows whole); `RX_VK_RT_LAMPS_FAIRY=<0|1|2>` (0: the fairy that follows the player keeps the game's own
+device with no opacity micromaps: the cut classes stay in the rays' mask, so what the scene has as cut-outs casts too (the characters' hair and
+straps, the lanterns' housings, banners, fences; the characters' bodies are skinned instances and cast either way), and a cut card shadows whole); `RX_VK_RT_LAMPS_FAIRY=<0|1|2>` (0: the fairy that follows the player keeps the game's own
 unshadowed light, as the volume-shaped lights do; 1: she is shadowed too; she is left out by default because a light that follows the player puts the
 shadows of everything around the player over the lanterns' own; 2, a test: her light is off where the patch is, to judge the other lamps' shadows
 without it); `RX_VK_RT_LAMPS_FORCE=<0-1>`

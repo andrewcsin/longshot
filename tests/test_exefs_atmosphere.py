@@ -8,12 +8,13 @@ mod of its own, its patch files right in it, named by its path as any mod; host/
   - pack/atmosphere/exefs_patches/fps (an .ips, a .pchtxt and a readme) is a mod beside an ordinary one, and its
     patch files are the two patches; a folder there without patch files, and patch files in a folder not named
     exefs_patches, are not mods; the name's case does not matter; '-' and '_' still switch a set off;
-  - longshot_mods.txt orders and switches it like any mod;
+  - mods.json orders and switches it like any mod (its id local/<its path>);
   - collect() reads its files and builds them in (on a made-up main), and exefs_patches.txt has its line under its
     name, as host/mods.c looks it up.
 
 python -I -B tests/test_exefs_atmosphere.py
 """
+import json
 import os
 import sys
 import tempfile
@@ -65,8 +66,9 @@ class Atmosphere(unittest.TestCase):
         self.assertFalse(ep.patch_set(str(self.mods / "other/patches/x")))
 
     def test_ordered_and_switched(self):
-        state = self.game / "longshot_mods.txt"
-        state.write_text("on plain\noff %s\n" % SET, encoding="utf-8")
+        state = self.game / "mods.json"
+        state.write_text(json.dumps({"mods": [{"id": "local/plain", "enabled": True}, {"id": "local/" + SET, "enabled": False}]}),
+                         encoding="utf-8")
         order = ep.ordered(ep.find_mods(str(self.mods)), str(state))
         self.assertEqual([(n, on) for n, _, on in order],
                          [("plain", True), (SET, False), ("Upper/ATMOSPHERE/EXEFS_PATCHES/Cap", True)])

@@ -172,7 +172,8 @@ def ips(words, data=(), reverse=False):
 
 
 def game_folder(tmp, name, mods, state=""):
-    """a game folder with these mods ({folder: patch file's bytes}) and this longshot_mods.txt"""
+    """a game folder with these mods ({folder: patch file's bytes}) and this order ("on <name>" / "off <name>" lines),
+    written as its mods.json"""
     game = os.path.join(tmp, name)
     for mod, data in mods.items():
         d = os.path.join(game, "mods", mod, "exefs")
@@ -180,8 +181,9 @@ def game_folder(tmp, name, mods, state=""):
         with open(os.path.join(d, BID.upper() + ".ips"), "wb") as f:
             f.write(data)
     if state:
-        with open(os.path.join(game, "longshot_mods.txt"), "w", encoding="utf-8") as f:
-            f.write(state)
+        lines = [line.split(" ", 1) for line in state.splitlines()]
+        with open(os.path.join(game, "mods.json"), "w", encoding="utf-8") as f:
+            json.dump({"mods": [{"id": "local/" + name, "enabled": how == "on"} for how, name in lines]}, f)
     return game
 
 

@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: p
 from srccut import block   # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
-RUN_ALL_SKIP = {"win32": "the posix layer's file functions", "darwin": "the posix layer's file functions"}
+RUN_ALL_SKIP = {"windows": "the posix layer's file functions"}
 
 ROOT = Path(__file__).resolve().parents[1]
 

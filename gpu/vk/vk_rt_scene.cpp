@@ -276,6 +276,11 @@ struct Note {
     TerrainPush t;           // (a terrain patch's: all but the addresses)
     uint32_t tex = 0;        // (and its height texture's handle, its strip's restart index)
     uint32_t restart = 0;
+    // (a note kept past its draw (the static shadow map's, carried): memory_generation and the frame when noted. Its streams
+    // written since may hold other geometry (another area's, after a teleport): scene_tlas checks before it builds from them)
+    bool checked = false;
+    uint32_t noted = 0;
+    uint64_t noted_frame = 0;
 };
 
 /// A static model the camera's pass drew, kept for the frames it does not: a caster out of view (scene_tlas)
@@ -422,6 +427,7 @@ struct State {
     // (the casters of the game's static sun shadow map: what it draws into its 12288 x 12288 depth target when an area loads,
     // kept for the area: scene_note_draw)
     std::vector<Note> statics;
+    std::vector<size_t> statics_gone;   // (statics whose memory was written since noted: erased before the next frame's pass)
     std::unordered_set<uint64_t> static_keys;
     uint64_t static_frame = 0;   // (the frame of the last such draw: a new batch after a pause is another area's)
     uint64_t static_left[R_COUNT]{}, static_draws = 0, static_mesh = 0;   // (the batch's draws: all, mesh draws, left out by reason)
@@ -597,6 +603,11 @@ struct State {
     uint64_t st_masks[3]{};   // (instances placed: opaque, cutout, skinned)
     uint64_t st_offview = 0;  // (and those only a sun cascade drew: outside the camera's view)
     uint64_t st_carried = 0;  // (draws carried from the frame before)
+    uint64_t st_stale = 0;    // (kept notes let go: their streams written since noted, since the start)
+    uint32_t gone_last = 0;   // (and in the frame before)
+    uint64_t gap_from = 0;    // (the camera's last scene before the latest frames with none (a loading screen; the static
+                              // shadow map's draws may come in them): what was noted by then is the area before's)
+    uint64_t scene_frame = 0; // (the last frame the camera's scene was drawn in)
     uint64_t st_mat[7]{};     // (materials: lit draws asked, known, no textures, held off, looked up, means asked, means taken)
     uint64_t st_reasons[R_COUNT]{};
     uint64_t st_cascade_left[R_COUNT]{};              // (draws of the sun's cascades left out, by reason: casters the rays lack)
@@ -2061,7 +2072,7 @@ void begin_frame(State& S, uint64_t frame) {
     if (frame == S.frame + 1) S.carried = std::move(S.late);
     else S.carried.clear();
     // (frames with no scene between: a loading screen, another area, whose models stand at the same coordinates)
-    if (frame != S.frame + 1) S.remembered.clear(), S.skin_notes.clear();
+    if (frame != S.frame + 1) S.remembered.clear(), S.skin_notes.clear(), S.gap_from = S.scene_frame;
     S.late.clear(), S.geos.clear(), S.cam_block = 0, S.cascade_blocks.clear();
     S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.mesh_pending = false, S.omm_arena_used = 0;
     S.xfb_used = 0;
@@ -2409,6 +2420,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     std::lock_guard lk(S.mu);
     const uint64_t frame = texture_frame_no();
     if (S.frame != frame) begin_frame(S, frame);
+    if (scene) S.scene_frame = frame;
     // (the notes' own CPU time, for the status line: one frame in sixteen is timed, with the replay's cheap clock)
     struct NoteTimed {
         State& S;
@@ -2436,7 +2448,10 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
             for (uint32_t v : w) h = mix(h, v);
             h = mix(h, x.tex);
         }
-        if (S.statics.size() < 30000 && S.static_keys.insert(h).second) S.statics.push_back(x);
+        if (S.statics.size() < 30000 && S.static_keys.insert(h).second) {
+            S.statics.push_back(x);
+            S.statics.back().checked = true, S.statics.back().noted = memory_generation(), S.statics.back().noted_frame = frame;
+        }
     };
     // (what is blended over the scene is not the solid world, though it writes depth: the water's surface (6aec94b96e0e8953),
     // drawn after the lighting, would be carried as a lid over what lies under it)
@@ -2455,7 +2470,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         // Link's house, a cliff's across Kakariko's terraces). Kept until the next batch: another area's)
         if (frame > S.static_frame + 30 && !S.statics.empty()) {
             logf("vk: rt scene: the static shadow map is drawn again: %zu casters of the area before let go", S.statics.size());
-            S.statics.clear(), S.static_keys.clear();
+            S.statics.clear(), S.static_keys.clear(), S.statics_gone.clear();
             std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0;
             for (const uint64_t key : S.static_mesh_keys) {
                 const auto it = S.meshes.find(key);
@@ -2700,6 +2715,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
             if (!ub_read(n.k.bones, n.palette.data(), n.palette.size())) return;
         }
         n.late = true;
+        n.checked = true, n.noted = memory_generation(), n.noted_frame = frame;
         S.late.push_back(std::move(n));
         return leave(R_TAKEN);
     }
@@ -2841,10 +2857,61 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     std::vector<uint8_t> palette_now;
     const size_t own = S.notes.size();
     const size_t carried = S.carried.size();
+    if (S.gone_last) {
+        static std::atomic<int> told{0};
+        if (told++ < 20)
+            logf("vk: rt scene: %u kept notes let go in a frame, their streams written since noted (%llu since the start; %zu statics left)",
+                 S.gone_last, (unsigned long long)S.st_stale, S.statics.size() - S.statics_gone.size());
+        S.gone_last = 0;
+    }
+    if (!S.statics_gone.empty()) {   // (found last frame; statics are only added after, so their places stand)
+        std::sort(S.statics_gone.begin(), S.statics_gone.end());
+        S.statics_gone.erase(std::unique(S.statics_gone.begin(), S.statics_gone.end()), S.statics_gone.end());
+        for (size_t i = S.statics_gone.size(); i-- > 0;)
+            if (S.statics_gone[i] < S.statics.size()) S.statics.erase(S.statics.begin() + (ptrdiff_t)S.statics_gone[i]);
+        S.statics_gone.clear();
+    }
     for (size_t at = 0; at < own + carried + S.statics.size(); at++) {
         const Note& n = at < own ? S.notes[at] : at < own + carried ? S.carried[at - own] : S.statics[at - own - carried];
         const Geo& g = n.g;
         const uint64_t unit = (uint64_t)1 << g.itype, ibytes = (uint64_t)g.count * unit;
+        // (a note not drawn this frame whose vertex or index stream was written since it was noted may hold other geometry
+        // there now (after a teleport, the next area's). Built from it, the index stream's words would be read as indices past
+        // the vertices: a GPU fault (device lost, 11-16: Kokiri's static shadow map's 3560 casters in the Market's first frame).
+        // Noted before a loading screen: let go. Noted since (the area's own, its streams written as it streams in): its
+        // indices read here first, and let go when one reaches past its vertices or they do not read. A static one is erased)
+        if (at >= own && n.checked && (memory_written_since(guest_of(g.vbuf), g.vsize, n.noted) || memory_written_since(guest_of(g.ibuf), ibytes, n.noted))) {
+            const bool before_gap = n.noted_frame <= S.gap_from;
+            bool bad = before_gap || n.terrain || n.skinned || !g.stride || g.count <= 0;
+            uint64_t top = 0, verts = g.stride ? g.vsize / g.stride : 0;
+            bool read = false;
+            if (!bad) {
+                std::vector<uint8_t> words((size_t)g.count << g.itype);
+                read = ub_read(g.ibuf, words.data(), words.size());
+                for (int32_t i = 0; read && i < g.count; i++) {
+                    uint32_t v = 0;
+                    std::memcpy(&v, words.data() + ((size_t)i << g.itype), (size_t)1 << g.itype);
+                    top = std::max<uint64_t>(top, (uint64_t)v + (uint64_t)(int64_t)g.base_vertex);
+                }
+                bad = !read || top >= verts;
+            }
+            if (bad) {
+                if (at >= own + carried) S.statics_gone.push_back(at - own - carried);
+                S.st_stale++, S.gone_last++;
+                static std::atomic<int> told{0};
+                if (told++ < 8)
+                    logf("vk: rt scene: a %s note's streams were written since it was noted: let go (program %016llx, %d indices; %s)",
+                         at >= own + carried ? "static shadow map" : "carried", (unsigned long long)n.program, g.count,
+                         before_gap ? "noted before a loading screen"
+                         : !read    ? "they do not read"
+                                    : "the largest index there now past its vertices");
+                if (!before_gap && read && told <= 8)
+                    logf("vk: rt scene:   (the largest index %llu, the vertices %llu)", (unsigned long long)top, (unsigned long long)verts);
+                continue;
+            }
+            // (its indices stand within its vertices: it may be built again from them; not read again until written again)
+            if (at >= own + carried) S.statics[at - own - carried].noted = memory_generation();
+        }
         if (at >= own && at < own + carried) {
             if (S.geos.count(GeoHash{}(g))) continue;   // (drawn in time this frame)
             S.st_carried++;

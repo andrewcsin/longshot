@@ -53,16 +53,20 @@ bool prebake_needed(uint32_t, uint32_t) { return resized; }
 void draw_startup(ui::Ctx&) { calls += "s"; }
 void draw_menu(ui::Ctx&) { calls += "m"; }
 void draw_fps(ui::Ctx&, bool under_banner) { calls += under_banner ? "F" : "f"; }
+struct { bool on = false; bool active() const { return on; } } pilot_store;   // (the control bridge's overlay panel: its text set or not)
+bool fps_box_drawn = false;
+void draw_pilot_panel(ui::Ctx&) { calls += "P"; }
 ''' + fn + r'''
 int main() {
-    for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) for (bool can : {true, false}) {
+    for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) for (bool can : {true, false}) for (bool pilot : {false, true}) {
         opts.show_fps = fps;
+        pilot_store.on = pilot;
         open_now = menu;
         startup_on = startup;
         can_draw = can;
         calls.clear();
         menu_record(1, 2, 640, 360);
-        if (!startup && !fps && !menu) {   // (nothing shows: no ImGui frame at all, only the reaping; after a resize, one bake)
+        if (!startup && !fps && !menu && !pilot) {   // (nothing shows: no ImGui frame at all, only the reaping; after a resize, one bake)
             CHECK(calls == "i");
             calls.clear(), resized = true;
             menu_record(1, 2, 640, 360);
@@ -75,6 +79,7 @@ int main() {
         if (startup) want += "s";
         if (menu) want += "m";
         if (fps && !startup) want += menu ? "F" : "f";
+        if (pilot && !startup && !menu) want += "P";   // (the overlay panel: after the counter, never over the start-up screen or the open menu; a panel alone is drawn too)
         want += "dr";   // (the recorder boundary right before the recording)
         CHECK(calls == want);
     }

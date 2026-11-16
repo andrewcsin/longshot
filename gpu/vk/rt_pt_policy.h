@@ -65,6 +65,11 @@ struct Live {
     int hit = 1;               // (the hit's colour from the game's textures: 0 off, 1 on, 2 on without the one-texture guess; needs RX_VK_RT_HIT=1)
     int hit_steps = 128;
     float hit_lod = 0.0f;
+    // P4: the further bounces and the specular ray
+    int depth = 3;             // (the bounces a path may have: 1 is P3's one; 2 and more by a Russian roulette)
+    float rr_min = 0.1f;       // (the Russian roulette's least chance of a path going on, 0.02..1)
+    bool spec = true;          // (one ray for the highlight's sky and surfaces on the smooth surfaces)
+    float spec_rough = 0.4f;   // (the roughness below which a surface gets that ray)
     // the per-pixel reset: a pixel whose surface changed against the accumulated one starts again
     bool movers = true;        // (on: a pixel whose distance, normal or albedo changed restarts; its neighbours and a pixel whose game colour changed keep a short history)
     int move_keep = 8;         // (frames a neighbour of a mover, or a pixel whose game colour changed, keeps at most)
@@ -105,6 +110,10 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("hit"))) l.hit = std::min(std::max(std::atoi(v), 0), 2);
     else if ((v = value("hitsteps"))) l.hit_steps = std::min(std::max(std::atoi(v), 0), 128);
     else if ((v = value("hitlod"))) l.hit_lod = num(v, -4.0f, 8.0f, l.hit_lod);
+    else if ((v = value("depth"))) l.depth = std::min(std::max(std::atoi(v), 1), 8);
+    else if ((v = value("rrmin"))) l.rr_min = num(v, 0.02f, 1.0f, l.rr_min);
+    else if ((v = value("spec"))) l.spec = std::atoi(v) != 0;
+    else if ((v = value("specrough"))) l.spec_rough = num(v, 0.0f, 1.0f, l.spec_rough);
     else if ((v = value("movers"))) l.movers = std::atoi(v) != 0;
     else if ((v = value("movekeep"))) l.move_keep = std::min(std::max(std::atoi(v), 1), 1024);
     else if ((v = value("moveluma"))) l.move_luma = num(v, 0.01f, 100.0f, l.move_luma);
@@ -124,6 +133,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -221,7 +231,7 @@ enum : uint32_t {
     kCntLit,          // (full guide, sunlit, unshadowed, N.L over kLitMin: the calibration's pixels)
     kCntShadowed,     // (full guide, N.L over kLitMin, the sun's ray blocked)
     kCntWritten,      // (pixels the picture was written to)
-    kCntPaths,        // (rays traced: the sun's and the sky's)
+    kCntPaths,        // (rays traced: the sun's, the sky's and the lights' of the surface, the further bounces' and the specular rays; the bounce hits' sun and light rays are counted apart)
     kCntSkyHit,       // (the sky ray met something: the sky is not seen there)
     kCntFar3, kCntFar4,   // (depth over 0.999, over 0.9999: far pixels, where the sky's own pixels may be, though their depth is not 1)
     kCntLightRays = 20,   // (P2: the reservoir's shadow rays)
@@ -240,9 +250,14 @@ enum : uint32_t {
     kCntMoved = kCubeHistAt + kBins,           // (the per-pixel reset: pixels whose distance, normal or albedo changed against the accumulated ones: restarted)
     kCntNear,                                  // (pixels next to one that restarted a frame before: their history cut short)
     kCntLumaShort,                             // (pixels whose game colour's luminance changed: their history cut short)
+    kCntBounceMore,                            // (P4: rays of the second bounce on that met a surface)
+    kCntRouletteKilled,                        // (paths a Russian roulette ended)
+    kCntRouletteKept,                          // (paths it let go on: each of them a ray)
+    kCntSpecRays,                              // (the specular rays, on the smooth surfaces)
+    kCntSpecMet,                               // (of them, those that met a surface: the rest met the sky)
     kCntWords,
 };
-static_assert(kCntMoved == 608 && kCntWords == 611 && kCntWords <= 640, "the counters' words");
+static_assert(kCntMoved == 608 && kCntWords == 616 && kCntWords <= 640, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -285,7 +300,8 @@ struct Snapshot {
     int cands = 0;
     uint32_t game_lamps = 0, grid_lights = 0, di_aside = 0;   // (the game's lamps in the list, the grid's lights, the frames the lantern pass stood aside)
     bool grid = false, list = false;
-    bool bounce = false, hit_pipe = false, movers = false;
+    bool bounce = false, hit_pipe = false, movers = false, spec = false;
+    int depth = 1;
     const char* hit_why = "";
 };
 inline double mean_luma(const Counts& c, uint32_t sum_at, uint32_t n_at) { return c.w[n_at] ? static_cast<double>(c.w[sum_at]) / kLumaScale / c.w[n_at] : 0.0; }
@@ -326,6 +342,13 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
                       "; per-pixel reset %s: %u pixels restarted by a changed distance, normal or albedo, %u cut short beside one that restarted, %u cut short by a change of the game's own colour",
                       s.movers ? "on" : "off", c.w[kCntMoved], c.w[kCntNear], c.w[kCntLumaShort]);
+    at = static_cast<int>(std::strlen(buf));
+    if (at > 0 && static_cast<size_t>(at) < sizeof buf)
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "; paths of up to %d bounces: %u rays met a surface past the first, the roulette ended %u paths and let %u go on (%.1f %%), specular ray %s: %u rays, %u met a surface; about %.2f rays a covered pixel",
+                      s.depth, c.w[kCntBounceMore], c.w[kCntRouletteKilled], c.w[kCntRouletteKept],
+                      c.w[kCntRouletteKilled] + c.w[kCntRouletteKept] ? 100.0 * c.w[kCntRouletteKept] / (c.w[kCntRouletteKilled] + c.w[kCntRouletteKept]) : 0.0, s.spec ? "on" : "off", c.w[kCntSpecRays], c.w[kCntSpecMet],
+                      c.w[kCntWritten] ? static_cast<double>(c.w[kCntPaths] + c.w[kCntBounceSun] + c.w[kCntBounceLight]) / c.w[kCntWritten] : 0.0);
     return buf;
 }
 

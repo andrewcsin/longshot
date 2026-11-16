@@ -135,7 +135,8 @@ placement rule, characters in the cascades (they would be in twice). A small env
 cameras of its own is not a scene: nothing under 320 x 180 is, and mesh draws must have the scene's camera block.
 
 Builds are limited a frame (`RX_VK_RT_BUILD_TRIS`, 400000 triangles), so a new area fills over a few frames. Bottom
-levels unused for 900 frames, or past 768 MB, are let go. Every 600 presents the log has a status line
+levels unused for 900 frames, or past a budget, are let go: an eighth of the card's video memory, 768 MB for a card of 8 GB or
+less, at most 4096 MB (`RX_VK_RT_BLAS_MB` sets it; 2048 MB on 16 GB, where the market of Castle Town wants about 1200). Every 600 presents the log has a status line
 (`vk: rt scene: ... bottom levels ...`); the static shadow map's batch has one of its own. A logged frame
 (`RX_VK_RT_SCENE_LOG`, or the word `log` in the debug file) lists every placed instance, the remembered models and the
 skinned objects.

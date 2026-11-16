@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -77,16 +78,25 @@ inline float near_from(const char* text) {
 }
 
 /// RX_VK_RT_EMIT_PROBE="x,y;x,y;...": picture points (pixels of the scene's colour, x right, y down) whose draws the census names. At most 8 points
-inline std::vector<std::pair<int, int>> probes_from(const char* text) {
-    std::vector<std::pair<int, int>> out;
+/// A point is a pixel (`960,540`) or, when either number has a decimal point (`0.16,0.165`, as RX_VK_RT_HIT_PROBES gives them), a fraction of the scene's width and height
+struct Probe {
+    float x = 0, y = 0;
+    bool fraction = false;
+    float px(uint32_t width) const { return fraction ? x * static_cast<float>(width) : x; }
+    float py(uint32_t height) const { return fraction ? y * static_cast<float>(height) : y; }
+};
+inline std::vector<Probe> probes_from(const char* text) {
+    std::vector<Probe> out;
     while (text && *text && out.size() < 8) {
         char* end = nullptr;
-        const long x = std::strtol(text, &end, 10);
+        const double x = std::strtod(text, &end);
         if (end == text || *end != ',') break;
+        const bool dot_x = std::memchr(text, '.', static_cast<size_t>(end - text)) != nullptr;
         const char* second = end + 1;
-        const long y = std::strtol(second, &end, 10);
+        const double y = std::strtod(second, &end);
         if (end == second) break;
-        if (x >= 0 && y >= 0 && x < 16384 && y < 16384) out.emplace_back(static_cast<int>(x), static_cast<int>(y));
+        const bool fraction = dot_x || std::memchr(second, '.', static_cast<size_t>(end - second)) != nullptr;
+        if (fraction ? (x >= 0 && y >= 0 && x <= 1 && y <= 1) : (x >= 0 && y >= 0 && x < 16384 && y < 16384)) out.push_back({static_cast<float>(x), static_cast<float>(y), fraction});
         if (*end != ';') break;
         text = end + 1;
     }

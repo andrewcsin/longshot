@@ -86,7 +86,7 @@ def main():
 
     # 2b. the panes: a lit program whose emission is draw words and textures with nothing per pixel, switched by a draw word; the lit programs' origin added
     lit = function(census, "LitAnswer lit_of(")
-    need("pg.e.verdict != re::Verdict::kEmits" in lit and "pg.e.cls == re::Cls::kSolid && pg.e.dep == re::Dep::kSolid" in lit and "pg.e.cls == re::Cls::kPixel && pg.e.dep == re::Dep::kView" in lit and
+    need("pg.e.verdict != re::Verdict::kEmits" in lit and "pg.e.cls == re::Cls::kSolid && pg.e.dep == re::Dep::kSolid" in lit and "pg.e.cls == re::Cls::kPixel && (pg.e.dep == re::Dep::kView || front_only)" in lit and "rt_emit::front_only_screen(" in lit and
          "pg.e.cls == re::Cls::kResidue && pg.e.dep == re::Dep::kSolid" in lit and "constant_buffer_used_sizes[5]" in lit and "kReadsAFrame" in lit and "kReadsAFrame = 3" in census,
          "census: lit_of's program classes (solid; view; residue only on request), or its budget of reads a frame, changed")
     need("emit::lit_of(s, p, lit, accept & ~static_cast<uint32_t>(emit::kGlowFamily))" in function(part, "void pane_draw(") and "emit::glow_family_of(s, p, d, lit)" in function(part, "void pane_draw(") and 'getenv("RX_VK_RT_GLOW")' in part, "emitters: the glow classes are not the switch's")

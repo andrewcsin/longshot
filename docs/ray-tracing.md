@@ -824,6 +824,14 @@ clamped by `* c5[74]`: bright looked at head-on, dark at a grazing angle, the ga
   largest, so `c5[73] + |N.V|^c5[72]` is `c5[73] + 1`, a clamp above it keeps it), the texture taken as 1 and then `RX_VK_RT_PANE_SHARE` (0.5) times it, times the pane's area, as an area
   light facing outward along the pane's **own** normal (its winding by `s.poly.front`), never along the direction to the camera: a camera behind the pane gives the same light. A window
   of a texture that is a cube map of an interior, or a parallax room, would be taken by that texture's mean in the same way; no program read has one.
+- **A window whose program flips its normal for a back face** (Kakariko's lit lattice windows, `3be28542db4ee637`: a lit program, `pixel:vtx+m1+x2+gate`, emission `c5[32..34] * c5[106] * c6[225] * (1 - t.a) * (c5[73] +
+  |N.V|^c5[72])`, the same make as the Market's `f76f461080f8dc36`, `591ff526842d6e54`, `6aaa30c5e1ef7654`) was not a light at first: the analysis calls its dependence `screen`, because it reads the front-facing flag
+  (the normal is turned round for a back face; the rim takes the absolute value of `N.V`, so the flag changes no head-on value), and `RX_VK_RT_GLOW=view` takes class `pixel` with dependence `view` only. The rule that
+  admits it (`rt_emit_policy.h front_only_screen`, used by `lit_of`): the ONLY screen leaf is the front-facing flag (no fragment position, derivative, wave operation or texture at a screen coordinate), the program has
+  no point of its own (the lantern family's glow has its own path), and it is gated by **both** the draw's intensity `c5[106]` and the frame's emission scale `c6[225]` (the product the time of day moves). Of the cache's 46,412
+  fragment stages, 31 programs have that gate: 29 were `view` or `solid` already and the rule adds this one (77 gated `pixel` stages have the flag as their only screen leaf: the other 75 are gated by `c5[227]`, `c5[60]`
+  or `c5[106]` alone and stay refused, as a surface with no night switch of its own is not a window). Signs, sky cards, decals, particles and the interface are kept out by what they are not: lit programs gated by the
+  scaled emission, flat or closed shapes of 0.04 to 400 m2 in world geometry, which the pane rules below count and refuse by reason (`window not made: ...` in the status line); particles are instanced and never reach the hook.
 - **Where it lives.** A window light is held like every pane: a static draw's shapes are kept by the draw's geometry, the light exists once the game has drawn the window (not while it is on
   screen) and until the camera jumps 30 m, 120 frames pass with no scene (a loading screen), or its gate says 0. The gate is the program's own: the draw words that kill its emission
   (`c5[106]`, the draw's intensity; `c5[74]` for some; and the product `c5[106] * c6[225]` of the frame's emission scale) are folded every frame it is drawn, and a window whose colour is under
@@ -957,7 +965,7 @@ whose words put E at 0 is not told. An unlit draw is told when it blends or its 
 `vtx` vertex colour, `m<n>` masks, `c<n>` colour textures, `x<n>` other textures, `point`, `gate`). At most 400 lines a read frame, then the count goes on. The `summary`: the
 programs read by verdict (`emits` and the others), the draws, the distinct emitters, those that are `solid`, and the emitters by family.
 
-**The draws under picture points.** `RX_VK_RT_EMIT_PROBE="x,y;x,y;..."` (up to 8 points, pixels of the scene's colour, x right, y down) names the draws under each: every scene draw that is
+**The draws under picture points.** `RX_VK_RT_EMIT_PROBE="x,y;x,y;..."` (up to 8 points, pixels of the scene's colour, x right, y down; a number with a decimal point makes the point a fraction of the scene's width and height, `0.16,0.165`, as `RX_VK_RT_HIT_PROBES` has them: a fraction was read as nothing, and the probe said nothing) names the draws under each: every scene draw that is
 an indexed triangle list with a position stream has its triangles projected with the frame's view-projection, and a point in one is told, at most 8 hits a point and read frame:
 `vk: rt emit: probe frame=<f> point=<x>,<y> prog=<key> verdict=<verdict> fam=<family> tris=<n> tri=<i> island=<k>/<n> z=<clip depth> inst=<n> blend=<0|1> src= dst= dw=` (the
 smallest `z` is the nearest, unless a blended draw lies over it; `island` is the connected group of triangles, by vertex places to a millimetre, that the triangle belongs to: the
@@ -976,7 +984,8 @@ map: table ssbo2 (16 B an instance, from +0) -> records ssbo1 (272 B), reads +12
 spread over the draw (8 programs a read frame): `vk: rt emit: record frame=<f> prog=<key> instance=<i> index=<record number> +128=(x,y,z,w) ... +252=<float> all:ssbo0+112=<the clock>
 place=<x,y,z> (<how>) words=<the whole record as hex>`. The same arithmetic with the real blocks gives each instance's table word and so its record; `place` is the record's position through
 the draw's matrix (`c14` columns and translation) or, for the layout with a rotation in the record, through the record's three rows plus the translation, as the stage does it for those programs. A
-program whose vertex stage has records and a clock is a particle system's (`particle=1`: on its lines, on its `near` line, and `particles=<n>` in the summary). The reading of the draw is the census' own
+program whose vertex stage has records and a clock is a particle system's (`particle=1`: on its lines, on its `near` line, and `particles=<n>` in the summary). A draw whose bounds lie at a probe point but whose triangles are not read (over 4096 triangles, not indexed) is told as
+`probe ... draw near the point, triangles not read (<n> triangles, ...)`. A refused, dark or unread draw beyond the `near` distance leaves no line, and is counted in the summary: `far_unusable=<n>`. The reading of the draw is the census' own
 (it makes no image for a texture: the registration's storage address names it). `rt_emit_near.h`, `rt_emit_records.h`, `tests/test_rt_emit.py`, `tests/test_rt_emit_records.py`.
 
 `python work/rt/research/emission-census/areas.py <run folders or logs>` makes a table of those lines, a row an area. The census of the whole program cache and the proposal for one

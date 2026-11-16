@@ -29,6 +29,15 @@ inline uint64_t mix_key(uint64_t a, uint64_t b = 0, uint64_t c = 0) {
 
 constexpr size_t kLinesPerReport = 400;   // (emitters told in one read frame: the rest are counted)
 
+/// The rule that lets a lit program whose emission the analysis calls dependence `screen` count as `view` (a window's pane): its ONLY screen leaf is the front-facing flag (a program that
+/// turns its normal round for a back face and takes the absolute value of N.V in the rim: the flag changes no head-on value), and it has no point of its own (that is the lantern
+/// family's glow, which has its own path), and the program is gated by the draw's intensity AND the frame's emission scale (`c5[106] * c6[225]`: the product the glass and windows' programs
+/// have, which the time of day moves): of the cache's 77 gated `pixel` stages with only the flag, that is 2 (one program). Any other screen leaf (the fragment position, a derivative, a wave
+/// operation, a texture at a screen coordinate) keeps it `screen`
+inline bool front_only_screen(bool is_screen, bool front, bool frag_coord, bool derivatives, bool wave, bool screen_texture, bool has_point, bool scaled_gate) {
+    return is_screen && front && !frag_coord && !derivatives && !wave && !screen_texture && !has_point && scaled_gate;
+}
+
 /// One emitter: a draw whose fragment program emits (kind "lit": E of rt_emit_spirv.h folded with the draw's words) or an unlit draw into the
 /// scene's colour that blends or exceeds 1 (kind "unlit")
 struct Line {
@@ -76,7 +85,7 @@ struct Report {
     bool open = false;
     std::unordered_set<uint64_t> seen;
     std::map<std::string, uint32_t> by_family;
-    uint32_t programs = 0, verdicts[6] = {0, 0, 0, 0, 0, 0}, draws = 0, emitters = 0, solid = 0, told = 0, particles = 0;
+    uint32_t programs = 0, verdicts[6] = {0, 0, 0, 0, 0, 0}, draws = 0, emitters = 0, solid = 0, told = 0, particles = 0, far_dark = 0;
     bool capped = false;
 
     void start(uint64_t f) {
@@ -101,7 +110,7 @@ inline std::string format_summary(const Report& r, const char* const verdict_nam
     std::string s = "vk: rt emit: summary frame=" + std::to_string(static_cast<unsigned long long>(r.frame)) + " programs=" + std::to_string(r.programs);
     for (int i = 0; i < 6; i++) s += std::string(" ") + verdict_names[i] + "=" + std::to_string(r.verdicts[i]);
     s += " draws=" + std::to_string(r.draws) + " emitters=" + std::to_string(r.emitters) + " solid=" + std::to_string(r.solid) + " told=" + std::to_string(r.told) +
-         " particles=" + std::to_string(r.particles) + " capped=" + (r.capped ? "1" : "0") + " fams=";
+         " particles=" + std::to_string(r.particles) + " far_unusable=" + std::to_string(r.far_dark) + " capped=" + (r.capped ? "1" : "0") + " fams=";
     if (r.by_family.empty()) s += "-";
     bool first = true;
     for (const auto& f : r.by_family) {

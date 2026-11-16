@@ -64,6 +64,12 @@ int main() {
     empty.start(1);
     CHECK("an empty report's families", has(re::format_summary(empty, kNames), "fams=-"));
     CHECK("keys differ by any part", re::mix_key(1, 2, 3) != re::mix_key(1, 2, 4) && re::mix_key(1, 2, 3) != re::mix_key(2, 1, 3) && re::mix_key(5) == re::mix_key(5));
+    // a window's program: `screen` only by the front-facing flag is the view's, when it is gated by the intensity and the frame's emission scale; any other screen leaf keeps it screen, and a lantern's point is the family's
+    CHECK("front-facing alone, gated by the scaled emission", re::front_only_screen(true, true, false, false, false, false, false, true));
+    CHECK("not screen at all, or no flag: not this rule", !re::front_only_screen(false, true, false, false, false, false, false, true) && !re::front_only_screen(true, false, false, false, false, false, false, true));
+    CHECK("any other screen leaf, or a point of its own, refuses it", !re::front_only_screen(true, true, true, false, false, false, false, true) && !re::front_only_screen(true, true, false, true, false, false, false, true) &&
+          !re::front_only_screen(true, true, false, false, true, false, false, true) && !re::front_only_screen(true, true, false, false, false, true, false, true) && !re::front_only_screen(true, true, false, false, false, false, true, true));
+    CHECK("a program with no scaled gate (any other word) is not a window by this rule", !re::front_only_screen(true, true, false, false, false, false, false, false));
     // the draws near the camera that the analysis cannot use: near ones only, a bounded number a read frame and a program, one for a place
     {
         const float zero[3] = {0, 0, 0};
@@ -90,7 +96,10 @@ int main() {
         CHECK("records: once a program, 8 programs a frame", b.take_record(1) && !b.take_record(1) && b.take_record(2) && b.take_record(3) && b.take_record(4) && b.take_record(5) && b.take_record(6) && b.take_record(7) && b.take_record(8) && !b.take_record(9));
         // the picture points and what lies under them
         const auto pts = re::probes_from("960,540;1000,500;x,3;7,8");
-        CHECK("points parsed up to the first bad one", pts.size() == 2 && pts[0].first == 960 && pts[0].second == 540 && pts[1].first == 1000 && pts[1].second == 500);
+        CHECK("points parsed up to the first bad one", pts.size() == 2 && pts[0].x == 960 && pts[0].y == 540 && !pts[0].fraction && pts[1].x == 1000 && pts[1].y == 500);
+        const auto fr = re::probes_from("0.16,0.165;0.472,0.165;1.5,0.2;0.1,0.1");
+        CHECK("fractions of the scene's size, as RX_VK_RT_HIT_PROBES has them (up to the first out of range)", fr.size() == 3 && fr[0].fraction && fr[0].px(1920) > 307.1f && fr[0].px(1920) < 307.3f && fr[0].py(1080) > 178.1f && fr[0].py(1080) < 178.3f && fr[1].fraction);
+        CHECK("a pixel is a pixel at any size", pts[0].px(100) == 960 && pts[0].py(7) == 540);
         CHECK("none, none", re::probes_from(nullptr).empty() && re::probes_from("").empty() && re::probes_from("12").empty() && re::probes_from("-3,4").empty());
         CHECK("a point alone", re::probes_from("5,6").size() == 1);
         // a triangle covering the screen's centre of a 100 x 100 picture: clip corners (-0.5,-0.5), (0.5,-0.5), (0,0.5) at w 2, z/w 0.25, 0.5, 0.75

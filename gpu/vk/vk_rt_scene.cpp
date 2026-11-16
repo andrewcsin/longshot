@@ -1494,49 +1494,6 @@ void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, 
         }
         logf("%s", line);
     }
-    // (RX_VK_RT_MAT_LOG=<lines>, a test: each small lit geometry once, its program, textures, vertex attributes and the
-    // material block c5's first 64 words: where a colour the albedo's mean lacks comes from)
-    static const int mat_log = env_int("RX_VK_RT_MAT_LOG", 0);
-    if (mat_log > 0 && fs && g.count < 4000 && !ground && !fs->info.texture_descriptors.empty()) {
-        static std::unordered_set<uint64_t> seen;
-        static int told = 0;
-        if (told < mat_log && seen.insert(gh).second) {
-            told++;
-            char line[6000];
-            int n = snprintf(line, sizeof line, "vk: rt scene mat: prog %016llx geo %016llx %d indices slot %u attrs", (unsigned long long)p.key,
-                                         (unsigned long long)gh, g.count, m.slot);
-            for (int i = 0; i < s.nvattr && i < 12; i++) {
-                const nvn_va_st a = attr(s, i);
-                if (n < 5600) n += snprintf(line + n, sizeof line - n, " %d:%x+%u/s%u", i, (unsigned)a.fmt, (unsigned)a.offset, (unsigned)a.stream);
-            }
-            if (n < 5600) n += snprintf(line + n, sizeof line - n, " | tex");
-            for (const auto& td : fs->info.texture_descriptors) {
-                const uint32_t handle = stage_cbuf_word(s, *fs, td.cbuf_index, td.cbuf_offset);
-                nvn_tex nt;
-                nvn_view nv;
-                bool has_view = false;
-                Texture* t = (handle & 0xFFFFF) && texture_of((int)(handle & 0xFFFFF), &nt, &nv, &has_view) ? texture_get(&nt, true) : nullptr;
-                VkFormat vf = VK_FORMAT_UNDEFINED;
-                if (t) texture_view(t, &nt, has_view ? &nv : nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, &vf);
-                if (n < 5600) n += snprintf(line + n, sizeof line - n, " c%u+%#x:%d#%u%s%ux%u", td.cbuf_index, td.cbuf_offset, (int)td.type, t ? t->id : 0,
-                                  vf != VK_FORMAT_UNDEFINED && is_srgb(vf) ? "s" : "", t ? t->width : 0, t ? t->height : 0);
-            }
-            if (n < 5600) n += snprintf(line + n, sizeof line - n, " | c5 %u:", fs->info.constant_buffer_used_sizes[5]);
-            for (uint32_t i = 0; i < 112 && i * 4 < fs->info.constant_buffer_used_sizes[5]; i++) {
-                const uint32_t u = stage_cbuf_word(s, *fs, 5, i * 4);
-                float f;
-                std::memcpy(&f, &u, 4);
-                if (n < 5600 && !(i % 4)) n += snprintf(line + n, sizeof line - n, " [%u]", i);
-                if (n < 5600) n += snprintf(line + n, sizeof line - n, " %.3g", std::isfinite(f) ? f : 0.0f);
-            }
-            if (s.ubo[0][1].addr) {   // (the object block's first 12 words: its matrix, where it stands)
-                float o[12] = {};
-                ub_read(s.ubo[0][1].addr, o, std::min<uint64_t>(s.ubo[0][1].size, sizeof o));
-                if (n < 5600) n += snprintf(line + n, sizeof line - n, " | c4 %.2f %.2f %.2f", o[3], o[7], o[11]);
-            }
-            logf("%s", line);
-        }
-    }
     if (ground && fs) return ground_material(S, s, *fs);   // (the patches share their grid: a material a map)
     S.st_mat[0]++;
     // (a tinted draw: its slot by its geometry and object block, the geometry's own record left as it is)
@@ -2162,28 +2119,11 @@ bool xfb_patch(std::vector<uint32_t>& w) {
 
 /// The asked programs' vertex stages read from the program cache, patched and made modules: on a thread of its own (the cache
 /// is read whole). A program not kept yet is asked again 180 frames on
-/// RX_VK_RT_XFB: 0 no capture; 1 (the default) the capture; 2 a test that makes the capturing vertex stages' SPIR-V and
-/// writes it, before and after the patch, into RX_VK_RT_XFB_DUMP (a folder; else the log names them only), and never makes
-/// a module of it or draws with it: for spirv-val, without drawing with the patched stages
+/// RX_VK_RT_XFB: 0 no capture; 1 (the default) the capture
 int xfb_mode() {
     static const int m = env_int("RX_VK_RT_XFB", 1);
     return m;
 }
-void xfb_dump(uint64_t id, const char* source, const std::vector<uint32_t>& before, const std::vector<uint32_t>& after) {
-    static std::atomic<int> told{0};
-    const char* dir = getenv("RX_VK_RT_XFB_DUMP");
-    if (dir && *dir) {
-        char path[1024];
-        snprintf(path, sizeof path, "%s/xfb-%016llx-in.spv", dir, (unsigned long long)id);
-        if (FILE* f = fopen(path, "wb")) fwrite(before.data(), 4, before.size(), f), fclose(f);
-        snprintf(path, sizeof path, "%s/xfb-%016llx-out.spv", dir, (unsigned long long)id);
-        if (FILE* f = fopen(path, "wb")) fwrite(after.data(), 4, after.size(), f), fclose(f);
-    }
-    if (told++ < 64)
-        logf("vk: rt scene: RX_VK_RT_XFB=2: the capturing vertex stage of program id %016llx (%s) written, %zu words before, %zu after%s",
-             (unsigned long long)id, source, before.size(), after.size(), dir && *dir ? "" : " (no RX_VK_RT_XFB_DUMP: not written)");
-}
-
 void xfb_scan(State& S) {
     std::thread([&S] {
         std::unordered_set<uint64_t> want;
@@ -2194,7 +2134,6 @@ void xfb_scan(State& S) {
         }
         std::unordered_map<uint64_t, VkShaderModule> made;
         std::unordered_map<uint64_t, const char*> why;   // (a wanted stage found and not made: what stopped it)
-        std::unordered_set<uint64_t> written;            // (RX_VK_RT_XFB=2: written once, never asked again)
         std::mutex mu;
         program_cache_each([&](const KeptProgram& k) {
             const uint64_t id = mix(k.key, k.variant);
@@ -2210,13 +2149,6 @@ void xfb_scan(State& S) {
                 std::vector<uint32_t> spv = st.second;
                 if (!xfb_patch(spv)) {
                     stopped("its vertex stage's position was not found in the SPIR-V");
-                    break;
-                }
-                if (xfb_mode() == 2) {   // (the test: written, never made)
-                    xfb_dump(id, "from the cache file", st.second, spv);
-                    stopped("written for the test (RX_VK_RT_XFB=2), not made");
-                    std::lock_guard lk(mu);
-                    written.insert(id);
                     break;
                 }
                 VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -2245,7 +2177,7 @@ void xfb_scan(State& S) {
                 m.module = it->second, m.done = true, got++;
                 continue;
             }
-            m.retry = frame + (written.count(id) ? 100000 : 180);   // (as scene_xfb_module's test path: not written again)
+            m.retry = frame + 180;
             const auto w = why.find(id);
             static std::atomic<int> told{0};
             if (told++ < 24)
@@ -2927,25 +2859,6 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         }
     }
     if (!scene && !cascade) return;
-    {   // (RX_VK_RT_LEAF_LOG=<key>,...: a test, each draw of those programs said, 200 at most, whatever is done with it)
-        static const std::unordered_set<uint64_t> leaf_log = [] {
-            std::unordered_set<uint64_t> k;
-            if (const char* e = getenv("RX_VK_RT_LEAF_LOG"))
-                for (const char* q = e; *q;) {
-                    char* end;
-                    const uint64_t v = strtoull(q, &end, 16);
-                    if (end == q) break;
-                    k.insert(v), q = *end ? end + 1 : end;
-                }
-            return k;
-        }();
-        static std::atomic<int> told{0};
-        if (!leaf_log.empty() && leaf_log.count(p.key) && told++ < 200) {
-            logf("vk: rt scene: leaf log: frame %llu %s dt %d dw %d blend %d, %ux%u", (unsigned long long)texture_frame_no(),
-                 scene ? "scene" : "cascade", (int)s.ds.dt, (int)s.ds.dw, (int)(s.color.blend_en & 1), at.width, at.height);
-            log_candidate(s, p, d, R_TAKEN);
-        }
-    }
     State& S = st();
     std::lock_guard lk(S.mu);
     const uint64_t frame = texture_frame_no();
@@ -3373,9 +3286,6 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         // (a cascade's draw of what the scene's pre-pass has drawn before is a thing of the world out of view now: a caster a
         // reflection may show. What only the cascades ever draw is the game's shadow blocker, to no eye)
         if (in.mask == kBlocker && shown) in.mask = kCaster;
-        // (RX_VK_RT_TERRAIN_MASK=<mask>, a test: the height-field ground under a mask of its own, to see it apart)
-        static const int terrain_mask = env_int("RX_VK_RT_TERRAIN_MASK", 0);
-        if (terrain_mask && n.terrain) in.mask = (uint8_t)terrain_mask;
 
         // (an instance with baked bits is not opaque: the rays that test them are offered its triangles, vk_rt_hit.h. One the
         // instances' table cannot hold has none this frame, and stays opaque)
@@ -4273,9 +4183,6 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             // (a cascade's foliage is the world out of view, never a shadow blocker: a caster a reflection may show)
             // (the scene's: cards, or the solid world (the tree house's trunk, rocks). A cascade's: its cards, or solid casters)
             in.mask = e.leaf ? kBlocker : e.cascade ? (e.cards ? kCascade | kCaster : kCaster) : e.cards ? kFoliage : kOpaque;
-            // (RX_VK_RT_XFB_MASK=<mask>, a test: the draws captured by transform feedback under a mask of their own)
-            static const int xfb_mask = env_int("RX_VK_RT_XFB_MASK", 0);
-            if (xfb_mask && e.xfb) in.mask = (uint8_t)xfb_mask;
             in.instanceCustomIndex = e.material;
             const bool bits = hit::place(static_cast<uint32_t>(instances.size()), e.alpha);   // (none past the instances' table)
             in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
@@ -4388,9 +4295,6 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         in.transform.matrix[0][0] = in.transform.matrix[1][1] = in.transform.matrix[2][2] = 1.0f;
         // (a falling leaf: the sun's rays alone)
         in.mask = e.leaf ? kBlocker : e.cascade ? (md.cards ? kCascade | kCaster : kCaster) : md.cards ? kFoliage : kOpaque;
-        // (RX_VK_RT_XFB_MASK=<mask>, a test: the draws captured by transform feedback under a mask of their own)
-        static const int xfb_mask = env_int("RX_VK_RT_XFB_MASK", 0);
-        if (xfb_mask && e.xfb) in.mask = (uint8_t)xfb_mask;
         in.instanceCustomIndex = e.material;
         const bool bits = hit::place(static_cast<uint32_t>(instances.size()), e.alpha);   // (none past the instances' table)
         in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
@@ -4579,12 +4483,6 @@ VkShaderModule scene_xfb_module(const Program& p) {
     if (const auto fresh = S.xfb_fresh.find(id); fresh != S.xfb_fresh.end()) {   // (translated in this run: made here, at once)
         std::vector<uint32_t> spv = std::move(fresh->second);
         S.xfb_fresh.erase(fresh);
-        if (xfb_mode() == 2) {   // (the test: written, never made nor drawn with)
-            const std::vector<uint32_t> before = spv;
-            if (xfb_patch(spv)) xfb_dump(id, "translated in this run", before, spv);
-            m.retry = frame + 100000;
-            return VK_NULL_HANDLE;
-        }
         if (xfb_patch(spv)) {
             VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
             mi.codeSize = spv.size() * 4, mi.pCode = spv.data();
@@ -4719,14 +4617,6 @@ void scene_after_draw(VkCommandBuffer cmd, const NvnState&, const Program& p, co
         M.mesh_pending = false;
     }
     const int dm = debug_mode();
-    // (RX_VK_RT_SCENE_EARLY=1, a test: the top level built where the mask part asks for it, at the light mask's combine, so
-    // the debug picture shows what that part traces against: what is drawn after it is there a frame late)
-    static const bool early = env_int("RX_VK_RT_SCENE_EARLY", 0) != 0;
-    if (early && dm && p.key == 0xd8180bd8c6ecc77bull && scene_supported()) {
-        end_pass(cmd);
-        scene_tlas(cmd);
-        return;
-    }
     if (!dm || p.key != 0x1a7482c0ec9991eaull || !scene_supported()) return;   // (the world's lighting composite: the opaque scene is whole)
     State& S = st();
     std::lock_guard lk(S.mu);

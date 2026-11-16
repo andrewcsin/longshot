@@ -117,7 +117,9 @@ struct State {
     uint32_t counters_last[kCounters]{};
     uint64_t debug_frames = 0;
     // the log: records made since the last line
-    uint64_t st_vcol_told = 0, st_vcol_other = 0, st_frames = 0, st_records[4]{}, st_why[rt_hitrec::kWhys]{}, st_class[5]{};
+    uint64_t st_vcol_told = 0, st_vcol_other = 0, st_frames = 0, st_records[4]{}, st_why[rt_hitrec::kWhys]{}, st_class[5]{}, st_mesh_kind[3]{};
+    std::unordered_map<uint64_t, std::vector<std::pair<uint64_t, uint32_t>>> geo_programs;   // (by geometry: the lit programs that drew it, and whether ground_of took each: its why, 0 taken)
+    std::unordered_set<uint64_t> order_told;   // (terrain patches' (note program, lit programs) pairs the log has told)
     std::unordered_set<uint64_t> ground_told;       // (programs of terrain instances whose lack of a ground record the log has told)
     std::unordered_map<uint64_t, NoColour> no_colour;   // (this window's, by program)
 };
@@ -365,7 +367,13 @@ void lit_draw(uint64_t geo, const NvnState& s, const Program& p) {
         const Ground kept = l.ground;
         ground_of(s, p, S.frame, l.ground);
         // (a patch is drawn again with other programs, the holes' stage of Kokiri's among them, which has the map and no albedo: it must not take the lit program's material away)
-        if (!l.ground.ok && kept.ok && recipe::use_raw(kept.entry, kept.gen, S.frame)) l.ground = kept;   // (the ground's own material: its lit programs have no recipe a hit can run, the layer is read from the map per pixel)
+        if (!l.ground.ok && kept.ok && recipe::use_raw(kept.entry, kept.gen, S.frame)) l.ground = kept;
+        if (S.geo_programs.size() < 8192) {   // (which programs draw this geometry lit, for the log of a terrain patch)
+            auto& v = S.geo_programs[geo];
+            bool known = false;
+            for (const auto& e : v) known = known || e.first == p.key;
+            if (!known && v.size() < 6) v.push_back({p.key, l.ground.ok ? 0u : l.ground.why});
+        }   // (the ground's own material: its lit programs have no recipe a hit can run, the layer is read from the map per pixel)
         l.use = recipe::use_of(s, p, S.frame);   // (the program's recipe, folded with this draw's words)
         for (uint32_t k = 0; k < l.use.nstreams; k++) l.streams[k] = stream_of(s, l.use.stream_loc[k]);
         S.lit[geo] = l;
@@ -402,6 +410,21 @@ void place(uint32_t instance, const Draw& d) {
         if (told++ < 8)   // (whether the two textures could be borrowed: kNoSlot is 65535)
             logf("vk: rt hit: ground patch instance %u: albedo array #%u slot %u, map #%u slot %u, table entry %u", instance, g.albedo_handle & 0xFFFFF, in.ground.albedo_slot, g.map_handle & 0xFFFFF,
                  in.ground.map_slot, g.entry);
+    }
+    if (d.cls == rt_hitrec::kTerrain) {   // (once for each pair of the instance's program and the lit programs seen for its geometry: the order a patch is drawn in, and what ground_of said)
+        uint64_t pair = d.program * 0x9e3779b97f4a7c15ull ^ d.mask;
+        const auto progs = S.geo_programs.find(d.geo);
+        if (progs != S.geo_programs.end())
+            for (const auto& e : progs->second) pair = (pair ^ e.first) * 0xbf58476d1ce4e5b9ull + e.second;
+        if (S.order_told.size() < 60 && S.order_told.insert(pair).second) {
+            char list[400] = "";
+            int n = 0;
+            if (progs != S.geo_programs.end())
+                for (const auto& e : progs->second)
+                    n += snprintf(list + n, sizeof list - n, " %016llx (%s)", static_cast<unsigned long long>(e.first), e.second ? kGroundWhy[e.second % 7] : "taken");
+            logf("vk: rt hit: terrain patch geometry %016llx: placed from the draw of program %016llx (instance mask %#x: %s), lit draws seen:%s", static_cast<unsigned long long>(d.geo),
+                 static_cast<unsigned long long>(d.program), d.mask, d.mask & 0xc8 ? "a shadow cascade's or a caster" : "the camera's pre-pass", n ? list : " none yet (the lit program's pipeline is not built: such a draw is left out before the scene sees it)");
+        }
     }
     if (d.cls == rt_hitrec::kTerrain && !in.ground.ok && S.ground_told.size() < 40 && S.ground_told.insert(in.program ? in.program : d.program).second) {   // (once a program: why no ground record)
         if (!l) {
@@ -472,9 +495,14 @@ void mesh(uint32_t instance, uint64_t key) {
         in.card = {c.address, c.prims, slot_of(S, c.handle)};
         static std::atomic<int> told{0};
         if (told++ < 8) logf("vk: rt hit: mesh card instance %u: %u triangles, card array #%u slot %u", instance, c.prims, c.handle & 0xFFFFF, in.card.slot);
-    } else {
+    } else {   // (which it was: solid draws have no coordinate word, the large leaves no texture, the rest were not captured here: transform feedback, or a capture that was dropped)
+        uint64_t program = 0;
+        const CardKind kind = card_kind(key, &program);
+        S.st_mesh_kind[kind]++;
+        static const char* const names[] = {"a solid mesh draw (no coordinate word in its records: trunks, rocks)", "a leaf shape (coordinates, no texture)",
+                                            "not captured here (a transform-feedback capture, or its capture was dropped)"};
         static std::atomic<int> told_none{0};
-        if (told_none++ < 4) logf("vk: rt hit: mesh instance %u: no card coordinates kept for draw %016llx (a solid mesh draw, a pooled one, or not captured yet)", instance, static_cast<unsigned long long>(key));
+        if (told_none++ < 12) logf("vk: rt hit: mesh instance %u: no card coordinates kept for draw %016llx (program %016llx): %s", instance, static_cast<unsigned long long>(key), static_cast<unsigned long long>(program), names[kind]);
     }
     set_record(S, instance, rt_hitrec::make(in));
 }
@@ -529,6 +557,9 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
              static_cast<unsigned long long>(S.st_class[rt_hitrec::kSkinned]), b.used, bindless::capacity(), static_cast<unsigned long long>(b.given),
              static_cast<unsigned long long>(b.expired), static_cast<unsigned long long>(b.resolved), static_cast<unsigned long long>(b.refused),
              static_cast<unsigned long long>(b.full));
+        logf("vk: rt hit: mesh instances with no card coordinates in the last 600 frames: %llu solid draws, %llu leaf shapes, %llu not captured here", static_cast<unsigned long long>(S.st_mesh_kind[kSolid]),
+             static_cast<unsigned long long>(S.st_mesh_kind[kShape]), static_cast<unsigned long long>(S.st_mesh_kind[kUnseen]));
+        std::memset(S.st_mesh_kind, 0, sizeof S.st_mesh_kind);
         logf("vk: rt hit: %llu instances had a vertex colour stream in another buffer than their coordinate's, left out", static_cast<unsigned long long>(S.st_vcol_other));
         S.st_vcol_other = 0;
         std::vector<std::pair<uint64_t, NoColour>> top(S.no_colour.begin(), S.no_colour.end());

@@ -38,9 +38,14 @@ struct Dead {
     VkBuffer buffer;
     VmaAllocation memory;
 };
+struct Seen {
+    CardKind kind = kUnseen;
+    uint64_t program = 0, used = 0;
+};
 struct State {
     std::mutex mu;
     std::unordered_map<uint64_t, Soup> soups;
+    std::unordered_map<uint64_t, Seen> seen;   // (captured draws that have no soup, by the scene's key)
     std::vector<Dead> dead;
     uint64_t frame = 0;
     VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -95,9 +100,13 @@ void free_dead(State& S) {
 
 }   // namespace
 
-void card_capture(VkCommandBuffer cmd, uint64_t key, uint64_t records, uint32_t words, uint32_t uv, uint32_t prims, uint32_t handle, uint64_t frame) {
+void card_capture(VkCommandBuffer cmd, uint64_t key, uint64_t records, uint32_t words, uint32_t uv, uint32_t prims, uint32_t handle, uint64_t frame, uint64_t program) {
     State& S = st();
     std::lock_guard lk(S.mu);
+    if (!uv || !handle) {   // (captured, and not cards with a texture: said, so that the record can tell which it is)
+        if (S.seen.size() < 8192) S.seen[key] = {uv ? kShape : kSolid, program, frame};
+        return;
+    }
     if (!records || !words || !prims || prims > (1u << 24) || !make_pipeline(S)) return;
     Soup& c = S.soups[key];
     if (!c.buffer || c.capacity < prims) {   // (made, or too small: the draw's triangle count grew; the old one is let go when the frames that read it are done)
@@ -125,6 +134,16 @@ void card_capture(VkCommandBuffer cmd, uint64_t key, uint64_t records, uint32_t 
     S.st_made++;
 }
 
+CardKind card_kind(uint64_t key, uint64_t* program) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    const auto it = S.seen.find(key);
+    if (it == S.seen.end()) return kUnseen;
+    if (program) *program = it->second.program;
+    it->second.used = S.frame;
+    return it->second.kind;
+}
+
 bool card_of(uint64_t key, Card* out) {
     State& S = st();
     std::lock_guard lk(S.mu);
@@ -146,6 +165,7 @@ void cards_begin(uint64_t frame) {
         } else {
             ++it;
         }
+    for (auto it = S.seen.begin(); it != S.seen.end();) it = frame - it->second.used > kIdleFrames ? S.seen.erase(it) : std::next(it);
     free_dead(S);
 }
 

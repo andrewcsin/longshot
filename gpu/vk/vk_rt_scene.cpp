@@ -2060,8 +2060,8 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
         S.omm_arena_used += obytes;
         S.st_cards++;
     }
-    if (hrec::cards_wanted() && alpha && S.mesh_uv && S.mesh_tex)   // (ours, not #727's: the cards' coordinates kept for the hit shader, vk_rt_hitmesh.h)
-        hrec::card_capture(cmd, md.key, records, p.fallback_record_words, S.mesh_uv, e.cap / 3, S.mesh_tex, frame);
+    if (hrec::cards_wanted())   // (ours, not #727's: the cards' coordinates kept for the hit shader, or what the draw was, vk_rt_hitmesh.h)
+        hrec::card_capture(cmd, md.key, records, p.fallback_record_words, alpha ? S.mesh_uv : 0, e.cap / 3, alpha ? S.mesh_tex : 0, frame, p.key);
     S.mesh_draws.push_back(md);
     S.mesh_arena_used += bytes;
     S.st_mesh++, S.st_mesh_tris += seen / 3, S.st_mesh_cap += e.cap / 3;

@@ -28,7 +28,12 @@ flag database in a fake guest memory (a getter and setters stand in for the game
   the middle ends the count); with an engine that owes values the log says how many wait and how many were set at the end, and
   says nothing for an event that held nothing;
 - independent area and total clocks: an area reset keeps the real engine's acceptance/copy; another slot, the same
-  slot loaded again with unchanged time, and a new game each need a new offer and a copy before application;
+  slot through the title screen, a load whose file was not seen, and a new game each need a new offer and a copy before application;
+- Game Over's Try Again (the same file loaded again with no title screen between: the play clock back, the loading Bool, a scene
+  change, the file read twice by the loader) through the real present with two real engines: the room's acceptance, its offer's
+  number, the copy of the save and the friend's place in the accepted mask stand, no copy is made again, nothing is applied
+  while the game loads, the friend's flag the save lost is handed again, and the files this game played (the one it loaded and
+  the ones it wrote) are one save while a file it never played, or a title screen between, is another;
 - the switch: progress sync on at the game's start by HOS_COOP or by coop= in the options file (the environment wins),
   or later, when the session first calls back (co-op switched on in the Co-op tab: its thread runs only then); the
   session's hooks registered at the first present whether co-op is on or not; switched on after the title screen came
@@ -95,8 +100,9 @@ PIECES = [
     "static int accept_always(", "static int offer_of(", "static int key_accepted(", "static uint32_t shown_of(",
     "static void publish(", "static void offer_update(",
     "int hos_oot_coop_presence_play(",
+    "static struct {\n    SRWLOCK lock;\n    uint64_t lineage;", "static int slot_of(", "static void files_title(", "static void files_note(", "static int files_commit(",
     "static void unbind(", "static void say_counts(", "static void bind_tables(", "static int player_in_world(",
-    "static volatile int title_starts;", "void hos_oot_coop_rom_open(", "static int gate(", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
+    "static volatile int title_starts;", "void hos_oot_coop_rom_open(", "void hos_oot_coop_save_written(", "static int gate(", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
     "static void gameplay_context_locked(", "static int start(", "static void copy_present(", "void hos_oot_coop_present(",
 ]
 
@@ -104,7 +110,9 @@ PIECES = [
 OPTIONAL_PIECES = {"int hos_oot_coop_presence_play(", "static const uint32_t unshared_flags[]", "static int ring_room(", "#define S64_PUSH_FN", "#define F_EQUIP_OCARINA",
                    "#define F_OCARINA_FAIRY", "#define F_OCARINA_TIME", "static int string_text(", "static int push_string(", "static const char *const ocarina_names[2]",
                    "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina(", "enum { EVENT_HOLD_MS", "static void events_forget(", "static int events_hold(",
-                   "#define REFRESH_KIND_FN", "static int ocarina_known(", "static void ocarina_wish(", "static void ocarina_drop(", "static uint64_t link_equipment(", "static int mend_equip("}
+                   "#define REFRESH_KIND_FN", "static int ocarina_known(", "static void ocarina_wish(", "static void ocarina_drop(", "static uint64_t link_equipment(", "static int mend_equip(",
+                   "static struct {\n    SRWLOCK lock;\n    uint64_t lineage;", "static int slot_of(", "static void files_title(", "static void files_note(", "static int files_commit(",
+                   "void hos_oot_coop_save_written("}
 
 
 def piece(text, marker):
@@ -137,6 +145,8 @@ def wiring(fs, nvn, coop, main):
     open_file = fs[fs.index("HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {"):]
     open_file = open_file[:open_file.index("\n}\n")]
     assert "if (!want_write) hos_oot_coop_rom_open(g);" in open_file, "OpenFile tells co-op of the game's reads"
+    assert "if (want_write) hos_oot_coop_save_written(g);" in open_file and open_file.index("G64(ARG(0)) = new_handle(fh);") < open_file.index("hos_oot_coop_save_written(g)"), \
+        "OpenFile tells co-op of a file opened for writing, once it is open (the save the game wrote last is the one Try Again loads)"
     assert "save_writer_open(path)" in open_file and "save_writer_close();" in open_file
     for hle, call in (("HLE(_ZN2nn2fs9CloseFileENS0_10FileHandleE)", "if (fh->in_save) save_writer_close();"),
                       ("HLE(_ZN2nn2fs10CreateFileEPKcl)", "save_change_begin(path)"),
@@ -249,7 +259,8 @@ def run_fixture(a, host, coop, temp, name, tries, argv=()):
     # (pieces a source before a change lacks stay optional, so that a failing-before run reaches the behaviour's checks)
     pieces.write_text("\n".join(piece(coop, m) for m in PIECES if m not in OPTIONAL_PIECES or m in coop) + "\n", encoding="utf-8")
     exe = temp / (name + ".exe")
-    base = [a.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I" + str(host),
+    base = [a.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I" + str(host)] + \
+           (["-DOOT_COOP_SAVE_WRITTEN=1"] if "void hos_oot_coop_save_written(" in coop else []) + [   # (a source before the hook lacks it: its checks are left out)
             '-DOOT_COOP_PIECES="%s"' % pieces.as_posix(), str(ROOT / "tests" / "oot_coop_test.c"), str(host / "coop_state.c"),
             str(host / "coop_proto.c"), str(ROOT / "third_party" / "monocypher" / "monocypher.c"), "-lm", "-o", str(exe)]
     for extra in tries:
@@ -269,17 +280,19 @@ def main():
     a = p.parse_args()
     host = a.source_root.resolve() / "host"
     coop = (host / "oot_coop.c").read_text(encoding="utf-8")
+    problems = 0   # (a wiring that is wrong does not keep the fixture from running: both say what is wrong)
     try:
         wiring((host / "nn_fs.c").read_text(encoding="utf-8"), (host / "nvn_native.c").read_text(encoding="utf-8"), coop, (host / "hos_main.c").read_text(encoding="utf-8"))
+        print("the wiring: the present's last call, OpenFile's hooks, the save lock in the save mount's writes, no direct write")
     except AssertionError as e:
         print("FAIL: %s" % e)
-        return 1
-    print("the wiring: the present's last call, OpenFile's hook, the save lock in the save mount's writes, no direct write")
+        problems = 1
     named = left_out_flags_are_named_nowhere_else(a.source_root.resolve(), host, coop)
     if named:
         print("FAIL: %s" % named)
-        return 1
-    print("the flags left out of the room are named in no other source (but the age)")
+        problems = 1
+    else:
+        print("the flags left out of the room are named in no other source (but the age)")
     with tempfile.TemporaryDirectory(prefix="longshot-oot-coop-") as temp:
         temp = Path(temp)
         tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" else [["-D_CRT_SECURE_NO_WARNINGS"]]
@@ -309,7 +322,7 @@ def main():
                     return 1
                 print("CAUGHT:", name, flush=True)
             print("PASS: %d broken copies of the ocarina's ask caught" % len(MUTATIONS))
-    return 0
+    return problems
 
 
 if __name__ == "__main__":

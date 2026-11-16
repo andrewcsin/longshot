@@ -212,11 +212,15 @@ static void scan(Ctx *c, uint64_t m, uint64_t now) { (void)c, (void)m, (void)now
 /* (the game's takes: the present's apply, counted; a test that gives it an engine takes from that, as the real one does: coop_sync_take) */
 static CoopSync *apply_engine;
 static unsigned taken;
+static CoopApply took[64];   /* (what was taken, in order, up to 64) */
 static void apply(Ctx *c, uint64_t m) {
     (void)c, (void)m;
     applies++;
     CoopApply a[8];
-    for (int n; apply_engine && (n = coop_sync_take(apply_engine, a, 8)) > 0;) taken += (unsigned)n;
+    for (int n; apply_engine && (n = coop_sync_take(apply_engine, a, 8)) > 0;) {
+        for (int i = 0; i < n && taken + (unsigned)i < sizeof took / sizeof *took; i++) took[taken + (unsigned)i] = a[i];
+        taken += (unsigned)n;
+    }
 }
 
 #include OOT_COOP_PIECES
@@ -1020,6 +1024,301 @@ static void check_accept_log(int mode) {
         printf("PASS: %s acceptance log before and after a completed copy\n", mode == COOP_ROOM_PVP_SETUP ? "PvP setup" : "Co-op");
 }
 
+/* ---- Game Over's "Try Again": the player's last save, the same file, loaded again while in a room ----
+   The game reads that file's progress.sav (the loader opens it twice), sets the loading Bool while it loads, puts the play clock back to the saved
+   total, builds the scene again (a scene change flag) and clears the Bool; play starts at the next tick of the clock. These checks run it through the
+   real present (gate, bind, apply) with two real engines in one room, the player's own and a friend's that holds a flag this game lacks.
+   FINDING: see the comment before check_try_again. */
+static struct {
+    Ctx *c;
+    uint64_t total, loading, transition[4];
+    uint32_t clock;
+    CoopSync *one, *two;       /* this game (under test) and its friend's */
+    ConsentLink to_two, to_one;
+    unsigned copies;           /* the copies of the save this game made */
+    unsigned applied_in_load;  /* the values the present applied while the last load was under way */
+} RL;
+
+static void rl_pump(unsigned rounds) {
+    for (unsigned i = 0; i < rounds; i++) {
+        now_ms += 100;
+        coop_sync_tick(RL.one, now_ms, consent_send, &RL.to_two);
+        coop_sync_tick(RL.two, now_ms, consent_send, &RL.to_one);
+        offer_update(now_ms);
+    }
+}
+/* the maker and its friend accept what the room offers, and the copy this game waits for is made (the menu's Accept and the copy thread) */
+static void rl_settle(void) {
+    for (int round = 0; round < 4; round++) {
+        rl_pump(20);
+        CoopOffer o;
+        if (coop_sync_offer(RL.two, &o, now_ms) && !o.accepted) coop_sync_accept(RL.two, o.token);
+        if (coop_sync_copy_wanted(RL.two)) coop_sync_copied(RL.two, 1);
+        if (coop_sync_offer(RL.one, &o, now_ms) && !o.accepted) G.want_accept = o.token, offer_update(now_ms);
+        if (coop_sync_copy_wanted(RL.one)) coop_sync_copied(RL.one, 1), RL.copies++, offer_update(now_ms);
+    }
+}
+static void rl_present(void) { now_ms += 1000, hos_oot_coop_present(RL.c); }   /* a second with the play clock standing */
+static void rl_play(unsigned seconds) {
+    for (unsigned i = 0; i < seconds; i++) {
+        now_ms += 1000, st(RL.total + I_CURRENT, ++RL.clock, 4);
+        rl_pump(1);
+        hos_oot_coop_present(RL.c);
+    }
+}
+static void rl_wait(unsigned seconds) { for (unsigned i = 0; i < seconds; i++) rl_play(1), rl_pump(9); }   /* the room's messages take a few digests */
+static void rl_title(void) {
+    hos_oot_coop_rom_open("content:/Event/EventFlow/TitleEvent.bfevfl.zs");
+    rl_present();
+}
+/* Link dies: the Game Over screen, the play clock standing */
+static void rl_gameover(void) { for (int i = 0; i < 4; i++) rl_present(); }
+static void rl_files(int slot) {
+    char path[64];
+    snprintf(path, sizeof path, "save:/slot_%02d/progress.sav", slot);
+    hos_oot_coop_rom_open(path), hos_oot_coop_rom_open(path);
+}
+#ifdef OOT_COOP_SAVE_WRITTEN
+/* the game writes a file of the save folder (an autosave, the System menu's Save): host/nn_fs.c tells co-op of every one opened for writing */
+static void rl_written(int slot) {
+    char path[64];
+    snprintf(path, sizeof path, "save:/slot_%02d/progress.sav", slot);
+    hos_oot_coop_save_written(path);
+}
+#endif
+/* the game loads a save: slot is the file it reads (none: no read of a save file was seen), written the file it writes meanwhile (none: -1), saved
+   the play clock the save holds; the present is called with the clock standing, then the Bool clears and play starts at the next tick */
+static void rl_load(int slot, uint32_t saved, int written) {
+    if (slot >= 0) rl_files(slot);
+#ifdef OOT_COOP_SAVE_WRITTEN
+    if (written >= 0) rl_written(written);
+#else
+    (void)written;
+#endif
+    st(RL.loading + B_CURRENT, 1, 1);
+    const unsigned before = applies;
+    for (int i = 0; i < 3; i++) rl_present();
+    RL.clock = saved, st(RL.total + I_CURRENT, saved, 4);
+    st(RL.transition[2] + B_CURRENT, 1, 1);
+    rl_present();
+    st(RL.transition[2] + B_CURRENT, 0, 1), st(RL.loading + B_CURRENT, 0, 1);
+    RL.applied_in_load = applies - before;
+    rl_play(2);
+}
+static CoopOffer rl_offer(void) {
+    CoopOffer o;
+    memset(&o, 0, sizeof o);
+    CHECK(coop_sync_offer(RL.one, &o, now_ms));
+    return o;
+}
+/* the acceptance and the copy stand: the same offer (its number is the same), the same terms (the number Go to friend and the chat stand on), no new
+   copy wanted or made, the friend still accepted and shown */
+static int rl_kept(const CoopOffer *then, unsigned copies) {
+    const CoopOffer now = rl_offer();
+    const int ok = now.accepted && now.token == then->token && now.terms && now.terms == then->terms && !now.new_save && now.copy == 1 &&
+                   coop_sync_open(RL.one) && !coop_sync_copy_wanted(RL.one) && RL.copies == copies && (accepted_members & (1u << 2)) && G.open;
+    if (!ok)
+        fprintf(stderr, "not kept: accepted %d, same number %d, terms %u (were %u), new save %d, copy %d, open %d, copy wanted %d, copies %u (was %u), members %#x, G.open %d\n",
+                now.accepted, now.token == then->token, now.terms, then->terms, now.new_save, now.copy, coop_sync_open(RL.one), coop_sync_copy_wanted(RL.one),
+                RL.copies, copies, accepted_members, G.open);
+    return ok;
+}
+/* another save: a new offer, nothing accepted (no terms either), no copy, the friend no longer shown, nothing taken until it is accepted */
+static int rl_new_offer(const CoopOffer *then, unsigned copies) {
+    const CoopOffer now = rl_offer();
+    const int ok = !now.accepted && !now.terms && now.new_save && now.token != then->token && now.copy == 0 && !coop_sync_open(RL.one) &&
+                   RL.copies == copies && !(accepted_members & (1u << 2)) && !G.open;
+    if (!ok)
+        fprintf(stderr, "not a new offer: accepted %d, terms %u, new save %d, same number %d, copy %d, open %d, copies %u (was %u), members %#x, G.open %d\n",
+                now.accepted, now.terms, now.new_save, now.token == then->token, now.copy, coop_sync_open(RL.one), RL.copies, copies, accepted_members, G.open);
+    return ok;
+}
+/* the player starts a save through the title screen (a new offer when a room is open: it is accepted and copied here), plays on, and the friend's
+   flag reaches this game */
+static void rl_start(int slot, uint32_t saved, int write_after) {
+    rl_title();
+    rl_load(slot, saved, write_after);
+    rl_settle();
+    rl_wait(6);
+}
+
+/* What d12 does today, from the run of these checks on it (docs/coop.md, "What joining a room means for your save"): a Try Again DROPS the acceptance.
+   The reload moves the play clock back (and sets the loading Bool); the gate unbinds ("another save was loaded"), and the next bind goes through
+   coop_sync_rebind, which counts a bind after the first as another save: it takes the generation of the save (save_gen) up, and every acceptance record
+   (acc_save_gen, the copy's copy_gen) belongs to the old one. So after the reload the offer is a new one ("another save is played in the room"): not
+   accepted, another number, no terms (Go to friend and the chat stop standing on them), no copy, the friend out of the accepted mask, nothing is taken
+   from the room, and accepting copies the whole save folder to coop-backup again. The maker's terms were never touched: the rules and the key it
+   pinned are as they were; it is only the save that counts as another. Nothing is applied while the game loads (the gate is closed), and once
+   accepted again the friend's flag is handed again (the merged state is forgotten at every bind), so the loss is the acceptance and a second copy,
+   not progress.
+   What must hold (the user's decision of 16 November: Game Over's Try Again keeps the room's acceptance): the same file loaded again, with no title
+   screen between, is the same save: the acceptance, the offer's number, the terms and the copy stand and no copy is made again. A different file, a
+   file nobody played, a load whose file was not seen, the title screen between (Continue, New Game), another room, another rule or key each still
+   need a new offer. What the merged state held is forgotten and learned again as at any bind: the room's values are handed again, only raised. */
+static void check_try_again(Ctx *c) {
+    const int failed_before = failures;
+    memset(&RL, 0, sizeof RL);
+    RL.c = c;
+    RL.total = entry_lookup(mgr, C_UINT, INT_SIZE, F_PLAY_CLOCK);
+    if (!RL.total) RL.total = add(2, F_PLAY_CLOCK, 8, 0, 0, 0);
+    RL.loading = entry_lookup(mgr, C_BOOL, BOOL_SIZE, F_LOADING);
+    for (int i = 0; i < 4; i++) RL.transition[i] = entry_lookup(mgr, C_BOOL, BOOL_SIZE, transition_flags[i]);
+    CHECK(RL.total && RL.loading && RL.transition[0] && RL.transition[1] && RL.transition[2] && RL.transition[3]);
+    CHECK(must(plain[2])->cat == COOP_CAT_PROGRESS && ld(must(plain[2])->addr + B_CURRENT, 1) == 0);   /* a progress flag this game lacks */
+    if (failures != failed_before) return;
+
+    static const uint8_t index_key[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    uint8_t seed[32] = {1};
+    const int ids[] = {1, 2};
+    const uint64_t sessions[] = {101, 202};
+    CoopRules rules;
+    coop_rules_default(&rules);
+    CoopSync *e[2] = {RL.one = coop_sync_new(1, G.schema), RL.two = coop_sync_new(2, G.schema)};
+    for (int i = 0; i < 2; i++) {
+        seed[0] = (uint8_t)(i + 1);
+        coop_sync_index_key(e[i], index_key), coop_sync_seed(e[i], seed), coop_sync_limits(e[i], limit_fn, NULL);   /* (both games share one table) */
+        coop_sync_name(e[i], i ? "Two" : "One");
+        coop_sync_settings(e[i], &rules, i == 0);
+        coop_sync_room(e[i], "TRYAGN", i + 1, ids, sessions, 2, 1, now_ms);
+    }
+    coop_sync_rebind(RL.two);   /* (the friend's own game plays a save) */
+    RL.to_one = (ConsentLink){RL.one, 2}, RL.to_two = (ConsentLink){RL.two, 1};
+    current_view = (CoopView){.state = COOP_JOINED, .self = 1, .session = 101, .n = 2,
+                             .member = {{.id = 1, .session = 101}, {.id = 2, .session = 202}}};
+    G.view = current_view, accepted_members = 0;
+    G.logged = 0, G.logged_unid = 0, G.said_disagree = 0, G.pub_contrib_at = 0, G.want_accept = 0;
+    G.eng = RL.one, apply_engine = RL.one, taken = 0;
+    G.state = ST_ON, G.on = 1, G.probe = 0, G.bound = 0, G.loaded = 0, G.looked = 1, G.titles = title_starts, G.clock = 0, G.clock_at = 0, G.clock_entry = 0;
+    const uint64_t events_holder = galloc(8), events = galloc(112);
+    st(0x84c9e090ULL, events_holder, 8), st(events_holder, events, 8), st(events + 104, 0, 8);   /* (no event plays: what the room has is set) */
+    st(RL.loading + B_CURRENT, 0, 1);
+    for (int i = 0; i < 4; i++) st(RL.transition[i] + B_CURRENT, 0, 1);
+
+    /* the player starts file 0 from the title screen: accepted, copied once, and the friend's flag arrives */
+    RL.clock = 5000;
+    rl_title();
+    rl_load(0, RL.clock, -1);
+    CHECK(G.bound);
+    rl_settle();
+    coop_sync_local(RL.two, COOP_CAT_PROGRESS, plain[2], 1, now_ms);
+    rl_wait(8);
+    CoopOffer first = rl_offer();
+    CHECK(first.accepted && first.copy == 1 && coop_sync_open(RL.one) && RL.copies == 1 && (accepted_members & (1u << 2)));
+    CHECK(taken == 1 && took[0].hash == plain[2] && took[0].value == 1 && took[0].cat == COOP_CAT_PROGRESS && !took[0].pool);
+
+    /* Try Again, twice and then with the play clock where it was (the same second): the same file, no title screen between. The room's acceptance and
+       the copy stand; nothing is applied while the game loads; the friend's flag, which the game's own save does not have, is handed again after it */
+    for (int again = 0; again < 3; again++) {
+        const uint64_t generation = G.save_generation;
+        const unsigned copies = RL.copies, taken_before = taken;
+        logat = 0, logbuf[0] = 0;
+        rl_gameover();
+        rl_load(0, again == 2 ? RL.clock : 5004, -1);
+        CHECK(RL.applied_in_load == 0);
+        rl_wait(10);
+        CHECK(rl_kept(&first, copies));
+        CHECK(G.save_generation != generation);   /* the world was built again: a ticket for the old one (Go to friend, the kit) ends */
+        CHECK(taken == taken_before + 1 && took[taken_before].hash == plain[2] && took[taken_before].value == 1);   /* only what the reload lost */
+        CHECK(coop_sync_caught_up(RL.one));
+        {
+            const CoopOffer now = rl_offer();   /* the maker's terms stand either way: the same rules and the key that signs them; only the save can differ */
+            CHECK(now.rules.epoch == first.rules.epoch && !strcmp(now.maker_key, first.maker_key) && now.maker_key[0] && now.n == first.n);
+        }
+        CHECK(strstr(logbuf, "coop: sync: the same save was loaded again (slot 00"));
+        CHECK(!strstr(logbuf, "another save is played in the room") && !strstr(logbuf, "nothing from the room is applied to this game until you accept it"));
+    }
+
+    /* not the same save: each is a new offer, with the acceptance and the copy of the one before it gone, and nothing taken until it is accepted */
+    {
+        static const struct { const char *what; int slot, title; uint32_t clock; } other[] = {
+            {"another file", 3, 0, 5004},
+            {"the same file through the title screen", 0, 1, 5004},
+            {"a load whose file was not seen", -1, 0, 5004},
+            {"a new game", -1, 1, 0},
+        };
+        for (unsigned k = 0; k < sizeof other / sizeof *other; k++) {
+            rl_start(0, 5000, -1);
+            const CoopOffer then = rl_offer();
+            const unsigned copies = RL.copies, taken_before = taken;
+            CHECK(then.accepted && rl_kept(&then, copies));
+            rl_gameover();
+            if (other[k].title) rl_title();
+            rl_load(other[k].slot, other[k].clock, -1);
+            CHECK(RL.applied_in_load == 0);
+            rl_wait(6);
+            if (!rl_new_offer(&then, copies)) fprintf(stderr, "  (%s)\n", other[k].what), failures++;
+            CHECK(taken == taken_before);
+            rl_settle();
+            rl_wait(6);
+            const CoopOffer again = rl_offer();
+            CHECK(again.accepted && again.copy == 1);                 /* accepted again, */
+            CHECK(RL.copies == copies + 1);                           /* copied again, */
+            CHECK(taken == taken_before + 1);                         /* and the friend's flag handed again */
+            if (taken != taken_before + 1) fprintf(stderr, "(%s: taken %u, was %u)\n", other[k].what, taken, taken_before);
+        }
+    }
+
+    /* the maker changed a rule, or the player went to another room, since the acceptance: a reload accepts nothing */
+    for (int what = 0; what < 2; what++) {
+        rl_start(0, 5000, -1);
+        const unsigned taken_before = taken;
+        if (what == 0) {
+            CHECK(coop_feature_set(&rules, 249, 17 + what));
+            coop_sync_settings(RL.one, &rules, 1);
+        } else {
+            coop_sync_room(RL.one, "TRYAG2", 1, ids, sessions, 2, 1, now_ms), coop_sync_room(RL.two, "TRYAG2", 2, ids, sessions, 2, 1, now_ms);
+        }
+        rl_pump(60);
+        CHECK(!rl_offer().accepted);
+        rl_gameover();
+        rl_load(0, 5004, -1);
+        rl_wait(6);
+        const CoopOffer after = rl_offer();
+        CHECK(!after.accepted && !coop_sync_open(RL.one) && taken == taken_before && !(accepted_members & (1u << 2)) && !G.open);
+        rl_settle();
+    }
+
+#ifdef OOT_COOP_SAVE_WRITTEN
+    /* the game's last save is the file it wrote last, not always the one it loaded (a save to another slot from the System menu): the files this
+       game played in the room are one save, whichever of them Try Again reads; a file it never played, or one it wrote after reading it as another
+       save's, is another */
+    {
+        rl_start(0, 5000, -1);
+        CoopOffer then = rl_offer();
+        unsigned copies = RL.copies;
+        rl_written(3);
+        rl_gameover(), rl_load(3, 5004, -1), rl_wait(6);
+        CHECK(rl_kept(&then, copies));
+        rl_gameover(), rl_load(0, 5004, -1), rl_wait(6);
+        CHECK(rl_kept(&then, copies));
+        rl_gameover(), rl_load(5, 5004, -1), rl_wait(6);   /* never played, never written: another save */
+        CHECK(rl_new_offer(&then, copies));
+        rl_settle();
+
+        rl_start(0, 5000, -1);
+        then = rl_offer(), copies = RL.copies;
+        rl_written(3);
+        rl_gameover(), rl_load(5, 5004, 5), rl_wait(6);   /* it saved to the file it just loaded: that does not make it the first save's */
+        CHECK(rl_new_offer(&then, copies));
+        rl_settle();
+        rl_wait(6);
+        then = rl_offer(), copies = RL.copies;
+        rl_gameover(), rl_load(5, 5004, -1), rl_wait(6);   /* now it is the save played: Try Again keeps it */
+        CHECK(rl_kept(&then, copies));
+        rl_gameover(), rl_load(0, 5004, -1), rl_wait(6);   /* and the first one is another save */
+        CHECK(rl_new_offer(&then, copies));
+        rl_settle();
+    }
+#endif
+
+    G.eng = NULL, apply_engine = NULL, G.bound = 0;
+    st(0x84c9e090ULL, 0, 8);   /* (the event manager is not readable again: the next block reads that as an event playing) */
+    memset(&current_view, 0, sizeof current_view), memset(&G.view, 0, sizeof G.view), accepted_members = 0;
+    coop_sync_free(RL.one), coop_sync_free(RL.two);
+    if (failures == failed_before)
+        printf("PASS: Game Over's Try Again keeps the room's acceptance and the copy of the save (the same file, no title screen), hands the room's values again, and nothing else does\n");
+}
+
 int main(int argc, char **argv) {
     if (argc == 2) {
         check_accept_log(!strcmp(argv[1], "accept-log-pvp") ? COOP_ROOM_PVP_SETUP : COOP_ROOM_COOP);
@@ -1714,6 +2013,8 @@ int main(int argc, char **argv) {
         }
         coop_sync_free(G.eng), G.eng = NULL, G.bound = 0;
     }
+
+    check_try_again(&c);
 
     /* ---- the switch: progress sync on at the game's start (HOS_COOP, or coop= in the options file), or later, when the
        session calls back for the first time (co-op switched on in the Co-op tab); the session's hooks registered always */

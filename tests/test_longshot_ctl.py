@@ -7,6 +7,7 @@ Linux uses a Unix socket; Windows uses the named pipe.
 python -I -B tests/test_longshot_ctl.py [--source-root OTHER_CHECKOUT]
 """
 import argparse
+import calendar
 import importlib.util
 import json
 import os
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -427,6 +429,43 @@ class Sessions(unittest.TestCase):
         while session.info()["state"] not in ("finished", "failed") and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assertEqual(session.info()["state"], "finished")
+
+    def relaunch_run(self, name, state, ticket_state, asked_at):
+        """A run folder whose manifest has a relaunch ticket, with no game and no supervisor"""
+        run = self.root / name
+        run.mkdir()
+        (run / "manifest.lock").write_bytes(b"\0")
+        session = self.m.Session(run)
+        birth = {"clock": "test", "ticks": 1}
+        ticket = {"id": name, "state": ticket_state, "asked_at": asked_at, "timeout": 1,
+                  "from": {"pid": 2 ** 22 + 1, "process_start": birth}}
+        self.m.write_json(session.manifest, {"schema_version": 1, "state": state, "pid": 2 ** 22 + 1,
+                                             "process_start": birth, "relaunch": ticket})
+        return session, ticket
+
+    def test_a_late_follow_leaves_the_run_alone(self):
+        """the game answering again after the run ended, or after its supervisor stopped waiting for the ticket, is not
+        written into the run: the client fails and the manifest is as it was"""
+        for name, state, ticket_state in (("ended", "finished", "asked"), ("given-up", "running", "failed")):
+            session, ticket = self.relaunch_run(name, state, ticket_state, self.m.utc_now())
+            before = session.info()
+            with self.assertRaisesRegex(self.m.Failed, "ended before the game answered again"):
+                self.m.follow_relaunch(session, dict(ticket, state="asked"), os.getpid())
+            self.assertEqual(session.info(), before)
+
+    def test_a_stale_ticket_is_counted_from_the_ask(self):
+        """a ticket left asked by a client that ended mid-wait: the supervisor's wait is counted from asked_at, not from
+        the game's exit, and giving up marks the ticket failed"""
+        old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
+        session, ticket = self.relaunch_run("stale", "running", "asked", old)
+        self.assertEqual(self.m.relaunch_deadline(ticket, 0),
+                         calendar.timegm(time.strptime(old, "%Y-%m-%dT%H:%M:%SZ")) + 1 + 10)
+        self.assertEqual(self.m.relaunch_deadline(dict(ticket, asked_at=None), 50), 50 + 1 + 10)
+        process = types.SimpleNamespace(pid=ticket["from"]["pid"])
+        t0 = time.monotonic()
+        self.assertIsNone(self.m.relaunched_game(session, process, ticket["from"]["process_start"]))
+        self.assertLess(time.monotonic() - t0, 5)
+        self.assertEqual(session.info()["relaunch"]["state"], "failed")
 
     def test_default_profile_and_unique_folders(self):
         first, second = self.start(), self.start()

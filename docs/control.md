@@ -625,10 +625,15 @@ its start time): the ticket says `same-process` and nothing else changes. On Win
 `process_start` become the new game's, `relaunches` counts it, the ticket says `followed`, and the supervisor, whose
 child has ended, opens the new game by its pid, checks the birth identity once it holds the handle, and goes on
 watching it and stopping it through that handle as it did its child (a pid reused later is never waited for or ended).
-So `show`, `stop` (`quit`, then `--terminate`) and `--run` requests work after a relaunch. While the client waits, the
-supervisor waits for the ticket rather than ending the run (as long as the client's `--timeout`, and five seconds
-more). A relaunch that does not come back (`failed`), or whose game can't be told (`lost`: the client exits 3), ends
-the run as any exit does; the new game's exit code is the one recorded.
+So `show`, `stop` (`quit`, then `--terminate`) and `--run` requests work after a relaunch, and `log` and `expect` go on
+with the new game's lines: on Windows the game started again is given the standard handles the game was started with
+(the run's `log.txt`), and only those (`host/hos_relaunch.c`); a game that opened its own `longshot_log.txt` passes
+none. While the client waits, the supervisor waits for the ticket rather than ending the run, as long as the client's
+`--timeout` from the ask (`asked_at`) and ten seconds more, so a ticket left `asked` by a client that ended mid-wait
+does not hold up a later exit. When it stops waiting it marks the ticket `failed`, and a client whose game answers
+after that, or after the run ended, leaves the run as it is and exits 3. A relaunch that does not come back (`failed`),
+or whose game can't be told (`lost`: the client exits 3), ends the run as any exit does; the new game's exit code is
+the one recorded.
 
 The bridge's `game_quit` flushes the log and exits, **but has no save-in-progress barrier**. `save_drain` is
 `unsupported`, or `unknown` for an observed orphan exit, never `clean`. A copied save is not a validated checkpoint.

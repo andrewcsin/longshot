@@ -36,6 +36,7 @@ The socket defaults to $HOS_CONTROL. Plain lines by default, --json for the repl
 1 an error reply, 2 no game or bad usage, 3 a timeout.
 """
 import argparse
+import calendar
 import codecs
 import contextlib
 import functools
@@ -331,10 +332,16 @@ def relaunch(b, timeout):
 def follow_relaunch(session, ticket, pid):
     """The run's manifest moved to the process that answers after a relaunch: pid (the socket's server, from the system)
     and its birth identity. The same process (Linux: execve keeps both) is kept as it is; one the client can't tell, or one
-    gone already, leaves the run failed to follow (stop and show then refuse, as for any game that is gone)"""
+    gone already, leaves the run failed to follow (stop and show then refuse, as for any game that is gone).
+    A run that ended meanwhile, or whose supervisor stopped waiting for this ticket (relaunched_game: it is no longer
+    asked), is left as it is: the game started again is not written into a run nobody watches"""
     birth = process_start(pid)
     with run_lock(session.folder):
         info = session._read()
+        current = info.get("relaunch") or {}
+        if info["state"] in ("finished", "failed") or current.get("id") != ticket["id"] or current.get("state") != "asked":
+            raise Failed("relaunched, but the run ended before the game answered again: the run does not follow it: %s"
+                         % session.folder, 3)
         if birth is None:
             state = "lost"
         elif pid == info["pid"] and birth == info["process_start"]:
@@ -1177,8 +1184,10 @@ class Adopted:
 def relaunched_game(session, process, birth):
     """After the game the supervisor watches ended: the game a relaunch of it started, when the client followed it to a new
     process (follow_relaunch), held as Adopted; else None, and the run ends. A relaunch still being waited for by its
-    client is waited for, as long as the client said it would wait, and a little more"""
-    deadline = None
+    client is waited for, as long as the client said it would wait and a little more, counted from the ask (asked_at), so
+    a ticket left asked by a client that ended mid-wait does not hold up a later exit. Giving up marks the ticket failed
+    under the manifest's lock, so a client that follows the game later finds it so and leaves the run alone"""
+    since = time.time()   # (for a ticket without asked_at: from the exit)
     while True:
         info = session.info()
         ticket = info.get("relaunch") or {}
@@ -1192,11 +1201,27 @@ def relaunched_game(session, process, birth):
                 return Adopted(info["pid"], info["process_start"])
             except Failed:
                 return None
-        if deadline is None:
-            deadline = time.monotonic() + float(ticket.get("timeout") or 120) + 5
-        if time.monotonic() >= deadline:
-            return None
+        if time.time() >= relaunch_deadline(ticket, since):
+            with run_lock(session.folder):
+                info = session._read()
+                current = info.get("relaunch") or {}
+                if current.get("id") == ticket.get("id") and current.get("state") == "asked":
+                    info["relaunch"] = dict(current, state="failed", ended_at=utc_now())
+                    write_json(session.manifest, info)
+                    return None
+            continue   # (the client wrote its ticket meanwhile: read again)
         time.sleep(0.05)
+
+
+def relaunch_deadline(ticket, since):
+    """When a supervisor stops waiting for a relaunch (the system's clock, seconds): the client's --timeout from its ask,
+    and 10 s more, for the client's last try (a 2 s open, a 5 s status) and asked_at's whole seconds; from since when the
+    ticket has no asked_at"""
+    try:
+        asked = calendar.timegm(time.strptime(ticket["asked_at"], "%Y-%m-%dT%H:%M:%SZ"))
+    except (KeyError, TypeError, ValueError):
+        asked = since
+    return asked + float(ticket.get("timeout") or 120) + 10
 
 
 def supervise(folder):

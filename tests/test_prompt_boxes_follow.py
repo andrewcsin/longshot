@@ -1,9 +1,11 @@
 """Game-free: the texts already on screen follow a change of Button prompts while the game runs (host/prompts.c). The game
-lays many text boxes out once and never draws them through f_8152b670 again (the HUD's item button and the R above it, the
-stick hints at the bottom), so the hooks that rewrite a box's button codes never saw them after a change: they kept the face
-the game started with. Each box laid out or drawn with a button's code is now kept (remember_box), and a change rewrites the
-ones still there and marks them to be laid out and drawn anew (boxes_follow, from live_font). A box with no button code is not
-kept, nor one with a stick's icon alone (the hints at the bottom of the screen: rewritten so, the game draws them empty); one whose class (+0) or text (+0xf0) is no longer the same is let go, never written; a full list replaces its oldest.
+lays many text boxes out once and never draws them through f_8152b670 again (the HUD's item button and the R above it), so
+the hooks that rewrite a box's button codes never saw them after a change: they kept the face the game started with. Each box
+laid out with a button's code is now kept (remember_box, from the layout hook), and a change rewrites the ones still there
+and marks them to be laid out and drawn anew (boxes_follow, from live_font). The sticks' codes stay as they are (rewritten,
+the game draws the hints at the bottom of the screen empty), and a box with them alone is not kept, nor one with no button
+code; one laid out again with none is let go. A box whose class (+0), status (+8), text (+0xf0), length or text bytes are no
+longer the same is let go, never written; a full list replaces the box seen longest ago.
 
 python -I -B tests/test_prompt_boxes_follow.py [--cc gcc]
 """
@@ -32,31 +34,28 @@ HARNESS = r'''
 #include <stdio.h>
 #include <string.h>
 typedef int SRWLOCK;
+typedef long LONG;
 #define SRWLOCK_INIT 0
 static int locked;
 static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; locked++; }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; locked--; }
 static char said[256];
 static void hos_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vsnprintf(said, sizeof said, fmt, ap); va_end(ap); }
-enum { WINDOW = 1 << 20, BINDS = 32, HOS_PROMPT_SWITCH = 0 };
+enum { WINDOW = 1 << 20, BINDS = 36, HOS_PROMPT_SWITCH = 0, HOS_PROMPT_N = 6 };
 static uint8_t window[WINDOW];   /* (guest addresses: offsets into it, from 0x1000) */
 static void *hos_guest_range(uint64_t a, uint64_t n) {
     return a >= 0x1000 && a < WINDOW && n <= WINDOW - a ? window + a : NULL;
 }
-/* (stand-ins: U+E040 is a button's code, shown now as U+E140, U+E05E a stick's; text_rewrite rewrites a button's) */
-static int stick_of(unsigned c) { return c == 0xE05E ? 6 : -1; }
+static volatile LONG font_changes = 1;
+static volatile int live_face_now = 1;
+static int live_bind_now[BINDS];
+/* (stand-ins: U+E040 a button's code, shown now as U+E140; U+E05E a stick's, shown as U+F8D6) */
+static int stick_of(unsigned c) { return c == 0xE05E || c == 0xF8D6 ? 6 : -1; }
 static int text_code(unsigned c, int face, const int *bind) {
     (void)face, (void)bind;
-    return c == 0xE040 || c == 0xE140 ? 0xE140 : c == 0xE05E ? 0xF8D6 : -1;
+    return c == 0xE040 || c == 0xE140 ? 0xE140 : c == 0xE05E || c == 0xF8D6 ? 0xF8D6 : -1;
 }
-static int text_rewrite(uint64_t box) {
-    uint8_t *s = (uint8_t *)hos_guest_range(*(uint64_t *)hos_guest_range(box + 0xf0, 8), 3);
-    if (s[0] != 0xEE || s[1] != 0x81 || s[2] != 0x80) return 0;   /* (U+E040) */
-    s[1] = 0x85;   /* (U+E140) */
-    return 1;
-}
-%(mark)s
-%(boxes)s
+%(cut)s
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%%d %%s\n", __LINE__, #x); return 1; } } while (0)
 /* a box at a: class cls, its status word at a + 0x200 (bits, allows), its text at a + 0x100 */
 static void box_at(uint64_t a, uint64_t cls, const char *text) {
@@ -72,36 +71,58 @@ static void box_at(uint64_t a, uint64_t cls, const char *text) {
     memcpy(window + at, text, len);
 }
 static uint32_t status_of(uint64_t a) { uint32_t w; memcpy(&w, window + a + 0x200, 4); return w; }
+static int kept(uint64_t a) { for (int i = 0; i < nboxes; i++) if (boxes[i].box == a) return 1; return 0; }
+#define A "\xEE\x81\x80"    /* (U+E040) */
+#define A2 "\xEE\x85\x80"   /* (U+E140) */
+#define L "\xEE\x81\x9E"    /* (U+E05E) */
 int main(void) {
-    box_at(0x2000, 0x777, "\xEE\x81\x80 R");   /* (the HUD's button: U+E040) */
-    box_at(0x3000, 0x777, "Move");             /* (no button code) */
-    box_at(0x4000, 0x777, "\xEE\x81\x80");      /* (to be freed) */
-    box_at(0x5000, 0x777, "\xEE\x81\x80");      /* (its text moved) */
-    box_at(0x6000, 0x777, "\xEE\x81\x9E");      /* (a stick's icon alone: U+E05E) */
-    remember_box(0x2000), remember_box(0x3000), remember_box(0x4000), remember_box(0x5000), remember_box(0x6000);
+    box_at(0x2000, 0x777, A " R");   /* (the HUD's button) */
+    box_at(0x3000, 0x777, "Move");   /* (no button code) */
+    box_at(0x4000, 0x777, A);        /* (another object there later) */
+    box_at(0x5000, 0x777, A);        /* (its text moved later) */
+    box_at(0x6000, 0x777, L);        /* (a stick's icon alone) */
+    box_at(0x7000, 0x777, A L);      /* (a button's and a stick's) */
+    box_at(0x8000, 0x777, A "ab");   /* (its text changed later: freed, the bytes another's) */
+    box_at(0x9000, 0x777, A);        /* (laid out again with no button code) */
+    for (uint64_t a = 0x2000; a <= 0x9000; a += 0x1000) remember_box(a);
     remember_box(0x2000);
-    CHECK(nboxes == 3);   /* (no button code, or a stick's icon alone: not kept; the same box once) */
+    CHECK(nboxes == 6 && !kept(0x3000) && !kept(0x6000));   /* (no button code, a stick's alone: not kept; once each) */
+    box_at(0x9000, 0x777, "Move");
+    remember_box(0x9000);
+    CHECK(nboxes == 5 && !kept(0x9000));
     const uint64_t other = 0x999, moved = 0x5180;
     memcpy(window + 0x4000, &other, 8);
     memcpy(window + 0x50f0, &moved, 8);
-    memcpy(window + 0x5180, "\xEE\x81\x80", 3);
+    memcpy(window + 0x5180, A, 3);
+    window[0x8104] = 'z';
     boxes_follow();
     CHECK(locked == 0);
-    CHECK(!memcmp(window + 0x2100, "\xEE\x85\x80", 3));   /* (rewritten: U+E140) */
-    CHECK(status_of(0x2000) == (0x3e0 | 0x120000));      /* (0x20000 and 0x100000, as its word allows) */
-    CHECK(!memcmp(window + 0x4100, "\xEE\x81\x80", 3) && status_of(0x4000) == 0x3e0);   /* (another object: untouched) */
-    CHECK(!memcmp(window + 0x5180, "\xEE\x81\x80", 3) && status_of(0x5000) == 0x3e0);
-    CHECK(nboxes == 1 && boxes[0].box == 0x2000);
-    CHECK(strstr(said, "1 texts on screen") != NULL);
-    /* full: the oldest replaced */
-    nboxes = 0, next_box = 0;
-    for (int i = 0; i < BOXES + 2; i++) {
-        const uint64_t a = 0x10000 + (uint64_t)i * 0x300;
-        if (a + 0x300 > WINDOW) break;
-        box_at(a, 0x777, "\xEE\x81\x80");
+    CHECK(!memcmp(window + 0x2100, A2 " R", 5));         /* (rewritten) */
+    CHECK(status_of(0x2000) == (0x3e0 | 0x120000));    /* (0x20000 and 0x100000, as its word allows) */
+    CHECK(!memcmp(window + 0x7100, A2 L, 6));          /* (the button's rewritten, the stick's as it was) */
+    CHECK(!memcmp(window + 0x4100, A, 3) && status_of(0x4000) == 0x3e0);   /* (gone: untouched) */
+    CHECK(!memcmp(window + 0x5180, A, 3) && status_of(0x5000) == 0x3e0);
+    CHECK(!memcmp(window + 0x8100, A "az", 5) && status_of(0x8000) == 0x3e0);
+    CHECK(nboxes == 2 && kept(0x2000) && kept(0x7000));
+    CHECK(strstr(said, "2 texts on screen") != NULL);
+    /* the same again: still there, as rewritten (its hash too), nothing left to change */
+    said[0] = 0;
+    boxes_follow();
+    CHECK(nboxes == 2 && said[0] == 0);
+    /* full: the one seen longest ago replaced */
+    nboxes = 0;
+    const uint64_t first = 0x10000, second = 0x10300;
+    int made = 0;
+    for (uint64_t a = first; made < BOXES && a + 0x300 <= WINDOW; a += 0x300, made++) {
+        box_at(a, 0x777, A);
         remember_box(a);
     }
-    CHECK(nboxes == BOXES && next_box == 2 && boxes[0].box == 0x10000 + (uint64_t)BOXES * 0x300);
+    CHECK(made == BOXES && nboxes == BOXES);
+    remember_box(first);   /* (seen again) */
+    const uint64_t extra = 0x3000;
+    box_at(extra, 0x777, A);
+    remember_box(extra);
+    CHECK(nboxes == BOXES && kept(first) && !kept(second) && kept(extra));
     printf("ok\n");
     return 0;
 }
@@ -115,12 +136,18 @@ def main():
     src = (ROOT / "host" / "prompts.c").read_text(encoding="utf-8")
     check("enum { BOXES = " in src, "host/prompts.c keeps no text boxes for a change to rewrite (remember_box, boxes_follow)")
     start = src.index("enum { BOXES = ")
-    boxes = src[start:src.index("static int has_button_code(", start)] + block(src, "static int has_button_code(") + "\n" + \
-        block(src, "static void remember_box(") + "\n" + block(src, "static void boxes_follow(")
+    cut = "\n".join([
+        block(src, "static uint8_t *box_text("), block(src, "static int code_at("), block(src, "static int text_rewrite("),
+        block(src, "static void mark_box("),
+        src[start:src.index("static uint64_t text_hash(", start)],
+        block(src, "static uint64_t text_hash("), block(src, "static int has_button_code("),
+        block(src, "static void remember_box("), block(src, "static void boxes_follow("),
+    ])
     check("remember_box(box);" in block(src, "void hos_prompts_text_layout("), "the layout hook does not keep its box")
-    check("remember_box(box);" in block(src, "void hos_prompts_text_draw("), "the draw hook does not keep its box")
+    check("remember_box(" not in block(src, "void hos_prompts_text_draw("),
+          "the draw hook keeps its box: each frame's draw would scan its text (a box drawn so follows a change already)")
     check("boxes_follow();" in block(src, "static int live_font("), "a change does not rewrite the boxes kept")
-    text = HARNESS % {"mark": block(src, "static void mark_box("), "boxes": boxes}
+    text = HARNESS % {"cut": cut}
     with tempfile.TemporaryDirectory() as tmp:
         c, exe = Path(tmp) / "boxes.c", Path(tmp) / "boxes"
         c.write_text(text, encoding="utf-8")
@@ -128,8 +155,9 @@ def main():
                        check=True)
         out = subprocess.run([str(exe)], capture_output=True, text=True)
     check(out.returncode == 0 and out.stdout.strip() == "ok", (out.stderr or out.stdout).strip())
-    print("ok: the boxes with a button's code are kept and rewritten at a change, laid out and drawn anew; one with no button code or "
-          "a stick's icon alone is not kept, one gone or moved is let go untouched; a full list replaces its oldest")
+    print("ok: the boxes laid out with a button's code are kept and rewritten at a change, laid out and drawn anew, the "
+          "sticks' codes as they were; one with no button code or a stick's alone is not kept, one laid out again with none "
+          "is let go, one gone, moved or with another text is let go untouched; a full list replaces the one seen longest ago")
 
 
 if __name__ == "__main__":

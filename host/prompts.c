@@ -1208,6 +1208,8 @@ static int key_slot(int b, int k) {
 static int stick_of(unsigned c) {   /* the stick icon (stick_code's order) code c shows in a text, else -1 */
     for (int i = 0; i < 15 && keyboard_built; i++)
         if (c == stick_code[i] || c == STICK_KEYS + (unsigned)i || c == STICK_GAME + (unsigned)i) return i;
+    if (c >= SLOT_BASE && c < SLOT_BASE + SLOTS && (int)(c - SLOT_BASE) < nslots && slot_button[c - SLOT_BASE] >= HOS_SW_N)
+        return slot_button[c - SLOT_BASE] - HOS_SW_N;   /* (a stick's icon on a key: key_slot) */
     return -1;
 }
 
@@ -1240,24 +1242,38 @@ static int text_code(unsigned c, int face, const int *bind) {   /* the code that
     return BIND_BASE + (face * HOS_SW_N + b) * HOS_PAD_ART_N + pad;
 }
 
-/* the box's codes for the buttons as they are now; 1 when it changed them */
-static int text_rewrite(uint64_t box) {
+/* the box's text (UTF-8, its length in *n), NULL when it has none to read */
+static uint8_t *box_text(uint64_t box, uint32_t *n) {
+    const uint64_t *text = (const uint64_t *)hos_guest_range(box + 0xf0, 8);
+    const uint32_t *len = (const uint32_t *)hos_guest_range(box + 0x124, 4);
+    if (!text || !len || !*text || *len < 3 || *len > 65536) return NULL;
+    *n = *len;
+    return (uint8_t *)hos_guest_range(*text, *len);
+}
+
+/* the code at s[i] of a text n bytes long: the icons' are 3 bytes in UTF-8 (1110xxxx 10xxxxxx 10xxxxxx, U+E000..U+FFFF); -1
+   when there is none there */
+static int code_at(const uint8_t *s, uint32_t n, uint32_t i) {
+    if (i + 2 >= n || (s[i] != 0xEE && s[i] != 0xEF) || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80) return -1;
+    return (s[i] & 0x0F) << 12 | (s[i + 1] & 0x3F) << 6 | (s[i + 2] & 0x3F);
+}
+
+/* the box's codes for the buttons as they are now (and the sticks' when sticks); 1 when it changed them */
+static int text_rewrite(uint64_t box, int sticks) {
     if (!font_changes) return 0;
     const int face = live_face_now;
     if (face < 0 || face >= HOS_PROMPT_N) return 0;
     int bind[BINDS];
     memcpy(bind, live_bind_now, sizeof bind);
-    const uint64_t *text = (const uint64_t *)hos_guest_range(box + 0xf0, 8);
-    const uint32_t *len = (const uint32_t *)hos_guest_range(box + 0x124, 4);
-    if (!text || !len || !*text || *len < 3 || *len > 65536) return 0;
-    uint8_t *s = (uint8_t *)hos_guest_range(*text, *len);
+    uint32_t n;
+    uint8_t *s = box_text(box, &n);
     if (!s) return 0;
     int changed = 0;
-    for (uint32_t i = 0; i + 2 < *len; i++) {   /* (UTF-8: the codes here are 3 bytes, 1110xxxx 10xxxxxx 10xxxxxx) */
-        if ((s[i] != 0xEE && s[i] != 0xEF) || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80) continue;
-        const unsigned code = (unsigned)(s[i] & 0x0F) << 12 | (unsigned)(s[i + 1] & 0x3F) << 6 | (s[i + 2] & 0x3F);
-        const int c = text_code(code, face, bind);
-        if (c >= 0 && (unsigned)c != code) {
+    for (uint32_t i = 0; i + 2 < n; i++) {
+        const int code = code_at(s, n, i);
+        if (code < 0) continue;
+        const int c = sticks || stick_of((unsigned)code) < 0 ? text_code((unsigned)code, face, bind) : -1;
+        if (c >= 0 && c != code) {
             s[i] = (uint8_t)(0xE0 | c >> 12), s[i + 1] = (uint8_t)(0x80 | (c >> 6 & 0x3F)), s[i + 2] = (uint8_t)(0x80 | (c & 0x3F));
             changed = 1;
         }
@@ -1273,40 +1289,51 @@ static void mark_box(uint64_t box, uint32_t bits) {
     if (word) __atomic_fetch_or(word, bits & word[1], __ATOMIC_RELAXED);
 }
 
-/* the boxes seen with a button's code: many are laid out once and never drawn through f_8152b670 again (the HUD's item
-   button and its R above), so a change rewrites them itself (boxes_follow). Each kept with what says it is still that box: its
-   class (the word at +0) and its text's place (+0xf0); one that no longer has both is let go. Not a box with the sticks' icons
-   alone (the hints at the bottom of the screen): rewritten so, the game draws them empty, so they keep the face they had */
+/* the boxes laid out with a button's code: many are laid out once and never drawn through f_8152b670 again (the HUD's item
+   button and its R above), so a change rewrites them itself (boxes_follow). The sticks' codes stay: rewritten so, the game
+   draws them empty (the hints at the bottom of the screen keep the face they had), and a box with them alone is not kept. Each
+   kept with what says it is still that box (its class, at +0; its status's place, +8; its text's, +0xf0; its length; a hash of
+   the text as last laid out or rewritten): one that no longer has all of them is let go, never written. Full: the one seen
+   longest ago replaced */
 enum { BOXES = 1024 };
-static struct { uint64_t box, cls, text; } boxes[BOXES];
-static int nboxes, next_box;   /* (full: the oldest replaced) */
+static struct { uint64_t box, cls, status, text, hash, seen; uint32_t len; } boxes[BOXES];
+static int nboxes;
+static uint64_t box_seen;
 static SRWLOCK box_lock = SRWLOCK_INIT;
 
-static int has_button_code(uint64_t box) {
+static uint64_t text_hash(const uint8_t *s, uint32_t n) {   /* (FNV-1a) */
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (uint32_t i = 0; i < n; i++) h = (h ^ s[i]) * 0x100000001b3ull;
+    return h;
+}
+
+static int has_button_code(const uint8_t *s, uint32_t n) {
     static const int none[BINDS];
-    const uint64_t *text = (const uint64_t *)hos_guest_range(box + 0xf0, 8);
-    const uint32_t *len = (const uint32_t *)hos_guest_range(box + 0x124, 4);
-    const uint8_t *s = text && *text && len && *len >= 3 && *len <= 65536 ? (const uint8_t *)hos_guest_range(*text, *len) : NULL;
-    for (uint32_t i = 0; s && i + 2 < *len; i++) {
-        if ((s[i] != 0xEE && s[i] != 0xEF) || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80) continue;
-        const unsigned code = (unsigned)(s[i] & 0x0F) << 12 | (unsigned)(s[i + 1] & 0x3F) << 6 | (s[i + 2] & 0x3F);
-        if (stick_of(code) < 0 && text_code(code, HOS_PROMPT_SWITCH, none) >= 0)
+    for (uint32_t i = 0; i + 2 < n; i++) {
+        const int code = code_at(s, n, i);
+        if (code >= 0 && stick_of((unsigned)code) < 0 && text_code((unsigned)code, HOS_PROMPT_SWITCH, none) >= 0)
             return 1;   /* (the Switch's face: text_code gives a code out for keys on the keyboard's alone) */
     }
     return 0;
 }
 
 static void remember_box(uint64_t box) {
-    const uint64_t *cls = (const uint64_t *)hos_guest_range(box, 8), *text = (const uint64_t *)hos_guest_range(box + 0xf0, 8);
-    if (!cls || !text || !has_button_code(box)) return;
+    const uint64_t *w = (const uint64_t *)hos_guest_range(box, 0xf8);   /* (its class, status and text's place) */
+    uint32_t n;
+    const uint8_t *s = w ? box_text(box, &n) : NULL;
+    const int keep = s && has_button_code(s, n);
     AcquireSRWLockExclusive(&box_lock);
     int i = 0;
     while (i < nboxes && boxes[i].box != box) i++;
-    if (i == nboxes) {
-        if (nboxes < BOXES) nboxes++;
-        else i = next_box, next_box = (next_box + 1) % BOXES;
+    if (!keep) {   /* (laid out again with no button's code: let go) */
+        if (i < nboxes) boxes[i] = boxes[--nboxes];
+    } else {
+        if (i == nboxes && nboxes < BOXES) nboxes++;
+        else if (i == nboxes)
+            for (int j = i = 0; j < BOXES; j++) if (boxes[j].seen < boxes[i].seen) i = j;
+        boxes[i].box = box, boxes[i].cls = w[0], boxes[i].status = w[1], boxes[i].text = w[0xf0 / 8];
+        boxes[i].len = n, boxes[i].hash = text_hash(s, n), boxes[i].seen = ++box_seen;
     }
-    boxes[i].box = box, boxes[i].cls = *cls, boxes[i].text = *text;
     ReleaseSRWLockExclusive(&box_lock);
 }
 
@@ -1315,13 +1342,18 @@ static void boxes_follow(void) {
     AcquireSRWLockExclusive(&box_lock);
     int kept = 0, laid = 0;
     for (int i = 0; i < nboxes; i++) {
-        const uint64_t *cls = (const uint64_t *)hos_guest_range(boxes[i].box, 8);
-        const uint64_t *text = (const uint64_t *)hos_guest_range(boxes[i].box + 0xf0, 8);
-        if (!cls || !text || *cls != boxes[i].cls || *text != boxes[i].text) continue;   /* (gone, or another object there) */
-        if (text_rewrite(boxes[i].box)) mark_box(boxes[i].box, 0x20000 | 0x100000), laid++;
+        const uint64_t *w = (const uint64_t *)hos_guest_range(boxes[i].box, 0xf8);
+        uint32_t n = 0;
+        const uint8_t *s = w ? box_text(boxes[i].box, &n) : NULL;
+        if (!s || w[0] != boxes[i].cls || w[1] != boxes[i].status || w[0xf0 / 8] != boxes[i].text || n != boxes[i].len ||
+            text_hash(s, n) != boxes[i].hash)
+            continue;   /* (gone, or another object or text there) */
+        if (text_rewrite(boxes[i].box, 0)) {
+            mark_box(boxes[i].box, 0x20000 | 0x100000), laid++;
+            boxes[i].hash = text_hash(s, n);
+        }
         boxes[kept++] = boxes[i];
     }
-    if (nboxes != kept) next_box = 0;
     nboxes = kept;
     ReleaseSRWLockExclusive(&box_lock);
     if (laid) hos_log("prompts: %d texts on screen laid out again with the new icons", laid);
@@ -1329,15 +1361,14 @@ static void boxes_follow(void) {
 
 /* nx2/oot_patches.py, as the game lays a text box out (f_8152aec0, before it looks at the box's status: laid out now) */
 void hos_prompts_text_layout(uint64_t box) {
-    if (text_rewrite(box)) mark_box(box, 0x20000);
+    if (text_rewrite(box, 1)) mark_box(box, 0x20000);
     remember_box(box);
 }
 
 /* nx2/oot_patches.py, as the game draws a text box (f_8152b670, each time it shows it): a box rewritten is laid out again at
-   the next update (its status) */
+   the next update (its status), and so kept then (remember_box) */
 void hos_prompts_text_draw(uint64_t box) {
-    if (text_rewrite(box)) mark_box(box, 0x20000 | 0x100000);
-    remember_box(box);
+    if (text_rewrite(box, 1)) mark_box(box, 0x20000 | 0x100000);
 }
 
 /* nx2/oot_patches.py, as FreeType draws a glyph (ft_smooth_render, f_81680c60; slot: its FT_GlyphSlot): the font the glyph

@@ -85,6 +85,35 @@ class Linux(OnSystem):
         self.assertEqual(lib, "libnvsdk_ngx.a")
         self.assertEqual(db.shell_line("A", "b c'd"), "export A='b c'\"'\"'d'")
 
+    def test_vk_takes_the_exported_jobs(self):
+        """An exported LONGSHOT_JOBS goes through environment() to the renderer's --jobs and to the build's environment (the
+        game's build reads it there), while the queue's own LONGSHOT_JOB, LONGSHOT_JOB_* and an older queue's OOT_STATUS_*
+        are still dropped: a job that kept an outer job's LONGSHOT_JOB would take itself for that job"""
+        ran = []
+
+        class Queued(Exception):
+            pass
+
+        def queued(name, mode, cmd, env, cwd=None):
+            ran.append((cmd, env))
+            raise Queued
+
+        os.environ.update(LONGSHOT_JOB="4242", LONGSHOT_JOB_NAME="outer", LONGSHOT_JOB_MODE="build",
+                          OOT_STATUS_LOCK="older")
+        for jobs in ("1", "14"):
+            os.environ["LONGSHOT_JOBS"] = jobs
+            with mock.patch.object(db, "own_dir", return_value=self.tmp), mock.patch.object(db, "not_on_ram"), \
+                    mock.patch.object(db, "config", return_value={}), mock.patch.object(db, "toolchain", return_value={}), \
+                    mock.patch.object(db, "find_python", return_value="/the/python"), \
+                    mock.patch.object(db, "queued", queued), \
+                    mock.patch.object(db.os, "cpu_count", return_value=16), self.assertRaises(Queued):
+                db.cmd_vk(mock.Mock(copy_to=None))
+            cmd, env = ran[-1]
+            self.assertEqual(cmd[-2:], ["--jobs", jobs])
+            self.assertEqual(env.get("LONGSHOT_JOBS"), jobs)
+            for name in ("LONGSHOT_JOB", "LONGSHOT_JOB_NAME", "LONGSHOT_JOB_MODE", "OOT_STATUS_LOCK"):
+                self.assertNotIn(name, env)
+
 
 class Windows(OnSystem):
     windows = True

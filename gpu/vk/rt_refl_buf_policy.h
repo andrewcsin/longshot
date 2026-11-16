@@ -41,13 +41,62 @@ inline int size_div(Size size) { return size == Size::kHalf ? 2 : 1; }
 inline const char* size_name(Size size) { return size == Size::kHalf ? "half" : "full"; }
 inline uint32_t size_of(uint32_t scene, int div) { return (scene + static_cast<uint32_t>(div) - 1) / static_cast<uint32_t>(div); }
 
-/// RX_VK_RT_REFL_BUF_VECTOR=<degrees>: how far the vector of the request the buffer answers may be from this pixel's before the answer is not taken (weight 1 up to half of it, 0 at it). The
-/// surface's reprojection is exact for the surface and not for its image: a camera that moves turns a mirror's vector, so the default is wide (10) and the counters say how often it bites
+/// RX_VK_RT_REFL_BUF_VECTOR=<degrees>: how far the vector of the request the buffer answers may be from this pixel's before the answer is not taken (weight 1 up to half of it, 0 at it). With the
+/// virtual position (below) the camera's own turn of a mirror's vector is accounted for, what is left is the surface's own change from one frame to the next (rippled water)
 constexpr float kVectorDegrees = 10.0f;
 inline float vector_degrees_from(const char* text) {
     const double v = text && *text ? std::atof(text) : 0.0;
     return v >= 0.5 && v <= 90.0 ? static_cast<float>(v) : kVectorDegrees;
 }
+/// RX_VK_RT_REFL_BUF_VIRTUAL=<0|1> (1): the buffer is read where the reflection's IMAGE was a frame ago, not where the reflecting surface was: the virtual position, the eye along the view ray for the
+/// distance to the surface plus the hit's distance the buffer holds, through the requests' camera. Exact for a flat mirror and a camera that moves; with 0 the surface's own place is taken
+/// RX_VK_RT_REFL_BUF_SEARCH=<0..3> (2): where the texel read does not hold a request whose vector is near this pixel's, the (2 n + 1) x (2 n + 1) texels round it are looked at, the best
+/// vector within the surface wins. A rippled surface's vectors differ from one pixel to the next by more than a frame's change, so a neighbour's request answers what the same pixel's does not
+constexpr int kSearchMax = 3, kSearchDefault = 2;
+/// The words the buffer way reads from RX_VK_RT_REFL_CTL (it reads the file itself, once a frame, and takes only its own words; #727's read_ctl takes the others): virtual=0|1, search=<n>,
+/// vector=<degrees>, and the hit's colour (stage 4): hit=0|1|2 (off, on, on without the one-texture guess), hitlights=0|1 (the grid's lights at the hit), hitrays=<n> (the lights that get a
+/// shadow ray, the heaviest first), hitsteps=<ops> (the longest residual run), hitlod=<levels>
+struct Live {
+    float vector_deg = kVectorDegrees;
+    int search = kSearchDefault;
+    bool virtual_on = true;
+    int hit = 1, hit_lights = 1, hit_rays = 2, hit_steps = 128;
+    float hit_lod = 0.0f;
+};
+inline Live live_from_env() {
+    Live l;
+    const char* e;
+    if ((e = std::getenv("RX_VK_RT_REFL_BUF_VIRTUAL")) && *e) l.virtual_on = std::atoi(e) != 0;
+    if ((e = std::getenv("RX_VK_RT_REFL_BUF_SEARCH")) && *e) l.search = std::min(std::max(std::atoi(e), 0), kSearchMax);
+    if ((e = std::getenv("RX_VK_RT_REFL_HIT")) && *e) l.hit = std::min(std::max(std::atoi(e), 0), 2);
+    if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHTS")) && *e) l.hit_lights = std::atoi(e) != 0;
+    l.vector_deg = [&] {
+        const double v = (e = std::getenv("RX_VK_RT_REFL_BUF_VECTOR")) && *e ? std::atof(e) : 0.0;
+        return v >= 0.5 && v <= 90.0 ? static_cast<float>(v) : kVectorDegrees;
+    }();
+    return l;
+}
+/// One word of the control file: true when it is one of ours (and applied)
+inline bool live_word(Live& l, const char* w) {
+    const auto value = [&](const char* name) -> const char* {
+        const size_t n = std::strlen(name);
+        return !std::strncmp(w, name, n) && w[n] == '=' ? w + n + 1 : nullptr;
+    };
+    const char* v;
+    if ((v = value("virtual"))) l.virtual_on = std::atoi(v) != 0;
+    else if ((v = value("search"))) l.search = std::min(std::max(std::atoi(v), 0), kSearchMax);
+    else if ((v = value("vector"))) {
+        const double d = std::atof(v);
+        l.vector_deg = d >= 0.5 && d <= 90.0 ? static_cast<float>(d) : kVectorDegrees;
+    } else if ((v = value("hit"))) l.hit = std::min(std::max(std::atoi(v), 0), 2);
+    else if ((v = value("hitlights"))) l.hit_lights = std::atoi(v) != 0;
+    else if ((v = value("hitrays"))) l.hit_rays = std::min(std::max(std::atoi(v), 0), 8);
+    else if ((v = value("hitsteps"))) l.hit_steps = std::min(std::max(std::atoi(v), 0), 128);
+    else if ((v = value("hitlod"))) l.hit_lod = std::min(std::max(static_cast<float>(std::atof(v)), -4.0f), 8.0f);
+    else return false;
+    return true;
+}
+
 /// The chord the vectors' difference is compared with: 2 sin(angle / 2)
 inline float chord_of(float degrees) { return 2.0f * std::sin(degrees * 0.017453292519943295f * 0.5f); }
 
@@ -118,8 +167,12 @@ constexpr uint32_t kOutNone = 0,
                    kOutVector = 6,      // (its vector is too far from this pixel's)
                    kOutTook = 7,        // (the buffer's answer was taken)
                    kOutMiss = 8,        // (the buffer's answer is "nothing found": the game's lookup stays)
-                   kOutcomes = 9;
+                   kOutSearched = 9,    // (taken from a neighbouring texel's request: the texel read had none that fitted)
+                   kOutPlane = 10,      // (requests were there, none on this surface: the reflecting surface's plane test failed)
+                   kOutcomes = 11;
 /// The reflecting surface's depth in the buffer's camera against the one this pixel's place has there: the same surface (the global illumination's temporal test, rt_gi_temporal.comp)
+/// (the virtual position's texel and its neighbours are tested by a plane: the request's place, rebuilt from its depth, must be within 0.03 of the distance and 0.05 m of this pixel's tangent plane)
+inline bool plane_agrees(float distance_from_plane, float far) { return std::fabs(distance_from_plane) <= 0.03f * far + 0.05f; }
 inline bool depth_agrees(float stored, float now) { return std::fabs(stored - now) <= 0.05f * now + 0.02f; }
 /// The weight of an answer whose vector is `chord` from this pixel's, for the tolerance `tol` (both chords): 1 up to half of it, 0 at it
 inline float vector_weight(float chord, float tol) {
@@ -183,12 +236,12 @@ inline std::string status_line(Size size, uint32_t width, uint32_t height, const
                   "vk: rt refl buffer: way buffer, buffer at %s size (%ux%u), vector tolerance %.1f degrees; lit draws a frame: %u opaque, %u opaque with depth write, %u blended, %u of the water programs, "
                   "%u into other targets; sampled frame %llu: %llu requests in %llu pixels (%u material F0, %u blended, %u by the water programs, %u from draws that write depth), each with its own fragment depth; "
                   "the pass %s; lookups %llu: %llu took the buffer's answer (%llu of them found nothing), %llu gate (roughness past its limit), %llu no buffer, %llu off screen, %llu no request last frame, "
-                  "%llu depth disagreed, %llu vector disagreed",
+                  "%llu depth disagreed, %llu vector disagreed, %llu not on the surface's plane; of the taken, %llu from a neighbouring texel's request",
                   size_name(size), width, height, static_cast<double>(vector_deg), d.opaque, d.opaque_depth_write, d.blended, d.water, d.other_target, static_cast<unsigned long long>(sample_frame),
                   static_cast<unsigned long long>(c.w[kCntRequests]), static_cast<unsigned long long>(pixels), c.w[kCntMetal], c.w[kCntBlended], c.w[kCntWater], c.w[kCntDepthWrite],
                   traced ? "traced" : "counted the requests only",
-                  static_cast<unsigned long long>(fragments(c)), o(kOutTook) + o(kOutMiss), o(kOutMiss), o(kOutGate), o(kOutNoBuffer), o(kOutOffScreen), o(kOutNoRequest),
-                  o(kOutDepth), o(kOutVector));
+                  static_cast<unsigned long long>(fragments(c)), o(kOutTook) + o(kOutMiss) + o(kOutSearched), o(kOutMiss), o(kOutGate), o(kOutNoBuffer), o(kOutOffScreen), o(kOutNoRequest),
+                  o(kOutDepth), o(kOutVector), o(kOutPlane), o(kOutSearched));
     std::string s = buf;
     if (traced) {
         std::snprintf(buf, sizeof buf, "; %u ray queries, %u requests took a neighbour's answer, %u found nothing", c.w[kCntRays], c.w[kCntTaken], c.w[kCntMissed]);

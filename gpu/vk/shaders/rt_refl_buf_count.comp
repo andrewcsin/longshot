@@ -9,7 +9,7 @@ layout(binding = 2, std430) buffer Counts { uint c[256]; } counts;   // (0..31 t
 layout(push_constant) uniform P { ivec2 size; } pc;
 
 const uint kFlagMetal = 1u, kFlagBlended = 2u, kFlagWater = 4u, kFlagDepthWrite = 8u, kFlagValid = 128u;   // (rt_refl_buf_policy.h)
-const uint kCntRequests = 0u, kCntMetal = 1u, kCntBlended = 2u, kCntWater = 3u, kCntDepthWrite = 4u, kOutcomeAt = 16u, kOutcomes = 9u;
+const uint kCntRequests = 0u, kCntMetal = 1u, kCntBlended = 2u, kCntWater = 3u, kCntDepthWrite = 4u, kOutcomeAt = 16u, kOutcomes = 11u;
 shared uint s_count[32];
 shared uint s_slot[128];
 

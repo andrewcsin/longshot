@@ -35,10 +35,12 @@ layout(set = 7, binding = 0, std140, row_major) uniform ReflFrame {
 } rf;
 // (ours: a block a draw's class a frame)
 layout(set = 7, binding = 1, std140, row_major) uniform BufFrame {
-    mat4 req_view_proj;   // (the world to the clip space of the camera the buffer's requests were stored in: its w is the view depth there)
-    vec4 kind;       // (x: the draw's class, rt_refl_buf_policy.h kFlagBlended | kFlagWater | kFlagDepthWrite; y: 1 when the pass made a buffer this frame; z: the vector tolerance, a chord;
-                     //  w: 1 on a sampled frame: the outcomes are stored)
-    vec4 spare;      // (x: the program's slot on a sampled frame, 1..127: stored beside the outcome, so that the counting pass can say which programs the lookups are of)
+    mat4 req_view_proj;       // (the world to the clip space of the camera the buffer's requests were stored in: its w is the view depth there)
+    mat4 req_inv_view_proj;   // (that camera's clip space to the world)
+    vec4 req_eye;             // (xyz: that camera's place)
+    vec4 kind;                // (x: the draw's class, rt_refl_buf_policy.h kFlagBlended | kFlagWater | kFlagDepthWrite; y: 1 when the pass made a buffer this frame; z: the vector tolerance, a chord;
+                              //  w: 1 on a sampled frame: the outcomes are stored)
+    vec4 spare;               // (x: the program's slot on a sampled frame, 1..127, stored beside the outcome; y: the search's radius in texels; z: 1 = the virtual position)
 } rb;
 layout(set = 7, binding = 2, rgba32ui) uniform writeonly uimage2D rt_refl_req0;     // (the origin's three words, the vector packed)
 layout(set = 7, binding = 3, rgba8) uniform writeonly image2D rt_refl_req1;         // (the roughness, the flags, the geometric normal)
@@ -53,7 +55,7 @@ float rt_refl_in_metal;   // (1: the program's environment BRDF takes F0 from th
 vec4 rt_refl_out;
 
 const uint kFlagMetal = 1u, kFlagNormal = 16u, kFlagValid = 128u;   // (rt_refl_buf_policy.h)
-const int kOutGate = 1, kOutNoBuffer = 2, kOutOffScreen = 3, kOutNoRequest = 4, kOutDepth = 5, kOutVector = 6, kOutTook = 7, kOutMiss = 8;
+const int kOutGate = 1, kOutNoBuffer = 2, kOutOffScreen = 3, kOutNoRequest = 4, kOutDepth = 5, kOutVector = 6, kOutTook = 7, kOutMiss = 8, kOutSearched = 9, kOutPlane = 10;
 
 /// Octahedral encoding of a unit vector into -1..1 (rt_refl_buf_policy.h oct_encode, and the trace pass's)
 vec2 oct_encode(vec3 v) {
@@ -68,6 +70,17 @@ vec3 oct_decode(vec2 e) {
     vec3 v = vec3(e, 1.0 - abs(e.x) - abs(e.y));
     if (v.z < 0.0) v.xy = (1.0 - abs(v.yx)) * vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
     return normalize(v);
+}
+
+/// Whether a request's reflecting surface, put back in the world from its texel and its view depth in the requests' camera, is on this pixel's tangent plane
+/// (rt_refl_buf_policy.h plane_agrees). uvt: the texel's centre in that camera; w1: the depth its request holds
+bool plane_ok(vec2 uvt, float w1, vec3 p, vec3 n, float far) {
+    const vec4 h = rb.req_inv_view_proj * vec4(uvt.x * 2.0 - 1.0, 1.0 - uvt.y * 2.0, 0.0, 1.0);
+    const vec3 a = h.xyz / h.w;
+    const float wa = (rb.req_view_proj * vec4(a, 1.0)).w;   // (the view depth is linear along a ray from the eye, 0 at the eye: the ray's point at depth w1 is a scaled)
+    if (!(wa > 1e-4)) return false;
+    const vec3 x = rb.req_eye.xyz + (a - rb.req_eye.xyz) * (w1 / wa);
+    return abs(dot(n, x - p)) <= 0.03 * far + 0.05;
 }
 
 void note(ivec2 texel, int what) {
@@ -114,31 +127,61 @@ void rt_refl_main() {
     const uint flags = uint(rb.kind.x + 0.5) | kFlagValid | (metal ? kFlagMetal : 0u) | (nl > 0.0 ? kFlagNormal : 0u);
     imageStore(rt_refl_req0, texel, uvec4(floatBitsToUint(o.x), floatBitsToUint(o.y), floatBitsToUint(o.z), packSnorm2x16(oct_encode(r))));
     imageStore(rt_refl_req1, texel, vec4(rough, float(flags) / 255.0, oct_encode(n) * 0.5 + 0.5));
-    // THE BUFFER: what the pass traced at the start of this frame for the requests of the frame before, at the place the surface was then (its own reprojection: exact for the surface, and for its
-    // image only while the camera does not move; rt_refl_buf_policy.h). Taken only where it holds a request of a surface at the depth this one has, and a vector near this pixel's
+    // THE BUFFER: what the pass traced at the start of this frame for the requests of the frame before. The surface's own place there (c0) says whether a request of this surface is there (its
+    // depth, and the hit's distance it holds). A reflection is view dependent, so the texel to read is where the IMAGE was a frame ago: the eye, along the view ray, for the distance to the surface
+    // plus that hit's distance, seen from the requests' camera (the virtual position: exact for a flat mirror and a camera that moves, and the same texel for a camera that stands). There the texel
+    // and, where its request's vector is not near this pixel's (a rippled surface's own change), its neighbours are looked at: each must be on this surface's plane, and the best vector wins
     int outcome = kOutNoBuffer;
     vec4 got = vec4(0.0);   // (rgb the radiance times its share, a the share)
     float weight = 0.0;
     if (rb.kind.y != 0.0) {
-        const vec4 c = rb.req_view_proj * vec4(p, 1.0);   // (the surface's place in the requests' camera: w is the view depth the requests hold. NOT the clip of this frame's pixel through a matrix product: that is the same clip, w 1)
-        const vec2 puv = vec2(c.x, -c.y) / c.w * 0.5 + 0.5;
-        if (!(c.w > 0.05) || any(lessThan(puv, vec2(0.0))) || any(greaterThanEqual(puv, vec2(1.0)))) {
+        const vec4 c0 = rb.req_view_proj * vec4(p, 1.0);   // (the surface's place in the requests' camera: w is the view depth the requests hold. NOT the clip of this frame's pixel through a matrix product: that is the same clip, w 1)
+        const vec2 uv0 = vec2(c0.x, -c0.y) / c0.w * 0.5 + 0.5;
+        const ivec2 bsize = textureSize(rt_refl_buf, 0);
+        if (!(c0.w > 0.05) || any(lessThan(uv0, vec2(0.0))) || any(greaterThanEqual(uv0, vec2(1.0)))) {
             outcome = kOutOffScreen;
         } else {
-            const ivec2 bt = min(ivec2(puv * vec2(textureSize(rt_refl_buf, 0))), textureSize(rt_refl_buf, 0) - 1);
-            const vec4 b = texelFetch(rt_refl_buf, bt, 0);
-            const vec4 b2 = texelFetch(rt_refl_buf2, bt, 0);
-            if (!(b2.y > 0.0)) {
+            const vec4 b20 = texelFetch(rt_refl_buf2, min(ivec2(uv0 * vec2(bsize)), bsize - 1), 0);
+            if (!(b20.y > 0.0)) {
                 outcome = kOutNoRequest;   // (the pass wrote zeros: no request there)
-            } else if (abs(b2.y - c.w) > 0.05 * c.w + 0.02) {   // (rt_refl_buf_policy.h depth_agrees: the global illumination's temporal test)
+            } else if (abs(b20.y - c0.w) > 0.05 * c0.w + 0.02) {   // (rt_refl_buf_policy.h depth_agrees: the global illumination's temporal test)
                 outcome = kOutDepth;
             } else {
-                // (the vector: weight 1 up to half the tolerance, 0 at it, rt_refl_buf_policy.h vector_weight)
-                const float chord = length(oct_decode(b2.zw) - r);
-                const float x = clamp((chord - 0.5 * rb.kind.z) / (0.5 * rb.kind.z), 0.0, 1.0);
-                weight = 1.0 - x * x * (3.0 - 2.0 * x);
-                if (!(weight > 0.0)) outcome = kOutVector;
-                else outcome = b.a > 0.0 ? kOutTook : kOutMiss, got = b;
+                vec2 uvc = uv0;
+                if (rb.spare.z != 0.0) {
+                    const vec3 ray = p - rf.eye.xyz;
+                    const float d1 = length(ray);
+                    const vec4 c1 = rb.req_view_proj * vec4(rf.eye.xyz + ray / max(d1, 1e-6) * (d1 + b20.x), 1.0);
+                    const vec2 u1 = vec2(c1.x, -c1.y) / c1.w * 0.5 + 0.5;
+                    if (c1.w > 0.05 && all(greaterThanEqual(u1, vec2(0.0))) && all(lessThan(u1, vec2(1.0)))) uvc = u1;
+                }
+                const ivec2 tc = min(ivec2(uvc * vec2(bsize)), bsize - 1);
+                const int radius = int(rb.spare.y + 0.5), n_side = 2 * radius + 1, n_all = n_side * n_side;
+                float best = 0.0;
+                int best_i = -1;
+                ivec2 best_t = tc;
+                bool on_plane = false;
+                for (int i = 0; i < n_all; i++) {
+                    // (candidate 0 is the texel itself, then the others in order)
+                    int j = i - 1;
+                    if (i > 0 && j >= n_all / 2) j++;
+                    const ivec2 tt = i == 0 ? tc : clamp(tc + ivec2(j % n_side - radius, j / n_side - radius), ivec2(0), bsize - 1);
+                    const vec4 b2 = texelFetch(rt_refl_buf2, tt, 0);
+                    if (!(b2.y > 0.0)) continue;
+                    if (!plane_ok((vec2(tt) + 0.5) / vec2(bsize), b2.y, p, n, far)) continue;
+                    on_plane = true;
+                    const float x = clamp((length(oct_decode(b2.zw) - r) - 0.5 * rb.kind.z) / (0.5 * rb.kind.z), 0.0, 1.0);
+                    const float wt = 1.0 - x * x * (3.0 - 2.0 * x);   // (the vector's weight: 1 up to half the tolerance, 0 at it, rt_refl_buf_policy.h vector_weight)
+                    if (wt > best) best = wt, best_i = i, best_t = tt;
+                    if (best >= 0.999) break;
+                }
+                if (best_i < 0) {
+                    outcome = on_plane ? kOutVector : kOutPlane;
+                } else {
+                    weight = best;
+                    got = texelFetch(rt_refl_buf, best_t, 0);
+                    outcome = best_i > 0 ? kOutSearched : got.a > 0.0 ? kOutTook : kOutMiss;
+                }
             }
         }
     }

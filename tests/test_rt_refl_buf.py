@@ -75,8 +75,8 @@ def main():
         need(re.search(r"\b%s = %du" % (name, value), count) and re.search(r"%s = %d,\s" % (name, value), policy), "the counting pass's flag %s is the policy's (%d)" % (name, value))
     for name, value in (("kCntRequests", 0), ("kCntMetal", 1), ("kCntBlended", 2), ("kCntWater", 3), ("kCntDepthWrite", 4), ("kOutcomeAt", 16)):
         need(re.search(r"\b%s = %du" % (name, value), count), "the counting pass's word %s (%d)" % (name, value))
-    need(re.search(r"kCntRequests = 0,", policy) and re.search(r"kOutcomeAt = 16,", policy) and re.search(r"kOutcomes = 9;", policy), "the policy's counter words")
-    need("kOutcomes = 9u" in count and "kOutGate = 1, kOutNoBuffer = 2" in lookup, "the outcomes' numbers")
+    need(re.search(r"kCntRequests = 0,", policy) and re.search(r"kOutcomeAt = 16,", policy) and re.search(r"kOutcomes = 11;", policy), "the policy's counter words")
+    need("kOutcomes = 11u" in count and "kOutGate = 1, kOutNoBuffer = 2" in lookup, "the outcomes' numbers")
     need(re.search(r"kOutGate = 1,", policy) and re.search(r"kOutNoBuffer = 2,", policy), "the policy's outcome numbers")
     need("rgba32ui) uniform writeonly uimage2D rt_refl_req0" in lookup and "rgba8) uniform writeonly image2D rt_refl_req1" in lookup, "the request images' formats")
 
@@ -110,8 +110,13 @@ def main():
     need("if (valid && !take)" in trace and "take" in trace, "a request that takes its leader's answer does not trace")
     need("imageStore(rt_refl_out_b2, t, b2);" in trace and "max(depth, 1e-3)" in trace, "a request's reflecting depth is above 0 (0 is no request)")
     need(host.count("make_pipe(k.trace,") == 4 and "scene_alpha()" in function(host, "bool make_trace_pipe(") and "scene_cuts() && scene_position_fetch()" in function(host, "bool make_trace_pipe("), "the four builds, picked as the inline lookup picks")
-    need("mat4 req_view_proj;" in lookup and "rb.req_view_proj * vec4(p, 1.0)" in lookup and "write_extras(k, now, k.req_view_proj, traced, sampled)" in function(host, "void begin_frame("), "the lookup puts the surface's world place through the requests' camera (the clip of this frame's pixel through a matrix product is the same clip, w 1: that was the depth test failing for every lookup)")
-    need("depth_agrees" in policy and "abs(b2.y - c.w) > 0.05 * c.w + 0.02" in lookup, "the lookup's depth test is the policy's")
+    need("mat4 req_view_proj;" in lookup and "rb.req_view_proj * vec4(p, 1.0)" in lookup and "write_extras(k, now, traced, sampled)" in function(host, "void begin_frame("), "the lookup puts the surface's world place through the requests' camera (the clip of this frame's pixel through a matrix product is the same clip, w 1: that was the depth test failing for every lookup)")
+    # the virtual position and the search (stage 3): the lookup's arithmetic is the policy's, the block carries the requests' camera
+    need("kOutcomes = 11u" in count and "kOutSearched = 9, kOutPlane = 10;" in lookup and "kOutSearched = 9," in policy and "kOutPlane = 10," in policy, "the outcomes' numbers, with the search and the plane")
+    need("rb.req_eye.xyz + (a - rb.req_eye.xyz) * (w1 / wa)" in lookup and "abs(dot(n, x - p)) <= 0.03 * far + 0.05" in lookup and "0.03f * far + 0.05f" in policy, "the plane test is the policy's")
+    need("rf.eye.xyz + ray / max(d1, 1e-6) * (d1 + b20.x)" in lookup and "rb.spare.z != 0.0" in lookup and "rb.spare.y + 0.5" in lookup, "the virtual position: the eye along the view ray for the distance to the surface plus the hit's distance")
+    need("req_inv_view_proj" in host and "req_eye" in host and "pol::live_word(k.live, w)" in function(host, "void read_ctl("), "the host keeps the requests' camera and reads its own control words")
+    need("depth_agrees" in policy and "abs(b20.y - c0.w) > 0.05 * c0.w + 0.02" in lookup, "the lookup's depth test is the policy's")
     need("x * x * (3.0 - 2.0 * x)" in lookup and "t * t * (3.0f - 2.0f * t)" in policy, "the lookup's vector weight is the policy's")
     need("rt_refl_out = vec4((own * (1.0 - w) + got.rgb * (share * weight)) / s, 1.0);" in lookup and "rt_refl_out = vec4((own * (1.0 - w) + found.rgb * share) / s, 1.0);" in inline, "the lookup ends as the inline one")
 

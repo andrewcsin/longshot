@@ -19,6 +19,16 @@ int main() {
     CHECK("the way's names", !std::strcmp(rb::way_name(rb::Way::kBuffer), "buffer") && !std::strcmp(rb::way_name(rb::Way::kInline), "inline"));
     CHECK("the size: full unless half", rb::size_from(nullptr) == rb::Size::kFull && rb::size_from("full") == rb::Size::kFull && rb::size_from("half") == rb::Size::kHalf);
     CHECK("the size's divisor and extent", rb::size_div(rb::Size::kFull) == 1 && rb::size_div(rb::Size::kHalf) == 2 && rb::size_of(1707, 2) == 854 && rb::size_of(960, 2) == 480 && rb::size_of(7, 1) == 7);
+    // the live words: ours are applied, others of #727's control file are left to its own reader
+    rb::Live live;
+    CHECK("the defaults: virtual position on, search 2, hit on, lights on", live.virtual_on && live.search == 2 && live.hit == 1 && live.hit_lights == 1 && live.hit_rays == 2 && live.vector_deg == 10.0f);
+    CHECK("virtual=0", rb::live_word(live, "virtual=0") && !live.virtual_on && rb::live_word(live, "virtual=1") && live.virtual_on);
+    CHECK("search is held", rb::live_word(live, "search=9") && live.search == 3 && rb::live_word(live, "search=0") && live.search == 0);
+    CHECK("vector=", rb::live_word(live, "vector=25") && live.vector_deg == 25.0f && rb::live_word(live, "vector=0") && live.vector_deg == 10.0f);
+    CHECK("the hit's words", rb::live_word(live, "hit=2") && live.hit == 2 && rb::live_word(live, "hit=7") && live.hit == 2 && rb::live_word(live, "hitlights=0") && live.hit_lights == 0 &&
+                                 rb::live_word(live, "hitrays=3") && live.hit_rays == 3 && rb::live_word(live, "hitsteps=500") && live.hit_steps == 128 && rb::live_word(live, "hitlod=-9") && live.hit_lod == -4.0f);
+    CHECK("#727's words are not ours", !rb::live_word(live, "strength=1") && !rb::live_word(live, "rough=0.3") && !rb::live_word(live, "off") && !rb::live_word(live, "view=refl") && !rb::live_word(live, "hitless=1"));
+    CHECK("the plane test", rb::plane_agrees(0.0f, 10.0f) && rb::plane_agrees(0.34f, 10.0f) && !rb::plane_agrees(0.36f, 10.0f) && rb::plane_agrees(-0.05f, 0.0f) && !rb::plane_agrees(0.06f, 0.0f));
     CHECK("the vector tolerance", rb::vector_degrees_from(nullptr) == 10.0f && rb::vector_degrees_from("3") == 3.0f && rb::vector_degrees_from("0") == 10.0f && rb::vector_degrees_from("91") == 10.0f);
     CHECK("the chord of 60 degrees is 1", near(rb::chord_of(60.0f), 1.0f, 1e-5f) && near(rb::chord_of(0.5f), 0.0087265f, 1e-3f));
 
@@ -50,7 +60,7 @@ int main() {
                                                                                   rb::vector_weight(2.0f * tol, tol) == 0.0f && rb::vector_weight(0.75f * tol, tol) > 0.0f && rb::vector_weight(0.75f * tol, tol) < 1.0f);
 
     // the counters
-    CHECK("the words fit", rb::kOutcomeAt + rb::kOutcomes <= rb::kCntWords && rb::kCntMissed < rb::kOutcomeAt && rb::kSlotAt >= rb::kCntWords && rb::kCounterWords == 256);
+    CHECK("the words fit", rb::kOutcomes == 11 && rb::kOutSearched == 9 && rb::kOutPlane == 10 && rb::kOutcomeAt + rb::kOutcomes <= rb::kCntWords && rb::kCntMissed < rb::kOutcomeAt && rb::kSlotAt >= rb::kCntWords && rb::kCounterWords == 256);
     CHECK("the first frame is sampled, then every 600", rb::sampled(5, 0) && !rb::sampled(5, 4) && rb::sampled(600, 4) && rb::sampled(1200, 600) && !rb::sampled(601, 600));
     rb::Counts c;
     c.w[rb::kOutcomeAt + rb::kOutTook] = 40, c.w[rb::kOutcomeAt + rb::kOutGate] = 7, c.w[rb::kOutcomeAt + rb::kOutDepth] = 3;
@@ -60,7 +70,7 @@ int main() {
     d.opaque = 480, d.opaque_depth_write = 2, d.blended = 31, d.water = 3, d.other_target = 3;
     const std::string line = rb::status_line(rb::Size::kFull, 1707, 960, d, 1200, 1638720, c, false, 10.0f);
     for (const char* word : {"vk: rt refl buffer:", "way buffer", "full size (1707x960)", "480 opaque", "2 opaque with depth write", "31 blended", "3 of the water programs", "3 into other targets", "sampled frame 1200",
-                             "90 requests in 1638720 pixels", "30 by the water programs", "own fragment depth", "counted the requests only", "lookups 50", "40 took", "7 gate", "3 depth disagreed"})
+                             "90 requests in 1638720 pixels", "not on the surface's plane", "from a neighbouring texel's request", "30 by the water programs", "own fragment depth", "counted the requests only", "lookups 50", "40 took", "7 gate", "3 depth disagreed"})
         CHECK(word, line.find(word) != std::string::npos);
     c.slot[1] = 900, c.slot[2] = 50, c.slot[3] = 7000;
     const std::string top = rb::programs_line({0x1111ull, 0x51b56e5cab37da1full, 0x3333ull}, c);

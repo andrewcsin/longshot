@@ -20,9 +20,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -67,9 +69,11 @@ struct Image {
 };
 /// The block of ours a lit lookup reads (rt_refl_buf_lookup.frag BufFrame, std140, row major): 96 bytes
 struct Extras {
-    float req_view_proj[16];   // (the camera the requests were stored in)
+    float req_view_proj[16];       // (the camera the requests were stored in: the world to its clip space)
+    float req_inv_view_proj[16];   // (and back)
+    float req_eye[4];
     float kind[4];   // (x: the draw's class; y: the buffer is valid; z: the vector tolerance's chord; w: a sampled frame)
-    float spare[4];
+    float spare[4];  // (x: the program's slot, a sampled frame's; y: the search's radius; z: the virtual position)
 };
 static_assert(sizeof(Extras) <= kExtrasStride);
 
@@ -103,7 +107,9 @@ struct State {
     // what the requests of the frame before are
     uint64_t req_frame = 0;            // (the frame the request images hold the requests of; 0: none)
     uint32_t req_width = 0, req_height = 0;
-    float req_view_proj[16]{};
+    float req_view_proj[16]{}, req_inv_view_proj[16]{}, req_eye[4]{};
+    pol::Live live = pol::live_from_env();
+    std::string ctl_last;
     // the counters
     uint64_t last_sample = 0, sample_frame = 0, count_frame = 0;
     bool counted = false, traced_when_counted = false;
@@ -120,10 +126,6 @@ State& st() {
     return s;
 }
 
-float chord() {
-    static const float c = pol::chord_of(pol::vector_degrees_from(getenv("RX_VK_RT_REFL_BUF_VECTOR")));
-    return c;
-}
 pol::Size size_step() {
     static const pol::Size s = pol::size_from(getenv("RX_VK_RT_REFL_SIZE"));
     return s;
@@ -362,12 +364,15 @@ bool make_sized(VkCommandBuffer cmd, State& k, uint32_t width, uint32_t height) 
 }
 
 /// The frame's blocks of ours, one for each class of draw (k.mu held)
-void write_extras(State& k, uint64_t now, const float* req_view_proj, bool buffer_valid, bool sampled) {
+void write_extras(State& k, uint64_t now, bool buffer_valid, bool sampled) {
     k.extras_frame_slot = 1 + static_cast<uint32_t>(now % kFrameSlots) * pol::kClasses;
     for (uint32_t c = 0; c < pol::kClasses; c++) {
         Extras e{};
-        std::memcpy(e.req_view_proj, req_view_proj, sizeof e.req_view_proj);
-        e.kind[0] = static_cast<float>(pol::class_flags(c)), e.kind[1] = buffer_valid ? 1.0f : 0.0f, e.kind[2] = chord(), e.kind[3] = sampled ? 1.0f : 0.0f;
+        std::memcpy(e.req_view_proj, k.req_view_proj, sizeof e.req_view_proj);
+        std::memcpy(e.req_inv_view_proj, k.req_inv_view_proj, sizeof e.req_inv_view_proj);
+        std::memcpy(e.req_eye, k.req_eye, sizeof e.req_eye);
+        e.kind[0] = static_cast<float>(pol::class_flags(c)), e.kind[1] = buffer_valid ? 1.0f : 0.0f, e.kind[2] = pol::chord_of(k.live.vector_deg), e.kind[3] = sampled ? 1.0f : 0.0f;
+        e.spare[1] = static_cast<float>(k.live.search), e.spare[2] = k.live.virtual_on ? 1.0f : 0.0f;
         std::memcpy(k.extras_at + static_cast<size_t>(k.extras_frame_slot + c) * kExtrasStride, &e, sizeof e);
     }
 }
@@ -379,13 +384,33 @@ void read_counts(State& k, uint64_t now) {
     invalidate_mapped(k.counters_memory, kCountersBytes);
     std::memcpy(k.counts.w, k.counters_at, sizeof k.counts.w);
     std::memcpy(k.counts.slot, k.counters_at + pol::kSlotAt * 4, sizeof k.counts.slot);
-    logf("%s", pol::status_line(size_step(), k.width, k.height, k.last_draws, k.sample_frame, static_cast<uint64_t>(k.width) * k.height, k.counts, k.traced_when_counted, pol::vector_degrees_from(getenv("RX_VK_RT_REFL_BUF_VECTOR"))).c_str());
+    logf("%s", pol::status_line(size_step(), k.width, k.height, k.last_draws, k.sample_frame, static_cast<uint64_t>(k.width) * k.height, k.counts, k.traced_when_counted, k.live.vector_deg).c_str());
     logf("%s", pol::programs_line(k.counted_keys, k.counts).c_str());
+}
+
+/// RX_VK_RT_REFL_CTL's words that are ours (rt_refl_buf_policy.h Live), once a frame: the file is read only when its text changed (#727's read_ctl reads the same file and takes the words it knows)
+void read_ctl(State& k) {
+    static const char* const path = getenv("RX_VK_RT_REFL_CTL");
+    if (!path || !*path) return;
+    char text[256]{};
+    FILE* f = fopen(path, "rb");
+    if (!f) return;
+    const size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    if (k.ctl_last == std::string(text, n)) return;
+    k.ctl_last.assign(text, n);
+    bool ours = false;
+    static const char* const gaps = " \r\n\t";
+    for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) ours |= pol::live_word(k.live, w);
+    if (ours)
+        logf("vk: rt refl buffer: switches now: virtual position %d, search %d, vector %.1f degrees, hit %d, hit lights %d (%d shadow rays), at most %d ops, level bias %.1f", k.live.virtual_on ? 1 : 0, k.live.search,
+             static_cast<double>(k.live.vector_deg), k.live.hit, k.live.hit_lights, k.live.hit_rays, k.live.hit_steps, static_cast<double>(k.live.hit_lod));
 }
 
 /// The frame's work, at the first lit draw into the scene's colour of a prepared frame (k.mu held)
 void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
     k.began = true;
+    read_ctl(k);
     const View& v = view();
     struct Disturbed {   // (from here commands are recorded: the game's programs push their descriptors again after)
         ~Disturbed() { descriptors_disturbed(); }
@@ -445,11 +470,13 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
     clear_image(cmd, k.req0), clear_image(cmd, k.req1);
     if (sampled) clear_image(cmd, k.outcome), k.sample_frame = k.last_sample = now;
     full_barrier(cmd, "barrier (rt refl buffer: the requests cleared)");   // (the lit draws store into them)
-    write_extras(k, now, k.req_view_proj, traced, sampled);
+    write_extras(k, now, traced, sampled);
     k.sampling = sampled;
     if (sampled) k.slot_keys.clear();
     k.req_frame = now, k.req_width = k.width, k.req_height = k.height;
     std::memcpy(k.req_view_proj, v.view_proj, sizeof k.req_view_proj);
+    std::memcpy(k.req_inv_view_proj, v.inv_view_proj, sizeof k.req_inv_view_proj);
+    k.req_eye[0] = v.eye[0], k.req_eye[1] = v.eye[1], k.req_eye[2] = v.eye[2], k.req_eye[3] = 1.0f;
 }
 
 }  // namespace

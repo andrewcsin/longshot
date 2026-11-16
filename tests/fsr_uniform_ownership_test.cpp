@@ -101,6 +101,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetFences(VkDevice,uint32_t,const VkFence*){r
 VKAPI_ATTR VkResult VKAPI_CALL vkWaitSemaphores(VkDevice,const VkSemaphoreWaitInfo* info,uint64_t){require(info->semaphoreCount==1 && *info->pValues<=batch_flushed,"held batch must be submitted before its GPU wait");read_pending();pending.clear();return VK_SUCCESS;}
 VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandPool(VkDevice,VkCommandPool,VkCommandPoolResetFlags){return VK_SUCCESS;}
 VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer,const VkCommandBufferBeginInfo*){return VK_SUCCESS;}
+// (gpu/vk/vk_fps.h and fps_stats.h: the FPS counter's render-lane timer, #928, in the code cut from vk_replay.cpp; nothing is
+// timed here)
+namespace fps_stats { enum RenderPart { kRtWork, kRtWorkers, kRtGpu, kRtIdle, kRtParts }; }
+struct FpsRtWait { explicit FpsRtWait(int) {} };
 /* RECORDING_WAIT */
 /* RECORDING_BEGIN */
 /* BACKEND */

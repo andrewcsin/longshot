@@ -171,6 +171,10 @@ void logf(const char* f, ...) {
     if (on_log) on_log(line);
 }
 static const struct FixtureHost { void (*log_flush)(); } fixture_host{}, *host = &fixture_host;   // (replay_fatal's)
+// (gpu/vk/vk_fps.h and fps_stats.h: the FPS counter's render-lane timer, #928, in the code cut from vk_replay.cpp; nothing is
+// timed here)
+namespace fps_stats { enum RenderPart { kRtWork, kRtWorkers, kRtGpu, kRtIdle, kRtParts }; }
+struct FpsRtWait { explicit FpsRtWait(int) {} };
 #include "init_fatal.inc"
 void full_barrier(VkCommandBuffer cmd, const char* = "") {
     record(cmd, 'F');

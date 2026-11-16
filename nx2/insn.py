@@ -4,7 +4,9 @@ does not know, which Switch 2 code uses everywhere (MKW: ~121k RETAB, ~39k LDAPR
 install() wraps the two entry points a64_lift.py and tests/insn_test.py use, without editing the vendored kit:
   - a64_lift.classify: RETAA/RETAB are returns; BRAA*/BRAB* and BLRAA*/BLRAB* are BR/BLR through Xn (the
     modifier is ignored);
-  - a64emit.translate: the forms below get C from emit() here; everything else goes to suyu as before.
+  - a64emit.translate: the forms below get C from emit() here; everything else goes to suyu as before;
+and, for the CRC32 lowering below, a64_rtgen.runtime_h / runtime_c (its helpers and tables join suyu's runtime) and
+a64_lift.MG_PLAIN (its helpers are plain to the write marks' grouping).
 
 The C is written in the same dialect as suyu's (c->x[n], A64_PTR, A64_MARK), so the lifter's later passes
 (dead flags, register localisation, dirty-register sets) see ordinary register reads and writes.
@@ -18,9 +20,14 @@ Model:
   - Pointer authentication is the identity, as in Eglantine's dynarmic: PAC*/AUT* (register forms) and XPAC* leave
     Xd unchanged, PACGA writes 0. Nothing in the game's own code can tell, since no pointer is ever signed.
   - MTE: tags are always 0. STG/ST2G only do their base-register writeback.
+
+One form suyu does translate is lowered here instead, for speed: CRC32B/H/W/X and CRC32CB/CH/CW/CX (crc32 below).
 """
+import re
+
 import a64emit
 import a64_lift
+import a64_rtgen
 
 LSE_OPS = ["add", "clr", "eor", "set", "smax", "smin", "umax", "umin"]
 UTYPE = {0: "uint8_t", 1: "uint16_t", 2: "uint32_t", 3: "uint64_t"}
@@ -219,8 +226,124 @@ def ldar_stlr(w):
             % (rn, T, T, xr(rt), 1 << size))
 
 
+# ---- CRC32 / CRC32C ------------------------------------------------------------------------------------
+# suyu computes these a bit at a time (arm64_to_c.h: "a cold instruction does not justify carrying 2 KB of tables"): a
+# CRC32X is 64 dependent shift-and-xor steps. In OoT they are not cold: 4,063 sites, and a draw-list function in the hot
+# list hashes a 0x70-byte key with 14 chained CRC32X, ~900 dependent steps a call. Here they call the helpers of
+# CRC_RUNTIME_H (install() adds it to a64_suyu.h, and the tables to a64_suyu.c): CRC32C is SSE4.2's crc32
+# where the build's -march has it (x86-64-v2 and up), and the tables otherwise; CRC32 (no x86 instruction) is a
+# slice-by-N table lookup, 1 to 8 independent loads instead of 8 to 64 serial steps. The same result bit for bit
+# (tests/test_lift_crc32.py: against suyu's loop and the Arm pseudocode).
+CRC_HELPERS = ("a64_crc32b", "a64_crc32h", "a64_crc32w", "a64_crc32x",
+               "a64_crc32cb", "a64_crc32ch", "a64_crc32cw", "a64_crc32cx")
+CRC_POLY = {0: 0xEDB88320, 1: 0x82F63B78}   # (C bit: 0 CRC32, ISO/IEEE 0x04C11DB7; 1 CRC32C, Castagnoli 0x1EDC6F41; reflected)
+
+
+def crc32(w):
+    """CRC32{B,H,W,X} / CRC32C{B,H,W,X} Wd, Wn, Wm|Xm: Wd = the CRC of Wm's (Xm's) low 8 << sz bits onto the accumulator
+    Wn, least significant bit first, no inversion; Wd zero-extends into Xd. The encodings suyu also refuses (the 64-bit
+    data with sf clear or the narrower data with sf set, and Rd = WZR) go to suyu as before."""
+    sf, rm, c, sz, rn, rd = w >> 31, (w >> 16) & 31, (w >> 12) & 1, (w >> 10) & 3, (w >> 5) & 31, w & 31
+    if (sz == 3) != bool(sf) or rd == 31:
+        return None
+    return "c->x[%d] = (uint64_t)%s((uint32_t)%s, (%s)%s);" % (
+        rd, CRC_HELPERS[4 * c + sz], xr(rn), UTYPE[sz], xr(rm))
+
+
+def crc_tables(poly):
+    """t[k][i]: the CRC of byte i followed by k zero bytes, accumulator 0 (slice-by-8's tables, reflected poly)"""
+    t0 = []
+    for i in range(256):
+        v = i
+        for _ in range(8):
+            v = (v >> 1) ^ (poly if v & 1 else 0)
+        t0.append(v)
+    t = [t0]
+    for _ in range(7):
+        t.append([(p >> 8) ^ t0[p & 0xFF] for p in t[-1]])
+    return t
+
+
+def _crc_table_c(name, poly):
+    rows = []
+    for k, tk in enumerate(crc_tables(poly)):
+        lines = [", ".join("0x%08xu" % v for v in tk[j:j + 8]) for j in range(0, 256, 8)]
+        rows.append("  { /* %d */\n    %s }" % (k, ",\n    ".join(lines)))
+    return "A64_CRC_ALIGN const uint32_t %s[8][256] = {\n%s\n};\n" % (name, ",\n".join(rows))
+
+
+CRC_ALIGN = """#if defined(_MSC_VER) && !defined(__clang__)
+#define A64_CRC_ALIGN __declspec(align(64))
+#else
+#define A64_CRC_ALIGN __attribute__((aligned(64)))
+#endif
+"""
+
+CRC_RUNTIME_H = """
+/* (longshot, nx2/insn.py crc32) AArch64 CRC32B/H/W/X and CRC32CB/CH/CW/CX: the CRC of the data's low 8/16/32/64 bits onto
+   the 32-bit accumulator, least significant bit first, no inversion before or after (Arm's CRC32 pseudocode with its
+   BitReverse). CRC32 is polynomial 0x04C11DB7 (reflected 0xEDB88320), CRC32C 0x1EDC6F41 (0x82F63B78). The tables are in
+   a64_suyu.c: [k][i] is the CRC of byte i followed by k zero bytes, so n bytes take n independent lookups. SSE4.2's
+   crc32 instruction is CRC32C with the same reflection and no inversion: a build for a CPU with it uses it. */
+extern const uint32_t a64_crc32_tab[8][256], a64_crc32c_tab[8][256];
+static RECOMP_INLINE uint32_t a64_crc_t8(const uint32_t (*t)[256], uint32_t a, uint8_t v) {
+    a ^= v;
+    return (a >> 8) ^ t[0][a & 0xFFu];
+}
+static RECOMP_INLINE uint32_t a64_crc_t16(const uint32_t (*t)[256], uint32_t a, uint16_t v) {
+    a ^= v;
+    return (a >> 16) ^ t[1][a & 0xFFu] ^ t[0][(a >> 8) & 0xFFu];
+}
+static RECOMP_INLINE uint32_t a64_crc_t32(const uint32_t (*t)[256], uint32_t a, uint32_t v) {
+    a ^= v;
+    return (t[3][a & 0xFFu] ^ t[2][(a >> 8) & 0xFFu]) ^ (t[1][(a >> 16) & 0xFFu] ^ t[0][a >> 24]);
+}
+static RECOMP_INLINE uint32_t a64_crc_t64(const uint32_t (*t)[256], uint32_t a, uint64_t v) {
+    const uint32_t lo = a ^ (uint32_t)v, hi = (uint32_t)(v >> 32);
+    /* (as a tree: the eight loads are independent, and a chain of xors would wait for them one after another) */
+    return ((t[7][lo & 0xFFu] ^ t[6][(lo >> 8) & 0xFFu]) ^ (t[5][(lo >> 16) & 0xFFu] ^ t[4][lo >> 24])) ^
+           ((t[3][hi & 0xFFu] ^ t[2][(hi >> 8) & 0xFFu]) ^ (t[1][(hi >> 16) & 0xFFu] ^ t[0][hi >> 24]));
+}
+static RECOMP_INLINE uint32_t a64_crc32b(uint32_t a, uint8_t v) { return a64_crc_t8(a64_crc32_tab, a, v); }
+static RECOMP_INLINE uint32_t a64_crc32h(uint32_t a, uint16_t v) { return a64_crc_t16(a64_crc32_tab, a, v); }
+static RECOMP_INLINE uint32_t a64_crc32w(uint32_t a, uint32_t v) { return a64_crc_t32(a64_crc32_tab, a, v); }
+static RECOMP_INLINE uint32_t a64_crc32x(uint32_t a, uint64_t v) { return a64_crc_t64(a64_crc32_tab, a, v); }
+#if defined(__SSE4_2__) && (defined(__x86_64__) || defined(_M_X64))
+#include <nmmintrin.h>
+#define A64_CRC32C_SSE42 1
+static RECOMP_INLINE uint32_t a64_crc32cb(uint32_t a, uint8_t v) { return _mm_crc32_u8(a, v); }
+static RECOMP_INLINE uint32_t a64_crc32ch(uint32_t a, uint16_t v) { return _mm_crc32_u16(a, v); }
+static RECOMP_INLINE uint32_t a64_crc32cw(uint32_t a, uint32_t v) { return _mm_crc32_u32(a, v); }
+static RECOMP_INLINE uint32_t a64_crc32cx(uint32_t a, uint64_t v) { return (uint32_t)_mm_crc32_u64(a, v); }
+#else
+#define A64_CRC32C_SSE42 0
+static RECOMP_INLINE uint32_t a64_crc32cb(uint32_t a, uint8_t v) { return a64_crc_t8(a64_crc32c_tab, a, v); }
+static RECOMP_INLINE uint32_t a64_crc32ch(uint32_t a, uint16_t v) { return a64_crc_t16(a64_crc32c_tab, a, v); }
+static RECOMP_INLINE uint32_t a64_crc32cw(uint32_t a, uint32_t v) { return a64_crc_t32(a64_crc32c_tab, a, v); }
+static RECOMP_INLINE uint32_t a64_crc32cx(uint32_t a, uint64_t v) { return a64_crc_t64(a64_crc32c_tab, a, v); }
+#endif
+"""
+
+
+def crc_runtime_h(h):
+    """a64_suyu.h with CRC_RUNTIME_H inside its include guard"""
+    end = "#endif\n"   # (the guard's)
+    if not h.endswith(end):
+        raise SystemExit("insn: a64_suyu.h no longer ends with its include guard's #endif: update nx2/insn.py crc_runtime_h")
+    return h[:-len(end)] + CRC_RUNTIME_H + end
+
+
+def crc_runtime_c():
+    """a64_suyu.c's part: the two sets of tables, 8 KB each (made here, so they are constant data: no first-use set-up,
+    nothing for two threads to race on)"""
+    return ("\n/* (longshot, nx2/insn.py crc32) the CRC32 and CRC32C tables of a64_suyu.h's a64_crc32* helpers */\n" + CRC_ALIGN +
+            _crc_table_c("a64_crc32_tab", CRC_POLY[0]) + _crc_table_c("a64_crc32c_tab", CRC_POLY[1]))
+
+
 def emit(w):
     """C for one of the forms above, or None (then suyu translates it)"""
+    if (w & 0x7FE0E000) == 0x1AC04000:                # CRC32B/H/W/X, CRC32CB/CH/CW/CX
+        return crc32(w)
     if (w & 0x3FBF7C00) == 0x089F7C00:                # LDAR, STLR, LDLAR, STLLR (o0 = bit 15)
         return ldar_stlr(w)
     if (w & 0xBF20FC00) == 0x0E209000 or (w & 0xBF00F400) == 0x0F003000:
@@ -297,3 +420,11 @@ def install():
 
     a64_lift.classify = classify
     a64emit.translate = translate
+    # (the CRC helpers only compute, as suyu's loop did: a run of stores whose write marks are grouped
+    # (a64_lift.group_marks) goes on through them, as through a64_lift's own plain helpers)
+    a64_lift.MG_PLAIN = re.compile(r"(?:%s)|(?:(?:%s)\Z)" % (a64_lift.MG_PLAIN.pattern, "|".join(CRC_HELPERS)))
+    a64_lift._mg_plain.clear()
+    # (the helpers and their tables, written with the rest of suyu's runtime wherever code from this translate is built)
+    base_runtime_h, base_runtime_c = a64_rtgen.runtime_h, a64_rtgen.runtime_c
+    a64_rtgen.runtime_h = lambda: crc_runtime_h(base_runtime_h())
+    a64_rtgen.runtime_c = lambda: base_runtime_c() + crc_runtime_c()

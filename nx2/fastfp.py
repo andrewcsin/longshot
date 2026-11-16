@@ -58,7 +58,9 @@ FF_PURE = {"recomp_load8", "recomp_load16", "recomp_load32", "recomp_load64", "r
            "a64_vset64", "a64_vset128", "a64_vset_lo", "a64_vst16", "a64_fcmp32", "a64_fcmp64", "a64_vfcmp",
            "recomp_fixed_to_fp", "recomp_fp_to_int", "recomp_fp_to_fixed", "recomp_umulh", "recomp_smulh",
            "recomp_fp_estimate", "recomp_aes_sbox", "RECOMP_LIKELY", "RECOMP_UNLIKELY", "RECOMP_FPX_OPEN",
-           "RECOMP_FPX_FZ", "a64_fcmp32k", "a64_fcmp64k"}
+           "RECOMP_FPX_FZ", "a64_fcmp32k", "a64_fcmp64k",
+           # (nx2/insn.py's CRC32 / CRC32C helpers: values in, a value out, as suyu's bit loop they replace)
+           "a64_crc32b", "a64_crc32h", "a64_crc32w", "a64_crc32x", "a64_crc32cb", "a64_crc32ch", "a64_crc32cw", "a64_crc32cx"}
 FF_BAD = ("c->fpcr", "c->fpsr", "c->excl", "c->pc", "c->halted", "c->poll", "c->tpidr", "\x01", "goto ", "return",
           "switch", "A64_PTR", "A64_MARK")
 # (the exact blocks' own uses, safe in a region: FPCR read in a test (it doesn't change inside one: no MSR there), and

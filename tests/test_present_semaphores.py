@@ -333,6 +333,17 @@ int main() {
     count=acquires;
     present_begin();   // (the real present_image prefix: under closing it returns before any acquire or create)
     if(acquires!=count || dev.swapchain || bad_chain)return 43;
+    // (the review's catch, pinned): a close over a surface the lost-surface path ALREADY let go
+    // must not wait on the device or destroy again — after a lost device that wait is what hangs
+    // an exit instead of ending it. Retire is gated on a chain actually being held.
+    dev.closing.store(false); dev.surface=3; create_result=VK_ERROR_SURFACE_LOST_KHR; idle=false;
+    if(recreate())return 48;                       // (surface loss: the lost-surface path let the chain go)
+    if(dev.swapchain)return 49;                    // (nothing held to let go anymore)
+    idle=false; destroyed_swapchain=0;
+    close_now();                                   // (close over a window with no chain)
+    if(idle || destroyed_swapchain)return 50;      // (no device wait, no destroy: it lets go only what is held)
+    if(!dev.closing.load())return 51;              // (the flag still goes up: no present takes a chain back)
+    create_result=0;                               // (this case's surface-loss result: not the next case's)
     // (start's guard, verbatim): a window already closing during startup gets no initial chain;
     // a window not closing does. The lock is the close's, so the two cannot cross.
     dev.closing.store(false); dev.swap_resize.store(0); preflight_fail=false; newer_resize=0;

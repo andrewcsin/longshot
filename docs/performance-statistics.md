@@ -50,7 +50,9 @@ summary carries no ID, so two summaries can't be tied to one player.
     `perf_frame()`, which adds it to the current map's totals (a few array increments).
   - Every 5 minutes (`RX_VK_PERF_INTERVAL`) a summary is made under a lock and written on a thread of its own to
     `perf_pending/<unix time>-<n>.json`. The last one is written when the window closes (`mkwvk_close_asked`, since
-    `ExitProcess` is `_exit` on Linux) or the device is lost.
+    `ExitProcess` is `_exit` on Linux) or the device is lost. A summary holds 16 maps at most, as the relay takes them
+    (`perf_report::kMaxMaps`): a 17th map within one period (warp songs, quick scene changes) ends that summary early,
+    and the new map starts the next.
   - Before each summary the game reads the tick again: unticked while it runs, it stops measuring and writes nothing more.
   - At most 48 summaries wait in `perf_pending/`: past that the game writes none, so a player who never opens the
     launcher doesn't fill the disk.

@@ -66,6 +66,9 @@ struct Waits {
 /// Seconds of play between summaries: RX_VK_PERF_INTERVAL's whole seconds, 60 to 840, else 300. A summary ends on the frame
 /// past it, and the relay takes a map's seconds up to 900: 840 leaves a minute for that frame
 constexpr int kPeriodDefault = 300, kPeriodMin = 60, kPeriodMax = 840;
+/// The maps a summary holds at most: the relay refuses one with more (400), and the sender then deletes it. A map past them
+/// ends the summary early (perf_report.cpp where_now)
+constexpr int kMaxMaps = 16;
 inline int summary_period(const char* env) {
     char* end = nullptr;
     const long s = env ? strtol(env, &end, 10) : 0;

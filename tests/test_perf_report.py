@@ -368,6 +368,9 @@ def wiring():
     check("call_once(once, [] {\n        perf_report_final(perf_report::kDeviceLost);" in
           (vk / "vk_replay.cpp").read_text(encoding="utf-8"), "a lost device's summary is written once")
     check("if (!ticked(folder))" in cpp[cpp.index("void summarize("):], "unticked while the game runs: it stops")
+    check("constexpr int kMaxMaps = 16;" in (vk / "perf_report.h").read_text(encoding="utf-8") and
+          "maps.size() >= (size_t)pr::kMaxMaps" in cpp and "if (where_now()) summarize(false), since_summary = 0, where_now();" in cpp,
+          "a summary holds 16 maps at most, as the relay takes them: a 17th ends it early")
     check("shaders_preparing() ? pr::kPreparingShaders : pr::kTitleAndIntro" in cpp and
           "bool shaders_preparing()" in main_cpp, "before a map: Preparing shaders, then Title and intro (not 'not known')")
 

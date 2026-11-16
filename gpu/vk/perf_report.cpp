@@ -138,15 +138,17 @@ void read_settings() {
     machine.fps_cap = menu_fps_cap();
 }
 
-/// The map from the host, and the movies' totals since the last ask, onto the map they played on
-void where_now() {
+/// The map from the host, and the movies' totals since the last ask, onto the map they played on. True when Link is on a map
+/// the summary has no room for (pr::kMaxMaps): it stays on the one before, for a summary to make room
+bool where_now() {
     char map[120] = "";
     int64_t movie[5] = {};
     const char* version = host->perf_info ? host->perf_info(map, sizeof map, movie) : nullptr;
     if (machine.gpu.empty()) read_machine(version);
     // (before a map: the start-up screen while the shaders are prepared, then the intro, the title and the file select)
     const std::string name = map[0] ? map : shaders_preparing() ? pr::kPreparingShaders : pr::kTitleAndIntro;
-    if (!current || name != current_map) {
+    const bool full = current && name != current_map && !maps.count(name) && maps.size() >= (size_t)pr::kMaxMaps;
+    if (!full && (!current || name != current_map)) {
         current_map = name;
         current = &maps[name];
         current->fresh = !seen_maps.count(name);
@@ -157,6 +159,7 @@ void where_now() {
     current->movie_decode_ms += (movie[3] - last_movie[3]) / 1e6;
     current->movie_fallbacks += movie[4] - last_movie[4];
     memcpy(last_movie, movie, sizeof last_movie);
+    return full;
 }
 
 void write_summary(const std::filesystem::path& dir, const std::string& name, const std::string& json) {
@@ -278,7 +281,11 @@ void perf_frame(const fs::Frame& f, double wait_ms) {
     if (!primed) w = pr::Waits{}, primed = true;
 
     std::lock_guard lk(mu);
-    if (!current || since_map >= kMapEvery) where_now(), since_map = 0;
+    if (!current || since_map >= kMapEvery) {
+        // (a 17th map in one period: that summary now, with the 16 it has, then the new map in the next)
+        if (where_now()) summarize(false), since_summary = 0, where_now();
+        since_map = 0;
+    }
     // (the target: the cap's, else uncapped the recent average. A hitch is twice the longer of the target and the recent
     // average, before this frame: a frame twice the usual, never every frame of a game the GPU holds under its cap)
     const double usual = avg_ms ? avg_ms : f.ms;

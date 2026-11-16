@@ -206,7 +206,6 @@ void mask_present();
 void gi_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
 void gi_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
 void gi_after_dispatch(VkCommandBuffer cmd, const NvnState& s, const Program& p);
-void gi_present();
 // The bounce light's way into the game's lighting programs (rt_gi_spirv.h, docs/ray-tracing.md):
 /// A fragment stage's SPIR-V as read from the program cache, before its module is made (vk_progcache.cpp). With the GI bit
 /// the term is added where the program has the hemisphere ambient; true: added, and the program takes set 1 (Program::rt_gi)

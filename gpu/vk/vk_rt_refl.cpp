@@ -828,6 +828,12 @@ void new_frame(State& k, uint64_t now) {
 
 uint32_t refl_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi) {
     if (!refl_on() || !scene_supported()) return 0;
+    // (a patched module samples the lookup's set: without its layout no pipeline of the program could be made, so none is patched)
+    if (!refl_set_layout()) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) logf("vk: rt refl: its set layout was not made: no lit program gets the traced lookup");
+        return 0;
+    }
     // (the lookup's pixels share rays through quad swaps: a device without them in fragment shaders gets no reflections)
     static const bool quads = [] {
         VkPhysicalDeviceSubgroupProperties sp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};

@@ -720,7 +720,12 @@ void ensure_layout(Program& p) {
     VkDescriptorSetLayout rt_sets[3] = {p.set_layout, p.rt_gi ? rt::gi_set_layout() : VK_NULL_HANDLE, VK_NULL_HANDLE};
     uint32_t rt_set_count = p.rt_gi ? 2 : 1;
     if (p.rt_refl) rt_sets[rt_set_count++] = rt::refl_set_layout();
-    if (rt_set_count > 1 && rt_sets[1] && rt_sets[rt_set_count - 1]) pi.setLayoutCount = rt_set_count, pi.pSetLayouts = rt_sets;
+    if (rt_set_count > 1 && rt_sets[1] && rt_sets[rt_set_count - 1]) {
+        pi.setLayoutCount = rt_set_count, pi.pSetLayouts = rt_sets;
+    } else if (rt_set_count > 1) {   // (rt::gi_patch_fragment / refl_patch_fragment patch no module without their layout: not reached)
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) logf("vk: a lit program's ray tracing set layout is missing: its pipelines will not match its module");
+    }
     pi.pushConstantRangeCount = 1;
     pi.pPushConstantRanges = &range;
     VkPipelineLayout layout = VK_NULL_HANDLE;

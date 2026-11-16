@@ -990,6 +990,12 @@ bool scene_sized(const DrawTargets& at) {
 
 bool gi_patch_fragment(std::vector<uint32_t>& spirv) {
     if (!gi_on() || !tune().inject) return false;
+    // (a patched module samples set 1: without its layout no pipeline of the program could be made, so none is patched)
+    if (!gi_set_layout()) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) logf("vk: rt gi: its set layout was not made: no lit program gets the bounce light's term");
+        return false;
+    }
     State& k = st();
     k.modules++;
     std::vector<uint32_t> out;
@@ -1083,6 +1089,5 @@ void gi_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, co
 
 void gi_after_draw(VkCommandBuffer, const NvnState&, const Program&, const DrawArgs&, const DrawTargets&) {}
 void gi_after_dispatch(VkCommandBuffer, const NvnState&, const Program&) {}
-void gi_present() {}
 
 } // namespace mkwvk::rt

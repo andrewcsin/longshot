@@ -4,7 +4,7 @@
 #undef main
 
 static struct {
-    uint64_t mgr, clock_entry, loading_entry, transition_entry[4], clock_at, area_generation;
+    uint64_t mgr, clock_entry, loading_entry, transition_entry[4], clock_at, area_generation, hud_at;
     uint32_t clock;
     int bound, loaded, looked, titles, player, gate, scene, on, playing, presence_play, probe;
 } native_gate_state;

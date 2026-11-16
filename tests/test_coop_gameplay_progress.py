@@ -32,8 +32,8 @@ FIXTURE = r'''
 #include "coop_gameplay.h"
 #include "oot_coop_kit.h"
 typedef struct { int unused; } Ctx;
-typedef struct { uint32_t hash; int cat, is_int; } GFlag;
-static GFlag flag = {123, COOP_CAT_ITEMS, 0};
+typedef struct { uint32_t hash; int cat, is_int, hud; } GFlag;
+static GFlag flag = {123, COOP_CAT_ITEMS, 0, 0};
 static int locked, guest_calls, writes, takes, cancel_after_take, untaken, tries;
 static int temporary;
 int coop_profile_active(void) { return temporary; }
@@ -96,6 +96,8 @@ static int apply_value(const GFlag *f, const CoopApply *value, int32_t raw, int3
 static int mends;
 static volatile int hos_oot_coop_kit_active, hos_oot_coop_meter_wanted, hos_oot_coop_ocarina_wanted;
 static void mend_note(uint32_t hash, int32_t value) { (void)hash; (void)value; }
+static int hud_notes;
+#define hud_note() (hud_notes++)   /* (the HUD's refresh is noted by the production writer for a dungeon's map, compass or boss key: tests/oot_coop_test.c) */
 static void meter_note(int32_t value) { (void)value; }
 static int mend_lift(Ctx *ctx, uint64_t mgr) { (void)ctx; (void)mgr; if (!G.mend_lift) return 0; assert(locked); mends++; return 1; }
 static int mend_ocarina(Ctx *ctx, uint64_t mgr) { (void)ctx; (void)mgr; if (!G.mend_ocarina) return 0; assert(locked); mends += 100; return 1; }
@@ -122,7 +124,7 @@ int main(void) {
     G.view = room;
     current.token = 9; current.accepted = 1; current.rules.epoch = 3;
     terms_on = 1;
-    apply(&ctx, 1234); assert(takes == 1 && writes == 1 && !locked);
+    apply(&ctx, 1234); assert(takes == 1 && writes == 1 && !locked && !hud_notes);   /* (an item flag is no HUD item) */
     assert(!G.presence);   // missing permission is not the registry default
     presence_rule_present = 1;
     gameplay_context_locked(); assert(!G.presence);   // explicit off

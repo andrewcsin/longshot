@@ -21,6 +21,7 @@ def main():
 typedef struct { int unused; } Ctx;
 static int clears;
 void hos_input_clear_toggles(void) { clears++; }
+void hos_oot_hud_tick(Ctx *c, uint64_t screen) { (void)c, (void)screen; }   /* (host/oot_hud_refresh.c: the tick calls it; not under test here) */
 // LINUX_MENU
 int main(void) {
     hos_oot_menu_focus(0, 0, 0, 0);

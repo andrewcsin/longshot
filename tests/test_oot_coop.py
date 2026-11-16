@@ -49,6 +49,10 @@ flag database in a fake guest memory (a getter and setters stand in for the game
   playing, Link's equipment user at hand and the manager the bound one; never before the mend concluded, never twice for a wish, nothing called (and no crash)
   for a name that does not read, is none, is not an ocarina's or changes, an equipment chain that does not read as Link's or a build without the routine; a
   save that changes drops the wish; --mutations breaks the ocarina's ask in 25 places (MUTATIONS) and requires the fixture to fail each;
+- a dungeon's map, compass or boss key the room gave (the three members of each dungeon's struct: IsGetMap, IsGetCompass, IsGetBossKey): the HUD screen
+  keeps its own copy of them, read only at its init and by the game's refresh, so the progress writer notes such a write and the refresh is owed 300 ms
+  after the last one, once, while Link is in play and no event plays (hos_oot_coop_hud_due, which the HUD's own update asks: tests/test_hud_refresh.py);
+  another flag, a write that did not need the game's setter, a game not in play or in an event, and another save loaded owe nothing;
 - and the wiring: one call at the end of the present (host/nvn_native.c), the RomFS open hook and the save-writer
   bookkeeping in host/nn_fs.c, no direct write of the flag table (HOS_COOP_ACCEPT and HOS_COOP_TEST_SET refused from
   longshot_env.txt: tests/test_env_file.py).
@@ -75,6 +79,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PIECES = [
     "#define GAMEDATA_SLOT", "#define GET_BOOL_FN", "#define SET_BOOL_FN", "#define SET_INT_FN", "#define SET_ENUM_FN", "#define PLAYER_PTR", "#define S64_PUSH_FN", "#define REFRESH_KIND_FN",
     "enum {\n    C_BOOL", "#define S_POUCH", "#define M_STOCK", "#define S_FIRST_GET", "#define S_DUNGEON", "#define M_SMALL_KEYS",
+    "#define M_GET_MAP", "#define M_GET_COMPASS", "#define M_GET_BOSS_KEY",
     "#define S_CAPACITY", "#define F_RUPEES", "#define F_MAGIC_SIZE", "#define F_LIFT_GRADE", "#define F_EQUIP_OCARINA", "#define F_OCARINA_FAIRY",
     "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define CAP_RUPEES",
     "static const uint32_t transition_flags[]", "static const uint32_t song_flags[]", "static const uint32_t heart_reward_flags[]",
@@ -86,10 +91,12 @@ PIECES = [
     "static int rd_ok(", "static uint64_t entry_of(", "static uint64_t struct_of(", "static void members(",
     "typedef struct { uint64_t mgr; HSet *set; uint32_t want; } Walk;", "static void add_member(", "static void pick(",
     "static void add_nested(", "typedef struct { uint64_t mgr; uint32_t member; uint64_t flag; } FindMember;", "static void find_member(",
+    "static void pick_hud(", "static void add_nested_hud(",
     "static uint64_t member_entry(", "typedef struct { int cat; uint8_t inv; uint32_t max, cap_member; } Class;", "static Class classify(",
     "static GFlag *add_flag(", "static int cmp_pool_last(", "static int cmp_by_hash(", "static int build_table(", "static int32_t raw_of(",
     "static uint32_t reg_of(", "static GFlag *flag_by_hash(", "static int int_pending(", "static int ring_room(", "static int apply_value(",
     "static int game_get_bool(", "static int call_set(", "static int set_flag(", "static int set_enum(", "enum { MEND_FRAMES", "static void mend_note(",
+    "enum { HUD_REFRESH_MS", "static void hud_note(",
     "static int lift_rank(", "static int mend_lift_step(", "static int mend_lift(", "static int string_text(", "static int push_string(",
     "static const char *const ocarina_names[2]", "enum { OCARINA_WAIT", "static int item_held(", "static int ocarina_known(", "static void ocarina_wish(", "static void ocarina_drop(",
     "static int mend_ocarina(", "enum { METER_WAIT",
@@ -101,6 +108,7 @@ PIECES = [
     "static void publish(", "static void offer_update(",
     "int hos_oot_coop_presence_play(",
     "enum { SAVE_SLOTS", "static struct {\n    SRWLOCK lock;\n    uint64_t lineage;", "static int slot_of(", "static void files_title(", "static void files_note(", "static int files_commit(",
+    "int hos_oot_coop_hud_due(",
     "static void unbind(", "static void say_counts(", "static void bind_tables(", "static int player_in_world(",
     "static volatile int title_starts;", "void hos_oot_coop_rom_open(", "void hos_oot_coop_save_written(", "static int gate(", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
     "static void gameplay_context_locked(", "static int start(", "static void copy_present(", "void hos_oot_coop_present(",
@@ -113,6 +121,9 @@ OPTIONAL_PIECES = {"int hos_oot_coop_presence_play(", "static const uint32_t uns
                    "#define REFRESH_KIND_FN", "static int ocarina_known(", "static void ocarina_wish(", "static void ocarina_drop(", "static uint64_t link_equipment(", "static int mend_equip(",
                    "static struct {\n    SRWLOCK lock;\n    uint64_t lineage;", "static int slot_of(", "static void files_title(", "static void files_note(", "static int files_commit(",
                    "void hos_oot_coop_save_written("}
+# (the HUD's refresh of a dungeon's map, compass and boss key: a source before it lacks them)
+OPTIONAL_PIECES |= {"#define M_GET_MAP", "#define M_GET_COMPASS", "#define M_GET_BOSS_KEY", "static void pick_hud(", "static void add_nested_hud(", "enum { HUD_REFRESH_MS",
+                    "static void hud_note(", "int hos_oot_coop_hud_due("}
 
 
 def piece(text, marker):
@@ -263,11 +274,29 @@ def run_fixture(a, host, coop, temp, name, tries, argv=()):
            (["-DOOT_COOP_SAVE_WRITTEN=1"] if "void hos_oot_coop_save_written(" in coop else []) + [   # (a source before the hook lacks it: its checks are left out)
             '-DOOT_COOP_PIECES="%s"' % pieces.as_posix(), str(ROOT / "tests" / "oot_coop_test.c"), str(host / "coop_state.c"),
             str(host / "coop_proto.c"), str(ROOT / "third_party" / "monocypher" / "monocypher.c"), "-lm", "-o", str(exe)]
+    if "int hos_oot_coop_hud_due(" not in coop:   # (a source before the HUD's refresh: the fixture's checks fail, it still builds)
+        base.insert(1, "-DOOT_HUD_DUE_MISSING")
     for extra in tries:
         r = subprocess.run(base + extra, capture_output=True, text=True, timeout=300)
         if r.returncode == 0:
             return extra, subprocess.run([str(exe)] + list(argv), capture_output=True, text=True, timeout=300)
     return None, r
+
+
+def hud_wiring(coop, host):
+    """The HUD's refresh of a dungeon's map, compass and boss key (tests/oot_coop_test.c check_hud_refresh runs the pieces; the tick that runs the
+    game's refresh is tests/test_hud_refresh.py's): where the write is noted and where the debt is paid."""
+    write = piece(coop, "static int progress_write(")
+    assert write.count("hud_note();") == 1 and "if (f->hud) hud_note();" in write, "progress_write notes a HUD item it set"
+    assert write.index("if (!set_flag(") < write.index("hud_note();"), "the note follows the set that was made, never a set that waited for the ring"
+    assert coop.count("hud_note(") == 2, "the note is made in one place"
+    due = piece(coop, "int hos_oot_coop_hud_due(")
+    assert "events_idle(c)" in due and "G.playing" in due, "the refresh is owed in play and outside events only"
+    assert "__atomic_compare_exchange_n(&G.hud_at" in due, "the debt is taken once, and a write that came meanwhile keeps its own wait"
+    assert "G.hud_at" in piece(coop, "static void unbind("), "another save drops the debt"
+    for member in ("0x58aeb8fb", "0xc7692e3f", "0x5fb83617"):   # (the hashes of IsGetMap, IsGetCompass, IsGetBossKey: murmur3 of the member's name)
+        assert member in coop, "the dungeon struct's member %s is looked for" % member
+    assert "int hos_oot_coop_hud_due(Ctx *c);" in (host / "oot_coop.h").read_text(encoding="utf-8"), "oot_coop.h declares what the HUD's tick asks"
 
 
 def main():
@@ -304,6 +333,11 @@ def main():
             return 1
         print("compiled%s" % (" with " + " ".join(extra) if extra else ""))
         sys.stdout.write(r.stdout + r.stderr)
+        try:
+            hud_wiring(coop, host)
+        except AssertionError as e:
+            print("FAIL: %s" % e)
+            return 1
         if r.returncode:
             print("FAIL: tests/oot_coop_test.c exited %d" % r.returncode)
             return 1

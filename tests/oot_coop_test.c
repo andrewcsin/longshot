@@ -235,6 +235,9 @@ static int looks(const ProgressWrite *w, int n) {
     return asked;
 }
 static void put_text(uint64_t at, const char *text) { memcpy(GP(at), text, strlen(text) + 1); }
+#ifdef OOT_HUD_DUE_MISSING   /* (a source before the HUD's refresh: nothing is ever owed, as it was; the checks that expect the refresh fail, the fixture still builds) */
+static int hos_oot_coop_hud_due(Ctx *c) { (void)c; return 0; }
+#endif
 
 /* ---- the made-up database (the layout the source's header comment gives) */
 static uint64_t mgr;
@@ -1314,6 +1317,140 @@ static void check_try_again(Ctx *c) {
         printf("PASS: Game Over's Try Again keeps the room's acceptance and the copy of the save (the same file, no title screen), hands the room's values again, and nothing else does\n");
 }
 
+static int occurrences(const char *text, const char *what) {
+    int n = 0;
+    for (const char *at = text; (at = strstr(at, what)) != NULL; at++) n++;
+    return n;
+}
+
+/* ---- a dungeon's map, compass or boss key the room gave. The minimap and the Map page draw from the HUD screen's own copy of them, which the game
+   reads in only at the screen's init and in its refresh, so a flag set during play reaches neither (the receiver's minimap stayed blank until the
+   Map page or a room load). progress_write notes such a write (hud_note) and the game's HUD refresh is owed 300 ms after the last one, once, while Link
+   is in play and no event plays: host/oot_hud_refresh.c runs it at the HUD screen's own next update (tests/test_hud_refresh.py). */
+static void check_hud_refresh(Ctx *c) {
+    /* the members of a dungeon's struct, by the hashes of their names (IsGetMap, IsGetCompass, IsGetBossKey) and the small keys beside them */
+    const uint32_t member_map = 0x58aeb8fbu, member_compass = 0xc7692e3fu, member_boss_key = 0x5fb83617u;
+    const uint32_t d1 = 0x61000001u, d2 = 0x61000002u;
+    const uint32_t b_map1 = 0x62000001u, b_compass1 = 0x62000002u, b_key1 = 0x62000003u, b_other1 = 0x62000004u, b_map2 = 0x62000005u,
+                   b_plain = 0x62000006u, b_map3 = 0x62000007u;
+    make_database();
+    add(0, b_map1, 8, 0, 0, 0), add(0, b_compass1, 8, 0, 0, 0), add(0, b_key1, 8, 0, 0, 0), add(0, b_other1, 8, 0, 0, 0);
+    const uint64_t e_map2 = add(0, b_map2, 8, 0, 0, 0);
+    add(0, b_plain, 8, 0, 0, 0), add(0, b_map3, 8, 0, 0, 0);
+    add(1, I_KEYS, 8, 0, 0, 0);
+    {
+        const uint32_t top[][2] = {{0x5301, d1}, {0x5302, d2}};
+        const uint32_t first[][2] = {{member_map, b_map1}, {member_compass, b_compass1}, {member_boss_key, b_key1}, {M_SMALL_KEYS, I_KEYS},
+                                     {0x5303, b_other1}};
+        const uint32_t second[][2] = {{member_map, b_map2}, {0x5304, b_map3}};   /* (a member of another name holding a flag of the same kind) */
+        add_struct(S_DUNGEON, top, 2), add_struct(d1, first, 5), add_struct(d2, second, 2);
+    }
+    CHECK(build_table(c, mgr) == 1);
+    const uint64_t events_holder = galloc(8), events = galloc(112);   /* the event manager: [[0x84c9e090] + 104] is the playing event */
+    st(0x84c9e090ull, events_holder, 8), st(events_holder, events, 8), st(events + 104, 0, 8);
+    G.eng = NULL, G.bound = 0, G.playing = 1;
+    ProgressWrite w = {.ctx = c, .mgr = mgr};
+    const CoopApply map1 = {0, COOP_CAT_PROGRESS, b_map1, 1}, compass1 = {0, COOP_CAT_PROGRESS, b_compass1, 1},
+                    key1 = {0, COOP_CAT_PROGRESS, b_key1, 1}, map2 = {0, COOP_CAT_PROGRESS, b_map2, 1},
+                    other1 = {0, COOP_CAT_PROGRESS, b_other1, 1}, ordinary = {0, COOP_CAT_PROGRESS, b_plain, 1},
+                    map3 = {0, COOP_CAT_PROGRESS, b_map3, 1};
+#define OWED() hos_oot_coop_hud_due(c)
+    const char *asked = "coop: sync: a dungeon map, compass or boss key came from the room: the game's HUD refresh is asked for at the HUD screen's next update, 300 ms after the last one";
+    now_ms = 9000000, nsets = 0, logat = 0, logbuf[0] = 0;
+    CHECK(OWED() == 0);   /* nothing written: nothing owed */
+
+    /* one map: nothing before 300 ms after it, the refresh then, once; the line is said once for the period */
+    CHECK(progress_write(&w, &map1) == 1 && nsets == 1);
+    CHECK(OWED() == 0);
+    now_ms += 299;
+    CHECK(OWED() == 0);
+    now_ms += 1;
+    CHECK(OWED() == 1);
+    CHECK(OWED() == 0);
+    now_ms += 60000;
+    CHECK(OWED() == 0);
+    CHECK(occurrences(logbuf, asked) == 1);
+
+    /* the compass alone and the boss key alone are owed the same (each a period of its own, said once each) */
+    logat = 0, logbuf[0] = 0;
+    CHECK(progress_write(&w, &compass1) == 1);
+    now_ms += 299;
+    CHECK(OWED() == 0);
+    now_ms += 1;
+    CHECK(OWED() == 1 && OWED() == 0);
+    CHECK(progress_write(&w, &key1) == 1);
+    now_ms += 299;
+    CHECK(OWED() == 0);
+    now_ms += 1;
+    CHECK(OWED() == 1 && OWED() == 0);
+    CHECK(occurrences(logbuf, asked) == 2);
+
+    /* writes within the delay move it: owed 300 ms after the last, still once (a map, then a compass 200 ms later, then a boss key 100 ms later) */
+    logat = 0, logbuf[0] = 0, nsets = 0;
+    CHECK(progress_write(&w, &map1) == 1);
+    now_ms += 200;
+    CHECK(progress_write(&w, &compass1) == 1 && OWED() == 0);
+    now_ms += 100;
+    CHECK(progress_write(&w, &key1) == 1 && OWED() == 0);
+    now_ms += 299;   /* 599 after the first, 399 after the second, 299 after the last */
+    CHECK(OWED() == 0);
+    now_ms += 1;
+    CHECK(OWED() == 1 && OWED() == 0);
+    CHECK(nsets == 3 && occurrences(logbuf, asked) == 1);   /* three writes, one period, one line */
+    now_ms += 1000;
+    CHECK(progress_write(&w, &map2) == 1);   /* the next period: owed again, and said again */
+    now_ms += 300;
+    CHECK(OWED() == 1 && OWED() == 0);
+    CHECK(occurrences(logbuf, asked) == 2);
+
+    /* what is not a map, compass or boss key: nothing owed (another flag of the dungeon's struct, a plain flag, a flag under another member's name) */
+    nsets = 0;
+    CHECK(progress_write(&w, &other1) == 1 && progress_write(&w, &ordinary) == 1);
+    now_ms += 60000;
+    CHECK(nsets == 2 && OWED() == 0);
+    CHECK(progress_write(&w, &map3) == 1);   /* (a Bool of a dungeon's struct under a member that is none of the three) */
+    now_ms += 60000;
+    CHECK(OWED() == 0);
+
+    /* a write the game did not need (its own value is there: the setter is not called) is not a write */
+    st(e_map2 + B_CURRENT, 1, 1);
+    nsets = 0;
+    CHECK(progress_write(&w, &map2) == 0 && nsets == 0);
+    now_ms += 60000;
+    CHECK(OWED() == 0);
+    st(e_map2 + B_CURRENT, 0, 1);
+
+    /* the game is not in play (a load, the title screen, a scene change, the clock standing): it waits, and is owed when play is back, once */
+    CHECK(progress_write(&w, &map2) == 1);
+    G.playing = 0;
+    now_ms += 5000;
+    CHECK(OWED() == 0);
+    now_ms += 60000;
+    CHECK(OWED() == 0);
+    G.playing = 1;
+    CHECK(OWED() == 1 && OWED() == 0);
+
+    /* an event plays (a cutscene, a conversation, the text of a picked-up item; an event manager that does not read counts as one): it waits */
+    CHECK(progress_write(&w, &map1) == 1);
+    st(events + 104, 1, 8);
+    now_ms += 1000;
+    CHECK(OWED() == 0);
+    st(events + 104, 0, 8);
+    st(0x84c9e090ull, 0, 8);
+    CHECK(OWED() == 0);
+    st(0x84c9e090ull, events_holder, 8);
+    CHECK(OWED() == 1 && OWED() == 0);
+
+    /* another save was loaded (the table is let go): what was owed for the old one is dropped */
+    CHECK(progress_write(&w, &map1) == 1);
+    G.bound = 1;
+    unbind("another save was loaded");
+    now_ms += 5000;
+    CHECK(OWED() == 0);
+#undef OWED
+    if (!failures) printf("PASS: a map, compass or boss key from the room: the game's HUD refresh owed once, 300 ms after the last write, in play and outside events\n");
+}
+
 int main(int argc, char **argv) {
     if (argc == 2) {
         check_accept_log(!strcmp(argv[1], "accept-log-pvp") ? COOP_ROOM_PVP_SETUP : COOP_ROOM_COOP);
@@ -2250,6 +2387,7 @@ int main(int argc, char **argv) {
     check_consent_relax_publication();
     check_accept_log(COOP_ROOM_COOP);
     check_accept_log(COOP_ROOM_PVP_SETUP);
+    check_hud_refresh(&c);
     if (failures) {
         fprintf(stderr, "%d checks failed; the log:\n%s", failures, logbuf);
         return 1;

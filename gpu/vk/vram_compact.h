@@ -21,8 +21,19 @@ inline bool enabled(const char* env) { return !env || atoi(env) != 0; }
 /// The driver's count over 90% of what it allows: a run starts for less free space, and the next one sooner
 inline bool pressed(uint64_t used, uint64_t allowed) { return allowed && used > allowed / 10 * 9; }
 
-/// The free space in the textures' pool from which a run starts: RX_VK_COMPACT_MB (512), 192 MB while pressed. The cache grows
-/// into what a run gave back while the next one waits: under a 9.8 GB allowance the count reached 10.2 GB with 1.1-1.6 GB free
+/// Physical VRAM threshold (< 7 GB) for constrained-VRAM heuristics so 8 GB+ cards stay untouched.
+inline constexpr uint64_t kConstrainedVramBytes = 7ull << 30;
+
+inline bool is_constrained_vram(uint64_t phys_vram) {
+    return phys_vram > 0 && phys_vram < kConstrainedVramBytes;
+}
+
+/// The free space in the textures' pool from which a run starts: proportional to `allowed` (allowed / 16, clamped to 64-512 MB)
+/// unless overridden by RX_VK_COMPACT_MB, and 192 MB while pressed.
+inline uint64_t default_min_free(uint64_t allowed, uint64_t phys_vram = 0) {
+    if (!is_constrained_vram(phys_vram)) return 512ull << 20;
+    return allowed ? std::clamp<uint64_t>(allowed / 16, 64ull << 20, 512ull << 20) : (512ull << 20);
+}
 inline uint64_t run_from(uint64_t min_free, bool is_pressed) { return is_pressed ? std::min<uint64_t>(min_free, 192ull << 20) : min_free; }
 
 /// The blocks a pool starts with (#2438: each block made in play is a vkAllocateMemory on the replay thread, ~170 ms on AMD's
@@ -38,7 +49,9 @@ inline uint64_t run_from(uint64_t min_free, bool is_pressed) { return is_pressed
 /// down to them (kept_only) kept the 97% rule waiting, and at 6.6 GB of the 6.5 the driver allowed a 1119 x 1119 depth image
 /// was not made and the device was lost (the Deku Tree's last cutscene)
 inline uint64_t blocks_at_start(uint64_t heap, uint64_t block, bool holds_textures, bool integrated) {
-    return holds_textures && block && !integrated ? std::clamp<uint64_t>(heap / 100 * 15 / block, 2, 24) : 0;
+    if (!holds_textures || !block || integrated) return 0;
+    if (is_constrained_vram(heap)) return std::clamp<uint64_t>(heap / 100 * 8 / block, 2, 12);
+    return std::clamp<uint64_t>(heap / 100 * 15 / block, 2, 24);
 }
 
 /// The free space of the textures' pool a run can give back: not what the blocks made at the start hold (kept), which VMA
@@ -84,14 +97,57 @@ inline uint64_t rest(bool is_pressed) { return is_pressed ? 120 : 600; }
 /// it let the cache grow until the count was at the limit (99% eight times in five minutes, 850 MB free where no texture goes)
 inline uint64_t reclaimable(uint64_t block_free, uint64_t pool_free) { return std::min(block_free, pool_free); }
 
+inline uint64_t texture_min_floor(uint64_t allowed, uint64_t phys_vram) {
+    if (!allowed || !is_constrained_vram(phys_vram)) return 0;
+    return std::min<uint64_t>(1800ull << 20, allowed / 2);
+}
+
+inline uint64_t update_dynamic_floor(uint64_t current_floor, uint64_t total_bytes, uint64_t used,
+                                     uint64_t pressure, uint64_t allowed, uint64_t phys_vram) {
+    const uint64_t min_floor = texture_min_floor(allowed, phys_vram);
+    if (!min_floor) return 0;
+
+    const uint64_t max_floor = std::max(min_floor, allowed / 2);
+    uint64_t floor = current_floor ? std::clamp(current_floor, min_floor, max_floor) : min_floor;
+
+    const uint64_t sweet_low = allowed / 100 * 86;
+    const uint64_t sweet_high = allowed / 100 * 92;
+    const uint64_t hard_high = allowed / 100 * 95;
+    const uint64_t emergency_high = allowed / 100 * 97;
+    constexpr uint64_t kStep = 32ull << 20;
+
+    if (used > emergency_high) {
+        floor = min_floor;
+    } else if (pressure > sweet_high || used > hard_high) {
+        floor = floor > min_floor + kStep ? floor - kStep : min_floor;
+    } else if (pressure < sweet_low && used < sweet_high && total_bytes >= floor / 10 * 9) {
+        const uint64_t demand_cap = std::min(max_floor, total_bytes + (64ull << 20));
+        if (floor < demand_cap) floor = std::min(demand_cap, floor + kStep);
+    }
+    return std::clamp(floor, min_floor, max_floor);
+}
+
+inline uint64_t emergency_floor(uint64_t base_floor, uint64_t used, uint64_t allowed) {
+    return (used > allowed) ? std::min(base_floor, allowed / 4) : base_floor;
+}
+
 /// The texture budget that holds the count, as it will be once a run has given `reclaim` back, at pct% of the allowance:
 /// what the textures hold (total) less the excess, and never more than the budget was
-inline uint64_t held_budget(uint64_t budget, uint64_t total, uint64_t used, uint64_t reclaim, uint64_t allowed, uint64_t pct) {
+inline uint64_t held_budget(uint64_t budget, uint64_t total, uint64_t used, uint64_t reclaim,
+                            uint64_t allowed, uint64_t pct, uint64_t floor_override = 0, uint64_t phys_vram = 0) {
     const uint64_t line = allowed / 100 * pct;
     const uint64_t pressure = used - std::min(used, reclaim);
     if (!allowed || pressure <= line) return budget;
     const uint64_t over = pressure - line;
-    return std::min(budget, total > over ? total - over : 0);
+    if (!is_constrained_vram(phys_vram))
+        return std::min(budget, total > over ? total - over : 0);
+    const uint64_t damped_over = (used <= allowed) ? (over / 4) : over;
+    uint64_t target = total > damped_over ? total - damped_over : 0;
+    const uint64_t floor = emergency_floor(floor_override ? floor_override : texture_min_floor(allowed, phys_vram), used, allowed);
+    if (floor && target < floor) target = floor;
+    uint64_t res = std::min(budget, target);
+    if (floor && res < floor) res = floor;
+    return res;
 }
 
 /// What the hold lets go of has gone unused for this many presents (ten seconds at 60 fps). The eviction's own 60 is right for a

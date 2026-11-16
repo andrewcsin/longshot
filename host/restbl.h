@@ -16,7 +16,7 @@
    COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
    OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
    (hookshot) The estimates are Ocarina of Time's (restbl.c). The members of packs: restbl_pack_raise, after the same
-   project's runtime/restbl.c (restbl_sarc_each, restbl_pack_raise). */
+   project's runtime/restbl.c (restbl_sarc_each, restbl_pack_raise). (longshot) restbl_sarc_merge is Longshot's own. */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -59,3 +59,33 @@ int restbl_sarc_each(const uint8_t *p, size_t n, RestblMember *each, void *ctx);
 typedef void RestblNote(const char *key, uint32_t was, uint32_t now, void *ctx);
 int restbl_pack_raise(Restbl *t, const Restbl *base, const uint8_t *mod, size_t mod_n, const uint8_t *orig, size_t orig_n,
                       RestblNote *note, void *ctx);
+
+/* (longshot) One archive out of several mods' copies of it (host/mods.c merge_archives; not from totk-pc-recomp). Each copy
+   is the game's archive `base` with some members changed, added or left out; all of them decompressed SARC archives. The
+   merged archive has each member from the copy that changed it:
+   - a member is a name; an archive that holds a name several times (the layout archives hold each layout four times) has
+     them taken together, in their order;
+   - a copy changed a member when its bytes differ from the game's, or the game has none of that name (added);
+   - copies are in the mods' order, the last one the lowest in the list: where several changed one member the last of
+     them wins it, clash(member, the copy that lost, the copy that won, ctx) says so, and the loser's `lost` counts it. Two
+     copies with the same bytes for a member do not clash;
+   - a member the game has and the LAST copy leaves out is left out (as that copy alone would be served), `dropped` counts
+     them; one that only a copy above it leaves out stays;
+   - each member is placed at an offset that is a multiple of the power of two its offset in its own archive was (at least
+     8, at most 8 KiB), counted from the archive's start and from its data's start, so whatever alignment its archive gave
+     it is kept; the nodes are in the order of their hashes, as the game's tools write them.
+   `used` of a copy: the members of the merged archive that are its own changes.
+   Returns RESTBL_MERGED with the archive (malloc'd) in *out, *out_n and its members' count in *members;
+   RESTBL_NOTHING when no copy above the last gives a member (the last copy as it is holds everything: nothing is made);
+   RESTBL_UNREADABLE when the game's (*bad = -1) or a copy's (*bad = its index) is not a SARC archive this can take (not
+   little-endian, a member outside it, a member without a name, another hash key than the game's, a hash that is not its
+   name's); RESTBL_TOO_LARGE when the result cannot be a SARC archive (over 65,535 members or 4 GiB) or memory ran out */
+enum { RESTBL_MERGED = 1, RESTBL_NOTHING = 0, RESTBL_UNREADABLE = -1, RESTBL_TOO_LARGE = -2 };
+typedef struct {
+    const uint8_t *p;        /* in: the copy, decompressed */
+    size_t n;
+    int used, lost, dropped; /* out */
+} RestblCopy;
+typedef void RestblClash(const char *member, int loser, int winner, void *ctx);
+int restbl_sarc_merge(const uint8_t *base, size_t base_n, RestblCopy *copies, int ncopies, uint8_t **out, size_t *out_n,
+                      int *members, int *bad, RestblClash *clash, void *ctx);

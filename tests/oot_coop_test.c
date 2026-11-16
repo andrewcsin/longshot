@@ -105,9 +105,26 @@ static void fake_set_enum(Ctx *c) {
     if (nsets < 16) sets[nsets].mgr = c->x[0], sets[nsets].value = c->x[1], sets[nsets].hash = c->x[2], sets[nsets++].fn = 0x80400980;
     c->x[0] = 0, c->x[5] = 0xdead;
 }
+/* the game's String64 push (f_8378b9b0): what it is handed, as it reads it: the container (x0) and {text pointer, hash} at x1 */
+static struct { uint64_t mgr, arg, sp; uint32_t hash; char text[64]; } pushes[8];
+static int npushes;
+static void fake_push_string(Ctx *c) {
+    if (npushes < 8) {
+        pushes[npushes].mgr = c->x[0], pushes[npushes].arg = c->x[1], pushes[npushes].sp = c->x[31];
+        pushes[npushes].hash = (uint32_t)ld(c->x[1] + 8, 4);
+        const uint64_t text = ld(c->x[1], 8);
+        for (unsigned i = 0; i < 63; i++) {
+            const uint8_t ch = (uint8_t)ld(text + i, 1);
+            pushes[npushes].text[i] = (char)ch;
+            if (!ch) break;
+        }
+        npushes++;
+    }
+    c->x[0] = 0, c->x[5] = 0xdead, c->x[30] = 0xbad;
+}
 static A64Fn a64_lookup(uint64_t addr) {
     return addr == 0x8022d9c0ull ? fake_get : addr == 0x806a2b20ull ? fake_set_bool : addr == 0x80183b70ull ? fake_set_int :
-           addr == 0x80400980ull ? fake_set_enum : NULL;
+           addr == 0x80400980ull ? fake_set_enum : addr == 0x8378b9b0ull ? fake_push_string : NULL;
 }
 
 /* the switch's surroundings: the environment and the options file as the test sets them, the session's hook
@@ -177,7 +194,7 @@ static void apply(Ctx *c, uint64_t m) { (void)c, (void)m; applies++; }
 /* ---- the made-up database (the layout the source's header comment gives) */
 static uint64_t mgr;
 typedef struct { unsigned base, stride, cap, max; uint64_t entries, table; unsigned count; } Kind;
-static Kind kinds[4];   /* Bool, Int, UInt, Enum */
+static Kind kinds[5];   /* Bool, Int, UInt, Enum, String64 */
 
 static uint64_t entry_lookup(uint64_t m, unsigned base, unsigned stride, uint32_t hash) {
     const uint64_t k = m + base, table = ld(k + 0x18, 8), entries = ld(k + 0x10, 8);
@@ -212,6 +229,16 @@ static uint64_t add(int t, uint32_t hash, uint32_t reset, int32_t file, int32_t 
     st(mgr + k->base + 0x08, ++k->count, 4);
     return e;
 }
+/* a String64 flag: its entry's reset kinds, file and default "", the text pointer at +0x68 (a buffer of 64 bytes) holding text */
+static uint64_t add_string(uint32_t hash, const char *text) {
+    Kind *k = &kinds[4];
+    const uint64_t e = k->entries + (uint64_t)k->count * k->stride, buf = galloc(64);
+    st(e, hash, 4), st(e + 0x08, 8, 4), st(e + 0x10, 0, 4), st(e + 0x68, buf, 8), st(e + 0x70, 64, 4);
+    memcpy(GP(buf), text, strlen(text) + 1);
+    table_put(k->table, k->cap, hash, k->count);
+    st(mgr + k->base + 0x08, ++k->count, 4);
+    return e;
+}
 static uint64_t st_entries, st_table;
 static unsigned st_count;
 static void add_struct(uint32_t hash, const uint32_t (*m)[2], unsigned n) {
@@ -234,6 +261,8 @@ static void make_database(void) {
     st(holder, mgr, 8), st(0x84c9e180ull, holder, 8);
     kind_init(0, 0x008, 0x18, 128, 100), kind_init(1, 0x0c8, 0x28, 64, 60), kind_init(2, 0x788, 0x28, 8, 4);
     kind_init(3, 0x248, 0x38, 16, 8);
+    kind_init(4, 0x608, 0x108, 16, 8);
+    st(mgr + 0x608 + 0x30, galloc(0x58 * 64), 8);   /* the String64 ring's slots are 0x58 bytes */
     st_entries = galloc(0x20 * 16), st_table = galloc(8 * 64), st_count = 0;
     st(mgr + 0xc18, st_entries, 8), st(mgr + 0xc20, st_table, 8), st(mgr + 0xc2c, 64, 4), st(mgr + 0xc10, 0, 4);
     for (int i = 0; i < NB; i++) plain[i] = 0x10000001u + 0x1000u * (uint32_t)i, add(0, plain[i], 8, 0, 0, i & 1);
@@ -803,6 +832,64 @@ int main(int argc, char **argv) {
         CHECK(mend_magic(&c, mgr) == 0 && !G.mend_magic);
         mend_note(F_MAGIC_SIZE, 0);                                  /* nothing given */
         CHECK(!G.mend_magic && mend_magic(&c, mgr) == 0 && nsets == 6);
+    }
+
+    /* ---- the ocarina the room gave: PlayerStatus.EquipOcarina, a String64 that is "" until Link gets an ocarina himself and names the
+       one D-pad Left takes out, is pushed through the game's own String64 queue (f_8378b9b0: its drain then writes the live text AND the
+       saved copy; a write into the live buffer alone is put back by the next scene load, issue 57 of the other co-op) */
+    {
+        const uint64_t fairy = add(1, F_OCARINA_FAIRY, 32, 0, 0, 0), time = add(1, F_OCARINA_TIME, 32, 0, 0, 0);
+        const uint64_t equip = add_string(F_EQUIP_OCARINA, "");
+        const uint64_t text = ld(equip + 0x68, 8), sp = c.x[31];
+        npushes = 0, G.mend_ocarina = G.ocarina_wait = 0, G.ocarina_pushed = 0, logat = 0, logbuf[0] = 0;
+        mend_note(F_OCARINA_FAIRY, 0), mend_note(I_POUCH, 3);        /* nothing given, another item: nothing to do */
+        CHECK(!G.mend_ocarina && mend_ocarina(&c, mgr) == 0 && npushes == 0);
+        mend_note(F_OCARINA_FAIRY, 1);   /* the room gave the Fairy Ocarina (the game's own count shows 0 until its drain) */
+        CHECK(G.mend_ocarina == MEND_FRAMES);
+        CHECK(mend_ocarina(&c, mgr) == 0 && npushes == 0 && G.mend_ocarina == MEND_FRAMES - 1);   /* it waits for the count to show */
+        st(fairy + I_CURRENT, 1, 4);
+        CHECK(mend_ocarina(&c, mgr) == 1 && npushes == 1);
+        CHECK(pushes[0].mgr == mgr + 0x608 && pushes[0].hash == F_EQUIP_OCARINA && !strcmp(pushes[0].text, "Item_Ocarina_Fairy"));
+        CHECK(pushes[0].arg == pushes[0].sp && pushes[0].sp < sp && c.x[31] == sp);   /* {text, hash} below the stack pointer; the registers come back */
+        CHECK(strstr(logbuf, "ocarina '' -> 'Item_Ocarina_Fairy'"));
+        for (int i = 0; i < OCARINA_WAIT; i++) CHECK(mend_ocarina(&c, mgr) == 0);   /* a pushed name waits for the drain: no second push */
+        CHECK(npushes == 1);
+        memcpy(GP(text), "Item_Ocarina_Fairy", 19);                /* the game's drain wrote the live text (and the saved copy) */
+        CHECK(mend_ocarina(&c, mgr) == 0 && !G.mend_ocarina && !G.ocarina_pushed && npushes == 1);
+        CHECK(strstr(logbuf, "ocarina is 'Item_Ocarina_Fairy'"));
+        mend_note(F_OCARINA_TIME, 1);                                /* the Ocarina of Time given later: it replaces the Fairy Ocarina's name */
+        st(time + I_CURRENT, 1, 4);
+        CHECK(mend_ocarina(&c, mgr) == 1 && npushes == 2 && !strcmp(pushes[1].text, "Item_Ocarina_Time"));
+        memcpy(GP(text), "Item_Ocarina_Time", 18);
+        for (int i = 0; i <= OCARINA_WAIT; i++) mend_ocarina(&c, mgr);
+        CHECK(!G.mend_ocarina && npushes == 2);
+        st(time + I_CURRENT, 0, 4);                                  /* never lowered: the Time name stays when only the Fairy Ocarina is counted */
+        mend_note(F_OCARINA_FAIRY, 1);
+        CHECK(mend_ocarina(&c, mgr) == 0 && !G.mend_ocarina && npushes == 2);
+        memcpy(GP(text), "Item_Something_Else", 20);               /* a name this file does not know is left alone */
+        mend_note(F_OCARINA_FAIRY, 1);
+        CHECK(mend_ocarina(&c, mgr) == 0 && !G.mend_ocarina && npushes == 2);
+        memcpy(GP(text), "", 1);                                    /* "" again: the ring has no room, so the mend waits and asks again */
+        mend_note(F_OCARINA_FAIRY, 1);
+        st(mgr + 0x608 + 0x38, 40, 4);
+        CHECK(mend_ocarina(&c, mgr) == 0 && npushes == 2 && G.mend_ocarina == MEND_FRAMES - 1);
+        st(mgr + 0x608 + 0x38, 0, 4);
+        const uint64_t ring = ld(mgr + 0x608 + 0x30, 8);
+        st(mgr + 0x608 + 0x30, 0x1234, 8);                           /* slots outside the guest: nothing is called */
+        CHECK(mend_ocarina(&c, mgr) == 0 && npushes == 2);
+        st(mgr + 0x608 + 0x30, ring, 8);
+        CHECK(mend_ocarina(&c, mgr) == 1 && npushes == 3 && !strcmp(pushes[2].text, "Item_Ocarina_Fairy"));
+        G.ocarina_wait = 0, G.mend_ocarina = 5, G.ocarina_pushed = 0;
+        st(text, 0x01, 1);                                           /* a text that is not plain printable ASCII: left alone */
+        CHECK(mend_ocarina(&c, mgr) == 0 && !G.mend_ocarina && npushes == 3);
+        memcpy(GP(text), "", 1);
+        st(fairy + I_CURRENT, 0, 4);                                 /* no ocarina counted after all the presents: given up */
+        G.mend_ocarina = 2;
+        CHECK(mend_ocarina(&c, mgr) == 0 && mend_ocarina(&c, mgr) == 0 && !G.mend_ocarina && npushes == 3);
+        CHECK(!push_string(&c, mgr, F_EQUIP_OCARINA, "a\001b") && !push_string(&c, mgr, F_EQUIP_OCARINA,
+              "0123456789012345678901234567890123456789012345678901234567890123") && npushes == 3);   /* only printable text of at most 63 bytes */
+        CHECK(push_string(&c, mgr, F_EQUIP_OCARINA, "012345678901234567890123456789012345678901234567890123456789012") && npushes == 4 &&
+              strlen(pushes[3].text) == 63);
     }
 
     /* ---- the check before anything is shared: the table against the game's getter */

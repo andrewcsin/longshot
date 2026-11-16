@@ -32,7 +32,7 @@ static struct {
     uint32_t kit_offer, kit_epoch;
     uint64_t kit_session, kit_generation;
     unsigned applied[COOP_CAT_N], applied_total;
-    unsigned ring_waits, mend_lift, mend_magic;
+    unsigned ring_waits, mend_lift, mend_magic, mend_ocarina;
     uint64_t ring_said;
     int mend_lift_rank, mend_magic_to;
 } G;
@@ -78,6 +78,7 @@ static int mends;
 static void mend_note(uint32_t hash, int32_t value) { (void)hash; (void)value; }
 static int mend_lift(Ctx *ctx, uint64_t mgr) { (void)ctx; (void)mgr; if (!G.mend_lift) return 0; assert(locked); mends++; return 1; }
 static int mend_magic(Ctx *ctx, uint64_t mgr) { (void)ctx; (void)mgr; if (!G.mend_magic) return 0; assert(locked); mends += 10; return 1; }
+static int mend_ocarina(Ctx *ctx, uint64_t mgr) { (void)ctx; (void)mgr; if (!G.mend_ocarina) return 0; assert(locked); mends += 100; return 1; }
 static int set_flag(Ctx *ctx, uint64_t mgr, int integer, uint32_t hash, int32_t value) {
     (void)ctx; (void)mgr; (void)integer; assert(locked && hash == 123 && value == 1); writes++; guest_calls++; return 1;
 }
@@ -156,7 +157,8 @@ int main(void) {
     apply(&ctx, 1234); assert(mends == 0 && !locked);   // nothing waits for a mend: no request
     G.mend_lift = 5; apply(&ctx, 1234); assert(mends == 1 && !locked);
     G.mend_lift = 0; G.mend_magic = 5; apply(&ctx, 1234); assert(mends == 11 && !locked);
-    G.gate = 0; G.mend_lift = 5; apply(&ctx, 1234); assert(mends == 11 && !locked);   // no ticket (the game is not being played): none
+    G.mend_magic = 0; G.mend_ocarina = 5; apply(&ctx, 1234); assert(mends == 111 && !locked);   // an ocarina's name waits: asked through the same ticket
+    G.gate = 0; G.mend_lift = 5; G.mend_ocarina = 5; apply(&ctx, 1234); assert(mends == 111 && !locked);   // no ticket (the game is not being played): none
     puts("PASS: actual progress apply uses one registered writer; off, revoked queued ticket, revoked acceptance and invalid game context make no native calls");
 }
 '''

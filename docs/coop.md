@@ -1114,8 +1114,12 @@ your choice in the pause menu.
 
 What the game's own pickup also does and a set of flags does not, is done after the room gave the item, once and only upward:
 the Goron's Bracelet and the gauntlets raise what Link can lift (`PlayerStatus.LiftGrade`, an Enum the sync never reads or
-shares: with it at None every bomb Link takes out of the bag is deleted at once), and a magic meter, new or doubled, is filled
-(its size is shared, the magic in it is each player's own). A game that was never given such an item is left as it is.
+shares: with it at None every bomb Link takes out of the bag is deleted at once), a magic meter, new or doubled, is filled
+(its size is shared, the magic in it is each player's own), and an ocarina names itself in `PlayerStatus.EquipOcarina` (a
+String64, "" until Link gets one himself: D-pad Left takes out the ocarina that names, so a player given one by the room had it in
+the menu and nothing came out). The name goes through the game's own String64 queue (`f_8378b9b0`), so the game's drain writes
+the live text and the saved copy and a scene load does not put "" back; the Ocarina of Time over the Fairy Ocarina, never lowered,
+a name the game does not know left alone. A game that was never given such an item is left as it is.
 
 ### Known limits of progress sync
 

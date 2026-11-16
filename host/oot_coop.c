@@ -83,11 +83,12 @@ int hos_ini_option(const char *key, int otherwise);  /* (nn_applet.c: the option
 #define SET_INT_FN 0x80183b70ULL      /* SetInt(mgr, value, hash) */
 #define SET_ENUM_FN 0x80400980ULL     /* SetEnum(mgr, hash of the value's name, flag hash) */
 #define PLAYER_PTR 0x84e571d0ULL      /* [PLAYER_PTR] + 0x480: the Player actor, none before the first load */
+#define S64_PUSH_FN 0x8378b9b0ULL     /* the game's String64 queue push (container at manager + 0x608, &{char *text, u32 hash at +8}) */
 
 enum {
-    C_BOOL = 0x008, C_INT = 0x0c8, C_ENUM = 0x248, C_UINT = 0x788,
+    C_BOOL = 0x008, C_INT = 0x0c8, C_ENUM = 0x248, C_UINT = 0x788, C_STRING64 = 0x608,
     CN_COUNT = 0x08, CN_ENTRIES = 0x10, CN_TABLE = 0x18, CN_CAP = 0x24, CN_RING_CAP = 0x28, CN_RING = 0x30, CN_RING_CTR = 0x38,
-    BOOL_SIZE = 0x18, INT_SIZE = 0x28, ENUM_SIZE = 0x38,
+    BOOL_SIZE = 0x18, INT_SIZE = 0x28, ENUM_SIZE = 0x38, S64_SIZE = 0x108, S64_TEXT = 0x68, S64_SLOT = 0x58,   /* (String64: entry, its text pointer, a ring slot) */
     E_RESET = 0x08, E_FILE = 0x10, B_DEFAULT = 0x15, B_CURRENT = 0x16, I_CURRENT = 0x1c,
     ST_COUNT = 0xc10, ST_ENTRIES = 0xc18, ST_TABLE = 0xc20, ST_CAP = 0xc2c, ST_SIZE = 0x20, STE_MEMBERS = 0x08, STE_MCAP = 0x14,
     MGR_SIZE = 0xd80,
@@ -112,6 +113,9 @@ enum {
 #define F_MAGIC_SIZE 0x12d63a97u
 #define F_MAGIC_NOW 0x76b18200u  /* Int: the magic in the meter (F_MAGIC_SIZE is its size) */
 #define F_LIFT_GRADE 0x59979321u /* Enum: what Link can lift: None, Low, Middle, High */
+#define F_EQUIP_OCARINA 0xb72cd3fcu /* String64: PlayerStatus.EquipOcarina, the ocarina D-pad Left takes out ("" until Link has one) */
+#define F_OCARINA_FAIRY 0xb7df60f1u /* Int: PouchData.Item_Ocarina_Fairy.StockNum */
+#define F_OCARINA_TIME 0x54e2a3d1u  /* Int: PouchData.Item_Ocarina_Time.StockNum */
 /* The save's total play time, never reset by an area change. The former counter (0xe53eb6d1) was seconds in the
    current area: every area change reset it and was mistaken for loading another save. */
 #define F_PLAY_CLOCK 0xe573f564u
@@ -224,6 +228,8 @@ static struct {
     unsigned ring_waits;    /* sets kept for a later frame: the game's ring had no room */
     uint64_t ring_said;
     unsigned mend_lift, mend_magic;   /* presents left to raise the lift grade / fill the meter after the room gave the item */
+    unsigned mend_ocarina, ocarina_wait; /* presents left to equip the ocarina the room gave; presents a pushed name waits for the game's drain */
+    int ocarina_pushed;                  /* a name was pushed: the next look says it showed */
     int mend_lift_rank, mend_magic_to;/* the grade the room's strength item gives (1 Low to 3 High); the size of the meter it gave */
     uint64_t applied_log_at;
     uint32_t schema;        /* of the table: games merge only with the same */
@@ -555,8 +561,10 @@ static int set_enum(Ctx *c, uint64_t mgr, uint32_t hash, uint32_t value) { retur
    gave (mend_note), once the game's own value was set:
    - the Goron's Bracelet and the gauntlets raise PlayerStatus.LiftGrade, an Enum (what Link can lift). Without it every bomb
      Link takes out of the bag is deleted at once (the other co-op's players met that with a shared bracelet);
-   - a magic meter, new or doubled, fills: its size (F_MAGIC_SIZE) is shared, the magic in it is each player's own.
-   Both only raise, and a flag nobody gave to this game is left as its player has it. MEND_FRAMES presents wait for the
+   - a magic meter, new or doubled, fills: its size (F_MAGIC_SIZE) is shared, the magic in it is each player's own;
+   - an ocarina names itself in PlayerStatus.EquipOcarina, a String64 ("" until Link gets one himself): D-pad Left takes out the
+     ocarina that names, so the player who was given one by the room had it in the menu and nothing came out.
+   All only raise, and a flag nobody gave to this game is left as its player has it. MEND_FRAMES presents wait for the
    game's drain to show what was set before the mend gives up. */
 enum { MEND_FRAMES = 120 };
 
@@ -568,6 +576,7 @@ static void mend_note(uint32_t hash, int32_t value) {
             if (G.mend_lift_rank < i + 1) G.mend_lift_rank = i + 1;
         }
     if (hash == F_MAGIC_SIZE) G.mend_magic = MEND_FRAMES, G.mend_magic_to = value;
+    if (hash == F_OCARINA_FAIRY || hash == F_OCARINA_TIME) G.mend_ocarina = MEND_FRAMES;
 }
 
 static int lift_rank(uint32_t value) {
@@ -623,6 +632,90 @@ static int mend_magic(Ctx *c, uint64_t mgr) {
     }
     if (!set_flag(c, mgr, 1, F_MAGIC_NOW, G.mend_magic_to)) return 0;
     hos_log("coop: sync: the magic meter the room gave is filled to %d", G.mend_magic_to);
+    return 1;
+}
+
+/* The text of a String64 flag of the manager: 1 and the text in out, 0 when the flag is not there or its text is not plain
+   printable ASCII ending within the buffer's 64 bytes. */
+static int string_text(Ctx *c, uint64_t mgr, uint32_t hash, char out[64]) {
+    const uint64_t e = entry_of(c, mgr, C_STRING64, S64_SIZE, hash);
+    if (!e) return 0;
+    const uint64_t at = recomp_load64(c, e + S64_TEXT);
+    if (!rd_ok(at, 64)) return 0;
+    for (unsigned i = 0; i < 64; i++) {
+        const uint8_t ch = (uint8_t)recomp_load8(c, at + i);
+        out[i] = (char)ch;
+        if (!ch) return 1;
+        if (ch < 0x20 || ch > 0x7e) return 0;
+    }
+    return 0;
+}
+
+/* A String64 write the way the game's own push makes it (f_8378b9b0: a slot of its ring taken by the queue word, the text copied
+   into the slot's own buffer, the hash beside it): the game's drain then writes the live text AND the saved copy, so the name
+   lasts through scene loads and saves; a text written into the live buffer alone is put back to the saved one by the next load
+   (the other co-op's players could never play the ocarina they were given: issue 57). 0, nothing called, when there is no
+   routine, the text is not at most 63 printable bytes, or the ring has no room (as ring_room: the game ends when it is full). */
+static int push_string(Ctx *c, uint64_t mgr, uint32_t hash, const char *text) {
+    A64Fn push = a64_lookup(S64_PUSH_FN);
+    const size_t n = strlen(text);
+    if (!push || n > 63) return 0;
+    for (size_t i = 0; i < n; i++)
+        if ((uint8_t)text[i] < 0x20 || (uint8_t)text[i] > 0x7e) return 0;
+    const uint64_t ring = recomp_load64(c, mgr + C_STRING64 + CN_RING);
+    const uint32_t slots = (uint32_t)recomp_load32(c, mgr + C_STRING64 + CN_RING_CAP);
+    if (!ring_room(c, mgr, C_STRING64) || !rd_ok(ring, (uint64_t)S64_SLOT * slots)) return 0;
+    const Ctx saved = *c;
+    const uint64_t arg = (c->x[31] - 0x100) & ~0xfULL, body = arg + 16;   /* below the stack pointer: {text, hash}, then the text */
+    uint8_t bytes[72] = {0};
+    memcpy(bytes, text, n);
+    for (unsigned i = 0; i < 9; i++) {
+        uint64_t word;
+        memcpy(&word, bytes + 8 * i, 8);
+        recomp_store64_sp(c, body + 8ull * i, word);
+    }
+    recomp_store64_sp(c, arg, body);
+    recomp_store64_sp(c, arg + 8, hash);
+    c->x[31] = arg, c->x[0] = mgr + C_STRING64, c->x[1] = arg, c->x[30] = 0;
+    push(c);
+    *c = saved;
+    return 1;
+}
+
+static const char *const ocarina_names[2] = {"Item_Ocarina_Fairy", "Item_Ocarina_Time"};
+enum { OCARINA_WAIT = 20 };   /* presents a pushed name waits for the game's drain before the mend looks again */
+
+static int item_held(Ctx *c, uint64_t mgr, uint32_t hash) {
+    const uint64_t e = entry_of(c, mgr, C_INT, INT_SIZE, hash);
+    return e && (int32_t)recomp_load32(c, e + I_CURRENT) > 0;
+}
+
+/* The ocarina the room gave, named in PlayerStatus.EquipOcarina: the Ocarina of Time when it is held, else the Fairy Ocarina,
+   when the name is "" (or the Fairy Ocarina and the Ocarina of Time is held). Never lowered; a name this file does not know, or a flag
+   that does not read, is left alone. 1 when a name was pushed. */
+static int mend_ocarina(Ctx *c, uint64_t mgr) {
+    if (!G.mend_ocarina) return 0;
+    G.mend_ocarina--;
+    if (G.ocarina_wait) {
+        G.ocarina_wait--;
+        return 0;
+    }
+    const int time = item_held(c, mgr, F_OCARINA_TIME), fairy = item_held(c, mgr, F_OCARINA_FAIRY);
+    if (!time && !fairy) return 0;   /* the game's own counts show nothing yet: look again */
+    const char *want = ocarina_names[time ? 1 : 0];
+    char now[64];
+    if (!string_text(c, mgr, F_EQUIP_OCARINA, now)) {
+        G.mend_ocarina = G.ocarina_pushed = 0;
+        return 0;
+    }
+    if (!strcmp(now, want) || (now[0] && strcmp(now, ocarina_names[0]))) {   /* there, or better than asked, or a name this file does not know */
+        if (G.ocarina_pushed && !strcmp(now, want)) hos_log("coop: sync: Link's ocarina is '%s', as the ocarina the room gave needs", want);
+        G.mend_ocarina = G.ocarina_pushed = 0;
+        return 0;
+    }
+    if (!push_string(c, mgr, F_EQUIP_OCARINA, want)) return 0;
+    G.ocarina_wait = OCARINA_WAIT, G.ocarina_pushed = 1;
+    hos_log("coop: sync: Link's ocarina '%s' -> '%s' for the ocarina the room gave (through the game's String64 queue)", now, want);
     return 1;
 }
 
@@ -1669,7 +1762,7 @@ typedef struct { Ctx *ctx; uint64_t mgr; } ProgressWrite;
 static int progress_write(void *game, const void *payload) {
     const ProgressWrite *w = game;
     const CoopApply *a = payload;
-    if (a->cat == COOP_CAT_N) return mend_lift(w->ctx, w->mgr) + mend_magic(w->ctx, w->mgr);
+    if (a->cat == COOP_CAT_N) return mend_lift(w->ctx, w->mgr) + mend_magic(w->ctx, w->mgr) + mend_ocarina(w->ctx, w->mgr);
     const GFlag *f = flag_by_hash(a->hash);
     int32_t value = 0;
     if (f && a->pool && int_pending(w->ctx, w->mgr, f->hash)) {
@@ -1753,7 +1846,7 @@ static void apply(Ctx *c, uint64_t mgr) {
     // Revocation cannot race a native write after a receive-time-only check.
     for (int i = 0; i < n; i++)
         coop_gameplay_dispatch(&G.gameplay, &ticket, &a[i], sizeof a[i], &game);
-    if (allowed && (G.mend_lift || G.mend_magic)) {   /* what the items the room gave still need (a lift grade, a full meter) */
+    if (allowed && (G.mend_lift || G.mend_magic || G.mend_ocarina)) {   /* what the items the room gave still need (a lift grade, a full meter, an ocarina's name) */
         const CoopApply mend = {.cat = COOP_CAT_N};
         coop_gameplay_dispatch(&G.gameplay, &ticket, &mend, sizeof mend, &game);
     }

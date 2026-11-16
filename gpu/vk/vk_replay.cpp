@@ -7036,7 +7036,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_PC_CONTROLS) return opts.pc_controls;
         if (id == HOS_OPT_PC_WHEEL_BLOCK) return menu_pc_wheel_block();
         if (id == HOS_OPT_PC_WHEEL_CURSOR) return menu_pc_wheel_cursor();
-        if (id == HOS_OPT_ITEM_WHEEL) return opts.item_wheels;   // (3: the fixed path's scale in 1/10000, vk_menu.cpp; DLAA: full scale, vk_dlss.cpp)
+        if (id == HOS_OPT_ITEM_WHEEL) return opts.item_wheels;
         if (id == 11) return opts.stick_dead_zone;
         if (id == HOS_OPT_WALK_MODE) return opts.walk_mode;
         if (id == HOS_OPT_WALK_SPEED) return opts.walk_speed;

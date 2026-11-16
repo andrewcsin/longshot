@@ -617,7 +617,8 @@ def cmd_vk(a):
     so = os.path.join(work, "sa", "build", renderer_name())
     if os.path.exists(so):
         os.remove(so)
-    queued("vk-" + pack_name(None), "light", [py, "-I", "nx2/build.py", "--standalone"], env)
+    import dev_packs   # (same folder: the renderer's build as a pack builds it, with its compilers at once)
+    queued("vk-" + pack_name(None), "light", dev_packs.renderer_build_cmd(env, os.cpu_count() or 1, py), env)
     if not os.path.isfile(so):
         die("no %s after the build" % so)
     if WINDOWS:

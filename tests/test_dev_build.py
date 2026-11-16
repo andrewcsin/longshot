@@ -192,6 +192,31 @@ class Both(unittest.TestCase):
         with db.BaseLock(os.path.join(d, "bases", "abc") + os.sep):   # (again, after it was let go)
             pass
 
+    def test_vk_compiles_several_files(self):
+        """dev_build.py vk builds the renderer as a pack of it does: nx2/build.py run by itself compiles one file at a time, so
+        the command carries --jobs (LONGSHOT_JOBS, else one for every four CPU threads), run by the build's own Python"""
+        ran = []
+
+        class Queued(Exception):
+            pass
+
+        def queued(name, mode, cmd, env, cwd=None):
+            ran.append((mode, cmd))
+            raise Queued
+
+        d = tempfile.mkdtemp(prefix="dev_build_vk_")
+        self.addCleanup(shutil.rmtree, d, True)
+        for env, cpus, jobs in (({"LONGSHOT_JOBS": "6"}, 16, "6"), ({}, 16, "4"), ({}, 2, "1")):
+            with mock.patch.object(db, "own_dir", return_value=d), mock.patch.object(db, "not_on_ram"), \
+                    mock.patch.object(db, "queued", queued), \
+                    mock.patch.object(db, "environment", return_value=("/the/python", dict(env))), \
+                    mock.patch.object(db.os, "cpu_count", return_value=cpus), self.assertRaises(Queued):
+                db.cmd_vk(mock.Mock(copy_to=None))
+            mode, cmd = ran[-1]
+            self.assertEqual(mode, "light")
+            self.assertEqual(cmd[:4], ["/the/python", "-I", "nx2/build.py", "--standalone"])
+            self.assertEqual(cmd[-2:], ["--jobs", jobs])
+
 
 if __name__ == "__main__":
     unittest.main()

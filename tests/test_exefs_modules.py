@@ -211,7 +211,34 @@ def main():
              "\t" not in files[5]["note"] and "nowhere_to_be_found" in files[6]["note"], "the notes: %r" % [f["note"] for f in files])
         need(sorted(os.listdir(os.path.join(work, "exefs_modules"))) == ["1.subsdk7", "2.subsdk7"] and
              open(os.path.join(work, "exefs_modules", "2.subsdk7"), "rb").read() == BRIDGE, "the copies the lift reads")
-        need(files[0]["hash"] == "%08x" % ep.fnv32(BRIDGE + b"\0") and len(logged) == 9, "the hash is not host/mods.c's FNV-1a")
+        need(files[0]["hash"] == "%08x" % ep.fnv32(BRIDGE + b"\0") and len(logged) == 10, "the hash is not host/mods.c's FNV-1a")
+        need(logged[0].startswith("exefs: the mods' order and switches: ") and "longshot_mods.txt" in logged[0],
+             "which list the modules were read by is not said: %r" % logged[:1])
+        # (modules and patch files follow ONE list: the same arguments to exefs_patches.ordered, whatever the folders hold)
+        real, calls = ep.ordered, []
+
+        def spy(*args, **kw):
+            calls.append((args[1:3] + args[4:], kw))   # (the list, the old file, the game folder's beside it; not the log)
+            return real(*args, **kw)
+        user_dir = os.path.join(tmp, "user")
+        os.makedirs(user_dir)
+        with open(os.path.join(user_dir, "mods.json"), "w") as f:
+            json.dump({"mods": [{"id": "local/c-hooker", "enabled": False}, {"id": "local/a-bridge", "enabled": True}]}, f)
+        with open(os.path.join(game, "mods.json"), "w") as f:
+            json.dump({"mods": [{"id": "local/b-bridge", "enabled": False}]}, f)
+        ep.ordered = spy
+        try:
+            for user in (None, user_dir):
+                calls.clear()
+                ep.collect(exefs, game, log=lambda *_: None, user=user)
+                em.collect(exefs, game, None, log=lambda *_: None, user=user)
+                need(len(calls) == 2 and calls[0] == calls[1], "modules and patch files read different lists (user %r): %r" % (user, calls))
+        finally:
+            ep.ordered = real
+        got = [(f["mod"], f["kind"]) for f in em.collect(exefs, game, None, log=lambda *_: None, user=user_dir)][:2]
+        need(got == [("c-hooker", "off"), ("a-bridge", "module")], "the user folder's mods.json is not the modules' list: %r" % got)
+        for f in (os.path.join(user_dir, "mods.json"), os.path.join(game, "mods.json")):
+            os.remove(f)
         listing = os.path.join(tmp, "exefs_patches.txt")
         ep.write_list(files, listing)
         text = open(listing, encoding="utf-8").read()

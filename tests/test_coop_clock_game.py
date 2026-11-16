@@ -177,7 +177,7 @@ static void reset(void) {
     assert(coop_feature_set(&offer.rules, COOP_CLOCK_RULE, 1));
     offer.rules.epoch = 1;
     context.version = COOP_GAMEPLAY_VERSION, context.size = sizeof context;
-    context.capabilities = COOP_GAMEPLAY_DURABLE, context.offer = 12, context.rules_epoch = 1;
+    context.capabilities = COOP_GAMEPLAY_DURABLE, context.offer = 12, context.rules_epoch = 1, context.terms = 7;   /* terms: the room's terms, any number but 0 */
     context.room_session = 101, context.save_generation = 1, context.area_generation = 1;
     context.accepted_session[2] = 202, context.accepted_session[3] = 303;
     publish();

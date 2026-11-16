@@ -20,7 +20,8 @@ GRAPHICS = [
                                       "NVIDIA Reflex", "AMD Anti-Lag 2"]),
     ("Screen", ["Fullscreen", "V-Sync", "Window scaling filter", "CRT filter", "CRT lines", "Ultrawide menus"]),
     ("HDR", ["HDR", "HDR paper white", "HDR peak brightness", "HDR contrast", "HDR tone mapper"]),
-    ("Detail", ["Anisotropic filtering", "Shadow resolution"]),
+    ("Detail", ["Anisotropic filtering", "Foliage distance", "Object detail", "Grass density",
+                "Shadow distance", "Shadow resolution", "Contact shadows", "Base quality"]),
     ("GPU and memory", ["GPU device", "Threaded rendering"]),
 ]
 
@@ -94,6 +95,9 @@ def main():
         for name in members:
             if section_of.get(name) != title:
                 raise SystemExit("FAIL: Graphics: %r is under %r, not %r" % (name, section_of.get(name), title))
+    names = [name for name, _, _ in graphics]
+    if names[names.index("Shadow distance") + 1] != "Shadow resolution":
+        raise SystemExit("FAIL: Shadow resolution must follow Shadow distance")
 
     # the heading rows are drawn as titles and stepped over by the keys (no code of their own per tab)
     draw = function(menu, "void draw_options(ui::Ctx& c) {")

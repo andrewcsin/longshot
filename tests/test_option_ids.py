@@ -48,7 +48,7 @@ def main():
         assert result.returncode == 0, result.stderr
         # Prove the guard catches collisions with Walk's current IDs, an implicit enum value,
         # and a legacy numeric ID, not just collisions among explicit constants.
-        for collision in (49, 50, 54, 57, 60, 62, 64, 33, 7):
+        for collision in (49, 50, 54, 56, 57, 60, 62, 64, 33, 7):
             broken = source.replace("HOS_OPT_FOV = 51", f"HOS_OPT_FOV = {collision}")
             assert broken != source
             assert compile(broken).returncode != 0, f"Missed ID collision at {collision}"

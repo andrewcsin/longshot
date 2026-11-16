@@ -460,6 +460,17 @@ only sets the light level of a hit. `RX_VK_RT_REFL_SCREEN=1` brings back the scr
 colour from that picture where it was on screen, and a 16-step march against the kept depth for rays the top level
 misses.
 
+A gem has no environment lookup to replace: the rupees' program (`a5ab9e9efb5f0553`) adds `c5[106]` x 30 x a sphere map
+(a grey texture with a white, colour-fringed highlight, looked up where the view-space normal points) to its lit sum.
+The linker finds that lookup by its red, green and blue each multiplied by the float 30 (2 of 1,545 programs in a cache:
+the rupees' and `e2bb45349c57c184`) and calls `rt_refl_sheen` after it: one mirror ray off the facet (its normal from the
+neighbouring pixels' places), its light brought to the map's scale so that the scene's middle light (the kept picture's
+level times 0.3) comes out as the map's mean (its last level, sampled beside the texel). A miss keeps the game's texel.
+Measured over a close rupee, the average brightness of the gem stays within 3 % (0.590 against 0.574, 0.509 against 0.508)
+and the frame within the timing's noise (17.90 ms against 17.84). `RX_VK_RT_REFL_SHEEN` is the gain (1; 0 the game's map),
+`RX_VK_RT_REFL_SHEEN_TINT` how much the map's own colour tints the traced light (1), `RX_VK_RT_REFL_SHEEN_SHARE` the traced
+share against the texel (1); ctl `sheen=`, `sheentint=`, `sheenshare=`.
+
 Programs are told apart by how they weigh the lookup: a fixed `F0` of 0.04 traces under roughness 0.35 (fading from
 0.21), one ray; an `F0` from the material (water, armour, but also cloth) traces under 0.65 (these are the
 Medium step of the Graphics tab's **Reflections: max roughness** row: Low 0.2 and 0.2, High 0.5 and 0.65, Max 1 and 1;
@@ -523,6 +534,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_REMEMBER=0` | static models out of the camera's view not kept as casters (interiors lose their roofs) |
 | `RX_VK_RT_EMISSION=0`, `RX_VK_RT_EMISSION_GAIN`, `RX_VK_RT_EMISSION_DEFAULTS=1` | no emission records; their scale (1); records also for programs whose glow words are all defaults |
 | `RX_VK_RT_REFL_OWN=0` | a self-lit hit lit flat instead of from the kept picture |
+| `RX_VK_RT_REFL_SHEEN`, `_TINT`, `_SHARE` | a gem's sphere map traced: gain (1, 0 the game's map), the map's tint on it (1), the traced share (1) |
 | `RX_VK_RT_TINT=0`, `RX_VK_RT_TINT_PROGS=<key>,...` | no material tint; the programs whose albedo record takes its tint (the rupees') |
 | `RX_VK_RT_TINT_SHEEN=<hex>` | the c2 offset of a tinted program's sphere map, its own light's texture (default its second sRGB one; 0: none) |
 | `RX_VK_RT_NEAR_DEDUPE=0` | a geometry placed once at its exact place only, not within 2 cm |

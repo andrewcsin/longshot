@@ -649,6 +649,35 @@ whose vertex stream is in no memory pool) and one for the memory pools that hold
 descriptor limits and whether position fetch and micromaps are on. It reads and logs only: no texture is uploaded for it (`texture_get(..., false)`),
 and off it costs one load in each of the three hooks in `vk_rt_scene.cpp`. `tests/test_rt_census.py`.
 
+## Emission census
+
+The game lights its world with a short lamp list, a baked ambient and the sun; a lantern's glass, a lit window, a sign or a crystal is a
+glowing material with no lamp of its own. To light those by ray tracing (direct light with shadows, and later the path-traced mode) every thing
+that emits has to be known. `RX_VK_RT_EMIT_CENSUS=<n>` reads every n-th frame's draws into the scene's colour (lit and unlit) and tells, for each
+distinct draw (a program, a geometry, a place, once a read frame), one line of `key=value` words, then at the next read frame one `summary` line. It
+reads and logs only, and off it costs one load in each of the two hooks in `vk_rt_scene.cpp`. `tests/test_rt_emit.py`.
+
+**What emission is.** `rt_emit_spirv.h` reads a lit fragment program's SPIR-V (the program cache's file: the stage's code is where
+`Stage::code_at` says, a program translated in this run as it is made) and takes E: the colour it stores with every light's source at 0 (the
+lighting loop's accumulators and what merges them after the loop, the light block c6 (c15 in the mesh pipeline's programs; found by the word the loop caps
+a cell's lamp count with), the storage blocks (the lamp list, the cluster lists, the probe) and the environment's cube and volume lookups). E is a tree of the
+`rt_roles_spirv.h` kind (the same lifting): the draw's constant words, per-vertex data, texture samples. Three classes are told apart: `solid` (a word of the material
+block c5 switches E off, and E has no per-pixel term: a tint, a mask texture, an intensity), `pixel` (the same with a per-pixel factor: a falloff from a
+point, a normal's cosine) and `residue` (nothing of c5 switches it off: fog, a volume's march, what the lights' sources do not explain). Only the first two are
+emitters. A rim light scaled by the sun's colour, the hemisphere, the probe and a reflection read a source and are 0 in the dark: not E. What it cannot tell:
+an emission scaled by a light-block word (a time of day) is taken for 0, and a light that comes from a draw's own constant is E.
+
+**A line:** `vk: rt emit: frame=<f> kind=<lit|unlit> prog=<key> fam=<family> shape=<hash> dep=<solid|view|screen> col=<r>,<g>,<b> exact=<0|1>
+assumed=<t>,<v>,<p> gate=<block>:<word>[+...] pos=<x>,<y>,<z> radius=<r> tris=<n> point=<x>,<y>,<z>` (`pos` and `radius` of the draw's
+vertices through the object block's matrix, `-` where the draw is not an indexed list of triangles; `point` where the program measures a distance from a point of its
+draw's, the lanterns' c5[56..58], in the same space as `pos`) and for an unlit draw `blend=<0|1> src=<n> dst=<n> eq=<n> hdr=<0|1> target=<format>`. `col` is E folded with the
+draw's own words, a texture channel taken as 1 (`assumed`: the texture channels, the per-vertex values and the per-pixel values the draw does not decide); a draw
+whose words put E at 0 is not told. An unlit draw is told when it blends or its folded colour exceeds 1. `fam` is the class and its parts (`tbl` a colour table,
+`vtx` vertex colour, `m<n>` masks, `c<n>` colour textures, `x<n>` other textures, `point`, `gate`). At most 400 lines a read frame, then the count goes on. The `summary`: the
+programs read by verdict (`emits` and the others), the draws, the distinct emitters, those that are `solid`, and the emitters by family.
+`python work/rt/research/emission-census/areas.py <run folders or logs>` makes a table of those lines, a row an area. The census of the whole program cache and the proposal for one
+general emitter list are in `work/rt/research/emission-analysis.md` (research, not in the repository).
+
 ## Lamp shadows
 
 The game lights the world from its lamps, lanterns, torches and the fairy with no shadow of their own: the lit programs' light loop applies
@@ -775,6 +804,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_LIGHTS=1` | reads the game's list of local lights each frame, on its own (no other part is needed; nothing uses it yet): [Local lights](#local-lights) |
 | `RX_VK_RT_LIGHTS_LOG=<n>` | every n-th frame with a list, a `vk: rt: lights:` line: the count and the first four lamps |
 | `RX_VK_RT_CENSUS=<n>` | every n-th frame, a line for each distinct program the scene takes (vertex attributes, textures, the colour and alpha picks) and totals by class: [Census](#census) |
+| `RX_VK_RT_EMIT_CENSUS=<n>` | every n-th frame, a `vk: rt emit:` line (key=value words) for each distinct draw whose fragment program emits light of its own, and a summary: [Emission census](#emission-census) |
 | `RX_VK_RT_HIT=1` | the scene's instances get a record that says where a hit's texture coordinate and colour texture are, and the game's textures a bindless table; the views `RX_VK_RT_DEBUG=hitc` (primary rays shaded with each hit's colour texture, level 0, no light) and `hitu` (the coordinate as red and green) show them; `hitc` draws a lit program's whole base colour where the [recipe](#the-recipe-at-a-hit) is understood, and `hita` shows which instances have one. Nothing else changes. Off by default: [Textured hits](#textured-hits) |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
 | `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |

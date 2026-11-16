@@ -86,6 +86,7 @@
 #include "dlss_actor.h"   // (the skinned draws' vertex layouts, as the upscalers' actor motion names them)
 #include "vk_gprof.h"
 #include "rt_budget.h"
+#include "vk_rt_emit.h"
 #include "vk_rt_hit.h"
 #include "vk_rt_census.h"
 #include "vk_rt_hitrec.h"
@@ -2826,6 +2827,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     // with the mask part running most of the lighting's were not asked at all; a draw whose fragment stage has no textures
     // answers at once)
     const bool lit = scene;
+    if (scene && emit::on()) emit::draw(s, p, d, at);   // (RX_VK_RT_EMIT_CENSUS: the emission census, vk_rt_emit.cpp)
     if (!s.ds.dw && !lit) return;
     static const bool cascades = env_int("RX_VK_RT_CASCADES", 1) != 0;
     const bool cascade = !scene && cascades && at.n == 0 && at.depth_format == VK_FORMAT_D16_UNORM;   // (one of the sun's)
@@ -4480,6 +4482,7 @@ bool scene_xfb_wanted(const Program& p) {
 }
 
 void scene_program_translated(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
+    if (emit::on()) emit::program(p, spirv);   // (RX_VK_RT_EMIT_CENSUS: a program made in this run, read as it is made)
     if (!xfb_ok || p.mesh || p.fallback || p.compute || spirv.size() != p.stages.size()) return;
     for (size_t k = 0; k < p.stages.size(); k++) {
         const Stage& stage = p.stages[k];

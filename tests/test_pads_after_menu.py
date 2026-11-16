@@ -51,6 +51,8 @@ typedef struct { DWORD dwPacketNumber; XINPUT_GAMEPAD Gamepad; } XINPUT_STATE;
 typedef DWORD(WINAPI *XInputGetStateFn)(DWORD, XINPUT_STATE *);
 static XInputGetStateFn xinput_get;   /* (no XInput: SDL has the pads) */
 static HMODULE LoadLibraryA(const char *name) { (void)name; return NULL; }
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x800
+static HMODULE LoadLibraryExA(const char *name, void *file, DWORD flags) { (void)name; (void)file; (void)flags; return NULL; }   /* (System32's XInput: 39484b83) */
 static void *GetProcAddress(HMODULE m, const char *name) { (void)m; (void)name; return NULL; }
 static LONG InterlockedExchange(volatile LONG *p, LONG v) { LONG o = *p; *p = v; return o; }
 typedef int SRWLOCK;

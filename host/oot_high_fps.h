@@ -18,6 +18,12 @@
    frame's own time, its clock ran at 60 / fps of the real one (0.56 measured at 120 fps; its timers, fades and stop delays, its
    rest counter and the time-of-day property at half speed at 120, a quarter at 240). Its loads go through sound_step and
    sound_seconds: while the gate holds the job, a whole step and that step's seconds (the frame's seconds over its step).
+   It also reads a byte of change flags the battle manager sets for one game frame ([[0x84c9dda0]]+0x4898: bit 5 the battle
+   music's name changed, bit 1 its distance volume, bits 2 and 6 two more, 6 running a count down) and syncs a property for each
+   bit set. Held to 60 Hz it saw only the frames it ran: at 120 fps the end of a fight was lost half the time, and the battle
+   music played on until the next fight or a reload (or stayed at a lower volume). On a frame the gate holds the job, it ORs
+   the byte, as the update would have read it then, into a latch (host/oot_high_fps.c); the update's next run reads its flags
+   with them. Two settings of one bit within one held stretch are handled once.
 
    The physics world's solver steps: the game sets them each update to (int)(frame step * the steps of a 60 fps frame + 0.001)
    (f_838ceb80 and f_838cfc10, into the solver's +712; 8 a 60 fps frame in the places seen). A step under 1 cuts that short,

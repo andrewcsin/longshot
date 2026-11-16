@@ -569,7 +569,9 @@ def patch_whole_frames(s):
 #   (auz466), which does the same as a code patch for the emulator.
 # - the music manager's update, f_83373400 (game::Bgm, run by that job, so at 60 Hz too): its own loads of the time object's step
 #   (+16) and seconds (+24) go through hos_oot_sound_step and hos_oot_sound_seconds, so while the gate holds the job it counts a
-#   whole step, not the frame's part of one (handed the part, its clock ran at 60 / fps of the real one).
+#   whole step, not the frame's part of one (handed the part, its clock ran at 60 / fps of the real one). Its head takes the
+#   change flags the gate held back (hos_oot_bgm_begin) and its four reads of the battle manager's change flags ([x26]+2200)
+#   get them with the byte (hos_oot_bgm_flags): flags set for one frame the gate held are not lost (the battle music after a fight).
 # - the physics solver's step count, set each update from the frame step in f_838ceb80 and f_838cfc10 (the same code in both):
 #   hos_oot_solver_steps rounds it up instead of down, at least 1, so Link stays on moving platforms (issue 1798).
 SOUND_HEAD = "void f_80435300(Ctx *__restrict A64_NOESC c) {\n"
@@ -592,6 +594,11 @@ BGM_NEW = ("    { { uint64_t _v=hos_oot_sound_step((uint32_t)recomp_load32(c,(c-
            "    { { uint64_t _v=hos_oot_sound_seconds((uint32_t)recomp_load32(c,(c->x[8]+24ULL)), "
            "(uint32_t)recomp_load32(c,(c->x[8]+16ULL))); a64_vset64(c->vreg[9],_v); } }\n")
 BGM_DECL = "extern uint32_t hos_oot_sound_step(uint32_t step_bits);\nextern uint32_t hos_oot_sound_seconds(uint32_t seconds_bits, uint32_t step_bits);\n"
+BGM_FLAGS_OLD = "    c->x[8]=recomp_load8(c,c->x[26] + 2200);\n"   # (the update's four reads of the change flags)
+BGM_FLAGS_NEW = ("    c->x[8]=hos_oot_bgm_flags(c->x[26] + 2200, recomp_load8(c,c->x[26] + 2200));"
+                 "   /* (nx2/oot_patches.py: with the flags of frames the gate held) */\n")
+BGM_FLAGS_HEAD = "    hos_oot_bgm_begin();   /* (nx2/oot_patches.py: the change flags held back since the last run) */\n"
+BGM_FLAGS_DECL = "extern void hos_oot_bgm_begin(void);\nextern uint64_t hos_oot_bgm_flags(uint64_t at, uint64_t flags);\n"
 SOLVER_HEADS = ("void f_838ceb80(Ctx *__restrict A64_NOESC c) {\n", "void f_838cfc10(Ctx *__restrict A64_NOESC c) {\n")
 # (the cut of frame step * steps a frame + 0.001, then its store into the solver: vreg 0 the float cut, vreg 1 the steps a frame)
 SOLVER_OLD = ("    c->x[1]=recomp_fp_to_int(c->vreg[0][0]&UINT64_C(0xffffffff),32,32,1,3,c->fpcr,&c->fpsr);\n"
@@ -646,6 +653,25 @@ def patch_bgm_time(s):
     s = s[:head] + body.replace(BGM_OLD, BGM_NEW, 1) + s[end:]
     if BGM_DECL not in s:
         s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + BGM_DECL, 1)
+    return s, 1
+
+
+def patch_bgm_flags(s):
+    """The music manager's change flags with the ones the gate held back: (s, 1) when its update is in s with them (made now
+    or before), (s, 0) when it is not here or its code differs (another game version: left as it is)"""
+    at = _function(s, BGM_HEAD)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    if body.count(BGM_FLAGS_NEW) == 4 and body.count(BGM_FLAGS_HEAD) == 1:
+        return s, 1
+    if body.count(BGM_FLAGS_OLD) != 4 or BGM_FLAGS_HEAD in body:
+        return s, 0
+    body = BGM_HEAD + BGM_FLAGS_HEAD + body[len(BGM_HEAD):].replace(BGM_FLAGS_OLD, BGM_FLAGS_NEW)
+    s = s[:head] + body + s[end:]
+    if BGM_FLAGS_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + BGM_FLAGS_DECL, 1)
     return s, 1
 
 
@@ -1054,6 +1080,11 @@ def patch_file(s, name, protect_hearts=False):
     if bgm != out:
         lines.append("oot_patches: the music manager's whole step above 60 fps in " + name)
     out = bgm
+    flags, found = patch_bgm_flags(out)
+    counts["music manager flags"] += found
+    if flags != out:
+        lines.append("oot_patches: the music manager's change flags kept above 60 fps in " + name)
+    out = flags
     solver, found = patch_solver_steps(out)
     counts["solver sites"] += found
     if solver != out:
@@ -1101,6 +1132,8 @@ def report(paths, counts, protect_hearts=False):
         print("oot_patches: WARNING: the sound job was found %d times, not once" % total["sound jobs"])
     if total["music manager time"] != 1:   # (without it, above 60 fps the music manager's timers run at 60 / fps of real time)
         print("oot_patches: WARNING: the music manager's time was found %d times, not once" % total["music manager time"])
+    if total["music manager flags"] != 1:   # (without it, above 60 fps the battle music can play on after a fight)
+        print("oot_patches: WARNING: the music manager's change flags were found %d times, not once" % total["music manager flags"])
     if total["solver sites"] != len(SOLVER_HEADS):   # (without them, above 60 fps moving platforms can drop Link)
         print("oot_patches: WARNING: the solver step count was found at %d of %d places" % (total["solver sites"], len(SOLVER_HEADS)))
     for what, n in done.items():

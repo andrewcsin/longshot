@@ -46,8 +46,9 @@ A panel below the hero offers a direct download link, compatibility guidance, th
 four feature cards keep the next steps close. The progress board collapses secondary
 filters on mobile and keeps the active filter summary visible when closed.
 
-Headings use Faculty Glyphic (one weight, 400) and everything else Jost (variable weight, upright and italic); code
-stays monospace. Both are self-hosted, Latin and Latin Extended, each subset loaded only when a page uses it. Their
+Headings use Faculty Glyphic (one weight, 400) and everything else Inter (variable weight, upright and italic), with
+the system's own sans-serif until it loads; code stays monospace. Both are self-hosted, Latin and Latin Extended,
+each subset loaded only when a page uses it. Their
 provenance and licences are in `src/assets/fonts/` and `public/fonts/`. No external font service or game-extracted
 fonts are used.
 

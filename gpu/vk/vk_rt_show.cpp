@@ -15,6 +15,8 @@
 //   Sun shadows  the same, mode 1: the mask's g * b * a, the product the sun is multiplied with. 1 lit, 0 in shadow. With the traced
 //                shadow in all three channels (the mask part's default with a top level and traced foliage) the traced visibility alone
 //   Lamps        shaders/rt_show_lamps.comp: the game's lamp list on a white diffuse surface, each lamp with a ray to it; see the shader
+//   Normal, Roughness, Albedo, F0, Guide coverage (ours, not #727's)
+//                shaders/rt_guide_view.comp: one of the guide buffers the lit programs stored (vk_rt_guides.cpp, rt_guide_policy.h), or by what each pixel has of them. They need no light mask
 // The mask and the depth are the ones the mask part itself works on (mask_after_draw notes them here at the light mask's combine, with
 // the texture generation of its depth): the traced values after its history and its filter are in the mask only, the last filter step
 // writes there and nowhere else, and the AO's own images (half the scene's size, the game's SSAO among them) are not the ones the
@@ -28,15 +30,18 @@
 #include <utility>
 #include <vector>
 
+#include "rt_guide_policy.h"
 #include "rt_show_policy.h"
 #include "rt_toggle.h"   // (the Ray tracing: show row and its key)
 #include "rt_views.h"    // (the Ray tracing: view row and its key)
 #include "vk_gprof.h"    // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
 #include "vk_menu.h"     // (opts.rt_shown)
+#include "vk_rt_guides.h"   // (ours, not #727's: the guide buffers the Normal, Roughness, Albedo, F0 and Guide coverage views show)
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
 #include "vk_shader.h"
 #include "vk_texture.h"
 
+#include "shaders/rt_guide_view_comp_spv.h"
 #include "shaders/rt_show_lamps_alpha_comp_spv.h"
 #include "shaders/rt_show_lamps_comp_spv.h"
 #include "shaders/rt_show_lamps_omm_comp_spv.h"
@@ -59,7 +64,7 @@ struct Pipe {
 
 struct State {
     std::mutex mu;
-    Pipe term, lamps;
+    Pipe term, lamps, guide;
     VkSampler point = VK_NULL_HANDLE;
     bool sampler_tried = false;
     // the frame's light mask and depth, noted at the mask's combine
@@ -229,6 +234,39 @@ void tell(State& k, int view, const Texture* color, const DrawTargets& at) {
          static_cast<double>(gain()));
 }
 
+/// One of the guide buffers, or the coverage, over the scene's colour (ours, not #727's; k.mu held). The view's number is rt_views.h's: Normal, Roughness, Albedo, F0, Guide coverage
+void draw_guide(VkCommandBuffer cmd, State& k, int view, Texture* color, const DrawTargets& at, const View& v) {
+    const guides::Images g = guides::frame_images();
+    if (!g.valid || g.width != at.width || g.height != at.height) return not_now(k, "no guide buffers this frame (no patched lit draw into the scene yet)");
+    if (!make_term(k) || !make_pipe(k.guide, RT_GUIDE_VIEW_COMP_SPV, sizeof RT_GUIDE_VIEW_COMP_SPV, {kSampler, kSampler, kSampler, kSampler, kStorage}, 20, "guide picture"))
+        return not_now(k, "its pipeline was not made");
+    const VkImageView scene = game_view(k, color, VK_IMAGE_ASPECT_COLOR_BIT, at.color_level[0], at.color_layer[0]);
+    const VkImageView depth = game_view(k, v.depth, VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0);
+    if (!scene || !depth) return not_now(k, "no view of the scene's colour or depth");
+    struct Disturbed {   // (from here commands are recorded: the game's programs push their descriptors again after)
+        ~Disturbed() { descriptors_disturbed(); }
+    } disturbed;
+    end_pass(cmd);
+    full_barrier(cmd, "barrier (rt show: before the guide picture)");   // (the scene's colour and the guides, written before)
+    {
+        GprofSpan timed(cmd, "rt show: guide picture");
+        Writes w;
+        w.sampled(k.point, g.normal);
+        w.sampled(k.point, g.albedo);
+        w.sampled(k.point, g.specular);
+        w.sampled(k.point, depth);
+        w.stored(scene);
+        const struct { int32_t size[2]; int32_t mode; float gain, f0_scale; } pc{{static_cast<int32_t>(at.width), static_cast<int32_t>(at.height)}, view - kViewNormal, gain(),
+                                                                              rt_guide::kF0ViewScale};
+        static_assert(sizeof pc == 20, "rt_guide_view.comp's push constants");
+        w.run(cmd, k.guide, at.width, at.height, &pc, sizeof pc);
+    }
+    texture_written(color);   // (no reason: as above)
+    full_barrier(cmd, "barrier (rt show: the guide picture)");
+    k.drawn_frame = texture_frame_no(), k.why = nullptr;
+    tell(k, view, color, at);
+}
+
 /// AO (mode 0) or the sun's visibility (mode 1) from the light mask (k.mu held)
 void draw_term(VkCommandBuffer cmd, State& k, int view, Texture* color, const DrawTargets& at, const View& v) {
     if (!make_term(k)) return not_now(k, "its pipeline was not made");
@@ -333,6 +371,7 @@ void show_after_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& a
     if (color->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !(color->usage & VK_IMAGE_USAGE_STORAGE_BIT))
         return not_now(k, "the scene's colour is not a storage image of its format");
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return not_now(k, "no push descriptors");
+    if (is_guide_view(which)) return draw_guide(cmd, k, which, color, at, v);   // (ours, not #727's: the guide buffers need no light mask)
     // (the depth the mask part works on, and the mask it wrote: this frame's, and no texture destroyed since the depth was taken)
     if (k.mask_frame != now || !k.mask || !k.mask->image || k.depth_gen != texture_destroy_generation() || k.mask->format != VK_FORMAT_R8G8B8A8_UNORM ||
         !(k.mask->usage & VK_IMAGE_USAGE_SAMPLED_BIT))

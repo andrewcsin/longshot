@@ -1,5 +1,5 @@
 // The live "Ray tracing: view" selector (docs/ray-tracing.md): the Graphics tab's row and its key step, while the game runs,
-// through one picture at a time (Off, AO, Sun shadows, Lamps, GI, Reflections), for a developer to check the parts apart. The
+// through one picture at a time (Off, AO, Sun shadows, Lamps, GI, Reflections, and the guide buffers': Normal, Roughness, Albedo, F0, Guide coverage), for a developer to check the parts apart. The
 // state is the row's value (vk_menu.h opts.rt_view, never saved); the parts ask name() where they read their debug setting, and
 // our pass (vk_rt_show.cpp) asks drawn(). Nothing of Vulkan here, so that tests/test_rt_views.py can build and run these rules
 // without the game.
@@ -19,11 +19,14 @@ namespace mkwvk::rt {
 /// RX_VK_RT_DEBUG=ao|shadow shows), GI, the reflections. kViewPartShow: our pass (vk_rt_show.cpp), which asks drawn()
 enum ViewPart : int { kViewPartNone = -1, kViewPartMask, kViewPartGI, kViewPartRefl, kViewPartShow };
 
-/// The selector's views in stepping order
-enum RtView : int { kViewOff, kViewAO, kViewShadow, kViewLamps, kViewGI, kViewRefl, kViewCount };
+/// The selector's views in stepping order (the last five are ours, not #727's: the guide buffers, vk_rt_guides.cpp, drawn by vk_rt_show.cpp)
+enum RtView : int { kViewOff, kViewAO, kViewShadow, kViewLamps, kViewGI, kViewRefl, kViewNormal, kViewRoughness, kViewAlbedo, kViewF0, kViewCoverage, kViewCount };
 
 /// The bit view_parts adds to the parts' bits when the game's lamp list is read (above the RX_VK_RT bits, 1 to 16)
 constexpr int kViewListed = 32;
+/// (ours, not #727's) and the bit it adds when the guide buffers are on (RX_VK_RT_GUIDES, or the lantern lights' deferred way)
+constexpr int kViewGuideBuffers = 64;
+inline bool is_guide_view(int view) { return view >= kViewNormal && view <= kViewCoverage; }
 
 /// bit: what must be on in the parts the selector is given (view_parts): the part's RX_VK_RT bit (vk_rt.h mode()), or for Lamps
 /// kViewListed, the game's lamp list being read (vk_rt.h lights_on(), RX_VK_RT_LIGHTS=1). debug: the name RX_VK_RT_DEBUG gives
@@ -45,12 +48,17 @@ inline const ViewInfo& view_info(int view) {
         {"Lamps", "", kViewListed, kViewPartShow, kViewPartNone},
         {"GI", "gi", 4, kViewPartGI, kViewPartGI},
         {"Reflections", "refl", 8, kViewPartRefl, kViewPartRefl},
+        {"Normal", "", kViewGuideBuffers, kViewPartShow, kViewPartNone},
+        {"Roughness", "", kViewGuideBuffers, kViewPartShow, kViewPartNone},
+        {"Albedo", "", kViewGuideBuffers, kViewPartShow, kViewPartNone},
+        {"F0", "", kViewGuideBuffers, kViewPartShow, kViewPartNone},
+        {"Guide coverage", "", kViewGuideBuffers, kViewPartShow, kViewPartNone},
     };
     return kViews[view >= 0 && view < kViewCount ? view : 0];
 }
 
-/// The parts the selector is given: rt::mode() (the bits of RX_VK_RT), and kViewListed when the game's lamp list is read
-inline int view_parts(int mode, bool lamp_list) { return mode | (lamp_list ? kViewListed : 0); }
+/// The parts the selector is given: rt::mode() (the bits of RX_VK_RT), and kViewListed when the game's lamp list is read, kViewGuideBuffers when the guide buffers are on
+inline int view_parts(int mode, bool lamp_list, bool guides = false) { return mode | (lamp_list ? kViewListed : 0) | (guides ? kViewGuideBuffers : 0); }
 
 /// Whether a view can be shown: Off always; the others when their part is on (parts: view_parts) and,
 /// for the reflections, when the build of their lookup that stores the pictures is linked (it is chosen at the start)
@@ -88,11 +96,16 @@ inline int view_from_debug(const char* name) {
 }
 
 /// The view RX_VK_RT_VIEW names at the start, for a test or a developer (the row is moved to it once, as the key would): a
-/// view's debug name (ao, shadow, gi, refl), or sun, or lamps. Anything else is Off
+/// view's debug name (ao, shadow, gi, refl), or sun, or lamps, or (ours) normal, roughness, albedo, f0, guides. Anything else is Off
 inline int view_from_switch(const char* name) {
     if (!name || !*name) return kViewOff;
     if (!std::strcmp(name, "sun")) return kViewShadow;
     if (!std::strcmp(name, "lamps")) return kViewLamps;
+    if (!std::strcmp(name, "normal")) return kViewNormal;
+    if (!std::strcmp(name, "roughness")) return kViewRoughness;
+    if (!std::strcmp(name, "albedo")) return kViewAlbedo;
+    if (!std::strcmp(name, "f0")) return kViewF0;
+    if (!std::strcmp(name, "guides") || !std::strcmp(name, "coverage")) return kViewCoverage;
     return view_from_debug(name);
 }
 

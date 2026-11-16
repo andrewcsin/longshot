@@ -1367,7 +1367,8 @@ Row rows[] = {
      "For developers: shows one ray-traced part's picture alone while the game runs: AO, Sun shadows (each the traced term, white lit or "
      "open), Lamps (the game's lamps' direct light with their traced shadows, on a white surface), GI or Reflections. F7 steps "
      "through them. A part that is off is skipped, and so are the Lamps unless the game was started with RX_VK_RT_LIGHTS=1 and the "
-     "Reflections unless with RX_VK_RT_VIEWS=1. "
+     "Reflections unless with RX_VK_RT_VIEWS=1. Normal, Roughness, Albedo, F0 and Guide coverage are the buffers the lit programs store for the lantern lights' highlights (a pixel with none is black; "
+     "the coverage shows what each has: green all, yellow no albedo, magenta none); they are skipped unless the guides are on. "
      "Applies at once, and is Off again at every start (it is not saved).", nullptr, false, true},
     {TAB_GRAPHICS, "Ray tracing: lantern light", &opts.rt_emitter_gain, 0, rt::kGainSteps, 1, tx_rt_gain,
      "How strong the light of the lanterns' bulbs, glass and the window panes is, which the game gives no lamp of its own (they need RX_VK_RT_LIGHTS=1 at the start): "
@@ -4818,7 +4819,7 @@ void rt::views_present() {
         if (const int v = rt::view_from_switch(getenv("RX_VK_RT_VIEW"))) opts.rt_view = v;
     }
     const rt::ViewSelector::Result r =
-        rt::view_selector().tick(opts.rt_view, rt::view_parts(rt::mode(), rt::lights_on()), rt::refl_views_linked(), opts.rt_shown != 0, rt::debug_view());
+        rt::view_selector().tick(opts.rt_view, rt::view_parts(rt::mode(), rt::lights_on(), rt::guides_on()), rt::refl_views_linked(), opts.rt_shown != 0, rt::debug_view());
     opts.rt_view = r.view;
     if (r.skipped_refl) logf("vk: rt: the Reflections view is skipped: its pictures need the slower lookup build, linked only with RX_VK_RT_VIEWS=1 at the start");
     if (r.skipped_lamps) logf("vk: rt: the Lamps view is skipped: the game's lamp list is not read (RX_VK_RT_LIGHTS=1 at the start reads it)");
@@ -5336,7 +5337,7 @@ void menu_tick() {
         opts.rt_shown = rt::flipped(rt::mode(), opts.rt_shown);
         if (rt::mode()) logf("vk: rt: shown %s (F8)", opts.rt_shown ? "on" : "off");
     }
-    if (press[18]) opts.rt_view = rt::next_view(opts.rt_view, rt::view_parts(rt::mode(), rt::lights_on()), rt::refl_views_linked());   // (F7: the next part's picture alone, rt_views.h; Off with no part on)
+    if (press[18]) opts.rt_view = rt::next_view(opts.rt_view, rt::view_parts(rt::mode(), rt::lights_on(), rt::guides_on()), rt::refl_views_linked());   // (F7: the next part's picture alone, rt_views.h; Off with no part on)
     if (press[19] || press[20]) {   // (F5 and F6, any time the game has the focus, with the lamp list read: the lantern lights one step weaker or stronger, rt_emitter_gain.h; the log line is vk_rt_emitters.cpp pick's)
         if (rt::lights_on()) opts.rt_emitter_gain = rt::gain_stepped(opts.rt_emitter_gain, press[19] ? -1 : 1);
     }

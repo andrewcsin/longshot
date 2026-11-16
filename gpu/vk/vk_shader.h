@@ -79,6 +79,7 @@ struct Program {
     bool rt_gi = false;
     uint8_t rt_refl = 0;   // (the descriptor set of the traced reflection lookup, 0 none; not written to the program cache)
     uint8_t rt_lamp = 0;   // (the descriptor set of the lamp visibility function, 0 none; not written to the program cache)
+    uint8_t rt_guide = 0;  // (ours, not #727's: the descriptor set of the guide buffers' stores, 0 none; not written to the program cache; vk_rt_guides.cpp)
     // (longshot) the GPU has no mesh shaders: the task and mesh stages are compute pipelines, and a generated vertex
     // stage reads the records they write. Its stages are (task,) mesh, vertex, fragment.
     bool fallback = false;

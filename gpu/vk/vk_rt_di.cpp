@@ -360,6 +360,7 @@ void inject(VkCommandBuffer cmd, const Frame& frame) {
 }
 
 void present() {
+    guides_present();   // (ours: the guide buffers' status line, whatever the lantern lights do)
     if (!wanted()) return;
     State& k = st();
     std::lock_guard lk(k.mu);

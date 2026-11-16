@@ -68,11 +68,12 @@ def main():
     need("kAO = 1, kShadow = 2, kGI = 4" in rt_h and "kRefl = 8" in rt_h, "the table's RX_VK_RT bits (1, 2, 4, 8) are the parts'")
     table = re.search(r'kViews\[kViewCount\] = \{(.*?)\};', header, re.S).group(1)
     rows = re.findall(r'\{"([^"]*)", "([^"]*)", (\w+), (\w+), (\w+)\}', table)
-    need([r[0] for r in rows] == ["Off", "AO", "Sun shadows", "Lamps", "GI", "Reflections"], "the views, in the order the key steps")
-    need([r[2] for r in rows] == ["0", "1", "2", "kViewListed", "4", "8"], "the views' bits (the lamps': the game's lamp list being read)")
-    need([r[3] for r in rows] == ["kViewPartNone", "kViewPartShow", "kViewPartShow", "kViewPartShow", "kViewPartGI", "kViewPartRefl"],
-         "each view's part (AO, Sun shadows and Lamps are drawn by our pass)")
-    need([r[4] for r in rows] == ["kViewPartNone", "kViewPartMask", "kViewPartMask", "kViewPartNone", "kViewPartGI", "kViewPartRefl"],
+    ours = ["Normal", "Roughness", "Albedo", "F0", "Guide coverage"]   # (the guide buffers' views, ours: vk_rt_guides.cpp, drawn by our pass)
+    need([r[0] for r in rows] == ["Off", "AO", "Sun shadows", "Lamps", "GI", "Reflections"] + ours, "the views, in the order the key steps")
+    need([r[2] for r in rows] == ["0", "1", "2", "kViewListed", "4", "8"] + ["kViewGuideBuffers"] * 5, "the views' bits (the lamps': the game's lamp list being read; the guides': the guide buffers on)")
+    need([r[3] for r in rows] == ["kViewPartNone", "kViewPartShow", "kViewPartShow", "kViewPartShow", "kViewPartGI", "kViewPartRefl"] + ["kViewPartShow"] * 5,
+         "each view's part (AO, Sun shadows, Lamps and the guides' are drawn by our pass)")
+    need([r[4] for r in rows] == ["kViewPartNone", "kViewPartMask", "kViewPartMask", "kViewPartNone", "kViewPartGI", "kViewPartRefl"] + ["kViewPartNone"] * 5,
          "the part that draws what RX_VK_RT_DEBUG names (the mask part's own pictures of ao and shadow stand at the start)")
     need("kViewListed = 32" in header and "kLamp = 16" in rt_h, "the lamp list's bit is above the RX_VK_RT bits")
     mask_names = names_of(mask, "static const char* const names[] = {\"\", \"worldpos\"")
@@ -115,7 +116,7 @@ def main():
     need("r.value != &opts.rt_view" in function(menu, "void save() {"), "the row is not saved: it is Off at every start")
     tick = function(menu, "void menu_tick() {")
     need(re.search(r"VK_F8,\s*//[^\n]*\n\s*VK_F7,\s*//", tick) and "K_N = 21" in tick, "F7 is read with the menu's keys, after F8's place")
-    need("if (press[18]) opts.rt_view = rt::next_view(opts.rt_view, rt::view_parts(rt::mode(), rt::lights_on()), rt::refl_views_linked());" in tick,
+    need("if (press[18]) opts.rt_view = rt::next_view(opts.rt_view, rt::view_parts(rt::mode(), rt::lights_on(), rt::guides_on()), rt::refl_views_linked());" in tick,
          "the key steps the row, with the lamp list's bit")
     need("c != VK_F8 && c != VK_F7" in function(menu, "const std::vector<int>& bindable_keys()"), "F7 cannot be bound to a game button")
     present = function(menu, "void rt::views_present()")
@@ -124,7 +125,7 @@ def main():
     need("rt::debug_view()" in present and "opts.rt_shown != 0" in present, "the tick gets RX_VK_RT_DEBUG and the show row")
     need('rt::view_from_switch(getenv("RX_VK_RT_VIEW"))' in present and present.index("RX_VK_RT_VIEW\"") < present.index(".tick("),
          "RX_VK_RT_VIEW moves the row once, before the first tick")
-    need("rt::view_parts(rt::mode(), rt::lights_on())" in present and "r.skipped_lamps" in present and "RX_VK_RT_LIGHTS" in present,
+    need("rt::view_parts(rt::mode(), rt::lights_on(), rt::guides_on())" in present and "r.skipped_lamps" in present and "RX_VK_RT_LIGHTS" in present,
          "the tick gets the lamp list's bit, and the skipped lamps are explained once")
     for path in (ROOT / "gpu" / "vk" / "vk_replay.cpp", ROOT / "host" / "display.c", ROOT / "host" / "posix" / "display_sdl.c"):
         need("VK_F7" not in path.read_text(encoding="utf-8", errors="replace").replace("VK_F1 + i", ""), "F7 is used by " + path.name)
@@ -167,10 +168,10 @@ def main():
     need("constexpr uint64_t kFog = 0x1a7482c0ec9991eaull;" in show and "p.key != 0x1a7482c0ec9991eaull" in scene,
          "show: the scene part's debug picture follows the same draw")
     need("view_name(" not in show and "kViewPartShow" not in mask, "show: asks drawn() through view_drawn(), not a part's name")
-    need(show.count("end_pass(cmd);") == 2 and show.count("descriptors_disturbed();") == 2 and show.count("texture_written(color);") == 2,
-         "show: each of the two passes ends the render pass, disturbs the descriptors and notes the colour written, as gi's and refl's do")
+    need(show.count("end_pass(cmd);") == 3 and show.count("descriptors_disturbed();") == 3 and show.count("texture_written(color);") == 3,
+         "show: each of the three passes (the term's, the lamps', and the guide buffers' of ours) ends the render pass, disturbs the descriptors and notes the colour written, as gi's and refl's do")
     need(re.search(r'#include "vk_work.h"[^\n]*\n\nnamespace', show), "show: vk_work.h is the last include")
-    need(show.count("full_barrier(cmd") == 4, "show: a barrier before and after each picture")
+    need(show.count("full_barrier(cmd") == 6, "show: a barrier before and after each picture (the three passes')")
     need("getenv(\"RX_VK_RT_DEBUG_GAIN\")" in show and "RX_VK_RT_DEBUG_GAIN" in scene, "show: the gain is the scene part's debug picture's switch")
 
     # (descriptors and push constants are the shaders')

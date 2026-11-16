@@ -18,7 +18,7 @@ int main() {
     const int every = all | listed;   // (every part on and the game's lamp list read)
 
     // the table: the order the key steps in, the parts' bits and debug names
-    CHECK("six views", rt::kViewCount == 6);
+    CHECK("eleven views: the six, and ours: Normal, Roughness, Albedo, F0, Guide coverage", rt::kViewCount == 11 && rt::kViewNormal == rt::kViewRefl + 1 && rt::kViewCoverage == rt::kViewCount - 1);
     CHECK("labels", !std::strcmp(rt::view_info(rt::kViewOff).label, "Off") && !std::strcmp(rt::view_info(rt::kViewAO).label, "AO") &&
                     !std::strcmp(rt::view_info(rt::kViewShadow).label, "Sun shadows") && !std::strcmp(rt::view_info(rt::kViewLamps).label, "Lamps") &&
                     !std::strcmp(rt::view_info(rt::kViewGI).label, "GI") && !std::strcmp(rt::view_info(rt::kViewRefl).label, "Reflections"));
@@ -38,6 +38,44 @@ int main() {
                                                            rt::view_info(rt::kViewGI).env_part == rt::kViewPartGI && rt::view_info(rt::kViewRefl).env_part == rt::kViewPartRefl);
     CHECK("out of range is Off", !std::strcmp(rt::view_info(-1).label, "Off") && !std::strcmp(rt::view_info(99).label, "Off"));
     CHECK("the parts the selector is given", rt::view_parts(15, false) == 15 && rt::view_parts(15, true) == (15 | listed) && rt::view_parts(0, true) == listed);
+    // the guide buffers' views (ours): they need the guides on, drawn by our pass, no RX_VK_RT_DEBUG name
+    const int guides = rt::kViewGuideBuffers;
+    CHECK("the guides' bit is above the list's and every RX_VK_RT bit", guides == 64 && guides > listed && rt::view_parts(0, false, true) == guides && rt::view_parts(15, true, true) == (15 | listed | guides) &&
+                                                                         rt::view_parts(15, false, false) == 15);
+    CHECK("labels of the guide views", !std::strcmp(rt::view_info(rt::kViewNormal).label, "Normal") && !std::strcmp(rt::view_info(rt::kViewRoughness).label, "Roughness") &&
+                                       !std::strcmp(rt::view_info(rt::kViewAlbedo).label, "Albedo") && !std::strcmp(rt::view_info(rt::kViewF0).label, "F0") &&
+                                       !std::strcmp(rt::view_info(rt::kViewCoverage).label, "Guide coverage"));
+    for (int g = rt::kViewNormal; g <= rt::kViewCoverage; g++) {
+        CHECK("a guide view: drawn by our pass, bit 64, no debug name (RX_VK_RT_DEBUG=normal is the scene part's own picture)", rt::is_guide_view(g) && rt::view_info(g).part == rt::kViewPartShow &&
+                                                                                                                                  rt::view_info(g).bit == guides && !*rt::view_info(g).debug &&
+                                                                                                                                  rt::view_info(g).env_part == rt::kViewPartNone);
+        CHECK("a guide view needs the guides", rt::view_available(g, guides, unlinked) && !rt::view_available(g, every, linked) && !rt::view_available(g, 0, linked));
+    }
+    CHECK("the others are no guide views", !rt::is_guide_view(rt::kViewOff) && !rt::is_guide_view(rt::kViewRefl) && !rt::is_guide_view(rt::kViewCount) && !rt::is_guide_view(-1));
+    {
+        int at = rt::kViewOff;
+        for (int want : {rt::kViewNormal, rt::kViewRoughness, rt::kViewAlbedo, rt::kViewF0, rt::kViewCoverage, rt::kViewOff, rt::kViewNormal}) {
+            at = rt::next_view(at, guides, unlinked);
+            CHECK("the guides alone: the key steps through the five and back to Off", at == want);
+        }
+        at = rt::kViewOff;
+        for (int want : {rt::kViewAO, rt::kViewShadow, rt::kViewLamps, rt::kViewGI, rt::kViewRefl, rt::kViewNormal, rt::kViewRoughness, rt::kViewAlbedo, rt::kViewF0, rt::kViewCoverage, rt::kViewOff}) {
+            at = rt::next_view(at, every | guides, linked);
+            CHECK("everything on: the guides follow the reflections", at == want);
+        }
+    }
+    CHECK("RX_VK_RT_VIEW names them", rt::view_from_switch("normal") == rt::kViewNormal && rt::view_from_switch("roughness") == rt::kViewRoughness && rt::view_from_switch("albedo") == rt::kViewAlbedo &&
+                                      rt::view_from_switch("f0") == rt::kViewF0 && rt::view_from_switch("guides") == rt::kViewCoverage && rt::view_from_switch("coverage") == rt::kViewCoverage);
+    CHECK("RX_VK_RT_DEBUG does not", rt::view_from_debug("normal") == rt::kViewOff && rt::view_from_debug("f0") == rt::kViewOff && rt::view_from_debug("guides") == rt::kViewOff);
+    {
+        rt::ViewSelector s;
+        const rt::ViewSelector::Result r = s.tick(rt::kViewAlbedo, every | guides, linked, true, "");
+        CHECK("the selector over a guide view: ours draws it, no part has a picture", r.view == rt::kViewAlbedo && s.drawn() == rt::kViewAlbedo && !std::strcmp(s.name(rt::kViewPartMask), "") &&
+                                                                                    !std::strcmp(s.name(rt::kViewPartGI), "") && !std::strcmp(s.name(rt::kViewPartRefl), ""));
+        rt::ViewSelector t;
+        const rt::ViewSelector::Result q = t.tick(rt::kViewAlbedo, every, linked, true, "");
+        CHECK("the guides off: the row moves on", q.view != rt::kViewAlbedo && t.drawn() == rt::kViewOff);
+    }
 
     // availability: the part on; the reflections also need their build; the lamps the game's list
     CHECK("Off is always there", rt::view_available(rt::kViewOff, 0, unlinked));

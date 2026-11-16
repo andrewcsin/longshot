@@ -55,7 +55,7 @@ showing the rays again takes one frame. The game's own work is never skipped whe
 
 For a developer who wants to check one part alone: **Ray tracing: view** (Graphics tab, after Ray tracing: show) and
 <kbd>F7</kbd> (any time the game has the focus; the key cannot be bound to a game button) step, while the game runs, through
-Off (the normal picture), AO, Sun shadows, Lamps, GI and Reflections. Each shows one picture of that part alone in place of the
+Off (the normal picture), AO, Sun shadows, Lamps, GI, Reflections and, ours, the [guide buffers](#guide-buffers)' Normal, Roughness, Albedo, F0 and Guide coverage. Each shows one picture of that part alone in place of the
 traced picture. Off at every start (the row is not saved),
 applied at once, and `vk: rt: view now <name>` is logged at each change. A part that is off (its `RX_VK_RT` bit not set) is
 skipped by the key, and the menu moves on over it. With Ray tracing: show Off no view is shown, and with no part on the row
@@ -67,6 +67,7 @@ and the key do nothing.
 | Lamps | the direct light of the game's lamps on a white surface, each with its traced shadow (below) | yes; needs the lamp list read: `RX_VK_RT_LIGHTS=1` at the start (or bit 32, which reads it) |
 | GI | `gi`, the light the lit programs get, as `RX_VK_RT_GI_CTL`'s `view=gi` | yes; its pass and pictures exist whenever GI is on |
 | Reflections | `refl`, as `RX_VK_RT_REFL_CTL`'s `view=refl` | only with `RX_VK_RT_VIEWS=1` at the start |
+| Normal, Roughness, Albedo, F0, Guide coverage (ours) | one of the [guide buffers](#guide-buffers) the lit programs store, or what each pixel has of them, written over the scene's colour by a pass of ours | yes; they need the guides on (the lantern lights' deferred way, or `RX_VK_RT_GUIDES=1`) |
 
 **AO, Sun shadows and Lamps are pictures of their own** (`gpu/vk/vk_rt_show.cpp`, `shaders/rt_show_term.comp` and
 `rt_show_lamps.comp`). The mask part's `RX_VK_RT_DEBUG=ao|shadow` pictures are not: they are written into the red, green and
@@ -114,7 +115,7 @@ view shown at the start; when it names `ao`, `shadow`, `gi` or `refl` (and the p
 `shadow` it is the mask part's own debug picture, as it always was (the pass of our own draws nothing) until the row or key is moved; else the
 selector leaves the part's own setting alone (also `RX_VK_RT_TUNE`'s `DEBUG` and the control files' `view=`) until the row or key is used, from
 when it sets every part's picture. Another view of `RX_VK_RT_DEBUG`, the scene's `tlas...`, is not the selector's and Off does not clear it.
-`RX_VK_RT_VIEW=<view>` (`ao`, `sun` or `shadow`, `lamps`, `gi`, `refl`) moves the row to that view once at the start, as the key would, so that a
+`RX_VK_RT_VIEW=<view>` (`ao`, `sun` or `shadow`, `lamps`, `gi`, `refl`, and ours `normal`, `roughness`, `albedo`, `f0`, `guides`) moves the row to that view once at the start, as the key would, so that a
 run with no keyboard (a test) shows one of the selector's own pictures.
 A further view of a part's own is a line of the table in `gpu/vk/rt_views.h` and its part's one hook line; one of ours, a line
 there and a case in `vk_rt_show.cpp`.
@@ -886,6 +887,54 @@ global list of `rt::lights(cmd)` that every pixel loops over. `rt_light_grid.h` 
 - **Switches.** `RX_VK_RT_GRID_CELL` (8 m), `RX_VK_RT_GRID_PER_CELL` (24), `RX_VK_RT_GRID_LIGHTS` (1024: also the most lights held), `RX_VK_RT_LIGHT_FADE` (0.5 s; 0 none).
 - **Users.** The grid is what the direct lighting of the final picture ([Lantern lights in the picture](#lantern-lights-in-the-picture)) reads, and a sampled choice among many lights will: a pixel's cell and its lights, whatever the camera does.
 
+## Guide buffers
+
+What a deferred pass needs of a surface, stored by the game's own lit draws beside their colour: the **shading normal** (world space, the normal map in it), the **roughness**, the **diffuse albedo** and **F0**, the specular
+reflectance at normal incidence. The first consumer is the lantern lights' deferred way ([Lantern lights in the picture](#lantern-lights-in-the-picture)); a denoiser of our own and DLSS Ray Reconstruction, which take these
+images as they are, come later (`work/rt/research/design-guide-buffers.md` has the study, section 1 the table of what each consumer takes). The code is `gpu/vk/vk_rt_guides.cpp` (`vk_rt_guides.h`), the patch
+`rt_guide_spirv.h`, the rules without Vulkan `rt_guide_policy.h`, the views' shader `shaders/rt_guide_view.comp` (made by `shaders/rt_guide_build.sh`, a header of ours, none of #727's),
+`tests/test_rt_guides.py`, `gpu/vk/tests/rt_guide_spirv_test.cpp`.
+
+- **What is stored, and why that way.** Three storage images of the scene's size in the general layout: **normal** RGBA16F (rgb the unit shading normal, a the linear roughness: Ray Reconstruction takes a world-space normal in RGB16F with
+  the roughness in its alpha as it is, and NRD's packing is a pass from it), **albedo** RGBA8 UNORM (rgb, no sRGB view; a 1), **specular** RGBA8 UNORM (rgb F0, a a flags byte over 255). Specular albedo (F0 times the environment BRDF's scale
+  and bias, what Ray Reconstruction wants) is not stored: it is a function of F0, the roughness and N.V, which a consumer has (`rt_guide_policy.h specular_albedo`). Depth and motion vectors are the temporal chain's and the scene's depth, not
+  written here. The flags (`rt_guide_policy.h`): 1 the normal and roughness were written, 2 the albedo was, 4 F0 is the constant 0.04, 16 F0 is a material's, read out of the program (`lerp(0.04, colour, metal)`), 8 the albedo's (or the
+  material F0's) channels are in the program's own order and not proven to be red, green, blue by the sun's colour words; neither 4 nor 16: a material's F0 the patch did not find, 0.04 written, so approximate. **Flags 0 is "no guide"**:
+  every pixel no patched program writes. The images are cleared to 0 at the first patched lit draw into the scene of each frame, so nothing is the frame before's.
+- **Where each value is in a lit program** (read from the translated SPIR-V of the world's, the characters', the mesh-shader and the water's programs; [Global illumination](#global-illumination) and [Reflections](#reflections) have the rest of the
+  program's end): the albedo is the loop-invariant factor of the lighting loop's three diffuse accumulators (`acc_c += (A_c * s) * (L_c * m) * (w / pi)`; `rt_roles_spirv.h`'s finder, without lifting it into a recipe), the normal the direction operand of the diffuse
+  environment lookup (`textureLod(cube, (n.x, n.y, -n.z) / max|n|, L[388])`, turned back to the world by x, y, -z and made unit length), the roughness the other factor of the specular lookup's level (`roughness * L[388]`; the game's GGX takes
+  `alpha = roughness^2`, read in the world program's text), F0 the constant 0.04 where the environment BRDF is `fma(x, 0.04, y)` (the reflection patch's own test of it) and, where three `fma(metal, colour - 0.04, 0.04)` stand, those three.
+- **The way out** is a SPIR-V patch of the family of the GI, reflection and lamp patches, made where a program's module is made (`vk_progcache.cpp`, after the other three: a module can carry all four): three `OpImageWrite`s right after the later of the
+  two environment lookups, at the pixel's own place (`gl_FragCoord`, held inside the image's size), the module given early fragment tests (the lit draws test EQUAL against the depth pre-pass and write no depth, `vk_draw.cpp`; so only the fragment
+  that is drawn stores) and the three images in a descriptor set of its own, the one after the sets the other parts take (`ensure_layout`, one line). The patch needs every value defined where the store is (a definition in a block that dominates it,
+  or before it in the same block: the blocks' dominators are `rt_roles_lift.h`'s), checked for each place; a module that cannot be given all of it gets what it can (the normal and roughness without the albedo). A module that writes the fragment's depth,
+  has no GLSL.std.450, is older than SPIR-V 1.4 or has no specular lookup, or no diffuse one, is left as it is. `tests/test_rt_guides.py` and `rt_guide_spirv_test.cpp` run the patch on modules they make and check each for every operand defined where it
+  is used (there is no `spirv-val` on this PC).
+- **Why storage images and not extra colour attachments** (the study's option a: colour attachments on the lit draws). Targets (`vk_draw.cpp`) are the game's own textures: a pass's identity, its barriers, the pipeline key, the prepared pipelines on disk, the
+  clears and the temporal chain's copies all count `at.n` of them, in some sixty places, and a draw into the scene with extra attachments needs a write mask of 0 on all of them for every program that is not patched; the prepared pipelines of an existing cache
+  would all miss. A descriptor set is what GI, the reflections and the lamp shadows already use, and the reflections' debug build already stores into an image from the lit programs. The costs the other way: the stores are not ordered by the rasterizer
+  (two coplanar surfaces may race; the early tests make the common case right), a draw that blends (water, glass, translucents) must not store, and early tests change what a lit program's discard does where its draw also writes depth (none of the lit
+  draws in a scene; the same programs draw the sky's cube and the reflections' kept picture into other targets, where they bind the scratch set below and the tests could only matter if they wrote depth: not checked in the game).
+- **The frame.** At the first patched lit draw into the scene's colour (the target most such draws of the frame before went into, as the lamp shadows find it): the pass is ended, the images made for the scene's size if they are not (a resize makes new ones and
+  lets the old go 8 frames on), cleared, a barrier. From there a patched draw into the scene that does not blend binds the images; any other draw of a patched program binds a **scratch set** of three images of one texel, whose stores land in the one texel nobody reads.
+  With the guides off nothing is patched, no set is made and every hook is one load: the pipelines are the ones they were.
+- **Switch**: `RX_VK_RT_GUIDES=<0|1>`. Unset, on when a consumer wants them (the lantern lights' deferred way, the next change; none yet: off); with `1`, any `RX_VK_RT` bit makes them and the views show them. Read once (the modules are
+  patched when they are made). A device with no stores from fragment shaders, or too few bound descriptor sets (a program with all four parts' sets and ours needs 5; the limit is 4 at least and 32 on every desktop driver), leaves its programs as they are
+  and says so once.
+- **Views**: **Normal** (x, y, z times 0.5 plus 0.5), **Roughness** (grey), **Albedo**, **F0** (grey times 10: 0.04 shows 0.4), **Guide coverage**: sky dark grey, a surface with **no guide magenta**, normal and roughness only (no albedo found) yellow,
+  everything green, with the albedo's channel order a guess cyan, a material's F0 read out blue, a material's F0 not found purple. A pixel with no guide is black in the others. They are pictures of our pass, written over the scene's colour right after the fog's
+  composite like the other views of ours ([Viewing one part](#viewing-one-part)); `RX_VK_RT_VIEW=normal|roughness|albedo|f0|guides` starts one for a run with no keyboard; they are skipped unless the guides are on.
+- **Status line**, every 600 frames: `vk: rt guides: on, <w>x<h>; programs: <n> modules read, <f> with every guide (<g> of them with the albedo's channel order a guess, <m> with a material's F0), <s> with the normal and roughness only, <u> with none (<why,
+  by reason>); a frame: <a> lit draws with the guides, <b> with the no-guide set (blended, or into another target), <c> lit draws of a program the other parts patched that has none`. The first patch of a run logs a line too, then every 4000.
+- **Coverage over the program cache** (`work/rt/research/guides-notebook.md`; the census tool is a scratch one, not in the tree: of the 56,105 records' 46,412 fragment stages, **22,037 are patched** and 24,375 are not (23,348 have no specular lookup:
+  they are not lit programs; 848 have no diffuse lookup; 142 write the depth; 37 have no GLSL.std.450). Of the 22,037: **18,665 get every guide** (albedo, normal, roughness, F0), 3,372 the normal and roughness only (2,787 have no lighting loop, 384 no
+  accumulator triple of the diffuse shape, 131 no accumulators, 70 an albedo not defined where the store is). F0: 11,951 the constant 0.04, 3,484 a material's read out, 6,602 a material's not found (0.04 written, flag). The albedo's channel order is a
+  guess in 4,562 of the 18,665 (the sun's colour words do not prove it: the roles census had 28 %). The lit programs by the roles census are 23,977 stages: 18,665 of them (77.8 %) have every guide. Per draw, not per program, nothing is measured:
+  it needs a run.
+- **Open**: the order of the stores against the colour (above); the material F0 of the programs whose fma has another shape; the albedo of the toon-ramp characters (the colour is applied inside the loop: no albedo, the normal and roughness stored);
+  translucents, water and particles blend and write no guides (they would be Ray Reconstruction's transparency layer); mesh-shader draws and the characters were not looked at in a run; the stores' cost in a lit draw is not measured.
+
 ## Lantern lights in the picture
 
 `RX_VK_RT` bit **32** (the Graphics tab's **Ray-traced lantern lights** row, after Ray-traced lamp shadows; `RX_VK_RT=36` is GI and this) puts the lights we make ([Emitter lights](#emitter-lights): the lanterns' bulbs, glass and
@@ -1081,14 +1130,15 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | Switch | What it does |
 |---|---|
 | `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows, 32 the lantern lights in the picture (needs 4); over the Graphics tab's rows. Read once |
+| `RX_VK_RT_GUIDES=<0\|1>` | the [guide buffers](#guide-buffers): the shading normal, roughness, albedo and F0 the lit programs store (unset: off until a consumer exists; `1`: the views show them). Read once |
 | `RX_VK_RT_DI_SIZE=<half\|full>`, the control file's `di=0\|1`, `disize=half\|full` | the lantern lights in the picture: the size the pass is computed at (half), and while the game runs whether the term is added and at what size: see [Lantern lights in the picture](#lantern-lights-in-the-picture) |
 | `RX_VK_RT_SCENE_BIG=<n>`, `RX_VK_RT_SCENE_LEAVE=<key>,...`, `RX_VK_RT_SCENE_CTL=<file>`, `RX_VK_RT_SCENE_WHO=x,y;...` | the n largest instances of the top level and the n largest above the camera told every 600 frames with the passes that drew them; a test that leaves named geometries out, and the sun probes: what the mask part's sun ray meets at points of the picture; the live file's `leave=<key>,mesh,nobox,class:<mask>,...` / `leave=` / `who=`: see [Big geometry](#big-geometry-rx_vk_rt_scene_big) |
 | <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |
 | <kbd>F5</kbd>, <kbd>F6</kbd> (not a switch) | the Ray tracing: lantern light row's keys: our lanterns' lights one step weaker or stronger (x1.25 a step), while the game runs |
-| <kbd>F7</kbd> (not a switch) | the Ray tracing: view row's key: the next picture alone (AO, Sun shadows, Lamps, GI, Reflections, then Off) |
-| `RX_VK_RT_DEBUG_GAIN=<x>` | the brightness of the scene part's debug picture (`tlas...`) and of the Ray tracing: view row's AO, Sun shadows and Lamps pictures (1 unset: a white pixel is 1.0; the game's exposure follows the picture) |
+| <kbd>F7</kbd> (not a switch) | the Ray tracing: view row's key: the next picture alone (AO, Sun shadows, Lamps, GI, Reflections, the guide buffers' Normal, Roughness, Albedo, F0, Guide coverage, then Off) |
+| `RX_VK_RT_DEBUG_GAIN=<x>` | the brightness of the scene part's debug picture (`tlas...`) and of the Ray tracing: view row's AO, Sun shadows and Lamps pictures (1 unset: a white pixel is 1.0; the game's exposure follows the picture; also the guide pictures') |
 | `RX_VK_RT_VIEWS=1` | links the reflections' picture-storing build of their lookup at the start (slower; `RX_VK_RT_DEBUG=refl...` does too), so that the Ray tracing: view row can show Reflections. Shows nothing by itself |
-| `RX_VK_RT_VIEW=<view>` | the Ray tracing: view row moved to `ao`, `sun`, `lamps`, `gi` or `refl` once at the start, as F7 would: for a run with no keyboard |
+| `RX_VK_RT_VIEW=<view>` | the Ray tracing: view row moved to `ao`, `sun`, `lamps`, `gi`, `refl` or, ours, `normal`, `roughness`, `albedo`, `f0`, `guides` once at the start, as F7 would: for a run with no keyboard |
 | `RX_VK_MESH_SHADERS=compute` | the mesh-shader foliage in the structure ([development guide](development.md#the-gpu)) |
 | `RX_VK_RT_DEBUG=<view>` | a debug picture instead of a part's result. Scene: `tlas` (agreement with the game's depth), `tlasn`, `tlasd`, `tlasi`, `tlasf` (front faces), `tlasm` (materials), `tlase` (emission over the materials dimmed to a fifth), `tlasg` (hit normals), `tlass` / `tlasu` (what covers a point towards the sun / straight up). Mask: `worldpos`, `normal`, `depth`, `ao`, `shadow`, `ao_raw`, `shadow_raw`, `count`, `mask_r` to `mask_a`. GI: `gi`, `gi_raw`, `gi_normal`, `gi_frames`, `gi_hits`, `gi_scale`, `gi_added`. Reflections: `refl`, `reflr` (roughness), `reflh` (hit kinds), `reflw` (share), `reflt`, `refln`, `reflv` |
 | `RX_VK_RT_DEBUG_MASK=<mask>`, `RX_VK_RT_DEBUG_POINT=x,y`, `RX_VK_RT_DEBUG_FILE=<file>` | the scene views' instance mask; the point whose covering instance is logged; a file naming the view and mask, read every 30 presents |

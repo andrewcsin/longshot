@@ -1,0 +1,45 @@
+#version 460
+// The Ray tracing: view row's guide pictures (vk_rt_show.cpp, rt_views.h, rt_guide_policy.h, docs/ray-tracing.md, Guide buffers): one of the guide buffers the game's lit programs stored
+// (vk_rt_guides.cpp) written over the scene's colour, as the other views are, after the fog's composite of the world. A pixel no patched program drew shows black (the sky: the
+// coverage view's dark grey). mode 0 the shading normal (x, y, z times 0.5 plus 0.5), 1 the roughness (grey), 2 the albedo, 3 F0 (grey, times rt_guide_policy.h kF0ViewScale: 0.04 shows
+// 0.4), 4 the coverage (rt_guide_policy.h cover_of / cover_colour: sky dark grey, a surface with no guide magenta, the normal and roughness only yellow, every guide green, with
+// the albedo's channel order a guess cyan, a material's F0 read out blue, a material's F0 not found purple). The game's exposure follows the picture: gain scales it (RX_VK_RT_DEBUG_GAIN).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D guide_normal;     // (RGBA16F: normal, roughness)
+layout(binding = 1) uniform sampler2D guide_albedo;     // (RGBA8)
+layout(binding = 2) uniform sampler2D guide_specular;   // (RGBA8: F0, the flags byte over 255)
+layout(binding = 3) uniform sampler2D scene_depth;
+layout(binding = 4, r11f_g11f_b10f) uniform writeonly image2D scene;
+layout(push_constant) uniform P { ivec2 size; int mode; float gain; float f0_scale; } pc;
+
+// rt_guide_policy.h: the flags
+const uint kFlagShading = 1u, kFlagAlbedo = 2u, kFlagF0Fixed = 4u, kFlagOrderGuess = 8u, kFlagF0Read = 16u;
+
+vec3 cover_colour(uint flags, bool sky) {
+    if (sky) return vec3(0.08);
+    if ((flags & kFlagShading) == 0u) return vec3(1.0, 0.0, 1.0);
+    if ((flags & kFlagAlbedo) == 0u) return vec3(1.0, 0.85, 0.0);
+    if ((flags & (kFlagF0Fixed | kFlagF0Read)) == 0u) return vec3(0.6, 0.3, 0.8);
+    if ((flags & kFlagF0Read) != 0u) return vec3(0.1, 0.3, 1.0);
+    return (flags & kFlagOrderGuess) != 0u ? vec3(0.0, 0.75, 0.75) : vec3(0.0, 0.75, 0.0);
+}
+
+void main() {
+    const ivec2 f = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(f, pc.size))) return;
+    const bool sky = texelFetch(scene_depth, f, 0).r >= 1.0;
+    const vec4 sp = texelFetch(guide_specular, f, 0);
+    const uint flags = uint(sp.a * 255.0 + 0.5);
+    const bool shading = (flags & kFlagShading) != 0u;
+    vec3 c = vec3(0.0);
+    if (pc.mode == 4) {
+        c = cover_colour(flags, sky);
+    } else if (!sky && shading) {
+        const vec4 nr = texelFetch(guide_normal, f, 0);
+        if (pc.mode == 0) c = nr.xyz * 0.5 + 0.5;
+        else if (pc.mode == 1) c = vec3(nr.w);
+        else if (pc.mode == 2) c = (flags & kFlagAlbedo) != 0u ? texelFetch(guide_albedo, f, 0).rgb : vec3(0.0);
+        else c = sp.rgb * pc.f0_scale;
+    }
+    imageStore(scene, f, vec4(c * pc.gain, 1.0));
+}

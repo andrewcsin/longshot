@@ -439,6 +439,12 @@ bool create_device() {
     optional(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME, dev.vertex_divisor);
     optional(VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME, dev.stencil_export);
     optional(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, dev.memory_budget);
+    // (longshot) memory priorities (vk_vma.cpp memory_priority_on): where VRAM is overcommitted the OS or the driver moves the
+    // lowest-priority memory to system memory first. Not a field of dev (vk_state.h is part of the translator's stamp).
+    // RX_VK_MEMORY_PRIORITY=0: not asked for
+    bool memory_priority = false;
+    if (!(getenv("RX_VK_MEMORY_PRIORITY") && atoi(getenv("RX_VK_MEMORY_PRIORITY")) == 0))
+        optional(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME, memory_priority);
     optional(VK_EXT_IMAGE_2D_VIEW_OF_3D_EXTENSION_NAME, dev.view_2d_of_3d);
     // (longshot) on by default: with a marker before each draw and dispatch the device has not been lost (five
     // runs); without them it was, every run, shortly after OoT's first gameplay frames (nvlddmkm event 153; the
@@ -589,6 +595,8 @@ bool create_device() {
     if (atomic_float) *tail = &afloat, tail = &afloat.pNext;
     VkPhysicalDeviceDescriptorBufferFeaturesEXT descriptor_buffer{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT};
     if (fsr_descriptor_buffer) *tail = &descriptor_buffer, tail = &descriptor_buffer.pNext;
+    VkPhysicalDeviceMemoryPriorityFeaturesEXT mem_priority{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT};
+    if (memory_priority) *tail = &mem_priority, tail = &mem_priority.pNext;
     reflex_device_features(tail);   // (present ids, when NVIDIA Reflex's extensions are there)
     VkPhysicalDevicePresentIdFeaturesKHR present_id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
     VkPhysicalDevicePresentWaitFeaturesKHR present_wait{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR};
@@ -599,6 +607,10 @@ bool create_device() {
     antilag_device_features(tail);   // (AMD Anti-Lag 2's, when its extension is there)
     vkGetPhysicalDeviceFeatures2(dev.physical, &f);
     if (module_id && module_idf.shaderModuleIdentifier) module_ids_on();
+    memory_priority = memory_priority && mem_priority.memoryPriority;
+    mem_priority.memoryPriority = memory_priority ? VK_TRUE : VK_FALSE;
+    memory_priority_set(memory_priority);
+    logf("vk: memory priorities (VK_EXT_memory_priority): %s", memory_priority ? "on" : "not on this device or off");
     descriptor_buffer.descriptorBufferCaptureReplay = VK_FALSE;
     dev.view_2d_of_3d = dev.view_2d_of_3d && v2d3d.sampler2DViewOf3D;
     coop.cooperativeMatrixRobustBufferAccess = VK_FALSE;

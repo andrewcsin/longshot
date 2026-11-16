@@ -31,13 +31,22 @@ static uint64_t device_local_heap_bytes() {
     return heap;
 }
 
+// (longshot) VK_EXT_memory_priority (vk_main.cpp asks for it): where VRAM is overcommitted (Windows' memory manager, or the
+// driver) the lowest priority moves to system memory first. As DXVK gives them: what is drawn into each frame highest (the render
+// targets' blocks and the images' pool: DLSS's, the frame interpolation's), the textures and buffers in between (VMA's 0.5),
+// host-visible VRAM lowest (the recording streams and staging: small, or read once). Nothing changes where VRAM is not short.
+// RX_VK_MEMORY_PRIORITY=0: not asked for
+bool memory_priority_on = false;
+void memory_priority_set(bool on) { memory_priority_on = on; }
+constexpr float kPriorityDrawn = 1.0f, kPriorityHostVisible = 0.1f;
 bool vma_init(PFN_vkGetInstanceProcAddr gipa) {
     VmaVulkanFunctions f{};
     f.vkGetInstanceProcAddr = gipa;
     f.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
     VmaAllocatorCreateInfo ci{};
     ci.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT |
-               (dev.memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0);
+               (dev.memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0) |
+               (memory_priority_on ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT : 0);
     ci.physicalDevice = dev.physical;
     ci.device = dev.device;
     ci.instance = dev.instance;
@@ -86,6 +95,7 @@ VmaPool target_images_pool() {
     VmaPoolCreateInfo pi{};
     pi.memoryTypeIndex = type;
     pi.blockSize = block_size;
+    pi.priority = kPriorityDrawn;   // (memory_priority_on: drawn into every frame)
     if (vmaCreatePool(vma, &pi, &target_image_pool) != VK_SUCCESS) target_image_pool = VK_NULL_HANDLE;
     logf("vk: render targets' images from blocks of their own (%llu MB, memory type %u)%s", (unsigned long long)(block_size >> 20),
          type, target_image_pool ? "" : ": not made");
@@ -129,6 +139,9 @@ VmaPool images_pool() {
     VmaPoolCreateInfo pi{};
     pi.memoryTypeIndex = type;
     pi.blockSize = kImageBlock;
+    // (memory_priority_on: DLSS's, the frame interpolation's and the scratch images, drawn every frame; compacted, the textures are
+    // in a pool of their own at VMA's 0.5. Not compacted they are here too, and this stays at 0.5)
+    pi.priority = vram_compact::enabled(getenv("RX_VK_COMPACT")) ? kPriorityDrawn : 0.5f;
     const size_t n = make_pool(pi, blocks_at_start(!vram_compact::enabled(getenv("RX_VK_COMPACT"))), image_pool);
     logf("vk: images from a pool of %llu MB blocks (memory type %u), %zu made at the start%s", (unsigned long long)(kImageBlock >> 20), type,
          n, image_pool ? "" : ": not made");
@@ -160,6 +173,7 @@ VmaPool textures_pool() {
     VmaPoolCreateInfo pi{};
     pi.memoryTypeIndex = type;
     pi.blockSize = kImageBlock;
+    pi.priority = 0.5f;   // (memory_priority_on: VMA's own default; a pool's is 0, the lowest, unless set)
     texture_pool_kept = make_pool(pi, blocks_at_start(true), texture_pool) * kImageBlock;
     logf("vk: textures from a pool of their own, %llu MB blocks (RX_VK_COMPACT), %llu made at the start%s",
          (unsigned long long)(kImageBlock >> 20), (unsigned long long)(texture_pool_kept / kImageBlock), texture_pool ? "" : ": not made");
@@ -228,6 +242,7 @@ bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& al
     // and takes the RAM the game and everything else on the machine need)
     ai.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     if (dev.memory_budget) ai.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
+    ai.priority = target ? kPriorityDrawn : 0.5f;   // (memory_priority_on, for a memory object of its own: a target's highest)
     if (dedicated) {   // (a memory object of its own, which freeing gives back whole: a pool's block is kept by VMA when it empties)
         VmaAllocationCreateInfo dai = ai;
         dai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
@@ -252,6 +267,7 @@ bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& al
     // to system memory instead, slow but drawn
     VmaAllocationCreateInfo sai{};
     sai.usage = VMA_MEMORY_USAGE_AUTO;
+    sai.priority = 0.5f;
     if (vmaCreateImage(vma, &ci, &sai, &image, &allocation, nullptr) != VK_SUCCESS) return false;
     static std::atomic<int> told{0};
     if (told++ < 4) logf("vk: VRAM full: a %ux%u image (format %d) in system memory", ci.extent.width, ci.extent.height, (int)ci.format);
@@ -273,6 +289,9 @@ bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, V
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO;
     if (host_visible) ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    // (memory_priority_on: host-visible VRAM lowest, as DXVK does: the recording streams and staging, small or read once. VMA gives
+    // a priority to a memory object of its own only: these are, the streams' and the staging arenas')
+    ai.priority = host_visible ? kPriorityHostVisible : 0.5f;
     // (a buffer with VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT gets VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT from VMA:
     // vma_init sets VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT)
     if (dedicated) ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
@@ -291,6 +310,7 @@ bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
     ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    ai.priority = 0.5f;   // (memory_priority_on: system memory, where it means nothing; 0 would be the lowest)
     if (dedicated) ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;   // (its own memory object: no part of a 64 MB block left unused)
     VmaAllocationInfo info{};
     if (vmaCreateBuffer(vma, &bi, &ai, &buffer, &allocation, &info) != VK_SUCCESS) return false;
@@ -334,6 +354,7 @@ bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
     ai.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     if (dev.memory_budget) ai.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
     if (dedicated) ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    ai.priority = 0.5f;   // (memory_priority_on: the mirrors, shadows and the GPU's own buffers: VMA's default)
     return vmaCreateBuffer(vma, &bi, &ai, &buffer, &allocation, nullptr) == VK_SUCCESS;
 }
 /// (longshot, RX_VK_MIRROR_SPARSE) A buffer with sparse residency and no memory: its blocks are bound one by one
@@ -359,6 +380,7 @@ bool alloc_sparse_block(const VkMemoryRequirements& req, VmaAllocation& allocati
     VmaAllocationCreateInfo ai{};
     ai.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     if (dev.memory_budget) ai.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
+    ai.priority = 0.5f;   // (memory_priority_on: VMA's default)
     VmaAllocationInfo info{};
     if (vmaAllocateMemory(vma, &r, &ai, &allocation, &info) != VK_SUCCESS) {
         allocation = nullptr;

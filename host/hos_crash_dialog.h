@@ -158,6 +158,8 @@ static inline size_t hos_crash_quote_arg(char *out, size_t cap, const char *arg)
 typedef struct HosCrashLog {
     int map, preparing, prepared;   /* the stage: a map line (host/hos_main.c, a save loaded), the shaders' preparation */
     int files, vulkan, window, reserve, memory, low_memory, device_lost;
+    int commit_limit;   /* the process reached Windows' commit limit (RAM plus the page file): a commit made at it, or the
+                           renderer's commit reserve with 512 MB or less left (host/mkw_glue.c, gpu/vk/vk_texture.cpp) */
     char version[128], gpu[160], driver[160], devices[240], dlss[240], fsr4[240];
 } HosCrashLog;
 static inline void hos_crash_take(char *dst, size_t cap, const char *from) {
@@ -192,6 +194,9 @@ static inline void hos_crash_log_line(HosCrashLog *f, const char *line) {
     if (strstr(line, "] mem: Windows is out of memory") || ((at = strstr(line, "] mem: commit of ")) && strstr(at, " failed (error ")))
         f->memory = 1;
     if (strstr(line, "] boot: LOW MEMORY")) f->low_memory = 1;
+    if (((at = strstr(line, "] mem: commit of ")) && strstr(at, " at the commit limit")) ||
+        ((at = strstr(line, "] vk: commit limit near: ")) && strtol(at + 25, NULL, 10) <= 512))
+        f->commit_limit = 1;
     if (strstr(line, "device lost") || strstr(line, "VK_ERROR_DEVICE_LOST")) f->device_lost = 1;
     /* (what the report names) */
     if (!f->version[0] && (at = strstr(line, "] longshot "))) hos_crash_take(f->version, sizeof f->version, at + 11);
@@ -302,6 +307,9 @@ static inline int hos_crash_cause(int verdict, const HosCrashRecord *r, const Ho
     if (f->vulkan && !f->map) return HOS_CAUSE_VULKAN;
     if (f->window && !f->map) return HOS_CAUSE_WINDOW;
     if (f->reserve || f->memory || r->code == 0xC0000017u || (have_exit && exit_code == 0xC0000017ul)) return HOS_CAUSE_MEMORY;
+    /* (a C++ exception nothing caught, llvm-mingw's 0x20474343, once the process had reached the commit limit: an allocation
+       that failed, std::bad_alloc. Six reports ended so, issue 1029; the window said "An unexpected error") */
+    if (r->code == 0x20474343u && f->commit_limit) return HOS_CAUSE_MEMORY;
     if (!strcmp(r->reason, "device lost") || !strcmp(r->reason, "Vulkan fatal") || f->device_lost ||
         (r->kind == 1 && hos_crash_driver_module(r->module)))
         return HOS_CAUSE_GPU_DRIVER;

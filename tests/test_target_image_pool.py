@@ -88,7 +88,7 @@ class TargetImagePoolTests(unittest.TestCase):
         trim = frame.index("pool_trim();")
         self.assertLess(trim, frame.index("if (frame_no % 10) return;"))   # (every present, not every tenth)
         # (and whether VRAM is short is known each present too, before the offers)
-        self.assertLess(frame.index("pool_pressed = known && pressure > allowed / 10 * 9;"),
+        self.assertLess(frame.index("pool_pressed = (known && pressure > allowed / 10 * 9) ||"),
                         frame.index("for (auto it = dead.begin(); it != dead.end();) {"))
 
     def test_the_pool_is_bounded_at_the_put_and_the_trim_gives_back_idle_images_a_few_a_present(self):

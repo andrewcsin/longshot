@@ -40,7 +40,7 @@ def block(text, marker):
 def check_frame(frame):
     """What the fixture cannot run: where texture_frame calls the code it does run"""
     drain = frame.index("for (auto it = dead.begin(); it != dead.end();) {")
-    pressed = frame.index("pool_pressed = known && pressure > allowed / 10 * 9;")
+    pressed = frame.index("pool_pressed = (known && pressure > allowed / 10 * 9) ||")
     tenth = frame.index("if (frame_no % 10) return;")
     if not pressed < drain < frame.index("pool_trim();") < tenth:
         raise SystemExit("texture_frame: whether VRAM is short is no longer worked out each present, before the dead "

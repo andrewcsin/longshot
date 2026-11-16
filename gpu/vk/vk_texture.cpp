@@ -4578,7 +4578,10 @@ void texture_frame(uint64_t completed) {
         pressure = by_blocks ? used : used - std::min(used, reclaim);
     };
     look();
-    pool_pressed = known && pressure > allowed / 10 * 9;   // (the target pool given back meanwhile)
+    // (the target pool given back meanwhile; and while Linux's memory pressure holds an integrated GPU's budget, below: that hold
+    // is decided on a tenth present and kept till the next, so each present's look keeps it too)
+    pool_pressed = (known && pressure > allowed / 10 * 9) ||
+                   (linux_pressed && dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
     for (auto it = dead.begin(); it != dead.end();) {
         if (compact.in_pass) break;   // (longshot, RX_VK_COMPACT: nothing is freed while a pass is open; a frame or two)
         if (it->value > completed) {

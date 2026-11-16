@@ -25,7 +25,10 @@ if os.name != "nt":
     import resource
 
     def no_cores():
-        resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))
+        # One byte, not zero (as tests/test_coop_fuzz.py and hs-nocore.sh do): with a limit of one the kernel does not hand a crash to
+        # systemd-coredump at all; with zero it does, and every deliberate abort leaves a journal entry and a desktop notification.
+        hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+        resource.setrlimit(resource.RLIMIT_CORE, (1 if hard == resource.RLIM_INFINITY or hard >= 1 else 0, hard))
 else:
     no_cores = None
 

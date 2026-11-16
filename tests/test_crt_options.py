@@ -60,6 +60,19 @@ FIXTURE = r'''
 #include <mutex>
 #include <string>
 #include <vector>
+#include <cerrno>   // (save(): what failed, the options file's mode, its move)
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+#include "gpu_choice.h"   // (the GPU device row saved as the card itself, which save() writes: #736)
+namespace gpu_choice = mkwvk::gpu_choice;
+std::vector<gpu_choice::Card> gpu_device_cards;
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 /* OPTIONS */
@@ -96,11 +109,9 @@ bool filter_needed() { return true; }
 const char* dlss_preset_env() { return nullptr; }
 /* ROW_FIXED */
 /* STOPS */
-/* BUDGETS */
-/* SYNC_BUDGETS */
 /* AUTO_STATE */
 /* ENV_HELPERS */
-void apply_auto(bool keep_own);
+void apply_auto();
 /* APPLY_PRESET */
 /* APPLY_AUTO */
 
@@ -118,6 +129,10 @@ const char* const bind_names[HOS_KEY_N] = {"a"};
 struct Host { int (*binding)(int, int, int); float (*aspect_ratio)(); };
 Host host_value{}, *host = &host_value;
 bool can_bind() { return false; }
+bool debug_warning = false;   // (set_row: the Debug tools row's warning)
+int debug_warning_choice = 0;
+bool menu_refresh = false;
+void sync_transition_autosave() {}
 /* INI_KEY */
 /* SAVE */
 
@@ -290,7 +305,7 @@ void test_presets_and_live_changes() {
                 apply_preset(kAutoPreset);   // The production Auto path, not a no-op stand-in.
                 CHECK(opts.preset == kAutoPreset && opts.crt_filter == filter && opts.crt_lines == lines);
                 CHECK(opts.output_res == 1);
-                apply_auto(true);           // Choosing again after the hardware changes also preserves CRT.
+                apply_auto();               // Choosing again after the hardware changes also preserves CRT.
                 CHECK(opts.crt_filter == filter && opts.crt_lines == lines);
                 CHECK(opts.output_res == 1);
             }
@@ -353,9 +368,7 @@ def fixture(source):
         "/* CRT_LINES_ROW */": rows["CRT lines"],
         "/* ROW_FIXED */": definition(menu, "bool row_fixed"),
         "/* STOPS */": definition(menu, "bool stops_at_ends"),
-        "/* BUDGETS */": menu[menu.index("constexpr int kVramBudgets ="):menu.index("const char* tx_vram_budget(")],
-        "/* SYNC_BUDGETS */": definition(menu, "void sync_preset_budgets"),
-        "/* AUTO_STATE */": menu[menu.index("::auto_settings::Choice auto_choice;"):menu.index("void apply_auto(bool keep_own);")],
+        "/* AUTO_STATE */": menu[menu.index("::auto_settings::Choice auto_choice;"):menu.index("void apply_auto();")],
         "/* ENV_HELPERS */": menu[menu.index("struct EnvOverride {"):menu.index("std::string ini_path() {")],
         "/* APPLY_PRESET */": definition(menu, "void apply_preset"),
         "/* APPLY_AUTO */": definition(menu, "void apply_auto"),

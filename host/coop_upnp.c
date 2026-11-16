@@ -2,8 +2,9 @@
    WAN connection service, and three SOAP actions (GetExternalIPAddress, AddPortMapping, DeletePortMapping), as a bounded state
    machine on the stepping thread's clock, with sockets that never block it.
 
-   Adapted from daurosk/oot-remake-multiplayer server/upnp.cpp at 866b2b86, used with the author's permission (GPL-3.0-or-later
-   confirmation pending): the search targets, the order of preference of the WAN services, the shape of the SOAP requests, the
+   Adapted from daurosk/oot-remake-multiplayer server/upnp.cpp at 866b2b86, used with the author's permission. That file has no notice of
+   its own: it comes from his project, which is licensed under the GPL version 3 (its LICENSE file) and whose other files are marked
+   GPL-3.0-or-later. Taken: the search targets, the order of preference of the WAN services, the shape of the SOAP requests, the
    handling of a chunked or length-counted reply, error 725 (only permanent leases) and 718 (the port is taken), the reading of
    the PC's own address from the connection, and the list of addresses that are not public. Translated to C and fitted to Longshot
    co-op's rules: the gateway is the only host this talks to, nothing blocks, the XML is scanned and never expanded. */

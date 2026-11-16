@@ -2226,8 +2226,8 @@ Some of co-op's game-free state machines are translated from the co-op of dauros
 permission. His repository is licensed under the GNU General Public License version 3 (its `LICENSE` file), and many of its files
 are marked `SPDX-License-Identifier: GPL-3.0-or-later`. The files the machines are translated from are marked so in his project, the
 same at 866b2b86 and at dbb31c81, and each of ours keeps that line: they are GPL-3.0-or-later as marked there. The fixture that writes
-his test cases again as C comes from two files of his with no notice of their own: they come from his project, which is licensed under
-the GPL version 3 (its `LICENSE` file) and whose other files are marked GPL-3.0-or-later, used with his permission, and its row says so.
+his test cases again as C, and the UPnP mapper, come from files of his with no notice of their own: they come from his project, which is licensed under
+the GPL version 3 (its `LICENSE` file) and whose other files are marked GPL-3.0-or-later, used with his permission, and each row says so.
 Each file keeps its own notice, and one row below says what was taken from which file, in the commit that took it. Their transport,
 their host and server, their time authority and their game tables are not taken: what replaces each is in the section of the feature.
 

@@ -331,10 +331,11 @@ struct Note {
 
 /// A static model the camera's pass drew, kept for the frames it does not: a caster out of view (scene_tlas)
 struct Remembered {
-    Note n;
+    // (the three the loop over the map reads of each entry first, in the line its node's link is in: ours, not #727's, the order only)
     uint64_t seen = 0;     // (the frame the camera's pass last drew it at this place)
     uint32_t frames = 0;   // (how many it has: what moves is at a place for one)
-    uint32_t inst = 0;     // (ours, not #727's: the instance store's slot + 1 while it is kept there)
+    uint32_t inst = 0;     // (ours, not #727's: the instance store's slot + 1 while it is kept there; kDormant: let go for the kept set's bound)
+    Note n;
 };
 
 /// A strip's triangles as a list, in a buffer of ours
@@ -4041,13 +4042,48 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (!(jump <= 30.0f * 30.0f)) S.remembered.clear(), S.skin_notes.clear(), T.release_kind(inst::kRemembered);   // (the last: ours, not #727's)
         const bool check = frame % 16 == 0 || (persist && !persist_check);   // (ours, not #727's: a slot is looked at once in 16 frames, and then it is checked)
         const int64_t cost_rem0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
+        // (ours, not #727's: the kept set's bound. RX_VK_RT_KEEP_BOUND=<m>: a remembered model farther from the camera than that has no slot until it is near again; RX_VK_RT_KEEP_AGE=<frames>: one the
+        // camera has not drawn for that long is let go of. Both 0 (off) by default, both only with the instance store)
+        static const float keep_bound = (float)std::max(env_int("RX_VK_RT_KEEP_BOUND", 0), 0);
+        static const int keep_age = std::max(env_int("RX_VK_RT_KEEP_AGE", 0), 0);
+        uint32_t bound_sent = 0, bound_woken = 0, bound_aged = 0;
         if (cost_on) S.cost.remembered_n += S.remembered.size();
         for (auto it = S.remembered.begin(); it != S.remembered.end();) {
             Remembered& r = it->second;
             if (S.log_frame)
                 logf("vk: rt scene remembered: prog %016llx %u idx frames %u unseen %llu at %.2f %.2f %.2f", (unsigned long long)r.n.program,
                      r.n.g.count, r.frames, (unsigned long long)(frame - r.seen), r.n.m[3], r.n.m[7], r.n.m[11]);
-            if (r.seen == frame || (persist && r.inst && !T.due(r.inst - 1, frame, persist_check))) {   // (the second: ours, not #727's)
+            if (r.seen == frame) {
+                ++it;
+                continue;
+            }
+            if (persist && (keep_bound > 0 || keep_age > 0) && r.frames >= 8) {   // (ours, not #727's: the kept set's bound, RX_VK_RT_KEEP_BOUND and _KEEP_AGE)
+                if (keep_age > 0 && frame - r.seen > (uint64_t)keep_age) {   // (not drawn for so long: let go of whole)
+                    if (r.inst && r.inst != kDormant) T.release(r.inst - 1);
+                    it = S.remembered.erase(it);
+                    bound_aged++;
+                    continue;
+                }
+                if (keep_bound > 0 && S.cam.valid) {
+                    float d = 0;
+                    for (int i = 0; i < 3; i++) d += (r.n.m[i * 4 + 3] - S.cam.eye[i]) * (r.n.m[i * 4 + 3] - S.cam.eye[i]);
+                    if (r.inst == kDormant && d > keep_bound * keep_bound * 0.81f) {   // (it wakes 10 % inside the bound: no flicker at it)
+                        ++it;
+                        continue;
+                    }
+                    if (r.inst == kDormant) {
+                        r.inst = 0;
+                        bound_woken++;
+                    } else if (d > keep_bound * keep_bound) {
+                        if (r.inst) T.release(r.inst - 1);
+                        r.inst = kDormant;
+                        bound_sent++;
+                        ++it;
+                        continue;
+                    }
+                }
+            }
+            if (persist && r.inst && r.inst != kDormant && !T.due(r.inst - 1, frame, persist_check)) {   // (ours, not #727's)
                 ++it;
                 continue;
             }
@@ -4064,7 +4100,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             }
             if (r.frames >= 8 && (persist ? T.live() : 0) + instances.size() < 60000) {
                 b->second.used = frame;   // (its bottom level is in use: not let go)
-                const bool stored = persist && r.inst;   // (ours, not #727's: written again in its slot, its place found before)
+                const bool stored = persist && r.inst && r.inst != kDormant;   // (ours, not #727's: written again in its slot, its place found before)
                 probe_store = persist;   // (ours, not #727's)
                 const bool placing = stored || (placed.insert(it->first).second && near_first(g, r.n.m, true));
                 probe_store = false;
@@ -4092,6 +4128,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             ++it;
         }
         if (cost_on) S.cost.remembered += prof_now() - cost_rem0;   // (ours, not #727's)
+        if (bound_sent || bound_woken || bound_aged) inst::note_dormant(bound_sent, bound_woken, bound_aged);   // (ours, not #727's)
         // (the skinned objects out of view: lanterns on their chains, a sign, a character standing by. Each drawn on 8 frames
         // or more stays where and as it was last drawn: its bottom level is ours and holds that pose. Let go of when its
         // place is in the camera's view, within 40 m, and the game has not drawn it for 3 frames (it is gone: picked up,
@@ -4568,6 +4605,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     S.st_waiting += waiting;
     S.st_notes += S.notes.size();
     for (int i = 0; i < R_COUNT; i++) S.st_reasons[i] += S.reasons[i];
+    if (persist) T.settle();   // (ours, not #727's: what the camera's draws hid and no longer hide shows again, in this frame's rows)
     if (persist_check) inst_check(S, frame, own_now, near_dedupe);   // (ours, not #727's)
     const uint32_t dyn = (uint32_t)instances.size();   // (ours, not #727's: the instances placed this frame, after the store's rows)
     if (!inst_base && instances.empty()) return VK_NULL_HANDLE;
@@ -4617,7 +4655,6 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         S.tlas_capacity = S.instances_capacity, S.tlas_bytes = sz.accelerationStructureSize, S.tlas_scratch = sz.buildScratchSize;
     }
     const int64_t cost_flush0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
-    if (persist) T.settle();   // (ours, not #727's: what the camera's draws hid and no longer hide shows again, in this frame's rows)
     if (persist)   // (ours, not #727's: the store's rows that changed, then the frame's placed instances after them)
         inst::upload(cmd, S.instances, instances.data(), dyn);
     else

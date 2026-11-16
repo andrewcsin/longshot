@@ -88,6 +88,10 @@ public:
     bool hidden(uint32_t s) const { return meta_[s].hidden; }
     bool has_alpha(uint32_t s) const { return meta_[s].alpha; }
     uint8_t cls_of(uint32_t s) const { return meta_[s].cls; }
+    /// Slots a frame may still make: the freed ones and the rows this frame reserved
+    uint32_t room() const { return (uint32_t)free_.size() + (base_ - hw_); }
+    /// The frame a slot was last hidden in (this frame: hidden by a camera instance now)
+    uint64_t hidden_in(uint32_t s) const { return meta_[s].sup_frame; }
     bool urgent(uint32_t s) const { return meta_[s].urgent; }
     const Near& cells(uint32_t s) const { return meta_[s].nr; }
 

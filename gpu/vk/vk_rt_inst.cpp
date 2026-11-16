@@ -18,7 +18,8 @@ struct State {
     std::vector<Run> runs, tab;
     bool tab_taken = false, tab_all = false;
     // the period's numbers
-    uint64_t frames = 0, rows = 0, run_n = 0, placed = 0, resyncs = 0, checked_frames = 0, compared = 0, bad_frames = 0, bad_total = 0, told = 0, bad_period = 0;
+    uint64_t frames = 0, rows = 0, run_n = 0, dyn_rows = 0, placed = 0, resyncs = 0, checked_frames = 0, compared = 0, bad_frames = 0, bad_total = 0, told = 0, bad_period = 0, deferred = 0;
+    uint64_t why[(size_t)Why::kCount]{}, sent = 0, woken = 0, aged = 0;
     Store store;
 };
 State& st() {
@@ -106,7 +107,7 @@ void upload(VkCommandBuffer cmd, VkBuffer buffer, const VkAccelerationStructureI
             const uint32_t k = std::min<uint32_t>(1024, n - at);
             vkCmdUpdateBuffer(cmd, buffer, (uint64_t)(first + at) * 64, (uint64_t)k * 64, (const uint8_t*)data + (size_t)at * 64);
         }
-        S.rows += n, S.run_n++;
+        (first >= S.store.base() ? S.dyn_rows : S.rows) += n, S.run_n++;
     };
     if (all || S.runs.size() > 256) {
         write(0, S.store.base(), S.store.gpu_data());
@@ -122,13 +123,18 @@ void frame_end(uint32_t placed_fresh) {
     S.frames++, S.placed += placed_fresh;
 }
 
-void mismatch(const char* text) {
+void mismatch(Why why, const char* text) {
     State& S = st();
-    S.bad_period++, S.bad_total++;
+    S.bad_period++, S.bad_total++, S.why[(size_t)why]++;
     if (S.told < 40) {
         S.told++;
         logf("vk: rt inst: check, frame %llu: %s", (unsigned long long)S.frame, text);
     }
+}
+void check_deferred(uint32_t n) { st().deferred += n; }
+void note_dormant(uint32_t sent, uint32_t woken, uint32_t aged) {
+    State& S = st();
+    S.sent += sent, S.woken += woken, S.aged += aged;
 }
 void check_done(uint32_t compared) {
     State& S = st();
@@ -141,13 +147,18 @@ void report() {
     if (!S.active || !S.frames) return;
     const double f = (double)S.frames;
     const Store& T = S.store;
-    logf("vk: rt inst: %u slots live (%u casters of the static shadow map, %u remembered models), %u hidden by what the camera draws, %u of %u rows; a frame: %.1f rows written in %.1f runs, "
-         "%.1f instances placed fresh after them; %llu full writes",
-         T.live(), T.live_of(kStatic), T.live_of(kRemembered), T.suppressed_now(), T.high_water(), T.base(), S.rows / f, S.run_n / f, S.placed / f, (unsigned long long)S.resyncs);
+    logf("vk: rt inst: %u slots live (%u casters of the static shadow map, %u remembered models), %u hidden by what the camera draws, %u of %u rows; a frame: %.1f of the store's rows written in %.1f runs "
+         "(and the %.1f instances placed fresh after them); %llu full writes; the kept set's bound: %llu let go for distance, %llu woken, %llu aged out",
+         T.live(), T.live_of(kStatic), T.live_of(kRemembered), T.suppressed_now(), T.high_water(), T.base(), S.rows / f, S.run_n / f, S.dyn_rows / f, (unsigned long long)S.resyncs,
+         (unsigned long long)S.sent, (unsigned long long)S.woken, (unsigned long long)S.aged);
     if (S.mode == Mode::kCheck)
-        logf("vk: rt inst: check over %llu frames (%.1f slots compared a frame): %llu frames with a mismatch, %llu mismatches in all (this period %llu)", (unsigned long long)S.checked_frames,
-             S.checked_frames ? (double)S.compared / (double)S.checked_frames : 0.0, (unsigned long long)S.bad_frames, (unsigned long long)S.bad_total, (unsigned long long)S.bad_period);
-    S.frames = S.rows = S.run_n = S.placed = S.resyncs = S.checked_frames = S.compared = S.bad_frames = S.bad_period = 0;
+        logf("vk: rt inst: check over %llu frames (%.1f slots compared a frame): %llu frames with a mismatch, %llu mismatches in all, this period %llu: %llu slots with no source, %llu with a "
+             "bottom level gone, %llu with a field that differs, %llu hidden with no camera instance at their place, %llu not hidden with one, %llu sources with no slot; and %llu sources "
+             "that waited a frame for a row (not mismatches)", (unsigned long long)S.checked_frames, S.checked_frames ? (double)S.compared / (double)S.checked_frames : 0.0,
+             (unsigned long long)S.bad_frames, (unsigned long long)S.bad_total, (unsigned long long)S.bad_period, (unsigned long long)S.why[0], (unsigned long long)S.why[1],
+             (unsigned long long)S.why[2], (unsigned long long)S.why[3], (unsigned long long)S.why[4], (unsigned long long)S.why[5], (unsigned long long)S.deferred);
+    S.frames = S.rows = S.run_n = S.dyn_rows = S.placed = S.resyncs = S.checked_frames = S.compared = S.bad_frames = S.bad_period = S.deferred = S.sent = S.woken = S.aged = 0;
+    std::memset(S.why, 0, sizeof S.why);
 }
 
 }   // namespace mkwvk::rt::inst

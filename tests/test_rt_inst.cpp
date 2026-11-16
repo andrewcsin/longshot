@@ -164,6 +164,22 @@ int main() {
         t.take_tab_runs(r);
         CHECK("and their table rows", !r.empty() && r.back().second == t.base() - 1 && !all);
     }
+    // room: the freed slots and the rows of the frame
+    {
+        Store t;
+        t.begin(256, true);
+        int bl = 0;
+        CHECK("a frame's rows are its room", t.room() == 256);
+        const uint32_t x = t.alloc(1, at(1, 0), inst::kStatic, &bl, 1000, false);
+        CHECK("one taken", t.room() == 255);
+        t.release(x);
+        CHECK("and given back", t.room() == 256);
+        t.begin(256, false);
+        t.hide_for(1, at(1, 0), false);
+        const uint32_t y = t.alloc(2, at(2, 0), inst::kStatic, &bl, 1000, false);
+        t.hide_for(2, at(2, 0), false);
+        CHECK("hidden in this frame", t.hidden_in(y) == t.frame());
+    }
     // a full write on request
     s.begin(512, true);
     {

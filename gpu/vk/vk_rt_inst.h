@@ -37,9 +37,15 @@ void gap();
 void upload(VkCommandBuffer cmd, VkBuffer buffer, const VkAccelerationStructureInstanceKHR* dyn, uint32_t ndyn);
 /// The frame is recorded: what was hidden by the camera's draws and no longer is shows again
 void frame_end(uint32_t placed_fresh);
+/// What a mismatch of the check is of, for the counts: a slot with no source, a slot whose bottom level is gone, a field that differs, a slot hidden or not wrongly,
+/// a source the old rules place that has no slot; and what is not one: a source with no slot yet because the frame had no row left for it (it is made the next frame)
+enum class Why { kOrphan, kBottom, kField, kHidden, kShown, kMissing, kCount };
 /// A mismatch of the check, told in full while the first ones last, counted
-void mismatch(const char* text);
+void mismatch(Why why, const char* text);
+void check_deferred(uint32_t n);
 void check_done(uint32_t compared);
+/// The kept set's bound (RX_VK_RT_KEEP_BOUND): remembered models let go for being far, or old
+void note_dormant(uint32_t sent, uint32_t woken, uint32_t aged);
 /// The status line, every 600 presents
 void report();
 

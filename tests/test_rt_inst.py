@@ -36,7 +36,7 @@ def main():
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     for want in ('#include "vk_rt_inst.h"', '#include "vk_rt_scene_inst.inc"', "inst::frame_begin(frame", "inst::upload(cmd, S.instances", "inst_check(S, frame, own_now, near_dedupe)",
                  "T.hide_for(h, nr, near_dedupe)", "T.alloc(h, inst::near_of", "T.alloc(it->first", "inst::store().bottom_changed(&b, true)", "inst::gap()", "inst::store().pinned(",
-                 "inst::frame_end(dyn)", "T.settle()", "inst::report()", "put_slot = n.inst - 1"):
+                 "inst::frame_end(dyn)", "T.settle()", "RX_VK_RT_KEEP_BOUND", "RX_VK_RT_KEEP_AGE", "kDormant", "inst::report()", "put_slot = n.inst - 1"):
         need(want in scene, "vk_rt_scene.cpp has " + want)
     need("RX_VK_RT_HIT is on" in scene and "RX_VK_RT_SCENE_BIG, _LEAVE, _CTL or _WHO is on" in scene and "RX_VK_RT_DEBUG is on" in scene, "what keeps the store off is named")
     need("RX_VK_RT_PERSIST" in (VK / "vk_rt_inst.cpp").read_text(encoding="utf-8") and '"check"' in (VK / "vk_rt_inst.cpp").read_text(encoding="utf-8"), "the switch is 0, 1 or check")

@@ -29,6 +29,7 @@ FIXTURE = r"""
 #include <iterator>
 #include "host/hos_wide_size.h"
 #include "gpu/vk/display_modes.h"
+#include "gpu/vk/rt_di_policy.h"
 using namespace mkwvk;
 std::vector<display_modes::Size> screen_modes() { return {}; }
 bool screen_size(uint32_t*, uint32_t*) { return false; }
@@ -49,7 +50,7 @@ static int device_channels, device_asked;
 static int au_device_channels(void) { device_asked++; return device_channels; }
 HOST
 struct Row { int tab; const char* name; int* value; };
-struct { int output_res, vsync, resolution, fps_cap, upscale, dlss, handheld, ultrawide, audio_output; } opts;   // (ultrawide: the Aspect ratio row's key)
+struct { int output_res, vsync, resolution, fps_cap, upscale, dlss, handheld, ultrawide, audio_output, rt_di; } opts;   // (ultrawide: the Aspect ratio row's key)
 MENU
 int main(int argc, char **argv) {
     assert(argc == 7);
@@ -61,6 +62,15 @@ int main(int argc, char **argv) {
     const Row other_row = {1, "VSync", &opts.vsync};
     opts.vsync = 3;
     assert(row_restart_value(other_row) == 3);   /* no other row's restart tracking changes */
+    putenv((char*)"RX_VK_RT=");
+    const Row di_row = {1, "Ray-traced lantern lights", &opts.rt_di};
+    opts.rt_di = 0; assert(row_restart_value(di_row) == 0);
+    for (int step = 1; step <= 4; step++) { opts.rt_di = step; assert(row_restart_value(di_row) == 1); }   /* the steps are live: Low to Ultra is no restart */
+    putenv((char*)"RX_VK_RT=36");
+    opts.rt_di = 0; assert(row_restart_value(di_row) == 1);   /* started with RX_VK_RT's bit 32 and the row Off: leaving Off is no restart */
+    putenv((char*)"RX_VK_RT=4");
+    assert(row_restart_value(di_row) == 0);
+    putenv((char*)"RX_VK_RT=");
     const char *saved = argv[2];
     device_channels = atoi(argv[3]);
     const int want = atoi(argv[4]), want_asked = atoi(argv[5]);

@@ -183,6 +183,8 @@ int main() {
         CHECK("the control file's and the environment's words go over the step", over.cut == 0.0f && over.floor == 0.02f && over.div == di::kHalf && di::quality_now(row, 1).cut == 0.0f);
         CHECK("the deferred way's size is the step's unless asked", di::size_div(0, gd::Way::kDeferred, di::kHalf) == di::kHalf && di::size_div(di::kFull, gd::Way::kDeferred, di::kHalf) == di::kFull && di::size_div(0, gd::Way::kInject, di::kFull) == di::kHalf);
         CHECK("the status line has the cut and floor", di::status_line(true, gd::Way::kDeferred, di::kFull, 1707, 960, 4, 1.0f, di::Why::kNone, 1, 1, di::Pixels{}, 0.05f, 0.005f).find("; cut 0.05, floor 0.005") != std::string::npos);
+        CHECK("the restart compares Off with on only: the steps are live", di::restart_value(0, nullptr) == 0 && di::restart_value(1, nullptr) == 1 && di::restart_value(4, nullptr) == 1);
+        CHECK("started with RX_VK_RT's bit 32, the row at Off counts as on", di::restart_value(0, "36") == 1 && di::restart_value(0, "63") == 1 && di::restart_value(0, "4") == 0 && di::restart_value(0, "") == 0);
         di::Pixels px;
         px.known = true, px.lit = 100, px.lights = 1850, px.rays = 420, px.floored = 7;
         const std::string line = di::status_line(true, gd::Way::kDeferred, di::kFull, 1707, 960, 4, 1.0f, di::Why::kNone, 598, 600, px);

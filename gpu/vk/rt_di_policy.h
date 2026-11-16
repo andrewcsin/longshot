@@ -141,6 +141,10 @@ inline const char* step_name(int step) {
     static const char* const t[] = {"Off", "Low", "Medium", "High", "Ultra"};
     return step >= 0 && step <= kStepUltra ? t[step] : t[kStepHigh];
 }
+/// What the Insert menu compares for a restart on the Ray-traced lantern lights row: only Off against not Off needs one, the steps are live. A start with `RX_VK_RT` given that has bit 32
+/// (the bits come from the environment, whatever the row says) counts as on at all times, so the row leaving Off is no restart either
+inline bool env_bit(const char* text) { return text && *text && (std::atoi(text) & kBit) != 0; }
+inline int restart_value(int row, const char* env) { return row != 0 || env_bit(env) ? 1 : 0; }
 /// The shader's packing into the pass's `div` word (the push constants are full at 128 bytes): bits 0..7 the divisor, 8..9 the fallback, 10..15 the floor's code, 16..23 the mid reflectance times 255, 24..31 the cut's code
 inline int pack_div(int div, int fallback, float mid, float cut = 0.0f, float fl = 0.0f) {
     return static_cast<int>((static_cast<uint32_t>(div & 255)) | (static_cast<uint32_t>(fallback & 3) << 8) | (static_cast<uint32_t>(floor_code(fl)) << 10) |

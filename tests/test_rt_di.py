@@ -146,6 +146,7 @@ def main():
     need("if (cut > 0.0 && !floored) {" in dsh and "max(total_d - traced_d, vec3(0.0))" in dsh, "the lights left out are the totals less the traced ones, clamped, and not at all at cut 0")
     need("rt_di::quality_now(k.live, opts.rt_di)" in cpp and cpp.count("rt_di::quality_now(k.live, opts.rt_di)") >= 2, "the row's step is read every frame, the control file's words over it")
     need("rt_di::cut_from(getenv(\"RX_VK_RT_DI_CUT\"), -1.0f)" in cpp, "the environment's words are asks over the step")
+    need("if (r.value == &opts.rt_di) return rt_di::restart_value(*r.value, getenv(\"RX_VK_RT\"));" in function(menu, "int row_restart_value("), "only Off against on of the lantern lights row takes a restart (menu text in tests/test_audio_output_menu.py)")
     # 7. documented
     doc = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")

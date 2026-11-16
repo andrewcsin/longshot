@@ -56,6 +56,7 @@
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
 #include "vk_menu_i18n.h"
 #include "vk_rt.h"   // (rt::mode: the F8 key does nothing with no Ray tracing row on)
+#include "rt_di_policy.h"   // (ours, not #727's: the lantern lights row's restart value)
 #include "rt_look.h"
 #include "rt_toggle.h"
 #include "rt_views.h"
@@ -1804,6 +1805,7 @@ const char* restart_names[mr::kMax];
 /// (longshot) A row's value as a restart compares it: the Output resolution's size itself, so another size of the player's own
 /// (Custom output size), on the same choice, is a change too. Mono and Stereo share a channel layout and change live.
 int row_restart_value(const Row& r) {
+    if (r.value == &opts.rt_di) return rt_di::restart_value(*r.value, getenv("RX_VK_RT"));   // (ours, not #727's: its steps are live, only Off against on takes a restart)
     if (r.value == &opts.audio_output && *r.value == 3) return 1;
     if (r.value != &opts.output_res) return *r.value;
     const Out o = output_at(*r.value);

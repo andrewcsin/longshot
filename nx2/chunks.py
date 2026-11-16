@@ -438,6 +438,10 @@ def write(L, gen_dir, img_dir, rechunk=False, counters=(), jobs=None, took=None,
         got = next(made, None)
         if got is None or got[0] != e:
             raise SystemExit("chunks: write() asked for f_%08x, the emit made %s" % (e, "f_%08x" % got[0] if got else "nothing"))
+        switch = getattr(L, "switch", None)
+        if switch and e in switch.funcs:   # (a function a mod's switch changes: the line that leaves for its other versions)
+            import exefs_switch
+            return exefs_switch.dispatch(switch, e, got[1], got[2])
         return got[1], got[2]
     L.emit_function = emit_function
     try:
@@ -755,4 +759,18 @@ def edit_c(gen, stats, supported, whole=True, took=None, jobs=None):
         for k, v in st.items():
             stats[k] = stats.get(k, 0) + v
     oot_patches.check_output_size(found, required=supported and whole)
+    # (nx2/exefs_switch.py's file: the other versions of the functions the mods' switches change, each under its function's
+    # own head. The same edits as the functions themselves got, counted nowhere: the counts above are of the game's functions,
+    # once each; and the step divides' rule, both or neither, as it fell there)
+    import exefs_switch
+    extra = os.path.join(gen, exefs_switch.FILE)
+    if os.path.exists(extra):
+        counts, lines = _edit_patches((extra, supported))
+        if counts["step sites"] and sum(c["step sites"] for c, _ in done) != len(oot_patches.STEP_SITES):
+            with open(extra, encoding="utf-8", newline="") as f:
+                s = f.read()
+            whole_write.write_whole(extra, oot_patches.unpatch_frame_seconds(s), newline="")
+        _, more, _ = _edit_marks(extra)
+        if lines or more:
+            print("\n".join(lines + more))
     took("output size and page-mark groups")

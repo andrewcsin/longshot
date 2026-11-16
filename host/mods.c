@@ -95,6 +95,7 @@ typedef struct {
     int files, replaced, added, overridden; /* its RomFS files; those the game has, those it has not; those a mod below takes */
     int merged, inner_lost;                 /* its archives served as one with other mods' copies; the files in them a mod below takes */
     int exefs_files, exefs_built, exefs_waiting, exefs_other, exefs_bad;   /* its ExeFS patch files, by their state */
+    int exefs_switched;                     /* those of exefs_built the game switches at a start (mod_switch.c) */
     char exefs_note[160];
     char exefs_said[320];                   /* the note of a patch file built in: e.g. bytes another mod's file takes */
     /* its code modules (exefs/subsdk0..9: exefs_module 1), by the build's list as its patch files: built in, not in the game yet,
@@ -864,6 +865,27 @@ static uint64_t state_key(void) {
     return h;
 }
 
+/* ---- (longshot) the patch files the game switches at a start, without a build: the build translated the code they change
+   both ways (nx2/exefs_switch.py), also for a mod that was off. mod_switch.c tells them before hos_mods_init: the switch of
+   each file, the hash of its bytes and its name, as the build saw them. A switch is on when a mod that is on has every file
+   of it, as built (under any folder name: the file's name and bytes are what the code was made from) */
+enum { SWITCH_MAX = 64 };
+static const uint8_t *switch_set;
+static const uint32_t *switch_hash;
+static const char *const *switch_name;
+static int switch_files, switch_sets;
+static uint8_t switch_on[SWITCH_MAX];
+void hos_mods_switches(int sets, int files, const uint8_t *set, const uint32_t *hash, const char *const *name) {
+    switch_sets = sets < SWITCH_MAX ? sets : SWITCH_MAX, switch_files = files;
+    switch_set = set, switch_hash = hash, switch_name = name;
+}
+int hos_mods_switch_on(int set) { return set >= 0 && set < switch_sets && switch_on[set]; }
+static int switch_of(const char *file, uint32_t hash) {
+    for (int i = 0; i < switch_files; i++)
+        if (switch_hash[i] == hash && switch_set[i] < switch_sets && !strcmp(switch_name[i], file)) return switch_set[i];
+    return -1;
+}
+
 /* ---- ExeFS patches: what the build applied (exefs_patches.txt, nx2/exefs_patches.py) against the files there now */
 static uint32_t fnv32_file(const char *path, int *ok) {
     FILE *f = fopen(path, "rb");
@@ -919,6 +941,7 @@ static void exefs_status(const char *game_dir) {
         WIN32_FIND_DATAA fd;
         HANDLE f = FindFirstFileA(pat, &fd);
         if (f == INVALID_HANDLE_VALUE) continue;
+        uint8_t have[SWITCH_MAX] = {0};   /* (its files of each switch) */
         do {
             const int module = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 0 : exefs_module(fd.cFileName);
             if (module == 2) {   /* (the game's own module replaced: never loaded, by its name alone) */
@@ -977,11 +1000,15 @@ static void exefs_status(const char *game_dir) {
             const char *line = built ? strstr(built, want) : NULL;
             while (line && line != built && line[-1] != '\n') line = strstr(line + 1, want);
             const char *kind = line ? line + strlen(want) : "";
-            if (!line) {
+            const int sw = switch_of(fd.cFileName, h);   /* (in the game behind a switch: also when its mod was off at the build) */
+            if (sw >= 0) have[sw]++;
+            if (!line && sw >= 0) {
+                m->exefs_built++;
+            } else if (!line) {
                 m->exefs_waiting++;
             } else if (!strncmp(kind, "code", 4) || !strncmp(kind, "data", 4)) {
                 m->exefs_built++;
-                if (!m->enabled) stale++;
+                if (!m->enabled && sw < 0) stale++;
                 kind_note(kind, m->exefs_said, sizeof m->exefs_said);
             } else if (!strncmp(kind, "unaccepted", 10)) {   /* (the build left it out: its code was not accepted then) */
                 m->exefs_waiting++;
@@ -993,13 +1020,27 @@ static void exefs_status(const char *game_dir) {
                 m->exefs_bad++;
                 kind_note(kind, m->exefs_note, sizeof m->exefs_note);
             }
-            hos_log("mods: %s: ExeFS %s: %s", m->name, fd.cFileName, !line ? m->enabled ? "not in the game yet: it is applied when the game is built again" : "not applied: its mod is off"
+            hos_log("mods: %s: ExeFS %s: %s", m->name, fd.cFileName, sw >= 0 ? "built into the game, switched with its mod"
+                    : !line ? m->enabled ? "not in the game yet: it is applied when the game is built again" : "not applied: its mod is off"
                     : !strncmp(kind, "code", 4) || !strncmp(kind, "data", 4) ? "built into the game"
                     : !strncmp(kind, "unaccepted", 10) ? "left out by the build: it was not accepted then"
                     : !strncmp(kind, "other", 5) ? "for another game version: not used"
                     : !strncmp(kind, "empty", 5) ? "changes nothing in this version" : "cannot be applied");
         } while (FindNextFileA(f, &fd));
         FindClose(f);
+        for (int s = 0; s < switch_sets; s++) {   /* (a switch: on with a mod that is on and has all its files, as built) */
+            if (!have[s]) continue;
+            int need = 0;
+            for (int k = 0; k < switch_files; k++) need += switch_set[k] == s;
+            if (have[s] == need) {
+                m->exefs_switched += have[s];
+                if (m->enabled) switch_on[s] = 1;
+            } else {   /* (a file of it edited or gone since the build: the code in the game is not this mod's as it is now) */
+                m->exefs_built -= have[s], m->exefs_waiting += have[s];
+                hos_log("mods: %s: %d of its %d ExeFS patch files are as built: its patches are off until the game is built again",
+                        m->name, have[s], need);
+            }
+        }
     }
     if (built) {   /* (applied files whose mod is gone or off: their code stays in the game until it is built again) */
         for (const char *line = built; *line;) {
@@ -1660,8 +1701,8 @@ static void mod_text(Mod *m) {
         ADD("%d code module%s %s not in the game yet: build the game again (Longshot Builder) to build %s in. ", m->module_waiting,
             m->module_waiting == 1 ? "" : "s", m->module_waiting == 1 ? "is" : "are", m->module_waiting == 1 ? "it" : "them");
     if (m->module_off) ADD("Its code module%s %s not built in while it is off. ", m->module_off == 1 ? "" : "s", m->module_off == 1 ? "is" : "are");
-    if ((m->exefs_built || m->module_built) && !m->enabled)
-        ADD("Its %s stay in the game until it is built again. ", !m->module_built ? "ExeFS patches" : !m->exefs_built ? "code modules"
+    if ((m->exefs_built > m->exefs_switched || m->module_built) && !m->enabled)   /* (not the patches behind a switch: off with their mod) */
+        ADD("Its %s stay in the game until it is built again. ", !m->module_built ? "ExeFS patches" : m->exefs_built <= m->exefs_switched ? "code modules"
                                                                                                     : "ExeFS patches and code modules");
     if (m->exefs_other) ADD("%d ExeFS patch file%s for another game version. ", m->exefs_other, m->exefs_other == 1 ? " is" : "s are");
     if (m->exefs_bad) ADD("ExeFS: %s. ", m->exefs_note[0] ? m->exefs_note : "a patch file cannot be applied");

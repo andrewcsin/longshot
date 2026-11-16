@@ -20,4 +20,32 @@ inline uint32_t ray_mask(uint32_t mask, bool cuts, uint32_t cut_classes, uint32_
     return m ? m : solid;
 }
 
+/// Which full-size colour target is the scene's: a frame's lit draws vote for the target they go into, and the one with the most is
+/// the next frame's. The first one drawn into is not it everywhere: in Kakariko three lit draws go into another full-size target first
+struct SceneVotes {
+    struct Vote {
+        void* target = nullptr;
+        uint32_t id = 0;
+        int draws = 0;
+    };
+    Vote votes[4];
+
+    /// A lit draw into `target` (the texture, and its id); a frame's fifth target is not counted
+    void count(void* target, uint32_t id) {
+        for (Vote& v : votes)
+            if (v.target == target || !v.target) {
+                v.target = target, v.id = id, v.draws++;
+                return;
+            }
+    }
+
+    /// The target most draws went into (the earlier one of two with as many); null: none was counted
+    const Vote* best() const {
+        const Vote* most = nullptr;
+        for (const Vote& v : votes)
+            if (v.draws > (most ? most->draws : 0)) most = &v;
+        return most;
+    }
+};
+
 }   // namespace rt_lamps

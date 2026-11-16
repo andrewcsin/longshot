@@ -166,8 +166,9 @@ struct State {
     uint64_t frame = ~0ull;
     bool asked = false, prepared = false;
     uint32_t block_offset = 0;   // (this frame's slot of the block, for the set's dynamic offset)
-    Texture* scene = nullptr;    // (this frame's first lit draw's target into a scene-sized colour: the scene's)
+    Texture* scene = nullptr;    // (the scene's colour target: where most of the frame before's lit draws went)
     uint32_t scene_id = 0;
+    rt_lamps::SceneVotes votes;
     // the log
     std::atomic<int64_t> modules{0}, patched{0}, refused[kReasons]{};
     int told = 0;
@@ -306,7 +307,10 @@ void new_frame(State& k, uint64_t now) {
              (int)k.prepared, k.lit_draws, k.bound, (long long)k.patched.load(), (long long)k.modules.load(), refusals(k).c_str());
     k.lit_draws = k.bound = 0;
     k.asked = k.prepared = false;
-    k.scene = nullptr;
+    // (a few lit draws go into other full-size targets first, in Kakariko three of them: the frame before's count says which one
+    // is the scene's, as the reflections do)
+    if (const rt_lamps::SceneVotes::Vote* best = k.votes.best()) k.scene = static_cast<Texture*>(best->target), k.scene_id = best->id;
+    k.votes = {};
     read_ctl();
 }
 
@@ -380,7 +384,7 @@ void lamps_before_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets&
     make_once(k);   // (the "off" set, before any lit program draws)
     if (!k.ready) return;
     if (!scene_sized(at)) return;
-    if (!k.scene) k.scene = at.color[0], k.scene_id = at.color[0]->id;
+    k.votes.count(at.color[0], at.color[0]->id);
     if (at.color[0] != k.scene || at.color[0]->id != k.scene_id) return;
     k.lit_draws++;
     if (!k.asked) {

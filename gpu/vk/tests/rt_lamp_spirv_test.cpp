@@ -353,6 +353,18 @@ void rewrite_tests(int& bad) {
     expect(rt_lamps::ray_mask(0x97, true, 0x1a, 0x05) == 0x97 && rt_lamps::ray_mask(0x97, false, 0x1a, 0x05) == 0x85 &&
                rt_lamps::ray_mask(0x1a, false, 0x1a, 0x05) == 0x05,
            "the rays' mask loses the cut classes without micromaps, and falls back to the solids");
+    // (the scene's target: Kakariko's frame, three lit draws into another full-size target before the scene's hundreds)
+    int first = 0, scene = 0, others[4]{};
+    rt_lamps::SceneVotes votes;
+    expect(!votes.best(), "no lit draw, no scene");
+    for (int i = 0; i < 3; i++) votes.count(&first, 11);
+    for (int i = 0; i < 700; i++) votes.count(&scene, 12);
+    expect(votes.best() && votes.best()->target == &scene && votes.best()->id == 12 && votes.best()->draws == 700,
+           "the scene's target is the one most lit draws went into, not the first");
+    for (int& other : others) votes.count(&other, 13);
+    expect(votes.best()->target == &scene, "a frame's fifth target is not counted");
+    votes = {};
+    expect(!votes.best(), "a new frame's votes start empty");
 }
 }   // namespace
 

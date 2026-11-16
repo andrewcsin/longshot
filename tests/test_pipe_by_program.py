@@ -38,9 +38,9 @@ def main():
         "a pipeline made for another program object is stored before the mismatch is noticed"
     assert "e->prog.store(p, std::memory_order_release);   // (whose pipeline it is: graphics_pipeline)" in draw, \
         "the precompile stores a pipeline without the program object it was built from"
-    assert "kept_ready.emplace(key, std::make_pair(pl, made_from))" in draw, \
+    assert "kept_ready.try_emplace(key, pl, made_from)" in draw and "it->second = {pl, made_from};" in draw, \
         "pipeline_keep_ready does not remember which program object a pipeline was made from"
-    assert "pipeline_keep_ready(r->key, pl, &p)" in draw, \
+    assert "pipeline_keep_ready(r.key, pl, &p)" in draw, \
         "the create-time load hands a kept pipeline to any program object of the same key"
     progs = (ROOT / "gpu/vk/vk_programs.cpp").read_text(encoding="utf-8")
     assert "pipeline_keep_ready(n.key, pl, p.get())" in progs, \

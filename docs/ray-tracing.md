@@ -576,9 +576,9 @@ What has bits, and at what level:
 Not covered, whole triangles as before: terrain holes; cut-out families whose attribute 8 `cut_note` does not read (and skinned programs whose coordinates
 are not attribute 8 in the family's layout); mesh draws of the static shadow map (they are the solid world's: the trunks and rocks, and their cards, where
 any, are cut by micromaps alone); a cascade's instanced draws and those of a position format the scene does not take (left out of the top level
-altogether: no shadow from them). The alpha texture is the first 2D (array) texture of the fragment stage by constant buffer offset, as `#727`'s rule has
-it; where the recipe (`RX_VK_RT_HIT=1`) says the discard compares another texture, or a channel other than `a`, the bits are of the wrong one (not seen in
-the Market's census: the cut-outs' alpha texture is their colour texture).
+altogether: no shadow from them). The alpha texture is the first 2D (array) texture of the fragment stage by constant buffer offset, as the micromaps' rule has
+it; where a program's discard compares another texture, or a channel other than `a`, the bits are of the wrong one (not seen in
+Drommedhar's census of the Market: the cut-outs' alpha texture is their colour texture).
 
 `RX_VK_RT_ALPHA_CENSUS=1` (off): every 600 frames, `vk: rt alpha census:` says, for each class of instance (opaque, cutout, skinned, cascade, foliage,
 late, blocker, caster; a frame's mean), how many were placed and how many of them had bits, and for the rest why: `not in the cut family`, `skinned`,

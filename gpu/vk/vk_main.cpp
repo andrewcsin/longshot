@@ -1713,7 +1713,9 @@ void mkwvk_close_asked(void) {
         std::lock_guard pi(present_image_mu);   // (vk_replay.cpp: every present, direct and frame generated, is under this)
         present_thread_drain();
         std::lock_guard qk(dev.present_mu);
+        const bool had = dev.swapchain != VK_NULL_HANDLE;   // (a window that never presented: nothing was ever made)
         retire_swapchain();   // (device_wait_idle_locked, the rendered semaphores, the chain: vk_main.cpp above)
+        if (had) logf("vk: the window is closing: the swapchain is let go with its images (what the compositor needs back for its final frames)");
     }
 }
 

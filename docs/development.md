@@ -1152,10 +1152,13 @@ What the game does with it:
 
 - **One game at a time on each part.** A game holds `<stamp>/.lock` and `shared/.lock` while it runs; a second run of the same
   stamp (two folders at once, an A/B) keeps that part's files in its own `cache/`, and the store takes them in at a later start.
+  Such a run leaves the folder's record as it was, so the stamp it used before is still let go at that later start.
 - **It takes in a game folder's `cache/`** of the same stamp: the files the store has none of are moved in (a rename on the same
   drive, else a copy); the pipeline notes and the lists the store has get the records it lacks; a pipeline cache goes in as a
   play file, merged at the next start. So the first start with the store moves an existing `cache/` in rather than preparing
-  again. (The program cache of a second run is left in its `cache/`: merging two program caches record by record is not done.)
+  again. The precompile's record (`longshot_pipelines.bin.built`) goes with the notes alone: notes taken in without their
+  pipeline cache are built at the next start. (The program cache of a second run is left in its `cache/`: merging two
+  program caches record by record is not done. The log says so, with its size: those files can be deleted.)
 - **An update in place, by default.** Each game folder registers in the stamp it uses (`<stamp>/users/`) and records it
   (`cache/longshot_shader_store.txt`). When a folder starts under another stamp (a new translator, another toolchain), the one
   it used before is let go, renamed aside at once and deleted in the background, unless another game folder that is still

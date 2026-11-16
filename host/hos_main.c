@@ -2029,9 +2029,14 @@ static int game_main(int argc, char **argv) {
     for (int i = 1; i + 1 < argc; i++)
         if (!strcmp(argv[i], "--shader-cache")) {
 #ifdef _WIN32
-            static char set[MAX_PATH + 32];
-            snprintf(set, sizeof set, "LONGSHOT_SHADER_CACHE=%s", argv[i + 1]);
-            _putenv(set);
+            /* (as long as the path: a UTF-8 path reaches MAX_PATH bytes before MAX_PATH characters. Kept, never freed:
+               the environment may still point at it) */
+            const size_t n = strlen(argv[i + 1]) + sizeof "LONGSHOT_SHADER_CACHE=";
+            char* set = (char*)malloc(n);
+            if (set) {
+                snprintf(set, n, "LONGSHOT_SHADER_CACHE=%s", argv[i + 1]);
+                _putenv(set);
+            }
 #else
             setenv("LONGSHOT_SHADER_CACHE", argv[i + 1], 1);
 #endif

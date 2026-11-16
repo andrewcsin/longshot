@@ -41,6 +41,7 @@
 #else
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -129,20 +130,31 @@ inline std::string root_from_env(const char* value) {
 
 /// One process at a time on dir, held until the process ends: false when another holds it. A file, <dir>/.lock, so that anything
 /// can tell a folder in use the same way whatever it calls the path (the launcher before it lets a stamp go, scripts/shader_store.py):
-/// on Windows kept open with no sharing (another open of it fails), elsewhere locked with flock
+/// on Windows kept open with no sharing (another open of it fails), elsewhere locked with flock. Elsewhere a lock taken on a .lock
+/// whose folder was renamed aside meanwhile (let_go: opened before the rename, locked after it) is not that folder's: the folder is
+/// made again and its new .lock taken
 inline bool hold(const std::string& dir) {
 #ifdef _WIN32
     const HANDLE held = CreateFileA((dir + ".lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                                     FILE_ATTRIBUTE_NORMAL, nullptr);
     return held != INVALID_HANDLE_VALUE;   // (the handle stays open: the folder is this process's until it ends)
 #else
-    const int fd = open((dir + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
-    if (fd < 0) return false;
-    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-        close(fd);
-        return false;
+    for (int tries = 0; tries < 2; tries++) {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const std::string lock = dir + ".lock";
+        const int fd = open(lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+        if (fd < 0) return false;
+        if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            close(fd);
+            return false;
+        }
+        struct stat held, there;
+        if (fstat(fd, &held) == 0 && stat(lock.c_str(), &there) == 0 && held.st_dev == there.st_dev && held.st_ino == there.st_ino)
+            return true;
+        close(fd);   // (the folder it was in went aside: try the one at dir)
     }
-    return true;
+    return false;
 #endif
 }
 
@@ -237,37 +249,67 @@ inline std::string free_play_name(const std::string& dir) {
 /// has none of its own: the store's are this stamp's already. The driver's pipeline cache moves when its stamp file is this
 /// stamp (pcache_stamp.h); where the store has a main file, cache/'s goes in as a play file, which the game merges into it at
 /// its start (vk_draw.cpp play_files_merge), as its own play files. Notes the store has already get cache/'s records it lacks
-/// (merge_records: the same stamp and record size in both heads)
+/// (merge_records: the same stamp and record size in both heads). The precompile's record (.built: every note built into the
+/// pipeline cache) goes with the notes only: notes merged in are built only when their pipeline cache comes in too, so without
+/// it the store's record goes (as state_list_prepare's notes without pipelines do) and the next start builds them
 inline void consume(State& s) {
     const std::string& from = s.cache_dir;
     const std::string& to = s.stamp_dir;
-    int moved = 0;
+    int moved = 0, pipelines_in = 0;
+    bool notes_merged = false;
     const bool programs = read_u64(from + "longshot_programs.bin", 8) == s.stamp || read_u64(from + "longshot_programs.zst.bin", 8) == s.stamp;
     const bool pcache = read_u64(from + "longshot_vk_pipelines.stamp", 0) == s.stamp;
+    const bool store_notes = exists(to + "longshot_pipelines.bin");
     for (const char* name : kStamped) {
         const bool pc = !strncmp(name, "longshot_vk_pipelines", 21);
         if (!(pc ? pcache : programs) || !exists(from + name)) continue;
-        if (!strcmp(name, "longshot_pipelines.bin") && exists(to + name)) {   // (head: the stamp, then the record's size)
+        if (!strcmp(name, "longshot_pipelines.bin") && store_notes) {   // (head: the stamp, then the record's size)
             const int n = merge_records(to + name, from + name, 16, 0, 8);
-            if (n > 0) s.said.push_back("took in " + std::to_string(n) + " pipeline notes from " + from);
+            if (n > 0) s.said.push_back("took in " + std::to_string(n) + " pipeline notes from " + from), notes_merged = true;
+            continue;
+        }
+        if (!strcmp(name, "longshot_pipelines.bin.built") && store_notes) {   // (cache/'s says its own notes were built, not the store's)
+            if (!exists(from + "longshot_pipelines.bin")) {
+                std::error_code ec;
+                std::filesystem::remove(from + name, ec);   // (its notes are in the store now)
+            }
             continue;
         }
         if (!exists(to + name)) {
-            moved += move_file(from + name, to + name);
+            const bool in = move_file(from + name, to + name);
+            moved += in, pipelines_in += in && !strcmp(name, "longshot_vk_pipelines.bin");
         } else if (!strcmp(name, "longshot_vk_pipelines.bin")) {
-            moved += move_file(from + name, to + free_play_name(to));
+            const bool in = move_file(from + name, to + free_play_name(to));
+            moved += in, pipelines_in += in;
         }
     }
     if (pcache) {
         std::error_code ec;
         for (std::filesystem::directory_iterator i(from, ec), end; !ec && i != end; i.increment(ec)) {
             const std::string name = i->path().filename().string();
-            if (name.rfind(kPlayPrefix, 0) == 0 && name.size() > 4 && name.compare(name.size() - 4, 4, ".bin") == 0)
-                moved += move_file(from + name, to + free_play_name(to));
+            if (name.rfind(kPlayPrefix, 0) == 0 && name.size() > 4 && name.compare(name.size() - 4, 4, ".bin") == 0) {
+                const bool in = move_file(from + name, to + free_play_name(to));
+                moved += in, pipelines_in += in;
+            }
         }
         std::filesystem::remove(from + "longshot_vk_pipelines.stamp", ec);   // (with its files gone, or kept: the store's stamp file rules)
     }
+    if (notes_merged && !pipelines_in && exists(to + "longshot_pipelines.bin.built")) {
+        std::error_code ec;
+        std::filesystem::remove(to + "longshot_pipelines.bin.built", ec);
+        s.said.push_back("the notes taken in came without their pipeline cache: they are built at the next start");
+    }
     if (moved) s.said.push_back("took in " + std::to_string(moved) + " files of this stamp from " + from);
+    if (programs) {   // (a second run's program cache: the store has its own, read in its place; merging the two is not done here)
+        uint64_t bytes = 0;
+        for (const char* name : {"longshot_programs.bin", "longshot_programs.idx", "longshot_programs.zst.bin", "longshot_programs.zst.idx"}) {
+            std::error_code ec;
+            if (exists(from + name)) bytes += std::filesystem::file_size(from + name, ec);
+        }
+        if (bytes)
+            s.said.push_back("a program cache of this stamp stays in " + from + " (" + std::to_string(bytes >> 20) +
+                             " MB): the store's own is read instead, and those files can be deleted");
+    }
 }
 
 /// The lists for any build, into the store's shared folder: moved where it has none, else their records it lacks (merge_records,
@@ -381,24 +423,41 @@ inline bool held_elsewhere(const std::string& dir) {
 #endif
 }
 
-/// A stamp's folder out of the store: renamed aside at once (refused while a file in it is open, then kept), then deleted on a
-/// thread of its own, so the start does not wait for several GB to go. A folder left aside by a run that ended first goes at a
-/// later start (sweep_aside)
-inline bool let_go(const std::string& root, const std::string& name) {
+enum class LetGo { Gone, Held, Open };
+
+/// A stamp's folder out of the store, unless a running game holds it (Held): renamed aside at once (refused while a file in it is
+/// open: Open, kept), then deleted on a thread of its own, so the start does not wait for several GB to go. On Windows a game that
+/// takes the .lock after the check holds it open, and the rename is refused; elsewhere a rename is not refused, so the lock is taken
+/// here and kept over the rename (a game starting meanwhile finds it held, one that locks it after finds it gone aside: hold). A
+/// folder left aside by a run that ended first goes at a later start (sweep_aside)
+inline LetGo let_go(const std::string& root, const std::string& name) {
+    const std::string dir = root + name + "/";
 #ifdef _WIN32
     const unsigned long pid = GetCurrentProcessId();
+    if (held_elsewhere(dir)) return LetGo::Held;
 #else
     const unsigned long pid = (unsigned long)getpid();
+    int fd = -1;
+    if (exists(dir + ".lock")) {
+        fd = open((dir + ".lock").c_str(), O_RDWR | O_CLOEXEC);
+        if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            close(fd);
+            return LetGo::Held;
+        }
+    }
 #endif
     const std::string aside = root + "." + name + ".going-" + std::to_string(pid);
     std::error_code ec;
     std::filesystem::rename(root + name, aside, ec);
-    if (ec) return false;
+#ifndef _WIN32
+    if (fd >= 0) close(fd);   // (the lock goes with the descriptor, on a folder that is no longer at dir)
+#endif
+    if (ec) return LetGo::Open;
     std::thread([aside] {
         std::error_code e;
         std::filesystem::remove_all(aside, e);
     }).detach();
-    return true;
+    return LetGo::Gone;
 }
 
 /// The folders an earlier run set aside and did not finish deleting, deleted on a thread of their own
@@ -439,12 +498,17 @@ inline void hand_over(State& s, const std::string& previous, bool keep) {
         s.said.push_back("stamp " + previous + ", this folder's before, kept (LONGSHOT_SHADER_CACHE_KEEP)");
     else if (used_by_others(prev_dir, previous, std::string()))
         s.said.push_back("stamp " + previous + ", this folder's before, stays: another game folder uses it");
-    else if (held_elsewhere(prev_dir))
-        s.said.push_back("stamp " + previous + ", this folder's before, stays: a running Longshot holds it");
-    else if (let_go(s.root, previous))
-        s.said.push_back("stamp " + previous + ", this folder's before and no other's, let go: its caches are made again for the new one");
-    else
-        s.said.push_back("stamp " + previous + ", this folder's before, stays: a file in it is open");
+    else switch (let_go(s.root, previous)) {
+        case LetGo::Gone:
+            s.said.push_back("stamp " + previous + ", this folder's before and no other's, let go: its caches are made again for the new one");
+            break;
+        case LetGo::Held:
+            s.said.push_back("stamp " + previous + ", this folder's before, stays: a running Longshot holds it");
+            break;
+        case LetGo::Open:
+            s.said.push_back("stamp " + previous + ", this folder's before, stays: a file in it is open");
+            break;
+    }
 }
 
 /// The shared part, opened once (by the first list asked for; it needs no stamp): root from LONGSHOT_SHADER_CACHE, cache_dir the
@@ -494,8 +558,8 @@ inline State& open_stamped(const char* env_value, const std::string& cache_dir, 
         consume(s);
         if (FILE* f = fopen((s.stamp_dir + kLastUsed).c_str(), "wb")) fclose(f);   // (its time: the launcher keeps the newest)
         s.said.push_back("stamp " + hex(folder_key(stamp)) + ": the shader caches are in " + s.stamp_dir);
+        write_record(s);   // (Store only: after a Fallback run the record still names the stamp before, which hand_over lets go)
     }
-    write_record(s);
     return s;
 }
 

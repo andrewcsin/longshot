@@ -135,6 +135,7 @@ int main(int argc, char** argv) {
         write(dir + "longshot_programs.bin", programs(stamp));
         write(dir + "longshot_pipelines.bin", notes(stamp, {0, 1}));
         write(dir + "longshot_vk_pipelines.bin", {'m'});
+        write(dir + "longshot_pipelines.bin.built", {'s'});
         write(store2 + "shared/longshot_computes.bin", computes({1, 2}));
         const std::string cache = top + "b/cache/";
         std::vector<char> theirs = programs(stamp);
@@ -144,8 +145,9 @@ int main(int argc, char** argv) {
         uint64_t st = stamp;
         write(cache + "longshot_vk_pipelines.stamp", std::vector<char>((char*)&st, (char*)&st + 8));
         write(cache + "longshot_vk_pipelines.bin", {'b'});
+        write(cache + "longshot_pipelines.bin.built", {'c'});
         write(cache + "longshot_computes.bin", computes({2, 3}));
-        shader_store::open_stamped(store2.c_str(), cache, stamp);
+        auto& s = shader_store::open_stamped(store2.c_str(), cache, stamp);
         shader_store::open_shared(store2.c_str(), cache);
         CHECK(records(dir + "longshot_pipelines.bin", 16, 24) == 4);   // (0, 1 kept; 2, 3 taken in; 1 once)
         CHECK(!fs::exists(cache + "longshot_pipelines.bin"));
@@ -155,6 +157,28 @@ int main(int argc, char** argv) {
         CHECK(!fs::exists(cache + "longshot_vk_pipelines.bin"));
         CHECK(read(dir + "longshot_programs.bin") == programs(stamp));   // (the store's own)
         CHECK(read(cache + "longshot_programs.bin") == theirs);            // (left, for a later merge)
+        // (the notes' pipeline cache came in, as a play file: the store's precompile record stays; cache/'s, of its own notes, goes)
+        CHECK(read(dir + "longshot_pipelines.bin.built") == std::vector<char>{'s'});
+        CHECK(!fs::exists(cache + "longshot_pipelines.bin.built"));
+        bool left_said = false;   // (the program cache left in cache/ is said, so its GB can go)
+        for (const auto& line : s.said) left_said |= line.find("a program cache of this stamp stays in " + cache) == 0;
+        CHECK(left_said);
+    }
+
+    {   // (notes taken in without their pipeline cache: not built, so the store's precompile record goes and the next start builds)
+        shader_store::state() = {};
+        const std::string store5 = top + "store5/", dir = store5 + shader_store::hex(shader_store::folder_key(stamp)) + "/";
+        write(dir + "longshot_programs.bin", programs(stamp));
+        write(dir + "longshot_pipelines.bin", notes(stamp, {0}));
+        write(dir + "longshot_pipelines.bin.built", {'s'});
+        const std::string cache = top + "e/cache/";
+        write(cache + "longshot_programs.bin", programs(stamp));
+        write(cache + "longshot_pipelines.bin", notes(stamp, {4}));
+        write(cache + "longshot_pipelines.bin.built", {'c'});   // (says cache/'s notes were built, not the store's)
+        shader_store::open_stamped(store5.c_str(), cache, stamp);
+        CHECK(records(dir + "longshot_pipelines.bin", 16, 24) == 2);
+        CHECK(!fs::exists(dir + "longshot_pipelines.bin.built"));
+        CHECK(!fs::exists(cache + "longshot_pipelines.bin.built"));
     }
 
     {   // (another stamp's cache/: nothing of it moves; notes of another stamp are not merged)
@@ -170,17 +194,19 @@ int main(int argc, char** argv) {
         CHECK(records(dir + "longshot_pipelines.bin", 16, 24) == 1);
     }
 
-    {   // (a part another holds: this run's files of that part stay in cache/, and the record still names the stamp)
+    {   // (a part another holds: this run's files of that part stay in cache/, and the record is left as it was, naming the stamp
+        // before, so the next start that holds the store lets that one go)
         shader_store::state() = {};
         const std::string cache = top + "d/cache/";
-        fs::create_directories(cache);
+        const std::string before = "store=" + store + "\nstamp=" + shader_store::hex(shader_store::folder_key(other)) + "\n";
+        write(cache + shader_store::kRecord, std::vector<char>(before.begin(), before.end()));
         auto& s = shader_store::open_stamped(store.c_str(), cache, stamp);   // (store's parts are held: the first block)
         shader_store::open_shared(store.c_str(), cache);
         CHECK(s.stamped == Where::Fallback && s.shared == Where::Fallback);
         CHECK(shader_store::stamped_path("longshot_programs.bin") == cache + "longshot_programs.bin");
         CHECK(shader_store::shared_path("longshot_computes.bin") == cache + "longshot_computes.bin");
         const std::vector<char> rec = read(cache + shader_store::kRecord);
-        CHECK(std::string(rec.begin(), rec.end()).find("stamp=" + shader_store::hex(shader_store::folder_key(stamp))) != std::string::npos);
+        CHECK(std::string(rec.begin(), rec.end()) == before);
     }
 
     // (the hand-over: a game folder moving to another stamp lets go of the one it used before, unless another folder uses it, keep

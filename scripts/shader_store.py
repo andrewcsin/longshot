@@ -143,14 +143,29 @@ def plan(store, keep, games):
 
 
 def let_go(store, stamp):
-    """The stamp's folder out of the store: renamed aside first (refused while a file in it is open, on Windows), then deleted.
-    False: left as it was"""
+    """The stamp's folder out of the store: renamed aside first (refused while a file in it is open, on Windows; elsewhere with
+    its .lock taken over the rename, as shader_store.h let_go, so a game starting meanwhile does not run on a folder going
+    aside), then deleted. False: left as it was"""
     folder = os.path.join(store, stamp)
     aside = os.path.join(store, ".%s.going-%d" % (stamp, os.getpid()))
+    lock = os.path.join(folder, ".lock")
+    fd = None
+    if os.name != "nt" and os.path.exists(lock):
+        import fcntl
+        try:
+            fd = os.open(lock, os.O_RDWR)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            if fd is not None:
+                os.close(fd)
+            return False
     try:
         os.rename(folder, aside)
     except OSError:
         return False
+    finally:
+        if fd is not None:
+            os.close(fd)
     shutil.rmtree(aside, ignore_errors=True)
     return True
 

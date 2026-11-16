@@ -159,6 +159,7 @@ struct Pushed;
 std::array<Pushed, 2>& pushed();
 struct Recording { VkDescriptorPool pool{}; std::vector<VkDescriptorPool> extra; } recording;
 Recording* cur = &recording;
+std::atomic<uint64_t> pools_extra{0};
 bool g_fine = false;
 enum { FC_PUSH_FULL, FC_PUSH_WRITES, FC_PUSH_DESCS, FC_PUSH_DELTA, FC_POOL_SETS, FC_POOL_DESCS };
 int64_t fine_n[6]{};
@@ -185,6 +186,8 @@ void vkUpdateDescriptorSets(VkDevice, uint32_t n, const VkWriteDescriptorSet* wr
 void vkCmdBindDescriptorSets(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t, const VkDescriptorSet*, uint32_t, const uint32_t*) {
     descriptor_binds++;
 }
+bool ub_snapshot_wanted() { return false; }   // (no uniform snapshot: bind_descriptors pushes only the writes that changed)
+int ub_snap_dedup_mode() { return 1; }
 /* DESCRIPTORS */
 std::array<Pushed, 2>& pushed() { static std::array<Pushed, 2> state; return state; }
 

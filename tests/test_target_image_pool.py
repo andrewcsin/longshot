@@ -40,7 +40,7 @@ class TargetImagePoolTests(unittest.TestCase):
             self.assertIn(part, rule, part)
         cap = block(self.tex, "uint64_t pool_cap()")
         self.assertIn('getenv("RX_VK_TARGET_POOL_MB")', cap)
-        self.assertIn(": 256", cap)
+        self.assertIn("target_pool::default_mb(vram_usage(&used, &allowed) ? allowed : 0)", cap)
         self.assertIn("uint64_t pool_key = 0;", self.hdr)
 
     def test_a_texture_made_for_a_target_is_one_and_its_image_comes_from_the_targets_blocks(self):
@@ -56,11 +56,12 @@ class TargetImagePoolTests(unittest.TestCase):
         self.assertIn("pi.blockSize = kImageBlock;", pool)
         self.assertIn("void vma_log_image_blocks()", vma)
 
-    def test_the_dead_targets_are_swept_every_ten_presents(self):
+    def test_the_dead_targets_are_swept_every_present_after_one_unused(self):
         frame = block(self.tex, "void texture_frame(uint64_t completed)")
         self.assertIn('getenv("RX_VK_DEAD_EVERY")', frame)
-        self.assertIn(": 10;", frame[frame.index('getenv("RX_VK_DEAD_EVERY")'):])
+        self.assertIn(": 1;", frame[frame.index('getenv("RX_VK_DEAD_EVERY")'):])
         self.assertIn("frame_no % (dead_targets ? dead_every : 600)", frame)
+        self.assertIn(": 1;", frame[frame.index('getenv("RX_VK_DEAD_MIN_UNUSED")'):])
 
     def test_a_pooled_image_is_taken_before_one_is_made_and_still_cleared_from_undefined(self):
         make = block(self.tex, "Texture* create(const Key& key")
@@ -80,7 +81,7 @@ class TargetImagePoolTests(unittest.TestCase):
     def test_the_dead_list_pools_before_it_destroys_and_the_pool_is_trimmed_each_present(self):
         frame = block(self.tex, "void texture_frame(uint64_t completed)")
         loop = frame[frame.index("for (auto it = dead.begin(); it != dead.end();) {"):]
-        # (offered to the pool first; one it refuses, full or VRAM short, is destroyed there with its views: test_target_pool_cap)
+        # (offered to the pool first; one it refuses, full or VRAM short, is destroyed there with its views: test_target_pool_offer)
         offer = loop.index("if (it->pool_key && pool_offer(*it)) {")
         self.assertLess(offer, loop.index("for (auto& kv : it->view_map)"))
         self.assertLess(loop.index("for (auto& kv : it->view_map)"), loop.index("destroy_image(it->image, it->allocation);"))

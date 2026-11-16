@@ -1,6 +1,7 @@
 // The render targets' image pool's bound and its share of the textures' budget, and texture_frame's two looks at the
-// driver's count around the dead list: vk_texture.cpp's own code, cut out by tests/test_target_pool_cap.py and run with
+// driver's count around the dead list: vk_texture.cpp's own code, cut out by tests/test_target_pool_offer.py and run with
 // stand-ins for Vulkan and the allocator. The test sets RX_VK_TARGET_POOL_MB=64.
+#include "target_pool.h"
 #include "vram_compact.h"
 
 #include <algorithm>
@@ -56,6 +57,7 @@ bool textures_pool_usage(uint64_t* block_bytes, uint64_t* free_bytes, uint64_t* 
 bool env_on(const char*) {
     return false;
 }
+void logf(const char*, ...) {}   // (pool_cap's line, when RX_VK_TARGET_POOL_MB is unset)
 struct Compact {
     bool in_pass = false;
 };
@@ -70,10 +72,15 @@ void vkDestroyImageView(int, VkImageView, std::nullptr_t) {
 void destroy_buffer(VkBuffer, VmaAllocation) {}
 void vkFreeMemory(int, VkDeviceMemory, std::nullptr_t) {}
 
+namespace {   // (as in vk_texture.cpp: its pool map, target_pool, beside the namespace target_pool.h names the same)
 /* DEAD */
 std::deque<Dead> dead;
 
 /* POOL */
+}  // namespace
+uint64_t pool_counted() {   // (the pool's log counters, which the checks don't read: used, for -Werror)
+    return st_pool_reused + st_pool_made + st_pool_destroyed;
+}
 
 /// texture_frame from its first look at the driver's count to where its budget's rules begin, and what those rules are
 /// handed; reached is false on the presents that stop before them

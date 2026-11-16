@@ -145,7 +145,7 @@ static const char *test_getenv(const char *name) {
 #define getenv test_getenv
 static int ini_coop;
 static int hos_ini_option(const char *key, int otherwise) { return !strcmp(key, "coop") ? ini_coop : otherwise; }
-static struct { int msg, view, tick, remove, players, players_ticks, tick_loaded, tick_open; CoopViewFn view_fn; } hooks;
+static struct { int msg, view, tick, remove, players, players_ticks, tick_loaded, tick_open, clock; CoopViewFn view_fn; } hooks;
 int coop_on_message(uint8_t kind, CoopMsgFn fn, void *user) { (void)kind, (void)user; hooks.msg += fn != NULL; return 1; }
 int coop_on_view(CoopViewFn fn, void *user) { (void)user; hooks.view++, hooks.view_fn = fn; return 1; }
 int coop_on_tick(CoopTickFn fn, void *user) { (void)user; hooks.tick += fn != NULL; return 1; }
@@ -182,6 +182,7 @@ void hos_coop_chat_room(const CoopView *v, const CoopOffer *o, uint32_t mask) {
 }
 void hos_coop_chat_scene(int safe) { chat_safe = safe; }
 void hos_oot_coop_players_start(void) { hooks.players++; }   /* (host/oot_coop_players.c: the other players' layer) */
+void hos_oot_coop_clock_start(void) { hooks.clock++; }   /* (host/oot_coop_clock.c: the shared day and night registers its writer and handler here) */
 /* (the same layer's tick: each present that read the flags, with the gate's answer) */
 void hos_oot_coop_players_tick(int loaded, int open) { hooks.players_ticks++, hooks.tick_loaded = loaded, hooks.tick_open = open; }
 void hos_oot_coop_warp_present(Ctx *c) { (void)c; }
@@ -1217,6 +1218,7 @@ int main(int argc, char **argv) {
         CHECK(hooks.msg == 2 && hooks.view == 1 && hooks.tick == 1 && hooks.remove == 1);   /* once, not per present */
         CHECK(guest_reads == off_reads && nsets == off_sets);
         CHECK(hooks.players == 1);   /* the other players' layer too: its own switch decides, co-op may come on later */
+        CHECK(hooks.clock == 1);   /* the shared day and night's start too, once: its own rule and the room decide, not co-op being on */
         CHECK(!hooks.players_ticks);   /* (co-op off: no room to tell anything) */
         /* the session's thread runs (co-op switched on in the tab) and calls back: sync is on, the settings said once */
         view.state = COOP_LEFT;

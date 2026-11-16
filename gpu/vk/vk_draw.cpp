@@ -9785,10 +9785,9 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
              "%u threads in %.1f s%s", programs_warmed, only ? "those the precompile keeps" : "every kept one",
              libs.load() - before, usable_cpus(), std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count(),
              prepare_stopped() ? "; stopped before the end" : "");
-        if (prepare_stopped()) {
-            remove(warming.c_str());
-            return false;
-        }
+        // (closed in it: the file as the close leaves it, crash_markers::close, as for the programs above: a close neither counts
+        // as a crash nor clears one)
+        if (prepare_stopped()) return false;
     }
     if (warm) {
         // (translated, whatever becomes of the libraries: a start that is closed in them goes on with them alone)

@@ -302,6 +302,7 @@ format, tone mapper, encoding and luminance changes reset the corresponding hist
 | `RX_VK_DEVICE=<n>` | The graphics card listed as `vk: device <n>` in the log, over the menu's GPU device |
 | `HOS_TRACE=1` | Every Horizon call logged, as `--trace` does |
 | `HOS_CV_SIGNAL_ALWAYS` (set) | SignalConditionVariable takes its lock and wakes even when no thread waits, as before it returned at once for no waiter (`host/nn_os_sync.c`); a control for a hang or a movie stutter |
+| `HOS_DEV_DLL_SWAP=1` | Development only: at start, a renderer staged beside the game as `longshot_vk.dll.new` (`.so.new` on Linux) by `scripts/stage_renderer.py` takes the old one's place before it is loaded, and the log says so (`rx: HOS_DEV_DLL_SWAP: ...`). Unset, nothing is looked for. [Trying a renderer change in place](#trying-a-renderer-change-in-place) |
 | `HOS_GPU_ALLOC_RETRY=0` | A model's material-block allocations from a full heap (the OptimizeChangeBank thread's two CPU buffers and two GPU-memory calls in f_804566e0) not tried in the heap's parents, as shipped (`host/oot_heap_retry.c`, issue 1697) |
 | `HOS_GPU_ALLOC_TEST_FAIL=<n>` or `<gpu>,<cpu>` | A test: the first n of those allocations of each kind (or that many of the GPU memory and of the CPU buffers) refused by the heap they name, as a full heap would, so the retry runs |
 | `HOS_VOICE_OPTION_FOLLOW=0` | The game's Voice Language option applied only when the game lists it as written, as shipped: a choice read from `option.sav` at the start can then stay unapplied, the voices in the text language's default (`host/oot_voice.c`, issue 430). For A/B |
@@ -886,6 +887,30 @@ python -I scripts/dev_packs.py rt   ../base-main ../rt-my-fix my-fix
   instead of translating the game again. `0` for none.
 
 For numbers, compare the runtime with one made by `rt` from no pack: same base, same caches, one difference.
+
+#### Trying a renderer change in place
+
+For a quick look at a renderer change in the game folder you are already playing, without a pack: build the renderer
+alone, stage it beside the game, and start the game again with `HOS_DEV_DLL_SWAP=1`.
+
+```
+RX_VK_ONLY=1 OOT_WORK=<work> python -I nx2/build.py --standalone      (the renderer alone, no lift)
+python -I scripts/stage_renderer.py <game folder>                       (from <work>/sa/build, or name the file)
+HOS_DEV_DLL_SWAP=1 <game folder>/longshot.exe                           (or the Insert menu's Restart, with it set)
+```
+
+- **Checked against the game first.** `stage_renderer.py` stages the new renderer as `longshot_vk.dll.new`
+  (`longshot_vk.so.new` on Linux) only when it pairs with that folder's executable: on Linux, every symbol it leaves for
+  the loader (`nm -D --undefined-only`, apart from the C and C++ runtime's versioned ones) is one the executable exports;
+  on Windows, every function it imports from the executable is exported by it (`llvm-objdump -p`). A renderer from
+  another tree is refused with the missing symbols named, instead of failing at load (on Linux the game would never open
+  a window).
+- **At the next start** with `HOS_DEV_DLL_SWAP=1`, the game moves the staged file over the old renderer before loading it
+  (`host/rx_backend.c` `dev_dll_swap`); a restart waits for the old process to end, so nothing holds the old file. If the
+  move fails, the log names the error and the old renderer loads.
+- **The renderer only.** The game and the renderer must come from trees with the same `MKWVK_API_VERSION`; a change to
+  `host/`, the translator or anything the game is built from needs a full build or a [pack](#testing-a-change-against-a-base).
+- **In place:** it replaces the folder's renderer. For an A/B, or to keep the folder as it was, use a pack and `rt`.
 
 ### Build times
 

@@ -93,10 +93,30 @@ def main():
 
     # 3b. the trace pass: #727's block, #727's functions line for line (the like-for-like comparison of inline against buffer), its own sharing and its own writes
     need(block(trace, "uniform ReflFrame") == block(inline, "uniform ReflFrame").replace("set = 7, ", ""), "the trace pass's ReflFrame is rt_refl_lookup.frag's, member for member")
+    def strip_hit(text):
+        """The text without our `#ifdef HIT` blocks (the `#else` part of one kept): what a build without the hit's colour compiles, and #727's lookup has"""
+        out, stack = [], []   # (per open #if: [is a HIT one, its lines are dropped now])
+        for line in text.splitlines():
+            word = line.split("//")[0].strip()
+            if word.startswith("#if"):
+                stack.append([word == "#ifdef HIT", word == "#ifdef HIT"])
+                if stack[-1][0]:
+                    continue
+            elif word.startswith("#else") and stack and stack[-1][0]:
+                stack[-1][1] = False
+                continue
+            elif word.startswith("#endif") and stack:
+                if stack.pop()[0]:
+                    continue
+            if any(hit and dropped for hit, dropped in stack):
+                continue
+            out.append(line)
+        return chr(10).join(out)
+
     def functions_of(text):
         start = text.index("// (interleaved gradient noise")
         end = text.index("vec4 rt_refl_trace(")
-        return (text[start:end] + function(text[end:], "vec4 rt_refl_trace(")).strip()
+        return strip_hit(text[start:end] + function(text[end:], "vec4 rt_refl_trace(")).strip()
     need(functions_of(trace) == functions_of(inline), "the trace pass's rt_refl_noise, rt_refl_screen, rt_refl_level, rt_refl_march and rt_refl_trace are rt_refl_lookup.frag's, line for line")
     for line in ("const int rays = clamp(metal && rough >= rf.decode.w ? max(rf.count.x, rf.count.y) : rf.count.x, 1, 16);", "const bool wide = rf.count.w == 3;",
                  "ok_h = mh.y == me.y && abs(mh.x - far) < near && dot(rh, r) > 0.95;", "if (share_mode == 1) ok_v = ok_d = false;",
@@ -105,8 +125,22 @@ def main():
         need(line in trace, "the trace pass's line: " + line)
     for line in ("const bool wide = rf.count.w == 3;", "const int rays = clamp(metal && rough >= rf.decode.w ? max(rf.count.x, rf.count.y) : rf.count.x, 1, 16);", "if (share_mode == 1) ok_v = ok_d = false;"):
         need(line in inline, "the inline lookup still has: " + line)
+    # stage 4: the hit's colour and the lights: the HIT blocks are marked, the hit file is the branch's with this pass's names, the counters are the policy's
+    hit = read(SH / "rt_refl_buf_hit.glsl")
+    need(trace.count("#ifdef HIT") >= 9 and "rt_refl_hit_albedo(hit_instance, hit_prim, hit_bary, at," in trace and "rt_buf_hit_lights(at, face)" in trace, "the trace pass's hit blocks")
+    need("hx.hit." in hit and "rf.hit" not in hit and "set = 7" not in hit and "set = 12" not in hit and "set = 1, binding = 0) uniform texture2DArray rt_tex[]" in hit and "binding = HB + 0, std430" in hit and "binding = HB + 1, std430" in hit,
+         "the hit file reads the records at HB and HB + 1, the bindless table at set 1, its mode and limits from hx")
+    need("#define HB 12" in trace and "#define HB 10" in trace and "binding = HB + 2, std140) uniform HitExtra" in trace and "RT_LIGHTS_BINDING (HB + 3)" in trace and "RT_GRID_BINDING (HB + 4)" in trace, "the hit's bindings follow the alpha tables'")
+    need(re.search(r"kCntSrc = 8,", policy) and re.search(r"kCntLightRays = 27,", policy) and "atomicAdd(s_count[8u + rt_refl_src], 1u)" in trace and "lid == 3u ? 27u : lid == 4u ? 28u : lid" in trace, "the hit counters' words are the policy's")
+    need("lamp_visible(at + face * 0.01, l.position, stop_x)" in trace and "n_top == rays_at_most" in trace and "sum * hx.lights.z" in trace, "the lights at a hit: the heaviest get a shadow ray, the rest are left out")
+    need(host.count("make_pipe(k.trace_hit,") == 4 and "bindless::set()" in function(host, "void begin_frame(") and "w.storage_buffer(records), w.storage_buffer(resids);" in function(host, "void begin_frame("), "the hit pass's four builds, the bindless table as set 1")
+    need("hrec::wanted()" in function(host, "void begin_frame(") and "VkBuffer table();" in read(VK / "vk_rt_hitrec.h") and "VkBuffer resids();" in read(VK / "vk_rt_hitrec.h"), "the records are read through hitrec's accessors")
+    for name, var in (("hit", "RT_REFL_BUF_TRACE_HIT_COMP_SPV"), ("hit_full", "RT_REFL_BUF_TRACE_HIT_FULL_COMP_SPV"), ("hit_alpha", "RT_REFL_BUF_TRACE_HIT_ALPHA_COMP_SPV"), ("hit_alpha_fetch", "RT_REFL_BUF_TRACE_HIT_ALPHA_FETCH_COMP_SPV")):
+        need("build rt_refl_buf_trace.comp rt_refl_buf_trace_%s_comp %s" % (name, var) in read(SH / "rt_refl_buf_build.sh"), "rt_refl_buf_build.sh makes the " + name + " build")
+        h = (SH / ("rt_refl_buf_trace_%s_comp_spv.h" % name)).read_bytes()
+        need(chr(13).encode() not in h and var.encode() in h, "the " + name + " header: LF line ends, the variable named")
     need("layout(push_constant) uniform P {" in trace and "static_assert(sizeof pc == 96" in host and "mat4 req_view_proj;" in trace, "the trace pass's push constants are 96 bytes")
-    need(re.search(r"kCntRays = 5,", policy) and "counts.c[5u + lid]" in trace and "kCntTaken = 6," in policy and "kCntMissed = 7," in policy, "the trace pass's counter words are the policy's")
+    need(re.search(r"kCntRays = 5,", policy) and "lid < 3u ? 5u + lid" in trace and "kCntTaken = 6," in policy and "kCntMissed = 7," in policy, "the trace pass's counter words are the policy's")
     need("if (valid && !take)" in trace and "take" in trace, "a request that takes its leader's answer does not trace")
     need("imageStore(rt_refl_out_b2, t, b2);" in trace and "max(depth, 1e-3)" in trace, "a request's reflecting depth is above 0 (0 is no request)")
     need(host.count("make_pipe(k.trace,") == 4 and "scene_alpha()" in function(host, "bool make_trace_pipe(") and "scene_cuts() && scene_position_fetch()" in function(host, "bool make_trace_pipe("), "the four builds, picked as the inline lookup picks")

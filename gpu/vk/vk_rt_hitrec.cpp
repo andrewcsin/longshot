@@ -662,6 +662,17 @@ void log_counters(State& S) {
 
 }   // namespace
 
+VkBuffer table() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.table;
+}
+VkBuffer resids() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.resids;
+}
+
 void debug(VkCommandBuffer cmd, VkAccelerationStructureKHR tlas, VkSampler point, VkImageView depth, VkImageView color, const void* pc, uint32_t width,
            uint32_t height) {
     State& S = st();

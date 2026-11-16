@@ -75,6 +75,11 @@ int main() {
     c.slot[1] = 900, c.slot[2] = 50, c.slot[3] = 7000;
     const std::string top = rb::programs_line({0x1111ull, 0x51b56e5cab37da1full, 0x3333ull}, c);
     CHECK("the top programs, most first, the water marked", top.find("0000000000003333 7000") < top.find("0000000000001111 900") && top.find("51b56e5cab37da1f 50 (water)") != std::string::npos);
+    c.w[rb::kCntSrc + rb::kSrcExact] = 11, c.w[rb::kCntSrc + rb::kSrcTexture] = 22, c.w[rb::kCntLightRays] = 33, c.w[rb::kCntLightHits] = 44;
+    const std::string hit_line = rb::status_line(rb::Size::kFull, 1707, 960, d, 1200, 1, c, true, 10.0f, true);
+    for (const char* word : {"11 residual exact", "22 the one texture", "33 shadow rays", "44 hits with a light"}) CHECK(word, hit_line.find(word) != std::string::npos);
+    CHECK("a line with no hit pass does not say hits", rb::status_line(rb::Size::kFull, 1707, 960, d, 1200, 1, c, true, 10.0f, false).find("residual exact") == std::string::npos);
+    CHECK("the words are apart", rb::kCntSrc + 8 <= rb::kOutcomeAt && rb::kCntLightHits < rb::kCntWords && rb::kCntLightRays > rb::kOutcomeAt + rb::kOutcomes - 1);
     CHECK("a traced line says the rays", rb::status_line(rb::Size::kHalf, 854, 480, d, 600, 1, c, true, 10.0f).find("ray queries") != std::string::npos);
 
     // the lookup's module, read by #727's linker: the five names, no gem sphere map, early tests asked for by the build that links it

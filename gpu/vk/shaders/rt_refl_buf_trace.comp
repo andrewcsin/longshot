@@ -15,8 +15,14 @@
 #ifdef FETCH
 #extension GL_EXT_ray_tracing_position_fetch : require   // (a hit's three corners: its own normal, to light it by)
 #endif
-#ifdef ALPHA
+#if defined(ALPHA) || defined(HIT)
 #extension GL_GOOGLE_include_directive : require
+#endif
+#ifdef HIT   // (the hit's colour from the game's textures, rt_refl_buf_hit.glsl, and the light grid's lights at the hit)
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_samplerless_texture_functions : require
 #endif
 // The reflection buffer's trace pass (vk_rt_refl_buf.cpp, rt_refl_buf_policy.h, docs/ray-tracing.md, Reflection buffer; ours, not #727's): at the start of a frame, over the requests the lit programs
 // stored in the frame before (rt_refl_buf_lookup.frag), the ray of each, with rt_refl_lookup.frag's own shading, into the buffer the lit programs read this frame.
@@ -80,6 +86,82 @@ layout(push_constant) uniform P {
 } pc;
 
 const uint kFlagMetal = 1u, kFlagNormal = 16u, kFlagValid = 128u;   // (rt_refl_buf_policy.h)
+shared uint s_count[16];   // (a workgroup's counters: 0 rays, 1 requests that took a neighbour's answer, 2 whose ray found nothing, 3 the lights' shadow rays, 4 hits with a light near; 8.. hits by where their colour came from)
+#ifdef HIT
+#ifdef ALPHA
+#define HB 12
+#else
+#define HB 10
+#endif
+layout(binding = HB + 2, std140) uniform HitExtra {
+    vec4 hit;      // (x: the hit's colour from the game's textures: 0 off, 1 on, 2 on without the one-texture guess; y: the most ops of a residual it runs; z: the texture's level bias; w: the bindless table's slots)
+    vec4 lights;   // (x: 1 = the light grid's lights at the hit; y: how many of them get a shadow ray, the heaviest first; z: the scale to the picture's units, rt_di_policy.h kInjectScale)
+    vec4 bias;     // (the lamp shadows' ray rules, vk_rt_show.h LampRules: x metres, y per metre from the camera, z per metre of the ray, w the most)
+    vec4 stop;     // (x: metres short of the lamp, y: share of the ray short of it, z: the longest ray)
+    uvec4 misc;    // (x: the rays' instance mask of the lamp shadows)
+} hx;
+#define RT_LIGHTS_SET 0
+#define RT_LIGHTS_BINDING (HB + 3)   // (the game's list: declared by rt_lights.glsl, not read here)
+#define RT_GRID_BINDING (HB + 4)
+#include "rt_lights.glsl"
+#include "rt_refl_buf_hit.glsl"
+
+const float kEmitterMargin = 0.1;    // (rt_show_policy.h kEmitterShadowMargin)
+const float kInvPi = 0.31830988618;  // (rt_di_policy.h kInvPi)
+/// rt_show_policy.h lamp_shown (no fairy: the game's lamps are not here)
+bool lamp_shown(uint type) { return type <= RT_LIGHT_SPHERE || type == RT_LIGHT_AREA; }
+/// 1 when nothing stands between the place and the lamp: rt_di_def.comp's lamp_visible, the Lamps picture's ray
+float lamp_visible(vec3 from, vec3 to, float stop_x) {
+    const vec3 d = to - from;
+    const float len = length(d);
+    if (!(len > 0.001) || !(len < 100000.0)) return 1.0;
+    const vec3 dir = d / len;
+    const float start = min(hx.bias.x + hx.bias.y * distance(from, rf.eye.xyz) + hx.bias.z * len, hx.bias.w);
+    const float end = min(len - stop_x - hx.stop.y * len, hx.stop.z);
+    if (!(end > start)) return 1.0;
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, rt_refl_tlas, RAYS | gl_RayFlagsTerminateOnFirstHitEXT, hx.misc.x, from, start, dir, end);
+    RT_PROCEED(q);
+    return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT ? 0.0 : 1.0;
+}
+/// The light of our world light grid at a hit's place: for each light of the cell the hit is in that reaches it (N.L > 0), the heaviest hx.lights.y get a shadow ray, the rest are left out
+/// (a leak through a wall is worse than a small light missing); the sum is rt_di_def.comp's diffuse term, incident * (N.L / pi) * visibility, in the picture's units (times kInjectScale)
+vec3 rt_buf_hit_lights(vec3 at, vec3 face) {
+    const uvec2 cell = rt_grid_cell(at);
+    const int rays_at_most = clamp(int(hx.lights.y), 0, 8);
+    if (cell.y == 0u || rays_at_most == 0) return vec3(0.0);
+    float top_w[8];
+    uint top_i[8];
+    int n_top = 0;
+    for (uint j = 0u; j < min(cell.y, 32u); j++) {
+        const uint li = rt_grid[cell.x + j];
+        const RtLight l = rt_grid_light(li);
+        if (!lamp_shown(l.type)) continue;
+        vec3 to_light;
+        const vec3 inc = rt_light_incident(l, at, to_light);
+        const float n_dot_l = dot(face, to_light);
+        if (!(n_dot_l > 0.0) || dot(inc, inc) <= 0.0) continue;
+        const float w = dot(inc, vec3(1.0 / 3.0)) * n_dot_l;
+        if (n_top == rays_at_most && w <= top_w[rays_at_most - 1]) continue;
+        int pos = n_top < rays_at_most ? n_top++ : rays_at_most - 1;
+        while (pos > 0 && top_w[pos - 1] < w) top_w[pos] = top_w[pos - 1], top_i[pos] = top_i[pos - 1], pos--;
+        top_w[pos] = w, top_i[pos] = li;
+    }
+    vec3 sum = vec3(0.0);
+    for (int a = 0; a < n_top; a++) {
+        const RtLight l = rt_grid_light(top_i[a]);
+        vec3 to_light;
+        const vec3 inc = rt_light_incident(l, at, to_light);
+        const bool ours = l.origin == RT_LIGHT_ORIGIN_EMITTER;
+        const float stop_x = ours && l.inv_radius > 0.0 ? max(hx.stop.x, max(1.0 / l.inv_radius, l.quad.y) + kEmitterMargin) : hx.stop.x;   // (rt_show_policy.h emitter_stop)
+        const float vis = lamp_visible(at + face * 0.01, l.position, stop_x);
+        if (hx.lights.w != 0.0) atomicAdd(s_count[3], 1u);
+        sum += inc * (dot(face, to_light) * kInvPi) * vis;
+    }
+    if (n_top > 0 && hx.lights.w != 0.0) atomicAdd(s_count[4], 1u);
+    return sum * hx.lights.z;
+}
+#endif
 
 // (interleaved gradient noise: a dither that the upscaler's own accumulation evens out)
 float rt_refl_noise(vec2 p, int frame) {
@@ -173,6 +255,11 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
     uint record = 0;
     vec3 face = -r;   // (the hit's own normal, facing the ray; without position fetch: taken to face the ray)
     vec2 on_picture = vec2(0.0);
+#ifdef HIT   // (ours, not #727's: where the top level's hit is, for its texture)
+    uint hit_instance = 0u, hit_prim = 0u;
+    vec2 hit_bary = vec2(0.0);
+    float hit_area = 0.0;
+#endif
     rayQueryEXT q;
     rayQueryInitializeEXT(q, rt_refl_tlas, RAYS, uint(rf.flags.y), o, 0.0, r, reach);
     RT_PROCEED(q);
@@ -180,12 +267,20 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
         t = rayQueryGetIntersectionTEXT(q, true);
         record = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true));
         kind = 1;
+#ifdef HIT
+        hit_instance = uint(rayQueryGetIntersectionInstanceIdEXT(q, true));
+        hit_prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
+        hit_bary = rayQueryGetIntersectionBarycentricsEXT(q, true);
+#endif
 #ifdef FETCH
         vec3 corner[3];
         rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, corner);
         const mat3 turn = mat3(rayQueryGetIntersectionObjectToWorldEXT(q, true));
         const vec3 cr = cross(turn * (corner[1] - corner[0]), turn * (corner[2] - corner[0]));
         if (dot(cr, cr) > 0.0) face = normalize(cr) * (dot(cr, r) > 0.0 ? -1.0 : 1.0);
+#ifdef HIT
+        hit_area = 0.5 * length(cr);
+#endif
 #endif
     }
     const bool kept = rf.sun_light.w != 0.0;
@@ -216,7 +311,14 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
         // (not on the kept picture: the instance's mean albedo, lit; a march's hit has no instance: the picture's own mean)
         vec3 flat_light;
         if (kind == 1) {
+#ifdef HIT   // (ours, not #727's: the game's own base colour at the hit where there is a record, the mean otherwise; the cone's width: the pixel's and the lobe's)
+            vec3 albedo = rt_refl_materials.m[min(record, 4095u)].rgb;
+            rt_refl_src = 7u;
+            if (hx.hit.x != 0.0)
+                albedo = rt_refl_hit_albedo(hit_instance, hit_prim, hit_bary, at, width + (distance(o, rf.eye.xyz) + t) / max(rf.march.w, 1.0), hit_area, albedo, rt_refl_src);
+#else
             const vec3 albedo = rt_refl_materials.m[min(record, 4095u)].rgb;
+#endif
             float sun = 0.0;
             if (rf.sun.w != 0.0) {
                 rayQueryEXT s;
@@ -244,6 +346,9 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
                 const float own = dot(flat_light, luma);
                 if (own > most) flat_light *= most / own;
             }
+#ifdef HIT   // (ours, not #727's: the lights of our world light grid at the hit, shadowed for the heaviest; after the bound, which is on the sun's and the ambient's light)
+            if (hx.lights.x != 0.0) flat_light += albedo * rt_buf_hit_lights(at, face);
+#endif
             // (its own light: the materials' second block, by the same record, where the scene has one (the buffer's length
             // says: 4096 records more); rgb in the albedo's scale, so lit by the same level; zero for a material not emissive)
             flat_light += own_light.rgb * rt_refl_level() * rf.near.z;
@@ -281,7 +386,6 @@ shared vec4 s_me[64];      // (x: the request's distance from the camera, y: its
 shared vec3 s_r[64];       // (its vector)
 shared vec4 s_found[64];   // (what its thread traced: rgb times the share, the share)
 shared vec2 s_kt[64];      // (the kind and the distance)
-shared uint s_count[4];    // (rays, requests that took a neighbour's answer, requests whose ray found nothing)
 
 void main() {
     const ivec2 t = ivec2(gl_GlobalInvocationID.xy);
@@ -289,7 +393,7 @@ void main() {
     const ivec2 pass_size = (pc.size + (pc.step - 1)) / pc.step;
     const bool inside = all(lessThan(t, pass_size));
     const ivec2 g = min(t * pc.step, pc.size - 1);   // (the pass's texel i is the scene's texel step * i)
-    if (lid < 4u) s_count[lid] = 0u;
+    if (lid < 16u) s_count[lid] = 0u;
     // the request
     bool valid = false;
     vec3 o = vec3(0.0), r = vec3(0.0, 1.0, 0.0), n = vec3(0.0, 1.0, 0.0);
@@ -345,6 +449,9 @@ void main() {
         if (rays == 1) {
             found = rt_refl_trace(start, r, rough, dither, kind, hit_t);
             found.rgb *= found.a;
+#ifdef HIT
+            if (pc.count != 0 && kind == 1 && rt_refl_src < 8u) atomicAdd(s_count[8u + rt_refl_src], 1u);
+#endif
             if (pc.count != 0) atomicAdd(s_count[0], 1u);
         } else {
             // (the cone's rays: a spiral over a disc across the vector, as wide as the roughness's lobe; each a mirror's)
@@ -358,6 +465,9 @@ void main() {
                 int ki;
                 float ti;
                 const vec4 f = rt_refl_trace(start, ri, rough * 0.7, dither, ki, ti);   // (each still a narrower cone: the rays are few)
+#ifdef HIT
+                if (pc.count != 0 && ki == 1 && rt_refl_src < 8u) atomicAdd(s_count[8u + rt_refl_src], 1u);
+#endif
                 found += vec4(f.rgb * f.a, f.a);
                 if (i == 0) kind = ki, hit_t = ti;
             }
@@ -400,5 +510,5 @@ void main() {
     }
     memoryBarrierShared();
     barrier();
-    if (pc.count != 0 && lid < 3u && s_count[lid] != 0u) atomicAdd(counts.c[5u + lid], s_count[lid]);
+    if (pc.count != 0 && lid < 16u && s_count[lid] != 0u) atomicAdd(counts.c[lid < 3u ? 5u + lid : lid == 3u ? 27u : lid == 4u ? 28u : lid], s_count[lid]);   // (words: 5 7 the rays, shared, found nothing; 27 28 the lights; 8 15 the hits by colour source)
 }

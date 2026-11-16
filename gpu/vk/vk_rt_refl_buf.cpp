@@ -28,9 +28,13 @@
 #include <utility>
 #include <vector>
 
+#include "rt_di_policy.h"   // (kInjectScale: the light grid's lights in the picture's units)
 #include "rt_refl_buf_policy.h"
 #include "rt_refl_spirv.h"
 #include "vk_gprof.h"   // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
+#include "vk_rt_bindless.h"   // (the game's textures a hit's colour is made of)
+#include "vk_rt_hitrec.h"     // (the records and the residuals: RX_VK_RT_HIT=1)
+#include "vk_rt_show.h"       // (LampRules: the shadow rays of the lights at a hit are the Lamps picture's)
 #include "vk_shader.h"
 #include "vk_texture.h"
 
@@ -40,6 +44,10 @@
 #include "shaders/rt_refl_buf_trace_alpha_fetch_comp_spv.h"
 #include "shaders/rt_refl_buf_trace_comp_spv.h"
 #include "shaders/rt_refl_buf_trace_full_comp_spv.h"
+#include "shaders/rt_refl_buf_trace_hit_alpha_comp_spv.h"
+#include "shaders/rt_refl_buf_trace_hit_alpha_fetch_comp_spv.h"
+#include "shaders/rt_refl_buf_trace_hit_comp_spv.h"
+#include "shaders/rt_refl_buf_trace_hit_full_comp_spv.h"
 
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
@@ -85,7 +93,12 @@ struct State {
     VkDescriptorSet set_none = VK_NULL_HANDLE, ring[kSets]{}, set_real = VK_NULL_HANDLE;
     uint32_t turn = 0;
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
-    Pipe count, trace;
+    Pipe count, trace, trace_hit;
+    VkBuffer hit_extra = VK_NULL_HANDLE;   // (the hit pass's block, a slot a frame in turn: rt_refl_buf_trace.comp HitExtra)
+    VmaAllocation hit_extra_memory = nullptr;
+    uint8_t* hit_extra_at = nullptr;
+    bool hit_told = false, hit_on_told = false, hit_traced = false, hit_traced_when_counted = false;
+    uint32_t hit_extra_slot = 0;
     VkBuffer extras = VK_NULL_HANDLE, counters = VK_NULL_HANDLE;
     VmaAllocation extras_memory = nullptr, counters_memory = nullptr;
     uint8_t* extras_at = nullptr;
@@ -213,7 +226,7 @@ void write_set(State& k, VkDescriptorSet set, const Image& req0, const Image& re
 }
 
 /// One compute pipeline with push descriptors and push constants, tried once (vk_rt_di_def.cpp make_pipe's way)
-bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, const std::vector<VkDescriptorType>& bindings, uint32_t push, const char* what) {
+bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, const std::vector<VkDescriptorType>& bindings, uint32_t push, const char* what, VkDescriptorSetLayout second = VK_NULL_HANDLE) {
     if (p.pipeline) return true;
     if (p.tried) return false;
     p.tried = true;
@@ -226,7 +239,8 @@ bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, const std::vector<Vk
     if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set) != VK_SUCCESS) return logf("vk: rt refl buffer: the %s's set layout was not made", what), false;
     const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, push};
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+    const VkDescriptorSetLayout sets[2] = {set, second};
+    pi.setLayoutCount = second ? 2 : 1, pi.pSetLayouts = sets, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &p.layout) != VK_SUCCESS) return logf("vk: rt refl buffer: the %s's layout was not made", what), false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     mi.codeSize = bytes, mi.pCode = code;
@@ -276,9 +290,10 @@ struct Writes {
         tlas = a, as.accelerationStructureCount = 1, as.pAccelerationStructures = &tlas;
         next(kStructure).pNext = &as;
     }
-    void run(VkCommandBuffer cmd, const Pipe& p, uint32_t width, uint32_t height, const void* push, uint32_t push_size) {
+    void run(VkCommandBuffer cmd, const Pipe& p, uint32_t width, uint32_t height, const void* push, uint32_t push_size, VkDescriptorSet second = VK_NULL_HANDLE) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, n, w);
+        if (second) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 1, 1, &second, 0, nullptr);
         vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push);
         vkCmdDispatch(cmd, (width + 7) / 8, (height + 7) / 8, 1);
     }
@@ -296,6 +311,24 @@ bool make_trace_pipe(State& k) {
     }
     if (scene_cuts() && scene_position_fetch()) return make_pipe(k.trace, RT_REFL_BUF_TRACE_FULL_COMP_SPV, sizeof RT_REFL_BUF_TRACE_FULL_COMP_SPV, b, push, "trace, micromaps and position fetch");
     return make_pipe(k.trace, RT_REFL_BUF_TRACE_COMP_SPV, sizeof RT_REFL_BUF_TRACE_COMP_SPV, b, push, "trace");
+}
+
+/// The trace pass's pipeline with the hit's colour and the lights (the same four builds, bindless table as set 1), made when first wanted: false when it cannot be (told once)
+bool make_hit_pipe(State& k) {
+    if (k.trace_hit.pipeline) return true;
+    if (k.trace_hit.tried) return false;
+    std::vector<VkDescriptorType> b = {kUniform, kStructure, kSampler, kSampler, kBuffer, kStorage, kStorage, kStorage, kStorage, kBuffer};
+    if (scene_alpha()) b.push_back(kBuffer), b.push_back(kBuffer);
+    for (VkDescriptorType t : {kBuffer, kBuffer, kUniform, kBuffer, kBuffer}) b.push_back(t);   // (the records, the residuals, the block, the lights' list and grid)
+    const VkDescriptorSetLayout bindless_layout = bindless::layout();
+    if (!bindless_layout) return k.trace_hit.tried = true, false;
+    const uint32_t push = 96;
+    if (scene_alpha()) {
+        if (scene_position_fetch()) return make_pipe(k.trace_hit, RT_REFL_BUF_TRACE_HIT_ALPHA_FETCH_COMP_SPV, sizeof RT_REFL_BUF_TRACE_HIT_ALPHA_FETCH_COMP_SPV, b, push, "trace with textured hits, cut-outs by their bits, position fetch", bindless_layout);
+        return make_pipe(k.trace_hit, RT_REFL_BUF_TRACE_HIT_ALPHA_COMP_SPV, sizeof RT_REFL_BUF_TRACE_HIT_ALPHA_COMP_SPV, b, push, "trace with textured hits, cut-outs by their bits", bindless_layout);
+    }
+    if (scene_cuts() && scene_position_fetch()) return make_pipe(k.trace_hit, RT_REFL_BUF_TRACE_HIT_FULL_COMP_SPV, sizeof RT_REFL_BUF_TRACE_HIT_FULL_COMP_SPV, b, push, "trace with textured hits, micromaps and position fetch", bindless_layout);
+    return make_pipe(k.trace_hit, RT_REFL_BUF_TRACE_HIT_COMP_SPV, sizeof RT_REFL_BUF_TRACE_HIT_COMP_SPV, b, push, "trace with textured hits", bindless_layout);
 }
 
 /// Everything that does not depend on the scene's size (k.mu held; outside a pass: the 1 x 1 images are cleared here)
@@ -333,6 +366,10 @@ bool make_once(VkCommandBuffer cmd, State& k, const Frame& f) {
     std::memset(k.counters_at, 0, kCountersBytes);
     if (!make_pipe(k.count, RT_REFL_BUF_COUNT_COMP_SPV, sizeof RT_REFL_BUF_COUNT_COMP_SPV, {kStorage, kStorage, kBuffer}, 8, "request counter")) return false;
     if (!make_trace_pipe(k)) return false;
+    at = nullptr;
+    if (!create_buffer(8 * 256, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, k.hit_extra, k.hit_extra_memory, &at) || !at) return false;
+    k.hit_extra_at = static_cast<uint8_t*>(at);
+    std::memset(k.hit_extra_at, 0, 8 * 256);
     const VkFormat formats[5] = {VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R8G8B8A8_UNORM};
     for (int i = 0; i < 5; i++)
         if (!make_image(cmd, k.none[i], formats[i], 1, 1)) return logf("vk: rt refl buffer: the 1 x 1 images were not made"), false;
@@ -384,7 +421,7 @@ void read_counts(State& k, uint64_t now) {
     invalidate_mapped(k.counters_memory, kCountersBytes);
     std::memcpy(k.counts.w, k.counters_at, sizeof k.counts.w);
     std::memcpy(k.counts.slot, k.counters_at + pol::kSlotAt * 4, sizeof k.counts.slot);
-    logf("%s", pol::status_line(size_step(), k.width, k.height, k.last_draws, k.sample_frame, static_cast<uint64_t>(k.width) * k.height, k.counts, k.traced_when_counted, k.live.vector_deg).c_str());
+    logf("%s", pol::status_line(size_step(), k.width, k.height, k.last_draws, k.sample_frame, static_cast<uint64_t>(k.width) * k.height, k.counts, k.traced_when_counted, k.live.vector_deg, k.hit_traced_when_counted).c_str());
     logf("%s", pol::programs_line(k.counted_keys, k.counts).c_str());
 }
 
@@ -423,6 +460,7 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
     const bool requests = k.req_frame && now - k.req_frame <= 2 && k.req_width == k.width && k.req_height == k.height;
     const bool counting = k.sample_frame && now > k.sample_frame && !k.counted && requests && now - k.sample_frame <= 2;
     bool traced = false;
+    k.hit_traced = false;
     full_barrier(cmd, "barrier (rt refl buffer: the requests, before they are read)");   // (the lit draws' stores of the frame before, what read the buffer then)
     // the counters: the frame after a sampled one counts that frame's requests and outcomes (they are still in the images: the clear is below)
     if (counting) {
@@ -450,7 +488,40 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
         const int div = pol::size_div(size_step());
         pc.size[0] = static_cast<int32_t>(k.width), pc.size[1] = static_cast<int32_t>(k.height), pc.step = div, pc.count = counting ? 1 : 0;
         pc.more[0] = 2.0f / (std::max(std::fabs(v.proj[5]), 1e-3f) * static_cast<float>(k.height));   // (a pixel's angle at the picture's middle)
-        GprofSpan timed(cmd, "rt refl buffer: rays");
+        // the hit's colour (RX_VK_RT_HIT=1 makes the records) and the grid's lights: the pipeline that has them, where the device and the scene can serve it and the switch says so
+        VkBuffer records = VK_NULL_HANDLE, resids = VK_NULL_HANDLE;
+        const bool want_hit = k.live.hit != 0 || k.live.hit_lights != 0;
+        bool hit_use = false;
+        Lights list{};
+        if (want_hit && hrec::wanted() && bindless::ready() && bindless::usable() && (records = hrec::table()) && (resids = hrec::resids()) && make_hit_pipe(k)) {
+            hit_use = true;
+            list = lights(cmd);   // (the frame's lamps and the grid, uploaded into cmd when they changed; it ends with a barrier)
+            if ((!list.buffer || !list.grid) && !dev.null_descriptor) hit_use = false;   // (no lights this frame and no null descriptors to bind in their place: the plain pass)
+        } else if (want_hit && !k.hit_told) {
+            k.hit_told = true;
+            logf("vk: rt refl buffer: the hit's colour from the game's textures and the grid's lights are not in this pass (%s): hits are lit flat from the instances' mean albedo",
+                 !hrec::wanted() ? "the instances' records are made only with RX_VK_RT_HIT=1" : !bindless::ready() ? bindless::missing() : !bindless::usable() ? "the bindless table is not ready yet" : !records || !resids ? "no records yet" : "its pipeline was not made");
+        }
+        if (hit_use && !k.hit_on_told) {
+            k.hit_on_told = true;
+            logf("vk: rt refl buffer: the trace pass takes a hit's colour from the game's textures (mode %d, at most %d ops, level bias %.1f; the table's %u slots) and the light grid's lights at the hit (%s: %d shadow rays, the heaviest first)",
+                 k.live.hit, k.live.hit_steps, static_cast<double>(k.live.hit_lod), bindless::capacity(), list.grid ? "on" : "no grid this frame", k.live.hit_rays);
+        }
+        if (hit_use) {
+            const LampRules rules = lamp_rules();
+            struct {
+                float hit[4], lights[4], bias[4], stop[4];
+                uint32_t misc[4];
+            } hx{};
+            hx.hit[0] = static_cast<float>(k.live.hit), hx.hit[1] = static_cast<float>(k.live.hit_steps), hx.hit[2] = k.live.hit_lod, hx.hit[3] = static_cast<float>(bindless::capacity());
+            hx.lights[0] = k.live.hit_lights && list.buffer && list.grid ? 1.0f : 0.0f, hx.lights[1] = static_cast<float>(k.live.hit_rays), hx.lights[2] = rt_di::kInjectScale, hx.lights[3] = counting ? 1.0f : 0.0f;
+            std::memcpy(hx.bias, rules.bias, sizeof hx.bias), std::memcpy(hx.stop, rules.stop, sizeof rules.stop);
+            hx.misc[0] = rules.mask;
+            k.hit_extra_slot = static_cast<uint32_t>(now % 8);
+            std::memcpy(k.hit_extra_at + static_cast<size_t>(k.hit_extra_slot) * 256, &hx, sizeof hx);
+            full_barrier(cmd, "barrier (rt refl buffer: the lights, before the pass)");
+        }
+        GprofSpan timed(cmd, hit_use ? "rt refl buffer: rays (textured hits, lights)" : "rt refl buffer: rays");
         Writes w;
         w.uniform_buffer(f.block, f.block_offset, f.block_range);
         w.structure(f.tlas);
@@ -460,10 +531,18 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
         w.stored(k.req0.view), w.stored(k.req1.view), w.stored(k.buf.view), w.stored(k.buf2.view);
         w.storage_buffer(k.counters, 0, kCountersBytes);
         if (scene_alpha()) w.storage_buffer(f.alpha_table), w.storage_buffer(f.alpha_bits);
-        w.run(cmd, k.trace, k.buf_width, k.buf_height, &pc, sizeof pc);
+        if (hit_use) {
+            w.storage_buffer(records), w.storage_buffer(resids);
+            w.uniform_buffer(k.hit_extra, static_cast<VkDeviceSize>(k.hit_extra_slot) * 256, 256);
+            w.storage_buffer(list.buffer), w.storage_buffer(list.grid);   // (null descriptors where there is none: the block says "no lights")
+            w.run(cmd, k.trace_hit, k.buf_width, k.buf_height, &pc, sizeof pc, bindless::set());
+        } else {
+            w.run(cmd, k.trace, k.buf_width, k.buf_height, &pc, sizeof pc);
+        }
+        k.hit_traced = hit_use;
         traced = true;
     }
-    if (counting) k.counted = true, k.count_frame = now, k.traced_when_counted = traced, k.counted_keys = k.slot_keys;
+    if (counting) k.counted = true, k.count_frame = now, k.traced_when_counted = traced, k.hit_traced_when_counted = k.hit_traced && traced, k.counted_keys = k.slot_keys;
     // the requests of this frame come: cleared (a pixel no lit fragment wrote is "no request"), and on a sampled frame the outcomes
     const bool sampled = pol::sampled(now, k.last_sample);
     full_barrier(cmd, "barrier (rt refl buffer: the buffer made, before the clear)");   // (the lit draws read the buffer; the clear is after what read the requests)

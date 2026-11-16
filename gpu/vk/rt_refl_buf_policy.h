@@ -190,7 +190,11 @@ constexpr uint32_t kCntRequests = 0,   // (requests: pixels that hold one)
                    kCntRays = 5,       // (ray queries the pass made: leaders and pixels that trace their own, a cone's rays each)
                    kCntTaken = 6,      // (requests that took their leader's answer: the quad sharing)
                    kCntMissed = 7,     // (requests whose ray found nothing)
+                   kCntSrc = 8,        // (8 .. 15: the hits lit flat, by where their colour came from, kSrc*)
+                   kCntLightRays = 27, kCntLightHits = 28,   // (the shadow rays of the grid's lights at hits, and the hits that had a light that reaches them)
                    kOutcomeAt = 16, kCntWords = 32;
+/// Where a flat-lit hit's colour came from (the hit branch's numbers): the counters' words kCntSrc + n
+constexpr uint32_t kSrcNone = 0, kSrcExact = 1, kSrcApprox = 2, kSrcTexture = 3, kSrcCard = 4, kSrcGround = 5, kSrcUnused = 6, kSrcOff = 7;
 /// Whether this frame is a sampled one: the first frame the buffer is made for, then every kSampleEvery
 inline bool sampled(uint64_t now, uint64_t last_sample) { return !last_sample || now % kSampleEvery == 0; }
 
@@ -229,7 +233,7 @@ struct Draws {
 };
 
 /// `vk: rt refl buffer: way buffer, trace <full|half> (<w>x<h>); draws a frame: ...; sampled frame <n>: ...`
-inline std::string status_line(Size size, uint32_t width, uint32_t height, const Draws& d, uint64_t sample_frame, uint64_t pixels, const Counts& c, bool traced, float vector_deg) {
+inline std::string status_line(Size size, uint32_t width, uint32_t height, const Draws& d, uint64_t sample_frame, uint64_t pixels, const Counts& c, bool traced, float vector_deg, bool hit = false) {
     char buf[1400];
     const auto o = [&](uint32_t k) { return static_cast<unsigned long long>(c.w[kOutcomeAt + k]); };
     std::snprintf(buf, sizeof buf,
@@ -245,6 +249,14 @@ inline std::string status_line(Size size, uint32_t width, uint32_t height, const
     std::string s = buf;
     if (traced) {
         std::snprintf(buf, sizeof buf, "; %u ray queries, %u requests took a neighbour's answer, %u found nothing", c.w[kCntRays], c.w[kCntTaken], c.w[kCntMissed]);
+        s += buf;
+    }
+    if (traced && hit) {
+        std::snprintf(buf, sizeof buf,
+                      "; hits lit flat by where their colour came from: %u residual exact, %u approximate, %u the one texture, %u mesh card, %u ground, %u record unusable, %u no record (the instance's mean albedo), %u switched off; "
+                      "grid lights: %u shadow rays, %u hits with a light that reaches them",
+                      c.w[kCntSrc + kSrcExact], c.w[kCntSrc + kSrcApprox], c.w[kCntSrc + kSrcTexture], c.w[kCntSrc + kSrcCard], c.w[kCntSrc + kSrcGround], c.w[kCntSrc + kSrcUnused], c.w[kCntSrc + kSrcNone],
+                      c.w[kCntSrc + kSrcOff], c.w[kCntLightRays], c.w[kCntLightHits]);
         s += buf;
     }
     return s;

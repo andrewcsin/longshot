@@ -77,7 +77,7 @@ DLSS_OK = "C:\\ngx" if os.name == "nt" else "/opt/ngx"   # (the fixture's own va
 
 # (the LONGSHOT_ names a shared file may set: the game's own, as host/ and gpu/ read them, but LONGSHOT_PREPARE_ONLY, which
 # --prepare-shaders sets; every other LONGSHOT_ name is the builder's, and an update the game starts passes its environment on)
-GAME_LONGSHOT = {"LONGSHOT_NO_AV1_NOTICE", "LONGSHOT_OCCLUSION_OFF"}
+GAME_LONGSHOT = {"LONGSHOT_NO_AV1_NOTICE"}
 
 
 def check_longshot_names(cc, main_c, tmp):
@@ -85,7 +85,7 @@ def check_longshot_names(cc, main_c, tmp):
     for folder in ("host", "gpu"):
         for f in (ROOT / folder).rglob("*"):
             if f.suffix in (".c", ".cpp", ".h") and "third_party" not in f.parts:
-                game.update(re.findall(r'getenv\("(LONGSHOT_[A-Z0-9_]+)"\)', f.read_text(encoding="utf-8", errors="replace")))
+                game.update(re.findall(r'\b(?:getenv|env_on)\("(LONGSHOT_[A-Z0-9_]+)"\)', f.read_text(encoding="utf-8", errors="replace")))
     builder = set()
     for folder in ("builder", "nx2", "scripts"):
         for f in (ROOT / folder).rglob("*"):

@@ -1193,11 +1193,10 @@ draw's light block and environment cube are read once a frame), the bit and two 
   The sum is **accumulated** in an RGBA32F running mean with its frame count (`cap` 1024 frames) and shown in the scene's colour for the covered pixels; every other pixel is left as the game drew it. Random numbers: the R2 sequence over
   the frames, each pixel at its own offset.
 - **A still camera.** The accumulation restarts as a whole when the camera moves (the view matrix, the eye, the projection's scales, without the jitter), the sun's direction or colour changes, the size changes, or `reset` is asked
-  for; and the picture shows only after the camera has stood `settle` (2) frames: while it moves the picture is the game's own with our other parts as today. **Moving things in a still view ghost** (a per-pixel reset by depth and
-  guide change is P6). One path a pixel a frame at the scene's size; the frame rate while it accumulates is low.
+  for; and the picture shows only after the camera has stood `settle` (2) frames: while it moves the picture is the game's own with our other parts as today. **Moving things in a still view** are handled by the per-pixel reset (below). One path a pixel a frame at the scene's size; the frame rate while it accumulates is low.
 - **What the status line counts for P1**: pixels written, rays (the sun's and the sky's), sky rays that met a surface, the frames accumulated, frames the picture was held back, the resets by cause.
 - **Switches**: `RX_VK_RT_PT=probe|sun|off`, `RX_VK_RT_PT_VIEW`, `_SUNGAIN`, `_SKY`, `_FACTOR` (0: measured), `_CALPCT`, `_SKYLEVEL`, `_CONE`, `_CAP`, `_SETTLE`, `_LOG`, `_SKYCOLOR=r,g,b`; and the control file `RX_VK_RT_PT_CTL`
-  (its words once a frame: `probe`, `sun`, `off`, `reset`, `view=`, `sungain=`, `sky=`, `factor=`, `calpct=`, `skylevel=`, `skycolor=`, `cone=`, `cap=`, `settle=`, `log=`). Profile spans (`RX_VK_PASS_TIMING=1`): `rt path: ...`.
+  (its words once a frame: `probe`, `sun`, `off`, `reset`, `view=`, `sungain=`, `sky=`, `factor=`, `calpct=`, `skylevel=`, `skycolor=`, `cone=`, `cap=`, `settle=`, `log=`, `movers=`, `movekeep=`, `moveluma=`, `movedist=`). Profile spans (`RX_VK_PASS_TIMING=1`): `rt path: ...`.
 - **P2: the lights** (`lights=1`, the default; `RX_VK_RT_PT_LIGHTS`, `_CANDS`, `_LIGHTGAIN`): the grid's lights of the cell a pixel's place is in (the lights we make from glowing materials: lanterns' glass, window panes) and the
   game's lamp list (up to 64: torches, the fairy) are the candidates of a **reservoir** (resampled importance sampling): `cands` (4) candidates are drawn uniformly from the cell's lights and the list, each weighed by its unshadowed
   contribution `luma(incident) * N.L * unit`, one is kept (weighted reservoir sampling, no reuse between frames: the accumulation does that), its shadow ray is traced (the Lamps picture's: its start, stop and mask), and its diffuse
@@ -1222,8 +1221,15 @@ draw's light block and environment cube are read once a frame), the bit and two 
   ground is lit by what the sun lights. **Rays a pixel a frame: 5** (the sun's, one light's, the bounce ray, the hit's sun and the hit's light), plus the hit's colour's reads. A hit's radiance is held at 32 (a fire fly's cap). The hit
   path needs the records, the residuals and the bindless table: **every object is checked before it is taken**, and anything missing makes the bounce use the mean albedo (said once, again when the reason changes; the status line says
   which). `bounce=0` is P2's pass.
+- **The per-pixel reset** (`movers=1`, the default; `RX_VK_RT_PT_MOVERS`, `_MOVEKEEP`, `_MOVELUMA`, `_MOVEDIST`): the accumulation image is three planes wide: the mean and its count, then at +width the surface the history
+  belongs to (the distance to the eye, the normal's x and y, the albedo's luminance) and at +2 width a restart flag and the game's own lit luminance. A pixel whose distance changed by more than `movedist` (1 %), whose
+  normal moved by more than 0.2 or whose albedo's luminance changed by more than 0.12 **restarts at once** (a hard reset: its history is of another surface, so keeping any of it would be the smear). That covers a mover's
+  own pixels and the background it uncovers (the background's pixel changes its distance). Two softer cuts keep at most `movekeep` (8) frames: a pixel with a restart flag among its four neighbours three texels away
+  from the frame before (the mover's edge, where its bounce light and soft contact shade fall), and a pixel whose **game colour's luminance** changed by more than `moveluma` (35 %, against at least 0.05): the game's own
+  shadow of a mover moving over still ground. The cost is noise on those pixels for a few frames instead of a ghost; the still world keeps its accumulation. The status line counts the three: pixels restarted, cut short beside
+  one, cut short by the game's colour. The neighbours' flags are read as the pass writes them (no ordering between pixels), which only moves a cut one frame.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
-  per-pixel resets, any filter, the menu row.
+  any filter, the menu row.
 
 ## Census
 

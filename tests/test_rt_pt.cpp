@@ -34,6 +34,8 @@ int main() {
     CHECK("the sky colour and the view", pt::live_word(l, "skycolor=0.1,0.2,0.3") && l.sky_color[1] == 0.2f && pt::live_word(l, "view=ratio") && l.view == pt::View::kRatio);
     CHECK("the lights' words", pt::live_word(l, "lights=0") && !l.lights && pt::live_word(l, "lights=1") && l.lights && pt::live_word(l, "cands=99") && l.cands == 8 && pt::live_word(l, "cands=0") && l.cands == 1 &&
                                    pt::live_word(l, "lightgain=3") && l.light_gain == 3.0f);
+    CHECK("the per-pixel reset is on, with its words", l.movers && l.move_keep == 8 && pt::live_word(l, "movers=0") && !l.movers && pt::live_word(l, "movekeep=99999") && l.move_keep == 1024 &&
+                                                          pt::live_word(l, "moveluma=0.5") && l.move_luma == 0.5f && pt::live_word(l, "movedist=7") && l.move_dist == 0.01f);
     CHECK("the bounce's words", pt::live_word(l, "bounce=1") && l.bounce && pt::live_word(l, "bouncegain=2") && l.bounce_gain == 2.0f && pt::live_word(l, "bounceamb=0.5") && l.bounce_ambient == 0.5f &&
                                     pt::live_word(l, "hit=2") && l.hit == 2 && pt::live_word(l, "hitsteps=500") && l.hit_steps == 128 && pt::live_word(l, "hitlod=-9") && l.hit_lod == 0.0f);
     CHECK("reset is a request", pt::live_word(l, "reset") && l.reset);

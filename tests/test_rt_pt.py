@@ -65,11 +65,11 @@ def main():
     need("const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;" in main_cs and "kLo = -16.0f, kStep = 0.25f, kLitMin = 0.3f;" in policy and "kLumaScale = 8.0f, kLumaMax = 16.0f;" in policy,
          "the bins' range, the lit threshold and the luminance's fixed point")
     need("const float kLo = -16.0, kStep = 0.25, kAverage = 0.9;" in median and "kAverage = 0.9f" in policy and "exp2(kAverage * log2(factor) + (1.0 - kAverage) * log2(measured))" in median, "the median pass's average is the policy's")
-    need("kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u;" in main_cs and
+    need("kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u;" in main_cs and
          "kCntFar3 = 14u, kCntFar4 = 15u" in main_cs, "the pass's counters' words")
-    need("kCntLightRays = 20," in policy and "kCntGameLuma = 27, kCntGameN = 28," in policy and "kCntHitRecord = 29, kCntHitTexture = 30, kCntHitMean = 31," in policy and "kAmbHistAt = kHistAt + kClasses * kBins" in policy and "kCntWords == 608" in policy, "the policy's P2 words")
+    need("kCntLightRays = 20," in policy and "kCntGameLuma = 27, kCntGameN = 28," in policy and "kCntHitRecord = 29, kCntHitTexture = 30, kCntHitMean = 31," in policy and "kAmbHistAt = kHistAt + kClasses * kBins" in policy and "kCntWords == 611" in policy, "the policy's P2 words")
     for text in ("kCntPixels = 0,", "kCntSky,", "kCntNone,", "kCntShading,", "kCntFull,", "kCntClass0, kCntClass1, kCntClass2, kCntClass3,", "kCntLit,", "kCntShadowed,", "kCntWritten,", "kCntPaths,", "kCntSkyHit,",
-                 "kCntFogBefore = 16", "kHistAt = 32,", "kCntWords = kCubeHistAt + kBins,"):
+                 "kCntFogBefore = 16", "kHistAt = 32,", "kCntMoved = kCubeHistAt + kBins,"):
         need(text in policy, "the policy's words: " + text)
     need("const uint kHistAt = 32u, kCntLit = 9u;" in median and "uint c[640]" in main_cs and "uint c[640]" in median and "uint c[640]" in luma and "kCountersBytes = 640 * 4" in host, "the median pass and the counters' size")
     need("cover = 6, cls = 3" in main_cs and "cover = 5, cls = 2" in main_cs and "cover = 4, cls = 1" in main_cs and "cover = 3, cls = 0" in main_cs and "(flags & 20u) == 0u" in main_cs,
@@ -83,9 +83,9 @@ def main():
 
     # 2. the block and the writes
     block = main_cs[main_cs.index("uniform PtFrame {"):main_cs.index("} pt;")]
-    need(block.count("mat4") == 1 and block.count("vec4") == 13 and block.count("ivec4") == 3, "the pass's block: a matrix, ten vectors, three integer vectors (272 bytes)")
-    need("static_assert(sizeof(Frame) == 272" in host and "float inv_view_proj[16];" in function(host, "struct Frame {") and "float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];" in function(host, "struct Frame {") and
-         "int32_t size[4], frame[4];" in function(host, "struct Frame {") and "float bias[4], stop[4], lunit[4];" in function(host, "struct Frame {") and "int32_t lights[4];" in function(host, "struct Frame {") and "float hit[4], bounce[4];" in function(host, "struct Frame {"), "the host's block is the shader's")
+    need(block.count("mat4") == 1 and block.count("vec4") == 14 and block.count("ivec4") == 3, "the pass's block: a matrix, eleven vectors, three integer vectors (288 bytes)")
+    need("static_assert(sizeof(Frame) == 288" in host and "float inv_view_proj[16];" in function(host, "struct Frame {") and "float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];" in function(host, "struct Frame {") and
+         "int32_t size[4], frame[4];" in function(host, "struct Frame {") and "float bias[4], stop[4], lunit[4];" in function(host, "struct Frame {") and "int32_t lights[4];" in function(host, "struct Frame {") and "float hit[4], bounce[4], mover[4];" in function(host, "struct Frame {"), "the host's block is the shader's")
     need("kMaxWrites = 24, kMaxBuffers = 16" in host and "bool overflow = false;" in host and "if (w.overflow) return;" in function(host, "void run(") and "if (!w.overflow)" in host, "a push past the writes' arrays is refused")
     # (the main pass: 11 writes, 13 with the cut-outs' tables; buffers 3 + 2; both under the arrays)
     pushed = function(host, "void at_fog(")

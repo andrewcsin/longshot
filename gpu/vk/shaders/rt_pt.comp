@@ -50,7 +50,7 @@ layout(binding = 2) uniform sampler2D guide_normal;     // (RGBA16F: the shading
 layout(binding = 3) uniform sampler2D guide_albedo;     // (RGBA8: the diffuse albedo)
 layout(binding = 4) uniform sampler2D guide_specular;   // (RGBA8: F0; the flags byte over 255: rt_guide_policy.h kFlag*)
 layout(binding = 5, r11f_g11f_b10f) uniform image2D scene;   // (the scene's colour: read and written by the invocation of its pixel alone)
-layout(binding = 6, rgba32f) uniform image2D accum;     // (the running mean's rgb and the frames it holds)
+layout(binding = 6, rgba32f) uniform image2D accum;     // (three planes of the scene's width: the running mean's rgb and the frames it holds; at +width the surface it holds (distance, normal x y, albedo's luminance); at +2 width (a restart's flag, the game's luminance))
 layout(binding = 7, std430) buffer Counts { uint c[640]; } counts;      // (this frame's slot: rt_pt_policy.h kCnt*, then the histograms from kHistAt)
 layout(binding = 8, std430) readonly buffer Calib { float v[16]; } calib;   // (v[0]: the factor the median pass measured)
 layout(binding = 9) uniform samplerCube sky_cube;       // (the game's environment cube, or a 1 x 1 stand-in: flags.z bit 0 says which)
@@ -69,6 +69,7 @@ layout(binding = 10, std140, row_major) uniform PtFrame {
     ivec4 lights;         // (x: the reservoir's candidates, 0 no lights; y: bit 0 a grid, bit 1 the game's list; z: the lamp shadows' rays' instance mask; w: the game's lamps)
     vec4 hit;             // (P3: x the hit's colour from the game's textures, 0 off, 1 on, 2 on without the one-texture guess; y the most ops of a residual; z the texture's level bias; w the table's slots)
     vec4 bounce;          // (P3: x bounces, 0 none; y the angle of a pixel at the picture's middle, radians; z the ray's reach; w the instances' mean albedo's scale)
+    vec4 mover;           // (the per-pixel reset: x on; y the frames a cut-short history keeps; z the change of the game's luminance, as a share, that cuts it short; w the change of the distance, as a share, that is another surface)
 } pt;
 #define RT_LIGHTS_SET 0
 #define RT_LIGHTS_BINDING 11   // (the game's list)
@@ -98,7 +99,7 @@ layout(binding = 15, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bi
 const int kBins = 96, kClasses = 4;
 const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;
 const uint kCntPixels = 0u, kCntSky = 1u, kCntNone = 2u, kCntShading = 3u, kCntFull = 4u, kCntClass0 = 5u, kCntLit = 9u, kCntShadowed = 10u, kCntWritten = 11u, kCntPaths = 12u, kCntSkyHit = 13u, kCntFar3 = 14u, kCntFar4 = 15u,
-                kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u;
+                kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u;
 const float kPi = 3.14159265359;
 const uint kMaskSun = 0x9fu;   // (the sun's and the sky's rays' instance mask: the inline reflection's sun ray's, rt_refl_lookup.frag)
 
@@ -482,7 +483,31 @@ void main() {
                         }
                         if (!any(isnan(colour)) && !any(isinf(colour))) {
                             const vec4 old = imageLoad(accum, g);
-                            const uint n = pt.frame.x == 0 || old.a <= 0.0 ? 0u : uint(old.a + 0.5);
+                            uint n = pt.frame.x == 0 || old.a <= 0.0 ? 0u : uint(old.a + 0.5);
+                            if (pt.mover.x > 0.0) {
+                                // the per-pixel reset: what the pixel shows now against what its history was of
+                                const ivec2 plane_a = g + ivec2(pt.size.x, 0), plane_b = g + ivec2(2 * pt.size.x, 0);
+                                const vec4 was = imageLoad(accum, plane_a), then = imageLoad(accum, plane_b);
+                                const float game_now = luma(imageLoad(scene, g).rgb), albedo_now = luma(albedo);
+                                bool restart = false;
+                                if (n > 0u) {
+                                    restart = was.x <= 0.0 || abs(dist - was.x) > pt.mover.w * dist || length(N.xy - was.yz) > 0.2 || abs(albedo_now - was.w) > 0.12;
+                                    if (restart) {
+                                        n = 0u;
+                                        atomicAdd(counts.c[kCntMoved], 1u);
+                                    } else {
+                                        const ivec2 hi = pt.size.xy - 1;
+                                        const int bx = 2 * pt.size.x;
+                                        const bool next = imageLoad(accum, ivec2(bx + clamp(g.x + 3, 0, hi.x), g.y)).x > 0.5 || imageLoad(accum, ivec2(bx + clamp(g.x - 3, 0, hi.x), g.y)).x > 0.5 ||
+                                                          imageLoad(accum, ivec2(bx + g.x, clamp(g.y + 3, 0, hi.y))).x > 0.5 || imageLoad(accum, ivec2(bx + g.x, clamp(g.y - 3, 0, hi.y))).x > 0.5;
+                                        const bool changed = then.y > 0.0 && abs(game_now - then.y) > pt.mover.z * max(then.y, 0.05);
+                                        if (next && n > uint(pt.mover.y)) n = uint(pt.mover.y), atomicAdd(counts.c[kCntNear], 1u);
+                                        else if (changed && n > uint(pt.mover.y)) n = uint(pt.mover.y), atomicAdd(counts.c[kCntLumaShort], 1u);
+                                    }
+                                }
+                                imageStore(accum, plane_a, vec4(dist, N.xy, albedo_now));
+                                imageStore(accum, plane_b, vec4(restart ? 1.0 : 0.0, game_now, 0.0, 0.0));
+                            }
                             const uint n_new = min(n + 1u, uint(pt.frame.y));
                             const vec3 mean = n == 0u ? colour : mix(old.rgb, colour, 1.0 / float(n_new));
                             imageStore(accum, g, vec4(mean, float(n_new)));

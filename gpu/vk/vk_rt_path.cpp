@@ -144,10 +144,10 @@ struct Frame {
     int32_t size[4], frame[4];
     float bias[4], stop[4], lunit[4];
     int32_t lights[4];
-    float hit[4], bounce[4];
+    float hit[4], bounce[4], mover[4];
 };
 static_assert(sizeof(Frame) <= kFrameBytes);
-static_assert(sizeof(Frame) == 272, "rt_pt.comp's block");
+static_assert(sizeof(Frame) == 288, "rt_pt.comp's block");
 
 struct State {
     std::mutex mu;
@@ -167,7 +167,7 @@ struct State {
     uint8_t* frames_at = nullptr;
     Image dummy_cube;       // (1 x 1, six faces: stands in for the game's cube)
     VkImageView dummy_cube_view = VK_NULL_HANDLE;
-    Image accum;            // (RGBA32F, the scene's size)
+    Image accum;            // (RGBA32F, three times the scene's width: the mean, the surface it holds, the restart flags)
     uint32_t width = 0, height = 0;
     std::vector<std::pair<Image, uint64_t>> dead;
     // views of the game's textures, kept by the image's handle: all go when any texture does
@@ -401,12 +401,12 @@ bool make_sized(VkCommandBuffer cmd, State& k, uint32_t width, uint32_t height) 
     if (k.width == width && k.height == height && k.accum.image) return true;
     let_go(k, k.accum);
     k.width = k.height = 0;
-    if (!make_image(cmd, k.accum, VK_FORMAT_R32G32B32A32_SFLOAT, width, height, 1, false)) {
+    if (!make_image(cmd, k.accum, VK_FORMAT_R32G32B32A32_SFLOAT, 3 * width, height, 1, false)) {
         let_go(k, k.accum);
         return logf("vk: rt path: the accumulation image was not made (%ux%u)", width, height), false;
     }
     k.width = width, k.height = height, k.need_clear = true;
-    logf("vk: rt path: the accumulation image for a scene of %ux%u (RGBA32F: the running mean and the frames it holds)", width, height);
+    logf("vk: rt path: the accumulation image for a scene of %ux%u (RGBA32F, three planes wide: the running mean and the frames it holds, the surface it holds, the restart flags)", width, height);
     return true;
 }
 
@@ -475,7 +475,7 @@ void read_log(State& k, uint64_t now) {
     s.sun_known = k.light.known && k.sun_dir_known;
     for (int i = 0; i < 3; i++) s.sun_colour[i] = k.light.sun[i], s.ambient[i] = k.light.sky[i], s.ground[i] = k.light.ground[i];
     s.ambient_scale = k.light.ambient_scale, s.lights = k.live.lights, s.cands = k.live.cands, s.game_lamps = k.game_lamps, s.grid_lights = k.grid_lights, s.di_aside = k.di_aside, s.grid = k.lights_grid, s.list = k.lights_list;
-    s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.movers = k.live.movers, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -672,6 +672,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         fr.lights[0] = k.live.lights && (have_list || have_grid) ? k.live.cands : 0, fr.lights[1] = (have_grid ? 1 : 0) | (have_list ? 2 : 0), fr.lights[2] = static_cast<int32_t>(rules.mask), fr.lights[3] = static_cast<int32_t>(list.count);
         fr.hit[0] = use_hit ? static_cast<float>(k.live.hit) : 0.0f, fr.hit[1] = static_cast<float>(k.live.hit_steps), fr.hit[2] = k.live.hit_lod, fr.hit[3] = static_cast<float>(bindless::capacity());
         fr.bounce[0] = use_bounce ? 1.0f : 0.0f, fr.bounce[1] = 2.0f / (std::max(std::fabs(v.proj[5]), 1e-3f) * static_cast<float>(v.height)), fr.bounce[2] = 300.0f, fr.bounce[3] = 1.0f;
+        fr.mover[0] = k.live.movers ? 1.0f : 0.0f, fr.mover[1] = static_cast<float>(k.live.move_keep), fr.mover[2] = k.live.move_luma, fr.mover[3] = k.live.move_dist;
         fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = k.live.cap, fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
         const uint32_t fslot = static_cast<uint32_t>(now % kFrameSlots);
         std::memcpy(k.frames_at + static_cast<size_t>(fslot) * kFrameBytes, &fr, sizeof fr);

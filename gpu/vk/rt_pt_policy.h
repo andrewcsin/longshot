@@ -65,6 +65,11 @@ struct Live {
     int hit = 1;               // (the hit's colour from the game's textures: 0 off, 1 on, 2 on without the one-texture guess; needs RX_VK_RT_HIT=1)
     int hit_steps = 128;
     float hit_lod = 0.0f;
+    // the per-pixel reset: a pixel whose surface changed against the accumulated one starts again
+    bool movers = true;        // (on: a pixel whose distance, normal or albedo changed restarts; its neighbours and a pixel whose game colour changed keep a short history)
+    int move_keep = 8;         // (frames a neighbour of a mover, or a pixel whose game colour changed, keeps at most)
+    float move_luma = 0.35f;   // (the change of the game's own lit luma, as a share, that shortens a pixel's history)
+    float move_dist = 0.01f;   // (the change of the distance to the eye, as a share, that is another surface)
 };
 /// Whole-line word parser shared by the environment and the control file: name=value
 inline bool live_word(Live& l, const char* w) {
@@ -100,6 +105,10 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("hit"))) l.hit = std::min(std::max(std::atoi(v), 0), 2);
     else if ((v = value("hitsteps"))) l.hit_steps = std::min(std::max(std::atoi(v), 0), 128);
     else if ((v = value("hitlod"))) l.hit_lod = num(v, -4.0f, 8.0f, l.hit_lod);
+    else if ((v = value("movers"))) l.movers = std::atoi(v) != 0;
+    else if ((v = value("movekeep"))) l.move_keep = std::min(std::max(std::atoi(v), 1), 1024);
+    else if ((v = value("moveluma"))) l.move_luma = num(v, 0.01f, 100.0f, l.move_luma);
+    else if ((v = value("movedist"))) l.move_dist = num(v, 0.0001f, 1.0f, l.move_dist);
     else if ((v = value("cap"))) l.cap = std::min(std::max(std::atoi(v), 1), 65535);
     else if ((v = value("settle"))) l.settle = std::min(std::max(std::atoi(v), 0), 600);
     else if ((v = value("log"))) l.log_frames = std::min(std::max(std::atoi(v), 0), 100000);
@@ -114,7 +123,8 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_CALPCT", "calpct"},   {"RX_VK_RT_PT_SKYLEVEL", "skylevel"}, {"RX_VK_RT_PT_CONE", "cone"}, {"RX_VK_RT_PT_CAP", "cap"},
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
-                                                                  {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"}};
+                                                                  {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
+                                                                  {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
         if (!e || !*e) continue;
@@ -227,9 +237,12 @@ enum : uint32_t {
     kHistAt = 32,     // (kClasses x kBins words)
     kAmbHistAt = kHistAt + kClasses * kBins,   // (kBins words: on pixels the sun does not light, log2 of the game's lit luminance over the guide's albedo luminance: the irradiance over pi the game's ambient implies, in the picture's units)
     kCubeHistAt = kAmbHistAt + kBins,          // (kBins words: on the same pixels, log2 of the cube's luminance along the normal at the blurriest level, decoded: what the sky gives a lit program's diffuse lookup)
-    kCntWords = kCubeHistAt + kBins,
+    kCntMoved = kCubeHistAt + kBins,           // (the per-pixel reset: pixels whose distance, normal or albedo changed against the accumulated ones: restarted)
+    kCntNear,                                  // (pixels next to one that restarted a frame before: their history cut short)
+    kCntLumaShort,                             // (pixels whose game colour's luminance changed: their history cut short)
+    kCntWords,
 };
-static_assert(kCntWords == 608 && kCntWords <= 640, "the counters' words");
+static_assert(kCntMoved == 608 && kCntWords == 611 && kCntWords <= 640, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -272,7 +285,7 @@ struct Snapshot {
     int cands = 0;
     uint32_t game_lamps = 0, grid_lights = 0, di_aside = 0;   // (the game's lamps in the list, the grid's lights, the frames the lantern pass stood aside)
     bool grid = false, list = false;
-    bool bounce = false, hit_pipe = false;
+    bool bounce = false, hit_pipe = false, movers = false;
     const char* hit_why = "";
 };
 inline double mean_luma(const Counts& c, uint32_t sum_at, uint32_t n_at) { return c.w[n_at] ? static_cast<double>(c.w[sum_at]) / kLumaScale / c.w[n_at] : 0.0; }
@@ -308,6 +321,11 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       s.lights ? "on" : "off", s.cands, s.game_lamps, s.list ? "" : " (no list)", s.grid_lights, s.grid ? "" : " (no grid)", c.w[kCntLightPicks], c.w[kCntLightNone], c.w[kCntLightRays], c.w[kCntEmissive],
                       s.di_aside, s.bounce ? "on" : "off", s.bounce ? (s.hit_pipe ? ", hits by the game's textures" : (std::string(", hits by the mean albedo (") + s.hit_why + ")").c_str()) : "", c.w[kCntBounceHit],
                       c.w[kCntBounceSun], c.w[kCntBounceLight], c.w[kCntHitRecord], c.w[kCntHitTexture], c.w[kCntHitMean]);
+    at = static_cast<int>(std::strlen(buf));
+    if (at > 0 && static_cast<size_t>(at) < sizeof buf)
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "; per-pixel reset %s: %u pixels restarted by a changed distance, normal or albedo, %u cut short beside one that restarted, %u cut short by a change of the game's own colour",
+                      s.movers ? "on" : "off", c.w[kCntMoved], c.w[kCntNear], c.w[kCntLumaShort]);
     return buf;
 }
 

@@ -25,11 +25,13 @@ neither supplies the Worker's download metadata. Project URLs and the canonical
 The front page's hero follows its design: a full-width sky with the Longshot wordmark, the intro, Get started and
 Contribute, clouds, and a row of beans in the grass with the team credit and a Discord link. The site header sits on
 it with the design's links in the middle (Get started, Help, Updates, About) and keeps site search and the light/dark
-control; it scrolls away with the hero. The hero's art is SVG in `../assets/branding/hero/`, set in the design's
-1000-unit space (`LongshotHero.astro`): the clouds and beans keep to the window's edges as it widens, and on narrow
-windows the two groups of beans share the width. The number of beans follows the window's width, leaving the middle
-to the team credit. In the dark theme the sky, clouds and grass take night colours (the clouds and grass are drawn as
-masks, so their drawings' own colour doesn't matter). Other pages keep the normal header.
+control; it scrolls away with the hero. The hero's art is in `../assets/branding/hero/`, set in the design's 1000-unit
+space (`LongshotHero.astro`): the clouds and beans keep to the window's edges as it widens, and on narrow windows the
+two groups of beans share the width. The number of beans follows the window's width, leaving the middle to the team
+credit. The beans are 14 AI-made stickers (`hero/beans/`), placed as in a mockup at 1535 px wide, standing in for the
+hand-drawn bean (`hero/bean.svg`) until it is finished. In the dark theme the sky, clouds and grass take night colours
+(the clouds and grass are drawn as masks, so their drawings' own colour doesn't matter). Other pages keep the normal
+header.
 
 At narrower widths splash pages use a Menu disclosure, including a no-JavaScript
 fallback. Documentation pages use one Starlight navigation drawer, with Home and
@@ -47,10 +49,9 @@ four feature cards keep the next steps close. The progress board collapses secon
 filters on mobile and keeps the active filter summary visible when closed.
 
 Headings use Faculty Glyphic (one weight, 400) and everything else Inter (variable weight, upright and italic), with
-the system's own sans-serif until it loads; code stays monospace. Both are self-hosted, Latin and Latin Extended,
-each subset loaded only when a page uses it. Their
-provenance and licences are in `src/assets/fonts/` and `public/fonts/`. No external font service or game-extracted
-fonts are used.
+the system's own sans-serif until it loads; code stays monospace. Both are self-hosted, Latin and Latin Extended, each
+subset loaded only when a page uses it. Their provenance and licences are in `src/assets/fonts/` and `public/fonts/`.
+No external font service or game-extracted fonts are used.
 
 ## Team page
 

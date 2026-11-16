@@ -17,8 +17,10 @@ export const repositoryAssets = {
   ...Object.fromEntries(['longshot.png', 'teary-elf-bean.png', 'grappling-hook-bean.png', 'glowing-fairy-bean.png',
     'magicbean-green.png', 'magicbean-red.png', 'magicbean-blue.png', 'magicbean-team-logo.webp', 'PROVENANCE.txt']
     .map((name) => [`assets/branding/${name}`, `branding/${name}`])),
-  // The front page's hero: its wordmark, clouds, beans and grass.
+  // The front page's hero: its wordmark, clouds and beans (the grass is drawn inline).
   ...Object.fromEntries(['longshot-wordmark.svg', 'cloud.svg'].map((name) => [`assets/branding/hero/${name}`, `branding/hero/${name}`])),
+  ...Object.fromEntries(['duck', 'goat', 'dumpling', 'hacker', 'grappling-hook', 'bibi', 'police', 'red-hook', 'chef', 'bottle',
+    'castle', 'bomb-king', 'fairy', 'frog-wizard'].map((name) => [`assets/branding/hero/beans/${name}.png`, `branding/hero/beans/${name}.png`])),
 };
 
 export function repoAssets(): AstroIntegration {

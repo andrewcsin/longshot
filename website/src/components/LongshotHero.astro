@@ -5,50 +5,40 @@ import DefaultHero from '@astrojs/starlight/components/Hero.astro';
 const isHome = Astro.url.pathname === '/';
 const art = (name: string) => `/branding/hero/${name}.svg`;
 
-// One bean, as drawn (../assets/branding/hero/bean.svg): its body, and its face (everything drawn after the outline).
-// Every bean in the row is this one in its own colour, size and tilt. The body's outline is drawn outside it, as in
-// the drawing (there, a stroke masked to the outside; here, the stroke painted under the fill).
-const beanSvg = readFileSync(path.resolve('../assets/branding/hero/bean.svg'), 'utf8');
-const beanBody = beanSvg.match(/<defs>\s*<path [^>]*\sd="([^"]+)"/)![1];
-const beanFace = beanSvg.slice(beanSvg.indexOf('</mask>') + 7, beanSvg.indexOf('<defs>')).replace(/<path [^>]*mask=[^>]*\/>/, '').trim();
-const BODY = { left: 25.8, right: 123.5, top: 4.4 }; // the body's extent in the drawing's 154 x 207
-const SINK = 8; // a little lower than in the design, so the feet stay in the grass
-type Bean = { slot: number; top: number; w: number; color: string; tilt: number };
-// Each side is a row of slots from the window's edge inward, in the design's units: a slot is the space a bean takes
-// (its body sits at the slot's outer side), top is from the top of the hero's ground, w is the body's width. The
-// first beans are the design's; the rest carry on the pattern, for wider windows. A row stops short of the middle
-// (see .beans), and a bean that doesn't fit wraps to a line that isn't shown, so the number of beans follows the
-// window's width and the team credit keeps its space. The left beans are mirrored, so every bean faces the middle.
-const colors = ['#f37678', '#ffa95e', '#c97bf6', '#d0c658', '#f880e2', '#0babfb', '#7199ff', '#d09858', '#35e4f0', '#26de48', '#9ed058'];
-const more = (first: number, step: number): Bean[] => Array.from({ length: 20 }, (_, i) => {
-  const w = [62, 58, 65, 60, 63, 57, 66][i % 7];
-  return { slot: w + [4, 1, 6, 2, 3, 0, 5][i % 7], top: [8, 14, 3, 18, 6, 12, 1][i % 7], w,
-    color: colors[(first + i * step + 11 * 20) % 11], tilt: [3, -4, 2, -2, 5, -3, 4][i % 7] };
-});
-const rows = {
+// The beans: AI-made stickers (../assets/branding/hero/beans/), standing in for the hand-drawn bean
+// (../assets/branding/hero/bean.svg) until it is finished. Each side is a row from the window's edge inward, the beans
+// placed as in the mockup at 1535 px wide, where a unit is 1.3 px and each sticker is at its own size (the goat, the
+// dumpling and the duck at 1.1 times). w is a bean's width, gap the space before it (negative where beans overlap), top
+// is from the top of the hero's ground (negative for the grappling hook bean, in flight). A row stops short of the
+// middle (see .beans), and a bean that doesn't fit wraps to a line that isn't shown, so the number of beans follows the
+// window's width and the team credit keeps its space.
+type Bean = { src: string; w: number; gap: number; top: number };
+const rows: Record<'left' | 'right', Bean[]> = {
   left: [
-    { slot: 72, top: 13, w: 62, color: colors[0], tilt: -4 },
-    { slot: 60, top: 17, w: 60, color: colors[1], tilt: 3 },
-    { slot: 62, top: 10, w: 62, color: colors[2], tilt: -2 },
-    { slot: 65, top: 4, w: 63, color: colors[3], tilt: 4 },
-    { slot: 60, top: 10, w: 60, color: colors[4], tilt: -3 },
-    { slot: 66, top: 1, w: 66, color: colors[5], tilt: 5 },
-    ...more(6, 1),
+    { src: 'duck', w: 77.8, gap: -13.1, top: 39.9 },
+    { src: 'goat', w: 90.5, gap: -29, top: 45.3 },
+    { src: 'dumpling', w: 95.6, gap: -22.8, top: 58.3 },
+    { src: 'hacker', w: 83.8, gap: 13.9, top: 44.5 },
+    { src: 'grappling-hook', w: 103.1, gap: -56.2, top: -25.5 },
+    { src: 'bibi', w: 90.8, gap: -29.2, top: 37.6 },
+    { src: 'police', w: 88.5, gap: 4.6, top: 33.7 },
   ],
   right: [
-    { slot: 140, top: 10, w: 65, color: colors[10], tilt: -4 }, // the gap under "Join the beans on Discord"
-    { slot: 65, top: 8, w: 63, color: colors[9], tilt: 3 },
-    { slot: 65, top: 5, w: 65, color: colors[8], tilt: -2 },
-    { slot: 55, top: 20, w: 55, color: colors[7], tilt: 4 },
-    { slot: 58, top: 10, w: 58, color: colors[6], tilt: -3 },
-    ...more(5, -1),
+    { src: 'frog-wizard', w: 86.2, gap: 0, top: 51.4 },
+    { src: 'fairy', w: 80, gap: -32.3, top: 11.4 },
+    { src: 'bomb-king', w: 84.6, gap: -4.6, top: 50.6 },
+    { src: 'castle', w: 86.2, gap: -6.2, top: 46.8 },
+    { src: 'bottle', w: 73.8, gap: 0.8, top: 49.1 },
+    { src: 'chef', w: 83.1, gap: 7.7, top: 52.2 },
+    { src: 'red-hook', w: 110, gap: -37.7, top: 17.6 },
   ],
 };
-const beanStyle = (b: Bean) => {
-  const k = b.w / (BODY.right - BODY.left);
-  return `--slot: ${b.slot}; --edge: ${(-(154 - BODY.right) * k).toFixed(1)}; --top: ${(b.top + SINK - BODY.top * k).toFixed(1)}; ` +
-    `--width: ${(154 * k).toFixed(1)}; --tilt: ${b.tilt}deg; --bean: ${b.color};`;
+// Each sticker's own size in pixels, for the img's width and height (so the page doesn't move as they load).
+const beanSize = (name: string) => {
+  const png = readFileSync(path.resolve(`../assets/branding/hero/beans/${name}.png`));
+  return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
 };
+const beanStyle = (b: Bean) => `--w: ${b.w}; --gap: ${b.gap}; --top: ${b.top};`;
 
 // The grass, as drawn (../assets/branding/hero/grass.svg): a strip of three frames, each the same 22 clumps 507.65
 // apart, in the mockup's pixels (two to a unit). One frame's clumps make a tile that repeats across the window; a clump
@@ -82,11 +72,8 @@ const grassTile = (() => {
     </div>
   </div>
   <div class="ground" style={grassTile}>
-    <svg class="bean-art" aria-hidden="true"><defs><symbol id="bean" viewBox="0 0 154 207">
-      <path d={beanBody} stroke="#000" stroke-width="6" paint-order="stroke" /><g set:html={beanFace} />
-    </symbol></defs></svg>
     {Object.entries(rows).map(([side, row]) => <div class={`beans ${side}`} aria-hidden="true">
-      {row.map(bean => <span style={beanStyle(bean)}><svg viewBox="0 0 154 207"><use href="#bean" /></svg></span>)}
+      {row.map(bean => <span style={beanStyle(bean)}><img src={`/branding/hero/beans/${bean.src}.png`} alt="" {...beanSize(bean.src)} decoding="async" /></span>)}
     </div>)}
     <p class="byline">by <a href="https://magicbean.dev/">Team MagicBean</a></p>
     <a class="discord" href="https://discord.gg/magicbean">Join the beans <br />on Discord</a>
@@ -152,27 +139,30 @@ const grassTile = (() => {
     content: ''; position: absolute; inset: auto 0 0; height: calc(var(--grass-height) * var(--g)); pointer-events: none;
     background: var(--grass); mask: var(--grass-tile) repeat-x left bottom / auto 100%;
   }
-  .bean-art { position: absolute; width: 0; height: 0; }
-  /* The rows end 105 units from the middle, leaving the design's 210 for the credit; a slot that doesn't fit wraps
-     to the second line, below the ground, where it is cut off. The beans' feet are under the grass (.ground::after). */
+  /* The rows end short of the middle, leaving room for the credit: 85 units on the left, 58 on the right, where the
+     mockup's last bean reaches under it. A bean that doesn't fit wraps to the second line, below the ground, where it
+     is cut off; space-between spreads the ones that fit along the row. The rows reach --raise units above the ground,
+     for the beans in flight. The beans' feet are under the grass (.ground::after). */
   .beans {
-    position: absolute; inset-block: 0; display: flex; flex-wrap: wrap; align-content: flex-start;
-    width: calc(50% - 105 * var(--g)); overflow: hidden;
+    --raise: 32;
+    position: absolute; top: calc(-1 * var(--raise) * var(--g)); bottom: 0; display: flex; flex-wrap: wrap;
+    align-content: flex-start; justify-content: space-between; width: calc(50% - var(--inner) * var(--g));
+    overflow: hidden; pointer-events: none;
   }
-  .beans.left { left: 0; padding-left: calc(10 * var(--g)); }
-  .beans.right { right: 0; flex-direction: row-reverse; padding-right: calc(20 * var(--g)); }
-  .beans span { position: relative; flex: none; width: calc(var(--slot) * var(--g)); height: 100%; }
-  .beans svg {
-    position: absolute; top: calc(var(--top) * var(--g) + var(--above, 0px)); width: calc(var(--width) * var(--g)); height: auto;
-    overflow: visible; fill: var(--bean); transform-origin: 50% 85%; transform: scaleX(var(--flip, 1)) rotate(var(--tilt));
+  .beans.left { left: 0; --inner: 85; }
+  .beans.right { right: 0; flex-direction: row-reverse; --inner: 58; }
+  .beans span { position: relative; flex: none; width: calc(var(--w) * var(--g)); height: 100%; }
+  .beans.left span { margin-left: calc(var(--gap) * var(--g)); }
+  .beans.right span { margin-right: calc(var(--gap) * var(--g)); }
+  .beans img {
+    position: absolute; left: 0; top: calc((var(--top) + var(--raise)) * var(--g) + var(--above, 0px));
+    width: 100%; height: auto;
   }
-  .beans.left svg { left: calc(var(--edge) * var(--g)); --flip: -1; }
-  .beans.right svg { right: calc(var(--edge) * var(--g)); }
-  .byline { position: absolute; left: 50%; top: calc(56 * var(--u)); translate: -50% -50%; margin: 0; font-size: calc(16.5 * var(--u)); white-space: nowrap; }
+  .byline { position: absolute; left: 50%; top: calc(40 * var(--u)); translate: -50% -50%; margin: 0; font-size: calc(16.5 * var(--u)); white-space: nowrap; }
   .byline a { color: inherit; text-decoration: none; }
   .byline a:hover { text-decoration: underline; }
   .discord {
-    position: absolute; right: calc(74 * var(--u)); top: calc(-32 * var(--u)); rotate: -5deg;
+    position: absolute; right: calc(74 * var(--u)); top: calc(-50 * var(--u)); rotate: -5deg;
     color: #fff; font-size: calc(16.5 * var(--u)); font-weight: 600; line-height: 1.15; text-decoration: none;
     transition: scale .18s;
   }

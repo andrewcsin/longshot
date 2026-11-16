@@ -7,8 +7,9 @@ Grappling Hook Bean Sticker.png supplied November 12 as the replacement hero, co
 Glowing Fairy Bean Sticker.png supplied November 12 for the three-click Easter egg, copied unchanged as glowing-fairy-bean.png.
 Team logo identified by user: https://magicbean.dev/logo.webp, retrieved November 12, 2026.
 Saved unchanged as magicbean-team-logo.webp (512x512 RGBA WebP); SHA-256 ab917dbf23483b73e1caa80b38bdbbbe1b136943e70db386e89605fc1d33d80c.
-hero/ holds the front page hero's art (wordmark, clouds, beans, grass), from the hero design supplied November 15, 2026.
-hero/bean.svg supplied November 15, 2026, copied unchanged; the hero draws every bean in its row from it, each in its own colour, size and tilt.
+hero/ holds the front page hero's art (wordmark, clouds, beans, grass), from the hero design supplied November 15, 2026; the beans since November 16 are the stickers in hero/beans/.
+hero/bean.svg supplied November 15, 2026, copied unchanged: the hand-drawn bean, not shown while the stickers below stand in for it.
+hero/beans/ holds 14 AI-made bean stickers supplied by Jordan on November 16, 2026, copied unchanged (PNG), as the hero's beans until the hand-drawn bean is finished, at the team's request. Renamed from the supplied files: duck (image 1), goat (Joyful Goat Bean Sticker 1), dumpling (Joyful Chinese Dumpling Bean Sticker 1), hacker (Firefly (1) 1), grappling-hook (Grappling Hook Bean Sticker 1), bibi (bibibean 1), police (Bean Police Hero Sticker 1), red-hook (image 3), chef (image 2), bottle (Cheerful Hiking Bottle Sticker 1), castle (Cheerful Castle Bean Sticker 1), bomb-king (Crowned Bomb King Bean Sticker 1), fairy (image 4), frog-wizard (Firefly 1).
 hero/grass.svg (the grass strip) supplied November 15, 2026, copied unchanged; the hero repeats one of its three identical frames across the window (its frame masks and 308 height, which cut clumps off, aren't used).
 hero/cloud.svg supplied November 15, 2026, copied unchanged; the hero's three clouds are this drawing at three sizes.
 hero/longshot-wordmark.svg (the title mark) supplied November 15, 2026, copied unchanged.

@@ -11,8 +11,10 @@ bool framegen_on();
 /// (the present goes to the window as without it)
 bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], bool native_pq);
 /// (longshot) Who made the made frames of the sets shown lately (the last 64, about a second at 60): what the Insert menu's
-/// Frame generation by row and the FPS counter name. None: none made (Off, nothing to blend from, none for half a second)
-enum class FgMaker { None, BuiltIn, Dlss, Fsr3 };
+/// Frame generation by row and the FPS counter name. None: none made (Off, nothing to blend from, none for half a second).
+/// DlssPaused: DLSS FG chosen, and the sets were the game's frames alone, with no Upscaler picture to make frames from (the
+/// game's own menus, movies and loading screens: vk_dlss.cpp dlss_fg_holds)
+enum class FgMaker { None, BuiltIn, Dlss, Fsr3, DlssPaused };
 FgMaker framegen_maker();
 /// The first frame the last framegen_record made (null when it made none), w x h, GENERAL
 VkImage framegen_made_image(uint32_t* w, uint32_t* h);
@@ -34,11 +36,12 @@ struct PendingPresent {
 };
 extern thread_local PendingPresent* present_defer_into;
 bool present_commit(const PendingPresent& p);   // (false: not shown, nothing deferred or a swapchain made again since)
-/// The Insert menu's upscaling of a frame to the window (dw x dh), recorded: the image to show, or null when it is off.
-/// pq: src is the game's own HDR10 picture (Native HDR), scaled into an RGB10A2 image
+/// The Insert menu's output effects at dw x dh: window scaling/sharpness/sides, then the optional SDR CRT.
+/// Returns null when Off or unavailable, leaving the existing direct-copy path. CRT runs after frame generation.
+/// pq: src is Native HDR10, scaled in RGB10A2; the SDR CRT is bypassed, never applied to PQ codes.
 VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint32_t sw, uint32_t sh, const int crop[4], uint32_t dw, uint32_t dh,
                        bool pq = false);
-VkImageView framegen_scaled_view();   // (longshot) the view of framegen_scale's last image
+VkImageView framegen_scaled_view();   // final scale/CRT view for the existing HDR expansion
 /// (longshot) The HDR10 picture of src's crop at dw x dh (the Insert menu's HDR), GENERAL; null: none (the SDR picture then;
 /// Native's scaled picture, else black: present_image).
 /// pq: src is the game's own HDR10 picture (Native), its PQ codes as they are at 100% contrast, else graded and written again;

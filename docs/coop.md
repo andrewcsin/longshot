@@ -1100,7 +1100,8 @@ game's flags is in the source.
   empty for the others); with progress `own`, keys are `own` too. A maker whose settings break this gets the nearest
   valid set, and the log says which.
 
-Never merged into your save by progress sync: where Link is, his health and the magic in the meter, the time of day,
+Never merged into your save by progress sync: where Link is, his health and the magic in the meter, the time of day, his age (a
+child player stays a child when an adult joins),
 bottle contents and the equipment worn; heart containers and pieces and gold skulltula tokens (their pickups are flags of single objects this layer does
 not write, so a shared count would pay twice); items the game takes away again (the trade sequence, rented masks, the
 knife that breaks, amiibo items); six flags of where one player stands in a boss fight (the door that shuts behind whoever went

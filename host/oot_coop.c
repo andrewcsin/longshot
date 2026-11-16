@@ -33,7 +33,7 @@
      (a highest-count merge would hand back what the game took away); heart pieces and gold skulltula tokens, and the 11
      heart reward flags (their pickups are mostly per-object flags this layer does not write, so a shared count would
      pay a piece twice); six flags that say where one player stands in a boss fight (shared, they shut the boss door on a
-     player outside it); life, the magic in the meter, bottle contents, equipment worn, the time of day, Link's place.
+     player outside it); life, the magic in the meter, bottle contents, equipment worn, the time of day, Link's place and his age.
 
    Threads: the game's presenting thread reads and applies (hos_oot_coop_present), never waiting on the co-op thread (a
    frame in which the engine is busy reads nothing); the co-op thread (host/coop.c's hooks) carries the engine's
@@ -127,8 +127,12 @@ static const uint32_t heart_reward_flags[] = {0x6b8fc751, 0x1d1793e9, 0xb5127e75
 /* Flags that say where ONE player is in a boss fight, not what the group has done (the door shut behind whoever went in, the
    arena's floor as the fight starts): shared, they shut the boss door on a player who is still outside it (players of another
    co-op were locked out of the Deku Tree's boss room that way). Saved Bools like the rest, so no mark of the game tells them
-   apart: six, of five dungeons. */
-static const uint32_t unshared_flags[] = {0xe44433dc, 0x88b1b922, 0xf0adbc2e, 0x3822d87a, 0x8046b089, 0x0d94327f};
+   apart: six, of five dungeons. And what one player's own game owns: Link's age (Sequence_IsChildhood, a saved Bool that
+   STARTS true, so an adult is "changed from its default"): shared, it made every child player adult at the accept while the
+   map stayed the child's (bw-after-burst-apart: B's log "applied progress cea220d3 = 0", its state "age adult" in
+   KokiriForest_Child), and a player's age is his own to change (the Temple of Time's event, the Debug tab's age row). */
+static const uint32_t unshared_flags[] = {0xe44433dc, 0x88b1b922, 0xf0adbc2e, 0x3822d87a, 0x8046b089, 0x0d94327f,
+                                          0xcea220d3};
 /* PlayerStatus.LiftGrade's values (the hashes of their names, None to High) and the strength items that give Low, Middle and
    High: the Goron's Bracelet, the Silver and the Golden Gauntlets (their counts). */
 static const uint32_t lift_values[] = {0xb6eede09, 0xd9e40095, 0xb6a1ccdf, 0x165af889};

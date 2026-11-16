@@ -260,33 +260,43 @@ bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, const std::vector<Vk
 }
 
 /// The descriptors of one dispatch, in the order the shader's bindings have them
+/// The writes of a push: at most kMaxWrites bindings, kMaxBuffers of them buffers. THE HIT PASS WITH THE CUT-OUTS' TABLES PUSHES 17 WRITES, 10 OF THEM BUFFERS: with the arrays the plain pass needed (16 and 8) the
+/// tenth buffer's info was written over the acceleration structure's write (the next members), and the driver read a null in vkCmdPushDescriptorSetKHR (AMD, access violation at 0x18). A write past the arrays
+/// is refused (overflow), and the pass does not run
+constexpr uint32_t kMaxWrites = 24, kMaxBuffers = 16;
 struct Writes {
-    VkWriteDescriptorSet w[16]{};
-    VkDescriptorImageInfo image[16]{};
-    VkDescriptorBufferInfo buffer[8]{};
+    VkWriteDescriptorSet w[kMaxWrites]{};
+    VkDescriptorImageInfo image[kMaxWrites]{};
+    VkDescriptorBufferInfo buffer[kMaxBuffers]{};
+    bool overflow = false;
     VkWriteDescriptorSetAccelerationStructureKHR as{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
     uint32_t n = 0, buffers = 0;
     VkWriteDescriptorSet& next(VkDescriptorType type) {
+        if (n >= kMaxWrites) return overflow = true, w[kMaxWrites - 1];
         VkWriteDescriptorSet& x = w[n];
         x.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, x.dstBinding = n, x.descriptorCount = 1, x.descriptorType = type;
         return n++, x;
     }
     void sampled(VkSampler s, VkImageView v) {
+        if (n >= kMaxWrites) return void(overflow = true);
         image[n] = {s, v, VK_IMAGE_LAYOUT_GENERAL};
         const uint32_t at = n;
         next(kSampler).pImageInfo = &image[at];
     }
     void stored(VkImageView v) {
+        if (n >= kMaxWrites) return void(overflow = true);
         image[n] = {VK_NULL_HANDLE, v, VK_IMAGE_LAYOUT_GENERAL};
         const uint32_t at = n;
         next(kStorage).pImageInfo = &image[at];
     }
     void storage_buffer(VkBuffer b, VkDeviceSize offset = 0, VkDeviceSize range = VK_WHOLE_SIZE) {
+        if (buffers >= kMaxBuffers) return void(overflow = true);
         buffer[buffers] = {b, offset, range};
         next(kBuffer).pBufferInfo = &buffer[buffers++];
     }
     void uniform_buffer(VkBuffer b, VkDeviceSize offset, VkDeviceSize range) {
+        if (buffers >= kMaxBuffers) return void(overflow = true);
         buffer[buffers] = {b, offset, range};
         next(kUniform).pBufferInfo = &buffer[buffers++];
     }
@@ -295,6 +305,7 @@ struct Writes {
         next(kStructure).pNext = &as;
     }
     void run(VkCommandBuffer cmd, const Pipe& p, uint32_t width, uint32_t height, const void* push, uint32_t push_size, VkDescriptorSet second = VK_NULL_HANDLE) {
+        if (overflow) return;   // (never pushed: see kMaxWrites)
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, n, w);
         if (second) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 1, 1, &second, 0, nullptr);

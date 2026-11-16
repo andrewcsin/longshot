@@ -23,6 +23,7 @@
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
+#include "framegen_idle.h"   // (longshot: when its images are let go, framegen_idle)
 #include "vk_antilag.h"   // (AMD Anti-Lag 2: which game frame a set shows, antilag_frame / antilag_present_frame)
 #include "vk_dlss.h"   // (NVIDIA DLSS Frame Generation through NGX: dlss_fg_frames)
 #include "vk_reflex.h"   // (NVIDIA Reflex: which game frame a set shows, reflex_frame / reflex_present_frame)
@@ -1053,14 +1054,14 @@ bool framegen_on() {
     return framegen_wanted(opts.framegen, allow) && !dev.offscreen && !fg.failed;
 }
 
-void framegen_idle() {
-    constexpr uint32_t kIdlePresents = 120;   // (about 2 s at 60: a row stepped through on the way to another keeps them)
+void framegen_idle(bool recorded) {
+    using namespace framegen_idle_rule;
     static uint32_t off = 0, fsr_off = 0;
     const bool on = framegen_on();
-    fsr_off = on && fsr3fi::frames_wanted() ? 0 : fsr_off + 1;
+    fsr_off = next_off(fsr_off, on && fsr3fi::frames_wanted(), recorded);
     if (fsr_off >= kIdlePresents) fsr3fi::release();
-    off = on ? 0 : off + 1;
-    if (off < kIdlePresents || !fg.w) return;
+    off = next_off(off, on, recorded);
+    if (!release_due(off, fg.w != 0)) return;
     {   // (as ensure_size: the display thread done with the sets, then every queue idle)
         std::unique_lock lk(fg.mu);
         fg.cv.wait(lk, [] { return fg.jobs.empty() && !fg.sets[0].busy && !fg.sets[1].busy && !fg.sets[2].busy; });

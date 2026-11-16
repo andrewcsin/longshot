@@ -232,7 +232,12 @@ light's power over its radius squared times a falloff (the mean over the geometr
 `min(1, (radius / d)^2)`, N.L a half), `M` the red channel of a material texture the program names (none where that is
 a screen buffer). `rt_scene_emission.comp` writes the mask's mean times the colour, again when it changes by a tenth (the
 lanterns flicker), every 8 frames at most; a glowing geometry has its own slot. At the door lanterns of Link's house
-both glow in `RX_VK_RT_DEBUG=tlase`. `RX_VK_RT_EMISSION=0` writes none, `RX_VK_RT_EMISSION_GAIN` scales it (1). With position fetch a hit's
+both glow in `RX_VK_RT_DEBUG=tlase`. `RX_VK_RT_EMISSION=0` writes none, `RX_VK_RT_EMISSION_GAIN` scales it (1).
+A few programs colour a pale texture by a tint: the rupees' (`a5ab9e9efb5f0553`) take their albedo as the texture times
+`c5[32..34]` (green 0 0.29 0, blue 0.014 0.05 1), so their record, the texture's mean alone, was grey-white in reflections
+and GI. For the programs in `RX_VK_RT_TINT_PROGS` (the rupees' by default; `RX_VK_RT_TINT=0` none) the record is the mean
+times that tint, one record a geometry and object block, so a green and a blue rupee of the same geometry keep their own.
+The same words mean other things in other programs (integers, or 0 0 0), so the tint is not read for every program. With position fetch a hit's
 triangle normal is `normalize(cross(...))` of its fetched corners (see the comment on `scene_position_fetch` in
 `vk_rt.h`): flat, no vertex normals.
 
@@ -508,6 +513,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_XFB=1` | transform feedback capture on (the Lost Woods' falling leaves in; off by default until the Market's device lost is understood) |
 | `RX_VK_RT_REMEMBER=0` | static models out of the camera's view not kept as casters (interiors lose their roofs) |
 | `RX_VK_RT_EMISSION=0`, `RX_VK_RT_EMISSION_GAIN` | no emission records; their scale (1) |
+| `RX_VK_RT_TINT=0`, `RX_VK_RT_TINT_PROGS=<key>,...` | no material tint; the programs whose albedo record takes its tint (the rupees') |
 | `RX_VK_RT_NEAR_DEDUPE=0` | a geometry placed once at its exact place only, not within 2 cm |
 | `RX_VK_RT_REMEMBER_SKINNED=0` | skinned objects out of the camera's view not kept |
 | `RX_VK_RT_STATIC_MAP=0`, `RX_VK_RT_STATIC_MESH=0` | the static shadow map's casters, or its mesh draws, not taken |

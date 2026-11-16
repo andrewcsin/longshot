@@ -27,7 +27,9 @@ def main():
     assert state.count(ending) == 1
     state = state.replace("static struct {", "typedef struct {", 1).replace(
         ending, "} Host;\nstatic Host hosts[2];\n#define G hosts[selected]")
+    boss = [helper.piece(source, "enum { BOSS_N")] if "enum { BOSS_N" in source else []   # (the state holds an array per boss: its size comes first)
     declarations = "\n".join((helper.piece(source, "typedef struct { uint32_t hash; int32_t value; uint32_t frame; int done; } TestSet;"),
+                                *boss,
                                 helper.piece(source, "enum { PUB_CONTRIBUTORS"),
                                 helper.piece(source, "enum { ST_UNSEEN"), state))
     markers = ["static int ensure_engine(", "static int send_fn(",

@@ -1451,6 +1451,9 @@ static void check_hud_refresh(Ctx *c) {
     if (!failures) printf("PASS: a map, compass or boss key from the room: the game's HUD refresh owed once, 300 ms after the last write, in play and outside events\n");
 }
 
+/* a beaten boss: one set for each of the eight bosses (tests/oot_coop_boss_checks.h) */
+#include "oot_coop_boss_checks.h"
+
 int main(int argc, char **argv) {
     if (argc == 2) {
         check_accept_log(!strcmp(argv[1], "accept-log-pvp") ? COOP_ROOM_PVP_SETUP : COOP_ROOM_COOP);
@@ -2382,6 +2385,7 @@ int main(int argc, char **argv) {
     }
 #endif
 
+    check_boss_sets(&c);
     check_consent_publication();
     check_consent_keep_publication();
     check_consent_relax_publication();

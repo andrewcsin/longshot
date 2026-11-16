@@ -48,7 +48,7 @@ static struct {
     uint32_t kit_offer, kit_epoch;
     uint64_t kit_session, kit_generation;
     unsigned applied[COOP_CAT_N], applied_total;
-    unsigned ring_waits, mend_lift, mend_ocarina, ocarina_seen;
+    unsigned ring_waits, mend_lift, mend_ocarina, ocarina_seen, boss_wait;
     uint64_t ring_said, mgr;
     int mend_lift_rank, meter_want, ocarina_wish;
     OotCoopKitRun kit;
@@ -112,6 +112,11 @@ static int mend_equip(Ctx *ctx, uint64_t mgr, uint64_t actor) {
 static int set_flag(Ctx *ctx, uint64_t mgr, int integer, uint32_t hash, int32_t value) {
     (void)ctx; (void)mgr; (void)integer; assert(locked && hash == 123 && value == 1); writes++; guest_calls++; return 1;
 }
+/* the end sets of the bosses (host/oot_coop.c's boss sets): the apply holds a proof flag the room gives back, and the ask is made once a frame while a set waits.
+   The stubs count the ask; what the real one answers from the game is tested in tests/oot_coop_test.c. */
+static int bosses;
+__attribute__((unused)) static int boss_hold(uint32_t hash) { (void)hash; return 0; }   /* (unused until the code that calls them is here) */
+__attribute__((unused)) static int boss_apply(Ctx *ctx, uint64_t mgr) { (void)ctx; assert(locked && mgr == 1234); bosses++; return 1; }
 @@PRODUCTION@@
 int main(void) {
     Ctx ctx = {0};
@@ -196,6 +201,18 @@ int main(void) {
     G.mend_lift = 5; apply(&ctx, 1234); assert(mends == 1 && !locked);
     G.mend_lift = 0; G.mend_ocarina = 5; apply(&ctx, 1234); assert(mends == 101 && !locked);   // an ocarina's name waits: asked through the same ticket
     G.gate = 0; G.mend_lift = 5; G.mend_ocarina = 5; apply(&ctx, 1234); assert(mends == 101 && !locked);   // no ticket (the game is not being played): none
+    // a boss's end set waits for a game outside its dungeon and in no event: the ask is made through the same writer's ticket, once a frame while a set waits, and
+    // never when none waits, without the ticket, on a temporary copy or after the whole offer's acceptance was withdrawn
+    G.mend_lift = G.mend_ocarina = 0; G.gate = 1; temporary = 0; current.accepted = current.presence_accepted = 1;
+    apply(&ctx, 1234); assert(G.gameplay.context.capabilities & COOP_GAMEPLAY_DURABLE && !locked);
+    const int base_bosses = bosses;
+    G.boss_wait = 0; apply(&ctx, 1234); assert(bosses == base_bosses && !locked);   // nothing waits: no request
+    G.boss_wait = 1; apply(&ctx, 1234); assert(bosses == base_bosses + 1 && !locked);   // a set waits: asked through the ticket
+    apply(&ctx, 1234); assert(bosses == base_bosses + 2 && !locked);   // and again at each frame while it waits
+    G.gate = 0; apply(&ctx, 1234); assert(bosses == base_bosses + 2 && !locked);   // no ticket (the game is not being played)
+    G.gate = 1; temporary = 1; apply(&ctx, 1234); assert(bosses == base_bosses + 2 && !locked);   // never on a temporary copy
+    temporary = 0; current.accepted = 0; apply(&ctx, 1234); assert(bosses == base_bosses + 2 && !locked);   // acceptance withdrawn
+    current.accepted = 1; G.boss_wait = 0;
     // the room's meter size waits for Link's update (another thread than the present): the game's own pickup is asked through the same writer's
     // ticket, the progress one, and only while it is held: not before a size is wanted, not with sync off, not on a temporary copy, not after consent
     // was revoked, not for a save that is not bound
@@ -289,14 +306,15 @@ def main():
     spec.loader.exec_module(module)
     source = (args.source_root / "host/oot_coop.c").read_text()
     # (the writer, the meter's and the ocarina's hooks and what they need of the engine, cut out of the source by their text)
-    markers = ["#define F_MAGIC_SIZE", "#define F_EQUIP_OCARINA", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
+    markers = ["#define F_MAGIC_SIZE", "#define F_EQUIP_OCARINA", "#define BOSS_ASK", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
                "static int presentation_locked(", "static int kit_consent_locked(", "static void gameplay_revoke_locked(",
                "static void gameplay_context_locked(", "static void apply(", "void hos_oot_coop_meter_update(", "void hos_oot_coop_ocarina_update("]
     with tempfile.TemporaryDirectory(prefix="coop-progress-owner-") as name:
         folder = Path(name)
 
         def run(label, text, broken=False):
-            production = "\n".join(module.piece(text, marker) for marker in markers)
+            # (a marker the source before the change lacks stays optional, as in tests/test_oot_coop.py: a failing-before run reaches the assertions)
+            production = "\n".join(module.piece(text, marker) for marker in markers if marker not in module.OPTIONAL_PIECES or marker in text)
             fixture, exe = folder / (label + ".c"), folder / (label + ".exe")
             fixture.write_text(FIXTURE.replace("@@PRODUCTION@@", production))
             flags = ["-std=c11", "-O1", "-Wall", "-Wextra"] + (["-Wno-error"] if broken else ["-Werror"])

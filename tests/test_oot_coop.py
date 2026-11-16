@@ -81,9 +81,10 @@ PIECES = [
     "enum {\n    C_BOOL", "#define S_POUCH", "#define M_STOCK", "#define S_FIRST_GET", "#define S_DUNGEON", "#define M_SMALL_KEYS",
     "#define M_GET_MAP", "#define M_GET_COMPASS", "#define M_GET_BOSS_KEY",
     "#define S_CAPACITY", "#define F_RUPEES", "#define F_MAGIC_SIZE", "#define F_LIFT_GRADE", "#define F_EQUIP_OCARINA", "#define F_OCARINA_FAIRY",
-    "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define CAP_RUPEES",
+    "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define F_CURRENT_MAP", "#define BOSS_ASK", "#define CAP_RUPEES",
     "static const uint32_t transition_flags[]", "static const uint32_t song_flags[]", "static const uint32_t heart_reward_flags[]",
-    "static const uint32_t unshared_flags[]", "static const uint32_t lift_values[]", "static const uint32_t lift_items[]",
+    "static const uint32_t unshared_flags[]", "enum { BOSS_N", "typedef struct { uint32_t hash; uint8_t end; } BossFlag;", "typedef struct {\n    const char *name, *scene;",
+    "static const BossSet boss_sets[BOSS_N]", "static int boss_own(", "static int boss_proof_of(", "static const uint32_t lift_values[]", "static const uint32_t lift_items[]",
     "static const uint32_t quest_counts[]", "static const uint32_t own_counts[]", "static const struct { uint32_t count, cap_member; } ammo[]",
     "static int in_list(", "#define COOP_FLAG_IN(", "typedef struct {\n    uint32_t hash;", "typedef struct { uint32_t *h; unsigned cap; } HSet;",
     "static void hset_add(", "static int hset_has(", "typedef struct { HSet first_get", "typedef struct { uint32_t hash; int32_t value; uint32_t frame;",
@@ -94,13 +95,14 @@ PIECES = [
     "static void pick_hud(", "static void add_nested_hud(",
     "static uint64_t member_entry(", "typedef struct { int cat; uint8_t inv; uint32_t max, cap_member; } Class;", "static Class classify(",
     "static GFlag *add_flag(", "static int cmp_pool_last(", "static int cmp_by_hash(", "static int build_table(", "static int32_t raw_of(",
-    "static uint32_t reg_of(", "static GFlag *flag_by_hash(", "static int int_pending(", "static int ring_room(", "static int apply_value(",
+    "static uint32_t reg_of(", "static GFlag *flag_by_hash(", "static int int_pending(", "static int ring_room_n(", "static int ring_room(", "static int apply_value(",
     "static int game_get_bool(", "static int call_set(", "static int set_flag(", "static int set_enum(", "enum { MEND_FRAMES", "static void mend_note(",
     "enum { HUD_REFRESH_MS", "static void hud_note(",
     "static int lift_rank(", "static int mend_lift_step(", "static int mend_lift(", "static int string_text(", "static int push_string(",
     "static const char *const ocarina_names[2]", "enum { OCARINA_WAIT", "static int item_held(", "static int ocarina_known(", "static void ocarina_wish(", "static void ocarina_drop(",
     "static int mend_ocarina(", "enum { METER_WAIT",
-    "static const char *const meter_items[2]", "static int events_idle(", "enum { EVENT_HOLD_MS", "static void events_forget(", "static int events_hold(", "static void meter_clear(", "static void meter_note(", "static int mend_meter(",
+    "static const char *const meter_items[2]", "static int events_idle(", "enum { EVENT_HOLD_MS", "static void events_forget(", "static int events_hold(",
+    "static void boss_clear(", "static int boss_hold(", "static int boss_apply(", "static void meter_clear(", "static void meter_note(", "static int mend_meter(",
     "static uint64_t link_equipment(", "static int mend_equip(",
     "static int check_table(", "static uint32_t limit_fn(",
     "static int presentation_locked(", "static int kit_consent_locked(", "static void gameplay_revoke_locked(", "static void publish_members(", "static void publish_none(", "static void sync_on(", "static void on_view(",
@@ -120,7 +122,10 @@ OPTIONAL_PIECES = {"int hos_oot_coop_presence_play(", "static const uint32_t uns
                    "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina(", "enum { EVENT_HOLD_MS", "static void events_forget(", "static int events_hold(",
                    "#define REFRESH_KIND_FN", "static int ocarina_known(", "static void ocarina_wish(", "static void ocarina_drop(", "static uint64_t link_equipment(", "static int mend_equip(",
                    "static struct {\n    SRWLOCK lock;\n    uint64_t lineage;", "static int slot_of(", "static void files_title(", "static void files_note(", "static int files_commit(",
-                   "void hos_oot_coop_save_written("}
+                   "void hos_oot_coop_save_written(",
+                   "#define F_CURRENT_MAP", "#define BOSS_ASK", "enum { BOSS_N", "typedef struct { uint32_t hash; uint8_t end; } BossFlag;", "typedef struct {\n    const char *name, *scene;",
+                   "static const BossSet boss_sets[BOSS_N]", "static int boss_own(", "static int boss_proof_of(", "static int ring_room_n(", "static void boss_clear(", "static int boss_hold(",
+                   "static int boss_apply("}
 # (the HUD's refresh of a dungeon's map, compass and boss key: a source before it lacks them)
 OPTIONAL_PIECES |= {"#define M_GET_MAP", "#define M_GET_COMPASS", "#define M_GET_BOSS_KEY", "static void pick_hud(", "static void add_nested_hud(", "enum { HUD_REFRESH_MS",
                     "static void hud_note(", "int hos_oot_coop_hud_due("}
@@ -299,6 +304,40 @@ def hud_wiring(coop, host):
     assert "int hos_oot_coop_hud_due(Ctx *c);" in (host / "oot_coop.h").read_text(encoding="utf-8"), "oot_coop.h declares what the HUD's tick asks"
 
 
+def boss_wiring(coop, docs):
+    """What the end sets of the eight bosses need outside the cut-out pieces (the list of what is missing; empty when it all is there): the present asks for
+    them through the progress ticket, once a frame and only while one waits; every bind forgets what the room gave; the classification leaves the fights' flags
+    out; the apply holds the proof flags back and answers the ask; and docs/coop.md says what a beaten boss is for the room, what stays each game's own, the
+    heart container's rule and what is not carried."""
+    problems = []
+
+    def part(marker):
+        return piece(coop, marker) if coop.count(marker) == 1 else ""
+
+    def need(ok, text):
+        if not ok:
+            problems.append(text)
+
+    need("static const BossSet boss_sets[BOSS_N]" in coop, "host/oot_coop.c has no boss sets (boss_sets)")
+    apply_text = part("static void apply(")
+    need("BOSS_ASK" in apply_text and "G.boss_wait" in apply_text and "coop_gameplay_dispatch(" in apply_text,
+         "apply() does not ask for the end sets through the progress ticket (BOSS_ASK, only while G.boss_wait)")
+    need("boss_clear();" in part("static void bind_tables("), "a bind does not forget what the room gave of a boss's set (boss_clear in bind_tables)")
+    need("boss_own(h)" in part("static Class classify("), "classify does not leave the fights' flags out of the table (boss_own)")
+    write_text = part("static int progress_write(")
+    need("boss_hold(" in write_text and "BOSS_ASK" in write_text, "progress_write does not hold the proof flags back and answer the ask")
+    need("events_idle(c)" in part("static int boss_apply(") and "string_text(" in part("static int boss_apply("),
+         "the end set is not given only in no event and outside the boss's dungeon (events_idle, the map's name)")
+    section = ""
+    if "\n### A beaten boss\n" in docs:
+        section = docs[docs.index("\n### A beaten boss\n") + 1:]
+        ends = [section.index(heading, 5) for heading in ("\n### ", "\n## ") if heading in section[5:]]
+        section = section[: min(ends)] if ends else section
+    for words in ("one set", "proof", "in one frame", "outside", "heart container", "quest step", "each game's own"):
+        need(words in section, "docs/coop.md's section 'A beaten boss' does not say %r" % words)
+    return problems
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "gcc")
@@ -322,6 +361,11 @@ def main():
         problems = 1
     else:
         print("the flags left out of the room are named in no other source (but the age)")
+    boss_problems = boss_wiring(coop, (a.source_root.resolve() / "docs" / "coop.md").read_text(encoding="utf-8"))
+    for problem in boss_problems:   # (reported, and the fixture still runs: a failing-before run shows the behaviour's checks too)
+        print("FAIL: %s" % problem)
+    if boss_problems:
+        problems = 1
     with tempfile.TemporaryDirectory(prefix="longshot-oot-coop-") as temp:
         temp = Path(temp)
 

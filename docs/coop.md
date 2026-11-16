@@ -121,8 +121,7 @@ gate; ...`; and when a later number makes the pair match again `member <n> (<nam
 game that sends no number as maker and as joiner, a number that arrives late, junk, a member that is never heard, a member that
 comes back in another session, three in a room; and the docs' table), `tests/coop_chat_test.c` (the notice),
 `tests/test_menu_coop_tab.py` (the tab's two lines and the interface's version 31) and `tests/coop_join_publication_test.c` (progress sync
-does not wait for a refused member). Checked against real games: the build with the gate against r16's, in both directions
-(`reports/VersionGate.md`).
+does not wait for a refused member). Checked against real games: the build with the gate against r16's, in both directions.
 
 ## Running a relay
 

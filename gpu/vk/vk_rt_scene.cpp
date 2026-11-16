@@ -8,7 +8,8 @@
 //    again only when the game wrote that memory since (the page write generations, vk_memory.cpp). At most
 //    RX_VK_RT_BUILD_TRIS triangles (default 400000) and the scratch buffer's size are built a frame: an area's first frames
 //    fill the structure over a few frames instead of stalling one. What no frame used for RX_VK_RT_KEEP frames (default 900)
-//    goes, and the least recently used ones when they hold more than RX_VK_RT_BLAS_MB (default 768).
+//    goes, and the least recently used ones when they hold more than RX_VK_RT_BLAS_MB (default: an eighth of the video
+//    memory, 768 to 4096: rt_budget.h).
 //  - an instance a draw, its transform the draw's own: the vertex stage's uniform buffer 4 (NVN binding 1) starts with the
 //    object-to-world matrix, 3 x 4 row major (what VkTransformMatrixKHR is), for every static model, and at 0x40 an origin
 //    the vertex stages add after it (world = M * position + origin; 0 for most static models). One top level, built again
@@ -84,6 +85,7 @@
 
 #include "dlss_actor.h"   // (the skinned draws' vertex layouts, as the upscalers' actor motion names them)
 #include "vk_gprof.h"
+#include "rt_budget.h"
 #include "vk_rt_omm.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -4657,7 +4659,13 @@ void scene_present() {
     // (what no frame asked for in a while goes; over the budget, the least recently used first)
     if (S.presents % 64 == 0 && (!S.blas.empty() || !S.skins.empty() || !S.meshes.empty())) {
         static const uint64_t keep = (uint64_t)std::max(env_int("RX_VK_RT_KEEP", 900), 64);
-        static const uint64_t budget = (uint64_t)std::clamp(env_int("RX_VK_RT_BLAS_MB", 768), 16, 16384) << 20;
+        static const uint64_t budget = [] {
+            const uint64_t vram_mb = device_vram_bytes() >> 20;
+            const uint64_t mb = static_cast<uint64_t>(std::clamp(env_int("RX_VK_RT_BLAS_MB", static_cast<int>(rt::default_blas_mb(vram_mb))), 16, 16384));
+            logf("vk: rt scene: bottom levels kept under %llu MB (the card's %llu MB of video memory; RX_VK_RT_BLAS_MB sets it)",
+                 static_cast<unsigned long long>(mb), static_cast<unsigned long long>(vram_mb));
+            return mb << 20;
+        }();
         const uint64_t now = texture_frame_no();
         for (auto it = S.blas.begin(); it != S.blas.end();) {
             if (now - it->second.used > keep) {

@@ -940,6 +940,11 @@ int temporal_status(char* b, size_t n) {
     return mode;
 }
 
+bool temporal_failed() {
+    const int mode = temporal_mode();
+    return mode != ur::GAME && st().engines[slot_of(mode)].failed.load(std::memory_order_relaxed);
+}
+
 void temporal_reset_failure() {
     State& s = st();
     std::lock_guard lk(s.mu);

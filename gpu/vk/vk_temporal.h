@@ -72,6 +72,9 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
 /// engine's own state, the chain's images and deferred frees are let go, so their video memory comes back. Nothing to do
 /// costs one atomic load
 void temporal_idle();
+/// (longshot) The chosen engine (temporal_mode) failed for good: the game's upscale from then on, until
+/// temporal_reset_failure. Without the lock (its flag is atomic)
+bool temporal_failed();
 void temporal_reset_failure();
 
 /// For the renderer's status line (vk_replay.cpp status_tick): while an engine draws, its details since the last call into b

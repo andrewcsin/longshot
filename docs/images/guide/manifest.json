@@ -893,7 +893,7 @@
       },
       "reviewed_source": {
         "repository": "https://git.magicbean.dev/MagicBeanDev/Longshot",
-        "revision": "sha256:3cef2543326400c559d3dcda1a2f638c06c4f26d32dd8cd9f2e65f5a0de94440",
+        "revision": "sha256:40586c2ff6615eb22ddde107879b5584c43eea169ffb455e109716ea5a9e5e42",
         "files": {
           "gpu/render/nvn_api.h": "f40e44b4b63aa20892399547167d367a652c1ed0793ca4a0f9299a8988289b82",
           "gpu/render/rx_nvn.h": "1e0ddee230142034e7859d859a12e9201b92b280d66cb992f5f2883cbdc96b4d",
@@ -922,7 +922,7 @@
           "gpu/vk/vk_fsr3fi.h": "e137c057ee0f18dce5195ca7f7efd8cdd13c424e848a8bcff78b69fdb80ce851",
           "gpu/vk/vk_fsr4.h": "f577f70073044c9c9bc5a85c9ced40d569a312ca25d7e4ad349d776ccb96507e",
           "gpu/vk/vk_imgui.h": "30375ca257a12b18e83d091e5ef53a5f5b25be7a1b8156e06508eebd467cb205",
-          "gpu/vk/vk_internal.h": "492723fffe712a2a6e3b610b56b2668a70971961d407443770528ce2f3986d2d",
+          "gpu/vk/vk_internal.h": "71669e65f0531ca3c0aad29a0fd77a2fe1b111ff6a6f467aceb85ec1d2f9842b",
           "gpu/vk/vk_loader.h": "39ab0d15d59867f2234f797e795f7268d0f21460e0bc58ea753ee8ca2970170d",
           "gpu/vk/vk_menu.cpp": "2c9cba5fdf6faeed31a852bd91356f916ba367b965b6dd2f9fc4369bed9e1ca4",
           "gpu/vk/vk_menu.h": "9481c0e2417faa4b8e061521739f85500e47ed843b3ed105efe0aa5606552b59",
@@ -982,7 +982,7 @@
         "contains_save_data": false,
         "contains_private_paths": false,
         "font_source": "Bundled Libertinus Sans Regular/Bold and Serif Semibold; third_party/fonts/libertinus/OFL.txt.",
-        "notes": "Recaptured for #1103 (FSR 3.1 FG on Frame generation by) from a06f7e2e on main 0cab3548 with the maintained game-free helper, bundled ImGui/Libertinus and SDL software rendering. Against the previous 5307877d capture: with Frame generation Off, Frame generation by is hidden (#1106) and Frame pacing has left the tab, so Game frame rate cap follows Frame generation; the rest of the first view, its help and navigation are unchanged. No game, live GPU, microphone or private data used. Retained after main 72c40d7e: gpu/vk/vk_texture.h changed (ASTC texture reuse, #1222), nothing the menu draws; review hashes identify the inspected newer inputs, no fresh render is claimed."
+        "notes": "Recaptured for #1103 (FSR 3.1 FG on Frame generation by) from a06f7e2e on main 0cab3548 with the maintained game-free helper, bundled ImGui/Libertinus and SDL software rendering. Against the previous 5307877d capture: with Frame generation Off, Frame generation by is hidden (#1106) and Frame pacing has left the tab, so Game frame rate cap follows Frame generation; the rest of the first view, its help and navigation are unchanged. No game, live GPU, microphone or private data used. Retained after main 72c40d7e: gpu/vk/vk_texture.h changed (ASTC texture reuse, #1222), nothing the menu draws; review hashes identify the inspected newer inputs, no fresh render is claimed. Retained after main a413bf1c: a fresh game-free render of that revision matches this image's first view (Quality preset selected, Frame generation Off, Frame generation by hidden, Game frame rate cap in view). HUD layout is on the Graphics page below this frame. The window title differs by the revision string only. The only reviewed input that moved is vk_internal.h, #952's uniform-snapshot declarations, which the menu fixture does not call. The published PNG is unchanged."
       }
     },
     {

@@ -28,6 +28,11 @@ int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) {
     return 0;
 }
 
+int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) {   /* (mods.c asks it where no mod has the file: the texts' PC wording) */
+    (void)key; (void)mod; (void)out; (void)cap;
+    return 0;
+}
+
 void hos_mods_init(const char *image_path);
 int hos_coop_players_assets(void);
 int hos_mods_file(const char *rel, char *out, size_t cap);

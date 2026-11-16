@@ -405,8 +405,8 @@ isn't found), what went wrong where that is known, and **Report manually**, **Op
 (`gpu/vk/vk_crash_window.cpp`, through SDL's renderer, never Vulkan), SDL's message box when it can't be. For a crash
 **Report automatically** comes first: it shows the crash report it would send, and the game sends it with the system's
 curl only when Send is pressed ([crash-report-window.md](crash-report-window.md)). `make_game.py` writes its addresses,
-`crash_reports=` and `crash_issue=`, into `longshot_version.txt` from `nx2/addresses.ini`; without them the window has
-Report manually alone.
+`crash_reports=` and `crash_issue=`, into `longshot_version.txt` from `nx2/addresses.ini` in a build from packaged tools
+(the launcher's); without them, as in a build from a checkout, the window has Report manually alone.
 
 It is shown by a helper the game starts early in `game_main`, once the crash record and its run id are set up and before
 the guest, the renderer, the sound and the input: the same executable, `longshot --crash-watch <pid> <run id> <game
@@ -1236,7 +1236,7 @@ under Audio with its existing settings keys and behavior unchanged.
 The host reads the startup output preference from `hos_options_file()`, the same settings path the menu receives through
 `MkwVkHost.options_path`: `HOS_OPTIONS_FILE`, then `--user`, otherwise beside the game. A missing or unchosen file means
 Default, without independently falling back to another settings file. API version 24 appends the playback callbacks after
-version 22's `take_text` and version 23's `options_path`, and version 25 the performance summary's `perf_info` after them; build the host and renderer together. `tests/test_audio_output_devices.py`
+version 22's `take_text` and version 23's `options_path`, version 25 the microphone test's `mic_test`, and version 26 the performance summary's `perf_info` after it; build the host and renderer together. `tests/test_audio_output_devices.py`
 checks their positional wiring and layout, and `tests/test_audio_output_preferences.py` compiles the actual settings-path
 and preference modules together against synthetic settings files, without enumerating or opening a device.
 

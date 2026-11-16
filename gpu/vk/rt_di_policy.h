@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -81,8 +82,49 @@ inline float mid_from(const char* text, float otherwise = kMidReflectance) {
     const double v = std::atof(text);
     return v > 0.0 && v <= 1.0 ? static_cast<float>(v) : otherwise;
 }
-/// The shader's packing of those two into the pass's `div` word (the push constants are full at 128 bytes): bits 0..7 the divisor, 8..9 the fallback, 16..23 the mid reflectance times 255
-inline int pack_div(int div, int fallback, float mid) { return (div & 255) | ((fallback & 3) << 8) | (static_cast<int>(std::lround(std::min(std::max(mid, 0.0f), 1.0f) * 255.0f)) << 16); }
+/// The lights a pixel traces (the deferred way): a RELATIVE CUT and a FLOOR. For a pixel every light of its cell gets a weight w_j, the luminance of what it would add unshadowed (albedo * diffuse_j +
+/// highlights * spec_j); only the lights with w_j >= cut * sum(w) trace a shadow ray, and always the heaviest one; the lights left out are added times the weighted mean visibility of the traced
+/// ones (sum(w_j vis_j) / sum(w_j) over the traced), so a pixel shadowed from its main lights takes no light leaked from the small ones. cut 0: every light traced, nothing scaled (today's picture).
+/// The FLOOR (the build that has the scene's colour): when scale * sum(w) is under `floor` times the luminance of the pixel's own colour the pixel takes nothing and traces nothing; 0: never.
+/// `dicut=<0..0.25>`, `difloor=<0..0.1>` in the control file, RX_VK_RT_DI_CUT, RX_VK_RT_DI_FLOOR at the start
+constexpr float kCutDefault = 0.02f, kCutMost = 0.25f, kFloorDefault = 0.005f, kFloorMost = 0.1f;
+inline float cut_from(const char* text, float otherwise = kCutDefault) { return text && *text ? std::min(std::max(static_cast<float>(std::atof(text)), 0.0f), kCutMost) : otherwise; }
+inline float floor_from(const char* text, float otherwise = kFloorDefault) { return text && *text ? std::min(std::max(static_cast<float>(std::atof(text)), 0.0f), kFloorMost) : otherwise; }
+/// The two values travel in the pass's `div` word, in the bits the divisor, the fallback and the mid leave: the cut in bits 24..31, the floor in bits 10..15, each a code whose square is the value
+/// (finer where the values are small): cut = (code / 255)^2 * 0.25, floor = (code / 63)^2 * 0.1. A value of 0 is the code 0 and decodes to exactly 0
+inline int cut_code(float cut) { return static_cast<int>(std::lround(std::sqrt(std::min(std::max(cut, 0.0f), kCutMost) / kCutMost) * 255.0f)); }
+inline int floor_code(float fl) { return static_cast<int>(std::lround(std::sqrt(std::min(std::max(fl, 0.0f), kFloorMost) / kFloorMost) * 63.0f)); }
+inline float cut_of_code(int code) { const float x = static_cast<float>(code & 255) / 255.0f; return x * x * kCutMost; }
+inline float floor_of_code(int code) { const float x = static_cast<float>(code & 63) / 63.0f; return x * x * kFloorMost; }
+/// Whether a light of weight w traces: the cut is off, or it is the heaviest, or it weighs at least cut times the sum
+inline bool traces(float w, float wsum, float cut, bool heaviest) { return cut <= 0.0f || heaviest || w >= cut * wsum; }
+/// Whether the floor takes the pixel: the unshadowed sum (scale times the weights' sum) is under floor times its own colour's luminance
+inline bool floored(float scale, float wsum, float own_luma, float fl) { return fl > 0.0f && scale * wsum < fl * own_luma; }
+/// One pixel's sum of a term over its lights with the cut: w the weights, term the unshadowed terms, vis the visibilities (read only for a light that traces). Lights with a negative
+/// weight do not reach the pixel and are not counted. *rays gets the lights traced
+inline float cut_sum(const float* w, const float* term, const float* vis, int n, float cut, int* rays) {
+    float wsum = 0.0f, wmax = -1.0f;
+    int heavy = 0;
+    for (int j = 0; j < n; j++)
+        if (w[j] >= 0.0f) {
+            wsum += w[j];
+            if (w[j] > wmax) wmax = w[j], heavy = j;
+        }
+    float traced_sum = 0.0f, left = 0.0f, wvis = 0.0f, wtraced = 0.0f;
+    int count = 0;
+    for (int j = 0; j < n; j++) {
+        if (w[j] < 0.0f) continue;
+        if (traces(w[j], wsum, cut, j == heavy)) traced_sum += term[j] * vis[j], wvis += w[j] * vis[j], wtraced += w[j], count++;
+        else left += term[j];
+    }
+    if (rays) *rays = count;
+    return traced_sum + left * (wtraced > 0.0f ? wvis / wtraced : 1.0f);
+}
+/// The shader's packing into the pass's `div` word (the push constants are full at 128 bytes): bits 0..7 the divisor, 8..9 the fallback, 10..15 the floor's code, 16..23 the mid reflectance times 255, 24..31 the cut's code
+inline int pack_div(int div, int fallback, float mid, float cut = 0.0f, float fl = 0.0f) {
+    return static_cast<int>((static_cast<uint32_t>(div & 255)) | (static_cast<uint32_t>(fallback & 3) << 8) | (static_cast<uint32_t>(floor_code(fl)) << 10) |
+                            (static_cast<uint32_t>(std::lround(std::min(std::max(mid, 0.0f), 1.0f) * 255.0f)) << 16) | (static_cast<uint32_t>(cut_code(cut)) << 24));
+}
 
 /// What the control file says while the game runs (RX_VK_RT_LAMPS_CTL, the lamp shadows' file: its words are read there too and the others ignored here)
 struct Live {
@@ -93,6 +135,8 @@ struct Live {
     int fallback = 1;                             // (`difallback=0|1`: a pixel with no guide, or none of its albedo, is lit from the depth's normal and its own lit colour's hue; RX_VK_RT_DI_FALLBACK)
     bool spec_named = false;                      // (`dispec=` was set: it wins over the Highlights look row, rt_look.h, which is where the strength lives)
     float mid = kMidReflectance;                  // (`dimid=<x>`: that hue's reflectance, 0 to 1; RX_VK_RT_DI_MID)
+    float cut = kCutDefault;                      // (`dicut=<0..0.25>`: the relative cut, the deferred way; RX_VK_RT_DI_CUT)
+    float floor = kFloorDefault;                  // (`difloor=<0..0.1>`: the floor; RX_VK_RT_DI_FLOOR)
 };
 /// The highlights' strength the pass uses: the control file's `dispec=` while it is set (a test's tool), else the Highlights look row's `row` (rt::look::highlights())
 inline float spec_now(const Live& live, float row) { return live.spec_named ? live.spec : row; }
@@ -104,6 +148,8 @@ inline bool apply_word(const char* word, Live& live) {
     if (!std::strncmp(word, "dispec=", 7)) return live.spec = rt_guide::specular_from(word + 7, live.spec), live.spec_named = true, true;
     if (!std::strncmp(word, "difallback=", 11)) return live.fallback = fallback_from(word + 11, live.fallback), true;
     if (!std::strncmp(word, "dimid=", 6)) return live.mid = mid_from(word + 6, live.mid), true;
+    if (!std::strncmp(word, "dicut=", 6)) return live.cut = cut_from(word + 6, live.cut), true;
+    if (!std::strncmp(word, "difloor=", 8)) return live.floor = floor_from(word + 8, live.floor), true;
     return false;
 }
 /// The file's whole text (words split by blanks, as the lamp shadows' reader splits them): whether anything of ours changed
@@ -115,7 +161,7 @@ inline bool apply_text(const std::string& text, Live& live) {
         apply_word(text.substr(at, end == std::string::npos ? std::string::npos : end - at).c_str(), live);
         at = end == std::string::npos ? end : text.find_first_not_of(gaps, end);
     }
-    return live.enabled != before.enabled || live.size != before.size || live.ask != before.ask || live.spec != before.spec || live.fallback != before.fallback || live.mid != before.mid;
+    return live.enabled != before.enabled || live.size != before.size || live.ask != before.ask || live.spec != before.spec || live.fallback != before.fallback || live.mid != before.mid || live.cut != before.cut || live.floor != before.floor;
 }
 
 /// The way a frame goes: the control file's `diway=` (RX_VK_RT_DI_WAY at the start) over the guides being on (rt_guide_policy.h way_of); the injected way also needs bit 4, which the caller says
@@ -179,12 +225,13 @@ inline const char* why_text(Why w) {
 struct Pixels {
     bool known = false;
     uint64_t with = 0, without = 0, fallback = 0;
+    uint64_t lights = 0, rays = 0, lit = 0, floored = 0;   // (the lights looked at and the shadow rays traced, of the `lit` pixels whose cell holds a light; the pixels the floor took)
 };
 
 /// The status line (every 600 frames): `vk: rt di: on|off, <inject|deferred> way, <half|full> size (<w>x<h>), <n> lights in the grid, highlights x<s>; the term was added this frame | was
 /// not added this frame (<why>); <a> of <f> frames since the last line had it; <p> pixels with a guide, <q> without (the sky left out; counted by the pass, a few frames old)`
 inline std::string status_line(bool enabled, Way way, int div, uint32_t width, uint32_t height, uint32_t lights, float spec, Why last, uint32_t added_frames, uint32_t frames, const Pixels& px) {
-    char buf[720];
+    char buf[1000];
     int at = std::snprintf(buf, sizeof buf, "vk: rt di: %s, %s way, %s size (%ux%u), %u lights in the grid, highlights x%.2f; ", enabled ? "on" : "off", rt_guide::way_name(way), size_name(div),
                            size_of(width, div), size_of(height, div), lights, static_cast<double>(spec));
     if (const char* why = why_text(last)) at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "the term was not added this frame (%s)", why);
@@ -193,6 +240,9 @@ inline std::string status_line(bool enabled, Way way, int div, uint32_t width, u
     if (px.known)
         at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "; %llu pixels with every guide, %llu lit by the fallback (no guide, or no albedo: the depth's normal, the hue of their own light), %llu with none and not lit (the sky left out)",
                             static_cast<unsigned long long>(px.with), static_cast<unsigned long long>(px.fallback), static_cast<unsigned long long>(px.without));
+    if (px.known && px.lit)
+        at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "; %.1f lights a lit pixel, %.1f rays traced a lit pixel (%llu lit pixels, %llu taken by the floor)", static_cast<double>(px.lights) / static_cast<double>(px.lit),
+                            static_cast<double>(px.rays) / static_cast<double>(px.lit), static_cast<unsigned long long>(px.lit), static_cast<unsigned long long>(px.floored));
     std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), " (RX_VK_PASS_TIMING=1 times the pass: rt di)");
     return buf;
 }

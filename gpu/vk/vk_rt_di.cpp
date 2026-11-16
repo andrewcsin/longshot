@@ -79,7 +79,8 @@ struct Image {
 struct State {
     std::mutex mu;
     rt_di::Live live{true, rt_di::size_ask_from(getenv("RX_VK_RT_DI_SIZE")), rt_guide::ask_from(getenv("RX_VK_RT_DI_WAY")), 1.0f,   // (the highlights: the Highlights look row's, spec_now; RX_VK_RT_DI_SPECULAR sets that row for the run)
-                      rt_di::fallback_from(getenv("RX_VK_RT_DI_FALLBACK")), rt_di::mid_from(getenv("RX_VK_RT_DI_MID"))};
+                      rt_di::fallback_from(getenv("RX_VK_RT_DI_FALLBACK")), rt_di::mid_from(getenv("RX_VK_RT_DI_MID")),
+                      rt_di::cut_from(getenv("RX_VK_RT_DI_CUT")), rt_di::floor_from(getenv("RX_VK_RT_DI_FLOOR"))};
     Pipe trace, up;
     VkSampler point = VK_NULL_HANDLE;
     bool sampler_tried = false;
@@ -393,7 +394,7 @@ void deferred_at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::I
     const int div = rt_di::size_div(k.live.size, rt_guide::Way::kDeferred);
     if (!k.live.enabled) k.why = rt_di::Why::kOff;
     else if (hidden(mode(), opts.rt_shown)) k.why = rt_di::Why::kNoFog;   // (the game's own picture is shown: F8)
-    else k.why = def::run(cmd, at, guides, div, spec_of(k), k.live.fallback, k.live.mid, &k.lights);
+    else k.why = def::run(cmd, at, guides, div, spec_of(k), k.live.fallback, k.live.mid, k.live.cut, k.live.floor, &k.lights);
     if (k.why == rt_di::Why::kNone && !k.told_deferred) {
         k.told_deferred = true;
         logf("vk: rt di: the lantern lights are in the picture, the deferred way: %u lights in the grid, the pass at %s size, added to the scene's colour at the fog's composite for every pixel with a "

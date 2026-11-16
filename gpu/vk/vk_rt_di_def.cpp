@@ -38,7 +38,7 @@ namespace {
 
 constexpr VkDescriptorType kSampler = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kStorage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kBuffer = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                            kStructure = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-constexpr uint32_t kSlots = 8, kSlotStride = 256, kReadBehind = 5;   // (counter slots in turn, a slot's bytes (a storage buffer's offset alignment is at most 256), frames before a slot is read)
+constexpr uint32_t kSlots = 8, kSlotStride = 256, kReadBehind = 5, kCountBytes = 32;   // (counter slots in turn, a slot's bytes (a storage buffer's offset alignment is at most 256), frames before a slot is read)
 
 struct Pipe {
     VkPipeline pipeline = VK_NULL_HANDLE;
@@ -284,9 +284,9 @@ void read_counts(State& k, uint64_t now) {
     const uint32_t slot = static_cast<uint32_t>((now + kSlots - kReadBehind) % kSlots);
     if (!k.written[slot] || now - k.written[slot] != kReadBehind) return;
     invalidate_mapped(k.counts_memory, static_cast<uint64_t>(kSlots) * kSlotStride);
-    uint32_t c[3];
+    uint32_t c[7];
     std::memcpy(c, k.counts_at + static_cast<size_t>(slot) * kSlotStride, sizeof c);
-    k.pixels = {true, c[0], c[1], c[2]};
+    k.pixels = {true, c[0], c[1], c[2], c[3], c[4], c[6], c[5]};
     k.written[slot] = 0;
 }
 
@@ -298,7 +298,7 @@ rt_di::Pixels pixels() {
     return k.pixels;
 }
 
-rt_di::Why run(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& guides, int div, float spec, int fallback, float mid, uint32_t* lights) {
+rt_di::Why run(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& guides, int div, float spec, int fallback, float mid, float cut, float floor, uint32_t* lights) {
     using rt_di::Why;
     State& k = st();
     std::lock_guard lk(k.mu);
@@ -333,7 +333,7 @@ rt_di::Why run(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images&
     const LampRules rules = lamp_rules();
     if (!make_counts(k)) return Why::kNoImages;
     const uint32_t slot = static_cast<uint32_t>(now % kSlots);
-    vkCmdFillBuffer(cmd, k.counts, static_cast<VkDeviceSize>(slot) * kSlotStride, 16, 0);   // (cnt[0..2]: with every guide, with none and not lit, lit by the fallback)
+    vkCmdFillBuffer(cmd, k.counts, static_cast<VkDeviceSize>(slot) * kSlotStride, kCountBytes, 0);   // (cnt[0..2]: with every guide, with none and not lit, lit by the fallback; 3 lights looked at, 4 rays traced, 5 pixels the floor took, 6 lit pixels)
     k.written[slot] = now;
     full_barrier(cmd, "barrier (rt di: the deferred way, before: the lit colour and the guides)");   // (the lit draws' colour and stores, the counter's clear)
     {
@@ -349,7 +349,7 @@ rt_di::Why run(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images&
         std::memcpy(pc.bias, rules.bias, sizeof pc.bias), std::memcpy(pc.stop, rules.stop, sizeof rules.stop);
         pc.stop[3] = rt_di::kInjectScale;
         pc.size[0] = static_cast<int32_t>(v.width), pc.size[1] = static_cast<int32_t>(v.height);
-        pc.mask = rules.mask, pc.div = rt_di::pack_div(half ? div : 1, fallback, mid);
+        pc.mask = rules.mask, pc.div = rt_di::pack_div(half ? div : 1, fallback, mid, cut, floor);
         GprofSpan timed(cmd, "rt di: deferred, the lights on the guides");
         Writes w;
         w.structure(tlas);
@@ -357,7 +357,7 @@ rt_di::Why run(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images&
         w.sampled(k.point, guides.normal);
         w.sampled(k.point, guides.albedo);
         w.sampled(k.point, guides.specular);
-        w.storage_buffer(k.counts, static_cast<VkDeviceSize>(slot) * kSlotStride, 16);
+        w.storage_buffer(k.counts, static_cast<VkDeviceSize>(slot) * kSlotStride, kCountBytes);
         w.storage_buffer(list.buffer);   // (the game's lamps: bound, not read)
         w.storage_buffer(list.grid);
         if (half) w.stored(k.term_diffuse.view), w.stored(k.term_specular.view), w.stored(k.gbuf.view);

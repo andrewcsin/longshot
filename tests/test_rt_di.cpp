@@ -133,6 +133,46 @@ int main() {
                            di::Why::kNoGuides, di::Why::kNoFog};
     for (di::Why w : all) CHECK("every reason has words", di::why_text(w) != nullptr && *di::why_text(w) != 0);
     CHECK("none has no reason", di::why_text(di::Why::kNone) == nullptr);
+    // the relative cut and the floor (the deferred way's lights a pixel traces)
+    {
+        const float nan = std::nanf("");
+        const float w[4] = {0.50f, 0.30f, 0.015f, 0.005f}, term[4] = {1.0f, 0.6f, 0.03f, 0.01f};
+        const float all_clear[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        int rays = 0;
+        CHECK("cut 0 traces every light and scales nothing", std::fabs(di::cut_sum(w, term, all_clear, 4, 0.0f, &rays) - 1.64f) < 1e-6f && rays == 4);
+        const float some[4] = {0.0f, 0.5f, 1.0f, 1.0f};
+        CHECK("cut 0 is the plain sum of term times visibility", std::fabs(di::cut_sum(w, term, some, 4, 0.0f, &rays) - (0.0f + 0.3f + 0.03f + 0.01f)) < 1e-6f && rays == 4);
+        // sum 0.82: at 0.02 the light of 0.015 (under 0.0164) and 0.005 are left out
+        const float poisoned[4] = {1.0f, 1.0f, nan, nan};
+        CHECK("the left-out lights trace nothing (their visibility is never read)", std::fabs(di::cut_sum(w, term, poisoned, 4, 0.02f, &rays) - 1.64f) < 1e-6f && rays == 2);
+        const float shadowed[4] = {0.0f, 0.0f, nan, nan};
+        CHECK("a pixel in the shadow of its main lights takes no leaked light from the small ones", di::cut_sum(w, term, shadowed, 4, 0.02f, &rays) == 0.0f && rays == 2);
+        const float half[4] = {1.0f, 0.0f, nan, nan};   // (0.5 and 0.3 traced: the weighted mean 0.5 / 0.8 = 0.625; the left take it)
+        CHECK("the left-out lights take the traced lights' weighted mean visibility", std::fabs(di::cut_sum(w, term, half, 4, 0.02f, &rays) - (1.0f + (0.03f + 0.01f) * 0.625f)) < 1e-6f);
+        const float tie[3] = {0.1f, 0.01f, 0.01f}, tterm[3] = {1.0f, 1.0f, 1.0f}, one[3] = {1.0f, nan, nan};
+        CHECK("the heaviest is always traced, whatever the cut", di::cut_sum(tie, tterm, one, 3, 0.25f, &rays) == 3.0f && rays == 1);
+        CHECK("traces()", di::traces(0.0f, 1.0f, 0.0f, false) && di::traces(0.0f, 1.0f, 0.5f, true) && !di::traces(0.1f, 1.0f, 0.2f, false) && di::traces(0.2f, 1.0f, 0.2f, false));
+        const float reach[3] = {-1.0f, 0.4f, -1.0f}, rterm[3] = {9.0f, 0.5f, 9.0f}, rvis[3] = {nan, 1.0f, nan};
+        CHECK("a light that does not reach the pixel is no light and no ray", std::fabs(di::cut_sum(reach, rterm, rvis, 3, 0.02f, &rays) - 0.5f) < 1e-6f && rays == 1);
+        CHECK("floor 0 takes nothing", !di::floored(3.14f, 0.0f, 1.0f, 0.0f) && !di::floored(3.14f, 1e-9f, 1.0f, 0.0f));
+        CHECK("the floor takes a pixel whose light is small against its own", di::floored(3.14f, 0.001f, 1.0f, 0.005f) && !di::floored(3.14f, 0.01f, 1.0f, 0.005f));
+        // the carrier: the two codes in the free bits of the pass's word
+        CHECK("zero decodes to exactly zero", di::cut_of_code(di::cut_code(0.0f)) == 0.0f && di::floor_of_code(di::floor_code(0.0f)) == 0.0f);
+        CHECK("the defaults survive the codes", std::fabs(di::cut_of_code(di::cut_code(0.02f)) - 0.02f) < 0.0008f && std::fabs(di::floor_of_code(di::floor_code(0.005f)) - 0.005f) < 0.0004f);
+        CHECK("the ends", std::fabs(di::cut_of_code(di::cut_code(0.25f)) - 0.25f) < 1e-6f && std::fabs(di::floor_of_code(di::floor_code(0.1f)) - 0.1f) < 1e-6f && di::cut_code(9.0f) == 255 && di::floor_code(9.0f) == 63);
+        const int word = di::pack_div(1, 1, 0.5f, 0.02f, 0.005f);
+        CHECK("the word keeps the divisor, fallback and mid, and has the two codes", (word & 255) == 1 && ((word >> 8) & 3) == 1 && ((static_cast<unsigned>(word) >> 16) & 255) == 128 &&
+              ((static_cast<unsigned>(word) >> 24) & 255) == static_cast<unsigned>(di::cut_code(0.02f)) && ((word >> 10) & 63) == di::floor_code(0.005f));
+        CHECK("without them the word is today's", di::pack_div(1, 1, 0.5f) == (1 | 1 << 8 | 128 << 16));
+        CHECK("switches", di::cut_from(nullptr) == di::kCutDefault && di::cut_from("0") == 0.0f && di::cut_from("9") == 0.25f && di::floor_from("") == di::kFloorDefault && di::floor_from("0.5") == 0.1f);
+        di::Live live;
+        CHECK("the defaults", live.cut == 0.02f && live.floor == 0.005f);
+        CHECK("dicut= and difloor= apply", di::apply_text("dicut=0.1 difloor=0.01", live) && live.cut == 0.1f && live.floor == 0.01f && !di::apply_text("dicut=0.1", live));
+        di::Pixels px;
+        px.known = true, px.lit = 100, px.lights = 1850, px.rays = 420, px.floored = 7;
+        const std::string line = di::status_line(true, gd::Way::kDeferred, di::kFull, 1707, 960, 4, 1.0f, di::Why::kNone, 598, 600, px);
+        CHECK("the status line says lights and rays a lit pixel", line.find("18.5 lights a lit pixel, 4.2 rays traced a lit pixel (100 lit pixels, 7 taken by the floor)") != std::string::npos);
+    }
     std::puts("ok");
     return 0;
 }

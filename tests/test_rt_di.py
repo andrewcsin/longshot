@@ -127,10 +127,25 @@ def main():
     lamps_cpp = (VK / "vk_rt_lamps.cpp").read_text(encoding="utf-8")
     need("di=" not in lamps_cpp and "rt_di" not in lamps_cpp, "the lamp shadows' file is left as it is: its reader ignores words it does not know and ours reads its own")
 
+    # 6b. the deferred way's relative cut and floor: the shader's arithmetic is the policy's (the codes' squares, the rule, the mean visibility), nothing is traced for a cut light
+    dsh = (SH / "rt_di_def.comp").read_text(encoding="utf-8")
+    need("x * x * 0.25;" in function(dsh, "float cut_value()") and "(uint(pc.div) >> 24) & 255u" in dsh and "(uint(pc.div) >> 10) & 63u" in dsh and "x * x * 0.1;" in dsh,
+         "rt_di_def.comp decodes the cut (bits 24..31) and the floor (bits 10..15) as rt_di_policy.h's codes")
+    need("kCutMost = 0.25f" in policy and "kFloorMost = 0.1f" in policy and "<< 24" in policy and "<< 10" in policy, "the policy's codes are the same")
+    need("if (cut <= 0.0 || j == heavy || w[j] >= cut * wsum) {" in dsh, "the shader's rule is rt_di_policy.h traces")
+    need("const float mean_vis = wtraced > 0.0 ? wvis / wtraced : 1.0;" in dsh and "left_d * mean_vis" in dsh, "the left-out lights take the traced lights' weighted mean visibility")
+    need("floored = fl > 0.0 && pc.stop.w * wsum < fl * luma(imageLoad(scene, g).rgb);" in dsh and "#ifdef FULL" in dsh and "const float fl = floor_value();" in dsh, "the floor is the FULL build's")
+    loop = dsh[dsh.index("for (uint j = 0u; j < n && !floored; j++) {"):dsh.index("const float mean_vis")]
+    need(loop.index("lamp_visible(") > loop.index("w[j] >= cut * wsum"), "a ray is set up only for a light that traces")
+    need("lamp_visible" not in function(dsh, "bool lamp_terms("), "the unshadowed terms trace nothing")
+    deff = (VK / "vk_rt_di_def.cpp").read_text(encoding="utf-8")
+    need("rt_di::pack_div(half ? div : 1, fallback, mid, cut, floor)" in deff and "kCountBytes = 32" in deff, "the two values travel in pc.div's free bits; the counters are 32 bytes")
+    need('getenv("RX_VK_RT_DI_CUT")' in cpp and '"RX_VK_RT_DI_FLOOR"' in cpp, "the two switches")
+
     # 7. documented
     doc = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    for word in ("32 the lantern lights", "Ray-traced lantern lights", "`di=0|1`", "RX_VK_RT_DI_SIZE", "disize=", "vk: rt di:", "Lantern lights in the picture", "normal maps", "specular", "baked glow"):
+    for word in ("dicut=", "difloor=", "RX_VK_RT_DI_CUT", "RX_VK_RT_DI_FLOOR", "rays traced a lit pixel", "32 the lantern lights", "Ray-traced lantern lights", "`di=0|1`", "RX_VK_RT_DI_SIZE", "disize=", "vk: rt di:", "Lantern lights in the picture", "normal maps", "specular", "baked glow"):
         need(word in doc, "docs/ray-tracing.md: " + word)
     need("32 lantern lights" in readme and "Ray-traced lantern lights" in readme, "README.md: the bit and the row")
 

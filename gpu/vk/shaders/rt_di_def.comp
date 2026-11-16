@@ -26,7 +26,7 @@ layout(binding = 1) uniform sampler2D scene_depth;
 layout(binding = 2) uniform sampler2D guide_normal;     // (RGBA16F: the shading normal, world space, unit length; the roughness, linear)
 layout(binding = 3) uniform sampler2D guide_albedo;     // (RGBA8: the diffuse albedo)
 layout(binding = 4) uniform sampler2D guide_specular;   // (RGBA8: F0; the flags byte over 255: rt_guide_policy.h kFlag*)
-layout(binding = 5, std430) buffer Counts { uint cnt[4]; } counts;   // (pixels with a guide, pixels with none: the sky left out)
+layout(binding = 5, std430) buffer Counts { uint cnt[8]; } counts;   // (pixels with a guide, with none (the sky left out), lit by the fallback; lights looked at, rays traced, pixels the floor took, lit pixels)
 #define RT_LIGHTS_SET 0
 #define RT_LIGHTS_BINDING 6                                         // (the game's list: declared by rt_lights.glsl, not read here)
 #define RT_GRID_BINDING 7
@@ -58,12 +58,16 @@ layout(push_constant) uniform P {
     vec4 stop;                       // (x: metres short of the lamp, y: share of the ray short of it, z: the longest ray; w: the scale, rt_di_policy.h kInjectScale)
     ivec2 size;                      // (the scene's)
     uint mask;                       // (the rays' instance mask, as the lamp shadows' rays have it)
-    int div;                         // (bits 0..7 the scene's size over the pass's: 1 full, 2 half; bits 8..9 the fallback's mode, 0 none, 1 depth normal and hue; bits 16..23 its mid reflectance times 255)
+    int div;                         // (bits 0..7 the scene's size over the pass's: 1 full, 2 half; bits 8..9 the fallback's mode, 0 none, 1 depth normal and hue; bits 10..15 the floor's code; bits 16..23 its mid reflectance times 255; bits 24..31 the cut's code: rt_di_policy.h)
 } pc;
 
 int pass_div() { return pc.div & 255; }
 uint fallback_mode() { return (uint(pc.div) >> 8) & 3u; }
 float fallback_mid() { return float((uint(pc.div) >> 16) & 255u) / 255.0; }
+float cut_value() { const float x = float((uint(pc.div) >> 24) & 255u) / 255.0; return x * x * 0.25; }    // (rt_di_policy.h cut_of_code)
+float floor_value() { const float x = float((uint(pc.div) >> 10) & 63u) / 63.0; return x * x * 0.1; }    // (rt_di_policy.h floor_of_code)
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+const uint kMaxLights = 32u;   // (a cell holds 24 by default, RX_VK_RT_GRID_PER_CELL; the lights past this many trace as they always did)
 
 const float kEmitterMargin = 0.1;    // (rt_show_policy.h kEmitterShadowMargin)
 const float kInvPi = 0.31830988618;  // (rt_di_policy.h kInvPi)
@@ -107,18 +111,17 @@ float visibility(float n_dot_l, float n_dot_v, float roughness) {
 }
 float widened(float alpha, float radius_over_distance) { return min(1.0, alpha + radius_over_distance / 3.0); }
 
-/// One light's two terms at the pixel P of the guide's normal N, view vector V, roughness and F0 (flags: the light is traced for its shadow; 0 nothing reaches the pixel: no ray)
-void lamp_terms(RtLight l, vec3 P, vec3 N, vec3 V, float rough, vec3 f0, inout vec3 diffuse, inout vec3 spec) {
-    if (!lamp_shown(l.type)) return;
+/// One light's two terms at the pixel P of the guide's normal N, view vector V, roughness and F0, unshadowed (false: nothing reaches the pixel, no ray). stop_x: where its ray stops
+bool lamp_terms(RtLight l, vec3 P, vec3 N, vec3 V, float rough, vec3 f0, out vec3 diffuse, out vec3 spec, out float stop_x) {
+    diffuse = vec3(0.0), spec = vec3(0.0), stop_x = 0.0;
+    if (!lamp_shown(l.type)) return false;
     vec3 to_light;
     const vec3 inc = rt_light_incident(l, P, to_light);
     const float n_dot_l = dot(N, to_light);
-    if (!(n_dot_l > 0.0) || dot(inc, inc) <= 0.0) return;   // (no light reaches the pixel: no ray)
+    if (!(n_dot_l > 0.0) || dot(inc, inc) <= 0.0) return false;   // (no light reaches the pixel: no ray)
     const bool ours = l.origin == RT_LIGHT_ORIGIN_EMITTER;
-    const float stop_x = ours && l.inv_radius > 0.0 ? max(pc.stop.x, max(1.0 / l.inv_radius, l.quad.y) + kEmitterMargin) : pc.stop.x;   // (rt_show_policy.h emitter_stop)
-    const float vis = lamp_visible(P, l.position, stop_x);
-    if (vis <= 0.0) return;
-    diffuse += inc * (n_dot_l * kInvPi) * vis;
+    stop_x = ours && l.inv_radius > 0.0 ? max(pc.stop.x, max(1.0 / l.inv_radius, l.quad.y) + kEmitterMargin) : pc.stop.x;   // (rt_show_policy.h emitter_stop)
+    diffuse = inc * (n_dot_l * kInvPi);
     // (the lobe: the highlight of a light the size of its sphere or pane, the game's terms, F per channel)
     const float dist = max(length(l.position - P), 1e-3);
     const float radius = l.inv_radius > 0.0 ? 1.0 / l.inv_radius : l.type == RT_LIGHT_AREA ? sqrt(max(l.quad.x, 0.0) * kInvPi) : 0.0;
@@ -127,7 +130,8 @@ void lamp_terms(RtLight l, vec3 P, vec3 N, vec3 V, float rough, vec3 f0, inout v
     const float alpha = rough * rough, wide = widened(alpha, radius / dist);
     const float normalise = wide > 0.0 ? (alpha / wide) * (alpha / wide) : 1.0;
     const float lobe = ggx(n_dot_h, wide) * normalise * visibility(n_dot_l, n_dot_v, rough) * n_dot_l;
-    spec += inc * fresnel(f0, v_dot_h) * lobe * vis;
+    spec = inc * fresnel(f0, v_dot_h) * lobe;
+    return true;
 }
 
 /// The normal from the scene's depth, as rt_di.comp has it (across each axis the neighbour whose depth is nearer this texel's), turned towards the camera
@@ -148,14 +152,14 @@ vec3 hue_albedo(vec3 lit) {
     return min(mix(vec3(1.0), hue, smoothstep(0.002, 0.02, luma)) * fallback_mid(), vec3(1.0));
 }
 
-shared uint s_with, s_without, s_fallback;
+shared uint s_with, s_without, s_fallback, s_lights, s_rays, s_floor, s_lit;
 
 void main() {
     const ivec2 t = ivec2(gl_GlobalInvocationID.xy);
     const int div = pass_div();
     const ivec2 pass_size = (pc.size + (div - 1)) / div;
     const bool inside = all(lessThan(t, pass_size));
-    if (gl_LocalInvocationIndex == 0u) s_with = 0u, s_without = 0u, s_fallback = 0u;
+    if (gl_LocalInvocationIndex == 0u) s_with = 0u, s_without = 0u, s_fallback = 0u, s_lights = 0u, s_rays = 0u, s_floor = 0u, s_lit = 0u;
     barrier();
     if (inside) {
         const ivec2 g = min(t * div, pc.size - 1);   // (the pass's texel i is the scene's texel div * i, as global illumination's half-size texels are)
@@ -185,7 +189,61 @@ void main() {
                     if (kind == 1u) albedo = hue_albedo(imageLoad(scene, g).rgb);
 #endif
                     const float rough = kind == 0u ? clamp(nr.w, 0.0, 1.0) : 1.0;
-                    for (uint j = 0u; j < cell.y; j++) lamp_terms(rt_grid_light(rt_grid[cell.x + j]), P, N, V, rough, kind == 0u ? sp.rgb : vec3(0.04), diffuse, spec);
+                    const vec3 f0 = kind == 0u ? sp.rgb : vec3(0.04);
+                    // (the lights a pixel traces, rt_di_policy.h: every light of the cell gets a weight, the luminance of what it would add unshadowed, then only the ones that weigh at least
+                    // cut times the sum trace, and the heaviest always; the others are added times the traced ones' mean visibility, weighted. cut 0: all trace, nothing is scaled)
+                    const float cut = cut_value();
+                    const uint n = min(cell.y, kMaxLights);
+                    float w[kMaxLights];
+                    float wsum = 0.0, wmax = -1.0;
+                    uint heavy = 0u;
+                    const vec3 weigh = kind == 0u ? albedo : vec3(fallback_mid());   // (the half-size build has no colour of its own: the fallback weighs by its mid reflectance)
+                    for (uint j = 0u; j < n; j++) {
+                        vec3 dj, sj;
+                        float stop_j;
+                        w[j] = -1.0;
+                        if (lamp_terms(rt_grid_light(rt_grid[cell.x + j]), P, N, V, rough, f0, dj, sj, stop_j)) {
+                            w[j] = luma(weigh * dj + (kind == 1u ? vec3(0.0) : pc.eye.w * sj));
+                            wsum += w[j];
+                            if (w[j] > wmax) wmax = w[j], heavy = j;
+                        }
+                    }
+                    bool floored = false;
+#ifdef FULL
+                    const float fl = floor_value();
+                    floored = fl > 0.0 && pc.stop.w * wsum < fl * luma(imageLoad(scene, g).rgb);   // (rt_di_policy.h floored: the pixel takes nothing and traces nothing)
+#endif
+                    uint rays = 0u;
+                    vec3 left_d = vec3(0.0), left_s = vec3(0.0);
+                    float wvis = 0.0, wtraced = 0.0;
+                    for (uint j = 0u; j < n && !floored; j++) {
+                        if (w[j] < 0.0) continue;
+                        const RtLight l = rt_grid_light(rt_grid[cell.x + j]);
+                        vec3 dj, sj;
+                        float stop_j;
+                        lamp_terms(l, P, N, V, rough, f0, dj, sj, stop_j);
+                        if (cut <= 0.0 || j == heavy || w[j] >= cut * wsum) {   // (rt_di_policy.h traces)
+                            const float vis = lamp_visible(P, l.position, stop_j);
+                            rays++;
+                            diffuse += dj * vis, spec += sj * vis, wvis += w[j] * vis, wtraced += w[j];
+                        } else {
+                            left_d += dj, left_s += sj;
+                        }
+                    }
+                    const float mean_vis = wtraced > 0.0 ? wvis / wtraced : 1.0;
+                    diffuse += left_d * mean_vis, spec += left_s * mean_vis;
+                    for (uint j = n; j < cell.y; j++) {   // (past the local arrays: as they always were, every one traced)
+                        const RtLight l = rt_grid_light(rt_grid[cell.x + j]);
+                        vec3 dj, sj;
+                        float stop_j;
+                        if (lamp_terms(l, P, N, V, rough, f0, dj, sj, stop_j)) {
+                            const float vis = lamp_visible(P, l.position, stop_j);
+                            rays++;
+                            diffuse += dj * vis, spec += sj * vis;
+                        }
+                    }
+                    atomicAdd(s_lit, 1u), atomicAdd(s_lights, cell.y), atomicAdd(s_rays, rays);
+                    if (floored) atomicAdd(s_floor, 1u);
                     if (kind == 1u) spec = vec3(0.0);   // (a fallback pixel has diffuse light only)
                 }
             }
@@ -207,5 +265,9 @@ void main() {
         if (s_with != 0u) atomicAdd(counts.cnt[0], s_with);
         if (s_without != 0u) atomicAdd(counts.cnt[1], s_without);
         if (s_fallback != 0u) atomicAdd(counts.cnt[2], s_fallback);
+        if (s_lights != 0u) atomicAdd(counts.cnt[3], s_lights);
+        if (s_rays != 0u) atomicAdd(counts.cnt[4], s_rays);
+        if (s_floor != 0u) atomicAdd(counts.cnt[5], s_floor);
+        if (s_lit != 0u) atomicAdd(counts.cnt[6], s_lit);
     }
 }

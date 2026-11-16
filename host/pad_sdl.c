@@ -9,7 +9,8 @@
    first, cross on a DualSense, A on an Xbox pad); nn_hid.c's controls make them the Switch's buttons.
 
    (longshot) Motion: with the Insert menu's Motion controls on (the default), the open pad with a gyroscope and an
-   accelerometer (Switch Pro and pads in Switch mode, DualSense, DualShock 4, others) that was used last has them read
+   accelerometer (Switch Pro and pads in Switch mode, DualSense, DualShock 4, the Steam Deck's built-in controls, others)
+   that was used last has them read
    each poll and turned into the six-axis state OoT aims with (host/hos_motion.h), which nn_hid.c's
    GetSixAxisSensorStates gives the game; Motion sensitivity X/Y and Invert motion X/Y apply there. Off, or with no such pad, the game sees the pad
    lying still, as before. */
@@ -115,16 +116,22 @@ static int pads_start(void) {
     /* (with no window nothing reads SDL's quit event: SDL's own SIGINT/SIGTERM handlers turned a timeout's or a service
        manager's SIGTERM into that event, and the run went on until SIGKILL. Without them the signals end it as usual) */
     if (env_on("HOS_HEADLESS")) hos_sdl_hint("SDL_NO_SIGNAL_HANDLERS", "1");
-    /* (longshot) Valve's own pads taken out of the ignore list Steam sets for the games it starts, so that their motion
-       sensors are read (host/steam_pads.h). Only with an SDL that tells Steam's stand-in pads apart: without
-       that, a real pad and its stand-in would both play. A list emptied or unset in Steam's launch options is left as
-       it is */
+    /* (longshot) Valve's own pads, the Steam Deck's built-in controls among them, taken out of the ignore list Steam
+       sets for the games it starts, so that their motion sensors are read (host/steam_pads.h). Only with an SDL that
+       tells Steam's stand-in pads apart: without that, a real pad and its stand-in would both play. A list emptied or
+       unset in Steam's launch options is left as it is. HOS_DECK_GYRO=0 leaves the Deck's in the list */
     {
         const char *list = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
+        const char *deck = getenv("HOS_DECK_GYRO");
+        const int keep_deck = deck && env_value_off(deck);
         char kept[4096];
-        if (list && *list && hos_sdl_knows_steam_pads() && steam_pads_without_valve(list, kept, sizeof kept) > 0 &&
+        if (list && *list && hos_sdl_knows_steam_pads() &&
+            steam_pads_without_valve(list, kept, sizeof kept, keep_deck) > 0 &&
             hos_sdl_hint_override("SDL_GAMECONTROLLER_IGNORE_DEVICES", kept))
-            hos_log("hid: Valve's controllers (not the Steam Deck's) taken out of Steam's ignore list, for their motion sensors");
+            hos_log(keep_deck ? "hid: Valve's controllers (not the Steam Deck's: HOS_DECK_GYRO=0) taken out of Steam's "
+                                "ignore list, for their motion sensors"
+                              : "hid: Valve's controllers (the Steam Deck's too) taken out of Steam's ignore list, for "
+                                "their motion sensors");
     }
     if (!hos_sdl_init(HOS_SDL_GAMEPAD)) {
         hos_log("hid: SDL could not start its controller support: %s", hos_sdl_error());

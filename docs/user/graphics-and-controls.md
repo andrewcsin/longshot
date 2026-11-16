@@ -309,7 +309,9 @@ helper asks you to.
   **Test vibration** says what plays the controller you used last. **DualSense HD Haptics** (on) adds the DualSense's
   speaker and its L2/R2 to that: soft taps from the speaker, and a kick in a trigger you hold when something hits.
 - **Motion** (a page on the Controls tab): the gyroscope aims where the game uses motion, with Switch Pro controllers,
-  pads in Switch mode, DualSense and DualShock 4. Set the pad down for a second if the aim creeps.
+  pads in Switch mode, DualSense and DualShock 4, and with the Steam Deck's built-in controls and Valve's Steam
+  Controllers when Steam starts the game, with no Steam Input gyro setup: their buttons keep coming through Steam Input
+  and the game reads their gyroscope itself. Set the pad down for a second if the aim creeps.
 - **Walk mode** and **Walk speed:** while the Walk key is held (<kbd>Caps Lock</kbd> unless you change it), the movement
   keys tilt the stick only Walk speed of the way. With Toggle, one press walks and the next runs.
 - **Sprint** (Controls tab, off by default): Link runs the game's own run, the one after a roll, without the roll.

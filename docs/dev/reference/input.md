@@ -10,7 +10,7 @@ Switch's bottom one, B). The player's bindings come from the Insert menu's Contr
 | SDL controllers | [`host/pad_sdl.c`](../../../host/pad_sdl.c) | SDL3, else SDL2, loaded at run time. Its own thread polls every 4 ms (on Linux, the window's thread). Also motion and rumble |
 | XInput | `nn_hid.c` | Polled only while SDL has no controller open (`HOS_XINPUT=1` polls it always), on a thread of its own (`xinput_main`): every 2 ms while a pad is there, every 100 ms while none is. Never on the game's thread: asking an empty slot is slow, and the game hitched once a second for players with no controller |
 | Switch 2 Pro Controller | [`host/pad_switch2.c`](../../../host/pad_switch2.c) | Windows, USB only. Read through WinUSB and given to SDL3 as a virtual gamepad (needs SDL3) |
-| Steam Input | [`host/steam_pads.h`](../../../host/steam_pads.h) | Under Steam, Valve's pads are opened too; while Steam's stand-in pad is open they give only their motion. The Steam Deck's built-in controls stay ignored |
+| Steam Input | [`host/steam_pads.h`](../../../host/steam_pads.h) | Under Steam, Valve's pads are opened too, the Steam Deck's built-in controls among them; while Steam's stand-in pad is open they give only their motion |
 | Keyboard, captured mouse | `nn_hid.c`, [`host/mouse_native.c`](../../../host/mouse_native.c) | Only while the window has the focus. Mouse motion drives the right stick, or the camera directly with Mouse camera set to Native |
 
 Controllers also count while the window is in the background when Controller in background is on
@@ -187,6 +187,7 @@ the game or copied for a recording.
 | `HOS_INPUT_BACKGROUND` | Controllers count in the background (1) or never (0), over the menu |
 | `HOS_RUMBLE_BACKEND` | `renhdrum`: also a Joy-Con alone, and a DualSense whose connection SDL can't tell, through RenHDrum; `motors`: every pad's motors; `hd`: no RenHDrum (a Switch pad its own HD rumble) |
 | `HOS_MOUSE_NATIVE`, `HOS_MOUSE_SENS`, `HOS_MOUSE_INVERT_X`, `HOS_MOUSE_INVERT_Y` | Mouse camera settings over the menu |
+| `HOS_DECK_GYRO=0` | Started from Steam, the Steam Deck's built-in controls stay in Steam's `SDL_GAMECONTROLLER_IGNORE_DEVICES`, as before: no gyroscope from them, and SDL's Steam Deck driver leaves their trackpad settings alone. `HOS_MOTION_DEBUG=1` logs the motion state twice a second |
 
 Scripted input for test runs (`HOS_INPUT_SCRIPT`, `HOS_INPUT_LIVE`) is in [developing](../developing.md#scripted-input). The full list is in
 [`switches.def`](../../../gpu/vk/switches.def).

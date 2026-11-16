@@ -33,31 +33,44 @@ FILE = "chunks.txt"
 
 
 class Boundaries(int):
-    def __new__(cls, size, starts, funcs):
+    """starts: the saved boundaries (chunks.txt). cuts: where a chunk also starts for this lift alone (sub_starts), never
+    saved. Without saved boundaries the size rule decides as it always did, over the C since its own last boundary and not
+    since the last cut, so what it records, and what write() saves, is what a lift without the cuts would have saved
+    (mooki on #31: the cuts in starts had turned the size rule off, an empty chunks.txt was saved, and the next lift seeded the
+    small chunks from the gen folder and kept them for good, after a revert too)"""
+    def __new__(cls, size, starts, funcs, cuts=()):
         self = super().__new__(cls, size)
         self.starts = sorted(starts)
+        self.cuts = sorted(cuts)
         self.recorded = []   # (without saved boundaries) where the size rule started a chunk
         self.current = None
         self.after = None    # the function emitted after `current`
         order = sorted(funcs)
-        self.ends = set()
-        for b in self.starts:
-            i = bisect.bisect_left(order, b)
-            if 0 < i < len(order):
-                self.ends.add(order[i - 1])
+        self.ends, self.cut_ends = set(), set()   # (the function before each saved start, and before each cut)
+        for ends, firsts in ((self.ends, self.starts), (self.cut_ends, self.cuts)):
+            for b in firsts:
+                i = bisect.bisect_left(order, b)
+                if 0 < i < len(order):
+                    ends.add(order[i - 1])
         self.next_of = {a: b for a, b in zip(order, order[1:])}
+        self.since = 0   # (the size rule's C since its own last boundary, cuts or not)
+        self.chunk = 0   # (the size write() gave at the last call: its chunk's so far, 0 once that chunk ended)
         return self
 
     def __le__(self, size):   # `size >= self`
         e = self.current
         if self.starts:
-            return e in self.ends
-        if size >= int(self):
+            return e in self.ends or e in self.cut_ends
+        self.since += size - self.chunk   # (this function's C: write() adds each one's to its chunk's size)
+        end = False
+        if self.since >= int(self):
             nxt = self.next_of.get(e)
             if nxt is not None:
                 self.recorded.append(nxt)
-            return True
-        return False
+            self.since, end = 0, True
+        end = end or e in self.cut_ends
+        self.chunk = 0 if end else size
+        return end
 
 
 def load(img_dir):
@@ -317,10 +330,17 @@ def write(L, gen_dir, img_dir, rechunk=False, counters=(), jobs=None, took=None)
     """L.write(gen_dir) with stable boundaries; returns its files. counters: dicts the emit adds to besides the
     lifter's own (poll.stats); jobs: emit processes (emit_jobs()); took(step): told as each step ends (nx2/lift.py's times)"""
     took = took or (lambda what: None)
+    cuts = sub_starts(L.funcs, SUB_STRIDE)   # (this lift's alone: never saved, worked out again each lift)
     starts = [] if rechunk else load(img_dir)
-    if not starts and not rechunk:
-        starts = seed_from_gen(gen_dir)
-    b = Boundaries(a64_lift.CHUNK_BYTES, sorted(set(starts) | sub_starts(L.funcs)), L.funcs)   # (not saved: sub_starts)
+    if not rechunk and not os.path.exists(os.path.join(img_dir, FILE)):
+        # (no chunks.txt: an old lift's chunks give its boundaries. Not a lift's with the cuts, which saves chunks.txt every time:
+        # its chunks start at most of this lift's cuts, and a size rule boundary that fell on a cut can't be told from one, so the
+        # size rule makes them again, the ones a lift without the cuts makes. A lift's without them starts at a cut only by
+        # chance. A chunks.txt with no boundary in it is kept, not seeded)
+        seeded = seed_from_gen(gen_dir)
+        if len(cuts.intersection(seeded)) * 2 <= len(cuts):
+            starts = seeded
+    b = Boundaries(a64_lift.CHUNK_BYTES, starts, L.funcs, cuts)
     plain = _plain(L)   # (before L.emit_function is set below)
     base_emit = L.emit_function
     jobs = emit_jobs() if jobs is None else jobs

@@ -23,7 +23,8 @@ of 1 and 32:
   that fits the block's rest only unaligned goes to the next block, one that fits it aligned stays);
 - each table is its sync's chunks, written before its flush (the bytes flushed are the chunks) and flushed whole; the
   push constants point at it with no stamp and no observations, and the dispatch's rows cover its chunks as the shader
-  numbers them;
+  numbers them; right before the dispatch, in the upload command buffer, one checkpoint of its own ('s', its chunk
+  count), which vk_draw.cpp's checkpoint_kind names, so a device-lost report says the GPU stopped in the pass;
 - 64 tables of a chunk share one block, not one each;
 - with every block still read, a table bigger than a block (the next block free or not), or a block that can't be made
   (no memory, not mapped, no address; nothing kept of it), the sync goes as its copies; a block is taken again, from
@@ -58,6 +59,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 ENV_ON_H = ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"
 SHADER = ROOT / "gpu" / "vk" / "shaders" / "wb_diff.comp"
+DRAW = ROOT / "gpu" / "vk" / "vk_draw.cpp"
 SWITCH = "RX_VK_MSYNC_PASS"
 
 
@@ -189,6 +191,9 @@ void vkCmdDispatch(VkCommandBuffer, uint32_t x, uint32_t y, uint32_t) {
 void vkCmdCopyBuffer(VkCommandBuffer, VkBuffer src, VkBuffer dst, uint32_t n, const VkBufferCopy* rs) {
     copy_cmds.push_back({src, dst, std::vector<VkBufferCopy>(rs, rs + n)});
 }
+struct Mark { VkCommandBuffer cmd; uint64_t key; char kind; size_t dispatches_before; };
+std::vector<Mark> marks;   // (the checkpoints, each with the number of dispatches recorded before it)
+void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind) { marks.push_back({cmd, key, kind, dispatches.size()}); }
 
 @SWITCH_ON@
 @WBD_SPLIT@
@@ -278,7 +283,7 @@ static void tables_reset(uint64_t atom) {
         b = {};
     }
     msync_block_cur = -1;
-    tables.clear(), flushes.clear(), dispatches.clear(), copy_cmds.clear();
+    tables.clear(), flushes.clear(), dispatches.clear(), copy_cmds.clear(), marks.clear();
     dev.props.limits.nonCoherentAtomSize = atom;
     mem_rec_value = 1, mem_completed = 0;
 }
@@ -302,7 +307,7 @@ static void publish(uint32_t n, bool dispatch, const char* what) {
     }
     msync_copies.push_back({(VkBuffer)(uintptr_t)0x1000, (VkBuffer)(uintptr_t)0x2000, {{0, 0, 4ull * n}}});
     const std::vector<WbdChunk> chunks = msync_chunks;
-    const size_t f0 = flushes.size(), d0 = dispatches.size(), c0 = copy_cmds.size();
+    const size_t f0 = flushes.size(), d0 = dispatches.size(), c0 = copy_cmds.size(), m0 = marks.size();
     msync_pass_flush();
     CHECK(msync_chunks.empty() && msync_copies.empty(), "%s, %s: the sync's chunks or copies kept after it", scene, what);
     const uint64_t atom = std::max<uint64_t>(1, dev.props.limits.nonCoherentAtomSize), bytes = n * sizeof(WbdChunk);
@@ -315,6 +320,10 @@ static void publish(uint32_t n, bool dispatch, const char* what) {
         CHECK(nd == 1 && nf == 1 && nc == 0, "%s, %s: not one dispatch with one flush (%zu dispatches, %zu flushes, %zu "
               "copy commands)", scene, what, nd, nf, nc);
     } else {
+        const size_t nm = marks.size() - m0;
+        CHECK(nm == 1 && marks.back().cmd == upload_command_buffer() && marks.back().kind == 's' && marks.back().key == n &&
+              marks.back().dispatches_before == d0, "%s, %s: not one checkpoint of its own ('s', its %u chunks) in the "
+              "upload command buffer right before its dispatch (%zu checkpoints)", scene, what, n, nm);
         const Recorded& d = dispatches.back();
         const Flush& f = flushes.back();
         VmaAllocation alloc = nullptr;
@@ -567,6 +576,10 @@ def text_checks(text, shader):
     if len(ours) != 1 or len(theirs) != 1 or norm(ours[0]) != norm(theirs[0]):
         errors.append("msync_pass_flush's push constants are not the write-back diff's (one shader, one layout): "
                       f"{ours} vs {theirs}")
+    draw = DRAW.read_text(encoding='utf-8')
+    if "c == 's' ? \"mirror syncs' pass" not in code(block(draw, 'const char* checkpoint_kind(char c) {')):
+        errors.append("vk_draw.cpp: checkpoint_kind does not name the mirror syncs' pass ('s'): a device-lost report "
+                      "would not say the GPU stopped in it")
     fields = re.findall(r'^\s*(?:uvec2|uint)\s+(\w+);', block(shader, 'struct Chunk'), re.M)
     chunk = block(text, 'struct WbdChunk')
     ours_fields = re.findall(r'\b(mirror|shadow|guest|count|vecs)\b', chunk)
@@ -617,7 +630,8 @@ def main():
         raise SystemExit(1)
     print('PASS: the mirror syncs\' pass takes each capture run as the copies did, whole chunks, the switch by the one rule, '
           'capture buffers made for it, its chunks flushed after each sync and after the presync\'s loop, each table on '
-          'cache atoms of its own, a full barrier after a sparse mirror\'s fill')
+          'cache atoms of its own, a checkpoint of its own before each dispatch, a full barrier after a sparse mirror\'s '
+          'fill')
 
 
 if __name__ == '__main__':

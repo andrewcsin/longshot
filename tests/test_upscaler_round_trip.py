@@ -180,6 +180,8 @@ struct MkwVkSetting {
     bool restart, fixed;
 };
 /* BRIDGE_FILL */
+#include "vk_live.h"   // (the live switches the bridge lists after the rows, and their keys menu_setting_set takes)
+/* LIVE_FILL */
 /* GET */
 /* BRIDGE */
 int active_scale() { return ur::full_scale(upscaler()) ? 10000 : resolution_scale(); }
@@ -396,6 +398,7 @@ def fixture(source):
         "SCALE": definition(menu, "int twelfths") + "\n" + definition(menu, "void game_size"),
         "TEXT": definition(menu, "const char* tx_resolution") + "\n" + definition(menu, "const char* hn_resolution"),
         "WALK": block(menu, walk_at),
+        "LIVE_FILL": definition(menu, "static void live_fill") + "\n" + definition(menu, "static void live_mark_fill"),
     }
     for marker, name in (("INI_KEY", "const char* ini_key"), ("SAVE", "void save"),
                          ("STOPS", "bool stops_at_ends"), ("PRESET", "void apply_preset"),

@@ -12,8 +12,9 @@ The real code is cut out of the sources and compiled against a fake query pool, 
 - vk_draw.cpp's OccGuard and the mesh fallback's task-batch block, inside a fake draw(): a draw that returns after its
   pass began, or whose vertex input was not all bound, or that is split into task batches, begins no query, and its
   report stays visible; every query is begun at most once;
-- occ_queries_on() in its own process per environment: RX_VK_OCC_FIXED wins over RX_VK_OCC_QUERIES=1, and the queries
-  stay on with RX_VK_ASYNC=1 (the render thread); occ_copy_wanted() likewise: the copies on by default with Intel's
+- occ_queries_on() in its own process per environment: on by default, RX_VK_OCC_FIXED wins over RX_VK_OCC_QUERIES=1 and
+  over the live switch (gpu/vk/vk_live.h) asked on, the live switch either way otherwise, and the queries stay on with
+  RX_VK_ASYNC=1 (the render thread); occ_copy_wanted() likewise: the copies on by default with Intel's
   Windows driver on a discrete GPU only, RX_VK_OCC_COPY either way, off with the parallel replay.
 
 The rest is checked in the source: where the helpers are called, every draw command in draw() preceded by its query's
@@ -34,6 +35,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 REPLAY = ROOT / "gpu" / "vk" / "vk_replay.cpp"
 DRAW = ROOT / "gpu" / "vk" / "vk_draw.cpp"
+LIVE = ROOT / "gpu" / "vk" / "vk_live.h"
 
 
 def block(text, marker):
@@ -713,8 +715,9 @@ int main() {
 }
 '''
 
-# occ_queries_on() alone: what each environment gives
+# occ_queries_on() alone: what each environment gives, and with the live switch (vk_live.h) asked for a value (argv[1])
 SWITCH = COMMON + r'''
+#include "vk_live.h"
 struct { VkDevice device = nullptr; bool host_query_reset = true, occlusion_precise = true; } dev;
 #define VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO 11
 #define VK_QUERY_TYPE_OCCLUSION 0
@@ -733,9 +736,13 @@ bool create_buffer_cached(uint64_t, uint32_t, VkBuffer&, VmaAllocation&, void**,
 bool host_coherent(VmaAllocation) { return false; }
 void destroy_buffer(VkBuffer, VmaAllocation) {}
 ''' + "%SWITCH%" + r'''
-int main() { std::printf("%d\n", occ_queries_on() ? 1 : 0); }
+int main(int argc, char** argv) {
+    if (argc > 1) live_switches()[LIVE_OCC_QUERIES].value = std::atoi(argv[1]);   // (as live_tick takes an ask)
+    std::printf("%d\n", occ_queries_on() ? 1 : 0);
+}
 '''
 
+# (the environment and what it gives; and with a third, the live switch asked for that value before the first command buffer)
 SWITCH_CASES = [
     ({}, 1),
     ({"RX_VK_OCC_QUERIES": "0"}, 0),
@@ -744,6 +751,14 @@ SWITCH_CASES = [
     ({"RX_VK_OCC_QUERIES": "1", "RX_VK_OCC_FIXED": "4096"}, 0),   # (the fixed value wins, as documented)
     ({"RX_VK_OCC_QUERIES": "2", "RX_VK_OCC_FIXED": "-1"}, 0),
     ({"RX_VK_ASYNC": "1"}, 1),   # (the render thread keeps them; no async_on() here: occ_queries_on must not ask it)
+    ({"RX_VK_OCC_QUERIES": "2"}, 1),
+    ({"RX_VK_OCC_QUERIES": "off"}, 0),   # (atoi's reading, as before the switch was live)
+    # the live switch: unset, on until asked off; set to 0, off until asked on; a fixed value wins over it too
+    ({}, 0, 0),
+    ({}, 1, 1),
+    ({"RX_VK_OCC_QUERIES": "0"}, 1, 1),
+    ({"RX_VK_OCC_FIXED": "4096"}, 0, 1),
+    ({"RX_VK_OCC_QUERIES": "1", "RX_VK_OCC_FIXED": "4096"}, 0, 1),
 ]
 
 # occ_copy_wanted() alone (RX_VK_OCC_COPY): on by default with Intel's Windows driver on a discrete GPU only, where it was
@@ -834,13 +849,23 @@ def check_wiring(replay, draw):
     batches = batch_code(draw)
     assert batches.index("batch.occ_pool = VK_NULL_HANDLE") < batches.index("draw(cmd, s, batch);")
 
+    # on unless RX_VK_OCC_QUERIES=0: a live switch (gpu/vk/vk_live.h, tests/test_live_switches.py) whose start rule is the
+    # one the variable had (the cases: SWITCH_CASES), asked once a command buffer (occ_begin_buffer's occ_room); its
+    # RX_VK_OCC_FIXED check after it, so that a fixed value wins over the live value too, before the pool is made
+    assert 'live_on_unless_0("RX_VK_OCC_QUERIES")' in LIVE.read_text(encoding="utf-8")
+    on = block(replay, "bool occ_queries_on()")
+    assert (on.index("if (!live_on(LIVE_OCC_QUERIES)) return false;") < on.index('if (getenv("RX_VK_OCC_FIXED"))')
+            < on.index("vkCreateQueryPool"))
+    assert "occ_queries_on()" not in replay.replace(on, "").replace("return occ_queries_on() &&", "", 1)
+    assert "return occ_queries_on() &&" in block(replay, "bool occ_room(uint64_t oldest_open) {")
 
 def compile_and_run(cxx, tmp, name, code, env=None):
     cpp = Path(tmp) / (name + ".cpp")
     exe = Path(tmp) / (name + ".exe")
     cpp.write_text(code, encoding="utf-8")
     r = subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function", "-Werror",
-                        str(cpp), "-o", str(exe)], capture_output=True, text=True)
+                        "-I", str(REPLAY.parent), str(cpp), "-o", str(exe)],
+                       capture_output=True, text=True)
     if r.returncode:
         sys.exit("the %s fixture did not compile:\n%s%s" % (name, r.stdout, r.stderr))
     return exe
@@ -857,13 +882,16 @@ def main():
         code = code.replace("%BATCH%", batch_code(draw))
         subprocess.run([str(compile_and_run(args.cxx, tmp, "ring", code))], check=True)
         exe = compile_and_run(args.cxx, tmp, "switch", SWITCH.replace("%SWITCH%", block(replay, "bool occ_queries_on()")))
-        for extra, want in SWITCH_CASES:
+        for extra, want, *asked in SWITCH_CASES:
             env = {k: v for k, v in os.environ.items() if not k.startswith(("RX_VK_OCC", "RX_VK_ASYNC"))}
             env.update(extra)
-            got = int(subprocess.run([str(exe)], check=True, capture_output=True, text=True, env=env).stdout.strip())
+            got = int(subprocess.run([str(exe), *map(str, asked)], check=True, capture_output=True, text=True,
+                                     env=env).stdout.strip())
             if got != want:
-                sys.exit("occ_queries_on() with %s: %d, want %d" % (extra, got, want))
-        print("PASS: occ_queries_on(): RX_VK_OCC_FIXED wins over RX_VK_OCC_QUERIES; on with RX_VK_ASYNC=1 (the render thread)")
+                sys.exit("occ_queries_on() with %s%s: %d, want %d" % (extra, ", asked %d" % asked[0] if asked else "", got,
+                                                                      want))
+        print("PASS: occ_queries_on(): on by default; RX_VK_OCC_FIXED wins over RX_VK_OCC_QUERIES and over the live switch; "
+              "the live switch either way; on with RX_VK_ASYNC=1 (the render thread)")
         exe = compile_and_run(args.cxx, tmp, "copy", COPY_SWITCH.replace("%COPY%", block(replay, "bool occ_copy_wanted()")))
         for extra, want in COPY_CASES:
             env = {k: v for k, v in os.environ.items() if not k.startswith(("RX_VK_OCC", "RX_VK_PARALLEL", "FAKE_GPU"))}

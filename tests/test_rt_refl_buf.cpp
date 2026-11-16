@@ -21,12 +21,12 @@ int main() {
     CHECK("the size's divisor and extent", rb::size_div(rb::Size::kFull) == 1 && rb::size_div(rb::Size::kHalf) == 2 && rb::size_of(1707, 2) == 854 && rb::size_of(960, 2) == 480 && rb::size_of(7, 1) == 7);
     // the live words: ours are applied, others of #727's control file are left to its own reader
     rb::Live live;
-    CHECK("the defaults: virtual position on, search 2, hit on, lights on", live.virtual_on && live.search == 2 && live.hit == 1 && live.hit_lights == 1 && live.hit_rays == 2 && live.vector_deg == 10.0f);
+    CHECK("the defaults: virtual position on, search 2, hit on, lights on", live.virtual_on && live.search == 2 && live.hit == 1 && live.hit_lights == 1 && live.hit_rays == 1 && live.hit_walk == 12 && live.hit_floor == 0.05f && live.hit_rough == 0.35f && live.vector_deg == 10.0f);
     CHECK("virtual=0", rb::live_word(live, "virtual=0") && !live.virtual_on && rb::live_word(live, "virtual=1") && live.virtual_on);
     CHECK("search is held", rb::live_word(live, "search=9") && live.search == 3 && rb::live_word(live, "search=0") && live.search == 0);
     CHECK("vector=", rb::live_word(live, "vector=25") && live.vector_deg == 25.0f && rb::live_word(live, "vector=0") && live.vector_deg == 10.0f);
     CHECK("the hit's words", rb::live_word(live, "hit=2") && live.hit == 2 && rb::live_word(live, "hit=7") && live.hit == 2 && rb::live_word(live, "hitlights=0") && live.hit_lights == 0 &&
-                                 rb::live_word(live, "hitrays=3") && live.hit_rays == 3 && rb::live_word(live, "hitsteps=500") && live.hit_steps == 128 && rb::live_word(live, "hitlod=-9") && live.hit_lod == -4.0f);
+                                 rb::live_word(live, "hitrays=3") && live.hit_rays == 3 && rb::live_word(live, "hitwalk=99") && live.hit_walk == 32 && rb::live_word(live, "hitfloor=0.2") && live.hit_floor == 0.2f && rb::live_word(live, "hitlightrough=2") && live.hit_rough == 1.0f && rb::live_word(live, "hitsteps=500") && live.hit_steps == 128 && rb::live_word(live, "hitlod=-9") && live.hit_lod == -4.0f);
     CHECK("hitpipe", rb::live_word(live, "hitpipe=1") && live.hit_pipe && rb::live_word(live, "hitpipe=0") && !live.hit_pipe);
     CHECK("#727's words are not ours", !rb::live_word(live, "strength=1") && !rb::live_word(live, "rough=0.3") && !rb::live_word(live, "off") && !rb::live_word(live, "view=refl") && !rb::live_word(live, "hitless=1"));
     CHECK("the plane test's footprint allowance", !rb::plane_agrees(0.5f, 10.0f) && rb::plane_agrees(0.5f, 10.0f, 0.1f) && !rb::plane_agrees(0.5f, 10.0f, 0.01f));
@@ -79,11 +79,11 @@ int main() {
     c.slot[1] = 900, c.slot[2] = 50, c.slot[3] = 7000;
     const std::string top = rb::programs_line({0x1111ull, 0x51b56e5cab37da1full, 0x3333ull}, c);
     CHECK("the top programs, most first, the water marked", top.find("0000000000003333 7000") < top.find("0000000000001111 900") && top.find("51b56e5cab37da1f 50 (water)") != std::string::npos);
-    c.w[rb::kCntSrc + rb::kSrcExact] = 11, c.w[rb::kCntSrc + rb::kSrcTexture] = 22, c.w[rb::kCntLightRays] = 33, c.w[rb::kCntLightHits] = 44;
+    c.w[rb::kCntSrc + rb::kSrcExact] = 11, c.w[rb::kCntSrc + rb::kSrcTexture] = 22, c.w[rb::kCntLightRays] = 33, c.w[rb::kCntLightHits] = 44, c.w[rb::kCntLightWalked] = 55, c.w[rb::kCntLightFloored] = 66, c.w[rb::kCntLightHits2] = 77;
     const std::string hit_line = rb::status_line(rb::Size::kFull, 1707, 960, d, 1200, 1, c, true, 10.0f, true);
-    for (const char* word : {"11 residual exact", "22 the one texture", "33 shadow rays", "44 hits with a light"}) CHECK(word, hit_line.find(word) != std::string::npos);
+    for (const char* word : {"11 residual exact", "22 the one texture", "33 shadow rays", "44 hits with a light", "55 lights looked at", "66 of them under the floor", "77 hits took the light walk"}) CHECK(word, hit_line.find(word) != std::string::npos);
     CHECK("a line with no hit pass does not say hits", rb::status_line(rb::Size::kFull, 1707, 960, d, 1200, 1, c, true, 10.0f, false).find("residual exact") == std::string::npos);
-    CHECK("the words are apart", rb::kCntSrc + 8 <= rb::kOutcomeAt && rb::kCntLightHits < rb::kCntWords && rb::kCntLightRays > rb::kOutcomeAt + rb::kOutcomes - 1);
+    CHECK("the words are apart", rb::kCntSrc + 8 <= rb::kOutcomeAt && rb::kCntLightHits2 < rb::kCntWords && rb::kCntLightWalked > rb::kCntLightHits && rb::kCntLightRays > rb::kOutcomeAt + rb::kOutcomes - 1);
     CHECK("a traced line says the rays", rb::status_line(rb::Size::kHalf, 854, 480, d, 600, 1, c, true, 10.0f).find("ray queries") != std::string::npos);
 
     // the lookup's module, read by #727's linker: the five names, no gem sphere map, early tests asked for by the build that links it

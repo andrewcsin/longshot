@@ -99,6 +99,8 @@ layout(binding = HB + 2, std140) uniform HitExtra {
     vec4 bias;     // (the lamp shadows' ray rules, vk_rt_show.h LampRules: x metres, y per metre from the camera, z per metre of the ray, w the most)
     vec4 stop;     // (x: metres short of the lamp, y: share of the ray short of it, z: the longest ray)
     uvec4 misc;    // (x: the rays' instance mask of the lamp shadows)
+    vec4 gate;     // (x: the lights only at a reflecting surface of less roughness than this: a mirror shows a lit wall, a rough surface barely does; y: a light weighing less than this share of the hit's
+                   //  own sun and ambient colour is not walked on; z: how many of a cell's lights are looked at at most; y of lights: how many get a shadow ray, 0: none, the heaviest two unshadowed)
 } hx;
 #define RT_LIGHTS_SET 0
 #define RT_LIGHTS_BINDING (HB + 3)   // (the game's list: declared by rt_lights.glsl, not read here)
@@ -126,14 +128,18 @@ float lamp_visible(vec3 from, vec3 to, float stop_x) {
 }
 /// The light of our world light grid at a hit's place: for each light of the cell the hit is in that reaches it (N.L > 0), the heaviest hx.lights.y get a shadow ray, the rest are left out
 /// (a leak through a wall is worse than a small light missing); the sum is rt_di_def.comp's diffuse term, incident * (N.L / pi) * visibility, in the picture's units (times kInjectScale)
-vec3 rt_buf_hit_lights(vec3 at, vec3 face) {
+/// base: the luminance of the hit's own sun and ambient light (a light below hx.gate.y of it is not worth a ray: the lantern pass's floor); albedo: the hit's colour
+vec3 rt_buf_hit_lights(vec3 at, vec3 face, vec3 albedo, float base) {
     const uvec2 cell = rt_grid_cell(at);
-    const int rays_at_most = clamp(int(hx.lights.y), 0, 8);
-    if (cell.y == 0u || rays_at_most == 0) return vec3(0.0);
+    if (cell.y == 0u) return vec3(0.0);
+    const bool shadowed = hx.lights.y >= 1.0;
+    const int rays_at_most = shadowed ? clamp(int(hx.lights.y), 1, 8) : 2;   // (hitrays 0: the heaviest two, unshadowed: to time the walk apart from the rays)
+    const float floor_w = hx.gate.y * max(base, 1e-4);
+    const float albedo_l = dot(albedo, vec3(0.2126, 0.7152, 0.0722)) * kInvPi * hx.lights.z;
     float top_w[8];
     uint top_i[8];
     int n_top = 0;
-    for (uint j = 0u; j < min(cell.y, 32u); j++) {
+    for (uint j = 0u; j < min(cell.y, uint(hx.gate.z)); j++) {
         const uint li = rt_grid[cell.x + j];
         const RtLight l = rt_grid_light(li);
         if (!lamp_shown(l.type)) continue;
@@ -142,6 +148,11 @@ vec3 rt_buf_hit_lights(vec3 at, vec3 face) {
         const float n_dot_l = dot(face, to_light);
         if (!(n_dot_l > 0.0) || dot(inc, inc) <= 0.0) continue;
         const float w = dot(inc, vec3(1.0 / 3.0)) * n_dot_l;
+        if (hx.lights.w != 0.0) atomicAdd(s_count[5], 1u);
+        if (w * albedo_l < floor_w) {
+            if (hx.lights.w != 0.0) atomicAdd(s_count[6], 1u);
+            continue;
+        }
         if (n_top == rays_at_most && w <= top_w[rays_at_most - 1]) continue;
         int pos = n_top < rays_at_most ? n_top++ : rays_at_most - 1;
         while (pos > 0 && top_w[pos - 1] < w) top_w[pos] = top_w[pos - 1], top_i[pos] = top_i[pos - 1], pos--;
@@ -154,8 +165,8 @@ vec3 rt_buf_hit_lights(vec3 at, vec3 face) {
         const vec3 inc = rt_light_incident(l, at, to_light);
         const bool ours = l.origin == RT_LIGHT_ORIGIN_EMITTER;
         const float stop_x = ours && l.inv_radius > 0.0 ? max(hx.stop.x, max(1.0 / l.inv_radius, l.quad.y) + kEmitterMargin) : hx.stop.x;   // (rt_show_policy.h emitter_stop)
-        const float vis = lamp_visible(at + face * 0.01, l.position, stop_x);
-        if (hx.lights.w != 0.0) atomicAdd(s_count[3], 1u);
+        const float vis = shadowed ? lamp_visible(at + face * 0.01, l.position, stop_x) : 1.0;
+        if (shadowed && hx.lights.w != 0.0) atomicAdd(s_count[3], 1u);
         sum += inc * (dot(face, to_light) * kInvPi) * vis;
     }
     if (n_top > 0 && hx.lights.w != 0.0) atomicAdd(s_count[4], 1u);
@@ -347,7 +358,10 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
                 if (own > most) flat_light *= most / own;
             }
 #ifdef HIT   // (ours, not #727's: the lights of our world light grid at the hit, shadowed for the heaviest; after the bound, which is on the sun's and the ambient's light)
-            if (hx.lights.x != 0.0) flat_light += albedo * rt_buf_hit_lights(at, face);
+            if (hx.lights.x != 0.0 && rough < hx.gate.x) {
+                if (pc.count != 0) atomicAdd(s_count[7], 1u);
+                flat_light += albedo * rt_buf_hit_lights(at, face, albedo, dot(flat_light, vec3(0.2126, 0.7152, 0.0722)));
+            }
 #endif
             // (its own light: the materials' second block, by the same record, where the scene has one (the buffer's length
             // says: 4096 records more); rgb in the albedo's scale, so lit by the same level; zero for a material not emissive)
@@ -510,5 +524,5 @@ void main() {
     }
     memoryBarrierShared();
     barrier();
-    if (pc.count != 0 && lid < 16u && s_count[lid] != 0u) atomicAdd(counts.c[lid < 3u ? 5u + lid : lid == 3u ? 27u : lid == 4u ? 28u : lid], s_count[lid]);   // (words: 5 7 the rays, shared, found nothing; 27 28 the lights; 8 15 the hits by colour source)
+    if (pc.count != 0 && lid < 16u && s_count[lid] != 0u) atomicAdd(counts.c[lid < 3u ? 5u + lid : lid == 3u ? 27u : lid == 4u ? 28u : lid >= 5u && lid <= 7u ? 24u + lid : lid], s_count[lid]);   // (words: 5 7 the rays, shared, found nothing; 27 28 the lights; 29 31 lights walked, below the floor, hits that took the light walk; 8 15 the hits by colour source)
 }

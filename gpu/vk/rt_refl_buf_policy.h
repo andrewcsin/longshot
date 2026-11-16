@@ -60,7 +60,9 @@ struct Live {
     float vector_deg = kVectorDegrees;
     int search = kSearchDefault;
     bool virtual_on = true;
-    int hit = 1, hit_lights = 1, hit_rays = 2, hit_steps = 128;
+    int hit = 1, hit_lights = 1, hit_rays = 1, hit_steps = 128;
+    float hit_rough = 0.35f, hit_floor = 0.05f;   // (the lights at a hit only for a reflecting surface under this roughness; a light under this share of the hit's own light is passed over)
+    int hit_walk = 12;                            // (the most lights of a cell looked at)
     bool hit_pipe = false;   // (the hit pass's pipeline even with the hit's colour and the lights both off: to time what the variant costs by itself)
     float hit_lod = 0.0f;
 };
@@ -72,6 +74,9 @@ inline Live live_from_env() {
     if ((e = std::getenv("RX_VK_RT_REFL_HIT")) && *e) l.hit = std::min(std::max(std::atoi(e), 0), 2);
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHTS")) && *e) l.hit_lights = std::atoi(e) != 0;
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_PIPE")) && *e) l.hit_pipe = std::atoi(e) != 0;
+    if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHT_ROUGH")) && *e) l.hit_rough = std::min(std::max(static_cast<float>(std::atof(e)), 0.0f), 1.0f);
+    if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHT_FLOOR")) && *e) l.hit_floor = std::min(std::max(static_cast<float>(std::atof(e)), 0.0f), 4.0f);
+    if ((e = std::getenv("RX_VK_RT_REFL_HIT_WALK")) && *e) l.hit_walk = std::min(std::max(std::atoi(e), 1), 32);
     l.vector_deg = [&] {
         const double v = (e = std::getenv("RX_VK_RT_REFL_BUF_VECTOR")) && *e ? std::atof(e) : 0.0;
         return v >= 0.5 && v <= 90.0 ? static_cast<float>(v) : kVectorDegrees;
@@ -93,6 +98,9 @@ inline bool live_word(Live& l, const char* w) {
     } else if ((v = value("hit"))) l.hit = std::min(std::max(std::atoi(v), 0), 2);
     else if ((v = value("hitlights"))) l.hit_lights = std::atoi(v) != 0;
     else if ((v = value("hitpipe"))) l.hit_pipe = std::atoi(v) != 0;
+    else if ((v = value("hitlightrough"))) l.hit_rough = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 1.0f);
+    else if ((v = value("hitfloor"))) l.hit_floor = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 4.0f);
+    else if ((v = value("hitwalk"))) l.hit_walk = std::min(std::max(std::atoi(v), 1), 32);
     else if ((v = value("hitrays"))) l.hit_rays = std::min(std::max(std::atoi(v), 0), 8);
     else if ((v = value("hitsteps"))) l.hit_steps = std::min(std::max(std::atoi(v), 0), 128);
     else if ((v = value("hitlod"))) l.hit_lod = std::min(std::max(static_cast<float>(std::atof(v)), -4.0f), 8.0f);
@@ -196,7 +204,7 @@ constexpr uint32_t kCntRequests = 0,   // (requests: pixels that hold one)
                    kCntTaken = 6,      // (requests that took their leader's answer: the quad sharing)
                    kCntMissed = 7,     // (requests whose ray found nothing)
                    kCntSrc = 8,        // (8 .. 15: the hits lit flat, by where their colour came from, kSrc*)
-                   kCntLightRays = 27, kCntLightHits = 28,   // (the shadow rays of the grid's lights at hits, and the hits that had a light that reaches them)
+                   kCntLightRays = 27, kCntLightHits = 28, kCntLightWalked = 29, kCntLightFloored = 30, kCntLightHits2 = 31,   // (the shadow rays of the grid's lights at hits, and the hits that had a light that reaches them)
                    kOutcomeAt = 16, kCntWords = 32;
 /// Where a flat-lit hit's colour came from (the hit branch's numbers): the counters' words kCntSrc + n
 constexpr uint32_t kSrcNone = 0, kSrcExact = 1, kSrcApprox = 2, kSrcTexture = 3, kSrcCard = 4, kSrcGround = 5, kSrcUnused = 6, kSrcOff = 7;
@@ -259,9 +267,9 @@ inline std::string status_line(Size size, uint32_t width, uint32_t height, const
     if (traced && hit) {
         std::snprintf(buf, sizeof buf,
                       "; hits lit flat by where their colour came from: %u residual exact, %u approximate, %u the one texture, %u mesh card, %u ground, %u record unusable, %u no record (the instance's mean albedo), %u switched off; "
-                      "grid lights: %u shadow rays, %u hits with a light that reaches them",
+                      "grid lights: %u hits took the light walk, %u lights looked at, %u of them under the floor, %u shadow rays, %u hits with a light that reaches them",
                       c.w[kCntSrc + kSrcExact], c.w[kCntSrc + kSrcApprox], c.w[kCntSrc + kSrcTexture], c.w[kCntSrc + kSrcCard], c.w[kCntSrc + kSrcGround], c.w[kCntSrc + kSrcUnused], c.w[kCntSrc + kSrcNone],
-                      c.w[kCntSrc + kSrcOff], c.w[kCntLightRays], c.w[kCntLightHits]);
+                      c.w[kCntSrc + kSrcOff], c.w[kCntLightHits2], c.w[kCntLightWalked], c.w[kCntLightFloored], c.w[kCntLightRays], c.w[kCntLightHits]);
         s += buf;
     }
     return s;

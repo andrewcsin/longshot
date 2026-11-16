@@ -458,8 +458,8 @@ void read_ctl(State& k) {
     static const char* const gaps = " \r\n\t";
     for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) ours |= pol::live_word(k.live, w);
     if (ours)
-        logf("vk: rt refl buffer: switches now: virtual position %d, search %d, vector %.1f degrees, hit %d, hit lights %d (%d shadow rays), at most %d ops, level bias %.1f", k.live.virtual_on ? 1 : 0, k.live.search,
-             static_cast<double>(k.live.vector_deg), k.live.hit, k.live.hit_lights, k.live.hit_rays, k.live.hit_steps, static_cast<double>(k.live.hit_lod));
+        logf("vk: rt refl buffer: switches now: virtual position %d, search %d, vector %.1f degrees, hit %d, hit lights %d (%d shadow rays; walk at most %d lights, floor %.2f, below roughness %.2f), at most %d ops, level bias %.1f", k.live.virtual_on ? 1 : 0, k.live.search,
+             static_cast<double>(k.live.vector_deg), k.live.hit, k.live.hit_lights, k.live.hit_rays, k.live.hit_walk, static_cast<double>(k.live.hit_floor), static_cast<double>(k.live.hit_rough), k.live.hit_steps, static_cast<double>(k.live.hit_lod));
 }
 
 /// The frame's work, at the first lit draw into the scene's colour of a prepared frame (k.mu held)
@@ -544,11 +544,13 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
             struct {
                 float hit[4], lights[4], bias[4], stop[4];
                 uint32_t misc[4];
+                float gate[4];
             } hx{};
             hx.hit[0] = static_cast<float>(k.live.hit), hx.hit[1] = static_cast<float>(k.live.hit_steps), hx.hit[2] = k.live.hit_lod, hx.hit[3] = static_cast<float>(bindless::capacity());
             hx.lights[0] = k.live.hit_lights && list.buffer && list.grid ? 1.0f : 0.0f, hx.lights[1] = static_cast<float>(k.live.hit_rays), hx.lights[2] = rt_di::kInjectScale, hx.lights[3] = counting ? 1.0f : 0.0f;
             std::memcpy(hx.bias, rules.bias, sizeof hx.bias), std::memcpy(hx.stop, rules.stop, sizeof rules.stop);
             hx.misc[0] = rules.mask;
+            hx.gate[0] = k.live.hit_rough, hx.gate[1] = k.live.hit_floor, hx.gate[2] = static_cast<float>(k.live.hit_walk);
             k.hit_extra_slot = static_cast<uint32_t>(now % 8);
             std::memcpy(k.hit_extra_at + static_cast<size_t>(k.hit_extra_slot) * 256, &hx, sizeof hx);
             full_barrier(cmd, "barrier (rt refl buffer: the lights, before the pass)");

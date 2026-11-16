@@ -127,12 +127,12 @@ def main():
         need(line in inline, "the inline lookup still has: " + line)
     # stage 4: the hit's colour and the lights: the HIT blocks are marked, the hit file is the branch's with this pass's names, the counters are the policy's
     hit = read(SH / "rt_refl_buf_hit.glsl")
-    need(trace.count("#ifdef HIT") >= 9 and "rt_refl_hit_albedo(hit_instance, hit_prim, hit_bary, at," in trace and "rt_buf_hit_lights(at, face)" in trace, "the trace pass's hit blocks")
+    need(trace.count("#ifdef HIT") >= 9 and "rt_refl_hit_albedo(hit_instance, hit_prim, hit_bary, at," in trace and "rt_buf_hit_lights(at, face, albedo," in trace, "the trace pass's hit blocks")
     need("hx.hit." in hit and "rf.hit" not in hit and "set = 7" not in hit and "set = 12" not in hit and "set = 1, binding = 0) uniform texture2DArray rt_tex[]" in hit and "binding = HB + 0, std430" in hit and "binding = HB + 1, std430" in hit,
          "the hit file reads the records at HB and HB + 1, the bindless table at set 1, its mode and limits from hx")
     need("#define HB 12" in trace and "#define HB 10" in trace and "binding = HB + 2, std140) uniform HitExtra" in trace and "RT_LIGHTS_BINDING (HB + 3)" in trace and "RT_GRID_BINDING (HB + 4)" in trace, "the hit's bindings follow the alpha tables'")
-    need(re.search(r"kCntSrc = 8,", policy) and re.search(r"kCntLightRays = 27,", policy) and "atomicAdd(s_count[8u + rt_refl_src], 1u)" in trace and "lid == 3u ? 27u : lid == 4u ? 28u : lid" in trace, "the hit counters' words are the policy's")
-    need("lamp_visible(at + face * 0.01, l.position, stop_x)" in trace and "n_top == rays_at_most" in trace and "sum * hx.lights.z" in trace, "the lights at a hit: the heaviest get a shadow ray, the rest are left out")
+    need(re.search(r"kCntSrc = 8,", policy) and re.search(r"kCntLightRays = 27,", policy) and "atomicAdd(s_count[8u + rt_refl_src], 1u)" in trace and "lid == 3u ? 27u : lid == 4u ? 28u : lid >= 5u && lid <= 7u ? 24u + lid : lid" in trace, "the hit counters' words are the policy's")
+    need("lamp_visible(at + face * 0.01, l.position, stop_x)" in trace and "n_top == rays_at_most" in trace and "sum * hx.lights.z" in trace and "rough < hx.gate.x" in trace and "w * albedo_l < floor_w" in trace and "min(cell.y, uint(hx.gate.z))" in trace, "the lights at a hit: the heaviest get a shadow ray, the rest are left out")
     need(host.count("make_pipe(k.trace_hit,") == 4 and "bindless::set()" in function(host, "void begin_frame(") and "w.storage_buffer(records), w.storage_buffer(resids);" in function(host, "void begin_frame("), "the hit pass's four builds, the bindless table as set 1")
     need("hrec::wanted()" in function(host, "void begin_frame(") and "VkBuffer table();" in read(VK / "vk_rt_hitrec.h") and "VkBuffer resids();" in read(VK / "vk_rt_hitrec.h"), "the records are read through hitrec's accessors")
     begin = function(host, "void begin_frame(")

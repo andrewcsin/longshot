@@ -829,7 +829,6 @@ std::vector<OutputChoice> output_devices;
 int output_pick = 0;
 std::string output_want, output_saved_name;
 bool output_missing = false;
-int64_t output_list_checked = 0;
 bool can_outputs() {
     return host && host->audio_output_count && host->audio_output_info && host->audio_output_select && host->audio_output_state;
 }
@@ -851,7 +850,7 @@ const char* tx_output_device(int v) {
     if (output_forced()) return "Overridden by HOS_AUDIO_DEVICE";
     if (v <= 0) return "Default";
     if (output_missing && v == (int)output_devices.size() + 1) {
-        text = (output_saved_name.empty() ? "Selected output" : output_saved_name) + " (not connected)";
+        text = (output_saved_name.empty() ? std::string(i18n::tr("Selected output")) : output_saved_name) + i18n::tr(" (not connected)");
         return text.c_str();
     }
     if ((size_t)(v - 1) >= output_devices.size()) return "Default";
@@ -2050,10 +2049,10 @@ bool env_holds(const int* value) {
 Out player_custom_output{0, 0};   // (the player's own Output resolution size when HOS_OUTPUT_RES names another of its own)
 std::string ini_path() { return options_path(); }   // (the user folder's when --user names one: vk_paths.h)
 const char* ini_key(const Row& r) {
-    if (!strcmp(r.name, "Speaker layout")) return "audio_output"; // Existing preferences keep their original key.
     if (r.value == &opts.output_res) return "output_res";   // (host/nn_applet.c reads it at the start)
     if (r.value == &opts.vsync) return "vsync";
     // (rows renamed since their values were first saved keep their keys: an options file from before still loads)
+    if (r.value == &opts.audio_output) return "audio_output";
     if (r.value == &opts.resolution) return "resolution";
     if (r.value == &opts.fps_cap) return "frame_rate_cap";   // (host/nn_vi.c reads it at the start, then HOS_OPT_FPS_CAP)
     if (r.value == &opts.upscale) return "upscaling";
@@ -2125,7 +2124,6 @@ void refresh_outputs() {
     output_missing = !output_want.empty() && !output_pick;
     if (output_missing) output_pick = (int)output_devices.size() + 1;
     for (Row& r : rows) if (r.value == &output_pick) r.hi = (int)output_devices.size() + (output_missing ? 1 : 0);
-    output_list_checked = host && host->now_ns ? host->now_ns() : 0;
 }
 void output_chosen() {
     if (output_forced() || !can_outputs()) return;
@@ -5909,7 +5907,6 @@ void menu_tick() {
         if (open_now.load()) refresh_mics();   // (the microphones as they are now)
         if (open_now.load()) refresh_outputs();
     }
-    if (open_now.load() && host && host->now_ns && host->now_ns() - output_list_checked >= 2000000000LL) refresh_outputs();
     if (open_now.load() && debug_warning) {
         if (press[3] || press[4]) debug_warning_choice = 1 - debug_warning_choice, changed = true;
         if (mouse) {

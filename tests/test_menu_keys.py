@@ -149,7 +149,6 @@ static void dlss_probe() {}
 static void fsr4_probe() {}
 static void xess_probe() {}
 static void refresh_mics() {}
-static int64_t output_list_checked;
 static void refresh_outputs() {}   // Playback discovery is covered by test_audio_output_devices.py.
 static bool can_outputs() { return false; }
 // TX_MENU_SHORTCUT

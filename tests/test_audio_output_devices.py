@@ -19,7 +19,10 @@ def source_contracts():
     assert 'TAB_GAMEPLAY, "Microphone"' not in menu
     assert re.search(r'\{TAB_AUDIO, "Output device", &output_pick,', menu)
     assert re.search(r'\{TAB_AUDIO, "Speaker layout", &opts\.audio_output,', menu)
-    assert 'if (!strcmp(r.name, "Speaker layout")) return "audio_output";' in menu
+    assert 'if (r.value == &opts.audio_output) return "audio_output";' in menu
+    tick = menu[menu.index('void menu_tick()'):]
+    assert tick.count('refresh_outputs();') == 1, 'Device discovery must not poll on the render-frame path'
+    assert 'if (open_now.load()) refresh_outputs();' in tick, 'Refresh on explicit menu opening'
     assert 'r.value != &output_pick' in menu and 'audio_output_device_id=%s' in menu
     assert 'output_forced()' in menu and 'audio_output_device_name' in menu
     assert '#define MKWVK_API_VERSION 24' in api
@@ -113,6 +116,7 @@ int status(){return state;}
 int64_t now(){return 1000000000;}
 struct Host{int(*audio_output_count)();int(*audio_output_info)(int,char*,int,char*,int);void(*audio_output_select)(const char*);int(*audio_output_state)();int64_t(*now_ns)();};
 Host h{count,info,select_output,status,now},*host=&h;
+namespace i18n { const char* tr(const char* text) { return text; } }
 @GLOBALS@
 struct Row{int*value;int hi;}; Row rows[]={{&output_pick,0}};
 @HELPERS@

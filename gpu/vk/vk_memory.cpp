@@ -6560,7 +6560,7 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
 // ends with one (sparse_grow_all: the copies' barrier orders copies only). The tables are blocks of host memory, each table on
 // cache atoms of its own (msync_block_get), a block taken again once the submission that last read it is done; a sync whose
 // table finds no room goes as the copies, as before. (Not the write-back diff's own ring, wbd_table_get: one table of 128 KB
-// or more a dispatch there, and a serial replay makes about 25 of these dispatches a frame, so its 64 tables could all be in
+// or more a dispatch there, and a serial replay makes about 30 of these dispatches a frame, so its 64 tables could all be in
 // flight; a write-back that finds none copies whole and forgets its shadows.)
 std::vector<WbdChunk> msync_chunks;   // (pools_mu)
 struct MsyncCopy {
@@ -6578,7 +6578,7 @@ struct MsyncBlock {
     uint64_t value = 0, fill = 0;
 };
 constexpr int kMsyncBlocks = 16;
-constexpr uint64_t kMsyncBlockBytes = 256u << 10;   // (8192 chunks: a frame's presync took ~1600 at the Hyrule Field spot)
+constexpr uint64_t kMsyncBlockBytes = 256u << 10;   // (8192 chunks: a frame's presync took about 1,300 in the Market)
 MsyncBlock msync_blocks[kMsyncBlocks];
 int msync_block_cur = -1;
 

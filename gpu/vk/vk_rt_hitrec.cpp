@@ -55,7 +55,12 @@ struct Ground {
     float m[6] = {1, 0, 0, 1, 0, 0};
     uint32_t map_handle = 0, albedo_handle = 0, entry = rt_hitrec::kNoResid, gen = 0;
     uint64_t read = 0;       // (the frame its words were read: the table is read again after kGroundReread frames)
+    // (why it is not ok, for the log of a terrain instance that found none: the first test that failed and what the fragment stage has)
+    uint32_t why = 0, mask = 0, used8 = 0, used9 = 0, ntex = 0;
+    uint32_t desc[6] = {};   // (the stage's first texture descriptors: type << 24 | constant block << 16 | offset)
 };
+constexpr const char* kGroundWhy[] = {"matched", "no fragment stage", "its fragment stage does not use constant blocks 8 and 9", "block 9 is used under 144 bytes",
+                                      "no array texture at constant block 2's 0x20 and 0x40", "the map's matrix is not finite or is flat", "the residuals' table is full"};
 /// What a geometry's lit draw told (lit_draw): the program, and the frame it was seen
 struct Lit {
     uint64_t program = 0, frame = 0;
@@ -65,6 +70,15 @@ struct Lit {
     recipe::Use use;         // (the recipe of the program: its residual, textures' handles and the attributes it reads)
     Uv streams[4];           // (the lit draw's own streams of those attributes, by recipe::Use::stream_loc: format 0 when it has none a record can read)
     Ground ground;           // (a height-field ground patch's material, where the lit program is of the ground's family)
+    uint32_t ntex = 0;       // (the fragment stage's texture descriptors, and the first four's types (Shader::TextureType): the log of the records with no colour)
+    uint8_t types[4] = {};
+};
+/// A program's records that have a coordinate and no colour texture (the yellow ones of hitc), for the log's top ten
+struct NoColour {
+    uint64_t n = 0;
+    uint32_t state = 0, why = 0, ntex = 0;
+    bool lit_seen = false, unlit = false;
+    uint8_t types[4] = {};
 };
 /// A game texture borrowed for a recipe's sample: the copies the bindless table's slot_for is asked by (the table keeps what it was asked by the address, for the frame)
 struct TexCopy {
@@ -102,6 +116,8 @@ struct State {
     uint64_t debug_frames = 0;
     // the log: records made since the last line
     uint64_t st_vcol_told = 0, st_vcol_other = 0, st_frames = 0, st_records[4]{}, st_why[rt_hitrec::kWhys]{}, st_class[5]{};
+    std::unordered_set<uint64_t> ground_told;       // (programs of terrain instances whose lack of a ground record the log has told)
+    std::unordered_map<uint64_t, NoColour> no_colour;   // (this window's, by program)
 };
 State& st() {
     static State& s = *new State;   // (never destroyed: the process leaves with the device alive)
@@ -252,17 +268,29 @@ void begin(uint64_t frame) {
 static void ground_of(const NvnState& s, const Program& p, uint64_t frame, Ground& g) {
     if (g.ok && frame - g.read < kGroundReread && recipe::use_raw(g.entry, g.gen, frame)) return;
     g.ok = false;
+    g.why = 1;
     const Stage* fs = nullptr;
     for (const Stage& st : p.stages)
         if (st.nvn_stage == 1) fs = &st;
-    if (!fs || !(fs->info.constant_buffer_mask & (1u << 8)) || !(fs->info.constant_buffer_mask & (1u << 9)) || fs->info.constant_buffer_used_sizes[9] < 36 * 4) return;
+    if (!fs) return;
+    g.mask = fs->info.constant_buffer_mask, g.used8 = fs->info.constant_buffer_used_sizes[8], g.used9 = fs->info.constant_buffer_used_sizes[9], g.ntex = static_cast<uint32_t>(fs->info.texture_descriptors.size());
+    for (uint32_t i = 0; i < 6; i++) {
+        const auto& td = fs->info.texture_descriptors;
+        g.desc[i] = i < td.size() ? static_cast<uint32_t>(td[i].type) << 24 | (td[i].cbuf_index & 0xff) << 16 | (td[i].cbuf_offset & 0xffff) : 0xffffffffu;
+    }
+    g.why = 2;
+    if (!(g.mask & (1u << 8)) || !(g.mask & (1u << 9))) return;
+    g.why = 3;
+    if (g.used9 < 36 * 4) return;
     uint32_t albedo = 0, map = 0;
     for (const auto& td : fs->info.texture_descriptors) {
         if (td.type != Shader::TextureType::ColorArray2D || td.cbuf_index != 2) continue;
         if (td.cbuf_offset == 0x20) albedo = stage_cbuf_word(s, *fs, td.cbuf_index, td.cbuf_offset);
         if (td.cbuf_offset == 0x40) map = stage_cbuf_word(s, *fs, td.cbuf_index, td.cbuf_offset);
     }
+    g.why = 4;
     if (!(albedo & 0xFFFFF) || !(map & 0xFFFFF)) return;
+    g.why = 5;
     float f[36] = {};
     for (uint32_t i : {20u, 22u, 23u, 32u, 34u, 35u}) {
         f[i] = rt_hitrec::bits_to_float(stage_cbuf_word(s, *fs, 9, i * 4));
@@ -273,7 +301,7 @@ static void ground_of(const NvnState& s, const Program& p, uint64_t frame, Groun
     const float m[6] = {a, 0.0f, 0.0f, a, f[22] * f[32] + f[34], f[23] * f[32] + f[35]};
     uint8_t layer[rt_hitrec::kGroundIds] = {};
     float scale[rt_hitrec::kGroundIds][2] = {};
-    const uint32_t used = fs->info.constant_buffer_used_sizes[8];
+    const uint32_t used = g.used8;
     for (uint32_t id = 0; id < rt_hitrec::kGroundIds && 168 + 16 * id + 4 <= used; id++) {   // (an id past the block's use has no layer: scale 0, the coordinate 0)
         const float l = rt_hitrec::bits_to_float(stage_cbuf_word(s, *fs, 8, 168 + 16 * id));
         scale[id][0] = rt_hitrec::bits_to_float(stage_cbuf_word(s, *fs, 8, 160 + 16 * id));
@@ -283,8 +311,10 @@ static void ground_of(const NvnState& s, const Program& p, uint64_t frame, Groun
     }
     uint32_t words[rt_hitrec::kGroundWords];
     rt_hitrec::ground_pack(layer, scale, words);
+    g.why = 6;
     g.entry = recipe::put_raw(words, frame, &g.gen);
     if (g.entry == rt_hitrec::kNoResid) return;
+    g.why = 0;
     std::memcpy(g.m, m, sizeof g.m);
     g.map_handle = map, g.albedo_handle = albedo, g.read = frame, g.ok = true;
     static std::atomic<int> told{0};
@@ -320,6 +350,11 @@ void lit_draw(uint64_t geo, const NvnState& s, const Program& p) {
         }
         const auto before = S.lit.find(geo);
         if (before != S.lit.end()) l.ground = before->second.ground;
+        for (const Stage& st : p.stages)
+            if (st.nvn_stage == 1) {
+                l.ntex = static_cast<uint32_t>(st.info.texture_descriptors.size());
+                for (uint32_t i = 0; i < 4 && i < l.ntex; i++) l.types[i] = static_cast<uint8_t>(st.info.texture_descriptors[i].type);
+            }
         ground_of(s, p, S.frame, l.ground);   // (the ground's own material: its lit programs have no recipe a hit can run, the layer is read from the map per pixel)
         l.use = recipe::use_of(s, p, S.frame);   // (the program's recipe, folded with this draw's words)
         for (uint32_t k = 0; k < l.use.nstreams; k++) l.streams[k] = stream_of(s, l.use.stream_loc[k]);
@@ -358,6 +393,19 @@ void place(uint32_t instance, const Draw& d) {
             logf("vk: rt hit: ground patch instance %u: albedo array #%u slot %u, map #%u slot %u, table entry %u", instance, g.albedo_handle & 0xFFFFF, in.ground.albedo_slot, g.map_handle & 0xFFFFF,
                  in.ground.map_slot, g.entry);
     }
+    if (d.cls == rt_hitrec::kTerrain && !in.ground.ok && S.ground_told.size() < 40 && S.ground_told.insert(in.program ? in.program : d.program).second) {   // (once a program: why no ground record)
+        if (!l) {
+            logf("vk: rt hit: terrain instance %u (program %016llx) has no ground record: no lit draw of its geometry was seen (%zu geometries have one)", instance,
+                 static_cast<unsigned long long>(d.program), S.lit.size());
+        } else {
+            const Ground& g = l->ground;
+            logf("vk: rt hit: terrain instance %u (program %016llx, lit program %016llx) has no ground record: %s; its fragment stage: constant blocks %#x, block 8 used %u and block 9 used %u "
+                 "bytes, %u textures, the first of them type/block/offset %u/%u/%#x %u/%u/%#x %u/%u/%#x %u/%u/%#x", instance, static_cast<unsigned long long>(d.program),
+                 static_cast<unsigned long long>(l->program), g.ok ? "the table's entry was reclaimed" : kGroundWhy[g.why], g.mask, g.used8, g.used9, g.ntex, g.desc[0] >> 24, (g.desc[0] >> 16) & 0xff,
+                 g.desc[0] & 0xffff, g.desc[1] >> 24, (g.desc[1] >> 16) & 0xff, g.desc[1] & 0xffff, g.desc[2] >> 24, (g.desc[2] >> 16) & 0xff, g.desc[2] & 0xffff, g.desc[3] >> 24,
+                 (g.desc[3] >> 16) & 0xff, g.desc[3] & 0xffff);
+        }
+    }
     in.has_uv = d.uv.format != 0 && d.count > 0 && (d.itype == 1 || d.itype == 2);
     if (in.has_uv) {
         in.index_unit = 1u << d.itype, in.count = static_cast<uint32_t>(d.count), in.base_vertex = static_cast<uint32_t>(std::max(d.base_vertex, 0));
@@ -395,7 +443,13 @@ void place(uint32_t instance, const Draw& d) {
         if (u.state == rt_hitrec::kRApprox) recipe::note_approx(u.kinds);
         if (u.alpha) k.alpha = true, k.alpha_slot = slot_of(S, u.alpha_handle), k.alpha_chan = u.alpha_chan, k.alpha_cmp = u.alpha_cmp, k.alpha_desc = u.alpha_desc, k.alpha_ref = u.alpha_ref;
     }
-    set_record(S, instance, rt_hitrec::make(in));
+    const rt_hitrec::Rec made = rt_hitrec::make(in);
+    if (rt_hitrec::kind_of(made) == rt_hitrec::kKindUvOnly && rt_hitrec::why_of(made) == rt_hitrec::kWhyNoColour && S.no_colour.size() < 4096) {   // (yellow in hitc)
+        NoColour& n = S.no_colour[in.program];
+        n.n++, n.state = rt_hitrec::rstate_of(made), n.why = rt_hitrec::rwhy_of(made), n.lit_seen = l != nullptr, n.unlit = l && l->use.unlit, n.ntex = l ? l->ntex : 0;
+        if (l) std::memcpy(n.types, l->types, sizeof n.types);
+    }
+    set_record(S, instance, made);
 }
 
 void mesh(uint32_t instance, uint64_t key) {
@@ -467,6 +521,16 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
              static_cast<unsigned long long>(b.full));
         logf("vk: rt hit: %llu instances had a vertex colour stream in another buffer than their coordinate's, left out", static_cast<unsigned long long>(S.st_vcol_other));
         S.st_vcol_other = 0;
+        std::vector<std::pair<uint64_t, NoColour>> top(S.no_colour.begin(), S.no_colour.end());
+        std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.second.n > b.second.n; });
+        for (size_t i = 0; i < top.size() && i < 10; i++) {   // (the programs of the records with a coordinate and no colour texture, which hitc draws yellow)
+            const NoColour& n = top[i].second;
+            logf("vk: rt hit: no colour texture, #%zu: program %016llx, %llu records in 600 frames; recipe state %u (%s), %s; %s, %u fragment textures, types of the first %u %u %u %u", i + 1,
+                 static_cast<unsigned long long>(top[i].first), static_cast<unsigned long long>(n.n), n.state,
+                 n.state == rt_hitrec::kRFallback || n.state == rt_hitrec::kRRefused ? rt_recipe::why_text(n.why) : "no recipe made", n.unlit ? "unlit" : "lit",
+                 n.lit_seen ? "a lit draw of its geometry was seen" : "no lit draw of its geometry was seen", n.ntex, n.types[0], n.types[1], n.types[2], n.types[3]);
+        }
+        S.no_colour.clear();
         recipe::log_stats();
         std::memset(S.st_records, 0, sizeof S.st_records), std::memset(S.st_why, 0, sizeof S.st_why), std::memset(S.st_class, 0, sizeof S.st_class);
     }

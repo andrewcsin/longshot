@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "rt_hitrec_math.h"
@@ -31,6 +32,7 @@ struct State {
     uint64_t answers_frame = ~0ull;
     std::unordered_map<const nvn_tex*, uint32_t> answers;
     Stats counts;
+    std::unordered_set<uint32_t> told;   // (textures whose refusal the log has told, by their id; 0: the ones with no image yet)
 };
 State& st() {
     static State& s = *new State;   // (never destroyed: the process leaves with the device alive)
@@ -168,15 +170,19 @@ uint32_t slot_for(const nvn_tex* t, const nvn_view* v, bool has_view, uint64_t f
     uint32_t answer = rt_hitrec::kNoSlot;
     s.counts.resolved++;
     Texture* tex = texture_get(t, false);   // (the image if there is one: never an upload)
-    // (resident only: uploaded, not rendered by the GPU, a plain 2D texture of one sample)
-    if (tex && tex->uploaded && !tex->gpu_written && !tex->sparse && !tex->cube && tex->type == VK_IMAGE_TYPE_2D && tex->samples == VK_SAMPLE_COUNT_1_BIT &&
-        tex->depth == 1) {
+    // (resident only: uploaded, not rendered by the GPU, a plain 2D texture of one sample. A sparse array is borrowed too: the game's draws made its layers resident,
+    // and a sampled read of a tile that is not is a zero or undefined, not a fault)
+    const char* why = !tex ? "no image (not made, or a format with no Vulkan one)" : !tex->uploaded ? "not uploaded" : tex->gpu_written ? "written by the GPU" : tex->cube ? "a cube" :
+                      tex->type != VK_IMAGE_TYPE_2D ? "not a 2D image" : tex->samples != VK_SAMPLE_COUNT_1_BIT ? "multisampled" : tex->depth != 1 ? "a volume" : nullptr;
+    if (!why) {
         const VkImageView view = texture_view(tex, t, has_view ? v : nullptr, VK_IMAGE_VIEW_TYPE_2D_ARRAY, ViewUse::Sample);
+        if (!view) why = "no 2D array view of it";
         if (view) {
             bool fresh = false;
             const int slot = s.slots.slot_for(rt_bindless::key_of(tex->id, reinterpret_cast<uint64_t>(view)), frame, &fresh);
             if (slot < 0) {
                 s.counts.full++;
+                why = "the table is full";
             } else {
                 answer = static_cast<uint32_t>(slot);
                 if (fresh) {   // (a slot nothing in flight reads: let go at least 8 frames ago, or never given)
@@ -190,6 +196,11 @@ uint32_t slot_for(const nvn_tex* t, const nvn_view* v, bool has_view, uint64_t f
             }
         }
     }
+    if (why && s.told.size() < 400 && s.told.insert(tex ? tex->id : 0u).second)   // (once for each texture: what the next run needs to know of the ones left out)
+        logf("vk: rt bindless: texture %s#%u refused: %s; VkFormat %d, NVN format %#x, %ux%u, %u layers, %u levels, image type %d, samples %d, sparse %d, uploaded %d, gpu_written %d, view %s",
+             tex ? "" : "(no image) ", tex ? tex->id : 0u, why, tex ? static_cast<int>(tex->format) : 0, t->d.format, tex ? tex->width : 0u, tex ? tex->height : 0u, tex ? tex->layers : 0u,
+             tex ? tex->levels : 0u, tex ? static_cast<int>(tex->type) : 0, tex ? static_cast<int>(tex->samples) : 0, tex ? tex->sparse : 0, tex ? tex->uploaded : 0, tex ? tex->gpu_written : 0,
+             has_view ? "the game's" : "the texture's own");
     if (answer == rt_hitrec::kNoSlot) s.counts.refused++;
     s.answers[t] = answer;
     return answer;

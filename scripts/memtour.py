@@ -6,7 +6,7 @@ compare.
 
     python -I scripts/memtour.py GAME_DIR --save SAVE_FOLDER [--slot NN] [--out DIR]
         [--dests 13,1,2,3,0,7,9,11 | all] [--dwell 40] [--laps 1] [--settle 20] [--interval 2]
-        [--env NAME=VALUE ...] [--exe FILE] [--wrapper '["admission", "command"]']
+        [--env NAME=VALUE ...] [--exe FILE] [--image FILE --romfs DIR] [--wrapper '["admission", "command"]']
 
 It uses `scripts/longshot_ctl.py` (docs/control.md): `launch --profile test` (headless, a copy of the save, the game
 folder's own options), A pressed until the save is loaded, the OoT debug teleport to each destination (`longshot_ctl.py
@@ -20,7 +20,13 @@ Written to OUT (default `work/memtour-<time>`, a new folder):
     summary.md   the peaks and each area's peak, end value and lowest MemAvailable
     run/         the control run's folder (manifest, log.txt, shots/)
 
-Linux only (it reads /proc). The numbers are observations of one run: a change is shown by runs in turn, on the same
+On Windows mem.csv has other columns (WIN_COLUMNS): the game's commit charge (`private`, what counts against RAM plus
+the page file) split by where it is in the game's address space, from VirtualQueryEx: `guest` (the guest window's
+committed pages), `write_combined` (committed private memory mapped write-combined: on NVIDIA every device-local
+allocation, the VRAM blocks, is charged to the process this way, using no RAM) and `other` (the rest: the host's and the
+driver's heaps), with the working set, the system's commit and its limit, and the RAM available.
+
+Linux and Windows. The numbers are observations of one run: a change is shown by runs in turn, on the same
 PC, the same scene and the same settings, not by one run each way. Standard library only."""
 import argparse
 import csv
@@ -74,27 +80,145 @@ def sample(pid, proc="/proc"):
                 swapused=mi.get("SwapTotal", 0) - mi.get("SwapFree", 0), sys_shmem=mi.get("Shmem", 0))
 
 
-class Sampler(threading.Thread):
-    """Writes a row to `path` every `interval` seconds until stopped or the process is gone"""
+WIN_COLUMNS = ["t", "wall", "pid", "private", "working_set", "guest", "write_combined", "other", "commit", "commit_limit",
+               "ram_avail"]
+GUEST_BASE = 0x100000000000   # (A64_HOST_BASE, third_party/a64-kit/rt/a64.h: the guest window's reservation)
+MEM_COMMIT, MEM_PRIVATE, PAGE_WRITECOMBINE = 0x1000, 0x20000, 0x400
 
-    def __init__(self, pid, path, interval=2.0, proc="/proc"):
+
+def split_regions(regions, guest_base=GUEST_BASE):
+    """{guest, write_combined, other} in MB: the committed private memory of `regions`, (allocation base, type, state,
+    protect, size) each as VirtualQueryEx gives them, by where it is: the guest window's reservation, memory mapped
+    write-combined (on NVIDIA the VRAM blocks the driver charges to the process), and the rest"""
+    out = {"guest": 0, "write_combined": 0, "other": 0}
+    for base, kind, state, protect, size in regions:
+        if state != MEM_COMMIT or kind != MEM_PRIVATE:
+            continue
+        key = "guest" if base == guest_base else "write_combined" if protect & PAGE_WRITECOMBINE else "other"
+        out[key] += size
+    return {k: v >> 20 for k, v in out.items()}
+
+
+def win_api():
+    """(regions(pid), counters(pid), system()) over kernel32 and psapi; each gives None when it can't read"""
+    import ctypes
+    from ctypes import wintypes as W
+
+    class MBI(ctypes.Structure):
+        _fields_ = [("BaseAddress", ctypes.c_uint64), ("AllocationBase", ctypes.c_uint64), ("AllocationProtect", W.DWORD),
+                    ("PartitionId", W.WORD), ("RegionSize", ctypes.c_uint64), ("State", W.DWORD), ("Protect", W.DWORD),
+                    ("Type", W.DWORD)]
+
+    class PMC(ctypes.Structure):
+        _fields_ = [("cb", W.DWORD), ("PageFaultCount", W.DWORD)] + [(n, ctypes.c_size_t) for n in (
+            "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+            "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage", "PrivateUsage")]
+
+    class PI(ctypes.Structure):
+        _fields_ = [("cb", W.DWORD)] + [(n, ctypes.c_size_t) for n in (
+            "CommitTotal", "CommitLimit", "CommitPeak", "PhysicalTotal", "PhysicalAvailable", "SystemCache", "KernelTotal",
+            "KernelPaged", "KernelNonpaged", "PageSize")] + [(n, W.DWORD) for n in ("HandleCount", "ProcessCount",
+                                                                                   "ThreadCount")]
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    k.OpenProcess.restype = W.HANDLE
+    k.OpenProcess.argtypes = [W.DWORD, W.BOOL, W.DWORD]
+    k.CloseHandle.argtypes = [W.HANDLE]
+    k.GetExitCodeProcess.argtypes = [W.HANDLE, ctypes.POINTER(W.DWORD)]
+    k.VirtualQueryEx.argtypes = [W.HANDLE, ctypes.c_uint64, ctypes.POINTER(MBI), ctypes.c_size_t]
+    k.VirtualQueryEx.restype = ctypes.c_size_t
+    psapi.GetProcessMemoryInfo.argtypes = [W.HANDLE, ctypes.POINTER(PMC), W.DWORD]
+    psapi.GetPerformanceInfo.argtypes = [ctypes.POINTER(PI), W.DWORD]
+    QUERY = 0x400   # (PROCESS_QUERY_INFORMATION: the layout and the counters, never the memory's contents)
+    STILL_ACTIVE = 259
+
+    def opened(pid, fn):
+        h = k.OpenProcess(QUERY, False, pid)
+        if not h:
+            return None
+        try:
+            code = W.DWORD()
+            if not k.GetExitCodeProcess(h, ctypes.byref(code)) or code.value != STILL_ACTIVE:
+                return None
+            return fn(h)
+        finally:
+            k.CloseHandle(h)
+
+    def regions(pid):
+        def walk(h):
+            out, addr, m = [], 0, MBI()
+            while addr < 1 << 47 and k.VirtualQueryEx(h, addr, ctypes.byref(m), ctypes.sizeof(m)):
+                out.append((m.AllocationBase, m.Type, m.State, m.Protect, m.RegionSize))
+                addr = m.BaseAddress + m.RegionSize
+            return out
+        return opened(pid, walk)
+
+    def counters(pid):
+        def read(h):
+            c = PMC()
+            c.cb = ctypes.sizeof(PMC)
+            return (c.PrivateUsage >> 20, c.WorkingSetSize >> 20) if psapi.GetProcessMemoryInfo(h, ctypes.byref(c), c.cb) \
+                else None
+        return opened(pid, read)
+
+    def system():
+        p = PI()
+        p.cb = ctypes.sizeof(PI)
+        if not psapi.GetPerformanceInfo(ctypes.byref(p), p.cb):
+            return None
+        mb = lambda pages: pages * p.PageSize >> 20
+        return mb(p.CommitTotal), mb(p.CommitLimit), mb(p.PhysicalAvailable)
+
+    return regions, counters, system
+
+
+def win_sample(pid, api=None):
+    """One WIN_COLUMNS row (MB) for process `pid` on Windows, or None when it is gone. `api`: win_api()'s three"""
+    regions, counters, system = api or win_api()
+    c = counters(pid)
+    r = regions(pid) if c else None
+    s = system() if r is not None else None
+    if not c or r is None or not s:
+        return None
+    return dict(pid=pid, private=c[0], working_set=c[1], **split_regions(r), commit=s[0], commit_limit=s[1],
+                ram_avail=s[2])
+
+
+class Sampler(threading.Thread):
+    """Writes a row to `path` every `interval` seconds until stopped or the process is gone. Linux reads `proc`; on
+    Windows (`windows`, the default there) the rows are win_sample's, WIN_COLUMNS, and `api` stands in for win_api()"""
+
+    def __init__(self, pid, path, interval=2.0, proc="/proc", windows=None, api=None):
         super().__init__(daemon=True)
         self.pid, self.path, self.interval, self.proc = pid, path, interval, proc
+        self.windows = os.name == "nt" if windows is None else windows
+        self.api = api
+        self.columns = WIN_COLUMNS if self.windows else COLUMNS
         self.stop_event = threading.Event()
+
+    def take(self):
+        """A row, None for none this time, or False once the process is gone"""
+        if self.windows:
+            return win_sample(self.pid, self.api) or False   # (OpenProcess or its exit code: gone)
+        row = sample(self.pid, self.proc)
+        return False if row is None and not os.path.isdir(f"{self.proc}/{self.pid}") else row
 
     def run(self):
         t0 = time.time()
+        if self.windows and self.api is None:
+            self.api = win_api()
         with open(self.path, "w", buffering=1, newline="") as f:
             w = csv.writer(f)
-            w.writerow(COLUMNS)
+            w.writerow(self.columns)
             while not self.stop_event.is_set():
                 now = time.time()
-                row = sample(self.pid, self.proc)
-                if row is None and not os.path.isdir(f"{self.proc}/{self.pid}"):
+                row = self.take()
+                if row is False:
                     break
                 if row:
                     row.update(t=round(now - t0, 1), wall=round(now, 1))
-                    w.writerow([row[c] for c in COLUMNS])
+                    w.writerow([row[c] for c in self.columns])
                 self.stop_event.wait(max(0.0, self.interval - (time.time() - now)))
 
     def stop(self):
@@ -225,6 +349,8 @@ def summarize(rows, marks, header=""):
     """Markdown: the run's peaks and each area's numbers. `rows` are mem.csv's rows, `marks` (wall, event, detail)"""
     if not rows:
         return header + "\nno memory samples\n"
+    if "private" in rows[0]:
+        return summarize_windows(rows, marks, header)
     col = lambda k, rs=rows: [r[k] for r in rs]
     last = rows[-1]
     out = [header.rstrip(), "", "| | MB |", "|---|---|",
@@ -250,6 +376,36 @@ def summarize(rows, marks, header=""):
     return "\n".join(out) + "\n"
 
 
+def summarize_windows(rows, marks, header=""):
+    """summarize for Windows' rows (WIN_COLUMNS): the commit charge and its parts, the working set, the system's commit"""
+    col = lambda k, rs=rows: [r[k] for r in rs]
+    last = rows[-1]
+    peak = max(rows, key=lambda r: r["commit"])
+    out = [header.rstrip(), "", "| | MB |", "|---|---|",
+           f"| peak private memory (the commit charge, against RAM plus the page file) | {max(col('private')):,.0f} |",
+           f"| private memory at the end | {last['private']:,.0f} |",
+           f"| ... the guest window's, at the end | {last['guest']:,.0f} |",
+           f"| ... write-combined (on NVIDIA the VRAM blocks), at the end | {last['write_combined']:,.0f} |",
+           f"| ... the rest (the host's and the driver's heaps), at the end | {last['other']:,.0f} |",
+           f"| peak working set | {max(col('working_set')):,.0f} |",
+           f"| peak system commit (its limit then) | {peak['commit']:,.0f} ({peak['commit_limit']:,.0f}) |",
+           f"| lowest RAM available | {min(col('ram_avail')):,.0f} |",
+           f"| samples | {len(rows)} |", ""]
+    areas_ = areas(marks)
+    if areas_:
+        out += ["| area | peak private | end private | end guest | end write-combined | end rest | end working set | "
+                "lowest RAM available |", "|---|---|---|---|---|---|---|---|"]
+        for label, a, b in areas_:
+            rs = [r for r in rows if a <= r["wall"] <= b]
+            if not rs:
+                continue
+            e = rs[-1]
+            out.append(f"| {label} | {max(col('private', rs)):,.0f} | {e['private']:,.0f} | {e['guest']:,.0f} | "
+                       f"{e['write_combined']:,.0f} | {e['other']:,.0f} | {e['working_set']:,.0f} | "
+                       f"{min(col('ram_avail', rs)):,.0f} |")
+    return "\n".join(out) + "\n"
+
+
 def parse(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("game_dir")
@@ -263,6 +419,8 @@ def parse(argv):
     ap.add_argument("--interval", type=float, default=2.0, help="seconds between memory samples")
     ap.add_argument("--env", action="append", default=[], metavar="NAME=VALUE")
     ap.add_argument("--exe")
+    ap.add_argument("--image", help="the game image, for a development build (work/sa/build) that has none beside it")
+    ap.add_argument("--romfs", help="the romfs folder, with --image")
     ap.add_argument("--wrapper", help="a JSON array: an admission command the game starts behind")
     ap.add_argument("--launch-timeout", type=float, default=900)
     a = ap.parse_args(argv)
@@ -273,8 +431,9 @@ def parse(argv):
 
 def main(argv=None):
     a = parse(argv)
-    if not sys.platform.startswith("linux"):
-        print("memtour: memory is sampled from /proc: Linux only", file=sys.stderr)
+    if not sys.platform.startswith("linux") and os.name != "nt":
+        print("memtour: memory is sampled from /proc on Linux and with VirtualQueryEx on Windows: neither here",
+              file=sys.stderr)
         return 2
     ctl = load_ctl()
     env = {}
@@ -293,7 +452,7 @@ def main(argv=None):
     mark = Marks(out / "marks.csv")
     code = 0
     try:
-        session = ctl.start_session(a.game_dir, run=str(out / "run"), exe=a.exe, save=a.save, slot=a.slot,
+        session = ctl.start_session(a.game_dir, run=str(out / "run"), exe=a.exe, image=a.image, romfs=a.romfs, save=a.save, slot=a.slot,
                                     profile="test", env=env, timeout=a.launch_timeout,
                                     wrapper=json.loads(a.wrapper) if a.wrapper else None)
         info = session.info()

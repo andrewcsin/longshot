@@ -1,10 +1,13 @@
-"""scripts/memtour.py without a game: the memory sampler against a made-up /proc, the tour against a fake control bridge
+"""scripts/memtour.py without a game: the memory sampler against a made-up /proc and against made-up Windows regions
+and counters (the commit split into the guest window, write-combined memory and the rest), the tour against a fake control bridge
 (what it presses, in which order, how it copes with a refused teleport and with a save that never loads), and the summary
 (peaks, and each area's numbers cut out by the tour's marks).
 
 python -I -B tests/test_memtour.py
 """
 import importlib.util
+import os
+import sys
 import tempfile
 import time
 import unittest
@@ -54,7 +57,7 @@ class Sampling(unittest.TestCase):
     def test_the_sampler_writes_rows_and_stops_with_the_process(self):
         with tempfile.TemporaryDirectory() as d:
             fake_proc(Path(d))
-            s = mt.Sampler(42, Path(d) / "mem.csv", 0.05, proc=d)
+            s = mt.Sampler(42, Path(d) / "mem.csv", 0.05, proc=d, windows=False)
             s.start()
             time.sleep(0.4)
             for p in (Path(d) / "42").iterdir():
@@ -66,6 +69,89 @@ class Sampling(unittest.TestCase):
         self.assertGreaterEqual(len(rows), 2)
         self.assertEqual(rows[0]["game_total"], 8700)
         self.assertEqual(list(rows[0]), mt.COLUMNS)
+
+
+MB = 1 << 20
+COMMIT, RESERVE, PRIVATE, MAPPED, IMAGE = 0x1000, 0x2000, 0x20000, 0x40000, 0x1000000
+REGIONS = [   # (allocation base, type, state, protect, size), as VirtualQueryEx gives them
+    (mt.GUEST_BASE, PRIVATE, COMMIT, 0x04, 6000 * MB),     # the guest window's committed pages
+    (mt.GUEST_BASE, PRIVATE, RESERVE, 0x00, 90000 * MB),   # and the rest of its reservation: not commit
+    (0x22b9f000000, PRIVATE, COMMIT, 0x404, 32 * MB),      # VRAM blocks, mapped write-combined (NVIDIA)
+    (0x22ba1000000, PRIVATE, COMMIT, 0x404, 32 * MB),
+    (0x22c00000000, PRIVATE, COMMIT, 0x04, 700 * MB),      # a heap
+    (0x22d00000000, PRIVATE, COMMIT, 0x40, 4 * MB),        # code the host wrote
+    (0x7ff600000000, IMAGE, COMMIT, 0x20, 400 * MB),       # longshot.exe: an image, not private
+    (0x22e00000000, MAPPED, COMMIT, 0x04, 60 * MB),        # a mapped file
+]
+
+
+class FakeWindows:
+    """win_api()'s three over made-up numbers; `gone` once the process has exited"""
+
+    def __init__(self):
+        self.gone = False
+
+    def regions(self, pid):
+        return None if self.gone else REGIONS
+
+    def counters(self, pid):
+        return None if self.gone else (6800, 5100)
+
+    def system(self):
+        return 40000, 70000, 30000
+
+    def api(self):
+        return self.regions, self.counters, self.system
+
+
+class WindowsSampling(unittest.TestCase):
+    def test_private_commit_is_split_by_where_it_is(self):
+        self.assertEqual(mt.split_regions(REGIONS), {"guest": 6000, "write_combined": 64, "other": 704})
+
+    def test_a_row(self):
+        r = mt.win_sample(42, FakeWindows().api())
+        self.assertEqual(r, dict(pid=42, private=6800, working_set=5100, guest=6000, write_combined=64, other=704,
+                                 commit=40000, commit_limit=70000, ram_avail=30000))
+        self.assertEqual(set(r) | {"t", "wall"}, set(mt.WIN_COLUMNS))
+
+    def test_a_process_that_is_gone_gives_no_row(self):
+        w = FakeWindows()
+        w.gone = True
+        self.assertIsNone(mt.win_sample(42, w.api()))
+
+    def test_the_sampler_writes_windows_rows_and_stops_with_the_process(self):
+        w = FakeWindows()
+        with tempfile.TemporaryDirectory() as d:
+            s = mt.Sampler(42, Path(d) / "mem.csv", 0.05, windows=True, api=w.api())
+            s.start()
+            time.sleep(0.3)
+            w.gone = True
+            s.join(5)
+            self.assertFalse(s.is_alive())
+            rows = mt.read_rows(Path(d) / "mem.csv")
+        self.assertGreaterEqual(len(rows), 2)
+        self.assertEqual(list(rows[0]), mt.WIN_COLUMNS)
+        self.assertEqual((rows[0]["guest"], rows[0]["write_combined"]), (6000, 64))
+
+    def test_the_summary_names_the_parts(self):
+        rows = [dict(t=0, wall=100, pid=1, private=9000, working_set=6000, guest=5000, write_combined=2000, other=2000,
+                     commit=30000, commit_limit=50000, ram_avail=8000),
+                dict(t=2, wall=102, pid=1, private=12000, working_set=7000, guest=6000, write_combined=3500, other=2500,
+                     commit=33000, commit_limit=52000, ram_avail=6000)]
+        text = mt.summarize(rows, [(99, "in_play", ""), (101, "teleport", "0:1:HyruleField"), (103, "tour_done", "")])
+        self.assertIn("| peak private memory (the commit charge, against RAM plus the page file) | 12,000 |", text)
+        self.assertIn("| ... write-combined (on NVIDIA the VRAM blocks), at the end | 3,500 |", text)
+        self.assertIn("| peak system commit (its limit then) | 33,000 (52,000) |", text)
+        self.assertIn("| teleport 0 1 HyruleField | 12,000 | 12,000 | 6,000 | 3,500 | 2,500 | 7,000 | 6,000 |", text)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows' own calls")
+    def test_this_process_on_windows(self):
+        r = mt.win_sample(os.getpid())
+        self.assertGreater(r["private"], 0)
+        self.assertLessEqual(r["guest"] + r["write_combined"] + r["other"], r["private"] + 64)
+        self.assertGreater(r["commit"], 0)
+        self.assertGreater(r["commit_limit"], r["commit"])
+        self.assertIsNone(mt.win_sample(2 ** 31 - 1))   # (no such process)
 
 
 class Bridge:

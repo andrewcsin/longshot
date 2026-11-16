@@ -11,7 +11,8 @@ Masks to lines and writes reports from a made-up game folder in a made-up home f
 - a password, secret or token a line sets (as an option, on a command line, in an environment on one line) is "(removed)", one that sets
   nothing stays; a name that only has the word inside it (Item_Token_Gold, max_tokens: letters follow the word) keeps a plain count of up
   to three digits (the cheats inventory probe's `Item_Token_Gerudo=0 Item_Token_Gold=0`) and nothing else, and a name that ends in the word
-  (token, access_token, coop_secret) never keeps its value; a bearer credential after "Bearer " is removed; an invite code and a room's
+  (token, access_token, coop_secret) never keeps its value; a bearer or basic credential after "Bearer " or "Basic " (an Authorization header)
+  is removed and a plain sentence with the word is not touched; an invite code and a room's
   secret are removed by their shape, an e-mail address and the words that say what a secret looks like are not touched; the lines the
   co-op log really has are untouched;
 - the user's name (five letters or more) and the PC's (four or more) as whole words, neither when it is a common word, the longer name first;
@@ -341,6 +342,15 @@ CREDENTIALS = [   # (what is a credential all the same: the value goes, whatever
     ("Authorization: Bearer abcdefghijklmnopqrstuvwxyz", "Authorization: Bearer (removed)"),
     ("the bearer of bad tidings, a Bearer token, Bearer, bearer-of and Bearer 12", "the bearer of bad tidings, a Bearer token, Bearer, bearer-of and Bearer 12"),   # (not credentials)
     ("xbearer eyJhbGciOiJIUzI1NiJ9.e30 and pallbearer abc123def456", "xbearer eyJhbGciOiJIUzI1NiJ9.e30 and pallbearer abc123def456"),   # (Bearer is a whole word)
+    ("Authorization: Basic dXNlcjpwYXNzd29yZA==", "Authorization: Basic (removed)"),
+    ("[hos net] GET /api HTTP/1.1 authorization: basic dXNlcjpwYXNzd29yZA== Host: x", "[hos net] GET /api HTTP/1.1 authorization: basic (removed) Host: x"),
+    ("curl -H \"Authorization: Basic YWxpY2U6c2VjcmV0\" https://x", "curl -H \"Authorization: Basic (removed)\" https://x"),
+    ("Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic (removed)"),   # (twelve letters in mixed case, no digit, no padding: the base64 of user:pass)
+    ("Authorization: Bearer AbCdEfGhIjKl", "Authorization: Bearer (removed)"),   # (the same rule for both words: a mixed-case run is no plain word)
+    ("Authorization: Basic abcdefghijklmnopqrstuvwxyz", "Authorization: Basic (removed)"),
+    ("a basic setup, a Basic Authentication page, basic initialization, Basic, basic-of and Basic 12", "a basic setup, a Basic Authentication page, basic initialization, Basic, basic-of and Basic 12"),   # (not credentials)
+    ("BASIC AUTHENTICATION failed, BEARER UNAUTHORIZED and Basic Unauthorized", "BASIC AUTHENTICATION failed, BEARER UNAUTHORIZED and Basic Unauthorized"),   # (UPPER CASE and Capitalized words are plain)
+    ("xbasic dXNlcjpwYXNzd29yZA== and basicdXNlcjpwYXNzd29yZA== and basic: dXNlcjpwYXNzd29yZA==", "xbasic dXNlcjpwYXNzd29yZA== and basicdXNlcjpwYXNzd29yZA== and basic: dXNlcjpwYXNzd29yZA=="),   # (Basic is a whole word with a blank after it)
     ("H7K3WM-BCDFGH-234567-4477@relay.example.org:24680", "(invite code removed)"),
     ("HOS_COOP_ROOM=h7k3wm-bcdfgh-234567 Item_Token_Gold=0", "HOS_COOP_ROOM=(secret removed) Item_Token_Gold=0"),
 ]
@@ -479,7 +489,8 @@ def fuzz(exe):
     rng = random.Random(7)
     pieces = ["alicer", "bobsbox", "password", "secret", "token", "=", ":", "-", "--", " ", "\t", "\\", "@", "[", "]", "(", ")", ".", "::", "%", "H7K3WM", "BCDFGH",
               "234567", "4477", "relay.example.org", ":24680", "192.168.1.5", "fe80::1", "aa:bb:cc:dd:ee:ff", "x", "<user>", "<lan-1>", "(removed)", "é", "\x80",
-              "\0", "1", "99", "255", "v", "XXXXXX-XXXXXX-XXXXXX", "Item_Token_Gold", "Bearer ", "bearer\t", "eyJhbGciOiJIUzI1NiJ9.e30", "token_", "-1", "123", "1234"]
+              "\0", "1", "99", "255", "v", "XXXXXX-XXXXXX-XXXXXX", "Item_Token_Gold", "Bearer ", "bearer\t", "eyJhbGciOiJIUzI1NiJ9.e30", "token_", "-1", "123", "1234",
+              "Basic ", "basic\t", "dXNlcjpwYXNzd29yZA==", "AbCdEfGh"]
     lines = ["".join(rng.choice(pieces) for _ in range(rng.randint(0, 60))) for _ in range(100000)]
     lines += ["".join(rng.choice(pieces) for _ in range(rng.randint(2000, 6000))) for _ in range(40)]
     lines.append("@" * 100000)
@@ -489,6 +500,8 @@ def fuzz(exe):
     lines.append("Item_Token_Gold=1 " * 20000)
     lines.append("Bearer " * 20000)
     lines.append("Bearer " + "a1" * 150000)
+    lines.append("Basic " * 20000)
+    lines.append("Basic " + "aB" * 150000)
     lines.append("token" * 60000 + "=1")
     lines.append("a_Token_" * 40000 + "=12")
     lines.append("A" * 300000 + "@x")
@@ -546,7 +559,8 @@ def report(exe, tmp):
         "[hos Main] map: KokiriForest_Child (child)\n"
         "[hos host] FATAL: connect to 203.0.113.9:24680 failed for alice1\n"
         "[hos host] cheats: inventory probe: Item_Token_Gerudo=0 Item_Token_Gold=0 Item_DekuSeed=30\n"
-        "[hos coop] coop: api Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.Zm9vYmFy token=tk4f9z\n", encoding="utf-8")
+        "[hos coop] coop: api Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.Zm9vYmFy token=tk4f9z\n"
+        "[hos coop] coop: proxy Authorization: Basic dXNlcjpwYXNzd29yZA== retry\n", encoding="utf-8")
     last_log.write_text(
         "[hos host] longshot v2.0.14\n"
         "[hos coop] coop: the relay is 198.51.100.7:24680\n"
@@ -559,7 +573,7 @@ def report(exe, tmp):
     files = {p.name: p.read_text(encoding="utf-8", errors="replace") for p in folder.iterdir()}
     check({"report.txt", "longshot_log.txt", "longshot_log.1.txt"} <= set(files), "the folder holds %s" % sorted(files))
     private = [r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", r"fe80", r"(?i)\b[0-9a-f]{2}([:-])[0-9a-f]{2}(\1[0-9a-f]{2}){4}\b", "(?i)mooki-desktop", r"(?i)\balice1\b",
-               r"hunter2", r"H7K3WM", r"BCDFGH", r"relay\.example", r"198\.51", r"203\.0", r"eyJhbGci", r"tk4f9z"]
+               r"hunter2", r"H7K3WM", r"BCDFGH", r"relay\.example", r"198\.51", r"203\.0", r"eyJhbGci", r"tk4f9z", r"dXNlcjpw"]
     for name, text in files.items():
         for pattern in private:
             hit = next((l for l in text.splitlines() if re.search(pattern, l)), None)
@@ -572,6 +586,7 @@ def report(exe, tmp):
     check("join (invite code removed) password = (removed)" in now[8], "the join line: " + now[8])
     check("cheats: inventory probe: Item_Token_Gerudo=0 Item_Token_Gold=0 Item_DekuSeed=30" in now[11], "the item counts were taken out: " + now[11])
     check("coop: api Authorization: Bearer (removed) token=(removed)" in now[12], "the bearer and the token are not removed: " + now[12])
+    check("coop: proxy Authorization: Basic (removed) retry" in now[13], "the basic credential is not removed: " + now[13])
     check("the relay is <public-2>:24680" in last[1], "a second public address is the second word: " + last[1])
     check("try <lan-1>:24680 and <lan-3>:24680" in last[2], "the same lan address, and another: " + last[2])
     check("peer <public-1>:45678 mac <mac> host <pc>" in last[3], "the other log's peer is the same public word: " + last[3])

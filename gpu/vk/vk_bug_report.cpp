@@ -302,7 +302,7 @@ std::string redact(const std::string& line, const std::string& home, const std::
 // MAC addresses, the user's and the PC's name as whole words and a set password, secret or token removed. Translated from PowerShell
 // regular expressions to scanners over a line (a log is up to 10 MB and the report is written on a thread of its own: no
 // std::regex), with these changes: an invite code (host/coop_invite.h) and a room's secret are removed by their shape whatever
-// follows; a bearer credential is removed after "Bearer "; a name that only has "token", "secret" or "password" inside it (an item's, a
+// follows; the credential of an Authorization header is removed after "Bearer " and "Basic "; a name that only has "token", "secret" or "password" inside it (an item's, a
 // limit's: Item_Token_Gold, max_tokens) keeps a plain count, as the log's inventory probe writes them; the names a line may not be mangled
 // by are listed; IPv6 is read by a parser and not by a pattern.
 namespace {
@@ -514,40 +514,50 @@ bool name_ends_in_secret_word(const std::string& low, size_t a, size_t b) {
     return false;
 }
 
-// A bearer credential, the token after "Bearer " in an Authorization header, a curl line or a dumped request: the whole word Bearer, a
-// blank, then eight or more characters of a token's alphabet (RFC 6750: letters, digits and - . _ ~ + / =) that are not a plain word
-// (a digit or a mark in them, or twenty letters or more): "the bearer of bad tidings" stays. The word Bearer stays, the token becomes (removed).
-std::string remove_bearer(const std::string& s) {
+// The credential of an Authorization header, a curl line or a dumped request: "Bearer <token>" (RFC 6750) and "Basic <base64 of user:password>"
+// (RFC 7617). The whole word Bearer or Basic (any case), a blank, then eight or more characters of the alphabet both use (letters, digits
+// and - . _ ~ + / =) that are not a plain word: a digit or a mark in them, twenty letters or more, or letters in mixed case. A word in lower
+// case, Capitalized or UPPER CASE is plain: "the bearer of bad tidings" and "a Basic Authentication page" stay. The scheme word stays, the
+// credential becomes (removed).
+std::string remove_scheme_credentials(const std::string& s) {
     std::string low = s;
     for (char& c : low) c = (char)lower((unsigned char)c);
-    size_t i = low.find("bearer");
-    if (i == std::string::npos) return s;
+    size_t bearer = low.find("bearer"), basic = low.find("basic");
+    if (bearer == std::string::npos && basic == std::string::npos) return s;
     const size_t end = text_end(s);
     std::string out;
-    size_t copied = 0;
-    for (; i != std::string::npos && i < end; i = low.find("bearer", i)) {
-        const size_t after = i + 6;
+    size_t copied = 0, from = 0;
+    for (;;) {
+        if (bearer != std::string::npos && bearer < from) bearer = low.find("bearer", from);
+        if (basic != std::string::npos && basic < from) basic = low.find("basic", from);
+        const bool is_bearer = basic == std::string::npos || (bearer != std::string::npos && bearer < basic);
+        const size_t i = is_bearer ? bearer : basic;
+        if (i == std::string::npos || i >= end) break;
+        const size_t after = i + (is_bearer ? 6 : 5);
         size_t v = after;
         while (v < end && (s[v] == ' ' || s[v] == '\t')) v++;
         if ((i > 0 && is_word(s[i - 1])) || v == after) {   // (a whole word with a blank after it)
-            i = after;
+            from = after;
             continue;
         }
         size_t e = v;
-        bool letters = true;
+        bool letters = true, lower_case = false, upper_inside = false;
         for (; e < end; e++) {
             const unsigned char c = s[e];
             if (!c || !(std::isalnum(c) || std::strchr("-._~+/=", c))) break;
             letters = letters && std::isalpha(c);
+            lower_case = lower_case || std::islower(c);
+            upper_inside = upper_inside || (e > v && std::isupper(c));
         }
-        if (e - v < 8 || (letters && e - v < 20)) {
-            i = after;
+        const bool mixed = lower_case && upper_inside;   // (dXNlcjpwYXNz: letters only, but no word)
+        if (e - v < 8 || (letters && e - v < 20 && !mixed)) {
+            from = after;
             continue;
         }
         out.append(s, copied, v - copied);
         out += "(removed)";
         copied = e;
-        i = e;
+        from = e;
     }
     out.append(s, copied, std::string::npos);
     return out;
@@ -625,8 +635,8 @@ std::string remove_named_secrets(const std::string& s) {
     return out;
 }
 
-// Everything a line sets or carries that is a credential: a bearer credential, and the value of a name that says password, secret or token.
-std::string remove_set_secrets(const std::string& s) { return remove_named_secrets(remove_bearer(s)); }
+// Everything a line sets or carries that is a credential: an Authorization header's, and the value of a name that says password, secret or token.
+std::string remove_set_secrets(const std::string& s) { return remove_named_secrets(remove_scheme_credentials(s)); }
 
 // An invite code or a room's secret, by its shape. The secret alone is three groups of six symbols, XXXXXX-XXXXXX-XXXXXX in the
 // words that say how it looks (all X: not a secret).

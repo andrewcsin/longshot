@@ -61,7 +61,7 @@ std::string redact(const std::string& line, const std::string& home, const std::
 ///  - a password, secret or token that a line sets, "name = (removed)": the value of any name with password, secret or token in it, except
 ///    that a name which only has the word inside it (letters after it: the inventory probe's Item_Token_Gold, max_tokens) keeps a plain
 ///    count of up to three digits, "Item_Token_Gold=0"; a name that ends in the word (token, access_token, coop_secret) keeps nothing; and
-///    the token after "Bearer " (an Authorization header);
+///    the credential after "Bearer " or "Basic " (an Authorization header), unless the word after it is a plain one;
 ///  - an invite code or a room's secret (host/coop_invite.h), whole: the co-op log never holds either (docs/coop.md, "The log"), and what a
 ///    line holds all the same does not leave this PC in a report.
 /// Paths are redact's: the report applies redact and then this to every line of both logs, and so to what it reads from them (where the

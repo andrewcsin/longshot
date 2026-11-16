@@ -1786,6 +1786,26 @@ at most 100ms and then holds, only in one map and age and only from two position
 and a bad link of 150ms (plus or minus 80ms) with 5 percent loss keeps the body moving at the price of a delay of about
 170ms instead of 100ms. `tests/test_coop_players_link.py` runs both through the real code and an independent model of the rule.
 
+**Smooth movement.** The place worked out above is what the body *should* be at; a game draws it on its own frames, which come 22 to over 40 ms apart
+at 28 frames a second while the ground, the camera and this player's own Link move one even step a frame, so a body that is placed where the clock says
+is drawn 0.7 to 1.5 steps a frame: "jittering a little". Three small machines from daurosk's co-op (`host/coop_follow.[ch]`, translated from
+`coop_follow.h` and `coop_snap.h`; the credits are at the end of this file) take each frame's place and heading to the game frame's **even time** (the
+time goes on by the mean frame time and pulls a tenth of its distance to the clock each frame, a frame far off starts it from the clock again), follow it
+with the speed of the two poses it was worked out from fed forward (the velocity smoothed over 60 ms, never past the place followed by more than 2 cm
+while moving, exactly there and held exactly still when the other player stops, so a standing body does not twitch), follow the heading the same way,
+and ease a jump of 0.75 to 20 m in the place (the end of a cutscene that moved the other player through a door; a body the game made a metre from where
+its player is) over at least a quarter second, so no drawn frame steps past 0.75 m at 20 frames a second or more; a jump of 20 m or more is a warp and
+is drawn at once. The adaptive delay above is kept (daurosk's is a fixed 100 ms); `coop_players_show_info` now also says how fast the place moves there
+(`CoopPlaceInfo.vel`: the slope of the two poses, none when it is held at a pose or the slope is more than a run, a roll or a horse could do, 60 m/s), and
+`coop_players_follow` is the one call the body adapter makes. Nothing is added to the wire and nothing is written but the place and heading the body was
+already given. With `HOS_COOP_TRACE=1` the log says `coop: puppet: member N steps: ... uneven ...` every 5 s (how uneven the steps of a moving body are:
+0 for a steady run, 0.5 for a 0.5x/1.5x wobble), `still: ...` for a standing body (frames drawn exactly still), `target jump ...` for every eased jump and
+`snap ...` for a step of the body past 0.75 m that the game read back; the pose trace's DRAWN record is the place written. Not part of this: telling
+the other game that an event runs (the POS flag the plan asks for), so a body is not held during their cutscene yet: it keeps following the poses, and
+the jump when the poses resume is eased. `tests/test_coop_follow.py` runs the machines with daurosk's cases and 65 deliberately broken copies; it is
+game-free: how the body looks in a pair of real games is measured with the pose trace (the coop-play runner's `jank` detector), and
+`HOS_COOP_FOLLOW=0` draws a body at the place as it is worked out (a diagnostic, so one build gives both sides of a before/after trace).
+
 The version3 POS payload adds seven bytes after the animation slots: sword, shield and drawn-state bytes,
 then little-endian u16 health and maximum health in quarter hearts (both0 means unknown).
 Sword IDs are0 none,1 Kokiri,2 Master,3 Biggoron's and4 Giant's Knife; shield IDs are0 none,1 Deku,2 Hylian and3 Mirror.
@@ -1921,6 +1941,7 @@ starts no game. These checks cover the asset boundary, not animation quality in 
 | `HOS_COOP_PLAYERS_ACTOR` |unset|Local diagnostic `child[,adult]` actor names, never a packet value. Custom actors animate only with explicit `HOS_COOP_PLAYERS_ANIM=1`.|
 | `HOS_COOP_EQUIP_PROBE` |unset|Diagnostic, with `HOS_COOP_TRACE=1`: logs what this game's Link and each body's equipment user hold, per kind, hand slot and armour link, whenever it changes.|
 | `HOS_COOP_PLAYERS_OUTFIT` |on|Diagnostic: 0/off/false draws no tunic, boots or mask on the bodies (swords and shields as usual).|
+| `HOS_COOP_FOLLOW` |on|Diagnostic for before/after traces: 0/off/false draws a body at the place as it is worked out each frame, as before the smooth-movement machines ([smooth movement](#player-bodies-swords-and-shields)); the `steps:` log line still reads what is drawn, so the numbers compare.|
 | `HOS_COOP_PLAYERS_TEST` |unset|Diagnostic position feed for member8; it still needs that member's accepted presentation ticket, never synthetic consent.|
 | `HOS_COOP_TRACE` |0|Existing bounded position, creation, deletion and animation diagnostics.|
 | `HOS_COOP_POSE_TRACE` |unset|Test-only: the file a bounded binary trace of Link, the poses sent and received and each body's drawn place is written to ([the pose trace](#the-pose-trace-a-test-switch)). Off costs one flag test.|

@@ -929,7 +929,7 @@ static void fresh(void) {
     memset(&view, 0, sizeof view);
     st(events + 104, 0, 8);
     unsetenv("HOS_COOP_PLAYERS"), unsetenv("HOS_COOP_PLAYERS_ACTOR"), unsetenv("HOS_COOP_PLAYERS_TEST"), unsetenv("HOS_COOP_TRACE");
-    unsetenv("HOS_COOP_PLAYERS_ANIM"), unsetenv("HOS_COOP_POSE_TRACE");
+    unsetenv("HOS_COOP_PLAYERS_ANIM"), unsetenv("HOS_COOP_POSE_TRACE"), unsetenv("HOS_COOP_FOLLOW");
     ini_players = -1;
     assets_ready = 0;   /* legacy lifetime cases deliberately use the standing fallback */
     equip_refuse = 0, equipped_n = 0, removed_n = 0;
@@ -1116,19 +1116,29 @@ static void game_side(const char *steps_path) {
     frame(16);
     CHECK(calls[FN_TAKE] == 1 && P.puppet[2].state == PP_SHOWN && P.puppet[2].actor == last_actor && P.made == 1 && logged("member 2 is shown as PouchPlayer_Child"));
     CHECK(calls[FN_MTX] == 1 && mtx_actor == last_actor && ld(P.puppet[2].block + B_REQUEST, 8) == 0);
+    /* the first frame of a new body: the time shown is before both poses, so the oldest one (12 5 24) */
+    CHECK(fabsf(mtx[3] - 12) < 1e-3f && fabsf(mtx[7] - 5) < 1e-3f && fabsf(mtx[11] - 24) < 1e-3f);
     frame(200);
-    /* 200 ms on, with nothing newer: the member's place carried on at the speed of its last two poses (1 m in x and z in 48 ms) for 100 ms, no further */
+    /* 200 ms on, with nothing newer: the place worked out for the member is carried on at the speed of its last two poses (1 m in x and z in 48 ms)
+       for 100 ms, no further (what coop_players says it used: the poses and how far). The body is drawn by the follower on the even frame time
+       (host/coop_follow.h), so after a frame this long it is on its way there, never past it, and then it settles exactly there */
     const float on = 100.0f / 48;
-    CHECK(calls[FN_MTX] == 2 && fabsf(mtx[3] - (13 + on)) < 1e-3f && mtx[7] == 5 && fabsf(mtx[11] - (25 + on)) < 1e-3f && fabsf(ldf(last_actor + 0x31c) - (13 + on)) < 1e-3f &&
+    CHECK(calls[FN_MTX] == 2 && P.place[2].at == COOP_PLACE_EXTRAPOLATED && fabsf(P.place[2].f - 1.0f) < 1e-6f && P.place[2].newest_pseq == their_pseq);
+    CHECK(mtx[3] <= 13 + on + 1e-3f && mtx[11] <= 25 + on + 1e-3f && mtx[3] >= 11.9f && mtx[11] >= 23.9f);
+    CHECK(mtx[3] < 13 + on - 1.0f && mtx[11] < 25 + on - 1.0f);   /* on its way, not there yet: the place as it is worked out is 2 m on (HOS_COOP_FOLLOW=0 draws that at once) */
+    for (int i = 0; i < 40; i++) frame(16);
+    CHECK(calls[FN_MTX] == 42 && fabsf(mtx[3] - (13 + on)) < 1e-3f && mtx[7] == 5 && fabsf(mtx[11] - (25 + on)) < 1e-3f && fabsf(ldf(last_actor + 0x31c) - (13 + on)) < 1e-3f &&
           fabsf(ldf(last_actor + 0x324) - (25 + on)) < 1e-3f && fabsf(ldf(last_actor + 0x2ec) - (13 + on)) < 1e-3f && fabsf(ldf(last_actor + 0x328) - cosf(1)) < 1e-5f);
     they_are_at("Forest", 14, 5, 26, 1.0f, COOP_POS_IN_WORLD);
     frame(200);
-    CHECK(calls[FN_MTX] == 3 && mtx[3] == 14 && calls[FN_CREATE] == 1 && calls[FN_TAKE] == 1);
+    CHECK(calls[FN_MTX] == 43 && calls[FN_CREATE] == 1 && calls[FN_TAKE] == 1);
+    for (int i = 0; i < 40; i++) frame(16);   /* a pose a metre on is the jump after a cutscene: eased in, and it is there */
+    CHECK(calls[FN_MTX] == 83 && fabsf(mtx[3] - 14) < 1e-3f && fabsf(mtx[11] - 26) < 1e-3f);
 
     /* the co-op thread holds the positions: this frame does nothing, the next goes on */
     store_busy = 1;
     frame(16);
-    CHECK(calls[FN_MTX] == 3);
+    CHECK(calls[FN_MTX] == 83);
     store_busy = 0;
 
     /* An event holds poses, but a real received map change still retires the owned remote actor immediately. */
@@ -1136,7 +1146,7 @@ static void game_side(const char *steps_path) {
     const int sends_before = sends;
     they_are_at("Field", 0, 0, 0, 0, COOP_POS_IN_WORLD);
     frame(300), frame(300);
-    CHECK(calls[FN_MTX] == 3 && calls[FN_DELETE] == 1 && P.puppet[2].state == PP_NONE && sends == sends_before);
+    CHECK(calls[FN_MTX] == 83 && calls[FN_DELETE] == 1 && P.puppet[2].state == PP_NONE && sends == sends_before);
     st(events + 104, 0, 8);
 
     /* The member's other-map body remains retired, with the explaining log preserved. */
@@ -1440,8 +1450,39 @@ static void game_side(const char *steps_path) {
     frame(100);
     CHECK(P.puppet[8].state == PP_SHOWN && fabsf(mtx[3] - 30) < 1e-3f && fabsf(mtx[7] - 6) < 1e-3f && fabsf(mtx[11] - 40) < 1e-3f);
     CHECK(fabsf(mtx[2] - 1) < 1e-3f && fabsf(mtx[0]) < 1e-3f);   /* facing 90 degrees: forward is +x */
-    frame(1500), frame(100), frame(100);       /* past 14 s: at the last line's place */
+    frame(1500), frame(100), frame(100), frame(100), frame(100);   /* past 14 s: at the last line's place (the 4 m after a long frame are eased in over a quarter second) */
     CHECK(fabsf(mtx[11] - 44) < 1e-3f);
+
+    /* HOS_COOP_FOLLOW=0 (a diagnostic for before/after traces): a body is drawn at the place as it is worked out, at once and not eased in from where the game made it */
+    fresh();
+    setenv("HOS_COOP_FOLLOW", "0", 1);
+    ini_players = 1;
+    room(3);
+    hos_oot_coop_players_start();
+    CHECK(P.on && P.show && !P.follow && logged("HOS_COOP_FOLLOW is off"));
+    their_pseq = 0;
+    link_at("Forest", 10, 5, 20, 0.5f);
+    accepted = 1u << 2;
+    they_are_at("Forest", 12, 5, 24, 1.0f, COOP_POS_IN_WORLD);
+    frame(16);
+    CHECK(calls[FN_CREATE] == 1);
+    game_makes();
+    they_are_at("Forest", 13, 5, 25, 1.0f, COOP_POS_IN_WORLD);
+    frame(16);
+    CHECK(P.puppet[2].state == PP_SHOWN && calls[FN_MTX] == 1 && fabsf(mtx[3] - 12) < 1e-3f && fabsf(mtx[7] - 5) < 1e-3f && fabsf(mtx[11] - 24) < 1e-3f);
+    frame(200);   /* the same 200 ms as the case above, the poses 16 ms apart here: the carried-on place (100 ms at 1 m per 16 ms), at once */
+    CHECK(calls[FN_MTX] == 2 && fabsf(mtx[3] - (13 + 100.0f / 16)) < 1e-3f && fabsf(mtx[11] - (25 + 100.0f / 16)) < 1e-3f);
+    fresh();
+    ini_players = 1;
+    room(3);
+    hos_oot_coop_players_start();
+    CHECK(P.follow);   /* on unless one says no */
+    fresh();
+    setenv("HOS_COOP_FOLLOW", "off", 1);   /* (after fresh(), which clears it) */
+    ini_players = 1;
+    room(3);
+    hos_oot_coop_players_start();
+    CHECK(P.show && !P.follow);
     /* Revoke and restore permission between receipt and the game update: an old queued pose cannot create a body. */
     fresh();
     setenv("HOS_COOP_PLAYERS", "1", 1);

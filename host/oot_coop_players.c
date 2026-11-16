@@ -162,6 +162,7 @@ typedef struct {
     uint8_t outfit[3], outfit_set[3];   /* the tunic, boots and mask number last asked for (0: none), and whether that is known */
     uint64_t outfit_at[3];              /* when each was asked: no second request before the backoff */
     uint8_t outfit_asks[3];             /* requests for the wanted piece so far without seeing it worn (a bound, not a retry loop) */
+    CoopFollowBody follow;              /* where its place and heading are drawn, followed in even steps (coop_follow.h); reset with each actor */
 } Puppet;
 
 enum { T_ACTOR, T_AT, T_ABS, T_SHADOW, T_GONE };
@@ -174,6 +175,7 @@ static struct {
     int trace;
     int probe;              /* HOS_COOP_EQUIP_PROBE with the trace: log what an EquipmentUser holds, per kind and hand slot (a diagnostic) */
     int outfit;             /* the tunic, boots and mask of a body are drawn (HOS_COOP_PLAYERS_OUTFIT, the routine that removes a piece is in the image) */
+    int follow;             /* bodies are drawn followed in even steps (host/coop_follow.h); HOS_COOP_FOLLOW=0 draws the place as it is worked out (a diagnostic for before/after traces) */
     int anim;               /* generated animation by default; environment is a diagnostic override */
     int gear;               /* native equipment routines available; still requires signed equipment permission */
     char actor_name[2][NAME_MAX_LEN + 1];   /* child and adult; never substitute one age for the other */
@@ -193,6 +195,7 @@ static struct {
     SRWLOCK game_lock;      /* Link's update: one guest worker at a time */
     uint64_t blocks, scratch;
     Puppet puppet[COOP_MAX_MEMBERS + 1];
+    CoopCadence cadence;    /* the game frames' time made even for every body (coop_follow.h): stepped once a frame, by whichever body comes first */
     int was_playing, was_in_room, shown_now;
     unsigned made, deleted, taken_away, failed;   /* actors made; removed here; found gone (the game removed them); requests that failed */
     int storage_failed;     /* retain startup allocation failure; never retry an allocation every frame */
@@ -811,6 +814,7 @@ static void puppet_remove(Ctx *c, int id, const char *why, uint64_t now, uint64_
     }
     hos_log("coop: puppet: member %d is hidden (%s)", id, why);
     p->state = PP_NONE, p->actor = 0, p->again_ms = now + retry_ms;
+    coop_follow_body_reset(&p->follow);
 }
 
 static void remove_all(Ctx *c, const char *why, uint64_t now, uint64_t retry_ms) {
@@ -827,6 +831,24 @@ static void pose_trace_drawn(int id, const Puppet *p, const CoopPos *at, const f
     coop_pose_trace_drawn(&P.pose, now, &d);
 }
 
+/* HOS_COOP_TRACE: what the follower did with member id's body this frame (coop_follow.h): the jumps it eased, the steps the game read back
+   past COOP_SNAP_M, and the metrics every few seconds (how uneven the steps of a moving body are; how still a standing one is drawn). */
+static void follow_say(int id, const CoopFollowDrawn *d) {
+    if (d->snap) hos_log("coop: puppet: member %d snap %.2f m (%s)", id, d->snap_m, d->snap_m >= COOP_SNAP_WARP_M ? "warp" : "shown");
+    if (d->jump > 0.0f) {
+        if (d->from_spawn) hos_log("coop: puppet: member %d eased from where it was made, %.2f m", id, d->jump);
+        else hos_log("coop: puppet: member %d target jump %.2f m (%s)", id, d->jump, d->warp ? "warp, at once" : d->eased ? "eased" : "at once");
+    }
+    if (d->steps_report)
+        hos_log("coop: puppet: member %d steps: %d frames (%d moving), mean %.3f m, uneven %.2f (worst %.2f), frame %.1f ms, game moved %.3f m (max %.3f)", id,
+                d->steps.frames, d->steps.moving, d->steps.mean_step, d->steps.uneven, d->steps.uneven_max, coop_cadence_period_ms(&P.cadence),
+                d->steps.game_moved, d->steps.game_moved_max);
+    if (d->still_report)
+        hos_log("coop: puppet: member %d still: %d frames (%d held), drawn max step %.1f mm (%.1f mm/s), max turn %.2f deg; handed in max step %.1f mm (%.1f mm/s), max turn %.2f deg",
+                id, d->still.frames, d->still.held, d->still.drawn_step * 1000.0f, d->still.drawn_path * 1000.0f, d->still.drawn_turn * 57.29578f,
+                d->still.in_step * 1000.0f, d->still.in_path * 1000.0f, d->still.in_turn * 57.29578f);
+}
+
 /* Member id this frame: reason (coop_players_show) and, when it is heard, its place. */
 static void puppet_step(Ctx *c, int id, int reason, const CoopPos *at, uint64_t now) {
     Puppet *p = &P.puppet[id];
@@ -841,6 +863,7 @@ static void puppet_step(Ctx *c, int id, int reason, const CoopPos *at, uint64_t 
     if (p->state != PP_NONE && ((reason != COOP_PLAYER_SHOWN && reason != COOP_PLAYER_HELD) || strcmp(p->name, name)))
         puppet_remove(c, id, reason != COOP_PLAYER_SHOWN && reason != COOP_PLAYER_HELD ? coop_players_why(reason) : "another actor is shown for it",
                       now, reason == COOP_PLAYER_TIMED_OUT ? 0 : AGAIN_MS);
+    if (reason == COOP_PLAYER_HELD) coop_follow_body_break(&p->follow);   /* (silent: followed afresh when it moves again) */
     if (reason != COOP_PLAYER_SHOWN) {
         if (reason == COOP_PLAYER_HELD && P.pose.armed && p->state == PP_SHOWN && actor_alive(c, p)) {
             float was[3];
@@ -870,24 +893,34 @@ static void puppet_step(Ctx *c, int id, int reason, const CoopPos *at, uint64_t 
         memset(p->node, 0, sizeof p->node), memset(p->plays, 0, sizeof p->plays);
         memset(p->gear_set, 0, sizeof p->gear_set);
         memset(p->outfit, 0, sizeof p->outfit), memset(p->outfit_set, 0, sizeof p->outfit_set), memset(p->outfit_asks, 0, sizeof p->outfit_asks);   /* a new body wears nothing */
+        coop_follow_body_reset(&p->follow);   /* a new body: nothing carried, eased from where the game made it */
         hos_log("coop: puppet: member %d is shown as %s at %.2f %.2f %.2f (made in %u ms)", id, p->name, at->pos[0], at->pos[1], at->pos[2],
                 (unsigned)(now - p->asked_ms));
     }
     if (!actor_alive(c, p)) {   /* the game removed it: no longer this file's to delete */
-        P.taken_away++, p->state = PP_NONE, p->actor = 0, p->again_ms = now + AGAIN_MS;
+        P.taken_away++, p->state = PP_NONE, p->actor = 0, p->again_ms = now + AGAIN_MS, coop_follow_body_reset(&p->follow);
         hos_log("coop: puppet: member %d's actor is gone (the game removed it)", id);
         return;
     }
     float was[3];   /* (where the game has the actor now, a frame after it was last placed) */
     floats_at(p->actor + A_POS, was, 3);
-    actor_place(c, p, at->pos, at->yaw);
-    if (P.anim) anim_play(c, p, at);
-    equipment_play(c, p, at, now);
-    if (P.pose.armed) pose_trace_drawn(id, p, at, was, 0, now);
+    CoopPos drawn = *at;   /* the place worked out for this frame, followed in even steps (coop_follow.h) */
+    CoopFollowDrawn followed;
+    if (P.follow) {
+        coop_players_follow(&p->follow, &P.cadence, &drawn, &P.place[id], was, 0, now, &followed);
+    } else {   /* (HOS_COOP_FOLLOW=0: as it is worked out; the steps metric still reads what is drawn, so the log's numbers compare) */
+        memset(&followed, 0, sizeof followed);
+        followed.steps_report = coop_follow_steps_step(&p->follow.steps, was, drawn.pos, now, &followed.steps);
+    }
+    actor_place(c, p, drawn.pos, drawn.yaw);
+    if (P.anim) anim_play(c, p, &drawn);
+    equipment_play(c, p, &drawn, now);
+    if (P.pose.armed) pose_trace_drawn(id, p, &drawn, was, 0, now);
+    if (P.trace) follow_say(id, &followed);
     if (P.trace && now - p->said_ms >= 2000) {
         p->said_ms = now;
         hos_log("coop: puppet: member %d's %s at %.2f %.2f %.2f, facing %.0f degrees (the actor: state %u, was at %.2f %.2f %.2f, %d animation slots)",
-                id, p->name, at->pos[0], at->pos[1], at->pos[2], at->yaw * 57.29578f, (unsigned)recomp_load32(c, p->actor + A_STATE), was[0], was[1],
+                id, p->name, drawn.pos[0], drawn.pos[1], drawn.pos[2], drawn.yaw * 57.29578f, (unsigned)recomp_load32(c, p->actor + A_STATE), was[0], was[1],
                 was[2], anim_slots(c, anim_control(c, p->actor)));
     }
 }
@@ -1199,7 +1232,7 @@ static void update(Ctx *c, uint64_t actor) {
     if (sampled) P.last_me = me, P.me_ms = now;
     const size_t n = sampled && age_permitted(me.flags) ? coop_players_send(&P.store, buf, sizeof buf, &me, now) : 0;
     for (int id = 1; P.show && id <= COOP_MAX_MEMBERS; id++)
-        reason[id] = coop_players_show_info(&P.store, id, accepted, P.last_me.area, now, &at[id], P.pose.armed ? &P.place[id] : NULL);
+        reason[id] = coop_players_show_info(&P.store, id, accepted, P.last_me.area, now, &at[id], &P.place[id]);   /* (the place's poses and speed: the trace's record, and what the follower is carried by) */
     in_room = P.store.others > 0;
     if (P.pose.armed) {   /* (the trace: what was received since the last update, and who this player is) */
         rx_got = P.rx_n, P.rx_n = 0;
@@ -1392,6 +1425,9 @@ void hos_oot_coop_players_start(void) {
         const char *outfit = getenv("HOS_COOP_PLAYERS_OUTFIT");
         P.outfit = P.gear && a64_lookup(OUTFIT_REMOVE_FN) && (!outfit || !env_value_off(outfit));
         if (P.gear && !P.outfit && !outfit) hos_log("coop: players: tunic, boots and mask display unavailable: the native routine that removes a piece is missing");
+        const char *follow = getenv("HOS_COOP_FOLLOW");
+        P.follow = !follow || !env_value_off(follow);   /* a diagnostic for before/after traces: 0 draws a body at the place as it is worked out, as before coop_follow.h */
+        if (!P.follow) hos_log("coop: players: HOS_COOP_FOLLOW is off: bodies are drawn at the place as it is worked out each frame (no even frame time, no feed-forward, no easing of jumps)");
         if (animate && !P.anim)
             hos_log("coop: players: animation unavailable: using standing child/adult models of the correct age; the body assets "
                     "are loaded at start, when co-op is on then or coop_players is set (restart with co-op on), and rebuild local "

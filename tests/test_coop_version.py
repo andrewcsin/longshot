@@ -123,6 +123,14 @@ def check_docs():
     for text in ("kind 13", "rule 57", "coop_clock", "version 2 (r19)", "refuse each other"):
         if text not in clock.group(1):
             raise SystemExit("FAIL: docs/coop.md: the row of version 3 (r20) does not say %r" % text)
+    # the table of flags the room shares changed after version 3 (the games' own flags kept apart, the bosses' end sets): two builds with another table drop each other's digests
+    # without a word, so the pair is refused in words: version 4, r21
+    flags = re.search(r"^\|\s*4\s*\|\s*r21\s*\|(.*)\|\s*$", section, re.M)
+    if number < 4 or len(rows) < 5 or rows[4][1] != "r21" or not flags:
+        raise SystemExit("FAIL: docs/coop.md: version 4 must be r21, the shared flag table's row (got %r)" % rows)
+    for text in ("unshared_flags", "boss", "Try Again", "version 3 (r20)", "refuse each other"):
+        if text not in flags.group(1):
+            raise SystemExit("FAIL: docs/coop.md: the row of version 4 (r21) does not say %r" % text)
     # the words, as the game says them (tests/coop_proto_test.c pins the game's side of the same strings)
     for text in ("PlayerX uses an older co-op version (r17 or earlier). Both players need the same Longshot test build: ask PlayerX to update to the newest one.",
                  "PlayerX uses a newer co-op version (r19). Both players need the same Longshot test build: update your game to the newest one."):

@@ -671,6 +671,39 @@ static void clock_needs_its_version(void) {
     puts("PASS version: the clock's kind crosses between two games of version 3 and not between version 3 and version 2");
 }
 
+// The flag table the room shares changed after version 3 (60 more flags and the bosses' fight flags kept by each game, the bosses' end sets given whole): two builds with another
+// table drop each other's progress digests without a word, so this build's version is 4 (r21) and a game of version 4 refuses a game of version 3 in words, as the older and the
+// newer, and no DIGEST crosses between them; two games of version 4 talk. (docs/coop.md, "Co-op version")
+static void flags_need_their_version(void) {
+    CHECK(COOP_VERSION >= 4, "this build's co-op version is %d: the flag table of this build needs version 4", (int)COOP_VERSION);
+    {
+        const uint16_t v[] = {4, 4};
+        const char *const l[] = {"r21", "r21"};
+        room(2, v, l);
+        run(3000);
+        say_all(0, COOP_K_DIGEST), say_all(1, COOP_K_DIGEST);
+        CHECK(got(1, 1, COOP_K_DIGEST) == 1 && got(0, 2, COOP_K_DIGEST) == 1, "two games of version 4 did not exchange the digest (%u, %u)", got(1, 1, COOP_K_DIGEST), got(0, 2, COOP_K_DIGEST));
+        room_end();
+    }
+    for (int maker_newer = 1; maker_newer >= 0; maker_newer--) {
+        const uint16_t v[] = {maker_newer ? 4 : 3, maker_newer ? 3 : 4};
+        const char *const l[] = {maker_newer ? "r21" : "r20", maker_newer ? "r20" : "r21"};
+        room(2, v, l);
+        run(3500);
+        const int newer = maker_newer ? 0 : 1, older = 1 - newer;
+        CoopView vn = view_of(newer), vo = view_of(older);
+        CHECK(peer(&vn, older + 1)->compat == COOP_COMPAT_OLDER && peer(&vo, newer + 1)->compat == COOP_COMPAT_NEWER, "version 4 and version 3 are not refused (%d, %d)", peer(&vn, older + 1)->compat, peer(&vo, newer + 1)->compat);
+        char want_n[96], want_o[96];
+        snprintf(want_n, sizeof want_n, "%s uses an older co-op version (r20).", names[older]);
+        snprintf(want_o, sizeof want_o, "%s uses a newer co-op version (r21).", names[newer]);
+        CHECK(!strcmp(vn.status, want_n) && !strcmp(vo.status, want_o), "the words of version 4 against version 3: '%s' | '%s'", vn.status, vo.status);
+        say_all(newer, COOP_K_DIGEST), say_all(older, COOP_K_DIGEST);
+        CHECK(got(older, newer + 1, COOP_K_DIGEST) == 0 && got(newer, older + 1, COOP_K_DIGEST) == 0, "a DIGEST message crossed between version 4 and version 3 (%u, %u)", got(older, newer + 1, COOP_K_DIGEST), got(newer, older + 1, COOP_K_DIGEST));
+        room_end();
+    }
+    puts("PASS version: the progress digest crosses between two games of version 4 and not between version 4 and version 3");
+}
+
 int main(void) {
     same_version();
     newer_and_older(1);
@@ -689,6 +722,7 @@ int main(void) {
     mods_vs_version();
     mods_three();
     clock_needs_its_version();
+    flags_need_their_version();
     if (fails) {
         fprintf(stderr, "coop_version: %d checks failed\n", fails);
         return 1;

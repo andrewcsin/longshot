@@ -87,6 +87,15 @@ inline int view_from_debug(const char* name) {
     return kViewOff;
 }
 
+/// The view RX_VK_RT_VIEW names at the start, for a test or a developer (the row is moved to it once, as the key would): a
+/// view's debug name (ao, shadow, gi, refl), or sun, or lamps. Anything else is Off
+inline int view_from_switch(const char* name) {
+    if (!name || !*name) return kViewOff;
+    if (!std::strcmp(name, "sun")) return kViewShadow;
+    if (!std::strcmp(name, "lamps")) return kViewLamps;
+    return view_from_debug(name);
+}
+
 /// A switch's value as the game's switches read it: unset, empty, 0, false, off and no are off
 inline bool switch_is_on(const char* value) {
     if (!value) return false;

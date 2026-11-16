@@ -109,6 +109,8 @@ view shown at the start; when it names `ao`, `shadow`, `gi` or `refl` (and the p
 `shadow` it is the mask part's own debug picture, as it always was (the pass of our own draws nothing) until the row or key is moved; else the
 selector leaves the part's own setting alone (also `RX_VK_RT_TUNE`'s `DEBUG` and the control files' `view=`) until the row or key is used, from
 when it sets every part's picture. Another view of `RX_VK_RT_DEBUG`, the scene's `tlas...`, is not the selector's and Off does not clear it.
+`RX_VK_RT_VIEW=<view>` (`ao`, `sun` or `shadow`, `lamps`, `gi`, `refl`) moves the row to that view once at the start, as the key would, so that a
+run with no keyboard (a test) shows one of the selector's own pictures.
 A further view of a part's own is a line of the table in `gpu/vk/rt_views.h` and its part's one hook line; one of ours, a line
 there and a case in `vk_rt_show.cpp`.
 
@@ -733,6 +735,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | <kbd>F7</kbd> (not a switch) | the Ray tracing: view row's key: the next picture alone (AO, Sun shadows, Lamps, GI, Reflections, then Off) |
 | `RX_VK_RT_DEBUG_GAIN=<x>` | the brightness of the scene part's debug picture (`tlas...`) and of the Ray tracing: view row's AO, Sun shadows and Lamps pictures (1 unset: a white pixel is 1.0; the game's exposure follows the picture) |
 | `RX_VK_RT_VIEWS=1` | links the reflections' picture-storing build of their lookup at the start (slower; `RX_VK_RT_DEBUG=refl...` does too), so that the Ray tracing: view row can show Reflections. Shows nothing by itself |
+| `RX_VK_RT_VIEW=<view>` | the Ray tracing: view row moved to `ao`, `sun`, `lamps`, `gi` or `refl` once at the start, as F7 would: for a run with no keyboard |
 | `RX_VK_MESH_SHADERS=compute` | the mesh-shader foliage in the structure ([development guide](development.md#the-gpu)) |
 | `RX_VK_RT_DEBUG=<view>` | a debug picture instead of a part's result. Scene: `tlas` (agreement with the game's depth), `tlasn`, `tlasd`, `tlasi`, `tlasf` (front faces), `tlasm` (materials), `tlase` (emission over the materials dimmed to a fifth), `tlasg` (hit normals), `tlass` / `tlasu` (what covers a point towards the sun / straight up). Mask: `worldpos`, `normal`, `depth`, `ao`, `shadow`, `ao_raw`, `shadow_raw`, `count`, `mask_r` to `mask_a`. GI: `gi`, `gi_raw`, `gi_normal`, `gi_frames`, `gi_hits`, `gi_scale`, `gi_added`. Reflections: `refl`, `reflr` (roughness), `reflh` (hit kinds), `reflw` (share), `reflt`, `refln`, `reflv` |
 | `RX_VK_RT_DEBUG_MASK=<mask>`, `RX_VK_RT_DEBUG_POINT=x,y`, `RX_VK_RT_DEBUG_FILE=<file>` | the scene views' instance mask; the point whose covering instance is logged; a file naming the view and mask, read every 30 presents |

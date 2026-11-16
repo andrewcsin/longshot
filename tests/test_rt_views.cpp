@@ -95,6 +95,12 @@ int main() {
                                         rt::view_from_debug("reflr") == rt::kViewOff && rt::view_from_debug("tlas") == rt::kViewOff &&
                                         rt::view_from_debug("lamps") == rt::kViewOff);
     CHECK("unset, empty", rt::view_from_debug(nullptr) == rt::kViewOff && rt::view_from_debug("") == rt::kViewOff);
+    // RX_VK_RT_VIEW: the row's start, by the views' short names
+    CHECK("the start's view", rt::view_from_switch("ao") == rt::kViewAO && rt::view_from_switch("sun") == rt::kViewShadow &&
+                                  rt::view_from_switch("shadow") == rt::kViewShadow && rt::view_from_switch("lamps") == rt::kViewLamps &&
+                                  rt::view_from_switch("gi") == rt::kViewGI && rt::view_from_switch("refl") == rt::kViewRefl);
+    CHECK("no start's view", rt::view_from_switch(nullptr) == rt::kViewOff && rt::view_from_switch("") == rt::kViewOff &&
+                                 rt::view_from_switch("tlas") == rt::kViewOff && rt::view_from_switch("Lamps") == rt::kViewOff);
 
     // RX_VK_RT_VIEWS
     CHECK("switch values", !rt::switch_is_on(nullptr) && !rt::switch_is_on("") && !rt::switch_is_on("0") && !rt::switch_is_on("off") && rt::switch_is_on("1") &&

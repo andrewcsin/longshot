@@ -4799,6 +4799,11 @@ void menu_ask_cheat_action(int action) { cheat_action.store(action, std::memory_
 /// Once a frame at the present, with a part on (vk_rt_mask.cpp mask_present): the Ray tracing: view row settled onto a view that
 /// can be shown, the start's RX_VK_RT_DEBUG taken as the first view when it names one, each change logged (rt_views.h)
 void rt::views_present() {
+    static bool started = false;
+    if (!started) {   // (RX_VK_RT_VIEW=<view>: the row moved to it once at the start, as the key would)
+        started = true;
+        if (const int v = rt::view_from_switch(getenv("RX_VK_RT_VIEW"))) opts.rt_view = v;
+    }
     const rt::ViewSelector::Result r =
         rt::view_selector().tick(opts.rt_view, rt::view_parts(rt::mode(), rt::lights_on()), rt::refl_views_linked(), opts.rt_shown != 0, rt::debug_view());
     opts.rt_view = r.view;

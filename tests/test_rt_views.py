@@ -122,6 +122,8 @@ def main():
     need('logf("vk: rt: view now %s", rt::view_info(r.view).label)' in present and "opts.rt_view = r.view;" in present and "RX_VK_RT_VIEWS" in present,
          "each change is logged as vk: rt: view now <name>, the row is the settled value, the skipped reflections are explained")
     need("rt::debug_view()" in present and "opts.rt_shown != 0" in present, "the tick gets RX_VK_RT_DEBUG and the show row")
+    need('rt::view_from_switch(getenv("RX_VK_RT_VIEW"))' in present and present.index("RX_VK_RT_VIEW\"") < present.index(".tick("),
+         "RX_VK_RT_VIEW moves the row once, before the first tick")
     need("rt::view_parts(rt::mode(), rt::lights_on())" in present and "r.skipped_lamps" in present and "RX_VK_RT_LIGHTS" in present,
          "the tick gets the lamp list's bit, and the skipped lamps are explained once")
     for path in (ROOT / "gpu" / "vk" / "vk_replay.cpp", ROOT / "host" / "display.c", ROOT / "host" / "posix" / "display_sdl.c"):
@@ -133,6 +135,7 @@ def main():
     need("Ray tracing: view" in doc and "F7" in doc and "vk: rt: view now" in doc and "RX_VK_RT_VIEWS" in doc,
          "docs/ray-tracing.md: the row, the key, the log line and the start switch")
     need("| `RX_VK_RT_VIEWS=1` |" in doc, "docs/ray-tracing.md: the switch table has RX_VK_RT_VIEWS")
+    need("| `RX_VK_RT_VIEW=<view>` |" in doc, "docs/ray-tracing.md: the switch table has RX_VK_RT_VIEW")
     need("| | Ray tracing: view |" in readme and "F7" in readme, "README.md: the option table's line and the key")
     need("Lamps" in readme and "RX_VK_RT_LIGHTS" in readme.split("| | Ray tracing: view |")[1].split("\n")[0], "README.md: the row's line names the Lamps and what they need")
 

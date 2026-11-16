@@ -389,7 +389,7 @@ int rx_start(void *hwnd) {
     if (r && r->start(hwnd)) {
         vk = r;
         hos_log("rx: renderer: Vulkan (%s)", dll);
-        hos_log("report: renderer Vulkan");   /* (the crash report's renderer: nx2/crash_report.py) */
+        hos_log("report: renderer Vulkan");   /* (the crash report's renderer: host/hos_crash_dialog.h) */
         flush_early();
         return 1;
     }

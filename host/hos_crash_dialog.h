@@ -8,8 +8,9 @@
    unclean-end record (the game ended without its crash handler: killed, out of memory), the quit the player asked for, and
    the run's log. From those it decides whether to say anything (hos_crash_verdict), when it happened (hos_crash_stage) and
    why, where that is known (hos_crash_cause). A start that finds a crash record nobody showed (no helper could run) asks a
-   helper to show it: `longshot --crash-show <record> <game folder> <log> <options>`. Nothing is sent anywhere: Report manually copies a
-   redacted text and opens the issue form, and only when the player clicks it. */
+   helper to show it: `longshot --crash-show <record> <game folder> <log> <options>`. Nothing is sent unless the player asks: Report
+   manually copies a redacted text and opens the issue form; Report automatically shows the report it would post to Longshot-api,
+   and posts it (with the system's curl) only when the player presses Send. */
 #pragma once
 #include <ctype.h>
 #include <stddef.h>
@@ -160,7 +161,7 @@ typedef struct HosCrashLog {
     int map, preparing, prepared;   /* the stage: a map line (host/hos_main.c, a save loaded), the shaders' preparation */
     int files, vulkan, window, reserve, memory, low_memory, device_lost;
     char version[128], gpu[160], driver[160], devices[240], dlss[240], fsr4[240];
-    /* (what Report automatically's card says too, from the same lines as nx2/crash_report.py's build: the report: lines, the
+    /* (what Report automatically's card says too, from the same lines as build_report (hos_crash_dialog.c): the report: lines, the
        place (the last map, else the shaders' preparation or the title and intro) and the crash in one line) */
     char os[200], cpu[200], renderer[120], place[120], crash[200];
 } HosCrashLog;
@@ -170,10 +171,10 @@ static inline void hos_crash_take(char *dst, size_t cap, const char *from) {
     memcpy(dst, from, n);
     dst[n] = 0;
 }
-/* (the names of the time before the first map: nx2/crash_report.py's and the performance summary's) */
+/* (the names of the time before the first map: the crash report's and the performance summary's) */
 #define HOS_CRASH_TITLE_AND_INTRO "Title and intro"
 #define HOS_CRASH_PREPARING_SHADERS "Preparing shaders"
-/* The crash in one line, as nx2/crash_report.py's summary says it: "0xc0000005 (write) at longshot+0x1a5b9928" from
+/* The crash in one line, as the crash report's summary says it: "0xc0000005 (write) at longshot+0x1a5b9928" from
    "CRASH: exception 0xc0000005 (write 0x10, guest 0x...) at /path/to/longshot+0x1a5b9928" (the module without its folder);
    "" when the line is not one */
 static inline void hos_crash_summary(char *out, size_t cap, const char *line) {
@@ -218,7 +219,7 @@ static inline int hos_crash_digits(const char **p) {
     while (**p >= '0' && **p <= '9') (*p)++;
     return *p > s;
 }
-/* A release's version (nx2/crash_report.py's RELEASE_VERSION): v1.2.3, v1.2.3-rc.4, nightly-<count>-<8 hex> */
+/* A release's version (the crash report's release flag): v1.2.3, v1.2.3-rc.4, nightly-<count>-<8 hex> */
 static inline int hos_crash_release_version(const char *v) {
     const char *p = v;
     if (!strncmp(p, "nightly-", 8)) {
@@ -244,7 +245,7 @@ static inline int hos_crash_release_version(const char *v) {
 static inline int hos_crash_release(const char *version, const char *source, const char *stamp_source) {
     return hos_crash_release_version(version) && source[0] && !strcmp(source, stamp_source);
 }
-/* A setting the reports hold (nx2/crash_report.py's SETTING and NOT_SENT): key=value, the value a number, a size (1920x1080)
+/* A setting the reports hold (Report automatically's options and the manual report's): key=value, the value a number, a size (1920x1080)
    or a pair (16,9), never the bindings, the microphone's name or the hardware hashes. 1 with its key and value */
 static inline int hos_crash_setting(const char *line, char *key, size_t kcap, char *value, size_t vcap) {
     while (*line == ' ' || *line == '\t') line++;
@@ -696,87 +697,344 @@ static inline int hos_crash_show_at_start(const char *name, const char *shown, i
     return t <= now + 300 && now - t <= 86400;
 }
 
-/* ---- Report automatically (nx2/crash_report.py, through the Longshot Launcher: docs/crash-report-window.md) ---- */
-/* The launcher's two commands. The game folder has no Python: the launcher runs crash_report.py with the build's own */
-#define HOS_CRASH_PREVIEW_ARG "--crash-preview"   /* <game folder> <record> <payload.json> <shown.txt> */
-#define HOS_CRASH_SEND_ARG "--crash-send"         /* <game folder> <record> <payload.json> <answer.txt> */
-/* The program that sends: sender=<path> in the folder's longshot_version.txt ("key=value" lines), which make_game.py writes
-   from LONGSHOT_CRASH_SENDER, set by the Longshot Launcher alone (a build from a command-line builder has no Send). 0 when
-   there is none, or it is not a whole path */
-static inline int hos_crash_sender(const char *stamp, char *out, size_t cap) {
+/* ---- Report automatically: the report built and sent here (docs/crash-report-window.md) ---- */
+/* Where it goes: crash_reports= (Longshot-api's POST /telemetry/crash) and crash_issue= (the issue the reports are posted on,
+   the only place the Sent page's link may go) in the folder's longshot_version.txt, which nx2/make_game.py writes from
+   nx2/addresses.ini. A key's value, "" when the stamp has none; 0 then, or when it is not an https:// address on one line */
+static inline int hos_crash_stamp_address(const char *stamp, const char *key, char *out, size_t cap) {
+    const size_t kn = strlen(key);
     if (cap) out[0] = 0;
     for (const char *p = stamp; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL) {
-        if (strncmp(p, "sender=", 7)) continue;
-        const char *v = p + 7;
+        if (strncmp(p, key, kn) || p[kn] != '=') continue;
+        const char *v = p + kn + 1;
         size_t n = 0;
         while (v[n] && v[n] != '\n' && v[n] != '\r') n++;
-        const int whole = n && (v[0] == '/' || (n > 2 && v[1] == ':' && (v[2] == '\\' || v[2] == '/')) ||
-                                (n > 2 && v[0] == '\\' && v[1] == '\\'));
-        if (!whole || n + 1 > cap) return 0;
+        if (n < 9 || strncmp(v, "https://", 8) || n + 1 > cap || memchr(v, ' ', n)) return 0;
         memcpy(out, v, n), out[n] = 0;
         return 1;
     }
     return 0;
 }
-/* Whether the window offers Report automatically: a crash record (an unclean end has no crash to report), a program to send it
-   with, and its report not sent already (its answer in bug-reports/sent/) */
-static inline int hos_crash_send_offered(const char *record_name, int have_sender, int sent_already) {
-    return record_name && hos_crash_record_name(record_name, NULL) == 1 && have_sender && !sent_already;
+/* Whether the window offers Report automatically: a crash record (an unclean end has no crash to report), an address to send it
+   to, and its report not sent already (its answer in bug-reports/sent/) */
+static inline int hos_crash_send_offered(const char *record_name, int have_address, int sent_already) {
+    return record_name && hos_crash_record_name(record_name, NULL) == 1 && have_address && !sent_already;
 }
-/* The box after Send, from the answer ("key: value" lines: sent, said, link): 1 sent (and *link, where Open it goes), 0 not,
-   with what the relay or the send said */
-static inline int hos_crash_sent_text(char *out, size_t cap, const char *answer, char *link, size_t link_cap) {
-    char sent[8], said[600];
-    hos_crash_record_value(answer ? answer : "", "sent", sent, sizeof sent);
-    hos_crash_record_value(answer ? answer : "", "said", said, sizeof said);
-    hos_crash_record_value(answer ? answer : "", "link", link, link_cap);
-    if (!strcmp(sent, "yes")) {
+
+/* The report, as the relay (Longshot-api's telemetry/crash/report.go) takes it: {version, release, os, renderer, gpu, cpu, map,
+   crash, log_tail, options}. The crash lines are the run's log's CRASH: lines from its exception on, without the rows of the
+   game's memory, each module named without its folder: the relay's signature reads them, so they must stay as they are */
+enum { HOS_CRASH_LINE_LIMIT = 300, HOS_CRASH_CRASH_LINES = 80, HOS_CRASH_TAIL_LINES = 150 };
+enum { HOS_CRASH_MAX_VERSION = 40, HOS_CRASH_MAX_OS = 200, HOS_CRASH_MAX_RENDERER = 120, HOS_CRASH_MAX_GPU = 200,
+       HOS_CRASH_MAX_CPU = 200, HOS_CRASH_MAX_MAP = 120, HOS_CRASH_MAX_OPTIONS = 4000 };
+/* A crash's first line: "CRASH: exception 0x<hex> " anywhere in it */
+static inline int hos_crash_starts(const char *line) {
+    for (const char *at = line; (at = strstr(at, "CRASH: exception 0x")); at++) {
+        const char *p = at + 19;
+        if (!isxdigit((unsigned char)*p)) continue;
+        while (isxdigit((unsigned char)*p)) p++;
+        if (*p == ' ') return 1;
+    }
+    return 0;
+}
+/* (a row of the game's memory: the registers, "CRASH:   x0 ...", and what they point to, "CRASH: [x19+0x10] ...") */
+static inline int hos_crash_memory_row(const char *crash) {
+    for (const char *at = crash; (at = strstr(at, "CRASH:")); at++) {
+        const char *p = at + 6;
+        if (*p == ' ' && p[1] == '[' && p[2] == 'x' && isdigit((unsigned char)p[3])) {
+            p += 3;
+            while (isdigit((unsigned char)*p)) p++;
+            if (*p == '+') return 1;
+        }
+        if (*p != ' ') continue;
+        while (*p == ' ') p++;
+        if (*p == 'x' && isdigit((unsigned char)p[1])) return 1;
+    }
+    return 0;
+}
+/* A log line's crash part, "CRASH: ..." at its start or after the log's "] ", as the report holds it: modules without their
+   folder ("at /usr/lib/libc.so.6+0x10" is "at libc.so.6+0x10") and, on the crash's first line, the module of the place in the
+   relay's characters ("at ?+0x10" is "at unknown+0x10"). 0 for a line with none, or a row of the game's memory */
+static inline int hos_crash_report_line(char *out, size_t cap, const char *line) {
+    const char *c = !strncmp(line, "CRASH: ", 7) ? line : strstr(line, "] CRASH: ");
+    if (!c || !cap) return 0;
+    if (c != line) c += 2;
+    if (hos_crash_memory_row(c)) return 0;
+    size_t o = 0;
+    const int first = hos_crash_starts(c);
+    int module_done = 0;
+#define HOS_CRASH_PUT(ch) (o + 1 < cap ? (void)(out[o++] = (ch)) : (void)0)
+    for (const char *p = c; *p && *p != '\n' && *p != '\r';) {
+        if (p >= c + 4 && !strncmp(p - 4, " at ", 4)) {
+            /* (p is a place: its token up to a space; the folders off it when a module+0x follows the last separator) */
+            const char *end = p;
+            while (*end && *end != ' ' && *end != '\t' && *end != '\n' && *end != '\r') end++;
+            const char *name = p;
+            for (const char *q = p; q < end; q++)
+                if (*q == '/' || *q == '\\') name = q + 1;
+            if (name != p) {
+                const char *plus = name + 1;
+                while (plus + 2 < end && strncmp(plus, "+0x", 3)) plus++;
+                if (!(name < end && plus + 2 < end && !strncmp(plus, "+0x", 3))) name = p;
+            }
+            if (first && !module_done) {
+                /* (the place's module: [^\s+]* before +0x<hex>, then a space or the end) */
+                const char *plus = name;
+                while (plus < end && *plus != '+') plus++;
+                const char *hex = plus + 3;
+                int ok = plus + 3 <= end && !strncmp(plus, "+0x", 3) && hex < end && isxdigit((unsigned char)*hex);
+                while (ok && hex < end && isxdigit((unsigned char)*hex)) hex++;
+                if (ok && hex == end) {
+                    module_done = 1;
+                    size_t kept = 0;
+                    for (const char *q = name; q < plus && kept < 64; q++)
+                        if (isalnum((unsigned char)*q) || *q == '_' || *q == '.' || *q == '-') HOS_CRASH_PUT(*q), kept++;
+                    if (!kept)
+                        for (const char *u = "unknown"; *u; u++) HOS_CRASH_PUT(*u);
+                    name = plus;
+                }
+            }
+            for (const char *q = name; q < end; q++) HOS_CRASH_PUT(*q);
+            p = end;
+            continue;
+        }
+        HOS_CRASH_PUT(*p);
+        p++;
+    }
+#undef HOS_CRASH_PUT
+    out[o] = 0;
+    return 1;
+}
+/* (the names a player gives their devices, as the log says them: host/nn_audio.c's output, host/nn_audio_in.c's microphone) */
+static inline void hos_crash_devices_out(char *s) {
+    static const char *const heads[] = {"audio: output on ", "audio in: "};
+    for (int k = 0; k < 2; k++) {
+        char *at = strstr(s, heads[k]);
+        if (!at) continue;
+        char *name = at + strlen(heads[k]), *end = NULL;
+        if (k == 0) {   /* ("audio: output on <name> (3 devices)") */
+            for (char *q = strstr(name, " ("); q; q = strstr(q + 1, " (")) {
+                const char *d = q + 2;
+                if (!isdigit((unsigned char)*d)) continue;
+                while (isdigit((unsigned char)*d)) d++;
+                if (!strncmp(d, " device", 7)) { end = q; break; }
+            }
+        } else {   /* ("audio in: <name> open (48000 Hz", "<name> is back", "<name>: <why>, tried again from time to time") */
+            char *open = strstr(name, " open ("), *back = strstr(name, " is back"), *again = strstr(name, ", tried again from time to time");
+            if (open) end = open;
+            else if (back && !back[8]) end = back;
+            else if (again) {
+                end = strstr(name, ": ");
+                if (end && end > again) end = NULL;
+            }
+        }
+        if (!end || end == name) continue;
+        static const char device[] = "<device>";
+        memmove(name + 8, end, strlen(end) + 1);
+        memcpy(name, device, 8);
+    }
+}
+static inline int hos_crash_word_char(unsigned char c) { return isalnum(c); }
+static inline int hos_crash_ncase(const char *a, const char *b, size_t n) {   /* (strncasecmp, which not every C library has) */
+    for (size_t i = 0; i < n; i++)
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return 1;
+    return 0;
+}
+/* Every place a home folder is by its shape, after the user's own (hos_crash_redact_line): /home/<name>, /var/home/<name> and
+   /Users/<name> as ~, C:\Users\<name> as %USERPROFILE%, and a drive's \home\<name> (Wine and Proton's Z:\home\<name>) as ~;
+   and the user's name, 3 letters or more, as a word of its own anywhere ("Alice's PC"), in any case unless it is one of the
+   words the report's own lines use (a Steam Deck's deck). In place */
+static inline void hos_crash_homes_out(char *s, size_t cap, const char *user) {
+    static const char *const common[] = {"deck", "steam", "arch", "linux", "ubuntu", "fedora", "debian", "mint", "manjaro",
+                                         "bazzite", "nobara", "cachyos", "windows", "wine", "vulkan", "intel", "amd", "nvidia",
+                                         "radeon", "game", "games", "gamer", "user", "admin", "player"};
+    char *out = (char *)malloc(cap);
+    if (!out || !cap) { free(out); return; }
+    const size_t un = user ? strlen(user) : 0;
+    int any_case = un >= 3;
+    for (size_t i = 0; any_case && i < sizeof common / sizeof common[0]; i++) {
+        if (strlen(common[i]) != un) continue;
+        size_t j = 0;
+        while (j < un && tolower((unsigned char)user[j]) == common[i][j]) j++;
+        if (j == un) any_case = 0;
+    }
+    size_t o = 0, n = strlen(s);
+#define HOS_CRASH_PUTS(t) do { for (const char *t_ = (t); *t_ && o + 1 < cap; t_++) out[o++] = *t_; } while (0)
+    for (size_t i = 0; i < n;) {
+        const int before = i == 0 || !hos_crash_word_char((unsigned char)s[i - 1]);
+        /* (a drive: a letter on its own, its colon, separators) */
+        if (before && i + 2 < n && isalpha((unsigned char)s[i]) && s[i + 1] == ':' && hos_crash_sep(s[i + 2])) {
+            size_t j = i + 2;
+            while (j < n && hos_crash_sep(s[j])) j++;
+            static const char *const tops[] = {"var", "home", "users"};
+            size_t k = j;
+            int home = 0, users = 0;
+            if (k + 3 < n && !hos_crash_ncase(s + k, tops[0], 3) && hos_crash_sep(s[k + 3])) {
+                k += 3;
+                while (k < n && hos_crash_sep(s[k])) k++;
+            }
+            if (k + 4 < n && !hos_crash_ncase(s + k, tops[1], 4) && hos_crash_sep(s[k + 4])) home = 1, k += 4;
+            else if (k == j && k + 5 < n && !hos_crash_ncase(s + k, tops[2], 5) && hos_crash_sep(s[k + 5])) users = 1, k += 5;
+            if (home || users) {
+                while (k < n && hos_crash_sep(s[k])) k++;
+                size_t e = k;
+                while (e < n && !hos_crash_sep(s[e]) && !isspace((unsigned char)s[e])) e++;
+                if (e > k) {
+                    HOS_CRASH_PUTS(home ? "~" : "%USERPROFILE%");
+                    i = e;
+                    continue;
+                }
+            }
+        }
+        static const char *const unix_homes[] = {"/var/home/", "/home/", "/Users/"};
+        int taken = 0;
+        for (int h = 0; h < 3 && !taken; h++) {
+            const size_t hn = strlen(unix_homes[h]);
+            if (i + hn < n && !strncmp(s + i, unix_homes[h], hn) && !hos_crash_sep(s[i + hn]) && !isspace((unsigned char)s[i + hn])) {
+                size_t e = i + hn;
+                while (e < n && s[e] != '/' && !isspace((unsigned char)s[e])) e++;
+                HOS_CRASH_PUTS("~");
+                i = e, taken = 1;
+            }
+        }
+        if (taken) continue;
+        if (un >= 3 && before && i + un <= n && (any_case ? !hos_crash_ncase(s + i, user, un) : !strncmp(s + i, user, un)) &&
+            (i + un == n || !hos_crash_word_char((unsigned char)s[i + un]))) {
+            HOS_CRASH_PUTS("<user>");
+            i += un;
+            continue;
+        }
+        if (o + 1 < cap) out[o++] = s[i];
+        i++;
+    }
+#undef HOS_CRASH_PUTS
+    out[o] = 0;
+    memcpy(s, out, o + 1);
+    free(out);
+}
+/* A field or line as the report holds it, in place (s has cap bytes, at least 3x its text): no control characters, the device
+   names out, the home folder and user out (the menu's rules, then by shape), the spaces around it off, at most limit
+   characters (UTF-8's: a character is never cut in two) */
+static inline void hos_crash_clean(char *s, size_t cap, size_t limit, const char *home, const char *user, int windows,
+                                   const char *const *devices, int ndevices) {
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+        if (!(*p < 0x20 && *p != '\t' && *p != '\n') && *p != 0x7f) s[o++] = (char)*p;
+    s[o] = 0;
+    hos_crash_devices_out(s);
+    for (int d = 0; d < ndevices; d++) {
+        const size_t dn = strlen(devices[d]);
+        for (char *at; dn >= 3 && (at = strstr(s, devices[d]));) {
+            memmove(at + 8, at + dn, strlen(at + dn) + 1);
+            memcpy(at, "<device>", 8);
+        }
+    }
+    char *r = (char *)malloc(cap);
+    if (r) {
+        hos_crash_redact_line(r, cap, s, strlen(s), home, user, windows);
+        memcpy(s, r, strlen(r) + 1);
+        free(r);
+    }
+    hos_crash_homes_out(s, cap, user);
+    size_t start = 0, n = strlen(s);
+    while (start < n && isspace((unsigned char)s[start])) start++;
+    while (n > start && isspace((unsigned char)s[n - 1])) n--;
+    memmove(s, s + start, n - start);
+    n -= start;
+    s[n] = 0;
+    size_t chars = 0, i = 0;
+    for (; i < n; i++)
+        if (((unsigned char)s[i] & 0xC0) != 0x80 && chars++ == limit) break;
+    s[i] = 0;
+}
+/* s as a JSON string, quotes included; its length (cut to cap, and then not valid: the caller makes room) */
+static inline size_t hos_crash_json(char *out, size_t cap, const char *s) {
+    size_t o = 0;
+    if (!cap) return 0;
+#define HOS_CRASH_JPUT(ch) (o + 1 < cap ? (void)(out[o++] = (ch)) : (void)0)
+    HOS_CRASH_JPUT('"');
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p == '"' || *p == '\\') HOS_CRASH_JPUT('\\'), HOS_CRASH_JPUT((char)*p);
+        else if (*p == '\n') HOS_CRASH_JPUT('\\'), HOS_CRASH_JPUT('n');
+        else if (*p == '\t') HOS_CRASH_JPUT('\\'), HOS_CRASH_JPUT('t');
+        else if (*p < 0x20 || *p == 0x7f) {
+            char u[8];
+            snprintf(u, sizeof u, "\\u%04x", *p);
+            for (const char *q = u; *q; q++) HOS_CRASH_JPUT(*q);
+        } else HOS_CRASH_JPUT((char)*p);
+    }
+    HOS_CRASH_JPUT('"');
+#undef HOS_CRASH_JPUT
+    out[o] = 0;
+    return o;
+}
+/* The version as the relay takes it: what is not [0-9A-Za-z.+_-] as _, at most 40; "unknown" for none */
+static inline void hos_crash_report_version(char *out, size_t cap, const char *version) {
+    size_t o = 0;
+    for (const char *p = version; *p && o + 1 < cap && o < HOS_CRASH_MAX_VERSION; p++)
+        out[o++] = isalnum((unsigned char)*p) || *p == '.' || *p == '+' || *p == '_' || *p == '-' ? *p : '_';
+    out[o] = 0;
+    if (!o) snprintf(out, cap, "unknown");
+}
+
+/* The answer to the send, from the HTTP status (0: no answer: curl could not reach the server, or did not run) and the relay's
+   JSON ({"comment": link} or {"error": why}), as the Sent page or the Not sent page says it: 1 sent (*link: the report's own
+   comment on the crash issue when the answer names one there, else the issue itself), 0 not (*again: whether trying again
+   could help: the server unreachable or busy, not a refusal) */
+static inline int hos_crash_json_field(const char *json, const char *key, char *out, size_t cap) {
+    char want[64];
+    snprintf(want, sizeof want, "\"%s\"", key);
+    const char *at = json ? strstr(json, want) : NULL;
+    if (cap) out[0] = 0;
+    if (!at) return 0;
+    at += strlen(want);
+    while (*at == ' ' || *at == ':') at++;
+    if (*at++ != '"') return 0;
+    size_t o = 0;
+    for (; *at && *at != '"' && o + 1 < cap; at++) {
+        if (*at == '\\' && at[1]) at++;
+        out[o++] = *at;
+    }
+    out[o] = 0;
+    return *at == '"';
+}
+static inline int hos_crash_answer(char *out, size_t cap, int status, const char *body, const char *issue, char *link,
+                                   size_t link_cap, int *again) {
+    char said[300], comment[300];
+    *again = 0;
+    if (link_cap) link[0] = 0;
+    if (status >= 200 && status < 300) {
+        hos_crash_json_field(body, "comment", comment, sizeof comment);
+        const size_t in = issue ? strlen(issue) : 0;
+        int own = in && !strncmp(comment, issue, in) && !strncmp(comment + in, "#issuecomment-", 14) && comment[in + 14];
+        for (const char *d = comment + in + 14; own && *d; d++) own = isdigit((unsigned char)*d);
+        snprintf(link, link_cap, "%s", own ? comment : issue ? issue : "");
         snprintf(out, cap, "Sent. Thank you: the team sees it%s.%s", link[0] ? " on the crash reports' issue" : "",
                  link[0] ? " Open it to follow the crash there." : "");
         return 1;
     }
-    if (link_cap) link[0] = 0;
-    snprintf(out, cap, "Not sent: %s", said[0] ? said : "the launcher gave no answer (it may have been closed meanwhile).");
+    if (status == 429) {
+        *again = 1;
+        snprintf(out, cap, "Not sent: the crash server is busy. Nothing was sent: try again in a minute.");
+    } else if (status >= 400 && status < 500) {
+        hos_crash_json_field(body, "error", said, sizeof said);
+        snprintf(out, cap, "Not sent: the crash server refused the report (%d%s%s).", status, said[0] ? ": " : "", said);
+    } else if (status) {
+        *again = 1;
+        snprintf(out, cap, "Not sent: the crash server answered %d. Nothing was sent: try again later.", status);
+    } else {
+        *again = 1;
+        snprintf(out, cap, "Not sent: couldn't reach the crash server (no internet, or curl is missing). Nothing was sent.");
+    }
     return 0;
 }
-
-/* ---- the window in the launcher: drawn by the Longshot Launcher, in its look and language ---- */
-/* <sender> --crash-window <game folder> <window.txt>: the launcher shows the window from what window.txt says (below), Send
-   to the team included, and answers 0 once the player closed it. Anything else (it could not start, or open a window) and
-   the boxes here show instead */
-#define HOS_CRASH_WINDOW_ARG "--crash-window"
-/* (the launcher's exit code when it could not show the window: the game's boxes show instead) */
-#define HOS_CRASH_WINDOW_UNSHOWN 3
-/* What happened, why and when, as words: the launcher says them in the player's language */
-static inline const char *hos_crash_verdict_word(int verdict) {
-    return verdict == HOS_CRASH_SHOW_START ? "start" : verdict == HOS_CRASH_SHOW_UNCLEAN ? "unclean" : "crash";
-}
-static inline const char *hos_crash_stage_word(int stage) {
-    return stage == HOS_STAGE_START ? "start" : stage == HOS_STAGE_PREPARING ? "shaders" : stage == HOS_STAGE_PLAY ? "play"
-         : "unknown";
-}
-static inline const char *hos_crash_cause_word(int cause) {
-    switch (cause) {
-    case HOS_CAUSE_FILES: return "files";
-    case HOS_CAUSE_VULKAN: return "vulkan";
-    case HOS_CAUSE_WINDOW: return "window";
-    case HOS_CAUSE_MEMORY: return "memory";
-    case HOS_CAUSE_GPU_DRIVER: return "driver";
-    case HOS_CAUSE_ENDED: return "ended";
-    default: return "unknown";
-    }
-}
-/* window.txt, "key: value" lines as the records are: verdict, stage, cause (the words above), record (the crash record's
-   name, or empty for none), send (yes when Report automatically is offered: hos_crash_send_offered), report (Report manually's text,
-   saved: its path, or empty), issue (the issue form, filled in: hos_crash_issue_url) and logs (the log folder). Its length,
-   or 0 when a value would not keep to its line, or it does not fit */
-static inline size_t hos_crash_window_text(char *out, size_t cap, int verdict, int stage, int cause, const char *record, int send,
-                                           const char *report, const char *issue, const char *logs) {
-    const char *const values[] = {record ? record : "", report ? report : "", issue ? issue : "", logs ? logs : ""};
-    for (int i = 0; i < 4; i++)
-        if (strpbrk(values[i], "\r\n")) return 0;
-    const int n = snprintf(out, cap, "verdict: %s\nstage: %s\ncause: %s\nrecord: %s\nsend: %s\nreport: %s\nissue: %s\nlogs: %s\n",
-                           hos_crash_verdict_word(verdict), hos_crash_stage_word(stage), hos_crash_cause_word(cause), values[0],
-                           send ? "yes" : "no", values[1], values[2], values[3]);
-    return n < 0 || (size_t)n >= cap ? 0 : (size_t)n;
+/* The status of the last answer in curl's --dump-header file (a redirect's answers come first): 0 without one */
+static inline int hos_crash_http_status(const char *headers) {
+    int status = 0;
+    for (const char *p = headers; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL)
+        if (!strncmp(p, "HTTP/", 5)) {
+            const char *sp = strchr(p, ' ');
+            if (sp && isdigit((unsigned char)sp[1])) status = atoi(sp + 1);
+        }
+    return status;
 }

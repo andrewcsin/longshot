@@ -12,54 +12,43 @@ The window the game shows after a crash ([development.md](development.md#the-win
 
 ## What the player sees
 
-In a build the Longshot Launcher made (`sender=` in `longshot_version.txt`, below), the window is the launcher's: the
-same window on Windows and Linux, in the launcher's look and the player's language (LongshotLauncher's
-`App/CrashWindow.cs`). The game's helper decides what it says and starts `<sender> --crash-window <folder>
-<window.txt>`; elsewhere, or when the launcher can't show it, the game's own boxes say the same in English.
+One window, on Windows and Linux alike, drawn as the Insert menu (F1) is: its banner, its fonts (Libertinus, compiled
+in), its gold buttons (`gpu/vk/vk_crash_window.cpp`, with `gpu/vk/vk_ui.h`'s drawing). It goes from page to page:
 
 1. What happened and when, and why: **Report automatically** first, then **Report manually**, **Open the log folder**,
-   **Close**. Report automatically is there only for a crash record (an unclean end has no crash to report), for a
-   build made by the launcher, and until the report has been sent.
-2. In the launcher's window, the card under it shows what Report automatically would send, and nothing else: the
-   version, whether it is a release build, the system, the renderer, the graphics card, the CPU and RAM, the map, how
-   many settings and how many changed, the crash, and how many log lines go with it, with **Show** for the settings
-   and the log, and **Show all of it** for the report itself, every field as it is sent
-   (`bug-reports/pending/sending-<record>.json`). The game's boxes show the same as text, with **Send** and **Cancel**.
-3. Then **Sent** (with **See it on #81**: the report's comment) or **Not sent** and why (the server busy or not
-   reached, or the report refused), with **Try again**. Report manually and the log folder stay to be had.
+   **Close**. Report automatically is there only for a crash record (an unclean end has no crash to report), when
+   `longshot_version.txt` has the addresses (below), and until the report has been sent.
+2. **Send to the team**: what Report automatically would send, and nothing else: the version, whether it is a release
+   build, the system, the renderer, the graphics card, the CPU and RAM, the map, how many settings and how many changed,
+   the crash's first lines, and how many log lines go with it; **Show all of it** opens the report itself, every field as
+   it is sent (`bug-reports/pending/sending-<record>.json`). **Send** and **Cancel**.
+3. Then **Sent** (with **Open it**: the report's comment on the crash issue) or **Not sent** and why (the server busy or
+   not reached, with **Try again**; or the report refused). Report manually and the log folder stay to be had.
 
-A report that was sent leaves its answer in `bug-reports/sent/<record>` (the newest 50), so Report automatically is not
-offered for it again. The report's own files in `bug-reports/pending/sending-*` are removed once the window is done.
+Tab and the arrows pick a button, Enter presses it, Escape is the last; the wheel and Page Up and Down scroll a page
+longer than the window. Without the window (no SDL renderer, or a `longshot_vk` without `mkwvk_crash_page`), SDL's
+message box says the same, and on Windows without SDL, Windows' own.
 
-### window.txt
-
-The helper's `bug-reports/pending/window-<UTC>.txt`, `key: value` lines (`hos_crash_window_text`): `verdict`
-(`crash`, `unclean`, `start`), `stage` (`start`, `shaders`, `play`, `unknown`), `cause` (`unknown`, `files`, `vulkan`,
-`window`, `memory`, `driver`, `ended`), `record` (the crash record's name, or empty), `send` (`yes` when Report
-automatically is offered), `report` (Report manually's saved text), `issue` (the prefilled issue form) and `logs` (the
-log folder). The launcher says the words in the player's language. It exits 0 once the window was shown and closed;
-anything else, and the game shows its boxes.
+A report that was sent leaves its answer in `bug-reports/sent/<record>`, so Report automatically is not offered for it
+again. The report's own files in `bug-reports/pending/sending-*` are removed once the window is done.
 
 ## How it fits together
 
-The game folder has no Python, so the window doesn't build the report itself: the launcher does, with the build's own
-`nx2/crash_report.py`.
+The game sends its report itself: no launcher and no Python is needed.
 
 | Part | What it does |
 |---|---|
-| `host/hos_crash_dialog.c` | the window's words (window.txt) and `<sender> --crash-window`, and, when the launcher can't show it, the boxes, starting the launcher for the report: `<sender> --crash-preview <folder> <record> <payload.json> <shown.txt>` (at most 30 s), then `<sender> --crash-send <folder> <record> <payload.json> <answer.txt>` (at most 60 s). `spawn_exe` starts it as it starts its own helper: no console, no handle of the game's, output to nowhere. What decides (the sender, whether to offer it, the answer's box) is in `host/hos_crash_dialog.h` |
-| `nx2/make_game.py` | writes `sender=<path>` into `longshot_version.txt` from `LONGSHOT_CRASH_SENDER`, which the Longshot Launcher alone sets (to itself), so a build from a command-line builder has no Report automatically, and the game's boxes. Also `source=`, for the release flag (below) |
-| the Longshot Launcher | `--crash-window`: the window (`App/CrashWindow.cs`, `Core/CrashWindowInfo.cs`), running `crash_report.py --card` for its card; `--crash-preview` and `--crash-send`, for the game's boxes, answered without a window: it finds the folder's own version's tools and runs `crash_report.py` with their Python, in the game's environment (LongshotLauncher's `Core/CrashReports.cs`) |
-| `nx2/crash_report.py` | `--record <name> --preview <payload.json> <shown.txt> [--card <card.json>]`: the report and the boxes' text of it (and the launcher window's card, as data), nothing sent; `--record <name> --send-file <payload.json> --answer <answer.txt>`: posts the file and writes the answer as `key: value` lines (`sent`, `said`, `link`), as the window reads records |
-| `nx2/addresses.ini` | `crash_reports` (Longshot-api's `https://data-services.magicbean.dev/telemetry/crash`) and `crash_issue` (#81, where Open it may go: only that issue or one of its comments), read through `nx2/addresses.py` |
+| `host/hos_crash_dialog.c` | the helper: it waits for the game, decides what the window says, builds the report from the run's log (`build_report`), and posts it with the system's `curl` (`post_report`: over https only, to the stamp's address, no redirect followed, at most 30 s; Windows 10 and 11 have `curl.exe` in System32). The pages go to the window through `mkwvk_crash_page`. What decides (the addresses, whether to offer it, the report's lines, the answer) is in `host/hos_crash_dialog.h` |
+| `gpu/vk/vk_crash_window.cpp` | the window, in `longshot_vk` (which has Dear ImGui and the fonts already): SDL's renderer, through the SDL the helper loaded (SDL3 or SDL2, by name), never Vulkan, as the crash may have been the GPU's. `gpu/vk/crash_window_api.h` is what the helper calls |
+| `nx2/make_game.py` | writes `crash_reports=` and `crash_issue=` into `longshot_version.txt` from `nx2/addresses.ini`; either left out there, the window has no Report automatically. Also `source=`, for the release flag (below) |
+| `nx2/addresses.ini` | `crash_reports` (Longshot-api's `https://data-services.magicbean.dev/telemetry/crash`) and `crash_issue` (#81, where Open it may go: only that issue or one of its comments) |
 
 The report is made from what is on disk, never from the crashed process:
 
 - the crash record (`bug-reports/pending/crash-<UTC>.txt`, `host/hos_crash_record.c`): its `run_id` names the run;
-- that run's log, found by its `run_id:` line in `logs/` (or beside the game, from before `logs/`), also after the game
-  started again (`longshot_log.1.txt` to `.4.txt`);
-- `longshot_options.ini`: the one the run's log names (`options: the settings file is ...`, in the user folder when the
-  launcher gave `--user`; "none" means every setting at its default), else the game folder's, as a build from before kept it;
+- that run's log, the helper's own (the game gave it its path);
+- `longshot_options.ini`: the run's (the game gave the helper its path: in the user folder when the launcher gave
+  `--user`), else the game folder's, as a build from before kept it;
 - `longshot_defaults.ini`, and `longshot_version.txt`'s `source=`.
 
 The game logs what the report needs at startup, worded as the Insert menu's Bug report words it: `report: renderer`
@@ -127,12 +116,10 @@ isn't from a release `[not a release]`.
 
 ## Tests (no game needed)
 
-- `tests/test_crash_report.py`: the report from a made-up folder in a made-up home: the relay's fields within its limits,
-  nothing from the game's memory, no home folder or user name (Linux, Windows and Wine paths), every setting and none of
-  the private ones, the release flag, the run's log by its id in `logs/` or beside the game, a record that isn't a crash
-  or whose log is gone, `--preview`'s payload and text, `--send-file`'s answer, sent once, and the addresses in
-  `nx2/addresses.ini` only.
-- `tests/test_crash_dialog.py`: the sender from the stamp, when Send is offered, the answer's box, and a real run of the
-  helper after a crash with a stand-in for the launcher: the report shown, Show all of it, Send, Open it, then the window
-  without Send; and a send that didn't go through, with Try again and Send still offered.
-- LongshotLauncher's `tests/launcher_core`: the two commands' arguments, the tools they pick and their environment.
+- `tests/test_crash_dialog.py`: the addresses from the stamp, when Send is offered, the report's lines (modules without
+  their folders, the memory rows left out, the home folder, the user and the devices taken out, a character never cut in
+  two), the answer's words and link; and a real run of the helper after a crash with a stand-in for curl: the report
+  posted to the stamp's address, its fields, the page that shows it, Show all of it, Send, Open it, then the window
+  without Send; a busy server with Try again, a refusal without it, and no Send without the addresses.
+- The window's look: the pages drawn offscreen (`SDL_VIDEO_DRIVER=offscreen`) through SDL3 and SDL2, as the pull
+  request's screenshots show them.

@@ -26,6 +26,7 @@
 """
 import argparse
 import calendar
+import json
 import os
 from pathlib import Path
 import re
@@ -163,23 +164,35 @@ int main(int argc, char **argv) {
     } else if (!strcmp(cmd, "recname")) {
         char when[17] = "";
         printf("%d %s\n", hos_crash_record_name(argv[2], when), when);
-    } else if (!strcmp(cmd, "sender")) {   /* a stamp file */
-        char *stamp = slurp(argv[2]), out[64] = "";
-        printf("%d|%s\n", stamp ? hos_crash_sender(stamp, out, sizeof out) : -1, out);
+    } else if (!strcmp(cmd, "address")) {   /* a stamp file, a key */
+        char *stamp = slurp(argv[2]), out[600] = "";
+        printf("%d|%s\n", stamp ? hos_crash_stamp_address(stamp, argv[3], out, sizeof out) : -1, out);
         free(stamp);
-    } else if (!strcmp(cmd, "offered")) {   /* record ("-": none) have_sender sent_already */
+    } else if (!strcmp(cmd, "offered")) {   /* record ("-": none) have_address sent_already */
         printf("%d\n", hos_crash_send_offered(strcmp(argv[2], "-") ? argv[2] : NULL, atoi(argv[3]), atoi(argv[4])));
-    } else if (!strcmp(cmd, "senttext")) {   /* an answer file ("-": none) */
-        char *answer = strcmp(argv[2], "-") ? slurp(argv[2]) : NULL, out[1000], link[200];
-        printf("%d|%s|%s\n", hos_crash_sent_text(out, sizeof out, answer, link, sizeof link), link, out);
-        free(answer);
-    } else if (!strcmp(cmd, "window")) {   /* verdict stage cause record send report issue logs ("-": empty) */
-        char out[4096];
-        const char *v[4];
-        for (int i = 0; i < 4; i++) v[i] = strcmp(argv[5 + (i ? i + 1 : 0)], "-") ? argv[5 + (i ? i + 1 : 0)] : "";
-        const size_t n = hos_crash_window_text(out, sizeof out, atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), v[0], atoi(argv[6]),
-                                               v[1], v[2], v[3]);
-        printf("%zu\n%s", n, n ? out : "");
+    } else if (!strcmp(cmd, "answer")) {   /* status body issue */
+        char out[1000], link[600];
+        int again = 0;
+        const int sent = hos_crash_answer(out, sizeof out, atoi(argv[2]), argv[3], argv[4], link, sizeof link, &again);
+        printf("%d|%d|%s|%s\n", sent, again, link, out);
+    } else if (!strcmp(cmd, "status")) {   /* curl's --dump-header file */
+        char *h = slurp(argv[2]);
+        printf("%d\n", hos_crash_http_status(h ? h : ""));
+        free(h);
+    } else if (!strcmp(cmd, "crashline")) {   /* a log line */
+        char out[600];
+        const int k = hos_crash_report_line(out, sizeof out, argv[2]);
+        printf("%d|%s\n", k, k ? out : "");
+    } else if (!strcmp(cmd, "clean")) {   /* text limit home user windows [device] */
+        char buf[4096];
+        const char *dev[1] = {argc > 7 ? argv[7] : ""};
+        snprintf(buf, sizeof buf, "%s", argv[2]);
+        hos_crash_clean(buf, sizeof buf, (size_t)atoi(argv[3]), argv[4], argv[5], atoi(argv[6]), dev, argc > 7);
+        printf("%s\n", buf);
+    } else if (!strcmp(cmd, "json")) {
+        char out[600];
+        hos_crash_json(out, sizeof out, argv[2]);
+        printf("%s\n", out);
     } else {
         return 2;
     }
@@ -396,14 +409,19 @@ def source_checks():
     assert "replace_text(path," in ledger[:ledger.index("\n}\n")], "the ledger is replaced whole, never read half-written"
     report_fn = dialog[dialog.index("static int make_report(const Shown *s, Made *out) {"):]
     assert "prune_reports(pending);" in report_fn[:report_fn.index("\n}\n")], "the saved reports are pruned"
-    window_fn = dialog[dialog.index("static int window_in_launcher(const Shown *s) {"):]
-    window_fn = window_fn[:window_fn.index("\n}\n")]
-    assert "spawn_exe(s->sender, args, 3, -1, &code) == 1 && code != HOS_CRASH_WINDOW_UNSHOWN" in window_fn, \
-        "the launcher's window has no time limit, and only its 3 (it can't show it) brings the boxes"
-    assert "remove_utf8(path);" in window_fn, "window.txt is removed once the launcher is done"
+    post_fn = dialog[dialog.index("static int post_report(const Shown *s, const char *payload, char **body) {"):]
+    post_fn = post_fn[:post_fn.index("\n}\n")]
+    assert '"=https"' in post_fn and "--location" not in post_fn and "s->reports}" in post_fn, \
+        "the report goes over https to the stamp's address, no redirect followed"
+    send_fn = dialog[dialog.index("static int send_report(const Shown *s) {"):]
+    send_fn = send_fn[:send_fn.index("\n}\n")]
+    assert send_fn.index("if (hit != 0) break;") < send_fn.index("post_report("), "posted only once Send is pressed"
     show_fn = dialog[dialog.index("static void show(Shown *s) {"):]
-    assert show_fn.index("if (window_in_launcher(s)) return;") < show_fn.index("ui_box("), \
-        "the launcher's window first, the boxes only when it could not be shown"
+    assert "find_addresses(s);" in show_fn and "sender" not in show_fn and "spawn_exe" not in send_fn, \
+        "the game sends its report itself: no launcher"
+    page_fn = dialog[dialog.index("static int ui_page("):]
+    page_fn = page_fn[:page_fn.index("\n}\n")]
+    assert page_fn.index("window_page(") < page_fn.index("sdl_box("), "the crash window first, SDL's message box after it"
     record = (ROOT / "host/hos_crash_record.c").read_text(encoding="utf-8")
     quit_fn = record[record.index("void hos_crash_quit_asked(void) {"):]
     quit_fn = quit_fn[:quit_fn.index("\n}\n")]
@@ -439,8 +457,11 @@ def source_checks():
         assert "int hos_crash_helper_main(" in (ROOT / fixture).read_text(encoding="utf-8"), fixture + " stands in for the helper"
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", dialog, flags=re.S)
     assert not re.search(r"\b(?:ExitProcess|_exit|_Exit|TerminateProcess)\s*\(", code), "the helper ends by returning from main"
-    for forbidden in ("hos_sdl_", "rx_start", "hos_display", "hos_boot", "mkwvk"):
+    for forbidden in ("hos_sdl_", "rx_start", "hos_display", "hos_boot"):
         assert forbidden not in code, "the helper starts nothing of the game's: " + forbidden
+    # (of the back end's module, only the crash window: gpu/vk/vk_crash_window.cpp, SDL's renderer, never the renderer itself)
+    assert set(re.findall(r"\bmkwvk_\w+", code)) == {"mkwvk_crash_page", "mkwvk_crash_page_fn", "mkwvk_crash_close",
+                                                      "mkwvk_crash_close_fn"}, set(re.findall(r"\bmkwvk_\w+", code))
     for word in ("HOS_CRASH_WATCH", "HOS_CRASH_TEST", "--crash-watch"):
         assert word in (ROOT / "docs/development.md").read_text(encoding="utf-8"), word + " is documented"
     template = (ROOT / ".forgejo/ISSUE_TEMPLATE/1-game-problem.yml").read_text(encoding="utf-8")
@@ -537,49 +558,51 @@ def logic_checks(exe, menu, tmp, form):
     assert run(exe, "atstart", "crash-20261112T101112Z.txt", "", now).strip() == "0", "older than a day"
     assert run(exe, "atstart", "crash-20271114T101112Z.txt", "", now).strip() == "0", "from the future"
     print("PASS: a start shows a crash record of the last day nobody showed, never an unclean end")
-    # Report automatically: the launcher's sender= in the stamp, offered for a crash record not sent yet, and the answer's box
+    # Report automatically: the addresses in the stamp, offered for a crash record not sent yet, the report's lines, the answer
     stamp = tmp / "stamp.txt"
-    for text, want in (("version=v3.1.0\nsender=/opt/longshot/launcher\nbuilder=/b\n", "1|/opt/longshot/launcher"),
-                       ("version=v3.1.0\r\nsender=C:\\Games\\Launcher.exe\r\n", "1|C:\\Games\\Launcher.exe"),
-                       ("sender=\\\\host\\share\\l.exe\n", "1|\\\\host\\share\\l.exe"),
-                       ("version=v3.1.0\nbuilder=/b\n", "0|"), ("sender=\n", "0|"), ("sender=launcher\n", "0|"),
-                       ("sender=C:launcher\n", "0|"), ("sender=/" + "x" * 80 + "\n", "0|"), ("notsender=/x\n", "0|")):
+    for text, key, want in (("version=v3.1.0\ncrash_reports=https://d.example/telemetry/crash\n", "crash_reports",
+                             "1|https://d.example/telemetry/crash"),
+                            ("crash_issue=https://g.example/o/r/issues/81\r\n", "crash_issue", "1|https://g.example/o/r/issues/81"),
+                            ("crash_reports=http://d.example/x\n", "crash_reports", "0|"), ("crash_reports=\n", "crash_reports", "0|"),
+                            ("crash_reports=https://a b\n", "crash_reports", "0|"), ("x_crash_reports=https://d/x\n", "crash_reports", "0|"),
+                            ("version=v3.1.0\n", "crash_reports", "0|")):
         stamp.write_text(text, encoding="utf-8", newline="")
-        assert run(exe, "sender", stamp).strip() == want, (text, run(exe, "sender", stamp))
+        assert run(exe, "address", stamp, key).strip() == want, (text, run(exe, "address", stamp, key))
     offered = {("crash-20261114T101112Z.txt", 1, 0): 1, ("crash-20261114T101112Z-77-1.txt", 1, 0): 1,
                ("unclean-20261114T101112Z.txt", 1, 0): 0, ("crash-20261114T101112Z.txt", 0, 0): 0,
                ("crash-20261114T101112Z.txt", 1, 1): 0, ("-", 1, 0): 0, ("../crash-20261114T101112Z.txt", 1, 0): 0}
-    for (name, sender, sent), want in offered.items():
-        assert int(run(exe, "offered", name, sender, sent)) == want, (name, sender, sent)
-    answer = tmp / "answer.txt"
-    answer.write_text("sent: yes\nsaid: https://x/issues/81#issuecomment-5\nlink: https://x/issues/81#issuecomment-5\n", encoding="utf-8")
-    ok, link, text = run(exe, "senttext", answer).rstrip("\n").split("|", 2)
-    assert (ok, link) == ("1", "https://x/issues/81#issuecomment-5") and text.startswith("Sent.") and "Open it" in text, text
-    answer.write_text("sent: no\nsaid: The crash server is busy. Nothing was sent: try again in a minute.\nlink: \n", encoding="utf-8")
-    assert run(exe, "senttext", answer).strip() == "0||Not sent: The crash server is busy. Nothing was sent: try again in a minute."
-    answer.write_text("sent: no\nsaid: x\nlink: https://elsewhere\n", encoding="utf-8")
-    assert run(exe, "senttext", answer).split("|")[1] == "", "no link to open when it wasn't sent"
-    ok, link, text = run(exe, "senttext", "-").rstrip("\n").split("|", 2)
-    assert (ok, link) == ("0", "") and "no answer" in text, text
-    print("PASS: Report automatically: the launcher's sender=, offered for a crash record not sent yet, the answer's box")
-
-    # the window in the launcher: window.txt, the words it says what happened with
-    def window(*a):
-        n, text = run(exe, "window", *a).split("\n", 1)
-        return int(n), dict(l.split(": ", 1) for l in text.splitlines()) if text else {}
-    n, w = window(1, 2, 4, "crash-20261114T120000Z.txt", 1, "/g/bug-reports/pending/report-x.txt", "https://x/new?a=b c",
-                  "/g/logs")
-    assert n and w == {"verdict": "crash", "stage": "play", "cause": "memory", "record": "crash-20261114T120000Z.txt",
-                       "send": "yes", "report": "/g/bug-reports/pending/report-x.txt", "issue": "https://x/new?a=b c",
-                       "logs": "/g/logs"}, w
-    words = [window(v, s, c, "-", 0, "-", "-", "-")[1] for v, s, c in [(2, 0, 6), (3, 1, 1), (1, 3, 0), (1, 0, 2), (1, 0, 3),
-                                                                     (1, 0, 5)]]
-    assert [(x["verdict"], x["stage"], x["cause"]) for x in words] == [
-        ("unclean", "start", "ended"), ("start", "shaders", "files"), ("crash", "unknown", "unknown"),
-        ("crash", "start", "vulkan"), ("crash", "start", "window"), ("crash", "start", "driver")], words
-    assert words[0]["record"] == "" and words[0]["send"] == "no"
-    assert window(1, 0, 0, "-", 0, "-", "-", "/g/two\nlines")[0] == 0, "a value that would not keep to its line: no file"
-    print("PASS: the launcher's window: window.txt's words and paths, a line each")
+    for (name, have, sent), want in offered.items():
+        assert int(run(exe, "offered", name, have, sent)) == want, (name, have, sent)
+    # (the crash's lines as the relay's signature reads them: folders off the modules, the place's module in its characters,
+    # the rows of the game's memory left out)
+    for line, want in (("[hos Main] CRASH: exception 0xc0000005 (read 0x8, guest 0x8) at /usr/lib/libc.so.6+0xb5a22",
+                        "1|CRASH: exception 0xc0000005 (read 0x8, guest 0x8) at libc.so.6+0xb5a22"),
+                       ("[hos Main] CRASH: exception 0xc0000005 (read 0x8) at ?+0x10", "1|CRASH: exception 0xc0000005 (read 0x8) at unknown+0x10"),
+                       ("CRASH: host backtrace: C:\\G\\longshot.exe+0x1a ntdll.dll+0x33", "1|CRASH: host backtrace: C:\\G\\longshot.exe+0x1a ntdll.dll+0x33"),
+                       ("[x] CRASH:   x0 0000000000000001", "0|"), ("[x] CRASH: [x19+0x10] 00 11 22", "0|"), ("[x] vk: frame", "0|")):
+        assert run(exe, "crashline", line).rstrip("\n") == want, (line, run(exe, "crashline", line))
+    cleaned = run(exe, "clean", "  audio: output on Jane's AirPods (3 devices) /home/alice/x Alice's PC C:\\Users\\Bob\\y "
+                  "Z:\\home\\bob\\z deck My Mic\x01 ", 300, "/home/alice", "alice", 0, "My Mic").rstrip("\n")
+    assert cleaned == "audio: output on <device> (3 devices) ~/x <user>'s PC %USERPROFILE%\\y ~\\z deck <device>", cleaned
+    assert run(exe, "clean", "é" * 10, 4, "/h", "u", 0).rstrip("\n") == "éééé", "a character is never cut in two"
+    assert run(exe, "json", 'a"b\\c\nd\x02').rstrip("\n") == '"a\\"b\\\\c\\nd\\u0002"'
+    issue = "https://g.example/o/r/issues/81"
+    sent, again, link, text = run(exe, "answer", 201, '{"comment": "%s#issuecomment-5", "new": true}' % issue, issue).rstrip("\n").split("|", 3)
+    assert (sent, link) == ("1", issue + "#issuecomment-5") and text.startswith("Sent."), text
+    assert run(exe, "answer", 200, '{"comment": "https://evil.example/x"}', issue).split("|")[2] == issue, \
+        "a comment elsewhere is not opened: the crash issue is"
+    assert run(exe, "answer", 200, '{"comment": "%s#issuecomment-5x"}' % issue, issue).split("|")[2] == issue
+    assert run(exe, "answer", 429, "{}", issue).startswith("0|1||Not sent: the crash server is busy")
+    assert run(exe, "answer", 400, '{"error": "crash is required"}', issue).rstrip("\n") == \
+        "0|0||Not sent: the crash server refused the report (400: crash is required)."
+    assert run(exe, "answer", 502, "", issue).startswith("0|1||"), "a server error: try again"
+    assert run(exe, "answer", 0, "", issue).startswith("0|1||Not sent: couldn't reach"), "no answer: try again"
+    headers = tmp / "headers.txt"
+    headers.write_text("HTTP/1.1 301 Moved\r\nLocation: x\r\n\r\nHTTP/2 201 \r\ncontent-type: application/json\r\n", encoding="utf-8")
+    assert run(exe, "status", headers).strip() == "201", "the last answer's status"
+    headers.write_text("", encoding="utf-8")
+    assert run(exe, "status", headers).strip() == "0"
+    print("PASS: Report automatically: the stamp's addresses, offered once, the report's lines cleaned, the answer's words")
 
     # out of memory: the game's cgroup's memory.events, and the helper out of the game's scope
     cg = tmp / "cgroup.txt"
@@ -609,7 +632,7 @@ def logic_checks(exe, menu, tmp, form):
     assert '"StartTransientUnit"' in scope_fn and '"PIDs", "au", "1", pid' in scope_fn and "waited >= 2000" in scope_fn[:scope_fn.index("\n}\n")]
     print("PASS: out of memory: the game's oom_kill count, the record marked, shown at a start, the helper out of the scope")
 
-    # what Report automatically's card says, in the manual report too (nx2/crash_report.py's rules)
+    # what Report automatically's card says, in the manual report too (build_report's rules)
     for line, want in {"ultrawide=1": "ultrawide|1", "output_res=1920x1080\r": "output_res|1920x1080", "aspect=16,9": "aspect|16,9",
                        "fov=-5": "fov|-5", "key_a=30": "-", "pad_b=1": "-", "auto_for=12": "-", "microphone_device=Mic": "-",
                        "name=abc": "-", "Bad=1": "-", "x=1x": "-", "x=-1x2": "-"}.items():
@@ -892,77 +915,81 @@ def behaviour(cc, tmp):
     assert boxes(got) == [], "shown once"
     print("PASS: a crash no helper showed is shown once at the next start; the first start lists what was pending")
 
-    # Report automatically, through a stand-in for the launcher (sender= in the stamp): the report shown, Show all of it, Send,
-    # the answer's box and its link; then the window again, without Send (sent already). And a send that didn't go through
-    sender = tmp / "sender.sh"
-    sender.write_text("""#!/bin/sh
-echo "$*" >> "$2/sender-calls.txt"
-case "$1" in
---crash-window)   # (an older launcher, or one that could not open a window: the boxes here show instead)
-    [ -n "$SENDER_WINDOW" ] || exit 3
-    cp "$3" "$2/window-seen.txt"; exit "$SENDER_WINDOW" ;;
---crash-preview) printf '{"version": "vtest-1"}\\n' > "$4"; printf 'Version: vtest-1\\nCrash: 0xc0000005 (read) at driver+0x39a0\\n' > "$5" ;;
---crash-send)
-    if [ "$SENDER_ANSWER" = no ]; then printf 'sent: no\\nsaid: The crash server is busy.\\nlink: \\n' > "$5"; exit 1; fi
-    printf 'sent: yes\\nsaid: https://x/issues/81#issuecomment-5\\nlink: https://x/issues/81#issuecomment-5\\n' > "$5"
-    mkdir -p "$2/bug-reports/sent" && cp "$5" "$2/bug-reports/sent/$3" ;;
+    # Report automatically, the game's own: the report built from the run's log and shown, Show all of it, Send through a
+    # stand-in for curl (the server's answers, no network), the answer's page and its link; then the window again, without
+    # Send (sent already). A busy server: Try again; a refusal: nothing to try again
+    curl = tmp / "curl.sh"
+    curl.write_text("""#!/bin/sh
+out=; head=; data=; url=
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --output) out="$2"; shift ;;
+    --dump-header) head="$2"; shift ;;
+    --data-binary) data="${2#@}"; shift ;;
+    --max-time|--connect-timeout|--proto|--header|--user-agent) shift ;;
+    -*) ;;
+    *) url="$1" ;;
+    esac
+    shift
+done
+dir=$(dirname "$(dirname "$(dirname "$data")")")
+echo "$url" >> "$dir/curl-calls.txt"
+cp "$data" "$dir/sent.json"
+case "$CURL_ANSWER" in
+busy) printf 'HTTP/1.1 429 Too Many Requests\\r\\n\\r\\n' > "$head"; printf '{"error": "slow down"}' > "$out" ;;
+refused) printf 'HTTP/1.1 400 Bad Request\\r\\n\\r\\n' > "$head"; printf '{"error": "crash is required"}' > "$out" ;;
+*) printf 'HTTP/1.1 201 Created\\r\\n\\r\\n' > "$head"
+   printf '{"comment": "https://g.example/o/r/issues/81#issuecomment-5", "new": true}' > "$out" ;;
 esac
 """, encoding="utf-8")
-    sender.chmod(0o755)
-    for answer in ("yes", "no"):
+    curl.chmod(0o755)
+    stamp = "version=vtest-1\ncrash_reports=https://d.example/telemetry/crash\ncrash_issue=https://g.example/o/r/issues/81\n"
+    log = ("[hos host] report: os Arch Linux", "[hos host] report: cpu Ryzen 7 7700 (16 threads), 32 GB",
+           "[hos Main] map: Kokiri Forest", "[hos Main] reading %s/secret.txt" % home,
+           "[hos host] CRASH: exception 0xc0000005 (read 0x8, guest 0x8) at %s/Games/longshot+0x1a2b" % home,
+           "[hos host] CRASH:   x0 0000000000000001", "[hos host] CRASH: host backtrace: longshot+0x1a2b libc.so.6+0x10")
+    for answer, buttons in (("sent", "0,1,0,0"), ("busy", "0,0,1"), ("refused", "0,0")):
         folder = home / ("send-" + answer)
         folder.mkdir()
-        (folder / "longshot_version.txt").write_text("version=vtest-1\nsender=%s\n" % sender, encoding="utf-8")
-        _, got = game("crash", folder=folder, buttons="0,1,0,0" if answer == "yes" else "0,0,1",
-                      extra={"SENDER_ANSWER": answer})
+        (folder / "longshot_version.txt").write_text(stamp, encoding="utf-8")
+        (folder / "longshot_options.ini").write_text("ultrawide=1\nmicrophone_device=Private Mic\nkey_a=30\n", encoding="utf-8")
+        _, got = game("crash", *log, folder=folder, buttons=buttons, extra={"CRASH_TEST_CURL": str(curl), "CURL_ANSWER": answer})
         kinds = [e[0] for e in got]
-        calls = (folder / "sender-calls.txt").read_text(encoding="utf-8").splitlines()
-        assert [c.split()[0] for c in calls] == ["--crash-window", "--crash-preview", "--crash-send"], calls
-        calls = calls[1:]
-        record = calls[0].split()[2]
-        assert calls[0].split()[1] == str(folder) and re.fullmatch(r"crash-\d{8}T\d{6}Z(-\d+-\d+)?\.txt", record), calls
+        calls = (folder / "curl-calls.txt").read_text(encoding="utf-8").splitlines()
+        assert calls == ["https://d.example/telemetry/crash"], "posted once, to the stamp's address: %s" % calls
+        report = json.loads((folder / "sent.json").read_text(encoding="utf-8"))
+        assert sorted(report) == ["cpu", "crash", "gpu", "log_tail", "map", "options", "os", "release", "renderer", "version"]
+        assert (report["version"], report["release"], report["os"], report["map"]) == ("vtest-1", False, "Arch Linux", "Kokiri Forest")
+        assert report["crash"] == ["CRASH: exception 0xc0000005 (read 0x8, guest 0x8) at longshot+0x1a2b",
+                                   "CRASH: host backtrace: longshot+0x1a2b libc.so.6+0x10"], report["crash"]
+        assert "[hos Main] reading ~/secret.txt" in report["log_tail"] and "private-user" not in json.dumps(report), report
+        assert report["options"] == "ultrawide=1", "the settings, a value only as the menu's rules allow: %r" % report["options"]
         assert got[0][1].split("\n")[-1].startswith("Report automatically|Report manually|Open the log folder|Close"), got[0]
-        assert got[1][1].startswith("Longshot: send to the team\n") and "Version: vtest-1" in got[1][1], got[1]
+        assert got[1][1].startswith("Longshot: send to the team\n") and "Version: vtest-1" in got[1][1] and \
+            "CRASH: exception 0xc0000005" in got[1][1], got[1]
         assert got[1][1].split("\n")[-1] == "Send|Show all of it|Cancel|", got[1]
-        if answer == "yes":
+        if answer == "sent":
             assert kinds == ["BOX", "BOX", "OPEN", "BOX", "BOX", "OPEN", "BOX", "END"], kinds
-            assert got[2][1].endswith("sending-%s.json" % record), "Show all of it opens the report as it is sent"
-            assert got[4][1].startswith("Longshot: sent\nSent.") and got[5][1] == "https://x/issues/81#issuecomment-5", got[4:6]
-            assert not got[6][1].split("\n")[-1].startswith("Send"), "sent: not offered again"
-        else:
+            assert got[2][1].endswith(".json") and "sending-crash-" in got[2][1], "Show all of it opens the report as it is sent"
+            assert got[4][1].startswith("Longshot: sent\nSent.") and got[5][1] == "https://g.example/o/r/issues/81#issuecomment-5", got[4:6]
+            assert not got[6][1].split("\n")[-1].startswith("Report automatically"), "sent: not offered again"
+            assert list((folder / "bug-reports/sent").iterdir()), "the answer kept"
+        elif answer == "busy":
             assert kinds == ["BOX", "BOX", "BOX", "BOX", "END"], kinds
-            assert got[2][1].startswith("Longshot: not sent\nNot sent: The crash server is busy.") and \
+            assert got[2][1].startswith("Longshot: not sent\nNot sent: the crash server is busy") and \
                 got[2][1].split("\n")[-1] == "Try again|Close|", got[2]
             assert got[3][1].split("\n")[-1].startswith("Report automatically|"), "not sent: offered still"
+        else:
+            assert kinds == ["BOX", "BOX", "BOX", "BOX", "END"], kinds
+            assert "refused the report (400: crash is required)" in got[2][1] and got[2][1].split("\n")[-1] == "Close|", got[2]
         assert not list((folder / "bug-reports/pending").glob("sending-*")), "the report's files go once the window is done"
-    print("PASS: Report automatically: the launcher's preview shown, Show all of it, Send, the answer and its link, offered once")
-
-    # The window in the launcher: shown there (its 0), no box here; window.txt says what happened and is removed after
-    folder = home / "window-shown"
+    # (no address in the stamp: not offered)
+    folder = home / "send-none"
     folder.mkdir()
-    (folder / "longshot_version.txt").write_text("version=vtest-1\nsender=%s\n" % sender, encoding="utf-8")
-    _, got = game("crash", folder=folder, extra={"SENDER_WINDOW": "0"})
-    assert boxes(got) == [] and [e[0] for e in got] == ["END"], got
-    calls = (folder / "sender-calls.txt").read_text(encoding="utf-8").splitlines()
-    assert len(calls) == 1 and calls[0].split()[:2] == ["--crash-window", str(folder)], calls
-    seen = dict(l.split(": ", 1) for l in (folder / "window-seen.txt").read_text(encoding="utf-8").splitlines())
-    assert (seen["verdict"], seen["send"]) == ("crash", "yes") and re.fullmatch(r"crash-\d{8}T\d{6}Z(-\d+-\d+)?\.txt", seen["record"]), seen
-    assert Path(seen["report"]).name.startswith("report-") and Path(seen["report"]).is_file(), "Report's text, saved for the launcher"
-    assert seen["issue"].startswith("https://git.magicbean.dev/") and seen["logs"], seen
-    assert not list((folder / "bug-reports/pending").glob("window-*")), "window.txt is removed once the launcher is done"
-    # (it ended some other way, killed or failing after it showed: its window was the window, no boxes after it)
-    folder = home / "window-ended"
-    folder.mkdir()
-    (folder / "longshot_version.txt").write_text("version=vtest-1\nsender=%s\n" % sender, encoding="utf-8")
-    _, got = game("crash", folder=folder, extra={"SENDER_WINDOW": "1"})
-    assert boxes(got) == [], "once the launcher ran, the crash is never shown twice: %s" % got
-    # (it said it can't show it, 3: the boxes show)
-    folder = home / "window-failed"
-    folder.mkdir()
-    (folder / "longshot_version.txt").write_text("version=vtest-1\nsender=%s\n" % sender, encoding="utf-8")
-    _, got = game("crash", folder=folder, buttons="3", extra={"SENDER_WINDOW": "3"})
-    assert boxes(got) == ["Longshot closed unexpectedly"], got
-    print("PASS: the launcher's window: shown there with window.txt, the boxes only when it can't show it, never both")
+    (folder / "longshot_version.txt").write_text("version=vtest-1\n", encoding="utf-8")
+    _, got = game("crash", *log, folder=folder, extra={"CRASH_TEST_CURL": str(curl)})
+    assert got[0][1].split("\n")[-1].startswith("Report manually|"), got[0]
+    print("PASS: Report automatically: the game's own report shown, Show all of it, Send with curl, the answer, offered once")
 
     # Report: what it holds, and what it never does
     folder = home / "Longshot report"

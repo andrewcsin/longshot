@@ -401,12 +401,12 @@ even the dedicated worker can fail or stall after heap/loader corruption.
 Right after the game crashes, at start or in play, a window says so: **Longshot closed unexpectedly** (or **Longshot
 couldn't start**), when (during the start, while it prepared the shaders, while playing; nothing when the run's log
 isn't found), what went wrong where that is known, and **Report manually**, **Open the log folder**, **Close**
-(`host/hos_crash_dialog.c`; what decides is `host/hos_crash_dialog.h`). In a build the Longshot Launcher made (`sender=`
-in `longshot_version.txt`), the window is the launcher's, in the player's language, and for a crash **Report
-automatically** comes first: it shows the crash report it would send, and sends it only when pressed
-([crash-report-window.md](crash-report-window.md)). `make_game.py` writes `sender=` from `LONGSHOT_CRASH_SENDER`, an
-absolute path that only the launcher sets (to itself); a build made without it, from the command-line builders, keeps
-the game's own window, with Report manually alone.
+(`host/hos_crash_dialog.c`; what decides is `host/hos_crash_dialog.h`). The window is drawn as the Insert menu is
+(`gpu/vk/vk_crash_window.cpp`, through SDL's renderer, never Vulkan), SDL's message box when it can't be. For a crash
+**Report automatically** comes first: it shows the crash report it would send, and the game sends it with the system's
+curl only when Send is pressed ([crash-report-window.md](crash-report-window.md)). `make_game.py` writes its addresses,
+`crash_reports=` and `crash_issue=`, into `longshot_version.txt` from `nx2/addresses.ini`; without them the window has
+Report manually alone.
 
 It is shown by a helper the game starts early in `game_main`, once the crash record and its run id are set up and before
 the guest, the renderer, the sound and the input: the same executable, `longshot --crash-watch <pid> <run id> <game

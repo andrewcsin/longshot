@@ -25,6 +25,7 @@
 #include "hos_crash_dialog.h"
 #include "hos_crash_record.h"
 #include "options_path.h"
+#include "../gpu/vk/crash_window_api.h"
 #include "../gpu/vk/compat/longshot_env.h"
 #include <errno.h>
 #include <stdarg.h>
@@ -115,6 +116,26 @@ static int write_text(const char *path, const char *text, size_t n) {
     if (!f) return 0;
     const int ok = fwrite(text, 1, n, f) == n;
     return fclose(f) == 0 && ok;
+}
+static void make_dir(const char *path) {   /* (one level: its parent is there) */
+#ifdef _WIN32
+    wchar_t *w = wide_of(path);
+    if (w) CreateDirectoryW(w, NULL);
+    free(w);
+#else
+    mkdir(path, 0755);
+#endif
+}
+static int file_exists(const char *path) {
+#ifdef _WIN32
+    wchar_t *w = wide_of(path);
+    const DWORD a = w ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+    free(w);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+#endif
 }
 static int remove_utf8(const char *path) {
 #ifdef _WIN32
@@ -536,7 +557,7 @@ static void put_options(Buf *b, const char *options, const char *dir) {
     }
     free(text);
 }
-/* The settings as Report automatically counts them (nx2/crash_report.py's settings): longshot_options.ini's, or the defaults
+/* The settings as Report automatically counts them (put_settings): longshot_options.ini's, or the defaults
    when there is none yet; changed when longshot_defaults.ini has the key with another value. The changed ones go to list as
    key=value lines, as many as fit */
 static void count_settings(Report *in) {
@@ -653,6 +674,7 @@ static char *report_text(const Report *in, size_t *len) {
 /* ---- SDL's message box, clipboard and links (loaded here, not through host/hos_sdl.c: the helper starts nothing else) ---- */
 static struct {
     int version;   /* 3, 2 or 0 */
+    void *lib;     /* (the library: the crash window takes its functions from it, gpu/vk/vk_crash_window.cpp) */
     void *ShowMessageBox, *SetClipboardText, *OpenURL, *InitSubSystem, *PumpEvents;
 } sdl;
 static void *sdl_lib(const char *name) {
@@ -706,7 +728,7 @@ static int sdl_load(void) {
         sdl.OpenURL = sdl_fn(lib, "SDL_OpenURL");   /* (SDL 2.0.14 on) */
         sdl.InitSubSystem = sdl_fn(lib, "SDL_InitSubSystem");
         sdl.PumpEvents = sdl_fn(lib, "SDL_PumpEvents");
-        if (sdl.ShowMessageBox && sdl.InitSubSystem) sdl.version = k ? 2 : 3;
+        if (sdl.ShowMessageBox && sdl.InitSubSystem) sdl.version = k ? 2 : 3, sdl.lib = lib;
     }
     return sdl.version;
 }
@@ -729,30 +751,81 @@ static int sdl_box(const char *title, const char *text, const char *const *butto
     if (sdl.version == 3) return ((_Bool (*)(const SdlBox *, int *))sdl.ShowMessageBox)(&box, &hit) ? hit : -2;
     return ((int (*)(const SdlBox *, int *))sdl.ShowMessageBox)(&box, &hit) == 0 ? hit : -2;
 }
-static int ui_box(const char *title, const char *text, const char *const *buttons, int n) {
+/* ---- the crash window: the pages drawn as the Insert menu is (gpu/vk/vk_crash_window.cpp, in longshot_vk beside this
+   executable), through SDL's renderer; SDL's message box when that module or a window can't be had ---- */
+static struct { int tried; mkwvk_crash_page_fn page; mkwvk_crash_close_fn close; int open; } window;
+static void *sdl_sym(const char *name) { return sdl_fn(sdl.lib, name); }
+static int window_load(void) {   /* (1 when the module has the window: whether a window opens is the first page's to find) */
 #ifdef HOS_CRASH_DIALOG_TEST
+    return 0;
+#endif
+    if (!window.tried) {
+        window.tried = 1;
+#ifdef _WIN32
+        void *m = sdl_load() ? sdl_lib("longshot_vk.dll") : NULL;
+#else
+        void *m = sdl_load() ? sdl_lib("longshot_vk.so") : NULL;
+#endif
+        window.page = m ? (mkwvk_crash_page_fn)sdl_fn(m, "mkwvk_crash_page") : NULL;
+        window.close = m ? (mkwvk_crash_close_fn)sdl_fn(m, "mkwvk_crash_close") : NULL;
+    }
+    return window.page != NULL;
+}
+static int window_page(const char *title, const char *text, const char *block, const char *const *buttons, int n) {
+    if (!window_load()) return -2;
+    /* (the banner's heading: the title without "Longshot: ", its first letter a capital) */
+    char heading[160];
+    snprintf(heading, sizeof heading, "%s", !strncmp(title, "Longshot: ", 10) ? title + 10 : title);
+    if (heading[0] >= 'a' && heading[0] <= 'z') heading[0] = (char)(heading[0] - 'a' + 'A');
+    const MkwCrashSdl with = {sdl.version, sdl_sym};
+    const MkwCrashPage page = {title, heading, text, block, buttons, n};
+    const int hit = window.page(&with, &page);
+    if (hit != -2) window.open = 1;
+    else window.page = NULL;   /* (no window: the message boxes from now on) */
+    return hit;
+}
+static void window_close(void) {
+    if (window.open && window.close) window.close();
+    window.open = 0;
+}
+/* A page: the button pressed, by its index (the first is the Enter key's, the last Escape's), -1 when the window was closed
+   otherwise, -2 when nothing could be shown. block: text shown as it is below the page's (in a box of its own in the window;
+   after the text in a message box) */
+static int ui_page(const char *title, const char *text, const char *block, const char *const *buttons, int n) {
+#ifdef HOS_CRASH_DIALOG_TEST
+    if (block) {
+        Buf t = {0};
+        put(&t, text), put(&t, "\n\n"), put(&t, block);
+        const int hit = hos_crash_test_box(title, t.s ? t.s : "", buttons, n);
+        free(t.s);
+        return hit;
+    }
     return hos_crash_test_box(title, text, buttons, n);
 #endif
-    if (sdl_load()) {
-        const int hit = sdl_box(title, text, buttons, n);
-        if (hit != -2) return hit;
-    }
-#ifdef _WIN32
-    /* (no SDL: Windows' own box, its Yes/No/Cancel standing for the buttons, said in its text) */
+    const int hit = window_page(title, text, block, buttons, n);
+    if (hit != -2) return hit;
     Buf t = {0};
-    put(&t, text);
-    put(&t, "\n\n");
-    static const char *const keys[] = {"Yes", "No", "Cancel"};
-    for (int i = 0; i < n && i < 3; i++) putf(&t, "%s%s: %s", i ? ", " : "", n == 1 ? "OK" : keys[i], buttons[i]);
-    wchar_t *wt = t.s ? wide_of(t.s) : NULL, *wc = wide_of(title);
-    const UINT kind = n >= 3 ? MB_YESNOCANCEL : n == 2 ? MB_YESNO : MB_OK;
-    const int r = wt && wc ? MessageBoxW(NULL, wt, wc, kind | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST) : 0;
-    free(t.s), free(wt), free(wc);
-    return r == IDYES || r == IDOK ? 0 : r == IDNO ? 1 : r == IDCANCEL ? 2 : r ? -1 : -2;
-#else
-    return -2;   /* (no SDL, no window: the game itself would have had none) */
+    if (block) put(&t, text), put(&t, "\n\n"), put(&t, block), text = t.s ? t.s : text;
+    int r = -2;
+    if (sdl_load()) r = sdl_box(title, text, buttons, n);
+#ifdef _WIN32
+    if (r == -2) {   /* (no SDL: Windows' own box, its Yes/No/Cancel standing for the buttons, said in its text) */
+        Buf w = {0};
+        put(&w, text);
+        put(&w, "\n\n");
+        static const char *const keys[] = {"Yes", "No", "Cancel"};
+        for (int i = 0; i < n && i < 3; i++) putf(&w, "%s%s: %s", i ? ", " : "", n == 1 ? "OK" : keys[i], buttons[i]);
+        wchar_t *wt = w.s ? wide_of(w.s) : NULL, *wc = wide_of(title);
+        const UINT kind = n >= 3 ? MB_YESNOCANCEL : n == 2 ? MB_YESNO : MB_OK;
+        const int k = wt && wc ? MessageBoxW(NULL, wt, wc, kind | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST) : 0;
+        free(w.s), free(wt), free(wc);
+        r = k == IDYES || k == IDOK ? 0 : k == IDNO ? 1 : k == IDCANCEL ? 2 : k ? -1 : -2;
+    }
 #endif
+    free(t.s);
+    return r;   /* (no SDL, no window, not Windows: -2, the game itself would have had none) */
 }
+static int ui_box(const char *title, const char *text, const char *const *buttons, int n) { return ui_page(title, text, NULL, buttons, n); }
 
 #ifdef _WIN32
 /* The report onto the clipboard: 0 not, 1 there for good (the system's or a tool's), 2 only while this helper runs */
@@ -903,9 +976,10 @@ static void *box_thread(void *p) {
 #endif
 /* A box while the clipboard is given (Linux: the box on a thread of its own, SDL's events pumped here meanwhile, on the thread
    that started SDL's video, so a paste in the browser gets the text) */
-static int box_serving(const char *title, const char *text, const char *const *buttons, int n) {
+static int page_serving(const char *title, const char *text, const char *block, const char *const *buttons, int n) {
 #ifndef _WIN32
-    if (video_on && sdl.PumpEvents) {
+    /* (the crash window's own loop takes SDL's events, so the clipboard is served while it shows a page) */
+    if (video_on && sdl.PumpEvents && !window_load()) {
         BoxJob j = {title, text, buttons, n, -1, 0};
         pthread_t t;
         if (!pthread_create(&t, NULL, box_thread, &j)) {
@@ -915,7 +989,10 @@ static int box_serving(const char *title, const char *text, const char *const *b
         }
     }
 #endif
-    return ui_box(title, text, buttons, n);
+    return ui_page(title, text, block, buttons, n);
+}
+static int box_serving(const char *title, const char *text, const char *const *buttons, int n) {
+    return page_serving(title, text, NULL, buttons, n);
 }
 
 /* ---- the window, and Report ---- */
@@ -924,7 +1001,9 @@ typedef struct Shown {
     const char *dir, *record, *record_name, *options;
     RunLog *log;
     Who who;
-    char sender[PATH_MAX_UTF8];   /* (the program Report automatically runs: hos_crash_sender; "" for none) */
+    /* (where Report automatically sends to: longshot_version.txt's crash_reports= and crash_issue=, hos_crash_stamp_address;
+       both "" when it has not both) */
+    char reports[512], issue[512];
 } Shown;
 static void log_folder(const Shown *s, char *out, size_t cap) {
     snprintf(out, cap, "%s", s->log->path[0] ? s->log->path : "");
@@ -967,8 +1046,7 @@ typedef struct Made {
     char local[PATH_MAX_UTF8];
     char url[HOS_CRASH_LINK_MAX + 1];
 } Made;
-static int make_report(const Shown *s, Made *out) {
-    memset(out, 0, sizeof *out);
+static void report_facts(const Shown *s, Report *out) {
     Report in;
     memset(&in, 0, sizeof in);
     in.verdict = s->verdict, in.stage = s->stage, in.cause = s->cause;
@@ -992,6 +1070,13 @@ static int make_report(const Shown *s, Made *out) {
     }
     in.release = hos_crash_release(in.bare_version, source, stamp_source);
     count_settings(&in);
+    *out = in;
+}
+static int make_report(const Shown *s, Made *out) {
+    memset(out, 0, sizeof *out);
+    static Report in;
+    report_facts(s, &in);
+    const HosCrashLog *f = &s->log->facts;
     out->text = report_text(&in, &out->n);
     if (!out->text) return 0;
     char pending[PATH_MAX_UTF8], path[PATH_MAX_UTF8], leaf[64], stamp[17];
@@ -1052,122 +1137,274 @@ static void report(const Shown *s) {
     }
     free(m), free(made->text), free(made);
 }
-/* ---- Report automatically: crash_report.py's report, made and sent by the launcher (sender=, hos_crash_sender) ---- */
+/* ---- Report automatically: the report as Longshot-api's /telemetry/crash takes it, built here from the run's log, shown in
+   full, and posted with the system's curl only when the player presses Send (docs/crash-report-window.md) ---- */
 static int spawn_exe(const char *exe_path, const char *const *args, int n, int wait_ms, int *code);
-/* (bug-reports/pending/sending-<record><ext>: the report shown, its text and the answer, removed once the window is done) */
+/* (bug-reports/pending/sending-<record><ext>: the report, curl's answer and its headers, removed once the window is done) */
 static int sending_path(const Shown *s, const char *ext, char *out, size_t cap) {
     char pending[PATH_MAX_UTF8], leaf[192];
     snprintf(leaf, sizeof leaf, "sending-%s%s", s->record_name, ext);
     return pending_of(s->dir, pending, sizeof pending) && join(out, cap, pending, leaf);
 }
+/* (bug-reports/sent/<record>: the answer to a report sent, so Send is not offered for it again) */
+static int sent_path(const Shown *s, char *out, size_t cap, int make) {
+    char root[PATH_MAX_UTF8], sent[PATH_MAX_UTF8];
+    if (!join(root, sizeof root, s->dir, "bug-reports") || !join(sent, sizeof sent, root, "sent")) return 0;
+    if (make) make_dir(sent);
+    return join(out, cap, sent, s->record_name);
+}
 static int sent_already(const Shown *s) {
-    char root[PATH_MAX_UTF8], sent[PATH_MAX_UTF8], path[PATH_MAX_UTF8];
-    if (!join(root, sizeof root, s->dir, "bug-reports") || !join(sent, sizeof sent, root, "sent") ||
-        !join(path, sizeof path, sent, s->record_name))
-        return 0;
-    char *t = read_text(path, 4096, NULL);
+    char path[PATH_MAX_UTF8];
+    char *t = sent_path(s, path, sizeof path, 0) ? read_text(path, 4096, NULL) : NULL;
     free(t);
     return t != NULL;
 }
-static void find_sender(Shown *s) {
+static void find_addresses(Shown *s) {
     char path[PATH_MAX_UTF8];
     char *stamp = join(path, sizeof path, s->dir, "longshot_version.txt") ? read_text(path, 16 << 10, NULL) : NULL;
-    if (!stamp || !hos_crash_sender(stamp, s->sender, sizeof s->sender)) s->sender[0] = 0;
+    if (!stamp || !hos_crash_stamp_address(stamp, "crash_reports", s->reports, sizeof s->reports) ||
+        !hos_crash_stamp_address(stamp, "crash_issue", s->issue, sizeof s->issue))
+        s->reports[0] = s->issue[0] = 0;
     free(stamp);
+}
+/* A line of the report, cleaned (hos_crash_clean), as a JSON string after sep */
+static void put_field(Buf *b, const char *sep, const char *key, const char *value, size_t limit, const Shown *s,
+                      const char *const *devices, int ndevices) {
+    const size_t cap = strlen(value) * 3 + 64;
+    char *c = (char *)malloc(cap), *j = (char *)malloc(cap * 2 + 8);
+    if (c && j) {
+        snprintf(c, cap, "%s", value);
+        hos_crash_clean(c, cap, limit, s->who.home, s->who.user, s->who.windows, devices, ndevices);
+        hos_crash_json(j, cap * 2 + 8, c);
+        if (key) putf(b, "%s\"%s\": %s", sep, key, j);
+        else putf(b, "%s%s", sep, j);
+    }
+    free(c), free(j);
+}
+typedef struct Setting { char key[64], value[32]; int changed; } Setting;
+static int cmp_setting(const void *a, const void *b) {
+    const Setting *x = (const Setting *)a, *y = (const Setting *)b;
+    return x->changed != y->changed ? y->changed - x->changed : strcmp(x->key, y->key);
+}
+/* Every setting, key=value lines, the changed ones first (the defaults when the run had no file yet), as many as fit 4000
+   characters; *devices: the microphone's name in it, to leave out of every line */
+static void put_settings(Buf *b, const Shown *s, char *mic, size_t mic_cap) {
+    enum { MAX = 512 };
+    static Setting rows[MAX], defaults[MAX];
+    char path[PATH_MAX_UTF8];
+    int nd = 0, n = 0;
+    mic[0] = 0;
+    char *dtext = join(path, sizeof path, s->dir, "longshot_defaults.ini") ? read_text(path, 256 << 10, NULL) : NULL;
+    for (char *line = dtext; line && *line && nd < MAX; line = strchr(line, '\n'), line = line ? line + 1 : NULL)
+        if (hos_crash_setting(line, defaults[nd].key, sizeof defaults[nd].key, defaults[nd].value, sizeof defaults[nd].value)) nd++;
+    char *ctext = s->options ? read_text(s->options, 256 << 10, NULL)
+                  : join(path, sizeof path, s->dir, "longshot_options.ini") ? read_text(path, 256 << 10, NULL) : NULL;
+    for (char *line = ctext; line && *line && n < MAX; line = strchr(line, '\n'), line = line ? line + 1 : NULL) {
+        if (!strncmp(line, "microphone_device=", 18)) hos_crash_take(mic, mic_cap, line + 18), mic[strcspn(mic, "\r\n")] = 0;
+        if (!hos_crash_setting(line, rows[n].key, sizeof rows[n].key, rows[n].value, sizeof rows[n].value)) continue;
+        rows[n].changed = 0;
+        for (int i = 0; i < nd; i++)
+            if (!strcmp(defaults[i].key, rows[n].key)) rows[n].changed = strcmp(defaults[i].value, rows[n].value) != 0;
+        n++;
+    }
+    if (!ctext) memcpy(rows, defaults, sizeof rows[0] * (size_t)nd), n = nd;
+    qsort(rows, (size_t)n, sizeof rows[0], cmp_setting);
+    Buf o = {0};
+    put(&o, "");
+    for (int i = 0; i < n && o.n + strlen(rows[i].key) + strlen(rows[i].value) + 2 <= HOS_CRASH_MAX_OPTIONS; i++)
+        putf(&o, "%s%s=%s", i ? "\n" : "", rows[i].key, rows[i].value);
+    char *j = (char *)malloc(o.n * 2 + 8);
+    if (j) hos_crash_json(j, o.n * 2 + 8, o.s ? o.s : ""), putf(b, ",\n  \"options\": %s", j);
+    free(j), free(o.s), free(dtext), free(ctext);
+}
+/* The run's log again, from its file, for the crash's lines as they are (the ring of read_log is cut to fit the menu's
+   report): the 150 lines before the crash's first and its own (at most 80). 0 when the log has no crash */
+typedef struct Lines { char **at; int n, cap; } Lines;
+static void lines_add(Lines *l, const char *line) {
+    if (l->n == l->cap) {
+        char **more = (char **)realloc(l->at, sizeof *more * (size_t)(l->cap ? l->cap * 2 : 256));
+        if (!more) return;
+        l->at = more, l->cap = l->cap ? l->cap * 2 : 256;
+    }
+    l->at[l->n] = strdup(line);
+    if (l->at[l->n]) l->n++;
+}
+static void lines_free(Lines *l) {
+    for (int i = 0; i < l->n; i++) free(l->at[i]);
+    free(l->at);
+    memset(l, 0, sizeof *l);
+}
+static int crash_lines(const Shown *s, Lines *tail, Lines *crash) {
+    FILE *f = s->log->path[0] ? open_utf8(s->log->path, "rb") : NULL;
+    if (!f) return 0;
+    char line[4096], one[4096];
+    Lines ring = {0};
+    int found = 0;
+    for (uint64_t taken = 0; taken < (256ull << 20) && fgets(line, sizeof line, f);) {
+        taken += strlen(line);
+        line[strcspn(line, "\r\n")] = 0;
+        if (!found && hos_crash_starts(line)) found = 1;
+        if (!found) {   /* (the lines before it: the last 150, a ring) */
+            if (ring.n < HOS_CRASH_TAIL_LINES) lines_add(&ring, line);
+            else {
+                free(ring.at[0]);
+                memmove(ring.at, ring.at + 1, sizeof *ring.at * (HOS_CRASH_TAIL_LINES - 1));
+                ring.at[HOS_CRASH_TAIL_LINES - 1] = strdup(line);
+                if (!ring.at[HOS_CRASH_TAIL_LINES - 1]) ring.n--;
+            }
+        } else if (crash->n < HOS_CRASH_CRASH_LINES && hos_crash_report_line(one, sizeof one, line)) {
+            lines_add(crash, one);
+        }
+    }
+    fclose(f);
+    *tail = ring;
+    return found;
+}
+/* The report: its JSON (the payload) and what the page shows of it; 0 with *why when there is none to send */
+static int build_report(const Shown *s, Buf *json, Buf *shown, const char **why) {
+    Lines tail = {0}, crash = {0};
+    if (!crash_lines(s, &tail, &crash) || !crash.n) {
+        *why = s->log->path[0] ? "The log of the run that crashed has no crash in it, so there is no report to send."
+                               : "The log of the run that crashed is gone (four runs since), so there is no report to send.";
+        lines_free(&tail), lines_free(&crash);
+        return 0;
+    }
+    static Report in;
+    report_facts(s, &in);
+    const HosCrashLog *f = &s->log->facts;
+    char mic[128], version[64];
+    Buf settings = {0};
+    put(&settings, "");
+    put_settings(&settings, s, mic, sizeof mic);
+    const char *devices[1] = {mic};
+    const int nd = mic[0] ? 1 : 0;
+    hos_crash_report_version(version, sizeof version, in.bare_version);
+    char os[sizeof in.system];
+    snprintf(os, sizeof os, "%s", f->os[0] ? f->os : in.system);
+    const char *place = f->place[0] ? f->place : HOS_CRASH_TITLE_AND_INTRO;
+    putf(json, "{\n  \"version\": \"%s\",\n  \"release\": %s", version, in.release ? "true" : "false");
+    put_field(json, ",\n  ", "os", os, HOS_CRASH_MAX_OS, s, devices, nd);
+    put_field(json, ",\n  ", "renderer", f->renderer, HOS_CRASH_MAX_RENDERER, s, devices, nd);
+    put_field(json, ",\n  ", "gpu", f->gpu, HOS_CRASH_MAX_GPU, s, devices, nd);
+    put_field(json, ",\n  ", "cpu", f->cpu, HOS_CRASH_MAX_CPU, s, devices, nd);
+    put_field(json, ",\n  ", "map", place, HOS_CRASH_MAX_MAP, s, devices, nd);
+    put(json, ",\n  \"crash\": [");
+    for (int i = 0; i < crash.n; i++) put_field(json, i ? ",\n    " : "\n    ", NULL, crash.at[i], HOS_CRASH_LINE_LIMIT, s, devices, nd);
+    put(json, "\n  ],\n  \"log_tail\": [");
+    for (int i = 0; i < tail.n; i++) put_field(json, i ? ",\n    " : "\n    ", NULL, tail.at[i], HOS_CRASH_LINE_LIMIT, s, devices, nd);
+    put(json, tail.n ? "\n  ]" : "]");
+    put(json, settings.s);
+    put(json, "\n}\n");
+    /* (the page: the card's rows, the crash's first lines, what else goes; the whole of it is the file Show all of it opens) */
+    putf(shown, "Version: %s\nRelease build: %s\nOperating system: %s\nRenderer: %s\nGraphics card: %s\nCPU and RAM: %s\nMap: %s\n"
+                "Settings: %d (%d changed from the defaults)\n\nThe crash:\n",
+         version, in.release ? "Yes" : "No (a local or modified build)", os, f->renderer[0] ? f->renderer : "not known",
+         f->gpu[0] ? f->gpu : "not known", f->cpu[0] ? f->cpu : "not known", place, in.settings, in.changed);
+    for (int i = 0; i < crash.n && i < 12; i++) {
+        char line[HOS_CRASH_LINE_LIMIT * 4 + 8];
+        snprintf(line, sizeof line, "%s", crash.at[i]);
+        hos_crash_clean(line, sizeof line, HOS_CRASH_LINE_LIMIT, s->who.home, s->who.user, s->who.windows, devices, nd);
+        putf(shown, "%s\n", line);
+    }
+    if (crash.n > 12) putf(shown, "(and %d more lines of it)\n", crash.n - 12);
+    putf(shown, "\nand the %d log lines before it, and every setting (Show all of it).", tail.n);
+    free(settings.s), lines_free(&tail), lines_free(&crash);
+    return 1;
+}
+/* The system's curl (Windows 10 and 11 have one in System32): its path, 0 without one */
+static int find_curl(char *out, size_t cap) {
+#ifdef HOS_CRASH_DIALOG_TEST
+    const char *stand_in = getenv("CRASH_TEST_CURL");   /* (tests/test_crash_dialog.py's: the server's answers, no network) */
+    return stand_in && snprintf(out, cap, "%s", stand_in) > 0;
+#endif
+#ifdef _WIN32
+    wchar_t dir[MAX_PATH];
+    const UINT n = GetSystemDirectoryW(dir, MAX_PATH);
+    char *d = n && n < MAX_PATH ? utf8_of(dir) : NULL;
+    const int ok = d && join(out, cap, d, "curl.exe");
+    free(d);
+    if (ok) for (char *p = out; *p; p++) if (*p == '/') *p = '\\';
+    return ok && file_exists(out);
+#else
+    static const char *const places[] = {"/usr/bin/curl", "/bin/curl", "/usr/local/bin/curl", "/run/host/usr/bin/curl"};
+    for (size_t i = 0; i < sizeof places / sizeof places[0]; i++)
+        if (file_exists(places[i]) && access(places[i], X_OK) == 0) return snprintf(out, cap, "%s", places[i]) > 0;
+    return 0;
+#endif
+}
+/* Posts the payload file: the HTTP status (0 when there was no answer) and the answer's body in *body (malloc'd) */
+static int post_report(const Shown *s, const char *payload, char **body) {
+    char curl[PATH_MAX_UTF8], headers[PATH_MAX_UTF8], answer[PATH_MAX_UTF8], data[PATH_MAX_UTF8 + 1];
+    *body = NULL;
+    if (!find_curl(curl, sizeof curl) || !sending_path(s, ".headers.txt", headers, sizeof headers) ||
+        !sending_path(s, ".answer.txt", answer, sizeof answer))
+        return 0;
+    remove_utf8(headers), remove_utf8(answer);
+    snprintf(data, sizeof data, "@%s", payload);
+    /* (no redirect followed: the report goes to the address in the stamp and nowhere else; at most 30 s) */
+    const char *const args[] = {"--silent", "--show-error", "--max-time", "25", "--connect-timeout", "10", "--proto", "=https",
+                                "--header", "Content-Type: application/json", "--user-agent", "longshot-crash-report",
+                                "--data-binary", data, "--dump-header", headers, "--output", answer, s->reports};
+    const int ran = spawn_exe(curl, args, (int)(sizeof args / sizeof args[0]), 30000, NULL);
+    char *head = ran == 1 ? read_text(headers, 16 << 10, NULL) : NULL;
+    const int status = head ? hos_crash_http_status(head) : 0;
+    *body = ran == 1 ? read_text(answer, 16 << 10, NULL) : NULL;
+    free(head), remove_utf8(headers), remove_utf8(answer);
+    return status;
 }
 /* 1 when it was sent (Send is not offered again), 0 otherwise */
 static int send_report(const Shown *s) {
-    char payload[PATH_MAX_UTF8], shown[PATH_MAX_UTF8], answer[PATH_MAX_UTF8];
-    if (!sending_path(s, ".json", payload, sizeof payload) || !sending_path(s, ".txt", shown, sizeof shown) ||
-        !sending_path(s, ".answer.txt", answer, sizeof answer))
-        return 0;
+    char payload[PATH_MAX_UTF8];
     const char *const close[] = {"Close"};
-    remove_utf8(shown);
-    /* (the report as it would go, made by the launcher with the build's own crash_report.py; at most 30 s) */
-    const char *const make[] = {HOS_CRASH_PREVIEW_ARG, s->dir, s->record_name, payload, shown};
-    int code = 1;
-    const int made = spawn_exe(s->sender, make, 5, 30000, &code);
-    char *text = read_text(shown, 64 << 10, NULL);
-    if (made != 1 || code != 0 || !text || !text[0]) {
-        char m[1200];
+    Buf json = {0}, shown = {0};
+    const char *why = NULL;
+    if (!sending_path(s, ".json", payload, sizeof payload) || !build_report(s, &json, &shown, &why) ||
+        !write_text(payload, json.s, json.n)) {
+        char m[600];
         snprintf(m, sizeof m, "The report could not be made, so nothing was sent.\n\n%s",
-                 text && text[0] ? text : made == 0 ? "The Longshot Launcher could not be started."
-                                        : made == 2 ? "The Longshot Launcher took too long." : "The Longshot Launcher gave no reason.");
+                 why ? why : "It could not be saved in bug-reports.");
         box_serving("Longshot: send to the team", m, close, 1);
-        free(text), remove_utf8(payload), remove_utf8(shown);
+        free(json.s), free(shown.s);
         return 0;
     }
-    Buf m = {0};
-    put(&m, "This is what goes to the Longshot team, and nothing else (Show all of it: every line of it):\n\n");
-    put(&m, text);
-    free(text);
     const char *const ask[] = {"Send", "Show all of it", "Cancel"};
     int sent = 0;
     for (;;) {
-        const int hit = box_serving("Longshot: send to the team", m.s ? m.s : "", ask, 3);
+        const int hit = page_serving("Longshot: send to the team",
+                                     "This is what goes to the Longshot team, and nothing else. Show all of it opens the report as it "
+                                     "is sent, every line of it.",
+                                     shown.s ? shown.s : "", ask, 3);
         if (hit == 1) {
             open_thing(payload);
             continue;
         }
         if (hit != 0) break;
-        /* (sent by the launcher, the file shown as it is; crash_report.py's own timeouts end it first, at most 60 s here) */
-        const char *const go[] = {HOS_CRASH_SEND_ARG, s->dir, s->record_name, payload, answer};
-        remove_utf8(answer);
-        const int ran = spawn_exe(s->sender, go, 5, 60000, NULL);
-        char *said = ran == 1 ? read_text(answer, 16 << 10, NULL) : NULL;
-        char result[900], link[HOS_CRASH_LINK_MAX + 1];
-        sent = hos_crash_sent_text(result, sizeof result, ran == 2 ? "said: the Longshot Launcher took too long." : said, link,
-                                   sizeof link);
-        free(said);
+        char *body = NULL, result[700], link[HOS_CRASH_LINK_MAX + 1];
+        int again = 0;
+        const int status = post_report(s, payload, &body);
+        sent = hos_crash_answer(result, sizeof result, status, body, s->issue, link, sizeof link, &again);
+        free(body);
         if (sent) {
+            char path[PATH_MAX_UTF8], kept[HOS_CRASH_LINK_MAX + 64];
+            const int n = snprintf(kept, sizeof kept, "status: %d\nlink: %s\n", status, link);
+            if (sent_path(s, path, sizeof path, 1) && n > 0) write_text(path, kept, (size_t)n);
             const char *const done[] = {"Open it", "Done"};
             if (box_serving("Longshot: sent", result, link[0] ? done : done + 1, link[0] ? 2 : 1) == 0 && link[0])
                 open_thing(link);
             break;
         }
-        const char *const again[] = {"Try again", "Close"};
-        if (box_serving("Longshot: not sent", result, again, 2) != 0) break;
+        const char *const retry[] = {"Try again", "Close"};
+        if (box_serving("Longshot: not sent", result, again ? retry : retry + 1, again ? 2 : 1) != 0 || !again) break;
     }
-    free(m.s), remove_utf8(payload), remove_utf8(shown), remove_utf8(answer);
+    free(json.s), free(shown.s), remove_utf8(payload);
     return sent;
-}
-/* The window in the launcher (HOS_CRASH_WINDOW_ARG): 1 when it showed it and the player closed it, 0 to show the boxes here */
-static int window_in_launcher(const Shown *s) {
-    if (!s->sender[0]) return 0;
-    enum { WINDOW_CAP = 2 * PATH_MAX_UTF8 + HOS_CRASH_LINK_MAX + 512 };
-    Made *made = (Made *)calloc(1, sizeof *made);
-    char *text = (char *)malloc(WINDOW_CAP);
-    char folder[PATH_MAX_UTF8], pending[PATH_MAX_UTF8], path[PATH_MAX_UTF8], leaf[64], stamp[17];
-    int shown = 0;
-    if (made && text && make_report(s, made) && pending_of(s->dir, pending, sizeof pending)) {
-        log_folder(s, folder, sizeof folder);
-        const int send = hos_crash_send_offered(s->record_name, 1, s->record_name && sent_already(s));
-        const size_t n = hos_crash_window_text(text, WINDOW_CAP, s->verdict, s->stage, s->cause, s->record_name, send,
-                                               made->local, made->url, folder);
-        utc_now(stamp);
-        snprintf(leaf, sizeof leaf, "window-%s.txt", stamp);
-        if (n && join(path, sizeof path, pending, leaf) && write_text(path, text, n)) {
-            /* (no time limit: the launcher's window is the window, open as long as the player keeps it) */
-            const char *const args[] = {HOS_CRASH_WINDOW_ARG, s->dir, path};
-            /* (the boxes only when the launcher could not be started, or said it can't show its window (3: no display it can
-               use, a window.txt it can't read): once it ran, its window was the window, however it ended, so the player never
-               gets the same crash twice) */
-            int code = 0;
-            shown = spawn_exe(s->sender, args, 3, -1, &code) == 1 && code != HOS_CRASH_WINDOW_UNSHOWN;
-            remove_utf8(path);
-        }
-    }
-    if (made) free(made->text);
-    free(made), free(text);
-    return shown;
 }
 static void show(Shown *s) {
     char message[1400];
-    find_sender(s);
-    if (window_in_launcher(s)) return;
+    find_addresses(s);
     for (;;) {
-        /* (Report automatically first when it can be: a crash record, the launcher's sender=, not sent already) */
-        const int offered = hos_crash_send_offered(s->record_name, s->sender[0] != 0, s->record_name && sent_already(s));
+        /* (Report automatically first when it can be: a crash record, the addresses in the stamp, not sent already) */
+        const int offered = hos_crash_send_offered(s->record_name, s->reports[0] != 0, s->record_name && sent_already(s));
         hos_crash_message(message, sizeof message, s->verdict, s->stage, s->cause, offered);
         const char *const with_send[] = {"Report automatically", "Report manually", "Open the log folder", "Close"};
         const char *const *buttons = offered ? with_send : with_send + 1;
@@ -1380,6 +1617,7 @@ static int helper(const HosCrashArgs *a) {
            stopped with the game's scope (in a Flatpak) leaves it to the next start) */
         if (name[0] && !r.oom) ledger_add(a->dir, name, 0);
         show(&s);
+        window_close();
         if (name[0] && r.oom) ledger_add(a->dir, name, 0);
     } else if (name[0]) {
         ledger_add(a->dir, name, 0);   /* (an end that says nothing: never shown at a start either) */
@@ -1477,9 +1715,9 @@ static int spawn_exe(const char *exe_path, const char *const *args, int n, int w
     CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
     return r;
 #else
-    char *argv[8] = {(char *)(exe_path ? exe_path : "longshot")};
-    for (int i = 0; i < n && i < 6; i++) argv[i + 1] = (char *)args[i];
-    argv[n + 1 < 8 ? n + 1 : 7] = NULL;
+    char *argv[24] = {(char *)(exe_path ? exe_path : "longshot")};
+    for (int i = 0; i < n && i < 22; i++) argv[i + 1] = (char *)args[i];
+    argv[n + 1 < 24 ? n + 1 : 23] = NULL;
     /* (its output to nowhere: not the game's log, and not a launcher's pipe, which it would keep open after the game) */
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);

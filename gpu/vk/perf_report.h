@@ -42,7 +42,7 @@ inline const char* cause_name(int c) {
 }
 
 /// The "map" before the game is in one: the start-up screen preparing the shaders, then the intro, title and file select
-/// (nx2/crash_report.py names them the same)
+/// (the crash report names them the same: host/hos_crash_dialog.h)
 constexpr const char* kPreparingShaders = "Preparing shaders";
 constexpr const char* kTitleAndIntro = "Title and intro";
 

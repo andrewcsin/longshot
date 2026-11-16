@@ -9,10 +9,12 @@
 The steps, in order (--skip takes their names):
 
 - python:    Python 3.10 or newer, and requirements.txt's packages (offers pip install -r requirements.txt)
+- hooks:     the pre-commit and commit-msg hooks (mise run setup)
 - compiler:  on Windows llvm-mingw (LONGSHOT_MINGW, or an llvm-mingw folder in the clone); on Linux clang and lld
-- headers:   the Vulkan headers some checks compile against (system, LONGSHOT_VULKAN_HEADERS or a CPM cache); without
-             them those checks are skipped, not failed
-- signin:    the team's one sign-in (forge.py login: git.magicbean.dev, the team chat, test requests)
+- headers:   the Vulkan headers some checks compile against (mise run deps' _deps/, system, LONGSHOT_VULKAN_HEADERS or
+             a CPM cache); without them those checks are skipped, not failed
+- tooling:   MagicBeanDev/Tooling beside this checkout (scripts/tooling.py): forge.py, the team chat and the sign-in
+- signin:    the team's one sign-in (Tooling's forge.py login: git.magicbean.dev and the team chat)
 - fork:      your fork of Longshot and its remote forge-fork (forge.py fork)
 - graphify:  the code graph (graphify, PyPI's graphifyy, pinned below): installed with uv or pipx, built from the code
              only (no LLM), and kept current by git hooks. .graphifyignore keeps the game's files out; the graph,
@@ -34,8 +36,8 @@ GRAPHIFY = "graphifyy==0.9.101"   # (PyPI's name for graphify, Apache-2.0: the v
 MODULES = {"lz4": "lz4", "numpy": "numpy", "capstone": "capstone", "unicorn": "unicorn", "zstandard": "zstandard"}
 # (what .graphifyignore must keep out: the game's files, as .gitignore's first section lists them)
 NEVER_GRAPHED = ("work/", "gen/", "image/", "exefs/", "romfs/", "gamefile/", "*.bin", "*.keys", "*.nso", "*.nca",
-                 "*.nsp", "*.xci", "*.nup", "*.nsz", "*.xcz")
-STEPS = ("python", "compiler", "headers", "signin", "fork", "graphify", "checks")
+                 "*.nsp", "*.xci", "*.nup", "*.nsz", "*.xcz", "*.sav")
+STEPS = ("python", "hooks", "compiler", "headers", "tooling", "signin", "fork", "graphify", "checks")
 WINDOWS = os.name == "nt"
 
 
@@ -91,6 +93,21 @@ def python_step(s):
         s.missing.remove("python")
 
 
+def hooks_step(s):
+    hooks = git("rev-parse", "--git-path", "hooks")
+    hook = os.path.join(ROOT, hooks, "commit-msg") if hooks else ""
+    if hook and os.path.isfile(hook):
+        s.ok("hooks", "pre-commit and commit-msg hooks installed")
+        return
+    s.lack("hooks", "no commit-msg hook: run mise run setup once (CONTRIBUTING.md, Development setup)")
+    mise = shutil.which("mise")
+    if not mise:
+        s.say("", "", "mise is not installed: https://mise.jdx.dev, then mise run setup")
+        return
+    if s.ask("Install the hooks (mise run setup)?") and s.run([mise, "run", "setup"]):
+        s.missing.remove("hooks")
+
+
 def compiler_step(s):
     if WINDOWS:
         found = os.environ.get("LONGSHOT_MINGW") or (os.path.join(ROOT, "llvm-mingw")
@@ -111,28 +128,59 @@ def compiler_step(s):
 
 def headers_step(s):
     flat = [os.environ.get("LONGSHOT_VULKAN_HEADERS", "")] + ([] if WINDOWS else ["/usr/include", "/usr/local/include"])
+    flat.insert(0, os.path.join(ROOT, "_deps", "vulkan-headers", "include"))   # (mise run deps)
     caches = [os.environ.get("RX_CPM", ""), os.path.join(ROOT, "cpm")]   # (a CPM cache keeps them a few folders down)
     for p in filter(None, flat + caches):
         if os.path.isfile(os.path.join(p, "vulkan", "vulkan.h")) or \
                 (p in caches and glob.glob(os.path.join(p, "**", "vulkan", "vulkan.h"), recursive=True)):
             s.ok("headers", "Vulkan headers under %s" % p)
             return
-    s.lack("headers", "no Vulkan headers found: the checks that compile against them are skipped (RX_CPM, or your "
-                      "distribution's vulkan headers package)", required=False)
+    s.lack("headers", "no Vulkan headers found: the checks that compile against them are skipped (mise run deps on "
+                      "Linux, RX_CPM, or your distribution's vulkan headers package)", required=False)
+
+
+def tooling():
+    """Tooling's folder (scripts/tooling.py), or None"""
+    spec = importlib.util.spec_from_file_location("tooling", os.path.join(ROOT, "scripts", "tooling.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.folder()
+
+
+def tooling_step(s):
+    found = tooling()
+    if found:
+        s.ok("tooling", "MagicBeanDev/Tooling at %s (keep it current: git -C %s pull --ff-only)" % (found, found))
+        return
+    target = os.path.join(os.path.dirname(ROOT), "Tooling")
+    s.lack("tooling", "MagicBeanDev/Tooling is not beside this checkout: forge.py, the team chat and the sign-in "
+                      "live there")
+    if s.ask("Clone it (git clone https://git.magicbean.dev/MagicBeanDev/Tooling.git %s)?" % target) and \
+            s.run(["git", "clone", "https://git.magicbean.dev/MagicBeanDev/Tooling.git", target]):
+        s.missing.remove("tooling")
+
+
+def forge_cmd(*args):
+    found = tooling()
+    script = os.path.join(found, "scripts", "forge.py") if found else os.path.join("scripts", "forge.py")
+    return [sys.executable, "-I", script, *args]
 
 
 def forge(*args, **kw):
-    return subprocess.run([sys.executable, "-I", os.path.join("scripts", "forge.py"), *args], cwd=ROOT, **kw)
+    return subprocess.run(forge_cmd(*args), cwd=ROOT, **kw)
 
 
 def signin_step(s):
+    if not tooling():
+        s.lack("signin", "needs MagicBeanDev/Tooling (the tooling step) first")
+        return
     r = forge("whoami", capture_output=True, text=True)
     if r.returncode == 0 and r.stdout.strip():
         s.ok("signin", "signed in to git.magicbean.dev as %s" % r.stdout.strip().splitlines()[-1])
         return
-    s.lack("signin", "not signed in: one sign-in with Discord for git.magicbean.dev, the team chat and test requests")
-    if s.ask("Sign in now (python -I scripts/forge.py login: it prints a link to open)?") and \
-            s.run([sys.executable, "-I", os.path.join("scripts", "forge.py"), "login"]):
+    s.lack("signin", "not signed in: one sign-in with Discord for git.magicbean.dev and the team chat")
+    if s.ask("Sign in now (python -I ../Tooling/scripts/forge.py login: it prints a link to open)?") and \
+            s.run(forge_cmd("login")):
         s.missing.remove("signin")
 
 
@@ -142,8 +190,8 @@ def fork_step(s):
         s.ok("fork", "your fork: forge-fork = %s" % url)
         return
     s.lack("fork", "no forge-fork remote: your fork is where your branches go", required=False)
-    if s.ask("Make your fork and its remote (python -I scripts/forge.py fork)?") and \
-            s.run([sys.executable, "-I", os.path.join("scripts", "forge.py"), "fork"]):
+    if tooling() and s.ask("Make your fork and its remote (python -I ../Tooling/scripts/forge.py fork)?") and \
+            s.run(forge_cmd("fork")):
         s.notes.remove("fork")
 
 
@@ -230,8 +278,8 @@ def main(argv=None):
     if skip - set(STEPS):
         p.error("unknown steps: %s (the steps: %s)" % (", ".join(sorted(skip - set(STEPS))), ", ".join(STEPS)))
     s = Setup(a.check, a.yes)
-    for step, fn in (("python", python_step), ("compiler", compiler_step), ("headers", headers_step),
-                     ("signin", signin_step), ("fork", fork_step), ("graphify", graphify_step),
+    for step, fn in (("python", python_step), ("hooks", hooks_step), ("compiler", compiler_step),
+                     ("headers", headers_step), ("tooling", tooling_step), ("signin", signin_step), ("fork", fork_step), ("graphify", graphify_step),
                      ("checks", checks_step)):
         if step in skip:
             s.say("", step, "skipped")
@@ -242,7 +290,7 @@ def main(argv=None):
         print("Still to do: %s (docs/dev-starter.md)." % ", ".join(s.missing))
     else:
         print("Ready. Next: pick work (docs/worklist.md), test a change against a base (scripts/dev_packs.py), and "
-              "open a PR (python -I scripts/forge.py pr create). docs/dev-starter.md has the rest.")
+              "open a PR (python -I ../Tooling/scripts/forge.py pr create). docs/dev-starter.md has the rest.")
     return 1 if s.missing else 0
 
 

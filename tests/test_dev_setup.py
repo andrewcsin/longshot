@@ -28,12 +28,13 @@ def lines(name):
 
 
 def game_section():
-    """.gitignore's patterns under its "never commit the game" heading, up to the next heading"""
+    """.gitignore's patterns under its "never commit the game" heading, up to the next heading (a `!` line puts a file
+    back for git, such as the scrubbed saves in assets/, and is not a pattern to leave out)"""
     out, inside = [], False
     for l in lines(".gitignore"):
         if l.startswith("# ----"):
             inside = "never commit the game" in l
-        elif inside and l and not l.startswith("#"):
+        elif inside and l and not l.startswith(("#", "!")):
             out.append(l)
     return out
 
@@ -86,6 +87,21 @@ class Steps(unittest.TestCase):
         finally:
             builtins.input = saved
         self.assertEqual(asked, [], "--check or --yes asked a question")
+
+    def test_check_never_clones_tooling(self):
+        ran = []
+        folder, run = dev_setup.tooling, dev_setup.Setup.run
+        try:
+            dev_setup.tooling = lambda: None
+            dev_setup.Setup.run = lambda self, args, **kw: ran.append(args) or True
+            s = dev_setup.Setup(check=True, yes=False)
+            _, out = self.quiet(dev_setup.tooling_step, s)
+            self.quiet(dev_setup.signin_step, s)
+        finally:
+            dev_setup.tooling, dev_setup.Setup.run = folder, run
+        self.assertIn("tooling", s.missing)
+        self.assertIn("Tooling", out)
+        self.assertEqual(ran, [], "--check cloned Tooling or signed in")
 
     def test_unknown_step(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:

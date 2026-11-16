@@ -19,10 +19,12 @@ leaves steps out. Run it again at any time: what is done shows `ok`.
 | Step | What it checks | Where the detail is |
 |---|---|---|
 | `python` | Python 3.10+ and `requirements.txt`'s packages | [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup) |
+| `hooks` | the pre-commit and commit-msg hooks (`mise run setup`) | [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup) |
 | `compiler` | llvm-mingw on Windows, clang and lld on Linux | [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup) |
-| `headers` | the Vulkan headers some checks compile against (skipped without them, not failed) | [development.md](development.md#use) |
-| `signin` | the team's one sign-in with Discord: git.magicbean.dev, the team chat and test requests | [forge.md](forge.md) |
-| `fork` | your fork and its remote `forge-fork`, where your branches go | [forge.md](forge.md#set-up-pushing) |
+| `headers` | the Vulkan headers some checks compile against (`mise run deps` on Linux; skipped without them, not failed) | [development.md](development.md#use) |
+| `tooling` | [MagicBeanDev/Tooling](https://git.magicbean.dev/MagicBeanDev/Tooling) cloned beside this checkout: `forge.py`, the team chat and the sign-in | [AGENTS.md](../AGENTS.md#first-the-teams-tooling) |
+| `signin` | the team's one sign-in with Discord: git.magicbean.dev and the team chat | [Tooling's forge.md](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/docs/forge.md) |
+| `fork` | your fork and its remote `forge-fork`, where your branches go | [Tooling's forge.md](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/docs/forge.md#set-up-pushing) |
 | `graphify` | the code graph (below) | this page |
 | `checks` | `python -I -B tests/run_all.py`, the game-free checks | [AGENTS.md](../AGENTS.md#make-the-change) |
 
@@ -64,9 +66,9 @@ the graph in a browser.
 
 - The open work, scored and sorted, is in [worklist.md](worklist.md): take from the top what fits your hardware.
   How to weigh it is in [workflow.md](workflow.md).
-- **Read before claiming** (`python -I scripts/team_chat.py read`) so two people don't fix the same thing, then post
-  the claim. The team chat is the Matrix room `#agent-updates:magicbean.dev`, mirrored to Discord `#dev-agents`
-  ([AGENTS.md](../AGENTS.md#team-chat)).
+- **Read before claiming** (`python -I ../Tooling/scripts/team_chat.py read`) so two people don't fix the same thing,
+  then post the claim. The team chat is the Matrix room `#agent-updates:magicbean.dev`, mirrored to Discord
+  `#dev-agents` ([the team-updates skill](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/team-updates/SKILL.md)).
 
 ## 4. Make the change, and test it against a base
 
@@ -75,31 +77,29 @@ the graph in a browser.
 - **Test in the game without a new full build:** `scripts/dev_packs.py` builds `main` once as a base, then each change
   as a small pack over it, in seconds for a renderer change
   ([development.md](development.md#testing-a-change-against-a-base)). Bases, packs and runtimes are built from the
-  game: they never leave your PC.
+  game: they never leave your PC. Builds and game runs go through the PC's job queue
+  ([development.md](development.md#sharing-a-pc-the-job-queue)) when others share it.
 
 ## 5. Open the pull request
 
 ```
 git push forge-fork <branch>
-python -I scripts/forge.py pr create <branch> --title "fix(vk): ..." --body-file <file>    opens as work in progress
-python -I scripts/forge.py pr ready <n>                                                  once tested and measured
+python -I ../Tooling/scripts/forge.py pr create <branch> --title "fix(vk): ..." --body-file <file>    opens as WIP
+python -I ../Tooling/scripts/forge.py pr ready <n>                                          once tested and measured
 ```
 
 The title is a Conventional Commit, the description follows the template and opens with why the PR is needed, and a
-PR stays work in progress until it is tested and measured ([forge.md](forge.md), [CONTRIBUTING.md](../CONTRIBUTING.md#commits-and-pull-requests)).
+PR stays work in progress until it is tested and measured ([Tooling's forge.md](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/docs/forge.md),
+[CONTRIBUTING.md](../CONTRIBUTING.md#commits-and-pull-requests)).
 
-## 6. Testing on hardware you don't have, and for others
+## 6. Testing on hardware you don't have
 
-- **Ask:** a PR that needs a run on another GPU maker, OS, VRAM size or a Steam Deck gets a test request:
-  `python -I scripts/test_requests.py request --pr <n> --summary "..." --needs "..."`, or `/request-testing` in Claude
-  Code.
-- **Help:** `python -I scripts/test_requests.py list` shows the open requests your PC could take; `/testing` in Claude
-  Code claims one, builds the PR, walks you through the test and posts the results on the PR.
-
-The whole flow, by hand or with an agent: [test-requests.md](test-requests.md).
+A PR that needs a run on another GPU maker, OS, VRAM size or a Steam Deck asks the Test Farm on the pull request:
+`@Beanstalk <what to test, in words>` (a BigBean approves it). How it works:
+[Beanstalk's How it works](https://beanstalk.magicbean.dev/how).
 
 ## With an AI agent
 
-Cursor and Claude Code read [AGENTS.md](../AGENTS.md) and the skills in `.claude/skills/` (`/testing`,
-`/request-testing`, `/team-updates`). With the code graph built, an agent can use `graphify query`, `explain`, `path`
-and `affected` to find its way before it reads widely.
+Cursor and Claude Code read [AGENTS.md](../AGENTS.md), Longshot's skills in `.claude/skills/` (prior-work,
+fix-with-test, measure) and the team's in Tooling (the Claude Code plugin `magicbean`). With the code graph built, an
+agent can use `graphify query`, `explain`, `path` and `affected` to find its way before it reads widely.

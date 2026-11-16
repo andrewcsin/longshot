@@ -16,6 +16,7 @@ gamefile/
 *.xci
 *.nup
 *.nsz
+*.sav
 *.xcz
 
 # ---- build output, toolchains and SDKs kept in the clone ----

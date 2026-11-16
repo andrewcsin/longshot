@@ -18,10 +18,10 @@ namespace gpu_clock {
 /// STANDARD a fixed middle clock (1100 MHz on the Deck), PEAK the profile's peak (1300 MHz on the Deck)
 enum Pstate : unsigned { NONE = 0, STANDARD = 1, PEAK = 4 };
 
-/// The Steam Deck's APU, LCD (Custom GPU 0405) or OLED (Custom GPU 0932), or SteamOS's own flag (SteamDeck=1): as
-/// vk_main.cpp auto_profile's hw.handheld
-inline bool steam_deck(const char* device_name, const char* steamdeck_env) {
-    return (steamdeck_env && !strcmp(steamdeck_env, "1")) ||
+/// The Steam Deck's APU, LCD (Custom GPU 0405) or OLED (Custom GPU 0932), or Steam's flag (SteamDeck=1) on an integrated GPU:
+/// as vk_main.cpp auto_profile's hw.handheld (Steam sets the flag in Gaming Mode on desktops with a discrete card too)
+inline bool steam_deck(const char* device_name, const char* steamdeck_env, bool integrated) {
+    return (steamdeck_env && !strcmp(steamdeck_env, "1") && integrated) ||
            (device_name && (strstr(device_name, "Custom GPU 0405") || strstr(device_name, "Custom GPU 0932")));
 }
 
@@ -36,20 +36,27 @@ struct Choice {
     const char* why = "";
 };
 
-/// RX_VK_GPU_CLOCK=0 (or off): the driver's own clocks. peak or standard: that state on any AMD GPU, whatever its level
-/// (asked by name: what to measure elsewhere). Unset: the peak on the Steam Deck's APU while its level is auto, so that a level
-/// someone chose (manual, a profile) stays theirs; elsewhere the driver's own, where it was not measured
+/// Whether RX_VK_GPU_CLOCK asks for anything: unset, empty, 0 or off do not (the clocks stay the driver's, nothing is read)
+inline bool asked(const char* env) {
+    return env && *env && strcmp(env, "0") && strcmp(env, "off");
+}
+
+/// Off unless asked for: it raises the handheld's power draw, so the default is left to measurement on more Decks.
+/// RX_VK_GPU_CLOCK=1: the peak on the Steam Deck's APU while its level is auto, so that a level someone chose (manual, a
+/// profile) stays theirs; elsewhere the driver's own, where it was not measured. peak or standard: that state on any AMD GPU,
+/// whatever its level (asked by name: what to measure elsewhere). Unset, 0 or off: the driver's own clocks
 inline Choice choose(const Facts& f) {
     const char* e = f.env && *f.env ? f.env : nullptr;
-    if (e && (!strcmp(e, "0") || !strcmp(e, "off"))) return {NONE, "RX_VK_GPU_CLOCK=0"};
+    if (!e) return {NONE, "off by default (RX_VK_GPU_CLOCK=1 holds the peak on the Steam Deck)"};
+    if (!asked(e)) return {NONE, "RX_VK_GPU_CLOCK=0"};
     if (!f.amd) return {NONE, "not an AMD GPU"};
-    if (e && !strcmp(e, "peak")) return {PEAK, "RX_VK_GPU_CLOCK=peak"};
-    if (e && !strcmp(e, "standard")) return {STANDARD, "RX_VK_GPU_CLOCK=standard"};
-    if (e) return {NONE, "RX_VK_GPU_CLOCK is not 0, peak or standard"};
+    if (!strcmp(e, "peak")) return {PEAK, "RX_VK_GPU_CLOCK=peak"};
+    if (!strcmp(e, "standard")) return {STANDARD, "RX_VK_GPU_CLOCK=standard"};
+    if (strcmp(e, "1")) return {NONE, "RX_VK_GPU_CLOCK is not 0, 1, peak or standard"};
     if (!f.deck) return {NONE, "measured on the Steam Deck only (RX_VK_GPU_CLOCK=peak asks for it here)"};
     if (!f.level) return {NONE, "the GPU's power level could not be read"};
     if (strcmp(f.level, "auto")) return {NONE, "the GPU's power level was chosen (not auto): it stays"};
-    return {PEAK, "the Steam Deck's APU"};
+    return {PEAK, "RX_VK_GPU_CLOCK=1 on the Steam Deck's APU"};
 }
 
 /// The state's name for the log

@@ -28,15 +28,25 @@ static void expect(bool ok, const char* what) {
 
 int main() {
     using namespace gpu_clock;
-    expect(steam_deck("AMD Custom GPU 0405 (RADV VANGOGH)", nullptr), "the Deck LCD by its name");
-    expect(steam_deck("AMD Custom GPU 0932 (RADV VANGOGH)", nullptr), "the Deck OLED by its name");
-    expect(steam_deck("AMD Radeon 780M (RADV PHOENIX)", "1"), "SteamOS's SteamDeck=1");
-    expect(!steam_deck("AMD Radeon 780M (RADV PHOENIX)", "0") && !steam_deck("AMD Radeon 780M (RADV PHOENIX)", nullptr),
+    expect(steam_deck("AMD Custom GPU 0405 (RADV VANGOGH)", nullptr, true), "the Deck LCD by its name");
+    expect(steam_deck("AMD Custom GPU 0932 (RADV VANGOGH)", nullptr, true), "the Deck OLED by its name");
+    expect(steam_deck("AMD Radeon 780M (RADV PHOENIX)", "1", true), "SteamOS's SteamDeck=1");
+    expect(!steam_deck("AMD Radeon 780M (RADV PHOENIX)", "0", true) && !steam_deck("AMD Radeon 780M (RADV PHOENIX)", nullptr, true),
            "another APU is not the Deck");
+    expect(!steam_deck("AMD Radeon RX 7900 XTX (RADV NAVI31)", "1", false),
+           "Steam's SteamDeck=1 on a discrete card (Gaming Mode on a desktop) is not the Deck");
+
+    Facts unset;
+    unset.amd = true, unset.deck = true, unset.level = "auto";
+    expect(choose(unset).pstate == NONE, "unset: off by default, on the Deck too");
+    unset.env = "";
+    expect(choose(unset).pstate == NONE, "an empty RX_VK_GPU_CLOCK is unset: off");
+    expect(!asked(nullptr) && !asked("") && !asked("0") && !asked("off") && asked("1") && asked("peak"),
+           "asked: only a value other than 0 or off");
 
     Facts deck;
-    deck.amd = true, deck.deck = true, deck.level = "auto";
-    expect(choose(deck).pstate == PEAK, "the Deck, its level auto: the peak");
+    deck.amd = true, deck.deck = true, deck.level = "auto", deck.env = "1";
+    expect(choose(deck).pstate == PEAK, "RX_VK_GPU_CLOCK=1, the Deck, its level auto: the peak");
 
     Facts chosen = deck;
     for (const char* level : {"manual", "high", "low", "profile_standard", "profile_peak", "profile_min_sclk"}) {
@@ -47,8 +57,8 @@ int main() {
     expect(choose(chosen).pstate == NONE, "the Deck, its level unread: left alone");
 
     Facts apu;
-    apu.amd = true, apu.level = "auto";
-    expect(choose(apu).pstate == NONE, "another AMD GPU: not measured, left to the driver");
+    apu.amd = true, apu.level = "auto", apu.env = "1";
+    expect(choose(apu).pstate == NONE, "RX_VK_GPU_CLOCK=1 on another AMD GPU: not measured, left to the driver");
 
     Facts off = deck;
     for (const char* e : {"0", "off"}) {
@@ -64,10 +74,9 @@ int main() {
     asked.level = "manual", asked.env = "peak";
     expect(choose(asked).pstate == PEAK, "asked by name: whatever the level");
     asked.env = "1";
+    expect(choose(asked).pstate == NONE, "RX_VK_GPU_CLOCK=1 with a level someone chose: left alone");
+    asked.env = "yes";
     expect(choose(asked).pstate == NONE, "a value it does not know: the driver's own");
-    Facts empty = deck;
-    empty.env = "";
-    expect(choose(empty).pstate == PEAK, "an empty RX_VK_GPU_CLOCK is unset");
 
     Facts nvidia;
     nvidia.deck = false, nvidia.level = "auto", nvidia.env = "peak";

@@ -58,7 +58,12 @@ def check_source():
     after = after[after.index("}") + 1:]
     if "close(fd)" in after:
         raise SystemExit("gpu_clock_device_created: the render node's file must stay open once the state is held")
-    need("docs/development.md", (ROOT / "docs/development.md").read_text(encoding="utf-8"), ["`RX_VK_GPU_CLOCK=0`"])
+    # (off by default: nothing is opened or read unless RX_VK_GPU_CLOCK asks for it)
+    if not held.index("gpu_clock::asked(f.env)") < held.index("vkGetPhysicalDeviceProperties2("):
+        raise SystemExit("gpu_clock_device_created: unset, RX_VK_GPU_CLOCK must return before anything is asked or read")
+    need("gpu_clock_device_created", held, ["VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU"])
+    need("auto_profile", profile, ["hw.integrated"])
+    need("docs/development.md", (ROOT / "docs/development.md").read_text(encoding="utf-8"), ["`RX_VK_GPU_CLOCK=1`"])
 
 
 def main():

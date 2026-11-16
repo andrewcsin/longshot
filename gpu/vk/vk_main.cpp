@@ -703,8 +703,8 @@ bool create_device() {
     coopmat_init();
     reflex_device_created();
     antilag_device_created();
-    // (longshot: the Steam Deck's GPU held at amdgpu's peak power state while the game runs, gpu_clock.h; the device's render
-    // node from VK_EXT_physical_device_drm, which needs no enabling to be asked)
+    // (longshot: with RX_VK_GPU_CLOCK=1 the Steam Deck's GPU held at amdgpu's peak power state while the game runs, gpu_clock.h;
+    // the device's render node from VK_EXT_physical_device_drm, which needs no enabling to be asked)
     gpu_clock_device_created(has_extension(exts, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME));
     if (dev.push_descriptor) {
         VkPhysicalDevicePushDescriptorPropertiesKHR pp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};

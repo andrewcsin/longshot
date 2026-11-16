@@ -79,7 +79,7 @@ def compile_fixture(cc, folder, mutated=False):
         if r.returncode == 0:
             r = run([cc, "-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror"] + include +
                     [str(ROOT / "tests" / "coop_version_test.c"), str(ROOT / "host" / "coop_net.c"), str(ROOT / "host" / "coop_relay.c"),
-                     str(ROOT / "host" / "coop_portmap.c"), str(ROOT / "host" / "coop_proto.c"), str(mono), "-o", str(exe)] + extra + libs)
+                     str(ROOT / "host" / "coop_portmap.c"), str(ROOT / "host" / "coop_upnp.c"), str(ROOT / "host" / "coop_proto.c"), str(mono), "-o", str(exe)] + extra + libs)
         if r.returncode == 0:
             print("compiled%s" % (" with " + " ".join(extra) if extra else ""))
             return exe

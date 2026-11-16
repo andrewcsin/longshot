@@ -26,6 +26,10 @@ void hos_log(const char *fmt, ...) {
 int hos_ini_option(const char *key, int otherwise) { (void)key; return otherwise; }
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
+int hos_prompts_merge_sizes(const char *mod, const char *ours, char *out, size_t cap, int *raised, char *why, size_t why_cap) {   /* prompts.c's merge of a mod's size table (mods.c asks it): not under test here, it cannot merge */
+    (void)mod; (void)ours; (void)out; (void)cap; (void)raised; (void)why; (void)why_cap;
+    return 0;
+}
 
 static CoopMods got;
 static volatile int have;

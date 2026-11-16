@@ -1833,6 +1833,28 @@ bool xfb_patch(std::vector<uint32_t>& w) {
 
 /// The asked programs' vertex stages read from the program cache, patched and made modules: on a thread of its own (the cache
 /// is read whole). A program not kept yet is asked again 180 frames on
+/// RX_VK_RT_XFB: 0 (the default) no capture; 1 the capture; 2 a test that makes the capturing vertex stages' SPIR-V and
+/// writes it, before and after the patch, into RX_VK_RT_XFB_DUMP (a folder; else the log names them only), and never makes
+/// a module of it or draws with it: for spirv-val, without the draws that lost the device (11-16)
+int xfb_mode() {
+    static const int m = env_int("RX_VK_RT_XFB", 0);
+    return m;
+}
+void xfb_dump(uint64_t id, const char* source, const std::vector<uint32_t>& before, const std::vector<uint32_t>& after) {
+    static std::atomic<int> told{0};
+    const char* dir = getenv("RX_VK_RT_XFB_DUMP");
+    if (dir && *dir) {
+        char path[1024];
+        snprintf(path, sizeof path, "%s/xfb-%016llx-in.spv", dir, (unsigned long long)id);
+        if (FILE* f = fopen(path, "wb")) fwrite(before.data(), 4, before.size(), f), fclose(f);
+        snprintf(path, sizeof path, "%s/xfb-%016llx-out.spv", dir, (unsigned long long)id);
+        if (FILE* f = fopen(path, "wb")) fwrite(after.data(), 4, after.size(), f), fclose(f);
+    }
+    if (told++ < 64)
+        logf("vk: rt scene: RX_VK_RT_XFB=2: the capturing vertex stage of program id %016llx (%s) written, %zu words before, %zu after%s",
+             (unsigned long long)id, source, before.size(), after.size(), dir && *dir ? "" : " (no RX_VK_RT_XFB_DUMP: not written)");
+}
+
 void xfb_scan(State& S) {
     std::thread([&S] {
         std::unordered_set<uint64_t> want;
@@ -1858,6 +1880,11 @@ void xfb_scan(State& S) {
                 std::vector<uint32_t> spv = st.second;
                 if (!xfb_patch(spv)) {
                     stopped("its vertex stage's position was not found in the SPIR-V");
+                    break;
+                }
+                if (xfb_mode() == 2) {   // (the test: written, never made)
+                    xfb_dump(id, "from the cache file", st.second, spv);
+                    stopped("written for the test (RX_VK_RT_XFB=2), not made");
                     break;
                 }
                 VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -1919,7 +1946,7 @@ void log_candidate(const NvnState& s, const Program& p, const DrawArgs& d, Reaso
 bool xfb_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame) {
     // (off by default since 11-16: the device was lost in the Market on the run's first capture of two particle draws; until
     // the cause is found and fixed, RX_VK_RT_XFB=1 turns it on to test)
-    static const bool on = env_int("RX_VK_RT_XFB", 0) != 0;
+    static const bool on = xfb_mode() != 0;
     if (!on || !xfb_ok || d.mesh || !d.indexed || d.indirect || d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d.count < 3 ||
         d.instances < 1 || d.instances > 4096 || (uint64_t)d.count * (uint64_t)d.instances > 300000)
         return false;
@@ -2269,7 +2296,7 @@ void scene_device_extensions(std::vector<const char*>& want, const std::vector<V
                 omm_asked = true;
                 break;
             }
-    if (env_int("RX_VK_RT_XFB", 0) != 0)
+    if (xfb_mode() != 0)
         for (const auto& e : all)
             if (!strcmp(e.extensionName, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) {
                 bool listed = false;
@@ -3896,6 +3923,12 @@ VkShaderModule scene_xfb_module(const Program& p) {
     if (const auto fresh = S.xfb_fresh.find(id); fresh != S.xfb_fresh.end()) {   // (translated in this run: made here, at once)
         std::vector<uint32_t> spv = std::move(fresh->second);
         S.xfb_fresh.erase(fresh);
+        if (xfb_mode() == 2) {   // (the test: written, never made nor drawn with)
+            const std::vector<uint32_t> before = spv;
+            if (xfb_patch(spv)) xfb_dump(id, "translated in this run", before, spv);
+            m.retry = frame + 100000;
+            return VK_NULL_HANDLE;
+        }
         if (xfb_patch(spv)) {
             VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
             mi.codeSize = spv.size() * 4, mi.pCode = spv.data();

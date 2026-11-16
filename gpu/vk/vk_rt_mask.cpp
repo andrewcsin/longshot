@@ -249,7 +249,10 @@ struct State {
     int upload_at = 0;
     // (the sun gate: the frame's sunlight with the game's own shadow and with the traced one, summed by rt_ao_apply.comp into
     // a buffer the CPU reads a frame later; what share the traced one keeps, smoothed; how much of it is let in)
-    Upload sums;
+    // (sums_dev in device memory takes the shader's atomics and is copied into sums, in cached host memory, once a frame:
+    // the atomics went into host memory over the bus before, 3 from every 8 x 8 group: 3.9-15.7 ms of the filter's span at
+    // 4K DLAA on an RTX 5090, 0.3 ms with the sun's channel off, and the 28.5 / 45 ms frames of the A/B)
+    Upload sums, sums_dev;
     float sun_kept = 1.0f, sun_gate = 1.0f;
     bool sun_on = true;
     int sun_past = 0;             // (frames in a row the reading asked for the other side)
@@ -852,6 +855,9 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
     if (!k.sums.buffer && !create_buffer_cached(16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                                 k.sums.buffer, k.sums.memory, &k.sums.map))
         return k.sums = {}, not_now("no memory for its sums");
+    if (!k.sums_dev.buffer && !create_buffer(16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                             false, k.sums_dev.buffer, k.sums_dev.memory, nullptr, false))
+        return k.sums_dev = {}, not_now("no memory for its sums");
     if (bits & kShadow) {
         invalidate_mapped(k.sums.memory, 16);
         uint32_t sum[4];
@@ -902,7 +908,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
                  sum[2] ? sum[0] / 2.55f / (float)sum[2] : 0.0f, sum[2] ? sum[1] / 2.55f / (float)sum[2] : 0.0f, cut ? ", a cut" : "", v.sun[0], v.sun[1], v.sun[2]);
             k.sun_told = k.sun_on ? 2 : 0, k.sun_told_frame = now;
         }
-        vkCmdFillBuffer(cmd, k.sums.buffer, 0, 16, 0);
+        vkCmdFillBuffer(cmd, k.sums_dev.buffer, 0, 16, 0);
     }
     q.mode[3] = (int)(k.sun_gate * 256.0f + 0.5f);
     flush_mapped(up.memory, sizeof(Params));
@@ -941,7 +947,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
             Bind b;
             b.params(up.buffer), b.sampled(i == 0 ? P.hist[nxt].view : P.tmp[(i - 1) & 1].view), b.sampled(P.nrm.view);
             b.stored(P.tmp[i & 1].view), b.stored(k.mask_view), b.sampled(P.cur.view);
-            b.stored_buffer(k.sums.buffer, 16);
+            b.stored_buffer(k.sums_dev.buffer, 16);
             const int32_t pc[2] = {steps ? 1 << i : 0, i == std::max(steps, 1) - 1 && !early ? 1 : 0};
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.apply.layout, 0, b.n, b.w);
             vkCmdPushConstants(cmd, k.apply.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
@@ -967,6 +973,20 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
     // (what bind_descriptors remembers pushing is not what is bound now: the next dispatch pushes all again; mask_stabilize)
     descriptors_disturbed();
     full_barrier(cmd, "rt mask");   // (before the lighting draws sample the mask)
+    if (bits & kShadow) {   // (the sun gate's sums to where the CPU reads them, a frame later: k.sums_dev)
+        const VkBufferCopy region{0, 0, 16};
+        vkCmdCopyBuffer(cmd, k.sums_dev.buffer, k.sums.buffer, 1, &region);
+        // (its own barrier: full_barrier leaves one out with nothing drawn since the last. The next frame's fill of sums_dev
+        // waits for this copy's read, and the CPU's read of sums for its write)
+        VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_HOST_READ_BIT;
+        VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        di.memoryBarrierCount = 1, di.pMemoryBarriers = &mb;
+        vkCmdPipelineBarrier2(cmd, &di);
+    }
     if (dump_on() && !early) dump_image(cmd, mask, level, layer, "rt-mask after");
 }
 

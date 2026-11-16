@@ -97,8 +97,12 @@ int main(int argc, char **argv) {
                              "https://example.invalid/issues/new/choose");
         printf("%s\n", out);
     } else if (!strcmp(cmd, "quote")) {
-        char out[512];
-        const size_t n = hos_crash_quote_arg(out, (size_t)atoi(argv[2]), argv[3]);
+        char out[512], arg[512] = {0};   /* (the argument comes as hex: Windows hands a narrow argv over in the ANSI code page) */
+        for (size_t i = 0; argv[3][2 * i] && argv[3][2 * i + 1] && i + 1 < sizeof arg; i++) {
+            const char pair[3] = {argv[3][2 * i], argv[3][2 * i + 1], 0};
+            arg[i] = (char)strtol(pair, NULL, 16);
+        }
+        const size_t n = hos_crash_quote_arg(out, (size_t)atoi(argv[2]), arg);
         printf("%s\n", n ? out : "<none>");
     } else if (!strcmp(cmd, "log")) {
         HosCrashLog f;
@@ -466,9 +470,9 @@ def logic_checks(exe, menu, tmp, form):
     print("PASS: the clipboard tools in turn; the box after Report never says copied when nothing took it")
     # Windows' quoting, read back by CommandLineToArgvW's rules
     for arg in ("C:\\Games\\Longshot", "C:\\Games\\Long shot\\", 'a"b', "x\\\\", "x\\\"y", "", "ゲーム Zélda 🎮", "--crash-watch"):
-        quoted = run(exe, "quote", 500, arg)[:-1]
+        quoted = run(exe, "quote", 500, arg.encode("utf-8").hex())[:-1]   # (as hex: a narrow argv on Windows is ANSI)
         assert argv_of("prog " + quoted)[1:] == [arg], (arg, quoted)
-    assert run(exe, "quote", 4, "long").strip() == "<none>", "a quoted argument that does not fit is refused, not cut"
+    assert run(exe, "quote", 4, b"long".hex()).strip() == "<none>", "a quoted argument that does not fit is refused, not cut"
     print("PASS: a quoted argument comes back whole through CommandLineToArgvW's rules")
     # record names and times
     assert run(exe, "recname", "crash-20261114T101112Z.txt").split() == ["1", "20261114T101112Z"]
@@ -543,7 +547,9 @@ def logic_checks(exe, menu, tmp, form):
         lines = ["Longshot %s record 1" % kind, "version: v3.1.0", "run_id: " + RUN, "when: 20261114T101112Z"]
         lines += ["%s: %s" % kv for kv in values.items()] + ["record_complete: yes"]
         path = tmp / ("record-%d.txt" % len(list(tmp.glob("record-*.txt"))))
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        # (LF, as the game writes its records, with WriteFile: Windows' text mode ended each line with CR LF, and the reader
+        # took no such file for a record)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
         return path
 
     def log(*lines):

@@ -602,6 +602,18 @@ def logic_checks(exe, menu, tmp, form):
     assert verdict(crash, no_vulkan)[:2] == (CRASH, VULKAN), "a crash after Vulkan did not start: Vulkan"
     assert verdict(crash, log("[hos host] mem: Windows is out of memory (RAM and page file)"))[1] == MEMORY
     assert verdict(record("crash", reason="unhandled exception", exception="0xc0000017"), plain)[1] == MEMORY
+    # (a C++ exception nothing caught, llvm-mingw's 0x20474343, at Windows' commit limit: an allocation that failed, issue
+    # 1029 and five more; shown as "An unexpected error" before. Well off the limit, or another exception there, stays unknown)
+    cpp = record("crash", reason="unhandled exception", exception="0x20474343")
+    at_limit = "[hos Resource Memory] mem: commit of 0xc0000 bytes at the commit limit made after 50 ms (7 so far)"
+    near = ("[hos Presentation Thread] vk: commit limit near: %d MB of commit left (reserve 2560 MB); the textures' budget down "
+            "to 0 MB of their 1500 MB (RX_VK_COMMIT_RESERVE_MB)")
+    assert verdict(cpp, log(at_limit))[1] == MEMORY
+    assert verdict(cpp, log(near % 48))[1] == MEMORY
+    assert verdict(cpp, log(near % 512))[1] == MEMORY
+    assert verdict(cpp, log(near % 1719))[1] == UNKNOWN
+    assert verdict(cpp, plain)[1] == UNKNOWN
+    assert verdict(crash, log(at_limit))[1] == UNKNOWN, "an access violation at the limit: not called memory"
     assert verdict(record("crash", reason="device lost"), plain)[1] == DRIVER
     assert verdict(record("crash", reason="Vulkan fatal"), plain)[1] == DRIVER
     for module in ("nvoglv64.dll+0x1", "amdvlk64.dll+0x2", "igvk64.dll+0x3", "libvulkan_radeon.so+0x4", "libnvidia-glcore.so.580+0x5"):

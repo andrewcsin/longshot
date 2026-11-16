@@ -119,7 +119,10 @@ rays. Segments recorded out of order would break that. Parallel replay is off by
   the cliff across Kakariko's terraces). Its mesh-shader draws (trunks, rocks; 24 to 56 a batch) run through the
   fallback's stages once, and `rt_scene_mesh.comp` writes their triangles into a pool that lasts the area (192 MB,
   `RX_VK_RT_STATIC_MESH_MB`; `rt_scene_omm.comp` a card's opacity states); their bottom levels are built once the counts
-  are read back (`0x80`, cards `0x88`). The set is let go when the map is drawn again after a pause (another area).
+  are read back (`0x80`, cards `0x88`). The set is let go when the map is drawn again after a loading screen (another area); a map drawn again
+in part without one (the Market, Kakariko redraw a few to a few dozen draws now and then) adds its casters to the set,
+the same caster once, and its mesh draws are not taken again (the Market kept 37 casters of 1572 before, now 1572 to 1600).
+Past 25000 casters the set starts again.
   A caster (or a carried draw) whose vertex or index stream the game wrote since it was noted is never built from it
   unchecked: noted before the last loading screen it is let go; otherwise its indices are read first and it is let go when
   one reaches past its vertices (another area's data there made a GPU fault after a teleport).
@@ -194,7 +197,10 @@ positions captured by `VK_EXT_transform_feedback` (`rt_xfb_capture` in `vk_draw.
 copy made on a thread). `rt_scene_mesh.comp` turns the positions into world triangles, one bottom level a draw, rebuilt
 every `RX_VK_RT_MESH_EVERY` frames like the mesh draws. Its instances are `0x80`: the sun and the reflections take them,
 AO does not. **Off by default for now** (`RX_VK_RT_XFB=1` turns it on): the device was lost in the Market on a run's
-first capture of two particle draws, cause not yet found. The extension is asked for only with the switch on and when the
+first capture of two particle draws. Found since: with threaded rendering the capture's three calls reached the command
+buffer at once from the replay thread, ahead of the queued pass and pipeline they belong to; they now wait for the
+recorder thread first (`boundary(B_DIRECT)`, as the structure builds do), and a capture asked for belongs to the thread
+that asked. It stays off until a validation run with it on has passed. The extension is asked for only with the switch on and when the
 device lists it. In the
 Lost Woods the status line's count of cascade draws left out went from 5.5 a frame to none. The same leaf seen by two
 cascades is in twice, at the same place. The capturing vertex stage is made from the program's SPIR-V: a program translated in this run

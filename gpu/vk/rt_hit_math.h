@@ -23,7 +23,7 @@
 namespace rt_hit {
 
 constexpr uint32_t kMinLevel = 3, kMaxLevel = 5;   // (the subdivision level of a cut-out's bits: 64 to 1024 micro-triangles a triangle)
-constexpr uint32_t kCandidateCap = 24;             // (candidates a ray looks at; past it every one is taken as solid: the loop always ends)
+constexpr uint32_t kCandidateCap = 64;             // (candidates a ray looks at; past it every one is taken as solid: the loop always ends. A sun ray through a canopy of cards meets dozens)
 
 /// Words of bits a triangle has at a level
 constexpr uint32_t words_of(uint32_t level) { return (1u << (2 * level)) / 32u; }

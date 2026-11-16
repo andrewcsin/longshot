@@ -4,6 +4,9 @@ from pathlib import Path
 import os
 import subprocess
 import tempfile
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "longshot_env.h")
@@ -11,16 +14,6 @@ ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def block(source, marker):
-    start = source.index(marker)
-    at = source.index('{', start) + 1
-    depth = 1
-    while depth:
-        depth += (source[at] == '{') - (source[at] == '}')
-        at += 1
-    return source[start:at]
 
 
 def main():
@@ -58,7 +51,7 @@ def main():
         cpp, exe = Path(tmp) / 'fixture.cpp', Path(tmp) / 'fixture.exe'
         cpp.write_text(fixture, encoding='utf-8')
         flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if a.sanitize else []
-        subprocess.run([a.cxx, '-std=c++20', '-include', ENV_ON_H, '-O1', '-pthread', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers', *flags,
+        subprocess.run([a.cxx, '-std=c++20', '-include', ENV_ON_H, '-include', str(ROOT / 'gpu' / 'vk' / 'flat_map.h'), '-O1', '-pthread', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers', *flags,
                         '-I' + str(a.headers), str(cpp), '-o', str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith('RX_VK_')}
         for case in cases:

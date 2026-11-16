@@ -29,6 +29,7 @@ import kit
 import nso2  # noqa: F401  (DT_RELR)
 import insn
 import fastfp   # (longshot) fast float regions (A64_FASTFP): its emit_function, under lift_fixes' and poll's wrappers
+import walk   # (longshot) the kit's walk, with one shared entry per plain op's word
 import lift_fixes
 import suyu_rt_fixes
 import chunks
@@ -44,6 +45,7 @@ import a64_rtgen
 
 insn.install()
 fastfp.install()   # (before lift_fixes and poll wrap emit_function: theirs go around this one)
+walk.install()
 lift_fixes.install()
 suyu_rt_fixes.install()
 

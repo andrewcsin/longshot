@@ -893,7 +893,7 @@
       },
       "reviewed_source": {
         "repository": "https://git.magicbean.dev/MagicBeanDev/Longshot",
-        "revision": "sha256:187e3cefe8b966442d012f4e66c7c72e7662ad659a520c3a20fbe09432c82b43",
+        "revision": "sha256:f347a8b41fbd1f70fde43b3989ee83cf37fe716d38e4f2f51be251c947d19a4a",
         "files": {
           "gpu/render/nvn_api.h": "f40e44b4b63aa20892399547167d367a652c1ed0793ca4a0f9299a8988289b82",
           "gpu/render/rx_nvn.h": "1e0ddee230142034e7859d859a12e9201b92b280d66cb992f5f2883cbdc96b4d",
@@ -905,12 +905,12 @@
           "gpu/vk/gpu_choice.h": "4f3b7f78846e0c8ceb5ca8eb3f27537764197f9a48b26956938b4bf0527aacc6",
           "gpu/vk/gpu_wait_stats.h": "72620a8e4603f6391792d9fc5f630d48f14a694d409347546d307f1d8cdf0ee9",
           "gpu/vk/intel_compiles.h": "6be624205fe6d8b02596b5d7bd2c08bf0131841e0640ed3be1695fa0d7364dc6",
-          "gpu/vk/menu_i18n.h": "43b08f9e7c4fc9885a0daf20fb5fc8005c3ccd3b812c6b61ab38d18a82877c5e",
+          "gpu/vk/menu_i18n.h": "ad9bfc694ebb85d7b9ad53182880d0e6af55d5d40ec42b7803d8b4db6815f6b0",
           "gpu/vk/menu_restart.h": "89dc8e1be7471344dd5aef1ebcde3378dec986b648c69dc86b9da4a72f23e55c",
           "gpu/vk/oot_cheat_items.h": "8500b50a9a779967d889741fe80e24dae1031ba7127aaed449207f9b8d43648c",
           "gpu/vk/pipeline_share.h": "e14e2cf56f4164ae00f4b7e2b7a647b9d75131ccb69b349c22d5ab75ee6f8487",
           "gpu/vk/threaded_rendering.h": "82c8f5a5b7cc463f980f6517814150698eb1394114d029116d44ee7b63108f8c",
-          "gpu/vk/upscaler_rows.h": "09d7c470dfdde596cceff0067f3ba3cc4db042a684f93f9d171ca5a2cbbf3c0d",
+          "gpu/vk/upscaler_rows.h": "020bc98e9709b2d88a7dc0a03da996343627ece5b0749967e696ef383d122e2c",
           "gpu/vk/vk_antilag.h": "e43538dde4493328eef266c1580a983e2187645c613d00a108fa92ed1376b5be",
           "gpu/vk/vk_api.h": "5f4684e32774d9b40d4a3bc847a03d5b1f31c55118de80fa84e5fe2802df6383",
           "gpu/vk/vk_bug_report.h": "cd1b351dbc27c041556130b73c6886cd9ecd9766cbe366926b60571ededc8ab6",
@@ -924,8 +924,8 @@
           "gpu/vk/vk_imgui.h": "30375ca257a12b18e83d091e5ef53a5f5b25be7a1b8156e06508eebd467cb205",
           "gpu/vk/vk_internal.h": "4bc22f4662a8bdee5eb1872f423c18fb00018666a2df2a89ad97d56985a67648",
           "gpu/vk/vk_loader.h": "39ab0d15d59867f2234f797e795f7268d0f21460e0bc58ea753ee8ca2970170d",
-          "gpu/vk/vk_menu.cpp": "2966627f93a7106a0448818f4914e1286579d79fb640289c6eb84a315cf62c9b",
-          "gpu/vk/vk_menu.h": "e5f6184b8cf3b762122f57127782f80d7f6966cdac74370e5515f503a9cc38a4",
+          "gpu/vk/vk_menu.cpp": "fe116f0ee632be9710621f86eaad442ec19fdf794d39811c20b2c8e08bd1bf57",
+          "gpu/vk/vk_menu.h": "f855ffacb7743eaf4538cb7cff872db7ddb2781816ec4eae52a6789d7692213e",
           "gpu/vk/vk_menu_hit.h": "bec415bc52f29b1429cfb6164ff02af6122e6f43861642b79ded7b2cb8b713f9",
           "gpu/vk/vk_menu_i18n.cpp": "40568e770876197cfcea870a382c49bcded29d31319b90a3e4ee5b847501fc36",
           "gpu/vk/vk_menu_i18n.h": "4123574ca3bb9dd6afe35967f25095e3737c1e143b67e5ed63e5fde3c3179caa",
@@ -961,7 +961,7 @@
         }
       },
       "fixture_files": {
-        "scripts/screenshots/menu.cpp": "c08f5b54656e0616930082d1397edc59c203818983d9a7c17f52c18183c9afd8",
+        "scripts/screenshots/menu.cpp": "1119b76db9e0dbc84ec83c24974e70c02c7df4aaf5487d0044055f41898436f7",
         "scripts/screenshots/capture_menu.py": "11cde60f704bc965dc5b87f4e2c7b987b04c36ea1832c95f8c074e2330622cc4"
       },
       "capture": {
@@ -982,7 +982,7 @@
         "contains_save_data": false,
         "contains_private_paths": false,
         "font_source": "Bundled Libertinus Sans Regular/Bold and Serif Semibold; third_party/fonts/libertinus/OFL.txt.",
-        "notes": "Recaptured from clean rebased mic topic 5307877d on main d76feb2d with the maintained game-free helper, bundled ImGui/Libertinus and SDL software rendering. Visually inspected the upstream Frame generation by change: Built-in FG, fixed where DLSS FG is unavailable, instead of the previous Auto label. Quality help, layout and navigation remain applicable. Mic controls are unchanged in Audio; existing captioned bc0997d4 mic screenshots remain historical feature evidence. No game, live GPU, microphone or private data used. See source-review-microphone-test-gain.md."
+        "notes": "Recaptured from clean rebased mic topic 5307877d on main d76feb2d with the maintained game-free helper, bundled ImGui/Libertinus and SDL software rendering. Visually inspected the upstream Frame generation by change: Built-in FG, fixed where DLSS FG is unavailable, instead of the previous Auto label. Quality help, layout and navigation remain applicable. Mic controls are unchanged in Audio; existing captioned bc0997d4 mic screenshots remain historical feature evidence. No game, live GPU, microphone or private data used. See source-review-microphone-test-gain.md. Retained after final main 3bb97bef: its DLSS-model/CNN change is below the pictured view and does not change the first-view Graphics controls/help. The fixture adds device_vram_bytes()=0 (unknown card), preserving the original no-DLSS synthetic capabilities; no new include dependencies. Captured-source fields and PNG remain the actual 5307877d rendering. Review hashes and fixture fingerprints identify the inspected newer inputs; no fresh render is claimed for this final model-only delta."
       }
     },
     {

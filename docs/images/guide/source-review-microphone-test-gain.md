@@ -17,6 +17,11 @@ shows upstream's current Frame generation by row: Built-in FG, fixed when DLSS F
 The Audio feature controls and explanations are unchanged, so the captioned bc0997d4 Audio screenshots remain
 valid historical feature illustrations. The new capture was visually inspected; no website layout or dimensions changed.
 
+Final source review on main 3bb97bef retains this image: the below-view DLSS-model default changes only on cards
+with less than 7 GB VRAM; the first Graphics view remains the same. The fixture's new device_vram_bytes()=0
+stand-in represents an unknown card and does not enable DLSS. Original capture/PNG fields stay unchanged;
+reviewed-source and fixture hashes advance to the inspected inputs. No new rendering is claimed for this delta.
+
 The microphone feature adds Test microphone and Microphone gain in Audio, with the live read-only meter in
 their help boxes. Separate same-view before/after Audio captures and synthetic active/stopped Test/Gain views
 accompany its pull request. Synthetic levels demonstrate layout only; actual Windows/Linux play-tests establish

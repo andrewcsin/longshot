@@ -65,6 +65,7 @@ unsigned coop_world_rule_bits(const CoopRules *rules) {
     return 0;
 }
 
+/* Everything forgotten: the same as a world never started. */
 static void stop(CoopWorld *w) {
     const CoopWorldSink sink = w->sink;
     const CoopWorldStats stats = w->stats;
@@ -72,25 +73,49 @@ static void stop(CoopWorld *w) {
     w->sink = sink, w->stats = stats;
 }
 
-static void start(CoopWorld *w, int self) {
-    const CoopWorldSink sink = w->sink;
-    const CoopWorldStats stats = w->stats;
-    memset(w, 0, sizeof *w);
-    w->sink = sink, w->stats = stats;
+/* The room waits for its acceptance (a member arrived or left): the engines stop, nothing is run, sent, taken or recorded, and the ledger and the list of
+   this game's own breaks stay for this member id and this session. Another session (or none) while waiting forgets them. */
+static void wait(CoopWorld *w, int self, uint64_t session) {
+    if (w->running) {
+        memset(&w->owner, 0, sizeof w->owner);
+        memset(w->slot, 0, sizeof w->slot);
+        w->head = w->count = 0;
+        memset(&w->big, 0, sizeof w->big);
+        w->big_used = 0;
+        memset(w->held, 0, sizeof w->held);
+        memset(w->bucket, 0, sizeof w->bucket);
+        memset(&w->room, 0, sizeof w->room);
+        w->running = 0, w->kept = 1, w->kept_self = self, w->kept_session = session;
+    } else if (w->kept && (w->kept_self != self || w->kept_session != session)) {
+        stop(w);
+    }
+}
+
+static void start(CoopWorld *w, int self, uint64_t session) {
+    const int keep = w->kept && w->kept_self == self && session && w->kept_session == session;
+    if (!keep) stop(w);   /* a world never started, another member id or another session: nothing is known */
     const CoopOwnerSink os = {owner_send, owner_event, w};
-    const CoopLedgerSink ls = {ledger_send, ledger_set, NULL, w};
     coop_owner_init(&w->owner, self, &os);
-    coop_ledger_init(&w->ledger, self, &ls);
-    w->running = 1;
+    if (!keep) {
+        const CoopLedgerSink ls = {ledger_send, ledger_set, NULL, w};
+        coop_ledger_init(&w->ledger, self, &ls);
+    }
+    w->kept = 0, w->running = 1;
 }
 
 void coop_world_room(CoopWorld *w, const CoopWorldRoom *r, uint64_t now) {
     const unsigned bits = r ? r->bits & COOP_WORLD_SUPPORTED : 0;
-    if (!r || !bits || r->self < 1 || r->self > COOP_OWNER_MEMBERS) {
-        if (w->running) stop(w);
+    if (!r || r->self < 1 || r->self > COOP_OWNER_MEMBERS) {
+        if (w->running || w->kept) stop(w);
         return;
     }
-    if (!w->running || w->room.self != r->self) start(w, r->self);
+    const uint64_t session = r->session[r->self];
+    if (!bits) {
+        if (r->holding && session) wait(w, r->self, session);
+        else if (w->running || w->kept) stop(w);
+        return;
+    }
+    if (!w->running || w->room.self != r->self || w->room.session[r->self] != session) start(w, r->self, session);
     w->room = *r, w->room.bits = bits;
     coop_owner_roster(&w->owner, r->session, r->accepted, now);
     coop_ledger_roster(&w->ledger, r->session, r->accepted, now);

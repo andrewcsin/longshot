@@ -65,7 +65,11 @@ typedef struct {
 } CoopWorldSink;
 
 /* What the room and this game say now. bits is the rule's value masked by COOP_WORLD_SUPPORTED, or 0: the caller sends 0 whenever co-op is
-   off, the rule is absent or off, this game opted out, the save is a temporary copy or the room is not accepted and backed up. */
+   off, the rule is absent or off, this game opted out, the save is a temporary copy or the room is not accepted and backed up.
+   holding: with bits 0, 1 says the only thing missing is the room's acceptance (a member arrived or left, so the whole room must be accepted
+   again): this game is in the same room with the rule on, a normal save and no opt-out. The engines wait (nothing is run, sent, taken or
+   recorded) and the breaks this game knows stay, as long as its own session (session[self]) is the same, so a member that arrives later is
+   given them. 0 with bits 0 (the rule off, an opt-out, a temporary copy, not played, left the room) forgets everything. */
 typedef struct {
     unsigned bits;
     int self;                                    /* this game's member id, 1..8 */
@@ -73,6 +77,7 @@ typedef struct {
     uint32_t accepted;                           /* bit per accepted member (full acceptance), this game's own bit ignored */
     uint64_t area;                               /* coop_owner_area_token of this game's map; 0: not in a world (title, loading) */
     unsigned status;                             /* COOP_OWNER_ST_*: this game is loading, paused, dead or downed */
+    unsigned holding;                            /* see above: only with bits 0 */
 } CoopWorldRoom;
 
 typedef struct {
@@ -88,6 +93,9 @@ typedef struct {
     CoopWorldSink sink;
     CoopWorldRoom room;
     int running;                                 /* the engines were made for room.self and bits != 0 */
+    int kept;                                    /* waiting (room.holding): the ledger and `own` below are kept for kept_self / kept_session */
+    int kept_self;
+    uint64_t kept_session;
     CoopOwner owner;
     CoopLedger ledger;
     /* what the session's thread pushed and the game's thread has not taken yet, oldest first from `head` */
@@ -108,8 +116,10 @@ void coop_world_init(CoopWorld *w, const CoopWorldSink *sink);
 /* The rule's value (COOP_RULE_WORLD) of a signed room as this build acts on it: 0 when the rule is absent (a registry default is not consent),
    off, or has no bit this build supports. */
 unsigned coop_world_rule_bits(const CoopRules *rules);
-/* The room as consent, the roster and the game say it, on the game's thread; call whenever any of it changes (once a frame is fine). bits 0,
-   another member id or no members stops the engines and forgets everything the layer kept; a new roster, area or status goes to the engines. */
+/* The room as consent, the roster and the game say it, on the game's thread; call whenever any of it changes (once a frame is fine). bits 0
+   without holding, another member id, no members or room NULL stops the engines and forgets everything the layer kept; bits 0 with holding
+   (the room waits for its acceptance) stops them and keeps the breaks, for the same member id and own session; a new roster, area or status goes
+   to the engines. */
 void coop_world_room(CoopWorld *w, const CoopWorldRoom *room, uint64_t now);
 /* From the session's thread: a message of kind 11 (event 0) or a reliable event of kind 12 (event 1) from member `from` whose session is
    `session` (the session's own). 1 when kept, 0 when the world is off, the bytes are not an engine message or the ring is full. */

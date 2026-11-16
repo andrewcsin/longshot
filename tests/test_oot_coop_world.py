@@ -36,6 +36,9 @@ MUTATIONS = {
     "census-not-counted": ("if (census) census->named++;", ""),
     "death-never-said": ("if (W.trace && it->applied && s->dying && !it->death_said) {", "if (0) {"),
     "left-never-said": ("if (W.trace && it->applied && !it->left_said) {", "if (0) {"),
+    "unaccepted-room-forgets": ("room->self = v.self, room->session[v.self] = v.session, room->holding = 1;", "room->self = 0;"),
+    "reconnecting-forgets": ("if ((v.state != COOP_JOINED && v.state != COOP_RECONNECTING) ||", "if (v.state != COOP_JOINED ||"),
+    "temporary-copy-waits": ("if (!playing || !W.share || coop_profile_active() || !hos_oot_coop_offer(&offer)) return;", "if (!playing || !W.share || !hos_oot_coop_offer(&offer)) return;"),
 }
 
 

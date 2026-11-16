@@ -636,6 +636,96 @@ static void room_for_items(void) {
     puts("PASS world game side: 60 breakables are tracked");
 }
 
+static void late_member_is_given_the_set(void) {
+    fresh();
+    W.trace = 1;
+    member2_accepted = 0;                                                        /* this game makes the room and accepts it alone */
+    const uint64_t a = pot_at(0x7A01, 1), b = pot_at(0x7A02, 3);
+    join_settle();
+    CHECK(W.world.running && W.n.listed == 2 && coop_world_players(&W.world) == 1);
+    set_life(a, 0);                                                              /* it breaks a pot with nobody else in the room */
+    step(400, &ctx);
+    CHECK(W.n.breaks == 1);
+    /* a member arrives: the whole room must be accepted again, so the durable capability is gone and the layer waits, keeping what it knew */
+    offer_accepted = 0;
+    step(300, &ctx);
+    const unsigned walks = W.n.walks;
+    step(1000, &ctx);
+    CHECK(!W.world.running && W.world.kept && W.n.walks == walks && !W.ticketed);
+    set_life(b, 0);                                                              /* a pot that breaks while the room waits is not recorded: nothing is shared yet */
+    step(400, &ctx);
+    CHECK(W.n.breaks == 1 && sent_to_others == 0);
+    /* both accept: the newcomer is a game of its own that asks, and is given the set */
+    offer_accepted = 1, member2_accepted = 1;
+    peer_start("TestField");
+    step(5000, &ctx);
+    CHECK(W.world.running && coop_world_room_broke(&peer, idof(0x7A01)) && !coop_world_room_broke(&peer, idof(0x7A02)));
+    CHECK(deletes == 0);                                                         /* and this game applied nothing to itself */
+    W.trace = 0;
+    puts("PASS world game side: a member that arrives after this game broke a pot is given it once the room is accepted again; what broke while the room waited is not shared");
+}
+
+static void waiting_forgets_when_it_should(void) {
+    /* the rule goes off while the room waits */
+    fresh();
+    member2_accepted = 0;
+    const uint64_t a = pot_at(0x7B01, 1);
+    join_settle();
+    set_life(a, 0);
+    step(400, &ctx);
+    CHECK(W.n.breaks == 1);
+    offer_accepted = 0;
+    step(500, &ctx);
+    CHECK(W.world.kept);
+    rule_bits = 0;
+    step(300, &ctx);
+    CHECK(!W.world.kept && !W.world.running);
+    rule_bits = 1, offer_accepted = 1, member2_accepted = 1;
+    peer_start("TestField");
+    step(5000, &ctx);
+    CHECK(W.world.running && !coop_world_room_broke(&peer, idof(0x7B01)));
+    /* a temporary copy, a game that is not played, an opt-out, or a game that left the room: nothing is kept either */
+    struct { const char *what; int *flag; int off; } cases[] = {{"a temporary copy", &temporary, 1}, {"not playing", &playing, 0}};
+    for (unsigned i = 0; i < 2; i++) {
+        fresh();
+        member2_accepted = 0;
+        const uint64_t p = pot_at(0x7B10 + i, 1);
+        join_settle();
+        set_life(p, 0);
+        step(400, &ctx);
+        offer_accepted = 0;
+        step(500, &ctx);
+        CHECK(W.world.kept);
+        *cases[i].flag = cases[i].off;
+        step(300, &ctx);
+        if (!playing) hos_oot_coop_world_tick(0);                                /* (Link's update is not called when the game is not played: the present's tick forgets) */
+        CHECK(!W.world.kept && !W.world.running);
+        if (W.world.kept) fprintf(stderr, "   (%s)\n", cases[i].what);
+        *cases[i].flag = !cases[i].off;
+    }
+    fresh();
+    member2_accepted = 0;
+    pot_at(0x7B20, 1);
+    join_settle();
+    offer_accepted = 0;
+    step(500, &ctx);
+    CHECK(W.world.kept);
+    const CoopView saved = view;
+    view.state = COOP_RECONNECTING;                                              /* the relay went silent: the same member joins the same room again; nothing is forgotten */
+    step(300, &ctx);
+    CHECK(W.world.kept && !W.world.running);
+    view.state = COOP_LEFT;                                                      /* it left the room */
+    step(300, &ctx);
+    CHECK(!W.world.kept && !W.world.running);
+    view = saved;
+    W.share = 0;                                                                 /* an opt-out has nothing to wait with */
+    fresh();
+    W.share = 0, offer_accepted = 0;
+    step(500, &ctx);
+    CHECK(!W.world.kept && !W.world.running && W.n.walks == 0);
+    puts("PASS world game side: while the room waits what the layer kept is forgotten when the rule goes off, on a temporary copy, when the game is not played or the room is left; an opt-out keeps nothing");
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
@@ -661,6 +751,8 @@ int main(int argc, char **argv) {
     stops_when_not_played();
     flood_of_breaks();
     room_for_items();
+    late_member_is_given_the_set();
+    waiting_forgets_when_it_should();
     if (failures) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;

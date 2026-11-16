@@ -264,21 +264,25 @@ static int sink_event(void *user, int member, const uint8_t *bytes, size_t n) {
 /* ---- Link's update */
 
 /* What the room and the game say now, for the layer: the rule's bits (0 unless every consent is there), the roster's sessions, the accepted
-   members, this game's area. Called from Link's update; the session's own locks are only tried, so a busy thread means the last answer stands. */
+   members, this game's area. Called from Link's update; the session's own locks are only tried, so a busy thread means the last answer stands.
+   When everything but the room's acceptance is there (the rule is on, nothing opted out, a normal save, in the room) the room says holding: a member
+   arrived or left, so every game must accept the room again (or the relay went silent and this member joins it again), and the layer keeps what it
+   knew until then, so the member that arrives is given the breaks. Any other missing consent says nothing at all, and the layer forgets. */
 static void refresh(uint64_t now, int playing, CoopWorldRoom *room) {
     memset(room, 0, sizeof *room);
+    W.ticketed = 0;
     CoopOffer offer;
     CoopGameplayTicket ticket;
-    if (!playing || !W.share || !hos_oot_coop_offer(&offer) || !offer.accepted || coop_profile_active() ||
-        !hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, &ticket)) {
-        W.ticketed = 0;
-        return;
-    }
+    if (!playing || !W.share || coop_profile_active() || !hos_oot_coop_offer(&offer)) return;
     const unsigned bits = coop_world_rule_bits(&offer.rules);
-    if (!bits) { W.ticketed = 0; return; }
+    if (!bits) return;
     CoopView v;
     coop_view_get(&v);
-    if (v.state != COOP_JOINED || v.self < 1 || v.self > COOP_OWNER_MEMBERS) { W.ticketed = 0; return; }
+    if ((v.state != COOP_JOINED && v.state != COOP_RECONNECTING) || v.self < 1 || v.self > COOP_OWNER_MEMBERS) return;
+    if (v.state == COOP_RECONNECTING || !offer.accepted || !hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, &ticket)) {
+        room->self = v.self, room->session[v.self] = v.session, room->holding = 1;
+        return;
+    }
     room->bits = bits, room->self = v.self;
     room->session[v.self] = v.session;
     for (int m = 1; m <= COOP_OWNER_MEMBERS; m++) {

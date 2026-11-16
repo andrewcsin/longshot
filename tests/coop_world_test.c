@@ -403,6 +403,123 @@ static void apply_count(void) {
     puts("PASS world: applied breaks are counted");
 }
 
+/* ---- the room waits for everyone's acceptance: what a game kept stays, and a member that arrives later is given it */
+
+static void holding_keeps_the_set(void) {
+    /* A makes the room and accepts it alone, and breaks pots */
+    reset();
+    present[1] = 1;
+    set_room(1, 1, 1, AREA_X);
+    step(3000);
+    for (uint64_t k = 600; k < 605; k++) assert(coop_world_break(world[1], pot(k), clock_ms) == 1);
+    assert(coop_ledger_count(&world[1]->ledger, COOP_LEDGER_BREAK) == 5);
+    /* B arrives: the room must be accepted again, so A's consent is gone for now. A waits: nothing runs, is sent or is recorded */
+    room[1].bits = 0, room[1].holding = 1;
+    step(500);
+    assert(!world[1]->running && !coop_world_on(world[1], COOP_WORLD_BREAKABLES));
+    assert(coop_world_break(world[1], pot(699), clock_ms) == 0);
+    assert(coop_world_push(world[1], 1, 2, SESSION[2], (const uint8_t *)"\1\x13", 2, clock_ms) == 0);
+    /* both accept: B is a newcomer, A answers from what it kept */
+    present[2] = 1;
+    room[1].bits = 1, room[1].holding = 0;
+    set_room(2, 1, 1, AREA_X);
+    refresh_rooms();
+    step(4000);
+    for (uint64_t k = 600; k < 605; k++) assert(coop_world_room_broke(world[2], pot(k)));
+    assert(!coop_world_room_broke(world[2], pot(699)));
+    for (uint64_t k = 600; k < 605; k++) assert(!coop_world_room_broke(world[1], pot(k)));   /* A's own breaks are still not applied back to A */
+    assert(coop_world_break(world[1], pot(600), clock_ms) == 0);                              /* and are still known */
+    /* waiting before anything ran, with no identity, or again and again, is harmless */
+    reset();
+    present[1] = 1;
+    set_room(1, 1, 0, AREA_X);
+    room[1].holding = 1;
+    step(100);
+    assert(!world[1]->running);
+    coop_world_room(world[1], &(CoopWorldRoom){.holding = 1}, clock_ms);
+    assert(!world[1]->running);
+    /* a running world told to wait without a session of its own forgets (there is nothing to say the kept breaks are this game's room's) */
+    reset();
+    present[1] = 1;
+    set_room(1, 1, 1, AREA_X);
+    step(1000);
+    assert(world[1]->running);
+    coop_world_room(world[1], &(CoopWorldRoom){.self = 1, .holding = 1}, clock_ms);
+    assert(!world[1]->running && !world[1]->kept);
+    puts("PASS world: while the room waits for its acceptance nothing runs, is sent or recorded, what the game knew stays, and a member that arrives is given it");
+}
+
+static void holding_forgets_when_it_should(void) {
+    /* the rule goes off for good while A waits: forgotten */
+    reset();
+    present[1] = 1;
+    set_room(1, 1, 1, AREA_X);
+    step(3000);
+    coop_world_break(world[1], pot(610), clock_ms);
+    room[1].bits = 0, room[1].holding = 1;
+    step(300);
+    room[1].holding = 0;
+    step(100);
+    assert(!world[1]->running);
+    present[2] = 1;
+    room[1].bits = 1;
+    set_room(2, 1, 1, AREA_X);
+    refresh_rooms();
+    step(4000);
+    assert(!coop_world_room_broke(world[2], pot(610)) && coop_world_break(world[1], pot(610), clock_ms) == 1);   /* nothing was kept: it is new again */
+    /* A's own session changes while it waits (it left the room and joined another): forgotten */
+    reset();
+    present[1] = 1;
+    set_room(1, 1, 1, AREA_X);
+    step(3000);
+    coop_world_break(world[1], pot(620), clock_ms);
+    room[1].bits = 0, room[1].holding = 1;
+    step(300);
+    room[1].bits = 1, room[1].holding = 0;
+    present[2] = 1;
+    set_room(2, 1, 1, AREA_X);
+    refresh_rooms();
+    room[1].session[1] = 909;
+    step(4000);
+    assert(world[1]->running && coop_world_break(world[1], pot(620), clock_ms) == 1);          /* a new world: the old break is not known */
+    assert(!coop_world_room_broke(world[2], pot(620)));
+    /* A waits under one session, is then told of another (still waiting), and comes back under the first: it forgot at the second */
+    reset();
+    present[1] = 1;
+    set_room(1, 1, 1, AREA_X);
+    step(3000);
+    coop_world_break(world[1], pot(625), clock_ms);
+    room[1].bits = 0, room[1].holding = 1;
+    step(100);
+    room[1].session[1] = 909;
+    step(100);
+    room[1].session[1] = SESSION[1], room[1].bits = 1, room[1].holding = 0;
+    step(100);
+    assert(coop_world_break(world[1], pot(625), clock_ms) == 1);
+    /* A's own session changes while it runs, with no waiting between: a new world too */
+    reset();
+    present[1] = 1;
+    set_room(1, 1, 1, AREA_X);
+    step(3000);
+    coop_world_break(world[1], pot(627), clock_ms);
+    room[1].session[1] = 910;
+    step(100);
+    assert(coop_world_break(world[1], pot(627), clock_ms) == 1);
+    /* another member id: forgotten, as before */
+    reset();
+    present[1] = 1;
+    set_room(1, 1, 1, AREA_X);
+    step(3000);
+    coop_world_break(world[1], pot(630), clock_ms);
+    room[1].bits = 0, room[1].holding = 1;
+    step(100);
+    coop_world_room(world[1], NULL, clock_ms);                                                  /* not played: the layer is told nothing at all */
+    room[1].bits = 1, room[1].holding = 0;
+    step(100);
+    assert(coop_world_break(world[1], pot(630), clock_ms) == 1);
+    puts("PASS world: what a waiting game kept is forgotten when the rule goes off, its own session changes or it is told it is not played");
+}
+
 int main(void) {
     rule();
     off();
@@ -417,6 +534,8 @@ int main(void) {
     waits_for_present();
     other_area_and_kinds();
     flood();
+    holding_keeps_the_set();
+    holding_forgets_when_it_should();
     apply_count();
     puts("PASS: the shared world's layer");
     return 0;

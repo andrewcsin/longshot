@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # repeat them (a push from this game's own id is refused by the roster's accepted bit, and a break with the world off finds no area in the ledger):
 # they stay in the layer as the explicit rule and a later change that shares more than breaks makes the second one matter.
 MUTATIONS = {
-    "rule-absent-is-on": [("coop_world.c", "    }\n    return 0;\n}\n\nstatic void stop(", "    }\n    return COOP_WORLD_SUPPORTED;\n}\n\nstatic void stop(")],
+    "rule-absent-is-on": [("coop_world.c", "    }\n    return 0;\n}\n\n/* Everything forgotten", "    }\n    return COOP_WORLD_SUPPORTED;\n}\n\n/* Everything forgotten")],
     "rule-bits-unmasked": [("coop_world.c", "return v < 0 ? 0 : (unsigned)v & COOP_WORLD_SUPPORTED;", "return v < 0 ? 0 : (unsigned)v;")],
     "negative-rule-taken": [("coop_world.c", "return v < 0 ? 0 : (unsigned)v & COOP_WORLD_SUPPORTED;", "return (unsigned)v & COOP_WORLD_SUPPORTED;")],
     "rules-without-epoch-taken": [("coop_world.c", "if (!rules || !rules->epoch || rules->features.count > COOP_FEATURE_MAX) return 0;",
@@ -58,7 +58,13 @@ MUTATIONS = {
                                 "                                                           : COOP_WORLD_BREAKABLES;")],
     "break-twice": [("coop_world.c", "if (!coop_world_on(w, COOP_WORLD_BREAKABLES) || !coop_ledger_break(&w->ledger, id, now)) return 0;",
                     "if (!coop_world_on(w, COOP_WORLD_BREAKABLES) || (coop_ledger_break(&w->ledger, id, now), 0)) return 0;")],
-    "stop-keeps-state": [("coop_world.c", "        if (w->running) stop(w);\n        return;", "        return;")],
+    "rule-off-keeps-state": [("coop_world.c", "else if (w->running || w->kept) stop(w);", "else {}")],
+    "waiting-forgets": [("coop_world.c", "w->running = 0, w->kept = 1, w->kept_self = self, w->kept_session = session;", "stop(w);")],
+    "waiting-keeps-another-session": [("coop_world.c", "} else if (w->kept && (w->kept_self != self || w->kept_session != session)) {", "} else if (0) {")],
+    "start-keeps-another-session": [("coop_world.c", "const int keep = w->kept && w->kept_self == self && session && w->kept_session == session;",
+                                     "const int keep = w->kept && w->kept_self == self;")],
+    "waiting-without-a-session": [("coop_world.c", "if (r->holding && session) wait(w, r->self, session);", "if (r->holding) wait(w, r->self, session);")],
+    "running-session-change-ignored": [("coop_world.c", " || w->room.session[r->self] != session) start(w, r->self, session);", ") start(w, r->self, session);")],
     "present-to-members-not-accepted": [("coop_world.c", "uint32_t who = reliable ? coop_owner_area_members(&w->owner, area) : w->room.accepted;",
                                          "uint32_t who = reliable ? coop_owner_area_members(&w->owner, area) : 0xFFFFFFFEu;"),
                                         ("coop_world.c", "if (!(who >> m & 1) || m == w->room.self || !w->room.session[m] || !(w->room.accepted >> m & 1)) continue;",

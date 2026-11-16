@@ -2866,6 +2866,11 @@ two-game proof of its round exists; **design** means this text is the contract t
   returns before any read of the game.
 - **No temporary copies.** The world writer is durable (slot 2): the room accepted, the backup completed, a normal save. A temporary copy
   has presentation only, so it neither sends nor applies a world effect.
+- **A member arrives or leaves: the world waits and keeps what it knew.** Joining or leaving changes the room's member list, so every game must
+  accept the room again, and the durable capability is gone until it has. For that time (and while the relay is silent and this member joins the
+  room again) the shared world **waits**: nothing runs, is sent, taken or recorded (so a pot that breaks meanwhile is not shared), and the breaks this
+  game knew stay as long as its own session is the same, so the member that arrives is given them when the room is accepted again. Anything else
+  that takes consent away (the rule off, an opt-out, a temporary copy, a game that is not played, leaving the room, another session) forgets them.
 - **Difficulty by the number of players in the area** (rule 51 `coop_difficulty`, design: round 2): per extra accepted player in the
   same area, enemy life +40% (cap 300%), damage Link takes +20% (cap 200%), boss life +100% (cap 800%), snapshotted when an enemy's life
   starts and never changed during that life, applied once by the owner with a fixed-point carry (small hits are not rounded away, healing

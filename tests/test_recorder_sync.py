@@ -98,9 +98,9 @@ UI_RECORD_CALL = re.compile(r"\bui\s*::\s*record(?:_to)?\s*\(")
 NGX_RECORD_CALL = re.compile(r"\bNGX_(?:VULKAN_\w+_EXT|VK_\w+_DLSSG)\s*\(")   # (NVIDIA NGX's create/evaluate, DLSS's and frame generation's: its own commands into cmd)
 FFX_RECORD_CALL = re.compile(r"\bl\s*\.\s*dispatch\s*\(")   # (AMD FidelityFX's ffxDispatch, through its loaded pointer: its own commands into cmd)
 XESS_RECORD_CALL = re.compile(r"\bl\s*\.\s*execute\s*\(")   # (Intel XeSS's xessVKExecute, through its loaded pointer: its own commands into cmd)
-# (vk_rt_scene.cpp: vkCmdBuildAccelerationStructuresKHR and vkCmdBuildMicromapsEXT through the pointers it loads
-# itself (RT_LOAD: as_build, mm_build), not vk_work.h: straight into cmd)
-RT_RECORD_CALL = re.compile(r"(?<![\w.>:])(?:as_build|mm_build)\s*\(")
+# (vk_rt_scene.cpp: vkCmdBuildAccelerationStructuresKHR, vkCmdBuildMicromapsEXT and the transform feedback calls through the
+# pointers it loads itself (RT_LOAD: as_build, mm_build, xfb_bind, xfb_begin, xfb_end), not vk_work.h: straight into cmd)
+RT_RECORD_CALL = re.compile(r"(?<![\w.>:])(?:as_build|mm_build|xfb_bind|xfb_begin|xfb_end)\s*\(")
 OPAQUE_RECORD_CALL = re.compile(UI_RECORD_CALL.pattern + "|" + NGX_RECORD_CALL.pattern + "|" + FFX_RECORD_CALL.pattern + "|" +
                                 XESS_RECORD_CALL.pattern + "|" + RT_RECORD_CALL.pattern)
 B_DIRECT_BEFORE = re.compile(r"::\s*mkwvk\s*::\s*rec\s*::\s*boundary\s*\(\s*::\s*mkwvk\s*::\s*rec\s*::\s*B_DIRECT\s*\)\s*;\Z")

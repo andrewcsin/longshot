@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* (longshot) The window right after a crash, at start or in play: "Longshot closed unexpectedly", when, why where it is known,
-   and Report, Open the log folder, Close. Report puts a redacted plain-text report on the clipboard, writes it next to the
-   crash records (bug-reports/pending/report-<UTC>.txt) and opens the issue form for game problems in the browser; the game
-   itself sends nothing. What decides is host/hos_crash_dialog.h.
+   and Report automatically, Report manually, Open the log folder, Close. Report automatically shows the report it would post
+   to Longshot-api's /telemetry/crash and posts it with the system's curl only when the player presses Send. Report manually
+   puts a redacted plain-text report on the clipboard, writes it next to the crash records
+   (bug-reports/pending/report-<UTC>.txt) and opens the issue form for game problems in the browser. Nothing is sent without
+   Send. What decides is host/hos_crash_dialog.h.
 
    It is shown by a helper the game starts early (hos_crash_watch_start, after the crash record is set up and before the
    guest, the renderer, the sound and the input): the same executable, `longshot --crash-watch <pid> <run id> <game folder>
@@ -13,8 +15,9 @@
    (`--crash-show`). Not for --prepare-shaders, HOS_HEADLESS, HOS_PGO, HOS_CRASH_WATCH=0 or under gamescope
    (hos_crash_watch_wanted).
 
-   The window is SDL's message box (SDL3 or SDL2, loaded here: the helper loads nothing else of the game's), Windows'
-   MessageBoxW without SDL; the clipboard and the browser are Windows' own there; on Linux the clipboard is wl-copy, xclip or
+   The window is the crash window drawn as the Insert menu is (gpu/vk/vk_crash_window.cpp: Dear ImGui through SDL's software
+   renderer, SDL3 or SDL2, loaded here: the helper loads nothing else of the game's and never Vulkan). Without it, SDL's
+   message box, and Windows' MessageBoxW without SDL; the clipboard and the browser are Windows' own there; on Linux the clipboard is wl-copy, xclip or
    xsel's (SDL's X11 one the last resort) and the browser SDL's or xdg-open.
    HOS_CRASH_TEST=start (just after the crash handlers are set up) or =<seconds> (that long after) crashes the game on
    purpose, from the environment only (not longshot_env.txt), to see the window. */

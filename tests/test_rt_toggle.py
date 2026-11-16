@@ -69,6 +69,11 @@ def main():
     need("bool off() { return tune().off || hidden(mode(), opts.rt_shown); }" in refl, "refl: off() is the control file's off or hidden")
     need("off() ? 0 : prepare(" in refl and 'if (off()) return (void)(k.capture_why' in refl and "tune().off" not in refl.replace("return tune().off ||", ""),
          "refl: the frame's set and the capture ask off(): no lit draw traces, every lookup is the game's")
+    lamps = (VK / "vk_rt_lamps.cpp").read_text(encoding="utf-8")
+    need("bool off() { return tune().off || hidden(mode(), opts.rt_shown); }" in lamps, "lamps: off() is the control file's off or hidden")
+    need("!off() && prepare(cmd, k) > 0" in lamps and "tune().off" not in lamps.replace("return tune().off ||", ""),
+         "lamps: the frame's set asks off(): hidden, no lit draw traces and every lamp's answer is 1 (the block's eye.w stays 0)")
+    need("shown" not in function(lamps, "uint32_t lamps_patch_fragment("), "lamps: the patched modules do not depend on the state: it is live")
     need("shown" not in function(refl, "uint32_t refl_patch_fragment(") and "rt_shown" not in function(gi, "bool gi_patch_fragment("),
          "the patched modules do not depend on the state: it is live, in a run started without a control file")
 

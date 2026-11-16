@@ -1,7 +1,9 @@
-// rt_lamp_spirv.h alone, on modules made here (nothing of the game's): a fragment module with a loop of the shape the recogniser
-// leans on must be found with the ids it was made with, and every near miss must be refused, with its reason.
+// rt_lamp_spirv.h and rt_lamps_policy.h alone, on modules made here (nothing of the game's): a fragment module with a loop of the shape
+// the recogniser leans on must be found with the ids it was made with, and every near miss must be refused, with its reason; the rewrite
+// of the first must add what it says and nothing else.
 //   clang++ -std=c++20 -I.. rt_lamp_spirv_test.cpp -o rt_lamp_spirv_test && rt_lamp_spirv_test
 //   rt_lamp_spirv_test <module.spv> ...      (also: what lamp_find says of modules from a program cache, for a census; game data stays local)
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
@@ -9,6 +11,8 @@
 #include <vector>
 
 #include "rt_lamp_spirv.h"
+#include "rt_lamps_policy.h"
+#include "shaders/rt_lamp_visibility_frag_spv.h"
 
 namespace {
 
@@ -24,7 +28,7 @@ enum Op : uint32_t {
 
 /// A module being written: ids come from id(), instructions go out as they are given
 struct Asm {
-    std::vector<uint32_t> w{0x07230203, 0x00010300, 0, 1, 0};
+    std::vector<uint32_t> w{0x07230203, 0x00010600, 0, 1, 0};
     uint32_t next = 1;
     uint32_t id() { return next++; }
     void op(uint32_t code, std::initializer_list<uint32_t> operands) {
@@ -237,6 +241,119 @@ std::vector<uint32_t> make(Fault fault, Made& m) {
     for (int i = 0; i < 3; i++) m.colour[i] = join_slot[i], m.surface[i] = surf[i];
     return a.done();
 }
+
+// ---- the rewrite ----
+/// The instructions of a module as (offset, opcode, words)
+struct Ins { size_t at; uint32_t op; std::vector<uint32_t> w; };
+std::vector<Ins> read(const std::vector<uint32_t>& w) {
+    std::vector<Ins> out;
+    for (size_t at = 5; at < w.size();) {
+        const uint32_t n = w[at] >> 16;
+        out.push_back({at, w[at] & 0xffff, std::vector<uint32_t>(w.begin() + static_cast<std::ptrdiff_t>(at), w.begin() + static_cast<std::ptrdiff_t>(at + n))});
+        at += n;
+    }
+    return out;
+}
+size_t count(const std::vector<Ins>& m, uint32_t op) {
+    size_t n = 0;
+    for (const Ins& i : m) n += i.op == op;
+    return n;
+}
+void rewrite_tests(int& bad) {
+    using rt_lamp_spirv::Reason;
+    const auto expect = [&](bool ok, const char* what) {
+        if (!ok) bad++, printf("FAIL: %s\n", what);
+    };
+    const rt_lamp_spirv::Visibility vis(RT_LAMP_VISIBILITY_FRAG_SPV, sizeof RT_LAMP_VISIBILITY_FRAG_SPV / 4);
+    expect(vis.ok, "the visibility function's module is read");
+    if (!vis.ok) return printf("  said: %s\n", vis.why), void();
+    Made m;
+    const std::vector<uint32_t> in = make(Fault::kNone, m);
+    std::vector<uint32_t> out{0xdeadbeef};
+    Reason why = Reason::kNoLampLoop;
+    rt_lamp_spirv::LampSite site;
+    const bool ok = rt_lamp_spirv::lamp_patch(in, out, vis, 3, 5, &why, &site);
+    expect(ok && why == Reason::kFound, "the fixture is patched");
+    if (!ok) return;
+    const std::vector<Ins> a = read(in), b = read(out);
+    expect(out.size() > in.size() && out[3] > in[3], "the module grew and so did its bound");
+    expect(count(b, 330) == 1, "one marker (OpModuleProcessed)");
+    expect(count(b, 17) == count(a, 17) + 2, "the ray query and opacity micromap capabilities are added once (the fixture has neither)");
+    expect(count(b, 10) == count(a, 10) + 2, "and their two extensions");
+    expect(count(b, 54) == count(a, 54) + 1, "the function is in the module once");
+    size_t calls = 0;
+    for (const Ins& i : b) calls += i.op == 57;
+    expect(calls == 1, "and called once");
+    // (the types the function shares with the module are not declared again: one bool, one u32, one f32 type)
+    size_t bools = 0, f32s = 0, u32s = 0;
+    for (const Ins& i : b) {
+        bools += i.op == 20;
+        f32s += i.op == 22 && i.w[2] == 32;
+        u32s += i.op == 21 && i.w[2] == 32 && i.w[3] == 0;
+    }
+    expect(bools == 1 && f32s == 1 && u32s == 1, "no type of the module is declared twice");
+    // (the descriptor variables: the function's block and its top level, at set 3, bindings 5 and 6)
+    std::vector<std::pair<uint32_t, uint32_t>> placed;
+    std::vector<uint32_t> sets;
+    for (const Ins& i : b) {
+        if (i.op == 71 && i.w.size() == 4 && i.w[2] == 34 && i.w[3] == 3) sets.push_back(i.w[1]);
+    }
+    for (const uint32_t v : sets)
+        for (const Ins& i : b)
+            if (i.op == 71 && i.w.size() == 4 && i.w[1] == v && i.w[2] == 33) placed.push_back({3, i.w[3]});
+    std::sort(placed.begin(), placed.end());
+    expect(placed.size() == 2 && placed[0].second == 5 && placed[1].second == 6, "its variables are at set 3, bindings 5 and 6");
+    // (the three colour phis: the lamp operand is replaced by a bitcast made in the lamp path's last block, the sun operand is not)
+    size_t changed = 0;
+    for (size_t k = 0, j = 0; k < a.size() && j < b.size(); k++, j++) {
+        while (j < b.size() && b[j].op != a[k].op) j++;   // (the walk skips what was added)
+        if (j >= b.size()) break;
+        if (a[k].op != 245 || a[k].w == b[j].w) continue;
+        changed++;
+        expect(a[k].w.size() == b[j].w.size() && a[k].w[2] == b[j].w[2], "a changed phi keeps its result and its arity");
+        const size_t pair = a[k].w[4] == m.lamp_end ? 0 : 1;   // (which pair is the lamp path's)
+        expect(a[k].w[3 + 2 * (1 - pair)] == b[j].w[3 + 2 * (1 - pair)] && a[k].w[4 + 2 * (1 - pair)] == b[j].w[4 + 2 * (1 - pair)],
+               "the sun operand and both labels of a changed phi are as they were");
+        expect(a[k].w[3 + 2 * pair] != b[j].w[3 + 2 * pair], "the lamp operand is replaced");
+    }
+    expect(changed == site.colour.size() && changed >= 3, "every colour phi is changed, and no other");
+    // (the call and what goes into it come before the lamp path's branch, in its last block, and the interface grows)
+    size_t last_block = 0;
+    for (size_t k = 0; k < b.size(); k++)
+        if (b[k].op == 248 && b[k].w[1] == m.lamp_end) last_block = k;
+    size_t term = last_block;
+    while (b[term].op != 249) term++;
+    size_t call_at = 0;
+    for (size_t k = last_block; k < term; k++)
+        if (b[k].op == 57) call_at = k;
+    expect(call_at > last_block && call_at < term, "the call is in the lamp path's last block, before its branch");
+    size_t adds = 0, loads = 0, stores = 0, chains = 0;
+    for (size_t k = last_block; k < term; k++) adds += b[k].op == 128, loads += b[k].op == 61, stores += b[k].op == 62, chains += b[k].op == 65;
+    expect(adds == 3 && loads == 4 && stores == 3 && chains == 3, "three position words are read, three stores feed the call, and the result is loaded");
+    // (the entry point lists the new variables from SPIR-V 1.4 on: 1.6 here)
+    size_t ep_a = 0, ep_b = 0;
+    for (const Ins& i : a) if (i.op == 15) ep_a = i.w.size();
+    for (const Ins& i : b) if (i.op == 15) ep_b = i.w.size();
+    expect(ep_b > ep_a, "the entry point's interface lists the new variables");
+    // (a second patch is refused and leaves its output as it is; so does a module that is not the shape, and an older SPIR-V)
+    std::vector<uint32_t> again{7};
+    expect(!rt_lamp_spirv::lamp_patch(out, again, vis, 3, 5, &why) && why == Reason::kPatched && again == std::vector<uint32_t>{7}, "a second patch is refused");
+    std::vector<uint32_t> kept{9};
+    const std::vector<uint32_t> miss = make(Fault::kTypeTestOther, m);
+    expect(!rt_lamp_spirv::lamp_patch(miss, kept, vis, 3, 5, &why) && why == Reason::kNoTypeTest && kept == std::vector<uint32_t>{9}, "a near miss is refused with the recogniser's reason");
+    std::vector<uint32_t> old = in;
+    old[1] = 0x00010300;
+    expect(!rt_lamp_spirv::lamp_patch(old, kept, vis, 3, 5, &why) && why == Reason::kOlderSpirv, "an older SPIR-V than the function's is refused");
+    const rt_lamp_spirv::Visibility none;
+    expect(!rt_lamp_spirv::lamp_patch(in, kept, none, 3, 5, &why) && why == Reason::kVisibility, "an unread function is refused");
+    // (what the part decides without Vulkan)
+    expect(rt_lamps::set_index(false, 0) == 1 && rt_lamps::set_index(true, 0) == 2 && rt_lamps::set_index(false, 1) == 2 && rt_lamps::set_index(true, 2) == 3,
+           "the set after gi's and the reflections'");
+    expect(rt_lamps::sets_fit(3, 4) && !rt_lamps::sets_fit(4, 4) && rt_lamps::sets_fit(1, 4), "a program's sets fit the device's limit");
+    expect(rt_lamps::ray_mask(0x97, true, 0x1a, 0x05) == 0x97 && rt_lamps::ray_mask(0x97, false, 0x1a, 0x05) == 0x85 &&
+               rt_lamps::ray_mask(0x1a, false, 0x1a, 0x05) == 0x05,
+           "the rays' mask loses the cut classes without micromaps, and falls back to the solids");
+}
 }   // namespace
 
 int main(int argc, char** argv) {
@@ -319,6 +436,7 @@ int main(int argc, char** argv) {
         expect(!rt_lamp_spirv::lamp_find(w.data(), w.size(), s) && s.reason == Reason::kBroken, "refused: a cut module");
         expect(!rt_lamp_spirv::lamp_find(nullptr, 0, s) && s.reason == Reason::kNotSpirv, "refused: nothing");
     }
+    rewrite_tests(bad);
     if (!bad) printf("rt_lamp_spirv_test: ok\n");
     return bad ? 1 : 0;
 }

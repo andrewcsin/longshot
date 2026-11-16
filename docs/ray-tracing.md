@@ -7,19 +7,19 @@ the game's screen-space light mask, the bounce light and the reflections inside 
 Everything is off by default.
 
 The code is in `gpu/vk`: `vk_rt.h` (the interface), `vk_rt_scene.cpp` (the acceleration structures), `vk_rt_mask.cpp`
-(AO and sun shadows), `vk_rt_gi.cpp` with `rt_gi_spirv.h`, `vk_rt_refl.cpp` with `rt_refl_spirv.h`, and the shaders
+(AO and sun shadows), `vk_rt_gi.cpp` with `rt_gi_spirv.h`, `vk_rt_refl.cpp` with `rt_refl_spirv.h`, `vk_rt_lamps.cpp` with `rt_lamp_spirv.h`, and the shaders
 `gpu/vk/shaders/rt_*`. The head of each `.cpp` file describes its pass and its switches.
 
 ## Turning it on
 
-The Graphics tab has a **Ray tracing (Experimental)** section with four rows: Ray-traced ambient occlusion, Ray-traced sun shadows,
-Ray-traced global illumination and Ray-traced reflections. Whether each is on is read once, at the start, so turning one on
-or off applies after a restart. The AO's row has quality steps in place of On: Low, Medium, High and Ultra, which apply at
-once ([The AO in the game's SSAO image](#the-ao-in-the-games-ssao-image)); the others are Off or On. A fifth row,
-**Reflections: max roughness** (Low, Medium, High, Max), sets how rough a surface may be and still reflect the scene; it
-applies at once ([Reflections](#reflections)).
+The Graphics tab has a **Ray tracing (Experimental)** section with five rows: Ray-traced ambient occlusion, Ray-traced sun shadows,
+Ray-traced global illumination, Ray-traced reflections and Ray-traced lamp shadows. Whether each is on is read once, at the
+start, so turning one on or off applies after a restart. The AO's row has quality steps in place of On: Low, Medium, High
+and Ultra, which apply at once ([The AO in the game's SSAO image](#the-ao-in-the-games-ssao-image)); the others are Off or
+On. A further row, **Reflections: max roughness** (Low, Medium, High, Max), sets how rough a surface may be and still
+reflect the scene; it applies at once ([Reflections](#reflections)).
 
-A sixth row, **Ray tracing: show** (Off, On), and the <kbd>F8</kbd> key flip between the ray-traced picture and the game's own
+A last row, **Ray tracing: show** (Off, On), and the <kbd>F8</kbd> key flip between the ray-traced picture and the game's own
 while the game runs, for comparing them by eye ([Showing the game's own picture](#showing-the-games-own-picture)).
 
 `RX_VK_RT=<bits>` sets all four for one run and replaces the rows: 1 AO, 2 sun shadows, 4 GI, 8 reflections (15: all
@@ -44,7 +44,7 @@ On at every start: the row is not saved. With no Ray tracing row on (and no `RX_
 cost nothing. Off, as the same part with its row off: AO and sun shadows write nothing into the light mask (the game's
 own SSAO and shadow values stay; the pass does not run, so after more than two frames hidden its history starts again, as after a loading screen, and the
 sun gate takes the return as a camera cut), global illumination makes no light (the lit programs sample the black texel, as
-`RX_VK_RT_GI_CTL`'s `off`), reflections trace nothing (every lookup is the game's, as `RX_VK_RT_REFL_CTL`'s `off`; the kept
+`RX_VK_RT_GI_CTL`'s `off`), lamp shadows trace nothing (the answer is 1: the game's lamp light, as `RX_VK_RT_LAMPS_CTL`'s `off`), reflections trace nothing (every lookup is the game's, as `RX_VK_RT_REFL_CTL`'s `off`; the kept
 picture is made again on the first frame back, whose hits are lit flat). The acceleration structures keep being built, so
 showing the rays again takes one frame. The game's own work is never skipped when a row is on, so nothing has to be put back.
 `vk: rt: shown on|off` is logged at each change; there is no on-screen notice (the row shows it in the menu).
@@ -578,6 +578,54 @@ whose vertex stream is in no memory pool) and one for the memory pools that hold
 descriptor limits and whether position fetch and micromaps are on. It reads and logs only: no texture is uploaded for it (`texture_get(..., false)`),
 and off it costs one load in each of the three hooks in `vk_rt_scene.cpp`. `tests/test_rt_census.py`.
 
+## Lamp shadows
+
+The game lights the world from its lamps, lanterns, torches and the fairy with no shadow of their own: the lit programs' light loop applies
+every lamp the cluster list names to the pixel, and the only terms on a lamp's light are the screen-space mask's (the game's SSAO-like
+darkening, the same one that darkens the ambient). Ray-traced lamp shadows put a ray in that loop: from the pixel toward the lamp, against
+the scene's top level, and what it finds multiplies that lamp's colour, so the lamp's whole diffuse, specular and translucency is shadowed, and
+the sun's is not. RX_VK_RT bit 16; the Graphics tab's **Ray-traced lamp shadows** row. It needs no other part, and cooperates with all of them.
+
+### Where the loop is
+
+Every lit fragment program has one clustered light loop of the same shape (`lit-shader-lamps`, read offline from the program cache):
+iteration 0 is the sun; a later iteration is a lamp, whose 96-byte record is fetched from the lamp list's storage block (a 16-bit index
+out of the cluster list times 96, then a type test `!= 5`), and both paths merge at one block where phis carry the light's colour (r, g, b),
+among the other slots, before nine accumulators add the diffuse, specular and translucency terms. `rt_lamp_spirv.h`'s `lamp_find` recognises
+that shape from the SPIR-V alone: the loop, the branch that says "this iteration is a lamp", the lamp path's last block, the colour phis,
+the record's word index and the surface position's three ids. Over the program cache's 46,410 fragment stages it recognises all but 347 of
+the 24,173 that fetch lamp records (98.6%), and none of the other 22,237: 311 loops that read the same list but test `type != 202` (another
+light kind), 8 whose skip test is another type, 28 that apply the light inside the lamp path (no join to scale). What varies and does not matter:
+the lamp list is at word 328 of the first constant block in most programs and at 324 (the roles of the two storage blocks swapped) in others;
+a record's fields are read by calls on a 64-bit address or through a second declaration of the same block as v4u32; a program may keep a colour
+channel in two phis.
+
+### The way in
+
+`lamp_patch` links `shaders/rt_lamp_visibility.frag`'s function into the module (its types shared with the module's, its two descriptor
+variables at the free set after gi's and the reflections', its capability and extension added when missing) and adds, at the end of the lamp
+path and before its branch: the record's position (words 8 to 10, read from the game's own list at the record's word index), the call
+`rt_lamp_main()` with the position, the surface's and whether the record is a light (its type is not 5), and for each distinct lamp operand of the
+colour phis `bitcast(bitcast(v) * visibility)` in its place. No block, phi or edge is added; the sun's operands are left; a module carries
+`OpModuleProcessed "rt_lamp_patch 1"` and a second patch is refused. Offline, every recognised stage was patched, with and without gi's and the
+reflections' patches before it (the order `vk_progcache.cpp` applies them), and an independent checker (`work/rt/research/lamp-site-census/check_patched.py`)
+found nothing wrong in the 10,777 distinct modules of each of the four orders; the function's own ray query was not run (no GPU).
+
+### The ray
+
+One ray from the surface to the lamp, any hit, no noise, no history. There is no normal in the loop, so the ray starts along itself: `bias +
+bias_view * (metres from the camera) + bias_ray * (the ray's length)` (0.04 m, 0.003, 0.01), at most 0.6 m, and stops `stop` (0.15 m) short of
+the lamp: a lantern is a sphere of radius 0.1 in the game's list and sits inside its housing. Rays are at most 100 m. The instance mask is the
+reflections' (opaque, cut-out, skinned, foliage, the world outside the view); the cut-out classes are left out where the device has no opacity
+micromaps. Nothing is traced for a draw that is not into the scene's colour, and with the Ray tracing: show row Off the answer is 1.
+
+Switches: `RX_VK_RT_LAMPS_BIAS`, `_BIAS_VIEW`, `_BIAS_RAY`, `_BIAS_MAX`, `_STOP`, `_STOP_SHARE`, `_LENGTH`, `_MASK`; `RX_VK_RT_LAMPS_FORCE=<0-1>`
+(a test: every patched lamp's light times this, no ray: 0 darkens them all, which shows the patch is in the picture); `RX_VK_RT_LAMPS_CAMERA=1`
+(a test: positions are taken as camera-relative); `RX_VK_RT_LAMPS_CTL=<file>` the same while the game runs (`off`, `on`, `bias=`, `biasview=`,
+`biasray=`, `biasmax=`, `stop=`, `stopshare=`, `length=`, `mask=`, `force=`, `camera=`). The log: `vk: rt lamps: on ...` at the start, `the lamp
+shadow linked into N fragment modules (of M ...); left alone: <reason>: n, ...` at modules 1, 100 and every 4000, a status line every 600
+frames. A program that would need more descriptor sets than the device binds keeps the game's lamps (logged once).
+
 ## Cost
 
 GPU time a frame, 4K scene with DLAA, RTX 5090, `RX_VK_PASS_TIMING=1` and the log's GPU time line:
@@ -589,6 +637,7 @@ GPU time a frame, 4K scene with DLAA, RTX 5090, `RX_VK_PASS_TIMING=1` and the lo
 | AO and sun shadows | 1.2-1.4 ms native mesh shaders, about 2 ms in compute mode; 365 MB of images | Kokiri Forest |
 | GI | 0.94 ms of passes (1 ray, 3 x 3 filter; 1.4 ms with 2 rays and 5 x 5); +1.9 ms on the frame with the structure at the old settings | Kokiri Forest |
 | Reflections | +1.6-1.8 ms; +0.8-1.0 ms | Lake Hylia; Kakariko and the Market |
+| Lamp shadows | not measured yet | |
 
 The reflections run inside the game's lit passes, so the pass report cannot name them apart.
 
@@ -596,12 +645,13 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 
 | Switch | What it does |
 |---|---|
-| `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections; over the Graphics tab's rows. Read once |
+| `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows; over the Graphics tab's rows. Read once |
 | <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |
 | `RX_VK_MESH_SHADERS=compute` | the mesh-shader foliage in the structure ([development guide](development.md#the-gpu)) |
 | `RX_VK_RT_DEBUG=<view>` | a debug picture instead of a part's result. Scene: `tlas` (agreement with the game's depth), `tlasn`, `tlasd`, `tlasi`, `tlasf` (front faces), `tlasm` (materials), `tlase` (emission over the materials dimmed to a fifth), `tlasg` (hit normals), `tlass` / `tlasu` (what covers a point towards the sun / straight up). Mask: `worldpos`, `normal`, `depth`, `ao`, `shadow`, `ao_raw`, `shadow_raw`, `count`, `mask_r` to `mask_a`. GI: `gi`, `gi_raw`, `gi_normal`, `gi_frames`, `gi_hits`, `gi_scale`, `gi_added`. Reflections: `refl`, `reflr` (roughness), `reflh` (hit kinds), `reflw` (share), `reflt`, `refln`, `reflv` |
 | `RX_VK_RT_DEBUG_MASK=<mask>`, `RX_VK_RT_DEBUG_POINT=x,y`, `RX_VK_RT_DEBUG_FILE=<file>` | the scene views' instance mask; the point whose covering instance is logged; a file naming the view and mask, read every 30 presents |
 | `RX_VK_RT_TUNE=<file>` | AO and sun shadows: `NAME=value` lines (the switches without `RX_VK_RT_`, and `BITS`), read every 20 frames |
+| `RX_VK_RT_LAMPS_BIAS`, `RX_VK_RT_LAMPS_STOP`, `RX_VK_RT_LAMPS_FORCE`, `RX_VK_RT_LAMPS_CTL=<file>`, ... | the lamp shadows' ray offsets (0.04 m, 0.15 m), a forced answer (a test), the control file: see [Lamp shadows](#lamp-shadows) |
 | `RX_VK_RT_GI_CTL=<file>`, `RX_VK_RT_REFL_CTL=<file>` | GI's and the reflections' switches while the game runs: words such as `off`, `on`, `view=gi`, `add=2`, `rough=0.35`, `clock=22` (the world clock set to that hour, as the Cheats page does; an area takes it when it loads again), read once a frame (the heads of `vk_rt_gi.cpp` and `vk_rt_refl.cpp` list them) |
 | `RX_VK_RT_AO_STRENGTH`, `RX_VK_RT_AO_RADIUS`, `RX_VK_RT_AO_FALLOFF` | the AO's darkness (1), reach (0.8 m) and falloff (0.5) |
 | `RX_VK_RT_AO_QUALITY=<0-4>`, `RX_VK_RT_AO_INTO_SSAO=0` | the AO's step over the row's (0 Off to 4 Ultra); the AO written over the mask's R after the combine, the game's SSAO running too, instead of into the game's SSAO image (1) |

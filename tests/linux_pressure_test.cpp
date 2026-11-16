@@ -126,12 +126,13 @@ void module_id_learned(uint64_t, uint64_t, VkShaderModule) {}
 bool env_on(const char*) { return false; }
 #define PROF_EXACT() ((void)0)
 namespace rt {   // (the ray tracing hooks the cache functions call: off here)
-enum : int { kAO = 1, kShadow = 2, kGI = 4, kRefl = 8 };
+enum : int { kAO = 1, kShadow = 2, kGI = 4, kRefl = 8, kLamp = 16 };
 inline int mode() { return 0; }
 inline bool on() { return false; }
 template <class P, class S> inline void scene_program_translated(const P&, const S&) {}
 inline bool gi_patch_fragment(std::vector<uint32_t>&) { return false; }
 inline uint32_t refl_patch_fragment(std::vector<uint32_t>&, bool) { return 0; }
+inline uint32_t lamps_patch_fragment(std::vector<uint32_t>&, bool, uint32_t) { return 0; }
 }
 
 size_t ZSTD_compressBound(size_t src_size) { return src_size + 32; }

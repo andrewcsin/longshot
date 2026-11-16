@@ -119,7 +119,7 @@ int mode() {
     // device is made and its extensions chosen, the first call. Read once: every part decides at the start)
     static const int m = [] {
         if (const char* e = getenv("RX_VK_RT")) return atoi(e);
-        return (opts.rt_ao ? kAO : 0) | (opts.rt_shadows ? kShadow : 0) | (opts.rt_gi ? kGI : 0) | (opts.rt_refl ? kRefl : 0);
+        return (opts.rt_ao ? kAO : 0) | (opts.rt_shadows ? kShadow : 0) | (opts.rt_gi ? kGI : 0) | (opts.rt_refl ? kRefl : 0) | (opts.rt_lamps ? kLamp : 0);
     }();
     return m;
 }

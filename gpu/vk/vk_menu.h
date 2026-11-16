@@ -45,12 +45,12 @@ struct Options {
                              // reflections trace (vk_rt_refl.cpp apply_menu: ordinary and metal / glass, the same up to Medium), the game's environment
                              // map past it. Applied at once (RX_VK_RT_REFL_ROUGH and the control file's rough= over it)
     // the Ray tracing rows, each 0 off or 1 on, read once at the start (vk_rt_scene.cpp rt::mode; RX_VK_RT over
-    // them all): ambient occlusion and sun shadows written into the game's light mask, global illumination and reflections
-    // linked into the lit programs. Off by default: about 2 to 5 ms a frame at 4K on an RTX 5090, and a GPU with ray queries.
+    // them all): ambient occlusion and sun shadows written into the game's light mask, global illumination, reflections and
+    // lamp shadows linked into the lit programs. Off by default: about 2 to 5 ms a frame at 4K on an RTX 5090, and a GPU with ray queries.
     // rt_ao has steps: 0 Off, 1 Low, 2 Medium, 3 High, 4 Ultra (vk_rt_mask.cpp ao_quality_of, read every frame: a step
     // between 1 and 4 at once, Off and on after a restart; an options file from before options_version 7, the row's Off / On,
     // loads its On as 4, menu_init)
-    int rt_ao = 0, rt_shadows = 0, rt_gi = 0, rt_refl = 0;
+    int rt_ao = 0, rt_shadows = 0, rt_gi = 0, rt_refl = 0, rt_lamps = 0;
     int rt_shown = 1;     // the Ray tracing: show row (rt_toggle.h): 1 the traced picture, 0 the game's own. Applied at once, with the F8 key;
                           // not saved: every start shows ray tracing
     int realtime = 1;     // game time follows the clock (host/nn_vi.c); 0: per frame (slower frames, slower game)

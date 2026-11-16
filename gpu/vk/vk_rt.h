@@ -6,6 +6,7 @@
 //   vk_rt_mask.cpp   the frame's view (camera, depth, sun), and the AO / sun shadow pass over the mask
 //   vk_rt_gi.cpp     global illumination
 //   vk_rt_refl.cpp   reflections
+//   vk_rt_lamps.cpp  lamp shadows
 // OoT's frame (Kokiri Forest, v3.0.0-rc.3; docs/ray-tracing.md): a depth pre-pass into the scene's D32F; the game's
 // SSAO as compute dispatches (171c34b219c9c1a5, then de8569e5db7cab73 / bf75a6300919b337 blurs) into R8 at half the scene's
 // size; the sun's cascades (D16 1600 x 1600); an RGBA8 mask at the scene's size (R: AO, G: sun and character shadow, B: ~1)
@@ -25,8 +26,8 @@ struct Program;
 
 namespace rt {
 
-/// The parts on, read once: RX_VK_RT=<bits> when set (1 ambient occlusion, 2 sun shadows, 4 global illumination, 8 reflections;
-/// 15: all; 0: off), else the Graphics tab's Ray tracing rows (all off by default)
+/// The parts on, read once: RX_VK_RT=<bits> when set (1 ambient occlusion, 2 sun shadows, 4 global illumination, 8 reflections,
+/// 16 lamp shadows; 31: all; 0: off), else the Graphics tab's Ray tracing rows (all off by default)
 enum : int { kAO = 1, kShadow = 2, kGI = 4 };
 int mode();
 inline bool on() { return mode() != 0; }
@@ -227,6 +228,22 @@ struct Lights {
     uint64_t frame = 0;
 };
 Lights lights(VkCommandBuffer cmd);
+
+// ---- vk_rt_lamps.cpp --------------------------------------------------------------------------------------------------
+// RX_VK_RT bit 16: ray-traced lamp shadows. A ray is traced inside the game's lit programs, at the end of the lamp path of their light
+// loop (rt_lamp_spirv.h, docs/ray-tracing.md, Lamp shadows), from the pixel to the lamp, and scales that lamp's colour
+enum : int { kLamp = 16 };
+/// A fragment stage's SPIR-V as read from the program cache, after gi_patch_fragment and refl_patch_fragment and before its module is
+/// made (vk_progcache.cpp). With the bit, the lamp's visibility is linked in where the program has a lamp loop of the shape the
+/// recogniser knows; returns the descriptor set the program then takes (Program::rt_lamp: after gi's and the reflections'), 0: left
+/// alone. refl_set: what refl_patch_fragment returned for this module (0: none)
+uint32_t lamps_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint32_t refl_set);
+/// That set of a program with the lamp visibility (vk_draw.cpp ensure_layout)
+VkDescriptorSetLayout lamps_set_layout();
+/// Before a draw is recorded, with the recording (its pass may be open: ended here when something is recorded)
+void lamps_before_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
+/// After a draw's own descriptors are bound, for a program with Program::rt_lamp: its set
+void lamps_bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
 
 } // namespace rt
 } // namespace mkwvk

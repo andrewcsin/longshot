@@ -1347,6 +1347,9 @@ Row rows[] = {
      "With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep the game's "
      "environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for more GPU time: High and Max "
      "also trace rough metal with several rays. Low keeps them to water, glass and polished metal.", nullptr, false, true},
+    {TAB_GRAPHICS, "Ray-traced lamp shadows", &opts.rt_lamps, 0, 1, 1, tx_onoff,
+     "Lamps, lanterns and torches cast shadows: a ray from each lit pixel to the lamp that lights it, where the game lights the world "
+     "from them with no shadow at all. Not the sun's. Needs a GPU with ray tracing. Applies after a restart.", nullptr, true, true},
     {TAB_GRAPHICS, "Ray tracing: show", &opts.rt_shown, 0, 1, 1, tx_onoff,
      "For comparing: Off shows the game's own picture while the game runs, On the ray-traced one. F8 does the same. Applies at "
      "once, does nothing while the rows above are all Off, and is On again at every start (it is not saved).", nullptr, false, true},

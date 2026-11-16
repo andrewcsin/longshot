@@ -78,6 +78,7 @@ struct Program {
     // its fragment module has global illumination's term (vk_rt.h gi_patch_fragment): its layout has a set 1
     bool rt_gi = false;
     uint8_t rt_refl = 0;   // (the descriptor set of the traced reflection lookup, 0 none; not written to the program cache)
+    uint8_t rt_lamp = 0;   // (the descriptor set of the lamp visibility function, 0 none; not written to the program cache)
     // (longshot) the GPU has no mesh shaders: the task and mesh stages are compute pipelines, and a generated vertex
     // stage reads the records they write. Its stages are (task,) mesh, vertex, fragment.
     bool fallback = false;

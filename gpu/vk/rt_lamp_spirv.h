@@ -59,6 +59,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -105,6 +106,12 @@ enum class Reason : uint8_t {
     kNoSurface,            // (no `surface - position` of the lamp's position words)
     kSeveralSurfaces,      // (two different ids for one axis)
     kScope,                // (a value the patch needs is not defined before the join)
+    // (what lamp_patch adds)
+    kVisibility,           // (the visibility function's module is not usable)
+    kOlderSpirv,           // (the module is an older SPIR-V than the function's)
+    kPatched,              // (the module carries the patch already)
+    kTypes,                // (a type the patch reads is not the one it needs: the list's index, the floats)
+    kLinker,               // (an instruction of the function the linker does not know)
     kCount
 };
 inline const char* reason_text(Reason r) {
@@ -114,7 +121,9 @@ inline const char* reason_text(Reason r) {
         "the type test is not in a loop with a lamp branch", "no lamp branch around the type test",
         "several lamp branches around the type test", "the lamp branch's merge is not entered by two paths",
         "a phi of the join is not of its two paths", "no colour phis in the join",
-        "no surface position", "several ids for the surface position", "a value is not defined before the join"};
+        "no surface position", "several ids for the surface position", "a value is not defined before the join",
+        "the visibility function is not usable", "an older SPIR-V than the visibility function's", "already patched",
+        "a type the patch needs is not the module's", "an instruction of the visibility function the linker does not know"};
     return static_cast<size_t>(r) < sizeof text / sizeof *text ? text[static_cast<size_t>(r)] : "?";
 }
 
@@ -136,6 +145,7 @@ struct LampSite {
     uint32_t lamp_test = 0;                                        // (S's condition, a bool: counter != 0)
     uint32_t lamp_entry = 0, lamp_exit = 0;                        // (labels: S's true edge's block, the join's predecessor on that path)
     uint32_t join = 0;                                             // (J's label)
+    size_t exit_at = 0;                                            // (the word of lamp_exit's terminator: where lamp_patch inserts)
     size_t join_at = 0, join_end = 0;                              // (the words of J's label, and of J's first instruction that is no phi)
     // the record
     uint32_t packed_index = 0;                                     // (the cluster list's entry: the record's index in its low 16 bits)
@@ -671,6 +681,7 @@ inline Reason find(const uint32_t* w, size_t n, LampSite& site) {
     site.counter = br.counter;
     site.branch_block = f.b[br.block].label, site.lamp_test = br.cond;
     site.lamp_entry = f.b[br.entry].label, site.lamp_exit = lamp_label;
+    site.exit_at = m.at[f.b[lamp_exit].term];
     site.join = f.b[join].label, site.join_at = m.at[f.b[join].first], site.join_end = m.at[phi_end];
     site.list_base_word = test.base_word, site.fields_by_call = by_call;
     site.packed_index = test.packed, site.list_var = test.var, site.list_ptr_type = chain[1], site.list_zero = chain[4];
@@ -691,5 +702,323 @@ inline bool lamp_find(const uint32_t* words, size_t count, LampSite& out, const 
     if (why) *why = reason_text(out.reason);
     return out.reason == Reason::kFound;
 }
+
+// ---- the rewrite ------------------------------------------------------------------------------------------------------
+// COPIED from rt_refl_spirv.h (which is not changed): the shape of Lookup (here Visibility: the compiled function read once,
+// its capabilities, extensions, decorations, globals and functions by their place, main left out, its entry and globals found by
+// name), the id remapping (a type the module has keeps the module's id, everything else gets a new one), the keyed type map, the
+// entry point's interface growth and the walk that copies the module with insertions. Differences: the names (rt_lamp_*), the
+// binding is moved too, not the set alone, the new extensions and import go after the module's own extensions (the order
+// SPIR-V wants), the interface grows only from SPIR-V 1.4, a marker (OpModuleProcessed) says a module is patched, and the
+// insertion is a block of instructions before the lamp path's last terminator plus the edit of three phi operands, which the
+// reflection's replace-a-result walk does not have. Shared, by include: shape_of / ids_of / one_of_a_kind / Out.
+
+constexpr uint32_t kBindings = 2;   // (rt_lamp_visibility.frag's: the frame's block, the top level)
+constexpr uint32_t kPlaceholderSet = 7;
+
+/// shaders/rt_lamp_visibility.frag's module, read once
+struct Visibility {
+    const uint32_t* w = nullptr;
+    size_t n = 0;
+    bool ok = false;
+    const char* why = "not read";
+    uint32_t version = 0, bound = 0, glsl = 0, main = 0, entry = 0;
+    uint32_t in_pos = 0, in_surface = 0, in_live = 0, out = 0;   // (the four globals the call goes through)
+    uint32_t t_vec3 = 0, t_bool = 0, t_f32 = 0, t_void = 0;
+    std::vector<uint32_t> capabilities;
+    std::vector<size_t> extensions, decorations, globals, functions;   // (instructions, by their place in w)
+
+    Visibility() = default;
+    Visibility(const uint32_t* words, size_t count) { read(words, count); }
+    bool read(const uint32_t* words, size_t count) {
+        namespace rd = rt_refl_spirv::detail;
+        w = words, n = count, ok = false;
+        if (n < 6 || w[0] != rd::kMagic) return why = "the function is not SPIR-V", false;
+        version = w[1], bound = w[3];
+        std::unordered_map<uint32_t, uint32_t> pointee, var_type;
+        bool in_function = false, in_main = false;
+        for (size_t at = 5; at < n;) {
+            const uint32_t count_ = w[at] >> 16, code = w[at] & 0xffff;
+            if (!count_ || at + count_ > n) return why = "the function: a broken instruction", false;
+            const uint32_t* a = &w[at];
+            switch (code) {
+            case rd::OpCapability: capabilities.push_back(a[1]); break;
+            case rd::OpExtension: extensions.push_back(at); break;
+            case rd::OpExtInstImport: glsl = a[1]; break;
+            case rd::OpEntryPoint: main = a[2]; break;
+            case rd::OpMemoryModel: case rd::OpExecutionMode: case rd::OpSource: case rd::OpSourceContinued: case rd::OpSourceExtension:
+            case rd::OpMemberName: case rd::OpString: case rd::OpLine: case rd::OpNoLine: case rd::OpModuleProcessed:
+                break;
+            case rd::OpName:
+                if (rd::name_is(a, count_, "rt_lamp_in_pos")) in_pos = a[1];
+                else if (rd::name_is(a, count_, "rt_lamp_in_surface")) in_surface = a[1];
+                else if (rd::name_is(a, count_, "rt_lamp_in_live")) in_live = a[1];
+                else if (rd::name_is(a, count_, "rt_lamp_out")) out = a[1];
+                else if (rd::name_is(a, count_, "rt_lamp_main(", true)) entry = a[1];
+                break;
+            case rd::OpDecorate: case rd::OpMemberDecorate: decorations.push_back(at); break;
+            case rd::OpFunction:
+                in_function = true, in_main = a[2] == main;
+                if (!in_main) functions.push_back(at);
+                break;
+            case rd::OpFunctionEnd:
+                if (!in_main) functions.push_back(at);
+                in_function = in_main = false;
+                break;
+            default:
+                if (!rd::shape_of(code).known()) return why = "the function: an instruction the linker does not know", false;
+                if (in_function) {
+                    if (!in_main) functions.push_back(at);
+                } else {
+                    if (code == rd::OpTypePointer) pointee[a[1]] = a[3];
+                    if (code == rd::OpVariable) var_type[a[2]] = a[1];
+                    if (code == rd::OpTypeVoid) t_void = a[1];
+                    globals.push_back(at);
+                }
+            }
+            at += count_;
+        }
+        if (!main || !entry || !in_pos || !in_surface || !in_live || !out || !t_void) return why = "the function: a name is missing", false;
+        t_vec3 = pointee[var_type[in_pos]], t_bool = pointee[var_type[in_live]], t_f32 = pointee[var_type[out]];
+        if (!t_vec3 || !t_bool || !t_f32 || pointee[var_type[in_surface]] != t_vec3) return why = "the function: its globals' types", false;
+        return why = "", ok = true;
+    }
+};
+
+/// in: a fragment module. out: the same with vis's function called at the end of the lamp path and the three colour phis' lamp
+/// operands scaled by what it returns, its descriptor variables at (set, binding .. binding + 1) (true); else out is left alone
+/// and *why says what was missing. found: the site, when there was one
+inline bool lamp_patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, const Visibility& vis, uint32_t set, uint32_t binding,
+                       Reason* why = nullptr, LampSite* found = nullptr) {
+    namespace rd = rt_refl_spirv::detail;
+    using namespace detail;
+    Reason dummy;
+    Reason& reason = why ? *why : dummy;
+    if (!vis.ok) return reason = Reason::kVisibility, false;
+    const size_t n = in.size();
+    if (n < 6 || in[0] != rd::kMagic) return reason = Reason::kNotSpirv, false;
+    if (in[1] < vis.version) return reason = Reason::kOlderSpirv, false;
+
+    // ---- what the module has: its places for insertions, its types, its u32 constants, and the patch's marker ----
+    std::unordered_set<uint32_t> capabilities;
+    std::vector<std::vector<uint32_t>> extensions;
+    std::map<std::vector<uint32_t>, uint32_t> types;   // (a type's opcode and operands -> its id)
+    size_t last_capability_end = 0, last_extension_end = 0, first_annotation = 0, first_type = 0, last_decorate_end = 0, first_function = 0;
+    size_t entry_at = 0;
+    uint32_t glsl = 0;
+    for (size_t at = 5; at < n;) {
+        const uint32_t count = in[at] >> 16, code = in[at] & 0xffff;
+        if (!count || at + count > n) return reason = Reason::kBroken, false;
+        const uint32_t* a = &in[at];
+        switch (code) {
+        case rd::OpCapability: capabilities.insert(a[1]), last_capability_end = at + count; break;
+        case rd::OpExtension: extensions.emplace_back(a + 1, a + count), last_extension_end = at + count; break;
+        case rd::OpExtInstImport:
+            if (count >= 5 && !std::memcmp(&a[2], "GLSL.std.450", 12)) glsl = a[1];
+            break;
+        case rd::OpEntryPoint: entry_at = at; break;
+        case rd::OpModuleProcessed:
+            if ((count - 1) * 4 >= 13 && !std::memcmp(&a[1], "rt_lamp_patch", 13)) return reason = Reason::kPatched, false;   // (the string is the first operand)
+            break;
+        case rd::OpDecorate: case rd::OpMemberDecorate:
+            if (!first_annotation) first_annotation = at;
+            last_decorate_end = at + count;
+            break;
+        case rd::OpFunction:
+            if (!first_function) first_function = at;
+            break;
+        }
+        if (!first_function) {
+            if (code >= 19 && code <= 33 && !first_type) first_type = at;
+            if (rd::one_of_a_kind(code)) {
+                std::vector<uint32_t> key{code};
+                key.insert(key.end(), a + 2, a + count);
+                types.emplace(std::move(key), a[1]);
+            }
+        }
+        at += count;
+    }
+    if (!first_function || !last_capability_end || !entry_at || !first_type) return reason = Reason::kBroken, false;
+
+    LampSite site;
+    if (!lamp_find(in.data(), n, site)) return reason = site.reason, false;
+    if (found) *found = site;
+    if (!site.u32_type || !site.f32_type || !site.bool_type) return reason = Reason::kTypes, false;
+
+    // ---- the function's ids in this module: a type the module has keeps the module's id, everything else gets a new one ----
+    uint32_t bound = in[3];
+    std::vector<uint32_t> id(vis.bound, 0);
+    std::vector<uint8_t> shared(vis.bound, 0);
+    const auto id_of = [&](uint32_t h) -> uint32_t {
+        if (h >= vis.bound) return 0;
+        if (!id[h]) id[h] = bound++;
+        return id[h];
+    };
+    bool bad = false;
+    const auto copy = [&](std::vector<uint32_t>& to, size_t at) {
+        const uint32_t* a = &vis.w[at];
+        const size_t base = to.size();
+        to.insert(to.end(), a, a + (a[0] >> 16));
+        if (!rd::ids_of(a, [&](uint32_t i) { to[base + i] = id_of(a[i]); })) bad = true;
+    };
+    std::vector<uint32_t> caps, exts, decorations, globals, functions, added;
+    rd::Out oc{caps};
+    for (const uint32_t c : vis.capabilities)
+        if (!capabilities.count(c)) oc.op(rd::OpCapability, {c});
+    for (const size_t at : vis.extensions) {
+        const std::vector<uint32_t> name(&vis.w[at] + 1, &vis.w[at] + (vis.w[at] >> 16));
+        bool have = false;
+        for (const auto& e : extensions) have |= e == name;
+        if (!have) exts.insert(exts.end(), &vis.w[at], &vis.w[at] + (vis.w[at] >> 16));
+    }
+    if (vis.glsl) {
+        if (glsl) id[vis.glsl] = glsl, shared[vis.glsl] = 1;
+        else {
+            const uint32_t words[] = {static_cast<uint32_t>(6) << 16 | rd::OpExtInstImport, id_of(vis.glsl), 0x4c534c47, 0x6474732e, 0x3035342e, 0};
+            exts.insert(exts.end(), words, words + 6);
+        }
+    }
+    for (const size_t at : vis.globals) {
+        const uint32_t* a = &vis.w[at];
+        const uint32_t count = a[0] >> 16, code = a[0] & 0xffff;
+        if (rd::one_of_a_kind(code)) {
+            std::vector<uint32_t> key{code};
+            const size_t base = key.size();
+            key.insert(key.end(), a + 2, a + count);
+            if (!rd::ids_of(a, [&](uint32_t i) {
+                    if (i >= 2) key[base + i - 2] = id_of(a[i]);
+                }))
+                bad = true;
+            const auto have = types.find(key);
+            if (have != types.end()) {
+                id[a[1]] = have->second, shared[a[1]] = 1;
+                continue;
+            }
+            types.emplace(std::move(key), id_of(a[1]));
+        } else if (code == rd::OpVariable) {
+            added.push_back(id_of(a[2]));
+        }
+        copy(globals, at);
+    }
+    for (const size_t at : vis.decorations) {
+        const uint32_t* a = &vis.w[at];
+        if (a[1] < vis.bound && shared[a[1]]) continue;
+        const size_t base = decorations.size();
+        copy(decorations, at);
+        if ((a[0] & 0xffff) == rd::OpDecorate && (a[0] >> 16) == 4) {
+            if (a[2] == rd::kDescriptorSet) decorations[base + 3] = set;
+            else if (a[2] == kBinding) decorations[base + 3] = binding + a[3];
+        }
+    }
+    for (const size_t at : vis.functions) copy(functions, at);
+    if (bad) return reason = Reason::kLinker, false;
+    // (what the call stores and loads must be of the module's own types: floats and the bool of the type test)
+    if (id[vis.t_f32] != site.f32_type || id[vis.t_bool] != site.bool_type) return reason = Reason::kTypes, false;
+    {   // (the record's word index is a u32, as the chain's index and the sum made of it are)
+        Module m;
+        if (read_module(in.data(), n, m) != Reason::kFound) return reason = Reason::kBroken, false;
+        const int32_t d = m.def_of(site.record_word);
+        if (d < 0 || m.a(static_cast<uint32_t>(d))[1] != site.u32_type) return reason = Reason::kTypes, false;
+        for (const ColourPhi& c : site.colour) {
+            const int32_t v = m.def_of(c.lamp_value);
+            if (v >= 0 && m.a(static_cast<uint32_t>(v))[1] != site.u32_type) return reason = Reason::kTypes, false;
+        }
+        for (const uint32_t s : site.surface) {
+            const int32_t v = m.def_of(s);
+            if (v >= 0 && m.a(static_cast<uint32_t>(v))[1] != site.u32_type) return reason = Reason::kTypes, false;
+        }
+        // (the u32 constants 8, 9, 10: the module's, or made here)
+        std::unordered_map<uint32_t, uint32_t> have;
+        for (const auto& c : m.value) {
+            const int32_t k = m.def_of(c.first);
+            if (k >= 0 && m.a(static_cast<uint32_t>(k))[1] == site.u32_type) have.emplace(c.second, c.first);
+        }
+        uint32_t word[3];
+        for (uint32_t k = 0; k < 3; k++) {
+            const auto h = have.find(8 + k);
+            if (h != have.end()) word[k] = h->second;
+            else rd::Out{globals}.op(rd::OpConstant, {site.u32_type, word[k] = bound++, 8 + k});
+        }
+
+        // ---- the call, before the lamp path's last terminator ----
+        std::vector<uint32_t> call;
+        rd::Out o{call};
+        uint32_t p[3], s[3];
+        for (uint32_t k = 0; k < 3; k++) {
+            const uint32_t idx = bound++, ch = bound++, u = bound++;
+            p[k] = bound++, s[k] = bound++;
+            o.op(OpIAdd, {site.u32_type, idx, site.record_word, word[k]});
+            o.op(rd::OpAccessChain, {site.list_ptr_type, ch, site.list_var, site.list_zero, idx});
+            o.op(rd::OpLoad, {site.u32_type, u, ch});
+            o.op(OpBitcast, {site.f32_type, p[k], u});
+            o.op(OpBitcast, {site.f32_type, s[k], site.surface[k]});
+        }
+        const uint32_t pos = bound++, surf = bound++, call_id = bound++, visible = bound++;
+        o.op(rd::OpCompositeConstruct, {id[vis.t_vec3], pos, p[0], p[1], p[2]});
+        o.op(rd::OpCompositeConstruct, {id[vis.t_vec3], surf, s[0], s[1], s[2]});
+        o.op(rd::OpStore, {id[vis.in_pos], pos});
+        o.op(rd::OpStore, {id[vis.in_surface], surf});
+        o.op(rd::OpStore, {id[vis.in_live], site.type_test});
+        o.op(rd::OpFunctionCall, {id[vis.t_void], call_id, id[vis.entry]});
+        o.op(rd::OpLoad, {site.f32_type, visible, id[vis.out]});
+        std::unordered_map<uint32_t, uint32_t> scaled;   // (a lamp operand -> its scaled value: a value two phis share is made once)
+        std::unordered_map<size_t, std::pair<uint32_t, uint32_t>> edits;   // (a phi's place -> its operand's word and the new value)
+        for (const ColourPhi& c : site.colour) {
+            auto it = scaled.find(c.lamp_value);
+            if (it == scaled.end()) {
+                const uint32_t f = bound++, g = bound++, v = bound++;
+                o.op(OpBitcast, {site.f32_type, f, c.lamp_value});
+                o.op(rd::OpFMul, {site.f32_type, g, f, visible});
+                o.op(OpBitcast, {site.u32_type, v, g});
+                it = scaled.emplace(c.lamp_value, v).first;
+            }
+            edits[c.at] = {3 + 2 * c.lamp_pair, it->second};
+        }
+
+        // ---- the module, copied with the insertions ----
+        const size_t marker_at = first_annotation ? first_annotation : first_type;
+        const size_t ext_at = last_extension_end ? last_extension_end : last_capability_end;
+        const bool interface_grows = in[1] >= 0x00010400;
+        out.clear();
+        out.reserve(n + caps.size() + exts.size() + decorations.size() + globals.size() + functions.size() + call.size() + 64);
+        out.insert(out.end(), in.begin(), in.begin() + 5);
+        for (size_t at = 5; at < n;) {
+            const uint32_t count = in[at] >> 16;
+            if (at == marker_at) {
+                const char tag[] = "rt_lamp_patch 1";
+                const size_t words = (sizeof tag + 3) / 4;
+                out.push_back(static_cast<uint32_t>(words + 1) << 16 | rd::OpModuleProcessed);
+                for (size_t k = 0; k < words; k++) {
+                    uint32_t x = 0;
+                    for (size_t b = 0; b < 4 && k * 4 + b < sizeof tag; b++) x |= static_cast<uint32_t>(static_cast<unsigned char>(tag[k * 4 + b])) << (8 * b);
+                    out.push_back(x);
+                }
+                if (!last_decorate_end) out.insert(out.end(), decorations.begin(), decorations.end());
+            }
+            if (at == first_function) out.insert(out.end(), globals.begin(), globals.end());
+            if (at == site.exit_at) out.insert(out.end(), call.begin(), call.end());
+            const auto edit = edits.find(at);
+            if (at == entry_at) {
+                const size_t extra = interface_grows ? added.size() : 0;
+                out.push_back(static_cast<uint32_t>(count + extra) << 16 | rd::OpEntryPoint);
+                out.insert(out.end(), in.begin() + static_cast<std::ptrdiff_t>(at) + 1, in.begin() + static_cast<std::ptrdiff_t>(at + count));
+                if (interface_grows) out.insert(out.end(), added.begin(), added.end());
+            } else if (edit != edits.end()) {
+                out.insert(out.end(), in.begin() + static_cast<std::ptrdiff_t>(at), in.begin() + static_cast<std::ptrdiff_t>(at + count));
+                out[out.size() - count + edit->second.first] = edit->second.second;
+            } else {
+                out.insert(out.end(), in.begin() + static_cast<std::ptrdiff_t>(at), in.begin() + static_cast<std::ptrdiff_t>(at + count));
+            }
+            at += count;
+            if (at == last_capability_end) out.insert(out.end(), caps.begin(), caps.end());
+            if (at == ext_at) out.insert(out.end(), exts.begin(), exts.end());
+            if (at == last_decorate_end) out.insert(out.end(), decorations.begin(), decorations.end());
+        }
+        out.insert(out.end(), functions.begin(), functions.end());
+        out[3] = bound;
+    }
+    return reason = Reason::kFound, true;
+}
+
 
 }   // namespace rt_lamp_spirv

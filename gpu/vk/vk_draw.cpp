@@ -707,9 +707,10 @@ void ensure_layout(Program& p) {
     pi.pSetLayouts = &p.set_layout;
     // a lit program with global illumination's term samples one more texture, in a set 1 of its own (vk_rt.h)
     // (and one with the traced reflection lookup the set after: 2 with both, else 1; vk_rt.h)
-    VkDescriptorSetLayout rt_sets[3] = {p.set_layout, p.rt_gi ? rt::gi_set_layout() : VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkDescriptorSetLayout rt_sets[4] = {p.set_layout, p.rt_gi ? rt::gi_set_layout() : VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
     uint32_t rt_set_count = p.rt_gi ? 2 : 1;
     if (p.rt_refl) rt_sets[rt_set_count++] = rt::refl_set_layout();
+    if (p.rt_lamp) rt_sets[rt_set_count++] = rt::lamps_set_layout();   // (and the lamp shadows' after them)
     if (rt_set_count > 1 && rt_sets[1] && rt_sets[rt_set_count - 1]) pi.setLayoutCount = rt_set_count, pi.pSetLayouts = rt_sets;
     pi.pushConstantRangeCount = 1;
     pi.pPushConstantRanges = &range;
@@ -7652,7 +7653,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     static const bool barrier_every = env_on("RX_VK_BARRIER_EVERY_DRAW");   // (an experiment: a pass each)
     if (barrier_every) end_pass(cmd);
     reactive_scene_draw(cmd, p, s, at);
-    if (rt::on()) rt::gi_before_draw(cmd, s, p, d, rt_guard.at), rt::refl_before_draw(cmd, s, p, d, rt_guard.at);   // (vk_rt.h: they may end the pass)
+    if (rt::on()) rt::gi_before_draw(cmd, s, p, d, rt_guard.at), rt::refl_before_draw(cmd, s, p, d, rt_guard.at), rt::lamps_before_draw(cmd, p, rt_guard.at);   // (vk_rt.h: they may end the pass)
     uint16_t writes;
     {
         FINE_SCOPE(FT_HAZARD);
@@ -7773,6 +7774,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (p.rt_gi) rt::gi_bind_set(cmd, p, rt_guard.at);   // (vk_rt.h: its set 1, once its own set is bound)
     if (p.rt_refl) rt::refl_bind_set(cmd, p, rt_guard.at);   // (and the traced reflection lookup's set)
+    if (p.rt_lamp) rt::lamps_bind_set(cmd, p, rt_guard.at);   // (and the lamp shadows')
     {
         FINE_SCOPE(FT_PUSHC);
         push_constants(cmd, p, &at);

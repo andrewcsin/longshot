@@ -12,7 +12,7 @@ The code is in `gpu/vk`: `vk_rt.h` (the interface), `vk_rt_scene.cpp` (the accel
 
 ## Turning it on
 
-The Graphics tab has a **Ray tracing** section with four rows: Ray-traced ambient occlusion, Ray-traced sun shadows,
+The Graphics tab has a **Ray tracing (Experimental)** section with four rows: Ray-traced ambient occlusion, Ray-traced sun shadows,
 Ray-traced global illumination and Ray-traced reflections. Whether each is on is read once, at the start, so turning one on
 or off applies after a restart. The AO's row has quality steps in place of On: Low, Medium, High and Ultra, which apply at
 once ([The AO in the game's SSAO image](#the-ao-in-the-games-ssao-image)); the others are Off or On. A fifth row,

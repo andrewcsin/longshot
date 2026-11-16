@@ -656,7 +656,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   default, picks by the card's memory, the Quality preset's tier or else the one Auto (this PC) chose: the game's size on
   Minimum and Low (4 and 6 GB), High on Balanced (8 GB), Highest from High (12 GB) up. Choosing a preset puts the row back
   on Auto. It applies at once and is saved as `shadow_resolution`.
-- **Ray tracing** (Graphics tab): ambient occlusion and sun shadows traced in place of the game's own, light bounced into
+- **Ray tracing (Experimental)** (Graphics tab): ambient occlusion and sun shadows traced in place of the game's own, light bounced into
   the shade on top of its baked light, and reflections of the scene where the game shows its environment map. Each needs
   a GPU with Vulkan ray queries and costs GPU time (about 2 to 5 ms a frame for all four at 4K on an RTX 5090); the plants
   (grass, leaves) cast traced shadows too. `RX_VK_RT=<bits>` sets them for one

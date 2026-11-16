@@ -4,6 +4,11 @@
 - the system calls a module holds against those host/hos_svc.c answers: one that writes code while the game runs
   (MapProcessMemory and the like) or one the host lacks makes it unsupported, with a note that says which;
 - an import no game module defines and host/ does not have makes it unsupported; a weak one or a defined one does not;
+  a name with a tab or a line break in it is one line in the note;
+- a module the image builder cannot place is unsupported, not a stopped build: a header that asks for gigabytes (not
+  even loaded), two headers that disagree about its size, a relocation of a kind the builder does not apply, a
+  relocation that points outside the module (into the next mod's);
+- a constant counts as an address only when the code adds it to a register: a number it merely builds does not;
 - collect(): host/mods.c's order and switches, a mod that is off, two mods with the same file name both taken, a file
   that is no module, the copies in <work>/exefs_modules and the lines exefs_patches.txt gets;
 - load(): the modules by the JSON, each with a name of its own; a copy that is not the listed file stops the lift;
@@ -50,16 +55,21 @@ def const(reg, value):
     return [0x52800000 | ((value & 0xFFFF) << 5) | reg, 0x72A00000 | ((value >> 16) << 5) | reg]
 
 
-def nso(code, symbols=(), init=0x20):
+def added(reg, value):
+    """the constant, then add x16, x16, x<reg>: an offset from an address"""
+    return const(reg, value) + [0x8B000000 | (reg << 16) | (16 << 5) | 16]
+
+
+def nso(code, symbols=(), init=0x20, relocs=(), bss_end=0x1200):
     """A made-up NSO file, nothing compressed: .text at 0 (a ret, MOD0's offset, then `code` from +0x20), .rodata at
-    0x1000 (MOD0, the symbol table and its strings), .data at 0x2000 (the dynamic section), 0x100 bytes of .bss.
-    symbols: (name, defined, weak)"""
+    0x1000 (MOD0, the symbol table and its strings, the relocations at +0x800), .data at 0x2000 (the dynamic section),
+    0x100 bytes of .bss. symbols: (name, defined, weak); relocs: (offset, type number, addend); bss_end: MOD0's"""
     text = bytearray(0x1000)
     struct.pack_into("<II", text, 0, RET, 0x1000)
     struct.pack_into("<%dI" % len(code), text, 0x20, *code)
     ro = bytearray(0x1000)
     ro[0:4] = b"MOD0"
-    struct.pack_into("<6i", ro, 4, 0x1000, 0x1100, 0x1200, 0, 0, 0x1100)   # (.dynamic, .bss, no unwind table, module object)
+    struct.pack_into("<6i", ro, 4, 0x1000, 0x1100, bss_end, 0, 0, 0x1100)   # (.dynamic, .bss, no unwind table, module object)
     symtab, strs = 0x40, b"\0"
     table = bytearray(24)   # (the null symbol)
     for name, defined, weak in symbols:
@@ -69,7 +79,11 @@ def nso(code, symbols=(), init=0x20):
     ro[symtab:strtab] = table
     ro[strtab:strtab + len(strs)] = strs
     data = bytearray(0x200)
-    dyn = [(12, init), (6, 0x1000 + symtab), (5, 0x1000 + strtab), (10, len(strs)), (11, 24), (0, 0)]
+    for i, (offset, kind, addend) in enumerate(relocs):
+        struct.pack_into("<QQq", ro, 0x800 + 24 * i, offset, kind, addend)
+    dyn = [(12, init), (6, 0x1000 + symtab), (5, 0x1000 + strtab), (10, len(strs)), (11, 24)]
+    dyn += [(7, 0x1800), (8, 24 * len(relocs)), (9, 24)] if relocs else []
+    dyn += [(0, 0)]
     struct.pack_into("<%dq" % (2 * len(dyn)), data, 0, *[v for pair in dyn for v in pair])
     head = bytearray(0x100)
     head[0:4] = b"NSO0"
@@ -87,12 +101,28 @@ MAIN = nso([bl(0x20, 0x100), RET] + [NOP] * 54 + [NOP, NOP, NOP, RET], symbols=[
 SDK = nso([RET], symbols=[("sdk_export", True, False)])
 # a mod's module: finds main as the kernel reports it, logs, and builds four constants: main's function (an entry already),
 # the middle of it (a new entry), an address that is no instruction's and one outside main's code
-BRIDGE = nso(const(10, 0x100) + const(11, 0x108) + const(12, 0x10A) + const(13, 0x5000) + [svc(6), svc(0x27), RET])
+# (and a fifth it only builds: main+0x104 is an instruction of main, and no entry for that)
+BRIDGE = nso(added(10, 0x100) + added(11, 0x108) + added(12, 0x10A) + added(13, 0x5000) + const(14, 0x104) + [svc(6), svc(0x27), RET])
 HOOKER = nso([svc(6), svc(0x74), RET])            # (maps the game's code a second time: installs hooks at run time)
 ODD_CALL = nso([svc(0x7F), RET])                  # (a system call the host does not have)
 IMPORTER = nso([RET], symbols=[("game_export", False, False), ("sdk_export", False, False), ("imp_only", False, False),
                                ("weak_missing", False, True), ("own", True, False)])
 LOST = nso([RET], symbols=[("nowhere_to_be_found", False, False)])
+LOST_ODD = nso([RET], symbols=[("a name\twith a tab\nand a second line\tmodule\t", False, False)])
+RELATIVE, TLSDESC = 1027, 1030   # (the loader's names: third_party/a64-kit/tools/nso.py)
+RELOCATED = nso([RET], relocs=[(0x2100, RELATIVE, 0x20)])                 # (a relocation as every module has them)
+ODD_RELOC = nso([RET], relocs=[(0x2100, TLSDESC, 0)])                     # (one hos/nx_image.py stops the lift at)
+UNKNOWN_RELOC = nso([RET], relocs=[(0x2100, 999, 0)])
+FAR_RELOC = nso([RET], relocs=[(0x7000000, RELATIVE, 0)])                 # (outside the module, outside the image)
+NEXT_RELOC = nso([RET], relocs=[(0x3020, RELATIVE, 0)])                   # (in the module after it)
+LONG_BSS = nso([RET], bss_end=0x5000)                                     # (MOD0 says more .bss than the file's header)
+
+
+def huge(data):
+    """the file with a .bss of 4 GB in its header"""
+    head = bytearray(data[:0x100])
+    struct.pack_into("<I", head, 0x3C, 0xFFFFF000)
+    return bytes(head) + data[0x100:]
 
 
 def write(path, data):
@@ -117,7 +147,8 @@ def main():
 
         b = loaded(BRIDGE)
         need(em.svcs_of(b) == {6, 0x27}, "a module's system calls: %s" % sorted(em.svcs_of(b)))
-        need(em.code_constants(b) == {0x100, 0x108, 0x10A, 0x5000}, "a module's constants: %s" % sorted(em.code_constants(b)))
+        need(em.code_constants(b) == {0x100, 0x108, 0x10A, 0x5000},
+             "a module's constants (those it adds to a register, not the one it only builds): %s" % sorted(hex(v) for v in em.code_constants(b)))
         known = {"game_export", "sdk_export", "imp_only"}.__contains__
         need(em.classify(b, have, known) == ("module", ""), "a module of code and known system calls is not taken")
         kind, note = em.classify(loaded(HOOKER), have, known)
@@ -129,6 +160,21 @@ def main():
              "imports the game or host/ has, a weak one and the module's own symbol make a module unsupported")
         kind, note = em.classify(loaded(LOST), have, known)
         need(kind == "unsupported" and "nowhere_to_be_found" in note, "a missing import is not named: %s %s" % (kind, note))
+        kind, note = em.classify(loaded(LOST_ODD), have, known)
+        need(kind == "unsupported" and "\t" not in note and "\n" not in note and "a name with a tab and a second line module" in note,
+             "a symbol's name puts a tab or a line break into the note: %r" % note)
+
+        # ---- what the image builder cannot place
+        need(em.classify(loaded(RELOCATED), have, known) == ("module", ""), "a module with an ordinary relocation is not taken")
+        for data, why in ((ODD_RELOC, "it has a relocation of a kind the build does not apply (TLSDESC)"),
+                          (UNKNOWN_RELOC, "it has a relocation of a kind the build does not apply (999)"),
+                          (FAR_RELOC, "a relocation of it points outside the module (at +0x7000000 of 0x3000 bytes)"),
+                          (NEXT_RELOC, "a relocation of it points outside the module (at +0x3020 of 0x3000 bytes)"),
+                          (LONG_BSS, "its two headers disagree about its size (0x6000 bytes loaded, 0x3000 in the file's header)")):
+            got = em.classify(loaded(data), have, known)
+            need(got == ("unsupported", why), "a module the image builder cannot place: %r, expected %r" % (got, why))
+        need(em.header_refusal(huge(BRIDGE)) == "its header asks for 4096 MB of memory: no code module is that large" and
+             em.header_refusal(BRIDGE) == "" and em.header_refusal(b"not a module at all") == "", "a header that asks for gigabytes")
 
         # ---- the mods, as host/mods.c orders and switches them
         game, exefs, work = os.path.join(tmp, "game"), os.path.join(tmp, "exefs"), os.path.join(tmp, "work")
@@ -143,6 +189,8 @@ def main():
         write(os.path.join(mods, "e-main/exefs/main"), MAIN)
         write(os.path.join(mods, "f-junk/exefs/subsdk2"), b"not a module at all")
         write(os.path.join(mods, "g-lost/exefs/subsdk3"), LOST)
+        write(os.path.join(mods, "h-huge/exefs/subsdk5"), huge(BRIDGE))
+        write(os.path.join(mods, "i-reloc/exefs/subsdk6"), ODD_RELOC)
         write(os.path.join(mods, "_skipped/exefs/subsdk4"), BRIDGE)
         need(em.module_files(os.path.join(mods, "a-bridge")) == (["SubSdk7"], []) and
              em.module_files(os.path.join(mods, "e-main")) == ([], ["main"]) and em.module_files(os.path.join(mods, "nope")) == ([], []),
@@ -155,12 +203,15 @@ def main():
         need(got == [("b-bridge", "subsdk7", "module", "1.subsdk7"), ("d-off", "subsdk1", "off", ""),
                      ("a-bridge", "SubSdk7", "module", "2.subsdk7"), ("c-hooker", "subsdk9", "unsupported", ""),
                      ("e-main", "main", "unsupported", ""), ("f-junk", "subsdk2", "unsupported", ""),
-                     ("g-lost", "subsdk3", "unsupported", "")], "collect: %r" % got)
+                     ("g-lost", "subsdk3", "unsupported", ""), ("h-huge", "subsdk5", "unsupported", ""),
+                     ("i-reloc", "subsdk6", "unsupported", "")], "collect: %r" % got)
+        need("4096 MB" in files[7]["note"] and "TLSDESC" in files[8]["note"], "the notes of the two the image builder cannot place: %r"
+             % [f["note"] for f in files[7:]])
         need("replaces the game's main" in files[4]["note"] and "not a code module" in files[5]["note"] and
              "\t" not in files[5]["note"] and "nowhere_to_be_found" in files[6]["note"], "the notes: %r" % [f["note"] for f in files])
         need(sorted(os.listdir(os.path.join(work, "exefs_modules"))) == ["1.subsdk7", "2.subsdk7"] and
              open(os.path.join(work, "exefs_modules", "2.subsdk7"), "rb").read() == BRIDGE, "the copies the lift reads")
-        need(files[0]["hash"] == "%08x" % ep.fnv32(BRIDGE + b"\0") and len(logged) == 7, "the hash is not host/mods.c's FNV-1a")
+        need(files[0]["hash"] == "%08x" % ep.fnv32(BRIDGE + b"\0") and len(logged) == 9, "the hash is not host/mods.c's FNV-1a")
         listing = os.path.join(tmp, "exefs_patches.txt")
         ep.write_list(files, listing)
         text = open(listing, encoding="utf-8").read()

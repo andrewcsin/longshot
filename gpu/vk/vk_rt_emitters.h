@@ -24,13 +24,22 @@ void draw(const NvnState& s, const Program& p, const DrawArgs& d);
 /// The scene's camera at `frame` (vk_rt_scene.cpp scene_tlas): another area (the camera jumped, or frames passed with no scene) lets every light go
 void camera(const float eye[3], uint64_t frame);
 
-/// The lights for the passes' list, `slots` at most, the ones that matter most to a camera at `eye`, as records; the game's lamps tell which bulbs
-/// have a lamp of their own
-void pick(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>& lamps, std::vector<rt_lights::GpuLight>& out);
+/// The frame's light grid for the passes (vk_rt_lights.cpp uploads it): the lights made, with their fades and the live gain, and the grid they are entered in (rt_light_grid.h, docs/ray-tracing.md,
+/// Light grid). `io` says what the caller has (the versions) and is given what changed: the lights' region when their colours or numbers did, the header, table and index list when the grid
+/// was rebuilt. Updated once a frame, however often the passes ask; `lamps` are the game's lamps, which a bulb or a glass near one leaves out
+struct GridFrame {
+    uint64_t lights_version = 0, grid_version = 0;   // (in: the caller's; out: the current)
+    bool lights_changed = false, grid_changed = false;
+    uint32_t capacity = 0, count = 0;                 // (the region's size in lights, and the lights in it)
+    std::vector<uint32_t> head, lights, table, indices;
+};
+void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io);
+/// The grid buffer's size in bytes (the header, the lights' region, the largest table and index list)
+uint64_t grid_bytes();
 /// How many lights are held
 uint32_t held();
 /// The full list of the held lights is told every n-th frame (RX_VK_RT_EMITTER_LIST; the lamp shadows' control file's `list=<n>`; 0: never), with what becomes of each:
-/// given to the passes, left out for want of a slot, a game lamp of its own, merged (rt_emitters_report.h)
+/// in the grid, a game lamp of its own, merged (rt_emitters_report.h)
 void set_list_every(uint32_t frames);
 
 }   // namespace mkwvk::rt::emitters

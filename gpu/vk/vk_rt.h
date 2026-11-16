@@ -226,6 +226,8 @@ struct Lights {
     VkBuffer buffer = VK_NULL_HANDLE;
     uint32_t count = 0;
     uint64_t frame = 0;
+    /// (ours, not #727's: the light grid of the lights we make, rt_light_grid.h, shaders/rt_lights.glsl rt_grid_*: one storage buffer, a header of 0 words' size while there are none)
+    VkBuffer grid = VK_NULL_HANDLE;
 };
 Lights lights(VkCommandBuffer cmd);
 

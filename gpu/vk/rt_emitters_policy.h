@@ -51,9 +51,10 @@
 // ray stops outside the glass (Emitter::stop: the light sits inside its own housing, which is opaque in the scene). A flat pane's ray stops outside its
 // bounds too. The shadow ray of every light of ours ends `max(radius, stop) + kEmitterShadowMargin` short of it (rt_show_policy.h emitter_stop).
 //
-// The pick for the passes' list. Importance at the camera: the light's strength S (peak colour times R^2, or times the area for a flat pane) over d^2 + w
-// (w the same weight, which bounds the near field), times the lamp window; the most important come first, ties by key. A light with a game lamp of its own, and
-// a glass that a bulb stands for, are not given; what the slots cannot hold is counted (Rank::left_out).
+// Which lights are made lights of the passes. Every held light that has no game lamp of its own and is not merged into another (a glass a bulb stands for) is entered in the
+// world light grid (rt_light_grid.h): which lights reach a surface depends on where the surface is and never on the camera. Nothing is left out for want of a slot; a cell
+// that more lights reach than it holds keeps the ones with the most irradiance at its centre (S / (d^2 + w) times the window, S the peak colour times w, w the radius
+// squared or a pane's area: rt_light_grid.h irradiance() at the cell's centre).
 #pragma once
 
 #include <algorithm>
@@ -67,9 +68,9 @@
 
 namespace mkwvk::rt_emitters {
 
-constexpr uint32_t kCap = 256;             // (the lights the list holds)
+constexpr uint32_t kCap = 4096;            // (the most lights the list can hold; the grid's capacity, RX_VK_RT_GRID_LIGHTS (1024), is what it holds)
 constexpr uint32_t kLogEvery = 600;        // (frames between status lines)
-constexpr uint32_t kLogNew = kCap;         // (new lights told in full, an area's worth: the full list is RX_VK_RT_EMITTER_LIST's)
+constexpr uint32_t kLogNew = 1024;        // (new lights told in full, an area's worth: the full list is RX_VK_RT_EMITTER_LIST's)
 constexpr float kCell = 0.05f;             // (metres: lights within a cell of each other are one)
 constexpr float kPaneCell = 0.5f;          // (metres: panes within a cell are one window: its glass and its inner layer are two draws)
 constexpr float kPaneAreaMin = 0.04f;      // (square metres: a smaller surface is no window; the fairy's parts are 0.017 and below, and named)
@@ -88,8 +89,6 @@ constexpr float kBulbRadiusMax = 0.5f;     // (metres: a drawn ball larger than 
 constexpr uint32_t kBulbTrisMax = 512;     // (triangles: a mesh larger than this is no bulb)
 constexpr float kJump = 30.0f;             // (metres the camera moves between two scene frames: another place)
 constexpr uint64_t kGap = 120;             // (frames with no scene: a loading screen)
-/// The slots of the passes' list (rt_lights::kGpuMost) kept for emitters when the game's lamps would fill it
-constexpr uint32_t kReserve = 16;
 /// NVN blend factors the weight reads (gpu/render/nvn_api.h NVN_BLEND_FUNC_*)
 constexpr int kBlendOne = 0x2, kBlendSrcAlpha = 0x5, kBlendOneMinusSrcAlpha = 0x6;
 
@@ -217,31 +216,21 @@ inline float peak(const Emitter& e) { return std::max({e.colour[0], e.colour[1],
 inline float strength(const Emitter& e) { return peak(e) * (e.kind == kPane && e.flat ? e.area : 1.0f); }
 /// The weight of a light's size: the area of a flat pane, else the radius squared (a sphere's far field is C R^2)
 inline float weight(const Emitter& e) { return e.kind == kPane && e.flat ? e.area : e.radius * e.radius; }
-/// How much a light matters to a camera at `eye`: S / (d^2 + w) (S the peak colour times the weight, w the weight, which bounds the near field) times the lamp's
-/// window; 0 beyond its range. Strength over distance squared, as the passes' list wants it
-inline float importance(const Emitter& e, const float eye[3]) {
-    const float dx = e.place[0] - eye[0], dy = e.place[1] - eye[1], dz = e.place[2] - eye[2];
-    const float d2 = dx * dx + dy * dy + dz * dz, w = std::max(weight(e), 1e-6f);
-    const float x = e.range > 0.0f ? std::sqrt(d2) / e.range : 2.0f, x2 = x * x;
-    const float win = std::min(std::max(1.0f - x2 * x2, 0.0f), 1.0f);
-    const float v = peak(e) * w / (d2 + w) * win * win;
-    return std::isfinite(v) ? v : 0.0f;
-}
 /// The live gain (the Ray tracing: lantern light row, rt_emitter_gain.h) on a light as the passes get it: its colour times `gain`, nothing else (not its range, radius
 /// or place, nor whether it is made or given). The held light keeps the colour it was made with
 inline void apply_gain(Emitter& e, float gain) {
     for (float& c : e.colour) c *= gain;
 }
-/// What becomes of a held light when the passes' list is made
-enum class Fate : uint8_t { kGiven, kLeftOut, kLamp, kMerged };
-inline const char* fate_name(Fate f) { return f == Fate::kGiven ? "yes" : f == Fate::kLeftOut ? "no (left out: no slot)" : f == Fate::kLamp ? "no (a game lamp is there)" : "no (merged)"; }
+/// What becomes of a held light when the grid is made: it is entered, or a game lamp is there, or another light stands for it
+enum class Fate : uint8_t { kGiven, kLamp, kMerged };
+inline const char* fate_name(Fate f) { return f == Fate::kGiven ? "yes (in the grid)" : f == Fate::kLamp ? "no (a game lamp is there)" : "no (merged)"; }
 struct Row {
     Emitter e;
-    float importance = 0;
-    Fate fate = Fate::kLeftOut;
+    float strength = 0;   // (peak colour times weight: nothing of the camera in it)
+    Fate fate = Fate::kGiven;
 };
 struct Rank {
-    uint32_t given = 0, left_out = 0, lamped = 0, merged = 0;
+    uint32_t given = 0, lamped = 0, merged = 0;
 };
 
 inline uint64_t key_of(const float place[3], uint32_t kind = kBulb) {
@@ -413,7 +402,7 @@ public:
         e.seen = frame;
         const auto it = by_key_.find(e.key);
         if (it == by_key_.end()) {
-            if (by_key_.size() >= kCap) return kCapped;
+            if (by_key_.size() >= cap) return kCapped;
             by_key_.emplace(e.key, e);
             stats.created++;
             if (is_new) *is_new = true;
@@ -452,50 +441,36 @@ public:
             if (!best || peak(kv.second) > peak(*best)) best = &kv.second;
         return best;
     }
-    /// Every held light with what becomes of it for a camera at `eye` and a list of `slots` records, the lights that are given first, most important first (ties by key,
-    /// so that the pick does not change between equal frames), then the ones left out, then the ones with a game lamp (`lamps`: a bulb or a glass near one) and the
-    /// merged ones. A bulb inside a glass's bounds stands for its lantern: the glass is merged into it and the bulb's ray stops outside the glass; two glasses
-    /// of one place are one (the stronger stands)
-    Rank rank(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>& lamps, std::vector<Row>& rows, float gain = 1.0f) const {
+    /// Every held light with what becomes of it (rows by key: nothing of the camera in them): entered in the grid, or a game lamp (`lamps`) is near a bulb or a glass, or merged. A bulb
+    /// inside a glass's bounds stands for its lantern: the glass is merged into it and the bulb's ray stops outside the glass; two glasses of one place are one (the stronger stands)
+    Rank rank(const std::vector<rt_lights::Lamp>& lamps, std::vector<Row>& rows) const {
         rows.clear();
         rows.reserve(by_key_.size());
-        for (const auto& kv : by_key_) rows.push_back({kv.second, 0.0f, Fate::kLeftOut});
+        for (const auto& kv : by_key_) rows.push_back({kv.second, 0.0f, Fate::kGiven});
         std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.e.key < b.e.key; });
         merge_glass(rows);
         Rank r;
         for (Row& row : rows) {
             Emitter& e = row.e;
+            row.strength = peak(e) * weight(e);
             if (e.absorbed) row.fate = Fate::kMerged, r.merged++;
             else if ((e.kind == kBulb || e.kind == kGlass) && has_lamp(e.place, lamps, nullptr, nullptr, e.kind == kGlass ? std::max(kLampMatch, e.stop) : kLampMatch))
                 row.fate = Fate::kLamp, r.lamped++;
-            else row.importance = importance(e, eye), row.fate = Fate::kLeftOut;
+            else r.given++;
         }
-        const auto before = [](const Row& a, const Row& b) {
-            const int ra = a.fate == Fate::kLeftOut ? 0 : a.fate == Fate::kLamp ? 1 : 2, rb = b.fate == Fate::kLeftOut ? 0 : b.fate == Fate::kLamp ? 1 : 2;
-            if (ra != rb) return ra < rb;
-            if (a.importance != b.importance) return a.importance > b.importance;
-            return a.e.key < b.e.key;
-        };
-        std::sort(rows.begin(), rows.end(), before);
-        for (Row& row : rows) {
-            if (row.fate != Fate::kLeftOut) continue;
-            if (r.given < slots) row.fate = Fate::kGiven, r.given++;
-            else r.left_out++;
-        }
-        if (gain != 1.0f)
-            for (Row& row : rows) apply_gain(row.e, gain);   // (after the ranking: the same lights are given at any gain, importance and all)
         return r;
     }
-    /// The `slots` lights that matter most to a camera at `eye` (rank's given ones). The lights with a game lamp of their own are left out (counted in `lamped`)
-    void pick(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>& lamps, std::vector<Emitter>& out, uint32_t* lamped = nullptr, Rank* info = nullptr) const {
+    /// The lights the grid is made of (rank's given ones)
+    void eligible(const std::vector<rt_lights::Lamp>& lamps, std::vector<Emitter>& out, Rank* info = nullptr) const {
         std::vector<Row> rows;
-        const Rank r = rank(eye, slots, lamps, rows);
-        if (lamped) *lamped = r.lamped;
+        const Rank r = rank(lamps, rows);
         if (info) *info = r;
         out.clear();
         for (const Row& row : rows)
             if (row.fate == Fate::kGiven) out.push_back(row.e);
     }
+
+    uint32_t cap = kCap;   // (the lights the list holds: the grid's capacity, set once)
 
 private:
     /// Glass and bulbs of one lantern (rows sorted by key): a bulb whose centre lies inside a glass's bounds (kInsideSlack outside it) stands for the lantern, its ray stops
@@ -549,18 +524,6 @@ inline rt_lights::GpuLight gpu_light(const Emitter& e) {
     }
     g.quad[1] = e.stop, g.quad[2] = static_cast<float>(marker_kind(e));   // (a sphere or an area reads neither: the Lamps picture's stop and mark)
     return g;
-}
-
-/// How the passes' list (rt_lights::kGpuMost records) is shared: the game's lamps first, but emitters keep at least kReserve slots (or all of
-/// theirs when they are fewer) and the game's lamps give way to them
-struct Plan {
-    uint32_t game = 0, emitters = 0;
-};
-inline Plan plan(uint32_t game, uint32_t emitters, uint32_t most = rt_lights::kGpuMost) {
-    Plan p;
-    p.emitters = std::min(emitters, std::max(most > game ? most - game : 0u, std::min(kReserve, most)));
-    p.game = std::min(game, most - p.emitters);
-    return p;
 }
 
 }  // namespace mkwvk::rt_emitters

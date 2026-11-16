@@ -112,8 +112,8 @@ def main():
         need(gone not in scene, "scene: the glow family's hook " + gone + " is back")
 
     # 4. into rt::lights(): marked sphere records, the game's lamps first, behind wanted(); no pass of the game's own lamp path knows them
-    need(len(re.findall(r"(?<![\w])emitters::", lights)) == 3 and "if (emitters::wanted()) {" in lights and "rt_emitters::plan(game_n, emitters::held())" in lights and
-         "emitters::pick(eye, plan.emitters, S.lamps, S.picked);" in lights, "lights: the emitters are not added behind wanted() through the plan, with the game's lamps for the match")
+    need("if (S.grid_buffer && emitters::wanted()) {" in lights and "emitters::grid_frame(S.lamps, io);" in lights and "rt_emitters::plan(" not in lights and "emitters::pick(" not in lights,
+         "lights: the lights we make are not in the grid's buffer behind wanted(), with the game's lamps for the match, and out of the game's list")
     need("const uint32_t n = rt_lights::gpu_bytes_of(records, S.bytes);" in lights and "S.bytes != S.sent" in lights, "lights: the buffer is not sent when its bytes changed")
     need(re.search(r"vkCmdUpdateBuffer\(cmd, S\.buffer, 0, S\.bytes\.size\(\), S\.bytes\.data\(\)\);[^\n]*\n\s*full_barrier\(cmd,", lights), "lights: the upload is not followed by a full barrier")
     need("rt_lights::kTypeArea : rt_lights::kTypeSphere;" in policy and "g.origin = rt_lights::kOriginEmitter" in policy, "emitters: the record is not a sphere or an area marked as ours")
@@ -128,7 +128,7 @@ def main():
     need("static const rt_show::LampFilter which = rt_show::lamp_filter_from(getenv(\"RX_VK_RT_SHOW_LAMPS\"));" in show and
          "pc.flags = static_cast<int32_t>(rt_show::lamp_flags(rules.fairy, which, rules.marks != 0));" in show, "show: RX_VK_RT_SHOW_LAMPS is not read once into the flags")
     need("const bool ours = l.origin == RT_LIGHT_ORIGIN_EMITTER;" in lamp_shader and "(uint(pc.flags) >> 1) & 3u" in lamp_shader and
-         "if ((which == 1u && ours) || (which == 2u && !ours)) continue;" in lamp_shader and
+         "if ((which == 1u && ours) || (which == 2u && !ours)) return vec3(0.0);" in lamp_shader and
          "return (filter == kShowGame && emitter) || (filter == kShowEmitters && !emitter);" in show_policy and
          "return (fairy == 1 ? 1u : 0u) | static_cast<uint32_t>(filter) << 1 | (marks ? 8u : 0u);" in show_policy and
          "kShowAll = 0, kShowGame = 1, kShowEmitters = 2" in show_policy, "the lamps shader's filter is not the policy's")
@@ -139,12 +139,12 @@ def main():
 
     # 5b. the lights can be inspected: the full list, the programs' table, the marks; the glass and its stop
     report = (VK / "rt_emitters_report.h").read_text(encoding="utf-8")
-    pick = function(part, "void pick(")
-    need("S.list.rank(eye, slots, lamps, rows, gain_of(opts.rt_emitter_gain))" in pick and "rt_emitters::format_list_head(" in pick and "rt_emitters::format_light(i++, r)" in pick and "list_due(list_every().load(), frame)" in pick and
+    pick = function(part, "void grid_frame(")
+    need("S.list.rank(lamps, rows)" in pick and "rt_emitters::format_list_head(" in pick and "rt_emitters::format_light(i++, r)" in pick and "list_due(list_every().load(), frame)" in pick and
          'getenv("RX_VK_RT_EMITTER_LIST")' in part and "void set_list_every(" in part, "emitters: the full list is not told from the pick's ranking, every n-th frame")
     need("rt_emitters::format_program(row)" in part and "S.table.add(" in part and "S.last_rank" in part, "emitters: the status line's table of programs or the passes' list line is gone")
     need('"vk: rt emitters: list frame' in report and '"vk: rt emitters: light %u kind=%s' in report and '"vk: rt emitters: program %016llx' in report, "emitters: the report's lines changed")
-    need("kind == kGlass" in policy and "merge_glass(rows);" in policy and "importance(e, eye)" in policy and "std::sort(rows.begin(), rows.end(), before);" in policy, "emitters: glass merging or the importance pick changed")
+    need("kind == kGlass" in policy and "merge_glass(rows);" in policy and "void eligible(" in policy and "Rank rank(const std::vector<rt_lights::Lamp>& lamps, std::vector<Row>& rows) const" in policy, "emitters: glass merging or the eligible lights changed")
     need("g.quad[1] = e.stop, g.quad[2] = static_cast<float>(marker_kind(e));" in policy and "const uint kind = ours ? uint(l.quad.z + 0.5) : 0u;" in lamp_shader and
          "if ((pc.flags & 8) != 0) {" in lamp_shader and "const float kMarkPixels = 5.0;" in lamp_shader and "const float kMarkValue = 4.0;" in lamp_shader and
          "constexpr float kMarkPixels = 5.0f, kMarkValue = 4.0f;" in show_policy, "the marks: the record's kind and stop, the shader's disc and values are not the policy's")
@@ -155,8 +155,8 @@ def main():
     need(sum(1 for l in lamps_cpp.splitlines() if "emitters::" in l) == 1, "lamps: more than one line of ours calls the emitters")
 
     # 6. the status line and the switches are written down
-    need('"vk: rt emitters: frame %llu:' in part and "kLogEvery = 600" in policy and "++S.frames >= rt_emitters::kLogEvery" in part and "kLogNew = kCap" in policy and
-         "S.told_new >= rt_emitters::kLogNew" in part, "emitters: the status line every 600 frames and at most 20 lines of new lights")
+    need('"vk: rt emitters: frame %llu:' in part and "kLogEvery = 600" in policy and "++S.frames >= rt_emitters::kLogEvery" in part and "kLogNew = 1024;" in policy and
+         "S.told_new >= rt_emitters::kLogNew" in part, "emitters: the status line every 600 frames and the new lights told up to 1024")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     for name in ("RX_VK_RT_EMITTERS", "RX_VK_RT_EMITTER_GAIN", "RX_VK_RT_EMITTER_CUTOFF", "RX_VK_RT_EMITTER_RANGE", "RX_VK_RT_EMITTER_KEEP", "RX_VK_RT_EMITTER_MAX", "RX_VK_RT_BULB_RADIUS",
                  "RX_VK_RT_PANE_SHARE", "RX_VK_RT_PANES", "RX_VK_RT_SHOW_LAMPS", "vk: rt emitters:", "RX_VK_RT_EMITTER_LIST", "RX_VK_RT_SHOW_MARKS", "RX_VK_RT_GLOW", "RX_VK_RT_ISLAND_GAP", "list=<n>", "marks=<0|1>"):

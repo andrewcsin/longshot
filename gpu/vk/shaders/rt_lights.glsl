@@ -100,3 +100,59 @@ vec3 rt_light_radiance(RtLight l, vec3 position, vec3 normal) {
     vec3 incident = rt_light_incident(l, position, to_light);
     return incident * (max(dot(normal, to_light), 0.0) * 0.31830988618);
 }
+
+// ---- the light grid of the lights we make (ours, not #727's: rt_light_grid.h has the layout and the C++ of this arithmetic, docs/ray-tracing.md, Light grid) ------------------------------
+// Defined only where the pass binds the grid's buffer (define RT_GRID_BINDING before the include). Which lights reach a surface depends on where the surface is: a pixel finds the cell
+// of its world position, walks that cell's lights, and adds the game's global list (rt_lights, above). The words: 0 the table's size (buckets, a power of 2; 0: no grid), 1 the light
+// count, 2 the index count, 3 the cell size (a float's bits), 4 the table's first word, 5 the index list's first word, 6 the most probes a look-up takes; the lights from word 8, 20 words
+// each (RtLight's layout); a bucket is 4 words: cx & 0xffff | (cy & 0xffff) << 16, cz & 0xffff | 0x10000, the first index, the count.
+#ifdef RT_GRID_BINDING
+layout(std430, set = RT_LIGHTS_SET, binding = RT_GRID_BINDING) readonly buffer RtGrid { uint rt_grid[]; };
+
+uint rt_grid_count() { return rt_grid[1]; }
+
+/// The lights' record i (the grid's numbers)
+RtLight rt_grid_light(uint i) {
+    const uint w = 8u + i * 20u;
+    RtLight l;
+    l.position = vec3(uintBitsToFloat(rt_grid[w]), uintBitsToFloat(rt_grid[w + 1u]), uintBitsToFloat(rt_grid[w + 2u]));
+    l.inv_range = uintBitsToFloat(rt_grid[w + 3u]);
+    l.colour = vec3(uintBitsToFloat(rt_grid[w + 4u]), uintBitsToFloat(rt_grid[w + 5u]), uintBitsToFloat(rt_grid[w + 6u]));
+    l.type = rt_grid[w + 7u];
+    l.direction = vec3(uintBitsToFloat(rt_grid[w + 8u]), uintBitsToFloat(rt_grid[w + 9u]), uintBitsToFloat(rt_grid[w + 10u]));
+    l.exponent = uintBitsToFloat(rt_grid[w + 11u]);
+    l.quad = vec3(uintBitsToFloat(rt_grid[w + 12u]), uintBitsToFloat(rt_grid[w + 13u]), uintBitsToFloat(rt_grid[w + 14u]));
+    l.near_fade = uintBitsToFloat(rt_grid[w + 15u]);
+    l.cone = vec2(uintBitsToFloat(rt_grid[w + 16u]), uintBitsToFloat(rt_grid[w + 17u]));
+    l.inv_radius = uintBitsToFloat(rt_grid[w + 18u]);
+    l.origin = rt_grid[w + 19u];
+    return l;
+}
+
+/// rt_light_grid.h hash_cell: the same wrapping 32-bit arithmetic
+uint rt_grid_hash(ivec3 c) {
+    uint h = uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    return h;
+}
+
+/// The lights of the cell holding the world position p: x the first word of its indices in rt_grid, y how many (0: none). rt_light_grid.h find()
+uvec2 rt_grid_cell(vec3 p) {
+    const uint size = rt_grid[0];
+    if (size == 0u) return uvec2(0u);
+    const float inv_cell = 1.0 / uintBitsToFloat(rt_grid[3]);
+    const ivec3 c = ivec3(floor(p * inv_cell));
+    const uint lo = (uint(c.x) & 0xffffu) | (uint(c.y) & 0xffffu) << 16;
+    const uint hi = (uint(c.z) & 0xffffu) | 0x10000u;
+    uint at = rt_grid_hash(c) & (size - 1u);
+    for (uint probe = 0u; probe < rt_grid[6]; probe++) {
+        const uint b = rt_grid[4] + at * 4u;
+        if (rt_grid[b + 1u] == 0u) return uvec2(0u);
+        if (rt_grid[b] == lo && rt_grid[b + 1u] == hi) return uvec2(rt_grid[5] + rt_grid[b + 2u], rt_grid[b + 3u]);
+        at = (at + 1u) & (size - 1u);
+    }
+    return uvec2(0u);
+}
+#endif

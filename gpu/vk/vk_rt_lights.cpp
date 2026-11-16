@@ -44,7 +44,12 @@ struct State {
     uint64_t uploaded = ~0ull;           // (the version in the buffer)
     uint32_t uploaded_count = 0;
     std::vector<uint8_t> bytes, sent;    // (the bytes made this call, and the ones in the buffer)
-    std::vector<rt_lights::GpuLight> records, picked;
+    std::vector<rt_lights::GpuLight> records;
+    // (ours, not #727's: the light grid's buffer and what is in it; vk_rt_emitters.h grid_frame)
+    VkBuffer grid_buffer = VK_NULL_HANDLE;
+    VmaAllocation grid_memory = nullptr;
+    emitters::GridFrame grid_io;
+    bool grid_started = false;
 };
 State& st() {
     static State s;
@@ -115,6 +120,16 @@ void lights_note_draw(const NvnState& s, const Program& p, uint32_t colours, VkF
     if (settings().log_every && S.counted++ % settings().log_every == 0) log_lamps(S, now);
 }
 
+namespace {
+uint64_t rt_grid_idle_bytes() { return 8 * 4; }
+/// (ours, not #727's) Words into a buffer by vkCmdUpdateBuffer, 64 KB at a time (its most)
+void update_words(VkCommandBuffer cmd, VkBuffer buffer, uint64_t word_offset, const uint32_t* data, size_t words) {
+    constexpr size_t kChunk = 16384;
+    for (size_t at = 0; at < words; at += kChunk)
+        vkCmdUpdateBuffer(cmd, buffer, (word_offset + at) * 4, std::min(kChunk, words - at) * 4, data + at);
+}
+}  // namespace
+
 Lights lights(VkCommandBuffer cmd) {
     Lights out;
     if (!lights_on()) return out;
@@ -129,31 +144,50 @@ Lights lights(VkCommandBuffer cmd) {
         }
         S.uploaded = ~0ull;
     }
-    // (the game's lamps, and the lantern lights that matter most to the camera in the slots the lamps leave: vk_rt_emitters.h. The buffer is sent when its
-    // bytes changed: the lanterns flicker, and the nearest ones change as the camera moves)
-    uint32_t game_n = static_cast<uint32_t>(std::min<size_t>(S.lamps.size(), rt_lights::kGpuMost));
+    // (the game's lamps: a short global list every pixel loops over. The lights we make are not in it: they are in the light grid, uploaded below)
+    const uint32_t game_n = static_cast<uint32_t>(std::min<size_t>(S.lamps.size(), rt_lights::kGpuMost));
     std::vector<rt_lights::GpuLight>& records = S.records;
     records.clear();
-    if (emitters::wanted()) {
-        const rt_emitters::Plan plan = rt_emitters::plan(game_n, emitters::held());
-        game_n = plan.game;
-        const View& v = view();
-        const float eye[3] = {v.valid ? v.eye[0] : 0.0f, v.valid ? v.eye[1] : 0.0f, v.valid ? v.eye[2] : 0.0f};
-        emitters::pick(eye, plan.emitters, S.lamps, S.picked);
-    }
     for (uint32_t i = 0; i < game_n; i++) records.push_back(rt_lights::gpu_light(S.lamps[i]));
-    records.insert(records.end(), S.picked.begin(), S.picked.end());
     const uint32_t n = rt_lights::gpu_bytes_of(records, S.bytes);
     if (S.uploaded == ~0ull || S.bytes != S.sent) {
         if (S.lamps.size() > game_n && !S.told_cut) {
             S.told_cut = true;
             logf("vk: rt: lights: %zu lamps in the list, the first %u go to the passes", S.lamps.size(), game_n);
         }
-        vkCmdUpdateBuffer(cmd, S.buffer, 0, S.bytes.size(), S.bytes.data());   // (5136 bytes at most: one update's most is 65536)
+        vkCmdUpdateBuffer(cmd, S.buffer, 0, S.bytes.size(), S.bytes.data());   // (1296 bytes at most: one update's most is 65536)
         full_barrier(cmd, "barrier (rt lights)");
         S.sent = S.bytes, S.uploaded = S.version, S.uploaded_count = n;
     }
-    out.buffer = S.buffer, out.count = S.uploaded_count, out.frame = S.frame;
+    // (ours, not #727's: the light grid. A buffer of a header's size with no lights where the emitters are off: the passes bind it all the same)
+    if (!S.grid_buffer) {
+        const uint64_t bytes = emitters::wanted() ? emitters::grid_bytes() : rt_grid_idle_bytes();
+        if (!create_device_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, S.grid_buffer, S.grid_memory)) {
+            S.grid_buffer = VK_NULL_HANDLE;
+            if (!S.told_buffer) S.told_buffer = true, logf("vk: rt: lights: the light grid's buffer was not made: no lantern lights for the passes");
+        } else if (!emitters::wanted()) {
+            const uint32_t none[8] = {};
+            update_words(cmd, S.grid_buffer, 0, none, 8);
+            full_barrier(cmd, "barrier (rt lights: the grid's header)");
+        }
+    }
+    if (S.grid_buffer && emitters::wanted()) {
+        emitters::GridFrame& io = S.grid_io;
+        emitters::grid_frame(S.lamps, io);
+        bool wrote = false;
+        if (io.grid_changed && io.head.size() == 8) {
+            update_words(cmd, S.grid_buffer, 0, io.head.data(), 8);
+            update_words(cmd, S.grid_buffer, io.head[4], io.table.data(), io.table.size());
+            update_words(cmd, S.grid_buffer, io.head[5], io.indices.data(), io.indices.size());
+            wrote = true;
+        }
+        if (io.lights_changed || io.grid_changed) {   // (a rebuilt grid has new numbers: the lights' words are made again with it)
+            update_words(cmd, S.grid_buffer, 8, io.lights.data(), std::min<size_t>(io.lights.size(), static_cast<size_t>(io.count) * 20));
+            wrote = true;
+        }
+        if (wrote) full_barrier(cmd, "barrier (rt lights: the grid)");
+    }
+    out.buffer = S.buffer, out.count = S.uploaded_count, out.frame = S.frame, out.grid = S.grid_buffer;
     return out;
 }
 

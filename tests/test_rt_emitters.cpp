@@ -293,10 +293,10 @@ int main() {
         re::List full;
         re::Stats fs;
         for (uint32_t i = 0; i < re::kCap; i++) CHECK("the cap's room", full.note(1, at(static_cast<float>(i), 1.0f), fs) == re::kTaken);
-        CHECK("beyond the cap is refused", full.note(1, at(1000.0f, 1.0f), fs) == re::kCapped && full.size() == re::kCap);
+        CHECK("beyond the cap is refused", full.note(1, at(100000.0f, 1.0f), fs) == re::kCapped && full.size() == re::kCap);
         CHECK("a light that is there still updates", full.note(2, at(5.0f, 9.0f), fs) == re::kTaken && full.size() == re::kCap);
         full.clear();
-        CHECK("room comes back with the area's end", full.note(400, at(1000.0f, 1.0f), fs) == re::kTaken);
+        CHECK("room comes back with the area's end", full.note(400, at(100000.0f, 1.0f), fs) == re::kTaken);
     }
     // the area's end: the camera's jump and a loading screen
     {
@@ -310,36 +310,27 @@ int main() {
         CHECK("a camera that is not a number is a change", re::area_changed(nan, a, 11, 10));
     }
 
-    // the pick: by importance at the camera (strength over distance squared); the bulbs with a game lamp left out; what the slots cannot hold counted
+    // the lights the grid is made of: every held light that has no game lamp and is not merged, whatever the camera; no slots, nothing left out
     {
         re::List list;
         re::Stats stats;
         re::Emitter far = at(50.0f, 1.0f), near_big = at(10.0f, 1.0f), near_small = at(4.0f, 1.0f);
-        far.range = 100.0f, near_big.range = 20.0f, near_small.range = 1.0f;   // (the eye at 0: the third is 3 m outside its range, so it matters nothing)
         for (const re::Emitter& x : {far, near_big, near_small}) list.note(1, x, stats);
         std::vector<re::Emitter> out;
         re::Rank info;
-        list.pick(eye, 2, {}, out, nullptr, &info);
-        CHECK("the pick is by importance: the near one, then the far one in range, not the one out of range", out.size() == 2 && out[0].place[0] == 10.0f && out[1].place[0] == 50.0f && info.given == 2 && info.left_out == 1);
-        list.pick(eye, 10, {}, out);
-        CHECK("at most what there is, the one out of range last", out.size() == 3 && out[2].place[0] == 4.0f);
-        list.pick(eye, 0, {}, out, nullptr, &info);
-        CHECK("no slots, none, all left out", out.empty() && info.left_out == 3);
+        list.eligible({}, out, &info);
+        CHECK("all three are entered", out.size() == 3 && info.given == 3 && info.lamped == 0 && info.merged == 0);
         uint32_t lamped = 0;
-        list.pick(eye, 10, {lamp(rl::kTypeSpot, 10.2f)}, out, &lamped);
-        CHECK("the bulb with a game lamp 0.2 m off is left out and counted", out.size() == 2 && lamped == 1 && out[0].place[0] == 50.0f);
+        list.eligible({lamp(rl::kTypeSpot, 10.2f)}, out, &info);
+        lamped = info.lamped;
+        CHECK("the bulb with a game lamp 0.2 m off is left out and counted", out.size() == 2 && lamped == 1);
         re::List panes;
         panes.note(1, at(10.0f, 1.0f, 0, re::kPane), stats);
-        panes.pick(eye, 10, {lamp(rl::kTypeSpot, 10.2f)}, out, &lamped);
-        CHECK("a pane is not left out for a lamp near its centre", out.size() == 1 && lamped == 0);
-        // strength over distance squared: a bright light far off against a dim one near
-        re::List mixed;
-        re::Emitter bright = at(30.0f, 100.0f), dim = at(5.0f, 1.0f);
-        bright.radius = dim.radius = 0.15f, bright.range = dim.range = 100.0f;
-        mixed.note(1, bright, stats), mixed.note(1, dim, stats);
-        mixed.pick(eye, 1, {}, out);
-        CHECK("100 at 30 m (1/9 of 100 against 1/25 of 1) beats 1 at 5 m", out.size() == 1 && out[0].place[0] == 30.0f);
-        CHECK("the importance of a sphere is C R^2 / (d^2 + R^2) windowed", near(re::importance(dim, eye), 1.0f * 0.0225f / (25.0f + 0.0225f) * std::pow(1.0f - std::pow(5.0f / 100.0f, 4.0f), 2.0f), 1e-3f));
+        panes.eligible({lamp(rl::kTypeSpot, 10.2f)}, out, &info);
+        CHECK("a pane is not left out for a lamp near its centre", out.size() == 1 && info.lamped == 0);
+        re::List small_cap;
+        small_cap.cap = 2;
+        CHECK("the list holds what its cap says (the grid's capacity)", small_cap.note(1, far, stats) == re::kTaken && small_cap.note(1, near_big, stats) == re::kTaken && small_cap.note(1, near_small, stats) == re::kCapped);
     }
     // the glass and its bulb: one lantern, one light
     {
@@ -352,10 +343,9 @@ int main() {
         for (re::Emitter* x : {&bulb_in, &bulb_out}) x->place[1] = 100.0f, x->place[2] = 20.0f, x->key = re::key_of(x->place, re::kBulb), x->range = 8.0f;
         lonely.bound = lonely.stop = 0.3f, lonely.place[1] = 100.0f, lonely.key = re::key_of(lonely.place, re::kGlass);
         for (const re::Emitter& x : {glass, bulb_in, bulb_out, lonely}) list.note(1, x, stats);
-        const float where[3] = {0, 100, 20};
         std::vector<re::Row> rows;
-        const re::Rank r = list.rank(where, 10, {}, rows);
-        CHECK("four held, the glass merged into its bulb: three given", rows.size() == 4 && r.given == 3 && r.merged == 1 && r.left_out == 0);
+        const re::Rank r = list.rank({}, rows);
+        CHECK("four held, the glass merged into its bulb: three entered", rows.size() == 4 && r.given == 3 && r.merged == 1);
         const re::Row* g = nullptr, *b_in = nullptr, *b_out = nullptr;
         for (const re::Row& row : rows) {
             if (row.e.key == glass.key) g = &row;
@@ -368,8 +358,8 @@ int main() {
         for (const re::Row& row : rows) alone = alone || (row.e.key == lonely.key && row.fate == re::Fate::kGiven);
         CHECK("a glass with no bulb stands alone", alone);
         std::vector<re::Emitter> out;
-        list.pick(where, 10, {}, out);
-        CHECK("the pick has no merged glass", out.size() == 3);
+        list.eligible({}, out);
+        CHECK("the eligible lights have no merged glass", out.size() == 3);
         for (const re::Emitter& x : out) CHECK("the lonely glass is given, the merged one is not", x.key != glass.key);
         // the stop reaches the record
         CHECK("the bulb's record carries the stop", near(re::gpu_light(b_in->e).quad[1], 0.2f) && re::gpu_light(b_in->e).quad[2] == 1.0f);
@@ -380,22 +370,22 @@ int main() {
         l2.place[0] += 0.01f, l2.colour[0] = 1.0f, l2.key = l2.key + 1;
         layers.note(1, l1, stats), layers.note(1, l2, stats);
         std::vector<re::Row> rr;
-        const re::Rank r2 = layers.rank(where, 10, {}, rr);
+        const re::Rank r2 = layers.rank({}, rr);
         CHECK("two glasses of one place are one: the stronger", r2.given == 1 && r2.merged == 1 && rr[0].e.colour[0] == 3.0f);
         // a game lamp inside the glass's reach leaves the glass out
         re::List lamped_list;
         lamped_list.note(1, glass, stats);
         const rl::Lamp near_lamp = lamp(rl::kTypeSpot, 10.5f, 100.0f, 20.0f);   // (0.5 m from the centre: within kLampMatch)
-        lamped_list.pick(where, 10, {near_lamp}, out);
+        lamped_list.eligible({near_lamp}, out);
         CHECK("a glass with a game lamp 0.5 m off is left out", out.empty());
     }
     // the log's words
     {
         re::Row row;
         row.e = at(1.0f, 5.0f);
-        row.e.program = 0x38cdd9d8563b16ebull, row.importance = 0.25f, row.fate = re::Fate::kGiven;
+        row.e.program = 0x38cdd9d8563b16ebull, row.strength = 0.25f, row.fate = re::Fate::kGiven;
         const std::string line = re::format_light(7, row);
-        CHECK("a light's line", line.find("light 7 kind=bulb prog=38cdd9d8563b16eb place=1.000,0.000,0.000") != std::string::npos && line.find("gpu=yes") != std::string::npos && line.find("src=game") != std::string::npos);
+        CHECK("a light's line", line.find("light 7 kind=bulb prog=38cdd9d8563b16eb place=1.000,0.000,0.000") != std::string::npos && line.find("gpu=yes (in the grid)") != std::string::npos && line.find("src=game") != std::string::npos);
         row.e.kind = re::kGlass, row.e.textured = true, row.e.absorbed = 0xabcull, row.fate = re::Fate::kMerged;
         const std::string g = re::format_light(8, row);
         CHECK("a glass's line", g.find("kind=glass") != std::string::npos && g.find("src=texture-share") != std::string::npos && g.find("gpu=no (merged)") != std::string::npos && g.find("merged-into=0000000000000abc") != std::string::npos);
@@ -541,15 +531,8 @@ int main() {
         CHECK("the shader's flags with marks", rs::lamp_flags(0, rs::kShowAll, true) == 8 && rs::lamp_flags(1, rs::kShowEmitters, true) == 13);
     }
 
-    // the passes' list shared with the game's lamps
+    // the game's lamps' list is the buffer's short global list
     {
-        const auto p1 = re::plan(3, 10), p2 = re::plan(64, 40), p3 = re::plan(60, 5), p4 = re::plan(10, 100), p5 = re::plan(0, 0), p6 = re::plan(80, 0);
-        CHECK("room for both", p1.game == 3 && p1.emitters == 10);
-        CHECK("the game's lamps give way to a reserve", p2.game == 48 && p2.emitters == 16);
-        CHECK("few of ours, all of them", p3.emitters == 5 && p3.game == 59);
-        CHECK("ours fill what is left", p4.game == 10 && p4.emitters == 54);
-        CHECK("nothing", p5.game == 0 && p5.emitters == 0);
-        CHECK("none of ours: the game's lamps as before, 64 of them", p6.game == 64 && p6.emitters == 0);
         std::vector<rl::GpuLight> v(70);
         std::vector<uint8_t> bytes;
         CHECK("the buffer holds 64 records at most", rl::gpu_bytes_of(v, bytes) == 64 && bytes.size() == rl::kGpuHeadBytes + 64 * sizeof(rl::GpuLight));
@@ -567,27 +550,6 @@ int main() {
         re::apply_gain(live, 0.25f);
         CHECK("the colour is the gain's times it", near(live.colour[0], 0.25f * made1.colour[0]) && near(live.colour[2], 0.25f * made1.colour[2]));
         CHECK("range, radius, place and kind stay", live.range == made1.range && live.radius == made1.radius && live.place[0] == made1.place[0] && live.kind == made1.kind);
-        // a list of lights of several strengths: the given ones, their order and ranges are the same at any gain
-        re::List list;
-        re::Stats stats;
-        for (int i = 0; i < 6; i++) {
-            re::Emitter e;
-            CHECK("a bulb of the list", re::make_bulb(bulb(0.1f + 0.5f * static_cast<float>(i), 0.1f, 0.1f, static_cast<float>(i) * 3.0f), one, nullptr, 7, e) == re::kTaken);
-            list.note(1, e, stats);
-        }
-        const float eye[3] = {0, 0, 1};
-        std::vector<re::Row> at1, other;
-        const re::Rank r1 = list.rank(eye, 3, {}, at1);
-        for (const float g : {0.018f, 0.2f, 4.0f, 55.5f}) {
-            const re::Rank rg = list.rank(eye, 3, {}, other, g);
-            bool same = r1.given == rg.given && r1.left_out == rg.left_out && at1.size() == other.size();
-            for (size_t i = 0; same && i < at1.size(); i++)
-                same = at1[i].e.key == other[i].e.key && at1[i].fate == other[i].fate && at1[i].e.range == other[i].e.range && at1[i].e.radius == other[i].e.radius &&
-                       near(other[i].e.colour[0], g * at1[i].e.colour[0]);
-            CHECK("the same lights are given, in the same order, at any gain: only the colour is the gain's times it", same);
-        }
-        list.rank(eye, 3, {}, other);
-        CHECK("and the list itself is not changed by it", near(other[0].e.colour[0], at1[0].e.colour[0]));
     }
 
     // the switches
@@ -614,7 +576,7 @@ int main() {
         CHECK("our light's ray stops at its radius and the margin, the lamp shadows' stop at least", near(rs::emitter_stop(0.15f, 0.2f), 0.3f) && near(rs::emitter_stop(0.15f, 0.01f), 0.15f));
     }
 
-    std::printf("margin %.2f cap %u reserve %u gpu %u\n", static_cast<double>(rs::kEmitterShadowMargin), re::kCap, re::kReserve, rl::kGpuMost);
+    std::printf("margin %.2f cap %u gpu %u\n", static_cast<double>(rs::kEmitterShadowMargin), re::kCap, rl::kGpuMost);
     std::printf("ok\n");
     return 0;
 }

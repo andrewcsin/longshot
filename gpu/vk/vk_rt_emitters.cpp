@@ -4,6 +4,7 @@
 #include "vk_rt_emitters.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -12,6 +13,7 @@
 #include "rt_emit_islands.h"
 #include "rt_emitter_gain.h"
 #include "rt_emitters_report.h"
+#include "rt_light_grid.h"
 #include "vk_menu.h"   // (opts.rt_emitter_gain: the Ray tracing: lantern light row)
 #include "vk_rt_emit.h"
 #include "vk_shader.h"
@@ -20,9 +22,19 @@
 namespace mkwvk::rt::emitters {
 namespace {
 
+/// The grid's switches (RX_VK_RT_GRID_CELL, _PER_CELL, _LIGHTS, RX_VK_RT_LIGHT_FADE), read once
+const rt_grid::Params& grid_params() {
+    static const rt_grid::Params p = rt_grid::params_from(getenv("RX_VK_RT_GRID_CELL"), getenv("RX_VK_RT_GRID_PER_CELL"), getenv("RX_VK_RT_GRID_LIGHTS"), getenv("RX_VK_RT_LIGHT_FADE"));
+    return p;
+}
+
 struct State {
+    State() { list.cap = grid_params().capacity; }
     std::mutex mu;
     rt_emitters::List list;
+    rt_grid::Book book{grid_params()};   // (the lights the grid holds, with their fades)
+    uint64_t grid_frame = ~0ull;          // (the frame the book was last updated for: the passes ask more than once a frame)
+    std::chrono::steady_clock::time_point grid_time{};
     rt_emitters::Stats stats;
     std::vector<std::pair<uint64_t, uint64_t>> by_program;   // (bulb draws seen since the last status line, by program)
     uint64_t frame = ~0ull, frames = 0;                       // (the frame of the last hook call; frames seen since the last status line)
@@ -31,8 +43,7 @@ struct State {
     uint32_t told_new = 0, lamped = 0;
     rt_emitters::ProgramTable table;   // (the programs looked at since the last status line, and what came of their draws)
     std::unordered_map<uint64_t, std::vector<rt_emitters::PaneDraw>> islands;   // (a draw's islands by its geometry's key: the triangles of a static draw are read once)
-    rt_emitters::Rank last_rank;       // (what the last pick for the passes' list did: given, left out, with a game lamp, merged)
-    uint32_t last_slots = 0;
+    rt_emitters::Rank last_rank;       // (what the last grid update did: in the grid, with a game lamp, merged)
     uint64_t cache_hits = 0, cache_misses = 0, cache_ns = 0;   // (the islands' cache since the last status line: the misses cost their time)
 };
 std::atomic<uint32_t>& list_every() {   // (RX_VK_RT_EMITTER_LIST, or the control file's `list=`: every n-th frame the full list is told; 0 never)
@@ -62,7 +73,7 @@ void tell(State& S, uint64_t frame) {
             at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), " %s %llu", rt_emitters::verdict_name(v), static_cast<unsigned long long>(n.verdicts[v]));
     if (at > 0 && static_cast<size_t>(at) < sizeof line)
         at += std::snprintf(line + at, sizeof line - static_cast<size_t>(at), "; %zu lights held (cap %u; %llu aged out, %llu let go with an area), %u of them have a game lamp",
-                            S.list.size(), rt_emitters::kCap, static_cast<unsigned long long>(n.aged), static_cast<unsigned long long>(n.cleared), S.lamped);
+                            S.list.size(), grid_params().capacity, static_cast<unsigned long long>(n.aged), static_cast<unsigned long long>(n.cleared), S.lamped);
     if (const rt_emitters::Emitter* b = S.list.brightest(); b && at > 0 && static_cast<size_t>(at) < sizeof line)
         std::snprintf(line + at, sizeof line - static_cast<size_t>(at), "; brightest colour %.4g %.4g %.4g at %.2f %.2f %.2f radius %.3f range %.2f (program %016llx)",
                       static_cast<double>(b->colour[0]), static_cast<double>(b->colour[1]), static_cast<double>(b->colour[2]), static_cast<double>(b->place[0]),
@@ -70,8 +81,13 @@ void tell(State& S, uint64_t frame) {
                       static_cast<unsigned long long>(b->program));
     logf("%s", line);
     const rt_emitters::Rank& r = S.last_rank;
-    logf("vk: rt emitters: the passes' list: %u lights given of the %zu held (%u slots; %u left out for want of a slot, %u with a game lamp of their own, %u merged into a bulb or another glass)", r.given,
-         S.list.size(), S.last_slots, r.left_out, r.lamped, r.merged);
+    const rt_grid::Stats& g = S.book.grid().stats;
+    const rt_grid::BookStats b = S.book.take_stats();
+    logf("vk: rt emitters: the light grid: %zu lights held, %u in the grid (%u with a game lamp of their own and %u merged are not; %u fading, %u over the capacity %u), %u cells of %.1f m used, the most "
+         "lights in one cell %u (a cell holds %u), %u cells overflowed and dropped %u entries, table %u buckets (load %.2f, up to %u probes), %u indices, buffer %.2f MB; %u rebuilds since the last line, "
+         "%.3f ms in all (the last %.3f ms)",
+         S.list.size(), g.lights, r.lamped, r.merged, b.fading, S.book.over_capacity(), grid_params().capacity, g.cells, static_cast<double>(grid_params().cell), g.most, grid_params().per_cell, g.overflowed,
+         g.dropped, g.table, g.table ? static_cast<double>(g.cells) / static_cast<double>(g.table) : 0.0, g.probes, g.indices, static_cast<double>(g.bytes) / 1048576.0, b.rebuilds, b.rebuild_ms, b.last_ms);
     logf("vk: rt emitters: islands: %llu draws' shapes taken from the cache, %llu made (%.2f ms in all, the vertices read once)", static_cast<unsigned long long>(S.cache_hits),
          static_cast<unsigned long long>(S.cache_misses), static_cast<double>(S.cache_ns) / 1.0e6);
     S.cache_hits = S.cache_misses = S.cache_ns = 0;
@@ -258,27 +274,40 @@ void camera(const float eye[3], uint64_t frame) {
     std::memcpy(S.last_eye, eye, sizeof S.last_eye);
 }
 
-void pick(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>& lamps, std::vector<rt_lights::GpuLight>& out) {
+void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io) {
     State& S = st();
     if (gain_changed(opts.rt_emitter_gain)) logf("vk: rt emitters: gain now %s", gain_text(opts.rt_emitter_gain));
+    const uint64_t frame = texture_frame_no();
     std::vector<rt_emitters::Row> rows;
-    size_t held = 0;
-    rt_emitters::Rank rank;
+    bool due = false;
     {
         std::lock_guard lk(S.mu);
-        rank = S.list.rank(eye, slots, lamps, rows, gain_of(opts.rt_emitter_gain));
-        held = S.list.size(), S.lamped = rank.lamped, S.last_rank = rank, S.last_slots = slots;
+        if (S.grid_frame != frame) {   // (once a frame: the fades move by the time between frames, and the passes ask more than once)
+            const auto now = std::chrono::steady_clock::now();
+            const double dt = S.grid_frame == ~0ull ? 0.0 : std::min(std::chrono::duration<double>(now - S.grid_time).count(), 0.25);
+            S.grid_frame = frame, S.grid_time = now;
+            std::vector<rt_emitters::Emitter> eligible;
+            S.list.eligible(lamps, eligible, &S.last_rank);
+            S.lamped = S.last_rank.lamped;
+            S.book.update(eligible, gain_of(opts.rt_emitter_gain), dt);
+            due = rt_emitters::list_due(list_every().load(), frame);
+            if (due) S.list.rank(lamps, rows);
+        }
+        const rt_grid::Built& g = S.book.grid();
+        io.lights_changed = io.lights_version != S.book.lights_version(), io.grid_changed = io.grid_version != S.book.grid_version();
+        io.lights_version = S.book.lights_version(), io.grid_version = S.book.grid_version();
+        io.capacity = grid_params().capacity;
+        if (io.grid_changed) io.head.assign(g.head, g.head + rt_grid::kHeadWords), io.table = g.table, io.indices = g.indices;
+        if (io.lights_changed) io.lights = S.book.lights();
+        io.count = S.book.count();
     }
-    out.clear();
-    for (const rt_emitters::Row& r : rows)
-        if (r.fate == rt_emitters::Fate::kGiven) out.push_back(rt_emitters::gpu_light(r.e));
-    const uint64_t frame = texture_frame_no();
-    static std::atomic<uint64_t> told_frame{~0ull};
-    if (!rt_emitters::list_due(list_every().load(), frame) || told_frame.exchange(frame) == frame) return;   // (the passes ask more than once a frame)
-    logf("%s", rt_emitters::format_list_head(frame, held, slots, rank, eye).c_str());
+    if (!due) return;
+    logf("%s", rt_emitters::format_list_head(frame, rows.size(), S.last_rank).c_str());
     uint32_t i = 0;
     for (const rt_emitters::Row& r : rows) logf("%s", rt_emitters::format_light(i++, r).c_str());
 }
+
+uint64_t grid_bytes() { return rt_grid::buffer_bytes(grid_params()); }
 
 void set_list_every(uint32_t frames) { list_every().store(frames); }
 

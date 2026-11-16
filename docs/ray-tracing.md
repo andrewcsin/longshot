@@ -672,17 +672,15 @@ wall lanterns have spot lamps of 16.5 with that hue; the bulbs next to them show
   Kakariko at night, the Market and the Temple of Time (census: no `pixel:...point` family there), and elsewhere it found nothing the bulbs miss.
 - **How long.** A light is held for the area: the draws only come while a lantern is in view, and one behind the camera still lights the street. It
   goes when the scene's camera jumps more than 30 m between two frames, when 120 frames pass with no scene (a loading screen), or, with
-  `RX_VK_RT_EMITTER_KEEP=<n>`, when it has not been drawn for n frames. 256 lights at most (the rest are counted and refused). Needs
+  `RX_VK_RT_EMITTER_KEEP=<n>`, when it has not been drawn for n frames. 1024 lights at most (`RX_VK_RT_GRID_LIGHTS`; the rest are counted and refused). Needs
   `RX_VK_RT_REMEMBER` (on by default), whose block carries the camera hook.
-- **Into the passes' lights.** `rt::lights(cmd)` gives the game's lamps first and then ours as sphere records marked as ours (`RtLight.origin`,
-  `RT_LIGHT_ORIGIN_EMITTER` in `rt_lights.glsl`); the list is 64 records at most, and when the game's lamps would fill it ours keep at least 16 slots. Ours
-  are the ones that matter most to the camera: strength over distance squared (`S / (d^2 + w)` times the lamp window, `S` the peak colour times `w`, `w` the radius squared
-  or a pane's area), ties by key; a light with a game lamp of its own and a glass that a bulb stands for are not given, and the status line counts what the slots
-  could not hold. The buffer is sent again when its bytes change. The game's lamp shadows inside its lit programs read the game's own list in the game's own buffer and do not know ours. In the Lamps picture
+- **Into the passes' lights.** The game's lamps are `rt::lights(cmd)`'s short global list (64 records at most, as before), which every pixel loops over. The lights we make are NOT in it and
+  are not ranked for the camera: they are in the **light grid** ([Light grid](#light-grid)), where which lights reach a surface depends on where the surface is. A light with a game lamp of its
+  own and a glass that a bulb stands for are not entered. The game's lamp shadows inside its lit programs read the game's own list in the game's own buffer and do not know ours. In the Lamps picture
   each has its ray, which stops short of the light by its radius plus 0.1 m (it sits inside its housing; the game's lamps keep the lamp shadows' 0.15 m).
 - **The gain, live.** The row **Ray tracing: lantern light** (Graphics tab, after Ray tracing: view) and the keys <kbd>F5</kbd> (one step weaker) and <kbd>F6</kbd> (one step stronger)
   scale every light of ours while the game runs, with the lamp list read (`RX_VK_RT_LIGHTS=1`; without it the keys do nothing). A step is a factor 1.25, from x0.018 to x55.5, the
-  middle step exactly x1, shown as `x0.64`. The held lights keep the colour they were made with, and `pick` gives the passes a copy with the colour times the gain (`apply_gain`, `rt_emitters_policy.h`): a brightness control and nothing else, so a change needs no relight and no restart. Range, radius, place and kind are the ones at gain 1, the lights are ranked at gain 1 (the same lights get the slots at any gain), and which lights are made is the game's colour's doing (the dim, size and `colour_max` rules never see the gain); a weaker light reaches as far, only dimmer, and a stronger one past `colour_max` stays as far as before. The log's light list shows the colours as given. Each change is logged, `vk: rt emitters: gain now x0.64` (also once at the start). Not saved:
+  middle step exactly x1, shown as `x0.64`. The held lights keep the colour they were made with, and the light grid's lights have the colour times the gain (`apply_gain`, `rt_emitters_policy.h`; the lights' words only, never the grid): a brightness control and nothing else, so a change needs no relight and no restart. Range, radius, place and kind are the ones at gain 1, the lights are ranked at gain 1 (the same lights get the slots at any gain), and which lights are made is the game's colour's doing (the dim, size and `colour_max` rules never see the gain); a weaker light reaches as far, only dimmer, and a stronger one past `colour_max` stays as far as before. The log's light list shows the colours as given. Each change is logged, `vk: rt emitters: gain now x0.64` (also once at the start). Not saved:
   every start is `RX_VK_RT_EMITTER_GAIN`'s nearest step (the row cannot hold a value between steps, so a gain of 1.1 starts at x1, the nearer step by ratio). Unset it is 1.25^-11, **x0.0859**: chosen by the owner by eye in the Lamps view at the door with the four lanterns on 2026-11-16, to be validated again once the lantern lights are part of the final picture; not a measured value. F5 and F6 cannot be bound to a game button.
 - **Switches.** `RX_VK_RT_EMITTERS=<0|1>` (on by default when `RX_VK_RT_LIGHTS` is on, and never without it), `RX_VK_RT_EMITTER_GAIN`,
   `RX_VK_RT_EMITTER_CUTOFF`, `RX_VK_RT_EMITTER_RANGE`, `RX_VK_RT_EMITTER_KEEP`, `RX_VK_RT_EMITTER_MAX`, `RX_VK_RT_BULB_RADIUS`, `RX_VK_RT_PANES=<0|1>` (1),
@@ -695,11 +693,10 @@ wall lanterns have spot lamps of 16.5 with that hue; the bulbs next to them show
 
 - **Looking at the lights** (the lantern lights' own switches; all read in `vk_rt_emitters.cpp`, `rt_emitters_report.h`, `tests/test_rt_emitters.py`):
   - `RX_VK_RT_EMITTER_LIST=<n>` (or `list=<n>` in the lamp shadows' control file `RX_VK_RT_LAMPS_CTL`, while the game runs; 0 never) tells the **full list** every n-th frame
-    that the passes ask for the lights (the Lamps picture asks every frame): `vk: rt emitters: list frame <f>: <n> lights held, <g> given to the passes (<k> slots), <l> left
-    out for want of a slot, <a> with a game lamp, <m> merged, camera <x y z>`, then a line a held light, the given ones first and the most important first: `vk: rt emitters:
-    light <i> kind=<bulb|pane|glass> prog=<key> place=<x,y,z> radius= range= colour=<r,g,b> stop= src=<game|texture-share> gpu=<yes|no (left out: no slot)|no (a game lamp is
-    there)|no (merged)> imp=<importance>` and `area= bound= normal= merged-into=` where they apply.
-  - The status line (every 600 frames) is followed by a line for the **passes' list** (`the passes' list: <g> lights given of the <n> held (<k> slots; ...)`) and one line a
+    that the passes ask for the lights (the Lamps picture asks every frame): `vk: rt emitters: list frame <f>: <n> lights held, <g> in the grid, <a> with a game lamp, <m> merged`,
+    then a line a held light by key: `vk: rt emitters: light <i> kind=<bulb|pane|glass> prog=<key> place=<x,y,z> radius= range= colour=<r,g,b> stop= src=<game|texture-share>
+    gpu=<yes (in the grid)|no (a game lamp is there)|no (merged)> str=<peak colour x weight>` and `area= bound= normal= merged-into=` where they apply.
+  - The status line (every 600 frames) is followed by a line for the **light grid** (below) and one line a
     program looked at, up to 48: `vk: rt emitters: program <key> (bulb|glow): <n> draws, <n> gave a light (<n> new, <n> merged with another draw of the frame); refused: <reason> <n> ...`.
   - `RX_VK_RT_SHOW_MARKS=1` (or `marks=<0|1>` in the control file) puts a **mark** at each light's place in the Lamps picture: a disc 5 pixels wide, over everything and
     through walls (the camera's ray through a pixel that passes within 5 pixels of the light), orange for a bulb, cyan for a pane, magenta for a glass, white for a game lamp,
@@ -787,6 +784,38 @@ word `c5[106]`, which the CPU sets (0 when the glow is off), with no per-pixel f
 Not determined: the choices above; whether the bulb's colour is the strength a lamp at that lantern would have (the log's `has a game lamp` count and the
 Lamps picture next to the game's lamps tell); whether the Market's three objects glow by night only (no day census of the street: the gate's pair has none of their
 programs), which way a pane's winding faces, and the panes' texture mean.
+
+## Light grid
+
+Which lights reach a surface must depend on where the SURFACE is, never on where the camera is, and no light within reach of a visible surface may be left out for want of a slot. Ranking
+the lights we make for the camera (an earlier version: 51 slots of 201 held lights, the choice by strength over distance squared at the camera) made lights turn on and off as the camera moved.
+The lights we make (bulbs, glass, panes: [Emitter lights](#emitter-lights)) are therefore in a **world grid** of cubic cells; the game's own lamps (few, some moving: the fairy) stay the short
+global list of `rt::lights(cmd)` that every pixel loops over. `rt_light_grid.h` (the rules, no Vulkan), `shaders/rt_lights.glsl` (`rt_grid_*`, where `RT_GRID_BINDING` is defined),
+`vk_rt_emitters.cpp` (`grid_frame`), `vk_rt_lights.cpp` (the upload), `tests/test_rt_light_grid.py`.
+
+- **The cells.** Cubes of `RX_VK_RT_GRID_CELL` metres (8). A light is entered in every cell its range sphere (the range it is made with, times 1.25 of headroom) touches. A cell holds at most
+  `RX_VK_RT_GRID_PER_CELL` (24) lights: when more reach it, the ones with the most irradiance at the cell's centre stay (`S / (d^2 + w)` times the lamp window, ties by the light's key): a
+  choice of the cell and the lights alone, the same from every camera position and whatever the order the lights came in. The cells that overflowed and the entries dropped are counted.
+- **The buffer** (one storage buffer of 32-bit words, `Lights::grid`; bound after the game's lamps in the Lamps picture, binding 4): a header of 8 words (table size, light count, index count, the
+  cell size's bits, the table's first word, the index list's first word, the most probes a look-up takes), then the lights' region (`RX_VK_RT_GRID_LIGHTS` (1024) records of 20 words,
+  `RtLight`'s layout, colour with the live gain and the fade in it), then the table (4 words a bucket: `cx & 0xffff | (cy & 0xffff) << 16`, `cz & 0xffff | 0x10000`, the first index, the
+  count; a power of 2 of at least twice the cells, linear probing from `hash(cell) & (size - 1)`, `hash` = three primes xor, `h ^= h >> 16; h *= 0x7feb352d; h ^= h >> 15`, the same 32-bit
+  wrapping arithmetic in the C++ and the shader), then the index list (a light's number a word). A cell's coordinates are `floor(p / cell)` in 16 bits each (a world of 524 km: further cells alias).
+- **The interface.** In a shader: define `RT_GRID_BINDING` (and `RT_LIGHTS_SET`) before `#include "rt_lights.glsl"`, then `uvec2 c = rt_grid_cell(world_position);` gives the first index word and the
+  count of the cell, `rt_grid_light(rt_grid[c.x + j])` the light (an `RtLight`: `rt_light_radiance(l, P, N)` is its term, as for the game's), `rt_grid_count()` all of them (the marks). In C++:
+  `rt_grid::Book::update(lights, gain, dt)`, `build`, `find`; `emitters::grid_frame` gives `rt::lights` what changed since its versions.
+- **When it is built.** On the CPU, when the SET of lights changed: a light added, a light let go, one moved by more than 1 cm, or one whose range grew past the range it was entered with (its
+  range at the build times 1.25: the time of day moves the strength and the range slowly). The live gain, the fade and a smaller range change the lights' words only, which are written alone
+  (the grid is not touched). The upload is `vkCmdUpdateBuffer`, 64 KB at a time. A thousand lights of 3 to 30 m build in the time the test tells (`build 1000 lights ...` in its output), well
+  under a frame; the status line tells the rebuilds and their time. The build is a sort of (cell, light) pairs, not incremental: if a rebuild of a thousand lights ever costs more than a millisecond
+  where it matters, entering new lights in place is the next step.
+- **No pops.** The window of a light, `(1 - (d / range)^4)^2` (`rt_light_radiance`), is 0 at the range with a slope of 0: no step at the edge. A light that is new (first seen by the camera) fades in
+  over `RX_VK_RT_LIGHT_FADE` seconds (0.5), one that goes (the time of day, an area unloaded, a glass a bulb now stands for) fades out the same way and is let go at 0 (the grid is rebuilt then).
+- **Status line** (every 600 frames): `vk: rt emitters: the light grid: <n> lights held, <g> in the grid (<a> with a game lamp of their own and <m> merged are not; <f> fading, <o> over the capacity
+  <c>), <u> cells of 8.0 m used, the most lights in one cell <x> (a cell holds 24), <v> cells overflowed and dropped <d> entries, table <t> buckets (load <l>, up to <p> probes), <i> indices, buffer
+  <b> MB; <r> rebuilds since the last line, <ms> ms in all (the last <ms> ms)`.
+- **Switches.** `RX_VK_RT_GRID_CELL` (8 m), `RX_VK_RT_GRID_PER_CELL` (24), `RX_VK_RT_GRID_LIGHTS` (1024: also the most lights held), `RX_VK_RT_LIGHT_FADE` (0.5 s; 0 none).
+- **Later users.** The grid is what the direct lighting of the final picture and a sampled choice among many lights will read as well: a pixel's cell and its lights, whatever the camera does.
 
 ## Census
 

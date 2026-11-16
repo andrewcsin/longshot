@@ -52,11 +52,12 @@ def main():
     policy = (VK / "rt_emitters_policy.h").read_text(encoding="utf-8")
     tuning = function(part, "const rt_emitters::Tuning& tuning()")
     need("* t.gain" not in policy and "kMinColour *" not in policy, "no light is made with a gain: the switch's is the row's start")
-    pick = function(part, "void pick(")
-    need("S.list.rank(eye, slots, lamps, rows, gain_of(opts.rt_emitter_gain))" in pick, "pick ranks with the row's gain")
-    need('logf("vk: rt emitters: gain now %s", gain_text(opts.rt_emitter_gain))' in pick and "gain_changed(opts.rt_emitter_gain)" in pick, "pick logs a change of the gain")
-    need("for (Row& row : rows) apply_gain(row.e, gain);" in policy and policy.index("apply_gain(row.e, gain)") > policy.index("std::sort(rows.begin(), rows.end(), before);"),
-         "rank gives the lights with the gain, on its copies, after the ranking")
+    frame = function(part, "void grid_frame(")
+    grid = (VK / "rt_light_grid.h").read_text(encoding="utf-8")
+    need("S.book.update(eligible, gain_of(opts.rt_emitter_gain), dt);" in frame, "grid_frame feeds the light grid the row's gain")
+    need('logf("vk: rt emitters: gain now %s", gain_text(opts.rt_emitter_gain))' in frame and "gain_changed(opts.rt_emitter_gain)" in frame, "grid_frame logs a change of the gain")
+    need("rt_emitters::apply_gain(e, gain * entries_[i].fade);" in grid and "inline void apply_gain(Emitter& e, float gain)" in policy,
+         "the grid's lights have the gain (and the fade) on their colour, on copies, in the lights' words only")
     need("float start_gain()" in (VK / "vk_rt_emitters.h").read_text(encoding="utf-8") and '"RX_VK_RT_EMITTER_GAIN"' in part and "return tuning().gain;" in function(part, "float start_gain()"),
          "RX_VK_RT_EMITTER_GAIN is the row's start")
 

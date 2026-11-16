@@ -29,23 +29,21 @@ inline uint32_t list_every_from(const char* text) {
 }
 inline bool list_due(uint32_t every, uint64_t frame) { return every != 0 && frame % every == 0; }
 
-inline std::string format_list_head(uint64_t frame, size_t held, uint32_t slots, const Rank& r, const float eye[3]) {
+inline std::string format_list_head(uint64_t frame, size_t held, const Rank& r) {
     char b[320];
-    std::snprintf(b, sizeof b, "vk: rt emitters: list frame %llu: %zu lights held, %u given to the passes (%u slots), %u left out for want of a slot, %u with a game lamp, %u merged, camera %.2f %.2f %.2f",
-                  static_cast<unsigned long long>(frame), held, r.given, slots, r.left_out, r.lamped, r.merged, static_cast<double>(eye[0]), static_cast<double>(eye[1]),
-                  static_cast<double>(eye[2]));
+    std::snprintf(b, sizeof b, "vk: rt emitters: list frame %llu: %zu lights held, %u in the grid, %u with a game lamp, %u merged", static_cast<unsigned long long>(frame), held, r.given, r.lamped, r.merged);
     return b;
 }
 
-/// One held light, `index` its place in the ranked list
+/// One held light, `index` its place in the list (by key)
 inline std::string format_light(uint32_t index, const Row& row) {
     const Emitter& e = row.e;
     char b[760];
-    int n = std::snprintf(b, sizeof b, "vk: rt emitters: light %u kind=%s%s prog=%016llx place=%.3f,%.3f,%.3f radius=%.3f range=%.2f colour=%.4g,%.4g,%.4g stop=%.3f src=%s gpu=%s imp=%.4g", index,
+    int n = std::snprintf(b, sizeof b, "vk: rt emitters: light %u kind=%s%s prog=%016llx place=%.3f,%.3f,%.3f radius=%.3f range=%.2f colour=%.4g,%.4g,%.4g stop=%.3f src=%s gpu=%s str=%.4g", index,
                           kind_name(e.kind), e.kind == kPane && !e.flat ? "(closed)" : "", static_cast<unsigned long long>(e.program), static_cast<double>(e.place[0]),
                           static_cast<double>(e.place[1]), static_cast<double>(e.place[2]), static_cast<double>(e.radius), static_cast<double>(e.range), static_cast<double>(e.colour[0]),
                           static_cast<double>(e.colour[1]), static_cast<double>(e.colour[2]), static_cast<double>(std::max(e.stop, e.radius)), e.textured ? "texture-share" : "game",
-                          fate_name(row.fate), static_cast<double>(row.importance));
+                          fate_name(row.fate), static_cast<double>(row.strength));
     if (n > 0 && static_cast<size_t>(n) < sizeof b && e.kind != kBulb)
         n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " area=%.3f bound=%.3f shown=%.4g,%.4g,%.4g islands=%u/%u", static_cast<double>(e.area), static_cast<double>(e.bound), static_cast<double>(e.shown[0]),
                            static_cast<double>(e.shown[1]), static_cast<double>(e.shown[2]), e.pieces, e.groups);

@@ -56,8 +56,10 @@ def unhex(s):
 # Version1 had u16 pseq; version2 had no equipment tail; version3 ended after health.
 # Gear is followed by u16 health and maximum in quarter hearts; health <= maximum <=160; max0 means unknown.
 # Version4 appends u8 tunic, boots, mask (0 none or ordinary; unknown values are bytes that draw nothing).
+# Flags: 1 adult, 2 in the world, 4 a save is played, 8 slow (no place), 16 EVENT (the game is playing an event: the place and the
+# animation are where it started and hold). EVENT needs IN_WORLD and not SLOW, and a bit above 16 refuses the message.
 POS_VERSION = 4
-POS_ADULT, POS_IN_WORLD = 1, 2
+POS_ADULT, POS_IN_WORLD, POS_LOADED, POS_SLOW, POS_EVENT = 1, 2, 4, 8, 16
 POS_TEXT_MAX, POS_SLOTS = 47, 4
 POS_HEAD = 11
 
@@ -79,6 +81,9 @@ def parse_pos(b):
     if len(b) < POS_HEAD or b[0] != POS_VERSION or b[10] > POS_TEXT_MAX or len(b) < POS_HEAD + b[10] + 17:
         return None
     pseq, t_ms, flags, alen = struct.unpack_from('<IIBB', b, 1)
+    if flags & ~(POS_ADULT | POS_IN_WORLD | POS_LOADED | POS_SLOW | POS_EVENT) or (
+            flags & POS_EVENT and (not flags & POS_IN_WORLD or flags & POS_SLOW)):
+        return None
     area, at = b[POS_HEAD:POS_HEAD + alen], POS_HEAD + alen
     x, y, z, yaw = struct.unpack_from('<4f', b, at)
     n, at = b[at + 16], at + 17
@@ -212,6 +217,10 @@ def build_vectors():
     line(*pos_tokens('zora-hover', pack_pos(13, 13, POS_ADULT | POS_IN_WORLD, b'Fixture', (1.0, 2.0, 3.0), 0.0, [], (2, 2, 0), 9, 12, (3, 2, 0))))
     line(*pos_tokens('child-mask', pack_pos(14, 14, POS_IN_WORLD, b'Fixture', (1.0, 2.0, 3.0), 0.0, [], (1, 1, 1), outfit=(0, 0, 4))))
     line(*pos_tokens('unknown-outfit', pack_pos(15, 15, POS_IN_WORLD, b'Fixture', (1.0, 2.0, 3.0), 0.0, [], outfit=(255, 255, 255))))
+    line(*pos_tokens('event', pack_pos(16, 1600, POS_IN_WORLD | POS_LOADED | POS_EVENT, b'Fixture', (1.0, 2.0, 3.0), 0.5,
+                                      [(b'Wait', 12.5)], (1, 1, 1), 9, 12)))
+    line(*pos_tokens('event-adult', pack_pos(17, 1700, POS_ADULT | POS_IN_WORLD | POS_LOADED | POS_EVENT, b'Fixture',
+                                            (-4.0, 0.0, 8.0), -2.0, [], (2, 2, 3), outfit=(2, 1, 0))))
 
     zeros = bytes(16)
     ping = cr.pack(cr.T_PING, 0, 0, 0, 1, b'abcd')
@@ -255,6 +264,11 @@ def build_vectors():
         ('pos', 'health-unknown-nonzero', pack_pos(1, 2, 0, b'', (0.0, 0.0, 0.0), 0.0, [], health=1, maximum=0)),
         ('pos', 'health-cap', pack_pos(1, 2, 0, b'', (0.0, 0.0, 0.0), 0.0, [], health=161, maximum=161)),
         ('pos', 'empty', b''),
+        ('pos', 'event-no-world', pack_pos(18, 1800, POS_LOADED | POS_EVENT, b'Fixture', (1.0, 2.0, 3.0), 0.0, [])),
+        ('pos', 'event-only', pack_pos(18, 1800, POS_EVENT, b'', (0.0, 0.0, 0.0), 0.0, [])),
+        ('pos', 'event-slow', pack_pos(19, 1900, POS_IN_WORLD | POS_LOADED | POS_SLOW | POS_EVENT, b'', (0.0, 0.0, 0.0), 0.0, [])),
+        ('pos', 'flag-32', pack_pos(20, 2000, 32 | POS_IN_WORLD, b'Fixture', (1.0, 2.0, 3.0), 0.0, [])),
+        ('pos', 'flag-128', pack_pos(21, 2100, 128 | POS_IN_WORLD | POS_EVENT, b'Fixture', (1.0, 2.0, 3.0), 0.0, [])),
     ]
     for kind, name, data in bad:
         line('reject', kind, name, hx(data))

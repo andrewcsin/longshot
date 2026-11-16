@@ -1,5 +1,6 @@
 """Compile the production overlay renderer with a recording draw-list, no Vulkan device.
-Checks callback-off, stale camera refusal, actual glyph/triangle bounds, and eight bounded marks.
+Checks callback-off, stale camera refusal, actual glyph/triangle bounds, and eight bounded marks; names are literal data;
+the cutscene label (HOS_COOP_MARK_EVENT) is the menu's localized text, drawn under the name box or alone, inside the viewport.
 """
 import argparse
 from pathlib import Path
@@ -19,6 +20,7 @@ FIXTURE=r'''
 #include <cstring>
 #include <mutex>
 #include <cstdio>
+#include <string>
 #include "vk_api.h"
 #include "dlss_math.h"
 #include "coop_overlay_math.h"
@@ -29,21 +31,28 @@ struct ImVec2 {
 };
 struct ImFont {};
 struct Draw {
-    int texts=0,triangles=0,clips=0;
+    int texts=0,triangles=0,clips=0,rects=0;
     ImVec2 lo,hi;
+    std::string seen[32]; ImVec2 where[32]; ImVec2 rect_lo[32],rect_hi[32];
     void point(ImVec2 p) { assert(std::isfinite(p.x)&&std::isfinite(p.y)&&p.x>=lo.x&&p.x<=hi.x&&p.y>=lo.y&&p.y<=hi.y); }
     void PushClipRect(ImVec2 a,ImVec2 b,bool) { lo=a;hi=b;clips++; }
     void PopClipRect() { clips--; }
-    void AddRectFilled(ImVec2 a,ImVec2 b,unsigned,float) { point(a);point(b); }
-    void AddText(ImFont*,float px,ImVec2 at,unsigned,const char* text) { texts++;point(at);point(at+ImVec2(float(strlen(text))*px*.5f,px)); }
+    void AddRectFilled(ImVec2 a,ImVec2 b,unsigned,float) { point(a);point(b); if(rects<32) rect_lo[rects]=a,rect_hi[rects]=b; rects++; }
+    void AddText(ImFont*,float px,ImVec2 at,unsigned,const char* text) {
+        if(texts<32) seen[texts]=text,where[texts]=at;
+        texts++;point(at);point(at+ImVec2(float(strlen(text))*px*.5f,px));
+    }
     void AddTriangleFilled(ImVec2 a,ImVec2 b,ImVec2 c,unsigned) { triangles++;point(a);point(b);point(c); }
 };
 namespace mkwvk {
 static const MkwVkHost* host;
 static uint64_t frame=1;
 uint64_t texture_frame_no() { return frame; }
+static int label_asked;
+static const char* const kLabel="en pleine cinematique";   // what the menu's translation says (vk_menu.cpp coop_cutscene_label), not the English source
+const char* coop_cutscene_label() { label_asked++; return kLabel; }
 namespace ui {
-constexpr unsigned kBox=0,kInkBright=1,kGoldHi=2;
+constexpr unsigned kBox=0,kInkBright=1,kGoldHi=2,kSoft=3;
 struct Ctx { float s=1,w=1280,h=720; struct { ImFont* body=nullptr; } f; Draw* d; };
 ImVec2 size_of(ImFont*,float px,const char* text) { return {float(strlen(text))*px*.5f,px}; }
 }
@@ -78,7 +87,37 @@ int main() {
     v.nmarks=HOS_COOP_MEMBERS+1;
     for(auto& mark:v.mark) mark={{20,20,-2},HOS_COOP_MARK_ARROW,"A long bounded friend"};
     coop_overlay_draw(c,v);assert(draw.texts==2+HOS_COOP_MEMBERS&&draw.triangles==1+HOS_COOP_MEMBERS&&!draw.clips);
-    puts("PASS HUD renderer: off/no callback, fresh submitted camera, literal names, front/behind visibility, bounded text/triangles and member count");
+    {   // the cutscene label: HOS_COOP_MARK_EVENT draws the menu's localized text under the name box; the name stays literal data
+        Draw d; ui::Ctx k; k.d=&d;
+        v.nmarks=1; label_asked=0;
+        v.mark[0]={{0,0,-2},HOS_COOP_MARK_NAME|HOS_COOP_MARK_EVENT,"Literal %s name"};
+        coop_overlay_draw(k,v);
+        assert(d.texts==2&&d.rects==2&&!d.triangles&&!d.clips&&label_asked==1);
+        assert(d.seen[0]=="Literal %s name"&&d.seen[1]==kLabel);                 // the name as data, the label from the menu
+        assert(d.where[1].y>=d.where[0].y+18&&d.rect_hi[0].y<=d.rect_lo[1].y);   // under the name, the two boxes apart
+        Draw e; k.d=&e;                                                           // names off (the host leaves the name empty): the label alone
+        v.mark[0]={{0,0,-2},HOS_COOP_MARK_EVENT,""};
+        coop_overlay_draw(k,v);
+        assert(e.texts==1&&e.rects==1&&e.seen[0]==kLabel&&!e.triangles);
+        Draw f; k.d=&f; label_asked=0;                                            // no EVENT: no label, and none is asked for
+        v.mark[0]={{0,0,-2},HOS_COOP_MARK_NAME,"Literal %s name"};
+        coop_overlay_draw(k,v);
+        assert(f.texts==1&&f.seen[0]=="Literal %s name"&&!label_asked);
+        Draw g; k.d=&g;                                                           // off the picture: the arrow, the name and the label, inside the viewport
+        v.mark[0]={{20,20,-2},HOS_COOP_MARK_ARROW|HOS_COOP_MARK_EVENT,"Edge"};
+        coop_overlay_draw(k,v);
+        assert(g.texts==2&&g.triangles==1&&g.seen[0]=="Edge"&&g.seen[1]==kLabel&&!g.clips);
+        Draw n; k.d=&n;                                                           // behind the camera without an arrow: nothing, as for a name
+        v.mark[0]={{0,0,2},HOS_COOP_MARK_EVENT,""};
+        coop_overlay_draw(k,v);
+        assert(!n.texts&&!n.triangles&&!n.rects);
+        Draw all; k.d=&all; label_asked=0;                                        // eight marks with name and label: sixteen texts, a ninth never read
+        v.nmarks=HOS_COOP_MEMBERS+1;
+        for(auto& mark:v.mark) mark={{0,0,-2},HOS_COOP_MARK_NAME|HOS_COOP_MARK_EVENT,"A long bounded friend"};
+        coop_overlay_draw(k,v);
+        assert(all.texts==2*HOS_COOP_MEMBERS&&all.rects==2*HOS_COOP_MEMBERS&&label_asked==HOS_COOP_MEMBERS&&!all.clips);
+    }
+    puts("PASS HUD renderer: off/no callback, fresh submitted camera, literal names, front/behind visibility, bounded text/triangles and member count, the localized cutscene label under the name or alone");
 }
 '''
 

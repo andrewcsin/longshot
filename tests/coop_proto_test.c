@@ -21,6 +21,8 @@
 // 7. The mods digest BUILD carries after its label (docs/coop.md, "Mods"): a known answer made by hand, every malformed or reduced
 //    block, the verdict of two digests, the words a player gets for each kind of difference (exact texts, and no line over 72
 //    characters for any name) and random digests into every function.
+// 8. The POS flags: EVENT (16), a game that is playing an event (a cutscene, a conversation) says where its Link stood when it began and
+//    that the place holds. It needs a place (IN_WORLD, not SLOW), no other flag bit is read, and the co-op version moved with it.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1100,6 +1102,53 @@ static void check_mods(void) {
     printf("coop_proto: mods digest fuzz: 100000 random blocks (%d parsed, %d with words)\n", parsed, with_words);
 }
 
+// ---- 8. the POS flags
+
+#ifndef COOP_POS_EVENT
+#define COOP_POS_EVENT 16   // (the fixture also compiles against the head before the flag, and fails there check by check)
+#endif
+
+static void check_pos_flags(void) {
+    uint8_t b[COOP_MAX_MESSAGE], c[COOP_MAX_MESSAGE];
+    CoopPos pose = {.pseq = 3, .t_ms = 400, .flags = COOP_POS_IN_WORLD | COOP_POS_LOADED, .area = "Fixture", .pos = {1, 2, 3}, .yaw = 0.5f,
+                    .nslots = 1, .slot = {{"Wait", 12.5f}}}, got;
+    CHECK(COOP_POS_EVENT == 16 && !(COOP_POS_EVENT & (COOP_POS_ADULT | COOP_POS_IN_WORLD | COOP_POS_LOADED | COOP_POS_SLOW)),
+          "POS flags: EVENT is not the fifth bit, 16 (%d)", (int)COOP_POS_EVENT);
+    CHECK(COOP_POS_VERSION == 4, "POS flags: EVENT is a flag of POS version 4, not a new version (%d)", COOP_POS_VERSION);
+    // a game on this build says it by its number and label: an r21 game (the flag table, the last before EVENT) reads no EVENT, so the two refuse each other (docs/coop.md, "Co-op version")
+    CHECK(COOP_VERSION >= 5 && strcmp(COOP_BUILD_LABEL, "r21") != 0, "POS flags: the co-op version (%d, %s) did not move past r21's when EVENT came", (int)COOP_VERSION, COOP_BUILD_LABEL);
+    // a pose with EVENT, with the place and the animation it carries, round trips and packs to the same bytes
+    const uint8_t bases[] = {COOP_POS_IN_WORLD, COOP_POS_IN_WORLD | COOP_POS_LOADED, COOP_POS_IN_WORLD | COOP_POS_ADULT | COOP_POS_LOADED};
+    for (size_t i = 0; i < sizeof bases; i++) {
+        pose.flags = (uint8_t)(bases[i] | COOP_POS_EVENT);
+        const size_t n = coop_pos_pack(b, sizeof b, &pose);
+        CHECK(n && coop_pos_parse(b, n, &got) && got.flags == pose.flags && !strcmp(got.area, "Fixture") && got.pos[0] == 1 && got.pos[1] == 2 &&
+              got.pos[2] == 3 && got.yaw == 0.5f && got.nslots == 1 && !strcmp(got.slot[0].node, "Wait") && got.slot[0].frame == 12.5f &&
+              got.pseq == 3 && got.t_ms == 400, "POS flags: a pose with EVENT (flags %d) does not round trip", pose.flags);
+        CHECK(n && coop_pos_pack(c, sizeof c, &got) == n && !memcmp(b, c, n), "POS flags: a pose with EVENT (flags %d) packs to other bytes", pose.flags);
+    }
+    // every combination of the four older flags is read as before: SLOW and a game in no map say no place, and are no refusal
+    for (int f = 0; f < 16; f++) {
+        pose.flags = (uint8_t)f;
+        const size_t n = coop_pos_pack(b, sizeof b, &pose);
+        CHECK(n && coop_pos_parse(b, n, &got) && got.flags == f, "POS flags: the older flags %d are not read as before", f);
+    }
+    // EVENT needs a place: no pose with EVENT and without IN_WORLD, or with SLOW (which carries no place), is sent or taken; and no bit above EVENT is read
+    const uint8_t bad[] = {COOP_POS_EVENT, COOP_POS_EVENT | COOP_POS_LOADED, COOP_POS_EVENT | COOP_POS_ADULT, COOP_POS_EVENT | COOP_POS_SLOW,
+                           COOP_POS_EVENT | COOP_POS_IN_WORLD | COOP_POS_SLOW, COOP_POS_EVENT | COOP_POS_IN_WORLD | COOP_POS_LOADED | COOP_POS_SLOW,
+                           32 | COOP_POS_IN_WORLD, 64 | COOP_POS_IN_WORLD, 128 | COOP_POS_IN_WORLD, 0xff, 32, 32 | COOP_POS_EVENT | COOP_POS_IN_WORLD};
+    pose.flags = COOP_POS_IN_WORLD | COOP_POS_LOADED;
+    const size_t good = coop_pos_pack(b, sizeof b, &pose);
+    CHECK(good && coop_pos_parse(b, good, &got), "POS flags: the plain pose does not parse");
+    for (size_t i = 0; i < sizeof bad; i++) {
+        memcpy(c, b, good), c[9] = bad[i];
+        CHECK(!coop_pos_parse(c, good, &got), "POS flags: a pose with the flags %d is taken", bad[i]);
+        pose.flags = bad[i];
+        CHECK(!coop_pos_pack(c, sizeof c, &pose), "POS flags: a pose with the flags %d is sent", bad[i]);
+    }
+    printf("coop_proto: POS flags: EVENT is bit 16 of version 4, needs IN_WORLD and not SLOW, no higher bit is read, the older flags read as before, and the co-op version moved\n");
+}
+
 static void print_sealed(void) {
     static const struct { const char *name; uint8_t src, dst; uint64_t session; uint32_t counter; uint8_t kind; const char *message; } v[] = {
         {"test", 3, 255, 0x0123456789abcdefull, 1, 0xf0, "hello"},
@@ -1134,6 +1183,7 @@ int main(int argc, char **argv) {
     check_path();
     check_build();
     check_mods();
+    check_pos_flags();
     if (fails) {
         fprintf(stderr, "coop_proto: %d checks failed\n", fails);
         return 1;

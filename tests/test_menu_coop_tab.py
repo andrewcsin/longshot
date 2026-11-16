@@ -1562,7 +1562,8 @@ def main():
                          "int (*coop_chat)(int command, const char *text, uint32_t number);"]:
         raise SystemExit("FAIL: vk_api.h: combined co-op callbacks must follow the playback callbacks and the microphone test, which follow options_path, in host initializer order")
     if version != 40:
-        raise SystemExit("FAIL: vk_api.h: the members' path tag and HOS_COOP_CMD_DIRECT are API 30, the version gate's notice kind API 31, the view's terms number API 32")
+        raise SystemExit("FAIL: vk_api.h: the members' path tag and HOS_COOP_CMD_DIRECT are API 30, the version gate's notice kind API 31, the view's terms number API 32, "
+                         "the mark's cutscene label (HOS_COOP_MARK_EVENT) API 33")
     need(backend, r"host_take_text, hos_options_file,\s*hos_audio_output_count, hos_audio_output_info, hos_audio_output_select, hos_audio_output_state,\s*hos_mic_test,\s*hos_coop_menu_view, hos_coop_menu_command, hos_coop_menu_feature,\s*hos_coop_overlay_snapshot,\s*hos_coop_feed, hos_coop_chat_command,\s*\};",
          "rx_backend.c: vk_host does not end with the combined co-op callbacks")
     need(menu, r"TAB_DEBUG = 4,[^\n]*\n\s*TAB_COOP = 5,[^\n]*\n\s*TAB_COUNT = 6,", "vk_menu.cpp: the Co-op tab is not the strip's last")
@@ -1632,6 +1633,10 @@ def main():
     need(api, r"HOS_COOP_FEED_LOST, HOS_COOP_FEED_BACK, HOS_COOP_FEED_ITEM, HOS_COOP_FEED_VERSION \};", "vk_api.h: no HOS_COOP_FEED_VERSION after the others' kinds")
     need(block(menu, "void draw_chat(ui::Ctx& c) {"), r'line\.kind == HOS_COOP_FEED_VERSION\) snprintf\(text, sizeof text, "%s", line\.text\)',
          "draw_chat: the version gate's notice is not drawn as its own words")
+    # ---- the cutscene label (API 33): a mark flag, and its words from the menu's own translations (the label is the only localized text of the overlay) ----
+    need(api, r"enum \{ HOS_COOP_MARK_NAME = 1, HOS_COOP_MARK_ARROW = 2, HOS_COOP_MARK_EVENT = 4 \};", "vk_api.h: no HOS_COOP_MARK_EVENT after the mark's name and arrow flags")
+    need(menu, r'const char\* coop_cutscene_label\(\) \{ return i18n::tr\("in a cutscene"\); \}', "vk_menu.cpp: the cutscene label is not the menu's translation of \"in a cutscene\"")
+    need((root / "gpu/vk/vk_menu.h").read_text(encoding="utf-8"), r"const char\* coop_cutscene_label\(\);", "vk_menu.h: coop_cutscene_label is not declared for the overlay")
     need(coop_draw, r"if \(r\.heading\) \{[^}]*section_title\(c, left, right, y, rh, r\.name\);[^}]*continue;",
          "draw_coop_rows: the Advanced heading is not drawn as a title (the selection steps over it)")
     need(coop_draw, r'section_title\(c, left, right, y, rh, "In the room"\);', "draw_coop_rows: the players have no title")

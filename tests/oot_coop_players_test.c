@@ -37,6 +37,21 @@ enum { COOP_PRESENCE_CLOSED, COOP_PRESENCE_ACTIVE, COOP_PRESENCE_HELD, COOP_PRES
 enum { COOP_PLAYER_HELD = COOP_PLAYER_OTHER_MAP + 1, COOP_PLAYER_TIMED_OUT };
 #endif
 
+/* Only for compiling this fixture against the head before the cutscene label (COOP_POS_EVENT): it fails there, check by check. */
+#ifndef COOP_POS_EVENT
+#define COOP_POS_EVENT 16
+#endif
+#ifndef COOP_PLAYERS_EVENT_MS
+#define COOP_PLAYERS_EVENT_MS 500
+#endif
+#ifndef COOP_PLAYERS_EVENT_LABEL_MS
+#define COOP_PLAYERS_EVENT_LABEL_MS 1000
+#endif
+#ifndef COOP_PLAYERS_EVENT_START_MS
+#define COOP_PLAYERS_EVENT_START_MS 500
+#endif
+#define MARK_EVENT 4   /* HOS_COOP_MARK_EVENT (vk_api.h); tests/test_menu_coop_tab.py pins that name to this value */
+
 static int failures;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); failures++; } } while (0)
 
@@ -535,6 +550,151 @@ static void interpolation_bounds(void) {
     }
     CHECK(coop_players_show(&p, 2, 1u << 2, "Bounds", 2120, &shown) == COOP_PLAYER_SHOWN);
     CHECK(isfinite(shown.pos[0]) && fabsf(shown.pos[0]) <= COOP_PLAYERS_FAR);
+}
+
+/* ---- an event (a cutscene, a conversation): the place a game that plays one holds, and what a receiver does with it. The sender says
+   where its Link stood when the event began, with COOP_POS_EVENT, every COOP_PLAYERS_EVENT_MS and at once when the flag changes. */
+static size_t held_bytes(uint8_t *out, uint32_t pseq, uint32_t t_ms, uint8_t flags, float x, float frame_no) {   /* a member's pose, one animation slot */
+    CoopPos p = {.pseq = pseq, .t_ms = t_ms, .flags = flags, .pos = {x, 0, 0}, .yaw = 0.25f, .nslots = 1};
+    snprintf(p.area, sizeof p.area, "Forest"), snprintf(p.slot[0].node, sizeof p.slot[0].node, "Walk"), p.slot[0].frame = frame_no;
+    return coop_pos_pack(out, COOP_MAX_MESSAGE, &p);
+}
+
+static void event_send(void) {
+    static CoopPlayers s, apart_s;
+    uint8_t out[COOP_MAX_MESSAGE], b[COOP_MAX_MESSAGE];
+    CoopPos me = {.flags = COOP_POS_IN_WORLD | COOP_POS_LOADED, .area = "Forest", .pos = {1, 2, 3}, .yaw = 0.5f, .nslots = 1, .slot = {{"Walk", 4.5f}}}, back;
+    const int ids[3] = {1, 2, 3};
+    const uint64_t sessions[3] = {11, 22, 33};
+    const uint8_t walking = COOP_POS_IN_WORLD | COOP_POS_LOADED, held = walking | COOP_POS_EVENT;
+    uint64_t now = 4000000;
+    coop_players_roster(&s, 1, ids, sessions, 3);
+    for (int i = 0; i < 5; i++, now += COOP_PLAYERS_SEND_MS) {   /* walking: the full rate */
+        me.pos[0] += 0.1f;
+        CHECK(coop_players_send(&s, out, sizeof out, &me, now));
+    }
+    /* the event begins: the last place and animation go out with EVENT at once (66 ms after the last message here), the counter and clock on */
+    me.flags |= COOP_POS_EVENT;
+    const uint32_t seq = s.pseq;
+    size_t k = coop_players_send(&s, out, sizeof out, &me, now);
+    CHECK(k && coop_pos_parse(out, k, &back) && back.flags == held && back.pseq == seq + 1 && back.t_ms == (uint32_t)now && !strcmp(back.area, "Forest") &&
+          back.pos[0] == me.pos[0] && back.pos[1] == 2 && back.pos[2] == 3 && back.yaw == 0.5f && back.nslots == 1 && !strcmp(back.slot[0].node, "Walk") &&
+          back.slot[0].frame == 4.5f);
+    /* then one in COOP_PLAYERS_EVENT_MS, not at the full rate, whatever the full rate would allow */
+    const uint64_t began = now;
+    for (uint64_t t = 1; t < COOP_PLAYERS_EVENT_MS; t++) CHECK(!coop_players_send(&s, out, sizeof out, &me, began + t));
+    int sent = 0;
+    uint64_t last = began;
+    uint32_t counter = seq + 1;
+    for (uint64_t t = COOP_PLAYERS_EVENT_MS; t <= 5000; t++) {   /* five seconds on: the same place and animation, the counter and clock moving */
+        k = coop_players_send(&s, out, sizeof out, &me, began + t);
+        if (!k) continue;
+        sent++;
+        CHECK(coop_pos_parse(out, k, &back) && back.flags == held && back.pseq == ++counter && back.t_ms == (uint32_t)(began + t) && !strcmp(back.area, "Forest") &&
+              back.pos[0] == me.pos[0] && back.pos[1] == 2 && back.pos[2] == 3 && back.yaw == 0.5f && back.nslots == 1 && back.slot[0].frame == 4.5f);
+        CHECK(began + t - last == COOP_PLAYERS_EVENT_MS);
+        last = began + t;
+    }
+    CHECK(sent == 10);
+    /* the event ends: the first ordinary message has EVENT clear and goes at once (66 ms after the last, not 500), then the usual rate */
+    me.flags &= (uint8_t)~COOP_POS_EVENT, me.pos[0] += 7;
+    CHECK(!coop_players_send(&s, out, sizeof out, &me, last + COOP_PLAYERS_SEND_MS - 1));
+    k = coop_players_send(&s, out, sizeof out, &me, last + COOP_PLAYERS_SEND_MS);
+    CHECK(k && coop_pos_parse(out, k, &back) && back.flags == walking && back.pos[0] == me.pos[0] && back.pseq == counter + 1);
+    CHECK(!coop_players_send(&s, out, sizeof out, &me, last + 2 * COOP_PLAYERS_SEND_MS - 1) && coop_players_send(&s, out, sizeof out, &me, last + 2 * COOP_PLAYERS_SEND_MS));
+    /* every other member in another map, heard lately: the rate is still COOP_PLAYERS_EVENT_MS, not COOP_PLAYERS_APART_MS */
+    coop_players_roster(&apart_s, 1, ids, sessions, 3);
+    now = last + 100000;
+    me.flags = held;
+    CHECK(coop_players_send(&apart_s, out, sizeof out, &me, now));   /* (the first one ever) */
+    uint32_t their = 1, stamp = 1000;
+    sent = 0;
+    for (uint64_t t = 1; t <= 5000; t++) {
+        if (t % 500 == 1) {   /* both are in other maps, and say so every half second */
+            k = pos_bytes(b, their, stamp, "Field", 1, 0, 1, 0, walking);
+            CHECK(coop_players_receive(&apart_s, 2, b, k, now + t));
+            k = pos_bytes(b, their, stamp, "Castle", 5, 0, 5, 0, walking);
+            CHECK(coop_players_receive(&apart_s, 3, b, k, now + t));
+            their++, stamp += 500;
+        }
+        sent += coop_players_send(&apart_s, out, sizeof out, &me, now + t) != 0;
+    }
+    CHECK(sent == 10);
+    /* an EVENT needs a place: with no map, or SLOW (no place), it is never sent, and costs no counter */
+    now += 200000;
+    const uint32_t counted = apart_s.pseq;
+    me.flags = COOP_POS_LOADED | COOP_POS_EVENT;
+    CHECK(!coop_players_send(&apart_s, out, sizeof out, &me, now) && apart_s.pseq == counted);
+    me.flags = walking | COOP_POS_SLOW | COOP_POS_EVENT;
+    CHECK(!coop_players_send(&apart_s, out, sizeof out, &me, now + 1000) && apart_s.pseq == counted);
+    printf("coop players: an event: the last place goes out with EVENT at once and every %d ms, held; the ordinary message at its end goes at once\n", COOP_PLAYERS_EVENT_MS);
+}
+
+/* a member's game plays an event: its pose holds. Not carried on at the speed of the last two poses, not moved between two that are the same,
+   its animation frame unchanged; its poses 500 ms apart do not raise the delay (they say nothing of the link); at the end, a pose that is not held
+   resumes the usual follow with no overshoot beyond a normal gap, and no delay left raised */
+static void event_receive(void) {
+    static CoopPlayers s;
+    uint8_t b[COOP_MAX_MESSAGE];
+    CoopPos at;
+    CoopPlaceInfo info;
+    const int ids[2] = {1, 2};
+    const uint64_t sessions[2] = {11, 22};
+    const uint32_t both = 1u << 1 | 1u << 2;
+    const uint8_t walking = COOP_POS_IN_WORLD | COOP_POS_LOADED, held = walking | COOP_POS_EVENT;
+    uint64_t now = 6000000;
+    uint32_t seq = 1, stamp = 1000;
+    float x = 0, frame_no = 0;
+    size_t n;
+    coop_players_roster(&s, 1, ids, sessions, 2);
+    for (int i = 0; i < 20; i++, now += COOP_PLAYERS_SEND_MS, stamp += COOP_PLAYERS_SEND_MS) {   /* it walks: 0.1 m and a frame on every 66 ms */
+        x += 0.1f, frame_no += 1;
+        n = held_bytes(b, seq++, stamp, walking, x, frame_no);
+        CHECK(coop_players_receive(&s, 2, b, n, now));
+    }
+    /* its event begins: the place of its last sample, a little past its last pose, and the animation frame then. The body settles there: it is not
+       carried on at the speed of its last two poses (0.3 m in 100 ms) */
+    const float ex = x + 0.1f, ef = frame_no + 1;
+    const uint64_t began = now;
+    n = held_bytes(b, seq++, stamp, held, ex, ef);
+    CHECK(coop_players_receive(&s, 2, b, n, now));
+    CHECK(coop_players_show_info(&s, 2, both, "Forest", began + 300, &at, &info) == COOP_PLAYER_SHOWN && info.at == COOP_PLACE_NEWEST &&
+          at.pos[0] == ex && at.pos[1] == 0 && at.pos[2] == 0 && at.slot[0].frame == ef);
+    /* a pose every 500 ms with the same place and frame: the same place, yaw and frame at every instant, never carried on, the delay still the least */
+    int checked = 0, carried = 0, behind = 0;
+    for (uint64_t t = 1; t <= 5000; t++) {
+        if (t % COOP_PLAYERS_EVENT_MS == 0) {
+            n = held_bytes(b, seq++, stamp + (uint32_t)t, held, ex, ef);
+            CHECK(coop_players_receive(&s, 2, b, n, began + t));
+        }
+        if (t < 400 || t % 7) continue;
+        CHECK(coop_players_show_info(&s, 2, both, "Forest", began + t, &at, &info) == COOP_PLAYER_SHOWN);
+        checked++, carried += info.at == COOP_PLACE_EXTRAPOLATED, behind = info.behind_ms > behind ? info.behind_ms : behind;
+        CHECK(at.pos[0] == ex && at.pos[1] == 0 && at.pos[2] == 0 && at.yaw == 0.25f && at.nslots == 1 && at.slot[0].frame == ef && (at.flags & COOP_POS_EVENT));
+    }
+    CHECK(checked > 600 && !carried && behind <= COOP_PLAYERS_BEHIND_MS + 10);
+    /* the event ends 150 ms after its last pose, far away (as a scene that moved it would): the usual poses again. The body goes to the new place and
+       stays there until the next pose, 250 ms on: it never goes past it (the held place and the new one are not a speed to carry on at) */
+    const uint64_t ended = began + 5000 + 150;
+    n = held_bytes(b, seq++, stamp + 5150, walking, 50.0f, 9.0f);
+    CHECK(coop_players_receive(&s, 2, b, n, ended));
+    float last_x = ex;
+    int past = 0, back = 0;
+    for (uint64_t t = 0; t <= 250; t += 5) {
+        CHECK(coop_players_show_info(&s, 2, both, "Forest", ended + t, &at, &info) == COOP_PLAYER_SHOWN);
+        past += at.pos[0] > 50.0f + 1e-3f || at.pos[0] < ex - 1e-3f;
+        back += at.pos[0] < last_x - 1e-4f;
+        last_x = at.pos[0];
+    }
+    CHECK(!past && !back && fabsf(at.pos[0] - 50.0f) < 1e-3f);
+    /* its ordinary poses go on: nothing of the event is left in the delay */
+    for (int i = 0; i < 12; i++) {
+        n = held_bytes(b, seq++, stamp + 5400 + (uint32_t)(66 * i), walking, 50.0f + 0.1f * (float)i, 9.0f + (float)i);
+        CHECK(coop_players_receive(&s, 2, b, n, ended + 250 + (uint64_t)(66 * i)));
+    }
+    CHECK(coop_players_show_info(&s, 2, both, "Forest", ended + 250 + 66 * 11 + 100, &at, &info) == COOP_PLAYER_SHOWN && info.behind_ms <= COOP_PLAYERS_BEHIND_MS + 10 &&
+          !(at.flags & COOP_POS_EVENT));
+    printf("coop players: a member's event: its body holds the place and frame, is not carried on or moved, leaves the delay at %d ms, and resumes without overshoot\n", COOP_PLAYERS_BEHIND_MS);
 }
 
 /* ---- part 2: the fake guest */
@@ -1141,12 +1301,15 @@ static void game_side(const char *steps_path) {
     CHECK(calls[FN_MTX] == 83);
     store_busy = 0;
 
-    /* An event holds poses, but a real received map change still retires the owned remote actor immediately. */
+    /* An event holds poses (this game's own: Link's place from just before it goes out once with EVENT, and not again for 500 ms), but a real
+       received map change still retires the owned remote actor immediately. */
     st(events + 104, 0x1234, 8);
     const int sends_before = sends;
     they_are_at("Field", 0, 0, 0, 0, COOP_POS_IN_WORLD);
     frame(300), frame(300);
-    CHECK(calls[FN_MTX] == 83 && calls[FN_DELETE] == 1 && P.puppet[2].state == PP_NONE && sends == sends_before);
+    CHECK(calls[FN_MTX] == 83 && calls[FN_DELETE] == 1 && P.puppet[2].state == PP_NONE && sends == sends_before + 1);
+    CHECK(coop_pos_parse(sent, sent_n, &mine) && mine.flags == (COOP_POS_IN_WORLD | COOP_POS_LOADED | COOP_POS_EVENT) && mine.pos[0] == 10 && mine.pos[1] == 5 &&
+          mine.pos[2] == 20);
     st(events + 104, 0, 8);
 
     /* The member's other-map body remains retired, with the explaining log preserved. */
@@ -1269,7 +1432,7 @@ static void game_side(const char *steps_path) {
     playing = 1;
 
     /* on: while an event holds Link for 2.5 s the present says he stands in no map (no place), slowly; a member whose game
-       shows nobody is never made */
+       shows nobody is never made. (The event begins 3 s after the last sample here, older than COOP_PLAYERS_EVENT_START_MS: no place to hold.) */
     fresh();
     setenv("HOS_COOP_PLAYERS", "1", 1);
     room(1);
@@ -2254,6 +2417,320 @@ static void pose_trace(const char *dir) {
     puts("coop players: the pose trace: nothing unset, nothing with co-op off, a record per update, refused and held updates traced");
 }
 
+/* ---- an event of this game (a cutscene, a conversation) and of a member's: COOP_POS_EVENT. The event manager's playing-event word is events + 104. */
+static void child_link(void) {   /* (the cases before leave Link an adult) */
+    static uint64_t name;
+    if (!name) name = gtext("Player_Child");
+    st(link_actor + 0x260, name, 8);
+}
+
+static void theirs_send(CoopPos *p) {   /* member 2's pose, now */
+    uint8_t b[COOP_MAX_MESSAGE];
+    p->pseq = ++their_pseq, p->t_ms = (uint32_t)now_ms;
+    pos_fn(2, b, coop_pos_pack(b, sizeof b, p), NULL);
+}
+
+static void play_for(uint64_t ms) {   /* this game's Link updates at least every 50 ms, as in play */
+    while (ms) {
+        const uint64_t step = ms < 50 ? ms : 50;
+        frame(step), ms -= step;
+    }
+}
+
+/* This game's event: the scene moves Link and plays other animations; none of that goes out. The place and the animation of the last sample before the
+   event do, held, with EVENT: at once when it begins, then one in COOP_PLAYERS_EVENT_MS, and at its end the ordinary message goes at once with EVENT clear. */
+static void event_sender(void) {
+    static const char *const link_plays[2] = {"Wait", ""};
+    CoopPos mine, first;
+    const uint8_t walking = COOP_POS_IN_WORLD | COOP_POS_LOADED, held = walking | COOP_POS_EVENT;
+    child_link();
+    fresh();
+    setenv("HOS_COOP_PLAYERS", "1", 1), setenv("HOS_COOP_PLAYERS_ANIM", "1", 1);
+    assets_ready = 1;
+    room(1);
+    hos_oot_coop_players_start();
+    link_control = give_anim(link_actor, 2, link_plays);
+    const uint64_t slot = ld(ld(link_control + 0x20, 8), 8);
+    for (int i = 0; i < 6; i++) {   /* walking: a place and an animation frame at each update */
+        link_at("Forest", 10 + 0.5f * (float)i, 5, 20, 0.5f), stf(slot + 0x10c, 12.5f + (float)i);
+        frame(COOP_PLAYERS_SEND_MS);
+    }
+    CHECK(sends == 6 && coop_pos_parse(sent, sent_n, &mine) && mine.flags == walking && mine.pos[0] == 12.5f && mine.slot[0].frame == 17.5f);
+    st(events + 104, 0x1234, 8);
+    link_at("Forest", 90, 9, 90, 2.0f), stf(slot + 0x10c, 40.0f);
+    frame(COOP_PLAYERS_SEND_MS);
+    CHECK(sends == 7 && coop_pos_parse(sent, sent_n, &mine) && mine.flags == held && mine.pos[0] == 12.5f && mine.pos[1] == 5 && mine.pos[2] == 20 &&
+          fabsf(mine.yaw - 0.5f) < 1e-5f && mine.nslots == 1 && !strcmp(mine.slot[0].node, "Wait") && mine.slot[0].frame == 17.5f && mine.pseq == 7 &&
+          mine.t_ms == (uint32_t)now_ms);
+    first = mine;
+    uint64_t last_event = now_ms;
+    int event_sends = 1;
+    for (int i = 0; i < 300; i++) {   /* five seconds in frames of 16 ms: Link goes on in the scene, the message does not */
+        link_at("Forest", 90 + 0.1f * (float)i, 9, 90, 2.0f), stf(slot + 0x10c, 40.0f + (float)i);
+        const int before = sends;
+        frame(16);
+        if (sends == before) continue;
+        CHECK(sends == before + 1 && coop_pos_parse(sent, sent_n, &mine) && mine.flags == held && !memcmp(mine.pos, first.pos, sizeof first.pos) && mine.yaw == first.yaw &&
+              mine.nslots == 1 && !strcmp(mine.slot[0].node, "Wait") && mine.slot[0].frame == 17.5f && mine.pseq == first.pseq + (uint32_t)event_sends &&
+              mine.t_ms == (uint32_t)now_ms);
+        CHECK(now_ms - last_event >= COOP_PLAYERS_EVENT_MS && now_ms - last_event < COOP_PLAYERS_EVENT_MS + 16);
+        last_event = now_ms, event_sends++;
+    }
+    CHECK(event_sends >= 9 && event_sends <= 11);
+    while (now_ms - last_event < 100) frame(16);   /* (the last message went 100 to 400 ms ago, not 500: the end must not wait for the event rate) */
+    CHECK(now_ms - last_event < COOP_PLAYERS_EVENT_MS - 50);
+    st(events + 104, 0, 8);
+    link_at("Forest", 99, 9, 99, 2.0f), stf(slot + 0x10c, 41.0f);
+    const int ended = sends;
+    frame(16);
+    CHECK(sends == ended + 1 && coop_pos_parse(sent, sent_n, &mine) && mine.flags == walking && mine.pos[0] == 99 && mine.pos[2] == 99 && mine.slot[0].frame == 41.0f &&
+          mine.pseq == first.pseq + (uint32_t)event_sends);
+    frame(COOP_PLAYERS_SEND_MS);
+    CHECK(sends == ended + 2 && coop_pos_parse(sent, sent_n, &mine) && mine.flags == walking);   /* the usual rate again */
+    st(link_actor + 0x270, 0, 8);
+
+    /* the bound: the place held is the one sampled in the update before the event began, at most COOP_PLAYERS_EVENT_START_MS before its first update:
+       a stall longer than that leaves no place to hold, and nothing is sent for the whole event, as before */
+    for (int late = 0; late < 3; late++) {
+        const uint64_t wait = late == 0 ? COOP_PLAYERS_EVENT_START_MS : late == 1 ? COOP_PLAYERS_EVENT_START_MS + 1 : 3000;
+        fresh();
+        setenv("HOS_COOP_PLAYERS", "1", 1);
+        room(1);
+        hos_oot_coop_players_start();
+        link_at("Forest", 10, 5, 20, 0.5f);
+        frame(16);
+        const int before = sends;
+        st(events + 104, 0x1234, 8);
+        frame(wait);
+        CHECK(sends == before + (late == 0));
+        if (late == 0) CHECK(coop_pos_parse(sent, sent_n, &mine) && mine.flags == held && mine.pos[0] == 10 && mine.pos[2] == 20);
+        play_for(2000);
+        CHECK(late == 0 ? sends >= before + 4 : sends == before);
+        st(events + 104, 0, 8);
+        const int in_event = sends;
+        frame(COOP_PLAYERS_SEND_MS);
+        CHECK(sends == in_event + 1 && coop_pos_parse(sent, sent_n, &mine) && mine.flags == walking && mine.pos[0] == 10);
+    }
+
+    /* nothing is held when the scene's map is not the one sampled (a load), when the update before it sampled nothing (the game was not played), or
+       when there is no event manager to ask (that is not a cutscene: nothing is known, nothing is said) */
+    for (int why = 0; why < 3; why++) {
+        fresh();
+        setenv("HOS_COOP_PLAYERS", "1", 1);
+        room(1);
+        hos_oot_coop_players_start();
+        link_at("Forest", 10, 5, 20, 0.5f);
+        frame(16);
+        const int before = sends;
+        const uint64_t holder = ld(0x84c9e090ull, 8), manager = ld(holder, 8);
+        if (why == 0) link_at("Field", 1, 2, 3, 0);
+        if (why == 1) playing = 0, frame(16), playing = 1;
+        if (why == 2) st(holder, 0, 8);
+        else st(events + 104, 0x1234, 8);
+        play_for(3000);
+        CHECK(sends == before);
+        st(holder, manager, 8), st(events + 104, 0, 8);
+        frame(COOP_PLAYERS_SEND_MS);
+        CHECK(sends == before + 1 && coop_pos_parse(sent, sent_n, &mine) && mine.flags == walking && !strcmp(mine.area, why == 0 ? "Field" : "Forest"));
+    }
+
+    /* the scene leaves the map after it began: the held place is no longer this game's, nothing more is sent for the rest of the event */
+    fresh();
+    setenv("HOS_COOP_PLAYERS", "1", 1);
+    room(1);
+    hos_oot_coop_players_start();
+    link_at("Forest", 10, 5, 20, 0.5f);
+    frame(16);
+    const int begun = sends;
+    st(events + 104, 0x1234, 8);
+    frame(COOP_PLAYERS_SEND_MS);
+    CHECK(sends == begun + 1 && coop_pos_parse(sent, sent_n, &mine) && mine.flags == held);
+    link_at("Field", 1, 2, 3, 0);
+    play_for(3000);
+    CHECK(sends == begun + 1);
+
+    /* consent: EVENT goes out only where the place does. A game that shows nobody and has no arrow permission says no place, so it carries no EVENT:
+       its message is the slow one it sends at any time; with the arrow permission the place is disclosed, and so is the flag */
+    for (int arrows = 0; arrows < 2; arrows++) {
+        fresh();
+        ini_players = 0;
+        room(1);
+        presence = COOP_PRESENCE_CHILD_BODY | (arrows ? COOP_PRESENCE_ARROWS : 0);
+        hos_oot_coop_players_start();
+        link_at("Forest", 10, 5, 20, 0.5f);
+        frame(16);
+        CHECK(sends == 1 && coop_pos_parse(sent, sent_n, &mine) && !!(mine.flags & COOP_POS_SLOW) == !arrows && (mine.pos[0] == 10) == (arrows != 0));
+        st(events + 104, 0x1234, 8);
+        const int before = sends;
+        int flagged = 0, slow = 0;
+        for (int i = 0; i < 300; i++) {
+            const int s0 = sends;
+            link_at("Forest", 50 + 0.1f * (float)i, 5, 20, 0.5f);
+            frame(16);
+            if (sends == s0) continue;
+            CHECK(coop_pos_parse(sent, sent_n, &mine) && mine.pos[0] == (arrows ? 10.0f : 0.0f));
+            flagged += (mine.flags & COOP_POS_EVENT) != 0, slow += (mine.flags & COOP_POS_SLOW) != 0;
+        }
+        if (arrows) CHECK(sends - before >= 9 && flagged == sends - before && !slow);
+        else CHECK(sends - before >= 1 && sends - before <= 3 && !flagged && slow == sends - before);
+    }
+    for (int show = 0; show < 2; show++) {   /* place_hidden alone: EVENT stays exactly where a place is disclosed, in every permission */
+        for (int mask = 0; mask <= COOP_PRESENCE_SUPPORTED; mask++) {
+            if (mask & ~COOP_PRESENCE_SUPPORTED) continue;
+            presence = mask, P.show = show;
+            CoopPos pose = {.flags = walking | COOP_POS_EVENT, .pos = {1, 2, 3}, .area = "Forest", .nslots = 1};
+            place_hidden(&pose);
+            const int place = (show && (mask & COOP_PRESENCE_CHILD_BODY)) || (mask & COOP_PRESENCE_ARROWS);
+            CHECK(((pose.flags & COOP_POS_EVENT) != 0) == (place != 0) && ((pose.flags & COOP_POS_SLOW) != 0) == !place && (pose.pos[0] == 1) == (place != 0));
+        }
+    }
+    printf("coop players: this game's event: the last place and animation held with EVENT, every %d ms; the bound, the map, the event manager, the consent\n", COOP_PLAYERS_EVENT_MS);
+}
+
+/* A friend's game plays an event: after one second on this clock its body wears the label; a pose that is not held takes it off at once; the label is over
+   a body shown in this map, with the names rule on or off (then it is alone), and nothing at all with Friend labels Off */
+static void label_setup(void) {
+    fresh();
+    child_link();
+    setenv("HOS_COOP_PLAYERS", "1", 1);
+    room(1), accepted = 1u << 2;
+    hos_oot_coop_players_start();
+    presence = COOP_PRESENCE_SUPPORTED;
+    names_permission = 1;
+    link_at("Forest", 0, 0, 0, 0);
+}
+
+static void event_label(void) {
+    MkwVkCoopOverlay overlay;
+    const uint8_t held = COOP_POS_IN_WORLD | COOP_POS_EVENT;
+    label_setup();
+    they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD);
+    frame(16), game_makes(), frame(16);
+    CHECK(P.puppet[2].state == PP_SHOWN && hos_coop_overlay_snapshot(&overlay, 1) && overlay.nmarks == 1 && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
+    /* its event begins: no label for the first second on this clock (a map change plays an event for a moment too), then the label */
+    they_are_at("Forest", 1, 2, 3, 0, held);
+    const uint64_t began = now_ms;
+    play_for(499), they_are_at("Forest", 1, 2, 3, 0, held), play_for(499);   /* (a held pose every half second) */
+    CHECK(now_ms == began + 998 && hos_coop_overlay_snapshot(&overlay, 1) && overlay.nmarks == 1 && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
+    play_for(1);
+    CHECK(now_ms == began + 999 && hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
+    play_for(1);
+    CHECK(now_ms == began + COOP_PLAYERS_EVENT_LABEL_MS && hos_coop_overlay_snapshot(&overlay, 1) && overlay.nmarks == 1 &&
+          overlay.mark[0].flags == (HOS_COOP_MARK_NAME | MARK_EVENT) && !strcmp(overlay.mark[0].name, "Friend"));
+    CHECK(fabsf(overlay.mark[0].position[0] - 1) < 1e-4f && fabsf(overlay.mark[0].position[1] - (2 + 1.3f)) < 1e-4f && fabsf(overlay.mark[0].position[2] - 3) < 1e-4f);
+    CHECK(hos_coop_overlay_snapshot(&overlay, 2) && overlay.mark[0].flags == (HOS_COOP_MARK_NAME | HOS_COOP_MARK_ARROW | MARK_EVENT));
+    reads = 0;
+    CHECK(!hos_coop_overlay_snapshot(&overlay, 0) && !reads);   /* Friend labels Off: nothing, the label included */
+    /* names off (the maker's rule), no arrows: the label is the whole mark; with arrows, the arrow and the label */
+    names_permission = 0, presence &= ~COOP_PRESENCE_ARROWS;
+    CHECK(hos_coop_overlay_snapshot(&overlay, 1) && overlay.nmarks == 1 && overlay.mark[0].flags == MARK_EVENT && !overlay.mark[0].name[0]);
+    CHECK(hos_coop_overlay_snapshot(&overlay, 2) && overlay.mark[0].flags == MARK_EVENT);
+    presence |= COOP_PRESENCE_ARROWS;
+    CHECK(hos_coop_overlay_snapshot(&overlay, 2) && overlay.mark[0].flags == (HOS_COOP_MARK_ARROW | MARK_EVENT) && !overlay.mark[0].name[0]);
+    CHECK(hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == MARK_EVENT);
+    names_permission = 1;
+    /* a pose that is not held takes it off at once; its next event starts the second afresh */
+    they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD);
+    CHECK(hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
+    play_for(100);
+    they_are_at("Forest", 1, 2, 3, 0, held);
+    const uint64_t again = now_ms;
+    CHECK(hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
+    play_for(499), they_are_at("Forest", 1, 2, 3, 0, held), play_for(499);
+    CHECK(now_ms == again + 998 && hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
+    play_for(2);
+    CHECK(hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == (HOS_COOP_MARK_NAME | MARK_EVENT));
+    /* a pose that is old (the member fell silent) shows no label; nor does this game's own event, when its own place is not current */
+    now_ms += COOP_PLAYERS_FRESH_MS;
+    CHECK(!hos_coop_overlay_snapshot(&overlay, 1));
+
+    label_setup();   /* another map: no body here, no label */
+    they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD);
+    frame(16), game_makes(), frame(16);
+    they_are_at("Elsewhere", 1, 2, 3, 0, held);
+    play_for(1500), they_are_at("Elsewhere", 1, 2, 3, 0, held), play_for(100);
+    CHECK(!hos_coop_overlay_snapshot(&overlay, 2));
+
+    label_setup();   /* no body yet (the game has not made the actor): no label, only what an arrow says */
+    they_are_at("Forest", 1, 2, 3, 0, held);
+    frame(16);
+    CHECK(P.puppet[2].state == PP_ASKED);
+    play_for(1500), they_are_at("Forest", 1, 2, 3, 0, held), play_for(100);
+    CHECK(P.puppet[2].state == PP_ASKED && !hos_coop_overlay_snapshot(&overlay, 1));
+    CHECK(hos_coop_overlay_snapshot(&overlay, 2) && overlay.mark[0].flags == HOS_COOP_MARK_ARROW);
+
+    label_setup();   /* not accepted: nothing of the member */
+    they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD);
+    frame(16), game_makes(), frame(16);
+    they_are_at("Forest", 1, 2, 3, 0, held);
+    play_for(1500), they_are_at("Forest", 1, 2, 3, 0, held), play_for(100);
+    CHECK(hos_coop_overlay_snapshot(&overlay, 1) && (overlay.mark[0].flags & MARK_EVENT));
+    accepted = 0;
+    CHECK(!hos_coop_overlay_snapshot(&overlay, 1));
+
+    label_setup();   /* this game's own event: its own place is not current, so no marks at all (as before) */
+    they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD);
+    frame(16), game_makes(), frame(16);
+    they_are_at("Forest", 1, 2, 3, 0, held);
+    play_for(1100);
+    CHECK(hos_coop_overlay_snapshot(&overlay, 1) && (overlay.mark[0].flags & MARK_EVENT));
+    st(events + 104, 0x1234, 8);
+    play_for(600), they_are_at("Forest", 1, 2, 3, 0, held), play_for(100);
+    CHECK(!hos_coop_overlay_snapshot(&overlay, 1));
+    printf("coop players: the cutscene label: after %d ms of held poses, off at once by a pose that is not held, over a body in this map, alone with names off\n", COOP_PLAYERS_EVENT_LABEL_MS);
+}
+
+/* A friend's body while its game plays an event: the place and the animation frame it was given every update are the same, every update; nothing of
+   its own motion between them; and at the end it goes to the new place without going past it */
+static void event_puppet(void) {
+    CoopPos theirs = {.flags = COOP_POS_IN_WORLD, .area = "Forest", .pos = {3, 5, 3}, .yaw = 1.0f, .nslots = 1, .slot = {{"Move", 7.0f}}};
+    fresh();
+    child_link();
+    setenv("HOS_COOP_PLAYERS", "1", 1), setenv("HOS_COOP_PLAYERS_ANIM", "1", 1);
+    assets_ready = 1;
+    room(1), accepted = 1u << 2, made_has_anim = 1;
+    hos_oot_coop_players_start();
+    link_at("Forest", 10, 5, 20, 0);
+    theirs_send(&theirs), frame(16);
+    game_makes();
+    frame(16);
+    for (int i = 0; i < 15; i++) {   /* it walks: 0.2 m and an animation frame on every 66 ms */
+        theirs.pos[0] += 0.2f, theirs.slot[0].frame += 1;
+        theirs_send(&theirs), frame(COOP_PLAYERS_SEND_MS);
+    }
+    CHECK(P.puppet[2].state == PP_SHOWN && calls[FN_PLAY] == 1 && calls[FN_FRAME_SET] > 10);
+    theirs.pos[0] += 0.2f, theirs.slot[0].frame += 1;
+    theirs.flags |= COOP_POS_EVENT;   /* its event begins: where it was, and the frame it was at, held */
+    const float fx = theirs.pos[0], ff = theirs.slot[0].frame;
+    theirs_send(&theirs);
+    uint64_t sent_at = now_ms;
+    const int plays = calls[FN_PLAY];
+    int placed = 0, pinned = 0, drifted = 0;
+    for (int i = 0; i < 300; i++) {   /* five seconds in frames of 16 ms, a held pose every 500 ms */
+        if (now_ms - sent_at >= COOP_PLAYERS_EVENT_MS) theirs_send(&theirs), sent_at = now_ms;
+        const int m = calls[FN_MTX], f = calls[FN_FRAME_SET];
+        frame(16);
+        if (i < 20) continue;   /* (the body settles over the first 300 ms) */
+        placed += calls[FN_MTX] > m, pinned += calls[FN_FRAME_SET] > f;
+        drifted += mtx[3] != fx || mtx[7] != 5 || mtx[11] != 3 || frame_set.frame != ff;
+    }
+    /* every update places the body at the same place and sets the animation frame again (so the actor's own animation cannot run on between) */
+    CHECK(placed == 280 && pinned == 280 && !drifted && calls[FN_PLAY] == plays && P.puppet[2].state == PP_SHOWN);
+    theirs_send(&theirs);   /* one more held pose; the scene ends 144 ms later, far away */
+    for (int i = 0; i < 9; i++) frame(16);
+    theirs.flags &= (uint8_t)~COOP_POS_EVENT, theirs.pos[0] = fx + 40, theirs.slot[0].frame = 3.0f;
+    theirs_send(&theirs);
+    float prev = fx;
+    int over = 0, back = 0;
+    for (int i = 0; i < 40; i++) {
+        frame(16);
+        over += mtx[3] > fx + 40 + 1e-3f, back += mtx[3] < prev - 1e-4f, prev = mtx[3];
+    }
+    CHECK(!over && !back && fabsf(mtx[3] - (fx + 40)) < 1e-3f && frame_set.frame == 3.0f);
+    made_has_anim = 0;
+    printf("coop players: a friend's event: the body is placed at the same place and animation frame every update, and goes to the new place at its end without overshoot\n");
+}
+
 int main(int argc, char **argv) {
     messages();
     slow();
@@ -2263,6 +2740,8 @@ int main(int argc, char **argv) {
     trimmed_same();
     clock_bounds();
     interpolation_bounds();
+    event_send();
+    event_receive();
     if (argc < 2) { fprintf(stderr, "usage: %s <steps file>\n", argv[0]); return 2; }
     game_side(argv[1]);
     body_gear();
@@ -2273,6 +2752,9 @@ int main(int argc, char **argv) {
     version_notice();
     hide_cause();
     consent_keep();
+    event_sender();
+    event_label();
+    event_puppet();
     pose_trace(argc > 2 ? argv[2] : ".");
     if (failures) { fprintf(stderr, "%d checks failed\n", failures); return 1; }
     printf("coop players: all checks passed\n");

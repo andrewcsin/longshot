@@ -188,6 +188,25 @@ class MenuI18nTests(unittest.TestCase):
                 self.assertNotIn("Custom output size", hint)
                 self.assertIn(translated["Custom output size"], hint)
 
+    def test_cutscene_label_is_translated(self):
+        # The co-op overlay's one localized text: the label under a friend whose game is playing a cutscene (gpu/vk/
+        # vk_coop_overlay.cpp asks coop_cutscene_label(), which vk_menu.cpp answers from its translations). Names stay literal data.
+        text = "in a cutscene"
+        self.assertIn(text, self.menu)
+        self.assertEqual(len(self.tables), 13)
+        for table, pairs in self.tables.items():
+            with self.subTest(table=table):
+                translated = dict(pairs)
+                self.assertIn(text, translated, "missing the cutscene label (no English fallback for it)")
+                self.assertNotEqual(translated[text], text)
+                self.assertLessEqual(len(translated[text]), 32, "a short phrase: it is drawn under a name")
+        menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
+        self.assertEqual(menu.count('const char* coop_cutscene_label() { return i18n::tr("in a cutscene"); }'), 1)
+        self.assertIn("const char* coop_cutscene_label();", (VK / "vk_menu.h").read_text(encoding="utf-8"))
+        overlay = (VK / "vk_coop_overlay.cpp").read_text(encoding="utf-8")
+        self.assertIn("coop_cutscene_label()", overlay)
+        self.assertNotIn("i18n::", overlay, "the overlay draws names as literal data; its one localized text comes from the menu's accessor")
+
     def test_coop_consent_texts_are_translated(self):
         texts = (
             "Room members changed. Review the players before accepting.",

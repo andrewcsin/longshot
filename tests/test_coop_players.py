@@ -33,6 +33,14 @@ once and the bodies go on; in play every update of Link is a LOCAL record, every
 was given, with where the actor stood before (the previous placement) and the poses the place was worked out from; a held
 body (silence past the fresh time) is written as held, and a member in another map is not written at all.
 
+Part 4, a game that plays an event (a cutscene, a conversation: COOP_POS_EVENT): its POS carries the place and the animation of the last
+sample before the event, held, at COOP_PLAYERS_EVENT_MS and at once when the flag changes (the ordinary message at the event's end goes at once, EVENT
+clear); the place is held only when it was sampled at most COOP_PLAYERS_EVENT_START_MS before the event's first update, in the same map, in play (no load
+between), and when there is an event manager to say so; the flag goes out only where the place does (consent: place_hidden strips it with SLOW, in every
+permission). A receiver holds such a member's body where it was told, the animation frame set again every update and the same, not carried on and not
+moved between identical poses, its held poses not raising the delay, and a pose that is not held resumes the follow without overshoot. The overlay
+snapshot marks a shown body with HOS_COOP_MARK_EVENT after COOP_PLAYERS_EVENT_LABEL_MS of held poses on this clock, never for a body that is not shown.
+
     python -I -B tests/test_coop_players.py [--cc gcc]
 """
 import argparse

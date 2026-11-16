@@ -131,6 +131,14 @@ def check_docs():
     for text in ("unshared_flags", "boss", "Try Again", "version 3 (r20)", "refuse each other"):
         if text not in flags.group(1):
             raise SystemExit("FAIL: docs/coop.md: the row of version 4 (r21) does not say %r" % text)
+    # the cutscene label (POS flag COOP_POS_EVENT) is version 5, r22: an r21 game reads no EVENT in a POS message, so the two refuse each other
+    # (a version's row is history, and stays)
+    row5 = re.search(r"^\|\s*5\s*\|\s*r22\s*\|(.*)\|\s*$", section, re.M)
+    if number < 5 or len(rows) < 6 or rows[5][1] != "r22" or not row5:
+        raise SystemExit("FAIL: docs/coop.md: version 5 must be r22, the cutscene label's row (got %r)" % rows)
+    for text in ("COOP_POS_EVENT", "r21", "refuse each other"):
+        if text not in row5.group(1):
+            raise SystemExit("FAIL: docs/coop.md: the row of version 5 (r22) does not say %r" % text)
     # the words, as the game says them (tests/coop_proto_test.c pins the game's side of the same strings)
     for text in ("PlayerX uses an older co-op version (r17 or earlier). Both players need the same Longshot test build: ask PlayerX to update to the newest one.",
                  "PlayerX uses a newer co-op version (r19). Both players need the same Longshot test build: update your game to the newest one."):

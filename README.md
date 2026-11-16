@@ -991,7 +991,9 @@ The file saves enabled flags, not held state; a restart starts with no button la
 Put mods in a `mods` folder in the game folder, beside `longshot.exe` (or point `HOS_MODS` at another folder), in the
 layout emulators use: `mods/<name>/romfs/...` holds files that replace or add to the game's own, `mods/<name>/exefs/`
 patches to the game's code (`.ips`, IPS32, `.pchtxt`), and `mods/<name>/cheats/E0F3CCFAF50065AE.txt` Atmosphere cheats.
-Deeper layouts such as `mods/contents/<title id>/<name>/romfs` work too. A folder whose name starts with `-` or `_` is off.
+Deeper layouts such as `mods/contents/<title id>/<name>/romfs` work too. A pack laid out for a Switch SD card can keep its
+code patches in `atmosphere/exefs_patches/<name>/` (`mods/<pack>/atmosphere/exefs_patches/<name>/<build id>.ips`): each
+such folder with patch files is a mod of its own on the list. A folder whose name starts with `-` or `_` is off.
 
 The Insert menu's **Mods** tab (shown when there are mods) lists them in their order, each On or Off: Left and Right
 switch the selected one, Enter picks it up and Up and Down move it. When two mods have the same file, the one lower in

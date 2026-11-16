@@ -12,7 +12,8 @@ RomFS with a synthetic RESTBL table and synthetic .zs files: no game data) and m
   at once, the next start's order and switches read from it (a
   mod switched off serves nothing), "changed since the start" is 0 when moved back;
 - ExeFS patch files against the build's exefs_patches.txt: built in (with the note of a built file), or waiting for the next build;
-- with no mods folder nothing is served and nothing is written.
+- with no mods folder nothing is served and nothing is written;
+- a console pack's atmosphere/exefs_patches/<name>/ folder with patch files is a mod of its own, its files built in.
 
 python -I -B tests/test_mods_sizes.py [--cc gcc]
 """
@@ -85,6 +86,15 @@ int main(int argc, char **argv) {
         CHECK(GetFileAttributesA(cache) == INVALID_FILE_ATTRIBUTES);
         CHECK(hos_mods_changed() == 0);   /* (the menu asked to restart at every close) */
         printf("PASS: no mods: nothing served, nothing written, nothing changed\n");
+        return 0;
+    }
+    if (!strcmp(mode, "atmosphere")) {   /* (a console pack's atmosphere/exefs_patches/<name>/: a mod of its own) */
+        const char *set_name, *set_detail, *set_note;
+        int set_on;
+        CHECK(hos_mods_count() == 1);
+        CHECK(hos_mod_info(0, &set_name, &set_detail, &set_note, &set_on) && !strcmp(set_name, "pack/atmosphere/exefs_patches/fps") && set_on);
+        CHECK(strstr(set_detail, "ExeFS: 2 patch files, built into the game"));
+        printf("PASS: a console pack's exefs_patches/<name> folder is a mod, its patch files built in\n");
         return 0;
     }
     CHECK(hos_mods_romfs(table, out, sizeof out) && strstr(out, "modcache/rsizetable.zs"));
@@ -246,6 +256,22 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         bare = tmp / "bare"
         put(bare / "romfs" / TABLE, raw_frame(restbl({"Model/A.bfres": 1300})))
         run("none", bare)
+        pack = tmp / "pack-game"
+        put(pack / "romfs" / TABLE, raw_frame(restbl({"Model/A.bfres": 1300})))
+        sets = pack / "mods/pack/atmosphere/exefs_patches"
+        put(sets / "fps/0123.ips", b"PATCHEOF")
+        put(sets / "fps/more.pchtxt", b"@nsobid-0123\n")
+        put(sets / "fps/readme.txt", b"not a patch file\n")
+        put(sets / "notes/readme.txt", b"no patch file here: not a mod\n")
+        put(pack / "mods/other/patches/x/0123.ips", b"PATCHEOF")          # (not in an exefs_patches folder: not a mod)
+        listed = []
+        for f in ("0123.ips", "more.pchtxt"):
+            h = 0x811C9DC5
+            for b in (sets / "fps" / f).read_bytes():
+                h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+            listed.append("pack/atmosphere/exefs_patches/fps\t%s\t%08x\tcode\t" % (f, h))
+        (pack / "exefs_patches.txt").write_text("# list\n" + "\n".join(listed) + "\n", encoding="utf-8")
+        run("atmosphere", pack)
 
 
 if __name__ == "__main__":

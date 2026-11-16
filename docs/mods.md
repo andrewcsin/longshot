@@ -28,6 +28,11 @@ mod does not undo progress already saved with it, and this loader does not creat
 - A directory with `romfs`, `exefs` or `cheats`, from one to four levels below that root, is a mod. For example,
   `mods/contents/<title id>/<name>/romfs` works. Discovery stops below a directory recognized as a mod. A `romfs`
   folder directly in the root is not itself the usual `<name>/romfs` layout.
+- A directory inside one named `exefs_patches` (any case) that holds `.ips` or `.pchtxt` files is a mod too, with its
+  patch files right in it: Atmosphere's `atmosphere/exefs_patches/<name>/`, as in
+  `mods/<pack>/atmosphere/exefs_patches/<name>/<build id>.ips`. It is named by its path like any mod, so a pack's
+  `atmosphere/contents/<title id>` (its `romfs`) and each of its patch sets are separate rows. The build
+  (`nx2/exefs_patches.py`) and `host/mods.c` find it the same way.
 - During discovery a directory starting with `.`, `-` or `_` is skipped, including all mods below it. Rename
   `02-example` to `_02-example` while the game is stopped to disable it. These prefixes do not disable files or
   folders *inside* an already discovered `romfs` tree.

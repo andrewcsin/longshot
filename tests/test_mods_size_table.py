@@ -135,7 +135,7 @@ def generated_names():
 
 def merge_checks(cc, src, tmp):
     harness = "\n".join([
-        "#include <stdint.h>", "#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>",
+        "#define _CRT_SECURE_NO_WARNINGS", "#include <stdint.h>", "#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>",
         re.search(r"static uint32_t rd32le\(.*", src).group(0),
         re.search(r"static void wr32le\(.*", src).group(0),
         block(src, "static int restbl_head("),

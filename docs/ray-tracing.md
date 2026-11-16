@@ -118,6 +118,9 @@ rays. Segments recorded out of order would break that. Parallel replay is off by
   fallback's stages once, and `rt_scene_mesh.comp` writes their triangles into a pool that lasts the area (192 MB,
   `RX_VK_RT_STATIC_MESH_MB`; `rt_scene_omm.comp` a card's opacity states); their bottom levels are built once the counts
   are read back (`0x80`, cards `0x88`). The set is let go when the map is drawn again after a pause (another area).
+  A caster (or a carried draw) whose vertex or index stream the game wrote since it was noted is never built from it
+  unchecked: noted before the last loading screen it is let go; otherwise its indices are read first and it is let go when
+  one reaches past its vertices (another area's data there made a GPU fault after a teleport).
   `RX_VK_RT_STATIC_MAP=0` / `RX_VK_RT_STATIC_MESH=0` leave them out. Kakariko: 1966 draws, 1830 kept; Kokiri: 3629, 3560,
   56 mesh draws with 231665 triangles.
 

@@ -122,9 +122,10 @@ as accepted once, without asking, and the log says so: you were already running 
 not built yet, or whose files changed since that build, asks first.
 
 Until that build, the mod's files load and its code does not, so the mod can look half there (a menu page that does
-nothing). The same is true the other way round: switch such a mod off and its files stop loading at the next start,
-while its code stays in the game until the next build. Build again after adding, removing or switching a mod with
-patches. Mods without an `exefs` folder never need a build.
+nothing). Once a build has taken a mod's patches in, switching the mod is as for any other: Off on the Mods tab and
+a restart gives the game's own code back, On and a restart the mod's, with no build. That holds for a mod that was
+off at the build too. Build again after adding or removing a mod with patches, or after changing its files; the tab
+says when a mod waits for one. Mods without an `exefs` folder never need a build.
 
 A patch made for another version of the game is left out, and the tab says so.
 

@@ -100,7 +100,7 @@ struct State {
     uint64_t frame = 0;
     std::vector<rt_hitrec::Rec> records;
     struct RowMeta {   // (a record of a kept instance and what it was made from: the residual entry's generation, the pools' generation at that time)
-        uint32_t gen = 0;
+        uint32_t gen = 0, entry = rt_hitrec::kNoResid;
         uint64_t pools = 0;
     };
     std::vector<RowMeta> meta;   // (by row, as `records`)
@@ -420,7 +420,7 @@ void lit_draw(uint64_t geo, const NvnState& s, const Program& p) {
 static void make_row(uint32_t instance, const Draw& d, bool quiet, rt_hitrec::Rec* out) {
     State& S = st();
     std::lock_guard lk(S.mu);
-    uint32_t gen = 0;   // (the generation of the residual's table entry the record names: what keep_row asks it back by)
+    uint32_t gen = 0, entry = rt_hitrec::kNoResid;   // (the residual's table entry the record was made from, and its generation: what keep_row asks back. Not the record's own `resid`: a record whose recipe fell back for a stream it cannot read has none, and its reason (rflags bits 8 to 15) turns to "stale" when the entry goes to another)
     rt_hitrec::Inputs in;
     in.cls = d.cls;
     const auto lit = S.lit.find(d.geo);
@@ -429,7 +429,7 @@ static void make_row(uint32_t instance, const Draw& d, bool quiet, rt_hitrec::Re
     if (d.cls == rt_hitrec::kTerrain && l && l->ground.ok && recipe::use_raw(l->ground.entry, l->ground.gen, S.frame)) {   // (the ground: its patch's table, the map's and the albedo's slots)
         const Ground& g = l->ground;
         in.ground = {true, g.entry, slot_of(S, g.albedo_handle), slot_of(S, g.map_handle), {}};
-        gen = g.gen;
+        gen = g.gen, entry = g.entry;
         std::memcpy(in.ground.m, g.m, sizeof in.ground.m);
         static std::atomic<int> told{0};
         if (!quiet && told++ < 8)   // (whether the two textures could be borrowed: kNoSlot is 65535)
@@ -499,7 +499,7 @@ static void make_row(uint32_t instance, const Draw& d, bool quiet, rt_hitrec::Re
             if (st.format && st.buffer == d.uv.buffer) k.stream[i] = {guest_address(S, st.buffer, st.size), st.size, st.stride, st.offset, st.format};
         }
         if (!quiet && u.state == rt_hitrec::kRApprox) recipe::note_approx(u.kinds);
-        if (u.resid != rt_hitrec::kNoResid) gen = u.gen;
+        if (k.resid != rt_hitrec::kNoResid) gen = u.gen, entry = k.resid;
         if (u.alpha) k.alpha = true, k.alpha_slot = slot_of(S, u.alpha_handle), k.alpha_chan = u.alpha_chan, k.alpha_cmp = u.alpha_cmp, k.alpha_desc = u.alpha_desc, k.alpha_ref = u.alpha_ref;
     }
     const rt_hitrec::Rec made = rt_hitrec::make(in);
@@ -514,7 +514,7 @@ static void make_row(uint32_t instance, const Draw& d, bool quiet, rt_hitrec::Re
     }
     set_record(S, instance, made);
     if (S.meta.size() <= instance) S.meta.resize(static_cast<size_t>(instance) + 1);
-    S.meta[instance] = {gen, gpu_pools_generation()};
+    S.meta[instance] = {gen, entry, gpu_pools_generation()};
 }
 
 void place(uint32_t instance, const Draw& d) { make_row(instance, d, false, nullptr); }
@@ -538,7 +538,7 @@ bool keep_row(uint32_t row, uint64_t frame) {
     for (const uint32_t slot : slots)
         if (slot != rt_hitrec::kNoSlot && !bindless::touch(slot, frame)) return false;
     // (the residual's entry of the table: kept as long as the record names it, an entry nothing used for 2 frames is given to another residual when the table is full)
-    if (r.resid != rt_hitrec::kNoResid && !recipe::use_raw(r.resid, m.gen, frame)) return false;
+    if (m.entry != rt_hitrec::kNoResid && !recipe::use_raw(m.entry, m.gen, frame)) return false;
     return true;
 }
 

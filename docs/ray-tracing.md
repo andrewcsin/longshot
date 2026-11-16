@@ -1363,7 +1363,9 @@ them with `check`), `hrec::keep_row`:
   naming it would then show another texture). The table remembers what each slot was given for (the texture and the view) and, when textures have been destroyed since the last frame, asks for them again: a
   slot whose texture or view is not the one it was given for is **stale**, a touch of it is refused, the record is made again and the slot is let go by the idle rule as before;
 - **the residual's entry** in the table of residuals (kept as long as a lit draw asks for it, else given to another residual when the table is full) is used this frame by its generation (`recipe::use_raw`);
-  one given away makes the record to be made again (which falls back to the one texture, as the old path did for a geometry no lit draw has been seen of lately);
+  one given away makes the record to be made again (which falls back to the one texture, as the old path did for a geometry no lit draw has been seen of lately). The entry a record was made from is
+  asked, not the record's own residual: a record that fell back for a stream it cannot read (`kPlStream`) has none, and its reason turns to `kPlStale` (`rflags` bits 8 to 15, 0x34 to 0x37) when the entry goes to
+  another residual, which the check showed in the Market after a teleport, where the new area's residuals take the table's entries the old area's draws held;
 - **the addresses** of the game's index and vertex streams (as a recording binds them) are the pools' state when the record was made: `gpu_pools_generation()` (a pool made, replaced or let go) is kept with the
   row, and a row made under another is made again at its next look. A mirror made for a pool that had none changes the address and is not told by it: the look one in 16 frames makes it again;
 - **what the lit draw told** (`hrec::lit_draw`: the program, the coordinate's stream, the recipe's words, the ground's entry) is hashed when a lit draw of the geometry differs from the one before's, and the store's

@@ -2745,6 +2745,7 @@ their host and server, their time authority and their game tables are not taken:
 |---|---|---|---|
 | `host/coop_clock.h`, `host/coop_clock.c` | `lichii/hook/coop_time_sync.h`, `lichii/hook/coop_time_sync.cpp` | `SPDX-License-Identifier: GPL-3.0-or-later` in both, at 866b2b86 and at dbb31c81 (kept in both of ours) | the guards of the shared clock and their numbers, translated to C: a clock must be seen to run for two seconds before it may lead or be set, no set in an event, quiet three seconds after a set of its own and five after a load, no more tries after a set that did not take |
 | `host/coop_follow.h`, `host/coop_follow.c` | `lichii/hook/coop_follow.h`, `lichii/hook/coop_snap.h` | `SPDX-License-Identifier: GPL-3.0-or-later` (kept in both of ours) | the even frame time (`Cadence`), the velocity follower with its hold-still rule (`Follower`), the heading follower (`Turner`), the easing of a jump and the warp distance (`Smoother`, `Meter`), the proof metrics (`Steps`, `Stillness`) and their numbers, translated to C; not taken: `Delayed` (poses are already interpolated at the time shown, animation phase included), `coop_frame_clock.h` (co-op reads and draws the poses inside Link's own update) |
+| `host/coop_downed.h`, `host/coop_downed.c` | `lichii/hook/coop_dbno.h`, `lichii/hook/coop_dbno.cpp` (dbb31c81) | `SPDX-License-Identifier: GPL-3.0-or-later` (kept in both of ours) | the down-but-not-out rules and their numbers, translated to C: the life guard (a hit that would kill leaves a quarter heart; off, last stand and shielded, and the step that two game threads may take at once), the machine (a bleed-out of 45 s that stands still while a revive is held, a 3 s hold, 2 s of mercy, a wipe when nobody is up for 3 s, a hitch counted as a quarter second at most, 20 s with no Link as the title screen, the status it tells and when), the roster, the reviver, the pad filters and the clock text; their host's mode, the chat command and the English notices are not taken |
 
 These come from files of his with no notice of their own at either commit; each row says what was taken, and each was used with the author's permission.
 
@@ -3212,3 +3213,59 @@ GPL version 3 licence and whose other files are marked GPL-3.0-or-later, and are
 |---|---|---|---|
 | `host/coop_owner.[ch]` | `server/session.cpp`, `docs/objects.md` | none in either file (no SPDX line at 866b2b86 or at dbb31c81): from his project, licensed under the GPL version 3 (its `LICENSE` file), whose other files are marked GPL-3.0-or-later; used with the author's permission | the thresholds of the hand-over rule and the sequence owner, epoch, ask, state, claim, as a description; no code |
 | `host/coop_ledger.[ch]` | `server/world.cpp`, `server/session.hpp` (`dead_`), `lichii/hook/coop_drops.cpp` (`DROP_ASK`) | `server/world.cpp` and `lichii/hook/coop_drops.cpp`: `SPDX-License-Identifier: GPL-3.0-or-later` (at 866b2b86 and at dbb31c81); `server/session.hpp`: none, from his project as above, used with the author's permission | the shape of the retained world and of the newcomer's ask, as a description; no code |
+
+## Down but not out (engine only)
+
+`host/coop_downed.[ch]` is the rules of a downed player, translated from daurosk's `coop_dbno` (see **Credits and ports**) and tested
+with no game and no socket: `tests/coop_downed_test.c` runs them (32 of the 34 cases of their `dbno_test.cpp` with their numbers, two of
+them as the signed rules and the check of a message in place of the host's mode and their codec, and the clock text; not their chat
+command or English notices), then the hostile numbers a member can send, then two and three games and a reviver over a delayed lossy
+link, and 48 random worlds
+whose invariants are worked out in the fixture), and `tests/test_coop_downed.py` compiles it with GCC or Clang under the address and
+undefined-behaviour sanitizers, runs the thread cases under ThreadSanitizer, and compiles deliberately broken copies of the engine,
+each of which must fail. **Nothing in the game calls this engine yet.** No rule, message kind, hook, menu line or translation
+exists for it, so no pull request or user-visible feature follows from the commit that adds it alone.
+
+What it decides: with a teammate up, a hit that would take the last quarter heart leaves a quarter heart and downs the player (the
+life guard, asked by the game's own Life step); a downed player crawls (a stick held to 30 percent, only the pause buttons and the
+camera), takes no more damage and bleeds out in 45 seconds by default; a teammate who is up, in the same map and within 2.5 m (a
+little more for the downed game, which sees the reviver through a puppet) holds A, which the downed player's game counts, so that
+both see one ring; a full hold of 3 seconds by default brings the player up with 12 quarter hearts and 2 seconds in which nothing
+is taken, and the bleed-out stands still while the ring fills. Out, when it bleeds out or nobody is left standing for 3 seconds,
+writes life 0 and leaves the game's own death to run (a fairy in a bottle still saves Link there). Alone, with the rule off or
+absent, or without a Life step that asks the guard, death is the game's. The rule is **off unless the room's maker signed it with
+1**: `coop_downed_rules(on, bleed_s, revive_tenths, revive_life)` takes the three signed values (and the hearts), treats a value that
+is absent or not 1 as off, and brings each number within its limits (10 to 240 s, 0.5 to 10 s, 1 to 80 quarter hearts). A status or
+a revive that a member sends is checked by `coop_downed_status_valid` and `coop_downed_revive_valid` before anything is kept; one from
+oneself, from no member, with a state or time that no machine sends, or naming oneself as the reviver is dropped.
+
+What the game side needs (none of it is written):
+
+- **The Life step.** `patch_life` (`nx2/oot_patches.py`) already brackets the damage and the heal compare-and-swap sites of
+  `f_804bd8c0` and asks `hos_oot_hits_before` (`host/oot_coop_hits.c`), whose life policy slot is unbound. A policy bound there can
+  hold a lethal hit back, which is `coop_downed_life_guard_step` (the policy runs on guest worker threads, so it recognises our own
+  Link by the Life component the frame recorded, not by a guest call). It cannot take more than the game asked: the slot hands back
+  the old life when a policy returns less than the requested one, and the machine's lowering (the quarter heart put back, life 0 when
+  out) takes more. That lowering is either allowed for this policy by opening that clamp, or done by a direct write
+  (`coop_downed_lowering_ask` carries the ask and the write after 250 ms that the step did not take). Whoever binds the slot (PvP's
+  receiver, the Damage taken scale) must compose with this one: the slot takes one policy.
+- **A writer slot.** Raising the life (a revive) and the quarter-heart write are native writes: a temporary DOWNED writer in
+  `host/coop_gameplay.h` (the plan reserves slot 8; today `COOP_GAMEPLAY_WRITERS` is 6) behind rule 56. The Life component's cell
+  pointers (`+0x1c10` the life, `+0x1c18` the maximum, each a value at `+8`) are rows of the function map; the machine takes the
+  maximum as an optional input.
+- **The pad.** One hook in `npad_states` (`host/nn_hid.c`, after the chat-focus filter) applies `coop_downed_downed_pad` or
+  `coop_downed_reviver_pad` by the machine's mode and publishes A as the player holds it, for the reviver's `button`. The bits are
+  the Switch's (`B_A` 0, `B_PLUS` 10, `B_MINUS` 11, the stick directions 16 to 23); the hook must check that `buttons` carries those.
+- **Presence.** `coop_players` gives each teammate's scene and place; `in_game` is a Link in a map that is not loading. "No event has
+  control" (`able` of the reviver) is the event holder's word (`[0x84c9e090] + 104`, `host/oot_coop_players.c`).
+- **A wire kind and the rules.** Kind 23 (reserved in the plan) carries the 6-byte status (told at 2 a second while downed, 10 a
+  second while the ring fills, at once on a change) and the 3-byte revive (5 a second while held, to the downed player only), with the
+  reserved rules 56, 58 and 59; the receiver calls `coop_downed_status_valid` and `coop_downed_revive_valid` and keeps statuses in
+  a `CoopDownedRoster` whose `self` is its own member number.
+- **The screen and the words.** The ring, the clock (`coop_downed_clock`), the caption, the chat notices ("is down", "revived", "is
+  out"), the rules line and their translations are presentation of the game side; none is ported.
+- **PvP's write.** A write of our own past the Life step (`host/oot_coop_pvp.c`, when the game's hit did not come in time) must go
+  through `coop_downed_guarded_write`, as their player report 34 shows; PvP stays off today.
+- **Proof in a real session.** Two games: down by a hit, a revive by a held A, a bleed-out, a hit on a downed player, a fairy after
+  out, a load and a reconnect while downed, the rule signed on and off. The fixture proves the rules; only a session proves that the
+  Life step, the pad and the writer do what they were built for.

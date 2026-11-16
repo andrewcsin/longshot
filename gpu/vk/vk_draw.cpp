@@ -2276,8 +2276,8 @@ std::string state_list_bytes(bool* present) {
 /// when the program cache lacks it, then noted in longshot_pipelines.bin for precompile_run to build. RX_VK_NO_STATE_LIST=1: off
 void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_seed = false) {
     if (env_on("RX_VK_NO_STATE_LIST")) return;
-    remove((pipe_notes_path().substr(0, pipe_notes_path().find_last_of("\\/") + 1) + "longshot_load_start.txt").c_str());
-    remove((pipe_notes_path().substr(0, pipe_notes_path().find_last_of("\\/") + 1) + "longshot_load_start.txt.waited").c_str());   // (a preparation: loads at create are tried again, load_default.h load_fallback_path)
+    remove(cache_path("longshot_load_start.txt").c_str());
+    remove(cache_path("longshot_load_start.txt.waited").c_str());   // (a preparation: loads at create are tried again, load_default.h load_fallback_path)
     const auto t0 = std::chrono::steady_clock::now();
     int shipped_version = 0;
     // (the shipped list's compute programs are not pipelines to note: precompile_run keeps them ready, computes_plan)
@@ -11538,10 +11538,11 @@ bool pipeline_keep_ready(uint64_t key, VkPipeline pl) {
     vkDestroyPipeline(dev.device, pl, nullptr);
     return false;
 }
-std::string load_fallback_path() {
-    const std::string notes = pipe_notes_path();
-    return notes.substr(0, notes.find_last_of("\\/") + 1) + "longshot_load_start.txt";
-}
+/// (longshot) The game folder's own, beside the driver's faults: it says how this folder's last session loaded, not anything of
+/// a translation. It was beside the notes, so its first use (programs_load_decide, right after vkCreateDevice and before
+/// coopmat_init) asked for a stamped file: with the shader store that opened the store and took the program cache's stamp before
+/// the device's translation settings were in it, and every file of that run had a stamp no build of the same main has
+std::string load_fallback_path() { return cache_path("longshot_load_start.txt"); }
 void program_layout(Program& p) { ensure_layout(p); }
 std::vector<std::pair<uint64_t, uint64_t>> compute_variants_learned() { return compute_variants_read(); }
 void pipeline_cache_close() {

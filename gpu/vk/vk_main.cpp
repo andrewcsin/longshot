@@ -860,6 +860,7 @@ bool create_device() {
     }
     if (dev.buffer_marker) buffer_markers_init();
     coopmat_init();
+    translation_settings_ready.store(true, std::memory_order_release);   // (from here program_cache_stamp is this run's: vk_progcache.cpp)
     reflex_device_created();
     antilag_device_created();
     // (longshot: on the Steam Deck the GPU held at amdgpu's peak power state while the game runs (RX_VK_GPU_CLOCK=0: not), gpu_clock.h;

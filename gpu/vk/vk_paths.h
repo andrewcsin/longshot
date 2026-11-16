@@ -14,6 +14,7 @@
 #include <windows.h>
 #undef min
 #undef max
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -80,6 +81,7 @@ inline std::filesystem::path game_dir_path() {
 #endif
 }
 uint64_t program_cache_stamp();   // (vk_shader.h)
+extern std::atomic<bool> translation_settings_ready;   // (vk_internal.h: coopmat_init has run)
 void logf(const char* fmt, ...);   // (vk_internal.h)
 /// What the shader store's opening said, logged once each
 inline void shader_store_said() {
@@ -92,6 +94,14 @@ inline void shader_store_said() {
 /// folder for the stamp when LONGSHOT_SHADER_CACHE names one and this run holds it, else cache_path (shader_store.h). The store's
 /// part for the stamp opens at the first of these, right where the game takes the stamp for that file itself
 inline std::string shader_cache_path(const char* name) {
+    // (not before the device's translation settings, coopmat_init: the store's part is opened with the program cache's stamp,
+    // and one taken earlier is no build's (load_fallback_path did, from programs_load_decide). A file asked for then is the game
+    // folder's, said once with its name, and the store opens at the next one)
+    if (!translation_settings_ready.load(std::memory_order_acquire)) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) logf("vk: shader store: %s asked for before the device's translation settings: cache/'s this time", name);
+        return cache_path(name);
+    }
     static std::once_flag once;
     std::call_once(once, [] {
         // (the stamp only with a store: off, nothing here takes it, as before)

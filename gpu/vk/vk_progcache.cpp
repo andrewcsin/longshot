@@ -63,13 +63,23 @@ static_assert(std::is_same_v<decltype(Program::workgroup), std::array<uint32_t, 
               std::is_same_v<decltype(Program::fallback_payload_words), uint32_t> &&
               std::is_same_v<decltype(Program::fallback_task_threads), uint32_t>, "the record head's words (put_head)");
 
+std::atomic<bool> translation_settings_ready{false};   // (set once coopmat_init has run: vk_main.cpp, vk_internal.h)
+
 uint64_t program_cache_stamp() {
-    static const uint64_t stamp = [] {
+    const auto make = [] {
         uint64_t h = translator_stamp();
         const uint32_t format = kProgramCacheFormat;
         for (size_t i = 0; i < sizeof format; i++) h = (h ^ ((const uint8_t*)&format)[i]) * 1099511628211ull;
         return h;
-    }();
+    };
+    // (the stamp holds the translation's per-GPU settings coopmat_init sets at device creation, translator_stamp: one taken before
+    // them is not this run's, and kept it named every cache file of the run wrongly. Not kept then: said once, and taken again)
+    if (!translation_settings_ready.load(std::memory_order_acquire)) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) logf("vk: the program cache's stamp was asked for before the device's translation settings: not kept");
+        return make();
+    }
+    static const uint64_t stamp = make();
     return stamp;
 }
 

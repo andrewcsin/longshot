@@ -54,14 +54,28 @@ def check_sites():
         # (the game folder's own: the watchdog's marker and the driver's faults stay beside the game)
         (main, 'std::string skipped_path() { return cache_path("longshot_prepare_skipped"); }', "the prepare-skipped marker"),
         (draw, 'std::string driver_faults_path() { return cache_path("longshot_driver_faults.txt"); }', "the driver faults"),
+        # (and the loads' marker: its first use is right after vkCreateDevice, before coopmat_init. Beside the notes it opened the
+        # store and took the stamp before the device's translation settings: every file of the run had a stamp no build has)
+        (draw, 'std::string load_fallback_path() { return cache_path("longshot_load_start.txt"); }', "the loads' marker"),
     ]
+    paths = text("gpu/vk/vk_paths.h")
+    for src, needle, what in [
+        (paths, "if (!translation_settings_ready.load(std::memory_order_acquire)) {", "shader_cache_path's wait for the device's translation settings"),
+        (prog, "if (!translation_settings_ready.load(std::memory_order_acquire)) {", "program_cache_stamp's wait for them"),
+        (main, "    coopmat_init();\n    translation_settings_ready.store(true, std::memory_order_release);", "the settings marked in right after coopmat_init"),
+    ]:
+        if needle not in src:
+            fail("%s: no longer there (%s)" % (what, needle.strip()))
+    # (shader_cache_path's wait comes before the store's part opens, so no stamp is taken before the settings)
+    if paths.index("translation_settings_ready.load") > paths.index("shader_store::open_stamped"):
+        fail("shader_cache_path opens the store's part before it checks the device's translation settings")
     for src, needle, what in wanted:
         if needle not in src:
             fail("%s: no longer %s" % (what, needle))
-    # (no shader cache file left on cache_path beside those two: one would split from its stamp's folder)
+    # (no shader cache file left on cache_path beside the game folder's own: one would split from its stamp's folder)
     for name, src in (("vk_draw.cpp", draw), ("vk_progcache.cpp", prog), ("vk_programs.cpp", progs)):
         for m in re.finditer(r'(?<![_a-z])cache_path\("([^"]*)"\)', src):
-            if m.group(1) not in ("longshot_driver_faults.txt",):
+            if m.group(1) not in ("longshot_driver_faults.txt", "longshot_load_start.txt", "longshot_load_start.txt.waited"):
                 fail("%s still takes %r by cache_path, not the shader store's paths" % (name, m.group(1)))
 
 

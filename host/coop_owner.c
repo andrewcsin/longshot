@@ -1,11 +1,12 @@
 /* (longshot) Peer owner election for the shared world: see coop_owner.h for the rules and docs/coop.md for the consent boundary.
    Game-free: no allocation, no socket, no guest memory.
 
-   Adapted from daurosk/oot-remake-multiplayer server/session.cpp (ownership, hand-over, fight lock; no per-file notice) and docs/objects.md at
-   866b2b86, used with the author's permission (GPL-3.0-or-later confirmation pending): the thresholds of the hand-over rule (30 m, 10 m,
-   40 m, 20 m, 3 s hold, 5 s between changes, 12 s and 60 s fight locks, a chase of 500 ms, an answer in 500 ms) and the sequence owner,
-   epoch, ask, state, claim. None of their code is copied: their server decides, this is a peer design (an owner is a function of what
-   every peer has) written from the description, with the consent rules of this co-op line. */
+   Adapted from daurosk/oot-remake-multiplayer server/session.cpp (ownership, hand-over, fight lock) and docs/objects.md at 866b2b86, used
+   with the author's permission. Neither file has a notice of its own: they come from his project, which is licensed under the GPL version
+   3 (its LICENSE file) and whose other files are marked GPL-3.0-or-later. Taken: the thresholds of the hand-over rule (30 m, 10 m, 40 m,
+   20 m, 3 s hold, 5 s between changes, 12 s and 60 s fight locks, a chase of 500 ms, an answer in 500 ms) and the sequence owner, epoch,
+   ask, state, claim. None of their code is copied: their server decides, this is a peer design (an owner is a function of what every peer
+   has) written from the description, with the consent rules of this co-op line. */
 #include "coop_owner.h"
 
 #include <math.h>

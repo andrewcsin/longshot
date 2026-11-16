@@ -2868,10 +2868,15 @@ Presence bits (rule 99) in use: 1, 2, 4, 8, 16, 64. Reserved: 32 colours, 128 so
 
 ### Credits for ported work
 
-Co-op's shared world follows the work of daurosk (`daurosk/oot-remake-multiplayer`, GPL-3.0). Used with the author's permission; the
-written confirmation that the files without a notice may be used under "or later" is pending, so those rows are marked.
+Co-op's shared world follows the work of daurosk (`daurosk/oot-remake-multiplayer`), used with the author's permission. His repository is
+licensed under the GNU General Public License version 3 (its `LICENSE` file), and many of its files are marked
+`SPDX-License-Identifier: GPL-3.0-or-later`. No code of his is copied here: what is taken is the shape and the numbers of his design, as a
+description. Of the five files named below, `server/world.cpp` and `lichii/hook/coop_drops.cpp` are marked GPL-3.0-or-later in his project;
+`server/session.cpp`, `server/session.hpp` and `docs/objects.md` have no notice of their own: they come from his project, which has the
+GPL version 3 licence and whose other files are marked GPL-3.0-or-later, and are used with his permission. The same at 866b2b86 and at
+0.11.2 (dbb31c81).
 
 | Our file | Their file at 866b2b86 | Their notice | What was taken |
 |---|---|---|---|
-| `host/coop_owner.[ch]` | `server/session.cpp`, `docs/objects.md` | none; author permission, written or-later line pending | the thresholds of the hand-over rule and the sequence owner, epoch, ask, state, claim, as a description; no code |
-| `host/coop_ledger.[ch]` | `server/world.cpp`, `server/session.hpp` (`dead_`), `lichii/hook/coop_drops.cpp` (`DROP_ASK`) | none; GPL-3.0-or-later (drops); author permission, written or-later line pending | the shape of the retained world and of the newcomer's ask, as a description; no code |
+| `host/coop_owner.[ch]` | `server/session.cpp`, `docs/objects.md` | none in either file (no SPDX line at 866b2b86 or at dbb31c81): from his project, licensed under the GPL version 3 (its `LICENSE` file), whose other files are marked GPL-3.0-or-later; used with the author's permission | the thresholds of the hand-over rule and the sequence owner, epoch, ask, state, claim, as a description; no code |
+| `host/coop_ledger.[ch]` | `server/world.cpp`, `server/session.hpp` (`dead_`), `lichii/hook/coop_drops.cpp` (`DROP_ASK`) | `server/world.cpp` and `lichii/hook/coop_drops.cpp`: `SPDX-License-Identifier: GPL-3.0-or-later` (at 866b2b86 and at dbb31c81); `server/session.hpp`: none, from his project as above, used with the author's permission | the shape of the retained world and of the newcomer's ask, as a description; no code |

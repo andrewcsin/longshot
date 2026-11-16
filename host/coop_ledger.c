@@ -1,11 +1,13 @@
 /* (longshot) The shared world's ledgers: see coop_ledger.h for what each figure is merged by and docs/coop.md for the consent boundary.
    Game-free: no allocation, no socket, no guest memory.
 
-   Adapted from daurosk/oot-remake-multiplayer at 866b2b86, used with the author's permission (GPL-3.0-or-later confirmation pending): the shape
-   of the retained world (server/world.cpp, breaks replayed to a player who enters the scene; no per-file notice) and of the newcomer's ask
-   (DROP_ASK of lichii/hook/coop_drops.cpp, SPDX GPL-3.0-or-later), and the idea that a kill is remembered per scene and told to a player who
-   comes later (server/session.hpp dead_, no per-file notice). None of their code is copied: their server holds these, this keeps them on every
-   peer, merged by union and by the highest value, with the cumulative per-player totals that docs/coop.md describes for damage. */
+   Adapted from daurosk/oot-remake-multiplayer at 866b2b86, used with the author's permission: the shape of the retained world
+   (server/world.cpp, breaks replayed to a player who enters the scene; marked SPDX-License-Identifier: GPL-3.0-or-later in his project) and
+   of the newcomer's ask (DROP_ASK of lichii/hook/coop_drops.cpp, marked GPL-3.0-or-later there too), and the idea that a kill is
+   remembered per scene and told to a player who comes later (server/session.hpp dead_: that file has no notice of its own, it comes from
+   his project, which is licensed under the GPL version 3 (its LICENSE file) and whose other files are marked GPL-3.0-or-later). None of
+   their code is copied: their server holds these, this keeps them on every peer, merged by union and by the highest value, with the
+   cumulative per-player totals that docs/coop.md describes for damage. */
 #include "coop_ledger.h"
 
 #include <string.h>

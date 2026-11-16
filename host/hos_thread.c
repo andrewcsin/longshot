@@ -157,7 +157,9 @@ int hos_thread_priority(HosThread *t, int set, int value) {
     return old;
 }
 
-#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+/* (longshot) Linux too: its host/posix shims give the same calls (SRW locks, condition variables, CreateThread, the
+   unhandled-exception filter, which there is the crash signals) */
+#if (defined(_WIN32) || defined(__linux__)) && !defined(__EMSCRIPTEN__)
 static SRWLOCK log_lock = SRWLOCK_INIT, log_write_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE log_cv = CONDITION_VARIABLE_INIT;
 static char *log_q[2048];
@@ -255,10 +257,13 @@ static void log_flush(void) {
     if (log_async <= 0) return;
     /* (a crash report on the writer itself, in its own write: it holds log_write_lock) */
     if (GetCurrentThreadId() == log_writer) { log_drain_raw(); return; }
-    static char *batch[2048];
-    AcquireSRWLockExclusive(&log_write_lock);
+    /* (the writer's order: the queue lock, then the write lock. The other way round, a flush that got the write lock
+       waited for the queue lock while the writer held it and waited for the write lock: a deadlock (tests/log_batch_test.c
+       "inversion"). The batch is this call's own: two flushes may take lines at once, each writes its own) */
+    char *batch[2048];
     AcquireSRWLockExclusive(&log_lock);
     const int n = log_take_locked(batch);
+    AcquireSRWLockExclusive(&log_write_lock);
     ReleaseSRWLockExclusive(&log_lock);
     log_write(batch, n);
     ReleaseSRWLockExclusive(&log_write_lock);

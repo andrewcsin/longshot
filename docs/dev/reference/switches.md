@@ -283,3 +283,5 @@ The memory budget and its `vk: budget:` lines are in [architecture](architecture
 | `RX_VK_REFLEX_LOG=1`, `RX_VK_DLSS_LOG=1` | NVIDIA Reflex's latency timings, NGX's own lines ([upscalers](upscalers.md#dlsss-log-and-memory)) |
 | `HOS_MIC_LOG=1` | Each microphone stream's frames read and its peak, once a second (`audio in:`) |
 | `HOS_MOTION_DEBUG=1` | The motion sensors: what the game gets, twice a second |
+| `HOS_LOG_SYNC=1` | The log lines written by the thread that logs them, one write each, as before the writer thread (`host/hos_thread.c`): the default hands them to a writer that batches them, so a slow disk never holds the thread that logs (Windows and Linux both). For A/B, or to find a line's own thread |
+| `HOS_LOG_BATCH_MS=<ms>` | How long the log writer waits after a line before it writes the lines of that time in one write (default 250, at most 2000); `0`: each wake's lines at once. A queue half full goes out at once, and every way out (`hos_log_flush`, exit, a crash) writes what waits first |

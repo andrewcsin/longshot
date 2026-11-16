@@ -809,6 +809,44 @@ def mods_in_order(game, user=None, mods=None, said=None):
     return mods, asks
 
 
+# ---- a write where Longshot itself hooks the game's code
+#
+# The lift adds Longshot's own C after a few of the game's instructions (widescreen, the field of view, the upscalers'
+# camera jitter), each found by its address and its instruction word: where a mod's patch changes such a word, the hook
+# is left out (the lift prints that, in words a player does not see). The file's note and the build's log say it.
+# Longshot's other changes to the game's code (nx2/oot_patches.py) match the translated C's text and have no list of
+# addresses: a patch there is not named here.
+
+def port_sites():
+    """[(main offset, the original bytes, what)]: the places nx2/oot_wide.py, oot_fov.py and oot_jitter.py hook"""
+    import oot_fov
+    import oot_jitter
+    import oot_wide
+    word = lambda w: struct.pack("<I", w)
+    out = [(off, word(w), "widescreen (nx2/oot_wide.py)") for off, w, _ in oot_wide.SITES]
+    out.append((oot_fov.SITE - oot_fov.MAIN, b"".join(map(word, oot_fov.WORDS)), "the field of view (nx2/oot_fov.py)"))
+    out += [(off, word(w), "the upscalers' camera jitter (nx2/oot_jitter.py)") for off, w, *_ in oot_jitter.SITES]
+    return out
+
+
+def port_hooks(main, files, log=print):
+    """Each file that applies and changes a place Longshot hooks (on this game version: its bytes are the ones the hook
+    looks for): a note and a log line a hook. [(file, main offset, what)]"""
+    sites = [(o, b, what) for o, b, what in port_sites() if bytes(main.image[o:o + len(b)]) == b]
+    out = []
+    for f in files:
+        if f["kind"] not in ("code", "data"):
+            continue
+        written = {o for o, _ in f["writes"]}
+        for o, b, what in sites:
+            if any(x in written for x in range(o, o + len(b))):
+                text = "it changes main+%X, where Longshot hooks the game's code for %s: that hook is left out" % (o, what)
+                f["note"] = "; ".join(([f["note"]] if f["note"] else []) + [text])
+                log("exefs: %s/exefs/%s: %s" % (f["mod"], f["file"], text))
+                out.append((f, o, what))
+    return out
+
+
 def collect(exefs, game, log=print, user=None, mods=None):
     """The patch files of the mods, each classified: [{mod, file, hash, kind, note, on, writes}] in the list's order (user: the
     user folder the game is started with, when the build is told; mods: the mods.json itself, make_game.py --mods: list_file)"""
@@ -838,6 +876,7 @@ def collect(exefs, game, log=print, user=None, mods=None):
     # make_returns must see; and it compares each file's own parse, not the RETs make_returns writes)
     overlaps(main, out, written, log)
     make_returns(main, out, log)
+    port_hooks(main, out, log)
     return out
 
 

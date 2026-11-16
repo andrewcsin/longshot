@@ -74,7 +74,11 @@ the last mod's whole file is served as before and the log names the copy. The ar
 order or the game's file changes; mod files are only read. Each is kept as `<hash of the path>-<file name>`, with a
 `.txt` record of what it was made of beside it; deleting the folder only makes them again at the next start.
 `tests/test_mods_archives.py` checks this on made-up archives. Files that are not archives (a `.byml` table, a `.bntx`
-texture file) are not merged.
+texture file) are not merged. The same fallback holds when the one archive would be larger than
+the copies together or than 256 MiB. Every copy is compared with THIS game version's archive: a mod's copy made from
+another version's archive counts each member that version differs in as that mod's change, as it does when the mod is
+used alone. The merged archive is a few percent larger than the copies (padding: each member keeps the alignment its
+own archive gave it) and is kept uncompressed.
 
 ## Resource size table
 

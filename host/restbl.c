@@ -356,3 +356,218 @@ done:
     free(o.m);
     return raised;
 }
+
+/* ---- (longshot) one archive out of several mods' copies of it (restbl.h restbl_sarc_merge). Longshot's own, not from
+   totk-pc-recomp. A SARC archive does not say how its members are aligned, and the game reads them where they lie, so each
+   member keeps the alignment its own archive gave it: the largest power of two its offset there is a multiple of, counted
+   from the archive's start and from its data's start (the game's tools align the second, and start the data on a multiple of
+   8 only), between SARC_ALIGN_MIN and SARC_ALIGN_MAX; the data's first member, which says nothing by its offset there, gets
+   SARC_ALIGN_MAX. That can only be more than the member needs; over an actor pack of the game's it is 2 to 5% of padding,
+   over its layout and text archives under 0.5%. */
+#define SARC_ALIGN_MIN 8u
+#define SARC_ALIGN_MAX 0x2000u
+
+typedef struct {
+    const char *name;
+    const uint8_t *data;
+    uint32_t size, hash, flags, align;   /* (flags: the top byte of the node's attributes, as its archive has it) */
+    uint32_t at;                         /* (its place among its archive's nodes) */
+} Node;
+typedef struct { Node *v; size_t n; uint32_t key, version; } Arc;
+typedef struct { const Node *v; size_t n; } Group;   /* (the nodes of one name, in their archive's order) */
+
+static void wr16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8); }
+
+static uint32_t align_of(uint32_t offset) {
+    uint32_t a = offset & (0u - offset);
+    if (!a || a > SARC_ALIGN_MAX) a = SARC_ALIGN_MAX;
+    return a < SARC_ALIGN_MIN ? SARC_ALIGN_MIN : a;
+}
+
+/* a name's hash by the archive's key; only an ASCII name's is checked (the tools differ over a byte above 0x7f) */
+static int name_checked(const char *s, uint32_t key, uint32_t hash) {
+    uint32_t h = 0;
+    for (; *s; s++) {
+        if ((uint8_t)*s >= 0x80) return 1;
+        h = h * key + (uint8_t)*s;
+    }
+    return h == hash;
+}
+
+static int node_by_name(const void *a, const void *b) {
+    const Node *x = (const Node *)a, *y = (const Node *)b;
+    const int c = strcmp(x->name, y->name);
+    return c ? c : (x->at > y->at) - (x->at < y->at);
+}
+
+static int node_by_hash(const void *a, const void *b) {
+    const Node *x = *(const Node *const *)a, *y = *(const Node *const *)b;
+    if (x->hash != y->hash) return x->hash < y->hash ? -1 : 1;
+    const int c = strcmp(x->name, y->name);
+    return c ? c : (x->at > y->at) - (x->at < y->at);
+}
+
+/* the archive's nodes, sorted by name (one name's in their order); 0 when it is not an archive the merge can take */
+static int arc_read(const uint8_t *p, size_t n, Arc *a) {
+    memset(a, 0, sizeof *a);
+    if (!p || n < 0x14 || memcmp(p, "SARC", 4) || rd16(p + 6) != 0xfeff) return 0;
+    const size_t head = rd16(p + 4), data = rd32(p + 12);
+    if (head + 12 > n || memcmp(p + head, "SFAT", 4) || data > n) return 0;
+    const size_t count = rd16(p + head + 6), nodes = head + rd16(p + head + 4);
+    size_t names = nodes + count * 16;
+    if (names + 8 > n || memcmp(p + names, "SFNT", 4) || rd16(p + names + 4) < 8) return 0;
+    names += rd16(p + names + 4);
+    a->key = rd32(p + head + 8), a->version = rd16(p + 16);
+    a->v = (Node *)malloc((count + 1) * sizeof *a->v);
+    if (!a->v) return 0;
+    for (size_t i = 0; i < count; i++) {
+        const uint8_t *e = p + nodes + i * 16;
+        const uint32_t hash = rd32(e), attr = rd32(e + 4), lo = rd32(e + 8), hi = rd32(e + 12);
+        const size_t s = names + (size_t)(attr & 0xffffff) * 4;
+        if (!(attr >> 24) || s >= n || !memchr(p + s, 0, n - s) || lo > hi || hi > n - data ||
+            !name_checked((const char *)p + s, a->key, hash)) {
+            free(a->v);
+            a->v = NULL;
+            return 0;
+        }
+        uint32_t align = align_of((uint32_t)(data + lo));
+        if (align_of(lo) > align) align = align_of(lo);   /* (the data's first member, offset 0: SARC_ALIGN_MAX) */
+        a->v[i] = (Node){(const char *)p + s, p + data + lo, hi - lo, hash, attr >> 24, align, (uint32_t)i};
+    }
+    a->n = count;
+    qsort(a->v, a->n, sizeof *a->v, node_by_name);
+    return 1;
+}
+
+static Group group_at(const Arc *a, size_t at) {
+    size_t end = at + 1;
+    while (end < a->n && !strcmp(a->v[end].name, a->v[at].name)) end++;
+    return (Group){a->v + at, end - at};
+}
+
+static int group_same(Group x, Group y) {
+    if (x.n != y.n) return 0;
+    for (size_t i = 0; i < x.n; i++)
+        if (x.v[i].size != y.v[i].size || memcmp(x.v[i].data, y.v[i].data, x.v[i].size)) return 0;
+    return 1;
+}
+
+int restbl_sarc_merge(const uint8_t *base, size_t base_n, RestblCopy *copies, int ncopies, uint8_t **out, size_t *out_n,
+                      int *members, int *bad, RestblClash *clash, void *ctx) {
+    Arc b, *c = NULL;
+    size_t *at = NULL, nout = 0, bat = 0, cap = 0;
+    const Node **outv = NULL;
+    uint32_t *off = NULL;
+    uint8_t *buf = NULL;
+    int result = RESTBL_TOO_LARGE, given = 0, count = 0;
+    *out = NULL, *out_n = 0, *members = 0, *bad = -1;
+    for (int i = 0; i < ncopies; i++) copies[i].used = copies[i].lost = copies[i].dropped = 0;
+    if (ncopies < 1) return RESTBL_NOTHING;
+    if (!arc_read(base, base_n, &b)) return RESTBL_UNREADABLE;
+    c = (Arc *)calloc((size_t)ncopies, sizeof *c);
+    at = (size_t *)calloc((size_t)ncopies, sizeof *at);
+    if (!c || !at) goto done;
+    cap = b.n;
+    for (int i = 0; i < ncopies; i++) {
+        if (!arc_read(copies[i].p, copies[i].n, &c[i]) || c[i].key != b.key) {
+            *bad = i, result = RESTBL_UNREADABLE;
+            goto done;
+        }
+        cap += c[i].n;
+    }
+    outv = (const Node **)malloc((cap + 1) * sizeof *outv);
+    if (!outv) goto done;
+    for (;;) {   /* (each name once, in the names' order: the archives' lists are sorted by it) */
+        const char *name = bat < b.n ? b.v[bat].name : NULL;
+        for (int i = 0; i < ncopies; i++)
+            if (at[i] < c[i].n && (!name || strcmp(c[i].v[at[i]].name, name) < 0)) name = c[i].v[at[i]].name;
+        if (!name) break;
+        Group game = {NULL, 0};
+        if (bat < b.n && !strcmp(b.v[bat].name, name)) game = group_at(&b, bat), bat += game.n;
+        Group chosen = game;
+        int who = -1, gone = 0;   /* (the copy whose change is taken so far, -1 the game's own; left out by the last copy) */
+        for (int i = 0; i < ncopies; i++) {
+            Group g = {NULL, 0};
+            if (at[i] < c[i].n && !strcmp(c[i].v[at[i]].name, name)) g = group_at(&c[i], at[i]), at[i] += g.n;
+            if (!g.n) {   /* (left out: that counts in the last copy only, the one served whole without the merge) */
+                if (i == ncopies - 1 && game.n) {
+                    copies[i].dropped++;
+                    if (who >= 0) {
+                        copies[who].lost++;
+                        if (clash) clash(name, who, i, ctx);
+                    }
+                    who = -1, gone = 1;
+                }
+                continue;
+            }
+            if (game.n && g.v[0].hash != game.v[0].hash) {   /* (a name above ASCII hashed another way than the game's) */
+                *bad = i, result = RESTBL_UNREADABLE;
+                goto done;
+            }
+            if (game.n && group_same(g, game)) continue;   /* (as the game's: not this copy's change) */
+            if (who >= 0 && !group_same(g, chosen)) {
+                copies[who].lost++;
+                if (clash) clash(name, who, i, ctx);
+            }
+            chosen = g, who = i;
+        }
+        if (gone || !chosen.n) continue;
+        if (who >= 0) copies[who].used++, given += who < ncopies - 1;
+        for (size_t k = 0; k < chosen.n; k++) outv[nout++] = &chosen.v[k];
+        count++;
+    }
+    if (!given) {
+        result = RESTBL_NOTHING;
+        goto done;
+    }
+    if (nout > 0xffff) goto done;
+    qsort(outv, nout, sizeof *outv, node_by_hash);
+    /* the header, the nodes and the names, then each member where its alignment puts it */
+    off = (uint32_t *)malloc(nout * sizeof *off);
+    if (!off) goto done;
+    uint64_t names_len = 0, pos = 0;
+    uint32_t align_max = SARC_ALIGN_MIN;
+    for (size_t i = 0; i < nout; i++) {
+        const uint32_t a = outv[i]->align;
+        names_len += (strlen(outv[i]->name) + 4) & ~(size_t)3;
+        pos = (pos + a - 1) & ~(uint64_t)(a - 1);
+        if (pos > 0xffffffffu) goto done;
+        off[i] = (uint32_t)pos;
+        pos += outv[i]->size;
+        if (a > align_max) align_max = a;
+    }
+    const uint64_t names_at = 0x14 + 0x0c + (uint64_t)nout * 16 + 8;
+    const uint64_t data = (names_at + names_len + align_max - 1) & ~(uint64_t)(align_max - 1), total = data + pos;
+    if (names_len / 4 > 0xffffff || total > 0xffffffffu) goto done;
+    buf = (uint8_t *)calloc(1, (size_t)total);
+    if (!buf) goto done;
+    memcpy(buf, "SARC", 4);
+    wr16(buf + 4, 0x14), wr16(buf + 6, 0xfeff), wr32(buf + 8, (uint32_t)total), wr32(buf + 12, (uint32_t)data);
+    wr16(buf + 16, b.version);
+    memcpy(buf + 0x14, "SFAT", 4);
+    wr16(buf + 0x18, 0x0c), wr16(buf + 0x1a, (uint32_t)nout), wr32(buf + 0x1c, b.key);
+    uint8_t *const sfnt = buf + 0x20 + nout * 16;
+    memcpy(sfnt, "SFNT", 4);
+    wr16(sfnt + 4, 8);
+    size_t name_at = 0;
+    for (size_t i = 0; i < nout; i++) {
+        const Node *nd = outv[i];
+        uint8_t *e = buf + 0x20 + i * 16;
+        const size_t len = strlen(nd->name);
+        wr32(e, nd->hash), wr32(e + 4, nd->flags << 24 | (uint32_t)(name_at / 4));
+        wr32(e + 8, off[i]), wr32(e + 12, off[i] + nd->size);
+        memcpy(sfnt + 8 + name_at, nd->name, len);
+        name_at += (len + 4) & ~(size_t)3;
+        memcpy(buf + data + off[i], nd->data, nd->size);
+    }
+    *out = buf, *out_n = (size_t)total, *members = count;
+    result = RESTBL_MERGED;
+done:
+    free(b.v);
+    for (int i = 0; c && i < ncopies; i++) free(c[i].v);
+    free(c);
+    free(at);
+    free(outv);
+    free(off);
+    return result;
+}

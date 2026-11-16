@@ -46,6 +46,16 @@ mod does not undo progress already saved with it, and this loader does not creat
 - Discovery and indexing happen once at startup. Stop the game before adding, removing, renaming or editing a mod,
   then restart; there is no hot-reload contract.
 
+One exception to "the last mod supplying a path wins": a path several enabled mods supply that is a SARC archive of
+the game's in a `.zs` file (an actor pack, a layout archive, a text archive). `merge_archives` serves one archive made
+of the mods' copies (`restbl_sarc_merge`), from `modcache/archives` beside the executable: each member from the mod
+whose copy differs from the game's for it, the last such mod where several do (named in the log and counted on the
+Mods tab), members a mod adds included, and a member of the game's left out only when the last mod leaves it out. A
+member that is itself an archive is taken whole. When a copy, or the game's own, cannot be read as such an archive,
+the last mod's whole file is served as before and the log names the copy. The archive is made again when a copy, the
+order or the game's file changes; mod files are only read. `tests/test_mods_archives.py` checks this on made-up
+archives. Files that are not archives (a `.byml` table, a `.bntx` texture file) are not merged.
+
 `hos_mods_romfs` selects the winning file; `host/nn_fs.c` uses it for read-only mounts and adds mod-only directory
 entries through `hos_mods_dir_extras`. A missing replacement falls back to the game's file. A directory cannot be
 opened as a replacement file. The testing-only `HOS_FS_OVERLAY` can override this selection; leave it unset when

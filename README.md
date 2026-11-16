@@ -1004,6 +1004,15 @@ list you made starting the game yourself is copied there the first time, as your
 `longshot_mods.txt` from an earlier build is read into it once and renamed `longshot_mods.txt.imported`. The log
 (`longshot_log.txt`) names the list's file, each mod and the files read from it.
 
+Many of the game's files are archives of hundreds of small files (the actor packs, the menu layouts, the texts), and a
+mod that changes one of those small files has to carry the whole archive. When several mods have the same archive,
+Longshot makes one archive of them at the start, each file inside it from the mod that changed it, so two mods that
+changed different things in one archive both work. Where two mods changed the same file inside it, the mod lower in
+the list wins that file, and the Mods tab and the log say so. The archive is kept in `modcache/archives` in the game
+folder and made again only when one of the mods' copies, their order or the game's own copy changes; the mods' own
+files are never changed. It covers archives the game has too (SARC, in a `.zs` file); a file that is one table or one
+texture, and two mods that edit the same small file, still go to the lower mod.
+
 One of the game's texts names the console: the hint for playing the ocarina by microphone says to use its built-in one.
 The build rewords it for a PC ("your microphone") in your own text files, in each of the game's languages, into the game
 folder's `texts` folder, and the game reads those instead. A mod's own text file wins, and `HOS_TEXTS=0` in

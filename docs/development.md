@@ -1687,7 +1687,9 @@ The Mods tab keeps a file of its own beside it, `mods.json`: `"mods"`, an entry 
 named ones, by name, and is on; with no file the order is the folders' names'. `nx2/exefs_patches.py` reads the same
 file when the game is built, for the mods whose ExeFS patches go in. Two more files are written, not edited:
 `exefs_patches.txt` (the build: the patch files it applied, which the Mods tab compares with the mods' folders) and
-`modcache/rsizetable.zs` (the game, at each start with mods: the merged resource size table).
+`modcache/rsizetable.zs` (the game, at each start with mods: the merged resource size table). `modcache/archives/`
+holds the archives several mods have, made into one each (`<hash of the path>-<file name>`, with a `.txt` record of
+what it was made of beside it); deleting the folder only makes them again at the next start.
 
 `HOS_CONTROL=<socket path>` turns on the control bridge: a local socket a tool or coding agent drives the running game
 through (inputs timed in frames, screenshots, waits, the Insert menu's settings, quit), with `scripts/longshot_ctl.py`

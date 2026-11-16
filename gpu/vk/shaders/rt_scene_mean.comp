@@ -3,10 +3,12 @@
 // albedo texture, so a ray that hits something the screen does not show still has a colour to light. The texture's last level
 // is that mean when its chain is whole; else up to 8 x 8 samples of the smallest level it has. The view is the game's own
 // (an sRGB one: what comes out is linear). rgb: the mean albedo; a: the mean alpha, a cutout's coverage.
+// tint: the colour the draw multiplies its albedo by (its material block's first colour, a rupee's green or blue on a pale
+// gem texture), 1 when it has none.
 layout(local_size_x = 1) in;
 layout(binding = 0) uniform sampler2D albedo;
 layout(binding = 1, std430) buffer Materials { vec4 m[]; } materials;
-layout(push_constant) uniform P { uint slot; } pc;
+layout(push_constant) uniform P { uint slot, pad0, pad1, pad2; vec4 tint; } pc;
 
 void main() {
     const int levels = textureQueryLevels(albedo);
@@ -15,5 +17,6 @@ void main() {
     vec4 sum = vec4(0.0);
     for (int y = 0; y < grid.y; y++)
         for (int x = 0; x < grid.x; x++) sum += textureLod(albedo, (vec2(x, y) + 0.5) / vec2(grid), lod);
-    materials.m[pc.slot] = sum / float(grid.x * grid.y);
+    const vec4 mean = sum / float(grid.x * grid.y);
+    materials.m[pc.slot] = vec4(mean.rgb * pc.tint.rgb, mean.a);
 }

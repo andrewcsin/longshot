@@ -281,6 +281,7 @@ struct Note {
     bool checked = false;
     uint32_t noted = 0;
     uint64_t noted_frame = 0;
+    uint64_t object = 0;     // (its object block's address: a tinted record's key with the geometry, material_note)
 };
 
 /// A static model the camera's pass drew, kept for the frames it does not: a caster out of view (scene_tlas)
@@ -357,6 +358,7 @@ struct MeanJob {
     nvn_view view;           // frame on, since the cache's textures come and go between)
     bool has_view;
     bool array = false;      // (an array texture, every layer of it: the mesh draws' cards)
+    float tint[3] = {1, 1, 1};   // (the draw's colour times the albedo: material_tint)
 };
 /// A glowing material's emission (shaders/rt_scene_emission.comp): its mask texture's mean times the colour the CPU found
 struct EmissionJob {
@@ -462,7 +464,10 @@ struct State {
     bool terrain_tried = false;
     VkSampler linear = VK_NULL_HANDLE;
     std::unordered_map<uint64_t, Material> geo_material;   // (by geometry: its material's slot)
+    // (by geometry and object block: a tinted draw's slot, the green rupee's apart from the blue one's of the same model)
+    std::unordered_map<uint64_t, uint32_t> object_material;
     std::unordered_map<uint32_t, uint32_t> tex_slot;       // (by texture id: the slot its mean is in)
+    std::unordered_map<uint64_t, uint32_t> tint_slot;      // (by texture id and tint: a tinted mean's slot)
     std::vector<MeanJob> mean_jobs;
     std::vector<EmissionJob> emission_jobs;
     struct EmissionLast {
@@ -1220,6 +1225,81 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
 /// albedo is taken to be the fragment stage's first 2D texture sampled through an sRGB view (the normal maps, masks and
 /// lookup tables are linear); its mean is asked of the GPU (shaders/rt_scene_mean.comp) into the materials' buffer, a slot a
 /// texture, and the geometry's instances carry that slot as their custom index. Not found: asked again 600 frames on
+/// The colour a lit draw multiplies its albedo by: its material block's first colour (c5 words 32-34), for the programs
+/// whose fragment stage takes its albedo as saturate(texture x c5[32..34]) (the Eden IR, RX_VK_IR). A rupee's gem texture
+/// is pale, its green or blue that colour (program a5ab9e9efb5f0553, the Kokiri stream: c5[32..34] 0.014 0.05 1 on the
+/// blue one), and its record, the texture's mean alone, was grey-white in a reflection. Not every program's block means
+/// that there: in ab82811383b384b5 the same words are added (fma(x, a, c5[32])), some read them as integers, and many
+/// hold 0 0 0 or pure 1 0 0 there, so a tint taken from every draw would recolour them (11-16: 1 0 0, 1 0 1, 0 0 0 seen).
+/// RX_VK_RT_TINT_PROGS=<key>,...: the programs (default the rupees'); RX_VK_RT_TINT=0: none. Each part a fraction (0 to 1);
+/// false: no tint
+bool material_tint(const NvnState& s, const Stage& fs, uint64_t program, float tint[3]) {
+    static const bool on = env_int("RX_VK_RT_TINT", 1) != 0;
+    static const std::vector<uint64_t> progs = [] {
+        std::vector<uint64_t> v;
+        const char* e = getenv("RX_VK_RT_TINT_PROGS");
+        for (const char* q = e ? e : "a5ab9e9efb5f0553"; *q;) {
+            char* end;
+            const uint64_t k = strtoull(q, &end, 16);
+            if (end == q) break;
+            v.push_back(k);
+            q = *end == ',' ? end + 1 : end;
+        }
+        return v;
+    }();
+    if (!on || std::find(progs.begin(), progs.end(), program) == progs.end() || fs.info.constant_buffer_used_sizes[5] < 35 * 4)
+        return false;
+    bool any = false;
+    for (int i = 0; i < 3; i++) {
+        const uint32_t u = stage_cbuf_word(s, fs, 5, (32 + i) * 4);
+        float f;
+        std::memcpy(&f, &u, 4);
+        if (!std::isfinite(f) || f < 0 || f > 1) return false;
+        tint[i] = f;
+        any |= f < 0.98f;
+    }
+    return any;
+}
+
+/// A tinted lit draw's record: its albedo's mean times the tint, a slot a texture and tint, kept for its geometry and object
+/// block (scene_tlas places the instance with it ahead of the geometry's own)
+void tinted_material(State& S, const NvnState& s, const Stage& fs, const Program& p, uint64_t gh, const float tint[3]) {
+    const uint64_t okey = mix(gh, s.ubo[0][1].addr);
+    if (S.object_material.count(okey)) return;
+    int tries = 0;
+    for (const auto& td : fs.info.texture_descriptors) {
+        if (td.type != Shader::TextureType::Color2D || tries++ >= 8) continue;
+        const uint32_t handle = stage_cbuf_word(s, fs, td.cbuf_index, td.cbuf_offset);
+        nvn_tex nt;
+        nvn_view nv;
+        bool has_view = false;
+        if (!(handle & 0xFFFFF) || !texture_of((int)(handle & 0xFFFFF), &nt, &nv, &has_view)) continue;
+        Texture* t = texture_get(&nt, true);
+        if (!t || t->type != VK_IMAGE_TYPE_2D) continue;
+        VkFormat vf = VK_FORMAT_UNDEFINED;
+        const VkImageView view = texture_view(t, &nt, has_view ? &nv : nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, &vf);
+        if (!view || !is_srgb(vf)) continue;
+        uint64_t tkey = t->id;
+        for (int i = 0; i < 3; i++) tkey = mix(tkey, (uint64_t)std::lround(tint[i] * 1000.0f));
+        if (const auto known = S.tint_slot.find(tkey); known != S.tint_slot.end()) {
+            S.object_material[okey] = known->second;
+            return;
+        }
+        if (S.materials_next >= kMaterials || S.object_material.size() >= 65536) return;
+        const uint32_t slot = S.materials_next++;
+        S.tint_slot[tkey] = slot, S.object_material[okey] = slot;
+        MeanJob job{slot, nt, nv, has_view};
+        std::memcpy(job.tint, tint, sizeof job.tint);
+        S.mean_jobs.push_back(job);
+        S.slot_mean[slot] = S.mean_jobs.back();
+        static std::atomic<int> told{0};
+        if (told++ < 16)
+            logf("vk: rt scene: material slot %u: texture #%u's mean times the draw's colour %.3g %.3g %.3g (program %016llx)", slot, t->id,
+                 tint[0], tint[1], tint[2], (unsigned long long)p.key);
+        return;
+    }
+}
+
 void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, bool ground = false) {
     const uint64_t gh = GeoHash{}(g), frame = texture_frame_no();
     Material& m = S.geo_material[gh];
@@ -1245,8 +1325,53 @@ void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, 
         }
         logf("%s", line);
     }
+    // (RX_VK_RT_MAT_LOG=<lines>, a test: each small lit geometry once, its program, textures, vertex attributes and the
+    // material block c5's first 64 words: where a colour the albedo's mean lacks comes from)
+    static const int mat_log = env_int("RX_VK_RT_MAT_LOG", 0);
+    if (mat_log > 0 && fs && g.count < 4000 && !ground && !fs->info.texture_descriptors.empty()) {
+        static std::unordered_set<uint64_t> seen;
+        static int told = 0;
+        if (told < mat_log && seen.insert(gh).second) {
+            told++;
+            char line[6000];
+            int n = snprintf(line, sizeof line, "vk: rt scene mat: prog %016llx geo %016llx %d indices slot %u attrs", (unsigned long long)p.key,
+                                         (unsigned long long)gh, g.count, m.slot);
+            for (int i = 0; i < s.nvattr && i < 12; i++) {
+                const nvn_va_st a = attr(s, i);
+                if (n < 5600) n += snprintf(line + n, sizeof line - n, " %d:%x+%u/s%u", i, (unsigned)a.fmt, (unsigned)a.offset, (unsigned)a.stream);
+            }
+            if (n < 5600) n += snprintf(line + n, sizeof line - n, " | tex");
+            for (const auto& td : fs->info.texture_descriptors) {
+                const uint32_t handle = stage_cbuf_word(s, *fs, td.cbuf_index, td.cbuf_offset);
+                nvn_tex nt;
+                nvn_view nv;
+                bool has_view = false;
+                Texture* t = (handle & 0xFFFFF) && texture_of((int)(handle & 0xFFFFF), &nt, &nv, &has_view) ? texture_get(&nt, true) : nullptr;
+                VkFormat vf = VK_FORMAT_UNDEFINED;
+                if (t) texture_view(t, &nt, has_view ? &nv : nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, &vf);
+                if (n < 5600) n += snprintf(line + n, sizeof line - n, " c%u+%#x:%d#%u%s%ux%u", td.cbuf_index, td.cbuf_offset, (int)td.type, t ? t->id : 0,
+                                  vf != VK_FORMAT_UNDEFINED && is_srgb(vf) ? "s" : "", t ? t->width : 0, t ? t->height : 0);
+            }
+            if (n < 5600) n += snprintf(line + n, sizeof line - n, " | c5 %u:", fs->info.constant_buffer_used_sizes[5]);
+            for (uint32_t i = 0; i < 112 && i * 4 < fs->info.constant_buffer_used_sizes[5]; i++) {
+                const uint32_t u = stage_cbuf_word(s, *fs, 5, i * 4);
+                float f;
+                std::memcpy(&f, &u, 4);
+                if (n < 5600 && !(i % 4)) n += snprintf(line + n, sizeof line - n, " [%u]", i);
+                if (n < 5600) n += snprintf(line + n, sizeof line - n, " %.3g", std::isfinite(f) ? f : 0.0f);
+            }
+            if (s.ubo[0][1].addr) {   // (the object block's first 12 words: its matrix, where it stands)
+                float o[12] = {};
+                ub_read(s.ubo[0][1].addr, o, std::min<uint64_t>(s.ubo[0][1].size, sizeof o));
+                if (n < 5600) n += snprintf(line + n, sizeof line - n, " | c4 %.2f %.2f %.2f", o[3], o[7], o[11]);
+            }
+            logf("%s", line);
+        }
+    }
     if (ground && fs) return ground_material(S, s, *fs);   // (the patches share their grid: a material a map)
     S.st_mat[0]++;
+    // (a tinted draw: its slot by its geometry and object block, the geometry's own record left as it is)
+    if (float t[3]; fs && s.ubo[0][1].addr && material_tint(s, *fs, p.key, t)) return tinted_material(S, s, *fs, p, gh, t);
     if (m.slot && fs) emission_note(S, s, *fs, m, gh, g);
     if (m.slot) return void(S.st_mat[1]++);
     if (!fs || fs->info.texture_descriptors.empty()) return void(S.st_mat[2]++);   // (no textures: a depth-only draw of it)
@@ -1294,7 +1419,7 @@ bool make_mean(State& S) {
     li.bindingCount = 2, li.pBindings = b;
     VkDescriptorSetLayout set{};
     if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set) != VK_SUCCESS) return false;
-    const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 4};
+    const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};   // (the slot, and rt_scene_mean.comp's tint at 16)
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.mean_layout) != VK_SUCCESS) return false;
@@ -2750,6 +2875,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     Note n;
     n.g.vbuf = vbuf, n.g.vsize = vsize, n.g.ibuf = d.ibuf, n.g.stride = stride, n.g.pos = pos.offset;
     n.g.count = d.count - d.count % 3, n.g.base_vertex = d.base_vertex, n.g.itype = (uint8_t)d.itype, n.g.half = half;
+    n.object = s.ubo[0][1].addr;
     if (lit) material_note(S, s, p, n.g);
     if (!solid || material_only) return;
     const uint64_t gh = GeoHash{}(n.g);
@@ -2895,7 +3021,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         VkAccelerationStructureInstanceKHR in{};
         std::memcpy(in.transform.matrix, m, 48);
         const auto material = S.geo_material.find(GeoHash{}(n.g));
-        in.instanceCustomIndex = material != S.geo_material.end() ? material->second.slot : 0;
+        const auto tinted = n.object ? S.object_material.find(mix(GeoHash{}(n.g), n.object)) : S.object_material.end();
+        in.instanceCustomIndex = tinted != S.object_material.end() ? tinted->second : material != S.geo_material.end() ? material->second.slot : 0;
         if (n.terrain) {   // (a terrain patch: its map's material)
             const auto g = S.ground_slot.find(n.ground);
             in.instanceCustomIndex = n.ground && g != S.ground_slot.end() ? g->second : 0;
@@ -3591,7 +3718,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[0].pImageInfo = &ii;
             w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[1].pBufferInfo = &bi;
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.mean_layout, 0, 2, w);
-            vkCmdPushConstants(cmd, S.mean_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &j.slot);
+            const struct { uint32_t slot, pad[3]; float tint[4]; } pc{j.slot, {}, {j.tint[0], j.tint[1], j.tint[2], 1}};
+            vkCmdPushConstants(cmd, S.mean_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
             vkCmdDispatch(cmd, 1, 1, 1);
         }
         S.mean_jobs.erase(S.mean_jobs.begin(), S.mean_jobs.begin() + n);

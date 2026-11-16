@@ -39,7 +39,10 @@ def main():
                  "inst::frame_end(dyn)", "T.settle()", "RX_VK_RT_KEEP_BOUND", "RX_VK_RT_KEEP_AGE", "kDormant", "inst::report()", "put_slot = n.inst - 1"):
         need(want in scene, "vk_rt_scene.cpp has " + want)
     need("RX_VK_RT_HIT is on" in scene and "RX_VK_RT_SCENE_BIG, _LEAVE, _CTL or _WHO is on" in scene and "RX_VK_RT_DEBUG is on" in scene, "what keeps the store off is named")
-    need("RX_VK_RT_PERSIST" in (VK / "vk_rt_inst.cpp").read_text(encoding="utf-8") and '"check"' in (VK / "vk_rt_inst.cpp").read_text(encoding="utf-8"), "the switch is 0, 1 or check")
+    inst_cpp = (VK / "vk_rt_inst.cpp").read_text(encoding="utf-8")
+    need("RX_VK_RT_PERSIST" in inst_cpp and '"check"' in inst_cpp, "the switch is 0, 1 or check")
+    need("if (!e || !*e) return Mode::kOn;" in inst_cpp and "the instance store is off (RX_VK_RT_PERSIST=0)" in inst_cpp, "on by default, and the log says which path runs")
+    need("static_work" in scene and "T.statics_work(frame, persist_check, static_work)" in scene and "release_logged(inst::kStatic" in scene and "release_logged(inst::kRemembered" in (VK / "vk_rt_inst.cpp").read_text(encoding="utf-8") + scene, "the casters by lists, the let-gos said")
     hit = (VK / "vk_rt_hit.cpp").read_text(encoding="utf-8")
     need("inst::stable()" in hit and "inst::table_runs(&all)" in hit, "rt::hit keeps the store's rows and writes the ones that changed")
     ax = (VK / "vk_rt_alphax.cpp").read_text(encoding="utf-8")

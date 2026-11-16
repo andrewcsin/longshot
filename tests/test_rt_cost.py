@@ -22,7 +22,7 @@ def main():
     need('getenv("RX_VK_RT_COST")' in cost and "static const bool v = on_read();" in header, "RX_VK_RT_COST is read once")
     need("atoi(e) != 0" in cost, "off unless set to a non-zero number")
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
-    for want in ('#include "vk_rt_cost.h"', "cost::Span cost_total", "cost::Span cost_near", "cost::Span cost_place", "cost::Span cost_hooks",
+    for want in ('#include "vk_rt_cost.h"', "cost::TotalSpan cost_total", "cost::Span cost_near", "cost::Span cost_place", "cost::Span cost_hooks",
                  "S.cost.main +=", "S.cost.remembered +=", "S.cost.flush +=", "cost::report(S.cost)", "cost::kept(S.cost"):
         need(want in scene, "vk_rt_scene.cpp has " + want)
     need("S.presents % 600 == 0) cost::report" in scene, "the report is every 600 presents")

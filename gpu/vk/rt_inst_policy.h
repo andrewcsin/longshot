@@ -225,6 +225,20 @@ public:
             if (meta_[s].kind == kRemembered && due(s, frame, all)) out.push_back(meta_[s].key);
         if (all || frame % 16 == 0) out.insert(out.end(), dormant.begin(), dormant.end()), dormant.clear();
     }
+    /// The static shadow map's casters to look at this frame, by their index in the scene's vector: those with no slot (new, refused, the ground's patches, which are placed each frame)
+    /// and the stored ones whose turn it is, in order. `static_known`: the vector's size when the lists were made; `statics_stale`: its indices moved (casters erased, the set let go)
+    void statics_work(uint64_t frame, bool all, std::vector<uint32_t>& out) {
+        out.clear();
+        out.swap(static_pending);
+        for (uint32_t s = 0; s < hw_; s++)
+            if (meta_[s].kind == kStatic && due(s, frame, all)) out.push_back(meta_[s].aux);
+        std::sort(out.begin(), out.end());
+    }
+    void set_aux(uint32_t s, uint32_t index) { meta_[s].aux = index; }
+    uint32_t pins() const { return (uint32_t)by_blas_.size(); }
+    std::vector<uint32_t> static_pending;
+    uint32_t static_known = 0;
+    bool statics_stale = true;
     std::vector<uint64_t> pending, dormant;   // (keys of remembered models that have no slot: new ones, and those let go of for the bound)
 
     /// A candidate kept instance: is a stored one within the near-duplicate test of vk_rt_scene.cpp's near_first
@@ -276,6 +290,7 @@ private:
         const void* blas = nullptr;
         bool hidden = false, alpha = false, urgent = false, counted = false;
         uint8_t cls = 0;
+        uint32_t aux = 0;   // (a static caster's index in the scene's vector of them)
         uint64_t sup_frame = 0, written = 0;
     };
     void grow(uint32_t want) {

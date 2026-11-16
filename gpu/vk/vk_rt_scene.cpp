@@ -2519,7 +2519,8 @@ void log_candidate(const NvnState& s, const Program& p, const DrawArgs& d, Reaso
 // an area that has none)
 void let_statics_go(State& S) {
     S.statics.clear(), S.static_keys.clear(), S.statics_gone.clear();
-    inst::store().release_kind(inst::kStatic);   // (ours, not #727's)
+    inst::release_logged(inst::kStatic, "the static shadow map's set is let go (another area's batch, or none)");   // (ours, not #727's)
+    inst::store().statics_stale = true;
     std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0, S.static_added = 0;
     for (const uint64_t key : S.static_mesh_keys) {
         const auto it = S.meshes.find(key);
@@ -3309,7 +3310,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         ~Timed() { S.st_ns += (std::chrono::steady_clock::now() - t0).count(); }
     } timed{S, t0};
     const bool cost_on = cost::on();   // (ours, not #727's: RX_VK_RT_COST)
-    const cost::Span cost_total(S.cost.total, cost_on);
+    const cost::TotalSpan cost_total(S.cost.total, cost_on);
     if (cost_on) S.cost.frames++;
     end_pass(cmd);
     GprofSpan gp(cmd, "rt scene: bottom levels built, the top level");
@@ -3488,9 +3489,32 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         for (size_t i = S.statics_gone.size(); i-- > 0;)
             if (S.statics_gone[i] < S.statics.size()) S.statics.erase(S.statics.begin() + (ptrdiff_t)S.statics_gone[i]);
         S.statics_gone.clear();
+        T.statics_stale = true;   // (ours, not #727's: the casters' indices moved)
     }
+    // (ours, not #727's: with the store the loop over the static shadow map's casters is over those that need a look this frame: the ones with no slot (new, refused, the ground's patches, which are
+    // placed each frame) and the stored ones whose turn it is. The lists are made again when the vector's indices moved, and extended by the casters it has gained)
+    std::vector<uint32_t> static_work;
+    if (persist) {
+        if (T.statics_stale || T.static_known > S.statics.size()) {
+            T.static_pending.clear();
+            for (size_t i = 0; i < S.statics.size(); i++) {
+                const Note& x = S.statics[i];
+                if (x.inst && !x.terrain && T.kind(x.inst - 1) == inst::kStatic) T.set_aux(x.inst - 1, (uint32_t)i);
+                else T.static_pending.push_back((uint32_t)i);
+            }
+        } else {
+            for (size_t i = T.static_known; i < S.statics.size(); i++) T.static_pending.push_back((uint32_t)i);
+        }
+        T.static_known = (uint32_t)S.statics.size(), T.statics_stale = false;
+        T.statics_work(frame, persist_check, static_work);
+    }
+    size_t static_i = 0;
     const int64_t cost_main0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
     for (size_t at = 0; at < own + carried + S.statics.size(); at++) {
+        if (persist && at >= own + carried) {   // (ours, not #727's: the next caster that needs a look)
+            if (static_i >= static_work.size()) break;
+            at = own + carried + static_work[static_i++];
+        }
         const Note& n = at < own ? S.notes[at] : at < own + carried ? S.carried[at - own] : S.statics[at - own - carried];
         if (persist && n.inst && at >= own + carried && !T.due(n.inst - 1, frame, persist_check)) continue;   // (ours, not #727's: a caster in its slot, not looked at this frame)
         const Geo& g = n.g;
@@ -4033,6 +4057,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             const uint32_t slot = T.alloc(h, inst::near_of(GeoHash{}(g), n.m), inst::kStatic, &b, 60000, false);
             if (slot == inst::kNoSlot) continue;
             S.statics[at - own - carried].inst = slot + 1;
+            T.set_aux(slot, (uint32_t)(at - own - carried));
             put_slot = slot;
         }   // (what follows is as it was)
         hit::Why why;
@@ -4040,7 +4065,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown, at >= own ? std::max<uint32_t>(b.gen, 1) : 0, bits, why);
         put_slot = inst::kNoSlot;
     }
-    if (cost_on) S.cost.main += prof_now() - cost_main0, S.cost.own += own + carried, S.cost.statics += S.statics.size();   // (ours, not #727's)
+    if (persist)   // (ours, not #727's: those still with no slot, and the ground's patches, are looked at next frame)
+        for (const uint32_t i : static_work)
+            if (i < S.statics.size() && (S.statics[i].terrain || !S.statics[i].inst)) T.static_pending.push_back(i);
+    if (cost_on) S.cost.main += prof_now() - cost_main0, S.cost.own += own + carried, S.cost.statics += persist ? static_work.size() : S.statics.size();   // (ours, not #727's)
     // (the static models the camera's pass has drawn and does not now: out of its view, they still stand and cast. The game
     // culls each pass to its own view, and indoors no cascade draws what is over the camera: inside the Temple of Time the
     // vault was in the top level only while looked at, and the sun's rays reached the floor. Kept at their place as casters
@@ -4055,7 +4083,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         for (int i = 0; i < 3; i++) jump += (S.cam.eye[i] - S.remembered_eye[i]) * (S.cam.eye[i] - S.remembered_eye[i]);
         std::memcpy(S.remembered_eye, S.cam.eye, sizeof S.remembered_eye);
         if (emitters::wanted()) emitters::camera(S.cam.eye, frame);   // (another area lets our lights go)
-        if (!(jump <= 30.0f * 30.0f)) S.remembered.clear(), S.skin_notes.clear(), T.release_kind(inst::kRemembered), T.pending.clear(), T.dormant.clear();   // (the last: ours, not #727's)
+        if (!(jump <= 30.0f * 30.0f)) S.remembered.clear(), S.skin_notes.clear(), inst::release_logged(inst::kRemembered, "the camera jumped more than 30 m"), T.pending.clear(), T.dormant.clear();   // (the last: ours, not #727's)
         const bool check = frame % 16 == 0 || (persist && !persist_check);   // (ours, not #727's: a slot is looked at once in 16 frames, and then it is checked)
         const int64_t cost_rem0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
         // (ours, not #727's: the kept set's bound. RX_VK_RT_KEEP_BOUND=<m>: a remembered model farther from the camera than that has no slot until it is near again; RX_VK_RT_KEEP_AGE=<frames>: one the

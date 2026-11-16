@@ -18,7 +18,7 @@ struct State {
     std::vector<Run> runs, tab;
     bool tab_taken = false, tab_all = false;
     // the period's numbers
-    uint64_t frames = 0, rows = 0, run_n = 0, dyn_rows = 0, placed = 0, resyncs = 0, checked_frames = 0, compared = 0, bad_frames = 0, bad_total = 0, told = 0, bad_period = 0, deferred = 0;
+    uint64_t logged = 0, frames = 0, rows = 0, run_n = 0, dyn_rows = 0, placed = 0, resyncs = 0, checked_frames = 0, compared = 0, bad_frames = 0, bad_total = 0, told = 0, bad_period = 0, deferred = 0;
     uint64_t why[(size_t)Why::kCount]{}, sent = 0, woken = 0, aged = 0;
     Store store;
 };
@@ -29,7 +29,7 @@ State& st() {
 
 Mode read_mode() {
     const char* e = getenv("RX_VK_RT_PERSIST");
-    if (!e || !*e) return Mode::kOff;
+    if (!e || !*e) return Mode::kOn;   // (on by default)
     if (!strcmp(e, "check")) return Mode::kCheck;
     return atoi(e) != 0 ? Mode::kOn : Mode::kOff;
 }
@@ -41,8 +41,13 @@ Mode mode() {
     if (!S.read) {
         S.read = true;
         S.mode = read_mode();
+        const char* e = getenv("RX_VK_RT_PERSIST");
+        const bool asked = e && *e;
         if (S.mode != Mode::kOff)
-            logf("vk: rt inst: RX_VK_RT_PERSIST=%s: the models the camera drew and the static shadow map's casters keep their slots in the top level", S.mode == Mode::kCheck ? "check" : "1");
+            logf("vk: rt inst: the instance store is %s (%s): the models the camera drew and the static shadow map's casters keep their slots in the top level; RX_VK_RT_PERSIST=0 makes it again each frame",
+                 S.mode == Mode::kCheck ? "on and checked each frame" : "on", asked ? "RX_VK_RT_PERSIST" : "the default");
+        else
+            logf("vk: rt inst: the instance store is off (RX_VK_RT_PERSIST=0): the top level is made from every instance each frame");
     }
     return S.mode;
 }
@@ -93,10 +98,17 @@ const std::vector<Run>& table_runs(bool* all) {
 }
 
 void buffer_made() { st().again = true; }
+void release_logged(Kind k, const char* why) {
+    State& S = st();
+    const uint32_t n = S.store.live_of(k);
+    S.store.release_kind(k);
+    if (S.active && n && S.logged++ < 40)
+        logf("vk: rt inst: %s: %u %s slots let go (%u slots live, %u bottom levels pinned by them)", why, n, k == kStatic ? "static shadow map caster" : "remembered model", S.store.live(), S.store.pins());
+}
 void gap() {
     State& S = st();
     S.again = true;
-    S.store.release_kind(kRemembered);
+    release_logged(kRemembered, "a gap in the frames (a loading screen or a frame with no scene): the remembered models are the area before's");
     S.store.pending.clear(), S.store.dormant.clear();
 }
 

@@ -31,6 +31,8 @@ bool was_reset();
 const std::vector<Run>& table_runs(bool* all);
 /// The instance array's buffer was made new: every row is written
 void buffer_made();
+/// Slots of a kind let go, and said (why, how many, what is left)
+void release_logged(Kind k, const char* why);
 /// A gap in the frames (a loading screen): every row is written again, the remembered models are gone
 void gap();
 /// The store's rows and the frame's placed instances (`dyn`, after them) into the buffer, in the command buffer's order

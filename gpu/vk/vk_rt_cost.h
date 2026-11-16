@@ -16,6 +16,12 @@ inline bool on() {
     return v;
 }
 
+/// The time scene_tlas took inside a hook (the first call of the frame is made from mask_before_draw's): the hook's time is without it
+inline int64_t& nested() {
+    static thread_local int64_t v = 0;
+    return v;
+}
+
 /// The ray tracing parts' hooks in the replay's draws and frames (vk_draw.cpp's draw(), scene_note_draw, vk_replay.cpp's present), each timed with the replay's clock while RX_VK_RT_COST=1:
 /// what they cost the replay thread a frame apart from the top level
 enum Hook : int {
@@ -42,9 +48,9 @@ void add(Hook h, int64_t ns);
 template <class F>
 inline void timed(Hook h, F&& f) {
     if (!on()) return void(f());
-    const int64_t t0 = prof_now();
+    const int64_t t0 = prof_now(), n0 = nested();
     f();
-    add(h, prof_now() - t0);
+    add(h, prof_now() - t0 - (nested() - n0));
 }
 
 /// What a status period adds up (nanoseconds from prof_now(), counts, bytes)
@@ -70,6 +76,19 @@ struct Span {
     Span(int64_t& to, bool enabled) : into(to), t0(enabled ? prof_now() : 0), live(enabled) {}
     ~Span() {
         if (live) into += prof_now() - t0;
+    }
+};
+
+/// The top level's own span: also told to the hook it ran inside
+struct TotalSpan {
+    int64_t& into;
+    int64_t t0;
+    bool live;
+    TotalSpan(int64_t& to, bool enabled) : into(to), t0(enabled ? prof_now() : 0), live(enabled) {}
+    ~TotalSpan() {
+        if (!live) return;
+        const int64_t dt = prof_now() - t0;
+        into += dt, nested() += dt;
     }
 };
 

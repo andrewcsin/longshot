@@ -1234,8 +1234,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 ### Persistent instances (`RX_VK_RT_PERSIST`)
 
 The top level was made again each frame from every instance, though 90 % of them (the models the camera drew once and the static shadow map's casters, 8,283 and 1,815 in the Market) do not change, at
-1.4 to 1.7 microseconds each; more than half of that is the near-duplicate search (`near_first`), run for each kept instance each frame to reach the same answer. With `RX_VK_RT_PERSIST=1` (default
-`0`: nothing changes) those kept instances keep a **slot**: a row of the instance array that lasts (`vk_rt_inst.cpp`, the logic in `rt_inst_policy.h`). The rows come first, `stable()` of them in 256s
+1.4 to 1.7 microseconds each; more than half of that is the near-duplicate search (`near_first`), run for each kept instance each frame to reach the same answer. With the store, **on by default** (`RX_VK_RT_PERSIST=0` makes the top level from every instance each frame as before, `check` is the comparison below; the log says once which runs, and what keeps it off), those kept instances keep a **slot**: a row of the instance array that lasts (`vk_rt_inst.cpp`, the logic in `rt_inst_policy.h`). The rows come first, `stable()` of them in 256s
 with room for a frame's new ones; the instances placed this frame (the camera's draws, the characters, the ground, the mesh cards) come after, as before, so the number of an instance
 (`InstanceId`, what the tables of `rt::hit` and the exact test are indexed by) is its slot for a kept one and `stable() + i` for the others: no shader changes. A frame writes the rows that changed
 (`vkCmdUpdateBuffer` of each run, the same for the tables' rows), builds the top level (mode BUILD, over the rows and the frame's instances; a free row is inactive: mask 0, reference 0) and nothing else.
@@ -1255,7 +1254,15 @@ The census counters of `rt::hit` (`RX_VK_RT_ALPHA_CENSUS`) count the kept instan
 its slot was last looked at). `material_note` watches its geometry: when its slot or the tinted objects' map changes, the store's slots of that geometry (kept by the geometry's hash)
 are marked to be written again at their next look, which is the next frame's whatever their turn. A slot hidden by a camera draw is looked at when it shows again.
 
-**What a frame walks.** The remembered models are not walked as a map any more: a frame looks at the list of those that have no slot yet (new, or refused), the stored ones whose turn it is (one in 16,
+**An area change.** A frame with no scene between two with one (a loading screen) is a gap: the remembered models are the area before's, their slots are let go (`vk: rt inst: a gap in the frames ...: <n>
+remembered model slots let go`, with how many slots are live and how many bottom levels they still pin), every row is written again, and the lists are emptied, as the old code emptied the map. The static shadow map's casters
+stay through a gap (the same area drawn again) and go when another area's batch comes, or none 30 frames after a loading screen that overwrote them (`vk: rt scene: the static shadow map is drawn again ...`
+or `no static shadow map batch ...`, then `vk: rt inst: the static shadow map's set is let go ...: <n> static shadow map caster slots let go`); a caster whose memory was written since it was noted is let go one by one.
+A camera jump of more than 30 m (a teleport in the area) lets the remembered models go (`vk: rt inst: the camera jumped more than 30 m: ...`) and keeps the casters. A bottom level a let-go slot pinned is
+let go by the idle rule or the budget as any other. The pins of what is left are the live slots'.
+
+**What a frame walks.** The static shadow map's casters are walked by index lists too: a frame looks at the casters with no slot (new, refused, and the ground's patches, which are placed each frame) and the stored ones whose
+turn it is; the lists are made again when the vector's indices moved (casters erased, the set let go) and extended by the casters it gained. The remembered models are not walked as a map any more: a frame looks at the list of those that have no slot yet (new, or refused), the stored ones whose turn it is (one in 16,
 one in 4 with bits; all with `check`) and, once in 16 frames, the dormant ones (`T.remembered_work`).
 
 **The kept set's bound** (`RX_VK_RT_KEEP_BOUND=<m>`, `RX_VK_RT_KEEP_AGE=<frames>`, both 0 = off, only with the store): a remembered model farther from the camera than the bound has no slot until the camera is within
@@ -1298,7 +1305,7 @@ The spans nest (the loops contain `place` and the search), so they do not add up
 | `RX_VK_RT_DI_SPECULAR=<x>`, the control file's `dispec=<x>` | the lantern lights' highlights' strength against the diffuse term's (1; 0: none; deferred way only): the first sets the Highlights look row for the run (its nearest step), the second is over the row while it is set |
 | `RX_VK_RT_DI_SIZE=<half\|full>`, the control file's `di=0\|1`, `disize=half\|full` | the lantern lights in the picture: the size the pass is computed at (half), and while the game runs whether the term is added and at what size: see [Lantern lights in the picture](#lantern-lights-in-the-picture) |
 | `RX_VK_RT_KEEP_BOUND=<m>`, `RX_VK_RT_KEEP_AGE=<frames>` | with the instance store: remembered models farther from the camera than that have no slot, and those not drawn for that long are let go of. 0 (off) |
-| `RX_VK_RT_PERSIST=0\|1\|check` | the [persistent instances](#persistent-instances-rx_vk_rt_persist): the models the camera drew and the static shadow map's casters keep a slot in the top level, written when they change. `0` the old path exactly (default), `1` the store, `check` the store and its comparison with the old rules each frame, logged. Read once |
+| `RX_VK_RT_PERSIST=0\|1\|check` | the [persistent instances](#persistent-instances-rx_vk_rt_persist): the models the camera drew and the static shadow map's casters keep a slot in the top level, written when they change. `1` (the default) the store, `0` the old path exactly, `check` the store and its comparison with the old rules each frame, logged. Read once |
 | `RX_VK_RT_COST=<0\|1>` | where the top level's CPU time goes, and the kept instances by distance, class and age: [Where the top level's CPU time goes](#where-the-top-levels-cpu-time-goes-rx_vk_rt_cost1). Off |
 | `RX_VK_RT_SCENE_BIG=<n>`, `RX_VK_RT_SCENE_LEAVE=<key>,...`, `RX_VK_RT_SCENE_CTL=<file>`, `RX_VK_RT_SCENE_WHO=x,y;...` | the n largest instances of the top level and the n largest above the camera told every 600 frames with the passes that drew them; a test that leaves named geometries out, and the sun probes: what the mask part's sun ray meets at points of the picture; the live file's `leave=<key>,mesh,nobox,class:<mask>,...` / `leave=` / `who=`: see [Big geometry](#big-geometry-rx_vk_rt_scene_big) |
 | <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |

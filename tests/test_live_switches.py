@@ -6,7 +6,8 @@ menu_setting_set, gpu/vk/vk_menu.cpp) are cut out and run against stub counters:
 variable's reading before it was live: RX_VK_OCC_QUERIES on unless set to 0); an
 ask is taken at the next frame, after the time since the last one is logged, its first half second left out; an ask for the
 value a switch has changes nothing and still ends that time, as a mark (live.mark) does; one too short is said to be. The
-lines are read back with longshot_ctl's own pattern. longshot_ctl.ab runs against a fake bridge: the order of its asks, the
+lines are read back with longshot_ctl's own pattern. Bridge.request keeps the events before its reply only when asked
+(kept), and needs no kept to run. longshot_ctl.ab runs against a fake bridge: the order of its asks, the
 halves it keeps, the medians and the spread, a half the scene changed in. ab --restart runs against fake games, started
 as start_session starts one: A B then B A, each launch's value, environment and run folder, its second mark counted, each
 one stopped through its owner (Session.stop), also when its measuring failed. The rest is checked in the source.
@@ -179,6 +180,31 @@ class FakeBridge:
 
     def line(self, timeout):
         raise AssertionError("ab waited for a line it had")
+
+
+def check_request_keeps():
+    """Bridge.request: the events that come before its reply go to kept when it is a list (ab's log and state lines), are
+    dropped when it is None, and a Bridge made without its __init__ (the checks' fakes) has none to keep them in"""
+    class Lines(longshot_ctl.Bridge):
+        def __init__(self, kept="none"):
+            self.next_id, self.pending, self.sock = 0, b"", None
+            if kept != "none":
+                self.kept = kept
+            self.lines = [{"event": "log", "line": "vk: live: a"}, {"event": "state", "frame": 7}, "reply"]
+
+        def send(self, obj):
+            self.sent = obj
+
+        def line(self, timeout):
+            msg = self.lines.pop(0)
+            return {"id": self.sent["id"], "ok": True} if msg == "reply" else msg
+
+    kept = []
+    assert Lines(kept).request("status")["ok"]
+    assert kept == [{"event": "log", "line": "vk: live: a"}, {"event": "state", "frame": 7}], kept
+    b = Lines(None)
+    assert b.request("status")["ok"] and b.kept is None
+    assert Lines().request("status")["ok"]
 
 
 def run_ab(bridge, rounds=3, every=10):
@@ -407,6 +433,7 @@ def main():
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     check_source()
+    check_request_keeps()
     check_ab()
     check_restart()
     with tempfile.TemporaryDirectory(prefix="live-switches-") as tmp:

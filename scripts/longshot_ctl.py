@@ -207,9 +207,10 @@ class Bridge:
             time.sleep(0.002)
 
     def request(self, cmd, timeout=None, reply_timeout=None, **args):
-        """The reply to one request (events that come meanwhile are dropped). Without a timeout the bridge's own default
-        holds (for an input: 30 s plus its frames at 10 fps, so a long one can take hours): the client then waits as
-        long as the bridge can (an hour at most), unless the connection ends"""
+        """The reply to one request (events that come meanwhile are dropped, or kept in self.kept when it is a list: ab's
+        log lines). Without a timeout the bridge's own default holds (for an input: 30 s plus its frames at 10 fps, so a
+        long one can take hours): the client then waits as long as the bridge can (an hour at most), unless the
+        connection ends"""
         session = getattr(self, "session", None)
         if session:
             args = session.prepare(cmd, args)
@@ -239,8 +240,9 @@ class Bridge:
                 if session and msg.get("ok"):
                     session.record(cmd, msg)
                 return msg
-            if self.kept is not None and "event" in msg:
-                self.kept.append(msg)
+            kept = getattr(self, "kept", None)   # (as session: a Bridge made without __init__ has none)
+            if kept is not None and "event" in msg:
+                kept.append(msg)
 
 
 def plain_text(text):

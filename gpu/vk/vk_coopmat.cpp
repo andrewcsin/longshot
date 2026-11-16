@@ -348,7 +348,8 @@ namespace {
 // group's last FMA (K 7 and 15: the one a conversion would be folded into): 3 * 683 + 2^-8 * (+-2^-8) = 2049 +- 2^-16 (f32: 2049,
 // a tie between 2048 and 2050), 48 * 1365 + 2^-8 * (+-2^-8) = 65520 +- 2^-16 (a tie between 65504 and infinity). A driver that
 // rounds such a sum to f16 once, folding the conversion into the FMA, gives the other neighbour for 2049 + 2^-16 and 65520 -
-// 2^-16, and the loop is kept.
+// 2^-16, and the loop is kept. (The test module has none of the game programs' float-control execution modes: it stands for
+// them while those leave f16 denormals alone, profile support_fp16_denorm_* unset, as now.)
 constexpr uint32_t kSoftwareTestLanes = 32 * 256;
 
 /// lane gid (workgroup * 32 + lane): D of words [8 gid, 8 gid + 8) (A 4, B 2, C 2) through the form's function, to words
@@ -357,8 +358,10 @@ std::vector<uint32_t> software_test_shader(Shader::Backend::SPIRV::SoftwareMmaFo
     using namespace Sirit;
     using Shader::Backend::SPIRV::DefineSoftwareMma;
     Module m{0x00010600};
+    // (f16 only in the form that converts to it: the others run where the device has no f16 shaders)
+    const bool f16 = form == Shader::Backend::SPIRV::SoftwareMmaForm::UnrolledF16;
     m.AddCapability(spv::Capability::Shader);
-    m.AddCapability(spv::Capability::Float16);
+    if (f16) m.AddCapability(spv::Capability::Float16);
     m.AddCapability(spv::Capability::GroupNonUniform);
     m.AddCapability(spv::Capability::GroupNonUniformShuffle);
     if (quad) m.AddCapability(spv::Capability::GroupNonUniformQuad);
@@ -366,7 +369,7 @@ std::vector<uint32_t> software_test_shader(Shader::Backend::SPIRV::SoftwareMmaFo
     const Id void_t = m.TypeVoid(), u32 = m.TypeUInt(32), f32 = m.TypeFloat(32);
     const Id uvec3 = m.TypeVector(u32, 3);
     const Shader::Backend::SPIRV::SoftwareMmaTypes types{u32, m.TypeVector(u32, 2), m.TypeVector(u32, 4), f32, m.TypeVector(f32, 2),
-                                                         m.TypeFloat(16), m.TypeBool()};
+                                                         f16 ? m.TypeFloat(16) : Id{}, m.TypeBool()};
     const Id runtime = m.TypeRuntimeArray(u32);
     m.Decorate(runtime, spv::Decoration::ArrayStride, 4U);
     const Id block = m.TypeStruct(runtime);
@@ -430,9 +433,13 @@ std::vector<uint32_t> software_test_input() {
     return data;
 }
 
-/// The two forms' words the same (any NaN is a NaN), false when the device could not run one
+constexpr size_t kSoftwareFormDidNotRun = ~size_t(0);
+
+/// The two forms' words the same (any NaN is a NaN). *differ: the words that are not, or kSoftwareFormDidNotRun when the device
+/// could not run the form (false then too)
 bool software_forms_agree(Shader::Backend::SPIRV::SoftwareMmaForm form, bool quad, const std::vector<uint32_t>& loop, size_t* differ) {
     std::vector<uint32_t> data = software_test_input();
+    *differ = kSoftwareFormDidNotRun;
     if (!run_shader(software_test_shader(form, quad), data, kSoftwareTestLanes / 32, "software matrix test")) return false;
     const auto nan_as_one = [](uint32_t h) { return (h & 0x7c00) == 0x7c00 && (h & 0x3ff) ? 0x7e00u : h; };
     *differ = 0;
@@ -457,12 +464,14 @@ void choose_software_form() {
         logf("vk: software matrix multiplies looped (%s)", env ? "RX_VK_MMA_UNROLL=0" : "not RADV, RX_VK_MMA_UNROLL=1 tries the unrolled form");
         return;
     }
-    // (A through quad broadcasts where compute stages have quad operations; shuffles to the same lanes otherwise)
+    // (A through quad broadcasts where every stage has quad operations, as the translator may emit the function in any stage that
+    // has subgroup operations; shuffles to the same lanes otherwise)
     VkPhysicalDeviceSubgroupProperties sg{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
     VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
     p2.pNext = &sg;
     vkGetPhysicalDeviceProperties2(dev.physical, &p2);
-    const bool quad = (sg.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) && (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT);
+    const bool quad = (sg.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) && (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+                      sg.quadOperationsInAllStages;
     std::vector<uint32_t> loop = software_test_input();
     if (!run_shader(software_test_shader(SoftwareMmaForm::Loop, false), loop, kSoftwareTestLanes / 32, "software matrix test")) {
         logf("vk: software matrix multiplies looped (the loop's test did not run)");
@@ -471,6 +480,11 @@ void choose_software_form() {
     size_t differ = 0;
     for (const SoftwareMmaForm form : {SoftwareMmaForm::UnrolledF16, SoftwareMmaForm::Unrolled}) {
         const char* name = form == SoftwareMmaForm::UnrolledF16 ? "unrolled, f16 rounding by conversion" : "unrolled, f16 rounding in integers";
+        // (the f16 form's conversions need f16 shaders: RADV gives Polaris, RX 400/500, none)
+        if (form == SoftwareMmaForm::UnrolledF16 && !dev.vk12.shaderFloat16) {
+            logf("vk: software matrix multiplies: %s not tried (the GPU has no f16 shaders)", name);
+            continue;
+        }
         if (software_forms_agree(form, quad, loop, &differ)) {
             spirv::mma_software_form = (uint32_t)form;
             spirv::mma_software_quad = quad;
@@ -478,7 +492,11 @@ void choose_software_form() {
                  quad ? ", A through quad broadcasts" : "", kSoftwareTestLanes);
             return;
         }
-        logf("vk: software matrix multiplies: %s gave %zu of %u words other than the loop's: not used", name, differ, 2 * kSoftwareTestLanes);
+        if (differ == kSoftwareFormDidNotRun)
+            logf("vk: software matrix multiplies: %s: its test did not run: not used", name);
+        else
+            logf("vk: software matrix multiplies: %s gave %zu of %u words other than the loop's: not used", name, differ,
+                 2 * kSoftwareTestLanes);
     }
     logf("vk: software matrix multiplies looped");
 }

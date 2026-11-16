@@ -9,13 +9,16 @@
 // - Loop: Lichii's (zortos293/Lichii, emit_spirv_tensor.cpp, GPL-3.0). The 8 steps (4 K-pairs in each half of K) in a loop the
 //   driver is asked not to unroll; A and B from other lanes through shuffles, the f16 rounding in integer operations.
 // - Unrolled: the steps written out (in a loop that runs once: see below). A lane's rows of A are in its own quad (lanes 4g..4g+3), so A comes through quad broadcasts
-//   (DPP on AMD, not the LDS crossbar a shuffle takes), and every lane index is a constant. The rounding to f16 is either the same
+//   (DPP on AMD, not the LDS crossbar a shuffle takes), and A's lane indices are constants (B's are still the lane's
+//   warp_base + col_base + c). The rounding to f16 is either the same
 //   integer operations or the GPU's own f32 -> f16 -> f32 conversion (round to nearest even, f16 subnormals kept). A conversion
 //   applied to an FMA's result may be folded into it by the driver (RADV: v_fma_mixlo_f16), which rounds the exact sum once
 //   instead of rounding it to f32 first: a tie in f32 then goes the other way (1 word in about 17,000 of random data). The value
 //   is passed through a shuffle with lane xor 0 (the same lane) before the conversion, which keeps them apart; RADV folds that
 //   shuffle into the conversion as a DPP identity, so it costs nothing. vk_coopmat.cpp runs both forms on the device and uses the
-//   unrolled one only where its words are the loop's.
+//   unrolled one only where its words are the loop's. The shuffle keeps them apart only while the driver keeps a shuffle by
+//   xor 0: one that folds it away rounds once again, and the tie inputs then make the self-test keep the loop (slower, said
+//   only in the log).
 //
 // On the Steam Deck (RADV), one multiply a lane over a 1280x800 dispatch: 0.469 ms looped, 0.363 ms unrolled with the integer
 // rounding, 0.177 ms unrolled with the conversion (a fully fused conversion, not the same words, 0.153 ms). OoT's gameplay network
@@ -82,18 +85,15 @@ inline Sirit::Id DefineSoftwareMma(Sirit::Module& m, const SoftwareMmaTypes& t, 
     const Id matrix_c = m.OpFunctionParameter(t.u32x2);
     m.AddLabel();
     const bool loop = form == SoftwareMmaForm::Loop;
-    // (a function's variables come first in its first block)
-    Id counter{}, result{};
+    // (a function's variables come first in its first block; the counter first in either form, as in Lichii's)
+    const Id counter = m.AddLocalVariable(m.TypePointer(spv::StorageClass::Function, u32ty), spv::StorageClass::Function);
+    Id result{};
     std::array<Id, 4> accumulators{};
-    if (!loop) {
-        counter = m.AddLocalVariable(m.TypePointer(spv::StorageClass::Function, u32ty), spv::StorageClass::Function);
+    if (!loop)
         result = m.AddLocalVariable(m.TypePointer(spv::StorageClass::Function, t.u32x2), spv::StorageClass::Function);
-    }
-    if (loop) {
-        counter = m.AddLocalVariable(m.TypePointer(spv::StorageClass::Function, u32ty), spv::StorageClass::Function);
+    else
         for (auto& acc : accumulators)
             acc = m.AddLocalVariable(m.TypePointer(spv::StorageClass::Function, f32ty), spv::StorageClass::Function);
-    }
     std::array<Id, 8> inputs;
     for (uint32_t i = 0; i < 4; ++i) inputs[i] = m.OpCompositeExtract(u32ty, matrix_a, i);
     for (uint32_t i = 0; i < 2; ++i) {

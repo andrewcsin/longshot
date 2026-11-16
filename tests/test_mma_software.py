@@ -19,7 +19,11 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from srccut import block, between
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{spirv_headers}", "--spirv-val", "{spirv_val}"]
 # (spirv-val: SPIRV-Tools comes with the Linux runner's packages, not on Windows)
@@ -30,20 +34,6 @@ VK = ROOT / "gpu/vk"
 SPIRV_DIR = VK / "eden/shader_recompiler/backend/spirv"
 DRIVER_IDS = {"VK_DRIVER_ID_AMD_PROPRIETARY": 1, "VK_DRIVER_ID_MESA_RADV": 3, "VK_DRIVER_ID_NVIDIA_PROPRIETARY": 4,
               "VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA": 6}   # (as the Vulkan headers number them)
-
-
-def block(text, marker, start=0):
-    start = text.index(marker, start)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
-
-
-def between(text, first, last):
-    return text[text.index(first):text.index(last)]
 
 
 def compile_and_run(cxx, source, extra, folder, name, *args):

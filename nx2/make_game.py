@@ -2630,6 +2630,10 @@ def parse_args():
     p.add_argument("--romfs-from", default=os.environ.get("LONGSHOT_ROMFS_FROM") or None, metavar="FOLDER",
                    help="with --nup: another game folder unpacked from the same .nup, whose game files this build hard-links instead of "
                         "reading the .nup again (LONGSHOT_ROMFS_FROM: a launcher sets it; a builder that does not know it unpacks)")
+    p.add_argument("--user", metavar="FOLDER",
+                   help="the user folder the game is started with (the launcher's, the game's own --user): mods.json there says "
+                        "which mods' ExeFS patches go in and in which order. Not given: where the game last read its list "
+                        "(the game folder's modcache/mods_json.txt), else mods.json in the game folder")
     p.add_argument("--no-prepare-shaders", action="store_true",
                    help="leave the shaders' preparation to the game's first start (the builder's \"Prepare shaders now\" unticked)")
     p.add_argument("--compile-shaders", choices=tuple(COMPILE_LEVELS),
@@ -3033,7 +3037,7 @@ def main(a=None):
     # (hookshot) the mods' ExeFS patches (nx2/exefs_patches.py): the lift writes them into main before it translates it, so they
     # are part of its key; none (no mods, or none with ExeFS patches for this version): the lift and its key as without mods
     import exefs_patches
-    patch_files = exefs_patches.collect(exefs, out)
+    patch_files = exefs_patches.collect(exefs, out, user=getattr(a, "user", None))   # (mods.json: exefs_patches.list_file)
     patches_json = os.path.join(work, "exefs_patches.json")
     if any(f["kind"] in ("code", "data") for f in patch_files):
         with open(patches_json, "w", encoding="utf-8") as f:

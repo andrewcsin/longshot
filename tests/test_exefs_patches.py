@@ -3,7 +3,9 @@
 - IPS, IPS32 (runs too) and IPSwitch .pchtxt parse to the same writes, offsets less the NSO header, a pchtxt's
   offset_shift, @enabled / @disabled and @stop kept; a cut-short file is refused;
 - a file is the game's by its build id (an IPS file's name, a pchtxt's @nsobid, trailing zeros left out or not);
-- the mods are host/mods.c's: '-' and '_' folders left out, longshot_mods.txt's order and switches, the rest by name;
+- the mods are host/mods.c's: '-' and '_' folders left out, mods.json's order and switches, the rest by name (a file that
+  is not a list names nothing; longshot_mods.txt, the list of builds before, only while there is no mods.json; where the
+  file is and the texts it takes: tests/test_mods_list.py, against the game's own reader);
 - a synthetic main: code and data writes kept, bytes equal to main's dropped, writes into an explicit-addend relocation's
   word dropped (the dynamic linker writes over them), into a lazily bound pointer, the linker's tables or past the
   image refused;
@@ -85,11 +87,27 @@ def main():
         open(os.path.join(mods, "b-mod/exefs", "x.pchtxt"), "w").write("@nsobid-%s\n@enabled\n00000100 01020304\n" % BID)
         found = ep.find_mods(mods)
         need([n for n, _ in found] == ["a-mod", "b-mod", "deep/contents/0400486024DEC000/c-mod"], "mods found: %r" % found)
-        state = os.path.join(tmp, "longshot_mods.txt")
-        open(state, "w").write("# x\non b-mod\noff a-mod\non gone\n")
-        order = ep.ordered(found, state)
-        need([(n, on) for n, _, on in order] == [("b-mod", True), ("a-mod", False), ("deep/contents/0400486024DEC000/c-mod", True)],
-             "the order and switches of longshot_mods.txt: %r" % order)
+        state, old = os.path.join(tmp, "mods.json"), os.path.join(tmp, "longshot_mods.txt")
+        by_name = [("a-mod", True), ("b-mod", True), ("deep/contents/0400486024DEC000/c-mod", True)]
+        need([(n, on) for n, _, on in ep.ordered(found, state, old)] == by_name, "no list: the mods by name, on")
+        open(old, "w").write("# x\non b-mod\noff a-mod\non gone\n")
+        want = [("b-mod", True), ("a-mod", False), ("deep/contents/0400486024DEC000/c-mod", True)]
+        order = ep.ordered(found, state, old)
+        need([(n, on) for n, _, on in order] == want, "the order and switches of longshot_mods.txt, with no mods.json: %r" % order)
+        need(not os.path.exists(state), "the build wrote mods.json")
+        json.dump({"profile": "x", "mods": [{"id": "local/deep/contents/0400486024DEC000/c-mod", "enabled": False, "version": "1.0"},
+                                            {"id": "local/gone", "enabled": True}, {"id": "owner/b-mod", "enabled": False},
+                                            {"id": "local/b-mod"}, {"id": "local/b-mod", "enabled": False}]}, open(state, "w"))
+        order = ep.ordered(found, state, old)
+        need([(n, on) for n, _, on in order] == [("deep/contents/0400486024DEC000/c-mod", False), ("b-mod", True), ("a-mod", True)],
+             "the order and switches of mods.json (the old file no longer read): %r" % order)
+        said = []
+        open(state, "w").write('{"mods": [{"id": "local/b-mod", "enabled": "no"}]}')
+        need([(n, on) for n, _, on in ep.ordered(found, state, old, said.append)] == by_name and len(said) == 1 and state in said[0],
+             "a mods.json that is not a list: every mod on, by name, and said: %r" % said)
+        need(ep.list_file(tmp, None, {}) == state and ep.list_file(tmp, "u", {}) == os.path.join(tmp, "u", "mods.json")
+             and ep.list_file(tmp, "u", {"HOS_OPTIONS_FILE": os.path.join(tmp, "own", "x.ini")}) == os.path.join(tmp, "own", "mods.json"),
+             "where mods.json is: the game folder, the user folder the build is given, beside HOS_OPTIONS_FILE")
         need(ep.patch_files(dict(found)["a-mod"]) == [BID.upper() + ".ips"], "patch files: only .ips and .pchtxt")
 
         # (applying: a-mod and b-mod both write main+0x100: the later in the list wins; b-mod writes a cave after .text)

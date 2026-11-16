@@ -1511,6 +1511,11 @@ static volatile LONG slot_used[HOS_TLS_SLOTS];
    The key, the wrapper entry 0x834a2e50 and its +0xb0/+0xb8 fields are this build's addresses: another build
    matches nothing, core_tls_slot stays -1 and core_tls_alias_now() returns 1, so the code is inert. */
 static volatile int core_tls_slot = -1;
+/* vc_sync_tls writes the slot on the scheduler's thread; allocation and freeing run on the game's. A free clears the
+   slot before it is published as reusable, and a write keeps the validated slot it checked, so neither a freed slot
+   nor a negative index is written. vc_lock is the outer lock (vc_sync_tls runs under it); nothing takes this one
+   while holding another. */
+static SRWLOCK tls_slot_lock = SRWLOCK_INIT;
 static int core_tls_alias_now(void) {
     if (core_tls_slot < 0) return 1;
     void *dp = hos_guest_range(0x84e9f668ULL, 8);
@@ -1527,7 +1532,11 @@ HLE(_ZN2nn2os15AllocateTlsSlotEPNS0_7TlsSlotEPFvmE) {
     for (int i = 0; i < HOS_TLS_SLOTS; i++) {
         if (!InterlockedCompareExchange(&slot_used[i], 1, 0)) {
             G32(ARG(0)) = (uint32_t)i;
-            if (ARG(0) == 0x84e9f7acULL) core_tls_slot = i;
+            if (ARG(0) == 0x84e9f7acULL) {
+                AcquireSRWLockExclusive(&tls_slot_lock);
+                core_tls_slot = i;   /* (in use before the scheduler can see it) */
+                ReleaseSRWLockExclusive(&tls_slot_lock);
+            }
             RET(0);
             return;
         }
@@ -1537,8 +1546,10 @@ HLE(_ZN2nn2os15AllocateTlsSlotEPNS0_7TlsSlotEPFvmE) {
 
 HLE(_ZN2nn2os11FreeTlsSlotENS0_7TlsSlotE) {
     if ((uint32_t)ARG(0) < HOS_TLS_SLOTS) {
+        AcquireSRWLockExclusive(&tls_slot_lock);
+        if ((int)(uint32_t)ARG(0) == core_tls_slot) core_tls_slot = -1;   /* (before the slot can be allocated again) */
         slot_used[(uint32_t)ARG(0)] = 0;
-        if ((int)(uint32_t)ARG(0) == core_tls_slot) core_tls_slot = -1;
+        ReleaseSRWLockExclusive(&tls_slot_lock);
     }
 }
 HLE(_ZN2nn2os11GetTlsValueENS0_7TlsSlotE) { RET((uint32_t)ARG(0) < HOS_TLS_SLOTS ? cur->tls_slots[(uint32_t)ARG(0)] : 0); }
@@ -1845,15 +1856,19 @@ static int vc_free_for(HosThread *t) {
 static void vc_sync_tls(HosThread *t, int c) {
     const uint32_t mask = vc_mask(t);
     uint32_t wm = 0;
-    if (hos_thread_wrapper_mask(t, &wm) && core_tls_slot >= 0 && core_tls_slot < HOS_TLS_SLOTS &&
-        !core_tls_alias_now()) {
-        if (mask == 0 || (mask & (mask - 1)) == 0)
-            t->tls_slots[core_tls_slot] = (uint64_t)c + 1;
-        else
-            t->tls_slots[core_tls_slot] = 0;
-    }
+    if (!hos_thread_wrapper_mask(t, &wm)) return;
+    AcquireSRWLockExclusive(&tls_slot_lock);
+    const int slot = core_tls_slot;   /* (validated, then held: a free clears it under this lock) */
+    if (slot >= 0 && slot < HOS_TLS_SLOTS && !core_tls_alias_now())
+        t->tls_slots[slot] = mask == 0 || (mask & (mask - 1)) == 0 ? (uint64_t)c + 1 : 0;
+    ReleaseSRWLockExclusive(&tls_slot_lock);
 }
 
+/* The holder sees a request at its next checkpoint: its running context's poll (a fiber's while it runs one). */
+static void vc_wake_holder(HosThread *t) {
+    Ctx *rc = t->run_ctx;
+    __atomic_store_n(rc ? &rc->poll : &t->ctx.poll, 1, __ATOMIC_RELAXED);
+}
 /* A post-start mask change can leave the holder on a core the new mask excludes. Ask it to yield at its next
    checkpoint; the reacquisition uses the new mask. A change that keeps the same core syncs the cell now. */
 static void vc_note_mask_change(HosThread *t) {
@@ -1866,8 +1881,13 @@ static void vc_note_mask_change(HosThread *t) {
         if (t->core_mask == 0) move = (c != vc_pref_core(t));
         else if (mask == 0) move = 0;   /* (nonzero but past the vcores: pinned as before) */
         else move = !((mask >> c) & 1);
-        if (move) t->vc_kick = 2;
-        else vc_sync_tls(t, c);
+        if (move) {
+            __atomic_store_n(&t->vc_kick, 2, __ATOMIC_RELAXED);
+            t->vc_kick_at = hos_now_ns();
+            vc_wake_holder(t);
+        } else {
+            vc_sync_tls(t, c);
+        }
     }
     ReleaseSRWLockExclusive(&vc_lock);
 }
@@ -2020,12 +2040,13 @@ static void vc_acquire(HosThread *t) {
                 HosThread *h = vc_owner[k];
                 if ((m >> k & 1) && h && (!worst || h->priority > worst->priority)) worst = h;
             }
-        if (worst && !worst->vc_kick) {
-            __atomic_store_n(&worst->vc_kick, worst->priority > t->priority ? 1 : 2, __ATOMIC_RELAXED);
-            worst->vc_kick_at = hos_now_ns();
-            Ctx *rc = worst->run_ctx;   /* (a fiber's context while it runs one) */
-            __atomic_store_n(rc ? &rc->poll : &worst->ctx.poll, 1, __ATOMIC_RELAXED);
-            vc_st.kicks++;
+        if (worst) {
+            if (!worst->vc_kick) {
+                __atomic_store_n(&worst->vc_kick, worst->priority > t->priority ? 1 : 2, __ATOMIC_RELAXED);
+                worst->vc_kick_at = hos_now_ns();
+                vc_st.kicks++;
+            }
+            vc_wake_holder(worst);   /* (also repairs a request whose interrupt was already taken) */
         }
         SleepConditionVariableSRW(&t->vc_cv, &vc_lock, 1, 0);
         if (t->vc_held) {   /* granted by a release */

@@ -1,11 +1,14 @@
 """Mask 0 and the cached-core preference (host/hos_thread.c).
 
-The virtual-core block is compiled with a single-threaded harness; the wrapper and the TLS
-cache helpers are stubs. The checks are:
+The virtual-core block is compiled with a host-only harness; the wrapper and the TLS cell
+are stubs, and the SRW locks are real. The checks are:
 - mask 0 is no affinity: it uses every host core and prefers the core the guest cached;
 - a mask change that excludes the held core is queued, and the next checkpoint moves it;
 - every take writes the guest's TLS core cell: core + 1 for a 0/single-bit mask, 0 for a
-  multi-bit one, and a same-core mask change updates it without moving the thread.
+  multi-bit one, and a same-core mask change updates it without moving the thread;
+- a free and reallocation on another thread cannot land between the slot check and the
+  store: the store holds the slot lock, so the free waits for it;
+- a raw nonzero mask with no bit inside the virtual cores stays pinned.
 
 python -I -B tests/test_vcore_mask0.py [--cxx clang++]
 """
@@ -37,6 +40,10 @@ HARNESS = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#include <thread>
 typedef void *HANDLE;
 typedef int BOOL;
 typedef unsigned long DWORD;
@@ -51,17 +58,56 @@ enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HO
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))
 static void hos_log(const char *fmt, ...) { (void)fmt; }
 static int hos_cores(void) { return 2; }
+static volatile int hos_fps_timing;   /* (off: the frame trace's times not counted) */
+static const char *hos_profiling_dir(void) { return 0; }
+static void hos_profiling_event(const char *fmt, ...) { (void)fmt; }
 static BOOL SleepConditionVariableSRW(PCONDITION_VARIABLE cv, PSRWLOCK lk, DWORD ms, unsigned long f) {
     (void)cv, (void)lk, (void)ms, (void)f;
     return 1;
 }
 static void WakeConditionVariable(PCONDITION_VARIABLE cv) { (void)cv; }
-static void AcquireSRWLockExclusive(PSRWLOCK l) { (void)l; }
-static void ReleaseSRWLockExclusive(PSRWLOCK l) { (void)l; }
+/* (real locks: one test runs a free on another thread between the alias check and the store) */
+static void AcquireSRWLockExclusive(PSRWLOCK l) {
+    if (!l->p) l->p = new std::recursive_timed_mutex();
+    static_cast<std::recursive_timed_mutex *>(l->p)->lock();
+}
+static void ReleaseSRWLockExclusive(PSRWLOCK l) {
+    static_cast<std::recursive_timed_mutex *>(l->p)->unlock();
+}
 static int wrapper_valid, wrapper_mask;
 static int alias_now;
 static volatile int core_tls_slot = 0;
-static int core_tls_alias_now(void) { return alias_now; }
+static SRWLOCK tls_slot_lock = SRWLOCK_INIT;
+static int alias_frees;
+static std::atomic<int> alias_helper_start{0}, alias_helper_done{0}, alias_helper_blocked{0};
+static int alias_thread_arm;
+static int core_tls_alias_now(void) {
+    if (alias_thread_arm) {
+        alias_thread_arm = 0;
+        alias_helper_start.store(1);
+        for (int i = 0; i < 400 && !alias_helper_done.load() && !alias_helper_blocked.load(); i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return !(alias_helper_blocked.load() && core_tls_slot == 3);   /* (0: valid, write it) */
+    }
+    if (alias_frees) core_tls_slot = -1;   /* (a free that lands right after the check) */
+    return alias_now;
+}
+static void alias_helper(void) {
+    while (!alias_helper_start.load()) std::this_thread::yield();
+    if (!tls_slot_lock.p) tls_slot_lock.p = new std::recursive_timed_mutex();
+    auto *m = static_cast<std::recursive_timed_mutex *>(tls_slot_lock.p);
+    if (m->try_lock_for(std::chrono::milliseconds(100))) {
+        core_tls_slot = 5;   /* (free slot 3 and reallocate it as another slot) */
+        m->unlock();
+        alias_helper_done.store(1);
+    } else {
+        alias_helper_blocked.store(1);
+        m->lock();
+        core_tls_slot = 5;
+        m->unlock();
+        alias_helper_done.store(1);
+    }
+}
 static void *hos_guest_range(uint64_t a, uint64_t n) { (void)a, (void)n; return NULL; }
 @STRUCT@
 static HosThread *cur;
@@ -110,9 +156,19 @@ int main(void) {
     vc_nq = 0;
     vc_owner[0] = &t;
     cur = &t;
-    t.vc_held = 1, t.vc_kick = 0, t.vc_last = 1;
+    t.vc_held = 1, t.vc_kick = 0, t.vc_last = 1, t.ctx.poll = 0;
     vc_note_mask_change(&t);
     check(t.vc_kick == 2, "a mask change outside the held core queues a move");
+    check(t.ctx.poll == 1, "a remask sets the running context's interrupt");
+    t.vc_kick = 0;
+    t.ctx.poll = 0;
+    Ctx fiber;
+    memset(&fiber, 0, sizeof fiber);
+    t.run_ctx = &fiber;
+    vc_note_mask_change(&t);
+    check(fiber.poll == 1, "a remask sets the running fiber's interrupt");
+    t.run_ctx = NULL;
+    /* (the request is still pending: the checkpoint's fast path returns early with no kick and no waiter) */
     vc_yield(&t, 0);
     check(t.vc_held == 2, "the next checkpoint moves to the allowed core");
 
@@ -129,6 +185,31 @@ int main(void) {
     t.vc_held = 2, t.tls_slots[0] = 9;
     vc_note_mask_change(&t);
     check(t.vc_kick == 0 && t.tls_slots[0] == 2, "a same-core mask change syncs the cell");
+
+    /* a free between the alias check and the store cannot turn the slot into -1 */
+    wrapper_valid = 1, wrapper_mask = 2, alias_now = 0;
+    thread(&t, "freed", 16, 2);
+    core_tls_slot = 3;
+    t.tls_slots[3] = 0;
+    alias_frees = 1;
+    vc_sync_tls(&t, 0);
+    alias_frees = 0;
+    check(t.core_mask == 2, "a freed slot never becomes a negative index");
+    check(t.tls_slots[3] == 1, "the slot validated before the free is the one written");
+
+    /* a free and reallocation on another thread cannot land between the check and the store */
+    wrapper_valid = 1, wrapper_mask = 2, alias_now = 0;
+    thread(&t, "raced", 16, 2);
+    core_tls_slot = 3, t.tls_slots[3] = 0;
+    alias_helper_start.store(0), alias_helper_done.store(0), alias_helper_blocked.store(0);
+    std::thread helper(alias_helper);
+    alias_thread_arm = 1;
+    vc_sync_tls(&t, 0);
+    helper.join();
+    check(t.tls_slots[3] == 1, "the slot lock makes the free wait for the store");
+    check(core_tls_slot == 5, "the free and reallocation finish after the store");
+    alias_thread_arm = 0;
+    core_tls_slot = 0;
 
     /* a raw mask with no bit inside the virtual cores stays pinned, not floating */
     thread(&t, "outside", 16, 0x40);
@@ -171,8 +252,9 @@ def main():
         folder = Path(temporary)
         (folder / "fixture.cpp").write_text(fixture, encoding="utf-8")
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
-        subprocess.run([compiler, "-std=c++17", "-O1", "-w", str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
-                       timeout=120)
+        flags = ["-pthread"] if os.name != "nt" else []
+        subprocess.run([compiler, "-std=c++17", "-O1", "-w", *flags, str(folder / "fixture.cpp"), "-o", str(exe)],
+                       check=True, timeout=120)
         result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
         print(result.stdout, end="")
         if result.returncode or "ok" not in result.stdout:

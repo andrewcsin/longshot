@@ -97,7 +97,9 @@ rays. Segments recorded out of order would break that. Parallel replay is off by
 - **The sun's cascades** (depth-only D16): what casts into the picture from outside the camera's view is only drawn
   there. The same geometry at the same place is in the top level once, also within 2 cm (the rotation rounded to
   1/256, 2 cm cells and their neighbours), so a cascade's copy and the camera's do not both stand when their rounding
-  falls apart (`RX_VK_RT_NEAR_DEDUPE=0`: the exact place alone).
+  falls apart. An instance not drawn this frame (the static shadow map's, a remembered model) is also left out where
+  the frame has placed its geometry within 2 cm and a rotation within 0.05, so a card the wind turns is not in twice, as
+  captured while the area loaded and as drawn now (`RX_VK_RT_NEAR_DEDUPE=0`: the exact place alone).
 - **Late draws**: what writes the scene's depth after the top level was built and was not in the pre-pass, carried into
   the next frame's.
 - **Remembered models**: a static model the pre-pass has drawn at one place for eight frames stays in the top level as a

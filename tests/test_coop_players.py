@@ -84,9 +84,9 @@ MUTATIONS = {
     "follow-switch-ignored": ('P.follow = !follow || !env_value_off(follow);', 'P.follow = 1; (void)follow;'),
     "follow-switch-inverted": ('P.follow = !follow || !env_value_off(follow);', 'P.follow = follow && !env_value_off(follow);'),
     # the event (a third item names a host file other than oot_coop_players.c)
-    "event-bound": ("if (!P.event_hold) P.event_hold = P.sample_live && now - P.me_ms <= COOP_PLAYERS_EVENT_START_MS ? 1 : 2;", "if (!P.event_hold) P.event_hold = 1;"),
+    "event-bound": ("if (!P.event_hold) P.event_hold = P.sample_live && now - P.me_ms <= COOP_PLAYERS_EVENT_START_MS ? 1 : 2;", "if (!P.event_hold) P.event_hold = 1 + 0 * (int)now;"),
     "event-sample-live": ("P.sample_live = P.event_hold = 0;   /* (nothing is held across a stop", "P.event_hold = 0;   /* (nothing is held across a stop"),
-    "event-map": ("if (P.event_hold == 1 && (!map_now(c, map, sizeof map)[0] || strcmp(map, P.last_me.area))) P.event_hold = 2;", "(void)map;"),
+    "event-map": ("if (P.event_hold == 1 && (!map_now(c, map, sizeof map)[0] || strcmp(map, P.last_me.area))) P.event_hold = 2;", "(void)map, (void)c;"),
     "event-unknown": ("return !events ? -1 : rd64(c, events + 104) != 0;", "return !events ? 1 : rd64(c, events + 104) != 0;"),
     "event-strip": ("    if (me->flags & COOP_POS_SLOW) me->flags &= (uint8_t)~COOP_POS_EVENT;\n", ""),
     "label-body": ("const int event = body && coop_players_event(", "const int event = coop_players_event("),
@@ -95,7 +95,7 @@ MUTATIONS = {
     "event-rate": ("(me->flags & COOP_POS_EVENT) ? COOP_PLAYERS_EVENT_MS :", "0 ? COOP_PLAYERS_EVENT_MS :", "coop_players.c"),
     "event-carried-on": ("|| ((before->flags | newest->flags) & COOP_POS_EVENT))", ")", "coop_players.c"),
     "event-delay": ("} else if (!((pos.flags | r->pose[r->head].flags) & COOP_POS_EVENT)) {", "} else {", "coop_players.c"),
-    "event-run": ("if ((pos.flags & COOP_POS_EVENT) && !was_held) r->event_ms = now_ms;", "if (pos.flags & COOP_POS_EVENT) r->event_ms = now_ms;", "coop_players.c"),
+    "event-run": ("if ((pos.flags & COOP_POS_EVENT) && !was_held) r->event_ms = now_ms;", "if (pos.flags & COOP_POS_EVENT) r->event_ms = now_ms + 0 * (uint64_t)was_held;", "coop_players.c"),
 }
 
 STEPS = """# seconds what

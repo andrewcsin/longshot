@@ -122,7 +122,8 @@ rays. Segments recorded out of order would break that. Parallel replay is off by
   are read back (`0x80`, cards `0x88`). The set is let go when the map is drawn again after a loading screen (another area); a map drawn again
 in part without one (the Market, Kakariko redraw a few to a few dozen draws now and then) adds its casters to the set,
 the same caster once, and its mesh draws are not taken again (the Market kept 37 casters of 1572 before, now 1572 to 1600).
-Past 25000 casters the set starts again.
+Past 25000 casters the set starts again. A scene that draws no static map of its own (the drawbridge) keeps none: 30 frames
+after a loading screen that let casters go with no new batch, the area before's last ones are let go too.
   A caster (or a carried draw) whose vertex or index stream the game wrote since it was noted is never built from it
   unchecked: noted before the last loading screen it is let go; otherwise its indices are read first and it is let go when
   one reaches past its vertices (another area's data there made a GPU fault after a teleport).

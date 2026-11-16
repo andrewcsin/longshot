@@ -610,6 +610,8 @@ struct State {
     uint64_t gap_from = 0;    // (the camera's last scene before the latest frames with none (a loading screen; the static
                               // shadow map's draws may come in them): what was noted by then is the area before's)
     uint64_t scene_frame = 0; // (the last frame the camera's scene was drawn in)
+    uint64_t gap_at = 0;      // (the first frame after the latest frames with none)
+    uint64_t gap_stale = 0;   // (statics noted before them let go since, their streams written: another area loaded there)
     uint64_t st_mat[7]{};     // (materials: lit draws asked, known, no textures, held off, looked up, means asked, means taken)
     uint64_t st_reasons[R_COUNT]{};
     uint64_t st_cascade_left[R_COUNT]{};              // (draws of the sun's cascades left out, by reason: casters the rays lack)
@@ -2110,12 +2112,40 @@ void log_candidate(const NvnState& s, const Program& p, const DrawArgs& d, Reaso
     logf("%s", line);
 }
 
+// The static shadow map's whole set let go, its mesh draws' bottom levels and micromaps with it (another area's batch, or
+// an area that has none)
+void let_statics_go(State& S) {
+    S.statics.clear(), S.static_keys.clear(), S.statics_gone.clear();
+    std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0, S.static_added = 0;
+    for (const uint64_t key : S.static_mesh_keys) {
+        const auto it = S.meshes.find(key);
+        if (it == S.meshes.end()) continue;
+        drop_blas(S, it->second.b);
+        drop_micromap(S, it->second);
+        S.meshes.erase(it);
+    }
+    S.static_mesh_keys.clear(), S.static_mesh_nth.clear(), S.pool_reset = true;
+    S.static_mesh_asked = S.static_mesh_done = 0;
+}
+
+// Past a loading screen into an area that draws no static shadow map of its own (mask's Market walk, 11-16: the Market's
+// 1586 casters, 1528 of them let go there by their streams' writes, the 58 others kept in a scene of 206 draws a frame
+// that never drew a batch: the Market's geometry where that area stands, stray shadows), the area before's casters left.
+// Another area loaded is known by its writes: a static noted before the gap let go since (gap_stale). A pause with no
+// scene writes nothing and keeps the set; an area whose batch comes (during the loading screen or after) is past it
+constexpr uint64_t kStaticWait = 30;   // (frames after the gap for a batch to start)
+constexpr bool statics_orphaned(uint64_t frame, uint64_t gap_at, uint64_t gap_from, uint64_t static_frame, uint64_t gap_stale,
+                                uint64_t statics) {
+    return statics && gap_stale && static_frame <= gap_from && frame >= gap_at + kStaticWait;
+}
+
 void begin_frame(State& S, uint64_t frame) {
     // (what the frame before drew too late for its own top level is this frame's to place)
     if (frame == S.frame + 1) S.carried = std::move(S.late);
     else S.carried.clear();
     // (frames with no scene between: a loading screen, another area, whose models stand at the same coordinates)
-    if (frame != S.frame + 1) S.remembered.clear(), S.skin_notes.clear(), S.gap_from = S.scene_frame;
+    if (frame != S.frame + 1)
+        S.remembered.clear(), S.skin_notes.clear(), S.gap_from = S.scene_frame, S.gap_at = frame, S.gap_stale = 0;
     S.late.clear(), S.geos.clear(), S.cam_block = 0, S.cascade_blocks.clear();
     S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.mesh_pending = false, S.omm_arena_used = 0;
     S.xfb_used = 0;
@@ -2528,17 +2558,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
             std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0, S.static_added = 0;
         } else if (frame > S.static_frame + 30 && (!S.statics.empty() || !S.static_mesh_keys.empty())) {
             logf("vk: rt scene: the static shadow map is drawn again: %zu casters of the area before let go", S.statics.size());
-            S.statics.clear(), S.static_keys.clear(), S.statics_gone.clear();
-            std::memset(S.static_left, 0, sizeof S.static_left), S.static_draws = S.static_mesh = 0, S.static_added = 0;
-            for (const uint64_t key : S.static_mesh_keys) {
-                const auto it = S.meshes.find(key);
-                if (it == S.meshes.end()) continue;
-                drop_blas(S, it->second.b);
-                drop_micromap(S, it->second);
-                S.meshes.erase(it);
-            }
-            S.static_mesh_keys.clear(), S.static_mesh_nth.clear(), S.pool_reset = true;
-            S.static_mesh_asked = S.static_mesh_done = 0;
+            let_statics_go(S);
         }
         S.static_frame = frame;
         S.static_draws++;
@@ -2922,6 +2942,13 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                  S.gone_last, (unsigned long long)S.st_stale, S.statics.size() - S.statics_gone.size());
         S.gone_last = 0;
     }
+    if (statics_orphaned(S.frame, S.gap_at, S.gap_from, S.static_frame, S.gap_stale, S.statics.size() - S.statics_gone.size())) {
+        logf("vk: rt scene: no static shadow map batch %llu frames after a loading screen that wrote %llu of the area before's "
+             "casters: its %zu others let go", (unsigned long long)kStaticWait, (unsigned long long)S.gap_stale,
+             S.statics.size() - S.statics_gone.size());
+        let_statics_go(S);
+        S.gap_stale = 0;
+    }
     if (!S.statics_gone.empty()) {   // (found last frame; statics are only added after, so their places stand)
         std::sort(S.statics_gone.begin(), S.statics_gone.end());
         S.statics_gone.erase(std::unique(S.statics_gone.begin(), S.statics_gone.end()), S.statics_gone.end());
@@ -2954,7 +2981,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 bad = !read || top >= verts;
             }
             if (bad) {
-                if (at >= own + carried) S.statics_gone.push_back(at - own - carried);
+                if (at >= own + carried) S.statics_gone.push_back(at - own - carried), S.gap_stale += before_gap;
                 S.st_stale++, S.gone_last++;
                 static std::atomic<int> told{0};
                 if (told++ < 8)

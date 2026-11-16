@@ -114,6 +114,9 @@ int main() {
     CHECK("the finest base is the finest", rt_hit::pick_level(5, false, 2, 0, 1000) == 5);
     CHECK("no overflow in a big arena", rt_hit::pick_level(4, false, 2, 0xffffffffu, 0xffffffffu) == 4);
     CHECK("weights", rt_hit::weight_of(5, 4) == 4 && rt_hit::weight_of(4, 4) == 1 && rt_hit::weight_of(3, 4) == 1 && rt_hit::weight_of(5, 3) == 16);
+    // a mesh draw is churning when it was baked again on most of the last captures, and not before a window of them
+    CHECK("no verdict before a window", !rt_hit::churning(15, 15) && !rt_hit::churning(0, 0));
+    CHECK("most of a window is churn", rt_hit::churning(9, 16) && !rt_hit::churning(8, 16) && rt_hit::churning(16, 16) && !rt_hit::churning(1, 16));
     // the census's classes by mask (vk_rt.h's values)
     CHECK("classes", rt_hit::class_of(0x01) == 0 && rt_hit::class_of(0x02) == 1 && rt_hit::class_of(0x04) == 2 && rt_hit::class_of(0x88) == 3 &&
                          rt_hit::class_of(0x08) == 3 && rt_hit::class_of(0x10) == 4 && rt_hit::class_of(0x20) == 5 && rt_hit::class_of(0x40) == 6 &&

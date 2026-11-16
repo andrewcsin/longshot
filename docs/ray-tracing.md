@@ -569,7 +569,7 @@ What has bits, and at what level:
 | Instances | Bits | Level |
 |---|---|---|
 | static cut-outs (`kCutout`: the cut family of attribute 8) | per (geometry, coordinates, texture, threshold) | 5 for a draw of up to 4096 triangles while the arena is under 5/8 full, else 4 (`RX_VK_RT_ALPHA_LEVEL` set: that for all) |
-| the camera's mesh cards (`kFoliage`) and the cascades' (`kCascade`), captured or kept from a frame before | per draw, made again at each capture, kept as long as the draw is seen | `RX_VK_RT_ALPHA_MESH_LEVEL` (5; 4^5 = 1024 micro-triangles a triangle, the micromaps' own is 3 = 64), a coarser one when the arena has no room |
+| the camera's mesh cards (`kFoliage`) and the cascades' (`kCascade`), captured or kept from a frame before | per draw, kept as long as the draw is seen; at each capture the GPU hashes the cards' texture coordinates and layer (`rt_hit_uvhash.comp`) and bakes again only when they, the triangle count, the texture, the threshold or the level changed (and every 600 frames), so a still scene bakes next to nothing; a draw baked again on most captures (the records' order or the culled set changes) is "churning" and is baked at level 4 | `RX_VK_RT_ALPHA_MESH_LEVEL` (5; 4^5 = 1024 micro-triangles a triangle, the micromaps' own is 3 = 64), a coarser one when the arena has no room |
 | skinned cut-outs (hair, straps) | per draw, as the static ones: their triangles and coordinates are the model's, whatever the pose, and the bottom level is built from the draw's own index buffer | as the static ones; `RX_VK_RT_ALPHA_SKINNED=0`: whole |
 
 Not covered, whole triangles as before: terrain holes; cut-out families whose attribute 8 `cut_note` does not read (and skinned programs whose coordinates

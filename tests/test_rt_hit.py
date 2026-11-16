@@ -65,7 +65,7 @@ def main():
     need("set = 7, binding = 6" in (VK / "shaders" / "rt_refl_lookup.frag").read_text(encoding="utf-8"), "the lookup's set")
     need("kBindings = 8;" in (VK / "rt_refl_spirv.h").read_text(encoding="utf-8"), "rt_refl_spirv.h: the lookup's set has 8 bindings")
     build = (VK / "shaders" / "rt_alpha_build.sh").read_text(encoding="utf-8")
-    need(build.count("\nbuild ") == 9, "rt_alpha_build.sh builds 9 variants")
+    need(build.count("\nbuild ") == 10, "rt_alpha_build.sh builds 10 headers (9 variants and the cards\' coordinate hash)")
     for f in re.findall(r"^build \S+ (\S+) ", build, re.M):
         need((VK / "shaders" / (f + "_spv.h")).is_file(), "the header %s_spv.h is missing" % f)
         need(b"\r" not in (VK / "shaders" / (f + "_spv.h")).read_bytes(), "%s_spv.h has CRLF" % f)
@@ -97,6 +97,16 @@ def main():
     need("mp.header = 8 | m.region.level << 16" in hit, "the mesh bake is not at the range's own level")
     need("while (at == rt_hit::Arena::kNone && made > rt_hit::kMinLevel)" in hit, "a mesh draw's bits do not fall back to a coarser level when the arena is full")
     need('env_int("RX_VK_RT_ALPHA_MB", 128, 4, 1024)' in hit, "the arena's default size")
+    # a mesh draw's bits are kept: the GPU hashes the cards' coordinates and orders the bake (indirect, no groups when they are the same) or none
+    uvhash = (VK / "shaders" / "rt_hit_uvhash.comp").read_text(encoding="utf-8")
+    need("s.w[8] = 0u, s.w[9] = 1u, s.w[10] = 1u" in uvhash and "s.w[8] = groups" in uvhash, "rt_hit_uvhash.comp: the bake's groups are none when the hashes are the same, all when not")
+    need("pc.force == 0u && s.w[3] == 1u && s.w[0] == sum && s.w[1] == x && s.w[2] == n" in uvhash, "rt_hit_uvhash.comp: the comparison (hashes, corner count, forced)")
+    need("mix(0x1234567u, t)" in uvhash, "rt_hit_uvhash.comp: the hash does not take the triangle's number")
+    need("static_assert(sizeof(HashPush) == 40" in hit and "uint pad;" in uvhash and "uint force;" in uvhash, "the hash's push constants")
+    need("vkCmdDispatchIndirect(cmd, S.state, static_cast<uint64_t>(m.slot) * kStateBytes + kStateGroups * 4)" in hit, "the bake is not ordered by the hash's decision")
+    need("const bool force = frame >= m.force_at || m.view != b.alpha || m.threshold != b.threshold || m.shape != b.shape;" in hit, "what forces a bake whatever the hashes")
+    need("rt_hit::churning(m.win_baked, m.win_runs)" in hit and "std::min<uint32_t>(b.level, 4)" in hit, "the churning draws' cheaper level")
+    need("RT_HIT_UVHASH_COMP_SPV" in (VK / "shaders" / "rt_hit_uvhash_comp_spv.h").read_text(encoding="utf-8"), "the hash's header")
     includes = re.findall(r'#include "([^"]+)"', hit)
     need(includes[-1] == "vk_work.h", "vk_rt_hit.cpp: vk_work.h is not the last include")
 

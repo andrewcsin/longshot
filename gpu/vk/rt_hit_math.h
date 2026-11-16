@@ -121,6 +121,11 @@ inline uint32_t pick_level(uint32_t base, bool forced, uint32_t prims, uint32_t 
 /// What a bake of a level costs against one of the base level's (the number of micro-triangles a triangle, as a multiple), for the frame's budget of triangles
 inline uint64_t weight_of(uint32_t level, uint32_t base) { return level > base ? 1ull << (2 * (level - base)) : 1ull; }
 
+/// A mesh draw whose cards' coordinates changed (the bits were baked again) on most of its last captures: the same cards are not what the capture
+/// produces from frame to frame (culling, the order the records are written in), so there is nothing to keep, and its bits are made at a cheaper level
+constexpr uint32_t kChurnWindow = 16;   // (captures a rate is taken over)
+inline bool churning(uint32_t baked, uint32_t seen) { return seen >= kChurnWindow && baked * 2u > seen; }
+
 /// The class of a top level instance by its mask (vk_rt.h: kCascade 0x08 comes always with kCaster 0x80), for the census: 0 opaque, 1 cutout, 2 skinned,
 /// 3 cascade, 4 foliage, 5 late, 6 blocker, 7 caster, 8 any other
 inline size_t class_of(uint32_t mask) {

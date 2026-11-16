@@ -15,6 +15,7 @@ build() {
 }
 
 build rt_ao_trace.comp rt_ao_trace_rq_alpha_comp RT_AO_TRACE_RQ_ALPHA_COMP_SPV -DRAY_QUERY -DALPHA
+build rt_hit_uvhash.comp rt_hit_uvhash_comp RT_HIT_UVHASH_COMP_SPV
 build rt_gi_trace.comp rt_gi_trace_alpha_comp RT_GI_TRACE_ALPHA_COMP_SPV -DTLAS -DALPHA
 build rt_gi_trace.comp rt_gi_trace_alpha_fetch_comp RT_GI_TRACE_ALPHA_FETCH_COMP_SPV -DTLAS -DALPHA -DFETCH
 build rt_scene_debug.comp rt_scene_debug_alpha_comp RT_SCENE_DEBUG_ALPHA_COMP_SPV -DALPHA

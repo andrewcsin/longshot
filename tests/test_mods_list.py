@@ -296,6 +296,9 @@ def build_entry(built, tmp):
     kept = {name: sys.modules.get(name) for name in fakes}, ep.Main, ep.classify_file, os.environ.pop("HOS_OPTIONS_FILE", None)
     sys.modules.update(fakes)
     ep.Main, ep.classify_file = (lambda nso_main: None), (lambda main, name, raw: ("code", "", {}))
+    kept_parse = getattr(ep, "parse_file", None)   # (the overlaps' pass reads each applied file's bytes again)
+    if kept_parse is not None:
+        ep.parse_file = lambda main, name, raw: {}
     try:
         said = []
         want = [("c", True), ("a", False), ("b", True)]
@@ -319,6 +322,8 @@ def build_entry(built, tmp):
             else:
                 sys.modules[name] = module
         ep.Main, ep.classify_file = kept[1], kept[2]
+        if kept_parse is not None:
+            ep.parse_file = kept_parse
         if kept[3] is not None:
             os.environ["HOS_OPTIONS_FILE"] = kept[3]
     make = (ROOT / "nx2" / "make_game.py").read_text(encoding="utf-8")

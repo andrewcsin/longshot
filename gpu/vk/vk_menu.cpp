@@ -740,9 +740,9 @@ const char* tx_refl_rough(int v) {
     static const char* t[] = {"Low", "Medium", "High", "Max"};
     return (unsigned)v < 4 ? t[v] : t[1];
 }
+const char* tx_speed(int v) { return v ? "Real time" : "Per frame"; }
 /// Ray tracing: view's values (rt_views.h)
 const char* tx_rt_view(int v) { return rt::view_info(v).label; }
-const char* tx_speed(int v) { return v ? "Real time" : "Per frame"; }
 const char* tx_text_speed(int v) {
     static const char* t[] = {"Normal", "2x", "4x", "Instant"};
     if ((unsigned)v >= sizeof t / sizeof t[0]) return t[0];

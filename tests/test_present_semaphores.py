@@ -46,7 +46,10 @@ present_loss = present_out[present_loss_start:present_out.index('\n    present_f
 # drain, the retire under the close's locks. Without this extraction the test checks the
 # mechanics only: deleting the close's statements from the source would stay invisible.
 close_start = main.index('    dev.closing.store(true, std::memory_order_release);')
-close_end = main.index('\n    }', close_start) + len('\n    }')
+# (up to the function's own closing brace at column zero, without taking it: the close body has
+# 4-space closing braces of its own now — the patience loop — and the old 'newline + 4 spaces'
+# anchor would have stopped in the middle of them)
+close_end = main.index('\n}', close_start)
 close_seq = main[close_start:close_end]
 # (longshot) and the same for the initial chain: start() takes the close's lock and checks its
 # flag before the first create_swapchain, so a window closing during startup gets no chain.
@@ -73,6 +76,8 @@ fixture = r'''
 #include <utility>
 #include <atomic>
 #include <mutex>
+#include <chrono>
+#include <thread>
 using VkSemaphore=uint64_t; using VkImage=uint64_t; using VkSwapchainKHR=uint64_t; using VkResult=int;
 constexpr uint64_t VK_NULL_HANDLE=0;
 constexpr int VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO=1, VK_SUCCESS=0;
@@ -105,7 +110,8 @@ Reflex& rx(){return cached;}
 void reflex_swapchain_created(uint64_t sc) {cached.swapchain=sc;cached.latency=cached.frame_marked=true;cached.mode=1;}
 ''' + reset + r'''
 template<class... T> void logf(const char*,T...) {}
-void present_thread_drain() {}   // (RX_VK_PRESENT_THREAD off: nothing handed over)
+bool drain_says=true;   // (the source's present_thread_drain returns whether the presenter settled; the fixture answers)
+bool present_thread_drain() { return drain_says; }   // (RX_VK_PRESENT_THREAD off: nothing handed over)
 std::atomic<bool> presenter_surface_lost{false};   // (and nothing found lost by it)
 int vkCreateSwapchainKHR(int,const CreateInfo* ci,void*,uint64_t* out) {
     if(ci->oldSwapchain) {
@@ -350,11 +356,41 @@ int main() {
     if(!startup_guard(640,480) || !dev.swapchain)return 46;
     close_now();
     if(startup_guard(640,480) || dev.swapchain)return 47;
+    // (the round-one majors, pinned): the close only destroys when the presenter is proven idle,
+    // and it never hangs behind a present that holds the mutex. A close while the mutex is held
+    // and the drain answers false waits a bounded few seconds, then leaves the chain to the
+    // process exit — exactly what happened before this block existed — raising the flag all the
+    // same. When the way is clear again, the same close retires normally.
+    dev.closing.store(false); dev.swap_resize.store(0); idle=false; destroyed_swapchain=0;
+    if(!recreate())return 52;                       // (a chain held again for these cases)
+    std::atomic<bool> hold_go{true}, hold_has{false};
+    std::thread holder_t([&]{ std::lock_guard g(present_image_mu); hold_has=true; while(hold_go) std::this_thread::sleep_for(std::chrono::milliseconds(10)); });
+    while(!hold_has) std::this_thread::sleep_for(std::chrono::milliseconds(5));   // (the present really holds the mutex before the close tries)
+    drain_says=false;
+    auto t0=std::chrono::steady_clock::now();
+    close_now();                                    // (patience, then give up: no destroy under a present in flight)
+    auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-t0).count();
+    hold_go=false; holder_t.join();                 // (the present over)
+    if(ms<4500 || ms>7000)return 53;                // (the bounded wait, not a hung close)
+    if(!dev.swapchain || idle || destroyed_swapchain)return 54;   // (chain left to the exit, nothing destroyed)
+    if(!dev.closing.load())return 55;               // (the flag went up all the same)
+    drain_says=true;
+    close_now();                                    // (the present over: the close retires as usual)
+    if(dev.swapchain || !idle || !destroyed_swapchain)return 56;
+    // (and the drain's answer alone gates the destroy: mutex free, presenter stuck mid-present:
+    // destroying would leave it touching a chain that is gone)
+    dev.closing.store(false); idle=false; destroyed_swapchain=0;
+    if(!recreate())return 57;
+    drain_says=false;
+    close_now();
+    if(!dev.swapchain || idle || destroyed_swapchain)return 58;
+    drain_says=true;
     std::puts("PASS: per-image semaphores, retirement, query/allocation/create failures, latest-resize retry and acquire guard");
     std::puts("PASS: acquire/present/create surface loss, ordered destruction, and deferred present invalidation with handle reuse");
     std::puts("PASS: a smaller replacement blocks deferred acquire and allows the ordinary path");
     std::puts("PASS: a close retires the chain with the device idled, and no present makes a new one after");
     std::puts("PASS: the close and the startup guard run as the sources wire them (the flag and locks are the source's)");
+    std::puts("PASS: the close gives up its wait and skips the destroy when a present is still running");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='present-semaphores-') as directory:

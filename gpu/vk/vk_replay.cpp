@@ -6100,10 +6100,14 @@ void present_hand_off(uint32_t index, VkFence done) {
 }
 }  // namespace
 /// Waits until the presenter thread has made the present it was handed (none: at once). Before a swapchain is made again or destroyed,
-/// and never with dev.present_mu held (a resize must not wait on a present that waits for the window). Gives up after 5 s, said
-void present_thread_drain() {
+/// and never with dev.present_mu held (a resize must not wait on a present that waits for the window). Gives up after 5 s, said.
+/// The return is whether the presenter is idle: the close only destroys the swapchain when it is (a worker still mid-present
+/// would touch a chain being destroyed; vk_main.cpp's close leaves the chain to the process exit otherwise)
+bool present_thread_drain() {
     std::unique_lock lk(presenter.mu);
-    if (!presenter_wait_idle(lk, 5000)) logf("vk: presenter thread: its present not made in 5 s; going on without it");
+    if (presenter_wait_idle(lk, 5000)) return true;
+    logf("vk: presenter thread: its present not made in 5 s; going on without it");
+    return false;
 }
 
 

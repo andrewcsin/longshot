@@ -420,6 +420,9 @@ static const CoopFeatureRule feature_rules[] = {
     // Shared day and night (host/coop_clock.c). Off unless the maker signs 1; a player may opt out locally (coop_clock_follow).
     {COOP_RULE_CLOCK, "coop_clock", 0, 1, 0, "Shared day and night",
      "Players in the same map follow the furthest-ahead clock. A song, a bed or a cutscene's fixed hour moves everyone there. The time is saved with the game. Each player can opt out with coop_clock_follow=0."},
+    // The shared world (host/coop_world.h): bits of what is shared with everyone in the same area. Absent and 0 are off; each player may opt out locally.
+    {COOP_RULE_WORLD, "coop_world", 0, 63, 0, "Shared world",
+     "Add: 1 pots and crates broken for everyone in the area. Bits this build does not act on change nothing. Each player may opt out."},
 };
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop

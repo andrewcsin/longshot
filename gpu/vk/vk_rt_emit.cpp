@@ -308,6 +308,43 @@ void roll(State& S, uint64_t frame) {
 
 }  // namespace
 
+/// A key for a draw's mesh (its index range and position stream), 0 for a draw that is not an indexed triangle list with a position of RGB32F or RGBA16F. The first, middle and last
+/// index and the vertices they name are read into it (6 small reads), so that a buffer another mesh is written into gives another key: what a key stands for need not be read again
+/// every frame (the bounds and the islands of a static draw, the glow's falloff)
+static uint64_t mesh_key(const NvnState& s, const DrawArgs& d) {
+    if (d.mesh || !d.indexed || d.count < 3 || (d.itype != 1 && d.itype != 2) || s.nvattr < 1 || !d.ibuf) return 0;
+    const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[0]);
+    const bool half = a.fmt == NVN_FORMAT_RGBA16F;
+    if (a.fmt != NVN_FORMAT_RGB32F && !half) return 0;
+    const uint32_t stream = a.stream & 15, stride = s.vstream[stream].stride, unit = half ? 2 : 4;
+    const uint64_t vbuf = s.vbuf[stream].address;
+    if (!vbuf || !stride || a.offset + 3 * unit > stride) return 0;
+    const uint32_t isz = 1u << d.itype, count = static_cast<uint32_t>(d.count);
+    uint64_t k = rt_emit::mix_key(d.ibuf, static_cast<uint64_t>(count) << 32 | static_cast<uint32_t>(d.base_vertex), vbuf);
+    k = rt_emit::mix_key(k, a.offset | static_cast<uint64_t>(stride) << 32, static_cast<uint64_t>(a.fmt) | static_cast<uint64_t>(d.itype) << 16);
+    for (const uint32_t i : {0u, count / 2, count - 1}) {
+        uint32_t index = 0;
+        uint8_t v[12]{};
+        if (!memory_read_as_submitted(d.ibuf + static_cast<uint64_t>(i) * isz, &index, isz)) return 0;
+        if (isz == 2) index &= 0xffffu;
+        if (!memory_read_as_submitted(vbuf + static_cast<uint64_t>(static_cast<int64_t>(index) + d.base_vertex) * stride + a.offset, v, 3 * unit)) return 0;
+        uint64_t lo = 0, hi = 0;
+        std::memcpy(&lo, v, 8), std::memcpy(&hi, v + 8, 4);
+        k = rt_emit::mix_key(k, lo, hi ^ index);
+    }
+    return k ? k : 1;
+}
+
+/// A mesh's bounds in its own space (centre and radius of the sphere round the box of its vertices), by mesh_key: read once
+struct MeshBounds {
+    float centre[3], radius;
+};
+static std::mutex mesh_bounds_mu;
+static std::unordered_map<uint64_t, MeshBounds>& mesh_bounds() {
+    static auto& m = *new std::unordered_map<uint64_t, MeshBounds>;
+    return m;
+}
+
 /// The draw's bounds: the object block's matrix (3 x 4, row by row, and at 0x40 the origin the lit programs' vertex stages add after it; `add_origin`
 /// says whether it is added: the lit programs do, the bulbs' own does not) applied to the
 /// sphere around the position stream's vertices that the index range names (up to kSamples of them, evenly). false: not an indexed draw of
@@ -325,7 +362,14 @@ Bounds bounds_of(const NvnState& s, const DrawArgs& d, bool add_origin) {
     const uint32_t step = std::max<uint32_t>(1, count / kSamples);
     float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
     std::vector<std::array<float, 3>> pts;
-    for (uint32_t i = 0; i < count; i += step) {
+    const uint64_t mk = mesh_key(s, d);
+    bool cached = false;
+    if (mk) {
+        std::lock_guard lk(mesh_bounds_mu);
+        const auto hit = mesh_bounds().find(mk);
+        if (hit != mesh_bounds().end()) std::memcpy(b.centre, hit->second.centre, sizeof b.centre), b.radius = hit->second.radius, cached = true;
+    }
+    for (uint32_t i = 0; !cached && i < count; i += step) {
         uint32_t index = 0;
         if (!memory_read_as_submitted(d.ibuf + static_cast<uint64_t>(i) * isz, &index, isz)) return b;
         if (isz == 2) index &= 0xffffu;
@@ -345,9 +389,17 @@ Bounds bounds_of(const NvnState& s, const DrawArgs& d, bool add_origin) {
         }
         pts.push_back(p);
     }
-    for (int k = 0; k < 3; k++) b.centre[k] = 0.5f * (lo[k] + hi[k]);
-    for (const auto& p : pts)
-        b.radius = std::max(b.radius, std::sqrt((p[0] - b.centre[0]) * (p[0] - b.centre[0]) + (p[1] - b.centre[1]) * (p[1] - b.centre[1]) + (p[2] - b.centre[2]) * (p[2] - b.centre[2])));
+    if (!cached) {
+        for (int k = 0; k < 3; k++) b.centre[k] = 0.5f * (lo[k] + hi[k]);
+        for (const auto& p : pts)
+            b.radius = std::max(b.radius, std::sqrt((p[0] - b.centre[0]) * (p[0] - b.centre[0]) + (p[1] - b.centre[1]) * (p[1] - b.centre[1]) + (p[2] - b.centre[2]) * (p[2] - b.centre[2])));
+        if (mk) {
+            std::lock_guard lk(mesh_bounds_mu);
+            if (mesh_bounds().size() >= 8192) mesh_bounds().clear();
+            MeshBounds mb{{b.centre[0], b.centre[1], b.centre[2]}, b.radius};
+            mesh_bounds()[mk] = mb;
+        }
+    }
     const nvn_p_bind_buf& object = s.ubo[0][1];
     float block[19];
     if (!object.addr || object.size < sizeof block || !ub_read(object.addr, block, sizeof block)) return b;
@@ -427,18 +479,15 @@ LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out, unsigned accept)
 
 /// The draw's vertices in the model's space (no matrix), up to kSamples of the index range, evenly, three floats each; false: not an indexed draw with a position stream
 uint64_t geometry_key(const NvnState& s, const DrawArgs& d) {
-    if (d.mesh || !d.indexed || d.count < 3 || (d.itype != 1 && d.itype != 2) || s.nvattr < 1 || !d.ibuf) return 0;
-    const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[0]);
-    if (a.fmt != NVN_FORMAT_RGB32F && a.fmt != NVN_FORMAT_RGBA16F) return 0;
-    const uint32_t stream = a.stream & 15;
+    uint64_t k = mesh_key(s, d);
+    if (!k) return 0;
     const nvn_p_bind_buf& object = s.ubo[0][1];
     float block[19];
     if (!object.addr || object.size < sizeof block || !ub_read(object.addr, block, sizeof block)) return 0;
-    uint64_t k = rt_emit::mix_key(d.ibuf, static_cast<uint64_t>(d.count) << 32 | static_cast<uint32_t>(d.base_vertex), s.vbuf[stream].address);
-    k = rt_emit::mix_key(k, a.offset | static_cast<uint64_t>(s.vstream[stream].stride) << 32, (s.poly.front ? 1u : 0u) | static_cast<uint64_t>(d.itype) << 4);
+    k = rt_emit::mix_key(k, s.poly.front ? 1u : 0u);
     for (int i = 0; i < 19; i += 3) {
         uint32_t w[3] = {0, 0, 0};
-        std::memcpy(w, block + i, sizeof(float) * (i + 3 <= 19 ? 3 : 1));
+        std::memcpy(w, block + i, sizeof(float) * static_cast<size_t>(i + 3 <= 19 ? 3 : 1));
         k = rt_emit::mix_key(k, static_cast<uint64_t>(w[0]) << 32 | w[1], w[2]);
     }
     return k ? k : 1;
@@ -489,9 +538,26 @@ bool glow_family_of(const NvnState& s, const Program& p, const DrawArgs& d, Lit&
     const uint32_t j = static_cast<uint32_t>(jf);
     const float c[3] = {w(4 * j + 32), w(4 * j + 33), w(4 * j + 34)}, point[3] = {w(56), w(57), w(58)};
     if (!(c[0] > 0 || c[1] > 0 || c[2] > 0)) return false;
-    std::vector<float> pts;
-    if (!model_points_of(s, d, pts)) return false;
-    const float falloff = rt_emitters::glow_falloff(pts, radius, point);
+    // (the falloff is the geometry's and the words': read once for a mesh, radius and point)
+    uint64_t fk = mesh_key(s, d);
+    if (!fk) return false;
+    fk = rt_emit::mix_key(fk, static_cast<uint64_t>(std::llround(radius * 1.0e5f)), static_cast<uint64_t>(std::llround(point[0] * 1.0e4f)) * 31 + static_cast<uint64_t>(std::llround(point[1] * 1.0e4f)) * 17 +
+                                                                                   static_cast<uint64_t>(std::llround(point[2] * 1.0e4f)));
+    static std::mutex falloff_mu;
+    static auto& falloffs = *new std::unordered_map<uint64_t, float>;
+    float falloff = -2.0f;
+    {
+        std::lock_guard lk(falloff_mu);
+        const auto hit = falloffs.find(fk);
+        if (hit != falloffs.end()) falloff = hit->second;
+    }
+    if (falloff == -2.0f) {
+        std::vector<float> pts;
+        falloff = model_points_of(s, d, pts) ? rt_emitters::glow_falloff(pts, radius, point) : -1.0f;
+        std::lock_guard lk(falloff_mu);
+        if (falloffs.size() >= 8192) falloffs.clear();
+        falloffs[fk] = falloff;
+    }
     if (!(falloff > 0)) return false;
     out = {};
     for (int i = 0; i < 3; i++) out.rgb[i] = rt_emitters::glow_scale(intensity, power, radius, falloff, c[i]);

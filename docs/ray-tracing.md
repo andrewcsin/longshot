@@ -681,7 +681,7 @@ wall lanterns have spot lamps of 16.5 with that hue; the bulbs next to them show
   each has its ray, which stops short of the light by its radius plus 0.1 m (it sits inside its housing; the game's lamps keep the lamp shadows' 0.15 m).
 - **Switches.** `RX_VK_RT_EMITTERS=<0|1>` (on by default when `RX_VK_RT_LIGHTS` is on, and never without it), `RX_VK_RT_EMITTER_GAIN`,
   `RX_VK_RT_EMITTER_CUTOFF`, `RX_VK_RT_EMITTER_RANGE`, `RX_VK_RT_EMITTER_KEEP`, `RX_VK_RT_EMITTER_MAX`, `RX_VK_RT_BULB_RADIUS`, `RX_VK_RT_PANES=<0|1>` (1),
-  `RX_VK_RT_PANE_SHARE` (0.5), `RX_VK_RT_GLOW` (below), `RX_VK_RT_EMITTER_LIST=<n>`, `RX_VK_RT_SHOW_MARKS=<0|1>` (below), and `RX_VK_RT_SHOW_LAMPS=<all|game|emitters>`
+  `RX_VK_RT_PANE_SHARE` (0.5), `RX_VK_RT_GLOW` (below), `RX_VK_RT_ISLAND_GAP` (0.5), `RX_VK_RT_EMITTER_LIST=<n>`, `RX_VK_RT_SHOW_MARKS=<0|1>` (below), and `RX_VK_RT_SHOW_LAMPS=<all|game|emitters>`
   (the Lamps picture: both, the game's lamps alone, or ours alone).
 - **The log.** The new lights of an area are told, up to 256 (`vk: rt emitters: new light <n> (a bulb of program <key>) at <x y z>: drawn colour ... alpha ... (blend src
   <n> dst <n>), light colour ..., radius ... m, range ... m; the block's words 16-18 (not added) ...`), a change of area (`another area ...: <n> lights let
@@ -704,6 +704,20 @@ wall lanterns have spot lamps of 16.5 with that hue; the bulbs next to them show
 surface, bounds and light (`rt_emit_islands.h`). The door's four lattice lanterns are one batched draw of program `a1c74226a51fb7ce` (one instance under three lanterns of 80, 62 and 64
 triangles): one draw, one light for each lantern. An island of 1024 triangles or fewer; a draw of 4096 or fewer; 64 islands. A draw's islands are kept by its geometry's key (its index
 range, position stream, winding and object block), so a static draw's triangles are read once; the cache goes with the area.
+
+**Groups.** The islands of one draw whose boxes lie within `RX_VK_RT_ISLAND_GAP` (0.5 by default; 0: no grouping) times the larger one's half-diagonal of each other are ONE shape: a lantern's
+glass arrives as several flat islands (a side each, or a lattice field each), which together are one lantern. The group's surface is all its triangles' (area, area-weighted normal sum,
+centroid), its bounds the box of all of them: a group whose normals cancel (`|sum| / area < 0.6`) is closed and becomes ONE glass (a sphere at the group's centre, the group's bounds as its
+radius, the far field `L A / 4` of the whole group: the summed emission), a group that stays flat (a window of several fields in one plane) ONE pane over the group's extent. A bulb inside a
+group's bounds still merges into it. The list line of a glass or a pane says `shown=<r,g,b>` (the folded colour of its draw, before the share), `area=`, `bound=` and `islands=<n>/<m>` (the
+islands in this shape / the shapes of the draw), and the table's row for a program, the rule that refused its shapes with the first one's numbers: `refused: shape: area under the glass
+minimum (0.02 m2) 40 ...; e.g. shape: area under the glass minimum (0.02 m2): area 0.0123 m2, bounds radius 0.080 m, 8 triangles, |sum|/area 0.12, 1 islands, at x y z`.
+
+**What it costs.** For a draw seen before (the cache warm) one frame costs: the object block (19 floats, one read), the draw's mesh key (three index reads and the three vertices they name: 6 small
+reads), a table look-up, and for each of the draw's shapes the arithmetic of `make_pane` and one list update; no vertex or index range is read and no island is split. A new draw costs its
+triangles' reads and the split once (up to 4096 triangles; the status line's `islands:` line says how many were made and the time they took). The bulbs' bounds and the glow family's falloff
+are kept by the mesh key as well (they read up to 384 vertices a draw a frame before); the census (`RX_VK_RT_EMIT_CENSUS`) and the probes still read the draws they look at, on the sampled frames
+only.
 
 **What lights the glass (the lantern glass `a1c74226a51fb7ce`, the door's panes `f76f461080f8dc36`)**, read from their SPIR-V (`work/rt/research/emitters3-notebook.md`): the colour they
 store is `lit + emission`, `emission = c5[32..34] * c5[106] * c6[225] * (a rim factor of the normal and the view: (c5[73] + |N.V|^c5[72]) [* c5[74]], clamped to 1 in the glass) * (a

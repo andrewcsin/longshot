@@ -202,8 +202,8 @@ int main() {
         const float t0[3] = {0, 0, 0}, t1[3] = {0.05f, 0, 0}, t2[3] = {0, 0.05f, 0};
         tiny.surface.add(t0, t1, t2);
         tiny.surface.finish();
-        CHECK("a surface of a few square centimetres is no window", re::make_pane(tiny, t, eye, 1, e2) == re::kShape);
-        CHECK("with no surface (the draw was not an indexed triangle list), none", re::make_pane(re::PaneDraw{}, t, eye, 1, e2) == re::kShape);
+        CHECK("a surface of a few square centimetres is no window", re::make_pane(tiny, t, eye, 1, e2) == re::kShapeArea);
+        CHECK("with no surface (the draw was not an indexed triangle list), none", re::make_pane(re::PaneDraw{}, t, eye, 1, e2) == re::kShapeArea);
         re::PaneDraw far_pane = w;
         for (float& c : far_pane.surface.centre) c += 5000.0f;
         CHECK("a pane 5 km away is no place", re::make_pane(far_pane, t, eye, 1, e2) == re::kFar);
@@ -230,7 +230,7 @@ int main() {
         CHECK("at the bounds' centre, with the bounds' radius", near(e2.place[0], 0.5f) && near(e2.place[2], 0.5f) && near(e2.radius, std::sqrt(0.75f), 1e-3f) && near(e2.stop, std::sqrt(0.75f), 1e-3f) && near(e2.bound, std::sqrt(0.75f), 1e-3f));
         CHECK("its far field is kept: C R^2 = L A / 4", near(e2.colour[0] * e2.radius * e2.radius, 0.5f * 6.0f / 4.0f, 1e-3f) && e2.colour[0] < 3.14159265f * 0.5f);
         CHECK("its record says glass and its stop", near(re::gpu_light(e2).quad[1], std::sqrt(0.75f), 1e-3f) && re::gpu_light(e2).quad[2] == 3.0f && re::marker_kind(e2) == 3);
-        CHECK("the fairy's parts are no glass", re::make_pane(glass, t, eye, 0x2fd8c7ca964e5a1dull, e2) == re::kShape);
+        CHECK("the fairy's parts are no glass", re::make_pane(glass, t, eye, 0x2fd8c7ca964e5a1dull, e2) == re::kShapeFairy);
         re::PaneDraw lantern;   // (a lantern's glass of 8 cm radius: area 0.08, under a pane's minimum, over a glass's)
         lantern.rgb[0] = lantern.rgb[1] = lantern.rgb[2] = 2.0f;
         {
@@ -249,7 +249,7 @@ int main() {
         const float f0[3] = {0, 0, 0}, f1[3] = {0.2f, 0, 0}, f2[3] = {0, 0.3f, 0};
         flat_small.surface.add(f0, f1, f2);   // (a flat bit of 0.03 m2)
         flat_small.surface.finish();
-        CHECK("a flat surface under 0.04 m2 is no pane", re::make_pane(flat_small, t, eye, 1, e2) == re::kShape);
+        CHECK("a flat surface under 0.04 m2 is no pane", re::make_pane(flat_small, t, eye, 1, e2) == re::kShapeSmallPane);
     }
 
     // a game lamp near a bulb: the bulb's own light
@@ -450,6 +450,77 @@ int main() {
         for (float* rgb : {pa.rgb, pb.rgb}) rgb[0] = rgb[1] = rgb[2] = 4.0f;
         CHECK("each island is its own glass at its own bounds", re::make_pane(pa, tu, eye0, 0xa1c74226a51fb7ceull, ea) == re::kTaken && re::make_pane(pb, tu, eye0, 0xa1c74226a51fb7ceull, eb) == re::kTaken &&
               ea.kind == re::kGlass && eb.kind == re::kGlass && ea.key != eb.key && near(eb.place[0], 0.7f) && near(eb.stop, 0.12f));
+    }
+    // a lantern's glass as several flat islands (one a side) is ONE shape when they touch: a cube of 0.2 m made of six separate squares (their corners are not welded: each square has
+    // its own vertices a hair apart), a window of two fields in one plane, and a lantern 0.7 m away that stays its own
+    {
+        std::vector<float> world;
+        const auto quad = [&](const float o[3], const float u[3], const float v[3]) {
+            const float p[4][3] = {{o[0], o[1], o[2]}, {o[0] + u[0], o[1] + u[1], o[2] + u[2]}, {o[0] + u[0] + v[0], o[1] + u[1] + v[1], o[2] + u[2] + v[2]}, {o[0] + v[0], o[1] + v[1], o[2] + v[2]}};
+            for (const int k : {0, 1, 2, 0, 2, 3}) world.insert(world.end(), p[k], p[k] + 3);
+        };
+        const auto cube = [&](float x, float y, float z, float h) {   // (six sides with outward counter-clockwise windings, 5 mm apart: separate islands)
+            const float g = 0.005f, s2 = 2 * h - 2 * g;
+            const float ex[3] = {s2, 0, 0}, ey[3] = {0, s2, 0}, ez[3] = {0, 0, s2}, nx[3] = {-s2, 0, 0}, nz[3] = {0, 0, -s2};
+            const float o_front[3] = {x - h + g, y - h + g, z + h}, o_back[3] = {x + h - g, y - h + g, z - h}, o_left[3] = {x - h, y - h + g, z - h + g}, o_right[3] = {x + h, y - h + g, z + h - g},
+                        o_top[3] = {x - h + g, y + h, z + h - g}, o_bottom[3] = {x - h + g, y - h, z - h + g};
+            quad(o_front, ex, ey), quad(o_back, nx, ey), quad(o_left, ez, ey), quad(o_right, nz, ey), quad(o_top, ex, nz), quad(o_bottom, ex, ez);
+        };
+        cube(0, 100, 0, 0.1f), cube(0.7f, 100, 0, 0.1f);
+        std::vector<uint32_t> of;
+        CHECK("twelve squares: twelve islands (nothing is welded)", re::split_islands(world, of) == 12);
+        const std::vector<re::PaneDraw> none = re::island_shapes(world, true, 0.0f), grouped = re::island_shapes(world, true, 0.5f);
+        CHECK("without grouping 12 shapes, with it 2: one a lantern", none.size() == 12 && grouped.size() == 2 && grouped[0].pieces == 6 && grouped[1].pieces == 6);
+        CHECK("a group's bounds are the cube's: centre and the corner's distance", near(grouped[0].bound_centre[1], 100.0f) && near(grouped[0].bound_radius, 0.1f * std::sqrt(3.0f), 2e-2f) &&
+              near(grouped[1].bound_centre[0], 0.7f, 2e-2f) && grouped[0].surface.tris == 12);
+        const float norm = std::sqrt(grouped[0].surface.sum[0] * grouped[0].surface.sum[0] + grouped[0].surface.sum[1] * grouped[0].surface.sum[1] + grouped[0].surface.sum[2] * grouped[0].surface.sum[2]);
+        CHECK("its normals cancel: closed", norm / grouped[0].surface.area < 0.05f && grouped[0].surface.area > 0.2f);
+        re::Tuning tu;
+        tu.on = true;
+        const float eye0[3] = {0, 100, 5};
+        re::PaneDraw pg = grouped[0];
+        pg.rgb[0] = pg.rgb[1] = pg.rgb[2] = 4.0f;
+        re::Emitter eg;
+        CHECK("the group is ONE glass light at the group's centre with its bounds", re::make_pane(pg, tu, eye0, 1, eg) == re::kTaken && eg.kind == re::kGlass && eg.pieces == 6 && near(eg.place[1], 100.0f) &&
+              near(eg.stop, pg.bound_radius));
+        // a window of two fields in one plane: one pane over the group's extent
+        world.clear();
+        const float o1[3] = {0, 100, 0}, o2[3] = {0.62f, 100, 0}, ux[3] = {0.6f, 0, 0}, vy[3] = {0, 0.5f, 0};
+        quad(o1, ux, vy), quad(o2, ux, vy);
+        const std::vector<re::PaneDraw> win = re::island_shapes(world, true, 0.5f);
+        re::Emitter ew;
+        re::PaneDraw pw = win.empty() ? re::PaneDraw{} : win[0];
+        pw.rgb[0] = pw.rgb[1] = pw.rgb[2] = 4.0f;
+        CHECK("two fields of a window are one pane over both", win.size() == 1 && win[0].pieces == 2 && near(win[0].surface.area, 0.6f, 1e-3f) && re::make_pane(pw, tu, eye0, 1, ew) == re::kTaken && ew.flat &&
+              ew.kind == re::kPane && near(ew.place[0], 0.61f, 2e-2f));
+        // far islands are not grouped
+        world.clear();
+        quad(o1, ux, vy);
+        const float far_o[3] = {5, 100, 0};
+        quad(far_o, ux, vy);
+        CHECK("islands 5 m apart stay two", re::island_shapes(world, true, 0.5f).size() == 2);
+        // the reasons a shape is refused
+        re::PaneDraw big = pw;
+        big.surface.area = 500.0f;
+        re::Emitter er;
+        CHECK("an area over 400 m2", re::make_pane(big, tu, eye0, 1, er) == re::kShapeLarge);
+        big = pw;
+        big.surface.tris = 2000;
+        CHECK("over 1024 triangles", re::make_pane(big, tu, eye0, 1, er) == re::kShapeTris);
+        re::ProgramTable tab;
+        tab.add(0xa1ull, "glow", re::kShapeArea);
+        tab.add(0xa1ull, "glow", re::kShapeArea);
+        tab.example(0xa1ull, re::kShapeArea, "area 0.0123 m2, bounds radius 0.080 m");
+        tab.example(0xa1ull, re::kShapeLarge, "ignored: one example a program");
+        const std::string line = re::format_program(tab.rows()[0]);
+        CHECK("the table's row names the rule and one example", line.find("shape: area under the glass minimum (0.02 m2) 2") != std::string::npos &&
+              line.find("; e.g. shape: area under the glass minimum (0.02 m2): area 0.0123 m2, bounds radius 0.080 m") != std::string::npos && line.find("ignored") == std::string::npos);
+        re::Row row;
+        row.e.kind = re::kGlass, row.e.shown[0] = 2.5f, row.e.pieces = 6, row.e.groups = 4;
+        CHECK("a light's line has its folded colour and islands", re::format_light(1, row).find("shown=2.5,0,0 islands=6/4") != std::string::npos);
+        CHECK("RX_VK_RT_ISLAND_GAP", near(re::tuning_from(true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr).island_gap, 0.5f) &&
+              near(re::tuning_from(true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, "1.5").island_gap, 1.5f) &&
+              re::tuning_from(true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, "0").island_gap == 0.0f);
     }
     // the marks of the Lamps picture
     {

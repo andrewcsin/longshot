@@ -31,6 +31,7 @@ struct State {
     std::unordered_map<uint64_t, std::vector<rt_emitters::PaneDraw>> islands;   // (a draw's islands by its geometry's key: the triangles of a static draw are read once)
     rt_emitters::Rank last_rank;       // (what the last pick for the passes' list did: given, left out, with a game lamp, merged)
     uint32_t last_slots = 0;
+    uint64_t cache_hits = 0, cache_misses = 0, cache_ns = 0;   // (the islands' cache since the last status line: the misses cost their time)
 };
 std::atomic<uint32_t>& list_every() {   // (RX_VK_RT_EMITTER_LIST, or the control file's `list=`: every n-th frame the full list is told; 0 never)
     static std::atomic<uint32_t> n{rt_emitters::list_every_from(getenv("RX_VK_RT_EMITTER_LIST"))};
@@ -69,6 +70,9 @@ void tell(State& S, uint64_t frame) {
     const rt_emitters::Rank& r = S.last_rank;
     logf("vk: rt emitters: the passes' list: %u lights given of the %zu held (%u slots; %u left out for want of a slot, %u with a game lamp of their own, %u merged into a bulb or another glass)", r.given,
          S.list.size(), S.last_slots, r.left_out, r.lamped, r.merged);
+    logf("vk: rt emitters: islands: %llu draws' shapes taken from the cache, %llu made (%.2f ms in all, the vertices read once)", static_cast<unsigned long long>(S.cache_hits),
+         static_cast<unsigned long long>(S.cache_misses), static_cast<double>(S.cache_ns) / 1.0e6);
+    S.cache_hits = S.cache_misses = S.cache_ns = 0;
     for (const rt_emitters::ProgramRow& row : S.table.rows()) logf("%s", rt_emitters::format_program(row).c_str());
     if (S.table.dropped()) logf("vk: rt emitters: %llu draws of programs beyond the table's %zu rows not listed", static_cast<unsigned long long>(S.table.dropped()), rt_emitters::ProgramTable::kRows);
     S.stats = {};
@@ -95,7 +99,7 @@ void count_program(State& S, uint64_t key) {
 const rt_emitters::Tuning& tuning() {
     static const rt_emitters::Tuning t = rt_emitters::tuning_from(lights_on(), getenv("RX_VK_RT_EMITTERS"), getenv("RX_VK_RT_EMITTER_GAIN"), getenv("RX_VK_RT_EMITTER_CUTOFF"),
                                                                   getenv("RX_VK_RT_EMITTER_RANGE"), getenv("RX_VK_RT_EMITTER_KEEP"), getenv("RX_VK_RT_EMITTER_MAX"),
-                                                                  getenv("RX_VK_RT_BULB_RADIUS"), getenv("RX_VK_RT_PANE_SHARE"), getenv("RX_VK_RT_PANES"), getenv("RX_VK_RT_GLOW"));
+                                                                  getenv("RX_VK_RT_BULB_RADIUS"), getenv("RX_VK_RT_PANE_SHARE"), getenv("RX_VK_RT_PANES"), getenv("RX_VK_RT_GLOW"), getenv("RX_VK_RT_ISLAND_GAP"));
     return t;
 }
 
@@ -166,32 +170,36 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         S.table.add(p.key, "glow", rt_emitters::kPending);
         return;
     }
-    // (the draw's islands: the lanterns' glass is several lanterns in one mesh, so each island of connected triangles is its own shape)
+    // (the draw's shapes: islands of connected triangles, those that touch grouped; kept by the draw's geometry key, so a static draw's vertices are read once, not every frame)
     const uint64_t geometry = emit::geometry_key(s, d);
-    std::vector<rt_emitters::PaneDraw> shapes;
-    bool ok = geometry != 0;
-    if (ok) {
-        std::lock_guard lk(S.mu);
-        const auto hit = S.islands.find(geometry);
-        if (hit != S.islands.end()) shapes = hit->second;
-        else ok = false;
-    }
-    if (!ok && geometry) {
-        std::vector<float> world;
-        if (emit::triangles_of(s, d, true, rt_emitters::kDrawTrisMax, world)) {   // (the lit programs' vertex stages add the block's origin)
-            shapes = rt_emitters::island_shapes(world, s.poly.front == NVN_FRONT_FACE_CCW);
-            ok = true;
+    std::vector<rt_emitters::PaneDraw> built;
+    bool miss = false;
+    if (geometry) {
+        {
+            std::lock_guard lk(S.mu);
+            miss = S.islands.find(geometry) == S.islands.end();
+        }
+        if (miss) {
+            const int64_t t0 = prof_now();
+            std::vector<float> world;
+            if (emit::triangles_of(s, d, true, rt_emitters::kDrawTrisMax, world)) built = rt_emitters::island_shapes(world, s.poly.front == NVN_FRONT_FACE_CCW, tuning().island_gap);
+            const int64_t dt = prof_now() - t0;
             std::lock_guard lk(S.mu);
             if (S.islands.size() >= 512) S.islands.clear();
-            S.islands[geometry] = shapes;
+            S.islands[geometry] = built;   // (an empty list too: a draw that is not read is not read again)
+            S.cache_misses++, S.cache_ns += static_cast<uint64_t>(dt > 0 ? dt : 0);
         }
     }
     std::lock_guard lk(S.mu);
     frame_begin(S, frame);
     S.stats.pane_draws++;
     count_program(S, p.key);
-    if (!ok || shapes.empty()) return S.table.add(p.key, "glow", rt_emitters::kNoPlace), void(S.stats.verdicts[rt_emitters::kNoPlace]++);
-    for (rt_emitters::PaneDraw& pd : shapes) {
+    if (!miss) S.cache_hits++;
+    const auto found = geometry ? S.islands.find(geometry) : S.islands.end();
+    if (found == S.islands.end() || found->second.empty()) return S.table.add(p.key, "glow", rt_emitters::kNoPlace), void(S.stats.verdicts[rt_emitters::kNoPlace]++);
+    const std::vector<rt_emitters::PaneDraw>& shapes = found->second;
+    for (const rt_emitters::PaneDraw& shape : shapes) {
+        rt_emitters::PaneDraw pd = shape;
         std::memcpy(pd.rgb, lit.rgb, sizeof pd.rgb);
         pd.textured = lit.assumed_textures > 0;
         rt_emitters::Emitter e;
@@ -199,14 +207,23 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         if (verdict == rt_emitters::kDim) S.stats.dropped += S.list.drop(e.key) ? 1 : 0;   // (the draw words turned it off: by day)
         if (verdict != rt_emitters::kTaken) {
             S.table.add(p.key, "glow", verdict), S.stats.verdicts[verdict]++;
+            if (verdict >= rt_emitters::kShapeArea) {   // (the numbers of the first shape refused for a program: which rule, and how near)
+                char text[200];
+                const float nl = std::sqrt(pd.surface.sum[0] * pd.surface.sum[0] + pd.surface.sum[1] * pd.surface.sum[1] + pd.surface.sum[2] * pd.surface.sum[2]);
+                std::snprintf(text, sizeof text, "area %.4f m2, bounds radius %.3f m, %u triangles, |sum|/area %.2f, %u islands, at %.2f %.2f %.2f", static_cast<double>(pd.surface.area),
+                              static_cast<double>(pd.bound_radius), pd.surface.tris, static_cast<double>(pd.surface.area > 0 ? nl / pd.surface.area : 0.0f), pd.pieces,
+                              static_cast<double>(pd.bound_centre[0]), static_cast<double>(pd.bound_centre[1]), static_cast<double>(pd.bound_centre[2]));
+                S.table.example(p.key, verdict, text);
+            }
             continue;
         }
+        e.groups = static_cast<uint32_t>(shapes.size());
         char detail[300];
-        std::snprintf(detail, sizeof detail, "area %.2f m2, bounds radius %.3f m, %s, normal %.2f %.2f %.2f (|sum|/area %.2f), %u triangles of %zu islands, class %s/%s, colour %s",
+        std::snprintf(detail, sizeof detail, "area %.2f m2, bounds radius %.3f m, %s, normal %.2f %.2f %.2f (|sum|/area %.2f), %u triangles of %u islands in %zu shapes, class %s/%s, colour %s",
                       static_cast<double>(e.area), static_cast<double>(pd.bound_radius), e.kind == rt_emitters::kGlass ? "a glass" : e.flat ? "a pane" : "closed", static_cast<double>(e.normal[0]),
                       static_cast<double>(e.normal[1]), static_cast<double>(e.normal[2]),
                       static_cast<double>(std::sqrt(pd.surface.sum[0] * pd.surface.sum[0] + pd.surface.sum[1] * pd.surface.sum[1] + pd.surface.sum[2] * pd.surface.sum[2]) / pd.surface.area),
-                      pd.surface.tris, shapes.size(), lit.cls, lit.dep, lit.exact ? "exact" : "texture taken as 1");
+                      pd.surface.tris, pd.pieces, shapes.size(), lit.cls, lit.dep, lit.exact ? "exact" : "texture taken as 1");
         keep_light(S, frame, e, e.kind == rt_emitters::kGlass ? "a glass" : e.flat ? "a pane" : "a glowing object", detail);
     }
 }

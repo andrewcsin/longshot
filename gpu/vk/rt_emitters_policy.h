@@ -138,6 +138,7 @@ struct Tuning {
     float bulb_radius = 0.15f;  // RX_VK_RT_BULB_RADIUS (metres)
     float pane_share = 0.5f;    // RX_VK_RT_PANE_SHARE (the part of a pane's folded colour that is light: the texture's mean, unknown)
     bool panes = true;          // RX_VK_RT_PANES
+    float island_gap = 0.5f;    // RX_VK_RT_ISLAND_GAP: islands of a draw within this times the larger one's half-diagonal are one shape (0: none)
     uint32_t glow = kGlowSolid | kGlowView;   // RX_VK_RT_GLOW: which classes of lit programs make lights (vk_rt_emit.h lit_of)
 };
 inline float positive(const char* text, float otherwise, float low, float high) {
@@ -147,7 +148,7 @@ inline float positive(const char* text, float otherwise, float low, float high) 
 }
 /// RX_VK_RT_EMITTERS: 0 or 1; unset (null or empty): on when the lamp list is read (RX_VK_RT_LIGHTS), else off. It never works without the list
 inline Tuning tuning_from(bool lights_on, const char* on, const char* gain, const char* cutoff, const char* range, const char* keep, const char* colour_max,
-                          const char* bulb_radius, const char* pane_share = nullptr, const char* panes = nullptr, const char* glow = nullptr) {
+                          const char* bulb_radius, const char* pane_share = nullptr, const char* panes = nullptr, const char* glow = nullptr, const char* island_gap = nullptr) {
     Tuning t;
     t.on = lights_on && (on && *on ? std::atoi(on) != 0 : true);
     t.gain = positive(gain, t.gain, 0.0f, 1e4f);
@@ -159,6 +160,7 @@ inline Tuning tuning_from(bool lights_on, const char* on, const char* gain, cons
     t.pane_share = positive(pane_share, t.pane_share, 0.0f, 100.0f);
     t.panes = panes && *panes ? std::atoi(panes) != 0 : true;
     t.glow = glow_from(glow);
+    t.island_gap = positive(island_gap, t.island_gap, 0.0f, 100.0f);
     return t;
 }
 
@@ -173,9 +175,12 @@ struct BulbDraw {
     uint32_t tris = 0;
 };
 /// Why a draw gave no light (the status line counts them)
-enum Verdict : uint32_t { kTaken = 0, kNotBulb, kNoBlend, kBlendUnknown, kNotExact, kDim, kShape, kNoPlace, kFar, kHasLamp, kCapped, kPending, kVerdicts };
+enum Verdict : uint32_t { kTaken = 0, kNotBulb, kNoBlend, kBlendUnknown, kNotExact, kDim, kShape, kNoPlace, kFar, kHasLamp, kCapped, kPending, kShapeArea, kShapeLarge, kShapeTris, kShapeSmallPane,
+                          kShapeFairy, kVerdicts };
 inline const char* verdict_name(uint32_t v) {
-    static const char* names[kVerdicts] = {"taken", "not a bulb", "not blended", "blend unknown", "colour not exact", "dim", "shape", "no place", "far", "has a game lamp", "list full", "program not read yet"};
+    static const char* names[kVerdicts] = {"taken", "not a bulb", "not blended", "blend unknown", "colour not exact", "dim", "shape", "no place", "far", "has a game lamp", "list full", "program not read yet",
+                                          "shape: area under the glass minimum (0.02 m2)", "shape: area over 400 m2", "shape: over 1024 triangles in a shape", "shape: a flat surface under the pane minimum (0.04 m2)",
+                                          "shape: the fairy's"};
     return v < kVerdicts ? names[v] : "?";
 }
 /// The weight of a blend: what fraction of the colour reaches the picture; negative when the blend is not one we know
@@ -197,6 +202,7 @@ struct Emitter {
     bool flat = false;             // (a pane: an area emitter; else a sphere)
     float bound = 0;               // (a pane's or glass's bounds' radius, metres; 0: not known)
     float stop = 0;                // (metres: a shadow ray stays outside this radius round the light, its own geometry's; 0: the radius only)
+    uint32_t pieces = 1, groups = 1;   // (islands this light's shape is made of, and the shapes its draw has: for the log)
     bool textured = false;         // (the colour has a texture in it, taken as `pane_share`: a guess; a bulb's is the game's own)
     uint64_t absorbed = 0;         // (the key of the light that stands for this one: a glass whose lantern has a bulb)
     uint64_t program = 0;
@@ -304,6 +310,7 @@ struct PaneDraw {
     Surface surface;
     float bound_centre[3]{}, bound_radius = 0;   // (the draw's vertices' bounds in the world: the box's centre, the farthest vertex from it; 0: not known)
     bool textured = true;                        // (a texture channel was taken as 1 in the colour: it is the program's way, and the folded colour says so)
+    uint32_t pieces = 1;                         // (islands of the draw that are this shape: rt_emit_islands.h groups the ones that touch)
 };
 /// The programs of the fairy that follows the player (the notebook: 2fd8c7ca964e5a1d, 2e3752b6acfa862a, 47bce1c7f3afec66, 48b1b70072b315bf, in every area, radius 4 to 10
 /// cm): her light is the game's lamp of type 100, not a glass
@@ -314,10 +321,13 @@ inline bool fairy_program(uint64_t key) {
 /// area at its centroid, or why not. `eye`: the camera (null: no distance test)
 inline Verdict make_pane(const PaneDraw& d, const Tuning& t, const float* eye, uint64_t program, Emitter& out) {
     const Surface& sf = d.surface;
-    if (!(sf.area >= kGlassAreaMin) || sf.area > kPaneAreaMax || sf.tris == 0 || sf.tris > kPaneTrisMax) return kShape;
+    if (!(sf.area >= kGlassAreaMin)) return kShapeArea;
+    if (sf.area > kPaneAreaMax) return kShapeLarge;
+    if (sf.tris == 0 || sf.tris > kPaneTrisMax) return kShapeTris;
     const float nlen = std::sqrt(sf.sum[0] * sf.sum[0] + sf.sum[1] * sf.sum[1] + sf.sum[2] * sf.sum[2]);
     const bool flat = nlen / sf.area >= kFlat;
-    if (flat ? sf.area < kPaneAreaMin : fairy_program(program)) return kShape;   // (a small closed object is a lantern's glass; the fairy's parts are not)
+    if (flat && sf.area < kPaneAreaMin) return kShapeSmallPane;
+    if (!flat && fairy_program(program)) return kShapeFairy;   // (a small closed object is a lantern's glass; the fairy's parts are not)
     const float disc = std::sqrt(sf.area / (4.0f * 3.14159265f));   // (the radius of the sphere of the same area)
     const bool glass = !flat && d.bound_radius > 0.0f && d.bound_radius <= kGlassRadiusMax;
     Emitter e;
@@ -337,7 +347,7 @@ inline Verdict make_pane(const PaneDraw& d, const Tuning& t, const float* eye, u
         lmax = std::max(lmax, l[i]);
     }
     if (!(lmax >= kPaneMin) || !std::isfinite(lmax)) return kDim;
-    e.area = sf.area, e.flat = flat, e.textured = d.textured, e.bound = d.bound_radius;
+    e.area = sf.area, e.flat = flat, e.textured = d.textured, e.bound = d.bound_radius, e.pieces = d.pieces;
     for (int i = 0; i < 3; i++) e.shown[i] = d.rgb[i];
     if (flat) {
         for (int i = 0; i < 3; i++) e.normal[i] = sf.sum[i] / nlen, e.colour[i] = l[i];

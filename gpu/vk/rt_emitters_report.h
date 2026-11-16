@@ -40,14 +40,15 @@ inline std::string format_list_head(uint64_t frame, size_t held, uint32_t slots,
 /// One held light, `index` its place in the ranked list
 inline std::string format_light(uint32_t index, const Row& row) {
     const Emitter& e = row.e;
-    char b[560];
+    char b[760];
     int n = std::snprintf(b, sizeof b, "vk: rt emitters: light %u kind=%s%s prog=%016llx place=%.3f,%.3f,%.3f radius=%.3f range=%.2f colour=%.4g,%.4g,%.4g stop=%.3f src=%s gpu=%s imp=%.4g", index,
                           kind_name(e.kind), e.kind == kPane && !e.flat ? "(closed)" : "", static_cast<unsigned long long>(e.program), static_cast<double>(e.place[0]),
                           static_cast<double>(e.place[1]), static_cast<double>(e.place[2]), static_cast<double>(e.radius), static_cast<double>(e.range), static_cast<double>(e.colour[0]),
                           static_cast<double>(e.colour[1]), static_cast<double>(e.colour[2]), static_cast<double>(std::max(e.stop, e.radius)), e.textured ? "texture-share" : "game",
                           fate_name(row.fate), static_cast<double>(row.importance));
     if (n > 0 && static_cast<size_t>(n) < sizeof b && e.kind != kBulb)
-        n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " area=%.3f bound=%.3f", static_cast<double>(e.area), static_cast<double>(e.bound));
+        n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " area=%.3f bound=%.3f shown=%.4g,%.4g,%.4g islands=%u/%u", static_cast<double>(e.area), static_cast<double>(e.bound), static_cast<double>(e.shown[0]),
+                           static_cast<double>(e.shown[1]), static_cast<double>(e.shown[2]), e.pieces, e.groups);
     if (n > 0 && static_cast<size_t>(n) < sizeof b && e.kind == kPane && e.flat)
         n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " normal=%.2f,%.2f,%.2f", static_cast<double>(e.normal[0]), static_cast<double>(e.normal[1]), static_cast<double>(e.normal[2]));
     if (n > 0 && static_cast<size_t>(n) < sizeof b && e.absorbed)
@@ -60,6 +61,8 @@ struct ProgramRow {
     uint64_t key = 0;
     const char* what = "";   // ("bulb" an unlit blended draw, "glow" a lit glowing draw)
     uint64_t looked = 0, taken = 0, fresh = 0, merged = 0, refused[kVerdicts]{};
+    uint32_t example_verdict = 0;   // (the first refusal that was told with an example: what the shape was)
+    std::string example;
 };
 class ProgramTable {
 public:
@@ -71,6 +74,11 @@ public:
         r->looked++;
         if (verdict == kTaken) r->taken++, r->fresh += fresh ? 1u : 0u, r->merged += merged ? 1u : 0u;
         else if (verdict < kVerdicts) r->refused[verdict]++;
+    }
+    /// A refused draw's own numbers, kept once a program (the first refusal): the table's line tells it
+    void example(uint64_t key, uint32_t verdict, const std::string& text) {
+        for (ProgramRow& r : rows_)
+            if (r.key == key && r.example.empty()) r.example_verdict = verdict, r.example = text;
     }
     const std::vector<ProgramRow>& rows() const { return rows_; }
     uint64_t dropped() const { return dropped_; }
@@ -89,7 +97,7 @@ private:
     uint64_t dropped_ = 0;
 };
 inline std::string format_program(const ProgramRow& r) {
-    char b[600];
+    char b[900];
     int n = std::snprintf(b, sizeof b, "vk: rt emitters: program %016llx (%s): %llu draws, %llu gave a light (%llu new, %llu merged with another draw of the frame); refused:", static_cast<unsigned long long>(r.key),
                           r.what, static_cast<unsigned long long>(r.looked), static_cast<unsigned long long>(r.taken), static_cast<unsigned long long>(r.fresh),
                           static_cast<unsigned long long>(r.merged));
@@ -99,7 +107,8 @@ inline std::string format_program(const ProgramRow& r) {
             n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " %s %llu", verdict_name(v), static_cast<unsigned long long>(r.refused[v]));
             any = true;
         }
-    if (!any && n > 0 && static_cast<size_t>(n) < sizeof b) std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " none");
+    if (!any && n > 0 && static_cast<size_t>(n) < sizeof b) n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " none");
+    if (!r.example.empty() && n > 0 && static_cast<size_t>(n) < sizeof b) std::snprintf(b + n, sizeof b - static_cast<size_t>(n), "; e.g. %s: %s", verdict_name(r.example_verdict), r.example.c_str());
     return b;
 }
 

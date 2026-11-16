@@ -91,7 +91,7 @@ def main():
          "census: lit_of's program classes (solid; view; residue only on request), or its budget of reads a frame, changed")
     need("emit::lit_of(s, p, lit, accept & ~static_cast<uint32_t>(emit::kGlowFamily))" in function(part, "void pane_draw(") and "emit::glow_family_of(s, p, d, lit)" in function(part, "void pane_draw(") and 'getenv("RX_VK_RT_GLOW")' in part, "emitters: the glow classes are not the switch's")
     pane = function(part, "void pane_draw(")
-    need("emit::triangles_of(s, d, true, rt_emitters::kDrawTrisMax, world)" in pane and "rt_emitters::island_shapes(world, s.poly.front == NVN_FRONT_FACE_CCW)" in pane and "emit::geometry_key(s, d)" in pane and
+    need("emit::triangles_of(s, d, true, rt_emitters::kDrawTrisMax, world)" in pane and "rt_emitters::island_shapes(world, s.poly.front == NVN_FRONT_FACE_CCW, tuning().island_gap)" in pane and "emit::geometry_key(s, d)" in pane and
          "S.list.drop(e.key)" in pane and "S.list.drop(e.key)" in function(part, "void bulb_draw("), "emitters: a pane is made of the draw's triangles with the origin, by the winding, and a dim draw drops the light")
     need("if (add_origin) m[3] += block[16], m[7] += block[17], m[11] += block[18];" in function(census, "bool triangles_of("), "census: triangles_of adds the origin only when asked")
     need('getenv("RX_VK_RT_PANE_SHARE")' in part and 'getenv("RX_VK_RT_PANES")' in part, "emitters: the panes' switches are not read")
@@ -159,7 +159,7 @@ def main():
          "S.told_new >= rt_emitters::kLogNew" in part, "emitters: the status line every 600 frames and at most 20 lines of new lights")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     for name in ("RX_VK_RT_EMITTERS", "RX_VK_RT_EMITTER_GAIN", "RX_VK_RT_EMITTER_CUTOFF", "RX_VK_RT_EMITTER_RANGE", "RX_VK_RT_EMITTER_KEEP", "RX_VK_RT_EMITTER_MAX", "RX_VK_RT_BULB_RADIUS",
-                 "RX_VK_RT_PANE_SHARE", "RX_VK_RT_PANES", "RX_VK_RT_SHOW_LAMPS", "vk: rt emitters:", "RX_VK_RT_EMITTER_LIST", "RX_VK_RT_SHOW_MARKS", "RX_VK_RT_GLOW", "list=<n>", "marks=<0|1>"):
+                 "RX_VK_RT_PANE_SHARE", "RX_VK_RT_PANES", "RX_VK_RT_SHOW_LAMPS", "vk: rt emitters:", "RX_VK_RT_EMITTER_LIST", "RX_VK_RT_SHOW_MARKS", "RX_VK_RT_GLOW", "RX_VK_RT_ISLAND_GAP", "list=<n>", "marks=<0|1>"):
         need("`%s" % name in docs, "docs/ray-tracing.md does not list " + name)
     need("## Lantern lights" in docs or "## Emitter lights" in docs, "docs/ray-tracing.md has no section on the emitter lights")
     print("PASS rt emitters: the rules on worked numbers, the bulb's place without an origin, the two hook lines, the marked records, the Lamps filter and stop, the switches documented")

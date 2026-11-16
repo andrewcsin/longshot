@@ -57,15 +57,54 @@ inline uint32_t split_islands(const std::vector<float>& world, std::vector<uint3
     return static_cast<uint32_t>(number.size());
 }
 
-/// The shapes of a draw's islands (at most kIslandsMax): each one's surface by the winding `ccw`, and its bounds (the box's centre and the farthest vertex from it)
-inline std::vector<PaneDraw> island_shapes(const std::vector<float>& world, bool ccw) {
+/// The shapes of a draw's islands (at most kIslandsMax), grouped: islands whose boxes lie within `gap` times the larger one's half-diagonal of each other are ONE shape (a lantern's
+/// glass arrives as several flat islands, one a side, or one a lattice field: together they are the lantern; a window of several fields is one pane). `gap` 0: no grouping. Each
+/// shape has its surface by the winding `ccw` (the area, the area-weighted normal sum and the centroid of all its triangles: a closed group's normals cancel, a window's add up) and its
+/// bounds (the box's centre and the farthest vertex from it), and the number of islands it holds
+inline std::vector<PaneDraw> island_shapes(const std::vector<float>& world, bool ccw, float gap = 0.0f) {
     std::vector<uint32_t> island_of;
     const uint32_t n = split_islands(world, island_of);
-    std::vector<PaneDraw> out(std::min(n, kIslandsMax));
+    // (each island's box)
+    std::vector<std::array<float, 6>> ibox(n, {1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f});
+    for (size_t t = 0; t < island_of.size(); t++)
+        for (int k = 0; k < 9; k++) {
+            auto& b = ibox[island_of[t]];
+            b[static_cast<size_t>(k % 3)] = std::min(b[static_cast<size_t>(k % 3)], world[t * 9 + static_cast<size_t>(k)]);
+            b[static_cast<size_t>(3 + k % 3)] = std::max(b[static_cast<size_t>(3 + k % 3)], world[t * 9 + static_cast<size_t>(k)]);
+        }
+    // (the groups: a union of islands that touch, by their boxes; the pairs are tried for up to 256 islands)
+    std::vector<uint32_t> group(n);
+    std::iota(group.begin(), group.end(), 0u);
+    const auto root = [&](uint32_t x) {
+        while (group[x] != x) x = group[x] = group[group[x]];
+        return x;
+    };
+    if (gap > 0.0f && n > 1 && n <= 256) {
+        const auto half = [&](const std::array<float, 6>& b) {
+            return 0.5f * std::sqrt((b[3] - b[0]) * (b[3] - b[0]) + (b[4] - b[1]) * (b[4] - b[1]) + (b[5] - b[2]) * (b[5] - b[2]));
+        };
+        for (uint32_t i = 0; i < n; i++)
+            for (uint32_t j = i + 1; j < n; j++) {
+                float d2 = 0;
+                for (size_t k = 0; k < 3; k++) {
+                    const float g = std::max({ibox[i][k] - ibox[j][k + 3], ibox[j][k] - ibox[i][k + 3], 0.0f});
+                    d2 += g * g;
+                }
+                const float reach = gap * std::max(half(ibox[i]), half(ibox[j]));
+                if (d2 <= reach * reach) group[root(i)] = root(j);
+            }
+    }
+    std::unordered_map<uint32_t, uint32_t> number;   // (a group's root -> its shape's index, by the first island that has it)
+    std::vector<uint32_t> shape_of(n);
+    for (uint32_t i = 0; i < n; i++) shape_of[i] = number.emplace(root(i), static_cast<uint32_t>(number.size())).first->second;
+    std::vector<PaneDraw> out(std::min<size_t>(number.size(), kIslandsMax));
     std::vector<std::array<float, 6>> box(out.size(), {1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f});
+    std::vector<uint32_t> pieces(out.size(), 0);
+    for (uint32_t i = 0; i < n; i++)
+        if (shape_of[i] < out.size()) pieces[shape_of[i]]++;
     for (PaneDraw& d : out) d.surface.ccw = ccw;
     for (size_t t = 0; t < island_of.size(); t++) {
-        const uint32_t i = island_of[t];
+        const uint32_t i = shape_of[island_of[t]];
         if (i >= out.size()) continue;
         const float* v = &world[t * 9];
         out[i].surface.add(v, v + 3, v + 6);
@@ -73,10 +112,11 @@ inline std::vector<PaneDraw> island_shapes(const std::vector<float>& world, bool
     }
     for (size_t i = 0; i < out.size(); i++) {
         out[i].surface.finish();
+        out[i].pieces = pieces[i];
         for (int k = 0; k < 3; k++) out[i].bound_centre[k] = 0.5f * (box[i][static_cast<size_t>(k)] + box[i][static_cast<size_t>(3 + k)]);
     }
     for (size_t t = 0; t < island_of.size(); t++) {
-        const uint32_t i = island_of[t];
+        const uint32_t i = shape_of[island_of[t]];
         if (i >= out.size()) continue;
         for (int k = 0; k < 3; k++) {
             const float* p = &world[t * 9 + static_cast<size_t>(k) * 3];

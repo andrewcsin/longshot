@@ -1174,6 +1174,10 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
     const uint32_t k = (uint32_t)kf, j = (uint32_t)jf;
     const float c[3] = {w(4 * j + 32), w(4 * j + 33), w(4 * j + 34)};
     if (!(c[0] > 0 || c[1] > 0 || c[2] > 0)) return;
+    // (a block whose glow words are all their defaults, intensity, power, radius and the colour exactly 1, is no light: Link
+    // and the Know-It-All house's trunk carry one and glowed grey. RX_VK_RT_EMISSION_DEFAULTS=1 takes them as before)
+    static const bool defaults = env_int("RX_VK_RT_EMISSION_DEFAULTS", 0) != 0;
+    if (!defaults && intensity == 1 && power == 1 && w(72) == 1 && c[0] == 1 && c[1] == 1 && c[2] == 1) return;
     // (the falloff over the surface, from the geometry; the wrapped N.L taken as a half)
     const float point[3] = {w(56), w(57), w(58)};
     const float falloff = glow_falloff(S, g, radius, point);

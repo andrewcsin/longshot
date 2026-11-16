@@ -87,6 +87,7 @@ struct State {
     int reason_repeats = 0;
     bool told = false;
     bool told_chain = false;  // (take_motion's line, once)
+    std::atomic<uint64_t> taken{0};   // (take_motion's copies, for frame interpolation's log: motions_taken)
 };
 State& st() {
     static State s;
@@ -403,6 +404,7 @@ bool take_motion(VkCommandBuffer cmd, VkImage motion, uint32_t width, uint32_t h
     vkCmdCopyImage(cmd, motion, VK_IMAGE_LAYOUT_GENERAL, s.motion.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     barrier(VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
             VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
+    s.taken.fetch_add(1, std::memory_order_relaxed);
     if (!s.told_chain) {
         s.told_chain = true;
         logf("vk: fsr3 inputs: the temporal chain's motion (the skinned draws' own in it) in place of the camera's alone, "
@@ -410,6 +412,8 @@ bool take_motion(VkCommandBuffer cmd, VkImage motion, uint32_t width, uint32_t h
     }
     return true;
 }
+
+uint64_t motions_taken() { return st().taken.load(std::memory_order_relaxed); }
 
 void upscaled(uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh) {
     State& s = st();

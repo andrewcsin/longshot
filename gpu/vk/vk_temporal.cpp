@@ -571,9 +571,10 @@ constexpr uint64_t kPoseBytes = 4 << 20;   // (a pose buffer: 280 bones of 48 by
 /// image over the camera's motion. Each one's pose (bones and origin), as its draw read it (temporal_note_skinned_draw),
 /// else copied on the GPU from where the game has it, goes into this frame's pose buffer, for this frame and the next.
 /// before: the frame before's camera without its jitter. history:
-/// the engine has the frame before. Returns the draws drawn
+/// the engine has the frame before. last: the frame the poses to pair with were kept at (the engine's last frame, or frame
+/// generation's inputs' last: fg_inputs), a pose of any other frame not paired. Returns the draws drawn
 int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, uint32_t rw, uint32_t rh, VkImageView dview,
-                 bool history) {
+                 bool history, uint64_t last) {
     State& s = st();
     struct Timed {
         State& s;
@@ -712,7 +713,7 @@ int actor_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, ui
         } else if (paired[i]) {
             it = old.find(pair_key[i]);
         }
-        if (!history || it == old.end() || it->second.frame != s.last_frame || it->second.nbones != k.nbones) {
+        if (!history || it == old.end() || it->second.frame != last || it->second.nbones != k.nbones) {
             s.actor_skipped++;
             continue;
         }
@@ -1168,6 +1169,7 @@ void fg_inputs(VkCommandBuffer cmd, bool known, Texture* in, VkImageView in_view
     pc.jitter[0] = cam.jitter[0], pc.jitter[1] = cam.jitter[1];
     pc.size[0] = (int32_t)rw, pc.size[1] = (int32_t)rh;
     pc.flags = motion ? 1 : 0;
+    const uint64_t fg_last = s.fg_last_frame;   // (the poses actor_motion pairs with were kept at that frame)
     s.fg_last_frame = now;
     std::memcpy(s.fg_last_vp, cam.current, sizeof s.fg_last_vp);
     s.fg_last_jitter[0] = cam.jitter[0], s.fg_last_jitter[1] = cam.jitter[1];
@@ -1192,7 +1194,7 @@ void fg_inputs(VkCommandBuffer cmd, bool known, Texture* in, VkImageView in_view
         vkCmdDispatch(cmd, (rw + 7) / 8, (rh + 7) / 8, 1);
     }
     full_barrier(cmd);
-    const int actors = actor_motion(cmd, cam, previous, rw, rh, dview, motion);
+    const int actors = actor_motion(cmd, cam, previous, rw, rh, dview, motion, fg_last);
     if (actors) full_barrier(cmd);
     const bool taken = motion && fsr3_inputs::take_motion(cmd, s.motion.image, rw, rh);
     if (!s.fg_told && taken) {
@@ -1397,7 +1399,7 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
     prep();
     full_barrier(cmd);
     // (what moves by itself: the skinned draws drawn again over the camera's motion, with their own)
-    const int actors = actor_motion(cmd, cam, previous, rw, rh, dview, motion);
+    const int actors = actor_motion(cmd, cam, previous, rw, rh, dview, motion, s.last_frame);
     if (actors) full_barrier(cmd);
     if (show_motion && actors) {   // (RX_VK_DLSS_DEBUG=motion: the motion as it is now, the actors' in it)
         pc.flags = 4;

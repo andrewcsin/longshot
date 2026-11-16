@@ -893,13 +893,18 @@ VkImage framegen_made_image(uint32_t* w, uint32_t* h) {
 int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32_t uh, uint64_t sequence, bool native_pq,
                   const float* t, const int* slot, int count) {
     // (every 600 presents asked: how many sets FSR made, and how many it left to the interpolation below and why)
-    static uint64_t asked = 0, made = 0, no_inputs = 0;
-    if (++asked % 600 == 0)
+    static uint64_t asked = 0, made = 0, no_inputs = 0, taken_before = 0, age[2] = {};
+    if (++asked % 600 == 0) {
+        const uint64_t taken = fsr3_inputs::motions_taken();
         logf("vk: fsr3fi: of the last 600 presents %llu made by FSR 3.1, %llu without its inputs (the renderer's own made "
-             "them)", (unsigned long long)made, (unsigned long long)no_inputs),
-            made = no_inputs = 0;
+             "them); %llu frames with the chain's motion (the skinned draws' own); inputs this frame's %llu, the frame before's "
+             "%llu", (unsigned long long)made, (unsigned long long)no_inputs, (unsigned long long)(taken - taken_before),
+             (unsigned long long)age[0], (unsigned long long)age[1]);
+        made = no_inputs = 0, taken_before = taken, age[0] = age[1] = 0;
+    }
     fsr3_inputs::Frame f;
     if (!fsr3_inputs::take(f)) return no_inputs++, 0;
+    age[texture_frame_no() - f.frame ? 1 : 0]++;   // (how old the inputs are: take gives this frame's or the one before's)
     fsr3fi::Inputs in;
     in.color = fg.frames[cur].view;
     in.color_image = fg.frames[cur].image;

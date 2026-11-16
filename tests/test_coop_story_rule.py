@@ -85,7 +85,9 @@ def main():
         (temp / "driver.c").write_text(DRIVER, encoding="utf-8")
         exe = temp / "driver.exe"
         host = ROOT / "host"
-        r = subprocess.run([args.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I" + str(host), str(temp / "driver.c"), str(host / "coop_state.c"),
+        # (Windows target: the C runtime's deprecation of memcpy and friends is not what this fixture tests, as in the other coop drivers)
+        extra = ["-D_CRT_SECURE_NO_WARNINGS"] if os.name == "nt" else []
+        r = subprocess.run([args.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", *extra, "-I" + str(host), str(temp / "driver.c"), str(host / "coop_state.c"),
                             str(host / "coop_proto.c"), str(ROOT / "third_party/monocypher/monocypher.c"), "-o", str(exe)], capture_output=True, text=True, timeout=300)
         if r.returncode:
             print(r.stdout + r.stderr)

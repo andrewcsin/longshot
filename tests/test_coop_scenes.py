@@ -287,7 +287,7 @@ def main():
         host = ROOT / "host"
         base = [args.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I" + str(host), str(ROOT / "tests" / "coop_scenes_test.c"),
                 str(host / "coop_scenes.c"), "-o", str(exe)]
-        tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" else [["-D_CRT_SECURE_NO_WARNINGS"]]
+        tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" else [["-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_DEPRECATE"]]
         for i, extra in enumerate(tries):
             r = subprocess.run(base + extra, capture_output=True, text=True, timeout=300)
             if r.returncode == 0:

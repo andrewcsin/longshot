@@ -429,7 +429,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="longshot-oot-coop-") as temp:
         temp = Path(temp)
 
-        tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" else [["-D_CRT_SECURE_NO_WARNINGS"]]
+        tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" else [["-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_DEPRECATE"]]
         extra, r = run_fixture(a, host, coop, temp, "oot_coop", tries, [a.case] if a.case != "all" else [])
         if extra is None:
             print(r.stdout + r.stderr)

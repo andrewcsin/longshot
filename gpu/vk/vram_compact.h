@@ -120,7 +120,7 @@ inline uint64_t update_dynamic_floor(uint64_t current_floor, uint64_t total_byte
     } else if (pressure > sweet_high || used > hard_high) {
         floor = floor > min_floor + kStep ? floor - kStep : min_floor;
     } else if (pressure < sweet_low && used < sweet_high && total_bytes >= floor / 10 * 9) {
-        const uint64_t demand_cap = std::min(max_floor, total_bytes + (64ull << 20));
+        const uint64_t demand_cap = std::min<uint64_t>(max_floor, total_bytes + (64ull << 20));
         if (floor < demand_cap) {
             floor = std::min(demand_cap, floor + kStep);
         }

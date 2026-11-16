@@ -72,6 +72,7 @@ def parser():
     s.add_argument("recording")
     s.add_argument("--samples", help="the same run's HOS_SAMPLE_ALL file: the functions running on the path")
     s.add_argument("--top", type=int, default=20)
+    s.add_argument("--log", help="the same run's longshot_log.txt: the GPU's time, for the ceiling report")
 
     s = add("ab", ab, "an A/B within one run (HOS_AB), from its frame traces", maps=False)
     s.add_argument("frames", nargs="+", help="frame traces (logs/longshot_frames.csv) of runs with HOS_AB")
@@ -115,7 +116,7 @@ def main(argv=None):
     elif a.command == "stacks":
         analyses.stacks(a.stacks, symbols.Names(a.maps), a.top, a.skip, a.only)
     elif a.command == "chain":
-        chain.run(a.recording, a.samples, a.top, a.maps)
+        chain.run(a.recording, a.samples, a.top, a.maps, a.log)
     elif a.command == "ab":
         ab.run(a.frames, a.boot, a.seed, a.json)
     elif a.command == "cpu":

@@ -73,6 +73,7 @@ static int vulkan_quick(uint64_t gpu, uint64_t size) {
     CHECK(!cur || !enabled || cur->vc_held == 1);
     return quick_answer;
 }
+#define SPAN(what, call) do { (void)(what); call; } while (0)   // (host/rx_backend.c: HOS_CHAIN's span, off here)
 
 #include "actual_invalidate.inc"
 

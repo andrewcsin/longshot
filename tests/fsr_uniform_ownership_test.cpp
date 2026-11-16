@@ -89,6 +89,10 @@ uint64_t rec_part_next=0;   // (the readback's part numbers: gpu/vk/vk_replay.cp
 VkSemaphore batch_tl{};uint64_t batch_flushed=0;int flush_reason=0;constexpr int FR_SLOT=1;
 int64_t st_wait_ns=0;
 #define PROF(x) ((void)0)
+namespace fps_stats { enum { kRtGpu = 1 }; }
+struct FpsRtWait { explicit FpsRtWait(int){} };   // (vk_fps.h: the FPS counter's render lane, off here)
+enum { MKWVK_SPAN_SLOT_WAIT = 18 };
+struct ChainSpan { explicit ChainSpan(int){} };   // (vk_internal.h: HOS_CHAIN's span, off here)
 void queue_flush_locked(){batch_flushed=1;}
 void gpu_time_collect(Recording&){} void gprof_collect(int){} void gpu_time_begin(Recording&){}
 void occ_collect(){}   // (vk_replay.cpp: the occlusion counts' harvest, RX_VK_OCC_QUERIES)

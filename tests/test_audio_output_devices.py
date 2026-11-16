@@ -101,6 +101,8 @@ _Static_assert(offsetof(MkwVkHost, monitor_info) == offsetof(MkwVkHost, monitor_
                "monitor info slot follows monitor count");
 _Static_assert(offsetof(MkwVkHost, monitor_select) == offsetof(MkwVkHost, monitor_info) + sizeof(((MkwVkHost *)0)->monitor_info),
                "monitor select slot follows monitor info");
+_Static_assert(offsetof(MkwVkHost, chain_span) == offsetof(MkwVkHost, nfc_scan_name) + sizeof(((MkwVkHost *)0)->nfc_scan_name),
+               "append the version-34 ceiling spans after the NFC scan without shifting earlier callbacks");
 int main(void) {
     char id[HOS_OUTPUT_ID_CAP] = "old";
     assert(audio_output_copy_id(id, sizeof id, "opaque=id") && !strcmp(id, "opaque=id"));

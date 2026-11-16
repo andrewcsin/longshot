@@ -33,6 +33,15 @@ namespace mkwvk {
 extern std::vector<std::string> gpu_device_names;
 extern std::vector<gpu_choice::Card> gpu_device_cards;   // (the same GPUs' models, for the row's saved card: gpu_choice.h)
 extern const MkwVkHost* host;
+/// (longshot) A span of the renderer's work for HOS_CHAIN (MkwVkHost.chain_span, MKWVK_SPAN_*): one load while no recording runs
+struct ChainSpan {
+    int what;
+    bool on;
+    explicit ChainSpan(int w) : what(w), on(host && host->version >= 34 && host->chain_on && *host->chain_on) { if (on) host->chain_span(1, w); }
+    ~ChainSpan() { if (on) host->chain_span(0, what); }
+    ChainSpan(const ChainSpan&) = delete;
+    ChainSpan& operator=(const ChainSpan&) = delete;
+};
 void logf(const char* fmt, ...);
 // (longshot) A line at another level than info, as host/hos.h's hos_log_at: "[trace] " leads its text, after the host's thread tag
 enum LogLevel : int { log_error, log_warn, log_info, log_debug, log_trace };

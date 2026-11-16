@@ -6,6 +6,7 @@ python -I -B tests/test_microphone_test_gain.py --cc clang --cxx clang++
 import argparse
 import importlib.util
 import os
+import re
 from pathlib import Path
 import re
 import subprocess

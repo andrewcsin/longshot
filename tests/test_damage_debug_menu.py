@@ -89,7 +89,7 @@ bool debug_warning = true, changed = false, mouse = false, moved = false;
 int debug_warning_choice = 0, mx = 0, my = 0, saves = 0;
 bool press[8]{};
 struct { int pressed; } ptr{};
-enum { HOS_MOUSE_LEFT = 1, HOS_MOUSE_RIGHT = 2 };
+// (HOS_MOUSE_LEFT and HOS_MOUSE_RIGHT: vk_api.h's, included above)
 namespace menu_hit { constexpr int kButton = 1; }
 struct {
     struct Hit { int part, index; } hit{};

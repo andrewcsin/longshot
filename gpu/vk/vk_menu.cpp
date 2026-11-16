@@ -82,6 +82,8 @@ extern char** environ;
 
 namespace mkwvk {
 int64_t slot_wait_ns();   // (vk_replay.cpp: the replay's waits for a recording slot so far, the FPS counter's Dev line)
+/// (longshot) this build's version (nx2/version.py), for files written beside the game (HOS_COUNTERS' first line)
+const char* build_version() { return LONGSHOT_VERSION; }
 int display_refresh_mhz();   // (vk_main.cpp: the window's display, asked once a second at most: the FPS counter's V-Sync target)
 HWND app_window();
 extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp: the presented picture is Native HDR, bypassing the SDR CRT filters)

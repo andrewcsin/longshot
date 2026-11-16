@@ -2449,8 +2449,9 @@ void save() {
         // (2: game_speed below 2 was only ever the old default, see menu_init; 3: the mouse's buttons are bindings, see
         // host/nn_hid.c binds_load; 4: Descriptor reuse on by default, see menu_init and vk_draw.cpp desc_slotgen_on; 5: the
         // Menu shortcut "Insert, F1 or Esc" by default, see menu_init; 6: the Aspect ratio's 16:9 from before moves on a
-        // screen narrower than 16:9, see menu_init and host/hos_wide_size.h)
-        fprintf(f, "options_version=6\n");
+        // screen narrower than 16:9, see menu_init and host/hos_wide_size.h; 7: the Ray-traced ambient occlusion row's steps,
+        // an older file's On (1) is Ultra (4), see menu_init)
+        fprintf(f, "options_version=7\n");
         fputs(others.c_str(), f);
         if (!can_bind()) fputs(kept.c_str(), f);
         for (int i = 0; i < HOS_KEY_N && can_bind(); i++) {   // (the stick's and camera's rows, HOS_KEY_MOVE_*/CAM_*, have no pad_ line; the ocarina note rows do)
@@ -5320,6 +5321,9 @@ void menu_init() {
             const float started = host->aspect_ratio();
             if (started > 1.0f && started < 16.0f / 9.0f * 0.99f) opts.ultrawide = 1;
         }
+        // (the Ray-traced ambient occlusion row's steps from options_version 7: the row before was Off / On, and its On, 1,
+        // traced every pixel with all its rays, the Ultra step (4) now; 1 is Low from 7 on. A file from before keeps its look)
+        if (version < 7 && opts.rt_ao == 1) opts.rt_ao = 4;
     }
     first_start = !has_options;
     sync_transition_autosave();

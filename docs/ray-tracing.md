@@ -346,7 +346,8 @@ The AO row's steps, with `AO_RAYS` as tuned (2):
 | Off | none | the game's own SSAO runs |
 
 The step is read every frame; `RX_VK_RT_AO_QUALITY=<0-4>` holds one for a run, and Ultra is the step when `RX_VK_RT`
-turns the AO on with the row at Off.
+turns the AO on with the row at Off. The row was Off / On before the steps, and its On traced every pixel with all its rays: an options file
+from before (options_version below 7) loads its On as Ultra, once, so it keeps its look.
 
 ## Global illumination
 

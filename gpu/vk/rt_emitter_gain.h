@@ -1,7 +1,7 @@
 // The live "Ray tracing: lantern light" row (docs/ray-tracing.md): the Graphics tab's row and its F5 / F6 keys scale, while the game runs, the strength of the
 // lights we make from the lanterns' bulbs, glass and window panes (vk_rt_emitters.cpp). The row's value is a step; a step multiplies the gain by kGainFactor, the
 // middle step is exactly 1. The gain is applied when the lights are given to the passes (rt_emitters_policy.h apply_gain), never stored in a light.
-// Not saved: every start is RX_VK_RT_EMITTER_GAIN's nearest step (x0.0859 unset). Nothing of Vulkan here, so that tests/test_rt_emitter_gain.py can build and run these
+// Not saved: every start is RX_VK_RT_EMITTER_GAIN's nearest step (x0.21 unset). Nothing of Vulkan here, so that tests/test_rt_emitter_gain.py can build and run these
 // rules without the game.
 #pragma once
 
@@ -13,7 +13,7 @@ namespace mkwvk::rt {
 constexpr int kGainMid = 18;          // the step of gain 1
 constexpr int kGainSteps = 2 * kGainMid;   // the last step (the first is 0): 1.25^-18 = 0.018 to 1.25^18 = 55.5
 constexpr float kGainFactor = 1.25f;
-constexpr int kGainDefaultStep = kGainMid - 11;   // x0.0859, where a start without RX_VK_RT_EMITTER_GAIN is (rt_emitters_policy.h Tuning::gain: chosen by eye, 2026-11-16)
+constexpr int kGainDefaultStep = kGainMid - 7;   // x0.21, where a start without RX_VK_RT_EMITTER_GAIN is (rt_emitters_policy.h Tuning::gain: chosen by eye, 2026-11-16)
 
 inline int gain_clamped(int step) { return step < 0 ? 0 : step > kGainSteps ? kGainSteps : step; }
 

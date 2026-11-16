@@ -1372,7 +1372,7 @@ Row rows[] = {
     {TAB_GRAPHICS, "Ray tracing: lantern light", &opts.rt_emitter_gain, 0, rt::kGainSteps, 1, tx_rt_gain,
      "How strong the light of the lanterns' bulbs, glass and the window panes is, which the game gives no lamp of its own (they need RX_VK_RT_LIGHTS=1 at the start): "
      "each step is a quarter more or less, x1 the original. F5 steps down and F6 up while the game runs. Applies at once, and is "
-     "RX_VK_RT_EMITTER_GAIN's nearest step (x0.0859 unset, chosen by eye) at every start (it is not saved).", nullptr, false, true},
+     "RX_VK_RT_EMITTER_GAIN's nearest step (x0.21 unset, chosen by eye) at every start (it is not saved).", nullptr, false, true},
     // (the rows to change when something is wrong, or on a card short of memory: last)
     {TAB_GRAPHICS, "GPU and memory", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,

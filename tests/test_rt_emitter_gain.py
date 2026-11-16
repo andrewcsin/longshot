@@ -67,8 +67,8 @@ def main():
     gain = (VK / "rt_emitter_gain.h").read_text(encoding="utf-8")
     mid = re.search(r"kGainMid = (\d+);", gain)
     default = re.search(r"kGainDefaultStep = kGainMid - (\d+);", gain)
-    need(mid and default and re.search(r"int rt_emitter_gain = %d;" % (int(mid.group(1)) - int(default.group(1))), h), "opts.rt_emitter_gain starts at the default step (x0.0859)")
-    need("float gain = 0.0858993459f;" in policy and "2026-11-16" in policy, "the switch's default is 1.25^-11, with where it comes from")
+    need(mid and default and re.search(r"int rt_emitter_gain = %d;" % (int(mid.group(1)) - int(default.group(1))), h), "opts.rt_emitter_gain starts at the default step (x0.21)")
+    need("float gain = 0.2097152f;" in policy and "2026-11-16" in policy, "the switch's default is 1.25^-7, with where it comes from")
     row = re.search(r'\{TAB_GRAPHICS, "Ray tracing: lantern light", &opts\.rt_emitter_gain, 0, rt::kGainSteps, 1, tx_rt_gain,.*?, nullptr, (\w+), (\w+)\}', menu, re.S)
     need(row and row.group(1) == "false" and row.group(2) == "true", "the row is applied at once, preset-exempt")
     rows = menu[menu.index("Row rows[] = {"):]

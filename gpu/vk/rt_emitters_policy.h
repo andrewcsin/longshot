@@ -129,10 +129,11 @@ inline float glow_scale(float intensity, float power, float radius, float fallof
 /// What the switches ask for
 struct Tuning {
     bool on = false;
-    // RX_VK_RT_EMITTER_GAIN: the start of the Ray tracing: lantern light row; no light is made with it (apply_gain gives it). The default is 1.25^-11 = 0.8^11, the row's step 7
-    // (rt_emitter_gain.h kGainDefaultStep): chosen by the owner by eye in the Lamps view at the door with the four lanterns on 2026-11-16, to be validated again once the
-    // lantern lights are part of the final picture. Not a measured value
-    float gain = 0.0858993459f;
+    // RX_VK_RT_EMITTER_GAIN: the start of the Ray tracing: lantern light row; no light is made with it (apply_gain gives it). The default is 1.25^-7 = 0.8^7, the row's step 11
+    // (rt_emitter_gain.h kGainDefaultStep): chosen by the owner by eye on 2026-11-16 in the final picture (the lantern lights added through GI's term, the Market's door with four
+    // lanterns, by night); x0.262 and above looked overbright to him. It replaced x0.0859, chosen in the Lamps view on a white surface. Not a measured value: the game's own
+    // baked glow around the lanterns is under it
+    float gain = 0.2097152f;
     float cutoff = 0.02f;       // RX_VK_RT_EMITTER_CUTOFF
     float range_max = 30.0f;    // RX_VK_RT_EMITTER_RANGE (metres)
     uint32_t keep = 0;          // RX_VK_RT_EMITTER_KEEP (frames; 0: for the area)

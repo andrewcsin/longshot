@@ -143,6 +143,7 @@
 #include "shaders/rt_ao_trace_comp_spv.h"
 #include "shaders/rt_ao_trace_rq_comp_spv.h"
 #include "shaders/rt_ao_trace_rq_plain_comp_spv.h"
+#include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk::rt {
@@ -604,7 +605,12 @@ bool make_pipes() {
 /// that declares opacity micromaps where the scene cuts cards with them (scene_cuts: the device has VK_EXT_opacity_micromap),
 /// the plain one otherwise: a module with that capability is invalid on a device without the extension
 bool make_rq_pipe() {
-    const VkDescriptorType types[6] = {kU, kS, kI, kI, kA, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    const VkDescriptorType types[8] = {kU, kS, kI, kI, kA, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    if (scene_alpha()) {   // (no micromaps and RX_VK_RT_ALPHA: the cut-outs' bits are tested in the rays, with the table and the bits as two more buffers)
+        size_t words = 0;
+        const uint32_t* code = hit::ao_shader(&words);
+        return make_pipe(st().trace_rq, code, words * 4, types, 8, 0, "ray query, cut-outs by their bits");
+    }
     if (scene_cuts())
         return make_pipe(st().trace_rq, RT_AO_TRACE_RQ_COMP_SPV, sizeof RT_AO_TRACE_RQ_COMP_SPV, types, 6, 0, "ray query");
     return make_pipe(st().trace_rq, RT_AO_TRACE_RQ_PLAIN_COMP_SPV, sizeof RT_AO_TRACE_RQ_PLAIN_COMP_SPV, types, 6, 0,
@@ -693,6 +699,12 @@ struct Bind {
     VkDescriptorBufferInfo records{};
     void stored_buffer(VkBuffer b, VkDeviceSize bytes) {
         records = {b, 0, bytes}, next(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo = &records;
+    }
+    VkDescriptorBufferInfo alpha_table{}, alpha_bits{};   // (rt::hit's: the instances' table and the cut-outs' bits)
+    void alpha(VkBuffer table, VkBuffer bits) {
+        alpha_table = {table, 0, VK_WHOLE_SIZE}, alpha_bits = {bits, 0, VK_WHOLE_SIZE};
+        next(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo = &alpha_table;
+        next(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo = &alpha_bits;
     }
     void scene(VkAccelerationStructureKHR a) {
         tlas = a, as.accelerationStructureCount = 1, as.pAccelerationStructures = &tlas;
@@ -903,6 +915,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
         Bind b;
         b.params(up.buffer), b.sampled(k.depth_view), b.stored(P.cur.view), b.stored(P.nrm.view);
         if (traced) b.scene(tlas), b.stored_buffer(materials, materials_bytes);
+        if (traced && scene_alpha()) b.alpha(hit::table(), hit::bits());
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, b.n, b.w);
         vkCmdDispatch(cmd, gx, gy, 1);

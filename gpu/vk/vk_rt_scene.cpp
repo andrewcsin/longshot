@@ -86,6 +86,7 @@
 #include "dlss_actor.h"   // (the skinned draws' vertex layouts, as the upscalers' actor motion names them)
 #include "vk_gprof.h"
 #include "rt_budget.h"
+#include "vk_rt_hit.h"
 #include "vk_rt_omm.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -2327,7 +2328,7 @@ void leaf_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d,
 /// An alpha-tested draw's cut, when its program is of the family rt_scene_cut.comp's header tells of
 void cut_note(const NvnState& s, const Program& p, Cut& c) {
     static const bool on = env_int("RX_VK_RT_CUT", 1) != 0;
-    if (!on || !omm_ok || s.nvattr <= 8) return;
+    if (!on || !(omm_ok || scene_alpha()) || s.nvattr <= 8) return;   // (micromaps, or baked bits in the rays: vk_rt_hit.h)
     const nvn_va_st uv = attr(s, 8);
     if (uv.fmt != NVN_FORMAT_RG16F && uv.fmt != NVN_FORMAT_RG16 && uv.fmt != NVN_FORMAT_RG16SN && uv.fmt != NVN_FORMAT_RG32F &&
         uv.fmt != NVN_FORMAT_RG8)
@@ -2553,14 +2554,16 @@ bool make_debug(State& S) {
     if (S.debug_tried) return S.debug != VK_NULL_HANDLE;
     S.debug_tried = true;
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return false;
-    const VkDescriptorSetLayoutBinding b[5] = {{0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+    const VkDescriptorSetLayoutBinding b[7] = {{0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
                                                {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
                                                {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
                                                {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-                                               {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+                                               {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                               {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},   // (5 and 6: rt::hit's table and bits,
+                                               {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};  // with scene_alpha() only)
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    li.bindingCount = 5, li.pBindings = b;
+    li.bindingCount = scene_alpha() ? 7 : 5, li.pBindings = b;
     VkDescriptorSetLayout set{};
     if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set) != VK_SUCCESS) return false;
     const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 128};
@@ -2571,6 +2574,10 @@ bool make_debug(State& S) {
     mi.codeSize = sizeof RT_SCENE_DEBUG_COMP_SPV, mi.pCode = RT_SCENE_DEBUG_COMP_SPV;
     // (with the cuts and a hit's triangle: a module that declares their capabilities, which a device without them must not see)
     if (omm_ok && fetch_ok) mi.codeSize = sizeof RT_SCENE_DEBUG_FULL_COMP_SPV, mi.pCode = RT_SCENE_DEBUG_FULL_COMP_SPV;
+    if (scene_alpha()) {   // (no micromaps and RX_VK_RT_ALPHA: the cut-outs' bits are tested in the rays)
+        size_t words = 0;
+        mi.pCode = hit::debug_shader(fetch_ok, &words), mi.codeSize = words * 4;
+    }
     VkShaderModule m{};
     if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -2768,6 +2775,7 @@ void scene_device_made() {
 bool scene_supported() { return traces.load(std::memory_order_relaxed); }
 bool scene_position_fetch() { return scene_supported() && fetch_ok; }
 bool scene_cuts() { return scene_supported() && omm_ok; }
+bool scene_alpha() { return scene_supported() && !omm_ok && dev.null_descriptor && dev.push_descriptor && hit::wanted(); }
 
 
 VkBuffer scene_materials(VkDeviceSize* bytes) {
@@ -3154,6 +3162,17 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
 }
 
 // ---- the top level ------------------------------------------------------------------------------------------------------
+/// An alpha-tested model's bits for the rays, where the device has no micromaps (vk_rt_hit.h): none for any other draw
+hit::Region cut_bits(const Note& n, uint64_t frame) {
+    if (!n.c.format || n.c.format == kHoles || n.skinned || n.terrain || !scene_alpha()) return {};
+    hit::Source s;
+    s.geometry = GeoHash{}(n.g), s.vbuf = n.g.vbuf, s.vsize = n.g.vsize, s.ibuf = n.g.ibuf, s.count = n.g.count, s.base_vertex = n.g.base_vertex;
+    s.itype = n.g.itype, s.cbuf = n.c.buf, s.csize = n.c.size, s.cstride = n.c.stride, s.coffset = n.c.offset, s.cformat = n.c.format;
+    s.ctexture = n.c.tex, s.threshold = n.c.threshold;
+    std::memcpy(s.m, n.c.m, sizeof s.m);
+    return hit::cut(s, frame);
+}
+
 VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     if (!scene_supported()) return VK_NULL_HANDLE;
     State& S = st();
@@ -3162,6 +3181,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     if (S.tlas_frame == frame) return S.tlas_ok ? S.tlas : VK_NULL_HANDLE;
     if (S.frame != frame || S.notes.empty()) return VK_NULL_HANDLE;   // (nothing noted yet: a later call of the frame may have it)
     S.tlas_frame = frame, S.tlas_ok = false;
+    if (scene_alpha()) hit::begin(frame);
     const auto t0 = std::chrono::steady_clock::now();
     struct Timed {
         State& S;
@@ -3242,7 +3262,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     std::vector<CutJob> cut_jobs;
     // (kept_gen: not 0 for an instance not drawn this frame (remembered, of the static shadow map, carried, a skinned object
     // out of view); the logged frame names it)
-    const auto place = [&](const Note& n, const float* m, uint64_t reference, bool cut = false, bool shown = false, uint32_t kept_gen = 0) {
+    const auto place = [&](const Note& n, const float* m, uint64_t reference, bool cut = false, bool shown = false, uint32_t kept_gen = 0,
+                           const hit::Region& alpha = {}) {
         VkAccelerationStructureInstanceKHR in{};
         std::memcpy(in.transform.matrix, m, 48);
         const auto material = S.geo_material.find(GeoHash{}(n.g));
@@ -3262,10 +3283,13 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         static const int terrain_mask = env_int("RX_VK_RT_TERRAIN_MASK", 0);
         if (terrain_mask && n.terrain) in.mask = (uint8_t)terrain_mask;
 
-        in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR |
+        // (an instance with baked bits is not opaque: the rays that test them are offered its triangles, vk_rt_hit.h)
+        in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
+                   (alpha ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
                    (n.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
         in.accelerationStructureReference = reference;
         instances.push_back(in);
+        hit::place(static_cast<uint32_t>(instances.size() - 1), alpha);
         if (S.log_frame)   // (a logged frame: every instance, to see what stays out of view)
             logf("vk: rt scene placed: prog %016llx %u idx mask %#x %s%s%s%s%s kept %u at %.2f %.2f %.2f geo %016llx vb %llx ib %llx bv %d rot %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f",
                  (unsigned long long)n.program, n.g.count, in.mask, n.skinned ? "skinned " : "", n.terrain ? "terrain " : "",
@@ -3816,7 +3840,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (r.frames == 1) r.n = n;
         }
         if (!placed.insert(h).second || !near_first(g, n.m, at >= own)) continue;
-        place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown, at >= own ? std::max<uint32_t>(b.gen, 1) : 0);
+        place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown, at >= own ? std::max<uint32_t>(b.gen, 1) : 0, cut_bits(n, frame));
     }
     // (the static models the camera's pass has drawn and does not now: out of its view, they still stand and cast. The game
     // culls each pass to its own view, and indoors no cascade draws what is over the camera: inside the Temple of Time the
@@ -3857,7 +3881,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 if (placed.insert(it->first).second && near_first(g, r.n.m, true)) {
                     Note c = r.n;
                     c.cascade = true;   // (placed as what only a cascade drew, and the camera has shown: a caster)
-                    place(c, c.m, b->second.address, b->second.mm != VK_NULL_HANDLE && b->second.cut, true, std::max<uint32_t>(b->second.gen, 1));
+                    place(c, c.m, b->second.address, b->second.mm != VK_NULL_HANDLE && b->second.cut, true, std::max<uint32_t>(b->second.gen, 1),
+                          cut_bits(c, frame));
                     S.st_remembered++;
                 }
             }
@@ -4367,6 +4392,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         const uint32_t n = std::min<uint32_t>(1024, count - at);
         vkCmdUpdateBuffer(cmd, S.instances, (uint64_t)at * sizeof instances[0], (uint64_t)n * sizeof instances[0], &instances[at]);
     }
+    hit::flush(cmd, count);   // (the cut-outs' bits made, and the instances' table written, as the instances were)
     full_barrier(cmd, "barrier (rt scene: before the top level)");   // (the bottom levels built, the instances written; the scratch free again)
     ti.dstAccelerationStructure = S.tlas;
     ti.scratchData.deviceAddress = S.scratch_address;
@@ -4623,16 +4649,18 @@ void scene_after_draw(VkCommandBuffer cmd, const NvnState&, const Program& p, co
     wa.accelerationStructureCount = 1, wa.pAccelerationStructures = &tlas;
     const VkDescriptorImageInfo di{S.point, dv, VK_IMAGE_LAYOUT_GENERAL}, ci{VK_NULL_HANDLE, cv, VK_IMAGE_LAYOUT_GENERAL};
     const VkDescriptorBufferInfo bi{S.counters, 0, 64}, mi{S.materials, 0, (uint64_t)kMaterials * 32};
-    VkWriteDescriptorSet w[5]{};
-    for (uint32_t i = 0; i < 5; i++) w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, w[i].dstBinding = i, w[i].descriptorCount = 1;
+    const VkDescriptorBufferInfo ai[2] = {{hit::table(), 0, VK_WHOLE_SIZE}, {hit::bits(), 0, VK_WHOLE_SIZE}};
+    VkWriteDescriptorSet w[7]{};
+    for (uint32_t i = 0; i < 7; i++) w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, w[i].dstBinding = i, w[i].descriptorCount = 1;
     w[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[4].pBufferInfo = &mi;
     w[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, w[0].pNext = &wa;
     w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[1].pImageInfo = &di;
     w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, w[2].pImageInfo = &ci;
     w[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[3].pBufferInfo = &bi;
+    w[5].descriptorType = w[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[5].pBufferInfo = &ai[0], w[6].pBufferInfo = &ai[1];
     full_barrier(cmd, "barrier (rt scene: before the debug picture)");   // (the scene's colour and depth, drawn before)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.debug);
-    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.debug_layout, 0, 5, w);
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.debug_layout, 0, scene_alpha() ? 7 : 5, w);
     descriptors_disturbed();   // (the next dispatch pushes all of its own again: vk_draw.cpp mask_stabilize)
     vkCmdPushConstants(cmd, S.debug_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cmd, (at.width + 7) / 8, (at.height + 7) / 8, 1);

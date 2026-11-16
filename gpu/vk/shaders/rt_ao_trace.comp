@@ -17,11 +17,19 @@
 #extension GL_EXT_opacity_micromap : require
 #define RQ_OPAQUE (gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT)
 #else
-#define RQ_OPAQUE gl_RayFlagsOpaqueEXT
+#define RQ_OPAQUE RT_FLAGS(gl_RayFlagsOpaqueEXT)   // (rt_alpha.glsl: with ALPHA, no Opaque flag: the cut-outs are tested in the ray's loop)
 #endif
 #endif
 #extension GL_GOOGLE_include_directive : require
 #include "rt_ao_common.glsl"
+#ifdef ALPHA
+layout(binding = 6, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
+layout(binding = 7, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
+#include "rt_alpha.glsl"
+#else
+#define RT_FLAGS(flags) (flags)   // (rt_alpha.glsl is for the ALPHA builds: the other builds are what they were)
+#define RT_PROCEED(q) while (rayQueryProceedEXT(q)) {}
+#endif
 
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 1) uniform sampler2D scene_depth;
@@ -84,7 +92,7 @@ bool occluded(vec3 from, vec3 dir, float len, uint mask) {
     for (int i = 0; i < 3; i++) {
         rayQueryEXT q;
         rayQueryInitializeEXT(q, scene, RQ_OPAQUE, mask, from, t0, dir, len);
-        while (rayQueryProceedEXT(q)) {}
+        RT_PROCEED(q);
         if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
         const float t = rayQueryGetIntersectionTEXT(q, true);
         if (rayQueryGetIntersectionFrontFaceEXT(q, true) || t > u.extra.w) return true;
@@ -106,7 +114,7 @@ bool cutout_occluded(vec3 from, vec3 dir, float len, uint seed) {
     for (int i = 0; i < 8; i++) {
         rayQueryEXT q;
         rayQueryInitializeEXT(q, scene, RQ_OPAQUE, 0x02u, from, t0, dir, len);
-        while (rayQueryProceedEXT(q)) {}
+        RT_PROCEED(q);
         if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
         const uint record = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)) & 4095u;
         const float cover = clamp(materials.m[record].a * float(u.mode.y) / 256.0, 0.0, 1.0);
@@ -170,7 +178,7 @@ void main() {
             rayQueryEXT q;
             // (the nearest hit, not any: the occlusion falls off with its distance)
             rayQueryInitializeEXT(q, scene, RQ_OPAQUE, uint(u.mode.z) & 0xffu, Ot, 0.0, dir, radius);
-            while (rayQueryProceedEXT(q)) {}
+            RT_PROCEED(q);
             hit = rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
             if (hit) {
                 const float d = rayQueryGetIntersectionTEXT(q, true);
@@ -220,7 +228,7 @@ void main() {
                 rayQueryInitializeEXT(q, scene, RQ_OPAQUE |
                                       gl_RayFlagsTerminateOnFirstHitEXT, sun_mask & 0x1au, Os + N * u.extra.x,
                                       u.extra2.x + u.extra2.y * z, dir, u.shadow.y);
-                while (rayQueryProceedEXT(q)) {}
+                RT_PROCEED(q);
                 dark = rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
             }
             if (!dark && (u.size_frame.w & kFlagCutout) != 0)

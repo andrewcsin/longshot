@@ -2,12 +2,23 @@
 #extension GL_EXT_ray_query : require
 // (FULL: built a second time with -DFULL, for a device with opacity micromaps and position fetch. The first's capability:
 // without it the driver takes a cut triangle whole, micromap or not. The second: mode 6)
+// (ALPHA, FETCH: -DALPHA -DFETCH for a device with position fetch and no micromaps: the cards' bits are tested in the ray's loop,
+// rt_alpha.glsl; ALPHA alone where it has no position fetch either)
 #ifdef FULL
+#define OMM
+#define FETCH
+#endif
+#ifdef OMM
 #extension GL_EXT_opacity_micromap : require
-#extension GL_EXT_ray_tracing_position_fetch : require
 #define RAY_FLAGS (gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT)
 #else
-#define RAY_FLAGS gl_RayFlagsOpaqueEXT
+#define RAY_FLAGS RT_FLAGS(gl_RayFlagsOpaqueEXT)
+#endif
+#ifdef FETCH
+#extension GL_EXT_ray_tracing_position_fetch : require
+#endif
+#ifdef ALPHA
+#extension GL_GOOGLE_include_directive : require
 #endif
 // RX_VK_RT_DEBUG=tlas (vk_rt_scene.cpp): the scene part's top level seen from the scene's camera, to check it
 // against what the game rasterized. A primary ray a pixel, from the camera's place through the pixel's centre as the
@@ -37,6 +48,14 @@ layout(binding = 1) uniform sampler2D depth;
 layout(binding = 2, r11f_g11f_b10f) uniform writeonly image2D color;
 layout(binding = 3, std430) buffer Counters { uint n[8]; } counters;
 layout(binding = 4, std430) readonly buffer Materials { vec4 m[]; } materials;   // (rt::scene_materials)
+#ifdef ALPHA
+layout(binding = 5, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
+layout(binding = 6, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
+#include "rt_alpha.glsl"
+#else
+#define RT_FLAGS(flags) (flags)   // (rt_alpha.glsl is for the ALPHA builds: the other builds are what they were)
+#define RT_PROCEED(q) while (rayQueryProceedEXT(q)) {}
+#endif
 layout(push_constant) uniform P {
     layout(row_major) mat4 inv_vp;   // (clip to world, row major as the game keeps its matrices: world = M * clip)
     vec4 eye;                        // (xyz: the camera's place)
@@ -64,13 +83,13 @@ float trace(vec3 d, out int instance) { return trace_from(pc.eye.xyz, d, 0.05, i
 float trace_from(vec3 origin, vec3 d, float t_min, out int instance) {
     rayQueryEXT q;
     rayQueryInitializeEXT(q, tlas, RAY_FLAGS, pc.mask, origin, t_min, d, pc.t_max);
-    while (rayQueryProceedEXT(q)) {}
+    RT_PROCEED(q);
     instance = -1;
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return -1.0;
     instance = rayQueryGetIntersectionInstanceCustomIndexEXT(q, true);
     front = rayQueryGetIntersectionFrontFaceEXT(q, true);
     number = rayQueryGetIntersectionInstanceIdEXT(q, true);
-#ifdef FULL
+#ifdef FETCH
     vec3 p[3];
     rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, p);
     const mat3 turn = mat3(rayQueryGetIntersectionObjectToWorldEXT(q, true));

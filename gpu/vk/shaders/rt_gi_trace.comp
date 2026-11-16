@@ -19,8 +19,19 @@
 #ifdef FULL
 // (rt_gi_trace_full: where the device cuts the cards by their alpha and gives a hit's triangle, rt::scene_cuts() and
 // rt::scene_position_fetch(); a module that declares these is not made elsewhere)
+#define OMM
+#define FETCH
+#endif
+// (OMM: the device has opacity micromaps; FETCH: it gives a hit's triangle; ALPHA: no micromaps, and the cards' bits are tested in the
+// ray's loop, rt_alpha.glsl: rt::scene_alpha(). A module that declares an extension is not made where the device lacks it)
+#ifdef OMM
 #extension GL_EXT_opacity_micromap : require
+#endif
+#ifdef FETCH
 #extension GL_EXT_ray_tracing_position_fetch : require
+#endif
+#ifdef ALPHA
+#extension GL_GOOGLE_include_directive : require   // (rt_alpha.glsl)
 #endif
 layout(local_size_x = 8, local_size_y = 8) in;
 // ---- frame block: the same in every rt_gi_*.comp and vk_rt_gi.cpp's FrameBlock (std140) ----
@@ -60,6 +71,14 @@ layout(binding = 6) uniform accelerationStructureEXT tlas;
 layout(binding = 7, std430) readonly buffer Materials { vec4 material[4096]; };
 // (rt_gi_cache.comp: what each place shone with when the camera last saw it, by its cell in the world)
 layout(binding = 8, std430) readonly buffer Cache { vec4 cell[]; };
+#ifdef ALPHA
+layout(binding = 9, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
+layout(binding = 10, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
+#include "rt_alpha.glsl"
+#else
+#define RT_FLAGS(flags) (flags)   // (rt_alpha.glsl is for the ALPHA builds: the other builds are what they were)
+#define RT_PROCEED(q) while (rayQueryProceedEXT(q)) {}
+#endif
 vec4 remembered(vec3 at, vec3 n) {
     const vec3 an = abs(n);
     const uint f = an.x >= an.y && an.x >= an.z ? (n.x < 0.0 ? 0u : 1u) : an.y >= an.z ? (n.y < 0.0 ? 2u : 3u) : (n.z < 0.0 ? 4u : 5u);
@@ -177,13 +196,16 @@ void main() {
         // triangles in the structure (a leaf's quad would be a wall), nor what only the sun's cascades draw, the game's
         // shadow blockers among it, which the camera never sees)
         rayQueryEXT q;
-        #ifdef FULL
+        #ifdef OMM
         // (and rt::kCaster, 0x80: the world out of the camera's view, as the sun's cascades draw it: light from behind the camera)
         rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT, 0x97, origin, 0.0, dir, length_);
+#elif defined(ALPHA)
+        // (the same classes where the cards are cut by their baked bits in the ray's loop)
+        rayQueryInitializeEXT(q, tlas, RT_FLAGS(gl_RayFlagsOpaqueEXT), 0x97, origin, 0.0, dir, length_);
 #else
         rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 0x05, origin, 0.0, dir, length_);
 #endif
-        while (rayQueryProceedEXT(q)) {}
+        RT_PROCEED(q);
         const bool traced = rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
         if (traced) reach = rayQueryGetIntersectionTEXT(q, true);
 #endif
@@ -197,7 +219,7 @@ void main() {
             // (a surface met from behind: it covers the ray, and the light the screen shows on its front is not this side's)
             back = !rayQueryGetIntersectionFrontFaceEXT(q, true);
             tint = clamp(material[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) & 4095].rgb * 2.0, vec3(0.0), vec3(2.0));
-#ifdef FULL
+#ifdef FETCH
             // (the hit's own face: which way it looks, for the remembered light and for the sun below)
             {
                 vec3 tri[3];
@@ -225,7 +247,7 @@ void main() {
                 const vec4 kept = remembered(hit + looks * 0.125, looks);
                 if (kept.a > 0.5) light = kept.rgb, known = true;
             }
-#ifdef FULL
+#ifdef FETCH
             // (and with neither, the guess weighed by whether the sun reaches the hit: the guess stands for a surface in
             // middling light, so one facing the sun unshadowed sends up to twice that, one in shadow or turned away under
             // half. Only here: the sun's ray is the costliest part of a ray, and a hit the screen or the memory knows has
@@ -234,9 +256,14 @@ void main() {
                 float lit = max(dot(looks, fb.sun.xyz), 0.0);
                 if (lit > 0.0) {
                     rayQueryEXT shade;
+#ifdef OMM
                     rayQueryInitializeEXT(shade, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT |
                                           gl_RayFlagsForceOpacityMicromap2StateEXT, 0xdf, hit + looks * 0.03, 0.0, fb.sun.xyz, 300.0);
-                    while (rayQueryProceedEXT(shade)) {}
+#else
+                    rayQueryInitializeEXT(shade, tlas, RT_FLAGS(gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT), 0xdf,
+                                          hit + looks * 0.03, 0.0, fb.sun.xyz, 300.0);
+#endif
+                    RT_PROCEED(shade);
                     if (rayQueryGetIntersectionTypeEXT(shade, true) != gl_RayQueryCommittedIntersectionNoneEXT) lit = 0.0;
                 }
                 light *= 0.4 + 1.6 * lit;

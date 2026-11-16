@@ -2,12 +2,23 @@
 #extension GL_EXT_ray_query : require
 #extension GL_KHR_shader_subgroup_quad : require   // (neighbours share their rays: rt_refl_main)
 #ifdef FULL   // (the build for a device with both: rt::scene_cuts() and rt::scene_position_fetch(); vk_rt_refl.cpp picks)
+#define OMM
+#define FETCH
+#endif
+// (ALPHA, FETCH: -DALPHA -DFETCH for a device with position fetch and no micromaps: the cut-outs are cut by their baked bits in the
+// ray's loop, rt_alpha.glsl, rt::scene_alpha(); ALPHA alone where it has no position fetch either)
+#ifdef OMM
 #extension GL_EXT_opacity_micromap : require   // (the scene's cutouts and foliage are cut by the game's alpha in the structure
                                                //  itself: only for a shader that declares this, with the flag on each ray)
-#extension GL_EXT_ray_tracing_position_fetch : require   // (a hit's three corners: its own normal, to light it by)
 #define RAYS (gl_RayFlagsOpaqueEXT | gl_RayFlagsForceOpacityMicromap2StateEXT)
 #else
-#define RAYS gl_RayFlagsOpaqueEXT
+#define RAYS RT_FLAGS(gl_RayFlagsOpaqueEXT)
+#endif
+#ifdef FETCH
+#extension GL_EXT_ray_tracing_position_fetch : require   // (a hit's three corners: its own normal, to light it by)
+#endif
+#ifdef ALPHA
+#extension GL_GOOGLE_include_directive : require
 #endif
 // Ray-traced reflections (vk_rt_refl.cpp, RX_VK_RT bit 8): the function that stands in for the game's specular
 // environment lookup. It is not a program of its own: rt_refl_spirv.h links everything here but main() into the fragment
@@ -56,6 +67,14 @@ layout(set = 7, binding = 1) uniform accelerationStructureEXT rt_refl_tlas;
 layout(set = 7, binding = 2) uniform sampler2D rt_refl_color;   // (the frame before's lit picture, its levels blurrier)
 layout(set = 7, binding = 3) uniform sampler2D rt_refl_depth;   // (the frame before's depth as a distance along the view, world units)
 layout(set = 7, binding = 4, std430) readonly buffer ReflMaterials { vec4 m[]; } rt_refl_materials;
+#ifdef ALPHA
+layout(set = 7, binding = 6, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
+layout(set = 7, binding = 7, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
+#include "rt_alpha.glsl"
+#else
+#define RT_FLAGS(flags) (flags)   // (rt_alpha.glsl is for the ALPHA builds: the other builds are what they were)
+#define RT_PROCEED(q) while (rayQueryProceedEXT(q)) {}
+#endif
 #ifdef VIEWS
 // (RX_VK_RT_DEBUG's pictures: a second build of this file, linked only when one is asked for at the start. A store is a side
 // effect, and with one in the shader the driver runs it for hidden pixels too: measured, the frame was half again as slow.
@@ -168,12 +187,12 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
     vec2 on_picture = vec2(0.0);
     rayQueryEXT q;
     rayQueryInitializeEXT(q, rt_refl_tlas, RAYS, uint(rf.flags.y), o, 0.0, r, reach);
-    while (rayQueryProceedEXT(q)) {}
+    RT_PROCEED(q);
     if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
         t = rayQueryGetIntersectionTEXT(q, true);
         record = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true));
         kind = 1;
-#ifdef FULL
+#ifdef FETCH
         vec3 corner[3];
         rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, corner);
         const mat3 turn = mat3(rayQueryGetIntersectionObjectToWorldEXT(q, true));
@@ -215,8 +234,8 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
                 rayQueryEXT s;
                 rayQueryInitializeEXT(s, rt_refl_tlas, RAYS | gl_RayFlagsTerminateOnFirstHitEXT, 0x9fu,
                                       at + face * (0.01 + 0.002 * t), 0.0, rf.sun.xyz, 300.0);
-                while (rayQueryProceedEXT(s)) {}
-#ifdef FULL
+                RT_PROCEED(s);
+#ifdef FETCH
                 const float facing = max(dot(face, rf.sun.xyz), 0.0);
 #else
                 const float facing = 0.5;   // (the facing of a surface whose normal is not known)

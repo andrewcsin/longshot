@@ -87,6 +87,9 @@ void scene_present();
 enum : uint32_t { kOpaque = 0x01, kCutout = 0x02, kSkinned = 0x04, kCascade = 0x08, kFoliage = 0x10, kLate = 0x20, kBlocker = 0x40, kCaster = 0x80 };
 bool scene_position_fetch();
 bool scene_cuts();
+/// The cut classes are cut by baked bits the rays test (vk_rt_hit.h, RX_VK_RT_ALPHA=1, where scene_cuts() is false): a shader built with
+/// -DALPHA (shaders/rt_alpha.glsl) may take them, with the table and the bits as two storage buffers, rt::hit::table() and rt::hit::bits()
+bool scene_alpha();
 /// The materials of the top level's instances: a storage buffer of 4096 vec4 records, an instance's custom index
 /// (rayQueryGetIntersectionInstanceCustomIndexEXT) the index of its own. rgb: the mean of the material's albedo texture, linear
 /// (0.5 grey while it is not known: record 0, and any geometry whose lit draw has not been seen yet); a: that texture's mean alpha,

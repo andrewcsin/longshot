@@ -257,7 +257,7 @@ def python_check(rel, decl, tools, timeout):
 def cpp_checks(tools, timeout):
     """gpu/vk/tests: the presentation rectangle (all of it), the lowering harness built and run over no programs
     (the programs it reads are dumped from the game, so here it only shows the lowering still compiles), the
-    lowering's register-marker regression, LDSM's address copy and the lamp loop's recogniser"""
+    lowering's register-marker regression, LDSM's address copy, the lamp loop's recogniser and the base colour's"""
     cxx = tools["cxx"]
     out = []
 
@@ -283,6 +283,8 @@ def cpp_checks(tools, timeout):
     out.append((ldsm, build_and_run(ldsm, ["-O1", "-Wno-everything", "-I" + eden, "-I" + compat], [])))
     lamp = "gpu/vk/tests/rt_lamp_spirv_test.cpp"   # (the lamp loop's recogniser, on modules the test makes: no game data)
     out.append((lamp, build_and_run(lamp, ["-Wall", "-Wextra", "-Werror", "-I" + os.path.join(ROOT, "gpu", "vk")], [])))
+    roles = "gpu/vk/tests/rt_roles_spirv_test.cpp"   # (the base colour's recogniser, on modules the test makes: no game data)
+    out.append((roles, build_and_run(roles, ["-Wall", "-Wextra", "-Werror", "-I" + os.path.join(ROOT, "gpu", "vk")], [])))
     return out, ([] if cxx else ["a C++ compiler"])
 
 

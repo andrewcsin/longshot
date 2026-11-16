@@ -167,10 +167,10 @@ void report() {
          (unsigned long long)S.sent, (unsigned long long)S.woken, (unsigned long long)S.aged);
     if (S.mode == Mode::kCheck)
         logf("vk: rt inst: check over %llu frames (%.1f slots compared a frame): %llu frames with a mismatch, %llu mismatches in all, this period %llu: %llu slots with no source, %llu with a "
-             "bottom level gone, %llu with a field that differs, %llu hidden with no camera instance at their place, %llu not hidden with one, %llu sources with no slot; and %llu sources "
+             "bottom level gone, %llu with a field that differs, %llu hidden with no camera instance at their place, %llu not hidden with one, %llu sources with no slot, %llu hit records that are not the one the old rules make now; and %llu sources "
              "that waited a frame for a row (not mismatches)", (unsigned long long)S.checked_frames, S.checked_frames ? (double)S.compared / (double)S.checked_frames : 0.0,
              (unsigned long long)S.bad_frames, (unsigned long long)S.bad_total, (unsigned long long)S.bad_period, (unsigned long long)S.why[0], (unsigned long long)S.why[1],
-             (unsigned long long)S.why[2], (unsigned long long)S.why[3], (unsigned long long)S.why[4], (unsigned long long)S.why[5], (unsigned long long)S.deferred);
+             (unsigned long long)S.why[2], (unsigned long long)S.why[3], (unsigned long long)S.why[4], (unsigned long long)S.why[5], (unsigned long long)S.why[6], (unsigned long long)S.deferred);
     S.frames = S.rows = S.run_n = S.dyn_rows = S.placed = S.resyncs = S.checked_frames = S.compared = S.bad_frames = S.bad_period = S.deferred = S.sent = S.woken = S.aged = 0;
     std::memset(S.why, 0, sizeof S.why);
 }

@@ -384,6 +384,15 @@ int main() {
         CHECK("one let go", t.expire(10, &freed) == 1 && freed.size() == 1 && freed[0] == 1);
         CHECK("its slot is given again", t.used() == 3 && t.slot_for(500, 10, &fresh) == 1 && fresh);
         CHECK("is_held", t.is_held(1) && t.is_held(0) && t.capacity() == 4);
+        // (a kept instance's record names a slot and keeps it: touched at 9, the slot of key 100 is not let go at 10 as its idle frames say)
+        SlotTable k(4);
+        CHECK("touch: a slot nothing holds", !k.touch(0, 5));
+        const int a = k.slot_for(100, 0), b = k.slot_for(200, 0);
+        CHECK("two slots", a == 0 && b == 1);
+        CHECK("touched", k.touch(static_cast<uint32_t>(a), 9));
+        CHECK("only the touched one stays", k.expire(10) == 1 && k.is_held(0) && !k.is_held(1));
+        CHECK("a let-go slot is not held by a touch", !k.touch(1, 11));
+        CHECK("an old frame does not go back", k.touch(0, 3) && k.expire(17) == 0 && k.expire(18) == 1);
         CHECK("all let go", t.expire(1000) == 4 && t.used() == 0 && !t.is_held(1));
         SlotTable small(2);
         CHECK("capacity 2", small.capacity() == 2 && small.slot_for(1, 0) == 0 && small.slot_for(2, 0) == 1 && small.slot_for(3, 0) == SlotTable::kFull);

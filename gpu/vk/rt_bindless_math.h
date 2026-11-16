@@ -37,9 +37,17 @@ public:
         } else {
             return kFull;
         }
-        used_[key] = {slot, frame};
+        auto& u = used_[key] = {slot, frame};
+        if (by_slot_.size() <= slot) by_slot_.resize(capacity_, nullptr);
+        by_slot_[slot] = &u;   // (the map's nodes stay where they are until erased)
         if (fresh) *fresh = true;
         return static_cast<int>(slot);
+    }
+    /// A slot is in use at `frame`, by a record that names it and need not ask for its key (a kept instance's): false when no key holds it
+    bool touch(uint32_t slot, uint64_t frame) {
+        if (slot >= by_slot_.size() || !by_slot_[slot]) return false;
+        by_slot_[slot]->used = std::max(by_slot_[slot]->used, frame);
+        return true;
     }
     /// Lets go of the slots no frame used for more than kIdleFrames frames; their numbers go to `freed` (their descriptors are to be written as the dummy)
     size_t expire(uint64_t frame, std::vector<uint32_t>* freed = nullptr) {
@@ -47,6 +55,7 @@ public:
         for (auto it = used_.begin(); it != used_.end();) {
             if (frame > it->second.used && frame - it->second.used > kIdleFrames) {
                 free_.push_back(it->second.slot);
+                by_slot_[it->second.slot] = nullptr;
                 if (freed) freed->push_back(it->second.slot);
                 it = used_.erase(it);
                 n++;
@@ -72,6 +81,7 @@ private:
     };
     uint32_t capacity_, next_ = 0;
     std::unordered_map<uint64_t, Used> used_;
+    std::vector<Used*> by_slot_;
     std::vector<uint32_t> free_;
 };
 

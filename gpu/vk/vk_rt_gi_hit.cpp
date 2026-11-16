@@ -47,7 +47,7 @@ struct State {
     VmaAllocation extra_memory = nullptr, counts_memory = nullptr, dummy_memory = nullptr;
     uint8_t* extra_at = nullptr;
     uint32_t* counts_at = nullptr;
-    bool buffers_tried = false, buffers_ok = false, on_told = false;
+    bool buffers_tried = false, buffers_ok = false, on_told = false, grid_told = false;
     std::string missing_told;
     uint64_t counted = 0;           // (the frame whose counters are not read yet)
     uint64_t sums[kCountWords]{};   // (since the last status line)
@@ -160,6 +160,10 @@ bool prepare(VkCommandBuffer cmd, uint64_t now, Frame& out) {
              "the table's %u slots) and the light grid's lights at the hit (%s: %d shadow ray%s a hit, the heaviest first)",
              S.mode == Mode::kLite ? "lite: no recipe" : S.live.hit == 2 ? "no one-texture guess" : "the recipe, the texture, the card, the ground", S.live.ops, static_cast<double>(S.live.lod), bindless::capacity(),
              S.live.lights ? (list.grid ? "on" : "on, no grid yet") : "off", S.live.rays, S.live.rays == 1 ? "" : "s");
+    }
+    if (!S.grid_told && S.live.lights && list.buffer && list.grid) {   // (the first line said "no grid yet" where the grid was not there: said again when it is)
+        S.grid_told = true;
+        logf("vk: rt gi hit: the light grid is there now: its lights are at the hits (%d shadow ray%s a hit)", S.live.rays, S.live.rays == 1 ? "" : "s");
     }
     const bool counting = now % kCountEvery == 0 && !S.counted;
     const LampRules rules = lamp_rules();

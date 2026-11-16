@@ -194,8 +194,8 @@ def main():
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     lines = scene.splitlines()
     calls = [i for i, line in enumerate(lines) if "hrec::" in line]
-    expected = ["hrec::Uv tex_uv;", "hrec::wanted()) hrec::lit_draw(gh, s, p);", "hrec::cards_wanted()) hrec::card_capture(cmd, key", "hrec::cards_wanted())   // (ours, not #727's: the cards", "hrec::card_capture(", "hrec::mode_of(v)", "hrec::wanted()) n.tex_uv = hrec::uv_of(s);", "inst::frame_begin(frame, hrec::wanted()", "hrec::wanted()) hrec::begin(frame);", "if (hrec::wanted())   //", "hrec::place(",
-                "n.skinned ? hrec::kSkinned", "hrec::wanted()) hrec::mesh(", "hrec::wanted()) hrec::mesh(", "hrec::wanted()) hrec::flush(cmd, count);", "(hrec::wanted() ? 208 : 0)",
+    expected = ["hrec::Uv tex_uv;", "hrec::wanted()) hrec::lit_draw(gh, s, p);", "hrec::cards_wanted()) hrec::card_capture(cmd, key", "hrec::cards_wanted())   // (ours, not #727's: the cards", "hrec::card_capture(", "hrec::mode_of(v)", "hrec::wanted()) n.tex_uv = hrec::uv_of(s);", "hrec::wanted()) hrec::begin(frame);", "if (hrec::wanted())   //", "hrec::place(",
+                "n.skinned ? hrec::kSkinned", "hrec::wanted()) hrec::mesh(", "hrec::wanted()) hrec::mesh(", "if (persist && hrec::wanted()) {", "!hrec::keep_row(s, frame)) T.make_urgent(s);", "hrec::wanted()) hrec::flush(cmd, count);", "(hrec::wanted() ? 208 : 0)",
                 "hrec::is_mode(dm) && !getenv(\"RX_VK_RT_DEBUG_MASK\")",
                 "return hrec::debug("]
     need(len(calls) == len(expected), "the scene's hooks changed: %d lines name hrec::, %d expected" % (len(calls), len(expected)))

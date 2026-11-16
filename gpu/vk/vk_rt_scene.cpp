@@ -3283,10 +3283,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     S.tlas_frame = frame, S.tlas_ok = false;
     big::frame(S.cam.eye, S.cam.valid);   // (ours, not #727's: the frame's list of the biggest instances starts again)
     // (ours, not #727's: the instance store, RX_VK_RT_PERSIST. What lists instances by their number in the array keeps it off)
-    inst::frame_begin(frame, hrec::wanted() ? "RX_VK_RT_HIT is on (its records hold addresses of this recording)"
-                             : big::wanted() ? "RX_VK_RT_SCENE_BIG, _LEAVE, _CTL or _WHO is on (they list instances by number)"   // (ours, not #727's)
-                             : debug_mode()  ? "RX_VK_RT_DEBUG is on (its picture names instances by number)"
-                                             : nullptr);
+    inst::frame_begin(frame, big::wanted() ? "RX_VK_RT_SCENE_BIG, _LEAVE, _CTL or _WHO is on (they list instances by number)"   // (ours, not #727's)
+                             : debug_mode() ? "RX_VK_RT_DEBUG is on (its picture names instances by number)"
+                                            : nullptr);
     const bool persist = inst::active(), persist_check = inst::checking();
     const uint32_t inst_base = inst::stable();
     inst::Store& T = inst::store();
@@ -3444,7 +3443,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         hit::place(row, alpha);
         hit::tally(in.mask, alpha, why);
         if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
-            hrec::place(static_cast<uint32_t>(instances.size() - 1),
+            hrec::place(row,
                         {n.tex_uv, n.g.ibuf, n.g.count, n.g.base_vertex, n.g.itype, n.skinned ? hrec::kSkinned : n.terrain ? hrec::kTerrain : hrec::kStatic,
                          n.c.format && n.c.format != kHoles && !n.skinned ? n.c.m : nullptr, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g)), n.program, GeoHash{}(n.g), in.mask});
         if (S.log_frame)   // (a logged frame: every instance, to see what stays out of view)
@@ -4478,7 +4477,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             instances.push_back(in);
             hit::place(inst_base + static_cast<uint32_t>(instances.size() - 1), e.alpha);   // (inst_base: ours, not #727's)
             hit::tally(in.mask, e.alpha, e.alpha_why);
-            if (hrec::wanted()) hrec::mesh(static_cast<uint32_t>(instances.size() - 1), md.key);   // (ours, not #727's: the card draw's kept coordinates, vk_rt_hitmesh.h)
+            if (hrec::wanted()) hrec::mesh(inst_base + static_cast<uint32_t>(instances.size() - 1), md.key);   // (ours, not #727's: the card draw's kept coordinates, vk_rt_hitmesh.h)
             if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
             if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
             S.st_foliage++;
@@ -4591,7 +4590,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         instances.push_back(in);
         hit::place(inst_base + static_cast<uint32_t>(instances.size() - 1), e.alpha);   // (inst_base: ours, not #727's)
         hit::tally(in.mask, e.alpha, e.alpha_why);
-        if (hrec::wanted()) hrec::mesh(static_cast<uint32_t>(instances.size() - 1), md.key);   // (ours, not #727's: the card draw's kept coordinates, vk_rt_hitmesh.h)
+        if (hrec::wanted()) hrec::mesh(inst_base + static_cast<uint32_t>(instances.size() - 1), md.key);   // (ours, not #727's: the card draw's kept coordinates, vk_rt_hitmesh.h)
         if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
         if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
         S.st_foliage++;
@@ -4666,6 +4665,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     S.st_waiting += waiting;
     S.st_notes += S.notes.size();
     for (int i = 0; i < R_COUNT; i++) S.st_reasons[i] += S.reasons[i];
+    if (persist && hrec::wanted()) {   // (ours, not #727's: the stored instances' records looked after on their turn, one in 4 frames, inside the 8 a bindless slot lives; all of them with check)
+        for (uint32_t s = 0; s < T.high_water(); s++)
+            if (T.kind(s) != inst::kFree && (persist_check || (s & 3) == (frame & 3)) && !hrec::keep_row(s, frame)) T.make_urgent(s);
+    }
     if (persist) T.settle();   // (ours, not #727's: what the camera's draws hid and no longer hide shows again, in this frame's rows)
     if (persist_check) inst_check(S, frame, own_now, near_dedupe);   // (ours, not #727's)
     const uint32_t dyn = (uint32_t)instances.size();   // (ours, not #727's: the instances placed this frame, after the store's rows)

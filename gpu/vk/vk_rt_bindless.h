@@ -32,11 +32,13 @@ void prepare(VkCommandBuffer cmd);
 /// The slot of a game texture as the scene resolves it at `frame`, or 0xffff (rt_hitrec_math.h's kNoSlot) when it cannot be borrowed. The first
 /// call of a frame for a texture does the work; the rest of the frame take its answer
 uint32_t slot_for(const nvn_tex* t, const nvn_view* v, bool has_view, uint64_t frame);
+/// A slot a record names is in use at `frame` (a kept instance's: no texture is asked for, the slot is kept as the slot_for of the frame would keep it). False: no key holds it
+bool touch(uint32_t slot, uint64_t frame);
 /// Once a frame: slots nothing used for more than 8 frames are let go
 void frame(uint64_t now);
 
 struct Stats {
-    uint64_t given = 0, expired = 0, full = 0, refused = 0, resolved = 0;
+    uint64_t given = 0, expired = 0, full = 0, refused = 0, resolved = 0, stale = 0;
     uint32_t used = 0;
 };
 Stats stats();

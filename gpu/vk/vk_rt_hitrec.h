@@ -50,6 +50,14 @@ struct Draw {
     uint32_t mask = 0;                   // (the instance's mask in the top level, vk_rt.h: what the draw is to the rays)
 };
 
+/// (ours) A kept instance's record, made again as the old rules make it now from the draw, with no log or count: what RX_VK_RT_PERSIST=check compares the stored record with
+rt_hitrec::Rec expected(const Draw& d);
+/// (ours) The stored row, as the table has it (false: no such row)
+bool row_of(uint32_t row, rt_hitrec::Rec* out);
+/// (ours) A kept instance's record looked after, on its turn (the store's slot's number is its row): the bindless slots it names are kept in use and its residual's entry used this frame; false: the
+/// pools or the textures changed since it was made, or its residual's entry was given to another: it is to be made again
+bool keep_row(uint32_t row, uint64_t frame);
+
 /// A lit draw's program and the values its stages read (the scene's material_note, with its geometry's hash): the depth pre-pass's draw of the same geometry
 /// has no fragment stage, and a hit's instance is made from that one
 void lit_draw(uint64_t geo, const NvnState& s, const Program& p);

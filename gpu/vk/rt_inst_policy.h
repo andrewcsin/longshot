@@ -93,6 +93,8 @@ public:
     /// The frame a slot was last hidden in (this frame: hidden by a camera instance now)
     uint64_t hidden_in(uint32_t s) const { return meta_[s].sup_frame; }
     bool urgent(uint32_t s) const { return meta_[s].urgent; }
+    /// The slot is to be written again at its next look (a record it was made with is no longer to be trusted)
+    void make_urgent(uint32_t s) { meta_[s].urgent = true; }
     const Near& cells(uint32_t s) const { return meta_[s].nr; }
 
     /// A frame begins: the rows reserved for slots are the high water mark and room for a frame's new ones, in 256s. Growing them writes the

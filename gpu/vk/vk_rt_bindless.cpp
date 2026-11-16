@@ -32,6 +32,16 @@ struct State {
     uint64_t answers_frame = ~0ull;
     std::unordered_map<const nvn_tex*, uint32_t> answers;
     Stats counts;
+    // (ours: what each slot was given for, to see whether the texture and view it names are still the ones: a record a kept instance keeps names the slot, not the texture)
+    struct Held {
+        nvn_tex tex{};
+        nvn_view view{};
+        bool has_view = false, live = false, stale = false;
+        uint32_t id = 0;
+        uint64_t view_handle = 0;
+    };
+    std::vector<Held> held;
+    uint64_t seen_destroy = 0;
     std::unordered_set<uint32_t> told;   // (textures whose refusal the log has told, by their id; 0: the ones with no image yet)
 };
 State& st() {
@@ -192,6 +202,11 @@ uint32_t slot_for(const nvn_tex* t, const nvn_view* v, bool has_view, uint64_t f
                     w.pImageInfo = &info;
                     vkUpdateDescriptorSets(dev.device, 1, &w, 0, nullptr);
                     s.counts.given++;
+                    if (s.held.size() <= answer) s.held.resize(s.capacity);
+                    State::Held& h = s.held[answer];
+                    h = State::Held{};
+                    h.tex = *t, h.has_view = has_view, h.live = true, h.id = tex->id, h.view_handle = reinterpret_cast<uint64_t>(view);
+                    if (has_view && v) h.view = *v;
                 }
             }
         }
@@ -206,13 +221,33 @@ uint32_t slot_for(const nvn_tex* t, const nvn_view* v, bool has_view, uint64_t f
     return answer;
 }
 
+bool touch(uint32_t slot, uint64_t frame) {
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    if (!s.ok || !s.prepared || (slot < s.held.size() && s.held[slot].stale)) return false;
+    return s.slots.touch(slot, frame);
+}
+
 void frame(uint64_t now) {
     State& s = st();
     std::lock_guard lk(s.mu);
     if (!s.ok || !s.prepared) return;
     s.freed.clear();
     s.counts.expired += s.slots.expire(now, &s.freed);
-    for (const uint32_t slot : s.freed) write_dummy(s, slot, 1);
+    for (const uint32_t slot : s.freed) {
+        write_dummy(s, slot, 1);
+        if (slot < s.held.size()) s.held[slot].live = false;
+    }
+    // (textures went since the last frame: each slot's texture and view are asked for again, and the slot of one that is not the one it was given for is no longer kept in use by a touch: its record is made again)
+    if (const uint64_t gen = texture_destroy_generation(); gen != s.seen_destroy) {
+        s.seen_destroy = gen;
+        for (State::Held& h : s.held) {
+            if (!h.live || h.stale) continue;
+            Texture* tex = texture_get(&h.tex, false);
+            const VkImageView view = tex ? texture_view(tex, &h.tex, h.has_view ? &h.view : nullptr, VK_IMAGE_VIEW_TYPE_2D_ARRAY, ViewUse::Sample) : VK_NULL_HANDLE;
+            if (!tex || tex->id != h.id || reinterpret_cast<uint64_t>(view) != h.view_handle) h.stale = true, s.counts.stale++;
+        }
+    }
 }
 
 Stats stats() {

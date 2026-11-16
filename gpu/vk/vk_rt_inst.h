@@ -41,7 +41,7 @@ void upload(VkCommandBuffer cmd, VkBuffer buffer, const VkAccelerationStructureI
 void frame_end(uint32_t placed_fresh);
 /// What a mismatch of the check is of, for the counts: a slot with no source, a slot whose bottom level is gone, a field that differs, a slot hidden or not wrongly,
 /// a source the old rules place that has no slot; and what is not one: a source with no slot yet because the frame had no row left for it (it is made the next frame)
-enum class Why { kOrphan, kBottom, kField, kHidden, kShown, kMissing, kCount };
+enum class Why { kOrphan, kBottom, kField, kHidden, kShown, kMissing, kRecord, kCount };
 /// A mismatch of the check, told in full while the first ones last, counted
 void mismatch(Why why, const char* text);
 void check_deferred(uint32_t n);

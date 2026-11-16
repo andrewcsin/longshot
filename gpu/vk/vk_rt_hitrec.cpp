@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "vk_rt_bindless.h"
+#include "vk_rt_inst.h"   // (ours, not #727's: the rows the instance store keeps from frame to frame)
 #include "vk_rt_hit.h"
 #include "vk_rt_recipe.h"
 #include "vk_texture.h"
@@ -72,6 +74,7 @@ struct Lit {
     Ground ground;           // (a height-field ground patch's material, where the lit program is of the ground's family)
     uint32_t ntex = 0;       // (the fragment stage's texture descriptors, and the first four's types (Shader::TextureType): the log of the records with no colour)
     uint8_t types[4] = {};
+    uint64_t sig = 0;        // (ours, not #727's: a hash of what a record is made of: the instance store writes a geometry's kept records again when it changes)
 };
 /// A program's records that have a coordinate and no colour texture (the yellow ones of hitc), for the log's top ten
 struct NoColour {
@@ -96,6 +99,12 @@ struct State {
     std::unordered_set<uint64_t> told;       // (programs whose values were logged)
     uint64_t frame = 0;
     std::vector<rt_hitrec::Rec> records;
+    struct RowMeta {   // (a record of a kept instance and what it was made from: the residual entry's generation, the pools' generation at that time)
+        uint32_t gen = 0;
+        uint64_t pools = 0;
+    };
+    std::vector<RowMeta> meta;   // (by row, as `records`)
+    bool table_new = false;      // (the table was made new this frame: every row is written)
     std::unordered_map<uint64_t, Cached> addresses;   // (this frame's: a range of guest memory as this recording binds it)
     VkBuffer table = VK_NULL_HANDLE;
     VmaAllocation table_memory = nullptr;
@@ -261,7 +270,8 @@ void begin(uint64_t frame) {
     State& S = st();
     std::lock_guard lk(S.mu);
     S.frame = frame;
-    S.records.clear(), S.addresses.clear(), S.textures.clear();
+    S.records.resize(std::min<size_t>(S.records.size(), inst::kept_rows()));   // (the instance store's rows stay; the frame's placed ones are made again)
+    S.addresses.clear(), S.textures.clear();
     recipe::begin(frame);
     cards_begin(frame);
     for (auto it = S.lit.begin(); it != S.lit.end();)   // (a geometry no lit draw has been seen of for 600 frames is let go)
@@ -376,6 +386,18 @@ void lit_draw(uint64_t geo, const NvnState& s, const Program& p) {
         }   // (the ground's own material: its lit programs have no recipe a hit can run, the layer is read from the map per pixel)
         l.use = recipe::use_of(s, p, S.frame);   // (the program's recipe, folded with this draw's words)
         for (uint32_t k = 0; k < l.use.nstreams; k++) l.streams[k] = stream_of(s, l.use.stream_loc[k]);
+        // (ours, not #727's: what a record of this geometry is made from, hashed: when it differs from the lit draw before's, the instance store writes the geometry's records again)
+        uint64_t sig = 0x6c697473ull;
+        const auto mixw = [&](uint64_t v) { sig = (sig ^ (v + 0x9e3779b97f4a7c15ull + (sig << 6) + (sig >> 2))) * 0xff51afd7ed558ccdull; };
+        const auto mixuv = [&](const Uv& u) { mixw(u.buffer), mixw(u.size), mixw(u.stride), mixw(u.offset), mixw(u.format); };
+        mixw(l.program), mixuv(l.uv), mixuv(l.vcol), mixw(l.m_ok);
+        for (float f : l.m) mixw(std::bit_cast<uint32_t>(f));
+        mixw(l.use.state), mixw(l.use.resid), mixw(l.use.gen), mixw(l.use.nsamples), mixw(l.use.nstreams), mixw(l.use.alpha), mixw(l.use.alpha_handle);
+        for (uint32_t h : l.use.handle) mixw(h);
+        for (uint32_t k = 0; k < l.use.nstreams; k++) mixuv(l.streams[k]);
+        mixw(l.ground.ok), mixw(l.ground.entry), mixw(l.ground.gen);
+        l.sig = sig;
+        if (before == S.lit.end() || before->second.sig != sig) inst::store().material_changed(geo);
         S.lit[geo] = l;
     }
     if (S.told.size() >= 400 || !S.told.insert(p.key).second) return;
@@ -394,9 +416,11 @@ void lit_draw(uint64_t geo, const NvnState& s, const Program& p) {
     logf("%s", line);
 }
 
-void place(uint32_t instance, const Draw& d) {
+/// A record as the old rules make it from the draw: written to the table (place), or only made, with no log and no count (expected: RX_VK_RT_PERSIST=check's comparison). Locks S.mu
+static void make_row(uint32_t instance, const Draw& d, bool quiet, rt_hitrec::Rec* out) {
     State& S = st();
     std::lock_guard lk(S.mu);
+    uint32_t gen = 0;   // (the generation of the residual's table entry the record names: what keep_row asks it back by)
     rt_hitrec::Inputs in;
     in.cls = d.cls;
     const auto lit = S.lit.find(d.geo);
@@ -405,13 +429,14 @@ void place(uint32_t instance, const Draw& d) {
     if (d.cls == rt_hitrec::kTerrain && l && l->ground.ok && recipe::use_raw(l->ground.entry, l->ground.gen, S.frame)) {   // (the ground: its patch's table, the map's and the albedo's slots)
         const Ground& g = l->ground;
         in.ground = {true, g.entry, slot_of(S, g.albedo_handle), slot_of(S, g.map_handle), {}};
+        gen = g.gen;
         std::memcpy(in.ground.m, g.m, sizeof in.ground.m);
         static std::atomic<int> told{0};
-        if (told++ < 8)   // (whether the two textures could be borrowed: kNoSlot is 65535)
+        if (!quiet && told++ < 8)   // (whether the two textures could be borrowed: kNoSlot is 65535)
             logf("vk: rt hit: ground patch instance %u: albedo array #%u slot %u, map #%u slot %u, table entry %u", instance, g.albedo_handle & 0xFFFFF, in.ground.albedo_slot, g.map_handle & 0xFFFFF,
                  in.ground.map_slot, g.entry);
     }
-    if (d.cls == rt_hitrec::kTerrain) {   // (once for each pair of the instance's program and the lit programs seen for its geometry: the order a patch is drawn in, and what ground_of said)
+    if (d.cls == rt_hitrec::kTerrain && !quiet) {   // (once for each pair of the instance's program and the lit programs seen for its geometry: the order a patch is drawn in, and what ground_of said)
         uint64_t pair = d.program * 0x9e3779b97f4a7c15ull ^ d.mask;
         const auto progs = S.geo_programs.find(d.geo);
         if (progs != S.geo_programs.end())
@@ -426,7 +451,7 @@ void place(uint32_t instance, const Draw& d) {
                  static_cast<unsigned long long>(d.program), d.mask, d.mask & 0xc8 ? "a shadow cascade's or a caster" : "the camera's pre-pass", n ? list : " none yet (the lit program's pipeline is not built: such a draw is left out before the scene sees it)");
         }
     }
-    if (d.cls == rt_hitrec::kTerrain && !in.ground.ok && S.ground_told.size() < 40 && S.ground_told.insert(in.program ? in.program : d.program).second) {   // (once a program: why no ground record)
+    if (d.cls == rt_hitrec::kTerrain && !quiet && !in.ground.ok && S.ground_told.size() < 40 && S.ground_told.insert(in.program ? in.program : d.program).second) {   // (once a program: why no ground record)
         if (!l) {
             logf("vk: rt hit: terrain instance %u (program %016llx) has no ground record: no lit draw of its geometry was seen (%zu geometries have one)", instance,
                  static_cast<unsigned long long>(d.program), S.lit.size());
@@ -452,12 +477,12 @@ void place(uint32_t instance, const Draw& d) {
         if (d.m) std::memcpy(in.m, d.m, sizeof in.m);
         if (l && l->m_ok && d.cls == rt_hitrec::kStatic) std::memcpy(in.m, l->m, sizeof in.m), in.matrix_from_lit = true;   // (a character's colour texture is read as the stream has it: its programs pass the coordinate on)
         // (the colour is read with the coordinate's vertex numbering: from the same stream. A lit draw may take its vertices from another buffer than the depth draw's)
-        if (l && l->vcol.format && S.st_vcol_told++ < 30)
+        if (!quiet && l && l->vcol.format && S.st_vcol_told++ < 30)
             logf("vk: rt hit: instance %u program %016llx: colour stream %#llx stride %u offset %u (%llu bytes), lit coordinate stream %#llx stride %u offset %u, the instance's %#llx stride %u offset %u",
                  instance, static_cast<unsigned long long>(in.program), static_cast<unsigned long long>(l->vcol.buffer), l->vcol.stride, l->vcol.offset,
                  static_cast<unsigned long long>(l->vcol.size), static_cast<unsigned long long>(l->uv.buffer), l->uv.stride, l->uv.offset,
                  static_cast<unsigned long long>(d.uv.buffer), d.uv.stride, d.uv.offset);
-        if (l && l->vcol.format && l->vcol.buffer != d.uv.buffer) S.st_vcol_other++;
+        if (!quiet && l && l->vcol.format && l->vcol.buffer != d.uv.buffer) S.st_vcol_other++;
         if (l && l->vcol.format && l->vcol.buffer == d.uv.buffer) {
             in.has_vcol = true, in.vcol_bytes = l->vcol.size, in.vcol_stride = l->vcol.stride, in.vcol_offset = l->vcol.offset;
             in.vcol_address = guest_address(S, l->vcol.buffer, l->vcol.size);
@@ -473,16 +498,56 @@ void place(uint32_t instance, const Draw& d) {
             const Uv& st = l->streams[i];
             if (st.format && st.buffer == d.uv.buffer) k.stream[i] = {guest_address(S, st.buffer, st.size), st.size, st.stride, st.offset, st.format};
         }
-        if (u.state == rt_hitrec::kRApprox) recipe::note_approx(u.kinds);
+        if (!quiet && u.state == rt_hitrec::kRApprox) recipe::note_approx(u.kinds);
+        if (u.resid != rt_hitrec::kNoResid) gen = u.gen;
         if (u.alpha) k.alpha = true, k.alpha_slot = slot_of(S, u.alpha_handle), k.alpha_chan = u.alpha_chan, k.alpha_cmp = u.alpha_cmp, k.alpha_desc = u.alpha_desc, k.alpha_ref = u.alpha_ref;
     }
     const rt_hitrec::Rec made = rt_hitrec::make(in);
-    if (rt_hitrec::kind_of(made) == rt_hitrec::kKindUvOnly && rt_hitrec::why_of(made) == rt_hitrec::kWhyNoColour && S.no_colour.size() < 4096) {   // (yellow in hitc)
+    if (!quiet && rt_hitrec::kind_of(made) == rt_hitrec::kKindUvOnly && rt_hitrec::why_of(made) == rt_hitrec::kWhyNoColour && S.no_colour.size() < 4096) {   // (yellow in hitc)
         NoColour& n = S.no_colour[in.program];
         n.n++, n.masks |= d.mask, n.geo = d.geo, n.state = rt_hitrec::rstate_of(made), n.why = rt_hitrec::rwhy_of(made), n.lit_seen = l != nullptr, n.unlit = l && l->use.unlit, n.ntex = l ? l->ntex : 0;
         if (l) std::memcpy(n.types, l->types, sizeof n.types);
     }
+    if (quiet) {
+        *out = made;
+        return;
+    }
     set_record(S, instance, made);
+    if (S.meta.size() <= instance) S.meta.resize(static_cast<size_t>(instance) + 1);
+    S.meta[instance] = {gen, gpu_pools_generation()};
+}
+
+void place(uint32_t instance, const Draw& d) { make_row(instance, d, false, nullptr); }
+rt_hitrec::Rec expected(const Draw& d) {
+    rt_hitrec::Rec r = rt_hitrec::no_texture(rt_hitrec::kWhyNoRecord, 0);
+    make_row(0, d, true, &r);
+    return r;
+}
+
+bool keep_row(uint32_t row, uint64_t frame) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (row >= S.records.size() || row >= S.meta.size()) return true;   // (a row nothing of ours was written to)
+    const rt_hitrec::Rec& r = S.records[row];
+    const State::RowMeta& m = S.meta[row];
+    // (a pool was made, replaced or let go since the record was made: the addresses of the game's streams it names may be another's. Rewritten at its next look)
+    if (m.pools != gpu_pools_generation()) return false;
+    // (the textures' slots in the bindless table: kept in use as long as the record names them, where a slot nothing used for 8 frames is let go and given again. False: no key holds the slot any more, or
+    // its texture or view is not the one it was given for)
+    const uint32_t slots[8] = {r.slot, r.rslot[0], r.rslot[1], r.rslot[2], r.rslot[3], r.rslot45 & 0xffffu, r.rslot45 >> 16, r.alpha_slot};
+    for (const uint32_t slot : slots)
+        if (slot != rt_hitrec::kNoSlot && !bindless::touch(slot, frame)) return false;
+    // (the residual's entry of the table: kept as long as the record names it, an entry nothing used for 2 frames is given to another residual when the table is full)
+    if (r.resid != rt_hitrec::kNoResid && !recipe::use_raw(r.resid, m.gen, frame)) return false;
+    return true;
+}
+
+bool row_of(uint32_t row, rt_hitrec::Rec* out) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (row >= S.records.size()) return false;
+    *out = S.records[row];
+    return true;
 }
 
 void mesh(uint32_t instance, uint64_t key) {
@@ -523,13 +588,27 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
         }
         if (S.table) S.dead.push_back({S.frame, S.table, S.table_memory});
         S.table = table, S.table_memory = memory, S.table_capacity = capacity;
+        S.table_new = true;
     }
     S.records.resize(instances, rt_hitrec::no_texture(rt_hitrec::kWhyNoRecord, 0));
     full_barrier(cmd, "barrier (rt hit: before the instances' records)");   // (the rays of the frames before have read them)
-    for (uint32_t at = 0; at < instances; at += kRecordsPerUpdate) {   // (65536 bytes an update at most)
-        const uint32_t n = std::min<uint32_t>(kRecordsPerUpdate, instances - at);
-        vkCmdUpdateBuffer(cmd, S.table, static_cast<uint64_t>(at) * sizeof(rt_hitrec::Rec), static_cast<uint64_t>(n) * sizeof(rt_hitrec::Rec), &S.records[at]);
+    const auto write = [&](uint32_t first, uint32_t count) {
+        for (uint32_t at = first; at < first + count; at += kRecordsPerUpdate) {   // (65536 bytes an update at most)
+            const uint32_t n = std::min<uint32_t>(kRecordsPerUpdate, first + count - at);
+            vkCmdUpdateBuffer(cmd, S.table, static_cast<uint64_t>(at) * sizeof(rt_hitrec::Rec), static_cast<uint64_t>(n) * sizeof(rt_hitrec::Rec), &S.records[at]);
+        }
+    };
+    if (const uint32_t stable = inst::stable(); stable) {   // (ours, not #727's: the instance store's rows that changed, and the frame's placed instances after them)
+        bool all = false;
+        const std::vector<inst::Run>& runs = inst::table_runs(&all);
+        if (all || S.table_new || runs.size() > 256) write(0, std::min(stable, instances));
+        else
+            for (const inst::Run& r : runs) write(r.first, std::min(r.second + 1, std::min(stable, instances)) - r.first);
+        if (instances > stable) write(stable, instances - stable);
+    } else {
+        write(0, instances);
     }
+    S.table_new = false;
     if (!S.resids_tried) {   // (the residuals' table: made once, at its full size, so that its binding never changes)
         S.resids_tried = true;
         if (!create_device_buffer(static_cast<uint64_t>(recipe::kTableEntries) * sizeof(rt_hitrec::Resid), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, S.resids,

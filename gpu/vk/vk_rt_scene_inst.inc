@@ -104,6 +104,30 @@ void inst_check(State& S, uint64_t frame, const std::vector<std::pair<uint64_t, 
                      (unsigned long long)key, kind == inst::kStatic ? "static" : "remembered", field, x, y, (unsigned long long)ra, (unsigned long long)rb);
             inst::mismatch(inst::Why::kField, text);
         }
+        if (hrec::wanted() && !T.urgent(s)) {   // (the hit record of the slot against the one the old rules make now: a stale one is a wrong colour no picture shows)
+            static const char* const names[52] = {"index (low)", "index (high)", "vertex (low)", "vertex (high)", "stride", "vertices", "prims", "base vertex", "flags (kind, indices, format)", "slot",
+                                                  "matrix 0", "matrix 1", "matrix 2", "matrix 3", "matrix 4", "matrix 5", "program (low)", "program (high)", "xflags", "spare", "vertex colour (low)",
+                                                  "vertex colour (high)", "vertex colour stride", "vertex colour vertices", "residual", "recipe flags", "stream formats", "slots 4 and 5", "stream 0 (low)",
+                                                  "stream 0 (high)", "stream 1 (low)", "stream 1 (high)", "stream 2 (low)", "stream 2 (high)", "stream 3 (low)", "stream 3 (high)", "stream 0 stride",
+                                                  "stream 1 stride", "stream 2 stride", "stream 3 stride", "stream 0 count", "stream 1 count", "stream 2 count", "stream 3 count", "texture slot 0",
+                                                  "texture slot 1", "texture slot 2", "texture slot 3", "alpha slot", "alpha info", "alpha ref", "alpha descriptor"};
+            static_assert(sizeof(rt_hitrec::Rec) == 52 * 4, "the names are the record's words");
+            const uint8_t mask = T.real(s).b[inst::kMaskAt];
+            const hrec::Draw d{c.tex_uv, c.g.ibuf, c.g.count, c.g.base_vertex, c.g.itype, c.skinned ? hrec::kSkinned : c.terrain ? hrec::kTerrain : hrec::kStatic,
+                               c.c.format && c.c.format != kHoles && !c.skinned ? c.c.m : nullptr, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(c.g)), c.program, GeoHash{}(c.g), mask};
+            rt_hitrec::Rec have, wanted = hrec::expected(d);
+            if (hrec::row_of(s, &have)) {
+                uint32_t a[52], b[52];
+                std::memcpy(a, &have, sizeof a), std::memcpy(b, &wanted, sizeof b);
+                int shown_fields = 0;
+                for (int w = 0; w < 52; w++)
+                    if (a[w] != b[w] && shown_fields++ < 4) {
+                        snprintf(text, sizeof text, "slot %u key %016llx (%s): its hit record differs from the one the old rules make now in %s: stored %#x, now %#x (the record's kind %u, recipe state %u, residual %u)", s,
+                                 (unsigned long long)key, kind == inst::kStatic ? "static" : "remembered", names[w], a[w], b[w], have.flags & 15u, have.rflags & 15u, have.resid);
+                        inst::mismatch(inst::Why::kRecord, text);
+                    }
+            }
+        }
         const bool should_hide = own_key(key) || own_near(T.cells(s));
         if (should_hide != T.hidden(s)) {
             snprintf(text, sizeof text, "slot %u key %016llx (%s): %s (last hidden in store frame %llu, this one %llu)", s, (unsigned long long)key,

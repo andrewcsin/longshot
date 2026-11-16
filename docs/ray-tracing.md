@@ -1338,8 +1338,7 @@ runs **once, when a slot is made**, against the stored instances' cells (`near_d
 duplicate) **hides** it for the frame (mask 0, reference 0 in its row, written back the frame after): the rule that the camera's draw wins over a kept one at its place. A bottom level a slot uses is
 **pinned**: the idle rule (900 frames) and the budget do not let it go. A loading screen lets the remembered slots go, another area's batch the static ones, as their old sets did.
 
-Kept out of it (the old path, one line in the log says which): `RX_VK_RT_HIT` (its records hold addresses of the recording and bindless slots), `RX_VK_RT_SCENE_BIG`, `_LEAVE`, `_CTL`, `_WHO` and
-`RX_VK_RT_DEBUG` (they list instances by number). Terrain patches and characters, mesh cards and falling leaves are placed each frame as before (they change, or are few); so are the frame's own draws.
+Kept out of it (the old path, one line in the log says which): `RX_VK_RT_SCENE_BIG`, `_LEAVE`, `_CTL`, `_WHO` and `RX_VK_RT_DEBUG`, the hit views among it (they list instances by number). Terrain patches and characters, mesh cards and falling leaves are placed each frame as before (they change, or are few); so are the frame's own draws.
 The census counters of `rt::hit` (`RX_VK_RT_ALPHA_CENSUS`) count the kept instances when they are written, not each frame.
 
 **Materials.** An instance's custom index is its geometry's material slot, which a lit draw assigns after the instance was first written (and, for a model the camera draws again, after
@@ -1356,6 +1355,22 @@ let go by the idle rule or the budget as any other. The pins of what is left are
 **What a frame walks.** The static shadow map's casters are walked by index lists too: a frame looks at the casters with no slot (new, refused, and the ground's patches, which are placed each frame) and the stored ones whose
 turn it is; the lists are made again when the vector's indices moved (casters erased, the set let go) and extended by the casters it gained. The remembered models are not walked as a map any more: a frame looks at the list of those that have no slot yet (new, or refused), the stored ones whose turn it is (one in 16,
 one in 4 with bits; all with `check`) and, once in 16 frames, the dormant ones (`T.remembered_work`).
+
+**The hit records** (`RX_VK_RT_HIT=1`) live on the store: the record table's row is the instance's number, the slot's for a kept one (as the 16-byte bits' rows and the exact test's are), the frame's placed ones after
+them; a record is made when the slot is written (`hrec::place`, at its look: one in 16 frames) and kept by what it names, each looked after on its **turn, one in 4 frames** (inside the 8 a bindless slot lives; all of
+them with `check`), `hrec::keep_row`:
+- **the bindless slots** it names (the colour's, the residual's six, the alpha's, the ground's map) are kept in use (`bindless::touch`: a slot nothing used for 8 frames is let go and given again, and a record
+  naming it would then show another texture). The table remembers what each slot was given for (the texture and the view) and, when textures have been destroyed since the last frame, asks for them again: a
+  slot whose texture or view is not the one it was given for is **stale**, a touch of it is refused, the record is made again and the slot is let go by the idle rule as before;
+- **the residual's entry** in the table of residuals (kept as long as a lit draw asks for it, else given to another residual when the table is full) is used this frame by its generation (`recipe::use_raw`);
+  one given away makes the record to be made again (which falls back to the one texture, as the old path did for a geometry no lit draw has been seen of lately);
+- **the addresses** of the game's index and vertex streams (as a recording binds them) are the pools' state when the record was made: `gpu_pools_generation()` (a pool made, replaced or let go) is kept with the
+  row, and a row made under another is made again at its next look. A mirror made for a pool that had none changes the address and is not told by it: the look one in 16 frames makes it again;
+- **what the lit draw told** (`hrec::lit_draw`: the program, the coordinate's stream, the recipe's words, the ground's entry) is hashed when a lit draw of the geometry differs from the one before's, and the store's
+  slots of that geometry are made again (as a late material does): a model the camera draws lit, and then leaves, takes its new record.
+The records of the frame's own instances (the camera's draws, characters, the ground, the cards) are made each frame as before. `RX_VK_RT_PERSIST=check` compares each stored record with the one `hrec::expected`
+makes now (the same rules, no log or count), word by word: `vk: rt inst: check, frame <n>: slot ...: its hit record differs ... in <field>: stored, now`, counted as "hit records that are not the one the old rules make
+now". A slot to be made again is not compared.
 
 **The kept set's bound** (`RX_VK_RT_KEEP_BOUND=<m>`, `RX_VK_RT_KEEP_AGE=<frames>`, both 0 = off, only with the store): a remembered model farther from the camera than the bound has no slot until the camera is within
 nine tenths of it again (the entry stays in the map; its bottom level is unpinned, so the budget may take it, and it is let go of whole then, as before), and one the camera has not drawn for the age is

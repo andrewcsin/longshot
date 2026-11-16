@@ -48,6 +48,7 @@ int64_t hos_now_ns(void) { return 0; }
 int hos_regions(uint64_t (*out)[2], int cap) { (void)out; (void)cap; return 0; }
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
+const char *hos_options_file(void) { return ""; }   /* (host/options_path.c: no settings file, so mods.json is the game folder's) */
 const char *hos_romfs_dir;
 void hos_mods_init(const char *image_path);
 int hos_mod_info(int i, const char **name, const char **detail, const char **note, int *enabled);
@@ -96,7 +97,7 @@ def build(cc, tmp, exe):
         (src / f).write_bytes((ROOT / "host" / f).read_bytes())
     (src / "hos.h").write_text(HOS_H, encoding="utf-8")
     (tmp / "main.c").write_text(MAIN, encoding="utf-8")
-    sources = [str(src / "mods.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"), str(tmp / "main.c")]
+    sources = [str(src / "mods.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"), str(ROOT / "host/mods_list.c"), str(tmp / "main.c")]
     flags = ["-std=gnu11", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0", "-I", str(ROOT / "host"),
              "-I", str(ZSTD)]
     if not WINDOWS:
@@ -112,7 +113,8 @@ def build(cc, tmp, exe):
                                      "#include <limits.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n"
                                      "#include <string.h>\n#include <sys/stat.h>\n#include <unistd.h>\nstatic DWORD last_error;\n"
                                      + "\n".join(pieces) + "\nDWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) "
-                                     "{ (void)m; return (DWORD)snprintf(out, cap, \"%s\", getenv(\"TEST_GAME_EXE\")); }\n",
+                                     "{ (void)m; return (DWORD)snprintf(out, cap, \"%s\", getenv(\"TEST_GAME_EXE\")); }\n"
+                                     "void Sleep(DWORD ms) { usleep(ms * 1000); }\n",   # (host/mods.c waits before it tries a write again)
                                      encoding="utf-8")
         sources.append(str(tmp / "posix.c"))
         flags[1:1] = ["-D_GNU_SOURCE", "-I", str(ROOT / "host/posix")]

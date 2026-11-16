@@ -12,7 +12,7 @@
 // candidate) itself, so that it is what it was.
 
 #ifdef ALPHA
-const uint kAlphaCap = 24u;
+const uint kAlphaCap = 64u;
 
 /// The micro-triangle of the bird curve a point (barycentrics u, v of the triangle's corners 1 and 2) is in: a line for line copy
 /// of rt_hit::micro_of (gpu/vk/rt_hit_math.h), which tests/test_rt_hit.cpp proves against the bake's centre_of by exhaustion

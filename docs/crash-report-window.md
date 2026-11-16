@@ -39,7 +39,7 @@ The game sends its report itself: no launcher and no Python is needed.
 | Part | What it does |
 |---|---|
 | `host/hos_crash_dialog.c` | the helper: it waits for the game, decides what the window says, builds the report from the run's log (`build_report`), and posts it with the system's `curl` (`post_report`: over https only, to the stamp's address, no redirect followed, at most 30 s; Windows 10 and 11 have `curl.exe` in System32). The pages go to the window through `mkwvk_crash_page`. What decides (the addresses, whether to offer it, the report's lines, the answer) is in `host/hos_crash_dialog.h` |
-| `gpu/vk/vk_crash_window.cpp` | the window, in `longshot_vk` (which has Dear ImGui and the fonts already): SDL's renderer, through the SDL the helper loaded (SDL3 or SDL2, by name), never Vulkan, as the crash may have been the GPU's. `gpu/vk/crash_window_api.h` is what the helper calls |
+| `gpu/vk/vk_crash_window.cpp` | the window, in `longshot_vk` (which has Dear ImGui and the fonts already): SDL's renderer, through the SDL the helper loaded (SDL3 or SDL2, by name), never Vulkan, as the crash may have been the GPU's: its software renderer, the pixels in memory. On X11, XWayland on a Wayland desktop, as SDL's Wayland driver has no software renderer without the GPU; Wayland only where X11 can't be had (and then SDL's message box), and `SDL_VIDEO_DRIVER` still chooses. `gpu/vk/crash_window_api.h` is what the helper calls |
 | `nx2/make_game.py` | writes `crash_reports=` and `crash_issue=` into `longshot_version.txt` from `nx2/addresses.ini`; either left out there, the window has no Report automatically. Also `source=`, for the release flag (below) |
 | `nx2/addresses.ini` | `crash_reports` (Longshot-api's `https://data-services.magicbean.dev/telemetry/crash`) and `crash_issue` (#81, where Open it may go: only that issue or one of its comments) |
 
@@ -123,3 +123,7 @@ isn't from a release `[not a release]`.
   without Send; a busy server with Try again, a refusal without it, and no Send without the addresses.
 - The window's look: the pages drawn offscreen (`SDL_VIDEO_DRIVER=offscreen`) through SDL3 and SDL2, as the pull
   request's screenshots show them.
+- In the game, 2026-11-16: a build of this branch from the game files, `HOS_CRASH_TEST=15` on KDE Plasma (Wayland, NVIDIA,
+  the system's SDL3): the window over XWayland, Report automatically then Send, Longshot-api's answer 201 and its comment
+  on issue 81, `longshot_crashes_total` and `longshot_crash_reports_total{result="new"}` in Prometheus. Before the X11
+  choice the same run fell back to SDL's message box ("Window framebuffer support not available").

@@ -59,7 +59,7 @@ struct Sdl {
         get(ScaleMode, "SDL_SetTextureScaleMode", "SDL_SetTextureScaleMode");   // (optional: SDL 2.0.12 on)
         get(Raise, "SDL_RaiseWindow", "SDL_RaiseWindow");
         get(MinSize, "SDL_SetWindowMinimumSize", "SDL_SetWindowMinimumSize");
-            get(Hint, "SDL_SetHint", "SDL_SetHint");
+        get(Hint, "SDL_SetHint", "SDL_SetHint");
         return ok;
     }
 #define SDL_CALL(type, f) ((type)f)
@@ -232,9 +232,21 @@ void render(Window& w, ImDrawData* dd) {
 Window* open_window(const MkwCrashSdl* s, const char* title) {
     if (g_window) return g_window;
     auto* w = new Window;
-    if (!w->sdl.load(s) || !w->sdl.init_video()) return delete w, nullptr;
-    if (w->sdl.Hint) {
-        auto hint = (int (*)(const char*, const char*))w->sdl.Hint;
+    if (!w->sdl.load(s)) return delete w, nullptr;
+    auto hint = (int (*)(const char*, const char*))w->sdl.Hint;
+    // (X11 where there is one, XWayland on a Wayland desktop: SDL's Wayland driver has no window framebuffer of its own, so no
+    // software renderer without the GPU ("Window framebuffer support not available"); X11's has. Wayland when X11 can't be had.
+    // SDL_VIDEO_DRIVER (SDL_VIDEODRIVER) in the environment still wins over the hint)
+    const char* x11 = getenv("DISPLAY");
+    const char* driver = w->sdl.v == 3 ? "SDL_VIDEO_DRIVER" : "SDL_VIDEODRIVER";
+    bool video = false;
+    if (hint && x11 && *x11) {
+        hint(driver, "x11");
+        video = w->sdl.init_video();
+        if (!video) hint(driver, nullptr);
+    }
+    if (!video && !w->sdl.init_video()) return delete w, nullptr;
+    if (hint) {
         hint("SDL_RENDER_SCALE_QUALITY", "1");        // (SDL2: linear)
         hint("SDL_FRAMEBUFFER_ACCELERATION", "0");   // (the window's pixels in memory: not a GPU texture, as SDL makes by default)
     }

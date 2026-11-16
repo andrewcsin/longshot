@@ -191,7 +191,9 @@ uniform buffer 13) is recorded once more right after itself with its own vertex 
 positions captured by `VK_EXT_transform_feedback` (`rt_xfb_capture` in `vk_draw.cpp`; the vertex module is a patched
 copy made on a thread). `rt_scene_mesh.comp` turns the positions into world triangles, one bottom level a draw, rebuilt
 every `RX_VK_RT_MESH_EVERY` frames like the mesh draws. Its instances are `0x80`: the sun and the reflections take them,
-AO does not. The extension is asked for only when the device lists it (`RX_VK_RT_XFB=0` turns the capture off). In the
+AO does not. **Off by default for now** (`RX_VK_RT_XFB=1` turns it on): the device was lost in the Market on a run's
+first capture of two particle draws, cause not yet found. The extension is asked for only with the switch on and when the
+device lists it. In the
 Lost Woods the status line's count of cascade draws left out went from 5.5 a frame to none. The same leaf seen by two
 cascades is in twice, at the same place. The capturing vertex stage is made from the program's SPIR-V: a program translated in this run
 hands it over at `program_cache_save` (the vertex stages of the programs that would be captured, at most 512 kept), and a
@@ -462,7 +464,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_REFL_SCREEN=1` | screen-space hits back in the reflections (off: every hit from the structure) |
 | `RX_VK_RT_REFL_GLOW`, `RX_VK_RT_REFL_NEAR`, `RX_VK_RT_REFL_NEAR_FAR` | a hit's emission scale (1); the near-hit fade, metres and metres a metre of distance (0.1, 0.004) |
 | `RX_VK_RT_MESH_EVERY=<n>` | a mesh draw, or a draw captured by transform feedback, captured every n-th frame (4) |
-| `RX_VK_RT_XFB=0` | no transform feedback capture (the Lost Woods' falling leaves left out) |
+| `RX_VK_RT_XFB=1` | transform feedback capture on (the Lost Woods' falling leaves in; off by default until the Market's device lost is understood) |
 | `RX_VK_RT_REMEMBER=0` | static models out of the camera's view not kept as casters (interiors lose their roofs) |
 | `RX_VK_RT_EMISSION=0`, `RX_VK_RT_EMISSION_GAIN` | no emission records; their scale (1) |
 | `RX_VK_RT_NEAR_DEDUPE=0` | a geometry placed once at its exact place only, not within 2 cm |

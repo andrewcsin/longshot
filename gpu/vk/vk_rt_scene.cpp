@@ -1917,7 +1917,9 @@ bool make_xfb(State& S) {
 /// its bottom level is kept nothing is asked. True: taken (kept, or its capture asked for)
 void log_candidate(const NvnState& s, const Program& p, const DrawArgs& d, Reason why);
 bool xfb_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame) {
-    static const bool on = env_int("RX_VK_RT_XFB", 1) != 0;
+    // (off by default since 11-16: the device was lost in the Market on the run's first capture of two particle draws; until
+    // the cause is found and fixed, RX_VK_RT_XFB=1 turns it on to test)
+    static const bool on = env_int("RX_VK_RT_XFB", 0) != 0;
     if (!on || !xfb_ok || d.mesh || !d.indexed || d.indirect || d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d.count < 3 ||
         d.instances < 1 || d.instances > 4096 || (uint64_t)d.count * (uint64_t)d.instances > 300000)
         return false;
@@ -2267,7 +2269,7 @@ void scene_device_extensions(std::vector<const char*>& want, const std::vector<V
                 omm_asked = true;
                 break;
             }
-    if (env_int("RX_VK_RT_XFB", 1) != 0)
+    if (env_int("RX_VK_RT_XFB", 0) != 0)
         for (const auto& e : all)
             if (!strcmp(e.extensionName, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) {
                 bool listed = false;

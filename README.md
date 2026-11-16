@@ -1031,6 +1031,14 @@ game last started with; `make_game.py --user <folder>` names the user folder's).
 what the build applied. Bytes a patch writes into a word that the game's loader relocates (a pointer in its data) are
 left out, and the file's line there says how many.
 
+**Switching a mod with patches needs a restart, not a build**, when the mod was in the `mods` folder as the game was
+built, on or off: for each such mod the build translates the code its patches change both ways, and the game takes each
+mod's version when it starts (its log says which mods' patches are on). A mod added after the build, or a patch file
+changed since, still waits for a build. Not switched this way, and built in or left out as the mod was at the build: a
+mod that changes a place where Longshot itself hooks the game's code, and, where more than two mods change one
+function, the ones lowest in the list. `LONGSHOT_PATCH_SWITCH=0` at the build makes no switches (every switch then takes
+a build), `LONGSHOT_PATCH_SWITCH=on` only for the mods that are on, so that no code of a mod that is off is in the game.
+
 **Cheats** of the mods that are on are listed under them on the Mods tab and switched there, at once. Cheats that change
 memory run as Atmosphere runs them, every frame (opcodes 0 to A and C0 to C3); a cheat that writes the game's code is
 listed as not supported (make it an ExeFS patch instead). `{Master}` codes are always on.

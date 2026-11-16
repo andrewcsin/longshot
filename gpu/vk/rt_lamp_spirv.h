@@ -35,11 +35,12 @@
 // added, and the sun's path and the accumulators are not touched (work/rt/research/design-lamp-shadow-patch.md has why this and
 // not a new phi at the join, and the rest):
 //  1. the record's position, the words 8..10: `pos_k = bitcast f32 (load (access chain list_ptr_type list_var list_zero
-//     (record_word + 8 + k)))`, k = 0..2: three u32 constants, three adds, three chains, three loads. record_word and type_test
+//     (record_word + 8 + k)))`, k = 0..2: three u32 constants, three adds, three chains, three loads. record_word and type_word
 //     are defined on the lamp path in blocks that dominate lamp_exit, so the instructions can use them there;
 //  2. the call, in the reflection's way: `rt_lamp_in_pos = vec3(pos); rt_lamp_in_surface = vec3(bitcast f32 surface[0..2]);
-//     rt_lamp_in_live = type_test; rt_lamp_main(); vis = rt_lamp_out` (a skipped record, type 5, is `live` false: the function
-//     returns 1 without a ray, and its position is never used);
+//     rt_lamp_in_type = type_word; rt_lamp_main(); vis = rt_lamp_out` (the record's word 0, a u32: the function
+//     returns 1 without a ray for a skipped record, type 5, and for the fairy and the volume-shaped lights, 100 and above, unless
+//     the frame says the fairy too; its position is never used then);
 //  3. for each distinct lamp operand v of the colour phis: `v' = bitcast u32 (bitcast f32 v * vis)`, and the phi's lamp operand
 //     (word lamp_pair of its pairs) becomes v'. The sun's operands are left, so the sun is not shadowed. A colour phi is also the
 //     header's back edge: what the loop carries to the next iteration is then the shadowed colour, and the next lamp's own
@@ -50,7 +51,7 @@
 //  them, the rest new, decorations with the descriptor set replaced, main left out); it takes a free descriptor set of its own
 //  (or the reflection's: the programs that have both bind one top level at one place). Reusable as they are from rt_refl_spirv.h:
 //  detail::shape_of / ids_of, one_of_a_kind and the keyed type map, the Out writer and the Lookup reader, whose names differ
-//  (rt_lamp_in_* / rt_lamp_out / rt_lamp_main). New in the linker: three stores, a bool global and a float out, and the edit of a
+//  (rt_lamp_in_* / rt_lamp_out / rt_lamp_main). New in the linker: three stores, a u32 global and a float out, and the edit of a
 //  phi's operand in place, which neither patcher has needed (they replace a result).
 //
 // Why SPIR-V and not the recompiler's IR: as rt_gi_spirv.h. This runs where a kept program's module is made (vk_progcache.cpp), after
@@ -112,6 +113,7 @@ enum class Reason : uint8_t {
     kPatched,              // (the module carries the patch already)
     kTypes,                // (a type the patch reads is not the one it needs: the list's index, the floats)
     kLinker,               // (an instruction of the function the linker does not know)
+    kTypeWord,             // (the record's word 0 is not a u32 load defined in a block that dominates the patch)
     kCount
 };
 inline const char* reason_text(Reason r) {
@@ -123,7 +125,8 @@ inline const char* reason_text(Reason r) {
         "a phi of the join is not of its two paths", "no colour phis in the join",
         "no surface position", "several ids for the surface position", "a value is not defined before the join",
         "the visibility function is not usable", "an older SPIR-V than the visibility function's", "already patched",
-        "a type the patch needs is not the module's", "an instruction of the visibility function the linker does not know"};
+        "a type the patch needs is not the module's", "an instruction of the visibility function the linker does not know",
+        "the lamp record's type word is not a u32 load defined before the patch"};
     return static_cast<size_t>(r) < sizeof text / sizeof *text ? text[static_cast<size_t>(r)] : "?";
 }
 
@@ -601,6 +604,10 @@ inline Reason find(const uint32_t* w, size_t n, LampSite& site) {
     const uint32_t word_block = f.block_of_id(chain[5]), test_home = f.block_of_id(m.a(test.at)[2]);
     if (word_block == ~0u || !f.dominates(word_block, lamp_exit) || !region[word_block]) return Reason::kScope;
     if (test_home == ~0u || !f.dominates(test_home, lamp_exit)) return Reason::kScope;   // (the type test is read again where the patch goes)
+    {   // (the record's word 0 is stored where the patch goes: a load, in a block that dominates it)
+        const uint32_t type_home = f.block_of_id(test.type_word);
+        if (!m.is(test.type_word, OpLoad) || type_home == ~0u || !f.dominates(type_home, lamp_exit)) return Reason::kTypeWord;
+    }
 
     // ---- the shader's own loads of the lamp's colour and position: calls on the list's address, 32 and 48 bytes past a record's start ----
     std::unordered_set<uint32_t> colour_calls, position_calls;
@@ -723,8 +730,8 @@ struct Visibility {
     bool ok = false;
     const char* why = "not read";
     uint32_t version = 0, bound = 0, glsl = 0, main = 0, entry = 0;
-    uint32_t in_pos = 0, in_surface = 0, in_live = 0, out = 0;   // (the four globals the call goes through)
-    uint32_t t_vec3 = 0, t_bool = 0, t_f32 = 0, t_void = 0;
+    uint32_t in_pos = 0, in_surface = 0, in_type = 0, out = 0;   // (the four globals the call goes through)
+    uint32_t t_vec3 = 0, t_u32 = 0, t_f32 = 0, t_void = 0;
     std::vector<uint32_t> capabilities;
     std::vector<size_t> extensions, decorations, globals, functions;   // (instructions, by their place in w)
 
@@ -752,7 +759,7 @@ struct Visibility {
             case rd::OpName:
                 if (rd::name_is(a, count_, "rt_lamp_in_pos")) in_pos = a[1];
                 else if (rd::name_is(a, count_, "rt_lamp_in_surface")) in_surface = a[1];
-                else if (rd::name_is(a, count_, "rt_lamp_in_live")) in_live = a[1];
+                else if (rd::name_is(a, count_, "rt_lamp_in_type")) in_type = a[1];
                 else if (rd::name_is(a, count_, "rt_lamp_out")) out = a[1];
                 else if (rd::name_is(a, count_, "rt_lamp_main(", true)) entry = a[1];
                 break;
@@ -778,9 +785,9 @@ struct Visibility {
             }
             at += count_;
         }
-        if (!main || !entry || !in_pos || !in_surface || !in_live || !out || !t_void) return why = "the function: a name is missing", false;
-        t_vec3 = pointee[var_type[in_pos]], t_bool = pointee[var_type[in_live]], t_f32 = pointee[var_type[out]];
-        if (!t_vec3 || !t_bool || !t_f32 || pointee[var_type[in_surface]] != t_vec3) return why = "the function: its globals' types", false;
+        if (!main || !entry || !in_pos || !in_surface || !in_type || !out || !t_void) return why = "the function: a name is missing", false;
+        t_vec3 = pointee[var_type[in_pos]], t_u32 = pointee[var_type[in_type]], t_f32 = pointee[var_type[out]];
+        if (!t_vec3 || !t_u32 || !t_f32 || pointee[var_type[in_surface]] != t_vec3) return why = "the function: its globals' types", false;
         return why = "", ok = true;
     }
 };
@@ -912,13 +919,15 @@ inline bool lamp_patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
     }
     for (const size_t at : vis.functions) copy(functions, at);
     if (bad) return reason = Reason::kLinker, false;
-    // (what the call stores and loads must be of the module's own types: floats and the bool of the type test)
-    if (id[vis.t_f32] != site.f32_type || id[vis.t_bool] != site.bool_type) return reason = Reason::kTypes, false;
+    // (what the call stores and loads must be of the module's own types: floats, and the u32 of the type word)
+    if (id[vis.t_f32] != site.f32_type || id[vis.t_u32] != site.u32_type) return reason = Reason::kTypes, false;
     {   // (the record's word index is a u32, as the chain's index and the sum made of it are)
         Module m;
         if (read_module(in.data(), n, m) != Reason::kFound) return reason = Reason::kBroken, false;
         const int32_t d = m.def_of(site.record_word);
         if (d < 0 || m.a(static_cast<uint32_t>(d))[1] != site.u32_type) return reason = Reason::kTypes, false;
+        const int32_t tw = m.def_of(site.type_word);   // (the record's word 0: a load of the module's own u32, stored into the u32 global)
+        if (tw < 0 || m.op(static_cast<uint32_t>(tw)) != rd::OpLoad || m.a(static_cast<uint32_t>(tw))[1] != site.u32_type) return reason = Reason::kTypeWord, false;
         for (const ColourPhi& c : site.colour) {
             const int32_t v = m.def_of(c.lamp_value);
             if (v >= 0 && m.a(static_cast<uint32_t>(v))[1] != site.u32_type) return reason = Reason::kTypes, false;
@@ -958,7 +967,7 @@ inline bool lamp_patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& o
         o.op(rd::OpCompositeConstruct, {id[vis.t_vec3], surf, s[0], s[1], s[2]});
         o.op(rd::OpStore, {id[vis.in_pos], pos});
         o.op(rd::OpStore, {id[vis.in_surface], surf});
-        o.op(rd::OpStore, {id[vis.in_live], site.type_test});
+        o.op(rd::OpStore, {id[vis.in_type], site.type_word});
         o.op(rd::OpFunctionCall, {id[vis.t_void], call_id, id[vis.entry]});
         o.op(rd::OpLoad, {site.f32_type, visible, id[vis.out]});
         std::unordered_map<uint32_t, uint32_t> scaled;   // (a lamp operand -> its scaled value: a value two phis share is made once)

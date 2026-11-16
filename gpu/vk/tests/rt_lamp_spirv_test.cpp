@@ -54,7 +54,7 @@ struct Asm {
 /// What the test module is made with wrong, when it is
 enum class Fault {
     kNone, kNotFragment, kNoFetch, kTypeTestOther, kTwoTypeTests, kNoLoop, kCounterVsOne, kTwoBranches, kJoinPhiOneOperand,
-    kNoColourWords, kNoSurfaceZ,
+    kNoColourWords, kNoSurfaceZ, kTypeWordSigned,
 };
 
 /// The ids the module is made with, to compare with what lamp_find says
@@ -105,8 +105,9 @@ std::vector<uint32_t> make(Fault fault, Made& m) {
         a.op(OpTypePointer, {p_u_s_c2, 2, s_c2});
     a.op(OpVariable, {p_sb_s_u32, ssbo0, 12}), a.op(OpVariable, {p_sb_s_u32, ssbo1, 12}), a.op(OpVariable, {p_sb_s_v4, ssbo1v4, 12}),
         a.op(OpVariable, {p_u_s_c, cb, 2}), a.op(OpVariable, {p_u_s_c2, cb2, 2});
-    const uint32_t t_fn = a.id();
+    const uint32_t t_fn = a.id(), t_s32 = a.id();
     a.op(OpTypeFunction, {t_fn, t_void});
+    if (fault == Fault::kTypeWordSigned) a.op(OpTypeInt, {t_s32, 32, 1});   // (the type word's load is typed as a signed integer: not the u32 the call stores)
 
     const uint32_t b_entry = a.id(), b_head = a.id(), b_body = a.id(), b_lamp = a.id(), b_rec = a.id(), b_end = a.id(), b_join = a.id(),
                    b_cont = a.id(), b_exit = a.id(), b_mid = a.id(), b_join0 = a.id();
@@ -160,7 +161,7 @@ std::vector<uint32_t> make(Fault fault, Made& m) {
     a.op(OpISub, {t_u32, diff, sum, masked});
     a.op(OpShiftRightLogical, {t_u32, word, diff, c2});
     a.op(OpAccessChain, {p_sb_u32, ch_type, ssbo1, c0, word});
-    a.op(OpLoad, {t_u32, type_word, ch_type});
+    a.op(OpLoad, {fault == Fault::kTypeWordSigned ? t_s32 : t_u32, type_word, ch_type});
     a.op(OpINotEqual, {t_bool, is_live, type_word, fault == Fault::kTypeTestOther ? c6 : c5});
     if (fault == Fault::kTwoTypeTests) a.op(OpINotEqual, {t_bool, a.id(), c5, type_word});
     a.op(OpSelectionMerge, {b_end, 0});
@@ -329,6 +330,11 @@ void rewrite_tests(int& bad) {
     expect(call_at > last_block && call_at < term, "the call is in the lamp path's last block, before its branch");
     size_t adds = 0, loads = 0, stores = 0, chains = 0;
     for (size_t k = last_block; k < term; k++) adds += b[k].op == 128, loads += b[k].op == 61, stores += b[k].op == 62, chains += b[k].op == 65;
+    // (the type word's load itself is what the type global is given: not the comparison's result, which is what the bool was)
+    size_t type_stores = 0, bool_stores = 0;
+    for (size_t k = last_block; k < term; k++)
+        if (b[k].op == 62) type_stores += b[k].w[2] == m.type_word, bool_stores += b[k].w[2] == m.type_test;
+    expect(type_stores == 1 && bool_stores == 0, "the type word's load is stored into the call's type global, and the type test's result is not");
     expect(adds == 3 && loads == 4 && stores == 3 && chains == 3, "three position words are read, three stores feed the call, and the result is loaded");
     // (the entry point lists the new variables from SPIR-V 1.4 on: 1.6 here)
     size_t ep_a = 0, ep_b = 0;
@@ -341,6 +347,11 @@ void rewrite_tests(int& bad) {
     std::vector<uint32_t> kept{9};
     const std::vector<uint32_t> miss = make(Fault::kTypeTestOther, m);
     expect(!rt_lamp_spirv::lamp_patch(miss, kept, vis, 3, 5, &why) && why == Reason::kNoTypeTest && kept == std::vector<uint32_t>{9}, "a near miss is refused with the recogniser's reason");
+    const std::vector<uint32_t> signed_word = make(Fault::kTypeWordSigned, m);
+    expect(!rt_lamp_spirv::lamp_patch(signed_word, kept, vis, 3, 5, &why) && why == Reason::kTypeWord && kept == std::vector<uint32_t>{9},
+           "a type word that is not a load of the module's u32 is refused with its own reason");
+    expect(std::string(rt_lamp_spirv::reason_text(Reason::kTypeWord)) == "the lamp record's type word is not a u32 load defined before the patch",
+           "and its text");
     std::vector<uint32_t> old = in;
     old[1] = 0x00010300;
     expect(!rt_lamp_spirv::lamp_patch(old, kept, vis, 3, 5, &why) && why == Reason::kOlderSpirv, "an older SPIR-V than the function's is refused");

@@ -1,15 +1,19 @@
 // Ray-traced lamp shadows (vk_rt_lamps.cpp, RX_VK_RT bit 16): the function that scales one lamp's light. It is not a program of its
 // own: rt_lamp_spirv.h links everything here but main() into the fragment modules of the game's lit programs, and calls
 // rt_lamp_main() at the end of the lamp path of their light loop, with the lamp's position (the record's words 8..10, read from the
-// game's own list), the surface's and whether the record is a light at all (its type is not 5):
-//     rt_lamp_in_pos = <lamp>;  rt_lamp_in_surface = <surface>;  rt_lamp_in_live = <record type != 5>;  rt_lamp_main();
+// game's own list), the surface's and the record's type (its word 0, a u32: 0 point, 1 spot, 2 sphere, 5 not a light, 100 the fairy
+// that follows the player, 101..104 the volume-shaped lights):
+//     rt_lamp_in_pos = <lamp>;  rt_lamp_in_surface = <surface>;  rt_lamp_in_type = <record word 0>;  rt_lamp_main();
 // and what rt_lamp_out holds after multiplies the lamp's colour (its three phis' lamp operands), so the whole of that lamp's
 // diffuse, specular and translucency is scaled, and the sun's path is not touched.
 //
 // One ray from the surface toward the lamp against the scene's top level, terminated on the first hit: 1 when nothing is between
 // them, 0 when something is. No noise, no history, a sharp shadow edge: the lamp is a point (a lantern's glass is a sphere of radius
 // 0.1, a spot a point too). Returns 1 without a ray when
-//   - the record is not live (a skipped record: the game adds nothing for it and neither does this);
+//   - the record's type is 5 (a skipped record: the game adds nothing for it and neither does this);
+//   - the type is 100, the fairy, and lf.flags.w bit 0 is not set (her light stays the game's own, unshadowed: a light that follows
+//     the player would otherwise put the shadows of everything around the player over the lanterns' own);
+//   - the type is above 100: a volume-shaped light, not a point, so there is no one place to trace to;
 //   - the frame says off (lf.eye.w == 0: a draw that is not into the scene's colour, the Ray tracing: show row set to the game's
 //     own picture, a frame with no top level) or the position is not a number;
 //   - the lamp is closer than the start offset, or the ray is shorter than what is kept off both ends.
@@ -38,18 +42,20 @@ layout(set = 7, binding = 0, std140) uniform LampFrame {
     vec4 eye;      // (xyz: the camera in the world; w: 1 for a draw into the scene's colour with the part on, 0 anything else: the answer is 1)
     vec4 bias;     // (x: metres, y: metres a metre of the surface's distance from the camera, z: metres a metre of the ray's length, w: the most)
     vec4 stop;     // (x: metres short of the lamp, y: share of the ray's length short of it, z: the longest ray, w: >= 0 forces the answer)
-    ivec4 flags;   // (x: the rays' instance mask, y: 1 camera-relative positions, z: the frame's number, w unused)
+    ivec4 flags;   // (x: the rays' instance mask, y: 1 camera-relative positions, z: the frame's number, w: bit 0 = the fairy (type 100) is shadowed too)
 } lf;
 layout(set = 7, binding = 1) uniform accelerationStructureEXT rt_lamp_tlas;
 
 vec3 rt_lamp_in_pos;
 vec3 rt_lamp_in_surface;
-bool rt_lamp_in_live;
+uint rt_lamp_in_type;
 float rt_lamp_out;
 
 void rt_lamp_main() {
     rt_lamp_out = 1.0;
-    if (!rt_lamp_in_live || lf.eye.w == 0.0) return;
+    if (rt_lamp_in_type == 5u || lf.eye.w == 0.0) return;
+    if (rt_lamp_in_type == 100u && (lf.flags.w & 1) == 0) return;
+    if (rt_lamp_in_type > 100u) return;
     if (lf.stop.w >= 0.0) {
         rt_lamp_out = lf.stop.w;
         return;

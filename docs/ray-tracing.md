@@ -605,7 +605,7 @@ channel in two phis.
 `lamp_patch` links `shaders/rt_lamp_visibility.frag`'s function into the module (its types shared with the module's, its two descriptor
 variables at the free set after gi's and the reflections', its capability and extension added when missing) and adds, at the end of the lamp
 path and before its branch: the record's position (words 8 to 10, read from the game's own list at the record's word index), the call
-`rt_lamp_main()` with the position, the surface's and whether the record is a light (its type is not 5), and for each distinct lamp operand of the
+`rt_lamp_main()` with the position, the surface's and the record's type (its word 0: 5 is not a light, 100 the fairy, above 100 the volume-shaped lights, which the function leaves the game's own), and for each distinct lamp operand of the
 colour phis `bitcast(bitcast(v) * visibility)` in its place. No block, phi or edge is added; the sun's operands are left; a module carries
 `OpModuleProcessed "rt_lamp_patch 1"` and a second patch is refused. Offline, every recognised stage was patched, with and without gi's and the
 reflections' patches before it (the order `vk_progcache.cpp` applies them), and an independent checker (`work/rt/research/lamp-site-census/check_patched.py`)
@@ -619,10 +619,12 @@ the lamp: a lantern is a sphere of radius 0.1 in the game's list and sits inside
 reflections' (opaque, cut-out, skinned, foliage, the world outside the view); the cut-out classes are left out where the device has no opacity
 micromaps. Nothing is traced for a draw that is not into the scene's colour, and with the Ray tracing: show row Off the answer is 1.
 
-Switches: `RX_VK_RT_LAMPS_BIAS`, `_BIAS_VIEW`, `_BIAS_RAY`, `_BIAS_MAX`, `_STOP`, `_STOP_SHARE`, `_LENGTH`, `_MASK`; `RX_VK_RT_LAMPS_FORCE=<0-1>`
+Switches: `RX_VK_RT_LAMPS_BIAS`, `_BIAS_VIEW`, `_BIAS_RAY`, `_BIAS_MAX`, `_STOP`, `_STOP_SHARE`, `_LENGTH`, `_MASK`; `RX_VK_RT_LAMPS_FAIRY=<0|1>` (0: the fairy that follows the player keeps the game's own
+unshadowed light, as the volume-shaped lights do; 1: she is shadowed too; she is left out by default because a light that follows the player puts the
+shadows of everything around the player over the lanterns' own); `RX_VK_RT_LAMPS_FORCE=<0-1>`
 (a test: every patched lamp's light times this, no ray: 0 darkens them all, which shows the patch is in the picture); `RX_VK_RT_LAMPS_CAMERA=1`
 (a test: positions are taken as camera-relative); `RX_VK_RT_LAMPS_CTL=<file>` the same while the game runs (`off`, `on`, `bias=`, `biasview=`,
-`biasray=`, `biasmax=`, `stop=`, `stopshare=`, `length=`, `mask=`, `force=`, `camera=`). The log: `vk: rt lamps: on ...` at the start, `the lamp
+`biasray=`, `biasmax=`, `stop=`, `stopshare=`, `length=`, `mask=`, `fairy=`, `force=`, `camera=`). The log: `vk: rt lamps: on ...` at the start, `the lamp
 shadow linked into N fragment modules (of M ...); left alone: <reason>: n, ...` at modules 1, 100 and every 4000, a status line every 600
 frames. A program that would need more descriptor sets than the device binds keeps the game's lamps (logged once).
 

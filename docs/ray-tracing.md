@@ -1221,7 +1221,7 @@ draw's light block and environment cube are read once a frame), the bit and two 
   ground is lit by what the sun lights. **Rays a pixel a frame: 5** (the sun's, one light's, the bounce ray, the hit's sun and the hit's light), plus the hit's colour's reads. A hit's radiance is held at 32 (a fire fly's cap). The hit
   path needs the records, the residuals and the bindless table: **every object is checked before it is taken**, and anything missing makes the bounce use the mean albedo (said once, again when the reason changes; the status line says
   which). `bounce=0` is P2's pass.
-- **The per-pixel reset** (`movers=1`, the default; `RX_VK_RT_PT_MOVERS`, `_MOVEKEEP`, `_MOVELUMA`, `_MOVEDIST`): the accumulation image is three planes wide: the mean and its count, then at +width the surface the history
+- **The per-pixel reset** (`movers=1`, the default; `RX_VK_RT_PT_MOVERS`, `_MOVEKEEP`, `_MOVELUMA`, `_MOVEDIST`): the accumulation image is three planes wide here (five with P5, below): the mean and its count, then at +width the surface the history
   belongs to (the distance to the eye, the normal's x and y, the albedo's luminance) and at +2 width a restart flag and the game's own lit luminance. A pixel whose distance changed by more than `movedist` (1 %), whose
   normal moved by more than 0.2 or whose albedo's luminance changed by more than 0.12 **restarts at once** (a hard reset: its history is of another surface, so keeping any of it would be the smear). That covers a mover's
   own pixels and the background it uncovers (the background's pixel changes its distance). Two softer cuts keep at most `movekeep` (8) frames: a pixel with a restart flag among its four neighbours three texels away
@@ -1252,6 +1252,15 @@ draw's light block and environment cube are read once a frame), the bit and two 
   rays, taken with the chance the roulette gives (about 0.3 to 0.5 on ordinary albedos): at `depth=3` about 5 + 3 x 0.4 + 3 x 0.4 x 0.4 = 6.7; the specular ray adds 1 (a sky escape) or 3 (a hit) on the smooth
   pixels only. The first and second bounce rays of a pixel are the cost; the pass was 18.1 ms in the day run (24.7 fps) and 8.2 ms at night with one bounce: the estimate for `depth=3` is about 1.3 times that, 20 to 25 ms
   and 10 to 11 ms, with the smooth surfaces' ray on top; **not measured** (`depth=1 spec=0` is P3 and the A/B).
+- **P5: the diffuse and the specular signals apart, in a denoiser's shape.** The pass keeps, besides the picture's running mean, **this frame's own samples** (not accumulated: a denoiser does its own history) in two planes
+  of the accumulation image (it is five planes of the scene's width side by side, `rt_pt_policy.h kPlanes`: the mean and its count, the surface the history belongs to, the restart flags, the diffuse signal, the
+  specular signal): **plane 3: the diffuse irradiance with the albedo taken out** (the sun's, the lights', the sky's and the bounces' light; `radiance = albedo x it`, the albedo being the guides') **and the diffuse ray's hit
+  distance** in the alpha; **plane 4: the specular light divided by the specular albedo** (the split-sum fit of the BRDF's integral, `F0 A + B`, Karis; the highlights of the sun and the lamps and the specular ray) **and
+  the specular ray's hit distance** in the alpha. A hit distance is in metres, 1000 where the ray met nothing or the pixel had no ray of that kind (a rough surface has no specular ray). The picture is
+  `albedo x diffuse + specular`, as before: the same sum, now kept apart. With the guides' normal and roughness, the albedo, the depth and the specular albedo (the view below) they are what NRD, DLSS Ray
+  Reconstruction and FSR Ray Regeneration take; **nothing is bound to a denoiser yet** (motion vectors, which they also need, are the game's TAA's and are not tied in), and the views show the signals as they are.
+  **Views** (`view=` live, `RX_VK_RT_PT_VIEW`; shown on the covered pixels while the picture shows, the rest the game's): `diffuse` (the irradiance, Reinhard), `specular` (the demodulated specular, Reinhard),
+  `distance` (red: the diffuse ray's `1 / (1 + t)`, green: the specular's; 1 is a hit at once, 0 none), `specalbedo`, `diffalbedo`. The status line gives the mean hit distances.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

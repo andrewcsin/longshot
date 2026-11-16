@@ -65,9 +65,9 @@ def main():
     need("const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;" in main_cs and "kLo = -16.0f, kStep = 0.25f, kLitMin = 0.3f;" in policy and "kLumaScale = 8.0f, kLumaMax = 16.0f;" in policy,
          "the bins' range, the lit threshold and the luminance's fixed point")
     need("const float kLo = -16.0, kStep = 0.25, kAverage = 0.9;" in median and "kAverage = 0.9f" in policy and "exp2(kAverage * log2(factor) + (1.0 - kAverage) * log2(measured))" in median, "the median pass's average is the policy's")
-    need("kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u,\n                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u;" in main_cs and
+    need("kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u,\n                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u;" in main_cs and
          "kCntFar3 = 14u, kCntFar4 = 15u" in main_cs, "the pass's counters' words")
-    need("kCntLightRays = 20," in policy and "kCntGameLuma = 27, kCntGameN = 28," in policy and "kCntHitRecord = 29, kCntHitTexture = 30, kCntHitMean = 31," in policy and "kAmbHistAt = kHistAt + kClasses * kBins" in policy and "kCntWords == 616" in policy, "the policy's P2 words")
+    need("kCntLightRays = 20," in policy and "kCntGameLuma = 27, kCntGameN = 28," in policy and "kCntHitRecord = 29, kCntHitTexture = 30, kCntHitMean = 31," in policy and "kAmbHistAt = kHistAt + kClasses * kBins" in policy and "kCntWords == 618" in policy, "the policy's P2 words")
     for text in ("kCntPixels = 0,", "kCntSky,", "kCntNone,", "kCntShading,", "kCntFull,", "kCntClass0, kCntClass1, kCntClass2, kCntClass3,", "kCntLit,", "kCntShadowed,", "kCntWritten,", "kCntPaths,", "kCntSkyHit,",
                  "kCntFogBefore = 16", "kHistAt = 32,", "kCntMoved = kCubeHistAt + kBins,"):
         need(text in policy, "the policy's words: " + text)
@@ -133,6 +133,10 @@ def main():
          "vk_rt_scene.cpp: the row's bit is one marked word in mode() (the gate is rt_di::gate's, which leaves bit 64 as it is)")
     need("vec3 sky_and_bounces(" in main_cs and "vec3 specular_ray(" in main_cs and "bool nearest_hit(" in main_cs and "square(g, 80u + uint(k)).x >= chance" in main_cs and "weight /= chance;" in main_cs and
          "k < int(pt.more.x)" in main_cs and "shared uint s_more[8];" in main_cs, "P4: the chain with its Russian roulette, the specular ray")
+    need("kPlanes = 5" in policy and "static_cast<uint32_t>(pol::kPlanes) * width" in host and "g + ivec2(3 * pt.size.x, 0), vec4(diff, diff_t)" in main_cs and "g + ivec2(4 * pt.size.x, 0), vec4(spec / spec_albedo, spec_t)" in main_cs and
+         "vec3 specular_albedo(" in main_cs and "const vec3 colour = albedo * diff + spec;" in main_cs and "kPlaneDiffuse = 3, kPlaneSpecular = 4" in policy, "P5: the diffuse and specular signals, apart, in the accumulation image's planes 3 and 4")
+    for view in ("diffuse", "specular", "distance", "specalbedo", "diffalbedo"):
+        need('"%s"' % view in policy, "P5: the view " + view)
     menu = read(VK / "vk_menu.cpp")
     row = re.search(r'\{TAB_GRAPHICS, "Ray tracing: path-traced \(preview\)", &opts\.rt_pt, 0, 1, 1, tx_onoff,.*?nullptr, (\w+), (\w+)\}', menu, re.S)
     need(row and row.group(1) == "true" and row.group(2) == "true" and menu.count("&opts.rt_pt") == 1, "the row: Off / On, read once (a restart), the preset leaves it alone")

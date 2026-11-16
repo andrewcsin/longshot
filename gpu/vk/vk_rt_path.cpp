@@ -167,7 +167,7 @@ struct State {
     uint8_t* frames_at = nullptr;
     Image dummy_cube;       // (1 x 1, six faces: stands in for the game's cube)
     VkImageView dummy_cube_view = VK_NULL_HANDLE;
-    Image accum;            // (RGBA32F, three times the scene's width: the mean, the surface it holds, the restart flags)
+    Image accum;            // (RGBA32F, five times the scene's width, rt_pt_policy.h kPlanes)
     uint32_t width = 0, height = 0;
     std::vector<std::pair<Image, uint64_t>> dead;
     // views of the game's textures, kept by the image's handle: all go when any texture does
@@ -401,12 +401,12 @@ bool make_sized(VkCommandBuffer cmd, State& k, uint32_t width, uint32_t height) 
     if (k.width == width && k.height == height && k.accum.image) return true;
     let_go(k, k.accum);
     k.width = k.height = 0;
-    if (!make_image(cmd, k.accum, VK_FORMAT_R32G32B32A32_SFLOAT, 3 * width, height, 1, false)) {
+    if (!make_image(cmd, k.accum, VK_FORMAT_R32G32B32A32_SFLOAT, static_cast<uint32_t>(pol::kPlanes) * width, height, 1, false)) {
         let_go(k, k.accum);
         return logf("vk: rt path: the accumulation image was not made (%ux%u)", width, height), false;
     }
     k.width = width, k.height = height, k.need_clear = true;
-    logf("vk: rt path: the accumulation image for a scene of %ux%u (RGBA32F, three planes wide: the running mean and the frames it holds, the surface it holds, the restart flags)", width, height);
+    logf("vk: rt path: the accumulation image for a scene of %ux%u (RGBA32F, five planes wide: the running mean and the frames it holds, the surface it holds, the restart flags, this frame's diffuse and specular signals)", width, height);
     return true;
 }
 

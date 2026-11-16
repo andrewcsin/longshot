@@ -30,14 +30,22 @@ inline Mode mode_from(const char* text) {
 inline const char* mode_name(Mode m) { return m == Mode::kProbe ? "probe" : m == Mode::kSun ? "sun" : "off"; }
 
 /// The views (written over the scene's colour for the covered pixels; the game's exposure and tone map run over them: the values are raised to 2.2 first, as the guide views are)
-enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible };
+enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo };
+inline constexpr int kViews = 11;
 inline View view_from(const char* name) {
-    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible"};
+    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo"};
     if (name)
-        for (int i = 0; i < 6; i++)
+        for (int i = 0; i < kViews; i++)
             if (!std::strcmp(name, names[i])) return static_cast<View>(i);
     return View::kNone;
 }
+
+// ---- the accumulation image: kPlanes planes of the scene's width side by side (x + plane * width) ------------------------------------------------------------------------------------
+// The signals a denoiser takes (P5): this frame's samples, not accumulated, in the planes kPlaneDiffuse and kPlaneSpecular: the diffuse irradiance (the albedo taken out: radiance = albedo * it), the specular light
+// divided by the specular albedo (the split-sum fit of the BRDF's integral, F0 A + B), each with its hit distance in the alpha (metres; kNoHit where the ray met nothing or there was none). With the guides'
+// albedo and normal and roughness and the depth they are the inputs of a denoiser (NRD's, DLSS-RR's, FSR Ray Regeneration's).
+inline constexpr int kPlaneColour = 0, kPlaneSurface = 1, kPlaneFlags = 2, kPlaneDiffuse = 3, kPlaneSpecular = 4, kPlanes = 5;
+inline constexpr float kNoHit = 1000.0f;
 
 // ---- the live words (RX_VK_RT_PT_CTL, read once a frame; the same names are the environment's at the start: RX_VK_RT_PT_<WORD>) ----------------------------------------------------------
 struct Live {
@@ -255,9 +263,11 @@ enum : uint32_t {
     kCntRouletteKept,                          // (paths it let go on: each of them a ray)
     kCntSpecRays,                              // (the specular rays, on the smooth surfaces)
     kCntSpecMet,                               // (of them, those that met a surface: the rest met the sky)
+    kCntDiffDist,                              // (P5: the diffuse sky ray's hit distances summed, in centimetres; their number is kCntSkyHit)
+    kCntSpecDist,                              // (the specular rays' hit distances summed, in centimetres; their number is kCntSpecMet)
     kCntWords,
 };
-static_assert(kCntMoved == 608 && kCntWords == 616 && kCntWords <= 640, "the counters' words");
+static_assert(kCntMoved == 608 && kCntWords == 618 && kCntWords <= 640, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -345,10 +355,11 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
     at = static_cast<int>(std::strlen(buf));
     if (at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "; paths of up to %d bounces: %u rays met a surface past the first, the roulette ended %u paths and let %u go on (%.1f %%), specular ray %s: %u rays, %u met a surface; about %.2f rays a covered pixel",
+                      "; paths of up to %d bounces: %u rays met a surface past the first, the roulette ended %u paths and let %u go on (%.1f %%), specular ray %s: %u rays, %u met a surface; about %.2f rays a covered pixel; hit distances: diffuse %.2f m on average over %u hits, specular %.2f m over %u",
                       s.depth, c.w[kCntBounceMore], c.w[kCntRouletteKilled], c.w[kCntRouletteKept],
                       c.w[kCntRouletteKilled] + c.w[kCntRouletteKept] ? 100.0 * c.w[kCntRouletteKept] / (c.w[kCntRouletteKilled] + c.w[kCntRouletteKept]) : 0.0, s.spec ? "on" : "off", c.w[kCntSpecRays], c.w[kCntSpecMet],
-                      c.w[kCntWritten] ? static_cast<double>(c.w[kCntPaths] + c.w[kCntBounceSun] + c.w[kCntBounceLight]) / c.w[kCntWritten] : 0.0);
+                      c.w[kCntWritten] ? static_cast<double>(c.w[kCntPaths] + c.w[kCntBounceSun] + c.w[kCntBounceLight]) / c.w[kCntWritten] : 0.0,
+                      c.w[kCntSkyHit] ? 0.01 * c.w[kCntDiffDist] / c.w[kCntSkyHit] : 0.0, c.w[kCntSkyHit], c.w[kCntSpecMet] ? 0.01 * c.w[kCntSpecDist] / c.w[kCntSpecMet] : 0.0, c.w[kCntSpecMet]);
     return buf;
 }
 

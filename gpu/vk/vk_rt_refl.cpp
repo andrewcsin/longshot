@@ -75,6 +75,7 @@
 //                                  clock=<hour> (a test's: the world clock set once, as the Cheats page does; a map keeps
 //                                  its hour until it is loaded again)
 // Off and free without the bit: no module is changed, no set made, and each hook is one load.
+#include "vk_builtin_spv.h"
 #include "vk_rt.h"
 
 #include <algorithm>
@@ -367,9 +368,9 @@ const rt_refl_spirv::Lookup& lookup() {
     static const bool views = Tune::view_of(debug_view()) != 0;
     // (and the build with the opacity micromap and position fetch extensions only on a device where the scene has both)
     static const bool full = scene_cuts() && scene_position_fetch();
-#define RT_REFL_BUILD(name, early) rt_refl_spirv::Lookup(name, sizeof name / 4, early)
-    static const rt_refl_spirv::Lookup lk = scene_alpha() ? alpha_lookup(views) : views ? (full ? RT_REFL_BUILD(RT_REFL_LOOKUP_VIEWS_FRAG_SPV, true) : RT_REFL_BUILD(RT_REFL_LOOKUP_BASIC_VIEWS_FRAG_SPV, true))
-                                                  : (full ? RT_REFL_BUILD(RT_REFL_LOOKUP_FRAG_SPV, false) : RT_REFL_BUILD(RT_REFL_LOOKUP_BASIC_FRAG_SPV, false));
+#define RT_REFL_BUILD(spv, early) rt_refl_spirv::Lookup(spv.code, spv.size / 4, early)
+    static const rt_refl_spirv::Lookup lk = scene_alpha() ? alpha_lookup(views) : views ? (full ? RT_REFL_BUILD(BUILTIN_SPV(RT_REFL_LOOKUP_VIEWS_FRAG_SPV), true) : RT_REFL_BUILD(BUILTIN_SPV(RT_REFL_LOOKUP_BASIC_VIEWS_FRAG_SPV), true))
+                                                  : (full ? RT_REFL_BUILD(BUILTIN_SPV(RT_REFL_LOOKUP_FRAG_SPV), false) : RT_REFL_BUILD(BUILTIN_SPV(RT_REFL_LOOKUP_BASIC_FRAG_SPV), false));
 #undef RT_REFL_BUILD
     return lk;
 }
@@ -550,8 +551,8 @@ bool make_once(VkCommandBuffer cmd, State& k) {
     k.block_at = (uint8_t*)at;
     std::memset(k.block_at, 0, (size_t)kBlockSlots * kBlockStride);
     const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    if (!make_pipe(k.capture, RT_REFL_CAPTURE_COMP_SPV, sizeof RT_REFL_CAPTURE_COMP_SPV, {S, S, I, I}, 24) ||
-        !make_pipe(k.debug, RT_REFL_DEBUG_COMP_SPV, sizeof RT_REFL_DEBUG_COMP_SPV, {S, I}, 16))
+    if (!make_pipe(k.capture, BUILTIN_SPV_ARGS(RT_REFL_CAPTURE_COMP_SPV), {S, S, I, I}, 24) ||
+        !make_pipe(k.debug, BUILTIN_SPV_ARGS(RT_REFL_DEBUG_COMP_SPV), {S, I}, 16))
         return logf("vk: rt refl: a pipeline was not made: off"), false;
     if (!make_image(cmd, k.none_color, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, 1) || !make_image(cmd, k.none_depth, VK_FORMAT_R32_SFLOAT, 1, 1, 1))
         return false;

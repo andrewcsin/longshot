@@ -84,6 +84,7 @@
 //                                 steps=<n>, kernel=3|5, hold=<x>, feedback=0|1
 //                                 (results/gi/gi_run.py: pictures of one place with and without)
 // Off and free without the bit: no module is changed, no set made, and each hook is one load.
+#include "vk_builtin_spv.h"
 #include "vk_rt.h"
 
 #include <algorithm>
@@ -518,18 +519,18 @@ bool make_once(VkCommandBuffer cmd, State& k) {
     k.block_at = (uint8_t*)at;
     const VkDescriptorType U = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                            I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    const bool ok = make_pipe(k.trace, RT_GI_TRACE_COMP_SPV, sizeof RT_GI_TRACE_COMP_SPV, {U, S, S, S, I, I}, 0) &&
-                    make_pipe(k.temporal, RT_GI_TEMPORAL_COMP_SPV, sizeof RT_GI_TEMPORAL_COMP_SPV, {U, S, S, S, S, I, S, I}, 0) &&
-                    make_pipe(k.atrous, RT_GI_ATROUS_COMP_SPV, sizeof RT_GI_ATROUS_COMP_SPV, {U, S, S, I}, 8) &&
-                    make_pipe(k.upsample, RT_GI_UPSAMPLE_COMP_SPV, sizeof RT_GI_UPSAMPLE_COMP_SPV, {U, S, S, S, I, S, I}, 0) &&
-                    make_pipe(k.capture, RT_GI_CAPTURE_COMP_SPV, sizeof RT_GI_CAPTURE_COMP_SPV, {S, I}, 12) &&
-                    make_pipe(k.apply, RT_GI_APPLY_COMP_SPV, sizeof RT_GI_APPLY_COMP_SPV, {S, S, S, I}, 24);
+    const bool ok = make_pipe(k.trace, BUILTIN_SPV_ARGS(RT_GI_TRACE_COMP_SPV), {U, S, S, S, I, I}, 0) &&
+                    make_pipe(k.temporal, BUILTIN_SPV_ARGS(RT_GI_TEMPORAL_COMP_SPV), {U, S, S, S, S, I, S, I}, 0) &&
+                    make_pipe(k.atrous, BUILTIN_SPV_ARGS(RT_GI_ATROUS_COMP_SPV), {U, S, S, I}, 8) &&
+                    make_pipe(k.upsample, BUILTIN_SPV_ARGS(RT_GI_UPSAMPLE_COMP_SPV), {U, S, S, S, I, S, I}, 0) &&
+                    make_pipe(k.capture, BUILTIN_SPV_ARGS(RT_GI_CAPTURE_COMP_SPV), {S, I}, 12) &&
+                    make_pipe(k.apply, BUILTIN_SPV_ARGS(RT_GI_APPLY_COMP_SPV), {S, S, S, I}, 24);
     if (!ok) return logf("vk: rt gi: a pipeline was not made: off"), false;
     {   // (the remembered light: zeros, so no cell is anyone's yet)
         void* at_cells = nullptr;
         if (!create_buffer(kCells * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, k.cells, k.cells_memory,
                            &at_cells) ||
-            !make_pipe(k.cache, RT_GI_CACHE_COMP_SPV, sizeof RT_GI_CACHE_COMP_SPV, {U, S, S, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, 0))
+            !make_pipe(k.cache, BUILTIN_SPV_ARGS(RT_GI_CACHE_COMP_SPV), {U, S, S, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, 0))
             return logf("vk: rt gi: the remembered light's buffer or pass was not made: off"), false;
         vkCmdFillBuffer(cmd, k.cells, 0, VK_WHOLE_SIZE, 0);
     }
@@ -543,8 +544,8 @@ bool make_once(VkCommandBuffer cmd, State& k) {
                                                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
     if (alpha_code) rq_bindings.insert(rq_bindings.end(), 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
     if (scene_supported() && tune().trace != 1 &&
-        !make_pipe(k.trace_rq, alpha_code ? alpha_code : full ? RT_GI_TRACE_FULL_COMP_SPV : RT_GI_TRACE_RQ_COMP_SPV,
-                   alpha_code ? alpha_words * 4 : full ? sizeof RT_GI_TRACE_FULL_COMP_SPV : sizeof RT_GI_TRACE_RQ_COMP_SPV, rq_bindings, 0))
+        !make_pipe(k.trace_rq, alpha_code ? alpha_code : full ? BUILTIN_SPV(RT_GI_TRACE_FULL_COMP_SPV).code : BUILTIN_SPV(RT_GI_TRACE_RQ_COMP_SPV).code,
+                   alpha_code ? alpha_words * 4 : full ? BUILTIN_SPV(RT_GI_TRACE_FULL_COMP_SPV).size : BUILTIN_SPV(RT_GI_TRACE_RQ_COMP_SPV).size, rq_bindings, 0))
         logf("vk: rt gi: the ray query pipeline was not made: rays against the depth buffer");
     if (!make_image(cmd, k.none_scale, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, 1, 1.0f) ||
         !make_image(cmd, k.none_added, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, 1))
@@ -589,7 +590,7 @@ bool make_sized(VkCommandBuffer cmd, State& k, uint32_t width, uint32_t height) 
         if (k.sums == VK_NULL_HANDLE) {
             room = std::max(groups, 240u * 135u);
             if (!create_buffer((uint64_t)kStableSlots * room * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, k.sums, k.sums_memory, &at) ||
-                !at || !make_pipe(k.stable, RT_GI_STABLE_COMP_SPV, sizeof RT_GI_STABLE_COMP_SPV,
+                !at || !make_pipe(k.stable, BUILTIN_SPV_ARGS(RT_GI_STABLE_COMP_SPV),
                                   {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,

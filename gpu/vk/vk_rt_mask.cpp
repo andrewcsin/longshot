@@ -119,6 +119,7 @@
 //                                  pass's own AO / shadow bits), read again every 20 frames: tuning without a restart
 //   RX_VK_RT_PROBE=<frames>        every that many frames, what the mask's programs are drawn with, logged
 // Free when RX_VK_RT is unset: the hooks are not called (rt::on()).
+#include "vk_builtin_spv.h"
 #include "vk_rt.h"
 
 #include <algorithm>
@@ -588,10 +589,10 @@ bool make_pipes() {
     State& k = st();
     const VkDescriptorType ssao_types[3] = {kU, kS, kI};
     const VkDescriptorType trace[4] = {kU, kS, kI, kI}, temporal[5] = {kU, kS, kS, kS, kI}, apply[7] = {kU, kS, kS, kI, kI, kS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
-    if (!make_pipe(k.trace, RT_AO_TRACE_COMP_SPV, sizeof RT_AO_TRACE_COMP_SPV, trace, 4, 0, "depth march") ||
-        !make_pipe(k.temporal, RT_AO_TEMPORAL_COMP_SPV, sizeof RT_AO_TEMPORAL_COMP_SPV, temporal, 5, 0, "history") ||
-        !make_pipe(k.apply, RT_AO_APPLY_COMP_SPV, sizeof RT_AO_APPLY_COMP_SPV, apply, 7, 8, "filter") ||
-        !make_pipe(k.ssao_write, RT_AO_SSAO_COMP_SPV, sizeof RT_AO_SSAO_COMP_SPV, ssao_types, 3, 0, "SSAO write"))
+    if (!make_pipe(k.trace, BUILTIN_SPV_ARGS(RT_AO_TRACE_COMP_SPV), trace, 4, 0, "depth march") ||
+        !make_pipe(k.temporal, BUILTIN_SPV_ARGS(RT_AO_TEMPORAL_COMP_SPV), temporal, 5, 0, "history") ||
+        !make_pipe(k.apply, BUILTIN_SPV_ARGS(RT_AO_APPLY_COMP_SPV), apply, 7, 8, "filter") ||
+        !make_pipe(k.ssao_write, BUILTIN_SPV_ARGS(RT_AO_SSAO_COMP_SPV), ssao_types, 3, 0, "SSAO write"))
         return false;
     if (!k.point) {
         VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -612,8 +613,8 @@ bool make_rq_pipe() {
         return make_pipe(st().trace_rq, code, words * 4, types, 8, 0, "ray query, cut-outs by their bits");
     }
     if (scene_cuts())
-        return make_pipe(st().trace_rq, RT_AO_TRACE_RQ_COMP_SPV, sizeof RT_AO_TRACE_RQ_COMP_SPV, types, 6, 0, "ray query");
-    return make_pipe(st().trace_rq, RT_AO_TRACE_RQ_PLAIN_COMP_SPV, sizeof RT_AO_TRACE_RQ_PLAIN_COMP_SPV, types, 6, 0,
+        return make_pipe(st().trace_rq, BUILTIN_SPV_ARGS(RT_AO_TRACE_RQ_COMP_SPV), types, 6, 0, "ray query");
+    return make_pipe(st().trace_rq, BUILTIN_SPV_ARGS(RT_AO_TRACE_RQ_PLAIN_COMP_SPV), types, 6, 0,
                      "ray query, no micromaps");
 }
 

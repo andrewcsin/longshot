@@ -65,6 +65,7 @@
 // RX_VK_RT_SCENE_SPV=<folder>: and the SPIR-V of those draws' programs written there (from the program cache), to read
 // what their vertex stages do.
 // Nothing here runs unless ray tracing is on (RX_VK_RT, or the Graphics tab's Ray tracing rows): the extensions are not even asked for.
+#include "vk_builtin_spv.h"
 #include "vk_rt.h"
 #include "vk_menu.h"   // (opts.rt_*: the Graphics tab's Ray tracing rows, rt::mode)
 
@@ -910,7 +911,7 @@ bool make_skin(State& S) {
     pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.skin_layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = sizeof RT_SCENE_SKIN_COMP_SPV, mi.pCode = RT_SCENE_SKIN_COMP_SPV;
+    mi.codeSize = BUILTIN_SPV(RT_SCENE_SKIN_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_SKIN_COMP_SPV).code;
     VkShaderModule m{};
     if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -1044,7 +1045,7 @@ bool make_terrain(State& S) {
     pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.terrain_layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = sizeof RT_SCENE_TERRAIN_COMP_SPV, mi.pCode = RT_SCENE_TERRAIN_COMP_SPV;
+    mi.codeSize = BUILTIN_SPV(RT_SCENE_TERRAIN_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_TERRAIN_COMP_SPV).code;
     VkShaderModule m{};
     if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -1527,7 +1528,7 @@ bool make_mean(State& S) {
     pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.mean_layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = sizeof RT_SCENE_MEAN_COMP_SPV, mi.pCode = RT_SCENE_MEAN_COMP_SPV;
+    mi.codeSize = BUILTIN_SPV(RT_SCENE_MEAN_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_MEAN_COMP_SPV).code;
     VkShaderModule m{};
     if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -1535,7 +1536,7 @@ bool make_mean(State& S) {
     ci.layout = S.mean_layout;
     if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &S.mean) != VK_SUCCESS) S.mean = VK_NULL_HANDLE;
     vkDestroyShaderModule(dev.device, m, nullptr);
-    mi.codeSize = sizeof RT_SCENE_MEAN_ARRAY_COMP_SPV, mi.pCode = RT_SCENE_MEAN_ARRAY_COMP_SPV;
+    mi.codeSize = BUILTIN_SPV(RT_SCENE_MEAN_ARRAY_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_MEAN_ARRAY_COMP_SPV).code;
     if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) == VK_SUCCESS) {   // (without it the cards' records stay grey)
         ci.stage.module = m;
         if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &S.mean_array) != VK_SUCCESS) S.mean_array = VK_NULL_HANDLE;
@@ -1565,7 +1566,7 @@ bool make_emission(State& S) {
     pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.emission_layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = sizeof RT_SCENE_EMISSION_COMP_SPV, mi.pCode = RT_SCENE_EMISSION_COMP_SPV;
+    mi.codeSize = BUILTIN_SPV(RT_SCENE_EMISSION_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_EMISSION_COMP_SPV).code;
     VkShaderModule m{};
     if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -1595,7 +1596,7 @@ bool make_ground(State& S) {
     pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.ground_layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = sizeof RT_SCENE_MEAN_GROUND_COMP_SPV, mi.pCode = RT_SCENE_MEAN_GROUND_COMP_SPV;
+    mi.codeSize = BUILTIN_SPV(RT_SCENE_MEAN_GROUND_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_MEAN_GROUND_COMP_SPV).code;
     VkShaderModule m{};
     if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -1631,7 +1632,7 @@ bool make_mesh(State& S) {
     pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.mesh_layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = sizeof RT_SCENE_MESH_COMP_SPV, mi.pCode = RT_SCENE_MESH_COMP_SPV;
+    mi.codeSize = BUILTIN_SPV(RT_SCENE_MESH_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_MESH_COMP_SPV).code;
     VkShaderModule m{};
     if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -1675,7 +1676,7 @@ bool make_omm(State& S) {
     pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.omm_layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = sizeof RT_SCENE_OMM_COMP_SPV, mi.pCode = RT_SCENE_OMM_COMP_SPV;
+    mi.codeSize = BUILTIN_SPV(RT_SCENE_OMM_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_OMM_COMP_SPV).code;
     VkShaderModule m{};
     if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -1689,7 +1690,7 @@ bool make_omm(State& S) {
         si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         if (vkCreateSampler(dev.device, &si, nullptr, &S.mips) != VK_SUCCESS) S.mips = VK_NULL_HANDLE;
     }
-    mi.codeSize = sizeof RT_SCENE_OMM_SHAPE_COMP_SPV, mi.pCode = RT_SCENE_OMM_SHAPE_COMP_SPV;
+    mi.codeSize = BUILTIN_SPV(RT_SCENE_OMM_SHAPE_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_OMM_SHAPE_COMP_SPV).code;
     if (VkShaderModule sm{}; vkCreateShaderModule(dev.device, &mi, nullptr, &sm) == VK_SUCCESS) {   // (without it those leaves are whole)
         ci.stage.module = sm;
         if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &S.omm_shape) != VK_SUCCESS) S.omm_shape = VK_NULL_HANDLE;
@@ -1698,7 +1699,7 @@ bool make_omm(State& S) {
     {   // (the models with vertex buffers: the same set layout, their own push constants; a model's coordinates may tile)
         const VkPushConstantRange cr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CutPush)};
         pi.pPushConstantRanges = &cr;
-        mi.codeSize = sizeof RT_SCENE_CUT_COMP_SPV, mi.pCode = RT_SCENE_CUT_COMP_SPV;
+        mi.codeSize = BUILTIN_SPV(RT_SCENE_CUT_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_CUT_COMP_SPV).code;
         VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         si.magFilter = si.minFilter = VK_FILTER_LINEAR, si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST, si.maxLod = VK_LOD_CLAMP_NONE;
         si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
@@ -1709,7 +1710,7 @@ bool make_omm(State& S) {
             ci.stage.module = cm, ci.layout = S.cut_layout;
             if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &S.cut) != VK_SUCCESS) S.cut = VK_NULL_HANDLE;
             vkDestroyShaderModule(dev.device, cm, nullptr);
-            mi.codeSize = sizeof RT_SCENE_CUT_HOLES_COMP_SPV, mi.pCode = RT_SCENE_CUT_HOLES_COMP_SPV;
+            mi.codeSize = BUILTIN_SPV(RT_SCENE_CUT_HOLES_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_CUT_HOLES_COMP_SPV).code;
             if (vkCreateShaderModule(dev.device, &mi, nullptr, &cm) == VK_SUCCESS) {
                 ci.stage.module = cm;
                 if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &S.holes) != VK_SUCCESS) S.holes = VK_NULL_HANDLE;
@@ -2591,9 +2592,9 @@ bool make_debug(State& S) {
     pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.debug_layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = sizeof RT_SCENE_DEBUG_COMP_SPV, mi.pCode = RT_SCENE_DEBUG_COMP_SPV;
+    mi.codeSize = BUILTIN_SPV(RT_SCENE_DEBUG_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_DEBUG_COMP_SPV).code;
     // (with the cuts and a hit's triangle: a module that declares their capabilities, which a device without them must not see)
-    if (omm_ok && fetch_ok) mi.codeSize = sizeof RT_SCENE_DEBUG_FULL_COMP_SPV, mi.pCode = RT_SCENE_DEBUG_FULL_COMP_SPV;
+    if (omm_ok && fetch_ok) mi.codeSize = BUILTIN_SPV(RT_SCENE_DEBUG_FULL_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_DEBUG_FULL_COMP_SPV).code;
     if (scene_alpha()) {   // (no micromaps and RX_VK_RT_ALPHA: the cut-outs' bits are tested in the rays)
         size_t words = 0;
         mi.pCode = hit::debug_shader(fetch_ok, &words), mi.codeSize = words * 4;

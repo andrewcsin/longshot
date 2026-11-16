@@ -6,6 +6,7 @@
 // (geometry, coordinates, texture, threshold): made when a cut-out draw is first met, made again when the memory it was made from was
 // written since, or the textures were made again (a placeholder replaced: texture_destroy_generation). The top level's instances
 // that have bits get a record, by their number in the top level, in a table uploaded with the instances.
+#include "vk_builtin_spv.h"
 #include "vk_rt_hit.h"
 
 #include <algorithm>
@@ -202,7 +203,7 @@ bool make_pipeline(State& S) {
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     if (vkCreateSampler(dev.device, &si, nullptr, &S.sampler) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = sizeof RT_SCENE_CUT_COMP_SPV, mi.pCode = RT_SCENE_CUT_COMP_SPV;
+    mi.codeSize = BUILTIN_SPV(RT_SCENE_CUT_COMP_SPV).size, mi.pCode = BUILTIN_SPV(RT_SCENE_CUT_COMP_SPV).code;
     VkShaderModule m{};
     if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -226,7 +227,7 @@ bool make_pipeline(State& S) {
         VkPipelineLayoutCreateInfo hi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         hi.pushConstantRangeCount = 1, hi.pPushConstantRanges = &hr;
         VkShaderModuleCreateInfo hm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        hm.codeSize = sizeof RT_HIT_UVHASH_COMP_SPV, hm.pCode = RT_HIT_UVHASH_COMP_SPV;
+        hm.codeSize = BUILTIN_SPV(RT_HIT_UVHASH_COMP_SPV).size, hm.pCode = BUILTIN_SPV(RT_HIT_UVHASH_COMP_SPV).code;
         VkShaderModule hs{};
         void* map = nullptr;
         if (vkCreatePipelineLayout(dev.device, &hi, nullptr, &S.hash_layout) == VK_SUCCESS && vkCreateShaderModule(dev.device, &hm, nullptr, &hs) == VK_SUCCESS &&
@@ -247,8 +248,8 @@ bool make_pipeline(State& S) {
     }
     ci.layout = S.mesh_layout;
     for (const bool shape : {false, true}) {
-        mi.codeSize = shape ? sizeof RT_SCENE_OMM_SHAPE_COMP_SPV : sizeof RT_SCENE_OMM_COMP_SPV;
-        mi.pCode = shape ? RT_SCENE_OMM_SHAPE_COMP_SPV : RT_SCENE_OMM_COMP_SPV;
+        mi.codeSize = shape ? BUILTIN_SPV(RT_SCENE_OMM_SHAPE_COMP_SPV).size : BUILTIN_SPV(RT_SCENE_OMM_COMP_SPV).size;
+        mi.pCode = shape ? BUILTIN_SPV(RT_SCENE_OMM_SHAPE_COMP_SPV).code : BUILTIN_SPV(RT_SCENE_OMM_COMP_SPV).code;
         if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) continue;
         ci.stage.module = m;
         VkPipeline& out = shape ? S.mesh_shape : S.mesh_card;
@@ -609,22 +610,22 @@ const uint32_t* refl_lookup(bool views, bool fetch, size_t* words) {
         *words = bytes / 4;
         return code;
     };
-    if (views) return fetch ? pick(RT_REFL_LOOKUP_ALPHA_FETCH_VIEWS_FRAG_SPV, sizeof RT_REFL_LOOKUP_ALPHA_FETCH_VIEWS_FRAG_SPV)
-                            : pick(RT_REFL_LOOKUP_ALPHA_VIEWS_FRAG_SPV, sizeof RT_REFL_LOOKUP_ALPHA_VIEWS_FRAG_SPV);
-    return fetch ? pick(RT_REFL_LOOKUP_ALPHA_FETCH_FRAG_SPV, sizeof RT_REFL_LOOKUP_ALPHA_FETCH_FRAG_SPV)
-                 : pick(RT_REFL_LOOKUP_ALPHA_FRAG_SPV, sizeof RT_REFL_LOOKUP_ALPHA_FRAG_SPV);
+    if (views) return fetch ? pick(BUILTIN_SPV_ARGS(RT_REFL_LOOKUP_ALPHA_FETCH_VIEWS_FRAG_SPV))
+                            : pick(BUILTIN_SPV_ARGS(RT_REFL_LOOKUP_ALPHA_VIEWS_FRAG_SPV));
+    return fetch ? pick(BUILTIN_SPV_ARGS(RT_REFL_LOOKUP_ALPHA_FETCH_FRAG_SPV))
+                 : pick(BUILTIN_SPV_ARGS(RT_REFL_LOOKUP_ALPHA_FRAG_SPV));
 }
 const uint32_t* debug_shader(bool fetch, size_t* words) {
-    *words = (fetch ? sizeof RT_SCENE_DEBUG_ALPHA_FETCH_COMP_SPV : sizeof RT_SCENE_DEBUG_ALPHA_COMP_SPV) / 4;
-    return fetch ? RT_SCENE_DEBUG_ALPHA_FETCH_COMP_SPV : RT_SCENE_DEBUG_ALPHA_COMP_SPV;
+    *words = (fetch ? BUILTIN_SPV(RT_SCENE_DEBUG_ALPHA_FETCH_COMP_SPV).size : BUILTIN_SPV(RT_SCENE_DEBUG_ALPHA_COMP_SPV).size) / 4;
+    return fetch ? BUILTIN_SPV(RT_SCENE_DEBUG_ALPHA_FETCH_COMP_SPV).code : BUILTIN_SPV(RT_SCENE_DEBUG_ALPHA_COMP_SPV).code;
 }
 const uint32_t* ao_shader(size_t* words) {
-    *words = sizeof RT_AO_TRACE_RQ_ALPHA_COMP_SPV / 4;
-    return RT_AO_TRACE_RQ_ALPHA_COMP_SPV;
+    *words = BUILTIN_SPV(RT_AO_TRACE_RQ_ALPHA_COMP_SPV).size / 4;
+    return BUILTIN_SPV(RT_AO_TRACE_RQ_ALPHA_COMP_SPV).code;
 }
 const uint32_t* gi_shader(bool fetch, size_t* words) {
-    *words = (fetch ? sizeof RT_GI_TRACE_ALPHA_FETCH_COMP_SPV : sizeof RT_GI_TRACE_ALPHA_COMP_SPV) / 4;
-    return fetch ? RT_GI_TRACE_ALPHA_FETCH_COMP_SPV : RT_GI_TRACE_ALPHA_COMP_SPV;
+    *words = (fetch ? BUILTIN_SPV(RT_GI_TRACE_ALPHA_FETCH_COMP_SPV).size : BUILTIN_SPV(RT_GI_TRACE_ALPHA_COMP_SPV).size) / 4;
+    return fetch ? BUILTIN_SPV(RT_GI_TRACE_ALPHA_FETCH_COMP_SPV).code : BUILTIN_SPV(RT_GI_TRACE_ALPHA_COMP_SPV).code;
 }
 
 VkBuffer table() {

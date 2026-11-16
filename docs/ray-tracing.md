@@ -438,7 +438,8 @@ has one (the lanterns: `RX_VK_RT_REFL_GLOW` scales it, 1); a miss keeps the game
 metre of the pixel's distance) of the ray's start fades to the game's lookup, so a grazing ray does not draw a floor's own
 rims and seams (`RX_VK_RT_REFL_NEAR`, `RX_VK_RT_REFL_NEAR_FAR`). A hit lit flat is no brighter than 1.5 times the kept picture's light
 around its place (a coarse level of it; `RX_VK_RT_REFL_BOUND`, 0 no bound): lit by the whole picture's mean, a sun-facing
-pebble at the shaded edge of the Kokiri stream came out white under the bright canopy. There are no screen-space hits, so
+pebble at the shaded edge of the Kokiri stream came out white under the bright canopy. The bound is on the light a hit
+takes; its own glow (a lantern's) is added after it. There are no screen-space hits, so
 nothing that exists only on screen (Navi's glow, particles, a lamp's halo) shows in a reflection, and a hit does not
 change as it leaves the screen. The frame before's picture (kept after the fog's composite by `rt_refl_capture.comp`)
 only sets the light level of a hit. `RX_VK_RT_REFL_SCREEN=1` brings back the screen-space hits for comparison: a hit's

@@ -5646,8 +5646,15 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
     static bool unseen = false;
     const uint64_t acquire_timeout = unseen ? 0 : 100000000ull;
 #endif
-    VkResult res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, f.acquired, VK_NULL_HANDLE, &index);
-    if (res == VK_ERROR_DEVICE_LOST) device_lost();
+    // (the image the presenter still holds counts as acquired: with no spare image for it the acquire could wait for that present,
+    // which waits for the swapchain's lock held here)
+    if (present_thread_on() && dev.swap_spare.load(std::memory_order_relaxed) < (present_defer_into ? 3u : 1u)) present_thread_drain();
+    VkResult res;
+    {
+        std::lock_guard sk(dev.swapchain_mu);
+        res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, f.acquired, VK_NULL_HANDLE, &index);
+        if (res == VK_ERROR_DEVICE_LOST) device_lost();
+    }
     if (acquire_t0) fps_wait(fps_stats::kPace, fps_clock() - acquire_t0);
     if (res == VK_ERROR_SURFACE_LOST_KHR) {
         present_thread_drain();   // (before the queue's lock: the presenter takes it)
@@ -5871,9 +5878,11 @@ static bool present_out(uint32_t index, std::unique_lock<std::mutex>& qk) {
     const int64_t present_t0 = fps_breakdown_on() ? fps_clock() : 0;
     if (dev.present_queue_supported) {
         qk.unlock();
+        std::lock_guard sk(dev.swapchain_mu);
         std::lock_guard pq(dev.present_queue_mu);
         res = vkQueuePresentKHR(dev.present_queue, &pi);
     } else {
+        std::lock_guard sk(dev.swapchain_mu);
         res = vkQueuePresentKHR(dev.queue, &pi);
     }
     if (present_t0) {
@@ -5932,11 +5941,13 @@ struct Presenter {
     bool busy = false;               // (a present handed over and not yet made)
     uint32_t index = 0;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    uint64_t generation = 0;         // (dev.swapchain_generation at the hand-off)
     VkFence done = VK_NULL_HANDLE;   // (the copy's fence)
     int64_t copy_done_at = 0;        // (fps_clock() when the presenter's wait for it ended: the FPS counter's Breakdown)
     bool started = false;
 };
 Presenter presenter;
+int64_t st_presenter_stale = 0;   // (presents not made: their swapchain made again meanwhile; the presenter's own)
 /// The copy's fence, in 100 ms steps: false after 5 s (a GPU that stopped: the present is not made) or a device lost
 bool presenter_wait_copy(VkFence done) {
     for (int step = 0; step < 50; step++) {
@@ -5960,11 +5971,15 @@ void presenter_loop() {
         presenter.cv.wait(lk, [] { return presenter.busy; });
         const uint32_t index = presenter.index;
         const VkSwapchainKHR sc = presenter.swapchain;
+        const uint64_t generation = presenter.generation;
         const VkFence done = presenter.done;
         lk.unlock();
         const auto t0 = std::chrono::steady_clock::now();
-        const bool copied = !done || presenter_wait_copy(done);
+        bool copied = !done || presenter_wait_copy(done);
         const auto t1 = std::chrono::steady_clock::now();
+        // (the swapchain it was handed, still the one: a drain that gave up after 5 s lets the game's thread make another, and destroy
+        // this one with its semaphores. Read under the swapchain's lock, which retire_swapchain takes)
+        const auto current = [&] { return sc == dev.swapchain && generation == dev.swapchain_generation; };
         if (fps_breakdown_on()) {
             const int64_t at = fps_clock();
             std::lock_guard g(presenter.mu);
@@ -5984,19 +5999,33 @@ void presenter_loop() {
             VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
             pi.pNext = dev.present_wait ? &pid : nullptr;   // (ids on every present of the swapchain, so they go up)
             pi.waitSemaphoreCount = 1;
-            pi.pWaitSemaphores = &dev.swap_rendered[index];
             pi.swapchainCount = 1;
             pi.pSwapchains = &sc;
             pi.pImageIndices = &index;
             {
-                std::lock_guard pq(dev.presenter_queue_mu);
-                res = vkQueuePresentKHR(dev.presenter_queue, &pi);
+                std::lock_guard sk(dev.swapchain_mu);
+                if (current()) {
+                    pi.pWaitSemaphores = &dev.swap_rendered[index];
+                    std::lock_guard pq(dev.presenter_queue_mu);
+                    res = vkQueuePresentKHR(dev.presenter_queue, &pi);
+                } else {
+                    copied = false, st_presenter_stale++;
+                }
             }
             if (res == VK_ERROR_DEVICE_LOST) device_lost();
             if (wait_shown && (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)) {
+                // (in short polls, the swapchain's lock let go between them: held over the whole wait, the game's acquire of the next
+                // image waited for this frame to be shown. 100 ms at most, as before)
                 const auto ts = std::chrono::steady_clock::now();
                 VkResult w = VK_TIMEOUT;
-                for (int step = 0; step < 5 && w == VK_TIMEOUT; step++) w = wait_for_present(dev.device, sc, id, 20000000ull);
+                while (w == VK_TIMEOUT && std::chrono::steady_clock::now() - ts < std::chrono::milliseconds(100)) {
+                    {
+                        std::lock_guard sk(dev.swapchain_mu);
+                        if (!current()) break;
+                        w = wait_for_present(dev.device, sc, id, 0);
+                    }
+                    if (w == VK_TIMEOUT) std::this_thread::sleep_for(std::chrono::microseconds(250));
+                }
                 if (w == VK_ERROR_DEVICE_LOST) device_lost();
                 if (w == VK_SUCCESS) shown_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count();
             }
@@ -6010,10 +6039,12 @@ void presenter_loop() {
             if (shown_ms >= 0) shown_sum += shown_ms, shown_n++;
             if (++n % 600 == 0) {
                 if (shown_n)
-                    logf("vk: presenter thread: the copy's fence %.2f ms, the present %.2f ms, shown %.2f ms after it (%d of 600)",
-                         fence_ms / 600, present_ms / 600, shown_sum / shown_n, shown_n);
+                    logf("vk: presenter thread: the copy's fence %.2f ms, the present %.2f ms, shown %.2f ms after it (%d of 600); "
+                         "%lld not made (their swapchain made again)",
+                         fence_ms / 600, present_ms / 600, shown_sum / shown_n, shown_n, (long long)st_presenter_stale);
                 else
-                    logf("vk: presenter thread: the copy's fence %.2f ms, the present %.2f ms a present", fence_ms / 600, present_ms / 600);
+                    logf("vk: presenter thread: the copy's fence %.2f ms, the present %.2f ms a present; %lld not made (their swapchain "
+                         "made again)", fence_ms / 600, present_ms / 600, (long long)st_presenter_stale);
                 fence_ms = present_ms = shown_sum = 0, shown_n = 0;
             }
         }
@@ -6066,7 +6097,8 @@ void present_hand_off(uint32_t index, VkFence done) {
         std::thread(presenter_loop).detach();
     }
     presenter_wait_idle(lk);   // (the frame before's present made: one out at most; the presenter's own waits are bounded)
-    presenter.index = index, presenter.swapchain = dev.swapchain, presenter.done = done, presenter.busy = true;
+    presenter.index = index, presenter.swapchain = dev.swapchain, presenter.generation = dev.swapchain_generation;
+    presenter.done = done, presenter.busy = true;
     presenter.copy_done_at = 0;
     presenter.cv.notify_all();
 }

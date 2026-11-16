@@ -74,9 +74,34 @@ def main():
     need("vkQueuePresentKHR(dev.presenter_queue, &pi)" in loop and "std::lock_guard pq(dev.presenter_queue_mu);" in loop,
          "the presenter does not present on its own queue, under its own lock")
     need("dev.present_mu" not in loop and "dev.queue," not in loop, "the presenter takes the replay's queue or its lock")
-    need("wait_for_present(dev.device, sc, id, 20000000ull)" in loop and "dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR" in loop,
-         "under FIFO the presenter does not wait (with a limit) for its present to be shown")
+    need("wait_for_present(dev.device, sc, id, 0)" in loop and "std::chrono::milliseconds(100)" in loop and
+         "dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR" in loop,
+         "under FIFO the presenter does not wait (with a limit, in polls) for its present to be shown")
     need("UINT64_MAX" not in loop, "a wait without end on the presenter")
+    # (the swapchain is externally synchronized: every host access under dev.swapchain_mu, and the presenter presents only to the
+    # swapchain it was handed, still current: a drain that gave up may have let it be destroyed)
+    present_at = loop.index("vkQueuePresentKHR(dev.presenter_queue, &pi)")
+    locked = loop[loop.rindex("std::lock_guard sk(dev.swapchain_mu);", 0, present_at):present_at]
+    need("if (current())" in locked and "std::lock_guard pq(dev.presenter_queue_mu);" in locked and "}" not in locked,
+         "the presenter presents without the swapchain's lock, before the queue's, or to a swapchain made again since")
+    need("sc == dev.swapchain && generation == dev.swapchain_generation" in loop,
+         "the presenter does not check that its swapchain is still the current one")
+    poll = loop[loop.index("wait_for_present(dev.device, sc, id, 0)") - 200:loop.index("wait_for_present(dev.device, sc, id, 0)")]
+    need("std::lock_guard sk(dev.swapchain_mu);" in poll and "if (!current()) break;" in poll,
+         "the presenter waits for its present without the swapchain's lock, or on a swapchain made again")
+    acquire = image[:image.index("vkAcquireNextImageKHR(")]
+    need("std::lock_guard sk(dev.swapchain_mu);" in acquire[-120:], "the game's thread acquires an image without the swapchain's lock")
+    need("dev.swap_spare.load(std::memory_order_relaxed) < (present_defer_into ? 3u : 1u)) present_thread_drain();" in acquire,
+         "the acquire may wait for the image the presenter holds, while the presenter waits for the swapchain's lock")
+    for queue in ("vkQueuePresentKHR(dev.present_queue, &pi)", "vkQueuePresentKHR(dev.queue, &pi)"):
+        before = out[:out.index(queue)]
+        need("std::lock_guard sk(dev.swapchain_mu);" in before[-200:], "a present on the game's thread without the swapchain's lock")
+    retire = block(main_cpp, "void retire_swapchain() {")
+    need(retire.index("device_wait_idle_locked();") < retire.index("std::lock_guard sk(dev.swapchain_mu);") <
+         retire.index("vkDestroySwapchainKHR"), "the swapchain is destroyed outside its lock, or the lock is held over the idle wait")
+    made = block(main_cpp, "bool create_swapchain(uint32_t width, uint32_t height) {")
+    need(made[made.index("vkCreateSwapchainKHR(") - 120:made.index("vkCreateSwapchainKHR(")].count("std::lock_guard sk(dev.swapchain_mu);") == 1,
+         "the swapchain is made (with the old one as oldSwapchain) outside the swapchain's lock")
     wait_idle = block(main_cpp, "") if False else replay[replay.index("void device_wait_idle_locked() {"):]
     wait_idle = wait_idle[:wait_idle.index("\n}") + 2]
     need("std::lock_guard pr(dev.presenter_queue_mu);" in wait_idle, "vkDeviceWaitIdle runs with the presenter's queue in use")

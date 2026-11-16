@@ -785,6 +785,7 @@ void retire_swapchain() {
     device_wait_idle_locked();
     reflex_swapchain_destroyed();
     swap_views_drop();
+    std::lock_guard sk(dev.swapchain_mu);   // (a presenter thread past its drain's limit finds it gone: presenter_loop)
     for (auto semaphore : dev.swap_rendered) vkDestroySemaphore(dev.device, semaphore, nullptr);
     vkDestroySwapchainKHR(dev.device, dev.swapchain, nullptr);
     dev.swapchain = VK_NULL_HANDLE;
@@ -978,7 +979,10 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     }
     reflex_swapchain_info(ci);   // (NVIDIA Reflex: latency mode on)
     VkSwapchainKHR sc;
-    result = vkCreateSwapchainKHR(dev.device, &ci, nullptr, &sc);
+    {
+        std::lock_guard sk(dev.swapchain_mu);   // (the old one, as oldSwapchain)
+        result = vkCreateSwapchainKHR(dev.device, &ci, nullptr, &sc);
+    }
     // Passing oldSwapchain retires it even when creation fails. Nothing may acquire from it again.
     retire_swapchain();
     if (invalidate_lost_surface(result)) return false;
@@ -1007,8 +1011,11 @@ bool create_swapchain(uint32_t width, uint32_t height) {
             return false;
         }
     }
-    dev.swapchain = sc;
-    dev.swap_rendered = std::move(rendered);
+    {
+        std::lock_guard sk(dev.swapchain_mu);
+        dev.swapchain = sc;
+        dev.swap_rendered = std::move(rendered);
+    }
     dev.swap_format = fmt.format;
     dev.swap_extent = {width, height};
     dev.swap_images = std::move(images);

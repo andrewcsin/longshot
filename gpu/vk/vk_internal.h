@@ -116,6 +116,10 @@ struct Device {
     uint32_t presenter_family = 0;
     bool presenter_supported = false;   // (its family presents to the window's surface: choose_present_queue)
     std::mutex presenter_queue_mu;
+    // (longshot) host access to the swapchain, which Vulkan requires to be externally synchronized: acquire, present, the wait for
+    // a present, made and destroyed. The game's thread and the presenter's both use it. Taken after present_mu and before
+    // present_queue_mu and presenter_queue_mu, never the other way; never held over device_wait_idle_locked
+    std::mutex swapchain_mu;
     bool present_wait = false;   // (VK_KHR_present_id + VK_KHR_present_wait enabled: the presenter waits for each present to be shown)
     VkPresentModeKHR swap_mode = VK_PRESENT_MODE_FIFO_KHR;   // (the swapchain's present mode, as made)
 };

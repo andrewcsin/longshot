@@ -2960,6 +2960,7 @@ char fps_gpu_text[24] = "";
 char fps_rt_text[fps_stats::kRtParts][24];   // (the render thread's parts, fps_texts)
 char fps_gpu_busy_text[24] = "";              // (the GPU's share of the frame)
 bool fps_rt_on = false;                       // (a render thread was measured)
+int fps_limit = -1;                           // (what holds the frame, fps_stats::limited_by: the Breakdown's line; -1 none)
 char fps_built_text[16] = "", fps_left_text[16] = "";
 char fps_dev_text[fps_stats::kDevLines][32];   // (the Dev level's values, fps_texts)
 bool fps_vram_over = false;                    // (the VRAM line in red: past what the driver allows)
@@ -4380,6 +4381,7 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     const float row = 17 * s, gh = 50 * s, lh = 16 * s;
     float h = 32 * s + (fps_sub[0] ? row : 0);
     if (level >= fs::kFrameTime && fps_ms_text[0]) h += row;
+    if (level >= fs::kBreakdown && fps_limit >= 0) h += row;   // (what holds the frame)
     if (level >= fs::kGraph) h += 8 * s + gh + 4 * s;
     const bool rt_lane = fps_render_thread_on();   // (no render thread, threaded rendering off: no lane, no legend section)
     if (level >= fs::kBreakdown) h += (rt_lane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;   // (the render lane, the legend's rows)
@@ -4429,6 +4431,17 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         const float x = at(mw + gap + low_w);
         tab.draw(c.d, x, y, ms_col, fps_ms_text, s);
         tab.draw(c.d, x + mw + gap, y, soft, fps_low_text, s);
+        y += row;
+    }
+    if (level >= fs::kBreakdown && fps_limit >= 0) {   // (what holds the frame: its swatch in the parts' colours, the name beside it)
+        static const ImU32 lim_col[fs::kLimits] = {ui::rgba(96, 160, 232), ui::rgba(168, 132, 230), ui::rgba(232, 72, 60),
+                                                    ui::rgba(120, 120, 120)};
+        const char* lim_name[fs::kLimits] = {"Game", rt_lane ? "Render thread" : "Renderer", "GPU", "Frame rate cap"};
+        char t[64];
+        snprintf(t, sizeof t, "Limited by: %s", lim_name[fps_limit]);
+        const float tw = lab.width(t), sq = 7 * s, x = at(sq + 5 * s + tw);
+        c.d->AddRectFilled(ImVec2(x, y + row * 0.5f - sq * 0.5f), ImVec2(x + sq, y + row * 0.5f + sq * 0.5f), lim_col[fps_limit], 1.5f * s);
+        lab.draw(c.d, x + sq + 5 * s, y + 2 * s, ink, t, s);
         y += row;
     }
     if (foot) {   // (the footer, at the column's foot: the version, as the banner says it; at Dev the CPU, the GPU, its driver. A line
@@ -5133,6 +5146,7 @@ void fps_texts(int64_t now) {
     for (int k = 0; k < fs::kRtParts; k++) fs::frame_time_text(fps_rt_text[k], sizeof fps_rt_text[k], half.rt[k]);
     fps_rt_on = half.rt[fs::kRtWork] + half.rt[fs::kRtWorkers] + half.rt[fs::kRtGpu] + half.rt[fs::kRtIdle] > 0;
     snprintf(fps_gpu_busy_text, sizeof fps_gpu_busy_text, "%.0f%%", half.avg_ms > 0 ? std::min(100.0, 100.0 * half.gpu_ms / half.avg_ms) : 0.0);
+    fps_limit = half.frames ? fs::limited_by(half.part) : -1;
     const fs::Summary graph = fps_summary(now, fs::kGraphWindow, 0);
     snprintf(fps_built_text, sizeof fps_built_text, "%d", graph.pipelines);
     snprintf(fps_left_text, sizeof fps_left_text, "%d", graph.left_out);

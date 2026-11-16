@@ -688,7 +688,9 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   the frame times of the last 4 seconds (each point the slowest frame of its span, so no stutter is missed), with a
   dashed line at the Game frame rate cap's frame time and a red mark over frames that took more than twice it; its
   scale follows the usual frame, so a spike is drawn at the top rather than flattening the rest. **Breakdown** draws
-  each of the graph's frames as the parts its time went to, stacked, with their values under the graph; the values add up
+  each of the graph's frames as the parts its time went to, stacked, with their values under the graph, and under the
+  frame time a "Limited by" line: the largest of the game (with its wait for its main thread), the render thread (or the
+  renderer, with Threaded rendering off), the GPU and the frame rate cap; the values add up
   to the frame time: the game's own code (Game), the renderer's part on the game's thread (Renderer: handing
   over the frame's work, or all of its recording with Threaded rendering off), then the waits under
   Waiting on: with Threaded rendering, for the game's main thread to finish writing the frame (Game's main thread), for

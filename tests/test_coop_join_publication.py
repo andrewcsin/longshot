@@ -37,7 +37,7 @@ def main():
                "static void gameplay_revoke_locked(", "static void publish_members(", "static void on_message(",
                "static void view_changed(", "static void sync_on(", "static void on_view(",
                "static int offer_of(", "static int key_accepted(", "static uint32_t shown_of(", "static void publish(",
-               "static void publish_none(", "static void offer_update(", "int hos_oot_coop_offer(",
+               "static void publish_none(", "static int scenes_rule(", "static void offer_update(", "int hos_oot_coop_offer(",
                "int hos_oot_coop_accept(", "static void on_tick(", "static void gameplay_context_locked("]
     functions = "\n".join(helper.piece(source, marker) for marker in markers)
     with tempfile.TemporaryDirectory(prefix="coop-join-publication-") as directory:

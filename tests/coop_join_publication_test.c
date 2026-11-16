@@ -15,6 +15,7 @@ static uint64_t clock_ms = 1000;
 #include "coop_gameplay.h"
 #include "coop_players.h"
 #include "oot_coop_kit.h"
+#include "coop_scenes.h"   /* (the state's CoopScenes member) */
 
 static int selected;
 static CoopSess *sessions[2];

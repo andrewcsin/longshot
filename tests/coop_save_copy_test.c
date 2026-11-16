@@ -39,7 +39,7 @@ typedef struct {
     OotCoopKitRun kit;
     CoopSave *save;
     uint32_t accepted, presented, downloads;
-    int chat, hits;
+    int chat, hits, scenes_shared;   /* scenes_shared: the room's rule for story scenes (offer_update sets it) */
     unsigned sections, exports;
 } Host;
 static Host hosts[2], *selected;

@@ -17,8 +17,10 @@ constexpr uint32_t kStatic = rt_hitrec::kStatic, kSkinned = rt_hitrec::kSkinned,
 
 /// RX_VK_RT_HIT, read once: 1 on, 0 off (the default)
 bool wanted();
-/// RX_VK_RT_DEBUG's view for the textured hits: 12 for hitc, 13 for hitu (the scene's debug_mode numbering), else 0
+/// RX_VK_RT_DEBUG's view for the textured hits: 12 for hitc, 13 hitu, 14 hitp, 15 hitc0, 16 hitv, 17 hitb (the scene's debug_mode numbering), else 0
 int mode_of(const char* view);
+/// Whether a debug_mode number is one of those views
+inline bool is_mode(int dm) { return dm >= 12 && dm <= 17; }
 
 /// A draw's texture coordinate stream (vertex attribute 8, in a format rt_hitrec_math.h reads): format 0 when it has none
 struct Uv {
@@ -36,7 +38,13 @@ struct Draw {
     uint32_t cls = kStatic;
     const float* m = nullptr;            // (the coordinate's 2 x 3 matrix where the scene knows one, else identity)
     census::Pick colour;                 // (the scene's colour texture for the geometry, null when none)
+    uint64_t program = 0;                // (the draw's program key)
+    uint64_t geo = 0;                    // (the draw's geometry's hash, the scene's GeoHash: what the lit draw's values are found by)
 };
+
+/// A lit draw's program and the values its stages read (the scene's material_note, with its geometry's hash): the depth pre-pass's draw of the same geometry
+/// has no fragment stage, and a hit's instance is made from that one
+void lit_draw(uint64_t geo, const NvnState& s, const Program& p);
 
 /// The top level's frame starts (scene_tlas): last frame's records are forgotten, idle texture slots go
 void begin(uint64_t frame);

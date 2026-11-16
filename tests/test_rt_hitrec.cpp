@@ -59,6 +59,8 @@ int main() {
     std::printf("offset index %zu\noffset vertex %zu\noffset stride %zu\noffset vertices %zu\noffset prims %zu\noffset base_vertex %zu\noffset flags %zu\noffset slot %zu\noffset m %zu\n",
                 offsetof(Rec, index), offsetof(Rec, vertex), offsetof(Rec, stride), offsetof(Rec, vertices), offsetof(Rec, prims), offsetof(Rec, base_vertex),
                 offsetof(Rec, flags), offsetof(Rec, slot), offsetof(Rec, m));
+    std::printf("offset program %zu\noffset xflags %zu\noffset vcol %zu\noffset vcol_stride %zu\noffset vcol_vertices %zu\nxflags %u %u\n", offsetof(Rec, program), offsetof(Rec, xflags),
+                offsetof(Rec, vcol), offsetof(Rec, vcol_stride), offsetof(Rec, vcol_vertices), kXVcol, kXMatrix);
     std::printf("format RG8 %u RG16F %u RG16 %u RG16SN %u RG32F %u\n", kRG8, kRG16F, kRG16, kRG16SN, kRG32F);
     std::printf("why %u %u %u %u %u %u %u %u\n", kWhyNoRecord, kWhyTerrain, kWhyMesh, kWhyNoUv, kWhyNoColour, kWhyNoSlot, kWhyAddress, kWhyRange);
     std::printf("kinds %u %u %u noslot %u\n", kKindNone, kKindTextured, kKindUvOnly, kNoSlot);
@@ -208,6 +210,55 @@ int main() {
         in.has_uv = true, in.has_colour = true, in.slot = 1;
         Uv uv;
         CHECK("an infinite coordinate is no hit", !hit_uv(make(in), 0, 0.2f, 0.2f, [&](uint64_t a) { return mem.word(a); }, &uv));
+    }
+
+    // 4b. the base colour's parts beyond the texture: the program, the vertex colour (a stream of its own, bounded as the coordinate's is) and the matrix
+    {
+        Memory mem{0x4000'0000ull, std::vector<uint8_t>(1024, 0)};
+        const uint64_t ia = mem.base, uva = mem.base + 64, ca = mem.base + 256;
+        for (uint32_t i = 0; i < 3; i++) {
+            mem.put(ia + i * 2, i, 2), mem.put(ia + 6 + i * 2, i, 2);   // (six indices: the words rule leaves a triangle for a count of 3 only when 4 bytes follow)
+            mem.put(uva + i * 8, float_bits(i == 1 ? 1.0f : 0.0f), 4), mem.put(uva + i * 8 + 4, float_bits(i == 2 ? 1.0f : 0.0f), 4);   // (0,0) (1,0) (0,1)
+            mem.put(ca + 3 + i * 6, 0xff000000u | 0xffu << (8 * i), 4);                                                              // (red, green, blue; stride 6, offset 3: unaligned words)
+        }
+        Inputs in;
+        in.index_address = ia, in.index_unit = 2, in.count = 6, in.vertex_address = uva, in.vertex_bytes = 24, in.stride = 8, in.format = kRG32F;
+        in.has_uv = true, in.has_colour = true, in.slot = 4;
+        in.has_vcol = true, in.vcol_address = ca, in.vcol_bytes = 24, in.vcol_stride = 6, in.vcol_offset = 3;
+        in.program = 0x1122334455667788ull, in.matrix_from_lit = true;
+        const float tile[6] = {7, 0, 0, 7, 0, -6};
+        std::memcpy(in.m, tile, sizeof tile);
+        const auto read = [&](uint64_t a) { return mem.word(a); };
+        Rec r = make(in);
+        CHECK("flags", (r.xflags & kXVcol) && (r.xflags & kXMatrix) && r.vcol_vertices == 3 && r.vcol_stride == 6);
+        CHECK("program", r.program[0] == 0x55667788u && r.program[1] == 0x11223344u);
+        Uv uv;
+        Surface extra;
+        CHECK("a hit with a colour", hit_uv(r, 0, 0.25f, 0.5f, read, &uv, &extra));
+        CHECK("colour", extra.has_vcol && std::fabs(extra.vcol.r - 0.25f) < 1e-6f && std::fabs(extra.vcol.g - 0.25f) < 1e-6f && std::fabs(extra.vcol.b - 0.5f) < 1e-6f);
+        CHECK("raw", std::fabs(extra.raw.u - 0.25f) < 1e-6f && std::fabs(extra.raw.v - 0.5f) < 1e-6f);
+        CHECK("matrix", std::fabs(uv.u - 1.75f) < 1e-5f && std::fabs(uv.v - (-2.5f)) < 1e-5f);
+        CHECK("the same hit without asking for the extras", hit_uv(r, 0, 0.25f, 0.5f, read, &uv) && std::fabs(uv.u - 1.75f) < 1e-5f);
+        // the colour's bounds: a stream too short for its vertices has none; a record that names more vertices than the indices' vertex is refused
+        Inputs shorter = in;
+        shorter.vcol_bytes = 8;   // (room for the first vertex's colour only: the vertices 1 and 2 would run past)
+        const Rec r_short = make(shorter);
+        CHECK("a short colour stream is cut to what it holds", (r_short.xflags & kXVcol) && r_short.vcol_vertices == 1);
+        CHECK("a hit whose corner has no colour is no hit", !hit_uv(r_short, 0, 0.25f, 0.5f, read, &uv, &extra));
+        shorter.vcol_bytes = 5;
+        CHECK("no room for any colour, no flag", !(make(shorter).xflags & kXVcol));
+        Inputs plain = in;
+        plain.has_vcol = false, plain.matrix_from_lit = false;
+        const Rec r_plain = make(plain);
+        CHECK("no colour without the draw's say", r_plain.xflags == 0 && hit_uv(r_plain, 0, 0.25f, 0.5f, read, &uv, &extra) && !extra.has_vcol && extra.vcol.r == 1.0f);
+        Rec no_uv = make(Inputs{});
+        CHECK("no coordinate: no colour either", kind_of(no_uv) == kKindNone && no_uv.xflags == 0);
+        // the vertex colour's decoding, and which matrices are taken
+        const Rgb c = decode_rgba8(0xff804020u);
+        CHECK("rgba8", std::fabs(c.r - 32.0f / 255.0f) < 1e-7f && std::fabs(c.g - 64.0f / 255.0f) < 1e-7f && std::fabs(c.b - 128.0f / 255.0f) < 1e-7f);
+        const float identity[6] = {1, 0, 0, 1, 0, 0}, rotated[6] = {0, -7, 7, 0, 0, 1}, flat[6] = {1, 1, 1, 1, 0, 0}, huge[6] = {5000, 0, 0, 1, 0, 0}, nan[6] = {NAN, 0, 0, 1, 0, 0}, zero[6] = {};
+        CHECK("matrices", matrix_usable(identity) && matrix_usable(tile) && matrix_usable(rotated) && !matrix_usable(flat) && !matrix_usable(huge) && !matrix_usable(nan) && !matrix_usable(zero));
+        std::printf("base colour: program, vertex colour, matrix ok\n");
     }
 
     // 5. the reasons, in their order

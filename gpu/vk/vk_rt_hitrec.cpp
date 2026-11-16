@@ -6,6 +6,7 @@
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "vk_rt_bindless.h"
@@ -15,6 +16,10 @@
 #include "shaders/rt_hit_debug_alpha_comp_spv.h"
 #include "shaders/rt_hit_debug_comp_spv.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
+
+namespace mkwvk {
+uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uint32_t offset);   // (vk_shader.cpp)
+}
 
 namespace mkwvk::rt::hrec {
 namespace {
@@ -26,7 +31,7 @@ int env_int(const char* name, int unset, int low, int high) {
 
 constexpr uint32_t kRecordsMin = 1024;   // (64 bytes each: one vkCmdUpdateBuffer's worth)
 constexpr uint64_t kDeadFrames = 8;      // (frames a buffer is kept after it was let go: the recordings that named it are done)
-constexpr uint32_t kCounters = 16;
+constexpr uint32_t kProbesMax = 8, kProbeWords = 8, kCounters = 16 + kProbesMax * kProbeWords;   // (the counters, then what each probe's pixel hit)
 
 struct Dead {
     uint64_t frame;
@@ -37,8 +42,18 @@ struct Cached {
     uint64_t gpu = 0, size = 0, address = 0;
 };
 
+/// What a geometry's lit draw told (lit_draw): the program, and the frame it was seen
+struct Lit {
+    uint64_t program = 0, frame = 0;
+    Uv uv, vcol;                 // (attribute 12, an RGBA8 colour, when the draw has one and its fragment stage loads three components of it: else format 0)
+    float m[6] = {1, 0, 0, 1, 0, 0};
+    bool m_ok = false;       // (m is the vertex stage's uniform words 0 to 5, and a usable matrix)
+};
+
 struct State {
     std::mutex mu;
+    std::unordered_map<uint64_t, Lit> lit;   // (by geometry hash)
+    std::unordered_set<uint64_t> told;       // (programs whose values were logged)
     uint64_t frame = 0;
     std::vector<rt_hitrec::Rec> records;
     std::unordered_map<uint64_t, Cached> addresses;   // (this frame's: a range of guest memory as this recording binds it)
@@ -58,11 +73,29 @@ struct State {
     uint32_t counters_last[kCounters]{};
     uint64_t debug_frames = 0;
     // the log: records made since the last line
-    uint64_t st_frames = 0, st_records[3]{}, st_why[rt_hitrec::kWhys]{}, st_class[5]{};
+    uint64_t st_vcol_told = 0, st_vcol_other = 0, st_frames = 0, st_records[3]{}, st_why[rt_hitrec::kWhys]{}, st_class[5]{};
 };
 State& st() {
     static State& s = *new State;   // (never destroyed: the process leaves with the device alive)
     return s;
+}
+
+/// RX_VK_RT_HIT_PROBES=x,y;x,y;... (the picture's points, 0 to 1, eight at most): the pixels whose hit the log tells in full, packed as the shader's pc.point
+const std::vector<uint32_t>& probes() {
+    static const std::vector<uint32_t> list = [] {
+        std::vector<uint32_t> v;
+        const char* e = getenv("RX_VK_RT_HIT_PROBES");
+        while (e && *e && v.size() < kProbesMax) {
+            float x = 0, y = 0;
+            int used = 0;
+            if (sscanf(e, "%f,%f%n", &x, &y, &used) < 2) break;
+            v.push_back(static_cast<uint32_t>(std::clamp(x, 0.0f, 1.0f) * 65535.0f) | static_cast<uint32_t>(std::clamp(y, 0.0f, 1.0f) * 65535.0f) << 16);
+            e += used;
+            if (*e == ';') e++;
+        }
+        return v;
+    }();
+    return list;
 }
 
 uint64_t address_of(VkBuffer b) {
@@ -113,7 +146,24 @@ bool wanted() {
     return on;
 }
 
-int mode_of(const char* view) { return wanted() && !strcmp(view, "hitc") ? 12 : wanted() && !strcmp(view, "hitu") ? 13 : 0; }
+int mode_of(const char* view) {
+    static const char* const views[] = {"hitc", "hitu", "hitp", "hitc0", "hitv", "hitb"};   // (debug_mode numbers 12 to 17)
+    for (int i = 0; wanted() && i < 6; i++)
+        if (!strcmp(view, views[i])) return 12 + i;
+    return 0;
+}
+
+/// A draw's colour stream (vertex attribute 12 when it is RGBA8: vertex colours of the game's lit programs), format 0 when it has none
+static Uv vcol_of(const NvnState& s) {
+    Uv u;
+    if (s.nvattr <= 12) return u;
+    const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[12]);
+    const uint32_t stream = a.stream & 15;
+    if (a.fmt != NVN_FORMAT_RGBA8 || !s.vbuf[stream].address || !s.vstream[stream].stride || s.vstream[stream].divisor || s.vbuf[stream].size < static_cast<uint64_t>(a.offset) + 4)
+        return u;
+    u.buffer = s.vbuf[stream].address, u.size = s.vbuf[stream].size, u.stride = s.vstream[stream].stride, u.offset = a.offset, u.format = a.fmt;
+    return u;
+}
 
 Uv uv_of(const NvnState& s) {
     Uv u;
@@ -132,8 +182,47 @@ void begin(uint64_t frame) {
     std::lock_guard lk(S.mu);
     S.frame = frame;
     S.records.clear(), S.addresses.clear();
+    for (auto it = S.lit.begin(); it != S.lit.end();)   // (a geometry no lit draw has been seen of for 600 frames is let go)
+        it = frame - it->second.frame > 600 ? S.lit.erase(it) : std::next(it);
     free_dead(S);
     if (bindless::ready()) bindless::frame(frame);
+}
+
+void lit_draw(uint64_t geo, const NvnState& s, const Program& p) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    // (a lit draw whose fragment stage samples nothing is a depth-only draw of the geometry: it does not take the place of the one that has the material)
+    bool textured = false;
+    for (const Stage& st : p.stages) textured = textured || (st.nvn_stage == 1 && !st.info.texture_descriptors.empty());
+    if (textured || !S.lit.count(geo)) {
+        Lit l;
+        l.program = p.key, l.frame = S.frame, l.uv = uv_of(s);
+        for (const Stage& st : p.stages) {
+            // (the fixed rules, each checked at the draw from what the program's stages declare: attribute 12 is the lit draw's RGBA8 stream and its fragment stage loads
+            // its x, y and z; the coordinate's matrix is the vertex stage's uniform block 5, words 0 to 5, where that block is read at all. That the fragment stage
+            // multiplies the texture by the colour, and that the colour texture's coordinate is built from that matrix, is not checked: docs/ray-tracing.md)
+            if (st.nvn_stage == 1 && st.info.loads.Generic(12, 0) && st.info.loads.Generic(12, 1) && st.info.loads.Generic(12, 2)) l.vcol = vcol_of(s);
+            if (st.nvn_stage == 0 && st.info.constant_buffer_used_sizes[5] >= sizeof l.m) {
+                for (uint32_t i = 0; i < 6; i++) l.m[i] = rt_hitrec::bits_to_float(stage_cbuf_word(s, st, 5, i * 4));
+                l.m_ok = rt_hitrec::matrix_usable(l.m);
+            }
+        }
+        S.lit[geo] = l;
+    }
+    if (S.told.size() >= 400 || !S.told.insert(p.key).second) return;
+    // (RX_VK_RT_HIT's log: a program's uniform words as its first lit draw had them, the nonzero ones, to read beside its SPIR-V)
+    char line[3000];
+    int n = snprintf(line, sizeof line, "vk: rt hit: lit program %016llx", static_cast<unsigned long long>(p.key));
+    for (const Stage& st : p.stages) {
+        if (st.nvn_stage != 0 && st.nvn_stage != 1) continue;
+        const uint32_t used = st.info.constant_buffer_used_sizes[5];
+        n += snprintf(line + n, sizeof line - n, " | %s c5 %u bytes:", st.nvn_stage ? "fs" : "vs", used);
+        for (uint32_t w = 0; w < std::min<uint32_t>(used / 4, 128) && n < 2900; w++) {
+            const uint32_t u = stage_cbuf_word(s, st, 5, w * 4);
+            if (u) n += snprintf(line + n, sizeof line - n, " %u:%g", w, static_cast<double>(rt_hitrec::bits_to_float(u)));
+        }
+    }
+    logf("%s", line);
 }
 
 void place(uint32_t instance, const Draw& d) {
@@ -141,6 +230,9 @@ void place(uint32_t instance, const Draw& d) {
     std::lock_guard lk(S.mu);
     rt_hitrec::Inputs in;
     in.cls = d.cls;
+    const auto lit = S.lit.find(d.geo);
+    in.program = lit != S.lit.end() ? lit->second.program : d.program;
+    const Lit* l = lit != S.lit.end() ? &lit->second : nullptr;
     in.has_uv = d.uv.format != 0 && d.count > 0 && (d.itype == 1 || d.itype == 2);
     if (in.has_uv) {
         in.index_unit = 1u << d.itype, in.count = static_cast<uint32_t>(d.count), in.base_vertex = static_cast<uint32_t>(std::max(d.base_vertex, 0));
@@ -152,6 +244,18 @@ void place(uint32_t instance, const Draw& d) {
             if (bindless::ready()) in.slot = bindless::slot_for(d.colour.tex, d.colour.view, d.colour.has_view, S.frame);
         }
         if (d.m) std::memcpy(in.m, d.m, sizeof in.m);
+        if (l && l->m_ok && d.cls == rt_hitrec::kStatic) std::memcpy(in.m, l->m, sizeof in.m), in.matrix_from_lit = true;   // (a character's colour texture is read as the stream has it: its programs pass the coordinate on)
+        // (the colour is read with the coordinate's vertex numbering: from the same stream. A lit draw may take its vertices from another buffer than the depth draw's)
+        if (l && l->vcol.format && S.st_vcol_told++ < 30)
+            logf("vk: rt hit: instance %u program %016llx: colour stream %#llx stride %u offset %u (%llu bytes), lit coordinate stream %#llx stride %u offset %u, the instance's %#llx stride %u offset %u",
+                 instance, static_cast<unsigned long long>(in.program), static_cast<unsigned long long>(l->vcol.buffer), l->vcol.stride, l->vcol.offset,
+                 static_cast<unsigned long long>(l->vcol.size), static_cast<unsigned long long>(l->uv.buffer), l->uv.stride, l->uv.offset,
+                 static_cast<unsigned long long>(d.uv.buffer), d.uv.stride, d.uv.offset);
+        if (l && l->vcol.format && l->vcol.buffer != d.uv.buffer) S.st_vcol_other++;
+        if (l && l->vcol.format && l->vcol.buffer == d.uv.buffer) {
+            in.has_vcol = true, in.vcol_bytes = l->vcol.size, in.vcol_stride = l->vcol.stride, in.vcol_offset = l->vcol.offset;
+            in.vcol_address = guest_address(S, l->vcol.buffer, l->vcol.size);
+        }
     }
     set_record(S, instance, rt_hitrec::make(in));
 }
@@ -199,6 +303,8 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
              static_cast<unsigned long long>(S.st_class[rt_hitrec::kSkinned]), b.used, bindless::capacity(), static_cast<unsigned long long>(b.given),
              static_cast<unsigned long long>(b.expired), static_cast<unsigned long long>(b.resolved), static_cast<unsigned long long>(b.refused),
              static_cast<unsigned long long>(b.full));
+        logf("vk: rt hit: %llu instances had a vertex colour stream in another buffer than their coordinate's, left out", static_cast<unsigned long long>(S.st_vcol_other));
+        S.st_vcol_other = 0;
         std::memset(S.st_records, 0, sizeof S.st_records), std::memset(S.st_why, 0, sizeof S.st_why), std::memset(S.st_class, 0, sizeof S.st_class);
     }
 }
@@ -235,9 +341,15 @@ bool make_debug(State& S) {
     mi.pCode = alpha ? RT_HIT_DEBUG_ALPHA_COMP_SPV : RT_HIT_DEBUG_COMP_SPV;
     VkShaderModule m{};
     if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
-    const uint32_t slots = bindless::capacity();   // (the shader's kSlots: it refuses a slot at or past it)
-    const VkSpecializationMapEntry entry{0, 0, sizeof slots};
-    const VkSpecializationInfo spec{1, &entry, sizeof slots, &slots};
+    // (the specialisation constants: 0 the shader's kSlots, it refuses a slot at or past it; 1 the probes' number, 2 to 9 the probes)
+    uint32_t constants[2 + kProbesMax] = {bindless::capacity(), static_cast<uint32_t>(probes().size())};
+    const uint32_t slots = constants[0];
+    VkSpecializationMapEntry entries[2 + kProbesMax];
+    for (uint32_t i = 0; i < 2 + kProbesMax; i++) {
+        if (i >= 2) constants[i] = i - 2 < probes().size() ? probes()[i - 2] : 0u;
+        entries[i] = {i, i * 4, 4};
+    }
+    const VkSpecializationInfo spec{2 + kProbesMax, entries, sizeof constants, constants};
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", &spec};
     ci.layout = S.layout;
@@ -250,7 +362,7 @@ bool make_debug(State& S) {
         flush_mapped(S.counters_memory, kCounters * 4);
     }
     S.ready = S.pipeline && S.counters_map;
-    logf("vk: rt hit: the textured hit picture (RX_VK_RT_DEBUG=hitc | hitu, texture level 0, %u slots, %s) %s", slots, alpha ? "cut-outs tested in the loop" : "whole triangles",
+    logf("vk: rt hit: the textured hit picture (RX_VK_RT_DEBUG=hitc | hitu | hitp | hitc0 | hitv | hitb, texture level 0, %u slots, %s) %s", slots, alpha ? "cut-outs tested in the loop" : "whole triangles",
          S.ready ? "ready" : "not made");
     return S.ready;
 }
@@ -259,8 +371,14 @@ void log_counters(State& S) {
     invalidate_mapped(S.counters_memory, kCounters * 4);
     uint32_t now[kCounters], d[kCounters];
     std::memcpy(now, S.counters_map, sizeof now);
-    for (uint32_t i = 0; i < kCounters; i++) d[i] = now[i] - S.counters_last[i];
+    for (uint32_t i = 0; i < 16; i++) d[i] = now[i] - S.counters_last[i];
     std::memcpy(S.counters_last, now, sizeof now);
+    for (uint32_t i = 0; i < probes().size(); i++) {   // (what the probes' pixels hit last, as the shader wrote it)
+        const uint32_t* w = now + 16 + i * kProbeWords;
+        logf("vk: rt hit: probe %u at %.3f,%.3f: %s, instance %u, triangle %u, program %08x%08x, flags %#x, slot %d, why %u, vertex colour (abgr) %08x", i,
+             static_cast<float>(probes()[i] & 0xffffu) / 65535.0f, static_cast<float>(probes()[i] >> 16) / 65535.0f, w[0] ? "hit" : "no hit", w[0] ? w[0] - 1 : 0, w[1], w[3], w[2], w[4],
+             static_cast<int>(w[5]), w[6], w[7]);
+    }
     const double hits = static_cast<double>(d[3]) + d[4] + d[5] + d[6] + d[7] + d[8] + d[9] + d[10] + d[11];
     if (!d[0] || hits <= 0) return;
     const auto pct = [&](uint32_t n) { return 100.0 * n / hits; };
@@ -269,6 +387,7 @@ void log_counters(State& S) {
          "range %.2f%%, no record %.2f%%); %.2f%% of all pixels missed where the game drew, %.2f%% sky",
          d[0] / 1e6, hits / 1e6, pct(d[3]), pct(d[12]), pct(d[13]), 100.0 - pct(d[3]), pct(d[5]), pct(d[6]), pct(d[7]), pct(d[8]), pct(d[9]), pct(d[10]), pct(d[11]),
          pct(d[4]), 100.0 * d[2] / d[0], 100.0 * d[1] / d[0]);
+    logf("vk: rt hit: of those hits %.2f%% have a vertex colour in the record and %.2f%% a coordinate matrix that is not the identity", pct(d[14]), pct(d[15]));
 }
 
 }   // namespace

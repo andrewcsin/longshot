@@ -49,6 +49,25 @@ inline float snorm16(uint32_t u) {
 struct Uv {
     float u = 0, v = 0;
 };
+struct Rgb {
+    float r = 1, g = 1, b = 1;
+};
+/// A vertex colour (RGBA8 UNORM, as the game's attribute 12 is) from its word: red, green, blue (the shader's unpackUnorm4x8)
+inline Rgb decode_rgba8(uint32_t w) {
+    return {static_cast<float>(w & 0xffu) / 255.0f, static_cast<float>((w >> 8) & 0xffu) / 255.0f, static_cast<float>((w >> 16) & 0xffu) / 255.0f};
+}
+/// Whether six uniform words may be a coordinate's 2 x 3 matrix (u' = m0 u + m2 v + m4, v' = m1 u + m3 v + m5): finite, of a size a texture is tiled by, not flat
+inline bool matrix_usable(const float m[6]) {
+    for (int i = 0; i < 6; i++)
+        if (!std::isfinite(m[i]) || std::fabs(m[i]) > 4096.0f) return false;
+    return std::fabs(m[0] * m[3] - m[1] * m[2]) > 1e-6f;
+}
+/// What a hit knows beyond the coordinate (hit_uv's `extra`): the coordinate as the stream has it (before the matrix) and the vertex colour
+struct Surface {
+    Uv raw;
+    Rgb vcol;            // (white without a colour: the product with the texture is then the texture)
+    bool has_vcol = false;
+};
 /// A coordinate from the 32-bit words at its address (lo: the first four bytes; hi: the next four, read for RG32F only), as the shader decodes it
 /// (GLSL's unpackHalf2x16, unpackUnorm2x16, unpackSnorm2x16, unpackUnorm4x8 and the float bits)
 inline Uv decode_uv(uint32_t format, uint32_t lo, uint32_t hi) {
@@ -90,8 +109,18 @@ struct Rec {
     uint32_t flags;       // (below)
     uint32_t slot;        // (the bindless table's slot of the colour texture; kNoSlot: none)
     float m[6];           // (the coordinate's 2 x 3 matrix)
+    uint32_t program[2];  // (the lit draw's program key where the geometry has one, low word first: tells which programs a picture's pixels belong to; 0: not known)
+    uint32_t xflags;      // (kXVcol, kXMatrix)
+    uint32_t spare;
+    uint32_t vcol[2];     // (attribute 12 of the stream's vertex 0, an RGBA8 colour: its address; read when kXVcol is set)
+    uint32_t vcol_stride; // (bytes from a vertex's colour to the next's)
+    uint32_t vcol_vertices;   // (vertices whose colour may be read: v < vcol_vertices, v counted as for the coordinate, base_vertex added)
 };
-static_assert(sizeof(Rec) == 64 && alignof(Rec) == 4, "shaders/rt_hit_debug.comp's HitRec (std430: two uvec2, eight uints, six floats)");
+static_assert(sizeof(Rec) == 96 && alignof(Rec) == 4, "shaders/rt_hit_debug.comp's HitRec (std430: four uvec2, eleven uints, six floats)");
+
+// xflags: the base colour's parts beyond the colour texture that the record carries (docs/ray-tracing.md, Textured hits)
+constexpr uint32_t kXVcol = 1;     // (the lit draw's fragment stage loads attribute 12's x, y and z, which is an RGBA8 colour in the draw's vertices: vcol is the stream)
+constexpr uint32_t kXMatrix = 2;   // (m is the lit draw's own: the vertex stage's uniform words 0 to 5, a static draw's coordinate matrix)
 
 // flags: bits 0..3 kind (0: nothing, 1: textured, 2: the coordinate alone), bit 4: 32-bit indices, bits 8..15 the coordinate's format, bits 16..19 why (kinds 0 and 2), bits 20..23 class
 constexpr uint32_t kKindNone = 0, kKindTextured = 1, kKindUvOnly = 2;   // (uv only: the coordinate is known, the colour texture is not: why says why)
@@ -142,6 +171,11 @@ struct Inputs {
     bool has_colour = false;      // (the scene has a colour texture for the geometry)
     uint32_t slot = kNoSlot;      // (its bindless slot, kNoSlot when it cannot be borrowed)
     float m[6] = {1, 0, 0, 1, 0, 0};
+    bool matrix_from_lit = false; // (m is the lit draw's)
+    uint64_t program = 0;         // (the draw's program key)
+    bool has_vcol = false;        // (the draw has the colour stream below, and its fragment stage loads three components of it)
+    uint64_t vcol_address = 0, vcol_bytes = 0;   // (attribute 12's stream: its first byte, as this recording binds it, and the bound size; 0: in no buffer)
+    uint32_t vcol_stride = 0, vcol_offset = 0;
 };
 inline Rec no_texture(uint32_t why, uint32_t cls) {
     Rec r{};
@@ -151,7 +185,21 @@ inline Rec no_texture(uint32_t why, uint32_t cls) {
 }
 /// A draw's record: textured when everything is there; the coordinate alone (kind 2) when the colour texture is missing; else kind 0, with the first
 /// reason that applies
+inline Rec make_base(const Inputs& in);
 inline Rec make(const Inputs& in) {
+    Rec r = make_base(in);
+    if (kind_of(r) != kKindNone) {
+        if (in.has_vcol && in.vcol_address && in.vcol_stride) {
+            const uint32_t n = safe_vertices(in.vcol_address, in.vcol_bytes, in.vcol_stride, in.vcol_offset, 4);
+            const uint64_t va = in.vcol_address + in.vcol_offset;
+            if (n) r.vcol[0] = static_cast<uint32_t>(va), r.vcol[1] = static_cast<uint32_t>(va >> 32), r.vcol_stride = in.vcol_stride, r.vcol_vertices = n, r.xflags |= kXVcol;
+        }
+        if (in.matrix_from_lit) r.xflags |= kXMatrix;
+    }
+    r.program[0] = static_cast<uint32_t>(in.program), r.program[1] = static_cast<uint32_t>(in.program >> 32);
+    return r;
+}
+inline Rec make_base(const Inputs& in) {
     if (in.cls == kTerrain) return no_texture(kWhyTerrain, in.cls);
     if (in.cls == kMesh) return no_texture(kWhyMesh, in.cls);
     if (!in.has_uv || !uv_format_ok(in.format)) return no_texture(kWhyNoUv, in.cls);
@@ -174,7 +222,7 @@ inline Rec make(const Inputs& in) {
 /// A hit's coordinate by the record, in a memory of words (what the shader does: indices, then the three corners' coordinates, the barycentrics
 /// b1, b2 of the corners 1 and 2, the matrix). `read(address)` is the 32-bit word at a 4-aligned address; false: out of range, no texture
 template <class Read>
-inline bool hit_uv(const Rec& r, uint32_t prim, float b1, float b2, Read&& read, Uv* out) {
+inline bool hit_uv(const Rec& r, uint32_t prim, float b1, float b2, Read&& read, Uv* out, Surface* extra = nullptr) {
     if (kind_of(r) == kKindNone || prim >= r.prims) return false;
     const uint32_t unit = wide_of(r) ? 4u : 2u, format = format_of(r);
     const uint64_t ia = r.index[0] | static_cast<uint64_t>(r.index[1]) << 32, va = r.vertex[0] | static_cast<uint64_t>(r.vertex[1]) << 32;
@@ -182,7 +230,10 @@ inline bool hit_uv(const Rec& r, uint32_t prim, float b1, float b2, Read&& read,
         const uint32_t lo = read(a & ~3ull), s = static_cast<uint32_t>(a & 3u) * 8u;
         return s && s / 8u + n > 4u ? (lo >> s) | (read((a & ~3ull) + 4) << (32u - s)) : lo >> s;
     };
+    const bool colours = (r.xflags & kXVcol) != 0 && extra;
+    const uint64_t ca = r.vcol[0] | static_cast<uint64_t>(r.vcol[1]) << 32;
     Uv corner[3];
+    Rgb tint[3];
     for (uint32_t k = 0; k < 3; k++) {
         const uint64_t i = static_cast<uint64_t>(prim) * 3 + k;
         uint32_t index = at(ia + i * unit, unit);
@@ -192,10 +243,21 @@ inline bool hit_uv(const Rec& r, uint32_t prim, float b1, float b2, Read&& read,
         const uint64_t a = va + v * r.stride;
         const uint32_t lo = at(a, format == kRG8 ? 2u : 4u), hi = format == kRG32F ? at(a + 4, 4u) : 0u;
         corner[k] = decode_uv(format, lo, hi);
+        if (colours) {
+            if (v >= r.vcol_vertices) return false;
+            tint[k] = decode_rgba8(at(ca + v * r.vcol_stride, 4u));
+        }
     }
     const float w0 = 1.0f - b1 - b2;
     const float u = w0 * corner[0].u + b1 * corner[1].u + b2 * corner[2].u, v = w0 * corner[0].v + b1 * corner[1].v + b2 * corner[2].v;
     if (!std::isfinite(u) || !std::isfinite(v)) return false;
+    if (extra) {
+        extra->raw = {u, v};
+        extra->has_vcol = colours;
+        extra->vcol = {};
+        if (colours)
+            extra->vcol = {w0 * tint[0].r + b1 * tint[1].r + b2 * tint[2].r, w0 * tint[0].g + b1 * tint[1].g + b2 * tint[2].g, w0 * tint[0].b + b1 * tint[1].b + b2 * tint[2].b};
+    }
     out->u = r.m[0] * u + r.m[2] * v + r.m[4];
     out->v = r.m[1] * u + r.m[3] * v + r.m[5];
     return std::isfinite(out->u) && std::isfinite(out->v);

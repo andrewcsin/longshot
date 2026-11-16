@@ -1408,6 +1408,7 @@ void tinted_material(State& S, const NvnState& s, const Stage& fs, const Program
 
 void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, bool ground = false) {
     const uint64_t gh = GeoHash{}(g), frame = texture_frame_no();
+    if (hrec::wanted()) hrec::lit_draw(gh, s, p);
     Material& m = S.geo_material[gh];
     const Stage* fs = nullptr;
     for (const Stage& st : p.stages)
@@ -3325,7 +3326,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
             hrec::place(static_cast<uint32_t>(instances.size() - 1),
                         {n.tex_uv, n.g.ibuf, n.g.count, n.g.base_vertex, n.g.itype, n.skinned ? hrec::kSkinned : n.terrain ? hrec::kTerrain : hrec::kStatic,
-                         n.c.format && n.c.format != kHoles ? n.c.m : nullptr, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g))});
+                         n.c.format && n.c.format != kHoles ? n.c.m : nullptr, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g)), n.program, GeoHash{}(n.g)});
         if (S.log_frame)   // (a logged frame: every instance, to see what stays out of view)
             logf("vk: rt scene placed: prog %016llx %u idx mask %#x %s%s%s%s%s kept %u at %.2f %.2f %.2f geo %016llx vb %llx ib %llx bv %d rot %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f",
                  (unsigned long long)n.program, n.g.count, in.mask, n.skinned ? "skinned " : "", n.terrain ? "terrain " : "",
@@ -4697,7 +4698,7 @@ void scene_after_draw(VkCommandBuffer cmd, const NvnState&, const Program& p, co
     static const uint32_t cull = getenv("RX_VK_RT_DEBUG_MASK") ? (uint32_t)strtoul(getenv("RX_VK_RT_DEBUG_MASK"), nullptr, 0) & 0xff : 0xff;
     pc.mask = S.debug_now.load(std::memory_order_relaxed) >= 0 ? S.debug_mask.load(std::memory_order_relaxed) : cull;
     end_pass(cmd);
-    if (dm == 12 || dm == 13) return hrec::debug(cmd, tlas, S.point, dv, cv, &pc, at.width, at.height);   // (RX_VK_RT_HIT: vk_rt_hitrec.h)
+    if (hrec::is_mode(dm)) return hrec::debug(cmd, tlas, S.point, dv, cv, &pc, at.width, at.height);   // (RX_VK_RT_HIT: vk_rt_hitrec.h)
     GprofSpan gp(cmd, "rt scene: the debug picture");
     VkWriteDescriptorSetAccelerationStructureKHR wa{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     wa.accelerationStructureCount = 1, wa.pAccelerationStructures = &tlas;

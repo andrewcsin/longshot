@@ -101,8 +101,8 @@ def main():
     shader = (VK / "shaders" / "rt_hit_debug.comp").read_text(encoding="utf-8")
     struct_body = re.search(r"struct HitRec \{(.*?)\};", shader, re.S).group(1)
     glsl, glsl_size = std430_offsets(struct_body)
-    need(int(re.search(r"size Rec (\d+)", out).group(1)) == glsl_size == 64, "the record is not 64 bytes in both")
-    for name in ("index", "vertex", "stride", "vertices", "prims", "base_vertex", "flags", "slot"):
+    need(int(re.search(r"size Rec (\d+)", out).group(1)) == glsl_size == 96 and glsl_size % 16 == 0, "the record is not 96 bytes (a multiple of 16) in both")
+    for name in ("index", "vertex", "stride", "vertices", "prims", "base_vertex", "flags", "slot", "program", "xflags", "vcol", "vcol_stride", "vcol_vertices"):
         need(int(re.search(r"offset %s (\d+)" % name, out).group(1)) == glsl[name], "the record's %s is at another offset in the shader (C++ %s, GLSL %s)" %
              (name, re.search(r"offset %s (\d+)" % name, out).group(1), glsl[name]))
     need(int(re.search(r"offset m (\d+)", out).group(1)) == glsl["m"], "the record's matrix is at another offset in the shader")
@@ -127,21 +127,24 @@ def main():
                  "layout(constant_id = 0) const uint kSlots"):
         need(text in shader, "rt_hit_debug.comp: " + text)
     need(len(re.findall(r"Words\(", shader)) == 2, "rt_hit_debug.comp reads memory by an address somewhere other than value_at")
-    need(len(re.findall(r"value_at\(", shader)) == 4, "rt_hit_debug.comp: the reads by value_at are the index, the coordinate and its second half")
+    need(len(re.findall(r"value_at\(", shader)) == 5, "rt_hit_debug.comp: the reads by value_at are the index, the coordinate, its second half and the vertex colour")
+    need("v >= uint64_t(r.vcol_vertices)" in shader and "(r.xflags & kXVcol) != 0u" in shader, "the shader bounds the vertex colour by the record's count and reads it only when the record says so")
+    xf = list(map(int, re.search(r"xflags (\d+) (\d+)", out).groups()))
+    need(xf == [1, 2] and "const uint kXVcol = 1u;" in shader, "the record's extra flags")
     # the shader's bindings: the push set's 0..4 (5 and 6 under ALPHA) and the table's set 1; the C++ side writes the same
     need(re.search(r"binding = 0\) uniform accelerationStructureEXT", shader) and "binding = 1) uniform sampler2D depth" in shader and "binding = 2, r11f_g11f_b10f) uniform writeonly image2D" in shader
-         and "binding = 3, std430) buffer Counters { uint n[16]; }" in shader and "binding = 4, std430) readonly buffer HitRecs" in shader, "the shader's first five bindings")
+         and "binding = 3, std430) buffer Counters { uint n[80]; }" in shader and "binding = 4, std430) readonly buffer HitRecs" in shader, "the shader's first five bindings")
     need("binding = 5, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;" in shader and "binding = 6, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;" in shader,
          "the alpha bindings are the other debug picture's")
     need("layout(set = 1, binding = 0) uniform texture2DArray rt_tex[];" in shader and "layout(set = 1, binding = 1) uniform sampler rt_smp;" in shader, "the table's bindings in the shader")
-    need("textureLod(sampler2DArray(rt_tex[nonuniformEXT(slot)], rt_smp), vec3(uv, 0.0), 0.0)" in shader, "the shader samples level 0 of layer 0, non-uniformly indexed")
+    need("textureLod(sampler2DArray(rt_tex[nonuniformEXT(slot)], rt_smp), vec3(pc.mode == 14 ? raw : uv, 0.0), 0.0)" in shader, "the shader samples level 0 of layer 0, non-uniformly indexed")
     hrec = (VK / "vk_rt_hitrec.cpp").read_text(encoding="utf-8")
     bind = (VK / "vk_rt_bindless.cpp").read_text(encoding="utf-8")
     for i, ty in enumerate(("ACCELERATION_STRUCTURE_KHR", "COMBINED_IMAGE_SAMPLER", "STORAGE_IMAGE", "STORAGE_BUFFER", "STORAGE_BUFFER", "STORAGE_BUFFER", "STORAGE_BUFFER")):
         need(re.search(r"\{%d, VK_DESCRIPTOR_TYPE_%s, 1, VK_SHADER_STAGE_COMPUTE_BIT" % (i, ty), hrec), "vk_rt_hitrec.cpp: binding %d is not %s" % (i, ty))
     need("{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, n, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}" in bind and "{1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, &s.sampler}" in bind,
          "vk_rt_bindless.cpp: the table's bindings")
-    need("li.bindingCount = alpha ? 7 : 5" in hrec and "const VkSpecializationMapEntry entry{0, 0, sizeof slots};" in hrec and "bindless::capacity()" in hrec,
+    need("li.bindingCount = alpha ? 7 : 5" in hrec and "uint32_t constants[2 + kProbesMax] = {bindless::capacity()," in hrec and "entries[i] = {i, i * 4, 4};" in hrec and "bindless::capacity()" in hrec,
          "the push set's binding count and the specialisation constant (the shader's kSlots is the layout's count)")
     need("PARTIALLY_BOUND_BIT" in bind and "UPDATE_AFTER_BIND_BIT" in bind and "UPDATE_UNUSED_WHILE_PENDING_BIT" in bind and "UPDATE_AFTER_BIND_POOL_BIT" in bind, "the table's flags")
     for feature in ("descriptorBindingPartiallyBound", "descriptorBindingSampledImageUpdateAfterBind", "descriptorBindingUpdateUnusedWhilePending", "runtimeDescriptorArray",
@@ -165,19 +168,19 @@ def main():
 
     # 5. nothing without the switch
     need('env_int("RX_VK_RT_HIT", 0, 0, 1)' in hrec, "RX_VK_RT_HIT is not off by default")
-    need("int mode_of(const char* view) { return wanted() && !strcmp(view, \"hitc\") ? 12 : wanted() && !strcmp(view, \"hitu\") ? 13 : 0; }" in hrec, "the views are not behind the switch")
+    need("for (int i = 0; wanted() && i < 6; i++)" in hrec and '{"hitc", "hitu", "hitp", "hitc0", "hitv", "hitb"}' in hrec, "the views are not behind the switch")
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     lines = scene.splitlines()
     calls = [i for i, line in enumerate(lines) if "hrec::" in line]
-    expected = ["hrec::Uv tex_uv;", "hrec::mode_of(v)", "hrec::wanted()) n.tex_uv = hrec::uv_of(s);", "hrec::wanted()) hrec::begin(frame);", "if (hrec::wanted())   //", "hrec::place(",
+    expected = ["hrec::Uv tex_uv;", "hrec::wanted()) hrec::lit_draw(gh, s, p);", "hrec::mode_of(v)", "hrec::wanted()) n.tex_uv = hrec::uv_of(s);", "hrec::wanted()) hrec::begin(frame);", "if (hrec::wanted())   //", "hrec::place(",
                 "n.skinned ? hrec::kSkinned", "hrec::wanted()) hrec::mesh(", "hrec::wanted()) hrec::mesh(", "hrec::wanted()) hrec::flush(cmd, count);",
                 "return hrec::debug("]
     need(len(calls) == len(expected), "the scene's hooks changed: %d lines name hrec::, %d expected" % (len(calls), len(expected)))
     for i, e in zip(calls, expected):
         need(e in lines[i], "the scene's hook at line %d is not %r: %r" % (i + 1, e, lines[i]))
     # (the place hook is a statement behind the switch: the line before its call is the if)
-    need(lines[calls[5] - 1].lstrip().startswith("if (hrec::wanted())") and calls[4] == calls[5] - 1, "hrec::place is not behind the switch")
-    need("if (dm == 12 || dm == 13) return hrec::debug(" in scene, "the debug dispatch")
+    need(lines[calls[6] - 1].lstrip().startswith("if (hrec::wanted())") and calls[5] == calls[6] - 1, "hrec::place is not behind the switch")
+    need("if (hrec::is_mode(dm)) return hrec::debug(" in scene, "the debug dispatch")
     need(sum(1 for line in lines if "include \"vk_rt_hitrec.h\"" in line) == 1, "the scene includes the record's header once")
     # the other users of the table and the records are hrec's own: bindless is touched from vk_rt_hitrec.cpp only, and each of its entry points is behind a hook that is behind the switch
     users = [p.name for p in VK.glob("*.cpp") if "bindless::" in p.read_text(encoding="utf-8") and p.name not in ("vk_rt_bindless.cpp",)]

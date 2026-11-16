@@ -7,23 +7,37 @@
 #ifdef ALPHA
 #extension GL_GOOGLE_include_directive : require
 #endif
-// RX_VK_RT_HIT=1 with RX_VK_RT_DEBUG=hitc | hitu (vk_rt_hitrec.cpp): a copy of rt_scene_debug.comp's camera and primary ray (the camera as the scene's
+// RX_VK_RT_HIT=1 with RX_VK_RT_DEBUG=hitc | hitu | hitp | hitc0 | hitv | hitb (vk_rt_hitrec.cpp): a copy of rt_scene_debug.comp's camera and primary ray (the camera as the scene's
 // own debug picture reads it, its depth for the sky), where the hit is shaded by what the hit record says of its texture and no light at all.
 //   mode 11 (hitc): the hit's colour texture at the hit's texture coordinate, mip level 0 (no filtering across levels: a distant wall is
 //                   as sharp, and as noisy, as the texture is), the sampler linear and repeating. The game's own exposure and tone map run over it
 //   mode 12 (hitu): the coordinate as red (u) and green (v), each the fraction of itself (a coordinate over 1 repeats), where there is one
+//   mode 13 (hitp): a colour by the hit's lit program's key (the programs a picture is made of; RX_VK_RT_HIT_PROBES names the programs under chosen pixels in the log)
+//   mode 14 (hitc0): hitc with the coordinate as the vertex stream has it, without the record's matrix
+//   mode 15 (hitv): the vertex colour (attribute 12 as the record has it), dark grey where the record has none
+//   mode 16 (hitb): hitc times the vertex colour: the base colour as far as the record knows it
 //   A hit with no texture is a flat marker colour by the reason (markers below); a ray that misses where the game drew is dark blue, in the sky black
 // What a hit's shader follows. The record of the instance (rt_hitrec_math.h's Rec, by the instance's number in the top level) names the indices and
 // the coordinates' stream by device address; every read is bounded by the record's counts (primitives, vertices), which the scene made so that no word
 // read ends after the range the draw's buffer holds, and a coordinate out of them, a slot out of the table, or one that is not finite is no texture.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(constant_id = 0) const uint kSlots = 8192u;   // (descriptors in the table: the layout's count)
+layout(constant_id = 1) const uint kProbes = 0u;     // (RX_VK_RT_HIT_PROBES: the pixels whose hit is written out whole, kProbe0 to kProbe7: x in the low half, y in the high, of 65535)
+layout(constant_id = 2) const uint kProbe0 = 0u;
+layout(constant_id = 3) const uint kProbe1 = 0u;
+layout(constant_id = 4) const uint kProbe2 = 0u;
+layout(constant_id = 5) const uint kProbe3 = 0u;
+layout(constant_id = 6) const uint kProbe4 = 0u;
+layout(constant_id = 7) const uint kProbe5 = 0u;
+layout(constant_id = 8) const uint kProbe6 = 0u;
+layout(constant_id = 9) const uint kProbe7 = 0u;
 layout(binding = 0) uniform accelerationStructureEXT tlas;
 layout(binding = 1) uniform sampler2D depth;
 layout(binding = 2, r11f_g11f_b10f) uniform writeonly image2D color;
 // counters: 0 pixels, 1 sky missed, 2 missed where the game drew, 3 hits with a texture, 4 + why hits without (why 0..7, rt_hitrec_math.h's Why),
-// 12 textured hits of static models, 13 of characters
-layout(binding = 3, std430) buffer Counters { uint n[16]; } counters;
+// 12 textured hits of static models, 13 of characters, 14 hits with a vertex colour, 15 hits whose coordinate has a matrix; then eight words a probe from 16: the instance + 1 (0: no hit), the triangle, the program's key (low, high),
+// the record's flags, its slot, two more
+layout(binding = 3, std430) buffer Counters { uint n[80]; } counters;
 struct HitRec {   // (rt_hitrec_math.h's Rec: 64 bytes)
     uvec2 index;          // 0: the draw's first index, a device address
     uvec2 vertex;         // 8: the coordinate of the stream's vertex 0, a device address
@@ -34,6 +48,12 @@ struct HitRec {   // (rt_hitrec_math.h's Rec: 64 bytes)
     uint flags;           // 32: kind (bits 0..3), 32-bit indices (4), format (8..15), why (16..19), class (20..23)
     uint slot;            // 36
     float m[6];           // 40: the 2 x 3 matrix
+    uvec2 program;        // 64: the lit draw's program key
+    uint xflags;          // 72: bit 0 a vertex colour (below), bit 1 the matrix is the lit draw's
+    uint spare;           // 76
+    uvec2 vcol;           // 80: attribute 12 (RGBA8) of the stream's vertex 0, a device address
+    uint vcol_stride;     // 88
+    uint vcol_vertices;   // 92
 };
 layout(binding = 4, std430) readonly buffer HitRecs { HitRec rec[]; } hits;
 #ifdef ALPHA
@@ -81,13 +101,15 @@ vec2 decode_uv(uint format, uint lo, uint hi) {
     }
 }
 
+const uint kXVcol = 1u;   // (xflags: a colour per vertex, rt_hitrec_math.h's kXVcol)
 const uint kTextured = 15u;   // (hit_uv's answer for a hit with a coordinate and a texture)
 /// The coordinate of a hit (the instance's number, the triangle's, the barycentrics of the corners 1 and 2) and its texture's slot. Returns kTextured,
 /// or why there is no texture (the record's reason, or 7: out of range); has_uv: the coordinate is known all the same
-uint hit_uv(uint instance, uint prim, vec2 bary, out vec2 uv, out uint slot, out uint cls, out bool has_uv) {
-    uv = vec2(0.0), slot = 0u, cls = 0u, has_uv = false;
+uint hit_uv(uint instance, uint prim, vec2 bary, out vec2 uv, out vec2 raw, out vec3 vcol, out bool has_vcol, out uint slot, out uint cls, out bool has_uv, out uvec4 info) {
+    uv = vec2(0.0), raw = vec2(0.0), vcol = vec3(1.0), has_vcol = false, slot = 0u, cls = 0u, has_uv = false, info = uvec4(0u);
     if (instance >= uint(hits.rec.length())) return 0u;   // (no record)
     const HitRec r = hits.rec[instance];
+    info = uvec4(r.program, r.flags, r.slot);
     const uint kind = r.flags & 15u;
     cls = (r.flags >> 20) & 15u;
     if (kind != 1u && kind != 2u) return (r.flags >> 16) & 15u;
@@ -96,7 +118,10 @@ uint hit_uv(uint instance, uint prim, vec2 bary, out vec2 uv, out uint slot, out
     const uint unit = wide ? 4u : 2u, format = (r.flags >> 8) & 255u;
     if (format != 0x16u && format != 0x11u && format != 0x12u && format != 0x13u && format != 0x0du) return 7u;
     const uint64_t ia = packUint2x32(r.index), va = packUint2x32(r.vertex);
+    const bool colours = (r.xflags & kXVcol) != 0u;
+    const uint64_t ca = packUint2x32(r.vcol);
     vec2 c[3];
+    vec3 t[3];
     for (uint k = 0u; k < 3u; k++) {
         uint index = value_at(ia + uint64_t(prim * 3u + k) * uint64_t(unit), unit);
         if (!wide) index &= 0xffffu;
@@ -106,11 +131,18 @@ uint hit_uv(uint instance, uint prim, vec2 bary, out vec2 uv, out uint slot, out
         const uint lo = value_at(a, format == 0x0du ? 2u : 4u);
         const uint hi = format == 0x16u ? value_at(a + 4ul, 4u) : 0u;
         c[k] = decode_uv(format, lo, hi);
+        if (colours) {
+            if (v >= uint64_t(r.vcol_vertices)) return 7u;
+            t[k] = unpackUnorm4x8(value_at(ca + v * uint64_t(r.vcol_stride), 4u)).rgb;
+        }
     }
-    const vec2 p = (1.0 - bary.x - bary.y) * c[0] + bary.x * c[1] + bary.y * c[2];
+    const vec3 w = vec3(1.0 - bary.x - bary.y, bary);
+    const vec2 p = w.x * c[0] + w.y * c[1] + w.z * c[2];
     if (any(isnan(p)) || any(isinf(p))) return 7u;
+    raw = p;
     uv = vec2(r.m[0] * p.x + r.m[2] * p.y + r.m[4], r.m[1] * p.x + r.m[3] * p.y + r.m[5]);
     if (any(isnan(uv)) || any(isinf(uv))) return 7u;
+    if (colours) vcol = w.x * t[0] + w.y * t[1] + w.z * t[2], has_vcol = true;
     has_uv = true;
     if (kind != 1u) return (r.flags >> 16) & 15u;   // (the coordinate alone: why there is no colour)
     if (r.slot >= kSlots) return 5u;
@@ -132,6 +164,31 @@ vec3 marker(uint why) {
     }
 }
 
+/// A colour that tells programs apart: the key's bits mixed to a hue
+vec3 hash_colour(uvec2 key) {
+    uint h = key.x * 2654435761u ^ key.y * 2246822519u;
+    h ^= h >> 15, h *= 2246822519u, h ^= h >> 13;
+    return clamp(vec3(abs(float(h & 255u) / 255.0 * 6.0 - 3.0) - 1.0, 2.0 - abs(float((h >> 8) & 255u) / 255.0 * 6.0 - 2.0), 2.0 - abs(float((h >> 16) & 255u) / 255.0 * 6.0 - 4.0)),
+                 0.15, 1.0) * (0.6 + 0.4 * float(h >> 24) / 255.0);
+}
+uint probe_of(uint i) {
+    switch (i) {
+    case 0u: return kProbe0;
+    case 1u: return kProbe1;
+    case 2u: return kProbe2;
+    case 3u: return kProbe3;
+    case 4u: return kProbe4;
+    case 5u: return kProbe5;
+    case 6u: return kProbe6;
+    default: return kProbe7;
+    }
+}
+/// The probe whose pixel this is (none: kProbes), and the pixel of probe i
+ivec2 probe_pixel(uint i) {
+    const uint p = probe_of(i);
+    return ivec2(vec2(pc.size) * vec2(float(p & 0xffffu), float(p >> 16)) / 65535.0);
+}
+
 vec3 unproject(vec2 ndc, float z) {
     const vec4 p = pc.inv_vp * vec4(ndc, z, 1.0);
     return p.xyz / p.w;
@@ -151,22 +208,39 @@ void main() {
     vec3 c;
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
         atomicAdd(counters.n[sky ? 1 : 2], 1u);
+        for (uint i = 0u; i < min(kProbes, 8u); i++)
+            if (probe_pixel(i) == px) counters.n[16u + 8u * i] = 0u;
         c = sky ? vec3(0.0) : vec3(0.05, 0.15, 1.0);
     } else {
-        vec2 uv;
+        vec2 uv, raw;
+        vec3 vcol;
         uint slot, cls;
-        bool has_uv;
-        const uint why = hit_uv(uint(rayQueryGetIntersectionInstanceIdEXT(q, true)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true)),
-                                rayQueryGetIntersectionBarycentricsEXT(q, true), uv, slot, cls, has_uv);
+        bool has_uv, has_vcol;
+        uvec4 info;
+        const uint instance = uint(rayQueryGetIntersectionInstanceIdEXT(q, true)), prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
+        const uint why = hit_uv(instance, prim, rayQueryGetIntersectionBarycentricsEXT(q, true), uv, raw, vcol, has_vcol, slot, cls, has_uv, info);
+        for (uint i = 0u; i < min(kProbes, 8u); i++)
+            if (probe_pixel(i) == px) {
+                const uint at = 16u + 8u * i;
+                counters.n[at] = instance + 1u, counters.n[at + 1u] = prim, counters.n[at + 2u] = info.x, counters.n[at + 3u] = info.y, counters.n[at + 4u] = info.z;
+                counters.n[at + 5u] = info.w, counters.n[at + 6u] = why, counters.n[at + 7u] = packUnorm4x8(vec4(vcol, has_vcol ? 1.0 : 0.0));
+            }
         if (why == kTextured) {
             atomicAdd(counters.n[3], 1u);
             atomicAdd(counters.n[cls == 2u ? 13 : 12], 1u);
         } else {
             atomicAdd(counters.n[4u + (why & 7u)], 1u);
         }
-        if (pc.mode == 12) c = has_uv ? vec3(fract(uv), 0.0) : marker(why);
-        else if (why == kTextured) c = textureLod(sampler2DArray(rt_tex[nonuniformEXT(slot)], rt_smp), vec3(uv, 0.0), 0.0).rgb;
-        else c = marker(why);
+        if (has_vcol) atomicAdd(counters.n[14], 1u);
+        if (has_uv && any(notEqual(uv, raw))) atomicAdd(counters.n[15], 1u);
+        if (pc.mode == 13) c = hash_colour(info.xy);
+        else if (pc.mode == 12) c = has_uv ? vec3(fract(uv), 0.0) : marker(why);
+        else if (pc.mode == 15) c = has_uv ? (has_vcol ? vcol : vec3(0.2)) : marker(why);
+        else if (why == kTextured) {
+            // (11 hitc: the texture at the coordinate with the matrix; 14 hitc0: at the coordinate as the stream has it; 16 hitb: hitc times the vertex colour)
+            c = textureLod(sampler2DArray(rt_tex[nonuniformEXT(slot)], rt_smp), vec3(pc.mode == 14 ? raw : uv, 0.0), 0.0).rgb;
+            if (pc.mode == 16) c *= vcol;
+        } else c = marker(why);
     }
     imageStore(color, px, vec4(c * pc.gain, 1.0));
 }

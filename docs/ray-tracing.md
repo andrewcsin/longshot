@@ -747,3 +747,12 @@ is a flat marker colour: orange terrain, cyan mesh-shader cards, magenta no coor
 the colour texture cannot be borrowed now, violet a stream or the indices not readable, white a coordinate out of range, grey no record; a ray that misses
 where the game drew is dark blue, in the sky black. `hitu` shows the coordinate wherever it is known, even where the texture is not. A line every 120 frames
 tells the shares: hits with a texture, without (by reason), misses. With `RX_VK_RT_ALPHA=1` the view's rays test the cut-outs' bits as the other views do.
+
+**The base colour beyond the texture.** The coordinate is the stream's attribute 8 through a matrix: for a static draw the matrix is the lit draw's vertex stage's
+uniform words 0 to 5 (u' = m0 u + m2 v + m4, v' = m1 u + m3 v + m5) when they are a usable matrix, as for the cut-outs; a character's coordinate is not
+transformed (its programs pass it on; the same words hold a tile scale for another texture there). Kokiri Forest's curtain and rug have the game's weave
+scale with it. `hitc0` is `hitc` without the matrix. A record also names the lit draw's program (`hitp` colours by it; `RX_VK_RT_HIT_PROBES=x,y;x,y` (up
+to eight points of the picture, 0 to 1) logs the program, the record's flags and the vertex colour under those pixels), and, where the lit draw's fragment stage
+loads the x, y and z of attribute 12 and the draw has an RGBA8 stream there, the vertex colour: `hitv` shows it and `hitb` multiplies the texture by it. That
+product is the base colour of some programs (timber) and not of others (where attribute 12 is a blend weight or data), and which is which is not told by the
+draw: the views are for finding out, no lighting pass uses it.

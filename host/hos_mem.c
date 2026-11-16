@@ -171,6 +171,8 @@ static void discard_pages(uint64_t addr, uint64_t size) {
     if (rx_guest_imported(lo, hi)) memset(GP(lo), 0, (size_t)(hi - lo));
     else hos_posix_guest_discard(GP(lo), (size_t)(hi - lo));
 #endif
+    /* (new contents, as a store's: the renderer's copies of the pages are stale (RX_VK_MARK_AUDIT's misses)) */
+    HOS_WRITTEN(GP(lo), (size_t)(hi - lo));
 }
 
 /* (longshot) the address regions (hos_region_alloc's), at most cap of them into out ({start, end}); how many there are. For
@@ -436,6 +438,7 @@ HLE(_ZN2nn2os15FreeMemoryPagesEmm) {
             hos_posix_guest_discard(GP(lo), (size_t)(hi - lo));
         }
 #endif
+        if (hi > lo) HOS_WRITTEN(GP(lo), (size_t)(hi - lo));   /* (read as zero now: as discard_pages) */
         RET(0);
         return;
     }

@@ -29,6 +29,7 @@ LONGSHOT_THIRD_PARTY_OBJECTS=0: not used (compiled as before); =<folder>: that s
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -94,7 +95,9 @@ def _driver(cc, flags, lang):
     line = next((l for l in r.stderr.splitlines() if '"-cc1"' in l), None)
     if line is None:
         return None
-    words = [w.strip('"') for w in line.split()][1:]   # (the first is the compiler's own path)
+    # (Clang quotes whole arguments and escapes quotes/backslashes; keep each path together,
+    # without interpreting Windows backslashes as shell escapes. The first word is the compiler.)
+    words = [w.strip('"') for w in re.findall(r'"(?:\\.|[^"\\])*"|\S+', line)][1:]
     return " ".join(w for w in words if not any(c in w for c in "/\\:") and w != os.devnull).encode()
 
 

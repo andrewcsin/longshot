@@ -98,7 +98,8 @@ static const char *hos_options_file(void) {   /* (host/options_path.c: here, bes
 static int held[256];
 static int key(int vk) { return held[vk & 255]; }
 static int oc_menu, oc_front = 1;   /* (oc_pad_word shares read_input's gates: the Insert menu, the pads held after it, the window) */
-int rx_option(int id, int otherwise) { return id == 1 ? oc_menu : otherwise; }
+static int oc_stick;   /* (the Ocarina controls row: 1 N64 / GameCube) */
+int rx_option(int id, int otherwise) { return id == 1 ? oc_menu : id == HOS_OPT_OCARINA_STICK ? oc_stick : otherwise; }
 static int game_in_front(void) { return oc_front; }
 """
 
@@ -246,6 +247,43 @@ int main(int argc, char **argv) {
     hos_oc_wait = 1, hos_oc_beat++;       /* and a live action re-arms the guard */
     oc_notes();
     CHECK((oc_pad_word(raw2) & (1ULL << HOS_SW_R)) && !(oc_pad_word(raw2) & (1ULL << HOS_SW_L)));
+    /* (l) the Ocarina controls row's N64 / GameCube: the right stick plays R (F) down, A (A) right, Y (B) left, X (high D)
+       up, and the A button the low D (L), as the N64's A and C buttons did; the stick is the notes' while the wait is on */
+    oc_stick = 1, hos_oc_wait = 1;
+    release();
+    static const int way[4] = {HOS_PAD_RS_DOWN, HOS_PAD_RS_RIGHT, HOS_PAD_RS_LEFT, HOS_PAD_RS_UP};
+    static const uint64_t row_sw[4] = {1ULL << HOS_SW_R, 1ULL << HOS_SW_A, 1ULL << HOS_SW_Y, 1ULL << HOS_SW_X};
+    for (int k = 0; k < 4; k++) {
+        hos_oc_beat++;
+        pad_raw_now = 1 << way[k];
+        oc_notes();
+        CHECK(hos_oc_note_bits == 1ULL << (k + 1));
+        CHECK((oc_consumed_pads & HOS_PAD_RS_MASK) == HOS_PAD_RS_MASK);   /* (pads_read gives the camera nothing) */
+        CHECK(oc_pad_word(0) == row_sw[k]);
+    }
+    hos_oc_beat++;
+    pad_raw_now = 0;
+    oc_notes();
+    const uint64_t a_word = oc_pad_word(1ULL << HOS_SW_A);   /* the A button: the low D, not the A note */
+    CHECK((a_word & (1ULL << HOS_SW_L)) && !(a_word & (1ULL << HOS_SW_A)));
+    hos_oc_last_kind = 2;   /* the song lesson teaches the game's own buttons: A stays A there */
+    CHECK(oc_pad_word(1ULL << HOS_SW_A) & (1ULL << HOS_SW_A));
+    hos_oc_last_kind = 1;
+    hos_oc_beat++;
+    pad_raw_now = 1 << HOS_PAD_RS_RIGHT;   /* the A note and the A button together: both notes */
+    oc_notes();
+    CHECK((oc_pad_word(1ULL << HOS_SW_A) & (1ULL << HOS_SW_A)) && (oc_pad_word(1ULL << HOS_SW_A) & (1ULL << HOS_SW_L)));
+    /* the row on Switch 2: the stick plays nothing and stays the camera's */
+    oc_stick = 0, hos_oc_beat++;
+    pad_raw_now = 1 << HOS_PAD_RS_DOWN;
+    oc_notes();
+    CHECK(!(hos_oc_note_bits & (1ULL << 1)) && !(oc_consumed_pads & HOS_PAD_RS_MASK));
+    CHECK(!(oc_pad_word(1ULL << HOS_SW_A) & (1ULL << HOS_SW_L)));   /* (and the A button is no low D) */
+    /* the ocarina put away: the stick is the camera's again */
+    oc_stick = 1, hos_oc_wait = 0;
+    oc_notes();
+    CHECK(hos_oc_note_bits == 0 && !(oc_consumed_pads & HOS_PAD_RS_MASK));
+    pad_raw_now = 0;
     if (!fails) printf("PASS\n");
     return fails != 0;
 }
@@ -275,6 +313,10 @@ class OcarinaNotesTests(unittest.TestCase):
         self.assertIn("controls[i].button >= HOS_KEY_MOVE_UP && controls[i].button <= HOS_KEY_CAM_RIGHT", menu,
                       "keys_only does not leave the note rows a gamepad column")
         self.assertIn("i >= HOS_KEY_OC_NOTE_L && i <= HOS_KEY_OC_NOTE_X", menu, "the ini save writes no pad_ line for a note row")
+        self.assertIn('"Ocarina controls", &opts.ocarina_stick', menu, "the Controls page has no Ocarina controls row")
+        self.assertIn("id == HOS_OPT_OCARINA_STICK) return opts.ocarina_stick",
+                      (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8"), "the host cannot read the row")
+        self.assertIn("HOS_PAD_RS_MASK) s[2] = s[3] = 0", hid, "pads_read leaves the camera the stick during the notes")
         with tempfile.TemporaryDirectory(prefix="longshot-oc-notes-") as tmp:
             tmp = Path(tmp)
             (tmp / "t.c").write_text(PRELUDE + code + MAIN, encoding="utf-8")

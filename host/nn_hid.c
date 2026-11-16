@@ -815,6 +815,17 @@ static void pads_read(uint64_t *buttons, int32_t stick[4]) {
             stick_max(s, v);
         }
     }
+    {   /* (longshot) the right stick pushed past half way, by its main axis, as an input (HOS_PAD_RS_*), as the player holds
+           it: the Invert camera rows undone, so up is up */
+        int32_t x = s[2], y = s[3];
+        if (rx_option(16, 0)) x = -x;
+        if (rx_option(17, 0)) y = -y;
+        const int32_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+        if (ax > 16384 || ay > 16384)
+            raw |= 1ULL << (ax > ay ? (x > 0 ? HOS_PAD_RS_RIGHT : HOS_PAD_RS_LEFT) : (y > 0 ? HOS_PAD_RS_UP : HOS_PAD_RS_DOWN));
+    }
+    /* (while the ocarina waits for a note and the stick plays one, the stick is the notes', not the camera's) */
+    if (oc_consumed_pads & HOS_PAD_RS_MASK) s[2] = s[3] = 0;
     InterlockedExchange(&pad_raw_now, (LONG)raw);
     /* Back and Start together open the Insert menu (gpu/vk/vk_menu.cpp, for pads whose Home button the system
        keeps): they reach the game only one at a time */
@@ -943,14 +954,21 @@ static void oc_notes(void) {
         hos_oc_note_bits = 0;
         return;
     }
+    /* (longshot) the Ocarina controls row's N64 / GameCube: the right stick's way that plays each note row (L, R, A, Y, X).
+       The remake's notes rise L, R, A, Y, X (low D, F, A, B, high D: Saria's Song is R A Y), so as the C buttons did: R
+       (F) down, A (A) right, Y (B) left, X (high D) up; L (low D) is the A button's, as on the N64 (oc_pad_word). -1: none */
+    static const signed char oc_stick_note[5] = {-1, HOS_PAD_RS_DOWN, HOS_PAD_RS_RIGHT, HOS_PAD_RS_LEFT, HOS_PAD_RS_UP};
+    const int stick = rx_option(HOS_OPT_OCARINA_STICK, 0) != 0;
     AcquireSRWLockShared(&pad_bind_lock);
     for (int i = 0; i < 5; i++) {
         const int row = HOS_KEY_OC_NOTE_L + i;
         int held = bound_down(row, 0);
         for (int k = 0; k < 2 && !held; k++)
             if (pad_bind[row][k] >= 0 && ((uint64_t)pad_raw_now & ~pad_after_menu) >> pad_bind[row][k] & 1) held = 1;
+        if (!held && stick && oc_stick_note[i] >= 0 && ((uint64_t)pad_raw_now & ~pad_after_menu) >> oc_stick_note[i] & 1) held = 1;
         if (held) bits |= 1ULL << i;
     }
+    if (stick) oc_consumed_pads |= HOS_PAD_RS_MASK;   /* (the stick is the notes' while the ocarina waits: pads_read) */
     for (int i = 0; i < 5; i++) {
         const int row = HOS_KEY_OC_NOTE_L + i;
         for (int k = 0; k < 2; k++) {
@@ -975,13 +993,22 @@ static uint64_t oc_pad_word(uint64_t buttons) {
     AcquireSRWLockShared(&pad_bind_lock);
     for (int i = 0; i < 5; i++) {
         const int row = HOS_KEY_OC_NOTE_L + i;
-        if (pad_bind[row][0] < 0 && pad_bind[row][1] < 0 && !key_bind[row][0] && !key_bind[row][1])
-            continue;   /* (unset: that button plays on) */
+        if (pad_bind[row][0] < 0 && pad_bind[row][1] < 0 && !key_bind[row][0] && !key_bind[row][1]) {
+            /* (unset: that button plays on; with the stick's layout, the stick plays the note too) */
+            if (hos_oc_note_bits & (1ULL << i)) w |= note_to[i];
+            continue;
+        }
         /* (kind 2, the song lesson, teaches the game's own note buttons: the remap adds to them, never replaces) */
         if (hos_oc_last_kind != 2) w &= ~note_to[i];
         if (hos_oc_note_bits & (1ULL << i)) w |= note_to[i];
     }
     ReleaseSRWLockShared(&pad_bind_lock);
+    /* (the Ocarina controls row's N64 / GameCube: the A button plays the low D (the L note) as the N64's A did, and the
+       A note is the stick's, pushed right; the song lesson (kind 2) teaches the game's own buttons, so there A stays A) */
+    if (rx_option(HOS_OPT_OCARINA_STICK, 0) && hos_oc_last_kind != 2 && (buttons & note_to[2])) {
+        w |= note_to[0];
+        if (!(hos_oc_note_bits & (1ULL << 2))) w &= ~note_to[2];
+    }
     return w;
 }
 

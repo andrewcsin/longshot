@@ -135,6 +135,7 @@ const char* tx_framegen(int v) {
     return t[v];
 }
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
+const char* tx_ocarina(int v) { return v ? "N64 / GameCube" : "Switch 2"; }
 const char* tx_fps_level(int v) { return fps_stats::level_name(v); }
 const char* tx_fps_corner(int v) { return fps_stats::corner_name(v); }
 const char* tx_fps_size(int v) {   // (the FPS counter size row: Auto, then the Menu size row's names)
@@ -1678,6 +1679,10 @@ Row rows[] = {
      "Inverts horizontal look (left/right) on the right analog stick.", nullptr, false, true},
     {TAB_CONTROLS, "Invert camera Y", &opts.invert_cam_y, 0, 1, 1, tx_onoff,
      "Inverts vertical look (up/down) on the right analog stick.", nullptr, false, true},
+    {TAB_CONTROLS, "Ocarina controls", &opts.ocarina_stick, 0, 1, 1, tx_ocarina,
+     "N64 / GameCube: the ocarina's notes on A and the right stick, as the A and C buttons played them: A the low D, "
+     "down F, right A, left B, up the high D. The right stick turns the camera again once the ocarina is put away.",
+     nullptr, false, true},
     {TAB_CONTROLS, "Camera speed", &opts.camera_speed, 50, 400, 25, tx_percent,
      "How fast the right stick turns the camera, in percent of the game's own speed; the camera keys too, and the mouse "
      "with Mouse camera As the stick. The game's own camera speed setting still applies.", nullptr, false, true},
@@ -6242,7 +6247,7 @@ void menu_tick() {
             if (press[5] || prof_now() > listen_end) listening = 0, changed = true;   // (Esc, or nothing for a while)
             else if (listening == 1) {
                 if (!listen_armed) listen_armed = (raw & ~(1u << HOS_PAD_GUIDE)) == 0;
-                else if (const uint32_t p = pad_press & ~(1u << HOS_PAD_GUIDE) & ~(1u << HOS_PAD_TOUCHPAD)) {
+                else if (const uint32_t p = pad_press & ~(1u << HOS_PAD_GUIDE) & ~(1u << HOS_PAD_TOUCHPAD) & ~HOS_PAD_RS_MASK) {
                     int bit = 0;
                     while (!(p >> bit & 1)) bit++;
                     host->bind(HOS_BIND_PAD, controls[csel - kTop].button, ccol, bit);

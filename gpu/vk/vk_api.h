@@ -89,6 +89,10 @@ enum { HOS_OPT_MOUSE_INVERT_X = 61 };
    screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
    member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
 enum { HOS_OPT_HUD_LAYOUT = 71 };
+/* (HOS_OPT_OCARINA_STICK, 72: Controls' Ocarina controls row, host/nn_hid.c oc_notes: 0 Switch 2, the notes on L, R, A, Y
+   and X; 1 N64 / GameCube, A and the right stick as the C buttons and the C stick played them. 62 to 71 are
+   taken, 80, 88 and 90 too.) */
+enum { HOS_OPT_OCARINA_STICK = 72 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:
@@ -99,6 +103,11 @@ enum { HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_WEST, HOS_PAD_NORTH, HOS_PAD_BACK, H
        HOS_PAD_LSTICK, HOS_PAD_RSTICK, HOS_PAD_LSHOULDER, HOS_PAD_RSHOULDER, HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT,
        HOS_PAD_RIGHT, HOS_PAD_LTRIGGER, HOS_PAD_RTRIGGER, HOS_PAD_RPADDLE1, HOS_PAD_LPADDLE1,
        HOS_PAD_RPADDLE2, HOS_PAD_LPADDLE2, HOS_PAD_N };
+/* (longshot) the right stick pushed one way (host/nn_hid.c pads_read), for the Ocarina controls row's N64 / GameCube, where
+   it plays the notes as the C buttons did: bits of their own past HOS_PAD_N, as the touchpad's below, so the Controls page
+   binds none of them */
+enum { HOS_PAD_RS_UP = 26, HOS_PAD_RS_DOWN, HOS_PAD_RS_LEFT, HOS_PAD_RS_RIGHT };
+#define HOS_PAD_RS_MASK (1u << HOS_PAD_RS_UP | 1u << HOS_PAD_RS_DOWN | 1u << HOS_PAD_RS_LEFT | 1u << HOS_PAD_RS_RIGHT)
 /* (longshot) the inputs that have prompt artwork (host/prompts.c, nx2/prompt_assets.py's PADS): the prompt font's code
    points go by this count, so the paddles past it show their Switch button's default icon */
 enum { HOS_PAD_ART_N = HOS_PAD_RTRIGGER + 1 };

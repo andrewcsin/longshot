@@ -63,6 +63,10 @@ def main():
     constants += block(api, "enum { HOS_OPT_HOLD_TOGGLE") + ";\n"
     constants += block(api, "enum { HOS_BIND_PAD") + ";\n"   # (the live input's !bind)
     constants += block(api, "enum { HOS_OPT_WALK_MODE") + ";\n"   # (the Walk key's rows: read_input asks for them)
+    constants += block(api, "enum { HOS_PAD_SOUTH") + ";\n"   # (the ocarina's note layer: the right stick's ways)
+    constants += re.search(r"^enum \{ HOS_PAD_RS_UP = \d+[^\n]+", api, re.M).group(0) + "\n"
+    constants += re.search(r"^#define HOS_PAD_RS_MASK[^\n]+", api, re.M).group(0) + "\n"
+    constants += block(api, "enum { HOS_OPT_OCARINA_STICK") + ";\n"   # (its Ocarina controls row)
     for name in ("STATE_SIZE", "NPAD_NO1", "ATTR_CONNECTED"):
         matches = re.findall(r"^#define " + name + r"\s+[^\n]+", hid, re.M)
         assert len(matches) == 1, name

@@ -495,6 +495,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Invert mouse horizontal | Off, On | Off |
 | | Invert camera X | Off, On | Off |
 | | Invert camera Y | Off, On | Off |
+| | Ocarina controls | Switch 2, N64 / GameCube | Switch 2 |
 | | Camera speed | 50% to 400%, in steps of 25 | 100% |
 | | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30% | Default (24%) |
 | | Rumble strength | Off, 25% to 150%, in steps of 25 | 100% |

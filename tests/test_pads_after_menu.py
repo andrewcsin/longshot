@@ -137,6 +137,8 @@ def main():
     code = "\n".join((
         block(api, "enum { HOS_SW_A") + ";", block(api, "enum { HOS_PAD_SOUTH") + ";",
         re.search(r"^enum \{ HOS_PAD_TOUCHPAD = \d+ \};", api, re.M).group(0),
+        re.search(r"^enum \{ HOS_PAD_RS_UP = \d+[^\n]+", api, re.M).group(0),   # (pads_read: the right stick's ways)
+        re.search(r"^#define HOS_PAD_RS_MASK[^\n]+", api, re.M).group(0),
         PRELUDE,
         block(hid, "static const signed char pad_default[HOS_SW_N] =") + ";",
         block(hid, "static void stick_max("), block(hid, "static uint64_t bound_pad_buttons("), state,

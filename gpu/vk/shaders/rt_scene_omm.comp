@@ -76,7 +76,7 @@ void main() {
         Slot slot = Slot(pc.triangles);
         if (t >= slot.w[126]) return;
         data = pc.data + uint64_t(slot.w[125]);
-        triangles = data + uint64_t(slot.w[126] * words * 4u);
+        triangles = data + uint64_t((slot.w[126] * words * 4u + 255u) & ~255u);   // (256-aligned after the states: omm_triangles_at)
     }
     vec2 uv[3];
     bool ok = t * 3u + 2u < n;

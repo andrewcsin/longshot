@@ -46,12 +46,19 @@ void main() {
         Count k = Count(pc.count);
         Pool pool = Pool(pc.pool);
         uint tris = n / 3u;
-        const uint vbytes = tris * 36u, obytes = (tris * pc.cap + 15u) & ~15u;
+        // (with opacity states (pc.cap: a triangle's state bytes and 8 of its VkMicromapTriangleEXT) they start at a multiple
+        // of 256 bytes, and so does their triangle array after them (VUID-vkCmdBuildMicromapsEXT-pInfos-07515): the sums of
+        // vk_rt_scene.cpp's omm_states_bytes and omm_bytes, which tests/test_rt_omm_layout.py holds to these)
+        const uint vbytes = tris * 36u;
         const uint base = pool.w[0];
-        if (tris > 0x1000000u || base + vbytes + obytes > pc.pool_bytes) tris = 0u;
-        else pool.w[0] = base + vbytes + obytes;
+        const bool cards = pc.cap >= 8u;
+        const uint states = cards ? (base + vbytes + 255u) & ~255u : base + vbytes;
+        const uint sbytes = cards ? (tris * (pc.cap - 8u) + 255u) & ~255u : 0u;
+        const uint end = cards ? (states + sbytes + tris * 8u + 255u) & ~255u : (states + 15u) & ~15u;
+        if (tris > 0x1000000u || end > pc.pool_bytes || end < base) tris = 0u;
+        else pool.w[0] = end;
         k.w[0] = n, k.w[123] = base;   // (the count and the pool's fill as found: what a draw not taken says of itself)
-        k.w[124] = base, k.w[125] = base + vbytes, k.w[126] = tris;
+        k.w[124] = base, k.w[125] = states, k.w[126] = tris;
         return;
     }
     uint64_t result = pc.result;

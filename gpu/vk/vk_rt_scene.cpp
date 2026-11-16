@@ -783,6 +783,37 @@ VkAccelerationStructureGeometryKHR geometry_of(const Geo& g, uint64_t vertices, 
     return geo;
 }
 
+// ---- the opacity micromaps' layout --------------------------------------------------------------------------------------
+/// An opacity micromap's data and its VkMicromapTriangleEXT array must each start at a multiple of 256 bytes
+/// (VUID-vkCmdBuildMicromapsEXT-pInfos-07515). Every micromap's layout comes from these: its data (the states, `words` 32-bit
+/// words a triangle) at a 256-aligned start, then its triangle array (8 bytes a triangle) at the next multiple of 256. The
+/// pooled static mesh draws' reservation in shaders/rt_scene_mesh.comp and their array in shaders/rt_scene_omm.comp do the
+/// same sums (tests/test_rt_omm_layout.py holds the three together). No field of MeshDraw carries any of it: a field put in
+/// its middle took a brace list's next value as an address (the device lost of 11-16 01:53)
+constexpr uint64_t kOmmAlign = 256;
+constexpr uint64_t omm_align(uint64_t x) { return (x + kOmmAlign - 1) & ~(kOmmAlign - 1); }
+/// a micromap's states, rounded up so its triangle array after them starts at a multiple of 256
+constexpr uint64_t omm_states_bytes(uint64_t prims, uint32_t words) { return omm_align(prims * words * 4); }
+/// where a micromap's triangle array starts, its data (states) at `data`
+constexpr uint64_t omm_triangles_at(uint64_t data, uint64_t prims, uint32_t words) { return data + omm_states_bytes(prims, words); }
+/// a micromap's room in an arena: its states and its triangle array, the whole rounded so the next one's start is aligned
+constexpr uint64_t omm_bytes(uint64_t prims, uint32_t words) { return omm_align(omm_states_bytes(prims, words) + prims * 8); }
+static_assert(omm_align(0) == 0 && omm_align(1) == 256 && omm_align(256) == 256 && omm_align(257) == 512);
+static_assert(omm_triangles_at(256, 3, 2) == 512 && omm_bytes(3, 2) == 512 && omm_bytes(32, 2) == 512 && omm_bytes(40, 2) == 1024);
+/// The CPU's last look before a micromap build is recorded: its data and triangle array non-zero and 256-aligned, its
+/// stride 8. False: that draw's micromap and bottom level are not built this frame (said once; it stays as it was before)
+bool omm_build_ok(const VkMicromapBuildInfoEXT& mb) {
+    const uint64_t data = mb.data.deviceAddress, tri = mb.triangleArray.deviceAddress;
+    const bool ok = data && tri && !(data % kOmmAlign) && !(tri % kOmmAlign) && tri > data && mb.triangleArrayStride == 8;
+    if (!ok) {
+        static std::atomic<int> told{0};
+        if (told++ < 8)
+            logf("vk: rt scene: a micromap's data %#llx or triangle array %#llx is not 256-aligned (or none): not built",
+                 (unsigned long long)data, (unsigned long long)tri);
+    }
+    return ok;
+}
+
 // ---- the camera ---------------------------------------------------------------------------------------------------------
 /// The draw's camera when its vertex stage's uniform buffer 3 is one for a target of that size (vk_temporal.cpp's rule: the
 /// view at 0, 3 x 4; the view-projection at 0x30; the projection's w row (0, 0, -1, 0) at 0xa0; the target's size at 0x120)
@@ -1733,6 +1764,10 @@ bool make_omm(State& S) {
                              S.omm_scratch_memory, true)) {
         S.omm_arena_address = address_of(S.omm_arena), S.omm_arena_bytes = kArena;
         S.omm_scratch_address = address_of(S.omm_scratch), S.omm_scratch_bytes = kScratch;
+        if (S.omm_arena_address % kOmmAlign) {   // (every micromap's place is the arena's start plus multiples of 256)
+            logf("vk: rt scene: the micromaps' arena is not 256-aligned (%#llx)", (unsigned long long)S.omm_arena_address);
+            S.omm = VK_NULL_HANDLE, S.cut = VK_NULL_HANDLE;
+        }
     } else {
         S.omm = VK_NULL_HANDLE, S.cut = VK_NULL_HANDLE;
     }
@@ -1782,6 +1817,8 @@ bool make_pool(State& S) {
                               S.pool, S.pool_memory))
         return S.pool = VK_NULL_HANDLE, false;
     S.pool_address = address_of(S.pool), S.pool_bytes = want;
+    if (S.pool_address % kOmmAlign)   // (rt_scene_mesh.comp aligns its reservations from the pool's start: capture_static_mesh)
+        logf("vk: rt scene: the static mesh pool is not 256-aligned (%#llx): its cards' micromaps are left out", (unsigned long long)S.pool_address);
     logf("vk: rt scene: the static shadow map's mesh draws are kept in a pool of %llu MB", (unsigned long long)(want >> 20));
     return true;
 }
@@ -1822,7 +1859,9 @@ void capture_static_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
             if (Texture* t = texture_get(&nt, true)) alpha = texture_view(t, &nt, has_view ? &nv : nullptr, VK_IMAGE_VIEW_TYPE_2D_ARRAY, ViewUse::Sample);
     }
     const bool shape = !alpha && S.mesh_shape && S.mesh_uv && make_omm(S) && S.omm_shape;
-    e.cards = alpha != VK_NULL_HANDLE || shape;
+    // (its micromap's data and triangle array are 256-aligned from the pool's start, rt_scene_mesh.comp's reservation: an
+    // unaligned pool has none)
+    e.cards = (alpha != VK_NULL_HANDLE || shape) && !(S.pool_address % kOmmAlign);
     const uint32_t omm_words = (1u << (2 * mesh_omm_level())) / 32;
     const uint64_t slot = S.mesh_counts_address + (uint64_t)e.slot * kMeshSlotWords * 4;
     mp.records = records, mp.count = slot, mp.words = p.fallback_record_words, mp.pos = 1;
@@ -1992,7 +2031,7 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     MeshDraw md{mix(pk, S.mesh_nth[pk] - 1), S.mesh_arena_used, e.cap, false, 0};
     if (e.cascade) S.st_mesh_cascade++;
     const uint32_t omm_words = (1u << (2 * mesh_omm_level())) / 32;
-    const uint64_t obytes = (((uint64_t)e.cap / 3 * (omm_words * 4 + 8)) + 15) & ~15ull;
+    const uint64_t ostart = omm_align(S.omm_arena_used), obytes = omm_bytes((uint64_t)e.cap / 3, omm_words);
     static const float alpha_threshold = getenv("RX_VK_RT_OMM_ALPHA") ? (float)atof(getenv("RX_VK_RT_OMM_ALPHA")) : 0.5f;
     if (cards && scene_alpha()) {   // (no micromaps: the same states, into the arena of bits that lasts as long as the bottom level)
         hit::MeshBake mb;
@@ -2001,11 +2040,11 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
         e.alpha = hit::mesh_bake(cmd, md.key, mb, frame, &e.alpha_why);
         md.cards = (bool)e.alpha;
         if (md.cards) S.st_cards++;
-    } else if (cards && S.omm_arena_used + obytes <= S.omm_arena_bytes) {
+    } else if (cards && ostart + obytes <= S.omm_arena_bytes) {
         // (the same records once more: each triangle's 64 states and its VkMicromapTriangleEXT)
         static const float threshold = getenv("RX_VK_RT_OMM_ALPHA") ? (float)atof(getenv("RX_VK_RT_OMM_ALPHA")) : 0.5f;
         OmmPush op{};
-        op.records = records, op.data = S.omm_arena_address + S.omm_arena_used, op.triangles = op.data + (uint64_t)e.cap / 3 * omm_words * 4;
+        op.records = records, op.data = S.omm_arena_address + ostart, op.triangles = omm_triangles_at(op.data, (uint64_t)e.cap / 3, omm_words);
         op.words = p.fallback_record_words, op.count = e.cap / 3, op.uv = S.mesh_uv, op.header = 8 | mesh_omm_level() << 16, op.lod = 0.0f;
         op.threshold = shape ? S.mesh_threshold : threshold;
         if (shape) {
@@ -2021,8 +2060,8 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
         vkCmdDispatch(cmd, (op.count + 63) / 64, 1, 1);
         full_barrier(cmd, "barrier (rt scene: a mesh draw's opacity written)");
         descriptors_disturbed();
-        md.cards = true, md.omm = S.omm_arena_used;
-        S.omm_arena_used += obytes;
+        md.cards = true, md.omm = ostart;   // (the build finds its triangle array with omm_triangles_at, as op.triangles here)
+        S.omm_arena_used = ostart + obytes;
         S.st_cards++;
     }
     S.mesh_draws.push_back(md);
@@ -3617,7 +3656,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             // (its holes: a micromap from the patch's map, built with it. holes_note says why)
             static const uint32_t hole_level = (uint32_t)std::clamp(env_int("RX_VK_RT_CUT_LEVEL", 4), 3, 5);
             const uint32_t hole_words = (1u << (2 * hole_level)) / 32;
-            const uint64_t hole_bytes = ((uint64_t)prims * (hole_words * 4 + 8) + 15) & ~15ull;
+            const uint64_t hole_bytes = omm_bytes(prims, hole_words);
             VkImageView hole_view = VK_NULL_HANDLE;
             if (n.c.format == kHoles && make_omm(S) && S.holes && S.point && hole_bytes <= S.omm_arena_bytes) {
                 nvn_tex nt;
@@ -3673,7 +3712,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             const uint64_t bytes = ((uint64_t)b.vertices * 12 + 15) & ~15ull;
             bool fresh = false;
             if (arena_used + bytes <= S.arena_bytes && scratch_used + b.scratch <= S.scratch_bytes &&
-                (!b.cut || (S.omm_arena_used + hole_bytes <= S.omm_arena_bytes && omm_scratch_used + b.mm_scratch <= S.omm_scratch_bytes))) {
+                (!b.cut || (omm_align(S.omm_arena_used) + hole_bytes <= S.omm_arena_bytes && omm_scratch_used + b.mm_scratch <= S.omm_scratch_bytes))) {
                 // (the height texture as the vertex stage samples it: its first level, linear)
                 VkImageView hv = VK_NULL_HANDLE;
                 nvn_tex nt;
@@ -3683,7 +3722,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                     if (Texture* ht = texture_get(&nt, true))
                         hv = texture_view(ht, &nt, has_view ? &nv : nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample);
                 const uint64_t va = guest_address(g.vbuf, g.vsize);
-                if (va && hv && !(va % 4)) {
+                if (b.cut) {   // (its micromap's place, looked at before anything of the patch is recorded: omm_build_ok)
+                    mb.data.deviceAddress = S.omm_arena_address + omm_align(S.omm_arena_used);
+                    mb.triangleArray.deviceAddress = omm_triangles_at(mb.data.deviceAddress, prims, hole_words);
+                    mb.triangleArrayStride = 8;
+                }
+                if (va && hv && !(va % 4) && (!b.cut || omm_build_ok(mb))) {
                     TerrainJob j;
                     j.push = n.t, j.view = hv;
                     j.push.vertices = va + (uint64_t)g.base_vertex * g.stride + g.pos, j.push.result = S.arena_address + arena_used;
@@ -3697,19 +3741,17 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                     if (b.cut) {   // (after the patch's vertices are placed: the map read at each micro-triangle's place)
                         CutJob cj{};
                         cj.push.vertices = S.arena_address + arena_used, cj.push.indices = sp.address;
-                        cj.push.data = S.omm_arena_address + S.omm_arena_used, cj.push.triangles = cj.push.data + (uint64_t)prims * hole_words * 4;
+                        cj.push.data = mb.data.deviceAddress, cj.push.triangles = mb.triangleArray.deviceAddress;
                         std::memcpy(cj.push.m, n.c.m, sizeof cj.push.m);
                         cj.push.threshold = n.c.threshold, cj.push.stride = 12, cj.push.vbytes = b.vertices * 12;
                         cj.push.count = prims, cj.push.format = kHoles, cj.push.level = hole_level, cj.push.wide = 1;
                         cj.view = hole_view, cj.holes = true;
                         cut_jobs.push_back(cj);
                         mb.dstMicromap = b.mm;
-                        mb.data.deviceAddress = cj.push.data;
-                        mb.triangleArray.deviceAddress = cj.push.triangles, mb.triangleArrayStride = 8;
                         mb.scratchData.deviceAddress = S.omm_scratch_address + omm_scratch_used;
                         micromaps.push_back(mb);
                         micromap_usage.push_back(k.usage);
-                        S.omm_arena_used += hole_bytes, omm_scratch_used += b.mm_scratch;
+                        S.omm_arena_used = omm_align(S.omm_arena_used) + hole_bytes, omm_scratch_used += b.mm_scratch;
                         S.st_holes++;
                     }
                     arena_used += bytes, scratch_used += b.scratch, terrain_tris += prims;
@@ -3749,7 +3791,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             // it. Its texture is the one the draw samples now; without it, or the extension, whole triangles as before)
             static const uint32_t cut_level = (uint32_t)std::clamp(env_int("RX_VK_RT_CUT_LEVEL", 4), 3, 5);
             const uint32_t cut_words = (1u << (2 * cut_level)) / 32;
-            const uint64_t cut_bytes = ((uint64_t)prims * (cut_words * 4 + 8) + 15) & ~15ull;
+            const uint64_t cut_bytes = omm_bytes(prims, cut_words);
             VkImageView cut_view = VK_NULL_HANDLE;
             uint64_t cut_vertices = 0;
             if (n.c.format && make_omm(S) && S.cut && S.repeat && cut_bytes <= S.omm_arena_bytes) {
@@ -3811,9 +3853,14 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             // (within the frame's budget; one over it waits for a later frame, its draw left out of this top level unless an
             // earlier build of it stands)
             if (scratch_used + b.scratch <= S.scratch_bytes && (tris + prims <= tris_a_frame || builds.empty()) &&
-                (!b.cut || (S.omm_arena_used + cut_bytes <= S.omm_arena_bytes && omm_scratch_used + b.mm_scratch <= S.omm_scratch_bytes))) {
+                (!b.cut || (omm_align(S.omm_arena_used) + cut_bytes <= S.omm_arena_bytes && omm_scratch_used + b.mm_scratch <= S.omm_scratch_bytes))) {
                 const uint64_t va = guest_address(g.vbuf, g.vsize), ia = guest_address(g.ibuf, ibytes);
-                if (va && ia && !(va % 2) && !(ia % unit)) {
+                if (b.cut) {   // (its micromap's place, looked at before anything of the draw is recorded: omm_build_ok)
+                    mb.data.deviceAddress = S.omm_arena_address + omm_align(S.omm_arena_used);
+                    mb.triangleArray.deviceAddress = omm_triangles_at(mb.data.deviceAddress, prims, cut_words);
+                    mb.triangleArrayStride = 8;
+                }
+                if (va && ia && !(va % 2) && !(ia % unit) && (!b.cut || omm_build_ok(mb))) {
                     k.geo = geometry_of(g, va, ia);
                     k.info.dstAccelerationStructure = b.as;
                     k.info.scratchData.deviceAddress = S.scratch_address + scratch_used;
@@ -3824,7 +3871,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                         CutJob j{};
                         const uint64_t ua = cut_vertices + n.c.offset;
                         j.push.vertices = ua & ~3ull, j.push.vskew = (uint32_t)(ua & 3), j.push.indices = ia & ~3ull, j.push.iskew = (uint32_t)(ia & 3);
-                        j.push.data = S.omm_arena_address + S.omm_arena_used, j.push.triangles = j.push.data + (uint64_t)prims * cut_words * 4;
+                        j.push.data = mb.data.deviceAddress, j.push.triangles = mb.triangleArray.deviceAddress;
                         std::memcpy(j.push.m, n.c.m, sizeof j.push.m);
                         j.push.threshold = n.c.threshold, j.push.stride = n.c.stride;
                         j.push.vbytes = (uint32_t)std::min<uint64_t>(n.c.size - n.c.offset + j.push.vskew, UINT32_MAX);
@@ -3833,12 +3880,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                         j.view = cut_view;
                         cut_jobs.push_back(j);
                         mb.dstMicromap = b.mm;
-                        mb.data.deviceAddress = j.push.data;
-                        mb.triangleArray.deviceAddress = j.push.triangles, mb.triangleArrayStride = 8;
                         mb.scratchData.deviceAddress = S.omm_scratch_address + omm_scratch_used;
                         micromaps.push_back(mb);
                         micromap_usage.push_back(k.usage);
-                        S.omm_arena_used += cut_bytes, omm_scratch_used += b.mm_scratch;
+                        S.omm_arena_used = omm_align(S.omm_arena_used) + cut_bytes, omm_scratch_used += b.mm_scratch;
                         S.st_cut_built++;
                     }
                     builds.push_back(k);
@@ -4083,7 +4128,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (frame == e.captured + 4 && told++ < 80)
                 logf("vk: rt scene: a static mesh draw's slot: program %016llx, %u corners in its records, taken %u triangles at %u (states at %u), cards %d, the pool at %u of %llu",
                      (unsigned long long)e.program, slot[0], tris, slot[124], slot[125], (int)e.cards, slot[123], (unsigned long long)S.pool_bytes);
-            if (!tris || (uint64_t)slot[125] + tris * 8ull > S.pool_bytes) continue;   // (nothing drawn, or no room in the pool)
+            // (nothing drawn, or no room in the pool for its states and triangle array as the reservation laid them out)
+            const uint64_t states_end = e.cards ? omm_triangles_at(slot[125], tris, (1u << (2 * mesh_omm_level())) / 32) + tris * 8ull : slot[125];
+            if (!tris || states_end > S.pool_bytes) continue;
             e.cap = md.cap = tris * 3;
             md.vertices = S.pool_address + slot[124], md.states = S.pool_address + slot[125];
         }
@@ -4097,10 +4144,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (lc.built || frame < lc.retry || lc.prims < 1 || lc.prims > kLeafPrims || !make_omm(S) || !S.cut || !S.repeat) continue;
             lc.retry = frame + 120;
             // (its data and its triangle array each at a multiple of 256 bytes, VUID-vkCmdBuildMicromapsEXT-pInfos-07515: the
-            // states from an aligned start, the array after them at the next multiple, the whole rounded up)
-            const auto align256 = [](uint64_t x) { return (x + 255) & ~255ull; };
-            const uint64_t ostart = align256(S.omm_arena_used), states = align256((uint64_t)lc.prims * words * 4);
-            const uint64_t bytes = align256(states + (uint64_t)lc.prims * 8);
+            // layout of every micromap here, omm_align, omm_bytes and omm_triangles_at)
+            const uint64_t ostart = omm_align(S.omm_arena_used), bytes = omm_bytes(lc.prims, words);
             if (S.omm_arena_address % 256) continue;
             const uint32_t unit = lc.itype == 2 ? 4 : 2;
             const uint64_t ua0 = guest_address(lc.c.buf, lc.c.size), ia = guest_address(lc.ibuf, (uint64_t)lc.prims * 3 * unit);
@@ -4153,8 +4198,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             CutJob j{};
             const uint64_t ua = ua0 + lc.c.offset;
             j.push.vertices = ua & ~3ull, j.push.vskew = (uint32_t)(ua & 3), j.push.indices = ia & ~3ull, j.push.iskew = (uint32_t)(ia & 3);
-            j.push.data = S.omm_arena_address + ostart, j.push.triangles = j.push.data + states;
-            if (j.push.data % 256 || j.push.triangles % 256) continue;   // (the CPU's last look before the build is recorded)
+            j.push.data = S.omm_arena_address + ostart, j.push.triangles = omm_triangles_at(j.push.data, lc.prims, words);
+            mb.data.deviceAddress = j.push.data;
+            mb.triangleArray.deviceAddress = omm_triangles_at(mb.data.deviceAddress, lc.prims, words), mb.triangleArrayStride = 8;
+            if (!omm_build_ok(mb)) continue;   // (the CPU's last look, before anything of the leaf's build is recorded)
             std::memcpy(j.push.m, lc.c.m, sizeof j.push.m);
             j.push.threshold = lc.c.threshold, j.push.stride = lc.c.stride;
             j.push.vbytes = (uint32_t)std::min<uint64_t>(lc.c.size - lc.c.offset + j.push.vskew, UINT32_MAX);
@@ -4163,8 +4210,6 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             j.view = view;
             cut_jobs.push_back(j);
             mb.dstMicromap = lc.mm;
-            mb.data.deviceAddress = j.push.data;
-            mb.triangleArray.deviceAddress = j.push.triangles, mb.triangleArrayStride = 8;
             mb.scratchData.deviceAddress = S.omm_scratch_address + omm_scratch_used;
             micromaps.push_back(mb);
             micromap_usage.push_back(usage);
@@ -4252,8 +4297,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             }
             mb.dstMicromap = e.mm;
             mb.data.deviceAddress = md.states ? md.states : S.omm_arena_address + md.omm;
-            mb.triangleArray.deviceAddress = mb.data.deviceAddress + (uint64_t)prims * ((1u << (2 * mesh_omm_level())) / 32) * 4;
+            mb.triangleArray.deviceAddress = omm_triangles_at(mb.data.deviceAddress, prims, (1u << (2 * mesh_omm_level())) / 32);
             mb.triangleArrayStride = 8;
+            if (!omm_build_ok(mb)) {   // (nothing of this draw recorded yet: left out this frame)
+                b.retry = frame + 600;
+                continue;
+            }
             mb.scratchData.deviceAddress = S.omm_scratch_address + omm_scratch_used;
             omm_scratch_used += e.mm_scratch;
             micromaps.push_back(mb);

@@ -21,7 +21,7 @@ of A's bytes and wins it. Checks:
   memory is left and said;
 - A's file saved again with other bytes, then a build that keeps the translated game (the same table, a new list):
   A's switch is on (finding 1: with the names and hashes in the table it stayed off for good);
-- B switched on and A off (longshot_mods.txt): the next start has B's bytes and the game's own where A wrote;
+- B switched on and A off (mods.json): the next start has B's bytes and the game's own where A wrote;
 - A's folder renamed: its switch is still its (the file's name and bytes are what the code was made from);
 - S2's folder deleted: its switch is off, its byte the game's, and the log does not say its code stays in the game
   (finding 7);
@@ -30,6 +30,7 @@ of A's bytes and wins it. Checks:
 python -I -B tests/test_mods_switch.py [--cc gcc]
 """
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -70,6 +71,7 @@ int hos_regions(uint64_t (*out)[2], int cap) { (void)out; (void)cap; return 0; }
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 const char *hos_romfs_dir;
+const char *hos_options_file(void) { return ""; }   /* (host/options_path.c: no settings file, so mods.json is the game folder's) */
 void hos_mods_init(const char *image_path);
 void hos_patch_switch_offer(void);
 void hos_patch_switch_apply(void);
@@ -127,7 +129,7 @@ def build(cc, tmp, exe, tables, image):
                                 encoding="utf-8")
     (tmp / "tables.c").write_text("#include <stdint.h>\n" + tables, encoding="utf-8")
     sources = [str(src / "mods.c"), str(src / "mod_switch.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"),
-               str(tmp / "tables.c"), str(tmp / "main.c")]
+               str(ROOT / "host/mods_list.c"), str(tmp / "tables.c"), str(tmp / "main.c")]
     flags = ["-std=gnu11", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0", "-Wno-comment",
              "-I", str(ROOT / "host"), "-I", str(ZSTD)]
     if not WINDOWS:
@@ -143,7 +145,8 @@ def build(cc, tmp, exe, tables, image):
                                      "#include <limits.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n"
                                      "#include <string.h>\n#include <sys/stat.h>\n#include <unistd.h>\nstatic DWORD last_error;\n"
                                      + "\n".join(pieces) + "\nDWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) "
-                                     "{ (void)m; return (DWORD)snprintf(out, cap, \"%s\", getenv(\"TEST_GAME_EXE\")); }\n",
+                                     "{ (void)m; return (DWORD)snprintf(out, cap, \"%s\", getenv(\"TEST_GAME_EXE\")); }\n"
+                                     "void Sleep(DWORD ms) { usleep(ms * 1000); }   /* (host/mods.c waits before it tries a write again) */\n",
                                      encoding="utf-8")
         sources.append(str(tmp / "posix.c"))
         flags[1:1] = ["-D_GNU_SOURCE", "-I", str(ROOT / "host/posix")]
@@ -187,6 +190,13 @@ class Start:
 
 BUILT = "ExeFS: 1 patch file, built into the game."
 STATE = "on 01-a\noff 02-b\non 03-c\non 04-d\non 05-x\noff 06-e\non 07-g\noff 08-s1\non 09-s2\n"   # (the list's order)
+
+
+def write_state(game, text):
+    """mods.json in the game folder (the list host/mods.c reads, with no settings file: host/mods_list.c) from "on <name>" /
+    "off <name>" lines, in their order"""
+    mods = [{"id": "local/" + name, "enabled": how == "on"} for how, name in (line.split(" ", 1) for line in text.splitlines())]
+    (game / "mods.json").write_text(json.dumps({"mods": mods}), encoding="utf-8")
 
 
 def main():
@@ -246,7 +256,11 @@ def main():
               "the table names a mod, a file or a hash: the lift's key does not cover them\n" + tables[:400])
         build(a.cc, tmp, exe, tables, image)
         ep.write_list(files, str(game / "exefs_patches.txt"))   # (as the build lists them: with each file's switch)
-        (game / "longshot_mods.txt").write_text(STATE, encoding="utf-8")
+        write_state(game, STATE)
+        # (the build reads the same mods.json: its order and switches are the plan's above, an off mod listed too)
+        listed = [(n, on) for n, _, on in ep.ordered(ep.find_mods(str(m)), str(game / "mods.json"))]
+        planned = list(dict.fromkeys((f["mod"], f["on"]) for f in files))
+        check(listed == planned, "the build's reading of mods.json is not the plan's: %r, not %r" % (listed, planned))
         live = {0: 0, 1: 1, 2: 2, 3: 3, 6: 4, 7: 5}   # (the plan's numbers of the live switches -> their bytes)
 
         def want(on):
@@ -306,7 +320,7 @@ def main():
               % (s.on, s.mods["01-a"]))
 
         # ---- B switched on, A off: the next start, no build
-        (game / "longshot_mods.txt").write_text(STATE.replace("on 01-a", "off 01-a").replace("off 02-b", "on 02-b"), encoding="utf-8")
+        write_state(game, STATE.replace("on 01-a", "off 01-a").replace("off 02-b", "on 02-b"))
         s = Start(exe, game)
         check(s.on == bytes_on({1, 7}) and s.mem == want({1, 7}) and s.mem[0x10] == 1 and s.mem[0x11] == 0xB1 and s.mem[0x20] == 0xF1
               and s.mem[0x30] == 0x91 and s.mem[0x900] == 0xB3, "B on and A off: %r %r, not %r" % (s.on, s.mem, want({1, 7})))
@@ -314,7 +328,7 @@ def main():
 
         # ---- both on (B is lower in the build's list: its byte at 0x11); A's folder renamed
         (m / "01-a").rename(m / "10-renamed")
-        (game / "longshot_mods.txt").write_text(STATE.replace("on 01-a\n", "").replace("off 02-b", "on 02-b"), encoding="utf-8")
+        write_state(game, STATE.replace("on 01-a\n", "").replace("off 02-b", "on 02-b"))
         s = Start(exe, game)
         check(s.on == bytes_on({0, 1, 7}) and s.mem == want({0, 1, 7}) and s.mem[0x11] == 0xB1 and s.mem[0x10] == 0xA1,
               "A renamed, and B: %r %r, not %r" % (s.on, s.mem, want({0, 1, 7})))

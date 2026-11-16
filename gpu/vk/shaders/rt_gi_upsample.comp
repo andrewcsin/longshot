@@ -71,7 +71,13 @@ void main() {
         const float off = abs(dot(nq.xyz, p - pq)) / reach;
         const vec4 v = texelFetch(light, q, 0);
         if (off < nearest_off) nearest_off = off, nearest = v;
-        const float w = ((i & 1) != 0 ? fr.x : 1.0 - fr.x) * ((i >> 1) != 0 ? fr.y : 1.0 - fr.y) * exp(-off * off);
+        // (each by a floor of 0.02 besides its plane's nearness: where none of the four is of the pixel's surface, a
+        // character's hair above all, whose cards' normals from the depth point every way, the shares were each next to
+        // nothing and, divided by their sum, picked one texel at random, the hair's dark or the face's or the wall's light
+        // behind it: specks on the hair a scene pixel wide (Link's hair by the fairy's light in Dodongo's Cavern,
+        // 2026-11-16). With the floor they blend. At a character's edge against the far background the background's
+        // texels weigh the floor alone, 2 % of a texel of the pixel's own surface: no halo to see)
+        const float w = ((i & 1) != 0 ? fr.x : 1.0 - fr.x) * ((i >> 1) != 0 ? fr.y : 1.0 - fr.y) * (exp(-off * off) + 0.02);
         sum += v * w, weight += w;
     }
     const vec4 light_here = weight > 1e-4 ? sum / weight : nearest;

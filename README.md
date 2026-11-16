@@ -977,8 +977,9 @@ the list wins; out of the box the list is in the order of the mods' paths under 
 `02-...` still set it. The order and
 the switches are kept in `mods.json` and apply at the next start (closing the menu offers the restart). `mods.json` is
 beside `longshot_options.ini` ([Where the files go](#where-the-files-go)): in the game folder when you start the game
-yourself, in `%APPDATA%\Longshot` when the launcher starts it, so an update or another version keeps your list. A game
-folder's `longshot_mods.txt` from an earlier build is read into it once and then left alone. The log
+yourself, in `%APPDATA%\Longshot` when the launcher starts it, so an update or another version keeps your list (a
+list you made starting the game yourself is copied there the first time, as your settings are). A game folder's
+`longshot_mods.txt` from an earlier build is read into it once and renamed `longshot_mods.txt.imported`. The log
 (`longshot_log.txt`) names the list's file, each mod and the files read from it.
 
 One of the game's texts names the console: the hint for playing the ocarina by microphone says to use its built-in one.

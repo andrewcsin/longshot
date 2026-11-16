@@ -169,8 +169,10 @@ void hos_vcore_back(void);
 void hos_vcore_checkpoint(void);
 /* HOS_CHAIN=<path> (hos_chain.c, diagnostic): blocks, wake-ups, sleeps and presents of the guest threads for
    scripts/chain.py's critical path. kind: a wait that blocks begins / ends, a signal that can end one, a sleep begins /
-   ends, a present. lr 0: the current guest context's. */
-enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
+   ends, a present, the renderer's work begins / ends (key: MKWVK_SPAN_*, gpu/vk/vk_api.h). lr 0: the current guest
+   context's. */
+enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT,
+       HOS_CHAIN_ENTER, HOS_CHAIN_LEAVE };
 extern volatile int hos_chain_on;
 void hos_chain_note(int kind, uint64_t key, uint64_t lr);
 #define HOS_CHAIN(kind, key) do { if (__builtin_expect(hos_chain_on, 0)) hos_chain_note((kind), (key), 0); } while (0)

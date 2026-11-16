@@ -1929,6 +1929,160 @@ void copy_pairs(const CopyPair* pairs, int64_t n) {
     copy_split(w, n);
 }
 
+// (longshot) RX_VK_MARK_AUDIT=<n>, the write marks' content oracle: every n-th capture compares a window of the mirrored
+// ranges (RX_VK_MARK_AUDIT_MB, 64 MB; the next one along at each audit), copied at the audit before, with guest memory. A
+// page that changed though no capture took it since, its mark is not set now and no write-back since can have written it,
+// is a CPU write the marks missed: the mirror never got it. Logged at each audit with its address. A diagnostic: the copy
+// and the compare are the submitting thread's. (A store and its mark are two writes: a page the game writes at that very
+// moment can show once as missed)
+namespace {
+struct MarkAudit {
+    int every = 0;
+    uint64_t window = 0, cursor = 0, calls = 0;
+    uint64_t snap_done = 0;          // (the GPU's progress when the window was copied: a later write-back may change a page)
+    std::vector<uint32_t> pages;     // (the window, sorted)
+    std::vector<uint8_t> copy;       // (their bytes then)
+    std::vector<uint8_t> seen;       // (taken by a capture since)
+    std::vector<uint32_t> changed;   // (indexes into pages: changed, not yet explained)
+    int64_t audits = 0, compared = 0, missed = 0;
+    int64_t differed = 0, by_capture = 0, by_mark = 0, by_writeback = 0;   // (this audit's)
+};
+MarkAudit& mark_audit() {
+    static MarkAudit a = [] {
+        MarkAudit m;
+        const char* e = getenv("RX_VK_MARK_AUDIT");
+        m.every = e ? std::max(0, atoi(e)) : 0;
+        const char* w = getenv("RX_VK_MARK_AUDIT_MB");
+        m.window = (uint64_t)(w && atoi(w) > 0 ? atoi(w) : 64) << 20;
+        return m;
+    }();
+    return a;
+}
+int64_t mark_audit_index(const MarkAudit& a, uint32_t page) {
+    const auto it = std::lower_bound(a.pages.begin(), a.pages.end(), page);
+    return it != a.pages.end() && *it == page ? it - a.pages.begin() : -1;
+}
+/// (before the capture's collection) the window's pages that changed since they were copied
+void mark_audit_compare(MarkAudit& a) {
+    a.changed.clear();
+    uint8_t now[4096];
+    uint8_t* const base = (uint8_t*)host->guest_base();
+    for (size_t i = 0; i < a.pages.size(); i++) {
+        if (!guarded_copy(now, base + ((uint64_t)a.pages[i] << kPageShift), 4096)) continue;
+        a.compared++;
+        if (!std::memcmp(now, a.copy.data() + i * 4096, 4096)) continue;
+        a.differed++;
+        if (a.seen[i]) a.by_capture++;
+        else a.changed.push_back((uint32_t)i);
+    }
+}
+/// (after a capture's collection) its pages: taken since, or at an audit, marked now
+void mark_audit_collected(MarkAudit& a, const uint32_t* pages, int64_t n, bool audit) {
+    if (a.pages.empty() || n <= 0) return;
+    if (!audit) {
+        for (int64_t i = 0; i < n; i++) {
+            const int64_t k = mark_audit_index(a, pages[i]);
+            if (k >= 0) a.seen[(size_t)k] = 1;
+        }
+        return;
+    }
+    std::vector<uint32_t> left;
+    for (uint32_t i : a.changed) {
+        if (std::binary_search(pages, pages + n, a.pages[i])) a.by_mark++;
+        else left.push_back(i);
+    }
+    a.changed.swap(left);
+}
+/// (at an audit, after the collection) what is left unexplained, logged; then the next window copied
+void mark_audit_finish(MarkAudit& a, const std::vector<std::pair<uint64_t, uint64_t>>& ranges) {
+    std::string first;   // (the first few missed pages' addresses, and which capture list holds each)
+    int64_t now_missed = 0;
+    std::vector<uint32_t> missed;
+    {
+        std::lock_guard lk(wb_pages_mu);
+        for (uint32_t i : a.changed) {
+            if (wb_pages.get(a.pages[i]) > a.snap_done) {
+                a.by_writeback++;
+                continue;
+            }
+            now_missed++;
+            if (missed.size() < 4) missed.push_back(a.pages[i]);
+        }
+    }
+    if (!missed.empty()) {
+        std::lock_guard lk(cap_ranges_mu);
+        const auto in = [](const std::vector<std::pair<uint64_t, uint64_t>>& v, uint64_t g) {
+            for (const auto& r : v)
+                if (g >= r.first && g < r.second) return true;
+            return false;
+        };
+        for (const uint32_t p : missed) {
+            const uint64_t g = (uint64_t)p << kPageShift;
+            char at[64];
+            snprintf(at, sizeof at, " 0x%llx (%s)", (unsigned long long)g,
+                     in(cap_ranges, g) ? "mirrored pool" : in(tex_cap_ranges, g) ? "texture storage" : in(pool_cap_ranges, g) ? "small pool" : "none now");
+            first += at;
+        }
+        // (the first one's changed bytes: where, how many and what they are now, for what wrote them: a clear, a count, a copy)
+        uint8_t now[4096];
+        const int64_t k = mark_audit_index(a, missed[0]);
+        if (k >= 0 && guarded_copy(now, (uint8_t*)host->guest_base() + ((uint64_t)missed[0] << kPageShift), 4096)) {
+            const uint8_t* was = a.copy.data() + (size_t)k * 4096;
+            int lo = -1, hi = -1, nd = 0, zero = 0;
+            for (int b = 0; b < 4096; b++)
+                if (now[b] != was[b]) {
+                    if (lo < 0) lo = b;
+                    hi = b, nd++, zero += !now[b];
+                }
+            char d[96];
+            snprintf(d, sizeof d, "; its bytes changed: %d in [%#x, %#x], %d of them now 0", nd, lo, hi, zero);
+            first += d;
+        }
+    }
+    a.missed += now_missed;
+    a.audits++;
+    if (!a.pages.empty())
+        logf("vk: mark audit %lld: %zu pages, %lld changed since copied (%lld taken by a capture since, %lld marked now, %lld "
+             "written back by the GPU), %lld missed%s%s; in all %lld missed of %lld compared",
+             (long long)a.audits, a.pages.size(), (long long)a.differed, (long long)a.by_capture, (long long)a.by_mark,
+             (long long)a.by_writeback, (long long)now_missed, now_missed ? ":" : "", first.c_str(), (long long)a.missed,
+             (long long)a.compared);
+    a.differed = a.by_capture = a.by_mark = a.by_writeback = 0;
+    // (the next window: from the cursor on along the ranges, round to their start)
+    a.pages.clear(), a.changed.clear();
+    uint64_t span = 0;
+    for (const auto& r : ranges) span += r.second - r.first;
+    const uint64_t want = std::min(a.window, span) >> kPageShift;
+    if (!want) {
+        a.copy.clear(), a.seen.clear();
+        return;
+    }
+    size_t ri = 0;
+    while (ri < ranges.size() && ranges[ri].second <= a.cursor) ri++;
+    if (ri == ranges.size()) ri = 0, a.cursor = ranges[0].first;
+    uint64_t at = std::max(a.cursor, ranges[ri].first) >> kPageShift;
+    while (a.pages.size() < want) {
+        if (at >= ranges[ri].second >> kPageShift) {
+            ri = (ri + 1) % ranges.size();
+            at = ranges[ri].first >> kPageShift;
+            continue;
+        }
+        a.pages.push_back((uint32_t)at++);
+    }
+    a.cursor = (uint64_t)at << kPageShift;
+    std::sort(a.pages.begin(), a.pages.end());
+    a.pages.erase(std::unique(a.pages.begin(), a.pages.end()), a.pages.end());
+    a.copy.resize(a.pages.size() * 4096);
+    a.seen.assign(a.pages.size(), 0);
+    a.snap_done = vk_timeline_completed();
+    uint8_t* const base = (uint8_t*)host->guest_base();
+    size_t kept = 0;
+    for (size_t i = 0; i < a.pages.size(); i++)
+        if (guarded_copy(a.copy.data() + kept * 4096, base + ((uint64_t)a.pages[i] << kPageShift), 4096)) a.pages[kept++] = a.pages[i];
+    a.pages.resize(kept), a.copy.resize(kept * 4096), a.seen.resize(kept);
+}
+}   // namespace
+
 std::unique_ptr<Capture> capture_make();
 void shadow_free(Pool& p);
 void shadow_forget(Pool& p, uint64_t at, uint64_t len);   // (the write-back's diff, below: a range its shadow no longer knows)
@@ -1999,11 +2153,16 @@ std::unique_ptr<Capture> capture_make() {
         }
     }
     captures_seen.store(true, std::memory_order_relaxed);
+    MarkAudit& audit = mark_audit();
+    const bool auditing = audit.every && ++audit.calls % (uint64_t)audit.every == 0;
+    if (auditing) mark_audit_compare(audit);
     const auto t_lock = std::chrono::steady_clock::now();
     uint32_t* pages = nullptr;
     const int64_t n = capture_scan(mirrored, &pages);
     if (n > 0) early_check_cpu_pages(pages, n, false, 0);   // (RX_VK_LOG_EARLY_CHECK: the CPU's writes)
     const auto t_scan = std::chrono::steady_clock::now();
+    if (audit.every) mark_audit_collected(audit, pages, n, auditing);
+    if (auditing) mark_audit_finish(audit, mirrored);
     // (longshot) A page the CPU wrote that a submission still on the GPU writes back: the copy waits for that write-back.
     // OoT's exposure meter page is written by both: the GPU adds the frame's light into it and the CPU sets the sums back to
     // 0 and fills in the rest. The CPU runs a frame ahead, and a copy taken before the write-back had landed had the GPU's
@@ -3037,7 +3196,10 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
         // 35-45 fps instead of 55, issue 995)
         if (wait) {
             const auto tw = std::chrono::steady_clock::now();
-            vk_timeline_wait(wait);
+            {
+                ChainSpan span(MKWVK_SPAN_LATE_WAIT);
+                vk_timeline_wait(wait);
+            }
             st_tk_late += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
             st_late_wait_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tw).count(),
                                       std::memory_order_relaxed);   // (longshot: the frame trace's late_wait_ms)
@@ -6139,6 +6301,31 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
                  (long long)(st_sync_old_pages - l_old), (long long)(st_sync_live_pages - l_live), cap_bufs.size(),
                  (long long)st_sync_gpu_pages, (long long)st_sync_gpu_live, (long long)st_prot_kept.load());
             l_cap = st_sync_cap_pages, l_live = st_sync_live_pages, l_old = st_sync_old_pages;
+            {   // (the renderer's own memory, for a session's run: each should be flat once play has warmed it up)
+                size_t spares, stage_spare;
+                uint64_t spare_bytes;
+                {
+                    std::lock_guard fl(cap_free_mu);
+                    spares = cap_free.size(), spare_bytes = cap_free_bytes;
+                }
+                {
+                    std::lock_guard sl(stage_mu);
+                    stage_spare = stage_free_bytes;
+                }
+                uint64_t live_bytes = 0, ret_bytes = 0, ret_mirrors = 0, vram = 0, vram_budget = 0;
+                for (const auto& [lo, p] : imported) live_bytes += p.hi - p.lo;
+                for (const auto& nh : retired_pools) ret_bytes += nh.mapped().hi - nh.mapped().lo, ret_mirrors += nh.mapped().mirror != VK_NULL_HANDLE;
+                vram_usage(&vram, &vram_budget);
+                logf("vk: renderer memory (600 submits): captures %zu, %llu MB (spares %zu, %llu MB); staging spares %llu MB; mirrors %llu "
+                     "of %llu MB; imports %zu, %llu MB; retired pools %zu, %llu MB (%llu mirrors), %llu MB waiting to go back; shadows "
+                     "%llu MB, stamps %llu MB; VRAM %llu of %llu MB",
+                     cap_bufs.size(), (unsigned long long)(cap_bytes >> 20), spares, (unsigned long long)(spare_bytes >> 20),
+                     (unsigned long long)(stage_spare >> 20), (unsigned long long)(mirror_bytes >> 20),
+                     (unsigned long long)(mirror_budget() >> 20), imported.size(), (unsigned long long)(live_bytes >> 20),
+                     retired_pools.size(), (unsigned long long)(ret_bytes >> 20), (unsigned long long)ret_mirrors,
+                     (unsigned long long)(dead_import_bytes >> 20), (unsigned long long)(shadow_bytes >> 20),
+                     (unsigned long long)(stamp_bytes >> 20), (unsigned long long)(vram >> 20), (unsigned long long)(vram_budget >> 20));
+            }
             if (shadow_bytes || st_wbd_runs)
                 logf("vk: write-back diff (600 submits): %lld runs, %.1f MB compared; %lld pages read into the shadows; %llu MB of shadows; "
                      "pages the shadows knew that the CPU wrote: %lld in captures, %lld only in the collection, %lld only by the replay itself",

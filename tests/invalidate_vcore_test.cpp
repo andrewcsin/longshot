@@ -60,6 +60,7 @@ static void renderer(uint64_t gpu, uint64_t size) {
 }
 static void vulkan_invalidate(uint64_t gpu, uint64_t size) { vulkan_calls++; renderer(gpu, size); }
 static void wgr_nvn_invalidate(uint64_t gpu, uint64_t size) { fallback_calls++; renderer(gpu, size); }
+#define SPAN(what, call) do { (void)(what); call; } while (0)   // (host/rx_backend.c: HOS_CHAIN's span, off here)
 
 #include "actual_invalidate.inc"
 

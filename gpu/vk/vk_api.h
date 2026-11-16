@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 29
+#define MKWVK_API_VERSION 30
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
@@ -282,7 +282,24 @@ typedef struct MkwVkHost {
     int (*monitor_count)(void);
     int (*monitor_info)(int index, struct MkwVkMonitor *out);
     void (*monitor_select)(const char *id);
+    /* (version 30, longshot) HOS_CHAIN's spans (host/hos_chain.c, scripts/chain.py's ceiling report): the renderer's work
+       on the thread that calls it, enter 1 at its start and 0 at its end, what one of MKWVK_SPAN_*. *chain_on is nonzero
+       while a recording runs: read before each call, so a span costs one load when none does */
+    void (*chain_span)(int enter, int what);
+    const volatile int *chain_on;
 } MkwVkHost;
+
+/* (version 30) the spans' kinds: the host's around its calls into the renderer, the renderer's inside them */
+enum {
+    MKWVK_SPAN_SUBMIT = 1, MKWVK_SPAN_PRESENT, MKWVK_SPAN_GPU_WAIT, MKWVK_SPAN_TEXELS, MKWVK_SPAN_OTHER,
+    MKWVK_SPAN_WB_WAIT,        /* a CPU read's wait for the GPU's write-back of the pages (wait_writebacks_reading) */
+    MKWVK_SPAN_FINISH,         /* nvnQueueFinish */
+    MKWVK_SPAN_INVALIDATE,     /* a CPU-cached range invalidated: its write-backs waited for */
+    MKWVK_SPAN_MEMORY = 16,    /* a submission's memory work: the pools' refresh, the capture, the writes collected */
+    MKWVK_SPAN_LATE_WAIT,      /* the capture's wait for a write-back still on the GPU (take_capture) */
+    MKWVK_SPAN_SLOT_WAIT,      /* a recording slot's wait for the GPU (begin_recording: the GPU behind) */
+    MKWVK_SPAN_PRESENT_WAIT,   /* vkQueuePresentKHR */
+};
 
 /* One completed temporal-upscale sample; all zero while inactive. */
 typedef struct MkwVkJitter {

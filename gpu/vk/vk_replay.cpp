@@ -184,6 +184,7 @@ int recording_index = 0;
 void recording_wait(Recording& r) {
     if (!r.submitted) return;
     FpsRtWait rt_wait(fps_stats::kRtGpu);   // (the FPS counter's render lane)
+    ChainSpan span(MKWVK_SPAN_SLOT_WAIT);
     if (r.batch) {
         {
             std::lock_guard lk(dev.present_mu);
@@ -2582,6 +2583,7 @@ struct SlowWatch {
 /// (replay_mu held). In the order of the submits: one behind its queue's stopped one (submit_job) has it done as it comes.
 void submit_memory_work(uint64_t value) {
     PROF(PROF_MEMSYNC);
+    ChainSpan span(MKWVK_SPAN_MEMORY);
     const auto m0 = std::chrono::steady_clock::now();
     memory_sync();
     const auto m1a = std::chrono::steady_clock::now();
@@ -5899,8 +5901,10 @@ static bool present_out(uint32_t index, std::unique_lock<std::mutex>& qk) {
     if (dev.present_queue_supported) {
         qk.unlock();
         std::lock_guard pq(dev.present_queue_mu);
+        ChainSpan span(MKWVK_SPAN_PRESENT_WAIT);
         res = vkQueuePresentKHR(dev.present_queue, &pi);
     } else {
+        ChainSpan span(MKWVK_SPAN_PRESENT_WAIT);
         res = vkQueuePresentKHR(dev.queue, &pi);
     }
     if (present_t0) {

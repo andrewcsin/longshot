@@ -228,6 +228,10 @@ static void host_slept_ns(int64_t out[2]) {
     out[0] = __atomic_load_n(&hos_poll_slept_ns, __ATOMIC_RELAXED);
     out[1] = hos_slept_ns[1] + __atomic_load_n(&hos_acquire_slept_ns, __ATOMIC_RELAXED);
 }
+static void host_chain_span(int enter, int what) {
+    if (hos_chain_on) hos_chain_note(enter ? HOS_CHAIN_ENTER : HOS_CHAIN_LEAVE, (uint64_t)what, 0);
+}
+#define SPAN(what, call) do { HOS_CHAIN(HOS_CHAIN_ENTER, (what)); call; HOS_CHAIN(HOS_CHAIN_LEAVE, (what)); } while (0)
 
 /* (longshot) typed text for the Insert menu's text fields (MkwVkHost.take_text): the window's thread puts each character and
    editing key in (host/display.c WM_CHAR and WM_KEYDOWN, host/posix/display_sdl.c SDL's text input and key events), the menu
@@ -286,6 +290,7 @@ static const MkwVkHost vk_host = {
     hos_audio_output_count, hos_audio_output_info, hos_audio_output_select, hos_audio_output_state,
     hos_mic_test, hos_perf_info, host_main_thread_times, host_out_of_memory,
     hos_monitor_count, hos_monitor_info, hos_monitor_select,
+    host_chain_span, &hos_chain_on,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
@@ -431,9 +436,11 @@ const char *rx_describe(void) { return vk ? vk->describe() : wgr_describe(); }
 void rx_stats(int64_t *draws, int64_t *skipped, int64_t *pipelines) {
     vk ? vk->stats(draws, skipped, pipelines) : wgr_stats(draws, skipped, pipelines);
 }
-void rx_nvn_submit(const uint64_t *handles, int n) { vk ? vk->nvn_submit(handles, n) : wgr_nvn_submit(handles, n); }
+void rx_nvn_submit(const uint64_t *handles, int n) {
+    SPAN(MKWVK_SPAN_SUBMIT, vk ? vk->nvn_submit(handles, n) : wgr_nvn_submit(handles, n));
+}
 void rx_nvn_submit_q(const uint64_t *handles, int n, uint64_t queue) {
-    if (vk && vk->nvn_submit_q) vk->nvn_submit_q(handles, n, queue);
+    if (vk && vk->nvn_submit_q) SPAN(MKWVK_SPAN_SUBMIT, vk->nvn_submit_q(handles, n, queue));
     else rx_nvn_submit(handles, n);
 }
 uint64_t rx_nvn_fence(void) { return vk ? vk->nvn_fence() : wgr_nvn_fence(); }
@@ -441,17 +448,19 @@ uint64_t rx_nvn_fence_q(uint64_t queue) { return vk && vk->nvn_fence_q ? vk->nvn
 uint64_t rx_nvn_pushed(void) { return vk ? vk->nvn_pushed() : wgr_nvn_pushed(); }
 uint64_t rx_nvn_replayed(void) { return vk ? vk->nvn_replayed() : wgr_nvn_replayed(); }
 int rx_nvn_wait(uint64_t fence, uint64_t timeout_ns) {
-    return vk ? vk->nvn_wait(fence, timeout_ns) : wgr_nvn_wait(fence, timeout_ns);
+    int r;
+    SPAN(MKWVK_SPAN_GPU_WAIT, r = vk ? vk->nvn_wait(fence, timeout_ns) : wgr_nvn_wait(fence, timeout_ns));
+    return r;
 }
 void rx_wait_writebacks_reading(const void *p, uint64_t n) {
-    vk ? vk->wait_writebacks_reading(p, n) : wgr_wait_writebacks_reading(p, n);
+    SPAN(MKWVK_SPAN_WB_WAIT, vk ? vk->wait_writebacks_reading(p, n) : wgr_wait_writebacks_reading(p, n));
 }
-void rx_nvn_finish(void) { vk ? vk->nvn_finish() : wgr_nvn_finish(); }
+void rx_nvn_finish(void) { SPAN(MKWVK_SPAN_FINISH, vk ? vk->nvn_finish() : wgr_nvn_finish()); }
 static volatile LONG presents;   /* (the frames shown, for the camera jitter below) */
 void rx_nvn_present(const nvn_tex *t, const int crop[4]) {
     InterlockedIncrement(&presents);
     hos_slow_frame_present();   /* (HOS_SLOW_FRAMES: a late frame's samples written out, host/slow_frames.c) */
-    vk ? vk->nvn_present(t, crop) : wgr_nvn_present(t, crop);
+    SPAN(MKWVK_SPAN_PRESENT, vk ? vk->nvn_present(t, crop) : wgr_nvn_present(t, crop));
 }
 /* (longshot, nx2/oot_jitter.py) the temporal upscaler's camera jitter (NVIDIA DLSS, AMD FSR 4: gpu/vk/vk_temporal.cpp): this frame's sub-pixel offset of the scene's projection, in clip
    space (what P[0][2] and P[1][2] get), into out, for the projection matrix at guest address projection (row major, as the
@@ -543,7 +552,8 @@ void rx_nvn_program_created(const nvn_prog *p) {
 }
 void rx_nvn_read_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst,
                         size_t row, size_t img) {
-    vk ? vk->nvn_read_texels(t, level, layer0, r, dst, row, img) : wgr_nvn_read_texels(t, level, layer0, r, dst, row, img);
+    SPAN(MKWVK_SPAN_TEXELS, vk ? vk->nvn_read_texels(t, level, layer0, r, dst, row, img)
+                               : wgr_nvn_read_texels(t, level, layer0, r, dst, row, img));
 }
 void rx_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src,
                          size_t row, size_t img) {
@@ -565,13 +575,13 @@ void rx_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, cons
             }
         }
     }
-    vk ? vk->nvn_write_texels(t, level, layer0, r, src, row, img)
-       : wgr_nvn_write_texels(t, level, layer0, r, src, row, img);
+    SPAN(MKWVK_SPAN_TEXELS, vk ? vk->nvn_write_texels(t, level, layer0, r, src, row, img)
+                               : wgr_nvn_write_texels(t, level, layer0, r, src, row, img));
 }
 void rx_nvn_invalidate(uint64_t gpu, uint64_t size) {
     /* The callback can wait for replay or GPU write-back: let another guest thread use this core meanwhile. */
     const int away = hos_vcore_away();
-    vk ? vk->nvn_invalidate(gpu, size) : wgr_nvn_invalidate(gpu, size);
+    SPAN(MKWVK_SPAN_INVALIDATE, vk ? vk->nvn_invalidate(gpu, size) : wgr_nvn_invalidate(gpu, size));
     if (away) hos_vcore_back();
 }
 int rx_guest_imported(uint64_t lo, uint64_t hi) {

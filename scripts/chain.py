@@ -1,6 +1,6 @@
 """The frame's critical path from a HOS_CHAIN recording (host/hos_chain.c): each frame walked back from its present.
 
-    python -I scripts/chain.py <chain file> [<HOS_SAMPLE_ALL file of the same run>] [top]
+    python -I scripts/chain.py <chain file> [<HOS_SAMPLE_ALL file of the same run>] [--log <longshot_log.txt>] [top]
 
 From a frame's present, back to the present before it: the presenting thread ran until then; before that it was
 blocked in a wait (or asleep); the signal that ended the wait came from another thread, which ran until it sent it;
@@ -11,13 +11,26 @@ wait whose ending signal was not recorded (a timeout, or an object this layer do
 Prints, a frame on average: the path's time by thread and kind; the hand-offs on it (waiter and where it waited, who
 signaled and from where); with samples (HOS_SAMPLE_ALL, same run: its "# t0_ns" line puts them on this clock;
 RX_MAPS=<game folder>/bin names the frames as for scripts/crit.py), the functions running on the path.
+
+The ceiling: a frame can take no less than the larger of the GPU's time and the game's own work on the path. The renderer's
+spans (MKWVK_SPAN_*, gpu/vk/vk_api.h: the host's around its calls into the renderer, the renderer's inside them) split a
+thread's running time on the path into the game's and the renderer's: the replay, the submits' memory work, the present,
+and the renderer's waits for the GPU. With --log (the same run's longshot_log.txt) the GPU's time a frame comes from its
+"vk: GPU time" lines while the recording ran, and the report ends with the frame time over that ceiling (1.0: the game's
+or the GPU's own limit, nothing of the port's above it).
 """
-import bisect, collections, os, struct, sys
+import bisect, collections, os, re, struct, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import samples  # noqa: E402
 
-WAIT, WOKE, SIGNAL, SLEEP, AWAKE, PRESENT = 1, 2, 3, 4, 5, 6
+WAIT, WOKE, SIGNAL, SLEEP, AWAKE, PRESENT, ENTER, LEAVE = 1, 2, 3, 4, 5, 6, 7, 8
+# (MKWVK_SPAN_*, gpu/vk/vk_api.h) the renderer's spans: their names, and those that are waits for the GPU
+SPANS = {1: "the replay (in a submit)", 2: "the present's own work", 3: "a fence's wait for the GPU", 4: "texel copies",
+         5: "other renderer calls", 6: "a CPU read's wait for a write-back", 7: "nvnQueueFinish",
+         8: "an invalidate's wait for write-backs", 16: "a submit's memory work", 17: "the capture's wait for a write-back",
+         18: "a recording slot's wait (the GPU behind)", 19: "vkQueuePresentKHR"}
+GPU_WAITS = {3, 6, 7, 8, 17, 18, 19}
 REC = struct.Struct("<qQQHB5x")
 
 
@@ -86,6 +99,68 @@ class Blocks(dict):
     def __init__(self, d):
         super().__init__(d)
         self.ends = {k: [b[0] for b in v] for k, v in d.items()}
+
+
+def spans(recs):
+    """per thread: the renderer's spans as segments (begin, end, the innermost span's kind), sorted and not overlapping.
+    A span open when the recording began (its end only) or still open at its end (its start only) is left out"""
+    out = collections.defaultdict(list)
+    stack = collections.defaultdict(list)   # thread -> [(what, since)]
+    for t, key, lr, th, kind in recs:
+        if kind not in (ENTER, LEAVE):
+            continue
+        st = stack[th]
+        if kind == ENTER:
+            if st and t > st[-1][1]:
+                out[th].append((st[-1][1], t, st[-1][0]))
+            st.append((key, t))
+        else:
+            if not st or st[-1][0] != key:   # (its enter came before the recording: what was open on it goes too)
+                st.clear()
+                continue
+            what, since = st.pop()
+            if t > since:
+                out[th].append((since, t, what))
+            if st:
+                st[-1] = (st[-1][0], t)   # (the outer one goes on from here)
+    for th in out:
+        out[th].sort()
+    return {th: ([s[0] for s in v], v) for th, v in out.items()}
+
+
+def split_running(segs, sp):
+    """the path's running segments (thread, start, end) split by the renderer's spans: ns by (thread, span kind), 0 the
+    game's own work (outside every span)"""
+    by = collections.Counter()
+    for th, a, b in segs:
+        starts, v = sp.get(th, ((), ()))
+        i = max(0, bisect.bisect_right(starts, a) - 1)
+        inside = 0
+        while i < len(v) and v[i][0] < b:
+            s, e, what = v[i]
+            o = min(b, e) - max(a, s)
+            if o > 0:
+                by[(th, what)] += o
+                inside += o
+            i += 1
+        by[(th, 0)] += (b - a) - inside
+    return by
+
+
+def gpu_ms(log):
+    """the GPU's time a frame from the log's "vk: GPU time" lines (one every 120 presents) while the chain recorded: their
+    mean, and how many; those after the recording's start when none ended inside it"""
+    inside, after, state = [], [], 0
+    for line in open(log, encoding="utf-8", errors="replace"):
+        if "chain: recording" in line:
+            state = 1
+        elif "chain: " in line and " records of " in line:
+            state = 2
+        m = re.search(r"vk: GPU time ([0-9.]+) ms a frame", line)
+        if m:
+            (inside if state == 1 else after if state == 2 else []).append(float(m.group(1)))
+    got = inside or after[:1]
+    return (sum(got) / len(got), len(got)) if got else (None, 0)
 
 
 def walk(th, t, bound, blocks, signals, out):
@@ -264,10 +339,64 @@ def samples_on_path(path, names, segs, top):
         print("    %5.1f%%  %s" % (100.0 * c / n, k))
 
 
+def ceiling(acc, sp, frames, frame_ms, nm, log):
+    """the frame's path split into the game's own work and the port's, against the GPU's time: the ceiling report"""
+    run = split_running(acc.segs, sp)
+    per = lambda ns: ns / 1e6 / max(1, frames)
+    game = sum(ns for (th, what), ns in run.items() if what == 0)
+    rcpu = sum(ns for (th, what), ns in run.items() if what and what not in GPU_WAITS)
+    rgpu = sum(ns for (th, what), ns in run.items() if what in GPU_WAITS)
+    other = collections.Counter()
+    for (th, kind), ns in acc.by.items():
+        if kind != "running":
+            other[kind] += ns
+    print("-- the ceiling: the path, a frame (ms), the game's own work against the port's")
+    print("  %7.3f  the game's own work (its threads running outside the renderer)" % per(game))
+    print("  %7.3f  the renderer's work on the path" % per(rcpu))
+    print("  %7.3f  the renderer's waits for the GPU on the path" % per(rgpu))
+    for kind, ns in other.most_common():
+        print("  %7.3f  %s" % (per(ns), kind))
+    print("  by the renderer's spans:")
+    kinds = collections.Counter()
+    for (th, what), ns in run.items():
+        if what:
+            kinds[what] += ns
+    for what, ns in kinds.most_common():
+        print("  %7.3f  %s%s" % (per(ns), SPANS.get(what, "span %d" % what), " (a GPU wait)" if what in GPU_WAITS else ""))
+    print("  the renderer's spans by thread:")
+    for (th, what), ns in sorted(run.items(), key=lambda kv: -kv[1]):
+        if what and ns / max(1, frames) >= 1000:
+            print("  %7.3f  %-28s %s" % (per(ns), nm(th), SPANS.get(what, "span %d" % what)))
+    print("  the game's own work by thread (a job worker here is work the frame waited for):")
+    for (th, what), ns in sorted(run.items(), key=lambda kv: -kv[1]):
+        if what == 0 and ns / max(1, frames) >= 1000:
+            print("  %7.3f  %s" % (per(ns), nm(th)))
+    g, n = gpu_ms(log) if log else (None, 0)
+    own = per(game)
+    print("-- the ceiling report")
+    print("  frame %.2f ms; the game's own path %.2f ms; the renderer on the path %.2f ms (%.2f of it waiting for the GPU)"
+          % (frame_ms, own, per(rcpu + rgpu), per(rgpu)))
+    if g is None:
+        print("  (no GPU time: --log <longshot_log.txt of the same run> gives it, from its \"vk: GPU time\" lines)")
+        return
+    ceil = max(g, own)
+    print("  GPU %.2f ms a frame (%d log line%s); the ceiling %.2f ms (%s): frame time over ceiling %.2f"
+          % (g, n, "" if n == 1 else "s", ceil, "the GPU" if g >= own else "the game", frame_ms / ceil if ceil else 0))
+    print("  | frame ms | GPU ms | game's own path ms | renderer on the path ms | ceiling ms | frame / ceiling |")
+    print("  | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f |" % (frame_ms, g, own, per(rcpu + rgpu), ceil,
+                                                        frame_ms / ceil if ceil else 0))
+
+
 def main():
-    path = sys.argv[1]
-    spath = sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].isdigit() else None
-    top = int(sys.argv[-1]) if sys.argv[-1].isdigit() else 20
+    args = sys.argv[1:]
+    log = None
+    if "--log" in args:
+        i = args.index("--log")
+        log = args[i + 1]
+        del args[i:i + 2]
+    path = args[0]
+    spath = args[1] if len(args) > 1 and not args[1].isdigit() else None
+    top = int(args[-1]) if args[-1].isdigit() else 20
     names, recs = load(path)
     blocks, signals, presents = build(recs)
     if not presents:
@@ -309,6 +438,7 @@ def main():
     print("-- sleeps and unexplained blocks on the path (ms a frame)")
     for (th, kind, lr), ns in acc.waitat.most_common(top):
         print("  %7.3f  %-28s %s (lr %#x)" % (ns / 1e6 / frames, nm(th), kind, lr))
+    ceiling(acc, spans(recs), frames, span / 1e6 / max(1, frames), nm, log)
     if spath:
         samples_on_path(spath, names, acc.segs, top)
 

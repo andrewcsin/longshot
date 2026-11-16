@@ -37,6 +37,7 @@ static const char *device_override;
 static char requested_output[HOS_OUTPUT_ID_CAP];
 static unsigned requested_generation = 1;
 static int named_device = 1, route_state;
+static int fail_named_open;
 static const char *test_getenv(const char *name) { return !strcmp(name, "HOS_AUDIO_DEVICE") ? device_override : NULL; }
 void hos_audio_output_preference(char *id, int capacity, unsigned *generation) {
     if (*generation != requested_generation) {
@@ -67,9 +68,10 @@ static MMRESULT test_open(HWAVEOUT *out, unsigned device, const WAVEFORMATEX *f,
     CHECK(f->nBlockAlign == 2 * f->nChannels && f->nAvgBytesPerSec == 48000 * f->nBlockAlign);
     last_channels = f->nChannels;
     open_calls++;
+    if (fail_named_open && device == (unsigned)named_device) return 7;
     if (opens_fail) return 6;   /* (MMSYSERR_NODRIVER: the audio service down) */
     if (fail_open || (fail_open6 && f->nChannels == 6)) return 7;   /* (MMSYSERR_NOMEM; a device without 5.1: 32) */
-    *out = (void *)(uintptr_t)1;
+    *out = (void *)(uintptr_t)(device == WAVE_MAPPER ? 1 : device + 2);
     return 0;
 }
 static MMRESULT test_prepare(HWAVEOUT out, WAVEHDR *h, unsigned size) {
@@ -87,7 +89,7 @@ static MMRESULT test_write(HWAVEOUT out, WAVEHDR *h, unsigned size) {
     write_calls++;
     if (gone_write_at && write_calls == gone_write_at) return 6;   /* (MMSYSERR_NODRIVER) */
     if (!(h->dwFlags & WHDR_PREPARED)) return 34; /* WAVERR_UNPREPARED: no completion follows. */
-    if (fail_write && write_calls == 1) return 7; /* MMSYSERR_NOMEM: no buffer was queued. */
+    if (fail_write && (fail_write < 0 || write_calls == 1)) return 7; /* MMSYSERR_NOMEM: no buffer was queued. */
     queued[i] = 1;
     h->dwFlags = (h->dwFlags & ~WHDR_DONE) | WHDR_INQUEUE;
     accepted++;
@@ -171,7 +173,99 @@ int main(int argc, char **argv) {
     fail_open6 = !strcmp(scenario, "fallback") || !strcmp(scenario, "upmix");
     opens_fail = !strcmp(scenario, "retry") || !strcmp(scenario, "same-layout-retry");
     output_open();
-    if (!strcmp(scenario, "selection")) {
+    if (!strcmp(scenario, "named-stall-budget") || !strcmp(scenario, "named-backoff")) {
+        strcpy(requested_output, "named-endpoint"), requested_generation++;
+        output_route_update();
+        uint64_t previous_wait = 0;
+        for (int attempt = 0; attempt < 10; attempt++) {
+            CHECK(out_named_active && wout);
+            frames(NBLOCKS * 2, 0); /* Open succeeds, but no queued block ever completes. */
+            now_ms += 1;
+            frames(1, 0);
+            now_ms += 1501;
+            frames(1, 0);
+            printf("OBSERVE %s: named stall %d, named=%d fallback=%d reopens=%d\n",
+                   scenario, attempt + 1, out_named_active, !!(route_state & HOS_OUTPUT_FALLBACK), out_reopens);
+            fflush(stdout);
+            CHECK(wout && !out_named_active && (route_state & HOS_OUTPUT_FALLBACK));
+            const uint64_t delay = out_named_retry_at - now_ms;
+            if (!strcmp(scenario, "named-backoff")) {
+                CHECK(delay >= previous_wait);
+                CHECK(attempt == 0 || delay > previous_wait || delay == 60000);
+                previous_wait = delay;
+            }
+            const int before = accepted;
+            frames(4, 1);
+            CHECK(accepted == before + 2); /* Fallback still plays after more than six named stalls. */
+            now_ms = out_named_retry_at;
+            output_route_update();
+        }
+    } else if (!strcmp(scenario, "named-open-failure")) {
+        fail_named_open = 1;
+        strcpy(requested_output, "named-endpoint"), requested_generation++;
+        output_route_update();
+        CHECK(wout && !out_named_active && (route_state & HOS_OUTPUT_FALLBACK));
+        frames(4, 1);
+        for (int attempt = 0; attempt < 8; attempt++) {
+            complete_all();
+            if (fill_frames) frames(1, 1);
+            frames(3, 0); /* A queued fallback block plus a partially mixed one. */
+            const int closes = close_calls, resets = reset_calls, fill = fill_frames, calls = open_calls;
+            int queued_before[10]; memcpy(queued_before, queued, sizeof queued);
+            HWAVEOUT fallback = wout;
+            now_ms = out_named_retry_at;
+            output_route_update();
+            CHECK(open_calls > calls); /* Actually attempted the resolvable named endpoint. */
+            CHECK(wout == fallback && close_calls == closes && reset_calls == resets && fill_frames == fill);
+            CHECK(!memcmp(queued_before, queued, sizeof queued));
+            frames(3, 1);
+        }
+        fail_named_open = 0;
+        speakers = 6;
+        now_ms = out_named_retry_at;
+        output_route_update(); /* A successful probe switches layout before the next mix. */
+        CHECK(out_named_active && out_channels == 6 && !route_state && fill_frames == 0);
+        mixed_frame(out_channels);
+        CHECK(fill_frames == 1 && !blocks_hold(7777));
+    } else if (!strcmp(scenario, "named-retry-stereo")) {
+        fail_named_open = 1, speakers = 6;
+        strcpy(requested_output, "named-endpoint"), requested_generation++;
+        output_route_update();
+        CHECK(!out_named_active && out_channels == 6);
+        fail_named_open = 0, fail_open6 = 1;
+        now_ms = out_named_retry_at;
+        output_route_update();
+        CHECK(out_named_active && out_channels == 2 && last_channels == 2 && last_device == (unsigned)named_device);
+        mixed_frame(out_channels);
+        CHECK(fill_frames == 1 && !blocks_hold(7777));
+    } else if (!strcmp(scenario, "named-write-failure")) {
+        strcpy(requested_output, "named-endpoint"), requested_generation++;
+        output_route_update();
+        CHECK(out_named_active);
+        out_named_retry_wait = 60000;
+        fail_write = -1;
+        frames(6200, 1);
+        CHECK(accepted == 0 && unprepare_calls > 3000);
+        CHECK(out_named_retry_wait == 60000); /* Reusing a never-queued header is not consumed audio. */
+    } else if (!strcmp(scenario, "named-healthy-reset")) {
+        fail_named_open = 1;
+        strcpy(requested_output, "named-endpoint"), requested_generation++;
+        output_route_update();
+        CHECK(out_named_retry_wait > 3000);
+        /* Even a long-lived healthy fallback must retain the named endpoint's backoff. */
+        frames(6200, 1);
+        CHECK(out_named_retry_wait > 3000);
+        fail_named_open = 0;
+        now_ms = out_named_retry_at;
+        output_route_update();
+        CHECK(out_named_active && out_named_retry_wait > 3000);
+        now_ms += 60000;
+        frames(NBLOCKS * 2, 0); /* Elapsed time and queued writes are not proof of consumption. */
+        CHECK(out_named_retry_wait > 3000);
+        complete_all();
+        frames(6200, 1); /* More than 30 seconds of completed 10 ms blocks. */
+        CHECK(out_named_retry_wait == 3000);
+    } else if (!strcmp(scenario, "selection")) {
         CHECK(last_device == WAVE_MAPPER);
         strcpy(requested_output, "named-endpoint"), requested_generation++;
         output_route_update();

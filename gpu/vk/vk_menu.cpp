@@ -4352,7 +4352,7 @@ static std::string hardware_gpu_name(std::string t) {
 /// 4 s, a thin line over a soft fill, one column a frame span with its slowest frame (a stutter never falls between two), a
 /// faint dashed line at the cap's frame time, red ticks over frames past twice it; the Breakdown, where the time goes
 /// stacked in the graph's columns, its legend with the values, the GPU's time and the stutters' causes (their columns get a
-/// red tick too). Dev adds the version, the CPU, GPU and driver under the frame time, and the renderer's own numbers.
+/// red tick too). Dev adds the renderer's own numbers, and at the foot the version, the CPU, GPU and driver.
 /// The FPS counter's scale (pixels per point): the menu's with Auto; else a fixed one, Small, Medium and Large the counter's
 /// size in a 720p, 1080p and 1440p window at the Medium menu size, at most what Auto gives at the Large menu size
 float fps_scale(const ui::Ctx& c) {
@@ -4380,11 +4380,13 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     const float row = 17 * s, gh = 50 * s, lh = 16 * s;
     float h = 32 * s + (fps_sub[0] ? row : 0);
     if (level >= fs::kFrameTime && fps_ms_text[0]) h += row;
-    if (level >= fs::kDev) h += 4 * lh;
     if (level >= fs::kGraph) h += 8 * s + gh + 4 * s;
     const bool rt_lane = fps_render_thread_on();   // (no render thread, threaded rendering off: no lane, no legend section)
     if (level >= fs::kBreakdown) h += (rt_lane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;   // (the render lane, the legend's rows)
     if (level >= fs::kDev) h += 6 * s + fs::kDevLines * lh;
+    // (the footer, under everything: the version, and at Dev the CPU, the GPU and its driver: what the counter ran on)
+    const int foot = level >= fs::kDev ? 4 : opts.fps_version_always ? 1 : 0;
+    if (foot) h += 6 * s + foot * lh;
     const float edge = left ? c.safe : c.w - c.safe;
     const float top = bottom ? c.h - c.safe - h : under_banner && !tune_mode && page != 5 && !beside ? banner_h(c) + 10 * s : c.safe;
     // (x for a width at the column's edge)
@@ -4429,8 +4431,8 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         tab.draw(c.d, x + mw + gap, y, soft, fps_low_text, s);
         y += row;
     }
-    if (level >= fs::kDev) {   // (Dev: the version, as the banner says it, the CPU, the GPU, its driver. A line too long for the
-        // column's width loses its end)
+    if (foot) {   // (the footer, at the column's foot: the version, as the banner says it; at Dev the CPU, the GPU, its driver. A line
+        // too long for the column's width loses its end)
         static std::string cpu, gpu, drv, fit[4];
         static const std::string ver = std::string("Longshot ") + version_text(LONGSHOT_VERSION);
         static float fit_w = 0;
@@ -4451,7 +4453,8 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
             fit[2] = shorten(gpu.empty() ? "-" : gpu, gw);
             fit[3] = shorten(drv.empty() ? "-" : drv, gw);
         }
-        for (const std::string& t : fit) lab.draw(c.d, at(lab.width(t.c_str())), y + 1 * s, soft, t.c_str(), s), y += lh;
+        float fy = top + h - foot * lh;
+        for (int i = 0; i < foot; i++) lab.draw(c.d, at(lab.width(fit[i].c_str())), fy + 1 * s, soft, fit[i].c_str(), s), fy += lh;
     }
     if (level < fs::kGraph) return;
     // (the graph)

@@ -82,14 +82,14 @@ bool forced = false;              // (dlss_fg_forced: RX_VK_DLSS_FG=1)
 FgMaker maker = FgMaker::None;    // (who made the last frames: vk_framegen.cpp framegen_maker)
 int skip_now = FG_SKIP_NONE;      // (why DLSS-G did not make the last set: dlss_fg_skip)
 bool temporal_on = true;          // (vk_temporal.cpp temporal_wanted: a temporal Upscaler runs)
-bool temporal_gone = false;       // (vk_temporal.cpp temporal_failed: that Upscaler failed for good)
+bool scene_now = false;           // (vk_temporal.cpp temporal_scene_now: the game asked for its gameplay upscale just now)
 std::atomic<int> fg_skip{FG_SKIP_NONE};
 int dlss_fg_unavailable() { return unavailable; }
 DlssWhy dlss_why() { return why_dlss; }
 bool dlss_fg_forced() { return forced; }
 FgMaker framegen_maker() { return maker; }
 bool temporal_wanted() { return temporal_on; }
-bool temporal_failed() { return temporal_gone; }
+bool temporal_scene_now() { return scene_now; }
 int dlss_fg_skip(unsigned* most) {
     if (most) *most = 1;
     return skip_now;
@@ -216,21 +216,21 @@ int main() {
             }
     // (the sets are the game's alone: at DLSS FG, on a temporal Upscaler, for a set without its picture)
     reset_run();
-    struct Hold { int by; bool temporal; bool failed; int skip; bool held; } holds[] = {
-        {0, true, false, FG_SKIP_INPUTS, true},      // (the game's own menus)
+    struct Hold { int by; bool temporal; bool scene; int skip; bool held; } holds[] = {
+        {0, true, false, FG_SKIP_INPUTS, true},      // (the game's own menus: no 3D scene asked for)
         {0, false, false, FG_SKIP_INPUTS, false},    // (the game's own upscaler or Off: the built-in one, as before)
-        {0, true, true, FG_SKIP_INPUTS, false},      // (the Upscaler failed for good: no inputs in play, the built-in one)
+        {0, true, true, FG_SKIP_INPUTS, false},      // (in play, the Upscaler drew nothing: failed, refused; the built-in one)
         {1, true, false, FG_SKIP_INPUTS, false},     // (Built-in FG chosen)
-        {0, true, false, FG_SKIP_TOO_MANY, false},   // (in play, more frames than its runtime makes: the built-in one)
+        {0, true, false, FG_SKIP_TOO_MANY, false},   // (more frames than its runtime makes: the built-in one)
         {0, true, false, FG_SKIP_REFUSED, false},
         {0, true, false, FG_SKIP_DEVICE, false},
         {0, true, false, FG_SKIP_NONE, false},
     };
     for (const Hold& h : holds) {
-        opts.framegen_by = h.by, temporal_on = h.temporal, temporal_gone = h.failed, fg_skip = h.skip;
+        opts.framegen_by = h.by, temporal_on = h.temporal, scene_now = h.scene, fg_skip = h.skip;
         CHECK(dlss_fg_holds() == h.held, "dlss_fg_holds: the game's frames alone in the wrong case");
     }
-    temporal_gone = false;
+    scene_now = false;
     if (failures) return 1;
     std::puts("PASS: Frame generation by: DLSS FG or Built-in FG, an old Auto as the default, DLSS FG paused in the "
               "game's menus, why when not DLSS FG");

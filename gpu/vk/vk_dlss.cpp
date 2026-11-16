@@ -846,9 +846,10 @@ bool dlss_fg_forced() {
 
 bool dlss_fg_holds() {
     // (fg_skip is this set's reason: dlss_fg_frames sets it at each set it does not make, but one with nothing to blend from,
-    // which framegen_record makes no frames for anyway. FG_SKIP_INPUTS comes after NGX's yes and the runtime's most. An
-    // Upscaler that failed for good (temporal_failed) gives no inputs in play either: the built-in one there, as before)
-    return fg_asked() && temporal_wanted() && !temporal_failed() &&
+    // which framegen_record makes no frames for anyway. FG_SKIP_INPUTS comes after NGX's yes and the runtime's most. Only
+    // where the game draws no 3D scene (temporal_scene_now): an Upscaler that gives no inputs in play (failed, refused, not
+    // this frame) leaves those sets to the built-in one, as before)
+    return fg_asked() && temporal_wanted() && !temporal_scene_now() &&
            fg_skip.load(std::memory_order_relaxed) == FG_SKIP_INPUTS;
 }
 

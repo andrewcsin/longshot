@@ -3330,7 +3330,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
             hrec::place(static_cast<uint32_t>(instances.size() - 1),
                         {n.tex_uv, n.g.ibuf, n.g.count, n.g.base_vertex, n.g.itype, n.skinned ? hrec::kSkinned : n.terrain ? hrec::kTerrain : hrec::kStatic,
-                         n.c.format && n.c.format != kHoles ? n.c.m : nullptr, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g)), n.program, GeoHash{}(n.g)});
+                         n.c.format && n.c.format != kHoles && !n.skinned ? n.c.m : nullptr, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g)), n.program, GeoHash{}(n.g)});
         if (S.log_frame)   // (a logged frame: every instance, to see what stays out of view)
             logf("vk: rt scene placed: prog %016llx %u idx mask %#x %s%s%s%s%s kept %u at %.2f %.2f %.2f geo %016llx vb %llx ib %llx bv %d rot %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f",
                  (unsigned long long)n.program, n.g.count, in.mask, n.skinned ? "skinned " : "", n.terrain ? "terrain " : "",

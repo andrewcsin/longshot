@@ -95,8 +95,8 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="overlay-panel-") as tmp:
         exe = Path(tmp) / "overlay-panel"
-        subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", str(ROOT / "tests" / "test_overlay_panel.cpp"),
-                        "-o", str(exe), "-pthread"], check=True)
+        subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
+                        str(ROOT / "tests" / "test_overlay_panel.cpp"), "-o", str(exe), "-pthread"], check=True)
         subprocess.run([str(exe)], check=True)
     print("PASS: the overlay panel: its text, its place beside the FPS counter at every level, corner and size, and its wiring")
 

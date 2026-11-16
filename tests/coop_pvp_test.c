@@ -146,6 +146,7 @@ static void tune_tests(void) {
     CoopPvpTune t; coop_pvp_tune_default(&t);
     CHECK(t.reach[0] > 0 && t.reach[1] > t.reach[0] && t.cone_deg > 0 && t.cone_deg < 90 && t.height > 0.2f);
     CHECK(t.window_lo >= 0 && t.window_hi > t.window_lo && t.fresh_ms >= 250 && t.shield_deg > 45 && t.shield_deg < 135);
+    CHECK(t.overlap > 0 && t.overlap < 0.5f * t.reach[0]);             /* about a body's width, well inside the reach */
     CHECK(coop_pvp_tune_parse(&t, "reach_child=1.1,reach_adult=2.2,cone=45,height=0.5,shield=80,window_lo=4,window_hi=9,fresh=900"));
     CHECK(t.reach[0] == 1.1f && t.reach[1] == 2.2f && t.cone_deg == 45 && t.height == 0.5f && t.shield_deg == 80);
     CHECK(t.window_lo == 4 && t.window_hi == 9 && t.fresh_ms == 900);
@@ -156,6 +157,9 @@ static void tune_tests(void) {
     CHECK(!coop_pvp_tune_parse(&t, "cone") && !coop_pvp_tune_parse(&t, "=1") && !coop_pvp_tune_parse(&t, "cone=45,,height=1"));
     CHECK(!memcmp(&t, &keep, sizeof t));
     CHECK(coop_pvp_tune_parse(&t, "") && !memcmp(&t, &keep, sizeof t));
+    CHECK(coop_pvp_tune_parse(&t, "overlap=0.2") && t.overlap == 0.2f && coop_pvp_tune_parse(&t, "overlap=0") && t.overlap == 0);
+    keep = t;
+    CHECK(!coop_pvp_tune_parse(&t, "overlap=-0.1") && !coop_pvp_tune_parse(&t, "overlap=1.5") && !coop_pvp_tune_parse(&t, "overlap=nan") && !memcmp(&t, &keep, sizeof t));
     puts("PASS: authored duel numbers, parsing, bounds, nothing changed by a refused setting");
 }
 static void geometry_tests(void) {
@@ -179,6 +183,14 @@ static void geometry_tests(void) {
     CHECK(g.in_cone && fabsf(g.facing_err_deg) < 1e-2f && fabsf(g.shield_err_deg - 90) < 1e-2f);
     v[0] = 0; v[2] = 0;                                                /* the same place: no direction, no hit */
     coop_pvp_geometry(&t, 0, a, 0, v, 0, &g); CHECK(g.dist == 0 && g.in_reach);
+    /* two bodies inside each other have no direction between them (pvp2-f-02: 31 swings from 0.01 m, every one "facing"): inside the overlap
+       distance the facing test passes whichever way the attacker looks, outside it the cone decides; the reported facing error stays the real one */
+    v[0] = 0; v[1] = 0; v[2] = t.overlap - 0.01f;
+    coop_pvp_geometry(&t, 0, a, PI, v, PI, &g); CHECK(g.dist < t.overlap && g.in_cone && g.in_reach && fabsf(g.facing_err_deg - 180) < 1e-2f);
+    v[2] = 0.01f; coop_pvp_geometry(&t, 0, a, PI, v, PI, &g); CHECK(g.in_cone);
+    v[2] = t.overlap + 0.01f; coop_pvp_geometry(&t, 0, a, PI, v, PI, &g); CHECK(!g.in_cone && g.in_reach);
+    t.overlap = 0; v[2] = 0.01f; coop_pvp_geometry(&t, 0, a, PI, v, PI, &g); CHECK(!g.in_cone);   /* the setting 0 switches it off */
+    coop_pvp_tune_default(&t);
     puts("PASS: reach by age, facing cone, height, the victim's front arc");
 }
 static void swing_tests(void) {
@@ -337,6 +349,25 @@ static void interference_tests(void) {
     run_ms(800); slash(B); run_ms(100); expect_hp(4, 8);
     puts("PASS: front shield, rear hit, grace, invulnerability, range, facing, height, kit, missing native proof, window, stale pose");
 }
+static void overlap_tests(void) {
+    CoopRules r = rules(2, 400);
+    /* the same in a duel: B stands inside A, looking away from him; every swing of B is judged on this geometry (pvp2-f-02) */
+    coop_pvp_tune_default(&tune);
+    fresh_pair(&r); to_active();
+    body[B].pos[2] = -2 + 0.01f; body[B].yaw = 0;
+    slash(B); run_ms(100); expect_hp(4, 8); CHECK(strstr(last_swing(A), "result hit") && strstr(last_swing(A), "dist 0.01"));
+    run_ms(800); slash(B); run_ms(100); expect_hp(0, 8);                /* every swing lands, not only the first */
+    /* just past the overlap the cone decides again: the same look away is a miss */
+    fresh_pair(&r); to_active();
+    body[B].pos[2] = -2 + tune.overlap + 0.05f; body[B].yaw = 0;
+    slash(B); run_ms(100); expect_hp(8, 8); CHECK(strstr(last_swing(A), "result facing"));
+    /* and with the setting at 0 the overlap is a miss again */
+    tune.overlap = 0; fresh_pair(&r); to_active();
+    body[B].pos[2] = -2 + 0.01f; body[B].yaw = 0;
+    slash(B); run_ms(100); expect_hp(8, 8); CHECK(strstr(last_swing(A), "result facing"));
+    coop_pvp_tune_default(&tune);
+    puts("PASS: bodies inside each other hit whichever way the attacker looks; past the overlap distance the cone decides; overlap=0 switches it off");
+}
 static void draw_and_budget_tests(void) {
     CoopPvpTune t; coop_pvp_tune_default(&t); tune = t;
     CoopRules r = rules(2, 400);
@@ -463,7 +494,7 @@ static void wire_tests(void) {
 }
 int main(void) {
     coop_pvp_tune_default(&tune);
-    tune_tests(); geometry_tests(); swing_tests(); observer_tests(); duel_tests(); interference_tests();
+    tune_tests(); geometry_tests(); swing_tests(); observer_tests(); duel_tests(); interference_tests(); overlap_tests();
     draw_and_budget_tests(); interruption_tests(); wire_tests();
     printf("PASS: %u duel observer fixture assertions\n", checks);
     return 0;

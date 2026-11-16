@@ -45,6 +45,12 @@ MUTATIONS = {
     "ready-hold-wait": ("coop_pvp.c", "(why == COOP_DUEL_CAPABILITY && c->capabilities != COOP_DUEL_CAP_REQUIRED));", "0);"),
     "finished-stays": ("coop_pvp.c", "if (p->duel.state != COOP_DUEL_FINISHED) coop_duel_update(&p->duel, c, f->now_ms);   /* a result is not re-proven */",
                        "coop_duel_update(&p->duel, c, f->now_ms);"),
+    "overlap": ("coop_pvp.c", "g->in_cone = g->facing_err_deg <= t->cone_deg || g->dist < t->overlap;", "g->in_cone = g->facing_err_deg <= t->cone_deg;"),
+    "overlap-wide": ("coop_pvp.c", "g->in_cone = g->facing_err_deg <= t->cone_deg || g->dist < t->overlap;",
+                     "g->in_cone = g->facing_err_deg <= t->cone_deg || g->dist < t->reach[adult != 0];"),
+    "overlap-default": ("coop_pvp.c", ".overlap = 0.3f,", ".overlap = 0.0f,"),
+    "overlap-parse": ("coop_pvp.c", "n.overlap = v; }", "(void)v; }"),
+    "overlap-range": ("coop_pvp.c", "if (!number(eq, 0.0f, 1.0f, &v)) return 0; n.overlap = v;", "if (!number(eq, 0.0f, 100.0f, &v)) return 0; n.overlap = v;"),
 }
 
 

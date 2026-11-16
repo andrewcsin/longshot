@@ -11,7 +11,7 @@ static const float PI_F = 3.14159265358979f;
 
 /* ---- the authored numbers */
 void coop_pvp_tune_default(CoopPvpTune *t) {
-    *t = (CoopPvpTune){.reach = {1.5f, 1.9f}, .cone_deg = 60.0f, .height = 1.0f, .shield_deg = 90.0f,
+    *t = (CoopPvpTune){.reach = {1.5f, 1.9f}, .cone_deg = 60.0f, .height = 1.0f, .overlap = 0.3f, .shield_deg = 90.0f,
                        .window_lo = 3.0f, .window_hi = 14.0f, .fresh_ms = 1500};
 }
 
@@ -41,6 +41,7 @@ int coop_pvp_tune_parse(CoopPvpTune *t, const char *text) {
         else if (!strcmp(item, "reach_adult")) { if (!number(eq, 0.3f, 4.0f, &v)) return 0; n.reach[1] = v; }
         else if (!strcmp(item, "cone")) { if (!number(eq, 1.0f, 89.0f, &v)) return 0; n.cone_deg = v; }
         else if (!strcmp(item, "height")) { if (!number(eq, 0.1f, 3.0f, &v)) return 0; n.height = v; }
+        else if (!strcmp(item, "overlap")) { if (!number(eq, 0.0f, 1.0f, &v)) return 0; n.overlap = v; }
         else if (!strcmp(item, "shield")) { if (!number(eq, 10.0f, 170.0f, &v)) return 0; n.shield_deg = v; }
         else if (!strcmp(item, "window_lo")) { if (!number(eq, 0.0f, 200.0f, &v)) return 0; n.window_lo = v; }
         else if (!strcmp(item, "window_hi")) { if (!number(eq, 0.0f, 400.0f, &v)) return 0; n.window_hi = v; }
@@ -75,7 +76,9 @@ void coop_pvp_geometry(const CoopPvpTune *t, int adult, const float a[3], float 
         g->shield_err_deg = wrap_deg(v_yaw - (heading + PI_F));
     }
     g->in_reach = g->dist <= t->reach[adult != 0];
-    g->in_cone = g->facing_err_deg <= t->cone_deg;
+    /* bodies inside each other have no direction between them (the heading of a 0.01 m offset is noise: two pilots stood 0.01 m apart and every
+       swing of both was a "facing" miss), so inside the overlap distance the facing test passes; the reported error stays the real one */
+    g->in_cone = g->facing_err_deg <= t->cone_deg || g->dist < t->overlap;
     g->in_height = fabsf(g->dy) <= t->height;
 }
 

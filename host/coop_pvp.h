@@ -24,12 +24,13 @@ typedef struct {
     float reach[2];            /* metres, horizontal, attacker to victim origin: [child, adult] */
     float cone_deg;            /* half angle: the remote body must face Link within it */
     float height;              /* largest height difference */
+    float overlap;             /* metres: bodies closer than this stand inside each other, so the line between them has no direction to test: the facing test passes */
     float shield_deg;          /* half angle of the front Link's guard covers */
     float window_lo, window_hi;/* frames of a slash in which the blade can hit */
     unsigned fresh_ms;         /* oldest remote pose the caller may call fresh (the caller's capability) */
 } CoopPvpTune;
 void coop_pvp_tune_default(CoopPvpTune *tune);
-/* "key=value,key=value": reach_child, reach_adult, cone, height, shield, window_lo, window_hi, fresh. 1 and applied, or 0 and
+/* "key=value,key=value": reach_child, reach_adult, cone, height, overlap, shield, window_lo, window_hi, fresh. 1 and applied, or 0 and
    nothing changed (unknown key, non-finite, out of range, empty item). */
 int coop_pvp_tune_parse(CoopPvpTune *tune, const char *text);
 
@@ -38,7 +39,8 @@ typedef struct {
     int in_reach, in_cone, in_height;
 } CoopPvpGeometry;
 /* Attacker at a facing a_yaw, victim at v facing v_yaw (radians, 0 faces +z). facing_err: the angle between the attacker's
-   facing and the line to the victim. shield_err: the angle between the victim's facing and the line to the attacker. */
+   facing and the line to the victim; in_cone also holds when the bodies are closer than the tune's overlap (no line to speak of).
+   shield_err: the angle between the victim's facing and the line to the attacker. */
 void coop_pvp_geometry(const CoopPvpTune *tune, int attacker_adult, const float a[3], float a_yaw, const float v[3], float v_yaw,
                        CoopPvpGeometry *out);
 

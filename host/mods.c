@@ -228,8 +228,10 @@ static int index_romfs(const char *host_dir, const char *rel, int depth, int mod
             files += index_romfs(host, sub_rel, depth + 1, mod);
         } else {
             char game[MAX_PATH];
-            if (game_file(sub_rel, game, sizeof game)) mods[mod].replaced++;
-            else mods[mod].added++;
+            if (mod >= 0) {   /* (the generated co-op players' folder is no mod: -1) */
+                if (game_file(sub_rel, game, sizeof game)) mods[mod].replaced++;
+                else mods[mod].added++;
+            }
             files++;
         }
     } while (FindNextFileA(f, &fd));
@@ -239,10 +241,11 @@ static int index_romfs(const char *host_dir, const char *rel, int depth, int mod
 
 /* The generated files are served whole or not at all. They are a set: the generated ActorInfo and GameActorInfo are larger than
    the game's, and the game drops a file larger than its entry in the resource size table, so the generated size table (their
-   entries raised) has to come with them. A mod that replaces the table (a randomizer seed always does: it grows files too) left the
-   rest of the set served beside the mod's table, whose entries are the game's: the game dropped the larger tables at start and
-   aborted (nn::diag::detail::AbortImpl, from the loader that waits for the boot resources). So when the set cannot be used (a
-   mod replaces one of its files, or one is missing) none of it is: its entries leave the table, whatever else is in it stays. */
+   entries raised) has to come with them, and a mod's own table (a randomizer seed's always replaces it) must not take its place.
+   The mods' size tables are merged into the one served (fit_sizes: the game's, the prompts', every enabled mod's, each entry the
+   largest), and the generated table is one more of them while the set can be used. When it cannot (a mod replaces another of its
+   files, or one is missing) none of it is: its entries leave the table and its size table is left out of the merge, whatever else
+   is in it stays. */
 static void leave_out_coop_assets(void) {
     if (coop_assets_ready || !coop_assets_root[0] || !table_cap) return;
     Entry *old = table;
@@ -797,6 +800,8 @@ static void exefs_status(const char *game_dir) {
 }
 
 /* ---- the size table */
+/* a size table of a mod is merged while its mod is on; the generated co-op players' (mod -1) while their files are in use */
+static int shipped_on(int s) { return shipped[s].mod < 0 ? coop_assets_ready : mods[shipped[s].mod].enabled; }
 static int fit_sizes(const char *game_dir) {
     if (!sizes_rel[0]) return 0;
     int any = nshipped > 0;
@@ -840,9 +845,9 @@ static int fit_sizes(const char *game_dir) {
             continue;
         }
         tables++;
-        if (!shipped[s].other && mods[shipped[s].mod].enabled) {
+        if (!shipped[s].other && shipped_on(s)) {
             merged += restbl_merge(out, base, t);
-        } else if (mods[shipped[s].mod].enabled) {   /* (another version's: the entries of its own mod's files) */
+        } else if (shipped_on(s)) {   /* (another version's: the entries of its own mod's files) */
             for (size_t i = 0; i < table_cap; i++) {
                 char key[MAX_PATH];
                 uint32_t size;
@@ -927,6 +932,15 @@ static void find_sizes(void) {
 
 static void mod_text(Mod *m);
 
+/* No mods, but the generated co-op players' files are in use: their size table is still merged into the one served (the generated
+   ActorInfo and GameActorInfo are larger than the game's, and the game drops a file larger than its entry in the table) */
+static void sizes_for_coop_assets(const char *game_dir) {
+    if (!coop_assets_ready || !nshipped) return;
+    find_sizes();
+    for (int s = 0; s < nshipped; s++) shipped[s].other = strcmp(shipped[s].key, sizes_key) != 0;
+    fit_sizes(game_dir);
+}
+
 static void index_assets_and_mods(void) {
     /* Generated locally by make_game.py, never shipped. Index first: user mods still win.
        A mod replacing one of these files disables animated actors rather than mixing actor tables. Indexed when the
@@ -960,14 +974,20 @@ static void index_assets_and_mods(void) {
     snprintf(cache_dir, sizeof cache_dir, "%smodcache/", game_dir);
     carry_state(game_dir);
     note_state_file(game_dir);   /* (with or without mods: the build reads it) */
-    if (GetFileAttributesA(root_dir) == INVALID_FILE_ATTRIBUTES) return;
+    if (GetFileAttributesA(root_dir) == INVALID_FILE_ATTRIBUTES) {
+        sizes_for_coop_assets(game_dir);
+        return;
+    }
     find_mods(root_dir, "", 0);
     if (!nmods) {
         hos_log("mods: none in %s (a mod: <name>\\romfs, <name>\\exefs or <name>\\cheats)", root_dir);
+        sizes_for_coop_assets(game_dir);
         return;
     }
     read_state();
     find_sizes();
+    for (int s = 0; s < nshipped; s++)   /* (the generated co-op players' table was indexed before the game's own was known) */
+        if (shipped[s].mod < 0) shipped[s].other = strcmp(shipped[s].key, sizes_key) != 0;
     for (int i = 0; i < nmods; i++) mods[i].start_enabled = mods[i].enabled;
     start_key = state_key();
     for (int i = 0; i < nmods; i++) {
@@ -992,7 +1012,7 @@ static void index_assets_and_mods(void) {
         for (int s = 0; s < nshipped; s++) shipped[s].other = strcmp(shipped[s].key, sizes_key) != 0;
     }
     for (int s = 0; s < nshipped; s++)
-        if (!shipped[s].other && mods[shipped[s].mod].enabled) snprintf(sizes_fallback, sizeof sizes_fallback, "%s", shipped[s].host);
+        if (!shipped[s].other && shipped_on(s)) snprintf(sizes_fallback, sizeof sizes_fallback, "%s", shipped[s].host);
     if (fit_sizes(game_dir)) {
         /* (served in the game's table's place: hos_mods_romfs) */
     }

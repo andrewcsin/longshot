@@ -1814,10 +1814,15 @@ actors with a clear log line. Missing output falls back to standing menu models 
 once at startup, never silently showing a child for an adult. These are not walking/full-pose substitutes.
 The generated files are a set, served whole or not at all: the generated ActorInfo and GameActorInfo are larger than the
 game's, and the game drops a file larger than its entry in the resource size table, so the generated size table (with
-their entries raised) has to come with them. When a mod replaces any one of them (a randomizer seed always replaces the
-size table), or one is missing, none of them is served, the log says `the generated files are left out (N of them)`, the
-other players stand, and the mod's own files are used as they are. Served beside a mod's size table, whose entries are the
-game's, the generated tables were dropped by the game and it aborted at start (`nn::diag::detail::AbortImpl`).
+their entries raised) has to come with them. A mod that replaces the size table (a randomizer seed always does) gets the
+generated table's entries merged into its own, each file the larger of the two entries (the way the button prompts' entries
+are merged into it, `host/prompts.c`; the mod's own larger entries stay, and the prompts' entries go in on top, so one table
+is served). The log says `the generated files' sizes merged into the mod's resource size table (N entries raised or added)`,
+the set is served whole and the other players animate beside the seed. When a mod replaces any other one of the files, the
+table cannot take the merge (not a size table as the game's, unreadable, or `cache/prompts` not writable), or one is
+missing, none of them is served, the log says why and `the generated files are left out (N of them)`, the other players
+stand, and the mod's own files are used as they are. Served beside a mod's size table whose entries are the game's, the
+generated tables were dropped by the game and it aborted at start (`nn::diag::detail::AbortImpl`).
 The generated actors retain the passive menu equipment user and its local bindings, not the world player's
 pouch-driven equipment updater. Missing equipment or blackboard inheritance refuses generation before output is written.
 

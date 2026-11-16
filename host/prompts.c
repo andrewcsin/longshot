@@ -401,6 +401,48 @@ static uint8_t *merge_restbl(const uint8_t *a, size_t an, const uint8_t *b, size
     return t;
 }
 
+/* a mod's size table (mod, its file) with ours (a file of the same kind) merged in (merge_restbl), both zstd frames that give their
+   size, as raw zstd blocks in cache/prompts/<name> (out). 1 with it, *raised how many of ours went in; 0 with why saying what
+   failed (ours_what names ours in it), nothing written. The one place that reads, merges and writes size tables: the prompts' own
+   (sizes) and the generated co-op players' (hos_prompts_merge_sizes) */
+static int merge_size_files(const char *mod, const char *ours, const char *ours_what, const char *name, char *out, size_t cap,
+                            int *raised, char *why, size_t why_cap) {
+    long on = 0, mn = 0;
+    size_t bn = 0, an = 0, n = 0;
+    char file[MAX_PATH], mine[MAX_PATH];   /* (mods.c's paths have '\', which fopen on Linux does not take) */
+    snprintf(file, sizeof file, "%s", mod);
+    snprintf(mine, sizeof mine, "%s", ours);
+#ifndef _WIN32
+    for (char *p = file; *p; p++) if (*p == '\\') *p = '/';
+    for (char *p = mine; *p; p++) if (*p == '\\') *p = '/';
+#endif
+    uint8_t *o = read_all(mine, NULL, &on), *theirs = read_all(file, NULL, &mn);
+    uint8_t *b = o ? unzstd(o, (size_t)on, &bn) : NULL, *a = theirs ? unzstd(theirs, (size_t)mn, &an) : NULL;
+    *raised = 0;
+    uint8_t *t = a && b ? merge_restbl(a, an, b, bn, &n, raised) : NULL;
+    char made[MAX_PATH];
+    const int ok = t && made_dir(made, sizeof made) && snprintf(out, cap, "%s%s", made, name) < (int)cap && write_zstd_raw(out, t, n);
+    if (!ok) {
+        if (!b) snprintf(why, why_cap, "%s could not be read", ours_what);
+        else if (!theirs) snprintf(why, why_cap, "the mod's table could not be read");
+        else if (!a) snprintf(why, why_cap, "not a zstd frame that gives its size");
+        else if (!t) snprintf(why, why_cap, "not a resource size table as the game's");
+        else snprintf(why, why_cap, "cache/prompts/%s could not be written", name);
+    }
+    free(t), free(a), free(b), free(theirs), free(o);
+    return ok;
+}
+
+/* mods.c, when a mod replaces the size table the generated co-op players' files come with (and none of the other generated files):
+   the mod's table (mod, its file) with the generated one's entries (ours, the file nx2/coop_players_assets.py made) merged in as the
+   prompts' are: each file the larger of the two entries, so the mod's own larger ones stay. As raw zstd blocks in
+   cache/prompts/rsizetable.coop.zs (out). 1 with it, *raised how many of the generated entries went in; 0 when it cannot be made,
+   why saying what failed (mods.c then leaves the generated files out: the set is used whole or not at all). mods.c serves the result
+   as the mod's table, so the prompts' merge (sizes) goes on into it and one table carries both sets of entries */
+int hos_prompts_merge_sizes(const char *mod, const char *ours, char *out, size_t cap, int *raised, char *why, size_t why_cap) {
+    return merge_size_files(mod, ours, "the generated size table", "rsizetable.coop.zs", out, cap, raised, why, why_cap);
+}
+
 /* the size table served for a mod's own (mod: its file): the mod's with ours (prompts/rsizetable.zs) merged in, as raw zstd
    blocks in cache/prompts/rsizetable.mod.zs (out). 1 with it; 0 when we have none (the faces' fonts fit the game's entry); -1 when
    the mod's cannot take ours: it is served as it is, and the game's own icons with it. Made once, for the first mod table asked */
@@ -409,33 +451,18 @@ static int sizes(const char *dir, const char *mod, char *out, size_t cap) {
     static char from[MAX_PATH], path[MAX_PATH];
     if (InterlockedCompareExchange(&state, 1, 0) == 0) {
         snprintf(from, sizeof from, "%s", mod);
-        snprintf(path, sizeof path, "%sprompts/rsizetable.zs", dir);
+        char ours[MAX_PATH];
+        snprintf(ours, sizeof ours, "%sprompts/rsizetable.zs", dir);
         LONG r = 3;
-        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
-            long on = 0, mn = 0;
-            size_t bn = 0, an = 0, n = 0;
+        if (GetFileAttributesA(ours) != INVALID_FILE_ATTRIBUTES) {
             int raised = 0;
-            char file[MAX_PATH];   /* (mods.c's paths have '\', which fopen on Linux does not take) */
-            snprintf(file, sizeof file, "%s", mod);
-#ifndef _WIN32
-            for (char *p = file; *p; p++) if (*p == '\\') *p = '/';
-#endif
-            uint8_t *ours = read_all(path, NULL, &on), *theirs = read_all(file, NULL, &mn);
-            uint8_t *b = ours ? unzstd(ours, (size_t)on, &bn) : NULL, *a = theirs ? unzstd(theirs, (size_t)mn, &an) : NULL;
-            uint8_t *t = a && b ? merge_restbl(a, an, b, bn, &n, &raised) : NULL;
-            char made[MAX_PATH];
-            const int have = made_dir(made, sizeof made);
-            snprintf(path, sizeof path, "%srsizetable.mod.zs", made);
-            r = t && have && write_zstd_raw(path, t, n) ? 2 : 4;
+            char why[160];
+            r = merge_size_files(mod, ours, "prompts/rsizetable.zs", "rsizetable.mod.zs", path, sizeof path, &raised, why, sizeof why) ? 2 : 4;
             if (r == 2)
                 hos_log("prompts: %s: the button prompts' sizes merged into the mod's resource size table (%d entries raised or added)",
                         mod, raised);
             else
-                hos_log("prompts: %s: %s: the mod's resource size table as it is", mod,
-                        !b ? "prompts/rsizetable.zs could not be read" : !theirs ? "could not be read"
-                        : !a ? "not a zstd frame that gives its size" : !t ? "not a resource size table as the game's"
-                        : "cache/prompts/rsizetable.mod.zs could not be written");
-            free(t), free(a), free(b), free(theirs), free(ours);
+                hos_log("prompts: %s: %s: the mod's resource size table as it is", mod, why);
         }
         InterlockedExchange(&state, r);
     }

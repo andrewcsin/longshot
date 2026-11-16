@@ -128,21 +128,45 @@ class GameFolderLinks(unittest.TestCase):
         folder = self.root / "onedrive"
         (folder / "sub").mkdir(parents=True)
         (folder / "sub" / "a.zs").write_bytes(ZSTD)
-        real = os.lstat
+        real_scandir = os.scandir
 
-        def tagged(tag):
-            def lstat(path, *a, **k):
-                if str(path).endswith("a.zs"):
-                    return SimpleNamespace(st_mode=st.S_IFREG | 0o644, st_file_attributes=0x400, st_reparse_tag=tag)
-                return real(path, *a, **k)
-            return lstat
+        def tagged(tag):   # (first_link reads the folders' listings: a.zs's entry answers as Windows would)
+            fake = SimpleNamespace(st_mode=st.S_IFREG | 0o644, st_file_attributes=0x400, st_reparse_tag=tag)
+
+            class Entry:
+                def __init__(self, e):
+                    self.e, self.path, self.name = e, e.path, e.name
+
+                def is_symlink(self):
+                    return self.e.is_symlink()
+
+                def is_dir(self, **k):
+                    return self.e.is_dir(**k)
+
+                def stat(self, **k):
+                    return fake if self.name == "a.zs" else self.e.stat(**k)
+
+            class Listing:   # (as os.scandir's: iterated inside a with)
+                def __init__(self, path):
+                    self.listing = real_scandir(path)
+
+                def __enter__(self):
+                    self.listing.__enter__()
+                    return self
+
+                def __exit__(self, *exc):
+                    return self.listing.__exit__(*exc)
+
+                def __iter__(self):
+                    return (Entry(e) for e in self.listing)
+            return Listing
         quiet = contextlib.redirect_stdout(io.StringIO())
-        with mock.patch.object(make_game.os, "lstat", tagged(0x9000001A)), quiet:   # (IO_REPARSE_TAG_CLOUD_6)
+        with mock.patch.object(make_game.os, "scandir", tagged(0x9000001A)), quiet:   # (IO_REPARSE_TAG_CLOUD_6)
             make_game.refuse_folder_links(str(folder))
             with self.assertRaises(SystemExit):   # (a dump folder: any reparse point, as before)
                 make_game.refuse_dump_links(str(folder))
         for tag in (0xA000000C, 0xA0000003):   # (a symbolic link, a junction)
-            with mock.patch.object(make_game.os, "lstat", tagged(tag)), quiet, self.assertRaises(SystemExit):
+            with mock.patch.object(make_game.os, "scandir", tagged(tag)), quiet, self.assertRaises(SystemExit):
                 make_game.refuse_folder_links(str(folder))
 
     def test_links_at_the_names_the_builder_writes_stop_it(self):

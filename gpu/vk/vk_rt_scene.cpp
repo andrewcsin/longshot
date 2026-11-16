@@ -2752,20 +2752,38 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     std::unordered_set<uint64_t> placed;   // (a geometry at a place once: the pre-pass and a later pass may both draw it)
     // (and once within 2 cm: the exact hash above splits a cascade's copy from the camera's when their rounding falls on two
     // sides of a step. The rotation and scale to 1/256, the place in 2 cm cells, the 27 cells around looked at)
+    // (kept: an instance not drawn this frame (of the static shadow map, remembered). It is also left out where the same
+    // geometry stands within 2 cm with a rotation less than 0.05 apart: a card the wind turns (0.002 to 0.024 at the Kokiri
+    // spawn, 30 a frame) was placed twice, as captured while the area loaded and as drawn now. Crossed cards of one geometry
+    // stay apart. The frame's own draws come first)
     std::unordered_set<uint64_t> placed_near;
+    std::unordered_multimap<uint64_t, std::array<float, 9>> placed_loose;
     static const bool near_dedupe = env_int("RX_VK_RT_NEAR_DEDUPE", 1) != 0;   // (0: the exact hash alone)
-    const auto near_first = [&](const Geo& g, const float* m) {
+    const auto near_first = [&](const Geo& g, const float* m, bool kept = false) {
         if (!near_dedupe) return true;
-        uint64_t h = GeoHash{}(g) ^ 0x6e3aull;
+        const uint64_t gh = GeoHash{}(g);
+        uint64_t h = gh ^ 0x6e3aull;
         for (int i : {0, 1, 2, 4, 5, 6, 8, 9, 10}) h = mix(h, (uint64_t)(int64_t)std::llround((double)m[i] * 256.0));
         int64_t c[3];
         for (int i = 0; i < 3; i++) c[i] = (int64_t)std::floor((double)m[i * 4 + 3] / 0.02);
-        const auto key = [&](int64_t x, int64_t y, int64_t z) { return mix(mix(mix(h, (uint64_t)x), (uint64_t)y), (uint64_t)z); };
+        const auto key = [&](uint64_t k, int64_t x, int64_t y, int64_t z) { return mix(mix(mix(k, (uint64_t)x), (uint64_t)y), (uint64_t)z); };
+        const uint64_t loose = gh ^ 0x51c7ull;
         for (int dx = -1; dx <= 1; dx++)
             for (int dy = -1; dy <= 1; dy++)
-                for (int dz = -1; dz <= 1; dz++)
-                    if (placed_near.count(key(c[0] + dx, c[1] + dy, c[2] + dz))) return false;
-        placed_near.insert(key(c[0], c[1], c[2]));
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (placed_near.count(key(h, c[0] + dx, c[1] + dy, c[2] + dz))) return false;
+                    if (!kept) continue;
+                    const auto range = placed_loose.equal_range(key(loose, c[0] + dx, c[1] + dy, c[2] + dz));
+                    for (auto it = range.first; it != range.second; ++it) {
+                        float d = 0;
+                        for (int i = 0; i < 9; i++) d = std::max(d, std::fabs(it->second[i] - m[i + i / 3]));
+                        if (d < 0.05f) return false;
+                    }
+                }
+        placed_near.insert(key(h, c[0], c[1], c[2]));
+        std::array<float, 9> r;
+        for (int i = 0; i < 9; i++) r[i] = m[i + i / 3];
+        placed_loose.emplace(key(loose, c[0], c[1], c[2]), r);
         return true;
     };
     static const bool remember = env_int("RX_VK_RT_REMEMBER", 1) != 0;
@@ -2803,9 +2821,11 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         in.accelerationStructureReference = reference;
         instances.push_back(in);
         if (S.log_frame)   // (a logged frame: every instance, to see what stays out of view)
-            logf("vk: rt scene placed: prog %016llx %u idx mask %#x %s%s%s%s%s kept %u at %.2f %.2f %.2f", (unsigned long long)n.program,
-                 n.g.count, in.mask, n.skinned ? "skinned " : "", n.terrain ? "terrain " : "", n.cascade ? "cascade " : "",
-                 n.late ? "late " : "", shown ? "shown" : "", kept_gen, m[3], m[7], m[11]);
+            logf("vk: rt scene placed: prog %016llx %u idx mask %#x %s%s%s%s%s kept %u at %.2f %.2f %.2f geo %016llx vb %llx ib %llx bv %d rot %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f",
+                 (unsigned long long)n.program, n.g.count, in.mask, n.skinned ? "skinned " : "", n.terrain ? "terrain " : "",
+                 n.cascade ? "cascade " : "", n.late ? "late " : "", shown ? "shown" : "", kept_gen, m[3], m[7], m[11],
+                 (unsigned long long)GeoHash{}(n.g), (unsigned long long)n.g.vbuf, (unsigned long long)n.g.ibuf, n.g.base_vertex,
+                 m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]);
         if (debug_mode()) {
             State::Placed pl{n.program, n.g.count, in.mask, n.skinned ? 's' : n.terrain ? 't' : n.cascade ? 'c' : n.late ? 'l' : 'm', {}};
             std::memcpy(pl.m, m, 48);
@@ -3291,7 +3311,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (r.seen != frame) r.frames++, r.seen = frame;
             if (r.frames == 1) r.n = n;
         }
-        if (!placed.insert(h).second || !near_first(g, n.m)) continue;
+        if (!placed.insert(h).second || !near_first(g, n.m, at >= own)) continue;
         place(n, n.m, b.address, b.mm != VK_NULL_HANDLE && b.cut, b.shown, at >= own ? std::max<uint32_t>(b.gen, 1) : 0);
     }
     // (the static models the camera's pass has drawn and does not now: out of its view, they still stand and cast. The game
@@ -3330,7 +3350,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             }
             if (r.frames >= 8 && instances.size() < 60000) {
                 b->second.used = frame;   // (its bottom level is in use: not let go)
-                if (placed.insert(it->first).second && near_first(g, r.n.m)) {
+                if (placed.insert(it->first).second && near_first(g, r.n.m, true)) {
                     Note c = r.n;
                     c.cascade = true;   // (placed as what only a cascade drew, and the camera has shown: a caster)
                     place(c, c.m, b->second.address, b->second.mm != VK_NULL_HANDLE && b->second.cut, true, std::max<uint32_t>(b->second.gen, 1));

@@ -60,6 +60,7 @@ static void rig_init(Rig *r, uint64_t abs) {
     memset(r, 0, sizeof *r);
     coop_clock_init(&r->c);
     coop_clock_set_enabled(&r->c, 1);
+    r->c.joined = 1;   /* the directed cases below test the furthest-ahead rule, which is what applies after the join; the join has its own cases (joining) */
     r->now = 1000000, r->abs = abs, r->playing = r->runs = r->takes = 1;
     snprintf(r->area, sizeof r->area, "Field");
     r->accepted = 0xfe;
@@ -1117,6 +1118,132 @@ static uint32_t rnd(void) {
     rng_state = rng_state * 6364136223846793005ULL + 1442695040888963407ULL;
     return (uint32_t)(rng_state >> 33);
 }
+
+/* ---- the join: a game that meets the room for the first time moves its clock once to the room's hour (docs/coop.md, Shared day and night) */
+/* a settled game that has not met anyone: self id 1, the maker is `maker` (a member id) */
+static void joiner(Rig *r, uint64_t abs, int maker) {
+    settled(r, abs);
+    r->c.joined = 0;
+    coop_clock_room(&r->c, 1, maker);
+}
+static uint32_t gap_s(uint32_t a, uint32_t b) { const uint32_t d = (a + DAY - b) % DAY; return d < DAY - d ? d : DAY - d; }
+
+static void joining(void) {
+    current_case = "joining";
+    Rig r;
+    /* the clocks 11 hours apart and the totals within five real seconds of each other (the hold that found the gap): the joiner goes forward to the maker's hour, once,
+       the shortest way forward round the day */
+    joiner(&r, 2 * DAY + 8 * HOUR, 2);
+    lead_by(&r, 1, 100, 3);                                             /* (the member's sky is six hours on from this game's) */
+    CHECK(rig_play(&r, 2000) == 1 && r.sets_asked == 1 && r.last_member == 2);
+    CHECK(r.last_set.forward > 5 * HOUR && r.last_set.forward < 7 * HOUR);
+    rig_play(&r, 8000);
+    NEAR(gap_s(sec_of(r.abs), sec_of(r.peer[1].abs)), 0, 40);
+    CHECK(r.c.total >= r.peer[1].total - 400);                          /* never below the room's: adopted, not lowered */
+    CHECK(rig_play(&r, 60000) == 0 && r.sets_asked == 1);              /* one set per join: nothing more, no ping-pong */
+    /* the room's hour is behind this game's: the shortest forward distance round the day, so at most a day */
+    joiner(&r, 2 * DAY + 20 * HOUR, 2);
+    lead_by(&r, 1, 100, 3);                                             /* its hour is 02:00 the next day: earlier on the dial, six hours on */
+    CHECK(rig_play(&r, 2000) == 1 && r.last_set.forward > 5 * HOUR && r.last_set.forward < 7 * HOUR && r.last_set.sec < r.last_set.from_sec);
+    rig_play(&r, 8000);
+    NEAR(gap_s(sec_of(r.abs), sec_of(r.peer[1].abs)), 0, 40);
+    /* every total equal and this game is the maker: it is the room's hour, nothing moves; the rule after the join is the old one */
+    joiner(&r, 2 * DAY + 8 * HOUR, 1);
+    lead_by(&r, 1, 0, 3);
+    r.peer[1].abs = r.abs + 11 * HOUR;
+    CHECK(rig_play(&r, 8000) == 0 && r.sets_asked == 0 && r.c.joined == 1);
+    lead_by(&r, 1, 1500, 3);                                            /* and a lead of more than five seconds later moves it as before */
+    CHECK(rig_play(&r, 3000) == 1);
+    /* the joiner is already ahead: it is the room's hour, however the maker's total compares within the five seconds, and a lower total moves nothing */
+    joiner(&r, 2 * DAY + 8 * HOUR, 2);
+    lead_by(&r, 1, -5000, 3);
+    r.peer[1].abs = r.abs + 11 * HOUR;
+    CHECK(rig_play(&r, 8000) == 0 && r.sets_asked == 0 && r.c.joined == 1);
+    /* a clearly higher total is the room's hour whoever made the room (the maker is this game) */
+    joiner(&r, 2 * DAY + 8 * HOUR, 1);
+    lead_by(&r, 1, 5000, 3);
+    r.peer[1].abs = r.abs + 11 * HOUR;
+    CHECK(rig_play(&r, 2000) == 1 && r.last_member == 2);
+    /* the same sky already and a total a little below the member's own: nothing is set, and the total is not lowered to the member's */
+    joiner(&r, 2 * DAY + 8 * HOUR, 2);
+    r.peer[1].total = r.c.total - 200;
+    r.peer[1].abs = r.abs;
+    r.peer[1].runs = r.peer[1].send = 1;
+    r.peer[1].flags = COOP_CLOCK_RUNNING;
+    r.peer[1].next_ms = r.now;
+    rig_run(&r, 3000);
+    const uint64_t before_align = r.c.total;
+    CHECK(rig_play(&r, 2000) == 0 && r.sets_asked == 0 && r.c.joined == 1);
+    CHECK(r.c.total + 40 >= before_align + 2000 * COOP_CLOCK_RATE / 1000);
+    /* nobody to meet yet: the join waits for the first member that counts (same map, running, in no event) */
+    joiner(&r, 2 * DAY + 8 * HOUR, 2);
+    CHECK(rig_play(&r, 5000) == 0 && r.c.joined == 0);
+    /* the layer off (the rule not signed, a player who does not follow): nothing is set */
+    joiner(&r, 2 * DAY + 8 * HOUR, 2);
+    coop_clock_set_enabled(&r.c, 0);
+    lead_by(&r, 1, 100, 3);
+    r.peer[1].abs = r.abs + 11 * HOUR;
+    CHECK(rig_play(&r, 5000) == 0 && r.sets_asked == 0);
+    /* a join during a load or a change of map, and before Link stands in an event: the clock layer waits as it always does, then the one set is made */
+    joiner(&r, 2 * DAY + 8 * HOUR, 2);
+    lead_by(&r, 1, 100, 3);
+    r.peer[1].abs = r.abs + 11 * HOUR;
+    r.playing = 0;
+    CHECK(rig_play(&r, 4000) == 0 && r.sets_asked == 0 && r.c.joined == 0);
+    r.playing = 1;
+    r.event = 1;
+    CHECK(rig_play(&r, 8000) == 0 && r.sets_asked == 0 && r.c.joined == 0);
+    r.event = 0;
+    CHECK(rig_play(&r, 12000) == 1 && r.sets_asked == 1);
+    rig_play(&r, 30000);
+    CHECK(r.sets_asked == 1);
+    /* a rejoin (the layer starts again: the room was left and entered, or the rule changed and was accepted again) is a join of its own: one more set, and one only */
+    coop_clock_set_enabled(&r.c, 0);
+    coop_clock_set_enabled(&r.c, 1);                                    /* (the room's ids are kept: the view says them, not the switch) */
+    r.peer[1].abs += 5 * HOUR;
+    r.peer[1].total = 0;                                                /* (this game's total starts again from 0 with the layer: the totals are the same, so the maker's hour decides) */
+    r.peer[1].session++;
+    r.playing = 0;
+    rig_run(&r, 1000);
+    r.playing = 1;
+    rig_run(&r, COOP_CLOCK_QUIET_LOAD_MS + COOP_CLOCK_RUNNING_MS + 1000);
+    CHECK(r.c.joined == 0 || r.sets_asked >= 1);
+    rig_play(&r, 12000);
+    CHECK(r.sets_asked == 2);
+    rig_play(&r, 30000);
+    CHECK(r.sets_asked == 2);
+
+    /* three games, the room's maker and two joiners at once, every total the same (nobody has lived longer): the two joiners go to the maker's hour, once each, the maker is
+       not touched, no total falls and nobody sets twice within five seconds (no ping-pong) */
+    World w;
+    const uint64_t start[3] = {1 * DAY + 12 * HOUR, 3 * DAY + 22 * HOUR, 6 * DAY + 5 * HOUR};
+    world_init(&w, 3, start, 80);
+    for (int i = 0; i < 3; i++) {
+        w.p[i].g.c.joined = 0;
+        coop_clock_room(&w.p[i].g.c, w.p[i].id, 1);
+    }
+    world_run(&w, 40000);
+    CHECK(w.p[0].sets == 0 && w.p[1].sets == 1 && w.p[2].sets == 1);
+    NEAR(gap_s(sec_of(w.p[1].g.abs), sec_of(w.p[0].g.abs)), 0, 120);
+    NEAR(gap_s(sec_of(w.p[2].g.abs), sec_of(w.p[0].g.abs)), 0, 120);
+    CHECK(!w.total_down && !w.set_before_5s && !w.backward);
+    world_run(&w, 120000);
+    CHECK(w.p[0].sets == 0 && w.p[1].sets == 1 && w.p[2].sets == 1);
+    NEAR((int64_t)w.p[1].g.c.total, (int64_t)w.p[0].g.c.total, 600);
+    /* two games, the same: the joiner (id 2) follows the maker (id 1), and the totals afterwards are the same to within the five seconds */
+    const uint64_t start2[2] = {1 * DAY + 12 * HOUR, 5 * DAY + 0 * HOUR};
+    world_init(&w, 2, start2, 80);
+    for (int i = 0; i < 2; i++) {
+        w.p[i].g.c.joined = 0;
+        coop_clock_room(&w.p[i].g.c, w.p[i].id, 1);
+    }
+    world_run(&w, 30000);
+    CHECK(w.p[0].sets == 0 && w.p[1].sets == 1);
+    NEAR(gap_s(sec_of(w.p[0].g.abs), sec_of(w.p[1].g.abs)), 0, 120);
+    NEAR((int64_t)w.p[0].g.c.total, (int64_t)w.p[1].g.c.total, 600);
+    CHECK(!w.total_down && !w.set_before_5s);
+}
+
 static void random_worlds(void) {
     current_case = "random";
     unsigned total_sets = 0, total_jumps = 0, total_aligned = 0, total_taken = 0;
@@ -1161,7 +1288,7 @@ static void random_worlds(void) {
 int main(int argc, char **argv) {
     static const struct { const char *name; void (*fn)(void); } cases[] = {
         {"wire", wire}, {"rule", rule}, {"forward", forward}, {"total", total}, {"running", running}, {"sending", sending},
-        {"deciding", deciding}, {"sets", sets}, {"quiet", quiet}, {"messages", messages}, {"switched", switched}, {"pair", pair},
+        {"deciding", deciding}, {"sets", sets}, {"quiet", quiet}, {"messages", messages}, {"switched", switched}, {"pair", pair}, {"joining", joining},
         {"random", random_worlds},
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++)

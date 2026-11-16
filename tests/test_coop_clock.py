@@ -116,6 +116,17 @@ MUTATIONS = {
     "denied-not-counted": [("coop_clock.c", "c->st.denied++, c->issued_once = 1, c->last_issue_ms = now;", "c->issued_once = 1, c->last_issue_ms = now;")],
     "denied-retried-at_once": [("coop_clock.c", "c->st.denied++, c->issued_once = 1, c->last_issue_ms = now;", "c->st.denied++;")],
     "set-not-quiet": [("coop_clock.c", "c->quiet_set_until = now + COOP_CLOCK_QUIET_SET_MS;", "(void)now;")],
+    # the join (the first meeting of the room: the joiner goes to the room's hour once, then the furthest-ahead rule)
+    "join-never-decided": [("coop_clock.c", "    if (!c->joined) {\n        if (!id) return 0;", "    if (0) {\n        if (!id) return 0;")],
+    "join-decided-at-every-poll": [("coop_clock.c", "        c->joined = 1;                                            // decided once, whatever it comes to\n", "")],
+    "join-without-a-member": [("coop_clock.c", "        if (!id) return 0;                                        // nobody to meet yet: the join waits for the first member that counts\n", "")],
+    "join-self-is-never-the-hour": [("coop_clock.c", "        if (!id) return 0;                                        // this game is the room's hour\n", "        if (!id) id = best(c, accepted, now, &total);\n")],
+    "join-ignores-the-maker": [("coop_clock.c", "const int maker = c->maker_id && who == c->maker_id;", "const int maker = 0;")],
+    "join-equal-totals-not-within-threshold": [("coop_clock.c", "if (!in[id] || t[id] + COOP_CLOCK_THRESHOLD_S < top) continue;", "if (!in[id] || t[id] < top) continue;")],
+    "join-highest-total-ignored": [("coop_clock.c", "if (!in[id] || t[id] + COOP_CLOCK_THRESHOLD_S < top) continue;", "if (!in[id]) continue;")],
+    "join-set-lowers-the-total": [("coop_clock.c", "            if (adopted > c->total) c->total = adopted;", "            c->total = adopted;")],
+    "join-aligned-lowers-the-total": [("coop_clock.c", "        if (total > c->total) c->total = total;\n        c->st.aligned++;", "        c->total = total;\n        c->st.aligned++;")],
+    "join-room-forgotten-at-switch": [("coop_clock.c", "c->seq = seq, c->on = on, c->self_id = self_id, c->maker_id = maker_id;", "c->seq = seq, c->on = on; (void)self_id, (void)maker_id;")],
 }
 
 

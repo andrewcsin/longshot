@@ -2801,7 +2801,12 @@ and 12 above.
   lists and for the answer (OWNERS) that tells a newcomer who already owns what.
 - Ownership is sticky. It ends when the owner leaves, changes area, is no longer accepted, becomes unfit, unloads the object (RELEASE) or
   is silent for 2.5 s (its batch names every object it owns at least once a second); the next lister claims epoch+1 at once (after the
-  silence: 2.5 s).
+  silence: 2.5 s). A game that has no owner for an object keeps the epoch of the last as a floor (a late message of an owner that is gone
+  must not bring it back). It tells a claimer that is fit, as far as it can tell, and at or below the floor (a CLAIM with reason 6, the
+  floor: not a claim), at most every 500 ms per object, and an owner that gets that claims one above (no event: the batch carries the
+  epoch). Without this a game whose copy is not ready, which cannot be elected, stays without an owner for good when it dropped the
+  real owner on a list's word (loading, consent taken back and given again), when two games claimed at one epoch and one of them
+  never reached it, or when a member that left the area and came back claims epoch 1 again.
 - A nearer player asks (ASK) when it has been within 30 m, at least 10 m nearer than the owner, and the owner farther than 40 m or the
   asker within 20 m, for 3 s, not within 5 s of the last change or refusal and out of a fight (12 s after the owner or any hit said so,
   60 s for a boss); a copy that chases its own Link for 500 ms asks at once. The owner answers with opaque state bytes (STATE); the

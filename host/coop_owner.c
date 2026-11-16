@@ -78,7 +78,7 @@ int coop_owner_present_parse(const uint8_t *bytes, size_t n, CoopOwnerPresent *o
 static int ctl_ok(const CoopOwnerCtl *c) {
     if (!c->area || !id_ok(c->id) || !epoch_ok(c->epoch)) return 0;
     switch (c->type) {
-    case COOP_OWNER_CLAIM: return c->arg <= COOP_CLAIM_REASSERT;
+    case COOP_OWNER_CLAIM: return c->arg <= COOP_CLAIM_FLOOR;
     case COOP_OWNER_ACK: return c->arg <= 1;
     case COOP_OWNER_RELEASE: case COOP_OWNER_ASK: return c->arg == 0;
     default: return 0;
@@ -360,13 +360,37 @@ static int accept_claim(CoopOwner *o, int from, uint64_t area, CoopObjectId id, 
     return CL_TAKEN;
 }
 
-/* The winner tells a stale claimer so (only the owner does, and not more than every COOP_OWNER_REASSERT_MS). */
+/* A stale claimer is told so, not more than every COOP_OWNER_REASSERT_MS for the object. The owner tells it the winning claim (REASSERT).
+   A game with no owner for the object (it dropped the owner on its own judgment: silent, no longer fit by what a list said, consent taken
+   back and given again; or the last owner released it) keeps that epoch as a floor so that a late message of an owner that is gone cannot
+   bring it back, and tells it as the floor (FLOOR): the claimer may be the owner there really is, and a copy that is not ready, which
+   cannot be elected, would otherwise never have an owner again (found by the fuzz harness: a game that forgot the record, by leaving the
+   area, claims epoch 1 again below the floor; two claims at one epoch of which one never reached a game). Only for a claimer that is
+   fit as far as this game can tell: one that a list says is loading is not the one to hear it, or it would be told, claim above, and be
+   dropped again for as long as the list says so. */
 static void reassert(CoopOwner *o, Obj *b, int to, uint64_t now) {
-    if (b->owner != o->self || (b->reassert_ms && now - b->reassert_ms < COOP_OWNER_REASSERT_MS)) return;
+    const int winner = b->owner == o->self;
+    if (!winner && (b->owner || !fit(o, b, to, now))) return;
+    if (b->reassert_ms && now - b->reassert_ms < COOP_OWNER_REASSERT_MS) return;
     b->reassert_ms = now;
     o->stats.reasserts++;
-    CoopOwnerCtl c = {COOP_OWNER_CLAIM, b->area, b->id, b->epoch, COOP_CLAIM_REASSERT};
+    CoopOwnerCtl c = {COOP_OWNER_CLAIM, b->area, b->id, b->epoch, winner ? COOP_CLAIM_REASSERT : COOP_CLAIM_FLOOR};
     send_ctl(o, to, &c);
+}
+
+/* The floor notice of a game that refused this game's claim: when this game is the owner at that epoch or below, it claims one above, so
+   that the game that cannot take it takes it from the claim. No new owner and no event: the epoch is what the batch carries. */
+static int recv_floor(CoopOwner *o, const CoopOwnerCtl *c, uint64_t now) {
+    Obj *b = find(o, c->area, c->id);
+    if (!b || b->owner != o->self || c->epoch < b->epoch) return COOP_OWNER_IGNORED;   /* (only the owner, only a floor that reaches its epoch) */
+    if (c->epoch > b->epoch + COOP_OWNER_EPOCH_JUMP) return o->stats.refused++, COOP_OWNER_REFUSED;   /* a jump no hand-over history explains */
+    if (b->floor_ms && now - b->floor_ms < COOP_OWNER_REASSERT_MS) return COOP_OWNER_IGNORED;
+    if (c->epoch >= COOP_OWNER_EPOCH_MAX) return COOP_OWNER_IGNORED;   /* an exhausted epoch never wraps */
+    b->floor_ms = now, b->epoch = c->epoch + 1;
+    o->stats.reasserts++;
+    CoopOwnerCtl claim = {COOP_OWNER_CLAIM, b->area, b->id, b->epoch, COOP_CLAIM_REASSERT};
+    send_area(o, b->area, &claim);
+    return COOP_OWNER_APPLIED;
 }
 
 static int result_of(CoopOwner *o, int r) {
@@ -537,6 +561,7 @@ static int recv_ctl(CoopOwner *o, int from, const uint8_t *bytes, size_t n, uint
     Obj *b;
     switch (c.type) {
     case COOP_OWNER_CLAIM: {
+        if (c.arg == COOP_CLAIM_FLOOR) return recv_floor(o, &c, now);   /* (not a claim) */
         /* Only the maker claims a made object at its making; the sealed session proves who sent it, so anyone else is made up. */
         if (c.arg == COOP_CLAIM_MADE && (c.epoch != 1 || !c.id.session || c.id.session != o->m[from].session))
             return o->stats.refused++, COOP_OWNER_REFUSED;

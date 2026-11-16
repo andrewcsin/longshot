@@ -324,7 +324,7 @@ static void test_codecs(void) {
     for (int t = 0; t < 4; t++)
         for (unsigned arg = 0; arg < 9; arg++) {
             CoopOwnerCtl x = {(uint8_t)types[t], AREA, oid(1), 1, (uint8_t)arg};
-            const int ok = types[t] == COOP_OWNER_CLAIM ? arg <= COOP_CLAIM_REASSERT : types[t] == COOP_OWNER_ACK ? arg <= 1 : arg == 0;
+            const int ok = types[t] == COOP_OWNER_CLAIM ? arg <= COOP_CLAIM_FLOOR : types[t] == COOP_OWNER_ACK ? arg <= 1 : arg == 0;
             assert((coop_owner_ctl_pack(cb, sizeof cb, &x) != 0) == ok);
         }
     CoopOwnerCtl z = c;
@@ -683,6 +683,121 @@ static void test_silence(void) {
     agree(1, 1, 1);
     assert(!P[2].e.stats.claims[COOP_CLAIM_SILENT] && !P[2].e.stats.claims[COOP_CLAIM_ELECTED]);
     puts("PASS owner: epoch+1 after exactly 2.5 s of silence; an owner back in time or alone keeps the object; a deposed owner is told");
+}
+
+// ---- the floor of a record without an owner
+
+// A game that has no owner for an object keeps the epoch of the last one as a floor: a claim at or below it is stale, so that a late
+// message of an owner that is gone cannot bring it back. But a game that dropped an owner on its own judgment (a list of it that said
+// "loading", consent taken back and given again), or that heard the object released and then another claim at the same epoch (two
+// games that claimed at once and one of them only reached one of the others), or that was asked by a member that forgot the record
+// (it left the area and came back, and claims epoch 1 again) refuses the real owner's claim, samples and answers for good when its
+// own copy is not ready and so cannot be elected: the others show the owner, that game never has one (found by the fuzz harness).
+// The game that holds the floor tells the stale claimer (a CLAIM with COOP_CLAIM_FLOOR), and an owner that gets it claims above.
+
+static void test_floor_told_to_the_owner(void) {
+    // the owner's side: only the owner, only a floor that reaches its epoch, once per limit, never a jump no history explains
+    world(3);
+    own_by_1();
+    assert(send_ctl(1, 2, COOP_OWNER_CLAIM, AREA, oid(1), 1, COOP_CLAIM_FLOOR) == COOP_OWNER_APPLIED && epoch_of(1, 1) == 2 && owner_of(1, 1) == 1);
+    assert(P[1].e.stats.reasserts == 1 && count_ev(&P[1], COOP_OWNER_EV_GAINED) == 1 && !count_ev(&P[1], COOP_OWNER_EV_LOST));   // (an epoch, not a new owner)
+    run(50);
+    agree(1, 1, 2);                                                                                              // everybody holds it
+    assert(send_ctl(1, 2, COOP_OWNER_CLAIM, AREA, oid(1), 1, COOP_CLAIM_FLOOR) == COOP_OWNER_IGNORED && epoch_of(1, 1) == 2);   // a floor below its epoch: late
+    assert(send_ctl(1, 2, COOP_OWNER_CLAIM, AREA, oid(1), 2, COOP_CLAIM_FLOOR) == COOP_OWNER_IGNORED && epoch_of(1, 1) == 2);   // within the limit of the last one
+    T += COOP_OWNER_REASSERT_MS;
+    assert(send_ctl(1, 2, COOP_OWNER_CLAIM, AREA, oid(1), 2 + 1025, COOP_CLAIM_FLOOR) == COOP_OWNER_REFUSED && epoch_of(1, 1) == 2);   // no history explains it
+    assert(send_ctl(1, 2, COOP_OWNER_CLAIM, AREA, oid(1), 2, COOP_CLAIM_FLOOR) == COOP_OWNER_APPLIED && epoch_of(1, 1) == 3);
+    assert(send_ctl(2, 1, COOP_OWNER_CLAIM, AREA, oid(1), 3, COOP_CLAIM_FLOOR) == COOP_OWNER_IGNORED && owner_of(2, 1) == 1);   // a copy has nothing to claim above
+    // a game with no record of the object has nothing to claim above and makes none
+    assert(send_ctl(1, 3, COOP_OWNER_CLAIM, AREA, oid(9), 1, COOP_CLAIM_FLOOR) == COOP_OWNER_IGNORED && !rec(1, 9));
+    // an exhausted epoch never wraps (the epoch is set directly: nothing else reaches the limit in a test)
+    ((CoopOwnerObject *)rec(1, 1))->epoch = 1u << 30;
+    T += COOP_OWNER_REASSERT_MS;
+    assert(send_ctl(1, 2, COOP_OWNER_CLAIM, AREA, oid(1), 1u << 30, COOP_CLAIM_FLOOR) == COOP_OWNER_IGNORED && epoch_of(1, 1) == 1u << 30);
+    puts("PASS owner: a floor notice makes the owner claim one above it, once per limit, never from a copy, a late one or a jump");
+}
+
+static void test_floor_dropped_owner(void) {
+    for (int cause = 0; cause < 3; cause++) {
+        world(2);
+        list(1, 1, 0);
+        list(2, 1, COOP_OBJ_UNREADY);   // game 2's copy is not ready: it can never be elected
+        run(900);
+        agree(1, 1, 1);
+        const uint64_t keys[1] = {1};
+        if (cause == 0) {   // a list of game 1 that says "loading" (not what game 1 says of itself), with a counter far ahead
+            assert(present_msg(2, 1, 1000, AREA, COOP_OWNER_ST_LOADING, keys, 1) == COOP_OWNER_APPLIED);
+            run(20);
+            assert(owner_of(2, 1) == 0 && epoch_of(2, 1) == 1);   // dropped: a loading game owns nothing
+            const unsigned changes = count_ev(&P[2], COOP_OWNER_EV_CHANGED);
+            run(1000);
+            assert(owner_of(2, 1) == 0 && count_ev(&P[2], COOP_OWNER_EV_CHANGED) == changes && !P[1].e.stats.reasserts);   // while the list says so it is not told, and does not flap
+            run(7000);   // (the real lists are replays for six seconds, then taken again)
+        } else if (cause == 1) {   // consent taken back and given again, while game 1's state does not arrive
+            P[1].mute = 1;
+            run(5);   // (a batch already sent lands)
+            roster_for(2, 0);
+            roster_for(2, 1u << 1);
+            run(20);
+            assert(owner_of(2, 1) == 0 && epoch_of(2, 1) == 1);
+            CoopOwnerOwners w;   // an answer to a list is not a claim of the owner that is sending: it is told nothing and takes nothing
+            uint8_t answer[COOP_OWNER_OWNERS_HEAD + 20];
+            memset(&w, 0, sizeof w);
+            w.area = AREA, w.n = 1, w.e[0].id = oid(1), w.e[0].epoch = 1;
+            const size_t len = coop_owner_owners_pack(answer, sizeof answer, &w);
+            assert(len && coop_owner_receive(&P[2].e, 1, answer, len, T) == COOP_OWNER_IGNORED && owner_of(2, 1) == 0);
+            P[1].mute = 0;
+            run(300);
+        } else {   // an owner that said RELEASE: a late sample of it is told the floor, and it, no owner any more, claims nothing
+            unlist(1, 1);
+            run(20);
+            assert(owner_of(2, 1) == 0 && epoch_of(2, 1) == 1);
+            assert(coop_owner_sample(&P[2].e, 1, AREA, oid(1), 1, 0, T) == COOP_OWNER_IGNORED);
+            run(300);
+            assert(owner_of(2, 1) == 0 && owner_of(1, 1) == 0 && epoch_of(1, 1) == 1 && !count_ev(&P[2], COOP_OWNER_EV_GAINED));
+            continue;
+        }
+        agree(1, 1, 2);   // game 1 is the owner everywhere, one epoch higher, and game 2 claimed nothing (it could not)
+        assert(!P[2].e.stats.claims[COOP_CLAIM_ELECTED] && !P[2].e.stats.claims[COOP_CLAIM_SILENT] && !count_ev(&P[2], COOP_OWNER_EV_GAINED));
+        assert(P[1].e.stats.claims[COOP_CLAIM_ELECTED] == 1 && !count_ev(&P[1], COOP_OWNER_EV_LOST) && P[1].e.stats.reasserts >= 1);
+    }
+    puts("PASS owner: a game that dropped its owner (a loading list, consent taken back and given again) and cannot claim is told the floor, and the owner claims above it");
+}
+
+static void test_floor_two_claims_one_release(void) {
+    // games 1 and 2 claimed at epoch 1 at once and game 2 never heard game 1 (a link that was cut): game 3, a copy that is not ready,
+    // follows the lower member 1; when game 1 gives the object up, game 3 has no owner at epoch 1, and game 2 is the one owner there is
+    world(3);
+    list(1, 1, 0), list(2, 1, 0), list(3, 1, COOP_OBJ_UNREADY);
+    cut[1][2] = cut[2][1] = 1;
+    run(1500);
+    assert(owner_of(1, 1) == 1 && owner_of(2, 1) == 2 && owner_of(3, 1) == 1 && epoch_of(3, 1) == 1);
+    unlist(1, 1);
+    run(100);
+    assert(owner_of(3, 1) == 0 && epoch_of(3, 1) == 1 && owner_of(2, 1) == 2);
+    cut[1][2] = cut[2][1] = 0;
+    run(3000);
+    agree(1, 2, 2);   // game 3 holds the owner there is: game 2, and the epoch above the floor it has
+    assert(!P[3].e.stats.claims[COOP_CLAIM_ELECTED] && !count_ev(&P[3], COOP_OWNER_EV_GAINED));
+    puts("PASS owner: two claims at one epoch and one release leave the other owner known to a copy that cannot claim");
+}
+
+static void test_floor_forgotten_record(void) {
+    // an owner that leaves the area and comes back has forgotten the object: it claims epoch 1 again, below the floor its release left
+    world(2);
+    list(1, 1, 0);
+    list(2, 1, COOP_OBJ_UNREADY);
+    run(900);
+    agree(1, 1, 1);
+    coop_owner_self(&P[1].e, AREA2, 0, T);
+    run(100);
+    assert(owner_of(2, 1) == 0 && epoch_of(2, 1) == 1);
+    coop_owner_self(&P[1].e, AREA, 0, T);
+    run(3000);
+    agree(1, 1, 2);
+    assert(!P[2].e.stats.claims[COOP_CLAIM_ELECTED] && !count_ev(&P[2], COOP_OWNER_EV_GAINED));
+    puts("PASS owner: an owner that left the area and came back and claimed epoch 1 again is told the floor and claims above it");
 }
 
 // ---- hand-over
@@ -1237,6 +1352,10 @@ int main(void) {
     test_made_objects();
     test_stale_claimer_is_told();
     test_silence();
+    test_floor_told_to_the_owner();
+    test_floor_dropped_owner();
+    test_floor_two_claims_one_release();
+    test_floor_forgotten_record();
     test_distance_rule();
     test_cooldown_and_fights();
     test_chase();

@@ -51,8 +51,7 @@ MUTATIONS = {
     "ask-times-out-early": ("coop_owner.h", "COOP_OWNER_ASK_MS = 500,", "COOP_OWNER_ASK_MS = 100,"),
     "ask-from-a-non-lister": ("coop_owner.c", "if (b->epoch != c.epoch || !eligible(o, b, from, now) || (b->give_to && b->give_to != from)) {",
                               "if (b->epoch != c.epoch || (b->give_to && b->give_to != from)) {"),
-    "reassert-flood": ("coop_owner.c", "if (b->owner != o->self || (b->reassert_ms && now - b->reassert_ms < COOP_OWNER_REASSERT_MS)) return;",
-                       "if (b->owner != o->self) return;"),
+    "reassert-flood": ("coop_owner.c", "if (b->reassert_ms && now - b->reassert_ms < COOP_OWNER_REASSERT_MS) return;", ""),
     "release-ignored": ("coop_owner.c", "if (!b || b->owner != from || b->epoch != c.epoch) return COOP_OWNER_IGNORED;", "return COOP_OWNER_IGNORED;"),
     "no-answer-to-a-newcomer": ("coop_owner.c", "if (told.n && (!m->owners_ms || now - m->owners_ms >= COOP_OWNER_OWNERS_MS)) {", "if (0) {"),
     "owners-answer-proves-life": ("coop_owner.c", "if (live) b->heard_ms = now;", "b->heard_ms = now;"),
@@ -62,6 +61,17 @@ MUTATIONS = {
     "epoch-wraps": ("coop_owner.c", "if (b->epoch >= COOP_OWNER_EPOCH_MAX) return;   /* an exhausted epoch never wraps */", ""),
     "area-lead-ignores-status": ("coop_owner.c", "|| o->m[m].area != area || o->m[m].status || !area) continue;", "|| o->m[m].area != area || !area) continue;"),
     "new-session-keeps-listings": ("coop_owner.c", "if (x->session != session || (x->accepted && !acc)) {", "if (0) {"),
+    "floor-never-told": ("coop_owner.c", "if (!winner && (b->owner || !fit(o, b, to, now))) return;", "if (!winner) return;"),
+    "floor-told-by-a-copy": ("coop_owner.c", "(b->owner || !fit(o, b, to, now))", "!fit(o, b, to, now)"),
+    "floor-told-to-an-unfit-claimer": ("coop_owner.c", "(b->owner || !fit(o, b, to, now))", "b->owner"),
+    "floor-ignored-by-the-owner": ("coop_owner.c", "if (!b || b->owner != o->self || c->epoch < b->epoch) return COOP_OWNER_IGNORED;", "return COOP_OWNER_IGNORED;"),
+    "floor-taken-by-a-copy": ("coop_owner.c", "if (!b || b->owner != o->self || c->epoch < b->epoch) return COOP_OWNER_IGNORED;", "if (!b || c->epoch < b->epoch) return COOP_OWNER_IGNORED;"),
+    "floor-late-notice-taken": ("coop_owner.c", "if (!b || b->owner != o->self || c->epoch < b->epoch) return COOP_OWNER_IGNORED;", "if (!b || b->owner != o->self) return COOP_OWNER_IGNORED;"),
+    "floor-jump-unbounded": ("coop_owner.c", "if (c->epoch > b->epoch + COOP_OWNER_EPOCH_JUMP) return o->stats.refused++, COOP_OWNER_REFUSED;", ""),
+    "floor-flood": ("coop_owner.c", "if (b->floor_ms && now - b->floor_ms < COOP_OWNER_REASSERT_MS) return COOP_OWNER_IGNORED;", ""),
+    "floor-epoch-wraps": ("coop_owner.c", "if (c->epoch >= COOP_OWNER_EPOCH_MAX) return COOP_OWNER_IGNORED;", ""),
+    "floor-not-above": ("coop_owner.c", "b->floor_ms = now, b->epoch = c->epoch + 1;", "b->floor_ms = now, b->epoch = c->epoch;"),
+    "floor-taken-as-a-claim": ("coop_owner.c", "if (c.arg == COOP_CLAIM_FLOOR) return recv_floor(o, &c, now);", ""),
 }
 
 

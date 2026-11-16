@@ -11,6 +11,10 @@
        a peer that fails to claim is replaced without a collision.
      - Ownership is sticky. It ends when the owner leaves, changes area, is no longer accepted, says it is loading, paused, dead or
        downed, stops listing the object, says so (RELEASE), or stays silent for COOP_OWNER_SILENT_MS; the next lister claims epoch+1.
+       A game without an owner keeps the epoch of the last as a floor (a late message of an owner that is gone cannot bring it back) and
+       tells a fit claimer at or below it (COOP_CLAIM_FLOOR); an owner that gets that claims one above, so that a game that cannot take
+       the object itself (its copy is not ready) is not left without an owner when a game dropped the owner on its own judgment, or a
+       member that forgot the object claims epoch 1 again.
      - A move to a nearer player is asked for (ASK), answered with the state (STATE) and acknowledged (ACK) as reliable events; an
        owner that does not answer within COOP_OWNER_ASK_MS is replaced from the last sample the asker has. The state is opaque
        bytes: a hand-over does not heal because the ledger's totals (coop_ledger.h) travel in it and cap the new owner's life.
@@ -73,9 +77,10 @@ enum { COOP_OWNER_ST_LOADING = 1, COOP_OWNER_ST_PAUSED = 2, COOP_OWNER_ST_DEAD =
    kind): the engine says which in its send. Little endian; version first, then the type; every parser takes exactly its length. */
 enum { COOP_OWNER_PRESENT = 1, COOP_OWNER_CLAIM = 2, COOP_OWNER_RELEASE = 3, COOP_OWNER_ASK = 4, COOP_OWNER_STATE = 5,
        COOP_OWNER_ACK = 6, COOP_OWNER_OWNERS = 7 };
-/* why a claim was made */
+/* why a claim was made (COOP_CLAIM_FLOOR is the one that is no claim) */
 enum { COOP_CLAIM_ELECTED = 0, COOP_CLAIM_SILENT = 1, COOP_CLAIM_HANDOVER = 2, COOP_CLAIM_ASK_TIMEOUT = 3, COOP_CLAIM_MADE = 4,
-       COOP_CLAIM_REASSERT = 5 };
+       COOP_CLAIM_REASSERT = 5,
+       COOP_CLAIM_FLOOR = 6 };   /* not a claim: the sender has no owner for the object and `epoch` is the floor it keeps (see coop_owner.c) */
 enum { COOP_OWNER_PRESENT_HEAD = 16, COOP_OWNER_CTL_BYTES = 31, COOP_OWNER_STATE_HEAD = 32, COOP_OWNER_OWNERS_HEAD = 11 };
 
 /* u8 version, u8 type, u32 seq (one more for each PRESENT the sender makes, never 0), u64 area, u8 status, u8 n, n x (id, u8 flags). */
@@ -137,7 +142,7 @@ typedef struct {
 
 typedef struct {
     CoopObjectId id;
-    uint64_t area, first_ms, heard_ms, vacant_ms, changed_ms, fight_until_ms, reassert_ms, ask_ms, give_ms, block_ms,
+    uint64_t area, first_ms, heard_ms, vacant_ms, changed_ms, fight_until_ms, reassert_ms, floor_ms, ask_ms, give_ms, block_ms,
              better_since_ms, chase_since_ms;
     uint64_t listed_ms[COOP_OWNER_MEMBERS + 1];
     uint32_t epoch, ask_epoch, give_epoch;

@@ -41,6 +41,7 @@ FIXTURE = r"""
 #include <cstdio>
 #include <string>
 #include <vector>
+#define _Static_assert static_assert   // (vk_api.h's rx_nvn.h is C: g++ has no _Static_assert in C++, clang++ takes it)
 #include "vk_api.h"
 #include "vk_live.h"
 static int64_t st_gpu_ns, draws_total;

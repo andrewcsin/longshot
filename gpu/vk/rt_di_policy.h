@@ -85,7 +85,7 @@ inline float mid_from(const char* text, float otherwise = kMidReflectance) {
 /// The lights a pixel traces (the deferred way): a RELATIVE CUT and a FLOOR. For a pixel every light of its cell gets a weight w_j, the luminance of what it would add unshadowed (albedo * diffuse_j +
 /// highlights * spec_j); only the lights with w_j >= cut * sum(w) trace a shadow ray, and always the heaviest one; the lights left out are added times the weighted mean visibility of the traced
 /// ones (sum(w_j vis_j) / sum(w_j) over the traced), so a pixel shadowed from its main lights takes no light leaked from the small ones. cut 0: every light traced, nothing scaled (today's picture).
-/// The FLOOR (the build that has the scene's colour): when scale * sum(w) is under `floor` times the luminance of the pixel's own colour the pixel takes nothing and traces nothing; 0: never.
+/// The FLOOR (both sizes: the half-size pass reads the scene's colour at its texel's pixel too): when scale * sum(w) is under `floor` times the luminance of the pixel's own colour the pixel takes nothing and traces nothing; 0: never.
 /// `dicut=<0..0.25>`, `difloor=<0..0.1>` in the control file, RX_VK_RT_DI_CUT, RX_VK_RT_DI_FLOOR at the start
 constexpr float kCutDefault = 0.02f, kCutMost = 0.25f, kFloorDefault = 0.005f, kFloorMost = 0.1f;
 inline float cut_from(const char* text, float otherwise = kCutDefault) { return text && *text ? std::min(std::max(static_cast<float>(std::atof(text)), 0.0f), kCutMost) : otherwise; }

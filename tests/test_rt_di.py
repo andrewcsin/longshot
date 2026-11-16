@@ -134,7 +134,7 @@ def main():
     need("kCutMost = 0.25f" in policy and "kFloorMost = 0.1f" in policy and "<< 24" in policy and "<< 10" in policy, "the policy's codes are the same")
     need("!(cut <= 0.0 || j == heavy || w[j] >= cut * wsum)" in dsh, "the shader's rule is rt_di_policy.h traces")
     need("const float mean_vis = wtraced > 0.0 ? wvis / wtraced : 1.0;" in dsh and "* mean_vis" in dsh, "the left-out lights take the traced lights' weighted mean visibility")
-    need("floored = fl > 0.0 && pc.stop.w * wsum < fl * luma(imageLoad(scene, g).rgb);" in dsh and "#ifdef FULL" in dsh and "const float fl = floor_value();" in dsh, "the floor is the FULL build's")
+    need("floored = fl > 0.0 && pc.stop.w * wsum < fl * luma(imageLoad(scene, g).rgb);" in dsh and "const float fl = floor_value();" in dsh and "layout(binding = 11, r11f_g11f_b10f) uniform readonly image2D scene;" in dsh, "the floor is in both builds: the half-size build binds the scene's colour read-only at 11")
     loop = dsh[dsh.index("for (uint j = 0u; j < n && !floored; j++) {"):dsh.index("const float mean_vis")]
     need(loop.index("lamp_visible(") > loop.index("w[j] >= cut * wsum"), "a ray is set up only for a light that traces")
     need("lamp_visible" not in function(dsh, "bool lamp_terms("), "the unshadowed terms trace nothing")

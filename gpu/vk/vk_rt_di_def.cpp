@@ -209,7 +209,7 @@ bool make_pipes(State& k, bool half) {
     if (!k.point) return false;
     // (the structure, the depth and the three guides, the counts, the game's lamps (bound, not read), the grid: the order of rt_di_def.comp's bindings; then its outputs)
     std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kBuffer, kBuffer, kBuffer};
-    if (half) b.push_back(kStorage), b.push_back(kStorage), b.push_back(kStorage);
+    if (half) b.push_back(kStorage), b.push_back(kStorage), b.push_back(kStorage), b.push_back(kStorage);   // (the sums, the normals and depths, and the scene's colour read for the floor)
     else b.push_back(kStorage);
     if (scene_alpha()) b.push_back(kBuffer), b.push_back(kBuffer);
     Pipe& p = half ? k.half : k.full;
@@ -360,7 +360,7 @@ rt_di::Why run(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images&
         w.storage_buffer(k.counts, static_cast<VkDeviceSize>(slot) * kSlotStride, kCountBytes);
         w.storage_buffer(list.buffer);   // (the game's lamps: bound, not read)
         w.storage_buffer(list.grid);
-        if (half) w.stored(k.term_diffuse.view), w.stored(k.term_specular.view), w.stored(k.gbuf.view);
+        if (half) w.stored(k.term_diffuse.view), w.stored(k.term_specular.view), w.stored(k.gbuf.view), w.stored(scene);
         else w.stored(scene);
         if (bits) w.storage_buffer(hit::table()), w.storage_buffer(hit::bits());
         w.run(cmd, half ? k.half : k.full, half ? k.term_diffuse.width : v.width, half ? k.term_diffuse.height : v.height, &pc, sizeof pc);

@@ -39,8 +39,9 @@ layout(binding = 8, r11f_g11f_b10f) uniform image2D scene;          // (the scen
 layout(binding = 8, rgba16f) uniform writeonly image2D term_diffuse;    // (the pass's size: the sum of incident * N.L / pi * visibility)
 layout(binding = 9, rgba16f) uniform writeonly image2D term_specular;   // (the sum of incident * lobe * visibility)
 layout(binding = 10, rgba32f) uniform writeonly image2D gbuf;           // (the pixel's normal and depth, for the upsample's plane test)
-#define ALPHA_TABLE_BINDING 11
-#define ALPHA_BITS_BINDING 12
+layout(binding = 11, r11f_g11f_b10f) uniform readonly image2D scene;    // (the scene's colour, only read: the floor's, the fallback's own colour is the upsample's)
+#define ALPHA_TABLE_BINDING 12
+#define ALPHA_BITS_BINDING 13
 #endif
 #ifdef ALPHA
 layout(binding = ALPHA_TABLE_BINDING, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
@@ -214,11 +215,10 @@ void main() {
                             if (w[j] > wmax) wmax = w[j], heavy = j;
                         }
                     }
-                    bool floored = false;
-#ifdef FULL
+                    // (the floor, in both builds: a floored pixel traces nothing and its terms are zero; the half-size build keeps its normal and depth, so the upsample takes it as a texel with no light,
+                    // not as a hole to fill from the others)
                     const float fl = floor_value();
-                    floored = fl > 0.0 && pc.stop.w * wsum < fl * luma(imageLoad(scene, g).rgb);   // (rt_di_policy.h floored: the pixel takes nothing and traces nothing)
-#endif
+                    const bool floored = fl > 0.0 && pc.stop.w * wsum < fl * luma(imageLoad(scene, g).rgb);   // (rt_di_policy.h floored)
                     // (the lights a pixel traces, rt_di_policy.h: only the ones that weigh at least cut times the sum trace, and the heaviest always; the others are added times the traced ones'
                     // mean visibility, weighted. cut 0: all trace, nothing is scaled and nothing is left)
                     uint rays = 0u;
@@ -238,7 +238,7 @@ void main() {
                         const float mean_vis = wtraced > 0.0 ? wvis / wtraced : 1.0;
                         diffuse += max(total_d - traced_d, vec3(0.0)) * mean_vis, spec += max(total_s - traced_s, vec3(0.0)) * mean_vis;
                     }
-                    for (uint j = n; j < cell.y; j++) {   // (past the local arrays: as they always were, every one traced)
+                    for (uint j = n; j < cell.y && !floored; j++) {   // (past the local arrays: as they always were, every one traced)
                         const RtLight l = rt_grid_light(rt_grid[cell.x + j]);
                         vec3 d1, s1;
                         float stop1;

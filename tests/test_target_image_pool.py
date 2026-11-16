@@ -63,6 +63,14 @@ class TargetImagePoolTests(unittest.TestCase):
         self.assertIn("frame_no % (dead_targets ? dead_every : 600)", frame)
         self.assertIn(": 1;", frame[frame.index('getenv("RX_VK_DEAD_MIN_UNUSED")'):])
 
+    def test_the_pool_is_given_back_before_the_hold_evicts_textures(self):
+        frame = block(self.tex, "void texture_frame(uint64_t completed)")
+        self.assertIn('getenv("RX_VK_POOL_FIRST")', frame)
+        first = frame[frame.index('getenv("RX_VK_POOL_FIRST")'):]
+        self.assertIn("if (idle && pressure > allowed / 100 * pct) pool_pressed = true;", first)
+        self.assertIn("reclaim += idle;", first)
+        self.assertLess(first.index("reclaim += idle;"), first.index("vram_compact::held_budget(budget, total_bytes, used, reclaim, allowed, pct)"))
+
     def test_a_pooled_image_is_taken_before_one_is_made_and_still_cleared_from_undefined(self):
         make = block(self.tex, "Texture* create(const Key& key")
         take = make.index("pool_take(pool_key, x.image, x.allocation, x.views)")

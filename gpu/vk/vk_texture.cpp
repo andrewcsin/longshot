@@ -4506,6 +4506,21 @@ void texture_frame(uint64_t completed) {
     // 2560 x 1440 had 11-12 frames over 33 ms against 34-49 uncompacted, and a 1% low of 37 fps against 26-29
     if (compact_on() && known && !by_blocks) {
         static const uint64_t pct = getenv("RX_VK_COMPACT_PCT") ? (uint64_t)std::clamp(atoi(getenv("RX_VK_COMPACT_PCT")), 50, 90) : 85;
+        // (longshot) the render target pool's idle images go before any texture: over the hold's line the pool is given back
+        // (pool_pressed: pool_trim destroys them, 64 a present), and what it holds counts as room the hold need not take from the
+        // textures. A pooled image is made again in a fraction of a millisecond; an evicted texture is read, decoded and uploaded
+        // again. With the pool holding up to 768 MB and the count at the hold's line, 2,538 textures were evicted in 140 s of the
+        // gate route at a 9.5 GB allowance and 1,876 of them (74 %) made again, most within 30 s. RX_VK_POOL_FIRST=0: as before
+        static const bool pool_first = !getenv("RX_VK_POOL_FIRST") || atoi(getenv("RX_VK_POOL_FIRST")) != 0;
+        if (pool_first) {
+            uint64_t idle = 0;
+            {
+                std::lock_guard lk(pool_mu);
+                idle = pool_bytes;
+            }
+            if (idle && pressure > allowed / 100 * pct) pool_pressed = true;
+            reclaim += idle;
+        }
         const uint64_t held = vram_compact::held_budget(budget, total_bytes, used, reclaim, allowed, pct);
         // (and what goes is the excess alone. Over its budget the cache is cut to 7/8 of it, below: right for a budget that
         // is a size, but this one is "what the textures hold less the excess", crossed again whenever anything else grows.

@@ -3082,6 +3082,7 @@ static int start(void) {
     /* host/oot_coop_clock.c: the shared day and night; it registers its writer and handler here and does nothing until the
        maker's signed rule 57 says 1 and the room is accepted in full */
     hos_oot_coop_clock_start();
+    hos_oot_coop_world_start();   /* host/oot_coop_world.c: the shared world's breakables (the room's rule 48 decides; the writer is durable) */
     if (want) sync_on();
     return __atomic_load_n(&G.state, __ATOMIC_ACQUIRE);
 }
@@ -3120,6 +3121,7 @@ static void copy_present(Ctx *c) {
     hos_coop_chat_scene(safe);
     temporary_kit_present(c, mgr, safe);
     hos_oot_coop_players_tick(G.loaded, open);
+    hos_oot_coop_world_tick(0);   /* a temporary copy never shares the world */
     if (__atomic_load_n(&hos_oot_hits_active, __ATOMIC_RELAXED)) {
         char area[COOP_POS_TEXT + 1] = {0};
         int hos_oot_current_map(char *out, size_t cap);
@@ -3150,6 +3152,7 @@ void hos_oot_coop_present(Ctx *c) {
         __atomic_store_n(&G.presence_play, COOP_PRESENCE_CLOSED, __ATOMIC_RELEASE);
         if (on) hos_coop_chat_scene(0);
         hos_oot_coop_players_tick(0, 0);   /* (no save: the title screen as far as the room is told) */
+        hos_oot_coop_world_tick(0);
         return;
     }
     if (G.bound && (mgr != G.mgr || recomp_load64(c, mgr + C_BOOL + CN_ENTRIES) != G.bool_entries ||
@@ -3164,6 +3167,7 @@ void hos_oot_coop_present(Ctx *c) {
         hos_coop_chat_scene(open && rd_ok(events, 112) && !recomp_load64(c, events + 104));
     }
     hos_oot_coop_players_tick(G.loaded, open);   /* the other players' layer: this game's map and state outside play */
+    hos_oot_coop_world_tick(open);
     hos_oot_coop_warp_present(c);   /* pending travel only; no native effect from the present */
     if (__atomic_load_n(&hos_oot_hits_active, __ATOMIC_RELAXED)) {
         char area[COOP_POS_TEXT + 1] = {0};

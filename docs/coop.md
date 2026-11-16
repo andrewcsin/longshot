@@ -43,7 +43,7 @@ each has the other's number and it matches its own, which takes the round trip o
 | 4 | r21 | The flags the room shares: `unshared_flags` grew by 60 flags each game keeps to itself, the fight flags of the eight bosses are kept by each game and a beaten boss's end set is given whole ([A beaten boss](#a-beaten-boss)), and Game Over's Try Again keeps the room's acceptance ([Progress sync](#progress-sync)). No message changed, but the table is part of the schema the games compare: a build with another table drops this one's progress digests without a word, so a game of version 3 (r20) and one of version 4 refuse each other as the older and the newer, in words, and nothing crosses between them. |
 | 5 | r22 | The POS message, still version 4, gains the flag `COOP_POS_EVENT` (16): a pose sent while the sender's game plays an event (a cutscene or a conversation) with the place and the animation where it began, which the receiver shows still and labels (see [While a player is in a cutscene](#while-a-player-is-in-a-cutscene)). A pose with the flag needs a place (in the world, not slow), and a flag bit above it is no flag: the sender does not make such a pose and the parser refuses it (it took any bit before). r21 and r22 refuse each other (an r21 game would read the flag as nothing and show a held pose as a walking one), and each tells its player who has to update; no other message of the layers changed. |
 | 6 | r23 | The progress schema (the u32 in every DIGEST and SECTION) carries each flag's story-scene bit, and rule 66 `coop_story_scenes` is registered (see [Story scenes](#story-scenes)): a build without the feature makes another table and merges nothing with this one, so r22 and r23 refuse each other in words instead of staying silent. No message's layout changed. The same schema also carries the markers of the hints, tutorials and first talks ([Hints, tutorials and first talks](#hints-tutorials-and-first-talks)), which raises no number of its own: the schema hash changes with them (a build before them makes another table and merges nothing with this one, without a word), and the version stays 6 because no r23 build has left the maker's PC. |
-| 7 | r24 | A pool record gains a field, `chest`: the flag of the chest that gave its owner's latest gift (0 when none), signed with the rest, so that a chest two players opened counts once in a pool ([Known limits of progress sync](#known-limits-of-progress-sync)). The record is four bytes longer and its signed bytes change, so a game of version 6 (r23) cannot read a record of this version and the two refuse each other in words, as every other change of a message does. |
+| 7 | r24 | Two changes in what a game says to the room. A pool record gains a field, `chest`: the flag of the chest that gave its owner's latest gift (0 when none), signed with the rest, so that a chest two players opened counts once in a pool ([Known limits of progress sync](#known-limits-of-progress-sync)); the record is four bytes longer and its signed bytes change. And the shared world's kinds: 11 `WORLD` (the owner election's PRESENT and OWNERS) and 12 `WORLD_EVENT` (the ledgers' break sets and totals, the owner's claims); the first thing they carry is a pot or a crate that one game broke (signed rule 48 bit 1). A game of version 6 (r23) cannot read a record of this version and does not know the kinds, so the two refuse each other in words, as every other change of a message does, instead of dropping what it does not understand. Kind 13 (CLOCK) is version 3's and does not change. |
 
 **When the number goes up.** By one, in the commit that changes a message of any layer or the way a layer reads one (a new
 version of POS, a new field in a charter, a new kind a layer needs the other to have): `COOP_VERSION` in `host/coop_proto.h`,
@@ -2861,7 +2861,7 @@ two-game proof of its round exists; **design** means this text is the contract t
   invited player.
 - **Room rule and default.** `coop_world` is signed rule 48, 0 to 63, **default 0 and absent means off**: bit 1 breakables, 2 enemies,
   townspeople and animals, 4 drops, 8 enemy shots, 16 made objects, 32 bosses (bosses are their own bit so ordinary enemies can be shared
-  before a boss is). A game opts out locally with `coop_world=0` (`longshot_options.ini`) or `HOS_COOP_WORLD=0` (the environment wins);
+  before a boss is). A game opts out locally with `coop_world_share=0` (`longshot_options.ini`) or `HOS_COOP_WORLD_SHARE=0` (the environment wins);
   an opted-out game sends nothing, applies nothing and runs no world engine. With co-op off, the rule absent or the opt-out, Link's update
   returns before any read of the game.
 - **No temporary copies.** The world writer is durable (slot 2): the room accepted, the backup completed, a normal save. A temporary copy
@@ -2874,11 +2874,11 @@ two-game proof of its round exists; **design** means this text is the contract t
 
 ### Reserved numbers
 
-Every new rule defaults to 0 and **absent means off**. Numbers in use today are 16, 18–21, 30–47, 57 (`coop_clock`), 64, 66 (`coop_story_scenes`), 72, 80, 83–99 and 101.
+Every new rule defaults to 0 and **absent means off**. Numbers in use today are 16, 18–21, 30–48, 57 (`coop_clock`), 64, 66 (`coop_story_scenes`), 72, 80, 83–99 and 101.
 
 | Rule | Key | Reserved for |
 |---|---|---|
-| 48 | `coop_world` | bit 1 breakables, 2 enemies, townspeople and animals, 4 drops, 8 enemy shots, 16 made objects |
+| 48 | `coop_world` | **built:** bit 1 breakables (a pot, a crate). Reserved: 2 enemies, townspeople and animals, 4 drops, 8 enemy shots, 16 made objects, 32 bosses. Local opt-out: `coop_world_share=0` or `HOS_COOP_WORLD_SHARE=0` |
 | 49 | `coop_dungeon` | bit 1 held played events, 2 live events, 4 platforms |
 | 50 | `coop_boss` | bit 0 intros together, bit 1 move me into a fight |
 | 51 | `coop_difficulty` | difficulty from the player count |

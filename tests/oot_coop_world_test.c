@@ -1,0 +1,657 @@
+/* The shared world's game side without the game: host/oot_coop_world.c from its first constant to its end (tests/test_oot_coop_world.py cuts it
+   and defines OOT_COOP_WORLD_BODY), run on a fake guest memory with a made-up actor system, Link, session, consent and a second game (the real
+   layer, host/coop_world.c, playing member 2). What the adapter does to the guest is observed in the guest's own memory and in the stand-ins
+   for the game's routines. */
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#include <math.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "coop.h"
+#include "coop_gameplay.h"
+#include "coop_state.h"
+#include "coop_world.h"
+#include "../gpu/vk/compat/longshot_env.h"
+
+static int failures;
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); failures++; } } while (0)
+
+/* ---- the fake guest */
+typedef struct { uint64_t x[32]; uint64_t pc; uint64_t vreg[32][2]; } Ctx;
+typedef void (*A64Fn)(Ctx *);
+typedef int SRWLOCK;
+#define SRWLOCK_INIT 0
+static int TryAcquireSRWLockExclusive(SRWLOCK *l) { (void)l; return 1; }
+static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }
+static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
+
+static struct { uint64_t base, size; uint8_t *mem; } regions[2] = {{0x83f00000ull, 0x1000000, NULL}, {0x10000000ull, 4u << 20, NULL}};
+static unsigned reads, stores;   /* guest reads and writes of any kind */
+static uint8_t *host_ptr(uint64_t a, uint64_t n) {
+    for (int i = 0; i < 2; i++)
+        if (a >= regions[i].base && n <= regions[i].size && a - regions[i].base <= regions[i].size - n) return regions[i].mem + (a - regions[i].base);
+    return NULL;
+}
+static void *hos_guest_range(uint64_t a, uint64_t n) { reads++; return host_ptr(a, n); }
+static uint64_t ld(uint64_t a, unsigned n) {
+    uint64_t v = 0;
+    const uint8_t *p = host_ptr(a, n);
+    if (!p) { fprintf(stderr, "FAIL: a load outside the fake guest at %#llx\n", (unsigned long long)a); exit(1); }
+    memcpy(&v, p, n);
+    return v;
+}
+static void st(uint64_t a, uint64_t v, unsigned n) {
+    uint8_t *p = host_ptr(a, n);
+    if (!p) { fprintf(stderr, "FAIL: a store outside the fake guest at %#llx\n", (unsigned long long)a); exit(1); }
+    memcpy(p, &v, n);
+    stores++;
+}
+static uint64_t recomp_load8(Ctx *c, uint64_t a) { (void)c; reads++; return ld(a, 1); }
+static uint64_t recomp_load32(Ctx *c, uint64_t a) { (void)c; reads++; return ld(a, 4); }
+static uint64_t recomp_load64(Ctx *c, uint64_t a) { (void)c; reads++; return ld(a, 8); }
+static void recomp_store32(Ctx *c, uint64_t a, uint64_t v) { (void)c; st(a, v, 4); }
+static float ldf(uint64_t a) { float f; uint32_t v = (uint32_t)ld(a, 4); memcpy(&f, &v, 4); return f; }
+static void stf(uint64_t a, float f) { uint32_t v; memcpy(&v, &f, 4); st(a, v, 4); }
+static uint64_t heap_at = 0x10000000ull;
+static uint64_t galloc(uint64_t n) {
+    const uint64_t a = heap_at;
+    heap_at += (n + 15) & ~15ull;
+    if (!host_ptr(a, n)) { fprintf(stderr, "FAIL: the fake heap is full\n"); exit(1); }
+    memset(host_ptr(a, n), 0, n);
+    return a;
+}
+static uint64_t gtext(const char *s) {
+    const uint64_t a = galloc(strlen(s) + 1);
+    memcpy(host_ptr(a, 1), s, strlen(s) + 1);
+    return a;
+}
+
+static char logbuf[1 << 16];
+static size_t logat;
+static void hos_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    if (logat < sizeof logbuf) logat += (size_t)vsnprintf(logbuf + logat, sizeof logbuf - logat, fmt, ap);
+    va_end(ap);
+    if (logat < sizeof logbuf - 1) logbuf[logat++] = '\n', logbuf[logat] = 0;
+}
+static int logged(const char *text) { return strstr(logbuf, text) != NULL; }
+static void log_clear(void) { logat = 0, logbuf[0] = 0; }
+
+static uint64_t now_ms = 5000000;
+static uint64_t coop_now_ms(void) { return now_ms; }
+static char hos_main_build_id[64] = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
+static int ini_share = -1;   /* coop_world_share in the options file: 0 or 1, or -1 for no such line */
+int hos_ini_option(const char *key, int otherwise) { return !strcmp(key, "coop_world_share") && ini_share >= 0 ? ini_share : otherwise; }
+
+/* ---- the game's routines */
+enum { FN_DELETE, FN_LOCK, FN_UNLOCK, FNS };
+static int calls[FNS], missing_fn = -1, locked;
+static uint64_t deleted_actor[16];
+static unsigned deletes;
+static void clobber(Ctx *c) { for (int i = 1; i < 18; i++) c->x[i] = 0xdead0000 + (unsigned)i; c->x[31] -= 0x200, c->x[30] = 0xbad; }
+static void tree_remove(uint64_t actor);
+static int delete_removes = 1;   /* the game takes the actor out of its registry when asked to delete it */
+static void fake_delete(Ctx *c) {
+    calls[FN_DELETE]++;
+    CHECK(c->x[1] == 0 && !(c->x[31] & 15));
+    if (deletes < 16) deleted_actor[deletes] = c->x[0];
+    deletes++;
+    if (delete_removes) tree_remove(c->x[0]);
+    c->x[0] = 1;
+    clobber(c);
+}
+static void fake_lock(Ctx *c) { calls[FN_LOCK]++; CHECK(!locked); locked = 1; clobber(c); }
+static void fake_unlock(Ctx *c) { calls[FN_UNLOCK]++; CHECK(locked); locked = 0; clobber(c); }
+static A64Fn a64_lookup(uint64_t addr) {
+    if (addr == 0x800c6490ULL) return missing_fn == FN_DELETE ? NULL : fake_delete;
+    if (addr == 0x851047f0ULL) return fake_lock;
+    if (addr == 0x851048a0ULL) return fake_unlock;
+    return NULL;
+}
+
+/* ---- the game's actors: a system whose tree is a chain of entries (+8 the node: left at +0, right at +8 of it; +40 the actor; +56 the next) */
+enum { E_NODE = 8, E_ACTOR = 40, E_NEXT = 56, E_SIZE = 64 };
+static uint64_t the_sys, last_node;
+typedef struct { uint64_t actor, orig, entry, life, cell, record, death; uint32_t number; uint64_t dying_at; int deaf, keyed; } FakeActor;
+static FakeActor actors[64];
+static unsigned nactors;
+static uint32_t next_number = 700;
+
+static FakeActor *fake_find(uint64_t actor) {
+    for (unsigned i = 0; i < nactors; i++) if (actors[i].orig == actor) return &actors[i];
+    return NULL;
+}
+static int next_keyed = 1;   /* the record says the game keeps this placement's state by its hash */
+static uint64_t add_actor(const char *file, uint64_t hash, int32_t life, float x, float y, float z, uint32_t state) {
+    FakeActor *f = &actors[nactors++];
+    f->number = next_number++;
+    f->actor = f->orig = galloc(0x400);
+    f->record = galloc(0x100);
+    const uint64_t parts = galloc(0x400);
+    f->life = galloc(0x1d00);
+    f->cell = galloc(16);
+    f->death = galloc(0x100);
+    f->keyed = next_keyed;
+    st(f->actor + 0x18, f->number, 4), st(f->actor + 0x2c, state, 4), st(f->actor + 0x260, gtext(file), 8);
+    st(f->actor + 0x270, parts, 8), st(f->actor + 0x3d8, f->record, 8);
+    stf(f->actor + 0x31c, x), stf(f->actor + 0x31c + 4, y), stf(f->actor + 0x31c + 8, z);
+    st(f->record + 0x88, hash, 8), st(f->record + 0x14, f->keyed ? 8 : 0, 4);
+    st(parts + 0x2b8, f->life, 8), st(parts + 0x1c0, f->death, 8);
+    st(f->death + 0x20, 0x2000, 4);   /* armed */
+    st(f->life, 0x84b6c460ull, 8), st(f->life + 0x18, f->actor, 8), st(f->life + 0x1c10, f->cell, 8);
+    st(f->cell + 8, (uint64_t)(uint32_t)life, 4);
+    f->entry = galloc(E_SIZE);
+    st(f->entry + E_ACTOR, f->actor, 8);
+    const uint64_t node = f->entry + E_NODE;
+    if (last_node) st(last_node, node, 8);   /* the previous node's left */
+    else st(the_sys + 56, node, 8);
+    last_node = node;
+    return f->actor;
+}
+/* rebuilds the chain without `actor` (the game removed it) */
+static void tree_remove(uint64_t actor) {
+    FakeActor *f = fake_find(actor);
+    if (!f) return;
+    f->actor = 0;
+    last_node = 0;
+    st(the_sys + 56, 0, 8);
+    for (unsigned i = 0; i < nactors; i++) {
+        if (!actors[i].actor) continue;
+        const uint64_t node = actors[i].entry + E_NODE;
+        st(node, 0, 8), st(node + 8, 0, 8);
+        if (last_node) st(last_node, node, 8);
+        else st(the_sys + 56, node, 8);
+        last_node = node;
+    }
+}
+/* The game's own step for what it holds: a life that ran out starts a death (bit 14 of the death flags, at once unless the pot ignores it), and a death
+   ends 300 ms later with the actor deleted. A throw that lands starts a death without touching the life: dying() does that. */
+static void dying(uint64_t actor) { FakeActor *f = fake_find(actor); st(f->death + 0x20, 0x2000 | 0x4000 | 0x2, 4); f->dying_at = now_ms; }
+static void game_frame(void) {
+    for (unsigned i = 0; i < nactors; i++) {
+        FakeActor *f = &actors[i];
+        if (!f->actor) continue;
+        const uint32_t flags = (uint32_t)ld(f->death + 0x20, 4);
+        if (!(flags & 0x4000) && (int32_t)ld(f->cell + 8, 4) <= 0 && (flags & 0x2000) && !f->deaf) dying(f->actor);
+        else if ((flags & 0x4000) && f->dying_at && now_ms - f->dying_at >= 300) tree_remove(f->actor);
+    }
+}
+static int32_t life_of(uint64_t actor) { FakeActor *f = fake_find(actor); return (int32_t)ld(f->cell + 8, 4); }
+static void set_life(uint64_t actor, int32_t v) { FakeActor *f = fake_find(actor); st(f->cell + 8, (uint64_t)(uint32_t)v, 4); }
+static uint64_t link_actor;
+static void clear_world(void) {
+    memset(actors, 0, sizeof actors);
+    nactors = 0, last_node = 0;
+    st(the_sys + 56, 0, 8);
+}
+
+/* ---- the session and the consent */
+static int playing = 1, temporary, offer_accepted = 1, member2_accepted = 1;
+static unsigned rule_bits = 1;
+static char map_name[64] = "TestField";
+static CoopMsgFn msg_fn;
+static CoopEventFn event_fn;
+static CoopView view;
+static CoopGameplay gameplay;
+static int registered, rejected_register;
+int hos_oot_current_map(char *out, size_t cap) { snprintf(out, cap, "%s", map_name); return (int)strlen(map_name); }
+int coop_profile_active(void) { return temporary; }
+int hos_oot_coop_playing(void) { return playing; }
+int hos_oot_coop_offer(CoopOffer *out) {
+    memset(out, 0, sizeof *out);
+    out->accepted = offer_accepted;
+    out->rules.epoch = 1;
+    if (rule_bits != 0xffff) coop_feature_set(&out->rules, COOP_RULE_WORLD, (int)rule_bits);
+    return 1;
+}
+static void owner_context(void) {
+    CoopGameplayContext c = {0};
+    c.version = COOP_GAMEPLAY_VERSION, c.size = sizeof c;
+    c.capabilities = COOP_GAMEPLAY_PRESENTATION | (temporary || !offer_accepted ? 0 : COOP_GAMEPLAY_DURABLE);
+    c.offer = 9, c.rules_epoch = 3, c.terms = 7, c.room_session = 101, c.save_generation = 4, c.area_generation = 5;
+    if (member2_accepted) c.accepted_session[2] = 202;
+    coop_gameplay_publish(&gameplay, &c);
+}
+int hos_oot_coop_gameplay_register(const CoopGameplayWriter *writer) {
+    if (rejected_register) return 0;
+    registered++;
+    return coop_gameplay_register(&gameplay, writer);
+}
+int hos_oot_coop_gameplay_ticket(unsigned slot, unsigned member, CoopGameplayTicket *ticket) {
+    owner_context();
+    const uint64_t session = member && member <= COOP_GAMEPLAY_MEMBERS ? gameplay.context.accepted_session[member] : !member ? gameplay.context.room_session : 0;
+    return coop_gameplay_ticket(&gameplay, slot, member, session, ticket);
+}
+static unsigned dispatch_refused;
+int hos_oot_coop_gameplay_dispatch(const CoopGameplayTicket *ticket, const void *payload, size_t size, void *game) {
+    owner_context();
+    const int r = coop_gameplay_dispatch(&gameplay, ticket, payload, size, game);
+    if (!r) dispatch_refused++;
+    return r;
+}
+int coop_on_message(uint8_t kind, CoopMsgFn fn, void *user) { (void)user; if (kind == COOP_K_WORLD) msg_fn = fn; return 1; }
+int coop_on_event(uint8_t kind, CoopEventFn fn, void *user) { (void)user; if (kind == COOP_K_WORLD_EVENT) event_fn = fn; return 1; }
+void coop_view_get(CoopView *out) { *out = view; }
+int coop_member_accepted(int member) { return member == 2 && member2_accepted; }
+
+/* what the adapter sends: kept for the second game */
+typedef struct { int event; size_t n; uint8_t bytes[COOP_LEDGER_SET_BYTES]; } Out;
+static Out outbox[256];
+static unsigned outn, sent_to_others;
+static int send_to_peer(int event, const void *bytes, size_t n) {
+    CHECK(outn < 256 && n <= COOP_LEDGER_SET_BYTES);
+    outbox[outn].event = event, outbox[outn].n = n, memcpy(outbox[outn].bytes, bytes, n), outn++;
+    return 1;
+}
+int coop_send_to(int member, uint8_t kind, const void *bytes, size_t n) {
+    CHECK(kind == COOP_K_WORLD);
+    if (member != 2) { sent_to_others++; return 0; }
+    return send_to_peer(0, bytes, n);
+}
+int coop_send_event(int member, uint8_t kind, const void *bytes, size_t n) {
+    CHECK(kind == COOP_K_WORLD_EVENT);
+    if (member != 2) { sent_to_others++; return COOP_EVENT_UNAVAILABLE; }
+    return send_to_peer(1, bytes, n) ? COOP_EVENT_QUEUED : COOP_EVENT_FULL;
+}
+
+#include OOT_COOP_WORLD_BODY
+
+/* ---- the second game: the real layer as member 2, in the same area */
+static CoopWorld peer;
+static CoopWorldRoom peer_room;
+static Out to_adapter[256];
+static unsigned to_adapter_n;
+static int peer_datagram(void *u, int member, const uint8_t *b, size_t n) { (void)u; CHECK(member == 1 && to_adapter_n < 256); to_adapter[to_adapter_n].event = 0, to_adapter[to_adapter_n].n = n, memcpy(to_adapter[to_adapter_n++].bytes, b, n); return 1; }
+static int peer_event(void *u, int member, const uint8_t *b, size_t n) { (void)u; CHECK(member == 1 && to_adapter_n < 256); to_adapter[to_adapter_n].event = 1, to_adapter[to_adapter_n].n = n, memcpy(to_adapter[to_adapter_n++].bytes, b, n); return 1; }
+static uint64_t area_token(const char *name) { return coop_owner_area_token(name); }
+static uint64_t event_id;
+
+static void peer_start(const char *area) {
+    const CoopWorldSink s = {peer_datagram, peer_event, NULL, NULL};
+    coop_world_init(&peer, &s);
+    memset(&peer_room, 0, sizeof peer_room);
+    peer_room.bits = 1, peer_room.self = 2, peer_room.area = area_token(area);
+    peer_room.session[1] = 101, peer_room.session[2] = 202, peer_room.accepted = 1u << 1;
+}
+
+static void step(unsigned ms, Ctx *c) {
+    for (unsigned t = 0; t < ms; t += 8) {
+        now_ms += 8;
+        game_frame();
+        hos_oot_coop_world_update(c, link_actor);
+        for (unsigned i = 0; i < outn; i++) coop_world_push(&peer, outbox[i].event, 1, 101, outbox[i].bytes, outbox[i].n, now_ms);
+        outn = 0;
+        coop_world_room(&peer, &peer_room, now_ms);
+        coop_world_frame(&peer, now_ms);
+        for (unsigned i = 0; i < to_adapter_n; i++) {
+            if (to_adapter[i].event) event_fn(2, 202, ++event_id, to_adapter[i].bytes, to_adapter[i].n, NULL);
+            else msg_fn(2, to_adapter[i].bytes, to_adapter[i].n, NULL);
+        }
+        to_adapter_n = 0;
+    }
+}
+
+static void fresh(void) {
+    clear_world();
+    memset(&W.item, 0, sizeof W.item);
+    memset(&W.n, 0, sizeof W.n), memset(&W.said, 0, sizeof W.said);
+    W.full = 0, W.refresh_ms = W.walk_ms = W.said_ms = 0, W.area[0] = 0, W.ticketed = 0;
+    coop_world_init(&W.world, &(CoopWorldSink){sink_datagram, sink_event, NULL, NULL});
+    playing = 1, temporary = 0, offer_accepted = 1, member2_accepted = 1, rule_bits = 1;
+    snprintf(map_name, sizeof map_name, "TestField");
+    outn = to_adapter_n = 0, deletes = 0, sent_to_others = 0, dispatch_refused = 0;
+    W.share = 1;
+    peer_start("TestField");
+    log_clear();
+}
+
+static Ctx ctx;
+static void join_settle(void) { step(2500, &ctx); }
+
+static uint64_t pot_at(uint64_t hash, float x) { return add_actor("Obj_Pot_A_01", hash, 1, x, 0, 0, 4); }
+static CoopObjectId idof(uint64_t hash) { CoopObjectId id = {0, hash}; return id; }
+
+static void start_and_off(void) {
+    /* before start: nothing is registered, Link's update reads nothing */
+    reads = 0;
+    hos_oot_coop_world_update(&ctx, link_actor);
+    CHECK(reads == 0 && !W.on);
+    /* another build: off, one line, no writer, no message kinds */
+    snprintf(hos_main_build_id, sizeof hos_main_build_id, "ffffffff");
+    log_clear();
+    hos_oot_coop_world_start();
+    CHECK(!W.on && !registered && !msg_fn && !event_fn && logged("not the build of the game"));
+    snprintf(hos_main_build_id, sizeof hos_main_build_id, "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348");
+    /* a routine missing from the image: off */
+    missing_fn = FN_DELETE;
+    hos_oot_coop_world_start();
+    CHECK(!W.on && !registered);
+    missing_fn = -1;
+    /* a writer slot already taken: off */
+    rejected_register = 1;
+    hos_oot_coop_world_start();
+    CHECK(!W.on && logged("another world writer"));
+    rejected_register = 0;
+    /* the opt-out is read at the start; the environment wins over the options file */
+    unsetenv("HOS_COOP_WORLD_SHARE");
+    ini_share = 0;
+    hos_oot_coop_world_start();
+    CHECK(W.on && !W.share && registered == 1 && msg_fn && event_fn && logged("has opted out"));
+    __atomic_store_n(&W.on, 0, __ATOMIC_RELEASE);
+    gameplay = (CoopGameplay){0};
+    registered = 0;
+    ini_share = 1;
+    setenv("HOS_COOP_WORLD_SHARE", "0", 1);
+    hos_oot_coop_world_start();
+    CHECK(W.on && !W.share);
+    __atomic_store_n(&W.on, 0, __ATOMIC_RELEASE);
+    gameplay = (CoopGameplay){0};
+    registered = 0;
+    unsetenv("HOS_COOP_WORLD_SHARE");
+    ini_share = -1;
+    hos_oot_coop_world_start();
+    CHECK(W.on && W.share && registered == 1);
+    hos_oot_coop_world_start();                       /* once */
+    CHECK(registered == 1);
+    puts("PASS world game side: it starts only on the known build with every routine and a free writer slot, reads the opt-out from the environment and the options file, and starts once");
+}
+
+static void consent_and_off(void) {
+    fresh();
+    link_actor = galloc(0x400);
+    pot_at(0x1111, 3);
+    /* each consent missing in turn: Link's update reads nothing of the actor system and writes nothing */
+    struct { const char *what; int *flag; int off; } cases[] = {
+        {"not playing", &playing, 0}, {"a temporary copy", &temporary, 1}, {"the room not accepted", &offer_accepted, 0}};
+    for (unsigned i = 0; i < 3; i++) {
+        fresh();
+        pot_at(0x1111, 3);
+        *cases[i].flag = cases[i].off;
+        reads = stores = 0;
+        step(1000, &ctx);
+        const unsigned walks = W.n.walks;
+        CHECK(walks == 0 && stores == 0 && !W.world.running);
+        if (walks) fprintf(stderr, "   (%s)\n", cases[i].what);
+        *cases[i].flag = !cases[i].off;
+    }
+    fresh();
+    pot_at(0x1111, 3);
+    rule_bits = 0;                                    /* the rule is off */
+    step(1000, &ctx);
+    CHECK(W.n.walks == 0 && !W.world.running);
+    rule_bits = 0xffff;                               /* the rule is absent */
+    step(500, &ctx);
+    CHECK(W.n.walks == 0 && !W.world.running);
+    rule_bits = 2;                                    /* a kind this build does not act on */
+    step(500, &ctx);
+    CHECK(W.n.walks == 0 && !W.world.running);
+    rule_bits = 1, W.share = 0, stores = 0;           /* this game opted out */
+    step(500, &ctx);
+    CHECK(W.n.walks == 0 && !W.world.running && stores == 0);
+    W.share = 1;
+    member2_accepted = 0;                             /* the other game is not accepted: the engines run but nobody is in the room */
+    step(1000, &ctx);
+    CHECK(W.world.running && coop_world_players(&W.world) == 1 && sent_to_others == 0 && outn == 0);
+    puts("PASS world game side: not playing, a temporary copy, an unaccepted room, the rule off or absent, a kind not acted on, the opt-out: no walk, no write, no engine");
+}
+
+static void walk_and_classify(void) {
+    fresh();
+    W.trace = 1;
+    pot_at(0xA001, 1);                                                           /* a pot, placed */
+    add_actor("Obj_BrokenBox_A_01", 0xA002, 1, 2, 0, 0, 4);                      /* a crate, placed */
+    add_actor("Obj_Pot_A_02_Respawn", 0xA003, 1, 3, 0, 0, 4);                    /* one the game puts back */
+    add_actor("Obj_Pot_A_01", ~0ULL, 1, 4, 0, 0, 4);                             /* a made one: no placement */
+    add_actor("Obj_Pot_A_01", 0xA005, 1, 5, 0, 0, 3);                            /* not in the map yet */
+    add_actor("Obj_Plant_Grass_A_01", 0xA006, 1, 6, 0, 0, 4);                    /* not a family this build shares */
+    add_actor("Enemy_Dekubaba_Withered", 0xA007, 1, 7, 0, 0, 4);
+    add_actor("Obj_Pot_A_01", 0, 1, 8, 0, 0, 4);                                 /* a record with no hash at all */
+    const uint64_t noparts = add_actor("Obj_Pot_A_01", 0xA009, 1, 9, 0, 0, 4);   /* a life component that is not a life component */
+    st(fake_find(noparts)->life, 0, 8);
+    const uint64_t strange = add_actor("Obj_Pot_A_01", 0xA00A, 1, 10, 0, 0, 4);  /* a life component of another actor */
+    st(fake_find(strange)->life + 0x18, 0x1234, 8);
+    add_actor("Obj_Pot_A_03_Dream", 0xA00B, 1, 11, 0, 0, 4);                     /* a dream-world copy */
+    const uint64_t nodeath = add_actor("Obj_Pot_A_01", 0xA00C, 1, 12, 0, 0, 4);  /* no death component */
+    st(rd64(NULL, nodeath + 0x270) + 0x1c0, 0, 8);
+    next_keyed = 0;
+    add_actor("Obj_Pot_A_06", 0xA00D, 1, 13, 0, 0, 4);                           /* a pot the game does not keep by its placement: listed all the same */
+    next_keyed = 1;
+    stores = 0;
+    join_settle();
+    CHECK(W.n.listed == 3 && item_of(0xA001) && item_of(0xA002) && item_of(0xA00D));
+    CHECK(!item_of(0xA003) && !item_of(0xA005) && !item_of(0xA006) && !item_of(0xA007) && !item_of(0xA009) && !item_of(0xA00A) && !item_of(0xA00B) &&
+          !item_of(0xA00C));
+    CHECK(logged("placement 000000000000a001, life 1, kept by its placement, death armed") && logged("placement 000000000000a00d, life 1, not kept by its placement"));
+    CHECK(calls[FN_LOCK] == calls[FN_UNLOCK] && calls[FN_LOCK] > 5 && !locked);   /* the system's lock is held around each walk, and let go */
+    CHECK(W.n.breaks == 0 && !stores);                                           /* looking changes nothing */
+    CHECK(ctx.x[1] == 0x11 && ctx.x[31] == 0x7000);                              /* (the registers are as they were) */
+    W.trace = 0;
+    puts("PASS world game side: it lists a placed pot and crate in the map and nothing else (not a made one, a respawning or dream one, one not yet in the map, grass, an enemy, a bad life or no death component)");
+}
+
+static void own_break(void) {
+    fresh();
+    const uint64_t pot = pot_at(0xB001, 1), thrown = pot_at(0xB003, 2);
+    pot_at(0xB002, 3);
+    join_settle();
+    CHECK(coop_world_in_area(&peer) == (1u << 1) && !coop_world_room_broke(&peer, idof(0xB001)));
+    set_life(pot, 0);                                                            /* a sword: the life runs out, the game starts the death */
+    step(400, &ctx);
+    CHECK(W.n.breaks == 1 && coop_world_room_broke(&peer, idof(0xB001)) && !coop_world_room_broke(&peer, idof(0xB002)));   /* the other game has it, once */
+    CHECK(!coop_world_room_broke(&W.world, idof(0xB001)));                       /* and it is not this game's to apply back */
+    dying(thrown);                                                               /* a thrown pot lands: a death starts and the life is not touched */
+    CHECK(life_of(thrown) == 1);
+    step(200, &ctx);
+    CHECK(W.n.breaks == 2 && coop_world_room_broke(&peer, idof(0xB003)));
+    step(2000, &ctx);
+    CHECK(W.n.breaks == 2 && W.n.applied == 0 && deletes == 0);
+    /* the game puts a new pot in the same place (a respawn, a reload): the room's set does not touch what this game broke itself */
+    const uint64_t again = pot_at(0xB001, 1);
+    step(1500, &ctx);
+    CHECK(life_of(again) == 1 && deletes == 0 && W.n.applied == 0);
+    puts("PASS world game side: a pot that breaks (its life runs out or a thrown one lands) is told to the room once and is never applied back to this game, also when the game puts a new one in the same place");
+}
+
+static void vanish(void) {
+    fresh();
+    link_actor = galloc(0x400);
+    stf(link_actor + 0x31c, 0), stf(link_actor + 0x320, 0), stf(link_actor + 0x324, 0);
+    const uint64_t near_pot = pot_at(0xC001, 1.5f), far_pot = pot_at(0xC002, 60), moved = pot_at(0xC003, 20);
+    join_settle();
+    tree_remove(near_pot);                                                       /* gone from beside Link, life never read 0 */
+    tree_remove(far_pot);                                                        /* gone from far away: the area unloaded it */
+    step(500, &ctx);
+    CHECK(W.n.breaks == 0);                                                      /* not yet: it has to stay away */
+    step(400, &ctx);
+    CHECK(W.n.breaks == 1 && coop_world_room_broke(&peer, idof(0xC001)) && !coop_world_room_broke(&peer, idof(0xC002)));
+    /* a pot that was moved is a break within 8 m, not 3 */
+    stf(fake_find(moved)->actor + 0x31c, 27);                                    /* carried 7 m from where it stood */
+    step(200, &ctx);
+    stf(link_actor + 0x31c, 27 - 5.0f);                                          /* Link is 5 m from it */
+    step(200, &ctx);
+    tree_remove(moved);
+    step(1000, &ctx);
+    CHECK(W.n.breaks == 2 && coop_world_room_broke(&peer, idof(0xC003)));
+    /* an area change ends it: what was listed is forgotten, nothing is told */
+    puts("PASS world game side: a pot that leaves the map beside Link and stays away is a break; one that leaves from far away was unloaded; a moved one counts within 8 m");
+}
+
+static void room_breaks(void) {
+    fresh();
+    const uint64_t a = pot_at(0xD001, 1), b = add_actor("Obj_BrokenBox_A_01", 0xD002, 4, 2, 0, 0, 4), keep = pot_at(0xD003, 3);
+    join_settle();
+    coop_world_break(&peer, idof(0xD001), now_ms);                               /* the other game broke a pot and a crate */
+    coop_world_break(&peer, idof(0xD002), now_ms);
+    step(200, &ctx);
+    CHECK(life_of(a) == 0 && life_of(b) == 0 && life_of(keep) == 1);             /* each broke the game's own way: its life is 0 */
+    CHECK(W.n.applied == 2 && deletes == 0 && W.world.stats.breaks_applied == 2);
+    step(2500, &ctx);
+    CHECK(deletes == 0 && W.n.deleted == 0);                                     /* the game's own death took them out: nothing to delete */
+    CHECK(!fake_find(a) || !fake_find(a)->actor);
+    CHECK(W.n.breaks == 0);                                                      /* what the room did here is not this game's own break */
+    CHECK(!coop_world_room_broke(&peer, idof(0xD003)) && life_of(keep) == 1);
+    puts("PASS world game side: a pot and a crate the room broke have their life written 0 and break by themselves; nothing is deleted and nothing else is touched");
+}
+
+static void fallback_delete(void) {
+    fresh();
+    const uint64_t a = pot_at(0xE001, 1);
+    fake_find(a)->deaf = 1;                                                      /* the game does not start a death for it */
+    join_settle();
+    coop_world_break(&peer, idof(0xE001), now_ms);
+    step(1000, &ctx);
+    CHECK(life_of(a) == 0 && deletes == 0);                                      /* the life was written; no death started yet */
+    step(1000, &ctx);
+    CHECK(deletes == 1 && deleted_actor[0] == a && W.n.deleted == 1);            /* APPLY_DELETE_MS after the first try: removed, once */
+    step(1000, &ctx);
+    CHECK(deletes == 1);
+    /* a pot that is not armed (the death component is busy) is not written, and is removed all the same if it never breaks */
+    fresh();
+    const uint64_t b = pot_at(0xE002, 1);
+    st(fake_find(b)->death + 0x20, 0, 4);
+    join_settle();
+    coop_world_break(&peer, idof(0xE002), now_ms);
+    step(1000, &ctx);
+    CHECK(life_of(b) == 1 && deletes == 0 && W.n.refused == 1);
+    step(1000, &ctx);
+    CHECK(life_of(b) == 1 && deletes == 1 && deleted_actor[0] == b);
+    puts("PASS world game side: a pot that does not start to break after the life write, or whose death is not armed, is removed with the game's delete 1.5 s after the first try, once");
+}
+
+static void late_pot(void) {
+    fresh();
+    join_settle();
+    coop_world_break(&peer, idof(0xF001), now_ms);                               /* broken before this game's pot is even in the map */
+    step(400, &ctx);
+    const uint64_t late = pot_at(0xF001, 4);                                     /* the area makes it as Link walks up */
+    step(200, &ctx);
+    CHECK(life_of(late) == 0 && W.n.applied == 1);
+    /* a break for a placement this game does not list is nothing to do: no actor is named by a packet */
+    coop_world_break(&peer, idof(0xF777), now_ms);
+    step(400, &ctx);
+    CHECK(W.n.applied == 1 && stores == stores && deletes == 0);
+    puts("PASS world game side: a break that came before the pot was in the map is applied as the pot appears, and a break for a placement this game does not list does nothing");
+}
+
+static void refused_and_revoked(void) {
+    fresh();
+    const uint64_t a = pot_at(0x1A01, 1);
+    join_settle();
+    coop_world_break(&peer, idof(0x1A01), now_ms);
+    step(32, &ctx);                                                              /* the break is in; the walk has not carried it out yet */
+    member2_accepted = 0;                                                        /* the consent goes before the write */
+    offer_accepted = 0;
+    step(400, &ctx);
+    CHECK(life_of(a) == 1 && deletes == 0 && W.n.applied == 0);                  /* never written: the writer's ticket died with the consent */
+    offer_accepted = 1, member2_accepted = 1;
+    step(5000, &ctx);                                                            /* and when it is back the room catches this game up */
+    CHECK(life_of(a) == 0);
+    /* the actor changes under the packet: another actor with the same address and another number, or another hash */
+    fresh();
+    const uint64_t b = pot_at(0x1A02, 1);
+    join_settle();
+    WorldWrite w = {b, 0x1A02, fake_find(b)->number + 1, WRITE_LIFE};            /* a stale number */
+    CHECK(!world_write(&ctx, &w) && life_of(b) == 1);
+    w.number = fake_find(b)->number, w.hash = 0x1A03;
+    CHECK(!world_write(&ctx, &w) && life_of(b) == 1);
+    w.hash = 0x1A02, w.mode = 7;
+    CHECK(!world_write(&ctx, &w) && life_of(b) == 1);
+    w.mode = WRITE_LIFE, w.actor = 0;
+    CHECK(!world_write(&ctx, &w));
+    w.actor = b;
+    dying(b);
+    CHECK(!world_write(&ctx, &w) && life_of(b) == 1);                            /* already breaking: nothing to write */
+    set_life(b, 0);
+    CHECK(!world_write(&ctx, &w));                                               /* already broken: nothing to write */
+    puts("PASS world game side: a break waits for the consent and is carried out when it is back; a write for another actor, another placement or an unknown mode does nothing");
+}
+
+static void area_changes(void) {
+    fresh();
+    pot_at(0x2A01, 1);
+    join_settle();
+    CHECK(W.n.listed == 1);
+    snprintf(map_name, sizeof map_name, "OtherField");                          /* this game walks into another area: what it listed is another area's */
+    step(300, &ctx);
+    CHECK(W.world.room.area == coop_owner_area_token("OtherField"));
+    coop_world_break(&peer, idof(0x2A01), now_ms);                               /* the other game breaks it in the old area */
+    step(500, &ctx);
+    CHECK(deletes == 0);
+    puts("PASS world game side: a break in an area this game has left is not applied in the one it is in");
+}
+
+static void stops_when_not_played(void) {
+    fresh();
+    pot_at(0x3A01, 1);
+    join_settle();
+    CHECK(W.world.running && item_of(0x3A01));
+    log_clear();
+    hos_oot_coop_world_tick(1);                                                  /* playing: nothing */
+    CHECK(W.world.running);
+    hos_oot_coop_world_tick(0);                                                  /* the title screen, a load, a temporary copy */
+    CHECK(!W.world.running && !item_of(0x3A01) && !W.ticketed);
+    playing = 0;
+    reads = 0;
+    step(200, &ctx);
+    CHECK(reads == 0);                                                           /* and Link's update reads nothing */
+    puts("PASS world game side: when the game is not played the layer stops and forgets, and Link's update reads nothing");
+}
+
+static void flood_of_breaks(void) {
+    fresh();
+    for (unsigned i = 0; i < 40; i++) pot_at(0x4000 + i, 0.5f * (float)i);
+    join_settle();
+    for (unsigned i = 0; i < 40; i++) coop_world_break(&peer, idof(0x4000 + i), now_ms);
+    step(48, &ctx);
+    CHECK(W.n.applied <= 8 * 3);                                                 /* at most 8 a walk: the guest thread is not flooded */
+    step(10000, &ctx);                                                           /* (the part the layer's allowance held back comes with the periodic comparison) */
+    CHECK(W.n.applied == 40);
+    puts("PASS world game side: 40 breaks at once are carried out 8 a walk, all of them in the end");
+}
+
+static void room_for_items(void) {
+    fresh();
+    for (unsigned i = 0; i < 60; i++) pot_at(0x5000 + i, 0.5f * (float)i);
+    join_settle();
+    CHECK(W.n.listed == 60 && W.full == 0);
+    puts("PASS world game side: 60 breakables are tracked");
+}
+
+int main(int argc, char **argv) {
+    (void)argc, (void)argv;
+    regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
+    the_sys = galloc(0x1000);
+    st(0x84eb0d90ull, the_sys, 8);
+    memset(&view, 0, sizeof view);
+    view.state = COOP_JOINED, view.self = 1, view.session = 101, view.n = 2;
+    view.member[0].id = 1, view.member[0].session = 101, view.member[0].compat = COOP_COMPAT_SAME;
+    view.member[1].id = 2, view.member[1].session = 202, view.member[1].compat = COOP_COMPAT_SAME;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.x[1] = 0x11, ctx.x[31] = 0x7000;
+    link_actor = galloc(0x400);
+    start_and_off();
+    consent_and_off();
+    walk_and_classify();
+    own_break();
+    vanish();
+    room_breaks();
+    fallback_delete();
+    late_pot();
+    refused_and_revoked();
+    area_changes();
+    stops_when_not_played();
+    flood_of_breaks();
+    room_for_items();
+    if (failures) {
+        fprintf(stderr, "FAIL: %d checks\n", failures);
+        return 1;
+    }
+    puts("PASS: the shared world's game side");
+    return 0;
+}

@@ -894,29 +894,49 @@ today's picture, the one texture at the matrix coordinate, and is counted by rea
 *Per draw.* The constant words the recipe names are read from the draw's blocks (the fragment stage's, and the vertex stage's for the coordinates' matrices: a
 median of 13 words), hashed with the program, and the cache asked. A miss folds the tree with the words: constants become literals, `x * 0`, `x * 1`, `x + 0`,
 `x - x`, `fma(0, x, c)` and a select on a known condition (the arm the words switch off is not even looked at: the rim and wet gates) simplify, `a + t * (b - a)`
-becomes a `lerp` and `min(max(x, 0), 1)` a `clamp`. What is left is a *residual*: at most 24 ops (the table in `rt_recipe_eval.glsl`: add, sub, mul, fma, min,
-max, neg, abs, sqrt, rsqrt, exp2, log2, rcp, div, pow, floor, fract, ceil, select, lerp, clamp, the comparisons and and / or / not, and the leaves: a literal, a
-sample of one of at most 4 textures by channel, a component of one of at most 4 vertex attributes), kept in a table of residuals (`recipe::kTableEntries` entries of
-304 bytes, shared by every instance whose draw made the same). A tree that leaves more than 24 ops, 4 textures or 4 attributes, a gather or a sample of an array,
-volume or cube, a coordinate the instance's record makes, an op with no op of the table on a value that is not known: the draw keeps today's picture, with the reason.
+becomes a `lerp` and `min(max(x, 0), 1)` a `clamp`. What is left is a *residual*: at most 128 ops (the table in `rt_recipe_eval.glsl`: add, sub, mul, fma, min,
+max, neg, abs, sqrt, rsqrt, exp2, log2, rcp, div, pow, floor, fract, ceil, trunc, roundEven, sin, cos, isnan, select, lerp, clamp, the comparisons (ordered, unordered
+and the ordered not-equal: the program's `OpFOrd*` and `OpFUnord*`) and and / or / not, and the leaves: a literal, a sample of one of at most 6 textures by channel
+(an array texture at a layer that is one of the draw's words), a component of one of at most 4 vertex attributes), kept in a table of residuals
+(`recipe::kTableEntries` entries of 1200 bytes, shared by every instance whose draw made the same). The 128 ops and 6 textures are the census's numbers: of the
+residuals the programs' draws make with every gate open (words of 1.0), 90 % need at most 43 ops and 99.7 % at most 128, and the programs of the Kakariko and Market runs
+need at most 68 and 126 ops and 5 textures at most; a register is 8 bits, the loop runs `n` of the 128 (the registers are not cleared first) and the entry holds them. A tree that leaves more than 128 ops, 6 textures or 4 attributes, a gather, a sample of a volume or a cube, a layer that is made per pixel or per vertex, a
+coordinate the instance's record makes, an op with no op of the table on a value that is not known (the integer ops, and the comparisons of words): the draw keeps
+today's picture, with the reason.
 A per-pixel leaf the words do not decide (a screen-space mask, a normal or view vector the vertex stage derives, the fragment position) is replaced, as a whole
 subtree of such leaves, by the neutral value of the place it stands in (a factor: 1; the weight of a lerp, a term of a sum, a select's condition: 0; the operand
 of a min: 1), and the record says *approximate*. No such guess is made unflagged; a colour with no material leaf left is not guessed at at all. The cache is
-keyed by the program and the words; a table word read at an index the words made is read again and compared; nothing is folded again while they are the same.
+keyed by the program and the words (the layer's word among them); a table word read at an index the words made is read again and compared; nothing is folded again
+while they are the same.
+
+*Programs with no lighting loop* (signs, sky cards, glass, flames: 79 % of the stages the lit analysis refuses as "no lighting loop", in the census over the program
+cache) have no base colour to find: their surface's colour is their output. `rt_roles_spirv.h` refuses them, then the emission analysis (`rt_emit_spirv.h`,
+unchanged) reads the output as a tree, which `rt_recipe_unlit.h` puts where the base colour's tree is (its textures' coordinates classified the same way) so that
+the fold and the hit shader take it as they take any other. The record's `rflags` has a bit for it (`kRUnlit`), and `hita` shows it blue (exact) or violet
+(approximate): a fog factor of the depth or a screen-space buffer in that output is replaced by its neutral value like any per-pixel leaf, and what the draw is
+blended with is not looked at.
 
 *The record* names the residual's entry, its state (`rflags`: none, exact, approximate, fell back with a reason, refused with the analyser's reason; a bit when the
 channel order of the three accumulators is the analyser's guess, in 6 % of the understood programs), up to four vertex attribute streams (address, stride, the
 vertices that may be read, the format: a coordinate's or an RGBA8 colour; the same buffer as the coordinate's, as the vertex colour has to be), the bindless slots of up
-to four textures, and the recipe's discard compare (texture, channel, comparison, the value folded; **not used by the rays yet**: the log counts how often it names
+to six textures (the last two in one word, 16 bits each), and the recipe's discard compare (texture, channel, comparison, the value folded; **not used by the rays yet**: the log counts how often it names
 another texture or channel than the cut bake takes). The textures are sampled at their own coordinate: attribute through the matrix of the program's vertex stage.
 
 *In the hit shader* (`rt_hit_debug.comp`) `hitc` interpolates the attributes the residual names, samples through the bindless table at level 0, and runs the ops in
 a loop of the shared `rr_run` (the CPU's fold and tests run the same text); the old picture is drawn where the record has no residual. `hita` shows the state:
-green exact (teal when the channel order is a guess), yellow approximate (amber when guessed), magenta fell back, red refused, dark grey no recipe. With the switch
+green exact (teal when the channel order is a guess), yellow approximate (amber when guessed), blue exact and violet approximate for a program with no lighting loop,
+magenta fell back, red refused, dark grey no recipe. With the switch
 on and no view, the records are made and nothing is drawn.
 
+*What an approximate residual is made of.* The fold keeps, per replaced subtree, what it was made of (`PixelKind`: a varying the vertex stage derives, the fragment
+position, a screen-space sample, a derivative, a texture's size, a storage read, a table at a per-pixel index), and the log tells it: for the first 120 folds one line
+each (`vk: rt recipe: program ...: approximate by ..., 41 ops, 2 textures, ...; words f5:16=... v5:0=...`: with the words of the draw the recipe names, which a census
+can read back with `recipe-census/real_words.py`), and every 600 frames the approximate records by kind. A screen-space mask has no value at a hit and a rim or a wet
+term needs the view direction, which a ray that is not the camera's primary one does not have: these stay replaced by their neutral values and flagged.
+
 *Proof, offline.* `gpu/vk/tests/rt_recipe_test.cpp` (in `tests/run_all.py`): the fold of invented trees (a texture alone, a tint, a vertex colour, `tex.rgb * tex.a`, a
-gate off and on, a rim with a per-pixel weight, a lerp and a clamp, a table read, too many textures, too long, refusals) and a fuzz of random trees, run by the
+gate off and on, a rim with a per-pixel weight, a lerp and a clamp, a table read, too many textures, too long, the unordered compares and the other float ops, a
+residual of 127 ops, one of 128 and one of 130, array layers, an unlit program's colour with and without a fog, refusals) and a fuzz of random trees, run by the
 shader's own evaluator, equals the whole tree evaluated with the same words and leaf values where the residual is exact (under two different per-pixel
 assignments) and equals the neutral reference, with the flag, where it is approximate. The census over the program cache (a scratch tool, not in the tree) repeats
 it for every understood program with all words 0, all words 1 and random words. The cost is logged every 600 frames (`vk: rt recipe: CPU in those frames`):

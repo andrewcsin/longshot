@@ -676,7 +676,8 @@ static Class classify(int is_int, uint32_t h, uint32_t reset, int32_t file, int 
             COOP_FLAG_IN(unshared_flags, h) || boss_own(h)) return k;
         k.cat = COOP_FLAG_IN(song_flags, h) ? COOP_CAT_SONGS : hset_has(&s->first_get, h) ? COOP_CAT_ITEMS : COOP_CAT_PROGRESS;
         k.inv = default_true != 0;
-        k.scene = k.cat == COOP_CAT_PROGRESS && coop_scenes_has(s->scenes, h) && !COOP_FLAG_IN(code_read_scenes, h);
+        unsigned proof_bit = 0;   /* a boss's proof flags are never scenes: its end set is given only when the whole proof is here, which "each player's own" would keep from happening */
+        k.scene = k.cat == COOP_CAT_PROGRESS && coop_scenes_has(s->scenes, h) && !COOP_FLAG_IN(code_read_scenes, h) && boss_proof_of(h, &proof_bit) < 0;
     } else if (h == F_RUPEES) {
         k.cat = COOP_CAT_RUPEES, k.cap_member = CAP_RUPEES;
     } else if (hset_has(&s->keys, h)) {

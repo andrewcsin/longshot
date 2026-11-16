@@ -1485,6 +1485,11 @@ the map's markers and a guide's hints. Such a flag reaches every game at once, a
 below): the way is open for everyone, and a game given the flag skips that scene. The two kinds are told apart by the data, not by
 a list: a name's presence in a file of the folders scanned below is the whole test.
 
+**A beaten boss's proof flags are never each player's own either.** Most of the flags that prove a boss's death (its death setting and its outro played) are played
+flags that no other data of the game names, so the list above would keep them each player's own; but a boss's end set is given only when the whole proof has
+reached a game ([A beaten boss](#a-beaten-boss)), so the proof flags stay shared progress whatever the rule says (`tests/oot_coop_test.c`,
+`check_boss_proof_is_not_a_scene`). The set itself is still given whole, once, as that section says; a scene a boss's end plays is still played by each player.
+
 **Where the list comes from.** Not from the source: no list of the game's played flags is in it, and none is distributed (the source names only the
 played events of the bosses' end sets, [A beaten boss](#a-beaten-boss), which are a set of their own).
 At the first start with co-op on, and again when a file of the folders scanned changes size, a thread of its own reads this PC's

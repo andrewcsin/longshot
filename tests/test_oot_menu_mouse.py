@@ -360,7 +360,9 @@ class OotMenuMouseTests(unittest.TestCase):
             (tmp / "host" / "keys.h").write_text(KEYS_H, encoding="utf-8")
             (tmp / "host" / "t.c").write_text(FIXTURE, encoding="utf-8")
             binary = tmp / "t.exe"
-            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-O1", "-g", "-D_WIN32_WINNT=0x0601",
+            # (-D_CRT_SECURE_NO_WARNINGS: Windows' C runtime marks getenv, memcpy, strcat and strncat deprecated, as the game's own Windows build passes, and the fixture's stand-ins
+            # and host/oot_menu.c use them)
+            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-O1", "-g", "-D_WIN32_WINNT=0x0601", "-D_CRT_SECURE_NO_WARNINGS",
                                     "-include", str(tmp / "host" / "keys.h"),
                                     str(tmp / "host" / "t.c"), str(tmp / "host" / "oot_menu.c"), "-o", str(binary)],
                                    text=True, capture_output=True)

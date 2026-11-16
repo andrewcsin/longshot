@@ -11,7 +11,7 @@
 // the same answers either way. Never taken off, so a mark seen stays true (no ABA); a page used once and then for something
 // else keeps its mark, and its readers take the slow way, as before.
 //
-// Pages from 0 to Pages - 1 (Pages / ChunkPages chunks of ChunkPages / 8 bytes, each made when a page of it is first marked
+// Pages from 0 to Pages - 1 (Pages / ChunkPages chunks of a bit a page, each made when a page of it is first marked
 // and never freed); a page past them is never marked and reads as never marked. A writer's chunk is made under make_mu.
 #pragma once
 
@@ -23,12 +23,17 @@
 namespace mkwvk {
 template <uint64_t Pages, uint64_t ChunkPages>
 class PageMarks {
-    static_assert(ChunkPages % 64 == 0 && Pages % ChunkPages == 0, "whole words, whole chunks");
-    static constexpr uint64_t kWords = ChunkPages / 64, kChunks = Pages / ChunkPages;
+    static_assert(ChunkPages > 0 && Pages % ChunkPages == 0, "whole chunks");
+    static constexpr uint64_t kWords = (ChunkPages + 63) / 64, kChunks = Pages / ChunkPages;
     std::atomic<std::atomic<uint64_t>*> chunks[kChunks] = {};
     std::mutex make_mu;
     // (the bits of pages a..b of one word, 0 <= a <= b < 64)
     static constexpr uint64_t bits(uint64_t a, uint64_t b) { return (b == 63 ? ~0ull : (2ull << b) - 1) & ~((1ull << a) - 1); }
+    // (from page p, the last page of [p, last] in p's word and chunk: a page's bit is its place in its chunk, 64 a word)
+    static constexpr uint64_t run_end(uint64_t p, uint64_t last) {
+        const uint64_t in = p % ChunkPages, word_end = p + (63 - in % 64), chunk_end = p - in + ChunkPages - 1;
+        return std::min(last, std::min(word_end, chunk_end));
+    }
     std::atomic<uint64_t>* chunk_made(uint64_t c) {
         std::atomic<uint64_t>* w = chunks[c].load(std::memory_order_acquire);
         if (w) return w;
@@ -51,8 +56,8 @@ public:
         if (last >= Pages) last = Pages - 1;
         for (uint64_t p = first; p <= last && p < Pages;) {
             std::atomic<uint64_t>* w = chunk_made(p / ChunkPages);
-            const uint64_t word = p / 64 % kWords, end = std::min(last, (p / 64 + 1) * 64 - 1);   // (this word's last page)
-            const uint64_t m = bits(p % 64, end % 64);
+            const uint64_t in = p % ChunkPages, end = run_end(p, last), word = in / 64;
+            const uint64_t m = bits(in % 64, in % 64 + (end - p));
             if ((w[word].load(std::memory_order_relaxed) & m) != m) w[word].fetch_or(m, std::memory_order_release);
             p = end + 1;
         }
@@ -66,8 +71,8 @@ public:
                 p = (p / ChunkPages + 1) * ChunkPages;
                 continue;
             }
-            const uint64_t word = p / 64 % kWords, end = std::min(last, (p / 64 + 1) * 64 - 1);
-            if (w[word].load(std::memory_order_acquire) & bits(p % 64, end % 64)) return true;
+            const uint64_t in = p % ChunkPages, end = run_end(p, last);
+            if (w[in / 64].load(std::memory_order_acquire) & bits(in % 64, in % 64 + (end - p))) return true;
             p = end + 1;
         }
         return false;

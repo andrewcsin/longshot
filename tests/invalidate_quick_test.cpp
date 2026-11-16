@@ -80,6 +80,12 @@ static void marks() {
     PageMarks<256, 64> fresh;
     fresh.mark(300, 400);   // (all past the window)
     CHECK(!fresh.any(0, 1u << 30));
+    PageMarks<64, 16> small;   // (chunks of less than a word, as tests/test_readback_part.py's tables have)
+    small.mark(14, 17);
+    CHECK(small.any(14, 14) && small.any(15, 15) && small.any(16, 16) && small.any(17, 17) && !small.any(0, 13) &&
+          !small.any(18, 63) && small.any(10, 40));
+    small.mark(40, 40);
+    CHECK(small.any(33, 47) && !small.any(18, 39) && !small.any(41, 63));
     std::puts("PASS: marks by page, across words and chunks never made, the window's end");
 }
 

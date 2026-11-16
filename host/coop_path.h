@@ -17,6 +17,17 @@
 // and nothing here logs an address. With coop_portmap on the session (coop.c) asks the router to map the one port the agents' socket
 // is bound to (coop_paths_local_port) and hands the answer back as one more candidate for the pairs (coop_paths_offer).
 //
+// The public STUN fallback (public_stun): the STUN server the agents are given (the relay's own address by default) tells each its
+// server-reflexive address, and a game whose relay is on its own network, or on the other side of a VPN, hears a private one (10/8,
+// 172.16/12, 192.168/16, 100.64/10, link-local, loopback), which no player outside that network can send a check to. When an agent
+// reports one and public_stun lists servers, the layer opens one more agent, bound to the same socket (so its answer is what the
+// internet sees of that port), with the first listed server as its STUN server, and offers the server-reflexive address that
+// agent learns as one more candidate to every pair on that socket, as the router's mapping is. A server that does not answer
+// within stun_ms (a name lookup included) is followed by the next; the last gone, nothing more is asked for that socket. The
+// private address stays among the candidates (a player on the same network still needs it), nothing but the server's answer is
+// taken from the extra agent, only an IPv4 answer that is public is offered, and the log says that a public server was asked and
+// which one answered (never an address). The names are looked up off the session's thread (coop_net_resolve_later).
+//
 // Threads: everything but the sink the ICE backend calls and coop_paths_info runs on the session's thread.
 #pragma once
 #include <stddef.h>
@@ -28,6 +39,13 @@
 enum { COOP_DIRECT_OFF = 0, COOP_DIRECT_PROBE = 1, COOP_DIRECT_ON = 2 };   // the coop_direct setting
 enum { COOP_PATH_RELAY = 0, COOP_PATH_GATHER, COOP_PATH_CHECK, COOP_PATH_DIRECT, COOP_PATH_WAIT, COOP_PATH_SUSPECT };   // a pair's state
 enum { COOP_ROUTE_RELAY = 0, COOP_ROUTE_DIRECT = 1, COOP_ROUTE_BOTH = 2 };   // where a message to a member goes (coop_paths_route)
+enum { COOP_PATH_PUBLIC_STUN_MAX = 4 };
+
+typedef struct {
+    char host[64];             // a name or a numeric IPv4 address
+    uint16_t port;             // 0: 3478
+    char label[40];            // what the log calls it when it answered: a name, or its place in the list; never an address
+} CoopPathStun;
 
 typedef struct {
     int mode;                  // COOP_DIRECT_*; off makes no paths object at all
@@ -36,6 +54,9 @@ typedef struct {
     int no_lan;                // 1: this game's host candidates (LAN, VPN) are not offered
     int loopback;              // tests: loopback addresses are taken and offered
     unsigned drop_pct;         // tests: this share of the datagrams that arrive on a pair is thrown away
+    CoopPathStun public_stun[COOP_PATH_PUBLIC_STUN_MAX];   // the fallback's servers, asked in this order; n_public_stun 0: no fallback
+    unsigned n_public_stun;
+    int (*resolve)(const char *host, uint16_t port, uint8_t ip[4]);   // the fallback's name lookup, IPv4 only: 1 and the address, -1 not found (or not IPv4), 0 still asking (NULL: coop_net_resolve_later); tests
     // milliseconds, 0 for the default (the first four are made shorter by tests)
     uint32_t hello_ms;         // HELLO again: 1, 1, 1, 2, 2, 4, 8 times this, then 30 times (1000)
     uint32_t cand_ms;          // candidates again while the pair is not direct (2000)
@@ -45,6 +66,7 @@ typedef struct {
     uint32_t probe_ms;         // a PROBE this often on a direct pair (500); this often / 8 while waiting for the first ECHO
     uint32_t wait_ms;          // the first wait after a failed attempt; the next ones 3, 6, 12 and 12 times it (10000)
     uint32_t healthy_ms;       // a pair direct and not suspect this long forgets its failed attempts (60000)
+    uint32_t stun_ms;          // a public STUN server has this long, its name lookup included, to answer before the next is asked (4000)
 } CoopPathParams;
 
 typedef struct {

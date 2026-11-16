@@ -4,6 +4,13 @@
 //     agent is open and again none after the last one closes (the next may be bound to another port); a router's mapping offered
 //     (coop_paths_offer) is one more server-reflexive candidate for the pairs on that port only, once, in place of the last host
 //     candidate of a full list, taken back when withdrawn or replaced, never a loopback address; none with a relay on this PC.
+//  11. The public STUN fallback (CoopPathParams.public_stun): an agent whose STUN server named a private address of this PC (10/8,
+//     172.16/12, 192.168/16, 100.64/10, link-local, loopback, this network) makes the layer open one more agent on the same ports
+//     with the first public server (found by a lookup that never blocks a step) as its STUN server; the public IPv4 address that
+//     agent learns is one more server-reflexive candidate for every pair on that socket, the private one stays; a server that
+//     says nothing or gives no public IPv4 address, or whose name is not found, is followed by the next, the last by nothing
+//     (once for a socket); a public address from the first server, an empty list or nothing private asks nobody; the socket gone,
+//     the answer is forgotten and asked again; the log says which server answered and never an address.
 // reports, when the test says so) and a host that records every PATH message it is asked to send, on a clock the test moves.
 //
 //  1. Off, or no backend: no paths object.
@@ -114,6 +121,7 @@ typedef struct {
     size_t sent_n[64];
     int nsent;
     CoopIceSink sink;
+    CoopIceCfg cfg;
 } Fake;
 static Fake fk[64];
 static int nfk, fail_open;
@@ -131,6 +139,7 @@ static CoopIce *f_open(const CoopIceCfg *cfg, const CoopIceSink *sink, uint32_t 
     snprintf(f->pwd, sizeof f->pwd, "fakefakefakefakefake%02d", nfk);
     memcpy(ufrag, f->ufrag, 8), memcpy(pwd, f->pwd, 32);
     last_cfg = *cfg;
+    f->cfg = *cfg;
     return (CoopIce *)f;
 }
 static int f_gather(CoopIce *i) { ((Fake *)i)->gathered = 1; return 1; }
@@ -166,6 +175,7 @@ static CoopCand cand4(int type, int a, int b, int c, int d, int port) {
 }
 static void ice_cand(Fake *f, CoopCand c) { f->sink.candidate(f->sink.user, f->tag, &c); }
 static void ice_state(Fake *f, int s) { f->sink.state(f->sink.user, f->tag, s); }
+static void ice_done(Fake *f) { f->sink.gathering_done(f->sink.user, f->tag); }
 
 // ---- running it
 
@@ -1130,8 +1140,357 @@ static void check_port_and_offer(void) {
     finish();
 }
 
+// ---- 11. the public STUN fallback
+
+// The fallback's name lookup as a test makes it, with no network: the names of the table are found at once, "late.test" after late_left
+// answers of 0 (still asking; -1: never), any other name never (the default lookup also finds no IPv6-only name: it is no server of this layer).
+static int late_left;
+static int t_resolve(const char *host, uint16_t port, uint8_t ip[4]) {
+    static const struct { const char *name; uint8_t ip[4]; } known[] = {{"stun-a.test", {198, 51, 100, 1}}, {"stun-b.test", {198, 51, 100, 2}},
+                                                                          {"stun-c.test", {198, 51, 100, 3}}, {"late.test", {198, 51, 100, 4}}};
+    (void)port;
+    if (!strcmp(host, "late.test") && late_left != 0) {
+        if (late_left > 0) late_left--;
+        return 0;
+    }
+    for (size_t i = 0; i < sizeof known / sizeof *known; i++)
+        if (!strcmp(host, known[i].name)) {
+            memcpy(ip, known[i].ip, 4);
+            return 1;
+        }
+    return -1;
+}
+
+// p with up to three public servers, the first on port 19302, the others on the default (0), found by t_resolve
+static CoopPathParams with_fallback(CoopPathParams p, const char *a, const char *b, const char *c) {
+    const char *names[3] = {a, b, c};
+    p.resolve = t_resolve, p.stun_ms = 1000, p.n_public_stun = 0;
+    for (unsigned i = 0; i < 3 && names[i]; i++) {
+        snprintf(p.public_stun[i].host, sizeof p.public_stun[i].host, "%s", names[i]);
+        snprintf(p.public_stun[i].label, sizeof p.public_stun[i].label, "%s", names[i]);
+        p.public_stun[i].port = i ? 0 : 19302;
+        p.n_public_stun++;
+    }
+    late_left = 0;
+    return p;
+}
+static CoopPathParams fallback_params(void) { return with_fallback(params(), "stun-a.test", "stun-b.test", NULL); }
+
+// the relay is on this player's own network: its STUN answer names the LAN address, as the host candidate does
+static void report_private(Fake *f) {
+    ice_cand(f, cand4(COOP_CAND_HOST, 192, 168, 50, 230, 24690));
+    ice_cand(f, cand4(COOP_CAND_SRFLX, 192, 168, 50, 230, 24690));
+}
+static void no_addresses_in_logs(const char *when) {
+    for (int k = 0; k < nlogs; k++)
+        CHECK(!strstr(logs[k], "198.51.") && !strstr(logs[k], "203.0.") && !strstr(logs[k], "192.168.") && !strstr(logs[k], "10.0.") &&
+                  !strstr(logs[k], "100.64.") && !strstr(logs[k], "24690"),
+              "no address or port in the log (%s): %s", when, logs[k]);
+}
+static int log_count(const char *text) {
+    int n = 0;
+    for (int k = 0; k < nlogs; k++) n += strstr(logs[k], text) != NULL;
+    return n;
+}
+
+static void check_public_stun(void) {
+    setup_with(fallback_params(), 0);
+    Fake *f = handshake_up();
+    CHECK(f && nfk == 1 && !strcmp(f->cfg.stun_host, "203.0.113.9"), "the pair's agent has the relay as its STUN server, and nothing else is open (%d agents)", nfk);
+    report_private(f);
+    run(30);
+    Fake *x = last_fake();
+    CHECK(nfk == 2 && x != f && x->gathered && x->controlling, "a private reflexive address opens one more agent (%d agents)", nfk);
+    CHECK(x && !strcmp(x->cfg.stun_host, "198.51.100.1") && x->cfg.stun_port == 19302 && x->cfg.port_first == 24690 && x->cfg.port_count == 10,
+          "with the first public server, found by name, as its STUN server, on the game's ports (%s:%u)", x ? x->cfg.stun_host : "", x ? x->cfg.stun_port : 0);
+    CHECK(log_has("asking a public STUN server"), "the log says a public server is asked");
+    CHECK(count_out(UP_MEMBER, COOP_PATH_CANDIDATES, 0) >= 1 && cands_have(last_cands(UP_MEMBER), COOP_CAND_SRFLX, 192, 168, 50, 230, 24690),
+          "the pair's candidates go out with the private address, without waiting for the server");
+    ice_cand(x, cand4(COOP_CAND_HOST, 192, 168, 50, 230, 24690));   // (what the extra agent reports besides its answer is nobody's business)
+    ice_cand(x, cand4(COOP_CAND_SRFLX, 203, 0, 113, 77, 24690));
+    run(30);
+    const CoopPathMsg *m = last_cands(UP_MEMBER);
+    CHECK(x->closed, "the extra agent is closed once it has answered");
+    CHECK(m && m->n == 3 && cands_have(m, COOP_CAND_SRFLX, 203, 0, 113, 77, 24690) == 1 && cands_have(m, COOP_CAND_SRFLX, 192, 168, 50, 230, 24690) == 1 &&
+              cands_have(m, COOP_CAND_HOST, 192, 168, 50, 230, 24690) == 1,
+          "the public address is one more server-reflexive candidate and the private ones stay (n %d)", m ? m->n : -1);
+    CHECK(log_has("public STUN server stun-a.test answered"), "the log says which server answered");
+    CHECK(coop_paths_local_port(P) == 24690 && info(UP_MEMBER).state == COOP_PATH_GATHER, "the socket's port and the pair are as they were");
+    no_addresses_in_logs("answered");
+    report_private(f);   // (the agent says it again)
+    run(300);
+    CHECK(nfk == 2 && log_count("asking a public STUN server") == 1, "asked once for this socket (%d agents, %d lines)", nfk, log_count("asking a public STUN server"));
+
+    // a second pair on the same socket gets the answer without a question
+    g_consent[4] = 1;
+    run(20);
+    hello_from(4, 1, COOP_PATH_F_DIRECT);
+    run(20);
+    Fake *g = last_fake();
+    CHECK(nfk == 3 && g != f && g != x, "a second member's agent opens (%d agents)", nfk);
+    report_private(g);
+    run(30);
+    CHECK(nfk == 3 && cands_have(last_cands(4), COOP_CAND_SRFLX, 203, 0, 113, 77, 24690) == 1, "it is offered the answer with no new question (%d agents)", nfk);
+
+    // the last agent closes: the socket is gone, the answer with it, and the next socket asks again
+    g_consent[UP_MEMBER] = g_consent[4] = 0;
+    run(20);
+    CHECK(f->closed && g->closed && coop_paths_local_port(P) == 0, "both pairs closed: no socket");
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    hello_from(UP_MEMBER, 2, COOP_PATH_F_DIRECT);
+    run(20);
+    Fake *h = last_fake();
+    CHECK(nfk == 4 && h != g, "the pair comes back with an agent of its own (%d agents)", nfk);
+    report_private(h);
+    run(250);
+    CHECK(!cands_have(last_cands(UP_MEMBER), COOP_CAND_SRFLX, 203, 0, 113, 77, 24690), "the old answer is not offered for the new socket until the server answers it again");
+    Fake *x2 = last_fake();
+    CHECK(nfk == 5 && x2 != h && !strcmp(x2->cfg.stun_host, "198.51.100.1"), "and the first server is asked again (%d agents)", nfk);
+    finish();
+    CHECK(x2->closed && h->closed, "the layer freed: every agent closed, the extra one too");
+
+    // a public answer from the configured STUN server, an empty list, or nothing private: nobody is asked
+    setup_with(fallback_params(), 0);
+    f = handshake_up();
+    ice_cand(f, cand4(COOP_CAND_HOST, 192, 168, 50, 230, 24690));
+    ice_cand(f, cand4(COOP_CAND_SRFLX, 203, 0, 113, 7, 51000));
+    run(500);
+    CHECK(nfk == 1 && !log_has("public STUN server"), "a public reflexive address from the configured server asks nobody (%d agents)", nfk);
+    finish();
+    CoopPathParams off = fallback_params();
+    off.n_public_stun = 0;
+    setup_with(off, 0);
+    f = handshake_up();
+    report_private(f);
+    run(500);
+    m = last_cands(UP_MEMBER);
+    CHECK(nfk == 1 && !log_has("public STUN server") && m && m->n == 2 && cands_have(m, COOP_CAND_SRFLX, 192, 168, 50, 230, 24690) == 1,
+          "with no public server listed the private address is offered as before and nobody is asked (%d agents)", nfk);
+    finish();
+    setup();
+    f = handshake_up();
+    report_private(f);
+    run(500);
+    CHECK(nfk == 1, "the default parameters list none: nobody is asked (%d agents)", nfk);
+    finish();
+
+    // which addresses are private
+    static const uint8_t asks[][4] = {{10, 0, 0, 5}, {10, 255, 255, 254}, {172, 16, 0, 1}, {172, 31, 255, 254}, {192, 168, 0, 1}, {192, 168, 255, 254},
+                                      {100, 64, 0, 1}, {100, 127, 255, 254}, {169, 254, 10, 10}, {127, 0, 0, 1}, {0, 0, 0, 1}};
+    static const uint8_t quiet[][4] = {{172, 15, 255, 254}, {172, 32, 0, 1}, {100, 63, 255, 254}, {100, 128, 0, 1}, {192, 167, 255, 254}, {192, 169, 0, 1},
+                                       {11, 0, 0, 1}, {9, 255, 255, 254}, {8, 8, 4, 4}, {203, 0, 113, 50}, {198, 51, 100, 7}};
+    for (size_t i = 0; i < sizeof asks / sizeof *asks; i++) {
+        setup_with(fallback_params(), 0);
+        f = handshake_up();
+        ice_cand(f, cand4(COOP_CAND_SRFLX, asks[i][0], asks[i][1], asks[i][2], asks[i][3], 51000));
+        run(30);
+        CHECK(nfk == 2, "%u.%u.%u.%u is not an address the internet can reach: a public server is asked (%d agents)", asks[i][0], asks[i][1], asks[i][2], asks[i][3], nfk);
+        finish();
+    }
+    for (size_t i = 0; i < sizeof quiet / sizeof *quiet; i++) {
+        setup_with(fallback_params(), 0);
+        f = handshake_up();
+        ice_cand(f, cand4(COOP_CAND_SRFLX, quiet[i][0], quiet[i][1], quiet[i][2], quiet[i][3], 51000));
+        run(300);
+        CHECK(nfk == 1, "%u.%u.%u.%u is a public address: nobody is asked (%d agents)", quiet[i][0], quiet[i][1], quiet[i][2], quiet[i][3], nfk);
+        finish();
+    }
+    setup_with(fallback_params(), 0);   // a host candidate with a private address is the usual case, not a reason
+    f = handshake_up();
+    ice_cand(f, cand4(COOP_CAND_HOST, 192, 168, 50, 230, 24690));
+    run(300);
+    CHECK(nfk == 1, "a host candidate asks nobody (%d agents)", nfk);
+    finish();
+
+    // a server that says nothing is followed by the next, and the last by nothing
+    setup_with(fallback_params(), 0);
+    f = handshake_up();
+    report_private(f);
+    run(30);
+    x = last_fake();
+    ice_done(x);   // (gathering ended with no server-reflexive address: no answer, an unreachable server)
+    run(30);
+    Fake *y = last_fake();
+    CHECK(nfk == 3 && x->closed && y != x && !strcmp(y->cfg.stun_host, "198.51.100.2") && y->cfg.stun_port == 3478,
+          "no answer: the first extra agent is closed and the next server is asked, on its default port (%d agents, %s:%u)", nfk, y->cfg.stun_host, y->cfg.stun_port);
+    ice_cand(y, cand4(COOP_CAND_SRFLX, 10, 9, 8, 7, 24690));   // an address that is not public is no answer
+    ice_cand(y, cand4(COOP_CAND_SRFLX, 203, 0, 113, 99, 24690));
+    run(30);
+    CHECK(y->closed && cands_have(last_cands(UP_MEMBER), COOP_CAND_SRFLX, 203, 0, 113, 99, 24690) == 1 && !cands_have(last_cands(UP_MEMBER), COOP_CAND_SRFLX, 10, 9, 8, 7, 24690),
+          "the second answers, and only its public address is offered");
+    CHECK(log_has("public STUN server stun-b.test answered") && !log_has("stun-a.test answered"), "the log names the second server");
+    finish();
+
+    setup_with(fallback_params(), 0);   // silence for stun_ms is an answer of none too
+    f = handshake_up();
+    report_private(f);
+    run(30);
+    x = last_fake();
+    run(900);
+    CHECK(nfk == 2 && !x->closed, "within stun_ms the first server is waited for (%d agents)", nfk);
+    run(200);
+    CHECK(nfk == 3 && x->closed, "past it the next is asked (%d agents)", nfk);
+    finish();
+
+    // every server failing, in every way, ends the asking for this socket with one line, and the pair goes on
+    setup_with(fallback_params(), 0);
+    f = handshake_up();
+    report_private(f);
+    run(30);
+    x = last_fake();
+    ice_cand(x, cand4(COOP_CAND_HOST, 192, 168, 50, 230, 24690));   // (a host candidate, then the end: nothing server-reflexive)
+    ice_done(x);
+    run(30);
+    y = last_fake();
+    CoopCand v6 = {.type = COOP_CAND_SRFLX, .family = 6, .port = 24690, .priority = 1000};
+    v6.ip[0] = 0x20, v6.ip[1] = 0x01, v6.ip[2] = 0x0d, v6.ip[3] = 0xb8, v6.ip[15] = 1;
+    ice_cand(y, v6);   // (IPv4 only)
+    ice_done(y);
+    run(30);
+    CHECK(nfk == 3 && x->closed && y->closed && log_count("no public STUN server answered") == 1, "both silent: nothing more is asked, and the log says so once (%d agents, %d lines)", nfk,
+          log_count("no public STUN server answered"));
+    m = last_cands(UP_MEMBER);
+    CHECK(info(UP_MEMBER).state == COOP_PATH_GATHER && m && cands_have(m, COOP_CAND_SRFLX, 192, 168, 50, 230, 24690) == 1, "the pair goes on with its private address (state %d)", info(UP_MEMBER).state);
+    run(1000);
+    CHECK(nfk == 3 && log_count("no public STUN server answered") == 1 && info(UP_MEMBER).state == COOP_PATH_GATHER, "and nobody is asked again (%d agents)", nfk);
+    no_addresses_in_logs("no answer");
+    finish();
+
+    // names that are not found are passed over without an agent; one that is late is waited for, up to stun_ms
+    setup_with(with_fallback(params(), "gone.test", "unknown.test", "stun-b.test"), 0);
+    f = handshake_up();
+    report_private(f);
+    run(30);
+    CHECK(nfk == 2 && !strcmp(last_fake()->cfg.stun_host, "198.51.100.2"), "a name not found and an IPv6 only name are passed over (%d agents)", nfk);
+    finish();
+    setup_with(with_fallback(params(), "late.test", "stun-b.test", NULL), 0);
+    late_left = 5;
+    f = handshake_up();
+    report_private(f);
+    run(30);
+    CHECK(nfk == 1, "a lookup that is still asking does not open an agent, and does not hold the step up (%d agents)", nfk);
+    run(100);
+    CHECK(nfk == 2 && !strcmp(last_fake()->cfg.stun_host, "198.51.100.4"), "found within stun_ms, it is asked (%d agents)", nfk);
+    finish();
+    setup_with(with_fallback(params(), "late.test", "stun-b.test", NULL), 0);
+    late_left = -1;
+    f = handshake_up();
+    report_private(f);
+    run(900);
+    CHECK(nfk == 1, "a name that is never found waits stun_ms (%d agents)", nfk);
+    run(200);
+    CHECK(nfk == 2 && !strcmp(last_fake()->cfg.stun_host, "198.51.100.2"), "and is then given up for the next (%d agents)", nfk);
+    finish();
+
+    // the pair that asked closes while the server is being asked: the extra agent keeps the socket until it answers, and the answer of a socket
+    // that is gone is of no use
+    setup_with(fallback_params(), 0);
+    f = handshake_up();
+    report_private(f);
+    run(30);
+    x = last_fake();
+    g_consent[UP_MEMBER] = 0;
+    run(20);
+    CHECK(f->closed && !x->closed && coop_paths_local_port(P) == 24690, "the pair gone, the extra agent is still asking and the socket is still there (%u)", coop_paths_local_port(P));
+    ice_cand(x, cand4(COOP_CAND_SRFLX, 203, 0, 113, 77, 24690));
+    run(20);
+    CHECK(x->closed && coop_paths_local_port(P) == 0 && !log_has("answered"), "the answer closes the last agent: the socket is gone, the answer is not used and not said");
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    hello_from(UP_MEMBER, 2, COOP_PATH_F_DIRECT);
+    run(20);
+    report_private(last_fake());
+    run(30);
+    CHECK(nfk == 4 && !strcmp(last_fake()->cfg.stun_host, "198.51.100.1"), "and the next pair asks again (%d agents)", nfk);
+    finish();
+
+    // no LAN candidates (coop_direct_lan=0): the private reflexive address is still the STUN server's answer, and the public one comes with it
+    CoopPathParams nl = fallback_params();
+    nl.no_lan = 1;
+    setup_with(nl, 0);
+    f = handshake_up();
+    report_private(f);
+    run(30);
+    x = last_fake();
+    ice_cand(x, cand4(COOP_CAND_SRFLX, 203, 0, 113, 77, 24690));
+    run(30);
+    m = last_cands(UP_MEMBER);
+    CHECK(m && m->n == 2 && cands_have(m, COOP_CAND_SRFLX, 203, 0, 113, 77, 24690) == 1 && cands_have(m, COOP_CAND_SRFLX, 192, 168, 50, 230, 24690) == 1,
+          "coop_direct_lan=0: no host candidate, the reflexive ones are offered (n %d)", m ? m->n : -1);
+    finish();
+
+    // the router's mapping and the server's answer being one address make one candidate
+    setup_with(fallback_params(), 0);
+    f = handshake_up();
+    report_private(f);
+    run(30);
+    x = last_fake();
+    static const uint8_t ext[4] = {203, 0, 113, 77};
+    coop_paths_offer(P, 24690, ext, 24690);
+    ice_cand(x, cand4(COOP_CAND_SRFLX, 203, 0, 113, 77, 24690));
+    run(300);
+    m = last_cands(UP_MEMBER);
+    CHECK(m && cands_have(m, COOP_CAND_SRFLX, 203, 0, 113, 77, 24690) == 1, "the router's mapping and the server's answer are one candidate when they are one address (n %d)", m ? m->n : -1);
+    finish();
+
+    // mode on asks as probe does; a full list gives up its last host candidate for the answer
+    setup_with(with_fallback(on_params(), "stun-a.test", NULL, NULL), 0);
+    f = handshake_up();
+    for (int k = 1; k <= 7; k++) ice_cand(f, cand4(COOP_CAND_HOST, 192, 168, 1, k, 24690));
+    ice_cand(f, cand4(COOP_CAND_SRFLX, 192, 168, 1, 7, 24690));
+    run(30);
+    x = last_fake();
+    ice_cand(x, cand4(COOP_CAND_SRFLX, 203, 0, 113, 77, 24690));
+    run(30);
+    m = last_cands(UP_MEMBER);
+    CHECK(nfk == 2 && m && m->n == 8 && cands_have(m, COOP_CAND_SRFLX, 203, 0, 113, 77, 24690) == 1 && !cands_have(m, COOP_CAND_HOST, 192, 168, 1, 7, 24690),
+          "mode on asks too; the answer takes the last host candidate's place in a full list (%d agents, n %d)", nfk, m ? m->n : -1);
+    finish();
+
+    // a game that hosts the relay opens no agent, so asks nobody
+    setup_with(fallback_params(), 1);
+    g_consent[UP_MEMBER] = 1;
+    run(20);
+    hello_from(UP_MEMBER, 1, COOP_PATH_F_DIRECT);
+    run(100);
+    CHECK(nfk == 0, "a game that hosts the relay asks nobody (%d agents)", nfk);
+    finish();
+
+    // the default lookup (coop_net_resolve_later, a thread of coop_net.c's): a numeric host is found, in real time
+    CoopPathParams real = params();
+    snprintf(real.public_stun[0].host, sizeof real.public_stun[0].host, "127.0.0.1");
+    snprintf(real.public_stun[0].label, sizeof real.public_stun[0].label, "localhost");
+    real.public_stun[0].port = 19302, real.n_public_stun = 1, real.stun_ms = 60000;
+    setup_with(real, 0);
+    f = handshake_up();
+    report_private(f);
+    for (int i = 0; i < 400 && nfk < 2; i++) run(10), coop_sleep_ms(5);
+    CHECK(nfk == 2 && !strcmp(last_fake()->cfg.stun_host, "127.0.0.1") && last_fake()->cfg.stun_port == 19302, "the default lookup finds a numeric address (%d agents)", nfk);
+    finish();
+    CoopAddr found;
+    int r = 0;
+    for (int i = 0; i < 400 && (r = coop_net_resolve_later("127.0.0.1", 3478, &found)) == 0; i++) coop_sleep_ms(5);
+    CHECK(r == 1 && found.port == 3478 && found.ip[12] == 127 && coop_net_resolve_later("127.0.0.1", 3478, &found) == 1, "coop_net_resolve_later answers 0 until a worker has the answer, then 1, kept");
+    const uint64_t t0 = coop_now_ms();
+    r = coop_net_resolve_later("no-such-host.invalid", 3478, &found);
+    CHECK(r != 1 && coop_now_ms() - t0 < 200, "a name that is not there does not make the caller wait (%d after %llu ms)", r, (unsigned long long)(coop_now_ms() - t0));
+    // the default lookup finds no server that has no IPv4 address: an IPv6 address is passed over like a name not found
+    CoopPathParams six = params();
+    snprintf(six.public_stun[0].host, sizeof six.public_stun[0].host, "::1");
+    snprintf(six.public_stun[0].label, sizeof six.public_stun[0].label, "six");
+    six.public_stun[0].port = 19302, six.n_public_stun = 1, six.stun_ms = 60000;
+    setup_with(six, 0);
+    f = handshake_up();
+    report_private(f);
+    for (int i = 0; i < 400 && !log_has("no public STUN server answered"); i++) run(10), coop_sleep_ms(5);
+    CHECK(nfk == 1 && log_has("no public STUN server answered"), "an IPv6 address is no server of the fallback: none is asked and the log says none answered (%d agents)", nfk);
+    finish();
+}
+
 int main(void) {
     check_port_and_offer();
+    check_public_stun();
     check_off();
     check_hello();
     check_controlling();

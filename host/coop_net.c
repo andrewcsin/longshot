@@ -276,6 +276,107 @@ int coop_net_resolve(const char *host, uint16_t port, CoopAddr *out) {
     return pick != NULL;
 }
 
+/* ---- the same lookup, for a caller that must not wait: a detached thread asks for the names one at a time and ends when none is left to ask */
+
+enum { NAMES = 16, NAME_HOST = 64, NAME_FAILED_MS = 30000 };
+typedef struct { char host[NAME_HOST]; uint16_t port; int state; CoopAddr addr; uint64_t at; } Name;   /* state: 0 free, 1 being asked, 2 found, 3 not found */
+static Name names[NAMES];
+static CoopLock names_lock;
+static CoopOnce names_once = COOP_ONCE_INIT;
+static int names_running;   /* the thread exists and has not yet seen that nothing is left (names_lock) */
+
+static void names_work(void *arg) {
+    (void)arg;
+    for (;;) {
+        char host[NAME_HOST];
+        uint16_t port = 0;
+        unsigned k;
+        coop_lock(&names_lock);
+        for (k = 0; k < NAMES && names[k].state != 1; k++) {}
+        if (k == NAMES) {   /* nothing to ask: a call that comes after this starts a new thread */
+            names_running = 0;
+            coop_unlock(&names_lock);
+            return;
+        }
+        memcpy(host, names[k].host, sizeof host), port = names[k].port;
+        coop_unlock(&names_lock);
+        CoopAddr a;
+        memset(&a, 0, sizeof a);
+        const int ok = coop_net_resolve(host, port, &a);   /* (this may take as long as the resolver likes: nobody waits for it) */
+        coop_lock(&names_lock);
+        if (names[k].state == 1 && names[k].port == port && !strcmp(names[k].host, host)) {   /* (the entry may have been taken by another name meanwhile) */
+            names[k].state = ok ? 2 : 3, names[k].addr = a, names[k].at = coop_now_ms();
+        }
+        coop_unlock(&names_lock);
+    }
+}
+#ifdef _WIN32
+static DWORD WINAPI names_entry(void *arg) {
+    names_work(arg);
+    return 0;
+}
+static int names_spawn(void) {   /* (nobody waits for it: its handle is closed at once) */
+    HANDLE h = CreateThread(NULL, 256u << 10, names_entry, NULL, 0, NULL);
+    if (!h) return 0;
+    CloseHandle(h);
+    return 1;
+}
+#else
+static void *names_entry(void *arg) {
+    names_work(arg);
+    return NULL;
+}
+static int names_spawn(void) {
+    pthread_t t;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    const int r = pthread_create(&t, &attr, names_entry, NULL);
+    pthread_attr_destroy(&attr);
+    return r == 0;
+}
+#endif
+static void names_init(void *arg) {
+    (void)arg;
+    coop_lock_init(&names_lock);
+}
+
+int coop_net_resolve_later(const char *host, uint16_t port, CoopAddr *out) {
+    if (!host || !*host || strlen(host) >= NAME_HOST) return -1;
+    coop_once(&names_once, names_init, NULL);
+    const uint64_t now = coop_now_ms();
+    int result = 0, start = 0;
+    coop_lock(&names_lock);
+    Name *n = NULL;
+    for (unsigned k = 0; k < NAMES && !n; k++)
+        if (names[k].state && names[k].port == port && !strcmp(names[k].host, host)) n = &names[k];
+    if (n && n->state == 3 && now - n->at >= NAME_FAILED_MS) n->state = 0, n = NULL;   /* (a failure is not for ever) */
+    if (!n) {   /* a free entry, else the one answered longest ago; one being asked is never taken */
+        for (unsigned k = 0; k < NAMES; k++) {
+            if (names[k].state == 1) continue;
+            if (!n || (!names[k].state && n->state) || (names[k].state && n->state && names[k].at < n->at)) n = &names[k];
+        }
+        if (n) {
+            memset(n, 0, sizeof *n);
+            snprintf(n->host, sizeof n->host, "%s", host);
+            n->port = port, n->state = 1;
+            if (!names_running) names_running = start = 1;
+        }
+    }
+    if (n && n->state == 2) *out = n->addr, result = 1;
+    else if (n && n->state == 3) result = -1;
+    coop_unlock(&names_lock);
+    if (start && !names_spawn()) {
+        coop_lock(&names_lock);
+        names_running = 0;
+        for (unsigned k = 0; k < NAMES; k++)
+            if (names[k].state == 1) names[k].state = 3, names[k].at = now;
+        coop_unlock(&names_lock);
+        result = -1;
+    }
+    return n ? result : 0;
+}
+
 int coop_addr_eq(const CoopAddr *a, const CoopAddr *b) {
     return !memcmp(a->ip, b->ip, 16) && a->port == b->port && (is_v4(a) || a->scope == b->scope);
 }

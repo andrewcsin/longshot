@@ -53,6 +53,10 @@
 //   coop_direct_test --portmap --real [--on] --ports N --relay HOST:PORT     (built with libjuice)
 //       Three players on libjuice: each one's agents share one socket, so the router is asked once for each player, for the port of that
 //       socket, whatever the number of pairs; leaving asks the removal.
+//   coop_direct_test --real [--on] --public --ports N --relay HOST:PORT     (built with libjuice)
+//       The --real run with a public STUN server of this file in Alice's and Bob's fallback list (CoopPathParams.public_stun), which names a public address no
+//       loopback socket has: it is asked, once for each of the two, from the one ICE socket each player's agents share (the port the other STUN server saw),
+//       and both take its answer.
 //   coop_direct_test --lab alice|bob|carol --dir DIR --ports N --relay HOST:PORT     (built with libjuice; tests/test_coop_ice_nat.py)
 //       One player of the NAT lab, in a network namespace of its own: tests/test_coop_ice_nat.py starts three, behind two
 //       port-restricted routers and one that picks a new outside port for every destination, with the relay outside all of
@@ -324,6 +328,7 @@ static void on_test_event(int from, uint64_t session, uint64_t id, const uint8_t
 
 static const CoopIceOps *g_ice;      // the backend of the mode
 static const char *g_stun;           // the STUN server given to the sessions (NULL: the relay's)
+static const char *g_public_stun;    // --real --public: "127.0.0.1:port" of the one public STUN server the sessions' fallback lists (NULL: none)
 static int g_loopback = 1;
 static unsigned g_ports;             // --real: the first local port of the agents' range, 16 apart per player (--ports)
 
@@ -341,6 +346,13 @@ static void player_start(Player *p, const char *name, uint64_t cid, const char *
                                    .silence_ms = mode == COOP_DIRECT_ON ? 0 : 2000, .probe_ms = mode == COOP_DIRECT_ON ? 0 : 500, .wait_ms = g_wait, .healthy_ms = g_healthy};
         cp.path.cfg.port_first = (uint16_t)(g_ports ? g_ports + label * 16 : label);   // the fake's label; libjuice's first port
         cp.path.cfg.port_count = g_ports ? 10 : 0;
+        if (g_public_stun) {
+            const char *colon = strrchr(g_public_stun, ':');
+            snprintf(cp.path.public_stun[0].host, sizeof cp.path.public_stun[0].host, "%.*s", (int)(colon - g_public_stun), g_public_stun);
+            cp.path.public_stun[0].port = (uint16_t)atoi(colon + 1);
+            snprintf(cp.path.public_stun[0].label, sizeof cp.path.public_stun[0].label, "fixture");
+            cp.path.n_public_stun = 1;
+        }
     }
     memset(p, 0, sizeof *p);
     p->name = name, p->label = label, p->cp = cp;
@@ -1260,6 +1272,41 @@ static void check_settings(const char *relay, const char *value) {
     coop_shutdown();
 }
 
+// ---- --stun-public
+
+// coop_stun_public / HOS_COOP_STUN_PUBLIC as the process's own session reads it with coop_direct=probe: unset (the built-in two), off, a list with entries
+// that can and cannot be used (one that is not host or host:port, an IPv6 address, one after the fourth: counted, never echoed, and no address is logged
+// whatever the list says), and a list with none that can be used. Nothing is asked of anyone here: only what the session says it will do.
+static void check_stun_public(const char *relay, const char *value) {
+    printf("coop-direct-test: coop_stun_public=%s from the environment\n", value);
+    fake_reset();
+    setenv("HOS_COOP", "1", 1);
+    setenv("HOS_COOP_SERVER", relay, 1);
+    setenv("HOS_COOP_NAME", "Settings", 1);
+    setenv("HOS_COOP_DIRECT", "probe", 1);
+    const int unset = !strcmp(value, "unset"), off = !strcmp(value, "off"), list = !strcmp(value, "list"), none = !strcmp(value, "none");
+    if (list) setenv("HOS_COOP_STUN_PUBLIC", "my.stun.test:3479, 192.0.2.7 ,[::1]:3478,x:y,a.test,b.test,c.test", 1);
+    else if (none) setenv("HOS_COOP_STUN_PUBLIC", "x:y ::1", 1);
+    else if (off) setenv("HOS_COOP_STUN_PUBLIC", "off", 1);
+    coop_set_direct(&coop_path_ops, &coop_ice_fake);
+    coop_init();
+    CHECK(WAIT_FOR(log_count("coop: coop_direct=probe (from HOS_COOP_DIRECT)") == 1, 10000), "the session read coop_direct");
+    coop_sleep_ms(300);
+    CHECK(log_count("coop: when the STUN server of the direct paths reports a private address, a public STUN server is asked (stun.l.google.com, then stun.cloudflare.com); coop_stun_public=off turns that off") == unset,
+          "the built-in two are named only when the setting is empty");
+    CHECK(log_count("coop: coop_stun_public is off: no public STUN server is asked, whatever the STUN server of the direct paths reports") == off, "off is said only for off");
+    CHECK(log_count("coop: coop_stun_public: when the STUN server of the direct paths reports a private address, the 4 public STUN servers of coop_stun_public are asked, in order, until one answers") == list,
+          "a list says how many of its entries are used (four of seven)");
+    CHECK(log_count("coop: coop_stun_public: 3 entries are not a host or host:port of an IPv4 server, or come after the fourth, and are not used") == list,
+          "and how many are not (an IPv6 address, one that is no host:port, the fifth)");
+    CHECK(log_count("coop: coop_stun_public: 2 entries are not a host or host:port of an IPv4 server, or come after the fourth, and are not used") == none &&
+              log_count("coop: coop_stun_public: no usable server: no public STUN server is asked") == none,
+          "a list of nothing usable says so");
+    CHECK(log_count("192.0.2.7") == 0 && log_count("my.stun.test") == 0 && log_count("a.test") == 0 && log_count("3479") == 0,
+          "no entry of a list of the player's own, and no address, is in the log");
+    coop_shutdown();
+}
+
 // ---- --hosted
 
 // The room's relay runs on the maker's PC: the process's own session makes the room (HOS_COOP_HOST), another session joins it. The
@@ -1446,7 +1493,15 @@ static void check_portmap_game(const char *server) {
 // ---- --real
 
 #ifdef COOP_TEST_JUICE
-typedef struct { CoopUdp *sock; CoopThread thread; volatile int stop; unsigned requests; } Stun;
+typedef struct {
+    CoopUdp *sock;
+    CoopThread thread;
+    volatile int stop;
+    unsigned requests;
+    uint8_t fake_ip[4];                 // not all zero: the address every answer names (a public one that the loopback server cannot see), with the real source port
+    uint16_t ports[8];                  // the distinct source ports it was asked from (read once the thread has ended)
+    unsigned nports;
+} Stun;
 
 static void stun_main(void *arg) {
     Stun *s = arg;
@@ -1456,35 +1511,49 @@ static void stun_main(void *arg) {
         const int n = coop_udp_recv(s->sock, buf, sizeof buf, &from, 20);
         if (n < 20 || (buf[0] & 0xC0) || buf[4] != 0x21 || buf[5] != 0x12 || buf[6] != 0xA4 || buf[7] != 0x42 || buf[0] != 0 || buf[1] != 1) continue;
         __atomic_add_fetch(&s->requests, 1, __ATOMIC_RELAXED);
+        unsigned seen = 0;
+        for (unsigned k = 0; k < s->nports; k++) seen |= s->ports[k] == from.port;
+        if (!seen && s->nports < 8) s->ports[s->nports++] = from.port;
         uint8_t r[32];
         memset(r, 0, sizeof r);
-        r[1] = 0x01, r[2] = 0, r[3] = 12;                         // Binding success, 12 bytes of attributes
+        r[0] = 0x01, r[1] = 0x01, r[2] = 0, r[3] = 12;            // Binding success response (0x0101: the fixture's first answers were 0x0001, a request, which no agent takes), 12 bytes of attributes
         memcpy(r + 4, buf + 4, 16);                               // the cookie and the transaction id
         r[20] = 0x00, r[21] = 0x20, r[22] = 0, r[23] = 8;         // XOR-MAPPED-ADDRESS
         r[25] = 0x01;                                             // IPv4
         const uint16_t xport = (uint16_t)(from.port ^ 0x2112u);
         r[26] = (uint8_t)(xport >> 8), r[27] = (uint8_t)xport;
         const uint8_t cookie[4] = {0x21, 0x12, 0xA4, 0x42};
-        for (int i = 0; i < 4; i++) r[28 + i] = from.ip[12 + i] ^ cookie[i];
+        const uint8_t *named = s->fake_ip[0] ? s->fake_ip : from.ip + 12;
+        for (int i = 0; i < 4; i++) r[28 + i] = named[i] ^ cookie[i];
         coop_udp_send(s->sock, &from, r, sizeof r);
     }
 }
 
-static void check_real(const char *server, int mode) {
-    printf("coop-direct-test: three sessions, libjuice over loopback, coop_direct=%s; Alice and Bob use a STUN server of this file, Carol the relay's own\n", mode == COOP_DIRECT_ON ? "on" : "probe");
-    Stun stun;
+static void check_real(const char *server, int mode, int with_public) {
+    printf("coop-direct-test: three sessions, libjuice over loopback, coop_direct=%s; Alice and Bob use a STUN server of this file, Carol the relay's own%s\n", mode == COOP_DIRECT_ON ? "on" : "probe",
+           with_public ? "; Alice and Bob list a public STUN server of this file too, which names a public address" : "");
+    Stun stun, pub;
     memset(&stun, 0, sizeof stun);
+    memset(&pub, 0, sizeof pub);
     stun.sock = coop_udp_open(0);
     if (!stun.sock || !coop_thread_start(&stun.thread, stun_main, &stun)) FAIL_RET("the STUN server did not start");
-    char stun_text[64];
+    char stun_text[64], pub_text[64];
     snprintf(stun_text, sizeof stun_text, "127.0.0.1:%u", coop_udp_port(stun.sock));
     g_stun = stun_text;
+    if (with_public) {
+        pub.fake_ip[0] = 203, pub.fake_ip[1] = 0, pub.fake_ip[2] = 113, pub.fake_ip[3] = 55;
+        pub.sock = coop_udp_open(0);
+        if (!pub.sock || !coop_thread_start(&pub.thread, stun_main, &pub)) FAIL_RET("the public STUN server did not start");
+        snprintf(pub_text, sizeof pub_text, "127.0.0.1:%u", coop_udp_port(pub.sock));
+        g_public_stun = pub_text;
+    }
     g_ice = &coop_ice_juice;
     if (!g_ports) FAIL_RET("--real needs --ports N (16 UDP ports a player from N)");
     Player alice, bob, carol;
     player_start(&alice, "Alice", 0xA11CE, server, 0, 1, mode);
     player_start(&bob, "Bob", 0xB0B, server, 0, 2, mode);
     g_stun = NULL;   // (Carol: no coop_stun, so the relay the harness runs answers her agents' STUN requests)
+    g_public_stun = NULL;
     player_start(&carol, "Carol", 0xCA201, server, 0, 3, mode);
     if (!alice.sess || !bob.sess || !carol.sess) FAIL_RET("a session did not start");
     coop_sess_command(alice.sess, COOP_CMD_CREATE, ROOM_SECRET);
@@ -1506,6 +1575,12 @@ static void check_real(const char *server, int mode) {
     CHECK(!strncmp(ia.pair, "host/", 5) && !strncmp(ib.pair, "host/", 5), "a host pair (%s, %s)", ia.pair, ib.pair);
     CHECK(ia.direct_ms > 0 && ia.direct_ms < 10000 && ib.direct_ms < 10000, "in %u ms and %u ms", ia.direct_ms, ib.direct_ms);
     CHECK(WAIT_FOR(GET(stun.requests) >= 4, 5000), "the STUN server of the setting was asked by the four agents of Alice and Bob (%u requests)", GET(stun.requests));
+    if (with_public) {
+        CHECK(WAIT_FOR(GET(pub.requests) >= 2 && log_count("direct paths: public STUN server fixture answered") == 2, 10000),
+              "the public STUN server was asked, and both Alice and Bob took its answer (%u requests, %d answers)", GET(pub.requests),
+              log_count("direct paths: public STUN server fixture answered"));
+        CHECK(log_count("asking a public STUN server") == 2 && log_count("no public STUN server answered") == 0, "each asked once (%d), and none failed", log_count("asking a public STUN server"));
+    }
     uint32_t first = 0;
     if (mode == COOP_DIRECT_ON) {
         exchange_direct(&alice, &bob, 0, "over libjuice (mode on)", &first);
@@ -1539,6 +1614,15 @@ static void check_real(const char *server, int mode) {
     PUT(stun.stop, 1);
     coop_thread_join(&stun.thread, 2000);
     coop_udp_close(stun.sock);
+    if (with_public) {   // the question came from each player's one ICE socket: the port the relay-side server saw is the port the public one did
+        PUT(pub.stop, 1);
+        coop_thread_join(&pub.thread, 2000);
+        coop_udp_close(pub.sock);
+        unsigned shared = 0;
+        for (unsigned i = 0; i < pub.nports; i++)
+            for (unsigned k = 0; k < stun.nports; k++) shared += pub.ports[i] == stun.ports[k];
+        CHECK(pub.nports == 2 && shared == 2, "the public STUN server was asked from the two ICE sockets that the first server saw, one for each of Alice and Bob (%u ports, %u of them shared)", pub.nports, shared);
+    }
 }
 
 // ---- --portmap --real
@@ -1753,10 +1837,10 @@ int main(int argc, char **argv) {
     const int raise_timer = !getenv("COOP_TEST_NO_TIMER_RAISE");
     if (raise_timer) timeBeginPeriod(1);
 #endif
-    const char *relay = NULL, *lab = NULL, *dir = NULL, *settings = NULL;
+    const char *relay = NULL, *lab = NULL, *dir = NULL, *settings = NULL, *stun_public = NULL;
     unsigned drop = 0, ext_add = 1000;
-    int off = 0, fake = 0, real = 0, on = 0, hosted = 0, cpu = 0, portmap = 0, offer = 1, game = 0;
-    const char *usage = "usage: %s --off | --fake [--drop N] | --on [--drop N] | --hosted | --cpu | --settings on|probe|maybe|off|unset|tab | --real [--on] --ports N | --portmap [--game] [--on] [--offer 0|1] [--ext-add N] | --portmap --real [--on] --ports N | --lab alice|bob|carol --dir DIR --ports N  --relay HOST:PORT\n";
+    int off = 0, fake = 0, real = 0, on = 0, hosted = 0, cpu = 0, portmap = 0, offer = 1, game = 0, with_public = 0;
+    const char *usage = "usage: %s --off | --fake [--drop N] | --on [--drop N] | --hosted | --cpu | --settings on|probe|maybe|off|unset|tab | --stun-public unset|off|list|none | --real [--on] [--public] --ports N | --portmap [--game] [--on] [--offer 0|1] [--ext-add N] | --portmap --real [--on] --ports N | --lab alice|bob|carol --dir DIR --ports N  --relay HOST:PORT\n";
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--off")) off = 1;
         else if (!strcmp(argv[i], "--fake")) fake = 1;
@@ -1764,6 +1848,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--on")) on = 1;
         else if (!strcmp(argv[i], "--portmap")) portmap = 1;
         else if (!strcmp(argv[i], "--game")) game = 1;
+        else if (!strcmp(argv[i], "--public")) with_public = 1;
         else if (!strcmp(argv[i], "--offer") && i + 1 < argc) offer = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ext-add") && i + 1 < argc) ext_add = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--hosted")) hosted = 1;
@@ -1773,13 +1858,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ports") && i + 1 < argc) g_ports = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--lab") && i + 1 < argc) lab = argv[++i];
         else if (!strcmp(argv[i], "--settings") && i + 1 < argc) settings = argv[++i];
+        else if (!strcmp(argv[i], "--stun-public") && i + 1 < argc) stun_public = argv[++i];
         else if (!strcmp(argv[i], "--dir") && i + 1 < argc) dir = argv[++i];
         else {
             fprintf(stderr, usage, argv[0]);
             return 2;
         }
     }
-    if (!relay || (!off && !fake && !real && !on && !lab && !settings && !hosted && !cpu && !portmap) || (lab && (!dir || (strcmp(lab, "alice") && strcmp(lab, "bob") && strcmp(lab, "carol"))))) {
+    if (!relay || (!off && !fake && !real && !on && !lab && !settings && !stun_public && !hosted && !cpu && !portmap) || (lab && (!dir || (strcmp(lab, "alice") && strcmp(lab, "bob") && strcmp(lab, "carol"))))) {
         fprintf(stderr, usage, argv[0]);
         return 2;
     }
@@ -1789,13 +1875,15 @@ int main(int argc, char **argv) {
     if (portmap && game) check_portmap_game(relay);
     else if (portmap && !real) check_portmap(relay, on ? COOP_DIRECT_ON : COOP_DIRECT_PROBE, offer, ext_add);
     if (settings) check_settings(relay, settings);
+    if (stun_public) check_stun_public(relay, stun_public);
     if (hosted) check_hosted();
     if (cpu) check_cpu(relay);
 #ifdef COOP_TEST_JUICE
     if (real && portmap) check_portmap_real(relay, on ? COOP_DIRECT_ON : COOP_DIRECT_PROBE);
-    else if (real) check_real(relay, on ? COOP_DIRECT_ON : COOP_DIRECT_PROBE);
+    else if (real) check_real(relay, on ? COOP_DIRECT_ON : COOP_DIRECT_PROBE, with_public);
     if (lab) check_lab(relay, lab, dir);
 #else
+    (void)with_public;
     if (real || lab) {
         fprintf(stderr, "this build has no libjuice\n");
         return 2;

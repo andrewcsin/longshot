@@ -1590,11 +1590,17 @@ static void handle_datagram(CoopSess *s, size_t n, const CoopAddr *from, uint64_
 // a pair only with coop_direct=on, and only through send_sealed (above), which asks the path layer where each goes.
 
 // The settings the path layer is made from, the same: nothing else restarts the pairs.
+static int same_public_stun(const CoopPathParams *a, const CoopPathParams *b) {
+    if (a->n_public_stun != b->n_public_stun || a->resolve != b->resolve || a->stun_ms != b->stun_ms) return 0;
+    for (unsigned i = 0; i < a->n_public_stun && i < COOP_PATH_PUBLIC_STUN_MAX; i++)
+        if (strcmp(a->public_stun[i].host, b->public_stun[i].host) || a->public_stun[i].port != b->public_stun[i].port) return 0;
+    return 1;
+}
 static int path_params_same(const CoopPathParams *a, const CoopPathParams *b) {
     return a->mode == b->mode && a->ice == b->ice && a->cfg.port_first == b->cfg.port_first && a->cfg.port_count == b->cfg.port_count &&
            a->no_lan == b->no_lan && a->loopback == b->loopback && a->drop_pct == b->drop_pct && a->hello_ms == b->hello_ms &&
            a->cand_ms == b->cand_ms && a->give_up_ms == b->give_up_ms && a->suspect_ms == b->suspect_ms && a->silence_ms == b->silence_ms &&
-           a->probe_ms == b->probe_ms && a->wait_ms == b->wait_ms && a->healthy_ms == b->healthy_ms;
+           a->probe_ms == b->probe_ms && a->wait_ms == b->wait_ms && a->healthy_ms == b->healthy_ms && same_public_stun(a, b);
 }
 
 // 1 and the member's session when this player accepted that member (the gameplay acceptance, never the presentation-only
@@ -2470,8 +2476,10 @@ uint64_t coop_client_id(void) {
 // member this player accepted; every game message still goes through the relay) or on (and send the game's messages over the path
 // to each member it is proven for, the relay otherwise), coop_stun= the STUN server as "host[:port]" (empty:
 // the relay's own address and port), coop_direct_port= the first of ten local UDP ports the agents use (24690), coop_direct_lan=0
-// keeps this PC's LAN addresses out of the offer. Environment: HOS_COOP_DIRECT, HOS_COOP_STUN, HOS_COOP_DIRECT_PORT and
-// HOS_COOP_DIRECT_LAN, over the file's. For tests: HOS_COOP_DIRECT_DROP, a share of the datagrams of a pair thrown away (percent).
+// keeps this PC's LAN addresses out of the offer, coop_stun_public= the public STUN servers asked when coop_stun's answer is a private
+// address (off, or a list; empty: Google's and Cloudflare's). Environment: HOS_COOP_DIRECT, HOS_COOP_STUN, HOS_COOP_STUN_PUBLIC,
+// HOS_COOP_DIRECT_PORT and HOS_COOP_DIRECT_LAN, over the file's. For tests: HOS_COOP_DIRECT_DROP, a share of the datagrams of a pair
+// thrown away (percent).
 int hos_ini_option(const char *key, int otherwise);          // host/nn_applet.c: longshot_options.ini
 int hos_ini_text(const char *key, char *out, size_t size);
 
@@ -2524,6 +2532,60 @@ static const char *setting(const char *env, const char *key, char *out, size_t c
     return NULL;
 }
 
+static int numeric_host(const char *h) {   // a dotted IPv4 address, not a name
+    for (; *h; h++)
+        if ((*h < '0' || *h > '9') && *h != '.') return 0;
+    return 1;
+}
+
+// coop_stun_public / HOS_COOP_STUN_PUBLIC into p, and the line that says what it is (the names of the servers when they are the built-in
+// two, never an address): the public STUN servers the path layer asks, in this order, when coop_stun's answer is a private address (coop_path.h).
+// "off" (0, false, no): none. Empty: stun.l.google.com:19302 and stun.cloudflare.com:3478. Else up to COOP_PATH_PUBLIC_STUN_MAX entries,
+// "host" or "host:port" (port 3478 when none) separated by commas, semicolons or spaces: the servers are IPv4 ones, so an IPv6 address is not one.
+static void read_public_stun(CoopPathParams *p) {
+    static const char builtin[] = "stun.l.google.com:19302 stun.cloudflare.com:3478";
+    char text[160];
+    setting("HOS_COOP_STUN_PUBLIC", "coop_stun_public", text, sizeof text);
+    p->n_public_stun = 0;
+    if (text[0] && env_value_off(text)) {
+        hos_log("coop: coop_stun_public is off: no public STUN server is asked, whatever the STUN server of the direct paths reports");
+        return;
+    }
+    const int custom = text[0] != 0;
+    if (!custom) copy_str(text, sizeof text, builtin);
+    unsigned entry = 0, skipped = 0;
+    for (const char *c = text; *c;) {
+        while (*c == ',' || *c == ';' || *c == ' ') c++;
+        const char *end = c;
+        while (*end && *end != ',' && *end != ';' && *end != ' ') end++;
+        if (end == c) break;
+        char token[sizeof p->public_stun[0].host + 8], host[sizeof p->public_stun[0].host];
+        uint16_t port = 0;
+        const size_t n = (size_t)(end - c);
+        int ok = n < sizeof token;
+        if (ok) memcpy(token, c, n), token[n] = 0;
+        ok = ok && coop_server_parse(token, host, sizeof host, &port) && !strchr(host, ':');
+        c = end;
+        entry++;
+        if (!ok || p->n_public_stun >= COOP_PATH_PUBLIC_STUN_MAX) {
+            skipped++;
+            continue;
+        }
+        CoopPathStun *s = &p->public_stun[p->n_public_stun++];
+        copy_str(s->host, sizeof s->host, host);
+        s->port = has_port(token) ? port : 0;
+        if (numeric_host(host)) snprintf(s->label, sizeof s->label, "number %u of coop_stun_public", entry);   // (no address in a log line)
+        else copy_str(s->label, sizeof s->label, host);
+    }
+    if (skipped) hos_log("coop: coop_stun_public: %u entries are not a host or host:port of an IPv4 server, or come after the fourth, and are not used", skipped);
+    if (!p->n_public_stun) {
+        hos_log("coop: coop_stun_public: no usable server: no public STUN server is asked");
+        return;
+    }
+    if (custom) hos_log("coop: coop_stun_public: when the STUN server of the direct paths reports a private address, the %u public STUN servers of coop_stun_public are asked, in order, until one answers", p->n_public_stun);
+    else hos_log("coop: when the STUN server of the direct paths reports a private address, a public STUN server is asked (stun.l.google.com, then stun.cloudflare.com); coop_stun_public=off turns that off");
+}
+
 // coop_direct, coop_stun and the direct paths' ports into g_set, and the line that says what they are (never an address).
 // menu: the Co-op tab's choice ("off", "probe", "on": coop_set_direct_mode) over the environment's and the options file's; NULL: those.
 static void read_direct_settings(const char *menu) {
@@ -2550,6 +2612,7 @@ static void read_direct_settings(const char *menu) {
     g_set.path.no_lan = (lan_text ? strtol(lan_text, NULL, 10) : hos_ini_option("coop_direct_lan", 1)) == 0;
     g_set.path.drop_pct = drop_text ? (unsigned)strtoul(drop_text, NULL, 10) : 0;
     if (g_set.path.drop_pct > 100) g_set.path.drop_pct = 100;
+    read_public_stun(&g_set.path);
     hos_log("coop: coop_direct=%s (from %s): a direct path is looked for to each member you accept, from local UDP ports %u to %u, with %s%s; %s",
             on ? "on" : "probe", from ? from : "the settings", first, first + 9,
             g_set.stun[0] ? "the STUN server of coop_stun" : "the relay's own address as the STUN server", g_set.path.no_lan ? ", without this PC's LAN addresses" : "",

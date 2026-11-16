@@ -9,6 +9,8 @@ sessions through scripts/coop_relay.py over loopback UDP, one process for each o
                a pair; also with 30 % of what comes from the relay thrown away
   settings     the process's own session reads coop_direct from the environment: on, probe, a value nobody knows, off, unset: the line
                that says what it is, and what the session says in a room; tab: unset, then changed in the room as the Co-op tab's row does
+               coop_stun_public (unset, off, a list with entries that cannot be used, a list of nothing usable): what the session says it
+               will do with its public STUN servers, never an entry or an address
   cpu          the session thread's CPU with no pair, an idle pair and a pair with traffic (printed; none a busy loop)
   hosted       the room's relay runs on the maker's PC (the process's session) and a second session joins: no pair is made, either way
   on           four sessions and the same stand-in with coop_direct=on: a message goes over a pair once a PROBE came back and the relay
@@ -18,7 +20,9 @@ sessions through scripts/coop_relay.py over loopback UDP, one process for each o
                between two steps sends the next message through the relay, a flood of good frames is cut by the member's budget
   real         the same pair with libjuice (host/coop_ice_juice.c) over loopback and a STUN server of the fixture: a host pair, the
                server asked once for each agent, no agent, thread or socket left when the sessions leave; and with coop_direct=on,
-               messages over the three pairs
+               messages over the three pairs; and with a public STUN server of the fixture in Alice's and Bob's fallback list, which names
+               a public address: asked once for each of the two, from the one socket each player's agents share (the port the first
+               server saw), both take its answer, and no thread is left when the sessions leave (the lookup thread ends when it is idle)
 
 The fixture is compiled with AddressSanitizer and UBSan, and (the fake and the real runs) with ThreadSanitizer, where the compiler
 has them: libjuice calls back on a thread of its own. In probe mode a direct pair is found and proved with a PROBE and its ECHO,
@@ -235,6 +239,8 @@ def main():
             runs.append(("cpu, a direct pair", plain, ["--cpu"], None, 2))
             for value in ("on", "probe", "maybe", "off", "unset", "tab"):   # (one process each: the process's session reads its settings once)
                 runs.append(("settings, coop_direct=" + value, plain, ["--settings", value], None, 1))
+            for value in ("unset", "off", "list", "none"):   # (coop_stun_public: what the session says it will do with its public STUN servers)
+                runs.append(("settings, coop_stun_public=" + value, plain, ["--stun-public", value], None, 1))
             tsan = compile_fixture(a.cc, temp, "tsan", ["-fsanitize=thread"], False) if os.name != "nt" else None
             if tsan:
                 runs.append(("fake, ThreadSanitizer", tsan, ["--fake", "--drop", "0"], None, 3))
@@ -244,13 +250,15 @@ def main():
                 compile_fixture(a.cc, temp, "juice_plain", [], True)
             runs.append(("real, libjuice", real, ["--real", "--ports", PORTS], None, 3))
             runs.append(("real on, libjuice", real, ["--real", "--on", "--ports", PORTS], None, 3))
+            runs.append(("real, public STUN fallback, libjuice", real, ["--real", "--public", "--ports", PORTS], None, 3))
             real_tsan = compile_fixture(a.cc, temp, "juice_tsan", ["-fsanitize=thread"], True) if os.name != "nt" else None
             if real_tsan:
                 # libjuice (upstream, unmodified) fills a static CRC table at its first use without a lock, and every port range has a
                 # thread of its own: this fixture's three players in one process have three, the game one. The same values are written.
                 supp = temp / "tsan-libjuice.supp"
                 supp.write_text("race:crc32_table\nrace:juice_crc32\n", encoding="utf-8")
-                for name, extra in (("real, libjuice, ThreadSanitizer", []), ("real on, libjuice, ThreadSanitizer", ["--on"])):
+                for name, extra in (("real, libjuice, ThreadSanitizer", []), ("real on, libjuice, ThreadSanitizer", ["--on"]),
+                                    ("real, public STUN fallback, libjuice, ThreadSanitizer", ["--public"])):
                     runs.append((name, real_tsan, ["--real", *extra, "--ports", PORTS], {"TSAN_OPTIONS": "suppressions=%s exitcode=66" % supp}, 3))
         runs = [r for r in runs if not a.only or r[0].startswith(a.only)]
         # (the runs with the most sessions are the longest: they start first, so that no long one begins last and runs on alone; the

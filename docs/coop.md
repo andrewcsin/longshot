@@ -332,8 +332,9 @@ game, or in the launcher's user folder when it starts the game with `--user`), a
 | | `HOS_COOP_RELAY_STUN=0` | the relay this PC hosts does not answer STUN requests: by default a game can learn its public address from the relay it uses. Unset is on; set, the switches' rule (empty, 0, false, off and no are off). Read when the room is made | on |
 | `coop_direct=` | `HOS_COOP_DIRECT` | `off`, `probe` or `on`. `probe` looks for a direct UDP path to each member this player accepted and reports it; every game message still goes through the relay. `on` does that and sends the game's messages to a member over the path once one is proven, through the relay otherwise ([Direct connections](#direct-connections)). Anything else is off, and says so. The Co-op tab's **Direct connections** row sets it too, in a running game ([The Co-op tab](#the-co-op-tab)): it writes this line, and a `HOS_COOP_DIRECT` that is set (even empty) holds the setting for the run | off |
 | `coop_stun=` | `HOS_COOP_STUN` | the STUN server the direct paths ask for this game's public address: `host`, `host:port` (port 3478 when none) or `[IPv6]:port`; empty: the relay's own address and port | empty |
+| `coop_stun_public=` | `HOS_COOP_STUN_PUBLIC` | the public STUN servers the direct paths also ask, one after the other until one answers, when the STUN server above reports a private address as this PC's own (the relay is on this PC's own network, or across a VPN): `host` or `host:port` (port 3478 when none; IPv4 servers; at most four, separated by commas, semicolons or spaces), or `off` (also `0`, `false`, `no`) for none; empty: `stun.l.google.com:19302`, then `stun.cloudflare.com:3478`. Used only while `HOS_COOP_DIRECT` is `probe` or `on`; the server it asks sees this PC's public address ([Direct connections](#direct-connections), "What a public STUN server learns") | empty |
 | `coop_direct_port=` | `HOS_COOP_DIRECT_PORT` | the first of ten local UDP ports the direct paths use (one is taken, shared by every pair of this game) | 24690 |
-| `coop_direct_lan=0` | `HOS_COOP_DIRECT_LAN=0` | keep this PC's own (LAN, VPN) addresses out of what the members are told; the public address the STUN server reports still is | 1 |
+| `coop_direct_lan=0` | `HOS_COOP_DIRECT_LAN=0` | keep this PC's own (LAN, VPN) addresses out of what the members are told; what a STUN server reports still is offered: the public address, and, when the STUN server is on this PC's own network, the private one it reports (a LAN address too, which no player outside that network can use: `coop_stun_public` asks a public server for the address that can be) | 1 |
 | | `HOS_COOP_DIRECT_DROP=<percent>` | a test's loss: that share of the datagrams that arrive over a direct path is thrown away | 0 |
 
 None of these variables is taken from `longshot_env.txt`: the game leaves out every line of it whose name begins
@@ -476,7 +477,7 @@ relay in every other case; the relay stays the fallback and what carries a pair 
 What happens, for a pair of players who accepted each other: each says HELLO to the other through the relay; then each
 opens an ICE agent ([libjuice](https://github.com/paullouisageneau/libjuice), `third_party/libjuice`, built into the
 game; the lower member's agent is the controlling one) and tells the other its credentials and the addresses it can be
-reached at (this PC's own, and the public one the STUN server reported) in a PATH message (kind 21, `host/coop_proto.h`),
+reached at (this PC's own, the one the STUN server reported and, when that is a private address, the public one a public STUN server reported) in a PATH message (kind 21, `host/coop_proto.h`),
 sealed with the room's key like any other message, through the relay; the agents check the pairs; when one works, each
 side sends a PROBE over it and waits for the ECHO. Then the pair is direct, and the log says so. ICE reporting a pair is not
 enough for `on`: a message uses the pair only after a sealed PROBE has come back over it.
@@ -485,7 +486,10 @@ enough for `on`: a message uses the pair only after a sealed PROBE has come back
   again at every send: withdrawing it, the member leaving, a new session of the member (it joined again) or of this player
   closes the agent at once. The addresses are in sealed messages: the relay forwards them and cannot read them (it already
   sees where each player's datagrams come from). A member sees this PC's addresses, which is why only accepted members do.
-  `coop_direct_lan=0` keeps the LAN and VPN addresses out and offers the public one only.
+  `coop_direct_lan=0` keeps this PC's own LAN and VPN addresses (the host candidates) out. What a STUN server reported is offered all the same,
+  and when the STUN server is on this PC's own network that is a LAN address too: the game cannot tell which member could use it, because the
+  relay never says where a member reaches it from (the roster has names, sessions and flags, no address), so it stays among the candidates, and
+  the public address a public STUN server reported (below) is offered beside it.
 - **What is refused.** Loopback, link-local, unspecified and multicast addresses are never taken from a member nor
   offered; more than eight candidates, a message of another session or attempt, one from a member that is not accepted,
   and one on the wrong route (a PROBE through the relay) are thrown away and counted. A member's datagrams over a pair
@@ -497,6 +501,23 @@ enough for `on`: a message uses the pair only after a sealed PROBE has come back
   other server learns that the game is played; `coop_stun=` names another. With no STUN server, or one that does not
   answer, only this PC's own addresses are offered: two PCs on one LAN still find each other. Through two routers only a
   public address helps, and only if each router keeps one outside port for the game (the common "easy" kind).
+- **A public STUN server, when the relay's answer is private.** A game that reaches its relay over its own network (a maker on the
+  relay host's LAN, whose relay is reached at its LAN address) or through a VPN is told a private address as its own (10/8, 172.16/12,
+  192.168/16, 100.64/10 of a carrier's NAT, link-local, loopback): no player outside that network can send a check to it, so without a
+  public address nothing but the relay can carry such a game to a player on the internet, whatever the routers do. When an agent reports one
+  and `coop_stun_public` is not `off`, the game opens one more agent on the same UDP socket (so the answer is what the internet sees of that
+  port), asks the first of the public servers (by default `stun.l.google.com:19302`, then `stun.cloudflare.com:3478`) and offers the public
+  IPv4 address and port it reports to the accepted members as one more `srflx` candidate, beside the private one, which stays (a member on that
+  network needs it). A server that says nothing for 4 s, whose name is not found, or that answers an address that is private or not IPv4 is
+  followed by the next; when all have failed the log says so once and the pair goes on with what it has. It is asked once for each socket
+  (a new socket, after the last agent closed, asks again), only IPv4 servers are used, and the names are looked up on a thread of their own,
+  so the co-op thread never waits for the resolver. Two PCs still need each other's routers to let the first checks through (each side's first
+  check opens its own router for the other's address and port, the common "easy" kind of router); a carrier's NAT that gives every destination
+  its own port, or one that refuses what it has not seen go out, leaves the pair on the relay as before.
+- **What a public STUN server learns.** Only while direct connections are on (`probe` or `on`, never with the default `off`, which opens no
+  socket) and only when the STUN server above reported a private address: it sees this PC's public IP address and the port its router gave
+  the game, and that something asked, as with any STUN request, which carries no room, name or key and is answered with that address. It
+  learns nothing of the room or the other players. `coop_stun_public=off` never asks, `coop_stun_public=` with your own servers asks those.
 - **Ports.** The game uses one UDP port from `coop_direct_port` to that plus nine for all its pairs. A firewall that
   blocks it, a router that does not map it and carrier-grade NAT leave the pair on the relay; nothing is lost.
   The game's agents share one UDP socket, on whichever of those ten ports is free (not always the first); every pair uses it until the last agent closes.
@@ -554,6 +575,10 @@ sleeps between steps (its CPU time with and without a pair is measured in `tests
 | `coop_direct=on (from <where>): a direct path is looked for to each member you accept, ...; a message goes over a direct path to a member once one is proven, and through the relay otherwise` | at start, with the setting `on`; and when the Co-op tab's row is set to Direct |
 | `coop_direct=<text> is not off, probe or on: direct paths stay off` | the setting is something else |
 | `coop_direct=off (from the Co-op tab): direct paths are closed; every message of the game goes through the relay` | the Co-op tab's row was set to Off while the setting was probe or on |
+| `coop: when the STUN server of the direct paths reports a private address, a public STUN server is asked (stun.l.google.com, then stun.cloudflare.com); coop_stun_public=off turns that off` | with `coop_direct` probe or on, after the `coop_direct=` line, with the built-in servers |
+| `coop: coop_stun_public: when the STUN server of the direct paths reports a private address, the <n> public STUN servers of coop_stun_public are asked, in order, until one answers` | the same, with a list of the player's own |
+| `coop: coop_stun_public is off: no public STUN server is asked, whatever the STUN server of the direct paths reports`, `coop: coop_stun_public: no usable server: no public STUN server is asked` | `coop_stun_public=off`, or a list none of whose entries can be used |
+| `coop: coop_stun_public: <n> entries are not a host or host:port of an IPv4 server, or come after the fourth, and are not used` | a list with such entries (the names are not echoed) |
 | `direct paths: probing; every message of the game still goes through the relay`, `direct paths: on; a message goes over a direct path to a member once one is proven, and through the relay otherwise` | each time the game is in a room with the setting on |
 | `path to member <n>: looking for a direct path`, `path to member <n>: checking addresses` | both HELLOs are through; the other's credentials arrived and the agent is checking |
 | `path to member <n>: direct (<pair>) in <s> s` | a pair works; `<pair>` is the kinds of the two addresses, `host/host`, `srflx/host`, `host/prflx`, `srflx/srflx` ... |
@@ -564,6 +589,9 @@ sleeps between steps (its CPU time with and without a pair is measured in `tests
 | `path to member <n>: its relay runs on its PC; no direct path is needed` | the member hosts the room's relay |
 | `direct paths are not available in this build`, `direct paths could not start` | the setting is on and no backend is linked, or the agents' memory ran out |
 | `direct paths: the STUN server of coop_stun could not be found; only this PC's own addresses are offered` | `coop_stun` names a host that does not resolve |
+| `direct paths: the STUN server saw a private address of this PC; asking a public STUN server for the one the internet sees` | an agent's server-reflexive address is private (10/8, 172.16/12, 192.168/16, 100.64/10, link-local, loopback) and `coop_stun_public` lists servers: once for each socket |
+| `direct paths: public STUN server <name> answered; its answer is offered to the members this player accepted` | the first public server that gave a public IPv4 address; `<name>` is its name in the list (`number <n> of coop_stun_public` for one given as an address), never an address |
+| `direct paths: no public STUN server answered; only the addresses already offered are` | every listed server was silent for 4 s, not found, or gave no public IPv4 address |
 | `direct paths: asking the local gateway for a UDP mapping` | `coop_portmap` is on and the first agent has told its port |
 | `direct paths: router UDP port <n> is mapped to this game; offered to accepted members` | the router granted the mapping; `<n>` is the port it returned, the address is not logged |
 | `direct paths: <PCP\|NAT-PMP> UDP mapping, lease <n> seconds; renewed while the direct paths are open` | a grant or a renewal |
@@ -581,7 +609,9 @@ came by both routes, `thrown away` what the member's budget refused, and a pair 
 ### Tests
 
 `tests/test_coop_path.py` runs the path layer (`host/coop_path.c`) against a scripted ICE backend on a clock the test moves, with every
-state and where a message goes in each; `tests/test_coop_events.py` has the case that feeds the session a message that came by the relay
+state and where a message goes in each, and the public STUN fallback (which addresses count as private, the servers in order, one that is silent,
+not found or answers a private or IPv6 address, the answer forgotten with the socket, no address in the log, the names looked up without holding
+a step up); `tests/test_coop_events.py` has the case that feeds the session a message that came by the relay
 and over a pair; `tests/test_coop_direct.py` runs sessions through `scripts/coop_relay.py` with a stand-in ICE backend whose wire the test
 can block (one way or both), lose or reopen (`tests/coop_ice_fake.c`) and, with libjuice, over loopback, in `probe` and `on` mode, under
 AddressSanitizer, UBSan and ThreadSanitizer, with a room whose relay runs on the maker's PC, with the setting read from the environment and with it changed in a room as the Co-op tab's row does (`coop_set_direct_mode`).

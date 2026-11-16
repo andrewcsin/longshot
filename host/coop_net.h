@@ -51,6 +51,10 @@ int coop_thread_join(CoopThread *t, uint32_t ms);
 
 /* host (a name or a literal address) and port into out, IPv4 preferred when both exist; 1 on success */
 int coop_net_resolve(const char *host, uint16_t port, CoopAddr *out);
+/* The same lookup for a caller that must not wait (the session's thread): 1 and the address in out (as coop_net_resolve gives it) when
+   host:port was found, -1 when it could not be, 0 while it is still being asked: ask again a step later. The first call starts a thread
+   that does the lookups, one at a time, and lives as long as the process; the answers are kept (16 names, a failure for 30 s). */
+int coop_net_resolve_later(const char *host, uint16_t port, CoopAddr *out);
 int coop_addr_eq(const CoopAddr *a, const CoopAddr *b);
 void coop_addr_str(const CoopAddr *a, char *out, size_t cap);   /* "1.2.3.4:5" or "[::1]:5" */
 void coop_addr_host(const CoopAddr *a, char *out, size_t cap);   /* "1.2.3.4" or "2001:db8::1": no port, no brackets */

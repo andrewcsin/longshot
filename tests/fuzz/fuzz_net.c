@@ -72,6 +72,8 @@ int coop_net_resolve(const char *host, uint16_t port, CoopAddr *out) {
     out->port = port;
     return 1;
 }
+// (the real one asks from a thread of its own; the fuzz net has no threads and no resolver: a numeric address is found at once, anything else never is)
+int coop_net_resolve_later(const char *host, uint16_t port, CoopAddr *out) { return coop_net_resolve(host, port, out) ? 1 : -1; }
 int coop_addr_eq(const CoopAddr *a, const CoopAddr *b) {
     return !memcmp(a->ip, b->ip, 16) && a->port == b->port && a->scope == b->scope;
 }

@@ -11,7 +11,7 @@
 #include "coop_net.h"
 
 enum { MEMBERS = COOP_MAX_MEMBERS, EV_SLOTS = 64, DATA_SLOTS = 64, MAX_FAILURES = 5, MAX_ATTEMPT = 250, RECENT_TOKENS = 8, MEMBER_BITS = 4 };
-enum { D_HELLO = 1000, D_CAND = 2000, D_GIVE_UP = 20000, D_SUSPECT = 1500, D_SILENCE = 4000, D_PROBE = 500, D_WAIT = 10000 };
+enum { D_HELLO = 1000, D_CAND = 2000, D_GIVE_UP = 20000, D_SUSPECT = 1500, D_SILENCE = 4000, D_PROBE = 500, D_WAIT = 10000, D_STUN = 4000 };
 enum { EV_CAND = 1, EV_DONE, EV_STATE };
 enum { HELLO_STEADY = 30 };   // after the seventh HELLO, one every 30 hello_ms
 // A pair can go suspect and direct again as often as the member's datagrams stop and come back, which is the one change of state
@@ -71,6 +71,19 @@ typedef struct {
 } Pair;
 enum { D_HEALTHY = 60000 };   // a pair that stays direct (not suspect) this long has its failed attempts forgotten (healthy_ms): see fail() and step_pair()
 
+// The public STUN fallback (coop_path.h): one asking for each socket, the state kept per socket (the last agent closing sets it back to idle)
+enum { FB_IDLE = 0, FB_ASK, FB_HAVE, FB_FAILED };
+typedef struct {
+    int state;                   // FB_*
+    unsigned server;             // the server whose turn it is: its name is looked up, then it is asked (an index of CoopPathParams.public_stun)
+    uint64_t turn_at, asked_at;  // when that turn began, and when the question was put
+    CoopIce *ice;                // the extra agent while one is asking; its tag has no member in it (the member bits are 0)
+    uint32_t tag;
+    int got, over;               // that agent has heard a public IPv4 address (cand), or has ended its gathering
+    CoopCand cand;               // the answer once FB_HAVE: one more candidate for every pair on for_port
+    uint16_t for_port;
+} Fallback;
+
 struct CoopPaths {
     CoopPathParams p;
     CoopPathHost h;
@@ -81,6 +94,7 @@ struct CoopPaths {
     CoopCand mapped;                  // the router's mapping of mapped_for (coop_paths_offer): one more candidate for the pairs on that port
     uint16_t mapped_for;
     int mapped_ok;
+    Fallback fb;
     uint64_t self_session;
     uint32_t serial;
     uint64_t rng;
@@ -198,6 +212,12 @@ static int cand_eq(const CoopCand *a, const CoopCand *b) {
     return a->type == b->type && a->family == b->family && a->port == b->port && !memcmp(a->ip, b->ip, 16);
 }
 
+// The game's ICE socket exists while an agent is open (a pair's, or the fallback's extra one): the last agent closing ends it, the next may
+// be bound to another port, and the fallback's answer was for the socket that is gone
+static void agent_down(CoopPaths *P) {
+    if (P->agents && !--P->agents) P->port = 0, P->fb.state = FB_IDLE, P->fb.server = 0, P->fb.got = P->fb.over = 0;
+}
+
 // ---- sending
 
 static int send_msg(CoopPaths *P, int member, Pair *pr, CoopPathMsg *m, int direct) {
@@ -247,7 +267,7 @@ static void heard(CoopPaths *P, int m, Pair *pr, uint64_t now) {
 static void teardown(CoopPaths *P, Pair *pr) {
     if (pr->ice) {
         P->p.ice->close(pr->ice);
-        if (P->agents && !--P->agents) P->port = 0;   // the last agent's close ends the socket: the next agent may be bound to another port
+        agent_down(P);
     }
     pr->ice = NULL, pr->tag = 0, pr->controlling = pr->have_peer = pr->ice_state = 0;
     pr->n_local = pr->n_remote = pr->local_done = pr->dirty = 0;
@@ -361,11 +381,13 @@ static void local_add(CoopPaths *P, Pair *pr, const CoopCand *c) {
     pr->dirty = 1;
 }
 
-// The router's mapping of this game's ICE port as one more server-reflexive candidate: the address a member can send a check to
-// without this PC having sent it anything first. A full list gives up its last host candidate for it.
-static void offer_mapped(CoopPaths *P, Pair *pr) {
+// A candidate of this game that no pair's agent reported, as one more server-reflexive candidate: the router's mapping of this game's ICE
+// port (coop_paths_offer), or the address a public STUN server heard it at (the fallback): what a member can send a check to without this PC
+// having sent it anything first. A full list gives up its last host candidate for it.
+static void offer_extra(CoopPaths *P, Pair *pr, const CoopCand *c) {
+    (void)P;
     for (int i = 0; i < pr->n_local; i++)
-        if (cand_eq(&pr->local[i], &P->mapped)) return;
+        if (cand_eq(&pr->local[i], c)) return;
     if (pr->n_local >= COOP_PATH_MAX_CANDS) {
         int k = pr->n_local - 1;
         while (k >= 0 && pr->local[k].type != COOP_CAND_HOST) k--;
@@ -373,8 +395,106 @@ static void offer_mapped(CoopPaths *P, Pair *pr) {
         memmove(&pr->local[k], &pr->local[k + 1], sizeof(CoopCand) * (size_t)(pr->n_local - 1 - k));
         pr->n_local--;
     }
-    pr->local[pr->n_local++] = P->mapped;
+    pr->local[pr->n_local++] = *c;
     pr->dirty = 1;
+}
+
+// ---- the public STUN fallback
+
+// An IPv4 address no player outside this network can send a check to: this network, private (RFC 1918), shared (RFC 6598: a carrier's NAT),
+// loopback, link-local, multicast and reserved
+static int private4(const uint8_t *a) {
+    return a[0] == 0 || a[0] == 10 || a[0] == 127 || a[0] >= 224 || (a[0] == 100 && (a[1] & 0xc0) == 64) || (a[0] == 169 && a[1] == 254) ||
+           (a[0] == 172 && (a[1] & 0xf0) == 16) || (a[0] == 192 && a[1] == 168);
+}
+
+static void fallback_close(CoopPaths *P) {
+    if (!P->fb.ice) return;
+    P->p.ice->close(P->fb.ice);
+    P->fb.ice = NULL, P->fb.tag = 0, P->fb.got = P->fb.over = 0;
+    agent_down(P);
+}
+
+// A pair's agent heard a private address from the STUN server it was given: a public server is asked, once for this socket
+static void fallback_start(CoopPaths *P, uint64_t now) {
+    P->fb.state = FB_ASK, P->fb.server = 0, P->fb.turn_at = now;
+    say(P, "direct paths: the STUN server saw a private address of this PC; asking a public STUN server for the one the internet sees");
+}
+
+// What the extra agent says: its first public IPv4 server-reflexive address is the answer; nothing else it gathers is used, and the end of
+// its gathering with no such address is no answer
+static void fallback_event(CoopPaths *P, const Ev *e) {
+    if (!P->fb.ice || P->fb.tag != e->tag) return;   // an agent that is closed, or never was
+    if (e->kind == EV_CAND) {
+        if (!P->fb.got && e->cand.type == COOP_CAND_SRFLX && e->cand.family == 4 && !private4(e->cand.ip) && addr_ok(&e->cand, P->p.loopback))
+            P->fb.cand = e->cand, P->fb.got = 1;
+    } else if (e->kind == EV_DONE) {
+        P->fb.over = 1;
+    }
+}
+
+// This server gave nothing: the next one's turn, or the end of the asking
+static void fallback_next(CoopPaths *P, uint64_t now) {
+    fallback_close(P);
+    if (++P->fb.server >= P->p.n_public_stun) {
+        P->fb.state = FB_FAILED;
+        say(P, "direct paths: no public STUN server answered; only the addresses already offered are");
+        return;
+    }
+    P->fb.turn_at = now;
+}
+
+// The fallback's name lookup when the parameters name none: coop_net's, which never makes this thread wait. The servers are asked over IPv4, so a
+// name that has only an IPv6 address is not found.
+static int resolve_default(const char *host, uint16_t port, uint8_t ip[4]) {
+    CoopAddr a;
+    const int r = coop_net_resolve_later(host, port, &a);
+    if (r <= 0) return r;
+    int v4 = a.ip[10] == 0xff && a.ip[11] == 0xff;
+    for (int i = 0; i < 10; i++) v4 &= a.ip[i] == 0;
+    if (!v4) return -1;
+    memcpy(ip, a.ip + 12, 4);
+    return 1;
+}
+
+static void fallback_step(CoopPaths *P, uint64_t now) {
+    if (P->fb.state != FB_ASK) return;
+    const uint32_t limit = ms_or(P->p.stun_ms, D_STUN);
+    if (P->fb.ice) {
+        if (P->fb.got) {
+            const CoopCand cand = P->fb.cand;
+            char label[sizeof P->p.public_stun[0].label];
+            snprintf(label, sizeof label, "%s", P->p.public_stun[P->fb.server].label);
+            fallback_close(P);
+            if (P->agents) {   // (with the last agent closed there is no socket, and an answer for it is of no use)
+                P->fb.state = FB_HAVE, P->fb.cand = cand, P->fb.for_port = P->port;
+                say(P, "direct paths: public STUN server %s answered; its answer is offered to the members this player accepted", label);
+            }
+        } else if (P->fb.over || since(now, P->fb.asked_at) >= limit) {
+            fallback_next(P, now);
+        }
+        return;
+    }
+    const CoopPathStun *s = &P->p.public_stun[P->fb.server];
+    uint8_t ip[4] = {0};
+    const int r = (P->p.resolve ? P->p.resolve : resolve_default)(s->host, s->port ? s->port : 3478, ip);
+    if (r > 0) {
+        CoopIceCfg cfg = P->p.cfg;
+        snprintf(cfg.stun_host, sizeof cfg.stun_host, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+        cfg.stun_port = s->port ? s->port : 3478;
+        P->serial = (P->serial + 1) & 0x0FFFFFFFu;
+        const uint32_t tag = P->serial << MEMBER_BITS;
+        char ufrag[8], pwd[32];
+        P->fb.ice = P->p.ice->open(&cfg, &P->sink, tag, 1, NULL, NULL, ufrag, pwd);
+        if (P->fb.ice) {
+            P->fb.tag = tag, P->fb.got = P->fb.over = 0, P->fb.asked_at = now;
+            P->agents++;
+            P->p.ice->gather(P->fb.ice);
+            return;
+        }
+    }
+    if (r == 0 && since(now, P->fb.turn_at) < limit) return;   // (the name is still being looked up)
+    fallback_next(P, now);   // (not found, not IPv4, would not start, or too slow)
 }
 
 static void drain(CoopPaths *P, uint64_t now) {
@@ -389,11 +509,16 @@ static void drain(CoopPaths *P, uint64_t now) {
         coop_unlock(&P->ring_lock);
         if (!any) break;
         const int m = (int)(e.tag & ((1u << MEMBER_BITS) - 1));
+        if (m == 0) {   // the fallback's extra agent
+            fallback_event(P, &e);
+            continue;
+        }
         if (m < 1 || m > MEMBERS) continue;
         Pair *pr = &P->pair[m];
         if (!pr->ice || pr->tag != e.tag) continue;   // an agent that is closed, or never was
         if (e.kind == EV_CAND) {
             if (e.cand.type == COOP_CAND_HOST && !P->port && e.cand.port) P->port = e.cand.port;   // (before any filter: it is the socket's port, whoever is offered it)
+            if (e.cand.type == COOP_CAND_SRFLX && e.cand.family == 4 && P->p.n_public_stun && P->fb.state == FB_IDLE && private4(e.cand.ip)) fallback_start(P, now);   // (before the filter: a loopback or link-local answer is never offered, and still says the server is on this PC's side)
             local_add(P, pr, &e.cand);
         } else if (e.kind == EV_DONE) {
             pr->local_done = 1, pr->dirty = 1;
@@ -477,7 +602,8 @@ static void step_pair(CoopPaths *P, int m, uint64_t now) {
             fail(P, m, pr, now, why, 1);
             return;
         }
-        if (pr->ice && P->mapped_ok && P->mapped_for == P->port) offer_mapped(P, pr);
+        if (pr->ice && P->mapped_ok && P->mapped_for == P->port) offer_extra(P, pr, &P->mapped);
+        if (pr->ice && P->fb.state == FB_HAVE && P->fb.for_port == P->port) offer_extra(P, pr, &P->fb.cand);
         if (pr->ice && (pr->dirty || now >= pr->cand_at + ms_or(P->p.cand_ms, D_CAND))) send_candidates(P, m, pr, now);
         if (pr->ice && pr->ice_state == COOP_ICE_UP && now >= pr->probe_at) {
             send_probe(P, m, pr, ++pr->token, 0);
@@ -638,6 +764,7 @@ CoopPaths *coop_paths_new(const CoopPathParams *p, const CoopPathHost *host) {
         return NULL;
     }
     P->p = *p, P->h = *host;
+    if (P->p.n_public_stun > COOP_PATH_PUBLIC_STUN_MAX) P->p.n_public_stun = COOP_PATH_PUBLIC_STUN_MAX;
     P->sink = (CoopIceSink){P, sink_candidate, sink_done, sink_state, sink_data};
     coop_lock_init(&P->ring_lock);
     coop_lock_init(&P->info_lock);
@@ -650,6 +777,7 @@ CoopPaths *coop_paths_new(const CoopPathParams *p, const CoopPathHost *host) {
 void coop_paths_free(CoopPaths *P) {
     if (!P) return;
     for (int m = 1; m <= MEMBERS; m++) teardown(P, &P->pair[m]);
+    fallback_close(P);
     free(P->data);
     free(P);
 }
@@ -659,6 +787,8 @@ void coop_paths_start(CoopPaths *P, int self, uint64_t self_session, int hosts_r
         reset_pair(P, &P->pair[m]);
         publish(P, m);
     }
+    fallback_close(P);
+    memset(&P->fb, 0, sizeof P->fb);
     coop_lock(&P->ring_lock);
     P->ev_head = P->ev_tail = P->d_head = P->d_tail = 0;
     coop_unlock(&P->ring_lock);
@@ -667,6 +797,7 @@ void coop_paths_start(CoopPaths *P, int self, uint64_t self_session, int hosts_r
 
 void coop_paths_step(CoopPaths *P, uint64_t now) {
     drain(P, now);
+    fallback_step(P, now);
     for (int m = 1; m <= MEMBERS; m++) {
         if (m != P->self) step_pair(P, m, now);
         publish(P, m);

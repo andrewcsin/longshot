@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -40,6 +41,11 @@ int env_int(const char* name, int unset, int low, int high) {
     return e && *e ? std::clamp(atoi(e), low, high) : unset;
 }
 
+constexpr size_t kClasses = 9;
+const char* const kClassNames[kClasses] = {"opaque", "cutout", "skinned", "cascade", "foliage", "late", "blocker", "caster", "other"};
+const char* const kWhyNames[static_cast<size_t>(Why::kCount)] = {"no cut needed", "with bits", "not in the cut family", "skinned", "terrain holes", "no texture yet", "waiting",
+                                                                  "arena full", "not baked", "solid mesh", "static map's"};
+
 /// shaders/rt_scene_cut.comp's push constants
 struct Push {
     uint64_t vertices, indices, data, triangles;
@@ -63,6 +69,7 @@ struct Entry {
     uint32_t texture_id = 0;     // (the alpha texture it was made from, and its view then)
     VkImageView view = VK_NULL_HANDLE;
     uint64_t guest[3]{}, bytes[3]{};   // (the memory it was made from: position stream, indices, coordinates)
+    Why why = Why::kNoTexture;   // (what kept it from having bits when it last had none)
 };
 /// shaders/rt_scene_omm.comp's push constants
 struct MeshPush {
@@ -115,6 +122,10 @@ struct State {
     bool rebake = true;   // (RX_VK_RT_ALPHA_REBAKE=0: the bits stand when the textures were made again; only memory written makes them again)
     bool told_full = false, told_texture = false;
     uint64_t st_mesh = 0;   // (mesh draws' bits made since the last line)
+    // the census (RX_VK_RT_ALPHA_CENSUS=1): instances placed by class and what they got, and what was baked, since the last line
+    bool census = false;
+    uint64_t cls[kClasses][static_cast<size_t>(Why::kCount)]{};
+    uint64_t st_micro = 0, st_mesh_tris = 0, st_mesh_micro = 0, st_tris_census = 0, st_census_frames = 0;
 };
 State& st() {
     static State& s = *new State;   // (never destroyed: the process leaves with the device alive, as the scene part's)
@@ -202,6 +213,7 @@ bool make_once(State& S) {
     S.tried = true;
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || !dev.null_descriptor) return logf("vk: rt alpha: no push or null descriptors: off"), false;
     S.level = static_cast<uint32_t>(env_int("RX_VK_RT_ALPHA_LEVEL", 4, static_cast<int>(rt_hit::kMinLevel), static_cast<int>(rt_hit::kMaxLevel)));
+    S.census = env_int("RX_VK_RT_ALPHA_CENSUS", 0, 0, 1) != 0;
     S.tris_a_frame = static_cast<uint64_t>(env_int("RX_VK_RT_ALPHA_TRIS", 200000, 1000, 4000000));
     S.rebake = env_int("RX_VK_RT_ALPHA_REBAKE", 1, 0, 1) != 0;
     const uint64_t bytes = static_cast<uint64_t>(env_int("RX_VK_RT_ALPHA_MB", 64, 4, 1024)) << 20;
@@ -215,8 +227,9 @@ bool make_once(State& S) {
     S.bits_address = address_of(S.bits), S.scratch_address = address_of(S.scratch), S.table_capacity = kRecordsMin;
     S.arena.reset(static_cast<uint32_t>(bytes / 4));
     logf("vk: rt alpha: on: the cut-outs' opacity baked at level %u (%u words a triangle) into %llu MB, at most %llu triangles a frame; the "
-         "rays test it in their candidate loop",
-         S.level, rt_hit::words_of(S.level), static_cast<unsigned long long>(bytes >> 20), static_cast<unsigned long long>(S.tris_a_frame));
+         "rays test it in their candidate loop%s",
+         S.level, rt_hit::words_of(S.level), static_cast<unsigned long long>(bytes >> 20), static_cast<unsigned long long>(S.tris_a_frame),
+         S.census ? "; census on (a line every 600 frames)" : "");
     return S.ready = true;
 }
 
@@ -265,10 +278,14 @@ void begin(uint64_t frame) {
     }
 }
 
-Region cut(const Source& s, uint64_t frame) {
+Region cut(const Source& s, uint64_t frame, Why* why) {
     State& S = st();
     std::lock_guard lk(S.mu);
-    if (!make_once(S) || s.count < 3 || s.itype < 1 || s.itype > 2) return {};
+    const auto done = [&](const Region& r, Why w) {
+        if (why) *why = r ? Why::kBits : w;
+        return r;
+    };
+    if (!make_once(S) || s.count < 3 || s.itype < 1 || s.itype > 2) return done({}, Why::kNotBaked);
     rt_hit::CutKey key;
     key.geometry = s.geometry, key.buffer = s.cbuf, key.offset = s.coffset, key.stride = s.cstride, key.format = s.cformat;
     key.texture = s.ctexture, key.level = S.level, key.threshold = s.threshold;
@@ -276,18 +293,18 @@ Region cut(const Source& s, uint64_t frame) {
     const uint64_t h = key.hash();
     Entry& e = S.entries[h];
     e.used = frame;
-    if (e.queued == frame) return e.valid ? e.region : Region{};   // (another instance of the same draw: baked in this frame's flush)
+    if (e.queued == frame) return done(e.valid ? e.region : Region{}, e.why);   // (another instance of the same draw: baked in this frame's flush)
     const uint64_t textures = texture_destroy_generation();
     bool written = false;
     if (e.valid) {
         written = memory_written_since(e.guest[0], e.bytes[0], e.gen) || memory_written_since(e.guest[1], e.bytes[1], e.gen) ||
                   memory_written_since(e.guest[2], e.bytes[2], e.gen);
-        if (!written && (e.textures == textures || !S.rebake)) return e.region;
+        if (!written && (e.textures == textures || !S.rebake)) return done(e.region, e.why);
         if (written) e.valid = false, S.st_rewritten++;
-        else if (frame < e.retry || frame - e.checked < kCheckFrames) return e.region;   // (not asked again at every texture that goes)
+        else if (frame < e.retry || frame - e.checked < kCheckFrames) return done(e.region, e.why);   // (not asked again at every texture that goes)
         e.checked = frame;
     }
-    if (frame < e.retry) return {};
+    if (frame < e.retry) return done({}, e.why);
     // (what it is made from, as this recording binds it)
     const uint64_t unit = static_cast<uint64_t>(1) << s.itype, ibytes = static_cast<uint64_t>(s.count) * unit;
     const uint64_t ia = guest_address(s.ibuf, ibytes), ca = s.coffset < s.csize ? guest_address(s.cbuf, s.csize) : 0;
@@ -300,13 +317,13 @@ Region cut(const Source& s, uint64_t frame) {
         if (Texture* t = texture_get(&nt, true))
             view = texture_view(t, &nt, has_view ? &nv : nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample), texture_id = t->id;
     if (!view) {   // (its texture is not there yet: asked again in a little while)
-        e.retry = frame + 30;
-        return e.valid ? e.region : Region{};
+        e.retry = frame + 30, e.why = Why::kNoTexture;
+        return done(e.valid ? e.region : Region{}, Why::kNoTexture);
     }
     // (some texture was made again: when it is not this one's, the bits stand)
     if (e.valid && e.texture_id == texture_id && e.view == view) {
         e.textures = textures;
-        return e.region;
+        return done(e.region, e.why);
     }
     if (e.valid) S.st_retextured++;
     const uint32_t prims = static_cast<uint32_t>(s.count) / 3;
@@ -314,15 +331,15 @@ Region cut(const Source& s, uint64_t frame) {
     if ((S.tris_frame + prims > S.tris_a_frame && !S.jobs.empty()) ||   // (a frame's budget: the rest wait their turn; one alone may exceed it)
         S.scratch_used + static_cast<uint64_t>(prims) * 8 > kScratchBytes) {
         S.st_waiting++;
-        return e.valid ? e.region : Region{};
+        return done(e.valid ? e.region : Region{}, Why::kWaiting);
     }
     if (!e.region) {
         const uint32_t at = S.arena.alloc(prims * words);
         if (at == rt_hit::Arena::kNone) {
-            e.retry = frame + 300;
+            e.retry = frame + 300, e.why = Why::kArenaFull;
             if (!S.told_full)
                 S.told_full = true, logf("vk: rt alpha: the arena is full (%u of %u words): this draw stays opaque", S.arena.used(), S.arena.total());
-            return {};
+            return done({}, Why::kArenaFull);
         }
         e.region = {S.level, prims, at};
     }
@@ -339,20 +356,24 @@ Region cut(const Source& s, uint64_t frame) {
     S.jobs.push_back(j);
     S.scratch_used += (static_cast<uint64_t>(prims) * 8 + 15) & ~15ull;
     S.tris_frame += prims;
-    e.valid = true, e.queued = frame, e.retry = 0;
+    e.valid = true, e.queued = frame, e.retry = 0, e.why = Why::kBits;
     e.gen = memory_generation(), e.textures = textures, e.texture_id = texture_id, e.view = view;
     e.guest[0] = guest_of(s.vbuf), e.bytes[0] = s.vsize, e.guest[1] = guest_of(s.ibuf), e.bytes[1] = ibytes;
     e.guest[2] = guest_of(s.cbuf), e.bytes[2] = s.csize;
-    S.st_baked++, S.st_tris += prims;
-    return e.region;
+    S.st_baked++, S.st_tris += prims, S.st_tris_census += prims, S.st_micro += static_cast<uint64_t>(prims) << (2 * S.level);
+    return done(e.region, Why::kBits);
 }
 
-Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t frame) {
+Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t frame, Why* why) {
     State& S = st();
     std::lock_guard lk(S.mu);
-    if (!make_once(S) || !b.prims || b.level < rt_hit::kMinLevel || b.level > rt_hit::kMaxLevel) return {};
+    const auto refused = [&](Why w) {
+        if (why) *why = w;
+        return Region{};
+    };
+    if (!make_once(S) || !b.prims || b.level < rt_hit::kMinLevel || b.level > rt_hit::kMaxLevel) return refused(Why::kNotBaked);
     VkPipeline pipeline = b.shape ? S.mesh_shape : S.mesh_card;
-    if (!pipeline || (!b.shape && !b.alpha) || static_cast<uint64_t>(b.prims) * 8 > kScratchBytes) return {};
+    if (!pipeline || (!b.shape && !b.alpha) || static_cast<uint64_t>(b.prims) * 8 > kScratchBytes) return refused(Why::kNotBaked);
     MeshSet& m = S.meshes[key];
     m.used = frame;
     const uint32_t words = rt_hit::words_of(b.level);
@@ -364,7 +385,7 @@ Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t 
         const uint32_t at = S.arena.alloc(b.prims * words);
         if (at == rt_hit::Arena::kNone) {
             if (!S.told_full) S.told_full = true, logf("vk: rt alpha: the arena is full (%u of %u words): these cards stay whole", S.arena.used(), S.arena.total());
-            return {};
+            return refused(Why::kArenaFull);
         }
         m.region = {b.level, b.prims, at};
     }
@@ -382,8 +403,15 @@ Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t 
     vkCmdDispatch(cmd, (b.prims + 63) / 64, 1, 1);
     full_barrier(cmd, "barrier (rt alpha: a mesh draw's bits written)");
     descriptors_disturbed();
-    S.st_mesh++;
+    S.st_mesh++, S.st_mesh_tris += b.prims, S.st_mesh_micro += static_cast<uint64_t>(b.prims) << (2 * b.level);
+    if (why) *why = Why::kBits;
     return m.region;
+}
+
+void tally(uint8_t mask, const Region& r, Why why) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (S.census) S.cls[rt_hit::class_of(mask)][static_cast<size_t>(r ? Why::kBits : why)]++;
 }
 
 void place(uint32_t instance, const Region& r) {
@@ -440,6 +468,33 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
              static_cast<unsigned long long>(S.st_tris), static_cast<unsigned long long>(S.st_rewritten),
              static_cast<unsigned long long>(S.st_retextured), static_cast<unsigned long long>(S.st_placed), static_cast<unsigned long long>(S.st_mesh), static_cast<unsigned long long>(S.st_waiting));
         S.st_baked = S.st_tris = S.st_placed = S.st_waiting = S.st_frames = S.st_rewritten = S.st_retextured = S.st_mesh = 0;
+    }
+    if (S.census && S.st_census_frames++ >= 599) {
+        // (a frame's mean of the instances placed, by class: how many, how many with bits, and the rest by what kept them from having any)
+        const double f = static_cast<double>(S.st_census_frames);
+        char line[1800];
+        int n = snprintf(line, sizeof line, "vk: rt alpha census: instances a frame over %.0f frames:", f);
+        for (size_t c = 0; c < kClasses && n < 1500; c++) {
+            uint64_t all = 0;
+            for (const uint64_t v : S.cls[c]) all += v;
+            if (!all) continue;
+            n += snprintf(line + n, sizeof line - n, " %s %.1f (", kClassNames[c], static_cast<double>(all) / f);
+            bool first = true;
+            for (size_t w = 0; w < static_cast<size_t>(Why::kCount) && n < 1700; w++) {
+                if (!S.cls[c][w]) continue;
+                n += snprintf(line + n, sizeof line - n, "%s%.1f %s", first ? "" : ", ", static_cast<double>(S.cls[c][w]) / f, kWhyNames[w]);
+                first = false;
+            }
+            n += snprintf(line + n, sizeof line - n, ");");
+        }
+        logf("%s", line);
+        logf("vk: rt alpha census: baked in those frames: cut-outs %llu triangles = %llu micro-triangles, mesh cards %llu triangles = %llu "
+             "micro-triangles; the arena %u of %u KB",
+             static_cast<unsigned long long>(S.st_tris_census), static_cast<unsigned long long>(S.st_micro),
+             static_cast<unsigned long long>(S.st_mesh_tris), static_cast<unsigned long long>(S.st_mesh_micro), S.arena.used() / 256, S.arena.total() / 256);
+        std::memset(S.cls, 0, sizeof S.cls);
+        S.st_micro = S.st_mesh_tris = S.st_mesh_micro = S.st_tris_census = 0;
+        S.st_census_frames = 0;
     }
 }
 

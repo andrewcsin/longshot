@@ -86,12 +86,12 @@ def check_source():
     need('hos_relaunch_command("/proc/self/cmdline", "/proc/self/environ", &r)' in relaunch,
          "hos_relaunch.c: a restart takes /proc/self/environ (the start's environment, without the variable the start set)")
 
-    docs = read("docs/development.md")
+    docs = read("docs/dev/reference/switches.md")
     row = docs[docs.find("`RX_VK_RADV_SUBMIT_THREAD"):]
     row = row[:row.find("\n")]
-    need(row != "", "docs/development.md: RX_VK_RADV_SUBMIT_THREAD in the table")
+    need(row != "", "docs/dev/reference/switches.md: RX_VK_RADV_SUBMIT_THREAD in the table")
     for words in ("12", "`=1`", "`=0`", "amdgpu", "/sys/class/drm", "HOS_INPUT_SCRIPT=8:A,10:A,12:A,14:A"):
-        need(words in row, "docs/development.md's row says: " + words)
+        need(words in row, "docs/dev/reference/switches.md's row says: " + words)
 
 
 def main():

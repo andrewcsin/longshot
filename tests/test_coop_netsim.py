@@ -470,9 +470,13 @@ class RelayBehindProxiesTest(unittest.TestCase):
 class NoticeTest(unittest.TestCase):
     def test_the_script_keeps_its_notice_and_the_ledger_names_it(self):
         head = SCRIPT.read_text(encoding="utf-8").split('"""', 1)[0]
-        self.assertIn("Adapted from daurosk/oot-remake-multiplayer tools/netsim/netsim.py at 866b2b86, used with the author's permission\n"
-                      "# (GPL-3.0-or-later confirmation pending)", head)
-        self.assertIn("scripts/coop_netsim.py", (ROOT / "docs" / "coop.md").read_text(encoding="utf-8"))
+        flat = " ".join(line.lstrip("# ").strip() for line in head.splitlines())   # (the comment's own words, its line breaks gone)
+        self.assertIn("Adapted from daurosk/oot-remake-multiplayer tools/netsim/netsim.py at 866b2b86, used with the author's permission. "
+                      "That file has no notice of its own: it comes from his project, which is licensed under the GPL version 3 "
+                      "(its LICENSE file) and whose other files are marked GPL-3.0-or-later.", flat)
+        self.assertNotIn("confirmation pending", head)
+        coop = (ROOT / "docs" / "coop.md").read_text(encoding="utf-8")
+        self.assertRegex(coop, r"(?m)^\| `scripts/coop_netsim\.py` \| `tools/netsim/netsim\.py` \|.*\| used with the author's permission \|$")
 
 
 if __name__ == "__main__":

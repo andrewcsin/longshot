@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-# Adapted from daurosk/oot-remake-multiplayer tools/netsim/netsim.py at 866b2b86, used with the author's permission
-# (GPL-3.0-or-later confirmation pending). Changed for Longshot's co-op: it stands in front of the co-op relay (scripts/coop_relay.py
+# Adapted from daurosk/oot-remake-multiplayer tools/netsim/netsim.py at 866b2b86, used with the author's permission. That file has no
+# notice of its own: it comes from his project, which is licensed under the GPL version 3 (its LICENSE file) and whose other files are
+# marked GPL-3.0-or-later. Changed for Longshot's co-op: it stands in front of the co-op relay (scripts/coop_relay.py
 # or a relay on another PC) instead of an ENet server, is named a proxy (the co-op relay is the other thing), writes its counts as JSON
 # (--stats) and ends with a final report on SIGTERM as well as on Ctrl+C; the tests (tests/test_coop_netsim.py) are written again.
 """A bad-connection proxy for co-op tests on one PC.

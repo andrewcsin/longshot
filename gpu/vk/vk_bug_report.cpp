@@ -297,7 +297,8 @@ std::string redact(const std::string& line, const std::string& home, const std::
 // ---- Masks: addresses by kind, hardware addresses, names, secrets
 //
 // Adapted from daurosk/oot-remake-multiplayer tools/release/kit/scripts/log-mask.ps1 and tools/release/tests/log_mask_test.ps1 at
-// 866b2b86, used with the author's permission (GPL-3.0-or-later confirmation pending): the kinds of address (their tags, the ranges
+// 866b2b86, used with the author's permission. Neither file has a notice of its own: they come from his project, which is licensed under
+// the GPL version 3 (its LICENSE file) and whose other files are marked GPL-3.0-or-later. Taken: the kinds of address (their tags, the ranges
 // each kind has there, which addresses stay), the same address the same tag in every file of one report, a port staying where it is,
 // MAC addresses, the user's and the PC's name as whole words and a set password, secret or token removed. Translated from PowerShell
 // regular expressions to scanners over a line (a log is up to 10 MB and the report is written on a thread of its own: no

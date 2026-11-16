@@ -117,8 +117,9 @@ int main(int argc, char** argv) {
 }
 '''
 
-# ---- the original regular expressions (daurosk/oot-remake-multiplayer tools/release/kit/scripts/log-mask.ps1), in Python's re, as the
-# independent implementation the C++ scanners are compared with
+# ---- the original regular expressions (daurosk/oot-remake-multiplayer tools/release/kit/scripts/log-mask.ps1, a file with no notice of its
+# own: his project is licensed under the GPL version 3 (its LICENSE file) and its other files are marked GPL-3.0-or-later; used with his
+# permission), in Python's re, as the independent implementation the C++ scanners are compared with
 
 
 def kind4(a):
@@ -525,10 +526,13 @@ def source_checks():
     theirs = re.search(r'secret_alphabet\[\] = "([^"]+)"', proto).group(1)
     check(ours == theirs, "the secret's alphabet in the bug report is %s, host/coop_proto.c's is %s" % (ours, theirs))
     head = src[src.index("// ---- Masks:"):src.index("namespace {", src.index("// ---- Masks:"))]
-    check("Adapted from daurosk/oot-remake-multiplayer tools/release/kit/scripts/log-mask.ps1" in head and
-          "used with the author's permission (GPL-3.0-or-later confirmation pending)" in head, "the adapted code has lost its notice")
+    flat = " ".join(line[2:].strip() for line in head.splitlines())   # (the comment's own words, its line breaks gone)
+    check("Adapted from daurosk/oot-remake-multiplayer tools/release/kit/scripts/log-mask.ps1" in flat and
+          "used with the author's permission. Neither file has a notice of its own: they come from his project, which is licensed under "
+          "the GPL version 3 (its LICENSE file) and whose other files are marked GPL-3.0-or-later." in flat and
+          "confirmation pending" not in flat, "the adapted code has lost its notice")
     coop = (ROOT / "docs" / "coop.md").read_text(encoding="utf-8")
-    check(re.search(r"^\| `gpu/vk/vk_bug_report\.cpp` .*\| `tools/release/kit/scripts/log-mask\.ps1`.*written or-later line pending \|$", coop, re.M),
+    check(re.search(r"^\| `gpu/vk/vk_bug_report\.cpp` .*\| `tools/release/kit/scripts/log-mask\.ps1`.*\| used with the author's permission \|$", coop, re.M),
           "docs/coop.md's credits have no row for the masks")
     for word in ("TOKEN", "KEY", "ROOM", "SECRET", "PASS", "SERVER", "INVITE", "USER"):
         check('"%s"' % word in src, "the switches' value list lost " + word)

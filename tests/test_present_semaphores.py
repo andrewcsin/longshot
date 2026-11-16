@@ -42,6 +42,23 @@ acquire_loss_start = present.index('    if (res == VK_ERROR_SURFACE_LOST_KHR)')
 acquire_loss = present[acquire_loss_start:present.index('\n#ifndef _WIN32', acquire_loss_start)]
 present_loss_start = present_out.index('    if (res == VK_ERROR_SURFACE_LOST_KHR)')
 present_loss = present_out[present_loss_start:present_out.index('\n    present_finish(res, false);', present_loss_start)]   # (the frame log and the failure line follow, in present_finish)
+# (longshot) the close's own wiring, verbatim from mkwvk_close_asked: the flag, the presenter
+# drain, the retire under the close's locks. Without this extraction the test checks the
+# mechanics only: deleting the close's statements from the source would stay invisible.
+close_start = main.index('    dev.closing.store(true, std::memory_order_release);')
+close_end = main.index('\n    }', close_start) + len('\n    }')
+close_seq = main[close_start:close_end]
+# (longshot) and the same for the initial chain: start() takes the close's lock and checks its
+# flag before the first create_swapchain, so a window closing during startup gets no chain.
+SDL_LOCKED = '        std::lock_guard pi(present_image_mu);\n        if (dev.closing.load(std::memory_order_acquire)) return 0;\n        if (!create_swapchain((uint32_t)width, (uint32_t)height)) {'
+guard_start = main.index(SDL_LOCKED)
+guard_end = main.index('\n        }', guard_start) + len('\n        }')
+start_guard_seq = main[guard_start:guard_end]
+# (longshot) the Windows path carries the same guard (hos_win runs the renderer on its own
+# thread: the same close race exists there): pinned by its own anchor text.
+WIN_LOCKED = '        std::lock_guard pi(present_image_mu);\n        if (dev.closing.load(std::memory_order_acquire)) return 0;\n        if (!create_swapchain((uint32_t)(r.right - r.left), (uint32_t)(r.bottom - r.top))) return 0;'
+assert WIN_LOCKED in main, "start(): the Windows initial chain is not under the close's lock and flag"
+assert SDL_LOCKED in main, "start(): the SDL initial chain is not under the close's lock and flag"
 commit_start = replay.index('bool present_commit(const PendingPresent& p)')
 commit = replay[commit_start:replay.index('\n}', commit_start) + 2]
 begin = present[present.index('{') + 1:present.index('    if (src) {')]
@@ -144,6 +161,16 @@ int menu_vsync() {return 0;}   // (vk_menu.cpp: the V-Sync row, Auto)
 int swapchain_framegen() {return 0;}   // (vk_main.cpp: frame generation's multiplier as the swapchain was made, none)
 bool swapchain_dlssg() {return false;}   // (vk_main.cpp: and DLSS-G makes its sets: no)
 std::mutex present_image_mu;
+// (longshot) the close's wiring and start's guard, verbatim from the sources: the fixture runs
+// them as the sources write them. Delete either block in vk_main.cpp and the extraction above
+// stops finding it; change its behaviour and these calls fail.
+void close_now() {
+''' + close_seq + r'''
+}
+bool startup_guard(unsigned width, unsigned height) {
+''' + start_guard_seq + r'''
+    return true;
+}
 struct PendingPresent {
     bool used;
     uint32_t index;
@@ -290,23 +317,33 @@ int main() {
     if(bad_destroy || bad_chain)return 8;
     reflex_swapchain_destroyed();
     if(cached.swapchain || cached.latency || cached.frame_marked || cached.mode!=-1)return 26;
-    // (longshot) The close itself: mkwvk_close_asked retires the chain on purpose (the Deck's Game Mode compositor makes its
-    // final display commit as the window goes away; pinned swapchain images and an un-idle device starve that commit, and the
-    // player sees the last frames as garbage over the UI). After the retire, present_image must NOT make a chain again: the
-    // window is closing, and a new chain would take the screen back from the compositor mid-transition.
+    // (longshot) The close itself, run as the source wires it (close_now is close_seq, verbatim
+    // from mkwvk_close_asked): it sets the flag, drains the presenter, retires under the close's
+    // locks (the Deck's Game Mode compositor makes its final display commit as the window goes
+    // away; pinned swapchain images and an un-idle device starve that commit, and the player
+    // sees the last frames as garbage over the UI). After the retire, present_image must NOT
+    // make a chain again: the window is closing, and a new chain would take the screen back
+    // from the compositor mid-transition.
     dev.surface=3;create_result=0;idle=false;
     if(!recreate() || !dev.swapchain)return 44;   // (a live chain to close over)
     idle=false;
-    { std::lock_guard qk(dev.present_mu); retire_swapchain(); }
+    close_now();   // (the real close wiring: flag, drain, retire under both locks)
     if(!idle || dev.swapchain || bad_destroy)return 42;   // (the device idled, the chain gone, destructions in order)
-    dev.closing.store(true);
+    if(!dev.closing.load())return 45;   // (and the flag it sets is the close's own, not the fixture's)
     count=acquires;
     present_begin();   // (the real present_image prefix: under closing it returns before any acquire or create)
     if(acquires!=count || dev.swapchain || bad_chain)return 43;
+    // (start's guard, verbatim): a window already closing during startup gets no initial chain;
+    // a window not closing does. The lock is the close's, so the two cannot cross.
+    dev.closing.store(false); dev.swap_resize.store(0); preflight_fail=false; newer_resize=0;
+    if(!startup_guard(640,480) || !dev.swapchain)return 46;
+    close_now();
+    if(startup_guard(640,480) || dev.swapchain)return 47;
     std::puts("PASS: per-image semaphores, retirement, query/allocation/create failures, latest-resize retry and acquire guard");
     std::puts("PASS: acquire/present/create surface loss, ordered destruction, and deferred present invalidation with handle reuse");
     std::puts("PASS: a smaller replacement blocks deferred acquire and allows the ordinary path");
     std::puts("PASS: a close retires the chain with the device idled, and no present makes a new one after");
+    std::puts("PASS: the close and the startup guard run as the sources wire them (the flag and locks are the source's)");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='present-semaphores-') as directory:

@@ -164,10 +164,25 @@ int main() {
         CHECK("the word keeps the divisor, fallback and mid, and has the two codes", (word & 255) == 1 && ((word >> 8) & 3) == 1 && ((static_cast<unsigned>(word) >> 16) & 255) == 128 &&
               ((static_cast<unsigned>(word) >> 24) & 255) == static_cast<unsigned>(di::cut_code(0.02f)) && ((word >> 10) & 63) == di::floor_code(0.005f));
         CHECK("without them the word is today's", di::pack_div(1, 1, 0.5f) == (1 | 1 << 8 | 128 << 16));
-        CHECK("switches", di::cut_from(nullptr) == di::kCutDefault && di::cut_from("0") == 0.0f && di::cut_from("9") == 0.25f && di::floor_from("") == di::kFloorDefault && di::floor_from("0.5") == 0.1f);
+        CHECK("switches", di::cut_from(nullptr) == di::kCutDefault && di::cut_from(nullptr, -1.0f) == -1.0f && di::cut_from("0") == 0.0f && di::cut_from("9") == 0.25f && di::floor_from("") == di::kFloorDefault && di::floor_from("0.5") == 0.1f);
         di::Live live;
-        CHECK("the defaults", live.cut == 0.02f && live.floor == 0.005f);
+        CHECK("the cut and the floor start unasked (the row's step)", live.cut < 0.0f && live.floor < 0.0f && live.size == 0);
         CHECK("dicut= and difloor= apply", di::apply_text("dicut=0.1 difloor=0.01", live) && live.cut == 0.1f && live.floor == 0.01f && !di::apply_text("dicut=0.1", live));
+        // the row's steps (opts.rt_di), as the AO row's
+        di::Live row;
+        const di::Quality low = di::quality_now(row, 1), med = di::quality_now(row, 2), high = di::quality_now(row, 3), ultra = di::quality_now(row, 4);
+        CHECK("Low: half size, cut 0.10, floor 0.005", low.div == di::kHalf && low.cut == 0.10f && low.floor == 0.005f);
+        CHECK("Medium: half size, cut 0.05", med.div == di::kHalf && med.cut == 0.05f && med.floor == 0.005f);
+        CHECK("High: full size, cut 0.05", high.div == di::kFull && high.cut == 0.05f && high.floor == 0.005f);
+        CHECK("Ultra: full size, every light, no floor", ultra.div == di::kFull && ultra.cut == 0.0f && ultra.floor == 0.0f);
+        CHECK("the row at Off with the bit on (RX_VK_RT given) is High, as the AO's is Ultra", di::step_of(0) == di::kStepHigh && di::quality_now(row, 0).cut == high.cut && di::quality_now(row, 0).div == high.div);
+        CHECK("a step outside the row is its end", di::step_of(9) == di::kStepUltra && di::step_of(-1) == di::kStepHigh);
+        CHECK("names", !std::strcmp(di::step_name(0), "Off") && !std::strcmp(di::step_name(1), "Low") && !std::strcmp(di::step_name(4), "Ultra"));
+        row.cut = 0.0f, row.floor = 0.02f, row.size = di::kHalf;
+        const di::Quality over = di::quality_now(row, 4);
+        CHECK("the control file's and the environment's words go over the step", over.cut == 0.0f && over.floor == 0.02f && over.div == di::kHalf && di::quality_now(row, 1).cut == 0.0f);
+        CHECK("the deferred way's size is the step's unless asked", di::size_div(0, gd::Way::kDeferred, di::kHalf) == di::kHalf && di::size_div(di::kFull, gd::Way::kDeferred, di::kHalf) == di::kFull && di::size_div(0, gd::Way::kInject, di::kFull) == di::kHalf);
+        CHECK("the status line has the cut and floor", di::status_line(true, gd::Way::kDeferred, di::kFull, 1707, 960, 4, 1.0f, di::Why::kNone, 1, 1, di::Pixels{}, 0.05f, 0.005f).find("; cut 0.05, floor 0.005") != std::string::npos);
         di::Pixels px;
         px.known = true, px.lit = 100, px.lights = 1850, px.rays = 420, px.floored = 7;
         const std::string line = di::status_line(true, gd::Way::kDeferred, di::kFull, 1707, 960, 4, 1.0f, di::Why::kNone, 598, 600, px);

@@ -731,7 +731,7 @@ const char* tx_anisotropy(int v) {
     static const char* t[] = {"Game's", "2x", "4x", "8x", "16x"};
     return (unsigned)v < 5 ? t[v] : t[4];
 }
-/// Ray-traced ambient occlusion's quality steps (vk_rt_mask.cpp ao_quality_of)
+/// Ray-traced ambient occlusion's quality steps (vk_rt_mask.cpp ao_quality_of); the Ray-traced lantern lights row's are the same words (rt_di_policy.h step_name)
 const char* tx_ao_quality(int v) {
     static const char* t[] = {"Off", "Low", "Medium", "High", "Ultra"};
     return (unsigned)v < 5 ? t[v] : t[4];
@@ -1354,10 +1354,12 @@ Row rows[] = {
     {TAB_GRAPHICS, "Ray-traced lamp shadows", &opts.rt_lamps, 0, 1, 1, tx_onoff,
      "Lamps, lanterns and torches cast shadows: a ray from each lit pixel to the lamp that lights it, where the game lights the world "
      "from them with no shadow at all. Not the sun's. Needs a GPU with ray tracing. Applies after a restart.", nullptr, true, true},
-    {TAB_GRAPHICS, "Ray-traced lantern lights", &opts.rt_di, 0, 1, 1, tx_onoff,
+    {TAB_GRAPHICS, "Ray-traced lantern lights", &opts.rt_di, 0, 4, 1, tx_ao_quality,
      "The lanterns' bulbs and glass and the windows' panes light the world and cast shadows, which the game gives no lamp for: a ray from each lit pixel to the light. "
      "The light is added after the lit draws, with the surface's normal maps and a highlight, and needs only a GPU with ray tracing; started with RX_VK_RT_DI_WAY=inject it needs Ray-traced global illumination, and has neither. "
-     "Applies after a restart; \"Ray tracing: lantern light\" sets how strong the light is.", nullptr, true, true},
+     "Quality: Low works at half the picture's size and traces a shadow only for the lights that matter at a pixel (cut 0.10, about a quarter of the rays of Ultra's); Medium the same with a finer cut (0.05); "
+     "High works at the full size (more rays, sharper shadow edges); Ultra traces every light for every pixel, the most GPU time. Between Off and the others after a restart; between the others at once. "
+     "\"Ray tracing: lantern light\" sets how strong the light is.", nullptr, true, true},
     {TAB_GRAPHICS, "Ray tracing: show", &opts.rt_shown, 0, 1, 1, tx_onoff,
      "For comparing: Off shows the game's own picture while the game runs, On the ray-traced one. F8 does the same. Applies at "
      "once, does nothing while the rows above are all Off, and is On again at every start (it is not saved).", nullptr, false, true},

@@ -112,8 +112,8 @@ def main():
 
     # 5. the row: saved with the others, a restart row beside the lamp shadows' (the bit is read once)
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
-    row = re.search(r'\{TAB_GRAPHICS, "Ray-traced lantern lights", &opts\.rt_di, 0, 1, 1, tx_onoff,.*?, nullptr, (\w+), (\w+)\}', menu, re.S)
-    need(row and row.group(1) == "true" and row.group(2) == "true", "the row is Off/On and applies after a restart, as the other bits' rows")
+    row = re.search(r'\{TAB_GRAPHICS, "Ray-traced lantern lights", &opts\.rt_di, 0, 4, 1, tx_ao_quality,.*?, nullptr, (\w+), (\w+)\}', menu, re.S)
+    need(row and row.group(1) == "true" and row.group(2) == "true", "the row has the AO row's steps (Off, Low, Medium, High, Ultra) and Off / on applies after a restart")
     rows = menu[menu.index("Row rows[] = {"):]
     need(rows.index('"Ray-traced lamp shadows"') < rows.index('"Ray-traced lantern lights"') < rows.index('"Ray tracing: show"'), "the row follows the lamp shadows' and the other bits' rows")
     need("int rt_di = 0;" in (VK / "vk_menu.h").read_text(encoding="utf-8"), "opts.rt_di is Off by default")
@@ -142,6 +142,9 @@ def main():
     need("rt_di::pack_div(half ? div : 1, fallback, mid, cut, floor)" in deff and "kCountBytes = 32" in deff, "the two values travel in pc.div's free bits; the counters are 32 bytes")
     need('getenv("RX_VK_RT_DI_CUT")' in cpp and '"RX_VK_RT_DI_FLOOR"' in cpp, "the two switches")
 
+    need(deff.count("lamp_terms(") == 0 and dsh.count("lamp_terms(") == 3, "the shader works each light's terms out once (the definition, the first loop, and the lights past the local arrays)")
+    need("rt_di::quality_now(k.live, opts.rt_di)" in cpp and cpp.count("rt_di::quality_now(k.live, opts.rt_di)") >= 2, "the row's step is read every frame, the control file's words over it")
+    need("rt_di::cut_from(getenv(\"RX_VK_RT_DI_CUT\"), -1.0f)" in cpp, "the environment's words are asks over the step")
     # 7. documented
     doc = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")

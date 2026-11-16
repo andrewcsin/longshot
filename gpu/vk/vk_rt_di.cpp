@@ -80,7 +80,7 @@ struct State {
     std::mutex mu;
     rt_di::Live live{true, rt_di::size_ask_from(getenv("RX_VK_RT_DI_SIZE")), rt_guide::ask_from(getenv("RX_VK_RT_DI_WAY")), 1.0f,   // (the highlights: the Highlights look row's, spec_now; RX_VK_RT_DI_SPECULAR sets that row for the run)
                       rt_di::fallback_from(getenv("RX_VK_RT_DI_FALLBACK")), rt_di::mid_from(getenv("RX_VK_RT_DI_MID")),
-                      rt_di::cut_from(getenv("RX_VK_RT_DI_CUT")), rt_di::floor_from(getenv("RX_VK_RT_DI_FLOOR"))};
+                      rt_di::cut_from(getenv("RX_VK_RT_DI_CUT"), -1.0f), rt_di::floor_from(getenv("RX_VK_RT_DI_FLOOR"), -1.0f)};
     Pipe trace, up;
     VkSampler point = VK_NULL_HANDLE;
     bool sampler_tried = false;
@@ -356,7 +356,7 @@ void read_ctl(State& k) {
     if (last == std::string(text, n)) return;
     last.assign(text, n);
     if (rt_di::apply_text(last, k.live))
-        logf("vk: rt di: switches now: %s, %s way, %s size, highlights x%.2f", k.live.enabled ? "on" : "off", rt_guide::way_name(way_now(k)), rt_di::size_name(rt_di::size_div(k.live.size, way_now(k))),
+        logf("vk: rt di: switches now: %s, %s way, %s size, highlights x%.2f", k.live.enabled ? "on" : "off", rt_guide::way_name(way_now(k)), rt_di::size_name(rt_di::size_div(k.live.size, way_now(k), rt_di::quality_now(k.live, opts.rt_di).div)),
              static_cast<double>(spec_of(k)));
 }
 
@@ -391,10 +391,11 @@ void deferred_at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::I
     std::lock_guard lk(k.mu);
     if (way_now(k) != rt_guide::Way::kDeferred) return;
     k.ran = true;
-    const int div = rt_di::size_div(k.live.size, rt_guide::Way::kDeferred);
+    const rt_di::Quality q = rt_di::quality_now(k.live, opts.rt_di);   // (the row's step every frame, the control file's and the environment's words over it)
+    const int div = rt_di::size_div(k.live.size, rt_guide::Way::kDeferred, q.div);
     if (!k.live.enabled) k.why = rt_di::Why::kOff;
     else if (hidden(mode(), opts.rt_shown)) k.why = rt_di::Why::kNoFog;   // (the game's own picture is shown: F8)
-    else k.why = def::run(cmd, at, guides, div, spec_of(k), k.live.fallback, k.live.mid, k.live.cut, k.live.floor, &k.lights);
+    else k.why = def::run(cmd, at, guides, div, spec_of(k), k.live.fallback, k.live.mid, q.cut, q.floor, &k.lights);
     if (k.why == rt_di::Why::kNone && !k.told_deferred) {
         k.told_deferred = true;
         logf("vk: rt di: the lantern lights are in the picture, the deferred way: %u lights in the grid, the pass at %s size, added to the scene's colour at the fog's composite for every pixel with a "
@@ -415,11 +416,13 @@ void present() {
     if (last == rt_di::Why::kNone) k.added_frames++;
     k.ran = false;
     if (k.frames < kLogEvery) return;
-    const int div = rt_di::size_div(k.live.size, way);
+    const rt_di::Quality q = rt_di::quality_now(k.live, opts.rt_di);
+    const int div = rt_di::size_div(k.live.size, way, q.div);
     const guides::Images im = guides::frame_images();
     const bool deferred = way == rt_guide::Way::kDeferred && im.valid;
     logf("%s", rt_di::status_line(k.live.enabled, way, div, deferred ? im.width : k.width, deferred ? im.height : k.height, k.lights, spec_of(k), last, k.added_frames, k.frames,
-                                 way == rt_guide::Way::kDeferred ? def::pixels() : rt_di::Pixels{}).c_str());
+                                 way == rt_guide::Way::kDeferred ? def::pixels() : rt_di::Pixels{},
+                                 way == rt_guide::Way::kDeferred ? q.cut : -1.0f, way == rt_guide::Way::kDeferred ? q.floor : -1.0f).c_str());
     k.frames = k.added_frames = 0;
 }
 

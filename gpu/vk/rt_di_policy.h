@@ -67,7 +67,7 @@ inline int size_ask_from(const char* text) {
     return 0;
 }
 using rt_guide::Way;
-inline int size_div(int ask, Way way) { return ask ? ask : way == Way::kDeferred ? kFull : kHalf; }
+inline int size_div(int ask, Way way, int deferred = kFull) { return ask ? ask : way == Way::kDeferred ? deferred : kHalf; }
 inline const char* size_name(int div) { return div == kFull ? "full" : "half"; }
 /// The pass's size for a scene's: rounded up, as global illumination's half-size passes are
 inline uint32_t size_of(uint32_t scene, int div) { return div <= 1 ? scene : (scene + static_cast<uint32_t>(div) - 1) / static_cast<uint32_t>(div); }
@@ -120,6 +120,27 @@ inline float cut_sum(const float* w, const float* term, const float* vis, int n,
     if (rays) *rays = count;
     return traced_sum + left * (wtraced > 0.0f ? wvis / wtraced : 1.0f);
 }
+/// The row's quality steps (the Ray-traced lantern lights row, opts.rt_di, as the AO row's: Off, Low, Medium, High, Ultra; Off or On is read once at the start, the step every frame; the deferred way's):
+/// Low half size, cut 0.10; Medium half size, cut 0.05; High full size, cut 0.05; Ultra full size, every light traced (cut 0, floor 0). The floor is 0.005 for the first three. With `RX_VK_RT` given
+/// and the row Off the step is High (as the AO takes Ultra there). The control file's and the environment's `disize=`, `dicut=`, `difloor=` go over the step while they are set
+enum : int { kStepOff = 0, kStepLow = 1, kStepMedium = 2, kStepHigh = 3, kStepUltra = 4 };
+struct Quality {
+    int div;
+    float cut, floor;
+};
+inline int step_of(int row) { return row >= kStepLow ? (row > kStepUltra ? kStepUltra : row) : kStepHigh; }
+inline Quality quality_of(int step) {
+    switch (step) {
+    case kStepLow: return {kHalf, 0.10f, kFloorDefault};
+    case kStepMedium: return {kHalf, 0.05f, kFloorDefault};
+    case kStepUltra: return {kFull, 0.0f, 0.0f};
+    default: return {kFull, 0.05f, kFloorDefault};
+    }
+}
+inline const char* step_name(int step) {
+    static const char* const t[] = {"Off", "Low", "Medium", "High", "Ultra"};
+    return step >= 0 && step <= kStepUltra ? t[step] : t[kStepHigh];
+}
 /// The shader's packing into the pass's `div` word (the push constants are full at 128 bytes): bits 0..7 the divisor, 8..9 the fallback, 10..15 the floor's code, 16..23 the mid reflectance times 255, 24..31 the cut's code
 inline int pack_div(int div, int fallback, float mid, float cut = 0.0f, float fl = 0.0f) {
     return static_cast<int>((static_cast<uint32_t>(div & 255)) | (static_cast<uint32_t>(fallback & 3) << 8) | (static_cast<uint32_t>(floor_code(fl)) << 10) |
@@ -135,8 +156,8 @@ struct Live {
     int fallback = 1;                             // (`difallback=0|1`: a pixel with no guide, or none of its albedo, is lit from the depth's normal and its own lit colour's hue; RX_VK_RT_DI_FALLBACK)
     bool spec_named = false;                      // (`dispec=` was set: it wins over the Highlights look row, rt_look.h, which is where the strength lives)
     float mid = kMidReflectance;                  // (`dimid=<x>`: that hue's reflectance, 0 to 1; RX_VK_RT_DI_MID)
-    float cut = kCutDefault;                      // (`dicut=<0..0.25>`: the relative cut, the deferred way; RX_VK_RT_DI_CUT)
-    float floor = kFloorDefault;                  // (`difloor=<0..0.1>`: the floor; RX_VK_RT_DI_FLOOR)
+    float cut = -1.0f;                            // (`dicut=<0..0.25>`: the relative cut, the deferred way; RX_VK_RT_DI_CUT; -1 until asked: the row's step)
+    float floor = -1.0f;                          // (`difloor=<0..0.1>`: the floor; RX_VK_RT_DI_FLOOR; -1 until asked: the row's step)
 };
 /// The highlights' strength the pass uses: the control file's `dispec=` while it is set (a test's tool), else the Highlights look row's `row` (rt::look::highlights())
 inline float spec_now(const Live& live, float row) { return live.spec_named ? live.spec : row; }
@@ -162,6 +183,15 @@ inline bool apply_text(const std::string& text, Live& live) {
         at = end == std::string::npos ? end : text.find_first_not_of(gaps, end);
     }
     return live.enabled != before.enabled || live.size != before.size || live.ask != before.ask || live.spec != before.spec || live.fallback != before.fallback || live.mid != before.mid || live.cut != before.cut || live.floor != before.floor;
+}
+
+/// What the pass runs with: the row's step (`row`: opts.rt_di) with the control file's and the environment's asks over it
+inline Quality quality_now(const Live& live, int row) {
+    Quality q = quality_of(step_of(row));
+    if (live.size) q.div = live.size;
+    if (live.cut >= 0.0f) q.cut = live.cut;
+    if (live.floor >= 0.0f) q.floor = live.floor;
+    return q;
 }
 
 /// The way a frame goes: the control file's `diway=` (RX_VK_RT_DI_WAY at the start) over the guides being on (rt_guide_policy.h way_of); the injected way also needs bit 4, which the caller says
@@ -230,7 +260,7 @@ struct Pixels {
 
 /// The status line (every 600 frames): `vk: rt di: on|off, <inject|deferred> way, <half|full> size (<w>x<h>), <n> lights in the grid, highlights x<s>; the term was added this frame | was
 /// not added this frame (<why>); <a> of <f> frames since the last line had it; <p> pixels with a guide, <q> without (the sky left out; counted by the pass, a few frames old)`
-inline std::string status_line(bool enabled, Way way, int div, uint32_t width, uint32_t height, uint32_t lights, float spec, Why last, uint32_t added_frames, uint32_t frames, const Pixels& px) {
+inline std::string status_line(bool enabled, Way way, int div, uint32_t width, uint32_t height, uint32_t lights, float spec, Why last, uint32_t added_frames, uint32_t frames, const Pixels& px, float cut = -1.0f, float fl = -1.0f) {
     char buf[1000];
     int at = std::snprintf(buf, sizeof buf, "vk: rt di: %s, %s way, %s size (%ux%u), %u lights in the grid, highlights x%.2f; ", enabled ? "on" : "off", rt_guide::way_name(way), size_name(div),
                            size_of(width, div), size_of(height, div), lights, static_cast<double>(spec));
@@ -240,6 +270,7 @@ inline std::string status_line(bool enabled, Way way, int div, uint32_t width, u
     if (px.known)
         at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "; %llu pixels with every guide, %llu lit by the fallback (no guide, or no albedo: the depth's normal, the hue of their own light), %llu with none and not lit (the sky left out)",
                             static_cast<unsigned long long>(px.with), static_cast<unsigned long long>(px.fallback), static_cast<unsigned long long>(px.without));
+    if (cut >= 0.0f && fl >= 0.0f) at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "; cut %.2f, floor %.3f", static_cast<double>(cut), static_cast<double>(fl));
     if (px.known && px.lit)
         at += std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "; %.1f lights a lit pixel, %.1f rays traced a lit pixel (%llu lit pixels, %llu taken by the floor)", static_cast<double>(px.lights) / static_cast<double>(px.lit),
                             static_cast<double>(px.rays) / static_cast<double>(px.lit), static_cast<unsigned long long>(px.lit), static_cast<unsigned long long>(px.floored));

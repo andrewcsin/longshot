@@ -10,6 +10,8 @@
 //   5  a PATH message (kind 21), the same way
 //   6  a player's name and a room secret as text: the cleaned name is valid UTF-8 without control characters
 //   7  header fields and a payload: coop_dgram_pack, then parse and verify what it made
+//   8  a BUILD message (kind 22) with the mods digest after its label, as a blob (u16 length, bytes): it parses within the limits, packs
+//      again to a prefix of what it came in; then a second BUILD to the end of the input, whose digest the words for a pair are made from
 #include <string.h>
 
 #include "../../host/coop_proto.h"
@@ -271,15 +273,43 @@ static void check_path(FzIn *f) {
     FZ_REQUIRE(coop_path_pack(out, k - 1, &m) == 0, "and does not pack into less");
 }
 
+static void check_build(FzIn *f) {
+    uint8_t b[COOP_BUILD_BYTES + 8], out[COOP_BUILD_BYTES + 8];
+    size_t n = fz_blob(f, b, sizeof b);
+    CoopBuild m, g;
+    if (!coop_build_parse(b, n, &m)) return;
+    FZ_REQUIRE(m.version && strlen(m.label) <= COOP_BUILD_LABEL_MAX, "a BUILD that parses has a number and a label within the limit");
+    FZ_REQUIRE(!m.mods.known || (m.mods.shown <= m.mods.count && m.mods.shown <= COOP_MODS_MAX), "a digest that parses lists no more than it counts and than the limit");
+    for (unsigned i = 0; m.mods.known && i < m.mods.shown; i++) {
+        const size_t len = strlen(m.mods.mod[i].name);
+        FZ_REQUIRE(len >= 1 && len <= COOP_MODS_NAME_MAX, "a listed mod has a name of 1 to 23 characters");
+        for (size_t k = 0; k < len; k++) FZ_REQUIRE((uint8_t)m.mods.mod[i].name[k] >= 0x20 && (uint8_t)m.mods.mod[i].name[k] < 0x7F && m.mods.mod[i].name[k] != '"', "a listed name is plain");
+    }
+    size_t k = coop_build_pack(out, sizeof out, &m);
+    FZ_REQUIRE(k && k <= n, "a BUILD that parses packs again into no more than it came in");
+    FZ_REQUIRE(coop_build_parse(out, k, &g) && g.version == m.version && !strcmp(g.label, m.label) && g.mods.known == m.mods.known &&
+                   (!m.mods.known || (g.mods.whole == m.mods.whole && g.mods.count == m.mods.count && g.mods.shown == m.mods.shown && !memcmp(g.mods.mod, m.mods.mod, sizeof m.mods.mod))),
+               "and it parses again to the same number, label and digest");
+    if (m.mods.known) {   // the words for a pair that plays with these mods and with those of the next input
+        uint8_t again[COOP_BUILD_BYTES + 8];
+        CoopBuild other;
+        size_t an = fz_bytes(f, again, sizeof again);
+        CoopVersionWords w;
+        if (coop_build_parse(again, an, &other) && other.mods.known && coop_mods_words(&other.mods, &m.mods, "WWWWWWWWWWWWWWWWWWWWWWWW", &w))
+            FZ_REQUIRE(strlen(w.line1) <= COOP_VERSION_LINE && strlen(w.line2) <= COOP_VERSION_LINE && w.line1[0], "the words for two digests fit the tab");
+    }
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     FzIn f = fz_in(data, size);
-    switch (fz_u8(&f) % 8) {
+    switch (fz_u8(&f) % 9) {
     case 0: check_datagram(&f); break;
     case 1: check_sealed(&f); break;
     case 2: check_envelope(&f); break;
     case 3: check_pos(&f); break;
     case 4: check_event(&f); break;
     case 5: check_path(&f); break;
+    case 8: check_build(&f); break;
     case 6: {
         uint8_t raw[160];
         size_t n = fz_bytes(&f, raw, sizeof raw);

@@ -111,6 +111,17 @@ def check_docs():
                  "PlayerX uses a newer co-op version (r19). Both players need the same Longshot test build: update your game to the newest one."):
         if text not in docs:
             raise SystemExit("FAIL: docs/coop.md does not quote the game's words: %s" % text)
+    # the mods digest BUILD carries (the section "Mods"): the words the game says for two games with other mods, and what is hashed and said
+    mods = re.search(r"^### Mods\n(.*?)(?=^## )", section + "\n## end\n", re.S | re.M)
+    if not mods:
+        raise SystemExit("FAIL: docs/coop.md has no section '### Mods' under 'Co-op version'")
+    for text in ('Bob has "Clawshot-seed-17"; you have "Clawshot-seed-16". Both players need exactly the same mods, files included.',
+                 'Bob has other files in "Clawshot-seed-16".', 'Bob has "A", which you do not have.', 'Bob does not have your mod "A".',
+                 "Bob's mods are not the same as yours.", "member <n> (<name>) has other mods than this game: the pair is refused, nothing crosses it.",
+                 "has the same mods as this game now: the pair is no longer refused",
+                 "mods: co-op digest: <n> mods, <f> files, <b> bytes hashed in <s> s, whole <16 hex digits>", "longshot co-op mods 1", "daurosk"):
+        if text not in mods.group(1):
+            raise SystemExit("FAIL: docs/coop.md, 'Mods', does not say: %s" % text)
     # the relay never reads the number: BUILD is a sealed message between the players, and a relay that does not know it keeps working
     for path in ("scripts/coop_relay.py", "host/coop_relay.c"):
         source = (ROOT / path).read_text(encoding="utf-8")

@@ -1233,6 +1233,20 @@ static void real(void) {
         hos_coop_menu_view(&v);
         CHECK(!strcmp(v.status, "Malon uses an older co-op version (r17 or earlier).") && !strcmp(v.save_note, "Temporary copy"));
         temporary = 0;
+        /* (a member that plays with other mods than this game: the session's words say who has which, in the same two lines) */
+        session.member[0].compat = COOP_COMPAT_MODS;
+        snprintf(session.member[0].mods_line1, sizeof session.member[0].mods_line1, "Malon has \"Clawshot-seed-17\"; you have \"Clawshot-seed-16\".");
+        snprintf(session.member[0].mods_line2, sizeof session.member[0].mods_line2, "Both players need exactly the same mods, files included.");
+        hos_coop_menu_view(&v);
+        CHECK(!strcmp(v.status, "Malon has \"Clawshot-seed-17\"; you have \"Clawshot-seed-16\".") && !strcmp(v.save_note, "Both players need exactly the same mods, files included."));
+        CHECK(strlen(v.status) <= 72 && strlen(v.save_note) <= 72);
+        temporary = 1;
+        hos_coop_menu_view(&v);
+        CHECK(!strcmp(v.status, "Malon has \"Clawshot-seed-17\"; you have \"Clawshot-seed-16\".") && !strcmp(v.save_note, "Temporary copy"));
+        temporary = 0;
+        session.member[0].mods_line1[0] = session.member[0].mods_line2[0] = 0;   /* (a refusal with no words made: the plain ones, never an empty line) */
+        hos_coop_menu_view(&v);
+        CHECK(v.status[0] && v.save_note[0]);
         /* (one that matches, or has no verdict yet: the session's own words) */
         session.member[0].compat = COOP_COMPAT_SAME;
         hos_coop_menu_view(&v);

@@ -95,6 +95,16 @@ def proto_seeds():
     out["path-probe"] = u8(5) + head(3) + u32(0xDEADBEEF) + u8(1)
     out["path-echo"] = u8(5) + head(4) + u32(0xDEADBEEF) + u8(1)
     out["path-close"] = u8(5) + head(5) + u8(3)
+    # BUILD (kind 22): the co-op version and label, then the mods digest (docs/coop.md, "Mods"): none, a game with no mods, two mods, a block cut short
+    build = u8(1) + u16(2) + u8(3) + b"r19"
+    block = lambda count, shown, whole, entries: u8(1) + u8(count) + u8(shown) + u64(whole) + b"".join(u8(len(n)) + n + u32(h) for n, h in entries)
+    other = build + block(1, 1, 0x55, [(b"Zeta", 3)])   # (the second BUILD of the input: the digest the words are made against)
+    out["build-plain"] = u8(8) + blob(build) + other
+    out["build-no-mods"] = u8(8) + blob(build + block(0, 0, 0x2108CFECF94ED8E6, [])) + other
+    out["build-two-mods"] = u8(8) + blob(build + block(2, 2, 0x1122334455667788, [(b"ab", 0xA1B2C3D4), (b"Clawshot-seed-16", 1)])) + other
+    out["build-twelve-mods"] = u8(8) + blob(build + block(40, 12, 0x8877665544332211, [(("mod%02d" % i).encode(), i) for i in range(12)])) + other
+    out["build-mods-cut"] = u8(8) + blob((build + block(2, 2, 0x1122334455667788, [(b"ab", 0xA1B2C3D4), (b"Clawshot-seed-16", 1)]))[:-6]) + other
+    out["build-odd-name"] = u8(8) + blob(build + block(1, 1, 7, [(b"a\n\"\xc3\xa9z", 9)])) + other
     # names and secrets
     for name, raw in {"plain": b"Alice", "utf8": "Zeldä 世界".encode(), "bidi": b"a\xe2\x80\xaeb", "control": b"x\x1b[31my\x00z", "overlong": b"\xc0\xaf",
                       "surrogate": b"\xed\xa0\x80", "long": b"n" * 40, "cut": b"\xe2\x82"}.items():

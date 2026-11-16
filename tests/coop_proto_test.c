@@ -18,6 +18,9 @@
 //    truncated, lengthened, changed or out-of-range one is refused.
 // 6. The BUILD message (COOP_K_BUILD, the co-op version): a known answer, the fields a later build may append, every refused or
 //    reduced input, the verdict of two numbers and the words a player gets (exact texts, and no line over 72 characters).
+// 7. The mods digest BUILD carries after its label (docs/coop.md, "Mods"): a known answer made by hand, every malformed or reduced
+//    block, the verdict of two digests, the words a player gets for each kind of difference (exact texts, and no line over 72
+//    characters for any name) and random digests into every function.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -779,6 +782,324 @@ static void check_build(void) {
     printf("coop_proto: BUILD message: a known answer, 12 refused or reduced inputs, the verdicts, the words (%zu characters at the widest) and 100000 random inputs (%d parsed)\n", widest, parsed);
 }
 
+// ---- the mods digest after BUILD's label: what a game says of the RomFS mods it plays with, and the words a player gets when two do not match
+
+// a digest with the given entries (name, hash); whole as given
+typedef struct { const char *name; uint32_t hash; } ModSpec;
+static CoopMods digest(uint64_t whole, unsigned count, const ModSpec *mods, unsigned n) {
+    CoopMods m;
+    memset(&m, 0, sizeof m);
+    m.known = 1, m.whole = whole, m.count = (uint8_t)count, m.shown = (uint8_t)n;
+    for (unsigned i = 0; i < n; i++) snprintf(m.mod[i].name, sizeof m.mod[i].name, "%s", mods[i].name), m.mod[i].hash = mods[i].hash;
+    return m;
+}
+
+// 1 when a mod of each digest has the name of one of the other (case apart): then the pair is not the shape a test built
+static int mods_clash(const CoopMods *a, const CoopMods *b) {
+    for (unsigned i = 0; i < a->shown; i++)
+        for (unsigned k = 0; k < b->shown; k++)
+            if (!strcmp(a->mod[i].name, b->mod[k].name)) return 1;
+    return 0;
+}
+
+static void check_mods(void) {
+    // a known answer made by hand from coop_proto.h's description: BUILD (format 1, version 2 little endian, label "r19"), then u8 mods format 1, u8 count 2,
+    // u8 shown 2, u64 whole 0x1122334455667788 little endian, and per entry u8 name length, the name, u32 hash little endian
+    static const uint8_t known[] = {0x01, 0x02, 0x00, 0x03, 'r', '1', '9',
+                                    0x01, 0x02, 0x02, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+                                    0x02, 'a', 'b', 0xD4, 0xC3, 0xB2, 0xA1,
+                                    0x10, 'C', 'l', 'a', 'w', 's', 'h', 'o', 't', '-', 's', 'e', 'e', 'd', '-', '1', '6', 0x01, 0x00, 0x00, 0x00};
+    const ModSpec spec[] = {{"ab", 0xA1B2C3D4u}, {"Clawshot-seed-16", 1}};
+    CoopBuild b;
+    memset(&b, 0, sizeof b);
+    b.version = 2;
+    snprintf(b.label, sizeof b.label, "r19");
+    b.mods = digest(0x1122334455667788ull, 2, spec, 2);
+    uint8_t out[COOP_BUILD_BYTES];
+    size_t n = coop_build_pack(out, sizeof out, &b);
+    CHECK(n == sizeof known && !memcmp(out, known, n), "mods: the known answer packs to other bytes (%zu of %zu)", n, sizeof known);
+    CoopBuild got;
+    memset(&got, 0x55, sizeof got);
+    CHECK(coop_build_parse(known, sizeof known, &got) && got.version == 2 && !strcmp(got.label, "r19") && got.mods.known == 1 && got.mods.count == 2 &&
+          got.mods.shown == 2 && got.mods.whole == 0x1122334455667788ull && !strcmp(got.mods.mod[0].name, "ab") && got.mods.mod[0].hash == 0xA1B2C3D4u &&
+          !strcmp(got.mods.mod[1].name, "Clawshot-seed-16") && got.mods.mod[1].hash == 1, "mods: the known answer does not parse to its fields");
+    CHECK(COOP_MODS_MAX == 12 && COOP_MODS_NAME_MAX == 23 && (int)COOP_BUILD_BYTES >= 4 + COOP_BUILD_LABEL_MAX + 11 + COOP_MODS_MAX * (1 + COOP_MODS_NAME_MAX + 4) &&
+          (int)COOP_BUILD_BYTES <= (int)COOP_SEND_MESSAGE, "mods: the sizes are not the ones the message was designed for");
+    // with no digest the message is the BUILD of the gate, byte for byte (a build before the digest reads it as it did)
+    b.mods.known = 0;
+    n = coop_build_pack(out, sizeof out, &b);
+    CHECK(n == 7 && !memcmp(out, known, 7), "mods: BUILD with no digest is not the old message (%zu)", n);
+    CHECK(coop_build_parse(out, n, &got) && got.version == 2 && !got.mods.known, "mods: BUILD with no digest parses with one");
+    // a game with no mods: known, nothing counted, nothing shown; its whole is BLAKE2b-128 of the domain and nothing else, taken as a little endian u64
+    CoopMods none;
+    memset(&none, 0x55, sizeof none);
+    coop_mods_empty(&none);
+    uint8_t h[16];
+    crypto_blake2b(h, 16, (const uint8_t *)COOP_MODS_DOMAIN, strlen(COOP_MODS_DOMAIN));
+    uint64_t want = 0;
+    for (int i = 7; i >= 0; i--) want = want << 8 | h[i];
+    CHECK(none.known == 1 && !none.count && !none.shown && none.whole == want && !strcmp(COOP_MODS_DOMAIN, "longshot co-op mods 1"), "mods: the digest of no mods");
+    b.mods = none;
+    n = coop_build_pack(out, sizeof out, &b);
+    CHECK(n == 7 + 11 && out[7] == 1 && out[8] == 0 && out[9] == 0 && coop_build_parse(out, n, &got) && got.mods.known && !got.mods.count && got.mods.whole == want,
+          "mods: the empty digest does not round trip (%zu)", n);
+    // what a later build may append after the block is ignored; the BUILD of the gate with bytes after its label that are not a block still parses without one
+    uint8_t longer[COOP_BUILD_BYTES + 8];
+    memcpy(longer, known, sizeof known);
+    memset(longer + sizeof known, 0xAB, 8);
+    CHECK(coop_build_parse(longer, sizeof known + 8, &got) && got.mods.known && got.mods.shown == 2 && got.mods.whole == 0x1122334455667788ull, "mods: bytes after the block are not ignored");
+    longer[7] = 2;   // a later digest format with the same prefix
+    CHECK(coop_build_parse(longer, sizeof known + 8, &got) && got.mods.known && got.mods.whole == 0x1122334455667788ull, "mods: a later format byte with the same prefix is not read");
+    longer[7] = 0;   // format 0: no digest
+    CHECK(coop_build_parse(longer, sizeof known + 8, &got) && got.version == 2 && !strcmp(got.label, "r19") && !got.mods.known, "mods: format 0 is a digest");
+    // malformed blocks: the number and the label stand, the digest is none
+    uint8_t bad[sizeof known];
+    for (size_t cut = 8; cut < sizeof known; cut++) {   // cut short anywhere in the block
+        CHECK(coop_build_parse(known, cut, &got) && got.version == 2 && !strcmp(got.label, "r19") && !got.mods.known, "mods: a block cut at %zu byte(s) is a digest", cut);
+    }
+    memcpy(bad, known, sizeof known);
+    bad[9] = 3;   // shown 3 of count 2
+    CHECK(coop_build_parse(bad, sizeof bad, &got) && !got.mods.known, "mods: more shown than counted is a digest");
+    memcpy(bad, known, sizeof known);
+    bad[9] = 13, bad[8] = 13;   // shown above COOP_MODS_MAX
+    CHECK(coop_build_parse(bad, sizeof bad, &got) && !got.mods.known, "mods: more shown than the limit is a digest");
+    memcpy(bad, known, sizeof known);
+    bad[18] = 0;   // an entry with no name
+    CHECK(coop_build_parse(bad, sizeof bad, &got) && !got.mods.known, "mods: an entry with an empty name is a digest");
+    memcpy(bad, known, sizeof known);
+    bad[18] = 24;   // a name longer than the limit
+    CHECK(coop_build_parse(bad, sizeof bad, &got) && !got.mods.known, "mods: a name over the limit is a digest");
+    // a name with a character a screen must not be given is shown with it changed: a control character, a byte above 0x7E, a double quote
+    static const uint8_t odd[] = {0x01, 0x02, 0x00, 0x00, 0x01, 0x01, 0x01, 1, 2, 3, 4, 5, 6, 7, 8, 0x06, 'a', '\n', '"', 0xC3, 0xA9, 'z', 9, 9, 9, 9};
+    memset(&got, 0x55, sizeof got);
+    CHECK(coop_build_parse(odd, sizeof odd, &got) && got.mods.known && !strcmp(got.mods.mod[0].name, "a?'?z") && got.mods.mod[0].hash == 0x09090909u, "mods: a name with other characters is shown as it came (%s)", got.mods.mod[0].name);
+    // the producer's digest, against numbers made by hand with another BLAKE2b (Python's hashlib, over the domain and, for each mod by its lower case name, one
+    // byte of name length, the name and the 16 bytes of its hash): no mods, one mod, and two given in the wrong order and in capitals
+    {
+        CoopMods d;
+        coop_mods_empty(&d);
+        CHECK(d.whole == 0x2108cfecf94ed8e6ull, "mods: the digest of no mods is %016llx", (unsigned long long)d.whole);
+        CoopModSum one[1];
+        memset(one, 0, sizeof one);
+        snprintf(one[0].name, sizeof one[0].name, "a"), memset(one[0].hash, 0x11, 16);
+        coop_mods_finish(&d, one, 1);
+        CHECK(d.known && d.count == 1 && d.shown == 1 && !strcmp(d.mod[0].name, "a") && d.mod[0].hash == 0x11111111u && d.whole == 0xdc3fdedccd272645ull, "mods: the digest of one mod is %016llx", (unsigned long long)d.whole);
+        CoopModSum two[2];
+        memset(two, 0, sizeof two);
+        snprintf(two[0].name, sizeof two[0].name, "B/Seed-1"), memset(two[0].hash, 0x22, 16);
+        snprintf(two[1].name, sizeof two[1].name, "a"), memset(two[1].hash, 0x11, 16);
+        coop_mods_finish(&d, two, 2);
+        CHECK(d.count == 2 && d.shown == 2 && !strcmp(d.mod[0].name, "a") && !strcmp(d.mod[1].name, "Seed-1") && d.mod[1].hash == 0x22222222u && d.whole == 0x69bb68485753dd52ull,
+              "mods: the digest of two mods is %016llx (%s, %s)", (unsigned long long)d.whole, d.mod[0].name, d.mod[1].name);
+        // the name's case is not a difference, another hash or another name is, and what is said of a mod beyond the twelfth is its count
+        CoopModSum upper[2];
+        memset(upper, 0, sizeof upper);
+        snprintf(upper[0].name, sizeof upper[0].name, "b/SEED-1"), memset(upper[0].hash, 0x22, 16);
+        snprintf(upper[1].name, sizeof upper[1].name, "A"), memset(upper[1].hash, 0x11, 16);
+        CoopMods e;
+        {   // (one folder named in UTF-8 on one PC and in a code page on another: the same digest, and the same name)
+            CoopModSum utf[1], page[1];
+            memset(utf, 0, sizeof utf), memset(page, 0, sizeof page);
+            snprintf(utf[0].name, sizeof utf[0].name, "caf\xC3\xA9/Mod\xC3\xA9"), snprintf(page[0].name, sizeof page[0].name, "caf\xE9/Mod\xE9");
+            memset(utf[0].hash, 0x33, 16), memset(page[0].hash, 0x33, 16);
+            CoopMods x, y;
+            coop_mods_finish(&x, utf, 1), coop_mods_finish(&y, page, 1);
+            CHECK(x.whole == y.whole && !strcmp(x.mod[0].name, "Mod?") && !strcmp(y.mod[0].name, "Mod?"), "mods: one folder in two encodings is two digests (%s, %s)", x.mod[0].name, y.mod[0].name);
+        }
+        coop_mods_finish(&e, upper, 2);
+        CHECK(e.whole == 0x69bb68485753dd52ull && !strcmp(e.mod[0].name, "A") && !strcmp(e.mod[1].name, "SEED-1"), "mods: the case of a name changes the digest (%016llx)", (unsigned long long)e.whole);
+        coop_mods_finish(&d, two, 2);
+        upper[1].hash[15] ^= 1;
+        coop_mods_finish(&e, upper, 2);
+        CHECK(e.whole != d.whole, "mods: another hash does not change the digest");
+        upper[1].hash[15] ^= 1;
+        snprintf(upper[1].name, sizeof upper[1].name, "c");
+        coop_mods_finish(&e, upper, 2);
+        CHECK(e.whole != d.whole, "mods: another name does not change the digest");
+        CoopModSum many[300];
+        memset(many, 0, sizeof many);
+        for (int i = 0; i < 300; i++) snprintf(many[i].name, sizeof many[i].name, "mod%03d", i), many[i].hash[0] = (uint8_t)i;
+        coop_mods_finish(&d, many, 300);
+        CHECK(d.count == 255 && d.shown == COOP_MODS_MAX && !strcmp(d.mod[0].name, "mod000") && !strcmp(d.mod[11].name, "mod011"), "mods: 300 mods are %u counted, %u listed", d.count, d.shown);
+        // a name as the wire says it: the last folder, cut, changed
+        char nm[COOP_MODS_NAME_MAX + 1];
+        CHECK(coop_mods_name(nm, sizeof nm, "contents/0100/Clawshot-seed-16") == 16 && !strcmp(nm, "Clawshot-seed-16"), "mods: the last folder is not the name: %s", nm);
+        CHECK(coop_mods_name(nm, sizeof nm, "a\n\"\xC3\xA9z") == 5 && !strcmp(nm, "a?'?z"), "mods: a name with other characters is shown as %s", nm);
+        // a run of bytes a screen is not given is one ?, so that a folder named in UTF-8 on one PC and in a code page on another has one name on both
+        CHECK(coop_mods_name(nm, sizeof nm, "caf\xC3\xA9") == 4 && !strcmp(nm, "caf?") && coop_mods_name(nm, sizeof nm, "caf\xE9") == 4 && !strcmp(nm, "caf?"), "mods: one letter in two encodings is not one ?: %s", nm);
+        CHECK(coop_mods_name(nm, sizeof nm, "") == 1 && !strcmp(nm, "?") && coop_mods_name(nm, sizeof nm, "a/") == 1 && !strcmp(nm, "a"), "mods: an empty name is %s", nm);
+        CHECK(coop_mods_name(nm, sizeof nm, "0123456789012345678901234567890123") == COOP_MODS_NAME_MAX && strlen(nm) == COOP_MODS_NAME_MAX, "mods: a long name is not cut to %d", COOP_MODS_NAME_MAX);
+    }
+    // pack refuses what it cannot say: more entries than the limit or than the count, a name that is empty, too long or has a character the receiver would change
+    {
+        CoopBuild p;
+        memset(&p, 0, sizeof p);
+        p.version = 2, snprintf(p.label, sizeof p.label, "r19");
+        p.mods = digest(5, 20, spec, 2);
+        p.mods.shown = 13;
+        CHECK(!coop_build_pack(out, sizeof out, &p), "mods: 13 entries pack");
+        p.mods = digest(5, 1, spec, 2);
+        CHECK(!coop_build_pack(out, sizeof out, &p), "mods: more shown than counted packs");
+        p.mods = digest(5, 2, spec, 2);
+        p.mods.mod[0].name[0] = 0;
+        CHECK(!coop_build_pack(out, sizeof out, &p), "mods: an empty name packs");
+        p.mods = digest(5, 2, spec, 2);
+        memset(p.mods.mod[1].name, 'n', COOP_MODS_NAME_MAX), p.mods.mod[1].name[COOP_MODS_NAME_MAX] = 0;
+        CHECK(coop_build_pack(out, sizeof out, &p), "mods: a name of 23 characters does not pack");
+        p.mods = digest(5, 2, spec, 2);
+        p.mods.mod[0].name[1] = '"';
+        CHECK(!coop_build_pack(out, sizeof out, &p), "mods: a name with a double quote packs");
+        p.mods.mod[0].name[1] = '\t';
+        CHECK(!coop_build_pack(out, sizeof out, &p), "mods: a name with a tab packs");
+        p.mods = digest(5, 2, spec, 2);
+        CHECK(!coop_build_pack(out, sizeof known - 1, &p) && coop_build_pack(out, sizeof known, &p) == sizeof known, "mods: the room the digest needs is not checked");
+        // 12 entries of the longest name: the widest message
+        CoopMods w;
+        memset(&w, 0, sizeof w);
+        w.known = 1, w.count = 255, w.shown = COOP_MODS_MAX, w.whole = ~0ull;
+        for (int i = 0; i < COOP_MODS_MAX; i++) memset(w.mod[i].name, 'a' + i, COOP_MODS_NAME_MAX), w.mod[i].hash = 0xFFFFFFFFu;
+        p.mods = w;
+        n = coop_build_pack(out, sizeof out, &p);
+        CHECK(n == COOP_BUILD_BYTES - (COOP_BUILD_LABEL_MAX - 3) && n <= COOP_SEND_MESSAGE && coop_build_parse(out, n, &got) && got.mods.shown == COOP_MODS_MAX && got.mods.count == 255 &&
+              got.mods.whole == ~0ull && !memcmp(got.mods.mod, w.mod, sizeof w.mod), "mods: the widest digest does not round trip (%zu)", n);
+    }
+    // the verdict of two digests: the whole decides; names and counts do not; an unknown one is pending
+    {
+        const ModSpec a[] = {{"Clawshot-seed-16", 1}}, c[] = {{"seed16", 1}};
+        const CoopMods x = digest(77, 1, a, 1), same = digest(77, 1, c, 1), other = digest(78, 1, a, 1), unknown = {0};
+        CHECK(coop_mods_judge(&x, &x) == COOP_COMPAT_SAME && coop_mods_judge(&x, &same) == COOP_COMPAT_SAME && coop_mods_judge(&same, &x) == COOP_COMPAT_SAME,
+              "mods: the verdict is the whole's alone, whatever the lists say");
+        CHECK(coop_mods_judge(&x, &other) == COOP_COMPAT_MODS && coop_mods_judge(&other, &x) == COOP_COMPAT_MODS, "mods: other files are the same");
+        CHECK(coop_mods_judge(&x, &unknown) == COOP_COMPAT_PENDING && coop_mods_judge(&unknown, &x) == COOP_COMPAT_PENDING && coop_mods_judge(&unknown, &unknown) == COOP_COMPAT_PENDING,
+              "mods: an unknown digest is judged");
+        CoopMods e1, e2;
+        coop_mods_empty(&e1), coop_mods_empty(&e2);
+        CHECK(coop_mods_judge(&e1, &e2) == COOP_COMPAT_SAME && coop_mods_judge(&e1, &x) == COOP_COMPAT_MODS, "mods: two games with no mods differ, or one with and one without match");
+        CHECK(coop_compat_refused(COOP_COMPAT_MODS) && COOP_COMPAT_MODS != COOP_COMPAT_SAME && COOP_COMPAT_MODS != COOP_COMPAT_NONE, "mods: the verdict is not a refusal");
+    }
+    // the words, one for each kind of difference (exact), then their widths
+    {
+        CoopVersionWords w;
+        const char *const line2 = "Both players need exactly the same mods, files included.";
+        const ModSpec s16[] = {{"Clawshot-seed-16", 1}}, s17[] = {{"Clawshot-seed-17", 2}}, mixed[] = {{"A", 1}, {"B", 2}}, mixed2[] = {{"A", 3}, {"B", 4}},
+                      lower[] = {{"clawshot-seed-16", 9}}, one[] = {{"A", 1}};
+        const CoopMods m16 = digest(1, 1, s16, 1), m17 = digest(2, 1, s17, 1), none = {.known = 1, .whole = 3}, two = digest(4, 2, mixed, 2), two2 = digest(5, 2, mixed2, 2),
+                       low = digest(6, 1, lower, 1), has_a = digest(7, 1, one, 1), unknown = {0};
+        CHECK(coop_mods_words(&m16, &m17, "Bob", &w) && !strcmp(w.line1, "Bob has \"Clawshot-seed-17\"; you have \"Clawshot-seed-16\".") && !strcmp(w.line2, line2) &&
+              !strcmp(w.full, "Bob has \"Clawshot-seed-17\"; you have \"Clawshot-seed-16\". Both players need exactly the same mods, files included."),
+              "mods: words for two seeds: %s | %s", w.line1, w.line2);
+        CHECK(coop_mods_words(&m17, &m16, "Alice", &w) && !strcmp(w.line1, "Alice has \"Clawshot-seed-16\"; you have \"Clawshot-seed-17\"."), "mods: the words of the other side: %s", w.line1);
+        CHECK(coop_mods_words(&m16, &low, "Bob", &w) && !strcmp(w.line1, "Bob has other files in \"clawshot-seed-16\"."), "mods: words for the same name (any case) and other files: %s", w.line1);
+        CHECK(coop_mods_words(&none, &has_a, "Bob", &w) && !strcmp(w.line1, "Bob has \"A\", which you do not have."), "mods: words for a mod they have: %s", w.line1);
+        CHECK(coop_mods_words(&has_a, &none, "Bob", &w) && !strcmp(w.line1, "Bob does not have your mod \"A\"."), "mods: words for a mod you have: %s", w.line1);
+        CHECK(coop_mods_words(&none, &two, "Bob", &w) && !strcmp(w.line1, "Bob has 2 mods you do not have, such as \"A\"."), "mods: words for two mods they have: %s", w.line1);
+        CHECK(coop_mods_words(&two, &none, "Bob", &w) && !strcmp(w.line1, "Bob does not have 2 of your mods, such as \"A\"."), "mods: words for two mods you have: %s", w.line1);
+        CHECK(coop_mods_words(&two, &two2, "Bob", &w) && !strcmp(w.line1, "Bob has other files in 2 mods, such as \"A\"."), "mods: words for two mods with other files: %s", w.line1);
+        // the same entries, taken by their files, and another whole (their order, or what no entry says): nothing to point at
+        const CoopMods reorder = digest(8, 2, mixed, 2);
+        CHECK(coop_mods_words(&two, &reorder, "Bob", &w) && !strcmp(w.line1, "Bob's mods are not the same as yours.") && !strcmp(w.line2, line2), "mods: words with nothing to point at: %s", w.line1);
+        // the same files in another order: nothing to name either
+        const ModSpec renamed[] = {{"B", 2}, {"A", 1}};
+        const CoopMods other_names = digest(9, 2, renamed, 2);
+        CHECK(coop_mods_words(&two, &other_names, "Bob", &w) && !strcmp(w.line1, "Bob's mods are not the same as yours."), "mods: another order is a difference to name: %s", w.line1);
+        // nothing to say for a pair that matches or is not judged
+        const CoopMods twin = digest(1, 1, s17, 1);
+        CHECK(!coop_mods_words(&m16, &twin, "Bob", &w) && !coop_mods_words(&unknown, &m16, "Bob", &w) && !coop_mods_words(&m16, &unknown, "Bob", &w), "mods: words for a pair that has none");
+        // a name with a format in it is data
+        CHECK(coop_mods_words(&m16, &none, "50%s%n", &w) == 1 && !strncmp(w.line1, "50%s%n does not have your mod", 29), "mods: words with a format in the name: %s", w.line1);
+        // an entry beyond what is shown (13 mods on one side) is counted, not named: with nothing shown to point at, nothing is pointed at
+        CoopMods many = digest(10, 13, mixed, 0);
+        CHECK(coop_mods_words(&many, &none, "Bob", &w) && !strcmp(w.line1, "Bob's mods are not the same as yours."), "mods: hidden mods are named: %s", w.line1);
+    }
+    // the widest names: every line within 72 characters, for any player name and mod name, and the player's name stays first
+    {
+        char who[COOP_NAME_MAX + 1], longest[COOP_MODS_NAME_MAX + 1], mid[COOP_MODS_NAME_MAX + 1], other[COOP_MODS_NAME_MAX + 1];
+        memset(who, 'W', COOP_NAME_MAX), who[COOP_NAME_MAX] = 0;
+        memset(longest, 'M', COOP_MODS_NAME_MAX), longest[COOP_MODS_NAME_MAX] = 0;
+        memset(other, 'N', COOP_MODS_NAME_MAX), other[COOP_MODS_NAME_MAX] = 0;
+        memset(mid, 'x', 9), mid[9] = 0;
+        const char *const names[] = {longest, mid, "A", other};
+        const char *const whos[] = {who, "Bob", "A"};
+        size_t widest = 0;
+        int sentences = 0;
+        for (int wi = 0; wi < 3; wi++)
+            for (int ti = 0; ti < 4; ti++)
+                for (int mi = 0; mi < 4; mi++)
+                    for (int shape = 0; shape < 7; shape++) {
+                        // shapes: 0 each has one the other has not; 1 the same mod, other files; 2 they have one you have not; 3 they lack one of yours;
+                        // 4 they have two you have not; 5 they lack two of yours; 6 they have twelve you have not
+                        const ModSpec theirs[] = {{names[ti], 1}, {names[(ti + 1) % 4], 2}}, mine[] = {{names[mi], 3}, {names[(mi + 2) % 4], 4}};
+                        unsigned tn = shape == 0 || shape == 1 || shape == 2 ? 1 : shape == 3 || shape == 5 ? 0 : 2, mn = shape == 0 || shape == 1 || shape == 3 ? 1 : shape == 2 || shape == 4 || shape == 6 ? 0 : 2;
+                        CoopMods t = digest(100, tn, theirs, tn), m = digest(200, mn, mine, mn);
+                        if (shape != 1 && mods_clash(&t, &m)) continue;   // (names that coincide make another shape)
+                        if (shape == 1) snprintf(m.mod[0].name, sizeof m.mod[0].name, "%s", t.mod[0].name);
+                        if (shape == 6) {
+                            t.count = t.shown = COOP_MODS_MAX;
+                            for (int i = 0; i < COOP_MODS_MAX; i++) snprintf(t.mod[i].name, sizeof t.mod[i].name, "%c%s", 'a' + i, names[ti]), t.mod[i].name[COOP_MODS_NAME_MAX] = 0;
+                        }
+                        CoopVersionWords w;
+                        CHECK(coop_mods_words(&m, &t, whos[wi], &w), "mods: no words for shape %d", shape);
+                        sentences++;
+                        const size_t a = strlen(w.line1), c = strlen(w.line2);
+                        widest = widest > a ? widest : a;
+                        widest = widest > c ? widest : c;
+                        CHECK(a <= COOP_VERSION_LINE && c <= COOP_VERSION_LINE && strlen(w.full) < sizeof w.full && a < sizeof w.line1 && c < sizeof w.line2,
+                              "mods: shape %d, who %zu: %zu and %zu characters, over the tab's %d: %s", shape, strlen(whos[wi]), a, c, COOP_VERSION_LINE, w.line1);
+                        CHECK(!strncmp(w.line1, whos[wi], strlen(whos[wi])), "mods: the name is not first: %s", w.line1);
+                        CHECK(strchr(w.line1, '"') != NULL, "mods: no mod is named (shape %d): %s", shape, w.line1);
+                    }
+        CHECK(sentences > 100, "mods: the widths were checked for %d sentences only", sentences);
+        // a name that needs clipping keeps its beginning and says so with two dots
+        CoopMods m = digest(1, 1, (const ModSpec[]){{longest, 1}}, 1), t = digest(2, 1, (const ModSpec[]){{other, 2}}, 1);
+        CoopVersionWords w;
+        CHECK(coop_mods_words(&m, &t, who, &w) && strstr(w.line1, "..") && strstr(w.line1, "\"NNNN") && strstr(w.line1, "\"MMMM") && strlen(w.line1) <= COOP_VERSION_LINE,
+              "mods: a long name is not clipped with two dots: %s", w.line1);
+        printf("coop_proto: mods digest: known answers, refused and reduced blocks, verdicts, the words (%zu characters at the widest, %d sentences)\n", widest, sentences);
+    }
+    // random bytes behind BUILD's label, and random digests into every function: nothing crashes, what parses packs to its own prefix, no words over the line
+    int parsed = 0, with_words = 0;
+    for (int i = 0; i < 100000; i++) {
+        uint8_t buf[COOP_BUILD_BYTES];
+        size_t len = 8 + rnd32() % (sizeof buf - 8);
+        for (size_t k = 0; k < len; k++) buf[k] = (uint8_t)rnd32();
+        buf[0] = 1, buf[1] = 2, buf[2] = 0, buf[3] = 3, memcpy(buf + 4, "r19", 3), buf[7] = (rnd32() % 8) ? 1 : (uint8_t)rnd32();
+        if (rnd32() & 1) buf[8] = (uint8_t)(rnd32() % 14), buf[9] = (uint8_t)(rnd32() % 14);
+        if (rnd32() & 1) {   // plausible names
+            size_t at = 18;
+            for (unsigned e = 0; e < buf[9] && e < COOP_MODS_MAX && at + 28 <= len; e++) {
+                const unsigned nl = 1 + rnd32() % 23;
+                buf[at] = (uint8_t)nl;
+                for (unsigned c = 0; c < nl; c++) buf[at + 1 + c] = (uint8_t)(' ' + rnd32() % 95);
+                at += 1 + nl + 4;
+            }
+        }
+        CoopBuild f;
+        if (coop_build_parse(buf, len, &f) && f.mods.known) {
+            parsed++;
+            CHECK(f.mods.shown <= COOP_MODS_MAX && f.mods.shown <= f.mods.count, "a digest that parses shows more than it counts");
+            for (unsigned e = 0; e < f.mods.shown; e++) {
+                const size_t nl = strlen(f.mods.mod[e].name);
+                CHECK(nl >= 1 && nl <= COOP_MODS_NAME_MAX, "a digest that parses has a name of %zu characters", nl);
+                for (size_t c = 0; c < nl; c++) CHECK((uint8_t)f.mods.mod[e].name[c] >= 0x20 && (uint8_t)f.mods.mod[e].name[c] < 0x7F && f.mods.mod[e].name[c] != '"', "a digest that parses has a character a screen is given");
+            }
+            uint8_t back[COOP_BUILD_BYTES];
+            CoopBuild g;
+            const size_t bk = coop_build_pack(back, sizeof back, &f);
+            CHECK(bk && bk <= len && coop_build_parse(back, bk, &g) && g.mods.known && g.mods.whole == f.mods.whole && g.mods.shown == f.mods.shown && !memcmp(g.mods.mod, f.mods.mod, sizeof f.mods.mod),
+                  "a digest that parses packs to other fields");
+            CoopMods other = digest(rnd32(), rnd32() % 14, (const ModSpec[]){{"seed", rnd32() % 3}, {"b", 1}}, rnd32() % 3);
+            if (other.shown > other.count) other.shown = other.count;
+            CoopVersionWords w;
+            if (coop_mods_words(&other, &f.mods, "Player", &w)) {
+                with_words++;
+                CHECK(strlen(w.line1) <= COOP_VERSION_LINE && strlen(w.line2) <= COOP_VERSION_LINE, "words over the line for a random digest");
+            }
+        }
+    }
+    CHECK(parsed > 500 && with_words > 100, "the digest fuzz reached the parser's and the words' accepting side (%d parsed, %d with words)", parsed, with_words);
+    printf("coop_proto: mods digest fuzz: 100000 random blocks (%d parsed, %d with words)\n", parsed, with_words);
+}
+
 static void print_sealed(void) {
     static const struct { const char *name; uint8_t src, dst; uint64_t session; uint32_t counter; uint8_t kind; const char *message; } v[] = {
         {"test", 3, 255, 0x0123456789abcdefull, 1, 0xf0, "hello"},
@@ -812,6 +1133,7 @@ int main(int argc, char **argv) {
     check_pos_counter();
     check_path();
     check_build();
+    check_mods();
     if (fails) {
         fprintf(stderr, "coop_proto: %d checks failed\n", fails);
         return 1;

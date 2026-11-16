@@ -9,6 +9,12 @@
 // so that the older one, which cannot say why, simply sees a player that never identifies itself; a game that sends no number is told from
 // one whose number was lost, after a wait and never before, and only a member the game has heard; a malformed BUILD decides nothing; a
 // member who comes back in another session is judged again; the other players in a room go on while one is refused.
+//
+// The mods digest BUILD carries (docs/coop.md, "Mods"): two games of one version with the same RomFS mods talk; with other mods (two Clawshot seeds, the same
+// seed with other files, a mod one has and the other has not) both refuse the pair, in words that say who has which mods, and nothing crosses either way; a game that
+// is still hashing its mods (its BUILD says the version and no digest) is not refused, not taken for a build before the gate, and nothing crosses until it is known;
+// a digest that changes while the room is open (the process's, set by the mods layer) opens or closes the pair at once, with a line in the log; another co-op version
+// is said as a version and not as mods; of three in a room the two that play with the same mods go on.
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -48,6 +54,7 @@ typedef struct {
     unsigned got[SIDES + 1][KINDS];   // messages handed to this game's layers: from member, of kind
 } Side;
 static Side side[SIDES];
+static const CoopMods *plan_mods[SIDES];   // a side's own digest for the session about to start (NULL: the process's)
 static CoopUdp *relay;
 static const char *const names[SIDES] = {"Alice", "Bob", "Cy"};
 
@@ -72,6 +79,7 @@ static void start(int i, uint16_t version, const char *label, int gate_off) {
     memcpy(s->want, SECRET, SECRET_LEN + 1);
     coop_room_keys(s->want, s->locator, s->msg_key);
     s->gate_off = gate_off;
+    if (plan_mods[i]) s->mods = *plan_mods[i], s->mods_set = 1;
     if (version) {
         s->build_version = version;
         snprintf(s->build_label, sizeof s->build_label, "%s", label);
@@ -168,6 +176,7 @@ static void room_end(void) {
     stop_all();
     coop_udp_close(relay);
     relay = NULL;
+    memset(plan_mods, 0, sizeof plan_mods);
 }
 
 static CoopPeer *peer(CoopView *v, int id) {
@@ -186,6 +195,11 @@ static void say_all(int from, uint8_t kind) {
     tick(10);
 }
 static int has(const char *text) { return strstr(logged, text) != NULL; }
+static int count_of(const char *text) {
+    int n = 0;
+    for (const char *p = logged; (p = strstr(p, text)) != NULL; p += strlen(text)) n++;
+    return n;
+}
 // Whether the session offers a direct path to (or takes path messages of) member id this player accepted: it accepted it, and the gate has it open.
 static int path_to(int i, int id) {
     CoopView v = view_of(i);
@@ -308,7 +322,8 @@ static void sends_none(int maker_old) {
     // a number that arrives late (the old game was not old: its BUILD was held up) replaces the verdict
     CoopBuild late = {.version = 1};
     snprintf(late.label, sizeof late.label, "r18");
-    uint8_t bytes[16];
+    late.mods = side[fresh].s->mods;   // (the digest a game of this build says with its number: the same mods as this game's)
+    uint8_t bytes[COOP_BUILD_BYTES];
     const size_t n = coop_build_pack(bytes, sizeof bytes, &late);
     side[old].s->gate_off = 0;
     send_sealed(side[old].s, COOP_DST_ALL, COOP_K_BUILD, bytes, n);
@@ -336,11 +351,19 @@ static void nothing_to_judge(void) {
     const uint16_t w[] = {1, 0};
     room(2, w, NULL);
     // the other game talks and its BUILD is junk: a cut one, one with no number, one with a label of control characters
-    static const uint8_t junk[][8] = {{1, 1}, {1, 0, 0, 0}, {0, 1, 0, 0}, {1, 1, 0, 3, '\n', '%', 's'}};
-    static const size_t sizes[] = {2, 4, 4, 7};
+    static const uint8_t junk[][8] = {{1, 1}, {1, 0, 0, 0}, {0, 1, 0, 0}};
+    CoopBuild odd_build = {.version = 1};   // (the last one is a good number with the mods of this game and a label that cannot be shown)
+    snprintf(odd_build.label, sizeof odd_build.label, "abc");
+    odd_build.mods = side[0].s->mods;
+    uint8_t odd[COOP_BUILD_BYTES];
+    const size_t odd_n = coop_build_pack(odd, sizeof odd, &odd_build);
+    CHECK(odd_n > 7, "no BUILD to make a junk label of");
+    odd[4] = '\n', odd[5] = '%', odd[6] = 's';
+    const uint8_t *const sent[] = {junk[0], junk[1], junk[2], odd};
+    const size_t sizes[] = {2, 4, 4, odd_n};
     say_all(1, COOP_K_DIGEST);
     for (unsigned i = 0; i < 4; i++) {
-        send_sealed(side[1].s, COOP_DST_ALL, COOP_K_BUILD, junk[i], sizes[i]);
+        send_sealed(side[1].s, COOP_DST_ALL, COOP_K_BUILD, sent[i], sizes[i]);
         run(100);
         view = view_of(0);
         p = peer(&view, 2);
@@ -426,6 +449,196 @@ static void three(void) {
     room_end();
 }
 
+
+// ---- the mods digest
+
+// The digest of the mods a game plays with: names, each with a hash made of one byte.
+static CoopMods mods_of(const char *const *names, const uint8_t *hashes, unsigned n) {
+    CoopModSum sums[8];
+    memset(sums, 0, sizeof sums);
+    for (unsigned i = 0; i < n; i++) snprintf(sums[i].name, sizeof sums[i].name, "%s", names[i]), memset(sums[i].hash, hashes[i], sizeof sums[i].hash);
+    CoopMods m;
+    coop_mods_finish(&m, sums, n);
+    return m;
+}
+static CoopMods seed_mods(int seed, uint8_t files) {
+    char name[32];
+    snprintf(name, sizeof name, "Clawshot-seed-%d", seed);
+    const char *names[] = {name};
+    return mods_of(names, &files, 1);
+}
+#define VERSION_SAME_MODS {2, 2, 2}
+static void mods_room(int n, const CoopMods *const *digests) {
+    for (int i = 0; i < n; i++) plan_mods[i] = digests ? digests[i] : NULL;
+    const uint16_t v[] = VERSION_SAME_MODS;
+    const char *const l[] = {"r19", "r19", "r19"};
+    room(n, v, l);
+}
+static const char *const MODS_NOTE = "Both players need exactly the same mods, files included.";
+
+// Two games of one version with the same mods (Clawshot seed 16 on both) talk, whether or not the digests are the process's.
+static void mods_same(void) {
+    const CoopMods d = seed_mods(16, 7), e = seed_mods(16, 7);
+    const CoopMods *const digests[] = {&d, &e};
+    mods_room(2, digests);
+    run(3000);
+    for (int i = 0; i < 2; i++) {
+        CoopView view = view_of(i);
+        CoopPeer *p = peer(&view, 2 - i);
+        CHECK(p && p->compat == COOP_COMPAT_SAME && !view.status[0] && !p->mods_line1[0], "%s: the other game, with the same mods, is not seen as the same (%d, %s)", names[i], p ? p->compat : -1, view.status);
+    }
+    say_all(0, COOP_K_TEST), say_all(1, COOP_K_DIGEST);
+    CHECK(got(1, 1, COOP_K_TEST) == 1 && got(0, 2, COOP_K_DIGEST) == 1, "messages did not cross between two games with the same mods");
+    CHECK(!has("other mods") && !has("refused"), "a pair with the same mods was talked about in the log: %s", logged);
+    puts("PASS mods: two games with the same mods join, show no word and talk");
+    room_end();
+}
+
+// Other mods, as the maker and as the joiner: both refuse, in words that say who has which, and nothing crosses.
+static void mods_differ(int seeds) {
+    // seeds: two Clawshot seeds; else the same seed with other files
+    const CoopMods a = seed_mods(16, 7), b = seeds ? seed_mods(17, 9) : seed_mods(16, 8);
+    const CoopMods *const digests[] = {&a, &b};
+    mods_room(2, digests);
+    say_all(0, COOP_K_DIGEST), say_all(1, COOP_K_DIGEST);   // (what each says in the first round trip is held back)
+    run(3500);
+    CoopView va = view_of(0), vb = view_of(1);
+    CoopPeer *pa = peer(&va, 2), *pb = peer(&vb, 1);
+    CHECK(pa && pa->compat == COOP_COMPAT_MODS && pb && pb->compat == COOP_COMPAT_MODS, "a pair with other mods is not refused (%d, %d)", pa ? pa->compat : -1, pb ? pb->compat : -1);
+    const char *want_a = seeds ? "Bob has \"Clawshot-seed-17\"; you have \"Clawshot-seed-16\"." : "Bob has other files in \"Clawshot-seed-16\".";
+    const char *want_b = seeds ? "Alice has \"Clawshot-seed-16\"; you have \"Clawshot-seed-17\"." : "Alice has other files in \"Clawshot-seed-16\".";
+    CHECK(!strcmp(va.status, want_a) && !strcmp(vb.status, want_b), "the status of a pair with other mods: '%s' | '%s'", va.status, vb.status);
+    CHECK(pa && !strcmp(pa->mods_line1, want_a) && !strcmp(pa->mods_line2, MODS_NOTE) && pb && !strcmp(pb->mods_line1, want_b) && !strcmp(pb->mods_line2, MODS_NOTE),
+          "the view's words for a pair with other mods");
+    CoopVersionWords w;
+    CHECK(pa && coop_peer_words(pa, &w) && !strcmp(w.line1, want_a) && !strcmp(w.line2, MODS_NOTE), "coop_peer_words of a pair with other mods");
+    char full_a[320], full_b[320];
+    snprintf(full_a, sizeof full_a, "member 2 (Bob) has other mods than this game: the pair is refused, nothing crosses it. %s %s", want_a, MODS_NOTE);
+    snprintf(full_b, sizeof full_b, "member 1 (Alice) has other mods than this game: the pair is refused, nothing crosses it. %s %s", want_b, MODS_NOTE);
+    CHECK(has(full_a) && has(full_b), "the log lacks the words: %s", logged);
+    CHECK(!path_to(0, 2) && !path_to(1, 1), "a path to a member refused for its mods");
+    const unsigned kinds[] = {COOP_K_TEST, COOP_K_DIGEST, COOP_K_SECTION};
+    for (unsigned k = 0; k < 3; k++) {
+        say_all(0, (uint8_t)kinds[k]), say_all(1, (uint8_t)kinds[k]);
+        CHECK(got(1, 1, kinds[k]) == 0 && got(0, 2, kinds[k]) == 0, "a message of kind %u crossed a pair with other mods", kinds[k]);
+    }
+    run(9000);   // (the BUILD messages go on every few seconds: the refusal holds, and is said once)
+    va = view_of(0), vb = view_of(1);
+    CHECK(!strcmp(va.status, want_a) && !strcmp(vb.status, want_b), "the status changed with time: %s | %s", va.status, vb.status);
+    say_all(0, COOP_K_TEST);
+    CHECK(got(1, 1, COOP_K_TEST) == 0, "a message crossed after nine seconds");
+    CHECK(count_of(full_a) == 1 && count_of(full_b) == 1, "the refusal was said %d and %d times, not once each", count_of(full_a), count_of(full_b));
+    puts(seeds ? "PASS mods: two Clawshot seeds: both games refuse the pair, saying who has which seed, and nothing crosses"
+               : "PASS mods: the same seed with other files: both games refuse the pair, saying so, and nothing crosses");
+    room_end();
+}
+
+// A game still hashing its mods says its version and no digest: nothing crosses, nobody is refused or called an older build, and the digest settles it.
+static void mods_pending(int then_same) {
+    const CoopMods a = seed_mods(16, 7), b = then_same ? seed_mods(16, 7) : seed_mods(17, 9), hashing = {0};
+    const CoopMods *const digests[] = {&a, &hashing};
+    mods_room(2, digests);
+    say_all(1, COOP_K_DIGEST), say_all(0, COOP_K_DIGEST);
+    run(15000);   // (three times what a game that sends no number is waited for)
+    CoopView va = view_of(0), vb = view_of(1);
+    CoopPeer *pa = peer(&va, 2), *pb = peer(&vb, 1);
+    CHECK(pa && pa->compat == COOP_COMPAT_PENDING && pa->build_version == 2 && !va.status[0] && pb && pb->compat == COOP_COMPAT_PENDING && !vb.status[0],
+          "a game that is hashing its mods is judged (%d, %d, '%s', '%s')", pa ? pa->compat : -1, pb ? pb->compat : -1, va.status, vb.status);
+    CHECK(!has("refused") && !has("sends no co-op version"), "a game that is hashing its mods was refused: %s", logged);
+    say_all(0, COOP_K_TEST), say_all(1, COOP_K_TEST);
+    CHECK(got(1, 1, COOP_K_TEST) == 0 && got(0, 2, COOP_K_TEST) == 0, "a message crossed while a game was hashing its mods");
+    for (unsigned k = 0; k < KINDS; k++) CHECK(got(1, 1, k) == 0 || k == COOP_K_BUILD, "the game that is hashing was sent a message of kind %u", k);
+    side[1].s->mods = b;   // (its thread has finished: the digest is here)
+    side[1].s->build_at = 0, side[1].s->build_sent = 0;
+    run(1500);
+    va = view_of(0), vb = view_of(1);
+    pa = peer(&va, 2), pb = peer(&vb, 1);
+    if (then_same) {
+        CHECK(pa && pa->compat == COOP_COMPAT_SAME && pb && pb->compat == COOP_COMPAT_SAME && !va.status[0] && !vb.status[0], "the digest that came did not open the pair (%d, %d)", pa ? pa->compat : -1, pb ? pb->compat : -1);
+        say_all(0, COOP_K_TEST), say_all(1, COOP_K_TEST);
+        CHECK(got(1, 1, COOP_K_TEST) == 1 && got(0, 2, COOP_K_TEST) == 1, "messages did not cross once the digest was here");
+        CHECK(!has("other mods"), "a pair with the same mods was refused: %s", logged);
+    } else {
+        CHECK(pa && pa->compat == COOP_COMPAT_MODS && pb && pb->compat == COOP_COMPAT_MODS && !strcmp(va.status, "Bob has \"Clawshot-seed-17\"; you have \"Clawshot-seed-16\"."),
+              "the digest that came did not close the pair (%d, %d, '%s')", pa ? pa->compat : -1, pb ? pb->compat : -1, va.status);
+        say_all(0, COOP_K_TEST), say_all(1, COOP_K_TEST);
+        CHECK(got(1, 1, COOP_K_TEST) == 0 && got(0, 2, COOP_K_TEST) == 0, "a message crossed a pair with other mods");
+    }
+    puts(then_same ? "PASS mods: a game that is hashing its mods is held, never refused, and the same digest opens the pair"
+                   : "PASS mods: a game that is hashing its mods is held, never refused, and another digest refuses the pair");
+    room_end();
+}
+
+// The process's digest (coop_set_mods, from the mods layer) changes while the room is open: the pair follows at once, with a line in the log each way.
+static void mods_follow_process(void) {
+    g_mods = NULL;   // (no mods layer: a game with no mods)
+    const CoopMods b = seed_mods(16, 7);
+    const CoopMods *const digests[] = {NULL, &b};
+    mods_room(2, digests);
+    run(3500);
+    CoopView va = view_of(0), vb = view_of(1);
+    CHECK(!strcmp(va.status, "Bob has \"Clawshot-seed-16\", which you do not have.") && !strcmp(vb.status, "Alice does not have your mod \"Clawshot-seed-16\"."),
+          "a game with no mods and one with a seed: '%s' | '%s'", va.status, vb.status);
+    CHECK(has("member 2 (Bob) has other mods than this game: the pair is refused, nothing crosses it. Bob has \"Clawshot-seed-16\", which you do not have."), "the log lacks the refusal: %s", logged);
+    say_all(1, COOP_K_TEST);
+    CHECK(got(0, 2, COOP_K_TEST) == 0, "a message crossed while the mods differ");
+    coop_set_mods(&b);   // (the first game's mods layer has the seed too now)
+    run(300);   // (BUILD goes at once, not at the next two seconds)
+    va = view_of(0), vb = view_of(1);
+    CHECK(peer(&va, 2)->compat == COOP_COMPAT_SAME && peer(&vb, 1)->compat == COOP_COMPAT_SAME && !va.status[0] && !vb.status[0], "the process's digest did not open the pair (%d, %d)", peer(&va, 2)->compat, peer(&vb, 1)->compat);
+    CHECK(has("member 2 (Bob) has the same mods as this game now: the pair is no longer refused") && has("member 1 (Alice) has the same mods as this game now: the pair is no longer refused"), "the log lacks the end of the refusal: %s", logged);
+    say_all(1, COOP_K_TEST), say_all(0, COOP_K_TEST);
+    CHECK(got(0, 2, COOP_K_TEST) == 1 && got(1, 1, COOP_K_TEST) == 1, "messages did not cross after the mods matched");
+    coop_set_mods_pending();   // (a mods layer that hashes again: this game's mods are not known for a while)
+    run(300);
+    va = view_of(0), vb = view_of(1);
+    CHECK(peer(&va, 2)->compat == COOP_COMPAT_PENDING && peer(&vb, 1)->compat == COOP_COMPAT_PENDING && !va.status[0], "a digest that is pending did not close the pair (%d, %d)", peer(&va, 2)->compat, peer(&vb, 1)->compat);
+    say_all(0, COOP_K_SECTION);
+    CHECK(got(1, 1, COOP_K_SECTION) == 0, "a message crossed while this game's mods were not known");
+    g_mods = NULL;
+    puts("PASS mods: the process's digest, set while the room is open, opens and closes the pair at once, with a line each way");
+    room_end();
+}
+
+// Another co-op version is told as a version (the older words), not as other mods, whatever the mods say.
+static void mods_vs_version(void) {
+    const CoopMods a = seed_mods(16, 7), b = seed_mods(17, 9);
+    plan_mods[0] = &a, plan_mods[1] = &b;
+    const uint16_t v[] = {2, 1};
+    const char *const l[] = {"r19", "r18"};
+    room(2, v, l);
+    run(3500);
+    CoopView va = view_of(0), vb = view_of(1);
+    CHECK(peer(&va, 2)->compat == COOP_COMPAT_OLDER && peer(&vb, 1)->compat == COOP_COMPAT_NEWER &&
+          !strcmp(va.status, "Bob uses an older co-op version (r18).") && !strcmp(vb.status, "Alice uses a newer co-op version (r19)."),
+          "another version with other mods is not said as a version: '%s' | '%s'", va.status, vb.status);
+    CHECK(!has("other mods"), "a version refusal was said as other mods: %s", logged);
+    puts("PASS mods: another co-op version is told as a version, not as other mods");
+    room_end();
+}
+
+// Of three in a room two play with the same seed: they go on; the third is refused by both, with its own seed named.
+static void mods_three(void) {
+    const CoopMods a = seed_mods(16, 7), b = seed_mods(16, 7), c = seed_mods(17, 9);
+    const CoopMods *const digests[] = {&a, &b, &c};
+    mods_room(3, digests);
+    run(4000);
+    CoopView va = view_of(0), vb = view_of(1), vc = view_of(2);
+    CHECK(peer(&va, 2)->compat == COOP_COMPAT_SAME && peer(&va, 3)->compat == COOP_COMPAT_MODS && peer(&vb, 1)->compat == COOP_COMPAT_SAME && peer(&vb, 3)->compat == COOP_COMPAT_MODS &&
+          peer(&vc, 1)->compat == COOP_COMPAT_MODS && peer(&vc, 2)->compat == COOP_COMPAT_MODS, "the verdicts of three: %d %d %d %d", peer(&va, 2)->compat, peer(&va, 3)->compat, peer(&vb, 3)->compat, peer(&vc, 1)->compat);
+    CHECK(!strcmp(va.status, "Cy has \"Clawshot-seed-17\"; you have \"Clawshot-seed-16\".") && !strcmp(vb.status, va.status) &&
+          !strcmp(vc.status, "Alice has \"Clawshot-seed-16\"; you have \"Clawshot-seed-17\"."), "the status names the one that is refused: '%s' | '%s' | '%s'", va.status, vb.status, vc.status);
+    unsigned c_seen[KINDS] = {0};
+    for (unsigned k = 0; k < KINDS; k++) c_seen[k] = got(2, 1, k) + got(2, 2, k);
+    say_all(0, COOP_K_TEST), say_all(1, COOP_K_DIGEST);
+    CHECK(got(1, 1, COOP_K_TEST) == 1 && got(0, 2, COOP_K_DIGEST) == 1, "the two with the same seed did not talk");
+    for (unsigned k = 0; k < KINDS; k++) CHECK(got(2, 1, k) + got(2, 2, k) == c_seen[k], "the third was sent kind %u by a game it is refused by", k);
+    say_all(2, COOP_K_TEST);
+    CHECK(got(0, 3, COOP_K_TEST) == 0 && got(1, 3, COOP_K_TEST) == 0, "a message of the refused member was taken");
+    puts("PASS mods: of three in a room the two with the same seed go on and the third is refused by both, with its seed named");
+    room_end();
+}
+
 int main(void) {
     same_version();
     newer_and_older(1);
@@ -435,6 +648,14 @@ int main(void) {
     nothing_to_judge();
     rejoin();
     three();
+    mods_same();
+    mods_differ(1);
+    mods_differ(0);
+    mods_pending(1);
+    mods_pending(0);
+    mods_follow_process();
+    mods_vs_version();
+    mods_three();
     if (fails) {
         fprintf(stderr, "coop_version: %d checks failed\n", fails);
         return 1;

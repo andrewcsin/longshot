@@ -262,6 +262,43 @@ static void version_notices(void) {
     assert(!coop_chat_snapshot(&s, &feed, 91000, 1) && !s.count);
     puts("PASS chat-version: the version gate's two lines, once a session and verdict, without acceptance, hidden by a scene, Notices Off, gone with the room");
 }
+/* A member that plays with other mods (host/coop.c's gate: COOP_COMPAT_MODS, docs/coop.md "Mods"): the words of the view say who has which, the two lines come
+   with no accepted room, once for a session and the words; other words (the member changed its mods and is still refused) are said again. */
+static void mods_notices(void) {
+    CoopChat s; MkwVkCoopFeed feed;
+    coop_chat_init(&s);
+    memset(&view, 0, sizeof view); memset(&offer, 0, sizeof offer);
+    view.state = COOP_JOINED; view.self = 1; view.session = 101; view.n = 2;
+    strcpy(view.name, "Alice");
+    view.member[0].id = 1; view.member[0].session = 101;
+    view.member[1].id = 2; view.member[1].session = 202; strcpy(view.member[1].name, "Bob");
+    view.member[1].compat = COOP_COMPAT_MODS; view.member[1].build_version = 2; strcpy(view.member[1].build, "r19");
+    strcpy(view.member[1].mods_line1, "Bob has \"Clawshot-seed-17\"; you have \"Clawshot-seed-16\".");
+    strcpy(view.member[1].mods_line2, "Both players need exactly the same mods, files included.");
+    coop_chat_room(&s, &view, &offer, 0, 11000);
+    assert(coop_chat_snapshot(&s, &feed, 11000, 1) && feed.count == 2 && feed.visible && !feed.can_chat && !feed.members);
+    assert(feed.line[1].kind == HOS_COOP_FEED_VERSION && feed.line[1].member == 2 && !strcmp(feed.line[1].text, "Bob has \"Clawshot-seed-17\"; you have \"Clawshot-seed-16\"."));
+    assert(feed.line[0].kind == HOS_COOP_FEED_VERSION && !strcmp(feed.line[0].text, "Both players need exactly the same mods, files included."));
+    /* once: the roster changing meanwhile says nothing more */
+    view.version++; coop_chat_room(&s, &view, &offer, 0, 12000); coop_chat_room(&s, &view, &offer, 0, 13000);
+    assert(coop_chat_snapshot(&s, &feed, 13000, 1) && feed.count == 2);
+    /* the member's mods change and are still not this game's: the new words are said (the old ones are over or not: the newest two come first) */
+    strcpy(view.member[1].mods_line1, "Bob has \"Zeta\", which you do not have.");
+    coop_chat_room(&s, &view, &offer, 0, 14000);
+    assert(coop_chat_snapshot(&s, &feed, 14000, 1) && feed.count == 4 && !strcmp(feed.line[1].text, "Bob has \"Zeta\", which you do not have."));
+    /* the mods match again: nothing is said; then another difference is told again */
+    view.member[1].compat = COOP_COMPAT_SAME; view.member[1].mods_line1[0] = view.member[1].mods_line2[0] = 0;
+    coop_chat_room(&s, &view, &offer, 0, 40000);
+    assert(!coop_chat_snapshot(&s, &feed, 40000, 1));
+    view.member[1].compat = COOP_COMPAT_MODS; strcpy(view.member[1].mods_line1, "Bob does not have your mod \"A\".");
+    coop_chat_room(&s, &view, &offer, 0, 41000);
+    assert(coop_chat_snapshot(&s, &feed, 41000, 1) && feed.count == 2 && !strcmp(feed.line[1].text, "Bob does not have your mod \"A\"."));
+    /* a view that has a refusal and no words made (a view from another build of this code) says the plain ones: never an empty line */
+    view.member[1].mods_line1[0] = view.member[1].mods_line2[0] = 0; view.member[1].session = 303;
+    coop_chat_room(&s, &view, &offer, 0, 60000);
+    assert(coop_chat_snapshot(&s, &feed, 60000, 1) && feed.count == 2 && feed.line[1].text[0] && feed.line[0].text[0]);
+    puts("PASS chat-mods: two lines of who has which mods, once for the words, with no accepted room, again for other words, none when they match");
+}
 static void runtime(void) {
     CoopChat tmp; setup(&tmp); MkwVkCoopFeed feed;
     assert(!hos_coop_feed(&feed));
@@ -307,6 +344,6 @@ static void version_runtime(void) {
     puts("PASS chat-runtime-version: the refused version's two lines reach the renderer's feed with no accepted room, hidden by a scene, gone after their life and with the room");
 }
 int main(void) {
-    text_cases(); wire_cases(); receive_cases(); keep_cases(); history_notices(); version_notices(); runtime(); version_runtime();
+    text_cases(); wire_cases(); receive_cases(); keep_cases(); history_notices(); version_notices(); mods_notices(); runtime(); version_runtime();
     return 0;
 }

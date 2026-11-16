@@ -8,6 +8,8 @@
      and hands the pane to the page (f_802ebd20 on the Items page: the info panel). The pause menu's page, for its tabs.
    - f_802f1380, every menu screen's update (each frame, before its UI controller at +56 runs the buttons' requests):
      the screens are tracked, and the mouse is for the one in front (hos_oot_menu_tick).
+     The update of the HUD screen (vtable 0x84c08300) also runs the game's refresh of the HUD's dungeon map when co-op owes it (a map, compass or boss key
+     the room gave: hos_oot_hud_tick, host/oot_hud_refresh.c), on every platform.
    The focus setter is f_8088ffc0(screen, button, flag), as the game's screens call it (f_80795090): it finds the button's
    entry in the screen's list (+136 the head, +144 the first, +156 the entry's offset from its node; entry+24 the button)
    and hands it to the focus manager (*(screen+32)+96, its vtable +48), when the manager takes the player's input.
@@ -16,6 +18,9 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+/* (host/oot_hud_refresh.c, on every platform) The rest of this file is the mouse's, which is Windows' (host/display.c is the window there, Linux's is SDL's);
+   hos_oot_menu_tick is called on both, and both start with this: the HUD screen's update runs the game's refresh of its dungeon map when co-op owes it. */
+void hos_oot_hud_tick(Ctx *c, uint64_t screen);
 #if defined(_WIN32)
 #include <windows.h>
 #include <ctype.h>
@@ -766,6 +771,7 @@ static Seen *screen_seen(uint64_t screen, int64_t now) {
 
 void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
     if (!screen) return;
+    hos_oot_hud_tick(c, screen);   /* (before the mouse's lock: the game's code runs holding none of it) */
     if (trace < 0) trace = env_on("HOS_MENU_TRACE");
     const int64_t now = hos_now_ns();
     AcquireSRWLockExclusive(&seen_lock);
@@ -827,5 +833,6 @@ void hos_oot_menu_focus(Ctx *c, uint64_t screen, uint64_t pane, uint64_t lr) {
     (void)c, (void)screen, (void)pane, (void)lr;
     hos_input_clear_toggles();
 }
-void hos_oot_menu_tick(Ctx *c, uint64_t screen) { (void)c, (void)screen; }
+/* The tick runs on Linux too, for the HUD's refresh alone: the game's menus' mouse is Windows'. */
+void hos_oot_menu_tick(Ctx *c, uint64_t screen) { hos_oot_hud_tick(c, screen); }
 #endif

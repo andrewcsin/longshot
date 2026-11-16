@@ -24,6 +24,8 @@
      the first-get markers and the heart rewards below. Its register is 1 once the flag differs from its default (some
      start true and count down). Story, world and dungeon flags are one category: the game's flags carry no mark of which
      is which, and their names do not reach the runtime.
+     The three of a dungeon (the struct's members IsGetMap, IsGetCompass, IsGetBossKey) have a mark of their own, GFlag.hud: the HUD's minimap shows one the
+     room set only after the game's own refresh of the HUD screen, which co-op asks for (hud_note, hos_oot_coop_hud_due; host/oot_hud_refresh.c runs it).
    - items: the item counts of the pouch struct (except the lists below), the capacity struct (wallet, bag and quiver
      sizes), the magic meter's size (not set: given by the game's own pickup from Link's update, mend_meter), and the first-get struct's markers; the highest
      count wins.
@@ -114,6 +116,9 @@ enum {
 #define S_FIRST_GET 0xade0ef78u  /* "got it once" markers, one per item */
 #define S_DUNGEON 0xf5a32cdcu    /* one struct per dungeon: map, compass, boss key, small keys */
 #define M_SMALL_KEYS 0x1af87831u
+#define M_GET_MAP 0x58aeb8fbu    /* members of a dungeon's struct the HUD's minimap and Map page show: IsGetMap, IsGetCompass, IsGetBossKey (the hashes of their names) */
+#define M_GET_COMPASS 0xc7692e3fu
+#define M_GET_BOSS_KEY 0x5fb83617u
 #define S_CAPACITY 0xf80f8077u   /* wallet, bomb bag, quiver, seed bag, stick and nut capacities */
 #define F_RUPEES 0xa77921d7u
 #define F_MAGIC_SIZE 0x12d63a97u
@@ -243,6 +248,7 @@ static int in_list(const uint32_t *list, size_t n, uint32_t h) {
 typedef struct {
     uint32_t hash;
     uint8_t is_int, cat, inv;
+    uint8_t hud;            /* a dungeon's map, compass or boss key (Bool): the HUD screen shows what the room set only after the game's refresh of it (hud_note) */
     uint32_t max;           /* the highest register value the room may set: 1 for a Bool, KEY_MAX or INT_MAX_ITEM for an Int */
     int32_t last;           /* the raw value last reported */
     uint64_t addr;          /* the entry */
@@ -265,7 +271,7 @@ static int hset_has(const HSet *s, uint32_t h) {
     return 0;
 }
 /* The struct memberships the classification asks about. */
-typedef struct { HSet first_get, pouch, keys, capacity; } Sets;
+typedef struct { HSet first_get, pouch, keys, capacity, hud; } Sets;
 
 typedef struct { uint32_t hash; int32_t value; uint32_t frame; int done; } TestSet;
 enum { PUB_CONTRIBUTORS = 24 };
@@ -319,6 +325,7 @@ static struct {
     uint64_t event_since;             /* an event is playing: when the present first saw it (ms); what the room has waits until it ends (events_hold) */
     int event_on, event_said, event_released;   /* one is being waited for; its wait was said; the cap passed and the room's values are set while it goes on */
     unsigned event_held;              /* the values the room owes this game, at the last look during the event */
+    uint64_t hud_at;                  /* when the room last gave a dungeon's map, compass or boss key (ms, never 0; 0 none owed): the game's HUD refresh is owed after it (hud_note); atomic */
     uint64_t applied_log_at;
     uint32_t schema;        /* of the table: games merge only with the same */
     int probed;
@@ -423,6 +430,17 @@ static void add_nested(Ctx *c, uint32_t m, uint32_t v, void *u) {
     const uint64_t e = struct_of(c, w->mgr, v);
     if (e) members(c, e, pick, w);
 }
+/* A struct of structs: the Bool flags of the members the HUD's minimap shows (IsGetMap, IsGetCompass, IsGetBossKey) in each. */
+static void pick_hud(Ctx *c, uint32_t m, uint32_t v, void *u) {
+    (void)c;
+    if (m == M_GET_MAP || m == M_GET_COMPASS || m == M_GET_BOSS_KEY) hset_add(((Walk *)u)->set, v);
+}
+static void add_nested_hud(Ctx *c, uint32_t m, uint32_t v, void *u) {
+    (void)m;
+    Walk *w = u;
+    const uint64_t e = struct_of(c, w->mgr, v);
+    if (e) members(c, e, pick_hud, w);
+}
 
 typedef struct { uint64_t mgr; uint32_t member; uint64_t flag; } FindMember;
 static void find_member(Ctx *c, uint32_t m, uint32_t v, void *u) {
@@ -494,8 +512,8 @@ static int build_table(Ctx *c, uint64_t mgr) {
     G.nflags = G.npools = 0;
     memset(G.count, 0, sizeof G.count);
     Sets s;
-    HSet *sets[] = {&s.first_get, &s.pouch, &s.keys, &s.capacity};
-    for (int i = 0; i < 4; i++) sets[i]->cap = 1024, sets[i]->h = calloc(1024, sizeof *sets[i]->h);
+    HSet *sets[] = {&s.first_get, &s.pouch, &s.keys, &s.capacity, &s.hud};
+    for (int i = 0; i < 5; i++) sets[i]->cap = 1024, sets[i]->h = calloc(1024, sizeof *sets[i]->h);
     uint64_t e;
     Walk w = {mgr, &s.first_get, 0};
     if ((e = struct_of(c, mgr, S_FIRST_GET))) members(c, e, add_member, &w);
@@ -505,6 +523,8 @@ static int build_table(Ctx *c, uint64_t mgr) {
     if ((e = struct_of(c, mgr, S_DUNGEON))) members(c, e, add_nested, &w);
     w.set = &s.capacity;
     if ((e = struct_of(c, mgr, S_CAPACITY))) members(c, e, add_member, &w);
+    w.set = &s.hud;
+    if ((e = struct_of(c, mgr, S_DUNGEON))) members(c, e, add_nested_hud, &w);
 
     for (int type = 0; type < 2; type++) {
         const unsigned base = type ? C_INT : C_BOOL, stride = type ? INT_SIZE : BOOL_SIZE;
@@ -524,10 +544,11 @@ static int build_table(Ctx *c, uint64_t mgr) {
             if (!f) break;
             f->hash = h, f->is_int = (uint8_t)type, f->cat = (uint8_t)cl.cat, f->inv = cl.inv, f->addr = a, f->max = cl.max;
             f->cap_addr = cl.cap_member ? member_entry(c, mgr, S_CAPACITY, cl.cap_member) : 0;
+            f->hud = !type && hset_has(&s.hud, h);
             G.count[cl.cat]++;
         }
     }
-    for (int i = 0; i < 4; i++) free(sets[i]->h);
+    for (int i = 0; i < 5; i++) free(sets[i]->h);
     qsort(G.flags, (size_t)G.nflags, sizeof *G.flags, cmp_pool_last);   /* the scan reads flags in slices, the pools every frame */
     for (int i = 0; i < G.nflags; i++) G.npools += coop_cat_is_pool(G.flags[i].cat);
     free(G.by_hash);
@@ -664,6 +685,20 @@ static void mend_note(uint32_t hash, int32_t value) {
             if (G.mend_lift_rank < i + 1) G.mend_lift_rank = i + 1;
         }
     if (hash == F_OCARINA_FAIRY || hash == F_OCARINA_TIME) G.mend_ocarina = MEND_FRAMES;
+}
+
+/* A dungeon's map, compass or boss key the room gave. The minimap and the Map page draw from the HUD screen's own copy of them, which the game reads in
+   only at the screen's init and in its refresh of the screen (f_83404200: it runs after the game's own get scene, on the Map page and at a room load),
+   so a flag set during play reaches none of those and the minimap stays blank until the Map page or a room load. progress_write notes the write
+   (hud_note: when) and the HUD's own update asks hos_oot_coop_hud_due, which owes the game's refresh once, HUD_REFRESH_MS after the last write, while
+   Link is in play and no event plays. host/oot_hud_refresh.c runs it, on the thread that runs the HUD screen's update, on every platform. */
+enum { HUD_REFRESH_MS = 300 };
+
+static void hud_note(void) {
+    const uint64_t now = coop_now_ms();
+    if (!__atomic_exchange_n(&G.hud_at, now ? now : 1, __ATOMIC_ACQ_REL))
+        hos_log("coop: sync: a dungeon map, compass or boss key came from the room: the game's HUD refresh is asked for at the HUD screen's next update, %u ms after the last one",
+                (unsigned)HUD_REFRESH_MS);
 }
 
 static int lift_rank(uint32_t value) {
@@ -1413,6 +1448,17 @@ int hos_oot_coop_playing(void) { return __atomic_load_n(&G.playing, __ATOMIC_ACQ
 int hos_oot_coop_presence_play(void) { return __atomic_load_n(&G.presence_play, __ATOMIC_ACQUIRE); }
 int hos_oot_coop_presence(void) { return __atomic_load_n(&G.presence, __ATOMIC_ACQUIRE); }
 
+/* From the HUD screen's own update (host/oot_hud_refresh.c, on the game's thread that runs it; never waiting): 1 once, when the game's HUD refresh is owed
+   now and the caller makes it. It is owed HUD_REFRESH_MS after the last dungeon map, compass or boss key the room gave (hud_note), waits while the game
+   is not in play (a load, the title screen, a scene change, the pause menu: the play clock stands) or an event plays (a cutscene, a conversation, the
+   game's own get scene; an event manager that does not read counts as one), and is taken only by the call that returns 1: a write that came meanwhile
+   keeps its own wait. */
+int hos_oot_coop_hud_due(Ctx *c) {
+    uint64_t at = __atomic_load_n(&G.hud_at, __ATOMIC_ACQUIRE);
+    if (!at || coop_now_ms() < at + HUD_REFRESH_MS || !__atomic_load_n(&G.playing, __ATOMIC_ACQUIRE) || !events_idle(c)) return 0;
+    return __atomic_compare_exchange_n(&G.hud_at, &at, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
 int hos_oot_coop_presentation(CoopRules *rules, uint32_t *members) {
     if (rules) memset(rules, 0, sizeof *rules);
     if (members) *members = 0;
@@ -1903,6 +1949,7 @@ static int files_commit(int *slot) {
 static void unbind(const char *why) {
     if (!G.bound) return;
     G.bound = 0;
+    __atomic_store_n(&G.hud_at, 0, __ATOMIC_RELEASE);   /* (another save: its HUD reads the flags at its own init) */
     hos_log("coop: sync: %s; nothing is read or written until a save is played", why);
 }
 
@@ -2120,6 +2167,7 @@ static int progress_write(void *game, const void *payload) {
     }
     if (a->pool) coop_sync_pool_wrote(G.eng, f->hash, value);
     if (f->cat == COOP_CAT_ITEMS && f->is_int) mend_note(f->hash, value);
+    if (f->hud) hud_note();
     G.applied[f->cat]++, G.applied_total++;
     if (TRACE_ON) hos_log("coop: sync: applied %s %08x = %d", coop_cat_name(f->cat), f->hash, value);
     return 1;

@@ -68,6 +68,11 @@ void hos_oot_coop_meter_update(Ctx *c);
 extern volatile int hos_oot_coop_ocarina_wanted;
 void hos_oot_coop_ocarina_update(Ctx *c, uint64_t actor);
 
+/* A dungeon's map, compass or boss key the room gave shows on the HUD's minimap only after the game's own refresh of the HUD screen
+   (host/oot_hud_refresh.c runs it, at the HUD screen's own update, on every platform). Asked by that update, on the game thread that runs it, never waiting:
+   1 once, when the refresh is owed now (300 ms after the last such write, while Link is in play and no event plays; the call takes the debt); docs/coop.md. */
+int hos_oot_coop_hud_due(Ctx *c);
+
 /* The other players in the world (host/oot_coop_players.c; docs/coop.md). _start: once, from co-op's start, whether
    co-op is on or not (the Co-op tab may switch it on later): registers the sole body writer on the supported build.
    The accepted signed presence permission gates all map/pose disclosure and native effects; no allocation happens

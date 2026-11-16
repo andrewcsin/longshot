@@ -1228,7 +1228,21 @@ flags, and sets the ones the room has and this game lacks through the game's own
 for the game to take as if the player had done it. Nothing is read or set on the title screen, while a save loads or a
 scene changes, while the game's play clock stands (the pause menu), or before Link stands in the world: what arrives
 meanwhile is set afterwards. A chest another player opened shows open at once (seen for one chest; doors not tried);
-an item shows in the menu the next time it opens. With co-op off the per-frame call reads one value and returns.
+an item shows in the menu the next time it opens, except a dungeon's map, compass and boss key (next paragraph). With co-op off
+the per-frame call reads one value and returns.
+
+**A dungeon's map, compass or boss key from the room is shown by the game's own refresh of the HUD.** The game's minimap and
+Map page draw from the HUD screen's own copy of those three flags, which it reads only when the screen starts and in the
+screen's refresh (the game runs it after its own get scene, on the Map page and at a room load), so a flag set during play
+reached none of them and the minimap stayed blank until one of them came. When the progress writer sets one of the three
+(the members `IsGetMap`, `IsGetCompass` and `IsGetBossKey` of each dungeon's struct) it notes the time; 300 ms after the last
+such set, once, the next update of the HUD screen itself runs the game's refresh of that screen (`f_83404200`):
+`host/oot_hud_refresh.c`, which the menu screens' update hook (`hos_oot_menu_tick`) calls on the game's thread that runs the
+update, on Windows and on Linux alike (the rest of `host/oot_menu.c`, the mouse in the game's menus, is Windows'). The
+refresh is never called on a screen pointer kept from before or from the present's thread, and only for the HUD screen
+(vtable 0x84c08300); it waits while the game is not in play (a load, the title screen, a scene change, the pause menu) or
+an event plays, a set that came meanwhile moves it, and another save loaded drops what was owed. The refresh reads the dungeon
+Link stands in: a map given for another dungeon is seen when Link goes there, as before.
 
 **A cutscene or a conversation in your game holds what the room has.** While an event plays in your game (the game's
 event manager has a current event: a cutscene, a conversation, the text of a picked-up item, a map change's own event; the
@@ -1488,7 +1502,11 @@ the title screen came back: progress is shared once a save is loaded`.
 does (N flags checked)` before anything is shared; `room accepted (...)`, `the save as it was before this room is in
 <folder>`, `took N values from the room (...)` every 5 s while values arrive; `N values from the room were refused`; `the same save
 was loaded again (slot NN, ...)` or `another save was loaded (...): the room's offer is new` at a bind after the first; the three
-`an event is playing` / `the event ended` / `an event has played for 300 s` lines of an event that held values back.
+`an event is playing` / `the event ended` / `an event has played for 300 s` lines of an event that held values back; for a dungeon's map,
+compass or boss key from the room (above), `a dungeon map, compass or boss key came from the room: the game's HUD refresh is asked for at the
+HUD screen's next update, 300 ms after the last one` once for each quiet period and, when the refresh ran, `the game's HUD refresh ran at the
+HUD screen's update: the screen's copy of the map, compass and boss key 0 0 0 -> 1 0 0` (the screen's own copy before and after:
+`0 0 0 -> 0 0 0` when Link does not stand in the dungeon the flag is of).
 
 ### Gameplay ownership
 
@@ -2455,3 +2473,5 @@ from, whether those files are marked, and what was done with it.
   was taken: what says here that a load is the same save (the files the game read and wrote, `host/oot_coop.c`) is ours and rests on other signals than his (his
   module hooks the game's own load nodes). It comes from his project, which is licensed under the GNU General Public License version 3 (its `LICENSE` file) and
   whose other files are marked `SPDX-License-Identifier: GPL-3.0-or-later`, used with his permission.
+
+- **The HUD's refresh of a dungeon's map, compass and boss key** (`host/oot_hud_refresh.c`, `hud_note` and `hos_oot_coop_hud_due` in `host/oot_coop.c`). The cause comes from daurosk's findings in the messages of his commits `a8e4ada7`, `db76b264`, `365ac2a3`, `b5dde10e` and `8139fc1c` and in his `docs/dungeon.md`: the minimap and the Map page draw from the HUD screen's own copy of the three flags, which the game fills only at the screen's init and in its refresh, so a flag written during play stays unseen until the Map page or a room load; and asking the game's refresh once, 300 ms after the last write, at the HUD screen's own next update, is what shows it. His project is licensed under the GNU General Public License version 3 (its `LICENSE` file) and many of its files are marked `SPDX-License-Identifier: GPL-3.0-or-later`. Of the files of that feature, `lichii/hook/coop_map_refresh.h`, `lichii/hook/coop_map_refresh.cpp` and `tests/lichii/map_refresh_test.cpp` are marked so, at `a8e4ada7` and at `db76b264`; `hookshot/patches/0018-coop-map-state.patch`, `lichii/hook/coop_hook.cpp` and `docs/dungeon.md` carry no notice of their own. Nothing of his code was taken: the refresh function was found again in the game's own code (our address `f_83404200`; his offset `0x33e4200` into the main module, plus `0x80020000`), the dungeon's members, the timing, the guards, the Linux path and the tests are ours. Used with his permission.

@@ -5,7 +5,8 @@ translation is; a function found where none was found before moves at most one o
 Two lifts in a row through chunks.write and the lifter's own write(), with made-up functions (TwoLiftTests): with no chunks.txt
 the size rule's boundaries are recorded and saved as a lift without the cuts saves them, the next lift keeps them and does not
 seed the small chunks from the gen folder, and a lift without the cuts after them (SUB_STRIDE 0: the commit reverted) writes the
-chunks a lift without the cuts always wrote (mooki's review of a16d681a).
+chunks a lift without the cuts always wrote (mooki's review of a16d681a). Also from that review: a hot function (A64_HOT_CHUNK) just
+before a cut leaves that cut out and every function still in one file, and more than 1000 chunks stops the lift before chunks.txt.
 
 Nothing here runs a compiler or needs the game.
 
@@ -185,6 +186,41 @@ class TwoLiftTests(unittest.TestCase):
         self.assertGreater(len(firsts), 1, "the cuts made chunks")
         again = self.lift(work, few)
         self.assertEqual(again[2], [], "the next lift does not seed the small chunks into it")
+
+    def test_a_hot_function_just_before_a_cut_leaves_that_cut_out(self):
+        # (A64_HOT_CHUNK: write() moves a hot function to code_hot.c and asks no chunk-end test after it, so a cut whose function
+        # before it is hot is not taken: its chunk runs on into the next, a larger chunk, as a saved boundary there does on main)
+        cut = sorted(chunks.sub_starts(self.ADDRS, 0x400))[3]
+        hot = self.ADDRS[self.ADDRS.index(cut) - 1]
+        listed = self.top / "hot_funcs.txt"
+        listed.write_text("f_%08x\n" % hot)
+        with mock.patch.dict(os.environ, {"A64_HOT_CHUNK": "1", "A64_HOT_FUNCS": str(listed)}):
+            plain = self.lift(self.top / "plain", stride=0)
+            work = self.top / "work"
+            firsts, where, saved = self.lift(work)
+            again = self.lift(work)
+        self.assertEqual(where[hot], ["code_hot.c"], "the hot function in code_hot.c alone")
+        self.assertEqual(sorted(where), self.ADDRS, "every function in a file")
+        self.assertEqual(max(len(v) for v in where.values()), 1, "and in one only")
+        numbered = firsts[:-1]   # (code_hot.c's sorts last)
+        self.assertNotIn(cut, plain[2])
+        self.assertNotIn(cut, numbered, "the cut after the hot function is not taken")
+        self.assertEqual(set(numbered[1:]), (set(plain[2]) | chunks.sub_starts(self.ADDRS, 0x400)) - {cut}, "the others are")
+        self.assertEqual(saved, plain[2], "chunks.txt as a lift without the cuts saves it")
+        self.assertEqual(again[0], firsts, "and the next lift writes the same chunks")
+        self.assertEqual(again[2], saved)
+
+    def test_more_than_a_thousand_chunks_stops_the_lift_before_chunks_txt(self):
+        # (split_big, split_hot and build.py match three-digit chunk names: a code_1000.c would be left out of the build)
+        many = [0x80000010 + 0x40 * i for i in range(1005)]
+        work = self.top / "work"
+        with self.assertRaises(SystemExit) as stop:
+            self.lift(work, many, stride=0x40)   # (a cut at every function: 1005 chunks)
+        self.assertIn("more than 1000 chunks", str(stop.exception))
+        self.assertFalse((work / "image" / chunks.FILE).exists(), "nothing saved")
+        firsts, where, _ = self.lift(work, many, stride=0x400)   # (a stride that fits: the lift goes on in the same folder)
+        self.assertEqual(sorted(where), many)
+        self.assertEqual(max(len(v) for v in where.values()), 1)
 
     def test_the_stride_makes_chunks_of_a_few_mb(self):
         # (~14.8 bytes of C a guest byte, measured on the game's lift: 2-6 MB a chunk, and under a thousand chunks for 88 MB)

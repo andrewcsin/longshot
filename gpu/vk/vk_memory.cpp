@@ -717,8 +717,9 @@ uint64_t pages_collected = 0;
 // waits for the collection. On an Arc B580, in sessions with four area loads (~110,000 collections each): with whole
 // frames the captures waited ~900 times, 0.25 to 0.32 s in all, the longest 1 and 12 ms (at a load); with
 // RX_VK_FRAME_GATE=0 ~34,000 times, ~2.6 s, the longest ~21 ms at each load. Lock order: collect_mu, then cap_ranges_mu
-// (capture_ranges_merged) and the host's map lock (collect_written's ranges, gpu_ptr); capture_scan takes collect_mu
-// holding no other lock
+// (capture_ranges_merged) and the host's map lock (collect_written's ranges, gpu_ptr). capture_scan takes collect_mu under
+// its capture's order lock (submit_order_mu, sync_order_mu with RX_VK_ASYNC=0, or replay_mu from resume_queue),
+// none of which is taken under collect_mu, and takes no lock under it
 std::mutex collect_mu;
 
 void stamp_page(uint64_t p, uint32_t g) {

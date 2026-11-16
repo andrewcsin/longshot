@@ -133,6 +133,8 @@ template <class P, class S> inline void scene_program_translated(const P&, const
 inline bool gi_patch_fragment(std::vector<uint32_t>&) { return false; }
 inline uint32_t refl_patch_fragment(std::vector<uint32_t>&, bool) { return 0; }
 inline uint32_t lamps_patch_fragment(std::vector<uint32_t>&, bool, uint32_t) { return 0; }
+inline bool guides_on() { return false; }   // (ours, not #727's: the guide buffers' patch, vk_rt_guides.cpp: off here too)
+inline uint32_t guides_patch_fragment(std::vector<uint32_t>&, bool, uint32_t, uint32_t) { return 0; }
 namespace recipe {   // (RX_VK_RT_HIT's recipes, vk_rt_recipe.h: off here)
 inline bool wanted() { return false; }
 template <class P, class S> inline void program_translated(const P&, const S&) {}

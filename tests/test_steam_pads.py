@@ -4,11 +4,13 @@ Started from Steam, the game gets an SDL_GAMECONTROLLER_IGNORE_DEVICES list with
 opens only Steam Input's stand-in pad, which has no gyroscope. The header is compiled and checked:
 
 - Valve's entries (0x28de, either case) come out of the list and the others stay, in order, as Steam wrote them;
-- the Steam Deck's built-in controls (0x28de/0x1205, either case) stay in the list, as Steam set them;
+- the Steam Deck's built-in controls (0x28de/0x1205, either case) come out too, so SDL's Steam Deck driver reads the
+  Deck's gyroscope and accelerometer beside Steam Input's pad; with keep_deck (HOS_DECK_GYRO=0) they stay, as Steam
+  set them;
 - a list with no Valve entry, an empty one and none at all come back with nothing taken out;
 - a list SDL reads from a file (@path), and one too long for the buffer, are left as they are (-1, nothing written);
-- a real Valve pad gives its motion only while a Steam stand-in pad is open; a stand-in pad, another maker's pad, or
-  a Valve pad with no stand-in open plays as before.
+- a real Valve pad, the Deck's built-in controls among them, gives its motion only while a Steam stand-in pad is
+  open; a stand-in pad, another maker's pad, or a Valve pad with no stand-in open plays as before.
 
 python -I -B tests/test_steam_pads.py [--cc clang]
 """
@@ -30,29 +32,35 @@ FIXTURE = r'''#include <stdio.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); return 1; } } while (0)
 int main(void) {
     char out[256];
-    /* Steam's list: three Valve entries out, the Steam Deck's and the rest kept in order */
-    CHECK(steam_pads_without_valve("STEAM_LIST", out, sizeof out) == 3);
+    /* Steam's list: all four Valve entries out, the Steam Deck's too, the rest kept in order */
+    CHECK(steam_pads_without_valve("STEAM_LIST", out, sizeof out, 0) == 4);
+    CHECK(!strcmp(out, "0x2dc8/0x6000,0x054c/0x0ce6"));
+    /* the Steam Deck's on its own, either case: out, so its motion sensors are read */
+    CHECK(steam_pads_without_valve("0x28DE/0x1205", out, sizeof out, 0) == 1 && !out[0]);
+    CHECK(steam_pads_without_valve("0x28de/0x1205", out, sizeof out, 0) == 1 && !out[0]);
+    /* keep_deck (HOS_DECK_GYRO=0): the Steam Deck's stays, as Steam set it; the other Valve pads still come out */
+    CHECK(steam_pads_without_valve("STEAM_LIST", out, sizeof out, 1) == 3);
     CHECK(!strcmp(out, "0x28de/0x1205,0x2dc8/0x6000,0x054c/0x0ce6"));
-    /* the Steam Deck's on its own, either case: kept */
-    CHECK(steam_pads_without_valve("0x28DE/0x1205", out, sizeof out) == 0 && !strcmp(out, "0x28DE/0x1205"));
+    CHECK(steam_pads_without_valve("0x28DE/0x1205", out, sizeof out, 1) == 0 && !strcmp(out, "0x28DE/0x1205"));
     /* only Valve's: an empty list */
-    CHECK(steam_pads_without_valve("0x28de/0x1304", out, sizeof out) == 1 && !out[0]);
+    CHECK(steam_pads_without_valve("0x28de/0x1304", out, sizeof out, 0) == 1 && !out[0]);
     /* none of Valve's: the same list back */
-    CHECK(steam_pads_without_valve("0x2dc8/0x6000,0x054c/0x0ce6", out, sizeof out) == 0);
+    CHECK(steam_pads_without_valve("0x2dc8/0x6000,0x054c/0x0ce6", out, sizeof out, 0) == 0);
     CHECK(!strcmp(out, "0x2dc8/0x6000,0x054c/0x0ce6"));
     /* empty and missing */
-    CHECK(steam_pads_without_valve("", out, sizeof out) == 0 && !out[0]);
-    CHECK(steam_pads_without_valve(NULL, out, sizeof out) == 0 && !out[0]);
+    CHECK(steam_pads_without_valve("", out, sizeof out, 0) == 0 && !out[0]);
+    CHECK(steam_pads_without_valve(NULL, out, sizeof out, 0) == 0 && !out[0]);
     /* empty entries and a trailing comma drop out */
-    CHECK(steam_pads_without_valve("0x054c/0x0ce6,,0x28de/0x1304,", out, sizeof out) == 1);
+    CHECK(steam_pads_without_valve("0x054c/0x0ce6,,0x28de/0x1304,", out, sizeof out, 0) == 1);
     CHECK(!strcmp(out, "0x054c/0x0ce6"));
     /* a list from a file stays as it is */
-    CHECK(steam_pads_without_valve(" @/tmp/list.txt", out, sizeof out) == -1 && !out[0]);
+    CHECK(steam_pads_without_valve(" @/tmp/list.txt", out, sizeof out, 0) == -1 && !out[0]);
     /* too long for the buffer: left as it is */
     char small[16];
-    CHECK(steam_pads_without_valve("0x28de/0x1304,0x2dc8/0x6000,0x054c/0x0ce6", small, sizeof small) == -1 && !small[0]);
-    CHECK(steam_pads_without_valve("0x28de/0x1304", small, 0) == -1);
-    /* motion only: a real Valve pad while a stand-in is open */
+    CHECK(steam_pads_without_valve("0x28de/0x1304,0x2dc8/0x6000,0x054c/0x0ce6", small, sizeof small, 0) == -1 && !small[0]);
+    CHECK(steam_pads_without_valve("0x28de/0x1304", small, 0, 0) == -1);
+    /* motion only: a real Valve pad while a stand-in is open (the Steam Deck's built-in controls are one: vendor
+       0x28de, no Steam Input handle; their buttons come through Steam Input's pad as the player's layout maps them) */
     CHECK(steam_pads_motion_only(0x28de, 0, 1) == 1);
     CHECK(steam_pads_motion_only(0x28de, 0, 0) == 0);                     /* no stand-in: plays as before */
     CHECK(steam_pads_motion_only(0x28de, 0xfa9962907718ULL, 1) == 0);    /* the stand-in itself */
@@ -63,7 +71,7 @@ int main(void) {
     CHECK(steam_pads_deck_builtin(0x28de, 0x1002, 0) == 0);                   /* a Steam Controller */
     CHECK(steam_pads_deck_builtin(0x054c, 0x1205, 0) == 0);                   /* another maker's product id */
     CHECK(steam_pads_deck_builtin(0, 0, 0) == 0);                             /* unknown identity */
-    puts("ok: Steam's ignore list without Valve's pads, their motion-only rule, and the Deck's built-in controls");
+    puts("ok: Steam's ignore list without Valve's pads (the Steam Deck's too), their motion-only rule, and the Deck's built-in controls");
     return 0;
 }
 '''.replace("STEAM_LIST", STEAM_LIST)

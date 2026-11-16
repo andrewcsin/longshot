@@ -1,26 +1,37 @@
 """Game-free: the mods' ExeFS patches switched at a start, the game's side (host/mod_switch.c, host/mods.c's switches).
 
-The build translates the code a mod's patches change both ways and writes a table of the switches, their patch files
-and every byte they write (nx2/exefs_switch.py tables: a64_switch.c). At a start the host tells mods.c which patch
-files are behind a switch, sets each switch as its mod is switched, and writes the game's memory to match, before the
-game's code runs. Here: host/mods.c and host/mod_switch.c as they are, the table made by exefs_switch.tables() from a
-made-up plan, made-up mods on disk and 4 KiB of made-up memory that starts as image.bin has it (every switch on).
+The build translates the code a mod's patches change both ways and writes a table of what became of each switch of its
+plan and every byte the switches write (nx2/exefs_switch.py tables: a64_switch.c); which patch file is of which switch
+is in the build's list (exefs_patches.txt, "code+switch<n>"), which every build writes again while the translated game
+may be kept. At a start the host sets each switch as its mod is switched and writes the game's memory to match, before
+the game's code runs. Here: host/mods.c and host/mod_switch.c as they are, the table made by exefs_switch.tables() and
+the list by exefs_patches.write_list() from a made-up plan, made-up mods on disk and 4 KiB of made-up memory that
+starts as image.bin has it (every switch on).
 
-The plan: A (on at the build), B (off at the build: built in too; it writes one of A's bytes, lower in the list), C (on;
-its file is edited after the build), D (two files, one edited after the build), and X, a mod built in as before whose
-patch writes one of A's bytes and wins it. Checks:
+The plan: A (on at the build), B (off at the build: built in too; it writes one of A's bytes, lower in the list, and one
+byte outside the made-up memory), C (on; its file is edited after the build), D (two files, one edited after the
+build), E (off at the build and left out for good by the lift: the cap), G (built in for good as applied, over one of
+B's bytes), S1 (off, two files) and S2 (on) that ship the same file, and X, a mod with no switch whose patch writes one
+of A's bytes and wins it. Checks:
 
-- the first start (A on, B off): hos_patch_on is 1, 0, 0, 0; the memory is the game's bytes with A's and X's, B's
-  left out; C's and D's switches stay off (the code in the game is not these files') and the Mods tab says their
-  files wait for a build; B's lines say neither that its patches stay in the game nor that they wait;
+- the first start: hos_patch_on is 1 for A and S2 alone; the memory is the game's bytes with A's, S2's, G's and X's;
+  E's byte is set back to the game's; C's and D's switches stay off (the code in the game is not these files') and the
+  Mods tab says their files wait for a build; B's lines say neither that its patches stay in the game nor that they
+  wait; S2's one file is its own switch's, not counted for S1's (the review's finding 6); a byte outside the game's
+  memory is left and said;
+- A's file saved again with other bytes, then a build that keeps the translated game (the same table, a new list):
+  A's switch is on (finding 1: with the names and hashes in the table it stayed off for good);
 - B switched on and A off (longshot_mods.txt): the next start has B's bytes and the game's own where A wrote;
 - A's folder renamed: its switch is still its (the file's name and bytes are what the code was made from);
+- S2's folder deleted: its switch is off, its byte the game's, and the log does not say its code stays in the game
+  (finding 7);
 - every byte is what exefs_switch.Sets.byte gives for the state, and bytes no switch writes are never touched.
 
 python -I -B tests/test_mods_switch.py [--cc gcc]
 """
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -81,12 +92,13 @@ int main(void) {
 }
 '''
 
+# (hos_guest_range as host/hos.h has it, over the made-up memory: NULL unless every byte lies in it)
 HOS_H = ("#pragma once\n#include <stddef.h>\n#include <stdint.h>\nvoid hos_log(const char *f, ...);\n"
          "#define HOS_WRITTEN(p, n) ((void)0)\n"
          "extern uint8_t test_mem[%d];\n"
          "static inline void *hos_guest_range(uint64_t a, uint64_t n) {\n"
-         "    return a >= %#xull && n <= %#xull - (a - %#xull) ? (void *)(test_mem + (a - %#xull)) : NULL; }\n"
-         "int hos_regions(uint64_t (*out)[2], int cap);\nint64_t hos_now_ns(void);\n" % (SIZE, BASE, SIZE, BASE, BASE))
+         "    return a >= %#xull && a - %#xull < %#xull && n <= %#xull - (a - %#xull) ? (void *)(test_mem + (a - %#xull)) : NULL; }\n"
+         "int hos_regions(uint64_t (*out)[2], int cap);\nint64_t hos_now_ns(void);\n" % (SIZE, BASE, BASE, SIZE, SIZE, BASE, BASE))
 
 
 def check(cond, what):
@@ -172,6 +184,10 @@ class Start:
         return any(text in line for line in self.log)
 
 
+BUILT = "ExeFS: 1 patch file, built into the game."
+STATE = "on 01-a\noff 02-b\non 03-c\non 04-d\non 05-x\noff 06-e\non 07-g\noff 08-s1\non 09-s2\n"   # (the list's order)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
@@ -184,78 +200,134 @@ def main():
         game = tmp / "game"
         (game / "romfs").mkdir(parents=True)
         m = game / "mods"
-        raw = {name: b"PATCH made up " + name.encode() + b"EOF" for name in ("a", "b", "c", "d1", "d2", "x")}
+        raw = {name: b"PATCH made up " + name.encode() + b"EOF" for name in ("a", "b", "c", "d1", "d2", "x", "e", "g", "same", "more")}
         put(m / "01-a/exefs/a.ips", raw["a"])
         put(m / "02-b/exefs/b.ips", raw["b"])
         put(m / "03-c/exefs/c.pchtxt", raw["c"] + b" edited since the build")
         put(m / "04-d/exefs/d1.ips", raw["d1"])
         put(m / "04-d/exefs/d2.ips", raw["d2"] + b" edited since the build")
         put(m / "05-x/exefs/x.ips", raw["x"])
+        put(m / "06-e/exefs/e.ips", raw["e"])
+        put(m / "07-g/exefs/g.ips", raw["g"])
+        put(m / "08-s1/exefs/same.ips", raw["same"])   # (two mods that ship the same file)
+        put(m / "08-s1/exefs/more.ips", raw["more"])
+        put(m / "09-s2/exefs/same.ips", raw["same"])
 
         def entry(mod, f, key, on, switch, writes):
             return {"mod": mod, "file": f, "hash": "%08x" % ep.fnv32(raw[key]), "kind": "code", "note": "", "on": on,
                     "switch": switch, "writes": [list(w) for w in writes]}
         files = [entry("01-a", "a.ips", "a", True, 0, [(0x10, 0xA1), (0x11, 0xA2), (0x20, 0xA3)]),
-                 entry("02-b", "b.ips", "b", False, 1, [(0x11, 0xB1), (0x30, 0xB2), (0x900, 0xB3)]),   # (0x900: a byte of data)
+                 # (0x900: a byte of data; 0x2000: outside the made-up memory)
+                 entry("02-b", "b.ips", "b", False, 1, [(0x11, 0xB1), (0x30, 0xB2), (0x900, 0xB3), (0x2000, 0xB4)]),
                  entry("03-c", "c.pchtxt", "c", True, 2, [(0x40, 0xC1)]),
                  entry("04-d", "d1.ips", "d1", True, 3, [(0x60, 0xD1)]),
                  entry("04-d", "d2.ips", "d2", True, 3, [(0x61, 0xD2)]),
-                 entry("05-x", "x.ips", "x", True, None, [(0x20, 0xF1), (0x50, 0xF2)])]
+                 entry("05-x", "x.ips", "x", True, None, [(0x20, 0xF1), (0x50, 0xF2)]),
+                 entry("06-e", "e.ips", "e", False, 4, [(0x70, 0xE1)]),
+                 entry("07-g", "g.ips", "g", True, 5, [(0x30, 0x91)]),
+                 entry("08-s1", "more.ips", "more", False, 6, [(0x90, 0x61)]),
+                 entry("08-s1", "same.ips", "same", False, 6, [(0x91, 0x62)]),
+                 entry("09-s2", "same.ips", "same", True, 7, [(0x92, 0x71)])]
         main_ = FakeMain()
         main_.exefs_files = files
-        main_.exefs_game = {0x10: 1, 0x11: 2, 0x20: 3, 0x30: 4, 0x40: 5, 0x50: 6, 0x60: 7, 0x61: 8, 0x900: 9}
+        main_.exefs_game = {0x10: 1, 0x11: 2, 0x20: 3, 0x30: 4, 0x40: 5, 0x50: 6, 0x60: 7, 0x61: 8, 0x70: 10, 0x90: 11, 0x91: 12,
+                            0x92: 13, 0x900: 9, 0x2000: 14}
         sets = sw.Sets(main_)
+        sets.state[4], sets.state[5] = "off", "on"   # (what the lift's cap makes of E and G: left out, built in for good)
         switch = sw.Switch(sets)
         image = dict(main_.exefs_game)   # (image.bin: the game's bytes with every file's, in the list's order)
         for f in files:
             image.update(dict(f["writes"]))
+        del image[0x2000]
         exe = game / ("longshot.exe" if WINDOWS else "longshot")
-        build(a.cc, tmp, exe, sw.tables(switch), image)
-        ep.write_list(files, str(game / "exefs_patches.txt"))   # (the mods that were on, as the build lists them)
-        (game / "longshot_mods.txt").write_text("on 01-a\noff 02-b\n", encoding="utf-8")
+        tables = sw.tables(switch)
+        check("a.ips" not in tables and "01-a" not in tables and files[0]["hash"] not in tables.lower(),
+              "the table names a mod, a file or a hash: the lift's key does not cover them\n" + tables[:400])
+        build(a.cc, tmp, exe, tables, image)
+        ep.write_list(files, str(game / "exefs_patches.txt"))   # (as the build lists them: with each file's switch)
+        (game / "longshot_mods.txt").write_text(STATE, encoding="utf-8")
+        live = {0: 0, 1: 1, 2: 2, 3: 3, 6: 4, 7: 5}   # (the plan's numbers of the live switches -> their bytes)
 
         def want(on):
-            """the memory with these switches on: every place a switch writes by Sets.byte, the others as image.bin"""
-            off = frozenset(k for k in range(len(sets.sets)) if k not in on)
+            """the memory with these switches (plan numbers) on: every place a switch writes by Sets.byte, the others as
+            image.bin"""
+            off = frozenset(k for k in range(len(sets.sets)) if k not in on and sets.state[k] != "on")
             mem = dict(image)
-            mem.update({x - BASE: sets.byte(x, off) for x in sets.at})
+            mem.update({x - BASE: sets.byte(x, off) for x in sets.at if x - BASE < SIZE})
             return mem
 
-        # ---- the first start: A on, B off; C's and D's files are not the ones the code was made from
+        def bytes_on(on):
+            return [int(k in on) for k in sorted(live, key=live.get)]
+
+        # ---- the first start: A and S2 on, B and S1 off, E left out; C's and D's files are not the ones the code was made from
         s = Start(exe, game)
-        check(s.on == [1, 0, 0, 0], "the switches at the first start: %r\n%s" % (s.on, s.out))
-        check(s.mem == want({0}) and s.mem[0x10] == 0xA1 and s.mem[0x11] == 0xA2 and s.mem[0x20] == 0xF1 and s.mem[0x30] == 4
-              and s.mem[0x40] == 5 and s.mem[0x50] == 0xF2 and s.mem[0x60] == 7 and s.mem[0x900] == 9,
-              "the memory at the first start: %r, not %r" % (s.mem, want({0})))
+        check(s.on == bytes_on({0, 7}), "the switches at the first start: %r\n%s" % (s.on, s.out))
+        check(s.mem == want({0, 7}) and s.mem[0x10] == 0xA1 and s.mem[0x11] == 0xA2 and s.mem[0x20] == 0xF1 and s.mem[0x30] == 0x91
+              and s.mem[0x40] == 5 and s.mem[0x50] == 0xF2 and s.mem[0x60] == 7 and s.mem[0x900] == 9 and s.mem[0x70] == 10
+              and s.mem[0x92] == 0x71 and s.mem[0x91] == 12,
+              "the memory at the first start: %r, not %r" % (s.mem, want({0, 7})))
         on, detail, note = s.mods["01-a"]
-        check(on and detail == "ExeFS: 1 patch file, built into the game." and not note, "A's lines: %r %r" % (detail, note))
+        check(on and detail == BUILT and not note, "A's lines: %r %r" % (detail, note))
         on, detail, note = s.mods["02-b"]
-        check(not on and detail == "ExeFS: 1 patch file, built into the game." and not note, "B's lines: %r %r" % (detail, note))
+        check(not on and detail == BUILT and not note, "B's lines: %r %r" % (detail, note))
         on, detail, note = s.mods["03-c"]
         check(on and note.startswith("1 ExeFS patch file is not in the game yet"), "C's lines: %r %r" % (detail, note))
         on, detail, note = s.mods["04-d"]
         check(on and note.startswith("2 ExeFS patch files are not in the game yet"), "D's lines: %r %r" % (detail, note))
         check(s.logged("04-d: 1 of its 2 ExeFS patch files are as built: its patches are off until the game is built again"),
               "the log's line for a switch with an edited file:\n" + s.out)
+        on, detail, note = s.mods["06-e"]
+        check(not on and note == "Its ExeFS patches are not applied while it is off." and "built into the game" not in detail
+              and s.logged("06-e: ExeFS e.ips: left out of the game"), "E, left out for good: %r %r\n%s" % (detail, note, s.out))
+        on, detail, note = s.mods["07-g"]
+        check(on and detail == BUILT and not note, "G, built in for good: %r %r" % (detail, note))
+        # (finding 6: S2's one file is S2's own switch's, though S1 ships a file of the same name and bytes)
+        on, detail, note = s.mods["09-s2"]
+        check(on and detail == BUILT and not note and not s.logged("09-s2: 1 of its"), "S2's lines: %r %r\n%s" % (detail, note, s.out))
+        on, detail, note = s.mods["08-s1"]
+        check(not on and detail == "ExeFS: 2 patch files, built into the game." and not note, "S1's lines: %r %r" % (detail, note))
         check(s.logged("01-a: its ExeFS patches are on at this start") and s.logged("02-b: its ExeFS patches are off at this start")
-              and s.logged("ExeFS patches: 1 of 4 switched mods on") and s.logged("02-b: ExeFS b.ips: built into the game, switched with its mod"),
-              "the log's lines for the switches:\n" + s.out)
+              and s.logged("ExeFS patches: 2 of 6 switched mods on") and s.logged("02-b: ExeFS b.ips: built into the game, switched with its mod")
+              and s.logged("(some lie outside the game's memory: left)"), "the log's lines for the switches:\n" + s.out)
+        check(not s.logged("belong to mods that are off or gone"), "the log says code stays in the game:\n" + s.out)
+
+        # ---- finding 1: A's file saved again (other bytes, the same writes), then a build that keeps the translated game:
+        # the same table, the list written again with the file's new hash
+        put(m / "01-a/exefs/a.ips", raw["a"] + b" saved again")
+        s = Start(exe, game)
+        check(s.on == bytes_on({7}) and s.mods["01-a"][2].startswith("1 ExeFS patch file is not in the game yet"),
+              "A's file saved again, before a build: %r %r" % (s.on, s.mods["01-a"]))
+        files[0]["hash"] = "%08x" % ep.fnv32(raw["a"] + b" saved again")
+        ep.write_list(files, str(game / "exefs_patches.txt"))
+        s = Start(exe, game)
+        check(s.on == bytes_on({0, 7}) and s.mem == want({0, 7}) and s.mods["01-a"] == (True, BUILT, ""),
+              "A's file saved again and the game built again with the translation kept: its switch is %r, its lines %r"
+              % (s.on, s.mods["01-a"]))
 
         # ---- B switched on, A off: the next start, no build
-        (game / "longshot_mods.txt").write_text("off 01-a\non 02-b\n", encoding="utf-8")
+        (game / "longshot_mods.txt").write_text(STATE.replace("on 01-a", "off 01-a").replace("off 02-b", "on 02-b"), encoding="utf-8")
         s = Start(exe, game)
-        check(s.on == [0, 1, 0, 0] and s.mem == want({1}) and s.mem[0x10] == 1 and s.mem[0x11] == 0xB1 and s.mem[0x20] == 0xF1
-              and s.mem[0x30] == 0xB2 and s.mem[0x900] == 0xB3, "B on and A off: %r %r, not %r" % (s.on, s.mem, want({1})))
+        check(s.on == bytes_on({1, 7}) and s.mem == want({1, 7}) and s.mem[0x10] == 1 and s.mem[0x11] == 0xB1 and s.mem[0x20] == 0xF1
+              and s.mem[0x30] == 0x91 and s.mem[0x900] == 0xB3, "B on and A off: %r %r, not %r" % (s.on, s.mem, want({1, 7})))
         check(not s.mods["01-a"][2] and not s.mods["02-b"][2], "B on and A off: the notes: %r %r" % (s.mods["01-a"], s.mods["02-b"]))
 
-        # ---- both on (B is lower in the list: its byte at 0x11); A's folder renamed
-        (m / "01-a").rename(m / "09-renamed")
-        (game / "longshot_mods.txt").write_text("on 02-b\n", encoding="utf-8")
+        # ---- both on (B is lower in the build's list: its byte at 0x11); A's folder renamed
+        (m / "01-a").rename(m / "10-renamed")
+        (game / "longshot_mods.txt").write_text(STATE.replace("on 01-a\n", "").replace("off 02-b", "on 02-b"), encoding="utf-8")
         s = Start(exe, game)
-        check(s.on == [1, 1, 0, 0] and s.mem == want({0, 1}) and s.mem[0x11] == 0xB1 and s.mem[0x10] == 0xA1,
-              "A renamed, and B: %r %r, not %r" % (s.on, s.mem, want({0, 1})))
-    print("PASS: the switches at a start: set as the mods are switched (a mod off at the build too, a renamed one), the memory "
-          "written to match in the list's order, a switch off while its files are not the build's")
+        check(s.on == bytes_on({0, 1, 7}) and s.mem == want({0, 1, 7}) and s.mem[0x11] == 0xB1 and s.mem[0x10] == 0xA1,
+              "A renamed, and B: %r %r, not %r" % (s.on, s.mem, want({0, 1, 7})))
+        check(s.logged("10-renamed: its ExeFS patches are on at this start"), "the log's name for a renamed mod:\n" + s.out)
+
+        # ---- finding 7: S2's folder deleted: its switch off, its byte the game's, and nothing "stays in the game"
+        shutil.rmtree(m / "09-s2")
+        s = Start(exe, game)
+        check(s.on == bytes_on({0, 1}) and s.mem == want({0, 1}) and s.mem[0x92] == 13, "S2 deleted: %r %r" % (s.on, s.mem))
+        check(not s.logged("belong to mods that are off or gone") and s.logged("a mod the game was built with is not in the mods folder"),
+              "S2 deleted: the log:\n" + s.out)
+    print("PASS: the switches at a start: set as the mods are switched (off at the build, renamed, saved again and listed by a "
+          "later build, the same file in two mods, deleted), the memory written to match in the list's order, a switch off "
+          "while its files are not the build's, a left-out mod's bytes set back")
 
 
 if __name__ == "__main__":

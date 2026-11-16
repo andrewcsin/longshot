@@ -651,25 +651,55 @@ static uint64_t state_key(void) {
     return h;
 }
 
-/* ---- (longshot) the patch files the game switches at a start, without a build: the build translated the code they change
-   both ways (nx2/exefs_switch.py), also for a mod that was off. mod_switch.c tells them before hos_mods_init: the switch of
-   each file, the hash of its bytes and its name, as the build saw them. A switch is on when a mod that is on has every file
-   of it, as built (under any folder name: the file's name and bytes are what the code was made from) */
-enum { SWITCH_MAX = 64 };
-static const uint8_t *switch_set;
-static const uint32_t *switch_hash;
-static const char *const *switch_name;
-static int switch_files, switch_sets;
+/* ---- (longshot) the mods' patches the game switches at a start, without a build: the build translated the code they change
+   both ways (nx2/exefs_switch.py), also for a mod that was off. Which file is of which switch is in the build's list, which
+   every build writes again: a line's kind is "code+switch<n>" (or data), n the switch's number in the build's plan, and a mod
+   that was off is listed when it is a switch. What the translated game made of each number is told by mod_switch.c before
+   hos_mods_init: its byte of hos_patch_on[], or built in for good, or left out (where too many switches met in one
+   function). A switch is on when a mod that is on has every file the list gives that switch under the mod's name, as built */
+enum { SWITCH_MAX = 64, PLAN_BUILT_IN = 0xFE, PLAN_LEFT_OUT = 0xFD };
+static const uint8_t *switch_plan;        /* by plan number: the switch's byte, PLAN_BUILT_IN or PLAN_LEFT_OUT */
+static int switch_plans, switch_sets;
 static uint8_t switch_on[SWITCH_MAX];
-void hos_mods_switches(int sets, int files, const uint8_t *set, const uint32_t *hash, const char *const *name) {
-    switch_sets = sets < SWITCH_MAX ? sets : SWITCH_MAX, switch_files = files;
-    switch_set = set, switch_hash = hash, switch_name = name;
+static char switch_mod[SWITCH_MAX][96];   /* the mod that has the switch (the log's name for it) */
+void hos_mods_switches(int sets, int plans, const uint8_t *plan) {
+    switch_sets = sets < SWITCH_MAX ? sets : SWITCH_MAX, switch_plans = plans, switch_plan = plan;
 }
 int hos_mods_switch_on(int set) { return set >= 0 && set < switch_sets && switch_on[set]; }
-static int switch_of(const char *file, uint32_t hash) {
-    for (int i = 0; i < switch_files; i++)
-        if (switch_hash[i] == hash && switch_set[i] < switch_sets && !strcmp(switch_name[i], file)) return switch_set[i];
-    return -1;
+const char *hos_mods_switch_mod(int set) { return set >= 0 && set < switch_sets ? switch_mod[set] : ""; }
+/* the plan number in a list line's kind ("code+switch3\t<note>"), -1 none */
+static int line_plan(const char *kind) {
+    const char *end = kind + strcspn(kind, "\t\r\n"), *at = strstr(kind, "+switch");
+    return at && at < end ? atoi(at + 7) : -1;
+}
+/* what the game made of a plan number: its switch's byte (0 on), -1 no switch (none, or built in for good), -2 left out */
+static int plan_switch(int plan) {
+    if (plan < 0 || plan >= switch_plans) return -1;
+    const int s = switch_plan[plan];
+    return s < switch_sets ? s : s == PLAN_LEFT_OUT ? -2 : -1;
+}
+/* the kind of a list line (after its third tab), NULL when the line has none */
+static const char *line_kind(const char *line) {
+    const char *end = line + strcspn(line, "\n"), *kind = line;
+    for (int t = 0; t < 3; t++) {
+        kind = memchr(kind, '\t', (size_t)(end - kind));
+        if (!kind) return NULL;
+        kind++;
+    }
+    return kind;
+}
+/* how many files the list gives this plan number under this mod's name */
+static int plan_files(const char *built, const char *mod, size_t modlen, int plan) {
+    int n = 0;
+    for (const char *line = built; line && *line;) {
+        const char *end = strchr(line, '\n');
+        if (line[0] != '#' && !strncmp(line, mod, modlen) && line[modlen] == '\t') {
+            const char *kind = line_kind(line);
+            n += kind && line_plan(kind) == plan;
+        }
+        line = end ? end + 1 : NULL;
+    }
+    return n;
 }
 
 /* ---- ExeFS patches: what the build applied (exefs_patches.txt, nx2/exefs_patches.py) against the files there now */
@@ -696,6 +726,35 @@ static int ends_ci(const char *s, const char *tail) {
     return n >= t && !_stricmp(s + n - t, tail);
 }
 
+/* the list's line that begins with want ("<mod>\t<file>\t<hash>\t"), NULL none */
+static const char *list_line(const char *built, const char *want) {
+    const char *line = built ? strstr(built, want) : NULL;
+    while (line && line != built && line[-1] != '\n') line = strstr(line + 1, want);
+    return line;
+}
+
+static int mod_named(const char *name, size_t len) {
+    for (int i = 0; i < nmods; i++)
+        if (strlen(mods[i].name) == len && !strncmp(mods[i].name, name, len)) return 1;
+    return 0;
+}
+
+/* (longshot) a switched file's line under the name of a mod that is no longer there: its folder was renamed since the build,
+   and the file's name and bytes are the ones the code was made from. NULL none; *kind the line's kind, *modlen its name's length */
+static const char *renamed_line(const char *built, const char *file, uint32_t hash, const char **kind, size_t *modlen) {
+    char want[MAX_PATH + 32];
+    snprintf(want, sizeof want, "\t%s\t%08x\t", file, hash);
+    for (const char *at = strstr(built, want); at; at = strstr(at + 1, want)) {
+        const char *start = at;
+        while (start > built && start[-1] != '\n') start--;
+        if (*start == '#' || memchr(start, '\t', (size_t)(at - start))) continue;
+        if (plan_switch(line_plan(at + strlen(want))) < 0 || mod_named(start, (size_t)(at - start))) continue;
+        *kind = at + strlen(want), *modlen = (size_t)(at - start);
+        return start;
+    }
+    return NULL;
+}
+
 /* each ExeFS patch file of each mod against the build's list: applied (code, data), another game version's, unusable, or
    waiting for the next build; and the files the build applied that are no longer there as they were */
 static void exefs_status(const char *game_dir) {
@@ -711,7 +770,9 @@ static void exefs_status(const char *game_dir) {
         WIN32_FIND_DATAA fd;
         HANDLE f = FindFirstFileA(pat, &fd);
         if (f == INVALID_HANDLE_VALUE) continue;
-        uint8_t have[SWITCH_MAX] = {0};   /* (its files of each switch) */
+        int plan = -1, have = 0;   /* (its switch in the build's plan, and its files of that switch that are as built) */
+        const char *owner = m->name;   /* (the name the list has it under) */
+        size_t owner_len = strlen(m->name);
         do {
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !(ends_ci(fd.cFileName, ".ips") || ends_ci(fd.cFileName, ".pchtxt")))
                 continue;
@@ -723,18 +784,20 @@ static void exefs_status(const char *game_dir) {
             if (!ok) continue;
             m->exefs_files++;
             snprintf(want, sizeof want, "%s\t%s\t%08x\t", m->name, fd.cFileName, h);
-            const char *line = built ? strstr(built, want) : NULL;
-            while (line && line != built && line[-1] != '\n') line = strstr(line + 1, want);
+            const char *line = list_line(built, want);
             const char *kind = line ? line + strlen(want) : "";
-            const int sw = switch_of(fd.cFileName, h);   /* (in the game behind a switch: also when its mod was off at the build) */
-            if (sw >= 0) have[sw]++;
-            if (!line && sw >= 0) {
-                m->exefs_built++;
-            } else if (!line) {
+            if (!line && built) {
+                size_t n;
+                const char *k, *other = renamed_line(built, fd.cFileName, h, &k, &n);
+                if (other) line = other, kind = k, owner = other, owner_len = n;
+            }
+            const int p = line ? line_plan(kind) : -1, sw = plan_switch(p);
+            if (sw != -1 && (plan < 0 || plan == p)) plan = p, have++;
+            if (!line) {
                 m->exefs_waiting++;
             } else if (!strncmp(kind, "code", 4) || !strncmp(kind, "data", 4)) {
                 m->exefs_built++;
-                if (!m->enabled && sw < 0) stale++;
+                if (!m->enabled && sw == -1) stale++;
                 kind_note(kind, m->exefs_said, sizeof m->exefs_said);
             } else if (!strncmp(kind, "other", 5)) {
                 m->exefs_other++;
@@ -745,38 +808,38 @@ static void exefs_status(const char *game_dir) {
                 kind_note(kind, m->exefs_note, sizeof m->exefs_note);
             }
             hos_log("mods: %s: ExeFS %s: %s", m->name, fd.cFileName, sw >= 0 ? "built into the game, switched with its mod"
+                    : sw == -2 ? "left out of the game: its mod was off when the game was built"
                     : !line ? m->enabled ? "not in the game yet: it is applied when the game is built again" : "not applied: its mod is off"
                     : !strncmp(kind, "code", 4) || !strncmp(kind, "data", 4) ? "built into the game"
                     : !strncmp(kind, "other", 5) ? "for another game version: not used"
                     : !strncmp(kind, "empty", 5) ? "changes nothing in this version" : "cannot be applied");
         } while (FindNextFileA(f, &fd));
         FindClose(f);
-        for (int s = 0; s < switch_sets; s++) {   /* (a switch: on with a mod that is on and has all its files, as built) */
-            if (!have[s]) continue;
-            int need = 0;
-            for (int k = 0; k < switch_files; k++) need += switch_set[k] == s;
-            if (have[s] == need) {
-                m->exefs_switched += have[s];
-                if (m->enabled) switch_on[s] = 1;
-            } else {   /* (a file of it edited or gone since the build: the code in the game is not this mod's as it is now) */
-                m->exefs_built -= have[s], m->exefs_waiting += have[s];
-                hos_log("mods: %s: %d of its %d ExeFS patch files are as built: its patches are off until the game is built again",
-                        m->name, have[s], need);
+        if (plan >= 0) {   /* (its switch: on with it when it has every file of the switch as built) */
+            const int sw = plan_switch(plan), need = plan_files(built, owner, owner_len, plan);
+            if (sw >= 0 && have == need) {
+                m->exefs_switched += have;
+                if (m->enabled || !switch_mod[sw][0]) snprintf(switch_mod[sw], sizeof switch_mod[sw], "%s", m->name);
+                if (m->enabled) switch_on[sw] = 1;
+            } else {   /* (a file of it edited or gone since the build, or the mod left out: its code is not in the game as it is now) */
+                m->exefs_built -= have, m->exefs_waiting += have;
+                if (sw >= 0)
+                    hos_log("mods: %s: %d of its %d ExeFS patch files are as built: its patches are off until the game is built again",
+                            m->name, have, need);
             }
         }
     }
-    if (built) {   /* (applied files whose mod is gone or off: their code stays in the game until it is built again) */
+    if (built) {   /* (applied files whose mod is gone or off: their code stays in the game until it is built again. Not a
+                      switched file's: its mod gone, its switch is off and its bytes are the game's again) */
         for (const char *line = built; *line;) {
             const char *end = strchr(line, '\n');
             const size_t len = end ? (size_t)(end - line) : strlen(line);
             const char *tab = memchr(line, '\t', len);
             if (tab && line[0] != '#') {
-                const char *kind = line;
-                for (int t = 0; t < 3 && kind; t++) kind = memchr(kind, '\t', len - (size_t)(kind - line)), kind = kind ? kind + 1 : NULL;
-                int found = 0;
-                for (int i = 0; i < nmods && !found; i++)
-                    found = strlen(mods[i].name) == (size_t)(tab - line) && !strncmp(mods[i].name, line, (size_t)(tab - line));
-                if (!found && kind && (!strncmp(kind, "code", 4) || !strncmp(kind, "data", 4))) stale++;
+                const char *kind = line_kind(line);
+                if (kind && (!strncmp(kind, "code", 4) || !strncmp(kind, "data", 4)) && plan_switch(line_plan(kind)) == -1 &&
+                    !mod_named(line, (size_t)(tab - line)))
+                    stale++;
             }
             line = end ? end + 1 : line + len;
         }

@@ -11,31 +11,42 @@ both ways, and the game picks one at its start (host/mod_switch.c):
   that touch it, over main as that state has it (View), with the same entries. Where a walk meets words of a further
   switch, that switch is one of the function's too.
 - The function as the lift wrote it (every switch on) gets one line at its top: when its switches are not all on, it
-  tail calls the version for their state (dispatch). Those versions are in a64_switch.c (write), each under its
+  tail calls the version for their state (line). Those versions are in a64_switch.c (write), each under its
   function's own name, which a #define around it changes to f_<addr>__s<state>: so the game's own edits of the lifted
   C (nx2/oot_patches.py, which find a function by its head, and the page marks) are made in them as in the function
-  itself (nx2/chunks.py edit_c). Every other function is written once, as before.
+  itself, each version by itself (edit). The line goes in after those edits (nx2/chunks.py edit_c: add_lines), so they
+  see the function as the lift wrote it. Every other function is written once, as before.
 - A code cave needs no rule: it is part of the versions that reach it, or a function of its own that only they call.
-- A switch that writes data may change a jump table the lift read (a `switch` whose targets come from a table in
-  .rodata): each indirect jump's table is read again with that switch off, and where its targets differ the jump's
-  function is one of the switch's (table_touch).
+- A switch may change a jump table the lift read (a `switch` whose targets come from a table in .rodata, found
+  through the code before the jump): each indirect jump's table is read again with the switches off, and where its
+  targets differ the jump's function is one of the switch's (table_touch).
+- The lift takes its entries from main with every switch on. The calls of the game's own words, and of each switched
+  mod's own, at every place such a mod writes are entries too (entries, and plain_image for the addresses ADR forms),
+  so a function only the unpatched code calls is one in every state. Where a version would still stop at code that is
+  no function, its switches are built in for good (analyse).
 - The game's memory: a64_switch.c also has, for every byte a switch writes, the game's own byte and each mod's, in the
   list's order; the host writes the bytes of the mods that are on into the loaded image before the game's code runs
   (code can read its own bytes: tables in a cave, literal loads). image.bin holds them as with every switch on.
+- Nothing the lift writes names a mod or a file: a64_switch.c has numbers and bytes, exactly what the lift's key is
+  made of (exefs_patches.bytes_key), so a kept translation is right for any files that write the same bytes in the
+  same order. Which file is of which switch is in exefs_patches.txt (write_list: "code+switch<n>"), written by every
+  build, and a64_switch.c says what became of each number of the plan (its byte, built in for good, left out).
 
 What is not switched, and built in as before (on: applied; off: left out):
 - a mod that changes a place where Longshot itself hooks the game's code (exefs_patches.port_sites): the hook is found
   by its instruction, so it would be missing from the version without the mod;
 - past MAX_SETS mods with code; and with LONGSHOT_PATCH_SWITCH=0 every mod (=on: only the mods that are on at the build
   are switches, so no code of a mod that is off is in the game);
+- two switched mods whose hooks' ways back (exefs_patches.make_returns) depend on the other being there (entangled);
 - where more than CAP switches touch one function (a version for each of their states: 2 to the power of their number),
-  the ones lowest in the list are built in for good (demote): the lift decides that, after the plan.
+  the ones lowest in the list are built in for good: the lift decides that, after the plan (analyse).
 
 LONGSHOT_PATCH_SWITCH is not in the lift's key by its name: what it changes is in the files' list, which is.
 """
 import collections
 import copy
 import os
+import re
 import struct
 
 FILE = "a64_switch.c"   # (in the gen folder; not code_*.c: its functions are second versions, counted nowhere)
@@ -43,6 +54,7 @@ FLAG = "hos_patch_on"
 CAP = 2                 # (switches a function: 4 versions)
 MAX_SETS = 64
 GAME, ALWAYS = 0xFF, 0xFE   # (hos_patch_write_set: the game's own byte; a byte of a mod built in for good)
+BUILT_IN, LEFT_OUT = 0xFE, 0xFD   # (hos_patch_plan: a switch of the plan built in for good, as applied or as left out)
 ENV = "LONGSHOT_PATCH_SWITCH"
 
 
@@ -54,11 +66,13 @@ def mode():
 
 # ---- the plan (nx2/exefs_patches.py collect: before the lift, from the files alone)
 
-def plan(main, files, sites, log=print):
+def plan(main, files, sites, log=print, barred=None):
     """Gives each mod with code its switch: f["switch"] = its number for each of its code and data files, None for the
     files of a mod that is not switched. A file of a mod that is off and not switched is left out as before (kind "off",
     no writes). files: collect's, every file classified whether its mod is on or off; sites: [(main offset, length)] of
-    the places Longshot hooks. Returns the mods switched, in the list's order"""
+    the places Longshot hooks; barred: {mod: why it is no switch} (entangled). Returns the mods switched, in the list's
+    order"""
+    barred = barred or {}
     how = mode()
     mods = collections.OrderedDict()
     for f in files:
@@ -75,6 +89,8 @@ def plan(main, files, sites, log=print):
                 why = "%s=%s" % (ENV, os.environ.get(ENV))
             elif hooked:
                 why = "it changes main+%X, where Longshot hooks the game's code" % hooked[0]
+            elif mod in barred:
+                why = barred[mod]
             elif len(switched) >= MAX_SETS:
                 why = "more than %d mods with code" % MAX_SETS
             if not why:
@@ -93,7 +109,81 @@ def plan(main, files, sites, log=print):
     return switched
 
 
+def entangled(main, files):
+    """{mod: why} for the switched mods whose patches the build's whole-list step would write differently with another
+    switched mod there or not. That step is make_returns (nx2/exefs_patches.py): a hook entered with BL that goes back
+    with B has the B written as RET, when the image with every file applied shows the routine is entered from that call
+    alone and is all the patches' own. A mod that is off is in that image now, so its bytes could decide whether a mod
+    that is on gets its RET, and the other way round: the game would then run a mod's hook as it was made for another
+    state. Such mods are no switches: built in or left out as they are at the build, where the step sees exactly what
+    the game has. files: collect's after plan and overlaps (not changed here)"""
+    import exefs_patches
+    quiet = lambda *_: None
+    mods = []
+    for f in files:
+        if f.get("switch") is not None and f["mod"] not in mods:
+            mods.append(f["mod"])
+    if len(mods) < 2:
+        return {}
+
+    def made(without=None):
+        part = copy.deepcopy([f for f in files if f["mod"] != without])
+        exefs_patches.make_returns(main, part, log=quiet)
+        return {(f["mod"], f["file"]): f["writes"] for f in part if f.get("switch") is not None}
+    full = made()
+    out = {}
+    for other in mods:
+        alone = made(other)
+        for (mod, _file), writes in alone.items():
+            if writes != full[(mod, _file)]:
+                out.setdefault(mod, "its hook goes back another way when %s is in the game" % other)
+                out.setdefault(other, "the hook of %s goes back another way when it is in the game" % mod)
+    return out
+
+
 # ---- the lift's side
+
+def entries(img):
+    """(nx2/image.py, after the image has found its entries, which it takes from main with every switch on) The calls
+    of the other states: at every place a switched mod writes, the BL targets of the game's own words and of each such
+    mod's own words are entries too. A function the game calls from one place only, with no unwind entry of its own, is
+    an entry only through that call; a mod that replaces the call took it away, and the version of the caller with the
+    mod off would call code the lift has no function for (a trap). Returns how many it added"""
+    main = next((m for m in getattr(img, "modules", []) if m.name == "main"), None)
+    files = [f for f in getattr(main, "exefs_files", None) or [] if f["kind"] in ("code", "data") and f.get("switch") is not None]
+    if not files:
+        return 0
+    game = main.exefs_game
+    code_end = main.segments[1][0]
+    new = set()
+    for f in files:
+        own = dict(map(tuple, f["writes"]))
+        for off in {o & ~3 for o in own if o < code_end}:
+            for over in ({}, own):
+                w = struct.unpack("<I", bytes(over.get(o, game.get(o, main.image[o])) for o in range(off, off + 4)))[0]
+                if (w & 0xFC000000) == 0x94000000:
+                    t = main.base + off + 4 * ((w & 0x3FFFFFF) - (1 << 26) if w & (1 << 25) else w & 0x3FFFFFF)
+                    if img.in_code(t):
+                        new.add(t)
+    new -= img.entries
+    img.entries |= new
+    return len(new)
+
+
+def plain_image(img, data, base):
+    """(nx2/lift.py) image.bin's bytes (data, from address base) with every switched mod's bytes taken back: what the
+    lift looks through for the code addresses the game's own words form with ADR, as it does through image.bin (with
+    every switch on) for nx2/adr_entries.py. None when no mod is switched"""
+    main = next((m for m in getattr(img, "modules", []) if m.name == "main"), None)
+    files = [f for f in getattr(main, "exefs_files", None) or [] if f["kind"] in ("code", "data") and f.get("switch") is not None]
+    if not files:
+        return None
+    out = bytearray(data)
+    for f in files:
+        for o, _ in f["writes"]:
+            out[main.base + o - base] = main.exefs_game[o]
+    return bytes(out)
+
 
 class Sets:
     """What the lift's main carries of the plan (exefs_patches.apply): the switches, and every byte written where a
@@ -217,73 +307,133 @@ def _viewer(L, img, sets, off, cache):
     return cache[off]
 
 
-def _rewalk(L, img, sets, k, log):
-    """A switch that is off was built in for good as left out (demote): the functions the lift walked over its words
-    are walked again without it, and written that way"""
+def _walk(X, e):
+    """X's f_<e> walked over X's image, and the tables of its indirect jumps as X's image gives them: a jump that X's
+    code no longer resolves has no table (X.jt began as the lift's, and a walk only adds to it: the lift's targets, of
+    the code with every switch on, would stay in this version's `switch`)"""
     import a64_lift
-    words = {a & ~3 for a in sets.of[k] if a < sets.code_end}
-    view = View(img, sets, sets.left_out())
-    if any(a >= sets.code_end for a in sets.of[k]):   # (and the jumps whose tables are in data it wrote: table_touch)
-        X = _viewer(L, img, sets, sets.left_out(), {})
-        for pc, targets in list(L.jt.items()):
-            kind = a64_lift.classify(L.img.word(pc), pc)
-            if kind[0] == "br" and tuple(X.jump_table(pc, kind[1]) or ()) != tuple(targets):
-                words.add(pc)
+    X.funcs[e] = X.walk(e)
+    for pc, (kind, _w) in X.funcs[e][0].items():
+        if kind[0] == "br":
+            targets = X.jump_table(pc, kind[1])
+            if targets:
+                X.jt[pc] = targets
+            else:
+                X.jt.pop(pc, None)
+    return X.funcs[e]
+
+
+def _strays(X, e):
+    """The transfers of X's f_<e> that the lift writes as a trap: a call of code that is no function, a branch out of
+    the function to code that is none"""
+    body = X.funcs[e][0]
+    out = set()
+    for pc, (k, _w) in body.items():
+        if k[0] == "bl" and X.callee(k[1]) not in X.entries:
+            out.add(pc)
+        elif k[0] in ("b", "bcond", "cbz", "tbz") and k[1] not in body and k[1] not in X.entries:
+            out.add(pc)
+    return out
+
+
+def _owners(L, pc, but=None):
+    """Whether a function other than `but` holds the instruction at pc in its body (an indirect jump in a tail several
+    functions share)"""
+    return any(pc in body for e, (body, _) in L.funcs.items() if e != but)
+
+
+def _rewalk(L, img, sets, ks, log):
+    """Switches that are off were built in for good as left out (demote): the functions the lift walked over their words
+    are walked again without them, and written that way. A jump table is the lift's until the walk without the mod
+    reads it again: one in a tail another function shares, which this walk no longer reaches, is read again from the
+    image without the mod and kept as it was when that gives nothing"""
+    import a64_lift
+    left = sets.left_out()
+    view = View(img, sets, left)
+    words = {a & ~3 for k in ks for a in sets.of[k] if a < sets.code_end}
+    X = _viewer(L, img, sets, left, {})
+    for pc, targets in list(L.jt.items()):   # (and the jumps whose tables are in bytes they wrote: table_touch)
+        kind = a64_lift.classify(L.img.word(pc), pc)
+        if kind[0] == "br" and tuple(X.jump_table(pc, kind[1]) or ()) != tuple(targets):
+            words.add(pc)
     n = 0
-    for e in sorted(e for e, (body, _) in L.funcs.items() if e not in L.hooks and not words.isdisjoint(body)):
-        for pc, (kind, _w) in L.funcs[e][0].items():
-            if kind[0] == "br":
-                L.jt.pop(pc, None)
-        if not view.in_code(e):
-            continue
-        real, L.img = L.img, view
-        L.__dict__.pop("_preds", None)
-        try:
+    real = L.img
+    L.img = view
+    L.__dict__.pop("_preds", None)
+    try:
+        for e in sorted(e for e, (body, _) in L.funcs.items() if e not in L.hooks and not words.isdisjoint(body)):
+            old = {pc: L.jt.pop(pc) for pc, (kind, _w) in L.funcs[e][0].items() if kind[0] == "br" and pc in L.jt}
             L.funcs[e] = L.walk(e)
-        finally:
-            L.img = real
-            L.__dict__.pop("_preds", None)
-        n += 1
-    log("exefs: %s is left out of the game (it is off): %d functions translated without it" % (sets.sets[k]["mod"], n))
+            for pc, targets in old.items():
+                if pc in L.jt or not _owners(L, pc, e):
+                    continue   # (read again by this walk, or no function holds the jump any more)
+                kind = a64_lift.classify(view.word(pc), pc)
+                L.jt[pc] = (L.jump_table(pc, kind[1]) if kind[0] == "br" else None) or targets
+            n += 1
+    finally:
+        L.img = real
+        L.__dict__.pop("_preds", None)
+    log("exefs: %s left out of the game (off at the build): %d functions translated without %s" % (
+        ", ".join(sets.sets[k]["mod"] for k in ks), n, "it" if len(ks) == 1 else "them"))
 
 
 def table_touch(L, img, sets, cache):
-    """A switch that writes data, with a jump table the lift read in it: the jump is marked as a word that switch
-    writes, so its function gets a version with the table as the game has it. Returns how many jumps"""
+    """A jump table the lift read that is not the same with the switches off: the jump is marked as a word of each
+    switch that changes it, so its function gets a version with the table as that state has it. Every indirect jump's
+    table is read once more with every switch off (a table is read from data, and through the code around the jump,
+    which need not be the jump's own function's); only the jumps that differ there are tried a switch at a time, each
+    both ways: alone off, and alone on (two mods that write one table, the lower one over the higher one's bytes).
+    Returns how many jumps"""
     import a64_lift
     left = sets.left_out()
-    n = 0
-    for k in sorted(sets.live()):
-        if not any(a >= sets.code_end for a in sets.of[k]):
+    live = sorted(sets.live())
+    if not live:
+        return 0
+    none = _viewer(L, img, sets, frozenset(live) | left, cache)
+    jumps = []
+    for pc, targets in list(L.jt.items()):
+        kind = a64_lift.classify(L.img.word(pc), pc)
+        if kind[0] != "br":
             continue
-        X = _viewer(L, img, sets, frozenset({k}) | left, cache)
-        for pc, targets in list(L.jt.items()):
-            if k in sets.touch.get(pc, ()):
-                continue
-            kind = a64_lift.classify(L.img.word(pc), pc)
-            if kind[0] == "br" and tuple(X.jump_table(pc, kind[1]) or ()) != tuple(targets):
+        without = tuple(none.jump_table(pc, kind[1]) or ())
+        if without != tuple(targets):
+            jumps.append((pc, kind[1], tuple(targets), without))
+    n = 0
+    for pc, reg, all_on, all_off in jumps:
+        before = len(sets.touch.get(pc, ()))
+        for k in live:
+            off_alone = _viewer(L, img, sets, frozenset({k}) | left, cache)
+            on_alone = _viewer(L, img, sets, frozenset(live) - {k} | left, cache)
+            if tuple(off_alone.jump_table(pc, reg) or ()) != all_on or tuple(on_alone.jump_table(pc, reg) or ()) != all_off:
                 sets.touch[pc].add(k)
-                n += 1
+        if not sets.touch.get(pc):   # (it differs, and no one switch shows why: every switch's, so no state is wrong)
+            sets.touch[pc] |= set(live)
+        n += len(sets.touch[pc]) > before
     return n
 
 
 def analyse(L, img, sets, log=print):
     """{entry: (its switches in order, [(state bits, the lifter view of that state or None when it is the function as
-    written)])} for the functions whose code depends on a switch. A function more than CAP switches touch has the ones
-    lowest in the list built in for good, and the analysis starts again"""
+    written)])} for the functions whose code depends on a switch. Two things build switches in for good (as applied
+    when their mod is on at the build, left out when it is off), after which the analysis starts again:
+    - more than CAP switches touch a function: the ones lowest in the list;
+    - a version would stop where the function as written does not, at a call or a branch into code the lift has no
+      function for (entries() gives the lift the calls of every state's own words; this is for what it cannot see):
+      the function's switches. Such a mod then takes a build to switch, as before, and no state traps"""
     while True:
-        cache, out, over = {}, {}, None
+        cache, out, demote, why = {}, {}, [], ""
         left = sets.left_out()
         tables = table_touch(L, img, sets, cache)
         if tables:
-            log("exefs: %d jump tables are in data a switched mod writes: their functions are switched too" % tables)
+            log("exefs: %d jump tables are not the same with a switched mod off: their functions are switched too" % tables)
         words = {pc for pc, ks in sets.touch.items() if ks & sets.live()}
         for e in sorted(e for e, (body, _) in L.funcs.items()
                         if e not in L.hooks and e not in L.plt and not words.isdisjoint(body)):
             mine = sets.touching(L.funcs[e][0])
-            while over is None:
+            while not demote:
                 if len(mine) > CAP:
-                    over = (e, sorted(mine))
+                    demote = sorted(mine)[CAP:]
+                    why = "f_%08x is changed by %d mods that could be switched (at most %d)" % (e, len(mine), CAP)
                     break
                 ks = sorted(mine)
                 versions, more = [], set()
@@ -293,29 +443,34 @@ def analyse(L, img, sets, log=print):
                     if not X.img.in_code(e) or X.img.word(e) == 0:   # (code only with the mod: nothing calls it without)
                         versions.append((bits, None, None))
                         continue
-                    X.funcs[e] = X.walk(e)
+                    _walk(X, e)
                     more = sets.touching(X.funcs[e][0]) - mine
                     if more:
+                        break
+                    stray = _strays(X, e) - _strays(L, e)
+                    if stray:
+                        demote = ks
+                        why = "f_%08x would stop at main+%X with %s off (code there that is no function of the translation)" % (
+                            e, min(stray) - sets.base, " and ".join(sets.sets[k]["mod"] for k in sorted(off - left)))
                         break
                     same = X.funcs[e] == L.funcs[e] and _tables(X, X.funcs[e][0]) == _tables(L, L.funcs[e][0])
                     versions.append((bits, None if same else X, X.funcs[e]))
                 if more:
                     mine |= more
                     continue
-                if any(X is not None for _, X, _ in versions):
+                if not demote and any(X is not None for _, X, _ in versions):
                     out[e] = (ks, versions)
                 break
-            if over:
+            if demote:
                 break
-        if over is None:
+        if not demote:
             return out
-        e, ks = over
-        for k in ks[CAP:]:
+        for k in demote:
             sets.state[k] = "on" if sets.sets[k]["on"] else "off"
-            log("exefs: f_%08x is changed by %d mods that could be switched (at most %d): %s is built in for good, its switch "
-                "takes a build" % (e, len(ks), CAP, sets.sets[k]["mod"]))
-            if sets.state[k] == "off":
-                _rewalk(L, img, sets, k, log)
+            log("exefs: %s: %s is built in for good, its switch takes a build" % (why, sets.sets[k]["mod"]))
+        gone = [k for k in demote if sets.state[k] == "off"]
+        if gone:
+            _rewalk(L, img, sets, gone, log)
 
 
 def _translate(keys):
@@ -331,7 +486,7 @@ def _translate(keys):
 
 def install(L, img, log=print, translate=None):
     """(nx2/lift.py, after the discovery and before the C is written) Finds the functions the switches change, makes the
-    C of their other versions, and leaves what the writing needs in L.switch (nx2/chunks.py write: dispatch). Returns
+    C of their other versions, and leaves what the writing needs in L.switch (nx2/chunks.py write: versions). Returns
     the Switch, or None when main carries no plan (no mods with code)"""
     import a64_lift
     main = next((m for m in getattr(img, "modules", []) if m.name == "main"), None)
@@ -383,24 +538,111 @@ def install(L, img, log=print, translate=None):
     return sw
 
 
-def dispatch(sw, e, text, refs):
-    """(nx2/chunks.py write) f_<e> as the lift wrote it, with the line at its top that leaves for another version when
-    its switches are not all on; and what it calls"""
+def versions(sw, e):
+    """The C names of f_<e>'s other versions: what the function as written calls besides its own callees (nx2/chunks.py
+    write adds them to the function's list, so the file that holds it declares them: the line's tail calls, which the
+    compile's cut of a giant function moves into a function of their own, nx2/split_giants.py)"""
+    return {name for _, name in sw.funcs[e][1] if name}
+
+
+def line(sw, e):
+    """The line at the top of f_<e> as the lift wrote it: it leaves for another version when the function's switches are
+    not all on"""
     ks, names = sw.funcs[e]
-    head = "void f_%08x(Ctx *__restrict A64_NOESC c) {\n" % e
-    if text.count(head) != 1:
-        raise SystemExit("exefs_switch: f_%08x's text has no head of its own" % e)
     number = sw.sets.number()
     state = " | ".join("%s[%d]%s" % (FLAG, number[k], " << %d" % i if i else "") for i, k in enumerate(ks))
     full = (1 << len(ks)) - 1
     # (a state whose code is the function's own, or that never comes here: no case; the function goes on)
     cases = "".join(" if (_s == %du) { TAILCALL(%s); }" % (bits, name) for bits, name in names if name)
-    line = "{ extern uint8_t %s[]; const unsigned _s = %s; if (_s != %du) {%s } }\n" % (FLAG, state, full, cases)
-    return text.replace(head, head + line, 1), set(refs) | {name for _, name in names if name}
+    return "{ extern uint8_t %s[]; const unsigned _s = %s; if (_s != %du) {%s } }\n" % (FLAG, state, full, cases)
 
 
-def _c_string(s):
-    return '"' + "".join(chr(b) if 32 <= b < 127 and chr(b) not in '"\\?' else "\\%03o" % b for b in s.encode("utf-8")) + '"'
+# The line and Longshot's own edits of the lifted C (nx2/oot_patches.py) do not meet. Those edits find a function by its
+# head, and several put a host call first in it, or match the head with the function's first instruction: with the line
+# there already, such a call landed above it (and ran a second time in the version the line left for), or the place was
+# not found. So nx2/chunks.py edit_c takes the lines out before its first pass (a lift edited a second time has them) and
+# puts them in after its last, right after the head: the edits always see the function as the lift wrote it, and the line
+# is the first thing the function does. a64_switch.c records each line, so edit_c needs only the gen folder.
+LINE = re.compile(r"^\{ extern uint8_t %s\[\];.*\n" % FLAG, re.M)
+NOTE = "/* @line "   # (a64_switch.c: "/* @line f_<addr> <the line> */")
+BLOCK = re.compile(r"^#define (f_[0-9a-f]+) (f_[0-9a-f]+__s\d+)\n", re.M)
+INCLUDE = '#include "a64.h"\n'
+
+
+def lines(gen):
+    """{a switched function's name: its line}, as a64_switch.c in gen records them; {} without the file or without any"""
+    try:
+        with open(os.path.join(gen, FILE), encoding="utf-8", newline="") as f:
+            text = f.read()
+    except OSError:
+        return {}
+    out = {}
+    for row in text.splitlines():
+        if row.startswith(NOTE) and row.endswith(" */"):
+            name, _, rest = row[len(NOTE):-3].partition(" ")
+            out[name] = rest + "\n"
+    return out
+
+
+def strip_lines(text):
+    """text without the lines (before Longshot's edits look at it)"""
+    return LINE.sub("", text) if FLAG in text else text
+
+
+def add_lines(text, found):
+    """text (a file of lifted functions) with each switched function's line right after its head; found: lines(gen)"""
+    import lifted_c
+    if not found:
+        return text
+    out, at = [], 0
+    for m in lifted_c.HEAD.finditer(text):
+        if m.group(1) in found:
+            end = text.index("\n", m.end()) + 1
+            if not text.startswith(found[m.group(1)], end):
+                out += [text[at:end], found[m.group(1)]]
+                at = end
+    out.append(text[at:])
+    return "".join(out)
+
+
+def edit(gen, supported, stepped):
+    """(nx2/chunks.py edit_c) Longshot's edits and the page marks in the other versions, each version by itself: the edits
+    find the first function with a head and want their places once, and a function with two switches has three other
+    versions under one head. Counted nowhere: edit_c's counts are of the game's functions as written, once each.
+    stepped: the step divides' hook stayed in (oot_patches.report's rule, both or neither). Returns (the lines to
+    print, each output-size place's count over the versions)"""
+    import a64_lift
+    import oot_patches
+    import whole_write
+    path = os.path.join(gen, FILE)
+    with open(path, encoding="utf-8", newline="") as f:
+        text = f.read()
+    starts = [m.start() for m in BLOCK.finditer(text)]
+    said, sizes = [], [0] * len(oot_patches.OUT_EDITS)
+    if not starts:
+        return said, sizes
+    parts = [text[:starts[0]]]
+    for a, b in zip(starts, starts[1:] + [len(text)]):
+        name = BLOCK.match(text, a).group(2)
+        out, counts, rows = oot_patches.patch_file(INCLUDE + text[a:b], name, supported)
+        if counts["step sites"] and not stepped:
+            out = oot_patches.unpatch_frame_seconds(out)
+        out, here, more = oot_patches.output_size_file(out, name)
+        sizes = [x + y for x, y in zip(sizes, here)]
+        if not os.environ.get("A64_MARK_EACH"):
+            out = a64_lift.mark_groups(out, collections.Counter())
+        # (an edit declares what it calls right after the include: those lines go below the version's #define, so they
+        # are the version's own, and a lift edited a second time finds them there and declares nothing twice)
+        first = text[a:text.index("\n", a) + 1]
+        at = out.find(first, len(INCLUDE))
+        if not out.startswith(INCLUDE) or at < 0:
+            raise SystemExit("exefs_switch: %s's text lost its first lines in the edits" % name)
+        parts.append(first + out[len(INCLUDE):at] + out[at + len(first):])
+        said += rows + more
+    new = "".join(parts)
+    if new != text:
+        whole_write.write_whole(path, new, newline="")
+    return said, sizes
 
 
 def _array(kind, name, values, fmt):
@@ -409,12 +651,14 @@ def _array(kind, name, values, fmt):
 
 
 def tables(sw):
-    """The C of what the host reads (host/mod_switch.c): the switches, their patch files, and the bytes"""
+    """The C of what the host reads (host/mod_switch.c): what became of each switch of the plan, and the bytes. No mod's
+    or file's name and no hash: only what the lift's key covers"""
     sets = sw.sets if sw else None
     live = sorted(sets.live()) if sets else []
     number = sets.number() if sets else {}
-    names = [sets.sets[k]["mod"] for k in live]
-    files = [(number[k], int(h, 16), f) for k in live for f, h in sets.sets[k]["files"]]
+    # (each switch of the plan, by its number there: its byte of hos_patch_on[], or what it was built in as for good)
+    plan = [number[k] if k in number else LEFT_OUT if sets.state[k] == "off" else BUILT_IN
+            for k in range(len(sets.sets))] if sets else []
     writes = []
     left = sets.left_out() if sets else frozenset()
     if live or left:
@@ -433,11 +677,8 @@ def tables(sw):
            "   and the other versions of the functions they change. */\n",
            "const uint32_t hos_patch_count = %d;\n" % len(live),
            "uint8_t %s[%d];\n" % (FLAG, max(1, len(live))),
-           "const char *const hos_patch_mod[] = {%s};\n" % (", ".join(_c_string(n) for n in names) or "0"),
-           "const uint32_t hos_patch_file_count = %d;\n" % len(files),
-           _array("uint8_t", "hos_patch_file_set", [f[0] for f in files], "%d"),
-           _array("uint32_t", "hos_patch_file_hash", [f[1] for f in files], "0x%08xu"),
-           "const char *const hos_patch_file_name[] = {%s};\n" % (", ".join(_c_string(f[2]) for f in files) or "0"),
+           "const uint32_t hos_patch_plan_count = %d;\n" % len(plan),
+           _array("uint8_t", "hos_patch_plan", plan, "%d"),
            "const uint32_t hos_patch_write_count = %d;\n" % len(writes),
            _array("uint32_t", "hos_patch_write_addr", [w[0] for w in writes], "0x%xu"),
            _array("uint8_t", "hos_patch_write_byte", [w[1] for w in writes], "%d"),
@@ -450,10 +691,12 @@ def write(sw, gen):
     install(). Written by every lift, with no switches too (the host reads the count)"""
     text = "".join(sw.texts.values()) if sw else ""
     names = (set(sw.refs) | set(sw.texts) | {"f_%08x" % e for e in sw.funcs}) if sw else set()
-    head = '#include "a64.h"\n'
+    head = INCLUDE
     if "recomp_sj_setjmp(" in text:
         head += "__attribute__((returns_twice)) int recomp_sj_setjmp(void **slot);\n"
     head += "".join("void %s(Ctx *A64_NOESC);\n" % n for n in sorted(names))
+    if sw:   # (each switched function's line, for nx2/chunks.py edit_c: lines)
+        head += "".join("%sf_%08x %s */\n" % (NOTE, e, line(sw, e).rstrip("\n")) for e in sorted(sw.funcs))
     path = os.path.join(gen, FILE)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(head + tables(sw) + text)

@@ -687,7 +687,9 @@ def overlaps(main, files, written, log=print):
         at = where(offs)
         add = lambda f, text: f.__setitem__("note", "; ".join(([f["note"]] if f["note"] else []) + [text]))
         n, are = len(offs), "is" if len(offs) == 1 else "are"
-        add(hi, "%d of its bytes %s taken by %s lower in the list (%s)" % (n, are, name(lo, hi), at))
+        # (a mod with a switch is in the list when it is off too: nx2/exefs_switch.py)
+        add(hi, "%d of its bytes %s taken by %s lower in the list%s (%s)" % (
+            n, are, name(lo, hi), " while that mod is on" if lo.get("switch") is not None and lo["mod"] != hi["mod"] else "", at))
         add(lo, "%d of its bytes %s written differently by %s higher in the list; this one's are used (%s)"
             % (n, are, name(hi, lo), at))
         log("exefs: %s/exefs/%s and %s/exefs/%s write %d byte%s differently (%s): the lower one's are used, %s"
@@ -765,9 +767,24 @@ def collect(exefs, game, log=print, user=None):
         out.append({"mod": name, "file": f, "hash": "%08x" % fnv32(raw), "kind": kind, "note": note, "on": on, "switch": None,
                     "writes": [[o, writes[o]] for o in sorted(writes)]})
         raws.append(raw)
-    exefs_switch.plan(main, out, [(o, len(b)) for o, b, _ in port_sites() if bytes(main.image[o:o + len(b)]) == b], log)
-    for f, raw in zip(out, raws):
-        written.append(parse_file(main, f["file"], raw) if f["kind"] in ("code", "data", "empty") else None)
+    sites = [(o, len(b)) for o, b, _ in port_sites() if bytes(main.image[o:o + len(b)]) == b]
+    parsed = [parse_file(main, f["file"], raw) if f["kind"] in ("code", "data", "empty") else None for f, raw in zip(out, raws)]
+    # (which mods are switches is settled first, on copies: a switched mod must not decide how another one's hook goes back,
+    # exefs_switch.entangled; those that would are barred and the plan made again, until none is)
+    import copy
+    quiet = lambda *_: None
+    barred = {}
+    while True:
+        trial = copy.deepcopy(out)
+        exefs_switch.plan(main, trial, sites, quiet, barred)
+        overlaps(main, trial, [w if f["kind"] in ("code", "data", "empty") else None for f, w in zip(trial, parsed)], quiet)
+        more = exefs_switch.entangled(main, trial)
+        if not more:
+            break
+        barred.update(more)
+    exefs_switch.plan(main, out, sites, log, barred)
+    for f, w in zip(out, parsed):
+        written.append(w if f["kind"] in ("code", "data", "empty") else None)
         log("exefs: %-11s %s/exefs/%s%s" % (f["kind"], f["mod"], f["file"], (" (%s)" % f["note"]) if f["note"] else
                                             (" (%d bytes)" % len(f["writes"])) if f["writes"] else ""))
     overlaps(main, out, written, log)
@@ -823,8 +840,12 @@ def lift_env(files, path):
 def write_list(files, path):
     """exefs_patches.txt in the game folder: what the build applied, a line a file (host/mods.c exefs_status)"""
     lines = ["# The mods' ExeFS patch files this game was built with (nx2/exefs_patches.py): mod, file, FNV-1a of its bytes, kind, note"]
-    lines += ["%s\t%s\t%s\t%s\t%s" % (f["mod"], f["file"], f["hash"], f["kind"], f["note"].replace("\t", " "))
-              for f in files if f["on"]]
+    # (kind+switch<n>: the file's mod is switched at a start, nx2/exefs_switch.py, n its number in the plan: host/mods.c
+    # takes which file is of which switch from here, so a file saved again or renamed is known at the next build though
+    # the translated game is kept. Such a mod is listed when it is off too)
+    lines += ["%s\t%s\t%s\t%s%s\t%s" % (f["mod"], f["file"], f["hash"], f["kind"],
+                                        "+switch%d" % f["switch"] if f.get("switch") is not None else "", f["note"].replace("\t", " "))
+              for f in files if f["on"] or f.get("switch") is not None]
     with open(path, "w", encoding="utf-8", newline="\n") as o:
         o.write("\n".join(lines) + "\n")
 

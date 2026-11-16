@@ -17,6 +17,7 @@ import nso2  # noqa: F401  (DT_RELR)
 import nso
 import nx_image
 import exefs_patches
+import exefs_switch
 
 PAGE = 0x1000
 CODE_39BIT = 0x80000000
@@ -68,6 +69,7 @@ class EdenImage(nx_image.NxImage):
         self.code = [(m.base + lo, m.base + hi, m.name) for m in self.modules for lo, hi in [m.code_range()]]
         self.lookups()
         self._entries()
+        exefs_switch.entries(self)   # (longshot) the calls of the game's own words where a switched mod writes: entries too
         self.names = self.symbol_names()
 
     def lookups(self):

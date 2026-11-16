@@ -1687,7 +1687,9 @@ The Mods tab keeps a file of its own beside it, `mods.json`: `"mods"`, an entry 
 (`local/<name>`) and `enabled`, and `"cheats"` for the cheats' switches. A mod the file doesn't name comes after the
 named ones, by name, and is on; with no file the order is the folders' names'. `nx2/exefs_patches.py` reads the same
 file when the game is built, for the mods whose ExeFS patches go in. Two more files are written, not edited:
-`exefs_patches.txt` (the build: the patch files it applied, which the Mods tab compares with the mods' folders) and
+`exefs_patches.txt` (the build: the patch files it applied, which the Mods tab compares with the mods' folders; a
+kind `code+switch<n>` or `data+switch<n>` is a file of a mod the game switches at a start, n its switch in the build's
+plan, and such a mod is listed when it is off too: `nx2/exefs_switch.py`) and
 `modcache/rsizetable.zs` (the game, at each start with mods: the merged resource size table).
 
 `HOS_CONTROL=<socket path>` turns on the control bridge: a local socket a tool or coding agent drives the running game

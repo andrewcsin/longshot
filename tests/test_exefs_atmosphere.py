@@ -86,7 +86,8 @@ class Atmosphere(unittest.TestCase):
         self.assertEqual(mine[0]["hash"], "%08x" % ep.fnv32(IPS))
         listing = self.game / "exefs_patches.txt"
         ep.write_list(files, str(listing))
-        self.assertIn("%s\t%s.ips\t%08x\tcode\t" % (SET, BID.upper(), ep.fnv32(IPS)), listing.read_text(encoding="utf-8"))
+        # (the set is a mod with code: switched at a start, nx2/exefs_switch.py, and the list says which switch is its)
+        self.assertIn("%s\t%s.ips\t%08x\tcode+switch0\t" % (SET, BID.upper(), ep.fnv32(IPS)), listing.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

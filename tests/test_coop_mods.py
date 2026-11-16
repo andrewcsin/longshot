@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
-RUN_ALL_SKIP = {"windows": "the fixture runs host/mods.c over the file functions of host/posix, with links and file permissions: Linux; the Windows build of both files is checked for syntax"}
+RUN_ALL_SKIP = {"windows": "the fixture runs host/mods.c over the file functions of host/posix, with links and file permissions: Linux only"}
 
 ROOT = Path(__file__).resolve().parents[1]
 DOMAIN = b"longshot co-op mods 1"
@@ -34,6 +34,7 @@ MUTATIONS = [
     ("folder-links-followed", "if (is_dir && (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;", ""),
     ("case-of-a-path-counts", "*q = *q == '\\\\' ? '/' : (*q >= 'A' && *q <= 'Z') ? (char)(*q - 'A' + 'a') : *q;", "*q = *q == '\\\\' ? '/' : *q;"),
     ("mod-without-files-counts", "if (files == before) continue;", "(void)before;"),
+    ("root-link-followed", "if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_REPARSE_POINT)) return;", ""),
     ("junk-counts", "if (junk(fd.cFileName, is_dir)) continue;", ""),
     ("one-read-only", "if (got < READ_BYTES) break;", "break;"),
     ("unreadable-is-empty", "n = UINT64_MAX, memset(h, 0, sizeof h);", "n = 0, memset(h, 0, sizeof h);"),
@@ -138,7 +139,9 @@ def clean(name):
 
 
 def mod_hash(romfs):
-    """For each file below romfs (links to folders left out) by its lower case path: the path, the size and the hash of the bytes."""
+    """For each file below romfs (links to folders left out, and a romfs that is itself a link: nothing) by its lower case path: the path, the size and the hash of the bytes."""
+    if Path(romfs).is_symlink():
+        return blake(b""), 0
     files = []
     for top, dirs, names in os.walk(romfs, followlinks=False):
         dirs[:] = [d for d in dirs if not junk(d, True)]
@@ -346,6 +349,20 @@ def cases(exe, tmp):
     os.symlink(root / "Elsewhere" / "target.bin", root / "Clawshot-seed-16" / "romfs" / "Linked.bin")
     filelinked = agrees(exe, root, "a link to a file")
     check(filelinked["whole"] != base, "a link to a file was not read")
+
+    # a mod whose romfs folder is itself a link (to a folder of the disk, a whole disk in the worst case) is left out, as host/mods.c leaves it out: the walk must not cover its target
+    root = fresh()
+    make(root, seed)
+    make(root, {"Elsewhere/romfs/Banc/x.bin": b"a target that is not a mod of this game", "Elsewhere/romfs/y.bin": b"y"})
+    (root / "Linked").mkdir()
+    os.symlink(root / "Elsewhere" / "romfs", root / "Linked" / "romfs")
+    check(find_mods(root) and "Linked" in [n for n, _ in find_mods(root)], "the fixture has no mod whose romfs is a link")
+    two_links = agrees(exe, root, "a mod whose romfs is a link")
+    root = fresh()
+    make(root, seed)
+    make(root, {"Elsewhere/romfs/Banc/x.bin": b"a target that is not a mod of this game", "Elsewhere/romfs/y.bin": b"y"})
+    check(two_links["count"] == 2 and [e[0] for e in two_links["entries"]] == ["Clawshot-seed-16", "Elsewhere"], "the link's target is not a mod of its own beside the first: %s" % two_links["entries"])
+    check(agrees(exe, root, "the same without the link")["whole"] == two_links["whole"], "a mod whose romfs is a link counted in the digest")
 
     # a file that cannot be read makes a mod no whole mod is taken for (not as root, which reads everything)
     if os.geteuid() != 0:

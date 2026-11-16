@@ -62,6 +62,7 @@
 #include "rt_toggle.h"   // (the Ray tracing: show row and its key)
 #include "vk_menu.h"
 #include "vk_rt_hit.h"
+#include "vk_rt_show.h"   // (LampRules: the Ray tracing: view row's Lamps picture traces with these rules)
 #include "vk_shader.h"
 #include "vk_texture.h"
 
@@ -352,6 +353,16 @@ void new_frame(State& k, uint64_t now) {
 }
 
 } // namespace
+
+LampRules lamp_rules() {
+    const Tune& t = tune();
+    LampRules r{};
+    r.bias[0] = t.bias, r.bias[1] = t.bias_view, r.bias[2] = t.bias_ray, r.bias[3] = t.bias_max;
+    r.stop[0] = t.stop, r.stop[1] = t.stop_share, r.stop[2] = t.length;
+    r.mask = ray_mask(t.mask);
+    r.fairy = t.fairy;
+    return r;
+}
 
 // ---- the way in: the lit programs' fragment modules, their set, and what is bound there ----------------------------------
 

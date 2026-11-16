@@ -1357,8 +1357,10 @@ Row rows[] = {
      "For comparing: Off shows the game's own picture while the game runs, On the ray-traced one. F8 does the same. Applies at "
      "once, does nothing while the rows above are all Off, and is On again at every start (it is not saved).", nullptr, false, true},
     {TAB_GRAPHICS, "Ray tracing: view", &opts.rt_view, 0, rt::kViewCount - 1, 1, tx_rt_view,
-     "For developers: shows one ray-traced part's own picture alone while the game runs: AO, Sun shadows, GI or Reflections. F7 steps "
-     "through them. A part that is off is skipped, and so are the Reflections unless the game was started with RX_VK_RT_VIEWS=1. "
+     "For developers: shows one ray-traced part's picture alone while the game runs: AO, Sun shadows (each the traced term, white lit or "
+     "open), Lamps (the game's lamps' direct light with their traced shadows, on a white surface), GI or Reflections. F7 steps "
+     "through them. A part that is off is skipped, and so are the Lamps unless the game was started with RX_VK_RT_LIGHTS=1 and the "
+     "Reflections unless with RX_VK_RT_VIEWS=1. "
      "Applies at once, and is Off again at every start (it is not saved).", nullptr, false, true},
     // (the rows to change when something is wrong, or on a card short of memory: last)
     {TAB_GRAPHICS, "GPU and memory", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
@@ -4798,9 +4800,10 @@ void menu_ask_cheat_action(int action) { cheat_action.store(action, std::memory_
 /// can be shown, the start's RX_VK_RT_DEBUG taken as the first view when it names one, each change logged (rt_views.h)
 void rt::views_present() {
     const rt::ViewSelector::Result r =
-        rt::view_selector().tick(opts.rt_view, rt::mode(), rt::refl_views_linked(), opts.rt_shown != 0, rt::debug_view());
+        rt::view_selector().tick(opts.rt_view, rt::view_parts(rt::mode(), rt::lights_on()), rt::refl_views_linked(), opts.rt_shown != 0, rt::debug_view());
     opts.rt_view = r.view;
     if (r.skipped_refl) logf("vk: rt: the Reflections view is skipped: its pictures need the slower lookup build, linked only with RX_VK_RT_VIEWS=1 at the start");
+    if (r.skipped_lamps) logf("vk: rt: the Lamps view is skipped: the game's lamp list is not read (RX_VK_RT_LIGHTS=1 at the start reads it)");
     if (r.changed) logf("vk: rt: view now %s", rt::view_info(r.view).label);
 }
 
@@ -5313,7 +5316,7 @@ void menu_tick() {
         opts.rt_shown = rt::flipped(rt::mode(), opts.rt_shown);
         if (rt::mode()) logf("vk: rt: shown %s (F8)", opts.rt_shown ? "on" : "off");
     }
-    if (press[18]) opts.rt_view = rt::next_view(opts.rt_view, rt::mode(), rt::refl_views_linked());   // (F7: the next part's picture alone, rt_views.h; Off with no part on)
+    if (press[18]) opts.rt_view = rt::next_view(opts.rt_view, rt::view_parts(rt::mode(), rt::lights_on()), rt::refl_views_linked());   // (F7: the next part's picture alone, rt_views.h; Off with no part on)
     // (longshot) a DualShock 4's or DualSense's touchpad click is F1: it opens and closes the menu as the key does
     if (pad(HOS_PAD_TOUCHPAD)) press[6] = true;
     if (host && host->binding)   // (A and B as bound now: the Controls page or the Layout preset can change them)

@@ -134,6 +134,7 @@
 #include "vk_dump.h"
 #include "rt_toggle.h"   // (the Ray tracing: show row and its key)
 #include "rt_views.h"    // (the Ray tracing: view row and its key)
+#include "vk_rt_show.h"  // (the Ray tracing: view row's own pictures)
 #include "vk_menu.h"   // (opts.rt_ao: the AO's quality step)
 #include "vk_gprof.h"
 #include "vk_shader.h"
@@ -1079,7 +1080,8 @@ void mask_note_draw(const NvnState& s, const Program& p, const DrawArgs&, const 
 /// programs (another set of shadow maps, the same output), so it is known by what it does, not by its key: a draw into an
 /// RGBA8 target of the scene's size that writes r (the SSAO: nothing else writes it) with the mask's MIN blend
 void mask_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs&, const DrawTargets& at) {
-    if (at.n < 1 || at.color_format[0] != VK_FORMAT_R8G8B8A8_UNORM || !(s.chmask.mask & 1) || s.blend[0].eq_rgb != kBlendMin) return;
+    show_after_draw(cmd, p, at);   // (the Ray tracing: view row's own pictures, vk_rt_show.cpp)
+    if (at.n < 1|| at.color_format[0] != VK_FORMAT_R8G8B8A8_UNORM || !(s.chmask.mask & 1) || s.blend[0].eq_rgb != kBlendMin) return;
     State& k = st();
     if (!k.view.valid || at.width != k.view.width || at.height != k.view.height) return;
     if (p.key != k.combine) {
@@ -1090,6 +1092,7 @@ void mask_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, c
     // (the sun's shadow only where the game's mask has one: the combine writes g, the cascades. Inside the Deku Tree it
     // writes r alone: no sun there, and the scene block's cascade matrices are the last area's)
     k.view.sun_shadows = (s.chmask.mask & 2) != 0;
+    show_note_mask(at, k.depth_gen);   // (the Ray tracing: view row's own pictures, vk_rt_show.cpp)
     run_pass(cmd, at, k.view.sun_shadows, false);
 }
 /// The same draw, before it is recorded: the AO into the game's SSAO image, which the combine is about to sample

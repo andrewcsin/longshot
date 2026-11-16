@@ -455,7 +455,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Reflections: max roughness | Low, Medium, High, Max: how rough a surface may be and still reflect the scene (applies at once) | Medium |
 | | Ray-traced lamp shadows | Off, On (after a restart; a GPU with ray tracing): lamps, lanterns and torches cast shadows | Off |
 | | Ray tracing: show | Off, On (applies at once, the same as <kbd>F8</kbd>; Off shows the game's own picture, for comparing; does nothing while the rows above are Off; not saved) | On |
-| | Ray tracing: view | For developers: Off, AO, Sun shadows, GI, Reflections: one part's own picture alone (applies at once, <kbd>F7</kbd> steps through them; a part that is off is skipped, and Reflections need `RX_VK_RT_VIEWS=1` at the start; not saved) | Off |
+| | Ray tracing: view | For developers: Off, AO, Sun shadows, Lamps, GI, Reflections: one picture alone (AO and Sun shadows the traced term as grey, Lamps the game's lamps' direct light with their traced shadows; applies at once, <kbd>F7</kbd> steps through them; a part that is off is skipped, Lamps need `RX_VK_RT_LIGHTS=1` and Reflections `RX_VK_RT_VIEWS=1` at the start; not saved) | Off |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | | Threaded rendering | Auto, On, Off (after a restart). Auto is On with 12 or more processor threads for the game | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |

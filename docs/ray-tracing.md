@@ -54,26 +54,63 @@ showing the rays again takes one frame. The game's own work is never skipped whe
 
 For a developer who wants to check one part alone: **Ray tracing: view** (Graphics tab, after Ray tracing: show) and
 <kbd>F7</kbd> (any time the game has the focus; the key cannot be bound to a game button) step, while the game runs, through
-Off (the normal picture), AO, Sun shadows, GI and Reflections. Each shows that part's own debug picture, the one
-`RX_VK_RT_DEBUG` names `ao`, `shadow`, `gi` and `refl`, in place of the traced picture. Off at every start (the row is not saved),
+Off (the normal picture), AO, Sun shadows, Lamps, GI and Reflections. Each shows one picture of that part alone in place of the
+traced picture. Off at every start (the row is not saved),
 applied at once, and `vk: rt: view now <name>` is logged at each change. A part that is off (its `RX_VK_RT` bit not set) is
 skipped by the key, and the menu moves on over it. With Ray tracing: show Off no view is shown, and with no part on the row
 and the key do nothing.
 
 | View | Picture | Switched while the game runs |
 |---|---|---|
-| AO, Sun shadows | the mask part's `ao` and `shadow`, read from the pass's settings every frame | yes; nothing is made at the start for them |
+| AO, Sun shadows | the traced term alone, as grey, written over the scene's colour by a pass of our own (below) | yes; nothing is made at the start, nothing recorded unless shown |
+| Lamps | the direct light of the game's lamps on a white surface, each with its traced shadow (below) | yes; needs the lamp list read: `RX_VK_RT_LIGHTS=1` at the start |
 | GI | `gi`, the light the lit programs get, as `RX_VK_RT_GI_CTL`'s `view=gi` | yes; its pass and pictures exist whenever GI is on |
 | Reflections | `refl`, as `RX_VK_RT_REFL_CTL`'s `view=refl` | only with `RX_VK_RT_VIEWS=1` at the start |
+
+**AO, Sun shadows and Lamps are pictures of their own** (`gpu/vk/vk_rt_show.cpp`, `shaders/rt_show_term.comp` and
+`rt_show_lamps.comp`). The mask part's `RX_VK_RT_DEBUG=ao|shadow` pictures are not: they are written into the red, green and
+blue of the game's light mask, which the game's lit programs then light the scene with, so the characters' and the glowing
+materials' own terms (emission, character lighting) still show on top, and what is in shadow is not shown cleanly. Ours is a
+compute pass that writes the picture over the scene's colour, at the point of the frame where the scene part's debug picture
+(`RX_VK_RT_DEBUG=tlas`) is written: right after the fog's composite of the world (`1a7482c0ec9991ea`), with the opaque scene
+whole, so that the game's exposure, tone map and upscale run over it. The mask is left as the game's own while one of them
+shows (the mask part's debug stays off). The pass records nothing, and nothing is made, unless one of the three is shown and Ray
+tracing: show says the traced picture. A white pixel is 1.0 in the scene's linear colour times `RX_VK_RT_DEBUG_GAIN` (the
+switch of the scene part's debug picture, 1 unset); the game's exposure follows the picture, as it does for that one.
+- **AO**: the light mask's red, after the mask part wrote the traced AO into it (history and filter done; strength, power and
+  deep occlusion applied, as the lighting takes it; the game's combine has taken it from the game's SSAO image, half the scene's
+  size, and upsampled it). White 1 open, black 0 occluded; the sky white. Not the AO's own images: the AO is traced into half-size
+  images that exist for the pass, and the last filter step of the pass after the combine writes into the mask alone.
+- **Sun shadows**: the mask's green times blue times alpha, the product the sun's light is multiplied with. White 1 lit, black
+  0 in shadow; the sky white. With the traced shadow in all three channels (the mask part's default with a top level and the
+  foliage traced) it is the traced visibility alone, after the sun gate (where the gate keeps the game's own shadow, that is in it);
+  where a channel is still the game's (`RX_VK_RT_SUN_KEEP`, the depth march alone), the game's cascades' and characters' shadows are in it too.
+- **Lamps** (direct light, DI): for each pixel, its place in the world and its normal from the scene's depth, made as the mask
+  part's trace pass makes them (`rt_ao_trace.comp`: the frame's inverse view-projection, the normal from the depth of the neighbours
+  nearer in depth, turned to the camera). For every lamp of the game's list (`RX_VK_RT_LIGHTS=1`; [Local lights](#local-lights))
+  that the lamp shadows would trace, `rt_light_radiance` (colour, attenuation, the cosine, 1 / pi: a white diffuse surface, the
+  game's lamp terms, no light mask, a sphere without its horizon term) times one ray from the pixel to the lamp against the top
+  level, with the lamp shadows' own rules (`RX_VK_RT_LAMPS_BIAS...`, `STOP...`, `LENGTH`, `MASK` and `CUTS`, read from
+  `vk_rt_lamps.cpp`; the first hit blocks, and the cut classes are left out of the rays where the device has no opacity
+  micromaps, unless `RX_VK_RT_LAMPS_CUTS=1`, as for the lamp shadows). The types traced are points, spots and spheres, and
+  the fairy (type 100) only with `RX_VK_RT_LAMPS_FAIRY=1`; the volume lights above 100 are not traced by the lamp shadows and are not shown, nor is the fairy otherwise. The sum is shown times pi times the gain: a
+  pixel of 1.0 is a lamp's colour at full attenuation straight on to the surface (the 1 / pi of the Lambert term is undone,
+  so that a 1 is meaningful); the sky is black. It works whether or not the lamp shadows' bit (16) is on, as long as the list is read; with the
+  list not read (`RX_VK_RT_LIGHTS` off) the selector skips Lamps and says why once. On a device with no opacity micromaps and
+  `RX_VK_RT_ALPHA=1` the rays test the cut-outs' baked bits in their loop, as the other passes' rays do (three builds of the
+  lamps' shader, `rt_show_build.sh`, picked as the AO's rays' are).
 
 The reflections' pictures need the build of their lookup that stores them (under early fragment tests, much slower),
 which is linked into the game's lit programs at the start: `RX_VK_RT_VIEWS=1` links it without showing anything, so that the
 selector can reach Reflections; never time a run with it. Without it (and without a `RX_VK_RT_DEBUG=refl...`, which links it as
-before) the selector skips Reflections and says why once in the log. `RX_VK_RT_DEBUG=<view>` still works as it did and is the
-view shown at the start; when it names `ao`, `shadow`, `gi` or `refl` (and the part is on) the row starts there, else the
+before) the selector skips Reflections and says why once in the log. Lamps need the game's lamp list read (`RX_VK_RT_LIGHTS=1`, with
+a part on); without it the selector skips them and says why once. `RX_VK_RT_DEBUG=<view>` still works as it did and is the
+view shown at the start; when it names `ao`, `shadow`, `gi` or `refl` (and the part is on) the row starts there, and for `ao` and
+`shadow` it is the mask part's own debug picture, as it always was (the pass of our own draws nothing) until the row or key is moved; else the
 selector leaves the part's own setting alone (also `RX_VK_RT_TUNE`'s `DEBUG` and the control files' `view=`) until the row or key is used, from
 when it sets every part's picture. Another view of `RX_VK_RT_DEBUG`, the scene's `tlas...`, is not the selector's and Off does not clear it.
-A further view is a line of the table in `gpu/vk/rt_views.h` and its part's one hook line.
+A further view of a part's own is a line of the table in `gpu/vk/rt_views.h` and its part's one hook line; one of ours, a line
+there and a case in `vk_rt_show.cpp`.
 
 ## Requirements
 
@@ -693,7 +730,8 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 |---|---|
 | `RX_VK_RT=<bits>` | 1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows; over the Graphics tab's rows. Read once |
 | <kbd>F8</kbd> (not a switch) | the Ray tracing: show row's key: the traced picture or the game's own, while the game runs |
-| <kbd>F7</kbd> (not a switch) | the Ray tracing: view row's key: the next part's own picture alone (AO, Sun shadows, GI, Reflections, then Off) |
+| <kbd>F7</kbd> (not a switch) | the Ray tracing: view row's key: the next picture alone (AO, Sun shadows, Lamps, GI, Reflections, then Off) |
+| `RX_VK_RT_DEBUG_GAIN=<x>` | the brightness of the scene part's debug picture (`tlas...`) and of the Ray tracing: view row's AO, Sun shadows and Lamps pictures (1 unset: a white pixel is 1.0; the game's exposure follows the picture) |
 | `RX_VK_RT_VIEWS=1` | links the reflections' picture-storing build of their lookup at the start (slower; `RX_VK_RT_DEBUG=refl...` does too), so that the Ray tracing: view row can show Reflections. Shows nothing by itself |
 | `RX_VK_MESH_SHADERS=compute` | the mesh-shader foliage in the structure ([development guide](development.md#the-gpu)) |
 | `RX_VK_RT_DEBUG=<view>` | a debug picture instead of a part's result. Scene: `tlas` (agreement with the game's depth), `tlasn`, `tlasd`, `tlasi`, `tlasf` (front faces), `tlasm` (materials), `tlase` (emission over the materials dimmed to a fifth), `tlasg` (hit normals), `tlass` / `tlasu` (what covers a point towards the sun / straight up). Mask: `worldpos`, `normal`, `depth`, `ao`, `shadow`, `ao_raw`, `shadow_raw`, `count`, `mask_r` to `mask_a`. GI: `gi`, `gi_raw`, `gi_normal`, `gi_frames`, `gi_hits`, `gi_scale`, `gi_added`. Reflections: `refl`, `reflr` (roughness), `reflh` (hit kinds), `reflw` (share), `reflt`, `refln`, `reflv` |

@@ -195,18 +195,22 @@ void main() {
                     // cut times the sum trace, and the heaviest always; the others are added times the traced ones' mean visibility, weighted. cut 0: all trace, nothing is scaled)
                     const float cut = cut_value();
                     const uint n = min(cell.y, kMaxLights);
-                    // (each light's terms once: the unshadowed diffuse and highlight, where its ray stops, its weight; the highlight only where it can show: a pixel with its own F0, highlights above 0)
+                    // (one full walk, then only the lights that trace: loop 1 works each light's terms out once, keeps its weight (the one small array) and adds its unshadowed diffuse and highlight to
+                    // running totals; loop 2 works the terms of a light that traces out again, traces it, and takes its terms off the totals; what is left is the lights not traced. The highlight only
+                    // where it can show: a pixel with its own F0, highlights above 0)
                     const bool highlight = kind == 0u && pc.eye.w > 0.0;
-                    vec3 dj[kMaxLights], sj[kMaxLights];
-                    float stop_j[kMaxLights], w[kMaxLights];
+                    float w[kMaxLights];
+                    vec3 total_d = vec3(0.0), total_s = vec3(0.0);
                     float wsum = 0.0, wmax = -1.0;
                     uint heavy = 0u;
                     const vec3 weigh = kind == 0u ? albedo : vec3(fallback_mid());   // (the half-size build has no colour of its own: the fallback weighs by its mid reflectance)
                     for (uint j = 0u; j < n; j++) {
+                        vec3 dj, sj;
+                        float stop_j;
                         w[j] = -1.0;
-                        if (lamp_terms(rt_grid_light(rt_grid[cell.x + j]), P, N, V, rough, f0, highlight, dj[j], sj[j], stop_j[j])) {
-                            w[j] = luma(weigh * dj[j] + (highlight ? pc.eye.w * sj[j] : vec3(0.0)));
-                            wsum += w[j];
+                        if (lamp_terms(rt_grid_light(rt_grid[cell.x + j]), P, N, V, rough, f0, highlight, dj, sj, stop_j)) {
+                            w[j] = luma(weigh * dj + (highlight ? pc.eye.w * sj : vec3(0.0)));
+                            wsum += w[j], total_d += dj, total_s += sj;
                             if (w[j] > wmax) wmax = w[j], heavy = j;
                         }
                     }
@@ -216,22 +220,24 @@ void main() {
                     floored = fl > 0.0 && pc.stop.w * wsum < fl * luma(imageLoad(scene, g).rgb);   // (rt_di_policy.h floored: the pixel takes nothing and traces nothing)
 #endif
                     // (the lights a pixel traces, rt_di_policy.h: only the ones that weigh at least cut times the sum trace, and the heaviest always; the others are added times the traced ones'
-                    // mean visibility, weighted. cut 0: all trace, nothing is scaled)
+                    // mean visibility, weighted. cut 0: all trace, nothing is scaled and nothing is left)
                     uint rays = 0u;
-                    vec3 left_d = vec3(0.0), left_s = vec3(0.0);
+                    vec3 traced_d = vec3(0.0), traced_s = vec3(0.0);
                     float wvis = 0.0, wtraced = 0.0;
                     for (uint j = 0u; j < n && !floored; j++) {
-                        if (w[j] < 0.0) continue;
-                        if (cut <= 0.0 || j == heavy || w[j] >= cut * wsum) {   // (rt_di_policy.h traces)
-                            const float vis = lamp_visible(P, rt_grid_light(rt_grid[cell.x + j]).position, stop_j[j]);
-                            rays++;
-                            diffuse += dj[j] * vis, spec += sj[j] * vis, wvis += w[j] * vis, wtraced += w[j];
-                        } else {
-                            left_d += dj[j], left_s += sj[j];
-                        }
+                        if (w[j] < 0.0 || !(cut <= 0.0 || j == heavy || w[j] >= cut * wsum)) continue;   // (rt_di_policy.h traces)
+                        const RtLight l = rt_grid_light(rt_grid[cell.x + j]);
+                        vec3 dj, sj;
+                        float stop_j;
+                        lamp_terms(l, P, N, V, rough, f0, highlight, dj, sj, stop_j);
+                        const float vis = lamp_visible(P, l.position, stop_j);
+                        rays++;
+                        diffuse += dj * vis, spec += sj * vis, traced_d += dj, traced_s += sj, wvis += w[j] * vis, wtraced += w[j];
                     }
-                    const float mean_vis = wtraced > 0.0 ? wvis / wtraced : 1.0;
-                    diffuse += left_d * mean_vis, spec += left_s * mean_vis;
+                    if (cut > 0.0 && !floored) {   // (the lights left out: what the totals have beyond the traced ones' own, clamped at 0 against rounding, at the traced ones' mean visibility)
+                        const float mean_vis = wtraced > 0.0 ? wvis / wtraced : 1.0;
+                        diffuse += max(total_d - traced_d, vec3(0.0)) * mean_vis, spec += max(total_s - traced_s, vec3(0.0)) * mean_vis;
+                    }
                     for (uint j = n; j < cell.y; j++) {   // (past the local arrays: as they always were, every one traced)
                         const RtLight l = rt_grid_light(rt_grid[cell.x + j]);
                         vec3 d1, s1;

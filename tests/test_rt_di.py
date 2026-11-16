@@ -132,8 +132,8 @@ def main():
     need("x * x * 0.25;" in function(dsh, "float cut_value()") and "(uint(pc.div) >> 24) & 255u" in dsh and "(uint(pc.div) >> 10) & 63u" in dsh and "x * x * 0.1;" in dsh,
          "rt_di_def.comp decodes the cut (bits 24..31) and the floor (bits 10..15) as rt_di_policy.h's codes")
     need("kCutMost = 0.25f" in policy and "kFloorMost = 0.1f" in policy and "<< 24" in policy and "<< 10" in policy, "the policy's codes are the same")
-    need("if (cut <= 0.0 || j == heavy || w[j] >= cut * wsum) {" in dsh, "the shader's rule is rt_di_policy.h traces")
-    need("const float mean_vis = wtraced > 0.0 ? wvis / wtraced : 1.0;" in dsh and "left_d * mean_vis" in dsh, "the left-out lights take the traced lights' weighted mean visibility")
+    need("!(cut <= 0.0 || j == heavy || w[j] >= cut * wsum)" in dsh, "the shader's rule is rt_di_policy.h traces")
+    need("const float mean_vis = wtraced > 0.0 ? wvis / wtraced : 1.0;" in dsh and "* mean_vis" in dsh, "the left-out lights take the traced lights' weighted mean visibility")
     need("floored = fl > 0.0 && pc.stop.w * wsum < fl * luma(imageLoad(scene, g).rgb);" in dsh and "#ifdef FULL" in dsh and "const float fl = floor_value();" in dsh, "the floor is the FULL build's")
     loop = dsh[dsh.index("for (uint j = 0u; j < n && !floored; j++) {"):dsh.index("const float mean_vis")]
     need(loop.index("lamp_visible(") > loop.index("w[j] >= cut * wsum"), "a ray is set up only for a light that traces")
@@ -142,7 +142,8 @@ def main():
     need("rt_di::pack_div(half ? div : 1, fallback, mid, cut, floor)" in deff and "kCountBytes = 32" in deff, "the two values travel in pc.div's free bits; the counters are 32 bytes")
     need('getenv("RX_VK_RT_DI_CUT")' in cpp and '"RX_VK_RT_DI_FLOOR"' in cpp, "the two switches")
 
-    need(deff.count("lamp_terms(") == 0 and dsh.count("lamp_terms(") == 3, "the shader works each light's terms out once (the definition, the first loop, and the lights past the local arrays)")
+    need(dsh.count("lamp_terms(") == 4 and "vec3 dj[" not in dsh and "float w[kMaxLights];" in dsh, "the shader keeps one small array (the weights): the definition, the full walk, the traced lights again, the lights past the array")
+    need("if (cut > 0.0 && !floored) {" in dsh and "max(total_d - traced_d, vec3(0.0))" in dsh, "the lights left out are the totals less the traced ones, clamped, and not at all at cut 0")
     need("rt_di::quality_now(k.live, opts.rt_di)" in cpp and cpp.count("rt_di::quality_now(k.live, opts.rt_di)") >= 2, "the row's step is read every frame, the control file's words over it")
     need("rt_di::cut_from(getenv(\"RX_VK_RT_DI_CUT\"), -1.0f)" in cpp, "the environment's words are asks over the step")
     # 7. documented

@@ -40,10 +40,11 @@ each has the other's number and it matches its own, which takes the round trip o
 | 1 | r18 | The number itself, and the first build that sends it. Its messages are r17's: the POS message is version 4, which carries the outfit (r16's is version 3: the two refuse each other's poses, which the tab showed as `Different build; body not shown.`); no other message of the layers changed. |
 | 2 | r19 | BUILD carries the digest of the RomFS mods the game plays with, after the label (a build of version 1 reads the number and the label and ignores the rest), and two games of this version with other mods refuse each other ([Mods](#mods)). A game of version 1 and one of version 2 refuse each other as the older and the newer. |
 | 3 | r20 | The shared day and night: message kind 13 (CLOCK) and room rule 57 (`coop_clock`; [Shared day and night](#shared-day-and-night)). A game of version 2 (r19) knows neither the kind nor the rule, so a game of version 2 and one of version 3 refuse each other as the older and the newer: no CLOCK message and no charter with rule 57 reaches a build that cannot read it, and the refused game's player is told who has to update. The rule itself is still off unless the room's maker signs it. |
+| 4 | r21 | The flags the room shares: `unshared_flags` grew by 60 flags each game keeps to itself, the fight flags of the eight bosses are kept by each game and a beaten boss's end set is given whole ([A beaten boss](#a-beaten-boss)), and Game Over's Try Again keeps the room's acceptance ([Progress sync](#progress-sync)). No message changed, but the table is part of the schema the games compare: a build with another table drops this one's progress digests without a word, so a game of version 3 (r20) and one of version 4 refuse each other as the older and the newer, in words, and nothing crosses between them. |
 
 **When the number goes up.** By one, in the commit that changes a message of any layer or the way a layer reads one (a new
 version of POS, a new field in a charter, a new kind a layer needs the other to have): `COOP_VERSION` in `host/coop_proto.h`,
-a new `COOP_BUILD_LABEL` (the name of the test build players know the build by, `r21` for the next one, at most 15 characters of letters,
+a new `COOP_BUILD_LABEL` (the name of the test build players know the build by, `r22` for the next one, at most 15 characters of letters,
 digits and `. - _ +`), and a row of the table above, in that commit. A build that changes nothing the players say to each
 other keeps its number and may keep its label. `tests/test_coop_version.py` fails when the table does not end with the number and
 label the header sends, when two versions have the same label, and when the words below are not the ones the game says.
@@ -1389,6 +1390,12 @@ Magic for any bigger size (a room's 480 given to a player with none is Double Ma
 sets the size and the magic together, as when Link picks it up himself, within a few presents. Only upward (a player's own bigger meter is left as
 it is), only while no event plays and the game's queues have room, and a size the game never shows is asked at most six times. The magic itself is
 never set; a player's own spending stays his own.
+
+**Co-op version 4 (r21).** The list of flags the room shares (everything above) is part of the schema the games compare: a build with another list of flags kept by each game
+(`unshared_flags`), other fight flags of the bosses or another way of giving a beaten boss does not merge progress with this one, and no message says so. The
+follow-ups that changed it (sixty more flags each game keeps, the bosses' fight flags kept apart and a beaten boss's end set given whole, with Game Over's Try Again
+keeping the room's acceptance) therefore raise the co-op version ([Co-op version](#co-op-version)): a game of version 3 (r20) and one of version 4 refuse each other,
+in words, as the older and the newer, and no progress digest crosses between them. Two games of version 4 talk as before.
 
 ### A beaten boss
 

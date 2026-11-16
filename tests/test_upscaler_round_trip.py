@@ -46,6 +46,16 @@ FIXTURE = r'''
 #include <cstring>
 #include <iterator>
 #include <mutex>
+#include <cerrno>   // (save(): what failed, the options file's mode, its move)
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <string>
 #include <utility>
 #include <vector>
@@ -59,6 +69,10 @@ void menu_debug_rows(int, int) { CHECK(false); }
 /* OPTIONS */
 /* AUTO_PRESET */
 Options opts;
+bool debug_warning = false;
+int debug_warning_choice = 0;
+void sync_transition_autosave() {}
+
 /* TABS */
 /* ROW */
 unsigned available = (1u << ur::kUpscalers) - 1;
@@ -115,6 +129,7 @@ std::string gpu_saved_card;
 bool gpu_card_missing = false;
 ::auto_settings::Choice auto_choice{};
 ::auto_settings::Tuning auto_tuning{};
+void logf(const char*, ...) {}
 /* SAVE */
 void restart() {
     opts = Options{};
@@ -138,15 +153,14 @@ void temporal_reset_failure() {}
 void prompts_at_once(const Row&) {}
 /* STOPS */
 void apply_auto();
-void logf(const char*, ...) {}
 /* PRESET */
 /* APPLY_AUTO */
+bool menu_refresh = false;
 /* SET_ROW */
 /* RESOLUTION_SCALE */
 /* RESOLUTION_AUTO */
 /* WALK */
 std::recursive_mutex menu_mu;
-bool menu_refresh = false;
 int env_int(const char*, int fallback) { return fallback; }
 double fps_target_ms() { return 1000.0 / 60; }
 int display_refresh_mhz() { return 60000; }

@@ -16,8 +16,12 @@ Versions and notes:
         commits since the last stable call for (CI runs it before it builds anything)
     python -I scripts/release.py nightly-name
         nightly-<commits since the product's first commit>-<8 hex of HEAD>: the nightly's version
+    python -I scripts/release.py nightly-age
+        the seconds since the newest published nightly came out, or none: the release workflow builds a nightly at
+        least once an hour while merges keep coming
     python -I scripts/release.py notes <tag> [--out <file>]
-        the release notes: git-cliff with cliff.toml, over the commits since the tag before (of the product's numbers)
+        the release notes: git-cliff with cliff.toml, over the commits since the tag before (of the product's numbers); an rc
+        after the first also lists what the earlier release candidates since the last stable brought
     python -I scripts/release.py git-cliff <folder>
         the pinned git-cliff (GIT_CLIFF below), downloaded and checked by its SHA-256 into <folder>; prints its path
 
@@ -49,6 +53,7 @@ this is; $FORGEJO_API, $FORGEJO_UPLOAD_API):
 """
 import argparse
 import base64
+import datetime
 import hashlib
 import json
 import os
@@ -230,6 +235,20 @@ def nightly_name(product, root=ROOT):
     return "nightly-%s-%s" % (count, git("rev-parse", "--short=8", "HEAD", root=root))
 
 
+def nightly_age(rels, now=None):
+    """The seconds since the newest published nightly came out (its published_at, else created_at), or None when there is
+    none: a nightly that waited for more merges still builds when the one before is an hour old"""
+    published = [r for r in rels if NIGHTLY.match(r["tag_name"]) and not r.get("draft")]
+    if not published:
+        return None
+    newest = max(published, key=lambda r: int(NIGHTLY.match(r["tag_name"]).group(1)))
+    stamp = newest.get("published_at") or newest.get("created_at")
+    if not stamp:
+        return None
+    when = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    return int((time.time() if now is None else now) - when.timestamp())
+
+
 def previous_tag(tag, first_major, root=ROOT):
     """The tag the notes of tag start after: the newest version tag before it on its history (for a stable, the stable
     before it, so its notes cover its release candidates too)"""
@@ -242,23 +261,81 @@ def previous_tag(tag, first_major, root=ROOT):
     return max(older, key=version_key, default=None)
 
 
-def notes(tag, product, root=ROOT):
-    """git-cliff's notes for tag (cliff.toml), the commits since the previous tag of the product's numbers (the first:
-    since the product's first commit, for Longshot the fork)"""
-    first = PRODUCTS[product]["first_major"]
-    since = previous_tag(tag, first, root) or PRODUCTS[product]["since"]
-    ref = "HEAD" if NIGHTLY.match(tag) or git("rev-parse", "-q", "--verify", "refs/tags/" + tag, root=root, check=False) is None else tag
+def previous_nightly(tag, root=ROOT):
+    """The newest nightly tag on HEAD's history other than tag (the ones past the newest 5 are pruned, tag and all): a
+    nightly's notes list what is new since it first. None for the first nightly"""
+    found = [t for t in (git("tag", "--merged", "HEAD", "--list", "nightly-*", root=root) or "").split()
+             if NIGHTLY.match(t) and t != tag]
+    return max(found, key=lambda t: int(NIGHTLY.match(t).group(1)), default=None)
+
+
+RC_TAGS = r"^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$"   # (git-cliff --ignore-tags: the earlier release candidates in one list)
+
+
+def earlier_rcs(tag, first_major, root=ROOT):
+    """The release candidates before an rc since the last stable, oldest first ([] for a stable, a nightly or a first rc):
+    an rc's page lists what is new since the one before, then what those brought"""
+    if not VERSION.match(tag) or STABLE.match(tag):
+        return []
+    ref = tag if git("rev-parse", "-q", "--verify", "refs/tags/" + tag, root=root, check=False) else "HEAD"
+    stable = last_stable(first_major, root, ref, below=tag)
+    return sorted((t for t in tags_merged(root, ref) if t != tag and VERSION.match(t) and not STABLE.match(t)
+                   and is_version(t, first_major) and version_key(t) < version_key(tag)
+                   and (stable is None or version_key(t) > version_key(stable))), key=version_key)
+
+
+def git_cliff(*args, root=ROOT):
     cliff = os.environ.get("GIT_CLIFF") or shutil.which("git-cliff")
     if not cliff:
         fail("git-cliff is needed for the notes: python -I scripts/release.py git-cliff <folder>, then GIT_CLIFF=<its path>")
-    # (no tag before and no first commit, the launcher's first release: every commit of the checkout, which is ref's. No
-    # range then: git-cliff takes a lone ref for a range and stops, SetCommitRangeError("HEAD", unable to parse OID))
-    args = [cliff, "--config", os.path.join(root, "cliff.toml"), "--tag", tag, "--strip", "all"] + \
-        ([since + ".." + ref] if since else [])
-    p = subprocess.run(args, cwd=root, capture_output=True, text=True, encoding="utf-8")
+    p = subprocess.run([cliff, "--config", os.path.join(root, "cliff.toml")] + list(args), cwd=root, capture_output=True,
+                       text=True, encoding="utf-8")
     if p.returncode:
         fail("git-cliff: " + p.stderr.strip())
-    return p.stdout.strip() + "\n"
+    return p.stdout.strip()
+
+
+def notes(tag, product, root=ROOT):
+    """git-cliff's notes for tag (cliff.toml), the commits since the previous tag of the product's numbers (the first:
+    since the product's first commit, for Longshot the fork). An rc after the first has two lists: new since the rc before
+    (its heading says so), then "Earlier release candidates", everything those brought since the last stable in one list"""
+    first = PRODUCTS[product]["first_major"]
+    since = previous_tag(tag, first, root) or PRODUCTS[product]["since"]
+    ref = "HEAD" if NIGHTLY.match(tag) or git("rev-parse", "-q", "--verify", "refs/tags/" + tag, root=root, check=False) is None else tag
+    # (no tag before and no first commit, the launcher's first release: every commit of the checkout, which is ref's. No
+    # range then: git-cliff takes a lone ref for a range and stops, SetCommitRangeError("HEAD", unable to parse OID))
+    prev_nightly = previous_nightly(tag, root) if NIGHTLY.match(tag) else None
+    text = git_cliff("--tag", tag, "--strip", "all", *([(prev_nightly or since) + ".." + ref] if prev_nightly or since else []), root=root)
+    if prev_nightly:   # (a nightly: new since the nightly before, then everything since the last version, like an rc's page)
+        head, _, rest = text.partition("\n")
+        if head.startswith("## "):
+            text = "%s, new since %s\n%s" % (head, prev_nightly, rest)
+        older = git_cliff("--tag", prev_nightly, "--strip", "all", *([since + ".." + prev_nightly] if since else []), root=root)
+        head, _, rest = older.partition("\n")
+        older = rest if head.startswith("## ") else older
+        if not older.strip():
+            return text + "\n"
+        return "%s\n\n## Earlier changes%s\n%s\n" % (text, " (since %s)" % since if since else "", older.rstrip())
+    earlier = earlier_rcs(tag, first, root)
+    if not earlier:
+        return text + "\n"
+    last = earlier[-1]
+    short = lambda t: t.split("-", 1)[1] if base_of(t) == base_of(tag) else t   # (rc.2; another number's in full)
+    head, _, rest = text.partition("\n")
+    if head.startswith("## "):
+        text = "%s, new since %s\n%s" % (head, short(last), rest)
+    stable = last_stable(first, root, last)
+    base = stable or PRODUCTS[product]["since"]
+    if base:
+        span = [base + ".." + last]
+    else:   # (the start of the history: no range, and the commits after the last earlier rc skipped)
+        span = [a for c in (git("rev-list", last + "..HEAD", root=root) or "").split() for a in ("--skip-commit", c)]
+    older = git_cliff("--tag", last, "--ignore-tags", RC_TAGS, "--strip", "all", *span, root=root)
+    head, _, rest = older.partition("\n")
+    older = rest if head.startswith("## ") else older   # (git-cliff's heading names the last of them only)
+    heading = "## Earlier release candidates: %s%s" % (", ".join(short(t) for t in earlier),
+                                                       " (since %s)" % stable if stable else "")
+    return "%s\n\n%s\n%s\n" % (text, heading, older.rstrip())
 
 
 # ---- the release page ----
@@ -654,6 +731,7 @@ def main(argv=None):
     s.add_argument("--releases", help="the releases as Forgejo's API lists them (a JSON file), instead of asking it")
     s.add_argument("--main", default="origin/main")
     sub.add_parser("nightly-name")
+    sub.add_parser("nightly-age")
     s = sub.add_parser("notes")
     s.add_argument("tag")
     s.add_argument("--out")
@@ -712,6 +790,9 @@ def main(argv=None):
         print("%s: ok (%s channel)" % (a.tag, channel_of(a.tag, first)))
     elif a.cmd == "nightly-name":
         print(nightly_name(product))
+    elif a.cmd == "nightly-age":
+        age = nightly_age(releases(repo_of(product)))
+        print("none" if age is None else age)
     elif a.cmd == "notes":
         text = notes(a.tag, product)
         if a.out:

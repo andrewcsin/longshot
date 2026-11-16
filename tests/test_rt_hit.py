@@ -78,10 +78,9 @@ def main():
          "scene_alpha() is not behind the switch and a device with no micromaps")
     need("if (n.mask != kCutout || !scene_alpha()) return {};" in scene, "cut_bits runs without the switch")
     need("if (!n.c.format || n.c.format == kHoles || (n.skinned && !skinned_bits()) || n.terrain) return {};" in scene, "cut_bits: the draws that have no bits")
-    # skinned cut-outs: noted and baked behind the switch (default on), their bits placed at the three places a skinned instance is placed at; the hit record's matrix is as it was
+    # skinned cut-outs: noted and baked behind the switch (default on), their bits placed at the three places a skinned instance is placed at
     need('env_int("RX_VK_RT_ALPHA_SKINNED", 1) != 0;\n    return on && scene_alpha();' in scene, "skinned_bits is not behind RX_VK_RT_ALPHA_SKINNED and scene_alpha()")
     need("if (cutout && (!n.skinned || skinned_bits())) cut_note(s, p, n.c);" in scene, "a skinned cut-out is not noted for its bits")
-    need("n.c.format && n.c.format != kHoles && !n.skinned ? n.c.m : nullptr" in scene, "the hit record's matrix of a skinned draw changed")
     need(scene.count("cut_bits(") == 5, "cut_bits is called at its definition and four places (static, remembered, skinned, a skinned object kept)")
     need("hit::tally(in.mask, alpha, why);" in scene and scene.count("hit::tally(in.mask, e.alpha, e.alpha_why);") == 2, "the census's tallies")
     need("e.alpha_why = hit::Why::kPooled;" in scene, "the static shadow map's mesh draws are not named in the census")

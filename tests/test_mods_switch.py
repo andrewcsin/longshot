@@ -68,6 +68,7 @@ void hos_log(const char *f, ...) { va_list ap; va_start(ap, f); printf("log: ");
 int64_t hos_now_ns(void) { return 0; }
 int hos_regions(uint64_t (*out)[2], int cap) { (void)out; (void)cap; return 0; }
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
+int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 const char *hos_romfs_dir;
 void hos_mods_init(const char *image_path);
 void hos_patch_switch_offer(void);

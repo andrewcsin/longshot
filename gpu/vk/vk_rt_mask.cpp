@@ -187,9 +187,9 @@ struct Tune {
     // (vk_rt.h's instance masks, for rays that honour opacity micromaps. The AO: the solid world, the characters, the
     // alpha-tested cards and the mesh-shader foliage (both cut by their alpha in the structure), 0x17. The sun: those and
     // what only the cascades drew, the casters outside the view, 0x1f. (The dark foreground once blamed on kCascade's
-    // shadow blockers was the environment probe's mesh draws in the top level, scene's 10230f9: with it the Kokiri spawn
-    // reads the same with and without kCascade.) kLate (sheets over the paths, a frame late) is in neither)
-    // (kCaster, scene's a736075: the world's geometry outside the camera's view, what stands behind or over the camera
+    // shadow blockers was the environment probe's mesh draws in the top level, since kept out: the Kokiri spawn reads
+    // the same with and without kCascade.) kLate (sheets over the paths, a frame late) is in neither)
+    // (kCaster: the world's geometry outside the camera's view, what stands behind or over the camera
     // between a point and the sun: the sun's alone, 0x9f)
     float ao_mask = kOpaque | kCutout | kSkinned,   // (not kFoliage: see RX_VK_RT_AO_CONTACT)
           // (0xdf, all of them. Measured in Hyrule Field by leaving classes out: the gorge's exit needs kCaster, the walls
@@ -461,8 +461,8 @@ void tune_file(Tune& t, const char* path) {
 /// are in the picture either way. With a top level that holds everything, RX_VK_RT_CHANNELS=1353 is ray tracing alone
 /// With the foliage in the top level (the game run with RX_VK_MESH_SHADERS=compute: the grass, the leaves and the
 /// alpha-tested cards, cut by their alpha) the rays have the cascades' casters: the traced shadow takes g's place too, and
-/// every sun shadow in the picture is the rays'. Measured live at the Kokiri spawn after scene's 10230f9 (the environment
-/// probe's mesh draws had been in the top level, misplaced over the foreground: 43-65 % kept before it): the rays alone keep
+/// every sun shadow in the picture is the rays'. Measured live at the Kokiri spawn with the environment
+/// probe's mesh draws kept out of the top level (in it, misplaced over the foreground, 43-65 % were kept): the rays alone keep
 /// 109-111 % of the game's sunlight, a alone 97 %; walking, 110-149 % (over 100: shadows of the game's that the rays do not
 /// have). Native mesh shaders take the foliage too through the scene part's capture (foliage_traced); with it off g stays the cascades'
 /// The mesh-shader foliage is in the scene's top level: with RX_VK_MESH_SHADERS=compute (its fallback draws), or natively by the

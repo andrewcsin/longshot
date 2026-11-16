@@ -82,7 +82,7 @@
 //                                 replace=<x>, occlude=<x>, near=<m>, length=<m>, rays=<n>, history=<frames>, filter=<n>,
 //                                 trace=screen|tlas|auto, cache=0|1, forget=<frames>, area=<map>,
 //                                 steps=<n>, kernel=3|5, hold=<x>, feedback=0|1
-//                                 (results/gi/gi_run.py: pictures of one place with and without)
+//                                 (for pictures of one place with and without, taken by a script through the control bridge)
 // Off and free without the bit: no module is changed, no set made, and each hook is one load.
 #include "vk_builtin_spv.h"
 #include "vk_rt.h"
@@ -153,7 +153,7 @@ struct Tune {
     float near_reach = env_float("RX_VK_RT_GI_NEAR", 0.0f, 0.0f, 100.0f);
     // (a hit nearer than this, world units, counts for nothing, neither light nor cover, fading in by twice it: the rays of a
     // clump (hair cards, fronds) end on the clump a few centimetres off and brought back its own sunlit colour, which over a
-    // dimmer region lit Link's hair bright orange in specks (the user's test, 2026-11-15). Short enough that a corner's
+    // dimmer region lit Link's hair bright orange in specks. Short enough that a corner's
     // contact bounce stays. 0: every hit counts, as before)
     float self_reach = env_float("RX_VK_RT_GI_SELF", 0.15f, 0.0f, 10.0f);
     float history = env_float("RX_VK_RT_GI_HISTORY", 32.0f, 1.0f, 255.0f);
@@ -202,7 +202,7 @@ const Tune& tune() { return tune_now(); }
 
 /// Strength and ray length by the game's map, as the Reddit build was tuned by area. The renderer is not told the map (the
 /// host knows it, hos_oot_current_map, but gives the back end no call for it: vk_api.h would need one, and the executable a
-/// build), so the name comes from RX_VK_RT_GI_AREA=<map> or RX_VK_RT_GI_CTL's area=<map> (results/gi/gi_run.py passes the
+/// build), so the name comes from RX_VK_RT_GI_AREA=<map> or RX_VK_RT_GI_CTL's area=<map> (a script can pass the
 /// control bridge's). Matched by its start, so _Child and _Adult share a row; a map not listed keeps the switches' values.
 /// Measured rows (linear scene colour before the fog, on over off): Kokiri +11 % at 2; the Deku Tree +26 % at 2 and +16 %
 /// at 1, no overbright seen, 1.5 kept it nearer the outdoors' gain; Kakariko +3 % at 1. The others are not measured.
@@ -225,7 +225,7 @@ void area_set(Tune& t, const char* map) {
 /// the row; one not listed is logged once, for the table, and keeps the switches' values. RX_VK_RT_GI_AREA goes over it.
 /// Learnt by teleporting (RX_VK_MESH_SHADERS=compute): it tells the KIND of place, not the map. Kakariko Village
 /// keeps Kokiri's d818.. (so the village takes the forest's row: both sunlit ground under cover), Lake Hylia has the
-/// field's 5909.., and the Deku Tree's entrance gave 4e7f9b152519b671 where mask's run saw 02ae..: both are its row
+/// field's 5909.., and the Deku Tree's entrance gave 4e7f9b152519b671 on one visit and 02ae.. on another: both are its row
 void area_by_mask(Tune& t, uint64_t key) {
     static const bool fixed = getenv("RX_VK_RT_GI_AREA") && *getenv("RX_VK_RT_GI_AREA");
     static const struct { uint64_t key; const char* map; } rows[] = {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Global illumination's way into the game's lighting (vk_rt_gi.cpp): a fragment module's SPIR-V with two texture
 // lookups added to its ambient. Nothing of Vulkan here, so that tests/rt_gi_spirv_test.cpp can run it alone on modules pulled
-// out of the program cache (results/gi/research/progspv.py), and spirv-val can check what it makes.
+// out of the program cache, and spirv-val can check what it makes.
 //
 // What every lit program of OoT ends its diffuse ambient with, per colour channel c (read from the translated SPIR-V of
 // 1a8719e2daaab273, b41334d638259d9e, a5f1042f8fc75223, 43ec86f35fd937b9 and the mesh-shader programs 68642bb810ee3e7c,

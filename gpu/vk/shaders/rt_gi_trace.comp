@@ -275,7 +275,7 @@ void main() {
             // (a hit within more.w of the ray's start is the surface's own clump: hair cards, a fern's fronds, the folds of a
             // sleeve. It counts for nothing, neither light nor cover, fading in by twice that distance, so a pixel shut in by
             // its own clump keeps the game's ambient. Counted, it brought back the clump's own sunlit colour against a dimmer
-            // region: Link's hair went bright orange in specks (the user's test, 2026-11-15), worst close to the camera, where
+            // region: Link's hair went bright orange in specks, worst close to the camera, where
             // a blurred level of the picture round the hit is still all hair)
             const float own = fb.more.w > 0.0 ? smoothstep(0.5 * fb.more.w, fb.more.w, hit_t) : 1.0;
             const float near = (1.0 - smoothstep(0.5 * length_, length_, hit_t)) * own;

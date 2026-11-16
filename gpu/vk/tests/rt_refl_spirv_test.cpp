@@ -2,7 +2,7 @@
 //   clang++ -std=c++20 -I.. rt_refl_spirv_test.cpp -o rt_refl_spirv_test
 //   rt_refl_spirv_test [--set N] [--gi] <module.spv> ...        (--gi: rt_gi_spirv.h's patch first, as vk_progcache.cpp does)
 //   rt_refl_spirv_test --cache <run folder> [--val <spirv-val> <every Nth>]
-// --cache: every fragment module of a program cache (longshot_programs.bin: results/gi/research/progspv.py has its layout),
+// --cache: every fragment module of a program cache (longshot_programs.bin),
 // counted by what the patch says of it; with --val every Nth patched module is written to a temporary file and checked.
 // The modules are game data: they stay local.
 #include <cstdio>

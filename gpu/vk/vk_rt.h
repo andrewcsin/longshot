@@ -99,7 +99,7 @@ void scene_present();
 /// mesh shaders through the compute fallback (RX_VK_MESH_SHADERS=compute). They are cut by the alpha of the game's textures in
 /// the structure itself (opacity micromaps), as kCutout's models are, FOR A SHADER THAT DECLARES THE CAPABILITY:
 /// `#extension GL_EXT_opacity_micromap : require` and `gl_RayFlagsForceOpacityMicromap2StateEXT` among the ray's flags
-/// (measured: without them this driver takes a card whole)
+/// (measured on NVIDIA's driver: without them a card is taken whole)
 /// What only the sun's cascades drew this frame, three kinds, each with a bit a ray can take alone:
 /// kCaster (0x80): the world out of the camera's view, solid: a model the scene's pre-pass has drawn before, and the cascades'
 ///   solid mesh draws (trunks). For the sun's rays, for reflections and what else looks behind the camera

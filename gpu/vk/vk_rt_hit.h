@@ -1,5 +1,5 @@
-// The alpha test of the scene's rays on a device with no opacity micromaps (docs/ray-tracing.md, Cut-outs without micromaps; stage 1 of
-// the design for ray hits). What the scene part cuts a card by with a micromap where the device has one, it cuts here by bits:
+// The alpha test of the scene's rays on a device with no opacity micromaps (docs/ray-tracing.md, Cut-outs without
+// micromaps). What the scene part cuts a card by with a micromap where the device has one, it cuts here by bits:
 // the same per-micro-triangle opacity (shaders/rt_scene_cut.comp, run as it is), kept in a buffer, tested by the ray's own shader in
 // the loop over its candidate hits (shaders/rt_alpha.glsl). A bottom level's instance that has bits is FORCE_NO_OPAQUE, so a ray
 // without the Opaque flag is offered its triangles; the others stay opaque and the rays take them at once.

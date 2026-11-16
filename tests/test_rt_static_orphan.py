@@ -1,7 +1,7 @@
 """The ray tracing scene's static shadow map casters do not outlive their area into one that draws no batch of its own.
 
 gpu/vk/vk_rt_scene.cpp keeps the static shadow map's casters until another area's batch. Past a loading screen into an
-area that draws none (mask's Market walk, 11-16: 58 of the Market's casters kept in the next scene, at the Market's
+area that draws none (walking out of the Market, 58 of its casters were kept in the next scene, at the Market's
 places), statics_orphaned lets the rest go once one noted before the gap was let go by its streams' writes (another area
 loaded) and no batch came in kStaticWait frames. This checks, from the source text:
 

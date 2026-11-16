@@ -1,6 +1,6 @@
 // rt_gi_spirv.h alone: each module named is patched and written beside it as <name>.gi.spv, for spirv-val.
 //   clang++ -std=c++20 -I.. rt_gi_spirv_test.cpp -o rt_gi_spirv_test && rt_gi_spirv_test <module.spv> ...
-// The modules come out of a program cache with results/gi/research/progspv.py (game data: they stay local).
+// The modules come out of a local program cache (game data: they stay local).
 #include <cstdio>
 #include <string>
 

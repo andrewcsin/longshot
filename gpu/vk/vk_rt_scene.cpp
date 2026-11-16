@@ -23,7 +23,7 @@
 //    in the vertex stage, morphed between levels of detail by the camera's distance: Hyrule Field's ground, parts of
 //    Kokiri Forest's) is evaluated the same way by shaders/rt_scene_terrain.comp, a bottom level a patch, built again only
 //    when what places its vertices changed; its strip is turned into a triangle list once, in a buffer of ours.
-// An instance's mask says what it is, so a ray can choose (the mask and gi parts asked for it): kOpaque 0x01 the solid world
+// An instance's mask says what it is, so a ray can choose (the AO, sun and GI rays each take their own): kOpaque 0x01 the solid world
 // (static models, the terrain), kCascade 0x08 what only a sun cascade drew this frame (casters outside the camera's view, and
 // the game's shadow-only blockers: a sheet over Hyrule Field's forest tunnel, invisible to the camera), kCutout 0x02 what the game draws with an alpha test (a fragment stage that discards, or alpha
 // to coverage: leaves, grass cards, fences; in the structure as whole triangles), kSkinned 0x04 the skinned characters (those
@@ -47,7 +47,7 @@
 // states, 64 micro-triangles a triangle) over each such bottom level, made each frame by shaders/rt_scene_omm.comp from the
 // card's texture coordinates in its records and the alpha of the program's array texture. A ray passes where the game
 // discards (RX_VK_RT_OMM=0: whole triangles). A ray's shader must declare the capability for it (GL_EXT_opacity_micromap
-// and gl_RayFlagsForceOpacityMicromap2StateEXT among its flags): measured, without it this driver takes the cards whole,
+// and gl_RayFlagsForceOpacityMicromap2StateEXT among its flags): measured on NVIDIA's driver, without it the cards are taken whole,
 // and with it Kokiri's agreement with the raster depth goes from 80.8 % to 89.4 %. No pipeline flag is needed.
 // What writes the scene's depth after the frame's top level was built (the mask part asks for it at the light mask's
 // combine, before the forward lighting) and was not in the pre-pass is carried into the next frame's (a skinned draw with
@@ -820,7 +820,7 @@ VkAccelerationStructureGeometryKHR geometry_of(const Geo& g, uint64_t vertices, 
 /// words a triangle) at a 256-aligned start, then its triangle array (8 bytes a triangle) at the next multiple of 256. The
 /// pooled static mesh draws' reservation in shaders/rt_scene_mesh.comp and their array in shaders/rt_scene_omm.comp do the
 /// same sums (tests/test_rt_omm_layout.py holds the three together). No field of MeshDraw carries any of it: a field put in
-/// its middle took a brace list's next value as an address (the device lost of 11-16 01:53)
+/// its middle took a brace list's next value as an address, and the device was lost
 constexpr uint64_t kOmmAlign = 256;
 constexpr uint64_t omm_align(uint64_t x) { return (x + kOmmAlign - 1) & ~(kOmmAlign - 1); }
 /// a micromap's states, rounded up so its triangle array after them starts at a multiple of 256
@@ -1358,7 +1358,7 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
 /// is pale, its green or blue that colour (program a5ab9e9efb5f0553, the Kokiri stream: c5[32..34] 0.014 0.05 1 on the
 /// blue one), and its record, the texture's mean alone, was grey-white in a reflection. Not every program's block means
 /// that there: in ab82811383b384b5 the same words are added (fma(x, a, c5[32])), some read them as integers, and many
-/// hold 0 0 0 or pure 1 0 0 there, so a tint taken from every draw would recolour them (11-16: 1 0 0, 1 0 1, 0 0 0 seen).
+/// hold 0 0 0 or pure 1 0 0 there, so a tint taken from every draw would recolour them (1 0 0, 1 0 1 and 0 0 0 were seen).
 /// RX_VK_RT_TINT_PROGS=<key>,...: the programs (default the rupees'); RX_VK_RT_TINT=0: none. Each part a fraction (0 to 1);
 /// false: no tint
 bool material_tint(const NvnState& s, const Stage& fs, uint64_t program, float tint[3]) {
@@ -2164,7 +2164,7 @@ bool xfb_patch(std::vector<uint32_t>& w) {
 /// is read whole). A program not kept yet is asked again 180 frames on
 /// RX_VK_RT_XFB: 0 no capture; 1 (the default) the capture; 2 a test that makes the capturing vertex stages' SPIR-V and
 /// writes it, before and after the patch, into RX_VK_RT_XFB_DUMP (a folder; else the log names them only), and never makes
-/// a module of it or draws with it: for spirv-val, without the draws that lost the device (11-16)
+/// a module of it or draws with it: for spirv-val, without drawing with the patched stages
 int xfb_mode() {
     static const int m = env_int("RX_VK_RT_XFB", 1);
     return m;
@@ -2281,8 +2281,7 @@ void log_candidate(const NvnState& s, const Program& p, const DrawArgs& d, Reaso
 /// is never taken by another's draw
 thread_local State::XfbPending xfb_pending;
 bool xfb_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame) {
-    // (off by default since 11-16: the device was lost in the Market on the run's first capture of two particle draws; until
-    // the cause is found and fixed, RX_VK_RT_XFB=1 turns it on to test)
+    // (RX_VK_RT_XFB=0: no capture)
     static const bool on = xfb_mode() != 0;
     if (!on || !xfb_ok || d.mesh || !d.indexed || d.indirect || d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d.count < 3 ||
         d.instances < 1 || d.instances > 4096 || (uint64_t)d.count * (uint64_t)d.instances > 300000)
@@ -2551,9 +2550,9 @@ void let_statics_go(State& S) {
     S.static_mesh_asked = S.static_mesh_done = 0;
 }
 
-// Past a loading screen into an area that draws no static shadow map of its own (mask's Market walk, 11-16: the Market's
-// 1586 casters, 1528 of them let go there by their streams' writes, the 58 others kept in a scene of 206 draws a frame
-// that never drew a batch: the Market's geometry where that area stands, stray shadows), the area before's casters left.
+// Past a loading screen into an area that draws no static shadow map of its own (walking out of the Market: of its 1586
+// casters, 1528 were let go by their streams' writes, the 58 others kept in a scene of 206 draws a frame that never drew a
+// batch: the Market's geometry where that area stands, stray shadows), the area before's casters left.
 // Another area loaded is known by its writes: a static noted before the gap let go since (gap_stale). A pause with no
 // scene writes nothing and keeps the set; an area whose batch comes (during the loading screen or after) is past it
 constexpr uint64_t kStaticWait = 30;   // (frames after the gap for a batch to start)
@@ -3435,7 +3434,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         const uint64_t unit = (uint64_t)1 << g.itype, ibytes = (uint64_t)g.count * unit;
         // (a note not drawn this frame whose vertex or index stream was written since it was noted may hold other geometry
         // there now (after a teleport, the next area's). Built from it, the index stream's words would be read as indices past
-        // the vertices: a GPU fault (device lost, 11-16: Kokiri's static shadow map's 3560 casters in the Market's first frame).
+        // the vertices: a GPU fault (the device was lost with Kokiri's static shadow map's 3560 casters in the Market's first frame).
         // Noted before a loading screen: let go. Noted since (the area's own, its streams written as it streams in): its
         // indices read here first, and let go when one reaches past its vertices or they do not read. A static one is erased)
         if (at >= own && n.checked && (memory_written_since(guest_of(g.vbuf), g.vsize, n.noted) || memory_written_since(guest_of(g.ibuf), ibytes, n.noted))) {
@@ -4625,7 +4624,7 @@ bool scene_xfb_begin(VkCommandBuffer cmd) {
     // (the transform feedback calls record into cmd itself, not through vk_work.h, as the builds do: with RX_VK_RECORDER=thread
     // the pass's begin, the capture pipeline's bind and the draw before are still packets in the ring until this boundary, and
     // without it these calls reached cmd first, outside the pass, from this thread while the recorder thread used its pool:
-    // the Market's device lost of 11-16, VUID-vkCmdBeginTransformFeedbackEXT-None-04128 and -renderpass)
+    // the device was lost in the Market, VUID-vkCmdBeginTransformFeedbackEXT-None-04128 and -renderpass)
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);
     xfb_bind(cmd, 0, 1, &M.xfb, &offset, &size);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (nothing queued since: a no-op; tests/test_recorder_sync.py wants it at each call)
@@ -4740,7 +4739,7 @@ void scene_after_draw(VkCommandBuffer cmd, const NvnState&, const Program& p, co
     // (the camera read here from the scene's own draws, as each draw reads its block (ub_read: the stream's uniform updates
     // over guest memory). RX_VK_RT_DEBUG_VIEW=shared, or "view" as the debug file's fourth word: the mask part's rt::view()
     // instead, to check it against the depth: taken with memory_read_as_submitted it was not this frame's camera, and 13% of
-    // the rays stopped short of the ground (results/scene/m8-tlas-shared.png beside m8-tlas-own.png))
+    // the rays stopped short of the ground)
     static const bool shared_env = getenv("RX_VK_RT_DEBUG_VIEW") && !strcmp(getenv("RX_VK_RT_DEBUG_VIEW"), "shared");
     const View& v = view();
     const bool shared = (shared_env || S.debug_shared_view.load(std::memory_order_relaxed)) && v.valid && v.frame == texture_frame_no() &&

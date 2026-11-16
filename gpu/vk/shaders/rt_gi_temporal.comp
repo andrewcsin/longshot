@@ -104,7 +104,7 @@ void main() {
     // above all, whose cards fail the depth and normal tests every frame. Its one ray is then all it has, and among cards
     // that send nothing (the rays that end on their own clump count for nothing: rt_gi_trace.comp) the one that escapes
     // to the room was a bright speck on the hair, a new one each frame (Link's hair in Dodongo's Cavern by the fairy's
-    // light, 2026-11-16). So such a pixel takes the mean of this frame's rays round it on the same surface, its own among
+    // light). So such a pixel takes the mean of this frame's rays round it on the same surface, its own among
     // them, 5 x 5 texels two apart: a speck is spread over its neighbours, light they share stays. Frames: 0 without
     // history; with one or two frames of it a speck still weighed a half or a third. A surface with history gathers its
     // rays as before)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ray-traced reflections' way into the game's lighting (vk_rt_refl.cpp): a fragment module's SPIR-V with a traced
 // function called at its specular environment lookup. Nothing of Vulkan here, so that tests/rt_refl_spirv_test.cpp can run
-// it alone on modules pulled out of the program cache (results/gi/research/progspv.py), and spirv-val can check what it makes.
+// it alone on modules pulled out of the program cache, and spirv-val can check what it makes.
 //
 // What every lit program of OoT takes its specular reflection from (read from the translated SPIR-V of the world's, the
 // characters', the mesh-shader and the water's programs: docs/ray-tracing.md): two lookups of one environment cube,

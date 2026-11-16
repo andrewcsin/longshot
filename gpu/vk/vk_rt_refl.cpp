@@ -30,10 +30,10 @@
 //                                  of the rough ground traced a ray for a change nobody can see (docs/ray-tracing.md)
 //   RX_VK_RT_REFL_METAL_ROUGH=<0-1>  the same limit for a program whose environment BRDF takes its F0 from the material (armour,
 //                                  water, but cloth too: where a rough reflection still weighs; the linker tells them from the fixed 0.04) (0.65: the
-//                                  guard's plates still take the ground at 0.65, hardly at 0.5, not at 0.35; results/refl/mc_guard.png)
+//                                  guard's plates still take the ground at 0.65, hardly at 0.5, not at 0.35)
 //   RX_VK_RT_REFL_METAL_RAYS=<1-16>  rays of such a pixel from roughness 0.2 on, spread over its cone (2; Kakariko, 4K: off 8.5 ms a
 //                                  frame, the class off 9.4, 2 rays 9.8, 4 rays 11.1): one mirror ray on rough
-//                                  armour drew hard blotches where hits met misses (Kakariko's guard, results/refl/m2_guard.png)
+//                                  armour drew hard blotches where hits met misses (Kakariko's guard)
 //   RX_VK_RT_REFL_LENGTH=<m>       how far a ray goes, world units = metres (300); its last fifth fades to the cube
 //   RX_VK_RT_REFL_RAYS=<1-16>      rays a pixel (1: the reflection vector itself, the roughness a blur of the kept picture;
 //                                  more: spread over the roughness's cone, their mean: noisy, for an upscaler's history)

@@ -3,7 +3,7 @@
 
 gpu/vk/vk_rt_scene.cpp lays every micromap out with omm_align, omm_states_bytes, omm_triangles_at and omm_bytes; the pooled
 static mesh draws are laid out by shaders/rt_scene_mesh.comp's reservation and read back by shaders/rt_scene_omm.comp. A
-first try (11-16) put the triangle array's address in a new MeshDraw field in the middle of the struct, and a positional
+first try put the triangle array's address in a new MeshDraw field in the middle of the struct, and a positional
 brace list put 1 into it: the device was lost at Kokiri. So this checks, from the source text:
 
   - MeshDraw's members, in order, are the ones the brace lists fill (no field added in their middle);

@@ -155,7 +155,9 @@ class Collect(unittest.TestCase):
             text = open(listing, encoding="utf-8").read()
         self.assertEqual([f["mod"] for f in files], ["HUD", "Characters"])
         self.assertIn("HUD\tp.pchtxt\t", text)
-        self.assertIn("\tcode\t120 of its bytes are taken by Characters lower in the list (main+19A0-1A17)\n", text)
+        # (both mods are switched at a start, nx2/exefs_switch.py: the list has each file's switch, and the note says when it holds)
+        self.assertIn("\tcode+switch0\t120 of its bytes are taken by Characters lower in the list while that mod is on "
+                      "(main+19A0-1A17)\n", text)
         self.assertTrue(lines[-1].endswith("the lower one's are used, Characters"), lines[-1])
 
 

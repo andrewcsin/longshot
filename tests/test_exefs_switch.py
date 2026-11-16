@@ -1,29 +1,50 @@
 """Game-free: the mods' ExeFS patches switched at a start, the build's side (nx2/exefs_switch.py, with nx2/exefs_patches.py
-collect / apply and nx2/chunks.py's line in each switched function).
+collect / apply, nx2/image.py's entries and nx2/chunks.py write / edit_c).
 
 A mod with ExeFS patches needed the game built again to be switched. Now the build takes the patches of every mod with
 code, on or off, and translates the code they change both ways; the game picks a version when it starts. Checked here on
 a made-up main (no game bytes) with made-up mods, through the build's own steps: the mods' folders and their .ips files
-(collect, the plan), the lift's image (nx2/image.py's EdenImage, apply), a64-kit's Lifter, the analysis and the other
-versions (install), the line at the top of each switched function (dispatch) and a64_switch.c (write). The C is then
-compiled and RUN in every state of the switches, and each result is what a small interpreter of the same instructions
-gives over main's bytes in that state. One case is also written as nx2/lift.py writes it (nx2/chunks.py write, then
-edit_c over the chunks and a64_switch.c) and gives the same program.
+(collect, the plan), the lift's image (nx2/image.py's EdenImage, apply, entries), a64-kit's Lifter, the analysis and the
+other versions (install), the line at the top of each switched function and a64_switch.c (write), and, for some cases,
+the lift's own writing (nx2/chunks.py write, then edit_c: Longshot's edits of the lifted C, the line put in last). The C
+is then compiled and RUN in every state of the switches, and each result is what a small interpreter of the same
+instructions gives over main's bytes in that state.
 
-The program: F (add, add, add, ret), G (tail calls F), H, K (calls F), M. The mods:
-  A  a hook at F+4 into a code cave that has a conditional branch, a call of H and an adr, and goes back into F; and a
-     byte of data. (What a scheme with two versions of an instruction refuses.)
-  B  F's first instruction, and one of M's. So F has two switches: four states.
-  C  F's third instruction: a third switch on F, past the cap.
-Cases: A alone (on at the build, and off at the build: built in all the same); A and B (F in four versions, M in two,
-G / H / K written once); A, B and C with C on (built in for good, as applied) and with C off (left out: F and its
-versions translated without it); a mod that changes a place Longshot hooks is no switch; LONGSHOT_PATCH_SWITCH=0 (no
-switches, a mod that is off left out, as before) and =on (only the mods that are on); the lift's key (a renamed mod
-keeps it, a switched mod's state is in it).
+The program: F (add, add, add, ret), G (tail calls F), H, K (calls F), M, N (calls T, which has no unwind entry: a
+function only through that call), J (an indirect jump with one target), J2 (an indirect jump the lift cannot resolve),
+P (keeps its return address, so a hook entered with BL can come back), and three functions at addresses Longshot's own
+edits name by their head: the menus' update (a host call first in it) and the movement speed's two functions (one
+found by its head, one by its head and first instruction). The mods:
+  A   a hook at F+4 into a code cave with a conditional branch, a call of H and an adr, back into F; N's call of T
+      replaced; a byte of data
+  B   F's first instruction, and one of M's: F has two switches, four states
+  C   F's third instruction (a third switch on F, past the cap), and a routine in a cave that ends in J's jump
+  E   J2's instruction before its jump, so the jump resolves with E on and not with E off
+  R   a hook at P+4 entered with BL whose routine goes back with B (made a RET by the build); Q writes over its end
+  PT1, PT2   instructions of the three functions Longshot's edits name; both touch the menus' update
+
+Cases, and the review finding each would have caught (longshot-dev's review of efe7a415):
+- A alone, on and off at the build: the same code; N in both states (finding 3: with A off N called T, which was no
+  entry any more: a trap); and with T taken from the entries by hand, A is built in for good and nothing traps;
+- A saved again with its records in another order, in a renamed folder: the same key and the same a64_switch.c, which
+  names no mod, file or hash (finding 1); the list has every switched file with its switch, an off mod's too;
+- A and B: four states; written by the lift's own steps too, plain, with F in the hot file cut into pieces
+  (nx2/split_hot.py), and with F cut as a giant for the compile (nx2/split_giants.py);
+- A, B and C with C on (built in for good) and off (left out: F translated without it, and J, which C's routine
+  shared a jump with, keeps its table: finding 5);
+- PT1 and PT2 through the lift's steps as the supported build runs them: each host call runs once in every state, in
+  the function found by head and instruction too, and in all three other versions of the menus' update (finding 2);
+- R alone is a switch and its B is a RET; with Q off beside it neither is a switch, R's B is still a RET and Q is
+  left out, as before the switch (finding 4);
+- E: the version of J2 with E off has no targets left from the lift (finding 8);
+- jump tables: one in data a switch writes, one read through code a switch writes, one two switches write (finding 8);
+- an output-size place that only a version with a mod off has does not stop the supported build (finding 9);
+- the plan's exceptions, LONGSHOT_PATCH_SWITCH, the lift's key.
 
 python -I -B tests/test_exefs_switch.py [--cc gcc]
 """
 import argparse
+import collections
 import contextlib
 import io
 import json
@@ -46,12 +67,15 @@ import exefs_patches as ep  # noqa: E402
 import exefs_switch as sw  # noqa: E402
 import image as eden_image  # noqa: E402
 import nso  # noqa: E402
+import oot_patches  # noqa: E402
 
 BID = "00112233445566778899aabbccddeeff00112233"
 BASE = eden_image.CODE_39BIT
-TEXT_END, RODATA = 0x1800, 0x2000
-F, G, H, K, M, CAVE, DATA = 0x100, 0x200, 0x300, 0x400, 0x500, 0x1900, 0x2100
-RET = 0xD65F03C0
+F, G, H, K, M, N, T, J, J2, P = 0x100, 0x200, 0x300, 0x400, 0x500, 0x600, 0x680, 0x700, 0x780, 0x800
+TICK, SPD2, SPD3 = 0x2f1380, 0x559df0, 0x964bf0   # (f_802f1380, f_80559df0, f_80964bf0: nx2/oot_patches.py's heads)
+TEXT_END, RODATA, DATA, SIZE = 0x966000, 0x967000, 0x967100, 0x969000
+CAVE, CAVE2, DEAD, CAVE3 = 0x966100, 0x966200, 0x966280, 0x966300
+RET, BR16, LDR = 0xD65F03C0, 0xD61F0200, 0xF9400400   # (ret; br x16; ldr x0, [x0, #8])
 
 
 def add_x0(n):
@@ -83,13 +107,31 @@ GAME = {F: add_x0(1), F + 4: add_x0(10), F + 8: add_x0(0), F + 12: RET,
         G: add_x0(100), G + 4: b(G + 4, F),
         H: add_x0(1000), H + 4: RET,
         K: mov(9, 30), K + 4: bl(K + 4, F), K + 8: add_x0(7), K + 12: mov(30, 9), K + 16: RET,
-        M: add_x0(3), M + 4: add_x0(5), M + 8: RET}
+        M: add_x0(3), M + 4: add_x0(5), M + 8: RET,
+        N: mov(9, 30), N + 4: bl(N + 4, T), N + 8: mov(30, 9), N + 12: RET,
+        T: add_x0(500), T + 4: RET,
+        J: add_x0(1), J + 4: adr(16, J + 4, J + 12), J + 8: BR16, J + 12: add_x0(3), J + 16: RET,
+        J2: add_x0(1), J2 + 4: mov(16, 5), J2 + 8: BR16, J2 + 12: add_x0(3), J2 + 16: RET,
+        P: mov(12, 30), P + 4: add_x0(4), P + 8: add_x0(6), P + 12: mov(30, 12), P + 16: RET,
+        TICK: add_x0(1), TICK + 4: add_x0(3), TICK + 8: RET,
+        SPD2: add_x0(5), SPD2 + 4: add_x0(7), SPD2 + 8: RET,
+        SPD3: LDR, SPD3 + 4: add_x0(11), SPD3 + 8: RET}
+EH = [F, G, H, K, M, N, J, J2, P, TICK, SPD2, SPD3]   # (not T: an entry only because N calls it)
 MOD_A = {F + 4: b(F + 4, CAVE),
          CAVE: add_x0(20), CAVE + 4: cbz_x1(CAVE + 4, CAVE + 12), CAVE + 8: add_x0(40),
          CAVE + 12: mov(10, 30), CAVE + 16: bl(CAVE + 16, H), CAVE + 20: mov(30, 10),
-         CAVE + 24: adr(2, CAVE + 24, CAVE), CAVE + 28: b(CAVE + 28, F + 8)}
+         CAVE + 24: adr(2, CAVE + 24, CAVE), CAVE + 28: b(CAVE + 28, F + 8),
+         N + 4: add_x0(9)}
 MOD_B = {F: add_x0(2), M + 4: add_x0(6)}
-MOD_C = {F + 8: add_x0(50)}
+# (C's routine at CAVE2 is a function, a BL in dead code names it, and it ends in J's adr and jump: J's jump is in two bodies)
+MOD_C = {F + 8: add_x0(50), DEAD: bl(DEAD, CAVE2), CAVE2: add_x0(60), CAVE2 + 4: b(CAVE2 + 4, J + 4)}
+MOD_E = {J2 + 4: adr(16, J2 + 4, J2 + 12)}
+MOD_R = {P + 4: bl(P + 4, CAVE3), CAVE3: add_x0(30), CAVE3 + 4: b(CAVE3 + 4, P + 8)}
+MOD_Q = {CAVE3 + 4: add_x0(77), CAVE3 + 8: b(CAVE3 + 8, P + 8)}
+MOD_PT1 = {TICK: add_x0(2), SPD2 + 4: add_x0(8), SPD3 + 4: add_x0(12)}
+MOD_PT2 = {TICK + 4: add_x0(4)}
+ENTRIES = (("G", G), ("K", K), ("M", M), ("N", N), ("J", J), ("P", P), ("TICK", TICK), ("SPD2", SPD2), ("SPD3", SPD3))
+PER = 2 * len(ENTRIES)   # (the program's lines a state)
 
 
 def need(ok, what):
@@ -103,32 +145,30 @@ class FakeMain:
     def __init__(self):
         self.name = "main"
         self.build_id = BID
-        self.image = bytearray(0x3000)
+        self.image = bytearray(SIZE)
         for off, w in GAME.items():
             struct.pack_into("<I", self.image, off, w)
         self.image[DATA] = 0x11
-        self.segments = [(0, TEXT_END, ".text"), (RODATA, 0x400, ".rodata"), (0x2800, 0x800, ".data")]
+        self.segments = [(0, TEXT_END, ".text"), (RODATA, 0x400, ".rodata"), (0x968000, 0x800, ".data")]
         self.bss_size = 0
-        self.mod0 = 0x2800
-        self.image[0x2800:0x2808] = b"MOD0" + struct.pack("<i", 0x10)   # (.dynamic at 0x2810: empty)
+        self.mod0 = 0x968000
+        self.image[0x968000:0x968008] = b"MOD0" + struct.pack("<i", 0x10)   # (.dynamic at +0x10: empty)
         self.dynamic = {}
         self.relocs = []
         self.symbols = []
-        self.eh_funcs = [F, G, H, K, M]
+        self.eh_funcs = list(EH)
 
     def code_range(self):
         moff, size, _ = self.segments[0]
         return moff, moff + size
 
 
-def ips(words, data=()):
-    """an IPS32 file of {offset: word} and (offset, byte) pairs (the file's offsets count the 0x100-byte NSO header)"""
-    out = b"IPS32"
-    for off, w in sorted(words.items()):
-        out += struct.pack(">IH", off + 0x100, 4) + struct.pack("<I", w)
-    for off, v in data:
-        out += struct.pack(">IH", off + 0x100, 1) + bytes([v])
-    return out + b"EEOF"
+def ips(words, data=(), reverse=False):
+    """an IPS32 file of {offset: word} and (offset, byte) pairs (the file's offsets count the 0x100-byte NSO header);
+    reverse: the same records the other way round (another file, the same writes)"""
+    records = [struct.pack(">IH", off + 0x100, 4) + struct.pack("<I", w) for off, w in sorted(words.items())]
+    records += [struct.pack(">IH", off + 0x100, 1) + bytes([v]) for off, v in data]
+    return b"IPS32" + b"".join(reversed(records) if reverse else records) + b"EEOF"
 
 
 def game_folder(tmp, name, mods, state=""):
@@ -156,8 +196,9 @@ def collect(game):
         nso.Nso = real
 
 
-def lifted(files, tmp):
-    """a64-kit's Lifter over nx2/image.py's EdenImage of the made-up main with the files applied as the lift applies them"""
+def lifted(files, tmp, without=()):
+    """a64-kit's Lifter over nx2/image.py's EdenImage of the made-up main with the files applied as the lift applies them.
+    without: entries taken away by hand before the lift (what the image's own steps would not have found)"""
     path = os.path.join(tmp, "p.json")
     with open(path, "w", encoding="utf-8") as o:
         json.dump(files, o)
@@ -173,14 +214,15 @@ def lifted(files, tmp):
             del os.environ[ep.ENV]
         else:
             os.environ[ep.ENV] = old
+    img.entries -= {BASE + e for e in without}
     L = a64_lift.Lifter(img)
     L.discover()
     return L, img
 
 
 def translate(keys):
-    """What the translator would make of the program's plain instructions (add x0, mov, adr): no translator, no compiler
-    for it"""
+    """What the translator would make of the program's plain instructions (add x0, mov, adr, ldr x0): no translator, no
+    compiler for it"""
     texts = {}
     for key, (pc, w) in keys.items():
         if (w & 0xFFC003FF) == 0x91000000:
@@ -190,11 +232,17 @@ def translate(keys):
         elif (w & 0x9F000000) == 0x10000000:
             imm = ((w >> 3) & 0x1FFFFC) | ((w >> 29) & 3)
             texts[key] = ("    c->x[%d] = 0x%xULL;" % (w & 31, pc + a64_lift.sx(imm, 21)), 0)
+        elif w == LDR:   # (the text nx2/oot_patches.py's SPEED_PLACES[3] looks for after f_80964bf0's head)
+            texts[key] = ("    c->x[0]=recomp_load64(c,c->x[0] + 8);", 0)
         elif w == 0:   # (padding, where the lift walks into it: the translator has no text for it, the lift writes a trap)
             texts[key] = ("", a64_lift.a64emit.UNHANDLED)
         else:
             raise SystemExit("test_exefs_switch: no text for %08x" % w)
     return texts, set()
+
+
+def load64(a):
+    return (a * 3 + 1) & 0xFFFFFFFFFFFFFFFF   # (the made-up memory: the same in the C and in the interpreter)
 
 
 def run_guest(mem, entry, x1):
@@ -212,6 +260,8 @@ def run_guest(mem, entry, x1):
             x[w & 31] = x[(w >> 16) & 31]
         elif (w & 0x9F000000) == 0x10000000:
             x[w & 31] = pc + a64_lift.sx(((w >> 3) & 0x1FFFFC) | ((w >> 29) & 3), 21)
+        elif w == LDR:
+            x[0] = load64(x[0] + 8)
         elif (w & 0xFC000000) == 0x14000000:
             pc += 4 * a64_lift.sx(w & 0x3FFFFFF, 26)
             continue
@@ -223,6 +273,9 @@ def run_guest(mem, entry, x1):
             if x[1] == 0:
                 pc += 4 * a64_lift.sx((w >> 5) & 0x7FFFF, 19)
                 continue
+        elif w == BR16:
+            pc = x[16]
+            continue
         elif w == RET:
             pc = x[30]
             continue
@@ -237,21 +290,29 @@ A64_H = r'''#include <stdint.h>
 typedef struct { uint64_t x[32]; uint64_t pc; uint8_t n, z, c, v; int halted; } Ctx;
 #define A64_NOESC
 #define TAILCALL(f) do { f(c); return; } while (0)
+#define A64_IJUMP(c, t) a64_trap(c, t, 1)
 void a64_trap(Ctx *c, uint64_t pc, uint32_t insn);
+static inline uint64_t recomp_load64(Ctx *c, uint64_t a) { (void)c; return a * 3 + 1; }
 '''
 
+# (hos_oot_menu_tick and hos_oot_cct_speed: the host calls nx2/oot_patches.py puts into the functions it names; counted)
 MAIN_C = r'''#include "a64.h"
 #include <stdio.h>
 extern const uint32_t hos_patch_count;
 extern uint8_t hos_patch_on[];
+static int ticks, speeds;
 void a64_trap(Ctx *c, uint64_t pc, uint32_t insn) { (void)insn; printf("TRAP %%llx\n", (unsigned long long)pc); c->halted = 1; }
+void hos_oot_menu_tick(Ctx *c, uint64_t screen) { (void)c; (void)screen; ticks++; }
+void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) { (void)c; (void)controller; (void)per_second; speeds++; }
 %(decls)s
 static void run(const char *what, void (*f)(Ctx *), int state, uint64_t x1) {
     static Ctx c;
     memset(&c, 0, sizeof c);
     c.x[1] = x1;
+    ticks = speeds = 0;
     f(&c);
-    printf("%%s %%d %%llu: %%llu %%llx\n", what, state, (unsigned long long)x1, (unsigned long long)c.x[0], (unsigned long long)c.x[2]);
+    printf("%%s %%d %%llu: %%llu %%llx %%d %%d\n", what, state, (unsigned long long)x1, (unsigned long long)c.x[0],
+           (unsigned long long)c.x[2], ticks, speeds);
 }
 int main(void) {
     printf("switches %%u\n", (unsigned)hos_patch_count);
@@ -262,12 +323,23 @@ int main(void) {
     return 0;
 }
 '''
-ENTRIES = (("G", G), ("K", K), ("M", M))
+
+
+def compile_and_run(cc, d, sources):
+    with open(os.path.join(d, "a64.h"), "w", newline="\n") as f:
+        f.write(A64_H)
+    with open(os.path.join(d, "main.c"), "w", newline="\n") as f:
+        f.write(MAIN_C % {"decls": "".join("void f_%08x(Ctx *);\n" % (BASE + e) for _, e in ENTRIES),
+                          "calls": " ".join('run("%s", f_%08x, state, x1);' % (n, BASE + e) for n, e in ENTRIES)})
+    exe = os.path.join(d, "prog.exe" if os.name == "nt" else "prog")
+    subprocess.run([cc, "-std=gnu11", "-O1", "-Werror=implicit-function-declaration", "-I", d] + sources +
+                   [os.path.join(d, sw.FILE), os.path.join(d, "main.c"), "-o", exe], check=True)
+    return subprocess.run([exe], capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()
 
 
 def build_and_run(cc, tmp, name, L, switch):
-    """The functions as the lift writes them (the switched ones with their line), a64_switch.c, a main that calls G, K and
-    M in every state: the program's output"""
+    """The functions as the lift writes them, one by one (the switched ones with their line and their versions declared),
+    a64_switch.c, a main that calls the program's functions in every state: (the program's output, its folder)"""
     d = os.path.join(tmp, name)
     os.makedirs(d)
     keys = {}
@@ -279,75 +351,85 @@ def build_and_run(cc, tmp, name, L, switch):
     out, decls = [], set()
     for e in sorted(L.funcs):
         text, refs = L.emit_function(e, texts)
-        if switch and e in switch.funcs:
-            text, refs = sw.dispatch(switch, e, text, refs)
         out.append(text)
-        decls |= set(refs)
-    with open(os.path.join(d, "code.c"), "w", newline="\n") as f:
-        f.write('#include "a64.h"\n' + "".join("void %s(Ctx *A64_NOESC);\n" % n for n in sorted(decls)) + "".join(out))
+        decls |= set(refs) | (sw.versions(switch, e) if switch and e in switch.funcs else set())
     sw.write(switch, d)
-    with open(os.path.join(d, "a64.h"), "w", newline="\n") as f:
-        f.write(A64_H)
-    with open(os.path.join(d, "main.c"), "w", newline="\n") as f:
-        f.write(MAIN_C % {"decls": "".join("void f_%08x(Ctx *);\n" % (BASE + e) for _, e in ENTRIES),
-                          "calls": " ".join('run("%s", f_%08x, state, x1);' % (n, BASE + e) for n, e in ENTRIES)})
-    exe = os.path.join(d, "prog.exe" if os.name == "nt" else "prog")
-    subprocess.run([cc, "-std=gnu11", "-O1", "-I", d, os.path.join(d, "code.c"), os.path.join(d, sw.FILE),
-                    os.path.join(d, "main.c"), "-o", exe], check=True)
-    return subprocess.run([exe], capture_output=True, text=True, check=True, timeout=60).stdout.splitlines(), d
+    code = sw.add_lines('#include "a64.h"\n' + "".join("void %s(Ctx *A64_NOESC);\n" % n for n in sorted(decls)) + "".join(out),
+                        sw.lines(d))
+    with open(os.path.join(d, "code.c"), "w", newline="\n") as f:
+        f.write(code)
+    return compile_and_run(cc, d, [os.path.join(d, "code.c")]), d
 
 
-def through_the_lift(cc, tmp, name, L, switch):
-    """The same program as nx2/lift.py writes it: nx2/chunks.py write (the functions in chunks, the switched ones with
-    their line), a64_switch.c, then chunks.edit_c over both. The translator is the made-up one. The program's output"""
+def through_the_lift(cc, tmp, name, L, switch, supported=False, hot=(), giants=()):
+    """The same program as nx2/lift.py writes it: nx2/chunks.py write (the functions in chunks), a64_switch.c, then
+    chunks.edit_c over both (supported: as the supported build's lift, Longshot's own edits all tried). The translator is
+    the made-up one. hot: functions for the hot file, which nx2/split_hot.py then cuts in two; giants: functions the
+    compile's cut is made on (nx2/split_giants.py). (The program's output, what the steps printed, the folder)"""
     import a64emit
     import chunks
+    import split_giants
+    import split_hot
     gen = os.path.join(tmp, name)
     os.makedirs(gen)
 
     def fake(items, batch=0):
         texts, _ = translate(dict(enumerate(items)))
         return [texts[i][0] for i in range(len(items))], [texts[i][1] for i in range(len(items))]
-    with mock.patch.object(a64emit, "translate", fake), contextlib.redirect_stdout(io.StringIO()) as said:
+    env = {}
+    if hot:
+        with open(os.path.join(tmp, name + "-hot.txt"), "w") as f:
+            f.write("".join("f_%08x\n" % (BASE + e) for e in hot))
+        env = {"A64_HOT_FUNCS": os.path.join(tmp, name + "-hot.txt"), "A64_HOT_CHUNK": "1"}
+    with mock.patch.object(a64emit, "translate", fake), mock.patch.dict(os.environ, env), \
+            contextlib.redirect_stdout(io.StringIO()) as said:
         chunks.write(L, gen, gen, jobs=1)
         sw.write(switch, gen)
-        chunks.edit_c(gen, L.stats, False, whole=False, jobs=1)
-    need(any(n.startswith("code_") for n in os.listdir(gen)) and os.path.exists(os.path.join(gen, sw.FILE)),
-         "the lift's files: %r\n%s" % (os.listdir(gen), said.getvalue()))
-    with open(os.path.join(gen, "a64.h"), "w", newline="\n") as f:
-        f.write(A64_H)
-    with open(os.path.join(gen, "main.c"), "w", newline="\n") as f:
-        f.write(MAIN_C % {"decls": "".join("void f_%08x(Ctx *);\n" % (BASE + e) for _, e in ENTRIES),
-                          "calls": " ".join('run("%s", f_%08x, state, x1);' % (n, BASE + e) for n, e in ENTRIES)})
-    exe = os.path.join(gen, "prog.exe" if os.name == "nt" else "prog")
+        chunks.edit_c(gen, L.stats, supported, whole=False, jobs=1)
+        if hot:
+            split_hot.split(gen, 2, None)
     code = sorted(os.path.join(gen, n) for n in os.listdir(gen) if n.startswith("code_") and n.endswith(".c"))
-    subprocess.run([cc, "-std=gnu11", "-O1", "-I", gen] + code + [os.path.join(gen, sw.FILE), os.path.join(gen, "main.c"),
-                                                                 "-o", exe], check=True)
-    return subprocess.run([exe], capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()
+    need(code and os.path.exists(os.path.join(gen, sw.FILE)), "the lift's files: %r\n%s" % (os.listdir(gen), said.getvalue()))
+    if hot:
+        need(any("code_hot_" in c for c in code), "the hot file was not cut: %r" % code)
+    if giants:
+        cut = 0
+        for c in code:
+            with open(c, encoding="utf-8", newline="") as f:
+                text = f.read()
+            out, st = split_giants.split_text(text, piece_kb=0, only={"f_%08x" % (BASE + e) for e in giants})
+            cut += st["functions_split"]
+            with open(c, "w", encoding="utf-8", newline="") as f:
+                f.write(out)
+        need(cut == len(giants), "the compile's cut was made on %d of %d functions" % (cut, len(giants)))
+    return compile_and_run(cc, gen, code), said.getvalue(), gen
 
 
-def expected(img, switch):
-    """What the program must print: each call's result by the interpreter over main's bytes in each state"""
-    sets = switch.sets
-    live = sorted(sets.live())
+def expected(img, switch, hooked=False):
+    """What the program must print: each call's result by the interpreter over main's bytes in each state. hooked:
+    Longshot's edits were made (one host call a call of the functions they name)"""
+    sets = switch.sets if switch else None
+    live = sorted(sets.live()) if sets else []
     lines = ["switches %d" % len(live)]
     for state in range(1 << len(live)):
-        off = frozenset(k for i, k in enumerate(live) if not state >> i & 1) | sets.left_out()
         mem = bytearray(img.mem)
-        for a in sets.at:
-            mem[a - BASE] = sets.byte(a, off)
+        if sets:
+            off = frozenset(k for i, k in enumerate(live) if not state >> i & 1) | sets.left_out()
+            for a in sets.at:
+                mem[a - BASE] = sets.byte(a, off)
         for x1 in (0, 1):
             for n, e in ENTRIES:
-                lines.append("%s %d %d: %d %x" % ((n, state, x1) + run_guest(mem, e, x1)))
+                lines.append("%s %d %d: %d %x %d %d" % ((n, state, x1) + run_guest(mem, e, x1) +
+                                                        (int(hooked and n == "TICK"), int(hooked and n in ("SPD2", "SPD3")))))
     return lines
 
 
-def case(cc, tmp, name, mods, state=""):
+def case(cc, tmp, name, mods, state="", without=()):
     """One build: (collect's files, the lifter, the image, the Switch, the lift's log, the program's output, its folder)"""
-    files, _ = collect(game_folder(tmp, name, mods, state))
+    files, said = collect(game_folder(tmp, name, mods, state))
     os.makedirs(os.path.join(tmp, name + "-lift"))
-    L, img = lifted(files, os.path.join(tmp, name + "-lift"))
-    log = []
+    L, img = lifted(files, os.path.join(tmp, name + "-lift"), without)
+    log = list(said)
     switch = sw.install(L, img, log=log.append, translate=translate)
     got, d = build_and_run(cc, tmp, name + "-c", L, switch)
     need(got == expected(img, switch), "%s: the program printed\n%s\nthe interpreter gives\n%s" % (
@@ -355,32 +437,79 @@ def case(cc, tmp, name, mods, state=""):
     return files, L, img, switch, log, got, d
 
 
+def stand_in(table_at, mem):
+    """A lifter with one indirect jump whose target is a byte of main (at table_at), for table_touch"""
+    jump = BASE + 0x900
+
+    class Bytes:
+        def read(self, addr, n):
+            return bytes(mem[addr - BASE:addr - BASE + n])
+
+        def word(self, pc):
+            return BR16 if pc == jump else struct.unpack_from("<I", mem, pc - BASE)[0]
+
+        def in_code(self, pc):
+            return BASE <= pc < BASE + TEXT_END
+
+    class Stand:
+        funcs, hooks, plt = {}, {}, {}
+
+        def __init__(self, img):
+            self.img = img
+            self.jt = {jump: (BASE + 0x900 + 4 * img.read(BASE + table_at, 1)[0],)}
+
+        def jump_table(self, pc, reg):
+            return [BASE + 0x900 + 4 * self.img.read(BASE + table_at, 1)[0]] if (pc, reg) == (jump, 16) else None
+    img = Bytes()
+    return Stand(img), img, jump
+
+
+def sets_of(writes):
+    """exefs_switch.Sets for switches that each write these (offset, byte) pairs, in the list's order, and the image's
+    bytes with all of them on"""
+    fake = FakeMain()
+    fake.base = BASE
+    fake.exefs_files = [{"mod": "m%d" % k, "file": "f.ips", "hash": "0", "kind": "code", "on": True, "switch": k,
+                         "writes": [list(w) for w in ws]} for k, ws in enumerate(writes)]
+    fake.exefs_game = {o: fake.image[o] for ws in writes for o, _ in ws}
+    mem = bytearray(fake.image)
+    for ws in writes:
+        for o, v in ws:
+            mem[o] = v
+    return sw.Sets(fake), mem
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
-    for v in (sw.ENV, "HOS_MODS", "A64_LOCAL_REGS", "A64_LOCAL_FLAGS", "A64_HOT_FUNCS", "A64_DEVIRT"):
+    for v in (sw.ENV, "HOS_MODS", "A64_LOCAL_REGS", "A64_LOCAL_FLAGS", "A64_HOT_FUNCS", "A64_HOT_CHUNK", "A64_DEVIRT"):
         os.environ.pop(v, None)
     lift_fixes.install()   # (as nx2/lift.py does at its start)
     a_ips, b_ips, c_ips = ips(MOD_A, [(DATA, 0xAA)]), ips(MOD_B), ips(MOD_C)
+    fn = lambda e, bits: "f_%08x__s%d" % (BASE + e, bits)
     with tempfile.TemporaryDirectory(prefix="exefs-switch-") as tmp:
         # ---- A alone, on at the build
         files, L, img, s, log, got, d = case(a.cc, tmp, "a-on", {"01-a": a_ips})
         need([f["switch"] for f in files] == [0] and files[0]["on"] and files[0]["kind"] == "code", "A's file: %r" % files)
-        need(sorted(s.funcs) == [BASE + F] and s.funcs[BASE + F] == ([0], [(0, "f_%08x__s0" % (BASE + F))]),
+        need(s.funcs == {BASE + F: ([0], [(0, fn(F, 0))]), BASE + N: ([0], [(0, fn(N, 0))])},
              "A alone: the functions with versions: %r" % s.funcs)
         need(BASE + CAVE + 16 in L.funcs[BASE + F][0], "the cave is not part of F as written")
-        need(got[1:4] == ["G 0 0: 111 0", "K 0 0: 18 0", "M 0 0: 8 0"] and
-             got[7:10] == ["G 1 0: 1121 %x" % (BASE + CAVE), "K 1 0: 1028 %x" % (BASE + CAVE), "M 1 0: 8 0"],
-             "A alone: the two states by hand: %r" % got)
+        need(got[1:5] == ["G 0 0: 111 0 0 0", "K 0 0: 18 0 0 0", "M 0 0: 8 0 0 0", "N 0 0: 500 0 0 0"] and
+             got[1 + PER:5 + PER] == ["G 1 0: 1121 %x 0 0" % (BASE + CAVE), "K 1 0: 1028 %x 0 0" % (BASE + CAVE), "M 1 0: 8 0 0 0",
+                                      "N 1 0: 9 0 0 0"], "A alone: the two states by hand: %r" % got)
+        # (finding 3: T is a function only because N calls it, and A replaces that call: with A off N must still reach T)
+        need(BASE + T in L.funcs and not any("TRAP" in x for x in got), "N's call of T with A off: %r" % got)
         text = open(os.path.join(d, sw.FILE), encoding="utf-8").read()
         need("#define f_%08x f_%08x__s0\nvoid f_%08x(Ctx *__restrict A64_NOESC c) {" % (BASE + F, BASE + F, BASE + F) in text
              and "#undef f_%08x\n" % (BASE + F) in text, "the other version is not under its function's own head")
-        need("const uint32_t hos_patch_count = 1;" in text and '"01-a"' in text and "0x%xu" % (BASE + DATA) in text,
-             "a64_switch.c's tables: %s" % text[:600])
+        need("const uint32_t hos_patch_count = 1;" in text and "0x%xu" % (BASE + DATA) in text, "a64_switch.c's tables: %s" % text[:600])
         code = open(os.path.join(d, "code.c"), encoding="utf-8").read()
         line = "{ extern uint8_t hos_patch_on[]; const unsigned _s = hos_patch_on[0]; if (_s != 1u) { if (_s == 0u) { TAILCALL(f_%08x__s0); } } }" % (BASE + F)
-        need(code.count(line) == 1 and code.count("hos_patch_on") == 2, "the line at F's top, and only there: %r" % code[:400])
+        head = "void f_%08x(Ctx *__restrict A64_NOESC c) {\n" % (BASE + F)
+        need(code.count(head + line) == 1 and code.count("hos_patch_on") == 4, "the line right after F's head, and N's: %r" % code[:400])
+        need(sw.add_lines(code, sw.lines(d)) == code and sw.add_lines(sw.strip_lines(code), sw.lines(d)) == code
+             and "hos_patch_on" not in sw.strip_lines(code), "the lines taken out and put in again give another text")
         key_on = ep.bytes_key(files)
 
         # ---- A alone, off at the build: built in all the same, the same code
@@ -389,39 +518,105 @@ def main():
              and files_off[0]["writes"] == files[0]["writes"], "A off at the build is not built in: %r" % files_off)
         need(got_off == got and open(os.path.join(d_off, "code.c")).read() == code, "A off at the build: other code than A on")
         need(ep.bytes_key(files_off) != key_on, "the lift's key does not hold a switched mod's state")
-        renamed, _ = collect(game_folder(tmp, "a-renamed", {"09-other-name": a_ips}))
-        need(ep.bytes_key(renamed) == key_on, "a renamed mod has another lift key")
         listed = os.path.join(tmp, "list.txt")
         ep.write_list(files_off, listed)
-        need(open(listed).read().count("\n") == 1, "exefs_patches.txt lists a mod that is off")
+        need(open(listed).read().splitlines()[1:] == ["01-a\t%s.ips\t%s\tcode+switch0\t" % (BID.upper(), files_off[0]["hash"])],
+             "exefs_patches.txt does not list a switched mod that is off with its switch: %r" % open(listed).read())
+
+        # ---- finding 1: the same writes from another file (its records the other way round) in a renamed folder: the lift's
+        # key is the same, so the translated game is kept, and what the lift wrote must be the same too
+        again, _, _, s_again, _, got_again, d_again = case(a.cc, tmp, "a-again", {"09-other-name": ips(MOD_A, [(DATA, 0xAA)], reverse=True)})
+        need(again[0]["hash"] != files[0]["hash"] and again[0]["writes"] == files[0]["writes"] and ep.bytes_key(again) == key_on,
+             "the same writes from another file: the key %s, not %s" % (ep.bytes_key(again), key_on))
+        need(open(os.path.join(d_again, sw.FILE), encoding="utf-8").read() == text and got_again == got,
+             "the lift's key is the same and a64_switch.c is not: a kept translation would not fit the mod")
+        need("01-a" not in text and BID.upper() not in text and files[0]["hash"] not in text, "a64_switch.c names a mod, a file or a hash")
+
+        # ---- with T no entry (taken away by hand: what entries() cannot see), A is built in for good and no state traps
+        _, _, _, s_g, log_g, got_g, _ = case(a.cc, tmp, "a-guard", {"01-a": a_ips}, without=[T])
+        need(s_g.sets.state == ["on"] and got_g[0] == "switches 0" and got_g[4] == "N 0 0: 9 0 0 0"
+             and any("would stop at main+%X with 01-a off" % (N + 4) in x and "01-a is built in for good" in x for x in log_g),
+             "a version that would trap: %r %r %r" % (s_g.sets.state, got_g[:5], log_g))
 
         # ---- A and B: F has two switches
         files, L, img, s, log, got, d = case(a.cc, tmp, "a-b", {"01-a": a_ips, "02-b": b_ips})
         need([f["switch"] for f in files] == [0, 1], "A and B: the switches: %r" % files)
-        fn = lambda e, bits: "f_%08x__s%d" % (BASE + e, bits)
-        need(s.funcs == {BASE + F: ([0, 1], [(0, fn(F, 0)), (1, fn(F, 1)), (2, fn(F, 2))]), BASE + M: ([1], [(0, fn(M, 0))])},
-             "A and B: the functions with versions: %r" % s.funcs)
-        need(got[0] == "switches 2" and len(got) == 1 + 4 * 6, "A and B: four states: %r" % got)
-        need(s.stats["versions"] == 4 and any("2 mods" in x and "2 functions have 4 more versions" in x for x in log),
+        need(s.funcs == {BASE + F: ([0, 1], [(0, fn(F, 0)), (1, fn(F, 1)), (2, fn(F, 2))]), BASE + M: ([1], [(0, fn(M, 0))]),
+                         BASE + N: ([0], [(0, fn(N, 0))])}, "A and B: the functions with versions: %r" % s.funcs)
+        need(got[0] == "switches 2" and len(got) == 1 + 4 * PER, "A and B: four states: %r" % got)
+        need(s.stats["versions"] == 5 and any("2 mods" in x and "3 functions have 5 more versions" in x for x in log),
              "A and B: the lift's line: %r" % log)
-        need(through_the_lift(a.cc, tmp, "a-b-chunks", L, s) == got,
-             "A and B, written by nx2/chunks.py write and edited by edit_c: another program than the functions one by one")
+        # (written by the lift's own steps: plain; F, K and M in the hot file, cut in two; F cut for the compile)
+        for name, kw in (("a-b-chunks", {}), ("a-b-hot", {"hot": (F, K, M)}), ("a-b-giants", {"giants": (F,)})):
+            through, said, gen = through_the_lift(a.cc, tmp, name, L, s, **kw)
+            need(through == got, "A and B, %s: written by nx2/chunks.py write and edit_c: another program\n%s" % (name, "\n".join(through)))
 
         # ---- a third switch on F: built in for good, as it is at the build
-        files, L, img, s, log, got, d = case(a.cc, tmp, "abc-on", {"01-a": a_ips, "02-b": b_ips, "03-c": c_ips})
+        abc = {"01-a": a_ips, "02-b": b_ips, "03-c": c_ips}
+        files, L, img, s, log, got, d = case(a.cc, tmp, "abc-on", abc)
         need(s.sets.state == ["switch", "switch", "on"] and sorted(s.sets.live()) == [0, 1] and got[0] == "switches 2",
              "three mods on F, the third on: %r %r" % (s.sets.state, got[:1]))
         need(any("03-c is built in for good" in x for x in log), "the lift's note for the third mod: %r" % log)
-        need(got[1] == "G 0 0: 161 0", "C's instruction is not in the state with A and B off: %r" % got[1])   # (100+1+10+50)
-        files, L, img, s, log, got, d = case(a.cc, tmp, "abc-off", {"01-a": a_ips, "02-b": b_ips, "03-c": c_ips},
-                                             "on 01-a\non 02-b\noff 03-c\n")   # (the file's order is the list's)
+        need(got[1] == "G 0 0: 161 0 0 0", "C's instruction is not in the state with A and B off: %r" % got[1])   # (100+1+10+50)
+        files, L, img, s, log, got, d = case(a.cc, tmp, "abc-off", abc, "on 01-a\non 02-b\noff 03-c\n")   # (the file's order is the list's)
         need(s.sets.state == ["switch", "switch", "off"] and got[0] == "switches 2", "the third mod off: %r" % s.sets.state)
-        need(any("03-c is left out of the game" in x for x in log), "the lift's note for the third mod, off: %r" % log)
-        need(got[1] == "G 0 0: 111 0" and got[19] == "G 3 0: 1122 %x" % (BASE + CAVE),
+        need(any("03-c left out of the game" in x for x in log), "the lift's note for the third mod, off: %r" % log)
+        need(got[1] == "G 0 0: 111 0 0 0" and got[1 + 3 * PER] == "G 3 0: 1122 %x 0 0" % (BASE + CAVE),
              "C's instruction is in the game though it is off: %r" % got)   # (state 3: 100+2+20+1000, without C's 50)
+        # (finding 5: C's routine held J's jump; left out, its walk no longer reaches it, and J must keep its table)
+        need(L.jt.get(BASE + J + 8) == [BASE + J + 12] and got[5] == "J 0 0: 4 0 0 0",
+             "J's jump lost its table when C was left out: %r %r" % (L.jt.get(BASE + J + 8), got[5]))
         tables = sw.tables(s)
         # (C's one byte that differs from the game's, in F's third instruction: set back to the game's at every start)
-        need('"03-c"' not in tables and "0x%xu" % (BASE + F + 9) in tables, "a mod left out: its places are not set back")
+        need("0x%xu" % (BASE + F + 9) in tables and "hos_patch_plan[] = {0, 1, %d}" % sw.LEFT_OUT in tables,
+             "a mod left out: its places are not set back, or the plan does not say it: %s" % tables[:400])
+
+        # ---- finding 2: Longshot's own edits of the lifted C (nx2/oot_patches.py, as the supported build's lift runs them) on
+        # functions two mods switch. Each host call must run once a call, in every state
+        files, L, img, s, log, got, d = case(a.cc, tmp, "port", {"01-pt1": ips(MOD_PT1), "02-pt2": ips(MOD_PT2)})
+        need(s.funcs[BASE + TICK][0] == [0, 1] and len(s.funcs[BASE + TICK][1]) == 3 and BASE + SPD2 in s.funcs and BASE + SPD3 in s.funcs,
+             "the functions Longshot's edits name are not switched: %r" % s.funcs)
+        through, said, gen = through_the_lift(a.cc, tmp, "port-chunks", L, s, supported=True)
+        need(through == expected(img, s, hooked=True),
+             "Longshot's edits and the switches: the program printed (..., the menus' calls, the speed's calls)\n%s\nwanted\n%s\n%s"
+             % ("\n".join(through), "\n".join(expected(img, s, hooked=True)), said))
+        need("the movement speed's places were found 2 times" in said, "the speed's two places in the functions as written: %s" % said)
+        chunk = "".join(open(os.path.join(gen, n), encoding="utf-8").read() for n in sorted(os.listdir(gen)) if n.startswith("code_"))
+        at = chunk.index(oot_patches.MENU_TICK_HEAD) + len(oot_patches.MENU_TICK_HEAD)
+        need(chunk.startswith("{ extern uint8_t hos_patch_on[];", at) and chunk.index("hos_oot_menu_tick(c,", at) > chunk.index("\n", at),
+             "the line is not the first thing the menus' update does: %r" % chunk[at:at + 300])
+        need(open(os.path.join(gen, sw.FILE), encoding="utf-8").read().count("hos_oot_menu_tick(c, c->x[0]);") == 3,
+             "the menus' call is not in each of the three other versions")
+        # (a lift edited a second time: the lines come out, the edits find their places made, the lines go back in)
+        import chunks
+        before = {n: open(os.path.join(gen, n), encoding="utf-8").read() for n in os.listdir(gen) if n.endswith(".c")}
+        with contextlib.redirect_stdout(io.StringIO()):
+            chunks.edit_c(gen, collections.Counter(), True, whole=False, jobs=1)
+        need(before == {n: open(os.path.join(gen, n), encoding="utf-8").read() for n in before}, "a second edit_c changes the files")
+
+        # ---- finding 4: a hook entered with BL whose way back the build makes a RET. Alone it is a switch; with a mod that
+        # is off writing over its routine's end, neither is one, and the hook is built as before the switch (Q not there)
+        r_ips, q_ips = ips(MOD_R), ips(MOD_Q)
+        files, L, img, s, log, got, d = case(a.cc, tmp, "r", {"01-r": r_ips})
+        ret = [[CAVE3 + 4 + i, v] for i, v in enumerate(struct.pack("<I", RET))]
+        need(files[0]["switch"] == 0 and all(w in files[0]["writes"] for w in ret) and got[6] == "P 0 0: 10 0 0 0"
+             and got[6 + PER] == "P 1 0: 36 0 0 0", "a hook made a return, alone: %r %r" % (files[0], got))
+        files, L, img, s, log, got, d = case(a.cc, tmp, "r-q", {"01-r": r_ips, "02-q": q_ips}, "on 01-r\noff 02-q\n")
+        need([(f["mod"], f["switch"], f["kind"]) for f in files] == [("01-r", None, "code"), ("02-q", None, "off")]
+             and all(w in files[0]["writes"] for w in ret) and not files[1]["writes"] and "taken by" not in files[0]["note"],
+             "a mod that is off decides how a mod that is on is built: %r" % files)
+        need(got[0] == "switches 0" and got[6] == "P 0 0: 36 0 0 0" and any("01-r: its switch takes a build" in x for x in log)
+             and any("02-q: its switch takes a build" in x for x in log), "R with Q off: %r %r" % (got[:7], log))
+        both, _ = collect(game_folder(tmp, "r-q-on", {"01-r": r_ips, "02-q": q_ips}))
+        need([(f["switch"], f["kind"]) for f in both] == [(None, "code"), (None, "code")] and not all(w in both[0]["writes"] for w in ret),
+             "R and Q both on: built as before the switch (Q's bytes over R's routine): %r" % both)
+
+        # ---- finding 8: J2's jump resolves only with E on: the version with E off must not keep the lift's targets
+        files, L, img, s, log, got, d = case(a.cc, tmp, "e", {"01-e": ips(MOD_E)})
+        need(L.jt.get(BASE + J2 + 8) == [BASE + J2 + 12] and BASE + J2 in s.funcs, "E: J2's jump with E on: %r %r" % (L.jt, s.funcs))
+        off_version = s.texts[fn(J2, 0)]
+        need("switch (c->x[16])" not in off_version and "A64_IJUMP(c, c->x[16])" in off_version,
+             "J2 with E off keeps the targets the lift found with E on:\n%s" % off_version)
 
         # ---- not switched: a mod at a place Longshot hooks; the switch for all, and for the mods that are on
         game = game_folder(tmp, "plan", {"01-a": a_ips, "02-b": b_ips}, "on 01-a\noff 02-b\n")
@@ -430,10 +625,8 @@ def main():
         files = made()
         need([(f["switch"], f["kind"], f["on"]) for f in files] == [(0, "code", True), (1, "code", False)], "the plan: %r" % files)
         files = made()
-        for f in files:
-            f["kind"] = "code"
-        got = sw.plan(main, files, [(M + 4, 4)], log=lines.append)
-        need(got == ["01-a"] and [(f["switch"], f["kind"], f["writes"] != []) for f in files] == [(0, "code", True), (None, "off", False)]
+        planned = sw.plan(main, files, [(M + 4, 4)], log=lines.append)
+        need(planned == ["01-a"] and [(f["switch"], f["kind"], f["writes"] != []) for f in files] == [(0, "code", True), (None, "off", False)]
              and any("02-b: its switch takes a build (it changes main+504" in x for x in lines),
              "a mod at a place Longshot hooks: %r %r" % (files, lines))
         os.environ[sw.ENV] = "0"
@@ -446,46 +639,43 @@ def main():
         need([(f["switch"], f["kind"]) for f in files] == [(0, "code"), (None, "off")], "LONGSHOT_PATCH_SWITCH=on: %r" % files)
         del os.environ[sw.ENV]
 
-        # ---- a mod that writes a jump table's data: the jump's function is one of its switch's (table_touch). A stand-in
-        # lifter whose one indirect jump takes its targets from a byte of data; D writes that byte, E another one
-        jump, table = BASE + 0x700, BASE + DATA
-
-        class Stand:
-            funcs, hooks, plt = {}, {}, {}
-
-            def __init__(self, img):
-                self.img = img
-                self.jt = {jump: (BASE + 0x700 + 4 * img.read(table, 1)[0],)}
-
-            def jump_table(self, pc, reg):
-                return [BASE + 0x700 + 4 * self.img.read(table, 1)[0]] if (pc, reg) == (jump, 16) else None
-
-        class Bytes:
-            def __init__(self, mem):
-                self.mem = mem
-
-            def read(self, addr, n):
-                return bytes(self.mem[addr - BASE:addr - BASE + n])
-
-            def word(self, pc):
-                return 0xD61F0200 if pc == jump else struct.unpack_from("<I", self.mem, pc - BASE)[0]   # (br x16)
-
-            def in_code(self, pc):
-                return BASE <= pc < BASE + TEXT_END
-        fake = FakeMain()
-        fake.base = BASE
-        fake.exefs_files = [{"mod": "d", "file": "d.ips", "hash": "0", "kind": "data", "on": True, "switch": 0, "writes": [[DATA, 3]]},
-                            {"mod": "e", "file": "e.ips", "hash": "0", "kind": "data", "on": True, "switch": 1, "writes": [[DATA + 8, 9]]}]
-        fake.exefs_game = {DATA: 0x11, DATA + 8: 0}
-        mem = bytearray(fake.image)
-        mem[DATA], mem[DATA + 8] = 3, 9
-        sets = sw.Sets(fake)
-        img = Bytes(mem)
-        need(sw.table_touch(Stand(img), img, sets, {}) == 1 and dict(sets.touch) == {jump: {0}},
+        # ---- finding 8: jump tables. A stand-in lifter whose one indirect jump takes its target from a byte of main
+        # (in data: a switch that writes that byte, and one that writes another)
+        sets, mem = sets_of([[(DATA, 3)], [(DATA + 8, 9)]])
+        L2, img2, jump = stand_in(DATA, mem)
+        need(sw.table_touch(L2, img2, sets, {}) == 1 and dict(sets.touch) == {jump: {0}},
              "a jump table in data a switch writes: %r" % dict(sets.touch))
+        # (read through code a switch writes, by a switch that writes no data: the table check is for every switch)
+        sets, mem = sets_of([[(0x940, 3)]])
+        L2, img2, jump = stand_in(0x940, mem)
+        need(sw.table_touch(L2, img2, sets, {}) == 1 and jump in sets.touch, "a jump table read through code a switch writes: %r" % dict(sets.touch))
+        # (two switches write the table, the lower one over the higher one's byte: each alone changes a state)
+        sets, mem = sets_of([[(DATA, 3)], [(DATA, 5)]])
+        L2, img2, jump = stand_in(DATA, mem)
+        need(sw.table_touch(L2, img2, sets, {}) == 1 and sets.touch[jump] == {0, 1}, "a jump table two switches write: %r" % dict(sets.touch))
+
+        # ---- finding 9: an output-size place (nx2/oot_patches.py OUT_EDITS, which the supported build's whole lift must find
+        # once each) that the function as written has not got and its version with a mod off has: the build goes on
+        gen = os.path.join(tmp, "sizes")
+        os.makedirs(gen)
+        olds = [old for old, _ in oot_patches.OUT_EDITS]
+        head = "void f_80001000(Ctx *__restrict A64_NOESC c) {\n"
+        with open(os.path.join(gen, "code_000.c"), "w", newline="\n") as f:
+            f.write('#include "a64.h"\nvoid f_80002000(Ctx *__restrict A64_NOESC c) {\n%s\nreturn;\n}\n%s    c->x[0] += 1ULL;\nreturn;\n}\n'
+                    % ("\n".join(olds[:-1]), head))
+        with open(os.path.join(gen, sw.FILE), "w", newline="\n") as f:
+            f.write('#include "a64.h"\n%sf_80001000 { extern uint8_t hos_patch_on[]; const unsigned _s = hos_patch_on[0]; if (_s != 1u) '
+                    '{ if (_s == 0u) { TAILCALL(f_80001000__s0); } } } */\n#define f_80001000 f_80001000__s0\n%s%s\nreturn;\n}\n'
+                    '#undef f_80001000\n' % (sw.NOTE, head, olds[-1]))
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            chunks.edit_c(gen, collections.Counter(), True, whole=True, jobs=1)   # (before: SystemExit, "found ... times")
+        need("are only in a function's version with a mod switched off" in said.getvalue()
+             and oot_patches.OUT_EDITS[-1][1] in open(os.path.join(gen, sw.FILE), encoding="utf-8").read(),
+             "an output-size place only a version has: %s" % said.getvalue())
     print("PASS: ExeFS patches switched at a start: a mod's code built in on or off, each function it changes in a version a "
-          "state (a cave with a branch, a call and an adr; two mods on one function; a third built in for good), run in every "
-          "state against an interpreter; the plan's exceptions and the lift's key; a jump table in data a mod writes")
+          "state, run in every state against an interpreter (a cave with a branch, a call and an adr; a function only the "
+          "unpatched code calls; two mods on one function; a third built in for good or left out; the hot file and the "
+          "compile's cut); Longshot's own edits once in every version; hooks' returns, jump tables, the plan and the key")
 
 
 if __name__ == "__main__":

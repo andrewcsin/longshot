@@ -138,7 +138,9 @@ build, or a patch file changed since, still waits for a build. Not switched this
 mod was at the build: a mod that changes a place where Longshot itself hooks the game's code, and, where more than two
 mods change one function, the ones lowest in the list. `LONGSHOT_PATCH_SWITCH=0` at the build makes no switches (every
 switch then takes a build), `LONGSHOT_PATCH_SWITCH=on` only for the mods that are on, so that no code of a mod that is
-off is in the game ([build switches](build.md#build-switches)).
+off is in the game ([build switches](build.md#build-switches)). In `exefs_patches.txt`, a kind `code+switch<n>` or
+`data+switch<n>` is a file of a mod the game switches at a start, n its switch in the build's plan, and such a mod is
+listed when it is off too.
 
 ## Archives several mods have
 

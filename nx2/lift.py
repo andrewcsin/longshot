@@ -184,7 +184,13 @@ def main():
         print("extra entries: %d of %d listed are new code addresses" % (len(new), len(extra)))
     if not a.no_adr_entries:   # (longshot) callbacks reached only through a pointer the code builds
         spans = adr_entries.fde_spans(img.modules)
-        refs = adr_entries.code_address_refs(open(os.path.join(img_dir, "image.bin"), "rb").read(), meta, spans=spans)
+        data = open(os.path.join(img_dir, "image.bin"), "rb").read()
+        refs = adr_entries.code_address_refs(data, meta, spans=spans)
+        import exefs_switch   # (longshot) and those the game's own words form where a switched mod writes: its code with the mod off
+        plain = exefs_switch.plain_image(img, data, meta["base"])
+        if plain is not None:
+            refs = set(refs) | set(adr_entries.code_address_refs(plain, meta, spans=spans))
+        del data, plain
         new = {e for e in refs if img.in_code(e)} - img.entries
         img.entries |= new
         print("ADR / ADRP+ADD code addresses outside the %d unwind-covered functions: %d, %d of them new entries" % (

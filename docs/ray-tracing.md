@@ -201,7 +201,7 @@ AO does not. **Off by default for now** (`RX_VK_RT_XFB=1` turns it on): the devi
 first capture of two particle draws. Found since: with threaded rendering the capture's three calls reached the command
 buffer at once from the replay thread, ahead of the queued pass and pipeline they belong to; they now wait for the
 recorder thread first (`boundary(B_DIRECT)`, as the structure builds do), and a capture asked for belongs to the thread
-that asked. It stays off until a validation run with it on has passed. The extension is asked for only with the switch on and when the
+that asked. It stays off until a validation run with it on has passed. The extension is asked for only with the switch on (or the falling leaves wanted, below) and when the
 device lists it. In the
 Lost Woods the status line's count of cascade draws left out went from 5.5 a frame to none. The same leaf seen by two
 cascades is in twice, at the same place. The capturing vertex stage is made from the program's SPIR-V: a program translated in this run
@@ -209,6 +209,8 @@ hands it over at `program_cache_save` (the vertex stages of the programs that wo
 program loaded from the cache file is read by a background scan, so the particles are in on an area's first visit too. A
 capture that does not run is counted among the left-out draws as "not captured", with the reason logged, and retried
 every 180 frames.
+
+Kokiri's falling leaves (program `5bea5f63bbd3d665`, an instanced quad the vertex stage places from the game's particle buffers) are drawn over the lit scene, depth tested and not written, and in none of the cascades, so the game gives them no shadow at all. Their scene draws are captured the same way every frame (`leaf_note`), on by default and apart from `RX_VK_RT_XFB` (`RX_VK_RT_LEAF_PROGS=<keys>` names the programs, `=none` none). They are drawn after the frame's top level is built, so their triangles go into an arena of their own (`RX_VK_RT_LEAF_MB`, 32) and are placed in the next frame's. Their instances are `0x40` (kBlocker): only the sun's rays take them (the mask pass, and GI's own ray toward the sun), not reflections, AO or GI's bounces. Each leaf quad gets one opacity micromap, cut by its texture's alpha (`rt_scene_cut.comp`, level 5, `RX_VK_RT_LEAF_CUT_LEVEL`; `RX_VK_RT_LEAF_CUT=0` takes whole quads), and every captured triangle points at its quad's triangle through a 16-bit index stream (0, 1, 0, 1 ...). Measured at the Kokiri spawn: about one leaf draw a frame, about +0.2 ms GPU (9.6-9.8 ms before, 9.8-10.0 after), the top level's CPU time unchanged (4.7-4.8 ms); nothing at the Market.
 
 Over 17 areas in the native mode (Kokiri Forest, the Lost Woods, Hyrule Field, Lake Hylia, inside the Deku Tree,
 Kakariko, the Graveyard, the Market, Hyrule Castle, the Sacred Forest Meadow, Death Mountain Trail and Crater, Goron City,
@@ -530,6 +532,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_REFL_SCREEN=1` | screen-space hits back in the reflections (off: every hit from the structure) |
 | `RX_VK_RT_REFL_GLOW`, `RX_VK_RT_REFL_NEAR`, `RX_VK_RT_REFL_NEAR_FAR`, `RX_VK_RT_REFL_BOUND` | a hit's emission scale (1); the near-hit fade, metres and metres a metre of distance (0.1, 0.004); a flat-lit hit's bound against the kept picture around it (1.5, 0 none) |
 | `RX_VK_RT_MESH_EVERY=<n>` | a mesh draw, or a draw captured by transform feedback, captured every n-th frame (4) |
+| `RX_VK_RT_LEAF_PROGS=<keys>`, `=none` | the falling leaves' programs captured for the sun's rays (`5bea5f63bbd3d665`); none |
 | `RX_VK_RT_XFB=1` | transform feedback capture on (the Lost Woods' falling leaves in; off by default until the Market's device lost is understood) |
 | `RX_VK_RT_REMEMBER=0` | static models out of the camera's view not kept as casters (interiors lose their roofs) |
 | `RX_VK_RT_EMISSION=0`, `RX_VK_RT_EMISSION_GAIN`, `RX_VK_RT_EMISSION_DEFAULTS=1` | no emission records; their scale (1); records also for programs whose glow words are all defaults |

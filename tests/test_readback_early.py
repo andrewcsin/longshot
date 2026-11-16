@@ -1,6 +1,6 @@
-"""RX_VK_READBACK_EARLY (opt-in): a CPU read of GPU results written in place waits for the part its last writer was recorded in,
-not its whole submission, and that part ends right after the writer (gpu/vk/vk_memory.cpp, gpu/vk/vk_replay.cpp's invalidate and
-replay).
+"""RX_VK_READBACK_EARLY (on by default where the pools have no mirror; =0 off): a CPU read of GPU results written in place
+waits for the part its last writer was recorded in, not its whole submission, and that part ends right after the writer
+(gpu/vk/vk_memory.cpp, gpu/vk/vk_replay.cpp's invalidate and replay).
 
 With no mirror (the Steam Deck: every page) a page the GPU writes is noted with its submission only, and a read of it waited for
 the whole submission: the game's job polled ~18 ms a frame for its camera block while the GPU finished a 22-26 ms submission
@@ -16,6 +16,7 @@ after the writer. Cut from the source and run:
   - invalidate's early wait: for the newest of the in-place writer's part and a mirror's part, when a page written in place is
     not done; the whole submission otherwise (writer not known, only mirrored pages pending, the part not found); none for a
     range RX_VK_READBACK_LATE reads late;
+  - unset: on without mirrors and off with them; =0 off; asked for, on with mirrors too;
   - with RX_VK_PARALLEL=2 or more the switch is left off (a segment's part never reaches the recordings' timeline);
   - the wiring: note_direct_write notes every in-place write; the early wait comes before the choice of the usual wait, which
     it replaces only when it waited; the replay ends a part after an op that asked, at least RX_VK_READBACK_EARLY_GAP draws
@@ -60,8 +61,11 @@ MEMORY = r"""
 constexpr uint64_t kPageShift = 12, kChunkPages = 16, kPages = 1024;
 #include "readback_early.h"   // (and its rule; with compat/longshot_env.h's env_on)
 static void logf(const char*, ...) {}
-static struct { struct { char deviceName[256]; } props; } dev = {{""}};   // (not the Steam Deck: the switch alone decides)
+static struct { struct { char deviceName[256]; } props; } dev = {{""}};   // (the device's name: not asked; the pools' mirror is)
 static bool replay_render_thread_on() { return false; }
+namespace {
+bool mirror_on() { return std::getenv("TEST_EARLY_MIRRORS") != nullptr; }   // (a discrete card's pools: the default is off)
+}  // namespace
 constexpr uint32_t kRbWriterUb = 0x10000, kRbWriterWb = 0x10001;
 struct RbWriter {
     uint64_t value = 0, part = 0, work = 0, key = 0;
@@ -633,12 +637,18 @@ def main():
         mem_src, mem_exe = tmp / "memory.cpp", tmp / ("memory.exe" if os.name == "nt" else "memory")
         mem_src.write_text(MEMORY.replace("/* PAGES */", pages).replace("/* WRITERS */", writers), encoding="utf-8")
         env_on = dict(os.environ, RX_VK_READBACK_EARLY="1")
-        env_off = {k: v for k, v in os.environ.items() if k not in ("RX_VK_READBACK_EARLY", "RX_VK_LOG_RB_WRITERS")}
+        env_unset = {k: v for k, v in os.environ.items()
+                     if k not in ("RX_VK_READBACK_EARLY", "RX_VK_LOG_RB_WRITERS", "TEST_EARLY_MIRRORS", "RX_VK_PARALLEL")}
+        env_off = dict(env_unset, RX_VK_READBACK_EARLY="0")
         run(a.cxx, mem_src, mem_exe, ["on"], env_on)
-        r = subprocess.run([str(mem_exe), "off"], capture_output=True, text=True, timeout=60, env=env_off)
-        print(r.stdout, end="")
-        if r.returncode:
-            raise SystemExit("FAIL: with the switch off\n" + r.stderr)
+        for args, env, what in ((["off"], env_off, "with the switch off (=0)"),
+                                (["on"], env_unset, "unset without mirrors: on by default"),
+                                (["off"], dict(env_unset, TEST_EARLY_MIRRORS="1"), "unset with mirrors: off by default"),
+                                (["on"], dict(env_on, TEST_EARLY_MIRRORS="1"), "asked for with mirrors: on")):
+            r = subprocess.run([str(mem_exe), *args], capture_output=True, text=True, timeout=60, env=env)
+            print(r.stdout, end="")
+            if r.returncode:
+                raise SystemExit("FAIL: %s\n%s" % (what, r.stderr))
         env_par = dict(env_on, RX_VK_PARALLEL="3")   # (a parallel replay's segments: their parts never reach the timeline)
         r = subprocess.run([str(mem_exe), "off"], capture_output=True, text=True, timeout=60, env=env_par)
         print(r.stdout, end="")

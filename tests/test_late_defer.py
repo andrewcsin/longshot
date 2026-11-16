@@ -6,8 +6,9 @@ stand-ins for the GPU's progress, guest memory and the texture ranges:
 
   - late_defer_on: with no mirrors, as the early reads (RX_VK_READBACK_EARLY) unless RX_VK_LATE_DEFER is given; off with mirrors
     (their syncs copy out of the captures) and with the parallel replay (RX_VK_PARALLEL above 1), whatever is given;
-  - readback_early.h's rules: RX_VK_READBACK_EARLY off unless asked for, on every GPU, and even asked for never with the
-    render thread or the parallel replay; RX_VK_LATE_DEFER following it unless given;
+  - readback_early.h's rules: RX_VK_READBACK_EARLY on by default where the pools have no mirror, off where they have one,
+    on with them too when asked for, off with 0, and never with the render thread or the parallel replay; RX_VK_LATE_DEFER
+    following it unless given;
   - late_defer_split: no late page in the texture storage: nothing waited for, every late page left to its reads; a late page in
     the shadow's spans (whole pools) but in no texture's own storage left to its reads too; a late page in a span and in a
     texture's storage: its write-back waited for, and the other late pages that write-back covers copied again with it; a page
@@ -161,22 +162,25 @@ RULES = r'''
 #include <initializer_list>
 #define CHECK(ok) do { if (!(ok)) { std::fprintf(stderr, "failed line %d: %s\n", __LINE__, #ok); std::exit(1); } } while (0)
 using namespace readback_early;
-static Why pick(const char* env, const char* par, bool render_thread) {
+static Why pick(const char* env, const char* par, bool render_thread, bool mirrors = false) {
     Facts f;
-    f.env = env, f.parallel = par, f.render_thread = render_thread;
+    f.env = env, f.parallel = par, f.render_thread = render_thread, f.mirrors = mirrors;
     return choose(f);
 }
 int main() {
-    CHECK(pick(nullptr, nullptr, false) == OFF);                     // (unset: off on every GPU, the Steam Deck's too)
-    CHECK(pick(nullptr, nullptr, true) == OFF);
-    CHECK(pick(nullptr, "3", false) == OFF);                         // (and nothing to say about the parallel replay)
+    CHECK(pick(nullptr, nullptr, false) == ON_DEFAULT);              // (unset: on where the pools have no mirror, the Deck)
+    CHECK(pick(nullptr, nullptr, false, true) == OFF_MIRRORS);       // (and off where they have one, discrete cards)
+    CHECK(pick(nullptr, nullptr, true) == OFF_RENDER_THREAD);        // (not with the render thread)
+    CHECK(pick(nullptr, "3", false) == OFF_PARALLEL);                // (nor with the parallel replay)
+    CHECK(pick("1", nullptr, false, true) == ON_SWITCH);             // (asked for, with mirrors too)
+    for (const char* off : {"0", "off", "false", "no", ""}) CHECK(pick(off, nullptr, false, false) == OFF_SWITCH);
     CHECK(pick("1", nullptr, false) == ON_SWITCH);                   // (asked for)
     CHECK(pick("1", nullptr, true) == OFF_RENDER_THREAD);            // (not with the render thread, even asked for)
     for (const char* off : {"0", "off", "false", "no", ""}) CHECK(pick(off, nullptr, false) == OFF_SWITCH);
     CHECK(pick("1", "3", false) == OFF_PARALLEL);                    // (never with the parallel replay)
     CHECK(pick("1", "2", true) == OFF_PARALLEL);
     CHECK(pick("1", "1", false) == ON_SWITCH);                       // (1 is not the parallel replay)
-    CHECK(on(ON_SWITCH) && !on(OFF) && !on(OFF_SWITCH) && !on(OFF_PARALLEL) && !on(OFF_RENDER_THREAD));
+    CHECK(on(ON_SWITCH) && on(ON_DEFAULT) && !on(OFF_MIRRORS) && !on(OFF_SWITCH) && !on(OFF_PARALLEL) && !on(OFF_RENDER_THREAD));
     // RX_VK_LATE_DEFER: follows the early reads unless given; never with mirrors or the parallel replay
     CHECK(defer(nullptr, false, nullptr, true) && !defer(nullptr, false, nullptr, false));
     CHECK(defer("1", false, nullptr, false) && !defer("0", false, nullptr, true) && !defer("off", false, nullptr, true));

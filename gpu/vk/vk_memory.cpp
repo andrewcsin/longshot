@@ -2044,6 +2044,7 @@ namespace {
 thread_local uint32_t wr_what = 0;
 thread_local uint64_t wr_key = 0;
 std::atomic<uint64_t> wr_work{0};
+bool mirror_on();   // (below: the buffer pools' VRAM mirror, which readback_early_on's default asks)
 struct PageWriters { RbWriter first, last; };
 std::unordered_map<uint64_t, PageWriters> page_writers;
 constexpr size_t kEarlyRanges = 64;
@@ -2069,17 +2070,18 @@ bool rb_writers_on() {
     static const bool on = env_on("RX_VK_LOG_RB_WRITERS");
     return on;
 }
-/// RX_VK_READBACK_EARLY=1 (opt-in; vk_replay.cpp's invalidate): a read of pages written in place waits for their writer's part.
+/// RX_VK_READBACK_EARLY (vk_replay.cpp's invalidate): a read of pages written in place waits for their writer's part. On by
+/// default where the pools have no mirror (readback_early.h), =0 off.
 /// Not with a parallel replay (RX_VK_PARALLEL=2 or more): its segments' recordings are numbered as parts but never put on the
 /// recordings' timeline (vk_replay.cpp begin_segment_recording), so a read of a page a segment wrote would wait for a part that
 /// never comes (250 ms); and the part a command buffer's segments follow had its write-back late there (ballotstomper, the team
 /// room). The reads then wait for their whole submission, as without the switch
-/// Off unless asked for, and then not with the render thread (readback_early.h: the rule and its numbers)
+/// Nor with the render thread (readback_early.h: the rule and its numbers)
 bool readback_early_on() {
     static const bool on = [] {
         readback_early::Facts f;
         f.env = getenv("RX_VK_READBACK_EARLY"), f.parallel = getenv("RX_VK_PARALLEL");
-        f.render_thread = f.env && replay_render_thread_on();   // (unset: nothing asked, as before the switch)
+        f.render_thread = replay_render_thread_on(), f.mirrors = mirror_on();
         const readback_early::Why w = readback_early::choose(f);
         if (w == readback_early::OFF_PARALLEL)
             logf("vk: RX_VK_READBACK_EARLY left off: RX_VK_PARALLEL=%s records segments whose parts a read cannot wait for", f.parallel);
@@ -2088,6 +2090,9 @@ bool readback_early_on() {
                  "measured with; reads of GPU results wait for their whole submission");
         else if (w == readback_early::ON_SWITCH)
             logf("vk: reads of GPU results written in place wait for their writer's part (RX_VK_READBACK_EARLY)");
+        else if (w == readback_early::ON_DEFAULT)
+            logf("vk: reads of GPU results written in place wait for their writer's part (the default without mirrors; "
+                 "RX_VK_READBACK_EARLY=0: off)");
         return readback_early::on(w);
     }();
     return on;

@@ -15,21 +15,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def function(source, signature):
-    start = source.index(signature)
-    first = source.index("{", start)
-    depth, at = 1, first + 1
-    while depth:
-        depth += {"{": 1, "}": -1}.get(source[at], 0)
-        at += 1
-    return source[start:at]
 
 
 def check_sources():
@@ -37,26 +30,26 @@ def check_sources():
     problems = []
     if '#include "driver_cache_env.h"' not in draw:
         return ["vk_draw.cpp does not include driver_cache_env.h"]
-    count = function(draw, "uint64_t driver_cache_bytes(std::string* where, bool* partial) {")
+    count = block(draw, "uint64_t driver_cache_bytes(std::string* where, bool* partial) {")
     if "driver_cache_env::folders(" not in count:
         problems.append("driver_cache_bytes does not count the folders driver_cache_env.h names (Mesa's layouts)")
     if "kMaxEntries" not in count or "deadline" not in count:
         problems.append("driver_cache_bytes walks the folders without a bound on files or time")
-    log = function(draw, "void driver_cache_log(const char* when) {")
+    log = block(draw, "void driver_cache_log(const char* when) {")
     for what in ("driver_cache_env::describe(", "driver_cache_env::compare(", "predicted_keys_path()"):
         if what not in log:
             problems.append("driver_cache_log does not use " + what)
     if "docs/" in log or "minutes" in log:
         problems.append("driver_cache_log's words point at a docs file or promise minutes")
-    fp = function(draw, "driver_cache_env::Fingerprint driver_fingerprint(")
+    fp = block(draw, "driver_cache_env::Fingerprint driver_fingerprint(")
     if "radv_vrs_capable()" not in fp or "filesystem::exists" not in fp:
         problems.append("the fingerprint does not ask whether RADV can force VRS here and whether the file is there")
-    if "VK_DRIVER_ID_MESA_RADV" not in function(draw, "bool radv_vrs_capable() {"):
+    if "VK_DRIVER_ID_MESA_RADV" not in block(draw, "bool radv_vrs_capable() {"):
         problems.append("radv_vrs_capable does not ask for RADV")
     for fn in ("void precompile_run(void (*progress)(size_t done, size_t total)) {",
                "void precompile_warm(void (*progress)(size_t done, size_t total)) {",
                "void predict_run(void (*progress)(size_t done, size_t total)) {"):
-        if "driver_env_note()" not in function(draw, fn):
+        if "driver_env_note()" not in block(draw, fn):
             problems.append(fn.split("(")[0] + " does not record the environment it built in (driver_env_note)")
     docs = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
     if "vk: driver shader cache:" not in docs or "longshot_driver_env.txt" not in docs:

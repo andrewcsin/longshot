@@ -893,7 +893,7 @@
       },
       "reviewed_source": {
         "repository": "https://git.magicbean.dev/MagicBeanDev/Longshot",
-        "revision": "sha256:f347a8b41fbd1f70fde43b3989ee83cf37fe716d38e4f2f51be251c947d19a4a",
+        "revision": "71b1edd89bfda56edb6d5337b039ecc0ee8318d1",
         "files": {
           "gpu/render/nvn_api.h": "f40e44b4b63aa20892399547167d367a652c1ed0793ca4a0f9299a8988289b82",
           "gpu/render/rx_nvn.h": "1e0ddee230142034e7859d859a12e9201b92b280d66cb992f5f2883cbdc96b4d",
@@ -922,7 +922,7 @@
           "gpu/vk/vk_fsr3fi.h": "7050a7cb939d1ba44d23d4cb6c46c9aa553f1b6fc1f1d3320ce2ec70a4095434",
           "gpu/vk/vk_fsr4.h": "f577f70073044c9c9bc5a85c9ced40d569a312ca25d7e4ad349d776ccb96507e",
           "gpu/vk/vk_imgui.h": "30375ca257a12b18e83d091e5ef53a5f5b25be7a1b8156e06508eebd467cb205",
-          "gpu/vk/vk_internal.h": "4bc22f4662a8bdee5eb1872f423c18fb00018666a2df2a89ad97d56985a67648",
+          "gpu/vk/vk_internal.h": "1a2e5b42fdd70928df171c63b0053b396fae3ee0e48af9b5355264698cd77702",
           "gpu/vk/vk_loader.h": "39ab0d15d59867f2234f797e795f7268d0f21460e0bc58ea753ee8ca2970170d",
           "gpu/vk/vk_menu.cpp": "fe116f0ee632be9710621f86eaad442ec19fdf794d39811c20b2c8e08bd1bf57",
           "gpu/vk/vk_menu.h": "f855ffacb7743eaf4538cb7cff872db7ddb2781816ec4eae52a6789d7692213e",
@@ -982,7 +982,7 @@
         "contains_save_data": false,
         "contains_private_paths": false,
         "font_source": "Bundled Libertinus Sans Regular/Bold and Serif Semibold; third_party/fonts/libertinus/OFL.txt.",
-        "notes": "Recaptured from clean rebased mic topic 5307877d on main d76feb2d with the maintained game-free helper, bundled ImGui/Libertinus and SDL software rendering. Visually inspected the upstream Frame generation by change: Built-in FG, fixed where DLSS FG is unavailable, instead of the previous Auto label. Quality help, layout and navigation remain applicable. Mic controls are unchanged in Audio; existing captioned bc0997d4 mic screenshots remain historical feature evidence. No game, live GPU, microphone or private data used. See source-review-microphone-test-gain.md. Retained after final main 3bb97bef: its DLSS-model/CNN change is below the pictured view and does not change the first-view Graphics controls/help. The fixture adds device_vram_bytes()=0 (unknown card), preserving the original no-DLSS synthetic capabilities; no new include dependencies. Captured-source fields and PNG remain the actual 5307877d rendering. Review hashes and fixture fingerprints identify the inspected newer inputs; no fresh render is claimed for this final model-only delta."
+        "notes": "Recaptured from clean rebased mic topic 5307877d on main d76feb2d with the maintained game-free helper, bundled ImGui/Libertinus and SDL software rendering. Visually inspected the upstream Frame generation by change: Built-in FG, fixed where DLSS FG is unavailable, instead of the previous Auto label. Quality help, layout and navigation remain applicable. Mic controls are unchanged in Audio; existing captioned bc0997d4 mic screenshots remain historical feature evidence. No game, live GPU, microphone or private data used. See source-review-microphone-test-gain.md. Retained after final main 3bb97bef: its DLSS-model/CNN change is below the pictured view and does not change the first-view Graphics controls/help. The fixture adds device_vram_bytes()=0 (unknown card), preserving the original no-DLSS synthetic capabilities; no new include dependencies. Captured-source fields and PNG remain the actual 5307877d rendering. Review hashes and fixture fingerprints identify the inspected newer inputs; no fresh render is claimed for this final model-only delta. Retained after main 71b1edd8: #1107 only declares test_vram_bytes() in vk_internal.h (RX_VK_TEST_VRAM_MB); neither vk_menu.cpp nor the menu fixture calls it, and no pictured control, value or help changes."
       }
     },
     {

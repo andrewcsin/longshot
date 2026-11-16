@@ -98,6 +98,37 @@ def linux_elf(tmp, cc):
           "prof.load_symbols: the symbol's offset is the one a sample gives")
 
 
+def hotlist_fp(tmp):
+    """hotlist.py --fp-calls: the function that runs less often but holds the FP calls is the one worth inlining"""
+    maps = tmp / "fp"
+    maps.mkdir()
+    (maps / "longshot.map").write_text(
+        " Address         Publics by Value              Rva+Base               Lib:Object\n\n"
+        " 0001:00000000       f_80002000                 0000000140001000 f   code.obj\n"
+        " 0001:00000100       f_80002400                 0000000140001100 f   code.obj\n")
+    # (the plain function is the innermost frame of 8 samples, the one with an FP call of 2)
+    samples = tmp / "fp_all.txt"
+    samples.write_text("".join("%d sead::MainThread|longshot.exe+1110\n" % (2 * i) for i in range(1, 9)) +
+                       "".join("%d sead::MainThread|longshot.exe+1010\n" % (20 + 2 * i) for i in range(1, 3)))
+    gen = maps / "gen"   # (the lift's own C: one definition per function, its body ending where the next starts)
+    gen.mkdir()
+    (gen / "code_00.c").write_text(
+        'void f_80002000(Ctx *__restrict A64_NOESC c) { c->x[0] = a64_fpx_mul32_fma32(c, 1, 2, 3); }\n'
+        'void f_80002400(Ctx *__restrict A64_NOESC c) { c->x[0] = 1; }\n')
+    by_time = tmp / "fp_time.txt"
+    run("hotlist.py", [str(samples), str(by_time)], maps)
+    check(by_time.read_text().split()[0] == "f_80002400",
+          "hotlist.py: the busiest function first without --fp-calls\n" + by_time.read_text())
+    by_fp = tmp / "fp_calls.txt"
+    out = run("hotlist.py", [str(samples), str(by_fp), "0.85", "1500", "--fp-calls", str(gen)], maps)
+    names = by_fp.read_text().split()
+    check(names[0] == "f_80002000",
+          "hotlist.py --fp-calls: the function with the FP call is not first\n" + out + by_fp.read_text())
+    check("f_80002400" not in names, "hotlist.py --fp-calls: a function with no FP call is listed by the weighted ranking")
+    check("f_80115c80" in names, "hotlist.py --fp-calls: the Zstd decoder is no longer listed")
+    check("samples x calls" in out, "hotlist.py --fp-calls: the summary does not name the weighted share\n" + out)
+
+
 def main():
     from unittest.mock import patch
     from types import SimpleNamespace
@@ -121,6 +152,7 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         windows_map(tmp)
+        hotlist_fp(tmp)
         linux_elf(tmp, a.cc)
     print("ok")
 

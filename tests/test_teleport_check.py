@@ -7,7 +7,7 @@ read from the source (it sends the request again, once, by the same destination)
 
     python -I -B tests/test_teleport_check.py [--cc gcc]
 """
-RUN_ALL_ARGS = ["--cc", "{cc}"]
+RUN_ALL_ARGS = ["--cc", "gcc"]
 import argparse
 import subprocess
 import sys

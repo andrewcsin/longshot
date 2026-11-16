@@ -125,7 +125,7 @@ struct Tune {
     // (the material-F0 class's cutoff: its programs are armour and glass but cloth too (banners, bunting, tunics), which
     // traced at 0.65 with 2 rays for nothing visible: about 1.5 ms of the Market's 3.4. At Medium it is the others' cutoff;
     // the menu's High and Max widen it)
-    float metal_rough = env_float("RX_VK_RT_REFL_METAL_ROUGH", 0.35f, 0.01f, 1.0f);
+    float metal_rough = env_float("RX_VK_RT_REFL_METAL_ROUGH", 0.65f, 0.01f, 1.0f);
     int metal_rays = env_int("RX_VK_RT_REFL_METAL_RAYS", 2, 1, 16);
     float length = env_float("RX_VK_RT_REFL_LENGTH", 300.0f, 0.1f, 10000.0f);
     float cone = env_float("RX_VK_RT_REFL_CONE", 1.0f, 0.0f, 16.0f);
@@ -186,7 +186,7 @@ void apply_menu() {
     static int applied = -1;
     const int step = std::clamp(opts.rt_refl_rough, 0, 3);
     if (env || step == applied) return;
-    static const float rough[4] = {0.2f, 0.35f, 0.5f, 1.0f}, metal[4] = {0.2f, 0.35f, 0.65f, 1.0f};
+    static const float rough[4] = {0.2f, 0.35f, 0.5f, 1.0f}, metal[4] = {0.2f, 0.65f, 0.65f, 1.0f};
     Tune& t = tune_now();
     t.rough = rough[step], t.metal_rough = metal[step];
     if (applied >= 0) logf("vk: rt refl: max roughness %d (%.2f, metal and glass %.2f)", step, t.rough, t.metal_rough);

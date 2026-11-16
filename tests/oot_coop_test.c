@@ -17,6 +17,7 @@
 #include "coop_players.h"
 #include "oot_coop_kit.h"
 #include "coop_chat.h"
+#include "coop_scenes.h"
 #include "../gpu/vk/compat/longshot_env.h"   /* (env_on, env_value_off: the switches' rule, as host/oot_coop.c has it) */
 
 static int failures;
@@ -222,6 +223,9 @@ static void apply(Ctx *c, uint64_t m) {
         taken += (unsigned)n;
     }
 }
+/* (host/oot_coop.c makes the story-scene list on a thread of its own; here it is whatever the test says: 1 ready, 0 still being made, -1 failed) */
+static int scenes_answer = 1, scenes_asked;
+static int scenes_ready(void) { scenes_asked++; return scenes_answer; }
 
 #include OOT_COOP_PIECES
 
@@ -1462,6 +1466,184 @@ static void check_hud_refresh(Ctx *c) {
 /* a beaten boss: one set for each of the eight bosses (tests/oot_coop_boss_checks.h) */
 #include "oot_coop_boss_checks.h"
 
+/* ---- story scenes (host/coop_scenes.h): the played flags a game keeps its own unless the room shares them */
+static int cmp_u32(const void *a, const void *b) { const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
+static void set_scenes(const uint32_t *hashes, size_t n) {
+    static uint32_t list[16];
+    memcpy(list, hashes, n * sizeof *list);
+    qsort(list, n, sizeof *list, cmp_u32);
+    G.scenes_made = (CoopScenes){.hash = list, .n = n, .events = (uint32_t)n + 3, .gated = 3, .files = 10, .stamp = coop_scenes_stamp(list, n)};
+}
+static CoopSync *scene_engine(const CoopRules *rules) {
+    CoopSync *e = coop_sync_new(4321, G.schema);
+    const int ids[] = {1};
+    const uint64_t sessions[] = {4321};
+    uint8_t seed[32] = {7};
+    coop_sync_seed(e, seed);
+    coop_sync_name(e, "Scene test");
+    coop_sync_room(e, "23456789BCDFGHJKMN", 1, ids, sessions, 1, 1, now_ms);
+    coop_sync_settings(e, rules, 1);
+    coop_sync_limits(e, limit_fn, NULL);
+    return e;
+}
+static void check_scenes(Ctx *c) {
+    /* the table: three plain progress flags are on the list; a flag the table has no entry for, a song and a first-get marker are
+       there too, and none of those is a scene (the classification decides what a flag is; the list only says which progress flags are scenes) */
+    const uint32_t on_list[] = {plain[7], plain[8], plain[20], B_TEMP, song_flags[3], B_FIRSTGET};
+    G.scenes_made = (CoopScenes){0};
+    CHECK(build_table(c, mgr) == 1);
+    const unsigned progress = G.count[COOP_CAT_PROGRESS], songs = G.count[COOP_CAT_SONGS], items = G.count[COOP_CAT_ITEMS];
+    const uint32_t plain_schema = G.schema;
+    CHECK(G.nscene == 0 && must(plain[7]) && !must(plain[7])->scene);
+    set_scenes(on_list, sizeof on_list / sizeof *on_list);
+    CHECK(build_table(c, mgr) == 1);
+    CHECK(G.nscene == 3 && must(plain[7])->scene && must(plain[8])->scene && must(plain[20])->scene && !must(plain[9])->scene);
+    CHECK(!must(song_flags[3])->scene && !must(B_FIRSTGET)->scene && !flag_by_hash(B_TEMP));
+    CHECK(must(plain[7])->cat == COOP_CAT_PROGRESS);   /* still progress: the room's progress mode governs them first */
+    CHECK(G.count[COOP_CAT_PROGRESS] == progress && G.count[COOP_CAT_SONGS] == songs && G.count[COOP_CAT_ITEMS] == items);
+    CHECK(G.schema != plain_schema);
+    const uint32_t scene_schema = G.schema;
+    CHECK(build_table(c, mgr) == 1 && G.schema == scene_schema);   /* the same table and list, the same schema */
+    const uint32_t other_list[] = {plain[7], plain[8], plain[21]};
+    set_scenes(other_list, 3);
+    CHECK(build_table(c, mgr) == 1 && G.schema != scene_schema && G.schema != plain_schema);   /* another list: a schema of its own */
+    set_scenes(on_list, sizeof on_list / sizeof *on_list);
+    CHECK(build_table(c, mgr) == 1 && G.schema == scene_schema);
+
+    /* held: a scene flag is this game's own unless the room's rule shares it; nothing else is ever held */
+    GFlag *f7 = must(plain[7]), *f8 = must(plain[8]), *f3 = must(plain[3]);
+    G.scenes_shared = 0;
+    CHECK(scene_held(f7) && scene_held(f8) && !scene_held(f3));
+    G.scenes_shared = 1;
+    CHECK(!scene_held(f7) && !scene_held(f8) && !scene_held(f3));
+    G.scenes_shared = 0;
+
+    /* what is applied: a scene flag only when the room shares scenes; a flag of any other kind as before */
+    {
+        int32_t v = -7;
+        CoopApply a = {0, COOP_CAT_PROGRESS, plain[8], 1};   /* (plain[8] reads 0 here: an unplayed scene) */
+        CHECK(!apply_value(f8, &a, 0, &v));
+        a.hash = plain[2];
+        CHECK(!f3->scene && apply_value(must(plain[2]), &a, 0, &v) && v == 1);
+        G.scenes_shared = 1;
+        a.hash = plain[8];
+        CHECK(apply_value(f8, &a, 0, &v) && v == 1);
+        G.scenes_shared = 0;
+    }
+
+    /* what is told to the engine: at the bind and by the scan, only what the room shares */
+    CoopRules rules;
+    coop_rules_default(&rules);
+    G.eng = scene_engine(&rules);
+    CHECK(G.eng != NULL);
+    if (!G.eng) return;
+    G.scenes_shared = 0, G.mgr = 0, G.bound = 0, G.checked = 0, G.refused = 0;
+    st(entry_lookup(mgr, C_BOOL, BOOL_SIZE, plain[7]) + B_CURRENT, 1, 1);   /* a scene played here */
+    st(entry_lookup(mgr, C_BOOL, BOOL_SIZE, plain[8]) + B_CURRENT, 0, 1);
+    st(entry_lookup(mgr, C_BOOL, BOOL_SIZE, plain[3]) + B_CURRENT, 1, 1);   /* and a flag that is not a scene */
+    bind_tables(c, mgr);
+    CHECK(G.bound);
+    CHECK(coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[3]) == 1);         /* told */
+    CHECK(coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[7]) == 0);         /* this player's own: not told */
+    CHECK(must(plain[7])->last == SCENE_UNSEEN && must(plain[3])->last == 1);
+    scan_flag(c, mgr, must(plain[7]), now_ms), scan_flag(c, mgr, must(plain[3]), now_ms);
+    CHECK(coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[7]) == 0 && must(plain[7])->last == SCENE_UNSEEN);
+    st(entry_lookup(mgr, C_BOOL, BOOL_SIZE, plain[8]) + B_CURRENT, 1, 1);  /* another scene played: still its own */
+    scan_flag(c, mgr, must(plain[8]), now_ms);
+    CHECK(coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[8]) == 0);
+    G.scenes_shared = 1;                                                   /* the maker changes the rule: shared from now on */
+    scan_flag(c, mgr, must(plain[7]), now_ms), scan_flag(c, mgr, must(plain[8]), now_ms), scan_flag(c, mgr, must(plain[9]), now_ms);
+    CHECK(coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[7]) == 1 && coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[8]) == 1);   /* both told at once */
+    CHECK(must(plain[7])->last == 1 && coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[20]) == 0);
+    G.scenes_shared = 0;                                                   /* and back: what was merged stays, nothing more is told */
+    scan_flag(c, mgr, must(plain[7]), now_ms);
+    CHECK(coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[7]) == 1 && must(plain[7])->last == SCENE_UNSEEN);
+    st(entry_lookup(mgr, C_BOOL, BOOL_SIZE, plain[20]) + B_CURRENT, 1, 1);
+    scan_flag(c, mgr, must(plain[20]), now_ms);
+    CHECK(coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[20]) == 0);
+    G.scenes_shared = 1;
+    scan_flag(c, mgr, must(plain[20]), now_ms);
+    CHECK(coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[20]) == 1);
+    coop_sync_free(G.eng);
+
+    /* a bind under a rule that shares: told at once */
+    G.eng = scene_engine(&rules);
+    G.scenes_shared = 1, G.mgr = 0, G.bound = 0, G.checked = 0;
+    bind_tables(c, mgr);
+    CHECK(G.bound && coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[7]) == 1 && coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[3]) == 1);
+    CHECK(strstr(logbuf, "story scene"));   /* the counts line says how many progress flags are scenes */
+    coop_sync_free(G.eng);
+    G.eng = NULL;
+    for (int i = 0; i < NB; i++) st(entry_lookup(mgr, C_BOOL, BOOL_SIZE, plain[i]) + B_CURRENT, i & 1, 1);   /* (the values the database was made with) */
+
+    /* the list is made on a thread of its own: bound only once it is ready; a list that cannot be made shares nothing and says so, once */
+    G.eng = scene_engine(&rules);
+    G.scenes_shared = 0, G.mgr = 0, G.bound = 0, G.checked = 0, G.scenes_said = 0;
+    scenes_answer = 0, scenes_asked = 0, logat = 0, logbuf[0] = 0;
+    bind_tables(c, mgr);
+    CHECK(!G.bound && scenes_asked == 1 && !strstr(logbuf, "story scene"));   /* still being made: nothing bound, nothing said */
+    scenes_answer = -1;
+    bind_tables(c, mgr), bind_tables(c, mgr);
+    CHECK(!G.bound && strstr(logbuf, "story scenes") && strstr(logbuf, "shares nothing"));
+    {
+        const char *first = strstr(logbuf, "shares nothing");
+        CHECK(first && !strstr(first + 1, "shares nothing"));   /* said once */
+    }
+    scenes_answer = 1;
+    bind_tables(c, mgr);
+    CHECK(G.bound);
+    coop_sync_free(G.eng);
+    G.eng = NULL, G.bound = 0;
+
+    /* the room's rule: the maker's signed value, read from the offer; absent, or anything but 1, is each player's own */
+    CoopRules r;
+    coop_rules_default(&r);
+    CHECK(!scenes_rule(&r));                                              /* the default: each player */
+    CHECK(coop_feature_set(&r, COOP_RULE_SCENES, 1) && scenes_rule(&r));
+    CHECK(coop_feature_set(&r, COOP_RULE_SCENES, 0) && !scenes_rule(&r));
+    memset(&r, 0, sizeof r);
+    CHECK(!scenes_rule(&r) && !scenes_rule(NULL));                        /* no rules at all */
+    for (int shared = 0; shared < 2; shared++) {
+        CoopSync *one = coop_sync_new(1, 77), *two = coop_sync_new(2, 77);
+        uint8_t seed[32] = {1};
+        coop_sync_seed(one, seed);
+        seed[0] = 2, coop_sync_seed(two, seed);
+        coop_sync_name(one, "One"), coop_sync_name(two, "Two");
+        const int ids[] = {1, 2};
+        const uint64_t sessions[] = {101, 202};
+        CoopRules maker;
+        coop_rules_default(&maker);
+        CHECK(coop_feature_set(&maker, COOP_RULE_SCENES, shared));
+        coop_sync_settings(one, &maker, 1), coop_sync_settings(two, &r, 0);
+        coop_sync_room(one, "CONSENT", 1, ids, sessions, 2, 1, now_ms);
+        coop_sync_room(two, "CONSENT", 2, ids, sessions, 2, 1, now_ms);
+        ConsentLink to_one = {one, 2}, to_two = {two, 1};
+        current_view = (CoopView){.state = COOP_JOINED, .self = 1, .session = 101, .n = 2, .member = {{.id = 1, .session = 101}, {.id = 2, .session = 202}}};
+        G.view = current_view;
+        G.scenes_shared = !shared, G.scenes_said = 0;
+        for (int i = 0; i < 60; i++) {
+            now_ms += 100;
+            coop_sync_tick(one, now_ms, consent_send, &to_two);
+            coop_sync_tick(two, now_ms, consent_send, &to_one);
+        }
+        for (int who = 0; who < 2; who++) {   /* the maker's game, then the joiner's: the rule comes in the maker's signed charter */
+            G.eng = who ? two : one;
+            G.scenes_shared = !shared, logat = 0, logbuf[0] = 0;
+            offer_update(now_ms);
+            CHECK(G.scenes_shared == shared);
+            CHECK(strstr(logbuf, "story scenes") != NULL);   /* a change of the rule is said */
+            logat = 0, logbuf[0] = 0;
+            offer_update(now_ms);
+            CHECK(G.scenes_shared == shared && !strstr(logbuf, "story scenes"));   /* and only the change */
+        }
+        G.eng = NULL;
+        coop_sync_free(one), coop_sync_free(two);
+    }
+    G.scenes_shared = 0;
+    G.scenes_made = (CoopScenes){0};
+    CHECK(build_table(c, mgr) == 1 && G.schema == plain_schema && G.nscene == 0);   /* no list, the schema of before */
+    printf("PASS: story scenes: classified, held, applied and told to the engine by the room's rule; the list is awaited; the rule is read from the offer\n");
+}
 int main(int argc, char **argv) {
     if (argc == 2) {
         check_accept_log(!strcmp(argv[1], "accept-log-pvp") ? COOP_ROOM_PVP_SETUP : COOP_ROOM_COOP);
@@ -1577,6 +1759,9 @@ int main(int argc, char **argv) {
     CHECK(build_table(&c, mgr) == 1 && G.schema != schema && !flag_by_hash(plain[5]) && G.count[COOP_CAT_PROGRESS] == NB + 1);
     st(entry_lookup(mgr, C_BOOL, BOOL_SIZE, plain[5]) + E_RESET, 8, 4);
     CHECK(build_table(&c, mgr) == 1 && G.schema == schema);
+
+    check_scenes(&c);
+    CHECK(build_table(&c, mgr) == 1);
 
     /* a damaged table: an entry index past the entries is skipped, a container past the guest is not read */
     {

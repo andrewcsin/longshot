@@ -87,7 +87,7 @@ PIECES = [
     "enum {\n    C_BOOL", "#define S_POUCH", "#define M_STOCK", "#define S_FIRST_GET", "#define S_DUNGEON", "#define M_SMALL_KEYS",
     "#define M_GET_MAP", "#define M_GET_COMPASS", "#define M_GET_BOSS_KEY",
     "#define S_CAPACITY", "#define F_RUPEES", "#define F_MAGIC_SIZE", "#define F_LIFT_GRADE", "#define F_EQUIP_OCARINA", "#define F_OCARINA_FAIRY",
-    "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define F_CURRENT_MAP", "#define BOSS_ASK", "#define CAP_RUPEES",
+    "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define F_CURRENT_MAP", "#define BOSS_ASK", "#define CAP_RUPEES", "#define SCENE_UNSEEN",
     "static const uint32_t transition_flags[]", "static const uint32_t song_flags[]", "static const uint32_t heart_reward_flags[]",
     "static const uint32_t unshared_flags[]", "enum { BOSS_N", "typedef struct { uint32_t hash; uint8_t end; } BossFlag;", "typedef struct {\n    const char *name, *scene;",
     "static const BossSet boss_sets[BOSS_N]", "static int boss_own(", "static int boss_proof_of(", "static const uint32_t lift_values[]", "static const uint32_t lift_items[]",
@@ -101,8 +101,8 @@ PIECES = [
     "static void pick_hud(", "static void add_nested_hud(",
     "static uint64_t member_entry(", "typedef struct { int cat; uint8_t inv; uint32_t max, cap_member; } Class;", "static Class classify(",
     "static GFlag *add_flag(", "static int cmp_pool_last(", "static int cmp_by_hash(", "static int build_table(", "static int32_t raw_of(",
-    "static uint32_t reg_of(", "static GFlag *flag_by_hash(", "static int int_pending(", "static int ring_room_n(", "static int ring_room(", "static int apply_value(",
-    "static int game_get_bool(", "static int call_set(", "static int set_flag(", "static int set_enum(", "enum { MEND_FRAMES", "static void mend_note(",
+    "static uint32_t reg_of(", "static GFlag *flag_by_hash(", "static int int_pending(", "static int ring_room_n(", "static int ring_room(", "static int scene_held(", "static int apply_value(",
+    "static int game_get_bool(", "static void scan_flag(", "static int call_set(", "static int set_flag(", "static int set_enum(", "enum { MEND_FRAMES", "static void mend_note(",
     "enum { HUD_REFRESH_MS", "static void hud_note(",
     "static int lift_rank(", "static int mend_lift_step(", "static int mend_lift(", "static int string_text(", "static int push_string(",
     "static const char *const ocarina_names[2]", "enum { OCARINA_WAIT", "static int item_held(", "static int ocarina_known(", "static void ocarina_wish(", "static void ocarina_drop(",
@@ -113,7 +113,7 @@ PIECES = [
     "static int check_table(", "static uint32_t limit_fn(",
     "static int presentation_locked(", "static int kit_consent_locked(", "static void gameplay_revoke_locked(", "static void publish_members(", "static void publish_none(", "static void sync_on(", "static void on_view(",
     "static int accept_always(", "static int offer_of(", "static int key_accepted(", "static uint32_t shown_of(",
-    "static void publish(", "static void offer_update(",
+    "static void publish(", "static int scenes_rule(", "static void offer_update(",
     "int hos_oot_coop_presence_play(",
     "enum { SAVE_SLOTS", "static struct {\n    SRWLOCK lock;\n    uint64_t lineage;", "static int slot_of(", "static void files_title(", "static void files_note(", "static int files_commit(",
     "int hos_oot_coop_hud_due(",
@@ -123,7 +123,7 @@ PIECES = [
 ]
 
 
-OPTIONAL_PIECES = {"int hos_oot_coop_presence_play(", "static const uint32_t unshared_flags[]", "static int ring_room(", "#define S64_PUSH_FN", "#define F_EQUIP_OCARINA",
+OPTIONAL_PIECES = {"#define SCENE_UNSEEN", "static int scene_held(", "static void scan_flag(", "static int scenes_rule(", "int hos_oot_coop_presence_play(", "static const uint32_t unshared_flags[]", "static int ring_room(", "#define S64_PUSH_FN", "#define F_EQUIP_OCARINA",
                    "#define F_OCARINA_FAIRY", "#define F_OCARINA_TIME", "static int string_text(", "static int push_string(", "static const char *const ocarina_names[2]",
                    "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina(", "enum { EVENT_HOLD_MS", "static void events_forget(", "static int events_hold(",
                    "#define REFRESH_KIND_FN", "static int ocarina_known(", "static void ocarina_wish(", "static void ocarina_drop(", "static uint64_t link_equipment(", "static int mend_equip(",
@@ -226,6 +226,18 @@ def wiring(fs, nvn, coop, main):
                    "static void remove_key(", "static int on_remove(", "static void bind_tables("):
         assert "publish_members();" in piece(coop, marker), marker + " republishes consent after changing the engine"
     assert "coop_accept_members(NULL, 0);" in piece(coop, "static void publish_none(")
+    # the story-scene list (host/coop_scenes.h): made on a thread of co-op's own, from the RomFS files the host reads (never the game's
+    # thread: reading the files takes seconds), kept in the user folder; the table is not built, and so nothing shared, until it is there
+    assert "coop_thread_start(&scenes_thread, scenes_work" in coop, "the list is made on a thread of its own"
+    work = piece(coop, "static void scenes_work(")
+    for call in ("coop_scenes_key(", "coop_scenes_unpack(", "coop_scenes_make(", "coop_scenes_pack(", "write_private("):
+        assert call in work, "the thread's work uses " + call
+    for call in ("hos_romfs_list", "hos_romfs_read", "hos_zs_reader_open", "hos_zs_read"):
+        assert call in coop, "oot_coop.c reads the game's files through " + call
+    assert "coop-scene-flags.bin" in coop and "hos_user_dir" in work, "the cache is a file of the user folder"
+    assert "scenes_ready()" in piece(coop, "static void bind_tables("), "the bind waits for the list"
+    assert "scenes_ready()" in piece(coop, "static void copy_present("), "so does a temporary copy's table"
+    assert "HavePlayedEvent" not in coop and "Dm_" not in coop, "no name of the game's flags or events in oot_coop.c: coop_scenes.c reads them from the player's files"
 
 
 def left_out_flags_are_named_nowhere_else(root, host, coop):
@@ -302,7 +314,7 @@ def run_fixture(a, host, coop, temp, name, tries, argv=()):
     base = [a.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I" + str(host)] + \
            (["-DOOT_COOP_SAVE_WRITTEN=1"] if "void hos_oot_coop_save_written(" in coop else []) + [   # (a source before the hook lacks it: its checks are left out)
             '-DOOT_COOP_PIECES="%s"' % pieces.as_posix(), str(ROOT / "tests" / "oot_coop_test.c"), str(host / "coop_state.c"),
-            str(host / "coop_proto.c"), str(ROOT / "third_party" / "monocypher" / "monocypher.c"), "-lm", "-o", str(exe)]
+            str(host / "coop_scenes.c"), str(host / "coop_proto.c"), str(ROOT / "third_party" / "monocypher" / "monocypher.c"), "-lm", "-o", str(exe)]
     if "int hos_oot_coop_hud_due(" not in coop:   # (a source before the HUD's refresh: the fixture's checks fail, it still builds)
         base.insert(1, "-DOOT_HUD_DUE_MISSING")
     for extra in tries:

@@ -1190,6 +1190,46 @@ static void check_offer_number(void) {
     printf("coop-sync-test: sync offer number: keyed with a random value of each start\n");
 }
 
+// Two games whose progress tables differ (another build of the game, or another list of story scenes: host/coop_scenes.h) have another
+// schema. Nothing is merged between them and neither identifies the other, as before; each counts the digests it dropped for it and names the
+// member, so that the game can tell its player why the other is not identified (host/oot_coop.c's log line) instead of saying nothing.
+static void check_schema_mismatch(void) {
+    Net net = {0};
+    Game a, b, c;
+    game_init(&a, 1, 0x2A1), game_init(&b, 2, 0x2A2), game_init(&c, 3, 0x2A3);
+    defaults(&a, 1), defaults(&b, 0), defaults(&c, 0);
+    coop_sync_schema(b.eng, 0xBADBAD);   // B's table is another one; C's is A's
+    a.f[4].value = 1;   // progress flag 5
+    net.games[0] = &a, net.games[1] = &b, net.games[2] = &c;
+    net.present[0] = net.present[1] = net.present[2] = 1;
+    uint64_t now = run(&net, (net_roster(&net, "SCHEMA1", 1000), 1000), 6000);
+    CoopSyncStats sa, sb, sc;
+    coop_sync_stats(a.eng, &sa), coop_sync_stats(b.eng, &sb), coop_sync_stats(c.eng, &sc);
+    CHECK(sa.schema_other > 0 && sa.schema_other_member == 2 && sa.schema_other_value == 0xBADBAD,
+          "schema: A counts the digests of B's other table (%u from member %d, its schema %08x)", sa.schema_other, sa.schema_other_member, sa.schema_other_value);
+    CHECK(sb.schema_other > 0 && (sb.schema_other_member == 1 || sb.schema_other_member == 3) && sb.schema_other_value == 0xC0FFEE,
+          "schema: B counts them the other way (%u from member %d, schema %08x)", sb.schema_other, sb.schema_other_member, sb.schema_other_value);
+    CHECK(sc.schema_other > 0 && sc.schema_other_member == 2, "schema: C too, of B only (%u from member %d)", sc.schema_other, sc.schema_other_member);
+    CoopOffer oa, ob;
+    CHECK(coop_sync_offer(a.eng, &oa, now) && oa.unidentified == 1, "schema: A does not identify B (the other table): %d members unidentified", oa.unidentified);
+    CHECK(coop_sync_offer(b.eng, &ob, now) && ob.unidentified >= 1, "schema: and B is not offered a room of the others");
+    CHECK(coop_sync_flag(b.eng, COOP_CAT_PROGRESS, 5) == 0 && coop_sync_flag(c.eng, COOP_CAT_PROGRESS, 5) == 1 && c.f[4].value == 1 && b.f[4].value == 0,
+          "schema: nothing of A reaches B; C, with A's table, merges as before (B %u, C %u)", coop_sync_flag(b.eng, COOP_CAT_PROGRESS, 5), coop_sync_flag(c.eng, COOP_CAT_PROGRESS, 5));
+    // the same table on both sides counts nothing
+    Net same = {0};
+    Game d, e;
+    game_init(&d, 1, 0x2B1), game_init(&e, 2, 0x2B2);
+    defaults(&d, 1), defaults(&e, 0);
+    same.games[0] = &d, same.games[1] = &e, same.present[0] = same.present[1] = 1;
+    run(&same, (net_roster(&same, "SCHEMA2", 1000), 1000), 4000);
+    CoopSyncStats sd, se;
+    coop_sync_stats(d.eng, &sd), coop_sync_stats(e.eng, &se);
+    CHECK(!sd.schema_other && !se.schema_other && !sd.schema_other_member, "schema: games of one table count no mismatch (%u, %u)", sd.schema_other, se.schema_other);
+    game_free(&a), game_free(&b), game_free(&c), game_free(&d), game_free(&e);
+    free(net.q), free(same.q);
+    printf("coop-sync-test: sync schema: a digest of another table is counted with its member and merges nothing\n");
+}
+
 // A rules change the player has not accepted hands out nothing, whenever the game takes values.
 static void check_rules_wait(void) {
     Net net = {0};
@@ -4040,6 +4080,7 @@ int main(int argc, char **argv) {
     check_identities();
     check_offer_number();
     check_rules_wait();
+    check_schema_mismatch();
     check_save_switch();
     check_reload_same();
     check_maker_pinned();

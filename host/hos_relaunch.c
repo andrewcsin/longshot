@@ -166,14 +166,21 @@ static void relaunch(void) {
 }
 #endif
 
+/* Shared tail after rx_close_asked returned. No process exit or restart here: the Windows stop worker must
+   keep its watchdog alive until all explicit close work and the log flush have returned. */
+void hos_close_finish(void) {
+    hos_log("stop: close work done (the game's saves are not waited for)");
+    hos_log_flush();
+    void hos_crash_clean_end(void);
+    hos_crash_clean_end();
+}
+
 /* The window was closed (host/display.c's WM_CLOSE, host/posix/display_sdl.c's quit): the game exits, and starts again
    first when the menu asked for it */
 void hos_window_closed_exit(void) {
     const int again = relaunch_asked != 0;
     hos_log(again ? "display: window closed for a restart (the Insert menu's Restart now)" : "display: window closed, exiting");
-    hos_log_flush();
-    void hos_crash_clean_end(void);
-    hos_crash_clean_end();
+    hos_close_finish();
     if (again) relaunch();
     ExitProcess(0);
 }

@@ -75,13 +75,14 @@ static void rb_hazard_locked(uint64_t, uint64_t) {}
 static std::vector<GuestPool> guest_pools;
 static std::map<uint64_t, Pool> imported;
 static std::deque<std::map<uint64_t, Pool>::node_type> retired_pools, evicted_pools;
+static std::deque<DeadImport> dead_imports;
 static Pool* last_pool;
 static Pool* pool_cache[4096];
 static std::atomic<uint64_t> pools_gen{1};
 static std::mutex pools_mu, bg_mu;
 static std::condition_variable bg_cv, bg_done_cv;
 static std::deque<std::pair<uint64_t, uint64_t>> bg_queue;
-static std::vector<uint64_t> bg_inflight;
+static std::map<uint64_t, uint64_t> bg_inflight;
 static std::vector<std::pair<uint64_t, Pool>> bg_ready;
 static int64_t st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped, st_async_sent, st_async_copies;
 static std::vector<Pool*> mirror_wanted, sparse_wanted;
@@ -102,7 +103,7 @@ bool alias_conflict(uint64_t, uint64_t, VkDeviceMemory) { return false; }   // (
 #endif
 
 static void reset() {
-    imported.clear(), retired_pools.clear(), evicted_pools.clear(), bg_ready.clear(), bg_queue.clear(), bg_inflight.clear();
+    imported.clear(), retired_pools.clear(), evicted_pools.clear(), dead_imports.clear(), bg_ready.clear(), bg_queue.clear(), bg_inflight.clear();
     allocations.clear(), table_sets.clear();
     overlapping_imports = bg_starts = 0;
     last_pool = nullptr;

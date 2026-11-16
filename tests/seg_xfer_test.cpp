@@ -222,6 +222,16 @@ void vkCmdUpdateBuffer(VkCommandBuffer, VkBuffer b, VkDeviceSize off, VkDeviceSi
 // (vk_draw.cpp's cmd_update_buffer on this model's device, which is not MoltenVK: vkCmdUpdateBuffer itself. tests/test_update_staging.py
 // runs the function, MoltenVK's path included)
 void cmd_update_buffer(VkCommandBuffer c, VkBuffer b, uint64_t off, uint64_t n, const void* d) { vkCmdUpdateBuffer(c, b, off, n, d); }
+constexpr uint64_t kStreamBuf = 0x901;
+uint64_t stream_used = 0;
+BufferRef stream_copy(const void* src, uint64_t n) {
+    const uint64_t at = (stream_used + 255) & ~255ull;
+    auto& bytes = mem[kStreamBuf];
+    if (!n || at > bytes.size() || n > bytes.size() - at) return {};
+    std::memcpy(bytes.data() + at, src, n);
+    stream_used = at + n;
+    return {handle<VkBuffer>(kStreamBuf), at, n, 0};
+}
 void vkCmdFillBuffer(VkCommandBuffer, VkBuffer b, VkDeviceSize off, VkDeviceSize n, uint32_t v) {
     rec("fill %#llx+%#llx %#llx = %#x", H(b), (unsigned long long)off, (unsigned long long)n, v);
     if ((off & 3) || (n & 3)) rec("  INVALID fill");
@@ -598,6 +608,12 @@ void begin_case(bool any) {
     error_lines = 0, last_error.clear();
     pattern(0x5A);
     arena_reset();
+    stream_used = 0;
+    mem[kStreamBuf].assign(1 << 20, 0);
+#if REPLAY_SEGMENT_PIECES
+    replay_cut::seg_domains.clear();
+    if (any) replay_cut::seg_domains.push_back({kDom, kDom + kDomSize, {kDom + kSeg, kDom + 2 * kSeg, kDom + 3 * kSeg}});
+#endif
     // (every case starts from the same renderer state: a case's log never depends on what an earlier case, which differs
     // between the source and the base, left behind)
     next_buffer = 0x400;
@@ -678,39 +694,47 @@ void replay_cases() {
     using namespace replay_cut;
     std::vector<uint8_t> data(160 << 10);
     for (size_t i = 0; i < data.size(); i++) data[i] = (uint8_t)(i * 5 + 3);
-    // gpu_write, no domain: the pool's bytes as updates; one across a cut, an unaligned one: on the CPU (as B2)
+    // No domain: aligned updates and an unaligned stream copy in the pool; the deliberately unbound cross-cut range stays on the CPU.
     begin_case(false);
     gpu_write(kCmd, kPool + 0x100, data.data(), 100 << 10);
     gpu_write(kCmd, kPool + 0x40000, data.data(), 6);
     gpu_write(kCmd, kDom + kSeg - 0x20, data.data(), 0x40);
-    EXPECT(count_lines("update ") == 2 && count_lines("cpu write ") == 2);
+    EXPECT(count_lines("update ") == 2 && count_lines("copy ") == (REPLAY_PIECE_WRITES ? 1 : 0) &&
+           count_lines("cpu write ") == (REPLAY_PIECE_WRITES ? 1 : 2));
     EXPECT(!std::memcmp(pool.data() + 0x100, data.data(), 100 << 10));
     end_case("replay.gpu_write.common", true);
-    // across two cuts: each 64 KiB chunk one update per piece, in order; the bytes exact
+    // Across two cuts: updates stay within one segment and within 64 KiB, in order; the bytes exact.
     begin_case(true);
     gpu_write(kCmd, kDom + (40 << 10), data.data(), (128 << 10) + 64);
     EXPECT(count_lines("cpu write ") == 0 && count_lines("  INVALID") == 0);
-    EXPECT(count_lines("update ") == 5);   // ([40K, 104K) in 2, [104K, 168K) in 2, the last 64 bytes in 1)
-    EXPECT(find_line("update 0x100+0xa000 0x6000") != SIZE_MAX && find_line("update 0x101+0 0xa000") != SIZE_MAX);
-    EXPECT(find_line("update 0x101+0xa000 0x6000") != SIZE_MAX && find_line("update 0x102+0 0xa000") != SIZE_MAX);
+    if (REPLAY_PIECE_WRITES) {
+        EXPECT(count_lines("update ") == 3);
+        EXPECT(find_line("update 0x100+0xa000 0x6000") != SIZE_MAX && find_line("update 0x101+0 0x10000") != SIZE_MAX);
+        EXPECT(find_line("update 0x102+0 0xa040") != SIZE_MAX && n_span == 0);
+    } else {
+        EXPECT(count_lines("update ") == 5);
+        EXPECT(find_line("update 0x100+0xa000 0x6000") != SIZE_MAX && find_line("update 0x101+0 0xa000") != SIZE_MAX);
+        EXPECT(find_line("update 0x101+0xa000 0x6000") != SIZE_MAX && find_line("update 0x102+0 0xa000") != SIZE_MAX);
+        EXPECT(n_span == 2);
+    }
     EXPECT(!std::memcmp(dom.data() + (40 << 10), data.data(), (128 << 10) + 64));
-    EXPECT(n_span == 2);
     xfer_json("{\"arm\":\"SX2\",\"kind\":\"update\",\"gpu\":%llu,\"size\":%llu,\"updates\":%s}",
               (unsigned long long)(40 << 10), (unsigned long long)((128 << 10) + 64), op_json("update").c_str());
     {   // (and one across 192K: the probe's second update)
         const size_t at = LOG.size();
         gpu_write(kCmd, kDom + (190 << 10), data.data() + 0x100, 4 << 10);
         EXPECT(find_line("update 0x102+0xf800 0x800", at) != SIZE_MAX && find_line("update 0x103+0 0x800", at) != SIZE_MAX);
-        EXPECT(!std::memcmp(dom.data() + (190 << 10), data.data() + 0x100, 4 << 10) && n_span == 3);
+        EXPECT(!std::memcmp(dom.data() + (190 << 10), data.data() + 0x100, 4 << 10) && n_span == (REPLAY_PIECE_WRITES ? 0 : 3));
         xfer_json("{\"arm\":\"SX2\",\"kind\":\"update\",\"gpu\":%llu,\"size\":%llu,\"updates\":%s}",
                   (unsigned long long)(190 << 10), (unsigned long long)(4 << 10), op_json("update", at).c_str());
     }
     end_case("replay.gpu_write.pieces", false);
-    // unaligned across a cut (a piece not 4-aligned): on the CPU, nothing recorded
+    // Unaligned across a cut: main's ordered writer copies each piece from its stream, never ahead on the CPU.
     begin_case(true);
     gpu_write(kCmd, kDom + kSeg - 2, data.data(), 8);
     gpu_write(kCmd, kDom + kSeg - 3, data.data(), 6);
-    EXPECT(count_lines("update ") == 0 && count_lines("cpu write ") == 2);
+    EXPECT(count_lines("update ") == 0 && count_lines("copy ") == (REPLAY_PIECE_WRITES ? 4 : 0) &&
+           count_lines("cpu write ") == (REPLAY_PIECE_WRITES ? 0 : 2));
     EXPECT(!std::memcmp(dom.data() + kSeg - 3, data.data(), 6));
     end_case("replay.gpu_write.unaligned", false);
 
@@ -777,12 +801,12 @@ void replay_cases() {
     clear(kDom + (120 << 10), 16 << 10, 0x55667788u, false);
     EXPECT(count_lines("fill ") == 1 && count_lines("cpu write ") >= 1);
     end_case("replay.clear.common", true);
-    // across 128K: one fill per piece, the bytes exact, the stamp over the whole destination
+    // Across 128K: one fill per piece, the bytes exact; main's writer stamps each piece over the whole destination.
     begin_case(true);
     {
         const size_t at = LOG.size();
         clear(kDom + (120 << 10), 16 << 10, 0x55667788u, false);
-        EXPECT(count_lines("fill ") == 2 && count_lines("cpu write ") == 0 && count_lines("stamp ") == 1);
+        EXPECT(count_lines("fill ") == 2 && count_lines("cpu write ") == 0 && count_lines("stamp ") == (REPLAY_PIECE_WRITES ? 2 : 1));
         EXPECT(find_line("fill 0x101+0xe000 0x2000 = 0x55667788") != SIZE_MAX && find_line("fill 0x102+0 0x2000 = 0x55667788") != SIZE_MAX);
         bool all = true;
         for (uint64_t i = 120 << 10; i < (136 << 10); i += 4) {
@@ -800,10 +824,16 @@ void replay_cases() {
     clear(kDom + 2 * kSeg - 128, 256, 0x01020304u, false);
     EXPECT(count_lines("cpu write ") == 1 && count_lines("fill ") == 2 && count_lines("stamp ") == 0);
     end_case("replay.clear.in_stream", false);
-    // unaligned across a cut: on the CPU, as before
+    // Unaligned across a cut: fill the aligned middle of each piece, copy its ends, and preserve the clear's byte phase.
     begin_case(true);
     clear(kDom + kSeg - 6, 0x1000, 0x0A0B0C0Du, false);
-    EXPECT(count_lines("fill ") == 0 && count_lines("cpu write ") >= 1);
+    if (REPLAY_PIECE_WRITES) {
+        EXPECT(count_lines("fill ") == 2 && count_lines("copy ") == 2 && count_lines("cpu write ") == 0);
+        for (uint64_t i = 0; i < 0x1000; i++)
+            EXPECT(dom[kSeg - 6 + i] == (uint8_t)(0x0A0B0C0Du >> ((i & 3) * 8)));
+    } else {
+        EXPECT(count_lines("fill ") == 0 && count_lines("cpu write ") >= 1);
+    }
     end_case("replay.clear.unaligned", false);
 }
 

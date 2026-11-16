@@ -512,8 +512,9 @@ def check_source(fails):
         if tag not in part(draw, fn):
             fails.append(fn.split("(")[0] + " does not name what it compiles: " + tag)
     if draw.count("const Tagged tagged(compute_tag(q));") != 1 or \
-            "const Tagged tagged(compute_tag(plain));   // (what a slow compile's line names)\n        if (const VkResult made = " \
-            "cached_compute(&ci, &plain.compute_pipeline);" not in draw:
+            "const Tagged tagged(compute_tag(plain));   // (what a slow compile's line names)\n" \
+            "        VkPipeline built = VK_NULL_HANDLE;   // (published only once made: other threads read it meanwhile)\n" \
+            "        if (const VkResult made = cached_compute(&ci, &built);" not in draw:
         fails.append("the dispatch's compiles are not named")
     prog = (VK / "vk_progcache.cpp").read_text(encoding="utf-8")
     if prog.count(".words = (uint32_t)std::min<size_t>(") != 3:

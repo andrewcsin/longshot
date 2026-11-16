@@ -1,20 +1,50 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <tuple>
+
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
 #include "shader_recompiler/frontend/ir/modifiers.h"
 
 namespace Shader::Backend::SPIRV {
 namespace {
-Id Image(EmitContext& ctx, IR::TextureInstInfo info) {
-    if (info.type == TextureType::Buffer) {
-        const ImageBufferDefinition def{ctx.image_buffers.at(info.descriptor_index)};
-        return def.id;
-    } else {
-        const ImageDefinition def{ctx.images.at(info.descriptor_index)};
-        return def.id;
+void DecorateNonUniform(EmitContext& ctx, Id object) {   // (as emit_spirv_image.cpp's)
+    if (ctx.non_uniform_ids.insert(object.value).second) {
+        ctx.Decorate(object, spv::Decoration::NonUniform);
     }
+}
+
+// (longshot) The image an atomic works on: the image itself, or for an array (count above 1, DefineImages and
+// DefineImageBuffers) the element the texture pass's index picks, as Image() in emit_spirv_image.cpp takes it for loads and
+// stores; nonuniform (true) where the profile indexes that kind of array so. A single image still takes no index
+Id Image(EmitContext& ctx, IR::TextureInstInfo info, const IR::Value& index, bool& non_uniform) {
+    const bool buffer{info.type == TextureType::Buffer};
+    const auto [id, pointer_type, count]{[&] {
+        if (buffer) {
+            const ImageBufferDefinition& def{ctx.image_buffers.at(info.descriptor_index)};
+            return std::tuple{def.id, def.pointer_type, def.count};
+        }
+        const ImageDefinition& def{ctx.images.at(info.descriptor_index)};
+        return std::tuple{def.id, def.pointer_type, def.count};
+    }()};
+    non_uniform = false;
+    if (count <= 1) {
+        if (!index.IsImmediate() || index.U32() != 0) {
+            throw NotImplementedException("Image indexing");
+        }
+        return id;
+    }
+    const Id idx{index.IsImmediate() ? ctx.Const(index.U32()) : ctx.Def(index)};
+    const Id element{ctx.OpAccessChain(pointer_type, id, idx)};
+    non_uniform = !index.IsImmediate() && (buffer ? ctx.profile.support_storage_texel_buffer_array_nonuniform_indexing
+                                                  : ctx.profile.support_storage_image_array_nonuniform_indexing);
+    if (non_uniform) {
+        DecorateNonUniform(ctx, idx);
+        DecorateNonUniform(ctx, element);
+        (buffer ? ctx.uses_nonuniform_storage_texel_buffer : ctx.uses_nonuniform_storage_image) = true;
+    }
+    return element;
 }
 
 std::pair<Id, Id> AtomicArgs(EmitContext& ctx) {
@@ -25,10 +55,6 @@ std::pair<Id, Id> AtomicArgs(EmitContext& ctx) {
 
 Id ImageAtomicU32(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords, Id value,
                   Id (Sirit::Module::*atomic_func)(Id, Id, Id, Id, Id)) {
-    if (!index.IsImmediate() || index.U32() != 0) {
-        // TODO: handle layers
-        throw NotImplementedException("Image indexing");
-    }
     const auto info{inst->Flags<IR::TextureInstInfo>()};
     if (info.type == TextureType::Buffer && ctx.image_buffers.at(info.descriptor_index).codec != TexelCodec::Native) {
         // (longshot: an atomic is a typed access, which RuntimeInfo::texel_codecs never names: a view of its format, R32 UINT)
@@ -36,6 +62,9 @@ Id ImageAtomicU32(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id c
     }
     const auto atomic{[atomic_func](EmitContext& c, const EmitContext::SegPiece& piece, std::span<const Id> params) {
         const Id pointer{c.OpImageTexelPointer(c.image_u32, piece.pointer, piece.index, c.Const(0U))};
+        if (c.non_uniform_ids.contains(piece.pointer.value)) {
+            DecorateNonUniform(c, pointer);
+        }
         const auto [scope, semantics]{AtomicArgs(c)};
         return (c.*atomic_func)(c.U32[1], pointer, scope, semantics, params[0]);
     }};
@@ -56,14 +85,30 @@ Id ImageAtomicU32(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id c
         const bool one{buffer || info.type == TextureType::Color1D};
         const bool two{info.type == TextureType::ColorArray1D || info.type == TextureType::Color2D ||
                        info.type == TextureType::Color2DRect};
+        const u32 count{buffer ? ctx.image_buffers.at(info.descriptor_index).count : ctx.images.at(info.descriptor_index).count};
+        Id element{};
+        bool non_uniform{};
+        if (count > 1) {
+            element = index.IsImmediate() ? ctx.Const(index.U32()) : ctx.Def(index);
+            non_uniform = !index.IsImmediate() && (buffer ? ctx.profile.support_storage_texel_buffer_array_nonuniform_indexing
+                                                          : ctx.profile.support_storage_image_array_nonuniform_indexing);
+            if (non_uniform) {
+                DecorateNonUniform(ctx, element);
+                (buffer ? ctx.uses_nonuniform_storage_texel_buffer : ctx.uses_nonuniform_storage_image) = true;
+            }
+        }
         OrderImageWrite(ctx);
         return ctx.GuardedImageCall(buffer, info.descriptor_index, ctx.AtomicOpName(atomic_func), ctx.U32[1], coords,
-                                    one ? ctx.U32[1] : two ? ctx.U32[2] : ctx.U32[3], Id{}, false, present,
+                                    one ? ctx.U32[1] : two ? ctx.U32[2] : ctx.U32[3], element, non_uniform, present,
                                     {{ctx.U32[1], value}}, atomic);
     }
     OrderImageWrite(ctx);
-    const Id image{Image(ctx, info)};
+    bool non_uniform{};
+    const Id image{Image(ctx, info, index, non_uniform)};
     const Id pointer{ctx.OpImageTexelPointer(ctx.image_u32, image, coords, ctx.Const(0U))};
+    if (non_uniform) {
+        DecorateNonUniform(ctx, pointer);
+    }
     const auto [scope, semantics]{AtomicArgs(ctx)};
     return (ctx.*atomic_func)(ctx.U32[1], pointer, scope, semantics, value);
 }

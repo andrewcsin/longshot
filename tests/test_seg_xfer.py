@@ -9,16 +9,16 @@ modelled as their contracts say (vk_internal.h), every SegXfer consumer except c
 - vk_temporal.cpp actor_motion (the temporal actor's bones, origin, vertices and indices);
 - vk_draw.cpp's side readers: the frame dump's mesh arguments (end_pass), StatsQuery's copy_watch, gpu_dump and copy_args, the
   mesh-indirect convert and the mesh fallback's indirect input (fallback_record).
-Every command is logged and run on host bytes, so the checks are on the bytes moved: the 64 KiB update chunks across two cuts per
-piece (an unaligned one on the CPU), the B2B [60K, 70K) -> [186K, 196K) as exactly 3 regions (same-buffer overlap as today), fills
-per piece, the unswizzle's gather in the upload command buffer before its dispatches at the storage alignment with the descriptors
+Every command is logged and run on host bytes, so the checks are on the bytes moved: updates of at most 64 KiB, stopping at each
+cut, unaligned writes copied from the recording's stream, the B2B [60K, 70K) -> [186K, 196K) as exactly 3 regions (same-buffer overlap
+as today), fills per piece with unaligned ends copied, the unswizzle's gather in the upload command buffer before its dispatches at the storage alignment with the descriptors
 on the arena, the actor's vertices and indices drawn from the arena's addresses with the bones copied per piece, each diagnostic
 copy per piece, the fallback's 8-byte gather and its address, and every refusal (no arena room) loud.
 
 The common path: with no domain (gpu_span_any() false) the recorded commands must be byte for byte the base's (B2,
-08cccafb262b73a7a9d5c8043ef33a13c74d45ef): COMMON_SHA256 below are those cases' logs as the base's functions record them
-(--base <tree> compares against a base tree directly instead), and no span or arena call may happen. Against the base the
-common cases still match and every span case fails (--expect-fail is the batch runner's).
+08cccafb262b73a7a9d5c8043ef33a13c74d45ef), except the two replay-write cases, which now assert main's ordered-write contract
+(a8a30c223815d5a7cb1203546b7f2ebd66d1e211). COMMON_SHA256 below covers those cases' logs; --base compares directly against
+a base tree instead. No span or arena call may happen on the common path.
 
     python -I -B tests/test_seg_xfer.py --headers <Vulkan-Headers/include> [--source <tree>] [--arch arm64 --arch x86_64]
         [--base <tree>] [--json-out <seg-xfer.json>]
@@ -35,10 +35,8 @@ import tempfile
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = Path(__file__).resolve().parents[1]
 
-# (each common case's log, as the base's functions record it: sha256 of its lines joined by newlines; recorded from
-# `--source <git archive of 08cccafb> --print-common`, the same on arm64 and x86_64. replay.gpu_write.common recorded again on
-# main 6c9edffe, whose #329 puts a full barrier before each inline update: `--print-common` at mac/seg-consumers, equal to
-# its base's with --base)
+# Each common case's log; the unchanged consumers keep their recorded B2 digests. The two replay-write cases below spell
+# out the expected commands from main's ordered-write contract (not a capture from an untested merged candidate).
 COMMON_SHA256 = {
     "actor.common": "93cff1de835239ba709a2ca96fb0da6344bd5bbe697fc5e09442794af8c6a5e1",
     "draw.dump.common": "574b9b95b1bcef52f25d4561139baaeb055f673694ad505b167b69dd336ca716",
@@ -48,8 +46,21 @@ COMMON_SHA256 = {
     "draw.mesh_convert.common": "04a31945db5e22919affd51f3c6f9931df7b740f4b0afc472a78d5579dbf45a7",
     "draw.stats.common": "c60b59c5836ce0463cf9c0896acaddbf64a4c5dd0e20dae51addcbcb935f7146",
     "replay.b2b.common": "4c6bda369e0a16901a5a5b99e5380a5f34cb7100886460a7d8b4ac9a49afecc7",
-    "replay.clear.common": "3a250338235ae6bed8f48d1f91ed48a9c13c33320b48b5ffb572b4ecb58da0d5",
-    "replay.gpu_write.common": "e0058e992c3557a72e300794c0b1ab251e8ba0ccb1ae711e034ad78d8913a88d",
+    "replay.clear.common": hashlib.sha256("\n".join((
+        "admit 0x2000000400 +0x1000 written", "end_pass", "span 'clear buffer (with its barriers)'", "full_barrier",
+        "bind 0x2000000400 +0x1000 written", "fill 0x50+0x1400 0x1000 = 0x11223344",
+        "stamp 0x42000000400 +0x1000", "full_barrier",
+        "admit 0x100001e000 +0x4000 written", "end_pass", "span 'clear buffer (with its barriers)'", "full_barrier",
+        "bind 0x100001e000 +0x4000 written",
+        "cpu write 0x100001e000 +0x1000", "cpu write 0x100001f000 +0x1000",
+        "cpu write 0x1000020000 +0x1000", "cpu write 0x1000021000 +0x1000", "full_barrier",
+    )).encode()).hexdigest(),
+    "replay.gpu_write.common": hashlib.sha256("\n".join((
+        "bind 0x2000000100 +0x10000 written", "full_barrier", "update 0x50+0x1100 0x10000",
+        "bind 0x2000010100 +0x9000 written", "full_barrier", "update 0x50+0x11100 0x9000",
+        "bind 0x2000040000 +0x6 written", "full_barrier", "copy 0x901 -> 0x50, 1 regions", "  0 -> 0x41000 0x6",
+        "bind 0x100000ffe0 +0x40 written", "cpu write 0x100000ffe0 +0x40",
+    )).encode()).hexdigest(),
     "unswizzle.common": "8eed140150cc9f2816d6bd88bd114c2b6059e323235239ef57bf72915bb8b11c",
 }
 
@@ -72,13 +83,30 @@ def fixture(source):
     vk = source / "gpu/vk"
     internal = (vk / "vk_internal.h").read_text(encoding="utf-8")
     replay = (vk / "vk_replay.cpp").read_text(encoding="utf-8")
+    memory = (vk / "vk_memory.cpp").read_text(encoding="utf-8")
     texture = (vk / "vk_texture.cpp").read_text(encoding="utf-8")
     temporal = (vk / "vk_temporal.cpp").read_text(encoding="utf-8")
     draw = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
     types = "\n".join([block(internal, "struct BufferRef {") + ";", block(internal, "enum class DemandClass") + ";",
                        block(internal, "struct BufferDemand {") + ";", block(internal, "struct SpanPiece {") + ";",
                        block(internal, "struct SpanRef {") + ";", block(internal, "struct SegArenaRef {") + ";"])
-    helpers = "\n".join(optional(replay, m) for m in ("bool gpu_write_pieces(", "void copy_pieces(", "void fill_pieces("))
+    piece_writes = "uint64_t gpu_pool_piece(" in memory
+    segment_pieces = piece_writes and "struct SegDomain {" in memory
+    types += "\n#define REPLAY_PIECE_WRITES " + str(int(piece_writes))
+    types += "\n#define REPLAY_SEGMENT_PIECES " + str(int(segment_pieces)) + "\n"
+    pool_code = ""
+    if piece_writes:
+        pool_code = (block(memory, "struct GuestPool {") + ";\n" +
+                     "std::vector<GuestPool> guest_pools{{kDom, kDom + kDomSize}, {kPool, kPool + kPoolSize}};\n" +
+                     "std::mutex pools_mu;\n")
+        if segment_pieces:
+            pool_code += (block(memory, "struct SegDomain {") + ";\nstd::vector<SegDomain> seg_domains;\n" +
+                          block(memory, "const SegDomain* seg_domain_of(") + "\n")
+        # This model exercises the Apple segment contract on every test host; no Darwin OS code is in the excerpt.
+        pool_code += block(memory, "uint64_t gpu_pool_piece(").replace("#if defined(__APPLE__)", "#if REPLAY_SEGMENT_PIECES") + "\n"
+    helpers = pool_code + "\n".join(optional(replay, m) for m in (
+        "bool gpu_write_pieces(", "void copy_pieces(", "void fill_pieces(",
+        "BufferRef gpu_piece_bind(", "bool gpu_put(", "bool gpu_fill("))
     cases = block(replay, "        case NOP_COPY_B2B: {") + "\n" + block(replay, "        case NOP_CLEAR_BUF: {")
     tex = "\n".join([block(texture, "struct UnswizzlePush {") + ";", optional(texture, "void seg_xfer_refused("),
                      block(texture, "bool upload_unswizzle_gpu(")])

@@ -40,7 +40,12 @@ struct {
     // (subgroupSupportedStages: MoltenVK 1.4.2's, fragment, compute and tessellation control, on every device here; make_profile
     // reads it on MoltenVK only)
     uint32_t subgroup_stages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
-    struct { bool shaderFloat16 = true; } vk12;   // (k10: f16 lowered where the GPU has none; here it has)
+    struct {
+        bool shaderFloat16 = true;   // (k10: f16 lowered where the GPU has none; here it has)
+        // (make_profile: storage image and texel buffer arrays indexed nonuniformly where the GPU can)
+        bool shaderStorageImageArrayNonUniformIndexing = true, shaderUniformTexelBufferArrayNonUniformIndexing = true,
+             shaderStorageTexelBufferArrayNonUniformIndexing = true;
+    } vk12;
     bool float_atomic_add = false;
     bool null_descriptor = false;   // (vk_internal.h: make_profile reads it on Apple, Profile::emulate_null_descriptors)
     struct { struct { uint64_t minStorageBufferOffsetAlignment = 16; } limits; } props;

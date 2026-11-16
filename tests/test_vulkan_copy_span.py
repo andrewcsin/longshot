@@ -20,6 +20,8 @@ import re
 import subprocess
 import sys
 import tempfile
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
@@ -31,16 +33,6 @@ ENV_ON_H = ROOT / "gpu/vk/compat/longshot_env.h"   # (env_on, the switches' rule
 COMMON_SHA256 = {
     "b2t.common": "578dba825d1e0bd28ae8e5a381c5912f43ce419f26565a8dff42e4bc66681ca9",
 }
-
-
-def block(source, marker):
-    start = source.index(marker)
-    end = source.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (source[end] == "{") - (source[end] == "}")
-        end += 1
-    return source[start:end]
 
 
 def tree_of(source):

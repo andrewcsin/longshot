@@ -69,7 +69,12 @@ constexpr uint32_t VK_DRIVER_ID_MESA_KOSMICKRISP = 28;   // (make_profile reads 
 struct {
     uint32_t sg32_stages = 0, subgroup_size = 32, subgroup_max = 32, driver_id = 0;
     uint32_t subgroup_stages = VK_SHADER_STAGE_ALL;
-    struct { bool shaderFloat16 = true; } vk12;
+    struct {
+        bool shaderFloat16 = true;
+        // The profile also reads main's descriptor-array capabilities; this fixture varies subgroup stages, not those features.
+        bool shaderStorageImageArrayNonUniformIndexing = true, shaderUniformTexelBufferArrayNonUniformIndexing = true,
+             shaderStorageTexelBufferArrayNonUniformIndexing = true;
+    } vk12;
     bool float_atomic_add = false;
     bool null_descriptor = false;
     struct { struct { uint64_t minStorageBufferOffsetAlignment = 16; } limits; } props;

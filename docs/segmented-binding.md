@@ -185,17 +185,18 @@ Scope: replay writes, copies and fills (`gpu_write`, `NOP_COPY_B2B`,
 
 Gathers and scatters go through the SegArena. Sites: `SITES_XFER`.
 
-Every path below starts in the failure branch of the consumer's own
-`gpu_buffer_bind` (or `gpu_buffer`) and tests `gpu_span_any()` first, so with no
-domain each consumer records exactly what it did before. The arithmetic (a range's
-parts per piece, a copy's regions between two piece lists, a texel block's
-offset) is in `gpu/vk/span_xfer.h`, pure and tested exhaustively.
+The span consumers below start in the failure branch of their own
+`gpu_buffer_bind` (or `gpu_buffer`) and test `gpu_span_any()` first. Writes and
+fills use the shared `gpu_piece_bind` path: after a failed whole binding,
+`gpu_pool_piece` stops at the game pool's end and, on Apple, the next segment cut.
+Other platforms keep main's pool-by-pool ordered writes. The arithmetic for span
+copies and texel-block offsets is in `gpu/vk/span_xfer.h`, pure and tested exhaustively.
 
 | Consumer | Across a cut |
 |---|---|
-| `gpu_write` (the stream's writes, `NOP_UPDATE_UB`'s flush, event signals) | Each 64 KiB chunk as one `vkCmdUpdateBuffer` per piece. A piece that is not 4-aligned, or a piece in no import, sends the chunk to the CPU, as an unaligned or unbound chunk always went. |
+| `gpu_write` (the stream's writes, `NOP_UPDATE_UB`'s flush, event signals) | Updates of at most 64 KiB, stopping at each segment cut. Aligned bytes go through `cmd_update_buffer` (a stream copy on MoltenVK); unaligned bytes are copied from the recording's stream. Only an unbound piece or one with no staging room takes main's CPU fallback. |
 | `NOP_COPY_B2B` | The side across a cut is bound per piece, the other as its one piece. The copy is split wherever either side's piece ends, with one `vkCmdCopyBuffer` per (source buffer, destination buffer) pair, and the destination is stamped as before. A copy whose sides each lie in one memory is unchanged, overlap included. |
-| `NOP_CLEAR_BUF` | One `vkCmdFillBuffer` per piece. The in-stream CPU write of small clears is unchanged, and so is the CPU path for unaligned clears. |
+| `NOP_CLEAR_BUF` | Each piece's aligned middle is filled with `vkCmdFillBuffer`; its unaligned ends are copied from the recording's stream, preserving the clear pattern's byte phase across cuts. GPU pieces are stamped individually. The in-stream CPU write of small clears is unchanged. |
 | B2T, T2B (`copy_b2t`) | `buffer_side` binds the pieces. The span is gathered into the arena first: a B2T's source bytes, or a T2B's current bytes, so that row padding keeps them. The image is copied from or to the arena, with `bufferOffset` re-based to a multiple of the texel block (12-byte texels included). A T2B then scatters every byte back and is stamped and noted over the span. |
 | GPU unswizzle (`upload_unswizzle_gpu`) | The source pieces (`gpu_span`, so no written marks) are gathered into the arena at the storage offset alignment, in the upload command buffer ahead of the dispatches. The descriptors then read the arena. |
 | Temporal actor (`actor_motion`) | Bones and origin: one copy per piece into the pose buffer. Vertices and indices: an arena gather, read through the arena's device address. All recorded before the actor pass opens. |

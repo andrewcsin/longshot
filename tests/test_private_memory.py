@@ -309,8 +309,8 @@ def source_checks():
             failures.append("vk_progcache.cpp: the stage's words at offset %d are not followed by note_private_memory" % at)
     if "if (!private_memory::on() || k >= p.stages.size()) return;" not in progcache:
         failures.append("vk_progcache.cpp: note_private_memory does not return at once with the switch unset")
-    for bind, call in (("vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : p.compute_pipeline);",
-                        "private_memory_bound(optimized ? optimized : p.compute_pipeline, p, true);"),
+    for bind, call in (("vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : pipe);",
+                        "private_memory_bound(optimized ? optimized : pipe, p, true);"),
                        ("vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl), last_pipeline = pl;", "private_memory_bound(pl, p, false);"),
                        ("vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.fallback_compute[stage]);",
                         "private_memory_bound(p.fallback_compute[stage], p, true, (int)stage);")):

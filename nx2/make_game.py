@@ -318,6 +318,7 @@ class PhaseClock:
 
     def __init__(self, started, now=time.time):
         self.now, self.seconds, self.stage, self.since = now, {}, "checks", started
+        self.part_since = started
 
     def add(self, name, seconds):
         self.seconds[name] = self.seconds.get(name, 0.0) + max(0.0, float(seconds))
@@ -328,6 +329,12 @@ class PhaseClock:
         if self.stage is not None:
             self.add(self.stage, t - self.since)
         self.stage, self.since = stage, t
+
+    def part(self, name):
+        """(the finish's pieces) the time since the stage began, or since its last part, as "<stage>: <name>\""""
+        t = self.now()
+        self.add("%s: %s" % (self.stage, name), t - max(self.since, self.part_since))
+        self.part_since = t
 
     def line(self, line):
         """A line a step printed, as it comes"""
@@ -819,11 +826,15 @@ def requested_jobs(value):
 
 
 def default_jobs():
-    """(issue 418) One compiler per CPU thread: nx2/build.py starts each one only when the memory free holds it (MemoryGate), so the
-    count no longer has to fit the biggest files in the memory free at the start. LONGSHOT_JOBS or --jobs choose"""
+    """(issue 418) One compiler per CPU thread but one: nx2/build.py starts each one only when the memory free holds it (MemoryGate),
+    so the count no longer has to fit the biggest files in the memory free at the start. The thread left over keeps the PC usable
+    while it builds (the desktop, a browser, the launcher's own window), as the launcher's Automatic does (SystemInfo.AutomaticWorkers).
+    LONGSHOT_JOBS or --jobs choose"""
     cpus = os.cpu_count() or 2
-    print("build: up to %d compilers at once (one per CPU thread), as the memory allows; LONGSHOT_JOBS=<n> to change" % cpus, flush=True)
-    return cpus
+    jobs = max(1, cpus - 1)
+    print("build: up to %d compilers at once (one per CPU thread but one), as the memory allows; LONGSHOT_JOBS=<n> to change" % jobs,
+          flush=True)
+    return jobs
 
 
 def chosen_jobs(given):
@@ -2160,6 +2171,51 @@ def place_fsr_runtime(out):
     return dst
 
 
+def xess_script():
+    """scripts/xess_sdk.py as a module: Intel's XeSS library, its files and SHA-256s"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("xess_sdk", os.path.join(ROOT, "scripts", "xess_sdk.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def xess_folder():
+    """Where --fetch-xess-runtime keeps Intel's XeSS library between builds: LONGSHOT_XESS_SDK, else work/xess-sdk here"""
+    return os.environ.get("LONGSHOT_XESS_SDK") or os.path.join(ROOT, "work", "xess-sdk")
+
+
+def fetch_xess_runtime(a):
+    """--fetch-xess-runtime (Windows; the launchers' Intel XeSS switch): Intel's signed libxess.dll (scripts/xess_sdk.py) into
+    xess_folder() before the build, once Intel's license was accepted (--accept-intel-license: the launcher asked first, as
+    for AMD's and NVIDIA's), each file checked against its SHA-256; only what is missing or not the file expected is
+    downloaded. Off unless asked: every Windows build has XeSS (gpu/vk/vk_xess.cpp), which runs once the library is there"""
+    if not getattr(a, "accept_intel_license", False):
+        fail("Intel XeSS needs Intel's license accepted first (--accept-intel-license).")
+    xess = xess_script()
+    print(xess.NOTICE, flush=True)
+    print("Intel's license accepted: getting Intel's XeSS library into %s" % xess_folder(), flush=True)
+    try:
+        xess.fetch(xess_folder(), say=lambda line: print(line, flush=True))
+    except (OSError, ValueError) as e:
+        fail("Intel's XeSS library could not be downloaded (%s). Check the connection and build again, or leave out "
+             "--fetch-xess-runtime and put Intel's libxess.dll beside the game yourself (the readme)." % e)
+
+
+def place_xess_runtime(out):
+    """(Intel XeSS, --fetch-xess-runtime) Intel's library into the game folder, where gpu/vk/vk_xess.cpp looks. Returns the
+    folder, or None when nothing was fetched or the player's own libxess.dll is there (left alone)"""
+    xess = xess_script()
+    if LINUX or not xess.complete(xess_folder()):
+        return None
+    if xess.other(out):
+        xess.install(xess_folder(), out, say=lambda line: print(line, flush=True))   # (it says what it left alone)
+        return None
+    dst = xess.install(xess_folder(), out)
+    print("Intel XeSS: Intel's libxess.dll in %s (Intel's, under Intel's license)" % dst, flush=True)
+    return dst
+
+
 def place_ngx_runtime(out):
     """(NVIDIA DLSS) a game built with NVIDIA's SDK (LONGSHOT_NGX_SDK, as nx2/build.py takes it) gets DLSS's runtime in its ngx
     folder, where gpu/vk/vk_dlss.cpp looks first: nvngx_dlss.dll on Windows, libnvidia-ngx-dlss.so.<version> on Linux; and
@@ -2227,6 +2283,11 @@ def parse_args():
     p.add_argument("--fetch-fsr-runtime", action="store_true",
                    help="with --fsr (Windows): download AMD's FSR runtime (scripts/ffx_sdk.py) and put it in the game folder")
     p.add_argument("--accept-amd-license", action="store_true", help="AMD's FSR SDK license, accepted (with --fetch-fsr-runtime)")
+    # (Intel XeSS: every Windows build has it, and it runs once Intel's libxess.dll is beside the game. gpu/vk/vk_xess.cpp)
+    p.add_argument("--fetch-xess-runtime", action="store_true",
+                   help="(Windows) download Intel's XeSS library (scripts/xess_sdk.py) and put it in the game folder")
+    p.add_argument("--accept-intel-license", action="store_true",
+                   help="Intel's XeSS SDK license, accepted (with --fetch-xess-runtime)")
     a = p.parse_args()
     if a.prepare:   # (first: a bad --game below is said as RecompLauncher's "error" line)
         global PREPARE
@@ -2269,6 +2330,64 @@ def stale_copies(found, parents, visible):
     (host/hos_crash_dialog.c: longshot --crash-watch, a windowless child of the game it waits on). Ending it would lose that
     run's watcher, and the game's own window stops the update anyway; a helper showing its window is visible, so left alone"""
     return [pid for pid in found if pid not in visible and parents.get(pid) not in visible]
+
+
+INSTALLED_NOTE = ".longshot_installed.json"   # (in the game folder: what the finish copied in, each file's hash and stat)
+
+
+def file_sha1(path):
+    h = hashlib.sha1(usedforsecurity=False)
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def installed_stat(st):
+    """What says a file in the game folder is still the one the finish put there: nothing but a write that keeps its size
+    and time, in place, changes all four"""
+    return [st.st_size, st.st_mtime_ns, st.st_ino, stat.S_IMODE(st.st_mode)]
+
+
+def read_installed(out):
+    try:
+        with open(os.path.join(out, INSTALLED_NOTE), encoding="utf-8") as f:
+            note = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return note if isinstance(note, dict) else {}
+
+
+def installed_already(src, dst, out, note):
+    """dst is src as the finish would copy it (shutil.copy2): the file the last finish put there (INSTALLED_NOTE: its stat
+    unchanged) with src's bytes (its hash) and mode. dst itself is never read: on a cold cache that read took longer than
+    the copy (10 s for the exe on the lab's btrfs, where the copy is a clone). A <dst>.new an earlier build stopped before
+    swapping goes then, as nothing is staged over it. Anything unreadable or unnoted is not the same: copied as before"""
+    try:
+        s, d = os.stat(src), os.stat(dst)
+        had = note.get(os.path.relpath(dst, out).replace(os.sep, "/"))
+        same = (isinstance(had, dict) and had.get("stat") == installed_stat(d) and s.st_size == d.st_size
+                and stat.S_IMODE(s.st_mode) == stat.S_IMODE(d.st_mode) and had.get("sha1") == file_sha1(src))
+    except OSError:
+        return False
+    if same:
+        with contextlib.suppress(OSError):
+            os.remove(dst + ".new")
+    return same
+
+
+def note_installed(out, note, files):
+    """After the swap: each of files (src, dst) as it is in the folder now, for the next finish's installed_already. Not
+    written, the next finish copies them all again, as before"""
+    try:
+        for src, dst in files:
+            note[os.path.relpath(dst, out).replace(os.sep, "/")] = {"sha1": file_sha1(src), "stat": installed_stat(os.stat(dst))}
+        path = os.path.join(out, INSTALLED_NOTE)
+        with open(path + ".new", "w", encoding="utf-8") as f:
+            json.dump(note, f, sort_keys=True)
+        os.replace(path + ".new", path)
+    except OSError as e:
+        print("the note of the files copied in was not saved (%s): the next build copies them again" % e, flush=True)
 
 
 def end_stale_games(folders):
@@ -2388,6 +2507,11 @@ def main(a=None):
     else:
         if os.path.isfile(os.path.join(out, FSR_MARK)):
             os.remove(os.path.join(out, FSR_MARK))
+    # (Intel XeSS: no mark, every Windows build has it; Intel's library only when asked, and never taken away by a build without)
+    if getattr(a, "fetch_xess_runtime", False) and not LINUX:
+        fetch_xess_runtime(a)
+    elif getattr(a, "fetch_xess_runtime", False):
+        print("--fetch-xess-runtime: Intel publishes no XeSS library for Linux, so a Linux build has no XeSS", flush=True)
     exefs = os.path.join(work, "exefs")
     romfs = os.path.join(out, "romfs")
 
@@ -2676,6 +2800,13 @@ def main(a=None):
     staged.append((os.path.join(work, "sa", "image", "image.bin"), os.path.join(out, "image.bin")))
     if launcher:
         staged.append((launcher, os.path.join(out, BESIDE[0])))
+    # (a file the last finish put in the folder, still as it was and with the same bytes as the new one, is not copied again:
+    # an update with nothing changed links the same 460 MB exe again, and its copy and swap were 4-8 s of the finish on the
+    # lab, more where an antivirus reads each new exe. A file that differs is staged and swapped as before)
+    installed = read_installed(out)
+    # Darwin copies aliases themselves, not their target bytes: identical targets do not prove an alias is unchanged.
+    staged = [(src, dst) for src, dst in staged
+              if (DARWIN and (os.path.islink(src) or os.path.islink(dst))) or not installed_already(src, dst, out, installed)]
     for src, dst in staged:
         try:
             # (macOS: an alias staged by a stopped first install can dangle until its target is swapped in: lexists sees the link)
@@ -2686,6 +2817,7 @@ def main(a=None):
             fail("Could not stage the new build at %s. Check that %s is readable and the staged file and output folder are writable, "
                  "close any program using that file, then retry. No installed files were replaced; the compiled source is still available."
                  % (dst + ".new", src))
+    PHASES.part("copying the new files in")
     if not (LINUX or DARWIN):   # (a copy of this game still running holds its exe: one with no window is a leftover, ended; else named)
         shown = end_stale_games([game_dir, out])
         if shown:
@@ -2697,6 +2829,8 @@ def main(a=None):
         except PermissionError:
             fail("Could not replace %s. Close any running copy of Longshot and check that the file and folder are writable, then retry. "
                  "Staged replacements remain beside the installed files; the compiled source remains at %s." % (dst, src))
+    if staged:
+        note_installed(out, installed, staged)
     if not LINUX:   # (the WebGPU renderer's library, which builds from before the Vulkan back end was the only renderer left)
         for d in sorted({game_dir, out}):
             try:
@@ -2718,6 +2852,9 @@ def main(a=None):
     place_ngx_runtime(out)
     if fsr_wanted(a, out) and getattr(a, "fetch_fsr_runtime", False):
         place_fsr_runtime(out)
+    if getattr(a, "fetch_xess_runtime", False):
+        place_xess_runtime(out)
+    PHASES.part("swap and runtimes")
     # every shader of the game, for its first start to translate (gpu/vk/vk_shader.cpp seed_open). Without it the game still runs, compiling them
     # as it meets them: not worth stopping a finished build for
     # (made again only when the game's shader files, the census or the list itself changed: 4 s and 514 MB written at every update)
@@ -2727,6 +2864,7 @@ def main(a=None):
         print("the shader list was not made: the game will compile its shaders as it plays", flush=True)
     else:
         note_shader_list(work, romfs, os.path.join(out, "longshot_shaders.bin"))
+    PHASES.part("shader list")
     # (longshot) the button prompts of other controllers (host/prompts.c): the game's icon font redrawn per controller, with fontTools.
     # Without it the game shows its own icons
     prompts = os.path.join(out, "prompts")
@@ -2739,6 +2877,7 @@ def main(a=None):
              check=False, output=sys.stderr):
         print("the button prompts of other controllers were not made: the game shows its own", flush=True)
         shutil.rmtree(prompts, ignore_errors=True)
+    PHASES.part("button prompts")
     icon = os.path.join(ROOT, "assets", "longshot.png")
     if (LINUX or DARWIN) and not game_title.write_png(out, os.path.join(out, "longshot.png")) and os.path.exists(icon):   # (the window's icon: host/posix/display_sdl.c; the game's own when its .nup had one)
         copy_writable(icon, os.path.join(out, "longshot.png"))   # (a second build overwrites the first's)
@@ -2762,6 +2901,7 @@ def main(a=None):
             f.write("version=%s\n" % tag)
             if os.environ.get("LONGSHOT_BUILDER_EXE"):
                 f.write("builder=%s\n" % os.environ["LONGSHOT_BUILDER_EXE"])
+    PHASES.part("pipeline lists, icon and stamps")
     # (the game's code as read: written again by every build, so not left behind in the work folder. The translated code (sa\gen)
     # and the compiled objects stay: the next build skips the lift when nothing it reads changed (#428) and compiles only what
     # changed; the builder says how much stays and lets it go. Kept in a development checkout)
@@ -2783,10 +2923,12 @@ def main(a=None):
                   "what changed (LONGSHOT_KEEP_BUILD_FILES=1 keeps all)" % (
                       work, kept >> 20, "" if lift_kept is None else " and the translation's other files (%d MB)" % (lift_kept >> 20)),
                   flush=True)
+    PHASES.part("build files deleted")
     # (LONGSHOT_OBJ_STORE: the store's own clean-up, after the folder's; nx2/object_store.py prune)
     removed, freed = _object_store.prune()
     if removed:
         print("object store: %d objects no work folder used lately let go (%d MB)" % (removed, freed >> 20), flush=True)
+    PHASES.part("object store")
     total_seconds = time.time() - STARTED
     PHASES.enter(None)
     previous = record_times(work, run_files, compile_seconds, total_seconds, modules=plan[1],

@@ -103,7 +103,7 @@ static std::atomic<uint64_t> pools_gen{1};
 static std::atomic<bool> par_active{false};
 static std::mutex pools_mu, bg_mu;
 static std::condition_variable bg_cv, bg_done_cv;
-static std::vector<uint64_t> bg_inflight;
+static std::map<uint64_t, uint64_t> bg_inflight;
 static std::vector<std::pair<uint64_t, Pool>> bg_ready;
 static int64_t st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped;
 static std::vector<Pool*> mirror_wanted;

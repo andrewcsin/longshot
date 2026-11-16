@@ -232,7 +232,7 @@ static int failures;
 static std::atomic<int64_t> memsync_lock_wait_ns{0}, memsync_part_ns[3]{};
 static std::mutex bg_mu;
 static std::condition_variable bg_done_cv;
-static std::vector<uint64_t> bg_inflight;
+static std::map<uint64_t, uint64_t> bg_inflight;
 #if !HAVE_DARWIN_IMPORTS
 static std::vector<std::pair<uint64_t, Pool>> bg_ready;
 #endif

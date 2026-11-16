@@ -11,8 +11,8 @@ Runs tests/update_staging_test.cpp, which cuts cmd_update_buffer out of vk_draw.
 stream, 16-aligned, in order, in the recording's command buffer, the bytes as they were at the call, and the guest bytes exact under
 the model of MoltenVK's clobber (which the model shows losing a plain update's count); on another driver vkCmdUpdateBuffer with the
 caller's bytes and nothing else; without room, outside the recording's command buffer or with no recording, vkCmdUpdateBuffer,
-logged and counted. Then checks the source: the gate is MoltenVK's driver id, gpu_write and gpu_write_pieces (vk_replay.cpp) record
-through it, and the only other vkCmdUpdateBuffer in gpu/vk is the page table's (vk_memory.cpp memory_table_flush, in the upload
+logged and counted. Then checks the source: the gate is MoltenVK's driver id, gpu_write reaches cmd_update_buffer through gpu_put
+(vk_replay.cpp), and the only other vkCmdUpdateBuffer in gpu/vk is the page table's (vk_memory.cpp memory_table_flush, in the upload
 command buffer, whose pool records no draw).
 
 python -I -B tests/test_update_staging.py --headers <Vulkan-Headers/include> [--cxx c++]
@@ -53,12 +53,13 @@ def main():
     if "if (dev.driver_id == VK_DRIVER_ID_MOLTENVK && n) {" not in cut:
         raise SystemExit("cmd_update_buffer's gate is not MoltenVK's driver id alone")
 
-    # the source: gpu_write and its pieces record through cmd_update_buffer; the only other update is the page table's
-    for name, start in (("gpu_write", "void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n) {"),
-                        ("gpu_write_pieces", "bool gpu_write_pieces(VkCommandBuffer cmd, const SpanRef& sp, const uint8_t* d) {")):
-        body = function(replay, start, name)
-        if "cmd_update_buffer(cmd," not in body or "vkCmdUpdateBuffer(" in body:
-            raise SystemExit("%s does not record its updates through cmd_update_buffer" % name)
+    # The write's shared put records every aligned update through cmd_update_buffer, across pool and segment boundaries too.
+    write = function(replay, "void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n) {", "gpu_write")
+    if "gpu_piece_bind(gpu, k)" not in write or "gpu_put(cmd, b, d, k)" not in write or "vkCmdUpdateBuffer(" in write:
+        raise SystemExit("gpu_write does not use the ordered piece binding and put")
+    put = function(replay, "bool gpu_put(VkCommandBuffer cmd, const BufferRef& b, const uint8_t* d, uint64_t k) {", "gpu_put")
+    if "cmd_update_buffer(cmd," not in put or "vkCmdUpdateBuffer(" in put:
+        raise SystemExit("gpu_put does not record its updates through cmd_update_buffer")
     table = function(memory, "bool memory_table_flush() {", "memory_table_flush (vk_memory.cpp)")
     if "VkCommandBuffer cmd = upload_command_buffer();" not in table or "vkCmdUpdateBuffer(cmd, guest_pages_buffer," not in table:
         raise SystemExit("memory_table_flush no longer updates the page table in the upload command buffer")

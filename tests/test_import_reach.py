@@ -51,7 +51,7 @@ def windows_and_linux(text):
 def excerpts(memory):
     """The types and bodies the fixture runs, and whether the source keeps the live imports' reach"""
     reach = ADD in memory
-    types = "\n".join(block(memory, marker) + ";" for marker in ("struct Pool {", "struct GuestPool {"))
+    types = "\n".join(block(memory, marker) + ";" for marker in ("struct Pool {", "struct GuestPool {", "struct DeadImport {"))
     code = ""
     if reach:
         start = memory.index("import_reach::Reach live_reach;")

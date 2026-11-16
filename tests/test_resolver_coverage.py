@@ -73,13 +73,19 @@ SITES_BASE = {
         ("draw_demands", ["{d.ibuf, index_bytes(d),"], []),
     ("vk_draw.cpp", "dispatch", "gpu_buffer_bind(indirect, 12, false)"):
         ("dispatch_demands", ["if (indirect) out.push_back({indirect, 12,"], []),
-    # (gpu_write: inside the bytes its operation admitted; NOP_SIGNAL_EVENT's 4, NOP_UPDATE_UB's update flushed at the recording's end)
-    ("vk_replay.cpp", "gpu_write", "gpu_buffer_bind(gpu, k, true)"):
-        ("replay", ["op_admit(cmd, dry, {{payload<nvn_p_signal>(a, avail).gpu, 4,", "op_admit(cmd, dry, {{u.dst, u.size,"], []),
+    # The whole request and the retry shortened by gpu_pool_piece share this spelling: both sites are counted below.
+    # Their callers write only within the signal's 4 bytes, an admitted uniform update, or an admitted clear.
+    ("vk_replay.cpp", "gpu_piece_bind", "gpu_buffer_bind(gpu, n, true)"):
+        ("replay", ["op_admit(cmd, dry, {{payload<nvn_p_signal>(a, avail).gpu, 4, DemandClass::Gather, true}})",
+                    "op_admit(cmd, dry, {{u.dst, u.size, DemandClass::Gather, true}})",
+                    "op_admit(cmd, dry, {{c0.dst, c0.size, DemandClass::Gather, true}})"],
+         ["if (const BufferRef b = gpu_buffer_bind(gpu, n, true)) return b;",
+          "const uint64_t k = gpu_pool_piece(gpu, n, in_pool);", "if (k == n) return {};", "n = k;",
+          "return in_pool ? gpu_buffer_bind(gpu, n, true) : BufferRef{};"]),
     ("vk_replay.cpp", "replay", "gpu_buffer_bind(c.src, c.size, false)"):
         ("replay", ["{c.src, c.size, DemandClass::Gather, false}"], []),
     ("vk_replay.cpp", "replay", "gpu_buffer_bind(c.dst, c.size, true)"):
-        ("replay", ["{c.dst, c.size, DemandClass::Gather, true}", "op_admit(cmd, dry, {{c0.dst, c0.size,"], []),
+        ("replay", ["{c.src, c.size, DemandClass::Gather, false}", "{c.dst, c.size, DemandClass::Gather, true}"], []),
     # (the pose's bones and origin only where actor_motion copies them from the game's memory: both decide it with
     # pose_read_at_draw, since #59 takes a pose read at its draw through the stage)
     ("vk_temporal.cpp", "actor_motion", "gpu_buffer_bind(reads.gpu[0], reads.size[0], false)"):
@@ -154,14 +160,11 @@ SITES_BIND = {
 # ---- SegXfer's sites (L2 alone adds to this block): replay writes and copies, B2T/T2B, the GPU unswizzle, the side readers ----
 SITES_XFER = {
     # (each in the failure branch of the site SITES_BASE lists with the same arguments: the same bytes, the same demand)
-    ("vk_replay.cpp", "gpu_write", "gpu_span_bind(gpu, k, true)"):
-        ("replay", ["op_admit(cmd, dry, {{payload<nvn_p_signal>(a, avail).gpu, 4,", "op_admit(cmd, dry, {{u.dst, u.size,"],
-         ["if (!b && !(k & 3) && gpu_span_any()"]),
     ("vk_replay.cpp", "replay", "gpu_span_bind(c.src, c.size, false)"):
         ("replay", ["{c.src, c.size, DemandClass::Gather, false}"], ["if ((!src || !dst) && gpu_span_any())"]),
     ("vk_replay.cpp", "replay", "gpu_span_bind(c.dst, c.size, true)"):
-        ("replay", ["{c.dst, c.size, DemandClass::Gather, true}", "op_admit(cmd, dry, {{c0.dst, c0.size,"],
-         ["if ((!src || !dst) && gpu_span_any())", "if (!dst && gpu_span_any())"]),
+        ("replay", ["{c.src, c.size, DemandClass::Gather, false}", "{c.dst, c.size, DemandClass::Gather, true}"],
+         ["if ((!src || !dst) && gpu_span_any())"]),
     ("vk_xfer.cpp", "buffer_side", "gpu_span_bind(addr, size, written)"):
         ("copy_b2t", ["buffer_extent(st, s, row, bytes)", "{p.buf, bytes,"],
          ["buffer_extent(st, s, row, size)", "if (addr && !span && pieces && gpu_span_any())"]),
@@ -259,6 +262,8 @@ SITES, SITES_TWICE = merged_sites()
 CALLERS = {
     "uniform_range": {"build_descriptors"}, "texel_buffer_view": {"build_descriptors"}, "buffer_side": {"copy_b2t"},
     "mesh_indirect_convert": {"draw"}, "fallback_record": {"draw"}, "gpu_write": {"replay", "flush_ub_updates"},
+    "gpu_piece_bind": {"gpu_write", "gpu_fill"}, "gpu_fill": {"replay"},
+    "flush_ub_updates": {"split_part", "admission_handoff", "bench_replay", "finish_recording"},
     "build_descriptors": {"draw", "dispatch"}, "upload_unswizzle_gpu": {"upload_inner"}, "upload_inner": {"upload"},
     "upload": {"texture_touch"}, "actor_motion": {"temporal_upscale"},
     "temporal_upscale": {"temporal_stand_in", "temporal_rejected_network"}, "temporal_rejected_network": {"upscale_stub"},
@@ -283,7 +288,7 @@ RESOLVER = {
     "vk_texture.cpp": ["texture_unswizzle_source", "unswizzle_shape", "unswizzle_may_run", "texel_buffer_extent"],
     "vk_temporal.cpp": ["temporal_actor_demands", "actor_reads", "pose_read_at_draw"],
     "vk_xfer.cpp": ["buffer_extent"],
-    "vk_memory.cpp": ["seg_plan", "seg_invariants", "gpu_span_layout", "gpu_span_pieces", "gpu_span_any"],
+    "vk_memory.cpp": ["seg_plan", "seg_invariants", "gpu_span_layout", "gpu_span_pieces", "gpu_span_any", "gpu_pool_piece", "seg_domain_of"],
 }
 FORBIDDEN = ("gpu_buffer", "pool_of(", "pool_lookup(", "import_pool(", "texture_get(", "texture_touch(", "texture_view_of(",
              "upload(", "unswizzle_ready(", "replay_admit(", "memory_admit(")
@@ -406,6 +411,10 @@ def main():
     for key in SITES:
         if key not in seen:
             failures.append("%s %s in %s: listed, but no such call site (moved or gone: update the list)" % (key[0], key[2], key[1]))
+    piece_key = ("vk_replay.cpp", "gpu_piece_bind", "gpu_buffer_bind(gpu, n, true)")
+    if len(seen.get(piece_key, [])) != 2:
+        failures.append("gpu_piece_bind: expected both the whole binding and the bounded retry, found %d sites" %
+                        len(seen.get(piece_key, [])))
     vk = root / "gpu/vk"
     files = {f: (vk / f).read_text(encoding="utf-8") for f in CALLER_FILES}
     for (file, fn, call), (resolver, tokens, binder_tokens) in SITES.items():
@@ -477,12 +486,59 @@ def main():
                            ("case NOP_CLEAR_TEX:", "clear_tex(")):
             line = replay[replay.index(case):replay.index("\n", replay.index(case))]
             before(line, "texture_admit(cmd, dry,", call, "replay(): " + case + " its textures' seam")
-        for case, bind in (("case NOP_COPY_B2B: {", "gpu_buffer_bind(c.src"), ("case NOP_CLEAR_BUF: {", "gpu_buffer_bind(c.dst"),
-                           ("case NOP_SIGNAL_EVENT", "gpu_write(cmd, e.gpu, &v, 4);")):
-            region = replay[replay.index(case):]
+        for case, bind in (("case NOP_COPY_B2B: {", "gpu_buffer_bind(c.src"),
+                           ("case NOP_CLEAR_BUF: {", "gpu_fill(cmd, c.dst, c.size, c.value, in_stream)"),
+                           ("case NOP_SIGNAL_EVENT: {", "gpu_write(cmd, e.gpu, &v, 4);")):
+            region = code_of(block(replay, case))
             before(region, "op_admit(cmd, dry,", bind, "replay(): " + case + " its seam")
-        before(replay[replay.index("case NOP_UPDATE_UB: {"):], "op_admit(cmd, dry, {{u.dst, u.size,", "ub_updates.push_back(",
-               "replay(): NOP_UPDATE_UB's seam before the update is listed for the recording's flush")
+        clear = code_of(block(replay, "case NOP_CLEAR_BUF: {"))
+        before(clear, "op_admit(cmd, dry, {{c0.dst, c0.size, DemandClass::Gather, true}})", "const auto c = c0;",
+               "replay(): clear passes the admitted destination and size to gpu_fill")
+        before(clear, "const auto c = c0;", "gpu_fill(cmd, c.dst, c.size, c.value, in_stream)", "replay(): clear's copied arguments")
+        update = code_of(block(replay, "case NOP_UPDATE_UB: {"))
+        valid_update = block(update, "if (u.size && u.size <= avail - sizeof u) {")
+        queued = "UbUpdate up{rec_value_now, u.dst, std::vector<uint8_t>(a + sizeof u, a + sizeof u + u.size)};"
+        before(valid_update, "op_admit(cmd, dry, {{u.dst, u.size, DemandClass::Gather, true}})", queued,
+               "replay(): uniform update's exact bytes admitted before they are queued")
+        before(valid_update, queued, "ub_updates.push_back(std::move(up));", "replay(): only the admitted uniform update is queued")
+        worker_update = block(update, "if (worker) {")
+        before(worker_update, "if (admit_fallback && u.size && u.size <= avail - sizeof u) op_admit(cmd, dry, {{u.dst, u.size, DemandClass::Gather, true}})",
+               "ub_limit++, ub_gen++", "replay(): in-order worker fallback admits an update before advancing the flush limit")
+        flush = code_of(body(root, "vk_replay.cpp", "flush_ub_updates"))
+        before(flush, "end = std::min(end, ub_updates.size());", "for (size_t i = ub_first_of_recording; i < end; i++)",
+               "flush_ub_updates(): only this recording's queued updates")
+        before(flush, "for (size_t i = ub_first_of_recording; i < end; i++)",
+               "gpu_write(cmd, ub_updates[i].dst, ub_updates[i].bytes.data(), ub_updates[i].bytes.size())",
+               "flush_ub_updates(): bind exactly the queued destination and bytes")
+        for fn, chain in (
+            ("gpu_write", ("uint64_t k = std::min<uint64_t>(n, 65536);", "gpu_piece_bind(gpu, k)", "gpu += k, d += k, n -= k;")),
+            ("gpu_fill", ("for (uint64_t done = 0; done < n;)", "const uint64_t at = gpu + done;", "uint64_t k = n - done;",
+                          "gpu_piece_bind(at, k)", "done += k;")),
+            ("gpu_piece_bind", ("if (const BufferRef b = gpu_buffer_bind(gpu, n, true)) return b;",
+                                "const uint64_t k = gpu_pool_piece(gpu, n, in_pool);", "if (k == n) return {};", "n = k;",
+                                "return in_pool ? gpu_buffer_bind(gpu, n, true) : BufferRef{};")),
+        ):
+            region = code_of(body(root, "vk_replay.cpp", fn))
+            for first, second in zip(chain, chain[1:]):
+                before(region, first, second, fn + ": pieces stay within the operation's requested range")
+        boundary = code_of(body(root, "vk_memory.cpp", "gpu_pool_piece"))
+        for token in ("n = std::min(n, avail);", "n = std::min(n, (cut == d->cuts.end() ? d->hi : *cut) - guest);",
+                      "return std::min(n, (it - 1)->hi - guest);", "return it == guest_pools.end() ? n : std::min(n, it->lo - guest);"):
+            if token not in boundary:
+                failures.append("gpu_pool_piece: requested bytes no longer bounded by the virtual mapping, segment, or pool (%r)" % token)
+        admit = code_of(block(replay, "void op_admit(VkCommandBuffer& cmd, bool dry, const BufferDemand* d, size_t n) {"))
+        before(admit, "if (dry) {", "dry_demands->insert(dry_demands->end(), d, d + n)", "op_admit(): collect every demand in a dry pass")
+        before(admit, "return;", "cmd = replay_admit(cmd, d, n);", "op_admit(): live operations use the same demands")
+        batch = code_of(body(root, "vk_replay.cpp", "replay_handle"))
+        before(batch, "if (batch_admit) dry_demands = &dry_batch, dry_unknown = false;", "replay(none, state, h);",
+               "replay_handle(): collect the operations' demands during the dry pass")
+        before(batch, "replay(none, state, h);", "memory_admit(dry_batch.data(), dry_batch.size())", "replay_handle(): admit the collected batch")
+        before(batch, "memory_admit(dry_batch.data(), dry_batch.size())", "record_segment(cmd, seg[0]);", "replay_handle(): admit before a segment binds")
+        before(batch, "memory_admit(dry_batch.data(), dry_batch.size())", "thread_stack::thread(par_worker_main).detach();",
+               "replay_handle(): admit before parallel workers can bind")
+        fallback = block(batch, "if (admitted == Admit::Split) {")
+        before(fallback, "admit_fallback = true;", "record_segment(cmd, whole);", "replay_handle(): unknown batch admitted operation by operation")
+        before(fallback, "record_segment(cmd, whole);", "admit_fallback = false;", "replay_handle(): fallback admission stays active through recording")
         if "!dry_demands) dry_mark_written(" not in replay:
             failures.append("replay(): the dry pass's view-making marks run under alias isolation's batch admission")
         memory = files["vk_memory.cpp"]

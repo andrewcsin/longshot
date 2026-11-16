@@ -329,6 +329,10 @@ struct {   // (vk_internal.h's Device: what make_profile reads)
     VkShaderStageFlags subgroup_stages = VK_SHADER_STAGE_ALL;   // (every stage lists subgroups: none cleared)
     VkDriverId driver_id{};
     bool float_atomic_add = false, null_descriptor = false;
+    struct {
+        bool shaderStorageImageArrayNonUniformIndexing = true, shaderUniformTexelBufferArrayNonUniformIndexing = true,
+             shaderStorageTexelBufferArrayNonUniformIndexing = true;
+    } vk12;   // (main's make_profile also reads these unrelated descriptor-array features)
     struct { struct { uint64_t minStorageBufferOffsetAlignment = 16; } limits; } props;
     VendorFixes fixes;
 } dev;

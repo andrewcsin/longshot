@@ -86,7 +86,7 @@ def check_source(fails):
             fails.append("dispatch: a board call not behind compiler_service: " + line.strip())
     one = part("void compute_alone_one(Program& q) {")
     for needle in ("precompile_handoff::retry_alone(\n            compile_board(), alone_left(t),",
-                   "q.compute_pipeline = pl;", "if (!made) {", "q.failed = true;",
+                   "std::atomic_ref<VkPipeline>(q.compute_pipeline).store(pl, std::memory_order_release);", "if (!made) {", "q.failed = true;",
                    "q.compute_state.store(2, std::memory_order_release);\n    compile_board().unwant(q.key, q.variant);"):
         if needle not in one:
             fails.append("compute_alone_one lacks: " + needle)

@@ -172,6 +172,7 @@ static PFN_vkCreateInstance vkCreateInstance = make_instance;
 static PFN_vkGetInstanceProcAddr get_instance_proc;
 static void load_instance(VkInstance) {}
 static void dlss_instance_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&) {}
+static void xess_instance_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&, uint32_t) {}   // SDK inactive, as DLSS above
 static void* dlopen(const char* path, int) { loaded.emplace_back(path); return nullptr; }
 static void* GetProcAddress(void*, const char*) { return nullptr; }
 static void* LoadLibraryExA(const char* path, void*, unsigned flags) { loaded.emplace_back(path); loader_flags = flags; return nullptr; }
@@ -208,6 +209,7 @@ static void vkGetPhysicalDeviceProperties2(VkPhysicalDevice, VkPhysicalDevicePro
 static bool native_fadd_wanted(const char*, VkDriverId driver, uint32_t, uint32_t) { return driver == VK_DRIVER_ID_NVIDIA_PROPRIETARY; }
 static void dlss_device_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&) {}
 static void dlss_fg_device_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&) {}
+static void xess_device_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&) {}   // SDK inactive in these admission cases
 static bool fsr4_wants_descriptor_buffer() { return false; }
 '''
 

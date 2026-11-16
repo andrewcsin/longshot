@@ -69,9 +69,20 @@ def main():
         raise SystemExit("vk_rt_emit.cpp calls Vulkan: the emission census only reads")
     if "texture_get(" in code:
         raise SystemExit("vk_rt_emit.cpp: a texture is made for the census")
+    near = part[part.index("void near_note("):part.index("void roll(")]
+    for need_text in ("S.nearby.begin(frame);", "rt_emit::is_near(l.pos, v.valid ? v.eye : nullptr)", "S.nearby.take(p.key, key, b.ok)", "rt_emit::format_near(l)", "re::rr::reason_text(pg.e.why)"):
+        if need_text not in near:
+            raise SystemExit("vk_rt_emit.cpp: near_note lost " + need_text)
+    if "return near_note(S, s, p, d, *fs, pg, verdict, frame);" not in draw or "records_note(S, s, p, d, frame);" not in draw:
+        raise SystemExit("vk_rt_emit.cpp: draw() does not tell the near draws it cannot use or the instance records")
+    if "\"vk: rt emit: near" not in (VK / "rt_emit_near.h").read_text(encoding="utf-8") or "kNearMetres = 15.0f" not in (VK / "rt_emit_near.h").read_text(encoding="utf-8"):
+        raise SystemExit("rt_emit_near.h: the near line or its 15 m")
 
     # 5. the switch is written down where the other ray tracing switches are
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
+    for word in ("vk: rt emit: near", "vk: rt emit: record"):
+        if word not in docs:
+            raise SystemExit("docs/ray-tracing.md does not describe " + word)
     if "`RX_VK_RT_EMIT_CENSUS=<n>`" not in docs or "## Emission census" not in docs:
         raise SystemExit("docs/ray-tracing.md does not list RX_VK_RT_EMIT_CENSUS and its section")
     print("PASS rt emit census: the pure part (the switch, key=value lines, an emitter told once, bounded, the summary), two hooks behind emit::on(), a read-only part, "

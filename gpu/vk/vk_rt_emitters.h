@@ -1,7 +1,7 @@
 // Emitter lights (docs/ray-tracing.md, Emitter lights): lights of our own for what the game draws as glowing and gives no lamp: the lanterns' bulbs (an
 // unlit ball the game blends into the scene, rt_emitters_policy.h has the rule and the numbers). They join the game's lamps in rt::lights()
 // (vk_rt_lights.cpp), as sphere records marked as ours, and are shown in the Ray tracing: view row's Lamps picture (RX_VK_RT_SHOW_LAMPS=emitters).
-// RX_VK_RT_EMITTERS=<0|1> (1 by default when RX_VK_RT_LIGHTS is on), RX_VK_RT_EMITTER_GAIN, _CUTOFF, _RANGE, _KEEP, _MAX, RX_VK_RT_BULB_RADIUS.
+// RX_VK_RT_EMITTERS=<0|1> (1 by default when RX_VK_RT_LIGHTS is on), RX_VK_RT_EMITTER_GAIN, _CUTOFF, _RANGE, _KEEP, _MAX, _LIST, RX_VK_RT_BULB_RADIUS, RX_VK_RT_GLOW.
 #pragma once
 
 #include <vector>
@@ -27,5 +27,8 @@ void camera(const float eye[3], uint64_t frame);
 void pick(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>& lamps, std::vector<rt_lights::GpuLight>& out);
 /// How many lights are held
 uint32_t held();
+/// The full list of the held lights is told every n-th frame (RX_VK_RT_EMITTER_LIST; the lamp shadows' control file's `list=<n>`; 0: never), with what becomes of each:
+/// given to the passes, left out for want of a slot, a game lamp of its own, merged (rt_emitters_report.h)
+void set_list_every(uint32_t frames);
 
 }   // namespace mkwvk::rt::emitters

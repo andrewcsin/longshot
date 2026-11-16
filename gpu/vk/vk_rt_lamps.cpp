@@ -46,6 +46,8 @@
 //   RX_VK_RT_LAMPS_CAMERA=1        a test: positions are camera-relative, the camera is added to both before the ray
 //   RX_VK_RT_LAMPS_CTL=<file>      the same while the game runs: the file is read once a frame, its words are off | on, bias=, biasview=,
 //                                  biasray=, biasmax=, stop=, stopshare=, length=, mask=, cuts=<0|1>, fairy=<0|1|2>, force=<0-1 or -1 none>, camera=<0|1>
+//                                  and, ours, not #727's: marks=<0|1> (the Lamps picture marks every light: RX_VK_RT_SHOW_MARKS), list=<n> (the emitter lights'
+//                                  full list every n-th frame: RX_VK_RT_EMITTER_LIST)
 // Off and free without the bit: no module is changed, no set made, and each hook is one load.
 #include "vk_rt.h"
 
@@ -62,6 +64,7 @@
 #include "rt_toggle.h"   // (the Ray tracing: show row and its key)
 #include "vk_menu.h"
 #include "vk_rt_hit.h"
+#include "vk_rt_emitters.h"   // (ours, not #727's: the control file's `list=`)
 #include "vk_rt_show.h"   // (LampRules: the Ray tracing: view row's Lamps picture traces with these rules)
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -97,6 +100,7 @@ struct Tune {
     int fairy = env_int("RX_VK_RT_LAMPS_FAIRY", 0, 0, 2);
     float force = env_float("RX_VK_RT_LAMPS_FORCE", -1.0f, -1.0f, 1.0f);
     int camera = env_int("RX_VK_RT_LAMPS_CAMERA", 0, 0, 1);
+    int marks = env_int("RX_VK_RT_SHOW_MARKS", 0, 0, 1);   // (ours, not #727's: the Lamps picture marks the lights, vk_rt_show.cpp)
     bool off = false;
 };
 Tune& tune_now() {
@@ -149,11 +153,13 @@ void read_ctl() {
         else if ((v = value("fairy"))) t.fairy = std::clamp(atoi(v), 0, 2);
         else if ((v = value("force"))) t.force = std::clamp(static_cast<float>(atof(v)), -1.0f, 1.0f);
         else if ((v = value("camera"))) t.camera = std::clamp(atoi(v), 0, 1);
+        else if ((v = value("marks"))) t.marks = std::clamp(atoi(v), 0, 1);   // (ours, not #727's: the Lamps picture's marks)
+        else if ((v = value("list"))) emitters::set_list_every(static_cast<uint32_t>(std::clamp(atoi(v), 0, 10000000)));   // (ours, not #727's: the full list of the emitter lights, vk_rt_emitters.h)
     }
     logf("vk: rt lamps: switches now: %s, bias %.3f + %.4f per m of view + %.3f per m of ray, at most %.2f, stop %.3f + %.3f of the ray, "
-         "length %.0f, mask %d (the rays' %d), cuts %d, fairy %d, force %.2f, camera-relative %d",
+         "length %.0f, mask %d (the rays' %d), cuts %d, fairy %d, force %.2f, camera-relative %d, marks %d",
          t.off ? "off" : "on", t.bias, t.bias_view, t.bias_ray, t.bias_max, t.stop, t.stop_share, t.length, t.mask, static_cast<int>(ray_mask(t.mask)),
-         t.cuts, t.fairy, t.force, t.camera);
+         t.cuts, t.fairy, t.force, t.camera, t.marks);
 }
 
 /// rt_lamp_visibility.frag's frame block (std140)
@@ -361,6 +367,7 @@ LampRules lamp_rules() {
     r.stop[0] = t.stop, r.stop[1] = t.stop_share, r.stop[2] = t.length;
     r.mask = ray_mask(t.mask);
     r.fairy = t.fairy;
+    r.marks = t.marks;
     return r;
 }
 

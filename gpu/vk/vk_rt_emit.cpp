@@ -18,6 +18,8 @@
 #include <unordered_set>
 
 #include "rt_emit_eval.h"
+#include "rt_emit_near.h"
+#include "rt_emitters_policy.h"
 #include "rt_emit_spirv.h"
 #include "vk_internal.h"
 #include "vk_progcache.h"
@@ -50,6 +52,7 @@ struct State {
     rt_emit::Report report;
     std::unordered_set<uint64_t> programs_told;   // (the report's programs, each counted once)
     std::atomic<uint64_t> open_frame{0};
+    rt_emit::NearBudget nearby;   // (the draws near the camera that the analysis refused or judged dark, told in a read frame)
     uint64_t read_frame = ~0ull;   // (the frame lit_of's reads are counted for)
     uint32_t read_now = 0;
 };
@@ -123,6 +126,123 @@ std::string gate_text(const re::Emission& e) {
     std::string g;
     for (size_t i = 0; i < e.kills.size() && i < 3; i++) g += (i ? "+" : "") + std::to_string(e.kills[i].block) + ":" + std::to_string(e.kills[i].word);
     return g.empty() ? "-" : g;
+}
+
+/// The fragment stage's textures as the census of the scene names them: constant buffer place, texture, size and levels, the NVN format
+std::string textures_text(const NvnState& s, const Stage& fs) {
+    std::string out;
+    size_t shown = 0;
+    for (const auto& td : fs.info.texture_descriptors) {
+        if (shown++ >= 8) {
+            out += "+more";
+            break;
+        }
+        const uint32_t handle = stage_cbuf_word(s, fs, td.cbuf_index, td.cbuf_offset);
+        nvn_tex nt{};
+        nvn_view nv{};
+        bool has_view = false;
+        char b[160];
+        // (the registration as the game made it: no image is made for the census; the texture's storage address names it)
+        const bool found = (handle & 0xFFFFF) && texture_of(static_cast<int>(handle & 0xFFFFF), &nt, &nv, &has_view);
+        if (found)
+            std::snprintf(b, sizeof b, "%s[c%u+%#x @%llx %ux%u/%u n%d]", out.empty() ? "" : " ", td.cbuf_index, td.cbuf_offset, static_cast<unsigned long long>(nt.gpu), nt.d.width, nt.d.height,
+                          nt.d.levels, nt.d.format);
+        else
+            std::snprintf(b, sizeof b, "%s[c%u+%#x handle %#x unresolved]", out.empty() ? "" : " ", td.cbuf_index, td.cbuf_offset, handle);
+        out += b;
+    }
+    return out.empty() ? "-" : out;
+}
+
+/// A stage's storage blocks as the draw has them bound (the address and size words the stage's constant block holds, as the descriptors are written): up to 3
+struct StorageBlock {
+    uint64_t addr = 0, size = 0;
+};
+std::vector<StorageBlock> storage_of(const NvnState& s, const Stage& st) {
+    std::vector<StorageBlock> out;
+    for (const auto& d : st.info.storage_buffers_descriptors)
+        for (uint32_t k = 0; k < d.count && out.size() < 3; k++) {
+            const uint32_t off = d.cbuf_offset + k * 16;
+            out.push_back({stage_cbuf_word(s, st, d.cbuf_index, off) | static_cast<uint64_t>(stage_cbuf_word(s, st, d.cbuf_index, off + 4)) << 32, stage_cbuf_word(s, st, d.cbuf_index, off + 8)});
+        }
+    return out;
+}
+std::string storage_text(const std::vector<StorageBlock>& blocks) {
+    std::string out;
+    char b[80];
+    for (size_t i = 0; i < blocks.size(); i++) {
+        std::snprintf(b, sizeof b, "%s%zu:%llx+%llu", i ? "," : "", i, static_cast<unsigned long long>(blocks[i].addr), static_cast<unsigned long long>(blocks[i].size));
+        out += b;
+    }
+    return out;
+}
+
+/// An instanced draw whose vertex stage reads storage blocks (the view-dependent windows: an index a instance in one block, a 272-byte record in another): the first
+/// instances' index and record, as hex words, so that a later reading can decode their place. The blocks are told by their sizes: the record block's is a multiple of
+/// the record's size, the index block's is 4 bytes an instance
+void records_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame) {
+    const Stage* vs = nullptr;
+    for (const Stage& st : p.stages)
+        if (st.nvn_stage == 0) vs = &st;
+    if (!vs || d.instances <= 1) return;
+    const std::vector<StorageBlock> blocks = storage_of(s, *vs);
+    int index_block = -1, record_block = -1;
+    for (size_t i = 0; i < blocks.size(); i++) {
+        if (blocks[i].size >= rt_emit::kRecordStride && blocks[i].size % rt_emit::kRecordStride == 0 && record_block < 0) record_block = static_cast<int>(i);
+        else if (blocks[i].size >= 4 && blocks[i].size >= 4ull * static_cast<uint64_t>(d.base_instance + d.instances) && index_block < 0) index_block = static_cast<int>(i);
+    }
+    if (record_block < 0 || index_block < 0 || !S.nearby.take_record(p.key)) return;
+    for (uint32_t k = 0; k < rt_emit::kRecordInstances; k++) {
+        const uint64_t at = static_cast<uint64_t>(d.base_instance + static_cast<int>(k)) * 4;
+        uint32_t index = 0;
+        if (at + 4 > blocks[static_cast<size_t>(index_block)].size || !memory_read_as_submitted(blocks[static_cast<size_t>(index_block)].addr + at, &index, 4)) break;
+        const uint64_t rec = static_cast<uint64_t>(index) * rt_emit::kRecordStride;
+        uint32_t words[rt_emit::kRecordStride / 4];
+        if (rec + rt_emit::kRecordStride > blocks[static_cast<size_t>(record_block)].size || !memory_read_as_submitted(blocks[static_cast<size_t>(record_block)].addr + rec, words, sizeof words)) {
+            logf("vk: rt emit: record frame=%llu prog=%016llx instance=%u index=%u words=- (outside the record block)", static_cast<unsigned long long>(frame),
+                 static_cast<unsigned long long>(p.key), k, index);
+            continue;
+        }
+        logf("%s", rt_emit::format_record(frame, p.key, k, index, words, rt_emit::kRecordStride / 4).c_str());
+    }
+}
+
+/// A draw of a program the analysis refused, judged dark or did not read, told when it is within kNearMetres of the camera (S.mu held)
+void near_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, const Stage& fs, const Program_& pg, int verdict, uint64_t frame) {
+    S.nearby.begin(frame);
+    const View& v = view();
+    const Bounds b = bounds_of(s, d, true);
+    rt_emit::NearLine l;
+    l.frame = frame, l.prog = p.key, l.verdict = kVerdicts[verdict];
+    uint64_t key = rt_emit::mix_key(p.key, d.instances > 1 ? 1 : 0, static_cast<uint64_t>(d.count));
+    if (b.ok) {
+        place(b, b.centre, l.pos);
+        l.has_pos = true, l.radius = b.radius * scale_of(b);
+        if (!rt_emit::is_near(l.pos, v.valid ? v.eye : nullptr)) return;
+        if (v.valid) l.dist = std::sqrt((l.pos[0] - v.eye[0]) * (l.pos[0] - v.eye[0]) + (l.pos[1] - v.eye[1]) * (l.pos[1] - v.eye[1]) + (l.pos[2] - v.eye[2]) * (l.pos[2] - v.eye[2]));
+        key = rt_emit::mix_key(key, b.key, static_cast<uint64_t>(std::llround(l.pos[0] * 8.0f)) ^ static_cast<uint64_t>(std::llround(l.pos[1] * 8.0f)) << 16 ^
+                                                 static_cast<uint64_t>(std::llround(l.pos[2] * 8.0f)) << 32);
+    }
+    if (!S.nearby.take(p.key, key, b.ok)) return;
+    char text[160];
+    if (!pg.read) l.why = "the program's code was not found in the cache file (not read)";
+    else if (pg.e.verdict == re::Verdict::kRefused) {
+        std::snprintf(text, sizeof text, "%s", re::rr::reason_text(pg.e.why));
+        l.why = text, l.detail = pg.e.fail.detail;
+    } else {
+        std::snprintf(text, sizeof text, "%s (lit %d, loops %u, accumulators %u, zero ids %u, outputs %u)", pg.e.verdict == re::Verdict::kNone ? "no emission: the colour is 0 with every light off" : "a constant of the program's own",
+                      pg.e.lit ? 1 : 0, pg.e.loops, pg.e.accumulators, pg.e.zero_ids, pg.e.outputs);
+        l.why = text;
+    }
+    l.tris = static_cast<uint32_t>(d.count > 0 ? d.count / 3 : 0), l.instances = static_cast<uint32_t>(d.instances);
+    l.blend = (s.color.blend_en & 1) != 0 ? 1 : 0, l.src = static_cast<int>(s.blend[0].src_rgb), l.dst = static_cast<int>(s.blend[0].dst_rgb), l.eq = static_cast<int>(s.blend[0].eq_rgb);
+    l.depth_write = s.ds.dw ? 1 : 0;
+    l.textures = textures_text(s, fs);
+    std::snprintf(text, sizeof text, "c5=%u cmask=%x", fs.info.constant_buffer_used_sizes[5], fs.info.constant_buffer_mask);
+    l.storage = text;
+    for (const Stage& st : p.stages)
+        if (st.nvn_stage == 0 && !st.info.storage_buffers_descriptors.empty()) l.storage += " vs=" + storage_text(storage_of(s, st));
+    logf("%s", rt_emit::format_near(l).c_str());
 }
 
 void roll(State& S, uint64_t frame) {
@@ -216,9 +336,11 @@ bool unlit_of(const NvnState& s, const Program& p, Unlit& out) {
     return true;
 }
 
-LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out) {
+LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out, unsigned accept) {
     const Stage* fs = fragment_of(p);
-    if (!fs || !fs->info.constant_buffer_used_sizes[5]) return LitAnswer::kNo;   // (a glow gated by a material word has the material block)
+    if (!fs) return LitAnswer::kNo;
+    // (a glow gated by a material word has the material block; only a program with no gate, the experiment's, may lack it)
+    if (!fs->info.constant_buffer_used_sizes[5] && !(accept & kGlowResidue)) return LitAnswer::kNo;
     State& S = st();
     std::lock_guard lk(S.mu);
     auto it = S.programs.find(p.key);
@@ -233,12 +355,72 @@ LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out) {
         it = S.programs.emplace(p.key, std::move(pg)).first;
     }
     const Program_& pg = *it->second;
-    if (!pg.read || pg.e.verdict != re::Verdict::kEmits || pg.e.cls != re::Cls::kSolid || pg.e.dep != re::Dep::kSolid) return LitAnswer::kNo;
+    if (!pg.read || pg.e.verdict != re::Verdict::kEmits) return LitAnswer::kNo;
+    const bool solid = pg.e.cls == re::Cls::kSolid && pg.e.dep == re::Dep::kSolid, view = pg.e.cls == re::Cls::kPixel && pg.e.dep == re::Dep::kView,
+               residue = pg.e.cls == re::Cls::kResidue && pg.e.dep == re::Dep::kSolid;
+    if (!((solid && (accept & kGlowSolid)) || (view && (accept & kGlowView)) || (residue && (accept & kGlowResidue)))) return LitAnswer::kNo;
     const re::Folded f = fold_for(s, *fs, pg.e);
     out = {};
     for (int c = 0; c < 3; c++) out.rgb[c] = f.v[c];
-    out.exact = f.exact, out.shape = pg.e.shape;
+    out.exact = f.exact, out.shape = pg.e.shape, out.cls = re::cls_text(pg.e.cls), out.dep = re::dep_text(pg.e.dep);
+    out.assumed_textures = f.assumed_textures, out.assumed_vertex = f.assumed_vertex;
     return LitAnswer::kYes;
+}
+
+/// The draw's vertices in the model's space (no matrix), up to kSamples of the index range, evenly, three floats each; false: not an indexed draw with a position stream
+static bool model_points_of(const NvnState& s, const DrawArgs& d, std::vector<float>& out) {
+    out.clear();
+    if (d.mesh || !d.indexed || d.count < 3 || (d.itype != 1 && d.itype != 2) || s.nvattr < 1 || !d.ibuf) return false;
+    const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[0]);
+    const bool half = a.fmt == NVN_FORMAT_RGBA16F;
+    if (a.fmt != NVN_FORMAT_RGB32F && !half) return false;
+    const uint32_t stream = a.stream & 15, stride = s.vstream[stream].stride, unit = half ? 2 : 4;
+    const uint64_t vbuf = s.vbuf[stream].address;
+    if (!vbuf || !stride || a.offset + 3 * unit > stride) return false;
+    const uint32_t isz = 1u << d.itype, count = static_cast<uint32_t>(d.count), step = std::max<uint32_t>(1, count / kSamples);
+    for (uint32_t i = 0; i < count; i += step) {
+        uint32_t index = 0;
+        if (!memory_read_as_submitted(d.ibuf + static_cast<uint64_t>(i) * isz, &index, isz)) return out.clear(), false;
+        if (isz == 2) index &= 0xffffu;
+        uint8_t v[12];
+        if (!memory_read_as_submitted(vbuf + static_cast<uint64_t>(static_cast<int64_t>(index) + d.base_vertex) * stride + a.offset, v, 3 * unit)) return out.clear(), false;
+        for (int k = 0; k < 3; k++) {
+            float f;
+            if (half) {
+                uint16_t h;
+                std::memcpy(&h, v + 2 * k, 2);
+                f = half_to_float(h);
+            } else {
+                std::memcpy(&f, v + 4 * k, 4);
+            }
+            out.push_back(f);
+        }
+    }
+    return true;
+}
+
+bool glow_family_of(const NvnState& s, const Program& p, const DrawArgs& d, Lit& out) {
+    const Stage* fs = fragment_of(p);
+    if (!fs || fs->info.constant_buffer_used_sizes[5] < 65536) return false;   // (the family's mark: the colour table is indexed at run time)
+    const auto w = [&](uint32_t i) {
+        const uint32_t u = stage_cbuf_word(s, *fs, 5, i * 4);
+        float f;
+        std::memcpy(&f, &u, 4);
+        return std::isfinite(f) ? f : 0.0f;
+    };
+    const float kf = w(79), jf = w(78), intensity = w(106), radius = std::clamp(w(72), 0.01f, 1.0f), power = w(75);
+    if (!(kf >= 0 && kf < 7 && jf >= 0 && jf < 64 && intensity > 0 && power > 0)) return false;
+    const uint32_t j = static_cast<uint32_t>(jf);
+    const float c[3] = {w(4 * j + 32), w(4 * j + 33), w(4 * j + 34)}, point[3] = {w(56), w(57), w(58)};
+    if (!(c[0] > 0 || c[1] > 0 || c[2] > 0)) return false;
+    std::vector<float> pts;
+    if (!model_points_of(s, d, pts)) return false;
+    const float falloff = rt_emitters::glow_falloff(pts, radius, point);
+    if (!(falloff > 0)) return false;
+    out = {};
+    for (int i = 0; i < 3; i++) out.rgb[i] = rt_emitters::glow_scale(intensity, power, radius, falloff, c[i]);
+    out.exact = false, out.cls = "family", out.dep = "c5 glow", out.assumed_textures = 1;
+    return true;
 }
 
 bool triangles_of(const NvnState& s, const DrawArgs& d, bool add_origin, uint32_t max_tris, std::vector<float>& out) {
@@ -319,7 +501,9 @@ void draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTarg
     const int verdict = pg.read ? static_cast<int>(pg.e.verdict) : kUnread;
     if (S.programs_told.insert(p.key).second) S.report.programs++, S.report.verdicts[verdict]++;
     const bool emits = pg.read && pg.e.verdict == re::Verdict::kEmits, unlit = pg.read && pg.e.verdict == re::Verdict::kUnlit;
-    if (!emits && !unlit) return;
+    S.nearby.begin(frame);
+    if (d.instances > 1 && (s.color.blend_en & 1) && !d.mesh) records_note(S, s, p, d, frame);   // (instanced from storage blocks: the first records, for a later decoding)
+    if (!emits && !unlit) return near_note(S, s, p, d, *fs, pg, verdict, frame);
     const re::Folded f = fold_for(s, *fs, pg.e);
     const float top = std::max({f.v[0], f.v[1], f.v[2]});
     const bool blended = (s.color.blend_en & 1) != 0, hdr = top > 1.0f;

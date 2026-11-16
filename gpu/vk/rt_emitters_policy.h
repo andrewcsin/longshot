@@ -43,6 +43,17 @@
 // The light is the surface's, not the camera's: the same every frame the draw's words give the same, and held for the area like the bulbs (the draw words
 // follow the time of day: a pane whose words give 0 is dropped). The view-dependent windows (an interior seen through the pane: program edd50455bcaa915d,
 // drawn only at night, instanced from storage blocks) are not made lights of: their draws give no place (docs/ray-tracing.md, Emitter lights).
+//
+// The glass (emitters3). A closed glowing object (a lantern's glass: the normals of its triangles cancel) is one sphere light at the centre of its bounds
+// with the radius of its bounds, not at its centroid with the radius of the same area: the colour keeps the far field L A / 4 (C = L A / (4 R^2), at most
+// pi L where R is the radius of the same area), so that the near field is a lantern's size. A bulb whose centre lies inside the glass's bounds is the same
+// lantern: its light stands (its colour is the game's own, the glass's is a guess with the texture taken as `pane_share`), the glass is let go, and the bulb's
+// ray stops outside the glass (Emitter::stop: the light sits inside its own housing, which is opaque in the scene). A flat pane's ray stops outside its
+// bounds too. The shadow ray of every light of ours ends `max(radius, stop) + kEmitterShadowMargin` short of it (rt_show_policy.h emitter_stop).
+//
+// The pick for the passes' list. Importance at the camera: the light's strength S (peak colour times R^2, or times the area for a flat pane) over d^2 + w
+// (w the same weight, which bounds the near field), times the lamp window; the most important come first, ties by key. A light with a game lamp of its own, and
+// a glass that a bulb stands for, are not given; what the slots cannot hold is counted (Rank::left_out).
 #pragma once
 
 #include <algorithm>
@@ -58,13 +69,17 @@ namespace mkwvk::rt_emitters {
 
 constexpr uint32_t kCap = 256;             // (the lights the list holds)
 constexpr uint32_t kLogEvery = 600;        // (frames between status lines)
-constexpr uint32_t kLogNew = 20;           // (new lights told in full)
+constexpr uint32_t kLogNew = kCap;         // (new lights told in full, an area's worth: the full list is RX_VK_RT_EMITTER_LIST's)
 constexpr float kCell = 0.05f;             // (metres: lights within a cell of each other are one)
 constexpr float kPaneCell = 0.5f;          // (metres: panes within a cell are one window: its glass and its inner layer are two draws)
 constexpr float kPaneAreaMin = 0.1f;       // (square metres: a smaller surface is no window; the fairy's parts are 0.004)
 constexpr float kPaneAreaMax = 400.0f;     // (square metres: a larger one is the world's)
 constexpr uint32_t kPaneTrisMax = 1024;    // (triangles a pane's draw may have)
 constexpr float kFlat = 0.6f;              // (|sum of area-weighted normals| / area at or above this: one-sided, a pane)
+constexpr float kGlassAreaMin = 0.02f;     // (square metres: a closed glowing object smaller than this is no lantern's glass; a lantern's is 0.1 and up)
+constexpr float kGlassRadiusMax = 1.5f;    // (metres: a closed object whose bounds are larger is the world's: the sphere of the same area, at its centroid)
+constexpr float kGlassCell = 0.2f;         // (metres: glass within a cell is one lantern: its two layers are two draws)
+constexpr float kInsideSlack = 0.05f;      // (metres: a bulb this far outside a glass's bounds is still inside its lantern)
 constexpr float kPaneMin = 0.02f;          // (a pane whose radiance is under this is off)
 constexpr float kLampMatch = 0.6f;         // (metres: a game lamp this near a bulb is the bulb's own light)
 constexpr float kMinColour = 0.05f;        // (a bulb whose weighted colour is under this is out)
@@ -78,6 +93,40 @@ constexpr uint32_t kReserve = 16;
 /// NVN blend factors the weight reads (gpu/render/nvn_api.h NVN_BLEND_FUNC_*)
 constexpr int kBlendOne = 0x2, kBlendSrcAlpha = 0x5, kBlendOneMinusSrcAlpha = 0x6;
 
+/// The classes of lit program whose emission is a light (vk_rt_emit.h GlowClass, the same values): `solid` draw words and textures at the vertex stage's coordinates;
+/// `view` also a factor of the normal or the view vector (a rim) taken as 1; `residue` also an emission that no word of the material block gates (an experiment)
+constexpr uint32_t kGlowSolid = 1, kGlowView = 2, kGlowResidue = 4;
+/// and the glow family of #727's emission_note (vk_rt_scene.cpp; vk_rt_emit.h glow_family_of): the lit programs whose glow is the material block's words c5[106] * c5[75] / radius^2 *
+/// a colour of the table * a mask texture, which the emission analysis calls `pixel` with a screen dependence
+constexpr uint32_t kGlowFamily = 8;
+/// RX_VK_RT_GLOW: `family` (#727's glow family alone), `solid` (the analysis' class solid alone), `view` (also its class pixel/view), `residue` (also its residue, all of them), `none`;
+/// unset: the family, solid and view; anything else is that
+inline uint32_t glow_from(const char* text) {
+    if (!text || !*text) return kGlowFamily | kGlowSolid | kGlowView;
+    if (!std::strcmp(text, "family")) return kGlowFamily;
+    if (!std::strcmp(text, "solid")) return kGlowSolid;
+    if (!std::strcmp(text, "view")) return kGlowSolid | kGlowView;
+    if (!std::strcmp(text, "residue")) return kGlowFamily | kGlowSolid | kGlowView | kGlowResidue;
+    if (!std::strcmp(text, "none")) return 0;
+    return kGlowFamily | kGlowSolid | kGlowView;
+}
+/// #727's glow family (emission_note): the mean over the draw's vertices of min(1, (radius / d)^2), d the vertex's distance to the glow's point; -1 with no vertex
+inline float glow_falloff(const std::vector<float>& points, float radius, const float point[3]) {
+    double sum = 0;
+    size_t n = 0;
+    for (size_t i = 0; i + 3 <= points.size(); i += 3) {
+        const float d2 = (points[i] - point[0]) * (points[i] - point[0]) + (points[i + 1] - point[1]) * (points[i + 1] - point[1]) + (points[i + 2] - point[2]) * (points[i + 2] - point[2]);
+        if (!std::isfinite(d2)) continue;
+        sum += d2 <= radius * radius ? 1.0 : static_cast<double>(radius) * radius / d2;
+        n++;
+    }
+    return n ? static_cast<float>(sum / static_cast<double>(n)) : -1.0f;
+}
+/// The glow's colour (emission_note's `scale`, before its mask texture's mean): intensity * power / radius^2 * falloff * 0.5 (the wrapped N.L as a half) * c, at most 1000
+inline float glow_scale(float intensity, float power, float radius, float falloff, float colour) {
+    return std::min(intensity * power / (radius * radius) * falloff * 0.5f * std::max(colour, 0.0f), 1000.0f);
+}
+
 /// What the switches ask for
 struct Tuning {
     bool on = false;
@@ -89,6 +138,7 @@ struct Tuning {
     float bulb_radius = 0.15f;  // RX_VK_RT_BULB_RADIUS (metres)
     float pane_share = 0.5f;    // RX_VK_RT_PANE_SHARE (the part of a pane's folded colour that is light: the texture's mean, unknown)
     bool panes = true;          // RX_VK_RT_PANES
+    uint32_t glow = kGlowSolid | kGlowView;   // RX_VK_RT_GLOW: which classes of lit programs make lights (vk_rt_emit.h lit_of)
 };
 inline float positive(const char* text, float otherwise, float low, float high) {
     if (!text || !*text) return otherwise;
@@ -97,7 +147,7 @@ inline float positive(const char* text, float otherwise, float low, float high) 
 }
 /// RX_VK_RT_EMITTERS: 0 or 1; unset (null or empty): on when the lamp list is read (RX_VK_RT_LIGHTS), else off. It never works without the list
 inline Tuning tuning_from(bool lights_on, const char* on, const char* gain, const char* cutoff, const char* range, const char* keep, const char* colour_max,
-                          const char* bulb_radius, const char* pane_share = nullptr, const char* panes = nullptr) {
+                          const char* bulb_radius, const char* pane_share = nullptr, const char* panes = nullptr, const char* glow = nullptr) {
     Tuning t;
     t.on = lights_on && (on && *on ? std::atoi(on) != 0 : true);
     t.gain = positive(gain, t.gain, 0.0f, 1e4f);
@@ -108,6 +158,7 @@ inline Tuning tuning_from(bool lights_on, const char* on, const char* gain, cons
     t.bulb_radius = positive(bulb_radius, t.bulb_radius, 0.01f, 5.0f);
     t.pane_share = positive(pane_share, t.pane_share, 0.0f, 100.0f);
     t.panes = panes && *panes ? std::atoi(panes) != 0 : true;
+    t.glow = glow_from(glow);
     return t;
 }
 
@@ -135,7 +186,8 @@ inline float blend_weight(int src, int dst, float alpha) {
 }
 
 /// A light of the list
-enum Kind : uint32_t { kBulb = 0, kPane = 1 };
+enum Kind : uint32_t { kBulb = 0, kPane = 1, kGlass = 2 };
+inline const char* kind_name(uint32_t k) { return k == kBulb ? "bulb" : k == kPane ? "pane" : k == kGlass ? "glass" : "?"; }
 struct Emitter {
     uint32_t kind = kBulb;
     float place[3]{};
@@ -143,6 +195,10 @@ struct Emitter {
     float radius = 0, range = 0;   // (world, metres)
     float normal[3]{}, area = 0;   // (a flat pane: its outward normal (unit) and its area, square metres)
     bool flat = false;             // (a pane: an area emitter; else a sphere)
+    float bound = 0;               // (a pane's or glass's bounds' radius, metres; 0: not known)
+    float stop = 0;                // (metres: a shadow ray stays outside this radius round the light, its own geometry's; 0: the radius only)
+    bool textured = false;         // (the colour has a texture in it, taken as `pane_share`: a guess; a bulb's is the game's own)
+    uint64_t absorbed = 0;         // (the key of the light that stands for this one: a glass whose lantern has a bulb)
     uint64_t program = 0;
     uint64_t key = 0;
     uint64_t seen = 0;          // (the frame of its last draw)
@@ -150,10 +206,33 @@ struct Emitter {
 };
 inline float peak(const Emitter& e) { return std::max({e.colour[0], e.colour[1], e.colour[2]}); }
 inline float strength(const Emitter& e) { return peak(e) * (e.kind == kPane && e.flat ? e.area : 1.0f); }
+/// The weight of a light's size: the area of a flat pane, else the radius squared (a sphere's far field is C R^2)
+inline float weight(const Emitter& e) { return e.kind == kPane && e.flat ? e.area : e.radius * e.radius; }
+/// How much a light matters to a camera at `eye`: S / (d^2 + w) (S the peak colour times the weight, w the weight, which bounds the near field) times the lamp's
+/// window; 0 beyond its range. Strength over distance squared, as the passes' list wants it
+inline float importance(const Emitter& e, const float eye[3]) {
+    const float dx = e.place[0] - eye[0], dy = e.place[1] - eye[1], dz = e.place[2] - eye[2];
+    const float d2 = dx * dx + dy * dy + dz * dz, w = std::max(weight(e), 1e-6f);
+    const float x = e.range > 0.0f ? std::sqrt(d2) / e.range : 2.0f, x2 = x * x;
+    const float win = std::min(std::max(1.0f - x2 * x2, 0.0f), 1.0f);
+    const float v = peak(e) * w / (d2 + w) * win * win;
+    return std::isfinite(v) ? v : 0.0f;
+}
+/// What becomes of a held light when the passes' list is made
+enum class Fate : uint8_t { kGiven, kLeftOut, kLamp, kMerged };
+inline const char* fate_name(Fate f) { return f == Fate::kGiven ? "yes" : f == Fate::kLeftOut ? "no (left out: no slot)" : f == Fate::kLamp ? "no (a game lamp is there)" : "no (merged)"; }
+struct Row {
+    Emitter e;
+    float importance = 0;
+    Fate fate = Fate::kLeftOut;
+};
+struct Rank {
+    uint32_t given = 0, left_out = 0, lamped = 0, merged = 0;
+};
 
 inline uint64_t key_of(const float place[3], uint32_t kind = kBulb) {
     uint64_t h = 0x9e3779b97f4a7c15ull ^ kind;
-    const float cell = kind == kPane ? kPaneCell : kCell;
+    const float cell = kind == kPane ? kPaneCell : kind == kGlass ? kGlassCell : kCell;
     for (int i = 0; i < 3; i++) {
         const uint64_t q = static_cast<uint64_t>(static_cast<int64_t>(std::llround(static_cast<double>(place[i]) / cell)));
         h = (h ^ q) * 0x100000001b3ull;
@@ -223,17 +302,30 @@ struct Surface {
 struct PaneDraw {
     float rgb[3]{};
     Surface surface;
+    float bound_centre[3]{}, bound_radius = 0;   // (the draw's vertices' bounds in the world: the box's centre, the farthest vertex from it; 0: not known)
+    bool textured = true;                        // (a texture channel was taken as 1 in the colour: it is the program's way, and the folded colour says so)
 };
-/// The light for a lit glowing draw: a pane (area emitter) or a closed object's sphere, or why not. `eye`: the camera (null: no distance test)
+/// The programs of the fairy that follows the player (the notebook: 2fd8c7ca964e5a1d, 2e3752b6acfa862a, 47bce1c7f3afec66, 48b1b70072b315bf, in every area, radius 4 to 10
+/// cm): her light is the game's lamp of type 100, not a glass
+inline bool fairy_program(uint64_t key) {
+    return key == 0x2fd8c7ca964e5a1dull || key == 0x2e3752b6acfa862aull || key == 0x47bce1c7f3afec66ull || key == 0x48b1b70072b315bfull;
+}
+/// The light for a lit glowing draw: a pane (area emitter), a closed glowing object's glass (a sphere over its bounds) or, where it is large, the sphere of the same
+/// area at its centroid, or why not. `eye`: the camera (null: no distance test)
 inline Verdict make_pane(const PaneDraw& d, const Tuning& t, const float* eye, uint64_t program, Emitter& out) {
     const Surface& sf = d.surface;
-    if (!(sf.area >= kPaneAreaMin) || sf.area > kPaneAreaMax || sf.tris == 0 || sf.tris > kPaneTrisMax) return kShape;
+    if (!(sf.area >= kGlassAreaMin) || sf.area > kPaneAreaMax || sf.tris == 0 || sf.tris > kPaneTrisMax) return kShape;
+    const float nlen = std::sqrt(sf.sum[0] * sf.sum[0] + sf.sum[1] * sf.sum[1] + sf.sum[2] * sf.sum[2]);
+    const bool flat = nlen / sf.area >= kFlat;
+    if (flat ? sf.area < kPaneAreaMin : fairy_program(program)) return kShape;   // (a small closed object is a lantern's glass; the fairy's parts are not)
+    const float disc = std::sqrt(sf.area / (4.0f * 3.14159265f));   // (the radius of the sphere of the same area)
+    const bool glass = !flat && d.bound_radius > 0.0f && d.bound_radius <= kGlassRadiusMax;
     Emitter e;
     for (int i = 0; i < 3; i++) {
-        if (!std::isfinite(sf.centre[i])) return kNoPlace;
-        e.place[i] = sf.centre[i];
+        e.place[i] = glass ? d.bound_centre[i] : sf.centre[i];
+        if (!std::isfinite(e.place[i])) return kNoPlace;
     }
-    e.kind = kPane, e.program = program, e.key = key_of(e.place, kPane);
+    e.kind = glass ? kGlass : kPane, e.program = program, e.key = key_of(e.place, e.kind);
     out = e;   // (its place and key, for a caller that drops the light a dim draw leaves)
     if (eye) {
         const float dx = e.place[0] - eye[0], dy = e.place[1] - eye[1], dz = e.place[2] - eye[2];
@@ -245,19 +337,21 @@ inline Verdict make_pane(const PaneDraw& d, const Tuning& t, const float* eye, u
         lmax = std::max(lmax, l[i]);
     }
     if (!(lmax >= kPaneMin) || !std::isfinite(lmax)) return kDim;
-    const float nlen = std::sqrt(sf.sum[0] * sf.sum[0] + sf.sum[1] * sf.sum[1] + sf.sum[2] * sf.sum[2]);
-    e.area = sf.area, e.flat = nlen / sf.area >= kFlat;
+    e.area = sf.area, e.flat = flat, e.textured = d.textured, e.bound = d.bound_radius;
     for (int i = 0; i < 3; i++) e.shown[i] = d.rgb[i];
-    if (e.flat) {
+    if (flat) {
         for (int i = 0; i < 3; i++) e.normal[i] = sf.sum[i] / nlen, e.colour[i] = l[i];
         e.radius = std::sqrt(sf.area / 3.14159265f);   // (the disc of the same area: the ray's stop)
+        e.stop = std::max(e.radius, d.bound_radius);
         // (where the unwindowed E = L A / (d^2 + A) has fallen to cutoff)
         e.range = std::clamp(std::sqrt(std::max(lmax * sf.area / t.cutoff - sf.area, 0.0f)), 2.0f * e.radius, std::max(t.range_max, 2.0f * e.radius));
     } else {
-        // (a closed object: a sphere of the same area, colour pi * L: its far field C R^2 = L A / 4)
-        e.radius = std::sqrt(sf.area / (4.0f * 3.14159265f));
+        // (a closed object: a sphere of colour C = L A / (4 R^2), whose far field C R^2 is L A / 4 whatever R; R the bounds' radius for a lantern's glass, where it is
+        // not smaller than the sphere of the same area, else that one: colour pi L)
+        e.radius = glass ? std::max(d.bound_radius, disc) : disc;
+        e.stop = glass ? d.bound_radius : 0.0f;
         float cmax = 0.0f;
-        for (int i = 0; i < 3; i++) e.colour[i] = 3.14159265f * l[i], cmax = std::max(cmax, e.colour[i]);
+        for (int i = 0; i < 3; i++) e.colour[i] = 3.14159265f * l[i] * disc * disc / (e.radius * e.radius), cmax = std::max(cmax, e.colour[i]);
         if (cmax > t.colour_max) {
             const float grow = std::sqrt(cmax / t.colour_max);
             e.radius *= grow;
@@ -271,8 +365,9 @@ inline Verdict make_pane(const PaneDraw& d, const Tuning& t, const float* eye, u
 }
 
 /// A game lamp near a place: the bulb's own light, so ours is left out
-inline bool has_lamp(const float place[3], const std::vector<rt_lights::Lamp>& lamps, float* distance = nullptr, const rt_lights::Lamp** which = nullptr) {
-    float best = kLampMatch;
+inline bool has_lamp(const float place[3], const std::vector<rt_lights::Lamp>& lamps, float* distance = nullptr, const rt_lights::Lamp** which = nullptr,
+                     float reach = kLampMatch) {
+    float best = reach;
     bool found = false;
     for (const rt_lights::Lamp& l : lamps) {
         if (l.type == rt_lights::kTypeFairy || rt_lights::is_volume(l.type)) continue;   // (the fairy goes about; the volume types are not lanterns')
@@ -339,40 +434,77 @@ public:
             if (!best || peak(kv.second) > peak(*best)) best = &kv.second;
         return best;
     }
-    /// The `slots` lights that matter most to a camera at `eye`: the nearest to its reach, how far the eye is outside a light's range (0 inside it),
-    /// then the nearest. Lights with a game lamp of their own (`lamps`) are left out (counted in `lamped`). Ties by key, so that the pick does not change
-    /// between equal frames
-    void pick(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>& lamps, std::vector<Emitter>& out, uint32_t* lamped = nullptr) const {
-        struct Scored {
-            float outside, distance;
-            const Emitter* e;
-        };
-        std::vector<Scored> all;
-        all.reserve(by_key_.size());
-        uint32_t skipped = 0;
-        for (const auto& kv : by_key_) {
-            const Emitter& e = kv.second;
-            if (e.kind == kBulb && has_lamp(e.place, lamps)) {
-                skipped++;
-                continue;
-            }
-            const float dx = e.place[0] - eye[0], dy = e.place[1] - eye[1], dz = e.place[2] - eye[2];
-            const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
-            all.push_back({std::max(d - e.range, 0.0f), d, &e});
+    /// Every held light with what becomes of it for a camera at `eye` and a list of `slots` records, the lights that are given first, most important first (ties by key,
+    /// so that the pick does not change between equal frames), then the ones left out, then the ones with a game lamp (`lamps`: a bulb or a glass near one) and the
+    /// merged ones. A bulb inside a glass's bounds stands for its lantern: the glass is merged into it and the bulb's ray stops outside the glass; two glasses
+    /// of one place are one (the stronger stands)
+    Rank rank(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>& lamps, std::vector<Row>& rows) const {
+        rows.clear();
+        rows.reserve(by_key_.size());
+        for (const auto& kv : by_key_) rows.push_back({kv.second, 0.0f, Fate::kLeftOut});
+        std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.e.key < b.e.key; });
+        merge_glass(rows);
+        Rank r;
+        for (Row& row : rows) {
+            Emitter& e = row.e;
+            if (e.absorbed) row.fate = Fate::kMerged, r.merged++;
+            else if ((e.kind == kBulb || e.kind == kGlass) && has_lamp(e.place, lamps, nullptr, nullptr, e.kind == kGlass ? std::max(kLampMatch, e.stop) : kLampMatch))
+                row.fate = Fate::kLamp, r.lamped++;
+            else row.importance = importance(e, eye), row.fate = Fate::kLeftOut;
         }
-        if (lamped) *lamped = skipped;
-        const auto before = [](const Scored& a, const Scored& b) {
-            if (a.outside != b.outside) return a.outside < b.outside;
-            if (a.distance != b.distance) return a.distance < b.distance;
-            return a.e->key < b.e->key;
+        const auto before = [](const Row& a, const Row& b) {
+            const int ra = a.fate == Fate::kLeftOut ? 0 : a.fate == Fate::kLamp ? 1 : 2, rb = b.fate == Fate::kLeftOut ? 0 : b.fate == Fate::kLamp ? 1 : 2;
+            if (ra != rb) return ra < rb;
+            if (a.importance != b.importance) return a.importance > b.importance;
+            return a.e.key < b.e.key;
         };
-        const size_t n = std::min<size_t>(slots, all.size());
-        std::partial_sort(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(n), all.end(), before);
+        std::sort(rows.begin(), rows.end(), before);
+        for (Row& row : rows) {
+            if (row.fate != Fate::kLeftOut) continue;
+            if (r.given < slots) row.fate = Fate::kGiven, r.given++;
+            else r.left_out++;
+        }
+        return r;
+    }
+    /// The `slots` lights that matter most to a camera at `eye` (rank's given ones). The lights with a game lamp of their own are left out (counted in `lamped`)
+    void pick(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>& lamps, std::vector<Emitter>& out, uint32_t* lamped = nullptr, Rank* info = nullptr) const {
+        std::vector<Row> rows;
+        const Rank r = rank(eye, slots, lamps, rows);
+        if (lamped) *lamped = r.lamped;
+        if (info) *info = r;
         out.clear();
-        for (size_t i = 0; i < n; i++) out.push_back(*all[i].e);
+        for (const Row& row : rows)
+            if (row.fate == Fate::kGiven) out.push_back(row.e);
     }
 
 private:
+    /// Glass and bulbs of one lantern (rows sorted by key): a bulb whose centre lies inside a glass's bounds (kInsideSlack outside it) stands for the lantern, its ray stops
+    /// outside the glass, the glass is merged into it; of two glasses within a quarter of the larger's bounds the stronger stands
+    static void merge_glass(std::vector<Row>& rows) {
+        for (Row& g : rows) {
+            if (g.e.kind != kGlass || g.e.absorbed) continue;
+            for (Row& b : rows) {
+                if (b.e.kind != kBulb || b.e.absorbed) continue;
+                const float dx = b.e.place[0] - g.e.place[0], dy = b.e.place[1] - g.e.place[1], dz = b.e.place[2] - g.e.place[2];
+                const float reach = g.e.bound + kInsideSlack;
+                if (!(dx * dx + dy * dy + dz * dz <= reach * reach)) continue;
+                b.e.stop = std::max(b.e.stop, g.e.bound);
+                g.e.absorbed = g.e.absorbed ? g.e.absorbed : b.e.key;
+            }
+        }
+        for (Row& a : rows) {
+            if (a.e.kind != kGlass || a.e.absorbed) continue;
+            for (Row& b : rows) {
+                if (&a == &b || b.e.kind != kGlass || b.e.absorbed) continue;
+                const float dx = b.e.place[0] - a.e.place[0], dy = b.e.place[1] - a.e.place[1], dz = b.e.place[2] - a.e.place[2];
+                const float near_by = 0.25f * std::max(a.e.bound, b.e.bound);
+                if (!(dx * dx + dy * dy + dz * dz <= near_by * near_by)) continue;
+                const bool a_wins = strength(a.e) != strength(b.e) ? strength(a.e) > strength(b.e) : a.e.key < b.e.key;
+                (a_wins ? b : a).e.absorbed = (a_wins ? a : b).e.key;
+                if (!a_wins) break;
+            }
+        }
+    }
     std::unordered_map<uint64_t, Emitter> by_key_;
 };
 
@@ -383,6 +515,8 @@ inline bool area_changed(const float eye[3], const float last_eye[3], uint64_t f
     return !(dx * dx + dy * dy + dz * dz <= kJump * kJump);
 }
 
+/// The mark's kind in the Lamps picture (rt_show_lamps.comp): 1 a bulb, 2 a pane, 3 a glass (0 is a game lamp's: the record's quad is the game's own there)
+inline uint32_t marker_kind(const Emitter& e) { return e.kind == kBulb ? 1u : e.kind == kPane ? 2u : 3u; }
 /// The record the passes read for a light: a sphere of the light's radius and range, marked as ours (GpuLight::origin)
 inline rt_lights::GpuLight gpu_light(const Emitter& e) {
     rt_lights::GpuLight g{};
@@ -393,6 +527,7 @@ inline rt_lights::GpuLight gpu_light(const Emitter& e) {
         for (int i = 0; i < 3; i++) g.direction[i] = e.normal[i];
         g.quad[0] = e.area;
     }
+    g.quad[1] = e.stop, g.quad[2] = static_cast<float>(marker_kind(e));   // (a sphere or an area reads neither: the Lamps picture's stop and mark)
     return g;
 }
 

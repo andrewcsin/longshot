@@ -10,7 +10,10 @@
 // The emitter lights (rt_emitters_policy.h: spheres marked RtLight.origin = RT_LIGHT_ORIGIN_EMITTER, made from the lanterns' bulbs) are in the same
 // list and shown the same way. A lantern's light is inside its own housing, so its ray stops short of it by the light's radius plus
 // kEmitterMargin (rt_show_policy.h; never less than the lamp shadows' own stop): a game lamp's ray stops as the lamp shadows' does. pc.flags
-// says which are shown (bits 1 and 2: 0 all, 1 the game's lamps only, 2 our lights only: RX_VK_RT_SHOW_LAMPS).
+// says which are shown (bits 1 and 2: 0 all, 1 the game's lamps only, 2 our lights only: RX_VK_RT_SHOW_LAMPS). A light made of a glass or a pane has the radius of its
+// bounds in RtLight.quad.y (the record's own, the rest of a sphere's quad is unused): its ray stops outside that too. Bit 3 of the flags (RX_VK_RT_SHOW_MARKS): every
+// light of the list is marked, a disc of rt_show_policy.h kMarkPixels at its place in the colour of its kind (RtLight.quad.z of ours: 1 a bulb, 2 a pane, 3 a glass;
+// a game lamp's is white), over the picture and through walls.
 // The sum is shown times the gain, with a fixed scale: kScale = pi undoes rt_light_radiance's 1 / pi, so a pixel of 1.0 (times the
 // gain) is a lamp's colour at its full attenuation straight on to the surface. The sky is black.
 // Builds: as it is (the cut classes whole, Opaque rays), -DOMM (a device with opacity micromaps: the cut cards are cut in the
@@ -47,11 +50,13 @@ layout(push_constant) uniform P {
     vec4 stop;                       // (x: metres short of the lamp, y: share of the ray short of it, z: the longest ray; w: the gain)
     ivec2 size;
     uint mask;                       // (the rays' instance mask, as the lamp shadows' rays have it)
-    int flags;                       // (bit 0: RX_VK_RT_LAMPS_FAIRY is 1, the fairy is shadowed, so shown; bits 1 and 2: which lamps, 0 all, 1 the game's, 2 the lanterns')
+    int flags;                       // (bit 0: RX_VK_RT_LAMPS_FAIRY is 1, the fairy is shadowed, so shown; bits 1 and 2: which lamps, 0 all, 1 the game's, 2 the lanterns'; bit 3: marks)
 } pc;
 
 const float kScale = 3.14159265;     // (rt_show_policy.h kLampScale)
 const float kEmitterMargin = 0.1;    // (rt_show_policy.h kEmitterShadowMargin)
+const float kMarkPixels = 5.0;       // (rt_show_policy.h kMarkPixels)
+const float kMarkValue = 4.0;        // (rt_show_policy.h kMarkValue)
 
 float depth_at(ivec2 p) { return texelFetch(scene_depth, clamp(p, ivec2(0), pc.size - 1), 0).r; }
 /// A texel (its centre) and its depth, to the world (rt_ao_common.glsl world_of)
@@ -106,9 +111,32 @@ void main() {
             if ((which == 1u && ours) || (which == 2u && !ours)) continue;
             const vec3 e = rt_light_radiance(l, P, N);
             if (dot(e, e) <= 0.0) continue;   // (no light reaches the pixel: no ray)
-            const float stop_x = ours && l.inv_radius > 0.0 ? max(pc.stop.x, 1.0 / l.inv_radius + kEmitterMargin) : pc.stop.x;   // (rt_show_policy.h emitter_stop)
+            const float stop_x = ours && l.inv_radius > 0.0 ? max(pc.stop.x, max(1.0 / l.inv_radius, l.quad.y) + kEmitterMargin) : pc.stop.x;   // (rt_show_policy.h emitter_stop)
             total += e * lamp_visible(P, l.position, stop_x);
         }
     }
-    imageStore(color, g, vec4(total * (kScale * pc.stop.w), 1.0));
+    vec3 result = total * (kScale * pc.stop.w);
+    if ((pc.flags & 8) != 0) {
+        // (rt_show_policy.h mark_hits: the camera's ray through the pixel, a pixel's angle from the next one's; the nearest light's mark wins)
+        const vec3 dir = normalize(world_of(vec2(g), 0.5) - pc.eye.xyz);
+        const float pixel_angle = length(normalize(world_of(vec2(g) + vec2(1.0, 0.0), 0.5) - pc.eye.xyz) - dir);
+        const uint count = min(rt_lights_head.x, 64u);
+        float nearest = 1e30;
+        for (uint i = 0u; i < count; i++) {
+            const RtLight l = rt_lights[i];
+            const bool ours = l.origin == RT_LIGHT_ORIGIN_EMITTER;
+            const uint which = (uint(pc.flags) >> 1) & 3u;
+            if ((which == 1u && ours) || (which == 2u && !ours)) continue;
+            const vec3 to = l.position - pc.eye.xyz;
+            const float t = dot(to, dir);
+            if (!(t > 0.05) || t >= nearest) continue;
+            const vec3 off = to - t * dir;
+            if (dot(off, off) > (kMarkPixels * pixel_angle * t) * (kMarkPixels * pixel_angle * t)) continue;
+            nearest = t;
+            const uint kind = ours ? uint(l.quad.z + 0.5) : 0u;
+            result = kind == 1u ? vec3(1.0, 0.45, 0.0) : kind == 2u ? vec3(0.0, 1.0, 1.0) : kind == 3u ? vec3(1.0, 0.0, 1.0) : vec3(1.0);
+            result *= kMarkValue;
+        }
+    }
+    imageStore(color, g, vec4(result, 1.0));
 }

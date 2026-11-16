@@ -1,6 +1,7 @@
 // The emission census's pure part (gpu/vk/rt_emit_policy.h), run on invented data: the switch, a line's key=value words, an emitter told once a
 // read frame, the limit on lines (the counting goes on), the summary's words. tests/test_rt_emit.py builds and runs this. No Vulkan, no game: every
 // number is made up.
+#include "../gpu/vk/rt_emit_near.h"
 #include "../gpu/vk/rt_emit_policy.h"
 
 #include <cstdio>
@@ -62,6 +63,40 @@ int main() {
     empty.start(1);
     CHECK("an empty report's families", has(re::format_summary(empty, kNames), "fams=-"));
     CHECK("keys differ by any part", re::mix_key(1, 2, 3) != re::mix_key(1, 2, 4) && re::mix_key(1, 2, 3) != re::mix_key(2, 1, 3) && re::mix_key(5) == re::mix_key(5));
+    // the draws near the camera that the analysis cannot use: near ones only, a bounded number a read frame and a program, one for a place
+    {
+        const float zero[3] = {0, 0, 0};
+        CHECK("near is 15 m; with no place or no camera, near", re::is_near(nullptr, nullptr) && re::is_near(nullptr, zero) && re::is_near(zero, nullptr));
+        const float eye[3] = {0, 100, 0}, close[3] = {3, 100, 4}, edge[3] = {15, 100, 0}, far[3] = {15.1f, 100, 0};
+        CHECK("within 15 m", re::is_near(close, eye) && re::is_near(edge, eye) && !re::is_near(far, eye));
+        re::NearBudget b;
+        b.begin(60);
+        uint32_t told = 0;
+        for (uint64_t k = 0; k < 10; k++) told += b.take(0xaa, 100 + k, true) ? 1u : 0u;
+        CHECK("a program's placed draws: 4 a frame", told == re::kNearProgramPlaced);
+        CHECK("the same place again is not told", b.take(0xbb, 5, true) && !b.take(0xbb, 5, true));
+        told = 0;
+        for (uint64_t k = 0; k < 10; k++) told += b.take(0xcc, 200 + k, false) ? 1u : 0u;
+        CHECK("and its draws with no place: 2", told == re::kNearProgramUnplaced);
+        for (uint64_t p = 0; p < 300; p++) b.take(1000 + p, 5000 + p, true);
+        CHECK("a frame's lines are capped", b.lines() == re::kNearFrameLines);
+        b.begin(60);
+        CHECK("the same frame keeps its budget", b.lines() == re::kNearFrameLines);
+        b.begin(120);
+        CHECK("a new read frame starts again", b.lines() == 0 && b.take(0xaa, 100, true));
+        CHECK("records: once a program, 6 programs a frame", b.take_record(1) && !b.take_record(1) && b.take_record(2) && b.take_record(3) && b.take_record(4) && b.take_record(5) && b.take_record(6) && !b.take_record(7));
+        re::NearLine n;
+        n.frame = 6000, n.prog = 0x6632b6fd1c32da37ull, n.verdict = "refused", n.why = "an instruction the lifting does not know", n.detail = 89, n.has_pos = true, n.dist = 4.5f;
+        n.pos[0] = 3.2f, n.pos[1] = 102.4f, n.pos[2] = 18.9f, n.radius = 0.3f, n.tris = 278, n.instances = 1, n.blend = 1, n.src = 5, n.dst = 6, n.eq = 1, n.depth_write = 0;
+        n.textures = "[c2+0x20 @1234 128x128/8 n40]", n.storage = "c5=424 cmask=3c";
+        const std::string text = re::format_near(n);
+        CHECK("a near line", text.rfind("vk: rt emit: near frame=6000 prog=6632b6fd1c32da37 verdict=refused why=an instruction the lifting does not know detail=89 dist=4.5 pos=3.2,102.4,18.9 radius=0.3 tris=278 inst=1", 0) == 0 &&
+                             has(text, "blend=1 src=5 dst=6 eq=1 dw=0 tex=[c2+0x20 @1234 128x128/8 n40] sb=c5=424 cmask=3c"));
+        n.has_pos = false;
+        CHECK("with no place", has(re::format_near(n), "dist=- pos=- radius=-"));
+        const uint32_t words[4] = {0x3f800000u, 0, 0xdeadbeefu, 7};
+        CHECK("a record line", re::format_record(6000, 0xedd50455bcaa915dull, 2, 31, words, 4) == "vk: rt emit: record frame=6000 prog=edd50455bcaa915d instance=2 index=31 words=3f800000,0,deadbeef,7");
+    }
     std::puts("ok");
     return 0;
 }

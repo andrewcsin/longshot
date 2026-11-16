@@ -4,6 +4,7 @@
 // share of the passes' list with the game's lamps, the record the passes read and the switches. tests/test_rt_emitters.py builds and runs this. No Vulkan,
 // no game.
 #include "../gpu/vk/rt_emitters_policy.h"
+#include "../gpu/vk/rt_emitters_report.h"
 #include "../gpu/vk/rt_show_policy.h"
 
 #include <cmath>
@@ -152,7 +153,14 @@ int main() {
         CHECK("a pane is taken", re::make_pane(w, t, eye, 0x6632b6fd1c32da37ull, e) == re::kTaken && e.kind == re::kPane && e.flat);
         CHECK("its place is the surface's centroid, its normal +z, its area 1", near(e.place[0], 3.5f) && near(e.place[1], 102.5f) && near(e.normal[2], 1.0f) && near(e.area, 1.0f));
         CHECK("its radiance is the folded colour times the share", near(e.colour[0], 0.5f) && near(e.colour[1], 0.5f));
-        CHECK("its radius is the disc of that area", near(e.radius, std::sqrt(1.0f / 3.14159265f), 1e-3f));
+        CHECK("its radius is the disc of that area", near(e.radius, std::sqrt(1.0f / 3.14159265f), 1e-3f) && near(e.stop, e.radius));
+        {
+            re::PaneDraw big = w;
+            big.bound_radius = 0.75f;
+            re::Emitter eb;
+            CHECK("a pane's ray stops outside its bounds when they are wider than its disc", re::make_pane(big, t, eye, 1, eb) == re::kTaken && near(eb.stop, 0.75f) && near(eb.radius, e.radius) &&
+                  near(re::gpu_light(eb).quad[1], 0.75f) && re::gpu_light(eb).quad[2] == 2.0f);
+        }
         CHECK("its range is where L A / (d^2 + A) = cutoff: sqrt(0.5 / 0.02 - 1) = 4.9", near(e.range, std::sqrt(24.0f), 1e-3f));
         const rl::GpuLight g = re::gpu_light(e);
         CHECK("its record is an area of ours", g.type == rl::kTypeArea && g.origin == rl::kOriginEmitter && near(g.direction[2], 1.0f) && near(g.quad[0], 1.0f) && near(g.colour[0], 0.5f));
@@ -209,9 +217,38 @@ int main() {
         for (const auto& tri : f) cube.surface.add(c[tri[0]], c[tri[1]], c[tri[2]]);
         cube.surface.finish();
         CHECK("a cube's normals cancel", near(cube.surface.area, 6.0f) && std::fabs(cube.surface.sum[0]) < 1e-4f && std::fabs(cube.surface.sum[2]) < 1e-4f);
-        CHECK("a closed object is a sphere", re::make_pane(cube, t, eye, 1, e2) == re::kTaken && !e2.flat && re::gpu_light(e2).type == rl::kTypeSphere);
+        CHECK("a closed object with no bounds known is the sphere of the same area", re::make_pane(cube, t, eye, 1, e2) == re::kTaken && !e2.flat && e2.kind == re::kPane &&
+              re::gpu_light(e2).type == rl::kTypeSphere);
         CHECK("of the same area, colour pi L: the far field C R^2 = L A / 4", near(e2.radius, std::sqrt(6.0f / (4.0f * 3.14159265f)), 1e-3f) && near(e2.colour[0], 3.14159265f * 0.5f, 1e-3f) &&
               near(e2.colour[0] * e2.radius * e2.radius, 0.5f * 6.0f / 4.0f, 1e-3f));
+        // the glass of a lantern: the same cube, its bounds known (centre 0.5 0.5 0.5, radius 0.866): one sphere at the bounds' centre with the bounds' radius, the far field kept
+        re::PaneDraw glass = cube;
+        glass.bound_centre[0] = glass.bound_centre[1] = glass.bound_centre[2] = 0.5f, glass.bound_radius = std::sqrt(0.75f);
+        CHECK("a closed object with its bounds is a glass", re::make_pane(glass, t, eye, 0x6632b6fd1c32da37ull, e2) == re::kTaken && e2.kind == re::kGlass && !e2.flat &&
+              re::gpu_light(e2).type == rl::kTypeSphere);
+        CHECK("at the bounds' centre, with the bounds' radius", near(e2.place[0], 0.5f) && near(e2.place[2], 0.5f) && near(e2.radius, std::sqrt(0.75f), 1e-3f) && near(e2.stop, std::sqrt(0.75f), 1e-3f) && near(e2.bound, std::sqrt(0.75f), 1e-3f));
+        CHECK("its far field is kept: C R^2 = L A / 4", near(e2.colour[0] * e2.radius * e2.radius, 0.5f * 6.0f / 4.0f, 1e-3f) && e2.colour[0] < 3.14159265f * 0.5f);
+        CHECK("its record says glass and its stop", near(re::gpu_light(e2).quad[1], std::sqrt(0.75f), 1e-3f) && re::gpu_light(e2).quad[2] == 3.0f && re::marker_kind(e2) == 3);
+        CHECK("the fairy's parts are no glass", re::make_pane(glass, t, eye, 0x2fd8c7ca964e5a1dull, e2) == re::kShape);
+        re::PaneDraw lantern;   // (a lantern's glass of 8 cm radius: area 0.08, under a pane's minimum, over a glass's)
+        lantern.rgb[0] = lantern.rgb[1] = lantern.rgb[2] = 2.0f;
+        {
+            const float h = 0.08f;
+            const float v[6][3] = {{h, 0, 0}, {-h, 0, 0}, {0, h, 0}, {0, -h, 0}, {0, 0, h}, {0, 0, -h}};
+            const int ft[8][3] = {{0, 2, 4}, {2, 1, 4}, {1, 3, 4}, {3, 0, 4}, {2, 0, 5}, {1, 2, 5}, {3, 1, 5}, {0, 3, 5}};   // (an octahedron: outward by the counter-clockwise winding)
+            for (const auto& tri : ft) lantern.surface.add(v[tri[0]], v[tri[1]], v[tri[2]]);
+            lantern.surface.finish();
+            lantern.bound_radius = h;
+        }
+        CHECK("an octahedron of 8 cm radius is closed, with area under a pane's", lantern.surface.area < 0.1f && lantern.surface.area > re::kGlassAreaMin &&
+              std::sqrt(lantern.surface.sum[0] * lantern.surface.sum[0] + lantern.surface.sum[1] * lantern.surface.sum[1] + lantern.surface.sum[2] * lantern.surface.sum[2]) / lantern.surface.area < re::kFlat);
+        CHECK("a small lantern's glass is taken", re::make_pane(lantern, t, eye, 1, e2) == re::kTaken && e2.kind == re::kGlass);
+        re::PaneDraw flat_small = w;
+        flat_small.surface = {};
+        const float f0[3] = {0, 0, 0}, f1[3] = {0.4f, 0, 0}, f2[3] = {0, 0.4f, 0};
+        flat_small.surface.add(f0, f1, f2);   // (a flat bit of 0.08 m2)
+        flat_small.surface.finish();
+        CHECK("a flat surface under 0.1 m2 is still no pane", re::make_pane(flat_small, t, eye, 1, e2) == re::kShape);
     }
 
     // a game lamp near a bulb: the bulb's own light
@@ -269,27 +306,134 @@ int main() {
         CHECK("a camera that is not a number is a change", re::area_changed(nan, a, 11, 10));
     }
 
-    // the pick: the nearest to the camera's reach first; the bulbs with a game lamp left out
+    // the pick: by importance at the camera (strength over distance squared); the bulbs with a game lamp left out; what the slots cannot hold counted
     {
         re::List list;
         re::Stats stats;
         re::Emitter far = at(50.0f, 1.0f), near_big = at(10.0f, 1.0f), near_small = at(4.0f, 1.0f);
-        far.range = 1.0f, near_big.range = 20.0f, near_small.range = 1.0f;   // (the eye at 0: 49 outside, 0 inside, 3 outside)
+        far.range = 100.0f, near_big.range = 20.0f, near_small.range = 1.0f;   // (the eye at 0: the third is 3 m outside its range, so it matters nothing)
         for (const re::Emitter& x : {far, near_big, near_small}) list.note(1, x, stats);
         std::vector<re::Emitter> out;
-        list.pick(eye, 2, {}, out);
-        CHECK("the pick is by reach, then distance", out.size() == 2 && out[0].place[0] == 10.0f && out[1].place[0] == 4.0f);
+        re::Rank info;
+        list.pick(eye, 2, {}, out, nullptr, &info);
+        CHECK("the pick is by importance: the near one, then the far one in range, not the one out of range", out.size() == 2 && out[0].place[0] == 10.0f && out[1].place[0] == 50.0f && info.given == 2 && info.left_out == 1);
         list.pick(eye, 10, {}, out);
-        CHECK("at most what there is", out.size() == 3 && out[2].place[0] == 50.0f);
-        list.pick(eye, 0, {}, out);
-        CHECK("no slots, none", out.empty());
+        CHECK("at most what there is, the one out of range last", out.size() == 3 && out[2].place[0] == 4.0f);
+        list.pick(eye, 0, {}, out, nullptr, &info);
+        CHECK("no slots, none, all left out", out.empty() && info.left_out == 3);
         uint32_t lamped = 0;
         list.pick(eye, 10, {lamp(rl::kTypeSpot, 10.2f)}, out, &lamped);
-        CHECK("the bulb with a game lamp 0.2 m off is left out and counted", out.size() == 2 && lamped == 1 && out[0].place[0] == 4.0f);
+        CHECK("the bulb with a game lamp 0.2 m off is left out and counted", out.size() == 2 && lamped == 1 && out[0].place[0] == 50.0f);
         re::List panes;
         panes.note(1, at(10.0f, 1.0f, 0, re::kPane), stats);
         panes.pick(eye, 10, {lamp(rl::kTypeSpot, 10.2f)}, out, &lamped);
         CHECK("a pane is not left out for a lamp near its centre", out.size() == 1 && lamped == 0);
+        // strength over distance squared: a bright light far off against a dim one near
+        re::List mixed;
+        re::Emitter bright = at(30.0f, 100.0f), dim = at(5.0f, 1.0f);
+        bright.radius = dim.radius = 0.15f, bright.range = dim.range = 100.0f;
+        mixed.note(1, bright, stats), mixed.note(1, dim, stats);
+        mixed.pick(eye, 1, {}, out);
+        CHECK("100 at 30 m (1/9 of 100 against 1/25 of 1) beats 1 at 5 m", out.size() == 1 && out[0].place[0] == 30.0f);
+        CHECK("the importance of a sphere is C R^2 / (d^2 + R^2) windowed", near(re::importance(dim, eye), 1.0f * 0.0225f / (25.0f + 0.0225f) * std::pow(1.0f - std::pow(5.0f / 100.0f, 4.0f), 2.0f), 1e-3f));
+    }
+    // the glass and its bulb: one lantern, one light
+    {
+        re::List list;
+        re::Stats stats;
+        re::Emitter glass;
+        glass.kind = re::kGlass, glass.place[0] = 10.0f, glass.place[1] = 100.0f, glass.place[2] = 20.0f, glass.radius = 0.2f, glass.bound = 0.2f, glass.stop = 0.2f, glass.colour[0] = 3.0f, glass.range = 6.0f;
+        glass.textured = true, glass.key = re::key_of(glass.place, re::kGlass);
+        re::Emitter bulb_in = at(10.05f, 14.0f), bulb_out = at(12.0f, 14.0f), lonely = at(30.0f, 1.0f, 0, re::kGlass);
+        for (re::Emitter* x : {&bulb_in, &bulb_out}) x->place[1] = 100.0f, x->place[2] = 20.0f, x->key = re::key_of(x->place, re::kBulb), x->range = 8.0f;
+        lonely.bound = lonely.stop = 0.3f, lonely.place[1] = 100.0f, lonely.key = re::key_of(lonely.place, re::kGlass);
+        for (const re::Emitter& x : {glass, bulb_in, bulb_out, lonely}) list.note(1, x, stats);
+        const float where[3] = {0, 100, 20};
+        std::vector<re::Row> rows;
+        const re::Rank r = list.rank(where, 10, {}, rows);
+        CHECK("four held, the glass merged into its bulb: three given", rows.size() == 4 && r.given == 3 && r.merged == 1 && r.left_out == 0);
+        const re::Row* g = nullptr, *b_in = nullptr, *b_out = nullptr;
+        for (const re::Row& row : rows) {
+            if (row.e.key == glass.key) g = &row;
+            if (row.e.key == bulb_in.key) b_in = &row;
+            if (row.e.key == bulb_out.key) b_out = &row;
+        }
+        CHECK("the glass is merged, into the bulb inside it", g && g->fate == re::Fate::kMerged && g->e.absorbed == bulb_in.key);
+        CHECK("the bulb inside stands for the lantern, its ray outside the glass; the other bulb's is its own", b_in && b_in->fate == re::Fate::kGiven && near(b_in->e.stop, 0.2f) && b_out && b_out->e.stop == 0.0f);
+        bool alone = false;
+        for (const re::Row& row : rows) alone = alone || (row.e.key == lonely.key && row.fate == re::Fate::kGiven);
+        CHECK("a glass with no bulb stands alone", alone);
+        std::vector<re::Emitter> out;
+        list.pick(where, 10, {}, out);
+        CHECK("the pick has no merged glass", out.size() == 3);
+        for (const re::Emitter& x : out) CHECK("the lonely glass is given, the merged one is not", x.key != glass.key);
+        // the stop reaches the record
+        CHECK("the bulb's record carries the stop", near(re::gpu_light(b_in->e).quad[1], 0.2f) && re::gpu_light(b_in->e).quad[2] == 1.0f);
+        CHECK("the lamps picture's stop: the radius or the bounds, and the margin", near(rs::emitter_stop(0.15f, 0.15f, 0.2f), 0.3f) && near(rs::emitter_stop(0.15f, 0.3f, 0.2f), 0.4f) && near(rs::emitter_stop(0.15f, 0.01f, 0.0f), 0.15f));
+        // two layers of one glass: the stronger stands
+        re::List layers;
+        re::Emitter l1 = glass, l2 = glass;
+        l2.place[0] += 0.01f, l2.colour[0] = 1.0f, l2.key = l2.key + 1;
+        layers.note(1, l1, stats), layers.note(1, l2, stats);
+        std::vector<re::Row> rr;
+        const re::Rank r2 = layers.rank(where, 10, {}, rr);
+        CHECK("two glasses of one place are one: the stronger", r2.given == 1 && r2.merged == 1 && rr[0].e.colour[0] == 3.0f);
+        // a game lamp inside the glass's reach leaves the glass out
+        re::List lamped_list;
+        lamped_list.note(1, glass, stats);
+        const rl::Lamp near_lamp = lamp(rl::kTypeSpot, 10.5f, 100.0f, 20.0f);   // (0.5 m from the centre: within kLampMatch)
+        lamped_list.pick(where, 10, {near_lamp}, out);
+        CHECK("a glass with a game lamp 0.5 m off is left out", out.empty());
+    }
+    // the log's words
+    {
+        re::Row row;
+        row.e = at(1.0f, 5.0f);
+        row.e.program = 0x38cdd9d8563b16ebull, row.importance = 0.25f, row.fate = re::Fate::kGiven;
+        const std::string line = re::format_light(7, row);
+        CHECK("a light's line", line.find("light 7 kind=bulb prog=38cdd9d8563b16eb place=1.000,0.000,0.000") != std::string::npos && line.find("gpu=yes") != std::string::npos && line.find("src=game") != std::string::npos);
+        row.e.kind = re::kGlass, row.e.textured = true, row.e.absorbed = 0xabcull, row.fate = re::Fate::kMerged;
+        const std::string g = re::format_light(8, row);
+        CHECK("a glass's line", g.find("kind=glass") != std::string::npos && g.find("src=texture-share") != std::string::npos && g.find("gpu=no (merged)") != std::string::npos && g.find("merged-into=0000000000000abc") != std::string::npos);
+        re::ProgramTable table;
+        table.add(0xaaull, "bulb", re::kTaken, true);
+        table.add(0xaaull, "bulb", re::kTaken, false, true);
+        table.add(0xaaull, "bulb", re::kDim);
+        table.add(0xbbull, "glow", re::kShape);
+        table.add(0xbbull, "glow", re::kShape);
+        table.add(0xbbull, "glow", re::kPending);
+        CHECK("two programs, counted", table.rows().size() == 2 && table.rows()[0].looked == 3 && table.rows()[0].taken == 2 && table.rows()[0].fresh == 1 && table.rows()[0].merged == 1 &&
+              table.rows()[1].refused[re::kShape] == 2 && table.rows()[1].refused[re::kPending] == 1);
+        const std::string p0 = re::format_program(table.rows()[0]), p1 = re::format_program(table.rows()[1]);
+        CHECK("the program's line", p0.find("program 00000000000000aa (bulb): 3 draws, 2 gave a light (1 new, 1 merged") != std::string::npos && p0.find("dim 1") != std::string::npos &&
+              p1.find("shape 2") != std::string::npos && p1.find("program not read yet 1") != std::string::npos);
+        for (uint64_t k = 0; k < 100; k++) table.add(1000 + k, "glow", re::kShape);
+        CHECK("the table is bounded: 48 rows, the 54 draws beyond them counted", table.rows().size() == re::ProgramTable::kRows && table.dropped() == 100 - (re::ProgramTable::kRows - 2));
+        CHECK("the list switch", re::list_every_from(nullptr) == 0 && re::list_every_from("") == 0 && re::list_every_from("60") == 60 && re::list_every_from("x") == 0 && re::list_every_from("-3") == 0 &&
+              re::list_due(60, 120) && !re::list_due(60, 121) && !re::list_due(0, 120));
+        CHECK("RX_VK_RT_GLOW", re::glow_from(nullptr) == 11 && re::glow_from("family") == 8 && re::glow_from("solid") == 1 && re::glow_from("view") == 3 && re::glow_from("residue") == 15 && re::glow_from("none") == 0 && re::glow_from("x") == 11);
+        // #727's glow family: slot 203 of the Market at night: intensity 1, power 0.08, radius 0.02, colour (0.9686, 0.7749, 0.05812) in the log is intensity * power / radius^2 * falloff * 0.5 * c
+        {
+            const float point[3] = {0, 0, 0};
+            std::vector<float> pts = {0.01f, 0, 0, 0.04f, 0, 0};   // (one vertex inside the radius: 1; one at twice it: 1/4)
+            CHECK("the falloff is the mean of min(1, (r/d)^2)", near(re::glow_falloff(pts, 0.02f, point), 0.625f) && re::glow_falloff({}, 0.02f, point) < 0.0f);
+            CHECK("the glow's colour as emission_note has it", near(re::glow_scale(1.0f, 0.08f, 0.02f, 0.01937f, 1.0f), 1.0f * 0.08f / 0.0004f * 0.01937f * 0.5f, 1e-4f) && re::glow_scale(1, 1000, 0.01f, 1, 1) == 1000.0f);
+        }
+    }
+    // the marks of the Lamps picture
+    {
+        const float dir[3] = {0, 0, -1}, angle = 0.001f;   // (a pixel of a milliradian)
+        const float on_axis[3] = {0, 0, -10}, five[3] = {0.049f, 0, -10}, six[3] = {0.06f, 0, -10}, behind[3] = {0, 0, 10}, at_eye[3] = {0, 0, 0};
+        CHECK("a light on the ray is marked", rs::mark_hits(on_axis, dir, angle));
+        CHECK("5 pixels off at 10 m is 5 cm: still", rs::mark_hits(five, dir, angle));
+        CHECK("6 cm: not", !rs::mark_hits(six, dir, angle));
+        CHECK("behind the camera or at it, not", !rs::mark_hits(behind, dir, angle) && !rs::mark_hits(at_eye, dir, angle));
+        float c[3];
+        rs::mark_colour(3, c);
+        CHECK("a glass is magenta, bright", c[0] == rs::kMarkValue && c[1] == 0.0f && c[2] == rs::kMarkValue);
+        rs::mark_colour(9, c);
+        CHECK("an unknown kind is white", c[0] == c[1] && c[1] == c[2]);
+        CHECK("the shader's flags with marks", rs::lamp_flags(0, rs::kShowAll, true) == 8 && rs::lamp_flags(1, rs::kShowEmitters, true) == 13);
     }
 
     // the passes' list shared with the game's lamps

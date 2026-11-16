@@ -15,6 +15,7 @@ struct LampRules {
     float stop[3];     // (metres short of the lamp; share of the ray short of it; the longest ray)
     uint32_t mask;
     int fairy;
+    int marks;   // (RX_VK_RT_SHOW_MARKS, or the control file's `marks=`: the Lamps picture marks every light of the list: rt_show_policy.h kMarkPixels)
 };
 LampRules lamp_rules();
 

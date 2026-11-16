@@ -675,16 +675,50 @@ wall lanterns have spot lamps of 16.5 with that hue; the bulbs next to them show
   `RX_VK_RT_REMEMBER` (on by default), whose block carries the camera hook.
 - **Into the passes' lights.** `rt::lights(cmd)` gives the game's lamps first and then ours as sphere records marked as ours (`RtLight.origin`,
   `RT_LIGHT_ORIGIN_EMITTER` in `rt_lights.glsl`); the list is 64 records at most, and when the game's lamps would fill it ours keep at least 16 slots. Ours
-  are the ones nearest to the camera's reach (how far the eye is outside a light's range, then the distance); the buffer is sent again when its bytes
-  change. The game's lamp shadows inside its lit programs read the game's own list in the game's own buffer and do not know ours. In the Lamps picture
+  are the ones that matter most to the camera: strength over distance squared (`S / (d^2 + w)` times the lamp window, `S` the peak colour times `w`, `w` the radius squared
+  or a pane's area), ties by key; a light with a game lamp of its own and a glass that a bulb stands for are not given, and the status line counts what the slots
+  could not hold. The buffer is sent again when its bytes change. The game's lamp shadows inside its lit programs read the game's own list in the game's own buffer and do not know ours. In the Lamps picture
   each has its ray, which stops short of the light by its radius plus 0.1 m (it sits inside its housing; the game's lamps keep the lamp shadows' 0.15 m).
 - **Switches.** `RX_VK_RT_EMITTERS=<0|1>` (on by default when `RX_VK_RT_LIGHTS` is on, and never without it), `RX_VK_RT_EMITTER_GAIN`,
   `RX_VK_RT_EMITTER_CUTOFF`, `RX_VK_RT_EMITTER_RANGE`, `RX_VK_RT_EMITTER_KEEP`, `RX_VK_RT_EMITTER_MAX`, `RX_VK_RT_BULB_RADIUS`, `RX_VK_RT_PANES=<0|1>` (1),
-  `RX_VK_RT_PANE_SHARE` (0.5), and `RX_VK_RT_SHOW_LAMPS=<all|game|emitters>` (the Lamps picture: both, the game's lamps alone, or ours alone).
-- **The log.** The first 20 new lights are told (`vk: rt emitters: new light <n> (a bulb of program <key>) at <x y z>: drawn colour ... alpha ... (blend src
+  `RX_VK_RT_PANE_SHARE` (0.5), `RX_VK_RT_GLOW` (below), `RX_VK_RT_EMITTER_LIST=<n>`, `RX_VK_RT_SHOW_MARKS=<0|1>` (below), and `RX_VK_RT_SHOW_LAMPS=<all|game|emitters>`
+  (the Lamps picture: both, the game's lamps alone, or ours alone).
+- **The log.** The new lights of an area are told, up to 256 (`vk: rt emitters: new light <n> (a bulb of program <key>) at <x y z>: drawn colour ... alpha ... (blend src
   <n> dst <n>), light colour ..., radius ... m, range ... m; the block's words 16-18 (not added) ...`), a change of area (`another area ...: <n> lights let
   go`), and every 600 frames one line: `vk: rt emitters: frame <f>: <n> unlit draws looked at; bulb draws by program: <key> x<n> ...; <n> new lights, <n>
   merged; not made: <reason> <n> ...; <n> lights held (cap 256; ...), <n> of them have a game lamp; brightest colour ... at ... radius ... range ...`.
+
+- **Looking at the lights** (the lantern lights' own switches; all read in `vk_rt_emitters.cpp`, `rt_emitters_report.h`, `tests/test_rt_emitters.py`):
+  - `RX_VK_RT_EMITTER_LIST=<n>` (or `list=<n>` in the lamp shadows' control file `RX_VK_RT_LAMPS_CTL`, while the game runs; 0 never) tells the **full list** every n-th frame
+    that the passes ask for the lights (the Lamps picture asks every frame): `vk: rt emitters: list frame <f>: <n> lights held, <g> given to the passes (<k> slots), <l> left
+    out for want of a slot, <a> with a game lamp, <m> merged, camera <x y z>`, then a line a held light, the given ones first and the most important first: `vk: rt emitters:
+    light <i> kind=<bulb|pane|glass> prog=<key> place=<x,y,z> radius= range= colour=<r,g,b> stop= src=<game|texture-share> gpu=<yes|no (left out: no slot)|no (a game lamp is
+    there)|no (merged)> imp=<importance>` and `area= bound= normal= merged-into=` where they apply.
+  - The status line (every 600 frames) is followed by a line for the **passes' list** (`the passes' list: <g> lights given of the <n> held (<k> slots; ...)`) and one line a
+    program looked at, up to 48: `vk: rt emitters: program <key> (bulb|glow): <n> draws, <n> gave a light (<n> new, <n> merged with another draw of the frame); refused: <reason> <n> ...`.
+  - `RX_VK_RT_SHOW_MARKS=1` (or `marks=<0|1>` in the control file) puts a **mark** at each light's place in the Lamps picture: a disc 5 pixels wide, over everything and
+    through walls (the camera's ray through a pixel that passes within 5 pixels of the light), orange for a bulb, cyan for a pane, magenta for a glass, white for a game lamp,
+    4 times as bright as the picture's unit. A lantern with no mark has no light; a mark away from its lantern says where the light sits. The marks follow `RX_VK_RT_SHOW_LAMPS`.
+
+**The glass.** A closed glowing object (the normals of its triangles cancel; area from 0.02 m2, bounds within 1.5 m; the fairy's four programs are never one) is a
+lantern's glass: **one sphere light at the centre of its bounds with the bounds' radius**, colour `C = L A / (4 R^2)` (the far field `L A / 4` of the sphere of its area, kept
+whatever `R`, at most `pi L`), `L` the folded colour times `RX_VK_RT_PANE_SHARE`. A **bulb whose centre lies inside** the glass's bounds (5 cm slack) is the same lantern: its
+light stands (its colour is the game's own, the glass's a guess), the glass is merged into it (`gpu=no (merged)`), and the bulb's shadow ray stops outside the glass. Two glasses of one
+place (its two layers) are one, the stronger standing. A game lamp within 0.6 m of the glass's centre (or its bounds) leaves it out as it does a bulb. The **shadow ray of every
+light of ours** ends `max(radius, stop) + 0.1 m` short of the light, `stop` the bounds' radius of the glass or pane it was made from (`RtLight.quad.y` of our records; a bulb's is its
+own radius), so that the lantern's own opaque geometry does not shadow it, in the Lamps picture, the one place the lights are traced.
+
+**Which lit programs make lights** (`RX_VK_RT_GLOW=<family|solid|view|residue|none>`, the family, `solid` and `view` by default). `family` is #727's own glow family
+(`emission_note` in `vk_rt_scene.cpp`, the lanterns' glass, the doors' panes: a program whose constant block 5 is indexed at run time, used size 65536): its decision is
+repeated from the same words, `c5[106]` (intensity), `c5[75]` (power), `c5[72]` (radius, 0.01 to 1), the colour table `c5[4j+32..34]` with `j = c5[78]`, the point `c5[56..58]`, and
+the falloff over the draw's vertices (up to 384 of its index range, in the model's space), so a material slot that glows there gives a light here: colour
+`intensity * power / radius^2 * falloff * 0.5 * c`, then the draw's surface and bounds as for any pane or glass; the mask texture's mean is not read back, `RX_VK_RT_PANE_SHARE`
+stands for it (the light's line says `src=texture-share`). It is tried first; the analysis' classes follow for the other programs. `solid`: class `solid`, dependence `solid` (above: a tint, an intensity word
+of the material block, a texture at the vertex stage's coordinates, taken as 1 and then scaled by `RX_VK_RT_PANE_SHARE`: the texture's mean is not read back). `view` adds class
+`pixel` with dependence `view`: the same with a factor of the normal or the view vector (a rim), also taken as 1, so an upper bound; the light's line says `class pixel/view`.
+`residue` is an experiment: it adds class `residue` with dependence `solid`, a lit program whose colour with the lights off is draw words and textures that no word of the material
+block gates (it may be baked light as well as a glow); it reads every lit program once. `none` leaves the lit programs out. The programs the analysis refuses or
+judges dark are the census' to name (`RX_VK_RT_EMIT_CENSUS`: the `near` lines).
 
 **The panes (windows and other lit glowing surfaces)** (`pane_draw` in `vk_rt_emitters.cpp`; the numbers and the reading are in the notebook). Some lit
 materials glow by a draw word: the Market street's `6632b6fd1c32da37`, `fdc8e3a0c08d599d`, `73a306738ebf18ba` (`solid:c1+gate`, 64 to 278 triangles, radius
@@ -696,13 +730,15 @@ word `c5[106]`, which the CPU sets (0 when the glow is off), with no per-pixel f
   at most 3 programs are read a frame, the others wait: `program not read yet` in the status line), folded with the draw's words, the texture taken as 1: a
   draw whose words give 0 (by day, if the CPU switches the window so) gives no light and drops the one it had.
 - **The surface** is the draw's triangles through the object block's matrix with its origin (lit vertex stages add it), by the winding (`s.poly.front`, as the
-  scene's instances take it: the front face the game draws, toward the street): its area `A`, its centroid and the area-weighted normal sum. Under 0.1 m2
-  (the fairy's parts) or over 400 m2, or over 1024 triangles, it is no window. `|sum| / A >= 0.6`: a **pane**, one-sided; else a closed glowing object.
+  scene's instances take it: the front face the game draws, toward the street): its area `A`, its centroid and the area-weighted normal sum. Over 400 m2 or over 1024
+  triangles it is no window. `|sum| / A >= 0.6`: a **pane**, one-sided, from 0.1 m2 (the fairy's parts are smaller); else a closed glowing object, from 0.02 m2 (a lantern's glass is
+  0.1 and up; the fairy's four programs are named and left out).
 - **The light.** Radiance `L = rgb * share * gain`, `share` = `RX_VK_RT_PANE_SHARE` (0.5: the texture's mean, which is not known; a choice). A pane is an
   **area record** (type 200, ours: `rt_lights_policy.h` `kTypeArea`, `rt_lights.glsl` `RT_LIGHT_AREA`): colour `L`, direction the outward normal, `quad.x` the
   area, and its irradiance at distance `d` on the side it faces is `L * A * cos(theta_e) / (d^2 + A)` times the lamp window (inverse-square beyond a few times its
   size, the near field bounded by `L`, nothing behind the pane or edge-on); range where that falls to the cutoff (a 1 m2 pane of `L` 0.5 reaches 4.9 m). A
-  closed object is a sphere of the same area (`R = sqrt(A / 4 pi)`, colour `pi * L`, far field `L A / 4`).
+  closed object whose bounds are larger than 1.5 m is a sphere of the same area at its centroid (`R = sqrt(A / 4 pi)`, colour `pi * L`, far field `L A / 4`); a smaller one is a
+  glass (below).
 - **Not the camera's.** Nothing of it depends on the view: the program is `solid`, the surface and the words are the draw's. It is held for the area like the
   bulbs (a window behind the camera or round a corner still lights the street): until the camera jumps 30 m, 120 frames pass with no scene, or its words give 0.
   Panes within 0.5 m are one window (the glass and its inner layer are two draws; the stronger by `L A` stands).
@@ -766,6 +802,17 @@ draw's own words, a texture channel taken as 1 (`assumed`: the texture channels,
 whose words put E at 0 is not told. An unlit draw is told when it blends or its folded colour exceeds 1. `fam` is the class and its parts (`tbl` a colour table,
 `vtx` vertex colour, `m<n>` masks, `c<n>` colour textures, `x<n>` other textures, `point`, `gate`). At most 400 lines a read frame, then the count goes on. The `summary`: the
 programs read by verdict (`emits` and the others), the draws, the distinct emitters, those that are `solid`, and the emitters by family.
+
+**The draws it cannot use.** A draw within 15 m of the camera whose program the analysis *refused* (its reason and the opcode), judged dark (`none`: with every light off its
+colour is 0; `literal`) or did not read (`unread`: its code is not in the program cache's file) is told once a read frame for a place, at most 4 a program with a place and 2 with
+none, 160 a read frame: `vk: rt emit: near frame=<f> prog=<key> verdict=<refused|none|literal|unread> why=<text> detail=<opcode> dist=<m> pos=<x>,<y>,<z> radius=<r> tris=<n>
+inst=<n> blend=<0|1> src=<n> dst=<n> eq=<n> dw=<depth write> tex=[c<buffer>+<offset> @<storage address> <w>x<h>/<levels> n<NVN format>] ... sb=c5=<bytes> cmask=<mask> [vs=<storage
+blocks>]`. One run at a lantern then names the program that draws its glass, where and how large the draw is, how it is blended and which textures it samples, and why it is no
+light; the `why` of a `none` carries the analysis' own counts (lit, loops, accumulators, ids it knew to be 0). A *blended instanced* draw whose vertex stage reads two storage
+blocks (the view-dependent windows, `edd50455bcaa915d` and `396ca2ff2f50755f`: an index an instance in one, a 272-byte record in the other) also tells the first three instances' record,
+as hex words: `vk: rt emit: record frame=<f> prog=<key> instance=<i> index=<n> words=<hex>,...` (6 programs a read frame), so that their place can be decoded later. The reading
+of the draw is the census' own (it makes no image for a texture: the registration's storage address names it). `rt_emit_near.h`, `tests/test_rt_emit.py`.
+
 `python work/rt/research/emission-census/areas.py <run folders or logs>` makes a table of those lines, a row an area. The census of the whole program cache and the proposal for one
 general emitter list are in `work/rt/research/emission-analysis.md` (research, not in the repository).
 
@@ -833,7 +880,8 @@ shadows of everything around the player over the lanterns' own; 2, a test: her l
 without it); `RX_VK_RT_LAMPS_FORCE=<0-1>`
 (a test: every patched lamp's light times this, no ray: 0 darkens them all, which shows the patch is in the picture); `RX_VK_RT_LAMPS_CAMERA=1`
 (a test: positions are taken as camera-relative); `RX_VK_RT_LAMPS_CTL=<file>` the same while the game runs (`off`, `on`, `bias=`, `biasview=`,
-`biasray=`, `biasmax=`, `stop=`, `stopshare=`, `length=`, `mask=`, `fairy=`, `force=`, `camera=`). The log: `vk: rt lamps: on ...` at the start, `the lamp
+`biasray=`, `biasmax=`, `stop=`, `stopshare=`, `length=`, `mask=`, `fairy=`, `force=`, `camera=`, and two of the emitter lights': `marks=<0|1>`, `list=<n>`: see
+[Emitter lights](#emitter-lights)). The log: `vk: rt lamps: on ...` at the start, `the lamp
 shadow linked into N fragment modules (of M ...); left alone: <reason>: n, ...` at modules 1, 100 and every 4000, a status line every 600
 frames. The `on:` line says how the cut-outs are cut: by micromaps, by baked bits, or not (the cut classes out of the rays). A program that would need more descriptor sets than the device binds keeps the game's lamps (logged once).
 

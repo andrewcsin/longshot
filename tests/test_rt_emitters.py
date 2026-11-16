@@ -86,8 +86,10 @@ def main():
 
     # 2b. the panes: a lit program whose emission is draw words and textures with nothing per pixel, switched by a draw word; the lit programs' origin added
     lit = function(census, "LitAnswer lit_of(")
-    need("pg.e.verdict != re::Verdict::kEmits || pg.e.cls != re::Cls::kSolid || pg.e.dep != re::Dep::kSolid" in lit and "constant_buffer_used_sizes[5]" in lit and
-         "kReadsAFrame" in lit and "kReadsAFrame = 3" in census, "census: lit_of's program test, or its budget of reads a frame, changed")
+    need("pg.e.verdict != re::Verdict::kEmits" in lit and "pg.e.cls == re::Cls::kSolid && pg.e.dep == re::Dep::kSolid" in lit and "pg.e.cls == re::Cls::kPixel && pg.e.dep == re::Dep::kView" in lit and
+         "pg.e.cls == re::Cls::kResidue && pg.e.dep == re::Dep::kSolid" in lit and "constant_buffer_used_sizes[5]" in lit and "kReadsAFrame" in lit and "kReadsAFrame = 3" in census,
+         "census: lit_of's program classes (solid; view; residue only on request), or its budget of reads a frame, changed")
+    need("emit::lit_of(s, p, lit, accept & ~static_cast<uint32_t>(emit::kGlowFamily))" in function(part, "void pane_draw(") and "emit::glow_family_of(s, p, d, lit)" in function(part, "void pane_draw(") and 'getenv("RX_VK_RT_GLOW")' in part, "emitters: the glow classes are not the switch's")
     pane = function(part, "void pane_draw(")
     need("emit::triangles_of(s, d, true, rt_emitters::kPaneTrisMax, world)" in pane and "pd.surface.ccw = s.poly.front == NVN_FRONT_FACE_CCW;" in pane and
          "S.list.drop(e.key)" in pane and "S.list.drop(e.key)" in function(part, "void bulb_draw("), "emitters: a pane is made of the draw's triangles with the origin, by the winding, and a dim draw drops the light")
@@ -119,27 +121,45 @@ def main():
          "const uint RT_LIGHT_ORIGIN_GAME = 0u;" in glsl and "const uint RT_LIGHT_ORIGIN_EMITTER = 1u;" in glsl, "the origin's values are not the shader's")
     for name in ("vk_rt_lamps.cpp", "shaders/rt_lamp_visibility.frag"):
         text = (VK / name).read_text(encoding="utf-8")
-        need("emitter" not in text, name + ": the lamp shadows' path knows nothing of our lights")
+        # (the control file's two words, `marks=` and `list=`, are ours, marked: the lamp shadows' rays and records know nothing of our lights)
+        need("emitter" not in "\n".join(l for l in text.splitlines() if "ours, not #727's" not in l), name + ": the lamp shadows' path knows nothing of our lights")
 
     # 5. the Lamps picture: the filter and the stop are the policy's
     need("static const rt_show::LampFilter which = rt_show::lamp_filter_from(getenv(\"RX_VK_RT_SHOW_LAMPS\"));" in show and
-         "pc.flags = static_cast<int32_t>(rt_show::lamp_flags(rules.fairy, which));" in show, "show: RX_VK_RT_SHOW_LAMPS is not read once into the flags")
+         "pc.flags = static_cast<int32_t>(rt_show::lamp_flags(rules.fairy, which, rules.marks != 0));" in show, "show: RX_VK_RT_SHOW_LAMPS is not read once into the flags")
     need("const bool ours = l.origin == RT_LIGHT_ORIGIN_EMITTER;" in lamp_shader and "(uint(pc.flags) >> 1) & 3u" in lamp_shader and
          "if ((which == 1u && ours) || (which == 2u && !ours)) continue;" in lamp_shader and
          "return (filter == kShowGame && emitter) || (filter == kShowEmitters && !emitter);" in show_policy and
-         "return (fairy == 1 ? 1u : 0u) | static_cast<uint32_t>(filter) << 1;" in show_policy and
+         "return (fairy == 1 ? 1u : 0u) | static_cast<uint32_t>(filter) << 1 | (marks ? 8u : 0u);" in show_policy and
          "kShowAll = 0, kShowGame = 1, kShowEmitters = 2" in show_policy, "the lamps shader's filter is not the policy's")
-    need("max(pc.stop.x, 1.0 / l.inv_radius + kEmitterMargin) : pc.stop.x;" in lamp_shader and "std::max(stop_x, radius + kEmitterShadowMargin)" in show_policy and
+    need("max(pc.stop.x, max(1.0 / l.inv_radius, l.quad.y) + kEmitterMargin) : pc.stop.x;" in lamp_shader and "std::max(stop_x, std::max(radius, outside) + kEmitterShadowMargin)" in show_policy and
          ("const float kEmitterMargin = %.1f;" % margin) in lamp_shader, "the lamps shader's stop for our light is not the policy's, or the margin differs")
     need("const uint count = min(rt_lights_head.x, 64u);" in lamp_shader, "the lamps shader's loop bound is the list's 64")
     need("rt_light_colour" not in lamp_shader + glsl and "RT_LIGHTS_MATERIALS_BINDING" not in lamp_shader + glsl, "the glow family's mask machinery is back in the shaders")
 
+    # 5b. the lights can be inspected: the full list, the programs' table, the marks; the glass and its stop
+    report = (VK / "rt_emitters_report.h").read_text(encoding="utf-8")
+    pick = function(part, "void pick(")
+    need("S.list.rank(eye, slots, lamps, rows)" in pick and "rt_emitters::format_list_head(" in pick and "rt_emitters::format_light(i++, r)" in pick and "list_due(list_every().load(), frame)" in pick and
+         'getenv("RX_VK_RT_EMITTER_LIST")' in part and "void set_list_every(" in part, "emitters: the full list is not told from the pick's ranking, every n-th frame")
+    need("rt_emitters::format_program(row)" in part and "S.table.add(" in part and "S.last_rank" in part, "emitters: the status line's table of programs or the passes' list line is gone")
+    need('"vk: rt emitters: list frame' in report and '"vk: rt emitters: light %u kind=%s' in report and '"vk: rt emitters: program %016llx' in report, "emitters: the report's lines changed")
+    need("kind == kGlass" in policy and "merge_glass(rows);" in policy and "importance(e, eye)" in policy and "std::sort(rows.begin(), rows.end(), before);" in policy, "emitters: glass merging or the importance pick changed")
+    need("g.quad[1] = e.stop, g.quad[2] = static_cast<float>(marker_kind(e));" in policy and "const uint kind = ours ? uint(l.quad.z + 0.5) : 0u;" in lamp_shader and
+         "if ((pc.flags & 8) != 0) {" in lamp_shader and "const float kMarkPixels = 5.0;" in lamp_shader and "const float kMarkValue = 4.0;" in lamp_shader and
+         "constexpr float kMarkPixels = 5.0f, kMarkValue = 4.0f;" in show_policy, "the marks: the record's kind and stop, the shader's disc and values are not the policy's")
+    need("(kMarkPixels * pixel_angle * t) * (kMarkPixels * pixel_angle * t)" in lamp_shader and "(kMarkPixels * pixel_angle * t) * (kMarkPixels * pixel_angle * t)" in show_policy, "the mark's test is not the policy's")
+    lamps_cpp = (VK / "vk_rt_lamps.cpp").read_text(encoding="utf-8")
+    need('int marks = env_int("RX_VK_RT_SHOW_MARKS", 0, 0, 1);' in lamps_cpp and 'value("marks")' in lamps_cpp and 'value("list")' in lamps_cpp and "emitters::set_list_every(" in lamps_cpp and
+         "r.marks = t.marks;" in lamps_cpp, "lamps: the marks' and the list's switches are not in the control file")
+    need(sum(1 for l in lamps_cpp.splitlines() if "emitters::" in l) == 1, "lamps: more than one line of ours calls the emitters")
+
     # 6. the status line and the switches are written down
-    need('"vk: rt emitters: frame %llu:' in part and "kLogEvery = 600" in policy and "++S.frames >= rt_emitters::kLogEvery" in part and "kLogNew = 20" in policy and
+    need('"vk: rt emitters: frame %llu:' in part and "kLogEvery = 600" in policy and "++S.frames >= rt_emitters::kLogEvery" in part and "kLogNew = kCap" in policy and
          "S.told_new >= rt_emitters::kLogNew" in part, "emitters: the status line every 600 frames and at most 20 lines of new lights")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     for name in ("RX_VK_RT_EMITTERS", "RX_VK_RT_EMITTER_GAIN", "RX_VK_RT_EMITTER_CUTOFF", "RX_VK_RT_EMITTER_RANGE", "RX_VK_RT_EMITTER_KEEP", "RX_VK_RT_EMITTER_MAX", "RX_VK_RT_BULB_RADIUS",
-                 "RX_VK_RT_PANE_SHARE", "RX_VK_RT_PANES", "RX_VK_RT_SHOW_LAMPS", "vk: rt emitters:"):
+                 "RX_VK_RT_PANE_SHARE", "RX_VK_RT_PANES", "RX_VK_RT_SHOW_LAMPS", "vk: rt emitters:", "RX_VK_RT_EMITTER_LIST", "RX_VK_RT_SHOW_MARKS", "RX_VK_RT_GLOW", "list=<n>", "marks=<0|1>"):
         need("`%s" % name in docs, "docs/ray-tracing.md does not list " + name)
     need("## Lantern lights" in docs or "## Emitter lights" in docs, "docs/ray-tracing.md has no section on the emitter lights")
     print("PASS rt emitters: the rules on worked numbers, the bulb's place without an origin, the two hook lines, the marked records, the Lamps filter and stop, the switches documented")

@@ -42,11 +42,29 @@ inline LampFilter lamp_filter_from(const char* text) {
 }
 /// Whether the filter leaves a lamp out; `emitter`: it is a lantern light (RtLight.origin)
 inline bool lamp_skipped(LampFilter filter, bool emitter) { return (filter == kShowGame && emitter) || (filter == kShowEmitters && !emitter); }
-/// The shader's flags word (rt_show_lamps.comp's pc.flags): bit 0 the fairy is shown, bits 1 and 2 the filter
-inline uint32_t lamp_flags(int fairy, LampFilter filter) { return (fairy == 1 ? 1u : 0u) | static_cast<uint32_t>(filter) << 1; }
-/// A lantern light's ray stops this far (metres) short of the light beyond its radius: the light is inside its housing, which the radius of its glow may
-/// not cover. The lamp shadows' own stop (0.15 m) is the least, for the game's lamps it is all. Chosen here, not the game's
+/// The shader's flags word (rt_show_lamps.comp's pc.flags): bit 0 the fairy is shown, bits 1 and 2 the filter, bit 3 the lights' marks
+inline uint32_t lamp_flags(int fairy, LampFilter filter, bool marks = false) { return (fairy == 1 ? 1u : 0u) | static_cast<uint32_t>(filter) << 1 | (marks ? 8u : 0u); }
+/// The marks (RX_VK_RT_SHOW_MARKS=1, or `marks=1` in the lamp shadows' control file): each light of the list is drawn as a disc of kMarkPixels pixels' radius at its
+/// place, over the picture and whatever stands in front of it (the camera's ray through the pixel passes within that many pixels of the light), in the colour of its
+/// kind: 1 a bulb orange, 2 a pane cyan, 3 a glass magenta, 0 a game lamp white (RtLight.quad.z of ours, rt_emitters_policy.h marker_kind). A mark is kMarkValue bright
+/// (above the gain's scale: the game's exposure follows the picture)
+constexpr float kMarkPixels = 5.0f, kMarkValue = 4.0f;
+inline void mark_colour(uint32_t kind, float out[3]) {
+    static const float c[4][3] = {{1.0f, 1.0f, 1.0f}, {1.0f, 0.45f, 0.0f}, {0.0f, 1.0f, 1.0f}, {1.0f, 0.0f, 1.0f}};
+    for (int i = 0; i < 3; i++) out[i] = c[kind < 4 ? kind : 0][i] * kMarkValue;
+}
+/// Whether the camera's ray through a pixel, of direction `dir` (unit) and `pixel_angle` radians a pixel, hits the mark of a light at `to_light` (the vector from the
+/// camera to it): in front of the camera, and its distance from the ray under kMarkPixels pixels
+inline bool mark_hits(const float to_light[3], const float dir[3], float pixel_angle) {
+    const float t = to_light[0] * dir[0] + to_light[1] * dir[1] + to_light[2] * dir[2];
+    if (!(t > 0.05f)) return false;
+    const float p[3] = {to_light[0] - t * dir[0], to_light[1] - t * dir[1], to_light[2] - t * dir[2]};
+    return p[0] * p[0] + p[1] * p[1] + p[2] * p[2] <= (kMarkPixels * pixel_angle * t) * (kMarkPixels * pixel_angle * t);
+}
+/// A lantern light's ray stops this far (metres) short of the light beyond its radius, or beyond the bounds of the glass or pane it was made from (the light is
+/// inside its housing, which is opaque in the scene, and which the radius of its glow may not cover). The lamp shadows' own stop (0.15 m) is the least, for the game's lamps it is all. Chosen here, not the game's
 constexpr float kEmitterShadowMargin = 0.1f;
-inline float emitter_stop(float stop_x, float radius) { return std::max(stop_x, radius + kEmitterShadowMargin); }
+/// `outside`: a radius round the light that its own geometry fills (RtLight.quad.y of ours: a glass's bounds, a pane's): the ray stays outside it too
+inline float emitter_stop(float stop_x, float radius, float outside = 0.0f) { return std::max(stop_x, std::max(radius, outside) + kEmitterShadowMargin); }
 
 }  // namespace mkwvk::rt_show

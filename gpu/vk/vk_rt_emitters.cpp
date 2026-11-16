@@ -3,10 +3,12 @@
 // lights. Nothing here runs unless RX_VK_RT_EMITTERS (on with the lamp list, RX_VK_RT_LIGHTS) says so: the callers ask wanted(), one load.
 #include "vk_rt_emitters.h"
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
 
+#include "rt_emitters_report.h"
 #include "vk_rt_emit.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -23,7 +25,14 @@ struct State {
     uint64_t last_camera_frame = 0;
     float last_eye[3]{};
     uint32_t told_new = 0, lamped = 0;
+    rt_emitters::ProgramTable table;   // (the programs looked at since the last status line, and what came of their draws)
+    rt_emitters::Rank last_rank;       // (what the last pick for the passes' list did: given, left out, with a game lamp, merged)
+    uint32_t last_slots = 0;
 };
+std::atomic<uint32_t>& list_every() {   // (RX_VK_RT_EMITTER_LIST, or the control file's `list=`: every n-th frame the full list is told; 0 never)
+    static std::atomic<uint32_t> n{rt_emitters::list_every_from(getenv("RX_VK_RT_EMITTER_LIST"))};
+    return n;
+}
 State& st() {
     static State& s = *new State;   // (never destroyed: draws may come while the process leaves)
     return s;
@@ -54,8 +63,14 @@ void tell(State& S, uint64_t frame) {
                       static_cast<double>(b->place[1]), static_cast<double>(b->place[2]), static_cast<double>(b->radius), static_cast<double>(b->range),
                       static_cast<unsigned long long>(b->program));
     logf("%s", line);
+    const rt_emitters::Rank& r = S.last_rank;
+    logf("vk: rt emitters: the passes' list: %u lights given of the %zu held (%u slots; %u left out for want of a slot, %u with a game lamp of their own, %u merged into a bulb or another glass)", r.given,
+         S.list.size(), S.last_slots, r.left_out, r.lamped, r.merged);
+    for (const rt_emitters::ProgramRow& row : S.table.rows()) logf("%s", rt_emitters::format_program(row).c_str());
+    if (S.table.dropped()) logf("vk: rt emitters: %llu draws of programs beyond the table's %zu rows not listed", static_cast<unsigned long long>(S.table.dropped()), rt_emitters::ProgramTable::kRows);
     S.stats = {};
     S.by_program.clear();
+    S.table.clear();
 }
 
 /// A new frame: old lights go (with RX_VK_RT_EMITTER_KEEP), the status line comes (S.mu held)
@@ -77,16 +92,19 @@ void count_program(State& S, uint64_t key) {
 const rt_emitters::Tuning& tuning() {
     static const rt_emitters::Tuning t = rt_emitters::tuning_from(lights_on(), getenv("RX_VK_RT_EMITTERS"), getenv("RX_VK_RT_EMITTER_GAIN"), getenv("RX_VK_RT_EMITTER_CUTOFF"),
                                                                   getenv("RX_VK_RT_EMITTER_RANGE"), getenv("RX_VK_RT_EMITTER_KEEP"), getenv("RX_VK_RT_EMITTER_MAX"),
-                                                                  getenv("RX_VK_RT_BULB_RADIUS"), getenv("RX_VK_RT_PANE_SHARE"), getenv("RX_VK_RT_PANES"));
+                                                                  getenv("RX_VK_RT_BULB_RADIUS"), getenv("RX_VK_RT_PANE_SHARE"), getenv("RX_VK_RT_PANES"), getenv("RX_VK_RT_GLOW"));
     return t;
 }
 
 namespace {
 
-/// A light made (S.mu held): into the list, told when it is one of the first kLogNew new ones
+/// A light made (S.mu held): into the list, counted for its program, told when it is one of the first kLogNew new ones
 void keep_light(State& S, uint64_t frame, const rt_emitters::Emitter& e, const char* what, const char* detail) {
     bool is_new = false;
-    if (const rt_emitters::Verdict r = S.list.note(frame, e, S.stats, &is_new); r != rt_emitters::kTaken) return void(S.stats.verdicts[r]++);
+    const uint64_t merged_before = S.stats.merged;
+    const rt_emitters::Verdict r = S.list.note(frame, e, S.stats, &is_new);
+    S.table.add(e.program, e.kind == rt_emitters::kBulb ? "bulb" : "glow", r, is_new, S.stats.merged != merged_before);
+    if (r != rt_emitters::kTaken) return void(S.stats.verdicts[r]++);
     if (!is_new || S.told_new >= rt_emitters::kLogNew) return;
     S.told_new++;
     logf("vk: rt emitters: new light %u (%s of program %016llx) at %.2f %.2f %.2f: drawn colour %.4g %.4g %.4g, light colour %.4g %.4g %.4g, radius %.3f m, range %.2f m; %s",
@@ -121,17 +139,20 @@ void bulb_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
     rt_emitters::Emitter e;
     const rt_emitters::Verdict verdict = rt_emitters::make_bulb(b, tuning(), v.valid ? v.eye : nullptr, p.key, e);
     if (verdict == rt_emitters::kDim) S.stats.dropped += S.list.drop(e.key) ? 1 : 0;   // (the time of day turned it out)
-    if (verdict != rt_emitters::kTaken) return void(S.stats.verdicts[verdict]++);
+    if (verdict != rt_emitters::kTaken) return S.table.add(p.key, "bulb", verdict), void(S.stats.verdicts[verdict]++);
     char detail[200];
     std::snprintf(detail, sizeof detail, "alpha %.3g (blend src %d dst %d), the block's words 16-18 (not added) %g %g %g", static_cast<double>(b.alpha), b.src, b.dst,
                   static_cast<double>(bounds.origin[0]), static_cast<double>(bounds.origin[1]), static_cast<double>(bounds.origin[2]));
     keep_light(S, frame, e, "a bulb", detail);
 }
 
-/// A lit draw that glows by its own words with nothing per pixel: a pane or a closed glowing object
+/// A lit draw that glows by its own words with nothing per pixel: a pane, or a closed glowing object (a lantern's glass)
 void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const View& v) {
     emit::Lit lit;
-    const emit::LitAnswer answer = emit::lit_of(s, p, lit);
+    const uint32_t accept = tuning().glow;
+    // (#727's glow family first, by its c5 words as emission_note reads them; then the emission analysis' classes)
+    emit::LitAnswer answer = (accept & emit::kGlowFamily) && emit::glow_family_of(s, p, d, lit) ? emit::LitAnswer::kYes : emit::LitAnswer::kNo;
+    if (answer == emit::LitAnswer::kNo && (accept & ~static_cast<uint32_t>(emit::kGlowFamily))) answer = emit::lit_of(s, p, lit, accept & ~static_cast<uint32_t>(emit::kGlowFamily));
     if (answer == emit::LitAnswer::kNo) return;
     State& S = st();
     const uint64_t frame = texture_frame_no();
@@ -139,30 +160,43 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         std::lock_guard lk(S.mu);
         frame_begin(S, frame);
         S.stats.verdicts[rt_emitters::kPending]++;
+        S.table.add(p.key, "glow", rt_emitters::kPending);
         return;
     }
     std::vector<float> world;
     const bool ok = emit::triangles_of(s, d, true, rt_emitters::kPaneTrisMax, world);   // (the lit programs' vertex stages add the block's origin)
     rt_emitters::PaneDraw pd;
     std::memcpy(pd.rgb, lit.rgb, sizeof pd.rgb);
+    pd.textured = lit.assumed_textures > 0;
     pd.surface.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
-    for (size_t i = 0; ok && i + 9 <= world.size(); i += 9) pd.surface.add(&world[i], &world[i + 3], &world[i + 6]);
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    for (size_t i = 0; ok && i + 9 <= world.size(); i += 9) {
+        pd.surface.add(&world[i], &world[i + 3], &world[i + 6]);
+        for (size_t k = 0; k < 9; k++) lo[k % 3] = std::min(lo[k % 3], world[i + k]), hi[k % 3] = std::max(hi[k % 3], world[i + k]);
+    }
     pd.surface.finish();
+    if (ok && !world.empty()) {   // (the box's centre and the farthest vertex from it: the draw's bounds, which a ray to the light must stay outside of)
+        for (int k = 0; k < 3; k++) pd.bound_centre[k] = 0.5f * (lo[k] + hi[k]);
+        for (size_t i = 0; i + 3 <= world.size(); i += 3)
+            pd.bound_radius = std::max(pd.bound_radius, std::sqrt((world[i] - pd.bound_centre[0]) * (world[i] - pd.bound_centre[0]) + (world[i + 1] - pd.bound_centre[1]) * (world[i + 1] - pd.bound_centre[1]) +
+                                                                  (world[i + 2] - pd.bound_centre[2]) * (world[i + 2] - pd.bound_centre[2])));
+    }
     std::lock_guard lk(S.mu);
     frame_begin(S, frame);
     S.stats.pane_draws++;
     count_program(S, p.key);
-    if (!ok) return void(S.stats.verdicts[rt_emitters::kNoPlace]++);
+    if (!ok) return S.table.add(p.key, "glow", rt_emitters::kNoPlace), void(S.stats.verdicts[rt_emitters::kNoPlace]++);
     rt_emitters::Emitter e;
     const rt_emitters::Verdict verdict = rt_emitters::make_pane(pd, tuning(), v.valid ? v.eye : nullptr, p.key, e);
     if (verdict == rt_emitters::kDim) S.stats.dropped += S.list.drop(e.key) ? 1 : 0;   // (the draw words turned it off: by day)
-    if (verdict != rt_emitters::kTaken) return void(S.stats.verdicts[verdict]++);
-    char detail[240];
-    std::snprintf(detail, sizeof detail, "area %.2f m2, %s, normal %.2f %.2f %.2f (|sum|/area %.2f), %u triangles, colour %s", static_cast<double>(e.area), e.flat ? "a pane" : "closed",
-                  static_cast<double>(e.normal[0]), static_cast<double>(e.normal[1]), static_cast<double>(e.normal[2]),
+    if (verdict != rt_emitters::kTaken) return S.table.add(p.key, "glow", verdict), void(S.stats.verdicts[verdict]++);
+    char detail[300];
+    std::snprintf(detail, sizeof detail, "area %.2f m2, bounds radius %.3f m, %s, normal %.2f %.2f %.2f (|sum|/area %.2f), %u triangles, class %s/%s, colour %s", static_cast<double>(e.area),
+                  static_cast<double>(pd.bound_radius), e.kind == rt_emitters::kGlass ? "a glass" : e.flat ? "a pane" : "closed", static_cast<double>(e.normal[0]),
+                  static_cast<double>(e.normal[1]), static_cast<double>(e.normal[2]),
                   static_cast<double>(std::sqrt(pd.surface.sum[0] * pd.surface.sum[0] + pd.surface.sum[1] * pd.surface.sum[1] + pd.surface.sum[2] * pd.surface.sum[2]) / pd.surface.area),
-                  pd.surface.tris, lit.exact ? "exact" : "texture taken as 1");
-    keep_light(S, frame, e, e.flat ? "a pane" : "a glowing object", detail);
+                  pd.surface.tris, lit.cls, lit.dep, lit.exact ? "exact" : "texture taken as 1");
+    keep_light(S, frame, e, e.kind == rt_emitters::kGlass ? "a glass" : e.flat ? "a pane" : "a glowing object", detail);
 }
 
 }  // namespace
@@ -191,14 +225,26 @@ void camera(const float eye[3], uint64_t frame) {
 
 void pick(const float eye[3], uint32_t slots, const std::vector<rt_lights::Lamp>& lamps, std::vector<rt_lights::GpuLight>& out) {
     State& S = st();
-    std::vector<rt_emitters::Emitter> chosen;
+    std::vector<rt_emitters::Row> rows;
+    size_t held = 0;
+    rt_emitters::Rank rank;
     {
         std::lock_guard lk(S.mu);
-        S.list.pick(eye, slots, lamps, chosen, &S.lamped);
+        rank = S.list.rank(eye, slots, lamps, rows);
+        held = S.list.size(), S.lamped = rank.lamped, S.last_rank = rank, S.last_slots = slots;
     }
     out.clear();
-    for (const rt_emitters::Emitter& e : chosen) out.push_back(rt_emitters::gpu_light(e));
+    for (const rt_emitters::Row& r : rows)
+        if (r.fate == rt_emitters::Fate::kGiven) out.push_back(rt_emitters::gpu_light(r.e));
+    const uint64_t frame = texture_frame_no();
+    static std::atomic<uint64_t> told_frame{~0ull};
+    if (!rt_emitters::list_due(list_every().load(), frame) || told_frame.exchange(frame) == frame) return;   // (the passes ask more than once a frame)
+    logf("%s", rt_emitters::format_list_head(frame, held, slots, rank, eye).c_str());
+    uint32_t i = 0;
+    for (const rt_emitters::Row& r : rows) logf("%s", rt_emitters::format_light(i++, r).c_str());
 }
+
+void set_list_every(uint32_t frames) { list_every().store(frames); }
 
 uint32_t held() {
     State& S = st();

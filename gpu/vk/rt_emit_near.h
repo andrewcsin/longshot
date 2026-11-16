@@ -1,0 +1,108 @@
+// What the emission census says of the draws near the camera that it cannot use (vk_rt_emit.cpp, docs/ray-tracing.md, Emission census): the draws of programs the
+// analysis REFUSED (`refused`: why, and the opcode) or judged not to emit (`none`, `literal`, or a program that is not read: `unread`). A run at a lantern then names
+// the program that draws its glass, the glass's place and size, the blend and the textures bound, and why it is no light. The pure part with no Vulkan in it, so that
+// tests/test_rt_emit.py builds and runs it on invented data: the budget (a bounded number of lines a read frame and a program, one for a place), and the line.
+//
+//   vk: rt emit: near frame=<f> prog=<key> verdict=<refused|none|literal|unread> why=<reason> detail=<opcode> dist=<m|-> pos=<x,y,z|-> radius=<m|-> tris=<n> inst=<n>
+//                 blend=<0|1> src=<n> dst=<n> eq=<n> dw=<0|1> tex=<[c<buffer>+<offset> #<texture> <w>x<h>/<levels> n<NVN format>] ...> [sb=...]
+// and, for an instanced draw read from storage blocks (the view-dependent windows, a 272-byte record an instance), one line a few instances:
+//   vk: rt emit: record frame=<f> prog=<key> instance=<i> index=<n> words=<hex, little-endian 32-bit words of the 272 bytes>
+#pragma once
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+
+namespace mkwvk::rt_emit {
+
+constexpr float kNearMetres = 15.0f;          // (a draw within this of the camera is near)
+constexpr uint32_t kNearFrameLines = 160;     // (lines a read frame)
+constexpr uint32_t kNearProgramPlaced = 4;    // (lines a program and read frame for draws with a place)
+constexpr uint32_t kNearProgramUnplaced = 2;  // (and for draws with none: instanced, or not an indexed triangle list)
+constexpr uint32_t kRecordStride = 272;       // (the view-dependent windows' instance record, bytes)
+constexpr uint32_t kRecordInstances = 3;      // (instances whose record is told a draw)
+constexpr uint32_t kRecordLines = 6;          // (record lines a read frame)
+
+/// Which near draws are told in a read frame: a bounded number in all and for each program, and one for a place and geometry
+class NearBudget {
+public:
+    void begin(uint64_t frame) {
+        if (frame == frame_) return;
+        frame_ = frame, lines_ = 0, records_ = 0, per_program_.clear(), seen_.clear(), recorded_.clear();
+    }
+    /// Whether the draw is told: `key` names it (program, geometry, place), `placed` says whether it has a place
+    bool take(uint64_t program, uint64_t key, bool placed) {
+        if (lines_ >= kNearFrameLines) return false;
+        auto& n = per_program_[{program, placed}];
+        if (n >= (placed ? kNearProgramPlaced : kNearProgramUnplaced)) return false;
+        if (!seen_.insert(key).second) return false;
+        n++, lines_++;
+        return true;
+    }
+    /// Whether the records of a program's instanced draw are told (once a program and read frame, kRecordLines programs a frame)
+    bool take_record(uint64_t program) { return records_ < kRecordLines && recorded_.insert(program).second && ++records_; }
+    uint32_t lines() const { return lines_; }
+
+private:
+    struct Hash {
+        size_t operator()(const std::pair<uint64_t, bool>& p) const { return static_cast<size_t>(p.first * 1099511628211ull + (p.second ? 1u : 0u)); }
+    };
+    uint64_t frame_ = ~0ull;
+    uint32_t lines_ = 0, records_ = 0;
+    std::unordered_map<std::pair<uint64_t, bool>, uint32_t, Hash> per_program_;
+    std::unordered_set<uint64_t> seen_, recorded_;
+};
+
+/// Whether a draw at `pos` is near a camera at `eye` (null: the camera is not known, so everything is near)
+inline bool is_near(const float* pos, const float* eye, float metres = kNearMetres) {
+    if (!pos || !eye) return true;
+    const float dx = pos[0] - eye[0], dy = pos[1] - eye[1], dz = pos[2] - eye[2];
+    return dx * dx + dy * dy + dz * dz <= metres * metres;
+}
+
+struct NearLine {
+    uint64_t frame = 0, prog = 0;
+    const char* verdict = "";
+    std::string why = "-";
+    uint32_t detail = 0;
+    bool has_pos = false;
+    float dist = 0, pos[3]{}, radius = 0;
+    uint32_t tris = 0, instances = 1;
+    int blend = 0, src = 0, dst = 0, eq = 0, depth_write = 0;
+    std::string textures = "-", storage;
+};
+
+inline std::string format_near(const NearLine& l) {
+    char head[640];
+    int n = std::snprintf(head, sizeof head, "vk: rt emit: near frame=%llu prog=%016llx verdict=%s why=%s detail=%u", static_cast<unsigned long long>(l.frame),
+                          static_cast<unsigned long long>(l.prog), l.verdict, l.why.c_str(), l.detail);
+    if (l.has_pos)
+        n += std::snprintf(head + n, sizeof head - static_cast<size_t>(n), " dist=%.3g pos=%.4g,%.4g,%.4g radius=%.4g", static_cast<double>(l.dist), static_cast<double>(l.pos[0]),
+                           static_cast<double>(l.pos[1]), static_cast<double>(l.pos[2]), static_cast<double>(l.radius));
+    else
+        n += std::snprintf(head + n, sizeof head - static_cast<size_t>(n), " dist=- pos=- radius=-");
+    std::snprintf(head + n, sizeof head - static_cast<size_t>(n), " tris=%u inst=%u blend=%d src=%d dst=%d eq=%d dw=%d", l.tris, l.instances, l.blend, l.src, l.dst, l.eq, l.depth_write);
+    std::string s = head;
+    s += " tex=" + l.textures;
+    if (!l.storage.empty()) s += " sb=" + l.storage;
+    return s;
+}
+
+inline std::string format_record(uint64_t frame, uint64_t prog, uint32_t instance, uint32_t index, const uint32_t* words, size_t count) {
+    char head[160];
+    std::snprintf(head, sizeof head, "vk: rt emit: record frame=%llu prog=%016llx instance=%u index=%u words=", static_cast<unsigned long long>(frame), static_cast<unsigned long long>(prog),
+                  instance, index);
+    std::string s = head;
+    char w[12];
+    for (size_t i = 0; i < count; i++) {
+        std::snprintf(w, sizeof w, i ? ",%x" : "%x", words[i]);
+        s += w;
+    }
+    return s;
+}
+
+}  // namespace mkwvk::rt_emit

@@ -43,16 +43,26 @@ struct Unlit {
 };
 bool unlit_of(const NvnState& s, const Program& p, Unlit& out);
 
-/// What a lit program's emission with the lights off is for a draw (rt_emit_spirv.h: verdict emits, class solid, dependence solid: draw words, textures at the
+/// What a lit program's emission with the lights off is for a draw (rt_emit_spirv.h: verdict emits; class solid with dependence solid: draw words, textures at the
 /// vertex stage's coordinates and nothing per pixel, so the same from every camera position), folded with the draw's words, the texture channels taken as 1.
-/// kPending: the program has not been read yet (at most 3 programs are read a frame; ask again next frame); kNo: it is not such a program
+/// `accept` says which classes count (RX_VK_RT_GLOW): kGlowSolid the class above, kGlowView also a class `pixel` whose dependence is `view` (a factor of a normal or
+/// a view vector, such as a rim: taken as 1, so an upper bound), kGlowResidue also a class `residue` with dependence `solid` (no word of the material block gates it:
+/// an experiment, it may be baked light). kPending: the program has not been read yet (at most 3 programs are read a frame; ask again next frame); kNo: it is none of them
 struct Lit {
     float rgb[3] = {0, 0, 0};
     bool exact = false;
     uint64_t shape = 0;
+    const char* cls = "", *dep = "";             // (the program's class and dependence, as the census names them)
+    uint32_t assumed_textures = 0, assumed_vertex = 0;   // (texture channels and per-vertex or per-pixel values taken as 1)
 };
+enum GlowClass : unsigned { kGlowSolid = 1, kGlowView = 2, kGlowResidue = 4, kGlowFamily = 8 };
 enum class LitAnswer { kNo, kPending, kYes };
-LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out);
+LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out, unsigned accept = kGlowSolid);
+
+/// A lit draw of the glow family #727's `emission_note` reads (vk_rt_scene.cpp: the colour table `c5[4j+32..34]`, `j = c5[78]`, times `c5[106] * c5[75] / clamp(c5[72], 0.01, 1)^2`, a
+/// falloff of the draw's vertices from the point `c5[56..58]`, and a mask texture `c5[79]`): the colour as it gives it, the mask's mean not in it (`assumed_textures` is 1). The same
+/// decision as `emission_note`'s, so that a glass it gives a glowing material slot gets a light too; the lanterns' glass, the doors' panes. false: not that family, or not glowing
+bool glow_family_of(const NvnState& s, const Program& p, const DrawArgs& d, Lit& out);
 
 /// The draw's triangles in the world (nine floats each): an indexed triangle list with a position of RGB32F or RGBA16F, at most `max_tris` triangles,
 /// the object block's matrix with its origin when `add_origin`. false: the draw is not that, or has more

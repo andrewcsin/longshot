@@ -101,31 +101,44 @@ Use a `.nup` file, or the `romfs` and `exefs` folders. Other game versions are n
 reports whether the build is supported; if it reports another build, compare that message with `e0f3ccfa` above.
 The launcher version (such as `v1.0.0-rc.4`) is separate from the game update and build identifiers.
 
-These are estimates from the [tested configurations catalogue](https://longshot.magicbean.dev/tested-configurations/), not a promise of a particular
-frame rate: the game runs on more than this, and performance depends on the resolution and settings you choose.
+The table separates compatibility requirements from starting guidance. There is **no validated CPU/GPU model
+minimum or hardware tier that guarantees 60 fps**. The [tested configurations catalogue](https://longshot.magicbean.dev/tested-configurations/)
+records individual builds, scenes and settings; it is not a controlled comparison of processors or graphics cards.
 
-| Component | Minimum | Recommended |
-|---|---|---|
-| **Operating system** | **64-bit Windows 10 / 11**, or **64-bit Linux** with glibc 2.35 or newer. | Same. |
-| **Processor** | A 6-core x86-64 CPU, such as an AMD Ryzen 5 2600 or Intel Core i5-8400. AVX2 is not required: a CPU without it builds and runs Longshot, more slowly. | AMD Ryzen 5 5600 or Intel Core i5-12400 or newer. For a steady 60 fps in demanding outdoor areas, a Ryzen 7 5700X3D or Core i5-13600K. |
-| **Graphics card** | **Vulkan 1.3.** NVIDIA GeForce GTX 1060 6 GB or GTX 1650, AMD Radeon RX 5500 XT, or Intel Arc A380. | **Vulkan 1.3 with mesh shaders.** NVIDIA GeForce RTX 3060 or RTX 4060, AMD Radeon RX 6600 XT or RX 6700 XT, or Intel Arc A750. Check the [project status](#project-status) for each maker's known issues. |
-| **Mesh shaders** | Not required: without them, Longshot draws through a slower compute fallback. | **Strongly recommended:** NVIDIA RTX 20 series and newer, AMD RX 6000 series and newer, Intel Arc. |
-| **Video memory (VRAM)** | **4 GB**, with the in-game Minimum (4GB) or Low (6GB) quality preset. | **8 GB or more.** |
-| **System memory (RAM)** | **16 GB.** See the memory guidance below. | **16 GB or more.** |
-| **Storage** | **About 60 GB free while building.** A hard drive works, but builds are much slower. | **An SSD with about 60 GB free.** |
+| Component | Requirements and guidance |
+|---|---|
+| **Operating system** | **64-bit Windows 10 / 11**, or **x86-64 Linux** with glibc 2.35 or newer for the packaged builder. A source build's Linux requirements depend on its build environment. |
+| **Processor** | **x86-64.** Current builds do not require AVX2, including the Linux AppImage builder. The game is built for your CPU; core count alone does not predict performance. |
+| **Graphics card** | **Vulkan 1.3** and the features Longshot uses. Check the [project status](#project-status) and test reports for your GPU, driver and OS; the Vulkan version alone does not establish compatibility or speed. |
+| **Mesh shaders** | Native mesh shaders are **optional** with Longshot's compute fallback, which needs buffer device addresses. Longshot chooses the path automatically; see the driver notes below. |
+| **Video memory (VRAM)** | Start with **Auto (this PC)**. The lowest named preset, **Minimum (4GB)**, targets 4 GB cards; **Low (6GB)** targets 6 GB cards. These are preset targets, not verified universal minimums. **8 GB or more remains recommended**, without a frame-rate guarantee. |
+| **System memory (RAM)** | **16 GB is starting guidance**; the game can need more. Leave room for the OS and other programs. Integrated GPUs share this memory. See the memory notes below. |
+| **Storage** | Plan for **about 60 GB free while building**, preferably on an **SSD**. This is an estimate, not the installed game's size. Extra versions, caches and source files can require more. |
 
-**Below the minimum:** a laptop with Intel UHD graphics and a 4-thread CPU is below both minimums. The game has been
-reported to start on one (Intel UHD, 4 threads, 16 GB, Windows), at about 35 fps on the title and with crashes
-in Intel's driver that [#252](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/252) is meant to fix. See
-[Intel laptops](#intel-laptops) for what to set and what to send.
+**Frame-rate expectations:** busy areas, camera movement and first visits can run more slowly than the title screen
+or a stationary view. Compare reports with the same game build, scene, resolution, quality settings and driver.
+Check frame times and 1% lows as well as average fps, and distinguish rendered fps from a frame-generation counter.
+A faster graphics card does not remove every CPU or synchronization bottleneck.
 
-Memory use depends on the build, driver and scene: recent Linux/NVIDIA runs used roughly
-13–19 GiB for the game alone (see the [tested configurations catalogue](https://longshot.magicbean.dev/tested-configurations/)), so even a 16 GB PC can need
-swap. Leave room for the desktop and other programs.
-Swap can prevent an out-of-memory exit, but it is not extra RAM; heavy swapping can make the whole desktop unresponsive.
+**Older builds:** older Linux AppImages with a bundled renderer required AVX2. That requirement was removed in
+[#574](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/574), included in **v3.0.0-rc.4 and later**.
+Use a current builder if an older one refuses a CPU without AVX2.
 
-**Drivers:** use an up-to-date graphics driver with Vulkan 1.3. On Linux, use Mesa or NVIDIA's driver. Linux examples
-include Ubuntu 22.04, Debian 12, Fedora, Arch and SteamOS.
+**Integrated graphics:** some Intel UHD laptops have started the game, but a title-screen result does not establish
+playable performance. The Intel driver work in [#252](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/252)
+has merged; this does not certify every Intel GPU or driver. See [Intel laptops](#intel-laptops) for troubleshooting.
+
+**Memory:** recorded runs can exceed 16 GB, and demand changes with the build, driver, scene and time spent playing.
+The earlier Linux/NVIDIA measurements behind the memory guidance in
+[#54](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/54) are historical observations, not a current 13–19 GiB
+limit. See the [tested configurations catalogue](https://longshot.magicbean.dev/tested-configurations/) for the build
+and measurement behind each report. Keep Windows' page file or Linux swap available; paging can prevent an
+out-of-memory exit, but heavy paging can make the desktop unresponsive. No fixed swap size guarantees enough memory.
+
+**Drivers:** use an up-to-date graphics driver with Vulkan 1.3 and the needed features. On Linux, use Mesa or NVIDIA's
+driver. Ubuntu 22.04 and Debian 12 meet the packaged builder's glibc floor; other distributions must meet it too.
+Longshot uses the compute fallback by default on AMD Linux; some AMD GPUs on Windows use it for task + mesh draws
+even when native mesh shaders are supported. Driver-specific workarounds and known issues still apply.
 
 **Download:** an internet connection is required. The launcher installs the builder, which brings its own compiler and tools;
 there is nothing else to install.
@@ -317,7 +330,7 @@ line with the video memory in use against what the driver allows, and DLSS's det
 | The game opens and closes, or the log says "device lost" | Update your graphics driver. AMD cards have known crashes ([#708](https://github.com/NotRexed/Hookshot/issues/708), [#614](https://github.com/NotRexed/Hookshot/issues/614)). |
 | Windows, Intel: the game closes in the first scene, and the log names `igvk64.dll` | Set the Debug tab's **Intel shader compiles** row to **One at a time** (it is what **Auto**, the default, means on every Intel GPU but the Arc B-series) and update the graphics driver. See [Intel laptops](#intel-laptops). |
 | The build said "the GPU driver stopped responding", or the log says `the shaders' preparation was skipped at the build` | The game then builds every shader when it is first drawn, and stutters or leaves things out for a long time. Delete `longshot_prepare_skipped` from the game folder's `cache` folder so that the next start prepares them, or build again with **Prepare shaders now** ticked. |
-| Linux: the game doesn't start, or the picture is broken | The game needs a Vulkan 1.3 driver, ideally with mesh shaders: `vulkaninfo \| grep mesh` should list `VK_EXT_mesh_shader`. Update Mesa or the NVIDIA driver. |
+| Linux: the game doesn't start, or the picture is broken | Check the [requirements](#what-you-need) and update Mesa or the NVIDIA driver. Vulkan 1.3 is required; native mesh shaders are optional with the compute fallback. Read `longshot_log.txt` for the actual device or driver error. |
 | Linux: low-memory warning, or the whole desktop becomes unresponsive while loading | Close other programs and check `free -h`: the `Mem` and `Swap` rows are separate. Below 10 GiB of physical RAM the game warns even with plenty of swap; absence of that warning does not mean a run will fit. Do not keep retrying a load that locks up the PC. After restarting, keep the failed session's log before launching again, and check `journalctl -k -b -1` for an out-of-memory kill or a GPU reset (if the previous boot's journal was saved). |
 | **Graphics** | |
 | Parts of the picture are missing, or a message says your card has no mesh shader support | The card or its driver has no mesh shaders, so Longshot draws through its compute fallback, which leaves some draws out. Update the driver; a card with mesh shaders draws everything ([#640](https://github.com/NotRexed/Hookshot/issues/640)). |

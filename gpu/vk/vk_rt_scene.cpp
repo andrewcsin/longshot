@@ -3041,17 +3041,6 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     };
     if (d.mesh && static_map && !p.fallback) S.static_mesh++;   // (counted once: the capture's own pass is the fallback's)
     if (d.mesh) {
-        // (RX_VK_RT_MESH_TEST: what that program's draws are, said forty times)
-        static const uint64_t test_key = getenv("RX_VK_RT_MESH_TEST") ? strtoull(getenv("RX_VK_RT_MESH_TEST"), nullptr, 16) : 0;
-        static std::atomic<int> told{0};
-        if (test_key && p.key == test_key && told++ < 40)
-            logf("vk: rt scene: mesh test %016llx: frame %llu, %ux%u colour %d depth %d, the scene's depth %d, built %d late %d solid %d "
-                 "material only %d cascade %d blended %d depth write %d test %d, fallback %d, ubo[0][0] %#llx ubo[7][0] %#llx ubo[6][0] %#llx, the "
-                 "scene's camera block %#llx, instances %d count %d",
-                 (unsigned long long)p.key, (unsigned long long)frame, at.width, at.height, (int)at.color_format[0], (int)at.depth_format,
-                 at.depth == S.depth, built, late, solid, material_only, cascade, blended, (int)s.ds.dw, (int)s.ds.dt, (int)p.fallback,
-                 (unsigned long long)s.ubo[0][0].addr, (unsigned long long)s.ubo[7][0].addr, (unsigned long long)s.ubo[6][0].addr,
-                 (unsigned long long)S.cam_block, d.instances, d.count);
         // (through the compute fallback its records can be read once it is recorded: scene_after_draw)
         static const bool meshes = env_int("RX_VK_RT_MESH", 1) != 0;
         // (and by the scene's own camera: the block its pre-pass's first draw had)
@@ -4133,9 +4122,6 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         S.ground_jobs.erase(S.ground_jobs.begin(), S.ground_jobs.begin() + n);
         descriptors_disturbed();
     }
-    // (RX_VK_RT_MESH_TEST=<program key, hex>:<mask>, a test: that mesh program's instances under a mask of their own)
-    static const uint64_t mesh_test_key = getenv("RX_VK_RT_MESH_TEST") ? strtoull(getenv("RX_VK_RT_MESH_TEST"), nullptr, 16) : 0;
-    static const int mesh_test_mask = getenv("RX_VK_RT_MESH_TEST") && strchr(getenv("RX_VK_RT_MESH_TEST"), ':') ? (int)strtol(strchr(getenv("RX_VK_RT_MESH_TEST"), ':') + 1, nullptr, 0) : 0x80;
     // (the static shadow map's mesh draws: built once their count is read back, then kept like a draw of a frame before)
     std::vector<MeshDraw> pooled;
     if (!S.static_mesh_keys.empty()) invalidate_mapped(S.mesh_counts_memory, kMeshSlots * kMeshSlotWords * 4);
@@ -4271,7 +4257,6 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             in.accelerationStructureReference = b.address;
             instances.push_back(in);
             hit::tally(in.mask, e.alpha, e.alpha_why);
-            if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
             if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
             S.st_foliage++;
             continue;
@@ -4386,7 +4371,6 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         in.accelerationStructureReference = b.address;
         instances.push_back(in);
         hit::tally(in.mask, e.alpha, e.alpha_why);
-        if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
         if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
         S.st_foliage++;
     }

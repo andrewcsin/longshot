@@ -691,8 +691,9 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   each of the graph's frames as the parts its time went to, stacked, with their values under the graph; the values add up
   to the frame time: the game's own code (Game), the renderer's part on the game's thread (Renderer: handing
   over the frame's work, or all of its recording with Threaded rendering off), then the waits under
-  Waiting on: for work the render thread had not recorded yet (Render thread), for the GPU to finish work the game waits
-  on (GPU fence) and for the GPU at the present (GPU present), and last the frame's turn (Pacing: the frame rate cap,
+  Waiting on: with Threaded rendering, for the game's main thread to finish writing the frame (Game's main thread), for
+  the render thread (Render thread: work it had not recorded yet, or the frame before it had not replayed), for the GPU to
+  finish work the game waits on (GPU fence) and for the GPU at the present (GPU present), and last the frame's turn (Pacing: the frame rate cap,
   vsync, Reflex). The colours keep one meaning: blue the game's work, red the GPU, purple the render thread, grey pacing
   and idle. With Threaded rendering on, a second lane under the graph shows the render thread's own frame in parallel,
   on the same scale: recording, waiting for the parallel replay's workers and for a GPU slot, and idle. Then the GPU's

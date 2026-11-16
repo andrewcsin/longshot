@@ -78,7 +78,8 @@ struct MeshBake {
 /// seen: the bottom level of such a draw lives longer than the arena the capture is written to. key: the draw's, as the scene keeps its
 /// bottom level. Level 0: none (no room), the draw's cards stay whole
 Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t frame, Why* why = nullptr);
-
+/// The subdivision level a mesh draw's cards are baked at: RX_VK_RT_ALPHA_MESH_LEVEL (3 to 5, default 5; a card's texture holds many leaves)
+uint32_t mesh_level();
 
 /// The ALPHA builds of the shaders (shaders/rt_alpha_build.sh), by the device's position fetch and whether the reflections' debug pictures are
 /// asked for: the SPIR-V of rt_refl_lookup.frag to be linked into the game's lit modules, and its words' count

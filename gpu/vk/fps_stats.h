@@ -112,19 +112,6 @@ inline void split(Frame& f, double ms, double render, double gpu_wait, double pa
     f.part[kGame] = (float)game;
 }
 
-/// What holds the frame, from its parts' means: the largest of the game (its own time and its wait for its main thread), the
-/// renderer (its part and the waits for the render thread), the GPU (the fence and present waits) and the frame rate cap
-/// (pacing). -1 with no parts measured
-enum Limit { kLimGame, kLimRender, kLimGpu, kLimCap, kLimits };
-inline int limited_by(const double (&part)[kParts]) {
-    const double v[kLimits] = {part[kGame] + part[kWaitMain], part[kRender] + part[kWaitRender], part[kWaitGpu] + part[kGpuWait],
-                               part[kPace]};
-    int best = -1;
-    for (int k = 0; k < kLimits; k++)
-        if (v[k] > 0 && (best < 0 || v[k] > v[best])) best = k;
-    return best;
-}
-
 /// The last N frames (N a power of two): back(0) the newest
 template <int N>
 struct Ring {

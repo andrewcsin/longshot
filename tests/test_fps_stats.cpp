@@ -64,18 +64,6 @@ int main() {
     CHECK("a negative part is none", near(f.part[fs::kRender], 0) && near(f.part[fs::kGame], 8.0));
     fs::split(f, 20.0, 1.0, 0, 0, 0, 0, 0, 0, 12.0);   // (the present's wait for the main thread: its own part, not the renderer's)
     CHECK("the main thread's wait", near(f.part[fs::kWaitMain], 12.0) && near(f.part[fs::kRender], 1.0) && near(f.part[fs::kGame], 7.0));
-    {   // (what holds the frame: the largest group of parts)
-        double p[fs::kParts] = {};
-        CHECK("limited by: nothing measured", fs::limited_by(p) == -1);
-        p[fs::kGame] = 4, p[fs::kWaitMain] = 5, p[fs::kWaitGpu] = 7, p[fs::kGpuWait] = 3;   // (9 against 10)
-        CHECK("limited by: the GPU's waits together", fs::limited_by(p) == fs::kLimGpu);
-        p[fs::kWaitMain] = 7;   // (11 against 10)
-        CHECK("limited by: the game with its main thread", fs::limited_by(p) == fs::kLimGame);
-        p[fs::kRender] = 3, p[fs::kWaitRender] = 9;   // (12)
-        CHECK("limited by: the render thread", fs::limited_by(p) == fs::kLimRender);
-        p[fs::kPace] = 20;
-        CHECK("limited by: the frame rate cap", fs::limited_by(p) == fs::kLimCap);
-    }
 
     // the ring: the newest first, the oldest dropped past its size
     static fs::Ring<8> r8;

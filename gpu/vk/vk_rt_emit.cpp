@@ -21,6 +21,7 @@
 #include "rt_emit_eval.h"
 #include "rt_emit_near.h"
 #include "rt_emit_islands.h"
+#include "rt_emit_records.h"
 #include "rt_emitters_policy.h"
 #include "rt_emit_spirv.h"
 #include "vk_internal.h"
@@ -59,6 +60,7 @@ struct State {
     rt_emit::NearBudget nearby;   // (the draws near the camera that the analysis refused or judged dark, told in a read frame)
     uint64_t read_frame = ~0ull;   // (the frame lit_of's reads are counted for)
     uint32_t read_now = 0;
+    std::unordered_map<uint64_t, std::unique_ptr<rt_emit_records::Vertex>> vertices;   // (programs' vertex stages that read two or more storage blocks, by program; null: not read)
 };
 State& st() {
     static State s;
@@ -181,33 +183,103 @@ std::string storage_text(const std::vector<StorageBlock>& blocks) {
     return out;
 }
 
-/// An instanced draw whose vertex stage reads storage blocks (the view-dependent windows: an index a instance in one block, a 272-byte record in another): the first
-/// instances' index and record, as hex words, so that a later reading can decode their place. The blocks are told by their sizes: the record block's is a multiple of
-/// the record's size, the index block's is 4 bytes an instance
-void records_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame) {
-    const Stage* vs = nullptr;
+const Stage* vertex_stage(const Program& p) {
     for (const Stage& st : p.stages)
-        if (st.nvn_stage == 0) vs = &st;
-    if (!vs || d.instances <= 1) return;
-    const std::vector<StorageBlock> blocks = storage_of(s, *vs);
-    int index_block = -1, record_block = -1;
-    for (size_t i = 0; i < blocks.size(); i++) {
-        if (blocks[i].size >= rt_emit::kRecordStride && blocks[i].size % rt_emit::kRecordStride == 0 && record_block < 0) record_block = static_cast<int>(i);
-        else if (blocks[i].size >= 4 && blocks[i].size >= 4ull * static_cast<uint64_t>(d.base_instance + d.instances) && index_block < 0) index_block = static_cast<int>(i);
+        if (st.nvn_stage == 0) return &st;
+    return nullptr;
+}
+
+/// A program's vertex stage read for the records it takes from storage blocks (rt_emit_records.h; S.mu held), once: only a stage with two or more storage blocks is (an instance table
+/// and the records it picks, and whatever else); null: it has too few, or its code was not found
+const rt_emit_records::Vertex* vertex_of(State& S, const Program& p) {
+    const Stage* vs = vertex_stage(p);
+    if (!vs || vs->info.storage_buffers_descriptors.size() < 2) return nullptr;
+    auto it = S.vertices.find(p.key);
+    if (it == S.vertices.end()) {
+        if (S.vertices.size() >= kProgramsMax) return nullptr;
+        std::vector<uint32_t> code;
+        it = S.vertices.emplace(p.key, read_code(*vs, code) ? std::make_unique<rt_emit_records::Vertex>(std::move(code)) : nullptr).first;
     }
-    if (record_block < 0 || index_block < 0 || !S.nearby.take_record(p.key)) return;
-    for (uint32_t k = 0; k < rt_emit::kRecordInstances; k++) {
-        const uint64_t at = static_cast<uint64_t>(d.base_instance + static_cast<int>(k)) * 4;
-        uint32_t index = 0;
-        if (at + 4 > blocks[static_cast<size_t>(index_block)].size || !memory_read_as_submitted(blocks[static_cast<size_t>(index_block)].addr + at, &index, 4)) break;
-        const uint64_t rec = static_cast<uint64_t>(index) * rt_emit::kRecordStride;
-        uint32_t words[rt_emit::kRecordStride / 4];
-        if (rec + rt_emit::kRecordStride > blocks[static_cast<size_t>(record_block)].size || !memory_read_as_submitted(blocks[static_cast<size_t>(record_block)].addr + rec, words, sizeof words)) {
-            logf("vk: rt emit: record frame=%llu prog=%016llx instance=%u index=%u words=- (outside the record block)", static_cast<unsigned long long>(frame),
-                 static_cast<unsigned long long>(p.key), k, index);
+    return it->second.get();
+}
+
+/// The words a vertex stage reads, as the draw has them bound: the constant blocks as the stage's bank has them, a storage block's bytes from the address its descriptor gives
+rt_emit_records::Env stage_env(const NvnState& s, const Stage& vs) {
+    rt_emit_records::Env env;
+    env.cbuf = [&s, &vs](uint32_t block, uint32_t word, uint32_t* bits) {
+        if (block >= 3 && (block >= vs.info.constant_buffer_used_sizes.size() || !(vs.info.constant_buffer_mask & (1u << block)) || (word + 1) * 4 > vs.info.constant_buffer_used_sizes[block]))
+            return false;
+        *bits = stage_cbuf_word(s, vs, block, word * 4);
+        return true;
+    };
+    env.storage = [&s, &vs](uint32_t ssbo, uint64_t byte, uint32_t width, uint8_t, uint32_t* out) {
+        if (ssbo >= vs.info.storage_buffers_descriptors.size()) return false;
+        const auto& d = vs.info.storage_buffers_descriptors[ssbo];
+        const uint64_t addr = stage_cbuf_word(s, vs, d.cbuf_index, d.cbuf_offset) | static_cast<uint64_t>(stage_cbuf_word(s, vs, d.cbuf_index, d.cbuf_offset + 4)) << 32;
+        const uint64_t size = stage_cbuf_word(s, vs, d.cbuf_index, d.cbuf_offset + 8);
+        if (!addr || (size && byte + width > size + (addr & 15))) return false;
+        return memory_read_as_submitted((addr & ~15ull) + byte, out, width);
+    };
+    return env;
+}
+
+/// An instanced draw whose vertex stage reads records from storage blocks (a particle system's: an instance table picks each instance's record): the layout the stage's own reads give
+/// (rt_emit_records.h), then for up to kRecordInstances instances spread over the draw the record's bytes, its fields decoded as the stage reads them, and where the instance is
+void records_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame) {
+    const Stage* vs = vertex_stage(p);
+    const rt_emit_records::Vertex* v = vs ? vertex_of(S, p) : nullptr;
+    if (!v || !v->map().ok || d.instances < 1 || !S.nearby.take_record(p.key)) return;
+    const rt_emit_records::Map& m = v->map();
+    const uint32_t instances = static_cast<uint32_t>(d.instances), base = static_cast<uint32_t>(d.base_instance);
+    logf("%s", rt_emit::format_records_head(frame, p.key, instances, base, m.particle(), rt_emit_records::describe(m)).c_str());
+    const rt_emit_records::Env env = stage_env(s, *vs);
+    const uint32_t count = std::min(instances, rt_emit::kRecordInstances);
+    for (uint32_t k = 0; k < count; k++) {
+        const uint32_t instance = rt_emit::record_instance(k, count, instances);
+        rt_emit_records::Trace t;
+        const rt_emit_records::Access* table = nullptr;
+        if (v->run(env, instance, base, t))
+            for (const auto& a : t.accesses)
+                if (a.tags == rt_emit_records::kInstance && a.known && !table) table = &a;
+        if (!table) {
+            logf("vk: rt emit: record frame=%llu prog=%016llx instance=%u index=- (the instance table could not be read)", static_cast<unsigned long long>(frame),
+                 static_cast<unsigned long long>(p.key), instance);
             continue;
         }
-        logf("%s", rt_emit::format_record(frame, p.key, k, index, words, rt_emit::kRecordStride / 4).c_str());
+        const uint32_t index = table->value[0];
+        uint8_t rec[rt_emit::kRecordBytesMax];
+        const uint32_t bytes = std::min(m.record_stride, rt_emit::kRecordBytesMax);
+        const auto& rd = vs->info.storage_buffers_descriptors[m.record_ssbo];
+        const uint64_t addr = stage_cbuf_word(s, *vs, rd.cbuf_index, rd.cbuf_offset) | static_cast<uint64_t>(stage_cbuf_word(s, *vs, rd.cbuf_index, rd.cbuf_offset + 4)) << 32;
+        const uint64_t size = stage_cbuf_word(s, *vs, rd.cbuf_index, rd.cbuf_offset + 8), at = static_cast<uint64_t>(index) * m.record_stride;
+        if ((size && at + bytes > size) || !memory_read_as_submitted(addr + at, rec, bytes)) {
+            logf("vk: rt emit: record frame=%llu prog=%016llx instance=%u index=%u words=- (outside the record block)", static_cast<unsigned long long>(frame),
+                 static_cast<unsigned long long>(p.key), instance, index);
+            continue;
+        }
+        std::string text;
+        char b[160];
+        for (const auto& f : m.fields) {
+            float x[4]{};
+            std::memcpy(x, rec + f.off, std::min<size_t>(f.width, bytes > f.off ? bytes - f.off : 0));
+            if (f.width == 16) std::snprintf(b, sizeof b, "%s+%u=(%.6g,%.6g,%.6g,%.6g)", text.empty() ? "" : " ", f.off, static_cast<double>(x[0]), static_cast<double>(x[1]), static_cast<double>(x[2]), static_cast<double>(x[3]));
+            else std::snprintf(b, sizeof b, "%s+%u=%.8g", text.empty() ? "" : " ", f.off, static_cast<double>(x[0]));
+            text += b;
+        }
+        for (const auto& a : t.accesses)
+            if (a.known && a.tags == 0) {
+                float x;
+                std::memcpy(&x, &a.value[0], 4);
+                std::snprintf(b, sizeof b, " all:ssbo%u+%llu=%.8g", a.ssbo, static_cast<unsigned long long>(a.byte), static_cast<double>(x));
+                text += b;
+            }
+        float place[3];
+        std::string how;
+        if (rt_emit_records::place_of(m, env, rec, bytes, place, &how))
+            text += " place=" + std::to_string(place[0]) + "," + std::to_string(place[1]) + "," + std::to_string(place[2]) + " (" + how + ")";
+        uint32_t words[rt_emit::kRecordBytesMax / 4];
+        std::memcpy(words, rec, bytes);
+        logf("%s", rt_emit::format_record(frame, p.key, instance, index, words, bytes / 4, text).c_str());
     }
 }
 
@@ -261,7 +333,7 @@ void probe_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d
 }
 
 /// A draw of a program the analysis refused, judged dark or did not read, told when it is within kNearMetres of the camera (S.mu held)
-void near_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, const Stage& fs, const Program_& pg, int verdict, uint64_t frame) {
+void near_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, const Stage& fs, const Program_& pg, int verdict, bool particle, uint64_t frame) {
     S.nearby.begin(frame);
     const View& v = view();
     const Bounds b = bounds_of(s, d, true);
@@ -293,6 +365,7 @@ void near_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d,
     l.textures = textures_text(s, fs);
     std::snprintf(text, sizeof text, "c5=%u cmask=%x", fs.info.constant_buffer_used_sizes[5], fs.info.constant_buffer_mask);
     l.storage = text;
+    l.particle = particle;
     for (const Stage& st : p.stages)
         if (st.nvn_stage == 0 && !st.info.storage_buffers_descriptors.empty()) l.storage += " vs=" + storage_text(storage_of(s, st));
     logf("%s", rt_emit::format_near(l).c_str());
@@ -611,6 +684,8 @@ void program(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) 
     State& S = st();
     std::lock_guard lk(S.mu);
     for (size_t k = 0; k < p.stages.size(); k++) {
+        if (p.stages[k].nvn_stage == 0 && p.stages[k].info.storage_buffers_descriptors.size() >= 2 && S.vertices.size() < kProgramsMax && !S.vertices.count(p.key))
+            S.vertices[p.key] = std::make_unique<rt_emit_records::Vertex>(spirv[k]);
         if (p.stages[k].nvn_stage != 1 || S.programs.size() >= kProgramsMax) continue;
         auto pg = std::make_unique<Program_>();
         analyse(*pg, spirv[k]);
@@ -641,12 +716,14 @@ void draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTarg
     }
     const Program_& pg = *it->second;
     const int verdict = pg.read ? static_cast<int>(pg.e.verdict) : kUnread;
-    if (S.programs_told.insert(p.key).second) S.report.programs++, S.report.verdicts[verdict]++;
+    const rt_emit_records::Vertex* vertex = d.mesh ? nullptr : vertex_of(S, p);
+    const bool particle = vertex && vertex->map().particle();
+    if (S.programs_told.insert(p.key).second) S.report.programs++, S.report.verdicts[verdict]++, S.report.particles += particle ? 1u : 0u;
     const bool emits = pg.read && pg.e.verdict == re::Verdict::kEmits, unlit = pg.read && pg.e.verdict == re::Verdict::kUnlit;
     S.nearby.begin(frame);
     probe_note(S, s, p, d, pg, verdict, frame);
-    if (d.instances > 1 && (s.color.blend_en & 1) && !d.mesh) records_note(S, s, p, d, frame);   // (instanced from storage blocks: the first records, for a later decoding)
-    if (!emits && !unlit) return near_note(S, s, p, d, *fs, pg, verdict, frame);
+    if (vertex && vertex->map().ok) records_note(S, s, p, d, frame);   // (instances picked from records in storage blocks: the layout from the stage's own reads, and some records)
+    if (!emits && !unlit) return near_note(S, s, p, d, *fs, pg, verdict, particle, frame);
     const re::Folded f = fold_for(s, *fs, pg.e);
     const float top = std::max({f.v[0], f.v[1], f.v[2]});
     const bool blended = (s.color.blend_en & 1) != 0, hdr = top > 1.0f;
@@ -658,7 +735,7 @@ void draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTarg
     l.gate = gate_text(pg.e), l.exact = f.exact;
     for (int c = 0; c < 3; c++) l.col[c] = f.v[c];
     l.assumed[0] = f.assumed_textures, l.assumed[1] = f.assumed_vertex, l.assumed[2] = f.assumed_pixel;
-    l.tris = static_cast<uint32_t>(d.count / 3), l.instances = static_cast<uint32_t>(d.instances);
+    l.tris = static_cast<uint32_t>(d.count / 3), l.instances = static_cast<uint32_t>(d.instances), l.particle = particle;
     if (b.ok) {
         place(b, b.centre, l.pos);
         l.has_pos = true, l.radius = b.radius * scale_of(b);

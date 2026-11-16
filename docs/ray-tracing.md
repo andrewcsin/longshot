@@ -968,10 +968,16 @@ colour is 0; `literal`) or did not read (`unread`: its code is not in the progra
 none, 160 a read frame: `vk: rt emit: near frame=<f> prog=<key> verdict=<refused|none|literal|unread> why=<text> detail=<opcode> dist=<m> pos=<x>,<y>,<z> radius=<r> tris=<n>
 inst=<n> blend=<0|1> src=<n> dst=<n> eq=<n> dw=<depth write> tex=[c<buffer>+<offset> @<storage address> <w>x<h>/<levels> n<NVN format>] ... sb=c5=<bytes> cmask=<mask> [vs=<storage
 blocks>]`. One run at a lantern then names the program that draws its glass, where and how large the draw is, how it is blended and which textures it samples, and why it is no
-light; the `why` of a `none` carries the analysis' own counts (lit, loops, accumulators, ids it knew to be 0). A *blended instanced* draw whose vertex stage reads two storage
-blocks (the view-dependent windows, `edd50455bcaa915d` and `396ca2ff2f50755f`: an index an instance in one, a 272-byte record in the other) also tells the first three instances' record,
-as hex words: `vk: rt emit: record frame=<f> prog=<key> instance=<i> index=<n> words=<hex>,...` (6 programs a read frame), so that their place can be decoded later. The reading
-of the draw is the census' own (it makes no image for a texture: the registration's storage address names it). `rt_emit_near.h`, `tests/test_rt_emit.py`.
+light; the `why` of a `none` carries the analysis' own counts (lit, loops, accumulators, ids it knew to be 0). A draw whose vertex stage reads two or more storage blocks and takes an
+instance's record from one of them by a table in another (the particle systems' draws: `edd50455bcaa915d`, `396ca2ff2f50755f`, the Market's mist) tells **the program's layout and some of
+its records**, found from the vertex stage's own SPIR-V (`rt_emit_records.h`, not from the blocks' sizes): the stage's address arithmetic is run for an instance 0 and 1 and a table value of 0
+and 1, and the addresses differ by the table's and the record's strides alone, so the layout is the stage's: `vk: rt emit: records frame=<f> prog=<key> instances=<n> first=<i> particle=<0|1>
+map: table ssbo2 (16 B an instance, from +0) -> records ssbo1 (272 B), reads +128/16 +208/16 +224/16 +252/4 +264/4; the same for all: ssbo0+112/4; matrix c14`, then for up to 8 instances
+spread over the draw (8 programs a read frame): `vk: rt emit: record frame=<f> prog=<key> instance=<i> index=<record number> +128=(x,y,z,w) ... +252=<float> all:ssbo0+112=<the clock>
+place=<x,y,z> (<how>) words=<the whole record as hex>`. The same arithmetic with the real blocks gives each instance's table word and so its record; `place` is the record's position through
+the draw's matrix (`c14` columns and translation) or, for the layout with a rotation in the record, through the record's three rows plus the translation, as the stage does it for those programs. A
+program whose vertex stage has records and a clock is a particle system's (`particle=1`: on its lines, on its `near` line, and `particles=<n>` in the summary). The reading of the draw is the census' own
+(it makes no image for a texture: the registration's storage address names it). `rt_emit_near.h`, `rt_emit_records.h`, `tests/test_rt_emit.py`, `tests/test_rt_emit_records.py`.
 
 `python work/rt/research/emission-census/areas.py <run folders or logs>` makes a table of those lines, a row an area. The census of the whole program cache and the proposal for one
 general emitter list are in `work/rt/research/emission-analysis.md` (research, not in the repository).

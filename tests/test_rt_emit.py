@@ -73,7 +73,7 @@ def main():
     for need_text in ("S.nearby.begin(frame);", "rt_emit::is_near(l.pos, v.valid ? v.eye : nullptr)", "S.nearby.take(p.key, key, b.ok)", "rt_emit::format_near(l)", "re::rr::reason_text(pg.e.why)"):
         if need_text not in near:
             raise SystemExit("vk_rt_emit.cpp: near_note lost " + need_text)
-    if "return near_note(S, s, p, d, *fs, pg, verdict, frame);" not in draw or "records_note(S, s, p, d, frame);" not in draw:
+    if "return near_note(S, s, p, d, *fs, pg, verdict, particle, frame);" not in draw or "records_note(S, s, p, d, frame);" not in draw:
         raise SystemExit("vk_rt_emit.cpp: draw() does not tell the near draws it cannot use or the instance records")
     if "\"vk: rt emit: near" not in (VK / "rt_emit_near.h").read_text(encoding="utf-8") or "kNearMetres = 15.0f" not in (VK / "rt_emit_near.h").read_text(encoding="utf-8"):
         raise SystemExit("rt_emit_near.h: the near line or its 15 m")

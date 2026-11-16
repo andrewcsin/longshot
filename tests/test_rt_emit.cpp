@@ -34,6 +34,7 @@ int main() {
     const std::string uline = re::format_line(u);
     CHECK("no place, no point", has(uline, "pos=- radius=-") && has(uline, "point=-"));
     CHECK("an unlit line has its blend state and whether it exceeds 1", has(uline, "kind=unlit") && has(uline, "blend=1 src=5 dst=6 eq=0 hdr=1 target=122"));
+    CHECK("a line says particle only when it is one", !has(uline, "particle=") && (u.particle = true, has(re::format_line(u), "target=122 particle=1")));
     // (parsable: every word after the prefix is key=value)
     std::string rest = line.substr(std::string("vk: rt emit: ").size());
     size_t at = 0;
@@ -84,7 +85,7 @@ int main() {
         CHECK("the same frame keeps its budget", b.lines() == re::kNearFrameLines);
         b.begin(120);
         CHECK("a new read frame starts again", b.lines() == 0 && b.take(0xaa, 100, true));
-        CHECK("records: once a program, 6 programs a frame", b.take_record(1) && !b.take_record(1) && b.take_record(2) && b.take_record(3) && b.take_record(4) && b.take_record(5) && b.take_record(6) && !b.take_record(7));
+        CHECK("records: once a program, 8 programs a frame", b.take_record(1) && !b.take_record(1) && b.take_record(2) && b.take_record(3) && b.take_record(4) && b.take_record(5) && b.take_record(6) && b.take_record(7) && b.take_record(8) && !b.take_record(9));
         // the picture points and what lies under them
         const auto pts = re::probes_from("960,540;1000,500;x,3;7,8");
         CHECK("points parsed up to the first bad one", pts.size() == 2 && pts[0].first == 960 && pts[0].second == 540 && pts[1].first == 1000 && pts[1].second == 500);
@@ -106,6 +107,7 @@ int main() {
                              has(text, "blend=1 src=5 dst=6 eq=1 dw=0 tex=[c2+0x20 @1234 128x128/8 n40] sb=c5=424 cmask=3c"));
         n.has_pos = false;
         CHECK("with no place", has(re::format_near(n), "dist=- pos=- radius=-"));
+        CHECK("a particle system's draw says so", !has(re::format_near(n), "particle=1") && (n.particle = true, has(re::format_near(n), "sb=c5=424 cmask=3c particle=1")));
         const uint32_t words[4] = {0x3f800000u, 0, 0xdeadbeefu, 7};
         CHECK("a record line", re::format_record(6000, 0xedd50455bcaa915dull, 2, 31, words, 4) == "vk: rt emit: record frame=6000 prog=edd50455bcaa915d instance=2 index=31 words=3f800000,0,deadbeef,7");
     }

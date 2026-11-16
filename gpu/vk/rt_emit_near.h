@@ -5,8 +5,10 @@
 //
 //   vk: rt emit: near frame=<f> prog=<key> verdict=<refused|none|literal|unread> why=<reason> detail=<opcode> dist=<m|-> pos=<x,y,z|-> radius=<m|-> tris=<n> inst=<n>
 //                 blend=<0|1> src=<n> dst=<n> eq=<n> dw=<0|1> tex=<[c<buffer>+<offset> #<texture> <w>x<h>/<levels> n<NVN format>] ...> [sb=...]
-// and, for an instanced draw read from storage blocks (the view-dependent windows, a 272-byte record an instance), one line a few instances:
-//   vk: rt emit: record frame=<f> prog=<key> instance=<i> index=<n> words=<hex, little-endian 32-bit words of the 272 bytes>
+// and, for an instanced draw whose vertex stage reads records from storage blocks (a particle system's: a 256, 272 or 288 byte record an instance, found from the stage's own reads,
+// rt_emit_records.h), a head line for the program's layout and one line a few instances:
+//   vk: rt emit: records frame=<f> prog=<key> instances=<n> first=<i> particle=<0|1> map: <the layout>
+//   vk: rt emit: record frame=<f> prog=<key> instance=<i> index=<n> [<decoded fields>] words=<hex, little-endian 32-bit words of the record>
 #pragma once
 
 #include <cmath>
@@ -25,9 +27,9 @@ constexpr float kNearMetres = 15.0f;          // (a draw within this of the came
 constexpr uint32_t kNearFrameLines = 160;     // (lines a read frame)
 constexpr uint32_t kNearProgramPlaced = 4;    // (lines a program and read frame for draws with a place)
 constexpr uint32_t kNearProgramUnplaced = 2;  // (and for draws with none: instanced, or not an indexed triangle list)
-constexpr uint32_t kRecordStride = 272;       // (the view-dependent windows' instance record, bytes)
-constexpr uint32_t kRecordInstances = 3;      // (instances whose record is told a draw)
-constexpr uint32_t kRecordLines = 6;          // (record lines a read frame)
+constexpr uint32_t kRecordBytesMax = 1024;    // (the largest record told, bytes: the particle programs seen have 256 to 288)
+constexpr uint32_t kRecordInstances = 8;      // (instances whose record is told a draw: spread over the draw's instances)
+constexpr uint32_t kRecordPrograms = 8;       // (programs whose records are told a read frame)
 
 /// Which near draws are told in a read frame: a bounded number in all and for each program, and one for a place and geometry
 class NearBudget {
@@ -45,8 +47,8 @@ public:
         n++, lines_++;
         return true;
     }
-    /// Whether the records of a program's instanced draw are told (once a program and read frame, kRecordLines programs a frame)
-    bool take_record(uint64_t program) { return records_ < kRecordLines && recorded_.insert(program).second && ++records_; }
+    /// Whether the records of a program's instanced draw are told (once a program and read frame, kRecordPrograms programs a frame)
+    bool take_record(uint64_t program) { return records_ < kRecordPrograms && recorded_.insert(program).second && ++records_; }
     uint32_t lines() const { return lines_; }
 
 private:
@@ -106,6 +108,7 @@ struct NearLine {
     uint32_t tris = 0, instances = 1;
     int blend = 0, src = 0, dst = 0, eq = 0, depth_write = 0;
     std::string textures = "-", storage;
+    bool particle = false;   // (the vertex stage reads per-instance records and a clock: rt_emit_records.h Map::particle)
 };
 
 inline std::string format_near(const NearLine& l) {
@@ -121,20 +124,36 @@ inline std::string format_near(const NearLine& l) {
     std::string s = head;
     s += " tex=" + l.textures;
     if (!l.storage.empty()) s += " sb=" + l.storage;
+    if (l.particle) s += " particle=1";
     return s;
 }
 
-inline std::string format_record(uint64_t frame, uint64_t prog, uint32_t instance, uint32_t index, const uint32_t* words, size_t count) {
+/// A record's line: `decoded` (what the layout says of it, may be empty) comes before the words
+inline std::string format_record(uint64_t frame, uint64_t prog, uint32_t instance, uint32_t index, const uint32_t* words, size_t count, const std::string& decoded = std::string()) {
     char head[160];
-    std::snprintf(head, sizeof head, "vk: rt emit: record frame=%llu prog=%016llx instance=%u index=%u words=", static_cast<unsigned long long>(frame), static_cast<unsigned long long>(prog),
+    std::snprintf(head, sizeof head, "vk: rt emit: record frame=%llu prog=%016llx instance=%u index=%u ", static_cast<unsigned long long>(frame), static_cast<unsigned long long>(prog),
                   instance, index);
     std::string s = head;
+    if (!decoded.empty()) s += decoded + " ";
+    s += "words=";
     char w[12];
     for (size_t i = 0; i < count; i++) {
         std::snprintf(w, sizeof w, i ? ",%x" : "%x", words[i]);
         s += w;
     }
     return s;
+}
+
+inline std::string format_records_head(uint64_t frame, uint64_t prog, uint32_t instances, uint32_t base, bool particle, const std::string& map) {
+    char head[200];
+    std::snprintf(head, sizeof head, "vk: rt emit: records frame=%llu prog=%016llx instances=%u first=%u particle=%d map: ", static_cast<unsigned long long>(frame),
+                  static_cast<unsigned long long>(prog), instances, base, particle ? 1 : 0);
+    return head + map;
+}
+
+/// The k-th of `count` instances told of a draw of `instances`: spread from the first to the last (count 1: the first)
+inline uint32_t record_instance(uint32_t k, uint32_t count, uint32_t instances) {
+    return count <= 1 || instances <= 1 ? 0u : static_cast<uint32_t>(static_cast<uint64_t>(k) * (instances - 1) / (count - 1));
 }
 
 }  // namespace mkwvk::rt_emit

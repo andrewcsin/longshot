@@ -44,6 +44,7 @@ struct Line {
     // (unlit draws)
     int blend = -1, src = 0, dst = 0, eq = 0, target = 0;
     bool hdr = false;
+    bool particle = false;   // (the draw's vertex stage reads per-instance records and a clock: a particle system's draw, no surface of the world)
 };
 
 inline std::string format_line(const Line& l) {
@@ -64,7 +65,8 @@ inline std::string format_line(const Line& l) {
     else
         n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " point=-");
     if (l.blend >= 0)
-        std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " blend=%d src=%d dst=%d eq=%d hdr=%d target=%d", l.blend, l.src, l.dst, l.eq, l.hdr ? 1 : 0, l.target);
+        n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " blend=%d src=%d dst=%d eq=%d hdr=%d target=%d", l.blend, l.src, l.dst, l.eq, l.hdr ? 1 : 0, l.target);
+    if (l.particle) std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " particle=1");
     return b;
 }
 
@@ -74,7 +76,7 @@ struct Report {
     bool open = false;
     std::unordered_set<uint64_t> seen;
     std::map<std::string, uint32_t> by_family;
-    uint32_t programs = 0, verdicts[6] = {0, 0, 0, 0, 0, 0}, draws = 0, emitters = 0, solid = 0, told = 0;
+    uint32_t programs = 0, verdicts[6] = {0, 0, 0, 0, 0, 0}, draws = 0, emitters = 0, solid = 0, told = 0, particles = 0;
     bool capped = false;
 
     void start(uint64_t f) {
@@ -99,7 +101,7 @@ inline std::string format_summary(const Report& r, const char* const verdict_nam
     std::string s = "vk: rt emit: summary frame=" + std::to_string(static_cast<unsigned long long>(r.frame)) + " programs=" + std::to_string(r.programs);
     for (int i = 0; i < 6; i++) s += std::string(" ") + verdict_names[i] + "=" + std::to_string(r.verdicts[i]);
     s += " draws=" + std::to_string(r.draws) + " emitters=" + std::to_string(r.emitters) + " solid=" + std::to_string(r.solid) + " told=" + std::to_string(r.told) +
-         " capped=" + (r.capped ? "1" : "0") + " fams=";
+         " particles=" + std::to_string(r.particles) + " capped=" + (r.capped ? "1" : "0") + " fams=";
     if (r.by_family.empty()) s += "-";
     bool first = true;
     for (const auto& f : r.by_family) {

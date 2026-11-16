@@ -80,6 +80,7 @@ extern char** environ;
 #endif
 
 namespace mkwvk {
+int64_t slot_wait_ns();   // (vk_replay.cpp: the replay's waits for a recording slot so far, the FPS counter's Dev line)
 int display_refresh_mhz();   // (vk_main.cpp: the window's display, asked once a second at most: the FPS counter's V-Sync target)
 HWND app_window();
 extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp: the presented picture is Native HDR, bypassing the SDR CRT filters)
@@ -5152,14 +5153,17 @@ void fps_texts(int64_t now) {
     snprintf(fps_left_text, sizeof fps_left_text, "%d", graph.left_out);
     if (level < fs::kDev) return;
     // (Dev: the renderer's counters since the last time, every half second, by the frames presented in that time)
-    static int64_t at = 0, last[5] = {};
+    static int64_t at = 0, last[8] = {};
     if (at && now - at < fs::kSecond / 2 && now >= at) return;
     int64_t draws = 0, skipped = 0, dispatches = 0, pipelines = 0, passes = 0, mesh = 0, uploads = 0, astc = 0, bytes = 0;
     double pipeline_ms = 0;
     draw_stats(&draws, &skipped, &dispatches, &pipelines);
     draw_stats2(&passes, &mesh, &pipeline_ms);
     texture_stats(&uploads, &astc, &bytes);
-    const int64_t counts[5] = {draws, dispatches, passes, skipped, bytes};
+    int64_t mirrors = 0, sync_b = 0, sync_c = 0, wb_b = 0;
+    uint64_t mirror_mb = 0;
+    memory_stats(&mirrors, &mirror_mb, &sync_b, &sync_c, &wb_b);
+    const int64_t counts[8] = {draws, dispatches, passes, skipped, bytes, slot_wait_ns(), prof_ns[PROF_QSUBMIT], wb_b};
     const bool first = !at || now < at || now - at > 2 * fs::kSecond;   // (Dev just chosen again: no stretch from before)
     const double seconds = first ? 0 : (double)(now - at) / fs::kSecond;
     const int frames = first ? 0 : fps_summary(now, now - at, 0).frames;
@@ -5174,6 +5178,13 @@ void fps_texts(int64_t now) {
     fs::per_frame_line(fps_dev_text[fs::kSkipped], sizeof fps_dev_text[0], counts[3] - last[3], frames);
     fs::rate_line(fps_dev_text[fs::kUploads], sizeof fps_dev_text[0], counts[4] - last[4], seconds);
     snprintf(fps_dev_text[fs::kPipelines], sizeof fps_dev_text[0], "%lld", (long long)pipelines);
+    const auto per_frame = [&](int line, int64_t d, double unit, const char* fmt) {   // (ms or MB a frame; "-" with no frames yet)
+        if (frames > 0) snprintf(fps_dev_text[line], sizeof fps_dev_text[0], fmt, d / unit / frames);
+        else snprintf(fps_dev_text[line], sizeof fps_dev_text[0], "-");
+    };
+    per_frame(fs::kSlotWait, counts[5] - last[5], 1e6, "%.2f ms");
+    per_frame(fs::kQueueSubmit, counts[6] - last[6], 1e6, "%.2f ms");
+    per_frame(fs::kWriteBack, counts[7] - last[7], 1048576.0, "%.1f MB");
     at = now;
     std::memcpy(last, counts, sizeof last);
 }

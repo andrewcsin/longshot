@@ -22,10 +22,14 @@ inline const char* level_name(int v) {
 
 /// The Dev level's lines, under the Breakdown's: their names, and their values from the renderer's counters (vk_menu.cpp
 /// fps_texts, every half second: the counts a frame over that half second, the uploads a second)
-enum DevLine { kVram, kTextures, kDraws, kDispatches, kPasses, kSkipped, kUploads, kPipelines, kDevLines };
+/// (longshot) and the renderer's pressure: its waits for a recording slot (the GPU behind), its queue submits (the driver's
+/// and the kernel's time) and the GPU's results written back to the game's memory, a frame each
+enum DevLine { kVram, kTextures, kDraws, kDispatches, kPasses, kSkipped, kUploads, kPipelines, kSlotWait, kQueueSubmit,
+               kWriteBack, kDevLines };
 inline const char* dev_name(int i) {
     static const char* const t[] = {"VRAM", "Textures", "Draws / frame", "Dispatches / frame", "Render passes / frame",
-                                    "Draws skipped / frame", "Texture uploads", "Pipelines built"};
+                                    "Draws skipped / frame", "Texture uploads", "Pipelines built", "GPU slot waits / frame",
+                                    "Queue submits / frame", "Write-backs / frame"};
     return i >= 0 && i < kDevLines ? t[i] : "";
 }
 inline double dev_gb(uint64_t bytes) { return bytes / (1024.0 * 1024.0 * 1024.0); }

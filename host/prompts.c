@@ -1262,22 +1262,75 @@ static int text_rewrite(uint64_t box) {
     return changed;
 }
 
-/* the box's status bits set (as the word after them allows) */
+/* the box's status bits set (as the word after them allows; atomic: boxes_follow sets them beside the game's own threads) */
 static void mark_box(uint64_t box, uint32_t bits) {
     const uint64_t *status = (const uint64_t *)hos_guest_range(box + 8, 8);
     uint32_t *word = status && *status ? (uint32_t *)hos_guest_range(*status, 8) : NULL;
-    if (word) *word |= bits & word[1];
+    if (word) __atomic_fetch_or(word, bits & word[1], __ATOMIC_RELAXED);
+}
+
+/* the boxes seen with a button's code: many are laid out once and never drawn through f_8152b670 again (the HUD's item
+   button and its R above, the stick hints at the bottom), so a change rewrites them itself (boxes_follow). Each kept with what
+   says it is still that box: its class (the word at +0) and its text's place (+0xf0); one that no longer has both is let go */
+enum { BOXES = 1024 };
+static struct { uint64_t box, cls, text; } boxes[BOXES];
+static int nboxes, next_box;   /* (full: the oldest replaced) */
+static SRWLOCK box_lock = SRWLOCK_INIT;
+
+static int has_button_code(uint64_t box) {
+    static const int none[BINDS];
+    const uint64_t *text = (const uint64_t *)hos_guest_range(box + 0xf0, 8);
+    const uint32_t *len = (const uint32_t *)hos_guest_range(box + 0x124, 4);
+    const uint8_t *s = text && *text && len && *len >= 3 && *len <= 65536 ? (const uint8_t *)hos_guest_range(*text, *len) : NULL;
+    for (uint32_t i = 0; s && i + 2 < *len; i++)
+        if ((s[i] == 0xEE || s[i] == 0xEF) && (s[i + 1] & 0xC0) == 0x80 && (s[i + 2] & 0xC0) == 0x80 &&
+            text_code((unsigned)(s[i] & 0x0F) << 12 | (unsigned)(s[i + 1] & 0x3F) << 6 | (s[i + 2] & 0x3F), HOS_PROMPT_SWITCH, none) >= 0)
+            return 1;   /* (the Switch's face: text_code gives a code out for keys on the keyboard's alone) */
+    return 0;
+}
+
+static void remember_box(uint64_t box) {
+    const uint64_t *cls = (const uint64_t *)hos_guest_range(box, 8), *text = (const uint64_t *)hos_guest_range(box + 0xf0, 8);
+    if (!cls || !text || !has_button_code(box)) return;
+    AcquireSRWLockExclusive(&box_lock);
+    int i = 0;
+    while (i < nboxes && boxes[i].box != box) i++;
+    if (i == nboxes) {
+        if (nboxes < BOXES) nboxes++;
+        else i = next_box, next_box = (next_box + 1) % BOXES;
+    }
+    boxes[i].box = box, boxes[i].cls = *cls, boxes[i].text = *text;
+    ReleaseSRWLockExclusive(&box_lock);
+}
+
+/* after a change (live_font): every box kept and still there, its codes as they are now, laid out and drawn anew */
+static void boxes_follow(void) {
+    AcquireSRWLockExclusive(&box_lock);
+    int kept = 0, laid = 0;
+    for (int i = 0; i < nboxes; i++) {
+        const uint64_t *cls = (const uint64_t *)hos_guest_range(boxes[i].box, 8);
+        const uint64_t *text = (const uint64_t *)hos_guest_range(boxes[i].box + 0xf0, 8);
+        if (!cls || !text || *cls != boxes[i].cls || *text != boxes[i].text) continue;   /* (gone, or another object there) */
+        if (text_rewrite(boxes[i].box)) mark_box(boxes[i].box, 0x20000 | 0x100000), laid++;
+        boxes[kept++] = boxes[i];
+    }
+    if (nboxes != kept) next_box = 0;
+    nboxes = kept;
+    ReleaseSRWLockExclusive(&box_lock);
+    if (laid) hos_log("prompts: %d texts on screen laid out again with the new icons", laid);
 }
 
 /* nx2/oot_patches.py, as the game lays a text box out (f_8152aec0, before it looks at the box's status: laid out now) */
 void hos_prompts_text_layout(uint64_t box) {
     if (text_rewrite(box)) mark_box(box, 0x20000);
+    remember_box(box);
 }
 
 /* nx2/oot_patches.py, as the game draws a text box (f_8152b670, each time it shows it): a box rewritten is laid out again at
    the next update (its status) */
 void hos_prompts_text_draw(uint64_t box) {
     if (text_rewrite(box)) mark_box(box, 0x20000 | 0x100000);
+    remember_box(box);
 }
 
 /* nx2/oot_patches.py, as FreeType draws a glyph (ft_smooth_render, f_81680c60; slot: its FT_GlyphSlot): the font the glyph
@@ -1328,6 +1381,7 @@ static int live_font(const char *dir, int face) {
         ReleaseSRWLockExclusive(&slot_lock);
         InterlockedIncrement(&font_changes);
         hos_log("prompts: now the %s icons in texts, %d buttons on these controls", faces[face], bound);
+        boxes_follow();
     } else if (q) {
         hos_log("prompts: the font is no longer where FreeType read it: the icons in texts at the next start");
     }

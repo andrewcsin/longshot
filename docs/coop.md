@@ -2060,7 +2060,7 @@ game's own time-set event (a later version).
 Log lines (`coop: clock: ...`): on/off, `is set to HH:MM`, `the set took`, `a set did not take`, `refused a set`, a total refused,
 `a clock jump that no time set of the game named`, and with `HOS_COOP_TRACE=1` a status line every ten seconds (total, time,
 running, who leads by how much). Tests: `tests/test_coop_clock.py` (the engine, two and three games over a delayed link, random
-worlds, 72 broken copies), `tests/test_coop_clock_game.py` (the game side against a synthetic guest memory, 27 broken copies, and
+worlds, 71 broken copies), `tests/test_coop_clock_game.py` (the game side against a synthetic guest memory, 27 broken copies, and
 the hooks), `tests/fuzz/fuzz_clock.c` (the message and the engine). Not yet shown by a game-free test: that a set does not make
 the area's objects again (open question), what a cutscene does to the clock, and any run on Windows.
 

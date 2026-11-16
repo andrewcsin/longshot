@@ -28,7 +28,8 @@ MUTATIONS = {
     # the rule
     "rule-absent-is-on": [("coop_clock.c", "return rules && coop_feature_present(rules, COOP_CLOCK_RULE, &on) && on == 1;",
                            "return rules && (!coop_feature_present(rules, COOP_CLOCK_RULE, &on) || on == 1);")],
-    "rule-any-value-is-on": [("coop_clock.c", "COOP_CLOCK_RULE, &on) && on == 1;", "COOP_CLOCK_RULE, &on) && on != 0;")],
+    # ("rule-any-value-is-on" (on != 0) is not here: with the registry's row for rule 57 (0..1) every value that can be present is 0 or 1, and a charter outside the
+    # range is not present at all (coop_state.c features_valid), so that copy behaves exactly like the original: an equivalent mutant, which no test can fail)
     "rule-ignores-presence": [("coop_clock.c", "return rules && coop_feature_present(rules, COOP_CLOCK_RULE, &on) && on == 1;",
                                "return rules && coop_feature_rule(rules, COOP_CLOCK_RULE) != 0;")],
     # the wire

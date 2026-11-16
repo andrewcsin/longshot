@@ -212,6 +212,11 @@ static void rule(void) {
     CHECK(coop_feature_set(&r, COOP_CLOCK_RULE, 1) && coop_clock_rule_on(&r));
     if (coop_feature_set(&r, COOP_CLOCK_RULE, 2)) CHECK(!coop_clock_rule_on(&r));   /* only 1 is on */
     if (coop_feature_set(&r, COOP_CLOCK_RULE, -1)) CHECK(!coop_clock_rule_on(&r));
+    /* a charter that carries the rule outside the registry's range (forged, or from a later version: the registry itself refuses to write it) is off,
+       whatever the value: a reader that looked at the value alone would call 2 "on" */
+    memset(&r, 0, sizeof r);
+    r.features.count = 1, r.features.bytes[0] = COOP_CLOCK_RULE, r.features.bytes[1] = 2, r.features.bytes[2] = 0;
+    CHECK(!coop_clock_rule_on(&r));
     memset(&r, 0, sizeof r);
     CHECK(coop_feature_set(&r, 56, 1) && coop_feature_set(&r, 58, 1) && !coop_clock_rule_on(&r));   /* its neighbours are not it */
     CHECK(COOP_CLOCK_KIND == 13 && COOP_CLOCK_RULE == 57);

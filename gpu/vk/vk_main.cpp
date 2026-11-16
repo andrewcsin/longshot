@@ -985,8 +985,12 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     // (longshot) A fixed frame generation multiplier's set is presented ahead (vk_framegen.cpp present_ahead_wanted): each
     // of its frames holds an image from the copy to its present, so the set needs as many spare images as it has frames. 3x
     // and 4x ask for that many over the surface's least (an NVIDIA surface: 5 and 6 images); a set the chain cannot hold is
-    // shown one at a time as before
-    if (swapchain_framegen() >= 3) ci.minImageCount = std::max(ci.minImageCount, caps.minImageCount + (uint32_t)swapchain_framegen());
+    // shown one at a time as before. Where the swapchain does not wait for a refresh (V-Sync Off; mailbox) two sets' worth:
+    // the next set's copies go to the GPU as soon as it comes, while this one is still shown (display_main's take_early; an
+    // NVIDIA surface: 6 images at 2x, its most, 8, at 3x and 4x)
+    const uint32_t fg_sets = mode == VK_PRESENT_MODE_FIFO_KHR ? 1 : 2;
+    if (swapchain_framegen() >= 3 || (swapchain_framegen() >= 2 && fg_sets == 2))
+        ci.minImageCount = std::max(ci.minImageCount, caps.minImageCount + fg_sets * (uint32_t)swapchain_framegen());
     if (caps.maxImageCount) ci.minImageCount = std::min(ci.minImageCount, caps.maxImageCount);
     ci.imageFormat = fmt.format;
     ci.imageColorSpace = fmt.colorSpace;

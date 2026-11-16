@@ -78,8 +78,9 @@ struct OutSet {
     int64_t due[kMaxMult] = {};
     bool game[kMaxMult] = {};
     bool by_time = false;
-    int64_t frame_ns = 0;   // (by_time: the game's frame time it was made at, and the GPU's delay its times have
-    int64_t extra_ns = 0;   //  (fg.late_ns then): for pace_delay on the display thread)
+    // (by_time: the game's frame time it was made at (smoothed), the time since the game frame before (span), and the GPU's
+    // delay its times have (fg.late_ns then): for pace_delay on the display thread)
+    int64_t frame_ns = 0, span_ns = 0, extra_ns = 0;
     uint64_t reflex_id = 0;   // (NVIDIA Reflex: the game frame it was made at, 0 none: its game frame is presented with it)
     uint64_t antilag_id = 0;  // (AMD Anti-Lag 2: the same, its game frame's present stage)
 };
@@ -193,18 +194,20 @@ void fixed_dues(int64_t last, int64_t now, int made, int64_t delay, int64_t* due
 
 /// (longshot) A fixed multiplier's set's delay before the GPU's (pace_delay): its made frames come from the game frame that
 /// came at now, so none of them can be shown before it. Delayed by made / (made + 1) of the game's frame time (frame), the
-/// set's first frame is due at now and its game frame that much later, where the next set's first one follows
+/// set's first frame is due at now when the game frame came a frame time after the one before (earlier after a longer
+/// one), and its game frame that much later, where the next set's first one follows
 int64_t pace_lead(int64_t frame, int made) { return made > 0 ? frame * made / (made + 1) : 0; }
 
 /// (longshot) The GPU's delay that a fixed multiplier's sets are shown at past their lead (fg.late_ns), from what the last
 /// set needed: its own delay (extra_ns) and how late (negative: early) its first frame could be shown against its time,
 /// and a millisecond to spare. The set's frames are done with the game frame's GPU work, so shown at times that did not
 /// wait for it, they came past them and went out at once. Up by half of what is missing, down by a sixteenth of what is
-/// left over; at most two game frames. A hitch (a need past four game frames) is not the GPU's pace and leaves it as it was
+/// left over; at most a game frame (the three sets: one shown, the next taken, one being made). A hitch (a need past four
+/// game frames) is not the GPU's pace and leaves it as it was
 int64_t pace_delay(int64_t extra, int64_t need, int64_t frame) {
     if (frame <= 0 || need > 4 * frame) return extra;
     extra += need > extra ? (need - extra) / 2 : (need - extra) / 16;
-    return std::clamp<int64_t>(extra, 0, 2 * frame);
+    return std::clamp<int64_t>(extra, 0, frame);
 }
 
 /// (longshot) Whether display_main shows a fixed multiplier's set at its times on the game's timeline (by_time): where the
@@ -579,19 +582,33 @@ void display_main() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk display");
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     int64_t interval = 16666667, last_at = 0;
-    struct { int on_time, late, skipped; int64_t since; int by_time; } stat{};   // (by_time: sets on the game's timeline)
+    // (by_time: sets on the game's timeline; early: those of them taken while the set before was shown; ready: those
+    // presented ahead, ready_ns their first copies' ends past their game frames, summed)
+    struct { int on_time, late, skipped; int64_t since; int by_time, early, ready; int64_t ready_ns; } stat{};
     int64_t next_show = 0, shown_at = 0;
     int hist[7] = {};   // (<2 ms apart: two presents the screen hardly tells apart)
     static const char* timeline_env = getenv("RX_VK_FG_TIMELINE");
     const bool timeline_off = timeline_env && env_value_off(timeline_env);
-    for (;;) {
-        Job j;
-        {
-            std::unique_lock lk(fg.mu);
-            fg.cv.wait(lk, [] { return !fg.jobs.empty(); });
-            j = fg.jobs.front();
-            fg.jobs.pop_front();
-        }
+    static const bool ahead_env = !getenv("RX_VK_PRESENT_AHEAD") || atoi(getenv("RX_VK_PRESENT_AHEAD")) != 0;
+    // (a set the display thread has taken: how it is shown, and its copies when presented ahead)
+    struct Taken {
+        Job j{};
+        bool auto_timed = false, line = false, timed = false, ahead = false, early = false;
+        int shown = 0;
+        int64_t step = 0;
+        PendingPresent pending[kMaxMult];
+    };
+    Taken taken[2];   // (the set being shown, and the next one, taken early: take_early)
+    int held = 0;
+    // A fixed multiplier's set at its times on the game's timeline (by_time), where the swapchain does not wait for a
+    // refresh: fixed_on_timeline. Its game[] marks its game frame, as Auto's
+    const auto on_line = [&](const OutSet* set) {
+        return set->shown < 0 && fixed_on_timeline(set->by_time, dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR, timeline_off);
+    };
+    // The set taken: its stats, how it is shown, and, presented ahead, its copies to the GPU
+    const auto take = [&](Taken& s, const Job& j) {
+        s = Taken{};
+        s.j = j;
         if (last_at) {
             const int64_t d = j.at - last_at;
             if (d > 0 && d < 100000000) interval = (interval * 7 + std::clamp<int64_t>(d, 4000000, 50000000)) / 8;
@@ -603,69 +620,116 @@ void display_main() {
                  "9-12 %d, 12-17 %d, 17-25 %d, over 25 %d", stat.on_time, stat.late, hist[0], hist[1], hist[2], hist[3], hist[4],
                  hist[5], hist[6]);
             if (stat.by_time)
-                logf("vk: frame interpolation: %d sets on the game's timeline (the swapchain does not wait for a refresh), "
-                     "%.1f ms past their lead for the GPU (RX_VK_FG_TIMELINE=0: off)", stat.by_time,
+                logf("vk: frame interpolation: %d sets on the game's timeline (the swapchain does not wait for a refresh), %d "
+                     "taken early; copies done %.1f ms after their game frame, %.1f ms past their lead for the GPU "
+                     "(RX_VK_FG_TIMELINE=0: off)", stat.by_time, stat.early, stat.ready ? stat.ready_ns / 1e6 / stat.ready : 0.0,
                      fg.late_ns.load(std::memory_order_relaxed) / 1e6);
             memset(hist, 0, sizeof hist);
-            stat = {0, 0, 0, j.at, 0};
+            stat = {0, 0, 0, j.at, 0, 0, 0, 0};
         }
         // (longshot) The pacer. The game hands over frames 12 to 28 ms apart around a mean of 19, and shown as they came that
         // was the stutter, whatever the frame rate. Every frame now has its place on an even line, the recent frame time
         // apart, a frame early waiting for it: never more than one game frame behind what the game handed over, and a line
         // that has fallen behind what came starts again from now. RX_VK_PACE=0: as they come.
         const bool pace = opts.pace != 0;
-        const bool auto_timed = j.set->shown >= 0;   // (Auto: each frame at its own refresh's time)
-        // (a fixed multiplier's set at its times on the game's timeline, where the swapchain does not wait for a refresh:
-        // fixed_on_timeline. Its game[] marks its game frame, as Auto's)
-        const bool line =
-            !auto_timed && fixed_on_timeline(j.set->by_time, dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR, timeline_off);
-        const bool timed = auto_timed || line;
-        const int shown = auto_timed ? j.set->shown : j.set->made + 1;
-        const int64_t step = interval / std::max(shown, 1);
-        if (auto_timed) menu_note_frame(true, 0);   // (the overlay's game rate: Auto counts each game frame, given a refresh or not)
+        s.auto_timed = j.set->shown >= 0;   // (Auto: each frame at its own refresh's time)
+        s.line = on_line(j.set);
+        s.timed = s.auto_timed || s.line;
+        const bool timed = s.timed;
+        s.shown = s.auto_timed ? j.set->shown : j.set->made + 1;
+        s.step = interval / std::max(s.shown, 1);
+        if (s.auto_timed) menu_note_frame(true, 0);   // (the overlay's game rate: Auto counts each game frame, given a refresh or not)
         // (longshot) Present ahead (#1702; RX_VK_PRESENT_AHEAD=0: off). Each frame's copy into the window was submitted at its
         // time, behind the game's next frame on the same queue, and shown only once that frame's rendering was done: at 2x the
         // game's own frames reached the screen ~3 ms after the made ones, 5.7 and 11 ms apart instead of 8.3 (PresentMon, RTX
         // 5080, 60 fps), and a VRR display's refresh changed every frame (flicker on OLED). Now a set's copies go to the GPU
         // together, the first one's end is waited for, and only the presents keep their times on the line.
-        static const bool ahead_env = !getenv("RX_VK_PRESENT_AHEAD") || atoi(getenv("RX_VK_PRESENT_AHEAD")) != 0;
-        const bool ahead = present_ahead_wanted(ahead_env, pace || line, shown, dev.swap_spare.load(std::memory_order_relaxed));
-        PendingPresent pending[kMaxMult];
-        if (ahead) {
+        s.ahead = present_ahead_wanted(ahead_env, pace || s.line, s.shown, dev.swap_spare.load(std::memory_order_relaxed));
+        if (s.ahead) {
             static bool said;
             if (!said) said = true, logf("vk: present ahead: a set's copies submitted at once, its presents on time (RX_VK_PRESENT_AHEAD=0: off)");
-            for (int k = 0; k < shown; k++) {
+            for (int k = 0; k < s.shown; k++) {
                 present_kind.store(timed ? (j.set->game[k] ? 0 : 1) : k < j.set->made ? 1 : 0);
                 reflex_present_frame = (timed ? j.set->game[k] : k == j.set->made) ? j.set->reflex_id : 0;
                 antilag_present_frame = (timed ? j.set->game[k] : k == j.set->made) ? j.set->antilag_id : 0;
-                present_defer_into = &pending[k];
+                present_defer_into = &s.pending[k];
                 present_image(j.set->frame[k].image, fg.w, fg.h, nullptr, j.set->frame[k].view);
                 present_defer_into = nullptr;
             }
-            if (pending[0].used) vkWaitForFences(dev.device, 1, &pending[0].done, VK_TRUE, 100000000ull);   // (100 ms at most)
         }
-        // (longshot) A fixed multiplier's set on the game's timeline: its own delay and how late its first frame can be shown
-        // against its time (presented ahead: with its copy done), a millisecond to spare, set the delay of the sets after it
-        // (pace_delay)
-        if (line) {
+    };
+    // (longshot) While a set on the game's timeline waits for its frames' times, the next one is taken as soon as it comes
+    // (its copies to the GPU then), where the swapchain holds the images of both: the frames of this set still to be
+    // presented (left) and all of the next one's (vk_main.cpp asks for them where it does not wait for a refresh). Taken
+    // once this set's frames were shown, the copies queued behind the parts of the game's next frame submitted meanwhile:
+    // they were done that much later, the set past its times, and the GPU's delay (pace_delay) grew with its own lateness.
+    // Not within 3 ms of this set's next frame (its copies take that long to submit)
+    const auto take_early = [&](int left, int64_t until) {
+        if (held != 1 || !taken[0].line || !taken[0].ahead || until - now_ns() < 3000000) return;
+        Job j;
+        {
+            std::lock_guard lk(fg.mu);
+            if (fg.jobs.empty()) return;
+            j = fg.jobs.front();
+            const int shown = j.set->made + 1;
+            if (!on_line(j.set) || !ahead_env || shown < 2 ||
+                dev.swap_spare.load(std::memory_order_relaxed) < (uint32_t)(left + shown))
+                return;
+            fg.jobs.pop_front();
+        }
+        take(taken[1], j);
+        taken[1].early = true;
+        held = 2;
+    };
+    for (;;) {
+        if (!held) {
+            Job j;
+            {
+                std::unique_lock lk(fg.mu);
+                fg.cv.wait(lk, [] { return !fg.jobs.empty(); });
+                j = fg.jobs.front();
+                fg.jobs.pop_front();
+            }
+            take(taken[0], j);
+            held = 1;
+        }
+        Taken& s = taken[0];
+        const Job& j = s.j;
+        const bool pace = opts.pace != 0;
+        if (s.ahead && s.pending[0].used)
+            vkWaitForFences(dev.device, 1, &s.pending[0].done, VK_TRUE, 100000000ull);   // (100 ms at most)
+        // (longshot) A fixed multiplier's set on the game's timeline, presented ahead (its first copy's end waited for): its own
+        // delay and how late its first frame can be shown against its time, a millisecond to spare, set the delay of the sets
+        // after it (pace_delay). Not from a set after a long game frame (over 1.5 smoothed ones: its first frame's time came
+        // early by the difference, which is not the GPU's), nor one not presented ahead (no copy waited for)
+        if (s.line) {
             stat.by_time++;
-            const int64_t late = now_ns() - j.set->due[0];
-            fg.late_ns.store(pace_delay(fg.late_ns.load(std::memory_order_relaxed), j.set->extra_ns + late + 1000000,
-                                        j.set->frame_ns),
-                             std::memory_order_relaxed);
+            stat.early += s.early;
+            if (s.ahead && s.pending[0].used) {
+                const int64_t at = now_ns();
+                stat.ready++;
+                stat.ready_ns += at - j.at;
+                if (j.set->span_ns * 2 <= j.set->frame_ns * 3)
+                    fg.late_ns.store(pace_delay(fg.late_ns.load(std::memory_order_relaxed),
+                                                j.set->extra_ns + (at - j.set->due[0]) + 1000000, j.set->frame_ns),
+                                     std::memory_order_relaxed);
+            }
         }
-        for (int k = 0; k < shown; k++) {
+        const bool timed = s.timed;
+        for (int k = 0; k < s.shown; k++) {
             int64_t due = timed ? j.set->due[k] : pace ? next_show : 0;
-            const int64_t now = now_ns();
+            int64_t now = now_ns();
             if (due < now) due = now;
-            if (!timed && due > j.at + interval + step) due = j.at + interval + step;
+            if (!timed && due > j.at + interval + s.step) due = j.at + interval + s.step;
             if (timed && due > now + 100000000) due = now;   // (a game frame time gone wrong: not held back)
+            take_early(s.shown - k, due);
+            now = now_ns();
             if (due - now > 1000000) wait_until_near(due - now - 1000000);
             while (now_ns() < due) SwitchToThread();
             const int64_t t = now_ns();
-            if (ahead) {
-                if (!present_commit(pending[k])) {   // (not shown: the line goes on, and the overlay and the counts leave it out)
-                    next_show = t + step;
+            if (s.ahead) {
+                if (!present_commit(s.pending[k])) {   // (not shown: the line goes on, and the overlay and the counts leave it out)
+                    next_show = t + s.step;
                     continue;
                 }
             } else {
@@ -675,19 +739,23 @@ void display_main() {
                 antilag_present_frame = (timed ? j.set->game[k] : k == j.set->made) ? j.set->antilag_id : 0;
                 present_image(j.set->frame[k].image, fg.w, fg.h, nullptr, j.set->frame[k].view);
             }
-            menu_note_frame(!auto_timed && k == j.set->made);
+            menu_note_frame(!s.auto_timed && k == j.set->made);
             if (shown_at) {
                 const int64_t d = t - shown_at;
                 hist[d < 2000000 ? 0 : d < 7000000 ? 1 : d < 9000000 ? 2 : d < 12000000 ? 3 : d < 17000000 ? 4
                      : d < 25000000 ? 5 : 6]++;
             }
             shown_at = t;
-            next_show = t + step;
+            next_show = t + s.step;
             (t - due > 2000000 ? stat.late : stat.on_time)++;
         }
-        std::lock_guard lk(fg.mu);
-        j.set->busy = false;
-        fg.cv.notify_all();
+        {
+            std::lock_guard lk(fg.mu);
+            j.set->busy = false;
+            fg.cv.notify_all();
+        }
+        if (held == 2) taken[0] = taken[1];
+        held--;
     }
 }
 
@@ -1138,11 +1206,12 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     // frames, its lead (pace_lead) and the GPU's delay (pace_delay) later. display_main shows the set at them where the
     // swapchain does not wait for a refresh (fixed_on_timeline). Without a frame before it (the first, a hitch) or a made
     // frame, none
-    if (blend && set->made > 0 && set->made < kMaxMult && fg.game_ns > 0) {
+    if (blend && set->made > 0 && fg.game_ns > 0) {
         const int64_t extra = fg.late_ns.load(std::memory_order_relaxed);
         fixed_dues(before, now, set->made, pace_lead(fg.game_ns, set->made) + extra, set->due);
         for (int k = 0; k <= set->made; k++) set->game[k] = k == set->made;
         set->frame_ns = fg.game_ns;
+        set->span_ns = now - before;
         set->extra_ns = extra;
         set->by_time = true;
     }

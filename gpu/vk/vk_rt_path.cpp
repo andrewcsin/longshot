@@ -606,7 +606,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     if (k.live.mode == pol::Mode::kSun && k.live.bounce && materials) {
         const char* why = nullptr;
         if (k.live.hit == 0) why = "hit=0";
-        else if (!hrec::wanted()) why = "the instances' records are made only with RX_VK_RT_HIT=1";
+        else if (!hrec::wanted()) why = "the instances' records are off (RX_VK_RT_HIT=0)";
         else if (!bindless::ready()) why = bindless::missing();
         else if (!bindless::usable()) why = "the bindless table is not ready yet";
         else if (!bindless::set() || !bindless::layout()) why = "the bindless table's set";

@@ -1167,7 +1167,7 @@ through the XYZ to linear sRGB matrix), then scaled so its luminance (0.2126 R +
 
 ## Path-traced mode
 
-`RX_VK_RT` bit **64** (ours; `RX_VK_RT=64`, or any bits with it: the gate `rt_di::gate` leaves it as it is, so `vk_rt_scene.cpp` is untouched; no menu row yet) is the first two stages of the path-traced mode designed in
+`RX_VK_RT` bit **64** (ours; `RX_VK_RT=64`, or any bits with it: the gate `rt_di::gate` leaves it as it is; or the menu row below) is the first two stages of the path-traced mode designed in
 `work/rt/research/design-path-traced-mode.md`. The code is `gpu/vk/vk_rt_path.cpp` (`vk_rt_path.h`), the rules without Vulkan `rt_pt_policy.h`, the shaders `shaders/rt_pt.comp` (three builds: plain, micromaps, the cut-outs' bits),
 `rt_pt_median.comp` and `rt_pt_luma.comp` (`shaders/rt_pt_build.sh`, headers of its own), `tests/test_rt_pt.py`. Hooks outside those: one marked line in `vk_draw.cpp` (`pt_note_draw`, beside the lamp list's note: a lit
 draw's light block and environment cube are read once a frame), the bit and two declarations in `vk_rt.h`, and in our `vk_rt_guides.cpp` the two calls (`path::at_fog`, `path::after_draw`) and the guides being on for it.
@@ -1228,6 +1228,15 @@ draw's light block and environment cube are read once a frame), the bit and two 
   from the frame before (the mover's edge, where its bounce light and soft contact shade fall), and a pixel whose **game colour's luminance** changed by more than `moveluma` (35 %, against at least 0.05): the game's own
   shadow of a mover moving over still ground. The cost is noise on those pixels for a few frames instead of a ghost; the still world keeps its accumulation. The status line counts the three: pixels restarted, cut short beside
   one, cut short by the game's colour. The neighbours' flags are read as the pass writes them (no ordering between pixels), which only moves a cut one frame.
+- **The menu row** (Graphics tab, after the lantern lights): **Ray tracing: path-traced (preview)**, Off / On, saved like the others, **read once at the start** (a change applies after a restart, as the lamp shadows' row does;
+  the preset leaves it alone). It sets RX_VK_RT's bit 64 where `vk_rt_scene.cpp`'s `mode()` composes the bits (one marked word there); `RX_VK_RT` itself, when set, wins over the rows as ever. The help says: the sun, the sky, the
+  lamps and one bounce, added up while the camera stands still; the game's own picture while it moves; movers grainy for a moment, not smeared; left out: sky reflections in smooth surfaces, water, glass and particles, pixels
+  with no guide, any noise filter; needs ray tracing; takes the lantern lights' place. The switches and the control file's words stay for tuning, live.
+- **The hit records come on with the mode.** The bounce's colour from the game's textures needs the instances' records (`hrec::wanted()`): with bit 64 on and `RX_VK_RT_HIT` **unset** they are made (set `RX_VK_RT_HIT=0` to
+  forbid them: the bounce then uses the instances' mean albedo, the status line says why). The cost is what `RX_VK_RT_HIT=1` costs on its own: the recipe analysis of each lit program the first time it is drawn (one hitch a
+  program), a record per instance when its slot is written (one in 16 frames) and a look after each kept one every fourth frame, the game's textures held in the bindless table (slots kept in use, a texture the game
+  would have let go of stays a little longer), and the record and residual buffers. The pass's own cost with the hit's colour is the `-DHIT` build's (about 2.5 ms more than without, at the reflection pass's measure).
+  Nothing forbids it that we know of: the device must have the bindless limits (`rt_bindless`), else the status line says the bounce takes the mean albedo.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 
@@ -1540,7 +1549,7 @@ The spans nest (the loops contain `place` and the search), so they do not add up
 | `RX_VK_RT_EMIT_CENSUS=<n>` | every n-th frame, a `vk: rt emit:` line (key=value words) for each distinct draw whose fragment program emits light of its own, and a summary: [Emission census](#emission-census) |
 | `RX_VK_RT_BLOCKER_NEAR=<metres>` (50; 0: off), `blockernear=` in the control file | with `RX_VK_RT_ALPHA=1`: the kBlocker class counts for a sun ray only when its receiver is further from the camera than this: [Blockers](#blockers) |
 | `RX_VK_RT_ALPHA_EXACT=0\|1`, `RX_VK_RT_ALPHA_CTL=<file>`, `RX_VK_RT_ALPHA_LOD`, `RX_VK_RT_ALPHA_LOD_NEAR`, `RX_VK_RT_ALPHA_LOD_MAX` | with `RX_VK_RT_ALPHA=1`, a candidate in a covered cell is looked at in the game's texture (on by default), the live words and the texture's level: [The exact test](#the-exact-test-rx_vk_rt_alpha_exact) |
-| `RX_VK_RT_HIT=1` | the scene's instances get a record that says where a hit's texture coordinate and colour texture are, and the game's textures a bindless table; the views `RX_VK_RT_DEBUG=hitc` (primary rays shaded with each hit's colour texture, level 0, no light) and `hitu` (the coordinate as red and green) show them; `hitc` draws a lit program's whole base colour where the [recipe](#the-recipe-at-a-hit) is understood, and `hita` shows which instances have one; the height-field ground and the mesh-shader cards have records of their own ([the ground and the mesh cards](#textured-hits)). Nothing else changes. Off by default: [Textured hits](#textured-hits) |
+| `RX_VK_RT_HIT=1` (unset with bit 64 on: 1; `0` forbids) | the scene's instances get a record that says where a hit's texture coordinate and colour texture are, and the game's textures a bindless table; the views `RX_VK_RT_DEBUG=hitc` (primary rays shaded with each hit's colour texture, level 0, no light) and `hitu` (the coordinate as red and green) show them; `hitc` draws a lit program's whole base colour where the [recipe](#the-recipe-at-a-hit) is understood, and `hita` shows which instances have one; the height-field ground and the mesh-shader cards have records of their own ([the ground and the mesh cards](#textured-hits)). Nothing else changes. Off by default: [Textured hits](#textured-hits) |
 | `RX_VK_RT_OMM=0`, `RX_VK_RT_FETCH=0`, `RX_VK_RT_CUT=0`, `RX_VK_RT_HOLES=0` | no micromaps, no position fetch, alpha-tested models whole, the ground whole |
 | `RX_VK_RT_CUTOUT`, `RX_VK_RT_SUN_CUTOUT=1` | the scene's rule for what is a cutout (1 default; 0 alpha to coverage only, 2 any discard); the sun's rays meet the alpha-tested cards by their coverage (off by default) |
 

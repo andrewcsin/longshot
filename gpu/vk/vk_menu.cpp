@@ -1361,6 +1361,11 @@ Row rows[] = {
      "Quality: Low works at half the picture's size and traces a shadow only for the lights that matter at a pixel (cut 0.10, about a quarter of the rays of Ultra's); Medium the same with a finer cut (0.05); "
      "High works at the full size (more rays, sharper shadow edges); Ultra traces every light for every pixel, the most GPU time. Between Off and the others after a restart; between the others at once. "
      "\"Ray tracing: lantern light\" sets how strong the light is.", nullptr, true, true},
+    {TAB_GRAPHICS, "Ray tracing: path-traced (preview)", &opts.rt_pt, 0, 1, 1, tx_onoff,   // (ours, not #727's: RX_VK_RT's bit 64, vk_rt_path.cpp)
+     "A preview of a path-traced picture: the sun, the sky, the lamps and one bounce of light, traced for every pixel and added up frame after frame while the camera stands still. "
+     "While the camera moves the picture is the game's own, and a second or two after it stops the traced one fades in and gets cleaner. A character or a moving thing that walks through restarts its own pixels, "
+     "so it is grainy for a moment, not smeared. Left out: reflections of the sky in smooth surfaces, water, glass and particles (the game's own), pixels the game gives no surface for, and any noise filter, so the picture is grainy at first. "
+     "Needs a GPU with ray tracing, uses the game's textures for the light that bounces (a little more memory and CPU time), and takes the lantern lights' place. Applies after a restart.", nullptr, true, true},
     {TAB_GRAPHICS, "Ray tracing: show", &opts.rt_shown, 0, 1, 1, tx_onoff,
      "For comparing: Off shows the game's own picture while the game runs, On the ray-traced one. F8 does the same. Applies at "
      "once, does nothing while the rows above are all Off, and is On again at every start (it is not saved).", nullptr, false, true},

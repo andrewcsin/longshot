@@ -217,7 +217,11 @@ void set_record(State& S, uint32_t instance, const rt_hitrec::Rec& r) {
 }   // namespace
 
 bool wanted() {
-    static const bool on = env_int("RX_VK_RT_HIT", 0, 0, 1) != 0;
+    // (the path-traced mode (RX_VK_RT bit 64, the menu's row) brings the records with it unless RX_VK_RT_HIT says otherwise: its bounce takes the hit's colour from the game's textures)
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_RT_HIT");
+        return e && *e ? env_int("RX_VK_RT_HIT", 0, 0, 1) != 0 : rt::pt_on();
+    }();
     return on;
 }
 

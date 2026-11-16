@@ -130,9 +130,10 @@ def required_output_names(romfs, contract=ROOT / 'host/coop_players_assets.h'):
     return names
 
 
-def run_loader(exe, game, romfs, names=(), *, players='1', animation=None, ini=0, mods=None, coop=None, coop_ini=None):
+def run_loader(exe, game, romfs, names=(), *, players='1', animation=None, ini=0, mods=None, coop=None, coop_ini=None, dirs=()):
     """ini: the options file's coop_players (0 or 1), or None for a file with no such line (the default decides). coop and
-    coop_ini: HOS_COOP in the environment and the file's coop line, None for neither (co-op off)."""
+    coop_ini: HOS_COOP in the environment and the file's coop line, None for neither (co-op off). dirs: RomFS folders whose mod
+    entries are listed too, as the game's directory listing gets them (read them back with listing(log))."""
     env = os.environ.copy()
     env.update(TEST_GAME_EXE=str(game / 'longshot.exe'), TEST_ROMFS=str(romfs), HOS_MODS=str(mods if mods is not None else game / 'mods'))
     env.pop('TEST_PLAYERS_OPTION', None)
@@ -146,7 +147,7 @@ def run_loader(exe, game, romfs, names=(), *, players='1', animation=None, ini=0
             env.pop(key, None)
         else:
             env[key] = value
-    result = subprocess.run([str(exe), *sorted(names)], env=env, capture_output=True, text=True,
+    result = subprocess.run([str(exe), *sorted(names), *('@' + d for d in dirs)], env=env, capture_output=True, text=True,
                             check=True, timeout=30)
     ready, files = None, {}
     for line in result.stdout.splitlines():
@@ -158,6 +159,16 @@ def run_loader(exe, game, romfs, names=(), *, players='1', animation=None, ini=0
     if ready is None:
         raise AssertionError('loader returned no readiness result:\n' + result.stdout + result.stderr)
     return ready, files, result.stdout + result.stderr
+
+
+def listing(log):
+    """{folder: [(entry, is_dir)]}: what run_loader(dirs=...) printed, the mod entries each folder's listing would get."""
+    found = {}
+    for line in log.splitlines():
+        if line.startswith('DIR\t'):
+            _, folder, entry, is_dir = line.split('\t')
+            found.setdefault(folder, []).append((entry, bool(int(is_dir))))
+    return found
 
 
 def check_existing_assets(exe, folder, romfs, empty_mods):
@@ -597,6 +608,70 @@ class Loader(unittest.TestCase):
                     self.assertIn('animation assets disabled: a mod replaces ' + name.lower(), log)
                 finally:
                     mod.unlink()
+
+    def folders(self):
+        return sorted({Path(n).parent.as_posix() for n in self.required})
+
+    def assert_set_left_out(self, kept, extra=(), **kwargs):
+        """The generated files are served whole or not at all. Every one but those in `kept` (name -> the mod file that took its
+        place) is served by nobody: not by file, not in a folder's listing. The generated ActorInfo and GameActorInfo are larger than
+        the game's, and the game drops a file larger than its entry in the resource size table, so a mod's table (a Clawshot seed's:
+        the game's entries, no room for the generated tables) beside the generated tables made the game abort at start."""
+        ready, files, log = run_loader(self.exe, self.game, self.romfs, self.required | set(extra), dirs=self.folders(), **kwargs)
+        self.assertEqual(ready, 0, log)
+        for name in sorted(self.required | set(extra)):
+            if name in kept:
+                self.assertEqual(files[name], kept[name], name)
+            else:
+                self.assertIsNone(files[name], 'a generated file is still served, beside a mod or a gap in the set: ' + name + '\n' + log)
+        listed = {(folder, entry) for folder, entries in listing(log).items() for entry, _ in entries}
+        generated = {(Path(n).parent.as_posix(), Path(n).name) for n in self.required if n not in kept}
+        self.assertEqual(listed & generated, set(), log)
+        self.assertIn('the generated files are left out', log)
+        return log
+
+    def test_a_mod_replacing_one_generated_file_takes_the_rest_of_the_set_out_with_it(self):
+        for name in sorted(self.required):
+            with self.subTest(replacement=name):
+                mod = self.game / 'mods/user/romfs' / name
+                mod.parent.mkdir(parents=True, exist_ok=True)
+                mod.write_bytes(b'authored user replacement')
+                try:
+                    log = self.assert_set_left_out({name: mod})
+                    self.assertIn('animation assets disabled: a mod replaces ' + name.lower(), log)
+                finally:
+                    mod.unlink()
+
+    def test_a_seed_shaped_mod_keeps_its_own_files_and_no_generated_table_mixes_in(self):
+        """A randomizer seed (Clawshot's) replaces the resource size table, some RSDB tables and map files, and none of the generated
+        files but the size table. Its files stay; no generated table is served beside its size table (the real abort)."""
+        size = next(n for n in self.required if n.startswith('System/Resource/'))
+        kept = {}
+        for name, blob in ((size, b'a size table'), ('RSDB/EventSetting.Product.999.rstbl.byml.zs', b'events'),
+                           ('Banc/Town/Town_Static.bcett.byml.zs', b'map')):
+            kept[name] = self.game / 'mods/seed/romfs' / name
+            kept[name].parent.mkdir(parents=True, exist_ok=True)
+            kept[name].write_bytes(blob)
+        self.assert_set_left_out(kept, extra=set(kept) - self.required)
+
+    def test_an_incomplete_set_is_served_by_none_of_its_files(self):
+        for name in sorted(self.required):
+            with self.subTest(missing=name):
+                path = self.assets / name
+                blob = path.read_bytes()
+                path.unlink()
+                try:
+                    log = self.assert_set_left_out({})
+                    self.assertIn('missing or incomplete', log)
+                finally:
+                    path.write_bytes(blob)
+
+    def test_a_set_with_no_conflict_is_served_whole_and_listed(self):
+        ready, files, log = run_loader(self.exe, self.game, self.romfs, self.required, dirs=self.folders())
+        self.assertEqual(ready, 1, log)
+        self.assertNotIn('left out', log)
+        listed = {(folder, entry) for folder, entries in listing(log).items() for entry, _ in entries}
+        self.assertEqual({(Path(n).parent.as_posix(), Path(n).name) for n in self.required} - listed, set(), log)
 
     def test_case_folded_mod_replacement_disables_animation(self):
         name = next(n for n in self.required if n.startswith('Pack/'))

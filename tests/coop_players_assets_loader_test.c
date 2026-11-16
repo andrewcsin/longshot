@@ -4,6 +4,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -36,6 +37,12 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) {  
 void hos_mods_init(const char *image_path);
 int hos_coop_players_assets(void);
 int hos_mods_file(const char *rel, char *out, size_t cap);
+int hos_mods_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *, const char *, int, uint64_t), void *arg);
+
+static void listed(void *rel, const char *name, int is_dir, uint64_t size) {   /* (nn_fs.c's folder listing: what mods add to a folder) */
+    (void)size;
+    printf("DIR\t%s\t%s\t%d\n", (const char *)rel, name, is_dir);
+}
 
 int main(int argc, char **argv) {
     hos_romfs_dir = getenv("TEST_ROMFS");
@@ -43,6 +50,10 @@ int main(int argc, char **argv) {
     printf("READY\t%d\n", hos_coop_players_assets());
     for (int i = 1; i < argc; i++) {
         char out[4096];
+        if (argv[i][0] == '@') {   /* "@AS": the mod entries directly in that RomFS folder, as the game's directory listing gets them */
+            hos_mods_dir_extras(argv[i] + 1, "<", listed, argv[i] + 1);   /* ("<": no such game folder: every entry counts) */
+            continue;
+        }
         const int found = hos_mods_file(argv[i], out, sizeof out);
         printf("FILE\t%s\t%s\n", argv[i], found ? out : "(base)");
     }

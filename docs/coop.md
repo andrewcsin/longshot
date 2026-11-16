@@ -1334,9 +1334,11 @@ that each player's magic is his own), the time of day (unless the maker signs [s
 child player stays a child when an adult joins),
 bottle contents and the equipment worn; heart containers and pieces and gold skulltula tokens (their pickups are flags of single objects this layer does
 not write, so a shared count would pay twice); items the game takes away again (the trade sequence, rented masks, the
-knife that breaks, amiibo items); six flags of where one player stands in a boss fight (the door that shuts behind whoever went
-in, the arena's floor as the fight starts: shared, they would shut the boss door on a player who is still outside, as
-another co-op's players found in the Deku Tree); fifty-five more saved flags that a game sets and clears again as its player moves,
+knife that breaks, amiibo items); the flags a boss fight itself sets, which stay each game's own for all eight dungeon bosses (where one
+player stands in the fight, the door that shuts behind whoever went in, the arena's floor and lighting, the played events of the fight's
+start, its intro and its warp: shared, they would shut the boss door on a player who is still outside, as another co-op's players found
+in the Deku Tree; what the end of a beaten boss sets is another thing, given as one set: [A beaten boss](#a-beaten-boss)); fifty-five more
+saved flags that a game sets and clears again as its player moves,
 fights and fails, because a flag the game sets and clears again is not progress: where one player stands in a dungeon room (28 flags
 a room's area sensors set true and false, as "Link is left of the Song of Time block" or the Spirit Temple's room 02 position flags),
 seven of the same kind (the Water Temple's Dark Link room: where Link stands, that the fight is on, which side of the door; two
@@ -1385,6 +1387,63 @@ Magic for any bigger size (a room's 480 given to a player with none is Double Ma
 sets the size and the magic together, as when Link picks it up himself, within a few presents. Only upward (a player's own bigger meter is left as
 it is), only while no event plays and the game's queues have room, and a size the game never shows is asked at most six times. The magic itself is
 never set; a player's own spending stays his own.
+
+### A beaten boss
+
+Each game runs its own boss fight: the eight dungeon bosses (Queen Gohma, King Dodongo, Barinade, Phantom Ganon, Volvagia, Morpha, Bongo
+Bongo and Twinrova) are not one body shared by the room (that is a design of its own, balanced by the number of players). What the room
+shares is **one set for a beaten boss**: what the game's own end of that boss fight sets, which a game that was not there is given all at
+once or not at all, never flag by flag.
+
+**The end set.** When a boss dies the game plays its death setting, an event flow of the player's own game files: it sets the saved flags of
+the death (a defeat flag where the boss has one: Gohma's, Volvagia's presence flag, Morpha's water; the Phantom's "before the step" flag, which
+starts true), plays the boss's outro, and raises the dungeon's quest to its step (the Deku Tree's to *GoToWarpPoint*, King Dodongo's to
+*EscapeDungeon*, Barinade's to *Step14*, the Phantom's to *Step09*, Volvagia's to *GoToWarpPoint*, Morpha's to *Step08*, Bongo Bongo's to
+*GoToWarpPoint* and Twinrova's to *Step10*). With the intro that was played, the arena's ground that changed (King Dodongo's, Volvagia's) and the
+appear flag that went back to 0 (the same two), that is the boss's end set. The eight lists are `boss_sets` in `host/oot_coop.c`, read from the
+player's own game data (every flag is a saved Bool the game resets with a new game; each is named in a comment there and hashed again by
+`tests/oot_coop_boss_checks.h`); the source holds hashes and the order of each quest's steps, nothing else of the game's data.
+
+**Proof.** What the room carries of a boss's set is its **proof**: the saved flags only the game's own end of the fight sets (the death
+setting played and the outro played, and the defeat flag where there is one: two or three for each boss). They stay in the table, so the room
+carries them like any progress, but a game does not write them one by one: each one the room gives is held back, and a boss's set is given
+only once every flag of its proof is here (or is already this game's own). A single flag, an intro, or the outro of a rematch (the dream world
+plays the same death settings) is never taken for a death. The carriage is the progress engine as it is: no message, no rule and no co-op version
+of its own.
+
+**In one frame, once, or not at all.** With the proof whole, a game that is outside the boss's dungeon (the map's name, `Sequence_CurrentBanc`,
+is not the dungeon's, nor the dream world's) and in no event (the same test as [a cutscene holds what the room has](#progress-sync), but without
+its five-minute limit: a boss's set never goes in while a cutscene plays) writes the whole set in one frame, the one present: the proof flags and the rest of the
+end set that are not at their end value, in the order of the list, then the quest's step, through the game's own setters; once. If the game's
+queues have no room for all of it, it waits for the next frame and writes none. If this game's data lacks a flag of the set or the quest's step, or
+holds a step the quest does not list, the whole set is skipped, counted, and said once; nothing of it is written. A game that fought and won
+itself is not given it again, and one that has part of it from its own fight is given the rest. A game inside the dungeon gets nothing until it
+leaves: a game in the fight keeps its fight, and one that fights later is not handed a dead boss in it. A save played anew, or another room,
+forgets what the room gave: the proof must come again.
+
+**Each game's own.** The flags only the fight and the warp set stay each game's own: in no register, and never written but by the set itself: where one player
+stands in the fight, the door that shut behind him, the arena's lighting, the played events of the fight's start and intro, the warp's played events,
+and the appear flags (29 flags of the eight fights; the six that were already left out are among them, and the Ganon's Castle one is the ninth boss's; King Dodongo's and Volvagia's appear flag and arena ground are also members of their sets, which write them back). The
+boss's outro, intro and death setting are the only played events in a set, as a game that beat the boss itself has them; the warp's and the
+ceremony's are each player's own, so a player given the set meets the warp, and its scene, himself.
+
+**The heart container.** No heart container flag is in any set, and none is shared: the Deku Tree's is one of the heart reward flags that stay
+per player, and the data names no flag for the other seven bosses' containers (their placements carry none; four of the seven are keys of the game's list of
+per-object flags, 64-bit keys that this layer neither reads nor writes, like the pickups above [INFERENCE: read from the placements and the flag lists, not run]).
+So a game given a beaten boss still finds its own heart container in the boss's room and takes it itself, a game that took its own keeps it, and nobody loses
+one; a player's maximum life is never merged ([What is shared](#what-is-shared)).
+
+**The quest step.** Quest steps are Enums, which the sync neither reads nor shares; only a boss's set writes one, the quest's own Enum, through the game's
+Enum setter (as the lift grade's), and only upward: from a step before the end, in the Enum's own order, never from the end, from Complete or from a step the
+quest does not list. What this layer cannot do is move the game's challenge manager (`ChallengeMgr`), which keeps the live step; what the game's rooms and
+people read to tell that a boss is beaten is, in the player's data, an expression flag computed from the step's Enum, so the written step is what they
+read at the next load of the room [INFERENCE: not run]; a quest list or an adventure log that asks the manager shows the old step until the save is loaded
+again. The boss-room flags the room's own logic sets (the Water Temple's room 23 *Cleared*, Jabu-Jabu's *IsAfterBossBattle* flag, ...) are plain room
+flags, not part of a death setting: they are shared one by one as before.
+
+**Two builds with different tables.** The table of what is shared changed with this section (the fights' own flags and the end set's besides its proof
+are out of it), and the games merge only with the same schema: a build before it and one after it exchange nothing, and say nothing to their players
+(a digest or a section of another schema is dropped; only the [co-op version](#co-op-version) gate says who has to update).
 
 ### Known limits of progress sync
 
@@ -1506,7 +1565,10 @@ was loaded again (slot NN, ...)` or `another save was loaded (...): the room's o
 compass or boss key from the room (above), `a dungeon map, compass or boss key came from the room: the game's HUD refresh is asked for at the
 HUD screen's next update, 300 ms after the last one` once for each quiet period and, when the refresh ran, `the game's HUD refresh ran at the
 HUD screen's update: the screen's copy of the map, compass and boss key 0 0 0 -> 1 0 0` (the screen's own copy before and after:
-`0 0 0 -> 0 0 0` when Link does not stand in the dungeon the flag is of).
+`0 0 0 -> 0 0 0` when Link does not stand in the dungeon the flag is of); for a beaten boss
+`coop: boss: <boss> was beaten in the room: its end set (N flags and the quest step) waits until this game is outside <dungeon> and no event plays` (once for each
+boss, when its proof is whole and the game is inside the dungeon, in an event or in the dream world), `... its end set is given in one frame: N flags and the quest step`
+and `... was beaten in the room, but <hash> of its end set is not in this game's data: it is skipped as a whole (N so far)`.
 
 ### Gameplay ownership
 
@@ -2475,3 +2537,12 @@ from, whether those files are marked, and what was done with it.
   whose other files are marked `SPDX-License-Identifier: GPL-3.0-or-later`, used with his permission.
 
 - **The HUD's refresh of a dungeon's map, compass and boss key** (`host/oot_hud_refresh.c`, `hud_note` and `hos_oot_coop_hud_due` in `host/oot_coop.c`). The cause comes from daurosk's findings in the messages of his commits `a8e4ada7`, `db76b264`, `365ac2a3`, `b5dde10e` and `8139fc1c` and in his `docs/dungeon.md`: the minimap and the Map page draw from the HUD screen's own copy of the three flags, which the game fills only at the screen's init and in its refresh, so a flag written during play stays unseen until the Map page or a room load; and asking the game's refresh once, 300 ms after the last write, at the HUD screen's own next update, is what shows it. His project is licensed under the GNU General Public License version 3 (its `LICENSE` file) and many of its files are marked `SPDX-License-Identifier: GPL-3.0-or-later`. Of the files of that feature, `lichii/hook/coop_map_refresh.h`, `lichii/hook/coop_map_refresh.cpp` and `tests/lichii/map_refresh_test.cpp` are marked so, at `a8e4ada7` and at `db76b264`; `hookshot/patches/0018-coop-map-state.patch`, `lichii/hook/coop_hook.cpp` and `docs/dungeon.md` carry no notice of their own. Nothing of his code was taken: the refresh function was found again in the game's own code (our address `f_83404200`; his offset `0x33e4200` into the main module, plus `0x80020000`), the dungeon's members, the timing, the guards, the Linux path and the tests are ours. Used with his permission.
+
+- **A beaten boss as one set** (`host/oot_coop.c`, `boss_sets`; [A beaten boss](#a-beaten-boss)): that a boss's end is one set (the saved flags its death
+  setting writes, the played events of the setting, the outro and the intro, the dungeon quest's step after its last boss step), that only a death
+  proven by the boss's own end of the fight may give it (never a bare "defeated" flag), that it is written outside the boss's dungeon, and that the
+  flags of the fight itself stay each game's own, come from the documentation of his project (`docs/dungeons-boss.md`, "Beaten by the group", and
+  `docs/sync-coverage.md`, D9) and the messages of its commits `5d834110`, `e542f9ce`, `948f8f8f` and `6fe4cc40`. The documents and the messages carry no
+  notice of their own: his project is licensed under the GNU General Public License version 3 (its `LICENSE` file) and many of its other files are marked
+  `SPDX-License-Identifier: GPL-3.0-or-later`; the findings are used with his permission. Nothing of his code and none of his generated lists is taken: ours are
+  read from the player's own game files, the proof is ours, and the room carries it through the progress engine, not through a message of its own.

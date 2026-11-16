@@ -398,6 +398,11 @@ static void check_boss(Ctx *c, const BossT *b) {
     for (int i = 0; i < np; i++) bt_put(b->proof[i].hash, b->proof[i].end);
     for (int i = 0; i < np; i++) CHECK_B(bt_gives(&w, b->proof[i].hash) == 0, b);
     CHECK_B(bt_ask(&w) == 0 && nsets == 0, b);
+    bt_world(c, (BossWorld){0});   /* the room's proof is held and the game wins the fight itself before the ask: its own end stands, nothing is written over it */
+    for (int i = 0; i < np; i++) bt_gives(&w, b->proof[i].hash);
+    for (int i = 0; i < np; i++) bt_put(b->proof[i].hash, b->proof[i].end);
+    CHECK_B(bt_ask(&w) == 0 && nsets == 0, b);
+    CHECK_B(bt_ask(&w) == 0 && nsets == 0, b);
     bt_world(c, (BossWorld){0});
     bt_put(b->proof[0].hash, b->proof[0].end);
     for (int i = 1; i < np; i++) bt_gives(&w, b->proof[i].hash);

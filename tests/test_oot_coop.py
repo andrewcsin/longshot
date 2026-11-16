@@ -38,6 +38,11 @@ flag database in a fake guest memory (a getter and setters stand in for the game
   or later, when the session first calls back (co-op switched on in the Co-op tab: its thread runs only then); the
   session's hooks registered at the first present whether co-op is on or not; switched on after the title screen came
   back, nothing read until a save is loaded; the read-only probe alone shares nothing;
+- a beaten boss, for all eight bosses (tests/oot_coop_boss_checks.h): the fights' flags and the end set's besides its proof are in no register, the proof
+  is, and no heart container flag or the age is in a set; the room's proof flags are held back one by one and a set is given only when the whole proof is
+  here, in one ask, in the list's order, the quest's step last and only upward, once, outside the boss's dungeon and the dream world and in no event, with
+  room in the game's rings for all of it; a game that fought and won itself is not given it again; a flag or step this game lacks skips the set whole,
+  counted; a new save or another room forgets what the room gave; two real engines carry the proof as separate values;
 - the magic meter: a room's size is never set (neither is the magic: PlayerStatus.MP, which the game writes back at every frame); the progress writer
   notes the size and Link's update (the mend's payload, run by hos_oot_coop_meter_update under the progress ticket, tested in
   tests/test_coop_gameplay_progress.py) gives the game's own pickup by name: the Magic Meter for a room's 240 to a player with none, else Double Magic
@@ -61,6 +66,7 @@ flag database in a fake guest memory (a getter and setters stand in for the game
 
     python -I -B tests/test_oot_coop.py [--cc gcc] [--source-root OLD_CHECKOUT] [--mutations]
     Add --case accept-log-coop or --case accept-log-pvp to isolate the actual acceptance log.
+    --mutations (or --mutation NAME) compiles deliberately broken copies of host/oot_coop.c, each breaking one rule of the bosses' end sets: each must fail.
 """
 import argparse
 import os
@@ -237,8 +243,8 @@ def left_out_flags_are_named_nowhere_else(root, host, coop):
     return None
 
 
-# broken copies of host/oot_coop.c's ocarina ask (anchor text, its replacement): the fixture must fail every one (python -I -B tests/test_oot_coop.py --mutations).
-# The anchors are each once in the source.
+# broken copies of host/oot_coop.c (anchor text, its replacement): the fixture or the wiring check must fail every one (python -I -B tests/test_oot_coop.py --mutations).
+# The first rows break the ocarina's ask, the last the bosses' end sets. The anchors are each once in the source.
 MUTATIONS = {
     "asked-at-once": ("    if (G.ocarina_seen < OCARINA_STABLE) return 0;", "    if (G.ocarina_seen < 1) return 0;"),
     "asked-one-update-late": ("    if (G.ocarina_seen < OCARINA_STABLE) return 0;", "    if (G.ocarina_seen < OCARINA_STABLE + 1) return 0;"),
@@ -265,6 +271,24 @@ MUTATIONS = {
     "wish-flag-not-raised": ("    __atomic_store_n(&hos_oot_coop_ocarina_wanted, 1, __ATOMIC_RELEASE);", "    (void)0;"),
     "wish-flag-not-lowered": ("    __atomic_store_n(&hos_oot_coop_ocarina_wanted, 0, __ATOMIC_RELEASE);", "    (void)0;"),
     "another-save-keeps-the-wish": ("    ocarina_drop();  /* nor is the game's equipment asked for the ocarina the room gave another save */\n", ""),
+    # each breaks one rule of the bosses' end sets
+    "proof-not-held": ("if (boss_hold(f->hash)) {   /* a boss's proof flag", "if (0 && boss_hold(f->hash)) {   /* a boss's proof flag"),
+    "partial-set-given": ("if (have != (1u << np) - 1) continue;", "if (!have) continue;"),
+    "own-end-given-again": ("if (local == (1u << np) - 1) {", "if (0) {"),
+    "boss-event-ignored": ("if (!events_idle(c) || !known ||", "if (!known ||"),
+    "dungeon-ignored": ("|| !strcmp(map, s->scene) || !strcmp(map, \"DreamWorld\")) {", "|| !strcmp(map, \"DreamWorld\")) {"),
+    "dream-world-given": ("|| !strcmp(map, s->scene) || !strcmp(map, \"DreamWorld\")) {", "|| !strcmp(map, s->scene)) {"),
+    "ring-for-one-flag": ("!ring_room_n(c, mgr, C_BOOL, nb)", "!ring_room_n(c, mgr, C_BOOL, 1)"),
+    "step-lowered": ("const int write_step = at < (int)s->end_at;", "const int write_step = at != (int)s->end_at;"),
+    "unknown-step-written": ("if (!lacks && at < 0) lacks = cur;", ""),
+    "skip-tried-every-frame": ("G.boss_have[b] = 0, G.boss_wait &= ~(1u << b), G.boss_skipped++;", "G.boss_skipped++;"),
+    "set-given-twice": ("G.boss_have[b] = 0, G.boss_wait &= ~(1u << b);\n        G.applied[COOP_CAT_PROGRESS] += wrote", "G.applied[COOP_CAT_PROGRESS] += wrote"),
+    "members-not-written": ("for (unsigned i = 0; i < np + nm; i++) {\n            const BossFlag *f = i < np ? &s->proof[i] : &s->members[i - np];\n            if ((recomp_load8",
+                            "for (unsigned i = 0; i < np; i++) {\n            const BossFlag *f = i < np ? &s->proof[i] : &s->members[i - np];\n            if ((recomp_load8"),
+    "room-change-kept": ("if (G.boss_session != G.gameplay.context.room_session || G.boss_save != G.save_generation) {   /* the room or the save it came from is gone */",
+                         "if (0) {   /* the room or the save it came from is gone */"),
+    "bind-keeps-the-proof": ("boss_clear();    /* nor what it gave of a boss's end set */", "(void)0;"),
+    "fights-shared": ("COOP_FLAG_IN(unshared_flags, h) || boss_own(h)) return k;", "COOP_FLAG_IN(unshared_flags, h)) return k;"),
 }
 
 
@@ -338,16 +362,38 @@ def boss_wiring(coop, docs):
     return problems
 
 
+def run_mutation(a, host, coop, docs, temp, name):
+    """One broken copy of host/oot_coop.c (MUTATIONS[name]): (name, whether it was caught, the first line of what caught it)."""
+    old, new = MUTATIONS[name]
+    if coop.count(old) != 1:
+        raise SystemExit("mutation anchor missing or ambiguous: %s (%d): %s" % (name, coop.count(old), old[:70]))
+    broken = coop.replace(old, new, 1)
+    if boss_wiring(broken, docs):
+        return name, True, "the wiring check fails"
+    # (a broken copy compiles without -Werror and without the sanitizers, and may leave a variable unused: only the real source is held to them)
+    extra, r = run_fixture(a, host, broken, temp, name, [["-Wno-error"]])
+    if extra is None:
+        return name, False, "the mutated copy does not compile: " + (r.stdout + r.stderr)[:300]
+    return name, r.returncode != 0, (r.stderr.strip().splitlines() or ["no output"])[0]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "gcc")
     p.add_argument("--source-root", type=Path, default=ROOT, help="production sources for a failing-before check; this checkout's fixture is retained")
+    p.add_argument("--mutation", choices=sorted(MUTATIONS), help="one deliberately broken copy of host/oot_coop.c; the fixture must fail")
+    p.add_argument("--mutations", action="store_true", help="every deliberately broken copy (the ocarina's ask and the bosses' end sets); each must make the fixture or the wiring check fail")
     p.add_argument("--case", choices=("all", "accept-log-coop", "accept-log-pvp"), default="all",
                    help="run only the selected acceptance-log regression")
-    p.add_argument("--mutations", action="store_true", help="also break the ocarina's ask in the ways MUTATIONS lists and require the fixture to fail each")
     a = p.parse_args()
     host = a.source_root.resolve() / "host"
     coop = (host / "oot_coop.c").read_text(encoding="utf-8")
+    docs = (a.source_root.resolve() / "docs" / "coop.md").read_text(encoding="utf-8")
+    if a.mutation:
+        with tempfile.TemporaryDirectory(prefix="longshot-oot-coop-mutation-") as temp:
+            name, caught, line = run_mutation(a, host, coop, docs, Path(temp), a.mutation)
+        print("%s: %s (%s)" % ("CAUGHT" if caught else "SURVIVED", name, line))
+        return 0 if caught else 1
     problems = 0   # (a wiring that is wrong does not keep the fixture from running: both say what is wrong)
     try:
         wiring((host / "nn_fs.c").read_text(encoding="utf-8"), (host / "nvn_native.c").read_text(encoding="utf-8"), coop, (host / "hos_main.c").read_text(encoding="utf-8"))
@@ -385,22 +431,18 @@ def main():
         if r.returncode:
             print("FAIL: tests/oot_coop_test.c exited %d" % r.returncode)
             return 1
+        if problems:
+            return 1
         if a.mutations:
             # (a broken copy compiles without -Werror and without the sanitizers: it is the fixture's checks that must fail it, not the compiler)
-            for name, (old, new) in MUTATIONS.items():
-                if coop.count(old) != 1:
-                    print("FAIL: the anchor of the mutation %s is %d times in host/oot_coop.c, not once" % (name, coop.count(old)))
-                    return 1
-                extra, r = run_fixture(a, host, coop.replace(old, new, 1), temp, name, [["-Wno-error"]])
-                if extra is None:
-                    print(r.stdout + r.stderr)
-                    print("FAIL: the broken copy %s does not compile" % name)
-                    return 1
-                if r.returncode == 0:
-                    print("FAIL: the broken copy %s passes the fixture" % name)
-                    return 1
-                print("CAUGHT:", name, flush=True)
-            print("PASS: %d broken copies of the ocarina's ask caught" % len(MUTATIONS))
+            results = [run_mutation(a, host, coop, docs, temp, n) for n in sorted(MUTATIONS)]
+            for name, caught, line in results:
+                print("%s: %s (%s)" % ("CAUGHT" if caught else "SURVIVED", name, line))
+            survived = [n for n, caught, _ in results if not caught]
+            if survived:
+                print("FAIL: %d of %d mutations survived: %s" % (len(survived), len(results), ", ".join(survived)))
+                return 1
+            print("PASS: all %d compiled mutations caught" % len(results))
     return problems
 
 

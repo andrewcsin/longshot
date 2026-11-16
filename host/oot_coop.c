@@ -35,10 +35,16 @@
    - per player always: the trade sequence, rented masks, the knife that breaks, amiibo items and one unknown seed item
      (a highest-count merge would hand back what the game took away); heart pieces and gold skulltula tokens, and the 11
      heart reward flags (their pickups are mostly per-object flags this layer does not write, so a shared count would
-     pay a piece twice); six flags that say where one player stands in a boss fight (shared, they shut the boss door on a
-     player outside it) and 55 more of that kind (saved Bools a game sets and clears again as its player moves, fights and
-     fails: the places a room's areas set, the Water Temple's Dark Link room, the records of a failed try, a refill's respawn;
-     unshared_flags); life, the magic in the meter, bottle contents, equipment worn, the time of day, Link's place and his age.
+     pay a piece twice); the flags a boss fight itself sets (where one player stands in it, the door, the arena's lighting, the
+     intro's and the warp's played events: shared, they would shut the boss door on a player outside it; six of them in unshared_flags,
+     the rest in boss_sets) and 55 more flags that are one player's own (saved Bools a game sets and clears again as its player moves,
+     fights and fails: the places a room's areas set, the Water Temple's Dark Link room, the records of a failed try, a refill's
+     respawn; unshared_flags); life, the magic in the meter, bottle contents, equipment worn, the time of day, Link's place and his age.
+   - a beaten boss: the one place where a set of flags is shared as a set (boss_sets below; docs/coop.md, "A beaten boss"). The
+     flags the game's own end of a boss fight sets are the boss's end set: its proof (the saved Bools of the death flow) is
+     carried by the room like any progress, but a game takes it as a whole (progress_write holds each proof flag back) and the
+     whole end set and the quest's step are written together, in one frame, once, only while this game is outside the boss's
+     dungeon and no event plays (boss_apply, asked by apply through the progress ticket).
 
    Threads: the game's presenting thread reads and applies (hos_oot_coop_present), never waiting on the co-op thread (a
    frame in which the engine is busy reads nothing); Link's update gives the magic meter the room has (hos_oot_coop_meter_update, under the same ticket) and
@@ -130,6 +136,8 @@ enum {
    current area: every area change reset it and was mistaken for loading another save. */
 #define F_PLAY_CLOCK 0xe573f564u
 #define F_LOADING 0xf5deef0au    /* Bool: a save is being loaded */
+#define F_CURRENT_MAP 0x1d6189dau /* String64: Sequence_CurrentBanc, the map Link is in */
+#define BOSS_ASK 0xb05500a5u     /* the hash of the request apply() makes for the bosses' end sets (category COOP_CAT_N, as F_MAGIC_SIZE marks the meter's) */
 #define CAP_RUPEES 0x3b58ca14u   /* the capacity member of the wallet */
 
 /* Scene changes in progress (Bool, not saved): nothing is read or written while one is set. */
@@ -221,6 +229,168 @@ static const uint32_t unshared_flags[] = {
     0x695215f6,   /* Shadow Temple: a refill respawn */
     0x186adf43,   /* Spirit Temple: a refill respawn */
 };
+
+/* A boss that was beaten is one set for the room (docs/coop.md, "A beaten boss"). What the game's own end of a boss fight sets (read from the player's
+   own data: the boss's death setting, an event flow, sets the saved Bools below, plays the boss's outro and raises the dungeon's quest to its step) is the
+   boss's END SET, and a game that did not fight is given all of it or none:
+   - proof: the saved Bools the death flow sets (the dungeon's death setting played, the outro played, a defeat flag where there is one), each with the
+     value the end leaves it at (1, or 0 for one that starts true). They stay in the table, so the room carries them like any progress, but this game
+     takes them as a set: progress_write holds each one back (boss_hold) and boss_apply writes them with the rest, once every one is here;
+   - members: the rest of the end set (the intro played, the arena's ground, the appear flag back to 0), in no register: they come with the proof;
+   - fight: what only the fight and the warp set (the door that shut, the arena's lighting, the setting of the fight's start played, the warp's events):
+     each game's own, in no register, never written. The six flags the line kept out for the fights are among these and members;
+   - the quest's step Enum, Step_<quest>, raised to end from a step before it (steps lists the Enum's enumerators in the game's order, by the hash
+     of each name); at or after end, or Complete, it is left alone.
+   No heart container flag is in any list: the one the data names (InsideTheDekuTree_Heart_Container_Obtained) is among heart_reward_flags, the data names none for the
+   others (their placements carry no flag: per-object flags this layer does not write), so a game given the set still finds its own container and takes it itself.
+   The flags' names are in the comments; the lists are the player's own GameDataList read in place (all saved Bools, reset by a new game, file 0), and
+   tests/oot_coop_boss_checks.h hashes each name again. Nothing of the game's data is in the source but these hashes. */
+enum { BOSS_N = 8, BOSS_PROOF = 3, BOSS_MEMBERS = 3, BOSS_FIGHT = 8, BOSS_STEPS = 21 };
+typedef struct { uint32_t hash; uint8_t end; } BossFlag;
+typedef struct {
+    const char *name, *scene;       /* the boss, and the map its dungeon is (Sequence_CurrentBanc) */
+    uint32_t quest, end;            /* the quest's step Enum, and the hash of the step name the end of the fight leaves it at */
+    unsigned end_at;                /* the end step's place in steps */
+    uint32_t steps[BOSS_STEPS];     /* the Enum's enumerators in the game's order (0 after the last) */
+    BossFlag proof[BOSS_PROOF], members[BOSS_MEMBERS];   /* (hash 0 after the last) */
+    uint32_t fight[BOSS_FIGHT];
+} BossSet;
+static const BossSet boss_sets[BOSS_N] = {
+    /* Queen Gohma (InsideTheDekuTree): Step_Get_StoneOfForest, the steps
+       NotReady, Ready, GoInside, MeetBoss, GoToBossRoom, DefeatBoss, GoToWarpPoint, Complete */
+    {"Gohma", "InsideTheDekuTree", 0x7d776b61, 0xd52b1014, 6,
+     {0x57b849f0, 0x17bfaa46, 0xd6266e42, 0xebe0b5b7, 0xb5df43cb, 0x576277fa, 0xd52b1014,
+      0x4c0a63f4},
+     {{0x6b093b51, 1},   /* Gohma_DefeatBoss */
+      {0x3419ccb3, 1},   /* HavePlayedEvent.InsideTheDekuTree_BossDie */
+      {0x5882768c, 1}},   /* HavePlayedEvent.Dm_Deku_BossOut */
+     {{0x00c0a2f6, 1}},   /* HavePlayedEvent.Dm_Deku_BossIn */
+     {0x3d5c0bad,   /* Gohma_IsLightingForBattle */
+      0x88b1b922,   /* InsideTheDekuTree_BossArea_ChangeENVForBoss */
+      0xe44433dc,   /* InsideTheDekuTree_BossArea_ShutIn */
+      0x6eef10c6,   /* HavePlayedEvent.InsideTheDekuTree_BossAppear */
+      0xffde6400,   /* HavePlayedEvent.InsideTheDekuTree_BossArea_ShutIn */
+      0x7f08acdb,   /* HavePlayedEvent.Dm_Deku_0003 */
+      0x66b97a4a,   /* HavePlayedEvent.InsideTheDekuTree_BossArea_Warp */
+      0x1776df84}},   /* HavePlayedEvent.Dm_Deku_0010 */
+    /* King Dodongo (DodongoCavern): Step_Get_StoneOfFire, the steps
+       NotReady, Ready, KakarikoVillageNpc, KakarikoVillageLetter, DeathMtTrailIn, DeathMtTrailNpc, GoronCityIn,
+       GoronCityDarniaroomNpcTalk01, GoronCityDarniaroomOpen, GoronCityDarniaTalk, DarniaRoomKokiriTalk, KokiriForestNPCTalk,
+       KokiriForestFire, KokiriForestIn, SariaMelodyGet, SariaMelodyPlay, DodongoCavernOpne, DungeonStart, BossBattle, EscapeDungeon,
+       Complete */
+    {"Dodongo", "DodongoCavern", 0x1002b466, 0x3ecd8c01, 19,
+     {0x57b849f0, 0x17bfaa46, 0x4011c4aa, 0x4d329ec9, 0x1d5e4b01, 0xf05c8740, 0x4968c687,
+      0x49a9bc8c, 0xe4167a6a, 0xfa1d363a, 0xdf107a36, 0xf8649356, 0x70e44053, 0xfef39213,
+      0x19e79ac0, 0xc9879474, 0x1dfb4ab5, 0x22a0fc04, 0xb83d269b, 0x3ecd8c01, 0x4c0a63f4},
+     {{0xc1df671e, 1},   /* HavePlayedEvent.Get_StoneOfFire_DefeatBoss */
+      {0x764b65d6, 1}},   /* HavePlayedEvent.Dm_DodongoCave_BossOut */
+     {{0xa3003ce0, 1},   /* HavePlayedEvent.Dm_DodongoCave_BossIn */
+      {0x8046b089, 1},   /* DodongoCavern_BossGroundChange */
+      {0xe7922fed, 0}},   /* Enemy_DungeonBoss_Dodongo_BossAppear */
+     {0xe7922fed,   /* Enemy_DungeonBoss_Dodongo_BossAppear */
+      0x8046b089,   /* DodongoCavern_BossGroundChange */
+      0x7653b7e0}},   /* HavePlayedEvent.Get_StoneOfFire_AppearBoss */
+    /* Barinade (InsideJabuJabuBelly): Step_Get_StoneOfWater, the steps
+       NotReady, Ready, Step01, Step02, Step03, Step03_Impa, Step04, Step05, Step05_01, Step06, Step07, Step08, Step09, Step10, Step11,
+       Step12, Step13, Step13_01, Step14, Complete */
+    {"Barinade", "InsideJabuJabuBelly", 0x5bca02a6, 0x84be6ff1, 18,
+     {0x57b849f0, 0x17bfaa46, 0xeb62add9, 0x0e5afad8, 0x6f917dfe, 0x8b4b69e2, 0x27f660fe,
+      0x5cde171f, 0xec4c4a24, 0x21d6fa38, 0xee867c27, 0xa594ed54, 0x5daeca58, 0x0be69809,
+      0x02428c32, 0xc25a29d8, 0x2f0ed242, 0xa6447454, 0x84be6ff1, 0x4c0a63f4},
+     {{0xc930ec0e, 1},   /* HavePlayedEvent.Get_StoneOfWater_DestroyBoss */
+      {0x8ad33d7f, 1}},   /* HavePlayedEvent.Dm_InsideJabu_Jabu_BossOut */
+     {{0x5c3d744e, 1}},   /* HavePlayedEvent.Dm_InsideJabu_Jabu_BossIn */
+     {0x234d84c4}},   /* HavePlayedEvent.Get_StoneOfWater_BossAppear */
+    /* Phantom Ganon (ForestTemple): Step_SageOfForest, the steps
+       NotReady, Ready, Step01, Step02, Step03, Step04, Step05, Step06, Step06_1_0, Step06_1_1, Step06_1_2, Step06_2, Step07, Step08,
+       Step09, Complete */
+    {"PhantomGanon", "ForestTemple", 0xa9632cca, 0x5daeca58, 14,
+     {0x57b849f0, 0x17bfaa46, 0xeb62add9, 0x0e5afad8, 0x6f917dfe, 0x27f660fe, 0x5cde171f,
+      0x21d6fa38, 0x40794ca8, 0x277efd68, 0xe34876d6, 0xf03e3072, 0xee867c27, 0xa594ed54,
+      0x5daeca58, 0x4c0a63f4},
+     {{0x7a50372a, 1},   /* HavePlayedEvent.ForestTemple_SageOfForest_PhantomGanonDefeat */
+      {0xda2c0485, 1},   /* HavePlayedEvent.Dm_ForestTemple_BossOut */
+      {0x94a743fb, 0}},   /* SageOfForest_IsBefore_Step08 (starts true) */
+     {{0x06c2973a, 1}},   /* HavePlayedEvent.Dm_ForestTemple_BossIn */
+     {0xd99e718a,   /* ForestTemple_SageOfForest_BossAppearance */
+      0x9d5dc65e}},   /* HavePlayedEvent.ForestTemple_SageOfForest_PhantomGanonAppearance */
+    /* Volvagia (FireTemple): Step_SageOfFire, the steps
+       NotReady, Ready, StopDaruniaJr, TalkDaruniaJr, MoveStatue, EnterCrater, MeetSheik, EnterTemple, MeetDarunia, GetBossKey, MeetBoss,
+       DefeatBoss, GoToWarpPoint, Complete */
+    {"Volvagia", "FireTemple", 0xeea87aec, 0xd52b1014, 12,
+     {0x57b849f0, 0x17bfaa46, 0xa4c817b4, 0x570698a8, 0xb489ca02, 0x76464840, 0xd29ec1c0,
+      0x2a0e89c3, 0x961c1579, 0x0f0f0d43, 0xebe0b5b7, 0x576277fa, 0xd52b1014, 0x4c0a63f4},
+     {{0xe8a30d2a, 1},   /* Volvagia_TemporaryDelete */
+      {0x19b706f1, 1},   /* HavePlayedEvent.SageOfFire_DefeatBoss */
+      {0x9aed592a, 1}},   /* HavePlayedEvent.Dm_FireTemple_BossOut */
+     {{0xdfe6ba57, 1},   /* HavePlayedEvent.Dm_FireTemple_BossIn */
+      {0x0d94327f, 1},   /* FireTemple_BossGroundChange */
+      {0xb0d64502, 0}},   /* Enemy_DungeonBoss_Volvagia_BossAppear */
+     {0xb0d64502,   /* Enemy_DungeonBoss_Volvagia_BossAppear */
+      0x0d94327f,   /* FireTemple_BossGroundChange */
+      0xbda88571}},   /* HavePlayedEvent.SageOfFire_BossAppear */
+    /* Morpha (WaterTemple): Step_SageOfWater, the steps
+       NotReady, Ready, Step00, Step01, Step03, Step04, Step05, Step06, Step07, Step07_00, Step07_1, Step07_1_Safety, Step07_2, Step08,
+       Complete */
+    {"Morpha", "WaterTemple", 0x560a64af, 0xa594ed54, 13,
+     {0x57b849f0, 0x17bfaa46, 0x98635bad, 0xeb62add9, 0x6f917dfe, 0x27f660fe, 0x5cde171f,
+      0x21d6fa38, 0xee867c27, 0xfb707ef9, 0x23c23c52, 0x144bdea0, 0xb6355e0c, 0xa594ed54,
+      0x4c0a63f4},
+     {{0xcbcb98fc, 1},   /* Morpha_DeleteWater */
+      {0x4a9f3392, 1},   /* HavePlayedEvent.Demo_SageOfWater_BossDefeat */
+      {0x65f3ba2e, 1}},   /* HavePlayedEvent.Dm_WaterTemple_BossOut */
+     {{0xfe39c09c, 1}},   /* HavePlayedEvent.Dm_WaterTemple_BossIn */
+     {0xfa2798b1,   /* WaterTemple_Room23_LightSwitch (starts true) */
+      0x713abc8f}},   /* HavePlayedEvent.Demo_SageOfWater_BossAppears */
+    /* Bongo Bongo (ShadowTemple): Step_SageOfShadow, the steps
+       NotReady, Ready, GoToDungeon, GotGlassTruth, GetGlassTruth, MeetBoss, BattleOnShip, BeforeBossRoom, DefeatBoss, GoToWarpPoint,
+       Complete */
+    {"BongoBongo", "ShadowTemple", 0x7a91dbd5, 0xd52b1014, 9,
+     {0x57b849f0, 0x17bfaa46, 0xf3b75b4a, 0x6a0e9e21, 0xc83991ec, 0xebe0b5b7, 0xe5463507,
+      0x50d665b4, 0x576277fa, 0xd52b1014, 0x4c0a63f4},
+     {{0x6f8c3f4d, 1},   /* HavePlayedEvent.ShadowTemple_BossWin */
+      {0x3dfbf016, 1}},   /* HavePlayedEvent.Dm_ShadowTemple_BossOut */
+     {{0x9789a176, 1}},   /* HavePlayedEvent.Dm_ShadowTemple_BossIn */
+     {0xf0adbc2e,   /* ShadowTemple_Level_StartBossBattle */
+      0x64eabea6,   /* HavePlayedEvent.ShadowTemple_BossAppear */
+      0x24c35501,   /* HavePlayedEvent.ShadowTemple_BossArea_Warp */
+      0x1960bfaf,   /* HavePlayedEvent.Dm_ShadowTemple_0020 */
+      0xd044d7f8}},   /* HavePlayedEvent.ShadowTemple_BossRoomIn_AfterBossWin */
+    /* Twinrova (SpiritTemple): Step_SageOfSpirit, the steps
+       NotReady, Ready, Step01, Step02, Step03, Step04, Step05, Step05_01, Step05_02, Step05_03, Step06, Step07, Step07_pre00, Step07_00,
+       Step08, Step08_01, Step09, Step09_01, Step10, Complete */
+    {"Twinrova", "SpiritTemple", 0x19189e9d, 0x0be69809, 18,
+     {0x57b849f0, 0x17bfaa46, 0xeb62add9, 0x0e5afad8, 0x6f917dfe, 0x27f660fe, 0x5cde171f,
+      0xec4c4a24, 0x1281a968, 0x4236a72e, 0x21d6fa38, 0xee867c27, 0x3ef71c9d, 0xfb707ef9,
+      0xa594ed54, 0xd677164b, 0x5daeca58, 0xd2f8add5, 0x0be69809, 0x4c0a63f4},
+     {{0x0a789ead, 1},   /* HavePlayedEvent.SageOfSpirit_BossEnd */
+      {0x9c48fb26, 1}},   /* HavePlayedEvent.Dm_SpiritTemple_BossOut */
+     {{0xae65c8f6, 1}},   /* HavePlayedEvent.Dm_SpiritTemple_BossIn */
+     {0xfadc6f48,   /* SageOfSpirit_BossIn */
+      0xb1c575c1,   /* HavePlayedEvent.SageOfSpirit_BossStart */
+      0x97cda54b,   /* HavePlayedEvent.SageOfSpirit_BossChange */
+      0x8191398d,   /* HavePlayedEvent.Dm_SpiritTemple_0030 */
+      0xc2a38cd0}},   /* SageOfSpirit_DungeonBoss_KotakeKoume_Off */
+};
+
+/* A flag of a boss's fight or end set that no register carries (the fight's own, and the end set's besides its proof): never sent, never taken. */
+static int boss_own(uint32_t h) {
+    for (unsigned b = 0; b < BOSS_N; b++) {
+        for (unsigned i = 0; i < BOSS_MEMBERS && boss_sets[b].members[i].hash; i++)
+            if (boss_sets[b].members[i].hash == h) return 1;
+        for (unsigned i = 0; i < BOSS_FIGHT && boss_sets[b].fight[i]; i++)
+            if (boss_sets[b].fight[i] == h) return 1;
+    }
+    return 0;
+}
+
+/* The boss whose proof a flag is, and its place in that proof (bit); -1 when it is none's. */
+static int boss_proof_of(uint32_t h, unsigned *bit) {
+    for (unsigned b = 0; b < BOSS_N; b++)
+        for (unsigned i = 0; i < BOSS_PROOF && boss_sets[b].proof[i].hash; i++)
+            if (boss_sets[b].proof[i].hash == h) return *bit = i, (int)b;
+    return -1;
+}
 /* PlayerStatus.LiftGrade's values (the hashes of their names, None to High) and the strength items that give Low, Middle and
    High: the Goron's Bracelet, the Silver and the Golden Gauntlets (their counts). */
 static const uint32_t lift_values[] = {0xb6eede09, 0xd9e40095, 0xb6a1ccdf, 0x165af889};
@@ -327,6 +497,9 @@ static struct {
     unsigned event_held;              /* the values the room owes this game, at the last look during the event */
     uint64_t hud_at;                  /* when the room last gave a dungeon's map, compass or boss key (ms, never 0; 0 none owed): the game's HUD refresh is owed after it (hud_note); atomic */
     uint64_t applied_log_at;
+    uint32_t boss_have[BOSS_N];       /* each boss's proof flags the room gave this game and it holds back (a bit each; boss_hold) */
+    unsigned boss_wait, boss_said, boss_skipped;   /* the bosses with proof held and no end set given yet; the bosses whose wait was said (a bit each); end sets skipped as a whole since the start */
+    uint64_t boss_session, boss_save;              /* the room's session and the save generation what is held came in: another room or save forgets it */
     uint32_t schema;        /* of the table: games merge only with the same */
     int probed;
 
@@ -465,7 +638,7 @@ static Class classify(int is_int, uint32_t h, uint32_t reset, int32_t file, int 
     Class k = {-1, 0, 0, 0};
     if (!is_int) {
         if (file != 0 || reset & RESET_TEMPORARY || !(reset & RESET_NEW_GAME) || COOP_FLAG_IN(heart_reward_flags, h) ||
-            COOP_FLAG_IN(unshared_flags, h)) return k;
+            COOP_FLAG_IN(unshared_flags, h) || boss_own(h)) return k;
         k.cat = COOP_FLAG_IN(song_flags, h) ? COOP_CAT_SONGS : hset_has(&s->first_get, h) ? COOP_CAT_ITEMS : COOP_CAT_PROGRESS;
         k.inv = default_true != 0;
     } else if (h == F_RUPEES) {
@@ -602,17 +775,18 @@ static int int_pending(Ctx *c, uint64_t mgr, uint32_t hash) {
     return 0;
 }
 
-/* Room in a container's ring of pending sets for one more of ours (base: C_BOOL or C_INT). The game takes a set by a slot
+/* Room in a container's ring of pending sets for want more of ours (base: C_BOOL, C_INT or C_ENUM). The game takes a set by a slot
    of that ring and ends the game when the ring is full, or when its drain empties the ring between a setter's taking a slot
-   and its finishing (the queue word: bits 0-19 the slots taken, 20-27 finished, 28-31 the round); so a set of ours is made
-   only while fewer than half of the slots are taken, which leaves the game's own sets in the same frame their room. A ring
+   and its finishing (the queue word: bits 0-19 the slots taken, 20-27 finished, 28-31 the round); so sets of ours are made
+   only while the slots taken and the ones we want stay within half of them, which leaves the game's own sets in the same frame their room. A ring
    that does not read as such (no capacity, a capacity beyond what a ring holds, slots outside the guest, more taken than
-   there are) has none: the set waits. */
-static int ring_room(Ctx *c, uint64_t mgr, unsigned base) {
+   there are) has none: the set waits. A boss's end set asks for all it needs at once, so that it is made whole or not at all. */
+static int ring_room_n(Ctx *c, uint64_t mgr, unsigned base, uint32_t want) {
     const uint64_t k = mgr + base, ring = recomp_load64(c, k + CN_RING);
     const uint32_t n = (uint32_t)recomp_load32(c, k + CN_RING_CTR) & 0xFFFFF, cap = (uint32_t)recomp_load32(c, k + CN_RING_CAP);
-    return cap && cap <= RING_MAX && n <= cap && n < cap / 2 && rd_ok(ring, 8ull * cap);
+    return cap && cap <= RING_MAX && n <= cap && want <= cap / 2 && n <= cap / 2 - want && rd_ok(ring, 8ull * cap);
 }
+static int ring_room(Ctx *c, uint64_t mgr, unsigned base) { return ring_room_n(c, mgr, base, 1); }
 
 /* What the game is given for apply a of flag f (the engine checked it against the limits already; this is the check of
    last resort): 1 and the value to set, 0 when it is refused. A flag of another category here, a Bool set to anything
@@ -898,6 +1072,107 @@ static int events_hold(Ctx *c, uint64_t now) {
         hos_log("coop: sync: an event is playing: the room's values (%u) are set when it ends (at most %u s)", G.event_held, EVENT_HOLD_MS / 1000);
     }
     return 1;
+}
+
+/* ---- a beaten boss: the room's proof is held back, and the end set is given whole (boss_sets above; docs/coop.md, "A beaten boss") */
+
+/* What the room gave of the bosses' sets is forgotten (a save is played anew): the proof must come again. */
+static void boss_clear(void) {
+    memset(G.boss_have, 0, sizeof G.boss_have);
+    G.boss_wait = G.boss_said = 0;
+}
+
+/* A value the room gave this game (an apply the engine handed out, that the game does not show yet): a boss's proof flag is held, not written. 1 when it was one.
+   What is held belongs to the room and the save it came in. Called by progress_write, with G.lock held. */
+static int boss_hold(uint32_t hash) {
+    unsigned bit = 0;
+    const int b = boss_proof_of(hash, &bit);
+    if (b < 0) return 0;
+    if (G.boss_wait && (G.boss_session != G.gameplay.context.room_session || G.boss_save != G.save_generation)) boss_clear();
+    G.boss_session = G.gameplay.context.room_session, G.boss_save = G.save_generation;
+    G.boss_have[b] |= 1u << bit, G.boss_wait |= 1u << b;
+    return 1;
+}
+
+/* The ask the present makes through the progress ticket at each frame while a boss's proof is held (G.boss_wait). For each such boss whose proof is whole (every
+   flag of it held from the room, or this game's own value already the one the end leaves) and not all this game's own (a game that fought and won itself keeps
+   its own end), once this game is outside the boss's dungeon (and out of the dream world, where a rematch plays the same death settings) and no event plays, the
+   whole end set is written in this frame: the proof flags and the rest of the set not at the value the end leaves them at, in the order of the list, then the quest's
+   step from a step before the end. All of it or none: a flag or the quest step this game lacks (or a step the Enum does not list) skips the set (counted, said), a
+   ring with no room for all of it waits for the next frame. 1 when a set was given. */
+static int boss_apply(Ctx *c, uint64_t mgr) {
+    if (!G.boss_wait) return 0;
+    if (G.boss_session != G.gameplay.context.room_session || G.boss_save != G.save_generation) {   /* the room or the save it came from is gone */
+        boss_clear();
+        return 0;
+    }
+    int given = 0;
+    char map[64];
+    const int known = string_text(c, mgr, F_CURRENT_MAP, map);
+    for (unsigned b = 0; b < BOSS_N; b++) {
+        if (!(G.boss_wait >> b & 1)) continue;
+        const BossSet *s = &boss_sets[b];
+        unsigned np = 0, nm = 0, nsteps = 0, have = 0, local = 0;
+        while (np < BOSS_PROOF && s->proof[np].hash) np++;
+        while (nm < BOSS_MEMBERS && s->members[nm].hash) nm++;
+        while (nsteps < BOSS_STEPS && s->steps[nsteps]) nsteps++;
+        uint64_t e[BOSS_PROOF + BOSS_MEMBERS];
+        uint32_t lacks = 0;
+        for (unsigned i = 0; i < np + nm; i++) {
+            const BossFlag *f = i < np ? &s->proof[i] : &s->members[i - np];
+            e[i] = entry_of(c, mgr, C_BOOL, BOOL_SIZE, f->hash);
+            if (!e[i]) lacks = f->hash;
+        }
+        for (unsigned i = 0; i < np; i++) {
+            if (e[i] && (recomp_load8(c, e[i] + B_CURRENT) != 0) == (s->proof[i].end != 0)) local |= 1u << i;
+            if ((local | G.boss_have[b]) >> i & 1) have |= 1u << i;
+        }
+        if (have != (1u << np) - 1) continue;   /* the proof is not whole: nothing is given of a boss that may not have died */
+        if (local == (1u << np) - 1) {          /* this game's own end of the fight: it stands */
+            G.boss_have[b] = 0, G.boss_wait &= ~(1u << b);
+            continue;
+        }
+        const uint64_t step = entry_of(c, mgr, C_ENUM, ENUM_SIZE, s->quest);
+        const uint32_t cur = step ? (uint32_t)recomp_load32(c, step + I_CURRENT) : 0;
+        int at = -1;
+        for (unsigned k = 0; k < nsteps; k++)
+            if (s->steps[k] == cur) at = (int)k;
+        if (!lacks && !step) lacks = s->quest;
+        if (!lacks && at < 0) lacks = cur;
+        if (lacks) {
+            G.boss_have[b] = 0, G.boss_wait &= ~(1u << b), G.boss_skipped++;
+            hos_log("coop: boss: %s was beaten in the room, but %08x of its end set is not in this game's data: it is skipped as a whole (%u so far)", s->name, lacks, G.boss_skipped);
+            continue;
+        }
+        if (!events_idle(c) || !known || !strcmp(map, s->scene) || !strcmp(map, "DreamWorld")) {
+            if (!(G.boss_said >> b & 1)) {
+                G.boss_said |= 1u << b;
+                hos_log("coop: boss: %s was beaten in the room: its end set (%u flags and the quest step) waits until this game is outside %s and no event plays", s->name, np + nm, s->scene);
+            }
+            continue;
+        }
+        unsigned nb = 0;
+        for (unsigned i = 0; i < np + nm; i++) {
+            const BossFlag *f = i < np ? &s->proof[i] : &s->members[i - np];
+            nb += (recomp_load8(c, e[i] + B_CURRENT) != 0) != (f->end != 0);
+        }
+        const int write_step = at < (int)s->end_at;
+        if (!a64_lookup(SET_BOOL_FN) || (write_step && !a64_lookup(SET_ENUM_FN)) || !ring_room_n(c, mgr, C_BOOL, nb) ||
+            (write_step && !ring_room_n(c, mgr, C_ENUM, 1)))
+            continue;   /* the game's queues have no room for all of it: the next frame */
+        unsigned wrote = 0;
+        for (unsigned i = 0; i < np + nm; i++) {
+            const BossFlag *f = i < np ? &s->proof[i] : &s->members[i - np];
+            if ((recomp_load8(c, e[i] + B_CURRENT) != 0) != (f->end != 0) && set_flag(c, mgr, 0, f->hash, f->end)) wrote++;
+        }
+        if (write_step && set_enum(c, mgr, s->quest, s->end)) wrote++;
+        G.boss_have[b] = 0, G.boss_wait &= ~(1u << b);
+        G.applied[COOP_CAT_PROGRESS] += wrote, G.applied_total += wrote;
+        hos_log("coop: boss: %s was beaten in the room: its end set is given in one frame: %u flags%s", s->name, nb,
+                write_step ? " and the quest step" : " (the quest step is at its end already)");
+        given = 1;
+    }
+    return given;
 }
 
 static void meter_clear(void) {
@@ -2001,6 +2276,7 @@ static void bind_tables(Ctx *c, uint64_t mgr) {
     G.save_generation++;   /* (a ticket of the gameplay owner for the world before the load ends with it, the acceptance does not) */
     meter_clear();   /* a size the room gave another save is not given to this one */
     ocarina_drop();  /* nor is the game's equipment asked for the ocarina the room gave another save */
+    boss_clear();    /* nor what it gave of a boss's end set */
     publish_members();   /* another save must be accepted before its members count again; the same one keeps them */
     for (int i = 0; i < G.nflags; i++) {
         GFlag *f = &G.flags[i];
@@ -2143,7 +2419,7 @@ static int progress_write(void *game, const void *payload) {
     const CoopApply *a = payload;
     if (a->cat == COOP_CAT_N)
         return a->hash == F_MAGIC_SIZE ? mend_meter(w->ctx, w->mgr) : a->hash == F_EQUIP_OCARINA ? mend_equip(w->ctx, w->mgr, w->actor) :
-               mend_lift(w->ctx, w->mgr) + mend_ocarina(w->ctx, w->mgr);
+               a->hash == BOSS_ASK ? boss_apply(w->ctx, w->mgr) : mend_lift(w->ctx, w->mgr) + mend_ocarina(w->ctx, w->mgr);
     const GFlag *f = flag_by_hash(a->hash);
     int32_t value = 0;
     if (f && a->pool && int_pending(w->ctx, w->mgr, f->hash)) {
@@ -2151,6 +2427,10 @@ static int progress_write(void *game, const void *payload) {
         return 0;
     }
     if (!apply_value(f, a, f ? raw_of(w->ctx, f) : 0, &value)) return 0;
+    if (boss_hold(f->hash)) {   /* a boss's proof flag: held until the whole proof is here, never written alone (boss_apply) */
+        if (TRACE_ON) hos_log("coop: sync: held %s %08x for its boss's end set", coop_cat_name(f->cat), f->hash);
+        return 0;
+    }
     if (f->hash == F_MAGIC_SIZE) {   /* not set: a set of the size leaves the bar empty and blocks the Magic Meter's pickup; the game's own pickup gives it */
         meter_note(value);
         return 0;
@@ -2236,6 +2516,10 @@ static void apply(Ctx *c, uint64_t mgr) {
     if (allowed && (G.mend_lift || G.mend_ocarina)) {   /* what the items the room gave still need (a lift grade, an ocarina's name) */
         const CoopApply mend = {.cat = COOP_CAT_N};
         coop_gameplay_dispatch(&G.gameplay, &ticket, &mend, sizeof mend, &game);
+    }
+    if (allowed && G.boss_wait) {   /* a boss was beaten in the room: its end set is given whole once this game is outside its dungeon and no event plays */
+        const CoopApply ask = {.cat = COOP_CAT_N, .hash = BOSS_ASK};
+        coop_gameplay_dispatch(&G.gameplay, &ticket, &ask, sizeof ask, &game);
     }
     ReleaseSRWLockExclusive(&G.lock);
     const uint64_t now = coop_now_ms();

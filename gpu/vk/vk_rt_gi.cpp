@@ -206,9 +206,10 @@ const Tune& tune() { return tune_now(); }
 /// control bridge's). Matched by its start, so _Child and _Adult share a row; a map not listed keeps the switches' values.
 /// Measured rows (linear scene colour before the fog, on over off): Kokiri +11 % at 2; the Deku Tree +26 % at 2 and +16 %
 /// at 1, no overbright seen, 1.5 kept it nearer the outdoors' gain; Kakariko +3 % at 1. The others are not measured.
+/// Kakariko's row is Kokiri's, as area_by_mask gives it (the village shares the forest's combine): forced, the same.
 void area_set(Tune& t, const char* map) {
     static const struct { const char* map; float add, length; bool measured; } rows[] = {
-        {"KokiriForest", 2.0f, 8.0f, true},    {"InsideTheDekuTree", 1.5f, 8.0f, true}, {"KakarikoVillage", 3.0f, 10.0f, false},
+        {"KokiriForest", 2.0f, 8.0f, true},    {"InsideTheDekuTree", 1.5f, 8.0f, true}, {"KakarikoVillage", 2.0f, 8.0f, false},
         {"HyruleField", 2.0f, 12.0f, false},  {"LinkHouse", 1.5f, 6.0f, false}, {"DeathMountainTrail", 2.0f, 8.0f, true},
     };
     for (const auto& r : rows)

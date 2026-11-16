@@ -135,7 +135,8 @@ placement rule, characters in the cascades (they would be in twice). A small env
 cameras of its own is not a scene: nothing under 320 x 180 is, and mesh draws must have the scene's camera block.
 
 Builds are limited a frame (`RX_VK_RT_BUILD_TRIS`, 400000 triangles), so a new area fills over a few frames. Bottom
-levels unused for 900 frames, or past a budget, are let go: an eighth of the card's video memory, 768 MB for a card of 8 GB or
+levels unused for 900 frames (`RX_VK_RT_KEEP=<frames>`, 64 at least; the terrain's strips, the leaves' cuts and the
+materials by geometry follow it, the capture's vertex modules twice it), or past a budget, are let go: an eighth of the card's video memory, 768 MB for a card of 8 GB or
 less, at most 4096 MB (`RX_VK_RT_BLAS_MB` sets it; 2048 MB on 16 GB, where the market of Castle Town wants about 1200). Every 600 presents the log has a status line
 (`vk: rt scene: ... bottom levels ...`); the static shadow map's batch has one of its own. A logged frame
 (`RX_VK_RT_SCENE_LOG`, or the word `log` in the debug file) lists every placed instance, the remembered models and the
@@ -417,8 +418,10 @@ with `STRENGTH` 1, `ADD` 2 and `REPLACE` 0. It counts part of the bounce twice b
 game's level (the scale alone).
 
 `ADD` and the ray length also follow the kind of place, told by the light mask's combine (`area_by_mask`): Kokiri Forest
-and Kakariko 2 / 8 m, Hyrule Field and Lake Hylia 2 / 12 m (not tuned), interiors 1.5 / 8 m. `RX_VK_RT_GI_AREA=<map>`
-forces a row.
+and Kakariko (which shares Kokiri's combine) 2 / 8 m, Death Mountain Trail 2 / 8 m, Hyrule Field and Lake Hylia 2 / 12 m
+(not tuned), interiors 1.5 / 8 m. `RX_VK_RT_GI_AREA=<map>` forces a map's row instead (`area_set`: `KokiriForest`,
+`KakarikoVillage`, `DeathMountainTrail` 2 / 8 m, `InsideTheDekuTree` 1.5 / 8 m, `HyruleField` 2 / 12 m, `LinkHouse`
+1.5 / 6 m; a map's name matched by its start).
 
 Measured (linear scene colour before the fog, red, off to on): Kokiri Forest +10.6 %, Kakariko's gate +5.1 %, Hyrule
 Field's forest exit +7.9 %, Lake Hylia +0.2 % (open water), inside the Deku Tree +17 to +30 %, Dodongo's Cavern +27 %.
@@ -546,6 +549,8 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_NEAR_DEDUPE=0` | a geometry placed once at its exact place only, not within 2 cm |
 | `RX_VK_RT_REMEMBER_SKINNED=0` | skinned objects out of the camera's view not kept |
 | `RX_VK_RT_STATIC_MAP=0`, `RX_VK_RT_STATIC_MESH=0` | the static shadow map's casters, or its mesh draws, not taken |
+| `RX_VK_RT_MESH=0` | no mesh-shader draws in the top level at all (the grass, the ferns, the foliage the cascades draw): the sun's shadow then keeps the game's cascades for them (`foliage_traced` in `vk_rt_mask.cpp`) |
+| `RX_VK_RT_KEEP=<frames>` | how long a bottom level, and the scene's caches with it, is kept unused (900) |
 | `RX_VK_RT_ALPHA=1` | on a device with no opacity micromaps, the cut-outs' opacity is baked into a buffer (the micromaps' bake, level 4 or 5) and tested in the rays' candidate loop: fences, plant cards and leaves have their shapes in the AO, sun shadows, global illumination and reflections. Off by default. Terrain holes stay whole triangles: [Cut-outs without micromaps](#cut-outs-without-micromaps) |
 | `RX_VK_RT_ALPHA_LEVEL=<3..5>`, `RX_VK_RT_ALPHA_MB=<n>`, `RX_VK_RT_ALPHA_TRIS=<n>`, `RX_VK_RT_ALPHA_REBAKE=0` | the cut-outs' bits' subdivision level (4, and 5 for a draw of up to 4096 triangles while the arena is under 5/8 full; set, it is for every draw), the arena's size (128 MB), triangles baked a frame at most (200000), and not baking again when textures were made again (default: bits are made again when their texture is another) |
 | `RX_VK_RT_ALPHA_MESH_LEVEL=<3..5>`, `RX_VK_RT_ALPHA_SKINNED=0`, `RX_VK_RT_ALPHA_CENSUS=1` | the mesh cards' bits' level (5), skinned cut-outs left whole (default: they have bits), and every 600 frames a census of the top level's instances by class and by why an instance has no bits: [Cut-outs without micromaps](#cut-outs-without-micromaps) |

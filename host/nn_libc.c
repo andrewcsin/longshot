@@ -5,10 +5,25 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 
+/* The SDK's memcpy, memmove, memset, memcmp, strlen and strcmp done by the host's: ENTRY_HOOK_SYMs, spliced at the entry of the
+   SDK's own functions by the standalone lift (nx2/entry_hooks.py), which stay behind them. Each does what the SDK's does for
+   every call it takes (tests/test_libc_hooks.py): memcpy is the SDK's memmove-safe one (overlapping copies come out as
+   memmove's), memcpy, memmove and memset return the destination as they found it in x0, memcmp and strcmp the difference of
+   the first unequal bytes (unsigned) as a 32-bit int, zero-extended in x0 as the SDK's leaves it. What they write is marked
+   for the GPU mirror's scan as the lifted stores mark it: every 4 KB page of the range, after the data (HOS_WRITTEN).
+   HOS_GUEST_LIBC=1: every call is the game's own (lifted) code, for an A/B on one build. The first call logs which it is */
 static int guest_libc(void) {
     static int v = -1;
-    if (v < 0) v = env_on("HOS_GUEST_LIBC");
-    return v;
+    int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    if (__builtin_expect(on < 0, 0)) {
+        static int said;
+        on = env_on("HOS_GUEST_LIBC");
+        if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
+            hos_log(on ? "libc: HOS_GUEST_LIBC=1: memcpy, memmove, memset, memcmp, strlen and strcmp are the game's own"
+                       : "libc: memcpy, memmove, memset, memcmp, strlen and strcmp are the host's (HOS_GUEST_LIBC=1: the game's own)");
+        __atomic_store_n(&v, on, __ATOMIC_RELAXED);
+    }
+    return on;
 }
 
 #if defined(RX_WEB_MT) && RX_WEB_MT
@@ -63,7 +78,7 @@ ENTRY_HOOK_SYM(memcmp) {
         while (a[i] == b[i]) i++;
         r = (int)a[i] - (int)b[i];
     }
-    RET((uint64_t)(int64_t)r);
+    RET((uint32_t)r);   /* (w0: the SDK's leaves x0's upper half 0) */
     return 1;
 }
 
@@ -82,6 +97,6 @@ ENTRY_HOOK_SYM(strcmp) {
         while (a[i] && a[i] == b[i]) i++;
         r = (int)a[i] - (int)b[i];
     }
-    RET((uint64_t)(int64_t)r);
+    RET((uint32_t)r);   /* (w0: the SDK's leaves x0's upper half 0) */
     return 1;
 }

@@ -1749,6 +1749,9 @@ NV(nvnCommandBufferEndRecording) {
     if (o->ctl && o->ctl_used <= o->ctl_size) {   /* (the mark in the descriptor's place: see sweep_overwritten_copies) */
         const uint64_t mark[2] = {COPY_MARK, (uint64_t)(uintptr_t)copy};
         memcpy(gw(at, sizeof mark), mark, sizeof mark);
+        /* (control memory can lie in a mirrored pool: unmarked, a capture kept the page's old bytes and a write-back of it
+           could put them back over the mark (RX_VK_MARK_AUDIT's misses at 0x1c8)) */
+        HOS_WRITTEN(gw(at, sizeof mark), sizeof mark);
         n->marked = 1;
     }
     AcquireSRWLockExclusive(&copy_lock);
@@ -2518,6 +2521,7 @@ NV(nvnQueueSubmitCommands) {
     if (n < 0 || n > 64) die("submit of %d handles", n);
     memcpy(h, PN(2, 8 * (size_t)n), 8 * (size_t)n);
     q->submits++;
+    HOS_WRITTEN(&q->submits, sizeof q->submits);   /* (the game's queue object can lie in a mirrored pool) */
     {   /* (which queues submit, 60 lines then every 20000: the game's queues are replayed on one, in arrival order) */
         static volatile LONG k;
         const LONG i = InterlockedIncrement(&k);

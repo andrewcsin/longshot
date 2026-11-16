@@ -2,8 +2,8 @@
 
 The press that closes the menu, and every pad input still down from it, must not reach the game until let go. Each
 waits on its own: one that stays down (a worn trigger, a Guide button, something resting on a second pad) used to keep
-every button and both sticks of every pad from the game. Production's pads_read, bound_pad_buttons and read_input's
-pad block are compiled with fakes for SDL, XInput and the clock; no device is read.
+every button and both sticks of every pad from the game. Production's pads_read, bound_pad_buttons and pads_merge (read_input's
+pad block) are compiled with fakes for SDL, XInput and the clock; no device is read.
 
 python -I -B tests/test_pads_after_menu.py [--cc gcc]
 """
@@ -132,7 +132,8 @@ def main():
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
     read = block(hid, "static void read_input(")
-    pads = block(read, "{   /* (longshot) while the Insert menu is open the pads are its own")
+    if "pads_merge(buttons, stick)" not in read:
+        sys.exit("FAIL: read_input no longer merges the pads through pads_merge")
     state = hid[hid.index("static volatile LONG pad_raw_now;"):hid.index("uint32_t hos_pad_raw(")]
     code = "\n".join((
         block(api, "enum { HOS_SW_A") + ";", block(api, "enum { HOS_PAD_SOUTH") + ";",
@@ -143,7 +144,8 @@ def main():
         block(hid, "void hos_filter_stick("),
         re.search(r"^static volatile int xinput_pads_now;.*$", hid, re.M).group(0),
         block(hid, "static void pads_read("),
-        "static void game_pads(uint64_t *buttons, int32_t stick[4]) " + pads,
+        block(hid, "static int pads_merge("),
+        "static void game_pads(uint64_t *buttons, int32_t stick[4]) { pads_merge(buttons, stick); }",
         MAIN))
     with tempfile.TemporaryDirectory(prefix="longshot-pads-after-menu-") as tmp:
         src = Path(tmp) / "t.c"

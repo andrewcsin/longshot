@@ -129,6 +129,31 @@ namespace {
 // (VK_EXT_transform_feedback: a draw whose vertex rule is not known here (particles, instanced models) is run once more with
 // its own vertex stage, its clip positions captured: xfb_capture)
 bool xfb_asked = false, xfb_ok = false;
+/// The falling leaves (Kokiri's): the game draws them over the lit scene, depth tested and not written, and in none of its
+/// sun cascades, so its own light gives them no shadow. RX_VK_RT_LEAF_PROGS=<key>,...: the programs whose scene draws are
+/// captured by transform feedback for the sun's rays alone (kBlocker: no reflection, GI bounce or AO ray meets them), each
+/// frame, placed in the next frame's top level (they are drawn after this frame's), and cut by their quad's texture alpha
+/// (leaf_note). 5bea5f63bbd3d665 by default: an instanced quad its vertex stage places from the game's particle buffers
+/// (found by per-draw readback at the Kokiri spawn; 4a91d92f1b5a8d3e is the leaves lying on the path). =none: none, and
+/// transform feedback is then asked for only with RX_VK_RT_XFB
+constexpr const char* LEAF_DEFAULT = "5bea5f63bbd3d665";
+const std::unordered_set<uint64_t>& leaf_programs() {
+    static const std::unordered_set<uint64_t> keys = [] {
+        std::unordered_set<uint64_t> k;
+        const char* e = getenv("RX_VK_RT_LEAF_PROGS");
+        if (!e) e = LEAF_DEFAULT;
+        for (const char* q = e; *q;) {
+            char* end;
+            const uint64_t v = strtoull(q, &end, 16);
+            if (end == q) break;
+            k.insert(v), q = *end ? end + 1 : end;
+        }
+        return k;
+    }();
+    return keys;
+}
+bool leaf_program(uint64_t key) { return leaf_programs().count(key) != 0; }
+bool leaves_wanted() { return !leaf_programs().empty(); }
 VkPhysicalDeviceTransformFeedbackFeaturesEXT f_xfb{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT};
 PFN_vkCmdBindTransformFeedbackBuffersEXT xfb_bind = nullptr;
 PFN_vkCmdBeginTransformFeedbackEXT xfb_begin = nullptr;
@@ -322,6 +347,9 @@ struct MeshEntry {
     bool cascade = false;            // (a draw of one of the sun's cascades: a caster as the sun sees it)
     bool xfb = false;                // (captured by transform feedback: scene_xfb_end)
     bool pooled = false;             // (a mesh draw of the static shadow map: its triangles in the area's pool, capture_static_mesh)
+    bool leaf = false;               // (a falling leaf's draw, leaf_note: kBlocker, cut by its quad's micromap)
+    uint64_t leaf_cut = 0;           // (that micromap's key in State::leaf_cuts; 0: whole triangles)
+    bool leaf_omm = false;           // (its bottom level was made with that micromap)
     uint64_t captured = 0;           // (the frame it was: its count is read back a few frames on)
     bool cards = false;              // (its bottom level has an opacity micromap)
     VkMicromapEXT mm = VK_NULL_HANDLE;
@@ -546,6 +574,8 @@ struct State {
         uint32_t corners = 0;
         float vp[16]{};            // (its pass's view-projection, row major)
         bool ccw = false;
+        bool leaf = false;         // (a falling leaf's, leaf_note)
+        uint64_t leaf_cut = 0;
     };   // (one a thread: xfb_pending, before xfb_note)
     struct XfbModule {
         VkShaderModule module = VK_NULL_HANDLE;
@@ -609,6 +639,30 @@ struct State {
     uint64_t st_tris = 0, st_skins = 0, st_skin_tris = 0, st_terrain = 0, st_terrain_tris = 0;
     uint64_t st_masks[3]{};   // (instances placed: opaque, cutout, skinned)
     uint64_t st_offview = 0;  // (and those only a sun cascade drew: outside the camera's view)
+    uint64_t st_leaves = 0;   // (falling leaves' draws captured, leaf_note)
+    // (the falling leaves: their captured triangles in an arena of their own, kept for the next frame's top level (they are
+    // drawn after this frame's is built), and each leaf quad's opacity micromap, made once from the quad's coordinates and
+    // its texture's alpha, every captured triangle pointing at its quad's triangle (leaf_index: 0, 1, 0, 1, ...))
+    VkBuffer leaf_arena = VK_NULL_HANDLE;
+    VmaAllocation leaf_arena_memory = nullptr;
+    uint64_t leaf_arena_address = 0, leaf_arena_bytes = 0, leaf_arena_used = 0;
+    bool leaf_tried = false;
+    std::vector<MeshDraw> leaf_late, leaf_now;   // (captured this frame, for the next; captured the frame before, for this one)
+    struct LeafCut {
+        Cut c;
+        uint64_t ibuf = 0;
+        uint32_t itype = 2, prims = 0, base_vertex = 0;
+        VkMicromapEXT mm = VK_NULL_HANDLE;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VmaAllocation memory = nullptr;
+        uint64_t scratch = 0, retry = 0;
+        bool built = false;
+    };
+    std::unordered_map<uint64_t, LeafCut> leaf_cuts;
+    VkBuffer leaf_index = VK_NULL_HANDLE;
+    VmaAllocation leaf_index_memory = nullptr;
+    uint64_t leaf_index_address = 0;
+    bool leaf_index_filled = false;
     uint64_t st_carried = 0;  // (draws carried from the frame before)
     uint64_t st_stale = 0;    // (kept notes let go: their streams written since noted, since the start)
     uint32_t gone_last = 0;   // (and in the frame before)
@@ -2171,6 +2225,103 @@ bool xfb_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, 
     return true;
 }
 
+constexpr uint64_t kLeafCorners = 3 * 100000;           // (the most corners a leaf draw may have)
+constexpr uint64_t kLeafIndexBytes = kLeafCorners / 3 * 2;  // (16-bit micromap indices, one a triangle)
+/// The falling leaves' arena (32 MB, RX_VK_RT_LEAF_MB) and the micromaps' index stream (0, 1, 0, 1 ... as 16-bit indices: a
+/// quad's two triangles over and over), once
+bool make_leaf(State& S) {
+    if (S.leaf_tried) return S.leaf_arena != VK_NULL_HANDLE;
+    S.leaf_tried = true;
+    static const uint64_t want = (uint64_t)std::clamp(env_int("RX_VK_RT_LEAF_MB", 32), 1, 256) << 20;
+    if (!create_device_buffer(want, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+                              S.leaf_arena, S.leaf_arena_memory, true))
+        return S.leaf_arena = VK_NULL_HANDLE, false;
+    if (!create_device_buffer(kLeafIndexBytes, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
+                                                   VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                              S.leaf_index, S.leaf_index_memory)) {
+        destroy_buffer(S.leaf_arena, S.leaf_arena_memory);
+        S.leaf_index = VK_NULL_HANDLE;
+        return S.leaf_arena = VK_NULL_HANDLE, false;
+    }
+    S.leaf_arena_address = address_of(S.leaf_arena), S.leaf_arena_bytes = want, S.leaf_index_address = address_of(S.leaf_index);
+    logf("vk: rt scene: the falling leaves are captured for the sun's rays (%llu MB)", (unsigned long long)(want >> 20));
+    return true;
+}
+
+/// A falling leaf's draw (leaf_program): an instanced quad the vertex stage places from the game's particle buffers, so taken
+/// by transform feedback (xfb_note's family: the camera in uniform buffer 13), every frame. Its quad's cut: the draw's
+/// coordinates (its first two-component attribute of a known format, not per instance), its index stream and its
+/// fragment stage's first 2D texture (the leaf, its alpha). Off with RX_VK_RT_LEAF_PROGS=none; needs transform feedback
+void leaf_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame) {
+    if (!xfb_ok || d.mesh || !d.indexed || d.indirect || d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d.count < 3 || d.instances < 1 ||
+        (uint64_t)d.count * (uint64_t)d.instances > kLeafCorners)
+        return;
+    const Stage* vs = nullptr;
+    const Stage* fs = nullptr;
+    for (const Stage& st : p.stages) {
+        if (st.vk_stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT | VK_SHADER_STAGE_GEOMETRY_BIT))
+            return;
+        if (st.nvn_stage == 0) vs = &st;
+        if (st.nvn_stage == 1) fs = &st;
+    }
+    static std::atomic<int> refused{0};
+    if (!vs || !(vs->info.constant_buffer_mask & (1u << 13)) || vs->info.constant_buffer_used_sizes[13] < 192) {
+        if (refused++ < 4)
+            logf("vk: rt scene: a falling leaf's draw not taken: its vertex stage has no camera block (uniform buffer 13: %u bytes)",
+                 vs ? vs->info.constant_buffer_used_sizes[13] : 0u);
+        return;
+    }
+    const nvn_p_bind_buf& block = s.ubo[0][10];
+    float c[48];
+    if (!block.addr || block.size < sizeof c || !ub_read(block.addr, c, sizeof c)) return;
+    State::XfbPending x;
+    for (int r = 0; r < 4; r++)
+        for (int k = 0; k < 4; k++) {
+            float sum = 0;
+            for (int i = 0; i < 4; i++) sum += c[32 + i * 4 + r] * c[16 + k * 4 + i];
+            if (!std::isfinite(sum)) return;
+            x.vp[r * 4 + k] = sum;
+        }
+    float inv[16];
+    if (!invert4(x.vp, inv) || !make_xfb(S) || !make_leaf(S)) return;
+    // (the quad's cut, keyed by its coordinates, indices and texture; made once in scene_tlas)
+    static const bool cuts = env_int("RX_VK_RT_LEAF_CUT", 1) != 0;
+    uint64_t cut_key = 0;
+    if (cuts && omm_ok && fs && d.count <= 3 * 64) {
+        Cut k;
+        for (int i = 0; i < s.nvattr && i < 16 && !k.format; i++) {
+            const nvn_va_st a = attr(s, i);
+            if (a.fmt != NVN_FORMAT_RG16F && a.fmt != NVN_FORMAT_RG16 && a.fmt != NVN_FORMAT_RG16SN && a.fmt != NVN_FORMAT_RG32F && a.fmt != NVN_FORMAT_RG8)
+                continue;
+            const uint32_t stream = a.stream & 15;
+            if (!s.vbuf[stream].address || !s.vstream[stream].stride || s.vstream[stream].divisor || s.vbuf[stream].size < (uint64_t)a.offset + 8)
+                continue;
+            k.buf = s.vbuf[stream].address, k.size = s.vbuf[stream].size, k.stride = s.vstream[stream].stride, k.offset = a.offset;
+            k.format = a.fmt;
+        }
+        const Shader::TextureDescriptor* td = nullptr;
+        for (const auto& t : fs->info.texture_descriptors)
+            if (t.type == Shader::TextureType::Color2D && (!td || t.cbuf_offset < td->cbuf_offset)) td = &t;
+        if (td) k.tex = stage_cbuf_word(s, *fs, td->cbuf_index, td->cbuf_offset);
+        if (k.format && (k.tex & 0xFFFFF) && d.ibuf) {
+            cut_key = mix(mix(mix(mix(k.buf, k.offset), d.ibuf), k.tex), (uint64_t)d.count);
+            State::LeafCut& lc = S.leaf_cuts[cut_key];
+            if (!lc.prims) lc.c = k, lc.ibuf = d.ibuf, lc.itype = (uint32_t)d.itype, lc.prims = (uint32_t)d.count / 3, lc.base_vertex = (uint32_t)std::max(0, d.base_vertex);
+        }
+    }
+    x.on = true, x.pk = mix(p.key, 0x1eaf1eafull), x.corners = (uint32_t)d.count / 3 * 3 * (uint32_t)d.instances;
+    x.ccw = s.poly.front == NVN_FRONT_FACE_CCW, x.leaf = true, x.leaf_cut = cut_key;
+    xfb_pending = x;
+    xfb_wanted = true;
+    S.st_leaves++;
+    if (S.xfb_told.size() < 24 && S.xfb_told.insert(mix(p.key, 0x1eaf)).second)
+        logf("vk: rt scene: a falling leaf's draw taken by transform feedback (program id %016llx, its quad's cut %s), next line:",
+             (unsigned long long)mix(p.key, p.variant), cut_key ? "known" : "not known: whole quads"),
+            log_candidate(s, p, d, R_CAPTURE);
+    (void)frame;
+}
+
 /// An alpha-tested draw's cut, when its program is of the family rt_scene_cut.comp's header tells of
 void cut_note(const NvnState& s, const Program& p, Cut& c) {
     static const bool on = env_int("RX_VK_RT_CUT", 1) != 0;
@@ -2318,6 +2469,11 @@ void begin_frame(State& S, uint64_t frame) {
     S.late.clear(), S.geos.clear(), S.cam_block = 0, S.cascade_blocks.clear();
     S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.mesh_pending = false, S.omm_arena_used = 0;
     S.xfb_used = 0;
+    // (the falling leaves captured after the frame before's top level: this frame's to place. Their arena is written again
+    // only after this frame's top level is recorded)
+    if (frame == S.frame + 1) S.leaf_now = std::move(S.leaf_late);
+    else S.leaf_now.clear();
+    S.leaf_late.clear(), S.leaf_arena_used = 0;
     S.frame = frame;
     if ((frame & 15) == 0) S.st_note_frames++;
     S.notes.clear();
@@ -2509,7 +2665,8 @@ void scene_device_extensions(std::vector<const char*>& want, const std::vector<V
                 omm_asked = true;
                 break;
             }
-    if (xfb_mode() != 0)
+    // (asked for the cascades' capture, RX_VK_RT_XFB, or for the falling leaves', leaf_program)
+    if (xfb_mode() != 0 || leaves_wanted())
         for (const auto& e : all)
             if (!strcmp(e.extensionName, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) {
                 bool listed = false;
@@ -2621,6 +2778,7 @@ VkBufferUsageFlags scene_buffer_usage() {
 }
 
 // ---- the frame's draws --------------------------------------------------------------------------------------------------
+
 void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at) {
     if (!scene_supported()) return;
     // (the scene's depth pre-pass and whatever else writes its depth: the forward lighting's draws test it and leave it)
@@ -2658,6 +2816,25 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         }
     }
     if (!scene && !cascade) return;
+    {   // (RX_VK_RT_LEAF_LOG=<key>,...: a test, each draw of those programs said, 200 at most, whatever is done with it)
+        static const std::unordered_set<uint64_t> leaf_log = [] {
+            std::unordered_set<uint64_t> k;
+            if (const char* e = getenv("RX_VK_RT_LEAF_LOG"))
+                for (const char* q = e; *q;) {
+                    char* end;
+                    const uint64_t v = strtoull(q, &end, 16);
+                    if (end == q) break;
+                    k.insert(v), q = *end ? end + 1 : end;
+                }
+            return k;
+        }();
+        static std::atomic<int> told{0};
+        if (!leaf_log.empty() && leaf_log.count(p.key) && told++ < 200) {
+            logf("vk: rt scene: leaf log: frame %llu %s dt %d dw %d blend %d, %ux%u", (unsigned long long)texture_frame_no(),
+                 scene ? "scene" : "cascade", (int)s.ds.dt, (int)s.ds.dw, (int)(s.color.blend_en & 1), at.width, at.height);
+            log_candidate(s, p, d, R_TAKEN);
+        }
+    }
     State& S = st();
     std::lock_guard lk(S.mu);
     const uint64_t frame = texture_frame_no();
@@ -2700,6 +2877,8 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     const bool blended = scene && (s.color.blend_en & 1) != 0;
     const bool late = built && s.ds.dw && !cascade && !blended;
     const bool solid = s.ds.dw && !blended && (!built || late);
+    // (a falling leaf: captured by transform feedback for the sun's rays alone, leaf_note)
+    if (scene && !cascade && area == S.area && S.area && leaf_program(p.key)) return void(leaf_note(S, s, p, d, frame));
     // (a draw into another target of the scene's size is asked for its material only: with the mask part running the
     // lighting's draws did not have the pre-pass's depth texture, and none of them was asked)
     bool material_only = false;
@@ -3857,6 +4036,78 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         }
         pooled.push_back(md);
     }
+    // (the falling leaves captured the frame before: their quads' micromaps first, once each, then placed with the frame's)
+    static const uint32_t leaf_level = (uint32_t)std::clamp(env_int("RX_VK_RT_LEAF_CUT_LEVEL", 5), 3, 5);
+    if (!S.leaf_now.empty()) {
+        if (S.leaf_index && !S.leaf_index_filled) {
+            vkCmdFillBuffer(cmd, S.leaf_index, 0, kLeafIndexBytes, 0x00010000u);   // (16-bit 0, 1, 0, 1 ...)
+            S.leaf_index_filled = true;
+        }
+        const uint32_t words = (1u << (2 * leaf_level)) / 32;
+        for (auto& [key, lc] : S.leaf_cuts) {
+            if (lc.built || frame < lc.retry || lc.prims != 2 || !make_omm(S) || !S.cut || !S.repeat) continue;
+            lc.retry = frame + 120;
+            const uint64_t bytes = ((uint64_t)lc.prims * (words * 4 + 8) + 15) & ~15ull;
+            const uint32_t unit = lc.itype == 2 ? 4 : 2;
+            const uint64_t ua0 = guest_address(lc.c.buf, lc.c.size), ia = guest_address(lc.ibuf, (uint64_t)lc.prims * 3 * unit);
+            nvn_tex nt;
+            nvn_view nv;
+            bool has_view = false;
+            VkImageView view = VK_NULL_HANDLE;
+            if (ua0 && ia && texture_of((int)(lc.c.tex & 0xFFFFF), &nt, &nv, &has_view))
+                if (Texture* t = texture_get(&nt, true)) view = texture_view(t, &nt, has_view ? &nv : nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample);
+            if (!view || S.omm_arena_used + bytes > S.omm_arena_bytes) continue;
+            VkMicromapUsageEXT usage{lc.prims, leaf_level, VK_OPACITY_MICROMAP_FORMAT_2_STATE_EXT};
+            VkMicromapBuildInfoEXT mb{VK_STRUCTURE_TYPE_MICROMAP_BUILD_INFO_EXT};
+            mb.type = VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT, mb.flags = VK_BUILD_MICROMAP_PREFER_FAST_TRACE_BIT_EXT;
+            mb.mode = VK_BUILD_MICROMAP_MODE_BUILD_EXT, mb.usageCountsCount = 1, mb.pUsageCounts = &usage;
+            if (!lc.mm) {
+                VkMicromapBuildSizesInfoEXT ms{VK_STRUCTURE_TYPE_MICROMAP_BUILD_SIZES_INFO_EXT};
+                mm_sizes(dev.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &mb, &ms);
+                lc.scratch = (ms.buildScratchSize + 255) & ~255ull;
+                VkMicromapCreateInfoEXT mc{VK_STRUCTURE_TYPE_MICROMAP_CREATE_INFO_EXT};
+                mc.size = ms.micromapSize, mc.type = VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT;
+                if (lc.scratch > S.omm_scratch_bytes ||
+                    !create_device_buffer(std::max<uint64_t>(ms.micromapSize, 256), VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                          lc.buffer, lc.memory)) {
+                    lc.buffer = VK_NULL_HANDLE, lc.retry = frame + 600;
+                    continue;
+                }
+                mc.buffer = lc.buffer;
+                if (mm_create(dev.device, &mc, nullptr, &lc.mm) != VK_SUCCESS) {
+                    destroy_buffer(lc.buffer, lc.memory);
+                    lc.mm = VK_NULL_HANDLE, lc.buffer = VK_NULL_HANDLE, lc.retry = frame + 600;
+                    continue;
+                }
+            }
+            if (omm_scratch_used + lc.scratch > S.omm_scratch_bytes) continue;
+            CutJob j{};
+            const uint64_t ua = ua0 + lc.c.offset;
+            j.push.vertices = ua & ~3ull, j.push.vskew = (uint32_t)(ua & 3), j.push.indices = ia & ~3ull, j.push.iskew = (uint32_t)(ia & 3);
+            j.push.data = S.omm_arena_address + S.omm_arena_used, j.push.triangles = j.push.data + (uint64_t)lc.prims * words * 4;
+            std::memcpy(j.push.m, lc.c.m, sizeof j.push.m);
+            j.push.threshold = lc.c.threshold, j.push.stride = lc.c.stride;
+            j.push.vbytes = (uint32_t)std::min<uint64_t>(lc.c.size - lc.c.offset + j.push.vskew, UINT32_MAX);
+            j.push.base_vertex = lc.base_vertex, j.push.count = lc.prims, j.push.format = lc.c.format;
+            j.push.level = leaf_level, j.push.wide = lc.itype == 2;
+            j.view = view;
+            cut_jobs.push_back(j);
+            mb.dstMicromap = lc.mm;
+            mb.data.deviceAddress = j.push.data;
+            mb.triangleArray.deviceAddress = j.push.triangles, mb.triangleArrayStride = 8;
+            mb.scratchData.deviceAddress = S.omm_scratch_address + omm_scratch_used;
+            micromaps.push_back(mb);
+            micromap_usage.push_back(usage);
+            S.omm_arena_used += bytes, omm_scratch_used += lc.scratch;
+            lc.built = true;
+            static std::atomic<int> told{0};
+            if (told++ < 8)
+                logf("vk: rt scene: a falling leaf's quad cut by its texture's alpha (texture #%u, coordinates format %#x, level %u)",
+                     lc.c.tex & 0xFFFFF, lc.c.format, leaf_level);
+        }
+        S.mesh_draws.insert(S.mesh_draws.end(), S.leaf_now.begin(), S.leaf_now.end());
+        S.leaf_now.clear();
+    }
     const size_t frame_draws = S.mesh_draws.size();
     for (size_t mi = 0; mi < frame_draws + pooled.size(); mi++) {   // (the frame's mesh draws: their triangles are in the mesh arena already)
         const MeshDraw& md = mi < frame_draws ? S.mesh_draws[mi] : pooled[mi - frame_draws];
@@ -3869,7 +4120,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             in.transform.matrix[0][0] = in.transform.matrix[1][1] = in.transform.matrix[2][2] = 1.0f;
             // (a cascade's foliage is the world out of view, never a shadow blocker: a caster a reflection may show)
             // (the scene's: cards, or the solid world (the tree house's trunk, rocks). A cascade's: its cards, or solid casters)
-            in.mask = e.cascade ? (e.cards ? kCascade | kCaster : kCaster) : e.cards ? kFoliage : kOpaque;
+            in.mask = e.leaf ? kBlocker : e.cascade ? (e.cards ? kCascade | kCaster : kCaster) : e.cards ? kFoliage : kOpaque;
             // (RX_VK_RT_XFB_MASK=<mask>, a test: the draws captured by transform feedback under a mask of their own)
             static const int xfb_mask = env_int("RX_VK_RT_XFB_MASK", 0);
             if (xfb_mask && e.xfb) in.mask = (uint8_t)xfb_mask;
@@ -3887,6 +4138,17 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         const uint32_t prims = md.cap / 3;
         Build k{};
         k.b = nullptr;
+        // (a falling leaf's: its quad's micromap, built before, each triangle pointing at its quad's own (leaf_index))
+        const auto lc = e.leaf && e.leaf_cut ? S.leaf_cuts.find(e.leaf_cut) : S.leaf_cuts.end();
+        const bool leaf_omm = lc != S.leaf_cuts.end() && lc->second.built && lc->second.mm && S.leaf_index_filled && prims <= kLeafIndexBytes / 2;
+        if (e.leaf && leaf_omm != e.leaf_omm) drop_blas(S, b), e.leaf_omm = leaf_omm;
+        if (leaf_omm) {
+            k.usage = {prims, leaf_level, VK_OPACITY_MICROMAP_FORMAT_2_STATE_EXT};
+            k.cards = true;
+            k.omm = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_TRIANGLES_OPACITY_MICROMAP_EXT};
+            k.omm.indexType = VK_INDEX_TYPE_UINT16, k.omm.indexBuffer.deviceAddress = S.leaf_index_address, k.omm.indexStride = 2;
+            k.omm.usageCountsCount = 1, k.omm.pUsageCounts = &k.usage, k.omm.micromap = lc->second.mm;
+        }
         if (md.cards) {   // (its micromap: made for that many triangles once, built again each frame from this frame's states)
             k.usage = {prims, mesh_omm_level(), VK_OPACITY_MICROMAP_FORMAT_2_STATE_EXT};
             VkMicromapBuildInfoEXT mb{VK_STRUCTURE_TYPE_MICROMAP_BUILD_INFO_EXT};
@@ -3965,7 +4227,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         b.built = frame;
         VkAccelerationStructureInstanceKHR in{};
         in.transform.matrix[0][0] = in.transform.matrix[1][1] = in.transform.matrix[2][2] = 1.0f;
-        in.mask = e.cascade ? (md.cards ? kCascade | kCaster : kCaster) : md.cards ? kFoliage : kOpaque;
+        // (a falling leaf: the sun's rays alone)
+        in.mask = e.leaf ? kBlocker : e.cascade ? (md.cards ? kCascade | kCaster : kCaster) : md.cards ? kFoliage : kOpaque;
         // (RX_VK_RT_XFB_MASK=<mask>, a test: the draws captured by transform feedback under a mask of their own)
         static const int xfb_mask = env_int("RX_VK_RT_XFB_MASK", 0);
         if (xfb_mask && e.xfb) in.mask = (uint8_t)xfb_mask;
@@ -4123,7 +4386,7 @@ bool scene_xfb_wanted(const Program& p) {
     State& M = st();
     std::lock_guard mk(M.mu);
     // (asked for by this program's note: a draw left out between its note and its record leaves the asking behind)
-    if (xfb_pending.on && xfb_pending.pk == mix(p.key, 0xfeedbacc0ull)) return true;
+    if (xfb_pending.on && xfb_pending.pk == mix(p.key, xfb_pending.leaf ? 0x1eaf1eafull : 0xfeedbacc0ull)) return true;
     xfb_pending = {};
     return false;
 }
@@ -4182,7 +4445,7 @@ void scene_xfb_drop() {
     State& M = st();
     std::lock_guard mk(M.mu);
     // (its draw's number taken all the same; a caster of a cascade the top level lacks this time: counted with those left out)
-    if (xfb_pending.on) M.mesh_nth[xfb_pending.pk]++, M.st_xfb_dropped++, M.st_cascade_left[R_CAPTURE]++;
+    if (xfb_pending.on) M.mesh_nth[xfb_pending.pk]++, M.st_xfb_dropped++, M.st_cascade_left[R_CAPTURE] += xfb_pending.leaf ? 0 : 1;
     xfb_pending = {};
 }
 
@@ -4215,7 +4478,7 @@ void scene_xfb_end(VkCommandBuffer cmd) {
     xfb_pending = {};
     if (!x.on || !x.begun) return;
     MeshEntry& e = M.meshes[mix(x.pk, M.mesh_nth[x.pk]++)];
-    e.cascade = true, e.ccw = x.ccw, e.program = x.pk, e.xfb = true;
+    e.cascade = !x.leaf, e.ccw = x.ccw, e.program = x.pk, e.xfb = true, e.leaf = x.leaf, e.leaf_cut = x.leaf_cut;
     if (!e.slot) {
         if (M.mesh_slots + 1 >= kMeshSlots) return;
         e.slot = ++M.mesh_slots;
@@ -4229,7 +4492,9 @@ void scene_xfb_end(VkCommandBuffer cmd) {
     }
     const uint64_t bytes = ((uint64_t)e.cap * 12 + 15) & ~15ull;
     MeshPush mp{};
-    if (M.mesh_arena_used + bytes > M.mesh_arena_bytes || !invert4(x.vp, mp.inv_vp)) return;
+    // (a falling leaf's triangles: into the leaves' arena, for the next frame's top level)
+    if (x.leaf ? M.leaf_arena_used + bytes > M.leaf_arena_bytes : M.mesh_arena_used + bytes > M.mesh_arena_bytes) return;
+    if (!invert4(x.vp, mp.inv_vp)) return;
     if (M.log_frame) {   // (the draw's first triangle as last read back: its clip positions, and where they are in the world)
         invalidate_mapped(M.mesh_counts_memory, kMeshSlots * kMeshSlotWords * 4);
         const uint32_t* slot = M.mesh_counts_map + (size_t)e.slot * kMeshSlotWords;
@@ -4245,7 +4510,7 @@ void scene_xfb_end(VkCommandBuffer cmd) {
         }
         logf("%s", line);
     }
-    mp.records = M.xfb_address + x.at, mp.result = M.mesh_arena_address + M.mesh_arena_used;
+    mp.records = M.xfb_address + x.at, mp.result = x.leaf ? M.leaf_arena_address + M.leaf_arena_used : M.mesh_arena_address + M.mesh_arena_used;
     mp.count = M.mesh_counts_address + (uint64_t)e.slot * kMeshSlotWords * 4;
     mp.words = 4, mp.cap = e.cap, mp.pos = 0, mp.header = 8 | 0x80000000u;   // (no validity word; the depth as Vulkan's)
     end_pass(cmd);
@@ -4256,6 +4521,14 @@ void scene_xfb_end(VkCommandBuffer cmd) {
     vkCmdDispatch(cmd, (e.cap + 63) / 64, 1, 1);
     full_barrier(cmd, "barrier (rt scene: a captured draw's triangles written)");
     descriptors_disturbed();
+    if (x.leaf) {
+        MeshDraw md{mix(x.pk, M.mesh_nth[x.pk] - 1), 0, e.cap, false, 0};
+        md.vertices = M.leaf_arena_address + M.leaf_arena_used;
+        M.leaf_late.push_back(md);
+        M.leaf_arena_used += bytes;
+        M.st_xfb++;
+        return;
+    }
     MeshDraw md{mix(x.pk, M.mesh_nth[x.pk] - 1), M.mesh_arena_used, e.cap, false, 0};
     M.mesh_draws.push_back(md);
     M.mesh_arena_used += bytes;
@@ -4438,6 +4711,8 @@ void scene_present() {
              S.st_mat[0] / f, S.st_mat[1] / f, S.st_mat[2] / f, S.st_mat[3] / f, S.st_mat[4] / f, (unsigned long long)S.st_mat[5],
              (unsigned long long)S.st_mat[6], S.st_mesh / f, S.st_mesh_cascade / f, S.st_mesh_kept / f, S.st_native_asked / f, S.st_native_dropped / f, S.st_xfb / f, S.st_xfb_dropped / f, S.st_mesh_tris / f, S.st_mesh_cap / f, S.st_foliage / f, S.st_cards / f,
              S.st_cut / f, (unsigned long long)S.st_cut_built, (unsigned long long)S.st_holes, *left ? left : "nothing");
+        if (S.st_leaves) logf("vk: rt scene: falling leaves: %.1f draws a frame captured for the sun's rays", S.st_leaves / f);
+        S.st_leaves = 0;
         S.st_frames = S.st_notes = S.st_instances = S.st_built = S.st_rebuilt = S.st_evicted = S.st_waiting = S.st_tris = 0;
         S.st_skins = S.st_skin_tris = S.st_terrain = S.st_terrain_tris = 0;
         std::memset(S.st_masks, 0, sizeof S.st_masks);

@@ -27,8 +27,9 @@ struct Program;
 namespace rt {
 
 /// The parts on, read once: RX_VK_RT=<bits> when set (1 ambient occlusion, 2 sun shadows, 4 global illumination, 8 reflections,
-/// 16 lamp shadows; 31: all; 0: off), else the Graphics tab's Ray tracing rows (all off by default)
+/// 16 lamp shadows, 32 the lantern lights in the picture (ours, not #727's: needs 4; 63: all; 0: off), else the Graphics tab's Ray tracing rows (all off by default)
 enum : int { kAO = 1, kShadow = 2, kGI = 4 };
+enum : int { kDI = 32 };   // (ours, not #727's: vk_rt_di.cpp, rt_di_policy.h)
 int mode();
 inline bool on() { return mode() != 0; }
 /// RX_VK_RT_DEBUG=<name>: a part's own debug picture instead of its result (each part names its own: "ao", "shadow", "gi",

@@ -86,6 +86,7 @@
 #include "dlss_actor.h"   // (the skinned draws' vertex layouts, as the upscalers' actor motion names them)
 #include "vk_gprof.h"
 #include "rt_budget.h"
+#include "rt_di_policy.h"   // (ours, not #727's: bit 32's gate)
 #include "vk_rt_emit.h"
 #include "vk_rt_emitters.h"   // (the emitter lights: the hooks of scene_note_draw and scene_tlas)
 #include "vk_rt_alphax.h"   // (ours, not #727's: the blockers only the static shadow map draws)
@@ -122,8 +123,11 @@ int mode() {
     // (RX_VK_RT over the Graphics tab's Ray tracing rows, vk_menu.h opts.rt_*: those are loaded by menu_init, before the
     // device is made and its extensions chosen, the first call. Read once: every part decides at the start)
     static const int m = [] {
-        if (const char* e = getenv("RX_VK_RT")) return atoi(e);
-        return (opts.rt_ao ? kAO : 0) | (opts.rt_shadows ? kShadow : 0) | (opts.rt_gi ? kGI : 0) | (opts.rt_refl ? kRefl : 0) | (opts.rt_lamps ? kLamp : 0);
+        const char* e = getenv("RX_VK_RT");
+        const int asked = e ? atoi(e) : (opts.rt_ao ? kAO : 0) | (opts.rt_shadows ? kShadow : 0) | (opts.rt_gi ? kGI : 0) | (opts.rt_refl ? kRefl : 0) | (opts.rt_lamps ? kLamp : 0) |
+                                  (opts.rt_di ? kDI : 0);   // (ours, not #727's: the lantern lights' bit)
+        if (rt_di::refused(asked)) logf("vk: rt di: RX_VK_RT bit 32 (the lantern lights in the picture) needs bit 4 (global illumination), which is not on: they are off");   // (ours, not #727's)
+        return rt_di::gate(asked);   // (ours, not #727's: bit 32 only with bit 4)
     }();
     return m;
 }

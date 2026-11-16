@@ -14,6 +14,7 @@
 #include <mutex>
 #include <vector>
 
+#include "rt_di_policy.h"   // (ours, not #727's)
 #include "rt_lights_policy.h"
 #include "vk_rt_emitters.h"
 #include "vk_shader.h"
@@ -24,7 +25,11 @@ namespace mkwvk::rt {
 namespace {
 
 rt_lights::Settings settings() {
-    static const rt_lights::Settings s = rt_lights::settings_from(getenv("RX_VK_RT_LIGHTS"), getenv("RX_VK_RT_LIGHTS_LOG"));
+    static const rt_lights::Settings s = [] {
+        rt_lights::Settings r = rt_lights::settings_from(getenv("RX_VK_RT_LIGHTS"), getenv("RX_VK_RT_LIGHTS_LOG"));
+        r.on = rt_di::lamp_list_wanted(r.on, mode());   // (ours, not #727's: bit 32 reads the list on its own)
+        return r;
+    }();
     return s;
 }
 

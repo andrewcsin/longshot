@@ -317,4 +317,10 @@ uint32_t held() {
     return static_cast<uint32_t>(S.list.size());
 }
 
+uint32_t in_grid() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.book.count();
+}
+
 }   // namespace mkwvk::rt::emitters

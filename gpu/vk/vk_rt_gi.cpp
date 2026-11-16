@@ -116,6 +116,7 @@
 #include "shaders/rt_gi_trace_rq_comp_spv.h"
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
 #include "vk_rt_alphax.h"   // (ours, not #727's: and their exact test in the game's texture)
+#include "vk_rt_di.h"   // (ours, not #727's: the lantern lights added to the added term)
 #include "shaders/rt_gi_upsample_comp_spv.h"
 
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
@@ -725,7 +726,7 @@ bool compute(VkCommandBuffer cmd, State& k) {
     fb.sun[3] = v.sun_known ? 1.0f : 0.0f;
     fb.more[0] = t.add, fb.more[1] = (float)std::min(t.region, (int)k.mean.levels - 1), fb.more[2] = (float)(k.mean.levels - 1);
     fb.more[3] = t.self_reach;
-    if (t.add > 0.0f && !k.added.image) {   // (the added light's image: made when it is first asked for, and its set with it)
+    if ((t.add > 0.0f || di::wants_added()) && !k.added.image) {   // (the added light's image: made when it is first asked for, and its set with it; ours, not #727's: also for the lantern lights)
         if (make_image(cmd, k.added, VK_FORMAT_R16G16B16A16_SFLOAT, v.width, v.height, 1)) {
             if (const VkDescriptorSet set = make_set(k, k.light.view, k.added.view)) k.set_light = set;
         } else {
@@ -820,6 +821,10 @@ bool compute(VkCommandBuffer cmd, State& k) {
         w.sampled(k.linear, k.mean.view);
         w.stored(k.added.image ? k.added.view : k.raw.view);   // (not written without RX_VK_RT_GI_ADD: any image of ours)
         w.run(cmd, k.upsample, v.width, v.height);
+    }
+    if (di::wanted()) {   // (ours, not #727's: the lantern lights' term, added to the added image after the filters and the upsample; vk_rt_di.cpp)
+        full_barrier(cmd);
+        di::inject(cmd, {&v, depth, k.added.image, k.added.view, fb.more[0] > 0.0f && k.added.image != VK_NULL_HANDLE});
     }
     full_barrier(cmd);   // (before the lit draws sample it)
     k.computed_frame = now;
@@ -1093,6 +1098,6 @@ void gi_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, co
 
 void gi_after_draw(VkCommandBuffer, const NvnState&, const Program&, const DrawArgs&, const DrawTargets&) {}
 void gi_after_dispatch(VkCommandBuffer, const NvnState&, const Program&) {}
-void gi_present() {}
+void gi_present() { di::present(); }   // (ours, not #727's: the lantern lights' status line)
 
 } // namespace mkwvk::rt

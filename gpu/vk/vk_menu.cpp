@@ -1357,6 +1357,9 @@ Row rows[] = {
     {TAB_GRAPHICS, "Ray-traced lamp shadows", &opts.rt_lamps, 0, 1, 1, tx_onoff,
      "Lamps, lanterns and torches cast shadows: a ray from each lit pixel to the lamp that lights it, where the game lights the world "
      "from them with no shadow at all. Not the sun's. Needs a GPU with ray tracing. Applies after a restart.", nullptr, true, true},
+    {TAB_GRAPHICS, "Ray-traced lantern lights", &opts.rt_di, 0, 1, 1, tx_onoff,
+     "The lanterns' bulbs and glass and the windows' panes light the world and cast shadows, which the game gives no lamp for: a ray from each lit pixel to the light. "
+     "Needs Ray-traced global illumination, and a GPU with ray tracing. Applies after a restart; \"Ray tracing: lantern light\" sets how strong the light is.", nullptr, true, true},
     {TAB_GRAPHICS, "Ray tracing: show", &opts.rt_shown, 0, 1, 1, tx_onoff,
      "For comparing: Off shows the game's own picture while the game runs, On the ray-traced one. F8 does the same. Applies at "
      "once, does nothing while the rows above are all Off, and is On again at every start (it is not saved).", nullptr, false, true},

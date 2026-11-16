@@ -38,6 +38,8 @@ void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io);
 uint64_t grid_bytes();
 /// How many lights are held
 uint32_t held();
+/// How many of them are in the light grid the passes read (the lantern lights in the picture, vk_rt_di.cpp, say so in their status line)
+uint32_t in_grid();
 /// The full list of the held lights is told every n-th frame (RX_VK_RT_EMITTER_LIST; the lamp shadows' control file's `list=<n>`; 0: never), with what becomes of each:
 /// in the grid, a game lamp of its own, merged (rt_emitters_report.h)
 void set_list_every(uint32_t frames);

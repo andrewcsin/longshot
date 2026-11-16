@@ -51,6 +51,7 @@ struct Options {
     // between 1 and 4 at once, Off and on after a restart; an options file from before options_version 7, the row's Off / On,
     // loads its On as 4, menu_init)
     int rt_ao = 0, rt_shadows = 0, rt_gi = 0, rt_refl = 0, rt_lamps = 0;
+    int rt_di = 0;        // (ours, not #727's) the Ray-traced lantern lights row: RX_VK_RT's bit 32 (vk_rt_di.cpp), which needs global illumination
     int rt_shown = 1;     // the Ray tracing: show row (rt_toggle.h): 1 the traced picture, 0 the game's own. Applied at once, with the F8 key;
                           // not saved: every start shows ray tracing
     int rt_view = 0;      // the Ray tracing: view row (rt_views.h): 0 the normal picture, else one picture (AO, Sun shadows, Lamps, GI, Reflections)

@@ -34,6 +34,7 @@
 
 #include "dlss_checks.h"
 #include "upscaler_rows.h"
+#include "vk_internal.h"
 #include "vk_menu.h"
 #include "vk_paths.h"
 #include "vk_reactive.h"
@@ -312,10 +313,17 @@ bool ngx_init() {
     return true;
 }
 
-/// DLSS's preset: the DLSS model row's, RX_VK_DLSS_PRESET over it (upscaler_rows.h dlss_preset)
+/// DLSS's preset: the DLSS model row's, RX_VK_DLSS_PRESET over it (upscaler_rows.h dlss_preset).
+/// On < 7 GB GPUs, the default K slot automatically selects CNN Preset E (-27 MB NGX VRAM, lower GPU time)
+/// unless RX_VK_DLSS_PRESET or another model row option (M, L, NVIDIA default) was chosen.
 unsigned wanted_preset() {
     static const char* const env = getenv("RX_VK_DLSS_PRESET");
-    return upscaler_rows::dlss_preset(opts.dlss_model, env && *env ? env : nullptr);
+    const unsigned p = upscaler_rows::dlss_preset(opts.dlss_model, env && *env ? env : nullptr);
+    if ((!env || !*env) && opts.dlss_model == upscaler_rows::MODEL_K) {
+        const uint64_t vram = device_vram_bytes();
+        if (vram && vram < (7ull << 30)) return 5;   // NVSDK_NGX_DLSS_Hint_Render_Preset_E
+    }
+    return p;
 }
 
 /// DLSS's feature for this output size and preset, made when either changes (cmd: its creation's work): the engine's

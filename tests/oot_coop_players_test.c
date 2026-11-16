@@ -2587,7 +2587,16 @@ static void event_sender(void) {
     printf("coop players: this game's event: the last place and animation held with EVENT, every %d ms; the bound, the map, the event manager, the consent\n", COOP_PLAYERS_EVENT_MS);
 }
 
-/* A friend's game plays an event: after one second on this clock its body wears the label; a pose that is not held takes it off at once; the label is over
+/* A friend's held poses while its event plays: one every half second (COOP_PLAYERS_EVENT_MS), the first of the run already delivered; plays ms of it. */
+static void held_for(const char *map, uint64_t ms) {
+    for (uint64_t gap = 0; ms; ms -= gap) {
+        gap = ms < 499 ? ms : 499;
+        play_for(gap);
+        if (gap == 499) they_are_at(map, 1, 2, 3, 0, COOP_POS_IN_WORLD | COOP_POS_EVENT);
+    }
+}
+
+/* A friend's game plays an event: after COOP_PLAYERS_EVENT_LABEL_MS on this clock its body wears the label; a pose that is not held takes it off at once; the label is over
    a body shown in this map, with the names rule on or off (then it is alone), and nothing at all with Friend labels Off */
 static void label_setup(void) {
     fresh();
@@ -2607,13 +2616,14 @@ static void event_label(void) {
     they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD);
     frame(16), game_makes(), frame(16);
     CHECK(P.puppet[2].state == PP_SHOWN && hos_coop_overlay_snapshot(&overlay, 1) && overlay.nmarks == 1 && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
-    /* its event begins: no label for the first second on this clock (a map change plays an event for a moment too), then the label */
+    /* its event begins: no label for the first COOP_PLAYERS_EVENT_LABEL_MS on this clock (a door's event plays for over a second before the game leaves the world:
+       event_door), then the label */
     they_are_at("Forest", 1, 2, 3, 0, held);
     const uint64_t began = now_ms;
-    play_for(499), they_are_at("Forest", 1, 2, 3, 0, held), play_for(499);   /* (a held pose every half second) */
-    CHECK(now_ms == began + 998 && hos_coop_overlay_snapshot(&overlay, 1) && overlay.nmarks == 1 && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
+    held_for("Forest", COOP_PLAYERS_EVENT_LABEL_MS - 2);   /* (a held pose every half second) */
+    CHECK(now_ms == began + COOP_PLAYERS_EVENT_LABEL_MS - 2 && hos_coop_overlay_snapshot(&overlay, 1) && overlay.nmarks == 1 && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
     play_for(1);
-    CHECK(now_ms == began + 999 && hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
+    CHECK(now_ms == began + COOP_PLAYERS_EVENT_LABEL_MS - 1 && hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
     play_for(1);
     CHECK(now_ms == began + COOP_PLAYERS_EVENT_LABEL_MS && hos_coop_overlay_snapshot(&overlay, 1) && overlay.nmarks == 1 &&
           overlay.mark[0].flags == (HOS_COOP_MARK_NAME | MARK_EVENT) && !strcmp(overlay.mark[0].name, "Friend"));
@@ -2629,15 +2639,15 @@ static void event_label(void) {
     CHECK(hos_coop_overlay_snapshot(&overlay, 2) && overlay.mark[0].flags == (HOS_COOP_MARK_ARROW | MARK_EVENT) && !overlay.mark[0].name[0]);
     CHECK(hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == MARK_EVENT);
     names_permission = 1;
-    /* a pose that is not held takes it off at once; its next event starts the second afresh */
+    /* a pose that is not held takes it off at once; its next event starts the wait afresh */
     they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD);
     CHECK(hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
     play_for(100);
     they_are_at("Forest", 1, 2, 3, 0, held);
     const uint64_t again = now_ms;
     CHECK(hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
-    play_for(499), they_are_at("Forest", 1, 2, 3, 0, held), play_for(499);
-    CHECK(now_ms == again + 998 && hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
+    held_for("Forest", COOP_PLAYERS_EVENT_LABEL_MS - 2);
+    CHECK(now_ms == again + COOP_PLAYERS_EVENT_LABEL_MS - 2 && hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == HOS_COOP_MARK_NAME);
     play_for(2);
     CHECK(hos_coop_overlay_snapshot(&overlay, 1) && overlay.mark[0].flags == (HOS_COOP_MARK_NAME | MARK_EVENT));
     /* a pose that is old (the member fell silent) shows no label; nor does this game's own event, when its own place is not current */
@@ -2648,14 +2658,14 @@ static void event_label(void) {
     they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD);
     frame(16), game_makes(), frame(16);
     they_are_at("Elsewhere", 1, 2, 3, 0, held);
-    play_for(1500), they_are_at("Elsewhere", 1, 2, 3, 0, held), play_for(100);
+    held_for("Elsewhere", COOP_PLAYERS_EVENT_LABEL_MS + 600);
     CHECK(!hos_coop_overlay_snapshot(&overlay, 2));
 
     label_setup();   /* no body yet (the game has not made the actor): no label, only what an arrow says */
     they_are_at("Forest", 1, 2, 3, 0, held);
     frame(16);
     CHECK(P.puppet[2].state == PP_ASKED);
-    play_for(1500), they_are_at("Forest", 1, 2, 3, 0, held), play_for(100);
+    held_for("Forest", COOP_PLAYERS_EVENT_LABEL_MS + 600);
     CHECK(P.puppet[2].state == PP_ASKED && !hos_coop_overlay_snapshot(&overlay, 1));
     CHECK(hos_coop_overlay_snapshot(&overlay, 2) && overlay.mark[0].flags == HOS_COOP_MARK_ARROW);
 
@@ -2663,7 +2673,7 @@ static void event_label(void) {
     they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD);
     frame(16), game_makes(), frame(16);
     they_are_at("Forest", 1, 2, 3, 0, held);
-    play_for(1500), they_are_at("Forest", 1, 2, 3, 0, held), play_for(100);
+    held_for("Forest", COOP_PLAYERS_EVENT_LABEL_MS + 600);
     CHECK(hos_coop_overlay_snapshot(&overlay, 1) && (overlay.mark[0].flags & MARK_EVENT));
     accepted = 0;
     CHECK(!hos_coop_overlay_snapshot(&overlay, 1));
@@ -2672,7 +2682,7 @@ static void event_label(void) {
     they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD);
     frame(16), game_makes(), frame(16);
     they_are_at("Forest", 1, 2, 3, 0, held);
-    play_for(1100);
+    held_for("Forest", COOP_PLAYERS_EVENT_LABEL_MS + 100);
     CHECK(hos_coop_overlay_snapshot(&overlay, 1) && (overlay.mark[0].flags & MARK_EVENT));
     st(events + 104, 0x1234, 8);
     play_for(600), they_are_at("Forest", 1, 2, 3, 0, held), play_for(100);
@@ -2689,6 +2699,34 @@ static void event_label(void) {
     they_are_at("Forest", 1, 2, 3, 0, held | COOP_POS_LOADED);
     CHECK(logged("member 2 says: Forest, in the world, child Link, its game plays an event\n"));
     printf("coop players: the cutscene label: after %d ms of held poses, off at once by a pose that is not held, over a body in this map, alone with names off\n", COOP_PLAYERS_EVENT_LABEL_MS);
+}
+
+/* A friend's game goes through a door. The door plays an event of its own before the game leaves the world: in a game hold (the Debug travel runs the door's own
+   event) this game heard member 2's event begin and, 1.21 s later on this clock, its game in no world (the load). Over all of that time the body is held and must
+   wear no label: a map change is not a cutscene. */
+static void event_door(void) {
+    enum { DOOR_EVENT_MS = 1250 };   /* (the measured 1.21 s, and a little more) */
+    MkwVkCoopOverlay overlay;
+    label_setup();
+    they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD);
+    frame(16), game_makes(), frame(16);
+    CHECK(P.puppet[2].state == PP_SHOWN);
+    they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD | COOP_POS_EVENT);
+    const uint64_t began = now_ms;
+    int named = 0, labelled = 0;
+    for (uint64_t at = 10; at <= DOOR_EVENT_MS; at += 10) {
+        play_for(10);
+        if (at % 500 < 10) they_are_at("Forest", 1, 2, 3, 0, COOP_POS_IN_WORLD | COOP_POS_EVENT);   /* (a held pose every half second) */
+        const int have = hos_coop_overlay_snapshot(&overlay, 1) && overlay.nmarks == 1;
+        named += have && (overlay.mark[0].flags & HOS_COOP_MARK_NAME) != 0;
+        labelled += have && (overlay.mark[0].flags & MARK_EVENT) != 0;
+    }
+    CHECK(now_ms == began + DOOR_EVENT_MS && named == DOOR_EVENT_MS / 10);   /* held and named the whole time ... */
+    CHECK(labelled == 0);                                                    /* ... and never labelled */
+    they_are_at("Forest", 1, 2, 3, 0, COOP_POS_LOADED);   /* the game leaves the world */
+    frame(16);
+    CHECK(!hos_coop_overlay_snapshot(&overlay, 1) || overlay.nmarks == 0 || !(overlay.mark[0].flags & MARK_EVENT));
+    printf("coop players: a door's event (%d ms in the world before the load) never wears the cutscene label\n", DOOR_EVENT_MS);
 }
 
 /* A friend's body while its game plays an event: the place and the animation frame it was given every update are the same, every update; nothing of
@@ -2834,6 +2872,7 @@ int main(int argc, char **argv) {
     consent_keep();
     event_sender();
     event_label();
+    event_door();
     event_puppet();
     event_follow();
     pose_trace(argc > 2 ? argv[2] : ".");

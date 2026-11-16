@@ -6,20 +6,14 @@ space remains stable across states and menu scales. Font metrics are stand-ins; 
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from srccut import block, between
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ALL_ARGS = ['--cxx', '{cxx}']
-
-
-def block(text, start):
-    begin = text.index(start)
-    end = text.index('{', begin) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == '{') - (text[end] == '}')
-        end += 1
-    return text[begin:end]
 
 
 def main():
@@ -38,8 +32,7 @@ def main():
     lifetime = block(menu, 'void mic_test_tick(')
     assert 'cur_tab != TAB_AUDIO' in lifetime and 'page != 0' in lifetime
     assert 'tab_selected' not in lifetime
-    help_begin = menu.index('constexpr const char* kMicLevelHelp')
-    help_constant = menu[help_begin:menu.index(';', help_begin)+1]
+    help_constant = between(menu, 'constexpr const char* kMicLevelHelp', '\nconst char* tx_percent(')
     fixture = r'''
 #include <algorithm>
 #include <cassert>
@@ -57,7 +50,22 @@ struct ImFont {
         return t+std::min(end-t,(std::ptrdiff_t)std::max(0.f,std::floor(width/(px*.5f))));
     }
 };
-namespace i18n { const char* tr(const char* s) { return s; } }
+namespace i18n {
+bool translated = false;
+const char* tr(const char* s) {
+    if (!translated) return s;
+    if (!strcmp(s,"Start or stop capture.")) return "Capture : démarrer ou arrêter.";
+    if (!strcmp(s,"Waiting for samples")) return "En attente d'échantillons";
+    if (!strcmp(s," (Default fallback)")) return " (microphone par défaut utilisé)";
+    if (!strcmp(s,"Microphone unavailable")) return "Microphone indisponible";
+    if (!strcmp(s,"Clipping")) return "Écrêtage";
+    if (!strcmp(s,"Default fallback")) return "Microphone par défaut utilisé";
+    if (!strcmp(s,"Test stopped")) return "Test arrêté";
+    if (!strncmp(s,"Shows microphone signal strength",31)) return "Niveau du signal.\n\n- Avant le gain.\n- Après le gain.";
+    if (!strcmp(s,"Testing: 12% -> 24%")) return "Test en cours : 12% -> 24%";
+    return s;
+}
+}
 struct Draw {
     ImVec2 clip_a,clip_b;
     void AddText(ImFont*,float,ImVec2,ImU32,const char*,const char*) {}
@@ -109,6 +117,16 @@ int main() {
     assert(mic_meter_status(11).empty());
     assert(mic_meter_status(27)=="Clipping");
     assert(mic_meter_status(31)=="Clipping (Default fallback)");
+    assert(mic_meter_status(15)=="Default fallback");
+    i18n::translated=true;
+    assert(mic_help_text("Start or stop capture.")=="Capture : démarrer ou arrêter.\n\nNiveau du signal.\n\n- Avant le gain.\n- Après le gain.");
+    assert(mic_meter_label(11,120,240)=="Test en cours : 12% -> 24%");
+    assert(mic_meter_status(0)=="Test arrêté");
+    assert(mic_meter_status(7)=="En attente d'échantillons (microphone par défaut utilisé)");
+    assert(mic_meter_status(5)=="Microphone indisponible (microphone par défaut utilisé)");
+    assert(mic_meter_status(31)=="Écrêtage (microphone par défaut utilisé)");
+    assert(mic_meter_status(15)=="Microphone par défaut utilisé");
+    i18n::translated=false;
     ImFont font;Draw draw;ui::Ctx c{1,{&font,&font,&font},&draw};
     for(float scale : {.75f,1.f,1.5f}) for(float width : {260.f,380.f,600.f}) {
         c.s=scale;

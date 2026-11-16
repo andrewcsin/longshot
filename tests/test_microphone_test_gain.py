@@ -8,21 +8,14 @@ import importlib.util
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from srccut import block, between
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ALL_ARGS = ['--cc', 'clang', '--cxx', '{cxx}']
-
-
-def block(text, start):
-    at = text.index(start)
-    end = text.index('{', at)
-    depth = 1
-    end += 1
-    while depth:
-        depth += (text[end] == '{') - (text[end] == '}')
-        end += 1
-    return text[at:end]
 
 
 def main():
@@ -39,7 +32,7 @@ def main():
     header = (ROOT/'gpu/vk/vk_menu.h').read_text(encoding='utf-8')
     assert '#define MKWVK_API_VERSION 25' in api
     assert api.index('int (*take_text)') < api.index('int (*audio_output_state)') < api.index('int (*mic_test)')
-    initializer = backend[backend.index('static const MkwVkHost vk_host'):backend.index('static const MkwVkRenderer *vk')]
+    initializer = block(backend, 'static const MkwVkHost vk_host =')
     assert initializer.index('host_take_text,') < initializer.index('hos_audio_output_state,') < initializer.index('hos_mic_test,')
     assert 'int microphone_gain = 100;' in header
     for row in ('Microphone gain', 'Test microphone'):
@@ -67,7 +60,7 @@ def main():
                            ('hos_sdl.h', (ROOT/'host/hos_sdl.h').read_text(encoding='utf-8')),
                            ('nn_audio_in.c', (ROOT/'host/nn_audio_in.c').read_text(encoding='utf-8'))):
             (work/name).write_text(text, encoding='utf-8')
-        fixture = helper.FIXTURE.split('int main(void) {', 1)[0]
+        fixture = between(helper.FIXTURE, '#include <stdarg.h>', 'int main(void) {')
         fixture += (ROOT/'tests/microphone_test_gain_test.c').read_text(encoding='utf-8')
         (work/'fixture.c').write_text(fixture, encoding='utf-8')
         exe = work/('fixture.exe' if os.name == 'nt' else 'fixture')
@@ -77,7 +70,7 @@ def main():
 
         # Exercise the actual SDL2 ring callback/read and SDL3 read wrapper, without loading SDL.
         sdl = (ROOT/'host/hos_sdl.c').read_text(encoding='utf-8')
-        mic_type = sdl[sdl.index('typedef struct {\n    uint32_t dev;'):sdl.index('static void mic2_push(')]
+        mic_type = between(sdl, 'typedef struct {\n    uint32_t dev;', 'static void mic2_push(')
         adapter = r'''
 #include <stdint.h>
 #include <string.h>

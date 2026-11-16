@@ -3192,25 +3192,26 @@ bool mic_help_row(const Row& r) {
     return r.tab == TAB_AUDIO && (!strcmp(r.name, "Test microphone") || !strcmp(r.name, "Microphone gain"));
 }
 std::string mic_help_text(const char* help) {
-    return std::string(help ? help : "") + "\n\n" + kMicLevelHelp;
+    // Whole-string lookup: translate each complete paragraph before joining the shared explanation.
+    return std::string(help ? i18n::tr(help) : "") + "\n\n" + i18n::tr(kMicLevelHelp);
 }
 std::string mic_meter_label(int state, int incoming, int adjusted) {
-    if (!(state & 1)) return "Test stopped";
+    if (!(state & 1)) return i18n::tr("Test stopped");
     char text[64];
     snprintf(text, sizeof text, "Testing: %d%% -> %d%%", std::clamp(incoming, 0, 1000) / 10, std::clamp(adjusted, 0, 1000) / 10);
-    return text;
+    return i18n::tr(text);
 }
 std::string mic_meter_status(int state) {
-    if (!(state & 1)) return "Test stopped";
-    std::string text = !(state & 2) ? "Microphone unavailable" : !(state & 8) ? "Waiting for samples" :
-                       (state & 16) ? "Clipping" : "";
-    if (state & 4) text += text.empty() ? "Default fallback" : " (Default fallback)";
+    if (!(state & 1)) return i18n::tr("Test stopped");
+    std::string text = i18n::tr(!(state & 2) ? "Microphone unavailable" : !(state & 8) ? "Waiting for samples" :
+                              (state & 16) ? "Clipping" : "");
+    if (state & 4) text += i18n::tr(text.empty() ? "Default fallback" : " (Default fallback)");
     return text;
 }
 float mic_meter_height(ui::Ctx& c, float width) {
     float status = 0;
-    for (const char* text : {"Microphone unavailable", "Waiting for samples (Default fallback)", "Clipping (Default fallback)"})
-        status = std::max(status, ui::para(c, c.f.body, 16 * c.s, ImVec2(), 0, text, width, false));
+    for (int state : {0, 1, 5, 3, 7, 11, 15, 27, 31})
+        status = std::max(status, ui::para(c, c.f.body, 16 * c.s, ImVec2(), 0, mic_meter_status(state).c_str(), width, false));
     return 42 * c.s + 8 * c.s + status + 14 * c.s;
 }
 void mic_help_meter(ui::Ctx& c, ImVec2 a, ImVec2 b);

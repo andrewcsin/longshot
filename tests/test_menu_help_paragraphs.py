@@ -4,7 +4,11 @@ No window, game or GPU. python -I -B tests/test_menu_help_paragraphs.py --cxx cl
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from srccut import block
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ALL_ARGS = ['--cxx', '{cxx}']
@@ -15,8 +19,6 @@ def main():
     parser.add_argument('--cxx', default='g++')
     args = parser.parse_args()
     ui = (ROOT/'gpu/vk/vk_ui.h').read_text(encoding='utf-8')
-    begin = ui.index('inline float para(')
-    end = ui.index('\n}\n', begin) + 3
     fixture = r'''
 #include <algorithm>
 #include <cassert>
@@ -65,7 +67,7 @@ int main() {
     assert(para(ctx,&font,10,{},0,"\xc3\xa9",0)==10);
     assert(draw.lines.size()==1 && draw.lines[0].text=="\xc3\xa9");
 }
-'''.replace('@PARA@', ui[begin:end])
+'''.replace('@PARA@', block(ui, 'inline float para('))
     with tempfile.TemporaryDirectory(prefix='help-paragraphs-') as folder:
         work = Path(folder)
         source = work/'fixture.cpp'

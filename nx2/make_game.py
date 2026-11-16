@@ -598,8 +598,9 @@ def romfs_from_build(other, out, stamp, romfs, kept, exefs):
     """--romfs-from: the game files of another game folder this builder unpacked from the same .nup (its .longshot_romfs stamp
     is this one's), hard-linked into this one where the disk allows (link_or_copy), its kept exefs copied, and what its
     damaged-texture check found carried over with them: the .nup's ~25 GB is not read and written again for each version
-    (about 3 minutes, and the disk space, on a PC's own drive). False, and nothing changed, when it is not such a folder: the
-    .nup is read as usual. The files are shared with that folder: neither the build nor the game writes into its romfs"""
+    (about 3 minutes, and the disk space, on a PC's own drive). False, and nothing changed, when it is not such a folder, when
+    its files can't be hard-linked into this one (link_problem), or when linking them stops part-way: the .nup is read as
+    usual. The files are shared with that folder: neither the build nor the game writes into its romfs"""
     if not other or not os.path.isdir(other):
         return False
     if os.path.normcase(os.path.realpath(other)) == os.path.normcase(os.path.realpath(out)):
@@ -621,6 +622,13 @@ def romfs_from_build(other, out, stamp, romfs, kept, exefs):
         print("the game folder %s's copy of the game's code can't be built from (%s): this .nup is read" % (other, problem), flush=True)
         return False
     refuse_dump_links(src_romfs)
+    probe = os.path.join(out, ".longshot-link-probe")
+    check_cache_paths(out, [probe])
+    why = link_problem(src_romfs, probe)
+    if why:
+        print("the game files in %s can't be hard-linked into %s (%s: another drive, or a disk without hard links): this .nup "
+              "is read" % (other, out, why), flush=True)
+        return False
     # (made beside this folder's copy first, then put in its place: a link or copy that stops part-way, a full disk, leaves the last
     # usable copy as it was. The marks' paths are checked too: a link there would carry their write out of the build folder)
     staged_romfs, staged_kept = romfs + ".from.part", kept + ".from.part"
@@ -633,10 +641,15 @@ def romfs_from_build(other, out, stamp, romfs, kept, exefs):
     try:
         link_or_copy(src_romfs, staged_romfs)
         shutil.copytree(src_kept, staged_kept)
-    except BaseException:
+    except BaseException as e:
         for staged in (staged_romfs, staged_kept):
             shutil.rmtree(staged, ignore_errors=True)
-        raise
+        if not isinstance(e, OSError):
+            raise
+        # (the other folder moved or went unreadable part-way, a file held, a full disk: this folder's copy is as it was, and
+        # the .nup can still be read, which says for itself when it can't)
+        print("linking the game files from %s stopped (%s): this .nup is read" % (other, e.strerror or e), flush=True)
+        return False
     with contextlib.suppress(FileNotFoundError):   # (a new romfs: what was said about the old one goes with it)
         os.remove(os.path.join(out, ".longshot_romfs"))
     for staged, final in ((staged_romfs, romfs), (staged_kept, kept)):
@@ -652,6 +665,23 @@ def romfs_from_build(other, out, stamp, romfs, kept, exefs):
                 os.remove(target)
     write_stamp(os.path.join(out, ".longshot_romfs"), stamp + chr(10))
     return True
+
+
+def link_problem(src_romfs, probe):
+    """Why src_romfs's files can't be hard-linked at probe (a path in the build folder), or None: tried once, with one of its
+    files. On another drive, or on a disk without hard links (FAT32, exFAT), every link would be a copy: the 26 GB written
+    again, which saves neither the disk space nor, much, the time of reading the .nup"""
+    sample = next((os.path.join(d, fs[0]) for d, _, fs in os.walk(long_path(src_romfs)) if fs), None)
+    if sample is None:
+        return "no files in it"
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(probe)
+    try:
+        os.link(sample, probe)
+    except OSError as e:
+        return e.strerror or str(e)
+    os.remove(probe)
+    return None
 
 
 def stand_in_damaged_files(out, romfs):

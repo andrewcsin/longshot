@@ -557,12 +557,49 @@ class RomfsFromTests(NupCacheHarness):
             raise OSError(errno.ENOSPC, "authored disk-full failure")
         before = self.cache()
         romfs, kept = str(self.out / "romfs"), str(self.out / ".longshot_exefs")
-        with mock.patch.object(make_game, "link_or_copy", side_effect=stop_part_way), contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaises(OSError):
-                make_game.romfs_from_build(str(self.other), str(self.out), self.stamp(self.new_nup), romfs, kept,
-                                           str(self.work / "exefs"))
+        said = io.StringIO()
+        with mock.patch.object(make_game, "link_or_copy", side_effect=stop_part_way), contextlib.redirect_stdout(said):
+            used = make_game.romfs_from_build(str(self.other), str(self.out), self.stamp(self.new_nup), romfs, kept,
+                                              str(self.work / "exefs"))
+        self.assertFalse(used, "a link that stops part-way leaves the .nup to be read")
+        self.assertIn("linking the game files from %s stopped (authored disk-full failure): this .nup is read" % self.other,
+                      said.getvalue())
         self.assertEqual(self.cache(), before, "this folder's last usable copy (romfs, kept code, stamp) is as it was")
         self.assertEqual(sorted(p.name for p in self.out.iterdir() if p.name.endswith(".part")), [])
+
+    def test_a_link_that_stops_reads_the_nup_instead(self):
+        def stop_part_way(src, dst):
+            Path(dst).mkdir(parents=True)
+            raise OSError(errno.ENOENT, "authored: the other folder went away")
+        with mock.patch.object(make_game, "link_or_copy", side_effect=stop_part_way), self.assertRaises(Prepared):
+            self.run_to_lift(self.new_nup, romfs_from=self.other)
+        self.assertEqual(self.extractions, [self.new_nup])
+        self.assertIn("stopped (authored: the other folder went away): this .nup is read", self.output)
+        self.assertEqual((self.out / "romfs" / "new-only.txt").read_bytes(), b"new authored file")
+        self.assertFalse((self.out / "romfs" / "b.txt").exists())
+
+    def test_folders_that_cannot_be_hard_linked_read_the_nup(self):
+        real_link, tried = os.link, []
+        def no_links(src, dst, *args, **kwargs):   # (another drive, or a disk without hard links)
+            tried.append(dst)
+            raise OSError(errno.EXDEV, "authored: not the same device")
+        with mock.patch.object(make_game.os, "link", side_effect=no_links), self.assertRaises(Prepared):
+            self.run_to_lift(self.new_nup, romfs_from=self.other)
+        self.assertEqual(self.extractions, [self.new_nup])
+        self.assertIn("can't be hard-linked into %s (authored: not the same device: another drive, or a disk without hard "
+                      "links): this .nup is read" % self.out, self.output)
+        self.assertEqual([Path(t).name for t in tried], [".longshot-link-probe"], "one try, not one a file")
+        self.assertFalse((self.out / ".longshot-link-probe").exists())
+        self.assertFalse((self.out / "romfs" / "b.txt").exists())
+        self.assertIs(os.link, real_link)
+
+    def test_the_link_probe_leaves_nothing(self):
+        probe = self.out / ".longshot-link-probe"
+        why = make_game.link_problem(str(self.other / "romfs"), str(probe))
+        if why:
+            self.skipTest("no hard links here: %s" % why)
+        self.assertFalse(probe.exists())
+        self.assertEqual(make_game.link_problem(str(self.root / "empty romfs"), str(probe)), "no files in it")
 
     def test_a_mark_linked_out_of_the_folder_is_not_written_through(self):
         sentinel = self.root / "outside sentinel.txt"

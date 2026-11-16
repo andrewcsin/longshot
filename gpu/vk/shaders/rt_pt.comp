@@ -558,6 +558,7 @@ void main() {
                     if (on_emitter(P, cell0)) {
                         atomicAdd(s_cnt[kCntEmissive], 1u);
                         imageStore(accum, g, vec4(0.0));
+                        if (pt.mover.x > 0.0) imageStore(accum, g + ivec2(cur_plane * pt.size.x, 0), vec4(0.0));
                     } else {
                         // the picture: the sun's diffuse and highlight, the lights', the sky's diffuse; kept as two signals, the diffuse irradiance (the albedo taken out) and the specular light, the picture their sum
                         vec3 diff = pt.sun_col.rgb * (max(n_dot_l, 0.0) / kPi) * vis * factor * pt.sun_col.w, spec = vec3(0.0);
@@ -598,7 +599,17 @@ void main() {
                         }
                         const vec3 spec_albedo = max(specular_albedo(sp.rgb, rough, n_dot_v0), vec3(0.02));
                         const vec3 colour = albedo * diff + spec;
-                        if (!any(isnan(colour)) && !any(isinf(colour))) {
+                        const bool finite = !any(isnan(colour)) && !any(isinf(colour)) && !any(isnan(diff)) && !any(isinf(diff)) && !any(isnan(spec)) && !any(isinf(spec));
+                        if ((pt.frame.z & 4) != 0) {
+                            // D1: the two signals of this frame are all the pass keeps; the denoiser (rt_pd.comp) makes the picture of them. Zero where they are not finite
+                            imageStore(accum, g + ivec2(3 * pt.size.x, 0), vec4(finite ? diff : vec3(0.0), diff_t));
+                            imageStore(accum, g + ivec2(4 * pt.size.x, 0), vec4(finite ? spec / spec_albedo : vec3(0.0), spec_t));
+                            if (view >= 6 && view <= 10) {
+                                const vec3 raw = view == 6 ? diff : view == 7 ? spec / spec_albedo : view == 8 ? vec3(1.0 / (1.0 + diff_t), 1.0 / (1.0 + spec_t), 0.0) : view == 9 ? spec_albedo : albedo;
+                                imageStore(scene, g, vec4(pow(max(view >= 8 ? raw : raw / (1.0 + raw), vec3(0.0)), vec3(2.2)), 1.0));
+                            }
+                            atomicAdd(s_cnt[kCntWritten], 1u);
+                        } else if (finite) {
                             const vec4 old = imageLoad(accum, g);
                             uint n = pt.frame.x == 0 || old.a <= 0.0 ? 0u : uint(old.a + 0.5);
                             if (pt.mover.x > 0.0) {

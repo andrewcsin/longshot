@@ -1,0 +1,263 @@
+#version 460
+// The path-traced mode's denoiser (vk_rt_path.cpp, rt_pd_policy.h, docs/ray-tracing.md, Path-traced mode, D1). Ours, not #727's. Three builds of this file, three passes a frame, in order:
+//   TEMPORAL  the trace pass's two signals of this frame (rt_pt_policy.h kPlaneDiffuse and kPlaneSpecular) are blended into their history, which is reprojected through the game's previous matrices: four taps around
+//             the place the pixel came from, each kept only where the surface there is the same one (the stamps of the frame before: the distance to the previous eye, the normal, the albedo's luminance). A smooth
+//             surface's specular history is looked for at the place its reflection was seen (the virtual place: the view ray, as far as the surface plus the reflected ray's hit distance). The history is a running
+//             mean of at most `cap` frames (long while the camera stands, short while it moves); a sample far above the history's mean is cut first. The moments of the luminance make the variance the filter reads.
+//   ATROUS    one step of the edge-avoiding wavelet filter on both signals, 5 x 5 taps `step` texels apart, weighted by the distance, the normal and the signal's luminance (in the signal's own standard deviation).
+//   COMPOSE   the filter's share in the signal falls away as the history grows (rt_pd_policy.h filter_share), then the albedos are put back: albedo * diffuse + specular * the specular albedo; into the scene's colour.
+// Bindings: the guides' normal, albedo and specular (sampled), the trace pass's image (the signals, the stamps), the history (RGBA32F, layers: diffuse by the frame's parity, then specular), the moments (RGBA16F,
+// layers by parity), the filter's two signals (RGBA16F, layers: diffuse a, b, specular a, b), the scene, the trace pass's block, the counters.
+#extension GL_EXT_samplerless_texture_functions : enable
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D guide_normal;
+layout(binding = 1) uniform sampler2D guide_albedo;
+layout(binding = 2) uniform sampler2D guide_specular;
+layout(binding = 3, rgba32f) uniform image2D accum;
+layout(binding = 4, rgba32f) uniform image2DArray hist;
+layout(binding = 5, rgba16f) uniform image2DArray mom;
+layout(binding = 6, rgba16f) uniform image2DArray filt;
+layout(binding = 7, r11f_g11f_b10f) uniform image2D scene;
+layout(binding = 8, std140, row_major) uniform PtFrame {
+    mat4 inv_view_proj;   // (this frame's, as drawn: a texel and its depth to the world)
+    vec4 eye;             // (xyz: the camera's place)
+    vec4 sun;             // (xyz: towards the sun, unit; w: the disc's half angle, radians)
+    vec4 sun_col;         // (rgb: the sun's colour as the light block has it; w: the sun's gain)
+    vec4 sky_col;         // (rgb: the sky's colour where there is no cube; w: the sky's gain)
+    vec4 decode;          // (x: s, y: k of the cube's decode rgb * pow(a, k) * s; z: the level the sky is sampled at; w: the factor's knob, 0: the measured one)
+    ivec4 size;           // (x, y: the scene's size; z: the mode, 0 probe, 1 sun; w: the view, rt_pt_policy.h View)
+    ivec4 frame;          // (x: frames since the accumulation was reset, 0: reset now; y: the accumulation's cap; z: bit 0 a cube, bit 1 show the picture; w: a seed)
+    vec4 bias;            // (the lamp shadows' ray rules, vk_rt_show.h LampRules: x metres, y per metre from the camera, z per metre of the ray, w the most)
+    vec4 stop;            // (x: metres short of the lamp, y: share of the ray short of it, z: the longest ray)
+    vec4 lunit;           // (x: a light of ours in the picture's units, rt_di_policy.h kInjectScale; y: the sky ambient at a bounce hit's share; z: the diffuse bounce's gain; w: the lights' gain)
+    ivec4 lights;         // (x: the reservoir's candidates, 0 no lights; y: bit 0 a grid, bit 1 the game's list; z: the lamp shadows' rays' instance mask; w: the game's lamps)
+    vec4 hit;             // (P3: x the hit's colour from the game's textures, 0 off, 1 on, 2 on without the one-texture guess; y the most ops of a residual; z the texture's level bias; w the table's slots)
+    vec4 bounce;          // (P3: x bounces, 0 none; y the angle of a pixel at the picture's middle, radians; z the ray's reach; w the instances' mean albedo's scale)
+    vec4 more;            // (P4: x the bounces a path may have, 1 is P3's; y the Russian roulette's least chance; z the specular ray on; w the roughness below which a surface gets one)
+    vec4 mover;           // (the per-pixel reset: x on; y the frames a cut-short history keeps; z the change of the game's luminance, as a share, that cuts it short; w the change of the distance, as a share, that is another surface)
+    mat4 prev_view_proj;  // (D0: the frame before's, as drawn: a world point to its place in that frame)
+    vec4 prev_eye;        // (xyz: the camera's place in the frame before; w: the distance's tolerance where a pixel is looked for there)
+} pt;
+layout(binding = 9, std430) buffer Counts { uint c[640]; } counts;
+layout(push_constant) uniform Push {
+    int iter;          // (ATROUS: this step's number, 0 on; COMPOSE: the steps made)
+    int step_width;    // (ATROUS: the step's width in texels)
+    int par;           // (the frame's parity: the history's layer for this frame; the other is the frame before's)
+    int cap;           // (the history's longest memory this frame)
+    int keep;          // (the memory the history is cut to this frame, -1 none)
+    int reset;         // (1: no history at all this frame)
+    int view;          // (the trace pass's view number: 12 history, 13 valid, 14 filtered diffuse, 15 filtered specular)
+    int flags;         // (bit 0: the virtual place for smooth surfaces)
+    float clamp_k, fade, sigma_l, sigma_z;
+    float sigma_n, virtual_rough, no_hit, dist_tol;
+} pc;
+
+const uint kCntPd = 622u;   // (rt_pt_policy.h: the words from kCntPdCovered on)
+shared uint s_c[8];
+
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+vec3 world_of(ivec2 g, float depth) {
+    const vec2 uv = (vec2(g) + 0.5) / vec2(pt.size.xy);
+    const vec4 w = pt.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth * 2.0 - 1.0, 1.0);
+    return w.xyz / w.w;
+}
+vec3 specular_albedo(vec3 f0, float rough, float n_dot_v) {
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022), c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    const vec4 r = rough * c0 + c1;
+    const float a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
+    const vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
+int cur_plane() { return pc.par == 0 ? 1 : 5; }
+int prev_plane() { return pc.par == 0 ? 5 : 1; }
+
+/// The signal's history around the place fp (a continuous texel coordinate in the frame before): the bilinear taps whose surface is the one this pixel has (mode 0: the surface's own: distance, normal, albedo;
+/// mode 1, the virtual place: normal and albedo only, the pixel there is the mirror the reflection was seen in). h: the history's rgb and length, m: the moments, both averaged over the kept taps; wsum: their
+/// bilinear weight
+void gather(int hl, int ml, vec2 fp, int mode, float expect, vec3 N, float alb, out vec4 h, out vec4 m, out float wsum) {
+    h = vec4(0.0), m = vec4(0.0), wsum = 0.0;
+    const ivec2 base = ivec2(floor(fp));
+    const vec2 f = fp - vec2(base);
+    for (int j = 0; j < 2; j++) {
+        for (int i = 0; i < 2; i++) {
+            const ivec2 q = base + ivec2(i, j);
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, pt.size.xy))) continue;
+            const vec4 ps = imageLoad(accum, q + ivec2(prev_plane() * pt.size.x, 0));
+            if (ps.x <= 0.0) continue;
+            bool ok = length(N.xy - ps.yz) <= (mode == 1 ? 0.1 : 0.2) && abs(alb - ps.w) <= 0.12;
+            if (mode == 0) ok = ok && abs(ps.x - expect) <= pc.dist_tol * expect;
+            if (!ok) continue;
+            const float w = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y);
+            h += w * imageLoad(hist, ivec3(q, hl)), m += w * imageLoad(mom, ivec3(q, ml)), wsum += w;
+        }
+    }
+    if (wsum > 0.0) h /= wsum, m /= wsum;
+}
+vec2 prev_texel(vec3 P, out bool ok) {
+    const vec4 c = pt.prev_view_proj * vec4(P, 1.0);
+    ok = c.w > 1e-6;
+    return vec2(c.x / c.w * 0.5 + 0.5, 0.5 - 0.5 * c.y / c.w) * vec2(pt.size.xy) - 0.5;
+}
+/// The variance of a raw signal's luminance over the 3 x 3 covered pixels around g (a single sample's: the history has no estimate yet)
+float raw_variance(ivec2 g, int plane, float centre) {
+    float s1 = centre, s2 = centre * centre, n = 1.0;
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            const ivec2 q = g + ivec2(i, j);
+            if ((i == 0 && j == 0) || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, pt.size.xy))) continue;
+            if (imageLoad(accum, q + ivec2(cur_plane() * pt.size.x, 0)).x <= 0.0) continue;
+            const float l = luma(imageLoad(accum, q + ivec2(plane * pt.size.x, 0)).rgb);
+            s1 += l, s2 += l * l, n += 1.0;
+        }
+    }
+    const float m = s1 / n;
+    return max(s2 / n - m * m, 0.0);
+}
+
+void main() {
+    const uint lid = gl_LocalInvocationIndex;
+    if (lid < 8u) s_c[lid] = 0u;
+    memoryBarrierShared();
+    barrier();
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (all(lessThan(g, pt.size.xy))) {
+        const int W = pt.size.x;
+        const int ld_cur = pc.par, ld_prev = 1 - pc.par, ls_cur = 2 + pc.par, ls_prev = 3 - pc.par;
+        const vec4 st = imageLoad(accum, g + ivec2(cur_plane() * W, 0));
+        if (st.x > 0.0) {
+#if defined(TEMPORAL)
+            atomicAdd(s_c[0], 1u);
+            const float dist = st.x;
+            const vec4 nr = texelFetch(guide_normal, g, 0);
+            const vec3 N = nr.xyz / max(length(nr.xyz), 1e-4);
+            const float rough = clamp(nr.w, 0.0, 1.0);
+            const float alb = st.w;
+            const vec3 dir = normalize(world_of(g, 1.0) - pt.eye.xyz);
+            const vec3 P = pt.eye.xyz + dir * dist;
+            vec3 sd = imageLoad(accum, g + ivec2(3 * W, 0)).rgb;
+            const vec4 rs = imageLoad(accum, g + ivec2(4 * W, 0));
+            vec3 ss = rs.rgb;
+            const float expect = length(P - pt.prev_eye.xyz);
+            // the history: the surface's own motion for the diffuse; for the specular the virtual place where the surface is smooth and the ray met something, the surface's own where that finds nothing
+            bool on;
+            const vec2 fp = prev_texel(P, on);
+            vec4 hd = vec4(0.0), md = vec4(0.0), hs = vec4(0.0), ms = vec4(0.0);
+            float wd = 0.0, ws = 0.0;
+            if (on && pc.reset == 0) {
+                gather(ld_prev, pc.par ^ 1, fp, 0, expect, N, alb, hd, md, wd);
+                bool used_virtual = false;
+                if ((pc.flags & 1) != 0 && rough < pc.virtual_rough && rs.a < pc.no_hit) {
+                    bool von;
+                    const vec2 fv = prev_texel(pt.eye.xyz + dir * (dist + rs.a), von);
+                    if (von) gather(ls_prev, pc.par ^ 1, fv, 1, expect, N, alb, hs, ms, ws);
+                    used_virtual = ws > 0.05;
+                    if (used_virtual) atomicAdd(s_c[2], 1u);
+                }
+                if (!used_virtual) {
+                    gather(ls_prev, pc.par ^ 1, fp, 0, expect, N, alb, hs, ms, ws);
+                    if (ws > 0.05) atomicAdd(s_c[3], 1u);
+                    else atomicAdd(s_c[7], 1u);
+                }
+            }
+            float nd = wd > 0.05 ? hd.a : 0.0, ns = ws > 0.05 ? hs.a : 0.0;
+            if (nd > 0.0) atomicAdd(s_c[1], 1u);
+            if (pc.keep >= 0) nd = min(nd, float(pc.keep)), ns = min(ns, float(pc.keep));
+            // a sample far above the history's mean is cut (a firefly: the reservoir's rare strong pick, a ray that met a lamp's glass)
+            float ld = luma(sd), ls = luma(ss);
+            if (nd >= 4.0) {
+                const float lim = md.x + pc.clamp_k * sqrt(max(md.y - md.x * md.x, 0.0)) + 0.1 * md.x + 0.02;
+                if (ld > lim) sd *= lim / ld, ld = lim, atomicAdd(s_c[4], 1u);
+            }
+            if (ns >= 4.0) {
+                const float lim = ms.z + pc.clamp_k * sqrt(max(ms.w - ms.z * ms.z, 0.0)) + 0.1 * ms.z + 0.02;
+                if (ls > lim) ss *= lim / ls, ls = lim, atomicAdd(s_c[4], 1u);
+            }
+            const float nd_new = min(nd + 1.0, float(pc.cap)), ns_new = min(ns + 1.0, float(pc.cap));
+            const float ad = 1.0 / nd_new, as = 1.0 / ns_new;
+            const vec3 mean_d = nd > 0.0 ? mix(hd.rgb, sd, ad) : sd;
+            const vec3 mean_s = ns > 0.0 ? mix(hs.rgb, ss, as) : ss;
+            const vec4 mom_new = vec4(nd > 0.0 ? mix(md.x, ld, ad) : ld, nd > 0.0 ? mix(md.y, ld * ld, ad) : ld * ld, ns > 0.0 ? mix(ms.z, ls, as) : ls, ns > 0.0 ? mix(ms.w, ls * ls, as) : ls * ls);
+            // the variance the filter reads: of the history's mean where it is 4 frames long, else of the neighbours' raw samples; both over the frames the mean has
+            const float var_d = (nd_new >= 4.0 ? max(mom_new.y - mom_new.x * mom_new.x, 0.0) : raw_variance(g, 3, ld)) / nd_new;
+            const float var_s = (ns_new >= 4.0 ? max(mom_new.w - mom_new.z * mom_new.z, 0.0) : raw_variance(g, 4, ls)) / ns_new;
+            atomicAdd(s_c[5], uint(nd_new)), atomicAdd(s_c[6], uint(ns_new));
+            imageStore(hist, ivec3(g, ld_cur), vec4(mean_d, nd_new));
+            imageStore(hist, ivec3(g, ls_cur), vec4(mean_s, ns_new));
+            imageStore(mom, ivec3(g, pc.par), mom_new);
+            imageStore(filt, ivec3(g, 0), vec4(mean_d, var_d));
+            imageStore(filt, ivec3(g, 2), vec4(mean_s, var_s));
+            if (pc.view == 13) imageStore(scene, g, vec4(wd, ws, on ? 1.0 : 0.0, 1.0));   // (red: the diffuse history's weight, green: the specular's, blue: the place is on the screen)
+#elif defined(ATROUS)
+            const vec4 nr = texelFetch(guide_normal, g, 0);
+            const vec3 Nc = nr.xyz / max(length(nr.xyz), 1e-4);
+            const float rc = clamp(nr.w, 0.0, 1.0), dc = st.x;
+            const int li = pc.iter & 1, lo = 1 - li;
+            const vec4 cd = imageLoad(filt, ivec3(g, li)), cs = imageLoad(filt, ivec3(g, 2 + li));
+            const float lcd = luma(cd.rgb), lcs = luma(cs.rgb);
+            const float edge_d = pc.sigma_l * sqrt(max(cd.a, 0.0)) + 0.02 * lcd + 1e-3, edge_s = pc.sigma_l * sqrt(max(cs.a, 0.0)) + 0.02 * lcs + 1e-3;
+            vec3 sum_d = vec3(0.0), sum_s = vec3(0.0);
+            float w_d = 0.0, w_s = 0.0, v_d = 0.0, v_s = 0.0;
+            const float k5[5] = float[5](1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0);
+            for (int j = -2; j <= 2; j++) {
+                for (int i = -2; i <= 2; i++) {
+                    const ivec2 o = ivec2(i, j) * pc.step_width, q = g + o;
+                    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, pt.size.xy))) continue;
+                    const vec4 sq = imageLoad(accum, q + ivec2(cur_plane() * W, 0));
+                    if (sq.x <= 0.0) continue;
+                    const vec4 nq4 = texelFetch(guide_normal, q, 0);
+                    const vec3 Nq = nq4.xyz / max(length(nq4.xyz), 1e-4);
+                    const float base = k5[i + 2] * k5[j + 2] * exp(-abs(sq.x - dc) / (pc.sigma_z * dc * max(1.0, length(vec2(o))) + 1e-5)) * pow(max(dot(Nc, Nq), 0.0), pc.sigma_n);
+                    if (base <= 1e-6) continue;
+                    const vec4 qd = imageLoad(filt, ivec3(q, li)), qs = imageLoad(filt, ivec3(q, 2 + li));
+                    const float wd = base * exp(-abs(luma(qd.rgb) - lcd) / edge_d);
+                    const float wr = exp(-abs(nq4.w - rc) * 12.0);
+                    const float wsp = base * wr * exp(-abs(luma(qs.rgb) - lcs) / edge_s);
+                    sum_d += wd * qd.rgb, w_d += wd, v_d += wd * wd * qd.a;
+                    sum_s += wsp * qs.rgb, w_s += wsp, v_s += wsp * wsp * qs.a;
+                }
+            }
+            vec4 out_d = cd, out_s = cs;
+            if (w_d > 1e-6) out_d = vec4(sum_d / w_d, v_d / (w_d * w_d));
+            if (w_s > 1e-6) {
+                const float share = smoothstep(0.05, 0.35, rc);   // (a smooth surface's reflection is not blurred: the filter fades out with the roughness)
+                out_s = vec4(mix(cs.rgb, sum_s / w_s, share), mix(cs.a, v_s / (w_s * w_s), share));
+            }
+            imageStore(filt, ivec3(g, lo), out_d);
+            imageStore(filt, ivec3(g, 2 + lo), out_s);
+#elif defined(COMPOSE)
+            if (pc.view >= 1 && pc.view <= 11 || pc.view == 13) {
+                // (the trace pass's own views and the validity view are in the scene already)
+            } else {
+                const vec4 nr = texelFetch(guide_normal, g, 0);
+                const vec3 N = nr.xyz / max(length(nr.xyz), 1e-4);
+                const float rough = clamp(nr.w, 0.0, 1.0);
+                const vec3 albedo = texelFetch(guide_albedo, g, 0).rgb, f0 = texelFetch(guide_specular, g, 0).rgb;
+                const vec3 dir = normalize(world_of(g, 1.0) - pt.eye.xyz);
+                const vec4 hd = imageLoad(hist, ivec3(g, pc.par)), hs = imageLoad(hist, ivec3(g, 2 + pc.par));
+                const int lf = pc.iter & 1;
+                const vec4 fd = imageLoad(filt, ivec3(g, lf)), fs = imageLoad(filt, ivec3(g, 2 + lf));
+                const float lo_n = 0.25 * pc.fade;
+                const float td = clamp((hd.a - lo_n) / (pc.fade - lo_n), 0.0, 1.0), ts = clamp((hs.a - lo_n) / (pc.fade - lo_n), 0.0, 1.0);
+                const vec3 diffuse = mix(fd.rgb, hd.rgb, td * td * (3.0 - 2.0 * td)), specular = mix(fs.rgb, hs.rgb, ts * ts * (3.0 - 2.0 * ts));   // (rt_pd_policy.h filter_share)
+                const vec3 spec_albedo = max(specular_albedo(f0, rough, max(dot(N, -dir), 1e-3)), vec3(0.02));
+                vec3 shown = max(albedo * diffuse + specular * spec_albedo, vec3(0.0));
+                if (pc.view == 12) shown = pow(vec3(min(hd.a / 64.0, 1.0), min(hs.a / 64.0, 1.0), 0.0), vec3(2.2));
+                else if (pc.view == 14) shown = pow(diffuse / (1.0 + diffuse), vec3(2.2));
+                else if (pc.view == 15) shown = pow(specular / (1.0 + specular), vec3(2.2));
+                if (!any(isnan(shown)) && !any(isinf(shown))) imageStore(scene, g, vec4(shown, 1.0));
+            }
+#endif
+        } else {
+#if defined(TEMPORAL)
+            imageStore(hist, ivec3(g, pc.par), vec4(0.0));
+            imageStore(hist, ivec3(g, 2 + pc.par), vec4(0.0));
+#endif
+        }
+    }
+#if defined(TEMPORAL)
+    memoryBarrierShared();
+    barrier();
+    if (lid < 8u && s_c[lid] != 0u) atomicAdd(counts.c[kCntPd + lid], s_c[lid]);
+#endif
+}

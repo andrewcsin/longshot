@@ -30,10 +30,10 @@ inline Mode mode_from(const char* text) {
 inline const char* mode_name(Mode m) { return m == Mode::kProbe ? "probe" : m == Mode::kSun ? "sun" : "off"; }
 
 /// The views (written over the scene's colour for the covered pixels; the game's exposure and tone map run over them: the values are raised to 2.2 first, as the guide views are)
-enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion };
-inline constexpr int kViews = 12;
+enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion, kHistory, kValid, kFilteredDiffuse, kFilteredSpecular };   // (the last four are the denoiser's: rt_pd_policy.h view_of)
+inline constexpr int kViews = 16;
 inline View view_from(const char* name) {
-    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion"};
+    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion", "history", "valid", "fdiffuse", "fspecular"};
     if (name)
         for (int i = 0; i < kViews; i++)
             if (!std::strcmp(name, names[i])) return static_cast<View>(i);
@@ -277,9 +277,17 @@ enum : uint32_t {
     kCntMotionOk,                              // (of them, those whose surface there is the same: distance, normal and albedo within the tolerances)
     kCntMotionMoved,                           // (of them, those that moved by more than half a texel)
     kCntMotionShift,                           // (the moved ones' shift, in 1/16 texels, summed)
+    kCntPdCovered,                             // (D1: pixels the denoiser had, the covered ones)
+    kCntPdReused,                              // (of them, those whose diffuse history was carried over: some tap kept)
+    kCntPdSpecVirtual,                         // (specular histories found at the reflection's virtual place)
+    kCntPdSpecSurface,                         // (specular histories found at the surface's own place)
+    kCntPdClamped,                             // (samples cut for being far above the history's mean)
+    kCntPdDiffLength,                          // (the diffuse histories' lengths summed after this frame's sample)
+    kCntPdSpecLength,                          // (the specular histories')
+    kCntPdSpecNone,                            // (specular histories that found nothing)
     kCntWords,
 };
-static_assert(kCntMoved == 608 && kCntWords == 622 && kCntWords <= 640, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntWords == 630 && kCntWords <= 640, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -322,7 +330,8 @@ struct Snapshot {
     int cands = 0;
     uint32_t game_lamps = 0, grid_lights = 0, di_aside = 0;   // (the game's lamps in the list, the grid's lights, the frames the lantern pass stood aside)
     bool grid = false, list = false;
-    bool bounce = false, hit_pipe = false, movers = false, spec = false, camera_moved = false;
+    bool bounce = false, hit_pipe = false, movers = false, spec = false, camera_moved = false, denoise = false;
+    int dn_passes = 0;
     int depth = 1;
     const char* hit_why = "";
 };
@@ -378,6 +387,15 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       "; motion (camera %s): %u covered pixels have their place on the screen in the frame before, %u of them (%.1f %%) the same surface there, %u moved by over half a texel (%.2f texels on average)",
                       s.camera_moved ? "moved" : "still", c.w[kCntMotionOn], c.w[kCntMotionOk], c.w[kCntMotionOn] ? 100.0 * c.w[kCntMotionOk] / c.w[kCntMotionOn] : 0.0, c.w[kCntMotionMoved],
                       c.w[kCntMotionMoved] ? c.w[kCntMotionShift] / (16.0 * c.w[kCntMotionMoved]) : 0.0);
+    at = static_cast<int>(std::strlen(buf));
+    if (s.denoise && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        const double cov = c.w[kCntPdCovered] ? c.w[kCntPdCovered] : 1.0;
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "; denoiser on (%d filter steps): %u covered pixels, diffuse history carried for %.1f %% (mean length %.1f frames), specular found at the virtual place for %.1f %% and at the surface's own for %.1f %%, none for %.1f %% (mean length %.1f), "
+                      "%u samples cut as fireflies",
+                      s.dn_passes, c.w[kCntPdCovered], 100.0 * c.w[kCntPdReused] / cov, c.w[kCntPdDiffLength] / cov, 100.0 * c.w[kCntPdSpecVirtual] / cov, 100.0 * c.w[kCntPdSpecSurface] / cov, 100.0 * c.w[kCntPdSpecNone] / cov,
+                      c.w[kCntPdSpecLength] / cov, c.w[kCntPdClamped]);
+    }
     return buf;
 }
 

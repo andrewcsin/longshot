@@ -3372,16 +3372,13 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         }
 
         // (an instance with baked bits is not opaque: the rays that test them are offered its triangles, vk_rt_hit.h)
-        // (ours, not #727's: a blocker is not opaque either: a sun ray from a receiver near the camera is offered it and passes it, rt_alpha.glsl's far-only flag; docs/ray-tracing.md, Blockers)
-        const bool blocker = in.mask == kBlocker && scene_alpha();
-        const bool far_only = blocker && alphax::blocker_near() > 0.0f;
-        if (blocker) hit::note_blocker(far_only);
+        if (in.mask == kBlocker && scene_alpha()) hit::note_blocker();   // (ours, not #727's: counted for the status line; the sun's rays from near receivers leave the class out by their mask)
         in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
-                   (alpha || far_only ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
+                   (alpha ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
                    (n.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
         in.accelerationStructureReference = reference;
         instances.push_back(in);
-        hit::place(static_cast<uint32_t>(instances.size() - 1), alpha, far_only);
+        hit::place(static_cast<uint32_t>(instances.size() - 1), alpha);
         hit::tally(in.mask, alpha, why);
         if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
             hrec::place(static_cast<uint32_t>(instances.size() - 1),
@@ -4277,7 +4274,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             in.transform.matrix[0][0] = in.transform.matrix[1][1] = in.transform.matrix[2][2] = 1.0f;
             // (a cascade's foliage is the world out of view, never a shadow blocker: a caster a reflection may show)
             // (the scene's: cards, or the solid world (the tree house's trunk, rocks). A cascade's: its cards, or solid casters)
-            in.mask = e.leaf ? kBlocker : e.cascade ? (e.cards ? kCascade | kCaster : kCaster) : e.cards ? kFoliage : kOpaque;
+            in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (e.cards ? kCascade | kCaster : kCaster) : e.cards ? kFoliage : kOpaque;   // (ours: a falling leaf also holds kCascade, the sun's near mask has that bit: vk_rt.h)
             // (RX_VK_RT_XFB_MASK=<mask>, a test: the draws captured by transform feedback under a mask of their own)
             static const int xfb_mask = env_int("RX_VK_RT_XFB_MASK", 0);
             if (xfb_mask && e.xfb) in.mask = (uint8_t)xfb_mask;
@@ -4390,7 +4387,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         VkAccelerationStructureInstanceKHR in{};
         in.transform.matrix[0][0] = in.transform.matrix[1][1] = in.transform.matrix[2][2] = 1.0f;
         // (a falling leaf: the sun's rays alone)
-        in.mask = e.leaf ? kBlocker : e.cascade ? (md.cards ? kCascade | kCaster : kCaster) : md.cards ? kFoliage : kOpaque;
+        in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (md.cards ? kCascade | kCaster : kCaster) : md.cards ? kFoliage : kOpaque;   // (ours: as above)
         // (RX_VK_RT_XFB_MASK=<mask>, a test: the draws captured by transform feedback under a mask of their own)
         static const int xfb_mask = env_int("RX_VK_RT_XFB_MASK", 0);
         if (xfb_mask && e.xfb) in.mask = (uint8_t)xfb_mask;

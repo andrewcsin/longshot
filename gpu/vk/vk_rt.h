@@ -82,7 +82,8 @@ void scene_present();
 /// kCascade (0x08), always with kCaster (0x88): the cascades' foliage cards, cut like kFoliage and two-sided: leaves as the
 ///   sun sees them, whatever the camera shows. Another level of detail than kFoliage's of the same plants
 /// kBlocker (0x40): a model only the cascades draw and the camera's pre-pass never has: the game's shadow-only blockers (a
-///   sheet over Hyrule Field's forest tunnel), and a caster the camera has not seen yet. For the sun's rays alone
+///   sheet over Hyrule Field's forest tunnel), and a caster the camera has not seen yet. For the sun's rays alone. The mask part's sun rays from a
+///   receiver near the camera leave the class out (RX_VK_RT_BLOCKER_NEAR); the falling leaves are 0x48, kBlocker | kCascade, and stay in
 /// The task/mesh draws of the scene that are not cards but solid geometry (Kokiri: the tree house's trunk, a rock arch, vines)
 /// are kOpaque
 /// kLate: static geometry that writes the scene's depth only after the lighting began (sheets over the paths), a frame late

@@ -68,9 +68,9 @@ void begin(uint64_t frame);
 /// before any ray of the frame). Level 0 when it cannot be had (no texture yet, no room, the budget of the frame used)
 Region cut(const Source& s, uint64_t frame, Why* why = nullptr);
 /// An instance of this frame's top level, by its number in it, has these bits
-void place(uint32_t instance, const Region& r, bool far_only = false);
-/// A kBlocker instance is placed (the sun's mask alone holds them, with GI's sun ray toward a hit): far_only when a sun ray from a receiver near the camera passes it (RX_VK_RT_BLOCKER_NEAR); counted for the status line
-void note_blocker(bool far_only);
+void place(uint32_t instance, const Region& r);
+/// A kBlocker instance is placed (the sun's mask alone holds them, with GI's sun ray toward a hit), for the status line: the sun's rays from a receiver within RX_VK_RT_BLOCKER_NEAR do not meet them (docs/ray-tracing.md, Blockers)
+void note_blocker();
 /// The frame's bakes and the table of instances' records, recorded into cmd (outside a render pass), before the top level is built
 void flush(VkCommandBuffer cmd, uint32_t instances);
 

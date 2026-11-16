@@ -46,10 +46,10 @@ NEEDED = [
     ("the micromaps' index stream is not 0, 1, 0, 1", "vkCmdFillBuffer(cmd, S.leaf_index, 0, kLeafIndexBytes, 0x00010000u);"),
     ("the leaf's bottom level does not take its quad's micromap by the index stream",
      "k.omm.indexType = VK_INDEX_TYPE_UINT16, k.omm.indexBuffer.deviceAddress = S.leaf_index_address, k.omm.indexStride = 2;"),
-    ("a kept leaf is not kBlocker",
-     "in.mask = e.leaf ? kBlocker : e.cascade ? (e.cards ? kCascade | kCaster : kCaster) : e.cards ? kFoliage : kOpaque;"),
-    ("a built leaf is not kBlocker",
-     "in.mask = e.leaf ? kBlocker : e.cascade ? (md.cards ? kCascade | kCaster : kCaster) : md.cards ? kFoliage : kOpaque;"),
+    ("a kept leaf is not kBlocker | kCascade (the sun's near mask keeps kCascade: the leaves cast at every distance)",
+     "in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (e.cards ? kCascade | kCaster : kCaster) : e.cards ? kFoliage : kOpaque;"),
+    ("a built leaf is not kBlocker | kCascade",
+     "in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (md.cards ? kCascade | kCaster : kCaster) : md.cards ? kFoliage : kOpaque;"),
 ]
 
 

@@ -370,8 +370,7 @@ camera aimed at them, and leave them out to prove the cause. They read the game'
   pass and does for each point what its sun ray does: the surface the camera sees there from the scene's depth, its normal from the neighbours' depths, the start offset (`bias`, the shadow's bias scale, the normal
   offset, the lift), the length (`SHADOW_DIST`), the sun's direction and the sun instance mask (`SHADOW_MASK`), with the same two queries: the solid world (the mask without kCutout, kCascade and kFoliage; a
   back face within the back-face distance of the start is passed) and the cards, foliage and cascades (from the start they have). Two differences: the ray goes to the centre of the sun's disc, and
-  **every candidate is taken as solid**: the cut-outs' bits and the blockers' far-only rule are not looked at, because the question is about opaque geometry (a blocker near the receiver, which the real ray
-  may pass, is a hit here). The answer is read back a few frames later and told, one line a point: `vk: rt scene who: point 0.40,0.30 at <x y z> (view depth <z> m): lit`, or `... shadowed after <d> m by
+  **every candidate is taken as solid**: the cut-outs' bits are not looked at, because the question is about opaque geometry; the sun mask is the mask part's, so a receiver within R of the camera does not meet the blockers here either. The answer is read back a few frames later and told, one line a point: `vk: rt scene who: point 0.40,0.30 at <x y z> (view depth <z> m): lit`, or `... shadowed after <d> m by
   instance <n> triangle <t> (solid-world query, front face): geo <key> prog <program> mask ... passes ...` (the line of the report, for that instance in that frame's top level, with its box where it has one), and a
   second line when the other query hits too. `the sky`: no surface there. The probes need `RX_VK_RT_SCENE_BIG`, `RX_VK_RT_SCENE_LEAVE` or `RX_VK_RT_SCENE_CTL` or this switch to keep the frame's instance list, and a
   traced mask part (RX_VK_RT bit 2 with a top level).
@@ -1396,7 +1395,7 @@ argument of the EXACT builds' candidate loop alone: the other builds are what th
 
 *Status.* `vk: rt terrain holes:` says at the start the level and every 2400 patches noted (about every 600 frames) how many patches had no hole map in their note, how many were baked and kept, and
 those left solid by reason (the map texture is not there, no room in the arena, the pipeline, an empty list, the switch off); `vk: rt alpha exact:`'s line counts the terrain patches with an exact record.
-Blockers: a patch copy that is a kBlocker is also "far only" (see below) for a sun ray from a receiver within R of the camera; the rule is applied before the bits, as for every blocker.
+Blockers: a patch copy that is a kBlocker is left out of the sun ray's mask for a receiver within R of the camera (see below), as every blocker is.
 
 *Back faces.* A sun ray that starts under the height field where the map is *not* a hole (a cave, a tunnel's roof) meets the patch's back face and is blocked: the game's shadow map has the ground in
 it there, and what is under solid ground is dark. So back-face hits count; only the holes open them.
@@ -1410,18 +1409,23 @@ The game's low-detail shadow models (a canopy's leaf cards as solid polygons) ar
 shadow, with the real leaves. #727 keeps them as casters in the top level (class kBlocker, 0x40, a model only the cascades draw: "a caster the camera has not seen yet") and a sun ray hits them at every
 distance, which fills a tree's shadow solid (measured at a pine: with the class masked out the shadow is the game's, about 81 against about 84; with it, about 60). They cannot be told from real geometry the
 camera has not shown yet: not by the pass that drew them (the cascades draw them too, at times), not by their size, not by their vertex layout (the shadow models are ordinary meshes with normals and
-coordinates), and not matched to the lit leaves by geometry or by place (the static map batches at the level's own matrix). So with `RX_VK_RT_ALPHA=1` the whole class is "far only": a kBlocker instance is
-written with `FORCE_NO_OPAQUE` and a flag in its record of the alpha table (bit 1 of the last word); in the EXACT builds `rt_alpha_solid` passes over such an instance's candidate, before the candidates'
-cap, when `rt_alpha_near` is set; the sun ray of the mask part's trace (`rt_ao_trace.comp`) sets it from `distance(receiver, eye) <= R`, R in word x of the pass's `extra3`. `RX_VK_RT_BLOCKER_NEAR`
-(metres, default 50) is R; 0 turns the rule off (the blockers count everywhere, as #727 has them); `blockernear=<metres>` in the `RX_VK_RT_ALPHA_CTL` file flips it live. R should be about where the game's
-cascades end; 50 is a guess to be tuned. On a device with opacity micromaps nothing changes. The EXACT builds are used for the rule even with `RX_VK_RT_ALPHA_EXACT=0` (the exact test then stays off).
+coordinates), and not matched to the lit leaves by geometry or by place (the static map batches at the level's own matrix). So the whole class is left out by distance, in the ray's instance mask:
+with `RX_VK_RT_ALPHA=1` the mask part's sun rays from a receiver within R of the camera (`distance(receiver, eye) <= R`, R in word x of the pass's `extra3`; `rt_ao_trace.comp`'s `sun_drop`) trace with
+the sun mask without kBlocker (0x40: 223 becomes 159); far receivers trace with the whole mask. Blockers stay plain opaque instances: no candidate loop, no flag in a record, nothing per triangle (an
+earlier version flagged them `FORCE_NO_OPAQUE` and passed their candidates one by one: it cost 0.4 ms in the Market at night, and with thousands of blocker triangles on a ray the 64-candidate cap would
+have taken the rest as solid). `RX_VK_RT_BLOCKER_NEAR` (metres, default 50) is R; 0 turns the rule off (the blockers count everywhere, as #727 has them); `blockernear=<metres>` in the
+`RX_VK_RT_ALPHA_CTL` file flips it live. R should be about where the game's cascades end; 50 is a guess to be tuned.
 
-The price: a real object the camera has never drawn (behind the player since the area loaded) casts no shadow onto receivers within R of the camera until the camera has seen it once and #727 makes it a
-kCaster. The nearest sun cascade's own draws could be told apart (real geometry close to the camera) if the scene knew which split a draw belongs to; it keeps no such number for a note (only the
-mesh draws' camera blocks, by order), so that would need each cascade's projection volume recorded when its first draw comes; not built. Only the mask part's sun rays hold this switch: global
-illumination's sun-shade ray toward a hit (`0xdf`, with position fetch) also holds kBlocker and still counts the blockers everywhere (a hit near the camera would deserve the same rule; not now);
-the other rays' masks have no kBlocker. `blockertest=2` in the control file makes the sun query's mask drop kBlocker in the shader (the picture the rule should come near: a control; `blockertest=0` ends it).
-`vk: rt alpha: blockers a frame` says, a frame's mean, how many blockers there are, how many of them are far only, and R.
+The falling leaves (#727's `e.leaf`: kBlocker, captured by transform feedback, for the sun's rays alone) keep casting at every distance: their instances are `kBlocker | kCascade` (0x48), and the near
+mask keeps kCascade. No other ray's mask has either bit (the AO's own 0x07, global illumination's and the reflections' and the lamps' 0x97; GI's sun-shade ray 0xdf has both, as before), so a leaf is
+met by the same rays as before; the sun's card query (mask 0x1a, kCascade in it) now meets the leaves too, from its own start distance, for every receiver. The price of the rule: a real object the camera has
+never drawn (behind the player since the area loaded) casts no shadow onto receivers within R of the camera until the camera has seen it once and #727 makes it a kCaster. The nearest sun cascade's own
+draws could be told apart (real geometry close to the camera) if the scene knew which split a draw belongs to; it keeps no such number for a note (only the mesh draws' camera blocks, by order), so that
+would need each cascade's projection volume recorded when its first draw comes; not built. Only the mask part's sun rays hold the rule: global illumination's sun-shade ray toward a hit (`0xdf`, with
+position fetch) also holds kBlocker and still counts the blockers everywhere (a hit near the camera would deserve the same rule; not now). On a device with opacity micromaps nothing changes: the rule
+is tied to the ALPHA builds of the sun pass only because the committed micromap builds are #727's own; it needs no candidate loop, so offering it there is the same `sun_drop` lines under
+`RAY_QUERY` in `rt_ao_trace.comp` (the two committed builds regenerated with `rt_ao_build.sh`) and R written into `extra3.x` without the `scene_alpha()` condition in `vk_rt_mask.cpp`.
+`vk: rt alpha: blockers a frame` says, a frame's mean, how many blockers there are and R.
 
 A limit worth knowing: a clear bit is a sample at the cell's centre, so a needle that passes between centres is lost whatever the exact test does, and a covered cell is then
 tested at the ray's own point, which can only take cover away. Where the texture is finer than the cells the result lies under the game's coverage by about the share of covered cells

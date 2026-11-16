@@ -153,7 +153,7 @@ struct State {
     bool census = false;
     uint64_t cls[kClasses][static_cast<size_t>(Why::kCount)]{};
     uint64_t st_micro = 0, st_mesh_tris = 0, st_mesh_micro = 0, st_fine = 0, st_tris_census = 0, st_census_frames = 0;
-    uint64_t blk_far = 0, blk_all = 0;   // (blockers placed: all, and those flagged far only)
+    uint64_t blk_all = 0;   // (blockers placed)
     uint64_t cop_total = 0, cop_alpha = 0, cop_solid = 0, cop_plain = 0, cop_discard = 0;   // (caster and cascade-only instances: copies of cut-outs, with alpha, whole; no texture to cut by; unread discards)
     uint64_t st_mesh_asked = 0, st_mesh_baked = 0, st_mesh_reused = 0;   // (captures asked for bits, and what the GPU decided: baked or the bits stood)
 };
@@ -559,14 +559,14 @@ void tally(uint8_t mask, const Region& r, Why why) {
     if (S.census) S.cls[rt_hit::class_of(mask)][static_cast<size_t>(r ? Why::kBits : why)]++;
 }
 
-void note_blocker(bool far_only) {
+void note_blocker() {
     State& S = st();
     std::lock_guard lk(S.mu);
-    S.blk_all++, S.blk_far += far_only;
+    S.blk_all++;
 }
 
-void place(uint32_t instance, const Region& r, bool far_only) {
-    if (!r && !far_only) return;
+void place(uint32_t instance, const Region& r) {
+    if (!r) return;
     State& S = st();
     std::lock_guard lk(S.mu);
     bool exact = false;   // (the exact test's record of the instance: vk_rt_alphax.h)
@@ -579,7 +579,7 @@ void place(uint32_t instance, const Region& r, bool far_only) {
         if (m != S.meshes.end()) m->second.used = S.frame;   // (a static draw is baked once: placed, it is in use)
         if (m != S.meshes.end()) exact = alphax::place_card(instance, r.key, m->second.threshold, m->second.shape);
     }
-    rt_hit::set_record(S.records, instance, {r.offset, r.level, r.prims, (exact ? rt_alphax::kHasExact : 0u) | (far_only ? rt_alphax::kFarOnly : 0u)});
+    rt_hit::set_record(S.records, instance, {r.offset, r.level, r.prims, exact ? rt_alphax::kHasExact : 0u});
     S.st_placed++;
 }
 
@@ -633,10 +633,10 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
              "the alpha and %.1f whole; %.1f have no texture to cut by (the solid world); %.1f draw notes a frame discard by something the cut family does not read (no 2D colour texture) and stay whole",
              static_cast<double>(S.cop_total) / 600.0, static_cast<double>(S.cop_alpha) / 600.0, static_cast<double>(S.cop_solid) / 600.0, static_cast<double>(S.cop_plain) / 600.0,
              static_cast<double>(S.cop_discard) / 600.0);
-        logf("vk: rt alpha: blockers a frame (the sun's kBlocker class): %.1f, %.1f of them far only (a sun ray from a receiver within R = %.0f m of the camera passes them; RX_VK_RT_BLOCKER_NEAR, blockernear= in the "
-             "control file, 0: the rule is off)",
-             static_cast<double>(S.blk_all) / 600.0, static_cast<double>(S.blk_far) / 600.0, static_cast<double>(alphax::blocker_near()));
-        S.blk_far = S.blk_all = 0;
+        logf("vk: rt alpha: blockers a frame (the sun's kBlocker class): %.1f, which the sun's rays from a receiver within R = %.0f m of the camera do not meet (their mask is without kBlocker; the falling leaves, "
+             "kBlocker | kCascade, stay); RX_VK_RT_BLOCKER_NEAR, blockernear= in the control file, 0: the rule is off",
+             static_cast<double>(S.blk_all) / 600.0, static_cast<double>(alphax::blocker_near()));
+        S.blk_all = 0;
         S.cop_total = S.cop_alpha = S.cop_solid = S.cop_plain = S.cop_discard = 0;
         S.st_baked = S.st_tris = S.st_placed = S.st_waiting = S.st_frames = S.st_rewritten = S.st_retextured = S.st_mesh = 0;
     }

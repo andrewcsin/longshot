@@ -189,31 +189,29 @@ int main() {
         header_words(v, true, h);
         CHECK("off: off", h[0] == 0);
     }
-    // 5. the blockers only the static shadow map draws: the loop's first decision, the near test, R = 0
+    // 5. the blockers: a near receiver's sun mask is the mask without kBlocker (0x40); the falling leaves (0x48) and every other class stay; R = 0 and far receivers keep the mask whole
     {
-        CHECK("the flags are the record's bits", rt_alphax::kHasExact == 1u && rt_alphax::kFarOnly == 2u);
-        CHECK("a near receiver passes a far-only instance, with or without an exact record", far_only_passes(kFarOnly, true) && far_only_passes(kFarOnly | kHasExact, true));
-        CHECK("a far receiver does not", !far_only_passes(kFarOnly, false) && !far_only_passes(kFarOnly | kHasExact, false));
-        CHECK("another instance is never passed by this rule", !far_only_passes(0u, true) && !far_only_passes(kHasExact, true) && !far_only_passes(0u, false));
         CHECK("within R is near, past it far, on it near", receiver_near(10.0f, 50.0f) && receiver_near(50.0f, 50.0f) && !receiver_near(50.01f, 50.0f));
-        CHECK("R = 0: no receiver is near, the blockers count everywhere", !receiver_near(0.0f, 0.0f) && !receiver_near(1.0f, 0.0f) && !far_only_passes(kFarOnly, receiver_near(1.0f, 0.0f)));
+        CHECK("R = 0: no receiver is near", !receiver_near(0.0f, 0.0f) && !receiver_near(1.0f, 0.0f));
         CHECK("a negative R is off too", !receiver_near(1.0f, -5.0f));
+        constexpr uint32_t sun = 223u, blocker = 0x40u, leaf = 0x48u, caster = 0x80u;   // (the default sun mask; kBlocker; a falling leaf: kBlocker | kCascade; kCaster)
+        CHECK("the sun mask of a near receiver lacks kBlocker and nothing else", sun_mask_for(sun, true) == 0x9fu && (sun_mask_for(sun, true) & blocker) == 0u && (sun_mask_for(sun, true) | blocker) == sun);
+        CHECK("a far receiver keeps the mask", sun_mask_for(sun, false) == sun);
+        CHECK("a shadow model (0x40) is hit by the far mask and not by the near one", (sun_mask_for(sun, false) & blocker) != 0u && (sun_mask_for(sun, true) & blocker) == 0u);
+        CHECK("a falling leaf (0x48) is hit by both", (sun_mask_for(sun, false) & leaf) != 0u && (sun_mask_for(sun, true) & leaf) != 0u);
+        CHECK("and by no other ray's mask", (0x97u & leaf) == 0u && (0x07u & leaf) == 0u && (0x97u & blocker) == 0u);   // (GI's and the reflections' and the lamps' 0x97, the AO's own 0x07)
+        CHECK("a caster is kept by both", (sun_mask_for(sun, true) & caster) != 0u);
         Tune t;
         CHECK("R defaults to 50 and the control word sets it", t.blocker_near == 50.0f && apply_word(t, "blockernear=80") && t.blocker_near == 80.0f && apply_word(t, "blockernear=0") && t.blocker_near == 0.0f &&
                                                                     apply_word(t, "blockernear=-4") && t.blocker_near == 0.0f);
-        CHECK("blockertest=2 is the only test word left", rt_alphax::kTestMask == 4u && !t.blocker_mask_test && apply_word(t, "blockertest=2") && t.blocker_mask_test && apply_word(t, "blockertest=1") && !t.blocker_mask_test &&
-                                                          apply_word(t, "blockertest=2") && apply_word(t, "blockertest=0") && !t.blocker_mask_test && !apply_word(t, "blockerbig=5"));
+        CHECK("blockertest is no word any more", !apply_word(t, "blockertest=2"));
         uint32_t hw[8];
-        t.blocker_mask_test = true, t.on = false;
         header_words(t, true, hw);
-        CHECK("test 2: the mask bit alone when the exact test is off", hw[0] == kTestMask);
-        t.blocker_mask_test = false, t.on = true;
-        header_words(t, true, hw);
-        CHECK("exact on: bit 0 alone", hw[0] == 1u);
+        CHECK("the header: bit 0 alone", hw[0] == 1u);
         header_words(t, false, hw);
-        CHECK("not usable and no test: all clear", hw[0] == 0u);
-        rt_hit::Rec rec{1, 4, 2, kFarOnly};
-        CHECK("the record keeps the flag in its last word", rec.exact == 2u && sizeof(rec) == 16);
+        CHECK("not usable: clear", hw[0] == 0u);
+        rt_hit::Rec rec{1, 4, 2, kHasExact};
+        CHECK("the record keeps the flag in its last word", rec.exact == 1u && sizeof(rec) == 16);
     }
     std::printf("ok\n");
     return 0;

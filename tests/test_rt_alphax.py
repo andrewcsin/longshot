@@ -93,18 +93,17 @@ def main():
     need("bool exact_wanted() { return wanted() && alphax::variants(); }" in read(VK / "vk_rt_hit.cpp"), "exact_wanted is not behind RX_VK_RT_ALPHA")
     need("bool cards_wanted() { return wanted() || hit::exact_wanted(); }" in read(VK / "vk_rt_hitrec.cpp"), "the cards' coordinates are kept without a reason")
     # the status line and the control words are in the code as documented
-    need("vk: rt alpha exact:" in alphax and "% 600 == 0" in alphax and "exact=0|1, on, off, lod=, lodnear=, lodmax=, blockernear=, blockertest=" in alphax, "the log")
-    # the blockers only the static shadow map draws: the flag's bit in the record's last word, the shader's decision before the cap, the sun's ray alone sets the switch, the instance is marked where it is written
+    need("vk: rt alpha exact:" in alphax and "% 600 == 0" in alphax and "exact=0|1, on, off, lod=, lodnear=, lodmax=, blockernear=" in alphax, "the log")
+    # the blockers: a near receiver's sun mask is without kBlocker (the ray's own mask, no candidate loop, no flag in the record); the falling leaves are kBlocker | kCascade and stay in it
     scene = read(VK / "vk_rt_scene.cpp")
-    need("(rt_alpha_table.rec[instance].w & 2u) != 0u && rt_alpha_near) return false;" in glsl and glsl.index("&& rt_alpha_near)") < glsl.index("seen >= kAlphaCap"),
-         "rt_alpha.glsl: the far-only decision is not made before the candidates' cap")
+    need("rt_alpha_near" not in glsl and "rt_alpha_near" not in ao and "& 2u" not in glsl and "kFarOnly" not in math and "far_only" not in scene, "what the candidate way of the blocker rule had is gone")
     need("(r.w & 1u) != 0u) return rt_alpha_texel(" in glsl, "the exact record's flag is bit 0")
-    need("rt_alpha_near = u.extra3.x > 0.0 && distance(P, u.eye.xyz) <= u.extra3.x;" in ao and ao.index("rt_alpha_near =") > ao.index("kFlagShadow"), "the sun ray's switch in rt_ao_trace.comp")
-    need("(rt_alpha_exact.rec[0].x & 4u) != 0u) sun_mask &= ~0x40u;" in ao, "blockertest=2 in the sun query")
-    need("rt_alpha_near" not in gi, "only the sun's mask sets the switch: GI leaves it")
+    need("const uint sun_drop = u.extra3.x > 0.0 && distance(P, u.eye.xyz) <= u.extra3.x ? 0x40u : 0u;" in ao and "#ifdef ALPHA" in ao[ao.index("sun_drop") - 700:ao.index("sun_drop")] and
+         "const uint sun_mask = ((uint(u.mode.z) >> 8) & 0xffu) & ~sun_drop;" in ao and ao.index("sun_drop") > ao.index("kFlagShadow"), "the sun ray's mask in rt_ao_trace.comp")
+    need("sun_drop" not in gi, "only the mask part's sun rays hold the rule: GI leaves it")
     need("q.extra3[0] = scene_alpha() ? alphax::blocker_near() : 0.0f," in mask, "R does not reach the mask pass's block")
-    need("const bool far_only = blocker && alphax::blocker_near() > 0.0f;" in scene and "if (blocker) hit::note_blocker(far_only);" in scene and "alpha || far_only ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR" in scene and
-         "hit::place(static_cast<uint32_t>(instances.size() - 1), alpha, far_only);" in scene, "the scene's hooks for the far-only blockers")
+    need("if (in.mask == kBlocker && scene_alpha()) hit::note_blocker();" in scene and "hit::place(static_cast<uint32_t>(instances.size() - 1), alpha);" in scene and
+         "(alpha ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR)" in scene, "a blocker is opaque again, and counted")
     need("from_static" not in scene and "is_shadow_model" not in math and "blockerbig" not in math, "what the blocker rule dropped is gone")
     need('env_float("RX_VK_RT_BLOCKER_NEAR", 50.0f)' in alphax and "S.tune.blocker_near <= 0.0f" in alphax, "RX_VK_RT_BLOCKER_NEAR's default or its part in choosing the EXACT builds")
     # the build script and its headers; the committed ALPHA builds' script is not changed
@@ -118,8 +117,8 @@ def main():
     scene = read(VK / "vk_rt_scene.cpp")
     need("if (scene_alpha() && !e.cards) e.alpha = static_cards_alpha(S, cmd, key, records, p.fallback_record_words, frame, &e.alpha_why);" in scene, "the pool's cards get no bits")
     need("hit::mesh_bake(cmd, key, mb, frame, why)" in scene and "hrec::card_capture(cmd, key, records, words, S.mesh_uv, kStaticCardTris, S.mesh_tex, frame)" in scene, "the pool's cards: bits and soup")
-    need(scene.count("in.mask = e.leaf ? kBlocker : e.cascade ? (e.cards ? kCascade | kCaster : kCaster) : e.cards ? kFoliage : kOpaque;") == 1 and
-         scene.count("in.mask = e.leaf ? kBlocker : e.cascade ? (md.cards ? kCascade | kCaster : kCaster) : md.cards ? kFoliage : kOpaque;") == 1, "#727's masks of the mesh draws changed")
+    need(scene.count("in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (e.cards ? kCascade | kCaster : kCaster) : e.cards ? kFoliage : kOpaque;") == 1 and
+         scene.count("in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (md.cards ? kCascade | kCaster : kCaster) : md.cards ? kFoliage : kOpaque;") == 1, "#727's masks of the mesh draws changed")
     need("hit::note_unread_discard();" in scene, "the unread discards are not counted")
     hit = read(VK / "vk_rt_hit.cpp")
     need("m->second.used = S.frame;" in hit and "c == 3 || c == 6 || c == 7" in hit, "a placed static draw's bits are kept in use / the copies are counted")

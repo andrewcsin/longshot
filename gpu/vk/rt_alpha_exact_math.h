@@ -127,14 +127,13 @@ inline Why make_card(uint64_t soup, uint32_t prims, uint32_t slot, float thresho
 
 // ---- the blockers only the static shadow map draws
 /// The bits of rt_hit::Rec::exact
-constexpr uint32_t kHasExact = 1u, kFarOnly = 2u;
-/// The header word 0's bit of the blockertest=2 control (rt_ao_trace.comp: the sun query's mask without kBlocker)
-constexpr uint32_t kTestMask = 4u;
+constexpr uint32_t kHasExact = 1u;
 /// A sun ray's receiver is near when it is within `near_metres` of the camera (0: the rule is off, no receiver is near)
 inline bool receiver_near(float distance, float near_metres) { return near_metres > 0.0f && distance <= near_metres; }
-/// The candidate loop's first decision (shaders/rt_alpha.glsl's rt_alpha_solid): a far-only instance's candidate is passed over (not committed) when the ray's receiver is near, whatever
-/// its bits; every other candidate goes on to the bits. true: passed over
-inline bool far_only_passes(uint32_t exact_word, bool near_receiver) { return (exact_word & kFarOnly) != 0u && near_receiver; }
+/// The sun's instance mask for a ray whose receiver is near the camera: without kBlocker (0x40), the game's shadow-only models (shaders/rt_ao_trace.comp's sun_drop is the same line); the falling leaves are
+/// kBlocker | kCascade and stay. Far receivers, and R = 0, keep the mask as it is
+constexpr uint32_t kBlockerBit = 0x40u;
+inline uint32_t sun_mask_for(uint32_t mask, bool near_receiver) { return near_receiver ? mask & ~kBlockerBit : mask; }
 
 // ---- the live switch and the level of detail ---------------------------------------------------------------------------------------------------
 /// The table's header (two uvec4s), written every frame: word 0 bit 0 the test runs, 1 the level's bias, 2 the distance it starts to grow at, 3 its largest
@@ -143,9 +142,8 @@ struct Tune {
     float lod_bias = 0.0f;     // (added to the level, whatever the distance)
     float lod_near = 24.0f;    // (metres: at this distance from the camera plus the distance along the ray the level is 1)
     float lod_max = 6.0f;
-    bool blocker_mask_test = false;   // (blockertest=2, a control: the sun query's mask drops kBlocker in the shader, the picture the rule should come near)
     bool holes = true;            // (holes=0|1: a terrain patch is open at the game's holes; off, it is placed solid whole, as it was: vk_rt_holes.h)
-    float blocker_near = 50.0f;   // (metres: a blocker only the static shadow map draws counts for a sun ray whose receiver is further from the camera than this; 0: it counts everywhere)
+    float blocker_near = 50.0f;   // (metres: the sun's rays from a receiver within this of the camera do not meet kBlocker; 0: the rule is off)
 };
 
 /// The level a candidate is looked at: the texture's own detail (0) near the camera, one level more each time the distance from the camera (the receiver's) plus the
@@ -157,7 +155,7 @@ inline float lod_of(const Tune& t, float camera_distance, float along) {
 
 inline void header_words(const Tune& t, bool usable, uint32_t out[8]) {
     for (uint32_t i = 0; i < 8; i++) out[i] = 0;
-    out[0] = (t.on && usable ? 1u : 0u) | (t.blocker_mask_test ? kTestMask : 0u);   // (bit 0 the exact test runs; the diagnostics' bits are the shaders' too)
+    out[0] = t.on && usable ? 1u : 0u;   // (bit 0: the exact test runs)
     std::memcpy(&out[1], &t.lod_bias, 4), std::memcpy(&out[2], &t.lod_near, 4), std::memcpy(&out[3], &t.lod_max, 4);
 }
 
@@ -175,7 +173,6 @@ inline bool apply_word(Tune& t, const char* w) {
     else if ((v = value("lodnear"))) t.lod_near = clamp(static_cast<float>(std::atof(v)), 0.1f, 100000.0f);
     else if ((v = value("lodmax"))) t.lod_max = clamp(static_cast<float>(std::atof(v)), 0.0f, 16.0f);
     else if ((v = value("holes"))) t.holes = std::atoi(v) != 0;
-    else if ((v = value("blockertest"))) t.blocker_mask_test = std::atoi(v) == 2;
     else if ((v = value("blockernear"))) t.blocker_near = clamp(static_cast<float>(std::atof(v)), 0.0f, 100000.0f);
     else return false;
     return true;

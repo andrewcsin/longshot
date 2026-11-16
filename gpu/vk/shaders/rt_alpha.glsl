@@ -122,10 +122,6 @@ bool rt_alpha_texel(uint instance, uint prim, vec2 bary, float t, vec3 world) {
 }
 #endif
 
-#ifdef EXACT
-bool rt_alpha_near = false;   // (the ray's receiver is within R of the camera: a far-only instance's candidates are passed over. Set by the sun ray's caller: rt_alpha_exact_math.h's receiver_near)
-#endif
-
 // (EXACT: a candidate's place in the world too, for a terrain patch's holes; the shaders without EXACT are what they were)
 #ifdef EXACT
 #define RT_WORLD_PARAM , vec3 world
@@ -136,10 +132,6 @@ bool rt_alpha_near = false;   // (the ray's receiver is within R of the camera: 
 #endif
 
 bool rt_alpha_solid(uint instance, uint prim, vec2 bary, uint seen, float t RT_WORLD_PARAM) {
-#ifdef EXACT
-    // (a blocker only the static shadow map draws, for a near receiver: not a caster there, whatever the cap says; rt_alpha_exact_math.h's far_only_passes)
-    if (instance < uint(rt_alpha_table.rec.length()) && (rt_alpha_table.rec[instance].w & 2u) != 0u && rt_alpha_near) return false;
-#endif
     if (seen >= kAlphaCap || instance >= uint(rt_alpha_table.rec.length())) return true;
     const uvec4 r = rt_alpha_table.rec[instance];
     if (r.y < 3u || r.y > 5u || prim >= r.z) return true;

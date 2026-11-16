@@ -56,7 +56,7 @@ def main():
     tlas = function(scene, "VkAccelerationStructureKHR scene_tlas(")
     need(tlas.count("big::frame(S.cam.eye, S.cam.valid);") == 1 and tlas.index("big::frame(") < tlas.index("const auto place = "), "the frame's list begins with the top level")
     place = tlas[tlas.index("const auto place = "):tlas.index("constexpr uint64_t kPalettes")]
-    need(place.index("big::place(bp)") < place.index("const bool blocker =") and place.index("big::place(bp)") < place.index("instances.push_back(in);"),
+    need(place.index("big::place(bp)") < place.index("hit::note_blocker();") and place.index("big::place(bp)") < place.index("instances.push_back(in);"),
          "an instance is told or left out before its flags are chosen and before it is pushed")
     need("verdict == big::Verdict::kLeft) return;" in place and "kLate" not in place[place.index("big::place(bp)"):place.index("instances.push_back(in);")], "left out: no instance, and no other change to what is kept")
     need(tlas.count("mesh_big(md, e, in)) continue;") == 2, "both of the mesh draws' instances go through the same hook")
@@ -79,7 +79,8 @@ def main():
     # (each rule written in the probe is the mask part's, line for line, but for the name of the surface's place)
     for mine, theirs in (("const float bias = max(0.002, z * u.ao2.y);", "const float bias = max(0.002, z * u.ao2.y);"),
                          ("const vec3 Os = P0 + N * (bias * u.shadow.w * (1.0 + u.shadow2.w * (1.0 - clamp(ndl, 0.0, 1.0))));", "const vec3 Os = P + N * (bias * u.shadow.w * (1.0 + u.shadow2.w * (1.0 - clamp(ndl, 0.0, 1.0))));"),
-                         ("const uint sun_mask = (uint(u.mode.z) >> 8) & 0xffu;", "uint sun_mask = (uint(u.mode.z) >> 8) & 0xffu;"),
+                         ("const uint sun_drop = u.extra3.x > 0.0 && distance(P0, u.eye.xyz) <= u.extra3.x ? 0x40u : 0u;", "const uint sun_drop = u.extra3.x > 0.0 && distance(P, u.eye.xyz) <= u.extra3.x ? 0x40u : 0u;"),
+                         ("const uint sun_mask = ((uint(u.mode.z) >> 8) & 0xffu) & ~sun_drop;", "const uint sun_mask = ((uint(u.mode.z) >> 8) & 0xffu) & ~sun_drop;"),
                          ("if (front || t > u.extra.w", "if (rayQueryGetIntersectionFrontFaceEXT(q, true) || t > u.extra.w"),
                          ("u.extra2.x + u.extra2.y * z", "u.extra2.x + u.extra2.y * z"), ("sun_mask & ~0x1au", "sun_mask & ~0x1au"), ("sun_mask & 0x1au", "sun_mask & 0x1au"),
                          ("t0 = t + 0.002;", "t0 = t + 0.002;")):

@@ -1,8 +1,8 @@
 #version 460
 // The sun probes (vk_rt_scene_who.cpp, RX_VK_RT_SCENE_WHO, docs/ray-tracing.md Big geometry): for up to eight points of the picture, the ray the mask part's sun shadow traces
 // (rt_ao_trace.comp: the same parameters block, the same surface from the depth, the same start offset, length and instance mask, the sun's centre and not a point of its disc),
-// and what it hits: the instance's number in the top level, its triangle and the distance. Every candidate is taken as solid, the cut-outs' bits and the blockers' far-only rule
-// are not looked at (the question is about opaque geometry): the ray flag Opaque, no micromaps. The two queries of the mask part's ray are asked apart, as it asks them: the solid
+// and what it hits: the instance's number in the top level, its triangle and the distance. Every candidate is taken as solid, the cut-outs' bits are not looked at (the question is about opaque geometry); the sun mask is the mask
+// part's, without kBlocker for a receiver within R of the camera (sun_drop: where the real ray does not meet the blockers, the probe's does not either): the ray flag Opaque, no micromaps. The two queries of the mask part's ray are asked apart, as it asks them: the solid
 // world (the mask without kCutout, kCascade and kFoliage, with its back-face rule) and the cards (those three, from the start the cards have).
 // Out (16 words a probe): 0 the frame's stamp (written last), 1 status (1 sky, 2 no sun, 3 lit, 4 shadowed), 2 the solid query's instance + 1 (0: none), 3 its triangle, 4 its distance
 // (float), 5 1 for a front face, 6 the cards' query's instance + 1, 7 its triangle, 8 its distance, 9 to 11 the surface's place (floats), 12 its view depth (float)
@@ -59,7 +59,8 @@ void main() {
     const float ndl = dot(N, L);
     const vec3 Os = P0 + N * (bias * u.shadow.w * (1.0 + u.shadow2.w * (1.0 - clamp(ndl, 0.0, 1.0))));
     const vec3 from = Os + N * u.extra.x;
-    const uint sun_mask = (uint(u.mode.z) >> 8) & 0xffu;
+    const uint sun_drop = u.extra3.x > 0.0 && distance(P0, u.eye.xyz) <= u.extra3.x ? 0x40u : 0u;
+    const uint sun_mask = ((uint(u.mode.z) >> 8) & 0xffu) & ~sun_drop;
     bool dark = false;
     // (the solid world: the nearest hit, a back face within u.extra.w of the start is the surface the ray started under, the ray goes on from behind it; as `occluded`)
     float t0 = 0.0;

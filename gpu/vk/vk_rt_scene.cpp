@@ -355,6 +355,7 @@ struct MeshEntry {
     bool leaf_omm = false;           // (its bottom level was made with that micromap)
     uint64_t captured = 0;           // (the frame it was: its count is read back a few frames on)
     bool cards = false;              // (its bottom level has an opacity micromap)
+    hit::Region alpha;               // (or its cards' bits, rt::hit, where the device has none: made with the capture, kept as long as the bottom level)
     VkMicromapEXT mm = VK_NULL_HANDLE;
     VkBuffer mm_buffer = VK_NULL_HANDLE;
     VmaAllocation mm_memory = nullptr;
@@ -1941,7 +1942,7 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     if (!e.cap) want = std::max<uint32_t>(want, 3 * 16384);   // (not known yet)
     // (a card: the texture coordinates' word and the alpha texture were found when the draw was noted)
     VkImageView alpha = VK_NULL_HANDLE;
-    if (S.mesh_uv && S.mesh_tex && make_omm(S)) {
+    if (S.mesh_uv && S.mesh_tex && (make_omm(S) || scene_alpha())) {
         nvn_tex nt;
         nvn_view nv;
         bool has_view = false;
@@ -1963,7 +1964,7 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
                 }
             }
     }
-    const bool shape = !alpha && S.mesh_shape && S.mesh_uv && make_omm(S) && S.omm_shape;
+    const bool shape = !alpha && S.mesh_shape && S.mesh_uv && (make_omm(S) || scene_alpha()) && (S.omm_shape || scene_alpha());
     const bool cards = alpha != VK_NULL_HANDLE || shape;
     if (want > e.cap || want * 2 < e.cap || cards != e.cards) {
         drop_blas(S, e.b);
@@ -1973,6 +1974,7 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     const uint64_t bytes = ((uint64_t)e.cap * 12 + 15) & ~15ull;
     MeshPush mp{};
     if (S.mesh_arena_used + bytes > S.mesh_arena_bytes || !invert4(vp, mp.inv_vp)) return;
+    e.alpha = {};   // (made again below with this capture's triangles)
     mp.records = records, mp.result = S.mesh_arena_address + S.mesh_arena_used, mp.count = S.mesh_counts_address + (uint64_t)e.slot * kMeshSlotWords * 4;
     mp.words = p.fallback_record_words, mp.cap = e.cap, mp.header = 8;
     mp.pos = 1;   // (the lines are in attribute order, the position's first: after the validity word)
@@ -1987,7 +1989,15 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     if (e.cascade) S.st_mesh_cascade++;
     const uint32_t omm_words = (1u << (2 * mesh_omm_level())) / 32;
     const uint64_t obytes = (((uint64_t)e.cap / 3 * (omm_words * 4 + 8)) + 15) & ~15ull;
-    if (cards && S.omm_arena_used + obytes <= S.omm_arena_bytes) {
+    static const float alpha_threshold = getenv("RX_VK_RT_OMM_ALPHA") ? (float)atof(getenv("RX_VK_RT_OMM_ALPHA")) : 0.5f;
+    if (cards && scene_alpha()) {   // (no micromaps: the same states, into the arena of bits that lasts as long as the bottom level)
+        hit::MeshBake mb;
+        mb.records = records, mb.words = p.fallback_record_words, mb.uv = S.mesh_uv, mb.level = mesh_omm_level(), mb.prims = e.cap / 3;
+        mb.threshold = shape ? S.mesh_threshold : alpha_threshold, mb.shape = shape, mb.alpha = alpha;
+        e.alpha = hit::mesh_bake(cmd, md.key, mb, frame);
+        md.cards = (bool)e.alpha;
+        if (md.cards) S.st_cards++;
+    } else if (cards && S.omm_arena_used + obytes <= S.omm_arena_bytes) {
         // (the same records once more: each triangle's 64 states and its VkMicromapTriangleEXT)
         static const float threshold = getenv("RX_VK_RT_OMM_ALPHA") ? (float)atof(getenv("RX_VK_RT_OMM_ALPHA")) : 0.5f;
         OmmPush op{};
@@ -4158,10 +4168,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             static const int xfb_mask = env_int("RX_VK_RT_XFB_MASK", 0);
             if (xfb_mask && e.xfb) in.mask = (uint8_t)xfb_mask;
             in.instanceCustomIndex = e.material;
-            in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR |
+            in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
+                       (e.alpha ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
                        (e.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
             in.accelerationStructureReference = b.address;
             instances.push_back(in);
+            hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
             if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
             if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
             S.st_foliage++;
@@ -4182,7 +4194,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             k.omm.indexType = VK_INDEX_TYPE_UINT16, k.omm.indexBuffer.deviceAddress = S.leaf_index_address, k.omm.indexStride = 2;
             k.omm.usageCountsCount = 1, k.omm.pUsageCounts = &k.usage, k.omm.micromap = lc->second.mm;
         }
-        if (md.cards) {   // (its micromap: made for that many triangles once, built again each frame from this frame's states)
+        if (md.cards && !e.alpha) {   // (its micromap: made for that many triangles once, built again each frame from this frame's states)
             k.usage = {prims, mesh_omm_level(), VK_OPACITY_MICROMAP_FORMAT_2_STATE_EXT};
             VkMicromapBuildInfoEXT mb{VK_STRUCTURE_TYPE_MICROMAP_BUILD_INFO_EXT};
             mb.type = VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT, mb.flags = VK_BUILD_MICROMAP_PREFER_FAST_BUILD_BIT_EXT;
@@ -4266,10 +4278,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         static const int xfb_mask = env_int("RX_VK_RT_XFB_MASK", 0);
         if (xfb_mask && e.xfb) in.mask = (uint8_t)xfb_mask;
         in.instanceCustomIndex = e.material;
-        in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR |
+        in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
+                   (e.alpha ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
                    (e.ccw ? 0 : VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR);
         in.accelerationStructureReference = b.address;
         instances.push_back(in);
+        hit::place(static_cast<uint32_t>(instances.size() - 1), e.alpha);
         if (mesh_test_key && e.program == mesh_test_key) in.mask = (uint8_t)mesh_test_mask;
         if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
         S.st_foliage++;

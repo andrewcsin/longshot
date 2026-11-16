@@ -26,6 +26,8 @@
 #include "shaders/rt_refl_lookup_alpha_frag_spv.h"
 #include "shaders/rt_refl_lookup_alpha_views_frag_spv.h"
 #include "shaders/rt_scene_cut_comp_spv.h"
+#include "shaders/rt_scene_omm_comp_spv.h"
+#include "shaders/rt_scene_omm_shape_comp_spv.h"
 #include "shaders/rt_scene_debug_alpha_comp_spv.h"
 #include "shaders/rt_scene_debug_alpha_fetch_comp_spv.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
@@ -62,6 +64,17 @@ struct Entry {
     VkImageView view = VK_NULL_HANDLE;
     uint64_t guest[3]{}, bytes[3]{};   // (the memory it was made from: position stream, indices, coordinates)
 };
+/// shaders/rt_scene_omm.comp's push constants
+struct MeshPush {
+    uint64_t records, data, triangles;
+    uint32_t words, count, uv, header;
+    float threshold, lod;
+};
+static_assert(sizeof(MeshPush) == 48, "rt_scene_omm.comp's push constants");
+struct MeshSet {
+    Region region;
+    uint64_t used = 0;
+};
 struct Job {
     Push push;
     VkImageView view;
@@ -89,6 +102,10 @@ struct State {
     uint64_t tris_a_frame = 200000;
     rt_hit::Arena arena;
     std::unordered_map<uint64_t, Entry> entries;
+    std::unordered_map<uint64_t, MeshSet> meshes;   // (a mesh draw's bits, by the scene's key of its bottom level)
+    VkPipelineLayout mesh_layout = VK_NULL_HANDLE;
+    VkPipeline mesh_card = VK_NULL_HANDLE, mesh_shape = VK_NULL_HANDLE;
+    VkSampler mesh_sampler = VK_NULL_HANDLE;
     std::vector<Job> jobs;
     std::vector<rt_hit::Rec> records;
     std::vector<Dead> dead;
@@ -97,6 +114,7 @@ struct State {
     uint64_t st_baked = 0, st_tris = 0, st_placed = 0, st_frames = 0, st_waiting = 0, st_rewritten = 0, st_retextured = 0;
     bool rebake = true;   // (RX_VK_RT_ALPHA_REBAKE=0: the bits stand when the textures were made again; only memory written makes them again)
     bool told_full = false, told_texture = false;
+    uint64_t st_mesh = 0;   // (mesh draws' bits made since the last line)
 };
 State& st() {
     static State& s = *new State;   // (never destroyed: the process leaves with the device alive, as the scene part's)
@@ -155,7 +173,27 @@ bool make_pipeline(State& S) {
     ci.layout = S.layout;
     const VkResult r = vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &S.pipeline);
     vkDestroyShaderModule(dev.device, m, nullptr);
-    return r == VK_SUCCESS && S.pipeline;
+    if (r != VK_SUCCESS || !S.pipeline) return false;
+    // (the mesh draws' cards: rt_scene_omm.comp, and its outline-only build, in a layout of their own for their push constants)
+    const VkPushConstantRange mr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(MeshPush)};
+    pi.pPushConstantRanges = &mr;
+    VkSamplerCreateInfo ms{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    ms.magFilter = ms.minFilter = VK_FILTER_LINEAR, ms.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST, ms.maxLod = VK_LOD_CLAMP_NONE;
+    ms.addressModeU = ms.addressModeV = ms.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.mesh_layout) != VK_SUCCESS ||
+        vkCreateSampler(dev.device, &ms, nullptr, &S.mesh_sampler) != VK_SUCCESS)
+        return true;   // (the cut-outs' bits stand without the mesh draws')
+    ci.layout = S.mesh_layout;
+    for (const bool shape : {false, true}) {
+        mi.codeSize = shape ? sizeof RT_SCENE_OMM_SHAPE_COMP_SPV : sizeof RT_SCENE_OMM_COMP_SPV;
+        mi.pCode = shape ? RT_SCENE_OMM_SHAPE_COMP_SPV : RT_SCENE_OMM_COMP_SPV;
+        if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) continue;
+        ci.stage.module = m;
+        VkPipeline& out = shape ? S.mesh_shape : S.mesh_card;
+        if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &out) != VK_SUCCESS) out = VK_NULL_HANDLE;
+        vkDestroyShaderModule(dev.device, m, nullptr);
+    }
+    return true;
 }
 
 /// Everything that is made once (S.mu held), when the first top level of a run asks. False: no bits, the scene is as it was
@@ -208,6 +246,14 @@ void begin(uint64_t frame) {
     if (!S.ready) return;
     free_dead(S);
     if (frame % 64 == 0) {
+        for (auto it = S.meshes.begin(); it != S.meshes.end();) {
+            if (frame - it->second.used > kIdleFrames) {
+                if (it->second.region) S.dead.push_back({S.frame, it->second.region.offset, it->second.region.prims * rt_hit::words_of(it->second.region.level), VK_NULL_HANDLE, nullptr});
+                it = S.meshes.erase(it);
+            } else {
+                ++it;
+            }
+        }
         for (auto it = S.entries.begin(); it != S.entries.end();) {
             if (frame - it->second.used > kIdleFrames) {
                 let_go(S, it->second);
@@ -301,6 +347,45 @@ Region cut(const Source& s, uint64_t frame) {
     return e.region;
 }
 
+Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t frame) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (!make_once(S) || !b.prims || b.level < rt_hit::kMinLevel || b.level > rt_hit::kMaxLevel) return {};
+    VkPipeline pipeline = b.shape ? S.mesh_shape : S.mesh_card;
+    if (!pipeline || (!b.shape && !b.alpha) || static_cast<uint64_t>(b.prims) * 8 > kScratchBytes) return {};
+    MeshSet& m = S.meshes[key];
+    m.used = frame;
+    const uint32_t words = rt_hit::words_of(b.level);
+    if (m.region && (m.region.prims != b.prims || m.region.level != b.level)) {   // (sized for another count: another range)
+        S.dead.push_back({S.frame, m.region.offset, m.region.prims * words, VK_NULL_HANDLE, nullptr});
+        m.region = {};
+    }
+    if (!m.region) {
+        const uint32_t at = S.arena.alloc(b.prims * words);
+        if (at == rt_hit::Arena::kNone) {
+            if (!S.told_full) S.told_full = true, logf("vk: rt alpha: the arena is full (%u of %u words): these cards stay whole", S.arena.used(), S.arena.total());
+            return {};
+        }
+        m.region = {b.level, b.prims, at};
+    }
+    MeshPush mp{};
+    mp.records = b.records, mp.data = S.bits_address + static_cast<uint64_t>(m.region.offset) * 4, mp.triangles = S.scratch_address;
+    mp.words = b.words, mp.count = b.prims, mp.uv = b.uv, mp.header = 8 | b.level << 16, mp.threshold = b.threshold, mp.lod = b.lod;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    if (!b.shape) {
+        const VkDescriptorImageInfo ii{S.mesh_sampler, b.alpha, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstBinding = 0, w.descriptorCount = 1, w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w.pImageInfo = &ii;
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.mesh_layout, 0, 1, &w);
+    }
+    vkCmdPushConstants(cmd, S.mesh_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof mp, &mp);
+    vkCmdDispatch(cmd, (b.prims + 63) / 64, 1, 1);
+    full_barrier(cmd, "barrier (rt alpha: a mesh draw's bits written)");
+    descriptors_disturbed();
+    S.st_mesh++;
+    return m.region;
+}
+
 void place(uint32_t instance, const Region& r) {
     if (!r) return;
     State& S = st();
@@ -350,11 +435,11 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
     }
     S.st_frames++;
     if (S.st_frames % 600 == 0) {
-        logf("vk: rt alpha: %zu sets of bits (%u of %u KB), in the last %llu frames %llu baked (%llu triangles; %llu as memory was written, %llu as textures were made again), %llu instances with bits, %llu waiting",
+        logf("vk: rt alpha: %zu sets of bits (%u of %u KB), in the last %llu frames %llu baked (%llu triangles; %llu as memory was written, %llu as textures were made again), %llu instances with bits, %llu mesh draws' bits made, %llu waiting",
              S.entries.size(), S.arena.used() / 256, S.arena.total() / 256, static_cast<unsigned long long>(S.st_frames), static_cast<unsigned long long>(S.st_baked),
              static_cast<unsigned long long>(S.st_tris), static_cast<unsigned long long>(S.st_rewritten),
-             static_cast<unsigned long long>(S.st_retextured), static_cast<unsigned long long>(S.st_placed), static_cast<unsigned long long>(S.st_waiting));
-        S.st_baked = S.st_tris = S.st_placed = S.st_waiting = S.st_frames = S.st_rewritten = S.st_retextured = 0;
+             static_cast<unsigned long long>(S.st_retextured), static_cast<unsigned long long>(S.st_placed), static_cast<unsigned long long>(S.st_mesh), static_cast<unsigned long long>(S.st_waiting));
+        S.st_baked = S.st_tris = S.st_placed = S.st_waiting = S.st_frames = S.st_rewritten = S.st_retextured = S.st_mesh = 0;
     }
 }
 

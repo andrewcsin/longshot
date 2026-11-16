@@ -45,6 +45,21 @@ void place(uint32_t instance, const Region& r);
 /// The frame's bakes and the table of instances' records, recorded into cmd (outside a render pass), before the top level is built
 void flush(VkCommandBuffer cmd, uint32_t instances);
 
+/// A mesh-shader draw's cards (grass, ferns, leaves; vk_rt_scene.cpp capture_mesh): what rt_scene_omm.comp bakes from the draw's records
+struct MeshBake {
+    uint64_t records = 0;        // (the compute fallback's records buffer of this draw, as it is now)
+    uint32_t words = 0, uv = 0;  // (a record's words; the coordinates' first word in it)
+    uint32_t level = 3;          // (subdivision level)
+    uint32_t prims = 0;          // (triangles the bottom level is sized for: the bits are made for them all, the ones past the draw's count transparent)
+    float threshold = 0.5f, lod = 0.0f;
+    bool shape = false;          // (a leaf's outline from the coordinates alone, no texture)
+    VkImageView alpha = VK_NULL_HANDLE;   // (the card array's view, 2D_ARRAY)
+};
+/// The bits of a mesh draw's cards, made now (recorded into cmd, outside a render pass) into a range of the arena that lasts as long as the draw is
+/// seen: the bottom level of such a draw lives longer than the arena the capture is written to. key: the draw's, as the scene keeps its
+/// bottom level. Level 0: none (no room), the draw's cards stay whole
+Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t frame);
+
 /// The ALPHA builds of the shaders (shaders/rt_alpha_build.sh), by the device's position fetch and whether the reflections' debug pictures are
 /// asked for: the SPIR-V of rt_refl_lookup.frag to be linked into the game's lit modules, and its words' count
 const uint32_t* refl_lookup(bool views, bool fetch, size_t* words);

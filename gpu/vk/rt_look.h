@@ -39,10 +39,12 @@ inline constexpr float kAoTable[] = {0.0f, 0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f
 inline constexpr float kBounceTable[] = {0.0f, 0.25f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f};
 constexpr float kReachFactor = 1.259921f;   // (2^(1/3): three steps double the reach, x0.25 to x4 in the 6 steps either side of x1)
 
-/// The settings in menu order. The defaults are the owner's, chosen by eye (the lantern light: 2026-11-16 in the final picture), or #727's own values (the rest)
+/// The settings in menu order. The defaults are the owner's, chosen by eye on 2026-11-16 in the final picture with the deferred lantern light and its highlights, in the Market, Kakariko and Hyrule
+/// Field by night and day, and not measured: the Lantern light x0.328 (step 13, 1.25^-5; it replaced x0.21, chosen before the highlights and the normal maps were in the light) and the Window
+/// light x2.44 (step 14, 1.25^4); the rest are #727's own values, the owner having tried them and left them
 inline constexpr Setting kSettings[kCount] = {
-    {"Lantern light", "lantern_light", "RX_VK_RT_EMITTER_GAIN", 0, 36, 11, kGeometric, 1.25f, 18, nullptr, "x", "", "the emitter lights of kinds bulb, glass and pane: their colour"},
-    {"Window light", "window_light", "RX_VK_RT_LOOK_WINDOW", 0, 41, 10, kGeometric, 1.25f, 10, nullptr, "x", "", "the emitter lights of kind window: their colour (times the lantern light's) and their range"},
+    {"Lantern light", "lantern_light", "RX_VK_RT_EMITTER_GAIN", 0, 36, 13, kGeometric, 1.25f, 18, nullptr, "x", "", "the emitter lights of kinds bulb, glass and pane: their colour"},
+    {"Window light", "window_light", "RX_VK_RT_LOOK_WINDOW", 0, 41, 14, kGeometric, 1.25f, 10, nullptr, "x", "", "the emitter lights of kind window: their colour (times the lantern light's) and their range"},
     {"Light reach", "light_reach", "RX_VK_RT_LOOK_REACH", 0, 12, 6, kGeometric, kReachFactor, 6, nullptr, "x", "", "the range of every emitter light"},
     {"Light warmth", "light_warmth", "RX_VK_RT_LOOK_WARMTH", 0, 16, 8, kWarm, 0.0f, 8, nullptr, "", "", "the colour of every emitter light, its luminance kept"},
     {"Sun shadow softness", "sun_shadow_softness", "RX_VK_RT_SUN_SOFT", 0, 7, 3, kTable, 0.0f, 0, kSoftTable, "", " deg", "the mask part's SUN_SOFT: the sun's angular radius, the penumbra's width"},
@@ -119,7 +121,7 @@ inline void defaults(int* steps) {
     for (int i = 0; i < kCount; i++) steps[i] = kSettings[i].def;
 }
 
-/// The on-screen line and the log's: "Lantern light x0.21"
+/// The on-screen line and the log's: "Lantern light x0.328"
 inline void line(int id, int step, char* out, size_t n) { std::snprintf(out, n, "%s %s", kSettings[id].name, text(id, step)); }
 constexpr int64_t kNoticeNs = 2500000000LL;   // (how long the line stays after a key)
 

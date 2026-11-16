@@ -20,7 +20,7 @@ int main() {
     CHECK("the row is symmetric about the middle", rt::kGainSteps == 2 * rt::kGainMid);
     for (int s = 0; s < rt::kGainSteps; s++) CHECK("each step is 1.25 times the one below", std::fabs(rt::gain_of(s + 1) / rt::gain_of(s) - 1.25f) < 1e-4f);
     CHECK("a step outside the row is its nearest end", rt::gain_of(-5) == rt::gain_of(0) && rt::gain_of(1000) == rt::gain_of(rt::kGainSteps));
-    CHECK("the default step is x0.21, seven under the middle", rt::kGainDefaultStep == rt::kGainMid - 7 && !std::strcmp(rt::gain_text(rt::kGainDefaultStep), "x0.21"));
+    CHECK("the default step is x0.328, five under the middle", rt::kGainDefaultStep == rt::kGainMid - 5 && !std::strcmp(rt::gain_text(rt::kGainDefaultStep), "x0.328"));
     // the start: the nearest step by ratio
     CHECK("1 is the middle", rt::step_of(1.0f) == rt::kGainMid);
     for (int s = 0; s <= rt::kGainSteps; s++) CHECK("every step's gain finds its step", rt::step_of(rt::gain_of(s)) == s);

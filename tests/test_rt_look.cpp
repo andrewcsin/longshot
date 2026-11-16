@@ -50,14 +50,14 @@ int main() {
     }
     int steps[lk::kCount];
     lk::defaults(steps);
-    const int expected[lk::kCount] = {11, 10, 6, 8, 3, 2, 4, 4, 10};
+    const int expected[lk::kCount] = {13, 14, 6, 8, 3, 2, 4, 4, 10};
     for (int i = 0; i < lk::kCount; i++) CHECK("the defaults (vk_menu.h's literal list)", steps[i] == expected[i]);
 
     // the arithmetic of each
-    CHECK("lantern: x0.21 at the default (1.25^-7)", near(lk::value(lk::kLantern, steps[lk::kLantern]), 0.2097152f));
+    CHECK("lantern: x0.328 at the default (1.25^-5)", near(lk::value(lk::kLantern, steps[lk::kLantern]), 0.32768f));
     CHECK("lantern: the middle is exactly 1", lk::value(lk::kLantern, 18) == 1.0f);
     CHECK("lantern: the ends", near(lk::value(lk::kLantern, 0), 0.018f, 2e-2f) && near(lk::value(lk::kLantern, 36), 55.5f, 2e-2f));
-    CHECK("window: x1 at its default, the ends x0.1 and x1000", lk::value(lk::kWindow, steps[lk::kWindow]) == 1.0f && near(lk::value(lk::kWindow, 0), 0.107f, 2e-2f) &&
+    CHECK("window: x2.44 at its default (1.25^4), x1 at its step 10, the ends x0.1 and x1000", near(lk::value(lk::kWindow, steps[lk::kWindow]), 2.44140625f) && lk::value(lk::kWindow, 10) == 1.0f && near(lk::value(lk::kWindow, 0), 0.107f, 2e-2f) &&
           near(lk::value(lk::kWindow, 41), 1008.0f, 1e-2f));
     CHECK("window: a factor 1.25 a step", near(lk::value(lk::kWindow, 11) / lk::value(lk::kWindow, 10), 1.25f) && near(lk::value(lk::kWindow, 3) / lk::value(lk::kWindow, 2), 1.25f));
     CHECK("reach: x1 in the middle, x0.25 to x4 at the ends, three steps double", lk::value(lk::kReach, 6) == 1.0f && near(lk::value(lk::kReach, 0), 0.25f) && near(lk::value(lk::kReach, 12), 4.0f) &&
@@ -77,20 +77,20 @@ int main() {
     }
 
     // text
-    CHECK("text: lantern", !std::strcmp(lk::text(lk::kLantern, 11), "x0.21") && !std::strcmp(lk::text(lk::kLantern, 18), "x1") && !std::strcmp(lk::text(lk::kLantern, 16), "x0.64"));
+    CHECK("text: lantern", !std::strcmp(lk::text(lk::kLantern, 13), "x0.328") && !std::strcmp(lk::text(lk::kLantern, 18), "x1") && !std::strcmp(lk::text(lk::kLantern, 16), "x0.64"));
     CHECK("text: window and reach", !std::strcmp(lk::text(lk::kWindow, 10), "x1") && !std::strcmp(lk::text(lk::kReach, 12), "x4") && !std::strcmp(lk::text(lk::kReach, 0), "x0.25"));
     CHECK("text: warmth", !std::strcmp(lk::text(lk::kWarmth, 8), "Neutral") && !std::strcmp(lk::text(lk::kWarmth, 11), "Warm 3") && !std::strcmp(lk::text(lk::kWarmth, 6), "Cool 2"));
     CHECK("text: sun softness, smoothing, AO", !std::strcmp(lk::text(lk::kSunSoft, 3), "0.5 deg") && !std::strcmp(lk::text(lk::kSunSmooth, 2), "Normal") && !std::strcmp(lk::text(lk::kSunSmooth, 3), "Strong") &&
           !std::strcmp(lk::text(lk::kAo, 4), "x1"));
     char line[64];
-    lk::line(lk::kLantern, 11, line, sizeof line);
-    CHECK("the line on the screen and in the log: the name and the value", !std::strcmp(line, "Lantern light x0.21"));
+    lk::line(lk::kLantern, 13, line, sizeof line);
+    CHECK("the line on the screen and in the log: the name and the value", !std::strcmp(line, "Lantern light x0.328"));
     CHECK("the line stays 2.5 seconds", lk::kNoticeNs == 2500000000LL);
-    CHECK("the row's text function is the setting's", !std::strcmp(lk::row_text<lk::kLantern>(11), "x0.21") && !std::strcmp(lk::row_text<lk::kWarmth>(11), "Warm 3"));
+    CHECK("the row's text function is the setting's", !std::strcmp(lk::row_text<lk::kLantern>(13), "x0.328") && !std::strcmp(lk::row_text<lk::kWarmth>(11), "Warm 3"));
 
     // the switches: the nearest step
     int step = -1;
-    CHECK("env: lantern 0.2097 is the default step", lk::step_from_env(lk::kLantern, "0.2097", &step) && step == 11);
+    CHECK("env: lantern 0.328 is the default step", lk::step_from_env(lk::kLantern, "0.328", &step) && step == 13);
     CHECK("env: lantern 1 is the middle, 0 the first, nothing else a number", lk::step_from_env(lk::kLantern, "1", &step) && step == 18 && lk::step_from_env(lk::kLantern, "0", &step) && step == 0);
     CHECK("env: lantern 2 is the nearest by ratio", lk::step_from_env(lk::kLantern, "2", &step) && step == 21);
     CHECK("env: a bad, empty or missing one is none", !lk::step_from_env(lk::kLantern, "x", &step) && !lk::step_from_env(lk::kLantern, "", &step) && !lk::step_from_env(lk::kLantern, nullptr, &step) &&
@@ -113,7 +113,7 @@ int main() {
     int now[lk::kCount];
     lk::defaults(now);
     now[lk::kWindow] = lk::stepped(lk::kWindow, now[lk::kWindow], 1);
-    CHECK("a key changes the selected setting alone", now[lk::kWindow] == 11 && now[lk::kLantern] == 11 && now[lk::kReach] == 6);
+    CHECK("a key changes the selected setting alone", now[lk::kWindow] == 15 && now[lk::kLantern] == 13 && now[lk::kReach] == 6);
 
     // the change detector (the log): the first call is told, a same step is not
     CHECK("changed: the first call", lk::changed(lk::kReach, 6));
@@ -139,7 +139,7 @@ int main() {
     CHECK("GI: the row's when it is not at the default and nothing names it", lk::gi_strength(a, 1.0f, false) == 2.0f);
     CHECK("GI: the switch's or the control file's wins over the row", lk::gi_strength(a, 3.0f, true) == 3.0f);
     const lk::EmitterValues ev = lk::emitter_values(steps);
-    CHECK("emitter values at the defaults: the lantern x0.21 and nothing else", near(ev.lantern, 0.2097152f) && ev.window == 1.0f && ev.reach == 1.0f && ev.warmth == 0);
+    CHECK("emitter values at the defaults: the lantern x0.328, the window x2.44 and nothing else", near(ev.lantern, 0.32768f) && near(ev.window, 2.44140625f) && ev.reach == 1.0f && ev.warmth == 0);
 
     // the warmth curve: 6500 K at 0, 12 mired a step, kept inside 1700 to 25000 K
     CHECK("warmth: 6500 K at 0", near(lk::kelvin_of(0), 6500.0f));

@@ -56,7 +56,7 @@ struct Options {
                           // not saved: every start shows ray tracing
     int rt_view = 0;      // the Ray tracing: view row (rt_views.h): 0 the normal picture, else one picture (AO, Sun shadows, Lamps, GI, Reflections)
                           // alone. Applied at once, with the F7 key; not saved: every start is Off
-    int rt_look[9] = {11, 10, 6, 8, 3, 2, 4, 4, 10};   // the look settings' steps (rt_look.h kSettings: Lantern light, Window light, Light reach, Light warmth, Sun shadow softness, Sun shadow
+    int rt_look[9] = {13, 14, 6, 8, 3, 2, 4, 4, 10};   // the look settings' steps (rt_look.h kSettings: Lantern light, Window light, Light reach, Light warmth, Sun shadow softness, Sun shadow
                           // smoothing, Ambient occlusion strength, Bounce light strength, Highlights; the defaults are kSettings'). Applied at once, with F4 to F6; saved, each under its key
     int realtime = 1;     // game time follows the clock (host/nn_vi.c); 0: per frame (slower frames, slower game)
     int handheld = 0;     // the game's handheld profile: ~4 fps, softer; read once, at the start (host/nn_applet.c)

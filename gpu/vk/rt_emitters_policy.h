@@ -130,11 +130,11 @@ inline float glow_scale(float intensity, float power, float radius, float fallof
 /// What the switches ask for
 struct Tuning {
     bool on = false;
-    // RX_VK_RT_EMITTER_GAIN: the start of the Ray tracing: lantern light row; no light is made with it (apply_gain gives it). The default is 1.25^-7 = 0.8^7, the row's step 11
-    // (rt_emitter_gain.h kGainDefaultStep): chosen by the owner by eye on 2026-11-16 in the final picture (the lantern lights added through GI's term, the Market's door with four
-    // lanterns, by night); x0.262 and above looked overbright to him. It replaced x0.0859, chosen in the Lamps view on a white surface. Not a measured value: the game's own
-    // baked glow around the lanterns is under it
-    float gain = 0.2097152f;
+    // RX_VK_RT_EMITTER_GAIN: the start of the Ray tracing: lantern light row; no light is made with it (apply_gain gives it). The default is 1.25^-5 = 0.8^5, the row's step 13
+    // (rt_emitter_gain.h kGainDefaultStep): chosen by the owner by eye on 2026-11-16 in the final picture with the deferred lantern light and its highlights, in the Market, Kakariko and
+    // Hyrule Field by night and day. It replaced x0.21, chosen before the highlights and the normal maps were in the light (and that replaced x0.0859, chosen in the Lamps view on a white
+    // surface). Not a measured value: the game's own baked glow around the lanterns is under it
+    float gain = 0.32768f;
     float cutoff = 0.02f;       // RX_VK_RT_EMITTER_CUTOFF
     float range_max = 30.0f;    // RX_VK_RT_EMITTER_RANGE (metres)
     uint32_t keep = 0;          // RX_VK_RT_EMITTER_KEEP (frames; 0: for the area)

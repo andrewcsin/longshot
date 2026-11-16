@@ -46,7 +46,7 @@ def main():
         r = subprocess.run([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         need(not r.returncode and "ok" in r.stdout.split(), "test_rt_emitter_gain.cpp failed:\n" + r.stderr + r.stdout)
 
-    # 2. the lantern light is the first look setting (rt_look.h): its steps are these, its default is the owner's x0.21, its switch is the old one
+    # 2. the lantern light is the first look setting (rt_look.h): its steps are these, its default is the owner's x0.328, its switch is the old one
     policy = (VK / "rt_emitters_policy.h").read_text(encoding="utf-8")
     look = (VK / "rt_look.h").read_text(encoding="utf-8")
     gain = (VK / "rt_emitter_gain.h").read_text(encoding="utf-8")
@@ -55,8 +55,8 @@ def main():
     need(mid and default, "rt_emitter_gain.h: the middle step and the default")
     lantern = re.search(r'\{"Lantern light", "lantern_light", "RX_VK_RT_EMITTER_GAIN", 0, (\d+), (\d+), kGeometric, 1\.25f, (\d+),', look)
     need(lantern and int(lantern.group(1)) == 2 * int(mid.group(1)) and int(lantern.group(3)) == int(mid.group(1)) and
-         int(lantern.group(2)) == int(mid.group(1)) - int(default.group(1)), "the lantern light's steps, middle and default are the gain header's (x0.21)")
-    need("float gain = 0.2097152f;" in policy and "2026-11-16" in policy, "the switch's default is 1.25^-7, with where it comes from")
+         int(lantern.group(2)) == int(mid.group(1)) - int(default.group(1)), "the lantern light's steps, middle and default are the gain header's (x0.328)")
+    need("float gain = 0.32768f;" in policy and "2026-11-16" in policy, "the switch's default is 1.25^-5, with where it comes from")
     need("* t.gain" not in policy and "kMinColour *" not in policy, "no light is made with a gain: the lanterns' lights are made at 1 and the look settings are applied when they are given")
     for path in (ROOT / "gpu" / "vk" / "vk_replay.cpp", ROOT / "host" / "display.c"):
         text = path.read_text(encoding="utf-8", errors="replace")

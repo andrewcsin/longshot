@@ -5,11 +5,13 @@
    <mods> is the "mods" folder beside the executable, or HOS_MODS=<dir>. A mod may sit deeper, as emulators keep them
    (<mods>/contents/<title id>/<name>/romfs): any folder holding a romfs, exefs or cheats folder is a mod. Folders whose names
    start with '-' or '_' are left out (off).
-   (hookshot) The order and the switches: the Insert menu's Mods tab, kept in longshot_mods.txt in the game folder (one line a
-   mod, "on <name>" or "off <name>", in the list's order; lines "cheat <key> on|off" for the cheats). A mod the file does not
-   name goes after the named ones, by name, and is on: with no file the order is the folders' names. When two mods have the
-   same file, the one lower in the list wins (with no file: the one whose name sorts last, as before). A change in the menu
-   applies at the next start (what the game reads is indexed at the start).
+   (hookshot) The order and the switches: the Insert menu's Mods tab, kept in mods.json beside the player's settings file (in
+   the user folder, else in the game folder: state_file; mods_list.h has the file's shape: "mods", an entry a mod with its
+   id "local/<name>" and "enabled", in the list's order, and "cheats" for the cheats' switches). A mod the file does not name
+   goes after the named ones, by name, and is on: with no file the order is the folders' names. When two mods have the same
+   file, the one lower in the list wins (with no file: the one whose name sorts last, as before). A change in the menu
+   applies at the next start (what the game reads is indexed at the start). longshot_mods.txt in the game folder, the
+   file of builds before mods.json, is read once when there is no mods.json yet (read_state).
    Every mod file is indexed once at the start (no disk lookups per open); nn_fs.c asks hos_mods_romfs for each rom:
    path and lists a folder's mod-only entries with the game's own (hos_mods_dir_extras). HOS_FS_OVERLAY (nn_fs.c) is
    looked at after this, so a test overlay wins over mods.
@@ -25,6 +27,8 @@
    Dzerakh; the notice is in restbl.h). */
 #include "hos.h"
 #include "hos_paths.h"
+#include "mods_list.h"
+#include "options_path.h"
 #include "restbl.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -256,71 +260,218 @@ static void find_mods(const char *dir, const char *name, int depth) {
 }
 static int mod_cmp(const void *a, const void *b) { return _stricmp(((const Mod *)a)->name, ((const Mod *)b)->name); }
 
-/* ---- longshot_mods.txt: the order and the switches (and the cheats', cheats.c) */
+/* ---- mods.json: the order and the switches (and the cheats', cheats.c). mods_list.h reads and writes its text */
+static ModsList list;   /* the file as read: every entry, those of mods that are not there too, and what else it holds */
 typedef struct { char *key; int on; } CheatSwitch;
-static CheatSwitch *cheat_switches;
+static CheatSwitch *cheat_switches;   /* the cheats switched in this run (the others' switches are the list's) */
 static int ncheat_switches;
+static char old_state_path[MAX_PATH];   /* longshot_mods.txt in the game folder: the list of builds before mods.json */
+static char state_note[MAX_PATH];       /* modcache/mods_json.txt: where the list is, for the build (note_state_file) */
 
-static char *read_text(const char *path) {
+static char *read_bytes(const char *path, size_t *len) {   /* a file under 16 MB, a NUL after it; *len its length */
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
     const long n = ftell(f);
     fseek(f, 0, SEEK_SET);
     char *s = n >= 0 && n < (16 << 20) ? (char *)malloc((size_t)n + 1) : NULL;
-    if (s) s[fread(s, 1, (size_t)n, f)] = 0;
+    if (s) s[*len = fread(s, 1, (size_t)n, f)] = 0;
     fclose(f);
     return s;
 }
+static char *read_text(const char *path) {
+    size_t len;
+    return read_bytes(path, &len);
+}
 
-/* the list in the file's order (the named first, the rest by name, on), the switches as it says */
-static void read_state(void) {
-    qsort(mods, (size_t)nmods, sizeof *mods, mod_cmp);
-    char *text = read_text(state_path);
-    if (!text) return;
-    int placed = 0;
+/* Where mods.json is: beside the player's settings file (host/options_path.c chose it: HOS_OPTIONS_FILE's folder, else the
+   user folder --user names, the launcher's, the same for every build it starts), and in the game folder when the settings
+   are there (a game started by itself) or nowhere. One rule for both files: an update into a new folder keeps the list */
+static void state_file(const char *game_dir) {
+    const char *options = hos_options_file(), *sep = options[0] ? last_sep(options) : NULL;
+    const int n = sep ? snprintf(state_path, sizeof state_path, "%.*smods.json", (int)(sep + 1 - options), options) : -1;
+    if (n < 0 || n >= (int)sizeof state_path) snprintf(state_path, sizeof state_path, "%smods.json", game_dir);
+    snprintf(old_state_path, sizeof old_state_path, "%slongshot_mods.txt", game_dir);
+    snprintf(state_note, sizeof state_note, "%smodcache/mods_json.txt", game_dir);
+}
+
+/* A mod's id in mods.json: "local/" and its path under the mods folder, until mods have manifests. The game's file names
+   are UTF-8 (on Windows by the exe's manifest: nx2/win_manifest.py), which is what the file holds. 0 (out "") for a name
+   that is not (bytes of a Linux folder's name; a name outside ASCII on a Windows from before the manifest's code page):
+   that mod is never named in the file, so it is on and after the named ones */
+static int mod_id(const char *name, char *out, size_t cap) {
+    if (mods_list_utf8(name) && snprintf(out, cap, "local/%s", name) < (int)cap) return 1;
+    out[0] = 0;
+    return 0;
+}
+
+/* The build (nx2/exefs_patches.py list_file) is given the game folder only, so a list that is not there is named there:
+   modcache/mods_json.txt holds its path, and is taken away when the list is beside the game. A run with a settings file of
+   its own (HOS_OPTIONS_FILE: a test, a script) leaves the note as it is, as it leaves the player's settings */
+static void note_state_file(const char *game_dir) {
+    const char *own = getenv("HOS_OPTIONS_FILE");
+    if (own && own[0]) return;
+    char beside[MAX_PATH], path[MAX_PATH + 2];
+    snprintf(beside, sizeof beside, "%smods.json", game_dir);
+#ifdef _WIN32
+    const int there = !_stricmp(beside, state_path);
+#else
+    const int there = !strcmp(beside, state_path);
+#endif
+    if (there || !mods_list_utf8(state_path)) {   /* (the note is UTF-8, as the game's paths are) */
+        remove(state_note);
+        return;
+    }
+    snprintf(path, sizeof path, "%s\n", state_path);
+    char *now = read_text(state_note);
+    const int same = now && !strcmp(now, path);
+    free(now);
+    if (same) return;
+    CreateDirectoryA(cache_dir, NULL);
+    FILE *f = fopen(state_note, "wb");
+    if (!f || fputs(path, f) < 0) hos_log("mods: cannot write %s: a build of the game does not find %s", state_note, state_path);
+    if (f) fclose(f);
+}
+
+/* longshot_mods.txt as a list: one line a mod, "on <name>" or "off <name>", and "cheat <key> on|off" */
+static void read_old_state(char *text) {
     for (char *line = text; line && *line;) {
         char *end = strpbrk(line, "\r\n"), *next = end ? end + strspn(end, "\r\n") : NULL;
         if (end) *end = 0;
         const int on = !strncmp(line, "on ", 3), off = !strncmp(line, "off ", 4);
-        if (on || off) {
-            const char *name = line + (on ? 3 : 4);
-            for (int i = placed; i < nmods; i++)
-                if (!strcmp(mods[i].name, name)) {
-                    Mod m = mods[i];
-                    memmove(&mods[placed + 1], &mods[placed], sizeof *mods * (size_t)(i - placed));
-                    m.enabled = on;
-                    mods[placed++] = m;
-                    break;
-                }
-        } else if (!strncmp(line, "cheat ", 6)) {
-            char key[64], sw[8];
-            if (sscanf(line + 6, "%63s %7s", key, sw) == 2) {
-                cheat_switches = (CheatSwitch *)realloc(cheat_switches, sizeof *cheat_switches * (size_t)(ncheat_switches + 1));
-                cheat_switches[ncheat_switches++] = (CheatSwitch){_strdup(key), !strcmp(sw, "on")};
-            }
+        char id[MAX_PATH + 8], key[64], sw[8];
+        if ((on || off) && mod_id(line + (on ? 3 : 4), id, sizeof id)) {
+            ModsListMod *grown = (ModsListMod *)realloc(list.mods, sizeof *grown * (size_t)(list.nmods + 1));
+            if (grown) list.mods = grown, grown[list.nmods++] = (ModsListMod){_strdup(id), on, NULL, 0};
+        } else if (!strncmp(line, "cheat ", 6) && sscanf(line + 6, "%63s %7s", key, sw) == 2 && mods_list_utf8(key)) {
+            mods_list_cheat_set(&list, key, !strcmp(sw, "on"));
         }
         line = next;
     }
-    free(text);
 }
 
+static void write_state(void);
+
+/* the list in the file's order (the named first, the rest by name, on), the switches as it says */
+static void read_state(void) {
+    qsort(mods, (size_t)nmods, sizeof *mods, mod_cmp);
+    const int there = GetFileAttributesA(state_path) != INVALID_FILE_ATTRIBUTES;
+    size_t len = 0;
+    char *text = there ? read_bytes(state_path, &len) : NULL;
+    const char *why = "it cannot be read";
+    int old = 0;
+    if (text && mods_list_parse(&list, text, len, &why)) {
+        hos_log("mods: the list (the order and the switches) is %s", state_path);
+    } else if (there) {
+        /* (not a list: nothing of it is used, and it is not written over here. write_state keeps it aside first) */
+        hos_log("mods: %s is not a list of mods (%s): every mod is on, in the order of the folders' names, until the Mods tab "
+                "changes something, which keeps this file as mods.json.bad and writes a new one", state_path, why);
+    } else if ((text = read_text(old_state_path)) != NULL) {   /* (the list of a build before mods.json, once) */
+        read_old_state(text);
+        old = 1;
+    } else {
+        hos_log("mods: no list yet (%s): every mod is on, in the order of the folders' names", state_path);
+    }
+    free(text);
+    int placed = 0;
+    for (int e = 0; e < list.nmods; e++)
+        for (int i = placed; i < nmods; i++) {
+            char id[MAX_PATH + 8];
+            if (!mod_id(mods[i].name, id, sizeof id) || strcmp(id, list.mods[e].id)) continue;
+            Mod m = mods[i];
+            memmove(&mods[placed + 1], &mods[placed], sizeof *mods * (size_t)(i - placed));
+            m.enabled = list.mods[e].enabled;
+            mods[placed++] = m;
+            break;
+        }
+    for (int i = 0; i < nmods; i++) {
+        char id[MAX_PATH + 8];
+        if (!mod_id(mods[i].name, id, sizeof id))
+            hos_log("mods: %s: mods.json cannot name this folder (its name is not UTF-8 text), so the mod is on, after the named "
+                    "ones, at every start", mods[i].name);
+    }
+    if (old) {
+        write_state();
+        if (GetFileAttributesA(state_path) != INVALID_FILE_ATTRIBUTES)
+            hos_log("mods: the order and the switches of %s are in %s now, where they are kept from here on (the old file is "
+                    "left as it is and no longer read)", old_state_path, state_path);
+    }
+}
+
+/* mods.json written again: the file as it is now (the launcher may have written it since the start) with the mods there
+   in the list's order and with their switches. An entry of a mod that is not there stays in its place, with what else it
+   holds; an entry of a mod that is there goes with its mod; a mod the file did not name gets an entry. A file that is not a
+   list is kept aside as mods.json.bad first, never written over */
 static void write_state(void) {
     if (!state_path[0]) return;
-    char tmp[MAX_PATH];
-    snprintf(tmp, sizeof tmp, "%s.new", state_path);
-    FILE *f = fopen(tmp, "wb");
-    if (!f) {
-        hos_log("mods: cannot write %s", tmp);
+    char tmp[MAX_PATH + 8];
+    if (GetFileAttributesA(state_path) != INVALID_FILE_ATTRIBUTES) {
+        size_t len = 0;
+        char *text = read_bytes(state_path, &len);
+        const char *why = "it cannot be read";
+        ModsList now;
+        if (text && mods_list_parse(&now, text, len, &why)) {
+            mods_list_free(&list);
+            list = now;
+        } else {
+            snprintf(tmp, sizeof tmp, "%s.bad", state_path);
+            if (!MoveFileExA(state_path, tmp, MOVEFILE_REPLACE_EXISTING)) {
+                hos_log("mods: %s is not a list of mods (%s) and cannot be kept aside as %s: left as it is, the change is "
+                        "not saved", state_path, why, tmp);
+                free(text);
+                return;
+            }
+            hos_log("mods: %s was not a list of mods (%s): kept as %s, and a new list is written", state_path, why, tmp);
+        }
+        free(text);
+    }
+    const int old = list.nmods;
+    char (*ids)[MAX_PATH + 8] = malloc(sizeof *ids * (size_t)(nmods + 1));
+    int *entry = (int *)malloc(sizeof *entry * (size_t)(nmods + 1));   /* each mod's entry in the file, -1 none */
+    char *taken = (char *)calloc((size_t)old + 1, 1);
+    ModsListMod *out = (ModsListMod *)calloc((size_t)(old + nmods) + 1, sizeof *out);
+    if (!ids || !entry || !taken || !out) {
+        free(ids), free(entry), free(taken), free(out);
+        hos_log("mods: cannot write %s (out of memory)", state_path);
         return;
     }
-    fputs("# Longshot's mods: their order and switches, as the Mods tab sets them (Insert menu). One line a mod, top of the\n"
-          "# list first: \"on <folder>\" or \"off <folder>\". A mod lower in the list wins a file two mods have. Applies at the\n"
-          "# next start.\n", f);
-    for (int i = 0; i < nmods; i++) fprintf(f, "%s %s\n", mods[i].enabled ? "on" : "off", mods[i].name);
-    for (int i = 0; i < ncheat_switches; i++) fprintf(f, "cheat %s %s\n", cheat_switches[i].key, cheat_switches[i].on ? "on" : "off");
-    const int ok = fclose(f) == 0;
-    if (!ok || !MoveFileExA(tmp, state_path, MOVEFILE_REPLACE_EXISTING)) hos_log("mods: cannot write %s", state_path);
+    for (int i = 0; i < nmods; i++) {
+        entry[i] = -1;
+        if (!mod_id(mods[i].name, ids[i], sizeof ids[i])) continue;
+        for (int e = 0; e < old && entry[i] < 0; e++)
+            if (!taken[e] && !strcmp(list.mods[e].id, ids[i])) entry[i] = e, taken[e] = 1;
+    }
+    int n = 0, k = 0;
+    for (int e = 0; e <= old; e++) {   /* (the entries' places: a mod's is filled with the next mod of the list; the rest after) */
+        if (e < old && !taken[e]) {
+            out[n++] = list.mods[e];
+            continue;
+        }
+        for (; k < nmods; k++) {
+            if (!ids[k][0]) continue;   /* (a name the file cannot hold) */
+            out[n] = entry[k] >= 0 ? list.mods[entry[k]] : (ModsListMod){_strdup(ids[k]), 0, NULL, 0};
+            out[n++].enabled = mods[k].enabled;
+            if (e < old) {
+                k++;
+                break;
+            }
+        }
+    }
+    free(list.mods), free(ids), free(entry), free(taken);
+    list.mods = out, list.nmods = n;
+    for (int i = 0; i < ncheat_switches; i++) mods_list_cheat_set(&list, cheat_switches[i].key, cheat_switches[i].on);
+    size_t len = 0;
+    char *text = mods_list_write(&list, &len);
+    snprintf(tmp, sizeof tmp, "%s.new", state_path);
+    FILE *f = text ? fopen(tmp, "wb") : NULL;
+    if (!f) {
+        hos_log("mods: cannot write %s", tmp);
+        free(text);
+        return;
+    }
+    const int written = fwrite(text, 1, len, f) == len, closed = fclose(f) == 0;
+    free(text);
+    if (!written || !closed || !MoveFileExA(tmp, state_path, MOVEFILE_REPLACE_EXISTING)) hos_log("mods: cannot write %s", state_path);
 }
 
 /* the order and the switches as one number: what the menu compares with the start's */
@@ -563,7 +714,7 @@ void hos_mods_init(const char *image_path) {
     slash[1] = 0;
     if (getenv("HOS_MODS")) snprintf(root_dir, sizeof root_dir, "%s", getenv("HOS_MODS"));
     else snprintf(root_dir, sizeof root_dir, "%smods", game_dir);
-    snprintf(state_path, sizeof state_path, "%slongshot_mods.txt", game_dir);
+    state_file(game_dir);
     snprintf(cache_dir, sizeof cache_dir, "%smodcache/", game_dir);
     if (GetFileAttributesA(root_dir) == INVALID_FILE_ATTRIBUTES) return;
     find_mods(root_dir, "", 0);
@@ -572,6 +723,7 @@ void hos_mods_init(const char *image_path) {
         return;
     }
     read_state();
+    note_state_file(game_dir);
     find_sizes();
     for (int i = 0; i < nmods; i++) mods[i].start_enabled = mods[i].enabled;
     start_key = state_key();
@@ -727,8 +879,8 @@ int hos_mod_info(int i, const char **name, const char **detail, const char **not
     return 1;
 }
 
-/* the menu's change of mod i: op 0 off, 1 on, 2 up a place, 3 down a place; kept in longshot_mods.txt at once, applied at
-   the next start */
+/* the menu's change of mod i: op 0 off, 1 on, 2 up a place, 3 down a place; kept in mods.json at once, applied at the next
+   start */
 void hos_mod_edit(int i, int op) {
     if (i < 0 || i >= nmods) return;
     if (op == 0 || op == 1) {
@@ -769,7 +921,7 @@ void hos_mod_cheat_count(const char *name, int n) {
 int hos_mods_cheat_switch(const char *key, int otherwise) {
     for (int i = 0; i < ncheat_switches; i++)
         if (!strcmp(cheat_switches[i].key, key)) return cheat_switches[i].on;
-    return otherwise;
+    return mods_list_cheat(&list, key, otherwise);   /* (mods.json's "cheats") */
 }
 void hos_mods_cheat_set(const char *key, int on) {
     int i = 0;

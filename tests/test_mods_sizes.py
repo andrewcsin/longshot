@@ -8,7 +8,8 @@ RomFS with a synthetic RESTBL table and synthetic .zs files: no game data) and m
   entries fit each served file (in proportion to the game's own allowance); a mod's own table is merged in (its larger entry
   wins), a file a mod adds gets an estimate; the merged table is what the game's table's path serves;
 - the mods' counts (replaced, added, taken by a lower mod) and the Mods tab's lines;
-- longshot_mods.txt: the menu's moves and switches written at once, the next start's order and switches read from it (a
+- mods.json (tests/test_mods_list.py has the file's other rules, on Windows too): the menu's moves and switches written
+  at once, the next start's order and switches read from it (a
   mod switched off serves nothing), "changed since the start" is 0 when moved back;
 - ExeFS patch files against the build's exefs_patches.txt: built in, or waiting for the next build;
 - with no mods folder nothing is served and nothing is written.
@@ -16,6 +17,7 @@ RomFS with a synthetic RESTBL table and synthetic .zs files: no game data) and m
 python -I -B tests/test_mods_sizes.py [--cc gcc]
 """
 import argparse
+import json
 import os
 import struct
 import subprocess
@@ -117,7 +119,7 @@ int main(int argc, char **argv) {
         CHECK(hos_mods_changed() != 0);
         printf("PASS: two mods that grow the same file and a third that adds one: one merged table fits them all\n");
     } else {
-        /* (the next start, from longshot_mods.txt: 01-first off; 03-added before 02-second) */
+        /* (the next start, from mods.json: 01-first off; 03-added before 02-second) */
         CHECK(hos_mod_info(0, &name, &detail, &note, &on) && !strcmp(name, "01-first") && !on);
         CHECK(hos_mod_info(1, &name, &detail, &note, &on) && !strcmp(name, "03-added") && on);
         CHECK(hos_mod_info(2, &name, &detail, &note, &on) && !strcmp(name, "02-second") && on);
@@ -125,7 +127,7 @@ int main(int argc, char **argv) {
         CHECK(!hos_mods_romfs("Tex/B.bntx.zs", out, sizeof out));                               /* (01-first is off) */
         CHECK(hos_mods_romfs("Model/A.bfres.zs", out, sizeof out) && strstr(out, "02-second"));
         CHECK(entry_of(t, "Model/A.bfres") >= 5000 && entry_of(t, "Tex/B.bntx") == 600);
-        printf("PASS: the order and switches of longshot_mods.txt at the next start\n");
+        printf("PASS: the order and switches of mods.json at the next start\n");
     }
     return 0;
 }
@@ -178,8 +180,10 @@ def main():
 #define ZSTD_STATIC_LINKING_ONLY
 #include "zstd.h"
 #include "restbl.h"
+#include "mods_list.h"
 static DWORD last_error;
 static char game_root[1024];
+const char *hos_options_file(void) { return ""; }   /* (host/options_path.c: no settings file, so mods.json is the game folder's) */
 const char *hos_romfs_dir;
 static void hos_log(const char *f, ...) { if (getenv("MODS_TEST_LOG")) { va_list a; va_start(a, f); vfprintf(stderr, f, a); va_end(a); fputc(10, stderr); } }
 static int64_t hos_now_ns(void) { return 0; }
@@ -194,7 +198,8 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         exe = tmp / "fixture"
         subprocess.run([a.cc, "-std=gnu11", "-O1", "-I", str(ROOT / "host/posix"), "-I", str(ROOT / "host"), "-I", str(ZSTD),
                         "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0", "-Wno-unused-function",
-                        str(src), str(ROOT / "host/restbl.c")] + [str(ZSTD / f) for f in ZSTD_FILES] + ["-o", str(exe)],
+                        str(src), str(ROOT / "host/restbl.c"), str(ROOT / "host/mods_list.c")] + [str(ZSTD / f) for f in ZSTD_FILES] +
+                       ["-o", str(exe)],
                        check=True)
 
         def put(path, data):
@@ -229,10 +234,10 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
                 raise SystemExit("test_mods_sizes: %s failed (exit %d)" % (mode, r.returncode))
 
         run("first", game)
-        state = (game / "longshot_mods.txt").read_text(encoding="utf-8")
-        lines = [line for line in state.splitlines() if not line.startswith("#")]
-        if lines != ["off 01-first", "on 03-added", "on 02-second", "cheat cheat_0badf00d on"]:
-            raise SystemExit("test_mods_sizes: longshot_mods.txt is %r" % lines)
+        state = json.loads((game / "mods.json").read_text(encoding="utf-8"))
+        if state != {"mods": [{"id": "local/01-first", "enabled": False}, {"id": "local/03-added", "enabled": True},
+                              {"id": "local/02-second", "enabled": True}], "cheats": {"cheat_0badf00d": True}}:
+            raise SystemExit("test_mods_sizes: mods.json is %r" % state)
         run("next", game)
         bare = tmp / "bare"
         put(bare / "romfs" / TABLE, raw_frame(restbl({"Model/A.bfres": 1300})))

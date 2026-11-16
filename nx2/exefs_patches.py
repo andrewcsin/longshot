@@ -10,7 +10,7 @@ the Insert menu's Mods tab (host/mods.c reads exefs_patches.txt, which this writ
 
 The mods are those host/mods.c finds: <mods>/<name>/exefs/*.ips and *.pchtxt, <mods> the game folder's "mods" folder (or
 HOS_MODS), a mod any folder up to four deep holding romfs, exefs or cheats, folders starting with '-' or '_' left out, the
-order and switches of longshot_mods.txt (the Mods tab's), the rest after the named ones by name and on. Where two files
+order and switches of mods.json (the Mods tab's: list_file), the rest after the named ones by name and on. Where two files
 write the same byte the later one in the list wins. A file is for the game when its build id is main's: an IPS file's name,
 a pchtxt file's @nsobid line (trailing zeros may be left out). Offsets are as emulators read them: IPS offsets count the
 NSO header (0x100 bytes) before main's image; a pchtxt offset adds its `@flag offset_shift` first. A pchtxt patch line
@@ -21,7 +21,7 @@ function pointer it binds (the lift relocates main itself, from the tables as th
 dynamic linker fills with an explicit addend change nothing, as on the console (the relocation writes over them).
 A write into the padding after the code (a code cave) makes that padding code the lift translates.
 
-  python -I nx2/exefs_patches.py --exefs <dir> --game <game folder> [--out <json>] [--list <txt>]
+  python -I nx2/exefs_patches.py --exefs <dir> --game <game folder> [--user <folder>] [--out <json>] [--list <txt>]
 
 The parse of the three formats follows valentderah/totk-pc-recomp tools/exefs_patches.py (MIT):
 Copyright (c) 2026 Valiantsin Dzerakh
@@ -84,24 +84,132 @@ def find_mods(root):
     return out
 
 
-def ordered(mods, state_path):
-    """[(name, path, on)] in the list's order: those longshot_mods.txt names, in its order and with its switches, then the rest
-    by name, on (host/mods.c read_state)"""
-    mods = sorted(mods, key=lambda m: m[0].lower())
-    out, placed = [], set()
+# ---- mods.json: the mods' order and switches, read as host/mods.c reads it (host/mods_list.c has the file's rules)
+
+LIST_NAME = "mods.json"
+OLD_LIST_NAME = "longshot_mods.txt"   # (the list of builds before mods.json, in the game folder: read while there is no mods.json)
+LIST_NOTE = os.path.join("modcache", "mods_json.txt")   # (host/mods.c note_state_file: where the game last read its list)
+LIST_MAX = 16 << 20   # (host/mods.c read_bytes)
+LIST_DEPTH = 64       # (host/mods_list.h MODS_LIST_DEPTH)
+
+
+def list_file(game, user=None, environ=None):
+    """Where mods.json is, by the game's rule (host/mods.c state_file: beside the player's settings file, which
+    host/options_path.c chooses): the folder of $HOS_OPTIONS_FILE; else the user folder the game is started with (--user: the
+    launcher's, a relative one whole against the game folder); else, the build not being told one, where the game itself
+    last read the list (its note in the game folder, written when that is not the game folder); else the game folder"""
+    environ = os.environ if environ is None else environ
+    own = environ.get("HOS_OPTIONS_FILE")
+    if own:
+        return os.path.join(os.path.dirname(os.path.abspath(own)), LIST_NAME)
+    if user:
+        return os.path.join(os.path.abspath(os.path.join(game, user)), LIST_NAME)
     try:
-        lines = open(state_path, encoding="utf-8", errors="replace").read().splitlines()
-    except OSError:
-        lines = []
-    by_name = dict(mods)
-    for line in lines:
+        with open(os.path.join(game, LIST_NOTE), "rb") as f:
+            noted = f.read().decode("utf-8").splitlines()[0].strip()
+    except (OSError, ValueError, IndexError):
+        noted = ""
+    return noted if noted and os.path.isabs(noted) else os.path.join(game, LIST_NAME)
+
+
+class _Object(list):
+    """A JSON object as its (key, value) pairs in the file's order: a key that is there twice is seen"""
+
+
+def _no_constant(name):
+    raise ValueError("%s is not JSON" % name)
+
+
+def _strict(value, depth=1):
+    """What Python's json takes and host/mods_list.c does not: a NUL or half a surrogate pair in a string (from an escape),
+    arrays and objects more than LIST_DEPTH deep inside each other"""
+    if isinstance(value, str):
+        if any(c == "\0" or "\ud800" <= c <= "\udfff" for c in value):
+            raise ValueError("a NUL or half a surrogate pair in a string")
+    elif isinstance(value, list):
+        if depth > LIST_DEPTH:
+            raise ValueError("arrays and objects too deep inside each other")
+        for item in value:
+            for part in (item if isinstance(value, _Object) else (item,)):
+                _strict(part, depth + 1)
+
+
+def parse_list(raw):
+    """[(id, on)] of mods.json's bytes, in the list's order; ValueError saying why when it is not a list (host/mods_list.c
+    mods_list_parse: one JSON object in UTF-8, "mods" an array of objects with one "id", a string, and at most one "enabled",
+    true or false; "cheats" an object; each of the two at most once)"""
+    if len(raw) >= LIST_MAX:
+        raise ValueError("it is too large")
+    try:
+        top = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_Object, parse_constant=_no_constant,
+                         parse_int=lambda digits: 0, parse_float=lambda digits: 0.0)
+    except RecursionError:
+        raise ValueError("arrays and objects too deep inside each other") from None
+    _strict(top)
+    if not isinstance(top, _Object):
+        raise ValueError("it is not a JSON object")
+    keys = [k for k, _ in top]
+    if keys.count("mods") > 1 or keys.count("cheats") > 1:
+        raise ValueError('"mods" or "cheats" twice')
+    members = dict(top)
+    if "cheats" in members and not isinstance(members["cheats"], _Object):
+        raise ValueError('"cheats" is not an object')
+    mods = members.get("mods", [])
+    if type(mods) is not list:
+        raise ValueError('"mods" is not an array')
+    out = []
+    for entry in mods:
+        if not isinstance(entry, _Object):
+            raise ValueError('an entry of "mods" is not an object')
+        keys = [k for k, _ in entry]
+        fields = dict(entry)
+        if keys.count("id") != 1 or type(fields["id"]) is not str:
+            raise ValueError('an entry of "mods" without one "id" that is a string')
+        on = fields.get("enabled", True)
+        if keys.count("enabled") > 1 or (on is not True and on is not False):
+            raise ValueError('a mod\'s "enabled" is not true or false, once')
+        out.append((fields["id"], on))
+    return out
+
+
+def old_list(text):
+    """[(id, on)] of longshot_mods.txt's lines, "on <name>" and "off <name>" (host/mods.c read_old_state)"""
+    out = []
+    for line in text.splitlines():
         for word, on in (("on ", True), ("off ", False)):
             if line.startswith(word):
-                name = line[len(word):]
-                if name in by_name and name not in placed:
-                    out.append((name, by_name[name], on))
-                    placed.add(name)
-    out += [(n, p, True) for n, p in mods if n not in placed]
+                out.append(("local/" + line[len(word):], on))
+    return out
+
+
+def ordered(mods, state_path, old_path=None, log=None):
+    """[(name, path, on)] in the list's order: those mods.json (state_path) names, in its order and with its switches, then
+    the rest by name, on (host/mods.c read_state). A mod's id there is "local/" and its name. A file that is not a list
+    names nothing, as in the game (said through log); with no mods.json the list of a build before it (old_path,
+    longshot_mods.txt) is read. Nothing is written"""
+    mods = sorted(mods, key=lambda m: m[0].lower())
+    named = []
+    if os.path.exists(state_path):
+        try:
+            with open(state_path, "rb") as f:
+                named = parse_list(f.read())
+        except (OSError, ValueError) as e:
+            if log:
+                log("exefs: %s is not a list of mods (%s): every mod is on, in the order of the folders' names, as in the game"
+                    % (state_path, e))
+    elif old_path:
+        try:
+            with open(old_path, encoding="utf-8", errors="replace") as f:
+                named = old_list(f.read())
+        except OSError:
+            pass
+    out, placed = [], set()
+    by_id = {"local/" + name: (name, path) for name, path in mods}
+    for ident, on in named:
+        if ident in by_id and ident not in placed:
+            out.append(by_id[ident] + (on,))
+            placed.add(ident)
+    out += [(n, p, True) for n, p in mods if "local/" + n not in placed]
     return out
 
 
@@ -268,15 +376,20 @@ def classify_file(main, path, raw):
         return "unsupported", str(e), {}
 
 
-def collect(exefs, game, log=print):
-    """The patch files of the mods, each classified: [{mod, file, hash, kind, note, on, writes}] in the list's order"""
+def collect(exefs, game, log=print, user=None):
+    """The patch files of the mods, each classified: [{mod, file, hash, kind, note, on, writes}] in the list's order (user: the
+    user folder the game is started with, when the build is told: list_file)"""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import kit  # noqa: F401  (a64-kit on the path)
     import nso2  # noqa: F401  (DT_RELR)
     import nso
     root = mods_root(game)
-    mods = ordered(find_mods(root), os.path.join(game, "longshot_mods.txt"))
+    listed, old = list_file(game, user), os.path.join(game, OLD_LIST_NAME)
+    mods = ordered(find_mods(root), listed, old, log)
     files = [(name, path, on, f) for name, path, on in mods for f in patch_files(path)]
+    if files:   # (which list: the game's log names its own, "mods: the list ... is")
+        log("exefs: the mods' order and switches: %s" % (listed if os.path.exists(listed) else old if os.path.exists(old)
+                                                         else "no list (every mod on, by name)"))
     if not files:
         return []
     main = Main(nso.Nso(os.path.join(exefs, "main")))
@@ -334,11 +447,12 @@ def apply(modules, path=None, log=print):
 def main_cli():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--exefs", required=True)
-    p.add_argument("--game", required=True, help="the game folder (its mods folder and longshot_mods.txt)")
+    p.add_argument("--game", required=True, help="the game folder (its mods folder; mods.json when the game is started by itself)")
+    p.add_argument("--user", help="the user folder the game is started with (the launcher's --user): where mods.json is")
     p.add_argument("--out", help="the JSON the lift applies")
     p.add_argument("--list", help="exefs_patches.txt")
     a = p.parse_args()
-    files = collect(a.exefs, a.game)
+    files = collect(a.exefs, a.game, user=a.user)
     if a.out:
         with open(a.out, "w", encoding="utf-8") as o:
             json.dump(files, o)

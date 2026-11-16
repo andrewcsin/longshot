@@ -14,7 +14,10 @@ The hooks were defined but nothing in the lift called them. Checked here, with n
   mod 16, every overlap of a copy in both directions, memset's value as an int with high bits; memcmp and strcmp with the
   first difference at each place, bytes above 0x7f (an unsigned compare) and the result zero-extended in x0 as the SDK's
   w0 leaves it. After each call the window and the page marks are byte for byte the model's, and the marks are set after
-  the data is in place (host/hos_mem.c's hos_mark_written, cut out as it is).
+  the data is in place (host/hos_mem.c's hos_mark_written, cut out as it is). Copies and fills over LIBC_PIECE (kept below
+  the size where Windows' memmove stops caching what it writes) go in pieces with an interrupt poll between them, every
+  overlap of a piece boundary both ways; memset under 8 bytes and memcmp under 16 are declined (nothing written or
+  marked) and the spliced line tests the size before it calls.
 - The spliced line in a function shaped like the lifted ones: the host does the call and the function returns; with
   HOS_GUEST_LIBC=1 every hook declines (nothing written, nothing marked) and the function's own code runs. The first call
   logs which of the two it is, once.
@@ -24,6 +27,7 @@ python -I -B tests/test_libc_hooks.py [--cc gcc]
 import argparse
 import ast
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -40,7 +44,7 @@ import a64_lift  # noqa: E402
 import entry_hooks  # noqa: E402
 
 ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
-SIX = ["memcmp", "memcpy", "memmove", "memset", "strcmp", "strlen"]
+HOOKS = {"memcpy": 0, "memmove": 0, "memset": 8, "memcmp": 16, "strlen": 0, "strcmp": 0}   # (with their size gates)
 CC = "gcc"
 
 # ---- the splice ------------------------------------------------------------------------------------------------------
@@ -111,7 +115,21 @@ class Splice(unittest.TestCase):
         self.lifter.discover()
 
     def test_the_hooks_host_defines(self):
-        self.assertEqual(entry_hooks.hooked_symbols(), SIX)
+        self.assertEqual(entry_hooks.hooks(), HOOKS)
+        self.assertEqual(entry_hooks.hooked_symbols(), ["memcmp>=16", "memcpy", "memmove", "memset>=8", "strcmp", "strlen"])
+
+    def test_a_gated_line(self):
+        """memset under 8 bytes stays in the lifted code: the size is tested in the line, before any call"""
+        text = entry_hooks.line("memset", 8)
+        self.assertIn("if (c->x[2] >= 8ULL && entry_sym_memset(c)) return;", text)
+        self.assertNotIn("c->x[2]", entry_hooks.line("memcpy"))
+
+    def test_pieces_below_the_non_temporal_size(self):
+        """Windows' memmove stores past the cache from about 1.75 MB (measured): a copy goes in pieces well below it"""
+        src = (ROOT / "host" / "nn_libc.c").read_text(encoding="utf-8")
+        m = re.search(r"#define LIBC_PIECE \((\d+)u << (\d+)\)", src)
+        self.assertIsNotNone(m, "host/nn_libc.c: no LIBC_PIECE")
+        self.assertLessEqual(int(m.group(1)) << int(m.group(2)), 1 << 20)
 
     def test_found_in_the_sdk_only(self):
         self.assertEqual(self.found, {"memcpy": F_MEMCPY, "strcmp": F_STRCMP})
@@ -174,7 +192,7 @@ HOS_H = r'''
 #include <stddef.h>
 #define A64_NOESC
 typedef struct { uint64_t x[32]; } Ctx;
-#define WINDOW 0x40000ull          /* (a 256 KB guest window) */
+#define WINDOW 0x400000ull         /* (a 4 MB guest window) */
 extern uint8_t *A64_MEM;
 #define A64_PTR(a) (A64_MEM + (uint64_t)(a))
 #define A64_DIRTY_PAGES (WINDOW >> 12)
@@ -185,7 +203,13 @@ extern uint8_t *A64_MEM;
 #define RET(v) (c->x[0] = (uint64_t)(v))
 #define GP(a) ((void *)A64_PTR(a))
 #define ENTRY_HOOK_SYM(sym) int entry_sym_##sym(Ctx *c)
+#define ENTRY_HOOK_SYM_FROM(sym, min) int entry_sym_##sym(Ctx *c)
+extern long polls;
+#define A64_POLL(c) ((void)(c), polls++)
 void hos_log(const char *fmt, ...);
+typedef struct HleCount { const char *name; long calls; } HleCount;   /* (host/hos.h's, HOS_HLE_STATS) */
+static int hos_hle_stats = 1;
+static inline void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c) { h->calls++; fn(c); }
 void written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) written((p), (n))
 static inline void *hos_guest_range(uint64_t a, uint64_t n) { return a < WINDOW && n <= WINDOW - a ? GP(a) : (void *)0; }
@@ -199,6 +223,7 @@ FIXTURE = r'''
 #include "hos.h"
 uint8_t *A64_MEM;
 uint8_t a64_dirty[A64_DIRTY_PAGES];
+long polls;
 @MARK_WRITTEN@
 #include "nn_libc.c"
 
@@ -252,9 +277,11 @@ static long cases;
 
 /* One call: the hook on the window as it is, against the model on a copy of it. The window, its marks and x0 must match.
    (The bytes compared are the destination's with 64 around it; every 512th call, the whole window) */
+static int gated(int f, uint64_t n) { return (f == MEMSET && n < @MEMSET_MIN@) || (f == MEMCMP && n < @MEMCMP_MIN@); }
+static long gated_calls;
 static void one(int f, uint64_t a0, uint64_t a1, uint64_t a2) {
     uint64_t lo = 0, hi = 0;
-    if (cases % 512 == 0) hi = WINDOW;
+    if (cases % 8192 == 0) hi = WINDOW;
     else if (f <= MEMSET) lo = a0 < 64 ? 0 : a0 - 64, hi = a0 + a2 + 64 > WINDOW ? WINDOW : a0 + a2 + 64;
     memcpy(before + lo, A64_MEM + lo, hi - lo);
     memset(a64_dirty, 0, sizeof a64_dirty);
@@ -273,10 +300,24 @@ static void one(int f, uint64_t a0, uint64_t a1, uint64_t a2) {
     Ctx c;
     for (int i = 0; i < 32; i++) c.x[i] = 0x5a5a5a5a00000000ull | (uint64_t)i;
     c.x[0] = a0, c.x[1] = a1, c.x[2] = a2;
+    if (gated(f, a2)) {   /* (under its size gate: declined, the SDK's own code runs; nothing written or marked) */
+        if (HOOK[f](&c) != 0) FAIL("%s(%#llx, %#llx, %#llx): taken under its gate", NAME[f], (unsigned long long)a0, (unsigned long long)a1,
+                                   (unsigned long long)a2);
+        if (c.x[0] != a0 || c.x[1] != a1 || c.x[2] != a2) FAIL("%s: declined, but changed the arguments", NAME[f]);
+        if (memcmp(A64_MEM + lo, before + lo, hi - lo)) FAIL("%s: declined, but wrote", NAME[f]);
+        for (uint64_t p = 0; p < A64_DIRTY_PAGES; p++)
+            if (a64_dirty[p]) FAIL("%s: declined, but marked", NAME[f]);
+        gated_calls++, cases++;
+        return;
+    }
     want = after_model;
-    const long early0 = early;
+    const long early0 = early, polls0 = polls;
     if (HOOK[f](&c) != 1) FAIL("%s(%#llx, %#llx, %#llx) declined", NAME[f], (unsigned long long)a0, (unsigned long long)a1, (unsigned long long)a2);
     want = 0;
+    /* (a copy or a fill over LIBC_PIECE goes in pieces, with the lifted loop's interrupt poll between them) */
+    const long want_polls = f <= MEMSET && a2 > LIBC_PIECE ? (long)((a2 + LIBC_PIECE - 1) / LIBC_PIECE) - 1 : 0;
+    if (polls - polls0 != want_polls) FAIL("%s(%#llx, %#llx, %#llx): %ld polls, %ld expected", NAME[f], (unsigned long long)a0,
+                                           (unsigned long long)a1, (unsigned long long)a2, polls - polls0, want_polls);
     if (c.x[0] != r) FAIL("%s(%#llx, %#llx, %#llx): x0 %#llx, the SDK's %#llx", NAME[f], (unsigned long long)a0, (unsigned long long)a1,
                           (unsigned long long)a2, (unsigned long long)c.x[0], (unsigned long long)r);
     for (int i = 1; i < 32; i++)
@@ -319,6 +360,22 @@ static void copies(void) {
                 one(f, 0x20000 + 3 + d, 0x20000, BIG[k]);
                 one(f, 0x8000 + 5, 0x30000 + 11, BIG[k]);
             }
+    }
+}
+
+/* over LIBC_PIECE: in pieces, every overlap of a piece boundary, both ways */
+static void pieces(void) {
+    const uint64_t P = LIBC_PIECE, s = 0x100000 + 3;
+    const uint64_t sizes[] = {P - 1, P, P + 1, 2 * P + 5, 3 * P - 1};
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        const uint64_t n = sizes[i];
+        const int64_t d[] = {0, 1, -1, 8, -8, 4096, -4096, (int64_t)P - 1, -(int64_t)P + 1, (int64_t)P, -(int64_t)P, (int64_t)P + 1,
+                             -(int64_t)P - 1, (int64_t)n - 1, -(int64_t)n + 1, (int64_t)n, -(int64_t)n, (int64_t)n + 77};
+        for (int f = MEMCPY; f <= MEMMOVE; f++)
+            for (size_t k = 0; k < sizeof d / sizeof d[0]; k++) one(f, s + d[k], s, n);
+        one(MEMSET, s + 5, 0xa5, n);
+        cases = (cases + 8191) / 8192 * 8192;   /* (the next call compares the whole window) */
+        one(MEMSET, 0x200001, 0x3c, n);
     }
 }
 
@@ -436,12 +493,22 @@ int main(int argc, char **argv) {
     for (uint64_t p = 0; p < A64_DIRTY_PAGES; p++)
         if (a64_dirty[p]) FAIL("a call past the window marked page %#llx", (unsigned long long)p);
     copies();
+    pieces();
     sets();
     compares();
     strings();
     if (logs != 1) FAIL("logged %d times", logs);
-    printf("PASS: %ld calls: the window, x0 and the page marks are the SDK's lifted functions' (marks after the data, %ld marked "
-           "writes); past the window the game's own; logged once\n", cases, writes);
+    if (polls == 0 || gated_calls == 0) FAIL("no pieces, or no call under a gate");
+    /* the gated line: memset under its gate runs the lifted body, from it the host's */
+    Ctx g = {{0}};
+    g.x[0] = 0x300, g.x[1] = 0x11, g.x[2] = @MEMSET_MIN@ - 1;
+    f_memset_shaped(&g);
+    if (g.x[0] != 0xdeadbeef) FAIL("the gated memset line called the host under its gate");
+    g.x[0] = 0x300, g.x[1] = 0x11, g.x[2] = @MEMSET_MIN@;
+    f_memset_shaped(&g);
+    if (g.x[0] != 0x300 || A64_MEM[0x300 + @MEMSET_MIN@ - 1] != 0x11) FAIL("the gated memset line did not call the host at its gate");
+    printf("PASS: %ld calls (%ld under a size gate, %ld interrupt polls between pieces): the window, x0 and the page marks are the SDK's lifted functions' (marks after the data, %ld marked "
+           "writes); past the window the game's own; logged once\n", cases, gated_calls, polls, writes);
     return 0;
 }
 '''
@@ -449,6 +516,10 @@ int main(int argc, char **argv) {
 SPLICED = r'''void f_memcpy_shaped(Ctx *__restrict A64_NOESC c) {
 @LINE@
     c->x[0] = 0xdeadbeef;   /* (stands for the lifted body) */
+}
+void f_memset_shaped(Ctx *__restrict A64_NOESC c) {
+@LINE_MEMSET@
+    c->x[0] = 0xdeadbeef;
 }'''
 
 
@@ -458,8 +529,11 @@ def run_fixture(cc):
     with tempfile.TemporaryDirectory(prefix="libc-hooks-") as tmp:
         tmp = Path(tmp)
         (tmp / "hos.h").write_text(HOS_H.replace("@MARK@", mark_macro()), encoding="utf-8")
-        spliced = SPLICED.replace("@LINE@", entry_hooks.line("memcpy"))
-        (tmp / "fixture.c").write_text(FIXTURE.replace("@MARK_WRITTEN@", mark).replace("@SPLICED@", spliced), encoding="utf-8")
+        gates = entry_hooks.hooks()
+        spliced = SPLICED.replace("@LINE@", entry_hooks.line("memcpy")).replace("@LINE_MEMSET@", entry_hooks.line("memset", gates["memset"]))
+        fixture = FIXTURE.replace("@MARK_WRITTEN@", mark).replace("@SPLICED@", spliced)
+        fixture = fixture.replace("@MEMSET_MIN@", str(gates["memset"])).replace("@MEMCMP_MIN@", str(gates["memcmp"]))
+        (tmp / "fixture.c").write_text(fixture, encoding="utf-8")
         # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
         (tmp / "nn_libc.c").write_text((ROOT / "host" / "nn_libc.c").read_text(encoding="utf-8"), encoding="utf-8")
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")

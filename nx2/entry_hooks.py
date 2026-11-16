@@ -1,6 +1,9 @@
 """Host code at the entry of a lifted SDK function, with the function itself kept: host/*.c's ENTRY_HOOK_SYM(sym) hooks
 (host/hos.h), spliced in by the standalone lift (nx2/lift.py).
 
+ENTRY_HOOK_SYM_FROM(sym, min) is the same hook called only when x2, the size argument, is min or more; the spliced line
+tests it, so a smaller call stays in the lifted code at the cost of one compare.
+
 An HLE(sym) function replaces the SDK's definition of sym: its address becomes a tail call to the host and the guest code
 there is not lifted. An ENTRY_HOOK_SYM(sym) hook runs first and may decline: `int entry_sym_<sym>(Ctx *c)` returns 1 when
 it did the call (the function returns at once, x0 is the result) and 0 to run the lifted function as usual. host/nn_libc.c's
@@ -28,25 +31,34 @@ import a64_lift
 HOST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "host")
 # (the module whose definitions are hooked: the SDK's. A game module defining a symbol of the same name keeps its own)
 MODULE = "sdk"
-HOOK_RE = re.compile(r"^ENTRY_HOOK_SYM\((\w+)\)", re.M)
+# ENTRY_HOOK_SYM(sym), or ENTRY_HOOK_SYM_FROM(sym, min): called only when x2 (the size) is min or more, tested in the line
+HOOK_RE = re.compile(r"^ENTRY_HOOK_SYM(?:\((\w+)\)|_FROM\((\w+),\s*(\d+)\))", re.M)
 
 _installed = False
 
 
-def hooked_symbols(host=HOST):
-    """The symbols host/*.c defines ENTRY_HOOK_SYM hooks for, sorted"""
-    names = set()
+def hooks(host=HOST):
+    """{symbol: the smallest size (x2) the hook is called for, 0 for any} of the hooks host/*.c defines"""
+    out = {}
     for f in sorted(os.listdir(host)):
         if f.endswith(".c"):
             with open(os.path.join(host, f), encoding="utf-8", errors="replace") as fh:
-                names |= set(HOOK_RE.findall(fh.read()))
-    return sorted(names)
+                for plain, sym, least in HOOK_RE.findall(fh.read()):
+                    out[plain or sym] = int(least) if sym else 0
+    return out
 
 
-def line(sym):
-    """The C a hooked function starts with"""
-    return ("    { extern int entry_sym_%s(Ctx *A64_NOESC); if (entry_sym_%s(c)) return; }   "
-            "/* (nx2/entry_hooks.py: host's %s first) */" % (sym, sym, sym))
+def hooked_symbols(host=HOST):
+    """The symbols host/*.c defines ENTRY_HOOK_SYM hooks for, sorted, each with its size gate (memset>=8)"""
+    return sorted(s if not n else "%s>=%d" % (s, n) for s, n in hooks(host).items())
+
+
+def line(sym, least=0):
+    """The C a hooked function starts with. With a size gate the call is made only from it on (x2 >= least): the smaller
+    calls go on into the lifted function at the cost of one compare"""
+    gate = "c->x[2] >= %dULL && " % least if least else ""
+    return ("    { extern int entry_sym_%s(Ctx *A64_NOESC); if (%sentry_sym_%s(c)) return; }   "
+            "/* (nx2/entry_hooks.py: host's %s first) */" % (sym, gate, sym, sym))
 
 
 def add(lifter, img, host=HOST):
@@ -57,7 +69,7 @@ def add(lifter, img, host=HOST):
     if table is None:
         table = lifter.entry_hooks = {}
     found, notes = {}, []
-    for sym in hooked_symbols(host):
+    for sym, least in sorted(hooks(host).items()):
         hit = img.exports.get(sym)
         if not hit:
             notes.append("%s: no module defines it" % sym)
@@ -71,7 +83,7 @@ def add(lifter, img, host=HOST):
         elif addr not in lifter.entries:
             notes.append("%s: %#x is no entry of the lift" % (sym, addr))
         else:
-            table[addr] = line(sym)
+            table[addr] = line(sym, least)
             lifter.no_local.add(addr)
             found[sym] = addr
     print("entry hooks: %d of %d (%s)%s" % (

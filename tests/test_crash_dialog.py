@@ -428,6 +428,11 @@ def source_checks():
     post_fn = post_fn[:post_fn.index("\n}\n")]
     assert '"=https"' in post_fn and "--location" not in post_fn and "s->reports}" in post_fn, \
         "the report goes over https to the stamp's address, no redirect followed"
+    assert 'args[] = {"--disable", ' in post_fn, "curl's --disable first: no .curlrc of the player's changes where it goes"
+    spawn_fn = dialog[dialog.index("static int spawn_exe(const char *exe_path, const char *const *args, int n, int wait_ms, int *code) {"):]
+    spawn_fn = spawn_fn[:spawn_fn.index("\n}\n")]
+    assert "char **env = exe_path ? system_env() : NULL;" in spawn_fn and "env ? env : environ" in spawn_fn, \
+        "Linux: curl gets the environment without the game's LD_LIBRARY_PATH and LD_PRELOAD, as busctl does"
     send_fn = dialog[dialog.index("static int send_report(const Shown *s) {"):]
     send_fn = send_fn[:send_fn.index("\n}\n")]
     assert send_fn.index("if (hit != 0) break;") < send_fn.index("post_report("), "posted only once Send is pressed"

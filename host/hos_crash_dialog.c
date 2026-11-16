@@ -1344,8 +1344,9 @@ static int post_report(const Shown *s, const char *payload, char **body) {
         return 0;
     remove_utf8(headers), remove_utf8(answer);
     snprintf(data, sizeof data, "@%s", payload);
-    /* (no redirect followed: the report goes to the address in the stamp and nowhere else; at most 30 s) */
-    const char *const args[] = {"--silent", "--show-error", "--max-time", "25", "--connect-timeout", "10", "--proto", "=https",
+    /* (no redirect followed: the report goes to the address in the stamp and nowhere else; at most 30 s. --disable first, so
+       no .curlrc / _curlrc of the player's adds a redirect, a proxy, --insecure or an --output of its own) */
+    const char *const args[] = {"--disable", "--silent", "--show-error", "--max-time", "25", "--connect-timeout", "10", "--proto", "=https",
                                 "--header", "Content-Type: application/json", "--user-agent", "longshot-crash-report",
                                 "--data-binary", data, "--dump-header", headers, "--output", answer, s->reports};
     const int ran = spawn_exe(curl, args, (int)(sizeof args / sizeof args[0]), 30000, NULL);
@@ -1513,6 +1514,21 @@ static long oom_kills(const char *events) {
     free(text);
     return n;
 }
+#ifndef _WIN32
+/* (Linux) The environment for a program of the system's (busctl, curl): the helper's, without the game's library paths and
+   preloads (LD_LIBRARY_PATH, LD_PRELOAD: the game's own folders, an overlay's), so it loads its own libraries. Malloc'd
+   (the strings are environ's), NULL when there is no memory */
+static char **system_env(void) {
+    size_t n = 0, k = 0;
+    while (environ && environ[n]) n++;
+    char **env = (char **)malloc((n + 1) * sizeof *env);
+    if (!env) return NULL;
+    for (size_t i = 0; i < n; i++)
+        if (strncmp(environ[i], "LD_LIBRARY_PATH=", 16) && strncmp(environ[i], "LD_PRELOAD=", 11)) env[k++] = environ[i];
+    env[k] = NULL;
+    return env;
+}
+#endif
 /* (Linux) This helper out of the game's systemd scope, into a scope of its own (longshot-crash-<pid>.scope, through the
    user manager's StartTransientUnit, as busctl asks it): the OOM killer ends the game, then systemd stops the scope the
    game was in (DefaultOOMPolicy=stop) and everything in it, which must not be this helper. Where it can't (no systemd, or
@@ -1525,11 +1541,8 @@ static void own_scope(void) {
     char *const argv[] = {"busctl", "--user", "--quiet", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                           "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail", "2",
                           "PIDs", "au", "1", pid, "CollectMode", "s", "inactive-or-failed", "0", NULL};
-    char *env[256];
-    int k = 0;
-    for (char **e = environ; *e && k < 255; e++)
-        if (strncmp(*e, "LD_LIBRARY_PATH=", 16) && strncmp(*e, "LD_PRELOAD=", 11)) env[k++] = *e;
-    env[k] = NULL;
+    char **env = system_env();
+    if (!env) return;
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
@@ -1538,6 +1551,7 @@ static void own_scope(void) {
     pid_t child;
     const int ok = posix_spawnp(&child, "busctl", &fa, NULL, argv, env) == 0;
     posix_spawn_file_actions_destroy(&fa);
+    free(env);
     if (!ok) return;
     for (int waited = 0;; waited += 20) {
         int status;
@@ -1758,9 +1772,13 @@ static int spawn_exe(const char *exe_path, const char *const *args, int n, int w
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
     posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    /* (a program of the system's, curl, without the game's library paths: system_env; this executable with them) */
+    char **env = exe_path ? system_env() : NULL;
+    if (exe_path && !env) return posix_spawn_file_actions_destroy(&fa), 0;
     pid_t pid;
-    const int ok = posix_spawn(&pid, exe_path ? exe_path : "/proc/self/exe", &fa, NULL, argv, environ) == 0;
+    const int ok = posix_spawn(&pid, exe_path ? exe_path : "/proc/self/exe", &fa, NULL, argv, env ? env : environ) == 0;
     posix_spawn_file_actions_destroy(&fa);
+    free(env);
     if (!ok) return 0;
     for (int waited = 0; wait_ms; waited += 50) {
         int status;

@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 35
+#define MKWVK_API_VERSION 36
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
@@ -412,6 +412,11 @@ typedef struct MkwVkRenderer {
        game thread's virtual core for it); 0, call nvn_invalidate (with the core given up, as before). Never waits: no lock
        but a short one of its own (RX_VK_WB_MAX_KB's table), any thread */
     int (*nvn_invalidate_quick)(uint64_t gpu, uint64_t size);
+    /* (version 36, longshot) the control bridge's overlay panel (docs/control.md, overlay; gpu/vk/overlay_text.h): a short
+       multi-line text drawn over the picture beside the FPS counter, "" to clear it. Called from the bridge's thread with the text
+       already cleaned (UTF-8, at most OVERLAY_TEXT_MAX bytes; the renderer cleans it again, it draws what it is given). Shown
+       whatever the FPS counter's level, not while the Insert menu is open. 1 taken, 0 not */
+    int (*overlay_text)(const char *text);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

@@ -9,7 +9,7 @@ the `busy` sent to a client over the limit).
 
 | Tool | What it is |
 |---|---|
-| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings), `host/hos_main.c` (start, map, teleport, age), `host/oot_state_tap.c` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_relaunch.c` (relaunch) and `host/rx_backend.c` (renderer) |
+| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings; the overlay panel's text and drawing, under a lock of its own), `host/hos_main.c` (start, map, teleport, age), `host/oot_state_tap.c` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_relaunch.c` (relaunch) and `host/rx_backend.c` (renderer) |
 | [`scripts/longshot_ctl.py`](../../../scripts/longshot_ctl.py) | The command line: starts a game with the bridge on, sends commands, manages run folders |
 | [`scripts/longshot_bridge.py`](../../../scripts/longshot_bridge.py) | The client library the command line, the tours and the tests import: the connection, run folders and their supervisor. Standard library only |
 | [`scripts/memtour.py`](../../../scripts/memtour.py) | A memory tour built on the client (Linux): loads a save, teleports through areas and samples RAM, swap and the renderer's `vk: budget:` line |
@@ -17,6 +17,7 @@ the `busy` sent to a client over the limit).
 | `tests/test_control.py`, `tests/control_test.c` | The bridge built with a fake game, driven over the real socket or pipe |
 | `tests/test_longshot_ctl.py` | The command line and the client library against a fake bridge, including run folders, readiness and stopping |
 | `tests/test_oot_state_tap.py` | Snapshots, flag watches and changes against fake guest memory |
+| `tests/test_overlay_panel.py` | The overlay panel's text store and its place beside the FPS counter at every counter level, corner, counter size and Menu size, in windows of many shapes, and its wiring in the renderer, the host and the bridge. No game or GPU |
 | `tests/test_control_pipe_security.py` | The Windows pipe's DACL in the source, and a Windows compile of the bridge when a compiler is present |
 
 ## Turning it on
@@ -51,7 +52,8 @@ See [switches](switches.md) for how switches are set.
   socket a live game answers on; a stale socket is removed.
 - **What a client can do:** anything the player can do with a controller and the Insert menu's settings, plus the
   teleport and age switch, writing a PNG anywhere you can write, listing the save folder, reading every GameDataMgr
-  flag through `subscribe` (no `HOS_CONTROL_MEM` needed), and quitting or relaunching the game.
+  flag through `subscribe` (no `HOS_CONTROL_MEM` needed), putting a short text on the game's screen (`overlay`: drawn by
+  the renderer, kept nowhere), and quitting or relaunching the game.
 - **Guest memory is a second opt-in** (`HOS_CONTROL_MEM`). `ro` exposes all game and runtime memory; `rw` can corrupt
   or crash the game, and the corruption can be saved. Use a throwaway save. Any same-user process could already reach
   this memory: the opt-in limits what the bridge does, not who connects.
@@ -105,7 +107,7 @@ JSON value, `null` when absent), `ok`, and `frame` (the game's presents so far):
 | `unknown_cmd` | No such command |
 | `timeout` | A `wait`, `shot`, input, teleport, age switch or memory request did not finish in time |
 | `busy` | Too many requests waiting, inputs queued, memory requests or clients |
-| `unavailable` | The renderer is not up or not Vulkan (shots, settings); the game lacks the feature; `symbols` or an unknown `mem_*`; memory not served by this build |
+| `unavailable` | The renderer is not up or not Vulkan (shots, settings), or has no overlay panel (`overlay`); the game lacks the feature; `symbols` or an unknown `mem_*`; memory not served by this build |
 | `forbidden` | A memory command `HOS_CONTROL_MEM` does not allow |
 | `out_of_range` | A memory range outside mapped guest memory |
 | `not_found` | No such setting or teleport destination |
@@ -144,6 +146,8 @@ listed.
 | `wait` | `event` (alias `for`), its argument, `timeout` (60) | `state`, `waited`; `map` for `event: map` |
 | `option_get` | `name` (optional) | `option`, or `options` (all rows) |
 | `option_set` | `name`, `value` (number or boolean) | `was`, `option` |
+| `overlay` | `text` (lines separated by `\n`; empty clears), `seconds` (above 0, at most 3600) | `lines`, `bytes` kept (0 and 0 for a clear) |
+| `overlay_clear` | none | `lines`, `bytes` (0 and 0) |
 | `subscribe` | `events`, `every` (60), `log`, `flags`, `changes` | `events`, `every`; then events |
 | `unsubscribe` | none | none |
 | `teleport` | `to` (index or map name; omit to list), `wait`, `timeout` (10) | `destinations`, or `teleport`, `child`, `adult`, `sent`, `map`, `accepted` |
@@ -222,8 +226,8 @@ A timeout replies `timeout` with the `state` at that time.
 ### shot
 
 A PNG of the first present after the request (or after frame `after`), at the size `RX_VK_SHOTS` writes (1280x720, or
-`RX_VK_SHOT_W` x `RX_VK_SHOT_H`). It shows the game's picture without the Insert menu or FPS counter. The file is
-written under another name and renamed, so the reply's path is complete.
+`RX_VK_SHOT_W` x `RX_VK_SHOT_H`). It shows the game's picture without the Insert menu, the FPS counter or the overlay
+panel, so a picture sent to a model never carries the panel's text. The file is written under another name and renamed, so the reply's path is complete.
 
 - No `path`: `shots/shot_<n>_f<frame>.png` in the socket's folder (made 0700).
 - A relative `path` is taken from the socket's folder; on Windows from `%TEMP%\longshot-control-<pipe name>\`.
@@ -243,6 +247,46 @@ reply is `failed`. A `fixed` row also replies `failed`. For Render resolution, `
 
 The first `option_get` or `option_set` after start can wait about 3 s for the upscalers' start-up check, holding up
 other replies meanwhile.
+
+### overlay and overlay_clear
+
+A short multi-line text drawn on the game's screen beside the FPS counter: a test player shows what it decides next to the
+frame times, for anyone watching a window, a recording or the game's own pictures. `overlay_clear` clears it, as an empty
+`text` does.
+
+- **Limits.** At most 2048 bytes and 16 lines of valid UTF-8 are kept; more is `bad_request` and the panel stays as it was.
+  A text that is not UTF-8 is refused whole, and so is a JSON `\u` escape of one half of a surrogate pair: send a character
+  past U+FFFF as UTF-8, or leave it out (the drawn font may not have it anyway). Control characters are dropped (tab,
+  carriage return, escape, the C1 range), and so are the invisible direction and zero-width marks that change how text
+  reads; the `\n` that ends a line is kept, trailing blank lines are cut, and nothing but spaces is a clear. A line wider
+  than the panel is cut with `...` when it is drawn; a line starting with `>` (the pilot's choice among its candidates) is
+  drawn in gold.
+- **It goes by itself** after `seconds` (left out: no limit), when the client that set it disconnects, or when it is
+  cleared, so a client that is gone or hung does not leave its last words on the screen. A second client's `overlay`
+  replaces the text and becomes its owner; another client disconnecting changes nothing. `longshot_ctl.py overlay`
+  therefore holds its connection until its `--seconds` are over.
+- **Where.** In the corner of the FPS counter's position row: under the counter (over it from a bottom corner), or beside it
+  where there is no room under it, never over it, at every counter level (FPS, Frame time, Graph, Breakdown, Dev) and in
+  the corner alone with the counter Off. A semi-transparent plate in the menu's font and Menu size scale; smaller (down to
+  70%) or cut narrower where the window is tight, and not drawn where nothing fits clear of the counter. It is not drawn
+  while the Insert menu is open or the start-up screen shows.
+- **Privacy and safety.** The text goes from the client over the local socket to the renderer's memory and the screen, and
+  nowhere else: not to the log, a file, the options or the saves, and not sent anywhere. It changes nothing in the game's
+  state. The log gets one line when the panel comes up and one when it goes (`control: overlay panel set ...`,
+  `... cleared (its client is gone | its seconds are over | asked)`), without its text. The renderer cleans the text again
+  with the same rules (`gpu/vk/overlay_text.h`) before it draws it.
+- **Pictures.** In a window the panel is drawn with the FPS counter and shows in a screen capture of it; the bridge's `shot`
+  does not have it. The periodic `RX_VK_SHOTS` pictures of a headless run have the counter and the panel only when the game
+  is started with `RX_VK_SHOT_MENU=1` (a headless run draws neither otherwise), at the picture's size.
+- **`unavailable`:** the renderer has no overlay panel: not the Vulkan one, not started yet, or a build from before renderer
+  API version 36. A game from before the command existed says `unknown_cmd`.
+
+```
+> {"id":10,"cmd":"overlay","text":"GOAL open the chest [open]\n> go-near  82%\n  talk\nSTEP go-near running","seconds":60}
+< {"id":10,"ok":true,"frame":5600,"lines":4,"bytes":69}
+> {"id":11,"cmd":"overlay_clear"}
+< {"id":11,"ok":true,"frame":5611,"lines":0,"bytes":0}
+```
 
 ### subscribe
 
@@ -384,6 +428,7 @@ $CTL quit
 | `shot [PATH] [--after F]` | Prints the path |
 | `wait EVENT` | `--frames`, `--frame`, `--state`, `--map`, `--timeout` (60) |
 | `option get [NAME]`, `option set NAME VALUE` | `VALUE` is a number, or `on`, `off`, `true`, `false` |
+| `overlay LINE... [--seconds N]`, `overlay --clear` | One argument a line; `--seconds` (10, at most 3600). Holds the connection until the seconds are over, since the panel goes with it |
 | `teleport [INDEX\|MAP]`, `age [child\|adult]` | `--timeout` (10), `--no-wait`, `--arrive SECS` (then waits for `map`, or `loading_end` for `age`) |
 | `watch` | `--events`, `--every`, `--log TEXT`, `--count N`, `--flags`, `--changes` |
 | `mem read ADDR SIZE`, `mem write ADDR HEX` | `--format hex\|base64\|u8\|u16\|u32\|u64\|f32` for reads |
@@ -467,3 +512,6 @@ connection (keep subscriptions on their own connection). Errors raise `Failed` w
   own.
 - Samples stop whenever Link is not updated, and contain no actor list.
 - `HOS_CONTROL_MEM=rw` writes are checked against guest memory, not against what the GPU then draws.
+- The overlay panel is not in the bridge's `shot` pictures, not drawn while the Insert menu is open, and in a headless run
+  only in the `RX_VK_SHOT_MENU=1` pictures. Its layout is swept at every counter level, corner and size and for several
+  window shapes (`tests/test_overlay_panel.py`); how it looks was checked in the game on one GPU, headless, not in a window.

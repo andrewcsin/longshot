@@ -201,6 +201,9 @@ def serve(f):
             rows = [{"key": k, "value": v, "text": "Instant" if k == "text_speed" else "On" if v else "Off"}
                     for k, v in options.items()]
             r.update(option=next(o for o in rows if o["key"] == req["name"])) if req.get("name") else r.update(options=rows)
+        elif cmd in ("overlay", "overlay_clear"):   # (the panel: counts only; the bridge's own limits are tests/control_test.c's)
+            text = req.get("text", "")
+            r.update(lines=len(text.split("\n")) if text else 0, bytes=len(text.encode()))
         elif cmd == "mem_read":
             data = bytes(range(req["size"]))
             r.update(format=req.get("format", "hex"), addr=req["addr"], size=req["size"], data=data.hex())
@@ -1326,6 +1329,22 @@ class LongshotCtl(unittest.TestCase):
         self.assertIn("no game listens", r.stderr)
         env = {k: v for k, v in os.environ.items() if k != "HOS_CONTROL"}
         self.assertIn("HOS_CONTROL", ctl("status", env=env, check=2).stderr)
+
+    def test_overlay(self):
+        t0 = time.monotonic()
+        r = ctl("overlay", "GOAL chest", "> go-near  82%", "--seconds", "0.3", env=self.env, check=0)
+        req = self.last("overlay")
+        self.assertEqual(req["text"], "GOAL chest\n> go-near  82%")
+        self.assertEqual(req["seconds"], 0.3)
+        self.assertGreaterEqual(time.monotonic() - t0, 0.3)   # (the panel goes with this connection: held until its seconds are over)
+        self.assertIn("2 lines", r.stdout)
+        r = ctl("overlay", "--clear", env=self.env, check=0)
+        self.assertEqual(self.last("overlay_clear")["cmd"], "overlay_clear")
+        self.assertIn("cleared", r.stdout)
+        self.assertIn("TEXT", ctl("overlay", env=self.env, check=2).stderr)   # (nothing to show, nothing to clear)
+        for seconds in ("0", "-1", "3601", "nan"):
+            ctl("overlay", "x", "--seconds", seconds, env=self.env, check=2)
+        ctl("overlay", "x", "--clear", env=self.env, check=2)
 
     def test_options(self):
         r = ctl("option", "get", env=self.env, check=0)

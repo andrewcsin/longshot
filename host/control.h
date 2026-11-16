@@ -48,6 +48,10 @@ typedef struct HosControlGame {
        row, -1 nothing to choose on this PC, -2 no step of a list row reaches value here, left as it was (out the row as it
        is) */
     int (*setting_set)(const char *key, int value, HosControlSetting *out);
+    /* the overlay panel's text (docs/control.md, overlay): already cleaned by overlay_text_clean (gpu/vk/overlay_text.h), at
+       most OVERLAY_TEXT_MAX bytes, "" to clear it. Called on the bridge's thread, from there only. 1 taken, 0 no renderer to
+       draw it (the bridge says unavailable). NULL: none here */
+    int (*overlay)(const char *text);
     /* guest memory, when a level is on (host/control.c reads HOS_CONTROL_MEM). region: 0 when [addr, addr + size) is not
        wholly in mapped guest memory (hos_mem_region's class otherwise). read/write copy between guest memory and a host
        buffer; write also marks the pages so the GPU mirror picks them up. Both are called on the game thread, at a

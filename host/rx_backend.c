@@ -645,6 +645,12 @@ int rx_control_setting_set(const char *key, int value, HosControlSetting *out) {
     if (r) control_setting_copy(out, &s);
     return r;
 }
+/* (the overlay panel, host/control.c: the bridge's thread) the Vulkan back end's text; 0 without it or without the hook (an older
+   or another back end: the bridge says unavailable) */
+int rx_control_overlay(const char *text) {
+    if (!(vk && vk->overlay_text)) return 0;
+    return vk->overlay_text(text);
+}
 void rx_nvn_event_signal(uint64_t gpu, uint32_t value) {
     if (vk && vk->nvn_event_signal) vk->nvn_event_signal(gpu, value);
 }

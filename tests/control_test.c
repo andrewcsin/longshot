@@ -2,14 +2,16 @@
    Unix socket on Linux, a named pipe on Windows. A thread stands in for the game (a controller read, then a present,
    every 2 ms; draws a frame as a case sets them), and the test is the client. tests/test_control.py builds and runs it.
 
-   control_test <folder> [quit | relaunch | level | mem | peersid]: the cases, quit (a child serving while the parent
-   asks it to quit), relaunch (the same, asked to start again), the HOS_CONTROL_MEM levels, or the memory cases at the
+   control_test <folder> [quit | relaunch | level | overlay | mem | peersid]: the cases, quit (a child serving while the
+   parent asks it to quit), relaunch (the same, asked to start again), the HOS_CONTROL_MEM levels, the overlay panel's
+   text rules, or the memory cases at the
    level in the environment. (Windows: peersid, HOS_CONTROL_PEER_SID's check; quitserve <pipe>, relaunchserve <pipe>
    and servefail <pipe> are the children those start.) */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
 #include "control.h"
+#include "../gpu/vk/overlay_text.h"   /* (the panel's text rules, shared with the renderer) */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,6 +135,39 @@ static void fake_log(const char *line) {
     log_unlock();
     hos_control_log(line);   /* (as hos_log does) */
 }
+/* the overlay panel's text as the fake renderer holds it (log_lock): what the bridge was last given ("" cleared), how many
+   times it was given one, whether the renderer takes it at all, and whether a text longer than the cap ever came */
+static char fake_overlay_text[OVERLAY_TEXT_MAX + 1];
+static int fake_overlay_calls, fake_overlay_refuses, fake_overlay_oversize;
+static int fake_overlay(const char *text) {
+    log_lock();
+    const int takes = !fake_overlay_refuses;
+    if (takes) {
+        fake_overlay_oversize |= strlen(text) > OVERLAY_TEXT_MAX;
+        snprintf(fake_overlay_text, sizeof fake_overlay_text, "%s", text);
+        fake_overlay_calls++;
+    }
+    log_unlock();
+    return takes;
+}
+static int overlay_calls(void) {
+    log_lock();
+    const int n = fake_overlay_calls;
+    log_unlock();
+    return n;
+}
+/* the panel's text is `want`, waited for ms at most */
+static int overlay_is(const char *want, int ms) {
+    for (int waited = 0;; waited += 5) {
+        char now[OVERLAY_TEXT_MAX + 1];
+        log_lock();
+        memcpy(now, fake_overlay_text, sizeof now);
+        log_unlock();
+        if (!strcmp(now, want)) return 1;
+        if (waited >= ms) return 0;
+        sleep_ms(5);
+    }
+}
 /* a fake mapped region [MEM_BASE, MEM_BASE + MEM_N): the only memory the fake game has */
 #define MEM_BASE 0x10000ull
 #define MEM_N 4096u
@@ -249,7 +284,7 @@ static HosControlGame game = {
     .renderer = fake_renderer, .version = "test", .map = fake_map, .destination = fake_destination,
     .teleport = fake_teleport, .teleport_result = fake_teleport_result, .teleport_cancel = fake_teleport_cancel,
     .age = fake_age, .oot_state = fake_state, .oot_sample_ask = fake_sample_ask,
-    .oot_sample_cancel = fake_sample_cancel, .oot_sample = fake_sample};
+    .oot_sample_cancel = fake_sample_cancel, .oot_sample = fake_sample, .overlay = fake_overlay};
 
 static void *game_thread(void *unused) {
     (void)unused;
@@ -542,6 +577,63 @@ static void relaunch_case(const char *folder) {
 #endif
 }
 
+/* the panel's text rules (gpu/vk/overlay_text.h, the bridge's and the renderer's): what is dropped, kept, refused */
+static void overlay_unit(void) {
+    char out[OVERLAY_TEXT_MAX + 1];
+    int lines;
+    static char big[OVERLAY_TEXT_MAX + 64];
+#define CLEAN(s) overlay_text_clean((s), strlen(s), out, &lines)
+    /* (kept as sent, or tidied: one line a \n, CR and the controls gone, trailing blank lines cut, leading ones kept) */
+    CHECK(CLEAN("") == 0 && lines == 0 && !out[0]);
+    CHECK(CLEAN("abc") == 3 && lines == 1 && !strcmp(out, "abc"));
+    CHECK(CLEAN("a\r\nb") == 3 && lines == 2 && !strcmp(out, "a\nb"));
+    CHECK(CLEAN("x\n\n\n") == 1 && lines == 1 && !strcmp(out, "x"));
+    CHECK(CLEAN("\n\nx") == 3 && lines == 3 && !strcmp(out, "\n\nx"));
+    CHECK(CLEAN("a\tb\x01" "c\x7f" "d\x1b[0m") == 7 && !strcmp(out, "abcd[0m"));   /* (tab and escape too: controls) */
+    CHECK(overlay_text_clean("a\0b\nc", 5, out, &lines) == 4 && lines == 2 && !strcmp(out, "ab\nc"));   /* (a NUL: dropped) */
+    /* (nothing to see: a clear) */
+    CHECK(CLEAN("\n\n") == 0 && lines == 0 && !out[0]);
+    CHECK(CLEAN("  \n \t\n") == 0 && lines == 0 && !out[0]);
+    CHECK(CLEAN("\xc2\x85\xe2\x80\xae") == 0 && lines == 0);   /* (only characters that are dropped) */
+    /* (UTF-8 kept: two, three and four bytes, the highest, the replacement character, a no-break space) */
+    CHECK(CLEAN("caf\xc3\xa9") == 5 && !strcmp(out, "caf\xc3\xa9"));
+    CHECK(CLEAN("\xe2\x86\x92 ok") == 6 && !strcmp(out, "\xe2\x86\x92 ok"));
+    CHECK(CLEAN("\xf0\x9f\x98\x80") == 4 && !strcmp(out, "\xf0\x9f\x98\x80"));
+    CHECK(CLEAN("\xf4\x8f\xbf\xbf") == 4 && CLEAN("\xef\xbf\xbd") == 3 && CLEAN("a\xc2\xa0" "b") == 4);
+    /* (control and invisible formatting characters dropped: the C1 range, bidirectional overrides, zero-width, the line and
+       paragraph separators, the byte order mark) */
+    CHECK(CLEAN("a\xc2\x85" "b\xc2\x9f" "c") == 3 && !strcmp(out, "abc"));
+    CHECK(CLEAN("a\xe2\x80\xae" "b\xe2\x81\xa6" "c\xe2\x80\x8b" "d\xe2\x80\xa8" "e\xef\xbb\xbf" "f") == 6 && !strcmp(out, "abcdef"));
+    /* (not UTF-8: refused whole, whatever else is in the text) */
+    static const char *const bad[] = {
+        "ok \xff", "\xc0\xaf", "\xc1\xbf", "\xe0\x80\xaf", "\xf0\x80\x80\xaf", "\xed\xa0\x80", "\xed\xbf\xbf", "\xf4\x90\x80\x80",
+        "\xf5\x80\x80\x80", "\xf8\x88\x80\x80\x80", "\x80", "\xbf", "\xc3", "\xe2\x82", "\xf0\x9f\x98", "\xc3(", "\xe2\x82(",
+        "\xf0\x9f(\x80"};
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) CHECK(CLEAN(bad[i]) == OVERLAY_TEXT_BAD_UTF8);
+    /* (the byte cap: of what is kept, after the controls went; a character is never cut) */
+    memset(big, 'x', OVERLAY_TEXT_MAX), big[OVERLAY_TEXT_MAX] = 0;
+    CHECK(CLEAN(big) == OVERLAY_TEXT_MAX && lines == 1 && !strcmp(out, big));
+    big[OVERLAY_TEXT_MAX] = 'y', big[OVERLAY_TEXT_MAX + 1] = 0;
+    CHECK(CLEAN(big) == OVERLAY_TEXT_TOO_LONG);
+    big[OVERLAY_TEXT_MAX] = '\x01', big[OVERLAY_TEXT_MAX + 1] = 0;
+    CHECK(CLEAN(big) == OVERLAY_TEXT_MAX);   /* (the control character was not kept: it does not count) */
+    for (int i = 0; i < OVERLAY_TEXT_MAX / 2; i++) big[2 * i] = (char)0xc3, big[2 * i + 1] = (char)0xa9;
+    big[OVERLAY_TEXT_MAX] = 0;
+    CHECK(CLEAN(big) == OVERLAY_TEXT_MAX && !strcmp(out, big));
+    big[OVERLAY_TEXT_MAX] = (char)0xc3, big[OVERLAY_TEXT_MAX + 1] = (char)0xa9, big[OVERLAY_TEXT_MAX + 2] = 0;
+    CHECK(CLEAN(big) == OVERLAY_TEXT_TOO_LONG);
+    /* (the line cap: 16 lines, a trailing newline is no line) */
+    char sixteen[64] = "";
+    for (int i = 0; i < OVERLAY_TEXT_LINES; i++) strcat(sixteen, i ? "\nl" : "l");
+    CHECK(CLEAN(sixteen) == 2 * OVERLAY_TEXT_LINES - 1 && lines == OVERLAY_TEXT_LINES);
+    strcat(sixteen, "\n");
+    CHECK(CLEAN(sixteen) == 2 * OVERLAY_TEXT_LINES - 1 && lines == OVERLAY_TEXT_LINES);
+    strcat(sixteen, "l");
+    CHECK(CLEAN(sixteen) == OVERLAY_TEXT_TOO_MANY_LINES);
+#undef CLEAN
+    puts("PASS: the panel's text rules: controls dropped, UTF-8 checked, 2048 bytes and 16 lines, blank is a clear");
+}
+
 static void level_unit(void) {
     struct { const char *v; int lvl; } cases[] = {
         {NULL, 0}, {"", 0}, {"ro", 1}, {"RO", 1}, {"r", 1}, {"read", 1}, {"Read", 1},
@@ -706,6 +798,7 @@ int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[2], "quit")) return quit_case(argv[1]), 0;
     if (argc > 2 && !strcmp(argv[2], "relaunch")) return relaunch_case(argv[1]), 0;
     if (argc > 2 && !strcmp(argv[2], "level")) return level_unit(), 0;
+    if (argc > 2 && !strcmp(argv[2], "overlay")) return overlay_unit(), 0;
     if (argc > 2 && !strcmp(argv[2], "mem")) return mem_case(argv[1]), 0;
     static char line[70000];
 
@@ -978,6 +1071,149 @@ int main(int argc, char **argv) {
     ask(c, "{\"id\":28,\"cmd\":\"option_set\",\"name\":\"text_speed\",\"value\":1e300}\n", "28", line, sizeof line, 2000);
     CHECK(strstr(line, "\"error\":\"bad_request\""));
     puts("PASS: option_get and option_set by key or name; a fixed row refused; a value out of range");
+
+    {   /* the overlay panel (docs/control.md): the text the renderer is given, its limits, its expiry, and who may keep it */
+        static char req[2 * OVERLAY_TEXT_MAX + 200], text[OVERLAY_TEXT_MAX + 64];
+        CHECK(overlay_is("", 0));
+        /* a panel: lines as sent; the reply says what was kept */
+        ask(c, "{\"id\":50,\"cmd\":\"overlay\",\"text\":\"GOAL chest\\n> go-near  82%\\n  talk\"}\n", "50", line, sizeof line, 2000);
+        static const char panel[] = "GOAL chest\n> go-near  82%\n  talk";
+        snprintf(req, sizeof req, "\"lines\":3,\"bytes\":%d", (int)strlen(panel));
+        CHECK(strstr(line, "\"ok\":true") && strstr(line, req) && overlay_is(panel, 1000));
+        /* controls (escape, bell, tab, CR, DEL, C1, bidirectional override, zero-width space) dropped, the rest kept */
+        ask(c, "{\"id\":51,\"cmd\":\"overlay\",\"text\":\"a\\u001b[31mred\\u0007\\tb\\r\\nc\\u0085d\\u007fe\\u202eX\\u200bY\"}\n",
+            "51", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"lines\":2") && overlay_is("a[31mredb\ncdeXY", 1000));
+        ask(c, "{\"id\":52,\"cmd\":\"overlay\",\"text\":\"caf\\u00e9 \\u2192 \xf0\x9f\x98\x80\"}\n", "52", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true") && overlay_is("caf\xc3\xa9 \xe2\x86\x92 \xf0\x9f\x98\x80", 1000));
+        /* not UTF-8 (a raw byte, an overlong form, a lone surrogate escape): refused, the panel as it was */
+        ask(c, "{\"id\":53,\"cmd\":\"overlay\",\"text\":\"bad \xff" " here\"}\n", "53", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"error\":\"bad_request\"") && strstr(line, "UTF-8"));
+        ask(c, "{\"id\":54,\"cmd\":\"overlay\",\"text\":\"\xc0\xaf\"}\n", "54", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"error\":\"bad_request\""));
+        ask(c, "{\"id\":55,\"cmd\":\"overlay\",\"text\":\"half \\ud83d\"}\n", "55", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"error\":\"bad_request\""));
+        CHECK(overlay_is("caf\xc3\xa9 \xe2\x86\x92 \xf0\x9f\x98\x80", 0));
+        /* the arguments: text is a string, seconds a number above 0 and at most an hour */
+        ask(c, "{\"id\":56,\"cmd\":\"overlay\"}\n", "56", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"error\":\"bad_request\"") && strstr(line, "text"));
+        ask(c, "{\"id\":57,\"cmd\":\"overlay\",\"text\":5}\n", "57", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"error\":\"bad_request\""));
+        static const char *const seconds_bad[] = {"-1", "0", "\"3\"", "true", "3600.5", "1e9"};
+        for (unsigned i = 0; i < sizeof seconds_bad / sizeof *seconds_bad; i++) {
+            snprintf(req, sizeof req, "{\"id\":58,\"cmd\":\"overlay\",\"text\":\"no\",\"seconds\":%s}\n", seconds_bad[i]);
+            ask(c, req, "58", line, sizeof line, 2000);
+            CHECK(strstr(line, "\"error\":\"bad_request\"") && strstr(line, "seconds"));
+        }
+        CHECK(overlay_is("caf\xc3\xa9 \xe2\x86\x92 \xf0\x9f\x98\x80", 0));
+        ask(c, "{\"id\":59,\"cmd\":\"overlay\",\"text\":\"max\",\"seconds\":3600}\n", "59", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true") && overlay_is("max", 1000));
+        /* the byte cap (2048 of the text kept) and the line cap (16) */
+        memset(text, 'x', OVERLAY_TEXT_MAX), text[OVERLAY_TEXT_MAX] = 0;
+        snprintf(req, sizeof req, "{\"id\":60,\"cmd\":\"overlay\",\"text\":\"%s\"}\n", text);
+        ask(c, req, "60", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"bytes\":2048") && overlay_is(text, 1000));
+        snprintf(req, sizeof req, "{\"id\":61,\"cmd\":\"overlay\",\"text\":\"%sy\"}\n", text);
+        ask(c, req, "61", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"error\":\"bad_request\"") && strstr(line, "2048") && overlay_is(text, 0));
+        snprintf(req, sizeof req, "{\"id\":62,\"cmd\":\"overlay\",\"text\":\"%s\\u001b\"}\n", text);   /* (a dropped character does not count) */
+        ask(c, req, "62", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true"));
+        ask(c, "{\"id\":63,\"cmd\":\"overlay\",\"text\":\"1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n12\\n13\\n14\\n15\\n16\\n\\n\"}\n", "63",
+            line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"lines\":16") && strstr(line, "\"bytes\":") &&
+              overlay_is("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16", 1000));
+        ask(c, "{\"id\":64,\"cmd\":\"overlay\",\"text\":\"1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n12\\n13\\n14\\n15\\n16\\n17\"}\n", "64",
+            line, sizeof line, 2000);
+        CHECK(strstr(line, "\"error\":\"bad_request\"") && strstr(line, "16 lines") &&
+              overlay_is("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16", 0));
+        CHECK(!fake_overlay_oversize);
+        /* empty text, text with nothing to see, and overlay_clear clear it; the panel is not drawn from the game's state: a
+           status goes on as before */
+        ask(c, "{\"id\":65,\"cmd\":\"overlay\",\"text\":\"\"}\n", "65", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"lines\":0") && strstr(line, "\"bytes\":0") && overlay_is("", 1000));
+        ask(c, "{\"id\":66,\"cmd\":\"overlay\",\"text\":\"shown\"}\n", "66", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true") && overlay_is("shown", 1000));
+        ask(c, "{\"id\":67,\"cmd\":\"overlay\",\"text\":\" \\n\\t \\n\"}\n", "67", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true") && overlay_is("", 1000));
+        ask(c, "{\"id\":68,\"cmd\":\"overlay\",\"text\":\"again\"}\n", "68", line, sizeof line, 2000);
+        ask(c, "{\"id\":69,\"cmd\":\"overlay_clear\"}\n", "69", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true") && overlay_is("", 1000));
+        ask(c, "{\"id\":69,\"cmd\":\"status\"}\n", "69", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"version\":\"test\""));
+        puts("PASS: overlay: set and clear, controls dropped, UTF-8 checked, seconds and text checked, 2048 bytes and 16 lines");
+
+        /* seconds: the panel goes by itself, once; a later one without seconds does not; a later one replaces the deadline */
+        int calls = overlay_calls();
+        ask(c, "{\"id\":70,\"cmd\":\"overlay\",\"text\":\"soon\",\"seconds\":0.5}\n", "70", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true"));
+        sleep_ms(120);
+        CHECK(overlay_is("soon", 0));
+        CHECK(overlay_is("", 4000));
+        sleep_ms(100);
+        CHECK(overlay_calls() == calls + 2);   /* (the set, and one clear: not one at each tick) */
+        ask(c, "{\"id\":71,\"cmd\":\"overlay\",\"text\":\"stays\",\"seconds\":0.3}\n", "71", line, sizeof line, 2000);
+        ask(c, "{\"id\":72,\"cmd\":\"overlay\",\"text\":\"stays\"}\n", "72", line, sizeof line, 2000);   /* (no seconds: no expiry) */
+        sleep_ms(700);
+        CHECK(overlay_is("stays", 0));
+        ask(c, "{\"id\":73,\"cmd\":\"overlay\",\"text\":\"later\",\"seconds\":0.4}\n", "73", line, sizeof line, 2000);
+        sleep_ms(150);
+        ask(c, "{\"id\":74,\"cmd\":\"overlay\",\"text\":\"later\",\"seconds\":30}\n", "74", line, sizeof line, 2000);
+        sleep_ms(600);
+        CHECK(overlay_is("later", 0));   /* (the first deadline passed: the second one is the panel's) */
+        ask(c, "{\"id\":75,\"cmd\":\"overlay_clear\"}\n", "75", line, sizeof line, 2000);
+        calls = overlay_calls();
+        sleep_ms(300);
+        CHECK(overlay_is("", 0) && overlay_calls() == calls);   /* (a cleared panel has no deadline left to clear it again) */
+        puts("PASS: overlay: seconds expires it once, a later one replaces the deadline, none means no expiry");
+
+        /* the client that set it goes: the panel with it; a client that did not set it going changes nothing, and the last
+           one to set it is the one it belongs to */
+        Client *a = dial(), *b = dial(), *other = dial();
+        ask(a, "{\"id\":1,\"cmd\":\"overlay\",\"text\":\"from a\"}\n", "1", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true") && overlay_is("from a", 1000));
+        hangup(other);   /* (never set anything) */
+        ask(b, "{\"id\":1,\"cmd\":\"status\"}\n", "1", line, sizeof line, 2000);
+        sleep_ms(100);
+        CHECK(overlay_is("from a", 0));
+        calls = overlay_calls();
+        hangup(a);
+        CHECK(overlay_is("", 3000));
+        sleep_ms(100);
+        CHECK(overlay_calls() == calls + 1);
+        a = dial();
+        ask(a, "{\"id\":2,\"cmd\":\"overlay\",\"text\":\"from a\"}\n", "2", line, sizeof line, 2000);
+        ask(b, "{\"id\":2,\"cmd\":\"overlay\",\"text\":\"from b\",\"seconds\":60}\n", "2", line, sizeof line, 2000);   /* (b has it now) */
+        hangup(a);
+        sleep_ms(150);
+        CHECK(overlay_is("from b", 0));
+        hangup(b);
+        CHECK(overlay_is("", 3000));
+        a = dial();   /* (cleared by its own client, then gone: nothing more is asked of the renderer) */
+        ask(a, "{\"id\":3,\"cmd\":\"overlay\",\"text\":\"brief\"}\n", "3", line, sizeof line, 2000);
+        ask(a, "{\"id\":4,\"cmd\":\"overlay_clear\"}\n", "4", line, sizeof line, 2000);
+        calls = overlay_calls();
+        hangup(a);
+        sleep_ms(150);
+        CHECK(overlay_calls() == calls);
+        puts("PASS: overlay: it goes with the client that set it, not with another, and the last to set it owns it");
+
+        /* a game without the hook, or a renderer that does not take it: unavailable, the connection goes on */
+        game.overlay = NULL;
+        ask(c, "{\"id\":80,\"cmd\":\"overlay\",\"text\":\"x\"}\n", "80", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"error\":\"unavailable\""));
+        ask(c, "{\"id\":81,\"cmd\":\"overlay_clear\"}\n", "81", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"error\":\"unavailable\""));
+        game.overlay = fake_overlay;
+        fake_overlay_refuses = 1;
+        ask(c, "{\"id\":82,\"cmd\":\"overlay\",\"text\":\"x\"}\n", "82", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"error\":\"unavailable\""));
+        fake_overlay_refuses = 0;
+        CHECK(overlay_is("", 0));
+        ask(c, "{\"id\":83,\"cmd\":\"status\"}\n", "83", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true"));
+        puts("PASS: overlay: unavailable without the renderer's hook, and when the renderer says no");
+    }
 
     {   /* saves: none before the game opens them; then the folder, newest slot first, caption.sav's fields when its
            layout is the game's */

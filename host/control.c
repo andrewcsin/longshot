@@ -15,15 +15,16 @@
    (gpu/vk/vk_replay.cpp shot_ask), the Insert menu's settings through its own setter. The game never waits for the
    bridge: the controller's read takes one short lock that the bridge never holds over I/O.
 
-   Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, saves, teleport and age (OoT),
-   subscribe,
-   unsubscribe, quit, relaunch, and guest memory (mem_read, mem_read_many, mem_write) when HOS_CONTROL_MEM allows it.
+   Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, overlay, overlay_clear, saves,
+   teleport and age (OoT), subscribe, unsubscribe, quit, relaunch, and guest memory (mem_read, mem_read_many, mem_write)
+   when HOS_CONTROL_MEM allows it.
    Inputs are timed in frames, from the first controller read after the request. The state (intro, menu, loading,
    play) is a guess from the draws a frame, as test scripts made it from the log: ~2 draws at the intro, 15-70 in menus,
    ~5 while loading, hundreds in play.
 
    tests/control_test.c builds this file with a fake game (HOS_CONTROL_NO_GAME) and drives it over a real socket. */
 #include "control.h"
+#include "../gpu/vk/overlay_text.h"   /* (the overlay panel's text rules, shared with the renderer that draws it) */
 
 #include <ctype.h>
 #include <errno.h>
@@ -371,6 +372,10 @@ static struct {
     char log_ring[CTL_LOG_RING][400];
     unsigned log_count;
     volatile int log_wanted;
+    /* the overlay panel: whether one is up, the client that set it (connection slot and generation) and when it goes by itself
+       (0: it does not). The bridge's thread only */
+    int overlay_on, overlay_conn, overlay_gen;
+    int64_t overlay_until;
 } G = {.mu = CTL_MUTEX_INIT, .log_mu = CTL_MUTEX_INIT};
 
 static void ctl_log(const char *fmt, ...) {
@@ -1212,6 +1217,55 @@ static void cmd_option_set(int ci, const JDoc *d, int req, const char *id) {
     reply_end(c, &b);
 }
 
+/* ---- the overlay panel: a short text drawn over the game's picture (the renderer's, vk_menu.cpp), the pilot's decisions beside
+   the FPS counter. It goes when its client does, when its seconds pass, or when asked: a client that died does not leave
+   its last words on the screen ---- */
+static void overlay_drop(const char *why) {
+    G.overlay_on = 0, G.overlay_until = 0;
+    if (G.game->overlay) G.game->overlay("");
+    ctl_log("control: overlay panel cleared (%s)", why);
+}
+static void overlay_tick(int64_t now) {
+    if (G.overlay_on && G.overlay_until && now >= G.overlay_until) overlay_drop("its seconds are over");
+}
+static void overlay_conn_gone(int ci) {   /* (conn_gone: a client that did not set it going changes nothing) */
+    if (G.overlay_on && G.overlay_conn == ci && G.overlay_gen == G.conns[ci].gen) overlay_drop("its client is gone");
+}
+static void cmd_overlay(int ci, const JDoc *d, int req, const char *id, int clear) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->overlay) return reply_error(c, id, "unavailable", "no overlay panel here (the Vulkan renderer has not started)");
+    static char text[OVERLAY_TEXT_MAX + 1];
+    int lines = 0, bytes = 0;
+    double seconds = 0;
+    if (!clear) {
+        const JNode *t = j_get(d, req, "text"), *s = j_get(d, req, "seconds");
+        if (!t || t->type != J_STR) return reply_error(c, id, "bad_request", "overlay: text, a string (empty clears the panel)");
+        if (s && s->type != J_NULL) {
+            if (s->type != J_NUM || s->num <= 0 || s->num > 3600)
+                return reply_error(c, id, "bad_request", "seconds: a number above 0, at most 3600 (left out: no expiry)");
+            seconds = s->num;
+        }
+        bytes = overlay_text_clean(t->s, strlen(t->s), text, &lines);
+        if (bytes == OVERLAY_TEXT_BAD_UTF8) return reply_error(c, id, "bad_request", "text: not valid UTF-8");
+        if (bytes == OVERLAY_TEXT_TOO_LONG)
+            return reply_error(c, id, "bad_request", "text: at most %d bytes (what is kept: controls are dropped)", OVERLAY_TEXT_MAX);
+        if (bytes == OVERLAY_TEXT_TOO_MANY_LINES) return reply_error(c, id, "bad_request", "text: at most %d lines", OVERLAY_TEXT_LINES);
+    }
+    if (!G.game->overlay(bytes ? text : "")) return reply_error(c, id, "unavailable", "no overlay panel here (the renderer does not draw one)");
+    if (!bytes) {
+        if (G.overlay_on) ctl_log("control: overlay panel cleared (asked)");
+        G.overlay_on = 0, G.overlay_until = 0;
+    } else {
+        if (!G.overlay_on) ctl_log("control: overlay panel set (%d lines, %d bytes; it goes with its client or its seconds)", lines, bytes);
+        G.overlay_on = 1, G.overlay_conn = ci, G.overlay_gen = c->gen;
+        G.overlay_until = seconds > 0 ? ctl_now_ns() + (int64_t)(seconds * 1e9) : 0;
+    }
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_printf(&b, ",\"lines\":%d,\"bytes\":%d", lines, bytes);
+    reply_end(c, &b);
+}
+
 /* ---- subscribe ---- */
 static void log_wanted_update(void) {   /* (log lines are copied only while some client subscribed to them) */
     int any_log = 0;
@@ -1890,6 +1944,7 @@ static void request(int ci, const char *line, size_t len) {
     else if (!strcmp(cmd, "wait")) cmd_wait(ci, &d, req, id);
     else if (!strcmp(cmd, "option_get")) cmd_option_get(ci, &d, req, id);
     else if (!strcmp(cmd, "option_set")) cmd_option_set(ci, &d, req, id);
+    else if (!strcmp(cmd, "overlay") || !strcmp(cmd, "overlay_clear")) cmd_overlay(ci, &d, req, id, !strcmp(cmd, "overlay_clear"));
     else if (!strcmp(cmd, "subscribe")) cmd_subscribe(ci, &d, req, id);
     else if (!strcmp(cmd, "unsubscribe")) {
         c->sub_on = 0;
@@ -1955,6 +2010,7 @@ static void pending_drop(Pending *p) {
 /* a client gone: what it waited for is dropped, its inputs let go */
 static void conn_gone(int ci) {
     Conn *c = &G.conns[ci];
+    overlay_conn_gone(ci);
     for (int i = 0; i < CTL_PENDING; i++) {
         Pending *p = &G.pending[i];
         if (p->used && p->conn == ci && p->gen == c->gen) pending_drop(p);
@@ -2397,6 +2453,7 @@ static void *serve_main(void *unused) {
         const int64_t now = ctl_now_ns();
         stats_tick(now);
         pending_tick(now);
+        overlay_tick(now);
         inputs_tick();
         subs_tick();
         transport_flush();
@@ -2472,6 +2529,7 @@ int rx_control_frame_info(int64_t *presents, int64_t *draws, int *width, int *he
 int rx_control_shot(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
 int rx_control_setting(int index, HosControlSetting *out);   /* (rx_backend.c: MkwVkSetting's fields) */
 int rx_control_setting_set(const char *key, int value, HosControlSetting *out);
+int rx_control_overlay(const char *text);                    /* (rx_backend.c) */
 int hos_mem_region(uint64_t addr, uint64_t size);           /* (hos_mem.c) */
 uint8_t *hos_guest_base(void);                              /* (rx_backend.c) */
 void hos_mark_written(const void *p, uint64_t n);          /* (hos_mem.c: the GPU mirror picks the pages up) */
@@ -2523,7 +2581,7 @@ void hos_oot_watch(int slot, const HosControlOotWatch *watch);
 int hos_oot_poll(int slot, char *out, size_t cap);
 static HosControlGame game = {
     .frame = game_frame, .frame_info = rx_control_frame_info, .shot = rx_control_shot, .setting = rx_control_setting,
-    .setting_set = rx_control_setting_set, .mem_region = game_mem_region, .mem_read = game_mem_read,
+    .setting_set = rx_control_setting_set, .overlay = rx_control_overlay, .mem_region = game_mem_region, .mem_read = game_mem_read,
     .mem_write = game_mem_write, .save_root = game_save_root, .log = game_log, .quit = game_quit,
     .renderer = game_renderer, .map = hos_oot_current_map, .destination = hos_oot_destination,
     .teleport = hos_oot_teleport_ask, .teleport_result = hos_oot_teleport_result,

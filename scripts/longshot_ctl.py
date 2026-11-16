@@ -22,6 +22,8 @@ scripts/longshot_bridge.py. Standard library only.
     teleport [INDEX|MAP] [--arrive SECS]        (OoT) the debug teleport: sent or refused; none: the destinations
     age [child|adult] [--arrive SECS]           (OoT) the Debug tab's Switch age (none: the other age), reloading the map
     option get [NAME]  /  option set NAME VALUE the Insert menu's settings
+    overlay LINE... [--seconds 10] / --clear    a panel of text on the game's screen (beside the FPS counter): kept while this
+                                                command runs, then gone with its connection; --clear takes it away
     saves  /  slots [--thumbs DIR]              the save folder the game uses; its slots, newest first
     saves --repo [DIR]                          the saves in the repository (no game): names, README first lines
     watch [--events present,state,log,map,oot] [--every 60] [--log TEXT] [--count N]
@@ -267,6 +269,19 @@ def run(a):
                 w = check(b.request("wait", timeout=a.arrive, event="loading_end"))
                 show(a, dict(r, arrived=w), lambda r: "age switch: the %s, in %s after %d frames (frame %d)" % (
                     plain_text(r["age"]), plain_text(r.get("map") or "-"), w["waited"], w["frame"]))
+        elif a.command == "overlay":
+            if a.clear == bool(a.text):
+                raise Failed("overlay: TEXT lines (one argument a line) to show, or --clear", 2)
+            if not a.clear and not 0 < a.seconds <= 3600:
+                raise Failed("--seconds: above 0, at most 3600", 2)
+            if a.clear:
+                show(a, check(b.request("overlay_clear")), lambda r: "overlay cleared")
+            else:
+                r = check(b.request("overlay", text="\n".join(a.text), seconds=a.seconds))
+                show(a, r, lambda r: "overlay: %d lines, %d bytes, for %g s (the panel goes with this connection)" % (
+                    r["lines"], r["bytes"], a.seconds))
+                sys.stdout.flush()
+                time.sleep(a.seconds)   # (the bridge clears the panel when the client that set it goes: held here until then)
         elif a.command == "option":
             if a.action == "get":
                 r = check(b.request("option_get", name=a.name))
@@ -455,6 +470,10 @@ def main(argv=None):
     q.add_argument("action", choices=["get", "set"])
     q.add_argument("name", nargs="?")
     q.add_argument("value", nargs="?")
+    q = sub.add_parser("overlay", help="a panel of text on the game's screen, beside the FPS counter, held while this runs")
+    q.add_argument("text", nargs="*", help="the lines, one argument each")
+    q.add_argument("--seconds", type=finite_float, default=10, help="how long (at most 3600); the panel goes then or when this ends")
+    q.add_argument("--clear", action="store_true", help="take the panel away")
     q = sub.add_parser("watch")
     q.add_argument("--events", help="present,state,log,map,oot (default present,state; with --log alone, log)")
     q.add_argument("--every", type=int, default=60)

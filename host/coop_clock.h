@@ -29,6 +29,16 @@
 //    take (the clock moved by what was asked within 3 seconds) makes this game's total the member's (adopted, never added: two
 //    games whose totals started apart would otherwise pass a day between them); one that did not take is counted and never tried
 //    again until the next load. When the two times of day already agree to 600 seconds, the total is adopted without a set.
+//  - The join. The totals only say who has lived longer: two games that start together have totals within the five seconds of each
+//    other whatever their skies, and the rule above would leave their skies half a day apart. So the first time this game meets a
+//    member that counts (same map, running, no event, under the same guards as a set) after the layer was switched on, once, it
+//    decides who the room's hour is: the highest total among this game and the members that count, totals within COOP_CLOCK_THRESHOLD_S
+//    of the highest being equal, and among equals the room's maker (else the lowest member id; this game is id 0 when it does not
+//    know its own). If that is another member, this game sets its clock to that member's time of day the shortest way FORWARD (at most
+//    24 game hours), whatever the totals say; the total after the set is the member's or this game's own, whichever is higher, so a
+//    set never lowers it and no member is set back by it. If it is this game, nothing is set (the others follow it, by the rule
+//    above or by their own join). Afterwards only the rule above applies. A game that is ahead or equal and the maker, off, in an
+//    event, loading, or alone, never sets at a join; one that is not asked until it can be.
 //  - A total that grew faster than any clock can between two messages of one member, and is above everything else this game knows,
 //    is refused and counted. A message with an older counter than the last taken from the member in that session is dropped.
 //
@@ -116,6 +126,8 @@ typedef struct {
     uint64_t last_issue_ms;
     int issued_once;
     int stopped;                                 // a set did not take: no more tries until the next load
+    int joined;                                  // the join was decided (below): once for each time the layer is switched on
+    int self_id, maker_id;                       // this game's member id and the room's maker's (0 unknown): who the room's hour is among equal totals
     char area[COOP_POS_TEXT + 1];
     // a set under way
     int pending;
@@ -140,6 +152,9 @@ void coop_clock_init(CoopClock *c);
 // of the messages it sent, so a receiver does not take a message again after the layer was on once before; a layer that is off sends
 // nothing and takes nothing. On starts a total of 0: a game that has just started never leads a group.
 void coop_clock_set_enabled(CoopClock *c, int on);
+// This game's member id and the room's maker's (1 to 8; 0 when not known), for the join: kept when the layer is switched on or off. The caller says it
+// whenever the room's view changes, before coop_clock_poll.
+void coop_clock_room(CoopClock *c, int self_id, int maker_id);
 
 // This game's clock as it reads now, from the game's update (any rate; every call is a reading).
 //   valid: the clock was read (seconds and day in range); playing: a save is being played (no load, no change of map, the

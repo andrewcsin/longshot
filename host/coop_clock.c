@@ -75,8 +75,14 @@ void coop_clock_set_enabled(CoopClock *c, int on) {
     on = on != 0;
     if (on == c->on) return;
     const uint32_t seq = c->seq;
+    const int self_id = c->self_id, maker_id = c->maker_id;
     memset(c, 0, sizeof *c);
-    c->seq = seq, c->on = on;
+    c->seq = seq, c->on = on, c->self_id = self_id, c->maker_id = maker_id;
+}
+
+void coop_clock_room(CoopClock *c, int self_id, int maker_id) {
+    c->self_id = self_id >= 0 && self_id <= COOP_MAX_MEMBERS ? self_id : 0;
+    c->maker_id = maker_id >= 0 && maker_id <= COOP_MAX_MEMBERS ? maker_id : 0;
 }
 
 int coop_clock_running(const CoopClock *c, uint64_t now_ms) {
@@ -119,8 +125,9 @@ void coop_clock_look(CoopClock *c, const CoopClockLook *l) {
         const uint32_t moved = coop_clock_forward(c->pending_sec, c->pending_day, l->sec, l->day);
         const uint64_t flow = carried(now - c->pending_ms);
         if (moved >= flow + c->pending_fwd / 2) {
-            // adopted, never added: the member's total carried on to now
-            c->total = add_sat(c->pending_total, carried(now - c->pending_ms));
+            // adopted, never added: the member's total carried on to now (never below this game's own: a join set may be to a member whose total is within the five seconds below)
+            const uint64_t adopted = add_sat(c->pending_total, carried(now - c->pending_ms));
+            if (adopted > c->total) c->total = adopted;
             c->pending = 0, c->st.sets++;
             c->quiet_set_until = now + COOP_CLOCK_QUIET_SET_MS;
             c->last_step_ms = now;
@@ -235,6 +242,28 @@ static int best(const CoopClock *c, uint32_t accepted, uint64_t now, uint64_t *t
     return top;
 }
 
+// The room's hour at a join: the member (0: this game) with the highest total, totals within COOP_CLOCK_THRESHOLD_S of the highest being
+// equal, and among the equal the maker, else the lowest id (this game is self_id, 0 when unknown). Its total, carried on, into total.
+static int join_reference(const CoopClock *c, uint32_t accepted, uint64_t now, uint64_t *total) {
+    uint64_t top = c->total, t[COOP_MAX_MEMBERS + 1] = {c->total};
+    int in[COOP_MAX_MEMBERS + 1] = {1};
+    for (int id = 1; id <= COOP_MAX_MEMBERS; id++) {
+        if (!counts(c, id, accepted, now)) continue;
+        in[id] = 1, t[id] = add_sat(c->peer[id].total, carried(now - c->peer[id].recv_ms));
+        if (t[id] > top) top = t[id];
+    }
+    int pick = -1, pick_who = 0;
+    for (int id = 0; id <= COOP_MAX_MEMBERS; id++) {
+        if (!in[id] || t[id] + COOP_CLOCK_THRESHOLD_S < top) continue;
+        const int who = id == 0 ? c->self_id : id;
+        const int maker = c->maker_id && who == c->maker_id;
+        const int pick_maker = pick >= 0 && c->maker_id && pick_who == c->maker_id;
+        if (pick < 0 || (maker && !pick_maker) || (!maker && !pick_maker && who < pick_who)) pick = id, pick_who = who;
+    }
+    *total = t[pick];
+    return pick;
+}
+
 int coop_clock_leader(const CoopClock *c, uint64_t now, uint32_t accepted, uint64_t *ahead) {
     uint64_t total = 0;
     const int id = c->on ? best(c, accepted, now, &total) : 0;
@@ -250,13 +279,21 @@ int coop_clock_poll(CoopClock *c, uint64_t now, uint32_t accepted, CoopClockSet 
         now < c->quiet_until || now < c->quiet_set_until || (c->issued_once && now - c->last_issue_ms < COOP_CLOCK_SET_EVERY_MS))
         return 0;
     uint64_t total = 0;
-    const int id = best(c, accepted, now, &total);
-    if (!id || total <= c->total || total - c->total <= COOP_CLOCK_THRESHOLD_S) return 0;
+    int id = best(c, accepted, now, &total);
+    if (!c->joined) {
+        if (!id) return 0;                                        // nobody to meet yet: the join waits for the first member that counts
+        c->joined = 1;                                            // decided once, whatever it comes to
+        id = join_reference(c, accepted, now, &total);
+        if (!id) return 0;                                        // this game is the room's hour
+    } else if (!id || total <= c->total || total - c->total <= COOP_CLOCK_THRESHOLD_S) {
+        return 0;
+    }
     const CoopClockPeer *p = &c->peer[id];
     const uint32_t target = (uint32_t)((p->sec + carried(now - p->recv_ms)) % COOP_CLOCK_DAY_S);
     const uint32_t forward = (target + COOP_CLOCK_DAY_S - c->sec) % COOP_CLOCK_DAY_S;
     if (forward <= COOP_CLOCK_THRESHOLD_S || forward >= COOP_CLOCK_DAY_S - COOP_CLOCK_THRESHOLD_S) {
-        c->total = total, c->st.aligned++;   // the same sky already: the total is taken without a set
+        if (total > c->total) c->total = total;
+        c->st.aligned++;   // the same sky already: the total is taken without a set
         return 0;
     }
     set->sec = target, set->member = id, set->session = p->session, set->total = total;

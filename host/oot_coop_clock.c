@@ -58,7 +58,7 @@ static struct {
     SRWLOCK lock, game_lock;   /* the engine's (game thread and co-op thread); one update at a time */
     CoopClock eng;
     int on, live;              /* the layer runs on this build; the layer is on now (read by the co-op thread) */
-    int follow, consent, self, was_playing, trace, ticket_waits;
+    int follow, consent, self, maker, was_playing, trace, ticket_waits;
     uint64_t consent_at, deny_since, follow_at, status_at;
     CoopClockStats said;
 } K = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT};
@@ -118,6 +118,7 @@ static void refresh_consent(uint64_t now) {
         CoopView view;
         coop_view_get(&view);
         K.self = view.state == COOP_JOINED ? view.self : 0;
+        K.maker = view.state == COOP_JOINED ? view.maker : 0;
         ok = K.self != 0;
         K.deny_since = 0;
     } else if (!K.deny_since) {
@@ -187,6 +188,7 @@ static void update(Ctx *c) {
     AcquireSRWLockExclusive(&K.lock);
     if (K.eng.on != enabled) memset(&K.said, 0, sizeof K.said);   /* (a layer that was switched starts its counters again) */
     coop_clock_set_enabled(&K.eng, enabled);
+    coop_clock_room(&K.eng, K.self, K.maker);   /* (who the room's hour is among equal totals at the join) */
     coop_clock_look(&K.eng, &look);
     if (enabled) {
         n = coop_clock_outgoing(&K.eng, now, out, sizeof out);

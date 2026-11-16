@@ -2477,6 +2477,22 @@ How it works (`host/coop_clock.h` has the numbers):
   games whose totals started apart pass a day between them. A game that is ahead is never touched; nobody is set backward; at the
   first meeting the player whose run has lived longer wins, which costs the other at most one counted day. When the two times of
   day already agree to ten minutes, the total is adopted without a set.
+- **The join.** Totals only say who has lived longer: two games that start together have totals within the five seconds whatever their
+  skies, and the rule above alone would leave their skies half a day apart (a pair that did exactly that stood eleven game hours apart for
+  a hundred seconds). So the first time a game meets a member that counts (the same map, its clock running, no event, under the same
+  guards as any set: not while loading, changing map, in an event or before its own clock has been seen to run) after the layer was
+  switched on, it decides **once** whose hour is the room's: the highest total among itself and the members that count, totals within
+  ten game minutes of the highest being the same, and among the same the **room's maker** (the lowest member id if the maker is not
+  among them). I chose the highest total because that is the clock that has run longest and the one the rule above would have followed;
+  and the maker for a tie because every game can tell who made the room, so every game picks the same one and nobody follows anybody
+  who follows them. If the room's hour is another member's, this game moves its clock to that member's time of day the shortest way
+  **forward**, at most 24 game hours (a set to an earlier hour counts a day), whatever the totals say; its total afterwards is the
+  member's or its own, whichever is higher, so a set never lowers a total and nobody is set back by another's join. If the room's hour
+  is this game's, nothing is set: the others follow it. A game that is already ahead, a game with the layer off (the rule not signed,
+  or `coop_clock_follow=0`), a game alone in its map, and a game still loading or in an event set nothing at a join, and one that
+  waits is asked when it can. The layer starting again (a room left and entered, a rule accepted again) is a join of its own, and a
+  join makes at most one set; afterwards only the rule above applies. The set is logged by the same line as any other
+  (`member N is ahead: this game's clock is set to ...`).
 - A set must be seen to take (the clock moved by what was asked within three seconds); one that did not take is counted, logged
   and not tried again until the next load. A moment in which the gameplay owner is busy is tried again, not counted as a refusal.
 - A total that grew faster than any clock can between two messages of one member and is above everything else this game knows is

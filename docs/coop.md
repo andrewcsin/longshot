@@ -28,7 +28,7 @@ that does not work: see [Co-op version](#co-op-version).
 ## Co-op version
 
 Two players on builds that do not match cannot always play together: a message one build sends is not the one the other reads
-(r16's pose and r17's, which carries the outfit, refuse each other, and the body is not shown; so do r18's and r19's, which carries the cutscene flag), and an older build cannot tell
+(r16's pose and r17's, which carries the outfit, refuse each other, and the body is not shown; so do r21's and r22's, which carries the cutscene flag), and an older build cannot tell
 its player why nothing shows. The **co-op version** is a number every build says to the others in the room,
 with the name of the test build it belongs to; a game whose number is not the other's refuses the pair, tells its player who
 has to update, and sends and takes nothing of that player's but the number itself. Nothing crosses between two games either until
@@ -125,7 +125,7 @@ gate; ...`; and when a later number makes the pair match again `member <n> (<nam
 `tests/coop_version_test.c` with `tests/test_coop_version.py` (real sessions: the same version, a newer maker and a newer joiner, a
 game that sends no number as maker and as joiner, a number that arrives late, junk, a member that is never heard, a member that
 comes back in another session, three in a room; and the docs' table), `tests/coop_chat_test.c` (the notice),
-`tests/test_menu_coop_tab.py` (the tab's two lines and the interface's version 32) and `tests/coop_join_publication_test.c` (progress sync
+`tests/test_menu_coop_tab.py` (the tab's two lines and the interface's version 33) and `tests/coop_join_publication_test.c` (progress sync
 does not wait for a refused member). Checked against real games: the build with the gate against r16's, in both directions.
 
 ### Mods
@@ -1497,7 +1497,7 @@ table is missing or damaged) progress sync shares nothing and the log says why; 
 **Games that do not match.** The list is part of the progress schema (each flag's row says whether it is a story scene): a game
 whose list differs, because of another build or dump of the game, merges nothing with this one, and says which member it was
 (`member N's progress table is not this game's`) instead of leaving it unidentified in silence. The co-op version goes up with
-the feature (table at the top), so a game of an older build says who has to update, in words.
+the feature, to 6 (r23; the table at the top): r22 and r23 refuse each other, so a game of an older build says who has to update, in words.
 
 **Changing the rule** in a running room is a change of the signed rules like any other: each player accepts it. Switched to
 Shared, every game tells the room the story-scene flags it has at that moment; switched to Per player, nothing more is told or
@@ -1563,7 +1563,8 @@ The normal copy-before-progress rule remains in force. Joining, accepting and re
 The host/renderer view uses API 28 for the combined membership revision, pool epoch and temporary-profile status
 (27 is the terms-only view; 26 was the earlier temporary-profile view). API 32 adds the view's `terms` number (the room's terms this
 player accepted, 0 when not), which the maker's Room rules page and Go to friend read instead of the whole
-offer's `accepted`. Both binaries must use the matching interface.
+offer's `accepted`. API 33 adds `HOS_COOP_MARK_EVENT`, the mark flag of the cutscene label ([While a player is in a cutscene](#while-a-player-is-in-a-cutscene)).
+Both binaries must use the matching interface.
 
 The first Accept stays armed across menu frames while you read the signed terms, including moving between their rows.
 Back returns to the same Accept row for confirmation. Selecting a different room action, closing the menu or receiving
@@ -2243,7 +2244,7 @@ player is at now, between the last held pose and that one, as it would across a 
 one step of what it moved, over at most half a second, and never a step past the new place (a pose that is not held after a held one is a
 new place, not a speed to carry on at). The delay is as it was before the event.
 
-**Co-op version.** The flag is why the co-op version is 2 (r19): r18 and r19 refuse each other ([Co-op version](#co-op-version)).
+**Co-op version.** The flag is why the co-op version is 5 (r22): r21 and r22 refuse each other ([Co-op version](#co-op-version)).
 
 **What the checks cover and what they do not.** `tests/test_coop_players.py` (with `tests/oot_coop_players_test.c`) runs the sender on a fake
 game (the cadence, the immediate change at both ends, the frozen place and animation, the bound, the map, the stop and the missing event manager, and

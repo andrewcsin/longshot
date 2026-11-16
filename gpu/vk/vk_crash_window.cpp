@@ -3,8 +3,11 @@
 // the helper loaded, by name (SDL3 or SDL2, whichever it is), and SDL's software renderer: no Vulkan and not even the GPU's
 // driver, as the crash may have been the GPU's. Dear ImGui lays the text out and makes the triangles; SDL_RenderGeometryRaw
 // draws them (ImGui's own SDL_Renderer back ends link SDL, which this module does not). Keys: Tab and the arrows pick a
-// button, Enter presses it, Escape the last; the wheel, Page Up and Page Down scroll a page longer than the window.
+// button, Enter presses it, Escape the last; the wheel, Page Up and Page Down scroll a page longer than the window. A press
+// is the player's choice, not input left over (Input): no key repeats, nothing in a page's first kQuiet, and a key that went
+// down then only once it has been let go.
 #include <algorithm>
+#include <bitset>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -128,13 +131,29 @@ struct Sdl {
 };
 
 // ---- the input a page takes, read from SDL's events at their offsets (host/hos_sdl.c reads the same) ----
+// (a page's first moments take no press: a key held or mashed as the game died, a key or click queued while the page before
+// was sending, never presses a button the player has not read. The window raises itself, so it gets those keys)
+constexpr auto kQuiet = std::chrono::milliseconds(400);
 struct Input {
     bool quit = false, resized = false, left = false;
     bool moved = false, down = false, up = false;
     float x = 0, y = 0, wheel = 0;
     int scancode = 0;   // (a key pressed: its USB HID usage; 0 none)
     bool shift = false;
+    bool quiet = false;               // (in the page's first kQuiet: presses are not taken)
+    std::bitset<512>* held = nullptr;   // (the page's keys that went down unheard and are not yet let go)
 };
+// A key going down (not a repeat) or up, in the order SDL had them
+void key_event(Input& in, int code, bool down, uint16_t mods) {
+    if (code <= 0 || code >= 512) return;
+    if (!down) {
+        in.held->reset((size_t)code);
+        return;
+    }
+    if (in.quiet) in.held->set((size_t)code);
+    if (in.held->test((size_t)code)) return;
+    in.scancode = code, in.shift = mods & 3;
+}
 void read_event(int v, const uint8_t* raw, Input& in) {
     uint32_t type;
     memcpy(&type, raw, 4);
@@ -146,11 +165,15 @@ void read_event(int v, const uint8_t* raw, Input& in) {
         case 0x210: in.quit = true; break;                         // (close requested)
         case 0x206: case 0x207: case 0x204: in.resized = true; break;   // (resized, pixel size changed, exposed)
         case 0x20d: in.left = true; break;
-        case 0x300: memcpy(i, raw + 24, 4), in.scancode = i[0], in.shift = (raw[32] | raw[33] << 8) & 3; break;
+        case 0x300: case 0x301:   // (key down, up: SDL_KeyboardEvent's scancode at 24, mod at 32, repeat at 37)
+            if (type == 0x300 && raw[37]) break;
+            memcpy(i, raw + 24, 4), key_event(in, i[0], type == 0x300, (uint16_t)(raw[32] | raw[33] << 8));
+            break;
         case 0x400: memcpy(f, raw + 28, 8), in.x = f[0], in.y = f[1], in.moved = true, in.left = false; break;
         case 0x401: case 0x402:
             if (raw[24] != 1) break;
             memcpy(f, raw + 28, 8), in.x = f[0], in.y = f[1], in.moved = true;
+            if (type == 0x401 && in.quiet) break;
             (type == 0x401 ? in.down : in.up) = true;
             break;
         case 0x403: {
@@ -168,11 +191,15 @@ void read_event(int v, const uint8_t* raw, Input& in) {
         else if (raw[12] == 11) in.left = true;
         else if (raw[12] == 3 || raw[12] == 5 || raw[12] == 6) in.resized = true;
         break;
-    case 0x300: memcpy(i, raw + 16, 4), in.scancode = i[0], in.shift = (raw[24] | raw[25] << 8) & 3; break;
+    case 0x300: case 0x301:   // (key down, up: SDL_KeyboardEvent's repeat at 13, keysym's scancode at 16, mod at 24)
+        if (type == 0x300 && raw[13]) break;
+        memcpy(i, raw + 16, 4), key_event(in, i[0], type == 0x300, (uint16_t)(raw[24] | raw[25] << 8));
+        break;
     case 0x400: memcpy(i, raw + 20, 8), in.x = (float)i[0], in.y = (float)i[1], in.moved = true, in.left = false; break;
     case 0x401: case 0x402:
         if (raw[16] != 1) break;
         memcpy(i, raw + 20, 8), in.x = (float)i[0], in.y = (float)i[1], in.moved = true;
+        if (type == 0x401 && in.quiet) break;
         (type == 0x401 ? in.down : in.up) = true;
         break;
     case 0x403: {
@@ -351,13 +378,17 @@ float body(ui::Ctx& c, const Layout& l, const MkwCrashPage& p, float y, bool dra
 
 int page(Window& w, const MkwCrashPage& p) {
     ((void (*)(void*, const char*))w.sdl.SetTitle)(w.win, p.title ? p.title : "Longshot");
-    int sel = 0, pressed = -1, result = -3;
+    int sel = 0, pressed = -1, result = -3;   // (pressed: the button the mouse went down on, on this page only)
     float scroll = 0, mx = -1, my = -1;
     bool dirty = true;
+    const auto shown = std::chrono::steady_clock::now();
+    std::bitset<512> held;
     while (result == -3) {
         Input in;
+        in.held = &held;
         alignas(8) uint8_t raw[128];
         if (w.sdl.wait(raw, dirty ? 0 : 500)) {
+            in.quiet = std::chrono::steady_clock::now() - shown < kQuiet;
             read_event(w.sdl.v, raw, in);
             while (w.sdl.wait(raw, 0)) read_event(w.sdl.v, raw, in);
             dirty = true;

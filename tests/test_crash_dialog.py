@@ -474,6 +474,14 @@ def source_checks():
     assert not re.search(r"\b(?:ExitProcess|_exit|_Exit|TerminateProcess)\s*\(", code), "the helper ends by returning from main"
     for forbidden in ("hos_sdl_", "rx_start", "hos_display", "hos_boot"):
         assert forbidden not in code, "the helper starts nothing of the game's: " + forbidden
+    # (the crash window takes a press, never input left over: no key repeats, nothing in a page's first moments, a key down
+    # then only once let go)
+    window = (ROOT / "gpu/vk/vk_crash_window.cpp").read_text(encoding="utf-8")
+    assert "if (type == 0x300 && raw[37]) break;" in window and "if (type == 0x300 && raw[13]) break;" in window, \
+        "a key repeat (SDL3's, SDL2's) presses no button"
+    assert "in.quiet = std::chrono::steady_clock::now() - shown < kQuiet;" in window and \
+        "if (in.quiet) in.held->set((size_t)code);" in window and "if (type == 0x401 && in.quiet) break;" in window, \
+        "a key or click in a page's first moments presses nothing, and a key held then only after it is let go"
     # (of the back end's module, only the crash window: gpu/vk/vk_crash_window.cpp, SDL's renderer, never the renderer itself)
     assert set(re.findall(r"\bmkwvk_\w+", code)) == {"mkwvk_crash_page", "mkwvk_crash_page_fn", "mkwvk_crash_close",
                                                       "mkwvk_crash_close_fn"}, set(re.findall(r"\bmkwvk_\w+", code))

@@ -26,8 +26,12 @@ in), its gold buttons (`gpu/vk/vk_crash_window.cpp`, with `gpu/vk/vk_ui.h`'s dra
    not reached, with **Try again**; or the report refused). Report manually and the log folder stay to be had.
 
 Tab and the arrows pick a button, Enter presses it, Escape is the last; the wheel and Page Up and Down scroll a page
-longer than the window. Without the window (no SDL renderer, or a `longshot_vk` without `mkwvk_crash_page`), SDL's
-message box says the same, and on Windows without SDL, Windows' own.
+longer than the window. A press is the player's, not input left over from the game: a key repeat presses nothing, nor
+a key or click in a page's first 0.4 s (a key down then counts only once it has been let go), so Space or Enter held
+or mashed as the game died, or pressed while the page before was sending, never presses a button.
+
+Without the window (no SDL renderer, or a `longshot_vk` without `mkwvk_crash_page`), SDL's message box says the same,
+and on Windows without SDL, Windows' own.
 
 **Send crash reports automatically.** A player who ticks it in the launcher's Settings has a `longshot_crash.ini` in
 each game folder with the line `send=1` (`hos_crash_auto_send`). The helper then makes the same report as Report

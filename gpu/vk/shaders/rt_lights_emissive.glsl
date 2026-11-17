@@ -37,6 +37,12 @@ uint rt_emissive_base() {
     if (rt_grid[0] == 0u || rt_grid[4] <= 8u || rt_grid[7] == 0u) return 0u;
     return rt_grid[7] + ((rt_grid[4] - 8u) / 20u) * kEmissivePaneLight;
 }
+/// The share of what arrives on a window's other face that it lets through (the control file's `windowshare=`, a choice: a pane is not clear glass: its panes, its frame, its dirt; default 0.5), written by the host
+/// in the region's header word 10
+float rt_emissive_window_share() {
+    const uint e = rt_emissive_base();
+    return e == 0u ? 0.5 : (rt_grid[e + 10u] == 0u ? 0.5 : uintBitsToFloat(rt_grid[e + 10u]));
+}
 uint rt_emissive_lights() {
     const uint e = rt_emissive_base();
     return e == 0u ? 0u : rt_grid[e];

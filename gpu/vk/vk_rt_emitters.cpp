@@ -271,15 +271,17 @@ void poll_ctl(State& S) {
     S.live = now;
     g_pane_lights.store(S.live.pane_lights), g_point.store(S.live.point), g_block.store(S.live.relcut > 0.0f), g_flames.store(S.live.flames), g_census.store(S.live.flame_census || (getenv("RX_VK_RT_FLAME_CENSUS") && std::atoi(getenv("RX_VK_RT_FLAME_CENSUS")) != 0));
     S.list.flames_beside_lamps = S.live.flame_lamp || g_path_mode.load();
+    S.book.set_window_share(S.live.window_share);
     if (gap_now(S) != gap_before) {
         S.islands.clear();
         const uint32_t gone = S.list.drop_panes();
         logf("vk: rt emitters: the island gap is now %.2f: %u panes let go, they are made again from their draws", static_cast<double>(gap_now(S)), gone);
     }
-    logf("vk: rt emitters: live words now: panes=%s panelights=%d islandgap=%s relcut=%g (scene light %g) keep=%s paneflat=%g panemax=%g flames=%d flamelamp=%d flamecensus=%d", S.live.point ? "point" : "centre", S.live.pane_lights ? 1 : 0,
+    logf("vk: rt emitters: live words now: panes=%s panelights=%d islandgap=%s relcut=%g (scene light %g) keep=%s paneflat=%g panemax=%g flames=%d flamelamp=%d flamecensus=%d windowshare=%g flameprog=%016llx,%016llx,%016llx,%016llx", S.live.point ? "point" : "centre", S.live.pane_lights ? 1 : 0,
          S.live.island_gap >= 0.0f ? std::to_string(static_cast<double>(S.live.island_gap)).c_str() : "env", static_cast<double>(S.live.relcut), static_cast<double>(S.scene_light),
          S.live.keep >= 0 ? std::to_string(S.live.keep).c_str() : "env", static_cast<double>(S.live.pane_flat), static_cast<double>(S.live.pane_max), flames_mode(),
-         S.live.flame_lamp ? 1 : 0, S.live.flame_census ? 1 : 0);
+         S.live.flame_lamp ? 1 : 0, S.live.flame_census ? 1 : 0, static_cast<double>(S.live.window_share), static_cast<unsigned long long>(S.live.flame_prog[0]), static_cast<unsigned long long>(S.live.flame_prog[1]), static_cast<unsigned long long>(S.live.flame_prog[2]),
+         static_cast<unsigned long long>(S.live.flame_prog[3]));
 }
 
 /// The lights as grid_frame gives them with the live words applied: no pane under `panelights=0`, `paneflat=` and `panemax=`, and `keep=`'s fade of a light whose draw has not come for a while
@@ -535,6 +537,15 @@ void flipbook_draw(const NvnState& s, const Program& p, const DrawArgs& d, const
     }
 }
 
+/// A program the control file's `flameprog=<key>` names: treated as the flip-book family (the next check run's pixel history names the draws that make the flames; this wires one in at once)
+bool named_flame(uint64_t key) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    for (const uint64_t k : S.live.flame_prog)
+        if (k && k == key) return true;
+    return false;
+}
+
 /// A blended depth-testing draw whose program reads storage blocks: a particle system. Its fragment stage says what it is (rt_emitters::kFlipbookHash): the flip-book flame family is a flame (flipbook_draw); a
 /// program that shows the scene behind it is haze, a lit one is smoke or dust: no light. `flames=0` counts the draw and does nothing else
 bool particle_flame_draw(const NvnState& s, const Program& p, const DrawArgs& d, const View& v) {
@@ -543,7 +554,7 @@ bool particle_flame_draw(const NvnState& s, const Program& p, const DrawArgs& d,
     rt_emitters::ParticleDraw pd;
     pd.blended = true, pd.depth_test = s.ds.dt != 0, pd.depth_write = s.ds.dw != 0;
     pd.fragment = answer == emit::SpriteAnswer::kYes ? 0u : answer == emit::SpriteAnswer::kScreen ? 1u : answer == emit::SpriteAnswer::kPending ? 3u : answer == emit::SpriteAnswer::kNo ? 4u : 2u;
-    pd.flipbook = u.frag_hash == rt_emitters::kFlipbookHash;
+    pd.flipbook = u.frag_hash == rt_emitters::kFlipbookHash || named_flame(p.key);
     pd.layout = true, pd.live = 1;
     rt_emitters::Emitter unused;
     const rt_emitters::Verdict verdict = rt_emitters::make_particle_flame(pd, tuning(), v.valid ? v.eye : nullptr, p.key, 1, unused);

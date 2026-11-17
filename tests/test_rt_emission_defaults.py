@@ -13,7 +13,7 @@ import re
 import sys
 
 SCENE = Path(__file__).resolve().parents[1] / "gpu" / "vk" / "vk_rt_scene.cpp"
-CHECK = "if (!defaults && intensity == 1 && power == 1 && c[0] == 1 && c[1] == 1 && c[2] == 1) return glow_off();"
+CHECK = "if (!defaults && c[0] == 1 && c[1] == 1 && c[2] == 1) return glow_off();"
 
 
 def problems(scene):

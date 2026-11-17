@@ -155,6 +155,8 @@ SW(HOS_RESTART_OF, diag, int, "unset: no earlier run to wait for", "The process 
 SW(HOS_RES_LOG, diag, bool, "off", "Logs the 3D's resolution scale and the game's dynamic-resolution fields every 300 presents.")
 SW(HOS_RES_SCALE, player, float, "the menu's Resolution scale", "The fixed-resolution path's 3D scale, over the Insert menu's Resolution row.")
 SW(HOS_RT_POOL_MB, tune, int, "the game's pool scaled with the output's pixels: at least 512 MB, 900 MB past 4K", "Sets the size of the game's render-target pool in MB, over the scaled default.")
+SW(HOS_RX_TRACE, diag, string, "off: nothing recorded", "Records one frame of the renderer's calls and the guest memory they read into this file, for longshot --play-trace. Game data.")
+SW(HOS_RX_TRACE_AT, diag, int, "the first present", "Which present (counted from 1) the recorded frame follows.")
 SW(HOS_SAMPLE, diag, string, "off", "Samples the named thread's instruction pointer every millisecond (with HOS_PROFILE_EVERY).")
 SW(HOS_SAMPLE_ALL, diag, string, "off (HOS_PROFILE=1 sets it to the profile folder's all.txt)", "Writes every game and renderer thread's stack every 2 ms to the path, while <path>.go exists.")
 SW(HOS_SAMPLE_FILE, diag, string, "unset: HOS_SAMPLE logs its most frequent places only", "Writes every HOS_SAMPLE sample's whole stack to the given file.")

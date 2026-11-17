@@ -513,6 +513,12 @@ case-sensitive, and an unknown one is ignored.
 | `RX_VK_DUMP_FAILED=<dir>` | The native code of every program that does not translate, for `nx2/lower_test.py` (game data: keep it local) |
 | `RX_VK_SHADER_DIR=<folder>` | Each of the renderer's built-in shaders (`gpu/vk/shaders/*_spv.h`, `host_shaders/`) taken from `<folder>/<name>.spv` when that file is SPIR-V (`clear_vert.spv` for `clear_vert_spv.h`; `gpu/vk/vk_builtin_spv.h`), each logged once; a missing file is the compiled-in one, a file that isn't SPIR-V is named in the log and the compiled-in one used. For trying a shader edit without a renderer build: `glslangValidator -V <source> -o <folder>/<name>.spv`, then start the game again. Not taken from `longshot_env.txt` (a `_DIR` switch) |
 
+### One frame recorded and played with no game
+
+`HOS_RX_TRACE=<file>` records one frame of what the game asks of the renderer, and `longshot --play-trace <file>` plays
+it with no game running: [development/trace-replay.md](development/trace-replay.md) has the commands, when it fits, what
+a trace holds and its limits. A trace is made from the game: it never leaves your PC.
+
 ### Time and profiles
 
 #### The profiling mode

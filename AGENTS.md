@@ -44,6 +44,9 @@ Read the guide for each task you perform:
   [docs/agent-pull-requests.md](docs/agent-pull-requests.md) has the agent-specific PR workflow.
 - **Posting a claim, finding, PR, blocker or finished task:** follow the
   [team-updates skill](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/team-updates/SKILL.md).
+- **Iterating on how a frame is drawn:** record one frame and play it with no game
+  (`longshot --play-trace`): [docs/development/trace-replay.md](docs/development/trace-replay.md) says when it fits and what it cannot test. A
+  trace is game data: it never leaves the PC, and it does not stand in for the run in the game a pull request needs.
 - **Measuring a change or a switch in the game against `main`:** follow the
   [measure skill](.claude/skills/measure/SKILL.md).
 - **Getting a change tested on hardware you don't have:** ask the Test Farm on the pull request (`@Beanstalk <what to

@@ -60,6 +60,13 @@ static void renderer(uint64_t gpu, uint64_t size) {
 }
 static void vulkan_invalidate(uint64_t gpu, uint64_t size) { vulkan_calls++; renderer(gpu, size); }
 static void wgr_nvn_invalidate(uint64_t gpu, uint64_t size) { fallback_calls++; renderer(gpu, size); }
+// (HOS_RX_TRACE's recorder, host/rx_trace.h: the wrapper tells it of the call while it records. It is off here, as in
+// every run that does not record, so the wrapper must not reach it)
+static int rx_trace_on;
+static void rx_trace_invalidate(uint64_t, uint64_t) {
+    std::fprintf(stderr, "FAIL: the recorder was called while it is off\n");
+    std::exit(1);
+}
 
 #include "actual_invalidate.inc"
 

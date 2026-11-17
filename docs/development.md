@@ -72,6 +72,9 @@ The dump can also come from `OOT_DUMP` (its folder) or `OOT_EXEFS`; `OOT_WORK` m
 
 The built game's own arguments (`image.bin`, `--romfs`, `--user`, `--trace`, `--prepare-shaders`) are in the README's
 [Running the game from the command line](../README.md#running-the-game-from-the-command-line).
+What a build's `--prepare-shaders` run does, its journal, the supervisor that starts it again past a shader the GPU
+driver dies or hangs in, and the files it leaves in `cache/`:
+[The shader preparation at a build](development/shader-preparation.md).
 
 Scripted test input (`HOS_INPUT_SCRIPT` and `HOS_INPUT_LIVE`) is applied before the window-focus check. A log saying
 the game window is not in front does not mean those presses were discarded. `HOS_HEADLESS` and

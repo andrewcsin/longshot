@@ -156,10 +156,11 @@ struct Frame {
     int32_t lights[4];
     float hit[4], bounce[4], more[4], mover[4];
     float prev_view_proj[16];
+    int32_t cuts[4];
     float prev_eye[4];
 };
 static_assert(sizeof(Frame) <= kFrameBytes);
-static_assert(sizeof(Frame) == 384, "rt_pt.comp's block");
+static_assert(sizeof(Frame) == 400, "rt_pt.comp's block");
 
 struct State {
     std::mutex mu;
@@ -490,7 +491,10 @@ void read_ctl(State& k) {
     k.ctl_last.assign(text, n);
     static const char* const gaps = " \r\n\t";
     bool any = false;
+    const pol::AlphaMode was_bounce = k.live.bounce_alpha, was_spec = k.live.spec_alpha;
+    const int was_flat = k.live.flat_from;
     for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) any |= pol::live_word(k.live, w) || pd::word(k.dn, w) || nrd::word(w);
+    if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat) k.live.reset = true;   // (the cost levers change the picture: the accumulation starts again)
     if (any)
         logf("vk: rt path: switches now: %s, view %d, sun gain %.3f, sky gain %.3f, factor %.4g (0: measured; the factor's quantile %.2f), sky level %.1f, cone %.3f degrees, cap %d, settle %d, log %d",
              pol::mode_name(k.live.mode), static_cast<int>(k.live.view), static_cast<double>(k.live.sun), static_cast<double>(k.live.sky), static_cast<double>(k.live.factor), static_cast<double>(k.live.calpct),
@@ -552,7 +556,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -844,6 +848,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         fr.bounce[0] = use_bounce ? 1.0f : 0.0f, fr.bounce[1] = 2.0f / (std::max(std::fabs(v.proj[5]), 1e-3f) * static_cast<float>(v.height)), fr.bounce[2] = 300.0f, fr.bounce[3] = 1.0f;
         fr.more[0] = use_bounce ? static_cast<float>(k.live.depth) : 1.0f, fr.more[1] = k.live.rr_min, fr.more[2] = k.live.spec ? 1.0f : 0.0f, fr.more[3] = k.live.spec_rough;
         std::memcpy(fr.prev_view_proj, v.prev_view_proj, sizeof fr.prev_view_proj);
+        fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha), fr.cuts[1] = static_cast<int32_t>(k.live.spec_alpha), fr.cuts[2] = k.live.flat_from, fr.cuts[3] = 0;
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;
         fr.mover[0] = k.live.movers ? 1.0f : 0.0f, fr.mover[1] = static_cast<float>(k.live.move_keep), fr.mover[2] = k.live.move_luma, fr.mover[3] = k.live.move_dist;

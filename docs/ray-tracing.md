@@ -1388,6 +1388,31 @@ draw's light block and environment cube are read once a frame), the bit and two 
   with the number of draws that did store guides. A small group of blended or not-patched draws in the world pass is the eyes (the coordinator can then hide that program or ask for its recipe). **The rule to build once it
   is known**: a pixel whose final colour was written by a draw that stored no guide keeps the game's colour; the way is a marker the guide-less draws leave (the blended ones can bind a set whose F0 and flags image is a
   marker image of the scene's size, so their stores mark the pixels they touch, and the trace pass leaves marked pixels as the game drew them); not built before the run says which of the three it is.
+- **Two cost levers** (live words, `RX_VK_RT_PT_CTL` and the environment twins, sticky like the others; a change restarts the accumulation; the status line names them when they are off their defaults).
+  **`bouncealpha=exact|bits|none`** (`RX_VK_RT_PT_BOUNCEALPHA`) and **`specalpha=`** (`RX_VK_RT_PT_SPECALPHA`), default `exact`; **`flatfrom=N`** (`RX_VK_RT_PT_FLATFROM`, 0..8, default 0 = never).
+  | ray | `bouncealpha` | `specalpha` | `flatfrom` |
+  |---|---|---|---|
+  | the first sun ray from the surface, the reservoir's shadow ray from the surface, the sky ray when the bounce is off | no | no | no |
+  | the diffuse bounce ray from the surface, and the ray of every further bounce (traversal) | yes | no | no |
+  | the sun ray and the light's shadow ray cast from a bounce hit, at every depth | yes | no | no |
+  | the specular ray (traversal), and the sun and light rays cast from its hit | no | yes | no |
+  | the colour of a diffuse bounce hit at depth N or more (1 is the first hit) | no | no | yes |
+  | the colour of the specular ray's hit | no | no | no |
+  **What the cut-out test is in this pass**: the trace pass is not built with `EXACT`, so a ray that has the test (`RT_PROCEED` in the build for a device with no micromaps and cut-outs by their bits) offers each cut-out
+  triangle as a candidate and the baked coverage bits decide whether it is solid: there is **no texture lookup** in it. So `exact` and `bits` are the same here (the pass as it was, bit for bit; `bits` is accepted for
+  the words' sake), and the lever is `none`: the ray is flown with the Opaque flag (and in a build with micromaps without theirs), the cut-outs are solid to it, no candidate is offered and `rayQueryProceedEXT`
+  runs no loop body. (I chose the ray flag over skipping the loop after the fact: the hardware then never stops for the candidates, which is what the time is.) **What to expect**: the candidate loop is the cut-outs'
+  third of the pass (24.3 to 16.4 ms with `RX_VK_RT_ALPHA=0` on the measured square), nearly all of it in the bounces, so `bouncealpha=none` should give back most of that third (the first bounce's and the further
+  bounces' traversal, and their shadow rays, are the rays that start in foliage and fences); **in the picture**: leaves, grass cards, fences and railings are solid to the bounce rays, so they cast a full block of
+  indirect shadow and bounce a solid colour where there should be gaps (the light under a tree is darker and flatter, a fence's bounce is a wall); the primary rays still see the holes, so the shadow of a leaf on
+  the ground by the sun stays right. `specalpha=none` is the same for the reflection of foliage in smooth surfaces (a solid hedge in a mirror): few pixels, small saving.
+  **`flatfrom=N`**: the hit record has **no colour of its own** (its fields are the coordinate's stream, the colour texture's slot, the residual and the recipe's textures); the flat colour there is is the **instance's mean
+  albedo** (`materials.m[record]`, the instances' baked average colour, scaled by `pt.bounce.w`), which is what the bounce already takes where a record is missing or unusable and what `RX_VK_RT_HIT=0` gives every hit,
+  so this lever takes no colour that is not there already. From depth N a hit skips `rt_refl_hit_albedo` altogether: the ray cone's width, the record's kind, the residual or the texture's coordinate (UV
+  interpolation through the soup or the vertex streams), the mip choice and the bindless fetch. **What to expect**: with the hits' texture work being what `RX_VK_RT_HIT=0` removes (the measured second and third
+  bounce costing almost nothing without it), `flatfrom=2` should take most of the textured hits' time past the first bounce at the price of the colour of the second bounce's surfaces being their average (a painted
+  wall or a mosaic floor seen in a bounce is one flat colour, not its pattern: the bounce light's tint is right, its detail is not), and `flatfrom=1` makes the first hits flat too, which is `hit=0` for the bounce.
+  The counters count a flat hit as a hit by the mean albedo.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

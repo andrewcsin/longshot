@@ -27,7 +27,7 @@ layout(binding = 8, std140, row_major) uniform PtFrame {
     vec4 sky_col;         // (rgb: the sky's colour where there is no cube; w: the sky's gain)
     vec4 decode;          // (x: s, y: k of the cube's decode rgb * pow(a, k) * s; z: the level the sky is sampled at; w: the factor's knob, 0: the measured one)
     ivec4 size;           // (x, y: the scene's size; z: the mode, 0 probe, 1 sun; w: the view, rt_pt_policy.h View)
-    ivec4 frame;          // (x: frames since the accumulation was reset, 0: reset now; y: the accumulation's cap; z: bit 0 a cube, bit 1 show the picture; w: a seed)
+    ivec4 frame;          // (x: frames since the accumulation was reset, 0: reset now; y: the accumulation's cap; z: bit 0 a cube, bit 1 show the picture, bit 2 the denoiser's, bit 3 the run's parity (which stamp plane is this frame's); w: a seed)
     vec4 bias;            // (the lamp shadows' ray rules, vk_rt_show.h LampRules: x metres, y per metre from the camera, z per metre of the ray, w the most)
     vec4 stop;            // (x: metres short of the lamp, y: share of the ray short of it, z: the longest ray)
     vec4 lunit;           // (x: a light of ours in the picture's units, rt_di_policy.h kInjectScale; y: the sky ambient at a bounce hit's share; z: the diffuse bounce's gain; w: the lights' gain)
@@ -37,6 +37,7 @@ layout(binding = 8, std140, row_major) uniform PtFrame {
     vec4 more;            // (P4: x the bounces a path may have, 1 is P3's; y the Russian roulette's least chance; z the specular ray on; w the roughness below which a surface gets one)
     vec4 mover;           // (the per-pixel reset: x on; y the frames a cut-short history keeps; z the change of the game's luminance, as a share, that cuts it short; w the change of the distance, as a share, that is another surface)
     mat4 prev_view_proj;  // (D0: the frame before's, as drawn: a world point to its place in that frame)
+    ivec4 cuts;           // (x: bouncealpha, the cut-outs' test for the rays of a diffuse bounce and of the bounce hits' shadow rays; y: specalpha, the same for the specular ray and its hit's; 0 exact, 1 bits (the same here), 2 none; z: flatfrom, the bounce depth from which a hit takes the instance's mean albedo, 0 never)
     vec4 prev_eye;        // (xyz: the camera's place in the frame before; w: the distance's tolerance where a pixel is looked for there)
 } pt;
 layout(binding = 9, std430) buffer Counts { uint c[640]; } counts;

@@ -290,7 +290,8 @@ def check_sources(source, main_cpp):
     chain = block(main_cpp, "bool create_swapchain(", where="gpu/vk/vk_main.cpp")
     assert "const uint32_t fg_sets = mode == VK_PRESENT_MODE_FIFO_KHR || !timeline ? 1 : 2;" in chain and \
         'getenv("RX_VK_FG_TIMELINE")' in chain and \
-        "caps.minImageCount + fg_sets * (uint32_t)swapchain_framegen()" in chain, \
+        "caps.minImageCount + std::min<uint32_t>(fg_sets * (uint32_t)swapchain_framegen()," in chain and \
+        "(uint32_t)kPresentSlotsMax));" in chain, \
         "create_swapchain: two sets' images where the swapchain does not wait for a refresh, one set's under FIFO and " \
         "with RX_VK_FG_TIMELINE=0"
     assert "const uint32_t slots_made = (uint32_t)present_slots_for(swapchain_framegen(), fg_sets == 2);" in chain and \

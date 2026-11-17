@@ -1060,8 +1060,12 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     static const char* timeline_env = getenv("RX_VK_FG_TIMELINE");
     const bool timeline = !(timeline_env && env_value_off(timeline_env));
     const uint32_t fg_sets = mode == VK_PRESENT_MODE_FIFO_KHR || !timeline ? 1 : 2;
+    // (at most kPresentSlotsMax over the least, present_image's frame slots: an image past them would share a slot with
+    // the set still shown (docs/design.md section 13, rule 4) and cost video memory for nothing. swapchain_framegen stops at
+    // 4, so two sets ask for 8 today; the cap keeps that so if it changes: HumanBean's review of #1362)
     if (swapchain_framegen() >= 3 || (swapchain_framegen() >= 2 && fg_sets == 2))
-        ci.minImageCount = std::max(ci.minImageCount, caps.minImageCount + fg_sets * (uint32_t)swapchain_framegen());
+        ci.minImageCount = std::max(ci.minImageCount, caps.minImageCount + std::min<uint32_t>(fg_sets * (uint32_t)swapchain_framegen(),
+                                                                                           (uint32_t)kPresentSlotsMax));
     // (present_image's frame slots for the same sets: a slot per frame of two where the next set is taken early, else 3 as
     // before. The chain is made again when the multiplier, V-Sync or RX_VK_FG_TIMELINE change, so the count changes only
     // with it. Stored with the chain below: retire_swapchain sets 3 for the old one)

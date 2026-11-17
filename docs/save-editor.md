@@ -92,6 +92,7 @@ against each other. `set` on a boss writes the boss's kill counter, its heart co
 fight itself sets (its events, its door, its warp, the sage), so the boss may still be in its room. A quest set to its last step does not hand out what the quest
 gives. A heart piece set in the report does not raise the hearts: give them with `hearts=N`. Items are not equipped for you. A bigger bag, quiver or wallet keeps the smaller ones (as a real save has them), and the Load
 card's songs, stones and medallions follow the edit.
+The edits write `progress.sav` and `caption.sav` of the slot only: `account.sav` (its "cleared once" mark and the rest) and `option.sav` are never changed. Songs and every other item are written to the file itself.
 Edit what you mean to change and play on from a copy first.
 
 ## What keeps your save safe

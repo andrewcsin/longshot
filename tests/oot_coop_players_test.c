@@ -2170,10 +2170,13 @@ static void version_notice(void) {
 
 /* Why the bodies are hidden: the log names the real cause. A withdrawn permission (the room is no longer accepted: changed rules, another
    save) is not "a map change or a load", which a soak found printed for it while Link stood still in one map; and
-   neither is the player's own Leave: the join/leave soak's game that left the room said "a map change or a load" for the other's body. */
+   neither is the player's own Leave: the join/leave soak's game that left the room said "a map change or a load" for the other's body.
+   And neither is a lost relay (cause 4: the session is asking for its room again, the permission goes with it): the two-game relay-restart
+   run found both games blaming "changed rules or permissions, another save, or a withdrawn acceptance" for bodies they hid when
+   nothing of the kind had happened. */
 static void hide_cause(void) {
     static int expired;
-    for (int cause = 0; cause < 4; cause++) {   /* 0: permission withdrawn, 1: the game stopped being played, 2: the liveness grace ran out, 3: this player left the room */
+    for (int cause = 0; cause < 5; cause++) {   /* 0: permission withdrawn, 1: the game stopped being played, 2: the liveness grace ran out, 3: this player left the room, 4: the relay was lost */
         fresh();
         ini_players = 1;
         room(3);
@@ -2190,10 +2193,14 @@ static void hide_cause(void) {
         if (cause == 0) presence = 0;
         else if (cause == 1) playing = 0;
         else if (cause == 2) native_presence_play = &expired;
-        else {   /* the Co-op tab's Leave: the session is in no room, the game's presence is closed with it (the worst case: no permission either) */
+        else if (cause == 3) {   /* the Co-op tab's Leave: the session is in no room, the game's presence is closed with it (the worst case: no permission either) */
             view.state = COOP_LEFT, view.self = 0, view.n = 0, view.version = 4;
             view_fn(&view, NULL);
             playing = 0, presence = 0;
+        } else {   /* the relay went silent for 8 s: the session is still in its room, asking for it again, and the room's permission is not in force while it does */
+            view.state = COOP_RECONNECTING, view.version = 5;
+            view_fn(&view, NULL);
+            presence = 0;
         }
         frame(16);
         CHECK(logged("coop: puppet: member 2 is hidden ("));
@@ -2201,8 +2208,9 @@ static void hide_cause(void) {
         CHECK(logged("the room is not accepted now") == (cause == 0));
         CHECK(logged("liveness grace expired") == (cause == 2));
         CHECK(logged("this game is not in a room (it left the room, or co-op is off)") == (cause == 3));
+        CHECK(logged("the relay was lost") == (cause == 4));
     }
-    if (!failures) puts("PASS hide cause: withdrawn permission, game stopped, grace expired, room left each say their own reason");
+    if (!failures) puts("PASS hide cause: withdrawn permission, game stopped, grace expired, room left, relay lost each say their own reason");
 }
 
 /* A friend's body is not taken away by the room's other members: a newcomer (the engine's offer number covers the member list), its

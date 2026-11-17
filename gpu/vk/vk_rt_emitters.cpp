@@ -16,6 +16,7 @@
 #include "rt_look.h"
 #include "rt_emitters_report.h"
 #include "rt_flame_census.h"
+#include "rt_flame_sprite.h"
 #include "rt_light_grid.h"
 #include "vk_menu.h"   // (opts.rt_look: the look settings, rt_look.h)
 #include "vk_rt_census.h"   // (a program's textures, for the list of a light made by a program we cannot place: probe_of)
@@ -38,7 +39,20 @@ struct State {
     std::mutex mu;
     rt_emitters::List list;
     rt_flame_census::Census census;       // (`flamecensus=1`: the programs of the interval)
-    std::unordered_map<uint64_t, uint32_t> flame_slots;   // (a flame program's material slot, where the scene gave its sprite's texture a job: the record is the texture's mean colour)
+    // (the flip-book flames' sprites: the pool of material slots, a lane's slot by (anchor, lane), the lanes each anchor has used, and the sums of the status line)
+    uint32_t pool_first = 0, pool_count = 0, pool_next = 0;
+    struct LaneSlot {
+        uint32_t slot = 0;
+        uint64_t frame = 0;
+    };
+    std::unordered_map<uint64_t, LaneSlot> lane_slots;
+    std::unordered_map<uint64_t, uint32_t> anchor_lanes;   // (anchor -> mask of the lanes it has made lights)
+    struct SpriteStats {
+        uint64_t draws = 0, read = 0, quads = 0, refused[static_cast<size_t>(rt_flame_sprite::Why::kCount)]{};
+        double power_frame = 0, power_min = 1e300, power_max = 0, power_sum = 0;
+        uint64_t frames = 0, quads_frame = 0, quads_max = 0, uncovered = 0;
+        std::string vm_why;
+    } sp;
     uint32_t flames_told = 0;             // (flame candidates told in full while `flames=0`)
     rt_grid::Book book{grid_params()};   // (the lights the grid holds, with their fades)
     uint64_t grid_frame = ~0ull;          // (the frame the book was last updated for: the passes ask more than once a frame)
@@ -74,12 +88,8 @@ struct DrawWindow {
     uint32_t nkeys = 0;
 };
 thread_local DrawWindow t_window;
-struct DrawFlame {
-    uint64_t program = 0;
-    bool wanted = false;
-    float tint[3]{};
-};
-thread_local DrawFlame t_flame;
+thread_local uint64_t t_sprite_program = 0;
+thread_local std::vector<SpriteJob> t_sprites;   // (this draw's sprites' jobs for the scene: sprite_jobs)
 std::atomic<bool> g_pane_lights{true}, g_point{false}, g_block{false}, g_path_mode{false};
 std::atomic<bool> g_census{[] {
     const char* e = getenv("RX_VK_RT_FLAME_CENSUS");
@@ -130,6 +140,21 @@ void tell_flames(State& S) {
              flames_mode(), S.list.flames_beside_lamps ? 1 : 0, held, moving, static_cast<unsigned long long>(S.stats.flame_follows), static_cast<unsigned long long>(S.stats.flames_gone), S.flames_told,
              static_cast<unsigned long long>(S.stats.flame_refused[static_cast<size_t>(emit::SpriteAnswer::kStorage)]), static_cast<unsigned long long>(S.stats.flame_refused[static_cast<size_t>(emit::SpriteAnswer::kLit)]),
              static_cast<unsigned long long>(S.stats.flame_refused[static_cast<size_t>(emit::SpriteAnswer::kScreen)]), by.empty() ? " none" : by.c_str());
+    }
+    {
+        const State::SpriteStats& sp = S.sp;
+        std::string why;
+        for (size_t k = 1; k < static_cast<size_t>(rt_flame_sprite::Why::kCount); k++)
+            if (sp.refused[k]) why += std::string(why.empty() ? "" : ", ") + rt_flame_sprite::why_name(static_cast<rt_flame_sprite::Why>(k)) + " " + std::to_string(sp.refused[k]);
+        logf("vk: rt emitters: flame sprites (the flip-book family, code %016llx; the vertex stage run on the CPU, the emission evaluated on the GPU every frame): %llu flame draws, %llu sprites read, %llu quads made lights "
+             "(at most %llu in a frame); refused: %s; the flames' power by the sprites' upper bound (the texture taken as 1: luminance x area x pi, summed over a frame's quads) over %llu frames: least %.4g, mean %.4g, "
+             "greatest %.4g; the evaluated mean of each sprite is on the GPU and is not read back here, and the measured radiance of the drawn pixels is not built: the first look at the torch is the check; %s",
+             static_cast<unsigned long long>(rt_emitters::kFlipbookHash), static_cast<unsigned long long>(sp.draws), static_cast<unsigned long long>(sp.read), static_cast<unsigned long long>(sp.quads),
+             static_cast<unsigned long long>(sp.quads_max), why.empty() ? "none" : why.c_str(), static_cast<unsigned long long>(sp.frames), sp.frames ? sp.power_min : 0.0, sp.frames ? sp.power_sum / static_cast<double>(sp.frames) : 0.0,
+             sp.power_max, sp.vm_why.empty() ? "the interpreter ran" : ("the interpreter stopped: " + sp.vm_why).c_str());
+        S.sp.draws = S.sp.read = S.sp.quads = 0, S.sp.frames = 0, S.sp.quads_max = 0;
+        S.sp.power_min = 1e300, S.sp.power_max = 0, S.sp.power_sum = 0;
+        std::fill(std::begin(S.sp.refused), std::end(S.sp.refused), 0ull);
     }
     for (const rt_flame_census::Row& r : S.census.rows()) {
         logf("%s", rt_flame_census::format_row(r, rt_emitters::kLogEvery).c_str());
@@ -191,9 +216,9 @@ void tell(State& S, uint64_t frame) {
             std::snprintf(b, sizeof b, "%s%s %u lights %u triangles %.2f m2", by_kind.empty() ? "" : "; ", kinds[k], em.lights_by_kind[k], em.tris_by_kind[k], static_cast<double>(em.area_by_kind[k]));
             by_kind += b;
         }
-        logf("vk: rt emitters: the emissive list (what the path mode aims rays at): %u lights, %u triangles, %.2f m2 (%s); %u with a material slot (%u by a record that is a texture's mean, %u by an estimate: the folded colour times the pane share), %u bulbs by their drawn colour, %u flames, %u surfaces with no record (not in the list); %u triangles left out past the pool of %u; %.2f KB; "
+        logf("vk: rt emitters: the emissive list (what the path mode aims rays at): %u lights, %u triangles, %.2f m2 (%s); %u with a material slot (%u by a record that is a texture's mean, %u by an estimate: the folded colour times the pane share), %u bulbs by their drawn colour, %u flame quads (evaluated every frame), %u surfaces with no record (not in the list); %u triangles left out past the pool of %u; %.2f KB; "
              "re-reads a frame are the islands line's misses; draws withheld: %s",
-             em.lights, em.triangles, static_cast<double>(em.area), by_kind.c_str(), em.with_slot, em.with_mean, em.with_estimate, em.bulbs, em.flames, em.no_record, em.left_out, rt_emissive::kTrisMax, static_cast<double>(em.words.size() * 4) / 1024.0,
+             em.lights, em.triangles, static_cast<double>(em.area), by_kind.c_str(), em.with_slot, em.with_mean, em.with_estimate, em.bulbs, em.sprites, em.no_record, em.left_out, rt_emissive::kTrisMax, static_cast<double>(em.words.size() * 4) / 1024.0,
              withheld_text(S).empty() ? "none" : withheld_text(S).c_str());
         std::string hist;
         for (uint32_t k = 0; k <= rt_emissive::kCellMax; k++) hist += (k ? " " : "") + std::to_string(em.cells_hist[k]);
@@ -214,6 +239,11 @@ void tell(State& S, uint64_t frame) {
 /// A new frame: old lights go (with RX_VK_RT_EMITTER_KEEP), the status line comes (S.mu held)
 void frame_begin(State& S, uint64_t frame) {
     if (frame == S.frame) return;
+    if (S.sp.quads_frame > 0) {   // (the frame that ended: the flames' power in it (the sprites' upper bound), for the interval's least and greatest)
+        S.sp.power_min = std::min(S.sp.power_min, S.sp.power_frame), S.sp.power_max = std::max(S.sp.power_max, S.sp.power_frame);
+        S.sp.power_sum += S.sp.power_frame, S.sp.frames++, S.sp.quads_max = std::max(S.sp.quads_max, S.sp.quads_frame);
+    }
+    S.sp.power_frame = 0, S.sp.quads_frame = 0;
     S.frame = frame;
     // (`keep=` live: a light not drawn for that many frames fades out over the next quarter and is let go after it; else RX_VK_RT_EMITTER_KEEP's at once)
     S.stats.aged += S.live.keep >= 0 ? S.list.age(frame, S.live.keep > 0 ? rt_emitters::keep_gone(static_cast<uint32_t>(S.live.keep)) : 0u) : S.list.age(frame, tuning().keep);
@@ -384,71 +414,148 @@ void census_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
     if (pl.records.empty() && pl.map_ok) r->records.push_back("(the draw has no instance to read)");
 }
 
-/// A blended draw that tests depth and does not write it, whose program reads storage blocks: a particle system. Its live particles are read from the game's records (emit::particle_places), and the draw
-/// is a flame or why not (rt_emitters::make_particle_flame: unlit, a layout found, a live particle, the particles no wider than a flame; the fairy's system is left out where the lights are made, by the
-/// game's own lamp of her type). `flames=0` counts and tells the candidates only. Returns false when the draw is not one of these (no storage block, no texture)
+/// The sprites a flip-book flame draw makes this frame, each checked (rt_flame_sprite.h): `ok` the ones that may be lights with their records' numbers `ids`, `refused` the others counted by reason, `why` the reason
+/// the vertex stage could not be run when it could not. S.mu is not held
+struct FlameSprites {
+    std::vector<rt_flame_sprite::Sprite> ok;
+    std::vector<uint32_t> ids;
+    uint64_t refused[static_cast<size_t>(rt_flame_sprite::Why::kCount)]{};
+    uint64_t read = 0;
+    bool ran = false;
+    std::string why;
+};
+FlameSprites read_flame_sprites(const NvnState& s, const Program& p, const DrawArgs& d) {
+    FlameSprites out;
+    emit::FlipRead fr;
+    emit::ParticleRead got;
+    out.ran = emit::flip_sprites(s, p, d, rt_flame_sprite::kLanes * 2, fr), out.why = fr.why, out.read = fr.sprites.size();
+    emit::particle_places(s, p, d, rt_flame_sprite::kLanes * 2, got);
+    for (const emit::FlipSprite& fs : fr.sprites) {
+        rt_flame_sprite::Sprite sp;
+        std::memcpy(sp.corner, fs.corner, sizeof sp.corner), std::memcpy(sp.uv, fs.uv, sizeof sp.uv);
+        std::memcpy(sp.in4, fs.in4, sizeof sp.in4), std::memcpy(sp.in5, fs.in5, sizeof sp.in5), std::memcpy(sp.in12, fs.in12, sizeof sp.in12);
+        sp.layer = fs.layer, sp.opacity = fs.opacity, sp.size = fs.size;
+        uint32_t id = fs.instance;
+        for (const emit::ParticleState& ps : got.live)
+            if (ps.instance == fs.instance) std::memcpy(sp.origin, ps.origin, sizeof sp.origin), sp.has_origin = true, id = ps.index;
+        const rt_flame_sprite::Why why = rt_flame_sprite::check(sp);
+        out.refused[static_cast<size_t>(why)]++;
+        if (why != rt_flame_sprite::Why::kOk) continue;
+        out.ok.push_back(sp), out.ids.push_back(id);
+    }
+    return out;
+}
+
+/// The material slot of a lane (the pool's: a lane keeps its slot; when the pool is full a slot nobody used for 120 frames is taken over), 0 when there is none. S.mu held
+uint32_t lane_slot(State& S, uint64_t lane_key, uint64_t frame) {
+    State::LaneSlot& ls = S.lane_slots[lane_key];
+    if (!ls.slot) {
+        if (S.pool_next < S.pool_count) ls.slot = S.pool_first + S.pool_next++;
+        else
+            for (auto& kv : S.lane_slots)
+                if (kv.second.slot && kv.first != lane_key && frame > kv.second.frame + 120) {
+                    ls.slot = kv.second.slot, kv.second.slot = 0;
+                    break;
+                }
+    }
+    if (ls.slot) ls.frame = frame;
+    return ls.slot;
+}
+
+/// A lane's light for the sprite `sp` (null: an empty lane, no triangle), with the job that evaluates its record this frame and the sprite's upper bound for the cells' ranking and the status. S.mu held
+rt_emitters::Emitter make_lane(State& S, const Program& p, uint64_t lane_key, uint32_t lane, uint32_t slot, const float origin[3], const rt_flame_sprite::Sprite* sp, float transmit, uint64_t frame) {
+    rt_emitters::Emitter e;
+    e.kind = rt_emitters::kBulb, e.flame = e.sprite = e.particle = true, e.lane = lane, e.key = lane_key, e.program = p.key, e.mesh = p.key, e.seen = frame;
+    std::memcpy(e.place, origin, 3 * sizeof(float));
+    e.slot = slot, e.slot_has_record = true;
+    e.colour[0] = e.colour[1] = e.colour[2] = 0.0f;   // (no stand-in light: the flame is its quads)
+    if (!sp) return e;
+    auto tris = std::make_shared<std::vector<float>>(18);
+    rt_flame_sprite::triangles(*sp, tris->data());
+    e.tris = tris, e.area = rt_flame_sprite::area(*sp), e.drawn_radius = 0.5f * sp->size, e.radius = std::max(0.15f, 0.5f * sp->size);
+    // (the host's upper bound of the sprite, the texture taken as 1: for the cells' ranking and the status; the GPU evaluates the real record)
+    const float a = rt_flame_sprite::opacity_bound(*sp) * transmit;
+    for (int c = 0; c < 3; c++) e.radiance[c] = e.record[c] = std::max(sp->in4[c], 0.0f) * sp->in12[c] * a;
+    e.sprite_power = 3.14159265f * e.area * (0.2126f * e.radiance[0] + 0.7152f * e.radiance[1] + 0.0722f * e.radiance[2]);
+    S.sp.power_frame += e.sprite_power, S.sp.quads++, S.sp.quads_frame++;
+    SpriteJob job;
+    job.slot = slot, job.layer = sp->layer, job.opacity = sp->opacity, job.gain = transmit;
+    std::memcpy(job.in4, sp->in4, sizeof job.in4), std::memcpy(job.in5, sp->in5, sizeof job.in5), std::memcpy(job.in12, sp->in12, sizeof job.in12);
+    float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+    for (int k = 0; k < 4; k++)
+        for (int c = 0; c < 2; c++) lo[c] = std::min(lo[c], sp->uv[k][c]), hi[c] = std::max(hi[c], sp->uv[k][c]);
+    job.uv[0] = lo[0], job.uv[1] = lo[1], job.uv[2] = hi[0], job.uv[3] = hi[1];
+    t_sprites.push_back(job), t_sprite_program = p.key;
+    return e;
+}
+
+/// A flip-book flame draw: its sprites, as the vertex stage puts them in the world this frame, each checked (a wrong reading is no light and is counted by reason), then one quad each in the emitter list, in a lane of
+/// the flame (the particle's record number modulo the lanes: a lane keeps its entry while the flame lives, so a quad that moves every frame changes no light's number and the cells are not made again), with a record
+/// of its own that the scene's job evaluates this frame (SpriteJob). `flames=0` makes none of it. S.mu is not held
+void flipbook_draw(const NvnState& s, const Program& p, const DrawArgs& d, const View& v) {
+    State& S = st();
+    const FlameSprites fsp = read_flame_sprites(s, p, d);
+    std::lock_guard lk(S.mu);
+    const uint64_t frame = texture_frame_no();
+    frame_begin(S, frame);
+    State::SpriteStats& st = S.sp;
+    st.draws++, st.read += fsp.read;
+    if (!fsp.ran && st.vm_why.empty()) st.vm_why = fsp.why, logf("vk: rt emitters: flame sprites: the vertex stage of program %016llx could not be run: %s", static_cast<unsigned long long>(p.key), fsp.why.c_str());
+    for (size_t k = 1; k < static_cast<size_t>(rt_flame_sprite::Why::kCount); k++) st.refused[k] += fsp.refused[k];
+    if (fsp.ok.empty()) return;
+    if (S.pool_count == 0) return void(st.refused[static_cast<size_t>(rt_flame_sprite::Why::kNoSlot)] += fsp.ok.size());
+    // (the flame's anchor: the mean of its sprites' record origins, on a half metre: one flame of one program is one anchor, the lanes' entries stand at it while the quads move)
+    float origin[3] = {0, 0, 0};
+    for (const rt_flame_sprite::Sprite& sp : fsp.ok)
+        for (int c = 0; c < 3; c++) origin[c] += sp.origin[c] / static_cast<float>(fsp.ok.size());
+    uint64_t anchor = p.key * 0x9e3779b97f4a7c15ull;
+    for (int c = 0; c < 3; c++) anchor = (anchor ^ static_cast<uint64_t>(static_cast<int64_t>(std::llround(origin[c] * 2.0f)))) * 0x100000001b3ull;
+    const std::vector<float> transmit = v.valid ? rt_flame_sprite::transmittance(fsp.ok, v.eye) : std::vector<float>(fsp.ok.size(), 1.0f);
+    int pick[rt_flame_sprite::kLanes];   // (a lane for each sprite by its record's number; two sprites of a lane: the larger stands)
+    std::fill(std::begin(pick), std::end(pick), -1);
+    for (size_t k = 0; k < fsp.ok.size(); k++) {
+        int& at = pick[fsp.ids[k] % rt_flame_sprite::kLanes];
+        if (at < 0 || fsp.ok[k].size > fsp.ok[static_cast<size_t>(at)].size) at = static_cast<int>(k);
+    }
+    uint32_t& used = S.anchor_lanes[anchor];
+    for (uint32_t lane = 0; lane < rt_flame_sprite::kLanes; lane++) {
+        if (pick[lane] >= 0) used |= 1u << lane;
+        if (!(used & (1u << lane))) continue;
+        const uint64_t lane_key = (anchor ^ (0x51ed270b2ull + lane)) * 0x9e3779b97f4a7c15ull;
+        const uint32_t slot = lane_slot(S, lane_key, frame);
+        if (!slot) {
+            st.refused[static_cast<size_t>(rt_flame_sprite::Why::kNoSlot)]++;
+            continue;
+        }
+        const size_t k = pick[lane] >= 0 ? static_cast<size_t>(pick[lane]) : 0;
+        const rt_emitters::Emitter e = make_lane(S, p, lane_key, lane, slot, origin, pick[lane] >= 0 ? &fsp.ok[k] : nullptr, pick[lane] >= 0 ? transmit[k] : 1.0f, frame);
+        bool is_new = false;
+        S.stats.draws++;
+        S.table.add(p.key, "flame", S.list.note(frame, e, S.stats, &is_new), is_new, false);
+    }
+}
+
+/// A blended depth-testing draw whose program reads storage blocks: a particle system. Its fragment stage says what it is (rt_emitters::kFlipbookHash): the flip-book flame family is a flame (flipbook_draw); a
+/// program that shows the scene behind it is haze, a lit one is smoke or dust: no light. `flames=0` counts the draw and does nothing else
 bool particle_flame_draw(const NvnState& s, const Program& p, const DrawArgs& d, const View& v) {
     emit::Unlit u;
     const emit::SpriteAnswer answer = emit::sprite_of(s, p, u, true);
     rt_emitters::ParticleDraw pd;
     pd.blended = true, pd.depth_test = s.ds.dt != 0, pd.depth_write = s.ds.dw != 0;
-    pd.src = static_cast<int>(s.blend[0].src_rgb), pd.dst = static_cast<int>(s.blend[0].dst_rgb);
     pd.fragment = answer == emit::SpriteAnswer::kYes ? 0u : answer == emit::SpriteAnswer::kScreen ? 1u : answer == emit::SpriteAnswer::kPending ? 3u : answer == emit::SpriteAnswer::kNo ? 4u : 2u;
-    if (pd.fragment <= 1) {   // (only an unlit program's records are read: the others are refused before that, and a frame has hundreds of lit particle draws)
-        emit::ParticleRead got;
-        emit::particle_places(s, p, d, rt_emitters::kParticleSample, got);
-        pd.layout = got.layout, pd.read = got.read, pd.live = static_cast<uint32_t>(got.live.size());
-        // (the light stands at the EMITTER'S ORIGIN, not at a spark: the origins' centre; a live particle off its origin makes the draw an ember system)
-        for (const emit::ParticleState& ps : got.live) {
-            for (int c = 0; c < 3; c++) pd.centre[c] += ps.origin[c] / static_cast<float>(got.live.size());
-            pd.scale = std::max(pd.scale, ps.scale);
-            const float ex = ps.place[0] - ps.origin[0], ey = ps.place[1] - ps.origin[1], ez = ps.place[2] - ps.origin[2];
-            pd.displaced = pd.displaced || ex * ex + ey * ey + ez * ez > 0.02f * 0.02f;
-        }
-        for (const emit::ParticleState& ps : got.live) {
-            const float dx = ps.origin[0] - pd.centre[0], dy = ps.origin[1] - pd.centre[1], dz = ps.origin[2] - pd.centre[2];
-            pd.spread = std::max(pd.spread, std::sqrt(dx * dx + dy * dy + dz * dz));
-        }
-        for (int c = 0; c < 3; c++) pd.rgb[c] = u.rgb[c];
-        // (the fold's alpha 0 is an alpha the fragment stage has from the vertex stage (a varying of the record: the torch's body `a2debe06` folds to 0): unknown, taken as 1 like the texture, an upper bound)
-        pd.alpha = u.alpha > 0.0f ? u.alpha : 1.0f;
-    }
-    pd.mesh = p.key;
     pd.flipbook = u.frag_hash == rt_emitters::kFlipbookHash;
-    if (pd.flipbook && pd.fragment <= 1) {   // (the sprites' size, from the vertex stage's own run: a quad of a few centimetres is a spark, no light)
-        emit::FlipRead fr;
-        if (emit::flip_sprites(s, p, d, rt_emitters::kParticleSample, fr))
-            for (const emit::FlipSprite& sp : fr.sprites) pd.quad = std::max(pd.quad, sp.size);
+    pd.layout = true, pd.live = 1;
+    rt_emitters::Emitter unused;
+    const rt_emitters::Verdict verdict = rt_emitters::make_particle_flame(pd, tuning(), v.valid ? v.eye : nullptr, p.key, 1, unused);
+    {
+        State& S = st();
+        std::lock_guard lk(S.mu);
+        frame_begin(S, texture_frame_no());
+        S.table.add(p.key, "flame", pd.flipbook ? rt_emitters::kTaken : verdict);
+        S.stats.verdicts[pd.flipbook ? rt_emitters::kTaken : verdict]++;
     }
-    rt_emitters::Emitter e;
-    State& S = st();
-    std::lock_guard lk(S.mu);
-    const uint64_t frame = texture_frame_no();
-    frame_begin(S, frame);
-    const int mode = flames_mode();
-    const rt_emitters::Verdict verdict = rt_emitters::make_particle_flame(pd, tuning(), v.valid ? v.eye : nullptr, p.key, mode, e);
-    S.table.add(p.key, "flame", verdict);
-    S.stats.verdicts[verdict]++;
-    if (verdict == rt_emitters::kFlameOff && S.flames_told < rt_emitters::kFlamesTold) {
-        S.flames_told++;
-        logf("vk: rt emitters: flame candidate %u (flames=0, not a light) of program %016llx, a particle system: %u of %u instances read live, centre %.2f %.2f %.2f, spread %.2f m, size %.3f, folded colour "
-             "(textures as 1) %.4g %.4g %.4g alpha %.3g, blend src %d dst %d, fragment %s",
-             S.flames_told, static_cast<unsigned long long>(p.key), pd.live, pd.read, static_cast<double>(pd.centre[0]), static_cast<double>(pd.centre[1]), static_cast<double>(pd.centre[2]),
-             static_cast<double>(pd.spread), static_cast<double>(pd.scale), static_cast<double>(pd.rgb[0]), static_cast<double>(pd.rgb[1]), static_cast<double>(pd.rgb[2]), static_cast<double>(pd.alpha),
-             pd.src, pd.dst, pd.fragment == 0 ? "unlit" : "unlit, screen-dependent");
-        return true;
-    }
-    if (verdict == rt_emitters::kTaken || verdict == rt_emitters::kFlameOff) {   // (the scene is asked to give the sprite's texture its job: the record is its mean colour times this tint)
-        t_flame.program = p.key, t_flame.wanted = true;
-        for (int c = 0; c < 3; c++) t_flame.tint[c] = pd.rgb[c] * pd.alpha * e.proxy_gain;
-    }
-    if (verdict != rt_emitters::kTaken) return true;
-    if (const auto at = S.flame_slots.find(p.key); at != S.flame_slots.end()) e.slot = at->second, e.slot_has_record = true, e.slot_estimate = true;
-    char detail[200];
-    std::snprintf(detail, sizeof detail, "a particle flame: %u of %u instances live, spread %.2f m, size %.3f, blend src %d dst %d", pd.live, pd.read, static_cast<double>(pd.spread), static_cast<double>(pd.scale), pd.src,
-                  pd.dst);
-    S.stats.draws++;
-    keep_light(S, frame, e, "a particle flame", detail);
+    if (!pd.flipbook || flames_mode() == 0 || !pd.depth_test || pd.depth_write) return true;
+    flipbook_draw(s, p, d, v);
     return true;
 }
 
@@ -468,11 +575,7 @@ void flame_draw(State& S, const Program& p, const rt_emitters::BulbDraw& b, cons
              static_cast<double>(b.rgb[1]), static_cast<double>(b.rgb[2]), static_cast<double>(b.radius), b.tris, b.src, b.dst, b.depth_test ? 1 : 0, b.depth_write ? 1 : 0, static_cast<unsigned long long>(b.mesh));
         return;
     }
-    if (verdict != rt_emitters::kTaken) return;
-    char detail[200];
-    std::snprintf(detail, sizeof detail, "a flame: alpha %.3g (blend src %d dst %d), %u triangles, texture coverage taken as %.2f, the proxy %.2f by %.2f m", static_cast<double>(b.alpha), b.src, b.dst, b.tris,
-                  static_cast<double>(rt_emitters::kFlameCoverage), static_cast<double>(e.width), static_cast<double>(e.height));
-    keep_light(S, frame, e, "a flame", detail);
+    (void)frame;   // (a textured unlit sprite with no storage block is counted and told, and is no light: the only flames are the flip-book family's sprites, evaluated, flipbook_draw)
 }
 
 /// An unlit blended draw: a bulb, or not
@@ -523,6 +626,23 @@ void bulb_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
     std::snprintf(detail, sizeof detail, "alpha %.3g (blend src %d dst %d), the block's words 16-18 (not added) %g %g %g", static_cast<double>(b.alpha), b.src, b.dst,
                   static_cast<double>(bounds.origin[0]), static_cast<double>(bounds.origin[1]), static_cast<double>(bounds.origin[2]));
     keep_light(S, frame, e, "a bulb", detail);
+}
+
+/// One emission value a surface: the record this surface's slot gets, noted for the draw's window state (S.mu held): the folded colour times the pane share, an estimate (no texture's mean is read for these classes); a
+/// glass with a bulb inside it (the lantern): the bulb's power, the drawn colour times the ball's area over the glass's, which is what the lantern radiates: one emitter, one value
+void note_surface_value(State& S, rt_emitters::Emitter& e, const rt_emitters::PaneDraw& pd, const char* cls, bool taken) {
+    for (int i = 0; i < 3; i++) e.record[i] = pd.rgb[i] * tuning().pane_share;
+    float radiance[3], ball = 0;
+    if (e.kind == rt_emitters::kGlass && S.list.bulb_near(e.place, e.bound + rt_emitters::kInsideSlack, radiance, &ball) && e.area > 0.0f) {
+        const float share = std::min(4.0f * 3.14159265f * ball * ball / e.area, 1.0f);
+        for (int i = 0; i < 3; i++) e.record[i] = radiance[i] * share;
+    }
+    t_window.family = t_window.family || std::strcmp(cls, "family") == 0;
+    if (taken) {
+        t_window.on = true;
+        for (int i = 0; i < 3; i++) t_window.estimate[i] = std::max(t_window.estimate[i], e.record[i]);
+    }
+    if (e.kind == rt_emitters::kPane) t_window.panes++;
 }
 
 /// A lit draw that glows by its own words with nothing per pixel: a pane, or a closed glowing object (a lantern's glass)
@@ -585,22 +705,7 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         pd.textured = lit.assumed_textures > 0, pd.view = window;
         rt_emitters::Emitter e;
         const rt_emitters::Verdict verdict = rt_emitters::make_pane(pd, tuning(), v.valid ? v.eye : nullptr, p.key, e);
-        if (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim) {
-            // (one emission value a surface: the record this surface's slot gets: the folded colour times the pane share, an estimate (no texture's mean is read for these classes); a glass with a bulb
-            // inside it (the lantern): the bulb's power, the drawn colour times the ball's area over the glass's, which is what the lantern radiates: one emitter, one value)
-            for (int i = 0; i < 3; i++) e.record[i] = pd.rgb[i] * tuning().pane_share;
-            float radiance[3], ball = 0;
-            if (e.kind == rt_emitters::kGlass && S.list.bulb_near(e.place, e.bound + rt_emitters::kInsideSlack, radiance, &ball) && e.area > 0.0f) {
-                const float share = std::min(4.0f * 3.14159265f * ball * ball / e.area, 1.0f);
-                for (int i = 0; i < 3; i++) e.record[i] = radiance[i] * share;
-            }
-            t_window.family = t_window.family || std::strcmp(lit.cls, "family") == 0;
-            if (verdict == rt_emitters::kTaken) {
-                t_window.on = true;
-                for (int i = 0; i < 3; i++) t_window.estimate[i] = std::max(t_window.estimate[i], e.record[i]);
-            }
-            if (e.kind == rt_emitters::kPane) t_window.panes++;
-        }
+        if (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim) note_surface_value(S, e, pd, lit.cls, verdict == rt_emitters::kTaken);
         if (e.kind == rt_emitters::kWindow && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) {
             glass::note_program(p.key);   // (the program draws windows, lit or by day not: vk_rt_glass.h)
             // (this draw's window state for the path mode's emission record: on while the same rule that makes it a light says so, the folded colour its upper bound, the most planar pane's flatness)
@@ -655,7 +760,7 @@ void draw(const NvnState& s, const Program& p, const DrawArgs& d, bool skinned) 
     if (g_order_frame.exchange(f) != f) g_order.store(0);
     g_order.fetch_add(1);
     t_window = {};   // (this draw's window state starts again: window_state is asked about the draw just made)
-    t_flame = {};
+    t_sprites.clear(), t_sprite_program = 0;
     t_window.program = p.key;
     const bool panes = tuning().panes && g_pane_lights.load();   // (`panelights=0|1` live over RX_VK_RT_PANES)
     if (s.color.blend_en & 1) {   // (a bulb is blended into the scene: unlit, a colour of draw words alone)
@@ -748,17 +853,23 @@ uint32_t in_grid() {
 
 bool panes_point() { return g_point.load(); }
 
-bool flame_request(uint64_t program, FlameRequest& out) {
-    if (!t_flame.wanted || t_flame.program != program) return false;
-    t_flame.wanted = false;
-    for (int i = 0; i < 3; i++) out.tint[i] = t_flame.tint[i];
+bool sprite_jobs(uint64_t program, std::vector<SpriteJob>& out) {
+    if (t_sprite_program != program || t_sprites.empty()) return false;
+    out = std::move(t_sprites);
+    t_sprites.clear();
     return true;
 }
 
-void note_flame_slot(uint64_t program, uint32_t slot) {
+void set_sprite_pool(uint32_t first, uint32_t count) {
     State& S = st();
     std::lock_guard lk(S.mu);
-    S.flame_slots[program] = slot;
+    S.pool_first = first, S.pool_count = count, S.pool_next = 0;
+}
+
+bool sprite_pool_wanted() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.pool_count == 0;
 }
 
 void set_path_mode(bool on) {

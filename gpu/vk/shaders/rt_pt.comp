@@ -647,7 +647,7 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
     const float d2 = max(dot(d, d), 0.0025);   // (5 cm: the geometry term's nearest distance)
     const vec3 Lv = d * inversesqrt(max(dot(d, d), 1e-12));
     const float cos_r = dot(N, Lv);
-    const float cos_e = rt_emissive_cos_e(np, Lv);   // (rt_lights_emissive.glsl: the sign for a closed emitter too: a back face is no light and the test below refuses it before the ray)
+    const float cos_e = rt_emissive_cos_emit(kept_em.flags, np, Lv);   // (rt_lights_emissive.glsl: the sign for a pane and a closed emitter: a back face is no light and the test below refuses it before the ray; 1 for a flame's quad: both sides, no cosine)
     if (!(cos_r > 0.0) || !(cos_e > 0.0)) {
         atomicAdd(s_src[cos_r > 0.0 ? 4 : 5], 1u);   // (the emitter's back face refused before the ray / the receiver's far side)
         return vec3(0.0);

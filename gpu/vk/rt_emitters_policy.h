@@ -107,8 +107,6 @@ constexpr uint32_t kFlameTrisMax = 64;     // (triangles: a flame is a few quads
 constexpr float kFlameCoverage = 0.3f;     // (the mean of the sprite's texture over its quad times its alpha, taken for 0.3: a guess; the folded colour takes the texture as 1, an upper bound)
 constexpr float kFlameWidth = 0.5f, kFlameHeight = 1.0f;   // (the proxy's semi-axes in the bounds' radius: a flame is narrower than its quad and as tall as the quad's half diagonal)
 constexpr float kFlameFollow = 0.75f;      // (metres: a flame of the same mesh this near to where one was drawn is that one, moved: the stick in Link's hand keeps its light)
-constexpr float kFlameMerge = 0.4f;        // (metres: flames this near are one torch: its sprites are several draws)
-constexpr float kFlameSmooth = 0.3f;       // (the share of a frame's colour taken when a flame's colour changes: the game's flicker, smoothed over about three frames)
 // (a particle system's flames: the live particles of a draw read from the game's records, vk_rt_emit.cpp particle_places; docs/ray-tracing.md, The particle route)
 constexpr uint32_t kParticleSample = 8;     // (instances of a draw read a frame: spread over its instances)
 constexpr float kParticleSpread = 1.5f;     // (metres: the live particles of a draw lie within this radius of their centre: a torch, a stick's flame; a trail of sparks or a dust cloud is wider)
@@ -306,6 +304,9 @@ struct Emitter {
     uint64_t mesh = 0;              // (the sprite's mesh: a flame that moves is found again by it)
     float width = 0, height = 0;    // (the proxy's semi-axes, metres)
     bool particle = false;          // (made from the live particles of a draw read from the game's records)
+    bool sprite = false;            // (a lane of a flip-book flame: one sprite's quad this frame, rt_flame_sprite.h; its record is evaluated on the GPU every frame)
+    uint32_t lane = 0;
+    float sprite_power = 0;         // (the sprite's upper bound, texture as 1: luminance times area, for the status and the cells' ranking)
     bool ember = false;             // (its particles are displaced from their emitter's origin: embers and sparks rising from a torch. An ember system adds nothing of its own where a body of the same emitter is held)
     float fade = 1.0f;              // (a flame whose draw stopped: 1 while drawn (or for kFlameGrace frames), then down to 0 over kFlameFade)
     // (one emission value a surface, docs/ray-tracing.md, One emission value a surface: `record` is what this surface's emission record holds as the host knows it (a window's, a glass's, a pane's: the folded
@@ -739,7 +740,7 @@ public:
     /// `stats` counts the new lights and the merges. `is_new`: set when the light is new
     Verdict note(uint64_t frame, Emitter e, Stats& stats, bool* is_new = nullptr) {
         e.seen = frame;
-        if (e.flame) follow(e, frame, stats);
+        if (e.flame && !e.sprite) follow(e, frame, stats);
         const auto it = by_key_.find(e.key);
         if (it == by_key_.end()) {
             if (by_key_.size() >= cap) return kCapped;
@@ -751,8 +752,6 @@ public:
         Emitter& have = it->second;
         const bool again = have.seen == frame;   // (a second draw of the frame: the stronger stands)
         if (again) stats.merged++;
-        if (e.flame && !again)   // (the game's flicker, smoothed: a share of the new colour, so the room does not strobe)
-            for (int c = 0; c < 3; c++) e.colour[c] = have.colour[c] + (e.colour[c] - have.colour[c]) * kFlameSmooth;
         if (e.flame) e.moved = std::max(e.moved, have.moved);
         if (!again || strength(e) > strength(have)) have = e;
         have.seen = frame;
@@ -769,6 +768,7 @@ public:
             }
             const uint64_t age = frame > e.seen ? frame - e.seen : 0;
             e.fade = 1.0f;
+            if (e.sprite && age > kFlameGrace) e.tris.reset();   // (a flame not drawn: its quads are gone, the lane is dark; the lane is let go below with the flame)
             if (age > kFlameGrace && !has_lamp(e.place, lamps, nullptr, nullptr, kFlameConfirm)) {
                 if (age >= kFlameGrace + kFlameFade) {
                     it = by_key_.erase(it);
@@ -889,7 +889,6 @@ public:
         for (const auto& kv : by_key_) rows.push_back({kv.second, 0.0f, Fate::kGiven});
         std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.e.key < b.e.key; });
         merge_glass(rows);
-        merge_flames(rows);
         Rank r;
         for (Row& row : rows) {
             Emitter& e = row.e;
@@ -948,30 +947,6 @@ private:
                 if (!(dx * dx + dy * dy + dz * dz <= near_by * near_by)) continue;
                 const bool a_wins = strength(a.e) != strength(b.e) ? strength(a.e) > strength(b.e) : a.e.key < b.e.key;
                 (a_wins ? b : a).e.absorbed = (a_wins ? a : b).e.key;
-                if (!a_wins) break;
-            }
-        }
-    }
-    /// The sprites of one torch (rows sorted by key): flames within kFlameMerge of a stronger one are merged into it, their radiance (scaled by their area over its own) added to its colour: the power is kept, the
-    /// proxy is the stronger's
-    static void merge_flames(std::vector<Row>& rows) {
-        for (Row& a : rows) {
-            if (!a.e.flame || a.e.absorbed) continue;
-            for (Row& b : rows) {
-                if (&a == &b || !b.e.flame || b.e.absorbed) continue;
-                const float dx = b.e.place[0] - a.e.place[0], dy = b.e.place[1] - a.e.place[1], dz = b.e.place[2] - a.e.place[2];
-                if (!(dx * dx + dy * dy + dz * dz <= kFlameMerge * kFlameMerge)) continue;
-                const auto strong = [](const Emitter& e) { return peak(e) * e.drawn_radius * e.drawn_radius; };
-                // (a body stands before embers: one torch is one emitter, where it stands; among the same sort the stronger, then the key)
-                const bool a_wins = a.e.ember != b.e.ember ? !a.e.ember : strong(a.e) != strong(b.e) ? strong(a.e) > strong(b.e) : a.e.key < b.e.key;
-                Row& win = a_wins ? a : b;
-                Row& lose = a_wins ? b : a;
-                // (the power of a layer of the body is added, scaled by area; **embers add nothing of their own**: they are drawn some frames and not others, and rise and die, and their light would flicker the room)
-                if (!lose.e.ember && !win.e.ember) {
-                    const float scale = win.e.drawn_radius > 0.0f ? (lose.e.drawn_radius * lose.e.drawn_radius) / (win.e.drawn_radius * win.e.drawn_radius) : 0.0f;
-                    for (int c = 0; c < 3; c++) win.e.colour[c] += lose.e.colour[c] * scale, win.e.radiance[c] += lose.e.radiance[c] * scale;
-                }
-                lose.e.absorbed = win.e.key;
                 if (!a_wins) break;
             }
         }

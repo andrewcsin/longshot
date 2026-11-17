@@ -118,6 +118,8 @@
 #include "shaders/rt_scene_mean_ground_comp_spv.h"
 #include "shaders/rt_scene_mean_comp_spv.h"
 #include "shaders/rt_scene_emission_comp_spv.h"
+#include "shaders/rt_flame_emit_comp_spv.h"   // (ours, not #727's: the flip-book flame sprites' emission job)
+#include "rt_flame_sprite.h"
 #include "shaders/rt_scene_mesh_comp_spv.h"
 #include "shaders/rt_scene_cut_comp_spv.h"
 #include "shaders/rt_scene_cut_holes_comp_spv.h"
@@ -571,12 +573,18 @@ struct State {
         float bound[3]{};
     };
     std::unordered_map<uint64_t, WindowSlot> window_slots;   // (by geometry)
-    struct FlameJob {   // (ours, not #727's: a particle flame program's sprite texture's job: its material slot (no instance has it), the tint it was made with, the frame)
+    struct SpriteGpuJob {   // (ours, not #727's: a flip-book flame sprite's emission job: its record's slot, the flame's texture array and the push constants of rt_flame_emit.comp)
         uint32_t slot = 0;
-        float tint[3]{};
-        uint64_t frame = 0;
+        nvn_tex tex{};
+        nvn_view view{};
+        bool has_view = false;
+        float push[20]{};
     };
-    std::unordered_map<uint64_t, FlameJob> flame_jobs;   // (by program)
+    std::vector<SpriteGpuJob> sprite_jobs;
+    VkPipeline flame_emit = VK_NULL_HANDLE;
+    VkPipelineLayout flame_emit_layout = VK_NULL_HANDLE;
+    bool flame_emit_tried = false;
+    uint64_t sprite_jobs_told = 0;
     std::vector<std::pair<uint32_t, std::array<float, 4>>> emission_direct;   // (slot, record)
     std::unordered_map<uint32_t, uint64_t> emission_on;        // (ours, not #727's: by material slot: the frame a draw of its owner last said the glow is on: a draw that says off while another said on within 120 frames is not believed, as the weaker draw is not)
     std::unordered_map<uint32_t, uint64_t> emission_program;   // (ours, not #727's: by material slot: the program whose glow it is, for the status line)
@@ -1464,53 +1472,46 @@ void window_emission(State& S, const Program& p, Material& material, uint64_t gh
     S.emission_direct.push_back({ws.slot, {ws.bound[0], ws.bound[1], ws.bound[2], on ? 3.0f : 0.0f}});
 }
 
-/// (ours, not #727's) A particle flame's hue is in its sprite's texture: the draw's fragment texture (the first colour texture) gets an emission job of the glow family's kind in its colour mode
-/// (rt_scene_emission.comp: the mean colour of the texture, all three channels, times the tint: the program's folded colour times the proxy's gain) into a material slot of the program's own, which no instance has;
-/// the emitters are told the slot and the flame's list entry reads the record. Made again when the tint moves by a tenth, and every 600 frames (a texture handle can change)
-void flame_texture_note(State& S, const NvnState& s, const Program& p) {
-    emitters::FlameRequest r;
-    if (!emitters::flame_request(p.key, r)) return;
+/// (ours, not #727's) The flip-book flame family's sprites (emitters::draw made them lights this draw: emitters::sprite_jobs): the flame's texture array (the fragment stage's texture at constant block 2, offset 0x48:
+/// the family's own layout, hash rt_emitters::kFlipbookHash) is read by one job a sprite (shaders/rt_flame_emit.comp), which writes the sprite's emission record this frame. The first call reserves the
+/// slots of the records (rt_flame_sprite::kSlots) and tells the emitters; a draw whose texture cannot be found queues nothing: its sprites' records are not written, and a lane never written is 0, dark
+void flame_sprite_note(State& S, const NvnState& s, const Program& p) {
+    if (emitters::sprite_pool_wanted()) {
+        if (S.materials_next + rt_flame_sprite::kSlots <= kMaterials) {
+            emitters::set_sprite_pool(S.materials_next, rt_flame_sprite::kSlots);
+            S.materials_next += rt_flame_sprite::kSlots;
+        }
+        return;
+    }
+    std::vector<emitters::SpriteJob> jobs;
+    if (!emitters::sprite_jobs(p.key, jobs)) return;
     const Stage* fs = nullptr;
     for (const Stage& st : p.stages)
         if (st.nvn_stage == 1) fs = &st;
     if (!fs) return;
-    const uint64_t frame = texture_frame_no();
-    const auto known = S.flame_jobs.find(p.key);
-    if (known != S.flame_jobs.end()) {
-        bool same = frame - known->second.frame < 600;
-        for (int i = 0; i < 3; i++) same = same && std::fabs(known->second.tint[i] - r.tint[i]) <= 0.1f * std::max(known->second.tint[i], 1e-3f);
-        if (same) return;
-    }
-    // (the flame's colour is in its flip-book: the ARRAY texture; the 2D one the fragment stage reads first is a distortion buffer of the screen (the family's `fs_tex2_40`), whose mean is no colour of the flame)
     const Shader::TextureDescriptor* tex = nullptr;
     for (const auto& td : fs->info.texture_descriptors)
-        if (td.type == Shader::TextureType::ColorArray2D) {
-            tex = &td;
-            break;
-        }
-    if (!tex)
-        for (const auto& td : fs->info.texture_descriptors)
-            if (td.type == Shader::TextureType::Color2D) {
-                tex = &td;
-                break;
-            }
+        if (td.type == Shader::TextureType::ColorArray2D && td.cbuf_index == 2 && td.cbuf_offset == 0x48) tex = &td;
     if (!tex) return;
-    EmissionJob job{};
+    nvn_tex nt{};
+    nvn_view nv{};
+    bool has_view = false;
     const uint32_t handle = stage_cbuf_word(s, *fs, tex->cbuf_index, tex->cbuf_offset);
-    if (!(handle & 0xFFFFF) || !texture_of(static_cast<int>(handle & 0xFFFFF), &job.tex, &job.view, &job.has_view)) return;
-    if (const Texture* t = texture_get(&job.tex, true); !t || t->levels < 2) return;
-    const uint32_t slot = known != S.flame_jobs.end() ? known->second.slot : S.materials_next < kMaterials ? S.materials_next++ : 0u;
-    if (!slot) return;
-    job.slot = slot;
-    constexpr float kColourMode = 2.0f;   // (rt_scene_emission.comp: all three channels of the mean)
-    job.scale[0] = r.tint[0], job.scale[1] = r.tint[1], job.scale[2] = r.tint[2], job.scale[3] = kColourMode;
-    S.emission_jobs.push_back(job);
-    S.flame_jobs[p.key] = {slot, {r.tint[0], r.tint[1], r.tint[2]}, frame};
-    emitters::note_flame_slot(p.key, slot);
-    static std::atomic<int> told{0};
-    if (told++ < 16)
-        logf("vk: rt scene: particle flame program %016llx: its sprite's texture (the first of %zu: texture handle %u) is the mean-colour job of slot %u, tint %.4g %.4g %.4g", static_cast<unsigned long long>(p.key),
-             fs->info.texture_descriptors.size(), handle & 0xFFFFF, slot, r.tint[0], r.tint[1], r.tint[2]);
+    if (!(handle & 0xFFFFF) || !texture_of(static_cast<int>(handle & 0xFFFFF), &nt, &nv, &has_view)) return;
+    const Texture* t = texture_get(&nt, true);
+    if (!t || t->layers < 1) return;
+    for (const emitters::SpriteJob& j : jobs) {
+        if (S.sprite_jobs.size() >= 64) break;
+        State::SpriteGpuJob g;
+        g.slot = j.slot, g.tex = nt, g.view = nv, g.has_view = has_view;
+        std::memcpy(&g.push[0], &g.slot, 4);
+        g.push[1] = j.layer, g.push[2] = j.opacity, g.push[3] = j.gain;
+        std::memcpy(&g.push[4], j.in4, 16), std::memcpy(&g.push[8], j.in5, 16), std::memcpy(&g.push[12], j.in12, 16), std::memcpy(&g.push[16], j.uv, 16);
+        S.sprite_jobs.push_back(g);
+    }
+    if (S.sprite_jobs_told++ == 0)
+        logf("vk: rt scene: flip-book flame sprites: program %016llx, texture handle %u (%u layers, %ux%u), %zu sprites this frame: each is a job of rt_flame_emit.comp into its own slot", static_cast<unsigned long long>(p.key),
+             handle & 0xFFFFF, t->layers, t->width, t->height, jobs.size());
 }
 
 /// (ours, not #727's) The status lines of the emission records: the glow family's slots whose record is not zero now, by program (they must be what #727 wrote while the glow is on), and the windows' slots
@@ -1851,6 +1852,35 @@ bool make_emission(State& S) {
     vkDestroyShaderModule(dev.device, m, nullptr);
     logf("vk: rt scene: the materials' emissions %s", S.emission ? "ready" : "not made");
     return S.emission != VK_NULL_HANDLE;
+}
+
+/// (ours, not #727's) shaders/rt_flame_emit.comp's pipeline: the flame's texture array, the materials; 80 bytes of push constants: the slot, the layer, the opacity, the gain, the colour pair, the weights, the coordinates
+bool make_flame_emit(State& S) {
+    if (S.flame_emit_tried) return S.flame_emit != VK_NULL_HANDLE;
+    S.flame_emit_tried = true;
+    if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || !S.mips) return false;
+    const VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                               {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    li.bindingCount = 2, li.pBindings = b;
+    VkDescriptorSetLayout set{};
+    if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set) != VK_SUCCESS) return false;
+    const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 80};
+    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+    if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &S.flame_emit_layout) != VK_SUCCESS) return false;
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = sizeof RT_FLAME_EMIT_COMP_SPV, mi.pCode = RT_FLAME_EMIT_COMP_SPV;
+    VkShaderModule m{};
+    if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
+    ci.layout = S.flame_emit_layout;
+    if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &S.flame_emit) != VK_SUCCESS) S.flame_emit = VK_NULL_HANDLE;
+    vkDestroyShaderModule(dev.device, m, nullptr);
+    logf("vk: rt scene: the flip-book flame sprites' emission job %s", S.flame_emit ? "ready" : "not made: the flames stay dark");
+    return S.flame_emit != VK_NULL_HANDLE;
 }
 
 /// shaders/rt_scene_mean_ground.comp's pipeline: the albedo array, the materials, the map; the slot and the layers' table
@@ -3269,7 +3299,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     const uint64_t frame = texture_frame_no();
     if (S.frame != frame) begin_frame(S, frame);
     if (scene) S.scene_frame = frame;
-    if (scene && emitters::wanted()) flame_texture_note(S, s, p);   // (ours, not #727's: a particle flame's sprite texture's job)
+    if (scene && emitters::wanted()) flame_sprite_note(S, s, p);   // (ours, not #727's: the flip-book flame's sprites' emission jobs)
     // (the notes' own CPU time, for the status line: one frame in sixteen is timed, with the replay's cheap clock)
     struct NoteTimed {
         State& S;
@@ -4835,6 +4865,25 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             vkCmdDispatch(cmd, 1, 1, 1);
         }
         S.emission_jobs.erase(S.emission_jobs.begin(), S.emission_jobs.begin() + n);
+        descriptors_disturbed();
+    }
+    if (!S.sprite_jobs.empty() && S.materials && make_mean(S) && make_flame_emit(S)) {   // (ours, not #727's: the flip-book flame sprites' records, evaluated this frame; one dispatch of one invocation each)
+        full_barrier(cmd, "barrier (rt scene: before the flame sprites' emission)");
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.flame_emit);
+        for (const State::SpriteGpuJob& j : S.sprite_jobs) {
+            Texture* t = texture_get(&j.tex, true);
+            const VkImageView view = t ? texture_view(t, &j.tex, j.has_view ? &j.view : nullptr, VK_IMAGE_VIEW_TYPE_2D_ARRAY, ViewUse::Sample) : VK_NULL_HANDLE;
+            if (!view) continue;   // (its texture is gone: the record stays as it was)
+            const VkDescriptorImageInfo ii{S.mips, view, VK_IMAGE_LAYOUT_GENERAL};
+            const VkDescriptorBufferInfo bi{S.materials, 0, static_cast<uint64_t>(kMaterials) * 32};
+            VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+            w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[0].pImageInfo = &ii;
+            w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[1].pBufferInfo = &bi;
+            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.flame_emit_layout, 0, 2, w);
+            vkCmdPushConstants(cmd, S.flame_emit_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof j.push, j.push);
+            vkCmdDispatch(cmd, 1, 1, 1);
+        }
+        S.sprite_jobs.clear();
         descriptors_disturbed();
     }
     if (!S.emission_direct.empty() && S.materials) {   // (ours, not #727's: the window slots' records, written whole: rgb the bound, alpha 3 or 0)

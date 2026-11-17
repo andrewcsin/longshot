@@ -150,7 +150,7 @@ SW(RX_VK_FALLBACK_LOADED, kill, bool, "on", "=0: the start no longer makes compu
 SW(RX_VK_FALLBACK_PHI_LIMIT, tune, int, "50000 phis; applied only on RADV GCN 1-4 cards", "Sets the phi count above which a mesh fallback compute stage is not built on RADV GCN cards; 0: no limit.")
 SW(RX_VK_FAULT_INFO, diag, bool, "off: device fault info is read only when there are no checkpoints or buffer markers", "At a device loss, also queries the driver's fault info, before and after the checkpoint report.")
 SW(RX_VK_FETCH_BOUNDS, hw, bool, "on for every GPU but NVIDIA's (vendor id != 0x10DE), off on NVIDIA", "Forces the shader-side zero answer for out-of-bounds texel fetches off (0) or on (non-zero), whatever the GPU.")
-SW(RX_VK_FG_TIMELINE, kill, bool, "on: where the swapchain does not wait for a refresh, each frame of a fixed frame generation multiplier's set is presented at its own time on the game's timeline", "=0 presents those sets as before: together with Frame pacing Off, evenly apart with it On, with the swapchain's images as before.")
+SW(RX_VK_FG_TIMELINE, kill, bool, "on: where the swapchain does not wait for a refresh, each frame of a fixed frame generation multiplier's set is presented at its own time on the game's timeline", "=0 presents those sets as before: together with Frame pacing Off, evenly apart with it On, with the swapchain's images and 3 frame slots as before.")
 SW(RX_VK_FIFO, player, bool, "the menu's V-Sync row", "V-Sync On (FIFO) for one run, over the menu's V-Sync row.")
 SW(RX_VK_FLASH, diag, bool, "off", "=1 runs the flash detector on shots: writes the three frames around a one-frame flash and dumps the next.")
 SW(RX_VK_FLASH_CELLS, diag, int, "40", "How many cells must flash for the detector to report one.")

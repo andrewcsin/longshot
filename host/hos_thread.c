@@ -684,6 +684,18 @@ static int process_threads(void) {
     DWORD_PTR proc = 0, sys = 0;
     if (GetActiveProcessorGroupCount() == 1 && GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys))
         threads = __builtin_popcountll((uint64_t)proc);
+#elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+    /* (longshot) the same count on Linux. The mask is the one the posix shim captured at process start
+       (GetProcessAffinityMask, host/posix/win32_posix.c), not sched_getaffinity(0): on Linux that is the CALLING THREAD's
+       mask, and the host takes the reserved core off the game's threads, so a game thread would count too few. The online
+       processors where that mask is not known */
+    DWORD_PTR proc = 0, sys = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys) && proc) {
+        threads = __builtin_popcountll((uint64_t)proc);
+    } else {
+        const long online = sysconf(_SC_NPROCESSORS_ONLN);
+        threads = online > 0 ? (int)online : 0;
+    }
 #endif
     return threads;
 }

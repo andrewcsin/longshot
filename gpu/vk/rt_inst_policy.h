@@ -95,6 +95,10 @@ public:
     bool urgent(uint32_t s) const { return meta_[s].urgent; }
     /// The slot is to be written again at its next look (a record it was made with is no longer to be trusted)
     void make_urgent(uint32_t s) { meta_[s].urgent = true; }
+    /// Every slot is written again at its next look (a rule that sets the instances' masks changed: rt_glass_policy.h): next frame, whatever the slot's turn
+    void make_all_urgent() {
+        for (Meta& m : meta_) m.urgent = true;
+    }
     const Near& cells(uint32_t s) const { return meta_[s].nr; }
 
     /// A frame begins: the rows reserved for slots are the high water mark and room for a frame's new ones, in 256s. Growing them writes the

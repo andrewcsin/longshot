@@ -1161,6 +1161,37 @@ change with the time of day; shapes of 4 to 28 m2 of 6 to 21 islands with `|sum|
 translucency or rim term the fold reads as emission of 47). Not known; the list line settles it (a texture of a banner's size, no depth write, instances, the order in the frame). **The rule that would exclude it** is `paneflat=0.95` (it takes
 every surface under 0.95, so also a bent or merged window group: the log's windows are all 1.00, but a facade merged across a corner would go) or `panemax=5` (every pane brighter than 5, so a window the game lights very strongly); both default off.
 
+### Emission and openings
+
+The path mode is to use the game's own emissive surfaces instead of stand-in lights (the facts: `work/rt/research/emissive-facts.md`). Two steps are built; they change nothing by default.
+
+**Window glass that lets rays through** (`vk_rt_glass.cpp`, `rt_glass_policy.h`, `tests/test_rt_glass.py`). A window pane is its own draw and its own instance (the temple's glass is: its instance picture shows it apart from its frame), a lit draw that writes depth, instance mask
+0x01 or 0x02, so every ray takes it, and the sun cannot come in: the temple by day is black in the path mode. An instance of **mask 0** is taken by no ray (all 8 mask bits are in use, mask 0 needs none), so the sun, the sky ray, the bounce and the specular ray pass it, untinted.
+Live words of the lamp shadows' control file (`RX_VK_RT_LAMPS_CTL`, read once a frame by the glass's own code, one `vk: rt glass:` line a change; `RX_VK_RT_GLASSPASS` at the start):
+- `glasspass=off|all|camera`, default **`off`** (today). `all`: every instance of a **window program** has mask 0, glowing or not (a window program is one whose flat panes the emitters class as windows: a lit draw whose colour depends on the view, found when
+  its panes are looked at, `kWindow` in `rt_emitters_policy.h`, glowing or dimmed by the time of day; a lantern's glass is the emitter's own surface and not one). The decision is by program, so an instance of that program that is not a pane (a curved or a larger part of a mesh)
+  goes with it. This is the experiment word for the temple by day. `camera` is the proposal below: it is parsed and acts as `off` until its probe pass is built.
+- `glassprog=<hex>[,<hex>...]` (`none` clears): programs that are windows besides those the emitters found, for a program the emitters never classed (the temple's windows: run `list=1` or the census there for its key).
+- **The instance store** (`RX_VK_RT_PERSIST=1`): a stored row has the instance's bytes, mask included. When the word, the named programs or the set of window programs changes, every row is marked to be written again at its next look (`make_all_urgent`, `rt_inst_policy.h`; before the rows are
+  looked at in the same frame, so the rows follow the next frame at the latest); the check mode compares the store's rows with the frame's own, which both come from the one place that sets the mask. A frame's lag in the store is possible on the frame the word changes.
+- The status line (every 600 presents): `vk: rt glass: glasspass all; <n> window programs found by the emitters, <m> named; <k> instances had mask 0 on the last frame (<t> in all)`.
+
+**The camera rule (a proposal; its rules are built and tested, its probe pass is not).** A pane must be either passed (an opening: the light behind it is the sky and the sun) or hit (a lit window seen from the street: the glow is the surface). It is an opening only
+while the camera is on its **enclosed side**. *Which side is enclosed*, once per pane and cached with its geometry: two rays from the pane's centre, 0.1 m off its plane, along +normal and -normal, each up to 120 m against everything but window glass; each gives the first hit's distance or
+infinity. `rt_glass::enclosed_side`: one side open (a miss, or past 120 m) and the other meeting something within 60 m: the near side is enclosed; both meeting something: the nearer, if the other is at least 3 times as far; both open, or both near and alike (a street between houses against a
+room behind the glass), or one near side met only past 60 m: **undecided**. *Per frame*: the side of the pane's plane the camera is on (`camera_side`); an opening = decided and the camera on its enclosed side (`is_opening`). So inside the temple its windows are openings; in the Market's street
+the houses' windows stay lit surfaces (a closed house's wall 3 m behind the glass against a street 10 m across: the house is enclosed, the camera is not on that side); outside the temple at night its windows glow. **Where the rays would be made**: a small compute pass in `scene_tlas`'s recording after the top level
+is built (a ray query for each new pane, one dispatch of a few dozen invocations; the glass instances' own mask is 0 only when passed, so the probe uses a mask that leaves window programs out) and a host-visible read-back a frame or two later like the emission means; a pane per instance (its centre and
+normal from the draw's triangles' area-weighted sum, once, cached by the geometry's key and matrix). Cost: two rays and 32 bytes a pane once, nothing per frame but a dot product a pane. **While a pane is undecided** (no result yet, or `undecided`) it stays opaque, as today. A mask per frame
+means the store's rows of window programs are written again when a pane's camera side flips, the same call as above. What can go wrong: a pane that is part of a larger mesh (the decision is the instance's, not the pane's), double-sided glass (the two sides are one instance), a closed house modelled
+with a room behind its windows (an opening from inside the room, as it should be), a house with nothing behind its painted window (the probe's near side is the wall: enclosed behind the glass, so seen from the street the window stays a surface).
+
+**The emission record** (`materials.m[4096 + record]`, `docs` Materials and hit normals; `emission_note` in `vk_rt_scene.cpp`): it was written only while the glow was on; when the game turned the glow words to 0 (the time of day) the function returned and the night's value stayed. It now
+**writes zero** with the slot's own texture (`S.emission_job_last`: a job with scale 0; #727's shader and header are not touched; the record's alpha stays 1, rgb 0 is no glow) when the intensity or power is 0, the colour is 0, the block holds its default words or the falloff is 0, for the geometry that owns the
+slot and only once. It follows the time of day while the glow stays positive (a change of a tenth, 8 frames apart). A geometry that is not drawn is not updated. **What writes it, and what should**: only #727's glow family and the rupees' sheen (a texture's mean times draw words). Our window and bulb classes write
+nothing: a bulb is an unlit blended draw, in no instance; a window of class `solid` with an exact colour (no texture taken as 1) could write its folded colour, but the Market's windows have a texture taken as 1 (the log's "colour texture taken as 1"), whose mean needs the emission tree's own texture
+descriptor, which the analysis counts but does not name; that, and only class `solid` or the family (never the upper-bound folds of class `pixel/view`, the 7b79f case), is what the path pass's hits (step 2b) should be given. Nothing reads the record in the path mode yet.
+
 ## Look settings
 
 What the ray tracing looks like is a player's to tune by eye, so these settings are rows of the Graphics tab, saved in the options file and live: a change is at once in the picture, with no restart and no

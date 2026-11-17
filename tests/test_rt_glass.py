@@ -1,0 +1,78 @@
+"""Window glass that lets rays through (gpu/vk/rt_glass_policy.h, vk_rt_glass.cpp; the hooks in vk_rt_scene.cpp and vk_rt_emitters.cpp; the glow that goes off in emission_note): the pure rules built
+as C++ and run (tests/test_rt_glass.cpp), that an instance of a window program has mask 0 and no other, that the store writes its rows again when the rule changes, that the emitters name the
+window programs, that a glow that goes off zeroes its record (a job of the same texture with scale 0, no shader of #727's changed), and that the words are documented. No game, GPU or Vulkan.
+
+python -I -B tests/test_rt_glass.py [--cxx g++]
+"""
+import argparse
+import subprocess
+import tempfile
+from pathlib import Path
+
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+
+ROOT = Path(__file__).resolve().parents[1]
+VK = ROOT / "gpu" / "vk"
+
+
+def need(ok, why):
+    if not ok:
+        raise SystemExit("FAIL: " + why)
+
+
+def function(text, marker):
+    start = text.index(marker)
+    depth = 0
+    for at in range(text.index("{", start), len(text)):
+        depth += text[at] == "{"
+        depth -= text[at] == "}"
+        if depth == 0:
+            return text[start:at + 1]
+    raise SystemExit("unterminated: " + marker)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cxx", default="g++")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "test_rt_glass.exe"
+        r = subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O1", str(ROOT / "tests" / "test_rt_glass.cpp"), "-o", str(exe)],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        need(not r.returncode, "test_rt_glass.cpp did not build:\n" + r.stdout)
+        r = subprocess.run([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        need(not r.returncode and "ok" in r.stdout.split(), "test_rt_glass.cpp failed:\n" + r.stderr + r.stdout)
+
+    scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
+    glass = (VK / "vk_rt_glass.cpp").read_text(encoding="utf-8")
+    emitters = (VK / "vk_rt_emitters.cpp").read_text(encoding="utf-8")
+    inst = (VK / "rt_inst_policy.h").read_text(encoding="utf-8")
+    # 1. the instance's mask: 0 for a window program's instance under `all`, set after every other rule, no mask bit taken
+    need("if (glass::passes(n.program)) in.mask = 0;" in scene, "the scene gives the glass of a window program mask 0")
+    mask = scene.index("if (glass::passes(n.program)) in.mask = 0;")
+    need(scene.index("if (terrain_mask && n.terrain)") < mask < scene.index("in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR"), "after the other rules, before the flags")
+    need(scene.count("glass::") == 3 and scene.count("vk_rt_glass.h") == 1, "hook lines in vk_rt_scene.cpp: poll, passes, report, and the include")
+    need("if (glass::poll() && persist) T.make_all_urgent();" in scene and scene.index("if (glass::poll() && persist)") < scene.index("if (inst::was_reset()) {"), "the store writes its rows again when the rule changes, before they are looked at")
+    need("void make_all_urgent() {" in inst and "m.urgent = true;" in function(inst, "void make_all_urgent() {"), "the store's call")
+    # 2. the emitters name the programs
+    need("if (e.kind == rt_emitters::kWindow && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) glass::note_program(p.key);" in function(emitters, "void pane_draw("), "a window program is told, glowing or dim")
+    # 3. the module
+    need("rt_glass::passes_under(S.live.mode)" in function(glass, "bool passes(") and "S.windows.count(program)" in function(glass, "bool passes(") and "S.live.extra" in function(glass, "bool passes("), "passes() is the mode and the program lists")
+    need('getenv("RX_VK_RT_LAMPS_CTL")' in function(glass, "bool poll()") and 'getenv("RX_VK_RT_GLASSPASS")' in glass, "the word is the lamp shadows' file's, and the environment's at the start")
+    need('"vk: rt glass: glasspass %s; %zu window programs found by the emitters, %zu named; %llu instances had mask 0 on the last frame (%llu in all)"' in glass, "the status line")
+    # 4. emission_note: a glow that goes off is written as zero with the job's own texture; no shader changed
+    note = function(scene, "void emission_note(")
+    need("return glow_off();" in note and note.count("return glow_off();") == 4, "all four ways a glow is off write zero")
+    off = note[note.index("const auto glow_off = [&] {"):note.index("if (!(kf >= 0")]
+    need("owner->second != gh" in off and "S.emission_jobs.push_back(zero);" in off and "zero.scale[0] = zero.scale[1] = zero.scale[2] = zero.scale[3] = 0.0f;" in off and "already zero" in off,
+         "only the slot's own geometry, only a record that is not zero already, the job's own texture")
+    need("S.emission_job_last[slot] = job;" in note, "the job is kept for the zero")
+    need(not (VK / "shaders" / "rt_scene_emission.comp").read_text(encoding="utf-8").count("glow off"), "#727's emission shader is as it was")
+    # 5. documented
+    doc = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
+    for word in ("Emission and openings", "glasspass=", "glassprog=", "RX_VK_RT_GLASSPASS", "mask 0", "enclosed side", "undecided", "vk: rt glass:"):
+        need(word in doc, "docs/ray-tracing.md: " + word)
+
+
+if __name__ == "__main__":
+    main()

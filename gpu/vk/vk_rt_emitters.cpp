@@ -19,6 +19,7 @@
 #include "vk_menu.h"   // (opts.rt_look: the look settings, rt_look.h)
 #include "vk_rt_census.h"   // (a program's textures, for the list of a light made by a program we cannot place: probe_of)
 #include "vk_rt_emit.h"
+#include "vk_rt_glass.h"   // (window glass that lets rays through: the programs that draw windows)
 #include "vk_shader.h"
 #include "vk_texture.h"
 
@@ -319,6 +320,7 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         pd.textured = lit.assumed_textures > 0, pd.view = window;
         rt_emitters::Emitter e;
         const rt_emitters::Verdict verdict = rt_emitters::make_pane(pd, tuning(), v.valid ? v.eye : nullptr, p.key, e);
+        if (e.kind == rt_emitters::kWindow && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) glass::note_program(p.key);   // (the program draws windows, lit or by day not: vk_rt_glass.h)
         if (verdict == rt_emitters::kDim) S.stats.dropped += S.list.drop(e.key) ? 1 : 0;   // (the draw words turned it off: by day)
         if (window) {   // (the counts of the status line: a view-dependent program's shapes that became windows, and why the others did not)
             if (verdict != rt_emitters::kTaken) S.stats.window_refused[verdict]++;

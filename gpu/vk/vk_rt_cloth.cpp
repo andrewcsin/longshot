@@ -68,8 +68,8 @@ std::string words_text(const Scan& s) {
 }
 const char* pass_name(int pass) { return pass == 0 ? "the pre-pass" : pass == 1 ? "a sun cascade" : "the static shadow map"; }
 
-/// The program cache's vertex stages scanned on the calling thread, then the capture's stages of those that sway made (scene_xfb_prepare): the start of play and the preparation both do it, so the first draw finds them ready
-void scan_cache_run(State& S, const char* who) {
+/// The program cache's vertex stages scanned on the calling thread. With `wanted` (the preparation: the programs its notes name) the capture's stages of the flagged ones among them are made too (scene_xfb_prepare); play's start only counts, and makes a stage when its program is first drawn
+size_t scan_cache_run(State& S, const char* who, const std::unordered_set<uint64_t>* wanted) {
     program_cache_each([&](const KeptProgram& k) {
         if (k.mesh) return;
         for (const auto& st : k.stages) {
@@ -83,22 +83,27 @@ void scan_cache_run(State& S, const char* who) {
         }
     });
     S.cache_done = true;
-    std::vector<std::pair<uint64_t, uint64_t>> list;
+    std::vector<std::pair<uint64_t, uint64_t>> list, mine;
     {
         std::lock_guard lk(S.mu);
         list = S.flagged_programs;
     }
-    const size_t ready = fix_on() ? scene_xfb_prepare(list) : 0;
+    if (wanted)
+        for (const auto& kv : list)
+            if (wanted->count(id_of(kv.first, kv.second))) mine.push_back(kv);
+    const size_t ready = wanted && fix_on() ? scene_xfb_prepare(mine) : 0;
     {
         std::lock_guard lk(S.mu);
         S.start_flagged = list.size(), S.start_ready = ready, S.start_made = true;
     }
-    logf("vk: rt cloth: %s: the program cache's vertex stages scanned (%zu in all so far); the capture's stages ready at the start: %zu of the %zu programs flagged", who, st().scanned_total, ready, list.size());
+    logf("vk: rt cloth: %s: the program cache's vertex stages scanned (%zu in all so far); the capture's stages ready at the start: %zu of the %zu programs flagged%s", who, st().scanned_total, ready, list.size(),
+         wanted ? " (those of the preparation's notes made now; the rest at first sight)" : " (play makes a stage at its program's first draw)");
+    return ready;
 }
 
 void scan_cache(State& S) {
     if (S.cache_started.exchange(true)) return;
-    std::thread([&S] { scan_cache_run(S, "play"); }).detach();
+    std::thread([&S] { scan_cache_run(S, "play", nullptr); }).detach();
 }
 
 /// The programs asked of and not read (the cache was empty or short at the start, or they were made since): the cache is read again, for them alone, every minute while there are any. A program is never taken as "not swaying" for want of being read
@@ -137,12 +142,20 @@ bool on() {
     return v;
 }
 
-size_t prepare_run() {
+bool prepare_on() {
+    static const bool v = [] {
+        const char* e = getenv("RX_VK_RT_CLOTH_PREPARE");
+        return !e || !*e || atoi(e) != 0;   // (the preparation's part alone: RX_VK_RT_CLOTH_PREPARE=0 leaves the capture out of it, play's capture stays as it is)
+    }();
+    return v;
+}
+
+size_t prepare_run(const std::vector<std::pair<uint64_t, uint64_t>>& note_programs) {
     State& S = st();
-    if (!fix_on() || S.cache_started.exchange(true)) return 0;
-    scan_cache_run(S, "preparation");
-    std::lock_guard lk(S.mu);
-    return S.start_ready;
+    if (!prepare_on() || !fix_on() || S.cache_started.exchange(true)) return 0;
+    std::unordered_set<uint64_t> wanted;
+    for (const auto& kv : note_programs) wanted.insert(id_of(kv.first, kv.second));
+    return scan_cache_run(S, "preparation", &wanted);
 }
 
 bool fix_on() {

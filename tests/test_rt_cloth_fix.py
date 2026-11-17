@@ -58,9 +58,14 @@ def main():
     need("casters::mark_captured(row_now);" in scene, "the probe says an instance is a captured swaying-cloth draw")
     draw = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
     run = draw[draw.index("void precompile_run("):]
-    need("rt::cloth::prepare_run();" in run and "precompile_cloth_capture(*p, n);" in run, "the preparation makes the capture's stages and a pipeline for each note of a program that sways")
+    need("rt::cloth::prepare_run(note_programs)" in run and "precompile_cloth_capture(*p, n);" in run, "the preparation makes the capture's stages and a pipeline for each note of a program that sways")
     need("rt::scene_xfb_prepared(p)" in draw and "rt_xfb_pipeline(p, n.s, note_targets(n)" in draw, "the preparation's pipeline is the capture's own (rt_xfb_pipeline), none made for a program without a stage")
-    need("scene_xfb_prepare(list)" in cloth and "the capture's stages ready at the start" in cloth and "stages ready at the start %llu of the %llu programs flagged" in cloth, "the start and the cloth line say how many stages are ready of the programs flagged")
+    need("scene_xfb_prepare(mine)" in cloth and "the capture's stages ready at the start" in cloth and "stages ready at the start %llu of the %llu programs flagged" in cloth, "the start and the cloth line say how many stages are ready of the programs flagged")
+    publish = run[run.index("{   // (the lock for the publication only"):run.index("precompile_cloth_capture(*p, n);")]
+    need("{   // (the lock for the publication only" in publish and "std::lock_guard lk(note_mu);" in publish and publish.rstrip().endswith("}"), "the hooks run after note_mu is let go: precompile_water_variant takes it too, and a std::mutex taken twice by one thread stopped the preparation (2026-11-17)")
+    xp = draw[draw.index("static VkPipeline rt_xfb_pipeline("):draw.index("static void rt_xfb_capture(")]
+    need("build_graphics(p, s, at, topo);" in xp and xp.index("build_graphics") > xp.index("return it->second;") and "thread_local VkShaderModule rt_xfb_vertex" in draw and "~Set() { rt_xfb_vertex = VK_NULL_HANDLE; }" in xp, "no lock is held across the capture pipeline's build, and the override is thread-local, set and cleared by a guard")
+    need('getenv("RX_VK_RT_CLOTH_PREPARE")' in cloth and "RX_VK_RT_CLOTH_PREPARE_MAX" in draw and "was not made: left to play" in draw, "a switch for the preparation's part, a cap, and a pipeline not made is counted with its key")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("The swaying cloth" in docs and "RX_VK_RT_CLOTH_TRIS" in docs and "cloth=0|1" in docs and "default **on**" in docs, "docs/ray-tracing.md says the capture, the cap, the word and that it is off")
     print("ok: test_rt_cloth_fix")

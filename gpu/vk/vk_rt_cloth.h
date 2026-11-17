@@ -37,8 +37,9 @@ void fix_not_ready();
 /// A cut-out the capture did not take: its cut does not go with it (bits not made yet, a micromap device, the game draws none of it): the rest shape's note stands
 void fix_cut_refused();
 void fix_taken(uint32_t triangles, bool cascade, bool cut_out = false);
-/// (the preparation, vk_draw.cpp precompile_run) The program cache scanned and the capture's vertex stages of the programs flagged made, once; how many are ready. 0 with the capture off
-size_t prepare_run();
+/// (the preparation, vk_draw.cpp precompile_run) The program cache scanned once and the capture's vertex stages made of the flagged programs among the notes' (key, variant); how many are ready. 0 with the capture off
+bool prepare_on();   // (RX_VK_RT_CLOTH_PREPARE=0: the preparation leaves the capture out; play's capture is not touched)
+size_t prepare_run(const std::vector<std::pair<uint64_t, uint64_t>>& note_programs);
 /// The line every 600 presents
 void fix_report(uint64_t presents);
 /// What the probe says of a program: "its vertex stage moves the position by a sine of ..." or "it has a joint attribute the skinned test did not take" or what was found instead; "" when the probe is off or the program was not seen drawn

@@ -43,11 +43,11 @@ each has the other's number and it matches its own, which takes the round trip o
 | 4 | r21 | The flags the room shares: `unshared_flags` grew by 60 flags each game keeps to itself, the fight flags of the eight bosses are kept by each game and a beaten boss's end set is given whole ([A beaten boss](#a-beaten-boss)), and Game Over's Try Again keeps the room's acceptance ([Progress sync](#progress-sync)). No message changed, but the table is part of the schema the games compare: a build with another table drops this one's progress digests without a word, so a game of version 3 (r20) and one of version 4 refuse each other as the older and the newer, in words, and nothing crosses between them. |
 | 5 | r22 | The POS message, still version 4, gains the flag `COOP_POS_EVENT` (16): a pose sent while the sender's game plays an event (a cutscene or a conversation) with the place and the animation where it began, which the receiver shows still and labels (see [While a player is in a cutscene](#while-a-player-is-in-a-cutscene)). A pose with the flag needs a place (in the world, not slow), and a flag bit above it is no flag: the sender does not make such a pose and the parser refuses it (it took any bit before). r21 and r22 refuse each other (an r21 game would read the flag as nothing and show a held pose as a walking one), and each tells its player who has to update; no other message of the layers changed. |
 | 6 | r23 | The progress schema (the u32 in every DIGEST and SECTION) carries each flag's story-scene bit, and rule 66 `coop_story_scenes` is registered (see [Story scenes](#story-scenes)): a build without the feature makes another table and merges nothing with this one, so r22 and r23 refuse each other in words instead of staying silent. No message's layout changed. The same schema also carries the markers of the hints, tutorials and first talks ([Hints, tutorials and first talks](#hints-tutorials-and-first-talks)), which raises no number of its own: the schema hash changes with them (a build before them makes another table and merges nothing with this one, without a word), and the version stays 6 because no r23 build has left the maker's PC. |
-| 7 | r24 | Two changes in what a game says to the room. A pool record gains a field, `chest`: the flag of the chest that gave its owner's latest gift (0 when none), signed with the rest, so that a chest two players opened counts once in a pool ([Known limits of progress sync](#known-limits-of-progress-sync)); the record is four bytes longer and its signed bytes change. And the shared world's kinds: 11 `WORLD` (the owner election's PRESENT and OWNERS) and 12 `WORLD_EVENT` (the ledgers' break sets and totals, the owner's claims); the first thing they carry is a pot or a crate that one game broke (signed rule 48 bit 1). A game of version 6 (r23) cannot read a record of this version and does not know the kinds, so the two refuse each other in words, as every other change of a message does, instead of dropping what it does not understand. Kind 13 (CLOCK) is version 3's and does not change. |
+| 7 | r24 | What a game says to the room changes in two ways. A pool record gains a field, `chest`: the flag of the chest that gave its owner's latest gift (0 when none), signed with the rest, so that a chest two players opened counts once in a pool ([Known limits of progress sync](#known-limits-of-progress-sync)); the record is four bytes longer and its signed bytes change. And the shared world speaks: kind 11 `WORLD` (the owner election's PRESENT and OWNERS, and the owner's **batch**, every 250 ms to the members in the area: each enemy the sender owns with its epoch and flags) and kind 12 `WORLD_EVENT` (the ledgers' break sets and totals, the owner's claims and the hand-over events ASK, STATE, ACK, CLAIM and RELEASE, the DAMAGE totals and kill DELTAs for enemies). What they carry: a pot or a crate that one game broke (signed rule 48 bit 1) and a Deku Baba, one life, one owner and one kill for everyone in the area, its life scaled by the players there (signed rule 48 bit 2, difficulty rule 51). A game of version 6 (r23) cannot read the record and does not know the kinds, so the two refuse each other in words, as every other change of a message does, instead of dropping what it does not understand. Kind 13 (CLOCK) is version 3's and does not change. |
 
 **When the number goes up.** By one, in the commit that changes a message of any layer or the way a layer reads one (a new
 version of POS, a new field in a charter, a new kind a layer needs the other to have): `COOP_VERSION` in `host/coop_proto.h`,
-a new `COOP_BUILD_LABEL` (the name of the test build players know the build by, `r24` for the next one, at most 15 characters of letters,
+a new `COOP_BUILD_LABEL` (the name of the test build players know the build by, `r26` for the next one, at most 15 characters of letters,
 digits and `. - _ +`), and a row of the table above, in that commit. A build that changes nothing the players say to each
 other keeps its number and may keep its label. `tests/test_coop_version.py` fails when the table does not end with the number and
 label the header sends, when two versions have the same label, and when the words below are not the ones the game says.
@@ -2842,7 +2842,7 @@ The status of each part is said where it is described: **built** means the code 
 two-game proof of its round exists; **design** means this text is the contract the round will be checked against.
 
 - **Shared: things that have one true state for everyone in the same area.** A broken pot or crate (design: round 1), an enemy and its
-  death (round 2: the layer is built and tested without a game, the game side is not), a boss and its fight (design: round 3). **Not shared, each game's own:** hearts, magic, the damage Link
+  death (round 2: built for the Deku Baba, tested without a game; **not run in a game yet**), a boss and its fight (design: round 3). **Not shared, each game's own:** hearts, magic, the damage Link
   takes, the player's own death, drops and pickups (a pot's rupee is rolled in each game; sharing drops is a later change), progress
   sync's pools and counts, anything a player moves without breaking it, platform timing, enemy shots and bombs, cutscenes.
 - **One owner per shared object, no host.** An enemy or boss has one owner at a time, chosen by the rules of "Owner election" above: the
@@ -2869,6 +2869,29 @@ two-game proof of its round exists; **design** means this text is the contract t
   again, because the ledger sends a changed total once (a total that reaches a game before that game has heard the sender's PRESENT waits 3 s and is
   then dropped: the sender's next hit repairs it). **Limit:** a game that leaves the area and comes back starts its own total at 0 while the
   others still hold its old one, so its first hits after it comes back count only once they pass that.
+- **The Deku Baba, the game side (built, `host/oot_coop_world.c`; **not run in a game yet**; bit 2 of rule 48).** On the supported build the adapter lists
+  every placed Deku Baba in the map (the ordinary and the withered one, by the prefix of the actor's file name, with a life and a death
+  component; not the stalk it leaves behind, not the museum's display actors, not a Baba the game made) every walk, with its **maximum life** as its base
+  (read from the life component's maximum cell; the life it has when first listed stands when that cell cannot be read, and the log says so). The life is one: every game's Baba keeps its own body and its own AI toward its own
+  Link, and the room agrees on how much life is left, who decides its death and that it is over. One **Life policy** (the single slot of `hos_oot_hits_bind`,
+  bound once at start, on while the room shares enemies and off otherwise, so a room that signs only bit 1 costs nothing) sees every Life step of every Life
+  component: a request that would take a listed, living Baba's life to 0 or below is **held at 1**, so the hit reaction still plays and the death comes only
+  when the shared life ends; everything else (a hit that is not lethal, a heal, Link's own life, any other actor's) is left as it was asked. Each loss on a
+  Baba is queued from the Life step and told to the layer by the walk, which counts it as the life's percentage says: at 140% (two players, rule 51 on) a
+  hit of 2 on an ordinary Baba counts 142 of 200 units and leaves 58, the second kills it, and a withered Baba (life 1, 100 units) dies to the first. The walk
+  then writes through the durable world writer, only for an actor this game lists: the life cell **lowered** to `ceil(remaining / 100)` when the room's
+  remainder is lower than it (never raised, never to 0, never to a dying one), or **0** when the room killed it or the shared life is all counted, so the
+  game's own Life step starts its own death, drop and effect; one whose death does not start 1.5 s after the write is removed with the game's delete. A
+  Baba whose death starts here and was not started by a write for the room's kill is told to the layer **once** (`killed here: told to the room`); a copy
+  whose owner does not share it (a burn, a fall) is refused and logged, and nothing else happens. A kill the room made is carried out on the copy as its
+  own death flow and is never told back. The walk gives the owner election how far this Link and the owner's body (the players layer's current pose, in
+  this map) are from each copy, so a nearer player can be handed the Baba (30 m, 10 m nearer, 3 s, out of a 12 s fight). **Limits:** a non-lethal hit by the
+  other player lowers the copy's life but does not replay the flinch (the hit record is not replayed); the damage Link takes (+20% per extra player) and
+  the drops are not changed; a Baba that dies by a cause that is no life loss (fire) is a kill only when this game owns it or the totals reach its life; the
+  policy sees the hit units of the game's own Life step, and where the maximum cell is kept is inferred from that step, not read in a
+  game; while the room waits for its acceptance (a member joins or leaves) enemies are each game's own. The first hold must
+  show, in the log with `HOS_COOP_TRACE=1`: `lists an enemy ... life 2 of 2`, the hit lines, the owner's changes, `life written`, `killed here` once and the copy's
+  own death after it.
 - **A forged death must not become progress.** A kill or a break is applied only when the signed room rule is present and on for that kind,
   this game has not opted out, the room is accepted and backed up on a normal save (never a temporary copy), the sender is a current
   accepted session in this game's area and fit, the object exists in this game's own listing, and, for a kill, the sender owns the object or
@@ -2892,7 +2915,8 @@ two-game proof of its round exists; **design** means this text is the contract t
   opened the Insert menu to press Accept, the gate closed, the world stopped and forgot both breaks, and the game that joined was given nothing. Now the
   first closed tick starts a timer and, until the gate has been closed for `CLOSED_FORGET_MS` (60 s) at a stretch, the world **waits** exactly as it does for
   the room's acceptance (the layer's `holding` room, with the member id and session the last refresh read): nothing runs, is sent, taken or written, the
-  layer keeps the breaks it knows and the list of those this game broke itself, and what the adapter had listed is dropped (the actors may not be there when
+  layer keeps the breaks it knows and the list of those this game broke itself, and what the adapter had listed is dropped (the pots and crates and the Babas:
+  the Life policy's table is emptied and the policy is turned off while the world waits, though it stays bound; the actors may not be there when
   the game is played again, and a pot that stood beside Link in the area left must not look like one that vanished beside him in the next area). An open tick
   cancels the timer and Link's next update brings the room back at once (a refresh and a walk), so a gate that flickers for a frame costs one of each; the
   area changes it spans are fine, the layer keeps each area's breaks. A gate closed for a whole minute stops the world and forgets everything, as it always
@@ -2911,12 +2935,17 @@ two-game proof of its round exists; **design** means this text is the contract t
   family-named (in state 4), shaped like a breakable, Link seen`, or `no census taken` without the trace) and `breaks held N`, the layer's count of breaks in
   this game's area (what this game knows; it is not `kept N of the room's`, which counts only what the room told this game). A game that is given the area's
   set (a SET with a break or a kill in it, sent to a member: a newcomer's ask answered, or a periodic comparison that found a difference) is a trace line:
-  `member M is given the area's set: B breaks, K kills; breaks held N`. The numbers decide nothing: nothing is listed, written or told because of them.
+  `member M is given the area's set: B breaks, K kills; breaks held N`. The numbers decide nothing: nothing is listed, written or told because of them. A second
+  summary line (the log buffer is 1,024 bytes) says what the Babas did: `enemies listed, hits counted (lost), lowered, written 0, removed, refused, kills asked
+  (told, refused); the Life policy was asked N times, held N at 1 and saw N losses (N by its second path); hand-overs given and taken; the last walk saw N named
+  Dekubaba (listed, with no placement, with no life component, with no death component)`.
 - **A break is written into the pot's life, and only a death already requested stops that.** A pot or a crate the room has broken is broken the game's own
   way: its life value is written 0 and the game's own step starts the death. The one thing read from the death component's flags (at +0x20 of it) for
   that is bit 14 (a death was requested: it breaks by itself, nothing is written) and the life already reading 0. No other bit is read for a decision:
   the two real games of the second hold (h3) listed their pots with the word `0x0`, so bit 13 is **not** an "armed" flag (that was an inference from
   reading the code, and the game disproved it: a write gated on it was refused and the pot fell back to the generic delete, with no drop and no effect).
+  The Baba's death is written by the same rule (a Baba whose death is requested or whose life reads 0 is not written, and no other bit is asked: an idle
+  Baba's word is expected to read `0x0` too, which the first Baba hold will show in `lists an enemy ... death flags 0x...`).
   What a sword, a bomb or a throw leaves in that word, in the life and in the registry is **not known yet**; with the trace on, the next run says it: each
   time a listed breakable's death word or life differs from the walk before, `placement H: death word 0xA -> 0xB, life X -> Y` (also after the room's write);
   a listed breakable that leaves the registry says `placement H: left the map (last seen: death word 0xA, life X, N ms before)`. While a listed
@@ -2931,8 +2960,7 @@ two-game proof of its round exists; **design** means this text is the contract t
   Link takes (+20% per extra player) and a boss's life (+100%) are designed and not built. The numbers are the other project's starting point,
   described and not copied, and are **not measured here**: two players do not both stand in reach of the same enemy all the time, so +40% is a
   guess meant to keep a fight both join shorter than alone and one only one fights longer, not a slog.
-- **New message kinds, new version.** Kinds 11 and 12 raise the co-op version in the first commit that sends them (see "Co-op version"); the
-  commit that first sends an enemy message, the owner's batch among them, raises it again.
+- **New message kinds, new version.** Kinds 11 and 12 raised the co-op version together with the pool record's `chest` field, once for this build (version 7, `r24`); the owner's batch and the enemy messages, the first of which the Deku Baba's game side sends, went out under the same number.
 
 ### Reserved numbers
 
@@ -2940,10 +2968,10 @@ Every new rule defaults to 0 and **absent means off**. Numbers in use today are 
 
 | Rule | Key | Reserved for |
 |---|---|---|
-| 48 | `coop_world` | **built:** bit 1 breakables (a pot, a crate), bit 2 enemies (the layer: one life, one owner, one kill; the game side lists none yet). Reserved: 4 drops, 8 enemy shots, 16 made objects, 32 bosses. Local opt-out: `coop_world_share=0` or `HOS_COOP_WORLD_SHARE=0` |
+| 48 | `coop_world` | **built:** bit 1 breakables (a pot, a crate), bit 2 enemies (the layer, and the game side for the Deku Baba: one life, one owner, one kill; not yet run in a game). Reserved: 4 drops, 8 enemy shots, 16 made objects, 32 bosses. Local opt-out: `coop_world_share=0` or `HOS_COOP_WORLD_SHARE=0` |
 | 49 | `coop_dungeon` | bit 1 held played events, 2 live events, 4 platforms |
 | 50 | `coop_boss` | bit 0 intros together, bit 1 move me into a fight |
-| 51 | `coop_difficulty` | **built in the layer:** 1 gives a shared enemy +40% life for each extra player in its area (at most 400%), fixed when its life starts; 0 and absent are off. The damage Link takes and a boss's life are reserved |
+| 51 | `coop_difficulty` | **built:** 1 gives a shared enemy (the Deku Baba) +40% life for each extra player in its area (at most 400%), fixed when its life starts; 0 and absent are off. The damage Link takes and a boss's life are reserved |
 | 56 | `coop_downed` | the down-but-not-out player (58 bleed seconds, 59 revive hold in tenths) |
 | 60 | `coop_voice` | proximity voice |
 

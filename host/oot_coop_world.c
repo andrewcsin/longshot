@@ -1,12 +1,17 @@
 /* (longshot) Co-op's shared world, the game side, for the supported build e0f3ccfa (host/coop_world.h is the layer, docs/coop.md "The shared world").
 
    What this file does today: a pot or a crate that one game breaks is broken in the other games of the same area too, also in a game that enters
-   later. Nothing else of the world is shared yet (enemies, drops and bosses are later changes) and nothing changes with co-op off, the rule absent,
-   this game opted out (coop_world_share=0 or HOS_COOP_WORLD_SHARE=0) or on a temporary copy: Link's update then reads one value and returns.
+   later; and a Deku Baba (Enemy_Dekubaba, the ordinary and the withered one) has one life, one owner and one kill for everyone in the area, its life
+   scaled by the players there. Nothing else of the world is shared yet (other enemies, drops and bosses are later changes) and nothing changes with
+   co-op off, the rule absent, this game opted out (coop_world_share=0 or HOS_COOP_WORLD_SHARE=0) or on a temporary copy: Link's update then reads
+   one value and returns. A room that signs only bit 1 of coop_world shares the pots and crates and runs no Life policy at all; one that signs bit 2
+   shares the Babas.
 
    Where it runs. Everything that reads or calls the game runs in Link's own update (host/hos_main.c hos_oot_lift_player), on the guest thread that
    updates him, once a frame at most and the walk at most every WALK_MS: never on the session's, the network's or the render thread. The session's
-   thread only pushes what arrives into the layer's ring (under W.lock); the game's thread takes it from there.
+   thread only pushes what arrives into the layer's ring (under W.lock); the game's thread takes it from there. The one exception is the Life policy
+   below: the lift calls it from the Life step of every Life component, on guest worker threads, so it only reads a 64-entry table of atomics and puts a
+   number in a ring of atomics, with no guest call, no allocation, no log and no lock; the walk, on the game thread, publishes the table and drains the ring.
 
    When the game is not played. The present ticks the adapter (hos_oot_coop_world_tick) with the gate's answer. A closed gate (the menu, a pause, a cutscene, a loading
    screen, an area change: a real player does all of these all the time) does not make the world forget: the layer WAITS, as it does while the room is accepted
@@ -17,8 +22,10 @@
 
    What it reads. The live actors, from the actor system's name-indexed tree (the same registry the game's own lookups walk), each pointer checked
    against the guest window, at most WALK_MAX entries. An actor counts when it is in the map (state 4), is a placed one (its instance record holds a
-   placement hash, not all ones: the same in every game, unlike its number and address) and is a breakable: its actor file name starts with a family
-   named below, it is not a respawning or a dream one, and it has a life component that points back to it and a death component.
+   placement hash, not all ones: the same in every game, unlike its number and address) and belongs to a family named below: a breakable (its actor file
+   name starts with Obj_Pot_ or Obj_BrokenBox_, not a respawning or a dream one) or a Deku Baba (it starts with Enemy_Dekubaba and has neither DekuStickDrop,
+   the stalk it leaves behind, nor Dictionary, the museum's display actors, in it). It must have a life component that points back to it and a death
+   component.
 
    What it counts. Each walk counts the entries it visited. With HOS_COOP_TRACE, the first walk in each area and then one walk every CENSUS_MS is a
    census of the whole registry, whatever it lists: entries and tree nodes, actors that cannot be read, the state of every readable one, how many have a
@@ -31,13 +38,20 @@
    break, a sword, a bomb, a throw that lands, which does not touch the pot's life) or its life reads 0 (the same moment for a sword or a bomb). One that
    leaves the registry within BREAK_NEAR_M of Link (8 m if it was moved) and stays away for BREAK_HOLD_MS has broken too; one that leaves from farther
    away was unloaded and is not a break. Each break is told to the layer once (coop_world_break), which sends it to the members in the area.
+   A Baba is hit through the game's own Life step: the policy below sees each loss (its units are the cell's: the Baba's life is 1 or 2) and the walk
+   tells the layer (coop_world_enemy_hit), which counts it as the life's percentage says. A Baba whose death was requested that this game did not start
+   itself is a kill (coop_world_enemy_kill): the layer sends it if this game owns the Baba or the totals reach its life, and refuses it otherwise (a
+   copy never ends a life the owner has not: logged, nothing else happens).
 
    What it does. A breakable the room has broken and this game has not (coop_world_room_broke) is broken the game's own way: its life value is written 0,
    which the game's own life step takes for a life that ran out (a death request, its drop, its effect, the game's own note that the placement is gone).
    Only a death that is already requested (bit 14 of the death flags) or a life that already reads 0 stops that write: no other bit of the death word is
    read for any decision (see the death component below). Only when the write is not seen to start a death within APPLY_DELETE_MS is the actor removed
-   with the game's generic delete (no drop, no effect). Both go through the WORLD writer (durable capability: a normal save, the room accepted and backed
-   up, never a temporary copy), so a revoked consent never reaches the game, and only for an actor this game itself lists, never one a packet names.
+   with the game's generic delete (no drop, no effect). A Baba the room has killed, or whose shared life is all counted (view.remaining 0), is written the
+   same 0 and dies its own way (the same rule: a Baba whose death is requested or whose life reads 0 is not written; no bit 13 is asked of it either); any
+   other Baba whose shared remainder is lower than its life cell has the cell written down to ceil(remaining / 100), never up, never to 0, never when a death
+   has started. All writes go through the WORLD writer (durable capability: a normal save, the room accepted and backed up, never a temporary copy), so a
+   revoked consent never reaches the game, and only for an actor this game itself lists, never one a packet names.
 
    What a run says about a break (HOS_COOP_TRACE). The walk is every WALK_MS, and every WALK_FAST_MS while a listed breakable's death word or life changed
    in the last FAST_HOLD_MS or a room break is being carried out, so a short death is seen. Each time a listed breakable's death word or life differs from
@@ -46,21 +60,32 @@
    (the layer's count of breaks in this game's area: what this game knows). A game that is given the area's set (a SET with something in it, sent to a member)
    is a line too: `member M is given the area's set: B breaks, K kills; breaks held N`. A closed gate says once that the world waits and once that it stops.
 
+   The Life policy (hos_oot_hits_bind, bound once at start; hos_oot_hits_policy_on only while the room shares enemies, so a room without bit 2 costs
+   nothing, and not while the world waits behind a closed gate). before: a request that would take a listed, living Baba's life to 0 or below, while it has 1
+   or more, is HELD at 1 (the hit reaction still plays; the death comes only when the shared life ends, from the walk's write). Everything else is returned as
+   requested: a hit that is not lethal, a heal, a life that is over, Link's own life component and every other one (the table has no entry for them).
+   committed: a loss on a listed Baba goes into the ring as (actor, points). The hit reaction of the other player's non-lethal hit is not replayed on a copy
+   (a limit): the copy's life only falls.
+
    The game's routines and structures (this build's addresses; the other players' adapter names the first two):
    - the actor system [0x84eb0d90]: its tree at +56 (a node's left at +0, right at +8), an entry is the node minus 8, the entry's actor at +40 and the
      next actor of the same key at +56. The system's lock (f_851047f0, unlock f_851048a0, a recursive mutex) is held around the walk.
    - an actor: its number +0x18, its state +0x2c (4: in the map), its file name's pointer +0x260, its components +0x270 (the death component at +0x1c0,
      the life component at +0x2b8), its instance record +0x3d8 (the placement hash at record +0x88, the record's flags at +0x14: bit 3 says the game keeps the
      placement's state by its hash, which is only logged here), its place +0x31c.
-   - a life component: its vtable (0x84b6c460), its actor at +0x18, the pointer to its value cell at +0x1c10 (the value, quarter hearts, at cell +8).
+   - a life component: its vtable (0x84b6c460), its actor at +0x18, the pointer to its current value cell at +0x1c10 and [INFERENCE, from the lifted Life
+     step's use of the pair] the pointer to its maximum value cell at +0x1c18 (the value, in the cell's own unit, at cell +8). A Baba's base life is the
+     maximum cell (1 or 2: the pack's MaxLife); when that pointer is not readable or the value is not 1..4096 the life it has when first listed stands, and
+     a line says so.
    - a death component: its flags at +0x20. Bit 14 (0x4000) is a death that was requested: the game's own state for any break, which the adapter reads and
      never writes a life over. No other bit is read for a decision. The h3 hold (two real games) showed an idle placed pot's word as 0x0, so bit 13 is not an
      "armed" flag (that was an inference from reading the code, and the game disproved it); what a sword, a bomb or a throw leaves in the word is what the
-     change lines of the next run say.
+     change lines of the next run say. An idle Baba's word is not read in a game yet: nothing here depends on it.
    - the generic delete f_800c6490(actor, mode).
    Switches: HOS_COOP_WORLD_SHARE=0 or coop_world_share=0 in longshot_options.ini is the player's own opt-out (the environment wins). HOS_COOP_TRACE
-   logs every listed, broken, applied and removed breakable. On another build of the game than e0f3ccfa, or when a routine is not in the image, the
-   shared world is off and one line says so. */
+   logs every listed, broken, applied and removed breakable and every listed, hit, written, owned, killed and removed Baba. On another build of the game
+   than e0f3ccfa, or when a routine is not in the image, the shared world is off and one line says so; when another layer holds the Life policy's one
+   slot the shared enemies stay off and one line says so. */
 #include "coop_net.h"   /* (first: winsock2.h before windows.h) */
 #include <windows.h>
 #include <math.h>
@@ -73,6 +98,7 @@
 #include "coop_gameplay.h"
 #include "coop_world.h"
 #include "oot_coop.h"
+#include "oot_coop_hits.h"
 #include "../gpu/vk/compat/longshot_env.h"
 
 int hos_ini_option(const char *key, int otherwise);   /* (nn_applet.c: the options file) */
@@ -88,7 +114,7 @@ int hos_oot_current_map(char *out, size_t cap);        /* (hos_main.c) */
 enum {
     A_ID = 0x18, A_STATE = 0x2c, A_FILE = 0x260, A_PARTS = 0x270, A_RECORD = 0x3d8, A_POS = 0x31c, A_SIZE = 0x400,
     PARTS_DEATH = 0x1c0, PARTS_LIFE = 0x2b8, PARTS_DESTRUCTION = 0xf0, PARTS_DROP = 0x1c8, PARTS_TARGET = 0x418,
-    LIFE_OWNER = 0x18, LIFE_CELL = 0x1c10, CELL_VALUE = 8,
+    LIFE_OWNER = 0x18, LIFE_CELL = 0x1c10, LIFE_MAX_CELL = 0x1c18, CELL_VALUE = 8,
     DEATH_FLAGS = 0x20, DEATH_REQUESTED = 0x4000,
     RECORD_FLAGS = 0x14, RECORD_KEYED_BIT = 3,
     RECORD_HASH = 0x88,
@@ -96,6 +122,8 @@ enum {
     STATE_IN_MAP = 4,
     WALK_MAX = 4096,       /* entries of one walk */
     ITEMS = 192,           /* breakables this game keeps track of */
+    ENEMIES = 64,          /* enemies (the layer's own table is 64 too) */
+    SEEN_MAX = ITEMS + ENEMIES,
     NAME_MAX_LEN = 63,
     STATE_BINS = 7,        /* the census's states: 0-1, 2, 3, 4, 5, 6, 7 and more */
     NAMES_KEPT = 24,       /* distinct file names the census keeps ... */
@@ -104,14 +132,20 @@ enum {
     SHAPED_KEPT = 8,
     NEAR_KEPT = 12,        /* actors nearest to Link the census keeps ... */
     NEAR_PER_LINE = 6,     /* ... and says this many to a line (a log line stays under 400 characters) */
-    APPLY_PER_WALK = 8     /* the room's breaks carried out in one walk: the guest thread is not flooded */
+    APPLY_PER_WALK = 8,    /* the room's breaks, deaths and lowerings carried out in one walk: the guest thread is not flooded */
+    RING = 128             /* losses queued by the Life policy between two walks */
 };
 enum { WALK_MS = 100, WALK_FAST_MS = 33, FAST_HOLD_MS = 500, BREAK_HOLD_MS = 700, APPLY_DELETE_MS = 1500, FORGET_MS = 5000, REFRESH_MS = 100, CENSUS_MS = 10000,
+       UNLIST_MS = 500, FIGHT_MS = 3000,
        CLOSED_FORGET_MS = 60000 };   /* a gate closed for this long at a stretch (a menu, a pause, a cutscene, a load) stops the world and makes it forget */
 #define BREAK_NEAR_M 3.0f
 #define BREAK_NEAR_MOVED_M 8.0f
 #define MOVED_M 0.5f
 static const uint64_t game_fns[] = {ACTOR_DELETE_FN};
+
+/* The two families this build shares, and what the walk makes of an actor of each. */
+enum { K_NONE, K_BREAKABLE, K_ENEMY, K_COUNT };
+enum { WANT_B = 1 << K_BREAKABLE, WANT_E = 1 << K_ENEMY };
 
 /* The breakable families, by the prefix of the actor file's name (the game's own naming: a pot, a crate). A respawning or a dream one is left out: the
    game puts it back, and the room's set would take it away again at every respawn. */
@@ -127,9 +161,28 @@ typedef struct {
     uint8_t used, listed, reported, applied, removed, dying, refused, death_said, left_said, left_told;
 } Item;
 
-/* What one walk saw: the entries it visited, the actors a family's name picked out (in the map), and how many of them were listed and why each of the
-   others was not. */
-typedef struct { unsigned visited, named, listed, no_placement, no_life, no_death; } Census;
+/* A Deku Baba this game lists. base: the life points it was listed with (the layer keeps the first listing's); life: the cell as the walk read it (and as
+   this game wrote it); hit_ms: the last hit counted here; tried_ms: when its death was first wanted; wrote_ms: when this game wrote its 0; written: this
+   game wrote the 0; by_room: because the room killed it (that death is not told back); told: its kill was asked of the layer (once); removed: deleted. */
+typedef struct {
+    uint64_t actor, hash;
+    uint32_t number;
+    int32_t life, base;
+    float first[3], pos[3];
+    uint64_t gone_ms, hit_ms, tried_ms, wrote_ms;
+    uint8_t used, listed, unlisted, dying, written, by_room, told, refused, removed, death_said, left_said;
+} Enemy;
+
+/* What the walk makes of one actor: its kind (K_*), the facts of it. dying: its death component says a death was requested (bit 14: the one bit read for a
+   decision, see seen_of). keyed: the record says the game keeps this placement's state by its hash (only logged: a wrong guess at that bit must not take a
+   pot out of the world). flags: the death component's word as it is (logged). base (enemies): the life points it is listed with, base_from_life: because no
+   maximum cell could be read. */
+typedef struct { uint64_t actor, hash; uint32_t number, flags; int32_t life, base; float pos[3]; uint8_t kind, dying, keyed, base_from_life; } Seen;
+
+/* What one walk saw: the entries it visited, and for each family the actors its name picked out (in the map) and how many of them were listed and why each of
+   the others was not. */
+typedef struct { unsigned named, listed, no_placement, no_life, no_death; } KindCensus;
+typedef struct { unsigned visited; KindCensus kind[K_COUNT]; } Census;
 
 /* The registry census (a census walk only, see "What it counts"): every entry, whether this build lists it or not. */
 typedef struct { char name[NAME_SHOWN + 1]; unsigned count, state; } CensusName;
@@ -146,12 +199,17 @@ typedef struct {
     CensusNear nearest[NEAR_KEPT];
 } Registry;
 
-typedef struct { uint64_t actor, hash; uint32_t number; int mode; } WorldWrite;
-enum { WRITE_LIFE, WRITE_DELETE };
+typedef struct { uint64_t actor, hash; uint32_t number; int mode; uint32_t value; } WorldWrite;
+/* LIFE: a breakable's life store of 0; DELETE: the generic delete (either kind); LOWER: an enemy's life cell down to value (1 or more, below what it is);
+   DIE: an enemy's life cell 0, so that the game's own life step starts its death. */
+enum { WRITE_LIFE, WRITE_DELETE, WRITE_LOWER, WRITE_DIE };
 
 static struct {
     int on;                      /* registered with the session: Link's update runs (atomic) */
     int trace, share, known, locks;
+    int enemies_ok;              /* the Life policy is bound: the Babas can be shared */
+    int policy_state;            /* what hos_oot_hits_policy_on was last told */
+    int enemies_live;            /* an enemy is tracked */
     SRWLOCK lock;                /* around the layer (the session's thread pushes, the game's thread does the rest) */
     SRWLOCK game_lock;           /* Link's update: one guest worker at a time */
     CoopWorld world;
@@ -161,15 +219,131 @@ static struct {
     uint64_t session;
     char area[COOP_POS_TEXT + 1];
     Item item[ITEMS];
+    Enemy enemy[ENEMIES];
+    Seen seen[SEEN_MAX];         /* the last walk's */
     unsigned full;               /* breakables not tracked for want of room */
-    struct { unsigned listed, breaks, vanished, applied, deleted, refused, walks; } n, said;
-    Census census;               /* the last walk's: what a first run in the real game reads when nothing is listed */
-    Registry reg;                /* the last census walk's */
+    struct {
+        unsigned listed, breaks, vanished, applied, deleted, refused, walks;
+        unsigned e_listed, hits, hits_lost, lowered, died, kill_calls, kills, kills_refused, e_deleted, e_refused;
+    } n, said;
+    Census census;               /* the last walk's */
+    Registry reg;                /* the last census walk's: what a first run in the real game reads when nothing is listed */
     uint64_t reg_ms;
     char reg_area[COOP_POS_TEXT + 1];
     CoopGameplayTicket ticket;
     int ticketed;
 } W = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT};
+
+/* ---- the Life policy: what the guest worker threads touch (atomics only: no lock, no guest call, no allocation, no log) */
+
+typedef struct { uint64_t actor; uint32_t hold; } PolSlot;                /* actor: the pointer the lift names as the owner of a Life component (0: free) */
+typedef struct { uint64_t actor; uint32_t points, ready; } HitSlot;
+static struct {
+    PolSlot slot[ENEMIES];       /* the listed Babas, published by the walk; hold: a lethal request is held at 1 */
+    HitSlot ring[RING];          /* the losses, many producers (the guest workers) and one consumer (the walk) */
+    uint64_t write, read;
+    uint32_t asked, held, losses, path1, lost;   /* path1: the losses that came by the Life step's second (accumulated signed change) path */
+} LP;
+
+static void pol_set(uint64_t actor, uint32_t hold) {
+    unsigned free_slot = ENEMIES;
+    for (unsigned i = 0; i < ENEMIES; i++) {
+        const uint64_t a = __atomic_load_n(&LP.slot[i].actor, __ATOMIC_ACQUIRE);
+        if (a == actor) { __atomic_store_n(&LP.slot[i].hold, hold, __ATOMIC_RELEASE); return; }
+        if (!a && free_slot == ENEMIES) free_slot = i;
+    }
+    if (free_slot == ENEMIES) return;
+    __atomic_store_n(&LP.slot[free_slot].hold, hold, __ATOMIC_RELAXED);
+    __atomic_store_n(&LP.slot[free_slot].actor, actor, __ATOMIC_RELEASE);
+}
+static void pol_clear(uint64_t actor) {
+    if (!actor) return;
+    for (unsigned i = 0; i < ENEMIES; i++)
+        if (__atomic_load_n(&LP.slot[i].actor, __ATOMIC_ACQUIRE) == actor) {
+            __atomic_store_n(&LP.slot[i].actor, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&LP.slot[i].hold, 0, __ATOMIC_RELAXED);
+        }
+}
+static void pol_reset(void) {
+    for (unsigned i = 0; i < ENEMIES; i++) {
+        __atomic_store_n(&LP.slot[i].actor, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&LP.slot[i].hold, 0, __ATOMIC_RELAXED);
+    }
+}
+static int pol_known(uint64_t actor) {
+    if (!actor) return 0;
+    for (unsigned i = 0; i < ENEMIES; i++)
+        if (__atomic_load_n(&LP.slot[i].actor, __ATOMIC_ACQUIRE) == actor) return 1;
+    return 0;
+}
+static uint32_t pol_hold(uint64_t actor) {
+    if (!actor) return 0;
+    for (unsigned i = 0; i < ENEMIES; i++)
+        if (__atomic_load_n(&LP.slot[i].actor, __ATOMIC_ACQUIRE) == actor) return __atomic_load_n(&LP.slot[i].hold, __ATOMIC_ACQUIRE);
+    return 0;
+}
+
+static void ring_put(uint64_t actor, uint32_t points) {
+    uint64_t w = __atomic_load_n(&LP.write, __ATOMIC_RELAXED);
+    for (;;) {
+        const uint64_t r = __atomic_load_n(&LP.read, __ATOMIC_ACQUIRE);
+        if (w < r) { w = __atomic_load_n(&LP.write, __ATOMIC_RELAXED); continue; }   /* (a stale write index: the consumer has passed it) */
+        if (w - r >= RING) { __atomic_fetch_add(&LP.lost, 1, __ATOMIC_RELAXED); return; }
+        if (__atomic_compare_exchange_n(&LP.write, &w, w + 1, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
+    }
+    HitSlot *s = &LP.ring[w % RING];
+    s->actor = actor, s->points = points;
+    __atomic_store_n(&s->ready, 1, __ATOMIC_RELEASE);
+}
+static int ring_take(HitSlot *out) {
+    const uint64_t r = __atomic_load_n(&LP.read, __ATOMIC_RELAXED);
+    if (r == __atomic_load_n(&LP.write, __ATOMIC_ACQUIRE)) return 0;
+    HitSlot *s = &LP.ring[r % RING];
+    if (!__atomic_load_n(&s->ready, __ATOMIC_ACQUIRE)) return 0;   /* (a producer has the slot and is still filling it: the next walk) */
+    out->actor = s->actor, out->points = s->points;
+    __atomic_store_n(&s->ready, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&LP.read, r + 1, __ATOMIC_RELEASE);
+    return 1;
+}
+static void ring_drop(void) {
+    HitSlot h;
+    while (ring_take(&h)) {}
+}
+static void lp_reset(void) {
+    pol_reset();
+    ring_drop();
+    __atomic_store_n(&LP.asked, 0, __ATOMIC_RELAXED), __atomic_store_n(&LP.held, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&LP.losses, 0, __ATOMIC_RELAXED), __atomic_store_n(&LP.path1, 0, __ATOMIC_RELAXED), __atomic_store_n(&LP.lost, 0, __ATOMIC_RELAXED);
+}
+
+/* The policy, called from the Life step of EVERY Life component (Link's included) on a guest worker: a request that would end a listed, living Baba's life
+   is held at 1 (the hos_oot_hits_before filter lets a value between the request and the life through); anything else is returned as requested. */
+static uint32_t policy_before(const OotCoopLifeChange *ch, void *user) {
+    (void)user;
+    __atomic_fetch_add(&LP.asked, 1, __ATOMIC_RELAXED);
+    if ((int32_t)ch->before < 1 || (int32_t)ch->requested > 0 || !pol_hold(ch->owner)) return ch->requested;
+    __atomic_fetch_add(&LP.held, 1, __ATOMIC_RELAXED);
+    return 1;
+}
+/* A loss on a listed Baba is queued: the walk counts it. A heal, no change and every other component are not. */
+static void policy_committed(const OotCoopLifeChange *ch, void *user) {
+    (void)user;
+    if (ch->delta >= 0 || !pol_known(ch->owner)) return;
+    __atomic_fetch_add(&LP.losses, 1, __ATOMIC_RELAXED);
+    if (ch->path) __atomic_fetch_add(&LP.path1, 1, __ATOMIC_RELAXED);
+    const int64_t points = -ch->delta;
+    ring_put(ch->owner, points > 0xffff ? 0xffff : (uint32_t)points);
+}
+static const OotCoopLifePolicy life_policy = {policy_before, policy_committed, NULL};
+
+/* The policy is on only while the room shares enemies (enemies_clear empties the table and the queue when it stops). */
+static void policy_follow(int want) {
+    want = want != 0;
+    if (want == W.policy_state) return;
+    W.policy_state = want;
+    hos_oot_hits_policy_on(want);
+    if (W.trace) hos_log("coop: world: the Life policy is %s", want ? "on" : "off");
+}
 
 /* ---- reading the game (a pointer the game holds is followed only inside the guest window, above its first MB) */
 
@@ -225,6 +399,12 @@ static int is_breakable_name(const char *name) {
     for (size_t i = 0; i < sizeof families / sizeof *families; i++)
         if (!strncmp(name, families[i], strlen(families[i]))) return strstr(name, "Respawn") == NULL && strstr(name, "Dream") == NULL;
     return 0;
+}
+
+/* The enemy family of this build: the Deku Baba, the ordinary and the withered one, by the prefix of its actor file's name. The stalk it leaves behind
+   (DekuStickDrop: no life component) and the museum's display actors (Dictionary) are not enemies. */
+static int is_enemy_name(const char *name) {
+    return !strncmp(name, "Enemy_Dekubaba", 14) && strstr(name, "DekuStickDrop") == NULL && strstr(name, "Dictionary") == NULL;
 }
 
 /* A family's name, whatever the state and the kind (the census counts these; is_breakable_name picks the ones this build shares). */
@@ -327,59 +507,75 @@ static void census_trace(const Registry *k, const char *area) {
     }
 }
 
-/* One actor of the registry: 1 when it is a placed breakable in the map; its facts in out. dying: its death component says a death was requested (bit 14
-   of its word: the one bit read for a decision; an idle placed pot's word reads 0x0 in the real game, so no other bit means "armed"). keyed: the record says
-   the game keeps this placement's state by its hash (only logged: a wrong guess at that bit must not take a pot out of the world). flags: the death
-   component's word as it is (logged, and logged again when it changes).
-   census (may be NULL): counts the actors a family's name picked out and why each was or was not listed. */
-typedef struct { uint64_t actor, hash; uint32_t number, flags; int32_t life; float pos[3]; uint8_t dying, keyed; } Seen;
-static int seen_of(Ctx *c, uint64_t actor, Seen *out, Census *census) {
-    if (!actor_readable(actor) || actor_state(c, actor) != STATE_IN_MAP) return 0;
+/* One actor of the registry: its kind (K_BREAKABLE or K_ENEMY, from `want`) when it is a placed one in the map with a life and a death component; its
+   facts in out. K_NONE for any other. dying: its death component says a death was requested (bit 14 of its word: the one bit read for a decision; an idle
+   placed pot's word reads 0x0 in the real game, so no other bit means "armed"). keyed: the record says the game keeps this placement's state by its hash
+   (only logged: a wrong guess at that bit must not take a pot out of the world). flags: the death component's word as it is (logged, and logged again when
+   it changes). census (may be NULL): counts why each named actor was or was not listed. */
+static unsigned seen_of(Ctx *c, uint64_t actor, unsigned want, Seen *out, Census *census) {
+    if (!actor_readable(actor) || actor_state(c, actor) != STATE_IN_MAP) return K_NONE;
     char name[NAME_MAX_LEN + 1];
     actor_name(c, actor, name, sizeof name);
-    if (!is_breakable_name(name)) return 0;
-    if (census) census->named++;
+    const unsigned kind = is_breakable_name(name) ? K_BREAKABLE : is_enemy_name(name) ? K_ENEMY : K_NONE;
+    if (kind == K_NONE || !(want & (1u << kind))) return K_NONE;
+    KindCensus scratch = {0}, *kc = census ? &census->kind[kind] : &scratch;
+    kc->named++;
     const uint64_t record = rd64(c, actor + A_RECORD);
     const uint64_t hash = rd_ok(record + RECORD_HASH, 8) ? rd64(c, record + RECORD_HASH) : ~0ULL;
-    if (hash == ~0ULL || !hash) { if (census) census->no_placement++; return 0; }   /* an actor the game made (a thrown or a dropped one) has no placement */
+    if (hash == ~0ULL || !hash) { kc->no_placement++; return K_NONE; }   /* an actor the game made (a thrown or a dropped one) has no placement */
     const uint64_t parts = rd64(c, actor + A_PARTS);
     const uint64_t life = rd64(c, parts + PARTS_LIFE), death = rd64(c, parts + PARTS_DEATH);
-    if (!rd_ok(life, LIFE_CELL + 8) || rd64(c, life) != LIFE_VTABLE || rd64(c, life + LIFE_OWNER) != actor) { if (census) census->no_life++; return 0; }
-    if (!rd_ok(death, DEATH_FLAGS + 4)) { if (census) census->no_death++; return 0; }
+    if (!rd_ok(life, LIFE_MAX_CELL + 8) || rd64(c, life) != LIFE_VTABLE || rd64(c, life + LIFE_OWNER) != actor) { kc->no_life++; return K_NONE; }
+    if (!rd_ok(death, DEATH_FLAGS + 4)) { kc->no_death++; return K_NONE; }
     const uint64_t cell = rd64(c, life + LIFE_CELL);
-    if (!rd_ok(cell, CELL_VALUE + 4)) { if (census) census->no_life++; return 0; }
+    if (!rd_ok(cell, CELL_VALUE + 4)) { kc->no_life++; return K_NONE; }
+    const int32_t current = (int32_t)rd32(c, cell + CELL_VALUE);
+    out->base = 0, out->base_from_life = 0;
+    if (kind == K_ENEMY) {   /* its base life: the maximum cell, else the life it has now (a life above 0 and within what the layer takes) */
+        const uint64_t top = rd64(c, life + LIFE_MAX_CELL);
+        const int32_t max = rd_ok(top, CELL_VALUE + 4) ? (int32_t)rd32(c, top + CELL_VALUE) : 0;
+        if (max >= 1 && max <= COOP_WORLD_BASE_LIFE_MAX) out->base = max;
+        else if (current >= 1 && current <= COOP_WORLD_BASE_LIFE_MAX) out->base = current, out->base_from_life = 1;
+        else { kc->no_life++; return K_NONE; }
+    }
     const uint32_t flags = rd32(c, death + DEATH_FLAGS);
-    if (census) census->listed++;
-    out->actor = actor, out->hash = hash, out->number = rd32(c, actor + A_ID), out->life = (int32_t)rd32(c, cell + CELL_VALUE), out->flags = flags;
+    kc->listed++;
+    out->kind = (uint8_t)kind, out->actor = actor, out->hash = hash, out->number = rd32(c, actor + A_ID), out->life = current, out->flags = flags;
     out->dying = (flags & DEATH_REQUESTED) != 0;
     out->keyed = (uint8_t)(rd_ok(record + RECORD_FLAGS, 4) && (rd32(c, record + RECORD_FLAGS) >> RECORD_KEYED_BIT & 1));
     for (int i = 0; i < 3; i++) out->pos[i] = rdf(c, actor + A_POS + 4u * (unsigned)i);
-    return 1;
+    return kind;
 }
 
-/* The registry walk: every placed breakable in the map into out (up to cap). */
-static unsigned walk(Ctx *c, Seen *out, unsigned cap, Census *census, Registry *reg, uint64_t self, const float link[3]) {
+static int walk_room(unsigned want, unsigned nb, unsigned ne) { return ((want & WANT_B) && nb < ITEMS) || ((want & WANT_E) && ne < ENEMIES); }
+
+/* The registry walk: every placed actor of the wanted kinds in the map into out (up to ITEMS breakables and ENEMIES enemies); n returned. A census walk
+   (reg) goes on to the end of the registry and counts every entry (self: the update's own actor, Link; link: his place). */
+static unsigned walk(Ctx *c, Seen *out, unsigned want, Census *census, Registry *reg, uint64_t self, const float link[3]) {
+    unsigned n = 0, nb = 0, ne = 0;
     const uint64_t system = rd64(c, ACTOR_SYS);
     if (!rd_ok(system, SYS_TREE + 8)) return 0;
     const int locked = a64_lookup(SYS_LOCK_FN) && a64_lookup(SYS_UNLOCK_FN);
     uint64_t pending[64];
-    unsigned depth = 0, visited = 0, n = 0;
+    unsigned depth = 0, visited = 0;
     int stop = 0;
     if (reg) reg->locked = locked != 0;
     if (locked) { const Call k = {.x = {system}}; game_call(c, SYS_LOCK_FN, &k); }
     uint64_t node = tree_root(c, system);
-    while ((node || depth) && !stop && visited < WALK_MAX && (n < cap || reg)) {   /* (a census walk goes on to the end of the registry) */
+    while ((node || depth) && !stop && visited < WALK_MAX && (reg || walk_room(want, nb, ne))) {   /* (a census walk goes on to the end of the registry) */
         if (!node) { node = pending[--depth]; continue; }
         if (!rd_ok(node, 16) || depth >= 64) break;
         if (reg) reg->nodes++, reg->depth_max = depth > reg->depth_max ? depth : reg->depth_max;
         const uint64_t left = node_left(c, node), right = node_right(c, node);
         if (right) pending[depth++] = right;
         uint64_t entry = node_entry(node);
-        for (; entry && visited < WALK_MAX && (n < cap || reg); visited++) {
+        for (; entry && visited < WALK_MAX && (reg || walk_room(want, nb, ne)); visited++) {
             if (!rd_ok(entry, ENTRY_NEXT + 8)) { stop = 1; break; }
             const uint64_t actor = entry_actor(c, entry);
             if (reg) census_entry(c, reg, actor, self, link);
-            if (n < cap && seen_of(c, actor, &out[n], census)) n++;
+            const unsigned kind = walk_room(want, nb, ne) ? seen_of(c, actor, want, &out[n], census) : K_NONE;
+            if (kind == K_BREAKABLE && nb < ITEMS) nb++, n++;
+            else if (kind == K_ENEMY && ne < ENEMIES) ne++, n++;
             entry = entry_next(c, entry);
         }
         node = left;
@@ -395,17 +591,24 @@ static unsigned walk(Ctx *c, Seen *out, unsigned cap, Census *census, Registry *
 static int world_write(void *game, const void *payload) {
     Ctx *c = game;
     const WorldWrite *w = payload;
-    if (!w->actor || !w->hash || (w->mode != WRITE_LIFE && w->mode != WRITE_DELETE)) return 0;
+    if (!w->actor || !w->hash || (unsigned)w->mode > WRITE_DIE) return 0;
     Seen s;
-    if (!seen_of(c, w->actor, &s, NULL) || s.hash != w->hash || s.number != w->number) return 0;   /* the actor this game listed, still that one */
-    if (w->mode == WRITE_LIFE) {
-        if (s.life <= 0 || s.dying) return 0;                       /* its life ran out already, or a death is already requested: it breaks by itself */
-        const uint64_t cell = rd64(c, rd64(c, rd64(c, w->actor + A_PARTS) + PARTS_LIFE) + LIFE_CELL);
-        recomp_store32(c, cell + CELL_VALUE, 0);
+    const unsigned kind = seen_of(c, w->actor, WANT_B | WANT_E, &s, NULL);
+    if (!kind || s.hash != w->hash || s.number != w->number) return 0;   /* the actor this game listed, still that one */
+    if (w->mode == WRITE_DELETE) {
+        const Call k = {.x = {w->actor, 0}};
+        game_call(c, ACTOR_DELETE_FN, &k);
         return 1;
     }
-    const Call k = {.x = {w->actor, 0}};
-    game_call(c, ACTOR_DELETE_FN, &k);
+    if (kind != (w->mode == WRITE_LIFE ? K_BREAKABLE : K_ENEMY)) return 0;   /* each store is for its own kind: a pot is no Baba */
+    const uint64_t cell = rd64(c, rd64(c, rd64(c, w->actor + A_PARTS) + PARTS_LIFE) + LIFE_CELL);
+    if (w->mode == WRITE_LOWER) {
+        if (s.dying || w->value < 1 || (int32_t)w->value >= s.life) return 0;   /* never to 0 (that is the death's), never up, never to a dying one */
+        recomp_store32(c, cell + CELL_VALUE, w->value);
+        return 1;
+    }
+    if (s.life <= 0 || s.dying) return 0;   /* its life ran out already, or a death is already requested: it breaks by itself (no other bit of the word is asked) */
+    recomp_store32(c, cell + CELL_VALUE, 0);
     return 1;
 }
 
@@ -448,6 +651,12 @@ static int sink_event(void *user, int member, const uint8_t *bytes, size_t n) {
                 coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK));
     return queued;
 }
+/* The owner engine says an enemy changed hands (inside coop_world_frame, under W.lock on the game's thread: it only logs). member: the owner now, 0 for none. */
+static void on_owned(void *user, const CoopOwnerEvent *e) {
+    (void)user;
+    if (!W.trace || e->type == COOP_OWNER_EV_ASKED) return;
+    hos_log("coop: world: enemy %016llx: owned by member %d (epoch %u)", (unsigned long long)e->id.key, e->member, e->epoch);
+}
 
 /* ---- Link's update */
 
@@ -475,6 +684,7 @@ static void refresh(uint64_t now, int playing, CoopWorldRoom *room) {
         return;
     }
     room->bits = bits, room->self = v.self;
+    room->difficulty = coop_world_difficulty(&offer.rules);
     room->session[v.self] = v.session;
     for (int m = 1; m <= COOP_OWNER_MEMBERS; m++) {
         CoopGameplayTicket t;
@@ -524,11 +734,12 @@ static void say_left(const Item *it, uint64_t now) {
             (unsigned)it->flags, (int)it->life, (unsigned long long)(now - it->seen_ms));
 }
 
-/* One walk's facts against what was listed before: new ones, ones that broke, ones that left, a death word or a life that changed. link: Link's place. */
-static void note(const Seen *seen, unsigned n, const float link[3], uint64_t now) {
+/* One walk's breakables against what was listed before: new ones, ones that broke, ones that left, a death word or a life that changed. link: Link's place. */
+static void note_items(const Seen *seen, unsigned n, const float link[3], uint64_t now) {
     for (unsigned i = 0; i < ITEMS; i++) W.item[i].listed = 0;
     for (unsigned k = 0; k < n; k++) {
         const Seen *s = &seen[k];
+        if (s->kind != K_BREAKABLE) continue;
         Item *it = item_of(s->hash);
         if (it && it->number != s->number) {   /* another actor with the same placement: a new one (the game put it back); the old one left the registry */
             if (W.trace && !it->left_told) say_left(it, now);
@@ -595,7 +806,7 @@ static void carry_out(Ctx *c, uint64_t now) {
         ReleaseSRWLockExclusive(&W.lock);
         if (!room) continue;
         quicken(now);   /* (a room break being carried out: the walks come faster until it is done) */
-        WorldWrite w = {it->actor, it->hash, it->number, WRITE_LIFE};
+        WorldWrite w = {it->actor, it->hash, it->number, WRITE_LIFE, 0};
         if (!it->tried_ms) it->tried_ms = now;
         if (!it->applied) {
             const int r = hos_oot_coop_gameplay_dispatch(&W.ticket, &w, sizeof w, c);
@@ -619,11 +830,217 @@ static void carry_out(Ctx *c, uint64_t now) {
     }
 }
 
+/* ---- the Deku Babas */
+
+static Enemy *enemy_of(uint64_t hash) {
+    for (unsigned i = 0; i < ENEMIES; i++) if (W.enemy[i].used && W.enemy[i].hash == hash) return &W.enemy[i];
+    return NULL;
+}
+static Enemy *enemy_by_actor(uint64_t actor) {
+    for (unsigned i = 0; i < ENEMIES; i++) if (W.enemy[i].used && W.enemy[i].listed && W.enemy[i].actor == actor) return &W.enemy[i];
+    return NULL;
+}
+static Enemy *enemy_new(uint64_t hash) {
+    for (unsigned i = 0; i < ENEMIES; i++)
+        if (!W.enemy[i].used) {
+            memset(&W.enemy[i], 0, sizeof W.enemy[i]);
+            W.enemy[i].used = 1, W.enemy[i].hash = hash, W.enemies_live = 1;
+            return &W.enemy[i];
+        }
+    return NULL;
+}
+static CoopObjectId eid(const Enemy *e) { return (CoopObjectId){0, e->hash}; }
+
+/* Nothing is shared (any more): nothing is remembered, nothing is held. */
+static void enemies_clear(void) {
+    memset(W.enemy, 0, sizeof W.enemy);
+    W.enemies_live = 0;
+    pol_reset();
+    ring_drop();
+}
+
+static void enemy_unlist(Enemy *e, uint64_t now) {
+    if (e->unlisted) return;
+    e->unlisted = 1;
+    AcquireSRWLockExclusive(&W.lock);
+    coop_world_enemy_unlist(&W.world, eid(e), now);
+    ReleaseSRWLockExclusive(&W.lock);
+}
+
+/* This game's own death flow ran for the Baba (its death component says so, and this game did not make it by a write for the room's kill): the layer
+   sends the kill when this game owns it or the totals reach its life, and refuses it otherwise. Asked once. */
+static void tell_kill(Enemy *e, uint64_t now) {
+    e->told = 1;
+    AcquireSRWLockExclusive(&W.lock);
+    const uint32_t refused0 = W.world.stats.kills_refused;
+    const int sent = coop_world_enemy_kill(&W.world, eid(e), now);
+    const int refused = W.world.stats.kills_refused != refused0;
+    ReleaseSRWLockExclusive(&W.lock);
+    W.n.kill_calls++, W.n.kills += sent != 0, W.n.kills_refused += refused;
+    if (W.trace && sent) hos_log("coop: world: enemy %016llx: killed here: told to the room", (unsigned long long)e->hash);
+    else if (W.trace && refused) hos_log("coop: world: enemy %016llx: kill refused (not the owner, totals short)", (unsigned long long)e->hash);
+}
+
+/* One walk's Babas against what was listed before: new ones, ones that died, ones that left. Every listed one is told to the layer every walk. */
+static void note_enemies(const Seen *seen, unsigned n, uint64_t now) {
+    for (unsigned i = 0; i < ENEMIES; i++) W.enemy[i].listed = 0;
+    for (unsigned k = 0; k < n; k++) {
+        const Seen *s = &seen[k];
+        if (s->kind != K_ENEMY) continue;
+        Enemy *e = enemy_of(s->hash);
+        if (e && e->number != s->number) {   /* another actor with the same placement: a new one (the game put it back) */
+            enemy_unlist(e, now);
+            pol_clear(e->actor);
+            memset(e, 0, sizeof *e);
+            e->used = 1, e->hash = s->hash;
+        }
+        if (!e && !(e = enemy_new(s->hash))) continue;
+        if (!e->number) {
+            e->number = s->number, e->base = s->base;
+            memcpy(e->first, s->pos, sizeof e->first);
+            W.n.e_listed++;
+            if (W.trace) {
+                hos_log("coop: world: lists an enemy at %.2f %.2f %.2f (placement %016llx, life %d of %d, death flags 0x%x, %s)", s->pos[0], s->pos[1], s->pos[2],
+                        (unsigned long long)s->hash, (int)s->life, (int)s->base, (unsigned)s->flags, s->keyed ? "kept by its placement" : "not kept by its placement");
+                if (s->base_from_life)
+                    hos_log("coop: world: enemy %016llx: no maximum life readable: its life of %d is taken as its base", (unsigned long long)s->hash, (int)s->base);
+            }
+        }
+        e->actor = s->actor, e->life = s->life, e->dying = s->dying, e->listed = 1, e->gone_ms = 0, e->unlisted = 0;
+        memcpy(e->pos, s->pos, sizeof e->pos);
+        const unsigned flags = e->hit_ms && now - e->hit_ms < FIGHT_MS ? COOP_OBJ_FIGHTING : 0;
+        AcquireSRWLockExclusive(&W.lock);
+        coop_world_enemy_list(&W.world, eid(e), (uint32_t)e->base, flags, now);
+        ReleaseSRWLockExclusive(&W.lock);
+        if (s->dying) {
+            if (W.trace && e->written && !e->death_said) {
+                e->death_said = 1;
+                hos_log("coop: world: enemy %016llx: its death started %llu ms after the write", (unsigned long long)e->hash, (unsigned long long)(now - e->wrote_ms));
+            }
+            if (!e->by_room && !e->told) tell_kill(e, now);
+        }
+    }
+    for (unsigned i = 0; i < ENEMIES; i++) {
+        Enemy *e = &W.enemy[i];
+        if (!e->used || e->listed) continue;
+        pol_clear(e->actor);
+        if (!e->gone_ms) e->gone_ms = now;
+        if (W.trace && e->written && !e->left_said) {
+            e->left_said = 1;
+            hos_log("coop: world: enemy %016llx: left the map %llu ms after the write", (unsigned long long)e->hash, (unsigned long long)(now - e->wrote_ms));
+        }
+        if (now - e->gone_ms >= UNLIST_MS) enemy_unlist(e, now);
+        if (now - e->gone_ms >= FORGET_MS) memset(e, 0, sizeof *e);
+    }
+}
+
+/* The losses the Life policy queued (on the guest workers) go to the layer, on this thread: each is this game's own hit, counted as the life's percentage says. */
+static void drain_hits(uint64_t now) {
+    HitSlot h;
+    while (ring_take(&h)) {
+        Enemy *e = enemy_by_actor(h.actor);
+        if (!e || e->unlisted) { W.n.hits_lost++; continue; }
+        CoopWorldEnemyView v;
+        AcquireSRWLockExclusive(&W.lock);
+        const uint32_t before = W.world.stats.enemy_hits;
+        const uint32_t left = coop_world_enemy_hit(&W.world, eid(e), h.points, 0, now);
+        const int counted = W.world.stats.enemy_hits != before, have = coop_world_enemy_view(&W.world, eid(e), &v);
+        const unsigned players = coop_world_players(&W.world);
+        ReleaseSRWLockExclusive(&W.lock);
+        if (!counted) { W.n.hits_lost++; continue; }
+        e->hit_ms = now;
+        W.n.hits++;
+        if (W.trace && have)
+            hos_log("coop: world: enemy %016llx: a hit of %u points counts %u units at %u%% (%u players in the area): %u of %u units left", (unsigned long long)e->hash,
+                    h.points, coop_world_scaled_damage(h.points, v.pct), v.pct, players, left, v.base);
+    }
+    W.n.hits_lost += __atomic_exchange_n(&LP.lost, 0, __ATOMIC_RELAXED);
+}
+
+/* Where the other members' bodies are this walk (the players layer's snapshot, read once a member): a body counts only when its pose is current, it stands
+   in this game's map and its game sends at the full rate. */
+typedef struct { unsigned tried, have; float pos[COOP_MAX_MEMBERS + 1][3]; } Bodies;
+static float body_distance(int member, const float at[3], Bodies *b) {
+    if (member < 1 || member > COOP_MAX_MEMBERS) return -1.0f;
+    if (!(b->tried & (1u << member))) {
+        b->tried |= 1u << member;
+        CoopPos pose;
+        uint64_t age = 0;
+        if (hos_oot_coop_players_snapshot(member, &pose, &age) && age < COOP_PLAYERS_FRESH_MS && (pose.flags & COOP_POS_IN_WORLD) &&
+            !(pose.flags & COOP_POS_SLOW) && pose.area[0] && !strcmp(pose.area, W.area)) {
+            b->have |= 1u << member;
+            memcpy(b->pos[member], pose.pos, sizeof pose.pos);
+        }
+    }
+    return b->have & (1u << member) ? dist(b->pos[member], at) : -1.0f;
+}
+
+/* What the room says of each listed Baba, carried out on this game's copy: its death (the room killed it, or the shared life is all counted), else its life
+   cell lowered to what the shared remainder leaves (never raised); a copy whose owner is another game tells the owner election how far each Link is. */
+static void carry_enemies(Ctx *c, const float link[3], Bodies *bodies, uint64_t now) {
+    unsigned done = 0;
+    for (unsigned i = 0; i < ENEMIES; i++) {
+        Enemy *e = &W.enemy[i];
+        if (!e->used || !e->listed) continue;
+        CoopWorldEnemyView v;
+        AcquireSRWLockExclusive(&W.lock);
+        const int have = coop_world_enemy_view(&W.world, eid(e), &v);
+        const int room = have && coop_world_room_killed(&W.world, eid(e));
+        ReleaseSRWLockExclusive(&W.lock);
+        if (have && !e->dying && !e->removed) {
+            if (v.owner && !v.mine) {   /* a copy: how far this Link and the owner's body are from it */
+                const float mine = dist(link, e->pos), theirs = body_distance(v.owner, e->pos, bodies);
+                AcquireSRWLockExclusive(&W.lock);
+                coop_world_enemy_hint(&W.world, eid(e), mine, theirs, now);
+                ReleaseSRWLockExclusive(&W.lock);
+            }
+            if (room || v.remaining == 0) {
+                if (!e->tried_ms) e->tried_ms = now;
+                if (!e->written && done < APPLY_PER_WALK) {
+                    WorldWrite w = {e->actor, e->hash, e->number, WRITE_DIE, 0};
+                    const int r = hos_oot_coop_gameplay_dispatch(&W.ticket, &w, sizeof w, c);
+                    if (r > 0) {
+                        e->written = 1, e->wrote_ms = now, e->by_room = room != 0, done++, W.n.died++;
+                        if (W.trace) {
+                            if (room) hos_log("coop: world: enemy %016llx: the room killed it: its life is written 0", (unsigned long long)e->hash);
+                            else hos_log("coop: world: enemy %016llx: life written 0 (the room has 0 units left)", (unsigned long long)e->hash);
+                        }
+                    } else if (r == 0 && !e->refused) {
+                        e->refused = 1, W.n.e_refused++;   /* (the capability or the writer said no: the consent just ended, the actor is not the one listed any more; tried again next walk; counted once) */
+                    }
+                }
+                if (now - e->tried_ms >= APPLY_DELETE_MS) {   /* no death started: it does not die by itself */
+                    if (!e->by_room && !room && !e->told) tell_kill(e, now);
+                    WorldWrite w = {e->actor, e->hash, e->number, WRITE_DELETE, 0};
+                    if (hos_oot_coop_gameplay_dispatch(&W.ticket, &w, sizeof w, c) > 0) {
+                        e->removed = 1, done++, W.n.e_deleted++;
+                        if (W.trace) hos_log("coop: world: enemy %016llx: did not start to die: removed", (unsigned long long)e->hash);
+                    }
+                }
+            } else {
+                const int32_t target = (int32_t)((v.remaining + COOP_WORLD_LIFE_UNIT - 1) / COOP_WORLD_LIFE_UNIT);
+                if (target >= 1 && e->life > target && done < APPLY_PER_WALK) {
+                    WorldWrite w = {e->actor, e->hash, e->number, WRITE_LOWER, (uint32_t)target};
+                    const int r = hos_oot_coop_gameplay_dispatch(&W.ticket, &w, sizeof w, c);
+                    if (r > 0) {
+                        e->life = target, done++, W.n.lowered++;
+                        if (W.trace) hos_log("coop: world: enemy %016llx: life written %d (the room has %u units left)", (unsigned long long)e->hash, (int)target, v.remaining);
+                    } else if (r == 0 && !e->refused) {
+                        e->refused = 1, W.n.e_refused++;
+                    }
+                }
+            }
+        }
+        pol_set(e->actor, have && !e->dying && !e->written && !e->removed);   /* the policy holds a lethal hit on a Baba that is alive and not on its way out */
+    }
+}
+
 static void say(uint64_t now) {
     if (now - W.said_ms < 10000) return;
     W.said_ms = now;
     if (!memcmp(&W.n, &W.said, sizeof W.n)) return;
     W.said = W.n;
+    const KindCensus *b = &W.census.kind[K_BREAKABLE], *e = &W.census.kind[K_ENEMY];
     char census[200];   /* the last census's counters: the registry's entries, the ones in the map, the family-named, the shaped, Link */
     if (W.reg_ms)
         snprintf(census, sizeof census, "the last census in %s: %u entries, %u in state 4, %u family-named (%u in state 4), %u shaped like a breakable, Link seen %u",
@@ -635,8 +1052,16 @@ static void say(uint64_t now) {
             "the last walk saw %u named for a family (%u listed, %u with no placement, %u with no life component, %u with no death component); "
             "the last walk visited %u registry entries; %s",
             W.n.listed, W.n.breaks, W.n.vanished, W.n.applied, W.n.deleted, W.n.refused, W.n.walks, W.full, W.world.stats.pushed, W.world.stats.taken,
-            W.world.stats.refused, W.world.stats.breaks_known, coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK), W.census.named, W.census.listed,
-            W.census.no_placement, W.census.no_life, W.census.no_death, W.census.visited, census);
+            W.world.stats.refused, W.world.stats.breaks_known, coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK), b->named, b->listed,
+            b->no_placement, b->no_life, b->no_death, W.census.visited, census);
+    /* (a second line: the log buffer is 1,024 bytes) */
+    hos_log("coop: world: enemies listed %u, hits counted %u (%u lost), lowered %u, written 0 %u, removed %u, refused %u, "
+            "kills asked %u (told %u, refused %u); the Life policy was asked %u times, held %u at 1 and saw %u losses (%u by its second path); "
+            "hand-overs given %u and taken %u; the last walk saw %u named Dekubaba (%u listed, %u with no placement, %u with no life component, %u with no death component)",
+            W.n.e_listed, W.n.hits, W.n.hits_lost, W.n.lowered, W.n.died, W.n.e_deleted, W.n.e_refused,
+            W.n.kill_calls, W.n.kills, W.n.kills_refused, __atomic_load_n(&LP.asked, __ATOMIC_RELAXED), __atomic_load_n(&LP.held, __ATOMIC_RELAXED),
+            __atomic_load_n(&LP.losses, __ATOMIC_RELAXED), __atomic_load_n(&LP.path1, __ATOMIC_RELAXED),
+            W.world.stats.handovers_given, W.world.stats.handovers_taken, e->named, e->listed, e->no_placement, e->no_life, e->no_death);
 }
 
 void hos_oot_coop_world_update(Ctx *c, uint64_t actor) {
@@ -653,29 +1078,38 @@ void hos_oot_coop_world_update(Ctx *c, uint64_t actor) {
     }
     AcquireSRWLockExclusive(&W.lock);
     coop_world_frame(&W.world, now);
-    const int shared = coop_world_on(&W.world, COOP_WORLD_BREAKABLES);
+    const int shared_b = coop_world_on(&W.world, COOP_WORLD_BREAKABLES);
+    const int shared_e = W.enemies_ok && coop_world_on(&W.world, COOP_WORLD_ENEMIES);
     ReleaseSRWLockExclusive(&W.lock);
-    if (shared && W.ticketed && now - W.walk_ms >= (now < W.fast_until ? WALK_FAST_MS : WALK_MS)) {
+    policy_follow(shared_e);
+    if (!shared_b) memset(W.item, 0, sizeof W.item);   /* nothing is shared (any more): nothing is remembered */
+    if (!shared_e && W.enemies_live) enemies_clear();
+    if ((shared_b || shared_e) && W.ticketed && now - W.walk_ms >= (now < W.fast_until ? WALK_FAST_MS : WALK_MS)) {
         W.walk_ms = now;
         W.n.walks++;
         float link[3];
         for (int i = 0; i < 3; i++) link[i] = rdf(c, actor + A_POS + 4u * (unsigned)i);
-        Seen seen[ITEMS];
         Census census = {0};
         const int count = W.trace && (!W.reg_ms || strcmp(W.area, W.reg_area) || now - W.reg_ms >= CENSUS_MS);   /* a census: each area's first walk, then every CENSUS_MS */
         if (count) memset(&W.reg, 0, sizeof W.reg);
-        const unsigned n = walk(c, seen, ITEMS, &census, count ? &W.reg : NULL, actor, link);
+        const unsigned n = walk(c, W.seen, (shared_b ? WANT_B : 0) | (shared_e ? WANT_E : 0), &census, count ? &W.reg : NULL, actor, link);
         W.census = census;
         if (count) {
             W.reg_ms = now;
             snprintf(W.reg_area, sizeof W.reg_area, "%s", W.area);
             census_trace(&W.reg, W.area);
         }
-        note(seen, n, link, now);
-        carry_out(c, now);
+        if (shared_b) {
+            note_items(W.seen, n, link, now);
+            carry_out(c, now);
+        }
+        if (shared_e) {
+            Bodies bodies = {0};
+            note_enemies(W.seen, n, now);
+            drain_hits(now);
+            carry_enemies(c, link, &bodies, now);
+        }
         say(now);
-    } else if (!shared) {
-        memset(W.item, 0, sizeof W.item);   /* nothing is shared (any more): nothing is remembered */
     }
     ReleaseSRWLockExclusive(&W.game_lock);
 }
@@ -696,20 +1130,28 @@ void hos_oot_coop_world_start(void) {
         hos_log("coop: world: another world writer already owns the durable slot; the shared world stays off");
         return;
     }
-    const CoopWorldSink sink = {sink_datagram, sink_event, NULL, NULL};
+    const CoopWorldSink sink = {sink_datagram, sink_event, on_owned, NULL};
     coop_world_init(&W.world, &sink);
     if (!coop_on_message(COOP_K_WORLD, on_message, NULL) || !coop_on_event(COOP_K_WORLD_EVENT, on_event, NULL)) {
         hos_log("coop: world: cannot register the world's message kinds; the shared world stays off");
         return;
     }
+    lp_reset();
+    W.enemies_ok = hos_oot_hits_bind(&life_policy);   /* the Life hook has one policy slot: this dispatcher, for every Life component, once */
+    if (!W.enemies_ok) hos_log("coop: world: the Life policy slot is taken by another layer: the shared enemies stay off (the breakables are not affected)");
     __atomic_store_n(&W.on, 1, __ATOMIC_RELEASE);
-    hos_log("coop: world: breakables can be shared (the room's coop_world rule decides; %s)", W.share ? "this game takes part" : "this game has opted out");
+    hos_log("coop: world: %s can be shared (the room's coop_world rule decides; %s)", W.enemies_ok ? "breakables and the Deku Baba" : "breakables",
+            W.share ? "this game takes part" : "this game has opted out");
 }
 
 /* Whenever the game is not being played what this game listed is dropped: the actors may not be there when it is played again (a loading screen, an area change), and
-   a pot that stood beside Link in the area left would look like one that vanished beside him in the next. The next refresh and walk are not waited for. */
+   a pot that stood beside Link in the area left would look like one that vanished beside him in the next. The Babas are dropped the same way (the layer's waiting room
+   drops what was only listed, and its started lives stay), the Life policy's table is emptied and the policy is turned off while nothing runs (it stays bound; the
+   next update that runs turns it on again, from policy_follow). The next refresh and walk are not waited for. */
 static void drop_listing(void) {
     memset(W.item, 0, sizeof W.item);
+    if (W.enemies_live) enemies_clear();
+    policy_follow(0);
     W.ticketed = 0, W.refresh_ms = W.walk_ms = 0;
 }
 

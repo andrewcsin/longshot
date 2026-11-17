@@ -21,6 +21,8 @@
 #include "coop_gameplay.h"
 #include "coop_state.h"
 #include "coop_world.h"
+#include "coop_players.h"
+#include OOT_LIFE_TYPES   /* OotCoopLifeChange and OotCoopLifePolicy, cut by the driver from host/oot_coop_hits.h so the two cannot drift apart */
 #include "../gpu/vk/compat/longshot_env.h"
 
 static int failures;
@@ -140,7 +142,7 @@ static A64Fn a64_lookup(uint64_t addr) {
 /* ---- the game's actors: a system whose tree is a chain of entries (+8 the node: left at +0, right at +8 of it; +40 the actor; +56 the next) */
 enum { E_NODE = 8, E_ACTOR = 40, E_NEXT = 56, E_SIZE = 64 };
 static uint64_t the_sys, last_node;
-typedef struct { uint64_t actor, orig, entry, life, cell, record, death; uint32_t number; uint64_t dying_at; int deaf, keyed; } FakeActor;
+typedef struct { uint64_t actor, orig, entry, life, cell, maxcell, record, death; uint32_t number; uint64_t dying_at; int deaf, keyed; } FakeActor;
 static FakeActor actors[320];
 static unsigned nactors;
 static uint32_t next_number = 700;
@@ -175,6 +177,14 @@ static uint64_t add_actor(const char *file, uint64_t hash, int32_t life, float x
     else st(the_sys + 56, node, 8);
     last_node = node;
     return f->actor;
+}
+/* A Deku Baba: its life component also holds the pointer to the maximum cell (life + 0x1c18; the value at cell + 8). */
+static uint64_t add_baba(const char *file, uint64_t hash, int32_t life, int32_t max, float x) {
+    const uint64_t a = add_actor(file, hash, life, x, 0, 0, 4);
+    FakeActor *f = fake_find(a);
+    f->maxcell = galloc(16);
+    st(f->life + 0x1c18, f->maxcell, 8), st(f->maxcell + 8, (uint64_t)(uint32_t)max, 4);
+    return a;
 }
 /* rebuilds the chain without `actor` (the game removed it) */
 static void tree_remove(uint64_t actor) {
@@ -216,6 +226,7 @@ static void clear_world(void) {
 /* ---- the session and the consent */
 static int playing = 1, temporary, offer_accepted = 1, member2_accepted = 1;
 static unsigned rule_bits = 1;
+static int difficulty_rule = -1;   /* rule 51: -1 for absent, else its value */
 static char map_name[64] = "TestField";
 static CoopMsgFn msg_fn;
 static CoopEventFn event_fn;
@@ -230,6 +241,7 @@ int hos_oot_coop_offer(CoopOffer *out) {
     out->accepted = offer_accepted;
     out->rules.epoch = 1;
     if (rule_bits != 0xffff) coop_feature_set(&out->rules, COOP_RULE_WORLD, (int)rule_bits);
+    if (difficulty_rule >= 0) coop_feature_set(&out->rules, COOP_RULE_DIFFICULTY, difficulty_rule);
     return 1;
 }
 static void owner_context(void) {
@@ -263,6 +275,32 @@ int coop_on_message(uint8_t kind, CoopMsgFn fn, void *user) { (void)user; if (ki
 int coop_on_event(uint8_t kind, CoopEventFn fn, void *user) { (void)user; if (kind == COOP_K_WORLD_EVENT) event_fn = fn; return 1; }
 void coop_view_get(CoopView *out) { *out = view; }
 int coop_member_accepted(int member) { return member == 2 && member2_accepted; }
+
+/* the Life hook's one policy slot (host/oot_coop_hits.c): the bound policy stays here so the fixture can call it as the lift does */
+static const OotCoopLifePolicy *bound_policy;
+static int bind_taken, bind_calls, policy_on_state, policy_on_calls, policy_on_ever;
+int hos_oot_hits_bind(const OotCoopLifePolicy *p) {
+    bind_calls++;
+    if (bind_taken || !p || !p->before || !p->committed || (bound_policy && bound_policy != p)) return 0;
+    bound_policy = p;
+    return 1;
+}
+void hos_oot_hits_policy_on(int on) {
+    policy_on_calls++;
+    policy_on_state = on && bound_policy != NULL;
+    if (policy_on_state) policy_on_ever = 1;
+}
+/* the players layer: where each other member's body is, as its snapshot says */
+static CoopPos body_pose[COOP_MAX_MEMBERS + 1];
+static int body_have[COOP_MAX_MEMBERS + 1];
+static uint64_t body_age;
+static unsigned snapshot_calls;
+int hos_oot_coop_players_snapshot(int id, CoopPos *out, uint64_t *age_ms) {
+    snapshot_calls++;
+    if (id < 1 || id > COOP_MAX_MEMBERS || !body_have[id]) return 0;
+    *out = body_pose[id], *age_ms = body_age;
+    return 1;
+}
 
 /* what the adapter sends: kept for the second game */
 typedef struct { int event; size_t n; uint8_t bytes[COOP_LEDGER_SET_BYTES]; } Out;
@@ -299,11 +337,16 @@ static int peer_event(void *u, int member, const uint8_t *b, size_t n) { (void)u
 static uint64_t area_token(const char *name) { return coop_owner_area_token(name); }
 static uint64_t event_id;
 
+static uint64_t peer_hash[64];   /* what the second game lists of the enemies (as an adapter's walk would, about every 100 ms) */
+static uint32_t peer_base[64];
+static unsigned peer_n;
+
 static void peer_start(const char *area) {
     const CoopWorldSink s = {peer_datagram, peer_event, NULL, NULL};
     coop_world_init(&peer, &s);
     memset(&peer_room, 0, sizeof peer_room);
-    peer_room.bits = 1, peer_room.self = 2, peer_room.area = area_token(area);
+    peer_room.bits = rule_bits >= 1 && rule_bits <= 3 ? rule_bits : 1, peer_room.self = 2, peer_room.area = area_token(area);
+    peer_room.difficulty = difficulty_rule == 1 ? COOP_DIFFICULTY_AUTO : COOP_DIFFICULTY_OFF;
     peer_room.session[1] = 101, peer_room.session[2] = 202, peer_room.accepted = 1u << 1;
 }
 
@@ -315,6 +358,8 @@ static void step(unsigned ms, Ctx *c) {
         for (unsigned i = 0; i < outn; i++) coop_world_push(&peer, outbox[i].event, 1, 101, outbox[i].bytes, outbox[i].n, now_ms);
         outn = 0;
         coop_world_room(&peer, &peer_room, now_ms);
+        if (peer_n && now_ms % 96 < 8)
+            for (unsigned i = 0; i < peer_n; i++) coop_world_enemy_list(&peer, (CoopObjectId){0, peer_hash[i]}, peer_base[i], 0, now_ms);
         coop_world_frame(&peer, now_ms);
         for (unsigned i = 0; i < to_adapter_n; i++) {
             if (to_adapter[i].event) event_fn(2, 202, ++event_id, to_adapter[i].bytes, to_adapter[i].n, NULL);
@@ -326,14 +371,17 @@ static void step(unsigned ms, Ctx *c) {
 
 static void fresh(void) {
     clear_world();
-    memset(&W.item, 0, sizeof W.item);
+    memset(&W.item, 0, sizeof W.item), memset(&W.enemy, 0, sizeof W.enemy);
     memset(&W.n, 0, sizeof W.n), memset(&W.said, 0, sizeof W.said), memset(&W.census, 0, sizeof W.census);
     memset(&W.reg, 0, sizeof W.reg), W.reg_ms = 0, W.reg_area[0] = 0;
-    W.full = 0, W.refresh_ms = W.walk_ms = W.said_ms = W.fast_until = 0, W.area[0] = 0, W.ticketed = 0;
-    coop_world_init(&W.world, &(CoopWorldSink){sink_datagram, sink_event, NULL, NULL});
-    playing = 1, temporary = 0, offer_accepted = 1, member2_accepted = 1, rule_bits = 1;
+    W.full = 0, W.refresh_ms = W.walk_ms = W.said_ms = W.fast_until = 0, W.area[0] = 0, W.ticketed = 0, W.policy_state = 0, W.enemies_ok = 1, W.enemies_live = 0;
+    lp_reset();
+    coop_world_init(&W.world, &(CoopWorldSink){sink_datagram, sink_event, on_owned, NULL});
+    playing = 1, temporary = 0, offer_accepted = 1, member2_accepted = 1, rule_bits = 1, difficulty_rule = -1;
     snprintf(map_name, sizeof map_name, "TestField");
     outn = to_adapter_n = 0, deletes = 0, sent_to_others = 0, sent_total = 0, dispatch_refused = 0, dispatch_busy = 0, event_full = 0;
+    policy_on_state = policy_on_calls = policy_on_ever = 0, peer_n = 0, snapshot_calls = 0, body_age = 0;
+    memset(body_have, 0, sizeof body_have);
     W.share = 1;
     hos_oot_coop_world_tick(1);   /* (an open tick: no closed gate is being timed from an earlier case) */
     peer_start("TestField");
@@ -355,23 +403,24 @@ static void start_and_off(void) {
     snprintf(hos_main_build_id, sizeof hos_main_build_id, "ffffffff");
     log_clear();
     hos_oot_coop_world_start();
-    CHECK(!W.on && !registered && !msg_fn && !event_fn && logged("not the build of the game"));
+    CHECK(!W.on && !registered && !msg_fn && !event_fn && !bind_calls && logged("not the build of the game"));
     snprintf(hos_main_build_id, sizeof hos_main_build_id, "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348");
     /* a routine missing from the image: off */
     missing_fn = FN_DELETE;
     hos_oot_coop_world_start();
-    CHECK(!W.on && !registered);
+    CHECK(!W.on && !registered && !bind_calls);
     missing_fn = -1;
     /* a writer slot already taken: off */
     rejected_register = 1;
     hos_oot_coop_world_start();
-    CHECK(!W.on && logged("another world writer"));
+    CHECK(!W.on && !bind_calls && logged("another world writer"));
     rejected_register = 0;
     /* the opt-out is read at the start; the environment wins over the options file */
     unsetenv("HOS_COOP_WORLD_SHARE");
     ini_share = 0;
     hos_oot_coop_world_start();
     CHECK(W.on && !W.share && registered == 1 && msg_fn && event_fn && logged("has opted out"));
+    CHECK(bind_calls == 1 && bound_policy && W.enemies_ok);                      /* the Life hook's slot is taken once, on the known build */
     __atomic_store_n(&W.on, 0, __ATOMIC_RELEASE);
     gameplay = (CoopGameplay){0};
     registered = 0;
@@ -385,9 +434,10 @@ static void start_and_off(void) {
     unsetenv("HOS_COOP_WORLD_SHARE");
     ini_share = -1;
     hos_oot_coop_world_start();
-    CHECK(W.on && W.share && registered == 1);
+    CHECK(W.on && W.share && registered == 1 && W.enemies_ok);
+    const int binds = bind_calls;
     hos_oot_coop_world_start();                       /* once */
-    CHECK(registered == 1);
+    CHECK(registered == 1 && bind_calls == binds);
     puts("PASS world game side: it starts only on the known build with every routine and a free writer slot, reads the opt-out from the environment and the options file, and starts once");
 }
 
@@ -581,7 +631,7 @@ static void only_a_requested_death_stops_the_write(void) {
     for (unsigned i = 0; i < sizeof free_words / sizeof *free_words; i++) {
         const uint64_t p = pot_at(0x9000 + i, 1);
         st(fake_find(p)->death + 0x20, free_words[i], 4);
-        WorldWrite w = {p, 0x9000 + i, fake_find(p)->number, WRITE_LIFE};
+        WorldWrite w = {p, 0x9000 + i, fake_find(p)->number, WRITE_LIFE, 0};
         CHECK(world_write(&ctx, &w) == 1 && life_of(p) == 0);
         if (life_of(p) != 0) fprintf(stderr, "   (word 0x%x)\n", free_words[i]);
         CHECK(world_write(&ctx, &w) == 0);                                       /* its life ran out: nothing more to write */
@@ -590,7 +640,7 @@ static void only_a_requested_death_stops_the_write(void) {
     for (unsigned i = 0; i < sizeof requested / sizeof *requested; i++) {
         const uint64_t p = pot_at(0x9100 + i, 1);
         st(fake_find(p)->death + 0x20, requested[i], 4);
-        WorldWrite w = {p, 0x9100 + i, fake_find(p)->number, WRITE_LIFE};
+        WorldWrite w = {p, 0x9100 + i, fake_find(p)->number, WRITE_LIFE, 0};
         CHECK(world_write(&ctx, &w) == 0 && life_of(p) == 1);                    /* a death is already requested: it breaks by itself */
         if (life_of(p) != 1) fprintf(stderr, "   (word 0x%x)\n", requested[i]);
     }
@@ -629,7 +679,7 @@ static void refused_and_revoked(void) {
     fresh();
     const uint64_t b = pot_at(0x1A02, 1);
     join_settle();
-    WorldWrite w = {b, 0x1A02, fake_find(b)->number + 1, WRITE_LIFE};            /* a stale number */
+    WorldWrite w = {b, 0x1A02, fake_find(b)->number + 1, WRITE_LIFE, 0};         /* a stale number */
     CHECK(!world_write(&ctx, &w) && life_of(b) == 1);
     w.number = fake_find(b)->number, w.hash = 0x1A03;
     CHECK(!world_write(&ctx, &w) && life_of(b) == 1);
@@ -822,6 +872,15 @@ static void waiting_forgets_when_it_should(void) {
     puts("PASS world game side: while the room waits what the layer kept is forgotten when the rule goes off, on a temporary copy, when no save is loaded or the room is left; an opt-out keeps nothing");
 }
 
+/* ---- the Deku Baba: the shared enemies' game side */
+
+static void enemies_on(int difficulty) { rule_bits = 3, difficulty_rule = difficulty; peer_start("TestField"); }
+static void peer_lists(uint64_t hash, uint32_t base) { peer_hash[peer_n] = hash, peer_base[peer_n++] = base; }
+static uint64_t baba_at(uint64_t hash, int32_t life, int32_t max, float x) { return add_baba("Enemy_Dekubaba", hash, life, max, x); }
+static uint64_t withered_at(uint64_t hash, float x) { return add_baba("Enemy_Dekubaba_Withered", hash, 1, 1, x); }
+static int view_of(const CoopWorld *w, uint64_t hash, CoopWorldEnemyView *v) { return coop_world_enemy_view(w, idof(hash), v); }
+static int death_started(uint64_t actor) { return (ld(fake_find(actor)->death + 0x20, 4) & 0x4000) != 0; }
+static void new_link(void) { link_actor = galloc(0x400); }
 /* ---- the registry census */
 
 static unsigned longest_line(const char *prefix) {   /* the longest log line that starts with `prefix` (a census line stays under 400 characters) */
@@ -839,6 +898,712 @@ static unsigned logged_count(const char *text) {
     for (const char *p = logbuf; (p = strstr(p, text)) != NULL; p += strlen(text)) n++;
     return n;
 }
+
+/* One native life step as the lift hands it to the policy (host/oot_coop_hits.c, hos_oot_hits_before and _committed): the game wants the life to fall by
+   `raw`, to a value not below 0; the policy, when it is on, may keep it higher (never lower than wanted, never above what it was); the committed hook
+   then sees the loss. Returns the life that was stored. */
+static uint32_t lift_hit(uint64_t actor, uint32_t raw) {
+    FakeActor *f = fake_find(actor);
+    const uint32_t before = (uint32_t)ld(f->cell + 8, 4), wanted = raw >= before ? 0 : before - raw;
+    uint32_t desired = wanted;
+    OotCoopLifeChange ch = {1, f->life, actor, f->cell, before, wanted, wanted, -(int64_t)raw, 0};
+    const int on = bound_policy && policy_on_state;
+    if (on) {
+        const uint32_t filtered = bound_policy->before(&ch, bound_policy->user);
+        if (desired < before) desired = filtered >= desired && filtered <= before ? filtered : before;
+    }
+    st(f->cell + 8, desired, 4);
+    ch.after = desired;
+    if (on) bound_policy->committed(&ch, bound_policy->user);
+    return desired;
+}
+
+static void policy_slot_taken(void) {
+    /* another layer holds the Life hook's one slot: the shared enemies stay off, with one line, and the breakables go on */
+    __atomic_store_n(&W.on, 0, __ATOMIC_RELEASE);
+    gameplay = (CoopGameplay){0};
+    registered = 0;
+    bind_taken = 1;
+    log_clear();
+    hos_oot_coop_world_start();
+    CHECK(W.on && !W.enemies_ok && logged("the Life policy slot is taken") && logged("shared enemies stay off"));
+    fresh();
+    W.enemies_ok = 0;
+    enemies_on(1);
+    new_link();
+    const uint64_t pot = pot_at(0xC901, 1), baba = baba_at(0xC902, 2, 2, 3);
+    join_settle();
+    CHECK(coop_world_on(&W.world, COOP_WORLD_ENEMIES) && W.n.listed == 1 && W.n.e_listed == 0 && !enemy_of(0xC902));   /* (the engines run; this game lists no enemy) */
+    CHECK(!policy_on_ever && lift_hit(baba, 2) == 0 && life_of(pot) == 1);
+    coop_world_break(&peer, idof(0xC901), now_ms);                               /* and the pots still follow the room */
+    step(300, &ctx);
+    CHECK(life_of(pot) == 0);
+    bind_taken = 0;
+    __atomic_store_n(&W.on, 0, __ATOMIC_RELEASE);
+    gameplay = (CoopGameplay){0};
+    registered = 0;
+    hos_oot_coop_world_start();
+    CHECK(W.on && W.enemies_ok);
+    puts("PASS world game side: when another layer holds the Life policy slot the shared enemies stay off with one line, and the pots still follow the room");
+}
+
+static void enemy_classification(void) {
+    fresh();
+    enemies_on(0);
+    new_link();
+    W.trace = 1;
+    baba_at(0xB101, 2, 2, 1);                                                    /* an ordinary Baba, placed */
+    withered_at(0xB102, 2);                                                      /* a withered one */
+    add_baba("Enemy_Dekubaba_DekuStickDrop", 0xB103, 1, 1, 3);                   /* the stalk it leaves behind: not an enemy */
+    add_baba("Enemy_Dekubaba_Withered_DekuStickDrop", 0xB104, 1, 1, 4);
+    add_baba("Enemy_Dekubaba_Dictionary", 0xB105, 1, 1, 5);                      /* the museum's display actors */
+    add_baba("Enemy_Dekubaba_Withered_Dictionary", 0xB106, 1, 1, 6);
+    add_baba("Enemy_Dekubaba_Dictionary_Undefeated", 0xB107, 1, 1, 7);
+    add_baba("Enemy_Dekubaba", ~0ULL, 2, 2, 8);                                  /* a made one: no placement */
+    add_baba("Enemy_Dekubaba", 0, 2, 2, 9);                                      /* a record with no hash at all */
+    const uint64_t nolife = baba_at(0xB10A, 2, 2, 10);                           /* a life component that is not a life component */
+    st(fake_find(nolife)->life, 0, 8);
+    const uint64_t nodeath = baba_at(0xB10B, 2, 2, 11);                          /* no death component */
+    st(rd64(NULL, nodeath + 0x270) + 0x1c0, 0, 8);
+    add_actor("Enemy_Dekubaba", 0xB10C, 2, 12, 0, 0, 3);                         /* not in the map yet */
+    add_actor("Enemy_Keese", 0xB10D, 1, 13, 0, 0, 4);                            /* another enemy: not this round's */
+    pot_at(0xB10E, 14);                                                          /* a pot, listed beside them (the rule has both bits) */
+    const uint64_t nomax = baba_at(0xB10F, 1, 0, 15);                            /* no pointer to the maximum cell: the current life stands */
+    st(fake_find(nomax)->life + 0x1c18, 0, 8);
+    baba_at(0xB110, 1, 5000, 16);                                                /* a maximum out of 1..4096: the current life stands */
+    baba_at(0xB111, 1, 0, 17);                                                   /* a maximum of 0 */
+    baba_at(0xB112, 1, 2, 18);                                                   /* already hurt when first listed: its base is the maximum, 2 */
+    const uint64_t nobase = baba_at(0xB113, 0, 0, 19);                           /* life 0 and no maximum: no base to list it with */
+    st(fake_find(nobase)->life + 0x1c18, 0, 8);
+    join_settle();
+    CHECK(W.n.e_listed == 6 && W.n.listed == 1);
+    CoopWorldEnemyView v;
+    CHECK(enemy_of(0xB101) && enemy_of(0xB102) && enemy_of(0xB10F) && enemy_of(0xB110) && enemy_of(0xB111) && enemy_of(0xB112));
+    CHECK(!enemy_of(0xB103) && !enemy_of(0xB104) && !enemy_of(0xB105) && !enemy_of(0xB106) && !enemy_of(0xB107) && !enemy_of(0xB10A) && !enemy_of(0xB10B) &&
+          !enemy_of(0xB10C) && !enemy_of(0xB10D) && !enemy_of(0xB113));
+    CHECK(view_of(&W.world, 0xB101, &v) && v.base == 200 && view_of(&W.world, 0xB102, &v) && v.base == 100);
+    CHECK(view_of(&W.world, 0xB112, &v) && v.base == 200);                       /* the maximum cell, not the life it has now */
+    CHECK(view_of(&W.world, 0xB10F, &v) && v.base == 100 && view_of(&W.world, 0xB110, &v) && v.base == 100 && view_of(&W.world, 0xB111, &v) && v.base == 100);
+    CHECK(logged("enemy 000000000000b10f: no maximum life readable") && logged("enemy 000000000000b110: no maximum life readable") &&
+          logged("enemy 000000000000b111: no maximum life readable") && !logged("enemy 000000000000b101: no maximum life readable"));
+    CHECK(logged("coop: world: lists an enemy at 1.00 0.00 0.00 (placement 000000000000b101, life 2 of 2, death flags 0x0, kept by its placement)"));   /* an idle Baba's word reads 0x0, as a pot's */
+    CHECK(logged("coop: world: lists an enemy at 18.00 0.00 0.00 (placement 000000000000b112, life 1 of 2, death flags 0x0, kept by its placement)") && !logged("armed"));
+    CHECK(logged("the last walk saw 11 named Dekubaba (6 listed, 2 with no placement, 2 with no life component, 1 with no death component)"));
+    CHECK(logged("the last walk saw 1 named for a family (1 listed, 0 with no placement, 0 with no life component, 0 with no death component)"));
+    CHECK(policy_on_state == 1 && policy_on_calls == 1);
+    CHECK(ctx.x[1] == 0x11 && ctx.x[31] == 0x7000);                              /* (the registers are as they were) */
+    W.trace = 0;
+    puts("PASS world game side: a placed Deku Baba in the map is listed with its maximum life as its base (not a stalk, a display actor, a made one, one with no life or death component, one not in the map, or another enemy)");
+}
+
+static void bits_pick_the_kinds(void) {
+    fresh();
+    new_link();
+    pot_at(0xF101, 1);
+    const uint64_t baba = baba_at(0xF102, 2, 2, 2);
+    join_settle();                                                               /* the rule has bit 1 only: breakables */
+    CHECK(W.n.listed == 1 && W.n.e_listed == 0 && !enemy_of(0xF102) && !policy_on_ever && policy_on_calls == 0);
+    CHECK(W.census.kind[K_BREAKABLE].named == 1 && W.census.kind[K_ENEMY].named == 0);   /* (the walk does not even look at the kind that is not shared) */
+    CHECK(lift_hit(baba, 2) == 0);                                               /* the game's own: nothing held */
+    step(400, &ctx);
+    CHECK(W.n.hits == 0 && W.n.kill_calls == 0 && W.n.kills == 0 && W.n.died == 0);
+    fresh();
+    new_link();
+    pot_at(0xF101, 1);
+    baba_at(0xF102, 2, 2, 2);
+    rule_bits = 2;                                                               /* bit 2 only: enemies */
+    peer_start("TestField");
+    join_settle();
+    CHECK(W.n.listed == 0 && W.n.e_listed == 1 && enemy_of(0xF102) && !item_of(0xF101) && policy_on_state == 1);
+    CHECK(W.census.kind[K_BREAKABLE].named == 0 && W.census.kind[K_ENEMY].named == 1);
+    puts("PASS world game side: bit 1 lists the pots and crates and runs no policy, bit 2 lists the Babas and runs it, both do both");
+}
+
+static void policy_rules(void) {
+    fresh();
+    enemies_on(1);
+    new_link();
+    const uint64_t baba = baba_at(0xC001, 2, 2, 3);
+    join_settle();
+    FakeActor *f = fake_find(baba);
+    const OotCoopLifePolicy *p = bound_policy;
+    CHECK(policy_on_state && p && p->user == NULL);
+    OotCoopLifeChange ch = {1, f->life, baba, f->cell, 2, 0, 0, -2, 0};
+    CHECK(p->before(&ch, p->user) == 1);                                         /* a lethal request on a living life: held at 1 */
+    ch.before = 1;
+    CHECK(p->before(&ch, p->user) == 1);                                         /* at 1 it stays there */
+    ch.before = 0;
+    CHECK(p->before(&ch, p->user) == 0);                                         /* a life that is over is not held up (and never healed) */
+    ch.before = 2, ch.requested = (uint32_t)-3;
+    CHECK(p->before(&ch, p->user) == 1);                                         /* a request below 0 is as lethal as 0 */
+    CHECK(LP.held == 3);
+    ch.before = 4, ch.requested = 3;
+    CHECK(p->before(&ch, p->user) == 3);                                         /* not lethal: as requested */
+    ch.before = 2, ch.requested = 5;
+    CHECK(p->before(&ch, p->user) == 5 && LP.held == 3);                         /* a heal is left alone: the policy never invents healing or a bigger loss */
+    ch.before = 8, ch.requested = 0, ch.owner = link_actor;
+    CHECK(p->before(&ch, p->user) == 0);                                         /* Link's own life component, and any other, is not in the table */
+    ch.owner = 0x1234;
+    CHECK(p->before(&ch, p->user) == 0 && LP.held == 3);
+    /* the committed hook queues a loss on a listed enemy and nothing else */
+    ch = (OotCoopLifeChange){1, f->life, baba, f->cell, 2, 0, 1, -2, 0};
+    p->committed(&ch, p->user);
+    CHECK(LP.losses == 1);
+    ch.delta = 3;                                                                /* a heal */
+    p->committed(&ch, p->user);
+    ch.delta = 0;
+    p->committed(&ch, p->user);
+    ch.delta = -4, ch.owner = link_actor;                                        /* Link's own loss */
+    p->committed(&ch, p->user);
+    ch.owner = 0x1234;
+    p->committed(&ch, p->user);
+    CHECK(LP.losses == 1);
+    step(200, &ctx);
+    CHECK(W.n.hits == 1 && W.n.hits_lost == 0 && LP.path1 == 0);                 /* the one loss, counted once on the game thread */
+    OotCoopLifeChange second = {1, f->life, baba, f->cell, 2, 0, 1, -1, 1};      /* a loss by the Life step's second path: queued, and counted as such */
+    p->committed(&second, p->user);
+    CHECK(LP.losses == 2 && LP.path1 == 1);
+    step(200, &ctx);
+    CHECK(W.n.hits == 2);
+    CHECK(ctx.x[1] == 0x11 && ctx.x[31] == 0x7000);
+    puts("PASS world game side: the Life policy holds a lethal request on a listed living Baba at 1, leaves everything else (a heal, a hit that is not lethal, a dead life, Link's own component) as requested, and queues only the losses of listed enemies");
+}
+
+static void two_players_hold(void) {
+    fresh();
+    enemies_on(1);
+    new_link();
+    W.trace = 1;
+    const uint64_t baba = baba_at(0xC001, 2, 2, 3);
+    peer_lists(0xC001, 2);
+    join_settle();
+    CoopWorldEnemyView v, pv;
+    CHECK(coop_world_players(&W.world) == 2 && view_of(&W.world, 0xC001, &v) && v.pct == 140 && v.mine && v.base == 200 && !v.started);
+    CHECK(policy_on_state == 1 && logged("enemy 000000000000c001: owned by member 1 (epoch 1)"));
+    /* a hit of 2 on a Baba of life 2: the game wants 0, the policy holds it at 1 (the hit reaction plays), the walk counts 142 of 200 units: 58 left */
+    CHECK(lift_hit(baba, 2) == 1 && life_of(baba) == 1 && LP.held == 1);
+    step(200, &ctx);
+    CHECK(W.n.hits == 1 && view_of(&W.world, 0xC001, &v) && v.remaining == 58 && v.started && v.pct == 140);
+    CHECK(logged("coop: world: enemy 000000000000c001: a hit of 2 points counts 142 units at 140% (2 players in the area): 58 of 200 units left"));
+    CHECK(life_of(baba) == 1 && W.n.died == 0 && !death_started(baba) && W.n.kill_calls == 0 && pol_hold(baba));   /* alive, in its hit reaction, still held */
+    CHECK(coop_world_enemy_view(&peer, idof(0xC001), &pv) && pv.remaining == 58);               /* the other game has the total */
+    CHECK(!coop_world_room_killed(&peer, idof(0xC001)));
+    /* the second kills it: the sum reaches the life, the game's own life step starts the death, the kill is told once */
+    CHECK(lift_hit(baba, 2) == 1);
+    step(120, &ctx);
+    CHECK(life_of(baba) == 0 && !pol_hold(baba));                                /* written 0: nothing is held for it any more */
+    step(280, &ctx);
+    CHECK(W.n.hits == 2 && W.n.died == 1 && W.n.kills == 1 && W.n.kill_calls == 1 && W.world.stats.kills_sent == 1);
+    CHECK(life_of(baba) == 0 && death_started(baba));
+    CHECK(logged("coop: world: enemy 000000000000c001: life written 0 (the room has 0 units left)"));
+    CHECK(logged("coop: world: enemy 000000000000c001: its death started ") && logged(" ms after the write"));
+    CHECK(logged("coop: world: enemy 000000000000c001: killed here: told to the room"));
+    CHECK(coop_world_room_killed(&peer, idof(0xC001)));                          /* the other game's room_killed is set */
+    step(2000, &ctx);
+    CHECK(W.world.stats.kills_sent == 1 && W.n.kills == 1 && W.n.kill_calls == 1 && deletes == 0);   /* told once, nothing deleted */
+    CHECK(logged("coop: world: enemy 000000000000c001: left the map ") && logged(" ms after the write"));
+    CHECK(!view_of(&W.world, 0xC001, &v));                                       /* and it is unlisted once it has been away a while */
+    CHECK(ctx.x[1] == 0x11 && ctx.x[31] == 0x7000);
+    W.trace = 0;
+    puts("PASS world game side: at 140% (2 players) a lethal hit on a Baba of life 2 is held at 1 and leaves 58 of 200 units; the second kills it (the game's own death), and the kill is told once");
+}
+
+static void solo_and_withered(void) {
+    /* alone in the area (100%): the same hit kills it at once */
+    fresh();
+    enemies_on(1);
+    new_link();
+    member2_accepted = 0;
+    const uint64_t baba = baba_at(0xC101, 2, 2, 3);
+    join_settle();
+    CoopWorldEnemyView v;
+    CHECK(coop_world_players(&W.world) == 1 && view_of(&W.world, 0xC101, &v) && v.pct == 100);
+    CHECK(lift_hit(baba, 2) == 1);                                               /* (held for the walk: the death is the game's own, a step later) */
+    for (unsigned i = 0; i < 40 && !W.n.died; i++) step(8, &ctx);                /* the walk writes the 0: from that moment nothing is held for it */
+    CHECK(W.n.died == 1 && !pol_hold(baba));
+    step(300, &ctx);
+    CHECK(W.n.died == 1 && death_started(baba) && W.n.kills == 1 && life_of(baba) == 0);
+    /* a withered one (life 1) dies to the first hit, also at 140% */
+    fresh();
+    enemies_on(1);
+    new_link();
+    const uint64_t w = withered_at(0xC201, 3);
+    peer_lists(0xC201, 1);
+    join_settle();
+    CHECK(coop_world_players(&W.world) == 2);
+    CHECK(lift_hit(w, 2) == 1);
+    step(300, &ctx);
+    CHECK(W.n.hits == 1 && W.n.died == 1 && death_started(w) && W.n.kills == 1);
+    CHECK(view_of(&W.world, 0xC201, &v) && v.killed && v.remaining == 0);
+    puts("PASS world game side: alone (100%) a hit of 2 kills a Baba of life 2 at once, and a withered one (life 1) dies to the first hit also at 140%");
+}
+
+static void non_lethal_passes(void) {
+    fresh();
+    enemies_on(1);
+    new_link();
+    const uint64_t baba = baba_at(0xC11, 2, 2, 3);
+    join_settle();
+    CHECK(lift_hit(baba, 1) == 1 && LP.held == 0);                               /* 2 -> 1: not lethal: as the game wanted it */
+    step(200, &ctx);
+    CoopWorldEnemyView v;
+    CHECK(W.n.hits == 1 && view_of(&W.world, 0xC11, &v) && v.remaining == 129 && life_of(baba) == 1);   /* counts 71 of 200 units */
+    CHECK(W.n.lowered == 0 && W.n.e_refused == 0 && life_of(baba) == 1);        /* the cell the room would have is 2: it is never raised (and never even tried) */
+    step(1000, &ctx);
+    CHECK(life_of(baba) == 1 && W.n.lowered == 0 && deletes == 0);
+    CHECK(lift_hit(baba, 1) == 1 && LP.held == 1);                               /* now it is lethal: held at 1 */
+    step(200, &ctx);
+    CHECK(view_of(&W.world, 0xC11, &v) && v.remaining == 58 && !death_started(baba) && W.n.died == 0);
+    CHECK(lift_hit(baba, 1) == 1 && LP.held == 2);
+    step(400, &ctx);
+    CHECK(W.n.died == 1 && death_started(baba) && W.n.kills == 1);               /* the third raw hit of 1 (71 + 71 + 71 of 200) */
+    puts("PASS world game side: a hit that is not lethal passes unchanged and its units count; the cell is never raised to what the room has; the third hit of 1 kills at 140%");
+}
+
+static void other_games_total(void) {
+    fresh();
+    enemies_on(1);
+    new_link();
+    W.trace = 1;
+    const uint64_t a = baba_at(0xC301, 2, 2, 3), b = baba_at(0xC302, 2, 2, 4);
+    peer_lists(0xC301, 2);
+    peer_lists(0xC302, 2);
+    join_settle();
+    /* the other game hits the first for 2 (142 of 200): this game's copy has its life cell lowered to ceil(58 / 100) = 1 */
+    CHECK(coop_world_enemy_hit(&peer, idof(0xC301), 2, 0, now_ms) == 58);
+    step(300, &ctx);
+    CHECK(life_of(a) == 1 && W.n.lowered == 1 && W.n.hits == 0 && !death_started(a));
+    CHECK(logged("coop: world: enemy 000000000000c301: life written 1 (the room has 58 units left)"));
+    /* a total that leaves 129 (a hit of 1): the cell is not touched; one this game's own hit has lowered further is never raised */
+    CHECK(coop_world_enemy_hit(&peer, idof(0xC302), 1, 0, now_ms) == 129);
+    step(300, &ctx);
+    CHECK(life_of(b) == 2 && W.n.lowered == 1);
+    set_life(b, 1);
+    step(500, &ctx);
+    CHECK(life_of(b) == 1 && W.n.lowered == 1);
+    /* the other game finishes it: the sum reaches the life, this game writes 0, its own death flow runs and it tells the kill (it owns it) */
+    CHECK(coop_world_enemy_hit(&peer, idof(0xC302), 2, 0, now_ms) == 0);
+    step(500, &ctx);
+    CHECK(life_of(b) == 0 && W.n.died == 1 && death_started(b) && W.n.kills == 1);
+    CHECK(!death_started(a) && life_of(a) == 1);
+    W.trace = 0;
+    puts("PASS world game side: the other game's total lowers this copy's life cell to ceil(remaining / 100) and never raises it; a total that reaches the life makes this game write 0 and tell the kill");
+}
+
+static void write_rules(void) {
+    fresh();
+    enemies_on(0);
+    new_link();
+    const uint64_t baba = baba_at(0xCA01, 2, 2, 3), pot = pot_at(0xCA02, 4);
+    join_settle();
+    const uint32_t n = fake_find(baba)->number;
+    WorldWrite w = {baba, 0xCA01, n, WRITE_LOWER, 1};
+    CHECK(world_write(&ctx, &w) == 1 && life_of(baba) == 1);                     /* 2 -> 1 */
+    CHECK(!world_write(&ctx, &w) && life_of(baba) == 1);                         /* not below what it is: nothing */
+    w.value = 2;
+    CHECK(!world_write(&ctx, &w) && life_of(baba) == 1);                         /* never raised */
+    set_life(baba, 3);
+    w.value = 0;
+    CHECK(!world_write(&ctx, &w) && life_of(baba) == 3);                         /* 0 is the death's, not a lowering */
+    w.value = 3;
+    CHECK(!world_write(&ctx, &w) && life_of(baba) == 3);                         /* equal: nothing */
+    w.value = 2;
+    CHECK(world_write(&ctx, &w) == 1 && life_of(baba) == 2);
+    w.number = n + 1;
+    w.value = 1;
+    CHECK(!world_write(&ctx, &w) && life_of(baba) == 2);                         /* another actor's number */
+    w.number = n, w.hash = 0xCA99;
+    CHECK(!world_write(&ctx, &w) && life_of(baba) == 2);                         /* another placement */
+    w.hash = 0xCA01;
+    dying(baba);
+    CHECK(!world_write(&ctx, &w) && life_of(baba) == 2);                         /* never written to a dying one */
+    /* the death: a store of 0 where no death is requested and the life has not run out (an idle Baba's word reads 0x0: no other bit is asked) */
+    const uint64_t b2 = baba_at(0xCA03, 2, 2, 5), b3 = baba_at(0xCA04, 2, 2, 6), b4 = baba_at(0xCA05, 2, 2, 7);
+    join_settle();
+    CHECK(ld(fake_find(b2)->death + 0x20, 4) == 0 && ld(fake_find(b3)->death + 0x20, 4) == 0);
+    WorldWrite d = {b2, 0xCA03, fake_find(b2)->number, WRITE_DIE, 0};
+    CHECK(world_write(&ctx, &d) == 1 && life_of(b2) == 0);
+    CHECK(!world_write(&ctx, &d) && life_of(b2) == 0);                           /* a life that is over */
+    st(fake_find(b3)->death + 0x20, 0x2002, 4);                                  /* a stage bit and bit 13 set: still no reason to refuse */
+    d.actor = b3, d.hash = 0xCA04, d.number = fake_find(b3)->number;
+    CHECK(world_write(&ctx, &d) == 1 && life_of(b3) == 0);
+    dying(b4);                                                                   /* a death is already requested: it dies by itself */
+    d.actor = b4, d.hash = 0xCA05, d.number = fake_find(b4)->number;
+    CHECK(!world_write(&ctx, &d) && life_of(b4) == 2);
+    d.actor = baba, d.hash = 0xCA01, d.number = n + 1;                           /* a stale number */
+    CHECK(!world_write(&ctx, &d));
+    {   /* the same words as a pot's: every word but a requested death is written for a Baba too, none of those is refused */
+        const uint32_t free_words[] = {0x0, 0x2000, 0x2, 0xe, 0x1000, 0x8000, 0xa00e, 0x2002, 0x1fff};
+        for (unsigned i = 0; i < sizeof free_words / sizeof *free_words; i++) {
+            const uint64_t q = baba_at(0xCA10 + i, 2, 2, 10.0f + (float)i);
+            st(fake_find(q)->death + 0x20, free_words[i], 4);
+            WorldWrite e = {q, 0xCA10 + i, fake_find(q)->number, WRITE_DIE, 0};
+            CHECK(world_write(&ctx, &e) == 1 && life_of(q) == 0);
+            if (life_of(q) != 0) fprintf(stderr, "   (a Baba's word 0x%x)\n", free_words[i]);
+        }
+        const uint32_t requested[] = {0x4000, 0x4002, 0x6000, 0xffff, 0x400e};
+        for (unsigned i = 0; i < sizeof requested / sizeof *requested; i++) {
+            const uint64_t q = baba_at(0xCA20 + i, 2, 2, 30.0f + (float)i);
+            st(fake_find(q)->death + 0x20, requested[i], 4);
+            WorldWrite e = {q, 0xCA20 + i, fake_find(q)->number, WRITE_DIE, 0};
+            CHECK(world_write(&ctx, &e) == 0 && life_of(q) == 2);
+        }
+    }
+    /* each mode on the kind it is for: a pot is no Baba, a Baba is no pot */
+    set_life(pot, 3);
+    WorldWrite k = {pot, 0xCA02, fake_find(pot)->number, WRITE_LOWER, 2};
+    CHECK(!world_write(&ctx, &k) && life_of(pot) == 3);
+    k.mode = WRITE_DIE;
+    CHECK(!world_write(&ctx, &k) && life_of(pot) == 3);
+    k.mode = WRITE_LIFE;
+    const uint64_t b5 = baba_at(0xCA06, 2, 2, 8);
+    join_settle();
+    k = (WorldWrite){b5, 0xCA06, fake_find(b5)->number, WRITE_LIFE, 0};
+    CHECK(!world_write(&ctx, &k) && life_of(b5) == 2);
+    k.mode = WRITE_DELETE;                                                       /* the delete fallback is for both */
+    CHECK(world_write(&ctx, &k) == 1 && deletes == 1 && deleted_actor[0] == b5);
+    const uint64_t b6 = baba_at(0xCA07, 2, 2, 9);
+    join_settle();
+    k = (WorldWrite){b6, 0xCA07, fake_find(b6)->number, 7, 0};                   /* a mode nobody knows, on a Baba that would take a store */
+    CHECK(!world_write(&ctx, &k) && life_of(b6) == 2);
+    puts("PASS world game side: the lowering never raises, never writes 0 or to a dying one; the death write is gated by a death already requested (bit 14) or a life that ran out and by no other bit of the word; each mode is for its own kind; a stale actor is refused");
+}
+
+static void copy_dies_alone(void) {
+    /* the other game owns the Baba; this game's copy dies for a reason the owner does not share (a burn): the kill is refused, logged, and nothing else happens */
+    fresh();
+    enemies_on(0);
+    new_link();
+    W.trace = 1;
+    peer_lists(0xC401, 2);
+    step(2500, &ctx);                                                            /* the other game lists it alone and takes it */
+    CoopWorldEnemyView v, pv;
+    CHECK(coop_world_enemy_view(&peer, idof(0xC401), &pv) && pv.mine);
+    const uint64_t baba = baba_at(0xC401, 2, 2, 3);
+    step(1000, &ctx);
+    CHECK(view_of(&W.world, 0xC401, &v) && v.owner == 2 && !v.mine);
+    CHECK(logged("enemy 000000000000c401: owned by member 2 (epoch 1)"));
+    dying(baba);                                                                 /* its death flow starts and its life is untouched */
+    step(400, &ctx);
+    CHECK(W.world.stats.kills_refused == 1 && W.n.kills_refused == 1 && W.n.kills == 0 && W.n.kill_calls == 1);
+    CHECK(logged("coop: world: enemy 000000000000c401: kill refused (not the owner, totals short)"));
+    CHECK(!coop_world_room_killed(&peer, idof(0xC401)) && W.n.died == 0 && W.n.lowered == 0 && deletes == 0 && life_of(baba) == 2);
+    step(2000, &ctx);
+    CHECK(W.world.stats.kills_refused == 1 && W.n.kill_calls == 1 && !coop_world_room_killed(&peer, idof(0xC401)));   /* said once */
+    W.trace = 0;
+    puts("PASS world game side: a copy whose death the owner does not share is refused once, logged, and nothing else happens");
+}
+
+static void room_kills_the_copy(void) {
+    fresh();
+    enemies_on(0);
+    new_link();
+    W.trace = 1;
+    peer_lists(0xC501, 2);
+    step(2500, &ctx);
+    const uint64_t baba = baba_at(0xC501, 2, 2, 3);
+    step(1000, &ctx);
+    CoopWorldEnemyView v;
+    CHECK(view_of(&W.world, 0xC501, &v) && v.owner == 2 && !death_started(baba));
+    CHECK(coop_world_enemy_kill(&peer, idof(0xC501), now_ms) == 1);              /* the owner's game killed it */
+    step(500, &ctx);
+    CHECK(coop_world_room_killed(&W.world, idof(0xC501)) && life_of(baba) == 0 && death_started(baba) && W.n.died == 1);
+    CHECK(logged("coop: world: enemy 000000000000c501: the room killed it: its life is written 0"));
+    step(2000, &ctx);
+    CHECK(W.n.kill_calls == 0 && W.n.kills == 0 && W.world.stats.kills_sent == 0 && W.world.stats.kills_refused == 0);   /* this game's death flow is no kill to tell */
+    CHECK(deletes == 0 && !logged("killed here"));
+    W.trace = 0;
+    puts("PASS world game side: a kill the room made is carried out on the copy as its own death flow, which is not told back");
+}
+
+static void delete_fallback_enemy(void) {
+    /* a Baba whose death does not start after the write is removed 1.5 s later, and the kill (the sum reached its life) is told first */
+    fresh();
+    enemies_on(1);
+    new_link();
+    member2_accepted = 0;
+    W.trace = 1;
+    const uint64_t baba = baba_at(0xCB01, 2, 2, 3);
+    fake_find(baba)->deaf = 1;
+    join_settle();
+    CHECK(lift_hit(baba, 2) == 1);
+    step(1000, &ctx);
+    CHECK(life_of(baba) == 0 && deletes == 0 && W.n.died == 1 && !death_started(baba));
+    step(1000, &ctx);
+    CHECK(deletes == 1 && deleted_actor[0] == baba && W.n.e_deleted == 1 && W.n.kills == 1);
+    CHECK(logged("coop: world: enemy 000000000000cb01: did not start to die: removed"));
+    step(1000, &ctx);
+    CHECK(deletes == 1 && W.n.kills == 1);
+    /* a Baba whose life already reads 0 and whose death never starts has nothing to write: refused once, and removed all the same */
+    fresh();
+    enemies_on(1);
+    new_link();
+    member2_accepted = 0;
+    const uint64_t b = baba_at(0xCB02, 2, 2, 3);
+    fake_find(b)->deaf = 1;
+    join_settle();
+    CHECK(lift_hit(b, 2) == 1);                                                  /* held at 1: the walk is about to write the 0 */
+    set_life(b, 0);                                                              /* (the game's own step took the rest by a path the policy does not hold) */
+    step(1000, &ctx);
+    CHECK(life_of(b) == 0 && deletes == 0 && W.n.e_refused == 1 && W.n.died == 0);
+    step(1000, &ctx);
+    CHECK(deletes == 1 && deleted_actor[0] == b && life_of(b) == 0 && W.n.e_refused == 1);
+    W.trace = 0;
+    puts("PASS world game side: a Baba that does not start to die after the write, or whose life already reads 0, is removed with the game's delete 1.5 s after the first try");
+}
+
+static void hand_over(void) {
+    /* the other game owns three Babas and its Link is far from them; this game's Link is near: after 3 s nearer (and 5 s since the owner changed) this game asks and gets them */
+    fresh();
+    enemies_on(0);
+    new_link();
+    W.trace = 1;
+    for (unsigned i = 0; i < 3; i++) peer_lists(0xC601 + i, 2);
+    step(2500, &ctx);
+    for (unsigned i = 0; i < 3; i++) baba_at(0xC601 + i, 2, 2, 3.0f + (float)i);
+    body_have[2] = 1, body_pose[2].flags = COOP_POS_IN_WORLD, body_pose[2].pos[0] = 60, body_age = 100;
+    snprintf(body_pose[2].area, sizeof body_pose[2].area, "TestField");
+    step(2000, &ctx);
+    CoopWorldEnemyView v;
+    CHECK(view_of(&W.world, 0xC601, &v) && v.owner == 2);
+    step(10000, &ctx);
+    CHECK(W.world.owner.stats.asks == 3 && W.world.stats.handovers_taken == 3);
+    CHECK(view_of(&W.world, 0xC601, &v) && v.mine && view_of(&W.world, 0xC603, &v) && v.mine);
+    CHECK(logged("coop: world: enemy 000000000000c601: owned by member 1 (epoch 2)"));
+    CHECK(snapshot_calls > 0 && snapshot_calls <= W.n.walks);                    /* the owner's body is read once a walk, not once an enemy */
+    W.trace = 0;
+    /* the owner's body is not known, is in another map, is stale, sends nothing or is not in a world: no ask */
+    for (unsigned k = 0; k < 5; k++) {
+        fresh();
+        enemies_on(0);
+        new_link();
+        peer_lists(0xC611, 2);
+        step(2500, &ctx);
+        baba_at(0xC611, 2, 2, 3);
+        body_have[2] = k != 0, body_pose[2].flags = (k == 4 ? 0 : COOP_POS_IN_WORLD) | (k == 3 ? COOP_POS_SLOW : 0), body_pose[2].pos[0] = 60, body_age = k == 2 ? 3000 : 100;
+        snprintf(body_pose[2].area, sizeof body_pose[2].area, "%s", k == 1 ? "OtherField" : "TestField");
+        step(14000, &ctx);
+        CHECK(view_of(&W.world, 0xC611, &v) && v.owner == 2 && W.world.owner.stats.asks == 0);
+    }
+    /* the owner's Link is nearer than this one: no ask either */
+    fresh();
+    enemies_on(0);
+    new_link();
+    peer_lists(0xC611, 2);
+    step(2500, &ctx);
+    baba_at(0xC611, 2, 2, 3);
+    body_have[2] = 1, body_pose[2].flags = COOP_POS_IN_WORLD, body_pose[2].pos[0] = 4, body_age = 100;
+    snprintf(body_pose[2].area, sizeof body_pose[2].area, "TestField");
+    step(14000, &ctx);
+    CHECK(W.world.owner.stats.asks == 0);
+    puts("PASS world game side: the walk tells the owner election how far this Link and the owner's body are from each copy (the owner's body from the players layer, only when it is current, in this map and at the full rate); a nearer player is handed the enemies");
+}
+
+static void copy_kills_by_totals(void) {
+    /* the other game owns the Baba; this game's own hits on its copy are held at 1 (a copy never ends a life the owner has not) until the sum reaches the life:
+       then this game writes 0, its own death flow runs, and the kill is accepted (the totals reach the life) and reaches the owner */
+    fresh();
+    enemies_on(1);
+    new_link();
+    W.trace = 1;
+    peer_lists(0xCE01, 2);
+    step(2500, &ctx);
+    const uint64_t baba = baba_at(0xCE01, 2, 2, 3);
+    step(1000, &ctx);
+    CoopWorldEnemyView v, pv;
+    CHECK(view_of(&W.world, 0xCE01, &v) && v.owner == 2 && !v.mine && v.pct == 140);
+    CHECK(lift_hit(baba, 2) == 1);                                               /* held at 1 */
+    step(300, &ctx);
+    CHECK(W.n.hits == 1 && life_of(baba) == 1 && !death_started(baba) && coop_world_enemy_view(&peer, idof(0xCE01), &pv) && pv.remaining == 58);
+    CHECK(lift_hit(baba, 2) == 1);
+    step(500, &ctx);
+    CHECK(W.n.died == 1 && death_started(baba) && W.n.kills == 1 && W.n.kills_refused == 0 && W.world.stats.kills_sent == 1);
+    CHECK(coop_world_room_killed(&peer, idof(0xCE01)));                          /* the owner's game has the kill: the totals reach the life */
+    CHECK(logged("coop: world: enemy 000000000000ce01: killed here: told to the room"));
+    W.trace = 0;
+    puts("PASS world game side: a copy whose own hits reach the life with the sum is held at 1 until then, dies its own way and tells a kill the owner accepts");
+}
+
+static void handed_to_the_other_game(void) {
+    /* this game owns the Baba; the other game's Link chases it, asks and is handed it: the answer is the layer's, the line is the owner's change */
+    fresh();
+    enemies_on(0);
+    new_link();
+    W.trace = 1;
+    baba_at(0xCC01, 2, 2, 3);
+    peer_lists(0xCC01, 2);
+    step(3000, &ctx);
+    CoopWorldEnemyView v;
+    CHECK(view_of(&W.world, 0xCC01, &v) && v.mine);
+    for (unsigned t = 0; t < 12000; t += 8) {
+        step(8, &ctx);
+        coop_world_enemy_hint(&peer, idof(0xCC01), 3.0f, 60.0f, now_ms);
+    }
+    CHECK(W.world.stats.handovers_given == 1 && view_of(&W.world, 0xCC01, &v) && v.owner == 2 && !v.mine);
+    CHECK(logged("coop: world: enemy 000000000000cc01: owned by member 2 (epoch 2)") && !logged("owned by member 2 (epoch 1)"));   /* (the ask is no change) */
+    W.trace = 0;
+    puts("PASS world game side: when the other game asks for a Baba this game owns and is handed it, the owner's change is logged once (the ask is not)");
+}
+
+static void respawn(void) {
+    /* the game puts a new Baba on the placement of one that died: it is the next life, listed, held and killed again */
+    fresh();
+    enemies_on(1);
+    new_link();
+    member2_accepted = 0;
+    const uint64_t first = baba_at(0xCD01, 2, 2, 3);
+    join_settle();
+    CHECK(lift_hit(first, 2) == 1);
+    step(2000, &ctx);                                                            /* it dies, leaves the map and is unlisted */
+    CoopWorldEnemyView v;
+    CHECK(W.n.died == 1 && W.n.kills == 1 && W.world.stats.kills_sent == 1 && !view_of(&W.world, 0xCD01, &v));
+    const uint64_t again = baba_at(0xCD01, 2, 2, 3);                             /* a new actor on the same placement */
+    step(500, &ctx);
+    CHECK(W.n.e_listed == 2 && view_of(&W.world, 0xCD01, &v) && !v.killed && !v.started && v.remaining == 200 && pol_hold(again));
+    CHECK(lift_hit(again, 2) == 1);                                              /* held at 1 again, and the new life ends the same way */
+    step(400, &ctx);
+    CHECK(W.n.died == 2 && W.n.kills == 2 && W.world.stats.kills_sent == 2 && death_started(again));
+    puts("PASS world game side: a new Baba on a placement whose Baba died is the next life: listed, held, counted and killed again");
+}
+
+static void forty_enemies(void) {
+    fresh();
+    enemies_on(1);
+    new_link();
+    uint64_t b[40];
+    for (unsigned i = 0; i < 40; i++) b[i] = baba_at(0xD000 + i, 2, 2, 0.5f * (float)i);
+    join_settle();
+    CHECK(W.n.e_listed == 40 && W.full == 0);
+    for (unsigned i = 0; i < 40; i++) CHECK(lift_hit(b[i], 2) == 1);
+    CHECK(LP.held == 40);
+    step(400, &ctx);
+    CoopWorldEnemyView v;
+    CHECK(W.n.hits == 40 && W.n.died == 0 && W.n.kills == 0);
+    for (unsigned i = 0; i < 40; i++) CHECK(view_of(&W.world, 0xD000 + i, &v) && v.remaining == 58 && life_of(b[i]) == 1);
+    puts("PASS world game side: 40 enemies are tracked, held and counted");
+}
+
+static void sharing_ends(void) {
+    fresh();
+    enemies_on(1);
+    new_link();
+    const uint64_t baba = baba_at(0xE101, 2, 2, 3);
+    join_settle();
+    CHECK(policy_on_state == 1 && pol_hold(baba) && enemy_of(0xE101));
+    rule_bits = 1;                                                               /* the room's rule loses the enemies bit */
+    step(300, &ctx);
+    CHECK(policy_on_state == 0 && !pol_hold(baba) && !enemy_of(0xE101) && !coop_world_on(&W.world, COOP_WORLD_ENEMIES));
+    CHECK(lift_hit(baba, 2) == 0);                                               /* the game's own: nothing is held any more */
+    fresh();
+    enemies_on(1);
+    new_link();
+    const uint64_t b2 = baba_at(0xE102, 2, 2, 3);
+    join_settle();
+    CHECK(policy_on_state == 1 && pol_hold(b2));
+    hos_oot_coop_world_tick(0);                                                  /* the game is not played: the layer stops and forgets */
+    CHECK(policy_on_state == 0 && !pol_hold(b2) && !enemy_of(0xE102));
+    fresh();
+    enemies_on(1);
+    new_link();
+    const uint64_t b3 = baba_at(0xE103, 2, 2, 3);
+    join_settle();
+    member2_accepted = 0;
+    offer_accepted = 0;                                                          /* the room waits for its acceptance (a member arrived): nothing is held meanwhile */
+    step(500, &ctx);
+    CHECK(policy_on_state == 0 && !pol_hold(b3));
+    puts("PASS world game side: when enemies stop being shared (the rule's bit gone, the game not played, the room waiting) the policy is off and the table empty");
+}
+
+static void consent_and_off_enemies(void) {
+    struct { const char *what; int *flag; int off; } cases[] = {
+        {"not playing", &playing, 0}, {"a temporary copy", &temporary, 1}, {"the room not accepted", &offer_accepted, 0}};
+    for (unsigned i = 0; i < 3; i++) {
+        fresh();
+        enemies_on(1);
+        new_link();
+        baba_at(0xC801, 2, 2, 3);
+        *cases[i].flag = cases[i].off;
+        reads = stores = snapshot_calls = 0;
+        step(1000, &ctx);
+        CHECK(W.n.walks == 0 && stores == 0 && !W.world.running && !policy_on_ever && policy_on_calls == 0 && W.n.e_listed == 0 && snapshot_calls == 0);
+        if (i == 0) CHECK(reads == 0);
+        if (W.n.walks || policy_on_ever) fprintf(stderr, "   (%s)\n", cases[i].what);
+        *cases[i].flag = !cases[i].off;
+    }
+    fresh();
+    enemies_on(1);
+    new_link();
+    baba_at(0xC801, 2, 2, 3);
+    rule_bits = 0;                                                               /* the rule is off */
+    step(1000, &ctx);
+    CHECK(W.n.walks == 0 && !policy_on_ever && W.n.e_listed == 0);
+    rule_bits = 0xffff;                                                          /* the rule is absent */
+    step(500, &ctx);
+    CHECK(W.n.walks == 0 && !policy_on_ever && W.n.e_listed == 0);
+    rule_bits = 4;                                                               /* a kind this build does not act on */
+    step(500, &ctx);
+    CHECK(W.n.walks == 0 && !policy_on_ever && W.n.e_listed == 0);
+    rule_bits = 3, W.share = 0, stores = 0;                                      /* this game opted out */
+    step(500, &ctx);
+    CHECK(W.n.walks == 0 && !policy_on_ever && W.n.e_listed == 0 && stores == 0);
+    W.share = 1;
+    rule_bits = 1;                                                               /* only breakables are signed: Babas are not listed, the policy never runs */
+    step(500, &ctx);
+    CHECK(W.n.walks > 0 && W.n.e_listed == 0 && !policy_on_ever && snapshot_calls == 0);
+    puts("PASS world game side: not playing, a temporary copy, an unaccepted room, the rule off or absent, a kind not acted on, the opt-out, a room that shares only the pots: no Baba listed, no policy, no write");
+}
+
+static void ring_is_bounded(void) {
+    fresh();
+    enemies_on(1);
+    new_link();
+    const uint64_t baba = baba_at(0xC701, 2, 2, 3);
+    join_settle();
+    FakeActor *f = fake_find(baba);
+    OotCoopLifeChange loss = {1, f->life, baba, f->cell, 2, 0, 1, -1, 0};
+    for (unsigned i = 0; i < 2 * RING; i++) bound_policy->committed(&loss, NULL);
+    CHECK(LP.losses == 2 * RING && LP.lost == RING);                             /* a full ring drops (and counts) what it cannot keep */
+    step(200, &ctx);
+    CHECK(W.n.hits == RING && W.n.hits_lost == RING && LP.lost == 0);
+    puts("PASS world game side: a full queue of hits drops and counts the rest; every kept hit is counted once");
+}
+
+#ifndef _WIN32
+#include <pthread.h>
+static unsigned hammer_done, hammer_bad;
+static void *hammer(void *arg) {
+    const uint64_t actor = 0x5000 + (uintptr_t)arg;
+    OotCoopLifeChange ch = {1, 0, actor, 0, 3, 0, 1, -1, 0};
+    for (unsigned i = 0; i < 20000; i++) {
+        const uint32_t r = bound_policy->before(&ch, NULL);
+        if (r != 0 && r != 1) __atomic_fetch_add(&hammer_bad, 1, __ATOMIC_RELAXED);
+        bound_policy->committed(&ch, NULL);
+    }
+    __atomic_fetch_add(&hammer_done, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+static void policy_threads(void) {
+    /* four guest worker threads at the policy while the game thread flips what is held and drains the queue: every loss is taken once or counted lost */
+    fresh();
+    hammer_done = hammer_bad = 0;
+    for (unsigned k = 0; k < 4; k++) pol_set(0x5000 + k, 1);
+    pthread_t t[4];
+    for (unsigned k = 0; k < 4; k++) pthread_create(&t[k], NULL, hammer, (void *)(uintptr_t)k);
+    uint64_t taken = 0;
+    HitSlot h;
+    for (unsigned spin = 0; __atomic_load_n(&hammer_done, __ATOMIC_ACQUIRE) < 4; spin++) {
+        for (unsigned k = 0; k < 4; k++) pol_set(0x5000 + k, (spin + k) & 1);
+        while (ring_take(&h)) {
+            taken++;
+            CHECK(h.points == 1 && h.actor >= 0x5000 && h.actor < 0x5004);
+        }
+    }
+    for (unsigned k = 0; k < 4; k++) pthread_join(t[k], NULL);
+    while (ring_take(&h)) taken++;
+    CHECK(hammer_bad == 0 && taken + LP.lost == 80000 && LP.losses == 80000 && LP.asked == 80000);
+    puts("PASS world game side: four threads at the Life policy while the walk flips and drains it: every loss is taken once or counted lost");
+}
+#endif
 /* the components of a breakable's shape: a Destruction and a Drop beside the Death and Life it has, and no Target */
 static void make_shaped(uint64_t actor) {
     const uint64_t parts = rd64(NULL, actor + 0x270);
@@ -883,7 +1648,7 @@ static void registry_census(void) {
                  "CoopPuppet_Member2 s4 20.00 m"));
     CHECK(line_has("coop: world: breakables listed 3, ", "the last walk visited 16 registry entries; the last census in TestField: 16 entries, 9 in state 4, 7 family-named (4 in state 4), 2 shaped like a breakable, Link seen 1"));
     CHECK(longest_line("coop: world: census") < 400 && longest_line("coop: world: nearest") < 400);
-    CHECK(W.n.listed == 3 && W.census.named == 3);                               /* what the walk lists is what it was: the pots in state 4 (the census decides nothing) */
+    CHECK(W.n.listed == 3 && W.census.kind[K_BREAKABLE].named == 3);            /* what the walk lists is what it was: the pots in state 4 (the census decides nothing) */
     /* once for each area, then every 10 s: not every walk */
     log_clear();
     step(9000, &ctx);
@@ -1357,6 +2122,85 @@ static void breaks_held_is_said(void) {
     puts("PASS world game side: the summary line and the line for a game that is given the set say how many breaks this game holds (HOS_COOP_TRACE: the second only with it, and only for a set with something in it)");
 }
 
+/* The Babas follow the closed gate as the pots do: what this game listed is dropped, the Life policy's table is emptied and the policy is turned off (it stays bound)
+   while the world waits, and Link's next update brings them back; the layer keeps a life that has started. */
+static void a_closed_gate_drops_the_babas(void) {
+    fresh();
+    enemies_on(1);
+    new_link();
+    member2_accepted = 0;
+    W.trace = 1;
+    const uint64_t baba = baba_at(0xBA01, 2, 2, 3);
+    join_settle();
+    CHECK(policy_on_state == 1 && pol_hold(baba) && enemy_of(0xBA01) && W.enemies_live && W.n.e_listed == 1);
+    CHECK(lift_hit(baba, 1) == 1);                                               /* a hit that is not lethal: 100 of 200 units counted, the life started */
+    step(300, &ctx);
+    CoopWorldEnemyView v;
+    CHECK(W.n.hits == 1 && view_of(&W.world, 0xBA01, &v) && v.remaining == 100 && life_of(baba) == 1);
+    const int binds = bind_calls;
+    log_clear();
+    closed_for(20000);                                                           /* the menu is open */
+    CHECK(!W.world.running && W.world.kept);
+    CHECK(policy_on_state == 0 && !pol_hold(baba) && !pol_known(baba));         /* the policy is off and its table empty: a hit now is the game's own */
+    CHECK(!enemy_of(0xBA01) && !W.enemies_live && !W.ticketed);                  /* what was listed is dropped */
+    CHECK(bound_policy == &life_policy && W.enemies_ok && bind_calls == binds);  /* ... and the policy stays bound */
+    CHECK(logged("coop: world: the Life policy is off") && logged_count("the Life policy is off") == 1);
+    reopened();
+    step(600, &ctx);
+    CHECK(W.world.running && policy_on_state == 1 && pol_hold(baba) && enemy_of(0xBA01) && W.enemies_live);   /* played again: listed again and held again */
+    CHECK(logged_count("the Life policy is on") == 1 && W.n.e_listed == 2);
+    CHECK(view_of(&W.world, 0xBA01, &v) && v.remaining == 100);                  /* the layer kept the life that had started */
+    CHECK(lift_hit(baba, 1) == 1);                                               /* the lethal request is held at 1 again, and counted */
+    step(400, &ctx);
+    CHECK(W.n.hits == 2 && W.n.died == 1 && life_of(baba) == 0 && death_started(baba));
+    /* a gate closed for a minute, and a hard stop: the same, and the world forgets */
+    fresh();
+    enemies_on(1);
+    new_link();
+    member2_accepted = 0;
+    const uint64_t b2 = baba_at(0xBA02, 2, 2, 3);
+    join_settle();
+    CHECK(policy_on_state == 1 && pol_hold(b2));
+    playing = 0;
+    hos_oot_coop_world_tick(0);
+    const uint64_t since = now_ms;
+    CHECK(policy_on_state == 0 && !pol_hold(b2) && !enemy_of(0xBA02) && W.world.kept);
+    now_ms = since + 60000;
+    hos_oot_coop_world_tick(0);
+    CHECK(policy_on_state == 0 && !pol_hold(b2) && !enemy_of(0xBA02) && !W.world.kept && !W.world.running);
+    reopened();
+    step(600, &ctx);
+    CHECK(policy_on_state == 1 && pol_hold(b2) && enemy_of(0xBA02) && W.world.running);
+    hos_oot_coop_world_end();
+    CHECK(policy_on_state == 0 && !pol_hold(b2) && !enemy_of(0xBA02) && !W.world.kept && !W.world.running && bound_policy == &life_policy);
+    W.trace = 0;
+    puts("PASS world game side: a closed gate drops what the adapter listed of the Babas, empties the Life policy's table and turns the policy off (it stays bound) until the game is played again; a minute or a hard stop forgets");
+}
+
+/* The periodic summary is two lines (the log buffer is 1,024 bytes): the breakables' and the layer's, then the enemies', the Life policy's and the hand-overs'. */
+static void summary_says_the_enemies(void) {
+    fresh();
+    enemies_on(1);
+    new_link();
+    member2_accepted = 0;
+    const uint64_t baba = baba_at(0xBA11, 2, 2, 3);
+    const uint64_t alive = baba_at(0xBA13, 2, 2, 4);                             /* (one that lives, for the last walk to see) */
+    pot_at(0xBA12, 6);
+    join_settle();
+    CHECK(lift_hit(baba, 2) == 1);                                               /* a lethal request: held at 1, and counted as a loss of 2 */
+    ring_put(0xDEAD0001ull, 1);                                                  /* a loss queued for an actor this game does not list: counted lost */
+    const OotCoopLifeChange second = {1, fake_find(alive)->life, alive, fake_find(alive)->cell, 2, 1, 1, -1, 1};   /* a loss by the Life step's second path */
+    bound_policy->committed(&second, bound_policy->user);
+    W.world.stats.handovers_given = 2, W.world.stats.handovers_taken = 3;
+    step(10500, &ctx);
+    CHECK(line_has("coop: world: enemies listed 2, hits counted 2 (1 lost), lowered 1, written 0 1, removed 0, refused 0, kills asked 1 (told 1, refused 0); ",
+                   "the Life policy was asked 1 times, held 1 at 1 and saw 2 losses (1 by its second path); hand-overs given 2 and taken 3; "
+                   "the last walk saw 1 named Dekubaba (1 listed, 0 with no placement, 0 with no life component, 0 with no death component)"));
+    CHECK(line_has("coop: world: breakables listed 1, ", "the last walk saw 1 named for a family (1 listed, 0 with no placement, 0 with no life component, 0 with no death component)"));
+    CHECK(longest_line("coop: world: breakables listed") < 1024 && longest_line("coop: world: enemies listed") < 1024);
+    puts("PASS world game side: the periodic summary says what the Babas and the Life policy did on a second line, and both lines fit the log buffer");
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
@@ -1387,6 +2231,22 @@ int main(int argc, char **argv) {
     room_for_items();
     late_member_is_given_the_set();
     waiting_forgets_when_it_should();
+    policy_slot_taken();
+    enemy_classification();
+    bits_pick_the_kinds();
+    policy_rules();
+    two_players_hold();
+    solo_and_withered();
+    non_lethal_passes();
+    other_games_total();
+    write_rules();
+    copy_dies_alone();
+    room_kills_the_copy();
+    delete_fallback_enemy();
+    hand_over();
+    handed_to_the_other_game();
+    copy_kills_by_totals();
+    respawn();
     registry_census();
     census_tables();
     census_beyond_the_cap();
@@ -1403,6 +2263,15 @@ int main(int argc, char **argv) {
     an_area_change_while_closed_invents_no_break();
     a_hard_stop_forgets_at_once();
     breaks_held_is_said();
+    a_closed_gate_drops_the_babas();
+    summary_says_the_enemies();
+    forty_enemies();
+    sharing_ends();
+    consent_and_off_enemies();
+    ring_is_bounded();
+#ifndef _WIN32
+    policy_threads();
+#endif
     if (failures) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;

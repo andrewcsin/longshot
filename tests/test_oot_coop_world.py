@@ -16,6 +16,11 @@ word, life and time since it was seen, and the walk is every 100 ms, every 33 ms
 or written meanwhile; a game that joins after it is given the breaks; an open tick cancels the count; a flicker costs one refresh); a minute closed, a game with
 no save loaded and a temporary copy (a hard stop: end) forget at once; the summary line and the line for a game that is given the set say "breaks held N".
 
+The same fixture covers the Deku Baba (Enemy_Dekubaba, bit 2 of the rule): listed with its maximum life, the Life policy that holds a lethal hit at 1 and queues
+the losses, the walk that counts them, lowers the life cell, writes the death (a death word of 0x0 at rest, as a pot's: no bit 13 is asked) or deletes the Baba
+when no death starts, tells the kill once, hints the owner election and logs the owner's changes; a closed gate empties the Baba list and the policy's table and
+turns the policy off while the world waits; the summary's second line says what the Babas and the policy did.
+
     python -I -B tests/test_oot_coop_world.py [--cc gcc] [--mutation NAME]
 """
 import argparse
@@ -29,19 +34,20 @@ import tempfile
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
-# Two guards have no mutation because a second one repeats them: a break this game made is not the room's (the layer's own set), and a temporary copy
-# has no durable writer ticket. They stay as the explicit rules.
+# Three guards have no mutation because a second one repeats them: a break this game made is not the room's (the layer's own set), a temporary copy has no
+# durable writer ticket, and `room ||` of "the room killed it or its shared life is all counted" (the layer's view says remaining 0 for a life the room killed,
+# so the second half alone does the same; the first half stays as the statement of what is meant and decides `by_room`, which a mutation does kill).
 MUTATIONS = {
     "no-death-signal": ("out->dying = (flags & DEATH_REQUESTED) != 0;", "out->dying = 0;"),
     "respawn-listed": ('return strstr(name, "Respawn") == NULL && strstr(name, "Dream") == NULL;', "return 1;"),
     "made-actor-listed": ("if (hash == ~0ULL || !hash) {", "if (!hash) {"),
     "written-while-dying": ("if (s.life <= 0 || s.dying) return 0;", "if (s.life <= 0) return 0;"),
-    "stale-actor-written": ("if (!seen_of(c, w->actor, &s, NULL) || s.hash != w->hash || s.number != w->number) return 0;", "if (!seen_of(c, w->actor, &s, NULL)) return 0;"),
+    "stale-actor-written": ("if (!kind || s.hash != w->hash || s.number != w->number) return 0;", "if (!kind) return 0;"),
     "no-delete-fallback": ("if (now - it->tried_ms >= APPLY_DELETE_MS) {", "if (0) {"),
     "unloaded-is-a-break": ("if (dist(it->pos, link) <= near && W.area[0]) {", "if (1) {"),
     "no-consent-check": ("!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, &ticket)) {", "0) {"),
     "opt-out-ignored": ("if (!playing || !W.share ||", "if (!playing ||"),
-    "census-not-counted": ("if (census) census->named++;", ""),
+    "census-not-counted": ("kc->named++;", ""),
     "death-never-said": ("if (W.trace && it->applied && s->dying && !it->death_said) {", "if (0) {"),
     "left-never-said": ("if (W.trace && it->applied && !it->left_said) {", "if (0) {"),
     "unaccepted-room-forgets": ("room->self = v.self, room->session[v.self] = v.session, room->holding = 1;", "room->self = 0;"),
@@ -75,14 +81,13 @@ MUTATIONS = {
     "census-silent": ("            census_trace(&W.reg, W.area);\n", ""),
     "census-names-line-too-long": ("NAMES_PER_LINE = 8,", "NAMES_PER_LINE = 12,"),
     "census-nearest-line-too-long": ("NEAR_PER_LINE = 6,", "NEAR_PER_LINE = 12,"),
-    "census-stops-at-cap": ("while ((node || depth) && !stop && visited < WALK_MAX && (n < cap || reg)) {", "while ((node || depth) && !stop && visited < WALK_MAX && n < cap) {"),
+    "census-stops-at-cap": ("(reg || walk_room(want, nb, ne))) {   /* (a census walk goes on", "walk_room(want, nb, ne)) {   /* (a census walk goes on"),
     "census-lock-unsaid": ("if (reg) reg->locked = locked != 0;", "if (reg) reg->locked = 0;"),
     "census-nodes-uncounted": ("if (reg) reg->nodes++, reg->depth_max", "if (reg) reg->depth_max"),
     "census-depth-uncounted": ("if (reg) reg->nodes++, reg->depth_max = depth > reg->depth_max ? depth : reg->depth_max;", "if (reg) reg->nodes++;"),
     "census-visited-uncounted": ("    census->visited = visited;\n", ""),
     "walk-entry-chain-cut": ("static uint64_t entry_next(Ctx *c, uint64_t entry) { return rd64(c, entry + ENTRY_NEXT); }", "static uint64_t entry_next(Ctx *c, uint64_t entry) { return 0; }"),
     "walk-right-branch-lost": ("const uint64_t left = node_left(c, node), right = node_right(c, node);", "const uint64_t left = node_left(c, node), right = 0;"),
-    "walk-state-gate": ("if (!actor_readable(actor) || actor_state(c, actor) != STATE_IN_MAP) return 0;", "if (!actor_readable(actor)) return 0;"),
     # the write is gated by a death already requested (bit 14) and nothing else of the word (the real game's idle word reads 0x0, not "armed")
     "armed-bit-required": ("if (s.life <= 0 || s.dying) return 0;", "if (s.life <= 0 || s.dying || !(s.flags & 0x2000)) return 0;"),
     "stage-bits-gate": ("if (s.life <= 0 || s.dying) return 0;", "if (s.life <= 0 || s.dying || (s.flags & 0xe)) return 0;"),
@@ -139,11 +144,11 @@ MUTATIONS = {
     "wait-wrong-session": ("room.session[W.self] = W.session, room.holding = 1;", "room.session[W.self] = W.session + 1, room.holding = 1;"),
     "self-not-remembered": ("    W.self = v.self, W.session = v.session;\n", ""),
     "session-not-remembered": ("W.self = v.self, W.session = v.session;", "W.self = v.self;"),
-    "items-kept-while-closed": ("    memset(W.item, 0, sizeof W.item);\n    W.ticketed = 0, W.refresh_ms", "    W.ticketed = 0, W.refresh_ms"),
+    "items-kept-while-closed": ("    memset(W.item, 0, sizeof W.item);\n    if (W.enemies_live) enemies_clear();", "    if (W.enemies_live) enemies_clear();"),
     "ticket-kept-while-closed": ("W.ticketed = 0, W.refresh_ms = W.walk_ms = 0;", "W.refresh_ms = W.walk_ms = 0;"),
     "refresh-not-at-once": ("W.ticketed = 0, W.refresh_ms = W.walk_ms = 0;", "W.ticketed = 0, W.walk_ms = 0;"),
     "walk-not-at-once": ("W.ticketed = 0, W.refresh_ms = W.walk_ms = 0;", "W.ticketed = 0, W.refresh_ms = 0;"),
-    "closed-forgets-the-area": ("    memset(W.item, 0, sizeof W.item);\n    W.ticketed = 0,", "    memset(W.item, 0, sizeof W.item);\n    W.area[0] = 0;\n    W.ticketed = 0,"),
+    "closed-forgets-the-area": ("    policy_follow(0);\n    W.ticketed = 0,", "    policy_follow(0);\n    W.area[0] = 0;\n    W.ticketed = 0,"),
     "forgotten-keeps-the-area": ("    W.reg_ms = 0, W.area[0] = 0;", "    W.reg_ms = 0;"),
     "forgotten-keeps-the-census": ("    W.reg_ms = 0, W.area[0] = 0;", "    W.area[0] = 0;"),
     "forget-keeps-the-layer": ("    coop_world_room(&W.world, NULL, now);\n    ReleaseSRWLockExclusive(&W.lock);\n    drop_listing();\n    W.reg_ms", "    (void)now;\n    ReleaseSRWLockExclusive(&W.lock);\n    drop_listing();\n    W.reg_ms"),
@@ -159,8 +164,8 @@ MUTATIONS = {
     "forget-held-after-the-stop": ("    const unsigned held = coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK);\n    coop_world_room(&W.world, NULL, now);",
                                    "    coop_world_room(&W.world, NULL, now);\n    const unsigned held = coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK);"),
     # what a log says about what this game knows (the summary line, a newcomer given the set)
-    "summary-breaks-held-lost": ("W.world.stats.breaks_known, coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK), W.census.named,", "W.world.stats.breaks_known, 0, W.census.named,"),
-    "summary-breaks-held-is-the-rooms": ("W.world.stats.breaks_known, coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK), W.census.named,", "W.world.stats.breaks_known, W.world.stats.breaks_known, W.census.named,"),
+    "summary-breaks-held-lost": ("W.world.stats.breaks_known, coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK), b->named,", "W.world.stats.breaks_known, 0, b->named,"),
+    "summary-breaks-held-is-the-rooms": ("W.world.stats.breaks_known, coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK), b->named,", "W.world.stats.breaks_known, W.world.stats.breaks_known, b->named,"),
     "set-line-silent": ("if (queued && W.trace && coop_ledger_set_head", "if (0 && queued && W.trace && coop_ledger_set_head"),
     "set-line-without-trace": ("if (queued && W.trace && coop_ledger_set_head", "if (queued && coop_ledger_set_head"),
     "set-line-before-queued": ("if (queued && W.trace && coop_ledger_set_head", "if (W.trace && coop_ledger_set_head"),
@@ -168,7 +173,115 @@ MUTATIONS = {
     "set-line-kills-for-breaks": ("(unsigned)set.breaks, (unsigned)set.kills,", "(unsigned)set.kills, (unsigned)set.breaks,"),
     "set-line-held-lost": ("                coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK));\n    return queued;", "                0);\n    return queued;"),
     "set-line-wrong-member": ("breaks held %u\", member, (unsigned)set.breaks", "breaks held %u\", 1, (unsigned)set.breaks"),
+    "walk-state-gate": ("if (!actor_readable(actor) || actor_state(c, actor) != STATE_IN_MAP) return K_NONE;", "if (!actor_readable(actor)) return K_NONE;"),
+    # the shared Deku Baba: the Life policy
+    "hold-removed": ("if ((int32_t)ch->before < 1 || (int32_t)ch->requested > 0 || !pol_hold(ch->owner)) return ch->requested;", "return ch->requested;"),
+    "hold-on-a-dead-life": ("if ((int32_t)ch->before < 1 || (int32_t)ch->requested > 0 || !pol_hold(ch->owner)) return ch->requested;",
+                            "if ((int32_t)ch->requested > 0 || !pol_hold(ch->owner)) return ch->requested;"),
+    "hold-on-a-hit-that-is-not-lethal": ("if ((int32_t)ch->before < 1 || (int32_t)ch->requested > 0 || !pol_hold(ch->owner)) return ch->requested;",
+                                         "if ((int32_t)ch->before < 1 || !pol_hold(ch->owner)) return ch->requested;"),
+    "hold-on-any-component": ("if ((int32_t)ch->before < 1 || (int32_t)ch->requested > 0 || !pol_hold(ch->owner)) return ch->requested;",
+                              "if ((int32_t)ch->before < 1 || (int32_t)ch->requested > 0) return ch->requested;"),
+    "hold-request-unsigned": ("(int32_t)ch->requested > 0 ||", "ch->requested > 0 ||"),
+    "heal-counted": ("if (ch->delta >= 0 || !pol_known(ch->owner)) return;", "if (ch->delta == 0 || !pol_known(ch->owner)) return;"),
+    "loss-of-any-component-queued": ("if (ch->delta >= 0 || !pol_known(ch->owner)) return;", "if (ch->delta >= 0) return;"),
+    "loss-not-queued": ("ring_put(ch->owner, points > 0xffff ? 0xffff : (uint32_t)points);", "(void)points;"),
+    "points-not-negated": ("const int64_t points = -ch->delta;", "const int64_t points = ch->delta;"),
+    "second-path-uncounted": ("    if (ch->path) __atomic_fetch_add(&LP.path1, 1, __ATOMIC_RELAXED);\n", ""),
+    "ring-never-full": ("if (w - r >= RING) { __atomic_fetch_add(&LP.lost, 1, __ATOMIC_RELAXED); return; }", "if (0) { return; }"),
+    "ring-lost-uncounted": ("if (w - r >= RING) { __atomic_fetch_add(&LP.lost, 1, __ATOMIC_RELAXED); return; }", "if (w - r >= RING) { return; }"),
+    "hits-lost-forgotten": ("W.n.hits_lost += __atomic_exchange_n(&LP.lost, 0, __ATOMIC_RELAXED);", ""),
+    "hold-never-updated": ("if (a == actor) { __atomic_store_n(&LP.slot[i].hold, hold, __ATOMIC_RELEASE); return; }", "if (a == actor) return;"),
+    "hold-after-the-write": ("pol_set(e->actor, have && !e->dying && !e->written && !e->removed);", "pol_set(e->actor, have && !e->dying && !e->removed);"),
+    "hold-never-published": ("pol_set(e->actor, have && !e->dying && !e->written && !e->removed);", "pol_set(e->actor, 0);"),
+    "table-kept-when-sharing-stops": ("    W.enemies_live = 0;\n    pol_reset();\n", "    W.enemies_live = 0;\n"),
+    "policy-bit-ignored": ("const int shared_e = W.enemies_ok && coop_world_on(&W.world, COOP_WORLD_ENEMIES);",
+                           "const int shared_e = W.enemies_ok && coop_world_on(&W.world, COOP_WORLD_BREAKABLES);"),
+    "policy-always-on": ("    policy_follow(shared_e);", "    policy_follow(1);"),
+    "policy-never-off": ("    hos_oot_hits_policy_on(want);", "    hos_oot_hits_policy_on(1);"),
+    "bind-result-ignored": ("W.enemies_ok = hos_oot_hits_bind(&life_policy);", "W.enemies_ok = (hos_oot_hits_bind(&life_policy), 1);"),
+    "bind-skipped": ("W.enemies_ok = hos_oot_hits_bind(&life_policy);", "W.enemies_ok = 1;"),
+    # listing
+    "name-stick-drop-listed": ('&& strstr(name, "DekuStickDrop") == NULL', ""),
+    "name-dictionary-listed": ('&& strstr(name, "Dictionary") == NULL', ""),
+    "name-prefix-too-wide": ('!strncmp(name, "Enemy_Dekubaba", 14)', '!strncmp(name, "Enemy_", 6)'),
+    "kind-not-wanted-listed": ("if (kind == K_NONE || !(want & (1u << kind))) return K_NONE;", "if (kind == K_NONE) return K_NONE;"),
+    "enemy-life-component-unchecked": ("if (!rd_ok(life, LIFE_MAX_CELL + 8) || rd64(c, life) != LIFE_VTABLE || rd64(c, life + LIFE_OWNER) != actor) {", "if (!rd_ok(life, LIFE_MAX_CELL + 8)) {"),
+    "base-from-current-life": ("if (max >= 1 && max <= COOP_WORLD_BASE_LIFE_MAX) out->base = max;", "if (0) out->base = max;"),
+    "base-range-unchecked": ("if (max >= 1 && max <= COOP_WORLD_BASE_LIFE_MAX) out->base = max;", "if (max >= 1) out->base = max;"),
+    "base-fallback-lost": ("else if (current >= 1 && current <= COOP_WORLD_BASE_LIFE_MAX) out->base = current, out->base_from_life = 1;", ""),
+    "base-fallback-unsaid": ("if (s->base_from_life)", "if (0)"),
+    "list-base-ignored": ("coop_world_enemy_list(&W.world, eid(e), (uint32_t)e->base, flags, now);", "coop_world_enemy_list(&W.world, eid(e), 1, flags, now);"),
+    "fighting-always": ("const unsigned flags = e->hit_ms && now - e->hit_ms < FIGHT_MS ? COOP_OBJ_FIGHTING : 0;", "const unsigned flags = COOP_OBJ_FIGHTING;"),
+    "difficulty-not-filled": ("room->difficulty = coop_world_difficulty(&offer.rules);", "room->difficulty = 0;"),
+    "hit-points-wrong": ("coop_world_enemy_hit(&W.world, eid(e), h.points, 0, now);", "coop_world_enemy_hit(&W.world, eid(e), h.points + 1, 0, now);"),
+    "enemy-never-unlisted": ("if (now - e->gone_ms >= UNLIST_MS) enemy_unlist(e, now);", ""),
+    "respawn-not-a-new-life": ("if (e && e->number != s->number) {", "if (0) {"),
+    # writes
+    "lower-raises": ("if (s.dying || w->value < 1 || (int32_t)w->value >= s.life) return 0;", "if (s.dying || w->value < 1) return 0;"),
+    "lower-to-zero": ("if (s.dying || w->value < 1 ||", "if (s.dying || w->value < 0 ||"),
+    "lower-on-dying": ("if (s.dying || w->value < 1 ||", "if (w->value < 1 ||"),
+    # a Baba is written at a death word of 0x0 as a pot is (no bit 13 is asked of an enemy either): the same gate for both kinds
+    "die-needs-the-armed-bit": ("if (s.life <= 0 || s.dying) return 0;", "if (s.life <= 0 || s.dying || (kind == K_ENEMY && !(s.flags & 0x2000))) return 0;"),
+    "die-on-a-dead-life": ("if (s.life <= 0 || s.dying) return 0;", "if (s.dying) return 0;"),
+    "write-kind-unchecked": ("if (kind != (w->mode == WRITE_LIFE ? K_BREAKABLE : K_ENEMY)) return 0;", ""),
+    "write-mode-unchecked": ("if (!w->actor || !w->hash || (unsigned)w->mode > WRITE_DIE) return 0;", "if (!w->actor || !w->hash) return 0;"),
+    "lower-target-floor": ("const int32_t target = (int32_t)((v.remaining + COOP_WORLD_LIFE_UNIT - 1) / COOP_WORLD_LIFE_UNIT);",
+                           "const int32_t target = (int32_t)(v.remaining / COOP_WORLD_LIFE_UNIT);"),
+    "lower-never-written": ("if (target >= 1 && e->life > target && done < APPLY_PER_WALK) {", "if (0) {"),
+    "lower-tried-when-not-lower": ("if (target >= 1 && e->life > target && done < APPLY_PER_WALK) {", "if (target >= 1 && e->life != target && done < APPLY_PER_WALK) {"),
+    "totals-never-kill": ("if (room || v.remaining == 0) {", "if (room) {"),
+    "death-fallback-removed": ("if (now - e->tried_ms >= APPLY_DELETE_MS) {   /* no death started: it does not die by itself */", "if (0) {"),
+    "fallback-kill-untold": ("if (!e->by_room && !room && !e->told) tell_kill(e, now);", ""),
+    # kill once, not for the room's death
+    "kill-told-for-the-rooms-death": ("e->by_room = room != 0,", "e->by_room = 0,"),
+    "kill-never-told-after-own-write": ("e->by_room = room != 0,", "e->by_room = 1,"),
+    "kill-told-every-walk": ("if (!e->by_room && !e->told) tell_kill(e, now);", "if (!e->by_room) tell_kill(e, now);"),
+    "kill-not-asked": ("if (!e->by_room && !e->told) tell_kill(e, now);", "if (0) tell_kill(e, now);"),
+    "refusal-uncounted": ("W.n.kill_calls++, W.n.kills += sent != 0, W.n.kills_refused += refused;", "W.n.kill_calls++, W.n.kills += sent != 0;"),
+    "refusal-unsaid": ("else if (W.trace && refused)", "else if (0)"),
+    "kill-unsaid": ("if (W.trace && sent) hos_log(", "if (0) hos_log("),
+    # the owner election's hints and the owner's change
+    "hint-not-sent": ("coop_world_enemy_hint(&W.world, eid(e), mine, theirs, now);", "(void)mine, (void)theirs;"),
+    "hint-distances-swapped": ("coop_world_enemy_hint(&W.world, eid(e), mine, theirs, now);", "coop_world_enemy_hint(&W.world, eid(e), theirs, mine, now);"),
+    "body-stale-accepted": ("age < COOP_PLAYERS_FRESH_MS && (pose.flags & COOP_POS_IN_WORLD) &&", "(pose.flags & COOP_POS_IN_WORLD) &&"),
+    "body-in-another-map-accepted": ("pose.area[0] && !strcmp(pose.area, W.area)", "1"),
+    "body-slow-accepted": ("!(pose.flags & COOP_POS_SLOW) &&", ""),
+    "body-not-in-world-accepted": ("(pose.flags & COOP_POS_IN_WORLD) &&", ""),
+    "body-read-per-enemy": ("if (!(b->tried & (1u << member))) {", "if (1) {"),
+    "owned-unsaid": ("if (!W.trace || e->type == COOP_OWNER_EV_ASKED) return;", "return;"),
+    "ask-said-as-a-change": ("if (!W.trace || e->type == COOP_OWNER_EV_ASKED) return;", "if (!W.trace) return;"),
+    "enemy-death-start-unsaid": ("if (W.trace && e->written && !e->death_said) {", "if (0) {"),
+    "enemy-left-unsaid": ("if (W.trace && e->written && !e->left_said) {", "if (0) {"),
+    # a closed gate drops the Babas, empties the Life policy's table and turns the policy off (it stays bound); a forget does the same
+    "closed-keeps-the-baba-list": ("    if (W.enemies_live) enemies_clear();\n    policy_follow(0);\n    W.ticketed", "    policy_follow(0);\n    W.ticketed"),
+    "closed-keeps-the-policy-table": ("    if (W.enemies_live) enemies_clear();\n    policy_follow(0);", "    if (W.enemies_live) { memset(W.enemy, 0, sizeof W.enemy); W.enemies_live = 0; }\n    policy_follow(0);"),
+    "closed-leaves-the-policy-on": ("    policy_follow(0);\n    W.ticketed = 0, W.refresh_ms", "    W.ticketed = 0, W.refresh_ms"),
+    "closed-keeps-the-list-flag": ("    if (W.enemies_live) enemies_clear();\n    policy_follow(0);", "    if (W.enemies_live) { memset(W.enemy, 0, sizeof W.enemy); pol_reset(); ring_drop(); }\n    policy_follow(0);"),
+    # the summary's second line: what the Babas and the Life policy did
+    "summary-enemies-silent": ('hos_log("coop: world: enemies listed %u,', 'if (0) hos_log("coop: world: enemies listed %u,'),
+    "summary-enemies-listed-lost": ("W.n.e_listed, W.n.hits, W.n.hits_lost,", "0, W.n.hits, W.n.hits_lost,"),
+    "summary-hits-lost": ("W.n.e_listed, W.n.hits, W.n.hits_lost,", "W.n.e_listed, W.n.hits, 0,"),
+    "summary-written-lost": ("W.n.lowered, W.n.died, W.n.e_deleted, W.n.e_refused,", "W.n.lowered, 0, W.n.e_deleted, W.n.e_refused,"),
+    "summary-kills-lost": ("W.n.kill_calls, W.n.kills, W.n.kills_refused, __atomic_load_n(&LP.asked", "W.n.kill_calls, 0, W.n.kills_refused, __atomic_load_n(&LP.asked"),
+    "summary-asked-lost": ("__atomic_load_n(&LP.asked, __ATOMIC_RELAXED), __atomic_load_n(&LP.held, __ATOMIC_RELAXED),", "0, __atomic_load_n(&LP.held, __ATOMIC_RELAXED),"),
+    "summary-held-lost": ("__atomic_load_n(&LP.asked, __ATOMIC_RELAXED), __atomic_load_n(&LP.held, __ATOMIC_RELAXED),", "__atomic_load_n(&LP.asked, __ATOMIC_RELAXED), 0,"),
+    "summary-losses-lost": ("__atomic_load_n(&LP.losses, __ATOMIC_RELAXED), __atomic_load_n(&LP.path1, __ATOMIC_RELAXED),", "0, __atomic_load_n(&LP.path1, __ATOMIC_RELAXED),"),
+    "summary-baba-census-lost": ("e->named, e->listed, e->no_placement, e->no_life, e->no_death);", "0, e->listed, e->no_placement, e->no_life, e->no_death);"),
+    "summary-handovers-lost": ("W.world.stats.handovers_given, W.world.stats.handovers_taken, e->named", "0, 0, e->named"),
+    "summary-handovers-swapped": ("W.world.stats.handovers_given, W.world.stats.handovers_taken, e->named", "W.world.stats.handovers_taken, W.world.stats.handovers_given, e->named"),
+    "summary-second-path-lost": ("__atomic_load_n(&LP.losses, __ATOMIC_RELAXED), __atomic_load_n(&LP.path1, __ATOMIC_RELAXED),", "__atomic_load_n(&LP.losses, __ATOMIC_RELAXED), 0,"),
+    "summary-lowered-lost": ("W.n.hits, W.n.hits_lost, W.n.lowered, W.n.died,", "W.n.hits, W.n.hits_lost, 0, W.n.died,"),
 }
+
+
+def life_types(host):
+    """The two types the Life hook's policy is made of, cut from host/oot_coop_hits.h (the real header needs the guest runtime's Ctx, which the fixture
+    stands in for), so the fixture and the header cannot drift apart."""
+    text = (host / "oot_coop_hits.h").read_text(encoding="utf-8")
+    start = text.index("typedef struct {\n    uint64_t invocation, component, owner, cell;")
+    end_marker = "} OotCoopLifePolicy;"
+    return "#include <stdint.h>\n" + text[start:text.index(end_marker) + len(end_marker)] + "\n"
 
 
 def main():
@@ -195,11 +308,13 @@ def main():
         with tempfile.TemporaryDirectory(prefix="longshot-coop-world-game-") as temp:
             temp = Path(temp)
             (temp / "body.c").write_text(body[body.index(marker):], encoding="utf-8")
+            (temp / "life_types.h").write_text(life_types(host), encoding="utf-8")
             exe = temp / "oot_coop_world_test.exe"
             base = [a.cc, "-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-unused-variable",
-                    "-I" + str(host), '-DOOT_COOP_WORLD_BODY="%s"' % (temp / "body.c").as_posix(), str(ROOT / "tests" / "oot_coop_world_test.c"),
+                    "-I" + str(host), '-DOOT_COOP_WORLD_BODY="%s"' % (temp / "body.c").as_posix(), '-DOOT_LIFE_TYPES="%s"' % (temp / "life_types.h").as_posix(),
+                    str(ROOT / "tests" / "oot_coop_world_test.c"),
                     str(host / "coop_world.c"), str(host / "coop_owner.c"), str(host / "coop_ledger.c"), str(host / "coop_state.c"),
-                    str(host / "coop_proto.c"), str(ROOT / "third_party" / "monocypher" / "monocypher.c"), "-lm", "-o", str(exe)]
+                    str(host / "coop_proto.c"), str(ROOT / "third_party" / "monocypher" / "monocypher.c")] + ([] if os.name == "nt" else ["-pthread"]) + ["-lm", "-o", str(exe)]
             if not mutation:
                 base.insert(1, "-Werror")
             tries = [["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"], []] if os.name != "nt" and not mutation else [[]]

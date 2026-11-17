@@ -72,6 +72,12 @@ def switch(cxx):
     return len(cases)
 
 
+def shifted_overlap(flags, bit):
+    """a field shifted into the flags (the software multiplies' form, `mma_software_form << 8`, values 0-2) takes two bits
+    there that no `? Nu : 0u` shows: a switch's bit must not be one of them"""
+    return any(bit >> int(s) & 3 for s in re.findall(r"<< (\d+)", flags))
+
+
 def stamp():
     shader = (ROOT / "gpu/vk/vk_shader.cpp").read_text(encoding="utf-8")
     body = block(shader, "uint64_t translator_stamp(")
@@ -79,7 +85,8 @@ def stamp():
     bit = re.search(r"mesh_fallback_global_attributes \? (\d+)u : 0u", flags)
     if not bit:
         raise SystemExit("translator_stamp does not take mesh_fallback_global_attributes")
-    if [int(b) for b in re.findall(r"\? (\d+)u : 0u", flags)].count(int(bit.group(1))) != 1:
+    if [int(b) for b in re.findall(r"\? (\d+)u : 0u", flags)].count(int(bit.group(1))) != 1 or \
+            shifted_overlap(flags, int(bit.group(1))):
         raise SystemExit(f"mesh_fallback_global_attributes shares its stamp bit {bit.group(1)}")
 
 

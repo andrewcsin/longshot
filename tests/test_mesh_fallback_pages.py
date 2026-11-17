@@ -71,14 +71,21 @@ def switch(cxx):
     return len(cases)
 
 
+def shifted_overlap(flags, bit):
+    """a field shifted into the flags (the software multiplies' form, `mma_software_form << 8`, values 0-2) takes two bits
+    there that no `? Nu : 0u` shows: a switch's bit must not be one of them"""
+    return any(bit >> int(s) & 3 for s in re.findall(r"<< (\d+)", flags))
+
+
 def stamp():
     shader = (ROOT / "gpu/vk/vk_shader.cpp").read_text(encoding="utf-8")
     body = block(shader, "uint64_t translator_stamp(")   # (the program cache's stamp: vk_progcache.cpp's disk_stamp takes it)
     bit = re.search(r"mesh_fallback_pages \? (\d+)u : 0u", body)
     if not bit:
         raise SystemExit("translator_stamp does not take mesh_fallback_pages: programs cached in one form are used in the other")
-    others = [int(b) for b in re.findall(r"\? (\d+)u : 0u", body[body.index("const uint32_t flags"):body.index("add(&flags")])]
-    if others.count(int(bit.group(1))) != 1:
+    flags = body[body.index("const uint32_t flags"):body.index("add(&flags")]
+    others = [int(b) for b in re.findall(r"\? (\d+)u : 0u", flags)]
+    if others.count(int(bit.group(1))) != 1 or shifted_overlap(flags, int(bit.group(1))):
         raise SystemExit(f"mesh_fallback_pages shares its stamp bit {bit.group(1)} with another switch")
 
 
@@ -123,13 +130,16 @@ def emission():
     write = block(fn, "const auto define_write{")
     if "page_load" in write or "fallback_pages" in write:
         raise SystemExit("the stores now go through the table: the check and mma_layout.h say they keep the search")
-    # (the windows the shader reads are the ones vk_memory.cpp writes)
+    # (the windows the shader reads are the ones vk_memory.cpp writes, page_table_census.h kPageWindows)
     consts = dict(re.findall(r"constexpr unsigned long long (kGuestPages\w+) = ([^;]+);", emit))
     value = {k: eval(v.replace("ull", "")) for k, v in consts.items()}
     memory = (ROOT / "gpu/vk/vk_memory.cpp").read_text(encoding="utf-8")
-    want = re.search(r"windows\[\] = \{\{(0x[0-9a-f]+)ull, (\d+)ull << (\d+), 0\}, \{(0x[0-9a-f]+)ull, (\d+)ull << (\d+),", memory)
+    if "for (const PageWindow& w : kPageWindows)" not in block(memory, "void guest_pages_set("):
+        raise SystemExit("vk_memory.cpp guest_pages_set no longer writes kPageWindows: check the shader's windows against it")
+    census = (ROOT / "gpu/vk/page_table_census.h").read_text(encoding="utf-8")
+    want = re.search(r"kPageWindows\[\] = \{\{(0x[0-9a-f]+)ull, (\d+)ull << (\d+), 0\}, \{(0x[0-9a-f]+)ull, (\d+)ull << (\d+),", census)
     if not want:
-        raise SystemExit("vk_memory.cpp guest_pages_set's windows not found")
+        raise SystemExit("page_table_census.h kPageWindows not found")
     a, a_n, a_s, b, b_n, b_s = want.groups()
     if (value["kGuestPagesBase"], value["kGuestPagesBytes"], value["kGuestPagesBase2"], value["kGuestPagesBytes2"]) != (
             int(a, 16), int(a_n) << int(a_s), int(b, 16), int(b_n) << int(b_s)):

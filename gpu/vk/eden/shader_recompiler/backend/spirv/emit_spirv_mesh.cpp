@@ -286,7 +286,7 @@ void WriteFallbackLines(EmitContext& ctx, Id base, Id taken) {
                                                ctx.OpISub(ctx.U32[1], line, ctx.Const(vertex_lines)))};
             const Id index{Clamped(ctx, ctx.OpSelect(ctx.U32[1], of_vertex, vertex_index, primitive_index),
                                    ctx.mesh_attribute_words)};
-            const Id line_value{ctx.OpLoad(ctx.U32[1], SharedWord(ctx, ctx.mesh_attributes, index))};
+            const Id line_value{LoadAttribute(ctx, index)};
             const Id value{ctx.OpSelect(ctx.U32[1], ctx.OpIEqual(ctx.U1, word, ctx.u32_zero_value), ctx.Const(1U), line_value)};
             StoreWord(ctx, BufferWordAt(ctx, records, ctx.OpIAdd(ctx.U32[1], at, ctx.OpIMul(ctx.U32[1], word, ctx.Const(fit)))),
                       value);

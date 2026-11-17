@@ -77,6 +77,12 @@ def switch(cxx):
     return len(cases)
 
 
+def shifted_overlap(flags, bit):
+    """a field shifted into the flags (the software multiplies' form, `mma_software_form << 8`, values 0-2) takes two bits
+    there that no `? Nu : 0u` shows: a switch's bit must not be one of them"""
+    return any(bit >> int(s) & 3 for s in re.findall(r"<< (\d+)", flags))
+
+
 def stamp():
     """both the switch and its check change the SPIR-V: each its own bit of the translator's stamp"""
     shader = (ROOT / "gpu/vk/vk_shader.cpp").read_text(encoding="utf-8")
@@ -87,7 +93,7 @@ def stamp():
         bit = re.search(name + r" \? (\d+)u : 0u", flags)
         if not bit:
             raise SystemExit(f"translator_stamp does not take {name}")
-        if bits.count(int(bit.group(1))) != 1:
+        if bits.count(int(bit.group(1))) != 1 or shifted_overlap(flags, int(bit.group(1))):
             raise SystemExit(f"{name} shares its stamp bit {bit.group(1)}")
 
 

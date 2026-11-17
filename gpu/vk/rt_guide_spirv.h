@@ -339,6 +339,7 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, u
     uint32_t flags = pol::kFlagShading | (fixed_f0 ? pol::kFlagF0Fixed : 0u) | (!fixed_f0 && all_f0 ? pol::kFlagF0Read : 0u);
     if (all_albedo) flags |= pol::kFlagAlbedo | (best.ordered ? 0u : pol::kFlagOrderGuess);
     else if (!fixed_f0 && all_f0) flags |= pol::kFlagOrderGuess;   // (the F0's channels are in the program's own order too)
+    if (sh_mode) flags |= pol::kFlagGround;
     r.flags = flags, r.sites = static_cast<uint32_t>(sites.size());
     r.why = all_albedo ? Reason::kFound : any_albedo_missing ? Reason::kAlbedoNotAvailable : albedo_why;
 

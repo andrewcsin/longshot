@@ -1,0 +1,24 @@
+#version 460
+// The harmonics' ground programs' albedo guide, read again (vk_rt_path.cpp terrainalb, docs/ray-tracing.md, Guide buffers): a pixel whose flags carry the ground bit (32: a program of rt_guide_sh.h stored it) has its albedo taken by the rule the live word `terrainalb` names,
+// before the mode's pass and the denoiser read the guide. 0: as the program stored it; 1 (default): its luminance with the hue of the game's own colour at the pixel (the colour the game shows there, before the mode writes over it); 2: its luminance alone (grey). Ours, not #727's.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) uniform image2D albedo;
+layout(binding = 1, rgba8) uniform readonly image2D spec;                       // (F0 and the flags byte)
+layout(binding = 2, r11f_g11f_b10f) uniform readonly image2D scene;            // (the game's colour, before the mode's pass)
+layout(push_constant) uniform Push { ivec2 size; int mode; } pc;
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size)) || pc.mode == 0) return;
+    const uint flags = uint(imageLoad(spec, g).a * 255.0 + 0.5);
+    if ((flags & 32u) == 0u) return;
+    vec4 a = imageLoad(albedo, g);
+    const vec3 w = vec3(0.2126, 0.7152, 0.0722);
+    const float la = dot(a.rgb, w);
+    if (pc.mode == 2) {
+        imageStore(albedo, g, vec4(vec3(la), a.a));
+        return;
+    }
+    const vec3 gc = max(imageLoad(scene, g).rgb, vec3(0.0));
+    const float lg = dot(gc, w);
+    if (lg > 1e-3 && !any(isnan(gc)) && !any(isinf(gc))) imageStore(albedo, g, vec4(clamp(gc / lg * la, vec3(0.0), vec3(1.0)), a.a));
+}

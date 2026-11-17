@@ -275,6 +275,8 @@ def main():
          "o.v[2 * pc.slot] = imageLoad(src, pc.px);" in (ROOT / "gpu" / "vk" / "shaders" / "rt_pt_pixel.comp").read_text(encoding="utf-8"), "the pixel history probe: the word, the hook before every draw, the one-texel copy into a host-visible buffer")
     need("void pixhist_off(State& k) {" in host and "return pixhist_off(k);" in host and "k.pix_left = 0, k.pix_n = 0, k.pix_frame = ~0ull, k.pix_dirty = false, k.pix_view = VK_NULL_HANDLE" in host and "k.main_area = std::max(k.main_area" in host and "a second, smaller scene" in host,
          "the pixel history probe puts everything back when its frames end, and a small pass of the frame is no scene for the late layers' images")
+    need('value("terrainalb")' in policy and "int terrain_alb = 1;" in policy and "k.live.terrain_alb != 0 && show && guides.albedo && guides.specular" in host and "build rt_pt_albedo.comp rt_pt_albedo_comp RT_PT_ALBEDO_COMP_SPV" in (ROOT / "gpu" / "vk" / "shaders" / "rt_pt_build.sh").read_text(encoding="utf-8") and "(flags & 32u) == 0u" in (ROOT / "gpu" / "vk" / "shaders" / "rt_pt_albedo.comp").read_text(encoding="utf-8"),
+         "terrainalb: the ground programs' albedo guide taken again before the pass, by the live word (0 as stored, 1 the game's hue, 2 grey)")
     # 6. documented
     doc = read(ROOT / "docs" / "ray-tracing.md")
     for word in ("## Path-traced mode", "RX_VK_RT_PT", "RX_VK_RT_PT_CTL", "vk: rt path:", "rt_pt_build.sh", "probe", "calibration", "the environment cube", "the fog"):

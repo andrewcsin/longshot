@@ -71,6 +71,7 @@
 #include "shaders/rt_pt_mark_comp_spv.h"
 #include "shaders/rt_pt_copy_guide_comp_spv.h"
 #include "shaders/rt_pt_pixel_comp_spv.h"
+#include "shaders/rt_pt_albedo_comp_spv.h"
 #include "shaders/rt_pt_median_comp_spv.h"
 #include "shaders/rt_pt_omm_comp_spv.h"
 #include "shaders/rt_pt_slots_comp_spv.h"
@@ -221,7 +222,7 @@ struct State {
         uint32_t slot = 0, src = 0, dst = 0, blended = 0, depth_test = 0, depth_write = 0, depth_func = 0, patched = 0, mask = 0;
         bool after_fog = false, closing = false;
     };
-    Pipe pixel;
+    Pipe pixel, albedo_fix;
     VkBuffer pix_buf = VK_NULL_HANDLE;
     VmaAllocation pix_mem = nullptr;
     float* pix_at = nullptr;
@@ -907,7 +908,7 @@ void pixhist_report(State& k, uint64_t now) {
             std::snprintf(t, sizeof t, "vk: rt pixhist: frame %llu #%zu %s the fog: program %016llx, %s%s, depth test %u write %u func %u, %s, colour mask %x, target %llu: colour %.4f %.4f %.4f -> %.4f %.4f %.4f; albedo guide %.3f %.3f %.3f (flags %.0f) -> %.3f %.3f %.3f (flags %.0f)",
                           static_cast<unsigned long long>(frame), i, e.after_fog ? "after" : "before", static_cast<unsigned long long>(e.key), e.blended ? "blended" : "not blended",
                           e.blended ? (std::string(" (src ") + std::to_string(e.src) + " dst " + std::to_string(e.dst) + ")").c_str() : "", e.depth_test, e.depth_write, e.depth_func,
-                          e.patched ? "patched, stores guides" : (e.key == kFog ? "the fog's composite: the mode's own picture is written over the scene's colour at this draw (its pass runs here), so this change is the mode's picture and the fog" : "not patched (stores no guides)"), e.mask, static_cast<unsigned long long>(e.target), static_cast<double>(a[0]), static_cast<double>(a[1]), static_cast<double>(a[2]),
+                          e.patched ? "patched, stores guides" : (e.key == kFog ? "the fog's composite (volumetric fog, drawn with the mode off too: the scene colour times the 3D extinction volume plus the 3D in-scatter volume, light shafts included; the mode's own pass runs at this draw's hook, before it)" : "not patched (stores no guides)"), e.mask, static_cast<unsigned long long>(e.target), static_cast<double>(a[0]), static_cast<double>(a[1]), static_cast<double>(a[2]),
                           static_cast<double>(b[0]), static_cast<double>(b[1]), static_cast<double>(b[2]), static_cast<double>(a[4]), static_cast<double>(a[5]), static_cast<double>(a[6]), static_cast<double>(a[7]) * 255.0,
                           static_cast<double>(b[4]), static_cast<double>(b[5]), static_cast<double>(b[6]), static_cast<double>(b[7]) * 255.0);
             logf("%s", t);
@@ -1278,6 +1279,15 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         GprofSpan timed(cmd, "rt path: the late layers' guides taken out");
         run(cmd, k.mark, w, v.width, v.height, size, sizeof size);
         full_barrier(cmd, "barrier (rt path: the late layers' guides)");
+    }
+    // terrainalb: the harmonics' ground programs' albedo guide taken again before the pass and the denoiser read it (rt_pt_albedo.comp)
+    if (k.live.terrain_alb != 0 && show && guides.albedo && guides.specular && make_pipe(k.albedo_fix, RT_PT_ALBEDO_COMP_SPV, sizeof RT_PT_ALBEDO_COMP_SPV, {kStorage, kStorage, kStorage}, 12, "ground albedo pass")) {
+        Writes w;
+        w.stored(guides.albedo), w.stored(guides.specular), w.stored(scene);
+        const int32_t pc[3] = {static_cast<int32_t>(v.width), static_cast<int32_t>(v.height), k.live.terrain_alb};
+        GprofSpan timed(cmd, "rt path: the ground programs' albedo");
+        run(cmd, k.albedo_fix, w, v.width, v.height, pc, sizeof pc);
+        full_barrier(cmd, "barrier (rt path: the ground programs' albedo)");
     }
     {
         Frame fr{};

@@ -43,7 +43,8 @@ enum : uint32_t {
     kFlagOrderGuess = 8,   // (the albedo's, or a material F0's, channels are in the program's own order, not proven to be red, green, blue by the sun's colour words)
     kFlagF0Read = 16,   // (F0 is a material's: lerp(0.04, the colour, the metal factor), read out of the program; neither this nor kFlagF0Fixed: a material's F0 the patch did not find,
                         //  0.04 written, so approximate)
-    kFlagKnown = 31,
+    kFlagGround = 32,   // (ours: a harmonics' ground program stored it (rt_guide_sh.h): the mode's albedo pass may take its albedo again, terrainalb)
+    kFlagKnown = 31,   // (the five bits above; kFlagGround is ours, beside them)
 };
 inline float flags_to_alpha(uint32_t flags) { return static_cast<float>(flags) / 255.0f; }
 inline uint32_t flags_of_alpha(float alpha) { return static_cast<uint32_t>(std::lround(std::min(std::max(alpha, 0.0f), 1.0f) * 255.0f)) & 0xffu; }

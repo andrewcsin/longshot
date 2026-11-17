@@ -470,12 +470,13 @@ def arrow_note(size, way):
     big = size * 4
     shape, holes = Image.new("L", (big, big), 0), Image.new("L", (big, big), 0)
     ImageDraw.Draw(shape).ellipse((0, 0, big - 1, big - 1), fill=255)
-    c, r = big / 2, big * 0.26   # (the triangle's half length and half width: centred on the disc)
+    r = big * 0.26   # (the triangle's half length and half width)
     tip = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}[way]
     side = (-tip[1], tip[0])
-    pts = [(c + tip[0] * r, c + tip[1] * r),
-           (c - tip[0] * r + side[0] * r, c - tip[1] * r + side[1] * r),
-           (c - tip[0] * r - side[0] * r, c - tip[1] * r - side[1] * r)]
+    cx, cy = big / 2 + tip[0] * r / 3, big / 2 + tip[1] * r / 3   # (its weight, a third from the base, on the disc's centre)
+    pts = [(cx + tip[0] * r, cy + tip[1] * r),
+           (cx - tip[0] * r + side[0] * r, cy - tip[1] * r + side[1] * r),
+           (cx - tip[0] * r - side[0] * r, cy - tip[1] * r - side[1] * r)]
     ImageDraw.Draw(holes).polygon(pts, fill=255)
     return shape.resize((size, size), Image.LANCZOS), holes.resize((size, size), Image.LANCZOS)
 

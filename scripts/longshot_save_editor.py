@@ -848,18 +848,43 @@ def render(report, missing_only=False):
 
 
 # ------------------------------------------------------------------------------------------------------------- editing
+# the version of the JSON this tool prints (--json): raised when a key is taken away or changes meaning, never for a key added
+SCHEMA = 1
+# why a command refused, as a code a program can switch on: the first pattern that matches the message
+ERROR_CODES = (
+    (r"close .* first", "running"), (r"NX2navi still has a save waiting", "nx2navi_pending"), (r"is a link", "link"),
+    (r"outside the (target )?save folder", "backup_inside_save"), (r"reads back different", "write_failed"),
+    (r"holds no game files|--game is needed|has no Banc folder|the game folder .* has no", "no_game"),
+    (r"needs zstd|a zstd dictionary", "no_zstd"), (r"no text archive", "no_language"),
+    (r"no folder at|no Ocarina of Time save|save found|has no profile", "no_save"), (r"so pick one with", "pick_profile"),
+    (r"another game version", "other_version"), (r"is not a slot", "bad_slot"),
+    (r"has no slot|no slot_\d+ in", "no_slot"), (r"already holds a save", "would_overwrite"), (r"same slot", "same_slot"),
+    (r"nothing called", "unknown_target"), (r"no item called|is \d+ items", "unknown_item"),
+    (r"\(no .* bag: give|give a wallet first", "needs_bag"), (r"is not a flag of this save|no such flag", "unknown_flag"),
+    (r"give its value|^give hearts=N", "needs_value"),
+    (r"holds 0 to|hearts: 1 to|rupees: 0 to|small keys, not|no small keys|is not counted|is outside", "out_of_range"),
+    (r"is for .* Link, not", "wrong_age"), (r"no placement files|no Banc/GameBancParam", "not_loadable"),
+    (r"no area|has no start|is in .*: write AREA|^start .* is in", "unknown_place"),
+    (r"no save header|not a save file|data offset|key table|bytes:", "damaged"),
+    (r"not a value of that enum|is longer than", "bad_value"), (r"not a save this tool knows", "unsupported_save"),
+)
+
+
+def error_code(message):
+    return next((code for pattern, code in ERROR_CODES if re.search(pattern, message)), "error")
+
+
 class Edit:
-    """The files one command changes: each is a SaveFile, written whole when the command is done."""
+    """What one command did: the lines it says (said) and the same as data (changes)."""
 
     def __init__(self, folder, game):
-        self.folder, self.game, self.files, self.said = folder, game, collections.OrderedDict(), []
-
-    def use(self, path, sav):
-        self.files.setdefault(path, sav)
-        return self.files[path]
+        self.folder, self.game, self.said, self.changes = folder, game, [], []
 
     def say(self, text):
         self.said.append(text)
+
+    def record(self, **what):
+        self.changes.append(what)
 
 
 def sync_caption(cat, slot):
@@ -894,6 +919,7 @@ def do_targets(game, slot, edit, targets, on):
             before = sav.get(h)
             sav.set(h, value)
             edit.say("%s: %s -> %s" % (name, before, sav.get(h)))
+            edit.record(target=target, before=before, after=sav.get(h))
             changed += before != sav.get(h)
             continue
         entries = cat.select(target)
@@ -904,6 +930,7 @@ def do_targets(game, slot, edit, targets, on):
             n += was != e.have(sav)
         changed += n
         edit.say("%s %s: %d of %d changed" % ("set" if on else "clear", target, n, len(entries)))
+        edit.record(target=target, entries=len(entries), changed=n)
     return changed
 
 
@@ -944,6 +971,7 @@ def do_give(game, slot, edit, gives):
             if e.now is not None:
                 sav.set(e.now, 4 * hearts)
             edit.say("hearts: %d" % hearts)
+            edit.record(give="hearts", value=hearts)
         elif low == "rupees":
             entries = cat.cats["rupees"].entries if "rupees" in cat.cats else []
             if not entries:
@@ -955,6 +983,7 @@ def do_give(game, slot, edit, gives):
                 raise Fail("rupees: 0 to %d (what Link's wallet holds%s)" % (cap, "" if cap else ": he has none, give a wallet first (see: items)"))
             sav.set(e.flag, amount)
             edit.say("rupees: %d" % amount)
+            edit.record(give="rupees", value=amount)
         elif re.fullmatch(r".+-keys", low):
             dungeon = low[:-5]
             hit = [e for e in cat.cats.get("small-keys", Category("small-keys")).entries if e.area.lower() == dungeon]
@@ -966,16 +995,19 @@ def do_give(game, slot, edit, gives):
             sav.set(e.found, max(sav.get(e.found) or 0, amount))
             sav.set(e.held, amount)
             edit.say("%s: %d small keys in hand" % (humanize(e.area), amount))
+            edit.record(give="%s-keys" % e.area, value=amount)
         else:
             item = cat.find(key)
             if n:
                 item.set_amount(sav, int(n))
                 edit.say("%s: %d" % (item.label, int(n)))
+                edit.record(give=item.ident, value=int(n))
             else:
                 item.put(sav, True)
                 if item.counted and item.cap(sav):
                     sav.set(item.stock, item.cap(sav))
                 edit.say("%s: given%s" % (item.label, "" if not item.counted else " (%s)" % item.describe(sav)))
+                edit.record(give=item.ident, value=sav.get(item.stock) if item.counted else None)
 
 
 # ------------------------------------------------------------------------------------------------------ start places
@@ -1015,7 +1047,7 @@ def resolve_start(game, spec, age):
     p = table[banc][name]
     rot = p["Rot"]
     yaw = rot[1] if abs(rot[0]) < 1.6 else math.pi - rot[1]
-    return banc, tuple(p["Trans"]), yaw
+    return banc, tuple(p["Trans"]), yaw, name
 
 
 def bancparam(game, banc):
@@ -1026,7 +1058,7 @@ def bancparam(game, banc):
 def do_start(game, slot, edit, spec, age):
     cat = game.catalogue
     sav = slot.progress
-    banc, pos, yaw = resolve_start(game, spec, age)
+    banc, pos, yaw, place = resolve_start(game, spec, age)
     if banc not in game.placements.folder:
         raise Fail("%s has a start list but no placement files in this game folder: it cannot be loaded" % banc)
     param = bancparam(game, banc)
@@ -1067,6 +1099,7 @@ def do_start(game, slot, edit, spec, age):
         if cap.has(0x0CCCC6CD):    # (the picture's map, as "<folder>/<map>")
             cap.set(0x0CCCC6CD, "%s/%s" % (game.placements.folder[banc], banc))
     edit.say("start: %s Link in %s at %s" % (chosen, banc, ", ".join("%.1f" % v for v in pos)))
+    edit.record(start="%s/%s" % (banc, place or "(default)"), area=banc, position=[round(v, 3) for v in pos], age=chosen)
 
 
 # ---------------------------------------------------------------------------------------------------- writing it out
@@ -1091,13 +1124,16 @@ def commit(args, folder, game, files):
     """Write {path: bytes}: backup, atomic writes, read back; restore on any failure. files in the order to write."""
     before = {p: (read_bytes(p) if os.path.exists(p) else None) for p in files}
     if args.dry_run:
-        print("Dry run: nothing was changed")
+        if not args.json:
+            print("Dry run: nothing was changed")
         return None
     if not args.force:
         running = saves.running_games()
         if running:
-            raise Fail("close %s first: a running game writes its save again on exit and undoes the edit (--force to go on)"
-                       % " and ".join(running))
+            refusal = Fail("close %s first: a running game writes its save again on exit and undoes the edit (--force to go on)"
+                           % " and ".join(running))
+            refusal.extra = {"games": running}
+            raise refusal
         if saves.pending_commit(folder):
             raise Fail("NX2navi still has a save waiting in %s: start and quit it first (--force to go on)" % saves.pending_commit(folder))
     saves.refuse_links(folder)       # (the backup and the writes would follow a link into some other folder)
@@ -1118,7 +1154,7 @@ def commit(args, folder, game, files):
             if read_bytes(path) != data:
                 raise Fail("%s reads back different from what was written" % path)
             osf.SaveFile(data, game.data, path)     # (it still parses)
-    except BaseException:
+    except BaseException as failure:
         for path in written:
             try:
                 if before[path] is None:
@@ -1129,9 +1165,12 @@ def commit(args, folder, game, files):
                     osf.write_atomic(path, before[path])
             except OSError:
                 pass
-        print("The edit failed; the files were put back (the backup is %s)" % where, file=sys.stderr)
+        failure.extra = dict(getattr(failure, "extra", {}), backup=where)
+        if not args.json:
+            print("The edit failed; the files were put back (the backup is %s)" % where, file=sys.stderr)
         raise
-    print("Backup of the save: %s" % where)
+    if not args.json:
+        print("Backup of the save: %s" % where)
     return where
 
 
@@ -1181,7 +1220,8 @@ def cmd_report(args, game, folder):
                 raise
             reports.append({"slot": "slot_%02d" % n, "unreadable": str(e)})     # (one damaged slot does not hide the others)
     if args.json:
-        print(json.dumps({"save": folder, "game_revision": game.data.revision, "slots": reports}, indent=2))
+        print(json.dumps({"schema": SCHEMA, "command": "report", "ok": True, "save": folder, "game_revision": game.data.revision,
+                          "slots": reports}, indent=2))
     else:
         print("Save: %s" % folder)
         print("\n\n".join(render(r, args.missing) for r in reports))
@@ -1212,9 +1252,19 @@ def cmd_start(args, game, folder):
     return finish(args, game, folder, slot, edit, before)
 
 
+def relative(folder, paths):
+    return [os.path.relpath(p, folder).replace(os.sep, "/") for p in paths]
+
+
+def show(args, doc):
+    """The command's JSON object, one to a command."""
+    print(json.dumps(dict({"schema": SCHEMA, "command": args.command, "ok": True}, **doc), indent=2))
+
+
 def finish(args, game, folder, slot, edit, before):
-    for line in edit.said:
-        print(line)
+    if not args.json:
+        for line in edit.said:
+            print(line)
     sync_caption(game.catalogue, slot)
     files = collections.OrderedDict()
     now = slot.progress.to_bytes()
@@ -1222,14 +1272,22 @@ def finish(args, game, folder, slot, edit, before):
         files[os.path.join(slot.dir, "progress.sav")] = now
     if slot.caption is not None and slot.caption.to_bytes() != read_bytes(os.path.join(slot.dir, "caption.sav")):
         files[os.path.join(slot.dir, "caption.sav")] = slot.caption.to_bytes()
+    doc = {"slot": slot.name, "dry_run": bool(args.dry_run), "changed": bool(files), "said": edit.said, "changes": edit.changes,
+           "files": relative(folder, files), "backup": None, "read_back": None}
     if not files:
-        print("Nothing to change: the slot already is that way")
+        if not args.json:
+            print("Nothing to change: the slot already is that way")
+        else:
+            show(args, doc)
         return 0
-    commit(args, folder, game, files)
+    doc["backup"] = commit(args, folder, game, files)
     if not args.dry_run:
-        check = Slot(folder, slot.number, game)
-        after = evaluate(game, game.catalogue, check)
-        print("Read back: %s" % ("100%" if after["complete"] else "%d missing" % after["missing_total"]))
+        after = evaluate(game, game.catalogue, Slot(folder, slot.number, game))
+        doc["read_back"] = {"complete": after["complete"], "missing_total": after["missing_total"]}
+        if not args.json:
+            print("Read back: %s" % ("100%" if after["complete"] else "%d missing" % after["missing_total"]))
+    if args.json:
+        show(args, doc)
     return 0
 
 
@@ -1246,8 +1304,14 @@ def cmd_copy(args, game, folder):
         p = os.path.join(source.dir, name)
         if os.path.isfile(p):
             files[os.path.join(target, name)] = read_bytes(p)
-    print("copy slot_%02d -> slot_%02d (%s)" % (src, dst, ", ".join(os.path.basename(p) for p in files)))
-    commit(args, folder, game, files)
+    said = "copy slot_%02d -> slot_%02d (%s)" % (src, dst, ", ".join(os.path.basename(p) for p in files))
+    if not args.json:
+        print(said)
+    where = commit(args, folder, game, files)
+    if args.json:
+        show(args, {"slot": "slot_%02d" % dst, "from": "slot_%02d" % src, "to": "slot_%02d" % dst, "dry_run": bool(args.dry_run),
+                    "changed": True, "said": [said], "changes": [{"copy": "slot_%02d" % src, "to": "slot_%02d" % dst}],
+                    "files": relative(folder, files), "backup": where, "read_back": None})
     return 0
 
 
@@ -1266,7 +1330,16 @@ def cmd_targets(args, game):
 
 
 def cmd_items(args, game):
-    for c in game.catalogue.cats.values():
+    cat = game.catalogue
+    if args.json:
+        items = [{"id": e.ident, "label": e.label, "category": c.id, "counted": e.counted}
+                 for c in cat.cats.values() for e in c.entries if isinstance(e, Item)]
+        hearts = cat.cats["hearts"].entries[0].of if "hearts" in cat.cats else None
+        show(args, {"items": items, "gives": [g for g, c in (("hearts", "hearts"), ("rupees", "rupees")) if c in cat.cats],
+                    "small_keys": [{"dungeon": e.area, "of": e.of} for e in cat.cats.get("small-keys", Category("small-keys")).entries],
+                    "hearts": None if hearts is None else {"min": 1, "max": hearts}})
+        return 0
+    for c in cat.cats.values():
         if isinstance(c.entries[0], Item):
             print("%s:" % c.title)
             for e in c.entries:
@@ -1276,11 +1349,19 @@ def cmd_items(args, game):
 
 
 def cmd_places(args, game):
+    rows = []
     for banc, names in starts(game).items():
         if args.filter and args.filter.lower() not in banc.lower():
             continue
+        if args.json:
+            for n in sorted(names):
+                rows.append({"area": banc, "name": n or "(default)", "default": not n, "spec": "%s/%s" % (banc, n or "(default)"),
+                             "age": age_of(banc), "loadable": banc in game.placements.folder})
+            continue
         loadable = "" if banc in game.placements.folder else "   (cannot be loaded: no placement files)"
         print("%s: %s%s" % (banc, " ".join(sorted(n or "(default)" for n in names)), loadable))
+    if args.json:
+        show(args, {"places": rows})
     return 0
 
 
@@ -1300,11 +1381,12 @@ def build_parser():
     common.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS,
                         help="say what would change and write nothing")
     common.add_argument("--force", action="store_true", default=argparse.SUPPRESS, help="edit even if a game seems to be running")
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                        help="print one JSON object (a schema version, what changed, the backup, or the reason a command refused)")
     p = argparse.ArgumentParser(prog="longshot_save_editor.py", description=__doc__.split("\n\n")[0], parents=[common])
     sub = p.add_subparsers(dest="command", required=True)
     r = sub.add_parser("report", help="what each slot has and is missing", parents=[common])
     r.add_argument("slot", nargs="?")
-    r.add_argument("--json", action="store_true")
     r.add_argument("--missing", action="store_true", help="only the categories that are not complete")
     for name, help_ in (("set", "make targets done, owned or found"), ("clear", "take targets away")):
         s = sub.add_parser(name, help=help_, parents=[common])
@@ -1335,7 +1417,7 @@ def main(argv=None):
             stream.reconfigure(errors="replace")
     # (the options common to every command have no default of their own, so that one given before the command's name survives)
     defaults = argparse.Namespace(game=None, language=None, longshot=None, save=None, profile=None, backup_dir=None,
-                                  dry_run=False, force=False)
+                                  dry_run=False, force=False, json=False)
     args = build_parser().parse_args(sys.argv[1:] if argv is None else list(argv), defaults)
     try:
         game = need_game(args)
@@ -1348,8 +1430,22 @@ def main(argv=None):
             return cmd_edit(args, game, folder, args.command == "set")
         return {"give": cmd_give, "start": cmd_start, "copy": cmd_copy}[args.command](args, game, folder)
     except (Fail, saves.Fail) as e:
+        return refuse(args, e)
+    except OSError as e:
+        if not args.json:
+            raise
+        return refuse(args, e, "io_error")
+
+
+def refuse(args, e, code=None):
+    """A command that did not do what it was asked: the reason on stderr, or as the --json object on stdout."""
+    if not args.json:
         print("error: %s" % e, file=sys.stderr)
         return 1
+    error = {"code": code or error_code(str(e)), "message": str(e)}
+    error.update(getattr(e, "extra", {}))
+    print(json.dumps({"schema": SCHEMA, "command": args.command, "ok": False, "error": error}, indent=2))
+    return 1
 
 
 if __name__ == "__main__":

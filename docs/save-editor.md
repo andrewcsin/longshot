@@ -133,3 +133,25 @@ command and its refusals, the backup, a running game, another version, a failed 
 against a real finished save: it says the same things the game's own data says about it (not published: it is a player's save).
 One edited save was loaded in the game (see the pull request). **Not tested:** Windows, and a game version other than the one
 the tool was written against.
+
+## For programs: `--json`
+
+Every command takes `--json` and then prints **one JSON object** on stdout and nothing on stderr; the text output without it is
+unchanged. Every object has `"schema"` (now `1`: raised only when a key is removed or changes meaning, never for a key added),
+`"command"` and `"ok"`.
+
+| Command | Keys besides those three |
+|---|---|
+| `report` | `save`, `game_revision`, `slots` (as before: per slot `categories` with `have`, `of`, `areas`, `missing` ...; a slot that cannot be read is `{"slot", "unreadable": reason}`) |
+| `set`, `clear`, `give`, `start` | `slot`, `dry_run`, `changed` (would change, with `dry_run`), `said` (the text lines), `changes` (data: `{"target", "entries", "changed"}` or `{"target", "before", "after"}` for a flag; `{"give", "value"}`; `{"start", "area", "position", "age"}`), `files` (what was or would be written, relative to the save folder), `backup` (the folder, or `null` when nothing was written), `read_back` (`{"complete", "missing_total"}`, or `null`) |
+| `copy` | the same, with `from` and `to` |
+| `items` | `items` (`id`, `label`, `category`, `counted`), `gives` (`hearts`, `rupees`), `small_keys` (`dungeon`, `of`: give `<dungeon>-keys=N`), `hearts` (`min`, `max`) |
+| `places` | `places` (`area`, `name`, `default`, `spec` for `start`, `age`, `loadable`) |
+
+A command that refuses exits 1 and prints `{"schema", "command", "ok": false, "error": {"code", "message"}}` (`error.games` for
+`running`, `error.backup` for `write_failed`, whose files were put back). The code is for a program to switch on, the message is
+for a person: `running`, `nx2navi_pending`, `link`, `backup_inside_save`, `write_failed`, `io_error`, `no_game`, `no_zstd`,
+`no_language`, `no_save`, `pick_profile`, `other_version`, `bad_slot`, `no_slot`, `would_overwrite`, `same_slot`,
+`unknown_target`, `unknown_item`, `needs_bag`, `unknown_flag`, `needs_value`, `out_of_range`, `wrong_age`, `not_loadable`,
+`unknown_place`, `damaged`, `bad_value`, `unsupported_save`, and `error` for anything else. A usage mistake (a missing
+argument) is still argparse's own text.

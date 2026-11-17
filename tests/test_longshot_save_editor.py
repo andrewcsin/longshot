@@ -959,5 +959,156 @@ class Listings(Case):
         self.assertIn("NoFiles: (default)   (cannot be loaded: no placement files)", out)
 
 
+class JsonOutput(Case):
+    """--json: one JSON object on stdout for every command, a schema version in each, a reason code for every refusal; the text
+    output is the same as without it (the other checks)."""
+
+    def setUp(self):
+        super().setUp()
+        make_save_folder(self.save, self.game, slots=(0, 1), keys=[SKULL["a1"]],
+                         values={"IsGet.Item_BombBag_Small": True, "IsGet.Item_Wallet_Small": True,
+                                 "Sequence_CurrentBanc": "TestArea_Child"})
+        make_save_folder(self.save, self.game, slots=(2,))      # (no bomb bag, no wallet in this one)
+
+    def run_json(self, *args, code=None):
+        rc, out, err = self.run_main(*args, "--json")
+        self.assertEqual(err, "", args)       # (nothing on stderr: the reason is in the object)
+        doc = json.loads(out)
+        self.assertEqual(doc["schema"], editor.SCHEMA, args)
+        if code is not None:
+            self.assertEqual(rc, code, args)
+        return rc, doc
+
+    def refused(self, code, *args):
+        rc, doc = self.run_json(*args, code=1)
+        self.assertFalse(doc["ok"], args)
+        self.assertEqual(doc["error"]["code"], code, (args, doc["error"]))
+        self.assertTrue(doc["error"]["message"], args)
+        return doc
+
+    def test_report_has_a_schema_version(self):
+        rc, doc = self.run_json("report", code=0)
+        self.assertEqual(doc["schema"], 1)
+        self.assertEqual([s["slot"] for s in doc["slots"]], ["slot_00", "slot_01", "slot_02"])
+
+    def test_set_says_what_changed_and_where_the_backup_is(self):
+        rc, doc = self.run_json("set", "0", "skulltulas/TestArea", "flag:IsGameClear", code=0)
+        self.assertTrue(doc["ok"] and doc["changed"] and not doc["dry_run"])
+        self.assertEqual((doc["command"], doc["slot"]), ("set", "slot_00"))
+        self.assertEqual(doc["changes"][0], {"target": "skulltulas/TestArea", "entries": 2, "changed": 1})
+        self.assertEqual(doc["changes"][1], {"target": "flag:IsGameClear", "before": False, "after": True})
+        self.assertEqual(doc["said"][0], "set skulltulas/TestArea: 1 of 2 changed")
+        self.assertEqual(doc["files"][0], "slot_00/progress.sav")      # (the made-up caption is not in step with its slot: it is written too)
+        self.assertTrue(os.path.isdir(doc["backup"]) and doc["backup"].startswith(str(self.backups)))
+        self.assertEqual(doc["read_back"]["complete"], False)
+        self.assertIsInstance(doc["read_back"]["missing_total"], int)
+        self.assertTrue(self.slot().get(h("IsGameClear")))
+
+    def test_nothing_to_change_and_dry_run(self):
+        self.run_main("set", "0", "skulltulas")
+        n = len(list(self.backups.iterdir()))
+        rc, doc = self.run_json("set", "0", "skulltulas", code=0)
+        self.assertTrue(doc["ok"] and not doc["changed"] and doc["backup"] is None and doc["files"] == [])
+        self.assertEqual(len(list(self.backups.iterdir())), n)
+        before = (self.save / "slot_01" / "progress.sav").read_bytes()
+        rc, doc = self.run_json("clear", "1", "skulltulas", "--dry-run", code=0)
+        self.assertTrue(doc["ok"] and doc["changed"] and doc["dry_run"] and doc["backup"] is None)
+        self.assertEqual(doc["files"][0], "slot_01/progress.sav")      # (what would be written)
+        self.assertEqual((self.save / "slot_01" / "progress.sav").read_bytes(), before)
+
+    def test_give_start_and_copy(self):
+        rc, doc = self.run_json("give", "0", "hearts=4", "rupees=120", "bombs=20", code=0)
+        self.assertEqual([c.get("give") for c in doc["changes"]], ["hearts", "rupees", "Item_Bomb"])
+        self.assertEqual([c["value"] for c in doc["changes"]], [4, 120, 20])
+        self.assertEqual(doc["files"], ["slot_00/progress.sav", "slot_00/caption.sav"])
+        rc, doc = self.run_json("start", "0", "TestArea/Gate", "--age", "child", code=0)
+        self.assertEqual(doc["changes"][0]["start"], "TestArea_Child/Gate")
+        self.assertEqual((doc["changes"][0]["age"], doc["changes"][0]["position"]), ("child", [40.0, 5.0, 40.0]))
+        rc, doc = self.run_json("copy", "0", "4", code=0)
+        self.assertEqual((doc["command"], doc["from"], doc["to"], doc["changed"]), ("copy", "slot_00", "slot_04", True))
+        self.assertEqual(doc["files"], ["slot_04/caption.sav", "slot_04/progress.sav"])
+        self.assertTrue(os.path.isdir(doc["backup"]))
+
+    def test_every_refusal_has_a_reason_code(self):
+        before = {p: p.read_bytes() for p in self.save.rglob("*.sav")}
+        self.running.return_value = ["Longshot"]
+        doc = self.refused("running", "set", "0", "all")
+        self.assertEqual(doc["error"]["games"], ["Longshot"])
+        self.running.return_value = []
+        self.refused("unknown_target", "set", "0", "skulltulas", "no-such-thing")
+        self.refused("unknown_item", "give", "0", "no-such-item")
+        self.refused("out_of_range", "give", "0", "hearts=6")
+        self.refused("out_of_range", "give", "0", "rupees=201")
+        self.refused("out_of_range", "give", "1", "bombs=21")
+        self.refused("needs_bag", "give", "2", "bombs=1")
+        self.refused("unknown_flag", "set", "0", "flag:No_Such_Flag")
+        self.refused("needs_value", "set", "0", "flag:PlayerStatus.CurrentRupee")
+        self.refused("unknown_place", "start", "0", "Nowhere/")
+        self.refused("wrong_age", "start", "0", "TestArea_Adult/", "--age", "child")
+        self.refused("not_loadable", "start", "0", "NoFiles/")
+        self.refused("would_overwrite", "copy", "0", "1")
+        self.refused("same_slot", "copy", "0", "0")
+        self.refused("no_slot", "set", "9", "all")
+        self.refused("bad_slot", "set", "first", "all")
+        self.assertEqual({p: p.read_bytes() for p in self.save.rglob("*.sav")}, before)
+        (self.save / "slot_01" / "progress.sav").write_bytes(make_sav(self.game, revision=REVISION + 1))
+        self.refused("other_version", "set", "1", "all")
+        (self.save / "slot_01" / "progress.sav").write_bytes(b"not a save " * 20)
+        self.refused("damaged", "set", "1", "all")
+        self.refused("damaged", "report", "1")
+        rc, out, err = self.run_main("--backup-dir", str(self.save / "slot_00"), "set", "0", "all", "--json")
+        self.assertEqual(json.loads(out)["error"]["code"], "backup_inside_save")
+        rc, out, err = self.run_main("report", "--save", str(self.tmp / "nothing-here"), "--json")
+        self.assertEqual(json.loads(out)["error"]["code"], "no_save")
+
+    def test_a_missing_game_and_a_failed_write_have_codes_too(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"LONGSHOT_GAME": ""}), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = editor.main(["--save", str(self.save), "report", "--json"])
+        self.assertEqual((code, json.loads(out.getvalue())["error"]["code"], err.getvalue()), (1, "no_game", ""))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = editor.main(["--game", str(self.tmp), "report", "--json"])
+        self.assertEqual(json.loads(out.getvalue())["error"]["code"], "no_game")
+        before = {p: p.read_bytes() for p in self.save.rglob("*.sav")}
+        real = osf.write_atomic
+        calls = []
+
+        def lies(path, data):
+            real(path, data[:-1] + bytes([data[-1] ^ 1]) if not calls else data)
+            calls.append(path)
+
+        with mock.patch.object(osf, "write_atomic", lies):
+            doc = self.refused("write_failed", "set", "0", "skulltulas")
+        self.assertTrue(os.path.isdir(doc["error"]["backup"]))
+        self.assertEqual({p: p.read_bytes() for p in self.save.rglob("*.sav")}, before)
+
+    def test_items_and_places_as_json(self):
+        rc, doc = self.run_json("items", code=0)
+        bomb = next(i for i in doc["items"] if i["id"] == "Item_Bomb")
+        self.assertEqual((bomb["label"], bomb["category"], bomb["counted"]), ("Item Bomb", "items", True))
+        hook = next(i for i in doc["items"] if i["id"] == "Item_Hookshot")
+        self.assertEqual((hook["label"], hook["counted"]), ("Hookshot", False))
+        self.assertEqual(doc["gives"], ["hearts", "rupees"])
+        self.assertEqual(doc["small_keys"], [{"dungeon": "TestTemple", "of": 3}])
+        self.assertEqual(doc["hearts"], {"min": 1, "max": 5})
+        rc, doc = self.run_json("places", code=0)
+        gate = next(p for p in doc["places"] if p["spec"] == "TestArea_Child/Gate")
+        self.assertEqual(gate, {"area": "TestArea_Child", "name": "Gate", "default": False, "spec": "TestArea_Child/Gate",
+                                "age": "child", "loadable": True})
+        default = next(p for p in doc["places"] if p["area"] == "NoFiles")
+        self.assertEqual((default["name"], default["default"], default["loadable"], default["age"]), ("(default)", True, False, None))
+        rc, doc = self.run_json("places", "Temple", code=0)
+        self.assertEqual([p["area"] for p in doc["places"]], ["TestTemple"])
+
+    def test_without_json_the_text_output_is_what_it_was(self):
+        code, out, err = self.run_main("set", "0", "skulltulas")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines()[0], "set skulltulas: 2 of 3 changed")
+        self.assertTrue(out.splitlines()[1].startswith("Backup of the save: "))
+        self.assertTrue(out.splitlines()[2].startswith("Read back: "))
+
+
+
 if __name__ == "__main__":
     unittest.main()

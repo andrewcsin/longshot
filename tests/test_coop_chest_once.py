@@ -15,9 +15,9 @@ import subprocess
 import sys
 import tempfile
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
-
+RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_SKIP = {"windows": "the broken copies are source roots of links and the engine's own checks run on Windows in tests/test_coop_sync.py"}
 # name: (the text of host/coop_state.c, what it becomes, what the mutation breaks)
 MUTATIONS = {
     "chest-not-signed": ("    put32(&at, r->chest);\n    return (size_t)(at - m);", "    return (size_t)(at - m);",

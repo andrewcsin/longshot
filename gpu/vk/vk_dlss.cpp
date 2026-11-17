@@ -31,6 +31,7 @@
 #include <thread>
 #ifndef _WIN32
 #include <fcntl.h>   // (wide: a folder's descriptor for NGX)
+#include <dlfcn.h>   // (optional Linux DLSS-G companion's NGX-only device callback)
 #endif
 
 #include "dlss_checks.h"
@@ -244,9 +245,18 @@ bool ngx_init() {
     info.LoggingInfo.MinimumLoggingLevel = verbose ? NVSDK_NGX_LOGGING_LEVEL_ON : NVSDK_NGX_LOGGING_LEVEL_OFF;
     // (NGX also writes its own log files into the data folder; with RX_VK_DLSS_LOG=1 its lines go to ours instead)
     info.LoggingInfo.DisableOtherLoggingSinks = verbose;
+    PFN_vkGetDeviceProcAddr ngx_device_proc = vkGetDeviceProcAddr;
+#ifndef _WIN32
+    if (const char* unlock = std::getenv("LONGSHOT_DLSSG_UNLOCK"); unlock && !std::strcmp(unlock, "1")) {
+        auto companion_proc = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+            dlsym(RTLD_DEFAULT, "hookshot_dlssg_vkGetDeviceProcAddr"));
+        if (companion_proc) ngx_device_proc = companion_proc;
+        else logf("vk: DLSS Frame Gen: Linux companion callback was not loaded");
+    }
+#endif
     NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_Init_with_ProjectID(kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM,
                                                               "1.0", wdata.c_str(), dev.instance, dev.physical, dev.device,
-                                                              instance_proc(), vkGetDeviceProcAddr, &info);
+                                                              instance_proc(), ngx_device_proc, &info);
     if (NVSDK_NGX_FAILED(r)) {
         logf("vk: NVIDIA DLSS: NGX did not start (%#x): not an NVIDIA GPU, or its driver has no NGX", (unsigned)r);
         g_why = DLSS_NEEDS_RTX;

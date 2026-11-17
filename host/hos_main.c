@@ -2599,6 +2599,42 @@ static void driver_env_choose(void) {
     }
     fprintf(stderr, "%s\n", driver_env_said);
 }
+/* The build marker is beside image.bin. Relaunch before SDL or NGX starts so the companion's
+   dlopen interposer is present from process startup, even when bin/hookshot is run directly. */
+static void linux_mfg_autoload(char **argv) {
+    char path[MAX_PATH + 96];
+    DWORD n = hos_game_path_a(path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return;
+    char *slash = strrchr(path, '/');
+    if (!slash) return;
+    strcpy(slash + 1, ".longshot_linux_dlssg_mfg");
+    if (access(path, F_OK) != 0) return;
+    strcpy(slash + 1, "liblongshot_dlssg_unlocker.so");
+    if (access(path, R_OK) != 0) {
+        fprintf(stderr, "DLSS MFG: build marker exists but companion is missing: %s\n", path);
+        return;
+    }
+    if (getenv("LONGSHOT_DLSSG_AUTOLOADED")) {
+        setenv("LONGSHOT_DLSSG_UNLOCK", "1", 1);
+        setenv("LONGSHOT_DLSSG_MFG_PROBE", "1", 1);
+        return;
+    }
+    const char *old = getenv("LD_PRELOAD");
+    size_t length = strlen(path) + (old && *old ? strlen(old) + 2 : 1);
+    char *preload = malloc(length);
+    if (!preload) return;
+    snprintf(preload, length, "%s%s%s", path, old && *old ? ":" : "", old && *old ? old : "");
+    setenv("LD_PRELOAD", preload, 1);
+    setenv("LONGSHOT_DLSSG_UNLOCK", "1", 1);
+    setenv("LONGSHOT_DLSSG_MFG_PROBE", "1", 1);
+    setenv("LONGSHOT_DLSSG_AUTOLOADED", "1", 1);
+    execv("/proc/self/exe", argv);
+    fprintf(stderr, "DLSS MFG: could not reload game with companion: %s\n", strerror(errno));
+    unsetenv("LONGSHOT_DLSSG_UNLOCK");
+    unsetenv("LONGSHOT_DLSSG_MFG_PROBE");
+    free(preload);
+}
+
 int main(int argc, char **argv) {
     {   /* (longshot) the crash window's helper of this run (host/hos_crash_dialog.c): first, so it starts nothing of the game */
         int hos_crash_helper_main(int argc, char **argv);
@@ -2616,6 +2652,7 @@ int main(int argc, char **argv) {
         hos_relaunch_keep_env();
     }
     load_longshot_env();
+    linux_mfg_autoload(argv);
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
     hos_options_choose(argc, argv);   /* (before the Discord status reads it, below: host/options_path.c) */
     driver_cache_room();

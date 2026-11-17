@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-17 | `Hookshot-v2.3.2-387-ga2ae4794` AppImage, code on `linux/dlssg-mfg` | Arch Linux, desktop unknown | NVIDIA GeForce RTX 3090, 620.70.06 | AMD Ryzen 7 7800X3D, RAM unknown | 3440x1440, NVIDIA DLSS, DLSS FG 2x, dev counter | Forest scene, two screenshots after building the game through the AppImage Builder UI | Run vector-01: tester reports the build and game worked; the captures show DLSS FG at 108 fps from base 54 and 120 fps from base 60. These are two live readings, not a controlled performance comparison. |

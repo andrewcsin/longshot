@@ -2692,6 +2692,42 @@ def ngx_built():
     return bool(sdk) and os.path.isfile(ngx_script().library(sdk, ngx_platform()))
 
 
+MFG_MARK = ".longshot_linux_dlssg_mfg"
+MFG_COMPANION = "liblongshot_dlssg_unlocker.so"
+
+
+def mfg_wanted(a, out):
+    if getattr(a, "no_experimental_linux_dlssg_mfg", False):
+        return False
+    return bool(getattr(a, "experimental_linux_dlssg_mfg", False) or
+                (a.update and os.path.isfile(os.path.join(out, MFG_MARK))))
+
+
+def build_mfg_companion(out, work):
+    """Compile the audited Linux companion with the Builder's compiler and Vulkan headers."""
+    import build as native_build
+    headers = native_build.vulkan_headers(work)[0]
+    if not headers:
+        fail("Experimental Linux DLSS MFG needs Vulkan headers (the same headers the renderer builds with).")
+    source = os.path.join(ROOT, "builder", "linux", "dlssg_unlocker.cpp")
+    if not os.path.isfile(source):
+        fail("Experimental Linux DLSS MFG source is missing from this Builder: %s" % source)
+    target = os.path.join(out, MFG_COMPANION)
+    staged = target + ".new"
+    cc = _toolchain.need(_toolchain.find("clang++"))
+    cmd = [cc, "-std=c++20", "-O2", "-fPIC", "-shared", "-I" + os.path.join(headers, "include"), source,
+           "-o", staged, "-ldl"] + _toolchain.native_link()
+    if os.environ.get("LONGSHOT_SYSROOT"):
+        cmd.insert(1, "--sysroot=" + os.environ["LONGSHOT_SYSROOT"])
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode:
+        with contextlib.suppress(OSError):
+            os.remove(staged)
+        fail("Experimental Linux DLSS MFG companion did not compile: %s" % (result.stderr or result.stdout))
+    os.replace(staged, target)
+    print("Experimental Linux DLSS MFG: %s" % target, flush=True)
+
+
 FSR_MARK = ".longshot_fsr"   # (in a game folder built with AMD FSR 4: --update builds it with FSR again)
 
 
@@ -2858,6 +2894,10 @@ def parse_args():
     # (NVIDIA DLSS, off unless asked: NVIDIA's SDK into LONGSHOT_NGX_SDK first, under NVIDIA's license. scripts/fetch.py dlss)
     p.add_argument("--fetch-ngx-sdk", action="store_true", help="download NVIDIA's DLSS SDK into LONGSHOT_NGX_SDK before the build")
     p.add_argument("--accept-nvidia-license", action="store_true", help="NVIDIA's DLSS SDK license, accepted (with --fetch-ngx-sdk)")
+    p.add_argument("--experimental-linux-dlssg-mfg", action="store_true",
+                   help="(Linux) build and auto-load the experimental RTX 30 DLSS Multi Frame Generation companion; implies --fetch-ngx-sdk")
+    p.add_argument("--no-experimental-linux-dlssg-mfg", action="store_true",
+                   help="with --update: remove the experimental Linux DLSS MFG companion")
     # (AMD FSR 4, off unless asked: nothing is downloaded. gpu/vk/vk_fsr4.cpp)
     p.add_argument("--fsr", action="store_true", help="build with AMD FSR 4 (AMD's DLLs are not included: see the readme)")
     p.add_argument("--no-fsr", action="store_true", help="with --update: build without AMD FSR 4 even if the folder had it")
@@ -3118,6 +3158,20 @@ def main(a=None):
         os.environ["LONGSHOT_FSR"] = "1"
     else:
         os.environ.pop("LONGSHOT_FSR", None)
+    mfg = mfg_wanted(a, out)
+    if mfg and not LINUX:
+        fail("Experimental DLSS MFG currently supports Linux builds only.")
+    if mfg:
+        # An update keeps the option without another CLI flag when its SDK is already cached.
+        sdk = ngx_folder()
+        ngx = ngx_script()
+        expected = ngx.PLATFORMS["linux"]["framegen"][1]
+        provider = ngx.runtime(sdk, "linux", "framegen")
+        if a.update and os.path.isfile(ngx.library(sdk, "linux")) and os.path.isfile(provider) and \
+                ngx.sha256(provider) == expected:
+            os.environ["LONGSHOT_NGX_SDK"] = sdk
+        else:
+            a.fetch_ngx_sdk = True
     if getattr(a, "fetch_ngx_sdk", False):
         fetch_ngx_sdk(a)   # (the Vulkan back end is compiled with NVIDIA DLSS)
     check_windows_sdk(work)
@@ -3597,6 +3651,13 @@ def main(a=None):
             except OSError:
                 pass
     place_ngx_runtime(out)
+    if mfg_wanted(a, out):
+        build_mfg_companion(out, work)
+        open(os.path.join(out, MFG_MARK), "w").close()
+    else:
+        for stale in (MFG_MARK, MFG_COMPANION):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(out, stale))
     # (hookshot) which of the mods' ExeFS patch files this game was built with (host/mods.c: the Mods tab says which wait for a build)
     patch_list = os.path.join(out, "exefs_patches.txt")
     if os.path.exists(os.path.join(work, "exefs_patches.txt")):

@@ -350,7 +350,7 @@ struct Remembered {
     // (ours, not #727's: what tells a copy the game has replaced from one that is out of sight, rt_kept_gone.h: the frame a sun cascade last drew its key, the distance the camera's pass last drew it at, its sphere)
     uint64_t cseen = 0;
     float seen_d = 0.0f, sc[3] = {}, sr = 0.0f;
-    bool sphere = false;
+    bool sphere = false, cascade_known = false;   // (cascade_known: a sun cascade has drawn this geometry's key)
     Note n;
 };
 
@@ -517,7 +517,7 @@ struct State {
     float remembered_eye[3]{};                             // (the camera's place the frame before: a jump is another place)
     uint64_t st_remembered = 0;
     uint32_t preloaded = 0;   // (ours, not #727's: remembered models marked as the preload set)
-    uint64_t st_gone = 0;   // (ours, not #727's: remembered copies let go as replaced by the game since the last line, and by program)
+    uint64_t st_gone = 0, st_gone_proof = 0, st_gone_spared = 0;   // (ours, not #727's: remembered copies let go as replaced by the game since the last line, and by program)
     std::unordered_map<uint64_t, uint32_t> gone_by_program;
     std::unordered_set<uint64_t> cloth_keys;   // (ours, not #727's: the programs the cloth capture takes: their kept copies (the static shadow map's, the remembered ones) are not placed)
     uint64_t st_bound[inst::bound::kReasons]{};   // (ours, not #727's: remembered slots let go by the store's bounds since the last status line, by reason)
@@ -4364,7 +4364,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         // (the camera's draw is remembered also when a cascade's placed it at this place first: the cascades draw before it)
         if (remember && at < own && n.cascade && !n.late && !n.skinned && !n.terrain && S.cam.valid) {   // (ours, not #727's: a sun cascade drew this key: the copy is still in the game; and how far the cascades draw)
             if (!S.remembered.empty())
-                if (const auto f = S.remembered.find(h); f != S.remembered.end()) f->second.cseen = frame;
+                if (const auto f = S.remembered.find(h); f != S.remembered.end()) f->second.cseen = frame, f->second.cascade_known = true;
             float d2 = 0;
             for (int i = 0; i < 3; i++) d2 += (n.m[i * 4 + 3] - S.cam.eye[i]) * (n.m[i * 4 + 3] - S.cam.eye[i]);
             casc_dists.push_back(std::sqrt(d2));
@@ -4477,9 +4477,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (gone_on && r.sphere && r.seen != frame && r.frames >= 8) {   // (ours, not #727's: a copy the game has replaced: wholly in view, nearer than it was last drawn, drawn by no pass for a few frames)
                 kept_gone::Copy kc;
                 std::memcpy(kc.center, r.sc, sizeof kc.center);
-                kc.radius = r.sr, kc.seen = r.seen, kc.cascade_seen = r.cseen, kc.seen_distance = r.seen_d;
-                if (kept_gone::superseded(kgv, kc)) {
-                    S.st_gone++, S.gone_by_program[r.n.program]++;
+                kc.radius = r.sr, kc.seen = r.seen, kc.cascade_seen = r.cseen, kc.seen_distance = r.seen_d, kc.cascade_known = r.cascade_known;
+                const bool proof = kept_gone::proven_by_cascades(kgv, kc);
+                if (kept_gone::superseded(kgv, kc) && !proof && S.static_keys.count(it->first)) {   // (no cascade proof, and the static shadow map holds a caster at this place: its shadow is its own, left alone)
+                    S.st_gone_spared++;
+                } else if (kept_gone::superseded(kgv, kc)) {
+                    S.st_gone++, S.st_gone_proof += proof, S.gone_by_program[r.n.program]++;
                     if (persist && r.inst && r.inst != kDormant) T.release(r.inst - 1);
                     rem_erase();
                     continue;
@@ -5579,7 +5582,7 @@ void scene_present() {
     if (S.presents % 600 == 0 && inst::active())
         casters::report_kept(S.presents, inst::stable(), [](uint32_t row) { return inst::store().kind(row) != inst::kFree; }, S.preloaded, inst_limits().max_preload);   // (ours, not #727's: real and drawn now, real and kept, shadow-only)
     cloth::end_frame(S.presents);   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, every 600 presents)
-    if (S.presents % 600 == 0 && S.st_gone) {   // (ours, not #727's: the remembered copies the game has replaced, let go: by program, the top few)
+    if (S.presents % 600 == 0 && (S.st_gone || S.st_gone_spared)) {   // (ours, not #727's: the remembered copies the game has replaced, let go: by program, the top few)
         std::vector<std::pair<uint32_t, uint64_t>> top;
         for (const auto& kv : S.gone_by_program) top.push_back({kv.second, kv.first});
         std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -5589,9 +5592,10 @@ void scene_present() {
             std::snprintf(one, sizeof one, "%s%016llx x%u", list.empty() ? "" : ", ", (unsigned long long)top[i].second, top[i].first);
             list += one;
         }
-        logf("vk: rt scene: %llu remembered copies let go as replaced by the game (wholly in the camera's view, nearer than they were last drawn, drawn by no pass for %d frames or more; keptgone=0 keeps them) since the last line; by program: %s",
-             (unsigned long long)S.st_gone, 20, list.c_str());
-        S.st_gone = 0, S.gone_by_program.clear();
+        logf("vk: rt scene: %llu remembered copies let go as replaced by the game since the last line (%llu proven by the sun cascades, which draw their geometry and have not drawn the copy for %d frames or more, in view or not; the rest wholly in the "
+             "camera's view, nearer than they were last drawn, for a geometry no cascade draws); %llu spared because the static shadow map holds a caster at their place; keptgone=0 keeps them all; by program: %s",
+             (unsigned long long)S.st_gone, (unsigned long long)S.st_gone_proof, 20, (unsigned long long)S.st_gone_spared, list.c_str());
+        S.st_gone = S.st_gone_proof = S.st_gone_spared = 0, S.gone_by_program.clear();
     }
     cloth::fix_report(S.presents);  // (ours, not #727's: the swaying cloth's capture, every 600 presents)
     casters::end(S.presents);   // (ours, not #727's: the census's frame ends; its line every 600 presents)   // (ours, not #727's)

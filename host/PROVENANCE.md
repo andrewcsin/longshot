@@ -33,5 +33,14 @@ mkw-recomp's changes:
   Valiantsin Dzerakh; its notice is in `restbl.h`), and `nx2/exefs_patches.py` after its `tools/exefs_patches.py`.
   `zs.c` reads the game's zstd files with third_party/zstd's decoder.
 
+Later additions taken from other projects:
+- `hos_math.c`, `hos_math_kernels.c`, `hos_math_kernels.h`: the maths units of Hookshot's native engine (Hookshot commit
+  `60a53da7`, "A fork's native engine", committed by NotRexed; the engine comes from HeyListen, a GPL-3.0-or-later fork
+  of Hookshot): its `host/hl_math.c`, `native/include/hl/math/Exact.h`, `Bounds.h`, `BodyBox.h`,
+  `native/src/math/Bounds.cpp`, `BodyBox.cpp`, `native/src/c/hl_math.cpp` and `native/include/hl/bridge/MathBridge.h`,
+  ported from C++20 to C operation for operation. Changed: Longshot's gates (`nx2/oot_patches.py`), page marks on every
+  native write, the switches read at the first call, the subIntegrateLastStep check left out (each file's header says
+  so). GPL-3.0-or-later, as Hookshot and Longshot.
+
 Licensing follows a64-kit: GPL, through suyu's translator in the lifted code (see
 `third_party/a64-kit/NOTICE.TOTKPort.md`).

@@ -10088,7 +10088,14 @@ void precompile_at_create(void (*progress)(size_t done, size_t total)) {
             compute_compiles_log();   // (the compiles running long by name: on a first start the mesh fallback's are compiled, not
                                       // found, minutes of it on an integrated GPU, #1398)
         },
-        [] { return prepare_stopped(); }, [] { Sleep(100); });
+        [] { return prepare_stopped(); }, [] { Sleep(100); },
+        // (a --prepare-shaders run reaches here when a marker says its notes are built: as precompile_run, a compute compile at
+        // work (a CPU busy) is left to the preparation's watchdog, vk_main.cpp, since one left behind here dies with the run's
+        // end. A game start goes on after stall_s whatever the driver does, and so does a compile with no CPU at work)
+        [] {
+            static const bool prepare_only_run = env_on("LONGSHOT_PREPARE_ONLY");
+            return prepare_only_run && prepare_compiling() && prepare_compiler_busy();
+        });
     const bool gone_on = end != bounded_wait::End::kDone;
     if (gone_on) {
         pass->gone.store(true);

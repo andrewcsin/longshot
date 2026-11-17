@@ -291,7 +291,7 @@ constexpr size_t kUnrollWords = 120000;              // (a layer unrolled to mor
 constexpr uint64_t kBuildHeadroom = 8ull << 30;     // (memory to spare before a build starts)
 
 bool on() {
-    static const bool v = env_switch("RX_VK_FSR4_TUNE") != 0 && dev.policy.fsr4_tune;   // (device_policy.h: AMD's GPUs)
+    static const bool v = dev.policy.fsr4_tune;   // (device_policy.h: AMD's GPUs, unless the switch says off)
     return v;
 }
 /// What the system can still commit: Windows' commit charge left (RAM and page file), Linux's available memory and free swap.

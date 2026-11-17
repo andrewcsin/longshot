@@ -606,8 +606,7 @@ VkPipeline astc_pipe = VK_NULL_HANDLE;
 /// system memory an integrated GPU draws from anyway. Ryzen 9000's was not tried
 bool astc_on_cpu() {
     static const bool on = [] {
-        bool v = dev.policy.astc_on_cpu;   // (device_policy.h: the rule above, by this PC)
-        if (const char* e = getenv("RX_VK_ASTC_CPU")) v = !env_value_off(e);
+        const bool v = dev.policy.astc_on_cpu;   // (device_policy.h: the rule above by this PC, then the switch)
         if (v) logf("vk: ASTC decoded on the CPU (RX_VK_ASTC_CPU=0: by the GPU; on by default for the graphics in AMD's Ryzen 7000 and 9000 desktop CPUs on Windows)");
         return v;
     }();
@@ -4586,13 +4585,13 @@ void texture_frame(uint64_t completed) {
     reuse_retire_frame();
     {   // (staging arenas the GPU is done with, beyond 256 MB of them, and any over 64 MB: freed. A scene change stages
         // hundreds of MB to over a GB (the course maps, the terrain's ASTC arrays), and that host memory was kept)
-        // (longshot: 64 on a card of 6 GB or less. On one with resizable BAR the arenas are VRAM: VMA puts a host-visible buffer the GPU
+        // (longshot: 128 where the driver allows 6.5 GB or less, device_policy.h staging_keep. On one with resizable BAR the arenas are VRAM: VMA puts a host-visible buffer the GPU
         // reads (STORAGE: the ASTC decoder) in DEVICE_LOCAL | HOST_VISIBLE. The RTX 4050 Laptop held 4 idle ones, 256 MB of 5.7 GB, through
         // all of Kokiri gameplay, which stages ~nothing. A scene change makes the ones it needs again. RX_VK_STAGING_KEEP_MB=256: as before)
         static const uint64_t keep = []() -> uint64_t {
-            if (const char* e = getenv("RX_VK_STAGING_KEEP_MB")) return (uint64_t)atoi(e) << 20;
-            uint64_t used = 0, allowed = 0;
-            return (vram_usage(&used, &allowed) && allowed <= (6ull << 30) + (512ull << 20) ? 128ull : 256ull) << 20;
+            if (dev.policy.set(Sw::staging_keep)) return dev.policy.staging_keep;   // (the switch, read by device_policy_env)
+            uint64_t used = 0, allowed = 0;   // (the rule, asked with the allowance now, at the first frame)
+            return policy_rule::staging_keep(vram_usage(&used, &allowed) ? allowed : 0);
         }();
         uint64_t kept = 0;
         for (auto it = arenas.begin(); it != arenas.end();) {
@@ -4756,36 +4755,12 @@ void texture_frame(uint64_t completed) {
 #endif
             if (system_ram == 0) system_ram = 8ull << 30;  // 8 GB fallback
 
-            // Reserve memory for non-texture usage:
-            // - Game's own allocations (~10 GB for Switch 2 games)
-            // - Render targets, buffers, pipelines (~3-4 GB)
-            // - OS and other apps (~2-4 GB)
-            // - Driver overhead
-            uint64_t reserved = std::min<uint64_t>(system_ram / 3, 16ull << 30);
-            if (reserved < 8ull << 30) reserved = 8ull << 30;
-
-            uint64_t available = system_ram > reserved ? system_ram - reserved : 0;
-            uint64_t driver_budget = own;  // (its share of the allowance: texture_budget.h integrated_bytes)
-            uint64_t budget = std::min(available, driver_budget);
-
-            // Hard caps based on system RAM
-            if (system_ram <= 8ull << 30) {
-                budget = std::min<uint64_t>(budget, 1536ull << 20);   // 1.5 GB
-            } else if (system_ram <= 12ull << 30) {
-                budget = std::min<uint64_t>(budget, 2048ull << 20);   // 2 GB
-            } else if (system_ram <= 16ull << 30) {
-                budget = std::min<uint64_t>(budget, 2560ull << 20);   // 2.5 GB (previous default)
-            } else if (system_ram <= 24ull << 30) {
-                budget = std::min<uint64_t>(budget, 3584ull << 20);   // 3.5 GB
-            } else if (system_ram <= 32ull << 30) {
-                budget = std::min<uint64_t>(budget, 4096ull << 20);   // 4 GB
-            } else {
-                budget = std::min<uint64_t>(budget, 6144ull << 20);   // 6 GB (dGPU max)
-            }
-
-            budget = std::max<uint64_t>(budget, 1024ull << 20);  // Minimum 1 GB
-            budget = std::min(budget, driver_budget);  // Don't exceed driver's limit
-            own = budget;
+            // (the rule is device_policy.h's integrated_texture_budget, written once: a third of the RAM left to the game's own
+            // allocations (~10 GB), the targets, buffers and pipelines (~3-4 GB), the system and the driver, 8 GB at least
+            // and 16 at most; a cap by the RAM, 1.5 GB at 8 to 6 GB past 32; 1 GB at least; never more than the share)
+            const uint64_t reserved = policy_rule::integrated_reserved(system_ram);   // (for the line below)
+            const uint64_t driver_budget = own;  // (its share of the allowance: texture_budget.h integrated_bytes)
+            own = policy_rule::integrated_texture_budget(driver_budget, system_ram);
 
             if (!told) {
                 told = true;
@@ -4833,7 +4808,7 @@ void texture_frame(uint64_t completed) {
     const uint64_t size_budget = budget;   // (the budget as a size, before the rules that take an excess off it: rule_target)
     if (known && pressure > allowed / 10 * 9) {
         const uint64_t over = pressure - allowed / 10 * 9;
-        const uint64_t damped_over = (allowed < vram_compact::GLOBAL_MIN_GRAPHICS_REQ) ? (over / 4) : over;
+        const uint64_t damped_over = policy_rule::squeeze_damped(allowed) ? (over / 4) : over;   // (device_policy.h: under 8 GB allowed)
         uint64_t cut = total_bytes > damped_over ? total_bytes - damped_over : 0;
         if (active_floor && cut < active_floor) cut = active_floor;
         budget = std::min(budget, cut);

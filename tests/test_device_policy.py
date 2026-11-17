@@ -7,18 +7,26 @@ Windows driver on an integrated GPU with 4 threads and on two Arc cards, ANV, ll
 every field of DevicePolicy: the yes/no fields that are on (every other one must be off) and every number. A rule that
 leaks to a PC it is not for, or a new field no PC here expects, fails by name.
 
-The values are the rules as the renderer has them today, which device_policy() repeats while most sites still decide for
-themselves; where the study of these rules doubts one, the PC's comment says so and the value is today's all the same.
-The sizes are in whole MB. Nothing here reads a switch: the header reads none.
+The values are the rules as the renderer has them, which device_policy() holds for the sites that read it and repeats for
+those that still decide for themselves. Four rules were corrected when they moved here (the PCs' comments say "corrected":
+Compute for mesh programs by RADV and not by "AMD off Windows"; one program's builds serial by AMD's Windows driver and
+compute builds serial by Intel's, not by the vendors; batched submits' GCN by the one definition). Where the study of these
+rules doubts another one, the PC's comment says so and the value is today's all the same. The sizes are in whole MB.
 
-Then the rules' edges (policy_rule), the log block (five "vk: policy:" lines a PC, each under 900 characters, whatever
+Then the switches (device_policy_env) through their one rule, on made-up environments: unset or empty is the PC's
+default, 0, off, false and no are off, any other value on; a number is digits only, in its range, and anything else is
+ignored and named in the notes; the two that can only turn their rule off; what follows the mirrors follows the switch.
+Each case's comment says where a value means something else than it did before the one rule.
+
+Then the rules' edges (policy_rule), the log block (six "vk: policy:" lines a PC, each under 900 characters, whatever
 the driver calls itself), and the source: create_device fills the facts and makes the policy before the device, the start
-logs the block, the sites this step moved read the policy, and neither is in a file of the shader translation's stamp.
+logs the block, the sites that moved read the policy, and neither is in a file of the shader translation's stamp.
 
     python -I -B tests/test_device_policy.py --headers <Vulkan-Headers/include> [--cxx g++]
 """
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -120,40 +128,53 @@ PCS = [
             "fault_gate_serial allowance_at_count_rule mirrors split_ub_flush warp64 fsr4_tune room_in_blocks_rule rdna4 "
             "threaded_auto_cpus",
          num=(0, 0, 0, 2, 0, 4, 11000, 3072, 768, 512, 1912, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4)),
-    # (Compute for its mesh programs, with no Mesa version that ends it; one program's builds serial though issue 996 is
-    # AMD's Windows driver: the study doubts both)
+    # (Compute for its mesh programs, with no Mesa version that ends it, which the study doubts.
+    # Corrected: fault_gate_serial is off, as issue 996 is AMD's Windows driver's; by the vendor it was on here)
     dict(name="RX 6800 XT, RADV",
          facts=(0x1002, 0x73BF, "MESA_RADV", 0, "DISCRETE_GPU", "Mesa 26.2.5", "AMD Radeon RX 6800 XT (RADV NAVI21)", 0, 0,
                 16368, 16000, 32000, 16, 16, 1, 1, 1, 0, 0, 1, 1, 64, 64, 0xFF),
-         on="fetch_bounds gather_offset position_invariant fault_gate_serial dma_buf_imports allowance_at_count_rule mirrors "
+         on="fetch_bounds gather_offset position_invariant dma_buf_imports allowance_at_count_rule mirrors "
             "split_ub_flush warp64 batch_submits mma_unroll_try fsr4_tune room_in_blocks_rule threaded_auto_cpus",
          num=(0, 2, 0, 1, 85, 4, 11000, 3072, 768, 512, 2000, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4)),
     # (GCN: no batched submits, the phi limit. Its heap is 8192 MB exactly: the small blocks (<= 8 GB) and the large
-    # card's 15% of blocks at the start (< 8 GB is the other branch), the two comparators the study names)
+    # card's 15% of blocks at the start (< 8 GB is the other branch), the two comparators the study names.
+    # Corrected: fault_gate_serial is off on RADV)
     dict(name="RX 580 (8 GB), RADV on GCN",
          facts=(0x1002, 0x67DF, "MESA_RADV", 0, "DISCRETE_GPU", "Mesa 26.2.5", "AMD Radeon RX 580 Series (RADV POLARIS10)", 0, 0,
                 8192, 8000, 16000, 8, 8, 0, 1, 1, 0, 0, 0, 1, 64, 64, 0),
-         on="fetch_bounds gather_offset position_invariant fault_gate_serial dma_buf_imports allowance_at_count_rule mirrors "
+         on="fetch_bounds gather_offset position_invariant dma_buf_imports allowance_at_count_rule mirrors "
             "split_ub_flush warp64 mma_unroll_try fsr4_tune astc_bc_all room_in_blocks_rule squeeze_damped "
             "drop_modules_small_ram",
          num=(0, 2, 50000, 1, 85, 4, 4778, 2048, 666, 500, 1000, -1, 256, 24, 32, 16, 97, 1, 2, 2, 4, 4, 2)),
+    # (corrected: batched submits are on. Vega is GFX9, not GCN 1-4: it has 16-bit stage inputs, which is the one
+    # definition of GCN (DeviceFacts::radv_gcn); batch_on's own, no stage pinned to 32 lanes and 64-lane waves, took it
+    # for GCN and left them off. Nothing was measured on Vega either way)
+    dict(name="RX Vega 64 (8 GB), RADV on GFX9",
+         facts=(0x1002, 0x687F, "MESA_RADV", 0, "DISCRETE_GPU", "Mesa 26.2.5", "AMD Radeon RX Vega (RADV VEGA10)", 0, 0,
+                8176, 7900, 16000, 8, 8, 0, 1, 1, 0, 0, 1, 1, 64, 64, 0),
+         on="fetch_bounds gather_offset position_invariant dma_buf_imports allowance_at_count_rule mirrors split_ub_flush "
+            "warp64 batch_submits mma_unroll_try fsr4_tune astc_bc_all room_in_blocks_rule squeeze_damped "
+            "drop_modules_small_ram",
+         num=(0, 2, 0, 1, 85, 4, 4769, 2044, 658, 493, 987, -1, 256, 12, 32, 16, 97, 1, 2, 2, 4, 4, 2)),
     # (no mirrors, so 16 MB chunks; the mirrors' budget is worked out all the same, by the heap. Uniform updates are still
-    # written at each part's end and no snapshot is taken, which the study doubts for every GPU without mirrors)
+    # written at each part's end and no snapshot is taken, which the study doubts for every GPU without mirrors.
+    # Corrected: fault_gate_serial is off on RADV)
     dict(name="Steam Deck (LCD), RADV",
          facts=(0x1002, 0x163F, "MESA_RADV", 0, "INTEGRATED_GPU", "Mesa 25.1.0", "AMD Custom GPU 0405 (RADV VANGOGH)", 0, 1,
                 7168, 6800, 14800, 8, 8, 1, 1, 1, 0, 0, 1, 1, 64, 64, 0xFF),
-         on="fetch_bounds gather_offset position_invariant fault_gate_serial dma_buf_imports allowance_at_count_rule "
+         on="fetch_bounds gather_offset position_invariant dma_buf_imports allowance_at_count_rule "
             "split_ub_flush warp64 batch_submits mma_unroll_try fsr4_tune gpu_clock_peak small_vram_textures astc_bc_all "
             "squeeze_damped linux_hold_caps_budget drop_modules_small_ram",
          num=(0, 2, 0, 1, 85, 16, 2560, 1792, 566, 425, 512, -1, 256, 0, 32, 16, 90, 1, 2, 2, 4, 4, 2)),
-    # (the Linux AMD rule asks the vendor, so AMDVLK gets Compute too, and LLPC's task and mesh programs go unoptimized:
-    # the study doubts both)
+    # (corrected, twice: mesh_mode is Automatic (0), so its own mesh shaders, as the deadlock of issue 2245 is RADV's and
+    # the rule now asks for RADV; "AMD off Windows" gave AMDVLK Compute. And fault_gate_serial is off, as on RADV.
+    # LLPC's task and mesh programs still go unoptimized here, which the study doubts)
     dict(name="RX 6800, AMDVLK",
          facts=(0x1002, 0x73BF, "AMD_OPEN_SOURCE", 0, "DISCRETE_GPU", "2025.Q2.1 (LLPC)", "AMD Radeon RX 6800", 0, 0,
                 16368, 16000, 32000, 12, 12, 1, 1, 0, 0, 0, 1, 1, 64, 64, 0xFF),
-         on="fetch_bounds gather_offset position_invariant mesh_no_optimizer fault_gate_serial dma_buf_imports "
+         on="fetch_bounds gather_offset position_invariant mesh_no_optimizer dma_buf_imports "
             "allowance_at_count_rule mirrors split_ub_flush warp64 fsr4_tune room_in_blocks_rule threaded_auto_cpus",
-         num=(0, 2, 0, 1, 85, 4, 11000, 3072, 768, 512, 2000, -1, 256, 24, 64, 32, 97, 5, 4, 4, 6, 6, 3)),
+         num=(0, 0, 0, 1, 85, 4, 11000, 3072, 768, 512, 2000, -1, 256, 24, 64, 32, 97, 5, 4, 4, 6, 6, 3)),
     # (4 threads beside an integrated GPU: Auto's 33%. It reports the float add, but its family is not on the list. The
     # part split before a plain draw is on though it has no mesh shaders, which the study doubts)
     dict(name="UHD Graphics (i3-1115G4, 16 GB, 4 threads), Intel's Windows driver",
@@ -164,7 +185,7 @@ PCS = [
             "auto_render_third",
          num=(64, 0, 0, 2, 0, 16, 2560, 2025, 616, 462, 512, -1, 256, 0, 32, 16, 90, 1, 2, 2, 2, 2, 2)),
     # (Battlemage from 101.9154: side by side, so no gate, and the float add. Compute builds stay one at a time though
-    # the gate is open, which the study doubts)
+    # the gate is open, which the study doubts and a B580 would have to say)
     dict(name="Arc B580, Intel's Windows driver 101.9154",
          facts=(0x8086, 0xE20B, "INTEL_PROPRIETARY_WINDOWS", INTEL | 9154, "DISCRETE_GPU", "101.9154", "Intel(R) Arc(TM) B580 Graphics",
                 1, 0, 12216, 11600, 32500, 20, 20, 1, 1, 1, 0, 0, 1, 1, 32, 32, 0xFF),
@@ -180,12 +201,13 @@ PCS = [
             "split_before_draw allowance_at_count_rule mirrors ub_snapshot split_ub_flush occ_copy astc_bc_all "
             "room_in_blocks_rule squeeze_damped threaded_auto_cpus",
          num=(64, 0, 0, 2, 0, 4, 4741, 2032, 641, 481, 962, -1, 256, 12, 32, 16, 97, 3, 4, 4, 6, 6, 3)),
-    # (the Intel rules that ask the vendor reach Mesa's driver: serial compute builds, the equal-depth margin, the part
-    # split; the study doubts each, as their reasons name igvk64)
+    # (corrected: compute_builds_serial is off, as issue 496 is the compiler of Intel's Windows driver; by the vendor it
+    # was on here. The equal-depth margin and the part split still ask the vendor and reach Mesa's driver: their sites
+    # name no driver, so a run on ANV has to say, and the study doubts both)
     dict(name="Iris Xe, ANV",
          facts=(0x8086, 0x9A49, "INTEL_OPEN_SOURCE_MESA", 0, "INTEGRATED_GPU", "Mesa 26.0.1", "Mesa Intel(R) Xe Graphics (TGL GT2)", 0, 0,
                 11850, 10000, 15800, 8, 8, 0, 1, 1, 0, 0, 1, 1, 32, 32, 0xFF),
-         on="fetch_bounds gather_offset position_invariant compute_builds_serial split_before_draw dma_buf_imports "
+         on="fetch_bounds gather_offset position_invariant split_before_draw dma_buf_imports "
             "allowance_at_count_rule ub_snapshot global_table_loop small_vram_textures astc_bc_all linux_hold_caps_budget "
             "drop_modules_small_ram",
          num=(64, 0, 0, 1, 85, 16, 2560, 2048, 768, 512, 512, -1, 256, 0, 64, 32, 90, 1, 2, 2, 4, 4, 2)),
@@ -228,6 +250,93 @@ PCS = [
             "amd_cloth_no_optimizer fault_gate_serial astc_on_cpu allowance_at_count_rule split_ub_flush warp64 fsr4_tune "
             "astc_bc_all",
          num=(0, 0, 0, 2, 0, 16, 4096, 3072, 768, 512, 512, -1, 256, 0, 64, 32, 90, 1, 6, 4, 8, 6, 4)),
+]
+
+# The switches (device_policy_env). The fields a switch can set, in the Sw enum's order (its bit in set_by_switch), and what
+# else the cases look at: the import chunk, which follows the mirrors
+SW = ["astc_on_cpu", "batch_submits", "compute_builds_serial", "pcache_fetch_lock", "split_before_draw", "ub_snapshot",
+      "split_ub_flush", "occ_copy", "mirrors", "fsr4_tune", "position_invariant", "equal_depth_bias", "cap_spare_max",
+      "staging_keep", "workers"]
+ENV_FIELDS = SW + ["import_chunk_mb"]
+NVIDIA, RADV, B580, UHD, AMD_WIN, RAPHAEL, SMALL = (
+    "RTX 3090 (24 GB), NVIDIA's Linux driver, 24 threads", "RX 6800 XT, RADV", "Arc B580, Intel's Windows driver 101.9154",
+    "UHD Graphics (i3-1115G4, 16 GB, 4 threads), Intel's Windows driver", "RX 6700 XT, AMD's Windows driver (RDNA 2 compiler)",
+    "Ryzen 9 7900X's graphics (32 GB), AMD's Windows driver, on 8 of 24 threads", "RTX 3060 Laptop (6 GB), NVIDIA's Windows driver")
+# Each: the PC, the environment, the fields that differ from the PC's defaults (PCS), the fields marked as set by a switch,
+# and the switches whose value must be named as ignored. "was": what the value did before the one rule
+ENV = [
+    (NVIDIA, {}, {}, [], []),
+    # yes/no: the off words off, anything else on, unset or empty the default
+    (NVIDIA, {"RX_VK_BATCH": "1"}, {"batch_submits": 1}, ["batch_submits"], []),
+    (NVIDIA, {"RX_VK_BATCH": "on"}, {"batch_submits": 1}, ["batch_submits"], []),      # (was off: read as a number)
+    (NVIDIA, {"RX_VK_BATCH": "true"}, {"batch_submits": 1}, ["batch_submits"], []),    # (was off)
+    (NVIDIA, {"RX_VK_BATCH": "00"}, {"batch_submits": 1}, ["batch_submits"], []),      # (was off: no off word, so on)
+    (RADV, {"RX_VK_BATCH": "0"}, {"batch_submits": 0}, ["batch_submits"], []),
+    (RADV, {"RX_VK_BATCH": " OFF "}, {"batch_submits": 0}, ["batch_submits"], []),
+    (RADV, {"RX_VK_BATCH": "no"}, {"batch_submits": 0}, ["batch_submits"], []),
+    (RADV, {"RX_VK_BATCH": "False"}, {"batch_submits": 0}, ["batch_submits"], []),
+    (RADV, {"RX_VK_BATCH": ""}, {}, [], []),                                           # (was off: empty is the default now)
+    (NVIDIA, {"RX_VK_COMPUTE_SERIAL": "true"}, {"compute_builds_serial": 1}, ["compute_builds_serial"], []),   # (was off: not a 1)
+    (NVIDIA, {"RX_VK_COMPUTE_SERIAL": "2"}, {"compute_builds_serial": 1}, ["compute_builds_serial"], []),      # (was off)
+    (UHD, {"RX_VK_COMPUTE_SERIAL": "0"}, {"compute_builds_serial": 0}, ["compute_builds_serial"], []),
+    (UHD, {"RX_VK_COMPUTE_SERIAL": "off"}, {"compute_builds_serial": 0}, ["compute_builds_serial"], []),
+    (UHD, {"RX_VK_COMPUTE_SERIAL": ""}, {}, [], []),                                   # (was off)
+    (RAPHAEL, {"RX_VK_ASTC_CPU": "0"}, {"astc_on_cpu": 0}, ["astc_on_cpu"], []),
+    (RAPHAEL, {"RX_VK_ASTC_CPU": ""}, {}, [], []),                                     # (was off)
+    (NVIDIA, {"RX_VK_ASTC_CPU": "yes"}, {"astc_on_cpu": 1}, ["astc_on_cpu"], []),
+    (NVIDIA, {"RX_VK_PCACHE_FETCH_LOCK": "1", "RX_VK_SPLIT_BEFORE_DRAW": "1", "RX_VK_UB_SNAPSHOT": "1"},
+     {"pcache_fetch_lock": 1, "split_before_draw": 1, "ub_snapshot": 1}, ["pcache_fetch_lock", "split_before_draw", "ub_snapshot"], []),
+    (B580, {"RX_VK_PCACHE_FETCH_LOCK": "0", "RX_VK_SPLIT_BEFORE_DRAW": "no", "RX_VK_UB_SNAPSHOT": "off", "RX_VK_OCC_COPY": "0"},
+     {"pcache_fetch_lock": 0, "split_before_draw": 0, "ub_snapshot": 0, "occ_copy": 0},
+     ["pcache_fetch_lock", "split_before_draw", "ub_snapshot", "occ_copy"], []),
+    (B580, {"RX_VK_PCACHE_FETCH_LOCK": "", "RX_VK_SPLIT_BEFORE_DRAW": "", "RX_VK_UB_SNAPSHOT": "", "RX_VK_OCC_COPY": ""},
+     {}, [], []),                                                                      # (each was off)
+    (NVIDIA, {"RX_VK_OCC_COPY": "on"}, {"occ_copy": 1}, ["occ_copy"], []),             # (was off: read as a number)
+    # the mirrors, and what follows them: the import chunk, and on Intel the uniform updates at each part's end
+    (NVIDIA, {"RX_VK_MIRROR": "0"}, {"mirrors": 0, "import_chunk_mb": 16}, ["mirrors"], []),
+    (NVIDIA, {"RX_VK_MIRROR": "off"}, {"mirrors": 0, "import_chunk_mb": 16}, ["mirrors"], []),
+    (B580, {"RX_VK_MIRROR": "0"}, {"mirrors": 0, "import_chunk_mb": 16, "split_ub_flush": 0}, ["mirrors"], []),
+    (B580, {"RX_VK_MIRROR": "0", "RX_VK_SPLIT_UBFLUSH": "1"}, {"mirrors": 0, "import_chunk_mb": 16}, ["mirrors", "split_ub_flush"], []),
+    (UHD, {"RX_VK_MIRROR": "yes"}, {"mirrors": 1, "import_chunk_mb": 4, "split_ub_flush": 1}, ["mirrors"], []),   # (was off)
+    (UHD, {"RX_VK_SPLIT_UBFLUSH": "1"}, {"split_ub_flush": 1}, ["split_ub_flush"], []),
+    (NVIDIA, {"RX_VK_SPLIT_UBFLUSH": "0"}, {"split_ub_flush": 0}, ["split_ub_flush"], []),
+    (NVIDIA, {"RX_VK_SPLIT_UBFLUSH": ""}, {}, [], []),                                 # (was off)
+    # the two that only turn their rule off
+    (AMD_WIN, {"RX_VK_FSR4_TUNE": "0"}, {"fsr4_tune": 0}, ["fsr4_tune"], []),
+    (AMD_WIN, {"RX_VK_FSR4_TUNE": "off"}, {"fsr4_tune": 0}, ["fsr4_tune"], []),
+    (AMD_WIN, {"RX_VK_FSR4_TUNE": "1"}, {}, [], []),
+    (AMD_WIN, {"RX_VK_FSR4_TUNE": "abc"}, {}, [], []),                                 # (was off: a word that is no number)
+    (NVIDIA, {"RX_VK_FSR4_TUNE": "1"}, {}, [], []),                                    # (never on off AMD's GPUs)
+    (AMD_WIN, {"RX_VK_NO_INVARIANT": "1"}, {"position_invariant": 0}, ["position_invariant"], []),
+    (AMD_WIN, {"RX_VK_NO_INVARIANT": "0"}, {}, [], []),
+    (AMD_WIN, {"RX_VK_NO_INVARIANT": ""}, {}, [], []),
+    # numbers: digits only, in the range; anything else ignored and named
+    (NVIDIA, {"RX_VK_WORKERS": "1"}, {"workers": 1}, ["workers"], []),
+    (NVIDIA, {"RX_VK_WORKERS": "16"}, {"workers": 16}, ["workers"], []),
+    (NVIDIA, {"RX_VK_WORKERS": "0"}, {}, [], ["RX_VK_WORKERS"]),                       # (was 1)
+    (NVIDIA, {"RX_VK_WORKERS": "17"}, {}, [], ["RX_VK_WORKERS"]),                      # (was 16)
+    (NVIDIA, {"RX_VK_WORKERS": "four"}, {}, [], ["RX_VK_WORKERS"]),                    # (was 1)
+    (NVIDIA, {"RX_VK_WORKERS": " 4"}, {}, [], ["RX_VK_WORKERS"]),                      # (was 4)
+    (NVIDIA, {"RX_VK_WORKERS": ""}, {}, [], []),                                       # (was 1)
+    (NVIDIA, {"RX_VK_EQ_BIAS": "32"}, {"equal_depth_bias": "32"}, ["equal_depth_bias"], []),
+    (UHD, {"RX_VK_EQ_BIAS": "0"}, {"equal_depth_bias": "0"}, ["equal_depth_bias"], []),
+    (UHD, {"RX_VK_EQ_BIAS": "12.5"}, {"equal_depth_bias": "12.5"}, ["equal_depth_bias"], []),
+    (UHD, {"RX_VK_EQ_BIAS": "-1"}, {}, [], ["RX_VK_EQ_BIAS"]),                         # (was off, as any value under 0)
+    (UHD, {"RX_VK_EQ_BIAS": "abc"}, {}, [], ["RX_VK_EQ_BIAS"]),                        # (was off: read as 0)
+    (UHD, {"RX_VK_EQ_BIAS": "1e2"}, {}, [], ["RX_VK_EQ_BIAS"]),                        # (was 100)
+    (UHD, {"RX_VK_EQ_BIAS": "64."}, {}, [], ["RX_VK_EQ_BIAS"]),
+    (UHD, {"RX_VK_EQ_BIAS": ""}, {}, [], []),                                          # (was off)
+    (SMALL, {"RX_VK_CAP_SPARE_MB": "0"}, {"cap_spare_max": -1}, ["cap_spare_max"], []),   # (0: no limit, as before)
+    (SMALL, {"RX_VK_CAP_SPARE_MB": "64"}, {"cap_spare_max": 64}, ["cap_spare_max"], []),
+    (SMALL, {"RX_VK_CAP_SPARE_MB": ""}, {}, [], []),                                   # (was no limit)
+    (SMALL, {"RX_VK_CAP_SPARE_MB": "-5"}, {}, [], ["RX_VK_CAP_SPARE_MB"]),             # (was a huge limit)
+    (SMALL, {"RX_VK_CAP_SPARE_MB": "lots"}, {}, [], ["RX_VK_CAP_SPARE_MB"]),           # (was no limit)
+    (SMALL, {"RX_VK_STAGING_KEEP_MB": "256"}, {"staging_keep": 256}, ["staging_keep"], []),
+    (SMALL, {"RX_VK_STAGING_KEEP_MB": "0"}, {"staging_keep": 0}, ["staging_keep"], []),
+    (SMALL, {"RX_VK_STAGING_KEEP_MB": "-1"}, {}, [], ["RX_VK_STAGING_KEEP_MB"]),       # (was a huge size: every arena kept)
+    (SMALL, {"RX_VK_STAGING_KEEP_MB": "abc"}, {}, [], ["RX_VK_STAGING_KEEP_MB"]),      # (was 0)
+    # a switch of a rule that still decides at its site is not read here
+    (NVIDIA, {"RX_VK_MESH_OPT": "1", "RX_VK_NATIVE_FADD": "0", "RX_VK_VRAM_MB": "1"}, {}, [], []),
 ]
 
 # The rules at their edges: the fixture's expression, and its value (sizes in whole MB; -1: no limit)
@@ -289,6 +398,7 @@ RULES = [
 FIXTURE = r"""
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include "device_policy.h"
 using namespace mkwvk;
@@ -325,6 +435,25 @@ static void log_block(int k, const DevicePolicy& p, const DeviceFacts& f) {
     x.fetch_bounds = p.fetch_bounds, x.nan_bits = p.nan_bits, x.gather_offset = p.gather_offset;
     device_policy_log(p, f, x, [&](const char* line) { std::printf("LOG %d %zu %s\n", k, std::strlen(line), line); });
 }
+static std::map<std::string, std::string> env;   // (a case's environment, in place of the process's)
+static const char* get(const char* name) {
+    auto it = env.find(name);
+    return it == env.end() ? nullptr : it->second.c_str();
+}
+// A PC's policy with the case's environment over it: the fields a switch can set, the bits of those one did, and the notes
+static void env_case(int i, const D& d) {
+    const DeviceFacts f = facts_of(d);
+    DevicePolicy p = device_policy(f);
+    device_policy_env(p, f, get);
+    std::printf("ENV %d astc_on_cpu=%d batch_submits=%d compute_builds_serial=%d pcache_fetch_lock=%d split_before_draw=%d "
+                "ub_snapshot=%d split_ub_flush=%d occ_copy=%d mirrors=%d fsr4_tune=%d position_invariant=%d equal_depth_bias=%g "
+                "cap_spare_max=%lld staging_keep=%lld workers=%u import_chunk_mb=%u set=%u notes=%s\n",
+                i, (int)p.astc_on_cpu, (int)p.batch_submits, (int)p.compute_builds_serial, (int)p.pcache_fetch_lock,
+                (int)p.split_before_draw, (int)p.ub_snapshot, (int)p.split_ub_flush, (int)p.occ_copy, (int)p.mirrors, (int)p.fsr4_tune,
+                (int)p.position_invariant, (double)p.equal_depth_bias, mbs(p.cap_spare_max), mbs(p.staging_keep), p.workers,
+                (unsigned)p.import_chunk_mb, (unsigned)p.set_by_switch, p.switch_notes);
+    if (i == 0 || p.set_by_switch) log_block(1000 + i, p, f);   // (the block with switches set: still six lines under their length)
+}
 int main() {
     const D devices[] = {
 @@DEVICES@@
@@ -350,7 +479,47 @@ int main() {
         const DevicePolicy p = device_policy(none);
         std::printf("NONE %d %d %u %lld %lld\n", (int)p.mirrors, p.auto_tier, p.workers, mbs(p.texture_budget), mbs(p.mirror_budget));
     }
+    {   // (every switch set at once, with long values: the notes are cut, not overrun)
+        env.clear();
+        const std::string wordy(200, '9');
+        for (const char* name : {"RX_VK_MIRROR", "RX_VK_SPLIT_UBFLUSH", "RX_VK_UB_SNAPSHOT", "RX_VK_ASTC_CPU", "RX_VK_BATCH",
+                                 "RX_VK_COMPUTE_SERIAL", "RX_VK_PCACHE_FETCH_LOCK", "RX_VK_SPLIT_BEFORE_DRAW", "RX_VK_OCC_COPY",
+                                 "RX_VK_FSR4_TUNE", "RX_VK_NO_INVARIANT", "RX_VK_EQ_BIAS", "RX_VK_CAP_SPARE_MB",
+                                 "RX_VK_STAGING_KEEP_MB", "RX_VK_WORKERS"})
+            env[name] = wordy;
+        const DeviceFacts f = facts_of(devices[0]);
+        DevicePolicy p = device_policy(f);
+        device_policy_env(p, f, get);
+        std::printf("NOTES %zu\n", std::strlen(p.switch_notes));
+        log_block(-2, p, f);
+    }
+@@ENV@@
 @@RULES@@
+    {   // (the two parsers alone)
+        uint64_t n = 7;
+        double v = 7;
+        std::string got;
+        const auto say = [&](bool ok) { got += ok ? '1' : '0'; };
+        say(policy_rule::parse_number("12", 1, 16, n));
+        say(n == 12);
+        say(policy_rule::parse_number("16", 1, 16, n));
+        say(policy_rule::parse_number("17", 1, 16, n));
+        say(policy_rule::parse_number("0", 1, 16, n));
+        say(policy_rule::parse_number("", 0, 16, n));
+        say(policy_rule::parse_number("1 ", 0, 16, n));
+        say(policy_rule::parse_number("+1", 0, 16, n));
+        say(policy_rule::parse_number("99999999999999999999999", 0, ~0ull, n));   // (past 64 bits: not a wrapped number)
+        say(policy_rule::parse_number("18446744073709551615", 0, ~0ull, n));
+        got += ' ';
+        say(policy_rule::parse_decimal("0.5", 10, v));
+        say(v == 0.5);
+        say(policy_rule::parse_decimal("10", 10, v));
+        say(policy_rule::parse_decimal("10.5", 10, v));
+        say(policy_rule::parse_decimal(".5", 10, v));
+        say(policy_rule::parse_decimal("1.2.3", 10, v));
+        say(policy_rule::parse_decimal("-1", 10, v));
+        std::printf("PARSE %s\n", got.c_str());
+    }
     return 0;
 }
 """
@@ -367,31 +536,75 @@ def check_source():
         if text not in create:
             raise SystemExit("FAIL: create_device: %s" % why)
     if not create.index("pf.sg32_stages = dev.sg32_stages;") < create.index("dev.policy = device_policy(pf);") \
-            < create.index("vkCreateDevice(dev.physical, &ci"):
-        raise SystemExit("FAIL: create_device: the policy is not made once every fact is filled, before the device")
+            < create.index("device_policy_env(dev.policy, pf,") < create.index("vkCreateDevice(dev.physical, &ci"):
+        raise SystemExit("FAIL: create_device: the policy is not made once every fact is filled, then the switches read, "
+                         "before the device")
+    # (corrected: Compute for mesh programs by the driver the deadlock is in, asked before the rule; tests/test_mesh_mode_switch.py)
+    if "if (mesh_mode_used == 0 && fadd_driver.driverID == VK_DRIVER_ID_MESA_RADV) mesh_mode_used = 2;" not in create:
+        raise SystemExit("FAIL: create_device: Automatic's Compute is not RADV's, as device_policy.h's mesh_mode has it")
     if "device_policy_log(dev.policy, dev.facts, dev.fixes," not in main:
         raise SystemExit("FAIL: vk_main.cpp does not log the policy block at the start")
     if main.index("device_policy_log(dev.policy, dev.facts, dev.fixes,") < main.index('logf("vk: create_device failed");'):
         raise SystemExit("FAIL: the policy block is logged before the device is made")
-    # (the sites this step moved take their unset default from the policy, and keep their own switch)
+    # (the sites that moved read the policy: the rule and the switch are device_policy.h's, and no site reads its switch again)
+    sources = {}
     for path, marker, needs in (
-        ("vk_texture.cpp", "bool astc_on_cpu() {", ("bool v = dev.policy.astc_on_cpu;", 'getenv("RX_VK_ASTC_CPU")')),
-        ("vk_replay.cpp", "bool batch_on() {", ("e ? atoi(e) != 0 : dev.policy.batch_submits;", 'getenv("RX_VK_BATCH")')),
+        ("vk_texture.cpp", "bool astc_on_cpu() {", ("const bool v = dev.policy.astc_on_cpu;",)),
+        ("vk_texture.cpp", "void texture_frame(uint64_t completed)",
+         ("if (dev.policy.set(Sw::staging_keep)) return dev.policy.staging_keep;",
+          "return policy_rule::staging_keep(vram_usage(&used, &allowed) ? allowed : 0);",
+          "policy_rule::squeeze_damped(allowed) ? (over / 4) : over;",
+          "own = policy_rule::integrated_texture_budget(driver_budget, system_ram);")),
+        ("vk_replay.cpp", "bool batch_on() {", ("const bool v = dev.policy.batch_submits;",)),
+        ("vk_replay.cpp", "bool occ_copy_wanted() {", ("if (par_threads() != 0) return false;", "return dev.policy.occ_copy;")),
+        ("vk_replay.cpp", "bool part_ends_before_draw() {", ("return dev.policy.split_before_draw;",)),
+        ("vk_replay.cpp", "void split_part(VkCommandBuffer& cmd) {", ("const bool part_flush = dev.policy.split_ub_flush;",)),
         ("vk_memory.cpp", "uint64_t cap_spare_max() {",
-         ("policy_rule::cap_spare_max(vram_usage(&used, &allowed) ? allowed : 0)", 'getenv("RX_VK_CAP_SPARE_MB")')),
+         ("if (dev.policy.set(Sw::cap_spare_max)) return dev.policy.cap_spare_max;",
+          "policy_rule::cap_spare_max(vram_usage(&used, &allowed) ? allowed : 0)")),
+        ("vk_memory.cpp", "bool mirror_on() {", ("const int v = dev.policy.mirrors;",)),
+        ("vk_draw.cpp", "bool pcache_fetch_lock_on() {", ("static const bool on = dev.policy.pcache_fetch_lock;",)),
+        ("vk_draw.cpp", "bool serial_builds_on() {", ("static const bool on = dev.policy.compute_builds_serial;",)),
+        ("vk_draw.cpp", "bool ub_snapshot_wanted() {", ("return dev.policy.ub_snapshot;",)),
+        ("vk_draw.cpp", "bool prepare_run(", ("std::min(dev.policy.program_workers_in_play, cpus)",)),
+        ("vk_coopmat.cpp", "void coopmat_init() {", ("Shader::Backend::SPIRV::position_invariant = dev.policy.position_invariant;",)),
+        ("vk_jobs.cpp", "void start() {", ("const unsigned n = dev.policy.workers;",)),
     ):
-        body = block((VK / path).read_text(encoding="utf-8"), marker)
-        for text in needs:
-            if text not in body:
-                raise SystemExit("FAIL: %s: %s no longer has %s" % (path, marker.split("(")[0].split()[-1], text))
-    fsr4 = (VK / "vk_fsr4.cpp").read_text(encoding="utf-8")
-    if 'env_switch("RX_VK_FSR4_TUNE") != 0 && dev.policy.fsr4_tune;' not in fsr4:
-        raise SystemExit("FAIL: vk_fsr4.cpp: the tuning is not on by the policy's fsr4_tune, or its switch is gone")
-    # (the header reads no switch, and nothing of it is in the translator's stamp: an edit to it must not have every player
-    # translate again. nx2/translator_files.py lists the stamp's files)
+        text = sources.setdefault(path, (VK / path).read_text(encoding="utf-8"))
+        body = block(text, marker)
+        for need in needs:
+            if need not in body:
+                raise SystemExit("FAIL: %s: %s no longer has %s" % (path, marker.split("(")[0].split()[-1], need))
+    for path, need in (("vk_fsr4.cpp", "static const bool v = dev.policy.fsr4_tune;"),
+                       ("vk_draw.cpp", "static const float eq_bias = dev.policy.equal_depth_bias;"),
+                       ("vk_draw.cpp", "q.set_serial(driver_faults_mode() == 2 || dev.policy.fault_gate_serial);"),
+                       # (the Intel families' list written once: native_fadd_wanted asks policy_rule's)
+                       ("vk_main.cpp", "return policy_rule::native_fadd_listed(driver, device, version);")):
+        if need not in sources.setdefault(path, (VK / path).read_text(encoding="utf-8")):
+            raise SystemExit("FAIL: %s no longer has %s" % (path, need))
+    if "0x7D00u" in main or "0xE200u" in main:
+        raise SystemExit("FAIL: vk_main.cpp has the float add's families again: device_policy.h's list is the one")
+    if "1536ull << 20" in sources["vk_texture.cpp"]:
+        raise SystemExit("FAIL: vk_texture.cpp has the integrated GPUs' RAM table again: device_policy.h's is the one")
+    # (a switch device_policy_env reads is read nowhere else: one rule for what its values mean)
     header = (VK / "device_policy.h").read_text(encoding="utf-8")
-    if "getenv" in header:
-        raise SystemExit("FAIL: device_policy.h reads the environment: the switches stay at the sites in this step")
+    env = block(header, "template <class Get> void device_policy_env(")
+    switches = sorted(set(re.findall(r'"(RX_VK_[A-Z0-9_]+)"', env)))
+    if len(switches) != len(SW):
+        raise SystemExit("FAIL: device_policy_env reads %d switches and the check knows %d fields: %s" % (len(switches), len(SW), switches))
+    for path in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h")):
+        # (vk_shader.cpp names switches only to hash their text into the translator's stamp: it decides nothing by them)
+        if path.name in ("device_policy.h", "vk_shader.cpp"):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        code = "\n".join(line.split("//")[0] for line in text.splitlines())
+        for name in switches:
+            if '"%s"' % name in code:
+                raise SystemExit("FAIL: %s reads %s itself: device_policy_env does, by the one rule" % (path.name, name))
+    # (the header reads the environment through what it is handed only, and nothing of it is in the translator's stamp: an
+    # edit to it must not have every player translate again. nx2/translator_files.py lists the stamp's files)
+    if "getenv(" in header:
+        raise SystemExit("FAIL: device_policy.h calls getenv: device_policy_env is handed its reader")
     internal = (VK / "vk_internal.h").read_text(encoding="utf-8")
     if "DeviceFacts facts{};" not in internal or "DevicePolicy policy{};" not in internal:
         raise SystemExit("FAIL: vk_internal.h's Device does not hold the facts and the policy")
@@ -427,8 +640,16 @@ def main():
     prints = "\n".join('        std::printf(" %s=%%d", (int)p.%s);' % (n, n) for n in BOOLS) + "\n" + \
              "\n".join('        std::printf(" %s=%%lld", %s);' % (n, e) for n, e in NUMS)
     rules = "\n".join('    std::printf("RULE %d %%lld\\n", %s);' % (i, e) for i, (e, _) in enumerate(RULES))
+    names = [pc["name"] for pc in PCS]
+    cases = []
+    for i, (pc, environment, changed, marked, ignored) in enumerate(ENV):
+        unknown = (set(changed) - set(ENV_FIELDS)) | (set(marked) - set(SW))
+        if unknown or any('"' in v or "\\" in v for v in environment.values()):
+            raise SystemExit("FAIL: the switches' case %d names %s, or a value the fixture cannot hold" % (i, sorted(unknown)))
+        sets = "".join(' env["%s"] = "%s";' % kv for kv in environment.items())
+        cases.append("    env.clear();%s env_case(%d, devices[%d]);" % (sets, i, names.index(pc)))
     source = FIXTURE.replace("@@DEVICES@@", "\n".join(c_row(pc) for pc in PCS)).replace("@@PRINTS@@", prints) \
-                    .replace("@@RULES@@", rules)
+                    .replace("@@RULES@@", rules).replace("@@ENV@@", "\n".join(cases))
     with tempfile.TemporaryDirectory(prefix="device-policy-") as tmp:
         tmp = Path(tmp)
         cpp, exe = tmp / "fixture.cpp", tmp / "fixture"
@@ -445,9 +666,19 @@ def main():
     logs = {}
     rule_values = {}
     none = None
+    envs = {}
+    notes_length = parsed = None
     for line in out:
         word, _, rest = line.partition(" ")
-        if word == "POLICY":
+        if word == "ENV":
+            head, _, notes = rest.partition(" notes=")
+            i, _, fields = head.partition(" ")
+            envs[int(i)] = (dict(f.split("=") for f in fields.split()), notes)
+        elif word == "NOTES":
+            notes_length = int(rest)
+        elif word == "PARSE":
+            parsed = rest
+        elif word == "POLICY":
             k, _, fields = rest.partition(" ")
             policies[int(k)] = dict(f.split("=") for f in fields.split())
         elif word == "LOG":
@@ -470,6 +701,8 @@ def main():
     declared = 0
     for line in struct.splitlines():
         code = line.split("//")[0].strip()
+        if "set_by_switch" in code or "switch_notes" in code:   # (which switches set a field: no decision of their own)
+            continue
         if code.endswith(";") and "=" in code and "(" not in code.split("=")[0]:
             declared += code.count("=")
     if declared != len(BOOLS) + len(NUM_NAMES):
@@ -488,13 +721,51 @@ def main():
         for name, want in zip(NUM_NAMES, pc["num"]):
             if got.get(name) != str(want):
                 failures.append("%s: %s is %s, expected %d" % (pc["name"], name, got.get(name), want))
-    for k in list(range(len(PCS))) + [-1]:
+    # (the switches: every field a switch can set, on the PC's defaults but where the case says; which were set; what was ignored)
+    for i, (pc_name, environment, changed, marked, ignored) in enumerate(ENV):
+        what = "%s with %s" % (pc_name, environment or "nothing set")
+        if i not in envs:
+            failures.append("%s: nothing printed" % what)
+            continue
+        got, notes = envs[i]
+        pc = PCS[names.index(pc_name)]
+        on, nums = set(pc["on"].split()), dict(zip(NUM_NAMES, pc["num"]))
+        for name in ENV_FIELDS:
+            want = str(changed[name]) if name in changed else ("1" if name in on else "0") if name in BOOLS else str(nums[name])
+            if got.get(name) != want:
+                failures.append("%s: %s is %s, expected %s" % (what, name, got.get(name), want))
+        mask = sum(1 << SW.index(name) for name in marked)
+        if got.get("set") != str(mask):
+            failures.append("%s: set by a switch %s, expected %d (%s)" % (what, got.get("set"), mask, ", ".join(marked) or "none"))
+        for name in ignored:
+            if "%s=%s ignored (" % (name, environment[name]) not in notes:
+                failures.append("%s: the notes do not say %s was ignored: %s" % (what, name, notes))
+        if notes.count(" ignored (") != len(ignored):
+            failures.append("%s: the notes say more was ignored than was: %s" % (what, notes))
+        for name in marked:   # (a switch that set a field is named with its value)
+            if not any("%s=%s" % (switch, value) in notes for switch, value in environment.items()):
+                failures.append("%s: the notes do not name the switch that set %s: %s" % (what, name, notes))
+        if (i == 0 or marked) and len(logs.get(1000 + i, [])) != 6:
+            failures.append("%s: its log block is not six lines" % what)
+        if marked and "*" not in "".join(text for _, text in logs.get(1000 + i, [])[:5]):
+            failures.append("%s: the log block marks no value as set by its switch" % what)
+    if "*" in "".join(text for _, text in logs.get(1000, [])[:5]):
+        failures.append("the log block marks a value as set by its switch with no switch set")
+    if notes_length != 319:
+        failures.append("every switch set with a long value: the notes are %s characters, expected 319 (cut at their room)" % notes_length)
+    if parsed != "1110000001 1110000":
+        failures.append("parse_number and parse_decimal: %s, expected 1110000001 1110000" % parsed)
+    for k in list(range(len(PCS))) + [-1, -2] + [1000 + i for i in range(len(ENV)) if 1000 + i in logs]:
         lines = logs.get(k, [])
-        if len(lines) != 5:
-            failures.append("PC %d: %d log lines, expected 5" % (k, len(lines)))
+        if len(lines) != 6:
+            failures.append("PC %d: %d log lines, expected 6" % (k, len(lines)))
         for n, text in lines:
             if not text.startswith("vk: policy: ") or n != len(text) or n >= 900:
                 failures.append("PC %d: a log line of %d characters that is not a 'vk: policy: ' line under 900: %s" % (k, n, text[:60]))
+    # (a driver's fix that is on says the version it was seen on, beside the driver's own: the Navi 22 card's fallback)
+    amd = "".join(text for _, text in logs.get(names.index(AMD_WIN), []))
+    if "on driver version 0x800161:" not in amd or "task_mesh_fallback=1(seen on 0x800161)" not in amd:
+        failures.append("the log block does not say the driver's version and the one task_mesh_fallback was seen on: %s" % amd[:300])
     for i, (expr, want) in enumerate(RULES):
         if rule_values.get(i) != want:
             failures.append("%s is %s, expected %d" % (expr, rule_values.get(i), want))
@@ -503,9 +774,9 @@ def main():
         failures.append("a PC nothing is known of: %s, expected 0 1 2 4096 3072" % none)
     if failures:
         raise SystemExit("FAIL:\n  " + "\n  ".join(failures))
-    print("ok: %d PCs, each of DevicePolicy's %d fields as today's rules have it; %d rule edges; the log block under 900 "
-          "characters a line; the facts filled before the device and the moved sites reading the policy"
-          % (len(PCS), len(BOOLS) + len(NUM_NAMES), len(RULES)))
+    print("ok: %d PCs, each of DevicePolicy's %d fields as the rules have it; %d environments through the switches' one rule; "
+          "%d rule edges; the log block under 900 characters a line; the facts filled before the device and the moved sites "
+          "reading the policy" % (len(PCS), len(BOOLS) + len(NUM_NAMES), len(ENV), len(RULES)))
 
 
 if __name__ == "__main__":

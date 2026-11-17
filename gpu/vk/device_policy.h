@@ -5,15 +5,16 @@
 // it is. Plain code with no Vulkan calls (the headers for the enums only), so tests/test_device_policy.py runs it on
 // made-up PCs and pins every field on each.
 //
-// This is the first step of moving the rules here. Most sites still decide for themselves, by the same rule, with their own
-// switch: each field says which. A field marked "read" is its site's unset default now; one marked "site" is computed here
-// by the site's rule for the log and the test, and the step named makes the site read it. The steps, each with the tests
-// that cut its sites: 2, the sites whose rule is already a tested header of its own; 3, the sizes; 4, the Intel and AMD
-// rules of the draws; 5, device creation; 6, the shader translation's (vk_shader.cpp, at once: an edit there has every
-// player translate again); 7, the mirrors and what is known only after the device is made.
-// The switches are not read here: each site keeps its own, parsed as it was.
+// The rules are moving here in steps. A field marked "read" is what its site uses: the default by the facts, then its
+// switch, read once by device_policy_env() with one rule for every switch (there). One marked "site" is computed here by
+// the site's rule, for the log and the test, while the site still decides with its own switch read; the step named moves
+// it: 2, the sites whose rule is already a tested header of its own; 3, the sizes; 4, the Intel and AMD rules of the
+// draws; 5, device creation; 6, the shader translation's (vk_shader.cpp, at once: an edit there has every player
+// translate again); 7, the mirrors' family and what is known only after the device is made.
 // The sizes that go by the driver's allowance are worked out from the allowance at the start (allowed_at_start); their
-// sites read the allowance at their own first call, after the renderer has allocated, so a site's number can be lower.
+// sites ask the same rule (policy_rule) with the allowance at their own first call, after the renderer has allocated, so
+// a site's number can be lower than the log's.
+// docs/development/device-policy.md is the guide.
 #pragma once
 
 #include <algorithm>
@@ -24,6 +25,9 @@
 
 #include <vulkan/vulkan_core.h>
 
+#ifndef LONGSHOT_ENV_H   // (env_value_off: the words that say off)
+#include "compat/longshot_env.h"
+#endif
 #include "astc_bc_policy.h"
 #include "auto_settings.h"
 #include "fallback_size_policy.h"
@@ -109,10 +113,12 @@ inline uint64_t mirror_budget(uint64_t vram) {
 /// RAM, which it draws from (vk_texture.cpp texture_frame): a third of the RAM is left to the game and the system (8 GB at
 /// least, 16 at most), then a cap by the RAM (1.5 GB at 8, 2 at 12, 2.5 at 16, 3.5 at 24, 4 at 32, 6 above), 1 GB at least,
 /// and never more than the share. RAM not known: taken as 8 GB
+inline uint64_t integrated_reserved(uint64_t ram) {   // (what of the RAM is left to the game, its targets and the system)
+    return std::max<uint64_t>(std::min<uint64_t>(ram / 3, 16 * kGB), 8 * kGB);
+}
 inline uint64_t integrated_texture_budget(uint64_t share, uint64_t ram) {
     if (!ram) ram = 8 * kGB;
-    uint64_t reserved = std::min<uint64_t>(ram / 3, 16 * kGB);
-    if (reserved < 8 * kGB) reserved = 8 * kGB;
+    const uint64_t reserved = integrated_reserved(ram);
     const uint64_t available = ram > reserved ? ram - reserved : 0;
     uint64_t b = std::min(available, share);
     const uint64_t cap = ram <= 8 * kGB ? 1536 * kMB : ram <= 12 * kGB ? 2048 * kMB : ram <= 16 * kGB ? 2560 * kMB
@@ -173,12 +179,60 @@ inline unsigned program_workers_in_play(unsigned cpus, unsigned usable) {
     return std::min(std::clamp(std::max(1u, cpus) / 4, 2u, 4u), usable);
 }
 
+/// Whether the textures' squeeze at the count line takes a quarter of the excess and not all of it (texture_frame): where
+/// the driver allows under 8 GB, each frame's own allowance
+inline bool squeeze_damped(uint64_t allowed) { return allowed < vram_compact::GLOBAL_MIN_GRAPHICS_REQ; }
+
+/// A number switch's value: decimal digits only (no sign, no space, nothing after), from lo to hi. false for anything
+/// else, which device_policy_env ignores and says so: atoi read "off" as 0 and a negative size as a huge one
+inline bool parse_number(const char* text, uint64_t lo, uint64_t hi, uint64_t& out) {
+    if (!text || !*text) return false;
+    uint64_t v = 0;
+    for (const char* c = text; *c; c++) {
+        if (*c < '0' || *c > '9') return false;
+        const uint64_t digit = (uint64_t)(*c - '0');
+        if (digit > hi || v > (hi - digit) / 10) return false;   // (past hi, whatever the type would wrap to)
+        v = v * 10 + digit;
+    }
+    if (v < lo) return false;
+    out = v;
+    return true;
+}
+/// The same for a number with a fraction (RX_VK_EQ_BIAS): digits, at most one point with digits on both sides, 0 to hi
+inline bool parse_decimal(const char* text, double hi, double& out) {
+    if (!text || *text < '0' || *text > '9') return false;
+    double v = 0, place = 0;
+    for (const char* c = text; *c; c++) {
+        if (*c == '.') {
+            if (place != 0 || c[1] < '0' || c[1] > '9') return false;
+            place = 1;
+            continue;
+        }
+        if (*c < '0' || *c > '9') return false;
+        if (place != 0) place /= 10, v += (*c - '0') * place;
+        else v = v * 10 + (*c - '0');
+        if (v > hi) return false;
+    }
+    out = v;
+    return true;
+}
+
 }  // namespace policy_rule
 
+/// The fields a switch can set (device_policy_env), for DevicePolicy::set and the log's mark
+enum class Sw : unsigned {
+    astc_on_cpu, batch_submits, compute_builds_serial, pcache_fetch_lock, split_before_draw, ub_snapshot, split_ub_flush,
+    occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers, count
+};
+
 // Each field: what it is, the PCs that get it and why (the site's own comment has the runs), its switch, and who decides
-// in this step. "read": the site takes the field as its unset default. "site, step N": the site still decides by the same
-// rule, and step N of the conversion moves it here.
+// (and the driver version the rule was seen on, where one is known). "read": the site uses the field, its switch read by
+// device_policy_env. "site, step N": the site still decides by the same rule with its own switch read, and step N of the
+// conversion moves it here.
 struct DevicePolicy {
+    uint32_t set_by_switch = 0;     // (a bit for each Sw whose switch set its field: set())
+    char switch_notes[320] = "";    // (the switches that set a field, and the values that were ignored, for the log)
+    bool set(Sw s) const { return (set_by_switch >> (unsigned)s) & 1u; }
     // ---- one driver's bug ----
     // The translation's three fixes: vk_vendor.h still makes them (dev.fixes, with their switches), until the stamp's step 6.
     bool fetch_bounds = false;          // every GPU but NVIDIA's: no zero for an out-of-bounds texel fetch. RX_VK_FETCH_BOUNDS
@@ -188,10 +242,13 @@ struct DevicePolicy {
     // RX_VK_FRAG_SHUFFLE_FALLBACK. Site (vk_shader.cpp make_profile), step 6
     bool frag_shuffle_fallback = false;
     // Every vendor but NVIDIA: positions invariant, as AMD's and Intel's compilers do not give a depth pass and its colour
-    // pass the same position. RX_VK_NO_INVARIANT. Site (vk_coopmat.cpp coopmat_init, which two tests cut), step 7
+    // pass the same position. By the vendor, so NVK goes without them as NVIDIA's own compiler does: whether Mesa's
+    // compiler needs them wants a run on NVK. RX_VK_NO_INVARIANT turns them off. Read (vk_coopmat.cpp coopmat_init)
     bool position_invariant = false;
     // Intel: a colour pass tests EQUAL against what another program wrote, and Intel's compiler does not give the two the
-    // same position to the last bit (holes in the ground); 64 units towards the camera. RX_VK_EQ_BIAS. Site (vk_draw.cpp), step 4
+    // same position to the last bit (holes in the ground); 64 units towards the camera. By the vendor: the site names no
+    // GPU, driver or version, so which of Intel's two compilers it is wants a run. RX_VK_EQ_BIAS=<units>, 0 off. Read
+    // (vk_draw.cpp dynamic_state)
     float equal_depth_bias = 0;
     // AMD but RADV: task and mesh programs built without the driver's optimizer, which hung the GPU (RX 6600, issues 461
     // and 484); on RADV they reset it built without (issue 1000). RX_VK_MESH_OPT. Site (vk_draw.cpp), step 4
@@ -202,15 +259,18 @@ struct DevicePolicy {
     // AMD's Windows driver: the cloth program 5fa56485a6b07619 built without the optimizer, which left its colour pipeline
     // pending (issues 461, 1540). No switch. Site (vk_draw.cpp, which asks the driver again), step 4
     bool amd_cloth_no_optimizer = false;
-    // AMD: one program's builds go to the driver one at a time, so a second waits outside it and not behind a faulted one
-    // (issue 996). RX_VK_DRIVER_FAULTS=2 on any GPU. Site (vk_draw.cpp), step 4
+    // AMD's Windows driver: one program's builds go to it one at a time, so a second waits outside it and not behind a
+    // faulted one (Hookshot issue 996, that driver's hang). It asked the vendor until this rule moved here, which held
+    // RADV's and AMDVLK's builds too. RX_VK_DRIVER_FAULTS=2 on any GPU, read at the site. Read (vk_draw.cpp)
     bool fault_gate_serial = false;
     // AMD's Windows driver on Navi 21 to 23 (mesh_mode.h's list): task + mesh draws through the compute fallback, as the
-    // native path timed out (Hookshot 996). Where the card has mesh shaders and buffer device addresses.
-    // RX_VK_TASK_MESH_FALLBACK. Site (vk_main.cpp create_device), step 5
+    // native path timed out (Hookshot 996; seen on driver 0x800161, and no later driver is known to end it). Where the
+    // card has mesh shaders and buffer device addresses. RX_VK_TASK_MESH_FALLBACK. Site (vk_main.cpp create_device), step 5
     bool task_mesh_fallback = false;
-    // 0 Automatic is native where the card has mesh shaders, 2 Compute: AMD off Windows, where RADV's native task and mesh
-    // path deadlocks its two rings (issue 2245). RX_VK_MESH_SHADERS. Site (create_device), step 5
+    // 0 Automatic is native where the card has mesh shaders, 2 Compute: RADV, whose native task and mesh path deadlocks
+    // its gfx and compute rings (issue 2245: RX 6800, RX 6600 XT, Steam Deck OLED, Ally X; no Mesa version is known to end
+    // it). It asked for AMD off Windows until this rule moved here, which took AMDVLK too, a driver the issue does not
+    // name. RX_VK_MESH_SHADERS, read at the site. Read (create_device, which asks the driver itself: the facts come later)
     int mesh_mode = 0;
     // RADV on GCN 1-4: fallback compute stages over this many phis are not built, as RADV's compiler grew past 25 GB on
     // them (an RX 580); 0 elsewhere, no limit. RX_VK_FALLBACK_PHI_LIMIT. Site (vk_draw.cpp), step 5
@@ -219,18 +279,22 @@ struct DevicePolicy {
     // Not where the row's Auto is side by side (intel_side_by_side_auto); the Intel shader compiles row and
     // RX_VK_NO_INTEL_SERIAL open it. Site (vk_internal.h intel_gate_on), step 4
     bool intel_compile_gate = false;
-    // Intel: compute pipelines built one at a time on a thread of their own (issue 496). RX_VK_COMPUTE_SERIAL. Site
-    // (vk_draw.cpp serial_builds_on), step 4
+    // Intel's Windows driver: compute pipelines built one at a time on a thread of their own, as igvk64 froze the PC with
+    // four at once (an Arc A750, issue 496). It asked the vendor until this rule moved here, which held Mesa's driver
+    // too. RX_VK_COMPUTE_SERIAL. Read (vk_draw.cpp serial_builds_on)
     bool compute_builds_serial = false;
-    // Intel on Windows: builds held off while a pipeline cache's data is fetched, as igvk64 faulted in the fetch beside
-    // them (Hookshot 999, an Arc 140V). RX_VK_PCACHE_FETCH_LOCK. Site (vk_draw.cpp pcache_fetch_lock_on), step 4
+    // Intel's Windows driver: builds held off while a pipeline cache's data is fetched, as igvk64 faulted in the fetch
+    // beside them (Hookshot 999, an Arc 140V; seen on driver 101.9175). RX_VK_PCACHE_FETCH_LOCK. Read (vk_draw.cpp
+    // pcache_fetch_lock_on)
     bool pcache_fetch_lock = false;
     // Intel: a part of a submission ends before a plain draw rather than after its 120th, as a part that began with mesh
-    // draws drew exploded triangles (an Arc B580 on Windows). RX_VK_SPLIT_BEFORE_DRAW. Site (vk_replay.cpp), step 4
+    // draws drew exploded triangles (an Arc B580 on Windows; seen on driver 101.9154). By the vendor: the cause was not
+    // found, so whether Mesa's driver or a GPU without mesh shaders needs it wants a run. RX_VK_SPLIT_BEFORE_DRAW. Read
+    // (vk_replay.cpp part_ends_before_draw)
     bool split_before_draw = false;
     // AMD's Windows driver on the graphics in Ryzen 7000 and 9000 desktop CPUs (0x164E, 0x13C0): ASTC decoded on the CPU,
-    // as the GPU decoder's one long submission had Windows reset the device (a Ryzen 9 7900X, 7 runs of 8).
-    // RX_VK_ASTC_CPU. Read (vk_texture.cpp astc_on_cpu)
+    // as the GPU decoder's one long submission had Windows reset the device (a Ryzen 9 7900X, 7 runs of 8; seen on driver
+    // 26.10.1). RX_VK_ASTC_CPU. Read (vk_texture.cpp astc_on_cpu)
     bool astc_on_cpu = false;
     // NVIDIA: the Deku Tree web's vertex code b449bcdb69b36a8a has its global loads inlined, as NVIDIA's compiler
     // substitutes a load's result there (#455). No switch. Site (vk_shader.cpp), step 6
@@ -254,27 +318,32 @@ struct DevicePolicy {
 
     // ---- what the device can do ----
     // A discrete card: its buffer pools get a copy in VRAM, as it reads the game's memory over PCIe (110 ms of GPU time a
-    // frame on a 3090 Ti in TOTK; an RX 580 28 to 54% faster). RX_VK_MIRROR. Site (vk_memory.cpp mirror_on), step 7
+    // frame on a 3090 Ti in TOTK; an RX 580 28 to 54% faster). RX_VK_MIRROR. Read (vk_memory.cpp mirror_on)
     bool mirrors = false;
     // Imports by chunks of 4 MB with mirrors (a mirror is its import's whole range), 16 without. RX_VK_IMPORT_CHUNK_MB.
     // Site (vk_memory.cpp import_chunk), step 7
     uint32_t import_chunk_mb = 16;
     // Intel: uniform buffers copied as submitted, as a GPU without mirrors reads memory the game has rewritten (and the
-    // B580 for the renderer's own delta push). RX_VK_UB_SNAPSHOT. Site (vk_draw.cpp ub_snapshot_wanted), step 4
+    // B580 for the renderer's own delta push). By the vendor until a GPU without mirrors that is not Intel's has been
+    // run with it. RX_VK_UB_SNAPSHOT. Read (vk_draw.cpp ub_snapshot_wanted)
     bool ub_snapshot = false;
     // Uniform updates written at each part's end; not on Intel without mirrors, where the game saw them mid-frame (a
-    // white flash every 8 frames on an Arc 140V, Hookshot 999). RX_VK_SPLIT_UBFLUSH. Site (vk_replay.cpp), step 4
+    // white flash every 8 frames on an Arc 140V, Hookshot 999). The mirrors as the run has them, RX_VK_MIRROR counted.
+    // RX_VK_SPLIT_UBFLUSH. Read (vk_replay.cpp)
     bool split_ub_flush = true;
     // The GPU's own float add on storage buffers, where the card has it and a run has shown it right
-    // (policy_rule::native_fadd_listed); elsewhere the compare-exchange loop. RX_VK_NATIVE_FADD. Site (create_device), step 5
+    // (policy_rule::native_fadd_listed, the one list: NVIDIA's driver; Intel's Windows driver from 101.9175 on Meteor Lake
+    // and Arrow Lake, 101.9154 on Battlemage, 101.9150 on Panther Lake); elsewhere the compare-exchange loop.
+    // RX_VK_NATIVE_FADD, read at the site. Site (create_device, which asks the list itself), step 5
     bool native_float_add = false;
     // A subgroup can have more than 32 lanes: the graphics stages' long warp path. RX_VK_WARP64. Site (make_profile), step 6
     bool warp64 = false;
 
     // ---- measured on one card ----
-    // RADV but GCN: the replay's submits held and sent as one (a Radeon 8060S on Bazzite, the submit 70 -> 6 ms a frame,
-    // issue 413; an RX 580 lost 4 fps). GCN here is no stage pinned to 32 lanes and 64-lane waves. RX_VK_BATCH. Read
-    // (vk_replay.cpp batch_on)
+    // RADV but on GCN 1-4: the replay's submits held and sent as one (a Radeon 8060S on Bazzite, the submit 70 -> 6 ms a
+    // frame, issue 413; an RX 580 lost 4 fps). GCN is DeviceFacts::radv_gcn, the one definition; it was "no stage pinned
+    // to 32 lanes and 64-lane waves" until this rule moved here, which RX_VK_NO_SUBGROUP_PIN made true of every 64-lane
+    // card and which took Vega (GFX9) for GCN too. RX_VK_BATCH. Read (vk_replay.cpp batch_on)
     bool batch_submits = false;
     // RADV: the software matrix multiplies' unrolled forms are tried (measured on the Steam Deck); a test shader on the
     // device then says which is used. RX_VK_MMA_UNROLL. Site (vk_coopmat.cpp), step 7
@@ -283,13 +352,15 @@ struct DevicePolicy {
     // the written-out form (Windows not tried). RX_VK_GM_LOOP. Site (vk_coopmat.cpp table_loop_wanted), step 7
     bool global_table_loop = false;
     // Intel's Windows driver on a discrete card: occlusion counts copied to host memory, not read from the pool (an Arc
-    // B580, 34.8 -> 45.8 fps in the market). Off with the parallel replay, at the site. RX_VK_OCC_COPY. Site (vk_replay.cpp), step 4
+    // B580, 34.8 -> 45.8 fps in the market; seen on driver 101.9154). Off with the parallel replay, at the site.
+    // RX_VK_OCC_COPY. Read (vk_replay.cpp occ_copy_wanted)
     bool occ_copy = false;
     // Intel on Windows, the Arc B-series from driver 101.9154: the Intel shader compiles row's Auto is side by side (a
     // B580 froze 248-409 s at an area's first visit one at a time). Site (intel_compiles.h, vk_menu.cpp), step 4
     bool intel_side_by_side_auto = false;
-    // AMD: FSR 4's passes tuned as the library makes them (an RX 6700 XT, 8.97 -> 4.04 ms). RX_VK_FSR4_TUNE=0. Read
-    // (vk_fsr4.cpp tune::on)
+    // AMD: FSR 4's passes tuned as the library makes them (an RX 6700 XT, 8.97 -> 4.04 ms; AMD's outputs bit for bit on
+    // Adrenalin 26.10.1). RX_VK_FSR4_TUNE can only turn it off: it rewrites AMD's shaders for AMD's GPUs. Read (vk_fsr4.cpp
+    // tune::on)
     bool fsr4_tune = false;
     // The Steam Deck's own APU: its peak clock state while its power level is auto, which the site reads later (+8% to
     // +46% for about 4 W). RX_VK_GPU_CLOCK. Site (gpu_clock.h, vk_gpu_clock.cpp), step 2
@@ -322,11 +393,12 @@ struct DevicePolicy {
     uint64_t compact_min_free = 0;
     // The write-back shadows' VRAM at most (policy_rule::wb_shadow_cap). RX_VK_WB_SHADOW_MB. Site (vk_memory.cpp shadow_room), step 3
     uint64_t wb_shadow_cap = 0;
-    // What the spare capture buffers may hold (policy_rule::cap_spare_max; ~0: no limit). RX_VK_CAP_SPARE_MB. The site
-    // (vk_memory.cpp cap_spare_max) calls the rule with the allowance at its own first call, as before
+    // What the spare capture buffers may hold (policy_rule::cap_spare_max; ~0: no limit). RX_VK_CAP_SPARE_MB=<MB>, 0 no
+    // limit. Read where the switch set it (set(Sw::cap_spare_max)); else the site (vk_memory.cpp cap_spare_max) asks the
+    // rule with the allowance at its own first call
     uint64_t cap_spare_max = ~0ull;
-    // The idle staging arenas kept (policy_rule::staging_keep). RX_VK_STAGING_KEEP_MB. Site (texture_frame, which many
-    // tests cut), step 3
+    // The idle staging arenas kept (policy_rule::staging_keep). RX_VK_STAGING_KEEP_MB=<MB>. Read where the switch set it;
+    // else the site (texture_frame) asks the rule with the allowance at its first frame
     uint64_t staging_keep = 0;
     // The textures' pool's blocks made at the start, of 32 MB: none on an integrated GPU, 8% of the heap (2 to 12) under
     // 8 GB, else 15% (2 to 24), as each made in play is ~170 ms on AMD's Windows driver (vram_compact.h blocks_at_start).
@@ -340,8 +412,8 @@ struct DevicePolicy {
     // Room in VMA's blocks lets that squeeze wait; not on an integrated GPU (vram_compact.h room_in_blocks). Site
     // (texture_frame), step 3
     bool room_in_blocks_rule = true;
-    // The squeeze takes a quarter of the excess where the driver allows under 8 GB, each frame's own allowance at the
-    // site. No switch. Site (texture_frame), step 3
+    // The squeeze takes a quarter of the excess where the driver allows under 8 GB (policy_rule::squeeze_damped). No
+    // switch. The site (texture_frame) asks the rule with each frame's own allowance
     bool squeeze_damped = false;
     // Linux's memory hold caps the texture budget only on an integrated GPU, whose textures are that memory. No switch.
     // Site (texture_frame), step 3
@@ -357,15 +429,14 @@ struct DevicePolicy {
     // An NVIDIA card named RTX, an AMD one named RX 9 or GFX12: Auto picks DLSS or FSR 4 where the build has it. Site
     // (auto_profile), step 2
     bool rtx = false, rdna4 = false;
-    // The background workers (policy_rule::workers). RX_VK_WORKERS. Site (vk_jobs.cpp, which two tests compile beside
-    // stand-ins for the renderer's headers), step 3
+    // The background workers (policy_rule::workers). RX_VK_WORKERS=<n>, 1 to 16. Read (vk_jobs.cpp start)
     unsigned workers = 2;
     // The capture's copy helpers (policy_rule::capture_helpers). RX_VK_CAPTURE_THREADS. Site (vk_memory.cpp), step 3
     unsigned capture_helpers = 2;
-    // The texture uploads' threads (policy_rule::texture_threads, texture_gather_threads). No switch. Sites (vk_texture.cpp,
-    // each cut by a test), step 3
+    // The texture uploads' threads (policy_rule::texture_threads, texture_gather_threads). No switch. Sites (vk_texture.cpp:
+    // three functions that checks compile on their own, with no device), step 3
     unsigned texture_threads = 1, texture_gather_threads = 1;
-    // The preparation's workers in play (policy_rule::program_workers_in_play). No switch. Site (vk_draw.cpp prepare_run), step 3
+    // The preparation's workers in play (policy_rule::program_workers_in_play). No switch. Read (vk_draw.cpp prepare_run)
     unsigned program_workers_in_play = 2;
     // Threaded rendering's Auto is on from 12 CPUs the process may use, where the mode is safe on this run
     // (threaded_rendering.h). Site (vk_menu.cpp), step 7
@@ -391,16 +462,22 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.position_invariant = !f.nvidia();
     p.equal_depth_bias = f.intel() ? 64.0f : 0.0f;
     p.mesh_no_optimizer = f.amd() && !f.radv();
-    p.mesh_mode = !f.windows && f.amd() ? 2 : 0;
+    // (corrected: the driver the deadlock is in, RADV, and not "AMD off Windows", which also took AMDVLK. To go back:
+    // !f.windows && f.amd(), here and in create_device)
+    p.mesh_mode = f.radv() ? 2 : 0;
     p.task_mesh_fallback = f.windows && mesh_rule::task_mesh_fallback_default(f.vendor_id, f.device_id) && f.mesh_shader &&
                            f.buffer_device_address;
     p.amd_retry_no_optimizer = f.amd() && p.task_mesh_fallback;
     p.amd_cloth_no_optimizer = f.windows && f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY;
-    p.fault_gate_serial = f.amd();
+    // (corrected: AMD's Windows driver, whose hang issue 996 is, and not the vendor, which also held RADV's and AMDVLK's
+    // builds to one at a time. To go back: f.amd())
+    p.fault_gate_serial = f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY;
     p.fallback_phi_limit = f.radv_gcn() ? fallback_size::kRadvGcnPhiLimit : 0;
     p.intel_side_by_side_auto = f.windows && f.intel() && intel_side_by_side_measured(f.device_id, f.driver_version);
     p.intel_compile_gate = f.windows && f.intel() && !p.intel_side_by_side_auto;
-    p.compute_builds_serial = f.intel();
+    // (corrected: Intel's Windows driver, whose compiler issue 496 is, and not the vendor, which also held ANV's compute
+    // builds to one at a time. To go back: f.intel())
+    p.compute_builds_serial = f.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
     p.pcache_fetch_lock = f.windows && f.intel();
     p.split_before_draw = f.intel();
     p.astc_on_cpu = f.windows && f.amd() && (f.device_id == 0x164E || f.device_id == 0x13C0);
@@ -420,7 +497,8 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.warp64 = f.subgroup_max > 32;
 
     // measured on one card
-    p.batch_submits = f.radv() && !(f.sg32_stages == 0 && f.subgroup_size > 32);
+    // (corrected: GCN by the one definition, radv_gcn. To go back: f.radv() && !(f.sg32_stages == 0 && f.subgroup_size > 32))
+    p.batch_submits = f.radv() && !f.radv_gcn();
     p.mma_unroll_try = f.radv();
     p.global_table_loop = f.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA && f.storage_buffer_array_dynamic_indexing;
     p.occ_copy = f.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS && f.discrete();
@@ -443,7 +521,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.vma_block = vma_block(heap), p.target_block = target_block(heap);
     p.count_line_pct = (uint32_t)vram_compact::count_line_pct(integrated);
     p.room_in_blocks_rule = !integrated;
-    p.squeeze_damped = allowed < vram_compact::GLOBAL_MIN_GRAPHICS_REQ;
+    p.squeeze_damped = squeeze_damped(allowed);
     p.linux_hold_caps_budget = !f.windows && integrated;
     p.dlss_cnn = heap && heap < 7 * kGB;
     {
@@ -465,6 +543,74 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     return p;
 }
 
+/// The switches over the defaults, read once (create_device), by one rule for all of them.
+/// A yes/no switch: unset or empty, the PC's default; 0, false, off or no (any case, spaces around them not counted), off;
+/// anything else, on. A number: decimal digits only, in the field's range; anything else is ignored, the default stays,
+/// and the log says so (switch_notes). Two can only turn their rule off, and say so where they are read.
+/// Only the fields marked "read" whose switch is named here: a site that still decides reads its own. get: getenv, or a test's
+template <class Get> void device_policy_env(DevicePolicy& p, const DeviceFacts& f, Get get) {
+    const auto note = [&](const char* name, const char* value, const char* what) {
+        const size_t n = std::strlen(p.switch_notes);
+        std::snprintf(p.switch_notes + n, sizeof p.switch_notes - n, "%s%s=%.24s%s", n ? "; " : "", name, value, what);
+    };
+    const auto mark = [&](Sw s, const char* name, const char* value) {
+        p.set_by_switch |= 1u << (unsigned)s;
+        note(name, value, "");
+    };
+    // (-1: unset or empty, 0: off, 1: on; e: the value)
+    const auto word = [&](const char* name, const char*& e) -> int {
+        e = get(name);
+        if (!e || !*e) return -1;
+        return env_value_off(e) ? 0 : 1;
+    };
+    const auto flag = [&](Sw s, const char* name, bool& v) {
+        const char* e = nullptr;
+        const int w = word(name, e);
+        if (w < 0) return;
+        v = w != 0;
+        mark(s, name, e);
+    };
+    const auto number = [&](Sw s, const char* name, uint64_t lo, uint64_t hi, uint64_t& out) -> bool {
+        const char* e = get(name);
+        if (!e || !*e) return false;
+        if (!policy_rule::parse_number(e, lo, hi, out)) {
+            note(name, e, " ignored (not a whole number in its range)");
+            return false;
+        }
+        mark(s, name, e);
+        return true;
+    };
+    flag(Sw::mirrors, "RX_VK_MIRROR", p.mirrors);
+    // (what goes by the mirrors goes by them as the run has them)
+    p.import_chunk_mb = p.mirrors ? 4 : 16;
+    p.split_ub_flush = !f.intel() || p.mirrors;
+    flag(Sw::split_ub_flush, "RX_VK_SPLIT_UBFLUSH", p.split_ub_flush);
+    flag(Sw::ub_snapshot, "RX_VK_UB_SNAPSHOT", p.ub_snapshot);
+    flag(Sw::astc_on_cpu, "RX_VK_ASTC_CPU", p.astc_on_cpu);
+    flag(Sw::batch_submits, "RX_VK_BATCH", p.batch_submits);
+    flag(Sw::compute_builds_serial, "RX_VK_COMPUTE_SERIAL", p.compute_builds_serial);
+    flag(Sw::pcache_fetch_lock, "RX_VK_PCACHE_FETCH_LOCK", p.pcache_fetch_lock);
+    flag(Sw::split_before_draw, "RX_VK_SPLIT_BEFORE_DRAW", p.split_before_draw);
+    flag(Sw::occ_copy, "RX_VK_OCC_COPY", p.occ_copy);
+    {   // (off only: the tuning rewrites AMD's shaders for AMD's GPUs, and a value that says on leaves the default)
+        const char* e = nullptr;
+        if (word("RX_VK_FSR4_TUNE", e) == 0) p.fsr4_tune = false, mark(Sw::fsr4_tune, "RX_VK_FSR4_TUNE", e);
+    }
+    {   // (a switch named for what it turns off: on takes the invariant positions away, off leaves the default)
+        const char* e = nullptr;
+        if (word("RX_VK_NO_INVARIANT", e) == 1) p.position_invariant = false, mark(Sw::position_invariant, "RX_VK_NO_INVARIANT", e);
+    }
+    if (const char* e = get("RX_VK_EQ_BIAS"); e && *e) {
+        double v = 0;
+        if (policy_rule::parse_decimal(e, 65536, v)) p.equal_depth_bias = (float)v, mark(Sw::equal_depth_bias, "RX_VK_EQ_BIAS", e);
+        else note("RX_VK_EQ_BIAS", e, " ignored (not a number from 0 to 65536)");
+    }
+    uint64_t n = 0;
+    if (number(Sw::cap_spare_max, "RX_VK_CAP_SPARE_MB", 0, 1048576, n)) p.cap_spare_max = n ? n << 20 : ~0ull;   // (0: no limit)
+    if (number(Sw::staging_keep, "RX_VK_STAGING_KEEP_MB", 0, 1048576, n)) p.staging_keep = n << 20;
+    if (number(Sw::workers, "RX_VK_WORKERS", 1, 16, n)) p.workers = (unsigned)n;
+}
+
 /// One line of the block, built in a buffer under 900 characters whatever it is given (a long driverInfo is cut short)
 struct PolicyLine {
     char text[880];
@@ -484,11 +630,18 @@ struct PolicyLine {
         va_end(ap);
         if (k > 0) n = std::min(n + (size_t)k, sizeof text - 1);
     }
-    void flag(const char* name, bool on) { add(" %s=%d", name, on ? 1 : 0); }
+    /// name=0 or 1; a * after it when its switch set it; and, on, the driver version the rule was seen on, where one is known
+    void flag(const char* name, bool on, bool by_switch = false, const char* seen_on = nullptr) {
+        add(" %s=%d%s", name, on ? 1 : 0, by_switch ? "*" : "");
+        if (on && seen_on) add("(seen on %s)", seen_on);
+    }
 };
 
-/// The block at the start: the facts, then the defaults this PC gets by them. x: the translation's three fixes as the run
-/// has them (dev.fixes, their switches read). line: void(const char*), a log line
+/// The block at the start: the facts, then what this PC gets by them, a * after a value its switch set (the last line names
+/// the switches read and the values ignored). A field a site still decides shows the default: the site's own switch is
+/// not in it. A driver's fix that is on says the driver version it was seen on, beside this driver's, so a report shows a
+/// workaround still applied on a newer driver. x: the translation's three fixes as the run has them (dev.fixes, their
+/// switches read). line: void(const char*), a log line
 template <class Line> void device_policy_log(const DevicePolicy& p, const DeviceFacts& f, const VendorFixes& x, Line line) {
     const auto mb = [](uint64_t bytes) { return (unsigned long long)(bytes >> 20); };
     {
@@ -502,23 +655,24 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
               (unsigned)f.subgroup_size, (unsigned)f.subgroup_max, (unsigned)f.sg32_stages);
         line(l.text);
     }
-    {   // (the first three as the run has them, vk_vendor.h; the rest are this PC's defaults, before any switch)
-        PolicyLine l("driver fixes (unset defaults; the sites and their switches decide):");
-        l.add(" fetch_bounds=%d nan_bits=%d gather_offset=%d (as run)", (int)x.fetch_bounds, (int)x.nan_bits, (int)x.gather_offset);
+    {   // (the first three as the run has them, vk_vendor.h)
+        PolicyLine l("driver fixes");
+        l.add(" on driver version %#x: fetch_bounds=%d nan_bits=%d gather_offset=%d", (unsigned)f.driver_version, (int)x.fetch_bounds,
+              (int)x.nan_bits, (int)x.gather_offset);
         l.flag("frag_shuffle_fallback", p.frag_shuffle_fallback);
-        l.flag("position_invariant", p.position_invariant);
-        l.add(" equal_depth_bias=%g", (double)p.equal_depth_bias);
+        l.flag("position_invariant", p.position_invariant, p.set(Sw::position_invariant));
+        l.add(" equal_depth_bias=%g%s", (double)p.equal_depth_bias, p.set(Sw::equal_depth_bias) ? "*" : "");
         l.flag("mesh_no_optimizer", p.mesh_no_optimizer);
         l.flag("amd_retry_no_optimizer", p.amd_retry_no_optimizer);
         l.flag("amd_cloth_no_optimizer", p.amd_cloth_no_optimizer);
         l.flag("fault_gate_serial", p.fault_gate_serial);
-        l.flag("task_mesh_fallback", p.task_mesh_fallback);
+        l.flag("task_mesh_fallback", p.task_mesh_fallback, false, "0x800161");
         l.add(" mesh_mode=%s fallback_phi_limit=%u", p.mesh_mode == 2 ? "compute" : "automatic", (unsigned)p.fallback_phi_limit);
         l.flag("intel_compile_gate", p.intel_compile_gate);
-        l.flag("compute_builds_serial", p.compute_builds_serial);
-        l.flag("pcache_fetch_lock", p.pcache_fetch_lock);
-        l.flag("split_before_draw", p.split_before_draw);
-        l.flag("astc_on_cpu", p.astc_on_cpu);
+        l.flag("compute_builds_serial", p.compute_builds_serial, p.set(Sw::compute_builds_serial));
+        l.flag("pcache_fetch_lock", p.pcache_fetch_lock, p.set(Sw::pcache_fetch_lock), "101.9175");
+        l.flag("split_before_draw", p.split_before_draw, p.set(Sw::split_before_draw), "101.9154");
+        l.flag("astc_on_cpu", p.astc_on_cpu, p.set(Sw::astc_on_cpu), "26.10.1");
         l.flag("inline_deku_web_loads", p.inline_deku_web_loads);
         l.flag("dma_buf_imports", p.dma_buf_imports);
         l.flag("nv_checkpoints", p.nv_checkpoints);
@@ -528,19 +682,19 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         line(l.text);
     }
     {
-        PolicyLine l("can and measured (unset defaults):");
-        l.flag("mirrors", p.mirrors);
+        PolicyLine l("can and measured:");
+        l.flag("mirrors", p.mirrors, p.set(Sw::mirrors));
         l.add(" import_chunk=%u MB", (unsigned)p.import_chunk_mb);
-        l.flag("ub_snapshot", p.ub_snapshot);
-        l.flag("split_ub_flush", p.split_ub_flush);
-        l.flag("native_float_add", p.native_float_add);
+        l.flag("ub_snapshot", p.ub_snapshot, p.set(Sw::ub_snapshot));
+        l.flag("split_ub_flush", p.split_ub_flush, p.set(Sw::split_ub_flush));
+        l.flag("native_float_add", p.native_float_add, false, f.nvidia() ? nullptr : "Intel 101.9150 to 101.9175 by family");
         l.flag("warp64", p.warp64);
-        l.flag("batch_submits", p.batch_submits);
+        l.flag("batch_submits", p.batch_submits, p.set(Sw::batch_submits));
         l.flag("mma_unroll_try", p.mma_unroll_try);
         l.flag("global_table_loop", p.global_table_loop);
-        l.flag("occ_copy", p.occ_copy);
-        l.flag("intel_side_by_side_auto", p.intel_side_by_side_auto);
-        l.flag("fsr4_tune", p.fsr4_tune);
+        l.flag("occ_copy", p.occ_copy, p.set(Sw::occ_copy), "101.9154");
+        l.flag("intel_side_by_side_auto", p.intel_side_by_side_auto, false, "101.9154");
+        l.flag("fsr4_tune", p.fsr4_tune, p.set(Sw::fsr4_tune));
         l.flag("gpu_clock_peak", p.gpu_clock_peak);
         l.flag("presenter_queue", p.presenter_queue);
         l.flag("pcache_small_pc", p.pcache_small_pc);
@@ -548,12 +702,13 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
     }
     {
         PolicyLine l("sizes by the allowance at the start (the sites read it later):");
-        l.add(" textures %llu MB, mirrors %llu, target pool %llu, compaction from %llu, shadows %llu, staging kept %llu, spare"
+        l.add(" textures %llu MB, mirrors %llu, target pool %llu, compaction from %llu, shadows %llu, staging kept %llu%s, spare"
               " captures ",
               mb(p.texture_budget), mb(p.mirror_budget), (unsigned long long)p.target_pool_mb, mb(p.compact_min_free),
-              mb(p.wb_shadow_cap), mb(p.staging_keep));
+              mb(p.wb_shadow_cap), mb(p.staging_keep), p.set(Sw::staging_keep) ? "*" : "");
         if (p.cap_spare_max == ~0ull) l.add("no limit");
         else l.add("%llu", mb(p.cap_spare_max));
+        if (p.set(Sw::cap_spare_max)) l.add("*");
         l.add("; blocks at the start %u, of %llu MB (targets %llu); count line %u%%", (unsigned)p.image_blocks_at_start, mb(p.vma_block),
               mb(p.target_block), (unsigned)p.count_line_pct);
         l.flag("room_in_blocks_rule", p.room_in_blocks_rule);
@@ -570,10 +725,15 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("auto_render_third", p.auto_render_third);
         l.flag("rtx", p.rtx);
         l.flag("rdna4", p.rdna4);
-        l.add("; workers %u, capture helpers %u, texture threads %u (gather %u), program workers in play %u", p.workers, p.capture_helpers,
-              p.texture_threads, p.texture_gather_threads, p.program_workers_in_play);
+        l.add("; workers %u%s, capture helpers %u, texture threads %u (gather %u), program workers in play %u", p.workers,
+              p.set(Sw::workers) ? "*" : "", p.capture_helpers, p.texture_threads, p.texture_gather_threads, p.program_workers_in_play);
         l.flag("threaded_auto_cpus", p.threaded_auto_cpus);
         l.flag("drop_modules_small_ram", p.drop_modules_small_ram);
+        line(l.text);
+    }
+    {
+        PolicyLine l("switches (* above: set by its switch; the other values are this PC's defaults):");
+        l.add(" %s", p.switch_notes[0] ? p.switch_notes : "none of these is set");
         line(l.text);
     }
 }

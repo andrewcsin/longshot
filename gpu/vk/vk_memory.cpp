@@ -144,6 +144,7 @@ struct SrwMutex {   // (a slim reader/writer lock: half std::mutex's cost, taken
     SRWLOCK l = SRWLOCK_INIT;
     void lock() { AcquireSRWLockExclusive(&l); }
     void unlock() { ReleaseSRWLockExclusive(&l); }
+    bool try_lock() { return TryAcquireSRWLockExclusive(&l) != 0; }
 };
 SrwMutex pools_mu;
 uint32_t generation = ~0u;
@@ -2775,6 +2776,10 @@ namespace {
 /// pools_mu held.
 Pool* pool_cache[4096];   // (by 64 KB page: the pools buffer bindings hit lately)
 std::atomic<uint64_t> pools_gen{1};   // (bumped when a pool leaves the table: the recording threads' caches go stale)
+// (longshot) The ranges of device addresses given back: a mirror's, an import's, a sparse mirror's block (rt_addr_guard.h). The ray tracing's hit records keep addresses of
+// these buffers for many frames; it asks which went since it last looked (gpu_given_back_since) and withdraws the records that name them
+rt::addr_guard::Ring given_back_ring;
+std::mutex given_back_mu;
 struct TlPool {
     Pool* p;
     uint64_t gen;
@@ -3181,6 +3186,18 @@ uint64_t mirror_budget() {
     return b;
 }
 uint64_t mirror_bytes = 0, mirror_epoch = 0;
+uint64_t given_back_address_of(VkBuffer buffer) {
+    if (!buffer) return 0;
+    VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    da.buffer = buffer;
+    return vkGetBufferDeviceAddress(dev.device, &da);
+}
+void given_back_note(uint64_t pool, VkBuffer buffer, uint64_t address, uint64_t size, const char* kind) {
+    if (!address) address = given_back_address_of(buffer);   // (a mirror's buffer: its address is asked here, while the buffer is alive)
+    if (!address) size = 0;   // (not known: every address of a record counts as gone)
+    std::lock_guard lk(given_back_mu);
+    given_back_ring.push(address, size, pool, mirror_epoch, kind);
+}
 bool mirror_upload = false;   // (a submission is being recorded: its upload command buffer takes the syncs)
 std::vector<Pool*> mirror_wanted, mirror_synced;
 struct WriteBack {
@@ -4006,6 +4023,32 @@ uint64_t gpu_pool_start(uint64_t gpu) {   // (EvilOOT) where it begins
 
 // (pools leaving, a mirror made, or the next submission: a remembered read binding is looked up again)
 uint64_t gpu_pools_generation() { return pools_gen.load(std::memory_order_relaxed); }
+uint64_t gpu_given_back_since(uint64_t seen, std::vector<rt::addr_guard::Range>* out, bool* lost) {
+    std::lock_guard lk(given_back_mu);
+    *lost = !given_back_ring.since(seen, out);
+    return given_back_ring.last();
+}
+std::string gpu_address_describe(uint64_t address) {
+    std::string live;
+    std::unique_lock pl(pools_mu, std::try_to_lock);   // (a fault's report must not wait on a lock a stuck thread holds)
+    if (pl.owns_lock()) {
+        const auto holds = [&](const Pool& p) {
+            char text[160];
+            if (p.buffer && p.address && address >= p.address && address - p.address < p.hi - p.lo) {
+                std::snprintf(text, sizeof text, "the import of pool %#llx (%llu MB)%s", (unsigned long long)p.lo, (unsigned long long)((p.hi - p.lo) >> 20), p.retired_ms ? ", retired" : ", live");
+                live = text;
+            } else if (const uint64_t m = p.mirror ? given_back_address_of(p.mirror) : 0; m && address >= m && address - m < p.hi - p.lo) {
+                std::snprintf(text, sizeof text, "the mirror of pool %#llx (%llu MB)%s", (unsigned long long)p.lo, (unsigned long long)((p.hi - p.lo) >> 20), p.sparse ? ", sparse (a block that is not resident?)" : "");
+                live = text;
+            }
+        };
+        for (const auto& [lo, p] : imported) holds(p);
+        for (const auto& nh : retired_pools) holds(nh.mapped());
+    }
+    if (live.empty()) live = rt::describe_scene_address(address);
+    std::lock_guard lk(given_back_mu);
+    return rt::addr_guard::describe(address, given_back_ring, mirror_epoch, live);
+}
 uint64_t gpu_bind_stamp() {
     return pools_gen.load(std::memory_order_relaxed) ^ (mirror_epoch * 0x9E3779B97F4A7C15ull);
 }
@@ -4285,6 +4328,7 @@ void retired_imports_give_back() {   // (pools_mu held)
         if ((p.mstate == Pool::MIRROR_NONE || p.mstate == Pool::MIRROR_REFUSED) && !p.inherit_pending &&
             p.retired_value <= mem_completed &&
             p.last_value <= mem_completed && retired_give_back::due(mode, idle, idle_ms, floor_ms, want > 0)) {
+            given_back_note(p.lo, VK_NULL_HANDLE, p.address, p.hi - p.lo, "import");
             dead_imports.push_back({p.buffer, p.memory, std::max(mem_rec_value, p.last_value), p.hi - p.lo, std::move(p.pieces)});
             dead_import_bytes += p.hi - p.lo;
             p.pieces.clear();
@@ -4311,6 +4355,7 @@ void mirror_free(Pool& p) {
         if (live != imported.end() && &live->second == &p) guest_pages_set(p.lo, p.hi, p.address);
     }
     const uint64_t size = mirror_size(p);
+    given_back_note(p.lo, p.mirror, 0, p.hi - p.lo, "mirror");   // (before the buffer is queued: the whole range of the pool, a sparse mirror's blocks too)
     if (p.sparse) {   // (its buffer, then its blocks' memory: sparse_reap. A released block's is in dead_blocks already)
         dead_sparse.push_back({p.mirror, std::max(mem_rec_value, p.last_value), {}, sparse_tl_value.load(std::memory_order_relaxed)});
         for (VmaAllocation& a : p.blocks)
@@ -4504,6 +4549,7 @@ void imports_give_back() {   // (pools_mu held)
         if (grace) p.retired_value = ~0ull, p.retired_ms = import_now_ms();   // (AMD, Intel on Windows: after the wait, above)
         freed += p.hi - p.lo;
         evicted_import_bytes += p.hi - p.lo;
+        given_back_note(p.lo, VK_NULL_HANDLE, p.address, p.hi - p.lo, "import");
         n++;
         evicted_pools.push_back(imported.extract(it));
     }
@@ -5107,6 +5153,8 @@ void sparse_release() {
             p.block_dead_since[i] = 0;
             block_has_set(p, i, false);
             const uint64_t a = p.lo + (uint64_t)i * b, e = std::min(p.hi, a + b);
+            if (const uint64_t mirror_at = given_back_address_of(p.mirror)) given_back_note(p.lo, VK_NULL_HANDLE, mirror_at + (a - p.lo), e - a, "sparse block");
+            else given_back_note(p.lo, VK_NULL_HANDLE, 0, 0, "sparse block");
             if (e > a) guest_pages_set(a, e, p.address + (a - p.lo));
             p.released[i] = p.blocks[i];
             dead_blocks.push_back({p.mirror, &p, i, p.blocks[i], std::max(mem_rec_value, p.last_value), ++p.release_gen[i]});

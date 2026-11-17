@@ -2,6 +2,7 @@
 #include "vk_rt_bindless.h"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -42,6 +43,10 @@ struct State {
     };
     std::vector<Held> held;
     uint64_t seen_destroy = 0;
+    // (textures whose image went or moved, said by the texture side from any thread: their slots are pointed at the dummy at the table's next call, before the next recording that could read them)
+    std::mutex gone_mu;
+    std::vector<uint32_t> gone;
+    std::atomic<bool> has_gone{false}, listening{false};   // (listening: the table is made; before that, and with the ray tracing off, nothing is kept)
     std::unordered_set<uint32_t> told;   // (textures whose refusal the log has told, by their id; 0: the ones with no image yet)
 };
 State& st() {
@@ -117,6 +122,39 @@ void write_dummy(State& s, uint32_t first, uint32_t count) {
 
 const char* missing() { return st().missing; }
 
+void texture_gone(uint32_t id) {
+    State& s = st();
+    if (!s.listening.load(std::memory_order_acquire)) return;
+    std::lock_guard lk(s.gone_mu);
+    s.gone.push_back(id);
+    s.has_gone.store(true, std::memory_order_release);
+}
+namespace {
+/// Slots that name a texture whose image went or moved: the dummy now (the descriptor names a view that is destroyed once the GPU is past the copy or the last use, and an image whose memory
+/// the allocator then gives back: a ray that samples it is a GPU page fault), and stale: a touch is refused, the record that names it is made again. s.mu held
+void drain_gone(State& s) {
+    if (!s.has_gone.load(std::memory_order_acquire)) return;
+    std::vector<uint32_t> ids;
+    {
+        std::lock_guard lk(s.gone_mu);
+        ids.swap(s.gone);
+        s.has_gone.store(false, std::memory_order_release);
+    }
+    if (!s.prepared) return;
+    const std::unordered_set<uint32_t> set(ids.begin(), ids.end());
+    uint32_t n = 0;
+    for (uint32_t slot = 0; slot < s.held.size(); slot++) {
+        State::Held& h = s.held[slot];
+        if (!h.live || !set.count(h.id)) continue;
+        write_dummy(s, slot, 1);
+        if (!h.stale) h.stale = true, s.counts.stale++;
+        s.counts.repointed++, n++;
+    }
+    static int told = 0;
+    if (n && told++ < 40) logf("vk: rt bindless: %u slots pointed at the dummy (%zu textures' images moved or went; %llu so far): their records are made again at their turn", n, set.size(), static_cast<unsigned long long>(s.counts.repointed));
+}
+}   // namespace
+
 bool ready() {
     State& s = st();
     std::lock_guard lk(s.mu);
@@ -138,6 +176,7 @@ uint32_t capacity() { return st().capacity; }
 void prepare(VkCommandBuffer cmd) {
     State& s = st();
     std::lock_guard lk(s.mu);
+    drain_gone(s);
     if (!s.ok || s.dummy_tried) return;
     s.dummy_tried = true;
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -169,12 +208,14 @@ void prepare(VkCommandBuffer cmd) {
     vkCmdPipelineBarrier2(cmd, &di);
     write_dummy(s, 0, s.capacity);   // (every slot names the dummy until a texture is given it)
     s.prepared = true;
+    s.listening.store(true, std::memory_order_release);
 }
 
 uint32_t slot_for(const nvn_tex* t, const nvn_view* v, bool has_view, uint64_t frame) {
     State& s = st();
     std::lock_guard lk(s.mu);
     if (!s.ok || !s.prepared || !t) return rt_hitrec::kNoSlot;
+    drain_gone(s);
     if (s.answers_frame != frame) s.answers.clear(), s.answers_frame = frame;
     if (const auto it = s.answers.find(t); it != s.answers.end()) return it->second;
     uint32_t answer = rt_hitrec::kNoSlot;
@@ -224,6 +265,7 @@ uint32_t slot_for(const nvn_tex* t, const nvn_view* v, bool has_view, uint64_t f
 bool touch(uint32_t slot, uint64_t frame, uint32_t incarnation) {
     State& s = st();
     std::lock_guard lk(s.mu);
+    drain_gone(s);
     if (!s.ok || !s.prepared || (slot < s.held.size() && s.held[slot].stale)) return false;
     return s.slots.touch(slot, frame, incarnation);
 }
@@ -237,6 +279,7 @@ void frame(uint64_t now) {
     State& s = st();
     std::lock_guard lk(s.mu);
     if (!s.ok || !s.prepared) return;
+    drain_gone(s);
     s.freed.clear();
     s.counts.expired += s.slots.expire(now, &s.freed);
     for (const uint32_t slot : s.freed) {
@@ -255,11 +298,12 @@ void frame(uint64_t now) {
     }
 }
 
-Stats stats() {
+Stats stats(uint64_t frame) {
     State& s = st();
     std::lock_guard lk(s.mu);
     Stats out = s.counts;
     out.used = static_cast<uint32_t>(s.slots.used());
+    if (frame) out.held_by_records = static_cast<uint32_t>(s.slots.held_by_touch(frame));
     return out;
 }
 

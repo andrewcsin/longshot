@@ -84,6 +84,7 @@
 #include <vector>
 
 #include "dlss_actor.h"   // (the skinned draws' vertex layouts, as the upscalers' actor motion names them)
+#include "vk_rt_glass.h"   // (ours, not #727's: window glass that lets rays through)
 #include "vk_gprof.h"
 #include "rt_budget.h"
 #include "rt_di_policy.h"   // (ours, not #727's: bit 32's gate)
@@ -99,6 +100,7 @@
 #include "vk_rt_holes.h"   // (ours, not #727's: a terrain patch open at the game's holes, without micromaps)
 #include "vk_rt_cost.h"   // (ours, not #727's: RX_VK_RT_COST, where the top level's CPU time goes)
 #include "vk_rt_inst.h"   // (ours, not #727's: RX_VK_RT_PERSIST, the instances that keep their slot in the top level)
+#include "vk_rt_bindless.h"   // (ours, not #727's: the store's bound looks at the bindless table the records keep in use)
 #include "vk_rt_omm.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -499,6 +501,12 @@ struct State {
     uint64_t static_mesh_asked = 0, static_mesh_done = 0;
     float remembered_eye[3]{};                             // (the camera's place the frame before: a jump is another place)
     uint64_t st_remembered = 0;
+    uint64_t st_bound[inst::bound::kReasons]{};   // (ours, not #727's: remembered slots let go by the store's bounds since the last status line, by reason)
+    uint64_t bound_hold = 0;                      // (the store's tick before which no remembered model takes a slot again: a pass let go for the bottom levels or the video memory)
+    uint64_t blas_budget = 0;                     // (the bottom levels' budget in bytes, from scene_present)
+    uint64_t bound_warned = 0;                    // (the frame of the last WARNING line)
+    uint64_t tables_refused_seen = 0;             // (what the bindless and the residuals' tables had refused at the last pass)
+    inst::bound::TableGuard table_guard;          // (the table rule's memory: it fired, and whether that helped)
     std::unordered_map<uint64_t, Blas> skins;   // (the skinned draws' own, by geometry and which draw of it in the frame)
     // (a skinned geometry's objects, their keys in `skins`; and the draw each was last drawn by, to place it out of view)
     std::unordered_map<uint64_t, std::vector<uint64_t>> skin_keys;
@@ -528,6 +536,7 @@ struct State {
         uint64_t frame;
     };
     std::unordered_map<uint32_t, EmissionLast> emission_last;   // (by material slot: what its record was last written from)
+    std::unordered_map<uint32_t, EmissionJob> emission_job_last;   // (ours, not #727's: by material slot: the job that wrote it, so that a glow that goes off is written as zero with the same texture)
     std::unordered_map<uint32_t, uint64_t> emission_owner;      // (by material slot: the geometry whose glow it holds)
     std::unordered_map<uint64_t, float> glow_falloff;           // (glow_falloff's, by geometry, point and radius)
     VkPipeline emission = VK_NULL_HANDLE;
@@ -1251,18 +1260,30 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
         return std::isfinite(f) ? f : 0.0f;
     };
     const float kf = w(79), jf = w(78), intensity = w(106), radius = std::clamp(w(72), 0.01f, 1.0f), power = w(75);
-    if (!(kf >= 0 && kf < 7 && jf >= 0 && jf < 64 && intensity > 0 && power > 0)) return;
+    // (ours, not #727's: a glow that is off now (the game's time of day turns the words to 0) zeroes the record this geometry wrote: it was left at the night's value. Only a slot this geometry owns)
+    const auto glow_off = [&] {
+        const auto owner = S.emission_owner.find(slot), last = S.emission_owner.end();
+        const auto was = S.emission_last.find(slot);
+        const auto job = S.emission_job_last.find(slot);
+        if (owner == last || owner->second != gh || was == S.emission_last.end() || job == S.emission_job_last.end()) return;
+        if (!(was->second.scale[0] + was->second.scale[1] + was->second.scale[2] > 0.0f)) return;   // (already zero)
+        EmissionJob zero = job->second;
+        zero.scale[0] = zero.scale[1] = zero.scale[2] = zero.scale[3] = 0.0f;
+        S.emission_jobs.push_back(zero);
+        was->second = {{0.0f, 0.0f, 0.0f}, texture_frame_no()};
+    };
+    if (!(kf >= 0 && kf < 7 && jf >= 0 && jf < 64 && intensity > 0 && power > 0)) return glow_off();
     const uint32_t k = (uint32_t)kf, j = (uint32_t)jf;
     const float c[3] = {w(4 * j + 32), w(4 * j + 33), w(4 * j + 34)};
-    if (!(c[0] > 0 || c[1] > 0 || c[2] > 0)) return;
+    if (!(c[0] > 0 || c[1] > 0 || c[2] > 0)) return glow_off();
     // (a block whose glow words are all their defaults, intensity, power, radius and the colour exactly 1, is no light: Link
     // and the Know-It-All house's trunk carry one and glowed grey. RX_VK_RT_EMISSION_DEFAULTS=1 takes them as before)
     static const bool defaults = env_int("RX_VK_RT_EMISSION_DEFAULTS", 0) != 0;
-    if (!defaults && intensity == 1 && power == 1 && w(72) == 1 && c[0] == 1 && c[1] == 1 && c[2] == 1) return;
+    if (!defaults && intensity == 1 && power == 1 && w(72) == 1 && c[0] == 1 && c[1] == 1 && c[2] == 1) return glow_off();
     // (the falloff over the surface, from the geometry; the wrapped N.L taken as a half)
     const float point[3] = {w(56), w(57), w(58)};
     const float falloff = glow_falloff(S, g, radius, point);
-    if (falloff <= 0) return;
+    if (falloff <= 0) return glow_off();
     float scale[3];
     for (int i = 0; i < 3; i++) scale[i] = std::min(intensity * power / (radius * radius) * falloff * 0.5f * gain * std::max(c[i], 0.0f), 1000.0f);
     // (the mask: the material's texture k)
@@ -1299,6 +1320,7 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
     job.slot = slot;
     std::memcpy(job.scale, scale, sizeof scale);
     S.emission_jobs.push_back(job);
+    S.emission_job_last[slot] = job;   // (ours, not #727's)
     S.emission_last[slot] = {{scale[0], scale[1], scale[2]}, frame};
     static std::atomic<int> told{0};
     if (told++ < 40)
@@ -2732,6 +2754,30 @@ void debug_counters_log(State& S) {
 
 }  // namespace
 
+/// (longshot) Which of the scene's own buffers a device address is in (a device fault's report: the bottom levels' arena, the skinned and mesh arenas, the instances
+/// and the rest); "" for none
+std::string describe_scene_address(uint64_t address) {
+    if (!address) return {};
+    State& S = st();
+    const struct { const char* name; uint64_t at, bytes; } buffers[] = {
+        {"the bottom levels' arena", S.arena_address, S.arena_bytes},
+        {"the mesh arena", S.mesh_arena_address, S.mesh_arena_bytes},
+        {"the scene's pool", S.pool_address, S.pool_bytes},
+        {"the transform-feedback arena", S.xfb_address, S.xfb_bytes},
+        {"the leaf arena", S.leaf_arena_address, S.leaf_arena_bytes},
+        {"the scratch", S.scratch_address, S.scratch_bytes},
+        {"the cut-outs' arena", S.omm_arena_address, S.omm_arena_bytes},
+        {"the cut-outs' scratch", S.omm_scratch_address, S.omm_scratch_bytes},
+    };
+    for (const auto& b : buffers)
+        if (b.at && address >= b.at && address - b.at < b.bytes) {
+            char text[96];
+            std::snprintf(text, sizeof text, "%s (%#llx + %llu)", b.name, static_cast<unsigned long long>(b.at), static_cast<unsigned long long>(address - b.at));
+            return text;
+        }
+    return {};
+}
+
 // ---- vk_main.cpp's hooks ------------------------------------------------------------------------------------------------
 void scene_device_extensions(std::vector<const char*>& want, const std::vector<VkExtensionProperties>& all) {
     if (!on()) return;
@@ -3290,6 +3336,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     const bool persist = inst::active(), persist_check = inst::checking();
     const uint32_t inst_base = inst::stable();
     inst::Store& T = inst::store();
+    if (glass::poll() && persist) T.make_all_urgent();   // (ours, not #727's: the glass's rule for instance masks changed: the stored rows are written again at their next look)
     uint32_t put_slot = inst::kNoSlot;   // (the instance place() writes goes to this slot, not after the frame's)
     bool probe_store = false;            // (near_first of a candidate for a slot also looks at the stored instances)
     if (inst::was_reset()) {             // (the store was let go: the slots its notes name are not its now)
@@ -3411,6 +3458,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         // (RX_VK_RT_TERRAIN_MASK=<mask>, a test: the height-field ground under a mask of its own, to see it apart)
         static const int terrain_mask = env_int("RX_VK_RT_TERRAIN_MASK", 0);
         if (terrain_mask && n.terrain) in.mask = (uint8_t)terrain_mask;
+        if (glass::passes(n.program)) in.mask = 0;   // (ours, not #727's: the glass of a window under glasspass=all is taken by no ray: the sun and the sky come in)
         if (big::wanted()) {   // (ours, not #727's: the biggest instances told, the leave list: vk_rt_scene_big.h)
             big::Placed bp;
             bp.key = GeoHash{}(n.g), bp.program = n.program, bp.mask = in.mask, bp.tris = (uint32_t)n.g.count / 3;
@@ -4089,7 +4137,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         // (ours, not #727's: the kept set's bound. RX_VK_RT_KEEP_BOUND=<m>: a remembered model farther from the camera than that has no slot until it is near again; RX_VK_RT_KEEP_AGE=<frames>: one the
         // camera has not drawn for that long is let go of. Both 0 (off) by default, both only with the instance store)
         static const float keep_bound = (float)std::max(env_int("RX_VK_RT_KEEP_BOUND", 0), 0);
-        static const int keep_age = std::max(env_int("RX_VK_RT_KEEP_AGE", 0), 0);
+        static const int keep_age = std::max(env_int("RX_VK_RT_KEEP_AGE", (int)inst_limits().max_age), 0);   // (the default is the store's bound; 0 off)
         uint32_t bound_sent = 0, bound_woken = 0, bound_aged = 0;
         // (ours, not #727's: with the store the loop is over the models that need a look this frame: those with no slot, the stored ones whose turn it is, the dormant once in 16 frames)
         std::vector<uint64_t> rem_work;
@@ -4163,6 +4211,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 probe_store = false;
                 if (placing) {
                     if (persist && !stored) {
+                        if (T.tick() < S.bound_hold || T.live_of(inst::kRemembered) >= inst_limits().max_slots + inst_limits().max_slots / 10) {   // (ours, not #727's: the bounds say no room now)
+                            rem_next();
+                            continue;
+                        }
                         const uint32_t slot = T.alloc(it->first, inst::near_of(GeoHash{}(g), r.n.m), inst::kRemembered, &b->second, 60000, false);
                         if (slot == inst::kNoSlot) {
                             rem_next();
@@ -5062,6 +5114,8 @@ void scene_present() {
             if (now - it->second.b.used > 120 && it->second.b.as) drop_blas(S, it->second.b), drop_micromap(S, it->second);
             ++it;
         }
+        S.blas_budget = budget;
+        inst_bound_pass(S, now, budget);   // (ours, not #727's: the store's kept models let go, the least recently drawn first, where the bounds say)
         if (S.blas_bytes > budget) {
             std::vector<std::pair<uint64_t, const Geo*>> by_age;
             for (auto& kv : S.blas)
@@ -5144,7 +5198,8 @@ void scene_present() {
         std::memset(S.st_cascade_left, 0, sizeof S.st_cascade_left);
         std::memset(S.st_reasons, 0, sizeof S.st_reasons);
     }
-    if (S.presents % 600 == 0) inst::report();   // (ours, not #727's)
+    if (S.presents % 600 == 0) inst::report(), glass::report();   // (ours, not #727's)
+    if (S.presents % 600 == 0) inst_bound_report(S, texture_frame_no());   // (ours, not #727's: also with the store off, for the bottom levels and the video memory)
     if (cost::on() && S.presents % 600 == 0) cost::report(S.cost);   // (ours, not #727's)
     big::present(S.presents);   // (ours, not #727's: the leave list's control file every 30 presents, the biggest instances told every 600)
     who::present();   // (ours, not #727's: the sun probes' answers, vk_rt_scene_who.h)

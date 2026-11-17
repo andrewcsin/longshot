@@ -27,7 +27,7 @@ public:
     int slot_for(uint64_t key, uint64_t frame, bool* fresh = nullptr) {
         if (fresh) *fresh = false;
         const auto it = used_.find(key);
-        if (it != used_.end()) return it->second.used = frame, static_cast<int>(it->second.slot);
+        if (it != used_.end()) return it->second.used = frame, it->second.drawn = frame, static_cast<int>(it->second.slot);
         uint32_t slot;
         if (!free_.empty()) {
             slot = free_.back();
@@ -37,7 +37,7 @@ public:
         } else {
             return kFull;
         }
-        auto& u = used_[key] = {slot, frame};
+        auto& u = used_[key] = {slot, frame, frame};
         if (by_slot_.size() <= slot) by_slot_.resize(capacity_, nullptr), given_.resize(capacity_, 0);
         by_slot_[slot] = &u;   // (the map's nodes stay where they are until erased)
         given_[slot]++;
@@ -69,6 +69,13 @@ public:
         return n;
     }
     size_t used() const { return used_.size(); }
+    /// Slots in use within kIdleFrames that no key was asked for in that time: held by a kept record's touch alone
+    size_t held_by_touch(uint64_t frame) const {
+        size_t n = 0;
+        for (const auto& u : used_)
+            if (frame <= u.second.used + kIdleFrames && frame > u.second.drawn + kIdleFrames) n++;
+        return n;
+    }
     uint32_t capacity() const { return capacity_; }
     /// Whether a slot is held by a key now
     bool is_held(uint32_t slot) const {
@@ -81,6 +88,7 @@ private:
     struct Used {
         uint32_t slot;
         uint64_t used;
+        uint64_t drawn = 0;   // (the last frame a key was asked for: a slot used and not drawn is held by kept records' touches alone)
     };
     uint32_t capacity_, next_ = 0;
     std::unordered_map<uint64_t, Used> used_;

@@ -1940,8 +1940,12 @@ bool texture_dirty(Texture& tex, uint32_t gen, Ranges& out) {
 
 uint64_t destroy_gen = 1;   // (bumped when textures go: what was resolved to them goes stale)
 
+uint64_t last_destroyed_frame = 0, destroyed_in_frame = 0, destroyed_total = 0;   // (the fault report's hint)
 void destroy_later(Texture& tex) {
     destroy_gen++;
+    // (the ray tracing's bindless table may name its view: those slots go to the dummy now, before the view and the image are let go)
+    rt::bindless::texture_gone(tex.id);
+    destroyed_in_frame = last_destroyed_frame == frame_no ? destroyed_in_frame + 1 : 1, last_destroyed_frame = frame_no, destroyed_total++;
     Dead d{tex.last_value, tex.image, tex.allocation, {}, {}};
     if (tex.pool_key && tex.allocation && tex.sparse_chunks.empty() && pool_cap()) {   // (a render target's: to the pool, its views too)
         d.pool_key = tex.pool_key, d.view_map = std::move(tex.views), d.bytes = tex.bytes + tex.pad;
@@ -4047,6 +4051,7 @@ struct Compact {
     uint64_t next_check = 0;               // (the present from which another compaction may start)
     uint64_t moved = 0, moved_bytes = 0, ignored = 0, passes = 0;   // (of the compaction under way)
     uint64_t runs = 0, all_moved = 0, all_freed = 0;
+    uint64_t last_move_frame = 0, last_free_frame = 0;   // (the fault report's hint)
     // (the driver's count over 90% of what it allows, texture_frame's look every 10 presents: vram_compact.h)
     bool pressed = false;
 } compact;
@@ -4058,6 +4063,7 @@ void compact_step(uint64_t completed) {
         for (VkImageView v : compact.old_views) vkDestroyImageView(dev.device, v, nullptr);
         for (VkImage i : compact.old_images) vkDestroyImage(dev.device, i, nullptr);   // (their memory is VMA's: the pass's end frees it)
         compact.old_views.clear(), compact.old_images.clear();
+        compact.last_free_frame = frame_no;
         compact.in_pass = false;
         uint64_t freed = 0;
         uint32_t blocks = 0;
@@ -4163,6 +4169,8 @@ void compact_step(uint64_t completed) {
             if (kv.second) compact.old_views.push_back(kv.second);
         t->views.clear();   // (made again when next asked for)
         t->image = image;
+        rt::bindless::texture_gone(t->id);   // (a descriptor of the ray tracing's table names the old view: the dummy, before the old view and image go)
+        compact.last_move_frame = frame_no;
         t->last_value = std::max(t->last_value, rec_value);   // (its end, if it goes now, waits for the copy too)
         compact.moved++, compact.moved_bytes += t->bytes + t->pad;
     }
@@ -4186,6 +4194,23 @@ void compact_step(uint64_t completed) {
     compact.in_pass = true, compact.value = rec_value;
 }
 
+
+std::string texture_fault_hint() {
+    char text[320];
+    std::string out;
+    if (compact.runs && compact.last_move_frame) {
+        std::snprintf(text, sizeof text, "a VRAM compaction moved textures %llu frames ago (run %llu, %llu moved so far, %s), the old images went %s",
+                      (unsigned long long)(frame_no - compact.last_move_frame), (unsigned long long)compact.runs, (unsigned long long)compact.moved, compact.in_pass ? "a pass open" : "no pass open",
+                      compact.last_free_frame ? (std::to_string(frame_no - compact.last_free_frame) + " frames ago").c_str() : "not yet");
+        out = text;
+    }
+    if (destroyed_total) {
+        std::snprintf(text, sizeof text, "%s%llu textures were destroyed in all, the last %llu frames ago (%llu that frame)", out.empty() ? "" : "; ", (unsigned long long)destroyed_total,
+                      (unsigned long long)(frame_no - last_destroyed_frame), (unsigned long long)destroyed_in_frame);
+        out += text;
+    }
+    return out;
+}
 
 Texture* texture_for_present(const nvn_tex* t) {
     Texture* tex = texture_get(t, false);

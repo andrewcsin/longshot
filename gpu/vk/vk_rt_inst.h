@@ -7,6 +7,7 @@
 
 #include "vk_rt.h"
 
+#include "rt_inst_bound.h"
 #include "rt_inst_policy.h"
 
 namespace mkwvk::rt::inst {

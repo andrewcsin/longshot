@@ -54,7 +54,7 @@ layout(binding = 3) uniform sampler2D guide_albedo;     // (RGBA8: the diffuse a
 layout(binding = 4) uniform sampler2D guide_specular;   // (RGBA8: F0; the flags byte over 255: rt_guide_policy.h kFlag*)
 layout(binding = 5, r11f_g11f_b10f) uniform image2D scene;   // (the scene's colour: read and written by the invocation of its pixel alone)
 layout(binding = 6, rgba32f) uniform image2D accum;     // (six planes of the scene's width, rt_pt_policy.h kPlanes: the running mean's rgb and the frames it holds; at +width and at +5 width the surface stamps, this frame's and the frame before's in turn by the frame's parity (distance, normal x y, albedo's luminance); at +2 width (a restart's flag, the game's luminance); at +3 width this frame's diffuse irradiance and its hit distance; at +4 width its specular light over the specular albedo and its hit distance)
-layout(binding = 7, std430) buffer Counts { uint c[640]; } counts;      // (this frame's slot: rt_pt_policy.h kCnt*, then the histograms from kHistAt)
+layout(binding = 7, std430) buffer Counts { uint c[704]; } counts;      // (this frame's slot: rt_pt_policy.h kCnt*, then the histograms from kHistAt)
 layout(binding = 8, std430) readonly buffer Calib { float v[16]; } calib;   // (v[0]: the factor the median pass measured)
 layout(binding = 9) uniform samplerCube sky_cube;       // (the game's environment cube, or a 1 x 1 stand-in: flags.z bit 0 says which)
 layout(binding = 10, std140, row_major) uniform PtFrame {
@@ -251,7 +251,23 @@ bool on_emitter(vec3 P, uvec2 cell) {
         if (l.type == RT_LIGHT_SPHERE) {
             if (l.inv_radius > 0.0 && length(d) < 1.15 / l.inv_radius) return true;
         } else if (l.type == RT_LIGHT_AREA) {
-            if (abs(dot(l.direction, d)) < 0.08 && length(d) < sqrt(max(l.quad.x, 0.0)) * 0.8 + 0.05) return true;
+            // an area light of ours that carries its real panes (rt_lights_panes.glsl, at most kPatchesMax of a group, the largest by area): the glow is the pixels inside one of them, within a few centimetres of its plane
+            // and a small margin of its edge. The disc about the centroid (the first test of this pass) is kept only for a light that carries none: for a merged group it painted a round patch of the wall round a
+            // window (the owner's dusk pictures, 2026-11-17). A window past the panes a group carries is not found and is lit as a surface
+            const uint n = rt_pane_count(l);
+            if (n > 0u) {
+                const uint first = rt_pane_first(l);
+                for (uint k = 0u; k < n; k++) {
+                    const RtPane pane = rt_pane(first + k);
+                    const vec3 dp = P - pane.centre;
+                    if (abs(dot(l.direction, dp)) > 0.06) continue;
+                    const float uu = dot(pane.u, pane.u), vv = dot(pane.v, pane.v);
+                    const float s = uu > 1e-12 ? dot(dp, pane.u) / uu : 0.0, t = vv > 1e-12 ? dot(dp, pane.v) / vv : 0.0;
+                    if (abs(s) <= 1.0 + 0.03 / max(sqrt(uu), 0.03) && abs(t) <= 1.0 + 0.03 / max(sqrt(vv), 0.03)) return true;
+                }
+            } else if (abs(dot(l.direction, d)) < 0.08 && length(d) < sqrt(max(l.quad.x, 0.0)) * 0.8 + 0.05) {
+                return true;
+            }
         }
     }
     return false;

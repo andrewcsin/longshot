@@ -362,6 +362,7 @@ void guides_bind_set(VkCommandBuffer cmd, const NvnState& s, const Program& p, c
 void guides_before_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {
     if (!guides::on()) return;
     path::after_draw(cmd, p, at);   // (ours: the path-traced mode measures the fog's effect at the first draw into the scene after the composite)
+    path::before_late_draw(cmd, p, at);   // (ours: and copies the scene's colour before the first late draw, and probes the late draws)
     const bool fog = p.key == kFog;
     if (!p.rt_guide && !fog && !p.rt_gi && !p.rt_refl && !p.rt_lamp) return;
     State& k = st();

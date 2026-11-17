@@ -38,7 +38,7 @@ int main() {
                                    pt::live_word(l, "lightgain=3") && l.light_gain == 3.0f);
     CHECK("the signals' views", pt::view_from("diffuse") == pt::View::kDiffuse && pt::view_from("specular") == pt::View::kSpecular && pt::view_from("distance") == pt::View::kDistance &&
                                   pt::view_from("specalbedo") == pt::View::kSpecAlbedo && pt::view_from("diffalbedo") == pt::View::kDiffAlbedo && pt::view_from("nonsense") == pt::View::kNone &&
-                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::view_from("motion") == pt::View::kMotion && pt::view_from("history") == pt::View::kHistory && pt::view_from("fspecular") == pt::View::kFilteredSpecular && pt::kViews == 17 && pt::kPlanes == 6 && pt::kPlaneSpecular < pt::kPlanes && pt::kPlaneStampB == pt::kPlanes - 1);
+                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::view_from("motion") == pt::View::kMotion && pt::view_from("history") == pt::View::kHistory && pt::view_from("fspecular") == pt::View::kFilteredSpecular && pt::kViews == 18 && pt::view_from("late") == pt::View::kLate && pt::kPlanes == 6 && pt::kPlaneSpecular < pt::kPlanes && pt::kPlaneStampB == pt::kPlanes - 1);
     CHECK("the bounces' words", l.depth == 2 && l.spec && l.rr_min == 0.1f && l.spec_rough == 0.4f && pt::live_word(l, "depth=99") && l.depth == 8 && pt::live_word(l, "depth=1") && l.depth == 1 &&
                                   pt::live_word(l, "rrmin=0.5") && l.rr_min == 0.5f && pt::live_word(l, "rrmin=0") && l.rr_min == 0.5f && pt::live_word(l, "spec=0") && !l.spec && pt::live_word(l, "specrough=0.2") && l.spec_rough == 0.2f);
     {
@@ -179,6 +179,16 @@ int main() {
                                                                                               seen.find("guide albedo 0.000 0.502 1.000") != std::string::npos && seen.find("the game's own colour 1.5 0.25 0.125") != std::string::npos);
         q.late_keep = true;
         CHECK("the late layers are named when on", pt::levers_text(q).find("latekeep=1") != std::string::npos);
+    }
+    {
+        pt::Live m;
+        CHECK("latecopy is on by default and has its word", m.late_copy && pt::live_word(m, "latecopy=0") && !m.late_copy && pt::live_word(m, "latecopy=1") && m.late_copy);
+        pt::Counts c;
+        pt::Snapshot q;
+        q.late_copy = true, q.late_copies = 590, q.late_dirty = 3;
+        c.w[pt::kCntLateSeen] = 800000, c.w[pt::kCntLateChanged] = 900, c.w[pt::kCntLateRatio] = 600, c.w[pt::kCntLateAdd] = 350;
+        const std::string t = pt::status_line(q, c);
+        CHECK("the late layers' counters are said", t.find("copied before the first late draw in 590 frames, 3 frames had a guided draw after it") != std::string::npos && t.find("of 800000 covered pixels looked at, 900 changed (600 scaled by final over before, 350 with the difference added)") != std::string::npos);
     }
     CHECK("the motion's tolerance word", l.motion_dist == 0.03f && pt::live_word(l, "motiondist=0.1") && l.motion_dist == 0.1f);
     CHECK("the per-pixel reset is on, with its words", l.movers && l.move_keep == 8 && pt::live_word(l, "movers=0") && !l.movers && pt::live_word(l, "movekeep=99999") && l.move_keep == 1024 &&

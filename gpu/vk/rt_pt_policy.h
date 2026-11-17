@@ -31,10 +31,10 @@ inline Mode mode_from(const char* text) {
 inline const char* mode_name(Mode m) { return m == Mode::kProbe ? "probe" : m == Mode::kSun ? "sun" : "off"; }
 
 /// The views (written over the scene's colour for the covered pixels; the game's exposure and tone map run over them: the values are raised to 2.2 first, as the guide views are)
-enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion, kHistory, kValid, kFilteredDiffuse, kFilteredSpecular, kSun };   // (the last four are the denoiser's: rt_pd_policy.h view_of)
-inline constexpr int kViews = 17;
+enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion, kHistory, kValid, kFilteredDiffuse, kFilteredSpecular, kSun, kLate };   // (the last four are the denoiser's: rt_pd_policy.h view_of)
+inline constexpr int kViews = 18;
 inline View view_from(const char* name) {
-    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion", "history", "valid", "fdiffuse", "fspecular", "sun"};
+    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion", "history", "valid", "fdiffuse", "fspecular", "sun", "late"};
     if (name)
         for (int i = 0; i < kViews; i++)
             if (!std::strcmp(name, names[i])) return static_cast<View>(i);
@@ -110,6 +110,7 @@ struct Live {
     float rr_min = 0.1f;       // (the Russian roulette's least chance of a path going on, 0.02..1)
     bool spec = true;          // (one ray for the highlight's sky and surfaces on the smooth surfaces)
     float spec_rough = 0.4f;   // (the roughness below which a surface gets that ray)
+    bool late_copy = true;     // (latecopy=0|1: the late draws' change of a covered pixel's colour (a decal, a glow, a shadow, a particle) is taken over into the mode's colour: the scene's colour before the first late draw is kept and compared)
     bool late_keep = false;    // (latekeep=1: a pixel a blended draw of a lit program touched after the face keeps the game's colour: its guide is taken out)
     float probe_x = -1.0f, probe_y = -1.0f;   // (probepixel=x,y, fractions of the picture's width and height (0 to 1): the status line says what the guides hold at that pixel, and the game's own colour there; -1 off)
     int late_probe = 0;        // (lateprobe=<frames>: the late probe logs the next frames: the draws before the fog's composite that write colour and store no guides; consumed when read)
@@ -165,6 +166,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("hit"))) l.hit = std::min(std::max(std::atoi(v), 0), 2);
     else if ((v = value("hitsteps"))) l.hit_steps = std::min(std::max(std::atoi(v), 0), 128);
     else if ((v = value("hitlod"))) l.hit_lod = num(v, -4.0f, 8.0f, l.hit_lod);
+    else if ((v = value("latecopy"))) l.late_copy = std::atoi(v) != 0;
     else if ((v = value("latekeep"))) l.late_keep = std::atoi(v) != 0;
     else if ((v = value("probepixel"))) {
         float xy[2];
@@ -203,7 +205,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -397,9 +399,13 @@ enum : uint32_t {
     kCntLightPane,                             // (shadow rays that went to a point of a real pane: panes=point)
     kCntProbe,                                 // (the pixel probe's six words: 1 | flags << 8 | roughness x 255 << 16 | covered << 24; the game's colour as three floats; the albedo and F0 as RGBA8)
     kCntProbeEnd = kCntProbe + 5,
+    kCntLateSeen = 640,                        // (latecopy: covered pixels the late layers' pass looked at)
+    kCntLateRatio,                             // (pixels where a late draw darkened or recoloured a channel: the mode's colour is scaled by final over before)
+    kCntLateAdd,                               // (pixels where a late draw added light in a channel: the mode's colour has the difference added)
+    kCntLateChanged,                           // (pixels the rule changed)
     kCntWords,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntWords == 640 && kCntWords <= 640, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntWords == 644 && kCntWords <= 704, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -460,6 +466,8 @@ struct Snapshot {
     int sunacc = 0;
     AlphaMode bounce_alpha = AlphaMode::kExact, spec_alpha = AlphaMode::kExact;   // (the levers' values)
     int flat_from = 0;
+    bool late_copy = false;                   // (latecopy on)
+    uint32_t late_copies = 0, late_dirty = 0;   // (frames a copy was taken, frames that had a guided draw after it)
     bool late_keep = false;                   // (latekeep: the pixels blended lit draws touched keep the game's colour)
     float probe_x = -1.0f, probe_y = -1.0f;   // (the pixel probe's place, fractions; -1 off)
     float lights_cut_share = 0.0f, lights_floor_share = 0.0f;   // (lightcut, lightfloor)
@@ -531,6 +539,13 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                           "%svk: rt path: probe pixel (%.3f, %.3f): flags %u (shading 1, albedo 2, F0 fixed 4, order guess 8, F0 read 16), roughness %.3f, %s; guide albedo %.3f %.3f %.3f, F0 %.3f %.3f %.3f; the game's own colour %.4g %.4g %.4g",
                           "\n", static_cast<double>(s.probe_x), static_cast<double>(s.probe_y), (w0 >> 8) & 255u, b8(w0, 16), (w0 >> 24) & 1u ? "covered (the mode lights it)" : "not covered (the game's colour stays)", b8(c.w[kCntProbe + 4], 0), b8(c.w[kCntProbe + 4], 8),
                           b8(c.w[kCntProbe + 4], 16), b8(c.w[kCntProbe + 5], 0), b8(c.w[kCntProbe + 5], 8), b8(c.w[kCntProbe + 5], 16), f(c.w[kCntProbe + 1]), f(c.w[kCntProbe + 2]), f(c.w[kCntProbe + 3]));
+        at = static_cast<int>(std::strlen(buf));
+    }
+    if (s.late_copy && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "\nvk: rt path: late layers (latecopy): the scene's colour was copied before the first late draw in %u frames, %u frames had a guided draw after it and are left as they are; of %u covered pixels looked at, %u changed (%u scaled by final over before, "
+                      "%u with the difference added)",
+                      s.late_copies, s.late_dirty, c.w[kCntLateSeen], c.w[kCntLateChanged], c.w[kCntLateRatio], c.w[kCntLateAdd]);
         at = static_cast<int>(std::strlen(buf));
     }
     if (s.lights && at > 0 && static_cast<size_t>(at) < sizeof buf)

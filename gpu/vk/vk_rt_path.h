@@ -19,6 +19,10 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
 bool replaces_lanterns();
 /// Every draw's top (vk_rt_guides.cpp guides_before_draw): the first draw into the scene after the fog's composite is where the fog's effect on the colour is measured (outside a render pass: ended here)
 void after_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
+/// Every draw's top, with its target (vk_rt_guides.cpp guides_before_draw, beside after_draw): the late layers. A draw that writes colour into the scene and stores no guides (not a lit program, or a blended one) after
+/// the guided ones is a late draw; before the first of a frame the scene's colour is copied (the pass is ended here, a compute copy, the pass goes on), and the late probe's groups are made. A guided draw after the copy
+/// leaves the frame's rule off. docs/ray-tracing.md, Path-traced mode, Late layers
+void before_late_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
 /// A lit draw's bindings: the light block (the sun's colour, the cube's decode) and the environment cube are read once a frame (called from vk_draw.cpp beside the lamp list's note)
 void note_draw(const NvnState& s, const Program& p);
 

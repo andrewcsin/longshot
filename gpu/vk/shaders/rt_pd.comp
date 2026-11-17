@@ -43,7 +43,7 @@ layout(binding = 8, std140, row_major) uniform PtFrame {
     ivec4 cuts;           // (x: bouncealpha, the cut-outs' test for the rays of a diffuse bounce and of the bounce hits' shadow rays; y: specalpha, the same for the specular ray and its hit's; 0 exact, 1 bits (the same here), 2 none; z: flatfrom, the bounce depth from which a hit takes the instance's mean albedo, 0 never; w: the sun's direct light accumulates over this many frames in plane 0 (sunacc), 0 or 1 not)
     vec4 prev_eye;        // (xyz: the camera's place in the frame before; w: the distance's tolerance where a pixel is looked for there)
 } pt;
-layout(binding = 9, std430) buffer Counts { uint c[640]; } counts;
+layout(binding = 9, std430) buffer Counts { uint c[704]; } counts;
 layout(push_constant) uniform Push {
     int iter;          // (ATROUS: this step's number, 0 on; COMPOSE: the steps made)
     int step_width;    // (ATROUS: the step's width in texels)

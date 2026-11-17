@@ -1,0 +1,12 @@
+#version 460
+// The path-traced mode's late layers (vk_rt_path.cpp, docs/ray-tracing.md, Path-traced mode, Late layers): the scene's colour copied, texel for texel in its own format (the same bits, so that a pixel no later draw touched
+// compares equal), twice a frame: before the first late draw (a draw that writes colour and stores no guides, after the guided ones) and at the fog's composite, before the pass. Ours, not #727's.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, r11f_g11f_b10f) uniform readonly image2D src;
+layout(binding = 1, r11f_g11f_b10f) uniform writeonly image2D dst;
+layout(push_constant) uniform Push { ivec2 size; } pc;
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size))) return;
+    imageStore(dst, g, imageLoad(src, g));
+}

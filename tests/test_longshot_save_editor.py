@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 import tempfile
@@ -1108,6 +1109,39 @@ class JsonOutput(Case):
         self.assertTrue(out.splitlines()[1].startswith("Backup of the save: "))
         self.assertTrue(out.splitlines()[2].startswith("Read back: "))
 
+    def test_a_reason_code_is_given_where_a_command_refuses_and_never_read_from_the_words(self):
+        import ast
+        docs = (ROOT / "docs" / "save-editor.md").read_text(encoding="utf-8")
+        documented = set(re.findall(r"`([a-z0-9_]+)`", docs[docs.index("## For programs"):]))
+        used = set()
+        for name in ("oot_savefile.py", "longshot_save_editor.py"):
+            source = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Fail":
+                    codes = [k.value for k in node.keywords if k.arg == "code"]
+                    self.assertEqual(len(codes), 1, "%s line %d: Fail without a code" % (name, node.lineno))
+                    used |= {c.value for c in ast.walk(codes[0]) if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+        self.assertNotIn("error", used)           # (the fallback is for what nobody thought of, not for a place that raises)
+        self.assertEqual(sorted(used - documented), [], "codes the guide does not list")
+        self.assertFalse(hasattr(editor, "error_code"))
+
+    def test_rewording_a_message_does_not_change_its_code(self):
+        reworded = mock.patch.object(osf.Fail, "__str__", lambda self: "some other words entirely")
+        cases = [("set", "0", "skulltulas", "no-such-thing", "unknown_target"), ("give", "0", "no-such-item", "unknown_item"),
+                 ("give", "0", "hearts=6", "out_of_range"), ("give", "2", "bombs=1", "needs_bag"),
+                 ("start", "0", "Nowhere/", "unknown_place"), ("copy", "0", "1", "would_overwrite"), ("copy", "0", "0", "same_slot"),
+                 ("set", "9", "all", "no_slot"), ("start", "0", "TestArea_Adult/", "--age", "child", "wrong_age"),
+                 ("start", "0", "TestArea/", "needs_age")]
+        with reworded:
+            for *args, code in cases:
+                rc, out, err = self.run_main(*args, "--json")
+                error = json.loads(out)["error"]
+                self.assertEqual((rc, error["code"], error["message"]), (1, code, "some other words entirely"), args)
+            self.running.return_value = ["Longshot"]
+            rc, out, err = self.run_main("set", "0", "all", "--json")
+            self.assertEqual(json.loads(out)["error"]["code"], "running")
+            rc, out, err = self.run_main("report", "--save", str(self.tmp / "nothing-here"), "--json")
+            self.assertEqual(json.loads(out)["error"]["code"], "no_save")
 
 
 if __name__ == "__main__":

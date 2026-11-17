@@ -33,7 +33,13 @@ MAX_FILE = 4 << 20   # (a save file is a few hundred kilobytes: anything larger 
 
 
 class Fail(Exception):
-    """What went wrong, in a sentence for the person running the tool."""
+    """What went wrong, in a sentence for the person running the tool, and a `code` for a program (docs/save-editor.md lists
+    them): given at every place that raises it, so rewording the sentence never changes the code. `extra` is more data for
+    the --json error."""
+
+    def __init__(self, message, code="error"):
+        super().__init__(message)
+        self.code, self.extra = code, {}
 
 
 def murmur3(text):
@@ -73,7 +79,7 @@ def _zstd():
         def unpack(data, dictionaries):
             wanted = zstandard.get_frame_parameters(data).dict_id
             if wanted and wanted not in dictionaries:
-                raise Fail("a game file was made with a zstd dictionary (%d) that Pack/ZsDic.pack.zs does not hold" % wanted)
+                raise Fail("a game file was made with a zstd dictionary (%d) that Pack/ZsDic.pack.zs does not hold" % wanted, code="no_zstd")
             d = zstandard.ZstdDecompressor(dict_data=zstandard.ZstdCompressionDict(dictionaries[wanted]) if wanted else None)
             size = zstandard.frame_content_size(data)
             return d.decompress(data) if size > 0 else d.stream_reader(data).read()
@@ -82,12 +88,12 @@ def _zstd():
     try:
         from compression import zstd
     except ImportError:
-        raise Fail("reading the game's files needs zstd: `python -m pip install zstandard`, or Python 3.14 or newer") from None
+        raise Fail("reading the game's files needs zstd: `python -m pip install zstandard`, or Python 3.14 or newer", code="no_zstd") from None
 
     def unpack(data, dictionaries):
         wanted = zstd.get_frame_info(data).dictionary_id
         if wanted and wanted not in dictionaries:
-            raise Fail("a game file was made with a zstd dictionary (%d) that Pack/ZsDic.pack.zs does not hold" % wanted)
+            raise Fail("a game file was made with a zstd dictionary (%d) that Pack/ZsDic.pack.zs does not hold" % wanted, code="no_zstd")
         return zstd.decompress(data, zstd_dict=zstd.ZstdDict(dictionaries[wanted]) if wanted else None)
 
     return unpack, lambda data: zstd.compress(data, level=3)
@@ -154,7 +160,7 @@ def byml(d):
             return struct.unpack_from(e + "d", d, v)[0]
         if t == 0xFF:
             return None
-        raise Fail("a game file holds a BYML value of type %#x that this tool does not read" % t)
+        raise Fail("a game file holds a BYML value of type %#x that this tool does not read" % t, code="unsupported_game_file")
 
     def node(o):
         t, n = d[o], count(o)
@@ -172,7 +178,7 @@ def byml(d):
                 p = o + 4 + 8 * i
                 out[keys[word(p) & 0xFFFFFF if e == "<" else word(p) >> 8]] = val(d[p + 3], word(p + 4))
             return out
-        raise Fail("a game file holds a BYML node of type %#x that this tool does not read" % t)
+        raise Fail("a game file holds a BYML node of type %#x that this tool does not read" % t, code="unsupported_game_file")
 
     return node(root)
 
@@ -190,7 +196,7 @@ class GameFiles:
                 break
         else:
             raise Fail("%s holds no game files: --game takes the game folder (with its romfs folder) or the RomFS folder "
-                       "(the one with GameData, Banc, RSDB ...)" % base)
+                       "(the one with GameData, Banc, RSDB ...)" % base, code="no_game")
         self._dictionaries = None
 
     def path(self, rel):
@@ -206,7 +212,7 @@ class GameFiles:
         except OSError:
             names = []
         if not names:
-            raise Fail("the game folder %s has no %s/%s" % (self.root, folder, pattern))
+            raise Fail("the game folder %s has no %s/%s" % (self.root, folder, pattern), code="no_game")
         return folder + "/" + names[-1]
 
     def raw(self, rel):
@@ -214,7 +220,7 @@ class GameFiles:
             with open(self.path(rel), "rb") as f:
                 return f.read()
         except OSError as e:
-            raise Fail("cannot read the game file %s: %s" % (rel, e.strerror or e)) from None
+            raise Fail("cannot read the game file %s: %s" % (rel, e.strerror or e), code="no_game") from None
 
     def dictionaries(self):
         if self._dictionaries is None:
@@ -251,7 +257,7 @@ class GameData:
         try:
             self.revision = int(files.raw(rel[:-len(".byml.zs")] + ".revision.txt").strip() or 0)
         except ValueError:
-            raise Fail("the game's GameDataList revision file holds no number") from None
+            raise Fail("the game's GameDataList revision file holds no number", code="no_game") from None
         self._names = {}
 
     def __contains__(self, h):
@@ -296,7 +302,7 @@ class GameData:
 
     def enum_hash(self, h, value):
         if value not in self.enum_values(h):
-            raise Fail("%r is not a value of that enum: %s" % (value, ", ".join(self.enum_values(h)[:30])))
+            raise Fail("%r is not a value of that enum: %s" % (value, ", ".join(self.enum_values(h)[:30])), code="bad_value")
         return murmur3(value)
 
 
@@ -307,13 +313,13 @@ class SaveFile:
 
     def __init__(self, data, game, name="save file"):
         if not 0x30 <= len(data) <= MAX_FILE:
-            raise Fail("%s is %d bytes: not a save file" % (name, len(data)))
+            raise Fail("%s is %d bytes: not a save file" % (name, len(data)), code="damaged")
         self.name, self.game, self.b = name, game, bytearray(data)
         magic, self.revision, self.start = struct.unpack_from("<III", self.b, 0)
         if magic != MAGIC:
-            raise Fail("%s has no save header (%#x)" % (name, magic))
+            raise Fail("%s has no save header (%#x)" % (name, magic), code="damaged")
         if not TABLE < self.start <= len(self.b):
-            raise Fail("%s: the data offset %d is outside the file" % (name, self.start))
+            raise Fail("%s: the data offset %d is outside the file" % (name, self.start), code="damaged")
         self.at = {}                  # hash -> offset of its table entry
         self.keys_at = None           # offset of the key table, from the table's last entry
         o = TABLE
@@ -328,14 +334,14 @@ class SaveFile:
         self.keys = None              # sorted list of the true keys
         if self.keys_at is not None:
             if not self.start <= self.keys_at <= len(self.b) - 8 or (len(self.b) - self.keys_at) % 8:
-                raise Fail("%s: the key table (offset %d of %d) does not fit the file" % (name, self.keys_at, len(self.b)))
+                raise Fail("%s: the key table (offset %d of %d) does not fit the file" % (name, self.keys_at, len(self.b)), code="damaged")
             n = (len(self.b) - self.keys_at) // 8
             keys = list(struct.unpack_from("<%dQ" % n, self.b, self.keys_at))
             if not keys or keys[-1] != 0:
-                raise Fail("%s: the key table does not end in 0" % name)
+                raise Fail("%s: the key table does not end in 0" % name, code="damaged")
             keys.pop()
             if keys != sorted(keys) or len(set(keys)) != len(keys):
-                raise Fail("%s: the key table is not sorted: not written by the game, so not edited" % name)
+                raise Fail("%s: the key table is not sorted: not written by the game, so not edited" % name, code="damaged")
             self.keys = keys
 
     @classmethod
@@ -344,7 +350,7 @@ class SaveFile:
             with open(path, "rb") as f:
                 data = f.read(MAX_FILE + 1)
         except OSError as e:
-            raise Fail("cannot read %s: %s" % (path, e.strerror or e)) from None
+            raise Fail("cannot read %s: %s" % (path, e.strerror or e), code="io_error") from None
         return cls(data, game, os.path.basename(os.path.dirname(os.path.abspath(path))) + "/" + os.path.basename(path))
 
     # -- the game's own revision of the flag list
@@ -386,11 +392,11 @@ class SaveFile:
         if tn in ("IntArray", "UIntArray", "EnumArray"):
             n = struct.unpack_from("<I", self.b, w)[0]
             return list(struct.unpack_from("<%d%s" % (n, "i" if tn == "IntArray" else "I"), self.b, w + 4))
-        raise Fail("%s: a %s flag is not one this tool reads" % (self.game.name(h), tn))
+        raise Fail("%s: a %s flag is not one this tool reads" % (self.game.name(h), tn), code="unsupported_save")
 
     def set(self, h, value):
         if not self.has(h):
-            raise Fail("%s is not in %s" % (self.game.name(h), self.name))
+            raise Fail("%s is not in %s" % (self.game.name(h), self.name), code="unknown_flag")
         tn, o, w = self.type(h), self.at[h] + 4, self._word(h)
         if tn == "Bool":
             struct.pack_into("<I", self.b, o, 1 if value else 0)
@@ -409,18 +415,18 @@ class SaveFile:
         elif tn.startswith("String") and not tn.endswith("Array"):
             n, raw = int(tn[6:]), str(value).encode()
             if len(raw) >= n:
-                raise Fail("%r is longer than a %s holds" % (value, tn))
+                raise Fail("%r is longer than a %s holds" % (value, tn), code="bad_value")
             self.b[w:w + n] = raw + bytes(n - len(raw))
         elif tn in ("IntArray", "UIntArray", "EnumArray"):
             idx, v = value   # one element: (index, value)
             n = struct.unpack_from("<I", self.b, w)[0]
             if not 0 <= idx < n:
-                raise Fail("index %d is outside the %d elements of %s" % (idx, n, self.game.name(h)))
+                raise Fail("index %d is outside the %d elements of %s" % (idx, n, self.game.name(h)), code="out_of_range")
             if tn == "EnumArray" and not isinstance(v, int):
                 v = self.game.enum_hash(h, v)
             struct.pack_into("<i" if tn == "IntArray" else "<I", self.b, w + 4 + 4 * idx, v)
         else:
-            raise Fail("%s is a %s flag; this tool does not write that type" % (self.game.name(h), tn))
+            raise Fail("%s is a %s flag; this tool does not write that type" % (self.game.name(h), tn), code="unsupported_save")
 
     # -- the 64-bit keys
     def has_key(self, key):
@@ -432,7 +438,7 @@ class SaveFile:
     def add_key(self, key):
         """True when it was not there."""
         if self.keys is None:
-            raise Fail("%s has no key table" % self.name)
+            raise Fail("%s has no key table" % self.name, code="damaged")
         i = bisect.bisect_left(self.keys, key)
         if i < len(self.keys) and self.keys[i] == key:
             return False

@@ -71,6 +71,17 @@ def main():
             problems.append("no %s probe" % probe)
     if "Hookshot" in labels and "Longshot" in labels and labels.index("Hookshot") + 1 != labels.index("Longshot"):
         problems.append("the Longshot's row is not right after the Hookshot's (its upgrade, as the game lists them)")
+    # (the bags that raise the sticks' and the nuts' capacity, three sizes each, as the bomb bags, quivers and bullet bags: the
+    # editor could not give them, so a save built with it never held more than the smallest of either; ClearedSave, hold 1)
+    for kind in ("StickBag", "NutBag"):
+        sizes = [name for name in names if name.startswith("Item_%s_" % kind)]
+        if sizes != ["Item_%s_%s" % (kind, size) for size in ("Small", "Medium", "Large")]:
+            problems.append("the %s rows are %s, not Small, Medium and Large in that order" % (kind, sizes))
+        for name in sizes:
+            if [name] not in [[i[1]] for i in items if i[2] == "0"]:
+                problems.append("%s is not an item Link has or not (kind 0)" % name)
+        if sizes and "Item_BulletBag_Large" in names and names.index(sizes[0]) < names.index("Item_BulletBag_Large"):
+            problems.append("the %s rows are before the bullet bags' (the upgrades list the bags in the game's order)" % kind)
     for p in problems:
         print("FAIL " + p)
     if not problems:

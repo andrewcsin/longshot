@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "game_files.h"   // (read_file, unzstd, sarc_file: the game's files)
 #include "zstd.h"
 
 // (stb_truetype, as Dear ImGui has it: whether a font has Latin letters. Its own static copy, as imgui_draw.cpp has one)
@@ -35,47 +36,10 @@
 
 namespace mkwvk::game_font {
 
-inline bool read_file(const std::string& path, std::vector<unsigned char>& out) {
-    FILE* f = fopen(path.c_str(), "rb");
-    if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    const long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    out.resize(n > 0 ? (size_t)n : 0);
-    const bool ok = n > 0 && fread(out.data(), 1, out.size(), f) == out.size();
-    fclose(f);
-    return ok;
-}
-/// A zstd frame's content (its size in its header, at most 256 MB), with a dictionary or none
-inline bool unzstd(const std::vector<unsigned char>& in, ZSTD_DDict* dict, std::vector<unsigned char>& out) {
-    const unsigned long long size = ZSTD_getFrameContentSize(in.data(), in.size());
-    if (size == ZSTD_CONTENTSIZE_ERROR || size == ZSTD_CONTENTSIZE_UNKNOWN || size > (256u << 20)) return false;
-    out.resize((size_t)size);
-    ZSTD_DCtx* dc = ZSTD_createDCtx();
-    if (!dc) return false;
-    const size_t got = dict ? ZSTD_decompress_usingDDict(dc, out.data(), out.size(), in.data(), in.size(), dict)
-                            : ZSTD_decompressDCtx(dc, out.data(), out.size(), in.data(), in.size());
-    ZSTD_freeDCtx(dc);
-    return !ZSTD_isError(got) && got == out.size();
-}
-/// A file of a little-endian SARC archive by its exact name
-inline bool sarc_file(const std::vector<unsigned char>& a, const char* want, std::vector<unsigned char>& out) {
-    auto u16 = [&](size_t o) { return (unsigned)(a[o] | a[o + 1] << 8); };
-    auto u32 = [&](size_t o) { return (unsigned)(a[o] | a[o + 1] << 8 | a[o + 2] << 16 | (unsigned)a[o + 3] << 24); };
-    if (a.size() < 0x20 || memcmp(a.data(), "SARC", 4) || u16(6) != 0xFEFF) return false;
-    const size_t data = u32(0xC), sfat = 0x14, n = u16(sfat + 6), names = sfat + 12 + 16 * n + 8, len = strlen(want);
-    for (size_t i = 0; i < n; i++) {
-        const size_t node = sfat + 12 + 16 * i;
-        if (node + 16 > a.size()) return false;
-        const size_t name = names + (size_t)(u32(node + 4) & 0xFFFFFF) * 4;
-        if (name > a.size() || a.size() - name < len + 1 || memcmp(a.data() + name, want, len + 1)) continue;   // (with its 0)
-        const size_t s0 = u32(node + 8), s1 = u32(node + 12);
-        if (data + s1 > a.size() || s1 < s0) return false;
-        out.assign(a.begin() + data + s0, a.begin() + data + s1);
-        return true;
-    }
-    return false;
-}
+using game_files::read_file;   // (vk_imgui.cpp and tests/test_game_font.cpp name them here)
+using game_files::sarc_file;
+using game_files::unzstd;
+
 /// Whether a font draws the menu's letters: a glyph for 'A' and for 'a' (a font of another script draws every letter of the
 /// menu as its empty box)
 inline bool has_latin(const std::vector<unsigned char>& font) {

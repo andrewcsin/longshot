@@ -2091,8 +2091,12 @@ change; the Co-op tab's duel panel shows the same text; the game log has one `co
 one `coop: duel: swing ...` line per swing with the distance, angle, height, result and amount. `HOS_COOP_PVP_TRACE=1` adds the
 native readings and both bodies twice a second.
 
-**A duel never does nothing silently.** Every refusal is one log line with its reason: `coop: duel: Ready refused: ...` (no signed
-terms; no native sword power yet, which a practice swing fixes; an unreadable shield or invulnerability reading; `Link cannot be
+**A duel never does nothing silently.** Every refusal is one log line with its reason: `coop: duel: Ready refused: ...` (a room that cannot hold a
+duel at all says why in the room's own words: accept the signed terms first, use a temporary save copy, exactly two present accepted players are
+required, so a third player in the room refuses a Ready and the line says so; no signed
+terms; no native sword power yet, which a practice swing fixes; an unreadable shield or invulnerability reading; `Link is in the map 'X'
+and the arena is in 'Y'` (the descriptor is for one map, and the placement is position only, so a Ready in another map would put Link at the
+spawn's coordinates inside that map: it is refused before anything moves; a map change during a duel ends it with no point); `Link cannot be
 placed now: an event is playing | a map is loading | Link's controller is not reachable, or flight is on | the game's map, loading or
 age flag could not be read`; the placement would not take or did not settle; the terms, the game's state or the map went away while
 Link was being placed; a duel already running; an unsupported build), and every control message from the other game that changes

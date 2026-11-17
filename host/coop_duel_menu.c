@@ -123,6 +123,8 @@ int hos_coop_duel_menu_ready(const char *digest, uint32_t epoch) {
     if (!diagnostic()) return 0;
     CoopView view; CoopOffer offer = {0}; MkwVkCoopView menu = {0};
     coop_view_get(&view); hos_oot_coop_offer(&offer);
+    const char *room_why = NULL;   /* a room that cannot hold a duel at all (terms not accepted, not a copy, not exactly two present accepted players) says so in its own words */
+    if (!room_checks(&view, &offer, &room_why)) { hos_log("coop: duel: Ready refused: %s (no fight started)", room_why); return 0; }
     hos_coop_duel_menu_view(&menu, &view, &offer);
     if (!menu.duel_diagnostic || !digest || !*digest || epoch != offer.rules.epoch ||
         strcmp(digest, menu.duel_digest)) {

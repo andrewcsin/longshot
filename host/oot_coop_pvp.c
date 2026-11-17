@@ -444,7 +444,7 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
     Native n;
     const int read = native_read(c, actor, &n);
     if (read) hos_oot_hits_pvp_owner(n.link_id, n.sword_id);
-    char map[COOP_POS_TEXT + 1];
+    char map[COOP_POS_TEXT + 1] = {0};   /* (a game with no map yet leaves it empty: no stale stack bytes to compare) */
     hos_oot_current_map(map, sizeof map);
     if (strcmp(map, D.map)) {   /* a map change: nothing is placed any more */
         snprintf(D.map, sizeof D.map, "%s", map);
@@ -507,6 +507,8 @@ void hos_oot_coop_pvp_update(Ctx *c, uint64_t actor, uint64_t components) {
         else if (!D.terms_ok) hos_log("coop: duel: Ready refused: the room's duel terms are not available now");
         else if (!power) hos_log("coop: duel: Ready refused: swing your sword once so the game can read its native damage");
         else if (n.guard < 0 || n.invulnerable < 0) hos_log("coop: duel: Ready refused: the native shield or invulnerability reading is not available");
+        else if (strcmp(map, D.terms.arena.map))   /* the descriptor is for one map: the placement is position only, in whatever map Link is in */
+            hos_log("coop: duel: Ready refused: Link is in the map '%s' and the arena is in '%s'; no fight started", map[0] ? map : "(none)", D.terms.arena.map);
         else if (unplaceable(read, local_ok, &local)) hos_log("coop: duel: Ready refused: Link cannot be placed now: %s", unplaceable(read, local_ok, &local));
         else D.arm = 1, D.arm_at = now;
     }

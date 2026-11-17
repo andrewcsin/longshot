@@ -2234,7 +2234,7 @@ void gpl_build_cold(const Program& p, const NvnState& s, const Targets& at, VkPr
 constexpr uint64_t kWaterSalt = 0x77617465722d7631ull;   // (ours, not #727's: the water variant's mark in its program's variant hash)
 VkPipeline gpl_link(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, uint64_t cold[2]) {
     if (at.n < 0 || at.n > 8) return VK_NULL_HANDLE;   // (longshot: at most 8 colour targets)
-    const uint64_t program = mix(p.key, p.variant ^ (s.rt_water ? kWaterSalt : 0));   // (ours, not #727's: the water variant's libraries are its own)
+    const uint64_t program = mix(p.key, p.variant ^ (rt::water_marked(s) ? kWaterSalt : 0));   // (ours, not #727's: the water variant's libraries are its own)
     uint64_t input = (uint64_t)topology_class(topo) + 1;
     if (!p.mesh && !p.fallback) {
         const Shader::Info& vs = p.stages[0].info;
@@ -2303,7 +2303,7 @@ const Shader::Info* vertex_info(const Program& p) {
 /// A graphics pipeline's key: what is baked into it (the rest is dynamic state)
 uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {
     if (at.n < 0 || at.n > 8) return 0;   // (longshot: at most 8 colour targets)
-    uint64_t key = mix(mix(p.key, p.variant ^ (s.rt_water ? kWaterSalt : 0)), (uint64_t)topology_class(topo) << 8 | (uint64_t)at.samples);   // (ours, not #727's: the water variant has pipelines of its own)
+    uint64_t key = mix(mix(p.key, p.variant ^ (rt::water_marked(s) ? kWaterSalt : 0)), static_cast<uint64_t>(topology_class(topo)) << 8 | static_cast<uint64_t>(at.samples));   // (ours, not #727's: the water variant has pipelines of its own)
     const Shader::Info& vs = *vertex_info(p);
     if (!p.mesh && !p.fallback) {
         for (int i = 0; i < 16; i++)
@@ -2347,7 +2347,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     const uint32_t clamp = s.depth_clamp ? 1u : 0u, a2c = s.ms.a2c ? 1u : 0u;
     for (const PipeFast& f : pipe_fast)
         if (f.on && f.pe &&
-            pipe_same((uint64_t)(uintptr_t)&p, p.variant ^ (s.rt_water ? kWaterSalt : 0), topo_c, (uint32_t)at.samples, at.n, (uint32_t)at.depth_format,
+            pipe_same(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&p)), p.variant ^ (rt::water_marked(s) ? kWaterSalt : 0), topo_c, static_cast<uint32_t>(at.samples), at.n, static_cast<uint32_t>(at.depth_format),
                       formats, s.nvattr, vattr, divs, blend_en, blend, chmask, poly, clamp, a2c, f.prog, f.variant, f.topo,
                       f.samples, f.n, f.depth, f.formats, f.nvattr, f.vattr, f.div, f.blend_en, f.blend, f.chmask, f.poly,
                       f.clamp, f.a2c)) {
@@ -2358,7 +2358,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         if (!e) return e;
         if (!(pipe_fast[0].on && pipe_fast[0].pe == e)) pipe_fast[1] = pipe_fast[0];
         PipeFast& f = pipe_fast[0];
-        f.on = true, f.pe = e, f.prog = (uint64_t)(uintptr_t)&p, f.variant = p.variant ^ (s.rt_water ? kWaterSalt : 0), f.topo = topo_c;
+        f.on = true, f.pe = e, f.prog = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&p)), f.variant = p.variant ^ (rt::water_marked(s) ? kWaterSalt : 0), f.topo = topo_c;
         f.samples = (uint32_t)at.samples, f.n = at.n, f.depth = (uint32_t)at.depth_format, f.nvattr = s.nvattr;
         f.blend_en = blend_en, f.chmask = chmask, f.poly = poly, f.clamp = clamp, f.a2c = a2c;
         std::memcpy(f.formats, formats, sizeof formats);
@@ -2491,7 +2491,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         VkPipelineShaderStageCreateInfo si{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         si.stage = st.vk_stage;
         si.module = st.module;
-        if (s.rt_water && st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && st.module_water) si.module = st.module_water;   // (ours, not #727's: the water variant: the game's own light terms made zero)
+        if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && rt::water_marked(s)) if (const VkShaderModule water = rt::water_variant(p)) si.module = water;   // (ours, not #727's: the water variant: the game's own light terms made zero)
         if (rt_xfb_vertex && st.vk_stage == VK_SHADER_STAGE_VERTEX_BIT) si.module = rt_xfb_vertex;   // (rt_xfb_pipeline)
         si.pName = "main";
         pin_subgroup(si);
@@ -2738,7 +2738,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         if (r != VK_SUCCESS) {
             static std::atomic<int> logged;
             if (logged++ < 10) logf("vk: library %d of %016llx not made (%d)", part, (unsigned long long)p.key, (int)r);
-            if (s.rt_water) rt::water_failed(p, (int)r);   // (ours, not #727's: the water variant's library refused: the unpatched program is drawn from now on)
+            if (rt::water_marked(s)) rt::water_failed(p, static_cast<int>(r));   // (ours, not #727's: the water variant's library refused: the unpatched program is drawn from now on)
             return VK_NULL_HANDLE;
         }
         pcache_built_since_save += lib_cached && !cold;   // (one that was compiled, here or by a worker: the cache has something to save)
@@ -2747,7 +2747,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
     if (r != VK_SUCCESS) {
         static std::atomic<int> logged;
         if (logged++ < 10) logf("vk: graphics pipeline for %016llx not made (%d)", (unsigned long long)p.key, (int)r);
-        if (s.rt_water) rt::water_failed(p, (int)r);   // (ours, not #727's: the water variant's pipeline refused: the unpatched program is drawn from now on)
+        if (rt::water_marked(s)) rt::water_failed(p, static_cast<int>(r));   // (ours, not #727's: the water variant's pipeline refused: the unpatched program is drawn from now on)
         pl = VK_NULL_HANDLE;
     }
     pcache_built_since_save += !driver_cache_only && !quick_build;
@@ -7485,7 +7485,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
         const int64_t pipes_new = use_counters.pipes_new;
         // (ours, not #727's: a water program draws with its patched variant while the path-traced mode shows and the row and the word say the mode's lighting: the pipeline is looked up and built with a copy of the state that carries the mark)
-        if (p.rt_refl && rt::water_choice(p)) rt_water_copy = std::make_unique<NvnState>(s), rt_water_copy->rt_water = 1, rt_pipe_state = rt_water_copy.get();
+        if (rt::water_choice(p)) rt_water_copy = std::make_unique<NvnState>(s), rt::water_mark(*rt_water_copy), rt_pipe_state = rt_water_copy.get();
         pe = graphics_pipeline(p, *rt_pipe_state, at, topo, types);
         if (use.on) use.pipeline(pe->ready.load(std::memory_order_acquire), use_counters.pipes_new != pipes_new);
     }
@@ -7558,7 +7558,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             });
         }
     } rt_guard;
-    if (rt::lights_on()) rt_cost::timed(rt_cost::kLights, [&] { rt::lights_note_draw(s, p, (uint32_t)at.n, at.n ? at.color_format[0] : VK_FORMAT_UNDEFINED, at.depth ? at.depth_format : VK_FORMAT_UNDEFINED); });   // (vk_rt.h: the game's lamp list, RX_VK_RT_LIGHTS)
+    if (rt::lights_on()) rt_cost::timed(rt_cost::kLights, [&] { rt::lights_note_draw(s, p, static_cast<uint32_t>(at.n), at.n ? at.color_format[0] : VK_FORMAT_UNDEFINED, at.depth ? at.depth_format : VK_FORMAT_UNDEFINED); });   // (vk_rt.h: the game's lamp list, RX_VK_RT_LIGHTS)
     if (rt::pt_on()) rt::pt_note_draw(s, p);   // (ours, not #727's: the path-traced mode reads the light block and the environment cube of a lit draw, vk_rt.h)
     if (rt::on()) {
         rt::DrawTargets& ra = rt_guard.at;
@@ -9391,6 +9391,26 @@ void precompile_at_create() {
     predicted_check();
 }
 
+/// (ours, not #727's) The preparation of a water program's variant for a note's state: the mode's lighting, published under its own key. Counted for the log's line
+std::atomic<size_t> precompile_water_built{0};
+void precompile_water_variant(const Program& p, const PipeNote& n) {
+    if (!rt::water_variant(p)) return;
+    const auto ws = std::make_unique<NvnState>(n.s);
+    rt::water_mark(*ws);
+    const Targets wt = note_targets(n);
+    const auto wtopo = static_cast<VkPrimitiveTopology>(n.topo);
+    const uint64_t wkey = pipeline_key(p, *ws, wt, wtopo);
+    const VkPipeline wmade = build_graphics(p, *ws, wt, wtopo);
+    std::lock_guard wl(note_mu);
+    if (wmade && pipelines.find(wkey) == pipelines.end()) {
+        auto e = std::make_unique<PipeEntry>();
+        e->pipeline = wmade;
+        e->ready.store(true, std::memory_order_release);
+        pipelines.emplace(wkey, std::move(e));
+        precompile_water_built++;
+    } else if (wmade) vkDestroyPipeline(dev.device, wmade, nullptr);
+}
+
 void precompile_run(void (*progress)(size_t done, size_t total)) {
     // (longshot, RX_VK_LOAD=create: only once every note has been built into the pipeline cache, so that a load from the
     // caches alone never meets a pipeline the prepare should have compiled. The first start after a preparation builds them
@@ -9475,6 +9495,12 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         bool abandoned = false;
     };
     const size_t graphics_n = notes.size(), computes_n = computes.size(), fallbacks_n = fallbacks.size();
+    {   // (ours, not #727's: how many of the notes are of programs the path-traced mode patched: a preparation made without the mode in its environment holds none, and the mode's pipelines are made at first sight)
+        size_t patched = 0;
+        for (const auto& n : notes)
+            if (const Program* p = program_find(n->prog, n->variant)) patched += rt::program_patched(*p) ? 1 : 0;
+        rt::precompile_report(graphics_n, patched);
+    }
     Pre* pre = new Pre;
     pre->notes = std::move(notes), pre->computes = std::move(computes), pre->fallbacks = std::move(fallbacks);
     auto& next = pre->next;
@@ -9538,6 +9564,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                         e->ready.store(true, std::memory_order_release);
                         pipelines.emplace(n.key, std::move(e));
                     } else if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (unpublished: play or another note already owns the entry)
+                    precompile_water_variant(*p, n);   // (ours, not #727's: the water program's variant too, the mode's lighting, under its own key: play draws with it, and it was made at first sight)
                 }
             }
             pre->done++;
@@ -9584,6 +9611,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     logf("vk: precompile: %zu programs, %zu graphics and %zu compute pipelines, %zu mesh fallback programs in %.0f ms (%.0f ms "
          "of it the caches opened, the notes and programs read)", programs_n, graphics_n, computes_n, fallbacks_n,
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), read_ms);
+    rt::precompile_variants_report(precompile_water_built.load());   // (ours, not #727's)
     logf("vk: precompile: compute pipelines: %zu kept ready (%zu from the pipeline caches, %zu compiled now), %zu not made",
          cs_cached + cs_compiled, cs_cached, cs_compiled, cs_failed);
     // (every note built, by a run that got to its end: RX_VK_LOAD=create may load them from the caches from the next start on)

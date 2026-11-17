@@ -66,7 +66,7 @@ def main():
     # 2. the bulb: blended draws only, a program with nothing but draw words in its colour, the matrix of the object block without its origin
     draw = function(part, "void draw(")
     bulb = function(part, "void bulb_draw(")
-    need("if (s.color.blend_en & 1) {" in draw and "bulb_draw(s, p, d, v);" in draw and "emit::unlit_of(s, p, u)" in bulb and "emit::bounds_of(s, d, false)" in bulb and
+    need("draw_plan(skinned, (s.color.blend_en & 1) != 0" in draw and "bulb_draw(s, p, d, v);" in draw and "emit::unlit_of(s, p, u)" in bulb and "emit::bounds_of(s, d, false)" in bulb and
          "bounds_of(s, d, true)" in census, "emitters: a bulb's place is the bounds through the object block's matrix with no origin added (the census adds it)")
     need("Bounds bounds_of(const NvnState& s, const DrawArgs& d, bool add_origin)" in census and "if (add_origin) b.m[3] += block[16], b.m[7] += block[17], b.m[11] += block[18];" in census and
          "const nvn_p_bind_buf& object = s.ubo[0][1];" in census, "census: the object block is ubo[0][1], its words 16 to 18 added only when asked")

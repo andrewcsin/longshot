@@ -220,14 +220,25 @@ std::string refl_rows_text();
 /// After a dispatch was recorded: RX_VK_RT_DEBUG's reflection pictures go over the scene's colour
 void refl_after_dispatch(VkCommandBuffer cmd, const NvnState& s, const Program& p);
 /// (ours, not #727's) The water's game lighting taken out (rt_water_spirv.h, docs/ray-tracing.md, Water). A water program's fragment module as patched by the others, made again with the game's light terms zero: Stage::module_water,
-/// Program::rt_water; false: not a water program, the mode is off, or the patch found nothing
+/// the table beside the program (vk_rt_path.cpp); false: not a water program, the mode is off, or the patch found nothing
 bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv);
 /// A water draw: whether it draws with the patched variant now (the path-traced mode on and shown, `waterlight=1` and the Path tracing: water row on the mode's lighting, the variant made and not refused); counted by program
 bool water_choice(const Program& p);
+/// The water variant's marks on a copy of the draw's state (a field a draw does not read: no member of the stamped structures), and the variant's module of a program (null: none)
+void water_mark(NvnState& s);
+bool water_marked(const NvnState& s);
+VkShaderModule water_variant(const Program& p);
 /// The water variant's pipeline or library of program p was refused by the driver (result r): the unpatched program is drawn from now on, one log line
 void water_failed(const Program& p, int r);
 /// The water draws since the last call by program: what the patch found, the draws a frame with the variant and with the game's lighting, and why the game's
 std::string water_report();
+/// (ours, not #727's) The preparation and the mode's pipelines. A program the mode patched (guides, reflection, lamp or GI lookup, a water variant) has other modules than the game's: its pipelines are other ones in the pipeline cache (keyed by the module's code),
+/// made when the preparation loaded the program with the mode in its environment (RX_VK_RT with bit 64), else at first sight in play
+bool program_patched(const Program& p);
+/// The guide patch found a specular lookup in the program's fragment module and no diffuse environment lookup (the forward-lit family's mark: its ambient is baked in the vertex attributes)
+bool guides_no_diffuse(uint64_t key);
+void precompile_report(size_t notes, size_t patched);
+void precompile_variants_report(size_t built);   // (the water programs' variants the preparation built)
 
 // ---- vk_rt_lights.cpp -------------------------------------------------------------------------------------------------
 /// The game's local lights (lamps, torches, the fairy), from the list it gives every lit draw (rt_lights_policy.h). RX_VK_RT_LIGHTS=1
@@ -276,7 +287,7 @@ void pt_note_draw(const NvnState& s, const Program& p);
 // The guide buffers: the shading normal, the roughness, the diffuse albedo and F0 the lit programs store beside their colour (rt_guide_policy.h, docs/ray-tracing.md, Guide buffers)
 /// A fragment stage's SPIR-V as read from the program cache, after the lamps' patch and before its module is made (vk_progcache.cpp). With the guides on, the stores are added where the program
 /// has the cube lookups; returns the descriptor set the program then takes (Program::rt_guide: after the sets the other parts took, 0: left alone)
-uint32_t guides_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint32_t refl_set, uint32_t lamp_set);
+uint32_t guides_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint32_t refl_set, uint32_t lamp_set, uint64_t key = 0);
 /// That set of a program with the stores (vk_draw.cpp ensure_layout)
 VkDescriptorSetLayout guides_set_layout();
 /// Before a draw is recorded, with the recording (its pass may be open: ended here when something is recorded)

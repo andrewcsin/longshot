@@ -57,6 +57,7 @@ void vkDestroyPipeline(unsigned device, VkPipeline pipeline, const void* allocat
     CHECK(live.erase(pipeline) == 1);
     CHECK(++destroyed[pipeline] == 1);
 }
+static void precompile_water_variant(const Program&, const PipeNote&) {}   // (ours: the water program's variant, not under test here)
 static void run(Pre* pre, const Program* p, PipeNote& n) {
 #include "precompile_graphics.inc"
 }

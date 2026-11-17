@@ -599,6 +599,28 @@ inline Verdict make_particle_flame(const ParticleDraw& p, const Tuning& t, const
     return v;
 }
 
+// ---- which paths a draw takes (the hook's order, one place so a test can feed it each kind of draw: tests/test_rt_emitters_hook.cpp) ----------------------------------------------------------------------
+/// The first split of `emitters::draw`: a skinned draw (a character) is no light; every other draw is looked at as a PANE (a glow family's, a glass, a window: the lit paths) when the panes are on, and a BLENDED draw
+/// is first asked whether it is a bulb or a particle. The two are not exclusive: a blended draw takes both
+struct DrawPlan {
+    bool nothing = false, blend_paths = false, pane_paths = false;
+};
+inline DrawPlan draw_plan(bool skinned, bool blended, bool panes_on) {
+    DrawPlan p;
+    if (skinned) return p.nothing = true, p;
+    p.blend_paths = blended, p.pane_paths = panes_on;
+    return p;
+}
+/// What a blended draw is, by what `bulb_draw` finds: a bulb (an unlit program of draw words alone), a particle system (a program that reads storage blocks, depth tested and not written), a textured additive world
+/// sprite with no storage block (counted, no light), or nothing. A particle system is a FLAME only for the flip-book family and with `flames` not 0; the other particle systems are counted and are no light
+enum class BlendKind { kNothing, kBulb, kParticleFlame, kParticleNoLight, kSpriteCounted };
+inline BlendKind blend_kind(bool plain_unlit, bool reads_storage, bool depth_test, bool depth_write, bool additive, bool flipbook, int flames) {
+    if (plain_unlit) return BlendKind::kBulb;
+    if (depth_test && !depth_write && reads_storage) return flipbook && flames != 0 ? BlendKind::kParticleFlame : BlendKind::kParticleNoLight;
+    if (additive && depth_test && !depth_write) return BlendKind::kSpriteCounted;
+    return BlendKind::kNothing;
+}
+
 /// A game lamp of the fairy's type near a place: Navi's system, not a flame (has_lamp leaves the fairy's lamp out of its own rule, so this is its own)
 inline bool near_fairy(const float place[3], const std::vector<rt_lights::Lamp>& lamps, float reach = kFairyReach) {
     for (const rt_lights::Lamp& l : lamps) {

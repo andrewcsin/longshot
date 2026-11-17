@@ -44,15 +44,17 @@ def main():
     draw = read(VK / "vk_draw.cpp")
     prog = read(VK / "vk_progcache.cpp")
     host = read(VK / "vk_rt_path.cpp")
-    need("s.rt_water ? kWaterSalt : 0" in draw and draw.count("kWaterSalt") >= 5 and "if (s.rt_water && st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && st.module_water) si.module = st.module_water;" in draw and
-         "if (p.rt_refl && rt::water_choice(p)) rt_water_copy = std::make_unique<NvnState>(s), rt_water_copy->rt_water = 1, rt_pipe_state = rt_water_copy.get();" in draw and "!quick_pipeline(*pe, p, *rt_pipe_state, at, topo, !may_skip)" in draw and
-         draw.count("rt::water_failed(p, (int)r);") == 2, "the water variant: its mark in the pipeline's key, the fast cache's and the libraries', its fragment module in the build, chosen at the draw, the quick pipeline with it, the refusal noted twice")
+    need("rt::water_marked(s) ? kWaterSalt : 0" in draw and draw.count("kWaterSalt") >= 5 and "if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && rt::water_marked(s)) if (const VkShaderModule water = rt::water_variant(p)) si.module = water;" in draw and
+         "if (rt::water_choice(p)) rt_water_copy = std::make_unique<NvnState>(s), rt::water_mark(*rt_water_copy), rt_pipe_state = rt_water_copy.get();" in draw and "!quick_pipeline(*pe, p, *rt_pipe_state, at, topo, !may_skip)" in draw and
+         draw.count("rt::water_failed(p, static_cast<int>(r));") == 2, "the water variant: its mark in the pipeline's key, the fast cache's and the libraries', its fragment module in the build, chosen at the draw, the quick pipeline with it, the refusal noted twice")
     need("rt::water_module(const_cast<Program&>(p), st, patched);" in prog and "rt::water_module(*p, st, spirv);" in prog, "a water program's variant is made where the modules are (the save and the read of the program cache)")
-    need("bool water_choice(const Program& p) {" in host and "p.rt_water_failed.load" in host and "bool water_mode_now() { return wanted() && !hidden(mode(), opts.rt_shown) && st().live.water_light && opts.rt_pt_water == 0; }" in host and
+    need("bool water_choice(const Program& p) {" in host and "var.failed" in host and "water_vars" in host and "s.cs_push_n = kWaterMark" in host and "bool water_mode_now() { return wanted() && !hidden(mode(), opts.rt_shown) && st().live.water_light && opts.rt_pt_water == 0; }" in host and
          "rt::water_report()" in host and "the patch has not been through spirv-val" in host, "the choice: the mode shown, the word, the row, the refusal; the status by program; and it says it has not been through spirv-val")
     need('"Path tracing: water", &opts.rt_pt_water, 0, 1, 1, tx_pt_water' in read(VK / "vk_menu.cpp") and "int rt_pt_water = 0;" in read(VK / "vk_menu.h") and "l.water_light = std::atoi(v) != 0;" in read(VK / "rt_pt_policy.h"), "the row and the word")
+    need("precompile_water_variant(*p, n);" in draw and "void precompile_water_variant(const Program& p, const PipeNote& n) {" in draw and "rt::precompile_report(graphics_n, patched);" in draw and "rt::precompile_variants_report(" in draw and "bool program_patched(const Program& p)" in host,
+         "the preparation: the water variants built under their own keys, and the line that says how many notes are of patched programs")
     doc = read(ROOT / "docs" / "ray-tracing.md")
-    for word in ("waterlight", "Path tracing: water", "spirv-val", "module_water"):
+    for word in ("waterlight", "Path tracing: water", "spirv-val", "water_vars"):
         need(word in doc, "docs/ray-tracing.md: " + word)
     print("ok")
 

@@ -33,8 +33,12 @@ struct Report {
     uint32_t total() const { return diffuse + lights + sun + ambient; }
 };
 
-/// The three water programs of the game (the reflections' census: rt_refl_buf_policy.h is_water, and the surface's own: vk_rt_scene.cpp)
+/// The three water programs the census named first (rt_refl_buf_policy.h is_water has two of them, the surface's own the third): taken whatever the rule says
 inline bool is_water_key(uint64_t key) { return key == 0x51b56e5cab37da1full || key == 0x77882e71868293d1ull || key == 0x6aec94b96e0e8953ull; }
+/// What makes a program a water program, by the rule and not by a list: a fragment program of the game's forward-lit family that lights itself with the draw's diffuse scale (c5 word 106 loaded for the three diffuse accumulators), the sun's colour
+/// (c6 words 20 to 22) and the cluster's light list (its count read from ssbo0 at ((x + (y + 8)) - z) >> 2), and takes its ambient from the vertex-baked attributes 13 to 15 instead of the environment cube: the report finds all three, and the guide patch
+/// finds no diffuse environment lookup in it. The cache has 37 such programs (the water's three, the others of the same family: ice, glass, the translucent materials), and each has the game's own light doubled over the mode's the same way
+inline bool is_water_program(uint64_t key, const Report& r, bool no_diffuse_cube) { return is_water_key(key) || (no_diffuse_cube && r.diffuse >= 1 && r.lights >= 1 && r.sun >= 1); }
 
 namespace detail {
 

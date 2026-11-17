@@ -269,6 +269,10 @@ def main():
     need("RX_VK_RT_PT_CTL" in host and "pol::live_word(k.live, w)" in function(host, "void read_ctl("), "the control file")
     need("(mode() & pol::kBit) != 0" in function(host, "bool wanted()") and 'getenv("RX_VK_RT_PT")' in function(host, "bool wanted()"), "the bit and the switch, read once")
 
+    need("k.unguided[p.key]++;" in host and "std::string unguided_report() {" in host and "s.unguided_report = unguided_report()" in host and "opaque draws into the scene of programs with no guide stores" in policy and "char buf[20000];" in policy,
+         "the opaque draws of programs with no guide stores, by program, in the status (the terrain family without an environment cube has none: its triangles are the game's own colour)")
+    need('value("pixhist")' in policy and "void pixhist_hook(VkCommandBuffer cmd, State& k, const Program& p, const DrawTargets& at, uint64_t now)" in host and "pixhist_hook(cmd, k, p, at, now);" in host and "build rt_pt_pixel.comp rt_pt_pixel_comp RT_PT_PIXEL_COMP_SPV" in (ROOT / "gpu" / "vk" / "shaders" / "rt_pt_build.sh").read_text(encoding="utf-8") and
+         "o.v[pc.slot] = imageLoad(src, pc.px);" in (ROOT / "gpu" / "vk" / "shaders" / "rt_pt_pixel.comp").read_text(encoding="utf-8"), "the pixel history probe: the word, the hook before every draw, the one-texel copy into a host-visible buffer")
     # 6. documented
     doc = read(ROOT / "docs" / "ray-tracing.md")
     for word in ("## Path-traced mode", "RX_VK_RT_PT", "RX_VK_RT_PT_CTL", "vk: rt path:", "rt_pt_build.sh", "probe", "calibration", "the environment cube", "the fog"):

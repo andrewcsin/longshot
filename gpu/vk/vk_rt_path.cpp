@@ -69,6 +69,7 @@
 #include "shaders/rt_pt_luma_comp_spv.h"
 #include "shaders/rt_pt_mark_comp_spv.h"
 #include "shaders/rt_pt_copy_guide_comp_spv.h"
+#include "shaders/rt_pt_pixel_comp_spv.h"
 #include "shaders/rt_pt_median_comp_spv.h"
 #include "shaders/rt_pt_omm_comp_spv.h"
 #include "shaders/rt_pt_slots_comp_spv.h"
@@ -213,8 +214,26 @@ struct State {
         uint32_t depth_test = 0, depth_write = 0, depth_func = 0, offset = 0, a2c = 0, mask = 0, src = 0, dst = 0;
         int scissor[2]{};
     } cur;
+    // (the pixel history probe, pixhist=x,y: a 1 x 1 copy of the pixel into a host-visible buffer before each draw into the scene, read some frames later)
+    struct PixEntry {
+        uint64_t frame = 0, key = 0, target = 0;
+        uint32_t slot = 0, src = 0, dst = 0, blended = 0, depth_test = 0, depth_write = 0, depth_func = 0, patched = 0, mask = 0;
+        bool after_fog = false, closing = false;
+    };
+    Pipe pixel;
+    VkBuffer pix_buf = VK_NULL_HANDLE;
+    VmaAllocation pix_mem = nullptr;
+    float* pix_at = nullptr;
+    int pix_left = 0, pix_px = 0, pix_py = 0, pix_w = 0, pix_h = 0;
+    float pix_x = -1.0f, pix_y = -1.0f;
+    uint32_t pix_n = 0;
+    uint64_t pix_frame = ~0ull;
+    bool pix_dirty = false, pix_failed = false;
+    VkImageView pix_view = VK_NULL_HANDLE;
+    std::vector<PixEntry> pix_entries;
     Image before, after, before_guide;   // (before_guide: the albedo guide at the last copy, RGBA8)
     uint32_t late_guided = 0, late_copies = 0, late_dirty_frames = 0;
+    std::map<uint64_t, uint32_t> unguided;   // (the opaque colour draws into the scene of a program the guide patch did not take, by program, since the last status: their pixels are the game's own colour, the mode does not light them)
     bool late_taken = false, late_dirty = false, late_stale = false, late_guide_copied = false;   // (stale: a guided draw came after the last copy)
     uint32_t late_recopies = 0, late_recopy_total = 0;      // (the copies taken again this frame, and since the start)
     // the late probe (RX_VK_RT_PT_LATE=<frames>): the draws before the fog's composite that write colour, by program and state, to find what writes a pixel the guides do not know of (docs, Path-traced mode)
@@ -289,6 +308,22 @@ State& st() {
     static State& s = *new State;   // (never destroyed: the game's threads may come while the process leaves)
     return s;
 }
+/// (k.mu held)
+std::string unguided_report() {
+    State& k = st();
+    std::vector<std::pair<uint32_t, uint64_t>> by;
+    for (const auto& [key, n] : k.unguided) by.push_back({n, key});
+    k.unguided.clear();
+    std::sort(by.rbegin(), by.rend());
+    std::string out;
+    char b[48];
+    for (size_t i = 0; i < by.size() && i < 12; i++) {
+        std::snprintf(b, sizeof b, "%s%016llx %u", i ? ", " : "", static_cast<unsigned long long>(by[i].second), by[i].first);
+        out += b;
+    }
+    return out;
+}
+
 
 bool scene_sized(const DrawTargets& at) {
     const View& v = view();
@@ -643,7 +678,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? pol::depth_of(k.live.depth, opts.rt_pt_depth) : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.late_surface = k.live.late_surface, s.late_surface_pixels = c.w[pol::kCntLateSurface], s.late_writing_pixels = c.w[pol::kCntLateWriting], s.surface_programs = guides::surface_programs(), s.emit_full = k.live.emit_full && k.live.emit_sample && k.live.emission, s.emit_acc = k.live.emit_acc, s.emit_reuse = k.live.emit_reuse, s.hist_bilinear = k.live.hist_bilinear, s.mat_occ = k.live.mat_occ, s.emit_anim = k.live.emit_anim, s.emit_hl = k.live.emit_hl, s.glow_strength = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow), s.emis_tint = k.live.emis_tint, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.water_report = rt::water_report(), s.late_recopies = k.late_recopy_total, s.late_guide = k.live.late_guide, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? pol::depth_of(k.live.depth, opts.rt_pt_depth) : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.late_surface = k.live.late_surface, s.late_surface_pixels = c.w[pol::kCntLateSurface], s.late_writing_pixels = c.w[pol::kCntLateWriting], s.surface_programs = guides::surface_programs(), s.emit_full = k.live.emit_full && k.live.emit_sample && k.live.emission, s.emit_acc = k.live.emit_acc, s.emit_reuse = k.live.emit_reuse, s.hist_bilinear = k.live.hist_bilinear, s.mat_occ = k.live.mat_occ, s.emit_anim = k.live.emit_anim, s.emit_hl = k.live.emit_hl, s.glow_strength = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow), s.emis_tint = k.live.emis_tint, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.water_report = rt::water_report(), s.unguided_report = unguided_report(), s.late_recopies = k.late_recopy_total, s.late_guide = k.live.late_guide, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -817,12 +852,100 @@ void copy_scene(VkCommandBuffer cmd, State& k, VkImageView src, VkImageView dst,
     run(cmd, k.copy, w, width, height, size, sizeof size);
 }
 
+// ---- the pixel history probe: pixhist=x,y[,frames] (docs/ray-tracing.md, The pixel history probe) ----
+constexpr uint32_t kPixMax = 2048, kPixFrames = 8;
+/// A sample of the pixel into the next slot of the frame's part of the buffer (k.mu held; outside a pass: ended here), for the draw `d` about to be recorded (closing: the end of a run of scene draws)
+void pixhist_sample(VkCommandBuffer cmd, State& k, uint64_t now, const State::CurDraw& d, uint64_t key, uint64_t target, VkImageView view, bool closing) {
+    if (k.pix_n >= kPixMax || !view) return;
+    if (!k.pixel.pipeline && !make_pipe(k.pixel, RT_PT_PIXEL_COMP_SPV, sizeof RT_PT_PIXEL_COMP_SPV, {kStorage, kBuffer}, 12, "pixel history's copy pass")) return void(k.pix_failed = true);
+    if (!k.pix_buf) {
+        void* at = nullptr;
+        if (!create_buffer(static_cast<uint64_t>(kPixFrames) * kPixMax * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, k.pix_buf, k.pix_mem, &at) || !at) return void(k.pix_failed = true);
+        k.pix_at = static_cast<float*>(at);
+        std::memset(k.pix_at, 0, static_cast<size_t>(kPixFrames) * kPixMax * 16);
+    }
+    struct Disturbed {   // (from here commands are recorded: the game's programs push their descriptors again after)
+        ~Disturbed() { descriptors_disturbed(); }
+    } disturbed;
+    end_pass(cmd);
+    full_barrier(cmd, "barrier (rt path: the pixel history's copy)");
+    const uint32_t slot = static_cast<uint32_t>(now % kPixFrames) * kPixMax + k.pix_n++;
+    Writes w;
+    w.stored(view);
+    w.storage_buffer(k.pix_buf, 0, static_cast<VkDeviceSize>(kPixFrames) * kPixMax * 16);
+    const int32_t pc[3] = {k.pix_px, k.pix_py, static_cast<int32_t>(slot)};
+    run(cmd, k.pixel, w, 1, 1, pc, sizeof pc);
+    full_barrier(cmd, "barrier (rt path: the pixel history's copy, done)");
+    State::PixEntry e;
+    e.frame = now, e.key = key, e.target = target, e.slot = slot, e.closing = closing, e.after_fog = k.fog_frame == now;
+    e.src = d.src, e.dst = d.dst, e.blended = d.blended, e.depth_test = d.depth_test, e.depth_write = d.depth_write, e.depth_func = d.depth_func, e.patched = d.patched, e.mask = d.mask;
+    k.pix_entries.push_back(e);
+    k.pix_dirty = !closing;
+}
+
+/// The frames that are old enough are read and told: each draw that changed the pixel (k.mu held)
+void pixhist_report(State& k, uint64_t now) {
+    while (!k.pix_entries.empty() && k.pix_entries.front().frame + pol::kReadBehind <= now) {
+        const uint64_t frame = k.pix_entries.front().frame;
+        size_t end = 0;
+        while (end < k.pix_entries.size() && k.pix_entries[end].frame == frame) end++;
+        invalidate_mapped(k.pix_mem, static_cast<uint64_t>(kPixFrames) * kPixMax * 16);
+        const auto rgb = [&](const State::PixEntry& e) { return k.pix_at + static_cast<size_t>(e.slot) * 4; };
+        uint32_t changed = 0;
+        std::string lines;
+        for (size_t i = 0; i + 1 < end; i++) {
+            const State::PixEntry& e = k.pix_entries[i];
+            if (e.closing) continue;
+            const float* a = rgb(e);
+            const float* b = rgb(k.pix_entries[i + 1]);
+            if (std::fabs(a[0] - b[0]) + std::fabs(a[1] - b[1]) + std::fabs(a[2] - b[2]) < 1e-6f) continue;
+            changed++;
+            char t[420];
+            std::snprintf(t, sizeof t, "\n  #%zu %s the fog: program %016llx, %s%s, depth test %u write %u func %u, %s, colour mask %x, target %llu: %.4f %.4f %.4f -> %.4f %.4f %.4f", i, e.after_fog ? "after" : "before", static_cast<unsigned long long>(e.key),
+                          e.blended ? "blended" : "not blended", e.blended ? (std::string(" (src ") + std::to_string(e.src) + " dst " + std::to_string(e.dst) + ")").c_str() : "", e.depth_test, e.depth_write, e.depth_func,
+                          e.patched ? "patched, stores guides" : "not patched (stores no guides)", e.mask, static_cast<unsigned long long>(e.target), static_cast<double>(a[0]), static_cast<double>(a[1]), static_cast<double>(a[2]), static_cast<double>(b[0]),
+                          static_cast<double>(b[1]), static_cast<double>(b[2]));
+            lines += t;
+        }
+        logf("vk: rt pixhist: frame %llu, pixel (%d, %d) of %dx%d: %zu samples (one before each scene draw and one at the end of the run), %u of them changed the pixel, in order:%s%s", static_cast<unsigned long long>(frame), k.pix_px, k.pix_py, k.pix_w, k.pix_h,
+             end, changed, lines.c_str(), end >= kPixMax ? "\n  (the buffer's slots ran out: later draws are not told)" : "");
+        k.pix_entries.erase(k.pix_entries.begin(), k.pix_entries.begin() + static_cast<std::ptrdiff_t>(end));
+    }
+}
+
+/// The hook before every draw: the probe's sample (k.mu held)
+void pixhist_hook(VkCommandBuffer cmd, State& k, const Program& p, const DrawTargets& at, uint64_t now) {
+    if (k.live.pixhist_frames > 0 && k.pix_left <= 0) {
+        k.pix_x = k.live.pixhist_x, k.pix_y = k.live.pixhist_y, k.pix_left = k.live.pixhist_frames, k.live.pixhist_frames = 0, k.pix_frame = ~0ull;
+        logf("vk: rt pixhist: on for %d frames at (%.3f, %.3f) of the picture", k.pix_left, static_cast<double>(k.pix_x), static_cast<double>(k.pix_y));
+    }
+    if (!k.pix_entries.empty() || k.pix_left > 0) pixhist_report(k, now);
+    if (k.pix_left <= 0 || k.pix_failed) return;
+    if (k.pix_frame != now) {
+        if (k.pix_frame != ~0ull && --k.pix_left <= 0) return;
+        k.pix_frame = now, k.pix_n = 0, k.pix_dirty = false;
+    }
+    const State::CurDraw& d = k.cur;
+    const bool mine = d.key == p.key && d.frame == now;
+    if (scene_sized(at) && at.color[0] && (at.color[0]->usage & VK_IMAGE_USAGE_STORAGE_BIT)) {
+        const View& v = view();
+        k.pix_w = static_cast<int>(v.width), k.pix_h = static_cast<int>(v.height);
+        k.pix_px = std::min(std::max(static_cast<int>(k.pix_x * static_cast<float>(v.width)), 0), k.pix_w - 1);
+        k.pix_py = std::min(std::max(static_cast<int>(k.pix_y * static_cast<float>(v.height)), 0), k.pix_h - 1);
+        k.pix_view = game_view(k, at.color[0], VK_IMAGE_ASPECT_COLOR_BIT, at.color_level[0], at.color_layer[0]);
+        pixhist_sample(cmd, k, now, mine ? d : State::CurDraw{}, p.key, at.color[0]->id, k.pix_view, false);
+    } else if (k.pix_dirty) {
+        pixhist_sample(cmd, k, now, State::CurDraw{}, 0, 0, k.pix_view, true);   // (the first draw outside the scene after a run of scene draws: the scene as that run left it)
+    }
+}
+
 void before_late_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {
     if (!wanted()) return;
     State& k = st();
-    if (k.late_left.load() <= 0 && !k.live.late_copy) return;
+    if (k.late_left.load() <= 0 && !k.live.late_copy && k.live.pixhist_frames <= 0 && k.pix_left <= 0 && k.pix_entries.empty()) return;
     std::lock_guard lk(k.mu);
     const uint64_t now = texture_frame_no();
+    pixhist_hook(cmd, k, p, at, now);   // (ours: the pixel history probe, off unless pixhist= was written)
     if (k.late_frame != now) k.late_frame = now, k.late.clear(), k.late_guided = 0, k.late_taken = false, k.late_dirty = false, k.late_stale = false, k.late_recopies = 0, k.late_guide_copied = false;
     const State::CurDraw& d = k.cur;
     if (d.key != p.key || d.frame != now || !d.colour || p.key == kFog || k.fog_frame == now || !scene_sized(at)) return;   // (not this draw's, no colour, the fog's, after it, or not into the scene)
@@ -834,6 +957,7 @@ void before_late_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& 
         }
         return;
     }
+    if (!d.blended && d.colour) k.unguided[p.key]++;   // (an opaque draw of a program with no guide stores: the terrain's c47fca91e9571382 family has no environment cube, so no stores)
     if (k.late_left.load() > 0) late_group(k, d);
     // the first late draw after the guided ones: the scene's colour as it is now is the colour before the late draws
     if (!k.live.late_copy || k.late_guided == 0 || !k.ready) return;
@@ -1376,21 +1500,38 @@ struct WaterCount {
 };
 std::mutex water_mu;
 std::map<uint64_t, WaterCount> water_counts;   // (by program, since the last status)
-std::map<uint64_t, std::string> water_made;    // (by program: what the patch found, or why none)
+std::map<uint64_t, std::string> water_made;
+struct WaterVar {   // (the variant of a water program, by its key: beside the Program, not in it (its size is in the translator's stamp, nor in NvnState, whose file is))
+    VkShaderModule module = VK_NULL_HANDLE;
+    bool failed = false;   // (its pipeline was refused: the program's own module is drawn from then on)
+};
+std::map<uint64_t, WaterVar> water_vars;
+std::unordered_set<uint64_t> water_seen;   // (the fragment programs the water rule has been asked of)
+    // (by program: what the patch found, or why none)
 uint64_t water_frame0 = 0;
 }  // namespace
 
 bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv) {
-    if (!path::wanted() || !rt_water_spirv::is_water_key(p.key) || st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT || st.module_water) return false;
+    if (!path::wanted() || st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) return false;
+    {
+        std::lock_guard lk(water_mu);
+        if (!water_seen.insert(p.key).second) {   // (looked at already: by another Program of the key, or the cache's read and the translation both)
+            const auto v = water_vars.find(p.key);
+            return v != water_vars.end() && v->second.module != VK_NULL_HANDLE;
+        }
+    }
     rt_water_spirv::Report r;
     std::vector<uint32_t> out;
     char text[260];
-    if (!rt_water_spirv::patch(spirv, out, &r)) {
+    const bool patched_ok = rt_water_spirv::patch(spirv, out, &r);
+    if (!rt_water_spirv::is_water_program(p.key, r, guides_no_diffuse(p.key))) return false;   // (not a water program: its draws are not told)
+    if (!patched_ok) {
         std::snprintf(text, sizeof text, "left on the game's lighting: %s", r.why.c_str());
     } else if (const VkShaderModule m = make_module(out, p.key, nullptr)) {
-        st.module_water = m;
-        p.rt_water = 1;
-        p.rt_water_found[0] = r.diffuse, p.rt_water_found[1] = r.lights, p.rt_water_found[2] = r.sun, p.rt_water_found[3] = r.ambient;
+        {
+            std::lock_guard lk(water_mu);
+            water_vars[p.key].module = m;
+        }
         const bool whole = r.diffuse && r.lights && r.sun && r.ambient;
         std::snprintf(text, sizeof text, "%s: its game lighting made zero in a variant: %u loads of the diffuse scale, %u of the light count, %u of the sun's colour, %u of the baked ambient%s", whole ? "patched" : "patched in part", r.diffuse, r.lights, r.sun, r.ambient,
                       whole ? "" : " (a term not found stays the game's)");
@@ -1402,22 +1543,50 @@ bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv) {
         water_made[p.key] = text;
     }
     logf("vk: rt water: program %016llx %s (the patch has not been through spirv-val)", static_cast<unsigned long long>(p.key), text);
-    return p.rt_water != 0;
+    return water_variant(p) != VK_NULL_HANDLE;
+}
+
+/// (the mark on a state copy: the field of a compute push's length, which a draw does not read, in a value no push has; a pipeline built on a worker takes it with its copy of the state)
+constexpr uint32_t kWaterMark = 0x77617465u;
+void water_mark(NvnState& s) { s.cs_push_n = kWaterMark; }
+bool water_marked(const NvnState& s) { return s.cs_push_n == kWaterMark; }
+VkShaderModule water_variant(const Program& p) {
+    std::lock_guard lk(water_mu);
+    const auto v = water_vars.find(p.key);
+    return v == water_vars.end() ? VK_NULL_HANDLE : v->second.module;
 }
 
 bool water_choice(const Program& p) {
-    if (!p.rt_water && !rt_water_spirv::is_water_key(p.key)) return false;
     std::lock_guard lk(water_mu);
+    if (!water_made.count(p.key)) return false;   // (not a water program: the rule found none of the water's lighting in it, or it was not asked yet)
     WaterCount& c = water_counts[p.key];
-    if (!p.rt_water) return c.game++, c.why = "no variant: the patch found nothing or was not made", false;
-    if (p.rt_water_failed.load(std::memory_order_relaxed)) return c.game++, c.why = "the driver refused the variant's pipeline", false;
+    const WaterVar& var = water_vars[p.key];
+    if (!var.module) return c.game++, c.why = "no variant: the patch found nothing or was not made", false;
+    if (var.failed) return c.game++, c.why = "the driver refused the variant's pipeline", false;
     if (!path::water_mode_now()) return c.game++, c.why = !path::wanted() ? "the path-traced mode is off" : opts.rt_pt_water != 0 ? "the Path tracing: water row says the game's lighting" : hidden(mode(), opts.rt_shown) ? "the picture is hidden (F8)" : "waterlight=0", false;
     return c.patched++, true;
 }
 
 void water_failed(const Program& p, int r) {
-    if (p.rt_water_failed.exchange(true)) return;
+    {
+        std::lock_guard lk(water_mu);
+        WaterVar& v = water_vars[p.key];
+        if (v.failed) return;
+        v.failed = true;
+    }
     logf("vk: rt water: the patched variant of program %016llx was refused by the driver (%d): the game's own program is drawn from now on", static_cast<unsigned long long>(p.key), r);
+}
+
+bool program_patched(const Program& p) { return p.rt_gi || p.rt_refl || p.rt_lamp || p.rt_guide || water_variant(p) != VK_NULL_HANDLE; }
+
+void precompile_report(size_t notes, size_t patched) {
+    logf("vk: precompile: the mode's pipelines: %zu of the %zu graphics notes are of programs the path-traced mode patched (guides, reflection, lamp or GI lookup, a water variant); %s", patched, notes,
+         patched ? "the preparation had the mode in its environment (RX_VK_RT with bit 64): their pipelines are built here, other ones in the pipeline cache than the game's own (keyed by the module's code)"
+                 : "none: this preparation had no mode in its environment, so the mode's pipelines (every lit program's, the water's) are made at first sight in play; prepare with RX_VK_RT=72 in the environment to have them");
+}
+
+void precompile_variants_report(size_t built) {
+    logf("vk: precompile: %zu water variants built (the mode's lighting, under their own keys)", built);
 }
 
 std::string water_report() {
@@ -1426,6 +1595,7 @@ std::string water_report() {
     const uint64_t frames = now > water_frame0 ? now - water_frame0 : 1;
     water_frame0 = now;
     std::string out;
+    for (const auto& kv : water_counts) water_made.try_emplace(kv.first, "no variant made yet (the program's module has not been through the patch)");   // (a water draw of a program the patch never saw is told too)
     for (const auto& [key, made] : water_made) {
         const WaterCount c = water_counts[key];
         char b[420];

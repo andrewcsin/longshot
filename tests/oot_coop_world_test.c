@@ -1762,6 +1762,289 @@ static void census_depth(void) {
     puts("PASS world game side: the census counts the tree's nodes and how deep the walk went when the tree has right branches");
 }
 
+/* ---- Queen Gohma, looked at: the observation build of round 3. With the trace on, the walk says what her actor shows (state, place, distance to Link, placement hash,
+   Life cell and its maximum, death word, brain verb), once when it first meets her and then when one of those changes (at most once a second); it lists, shares, sends and writes nothing */
+
+#define BOSS "Enemy_DungeonBoss_Gohma"
+/* A boss as the real game builds it: a Life component with its maximum cell, a death word, and the BSA component (parts + 0x188) whose brain verb is at +0x28. */
+static uint64_t add_boss(const char *file, uint64_t hash, int32_t life, int32_t max, uint32_t state, float x, float y, float z, uint32_t verb) {
+    const uint64_t a = add_actor(file, hash, life, x, y, z, state);
+    FakeActor *f = fake_find(a);
+    f->maxcell = galloc(16);
+    st(f->life + 0x1c18, f->maxcell, 8), st(f->maxcell + 8, (uint64_t)(uint32_t)max, 4);
+    const uint64_t bsa = galloc(0x100);
+    st(rd64(NULL, a + 0x270) + 0x188, bsa, 8), st(bsa + 0x28, verb, 4);
+    return a;
+}
+static void boss_verb(uint64_t actor, uint32_t verb) { st(rd64(NULL, rd64(NULL, actor + 0x270) + 0x188) + 0x28, verb, 4); }
+static void boss_death(uint64_t actor, uint32_t flags) { st(fake_find(actor)->death + 0x20, flags, 4); }
+static void boss_state(uint64_t actor, uint32_t state) { st(actor + 0x2c, state, 4); }
+static void boss_max(uint64_t actor, int32_t max) { st(fake_find(actor)->maxcell + 8, (uint64_t)(uint32_t)max, 4); }
+static void boss_part(uint64_t actor, unsigned offset, uint64_t value) { st(rd64(NULL, actor + 0x270) + offset, value, 8); }   /* a component pointer of the actor's parts */
+static unsigned boss_lines(void) { return logged_count("coop: world: boss "); }
+/* the hold's room: a world that runs with rule 48 = 2 (enemies), the trace on, Link in the registry at 0 0 0 */
+static void boss_world(void) {
+    fresh();
+    W.trace = 1;
+    rule_bits = 2;
+    peer_start("TestField");
+    link_actor = add_actor("Player_Link", ~0ULL, 1, 0, 0, 0, 4);
+}
+
+static void boss_first_sight_and_changes(void) {
+    boss_world();
+    const uint64_t g = add_boss(BOSS, 0xE1E1, 21, 21, 4, 6, 8, 0, 0x7);
+    stores = 0;
+    step(300, &ctx);
+    CHECK(logged("coop: world: boss Enemy_DungeonBoss_Gohma: first seen: state 4, at 6.00 8.00 0.00 (10.00 m from Link), placement 000000000000e1e1, life 21 of 21, "
+                 "death flags 0x0, brain verb 0x7") && boss_lines() == 1);
+    step(3000, &ctx);
+    CHECK(boss_lines() == 1 && W.n.walks > 20);                                  /* said once, not at every walk */
+    CHECK(W.n.e_listed == 0 && W.n.listed == 0 && !logged("lists an enemy") && !logged("lists a breakable") && !enemy_of(0xE1E1) && !pol_known(g));   /* a boss is looked at, not listed */
+    CHECK(stores == 0 && deletes == 0 && W.n.died == 0 && W.n.lowered == 0 && W.n.kill_calls == 0 && W.n.applied == 0 && W.n.hits == 0);   /* and nothing is written */
+    stf(link_actor + 0x31c, 3.0f);                                               /* Link moves: the distance is not a change */
+    step(1500, &ctx);
+    CHECK(boss_lines() == 1);
+    set_life(g, 20);                                                             /* a change: one line, old -> new, the distance as it is now */
+    step(120, &ctx);
+    CHECK(boss_lines() == 2 && logged("coop: world: boss Enemy_DungeonBoss_Gohma: state 4 -> 4, death flags 0x0 -> 0x0, life 21 of 21 -> 20 of 21, brain verb 0x7 -> 0x7, 8.54 m from Link"));
+    /* at most one line a second: a change inside the second waits for it, and is not lost */
+    set_life(g, 19);
+    step(120, &ctx);
+    CHECK(boss_lines() == 2);
+    step(700, &ctx);
+    CHECK(boss_lines() == 2);                                                    /* (about 0.9 s after the last line) */
+    step(300, &ctx);
+    CHECK(boss_lines() == 3 && logged("life 20 of 21 -> 19 of 21, brain verb 0x7 -> 0x7, 8.54 m from Link"));
+    set_life(g, 18);                                                             /* back to what the last line said before the second is up: nothing to say */
+    step(200, &ctx);
+    set_life(g, 19);
+    step(1500, &ctx);
+    CHECK(boss_lines() == 3);
+    /* each of the five alone, then all at once */
+    boss_state(g, 5);
+    step(1100, &ctx);
+    CHECK(boss_lines() == 4 && logged("state 4 -> 5, death flags 0x0 -> 0x0, life 19 of 21 -> 19 of 21, brain verb 0x7 -> 0x7"));
+    boss_death(g, 0x4000);
+    step(1100, &ctx);
+    CHECK(boss_lines() == 5 && logged("state 5 -> 5, death flags 0x0 -> 0x4000, life 19 of 21 -> 19 of 21, brain verb 0x7 -> 0x7"));
+    boss_verb(g, 0xc);
+    step(1100, &ctx);
+    CHECK(boss_lines() == 6 && logged("state 5 -> 5, death flags 0x4000 -> 0x4000, life 19 of 21 -> 19 of 21, brain verb 0x7 -> 0xc"));
+    boss_max(g, 25);
+    step(1100, &ctx);
+    CHECK(boss_lines() == 7 && logged("state 5 -> 5, death flags 0x4000 -> 0x4000, life 19 of 21 -> 19 of 25, brain verb 0xc -> 0xc"));
+    boss_state(g, 4), boss_death(g, 0x0), boss_verb(g, 0x7), boss_max(g, 21), set_life(g, 3);
+    step(1100, &ctx);
+    CHECK(boss_lines() == 8 && logged("state 5 -> 4, death flags 0x4000 -> 0x0, life 19 of 25 -> 3 of 21, brain verb 0xc -> 0x7, 8.54 m from Link"));
+    step(2500, &ctx);
+    CHECK(boss_lines() == 8);
+    CHECK(longest_line("coop: world: boss") < 400);
+    CHECK(ctx.x[1] == 0x11 && ctx.x[31] == 0x7000);                              /* (the registers are as they were) */
+    W.trace = 0;
+    puts("PASS world game side: with the trace on, a walk says Queen Gohma once when it first meets her (state, place, distance, placement, life and its maximum, death word, brain verb) and again when her state, life, maximum, death word or brain verb changes, at most once a second; she is not listed and nothing is written");
+}
+
+static void boss_is_one_exact_name(void) {
+    boss_world();
+    add_boss("Enemy_DungeonBoss_Gohma_Egg", 0xE201, 1, 1, 4, 1, 0, 0, 1);       /* her egg, her larva, the museum's display actors, another boss: not her */
+    add_boss("Enemy_DungeonBoss_Gohma_Dictionary", 0xE202, 21, 21, 4, 2, 0, 0, 1);
+    add_boss("Enemy_Gohma_Larva", 0xE203, 2, 2, 4, 3, 0, 0, 1);
+    add_boss("Enemy_Gohma_Egg_Dictionary", 0xE204, 1, 1, 4, 4, 0, 0, 1);
+    add_boss("Enemy_DungeonBoss_Dodongo", 0xE205, 30, 30, 4, 5, 0, 0, 1);
+    add_boss("Enemy_DungeonBoss_Gohm", 0xE206, 21, 21, 4, 6, 0, 0, 1);
+    add_boss("enemy_dungeonboss_gohma", 0xE207, 21, 21, 4, 7, 0, 0, 1);
+    add_boss("Enemy_DungeonBoss_Gohma2", 0xE208, 21, 21, 4, 8, 0, 0, 1);
+    step(1000, &ctx);
+    CHECK(boss_lines() == 0 && W.n.walks > 5);
+    add_boss(BOSS, 0xE2FF, 21, 21, 4, 9, 0, 0, 2);                               /* she, among them: the one line */
+    add_boss(BOSS, 0xE2FE, 21, 21, 4, 10, 0, 0, 3);                              /* a second actor of her name: the first the walk meets stands */
+    step(300, &ctx);
+    CHECK(boss_lines() == 1 && !logged("e2fe") && logged("first seen: state 4, at 9.00 0.00 0.00 (9.00 m from Link), placement 000000000000e2ff, life 21 of 21, death flags 0x0, brain verb 0x2"));
+    W.trace = 0;
+    puts("PASS world game side: the boss line is for the exact file name only: not her egg, her larva, the museum's display actors, another boss or a name that only starts like hers");
+}
+
+static void boss_odd_facts_are_said(void) {
+    boss_world();                                                                /* an actor the game made: no placement */
+    add_boss(BOSS, ~0ULL, 21, 21, 4, 6, 8, 0, 0x7);
+    step(300, &ctx);
+    CHECK(logged("first seen: state 4, at 6.00 8.00 0.00 (10.00 m from Link), no placement, life 21 of 21, death flags 0x0, brain verb 0x7") && !logged("ffffffff"));
+    boss_world();                                                                /* a record with no hash at all */
+    add_boss(BOSS, 0, 21, 21, 4, 6, 8, 0, 0x7);
+    step(300, &ctx);
+    CHECK(logged("(10.00 m from Link), no placement, life 21 of 21"));
+    boss_world();                                                                /* not in the map yet (state 3): the walk would not list her, the line still says what she is */
+    add_boss(BOSS, 0xE301, 21, 21, 3, 6, 8, 0, 0x7);
+    step(300, &ctx);
+    CHECK(logged("first seen: state 3, at 6.00 8.00 0.00 (10.00 m from Link), placement 000000000000e301, life 21 of 21"));
+    boss_world();                                                                /* high above Link: the distance is in space, not on the ground */
+    add_boss(BOSS, 0xE302, 21, 21, 4, 0, 12, 5, 0x7);
+    step(300, &ctx);
+    CHECK(logged("at 0.00 12.00 5.00 (13.00 m from Link)"));
+    boss_world();                                                                /* a life component of another class: the cells are read all the same, the line says what it is */
+    uint64_t g = add_boss(BOSS, 0xE303, 21, 21, 4, 6, 8, 0, 0x7);
+    st(fake_find(g)->life, 0x1234, 8);
+    step(300, &ctx);
+    CHECK(logged("life 21 of 21 (not the Life component the walk knows: vtable 0x1234, owner 0x") && !logged("life 21 of 21, "));
+    boss_world();                                                                /* one that does not point back to her */
+    g = add_boss(BOSS, 0xE304, 21, 21, 4, 6, 8, 0, 0x7);
+    st(fake_find(g)->life + 0x18, 0x5678, 8);
+    step(300, &ctx);
+    CHECK(logged("life 21 of 21 (not the Life component the walk knows: vtable 0x84b6c460, owner 0x5678), death flags"));
+    boss_world();                                                                /* the one the walk knows: no note */
+    add_boss(BOSS, 0xE305, 21, 21, 4, 6, 8, 0, 0x7);
+    step(300, &ctx);
+    CHECK(!logged("not the Life component"));
+    boss_world();                                                                /* no Life component at all */
+    g = add_boss(BOSS, 0xE306, 21, 21, 4, 6, 8, 0, 0x7);
+    boss_part(g, 0x2b8, 0);
+    step(300, &ctx);
+    CHECK(logged("placement 000000000000e306, life none, death flags 0x0, brain verb 0x7"));
+    boss_world();                                                                /* no pointer to the maximum cell */
+    g = add_boss(BOSS, 0xE307, 21, 21, 4, 6, 8, 0, 0x7);
+    st(fake_find(g)->life + 0x1c18, 0, 8);
+    step(300, &ctx);
+    CHECK(logged("life 21 of ?, death flags 0x0"));
+    boss_world();                                                                /* no pointer to the value cell */
+    g = add_boss(BOSS, 0xE308, 21, 21, 4, 6, 8, 0, 0x7);
+    st(fake_find(g)->life + 0x1c10, 0, 8);
+    step(300, &ctx);
+    CHECK(logged("life ? of 21, death flags 0x0"));
+    boss_world();                                                                /* no death component */
+    g = add_boss(BOSS, 0xE309, 21, 21, 4, 6, 8, 0, 0x7);
+    boss_part(g, 0x1c0, 0);
+    step(300, &ctx);
+    CHECK(logged("life 21 of 21, death flags none, brain verb 0x7"));
+    boss_world();                                                                /* no BSA component */
+    g = add_boss(BOSS, 0xE30A, 21, 21, 4, 6, 8, 0, 0x7);
+    boss_part(g, 0x188, 0);
+    step(300, &ctx);
+    CHECK(logged("death flags 0x0, brain verb none"));
+    boss_world();                                                                /* a negative life reads as it is */
+    add_boss(BOSS, 0xE30B, -3, 21, 4, 6, 8, 0, 0x7);
+    step(300, &ctx);
+    CHECK(logged("life -3 of 21, death flags 0x"));                              /* (the fixture's game starts a death for a life that ran out: the word is not 0x0 here) */
+    boss_world();                                                                /* a component that appears later is a change (none -> the cells) */
+    g = add_boss(BOSS, 0xE30C, 21, 21, 4, 6, 8, 0, 0x7);
+    const uint64_t life = rd64(NULL, rd64(NULL, g + 0x270) + 0x2b8);
+    boss_part(g, 0x2b8, 0);
+    step(300, &ctx);
+    CHECK(logged("life none, death flags 0x0"));
+    boss_part(g, 0x2b8, life);
+    step(1100, &ctx);
+    CHECK(logged("life none -> 21 of 21, brain verb 0x7 -> 0x7") && boss_lines() == 2);
+    boss_part(g, 0x1c0, 0);
+    step(1100, &ctx);
+    CHECK(logged("death flags 0x0 -> none, life 21 of 21 -> 21 of 21") && boss_lines() == 3);
+    boss_part(g, 0x188, 0);
+    step(1100, &ctx);
+    CHECK(logged("death flags none -> none, life 21 of 21 -> 21 of 21, brain verb 0x7 -> none") && boss_lines() == 4);
+    W.trace = 0;
+    puts("PASS world game side: the boss line says what is odd instead of guessing: no placement, a state other than 4, a Life component the walk does not know, a missing Life, cell, maximum, death or brain component, and a component that appears later");
+}
+
+static void boss_line_needs_the_trace(void) {
+    boss_world();
+    W.trace = 0;
+    const float at[3] = {0, 0, 0};
+    Census cold = {0};
+    const uint64_t g = add_boss(BOSS, 0xE401, 21, 21, 4, 6, 8, 0, 0x7);
+    walk(&ctx, W.seen, WANT_E, &cold, NULL, link_actor, at);
+    CHECK(cold.visited == 2 && !cold.boss.found);                                /* the walk itself does not even look for her without the trace */
+    step(1000, &ctx);
+    CHECK(boss_lines() == 0 && W.n.walks > 5);                                   /* without the trace nothing is said (and the cheap walk goes on as it was) */
+    set_life(g, 20);
+    step(1200, &ctx);
+    CHECK(boss_lines() == 0);
+    W.trace = 1;                                                                 /* the trace turned on: the first walk after it is her first sight */
+    step(300, &ctx);
+    CHECK(boss_lines() == 1 && logged("first seen: state 4, at 6.00 8.00 0.00 (10.00 m from Link), placement 000000000000e401, life 20 of 21"));
+    Census looked = {0};                                                         /* what a walk reads of her (boss_entry), all of it */
+    walk(&ctx, W.seen, WANT_E, &looked, NULL, link_actor, at);
+    CHECK(looked.boss.found && looked.boss.number == fake_find(g)->number && looked.boss.state == 4 && looked.boss.hash == 0xE401 && looked.boss.pos[0] == 6.0f &&
+          looked.boss.pos[1] == 8.0f && looked.boss.pos[2] == 0.0f && looked.boss.life_seen && looked.boss.known && looked.boss.cell_ok && looked.boss.max_ok &&
+          looked.boss.life == 20 && looked.boss.max == 21 && looked.boss.death_ok && looked.boss.flags == 0 && looked.boss.verb_ok && looked.boss.verb == 7 && looked.visited == 2);
+    W.trace = 0;
+    puts("PASS world game side: the boss line is said only with HOS_COOP_TRACE on");
+}
+
+static void boss_first_line_starts_the_second(void) {
+    boss_world();
+    const uint64_t g = add_boss(BOSS, 0xE701, 21, 21, 4, 6, 8, 0, 0x7);
+    step(300, &ctx);
+    CHECK(boss_lines() == 1);
+    set_life(g, 20);                                                             /* a change right after the first sight waits for the second that began with it */
+    step(300, &ctx);
+    CHECK(boss_lines() == 1);
+    step(900, &ctx);
+    CHECK(boss_lines() == 2 && logged("life 21 of 21 -> 20 of 21"));
+    W.trace = 0;
+    puts("PASS world game side: the second between two boss lines begins at the first sight too");
+}
+
+static void boss_line_follows_the_walk(void) {
+    /* a walk that does not run says nothing: the rule off or absent, a kind this build does not act on, the room not accepted; the walk of bit 1 (breakables) and of bit 2 sees her too */
+    boss_world();
+    rule_bits = 0;
+    add_boss(BOSS, 0xE501, 21, 21, 4, 6, 8, 0, 0x7);
+    step(600, &ctx);
+    CHECK(W.n.walks == 0 && boss_lines() == 0);
+    rule_bits = 4;
+    step(600, &ctx);
+    CHECK(W.n.walks == 0 && boss_lines() == 0);
+    rule_bits = 1;                                                               /* breakables only: the walk runs, and she is on it */
+    step(300, &ctx);
+    CHECK(W.n.walks > 0 && boss_lines() == 1 && W.n.e_listed == 0);
+    boss_world();
+    add_boss(BOSS, 0xE502, 21, 21, 4, 6, 8, 0, 0x7);
+    offer_accepted = 0;
+    step(600, &ctx);
+    CHECK(W.n.walks == 0 && boss_lines() == 0);
+    offer_accepted = 1;
+    step(300, &ctx);
+    CHECK(boss_lines() == 1);
+    W.trace = 0;
+    puts("PASS world game side: the boss line comes from the registry walk: no walk (rule off, absent or not acted on, the room not accepted) means no line, bit 1 or bit 2 means one");
+}
+
+static void closed_for(unsigned ms);   /* (the gate's helpers are further down) */
+static void reopened(void);
+static void boss_state_follows_the_world(void) {
+    boss_world();
+    uint64_t g = add_boss(BOSS, 0xE601, 21, 21, 4, 6, 8, 0, 0x7);
+    step(300, &ctx);
+    CHECK(boss_lines() == 1);
+    /* a cutscene (the intro) closes the gate: the world waits, the walk stops, and what her brain does meanwhile is one change line when it runs again, not a second first sight */
+    closed_for(3000);
+    boss_verb(g, 0xc), set_life(g, 20);
+    reopened();
+    step(400, &ctx);
+    CHECK(boss_lines() == 2 && logged("state 4 -> 4, death flags 0x0 -> 0x0, life 21 of 21 -> 20 of 21, brain verb 0x7 -> 0xc") && logged_count("first seen") == 1);
+    /* another area is another registry: she is met again */
+    snprintf(map_name, sizeof map_name, "OtherField");
+    step(300, &ctx);
+    CHECK(boss_lines() == 3 && logged_count("first seen") == 2 && logged("first seen: state 4, at 6.00 8.00 0.00 (10.00 m from Link), placement 000000000000e601, life 20 of 21"));
+    /* the game put another actor of her name there (a new number): met again; the old one leaving is not said */
+    tree_remove(g);
+    step(300, &ctx);
+    CHECK(boss_lines() == 3);
+    g = add_boss(BOSS, 0xE601, 21, 21, 4, 6, 8, 0, 0x2);
+    step(300, &ctx);
+    CHECK(boss_lines() == 4 && logged_count("first seen") == 3 && logged("placement 000000000000e601, life 21 of 21, death flags 0x0, brain verb 0x2"));
+    /* a world that stopped and forgets (no save loaded, or a gate closed for a minute) starts as a new one: she is met again */
+    hos_oot_coop_world_end();
+    reopened();
+    step(300, &ctx);
+    CHECK(boss_lines() == 5 && logged_count("first seen") == 4);
+    closed_for(61000);
+    reopened();
+    step(300, &ctx);
+    CHECK(boss_lines() == 6 && logged_count("first seen") == 5);
+    W.trace = 0;
+    puts("PASS world game side: a closed gate (the intro) does not make her a new sight, another area, a new actor of her name, a hard stop or a gate closed for a minute does");
+}
+
 /* ---- what the next run has to read: the death word and the life when they change, a breakable's last sight, the walk's period, the summary */
 
 static void changes_are_logged(void) {
@@ -2920,6 +3203,13 @@ int main(int argc, char **argv) {
     census_tables();
     census_beyond_the_cap();
     census_depth();
+    boss_first_sight_and_changes();
+    boss_is_one_exact_name();
+    boss_odd_facts_are_said();
+    boss_line_needs_the_trace();
+    boss_first_line_starts_the_second();
+    boss_line_follows_the_walk();
+    boss_state_follows_the_world();
     changes_are_logged();
     last_sight_when_it_leaves();
     walk_period();

@@ -33,6 +33,12 @@ Before the fixture, host/oot_coop_world.c is compiled whole (syntax only, with a
 cuts the file at its first constant, so what comes before it (the includes) was never compiled, and the game's build (-Wno-everything) takes a call that no header declares
 as a function returning int, without a word. --mutation file-... breaks the file in one place and that compile must fail.
 
+The observation of round 3 (Queen Gohma, Enemy_DungeonBoss_Gohma) is in the same fixture and changes nothing in the game: with HOS_COOP_TRACE a walk that meets an actor of exactly her
+file name reads its state, place, placement hash, Life cell and maximum, death word and brain verb (BSA component, parts + 0x188, verb at +0x28) and says them in one line at the first sight
+and in one when any of state, Life, death word or brain verb differs from the last line, at most one a second (a change that comes sooner waits and is not lost); her egg, larva, display
+actors and names that only start like hers are not her; a missing or odd component is said as such; a closed gate does not make her new, another area (so a stopped world too) does; without
+the trace the walk reads nothing of her; she is not listed, nothing is told to the layer and nothing is written.
+
     python -I -B tests/test_oot_coop_world.py [--cc gcc] [--mutation NAME]
 """
 import argparse
@@ -366,6 +372,75 @@ MUTATIONS = {
     "busy-count-not-ended-by-a-gate": ("    W.busy_ms = 0;   /* (the count of refreshes that found the gameplay lock busy ends with the gate: the lock was not asked meanwhile) */\n", ""),
     "busy-wait-keeps-the-members-it-found": ("        memset(room, 0, sizeof *room);\n        state = WORLD_WAITS,", "        state = WORLD_WAITS,"),
     "busy-reason-spelled": ('stayed busy for 3 s";', 'stayed busy for 4 s";'),
+    # Queen Gohma, looked at (round 3's observation): the exact name, what her actor shows, the first line, the changes, the second between two lines, the resets, and that nothing is listed
+    "boss-name-spelled": ('#define BOSS_NAME "Enemy_DungeonBoss_Gohma"', '#define BOSS_NAME "Enemy_DungeonBoss_Gohm"'),
+    "boss-name-prefix": ("strcmp(actor_name(c, actor, name, sizeof name), BOSS_NAME)) return;", "strncmp(actor_name(c, actor, name, sizeof name), BOSS_NAME, strlen(BOSS_NAME))) return;"),
+    "boss-only-in-the-map": ("if (k->found || strcmp(actor_name(c, actor, name, sizeof name), BOSS_NAME)) return;",
+                             "if (k->found || actor_state(c, actor) != STATE_IN_MAP || strcmp(actor_name(c, actor, name, sizeof name), BOSS_NAME)) return;"),
+    "boss-last-of-the-name-stands": ("if (k->found || strcmp(actor_name(c, actor, name, sizeof name), BOSS_NAME)) return;", "if (strcmp(actor_name(c, actor, name, sizeof name), BOSS_NAME)) return;"),
+    "boss-entry-without-trace": ("if (W.trace) boss_entry(c, &census->boss, actor);", "if (1) boss_entry(c, &census->boss, actor);"),
+    "boss-entry-census-only": ("if (W.trace) boss_entry(c, &census->boss, actor);", "if (reg) boss_entry(c, &census->boss, actor);"),
+    "boss-entry-never": ("            if (W.trace) boss_entry(c, &census->boss, actor);\n", ""),
+    "boss-note-never": ("        boss_note(&census.boss, link, now);   /* (without the trace the walk read nothing of her: boss_entry is not called) */\n", ""),
+    "boss-hash-unread": ("k->hash = rd_ok(record + RECORD_HASH, 8) ? rd64(c, record + RECORD_HASH) : ~0ULL;", "k->hash = ~0ULL;"),
+    "boss-state-unread": ("k->state = actor_state(c, actor);", "k->state = 4;"),
+    "boss-place-unread": ("k->pos[i] = rdf(c, actor + A_POS + 4u * (unsigned)i);", "k->pos[i] = 0;"),
+    "boss-number-unread": ("k->found = 1, k->number = rd32(c, actor + A_ID),", "k->found = 1, k->number = 0,"),
+    "boss-life-from-the-maximum": ("k->life = (int32_t)rd32(c, cell + CELL_VALUE);", "k->life = (int32_t)rd32(c, top + CELL_VALUE);"),
+    "boss-maximum-unread": ("k->max = (int32_t)rd32(c, top + CELL_VALUE);", "k->max = 0;"),
+    "boss-death-word-unread": ("k->flags = rd32(c, death + DEATH_FLAGS);", "k->flags = 0;"),
+    "boss-verb-unread": ("k->verb = rd32(c, bsa + BSA_VERB);", "k->verb = 0;"),
+    "boss-verb-offset": ("BSA_VERB = 0x28", "BSA_VERB = 0x2c"),
+    "boss-bsa-offset": ("PARTS_BSA = 0x188", "PARTS_BSA = 0x190"),
+    "boss-life-class-unchecked": ("k->known = k->vtable == LIFE_VTABLE && k->owner == actor;", "k->known = 1;"),
+    "boss-life-owner-unchecked": ("k->known = k->vtable == LIFE_VTABLE && k->owner == actor;", "k->known = k->vtable == LIFE_VTABLE;"),
+    "boss-life-vtable-unchecked": ("k->known = k->vtable == LIFE_VTABLE && k->owner == actor;", "k->known = k->owner == actor;"),
+    "boss-life-note-always": ("if (k->life_seen && !k->known)", "if (k->life_seen)"),
+    "boss-life-never-none": ("if (rd_ok(life, LIFE_MAX_CELL + 8)) {\n        const uint64_t cell = rd64(c, life + LIFE_CELL), top", "if (1) {\n        const uint64_t cell = rd64(c, life + LIFE_CELL), top"),
+    "boss-cell-unchecked": ("if (rd_ok(cell, CELL_VALUE + 4)) k->cell_ok = 1,", "if (1) k->cell_ok = 1,"),
+    "boss-maximum-unchecked": ("if (rd_ok(top, CELL_VALUE + 4)) k->max_ok = 1,", "if (1) k->max_ok = 1,"),
+    "boss-death-unchecked": ("if (rd_ok(death, DEATH_FLAGS + 4)) k->death_ok = 1,", "if (1) k->death_ok = 1,"),
+    "boss-brain-unchecked": ("if (rd_ok(bsa, BSA_VERB + 4)) k->verb_ok = 1,", "if (1) k->verb_ok = 1,"),
+    "boss-placement-none-printed": ("if (k->hash != ~0ULL && k->hash) snprintf(placement", "if (1) snprintf(placement"),
+    "boss-placement-zero-printed": ("if (k->hash != ~0ULL && k->hash) snprintf(placement", "if (k->hash != ~0ULL) snprintf(placement"),
+    "boss-placement-ones-printed": ("if (k->hash != ~0ULL && k->hash) snprintf(placement", "if (k->hash) snprintf(placement"),
+    "boss-placement-width": ('"placement %016llx", (unsigned long long)k->hash', '"placement %llx", (unsigned long long)k->hash'),
+    "boss-note-found-unchecked": ("static void boss_note(const BossLook *k, const float link[3], uint64_t now) {\n    if (!k->found) return;",
+                                  "static void boss_note(const BossLook *k, const float link[3], uint64_t now) {\n    if (0) return;"),
+    "boss-first-silent": ("if (!then->found || k->number != then->number) {", "if (0) {"),
+    "boss-first-every-walk": ("if (!then->found || k->number != then->number) {", "if (1) {"),
+    "boss-new-actor-not-first": ("if (!then->found || k->number != then->number) {", "if (!then->found) {"),
+    "boss-first-line-silent": ('hos_log("coop: world: boss %s: first seen:', 'if (0) hos_log("coop: world: boss %s: first seen:'),
+    "boss-first-spelled": ('"coop: world: boss %s: first seen: state %u, at', '"coop: world: boss %s: seen: state %u, at'),
+    "boss-first-look-not-kept": ("*then = *k, W.boss.said_ms = now;\n        return;", "W.boss.said_ms = now;\n        return;"),
+    "boss-first-time-not-kept": ("*then = *k, W.boss.said_ms = now;\n        return;", "*then = *k;\n        return;"),
+    "boss-change-look-not-kept": ("    *then = *k, W.boss.said_ms = now;\n}", "    W.boss.said_ms = now;\n}"),
+    "boss-change-time-not-kept": ("    *then = *k, W.boss.said_ms = now;\n}", "    *then = *k;\n}"),
+    "boss-change-silent": ('    hos_log("coop: world: boss %s: state %u -> %u,', '    if (0) hos_log("coop: world: boss %s: state %u -> %u,'),
+    "boss-change-ignores-state": ("(k->state == then->state && ", "(1 && "),
+    "boss-change-ignores-life": ("!strcmp(life, then_life)", "1"),
+    "boss-change-ignores-death-word": ("!strcmp(death, then_death)", "1"),
+    "boss-change-ignores-verb": ("!strcmp(verb, then_verb)", "1"),
+    "boss-change-every-walk": ("|| (k->state == then->state && !strcmp(life, then_life) && !strcmp(death, then_death) && !strcmp(verb, then_verb))) return;", ") return;"),
+    "boss-change-states-swapped": ("(unsigned)then->state, (unsigned)k->state,", "(unsigned)k->state, (unsigned)k->state,"),
+    "boss-change-death-swapped": ("then_death, death, then_life, life, then_verb, verb,", "death, death, then_life, life, then_verb, verb,"),
+    "boss-change-life-swapped": ("then_death, death, then_life, life, then_verb, verb,", "then_death, death, life, life, then_verb, verb,"),
+    "boss-change-verb-swapped": ("then_death, death, then_life, life, then_verb, verb,", "then_death, death, then_life, life, verb, verb,"),
+    "boss-first-distance-wrong": ("k->pos[0], k->pos[1], k->pos[2], dist(k->pos, link), placement,", "k->pos[0], k->pos[1], k->pos[2], dist(k->pos, k->pos), placement,"),
+    "boss-change-distance-wrong": ("then_verb, verb, dist(k->pos, link));", "then_verb, verb, dist(k->pos, k->pos));"),
+    "boss-say-without-limit": ("if (now - W.boss.said_ms < BOSS_SAY_MS || (", "if (("),
+    "boss-say-half-second": ("BOSS_SAY_MS = 1000", "BOSS_SAY_MS = 500"),
+    "boss-say-two-seconds": ("BOSS_SAY_MS = 1000", "BOSS_SAY_MS = 2000"),
+    "boss-deferred-change-lost": ("    if (now - W.boss.said_ms < BOSS_SAY_MS || (k->state == then->state && ",
+                                  "    if (now - W.boss.said_ms < BOSS_SAY_MS) { *then = *k; return; }\n    if ((k->state == then->state && "),
+    "boss-life-text-none": ('if (!k->life_seen) { snprintf(out, cap, "none"); return; }', 'if (0) { snprintf(out, cap, "none"); return; }'),
+    "boss-life-text-cell": ('if (k->cell_ok) snprintf(now, sizeof now, "%d", (int)k->life);', 'snprintf(now, sizeof now, "%d", (int)k->life);'),
+    "boss-life-text-maximum": ('if (k->max_ok) snprintf(top, sizeof top, "%d", (int)k->max);', 'snprintf(top, sizeof top, "%d", (int)k->max);'),
+    "boss-word-text-none": ('if (ok) snprintf(out, cap, "0x%x", (unsigned)word);', 'if (1) snprintf(out, cap, "0x%x", (unsigned)word);'),
+    "boss-word-text-bare": ('"0x%x", (unsigned)word', '"%x", (unsigned)word'),
+    "boss-forgotten-at-an-area-change": ("        memset(&W.boss, 0, sizeof W.boss);   /* (another area is another registry: Queen Gohma, if she is in it, is met again) */\n", ""),
+    "boss-listed-as-an-enemy": ('return !strncmp(name, "Enemy_Dekubaba", 14) && strstr(name, "DekuStickDrop") == NULL && strstr(name, "Dictionary") == NULL;',
+                                'return (!strncmp(name, "Enemy_Dekubaba", 14) && strstr(name, "DekuStickDrop") == NULL && strstr(name, "Dictionary") == NULL) || !strcmp(name, "Enemy_DungeonBoss_Gohma");'),
 }
 
 # each reason is spelled as the trace says it: a changed word is a changed line

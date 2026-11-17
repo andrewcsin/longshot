@@ -34,6 +34,13 @@
    in the real game that lists nothing says which step of the walk fails. The reads it rests on (the tree's root, an entry's actor and next, an actor's
    state and file name) are the small functions at the start of "reading the game".
 
+   What the trace says of Queen Gohma (round 3's observation: nothing of her is shared yet, so this only looks). With HOS_COOP_TRACE, every walk that meets an actor whose file name is
+   exactly Enemy_DungeonBoss_Gohma (her egg, her larva and the museum's display actors only start like it), in any state, reads what it shows: its state, its place and Link's distance
+   from it, its placement hash, its Life component (the cell and its maximum, and whether it is the class the walk knows), its death word and its brain verb (the BSA component, parts
+   +0x188, holds it at +0x28). One line when she is first met (a new actor of her name, another area or a world that was stopped count as first), then one when her state, life, maximum,
+   death word or brain verb reads differently from what the last line said, at most one a second (a change that comes sooner waits for the second and is not lost). She is not listed
+   (no family names her), nothing is told to the layer, nothing is sent and nothing is written.
+
    What it detects. A breakable has broken when its death component says a death was requested (bit 14 of the death flags: the game's own state for any
    break, a sword, a bomb, a throw that lands, which does not touch the pot's life) or its life reads 0 (the same moment for a sword or a bomb). One that
    leaves the registry within BREAK_NEAR_M of Link (8 m if it was moved) and stays away for BREAK_HOLD_MS has broken too; one that leaves from farther
@@ -93,7 +100,7 @@
      change lines of the next run say. An idle Baba's word is not read in a game yet: nothing here depends on it.
    - the generic delete f_800c6490(actor, mode).
    Switches: HOS_COOP_WORLD_SHARE=0 or coop_world_share=0 in longshot_options.ini is the player's own opt-out (the environment wins). HOS_COOP_TRACE
-   logs every listed, broken, applied and removed breakable and every listed, hit, written, owned, killed and removed Baba. On another build of the game
+   logs every listed, broken, applied and removed breakable and every listed, hit, written, owned, killed and removed Baba, and what Queen Gohma's actor shows. On another build of the game
    than e0f3ccfa, or when a routine is not in the image, the shared world is off and one line says so; when another layer holds the Life policy's one
    slot the shared enemies stay off and one line says so. */
 #include "coop_net.h"   /* (first: winsock2.h before windows.h) */
@@ -191,10 +198,21 @@ typedef struct {
    maximum cell could be read. */
 typedef struct { uint64_t actor, hash; uint32_t number, flags; int32_t life, base; float pos[3]; uint8_t kind, dying, keyed, base_from_life; } Seen;
 
+/* What one walk read of Queen Gohma's actor (boss_entry). found: it met one; hash: its placement hash, all ones for none; life_seen: it holds a pointer to a Life component the walk could read;
+   known: that is the class the walk knows (its vtable, and its owner pointing back to the actor); cell_ok, max_ok: the value cell and the maximum cell could be read; death_ok: a death
+   component; verb_ok: a BSA component. */
+typedef struct {
+    uint8_t found, life_seen, known, cell_ok, max_ok, death_ok, verb_ok;
+    uint32_t number, state, flags, verb;
+    int32_t life, max;
+    uint64_t hash, vtable, owner;
+    float pos[3];
+} BossLook;
+
 /* What one walk saw: the entries it visited, and for each family the actors its name picked out (in the map) and how many of them were listed and why each of
    the others was not. */
 typedef struct { unsigned named, listed, no_placement, no_life, no_death; } KindCensus;
-typedef struct { unsigned visited; KindCensus kind[K_COUNT]; } Census;
+typedef struct { unsigned visited; KindCensus kind[K_COUNT]; BossLook boss; } Census;
 
 /* The registry census (a census walk only, see "What it counts"): every entry, whether this build lists it or not. */
 typedef struct { char name[NAME_SHOWN + 1]; unsigned count, state; } CensusName;
@@ -254,6 +272,7 @@ static struct {
     CoopGameplayTicket ticket;
     int ticketed;
     uint64_t busy_ms;            /* when the first of the refreshes in a row that found the gameplay lock busy began, 0 when the last refresh did not (see refresh) */
+    struct { BossLook said; uint64_t said_ms; } boss;   /* what the last boss line said of Queen Gohma (said.found: one was said) and when: the trace only */
 } W = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT};
 
 /* ---- the Life policy: what the guest worker threads touch (atomics only: no lock, no guest call, no allocation, no log) */
@@ -529,6 +548,72 @@ static void census_trace(const Registry *k, const char *area) {
     }
 }
 
+/* ---- Queen Gohma, looked at (round 3's observation: nothing here lists her, tells the layer or writes the game; with HOS_COOP_TRACE a line says what her actor shows) */
+
+#define BOSS_NAME "Enemy_DungeonBoss_Gohma"
+enum { PARTS_BSA = 0x188, BSA_VERB = 0x28, BOSS_SAY_MS = 1000 };   /* the BSA component's place in the actor's parts and the brain verb in it; one line a second at most */
+
+/* One registry entry: when it is her (the exact file name), what her actor shows, in any state and whatever the walk lists. Every read is guarded (rd_ok), so a pointer the game does not
+   hold reads as nothing and the line says so. The first actor of her name in a walk stands. */
+static void boss_entry(Ctx *c, BossLook *k, uint64_t actor) {
+    char name[NAME_MAX_LEN + 1];
+    if (k->found || strcmp(actor_name(c, actor, name, sizeof name), BOSS_NAME)) return;
+    const uint64_t record = rd64(c, actor + A_RECORD), parts = rd64(c, actor + A_PARTS);
+    const uint64_t life = rd64(c, parts + PARTS_LIFE), death = rd64(c, parts + PARTS_DEATH), bsa = rd64(c, parts + PARTS_BSA);
+    k->found = 1, k->number = rd32(c, actor + A_ID), k->state = actor_state(c, actor);
+    for (int i = 0; i < 3; i++) k->pos[i] = rdf(c, actor + A_POS + 4u * (unsigned)i);
+    k->hash = rd_ok(record + RECORD_HASH, 8) ? rd64(c, record + RECORD_HASH) : ~0ULL;
+    if (rd_ok(life, LIFE_MAX_CELL + 8)) {
+        const uint64_t cell = rd64(c, life + LIFE_CELL), top = rd64(c, life + LIFE_MAX_CELL);
+        k->life_seen = 1, k->vtable = rd64(c, life), k->owner = rd64(c, life + LIFE_OWNER);
+        k->known = k->vtable == LIFE_VTABLE && k->owner == actor;
+        if (rd_ok(cell, CELL_VALUE + 4)) k->cell_ok = 1, k->life = (int32_t)rd32(c, cell + CELL_VALUE);
+        if (rd_ok(top, CELL_VALUE + 4)) k->max_ok = 1, k->max = (int32_t)rd32(c, top + CELL_VALUE);
+    }
+    if (rd_ok(death, DEATH_FLAGS + 4)) k->death_ok = 1, k->flags = rd32(c, death + DEATH_FLAGS);
+    if (rd_ok(bsa, BSA_VERB + 4)) k->verb_ok = 1, k->verb = rd32(c, bsa + BSA_VERB);
+}
+
+/* The readings as the line says them: the Life cell and its maximum ("21 of 21"; "?" for one that cannot be read, "none" for no Life component), a word as hex or "none". */
+static void boss_life_text(const BossLook *k, char *out, size_t cap) {
+    char now[16] = "?", top[16] = "?";
+    if (!k->life_seen) { snprintf(out, cap, "none"); return; }
+    if (k->cell_ok) snprintf(now, sizeof now, "%d", (int)k->life);
+    if (k->max_ok) snprintf(top, sizeof top, "%d", (int)k->max);
+    snprintf(out, cap, "%s of %s", now, top);
+}
+static void boss_word_text(int ok, uint32_t word, char *out, size_t cap) {
+    if (ok) snprintf(out, cap, "0x%x", (unsigned)word);
+    else snprintf(out, cap, "none");
+}
+
+/* What a walk found of her, said: once at the first sight (nothing said yet since the world started, the area changed or a new actor of her name), then when her state, Life, death word or
+   brain verb reads differently from what the last line said, at most once in BOSS_SAY_MS. A change that comes sooner waits (it is compared with the last line, not with the last walk, so it is
+   not lost, and one that went back before the second is up says nothing). link: Link's place. */
+static void boss_note(const BossLook *k, const float link[3], uint64_t now) {
+    if (!k->found) return;
+    BossLook *then = &W.boss.said;
+    char life[64], death[16], verb[16];
+    boss_life_text(k, life, sizeof life), boss_word_text(k->death_ok, k->flags, death, sizeof death), boss_word_text(k->verb_ok, k->verb, verb, sizeof verb);
+    if (!then->found || k->number != then->number) {
+        char placement[40] = "no placement", note[120] = "";
+        if (k->hash != ~0ULL && k->hash) snprintf(placement, sizeof placement, "placement %016llx", (unsigned long long)k->hash);
+        if (k->life_seen && !k->known)
+            snprintf(note, sizeof note, " (not the Life component the walk knows: vtable 0x%llx, owner 0x%llx)", (unsigned long long)k->vtable, (unsigned long long)k->owner);
+        hos_log("coop: world: boss %s: first seen: state %u, at %.2f %.2f %.2f (%.2f m from Link), %s, life %s%s, death flags %s, brain verb %s", BOSS_NAME, (unsigned)k->state,
+                k->pos[0], k->pos[1], k->pos[2], dist(k->pos, link), placement, life, note, death, verb);
+        *then = *k, W.boss.said_ms = now;
+        return;
+    }
+    char then_life[64], then_death[16], then_verb[16];
+    boss_life_text(then, then_life, sizeof then_life), boss_word_text(then->death_ok, then->flags, then_death, sizeof then_death);
+    boss_word_text(then->verb_ok, then->verb, then_verb, sizeof then_verb);
+    if (now - W.boss.said_ms < BOSS_SAY_MS || (k->state == then->state && !strcmp(life, then_life) && !strcmp(death, then_death) && !strcmp(verb, then_verb))) return;
+    hos_log("coop: world: boss %s: state %u -> %u, death flags %s -> %s, life %s -> %s, brain verb %s -> %s, %.2f m from Link", BOSS_NAME, (unsigned)then->state, (unsigned)k->state,
+            then_death, death, then_life, life, then_verb, verb, dist(k->pos, link));
+    *then = *k, W.boss.said_ms = now;
+}
+
 /* One actor of the registry: its kind (K_BREAKABLE or K_ENEMY, from `want`) when it is a placed one in the map with a life and a death component; its
    facts in out. K_NONE for any other. dying: its death component says a death was requested (bit 14 of its word: the one bit read for a decision; an idle
    placed pot's word reads 0x0 in the real game, so no other bit means "armed"). keyed: the record says the game keeps this placement's state by its hash
@@ -595,6 +680,7 @@ static unsigned walk(Ctx *c, Seen *out, unsigned want, Census *census, Registry 
             if (!rd_ok(entry, ENTRY_NEXT + 8)) { stop = 1; break; }
             const uint64_t actor = entry_actor(c, entry);
             if (reg) census_entry(c, reg, actor, self, link);
+            if (W.trace) boss_entry(c, &census->boss, actor);
             const unsigned kind = walk_room(want, nb, ne) ? seen_of(c, actor, want, &out[n], census) : K_NONE;
             if (kind == K_BREAKABLE && nb < ITEMS) nb++, n++;
             else if (kind == K_ENEMY && ne < ENEMIES) ne++, n++;
@@ -775,6 +861,7 @@ static int refresh(uint64_t now, int playing, CoopWorldRoom *room) {
     if (hos_oot_current_map(area, sizeof area) > 0 && area[0]) room->area = coop_owner_area_token(area);
     if (strcmp(area, W.area)) {
         snprintf(W.area, sizeof W.area, "%s", area);
+        memset(&W.boss, 0, sizeof W.boss);   /* (another area is another registry: Queen Gohma, if she is in it, is met again) */
         if (W.trace) hos_log("coop: world: this game is in %s", area[0] ? area : "no map");
     }
     W.ticket = ticket, W.ticketed = 1;
@@ -1179,6 +1266,7 @@ void hos_oot_coop_world_update(Ctx *c, uint64_t actor) {
             snprintf(W.reg_area, sizeof W.reg_area, "%s", W.area);
             census_trace(&W.reg, W.area);
         }
+        boss_note(&census.boss, link, now);   /* (without the trace the walk read nothing of her: boss_entry is not called) */
         if (shared_b) {
             note_items(W.seen, n, link, now);
             carry_out(c, now);

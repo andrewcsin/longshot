@@ -2,7 +2,7 @@
 
 A heading row (Row::heading) is a section's title: draw_options draws it (a gold title and a rule, nothing to click) and
 menu_tick's keys step over it. The Graphics tab is grouped as Resolution and upscaling, Frame generation and latency,
-Screen, HDR, Detail, and GPU and memory, after the Quality preset that sets rows in all of them. Each section must keep a
+Screen, HDR, Detail, and GPU and memory, after Reset to defaults and the Quality preset that sets rows in all of them. Each section must keep a
 row on every PC: a row row_shown can hide (Reflex, Anti-Lag 2, the Upscaler, the DLSS model, HDR's levels) cannot be a
 section's only row, or a GPU without it would show a title over nothing. The rows table is read from the source; nothing
 runs.
@@ -78,8 +78,11 @@ def main():
                                  "would show its title over nothing" % (tab, name))
 
     graphics = tabs.get("TAB_GRAPHICS", [])
-    if not graphics or graphics[0][0] != "Quality preset" or graphics[0][2]:
-        raise SystemExit("FAIL: the Graphics tab does not start with the Quality preset")
+    # (Reset to defaults first, an action with no value; then the Quality preset, before every section it sets rows in)
+    if len(graphics) < 2 or graphics[0][0] != "Reset to defaults" or graphics[0][1] != "nullptr" or graphics[0][2]:
+        raise SystemExit("FAIL: the Graphics tab does not start with Reset to defaults")
+    if graphics[1][0] != "Quality preset" or graphics[1][2]:
+        raise SystemExit("FAIL: the Graphics tab's Quality preset is not right after Reset to defaults")
     titles = [name for name, _, heading in graphics if heading]
     want = [title for title, _ in GRAPHICS]
     if titles != want:

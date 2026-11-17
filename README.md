@@ -432,10 +432,16 @@ HDR peak brightness and HDR contrast show only while HDR is on, the HDR tone map
 
 The Graphics tab groups its rows under section titles: Resolution and upscaling, Frame generation and latency, Screen,
 HDR, Detail, and GPU and memory (last: the rows to change when something is wrong). The table lists them in that order.
+**Reset to defaults**, above them all, puts the Graphics rows back as a new install starts on your PC: the Quality preset
+on Auto (this PC) with the rows it chooses, the Output resolution a new install's, and the other rows at the defaults
+below. What sets up your screen and card stays as you set it: Fullscreen, Fullscreen monitor, the HDR rows and GPU
+device. Press Enter or A twice; rows that apply after a restart ask for one when the menu closes. The other tabs are left
+as they are.
 
 | Tab | Option | Choices | Default |
 |---|---|---|---|
-| Graphics | Quality preset | Custom, Minimum (4GB), Low (6GB), Balanced (8GB), High (12GB), Ultra (16GB+), Auto (this PC) | Auto (this PC) on a first start; Custom in an options file from before it |
+| Graphics | Reset to defaults | Puts the Graphics rows back as a new install starts on this PC, but Fullscreen, Fullscreen monitor, HDR and GPU device (Enter or A twice) | |
+| | Quality preset | Custom, Minimum (4GB), Low (6GB), Balanced (8GB), High (12GB), Ultra (16GB+), Auto (this PC) | Auto (this PC) on a first start; Custom in an options file from before it |
 | | Aspect ratio | The shapes your screen's resolutions have, narrowest first (5:4, 4:3, 16:10, 16:9, 21:9, 32:9, ...), your monitor's own marked "(monitor's)" (after a restart) | Your monitor's |
 | | Output resolution | The Aspect ratio's sizes: your screen's resolutions and the common ones (1440p, 4K, 5K at 16:9; 1920x1200, 2560x1600 at 16:10; 3440x1440 at 21:9; ...), and 2048x1152 (the game's own reduced size, 80% of its 2560x1440, marked "(reduced)") at 16:9; your screen's own size is marked "(native)" (after a restart) | 2560x1440, the game's own picture, or your screen's size where it is smaller (a Steam Deck's 1280x800, a 1080p monitor), at its own shape (a 2560x1080 ultrawide starts at 2560x1080, a 2256x1504 laptop at 2256x1504); Auto (this PC) leaves it as it is |
 | | Custom output size | A size of your own, typed as `<width>x<height>` (after a restart) | None |

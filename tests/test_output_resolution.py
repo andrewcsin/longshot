@@ -320,13 +320,15 @@ int main(int argc, char **argv) {
         (None, 1, None, 0, 2560, 1440, "2048x1152 (reduced)", 512, "2048x1152"),   # (handheld: its own, as before)
         (None, 0, "2048x1152", 0, 2560, 1440, "2048x1152 (reduced)", 512, "2048x1152"),   # (the reduced size, asked for)
     )
-    # (none chosen, a new install: the game's 2560x1440, or the screen's own size where that has fewer pixels, host and menu alike)
+    # (none chosen, a new install: the game's 2560x1440, or the screen's own size where that has fewer pixels, host and menu
+    # alike. The menu's through new_install_output, which the Graphics tab's Reset to defaults takes too)
     for need, where, text in (("hos_output_default(", "host/nn_applet.c output_mode", host[host.index("static int output_mode(void)"):]),
-                              ("hos_output_default(", "vk_menu.cpp menu_init", menu[menu.index("void menu_init() {"):])):
+                              ("hos_output_default(", "vk_menu.cpp new_install_output", menu[menu.index("Out new_install_output() {"):]),
+                              ("new_install_output()", "vk_menu.cpp menu_init", menu[menu.index("void menu_init() {"):])):
         if need not in text[:text.index("\n}\n")]:
             raise SystemExit(where + ": an Output resolution none chose does not follow hos_output_default")
     init = menu[menu.index("void menu_init() {"):]
-    if not init.index("hos_output_default(") < init.index("restart_init();"):
+    if not init.index("new_install_output()") < init.index("restart_init();"):
         raise SystemExit("menu_init: the screen's size is taken after restart_init: the first close would ask to restart")
     rule = r'''
 #include <cassert>

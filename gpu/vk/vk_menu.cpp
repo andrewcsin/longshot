@@ -491,6 +491,15 @@ int output_choice_of(uint32_t w, uint32_t h) {
     custom_output = {w, h};
     return custom_index();
 }
+/// The Output resolution a new install starts at: the size host/nn_applet.c takes at boot with no output_res=, the game's
+/// 2560x1440 or the main screen's where it has fewer pixels (a Steam Deck's 1280x800), hos_output_default (menu_init, and
+/// Reset to defaults: graphics_reset)
+Out new_install_output() {
+    uint32_t sw = 0, sh = 0, w = 0, h = 0;
+    host_screen_size(&sw, &sh);   // (not known: 0 x 0, the game's 2560x1440)
+    hos_output_default(sw, sh, &w, &h);
+    return {w, h};
+}
 /// output_res= (or HOS_OUTPUT_RES) to a choice: "<width>x<height>" (each side a multiple of 8, rounded down; at least 640 x 360,
 /// at most 5120 x 2880's pixels, 5:4 to 48:9), one of the sizes offered or the player's own (custom_output); the numbers saved
 /// before (0 to 5: 2048x1152, 2560x1440, 3840x2160, 1920x1080, 5120x1440, 5120x2880) as those sizes; anything else the game's
@@ -1484,6 +1493,13 @@ Row rows[] = {
     // Graphics, in sections: a heading row is a section's title (draw_options draws it, the selection steps over it). The
     // Quality preset first, as it sets rows in every section. (Reflex, Anti-Lag 2, the Upscaler and the DLSS model only where
     // they run here; HDR's paper white and peak brightness only with HDR on: row_shown)
+    // (longshot, #1117) Reset to defaults above them all: the Graphics rows as a new install starts on this PC, but for
+    // this PC's screen and card (graphics_reset, reset_keeps). Pressed twice, as Restart and Quit; the tab opens on the
+    // Quality preset below it (tab_selected)
+    {TAB_GRAPHICS, "Reset to defaults", nullptr, 0, 0, 0, nullptr,
+     "Puts the Graphics rows back as a new install starts on this PC: Auto (this PC) chooses the Quality preset's rows "
+     "and the rest go back to their defaults. Fullscreen, the monitor, HDR and the GPU device stay as you set them. Rows "
+     "that apply after a restart ask for one when the menu closes. Press Enter or A twice."},
     {TAB_GRAPHICS, "Quality preset", &opts.preset, 0, 6, 1, tx_preset,
      "Sets the scaling rows and Shadow resolution for a GPU with that much memory. The Upscaler and Frame "
      "generation stay yours.",
@@ -2015,7 +2031,9 @@ void outputs_sync() {
 }
 
 int cur_tab = TAB_GRAPHICS;
-int tab_selected[TAB_FPS_DEV + 1] = {};   // (and the pages' a row opens: Motion, the FPS counter's details)
+// (and the pages' a row opens: Motion, the FPS counter's details). The Graphics tab opens on the Quality preset, its second
+// row, not on Reset to defaults above it
+int tab_selected[TAB_FPS_DEV + 1] = {1};
 bool is_motion_row(const Row& r) { return r.tab == TAB_CONTROLS && !r.value && !strcmp(r.name, "Motion"); }
 bool is_fps_dev_row(const Row& r) { return r.tab == TAB_GAMEPLAY && !r.value && !strcmp(r.name, "FPS counter details"); }
 
@@ -2090,6 +2108,9 @@ bool intel_compiler_row() {
 }
 bool laptop_row() { return dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }   // (Set up for a weak laptop)
 bool is_laptop_row(const Row& r) { return !r.value && r.tab == TAB_DEBUG && !strcmp(r.name, "Set up for a weak laptop"); }
+bool is_reset_row(const Row& r) { return !r.value && r.tab == TAB_GRAPHICS && !strcmp(r.name, "Reset to defaults"); }
+/// A row that A or Enter does only on its second press (pending): Restart, Quit and Reset to defaults
+bool confirms_row(const Row& r) { return &r == &rows[kRestartRow] || &r == &rows[kQuitRow] || is_reset_row(r); }
 bool row_shown(int i) {
     const int* v = rows[i].value;
     return ((rows[i].cheat < 0 && v != &opts.damage_taken) || cheats_on()) && (v != &opts.reflex || reflex_available()) &&
@@ -3096,6 +3117,61 @@ const FieldRow* field_row(const Row& r) {
         if (!r.value && !strcmp(r.name, f.name)) return &f;
     return nullptr;
 }
+
+// (longshot, #1117) Reset to defaults, the Graphics tab's first row, on its second press: the Graphics rows of the picture's
+// quality and speed as a new install starts on this PC. The rows to Options{}'s; the Output resolution a new install's
+// (new_install_output, typed into Custom output size and applied, which keeps the Aspect ratio's shapes and the restart's
+// rows in step) at the monitor's shape. Then the Quality preset as a first start chooses it: Auto (this PC) and its profile
+// (menu_auto_for_gpu, apply_auto); with RX_VK_LOW_SPEC Minimum, lighter (menu_init); with RX_VK_AUTO_PRESET=0, or no card
+// known yet, Custom on the built-in values. Every row set is the menu's from now on, over the environment's (env_release),
+// as a preset's; the rows that take a restart ask at the next close. Left as they are: the other tabs, and the rows that
+// set up this PC's screen and card (reset_keeps): a reset for a game that runs badly does not leave fullscreen, lose the
+// HDR levels set for this display, or go back to a GPU Auto chose wrong (a laptop's two)
+bool reset_keeps(const int* value) {
+    return value == &opts.fullscreen || value == &monitor_pick || value == &opts.gpu_device || value == &opts.hdr ||
+           value == &opts.hdr_white || value == &opts.hdr_peak || value == &opts.hdr_contrast || value == &opts.hdr_tonemap;
+}
+bool graphics_reset_done = false;   // (the row's cell says Done until the menu closes)
+void graphics_reset() {
+    static const Options defaults{};
+    for (const Row& r : rows) {
+        const char* at = (const char*)r.value;
+        if (r.tab != TAB_GRAPHICS || !r.value || at < (const char*)&opts || at >= (const char*)(&opts + 1)) continue;
+        if (reset_keeps(r.value)) continue;
+        if (r.value == &opts.output_res || r.value == &opts.ultrawide) continue;   // (below: a size and a shape, not numbers)
+        env_release(r.value);
+        *r.value = *(const int*)((const char*)&defaults + (at - (const char*)&opts));
+    }
+    opts.budget = defaults.budget;   // (the preset the settings came from: none, until the preset below sets it)
+    if (env_on("RX_VK_LOW_SPEC")) {   // (as menu_init's first start)
+        apply_preset(1);
+        opts.upscale = 0, opts.sharpness = 0;
+    } else if (env_int("RX_VK_AUTO_PRESET", 1) && auto_choice.tier >= 1) {
+        apply_auto();
+    }
+    laptop_applied = false;   // (Set up for a weak laptop's rows are gone)
+    // (the Output resolution: with HOS_HANDHELD set, the game's own, as menu_init leaves it. The Aspect ratio on the monitor's
+    // shape first, ultrawide=1: output_field_apply keeps it for a 16:9 size, a size of its own shape takes that shape)
+    const char* handheld_env = getenv("HOS_HANDHELD");
+    const Out o = handheld_env && atoi(handheld_env) ? output_at(0) : new_install_output();
+    char size[24];
+    snprintf(size, sizeof size, "%ux%u", o.w, o.h);
+    opts.ultrawide = aspect_monitor_value();
+    text_set(output_field, size);
+    if (const char* why = output_field_apply()) logf("menu: Reset to defaults: the Output resolution %s not taken: %s", size, why);
+    samplers_changed();         // (Anisotropic filtering, and the upscalers' LOD bias)
+    temporal_reset_failure();   // (the Upscaler, its Render resolution and DLSS model: tried again)
+    {   // (the rows that take a restart, as for a row set by hand: asked at the next close)
+        int now[mr::kMax];
+        restart_values(now);
+        restart_state.note(now);
+    }
+    save();
+    graphics_reset_done = true;
+    menu_refresh = true;
+    logf("menu: Reset to defaults: the Graphics rows as a new install's, Quality preset %s, Output resolution %s",
+         tx_preset(opts.preset), size);
+}
 TextField* editing = nullptr;            // (the field that has the keyboard, menu_tick; nullptr none)
 const char* (*edit_apply)() = nullptr;   // (what its Enter sets)
 char edit_kept[sizeof TextField::text];  // (its text before: Esc puts it back)
@@ -3880,6 +3956,7 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
         if (!strcmp(r.name, "Test microphone"))
             choice_cell(c, va, vb, !host || !host->mic_test ? "Unavailable" : opts.mic == 0 ? "Microphone Off" : mic_testing ? "Stop test" : "Start test", selected, false, false);
         else if (pending == &r) choice_cell(c, va, vb, "Press again to confirm", selected, false, false);
+        else if (is_reset_row(r)) choice_cell(c, va, vb, graphics_reset_done ? "Done" : "Apply", selected, false, false);   // (an action)
         else if (is_share_row(r)) choice_cell(c, va, vb, share_value.empty() ? "Save" : share_value, selected, false, false);   // (an action, not a page)
         else if (&r == &rows[kBugReportRow]) choice_cell(c, va, vb, bug_report_cell(), selected, false, false);   // (how the last report went)
         else {
@@ -3963,8 +4040,9 @@ void draw_options(ui::Ctx& c) {
     static std::string help_said;   // (Save my pipeline list's line as measured: measured again when it changes)
     if (help_tall_w != hx1 - hx0 || help_said != share_said)
         help_tall_w = hx1 - hx0, help_said = share_said, help_tall = measure_help(c, hx1 - hx0 - 48 * s);
-    // (a row that opens a page (Motion, Controls, Open debug tools): A or Enter opens it; Restart and Quit: A or Enter twice)
-    const bool confirms = &selr == &rows[kRestartRow] || &selr == &rows[kQuitRow];
+    // (a row that opens a page (Motion, Controls, Open debug tools): A or Enter opens it; Restart, Quit and Reset to defaults:
+    // A or Enter twice)
+    const bool confirms = confirms_row(selr);
     ui::Prompt prompt_list[7] = {{ui::kUpDown, "Choose"}};
     int prompts_n = 1;
     const char* compact_key_name = opts.compact_menu_key == 1 ? "RCtrl" : "RShift";
@@ -4099,7 +4177,7 @@ void draw_tune_bar(ui::Ctx& c) {
         {ui::kCompact, "Full menu", compact_key_name},
         {ui::kBack, "Close"}
     };
-    const bool confirms = &r == &rows[kRestartRow] || &r == &rows[kQuitRow];
+    const bool confirms = confirms_row(r);
     if (r.cheat >= 0 && cheat_confirm(r.cheat)) {
         tune_prompts[1] = {ui::kConfirm, cheat_confirm(r.cheat)};
     } else if (!r.value && r.cheat < 0) {
@@ -5301,11 +5379,9 @@ void menu_init() {
         // (none chosen, a new install: the size host/nn_applet.c took at boot, the game's 2560x1440 or the main screen's where
         // it has fewer pixels (a Steam Deck's 1280x800), hos_output_default. Saved from now on, so the two never part.
         // HOS_OUTPUT_RES, below, is over it, as over a chosen one)
-        uint32_t sw = 0, sh = 0, w = 0, h = 0;
-        host_screen_size(&sw, &sh);   // (not known: 0 x 0, the game's 2560x1440)
-        hos_output_default(sw, sh, &w, &h);
-        opts.output_res = output_choice_of(w, h);
-        logf("vk: the Output resolution: none chosen, %ux%u (the game's 2560x1440, or the screen's where smaller)", w, h);
+        const Out o = new_install_output();
+        opts.output_res = output_choice_of(o.w, o.h);
+        logf("vk: the Output resolution: none chosen, %ux%u (the game's 2560x1440, or the screen's where smaller)", o.w, o.h);
     }
     // An opt-in profile for 4 GB cards: keep existing options authoritative, but make a first run usable on
     // low-VRAM hardware without requiring the menu to render first.
@@ -6468,12 +6544,16 @@ void menu_tick() {
             }
         }
         Row& r = rows[tab_row_to_global(cur_tab, selected)];
-        const bool confirm_selected = &r == &rows[kQuitRow] || &r == &rows[kRestartRow];
+        const bool confirm_selected = confirms_row(r);
         if (pending && (pending != &r || !mine)) pending = nullptr, changed = true;
         if (press[7] && confirm_selected) {
             if (mine && !press[5]) {
                 if (pending != &r) {
                     pending = &r, changed = true;
+                } else if (is_reset_row(r)) {   // (longshot, #1117) Reset to defaults: the menu stays open on it
+                    pending = nullptr;
+                    graphics_reset();
+                    changed = true;
                 } else {   // (as Restart now: saved first, as the window's own close does not force the pipeline cache)
                     save();
                     pipeline_cache_save(true);
@@ -6522,6 +6602,7 @@ void menu_tick() {
             if (drag_row >= 0) save();   // (a slider let go off the window: kept now)
             hover_tab = -1, drag_row = -1, mouse_read = false;
             pending = nullptr;
+            graphics_reset_done = false;   // (Reset to defaults' Done: until the menu closes)
             edit_end(false);   // (longshot: a text field being edited, its text as it was)
         }
         if (now_open != told && app_window()) {

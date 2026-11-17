@@ -35,17 +35,17 @@ def main():
     a = p.parse_args()
     source = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
     draw = block(source, "void draw(")
-    ask = "vertex_bind_range(vbufs, voffs, vsizes, vstrides, last_vb.b, last_vb.o, last_vb.z, last_vb.s, last_vb_valid, &vb_first, &vb_count);"
+    ask = "vertex_bind_range(vbufs, voffs, vsizes, vstrides, cb.vb.b, cb.vb.o, cb.vb.z, cb.vb.s, cb.vb_valid, &vb_first, &vb_count);"
     bind = "vkCmdBindVertexBuffers2(cmd, vb_first, vb_count, vbufs + vb_first, voffs + vb_first, vsizes + vb_first, vstrides + vb_first);"
     for needle in (ask, bind):
         if needle not in draw:
             raise SystemExit("draw() no longer has: " + needle)
     if source.count("vkCmdBindVertexBuffers2(") != 1 or "vkCmdBindVertexBuffers2(cmd, 0, 16," in source:
         raise SystemExit("the vertex streams are bound from somewhere that does not ask for the range")
-    if not draw.index(ask) < draw.index(bind) < draw.index("std::memcpy(last_vb.b, vbufs, sizeof vbufs)"):
+    if not draw.index(ask) < draw.index(bind) < draw.index("std::memcpy(cb.vb.b, vbufs, sizeof vbufs)"):
         raise SystemExit("draw() binds before it asks for the range, or remembers the streams before it binds them")
-    for needle in ("std::memcpy(last_vb.b, vbufs, sizeof vbufs), std::memcpy(last_vb.o, voffs, sizeof voffs);",
-                   "std::memcpy(last_vb.z, vsizes, sizeof vsizes), std::memcpy(last_vb.s, vstrides, sizeof vstrides);"):
+    for needle in ("std::memcpy(cb.vb.b, vbufs, sizeof vbufs), std::memcpy(cb.vb.o, voffs, sizeof voffs);",
+                   "std::memcpy(cb.vb.z, vsizes, sizeof vsizes), std::memcpy(cb.vb.s, vstrides, sizeof vstrides);"):
         if needle not in draw:
             raise SystemExit("draw() no longer remembers all 16 bindings after a bind: " + needle)
     # (the functions run below are draw_key.h's, which vk_draw.cpp includes: they were cut out of vk_draw.cpp by their text)

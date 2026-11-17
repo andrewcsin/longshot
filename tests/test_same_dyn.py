@@ -30,21 +30,23 @@ def main():
         if fn in source or fn not in key:
             raise SystemExit("draw_key.h is not the one place that defines " + fn)
     pack = block(source, "int dyn_pack(")
-    for needle in ("s.viewport", "s.scissor", "s.chmask", "s.blend", "s.ds", "cur_program", "s.poly"):
+    for needle in ("s.viewport", "s.scissor", "s.chmask", "s.blend", "s.ds", "wm_sig", "s.poly"):
         if needle not in pack:
             raise SystemExit(f"dynamic state is remembered without {needle}")
-    # (the program in the key is what its write masks are made from: a draw of another program with the same masks is the same state)
-    if "program_wm_sig(*cur_program)" not in pack:
-        raise SystemExit("dynamic state is remembered by program, not by what the program makes of the write masks")
     reads = lambda text: set(re.findall(r"info\.(\w+)", text))
     mask, sig = block(source, "uint32_t target_write_mask("), block(source, "uint64_t program_wm_sig(")
     if reads(mask) != reads(sig):
         raise SystemExit(f"target_write_mask reads {sorted(reads(mask))} but the program's write mask word is made from {sorted(reads(sig))}")
     body = block(source, "void dynamic_state(")
+    # (the program in the key is what its write masks are made from: a draw of another program with the same masks is the same
+    # state. The word is dyn_pack's argument, which dynamic_state gives it from the draw's program)
+    if ("std::memcpy(raw + atb, &wm_sig, 8);" not in pack or
+            "dyn_pack(s, at, topo, mesh, program_wm_sig(p), df, du, db)" not in body):
+        raise SystemExit("dynamic state is remembered by program, not by what the program makes of the write masks")
     if body.index("dyn_same(") > body.index("std::memset(&d, 0"):
         raise SystemExit("dynamic state is built before checking the draw before it")
     guard = body[:body.index("dyn_same(")]
-    if "last_dyn_valid" not in guard:
+    if "cb.dyn_valid" not in guard:
         raise SystemExit("a clear's dynamic state is left unset")
     fixture = f'''#include <cstdint>
 #include <cstdio>

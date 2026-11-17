@@ -62,6 +62,9 @@ struct State {
     bool tried = false, ready = false, images_ok = true;
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
+    // (the late layers' marker, for the path-traced mode: a blended draw of a lit program binds a set whose F0-and-flags image is this one, so its stores mark the pixels it touches; Images::mark)
+    Image mark;
+    VkDescriptorSet set_mark = VK_NULL_HANDLE, ring_mark[kSets]{};
     VkDescriptorSet set_none = VK_NULL_HANDLE, set_real = VK_NULL_HANDLE, ring[kSets]{};   // (the images' set is the next of a ring when the images are made again: a resize)
     uint32_t turn = 0;
     Set3 none, real;                       // (the scratch images of one texel; the scene's size)
@@ -168,19 +171,19 @@ bool make_once(VkCommandBuffer cmd, State& k) {
     } disturbed;
     end_pass(cmd);
     if (!make_set_layout(k)) return logf("vk: rt guides: the set layout was not made: off"), false;
-    const uint32_t sets = kSets + 1;
+    const uint32_t sets = 2 * kSets + 1;
     const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sets * rt_guide::kBindings};
     VkDescriptorPoolCreateInfo pc{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pc.maxSets = sets, pc.poolSizeCount = 1, pc.pPoolSizes = &size;
     if (vkCreateDescriptorPool(dev.device, &pc, nullptr, &k.pool) != VK_SUCCESS) return logf("vk: rt guides: no descriptor pool: off"), false;
-    VkDescriptorSetLayout layouts[kSets + 1];
-    VkDescriptorSet made[kSets + 1]{};
+    VkDescriptorSetLayout layouts[2 * kSets + 1];
+    VkDescriptorSet made[2 * kSets + 1]{};
     for (VkDescriptorSetLayout& l : layouts) l = k.set_layout;
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = k.pool, ai.descriptorSetCount = sets, ai.pSetLayouts = layouts;
     if (vkAllocateDescriptorSets(dev.device, &ai, made) != VK_SUCCESS) return logf("vk: rt guides: no descriptor sets: off"), false;
-    k.set_none = made[kSets];
-    for (uint32_t i = 0; i < kSets; i++) k.ring[i] = made[i];
+    k.set_none = made[2 * kSets];
+    for (uint32_t i = 0; i < kSets; i++) k.ring[i] = made[i], k.ring_mark[i] = made[kSets + i];
     for (uint32_t i = 0; i < rt_guide::kBindings; i++)
         if (!make_image(cmd, k.none.image[i], kFormats[i], 1, 1)) return logf("vk: rt guides: the scratch images were not made: off"), false;
     write_set(k.set_none, k.none);
@@ -200,16 +203,26 @@ bool prepare(VkCommandBuffer cmd, State& k) {
     end_pass(cmd);
     if (k.width != v.width || k.height != v.height || !k.set_real) {
         let_go(k, k.real);
-        k.width = k.height = 0, k.set_real = VK_NULL_HANDLE;
+        if (k.mark.image) k.dead.push_back({k.mark, texture_frame_no()});
+        k.mark = Image{};
+        k.width = k.height = 0, k.set_real = k.set_mark = VK_NULL_HANDLE;
         bool ok = true;
         for (uint32_t i = 0; i < rt_guide::kBindings && ok; i++) ok = make_image(cmd, k.real.image[i], kFormats[i], v.width, v.height);
+        ok = ok && make_image(cmd, k.mark, kFormats[2], v.width, v.height);
         if (!ok) {
             let_go(k, k.real);
+            if (k.mark.image) k.dead.push_back({k.mark, texture_frame_no()});
+            k.mark = Image{};
             k.images_ok = false;
             return logf("vk: rt guides: the images were not made (%ux%u): the lit draws bind the scratch set", v.width, v.height), false;
         }
-        k.set_real = k.ring[k.turn++ % kSets];   // (the next of 16: the one before may be in a recording still; a resize is not 16 times in a few frames)
+        const uint32_t turn = k.turn++ % kSets;
+        k.set_real = k.ring[turn];   // (the next of 16: the one before may be in a recording still; a resize is not 16 times in a few frames)
         write_set(k.set_real, k.real);
+        Set3 marked;   // (the scratch images but for the F0-and-flags one: the marker)
+        marked.image[0] = k.none.image[0], marked.image[1] = k.none.image[1], marked.image[2] = k.mark;
+        k.set_mark = k.ring_mark[turn];
+        write_set(k.set_mark, marked);
         k.width = v.width, k.height = v.height;
         logf("vk: rt guides: images for a scene of %ux%u: normal and roughness RGBA16F, albedo RGBA8, F0 and flags RGBA8", v.width, v.height);
     } else {
@@ -218,6 +231,7 @@ bool prepare(VkCommandBuffer cmd, State& k) {
         const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         full_barrier(cmd, "barrier (rt guides: before the clear)");   // (what the last frame's consumers read)
         for (const Image& im : k.real.image) vkCmdClearColorImage(cmd, im.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &all);
+        vkCmdClearColorImage(cmd, k.mark.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &all);
     }
     full_barrier(cmd, "barrier (rt guides: the images cleared)");   // (the lit draws store into them)
     return true;
@@ -275,6 +289,7 @@ Images frame_images() {
     im.valid = true, im.width = k.width, im.height = k.height;
     im.normal_image = k.real.image[0].image, im.albedo_image = k.real.image[1].image, im.specular_image = k.real.image[2].image;
     im.normal = k.real.image[0].view, im.albedo = k.real.image[1].view, im.specular = k.real.image[2].view;
+    im.mark = k.mark.view, im.mark_image = k.mark.image;
     return im;
 }
 
@@ -336,6 +351,7 @@ void guides_bind_set(VkCommandBuffer cmd, const NvnState& s, const Program& p, c
     if (!set) return;
     if (scene_sized(at)) {
         if (k.cleared_frame == texture_frame_no() && k.set_real && at.color[0] == k.scene && at.color[0]->id == k.scene_id && !(s.color.blend_en & 1u)) set = k.set_real, k.with++;
+        else if (k.cleared_frame == texture_frame_no() && k.set_mark && at.color[0] == k.scene && at.color[0]->id == k.scene_id) set = k.set_mark, k.none_set++;   // (a blended lit draw: no guides, and it marks the pixels it touches)
         else k.none_set++;
     }
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, p.rt_guide, 1, &set, 0, nullptr);

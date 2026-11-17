@@ -1,0 +1,13 @@
+#version 460
+// The path-traced mode's late layers (vk_rt_path.cpp, vk_rt_guides.cpp, docs/ray-tracing.md, Path-traced mode): a blended draw of a lit program binds a guide set whose F0-and-flags image is the marker, so that the pixels
+// it touches are marked (its flags byte in the alpha); it stores no guide of its own, so the face under a decal keeps its guide while the colour is the decal's. With `latekeep=1` this pass takes the flags out of the guide
+// of every marked pixel: the pixel is not covered (no guide), the mode leaves the game's colour as it is. Ours, not #727's.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D guide_mark;
+layout(binding = 1, rgba8) uniform image2D guide_specular;
+layout(push_constant) uniform Push { ivec2 size; } pc;
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size))) return;
+    if (texelFetch(guide_mark, g, 0).a > 0.0) imageStore(guide_specular, g, vec4(0.0));
+}

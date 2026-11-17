@@ -138,6 +138,9 @@ int main() {
                            pt::live_word(l, "sunacc=0") && l.sunacc == 0 && pt::live_word(l, "ptscale=1") && l.ptscale == 1);
         pt::Snapshot q;
         CHECK("full size, nothing said", pt::levers_text(q).find("indirect light") == std::string::npos);
+        q.sun_split = true;
+        CHECK("denoise=2 at full scale says the sun is outside the denoiser", pt::levers_text(q).find("sun's direct light at full size, outside the denoiser") != std::string::npos);
+        q.sun_split = false;
         q.scale_wanted = 2;
         CHECK("asked for and not in use is said", pt::levers_text(q).find("at full size (1/2 asked for") != std::string::npos);
         q.scale = 2, q.scaled_w = 640, q.scaled_h = 360, q.sample_off[0] = 1, q.sample_off[1] = 1, q.ptjitter = true, q.sunacc = 8;
@@ -157,6 +160,25 @@ int main() {
         q.lights_floor_share = 0.0f, q.panes_point = false;
         const std::string u = pt::status_line(q, big);
         CHECK("with no floor a hundredth is the measure, and panes are centre", u.find("gave at least 1.0 %") != std::string::npos && u.find("(panes=centre)") != std::string::npos);
+    }
+    {
+        pt::Live m;
+        CHECK("the late layers and the probes: off by default, their words", !m.late_keep && m.probe_x < 0.0f && m.late_probe == 0 && pt::live_word(m, "latekeep=1") && m.late_keep && pt::live_word(m, "lateprobe=5") && m.late_probe == 5 &&
+                                                                              pt::live_word(m, "lateprobe=99999") && m.late_probe == 1000 && pt::live_word(m, "probepixel=0.5,0.25") && m.probe_x == 0.5f && m.probe_y == 0.25f &&
+                                                                              pt::live_word(m, "probepixel=2,2") && m.probe_x < 0.0f && pt::live_word(m, "probepixel=junk") && m.probe_y < 0.0f);
+        pt::Counts c;
+        pt::Snapshot q;
+        q.probe_x = 0.5f, q.probe_y = 0.5f;
+        const std::string none = pt::status_line(q, c);
+        CHECK("a probe on a pixel that was not drawn says so", none.find("probe pixel (0.500, 0.500): the sky or not drawn this frame") != std::string::npos);
+        const float gc[3] = {1.5f, 0.25f, 0.125f};
+        std::memcpy(&c.w[pt::kCntProbe + 1], &gc[0], 4), std::memcpy(&c.w[pt::kCntProbe + 2], &gc[1], 4), std::memcpy(&c.w[pt::kCntProbe + 3], &gc[2], 4);
+        c.w[pt::kCntProbe] = 1u | (3u << 8) | (128u << 16) | (1u << 24), c.w[pt::kCntProbe + 4] = 0x00ff8000u, c.w[pt::kCntProbe + 5] = 0x000a0a0au;
+        const std::string seen = pt::status_line(q, c);
+        CHECK("a probe on a covered pixel says what the guides hold and the game's colour", seen.find("flags 3") != std::string::npos && seen.find("roughness 0.502, covered (the mode lights it)") != std::string::npos &&
+                                                                                              seen.find("guide albedo 0.000 0.502 1.000") != std::string::npos && seen.find("the game's own colour 1.5 0.25 0.125") != std::string::npos);
+        q.late_keep = true;
+        CHECK("the late layers are named when on", pt::levers_text(q).find("latekeep=1") != std::string::npos);
     }
     CHECK("the motion's tolerance word", l.motion_dist == 0.03f && pt::live_word(l, "motiondist=0.1") && l.motion_dist == 0.1f);
     CHECK("the per-pixel reset is on, with its words", l.movers && l.move_keep == 8 && pt::live_word(l, "movers=0") && !l.movers && pt::live_word(l, "movekeep=99999") && l.move_keep == 1024 &&

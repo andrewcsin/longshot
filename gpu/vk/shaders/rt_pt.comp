@@ -75,7 +75,8 @@ layout(binding = 10, std140, row_major) uniform PtFrame {
     vec4 more;            // (P4: x the bounces a path may have, 1 is P3's; y the Russian roulette's least chance; z the specular ray on; w the roughness below which a surface gets one)
     vec4 mover;           // (the per-pixel reset: x on; y the frames a cut-short history keeps; z the change of the game's luminance, as a share, that cuts it short; w the change of the distance, as a share, that is another surface)
     mat4 prev_view_proj;  // (D0: the frame before's, as drawn: a world point to its place in that frame)
-    ivec4 scaled;         // (the indirect light at a lower resolution: x the scale a side, 1 full size; y, z the sample pixel's offset in its block; w the pass: 0 the full-size pass, 1 the scaled indirect pass)
+    ivec4 scaled;         // (x the indirect light's scale a side, 1 full size; y, z the sample pixel's offset in its block; w the pass: 0 the full-size pass with everything in it (denoise 0 and 1), 2 the full-size pass of denoise=2 (the sun's direct light alone, into plane 0), 1 the scaled indirect pass (the rest, at the scaled size, at 1 too))
+    ivec4 probe;          // (the pixel probe: x, y the scene pixel whose guides and game colour are written to words kCntProbe on, -1 none)
     vec4 lightx;          // (the lights' words: x panes=point (the lamp agent's, 1 or 0); y lightcut, the share of a pixel's lights' weight under which a kept light is traced by chance; z lightfloor, the share of the pixel's own colour under which its lights are left out; w spare)
     ivec4 cuts;           // (x: bouncealpha, the cut-outs' test for the rays of a diffuse bounce and of the bounce hits' shadow rays; y: specalpha, the same for the specular ray and its hit's; 0 exact, 1 bits (the same here), 2 none; z: flatfrom, the bounce depth from which a hit takes the instance's mean albedo, 0 never; w: the sun's direct light accumulates over this many frames in plane 0 (sunacc), 0 or 1 not)
     vec4 prev_eye;        // (xyz: the camera's place in the frame before; w: the distance's tolerance where a pixel is looked for there)
@@ -113,7 +114,7 @@ const int kBins = 96, kClasses = 4;
 const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;
 const uint kCntPixels = 0u, kCntSky = 1u, kCntNone = 2u, kCntShading = 3u, kCntFull = 4u, kCntClass0 = 5u, kCntLit = 9u, kCntShadowed = 10u, kCntWritten = 11u, kCntPaths = 12u, kCntSkyHit = 13u, kCntFar3 = 14u, kCntFar4 = 15u,
                 kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u,
-                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u, kCntLightFloored = 630u, kCntLightGave = 631u, kCntLightCut = 632u, kCntLightPane = 633u, kCntMotionOn = 618u, kCntMotionOk = 619u, kCntMotionMoved = 620u, kCntMotionShift = 621u;
+                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u, kCntLightFloored = 630u, kCntLightGave = 631u, kCntLightCut = 632u, kCntLightPane = 633u, kCntProbe = 634u, kCntMotionOn = 618u, kCntMotionOk = 619u, kCntMotionMoved = 620u, kCntMotionShift = 621u;
 const float kPi = 3.14159265359;
 const float kNoHit = 1000.0;   // (the hit distance of a ray that met nothing, or of a pixel with no ray of that kind)
 // The cut-outs' test of a ray (bouncealpha, specalpha: rt_pt_policy.h AlphaMode): 0 exact and 1 bits are the pass as it was (the baked bits decide, a candidate loop: this pass has no texture lookup in it, it is not built
@@ -561,7 +562,7 @@ void main() {
         const int view = pt.size.w;
         const bool picture = pt.size.z == 1 && (pt.frame.z & 2) != 0;
         const int cur_plane = (pt.frame.z & 8) == 0 ? 1 : 5, prev_plane = 6 - cur_plane;   // (the surface stamps: this frame's plane and the frame before's)
-        const bool scaled_mode = pt.scaled.x > 1;   // (the indirect light is the scaled pass's: this pass makes the sun's direct light, at full size, into plane 0)
+        const bool scaled_mode = pt.scaled.w == 2;   // (denoise=2: the indirect light is the scaled pass's, at any scale, 1 included; this pass makes the sun's direct light, at full size, into plane 0, outside the denoiser)
         if (d > 0.999) atomicAdd(s_cnt[kCntFar3], 1u);
         if (d > 0.9999) atomicAdd(s_cnt[kCntFar4], 1u);
         if (d >= 1.0) {
@@ -579,6 +580,13 @@ void main() {
             const vec4 nr = texelFetch(guide_normal, g, 0);
             const float nlen = length(nr.xyz);
             const bool full = (flags & 3u) == 3u && nlen > 0.5 && nlen < 1.5;
+            if (all(equal(g, pt.probe.xy))) {
+                // the pixel probe (probepixel=x,y): what the guides hold here and the game's own colour, for the status line: flags, roughness, whether it is covered, the albedo and F0 as RGBA8, the game's colour as floats
+                const vec3 gc = imageLoad(scene, g).rgb;
+                counts.c[kCntProbe] = 1u | (flags << 8) | (uint(clamp(nr.w, 0.0, 1.0) * 255.0 + 0.5) << 16) | (full ? 1u << 24 : 0u);
+                counts.c[kCntProbe + 1u] = floatBitsToUint(gc.r), counts.c[kCntProbe + 2u] = floatBitsToUint(gc.g), counts.c[kCntProbe + 3u] = floatBitsToUint(gc.b);
+                counts.c[kCntProbe + 4u] = packUnorm4x8(vec4(texelFetch(guide_albedo, g, 0).rgb, 0.0)), counts.c[kCntProbe + 5u] = packUnorm4x8(vec4(sp.rgb, 0.0));
+            }
             int cover = 1;   // (rt_guide_policy.h Cover: 1 none, 2 normal and roughness only, 3 every guide, 4 order guess, 5 material F0, 6 material F0 not found)
             int cls = 0;
             if (full) {

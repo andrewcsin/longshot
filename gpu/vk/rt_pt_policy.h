@@ -110,6 +110,9 @@ struct Live {
     float rr_min = 0.1f;       // (the Russian roulette's least chance of a path going on, 0.02..1)
     bool spec = true;          // (one ray for the highlight's sky and surfaces on the smooth surfaces)
     float spec_rough = 0.4f;   // (the roughness below which a surface gets that ray)
+    bool late_keep = false;    // (latekeep=1: a pixel a blended draw of a lit program touched after the face keeps the game's colour: its guide is taken out)
+    float probe_x = -1.0f, probe_y = -1.0f;   // (probepixel=x,y, fractions of the picture's width and height (0 to 1): the status line says what the guides hold at that pixel, and the game's own colour there; -1 off)
+    int late_probe = 0;        // (lateprobe=<frames>: the late probe logs the next frames: the draws before the fog's composite that write colour and store no guides; consumed when read)
     // the lights' relative cut and floor (the deferred way's, rt_di_policy.h), default off
     float light_cut = 0.0f;    // (lightcut=<share>: a kept light weighing under this share of the pixel's lights' weight is traced by chance, its share over the cut; the deferred way's are 0.02 to 0.10)
     float light_floor = 0.0f;  // (lightfloor=<share>: a pixel whose lights weigh under this share of its own colour's luminance takes none and traces none; the deferred way's is 0.005)
@@ -162,6 +165,12 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("hit"))) l.hit = std::min(std::max(std::atoi(v), 0), 2);
     else if ((v = value("hitsteps"))) l.hit_steps = std::min(std::max(std::atoi(v), 0), 128);
     else if ((v = value("hitlod"))) l.hit_lod = num(v, -4.0f, 8.0f, l.hit_lod);
+    else if ((v = value("latekeep"))) l.late_keep = std::atoi(v) != 0;
+    else if ((v = value("probepixel"))) {
+        float xy[2];
+        if (std::sscanf(v, "%f,%f", &xy[0], &xy[1]) == 2 && xy[0] >= 0.0f && xy[0] <= 1.0f && xy[1] >= 0.0f && xy[1] <= 1.0f) l.probe_x = xy[0], l.probe_y = xy[1];
+        else l.probe_x = l.probe_y = -1.0f;
+    } else if ((v = value("lateprobe"))) l.late_probe = std::min(std::max(std::atoi(v), 0), 1000);
     else if ((v = value("lightcut"))) l.light_cut = num(v, 0.0f, 0.25f, l.light_cut);
     else if ((v = value("lightfloor"))) l.light_floor = num(v, 0.0f, 0.1f, l.light_floor);
     else if ((v = value("ptscale"))) l.ptscale = std::atoi(v) == 1 || std::atoi(v) == 2 || std::atoi(v) == 4 ? std::atoi(v) : l.ptscale;
@@ -194,7 +203,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -386,9 +395,11 @@ enum : uint32_t {
     kCntLightGave,                             // (pixels whose light gave at least lightfloor (a hundredth with no floor) of the pixel's own colour: what "a light kept" does not say)
     kCntLightCut,                              // (kept lights under lightcut that were not traced, by chance)
     kCntLightPane,                             // (shadow rays that went to a point of a real pane: panes=point)
+    kCntProbe,                                 // (the pixel probe's six words: 1 | flags << 8 | roughness x 255 << 16 | covered << 24; the game's colour as three floats; the albedo and F0 as RGBA8)
+    kCntProbeEnd = kCntProbe + 5,
     kCntWords,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntWords == 634 && kCntWords <= 640, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntWords == 640 && kCntWords <= 640, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -441,6 +452,7 @@ struct Snapshot {
     uint64_t bl_given = 0, bl_expired = 0, bl_full = 0, bl_refused = 0, bl_stale = 0;
     uint32_t memory_cap = 0, capped_frames = 0, light_cuts = 0, sun_drifts = 0;
     int depth = 1;
+    bool sun_split = false;            // (denoise=2: the sun's direct light is at full size outside the denoiser)
     int scale_wanted = 1, scale = 1;   // (the indirect light's scale asked for, and the one in use: 1 when the plug-in is not the denoiser)
     uint32_t scaled_w = 0, scaled_h = 0;
     int sample_off[2]{};
@@ -448,6 +460,8 @@ struct Snapshot {
     int sunacc = 0;
     AlphaMode bounce_alpha = AlphaMode::kExact, spec_alpha = AlphaMode::kExact;   // (the levers' values)
     int flat_from = 0;
+    bool late_keep = false;                   // (latekeep: the pixels blended lit draws touched keep the game's colour)
+    float probe_x = -1.0f, probe_y = -1.0f;   // (the pixel probe's place, fractions; -1 off)
     float lights_cut_share = 0.0f, lights_floor_share = 0.0f;   // (lightcut, lightfloor)
     bool panes_point = false;                                   // (the lamp agent's panes=point is on)
     const char* hit_why = "";
@@ -466,6 +480,9 @@ inline std::string levers_text(const Snapshot& s) {
                            s.ptjitter ? "moving through it, now at" : "at", s.sample_off[0], s.sample_off[1], s.ptjitter ? ", the plug-in told the jitter" : "", s.sunacc > 0 ? " (a running mean while the camera stands)" : "");
     else if (s.scale_wanted > 1)
         n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; indirect light at full size (1/%d asked for: it needs denoise=2 with the plug-in running)", s.scale_wanted);
+    if (s.late_keep) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; late layers: the pixels blended lit draws touched keep the game's colour (latekeep=1)");
+    if (s.sun_split && s.scale == 1)
+        n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's direct light at full size, outside the denoiser (denoise=2 at every scale)");
     return t;
 }
 /// The status as one text, its lines apart by newlines: the log cuts a line at about 1,030 characters, so each stays under kLineMost (the log's cut, with room). status_lines splits it
@@ -502,6 +519,20 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       s.di_aside, s.bounce ? "on" : "off", s.bounce ? (s.hit_pipe ? ", hits by the game's textures" : (std::string(", hits by the mean albedo (") + s.hit_why + ")").c_str()) : "", c.w[kCntBounceHit],
                       c.w[kCntBounceSun], c.w[kCntBounceLight], c.w[kCntHitRecord], c.w[kCntHitTexture], c.w[kCntHitMean]);
     at = static_cast<int>(std::strlen(buf));
+    if (s.probe_x >= 0.0f && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        // the pixel probe: what the guides hold at the pixel and the game's own colour there (the covered pixels keep the game's colour out of the picture: the mode's colour is albedo x light)
+        const uint32_t w0 = c.w[kCntProbe];
+        const auto f = [&](uint32_t bits) { float x; std::memcpy(&x, &bits, sizeof x); return static_cast<double>(x); };
+        const auto b8 = [&](uint32_t word, int at8) { return static_cast<double>((word >> at8) & 255u) / 255.0; };
+        if ((w0 & 1u) == 0u)
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: probe pixel (%.3f, %.3f): the sky or not drawn this frame", "\n", static_cast<double>(s.probe_x), static_cast<double>(s.probe_y));
+        else
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                          "%svk: rt path: probe pixel (%.3f, %.3f): flags %u (shading 1, albedo 2, F0 fixed 4, order guess 8, F0 read 16), roughness %.3f, %s; guide albedo %.3f %.3f %.3f, F0 %.3f %.3f %.3f; the game's own colour %.4g %.4g %.4g",
+                          "\n", static_cast<double>(s.probe_x), static_cast<double>(s.probe_y), (w0 >> 8) & 255u, b8(w0, 16), (w0 >> 24) & 1u ? "covered (the mode lights it)" : "not covered (the game's colour stays)", b8(c.w[kCntProbe + 4], 0), b8(c.w[kCntProbe + 4], 8),
+                          b8(c.w[kCntProbe + 4], 16), b8(c.w[kCntProbe + 5], 0), b8(c.w[kCntProbe + 5], 8), b8(c.w[kCntProbe + 5], 16), f(c.w[kCntProbe + 1]), f(c.w[kCntProbe + 2]), f(c.w[kCntProbe + 3]));
+        at = static_cast<int>(std::strlen(buf));
+    }
     if (s.lights && at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
                       "\nvk: rt path: the lights' effect: of the %u pixels with a light kept, %u gave at least %.1f %% of the pixel's own colour (the floor, or a hundredth with none), %u were left out by the floor (lightfloor %.4f), "

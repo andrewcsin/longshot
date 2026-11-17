@@ -1089,7 +1089,7 @@ static void fresh(void) {
     memset(&view, 0, sizeof view);
     st(events + 104, 0, 8);
     unsetenv("HOS_COOP_PLAYERS"), unsetenv("HOS_COOP_PLAYERS_ACTOR"), unsetenv("HOS_COOP_PLAYERS_TEST"), unsetenv("HOS_COOP_TRACE");
-    unsetenv("HOS_COOP_PLAYERS_ANIM"), unsetenv("HOS_COOP_POSE_TRACE"), unsetenv("HOS_COOP_FOLLOW");
+    unsetenv("HOS_COOP_PLAYERS_ANIM"), unsetenv("HOS_COOP_POSE_TRACE"), unsetenv("HOS_COOP_FOLLOW"), unsetenv("HOS_COOP_TEST_DIE");
     ini_players = -1;
     assets_ready = 0;   /* legacy lifetime cases deliberately use the standing fallback */
     equip_refuse = 0, equipped_n = 0, removed_n = 0;
@@ -1457,6 +1457,45 @@ static void game_side(const char *steps_path) {
     they_are_at("Forest", 10, 5, 21, 0, COOP_POS_IN_WORLD | COOP_POS_LOADED | COOP_POS_SLOW);
     frame(16), frame(16);
     CHECK(!calls[FN_CREATE] && P.puppet[2].state == PP_NONE);
+
+    /* HOS_COOP_TEST_DIE (a test switch; hold fold68-reload: HOS_COOP_TEST_SET of the PlayerStatus.Life Int did not kill Link, the game rewrites that Int from Link's own life cell within a frame):
+       at Link's Nth update the quarter hearts of his life cell, the word at +8 of the value object at his actor + 7184 (host/oot_coop_hits.c, where a hit's write goes), are set to 0, once,
+       with one log line; a pointer that leads nowhere writes nothing and says so */
+    {
+        const uint64_t keep_actor = link_actor;
+        fresh();
+        setenv("HOS_COOP_PLAYERS", "1", 1), setenv("HOS_COOP_TEST_DIE", "3", 1);
+        room(1);
+        hos_oot_coop_players_start();
+        link_actor = galloc(0x2000);
+        st(link_actor + 0x260, gtext("Player_Child"), 8);
+        const uint64_t life_object = galloc(0x40);
+        st(link_actor + 7184, life_object, 8), st(life_object + 8, 16, 4);
+        link_at("Forest", 10, 5, 20, 0);
+        frame(16), frame(16);
+        CHECK(ld(life_object + 8, 4) == 16 && !logged("Link's life set to 0"));
+        frame(16);
+        CHECK(ld(life_object + 8, 4) == 0 && logged("coop: test: Link's life set to 0 (was 16 quarter hearts) at his update 3"));
+        st(life_object + 8, 16, 4), log_clear();
+        frame(16), frame(16);
+        CHECK(ld(life_object + 8, 4) == 16 && !logged("Link's life set to 0"));   /* once */
+        fresh();
+        setenv("HOS_COOP_PLAYERS", "1", 1), setenv("HOS_COOP_TEST_DIE", "1", 1);
+        room(1);
+        hos_oot_coop_players_start();
+        st(link_actor + 7184, 0, 8);
+        link_at("Forest", 10, 5, 20, 0);
+        frame(16);
+        CHECK(logged("coop: test: HOS_COOP_TEST_DIE: Link's life could not be found") && !logged("life set to 0"));
+        fresh();   /* not set: nothing */
+        setenv("HOS_COOP_PLAYERS", "1", 1);
+        room(1);
+        hos_oot_coop_players_start();
+        st(link_actor + 7184, life_object, 8), st(life_object + 8, 16, 4);
+        for (int i = 0; i < 5; i++) frame(16);
+        CHECK(ld(life_object + 8, 4) == 16 && !logged("coop: test:"));
+        link_actor = keep_actor;
+    }
 
     /* a pointer of the game that leads nowhere: nothing is read past it, nothing is done */
     fresh();

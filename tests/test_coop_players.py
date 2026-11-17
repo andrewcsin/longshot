@@ -55,6 +55,10 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 MUTATIONS = {
+    "die-writes": ('recomp_store32(c, value + 8, 0);', '(void)value;'),
+    "die-once": ('P.die_at = 0, test_die(c, actor);', 'test_die(c, actor);'),
+    "die-at": ('++P.die_updates >= P.die_at', '++P.die_updates > P.die_at'),
+    "die-unreadable": ('if (!value || !rd_ok(value + 8, 4)) {', 'if (0) {'),
     "age-permission": ("return (hos_oot_coop_presence() & bit) != 0;", "return bit != 0;"),
     "adult-model": ('const char *name = P.actor_name[(at->flags & COOP_POS_ADULT) != 0];', 'const char *name = P.actor_name[0];'),
     "animation-default": ('const int animate = !animation || !env_value_off(animation);', 'const int animate = animation && !env_value_off(animation);'),

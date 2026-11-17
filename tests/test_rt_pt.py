@@ -158,7 +158,10 @@ def main():
          "kFrameSlots) * 2 * kFrameBytes" in host, "the scaled pass: its own block (kind 1) in the ring, its own dispatch at the scaled size, the indirect light one function for both sizes")
     need("const int scale = use_nrd ? scale_wanted : 1;" in host and "if (scale != k.scale_last) k.live.reset = true" in host and "ni.scale = scale" in host and "pol::offset_jitter(scale, sample_at, ni.sample_jitter);" in host and
          "ni.full_width = v.width" in host, "the scale applies only while the plug-in denoises, a change restarts, the plug-in is told the sample's place")
+    need("rt_di::path_run_bits(asked_rows, getenv(\"RX_VK_RT_PT_ALSO\"))" in scene and "rt_di::path_asked_bits() = asked_rows" in scene and scene.index("path_run_bits") < scene.index("rt_di::refused(asked)"), "vk_rt_scene.cpp: one marked line makes the bits that run (the others stand aside under bit 64) before the gate's checks")
+    need("inline int path_run_bits(int asked, const char* also) { return (asked & 64) != 0 && !path_also(also) ? 64 : asked; }" in read(VK / "rt_di_policy.h") and "RX_VK_RT bits asked for" in host and "bits_text(run)" in host, "with the mode on the other parts do not run, and the first status line says which bits were asked and which run")
     menu = read(VK / "vk_menu.cpp")
+    need(menu.count("hn_pt_aside, ") >= 6 and "const char* hn_pt_aside(int, int variant)" in menu and "do not run while this is On" in menu, "the other Ray tracing rows say they do not run while the path-traced row is On, and its own help says so")
     need('"Path tracing: indirect resolution", &opts.rt_pt_scale, 0, 2, 1, tx_pt_scale' in menu and "int rt_pt_scale = 1;" in read(VK / "vk_menu.h") and "Path tracing: indirect resolution" in read(ROOT / "README.md"), "the Graphics tab's row: Full, Half (the default), Quarter, applies at once")
     need("depth = 2;" in policy, "depth is 2 by default")
     row = re.search(r'\{TAB_GRAPHICS, "Ray tracing: path-traced \(preview\)", &opts\.rt_pt, 0, 1, 1, tx_onoff,.*?nullptr, (\w+), (\w+)\}', menu, re.S)

@@ -194,6 +194,7 @@ struct State {
     uint32_t dn_idle = 0, off_idle = 0;   // (frames the denoiser's images have had no use, the mode has been off)
     Image hist, mom, filt;  // (D1: the signals' history by the frame's parity (RGBA32F, 4 layers: diffuse, specular), the luminance moments (RGBA16F, 2), the filter's two signals (RGBA16F, 4))
     bool dn_told = false, dn_failed = false, dn_in_use = false;
+    bool told_bits = false;      // (the bits asked and run, said once)
     int scale_in_use = 1, sample_at[2]{};   // (the scale the frame's trace pass used, and its sample pixel in a block)
     int scale_last = 1;           // (the indirect light's scale of the frame before: a change restarts)
     uint32_t nrd_retries = 0;
@@ -581,6 +582,15 @@ bool wanted() {
     return w;
 }
 
+/// RX_VK_RT's bits as words, for the status line that says once which were asked for and which run
+std::string bits_text(int bits) {
+    static const struct { int bit; const char* name; } names[] = {{1, "ambient occlusion"}, {2, "sun shadows"}, {4, "global illumination"}, {8, "reflections"}, {16, "lamp shadows"}, {32, "lantern lights"}, {64, "path-traced"}};
+    std::string out;
+    for (const auto& n : names)
+        if (bits & n.bit) out += (out.empty() ? "" : ", ") + std::string(n.name);
+    return out.empty() ? "none" : out;
+}
+
 /// RX_VK_RT_PT_LATE=<frames>: for that many frames, at the fog's composite, the draws before it that write colour, grouped by program and state (read once)
 int late_frames() {
     static const int n = [] {
@@ -716,6 +726,12 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
             k.width = k.height = 0, k.have_cam = false, k.dn_last_ran = false;
             logf("vk: rt path: the accumulation's and the denoiser's images let go (the mode off for 300 frames)");
         }
+    }
+    if (!k.told_bits) {
+        k.told_bits = true;
+        const int asked = rt_di::path_asked_bits(), run = mode();
+        logf("vk: rt path: RX_VK_RT bits asked for %d (%s), running %d (%s)%s", asked, bits_text(asked).c_str(), run, bits_text(run).c_str(),
+             asked == run ? "" : ": the path-traced picture has the others' light itself, so they stand aside (RX_VK_RT_PT_ALSO=1 keeps them beside it for a comparison; the Ray tracing: show row and F8 then show the game's own picture)");
     }
     if (k.live.mode == pol::Mode::kOff || !scene_supported() || !guides.valid) return;
     Texture* color = at.n > 0 ? at.color[0] : nullptr;

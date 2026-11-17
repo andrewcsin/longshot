@@ -21,6 +21,11 @@ int main() {
           di::gate(32, "inject", nullptr) == 0 && di::gate(32 | 1 | 2 | 8 | 16, "inject", nullptr) == (1 | 2 | 8 | 16) && di::gate(32, nullptr, "0") == 0 && di::gate(32, "deferred", "off") == 0);
     CHECK("32 without 4 stands for the deferred way: unset, auto, deferred", di::gate(32, nullptr, nullptr) == 32 && di::gate(32, "auto", nullptr) == 32 && di::gate(32, "deferred", nullptr) == 32 &&
                                                                               di::gate(32, nullptr, "1") == 32 && di::gate(32 | 1 | 8, nullptr, nullptr) == (32 | 1 | 8));
+    CHECK("the path-traced mode (64) runs alone, the others stand aside, unless RX_VK_RT_PT_ALSO keeps them", di::path_run_bits(63 | 64, nullptr) == 64 && di::path_run_bits(1 | 8 | 64, "") == 64 && di::path_run_bits(63 | 64, "0") == 64 &&
+                                                                                                          di::path_run_bits(63 | 64, "1") == (63 | 64) && di::path_run_bits(63, nullptr) == 63 && di::path_run_bits(0, nullptr) == 0 &&
+                                                                                                          di::path_run_bits(64, nullptr) == 64);
+    CHECK("the rows' hint: aside with the row On or RX_VK_RT naming 64, not with ALSO", di::path_aside_now(1, nullptr, nullptr) && !di::path_aside_now(0, nullptr, nullptr) && di::path_aside_now(0, "72", nullptr) && !di::path_aside_now(1, "63", nullptr) &&
+                                                                                          !di::path_aside_now(1, nullptr, "1") && di::path_aside_now(1, nullptr, "0"));
     CHECK("no 32: as it was", di::gate(0, "inject", nullptr) == 0 && di::gate(4, "inject", nullptr) == 4 && di::gate(31, "inject", nullptr) == 31 && di::gate(15, nullptr, "0") == 15);
     CHECK("refused: 32 without 4 that could only be injected", di::refused(32, "inject", nullptr) && di::refused(33, "inject", nullptr) && di::refused(32, nullptr, "0") && !di::refused(36, "inject", nullptr) &&
                                                                !di::refused(4, "inject", nullptr) && !di::refused(0, "inject", nullptr) && !di::refused(31, "inject", nullptr) && !di::refused(32, nullptr, nullptr));

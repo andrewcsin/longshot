@@ -1446,6 +1446,19 @@ draw's light block and environment cube are read once a frame), the bit and two 
   outputs: 37 / 9.2 / 2.3 MB at 1280 x 720 for S = 1 / 2 / 4, and 66 / 16 / 4.1 MB at 1707 x 960. **What it costs in the picture**: bounced light and the lights' light come from one pixel in four (sixteen) and are
   spread by the denoiser's filter and the bilateral upsample: thin shadows of the bounced light, small lit corners and the lamps' light on a narrow object blur a little; edges between surfaces are kept by the
   depth and normal weights; the sun's light and shadows are exact at every pixel.
+- **With the mode on, the other parts do not run.** The mode's picture has their light itself: its sun ray is the sun shadows' and the ambient occlusion's, its bounces the global illumination's, its specular ray the reflections', its
+  reservoir the lamps' and the lantern lights'. `mode()` (`vk_rt_scene.cpp`, one marked line: `rt_di::path_run_bits`, rt_di_policy.h) turns **RX_VK_RT's bits 1, 2, 4, 8, 16 and 32 off whenever bit 64 is on**, so the
+  passes, the lit programs' patches (the global illumination's, the reflections', the lamps'), their rays and their images are not made: the frame does not pay the about 12 ms they cost beside the mode. `RX_VK_RT_PT_ALSO=1`
+  keeps them beside it for an A/B. The first status line says once which bits were asked for and which run (`vk: rt path: RX_VK_RT bits asked for 63 (...), running 64 (path-traced): ...`).
+  **What the mode reads is not made under another bit**, checked in the code: the game's lamp list (`lamp_list_wanted`: bit 64) and the grid of the lights we make (the emitters follow the list's switch), the guides (the
+  patched lit programs' stores and the pass's image are asked for by bit 64: `vk_rt_guides.cpp`, `vk_progcache.cpp` take `guides_on()`), the hit records (`hrec::wanted()` follows the mode's bit), the bindless table (prepared by the
+  records), the cut-outs' bits (`RX_VK_RT_ALPHA=1`, `hit::wanted()`: a switch of their own), the scene's top level and the instance store (neither reads a bit; the store's static shadow map casters and the
+  sun's cascade draws are captured from the game's draws whatever is on, and the mode's sun rays use the instance mask that includes them), the view's matrices and the sun's direction (`mask_note_draw` takes them from the game's
+  scene block for every part, then the mask pass returns at once with no bit of its own). **The Ray tracing: show row and F8** (`hidden(mode(), opts.rt_shown)`) act on the mode alone and show the game's own picture, which is
+  then also the game's own ambient occlusion, shadows and lighting (the parts that would hide are not running). **The Ray tracing: view row and F7** list the views of the parts that run: Off, the lamp list's Lamps picture
+  (the list is read), and the guide buffers' views (Normal, Normal-map detail, Roughness, Albedo, F0, Guide coverage: bit 64 turns the guides on); AO, Sun shadows, GI and Reflections are not offered (their bits are off),
+  and a row that held one of them moves on to the next that can be shown. The other Ray tracing rows keep their saved value and say, on the line under their help, that they are not running while the path-traced row is On
+  (`hn_pt_aside`; not with `RX_VK_RT` set without bit 64, or with `RX_VK_RT_PT_ALSO=1`).
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

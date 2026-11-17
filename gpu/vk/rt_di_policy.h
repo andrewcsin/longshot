@@ -32,6 +32,20 @@ inline int gate(int mode) { return gate(mode, std::getenv("RX_VK_RT_DI_WAY"), st
 inline bool refused(int mode, const char* way, const char* guides) { return (mode & kBit) != 0 && (mode & kGiBit) == 0 && !deferred_possible(way, guides); }
 inline bool refused(int mode) { return refused(mode, std::getenv("RX_VK_RT_DI_WAY"), std::getenv("RX_VK_RT_GUIDES")); }
 
+/// The path-traced mode (bit 64) has the picture of every other part itself: its sun ray is the sun shadows' and the ambient occlusion's, its bounces the global illumination's, its specular ray the reflections', its
+/// reservoir the lamps' and the lantern lights'. With it on, the bits it does not need are not run (the passes, the patched lit programs, their rays), unless RX_VK_RT_PT_ALSO is on, which keeps them beside it for
+/// a comparison. What the mode itself reads is made under its own bit or none: the lamp list and the grid (lamp_list_wanted), the guides and the hit records (bit 64), the scene's top level, the instance store, the
+/// cut-outs' bits and the bindless table (the scene's own switches)
+inline bool path_also(const char* also) { return also && *also && std::atoi(also) != 0; }
+inline int path_run_bits(int asked, const char* also) { return (asked & 64) != 0 && !path_also(also) ? 64 : asked; }
+/// The bits asked for before the path-traced mode took the others' places (vk_rt_scene.cpp mode() records it, for the status line's first words)
+inline int& path_asked_bits() {
+    static int bits = 0;
+    return bits;
+}
+/// Whether the other parts' rows stand aside now: the row (or RX_VK_RT, which wins over the rows) has the mode on and RX_VK_RT_PT_ALSO does not keep them. For the rows' own hint
+inline bool path_aside_now(int row, const char* env_bits, const char* also) { return !path_also(also) && (env_bits ? (std::atoi(env_bits) & 64) != 0 : row != 0); }
+
 /// The game's lamp list (RX_VK_RT_LIGHTS) is read when its switch says so or bit 32 is on: the lights we make are in `rt::lights()` and the grid only with it
 inline bool lamp_list_wanted(bool switch_on, int mode) { return switch_on || (mode & kBit) != 0 || (mode & 64) != 0; }   // (bit 64: the path-traced mode lights its pixels by the lamps and the grid)
 

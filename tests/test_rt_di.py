@@ -112,7 +112,7 @@ def main():
 
     # 5. the row: saved with the others, a restart row beside the lamp shadows' (the bit is read once)
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
-    row = re.search(r'\{TAB_GRAPHICS, "Ray-traced lantern lights", &opts\.rt_di, 0, 4, 1, tx_ao_quality,.*?, nullptr, (\w+), (\w+)\}', menu, re.S)
+    row = re.search(r'\{TAB_GRAPHICS, "Ray-traced lantern lights", &opts\.rt_di, 0, 4, 1, tx_ao_quality,.*?, (?:nullptr|hn_pt_aside), (\w+), (\w+)\}', menu, re.S)
     need(row and row.group(1) == "true" and row.group(2) == "true", "the row has the AO row's steps (Off, Low, Medium, High, Ultra) and Off / on applies after a restart")
     rows = menu[menu.index("Row rows[] = {"):]
     need(rows.index('"Ray-traced lamp shadows"') < rows.index('"Ray-traced lantern lights"') < rows.index('"Ray tracing: show"'), "the row follows the lamp shadows' and the other bits' rows")

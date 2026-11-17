@@ -76,7 +76,7 @@ def main():
     need("make_image(cmd, k.hist, VK_FORMAT_R32G32B32A32_SFLOAT, k.width, k.height, 4, false)" in host and "make_image(cmd, k.mom, VK_FORMAT_R16G16B16A16_SFLOAT, k.width, k.height, 2, false)" in host and
          "make_image(cmd, k.filt, VK_FORMAT_R16G16B16A16_SFLOAT, k.width, k.height, 4, false)" in host and "VK_IMAGE_VIEW_TYPE_2D_ARRAY" in host, "the history, moments and filter images: formats and layers (array views)")
     # what is made when, and let go when: the denoiser's images only when it is wanted, every image counted, the idle ones let go
-    need("bool make_denoiser_images(" in host and "dn_wanted && make_denoiser_images(cmd, k)" in host and "k.dn_idle == 300" in host and "k.off_idle == 300" in host and "held.imgs_made++" in host and "k.imgs_freed++" in host and
+    need("bool make_denoiser_images(" in host and "dn_wanted && (use_nrd || (make_denoiser_images(cmd, k) && make_denoise_pipes(k)))" in host and "k.dn_idle == 300" in host and "k.off_idle == 300" in host and "held.imgs_made++" in host and "k.imgs_freed++" in host and
          "make_image(cmd, k.hist" not in function_body(host, "bool make_sized("), "the denoiser's images are made when wanted and let go when idle, and counted")
     # the passes' order and their profiler spans
     for span in ("rt path denoiser: the temporal pass", "rt path denoiser: the filter", "rt path denoiser: the composition"):

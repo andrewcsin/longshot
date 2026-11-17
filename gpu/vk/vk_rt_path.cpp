@@ -38,6 +38,7 @@
 #include "vk_rt_bindless.h"   // (the game's textures a bounce hit's colour is made of)
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
 #include "vk_rt_hitrec.h"   // (the records and the residuals: RX_VK_RT_HIT=1)
+#include "vk_rt_nrd.h"   // (denoise=2: the denoiser plug-in, ours, not #727's)
 #include "vk_rt_show.h"   // (LampRules: the shadow rays of the lights are the Lamps picture's)
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -190,6 +191,9 @@ struct State {
     uint32_t dn_idle = 0, off_idle = 0;   // (frames the denoiser's images have had no use, the mode has been off)
     Image hist, mom, filt;  // (D1: the signals' history by the frame's parity (RGBA32F, 4 layers: diffuse, specular), the luminance moments (RGBA16F, 2), the filter's two signals (RGBA16F, 4))
     bool dn_told = false, dn_failed = false, dn_in_use = false;
+    uint32_t nrd_retries = 0;
+    bool nrd_told = false, nrd_in_use = false;   // (denoise=2: its refusal said once; the plug-in ran the frame before)
+    uint8_t dn_engine = 0;                       // (the engine that made the last run's history: 0 none, 1 the mode's own, 2 the plug-in)
     pol::Drift drift;            // (the sun's change a frame, smoothed)
     uint32_t memory_cap = 0, capped_frames = 0, light_cuts = 0, sun_drifts = 0;   // (the memory the accumulation may have this frame; the frames it was held below the cap; the cuts for small changes of the lights; the frames the sun changed without a restart)
     bool was_hidden = false;     // (the game's own picture was shown since the last run: the Ray tracing: show row)
@@ -489,7 +493,7 @@ void read_ctl(State& k) {
     bool any = false;
     const pol::AlphaMode was_bounce = k.live.bounce_alpha, was_spec = k.live.spec_alpha;
     const int was_flat = k.live.flat_from;
-    for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) any |= pol::live_word(k.live, w) || pd::word(k.dn, w);
+    for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) any |= pol::live_word(k.live, w) || pd::word(k.dn, w) || nrd::word(w);
     if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat) k.live.reset = true;   // (the cost levers change the picture: the accumulation starts again)
     if (any)
         logf("vk: rt path: switches now: %s, view %d, sun gain %.3f, sky gain %.3f, factor %.4g (0: measured; the factor's quantile %.2f), sky level %.1f, cone %.3f degrees, cap %d, settle %d, log %d",
@@ -543,6 +547,11 @@ void read_log(State& k, uint64_t now) {
     for (int i = 0; i < 3; i++) s.sun_colour[i] = k.light.sun[i], s.ambient[i] = k.light.sky[i], s.ground[i] = k.light.ground[i];
     s.ambient_scale = k.light.ambient_scale, s.lights = k.live.lights, s.cands = k.live.cands, s.game_lamps = k.game_lamps, s.grid_lights = k.grid_lights, s.di_aside = k.di_aside, s.grid = k.lights_grid, s.list = k.lights_list;
     s.imgs_made = k.imgs_made, s.imgs_freed = k.imgs_freed, s.imgs_pending = static_cast<uint32_t>(k.dead.size()), s.bytes_live = k.bytes_live, s.bytes_pending = k.bytes_pending;
+    {   // (the plug-in's images are the mode's too: counted in the same line)
+        const nrd::Stats n = nrd::stats();
+        s.imgs_made += n.made, s.imgs_freed += n.freed, s.imgs_pending += n.pending, s.bytes_live += n.bytes_live, s.bytes_pending += n.bytes_pending;
+        s.nrd = nrd::status_text();
+    }
     {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
@@ -687,7 +696,9 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         late_log(k, now);
         // images nothing uses are let go after 300 frames: the denoiser's while the mode is not `sun` or denoise is 0 (made again, cleared, when it is next wanted), all of them while the mode is `off` (the
         // accumulation starts again when it is back). The Ray tracing: show row (F8) frees nothing: showing again goes on from where it was
-        k.dn_idle = (k.live.mode != pol::Mode::kSun || !k.dn.on) ? k.dn_idle + 1 : 0;
+        k.dn_idle = (k.live.mode != pol::Mode::kSun || !k.dn.on || k.nrd_in_use) ? k.dn_idle + 1 : 0;   // (the plug-in's frames leave the mode's own images idle)
+        if (nrd::retries() != k.nrd_retries) k.nrd_retries = nrd::retries(), k.nrd_told = false;   // (nrdretry: a refusal is said again)
+        nrd::tick(now, k.live.mode == pol::Mode::kSun && k.dn.on && k.dn.plugin);
         k.off_idle = k.live.mode == pol::Mode::kOff ? k.off_idle + 1 : 0;
         if (k.dn_idle == 300 && k.hist.image) {
             let_go(k, k.hist), let_go(k, k.mom), let_go(k, k.filt);
@@ -696,6 +707,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         }
         if (k.off_idle == 300 && k.accum.image) {
             let_go(k, k.accum), let_go(k, k.hist), let_go(k, k.mom), let_go(k, k.filt);
+            nrd::release();
             k.width = k.height = 0, k.have_cam = false, k.dn_last_ran = false;
             logf("vk: rt path: the accumulation's and the denoiser's images let go (the mode off for 300 frames)");
         }
@@ -769,7 +781,10 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     cam.lights = (k.live.lights ? 1u : 0u) | (k.game_lamps << 1) | (k.grid_lights << 12) | (k.bounce_used ? 1u << 31 : 0u);
     // D1: the denoiser carries the history through the camera's motion, so a camera that moved is no reason to restart; it needs its images and pipelines (said once when it cannot run)
     const bool dn_wanted = k.live.mode == pol::Mode::kSun && k.dn.on;
-    const bool dn_on = dn_wanted && make_denoiser_images(cmd, k) && make_denoise_pipes(k);
+    // denoise=2: the plug-in, when it is there and made its objects for this size; else the mode's own denoiser, said once
+    const bool use_nrd = dn_wanted && k.dn.plugin && !nrd::failed() && nrd::prepare(cmd, v.width, v.height);
+    if (dn_wanted && k.dn.plugin && !use_nrd && !k.nrd_told) k.nrd_told = true, logf("vk: rt path: denoise=2 (the plug-in) cannot run: denoise=1 (the mode's own denoiser) takes its place");
+    const bool dn_on = dn_wanted && (use_nrd || (make_denoiser_images(cmd, k) && make_denoise_pipes(k)));
     if (dn_wanted && !dn_on && !k.dn_told) k.dn_told = true, logf("vk: rt path: the denoiser cannot run (%s): the picture shows only while the camera stands", k.dn_failed ? "its images were not made" : "its pipelines were not made");
     k.dn_in_use = dn_on;
     const pol::Reset why = !k.have_cam ? pol::Reset::kFirst : pol::reset_between(k.cam, cam, k.live.reset, !dn_on);
@@ -861,10 +876,21 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         run(cmd, use_hit ? k.hit : use_bounce ? k.bounce : k.main, w, v.width, v.height, nullptr, 0, use_hit ? bindless::set() : VK_NULL_HANDLE);
     }
     full_barrier(cmd, "barrier (rt path: the pass, before the calibration)");
-    if (dn_on) {
+    bool nrd_ran = false;
+    if (dn_on && use_nrd) {
+        // denoise=2: the same two signals through the plug-in (vk_rt_nrd.cpp): its inputs, its dispatches, the albedos back
+        nrd::Inputs ni;
+        ni.cmd = cmd, ni.frame = now, ni.width = v.width, ni.height = v.height;
+        ni.depth = depth, ni.guide_normal = guides.normal, ni.guide_albedo = guides.albedo, ni.guide_specular = guides.specular, ni.accum = k.accum.view, ni.scene = scene;
+        ni.stamp_plane = (k.runs & 1) != 0 ? 5 : 1, ni.restart = why != pol::Reset::kNone || !(k.dn_last_ran && k.dn_engine == 2 && !(shown_again && k.camera_moved)), ni.view = static_cast<int>(k.live.view);
+        ni.view_mat = v.view_mat, ni.proj = v.proj, ni.inv_view_proj = v.inv_view_proj, ni.eye = v.eye, ni.jitter = v.jitter;
+        nrd_ran = nrd::run(ni);
+        if (!nrd_ran) logf("vk: rt path: the plug-in's frame was not recorded: denoise=1 from the next frame");
+    }
+    if (dn_on && !use_nrd) {
         // D1: the two signals of this frame, to a picture: temporal pass, the filter's steps, composition (rt_pd.comp)
         const uint32_t fslot = static_cast<uint32_t>(now % kFrameSlots);
-        const bool history_ok = k.dn_last_ran && !(shown_again && k.camera_moved);   // (the last run's histories are the frame before's, and the view is the one they are of)
+        const bool history_ok = k.dn_last_ran && k.dn_engine == 1 && !(shown_again && k.camera_moved);   // (the last run's histories are the frame before's, and the view is the one they are of)
         const struct Push {
             int32_t iter, step_width, par, cap, keep, reset, view, flags;
             float clamp_k, fade, sigma_l, sigma_z, sigma_n, virtual_rough, no_hit, dist_tol;
@@ -903,8 +929,9 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         full_barrier(cmd, "barrier (rt path denoiser: the picture)");
         k.dn_last_ran = true;
     } else {
-        k.dn_last_ran = false;
+        k.dn_last_ran = nrd_ran;
     }
+    k.dn_engine = nrd_ran ? 2 : k.dn_last_ran ? 1 : 0, k.nrd_in_use = nrd_ran;
     k.runs++;
     {
         Writes w;

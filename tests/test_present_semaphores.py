@@ -125,6 +125,7 @@ bool recreate() {
     uint32_t n=0,width=640,height=480; struct {int format=1;} fmt;
     struct {uint32_t minImageCount=2;} caps;   // (the surface's: present ahead holds images past it, vk_framegen.cpp)
     CreateInfo ci;int mode=0;VkResult result;
+    const uint32_t slots_made=6;   // (vk_main.cpp: present_slots_for's count for the chain, computed before the cut)
 ''' + tail + r'''
     reflex_swapchain_created(sc);
     return true;
@@ -207,6 +208,7 @@ int main() {
     image_count=5;idle=false;
     if(!recreate() || bad_destroy || dev.swap_rendered.size()!=5 || live.size()!=5)return 10;
     if(dev.swap_spare!=3)return 31;
+    if(dev.swap_slots!=6) {std::puts("FAIL: a chain made over an old one lost its frame slots (retire_swapchain's 3)");return 34;}
     for(unsigned image=0;image<5;++image)if(choose(image,image%3)!=dev.swap_rendered[image])return 11;
     // Once creation has been attempted, the old chain cannot be acquired or used as oldSwapchain again.
     image_count=4;made=0;fail_at=3;

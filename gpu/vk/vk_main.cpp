@@ -998,8 +998,8 @@ bool create_swapchain(uint32_t width, uint32_t height) {
         ci.minImageCount = std::max(ci.minImageCount, caps.minImageCount + fg_sets * (uint32_t)swapchain_framegen());
     // (present_image's frame slots for the same sets: a slot per frame of two where the next set is taken early, else 3 as
     // before. The chain is made again when the multiplier, V-Sync or RX_VK_FG_TIMELINE change, so the count changes only
-    // with it)
-    dev.swap_slots = (uint32_t)present_slots_for(swapchain_framegen(), fg_sets == 2);
+    // with it. Stored with the chain below: retire_swapchain sets 3 for the old one)
+    const uint32_t slots_made = (uint32_t)present_slots_for(swapchain_framegen(), fg_sets == 2);
     if (caps.maxImageCount) ci.minImageCount = std::min(ci.minImageCount, caps.maxImageCount);
     ci.imageFormat = fmt.format;
     ci.imageColorSpace = fmt.colorSpace;
@@ -1087,6 +1087,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     dev.swap_extent = {width, height};
     dev.swap_images = std::move(images);
     dev.swap_spare = n > caps.minImageCount ? n - caps.minImageCount : 0;
+    dev.swap_slots = slots_made;
     logf("vk: swapchain %ux%u, %u images, %s (V-Sync %s)", width, height, n,
          mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo",
          vsync == 1 ? "On" : vsync == 2 ? "Off" : "Auto");

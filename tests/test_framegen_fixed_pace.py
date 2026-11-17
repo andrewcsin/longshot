@@ -248,8 +248,9 @@ def check_sources(source, main_cpp):
         "take: a set on the timeline is presented ahead with Frame pacing Off too, and on it only presented ahead"
     assert "const bool line = on_line(j.set);" in take, "take: the swapchain's mode decides, not Frame pacing"
     copy = block(display, "const auto copy = [&](Taken& s, int k)", where="gpu/vk/vk_framegen.cpp")
-    assert "if (k == 0) s.as_came = now_ns() - j.queued <= 3000000;" in copy and "as_came" not in take, \
-        "copy: whether the set's first copy went as the set came, once that copy's present_image returned"
+    assert "if (k == 0) s.as_came = t0 - j.queued <= 3000000 && now_ns() - t0 <= 3000000;" in copy and \
+        "const int64_t t0 = now_ns();" in copy and "as_came" not in take, \
+        "copy: the set taken within 3 ms of its coming, its first copy not held over 3 ms in present_image"
     assert "fg.jobs.push_back({fg.recorded, fg.recorded_at, value, now_ns()});" in source, \
         "framegen_queue: the time a set is handed to the display thread"
     m = re.search(r"if \(s\.line\) \{(.*?)\n        \}\n", display, re.S)
@@ -292,8 +293,11 @@ def check_sources(source, main_cpp):
         "caps.minImageCount + fg_sets * (uint32_t)swapchain_framegen()" in chain, \
         "create_swapchain: two sets' images where the swapchain does not wait for a refresh, one set's under FIFO and " \
         "with RX_VK_FG_TIMELINE=0"
-    assert "dev.swap_slots = (uint32_t)present_slots_for(swapchain_framegen(), fg_sets == 2);" in chain, \
-        "create_swapchain: present_image's frame slots for the sets the chain is made for"
+    assert "const uint32_t slots_made = (uint32_t)present_slots_for(swapchain_framegen(), fg_sets == 2);" in chain and \
+        "dev.swap_slots = slots_made;" in chain and \
+        chain.index("dev.swap_slots = slots_made;") > chain.index("retire_swapchain();"), \
+        "create_swapchain: present_image's frame slots for the sets the chain is made for, stored after the old chain's " \
+        "retire_swapchain (which sets 3)"
 
 
 def check_slots(replay, internal, imgui):

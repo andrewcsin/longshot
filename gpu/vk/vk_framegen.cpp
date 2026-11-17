@@ -621,12 +621,14 @@ void display_main() {
         reflex_present_frame = (timed ? j.set->game[k] : k == j.set->made) ? j.set->reflex_id : 0;
         antilag_present_frame = (timed ? j.set->game[k] : k == j.set->made) ? j.set->antilag_id : 0;
         present_defer_into = &s.pending[k];
+        const int64_t t0 = now_ns();
         present_image(j.set->frame[k].image, fg.w, fg.h, nullptr, j.set->frame[k].view);
         present_defer_into = nullptr;
-        // (as it came: its first copy went to the GPU within 3 ms of the set's coming, a wait in present_image for a frame
-        // slot, a swapchain image or a new swapchain counted. Set before the copy, a set whose first copy waited fed the
-        // GPU's delay back: the review, 2026-11-17)
-        if (k == 0) s.as_came = now_ns() - j.queued <= 3000000;
+        // (as it came: taken within 3 ms of its coming, and its first copy not held in present_image over 3 ms, waiting for a
+        // frame slot, a swapchain image or a new swapchain: the review, 2026-11-17. A wait there grows with the delay; the
+        // copy's own time to submit (the game's held submits, the queue's lock) is the pipeline's and counts in the delay:
+        // timed from after it, a CPU that takes 3 ms to submit left every set out, and the delay stayed at 0)
+        if (k == 0) s.as_came = t0 - j.queued <= 3000000 && now_ns() - t0 <= 3000000;
     };
     // The copies of a set presented ahead still to go to the GPU, in order, for as many of its frames as `room` (the spare
     // swapchain images not held by the set before)

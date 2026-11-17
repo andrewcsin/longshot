@@ -25,6 +25,13 @@ layout(push_constant) uniform P {
     uint force;         // (bake whatever the hashes say)
     uint pad;
 } pc;
+// (the compute fallback's records: record after record, word l of record k at H + k * W + l; or, with the top bit of
+// pc.words set, line after line (upstream #906's soa, the default since): word l of record k at H + l * fit + k, the area
+// cut into W lines of fit = (16 << 20) / W words (emit_spirv.h's MESH_FALLBACK_RECORD_WORDS / MeshFallbackFit))
+uint record_word(uint h, uint k, uint l) {
+    const uint w = pc.words & 0xffffu;
+    return (pc.words & 0x80000000u) != 0u ? h + l * ((16u << 20) / max(w, 1u)) + k : h + k * w + l;
+}
 
 uint mix(uint h, uint v) {
     h ^= v + 0x9e3779b9u + (h << 6) + (h >> 2);
@@ -35,19 +42,18 @@ void main() {
     State s = State(pc.state);
     Words r = Words(pc.records);
     const uint t = gl_GlobalInvocationID.x;
-    const uint n = r.w[0];
+    const uint n = min(r.w[0], (16u << 20) / max(pc.words & 0xffffu, 1u));   // (the records taken, past the area's end too: those that fit)
     if (t < pc.count) {
         uint h = mix(0x1234567u, t);
         const bool ok = t * 3u + 2u < n;
         h = mix(h, ok ? 1u : 0u);
         if (ok) {
             for (uint c = 0u; c < 3u; c++) {
-                const uint at = pc.header + (t * 3u + c) * pc.words;
-                h = mix(h, r.w[at] != 0u ? 1u : 0u);
-                h = mix(h, r.w[at + pc.uv]);
-                h = mix(h, r.w[at + pc.uv + 1u]);
+                h = mix(h, r.w[record_word(pc.header, t * 3u + c, 0u)] != 0u ? 1u : 0u);
+                h = mix(h, r.w[record_word(pc.header, t * 3u + c, pc.uv)]);
+                h = mix(h, r.w[record_word(pc.header, t * 3u + c, pc.uv + 1u)]);
             }
-            h = mix(h, floatBitsToUint(floor(uintBitsToFloat(r.w[pc.header + t * 3u * pc.words + pc.uv + 2u]))));
+            h = mix(h, floatBitsToUint(floor(uintBitsToFloat(r.w[record_word(pc.header, t * 3u, pc.uv + 2u)]))));
         }
         atomicAdd(s.w[4], h);
         atomicXor(s.w[5], (h * 0x27d4eb2fu) ^ (h >> 15));

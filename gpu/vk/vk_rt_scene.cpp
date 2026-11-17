@@ -357,6 +357,14 @@ struct MeshPush {
     float most_edge;                 // (a triangle with a longer edge is left out, 2 m a falling leaf's; 0: none: mesh_edge)
 };
 static_assert(sizeof(MeshPush) == 120, "rt_scene_mesh.comp's push constants");
+/// A mesh program's record words as the shaders that read its fallback records take them (rt_scene_mesh.comp, rt_scene_omm.comp,
+/// rt_hit_uvhash.comp: record_word): the top bit set when the records lie line after line (soa, upstream
+/// #906's default: RX_VK_MESH_FB_LAYOUT). Read as record after record, every mesh-shader draw's corners were the validity
+/// words of other records: no foliage, no tree's leaves in the structure (Kokiri's agreement with the raster depth 56 %, 87 %
+/// with RX_VK_MESH_FB_LAYOUT=aos)
+uint32_t record_words(const Program& p) {
+    return p.fallback_record_words | (mesh_fallback_layout() == 1 ? 0x80000000u : 0u);
+}
 /// RX_VK_RT_MESH_EDGE=<metres> (30): a triangle rt_scene_mesh.comp builds (the mesh-shader foliage, a captured draw; not the static
 /// shadow map's pool) with an edge longer than this is left out: a corner its stage parks off the view makes one that spans the area
 /// (2 m for a falling leaf's draw). 0: no check. RX_VK_RT_MESH_EDGE_CTL=<file>: a test's number over it, read every quarter second
@@ -1913,7 +1921,7 @@ void capture_static_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     e.cards = (alpha != VK_NULL_HANDLE || shape) && !(S.pool_address % kOmmAlign);
     const uint32_t omm_words = (1u << (2 * mesh_omm_level())) / 32;
     const uint64_t slot = S.mesh_counts_address + (uint64_t)e.slot * kMeshSlotWords * 4;
-    mp.records = records, mp.count = slot, mp.words = p.fallback_record_words, mp.pos = 1;
+    mp.records = records, mp.count = slot, mp.words = record_words(p), mp.pos = 1;
     mp.pool = S.pool_address, mp.pool_bytes = (uint32_t)std::min<uint64_t>(S.pool_bytes, 0xffffffffull);
     end_pass(cmd);
     if (S.pool_reset) vkCmdFillBuffer(cmd, S.pool, 0, 16, 16), S.pool_reset = false;   // (the bytes used: after this word and its row)
@@ -1931,7 +1939,7 @@ void capture_static_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
         static const float threshold = getenv("RX_VK_RT_OMM_ALPHA") ? (float)atof(getenv("RX_VK_RT_OMM_ALPHA")) : 0.5f;
         OmmPush op{};
         op.records = records, op.data = S.pool_address, op.triangles = slot;
-        op.words = p.fallback_record_words, op.count = kStaticCorners / 3, op.uv = S.mesh_uv, op.header = 8 | 0x8000u | mesh_omm_level() << 16;
+        op.words = record_words(p), op.count = kStaticCorners / 3, op.uv = S.mesh_uv, op.header = 8 | 0x8000u | mesh_omm_level() << 16;
         op.lod = 0.0f, op.threshold = shape ? S.mesh_threshold : threshold;
         if (shape) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.omm_shape);
@@ -2068,7 +2076,7 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     e.alpha = {};   // (made again below with this capture's triangles)
     e.alpha_why = cards ? hit::Why::kNotBaked : S.mesh_uv ? hit::Why::kNoTexture : hit::Why::kSolidMesh;
     mp.records = records, mp.result = S.mesh_arena_address + S.mesh_arena_used, mp.count = S.mesh_counts_address + (uint64_t)e.slot * kMeshSlotWords * 4;
-    mp.words = p.fallback_record_words, mp.cap = e.cap, mp.header = 8;
+    mp.words = record_words(p), mp.cap = e.cap, mp.header = 8;
     mp.pos = 1;   // (the lines are in attribute order, the position's first: after the validity word)
     end_pass(cmd);
     full_barrier(cmd, "barrier (rt scene: before a mesh draw's records are read)");
@@ -2084,7 +2092,7 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     static const float alpha_threshold = getenv("RX_VK_RT_OMM_ALPHA") ? (float)atof(getenv("RX_VK_RT_OMM_ALPHA")) : 0.5f;
     if (cards && scene_alpha()) {   // (no micromaps: the same states, into the arena of bits that lasts as long as the bottom level)
         hit::MeshBake mb;
-        mb.records = records, mb.words = p.fallback_record_words, mb.uv = S.mesh_uv, mb.level = hit::mesh_level(), mb.prims = e.cap / 3;
+        mb.records = records, mb.words = record_words(p), mb.uv = S.mesh_uv, mb.level = hit::mesh_level(), mb.prims = e.cap / 3;
         mb.threshold = shape ? S.mesh_threshold : alpha_threshold, mb.shape = shape, mb.alpha = alpha;
         e.alpha = hit::mesh_bake(cmd, md.key, mb, frame, &e.alpha_why);
         md.cards = (bool)e.alpha;
@@ -2094,7 +2102,7 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
         static const float threshold = getenv("RX_VK_RT_OMM_ALPHA") ? (float)atof(getenv("RX_VK_RT_OMM_ALPHA")) : 0.5f;
         OmmPush op{};
         op.records = records, op.data = S.omm_arena_address + ostart, op.triangles = omm_triangles_at(op.data, (uint64_t)e.cap / 3, omm_words);
-        op.words = p.fallback_record_words, op.count = e.cap / 3, op.uv = S.mesh_uv, op.header = 8 | mesh_omm_level() << 16, op.lod = 0.0f;
+        op.words = record_words(p), op.count = e.cap / 3, op.uv = S.mesh_uv, op.header = 8 | mesh_omm_level() << 16, op.lod = 0.0f;
         op.threshold = shape ? S.mesh_threshold : threshold;
         if (shape) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.omm_shape);

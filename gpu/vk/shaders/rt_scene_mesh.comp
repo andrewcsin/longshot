@@ -32,6 +32,13 @@ layout(push_constant) uniform P {
     uint pool_bytes;
     float most_edge;                 // (RX_VK_RT_MESH_EDGE: the longest edge kept, 2 m a falling leaf's; 0: no check)
 } pc;
+// (the compute fallback's records: record after record, word l of record k at H + k * W + l; or, with the top bit of
+// pc.words set, line after line (upstream #906's soa, the default since): word l of record k at H + l * fit + k, the area
+// cut into W lines of fit = (16 << 20) / W words (emit_spirv.h's MESH_FALLBACK_RECORD_WORDS / MeshFallbackFit))
+uint record_word(uint h, uint k, uint l) {
+    const uint w = pc.words & 0xffffu;
+    return (pc.words & 0x80000000u) != 0u ? h + l * ((16u << 20) / max(w, 1u)) + k : h + k * w + l;
+}
 
 void main() {
     const uint v = gl_GlobalInvocationID.x;
@@ -40,7 +47,7 @@ void main() {
     Words r = Words(pc.records);
     const uint header = pc.header & 0xffffu;
     const bool captured = (pc.header & 0x80000000u) != 0u;
-    const uint n = r.w[0];
+    const uint n = min(r.w[0], (16u << 20) / max(pc.words & 0xffffu, 1u));   // (the records taken, past the area's end too: those that fit)
     const bool pooled = (pc.header & 0x40000000u) != 0u;
     if (pooled && (pc.header & 0x20000000u) != 0u) {   // (the reservation: one invocation)
         if (v != 0u) return;
@@ -72,15 +79,15 @@ void main() {
         Count k = Count(pc.count);
         k.w[0] = n;
         for (uint c = 0u; c < 3u; c++)
-            for (uint i = 0u; i < min(pc.words, 40u); i++) k.w[1u + c * 40u + i] = r.w[header + c * pc.words + i];
+            for (uint i = 0u; i < min(pc.words & 0xffffu, 40u); i++) k.w[1u + c * 40u + i] = r.w[record_word(header, c, i)];
     }
     const uint tri = v - v % 3u;
     bool ok = tri + 2u < n;
     vec3 world = vec3(0.0);
     if (ok) {
         for (uint c = 0u; c < 3u; c++) {   // (the triangle whole, or not at all)
-            const uint at = header + (tri + c) * pc.words;
-            ok = ok && (captured || r.w[at] != 0u) && uintBitsToFloat(r.w[at + pc.pos + 3u]) != 0.0;
+            ok = ok && (captured || r.w[record_word(header, tri + c, 0u)] != 0u) &&
+                 uintBitsToFloat(r.w[record_word(header, tri + c, pc.pos + 3u)]) != 0.0;
         }
         // (each corner of the triangle to the world, this invocation's own kept, and the triangle checked whole: one corner a stage
         //  parks off the view (a dead particle, a mesh-shader foliage instance faded out at its distance, a corner past the far
@@ -92,9 +99,8 @@ void main() {
         const float kMostEdge = (pc.header & 0x10000000u) != 0u ? min(pc.most_edge, 2.0) : pc.most_edge;   // (bit 28: a falling leaf's draw, small cards)
         vec3 corner[3];
         for (uint c = 0u; c < 3u; c++) {
-            const uint at = header + (tri + c) * pc.words + pc.pos;
-            vec4 clip = vec4(uintBitsToFloat(r.w[at]), uintBitsToFloat(r.w[at + 1u]), uintBitsToFloat(r.w[at + 2u]),
-                                   uintBitsToFloat(r.w[at + 3u]));
+            vec4 clip = vec4(uintBitsToFloat(r.w[record_word(header, tri + c, pc.pos)]), uintBitsToFloat(r.w[record_word(header, tri + c, pc.pos + 1u)]),
+                             uintBitsToFloat(r.w[record_word(header, tri + c, pc.pos + 2u)]), uintBitsToFloat(r.w[record_word(header, tri + c, pc.pos + 3u)]));
             if (captured) clip.z = 2.0 * clip.z - clip.w;
             const vec4 p = pc.inv_vp * clip;
             corner[c] = p.xyz / p.w;

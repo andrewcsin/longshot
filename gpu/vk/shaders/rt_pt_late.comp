@@ -42,7 +42,10 @@ void main() {
         } else if (before != after) {
             bool scaled = false, added = false;
             vec3 result = m;
-            const bool layer1 = pc.surface != 0 && imageLoad(mark_surface, g).a > 0.0, layer2 = pc.surface >= 2 && imageLoad(mark_writing, g).a > 0.0, layer = layer1 || layer2;
+            const bool layer1 = pc.surface != 0 && imageLoad(mark_surface, g).a > 0.0, layer2 = pc.surface >= 2 && imageLoad(mark_writing, g).a > 0.0;
+            // (a draw that darkens one channel and brightens another painted over the pixel with its own colour (an alpha blend of a decal of a program with no guide stores, so no marker): the ratio rule, not the sum, which added the one channel's gain to the mode's dark colour and made the path purple; a draw that only brightens (a glow) or only darkens keeps its rule)
+            const bool mixed = pc.surface != 0 && any(lessThan(after, before)) && any(greaterThan(after, before));
+            const bool layer = layer1 || layer2 || mixed;
             for (int c = 0; c < 3; c++) {
                 if (layer) {
                     result[c] = m[c] * clamp(after[c] / max(before[c], 1e-4), 0.0, 8.0);
@@ -57,7 +60,7 @@ void main() {
             }
             result = max(result, vec3(0.0));
             atomicAdd(s_c[3], 1u);
-            if (layer1) atomicAdd(s_c[4], 1u);
+            if (layer1 || mixed) atomicAdd(s_c[4], 1u);
             else if (layer2) atomicAdd(s_c[6], 1u);
             if (scaled) atomicAdd(s_c[1], 1u);
             if (added) atomicAdd(s_c[2], 1u);

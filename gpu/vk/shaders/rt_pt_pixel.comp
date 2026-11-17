@@ -3,7 +3,9 @@
 layout(local_size_x = 1) in;
 layout(binding = 0, r11f_g11f_b10f) uniform readonly image2D src;
 layout(binding = 1, std430) buffer Out { vec4 v[]; } o;
+layout(binding = 2, rgba8) uniform readonly image2D albedo;   // (the albedo guide: what the draws before stored there)
 layout(push_constant) uniform Push { ivec2 px; int slot; } pc;
 void main() {
-    o.v[pc.slot] = imageLoad(src, pc.px);
+    o.v[2 * pc.slot] = imageLoad(src, pc.px);
+    o.v[2 * pc.slot + 1] = imageLoad(albedo, pc.px);
 }

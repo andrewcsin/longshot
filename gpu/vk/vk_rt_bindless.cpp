@@ -255,11 +255,12 @@ void frame(uint64_t now) {
     }
 }
 
-Stats stats() {
+Stats stats(uint64_t frame) {
     State& s = st();
     std::lock_guard lk(s.mu);
     Stats out = s.counts;
     out.used = static_cast<uint32_t>(s.slots.used());
+    if (frame) out.held_by_records = static_cast<uint32_t>(s.slots.held_by_touch(frame));
     return out;
 }
 

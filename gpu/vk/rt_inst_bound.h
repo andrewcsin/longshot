@@ -7,7 +7,10 @@
 //   cap         more than max_slots remembered slots: down to 95 % of it
 //   bottom levels  over blas_high of the budget: down to blas_low of it (the bytes of each slot's levels, shared ones divided)
 //   video memory   over vram_high of what the driver allows: down to vram_low of it
-//   bindless table or residuals' table  over table_high full (what the hit records keep in use): 5 % of the remembered slots, at least 16, a pass
+//   tables      the bindless table and the residuals' table: what the hit records keep in use. Only what kept records ALONE hold counts (a slot or an entry no draw asked for in the last 8 or 2 frames:
+//               what letting the slots go frees; a table that is "full" of entries a draw or the idle rule can take is not pressure), only while a table refused something since the last pass, only above
+//               table_high of the capacity, down to table_low; and never again for table_pause ticks after a pass whose release did not lower what they hold (TableGuard): they are held by what the
+//               camera draws, and the remembered set would be eaten for nothing
 #pragma once
 
 #include <algorithm>
@@ -21,19 +24,22 @@ struct Limits {
     uint64_t max_age = 9000;        // (ticks: 2.5 minutes at 60 frames, 10 at 15, which the 18-minute walk's frame rate was)
     double blas_high = 0.90, blas_low = 0.80;
     double vram_high = 0.85, vram_low = 0.80;
-    double table_high = 0.75;
+    double table_high = 0.50, table_low = 0.35;
+    uint64_t table_pause = 3000;    // (ticks the table rule is silent after a pass that did not lower what the records hold)
 };
 
 struct Pressure {
     uint32_t remembered = 0;
     uint64_t blas_bytes = 0, blas_budget = 0;
     uint64_t vram_used = 0, vram_allowed = 0;   // (0 allowed: not known)
-    uint32_t bindless_used = 0, bindless_capacity = 0, resid_used = 0, resid_capacity = 0;
+    uint32_t bindless_held = 0, bindless_capacity = 0, resid_held = 0, resid_capacity = 0;   // (held by kept records alone)
+    bool table_starved = false;   // (a table refused something since the last pass: a slot or an entry was wanted and none could be had)
+    bool table_blocked = false;   // (TableGuard: the last pass's release did not help)
 };
 
 enum Reason : uint8_t { kAge, kCap, kBlas, kVram, kTable, kReasons };
 inline const char* name(Reason r) {
-    static const char* const n[kReasons] = {"too old", "over the cap", "bottom levels over the budget", "video memory over what is allowed", "a table full of what the records keep"};
+    static const char* const n[kReasons] = {"too old", "over the cap", "bottom levels over the budget", "video memory over what is allowed", "a table held by what the records keep"};
     return n[r];
 }
 
@@ -47,6 +53,22 @@ struct Pick {
     std::vector<uint32_t> slots;
     uint32_t by[kReasons]{};
     uint64_t freed = 0;
+};
+
+/// The table rule's memory between passes: it fired, and what the records held then; the next pass sees whether the release helped
+struct TableGuard {
+    bool fired = false;
+    uint32_t resid = 0, bindless = 0;
+    uint64_t blocked_until = 0;
+    /// Before a pass: whether the table rule may fire. A rule that fired at the pass before and left what the records hold the same or more is silenced for L.table_pause ticks
+    bool allowed(const Limits& L, uint64_t tick, uint32_t resid_now, uint32_t bindless_now) {
+        if (fired) {
+            fired = false;
+            if (resid_now >= resid && bindless_now >= bindless) blocked_until = tick + L.table_pause;
+        }
+        return tick >= blocked_until;
+    }
+    void fire(uint32_t resid_now, uint32_t bindless_now) { fired = true, resid = resid_now, bindless = bindless_now; }
 };
 
 /// The slots to let go now, oldest first
@@ -64,8 +86,13 @@ inline Pick victims(const Limits& L, const Pressure& p, std::vector<Cand> cands)
         over_bytes = static_cast<int64_t>(p.blas_bytes) - static_cast<int64_t>(L.blas_low * static_cast<double>(p.blas_budget));
     if (p.vram_allowed && static_cast<double>(p.vram_used) > L.vram_high * static_cast<double>(p.vram_allowed))
         over_vram = static_cast<int64_t>(p.vram_used) - static_cast<int64_t>(L.vram_low * static_cast<double>(p.vram_allowed));
-    const auto full = [&](uint32_t used, uint32_t capacity) { return capacity && static_cast<double>(used) > L.table_high * capacity; };
-    if (full(p.bindless_used, p.bindless_capacity) || full(p.resid_used, p.resid_capacity)) table_slots = std::max<int64_t>(16, p.remembered / 20);
+    if (p.table_starved && !p.table_blocked) {
+        const auto over = [&](uint32_t held, uint32_t capacity) {
+            return capacity && static_cast<double>(held) > L.table_high * capacity ? static_cast<int64_t>(held) - static_cast<int64_t>(L.table_low * capacity) : 0;
+        };
+        table_slots = std::max(over(p.bindless_held, p.bindless_capacity), over(p.resid_held, p.resid_capacity));
+        if (table_slots > 0) table_slots = std::clamp<int64_t>(table_slots, 16, std::max<int64_t>(16, p.remembered / 10));
+    }
     for (const Cand& c : cands) {
         Reason why;
         if (c.age > L.max_age) why = kAge;

@@ -503,6 +503,8 @@ struct State {
     uint64_t bound_hold = 0;                      // (the store's tick before which no remembered model takes a slot again: a pass let go for the bottom levels or the video memory)
     uint64_t blas_budget = 0;                     // (the bottom levels' budget in bytes, from scene_present)
     uint64_t bound_warned = 0;                    // (the frame of the last WARNING line)
+    uint64_t tables_refused_seen = 0;             // (what the bindless and the residuals' tables had refused at the last pass)
+    inst::bound::TableGuard table_guard;          // (the table rule's memory: it fired, and whether that helped)
     std::unordered_map<uint64_t, Blas> skins;   // (the skinned draws' own, by geometry and which draw of it in the frame)
     // (a skinned geometry's objects, their keys in `skins`; and the draw each was last drawn by, to place it out of view)
     std::unordered_map<uint64_t, std::vector<uint64_t>> skin_keys;

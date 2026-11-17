@@ -41,8 +41,8 @@ void frame(uint64_t now);
 
 struct Stats {
     uint64_t given = 0, expired = 0, full = 0, refused = 0, resolved = 0, stale = 0;
-    uint32_t used = 0;
+    uint32_t used = 0, held_by_records = 0;   // (held_by_records: in use only by kept records' touches, no texture asked for in 8 frames)
 };
-Stats stats();
+Stats stats(uint64_t frame = 0);
 
 }   // namespace mkwvk::rt::bindless

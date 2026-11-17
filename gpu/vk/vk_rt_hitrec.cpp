@@ -559,9 +559,9 @@ bool keep_row(uint32_t row, uint64_t frame) {
     return true;
 }
 
-uint32_t residuals_used(uint32_t* capacity) {
-    *capacity = recipe::kTableEntries;
-    return recipe::entries_used();
+Residuals residuals_state(uint64_t frame) {
+    const recipe::TableState t = recipe::table_state(frame);
+    return {t.capacity, t.entries, t.held, t.held_by_records, t.refused};
 }
 
 bool row_of(uint32_t row, rt_hitrec::Rec* out) {

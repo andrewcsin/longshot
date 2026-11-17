@@ -65,7 +65,14 @@ uint32_t put_raw(const uint32_t* words, uint64_t frame, uint32_t* gen);
 bool use_raw(uint32_t index, uint32_t gen, uint64_t frame);
 
 /// The entries of the table of residuals in use (a table that is full leaves the draws that come after with today's picture: what the instance store's bound looks at)
-uint32_t entries_used();
+struct TableState {
+    uint32_t capacity = 0;
+    uint32_t entries = 0;           // (given out: a table that has been running a while has them all, reclaimable ones among them: no measure of pressure)
+    uint32_t held = 0;              // (used within 2 frames: not to be given to another residual)
+    uint32_t held_by_records = 0;   // (of them: asked for by no lit draw in those frames, only by a kept record's turn: what letting the kept records go frees)
+    uint64_t refused = 0;           // (residuals made and not taken in, the table having no entry to give, since the start)
+};
+TableState table_state(uint64_t frame);
 
 /// An instance record made, by the recipe's state and reason (and whether the program is unlit); an approximate one's kinds
 void note_record(uint32_t state, uint32_t why, bool unlit);

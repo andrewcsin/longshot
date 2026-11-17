@@ -166,6 +166,8 @@ const inst::bound::Limits& inst_limits() {
         e = getenv("RX_VK_RT_INST_AGE");
         if (e && *e) l.max_age = (uint64_t)std::max(atoll(e), 0ll);
         if (const char* off = getenv("RX_VK_RT_INST_BOUND"); off && *off && atoi(off) == 0) l.max_slots = 0, l.max_age = 0, l.blas_high = l.vram_high = l.table_high = 1e9;
+        e = getenv("RX_VK_RT_PRELOAD_MAX");
+        if (e && *e) l.max_preload = (uint32_t)std::max(atoi(e), 0);
         if (!l.max_slots) l.max_slots = 0x7fffffffu;
         if (!l.max_age) l.max_age = ~0ull >> 1;
         logf("vk: rt inst: the store's bounds: at most %u remembered slots, none left undrawn for %llu ticks, the least recently drawn let go over %.0f %% of the bottom levels' budget, %.0f %% of the video memory the "
@@ -176,6 +178,25 @@ const inst::bound::Limits& inst_limits() {
     return L;
 }
 
+/// keepall=1: every model now remembered (the camera has drawn it for 8 frames) is marked as the preload set (it is not aged, not sent dormant for the distance, has its own cap and is let go first for the memory);
+/// keepall=0: they are put back among the ordinary ones. The capture will mark what it sees the same way, by key. Returns how many are marked
+uint32_t preload_mark(State& S, bool on) {
+    uint32_t n = 0;
+    for (auto& kv : S.remembered) {
+        Remembered& r = kv.second;
+        if (r.frames < 8) continue;
+        r.preload = on;
+        if (on && r.inst == kDormant) r.inst = 0, inst::store().pending.push_back(kv.first);   // (a dormant one wakes: the preload set is not sent away by the distance)
+        n++;
+    }
+    S.preloaded = on ? n : 0;
+    static std::atomic<int> told{0};
+    if (told++ < 40)
+        logf("vk: rt inst: keepall=%d: %u remembered models %s the preload set (its cap %u; %u remembered in all, the ordinary cap %u)", on ? 1 : 0, n, on ? "marked as" : "put back from", inst_limits().max_preload,
+             inst::store().live_of(inst::kRemembered), inst_limits().max_slots);
+    return n;
+}
+
 /// Every 64 presents (scene_present): remembered models let go where an age, the cap, the bottom levels' budget, the video memory or a table the records keep in use says. The slot is released, the model is
 /// taken out of the map of remembered ones (it comes again only when the camera draws it for 8 frames) and its bottom level dropped when nothing holds it or draws it
 void inst_bound_pass(State& S, uint64_t now, uint64_t budget) {
@@ -184,6 +205,12 @@ void inst_bound_pass(State& S, uint64_t now, uint64_t budget) {
     uint64_t used = 0, allowed = 0;
     inst::bound::Pressure p;
     p.remembered = T.live_of(inst::kRemembered);
+    {   // (the preload set's size: the marked entries that hold a slot)
+        uint32_t pre = 0;
+        for (const auto& kv : S.remembered) pre += kv.second.preload && kv.second.inst && kv.second.inst != kDormant;
+        S.preloaded = pre;
+        p.preloaded = pre;
+    }
     p.blas_bytes = S.blas_bytes, p.blas_budget = budget;
     if (vram_usage(&used, &allowed)) p.vram_used = used, p.vram_allowed = allowed;
     const bindless::Stats bs = bindless::stats(now);
@@ -203,16 +230,19 @@ void inst_bound_pass(State& S, uint64_t now, uint64_t budget) {
     cands.reserve(slots.size());
     for (const auto& [slot, drawn] : slots) {
         uint64_t bytes = 0;
-        if (const auto r = S.remembered.find(T.key_of(slot)); r != S.remembered.end())
+        bool pre = false;
+        if (const auto r = S.remembered.find(T.key_of(slot)); r != S.remembered.end()) {
+            pre = r->second.preload;
             if (const auto b = S.blas.find(r->second.n.g); b != S.blas.end() && b->second.as) bytes = b->second.bytes / std::max<uint32_t>(1, T.slots_on(&b->second));
-        cands.push_back({slot, T.tick() - drawn, bytes});
+        }
+        cands.push_back({slot, T.tick() - drawn, bytes, pre});
     }
     const inst::bound::Pick pick = inst::bound::victims(inst_limits(), p, std::move(cands));
     if (pick.by[inst::bound::kTable]) S.table_guard.fire(p.resid_held, p.bindless_held);
     for (const uint32_t slot : pick.slots) {
         Geo g{};
         bool known = false;
-        if (const auto r = S.remembered.find(T.key_of(slot)); r != S.remembered.end()) g = r->second.n.g, known = true, S.remembered.erase(r);
+        if (const auto r = S.remembered.find(T.key_of(slot)); r != S.remembered.end()) g = r->second.n.g, known = true, S.remembered.erase(r);   // (a preloaded one too: it comes again when the camera draws it for 8 frames)
         T.release(slot);
         if (!known) continue;
         const auto b = S.blas.find(g);

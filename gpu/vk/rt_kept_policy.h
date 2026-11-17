@@ -17,8 +17,10 @@ constexpr uint8_t kOpaque = 0x01, kCutout = 0x02, kBlocker = 0x40, kCaster = 0x8
 struct Live {
     bool keptclass = false;   // (keptclass=1)
     int keepall = -1;         // (the last keepall word: 1 mark, 0 unmark, -1 none yet; a word is an action, read when it changes)
-    int keptswap = -1;        // (keptswap=0|1: a remembered copy a level of detail has replaced is let go, rt_kept_swap.h; -1 not said: the environment's, default OFF; keptgone=0 turns it off too)
+    int keptswap = -1;        // (keptswap=0|1|2: 2 also takes a coarser replacer, 1 only one with at least half the copy's triangles; a remembered copy a level of detail has replaced is let go, rt_kept_swap.h; -1 not said: the environment's, default OFF; keptgone=0 turns it off too)
     int keptgone = -1;        // (keptgone=0|1: a remembered copy the game has replaced is let go, rt_kept_gone.h; -1 not said: the environment's, default OFF)
+    int clothscan = -1;       // (clothscan=0|1: only the programs a frame word feeds are the swaying cloth, vk_rt_cloth.h scan_tight; -1 not said: the environment's, default off)
+    int warpfree = -1;        // (warpfree=0|1: after the camera's jump the bottom levels nothing refers to are freed at once, vk_rt_scene_inst.inc; -1 not said: the environment's RX_VK_RT_WARP_FREE, default on)
     int cloth = -1;           // (cloth=0|1: the swaying cloth's capture, vk_rt_cloth.h; -1 not said: the environment's, default on)
 };
 
@@ -36,11 +38,17 @@ inline bool apply_text(const std::string& text, Live& l, int* keepall_now = null
             const bool on = std::atoi(w.c_str() + 10) != 0;
             if (on != l.keptclass) l.keptclass = on, changed = true;
         } else if (w.rfind("keptswap=", 0) == 0) {
-            const int v = std::atoi(w.c_str() + 9) != 0 ? 1 : 0;
+            const int n = std::atoi(w.c_str() + 9), v = n <= 0 ? 0 : n == 1 ? 1 : 2;   // (1: a copy is replaced by what is not coarser than half of it; 2: by any level of detail, the probe's rule)
             if (v != l.keptswap) l.keptswap = v, changed = true;
         } else if (w.rfind("keptgone=", 0) == 0) {
             const int v = std::atoi(w.c_str() + 9) != 0 ? 1 : 0;
             if (v != l.keptgone) l.keptgone = v, changed = true;
+        } else if (w.rfind("clothscan=", 0) == 0) {
+            const int v = std::atoi(w.c_str() + 10) != 0 ? 1 : 0;
+            if (v != l.clothscan) l.clothscan = v, changed = true;
+        } else if (w.rfind("warpfree=", 0) == 0) {
+            const int v = std::atoi(w.c_str() + 9) != 0 ? 1 : 0;
+            if (v != l.warpfree) l.warpfree = v, changed = true;
         } else if (w.rfind("cloth=", 0) == 0) {
             const int v = std::atoi(w.c_str() + 6) != 0 ? 1 : 0;
             if (v != l.cloth) l.cloth = v, changed = true;

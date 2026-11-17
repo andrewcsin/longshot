@@ -107,7 +107,9 @@ void set_status(bool path_mode) { g_status.store(path_mode, std::memory_order_re
 
 int keptswap_word() { return st().live.keptswap; }
 int keptgone_word() { return st().live.keptgone; }
-int cloth_word() { return st().live.cloth; }   // (read without the lock: an int written by poll once a frame)
+int cloth_word() { return st().live.cloth; }
+int clothscan_word() { return st().live.clothscan; }
+int warpfree_word() { return st().live.warpfree; }   // (read without the lock: an int written by poll once a frame)
 bool keptclass() { return st().live.keptclass; }   // (read without the lock: a bool written by poll once a frame)
 
 bool poll(uint64_t presents) {

@@ -17,9 +17,13 @@ namespace mkwvk::rt::cloth {
 struct Scan {
     bool ok = false;               // (a SPIR-V module, and its position output found)
     bool sine_to_position = false;   // (a sine or cosine in the position's dataflow whose argument is fed by a uniform word)
+    bool frame_word = false;         // (one of those words is from the frame's block: its index is kFrameWordFrom or more: the wind and time words, not an object's matrix)
     uint32_t sine_terms = 0;         // (how many sines and cosines are in the position's dataflow, fed or not)
     std::vector<std::pair<uint32_t, uint32_t>> words;   // (the uniform words that feed those sines: binding, word index; at most 8)
 };
+
+/// The uniform words of the frame's wind and time block start here (the game's constant buffer 6, words 141 to 170 and Link's hair at 214 and 215: the dumped programs of docs/ray-tracing.md, "The cloth probe"). The other words that feed a sine are an object's own (its matrix, a packed rotation): 6,063 of the 10,443 programs of the Market's cache that a sine of any uniform flags
+constexpr uint32_t kFrameWordFrom = 140;
 
 namespace spv {
 constexpr uint32_t kMagic = 0x07230203u;
@@ -130,6 +134,7 @@ inline Scan scan_vertex(const uint32_t* w, size_t n) {
         for (const uint32_t id : closure({s}))
             if (const auto u = uniform_word.find(id); u != uniform_word.end()) {
                 out.sine_to_position = true;
+                if (u->second.second != ~0u && u->second.second >= kFrameWordFrom) out.frame_word = true;
                 if (out.words.size() < 8 && std::find(out.words.begin(), out.words.end(), u->second) == out.words.end()) out.words.push_back(u->second);
             }
     }

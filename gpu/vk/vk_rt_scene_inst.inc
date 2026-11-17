@@ -204,6 +204,49 @@ uint32_t preload_mark(State& S, bool on) {
 /// refers to a bottom level that no store slot pins and that no remembered copy, no static shadow map caster, no carried draw, no late draw and no note of this frame names by its geometry; a bottom level any of those names is a caster in use (its shadow
 /// is somebody's) and stays whatever the memory: counted as spared. The bottom levels are about 3 % of the memory in use (the Market: 300 to 400 MB of 12 GB), so this cannot bring the memory under a bound by itself; it takes the orphans a street left behind
 /// out of the 300 frames RX_VK_RT_KEEP gives them. No build is ever held back: a caster the rays need this frame is built
+/// (ours, not #727's) The bottom levels nothing refers to: not a remembered copy's, a static shadow caster's, a carried, late or noted draw's geometry, not pinned by an instance, not used for 2 frames, not built or queued this frame. A caster the rays need is never in it
+void blas_orphans(State& S, uint64_t now, std::vector<std::pair<uint64_t, Geo>>& orphans, uint64_t& spared, uint64_t& spared_bytes) {
+    std::unordered_set<Geo, GeoHash> referred;
+    for (const auto& kv : S.remembered) referred.insert(kv.second.n.g);
+    for (const Note& x : S.statics) referred.insert(x.g);
+    for (const Note& x : S.carried) referred.insert(x.g);
+    for (const Note& x : S.late) referred.insert(x.g);
+    for (const Note& x : S.notes) referred.insert(x.g);
+    for (const auto& kv : S.blas) {
+        if (!kv.second.as || now - kv.second.used <= 2 || inst::store().pinned(&kv.second)) continue;
+        if (referred.count(kv.first) || kv.second.built == now || kv.second.queued == now) spared++, spared_bytes += kv.second.bytes;
+        else orphans.push_back({kv.second.used, kv.first});
+    }
+    std::sort(orphans.begin(), orphans.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+}
+
+/// (ours, not #727's) warpfree=0|1, RX_VK_RT_WARP_FREE (default on): 3 frames after the camera jumped (a warp from a dungeon: the old area's remembered models are let go, and their bottom levels are nothing's now) every bottom level nothing refers to is freed, whatever the video
+/// memory says: the new area's are being built at that moment, and the watchdog closes the game at 90 %. Counted in the memory line
+void warp_free_pass(State& S, uint64_t now) {
+    static const bool env = env_int("RX_VK_RT_WARP_FREE", 1) != 0;
+    const int word = casters::warpfree_word();
+    if (!S.warp_pending || now < S.warp_frame + 3) return;
+    S.warp_pending = false;
+    if (!(word >= 0 ? word != 0 : env)) return;
+    std::vector<std::pair<uint64_t, Geo>> orphans;
+    uint64_t spared = 0, spared_bytes = 0;
+    blas_orphans(S, now, orphans, spared, spared_bytes);
+    uint64_t freed = 0, n = 0;
+    for (const auto& [u, geo] : orphans) {
+        const auto it = S.blas.find(geo);
+        if (it == S.blas.end()) continue;
+        freed += it->second.bytes, n++;
+        drop_blas(S, it->second);
+        S.blas.erase(it);
+        S.st_evicted++;
+    }
+    S.st_warp_freed += n, S.st_warp_bytes += freed;
+    uint64_t used = 0, allowed = 0;
+    const bool have = vram_usage(&used, &allowed) && allowed;
+    logf("vk: rt scene: the camera jumped: %llu bottom levels nothing refers to freed (%llu MB), %llu in use by a caster, a remembered copy or a note spared (%llu MB); the video memory is %.1f %% now (warpfree=0 leaves them to the over-%d %% rule)", (unsigned long long)n, (unsigned long long)(freed >> 20),
+         (unsigned long long)spared, (unsigned long long)(spared_bytes >> 20), have ? 100.0 * static_cast<double>(used) / static_cast<double>(allowed) : 0.0, 88);
+}
+
 void vram_idle_pass(State& S, uint64_t now) {
     uint64_t used = 0, allowed = 0;
     if (!vram_usage(&used, &allowed) || !allowed) return void(S.vram_hot = false);
@@ -212,21 +255,10 @@ void vram_idle_pass(State& S, uint64_t now) {
     S.vram_hot = static_cast<double>(used) > at * static_cast<double>(allowed);
     if (!S.vram_hot) return;
     const int64_t need = static_cast<int64_t>(used) - static_cast<int64_t>(low * static_cast<double>(allowed));
-    std::unordered_set<Geo, GeoHash> referred;
-    for (const auto& kv : S.remembered) referred.insert(kv.second.n.g);
-    for (const Note& x : S.statics) referred.insert(x.g);
-    for (const Note& x : S.carried) referred.insert(x.g);
-    for (const Note& x : S.late) referred.insert(x.g);
-    for (const Note& x : S.notes) referred.insert(x.g);
     std::vector<std::pair<uint64_t, Geo>> orphans;
     uint64_t spared = 0, spared_bytes = 0;
-    for (const auto& kv : S.blas) {
-        if (!kv.second.as || now - kv.second.used <= 2 || inst::store().pinned(&kv.second)) continue;
-        if (referred.count(kv.first) || kv.second.built == now || kv.second.queued == now) spared++, spared_bytes += kv.second.bytes;
-        else orphans.push_back({kv.second.used, kv.first});
-    }
+    blas_orphans(S, now, orphans, spared, spared_bytes);
     S.st_idle_spared += spared, S.st_idle_spared_bytes += spared_bytes;
-    std::sort(orphans.begin(), orphans.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     int64_t freed = 0;
     for (const auto& [u, geo] : orphans) {
         if (freed >= need) break;
@@ -267,10 +299,10 @@ void memory_report(State& S) {
         parts += one;
     }
     logf("vk: rt memory: ours %llu MB counted at our allocation sites, of the driver's %llu of %llu MB in use (%.1f %%): the bottom levels %llu MB (inside the scene's number when the scene made them); %s; idle bottom levels freed over the bound since the last line: %llu (%llu MB), "
-         "%llu idle ones spared as in use (%llu MB); the video memory is %s %.0f %% now",
+         "%llu idle ones spared as in use (%llu MB); the video memory is %s %.0f %% now; freed after a camera jump %llu bottom levels (%llu MB, warpfree=0|1)",
          (unsigned long long)(all >> 20), (unsigned long long)(have ? used >> 20 : 0), (unsigned long long)(have ? allowed >> 20 : 0), have ? 100.0 * (double)used / (double)allowed : 0.0, (unsigned long long)(S.blas_bytes >> 20),
          parts.empty() ? "nothing counted" : parts.c_str(), (unsigned long long)S.st_idle_freed_seen, (unsigned long long)(S.st_idle_bytes_seen >> 20), (unsigned long long)S.st_idle_spared, (unsigned long long)(S.st_idle_spared_bytes >> 20),
-         S.vram_hot ? "over" : "under", 88.0);
+         S.vram_hot ? "over" : "under", 88.0, (unsigned long long)S.st_warp_freed, (unsigned long long)(S.st_warp_bytes >> 20));
     S.st_idle_spared = S.st_idle_spared_bytes = 0;
 }
 
@@ -360,6 +392,11 @@ void inst_bound_report(State& S, uint64_t now) {
          "%llu for the video memory, %llu for a table", T.live(), T.live_of(inst::kStatic), T.live_of(inst::kRemembered), (unsigned long long)T.oldest_age(inst::kRemembered), S.blas.size(), built,
          (unsigned long long)(S.blas_bytes >> 20), (unsigned long long)(S.blas_budget >> 20), T.pins(), held_by_nothing, (unsigned long long)(used >> 20), (unsigned long long)(allowed >> 20),
          (unsigned long long)S.st_bound[0], (unsigned long long)S.st_bound[1], (unsigned long long)S.st_bound[2], (unsigned long long)S.st_bound[3], (unsigned long long)S.st_bound[4]);
+    for (int i = 0; i < inst::bound::kReasons; i++) S.tot_bound[i] += S.st_bound[i];
+    logf("vk: rt scene: shadow casters (remembered copies) taken away since the start, by rule and its switch: too old %llu (RX_VK_RT_KEEP_AGE), over the cap %llu (the store's cap), for the bottom levels' budget %llu, for the video memory %llu (RX_VK_RT_VRAM_HIGH, 93 %%), for a table %llu; "
+         "replaced by a level of detail %llu (keptswap, off unless 1 or 2); the game's replacement %llu (keptgone, off unless 1); the swaying cloth's copies %llu (cloth=0 keeps them: the draw is captured each frame instead); "
+         "bottom levels nothing refers to freed, not casters: %llu idle, %llu after a camera jump (warpfree)", (unsigned long long)S.tot_bound[0], (unsigned long long)S.tot_bound[1], (unsigned long long)S.tot_bound[2], (unsigned long long)S.tot_bound[3],
+         (unsigned long long)S.tot_bound[4], (unsigned long long)S.tot_swap, (unsigned long long)S.tot_gone, (unsigned long long)S.tot_cloth_copies, (unsigned long long)S.st_idle_freed_seen, (unsigned long long)S.st_warp_freed);
     std::memset(S.st_bound, 0, sizeof S.st_bound);
     const bool blas_hot = S.blas_budget && (double)S.blas_bytes > 0.9 * (double)S.blas_budget, vram_hot = vram && (double)used > 0.9 * (double)allowed;
     if ((blas_hot || vram_hot) && now - S.bound_warned >= 600) {
@@ -368,7 +405,7 @@ void inst_bound_report(State& S, uint64_t now) {
             logf("vk: rt scene: WARNING: the bottom levels use %llu MB, over 90 %% of their budget (%llu MB): the store lets the least recently drawn kept models go", (unsigned long long)(S.blas_bytes >> 20),
                  (unsigned long long)(S.blas_budget >> 20));
         if (vram_hot)
-            logf("vk: rt scene: WARNING: video memory is %llu of %llu MB allowed, over 90 %%: past it the machine may stop responding; the store lets kept models go at 85 %%", (unsigned long long)(used >> 20),
+            logf("vk: rt scene: WARNING: video memory is %llu of %llu MB allowed, over 90 %%: past it the machine may stop responding; the store lets kept models go at 93 %% (RX_VK_RT_VRAM_HIGH)", (unsigned long long)(used >> 20),
                  (unsigned long long)(allowed >> 20));
     }
 }

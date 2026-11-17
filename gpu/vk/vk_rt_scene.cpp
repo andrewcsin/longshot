@@ -525,7 +525,11 @@ struct State {
     bool vram_hot = false;    // (ours, not #727's: the video memory is over the bound: idle bottom levels are freed and no kept caster builds a new one, vram_idle_pass)
     uint64_t st_idle_freed = 0, st_idle_bytes = 0, st_idle_freed_seen = 0, st_idle_bytes_seen = 0, st_idle_spared = 0, st_idle_spared_bytes = 0;
     kept_swap::CoDrawn codrawn;   // (ours, not #727's: the pairs of geometries the camera drew in one frame where their spheres overlap: parts of one thing, never levels of detail of it)
-    uint64_t st_swap = 0, st_swap_pairs = 0;
+    uint64_t st_swap = 0, st_swap_pairs = 0, st_swap_coarser = 0;
+    uint64_t tot_swap = 0, tot_gone = 0, tot_cloth_copies = 0, tot_bound[inst::bound::kReasons]{};   // (ours, not #727's: remembered copies let go since the start, by rule: the line casters_taken_report prints)
+    uint64_t warp_frame = 0, st_warp_freed = 0, st_warp_bytes = 0;   // (ours, not #727's: the frame the camera last jumped, and what warp_free_pass freed)
+    bool warp_pending = false;
+    std::unordered_map<uint64_t, uint32_t> swap_coarser_by_program;   // (ours: the copies kept for a coarser replacer, by program)
     std::unordered_map<uint64_t, uint32_t> swap_by_program;
     uint64_t st_gone = 0, st_gone_proof = 0, st_gone_spared = 0;   // (ours, not #727's: remembered copies let go as replaced by the game since the last line, and by program)
     std::unordered_map<uint64_t, uint32_t> gone_by_program;
@@ -3069,7 +3073,7 @@ bool xfb_cloth_note(State& S, const NvnState& s, const Program& p, const DrawArg
     x.cloth = true, x.cloth_cascade = cascade, x.note = n;
     xfb_pending = x;
     xfb_wanted = true;
-    cloth::fix_taken(static_cast<uint32_t>(d.count) / 3, cascade, n.mask == kCutout);
+    cloth::fix_taken(static_cast<uint32_t>(d.count) / 3, cascade, n.mask == kCutout, p.key, p.variant);
     return true;
 }
 
@@ -3810,6 +3814,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (casters::keptgone_word() == 0) return false;
         return env;
     }();
+    // (ours, not #727's: keptswap=1, the default when the rule is on: a copy is not let go for a coarser level of detail, one with under RX_VK_RT_KEPT_SWAP_MIN_PCT (50) per cent of its triangles: the far tree's 46-triangle card would be the only shadow
+    // of the 860-triangle one's place. keptswap=2 takes any replacer, as the probe's 160 lines did)
+    const bool swap_any = casters::keptswap_word() == 2;
+    static const int swap_min_pct = std::clamp(env_int("RX_VK_RT_KEPT_SWAP_MIN_PCT", 50), 0, 100);
     // (ours, not #727's: RX_VK_RT_KEPT_SWAP_PROBE=1, default off: the rule is evaluated and, for each copy it WOULD let go, the copy and what stands where it stood are logged; nothing is let go unless the rule is on)
     const bool swap_probe = [] { static const bool p = getenv("RX_VK_RT_KEPT_SWAP_PROBE") && atoi(getenv("RX_VK_RT_KEPT_SWAP_PROBE")) != 0; return p; }();
     const bool swap_eval = swap_on || swap_probe;
@@ -4548,6 +4556,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         for (int i = 0; i < 3; i++) jump += (S.cam.eye[i] - S.remembered_eye[i]) * (S.cam.eye[i] - S.remembered_eye[i]);
         std::memcpy(S.remembered_eye, S.cam.eye, sizeof S.remembered_eye);
         if (emitters::wanted()) emitters::camera(S.cam.eye, frame);   // (another area lets our lights go)
+        if (!(jump <= 30.0f * 30.0f)) S.warp_frame = frame, S.warp_pending = true;   // (ours, not #727's: warp_free_pass)
         if (!(jump <= 30.0f * 30.0f) && !S.preloaded) S.remembered.clear(), S.skin_notes.clear(), inst::release_logged(inst::kRemembered, "the camera jumped more than 30 m"), T.pending.clear(), T.dormant.clear();   // (the last: ours, not #727's)
         else if (!(jump <= 30.0f * 30.0f)) {   // (ours, not #727's: the preload set stands: what the camera saw is let go, what was marked as the area's is not)
             for (auto r = S.remembered.begin(); r != S.remembered.end();) {
@@ -4563,7 +4572,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 if (!kv.second.inst || kv.second.inst == kDormant) T.pending.push_back(kv.first);
             logf("vk: rt inst: the camera jumped more than 30 m: the remembered models are let go but the preload set's %u", S.preloaded);
         }
-        // (ours, not #727's: keptgone=0|1, RX_VK_RT_KEPT_GONE (default on), RX_VK_RT_KEPT_GONE_FRAMES (20): rt_kept_gone.h)
+        // (ours, not #727's: keptgone=0|1, RX_VK_RT_KEPT_GONE (default OFF since 2026-11-17, a word or the variable turns it on), RX_VK_RT_KEPT_GONE_FRAMES (20): rt_kept_gone.h. A copy the game no longer draws while its place is in view is let go: the game culls what is hidden, so in view and not drawn is no proof, and the rule stays off until a run proves it)
         static const bool gone_env = env_int("RX_VK_RT_KEPT_GONE", 0) != 0;   // (off since 2026-11-17: in view and not drawn is not "gone": the game culls what is hidden)
         static const uint32_t gone_frames = static_cast<uint32_t>(std::clamp(env_int("RX_VK_RT_KEPT_GONE_FRAMES", 20), 4, 600));
         const int gone_word = casters::keptgone_word();
@@ -4612,6 +4621,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         while (it != S.remembered.end()) {
             Remembered& r = it->second;
             if (!S.cloth_keys.empty() && S.cloth_keys.count(r.n.program)) {   // (ours, not #727's: the swaying cloth is taken each frame now: its kept copy goes)
+                S.tot_cloth_copies++;
                 if (persist && r.inst && r.inst != kDormant) T.release(r.inst - 1);
                 rem_erase();
                 continue;
@@ -4637,6 +4647,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                                 }
                             }
                         }
+                if (replaced && swap_on && !swap_any && swap_min_pct > 0 && static_cast<int64_t>(by_tris) * 100 < static_cast<int64_t>(r.n.g.count / 3) * swap_min_pct) {   // (a coarser level of detail does not stand for the copy's shadow)
+                    S.st_swap_coarser++, S.swap_coarser_by_program[r.n.program]++;
+                    replaced = false;
+                }
                 if (replaced && !swap_on) {   // (the probe: say it, let nothing go)
                     static std::atomic<int> told{0};
                     if (told++ < 160)
@@ -4646,7 +4660,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                              r.seen_d, (unsigned long long)by.key, (unsigned long long)by_program, by_tris, by.c[0], by.c[1], by.c[2], by.r, (unsigned long long)by.streak, (unsigned long long)by.seen, kept_swap::distance(ea, by),
                              S.codrawn.size(), S.codrawn.full() ? " (FULL)" : "");
                 } else if (replaced) {
-                    S.st_swap++, S.swap_by_program[r.n.program]++;
+                    S.st_swap++, S.tot_swap++, S.swap_by_program[r.n.program]++;
                     if (persist && r.inst && r.inst != kDormant) T.release(r.inst - 1);
                     rem_erase();
                     continue;
@@ -4660,7 +4674,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 if (kept_gone::superseded(kgv, kc) && !proof && S.static_keys.count(it->first)) {   // (no cascade proof, and the static shadow map holds a caster at this place: its shadow is its own, left alone)
                     S.st_gone_spared++;
                 } else if (kept_gone::superseded(kgv, kc)) {
-                    S.st_gone++, S.st_gone_proof += proof, S.gone_by_program[r.n.program]++;
+                    S.st_gone++, S.tot_gone++, S.st_gone_proof += proof, S.gone_by_program[r.n.program]++;
                     if (persist && r.inst && r.inst != kDormant) T.release(r.inst - 1);
                     rem_erase();
                     continue;
@@ -5717,6 +5731,7 @@ void scene_present() {
             ++it;
         }
         S.blas_budget = budget;
+        warp_free_pass(S, now);   // (ours, not #727's: 3 frames after a camera jump)
         vram_idle_pass(S, now);   // (ours, not #727's: over the video memory's bound the idle bottom levels go at once, with the store or without it)
         inst_bound_pass(S, now, budget);   // (ours, not #727's: the store's kept models let go, the least recently drawn first, where the bounds say)
         if (S.blas_bytes > budget) {
@@ -5806,7 +5821,7 @@ void scene_present() {
         casters::report_kept(S.presents, inst::stable(), [](uint32_t row) { return inst::store().kind(row) != inst::kFree; }, S.preloaded, inst_limits().max_preload);   // (ours, not #727's: real and drawn now, real and kept, shadow-only)
     cloth::end_frame(S.presents);   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, every 600 presents)
     if (S.presents % 600 == 0) memory_report(S);   // (ours, not #727's: what our parts hold of the video memory, counted at our allocation sites)
-    if (S.presents % 600 == 0 && (S.st_swap || S.st_swap_pairs)) {   // (ours, not #727's: the remembered copies a level of detail replaced, by program, the top few)
+    if (S.presents % 600 == 0 && (S.st_swap || S.st_swap_pairs || S.st_swap_coarser)) {   // (ours, not #727's: the remembered copies a level of detail replaced, by program, the top few)
         std::vector<std::pair<uint32_t, uint64_t>> top;
         for (const auto& kv : S.swap_by_program) top.push_back({kv.second, kv.first});
         std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -5816,9 +5831,20 @@ void scene_present() {
             std::snprintf(one, sizeof one, "%s%016llx x%u", list.empty() ? "" : ", ", (unsigned long long)top[i].second, top[i].first);
             list += one;
         }
+        std::string coarser;
+        {
+            std::vector<std::pair<uint32_t, uint64_t>> ctop;
+            for (const auto& kv : S.swap_coarser_by_program) ctop.push_back({kv.second, kv.first});
+            std::sort(ctop.begin(), ctop.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            for (size_t i = 0; i < ctop.size() && i < 4; i++) {
+                char one[48];
+                std::snprintf(one, sizeof one, "%s%016llx x%u", coarser.empty() ? "" : ", ", (unsigned long long)ctop[i].second, ctop[i].first);
+                coarser += one;
+            }
+        }
         logf("vk: rt scene: %llu remembered copies let go as replaced by a level of detail since the last line (something stands where they stood, began to be drawn as they stopped, and was never drawn with them); %llu pairs of "
-             "geometries drawn together learnt (parts of one thing; %zu known); keptswap=0 keeps them all; by program: %s", (unsigned long long)S.st_swap, (unsigned long long)S.st_swap_pairs, S.codrawn.size(), list.c_str());
-        S.st_swap = S.st_swap_pairs = 0, S.swap_by_program.clear();
+             "geometries drawn together learnt (parts of one thing; %zu known); keptswap=0 keeps them all, keptswap=2 takes a coarser replacer too (%llu copies were kept since the last line for a replacer under %d %% of their triangles, by program: %s); by program: %s", (unsigned long long)S.st_swap, (unsigned long long)S.st_swap_pairs, S.codrawn.size(), (unsigned long long)S.st_swap_coarser, std::clamp(env_int("RX_VK_RT_KEPT_SWAP_MIN_PCT", 50), 0, 100), coarser.c_str(), list.c_str());
+        S.st_swap = S.st_swap_pairs = S.st_swap_coarser = 0, S.swap_by_program.clear(), S.swap_coarser_by_program.clear();
     }
     if (S.presents % 600 == 0 && (S.st_gone || S.st_gone_spared)) {   // (ours, not #727's: the remembered copies the game has replaced, let go: by program, the top few)
         std::vector<std::pair<uint32_t, uint64_t>> top;

@@ -66,6 +66,10 @@ def main():
     xp = draw[draw.index("static VkPipeline rt_xfb_pipeline("):draw.index("static void rt_xfb_capture(")]
     need("build_graphics(p, s, at, topo);" in xp and xp.index("build_graphics") > xp.index("return it->second;") and "thread_local VkShaderModule rt_xfb_vertex" in draw and "~Set() { rt_xfb_vertex = VK_NULL_HANDLE; }" in xp, "no lock is held across the capture pipeline's build, and the override is thread-local, set and cleared by a guard")
     need('getenv("RX_VK_RT_CLOTH_PREPARE")' in cloth and "RX_VK_RT_CLOTH_PREPARE_MAX" in draw and "was not made: left to play" in draw, "a switch for the preparation's part, a cap, and a pipeline not made is counted with its key")
+    need("frame_word" in (ROOT / "gpu" / "vk" / "rt_cloth_scan.h").read_text(encoding="utf-8") and "kFrameWordFrom = 140" in (ROOT / "gpu" / "vk" / "rt_cloth_scan.h").read_text(encoding="utf-8"), "the scan says which programs a frame word feeds")
+    need("scan_tight() && !it->second.frame_word" in cloth and "clothscan_word()" in cloth and 'RX_VK_RT_CLOTH_SCAN' in cloth, "clothscan=1 takes the frame class alone, default the loose scan")
+    need("S.cache_done.load() ? make_stages(S, \"preparation\", &wanted) : 0" in cloth, "the preparation waits for the translate hook's scan and makes the stages from it (0 stages made once)")
+    need("RX_VK_RT_CLOTH_PREPARE_OBJECTS" in draw and "prepare_class(p.key, p.variant)" in draw, "the preparation caps the object-fed class")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("The swaying cloth" in docs and "RX_VK_RT_CLOTH_TRIS" in docs and "cloth=0|1" in docs and "default **on**" in docs, "docs/ray-tracing.md says the capture, the cap, the word and that it is off")
     print("ok: test_rt_cloth_fix")

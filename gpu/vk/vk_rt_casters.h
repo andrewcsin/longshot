@@ -23,6 +23,10 @@ bool poll(uint64_t presents);
 bool keptclass();
 /// The live word cloth=0|1 (the same file): -1 when it was not said
 int cloth_word();
+/// The live word clothscan=0|1 (the same file): -1 when it was not said
+int clothscan_word();
+/// The live word warpfree=0|1 (the same file): -1 when it was not said
+int warpfree_word();
 /// The live word keptgone=0|1: -1 when it was not said
 int keptgone_word();
 /// The live word keptswap=0|1: -1 when it was not said

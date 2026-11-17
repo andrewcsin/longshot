@@ -210,8 +210,8 @@ def main():
     need(sum(1 for line in lines if "include \"vk_rt_hitrec.h\"" in line) == 1, "the scene includes the record's header once")
     # the other users of the table and the records are hrec's own: bindless is touched from vk_rt_hitrec.cpp and vk_rt_alphax.cpp only, and each of its entry points is behind a hook that is behind the switch
     users = [p.name for p in VK.glob("*.cpp") if "bindless::" in p.read_text(encoding="utf-8") and p.name not in ("vk_rt_bindless.cpp",)]
-    need(users == ["vk_rt_alphax.cpp", "vk_rt_gi_hit.cpp", "vk_rt_hitrec.cpp", "vk_rt_path.cpp", "vk_rt_refl_buf.cpp"],
-         "the bindless table is used by %r (hrec's, the exact alpha test's: vk_rt_alphax.cpp, which runs only with RX_VK_RT_ALPHA=1, the path-traced mode's bounce: vk_rt_path.cpp (RX_VK_RT bit 64 with RX_VK_RT_HIT=1), the reflection buffer's trace pass: vk_rt_refl_buf.cpp, and the bounce light's hit pass: vk_rt_gi_hit.cpp, behind RX_VK_RT_GI_HIT)" % users)
+    need(users == ["vk_rt_alphax.cpp", "vk_rt_gi_hit.cpp", "vk_rt_hitrec.cpp", "vk_rt_path.cpp", "vk_rt_refl_buf.cpp", "vk_texture.cpp"],
+         "the bindless table is used by %r (vk_texture.cpp only says a texture moved or went, rt::bindless::texture_gone; hrec's, the exact alpha test's: vk_rt_alphax.cpp, which runs only with RX_VK_RT_ALPHA=1, the path-traced mode's bounce: vk_rt_path.cpp (RX_VK_RT bit 64 with RX_VK_RT_HIT=1), the reflection buffer's trace pass: vk_rt_refl_buf.cpp, and the bounce light's hit pass: vk_rt_gi_hit.cpp, behind RX_VK_RT_GI_HIT)" % users)
     # the table's makes happen only from hrec's functions, which the scene calls only behind wanted(): begin, place, flush, debug
     need(hrec.count("bindless::ready()") >= 4, "hrec's use of the table")
     includes = re.findall(r'#include "([^"]+)"', hrec)

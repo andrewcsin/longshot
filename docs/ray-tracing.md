@@ -1751,6 +1751,15 @@ them with `check`), `hrec::keep_row`:
   address. `vk: rt hit: <n> records withdrawn in the last 600 frames ...` says how many, and a device fault now adds `vk:   address: <addr> is in <where>`: a buffer given back (which kind, its range, its pool,
   how many submissions ago), a live import or mirror, a bottom level's or the scene's other buffers, or no buffer known. The scene's other uses of the game's addresses are resolved in the recording that uses them
   (builds, the skinning pass, the cut-outs' bake, the temporal pass) and are protected by the replay's deferral as the game's own draws are;
+- **a texture that moved or went** (the same rule for images). The bindless table's descriptors name the views of the game's textures for as long as a slot is kept, and a kept record names the slot. The renderer
+  moves textures (the VRAM compaction, from `vk: VRAM compaction <n> begins`: a new image at the new place, the old view and image let go once the GPU is past the copy, then the allocator frees the block) and
+  destroys them (`vk: <n> textures retired`); the table was told only through `texture_destroy_generation`, which marked the slot stale, so a touch was refused, but its descriptor still named the old view and a ray
+  of a frame after the move sampled an image whose memory was gone: a GPU page fault in none of the buffers (the Market, 2026-11-17, the first compaction of a run, four lines after it began). The texture side now
+  says it (`rt::bindless::texture_gone`, from `destroy_later` and from the compaction's move, before the old view is queued); the table writes the dummy into every live slot that names the texture, at its next
+  call (`prepare` and `touch`, `slot_for` and `frame`, which every recording of the scene passes through before a ray is traced), and marks it stale. A record that names such a slot reads the dummy until its turn
+  makes it again (`vk: rt bindless: <n> slots pointed at the dummy`). The scene's other uses of a texture's view (the cut-outs' bakes, the emitters' colour, the census, the holes, the guides) take the view in the
+  recording that uses it, after the texture's last move, and keep none between frames; the render targets they read are never moved (the compaction takes only textures that are not render targets). An image has no
+  device address, so a fault in none of the buffers adds `vk:   textures: ...`: whether a compaction moved textures lately and when its old images went, and how many textures were destroyed and when.
 - **the lit draw's values the record was made from** (the program, the coordinate's matrix, the streams) are one set for a geometry, the last textured lit draw of it, whichever instance drew it: that was the old
   path's rule and is kept (a model placed twice with other tilings has the last drawn's matrix in both records). A kept record keeps the set alive (its age, 600 frames, is run only against geometry with no record
   kept), and a set let go tells the store, so the records of it are made again without it, as the old rules make them;

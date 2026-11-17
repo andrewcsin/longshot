@@ -143,6 +143,11 @@ int texture_segment_end(int index);
 uint32_t texture_epoch();
 /// Changes whenever a texture is destroyed (pointers to textures kept elsewhere go stale)
 uint64_t texture_destroy_generation();
+/// (longshot) Said to the ray tracing's bindless table (vk_rt_bindless.cpp) when a texture's image goes or moves (destroy_later, the VRAM compaction): the slots that name
+/// the texture are pointed at the dummy before the old view and image are let go, and are stale. Safe from any thread; takes no lock the texture code holds
+namespace rt::bindless { void texture_gone(uint32_t id); }
+/// (longshot) What the texture side did lately that a device fault's address may be in (an image that moved or went), for the fault report: "" for nothing
+std::string texture_fault_hint();
 // (longshot, RX_VK_FRAME_TRACE: time no other column has; totals in ns, the trace takes their differences)
 int64_t texture_readback_wait_ns();   // (a read-back's submit and wait for the GPU: the write-backs before an eviction)
 int64_t texture_frame_ns();           // (texture_frame as a whole: each present's eviction, compaction and sweeps)

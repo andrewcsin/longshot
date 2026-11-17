@@ -85,6 +85,15 @@ inline bool names_gone(const rt_hitrec::Rec& r, const std::vector<Range>& ranges
     return false;
 }
 
+/// Whether a record names an address of the game's memory at all (the self-check's count of the rows the guard has something to test)
+inline bool names_address(const rt_hitrec::Rec& r) {
+    if (rt_hitrec::kind_of(r) != rt_hitrec::kKindCard && (join(r.index) || join(r.vertex))) return true;
+    if (join(r.vcol)) return true;
+    for (const auto& s : r.s_addr)
+        if (join(s)) return true;
+    return false;
+}
+
 /// The record written in its place: in no buffer. The programs' key stays (it tells which pixels of a picture the instance's are)
 inline rt_hitrec::Rec withdrawn(const rt_hitrec::Rec& r) {
     rt_hitrec::Rec n = rt_hitrec::no_texture(rt_hitrec::kWhyAddress, rt_hitrec::class_of(r));

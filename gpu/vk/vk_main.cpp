@@ -745,6 +745,74 @@ bool create_device() {
     dev.sparse_images = (families[dev.queue_family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) && f.features.sparseBinding &&
                         f.features.sparseResidencyImage2D && !(getenv("RX_VK_SPARSE") && !atoi(getenv("RX_VK_SPARSE")));
     dev.sparse_buffers = (families[dev.queue_family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) && f.features.sparseBinding;
+    {   // (longshot) what this PC is, learnt once, and the defaults it gets by it: device_policy.h. Most sites still ask the
+        // device their own way and decide for themselves; the log's "vk: policy:" lines show what the rules give this PC
+        dev.driver = fadd_driver;   // (asked above; kept, as the facts point at its driverInfo)
+        dev.driver.pNext = nullptr;
+        DeviceFacts& pf = dev.facts;
+        pf.vendor_id = dev.props.vendorID, pf.device_id = dev.props.deviceID, pf.driver_version = dev.props.driverVersion;
+        pf.driver_id = dev.driver.driverID;
+        pf.device_type = dev.props.deviceType;
+        pf.driver_info = dev.driver.driverInfo;
+        pf.device_name = dev.props.deviceName;
+        const char* const deck = getenv("SteamDeck");
+        pf.steam_deck_env = deck && atoi(deck) == 1;
+        pf.vram_heap = device_vram_bytes();
+        uint32_t vram_heap_index = UINT32_MAX;
+        for (uint32_t h = 0; h < dev.memory.memoryHeapCount; h++)
+            if ((dev.memory.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+                (vram_heap_index == UINT32_MAX || dev.memory.memoryHeaps[h].size > dev.memory.memoryHeaps[vram_heap_index].size))
+                vram_heap_index = h;
+        for (uint32_t t = 0; t < dev.memory.memoryTypeCount; t++) {
+            const VkMemoryPropertyFlags both = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+            if (dev.memory.memoryTypes[t].heapIndex == vram_heap_index && (dev.memory.memoryTypes[t].propertyFlags & both) == both)
+                pf.rebar = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+        }
+        {   // (the allowance as vram_usage will answer once VMA is there: the driver's budgets, or VMA's 80% of each heap)
+            VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+            VkPhysicalDeviceMemoryProperties2 m2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+            m2.pNext = &budget;
+            const auto ask = !dev.memory_budget ? nullptr
+                             : (PFN_vkGetPhysicalDeviceMemoryProperties2)instance_proc()(dev.instance, "vkGetPhysicalDeviceMemoryProperties2");
+            if (ask) ask(dev.physical, &m2);
+            uint64_t allowed = 0;
+            for (uint32_t h = 0; h < dev.memory.memoryHeapCount; h++)
+                if (dev.memory.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                    allowed += ask ? std::min<uint64_t>(budget.heapBudget[h], dev.memory.memoryHeaps[h].size)
+                                   : dev.memory.memoryHeaps[h].size * 8 / 10;
+            // (RX_VK_TEST_ALLOWED_MB, as vram_usage has it)
+            const uint64_t test_allowed = getenv("RX_VK_TEST_ALLOWED_MB") ? (uint64_t)atoi(getenv("RX_VK_TEST_ALLOWED_MB")) << 20 : 0;
+            pf.allowed_at_start = test_allowed && allowed > test_allowed ? test_allowed : allowed;
+        }
+#ifdef _WIN32
+        pf.windows = true;
+        MEMORYSTATUSEX ram{};
+        ram.dwLength = sizeof ram;
+        if (GlobalMemoryStatusEx(&ram)) pf.ram = ram.ullTotalPhys;
+#else
+        const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
+        if (pages > 0 && page > 0) pf.ram = (uint64_t)pages * (uint64_t)page;
+#endif
+        pf.cpus_all = std::thread::hardware_concurrency();
+        pf.cpus_usable = usable_cpus();
+        pf.mesh_shader = dev.mesh_capable;
+        pf.mesh_queries = dev.mesh_queries;
+        pf.buffer_device_address = f12.bufferDeviceAddress;
+        if (has_extension(exts, VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME)) {   // (the card's, whether this run asks for it or not)
+            VkPhysicalDeviceShaderAtomicFloatFeaturesEXT af{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+            VkPhysicalDeviceFeatures2 card{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &af};
+            vkGetPhysicalDeviceFeatures2(dev.physical, &card);
+            pf.float32_atomic_add = af.shaderBufferFloat32AtomicAdd;
+        }
+        pf.coop_matrix_ext = has_extension(exts, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+        pf.nv_checkpoints_ext = has_extension(exts, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
+        pf.storage_io16 = f11.storageInputOutput16;
+        pf.storage_buffer_array_dynamic_indexing = f.features.shaderStorageBufferArrayDynamicIndexing;
+        pf.robust_image_access = f13.robustImageAccess;
+        pf.subgroup_size = dev.subgroup_size, pf.subgroup_max = dev.subgroup_max;
+        pf.sg32_stages = dev.sg32_stages;
+        dev.policy = device_policy(pf);
+    }
     // (longshot) Intel XeSS's features (vk_xess.cpp), last, into the chain as it will be made: the library sets what it needs in
     // the renderer's structures and adds what it lacks (VK_EXT_mutable_descriptor_type's); nothing without its library, and a
     // refusal leaves the chain as it was and XeSS out for the run
@@ -1744,6 +1812,8 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
          dev.props.driverVersion, dev.mesh_shader ? "yes" : "no", dev.external_memory_host ? "yes" : "no",
          dev.graphics_pipeline_library ? "yes" : "no");
     logf("vk: driver: %s", driver_text().c_str());   // (the builders' Save my pipeline list reads it: nx2/pipeline_share.py)
+    // (what this PC is and the defaults it gets for it, before any switch: device_policy.h)
+    device_policy_log(dev.policy, dev.facts, dev.fixes, [](const char* line) { logf("%s", line); });
     // (the crash report's facts, as the bug report words them: host/hos_crash_dialog.h reads the last of each)
     logf("report: gpu %s", device_report_text().c_str());
     logf("report: cpu %s", mkwvk::bug_report::cpu_text().c_str());

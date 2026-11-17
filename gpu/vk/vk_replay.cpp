@@ -225,15 +225,11 @@ bool batch_gpu_idle() {
 }
 bool batch_on() {
     static const bool on = [] {
-        bool radv = false;
-        VkPhysicalDeviceDriverProperties dp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-        p2.pNext = &dp;
-        if (dev.physical) vkGetPhysicalDeviceProperties2(dev.physical, &p2), radv = dp.driverID == VK_DRIVER_ID_MESA_RADV;
+        const bool radv = dev.facts.radv();   // (the driver as create_device asked it)
         const char* e = getenv("RX_VK_BATCH");
         // (k10) not on GCN (no stage pinned to 32 lanes, 64-lane waves): an RX 580 ran Kokiri Forest at 24 fps without and 20 with
-        const bool gcn = dev.sg32_stages == 0 && dev.subgroup_size > 32;
-        const bool v = e ? atoi(e) != 0 : radv && !gcn;
+        const bool gcn = dev.sg32_stages == 0 && dev.subgroup_size > 32;   // (for the line below; the rule is device_policy.h's)
+        const bool v = e ? atoi(e) != 0 : dev.policy.batch_submits;
         logf("vk: batched submits %s (RX_VK_BATCH%s)", v ? "on" : "off", !e && radv ? gcn ? ", off on GCN" : ", on with RADV" : "");
         return v;
     }();

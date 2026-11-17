@@ -35,6 +35,8 @@ bool begin(uint64_t presents);
 void note(uint32_t row, int source, const Item& item, uint64_t seen, bool shown = false);
 /// A mesh-shader draw's instance (a cascade's cards or solid draw, or the camera's: source -1): it has no object block or matrix
 void note_mesh(uint32_t row, int source, uint32_t triangles, uint32_t mask, uint64_t program);
+/// The scene, right after it placed a swaying-cloth draw taken by transform feedback as instance `row`: the probe says so
+void mark_captured(uint32_t row);
 /// The scene, in a collecting frame: one of the static shadow map's casters (placed or not), by kind (rt_caster_census.h StaticKind), its triangles, whether a material slot is known for its geometry and
 /// whether it carries a cut-out's records
 void note_static(int kind, uint32_t triangles, bool material, bool cut);

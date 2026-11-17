@@ -1266,13 +1266,21 @@ float half_to_float(uint16_t h) {
 /// (ours, not #727's) The sphere of a geometry in the world: its vertices (up to 64, evenly) through the matrix, the middle of their box and half its diagonal. False: they could not be read
 bool geo_sphere(const Geo& g, const float* m, float c[3], float* radius) {
     const uint32_t unit = g.half ? 2 : 4;
-    if (g.stride < 3 * unit || g.vsize < g.stride || g.vsize > (64ull << 20) || g.pos + 3 * unit > g.stride) return false;
-    const uint64_t count = g.vsize / g.stride, step = std::max<uint64_t>(1, count / 64);
+    if (g.stride < 3 * unit || g.vsize < g.stride || g.vsize > (64ull << 20) || g.pos + 3 * unit > g.stride || g.count < 3 || !g.ibuf || g.itype < 1 || g.itype > 2) return false;
+    // (the vertices of the DRAW's own triangles, up to 96 of its indices evenly: the bound stream may hold a whole batch of models, and a sphere of that would stand where every part of it stood)
+    const uint32_t isz = 1u << g.itype, reads = std::min<uint32_t>(static_cast<uint32_t>(g.count), 96);
+    const uint64_t verts = g.vsize / g.stride;
     std::vector<uint8_t> v(g.stride);
     float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
     bool any = false;
-    for (uint64_t i = 0; i < count; i += step) {
-        if (!memory_read_as_submitted(g.vbuf + i * g.stride, v.data(), g.stride)) return false;
+    for (uint32_t k = 0; k < reads; k++) {
+        const uint32_t at = reads == static_cast<uint32_t>(g.count) ? k : static_cast<uint32_t>(static_cast<uint64_t>(k) * (static_cast<uint32_t>(g.count) - 1) / (reads - 1));
+        uint32_t index = 0;
+        if (!memory_read_as_submitted(g.ibuf + static_cast<uint64_t>(at) * isz, &index, isz)) return false;
+        if (isz == 2) index &= 0xffffu;
+        const int64_t vi = static_cast<int64_t>(index) + g.base_vertex;
+        if (vi < 0 || static_cast<uint64_t>(vi) >= verts) continue;
+        if (!memory_read_as_submitted(g.vbuf + static_cast<uint64_t>(vi) * g.stride, v.data(), g.stride)) return false;
         float p[3], w[3];
         for (int k = 0; k < 3; k++) {
             if (g.half) {
@@ -3054,7 +3062,7 @@ bool xfb_cloth_note(State& S, const NvnState& s, const Program& p, const DrawArg
     x.cloth = true, x.cloth_cascade = cascade, x.note = n;
     xfb_pending = x;
     xfb_wanted = true;
-    cloth::fix_taken((uint32_t)d.count / 3, cascade);
+    cloth::fix_taken((uint32_t)d.count / 3, cascade, n.mask == kCutout);
     return true;
 }
 
@@ -3787,13 +3795,16 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     std::vector<TerrainJob> terrain_jobs;
     std::unordered_map<uint64_t, uint32_t> nth;   // (the same model drawn twice with other bones: the n-th draw of it keeps its own bottom level)
     std::vector<CutJob> cut_jobs;
-    const bool swap_on = [] {   // (default ON; keptswap=0 and RX_VK_RT_KEPT_SWAP=0 turn it off, and so does keptgone=0, the owner's kill switch for every kept-copy rule)
-        static const bool env = !getenv("RX_VK_RT_KEPT_SWAP") || atoi(getenv("RX_VK_RT_KEPT_SWAP")) != 0;
+    const bool swap_on = [] {   // (default OFF since the all-in build's run: it let go hundreds of buildings' copies an interval; keptswap=1 and RX_VK_RT_KEPT_SWAP=1 turn it on, keptgone=0 turns it off)
+        static const bool env = getenv("RX_VK_RT_KEPT_SWAP") && atoi(getenv("RX_VK_RT_KEPT_SWAP")) != 0;
         const int word = casters::keptswap_word();
         if (word >= 0) return word != 0;
         if (casters::keptgone_word() == 0) return false;
         return env;
     }();
+    // (ours, not #727's: RX_VK_RT_KEPT_SWAP_PROBE=1, default off: the rule is evaluated and, for each copy it WOULD let go, the copy and what stands where it stood are logged; nothing is let go unless the rule is on)
+    const bool swap_probe = [] { static const bool p = getenv("RX_VK_RT_KEPT_SWAP_PROBE") && atoi(getenv("RX_VK_RT_KEPT_SWAP_PROBE")) != 0; return p; }();
+    const bool swap_eval = swap_on || swap_probe;
     std::vector<kept_swap::Entry> drawn_now;   // (ours, not #727's: the geometries the camera's pre-pass drew this frame, with spheres)
     std::vector<float> casc_dists;   // (ours, not #727's: the distances of this frame's cascade notes from the camera: how far the cascades draw)
     // (kept_gen: not 0 for an instance not drawn this frame (remembered, of the static shadow map, carried, a skinned object
@@ -4480,7 +4491,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (r.seen != frame) r.frames++, r.seen = frame;
             if (new_run) r.streak = frame;
             if (r.frames == 1) r.n = n, r.cseen = frame, r.sphere = geo_sphere(n.g, n.m, r.sc, &r.sr);   // (the sphere: ours, not #727's)
-            if (swap_on && r.sphere && drawn_now.size() < 1500) drawn_now.push_back({h, {r.sc[0], r.sc[1], r.sc[2]}, r.sr, r.seen, r.streak});   // (ours, not #727's)
+            if (swap_eval && r.sphere && drawn_now.size() < 1500) drawn_now.push_back({h, {r.sc[0], r.sc[1], r.sc[2]}, r.sr, r.seen, r.streak});   // (ours, not #727's)
             if (S.cam.valid) {   // (ours, not #727's: how far the camera was from it when it last drew it)
                 float d2 = 0;
                 for (int i = 0; i < 3; i++) d2 += (n.m[i * 4 + 3] - S.cam.eye[i]) * (n.m[i * 4 + 3] - S.cam.eye[i]);
@@ -4561,10 +4572,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         static uint64_t swap_grid_frame = 0;
         const auto cell_of = [](float v) { return static_cast<int64_t>(std::floor(v / 20.0f)); };
         const auto cell_key = [](int64_t x, int64_t y, int64_t z) { return mix(mix(mix(0x5ea9ull, static_cast<uint64_t>(x)), static_cast<uint64_t>(y)), static_cast<uint64_t>(z)); };
-        if (swap_on) {
+        if (swap_eval) {
             for (size_t i = 0; i < drawn_now.size(); i++)
                 for (size_t j = i + 1; j < drawn_now.size(); j++)
-                    if (kept_swap::overlap(drawn_now[i], drawn_now[j]) && !S.codrawn.has(drawn_now[i].key, drawn_now[j].key)) S.codrawn.add(drawn_now[i].key, drawn_now[j].key), S.st_swap_pairs++;
+                    if (kept_swap::overlap(drawn_now[i], drawn_now[j]) && !S.codrawn.has(drawn_now[i].key, drawn_now[j].key) && !S.codrawn.full()) S.codrawn.add(drawn_now[i].key, drawn_now[j].key), S.st_swap_pairs++;
             if (frame - swap_grid_frame >= 4 || swap_grid.empty()) {
                 swap_grid.clear(), swap_grid_frame = frame;
                 for (const auto& kv : S.remembered)
@@ -4599,9 +4610,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 rem_erase();
                 continue;
             }
-            if (swap_on && r.sphere && r.seen != frame && r.frames >= 8) {   // (ours, not #727's: replaced by a level of detail: something stands in its place, began as it stopped, never drawn with it)
+            if (swap_eval && r.sphere && r.seen != frame && r.frames >= 8) {   // (ours, not #727's: replaced by a level of detail: something stands in its place, began as it stopped, never drawn with it)
                 const kept_swap::Entry ea{it->first, {r.sc[0], r.sc[1], r.sc[2]}, r.sr, r.seen, r.streak};
                 bool replaced = false;
+                kept_swap::Entry by{};
+                uint64_t by_program = 0;
+                int32_t by_tris = 0;
                 for (int64_t dx = -1; dx <= 1 && !replaced; dx++)
                     for (int64_t dy = -1; dy <= 1 && !replaced; dy++)
                         for (int64_t dz = -1; dz <= 1 && !replaced; dz++) {
@@ -4612,12 +4626,20 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                                 if (b == S.remembered.end() || kb == it->first || !b->second.sphere) continue;
                                 const kept_swap::Entry eb{kb, {b->second.sc[0], b->second.sc[1], b->second.sc[2]}, b->second.sr, b->second.seen, b->second.streak};
                                 if (kept_swap::replaces(eb, ea, S.codrawn)) {
-                                    replaced = true;
+                                    replaced = true, by = eb, by_program = b->second.n.program, by_tris = b->second.n.g.count / 3;
                                     break;
                                 }
                             }
                         }
-                if (replaced) {
+                if (replaced && !swap_on) {   // (the probe: say it, let nothing go)
+                    static std::atomic<int> told{0};
+                    if (told++ < 160)
+                        logf("vk: rt scene swap probe: frame %llu: copy %016llx prog %016llx %d triangles vertex stream %llu bytes sphere (%.1f %.1f %.1f) r %.1f, last drawn %llu (a run since %llu), %.1f m from the camera then; WOULD be replaced by %016llx prog %016llx %d triangles sphere (%.1f %.1f %.1f) r %.1f, drawn since %llu, last %llu; centres %.1f m apart; "
+                             "pairs known %zu%s",
+                             (unsigned long long)frame, (unsigned long long)it->first, (unsigned long long)r.n.program, r.n.g.count / 3, (unsigned long long)r.n.g.vsize, r.sc[0], r.sc[1], r.sc[2], r.sr, (unsigned long long)r.seen, (unsigned long long)r.streak,
+                             r.seen_d, (unsigned long long)by.key, (unsigned long long)by_program, by_tris, by.c[0], by.c[1], by.c[2], by.r, (unsigned long long)by.streak, (unsigned long long)by.seen, kept_swap::distance(ea, by),
+                             S.codrawn.size(), S.codrawn.full() ? " (FULL)" : "");
+                } else if (replaced) {
                     S.st_swap++, S.swap_by_program[r.n.program]++;
                     if (persist && r.inst && r.inst != kDormant) T.release(r.inst - 1);
                     rem_erase();
@@ -5164,7 +5186,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             hit::Why why;
             const hit::Region bits = cut_bits(e.note, frame, &why);
             census_src = e.cloth_cascade ? (int)casters::kCascadeDraw : -1;
+            const uint32_t row_now = inst_base + static_cast<uint32_t>(instances.size());
             place(e.note, world, b.address, false, e.cloth_cascade, 0, bits, why);
+            if (casters::wanted()) casters::mark_captured(row_now);   // (the probe says it)
             census_src = -3;
             S.st_foliage++;
             continue;

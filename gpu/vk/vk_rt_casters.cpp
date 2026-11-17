@@ -19,6 +19,7 @@ struct Row {
     int8_t source = -2;   // (-2: nothing kept; -1: the camera's)
     uint64_t seen = 0;
     bool mesh = false;
+    bool captured = false;   // (a swaying-cloth draw taken by transform feedback)
     uint8_t real = kept::kShadowOnly;   // (rt_kept_policy.h Real)
     uint64_t frame = 0;                 // (the present it was placed at: a fresh row is of this frame only)
 };
@@ -161,6 +162,12 @@ void note(uint32_t row, int source, const Item& item, uint64_t seen, bool shown)
     }
 }
 
+void mark_captured(uint32_t row) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (row < S.rows.size()) S.rows[row].captured = true;
+}
+
 void note_mesh(uint32_t row, int source, uint32_t triangles, uint32_t mask, uint64_t program) {
     if (!wanted()) return;
     State& S = st();
@@ -230,6 +237,7 @@ std::string describe(uint32_t row, uint64_t now, bool brief) {
     char text[900];
     int at = 0;
     const auto put = [&](const char* fmt, auto... a) { at += std::snprintf(text + at, sizeof text - static_cast<size_t>(at), fmt, a...); };
+    if (r.captured) put("a swaying-cloth draw taken by transform feedback this frame, its bottom level the captured triangles (the rest shape's cut-out bits go with it); ");
     if (r.source < 0) put("placed as the camera's draw%s", r.mesh ? " (a mesh-shader draw: no object block or matrix)" : "");
     else {
         put("placed as %s", source_name(static_cast<uint8_t>(r.source)));

@@ -36,7 +36,7 @@ int admit(uint64_t frame, float distance, uint32_t triangles);
 void fix_not_ready();
 /// A cut-out the capture did not take: its cut does not go with it (bits not made yet, a micromap device, the game draws none of it): the rest shape's note stands
 void fix_cut_refused();
-void fix_taken(uint32_t triangles, bool cascade);
+void fix_taken(uint32_t triangles, bool cascade, bool cut_out = false);
 /// The line every 600 presents
 void fix_report(uint64_t presents);
 /// What the probe says of a program: "its vertex stage moves the position by a sine of ..." or "it has a joint attribute the skinned test did not take" or what was found instead; "" when the probe is off or the program was not seen drawn

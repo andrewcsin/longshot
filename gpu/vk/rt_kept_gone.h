@@ -40,6 +40,7 @@ struct Copy {
     uint64_t seen = 0;                     // (the frame the camera's pre-pass last drew it)
     uint64_t cascade_seen = 0;             // (the frame a sun cascade last drew it)
     float seen_distance = 0.0f;            // (metres from the camera when the pre-pass last drew it)
+    bool cascade_known = false;            // (a sun cascade has drawn this very geometry key: the cascades draw it each frame while it is in the game)
 };
 struct View {
     const float* vp = nullptr;             // (the camera's view-projection, row major)
@@ -54,8 +55,18 @@ inline float distance_to(const View& v, const Copy& c) {
     return std::sqrt((c.center[0] - v.eye[0]) * (c.center[0] - v.eye[0]) + (c.center[1] - v.eye[1]) * (c.center[1] - v.eye[1]) + (c.center[2] - v.eye[2]) * (c.center[2] - v.eye[2]));
 }
 
-/// The copy is no longer in the game: not drawn by the pre-pass or a cascade for `frames` frames while it lies wholly in view, nearer than it was last drawn (a little over) and within the cascades' reach
+/// Whether the cascades' own draws are the proof: the copy's geometry is one they draw, it is within their reach, and no pass has drawn it for `frames` frames. The camera's view does not matter then: the cascades draw every
+/// caster near the camera whatever the camera sees (a player looking down at a shadow does not see the crown that casts it)
+inline bool proven_by_cascades(const View& v, const Copy& c) {
+    if (v.cascade_reach <= 0.0f || !c.cascade_known) return false;
+    if (v.frame - c.seen <= v.frames || v.frame - c.cascade_seen <= v.frames) return false;
+    return distance_to(v, c) <= 0.9f * v.cascade_reach;
+}
+
+/// The copy is no longer in the game: proven by the cascades (above), or, for a geometry no cascade draws, not drawn by the pre-pass for `frames` frames while it lies wholly in view, nearer than it was last drawn (a
+/// little over) and within the cascades' reach
 inline bool superseded(const View& v, const Copy& c) {
+    if (proven_by_cascades(v, c)) return true;
     if (!v.vp || v.cascade_reach <= 0.0f) return false;
     if (v.frame - c.seen <= v.frames || v.frame - c.cascade_seen <= v.frames) return false;
     const float d = distance_to(v, c);

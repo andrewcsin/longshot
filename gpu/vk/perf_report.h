@@ -195,7 +195,7 @@ std::string json_list(const T (&v)[N]) {
 /// The summary, as the relay takes it (version 1)
 inline std::string summary_json(const Machine& m, bool first, double session_s, const std::string& map, const Memory* mem,
                                 const std::map<std::string, MapTotals>& maps, const std::vector<PositionSample>& samples = {}) {
-    std::string o = "{\"v\":1,\"version\":" + json_text(m.version, 40) + ",\"release\":" + (m.release ? "true" : "false") +
+    std::string o = "{\"v\":1,\"client\":\"Longshot\",\"version\":" + json_text(m.version, 40) + ",\"release\":" + (m.release ? "true" : "false") +
                     ",\"first\":" + (first ? "true" : "false") + ",\"session_s\":" + json_num(session_s) +
                     ",\"os\":" + json_text(m.os, 60) + ",\"kernel\":" + json_text(m.kernel, 60) +
                     ",\"renderer\":" + json_text(m.renderer, 40) + ",\"gpu\":" + json_text(m.gpu) +

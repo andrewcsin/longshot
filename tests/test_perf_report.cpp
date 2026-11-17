@@ -91,6 +91,7 @@ int main() {
         samples[0] = {"Kokiri Forest (child)", -123.5, 4, 98.25, -1.2, 0.25, 60, 59, 2, 1000, 800};
         const std::string j = pr::summary_json(mc, true, 312.5, "Kokiri Forest (child)", &mem, maps, samples);
         CHECK("version 1", j.rfind("{\"v\":1,", 0) == 0);
+        CHECK("client identity before the game version", j.find("\"client\":\"Longshot\",\"version\":") != std::string::npos);
         CHECK("quotes escaped", j.find("\"AMD \\\"Radeon\\\" RX 7800 XT\"") != std::string::npos);
         CHECK("the map", j.find("\"Kokiri Forest (child)\":{\"new\":true,") != std::string::npos);
         CHECK("not the empty one", j.find("Hyrule Field") == std::string::npos);

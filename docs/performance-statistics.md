@@ -5,6 +5,7 @@ on, the game counts how its frames went and the launcher sends the counts to the
 that say where Longshot stutters, plays its movies badly or loses its pacing, sliced by GPU, driver, CPU, OS, kernel,
 renderer and map, each on its own. Each one-second sample also includes Link's X/Y/Z position and the gameplay camera's
 yaw and pitch (radians); the relay rounds positions to 100-unit cells and angles to 45-degree yaw and 30-degree pitch bins.
+Prometheus metrics carry separate `client` and `version` labels so reports can be grouped by Longshot client and game build.
 
 ## What the player sees
 
@@ -24,8 +25,8 @@ up to 300 one-second position samples (the relay's version 1, JSON, under 60 KiB
 - **The machine:** the GPU and its driver, VRAM, the CPU, RAM, the OS and kernel (`report:` lines, as the crash report
   has them), the renderer.
 - **The settings that change the frame:** the upscaler, the preset, the frame rate cap.
-- **The game:** its version and the release flag (a release's version built from the release's own sources), both
-  filled in by the launcher.
+- **The game:** client `Longshot`, its version and the release flag (a release's version built from the release's own
+  sources). Client and version are separate fields and labels.
 - **Per map** (the scene and Link's age, as the `map:` log line has it; before the first map, "Preparing shaders" while the
   start-up screen prepares them, then "Title and intro"):
   - frame times and the GPU's time as histograms (buckets around 240 to 20 fps, then stutters);

@@ -988,7 +988,7 @@
         "contains_save_data": false,
         "contains_private_paths": false,
         "font_source": "Bundled Libertinus Sans Regular/Bold and Serif Semibold; third_party/fonts/libertinus/OFL.txt.",
-        "notes": "Recaptured for fullscreen monitor PR #1277 from clean 54d25c79 with the maintained game-free menu fixture, bundled ImGui/Libertinus and SDL software rendering. The first unscrolled Graphics view and Quality preset help were visually compared with the previous a06f7e2e illustration; the current help omits its older extra hint. Fullscreen monitor is below this view in Screen, demonstrated by a separate same-position before/after PR pair. Compiler-discovered dependency provenance includes monitor_choice.h; no game, live monitor probe, save, private path or game-derived asset is used. Fixture-only graphics-screen mode does not alter this standard graphics view."
+        "notes": "Recaptured for fullscreen monitor PR #1277 from clean 54d25c79 with the maintained game-free menu fixture, bundled ImGui/Libertinus and SDL software rendering. The final first-view Graphics capture, Quality preset help, labels and navigation were visually compared with the previous a06f7e2e illustration; the current source revision and scrollbar are recorded rather than relabeling the older capture. Fullscreen monitor is below this view in Screen, demonstrated by a separate same-position before/after PR pair. Compiler-discovered dependency provenance includes monitor_choice.h; no game, live monitor probe, save, private path or game-derived asset is used. Fixture-only graphics-screen mode does not alter this standard graphics view."
       }
     },
     {

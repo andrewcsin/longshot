@@ -7,8 +7,8 @@ geometry, and loads only bundled Libertinus fonts. The image is 1280×720, Engli
 illustrative Custom defaults and a synthetic 16:9 display. No game, Vulkan device, monitor probe, settings file,
 save, private path or game-derived asset is used. This is not an official-binary or gameplay screenshot.
 
-The old a06f7e2e image and new first-view illustration were visually compared. The current Quality preset help
-omits the older extra hint; current version text and scrollbar reflect the newer source. The first Graphics
+The old a06f7e2e image and final first-view illustration were visually compared, including the Quality preset help,
+labels and navigation. Current version text and scrollbar reflect the newer source. The first Graphics
 view remains the guide's Quality-preset illustration. The Custom values are examples rather than recommendations.
 The PNG is copied unchanged from the helper output. Its caption, compiler-discovered source dependencies and actual
 compiler/SDL2/libpng versions are recorded in the manifest. New monitor_choice.h is included in the captured inputs.
@@ -28,3 +28,22 @@ does not change game behavior or the standard first-view Graphics capture.
 Offline source/asset checks and rendered website review are recorded in the PR. A successful image hash check
 does not establish runtime monitor behavior. Website build failures also present on matching main remain explicitly
 separate from guide-image integrity and source review; no unavailable backend or display coverage is claimed.
+
+## Website validation
+
+Longshot image integrity/source review and all 14 screenshot regression tests pass. Focused catalogue integration
+checks pass; the complete Graphics test file retains two matching-main fixture failures (HDR Native's negative
+case and the old Threaded rendering restart expectation). The normal website build stops on existing multi-row
+tested-configuration fragments, whose schema requires one data row per file. Those upstream records are unchanged.
+
+A source-only preview of committed 29267466 excluded exactly four invalid baseline catalogue fragments using the
+production validator, retaining 486 valid records. The guide, menu, README and canonical PNG were unchanged in this
+private catalogue fixture. Its build generated 20 pages. Six desktop/mobile/light/dark states and eight native
+100/125/150/200-percent zoom states passed image loading/hash, overflow, caption, keyboard image-link navigation
+and monitor-setting-card checks. Expanded monitor choices were also captured in all six viewport/theme states;
+sample desktop/mobile/200-percent images were visually inspected. Owned headless browsers exited normally with
+no page-console errors or HTTP 404s; no desktop input, game or user profile was used.
+
+The catalogue-fixture preview is layout evidence, not a passing production build. Its `npm run check` stops on the
+existing progress-feed validation failure before reaching the complete Node suite. Neither production guard is
+disabled or relaxed by this PR. Those gates and unavailable runtime/backend coverage remain explicit in the PR.

@@ -296,7 +296,7 @@ public:
         std::vector<rt_emitters::Emitter> now;
         now.reserve(lights.size());
         for (const rt_emitters::Emitter& light : lights) {
-            if (relative_cutoff > 0.0f) {
+            if (relative_cutoff > 0.0f && !light.sprite) {
                 rt_emitters::Emitter lit = light;
                 rt_emitters::apply_gain(lit, light.kind == rt_emitters::kWindow ? look.lantern * look.window : look.lantern);
                 if (!rt_emitters::on_relative(lit, relative_cutoff)) continue;
@@ -313,7 +313,10 @@ public:
             const auto it = at.find(e.key);
             if (it != at.end()) {
                 Entry& have = entries_[it->second];
-                if (have.e.slot != e.slot || have.e.slot_has_record != e.slot_has_record || have.e.withheld != e.withheld || have.e.tris != e.tris ||
+                if (e.sprite && have.e.sprite) {   // (a flame's quad that moved every frame: the triangles are written again, no light's number, range or cell changes)
+                    if (have.e.slot != e.slot || have.e.slot_has_record != e.slot_has_record) emissive_dirty_ = true;
+                    else if (have.e.tris != e.tris) sprite_dirty_ = true;
+                } else if (have.e.slot != e.slot || have.e.slot_has_record != e.slot_has_record || have.e.withheld != e.withheld || have.e.tris != e.tris ||
                     have.e.glass_tris != e.glass_tris || have.e.glass_slot != e.glass_slot || have.e.glass_has_record != e.glass_has_record || have.e.slot_estimate != e.slot_estimate || (e.flame && have.e.slot != e.slot) ||
                     have.e.glass_estimate != e.glass_estimate) emissive_dirty_ = true;   // (the emissive list is made again)
                 float base[3];
@@ -353,7 +356,8 @@ public:
         }
         if (dirty || !built_) rebuild();
         words(look);
-        if (dirty || emissive_dirty_ || emissive_version_ == 0) make_emissive();
+        if (dirty || emissive_dirty_ || emissive_version_ == 0) make_emissive(false);
+        else if (sprite_dirty_) make_emissive(true);   // (only quads moved: the triangles and the alias tables are made again, the cell lists are kept)
         else if (colour_dirty_) patch_emissive_colours();
     }
     /// The lights' words (capacity * 20 reserved, the first count * 20 used), and a number that changes when they do
@@ -421,8 +425,8 @@ private:
     /// The emissive list: for each light in the grid's numbers its triangles (a pane's or glass's real ones, a bulb's ball), the slot it radiates by, or the value of a bulb or a flame. **A surface with no
     /// record is not in the list** (it has no triangle here: nothing to aim at): the list has no value of its own to fall back to. A draw withheld from the emission records (cloth) has none either. The
     /// values are the game's (gain 1: the lantern light row scales our stand-in lights, not a surface's emission)
-    void make_emissive() {
-        emissive_dirty_ = false;
+    void make_emissive(bool reuse_cells) {
+        emissive_dirty_ = false, sprite_dirty_ = false;
         std::vector<rt_emissive::Source> sources(entries_.size());
         for (size_t i = 0; i < entries_.size(); i++) {
             Entry& en = entries_[i];
@@ -432,6 +436,11 @@ private:
             en.gain = 1.0f;
             base_of(e, s.emission);
             if (e.withheld) continue;   // (no triangles: nothing to aim at)
+            if (e.sprite) {   // (a flip-book flame's quad: both sides radiate, no cosine at the emitter; its record is evaluated on the GPU this frame; an empty lane has no triangle)
+                if (e.slot == rt_emissive::kNoSlot || !e.slot_has_record || !e.tris) continue;
+                s.tris = e.tris.get(), s.flags = rt_emissive::kHasSlot | rt_emissive::kTwoSided, s.slot = e.slot;
+                continue;
+            }
             if (e.kind == rt_emitters::kBulb && e.glass_tris) {
                 // (a lantern's bulb with its glass merged into it: the bulb is inside the glass, which is in the top level and blocks a ray to the ball, so the lantern is ONE emitter, the glass's triangles, and
                 // the value is the glass's record, with the bulb's power in it (emitters pane_draw). No record on the glass: the lantern is not in the list)
@@ -470,7 +479,17 @@ private:
         for (Entry& en : entries_) base_of(en.e, en.emitted);
         colour_dirty_ = false;
         rt_emissive::Built built = rt_emissive::build(sources);
-        append_emissive_cells(built);
+        if (reuse_cells && !cell_list_.empty() && built.words.size() >= 10) {
+            built.words[8] = static_cast<uint32_t>(built.words.size()), built.words[9] = static_cast<uint32_t>(cell_list_.size());
+            built.words.insert(built.words.end(), cell_list_.begin(), cell_list_.end());
+            built.cells = cell_stats_.cells, built.cells_capped = cell_stats_.cells_capped, built.cells_cut = cell_stats_.cells_cut, built.cells_mean = cell_stats_.cells_mean;
+            std::memcpy(built.cells_hist, cell_stats_.cells_hist, sizeof built.cells_hist);
+        } else {
+            append_emissive_cells(built);
+            cell_list_.assign(built.words.begin() + static_cast<std::ptrdiff_t>(built.words[8]), built.words.end());
+            cell_stats_.cells = built.cells, cell_stats_.cells_capped = built.cells_capped, cell_stats_.cells_cut = built.cells_cut, cell_stats_.cells_mean = built.cells_mean;
+            std::memcpy(cell_stats_.cells_hist, built.cells_hist, sizeof built.cells_hist);
+        }
         if (built.words != emissive_.words) emissive_version_++;
         emissive_ = std::move(built);
         if (emissive_version_ == 0) emissive_version_ = 1;
@@ -536,7 +555,9 @@ private:
     bool built_ = false;
     rt_emissive::Built emissive_;
     uint64_t emissive_version_ = 0;
-    bool emissive_dirty_ = true, colour_dirty_ = false, path_reach_ = false;
+    bool emissive_dirty_ = true, colour_dirty_ = false, path_reach_ = false, sprite_dirty_ = false;
+    std::vector<uint32_t> cell_list_;   // (the cell lists of the last full make: kept while only flame quads move)
+    rt_emissive::Built cell_stats_;
     std::vector<uint32_t> lights_, panes_;
     uint64_t grid_version_ = 0, lights_version_ = 0, panes_version_ = 0;
     uint32_t over_capacity_ = 0;

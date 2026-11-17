@@ -523,6 +523,7 @@ bool particle_places(const NvnState& s, const Program& p, const DrawArgs& d, uin
         const uint64_t at = static_cast<uint64_t>(index) * m.record_stride;
         if ((size && at + bytes > size) || !memory_read_as_submitted(addr + at, rec, bytes)) continue;
         ParticleState ps;
+        ps.instance = instance, ps.index = index;
         if (!rt_emit_records::place_of(m, env, rec, bytes, ps.place, nullptr, ps.origin)) continue;
         bool finite = true;
         for (int k = 0; k < 3; k++) finite = finite && std::isfinite(ps.place[k]) && std::fabs(ps.place[k]) < 1.0e5f && std::isfinite(ps.origin[k]) && std::fabs(ps.origin[k]) < 1.0e5f;

@@ -50,14 +50,17 @@ struct WindowState {
     float value[3]{};   // (the surface's emission value, an estimate: the folded colour times the pane share; a lantern's glass: its bulb's power spread over it)
 };
 WindowState window_state(uint64_t program);
-/// A flame's hue is in its sprite's texture, taken as 1 by the fold: the scene (vk_rt_scene.cpp flame_texture_note, asked after emitters::draw on the same thread) gives the draw's fragment texture a job
-/// of the glow family's kind (rt_scene_emission.comp, colour mode: the texture's mean colour, all three channels, times `tint`) into a material slot of its own for the program, and tells the slot back
-/// (note_flame_slot): the flame's list entry then radiates the record (the texture's mean colour times the program's tint times the proxy's gain) and is warm
-struct FlameRequest {
-    float tint[3]{};
+/// A flip-book flame's sprites, evaluated on the GPU every frame (docs/ray-tracing.md, The flame as drawn this frame): for each live sprite the draw makes, the scene (vk_rt_scene.cpp flame_sprite_note, asked after
+/// emitters::draw on the same thread) queues a compute job that reads the flame's texture array at the sprite's flip-book layer over its quad's texture coordinates, through the colour ramp and the opacity of the
+/// fragment stage, and writes the mean `c a` times `gain` (the stack's transmittance) into the sprite's record, `slot`
+struct SpriteJob {
+    uint32_t slot = 0;
+    float layer = 0, in4[4]{}, in5[4]{}, in12[4]{}, uv[4]{}, opacity = 0, gain = 1;
 };
-bool flame_request(uint64_t program, FlameRequest& out);
-void note_flame_slot(uint64_t program, uint32_t slot);
+bool sprite_jobs(uint64_t program, std::vector<SpriteJob>& out);
+/// The material slots reserved for the sprites' records (`first`, `count` of them), told once by the scene; until then no sprite is a light
+void set_sprite_pool(uint32_t first, uint32_t count);
+bool sprite_pool_wanted();
 /// The scene, after a lit draw's material is settled (vk_rt_scene.cpp material_note): the material slot of the geometry the lights this draw made stand on, and whether that slot has an emission
 /// record (the glow family's, or a window's own): the emissive list (rt_emissive.h) says so, the path mode reads the slot's record or its measured mean for the value
 void note_draw_slot(uint32_t slot, bool has_record, bool estimate);

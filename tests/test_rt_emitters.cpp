@@ -689,9 +689,9 @@ int main() {
         std::vector<re::Emitter> out;
         re::Rank rank;
         list.eligible({fairy}, out, &rank);
-        CHECK("Navi's system is left out (her lamp is there), the torch's body and embers are one light", out.size() == 1 && rank.lamped == 1 && rank.merged == 1 && near(out[0].place[0], -12.875f) && out[0].particle);
+        CHECK("Navi's system is left out (her lamp is there), the torch's two systems are two lights: nothing is merged", out.size() == 2 && rank.lamped == 1 && rank.merged == 0);
         list.eligible({}, out, &rank);
-        CHECK("with no fairy's lamp Navi's system would be a light: the rule is the lamp's, and told", out.size() == 2);
+        CHECK("with no fairy's lamp Navi's system would be a light: the rule is the lamp's, and told", out.size() == 3);
     }
     // the flip-book family: a refraction program is no flame, a quad of a few centimetres is a spark
     {
@@ -767,25 +767,26 @@ int main() {
         fairy.type = rl::kTypeFairy;
         torch.age_flames(500, {fairy}, s3);
         CHECK("a fairy's lamp confirms nothing", torch.size() == 0 && s3.flames_gone == 1);
-        // embers: a body and its embers are one light, the embers' power not added; embers alone stand
-        re::Emitter embers = flame_at(0.1f, 9, true), body2 = flame_at(0.0f, 7, false);
-        embers.colour[0] = 5.0f;
-        re::List torch2;
+        // (no merge of flames, no easing: each lane of a flame is its own light with its own value; docs: The flame as drawn this frame)
+        re::Emitter lane_a = flame_at(0.0f, 7, false), lane_b = flame_at(0.1f, 7, false);
+        lane_a.sprite = lane_b.sprite = true, lane_a.key = 101, lane_b.key = 102;
+        lane_b.colour[0] = 5.0f;
+        re::List lanes;
         re::Stats s4;
-        torch2.note(1, embers, s4), torch2.note(1, body2, s4);
+        lanes.note(1, lane_a, s4), lanes.note(1, lane_b, s4);
         std::vector<re::Emitter> o2;
         re::Rank rk;
-        torch2.eligible({}, o2, &rk);
-        CHECK("body and embers: one light, the body's, with none of the embers' power", o2.size() == 1 && !o2[0].ember && near(o2[0].colour[0], body2.colour[0]) && rk.merged == 1);
-        re::List alone;
-        alone.note(1, embers, s4);
-        alone.eligible({}, o2, &rk);
-        CHECK("embers with no body stand (a stick whose flame is such a system)", o2.size() == 1 && o2[0].ember);
-        re::Emitter other = flame_at(0.2f, 10, true);
-        re::List two;
-        two.note(1, embers, s4), two.note(1, other, s4);
-        two.eligible({}, o2, &rk);
-        CHECK("two ember systems of one emitter are one light", o2.size() == 1);
+        lanes.eligible({}, o2, &rk);
+        CHECK("two lanes 10 cm apart are two lights: nothing is merged", o2.size() == 2 && rk.merged == 0);
+        re::Emitter lane_c = lane_a;
+        lane_c.colour[0] = 0.3f;
+        lanes.note(2, lane_c, s4);
+        std::vector<re::Emitter> o3;
+        lanes.eligible({}, o3, &rk);
+        float held_c = 0;
+        for (const re::Emitter& h : o3)
+            if (h.key == 101) held_c = h.colour[0];
+        CHECK("a value that changes is the new value at once: no easing", near(held_c, 0.3f));
         // the same program within 0.75 m is one flame that moved, even when its draw skipped frames in between (follow)
         re::List moving;
         re::Stats s5;
@@ -832,7 +833,6 @@ int main() {
         re::Emitter a, b2;
         re::make_flame(flame(10, 5, 1, 0), t, eye, 5, 1, a);
         CHECK("the first draw is new", list.note(1, a, stats) == re::kTaken && list.size() == 1);
-        const uint64_t key = a.key;
         re::make_flame(flame(10, 5, 1, 0.3f), t, eye, 5, 1, b2);
         list.note(2, b2, stats);
         CHECK("moved 30 cm: the same flame", list.size() == 1 && stats.flame_follows == 1 && stats.created == 1);
@@ -845,37 +845,15 @@ int main() {
         std::vector<re::List::FlameRow> rows;
         list.flame_rows(rows);
         CHECK("by program: one row, two flames, one moving, a power", rows.size() == 1 && rows[0].n == 2 && rows[0].moving == 1 && rows[0].power > 0.0f);
-        re::Emitter dim_one;
-        re::make_flame(flame(2, 1, 0.2f, 0.3f), t, eye, 5, 1, dim_one);
-        const float before = a.colour[0];
-        list.note(3, dim_one, stats);
-        std::vector<re::Emitter> out;
-        list.eligible({}, out);
-        float held = 0;
-        for (const re::Emitter& h : out)
-            if (h.key == key) held = h.colour[0];
-        CHECK("the flicker is smoothed: a drop to a fifth is a share of the way", held > dim_one.colour[0] && held < before && near(held, before + (dim_one.colour[0] - before) * re::kFlameSmooth, 1e-2f));
 
-        // the sprites of one torch are merged: the stronger stands with the radiance of the others scaled by area, the power kept
-        re::List torch;
-        re::Stats s2;
-        re::Emitter core, halo;
-        re::make_flame(flame(10, 5, 1, 0), t, eye, 5, 1, core);
-        re::BulbDraw hd = flame(10, 5, 1, 0.1f);
-        hd.radius = 0.1f, hd.mesh = 78;
-        re::make_flame(hd, t, eye, 6, 1, halo);
-        torch.note(1, core, s2), torch.note(1, halo, s2);
-        std::vector<re::Row> rrows;
-        const re::Rank rk = torch.rank({}, rrows);
-        CHECK("two sprites 10 cm apart are one torch", rk.given == 1 && rk.merged == 1);
-        for (const re::Row& r : rrows)
-            if (r.fate == re::Fate::kGiven) CHECK("the stronger's colour holds the other's scaled by area (0.25)", near(r.e.colour[0], core.colour[0] * 1.25f, 1e-2f));
         // a flame next to a game lamp: left out as a bulb is, kept for the path mode
         rl::Lamp lamp;
         lamp.place[0] = 0.2f, lamp.place[1] = 1.0f, lamp.place[2] = 0.0f;
         std::vector<rl::Lamp> lamps = {lamp};
         re::List lit;
         re::Stats s3;
+        re::Emitter core;
+        re::make_flame(flame(10, 5, 1, 0), t, eye, 5, 1, core);
         lit.note(1, core, s3);
         std::vector<re::Emitter> kept;
         lit.eligible(lamps, kept);

@@ -64,6 +64,7 @@ bool reads_storage(const Program& p);
 /// whose three components are between a millimetre and 8: a scale; 0 none)
 struct ParticleState {
     float place[3]{};
+    uint32_t instance = 0, index = 0;   // (the instance in the draw and the record's number: the particle's identity, stable while it lives)
     float origin[3]{};   // (where the record's own matrix puts a particle at its local origin: the emitter's place; a torch's flame body is at it, its embers rise from it)
     float scale = 0;
 };

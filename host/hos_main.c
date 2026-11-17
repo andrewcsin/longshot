@@ -1566,7 +1566,7 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
 #if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
 static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
     int rx_option(int id, int otherwise);
-    static uint64_t active_view;
+    static uint64_t active_view, last_view;
     static int64_t last_tick;
     static double eye[3], yaw, pitch;
     const int64_t now = hos_now_ns();
@@ -1576,16 +1576,22 @@ static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
         active_view = 0;
         return;
     }
-    if (active_view != view || elapsed > 500000000) {
+    /* (it starts from the game's own eye only when it was not active: a stall of the view update, however long, or another view
+       object of camera zero (an event camera, an area's) used to start it over, and the camera was back where the game had it) */
+    if (!active_view) {
         double target[3];
         memcpy(eye, A64_PTR(view + 96), sizeof eye);
         memcpy(target, A64_PTR(view + 120), sizeof target);
         const double x = eye[0] - target[0], y = eye[1] - target[1], z = eye[2] - target[2];
         yaw = atan2(x, z);
         pitch = atan2(y, hypot(x, z));
-        active_view = view;
-        hos_log("cheats: free camera at %.2f %.2f %.2f", eye[0], eye[1], eye[2]);
+        hos_log("cheats: free camera at %.2f %.2f %.2f (view %#llx, last view %#llx, %lld ms since the last call)", eye[0], eye[1],
+                eye[2], (unsigned long long)view, (unsigned long long)last_view, last_tick ? (long long)(elapsed / 1000000) : -1LL);
+    } else if (active_view != view) {
+        hos_log("cheats: free camera keeps its place over another view (%#llx, was %#llx)", (unsigned long long)view,
+                (unsigned long long)active_view);
     }
+    active_view = last_view = view;
     last_tick = now;
     DWORD foreground = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &foreground);

@@ -78,9 +78,27 @@ def first_statement(lines, index):
     return index
 
 
-def main():
-    lines = SOURCE.read_text(encoding="utf-8").splitlines()
+def free_view_restart(text):
+    """The free camera starts over from the game's eye only when it was not active: a long gap between two calls or another
+    view object of camera zero used to restart it (the camera was back where the game had it)."""
+    m = re.search(r"static void oot_build_free_view\(.*?\n}\n", text, re.S)
+    if not m:
+        return ["oot_build_free_view not found"]
+    body = m.group(0)
     problems = []
+    if not re.search(r"if \(!active_view\) \{\s+double target\[3\];", body):
+        problems.append("oot_build_free_view does not restart from the game's eye only when no view was active")
+    if re.search(r"elapsed\s*>\s*500000000|active_view\s*!=\s*view\s*\|\|", body):
+        problems.append("oot_build_free_view restarts on a gap or on another view again")
+    if "active_view = last_view = view;" not in body:
+        problems.append("oot_build_free_view does not take the view on every call")
+    return problems
+
+
+def main():
+    text = SOURCE.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    problems = free_view_restart(text)
     for pattern in TOOLS:
         hits = [i for i, line in enumerate(lines) if re.search(pattern, line)]
         if not hits:

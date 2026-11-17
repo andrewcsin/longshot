@@ -330,7 +330,7 @@ void census_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
     switch (emit::sprite_of(s, p, u, true)) {
         case emit::SpriteAnswer::kYes: mine.fragment = "unlit with textures", mine.folded = true, std::memcpy(mine.rgb, u.rgb, sizeof mine.rgb), mine.alpha = u.alpha; break;
         case emit::SpriteAnswer::kLit: mine.fragment = "lit (a lighting loop)"; break;
-        case emit::SpriteAnswer::kScreen: mine.fragment = "unlit but screen-dependent"; break;
+        case emit::SpriteAnswer::kScreen: mine.fragment = "unlit but screen-dependent", mine.folded = true, std::memcpy(mine.rgb, u.rgb, sizeof mine.rgb), mine.alpha = u.alpha; break;
         case emit::SpriteAnswer::kPending: mine.fragment = "not read yet"; break;
         default: mine.fragment = "without textures"; break;
     }
@@ -344,12 +344,64 @@ void census_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
     std::lock_guard lk(S.mu);
     rt_flame_census::Row* r = S.census.row(p.key);
     if (!r) return;
+    if (mine.fragment == "not read yet") r->looked = false;   // (the program was not read this frame: asked again with the next draw)
     r->fragment = mine.fragment, r->folded = mine.folded, r->alpha = mine.alpha, r->placed = mine.placed, r->radius = mine.radius;
     std::memcpy(r->rgb, mine.rgb, sizeof r->rgb), std::memcpy(r->centre, mine.centre, sizeof r->centre);
     r->vs_blocks = pl.vs_blocks, r->fs_blocks = pl.fs_blocks, r->record_stride = pl.record_stride, r->table_stride = pl.table_stride;
     std::memcpy(r->vs_bytes, pl.vs_bytes, sizeof r->vs_bytes), std::memcpy(r->fs_bytes, pl.fs_bytes, sizeof r->fs_bytes);
     r->map = pl.map, r->records = pl.records;
     if (pl.records.empty() && pl.map_ok) r->records.push_back("(the draw has no instance to read)");
+}
+
+/// A blended draw that tests depth and does not write it, whose program reads storage blocks: a particle system. Its live particles are read from the game's records (emit::particle_places), and the draw
+/// is a flame or why not (rt_emitters::make_particle_flame: unlit, a layout found, a live particle, the particles no wider than a flame; the fairy's system is left out where the lights are made, by the
+/// game's own lamp of her type). `flames=0` counts and tells the candidates only. Returns false when the draw is not one of these (no storage block, no texture)
+bool particle_flame_draw(const NvnState& s, const Program& p, const DrawArgs& d, const View& v) {
+    emit::Unlit u;
+    const emit::SpriteAnswer answer = emit::sprite_of(s, p, u, true);
+    rt_emitters::ParticleDraw pd;
+    pd.blended = true, pd.depth_test = s.ds.dt != 0, pd.depth_write = s.ds.dw != 0;
+    pd.src = static_cast<int>(s.blend[0].src_rgb), pd.dst = static_cast<int>(s.blend[0].dst_rgb);
+    pd.fragment = answer == emit::SpriteAnswer::kYes ? 0u : answer == emit::SpriteAnswer::kScreen ? 1u : answer == emit::SpriteAnswer::kPending ? 3u : answer == emit::SpriteAnswer::kNo ? 4u : 2u;
+    if (pd.fragment <= 1) {   // (only an unlit program's records are read: the others are refused before that, and a frame has hundreds of lit particle draws)
+        emit::ParticleRead got;
+        emit::particle_places(s, p, d, rt_emitters::kParticleSample, got);
+        pd.layout = got.layout, pd.read = got.read, pd.live = static_cast<uint32_t>(got.live.size());
+        for (const emit::ParticleState& ps : got.live)
+            for (int c = 0; c < 3; c++) pd.centre[c] += ps.place[c] / static_cast<float>(got.live.size()), pd.scale = std::max(pd.scale, ps.scale);
+        for (const emit::ParticleState& ps : got.live) {
+            const float dx = ps.place[0] - pd.centre[0], dy = ps.place[1] - pd.centre[1], dz = ps.place[2] - pd.centre[2];
+            pd.spread = std::max(pd.spread, std::sqrt(dx * dx + dy * dy + dz * dz));
+        }
+        for (int c = 0; c < 3; c++) pd.rgb[c] = u.rgb[c];
+        pd.alpha = u.alpha;
+    }
+    pd.mesh = p.key;
+    rt_emitters::Emitter e;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    const uint64_t frame = texture_frame_no();
+    frame_begin(S, frame);
+    const int mode = g_flames.load();
+    const rt_emitters::Verdict verdict = rt_emitters::make_particle_flame(pd, tuning(), v.valid ? v.eye : nullptr, p.key, mode, e);
+    S.table.add(p.key, "flame", verdict);
+    S.stats.verdicts[verdict]++;
+    if (verdict == rt_emitters::kFlameOff && S.flames_told < rt_emitters::kFlamesTold) {
+        S.flames_told++;
+        logf("vk: rt emitters: flame candidate %u (flames=0, not a light) of program %016llx, a particle system: %u of %u instances read live, centre %.2f %.2f %.2f, spread %.2f m, size %.3f, folded colour "
+             "(textures as 1) %.4g %.4g %.4g alpha %.3g, blend src %d dst %d, fragment %s",
+             S.flames_told, static_cast<unsigned long long>(p.key), pd.live, pd.read, static_cast<double>(pd.centre[0]), static_cast<double>(pd.centre[1]), static_cast<double>(pd.centre[2]),
+             static_cast<double>(pd.spread), static_cast<double>(pd.scale), static_cast<double>(pd.rgb[0]), static_cast<double>(pd.rgb[1]), static_cast<double>(pd.rgb[2]), static_cast<double>(pd.alpha),
+             pd.src, pd.dst, pd.fragment == 0 ? "unlit" : "unlit, screen-dependent");
+        return true;
+    }
+    if (verdict != rt_emitters::kTaken) return true;
+    char detail[200];
+    std::snprintf(detail, sizeof detail, "a particle flame: %u of %u instances live, spread %.2f m, size %.3f, blend src %d dst %d", pd.live, pd.read, static_cast<double>(pd.spread), static_cast<double>(pd.scale), pd.src,
+                  pd.dst);
+    S.stats.draws++;
+    keep_light(S, frame, e, "a particle flame", detail);
+    return true;
 }
 
 /// A textured unlit additive draw that tests depth and does not write it (S.mu held): a flame, or why not. With `flames=0` it is counted, by program, and the first few are told in full: what the
@@ -380,7 +432,8 @@ void bulb_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
     emit::Unlit u;
     bool flame = false;
     if (g_census.load()) census_draw(s, p, d);
-    if (!emit::unlit_of(s, p, u)) {   // (a lit program, or one with a texture: the cheap tests are there; a textured unlit one is a flame's candidate)
+    if (!emit::unlit_of(s, p, u)) {
+        if (s.ds.dt && !s.ds.dw && emit::reads_storage(p) && particle_flame_draw(s, p, d, v)) return;   // (a particle system: its records are read)   // (a lit program, or one with a texture: the cheap tests are there; a textured unlit one is a flame's candidate)
         if (!(static_cast<int>(s.blend[0].dst_rgb) == rt_emitters::kBlendOne) || !(s.ds.dt && !s.ds.dw)) return;   // (not additive, or not a world sprite: nothing to say of it)
         const emit::SpriteAnswer answer = emit::sprite_of(s, p, u);
         if (answer == emit::SpriteAnswer::kNo || answer == emit::SpriteAnswer::kPending) return;

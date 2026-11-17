@@ -104,6 +104,11 @@ constexpr float kFlameWidth = 0.5f, kFlameHeight = 1.0f;   // (the proxy's semi-
 constexpr float kFlameFollow = 0.75f;      // (metres: a flame of the same mesh this near to where one was drawn is that one, moved: the stick in Link's hand keeps its light)
 constexpr float kFlameMerge = 0.4f;        // (metres: flames this near are one torch: its sprites are several draws)
 constexpr float kFlameSmooth = 0.3f;       // (the share of a frame's colour taken when a flame's colour changes: the game's flicker, smoothed over about three frames)
+// (a particle system's flames: the live particles of a draw read from the game's records, vk_rt_emit.cpp particle_places; docs/ray-tracing.md, The particle route)
+constexpr uint32_t kParticleSample = 8;     // (instances of a draw read a frame: spread over its instances)
+constexpr float kParticleSpread = 1.5f;     // (metres: the live particles of a draw lie within this radius of their centre: a torch, a stick's flame; a trail of sparks or a dust cloud is wider)
+constexpr float kFairyReach = 0.5f;         // (metres: a particle system whose place is this near a game lamp of the fairy's type is Navi's)
+constexpr float kParticleSizeDefault = 0.2f;   // (metres: the flame's radius when the records give no size)
 constexpr float kJump = 30.0f;             // (metres the camera moves between two scene frames: another place)
 constexpr uint64_t kGap = 120;             // (frames with no scene: a loading screen)
 /// NVN blend factors the weight reads (gpu/render/nvn_api.h NVN_BLEND_FUNC_*)
@@ -196,15 +201,17 @@ struct BulbDraw {
     // (a textured unlit draw, a flame's candidate: the folded colour takes the texture as 1, an upper bound)
     bool flame = false, depth_test = false, depth_write = true;
     uint64_t mesh = 0;              // (the draw's vertex buffer's key: the same for a flame that moves)
+    bool particle = false;          // (a particle system's draw: its colour is the program's, texture and screen factors taken as 1; alpha blends and a bluer hue are looked at on their own terms)
 };
 /// Why a draw gave no light (the status line counts them)
 enum Verdict : uint32_t { kTaken = 0, kNotBulb, kNoBlend, kBlendUnknown, kNotExact, kDim, kShape, kNoPlace, kFar, kHasLamp, kCapped, kPending, kShapeArea, kShapeLarge, kShapeTris, kShapeSmallPane,
-                          kShapeFairy, kFlameOff, kFlameDepth, kFlameBlend, kFlameHue, kFlameSize, kVerdicts };
+                          kShapeFairy, kFlameOff, kFlameDepth, kFlameBlend, kFlameHue, kFlameSize, kFlameLit, kFlameLayout, kFlameLive, kFlameSpread, kVerdicts };
 inline const char* verdict_name(uint32_t v) {
     static const char* names[kVerdicts] = {"taken", "not a bulb", "not blended", "blend unknown", "colour not exact", "dim", "shape", "no place", "far", "has a game lamp", "list full", "program not read yet",
                                           "shape: area under the glass minimum (0.02 m2)", "shape: area over 400 m2", "shape: over 1024 triangles in a shape", "shape: a flat surface under the pane minimum (0.04 m2)",
                                           "shape: the fairy's", "flame: switched off (flames=0)", "flame: not a world sprite (depth test off or depth write on)", "flame: not additive",
-                                          "flame: not warm (flames=1 takes red over blue, flames=2 any hue)", "flame: size or triangles out of range"};
+                                          "flame: not warm (flames=1 takes red over blue, flames=2 any hue)", "flame: size or triangles out of range", "flame: a lit program (a lighting loop: the world's light on a particle)", "flame: no layout of the records found",
+                                          "flame: no live particle read", "flame: the live particles are spread wider than a flame"};
     return v < kVerdicts ? names[v] : "?";
 }
 /// The weight of a blend: what fraction of the colour reaches the picture; negative when the blend is not one we know
@@ -289,6 +296,7 @@ struct Emitter {
     bool flame = false;
     uint64_t mesh = 0;              // (the sprite's mesh: a flame that moves is found again by it)
     float width = 0, height = 0;    // (the proxy's semi-axes, metres)
+    bool particle = false;          // (made from the live particles of a draw read from the game's records)
     float proxy_gain = 1.0f;        // (the proxy's radiance over the colour: 8 R^2 over the proxy's area)
     float moved = 0;                // (metres the flame has moved since it was first drawn, for the status)
 };
@@ -498,7 +506,8 @@ inline Verdict make_bulb(const BulbDraw& d, const Tuning& t, const float* eye, u
 /// the sprite's visible area 2 R^2 (a square of half diagonal R) times its radiance, over the proxy's mean projected area (a quarter of its surface), so L_proxy = 8 R^2 L / area
 inline Verdict make_flame(const BulbDraw& d, const Tuning& t, const float* eye, uint64_t program, int mode, Emitter& out) {
     if (!d.blended) return kNoBlend;
-    if (d.dst != kBlendOne) return kFlameBlend;   // (smoke, dust and decals blend by the inverse of the alpha: they darken as much as they add)
+    // (smoke, dust and decals blend by the inverse of the alpha: they darken as much as they add; a particle flame's own sprite is drawn that way too, and is taken)
+    if (d.dst != kBlendOne && !(d.particle && d.src == kBlendSrcAlpha && d.dst == kBlendOneMinusSrcAlpha)) return kFlameBlend;
     const float w = blend_weight(d.src, d.dst, d.alpha);
     if (w < 0.0f) return kBlendUnknown;
     if (!d.depth_test || d.depth_write) return kFlameDepth;
@@ -506,7 +515,9 @@ inline Verdict make_flame(const BulbDraw& d, const Tuning& t, const float* eye, 
     if (!(d.radius >= kFlameRadiusMin && d.radius <= kFlameRadiusMax) || d.tris == 0 || d.tris > kFlameTrisMax) return kFlameSize;
     if (mode != 2) {
         const float r = d.rgb[0], g = d.rgb[1], b = d.rgb[2];
-        if (!(r >= g && g >= b * 0.9f && b <= 0.6f * r)) return kFlameHue;
+        // (a sprite's hue lives in its texture, taken as 1: a particle flame's tint is often white, so only a clearly cold one (Navi's blue) is refused there)
+        const bool warm = d.particle ? b <= 1.25f * r && g <= 1.25f * r : r >= g && g >= b * 0.9f && b <= 0.6f * r;
+        if (!warm) return kFlameHue;
     }
     BulbDraw b = d;
     b.exact = b.alpha_exact = true;
@@ -520,6 +531,54 @@ inline Verdict make_flame(const BulbDraw& d, const Tuning& t, const float* eye, 
     e.width = kFlameWidth * d.radius, e.height = kFlameHeight * d.radius;
     out = e;
     return mode == 0 ? kFlameOff : kTaken;
+}
+
+/// What one draw of a particle system is, as read: the facts `make_particle_flame` decides on
+struct ParticleDraw {
+    bool depth_test = false, depth_write = true, blended = false;
+    int src = 0, dst = 0;
+    uint32_t fragment = 0;            // (0 unlit, 1 unlit but screen-dependent: taken as 1, 2 lit (a lighting loop), 3 not read yet, 4 no texture)
+    bool layout = false;              // (the vertex stage's records were found)
+    uint32_t read = 0, live = 0;      // (instances read, and those with a place)
+    float centre[3]{}, spread = 0;    // (the live particles' centre, and the radius they lie within round it)
+    float scale = 0;                  // (a size the records give, 0 none)
+    float rgb[3]{}, alpha = 1.0f;     // (the program's folded colour, textures and screen factors as 1)
+    uint64_t mesh = 0;
+};
+/// The flame a particle system's draw is, or why not. The rules, in order: it blends and tests depth and does not write it; the program is unlit (a lighting loop is the world's light on a particle:
+/// smoke, dust, Navi's lit glow); the records' layout was found and a live particle read; the live particles lie within kParticleSpread of their centre (a trail of embers or a dust cloud is wider); then
+/// make_flame's own: the blend, the size, the hue, the colour. `mode`: 0 off (told), 1 and 2 as make_flame. The place is the live particles' centre; the radius the spread and the records' size
+inline Verdict make_particle_flame(const ParticleDraw& p, const Tuning& t, const float* eye, uint64_t program, int mode, Emitter& out) {
+    if (!(p.blended && p.depth_test && !p.depth_write)) return kFlameDepth;
+    if (p.fragment == 2) return kFlameLit;
+    if (p.fragment == 3) return kPending;
+    if (p.fragment == 4) return kNotBulb;
+    if (!p.layout) return kFlameLayout;
+    if (p.live == 0) return kFlameLive;
+    if (!(p.spread <= kParticleSpread)) return kFlameSpread;
+    BulbDraw b;
+    for (int c = 0; c < 3; c++) b.rgb[c] = p.rgb[c], b.centre[c] = p.centre[c];
+    b.alpha = p.alpha, b.blended = true, b.src = p.src, b.dst = p.dst;
+    b.placed = true, b.particle = true, b.flame = true, b.depth_test = p.depth_test, b.depth_write = p.depth_write, b.mesh = p.mesh ^ 0x9e3779b97f4a7c15ull;
+    b.tris = 12;
+    const float size = p.scale > 0.0f ? 0.25f * p.scale : kParticleSizeDefault;
+    b.radius = std::clamp(std::max(p.spread + 0.5f * size, size), kFlameRadiusMin, kFlameRadiusMax);
+    Emitter e;
+    const Verdict v = make_flame(b, t, eye, program, mode, e);
+    if (v != kTaken && v != kFlameOff) return v;
+    e.particle = true;
+    out = e;
+    return v;
+}
+
+/// A game lamp of the fairy's type near a place: Navi's system, not a flame (has_lamp leaves the fairy's lamp out of its own rule, so this is its own)
+inline bool near_fairy(const float place[3], const std::vector<rt_lights::Lamp>& lamps, float reach = kFairyReach) {
+    for (const rt_lights::Lamp& l : lamps) {
+        if (l.type != rt_lights::kTypeFairy) continue;
+        const float dx = l.place[0] - place[0], dy = l.place[1] - place[1], dz = l.place[2] - place[2];
+        if (dx * dx + dy * dy + dz * dz <= reach * reach) return true;
+    }
+    return false;
 }
 
 /// The triangles of a draw, in the world: their area, area-weighted normal sum and centroid, as `add` takes them
@@ -771,6 +830,7 @@ public:
             Emitter& e = row.e;
             row.strength = peak(e) * weight(e);
             if (e.absorbed) row.fate = Fate::kMerged, r.merged++;
+            else if (e.flame && e.particle && near_fairy(e.place, lamps)) row.fate = Fate::kLamp, r.lamped++;   // (Navi's own system)
             else if ((e.kind == kBulb || e.kind == kGlass) && !(e.flame && flames_beside_lamps) && has_lamp(e.place, lamps, nullptr, nullptr, e.kind == kGlass ? std::max(kLampMatch, e.stop) : kLampMatch))
                 row.fate = Fate::kLamp, r.lamped++;
             else r.given++;

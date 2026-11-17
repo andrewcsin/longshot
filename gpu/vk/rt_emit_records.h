@@ -370,9 +370,13 @@ inline bool place_of(const Map& m, const Env& env, const uint8_t* rec, size_t by
     int t = -1;
     for (uint32_t b = 0; b < 32 && rows; b++)
         if (m.words.count({b, 12}) && m.words.count({b, 13}) && m.words.count({b, 14})) t = static_cast<int>(b);
-    if (!rows || t < 0) return false;
-    for (uint32_t r = 0; r < 3; r++) out[r] = field(16 * (r + 1), 0) * p[0] + field(16 * (r + 1), 1) * p[1] + field(16 * (r + 1), 2) * p[2] + word(t, 12 + r);
-    if (how) *how = "the rows at +16 +32 +48 times the position at +" + std::to_string(pos) + ", plus c" + std::to_string(t) + " words 12-14";
+    if (!rows) return false;
+    // (the three rows are a 4x3 matrix: their fourth words are the translation, as the torch's and the stick's records have them (play-1117-154616); a block that has words 12 to 14 read adds its own)
+    for (uint32_t r = 0; r < 3; r++)
+        out[r] = field(16 * (r + 1), 0) * p[0] + field(16 * (r + 1), 1) * p[1] + field(16 * (r + 1), 2) * p[2] + (t >= 0 ? word(t, 12 + r) : field(16 * (r + 1), 3));
+    if (how)
+        *how = t >= 0 ? "the rows at +16 +32 +48 times the position at +" + std::to_string(pos) + ", plus c" + std::to_string(t) + " words 12-14"
+                      : "the rows at +16 +32 +48 (a 4x3 matrix, translation in their fourth words) times the position at +" + std::to_string(pos);
     return true;
 }
 

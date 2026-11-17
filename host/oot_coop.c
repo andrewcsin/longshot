@@ -1513,6 +1513,18 @@ static int kit_consent_locked(const CoopView *view, const CoopOffer *offer) {
            G.kit_offer == offer->token && G.kit_epoch == offer->rules.epoch &&
            G.kit_session == view->session && G.kit_generation == G.save_generation;
 }
+/* Which part of the kit's consent (kit_consent_locked) failed, for the log when a setup is cancelled (hold n7: "the kit's consent no longer holds" on both games, which
+   says nothing about what). G.lock held. */
+static const char *kit_consent_why(const CoopView *view, const CoopOffer *offer) {
+    if (!coop_profile_active()) return "this is not a temporary copy";
+    if (!offer->presence_accepted) return "this game's see-and-talk acceptance is gone";
+    if (!G.kit_offer) return "no kit consent is recorded";
+    if (G.kit_offer != offer->token) return "the room's offer is not the one the kit was accepted for";
+    if (G.kit_epoch != offer->rules.epoch) return "the room's rules epoch is not the one the kit was accepted for";
+    if (G.kit_session != view->session) return "the kit's consent was given in another room session";
+    if (G.kit_generation != G.save_generation) return "the save was loaded again or its tables were rebuilt";
+    return "the kit's consent no longer holds";
+}
 static int kit_stamp_locked(const CoopView *view, const CoopOffer *offer, char *out, size_t cap) {
     OotCoopKit kit;
     if (!coop_profile_active() || !offer->presence_accepted || !G.loaded || !G.gate || !G.save_generation ||
@@ -1564,7 +1576,10 @@ static void gameplay_revoke_locked(const CoopView *v) {
     uint32_t members = 0, terms = 0;
     const int present = presentation_locked(v, &o, &members, &terms);
     int drop_kit = 0;
+    const char *why = "";     /* what the log says when this cancels a kit setup (hold n6: a ready kit was cancelled with nothing in the log) */
     if (!present || v->session != c.room_session || terms != c.terms) {
+        why = !present ? "presence is no longer accepted (the room's terms or the members this game accepted changed)" :
+              v->session != c.room_session ? "this game's own room session changed" : "the room's terms changed";
         c = (CoopGameplayContext){0};
         drop_kit = 1;
     } else {
@@ -1572,15 +1587,19 @@ static void gameplay_revoke_locked(const CoopView *v) {
         const unsigned drop = (!whole || coop_profile_active() ? COOP_GAMEPLAY_DURABLE : 0) |
                               (coop_profile_active() && (!whole || !kit_consent_locked(v, &o)) ? COOP_GAMEPLAY_TEMPORARY : 0);
         if (!whole) c.offer = c.rules_epoch = 0;
-        if (c.capabilities & drop) c.capabilities &= ~drop, drop_kit = 1;
-        if (G.kit_offer && !((present & 2) && kit_consent_locked(v, &o))) drop_kit = 1;
+        if (c.capabilities & drop) c.capabilities &= ~drop, drop_kit = 1,
+            why = !whole ? "the whole offer is no longer accepted as it was (a newcomer, a member that left, other rules)" : kit_consent_why(v, &o);
+        if (G.kit_offer && !((present & 2) && kit_consent_locked(v, &o))) drop_kit = 1, why = why[0] ? why : kit_consent_why(v, &o);
         for (int id = 1; id <= COOP_GAMEPLAY_MEMBERS; id++)
             if (c.accepted_session[id] && !(members & (1u << id))) c.accepted_session[id] = 0;
     }
     if (drop_kit) {
         G.kit_offer = 0;
         __atomic_store_n(&hos_oot_coop_kit_active, 0, __ATOMIC_RELEASE);
-        if (G.kit.state == OOT_KIT_APPLYING || G.kit.state == OOT_KIT_READY) G.kit.state = OOT_KIT_CANCELLED;
+        if (G.kit.state == OOT_KIT_APPLYING || G.kit.state == OOT_KIT_READY) {
+            hos_log("coop: kit: setup cancelled: %s; restart a temporary baseline for another kit", why);
+            G.kit.state = OOT_KIT_CANCELLED;
+        }
     }
     coop_gameplay_publish(&G.gameplay, c.capabilities ? &c : NULL);
     if (!(c.capabilities & COOP_GAMEPLAY_PRESENTATION)) __atomic_store_n(&G.presence, 0, __ATOMIC_RELEASE);
@@ -1703,6 +1722,9 @@ static void view_changed(const CoopView *v) {
     }
     AcquireSRWLockExclusive(&G.lock);
     if (G.kit.state && (v->state != COOP_JOINED || v->session != G.view.session || strcmp(v->code, G.view.code))) {
+        if (G.kit.state != OOT_KIT_CANCELLED)
+            hos_log("coop: kit: setup cancelled: this game's view of the room changed (%s); restart a temporary baseline for another kit",
+                    v->state != COOP_JOINED ? "no longer joined" : v->session != G.view.session ? "a new session" : "another room");
         G.kit.state = OOT_KIT_CANCELLED;
         __atomic_store_n(&hos_oot_coop_kit_active, 0, __ATOMIC_RELEASE);
     }

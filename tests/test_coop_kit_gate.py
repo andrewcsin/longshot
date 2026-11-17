@@ -162,7 +162,7 @@ def main():
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
     source = (a.source_root / "host/oot_coop.c").read_text()
-    functions = ["static int presentation_locked(", "static int kit_consent_locked(", "static int kit_stamp_locked(",
+    functions = ["static int presentation_locked(", "static int kit_consent_locked(", "static const char *kit_consent_why(", "static int kit_stamp_locked(",
                  "int hos_oot_coop_kit_token(", "int hos_oot_coop_kit_accept(", "static void gameplay_revoke_locked(",
                  "static int offer_of(", "static void gameplay_context_locked(", "static int kit_write(",
                  "static void temporary_kit_present(", "void hos_oot_coop_kit_update(", "int hos_oot_coop_kit_check(", "int hos_oot_coop_kit_ready("]

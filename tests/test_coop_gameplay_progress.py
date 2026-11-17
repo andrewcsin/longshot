@@ -307,7 +307,7 @@ def main():
     source = (args.source_root / "host/oot_coop.c").read_text()
     # (the writer, the meter's and the ocarina's hooks and what they need of the engine, cut out of the source by their text)
     markers = ["#define F_MAGIC_SIZE", "#define F_EQUIP_OCARINA", "#define BOSS_ASK", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
-               "static int presentation_locked(", "static int kit_consent_locked(", "static void gameplay_revoke_locked(",
+               "static int presentation_locked(", "static int kit_consent_locked(", "static const char *kit_consent_why(", "static void gameplay_revoke_locked(",
                "static void gameplay_context_locked(", "static void apply(", "void hos_oot_coop_meter_update(", "void hos_oot_coop_ocarina_update("]
     with tempfile.TemporaryDirectory(prefix="coop-progress-owner-") as name:
         folder = Path(name)

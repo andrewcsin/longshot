@@ -33,7 +33,7 @@ def main():
                                 helper.piece(source, "enum { PUB_CONTRIBUTORS"),
                                 helper.piece(source, "enum { ST_UNSEEN"), state))
     markers = ["static int ensure_engine(", "static int send_fn(",
-               "static int presentation_locked(", "static int kit_consent_locked(",
+               "static int presentation_locked(", "static int kit_consent_locked(", "static const char *kit_consent_why(",
                "static void gameplay_revoke_locked(", "static void publish_members(", "static void on_message(",
                "static void view_changed(", "static void sync_on(", "static void on_view(",
                "static int offer_of(", "static int key_accepted(", "static uint32_t shown_of(", "static void publish(",

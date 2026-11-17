@@ -2664,7 +2664,8 @@ which an empty-ring gate never got past). Setup has at most 300 safe updates. Mi
 native support, a non-temporary mount or failed readback prevents readiness; an uncertain give is never retried.
 The actual mount must be under the active copy's `user/save`, not merely contain the word `coop-sessions`.
 
-Leaving, revocation, a new session/save or changed rules cancels setup. Accepting again does not refill or reapply
+Leaving, revocation, a new session/save or changed rules cancels setup, and so does a map change or a load (the game stops being played). A cancel says so in the
+log with its cause (`coop: kit: setup cancelled: <why>; restart a temporary baseline for another kit`). Accepting again does not refill or reapply
 it: restart a temporary baseline for another kit. Already completed native operations may remain in that isolated
 copy, which is kept for recovery; they are not rolled back into a real save. Temporary sessions neither scan nor
 send ordinary progress sections. Returning uses **Temporary save** again and never imports the copy.

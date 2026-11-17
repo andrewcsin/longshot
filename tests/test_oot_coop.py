@@ -111,6 +111,7 @@ PIECES = [
     "static void boss_clear(", "static int boss_hold(", "static int boss_apply(", "static void meter_clear(", "static void meter_note(", "static int mend_meter(",
     "static uint64_t link_equipment(", "static int mend_equip(",
     "static int check_table(", "static uint32_t limit_fn(",
+    "static const char *kit_consent_why(",
     "static int presentation_locked(", "static int kit_consent_locked(", "static void gameplay_revoke_locked(", "static void publish_members(", "static void publish_none(", "static void sync_on(", "static void on_view(",
     "static int accept_always(", "static int offer_of(", "static int key_accepted(", "static uint32_t shown_of(",
     "static void publish(", "static int scenes_rule(", "static void offer_update(",

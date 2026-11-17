@@ -53,7 +53,7 @@ def main():
     elif args.mutation == "signature":
         save = replace_once(save, "!coop_sign_check(p + 288, b.peer, p, 288)", "0")
     markers = ["enum { PUB_CONTRIBUTORS", "static int send_fn(", "static int presentation_locked(",
-               "static int kit_consent_locked(", "static void gameplay_revoke_locked(", "static void publish_members(",
+               "static int kit_consent_locked(", "static const char *kit_consent_why(", "static void gameplay_revoke_locked(", "static void publish_members(",
                "static void on_message(", "static int offer_of(", "static int key_accepted(", "static uint32_t shown_of(",
                "static void publish(", "int hos_oot_coop_presentation(", "static void publish_none(",
                "static int scenes_rule(", "static void offer_update(", "int hos_oot_coop_offer(", "int hos_oot_coop_save_accept(",

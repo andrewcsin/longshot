@@ -150,21 +150,35 @@ unsigned coop_world_rule_bits(const CoopRules *rules) {
     return 0;
 }
 
-/* Everything forgotten: the same as a world never started. */
+/* The owner engine's list counter (PRESENT) belongs to this member's session on the wire: a peer takes a list only above the last one it took from the session, and ignores the
+   others as replays until COOP_OWNER_QUIET_MS (6 s) have passed since the last one it took, keeping that member's last area, status and listings meanwhile (so it counts the
+   member out of the area, or still paused, and starts a life of the Baba at the wrong count: the d12 Baba hold). An engine that is dropped (a wait, a stop) and made again for the
+   same member id in the same session must therefore go on from its counter, not start at 1 again: the counter of a running engine is kept, with the member id and the session it
+   belongs to, whenever the engine is dropped, and survives stop() as the sink and the statistics do. Another member id or session starts at 0, as the peers start it again then
+   (coop_owner_roster). A world that is not running has no engine to read: what the last one left stays. */
+static void note_seq(CoopWorld *w) {
+    if (!w->running) return;
+    w->present_seq.self = w->room.self, w->present_seq.session = w->room.session[w->room.self], w->present_seq.last = w->owner.seq;
+}
+
+/* Everything forgotten: the same as a world never started (but for the list counter, above). */
 static void stop(CoopWorld *w) {
+    note_seq(w);
     const CoopWorldSink sink = w->sink;
     const CoopWorldStats stats = w->stats;
+    const CoopWorldPresentSeq seq = w->present_seq;
     memset(w, 0, sizeof *w);
-    w->sink = sink, w->stats = stats;
+    w->sink = sink, w->stats = stats, w->present_seq = seq;
 }
 
 /* The room waits for its acceptance (a member arrived or left): the engines stop, nothing is run, sent, taken or recorded, and the ledger and the list of
    this game's own breaks and kills stay for this member id and this session, with what a life needs of the enemies (its percentage, that it is dead).
    What was only listed, and the questions waiting for an answer, are dropped: the next walk lists again. Another session (or none) while waiting forgets
    them. A member that arrives changes the count of players, and a life that started with another count must keep its percentage: that is why a started
-   life is kept. */
+   life is kept. The engine's list counter is kept too (note_seq): the game that runs again is the same member in the same session, whose lists the peers must take at once. */
 static void wait(CoopWorld *w, int self, uint64_t session) {
     if (w->running) {
+        note_seq(w);
         for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++) {
             CoopWorldEnemy *e = &w->enemy[i];
             if (!e->used || enemy_killed(w, e)) continue;
@@ -193,6 +207,7 @@ static void start(CoopWorld *w, int self, uint64_t session) {
     if (!keep) stop(w);   /* a world never started, another member id or another session: nothing is known */
     const CoopOwnerSink os = {owner_send, owner_event, w};
     coop_owner_init(&w->owner, self, &os);
+    if (session && w->present_seq.session == session && w->present_seq.self == self) coop_owner_resume(&w->owner, w->present_seq.last);   /* (the same member in the same session) */
     if (!keep) {
         const CoopLedgerSink ls = {ledger_send, ledger_set, NULL, w};
         coop_ledger_init(&w->ledger, self, &ls);

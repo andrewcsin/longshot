@@ -167,6 +167,11 @@ typedef struct {
 
 /* A zeroed engine for member self (1..8). sink may be NULL (nothing is sent). */
 void coop_owner_init(CoopOwner *o, int self, const CoopOwnerSink *sink);
+/* The PRESENT counter goes on above `seq`: the last list an engine of this member sent in this same session before it was dropped (the layer's wait or stop) and
+   made again. A peer takes a list only above the last one it took from the session (or after COOP_OWNER_QUIET_MS with none taken), so an engine that starts at 1 again
+   is a game whose lists the peer ignores as replays for that long, keeping its last area, status and listings. Call it right after coop_owner_init, for the same member
+   id and session only (a peer starts the counter of another session again: coop_owner_roster); a `seq` that is not above the counter changes nothing (it never goes back). */
+void coop_owner_resume(CoopOwner *o, uint32_t seq);
 /* The room as consent and the roster say it: sessions[m] (0 for no member) and the bit of each accepted member. Call whenever either
    changes; a member whose session changed or who is no longer accepted loses its listings and its objects at once. */
 void coop_owner_roster(CoopOwner *o, const uint64_t sessions[COOP_OWNER_MEMBERS + 1], uint32_t accepted_mask, uint64_t now);

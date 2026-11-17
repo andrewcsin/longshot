@@ -2967,6 +2967,26 @@ two-game proof of its round exists; **design** means this text is the contract t
   present at those two places; a closed gate of a save that is played calls `hos_oot_coop_world_tick(open)` and only waits). With the trace on, the log says
   once `the game is not being played: the shared world waits, for up to 60 s (breaks held N)` and, when it stops, `the game was not played for 60 s: the
   shared world stops and forgets (breaks held N)` or (a hard stop) `the game is not being played: the shared world stops (breaks held N)`.
+- **A world that waits and runs again keeps its list counter (the Baba hold 2).** In the second Baba hold B's first hit on the shared Baba counted `100 units at 100% (1 players in
+  the area)` while A's counted `71 units at 140% (2 players in the area)`: B, whose world had run for 17 s, believed A was not in the area, so its life of the Baba started at
+  100% and the two games disagreed on the scale of the same life. A's log shows its world waiting twice before that hit: `the shared world waits: no durable ticket` about 80 s before it, and
+  about 1.7 s before it `the game is not being played: the shared world waits, for up to 60 s`, followed at once by `the shared world runs`. Every wait drops the owner engine and every run makes it again, and the engine's **list counter** (the number in each PRESENT, `p.seq = ++o->seq`)
+  started at 1 again. A peer takes a list only above the last one it took from that member's session, unless `COOP_OWNER_QUIET_MS` (6 s) passed since the last it took, so for up to
+  6 s it ignored every list of the restarted game (`replays`) and kept that member's last area, status and listings: a status "paused" said just before the wait stayed, and
+  `coop_world_players` (which counts a member only with no status and a list taken within `COOP_OWNER_LIST_TTL_MS`) left it out of the count; owner claims, silent-owner timeouts and
+  the Life percentage read the same stale record. The counter of a running engine is now **kept** (`note_seq`, with the member id and session it belongs to) whenever the engine is
+  dropped, a wait or a stop, and `start` hands it back (`coop_owner_resume`, which only raises the counter) when the same member id runs again in the same non-zero session: the first
+  list after the resume is above everything the peer took, so it is taken at once, even when the wait crossed the 2 s repeat of the lists, was repeated, or ended a stop. Another
+  member id or session starts at 1 as before (a peer starts its record of a session again: `coop_owner_roster`), and a game with no session has no counter to continue. The replay
+  rule and the 6 s quiet window are as they were. The other counters of the family were read and left: the ledger's totals and generations merge by the highest and survive a wait,
+  the batch (type 8) carries no counter but the per-object epoch, and the epochs of an engine made again do start again (a Baba that the game owned at epoch 3 is claimed at 1, below the
+  peer's record, and such a claim is stale), but that is not the stuck state of the list counter: a game that waits is silent as an owner for the wait plus the election's 600 ms settle, and a peer
+  replaces an owner it has not heard for `COOP_OWNER_SILENT_MS` (2.5 s), so a Baba that the waiting game owned can pass to the other game about 2.4 s after the wait began (measured in the fixture: a wait of
+  1.7 s, the peer's claim 0.7 s after the run), with its totals, which are the ledger's; that is the election working as designed and is not changed here. The tests (`tests/coop_world_test.c`, `tests/coop_owner_test.c`) run two games over a network that loses nothing: A says
+  paused, waits 1.7 s and runs again, and B takes A's first list (its `replays` does not rise), counts two players at once, no longer sees A's status, and starts a Baba life at
+  the count for two players (329 left of 400, not 300); the same with two waits, with waits of 2.4, 5.9 and 7 s, and across a stop; another session or member id starts again. **Not changed:** the
+  game that ran again has an empty record of the others too (the wait zeroed the engine), and learns each member from its next list, 2 s later at most (measured: 1,992 ms in the fixture), so a life
+  it starts or copies in that window counts one player.
 - **A first run says what the walk sees (`HOS_COOP_TRACE=1`).** The game side finds its pots and crates by walking the game's live-actor registry from
   Link's own update. With the trace on, the first walk in each area and then one walk every 10 s is a **census** of the whole registry, whatever the walk
   lists, counted step by step so that a run that lists nothing says which step fails: `census in <area>: locked, nodes (depth), entries (bounded), unreadable,

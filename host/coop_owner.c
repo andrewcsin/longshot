@@ -408,6 +408,10 @@ void coop_owner_init(CoopOwner *o, int self, const CoopOwnerSink *sink) {
     if (sink) o->sink = *sink;
 }
 
+void coop_owner_resume(CoopOwner *o, uint32_t seq) {
+    if (seq > o->seq) o->seq = seq;
+}
+
 static void drop_listings(CoopOwner *o, int m) {
     for (unsigned i = 0; i < COOP_OWNER_OBJECTS; i++) {
         Obj *b = &o->o[i];

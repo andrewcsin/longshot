@@ -20,6 +20,11 @@ DAMAGE message; an ask for a dead or unlisted enemy is declined; a respawn after
 a non-owner without totals, of a made-up generation or for an enemy not listed, another area, another session or an unaccepted sender change nothing; a waiting
 room keeps a life's percentage and its dead; a game that enters the area is told every player's total again; the owner's batch is exact, refused when made up.
 
+The owner engine's list counter (PRESENT): a world that waits (the room's acceptance, a closed gate) or stops and runs again for the same member id and session goes on above the
+last list it sent, so the peer takes its first list at once (its replays do not rise, it counts the game in the area, A's old status is gone, and a Baba life it starts is at the
+count for two players), also after two waits, a wait across the 2 s list cadence or past the 6 s quiet window, and a stop; another session, another member id or no session at all
+starts at 1 as before.
+
     python -I -B tests/test_coop_world.py [--cc gcc] [--mutation NAME | --mutations]
 
 --mutation breaks one production rule on purpose: the compiled fixture must fail. --mutations does that for every rule below, one
@@ -41,7 +46,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # repeat them (a push from this game's own id is refused by the roster's accepted bit, and a break with the world off finds no area in the ledger):
 # they stay in the layer as the explicit rule and a later change that shares more than breaks makes the second one matter.
 MUTATIONS = {
-    "rule-absent-is-on": [("coop_world.c", "    }\n    return 0;\n}\n\n/* Everything forgotten", "    }\n    return COOP_WORLD_SUPPORTED;\n}\n\n/* Everything forgotten")],
+    "rule-absent-is-on": [("coop_world.c", "    }\n    return 0;\n}\n\n/* The owner engine's list counter", "    }\n    return COOP_WORLD_SUPPORTED;\n}\n\n/* The owner engine's list counter")],
     "rule-bits-unmasked": [("coop_world.c", "return v < 0 ? 0 : (unsigned)v & COOP_WORLD_SUPPORTED;", "return v < 0 ? 0 : (unsigned)v;")],
     "negative-rule-taken": [("coop_world.c", "return v < 0 ? 0 : (unsigned)v & COOP_WORLD_SUPPORTED;", "return (unsigned)v & COOP_WORLD_SUPPORTED;")],
     "rules-without-epoch-taken": [("coop_world.c", "if (!rules || !rules->epoch || rules->features.count > COOP_FEATURE_MAX) return 0;",
@@ -193,6 +198,17 @@ MUTATIONS = {
     "area-left-keeps-the-enemies": [("coop_world.c", "if (w->ledger.area != r->area) enemies_drop(w, 0, now);", "if (0) enemies_drop(w, 0, now);")],
     "enemy-bit-dropped-keeps-the-enemies": [("coop_world.c", "else if (same && (w->room.bits & COOP_WORLD_ENEMIES) && !(bits & COOP_WORLD_ENEMIES)) enemies_drop(w, 1, now);",
                                              "else if (0) enemies_drop(w, 1, now);")],
+    # ---- the owner engine's list counter (PRESENT) across a wait, a stop and a new session
+    "wait-forgets-the-list-counter": [("coop_world.c", "        note_seq(w);\n        for (unsigned i", "        for (unsigned i")],
+    "stop-forgets-the-list-counter": [("coop_world.c", "    note_seq(w);\n    const CoopWorldSink sink = w->sink;", "    const CoopWorldSink sink = w->sink;")],
+    "stop-erases-the-list-counter": [("coop_world.c", "w->sink = sink, w->stats = stats, w->present_seq = seq;", "w->sink = sink, w->stats = stats, (void)seq;")],
+    "run-does-not-resume-the-list-counter": [("coop_world.c", "    if (session && w->present_seq.session == session && w->present_seq.self == self) coop_owner_resume(&w->owner, w->present_seq.last);", "")],
+    "list-counter-resumed-for-another-session": [("coop_world.c", "w->present_seq.session == session && ", "")],
+    "list-counter-resumed-for-another-member-id": [("coop_world.c", " && w->present_seq.self == self) coop_owner_resume", ") coop_owner_resume")],
+    "list-counter-resumed-without-a-session": [("coop_world.c", "    if (session && w->present_seq.session == session", "    if (w->present_seq.session == session")],
+    "list-counter-resumed-one-too-low": [("coop_world.c", "coop_owner_resume(&w->owner, w->present_seq.last);", "coop_owner_resume(&w->owner, w->present_seq.last > 1 ? w->present_seq.last - 1 : 0);")],
+    "list-counter-noted-while-not-running": [("coop_world.c", "static void note_seq(CoopWorld *w) {\n    if (!w->running) return;\n", "static void note_seq(CoopWorld *w) {\n")],
+    "list-counter-of-the-first-drop-kept": [("coop_world.c", "    if (!w->running) return;\n    w->present_seq.self", "    if (!w->running || w->present_seq.last) return;\n    w->present_seq.self")],
     # ---- enemies: the owner's batch, and the totals a newcomer is told
     "batch-never-sent": [("coop_world.c", "if (!coop_world_on(w, COOP_WORLD_ENEMIES) || (w->batch_ms && now - w->batch_ms < COOP_WORLD_BATCH_MS)) return;", "if (1) return;")],
     "batch-to-every-member": [("coop_world.c", "if (len && (who >> to & 1)) to_one(w, to, 0, buf, len);", "if (len && to != w->room.self) to_one(w, to, 0, buf, len);")],

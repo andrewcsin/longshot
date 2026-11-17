@@ -125,6 +125,9 @@ typedef struct { uint64_t area; CoopObjectId id; uint32_t gen; uint8_t kill; } C
    remembered, any other is freed), forgot (the owner engine was told the life is over) */
 typedef struct { CoopObjectId id; uint32_t base, pct, gen; uint8_t used, started, gone, forgot; } CoopWorldEnemy;
 typedef struct { CoopObjectId id; int member; } CoopWorldAsk;
+/* the owner engine's list counter (PRESENT) and the member id and session it belongs to, as they were when a running engine was dropped (a wait, a stop): the engine made again
+   for the same member in the same session goes on from `last`, so the peers take its lists at once (coop_owner_resume) */
+typedef struct { int self; uint64_t session; uint32_t last; } CoopWorldPresentSeq;
 
 typedef struct {
     CoopWorldSink sink;
@@ -133,6 +136,7 @@ typedef struct {
     int kept;                                    /* waiting (room.holding): the ledger and `own` below are kept for kept_self / kept_session */
     int kept_self;
     uint64_t kept_session;
+    CoopWorldPresentSeq present_seq;             /* survives a wait and a stop, as the sink and the statistics do */
     CoopOwner owner;
     CoopLedger ledger;
     /* what the session's thread pushed and the game's thread has not taken yet, oldest first from `head` */
@@ -161,7 +165,8 @@ unsigned coop_world_rule_bits(const CoopRules *rules);
 /* The room as consent, the roster and the game say it, on the game's thread; call whenever any of it changes (once a frame is fine). bits 0
    without holding, another member id, no members or room NULL stops the engines and forgets everything the layer kept; bits 0 with holding
    (the room waits for its acceptance) stops them and keeps the breaks, for the same member id and own session; a new roster, area or status goes
-   to the engines. */
+   to the engines. Whatever stopped the engines (a wait or a stop), the list counter of the engine that ran (PRESENT) goes on when the same member id runs again
+   in the same session: the peers take a list only above the last they took, so an engine that started at 1 again would be ignored by them for 6 s. */
 void coop_world_room(CoopWorld *w, const CoopWorldRoom *room, uint64_t now);
 /* From the session's thread: a message of kind 11 (event 0) or a reliable event of kind 12 (event 1) from member `from` whose session is
    `session` (the session's own). 1 when kept, 0 when the world is off, the bytes are not an engine message or the ring is full. */

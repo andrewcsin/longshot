@@ -8,7 +8,7 @@
 //   silence     epoch+1 after COOP_OWNER_SILENT_MS exactly; an owner that comes back first keeps the object; a deposed owner is told
 //   hand-over   the distance rule, the hold, the cooldown, the fight locks, the chase, ask / state / ack, the timeout, refusals, forged answers
 //   made        the maker owns at epoch 1 and only the maker can say so
-//   counters    a list counter that does not rise, a forged counter far ahead and the quiet recovery, the answer to a newcomer
+//   counters    a list counter that does not rise, a forged counter far ahead and the quiet recovery, the counter an engine made again continues, the answer to a newcomer
 //   bounds      the listing cap, the table, the epoch that never wraps
 //   random      three engines over a network that loses, repeats and reorders, with churn: they agree on every object once it heals
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -1096,6 +1096,52 @@ static void test_present_counters(void) {
     puts("PASS owner: a list counter that does not rise is ignored; a forged one locks out for 6 s at most; a new session starts again");
 }
 
+static void test_present_counter_resume(void) {
+    // The layer's wait drops the engine and its run makes it again, for the same member in the same session. A peer takes a list only above the last it took
+    // from the session (or after COOP_OWNER_QUIET_MS with none taken), so an engine whose counter starts at 1 again is a game whose lists the peer ignores as
+    // replays for 6 s, keeping its last area, status and listings. coop_owner_resume continues the counter: the replay rule and the quiet window stay as they are.
+    CoopOwner e;
+    coop_owner_init(&e, 1, NULL);
+    coop_owner_resume(&e, 7);
+    assert(e.seq == 7);
+    coop_owner_resume(&e, 3);   // the counter never goes back
+    coop_owner_resume(&e, 0);
+    assert(e.seq == 7);
+    coop_owner_resume(&e, 9);
+    assert(e.seq == 9);
+    for (int resume = 0; resume < 2; resume++) {
+        world(2);
+        list(1, 1, 0), list(2, 1, 0);
+        run(5000);
+        coop_owner_self(&P[1].e, AREA, COOP_OWNER_ST_PAUSED, T);   // game 1 says it is paused ...
+        run(400);
+        assert(P[2].e.m[1].status == COOP_OWNER_ST_PAUSED);
+        const uint32_t last = P[1].e.seq;
+        assert(last >= 3 && P[2].e.m[1].seq == last);
+        const CoopOwnerSink sink = {sink_send, sink_event, &P[1]};   // ... and its engine is made again for the same session (a wait, a run)
+        coop_owner_init(&P[1].e, 1, &sink);
+        if (resume) coop_owner_resume(&P[1].e, last);
+        roster_for(1, 1u << 1 | 1u << 2);
+        coop_owner_self(&P[1].e, AREA, 0, T);
+        const uint32_t replays = P[2].e.stats.replays;
+        const uint64_t quiet_from = P[2].e.m[1].seq_at;   // when the peer took the last list of the session: the quiet window counts from there
+        run(20);
+        if (resume) {   // the first list after it is above the last one taken: taken at once, what the peer knew of the game is what it says now
+            assert(P[2].e.stats.replays == replays && P[2].e.m[1].seq == last + 1 && P[2].e.m[1].status == 0);
+        } else {        // the counter starts at 1: every list is a replay until the quiet window has passed since the last one taken, then one is taken again
+            assert(P[2].e.stats.replays == replays + 1 && P[2].e.m[1].seq == last && P[2].e.m[1].status == COOP_OWNER_ST_PAUSED);
+            while (T + 10 < quiet_from + COOP_OWNER_QUIET_MS) {
+                run(10);
+                assert(P[2].e.m[1].seq == last && P[2].e.m[1].status == COOP_OWNER_ST_PAUSED);
+            }
+            assert(P[2].e.stats.replays >= replays + 3);
+            run(2600);   // past the window, and one list cadence more
+            assert(P[2].e.m[1].status == 0);
+        }
+    }
+    puts("PASS owner: a resumed list counter goes on above the last list taken (never back), so the peer takes the first list at once; without it the lists are replays for the quiet window");
+}
+
 static void test_owners_answer(void) {
     // the answer to a list: what this game owns of what the member listed, at most once a second, and again after the member changes area
     world(2);
@@ -1363,6 +1409,7 @@ int main(void) {
     test_ask_timeout_and_refusals();
     test_forged_handover_messages();
     test_present_counters();
+    test_present_counter_resume();
     test_owners_answer();
     test_bounds();
     test_epoch_never_wraps();

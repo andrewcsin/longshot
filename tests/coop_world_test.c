@@ -13,7 +13,8 @@
 
 enum { GAMES = 3, LAG_MS = 40 };
 static const uint64_t AREA_X = 0xA0001ull, AREA_Y = 0xA0002ull;
-static const uint64_t SESSION[GAMES + 1] = {0, 101, 202, 303};
+static const uint64_t SESSION0[GAMES + 1] = {0, 101, 202, 303};
+static uint64_t SESSION[GAMES + 1] = {0, 101, 202, 303};   /* each game's session: a test that gives a game another one changes it (reset() puts them back) */
 
 typedef struct { int to, from, event; uint64_t due; size_t n; uint8_t bytes[COOP_LEDGER_SET_BYTES]; } Packet;
 static Packet *net;
@@ -28,6 +29,7 @@ static CoopWorldRoom room[GAMES + 1];
 static int present[GAMES + 1];       /* the game is in the room at all */
 static unsigned difficulty;          /* the rule 51 value every simulated game's room says */
 static int drop_damage;              /* the session loses every damage total (a hand-over's state is then the only way a total travels) */
+static int no_loss;                  /* the session loses no datagram (a test about what happens to one list, not about losing lists) */
 
 /* what each game's actor walk lists, every 96 ms as the adapter's does: enemy k with its base life (0: not loaded in that game) */
 enum { FOES = 70 };
@@ -46,7 +48,7 @@ static unsigned rnd(void) { return rng = rng * 1664525u + 1013904223u; }
 static int enqueue(int to, int from, int event, const uint8_t *b, size_t n) {
     if (event && net_full) return 0;
     if (event && drop_damage && coop_ledger_type(b, n) == COOP_LEDGER_DAMAGE) return 1;   /* (queued, then lost) */
-    if (!event && rnd() % 100 < 20) return 1;            /* a datagram is lost now and then */
+    if (!event && !no_loss && rnd() % 100 < 20) return 1;   /* a datagram is lost now and then */
     assert(net_n < net_cap && n <= COOP_LEDGER_SET_BYTES);
     Packet *p = &net[net_n++];
     p->to = to, p->from = from, p->event = event, p->due = clock_ms + 1 + rnd() % LAG_MS, p->n = n;
@@ -90,7 +92,8 @@ static void refresh_rooms(void) {   /* who accepts whom follows who is in the ro
 
 static void reset(void) {
     if (!net) net = calloc(net_cap, sizeof *net);
-    net_n = 0, net_full = 0, clock_ms = 1000, difficulty = 0, drop_damage = 0;
+    net_n = 0, net_full = 0, clock_ms = 1000, difficulty = 0, drop_damage = 0, no_loss = 0;
+    memcpy(SESSION, SESSION0, sizeof SESSION);
     memset(events_to, 0, sizeof events_to), memset(datagrams_to, 0, sizeof datagrams_to);
     memset(batches_sent, 0, sizeof batches_sent), memset(batch_entries, 0, sizeof batch_entries), memset(batches_to, 0, sizeof batches_to);
     memset(last_batch_n, 0, sizeof last_batch_n);
@@ -1425,6 +1428,173 @@ static void late_totals(void) {
     puts("PASS world enemies: a game that enters the area mid-life is told every player's total again, not only at that player's next hit");
 }
 
+/* ---- the owner engine's list counter across a wait, a stop and a new session
+   (d12, the Baba hold 2: A's world waited and ran again; B, whose world had run for 17 s, took none of A's lists for the next 6 s because the counter of A's
+   lists had started at 1 again and a list is taken only above the last one taken from the session. B kept A's last area, status and listings, counted one
+   player in the area and started the Baba's life at 100% where A's was at 140%.) */
+
+static uint32_t seq_of(int g) { return world[g]->owner.seq; }                  /* the counter of the last list game g sent */
+static uint32_t taken_of(int g, int m) { return world[g]->owner.m[m].seq; }    /* ... of the last list game g took from member m */
+static uint32_t replays_of(int g) { return world[g]->owner.stats.replays; }
+
+/* A and B share a Baba (4 life points) in area X and nothing is lost: A has run for 20 s, B has taken its lists and counts two players */
+static void seq_pair(void) {
+    join_all(BOTH, BOTH, AREA_X, AREA_X);
+    no_loss = 1, difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    load(1, 0, LIFE4), load(2, 0, LIFE4);
+    step(20000);
+    assert(coop_world_players(world[1]) == 2 && coop_world_players(world[2]) == 2);
+    assert(seq_of(1) >= 8 && taken_of(2, 1) + 1 >= seq_of(1) && replays_of(2) == 0);
+}
+static void a_says_paused(void) {   /* B takes the status: it counts A out of the area */
+    room[1].status = COOP_OWNER_ST_PAUSED;
+    step(600);
+    assert(world[2]->owner.m[1].status == COOP_OWNER_ST_PAUSED && coop_world_players(world[2]) == 1);
+}
+static void a_waits(unsigned ms) {
+    room[1].bits = 0, room[1].holding = 1;
+    step(ms);
+    assert(!world[1]->running && world[1]->kept);
+}
+static void a_runs(void) { room[1].bits = BOTH, room[1].holding = 0, room[1].status = 0; }
+/* A's first list after it runs again: B takes it at once (no replay), so what B knew of A is what A says now */
+static void b_takes_the_first_list(uint32_t before, uint32_t replays) {
+    step(64);   /* A's world starts at the next step and sends its list at once; it lags 40 ms at most */
+    assert(world[1]->running);
+    assert(replays_of(2) == replays);               /* B did not ignore it as a replay */
+    assert(taken_of(2, 1) > before);                /* B took it: above the last list it took from A */
+    assert(seq_of(1) > before);                     /* (A's counter went on from where it was) */
+    assert(world[2]->owner.m[1].status == 0 && coop_world_players(world[2]) == 2);
+}
+
+static void present_counter_survives_a_wait(void) {
+    seq_pair();
+    a_says_paused();
+    const uint32_t before = seq_of(1), replays = replays_of(2);
+    a_waits(1700);
+    assert(world[2]->owner.m[1].status == COOP_OWNER_ST_PAUSED && coop_world_players(world[2]) == 1);   /* B heard nothing meanwhile: A's last word stays */
+    a_runs();
+    b_takes_the_first_list(before, replays);
+    assert(hit(2, 0, 1) == 329 && view_of(2, 0).started && view_of(2, 0).pct == 140);   /* B's Baba life starts at the count for two players (300 at 100% in the log) */
+    step(2200);                                                                         /* A hears B's next list: both count two */
+    assert(coop_world_players(world[1]) == 2 && coop_world_players(world[2]) == 2 && replays_of(2) == replays);
+    puts("PASS world: a world that waits and runs again keeps its list counter: the peer takes its first list at once, counts it in the area and starts a life at the right count");
+}
+
+static void present_counter_survives_two_waits(void) {
+    seq_pair();
+    a_says_paused();
+    uint32_t before = seq_of(1), replays = replays_of(2);
+    a_waits(1700), a_runs();
+    b_takes_the_first_list(before, replays);
+    step(900);                                     /* A runs for a while: more lists (its walk lists the Baba, which changes the list) */
+    const uint32_t between = seq_of(1);
+    assert(between >= before + 2);
+    a_says_paused();
+    before = seq_of(1), replays = replays_of(2);
+    assert(before > between);
+    a_waits(1700), a_runs();                       /* the second wait starts from the counter the world reached after the first */
+    b_takes_the_first_list(before, replays);
+    assert(hit(2, 0, 1) == 329 && view_of(2, 0).pct == 140);
+    puts("PASS world: two waits with a run between keep the counter: the second resumes from where the world got to after the first, not from the first resume");
+}
+
+static void present_counter_survives_a_wait_across_the_cadence(void) {
+    static const unsigned waits[] = {2400, 5900, 7000};   /* past the 2 s the lists repeat at, just under the quiet window (6 s), and past it */
+    for (unsigned i = 0; i < sizeof waits / sizeof waits[0]; i++) {
+        seq_pair();
+        a_says_paused();
+        const uint32_t before = seq_of(1), replays = replays_of(2);
+        a_waits(waits[i]);
+        a_runs();
+        b_takes_the_first_list(before, replays);
+        assert(hit(2, 0, 1) == 329 && view_of(2, 0).pct == 140);
+    }
+    puts("PASS world: a wait that crosses the 2 s list cadence, ends just under the 6 s quiet window or passes it ends with the peer taking the first list at once");
+}
+
+static void a_new_session_starts_its_counter_again(void) {
+    seq_pair();
+    a_says_paused();
+    const uint32_t before = seq_of(1), replays = replays_of(2);
+    a_waits(500);
+    SESSION[1] = 909;                              /* A joined another room under another session while it waited: B's roster says so too */
+    refresh_rooms();
+    room[1].bits = 0, room[1].holding = 1;
+    step(100);
+    a_runs();
+    step(64);
+    assert(world[1]->running && seq_of(1) >= 1 && seq_of(1) <= 3 && seq_of(1) < before);   /* the counter of another session starts at 1: peers start it again too */
+    assert(taken_of(2, 1) >= 1 && taken_of(2, 1) <= seq_of(1) && replays_of(2) == replays);
+    assert(world[2]->owner.m[1].status == 0 && coop_world_players(world[2]) == 2);
+    puts("PASS world: another session starts its counter at 1 again, and the peer, whose roster says so, takes its lists");
+}
+
+static void a_new_member_id_or_no_session_starts_its_counter_again(void) {
+    reset();
+    no_loss = 1;
+    present[1] = 1;
+    set_room(1, 1, BOTH, AREA_X);
+    step(5000);
+    uint32_t before = seq_of(1);
+    assert(before >= 2);
+    a_waits(100);
+    room[1].self = 2, room[1].session[2] = SESSION[1], room[1].bits = BOTH, room[1].holding = 0;   /* the same session under another member id */
+    step(100);
+    assert(world[1]->running && world[1]->room.self == 2 && seq_of(1) == 1);
+    /* a game with no session of its own has no counter to continue (a peer cannot tell it from another) */
+    reset();
+    no_loss = 1;
+    present[1] = 1;
+    set_room(1, 1, BOTH, AREA_X);
+    room[1].session[1] = 0;
+    step(5000);
+    before = seq_of(1);
+    assert(world[1]->running && before >= 2);
+    room[1].bits = 0;
+    step(100);
+    assert(!world[1]->running);
+    room[1].bits = BOTH;
+    step(100);
+    assert(world[1]->running && seq_of(1) == 1);
+    puts("PASS world: another member id, or no session at all, starts the counter at 1 again");
+}
+
+static void present_counter_survives_a_stop(void) {
+    /* the rule goes off for A (a stop: everything is forgotten, the ledger too) and comes back: the same member in the same session */
+    seq_pair();
+    a_says_paused();
+    uint32_t before = seq_of(1), replays = replays_of(2);
+    room[1].bits = 0;
+    step(1700);
+    assert(!world[1]->running && !world[1]->kept);
+    a_runs();
+    b_takes_the_first_list(before, replays);
+    /* a wait that ends in a stop (the rule goes off for good while it waits), then the rule is back */
+    a_says_paused();
+    before = seq_of(1), replays = replays_of(2);
+    a_waits(500);
+    room[1].holding = 0;
+    step(1200);
+    assert(!world[1]->running && !world[1]->kept);
+    a_runs();
+    b_takes_the_first_list(before, replays);
+    /* the game is told it is not played at all (the adapter's hard stop) and plays again at once */
+    reset();
+    no_loss = 1;
+    present[1] = 1;
+    set_room(1, 1, BOTH, AREA_X);
+    step(5000);
+    before = seq_of(1);
+    assert(before >= 2);
+    coop_world_room(world[1], NULL, clock_ms);
+    assert(!world[1]->running && !world[1]->kept);
+    step(100);
+    assert(world[1]->running && seq_of(1) == before + 1);
+    puts("PASS world: a stop (the rule off, a wait that ends in a stop, a game not played) keeps the counter of the member's session too");
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);   /* (the lines that passed survive an assertion that aborts) */
     rule();
@@ -1460,6 +1630,12 @@ int main(void) {
     waiting_keeps_lives();
     owner_batch();
     late_totals();
+    present_counter_survives_a_wait();
+    present_counter_survives_two_waits();
+    present_counter_survives_a_wait_across_the_cadence();
+    a_new_session_starts_its_counter_again();
+    a_new_member_id_or_no_session_starts_its_counter_again();
+    present_counter_survives_a_stop();
     puts("PASS: the shared world's layer");
     return 0;
 }

@@ -4,7 +4,7 @@ tests/coop_owner_test.c runs a fake roster, a fake clock and a fake network betw
 walk: every message codec and its refusals; the first lister, the lowest session, the stagger and every way an owner stops being one;
 the highest (epoch, lowest member) kept against reordered, repeated, replayed, stale, jumping, made-up and other-area claims;
 epoch+1 after exactly 2.5 s of silence; the hand-over rule (distance, hold, cooldown, fight locks, chase), the ask / state / ack flow,
-the timeout, refusals and forged answers; made objects; list counters; bounds; and 100 random three-game worlds that lose, repeat and
+the timeout, refusals and forged answers; made objects; list counters (an engine made again goes on above its last one: the peer takes its first list at once); bounds; and 100 random three-game worlds that lose, repeat and
 reorder datagrams, cut links, pause games, change areas and take consent back, which must agree on every object once they heal.
 tests/coop_world_loopback_test.c (tests/test_coop_world_loopback.py) runs the same engine over real sealed sessions.
 
@@ -72,6 +72,9 @@ MUTATIONS = {
     "floor-epoch-wraps": ("coop_owner.c", "if (c->epoch >= COOP_OWNER_EPOCH_MAX) return COOP_OWNER_IGNORED;", ""),
     "floor-not-above": ("coop_owner.c", "b->floor_ms = now, b->epoch = c->epoch + 1;", "b->floor_ms = now, b->epoch = c->epoch;"),
     "floor-taken-as-a-claim": ("coop_owner.c", "if (c.arg == COOP_CLAIM_FLOOR) return recv_floor(o, &c, now);", ""),
+    "resume-does-nothing": ("coop_owner.c", "    if (seq > o->seq) o->seq = seq;", "    (void)seq;"),
+    "resume-goes-back": ("coop_owner.c", "    if (seq > o->seq) o->seq = seq;", "    o->seq = seq;"),
+    "resume-one-short": ("coop_owner.c", "    if (seq > o->seq) o->seq = seq;", "    if (seq > o->seq) o->seq = seq - 1;"),
 }
 
 

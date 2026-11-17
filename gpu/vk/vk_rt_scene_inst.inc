@@ -154,3 +154,99 @@ void inst_check(State& S, uint64_t frame, const std::vector<std::pair<uint64_t, 
         if (r.frames >= 8 && r.seen != frame && r.inst != kDormant) missing(key, r.n, "remembered");
     inst::check_done(compared);
 }
+
+// ---- the store's hard bounds (rt_inst_bound.h) ----------------------------------------------------------------------------------------------------
+/// The limits: RX_VK_RT_INST_BOUND=0 turns every one off; RX_VK_RT_INST_MAX=<n> remembered slots at most (0: no cap), RX_VK_RT_INST_AGE=<ticks> the age past which a slot is let go (0: none); the
+/// fractions of the budget, the video memory and the tables are rt_inst_bound.h's
+const inst::bound::Limits& inst_limits() {
+    static const inst::bound::Limits L = [] {
+        inst::bound::Limits l;
+        const char* e = getenv("RX_VK_RT_INST_MAX");
+        if (e && *e) l.max_slots = (uint32_t)std::max(atoi(e), 0);
+        e = getenv("RX_VK_RT_INST_AGE");
+        if (e && *e) l.max_age = (uint64_t)std::max(atoll(e), 0ll);
+        if (const char* off = getenv("RX_VK_RT_INST_BOUND"); off && *off && atoi(off) == 0) l.max_slots = 0, l.max_age = 0, l.blas_high = l.vram_high = l.table_high = 1e9;
+        if (!l.max_slots) l.max_slots = 0x7fffffffu;
+        if (!l.max_age) l.max_age = ~0ull >> 1;
+        logf("vk: rt inst: the store's bounds: at most %u remembered slots, none left undrawn for %llu ticks, the least recently drawn let go over %.0f %% of the bottom levels' budget, %.0f %% of the video memory the "
+             "driver allows or %.0f %% of the bindless table or the residuals' (RX_VK_RT_INST_MAX, RX_VK_RT_INST_AGE, RX_VK_RT_INST_BOUND=0 for none)",
+             l.max_slots, (unsigned long long)l.max_age, l.blas_high * 100.0, l.vram_high * 100.0, l.table_high * 100.0);
+        return l;
+    }();
+    return L;
+}
+
+/// Every 64 presents (scene_present): remembered models let go where an age, the cap, the bottom levels' budget, the video memory or a table the records keep in use says. The slot is released, the model is
+/// taken out of the map of remembered ones (it comes again only when the camera draws it for 8 frames) and its bottom level dropped when nothing holds it or draws it
+void inst_bound_pass(State& S, uint64_t now, uint64_t budget) {
+    if (!inst::active()) return;
+    inst::Store& T = inst::store();
+    uint64_t used = 0, allowed = 0;
+    inst::bound::Pressure p;
+    p.remembered = T.live_of(inst::kRemembered);
+    p.blas_bytes = S.blas_bytes, p.blas_budget = budget;
+    if (vram_usage(&used, &allowed)) p.vram_used = used, p.vram_allowed = allowed;
+    p.bindless_used = bindless::stats().used, p.bindless_capacity = bindless::capacity();
+    p.resid_used = hrec::residuals_used(&p.resid_capacity);
+    std::vector<std::pair<uint32_t, uint64_t>> slots;
+    T.slots_of(inst::kRemembered, slots);
+    std::vector<inst::bound::Cand> cands;
+    cands.reserve(slots.size());
+    for (const auto& [slot, drawn] : slots) {
+        uint64_t bytes = 0;
+        if (const auto r = S.remembered.find(T.key_of(slot)); r != S.remembered.end())
+            if (const auto b = S.blas.find(r->second.n.g); b != S.blas.end() && b->second.as) bytes = b->second.bytes / std::max<uint32_t>(1, T.slots_on(&b->second));
+        cands.push_back({slot, T.tick() - drawn, bytes});
+    }
+    const inst::bound::Pick pick = inst::bound::victims(inst_limits(), p, std::move(cands));
+    for (const uint32_t slot : pick.slots) {
+        Geo g{};
+        bool known = false;
+        if (const auto r = S.remembered.find(T.key_of(slot)); r != S.remembered.end()) g = r->second.n.g, known = true, S.remembered.erase(r);
+        T.release(slot);
+        if (!known) continue;
+        const auto b = S.blas.find(g);
+        if (b != S.blas.end() && !T.pinned(&b->second) && now - b->second.used > 2) {
+            drop_blas(S, b->second);
+            S.blas.erase(b);
+            S.st_evicted++;
+        }
+    }
+    for (int i = 0; i < inst::bound::kReasons; i++) S.st_bound[i] += pick.by[i];
+    if (pick.by[inst::bound::kBlas] || pick.by[inst::bound::kVram]) S.bound_hold = T.tick() + 300;   // (no remembered model takes a slot for 300 ticks: it would be built again at once)
+    static std::atomic<int> told{0};
+    if (!pick.slots.empty() && told++ < 40)
+        logf("vk: rt inst: bounds: %zu remembered slots let go (%u too old, %u over the cap, %u for the bottom levels, %u for the video memory, %u for a table the records keep in use), freeing about %llu MB; "
+             "%u remembered slots left, bottom levels %llu of %llu MB, video memory %llu of %llu MB",
+             pick.slots.size(), pick.by[0], pick.by[1], pick.by[2], pick.by[3], pick.by[4], (unsigned long long)(pick.freed >> 20), T.live_of(inst::kRemembered), (unsigned long long)(S.blas_bytes >> 20),
+             (unsigned long long)(budget >> 20), (unsigned long long)(p.vram_used >> 20), (unsigned long long)(p.vram_allowed >> 20));
+}
+
+/// Every 600 presents: one line that shows the growth in a minute, and a WARNING where the bottom levels pass 90 % of their budget or the video memory 90 % of what is allowed
+void inst_bound_report(State& S, uint64_t now) {
+    uint64_t used = 0, allowed = 0;
+    const bool vram = vram_usage(&used, &allowed) && allowed;
+    uint32_t built = 0, held_by_nothing = 0;
+    const inst::Store& T = inst::store();
+    for (const auto& kv : S.blas) {
+        if (!kv.second.as) continue;
+        built++;
+        if (!T.pinned(&kv.second) && now - kv.second.used > 2) held_by_nothing++;
+    }
+    logf("vk: rt scene bound: %u stored slots (%u static shadow map casters, %u remembered models; the oldest remembered was drawn %llu ticks ago), bottom levels %zu entries, %u built, %llu of %llu MB, %u pinned by "
+         "slots, %u held by nothing (idle, not yet let go); video memory %llu of %llu MB allowed; let go by the bounds since the last line: %llu too old, %llu over the cap, %llu for the bottom levels, "
+         "%llu for the video memory, %llu for a table", T.live(), T.live_of(inst::kStatic), T.live_of(inst::kRemembered), (unsigned long long)T.oldest_age(inst::kRemembered), S.blas.size(), built,
+         (unsigned long long)(S.blas_bytes >> 20), (unsigned long long)(S.blas_budget >> 20), T.pins(), held_by_nothing, (unsigned long long)(used >> 20), (unsigned long long)(allowed >> 20),
+         (unsigned long long)S.st_bound[0], (unsigned long long)S.st_bound[1], (unsigned long long)S.st_bound[2], (unsigned long long)S.st_bound[3], (unsigned long long)S.st_bound[4]);
+    std::memset(S.st_bound, 0, sizeof S.st_bound);
+    const bool blas_hot = S.blas_budget && (double)S.blas_bytes > 0.9 * (double)S.blas_budget, vram_hot = vram && (double)used > 0.9 * (double)allowed;
+    if ((blas_hot || vram_hot) && now - S.bound_warned >= 600) {
+        S.bound_warned = now;
+        if (blas_hot)
+            logf("vk: rt scene: WARNING: the bottom levels use %llu MB, over 90 %% of their budget (%llu MB): the store lets the least recently drawn kept models go", (unsigned long long)(S.blas_bytes >> 20),
+                 (unsigned long long)(S.blas_budget >> 20));
+        if (vram_hot)
+            logf("vk: rt scene: WARNING: video memory is %llu of %llu MB allowed, over 90 %%: past it the machine may stop responding; the store lets kept models go at 85 %%", (unsigned long long)(used >> 20),
+                 (unsigned long long)(allowed >> 20));
+    }
+}

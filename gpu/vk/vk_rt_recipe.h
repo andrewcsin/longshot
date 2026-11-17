@@ -64,6 +64,9 @@ uint32_t put_raw(const uint32_t* words, uint64_t frame, uint32_t* gen);
 /// Whether entry `index` is still the one of generation `gen`, marking it used this frame (false: it was given to another)
 bool use_raw(uint32_t index, uint32_t gen, uint64_t frame);
 
+/// The entries of the table of residuals in use (a table that is full leaves the draws that come after with today's picture: what the instance store's bound looks at)
+uint32_t entries_used();
+
 /// An instance record made, by the recipe's state and reason (and whether the program is unlit); an approximate one's kinds
 void note_record(uint32_t state, uint32_t why, bool unlit);
 void note_approx(uint32_t kinds);

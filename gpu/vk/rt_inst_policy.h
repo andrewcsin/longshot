@@ -138,7 +138,7 @@ public:
         }
         Meta& m = meta_[s];
         m = Meta{};
-        m.kind = k, m.key = key, m.nr = nr, m.blas = blas, m.urgent = true;
+        m.kind = k, m.key = key, m.nr = nr, m.blas = blas, m.urgent = true, m.drawn = frame_;
         index_[key] = s;
         near_map_.emplace(near_key(nr, 0, 0, 0), s);
         loose_map_.emplace(loose_key(nr, 0, 0, 0), s);
@@ -238,6 +238,27 @@ public:
     }
     void set_aux(uint32_t s, uint32_t index) { meta_[s].aux = index; }
     uint32_t pins() const { return (uint32_t)by_blas_.size(); }
+    /// How many slots hold a bottom level (a bottom level of a model placed twice is held by two)
+    uint32_t slots_on(const void* blas) const {
+        const auto it = by_blas_.find(blas);
+        return it == by_blas_.end() ? 0u : (uint32_t)it->second.size();
+    }
+    /// The store's tick: frames it has begun (what `drawn` counts)
+    uint64_t tick() const { return frame_; }
+    uint64_t drawn_at(uint32_t s) const { return meta_[s].drawn; }
+    /// The slots of a kind, with the tick each was last drawn at
+    void slots_of(Kind k, std::vector<std::pair<uint32_t, uint64_t>>& out) const {
+        out.clear();
+        for (uint32_t s = 0; s < hw_; s++)
+            if (meta_[s].kind == k) out.push_back({s, meta_[s].drawn});
+    }
+    /// How long ago the oldest slot of a kind was drawn (0: none)
+    uint64_t oldest_age(Kind k) const {
+        uint64_t oldest = 0;
+        for (uint32_t s = 0; s < hw_; s++)
+            if (meta_[s].kind == k && frame_ - meta_[s].drawn > oldest) oldest = frame_ - meta_[s].drawn;
+        return oldest;
+    }
     std::vector<uint32_t> static_pending;
     uint32_t static_known = 0;
     bool statics_stale = true;
@@ -293,7 +314,7 @@ private:
         bool hidden = false, alpha = false, urgent = false, counted = false;
         uint8_t cls = 0;
         uint32_t aux = 0;   // (a static caster's index in the scene's vector of them)
-        uint64_t sup_frame = 0, written = 0;
+        uint64_t sup_frame = 0, written = 0, drawn = 0;   // (drawn: the store's tick the camera last drew something at its place, or it was made)
     };
     void grow(uint32_t want) {
         const uint32_t old = base_;
@@ -322,6 +343,7 @@ private:
             m.sup_frame = frame_;
             sup_now_.push_back(s);
         }
+        m.drawn = frame_;   // (the camera draws what stands at its place: in use)
         if (!m.hidden) {
             m.hidden = true;
             hidden_++;

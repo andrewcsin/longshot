@@ -52,6 +52,8 @@ struct Draw {
 
 /// (ours) A kept instance's record, made again as the old rules make it now from the draw, with no log or count: what RX_VK_RT_PERSIST=check compares the stored record with
 rt_hitrec::Rec expected(const Draw& d);
+/// (ours) The residuals' table's entries in use, and its size in *capacity (the instance store's bound looks at what the records keep in use)
+uint32_t residuals_used(uint32_t* capacity);
 /// (ours) The stored row, as the table has it (false: no such row)
 bool row_of(uint32_t row, rt_hitrec::Rec* out);
 /// (ours) A kept instance's record looked after, on its turn (the store's slot's number is its row): the bindless slots it names are kept in use and its residual's entry used this frame; false: the

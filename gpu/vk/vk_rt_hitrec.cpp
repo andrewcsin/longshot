@@ -559,6 +559,11 @@ bool keep_row(uint32_t row, uint64_t frame) {
     return true;
 }
 
+uint32_t residuals_used(uint32_t* capacity) {
+    *capacity = recipe::kTableEntries;
+    return recipe::entries_used();
+}
+
 bool row_of(uint32_t row, rt_hitrec::Rec* out) {
     State& S = st();
     std::lock_guard lk(S.mu);

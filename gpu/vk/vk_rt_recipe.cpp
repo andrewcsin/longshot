@@ -439,6 +439,12 @@ uint32_t put_raw(const uint32_t* words, uint64_t frame, uint32_t* gen) {
     return slot;
 }
 
+uint32_t entries_used() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return kTableEntries - static_cast<uint32_t>(S.free_slots.size());
+}
+
 bool use_raw(uint32_t index, uint32_t gen, uint64_t frame) {
     State& S = st();
     std::lock_guard lk(S.mu);

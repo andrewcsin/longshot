@@ -99,6 +99,7 @@
 #include "vk_rt_holes.h"   // (ours, not #727's: a terrain patch open at the game's holes, without micromaps)
 #include "vk_rt_cost.h"   // (ours, not #727's: RX_VK_RT_COST, where the top level's CPU time goes)
 #include "vk_rt_inst.h"   // (ours, not #727's: RX_VK_RT_PERSIST, the instances that keep their slot in the top level)
+#include "vk_rt_bindless.h"   // (ours, not #727's: the store's bound looks at the bindless table the records keep in use)
 #include "vk_rt_omm.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -498,6 +499,10 @@ struct State {
     uint64_t static_mesh_asked = 0, static_mesh_done = 0;
     float remembered_eye[3]{};                             // (the camera's place the frame before: a jump is another place)
     uint64_t st_remembered = 0;
+    uint64_t st_bound[inst::bound::kReasons]{};   // (ours, not #727's: remembered slots let go by the store's bounds since the last status line, by reason)
+    uint64_t bound_hold = 0;                      // (the store's tick before which no remembered model takes a slot again: a pass let go for the bottom levels or the video memory)
+    uint64_t blas_budget = 0;                     // (the bottom levels' budget in bytes, from scene_present)
+    uint64_t bound_warned = 0;                    // (the frame of the last WARNING line)
     std::unordered_map<uint64_t, Blas> skins;   // (the skinned draws' own, by geometry and which draw of it in the frame)
     // (a skinned geometry's objects, their keys in `skins`; and the draw each was last drawn by, to place it out of view)
     std::unordered_map<uint64_t, std::vector<uint64_t>> skin_keys;
@@ -4088,7 +4093,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         // (ours, not #727's: the kept set's bound. RX_VK_RT_KEEP_BOUND=<m>: a remembered model farther from the camera than that has no slot until it is near again; RX_VK_RT_KEEP_AGE=<frames>: one the
         // camera has not drawn for that long is let go of. Both 0 (off) by default, both only with the instance store)
         static const float keep_bound = (float)std::max(env_int("RX_VK_RT_KEEP_BOUND", 0), 0);
-        static const int keep_age = std::max(env_int("RX_VK_RT_KEEP_AGE", 0), 0);
+        static const int keep_age = std::max(env_int("RX_VK_RT_KEEP_AGE", (int)inst_limits().max_age), 0);   // (the default is the store's bound; 0 off)
         uint32_t bound_sent = 0, bound_woken = 0, bound_aged = 0;
         // (ours, not #727's: with the store the loop is over the models that need a look this frame: those with no slot, the stored ones whose turn it is, the dormant once in 16 frames)
         std::vector<uint64_t> rem_work;
@@ -4162,6 +4167,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 probe_store = false;
                 if (placing) {
                     if (persist && !stored) {
+                        if (T.tick() < S.bound_hold || T.live_of(inst::kRemembered) >= inst_limits().max_slots + inst_limits().max_slots / 10) {   // (ours, not #727's: the bounds say no room now)
+                            rem_next();
+                            continue;
+                        }
                         const uint32_t slot = T.alloc(it->first, inst::near_of(GeoHash{}(g), r.n.m), inst::kRemembered, &b->second, 60000, false);
                         if (slot == inst::kNoSlot) {
                             rem_next();
@@ -5061,6 +5070,8 @@ void scene_present() {
             if (now - it->second.b.used > 120 && it->second.b.as) drop_blas(S, it->second.b), drop_micromap(S, it->second);
             ++it;
         }
+        S.blas_budget = budget;
+        inst_bound_pass(S, now, budget);   // (ours, not #727's: the store's kept models let go, the least recently drawn first, where the bounds say)
         if (S.blas_bytes > budget) {
             std::vector<std::pair<uint64_t, const Geo*>> by_age;
             for (auto& kv : S.blas)
@@ -5144,6 +5155,7 @@ void scene_present() {
         std::memset(S.st_reasons, 0, sizeof S.st_reasons);
     }
     if (S.presents % 600 == 0) inst::report();   // (ours, not #727's)
+    if (S.presents % 600 == 0) inst_bound_report(S, texture_frame_no());   // (ours, not #727's: also with the store off, for the bottom levels and the video memory)
     if (cost::on() && S.presents % 600 == 0) cost::report(S.cost);   // (ours, not #727's)
     big::present(S.presents);   // (ours, not #727's: the leave list's control file every 30 presents, the biggest instances told every 600)
     who::present();   // (ours, not #727's: the sun probes' answers, vk_rt_scene_who.h)

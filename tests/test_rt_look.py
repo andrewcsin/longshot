@@ -137,7 +137,8 @@ def main():
          "the mask part: the rows are under the switches and the tune file")
     need("if (lv.ao_strength >= 0.0f) base.ao_strength = lv.ao_strength;" in run_pass and "if (lv.sun_soft >= 0.0f) base.sun_soft = lv.sun_soft;" in run_pass and
          "if (lv.filter >= 0.0f) base.filter = lv.filter, base.history = lv.history;" in run_pass, "the mask part: a row at its default sets nothing")
-    need("look::gi_strength(opts.rt_look, t.strength, t.strength_named)" in gi and "t.strength_named = true" in gi and 'getenv("RX_VK_RT_GI_STRENGTH") != nullptr' in gi,
+    need("look::gi_strength(opts.rt_look, t.strength, t.strength_named)" in gi and "t.strength_named = true" in gi and
+         'strength_text = getenv("RX_VK_RT_GI_STRENGTH")' in gi and "strength_named = strength_text && *strength_text" in gi,
          "global illumination: the switch's and the control file's strength win over the row")
 
     # 7. documented

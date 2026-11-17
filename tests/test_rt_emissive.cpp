@@ -265,6 +265,35 @@ int main() {
         // (the cells: the bulb's cells list the lantern)
         CHECK("the cell lists exist for the grid's cells", book.emissive().cells > 0 && book.emissive().words[9] == book.grid().indices.size());
     }
+    // a flame: its proxy is an ellipsoid at the sprite, its radiance keeps the intensity the sprite shows, and it follows the flame that moves
+    {
+        const float at[3] = {1, 2, 3};
+        std::vector<float> e;
+        rm::ellipsoid(at, 0.1f, 0.2f, e);
+        float lo = 1e9f, hi = -1e9f, wide = 0;
+        for (size_t i = 0; i + 3 <= e.size(); i += 3) lo = std::min(lo, e[i + 1]), hi = std::max(hi, e[i + 1]), wide = std::max(wide, std::fabs(e[i] - 1.0f));
+        CHECK("the proxy is 80 triangles, tall as its semi-axis and narrower", e.size() == 80 * 9 && near_to(hi, 2.2f, 1e-3f) && near_to(lo, 1.8f, 1e-3f) && near_to(wide, 0.1f, 1e-2f));
+        CHECK("its area is below the bounding box's and above the sphere of the horizontal axis", rm::triangles_area(e) > 4.0f * 3.14159265f * 0.01f * 0.9f && rm::triangles_area(e) < 4.0f * 3.14159265f * 0.04f);
+        re::Emitter flame;
+        flame.kind = re::kBulb, flame.flame = true, flame.radius = 0.15f, flame.range = 3.0f, flame.key = 31, flame.drawn_radius = 0.2f, flame.width = 0.1f, flame.height = 0.2f;
+        flame.colour[0] = 3.0f, flame.place[0] = 1, flame.place[1] = 2, flame.place[2] = 3;
+        rg::Book book;
+        std::vector<re::Emitter> in = {flame};
+        book.update(in, 1.0f, 0.1);
+        book.update(in, 1.0f, 0.6);
+        const rm::Built& b = book.emissive();
+        const size_t rec = rm::kHeadWords + rm::kSlotWords;
+        const float gain = 8.0f * 0.2f * 0.2f / rm::triangles_area(e);
+        CHECK("one light of 80 triangles, a bulb and a guess", b.lights == 1 && b.triangles == 80 && (b.words[rec + 3] & rm::kBulb) != 0 && (b.words[rec + 3] & rm::kGuess) != 0 && (b.words[rec + 3] & rm::kHasSlot) == 0);
+        CHECK("its radiance: the colour times 8 R^2 over the proxy's area", near_to(rd(b.words, rec + 4), 3.0f * gain, 1e-3f));
+        const std::vector<uint32_t> first = b.words;
+        in[0].place[0] = 1.5f;
+        book.update(in, 1.0f, 0.1);
+        CHECK("the flame moved: the proxy is made again at its new place", book.emissive().words != first && book.emissive().triangles == 80);
+        in[0].colour[0] = 4.0f;
+        book.update(in, 1.0f, 0.1);
+        CHECK("its colour changed: the record keeps the gain", near_to(rd(book.emissive().words, rec + 4), 4.0f * gain, 1e-3f));
+    }
     std::puts("ok");
     return 0;
 }

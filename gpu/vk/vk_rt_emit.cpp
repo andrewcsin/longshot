@@ -521,6 +521,36 @@ bool unlit_of(const NvnState& s, const Program& p, Unlit& out) {
     return true;
 }
 
+SpriteAnswer sprite_of(const NvnState& s, const Program& p, Unlit& out) {
+    const Stage* fs = fragment_of(p);
+    if (!fs || fs->info.texture_descriptors.empty()) return SpriteAnswer::kNo;   // (no texture: a bulb's program, unlit_of's)
+    if (!fs->info.storage_buffers_descriptors.empty()) return SpriteAnswer::kStorage;   // (a particle system's records)
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    auto it = S.programs.find(p.key);
+    if (it == S.programs.end()) {
+        const uint64_t frame = texture_frame_no();
+        if (S.read_frame != frame) S.read_frame = frame, S.read_now = 0;
+        if (S.read_now >= kReadsAFrame || S.programs.size() >= kProgramsMax) return SpriteAnswer::kPending;
+        S.read_now++;
+        auto pg = std::make_unique<Program_>();
+        std::vector<uint32_t> code;
+        if (read_code(*fs, code)) analyse(*pg, code);
+        it = S.programs.emplace(p.key, std::move(pg)).first;
+    }
+    const Program_& pg = *it->second;
+    if (!pg.read || pg.e.verdict != re::Verdict::kUnlit) return SpriteAnswer::kLit;
+    if (pg.e.dep != re::Dep::kSolid) return SpriteAnswer::kScreen;
+    const re::Folded f = fold_for(s, *fs, pg.e);
+    out = {};
+    for (int c = 0; c < 3; c++) out.rgb[c] = f.v[c];
+    out.alpha = f.alpha, out.exact = false, out.alpha_exact = false;
+    out.src = static_cast<int>(s.blend[0].src_rgb), out.dst = static_cast<int>(s.blend[0].dst_rgb);
+    out.blended = (s.color.blend_en & 1) != 0;
+    out.shape = pg.e.shape;
+    return SpriteAnswer::kYes;
+}
+
 LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out, unsigned accept) {
     const Stage* fs = fragment_of(p);
     if (!fs) return LitAnswer::kNo;

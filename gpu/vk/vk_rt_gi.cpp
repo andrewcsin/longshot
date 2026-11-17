@@ -151,7 +151,8 @@ struct Tune {
     int kernel = env_int("RX_VK_RT_GI_KERNEL", 3, 3, 5);   // (the filter's kernel: 5 x 5 or 3 x 3 taps)
     float length = env_float("RX_VK_RT_GI_LENGTH", 8.0f, 0.1f, 1000.0f);
     float strength = env_float("RX_VK_RT_GI_STRENGTH", 1.0f, 0.0f, 64.0f);
-    bool strength_named = getenv("RX_VK_RT_GI_STRENGTH") != nullptr;   // (ours, rt_look.h: the switch's or the control file's strength is over the Bounce light strength row)
+    const char *strength_text = getenv("RX_VK_RT_GI_STRENGTH");   // (ours, rt_look.h: the switch's or the control file's strength is over the Bounce light strength row)
+    bool strength_named = strength_text && *strength_text;   // (ours, rt_look.h: a value switch, so an empty value names nothing and 0 is a strength)
     float add = env_float("RX_VK_RT_GI_ADD", 2.0f, 0.0f, 64.0f);
     float replace = env_float("RX_VK_RT_GI_REPLACE", 0.0f, 0.0f, 1.0f);
     float occlude = env_float("RX_VK_RT_GI_OCCLUDE", 0.0f, 0.0f, 1.0f);

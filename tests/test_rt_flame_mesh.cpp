@@ -1,0 +1,82 @@
+// A flame drawn as a mesh (gpu/vk/rt_flame_mesh.h): the mesh the draw's vertex stage puts in the world, the checks it passes before it is a light, and the reduction that measures its colour from the picture
+// (the same numbers as shaders/rt_flame_measure.comp). No game, no Vulkan.
+#include "../gpu/vk/rt_flame_mesh.h"
+
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+#define CHECK(name, condition) do { if (!(condition)) { std::fprintf(stderr, "FAIL %s at line %d\n", name, __LINE__); return 1; } } while (0)
+
+namespace fm = mkwvk::rt_flame_mesh;
+
+namespace {
+// a tetrahedron-like flame of four triangles around (0, 1, 0), 0.3 m wide, as a list of 12 places
+std::vector<float> flame() {
+    const float apex[3] = {0, 1.5f, 0}, b[4][3] = {{-0.15f, 1.0f, -0.15f}, {0.15f, 1.0f, -0.15f}, {0.15f, 1.0f, 0.15f}, {-0.15f, 1.0f, 0.15f}};
+    std::vector<float> v;
+    for (int k = 0; k < 4; k++) {
+        const float* p = b[k];
+        const float* q = b[(k + 1) % 4];
+        for (const float* a : {p, q, apex})
+            for (int c = 0; c < 3; c++) v.push_back(a[c]);
+    }
+    return v;
+}
+}  // namespace
+
+int main() {
+    fm::Mesh m;
+    CHECK("a flame is a mesh", fm::build(flame(), 12, false, m) == fm::Why::kOk && m.used == 4 && m.tris.size() == 36 && m.area > 0.3f && m.area < 0.6f);
+    CHECK("its centre is inside it", std::fabs(m.centre[0]) < 0.01f && m.centre[1] > 1.0f && m.centre[1] < 1.5f && m.extent > 0.45f && m.extent < 0.55f);
+
+    // the stage collapses the mesh to its centre when the camera is within a metre of it: no triangle has an area, no light that frame
+    std::vector<float> collapsed(36, 0.0f);
+    for (size_t i = 0; i < collapsed.size(); i++) collapsed[i] = (i % 3 == 1) ? 1.2f : 0.0f;
+    CHECK("a collapsed mesh is no light", fm::build(collapsed, 12, false, m) == fm::Why::kNoTriangle);
+    // a place that is wrong makes the whole reading wrong
+    std::vector<float> bad = flame();
+    bad[7] = NAN;
+    CHECK("a NaN is no reading", fm::build(bad, 12, false, m) == fm::Why::kNotFinite);
+    bad = flame(), bad[4] = 2.0e5f;
+    CHECK("a place beyond 100 km is no reading", fm::build(bad, 12, false, m) == fm::Why::kFarPlace);
+    bad = flame(), bad[0] = 9.0f;
+    CHECK("a mesh larger than 5 m is no flame", fm::build(bad, 12, false, m) == fm::Why::kTooLarge);
+    CHECK("too few vertices", fm::build(flame(), 2, false, m) == fm::Why::kNoVertices && fm::build({}, 0, false, m) == fm::Why::kNoVertices);
+    // a strip of a quad is two triangles
+    const std::vector<float> quad = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0};
+    CHECK("a strip", fm::build(quad, 4, true, m) == fm::Why::kOk && m.used == 2 && std::fabs(m.area - 1.0f) < 1e-5f);
+    // the cap of triangles
+    std::vector<float> many;
+    for (int t = 0; t < 100; t++)
+        for (int k = 0; k < 3; k++) many.push_back(static_cast<float>(t % 7) * 0.05f + (k == 1 ? 0.2f : 0.0f)), many.push_back(k == 2 ? 0.2f : 0.0f), many.push_back(0.1f * static_cast<float>(k));
+    CHECK("the cap", fm::build(many, 300, false, m) == fm::Why::kOk && m.used == fm::kTrisMax && m.dropped == 100 - fm::kTrisMax);
+
+    // the reduction: a flame adds 0.8 0.2 0.05 over 100 pixels of a dark picture; the rest of the picture does not change
+    fm::Sums sums;
+    for (int i = 0; i < 5000; i++) {
+        const float before[3] = {0.009f, 0.008f, 0.006f};
+        const bool flame_pixel = i < 100;
+        const float after[3] = {before[0] + (flame_pixel ? 0.8f : 0.0f), before[1] + (flame_pixel ? 0.2f : 0.0f), before[2] + (flame_pixel ? 0.05f : 0.0f)};
+        fm::add_pixel(sums, before, after);
+    }
+    float rgb[3];
+    CHECK("the mean of the rise", fm::mean_of(sums, rgb) && sums.s[3] == 100 && std::fabs(rgb[0] - 0.8f) < 0.01f && std::fabs(rgb[1] - 0.2f) < 0.01f && std::fabs(rgb[2] - 0.05f) < 0.01f);
+    // a pixel that got darker adds nothing, one that rose beyond the clamp adds the clamp
+    fm::Sums dark;
+    const float a[3] = {1, 1, 1}, b[3] = {0.5f, 0.5f, 0.5f};
+    for (int i = 0; i < 8; i++) fm::add_pixel(dark, a, b);
+    CHECK("a darker pixel is not the draw's", dark.s[3] == 0 && !fm::mean_of(dark, rgb));
+    fm::Sums big;
+    const float z[3] = {0, 0, 0}, huge[3] = {1000, 0, 0};
+    for (int i = 0; i < 10; i++) fm::add_pixel(big, z, huge);
+    CHECK("the clamp", fm::mean_of(big, rgb) && std::fabs(rgb[0] - fm::kClamp) < 0.01f);
+    // too few pixels: the flame is not in the picture
+    fm::Sums few;
+    for (int i = 0; i < 3; i++) fm::add_pixel(few, z, a);
+    CHECK("too few pixels", !fm::mean_of(few, rgb) && rgb[0] == 0.0f);
+    // the sums cannot overflow at the clamp over a whole 1280 x 720 picture
+    CHECK("no overflow", static_cast<double>(fm::kClamp) * fm::kScale * 1280.0 * 720.0 < 4294967295.0);
+    std::puts("ok");
+    return 0;
+}

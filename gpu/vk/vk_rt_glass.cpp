@@ -25,6 +25,7 @@ struct State {
     std::string last_ctl;
     bool dirty = true;                       // (a rule that sets masks changed: poll says so once)
     std::unordered_set<uint64_t> picked;     // (programs `glasspick=` added: kept apart from glassprog's list)
+    std::unordered_set<uint64_t> picked_geometry;   // (the geometries of the instances picked: the glass of a pick as the emitters' draws know it)
     struct Inst { uint64_t program = 0, geometry = 0; uint32_t mask = 0, triangles = 0; char kind = 0; };
     std::vector<Inst> insts;                 // (by row of the top level, while probing)
     bool probing = false, pick_now = false;
@@ -97,6 +98,18 @@ bool passes(uint64_t program) {
     if (!S.windows.count(program) && !S.picked.count(program) && std::find(S.live.extra.begin(), S.live.extra.end(), program) == S.live.extra.end()) return false;
     S.passed_now++, S.instances_total++;
     return true;
+}
+
+bool is_window_program(uint64_t program) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.windows.count(program) || S.picked.count(program) || std::find(S.live.extra.begin(), S.live.extra.end(), program) != S.live.extra.end();
+}
+
+bool is_window_geometry(uint64_t geometry) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return geometry && S.picked_geometry.count(geometry);
 }
 
 void set_ray_mask(uint8_t mask) {
@@ -176,6 +189,7 @@ void pick_resolve(uint32_t index) {
         return;
     }
     const State::Inst& i = S.insts[index];
+    S.picked_geometry.insert(i.geometry);
     const bool is_new = S.picked.insert(i.program).second;
     if (is_new) S.dirty = true;
     logf("vk: rt glass: glasspick (%.3f, %.3f): instance %u, program %016llx (glassprog=%016llx), geometry %016llx, mask %#x, %u triangles: %s; glasspass is %s%s",

@@ -12,7 +12,7 @@
 
 namespace mkwvk::rt_flame_census {
 
-constexpr uint32_t kProgramsMax = 12;   // (programs told an interval)
+constexpr uint32_t kProgramsMax = 64;   // (programs told an interval: 12 held the depth-tested particle systems; `flamecensus=2` takes every blended draw, the stick's flame drew into a particle layer the first census never saw)
 constexpr uint32_t kRecordsMax = 4;     // (records decoded a program an interval)
 
 /// One program's draws since the last time the census was told

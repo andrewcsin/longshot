@@ -8,6 +8,10 @@ namespace mkwvk::rt::glass {
 
 /// The emitters (vk_rt_emitters.cpp pane_draw): a program whose flat panes are windows (a lit draw whose colour depends on the view), glowing now or not
 void note_program(uint64_t program);
+/// A program that is a window's glass whatever the mode (found by the emitters, named by `glassprog=`, or picked by `glasspick=`), and a geometry a pick found: for the emitters, which make an opaque glass
+/// pane a light of the emissive list (vk_rt_emitters.cpp pane_draw, `glasspanes=`)
+bool is_window_program(uint64_t program);
+bool is_window_geometry(uint64_t geometry);
 /// The scene, once a frame (vk_rt_scene.cpp scene_tlas): the control file's words are read; whether anything that sets an instance's mask changed since the frame before (the word, the
 /// extra programs, a window program found), so that the instance store writes its rows again
 bool poll();

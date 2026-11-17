@@ -55,7 +55,7 @@ def main():
     need("if (glass::poll() && persist) T.make_all_urgent();" in scene and scene.index("if (glass::poll() && persist)") < scene.index("if (inst::was_reset()) {"), "the store writes its rows again when the rule changes, before they are looked at")
     need("void make_all_urgent() {" in inst and "m.urgent = true;" in function(inst, "void make_all_urgent() {"), "the store's call")
     # 2. the emitters name the programs
-    need("glass::note_program(p.key);" in function(emitters, "void pane_draw(") and "if (e.kind == rt_emitters::kWindow && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) {" in function(emitters, "void pane_draw("), "a window program is told, glowing or dim")
+    need("glass::note_program(p.key);" in function(emitters, "void pane_draw(") and "if (!glass_pane && e.kind == rt_emitters::kWindow && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) {" in function(emitters, "void pane_draw("), "a window program is told, glowing or dim")
     # 3. the module
     need("rt_glass::passes_under(S.live.mode)" in function(glass, "bool passes(") and "S.windows.count(program)" in function(glass, "bool passes(") and "S.live.extra" in function(glass, "bool passes("), "passes() is the mode and the program lists")
     need('getenv("RX_VK_RT_LAMPS_CTL")' in function(glass, "bool poll()") and 'getenv("RX_VK_RT_GLASSPASS")' in glass, "the word is the lamp shadows' file's, and the environment's at the start")

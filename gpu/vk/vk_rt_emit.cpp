@@ -677,6 +677,46 @@ bool flip_sprites(const NvnState& s, const Program& p, const DrawArgs& d, uint32
     return true;
 }
 
+bool flame_mesh(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t instance, uint32_t max_vertices, MeshRead& out) {
+    out = {};
+    const Stage* vs = vertex_stage(p);
+    if (!vs || d.mesh || d.instances < 1 || d.count < 3) return out.why = "no vertex stage, a mesh draw or nothing drawn", false;
+    if (d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES && d.prim != NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP) return out.why = "the primitive is not a list or a strip of triangles", false;
+    out.strip = d.prim == NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    auto it = S.vms.find(p.key);
+    if (it == S.vms.end()) {
+        if (S.vms.size() >= 64) return out.why = "the interpreter's programs are full", false;
+        std::vector<uint32_t> code;
+        if (!read_code(*vs, code)) return out.why = "the vertex stage's code could not be read yet", false;
+        it = S.vms.emplace(p.key, std::make_unique<rt_spv_vm::Vm>(std::move(code))).first;
+    }
+    const rt_spv_vm::Vm* vm = it->second.get();
+    if (!vm || !vm->ok()) return out.why = "the vertex stage could not be read", false;
+    const rt_emit_records::Env renv = stage_env(s, *vs);
+    const uint32_t count = std::min<uint32_t>(static_cast<uint32_t>(d.count), max_vertices);
+    out.ran = true;
+    for (uint32_t v = 0; v < count; v++) {
+        uint32_t index = 0;
+        if (!vertex_index_of(d, v, &index)) return out.why = "the index buffer is not readable", false;
+        rt_spv_vm::Env env;
+        env.vertex = index, env.base_vertex = static_cast<uint32_t>(d.base_vertex), env.instance = instance, env.base_instance = static_cast<uint32_t>(d.base_instance);
+        env.cbuf = renv.cbuf;
+        env.storage = [&renv](uint32_t ssbo, uint64_t byte, uint32_t width, uint32_t* o) { return renv.storage(ssbo, byte, width, 0, o); };
+        env.attr = [&](uint32_t loc, uint32_t o[4]) { return fetch_attribute(s, d.base_vertex, index, instance, loc, o); };
+        rt_spv_vm::Out o;
+        if (!vm->run(env, o)) return out.why = "the vertex stage's run stopped: " + o.why, false;
+        float w4[4]{};
+        const uint32_t loc = out.location ? out.location : (o.location.count(15) ? 15u : 12u);
+        if (!output_floats(o, loc, w4, 3)) return out.why = "the stage has no world place (location 15 or 12)", false;
+        out.location = loc;
+        for (int c = 0; c < 3; c++) out.places.push_back(w4[c]);
+        out.vertices++;
+    }
+    return true;
+}
+
 bool reads_storage(const Program& p) {
     const Stage* fs = fragment_of(p);
     const Stage* vs = vertex_stage(p);

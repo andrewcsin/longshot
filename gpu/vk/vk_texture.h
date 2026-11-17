@@ -77,6 +77,7 @@ struct Texture {
     uint64_t verify_hash = 0;      // (RX_VK_VERIFY_DIM: its guest memory's hash when last uploaded)
     uint64_t blocks_hash = 0;      // (longshot) decoded ASTC: its blocks' hash at its last whole upload, 0 when unknown (astc_reuse.h)
     bool freed_listed = false;     // (finalized by the game and listed by blocks_hash: its image may serve a new texture)
+    uint32_t look_gen = 0;         // (Link's colours, link_look_upload.h) the choice it was last uploaded under when a recipe names it, 0 for any other texture: stale() when the choice moved
     bool reuse_retire = false;     // (its image served one: it goes at the next texture_frame unless used again first)
     uint32_t checked_epoch = 0;
     uint64_t upload_value = 0;   // (the submission its last upload was recorded in, and the parallel replay's segment

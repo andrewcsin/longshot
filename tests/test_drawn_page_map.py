@@ -182,6 +182,7 @@ CUT_SEED
 // nullptr when it is)
 Texture* touch(Texture* tex) {
     const bool gpu_dirty = false;   // (no buffer the GPU wrote over its storage)
+    const bool look_remake = false;   // (no choice of Link's colours moved: link_look.h)
 CUT_SINCE
 CUT_CHECK
     upload_done(tex, memory_generation());
@@ -357,7 +358,7 @@ int main() {
 # the check of a texture already uploaded, and the check of one the GPU owns
 SEED = "    if (!tex->uploaded && tex->gpu >= (1ull << 40) && tex->page_map.empty()) {"
 SINCE = "    const uint64_t since = "
-CHECK = "    if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty)) return tex;"
+CHECK = "    if (tex->uploaded && !gpu_dirty && !look_remake && !texture_dirty(*tex, since, dirty)) return tex;"
 LIVE = "if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)) return tex;"
 
 # (C++ comments, and the string and character literals that may hold what looks like one: blanked, each character but a

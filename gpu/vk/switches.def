@@ -79,6 +79,7 @@ SW(HOS_KEEP_DISPLAY, kill, bool, "on: the display's idle timer is reset every 30
 SW(HOS_KEEP_FREED_PAGES, kill, bool, "freed guest pages are discarded (given back to the OS)", "=1 keeps freed guest pages committed instead of discarding them.")
 SW(HOS_LANGUAGE, player, string, "language.txt, else English (US)", "Sets the language the game and the menu run in (e.g. pt-BR), over language.txt.")
 SW(HOS_LARGE_PAGES, attempt, bool, "off: normal pages", "=1 reserves the guest window in 2 MB large pages, for fewer TLB misses.")
+SW(HOS_LINK_TUNIC, player, string, "the menu's Link's colours row (link_tunic=)", "=RRGGBB sets the colour of Link's tunic for this run over the options file (off or empty: the game's own colours).")
 SW(HOS_LOG_BATCH_MS, tune, int, "250 ms", "Sets how often the log writer thread writes queued lines (0 to 2000 ms; 0: as they come).")
 SW(HOS_LOG_SYNC, kill, bool, "log lines are queued and written by a writer thread", "=1 has each thread write its own log lines, as before.")
 SW(HOS_LONG_WAITS, diag, bool, "off", "Logs an untimed event wait still blocked after 5 s, with thread and caller.")

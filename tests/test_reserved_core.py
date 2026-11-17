@@ -271,7 +271,7 @@ int main() {
         {
             mkwvk::ReplayPin pin;
             CHECK(mask_now() == reserved);
-            const uint8_t* got = mkwvk::guest_bytes(gpu, n, scratch);
+            const uint8_t* got = mkwvk::guest_bytes_read(gpu, n, scratch);
             for (uint64_t i = 0; i < n; i += 4093) CHECK(got[i] == (uint8_t)((gpu + i) * 13));
         }
         CHECK(mask_now() == process);   // (the pin undone)
@@ -335,7 +335,7 @@ def threads_check(cxx, cc):
                      'thread_local int replay_pin_depth = 0;', 'thread_local DWORD_PTR replay_pin_prev = 0;',
                      block(replay, 'struct ReplayPin {') + ';'])
     texture = (ROOT / 'gpu/vk/vk_texture.cpp').read_text(encoding='utf-8')
-    gather = block(texture, 'const uint8_t* guest_bytes(uint64_t gpu, uint64_t n, std::vector<uint8_t>& scratch) {')
+    gather = block(texture, 'const uint8_t* guest_bytes_read(uint64_t gpu, uint64_t n, std::vector<uint8_t>& scratch) {')
     helpers = block(texture, 'void helper_thread_start() {') + '\n' if 'void helper_thread_start() {' in texture else ''
     fixture = THREADS.replace('@REPLAY@', pin).replace('@TEXTURE@', helpers + gather)
     with tempfile.TemporaryDirectory(prefix='reserved-core-threads-') as tmp:

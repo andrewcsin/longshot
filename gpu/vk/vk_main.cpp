@@ -30,6 +30,7 @@
 static_assert(mkwvk::kQueueGraphics == VK_QUEUE_GRAPHICS_BIT && mkwvk::kQueueCompute == VK_QUEUE_COMPUTE_BIT);
 #include "gpu_choice.h"
 #include "vk_menu.h"
+#include "link_look_upload.h"
 #include "vk_bug_report.h"
 #include "auto_settings.h"
 #include "vk_dlss.h"
@@ -277,6 +278,8 @@ bool create_instance() {
 }
 
 bool pick_device() {
+    // (Link's colours: the builder's recipe table, read at the first texture that could be one of Link's. Before menu_init, which applies the saved choice)
+    link_look::set_recipes_path(game_folder_path() + "look/recipes.txt");
     menu_init();
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(dev.instance, &n, nullptr);

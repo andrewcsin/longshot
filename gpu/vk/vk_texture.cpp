@@ -63,6 +63,7 @@
 #include "bc_levels.h"
 #include "astc_bc_policy.h"
 #include "astc_reuse.h"
+#include "link_look_upload.h"
 #include "drawn_writeback.h"
 #include "vram_compact.h"
 #include "commit_room.h"
@@ -1073,8 +1074,8 @@ LevelGeo level_geo(const Texture& tex, uint32_t level) {   // (level: the image'
     return g;
 }
 
-/// The guest bytes [gpu, gpu + n) in host memory: in place when contiguous, else copied into scratch
-const uint8_t* guest_bytes(uint64_t gpu, uint64_t n, std::vector<uint8_t>& scratch) {
+/// The guest bytes [gpu, gpu + n) in host memory: in place when contiguous, else copied into scratch (the game's own, as it is: guest_bytes below lays Link's colours over them)
+const uint8_t* guest_bytes_read(uint64_t gpu, uint64_t n, std::vector<uint8_t>& scratch) {
     uint64_t avail = 0;
     const uint8_t* p = host->gpu_ptr(gpu, &avail);
     // (below 1 TB the GPU address is the guest's: the storage as it was at the submit being replayed, where the game has
@@ -1102,7 +1103,24 @@ const uint8_t* guest_bytes(uint64_t gpu, uint64_t n, std::vector<uint8_t>& scrat
     }
     return scratch.data();
 }
+/// The same bytes with the recoloured copy of one of Link's textures laid over them while its upload runs (link_look_upload.h): then always a copy, in scratch,
+/// and the game's memory is never written. The idea is daurosk's patch 0020's (oot-remake-multiplayer)
+const uint8_t* guest_bytes(uint64_t gpu, uint64_t n, std::vector<uint8_t>& scratch) {
+    const uint8_t* p = guest_bytes_read(gpu, n, scratch);
+    if (!link_look::overlaps(gpu, n)) return p;
+    if (p != scratch.data()) scratch.assign(p, p + n);
+    link_look::overlay(gpu, scratch.data(), n);
+    return scratch.data();
+}
 
+/// (Link's colours, link_look_upload.h) a texture one of the recipes names: this thread's overlay begun, the guest's bytes hashed in place (not through the overlay)
+link_look::Hit look_begin(const Texture& tex, uint64_t total, bool partial, std::vector<uint8_t>& scratch) {
+    if (!link_look::wanted(total, tex.d.width, tex.d.height)) return {};
+    link_look::Upload up;
+    up.gpu = tex.gpu, up.total = total, up.width = tex.d.width, up.height = tex.d.height, up.nvn_format = (int)tex.nvn_format;
+    up.partial = partial, up.astc = tex.astc, up.bc = tex.bc, up.vk_format = (int)tex.format;
+    return link_look::begin(up, guest_bytes_read(tex.gpu, total, scratch));
+}
 /// The alpha an RGB format widened to RGBA gets: one in the format's own encoding (by component size alone, SNORM8 read
 /// -0.008, UNORM16 0.23 and the integer formats 255, 15360 or 0x3F800000)
 uint32_t widen_alpha(VkFormat f) {
@@ -1833,6 +1851,13 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     if (upload_never(tex)) return false;
     const uint64_t total = tex.guest_size;
     st_uploads++;
+    // (Link's colours, link_look_upload.h) a texture one of the recipes names is uploaded from a recoloured copy of its storage, through guest_bytes, on the CPU route
+    // (patch 0020's rule: no GPU unswizzle and no all-zero clear, which read the guest's memory as it is), and is not listed for reuse (the copy's colour is its
+    // own). One it names under the game's own colour is only marked, so that a colour chosen later makes it again (texture_for, look_remake)
+    struct LookScope { ~LookScope() { link_look::end(); } } look_scope;
+    std::vector<uint8_t> look_scratch;
+    const link_look::Hit look = look_begin(tex, total, dirty != nullptr, look_scratch);
+    tex.look_gen = look.hit ? look.generation : 0;
     {   // RX_VK_LOG_UPLOADS=<present>: the uploads from that present on (200 of them; what churns)
         static const int64_t from = getenv("RX_VK_LOG_UPLOADS") ? atoll(getenv("RX_VK_LOG_UPLOADS")) : -1;
         static int logged;
@@ -1850,19 +1875,19 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     }
     if (tex.astc) {
         tex.blocks_hash = 0;
-        if (!dirty && !tex.uploaded && reuse_upload(tex, total)) return up_route = UP_ASTC, true;
+        if (!look.hit && !dirty && !tex.uploaded && reuse_upload(tex, total)) return up_route = UP_ASTC, true;
     }
     if (tex.astc && (up_route = UP_ASTC, upload_astc_gpu(tex, total, dirty))) return true;
     up_route = UP_CPU;
     if (tex.bc) return false;   // (no CPU path into BC3)
     // (the GPU's unswizzle reads guest memory as it is: not where the capture kept the storage as it was at its submit)
-    if (!(tex.gpu < (1ull << 40) && memory_has_shadow(tex.gpu, total)) && upload_unswizzle_gpu(tex, total, dirty))
+    if (!look.overlay && !(tex.gpu < (1ull << 40) && memory_has_shadow(tex.gpu, total)) && upload_unswizzle_gpu(tex, total, dirty))
         return up_route = UP_GPU, true;
     const bool linear = nvn_tex_is_linear(&tex.d);
     int widen_from = 0;
     const VkFormat src_vf = tex.d.format ? vk_format(tex.nvn_format).format : tex.format;
     widened(src_vf, &widen_from);
-    if (upload_all_zero(tex, total, dirty, widen_from != 0)) return true;
+    if (!look.overlay && upload_all_zero(tex, total, dirty, widen_from != 0)) return true;
     const int src_bpb = tex.bpb;
     const int out_bpb = tex.astc ? 4 : widen_from ? (widen_from == 3 ? 4 : widen_from == 6 ? 8 : 16) : src_bpb;
     const uint32_t copy_layers = tex.type == VK_IMAGE_TYPE_3D ? 1 : tex.layers;
@@ -1942,7 +1967,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                                                   ? std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u) : 1u;
                     uint64_t avail = 0;
                     const uint8_t* direct = host->gpu_ptr(tex.gpu + from, &avail);
-                    const bool gather_parts = nthreads > 1 && !(direct && avail >= need) && from < total;
+                    const bool gather_parts = nthreads > 1 && !(direct && avail >= need) && from < total && !look.overlay;
                     const uint8_t* src = nullptr;
                     if (gather_parts) {
                     } else if (from < total && total - from >= need) {
@@ -1950,6 +1975,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                     } else {
                         scratch.assign(need, 0);
                         if (from < total) host->gpu_read(tex.gpu + from, scratch.data(), total - from);
+                        if (from < total) link_look::overlay(tex.gpu + from, scratch.data(), total - from);
                         src = scratch.data();
                     }
                     const auto u0 = std::chrono::steady_clock::now();
@@ -3084,7 +3110,9 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     // and stayed the flat placeholder they were made with)
     const uint64_t seen_before = tex->gpu_wrote_seen;   // (put back if the upload fails: the write is still to be taken)
     const uint64_t gpu_dirty = tex->uploaded ? gpu_wrote_into(*tex) : 0;
-    const bool partial = !gpu_dirty && tex->uploaded && !tex->gpu_written && !tex->released;
+    // (Link's colours: a texture one of the recipes names, made under a choice that has moved since: uploaded whole again, from the guest's bytes, under the choice now)
+    const bool look_remake = tex->uploaded && link_look::stale(tex->look_gen) && !tex->gpu_written && !tex->released;
+    const bool partial = !gpu_dirty && !look_remake && tex->uploaded && !tex->gpu_written && !tex->released;
     // (a texture the GPU drew and the game finalized: only what the CPU wrote since then. Its memory never got the
     // GPU's texels, and a write before (another variable in the same page) re-uploaded garbage over a drawn LUT:
     // the rainbow sky)
@@ -3097,7 +3125,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  "%llu)", tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format,
                  (unsigned long long)frame_no, (unsigned long long)tex->last_written);
     }
-    if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty)) return tex;
+    if (tex->uploaded && !gpu_dirty && !look_remake && !texture_dirty(*tex, since, dirty)) return tex;
     const uint64_t gen = memory_generation();
     // (storage render targets took last, which the CPU has not written since: nothing to upload, the memory holds
     // nothing the GPU's images did not replace. The game's transient heaps move with the dynamic resolution, and a

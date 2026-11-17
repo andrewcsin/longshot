@@ -856,7 +856,7 @@ vec3 specular_ray(vec3 from, vec3 N, vec3 V, float rough, vec3 f0, ivec2 g, floa
     atomicAdd(s_more[kCntSpecDist - kCntBounceMore], uint(min(h.t, kNoHit) * 100.0));
     atomicAdd(s_more[kCntSpecMet - kCntBounceMore], 1u);
     vec3 hp, hn, ha;
-    return weight * bounce_radiance(h.record, from, L, h.t, h.face, h.area, h.inst, h.prim, h.bary, g, factor, dist, 160u, am, 0u, hp, hn, ha);
+    return weight * bounce_radiance(h.record, from, L, h.t, h.face, h.area, h.inst, h.prim, h.bary, g, factor, dist, 160u, am, 0u, hp, hn, ha) * pt.lunit.z;   // (the light that arrives by a bounce: the bounce strength too, as the diffuse path's)
 }
 #endif
 

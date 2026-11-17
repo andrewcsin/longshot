@@ -46,6 +46,15 @@ inline View view_from(const char* name) {
 // divided by the specular albedo (the split-sum fit of the BRDF's integral, F0 A + B), each with its hit distance in the alpha (metres; kNoHit where the ray met nothing or there was none). With the guides'
 // albedo and normal and roughness and the depth they are the inputs of a denoiser (NRD's, DLSS-RR's, FSR Ray Regeneration's).
 /// The Path tracing: glow strength row's steps (opts.rt_pt_glow): 0.5, 1, 2, 4, 6, 8, 12, 16; default 4 (index 3) until the owner has judged it
+/// The path's depth by the Path tracing: bounces row's steps (opts.rt_pt_depth): 1, 2, 3, 4, 6, 8, default 2; `depth=` wins when written (word > 0)
+inline int depth_of(int word, int step) {
+    static const int v[6] = {1, 2, 3, 4, 6, 8};
+    return word > 0 ? word : v[step < 0 ? 0 : step > 5 ? 5 : step];
+}
+inline float bounce_strength(int step) {
+    static const float v[6] = {1.0f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f};
+    return v[step < 0 ? 0 : step > 5 ? 5 : step];
+}
 inline float glow_strength(int step) {
     static const float v[8] = {0.5f, 1.0f, 2.0f, 4.0f, 6.0f, 8.0f, 12.0f, 16.0f};
     return v[step < 0 ? 0 : step > 7 ? 7 : step];
@@ -106,13 +115,13 @@ struct Live {
     float light_gain = 1.0f;   // (the lights' gain, on top of their units)
     // P3: the bounce
     bool bounce = true;        // (the sky term's ray, where it meets a surface, brings that surface's light)
-    float bounce_gain = 1.0f;  // (the bounce's gain)
+    float bounce_gain = -1.0f; // (bouncegain=<x>: the bounce light's gain, which wins over the Path tracing: bounce light strength row's when written; -1: the row's)
     float bounce_ambient = 0.0f;   // (the share of the sky's ambient a bounce hit has besides the sun and the lights: 0 none)
     int hit = 1;               // (the hit's colour from the game's textures: 0 off, 1 on, 2 on without the one-texture guess; needs RX_VK_RT_HIT=1)
     int hit_steps = 128;
     float hit_lod = 0.0f;
     // P4: the further bounces and the specular ray
-    int depth = 2;             // (the bounces a path may have: 1 is P3's one; 2 and more by a Russian roulette)
+    int depth = 0;             // (depth=<1-8>: the bounces a path may have: 1 is P3's one; 2 and more by a Russian roulette; wins over the Path tracing: bounces row's when written; 0: the row's, default 2)
     float rr_min = 0.1f;       // (the Russian roulette's least chance of a path going on, 0.02..1)
     bool spec = true;          // (one ray for the highlight's sky and surfaces on the smooth surfaces)
     float spec_rough = 0.4f;   // (the roughness below which a surface gets that ray)

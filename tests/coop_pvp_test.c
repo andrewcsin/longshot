@@ -82,11 +82,12 @@ static void harvest(unsigned i) {
     for (unsigned k = 0; k < n && note_n[i] < 64; k++) memcpy(notes[i][note_n[i]++], tmp[k], COOP_PVP_NOTE);
 }
 static unsigned wire_out;
+static uint64_t sess[2] = {101, 202};   /* the session each game's messages carry (the opponent's session changes when it comes back) */
 static void deliver(unsigned from) {
     CoopPvpMsg m[COOP_PVP_OUT]; unsigned n = coop_pvp_take_out(&G[from].p, m, COOP_PVP_OUT);
     for (unsigned k = 0; k < n; k++) {
         wire_out++;
-        CHECK(coop_pvp_push(&G[1 - from].p, from + 1, from ? 202 : 101, m[k].bytes, sizeof m[k].bytes));
+        CHECK(coop_pvp_push(&G[1 - from].p, from + 1, sess[from], m[k].bytes, sizeof m[k].bytes));
     }
 }
 /* one game frame of both games, dt ms apart; what one sent is queued at the other before its next frame */
@@ -120,7 +121,7 @@ static const char *last_swing(unsigned i) {
 }
 static void fresh_pair(const CoopRules *r) {
     memset(G, 0, sizeof G); memset(notes, 0, sizeof notes); memset(note_n, 0, sizeof note_n);
-    T = 100000; wire_out = 0; reset_bodies();
+    T = 100000; wire_out = 0; reset_bodies(); sess[0] = 101; sess[1] = 202;
     CoopDuelTerms t = terms(r);
     for (unsigned i = 0; i < 2; i++) {
         coop_pvp_init(&G[i].p, &tune); G[i].ctx = context(i, T); G[i].peer_valid = 1; coop_pvp_prepare(&G[i].p, &t);
@@ -492,10 +493,40 @@ static void wire_tests(void) {
     CHECK(G[A].p.in_n == 0 && has_note(A, "was ignored") && !has_note(A, "is held"));
     puts("PASS: wire size and member bounds, bounded queue, no match from a stranger or from a claimed id, a running duel is never replaced");
 }
+/* PvpNight: the opponent comes back (it left the room and joined again, or the relay gave it a new session). This game's room read has prepared the terms with the
+   new session, but the last match this game kept (finished or interrupted) still names the old one. A Ready from the returned player opens a NEW match and is judged
+   against the CURRENT terms: it used to be dropped as a stranger's, so the game that pressed Ready second counted down alone (the other waited 30 s and gave up). */
+static void rejoin_tests(void) {
+    CoopPvpTune t; coop_pvp_tune_default(&t); tune = t;
+    CoopRules r = rules(2, 400);
+    CoopArena ar = arena(); uint8_t members[] = {1, 2}; uint64_t sessions[] = {101, 303};
+    CoopDuelTerms back;
+    CHECK(coop_duel_terms(&back, &r, &ar, 1, 33, members, sessions));
+    for (unsigned who = 0; who < 2; who++) {                       /* B presses Ready first, then A; and the other way round */
+        fresh_pair(&r); to_active();
+        coop_pvp_cancel(&G[A].p, &G[A].ctx, T); harvest(A); deliver(A); step(33); step(33);
+        CHECK(G[A].p.duel.state == COOP_DUEL_INTERRUPTED && G[B].p.duel.state == COOP_DUEL_INTERRUPTED);
+        sess[B] = 303; coop_pvp_prepare(&G[A].p, &back); coop_pvp_prepare(&G[B].p, &back);
+        const unsigned first = who ? A : B, second = who ? B : A;
+        ready(first); step(33); step(33);
+        ready(second); step(33); step(33);
+        CHECK(G[A].p.duel.state == COOP_DUEL_COUNTDOWN && G[B].p.duel.state == COOP_DUEL_COUNTDOWN);
+        CHECK(G[A].p.duel.terms.id == G[B].p.duel.terms.id && G[A].p.duel.terms.session[B] == 303 && G[B].p.duel.terms.session[B] == 303);
+        run_ms(3100); CHECK(G[A].p.duel.state == COOP_DUEL_ACTIVE && G[B].p.duel.state == COOP_DUEL_ACTIVE);
+        slash(B); run_ms(800); expect_hp(4, 8);                    /* the new match plays: B's slash cost A a heart, both games agree */
+    }
+    /* a Ready under the OLD session, once the terms name the new one, is a stranger's again (nothing is adopted from it) */
+    fresh_pair(&r); to_active();
+    coop_pvp_cancel(&G[A].p, &G[A].ctx, T); harvest(A); deliver(A); step(33); step(33);
+    coop_pvp_prepare(&G[A].p, &back);                              /* A's terms name B's NEW session; B still sends under the old one */
+    ready(B); step(33); step(33);
+    CHECK(G[A].p.duel.state == COOP_DUEL_INTERRUPTED && !G[A].p.duel.ready[B] && has_note(A, "was ignored"));
+    puts("PASS: the opponent that comes back under a new session is judged against the current terms: its first Ready opens a new match whichever game pressed first");
+}
 int main(void) {
     coop_pvp_tune_default(&tune);
     tune_tests(); geometry_tests(); swing_tests(); observer_tests(); duel_tests(); interference_tests(); overlap_tests();
-    draw_and_budget_tests(); interruption_tests(); wire_tests();
+    draw_and_budget_tests(); interruption_tests(); wire_tests(); rejoin_tests();
     printf("PASS: %u duel observer fixture assertions\n", checks);
     return 0;
 }

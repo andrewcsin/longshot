@@ -46,6 +46,7 @@ MUTATIONS = {
     "finished-stays": ("coop_pvp.c", "if (p->duel.state != COOP_DUEL_FINISHED) coop_duel_update(&p->duel, c, f->now_ms);   /* a result is not re-proven */",
                        "coop_duel_update(&p->duel, c, f->now_ms);"),
     "overlap": ("coop_pvp.c", "g->in_cone = g->facing_err_deg <= t->cone_deg || g->dist < t->overlap;", "g->in_cone = g->facing_err_deg <= t->cone_deg;"),
+    "rejoin-terms": ("coop_pvp.c", "const CoopDuelTerms *bound = p->has && !opens ? &p->duel.terms : &p->base;", "const CoopDuelTerms *bound = p->has ? &p->duel.terms : &p->base;"),
     "overlap-wide": ("coop_pvp.c", "g->in_cone = g->facing_err_deg <= t->cone_deg || g->dist < t->overlap;",
                      "g->in_cone = g->facing_err_deg <= t->cone_deg || g->dist < t->reach[adult != 0];"),
     "overlap-default": ("coop_pvp.c", ".overlap = 0.3f,", ".overlap = 0.0f,"),

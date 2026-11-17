@@ -147,12 +147,13 @@ def check_docs():
     for text in ("story-scene", "rule 66", "coop_story_scenes", "r22", "refuse each other"):
         if text not in row6.group(1):
             raise SystemExit("FAIL: docs/coop.md: the row of version 6 (r23) does not say %r" % text)
-    # a pool record's chest field (the gift of one chest counts once in a pool) is version 7, r24: the record is four bytes longer and its signed bytes change, so an r23
-    # game cannot read one and the two refuse each other in words
+    # version 7, r24, is this build's one number for two changes of what a game says to the room: a pool record's chest field (the gift of one chest counts once in a
+    # pool: the record is four bytes longer and its signed bytes change) and the shared world's kinds 11 and 12 (the owner election, the batch, the ledgers). An r23
+    # game can read neither, so the two refuse each other in words; the world's numbers (kinds, the batch, rules 48 and 51) must not have a row of their own
     row7 = re.search(r"^\|\s*7\s*\|\s*r24\s*\|(.*)\|\s*$", section, re.M)
-    if number < 7 or len(rows) < 8 or rows[7][1] != "r24" or not row7:
-        raise SystemExit("FAIL: docs/coop.md: version 7 must be r24, the pool record's chest field row (got %r)" % rows)
-    for text in ("`chest`", "pool record", "r23", "refuse each other"):
+    if number < 7 or len(rows) != 8 or rows[7][1] != "r24" or not row7:
+        raise SystemExit("FAIL: docs/coop.md: version 7 must be r24, the pool record's chest field and the shared world's kinds in one row (got %r)" % rows)
+    for text in ("`chest`", "pool record", "`WORLD`", "`WORLD_EVENT`", "batch", "rule 48", "rule 51", "Deku Baba", "r23", "refuse each other"):
         if text not in row7.group(1):
             raise SystemExit("FAIL: docs/coop.md: the row of version 7 (r24) does not say %r" % text)
     # the words, as the game says them (tests/coop_proto_test.c pins the game's side of the same strings)

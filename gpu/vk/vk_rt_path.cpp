@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -130,6 +131,7 @@ struct Image {
     VmaAllocation memory = nullptr;
     VkImageView view = VK_NULL_HANDLE;
     uint32_t width = 0, height = 0;
+    uint64_t bytes = 0;   // (what its memory is: counted into State::bytes_live while it is held, bytes_pending while it waits to be freed)
 };
 
 /// The game's light block as a lit draw has it, and the environment cube it binds
@@ -177,6 +179,14 @@ struct State {
     uint8_t* frames_at = nullptr;
     Image dummy_cube;       // (1 x 1, six faces: stands in for the game's cube)
     VkImageView dummy_cube_view = VK_NULL_HANDLE;
+    // the images made and freed, for the status line: what is held now, what waits for its frames to pass (free_dead), how many were made and freed since the start
+    uint32_t imgs_made = 0, imgs_freed = 0;
+    uint64_t bytes_live = 0, bytes_pending = 0;
+    // the late probe (RX_VK_RT_PT_LATE=<frames>): the draws before the fog's composite that write colour, by program and state, to find what writes a pixel the guides do not know of (docs, Path-traced mode)
+    std::map<std::string, uint32_t> late;
+    uint64_t late_frame = 0;
+    uint32_t late_logged = 0, late_with_guides = 0;
+    uint32_t dn_idle = 0, off_idle = 0;   // (frames the denoiser's images have had no use, the mode has been off)
     Image hist, mom, filt;  // (D1: the signals' history by the frame's parity (RGBA32F, 4 layers: diffuse, specular), the luminance moments (RGBA16F, 2), the filter's two signals (RGBA16F, 4))
     bool dn_told = false, dn_failed = false, dn_in_use = false;
     pol::Drift drift;            // (the sun's change a frame, smoothed)
@@ -242,6 +252,7 @@ void free_dead(State& k) {
         const Image& im = k.dead[i].first;
         if (im.view) vkDestroyImageView(dev.device, im.view, nullptr);
         destroy_image(im.image, im.memory);
+        k.imgs_freed++, k.bytes_pending -= std::min(k.bytes_pending, im.bytes);
         k.dead.erase(k.dead.begin() + static_cast<ptrdiff_t>(i));
     }
     for (size_t i = 0; i < k.dead_views.size();) {
@@ -284,6 +295,9 @@ bool make_image(VkCommandBuffer cmd, Image& im, VkFormat format, uint32_t width,
     vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
     if (vkCreateImageView(dev.device, &vc, nullptr, &im.view) != VK_SUCCESS) return false;
     im.width = width, im.height = height;
+    im.bytes = static_cast<uint64_t>(width) * height * layers * (format == VK_FORMAT_R32G32B32A32_SFLOAT ? 16u : 8u);   // (the two formats made here)
+    State& held = st();   // (the caller holds its lock)
+    held.imgs_made++, held.bytes_live += im.bytes;
     VkImageMemoryBarrier2 ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     ib.srcStageMask = VK_PIPELINE_STAGE_2_NONE, ib.srcAccessMask = VK_ACCESS_2_NONE;
     ib.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -299,7 +313,7 @@ bool make_image(VkCommandBuffer cmd, Image& im, VkFormat format, uint32_t width,
     return true;
 }
 void let_go(State& k, Image& im) {
-    if (im.image) k.dead.push_back({im, texture_frame_no()});
+    if (im.image) k.dead.push_back({im, texture_frame_no()}), k.bytes_live -= std::min(k.bytes_live, im.bytes), k.bytes_pending += im.bytes;
     im = Image{};
 }
 
@@ -434,16 +448,28 @@ bool make_sized(VkCommandBuffer cmd, State& k, uint32_t width, uint32_t height) 
         let_go(k, k.accum);
         return logf("vk: rt path: the accumulation image was not made (%ux%u)", width, height), false;
     }
-    let_go(k, k.hist), let_go(k, k.mom), let_go(k, k.filt);
+    let_go(k, k.hist), let_go(k, k.mom), let_go(k, k.filt);   // (a size of their own: made again when the denoiser is next wanted)
     k.dn_failed = false;
-    if (!make_image(cmd, k.hist, VK_FORMAT_R32G32B32A32_SFLOAT, width, height, 4, false) || !make_image(cmd, k.mom, VK_FORMAT_R16G16B16A16_SFLOAT, width, height, 2, false) ||
-        !make_image(cmd, k.filt, VK_FORMAT_R16G16B16A16_SFLOAT, width, height, 4, false)) {
-        let_go(k, k.hist), let_go(k, k.mom), let_go(k, k.filt);
-        k.dn_failed = true;
-        logf("vk: rt path: the denoiser's images were not made (%ux%u): the mode shows its picture only while the camera stands", width, height);
-    }
     k.width = width, k.height = height, k.need_clear = true;
     logf("vk: rt path: the accumulation image for a scene of %ux%u (RGBA32F, five planes wide: the running mean and the frames it holds, the surface it holds, the restart flags, this frame's diffuse and specular signals)", width, height);
+    return true;
+}
+
+/// The denoiser's images (D1), for the scene's size, made when it is first wanted at a size and not before: 183 MB at 1707 x 960 that a run with denoise=0 never takes (k.mu held). A failure is said and not tried again
+/// at that size
+bool make_denoiser_images(VkCommandBuffer cmd, State& k) {
+    if (k.hist.image && k.mom.image && k.filt.image) return true;
+    if (k.dn_failed) return false;
+    let_go(k, k.hist), let_go(k, k.mom), let_go(k, k.filt);
+    if (!make_image(cmd, k.hist, VK_FORMAT_R32G32B32A32_SFLOAT, k.width, k.height, 4, false) || !make_image(cmd, k.mom, VK_FORMAT_R16G16B16A16_SFLOAT, k.width, k.height, 2, false) ||
+        !make_image(cmd, k.filt, VK_FORMAT_R16G16B16A16_SFLOAT, k.width, k.height, 4, false)) {
+        let_go(k, k.hist), let_go(k, k.mom), let_go(k, k.filt);
+        k.dn_failed = true;
+        logf("vk: rt path: the denoiser's images were not made (%ux%u): the mode shows its picture only while the camera stands", k.width, k.height);
+        return false;
+    }
+    logf("vk: rt path: the denoiser's images for a scene of %ux%u: the history (RGBA32F, 4 layers), the moments (RGBA16F, 2), the filter's signals (RGBA16F, 4): %.0f MB", k.width, k.height,
+         static_cast<double>(k.hist.bytes + k.mom.bytes + k.filt.bytes) / 1048576.0);
     return true;
 }
 
@@ -512,6 +538,11 @@ void read_log(State& k, uint64_t now) {
     s.sun_known = k.light.known && k.sun_dir_known;
     for (int i = 0; i < 3; i++) s.sun_colour[i] = k.light.sun[i], s.ambient[i] = k.light.sky[i], s.ground[i] = k.light.ground[i];
     s.ambient_scale = k.light.ambient_scale, s.lights = k.live.lights, s.cands = k.live.cands, s.game_lamps = k.game_lamps, s.grid_lights = k.grid_lights, s.di_aside = k.di_aside, s.grid = k.lights_grid, s.list = k.lights_list;
+    s.imgs_made = k.imgs_made, s.imgs_freed = k.imgs_freed, s.imgs_pending = static_cast<uint32_t>(k.dead.size()), s.bytes_live = k.bytes_live, s.bytes_pending = k.bytes_pending;
+    {
+        const bindless::Stats b = bindless::stats();
+        s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
+    }
     s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
@@ -532,10 +563,52 @@ bool wanted() {
     return w;
 }
 
+/// RX_VK_RT_PT_LATE=<frames>: for that many frames, at the fog's composite, the draws before it that write colour, grouped by program and state (read once)
+int late_frames() {
+    static const int n = [] {
+        const char* e = getenv("RX_VK_RT_PT_LATE");
+        return e && *e ? std::min(std::max(std::atoi(e), 0), 1000) : 0;
+    }();
+    return n;
+}
+void late_note(State& k, const NvnState& s, const Program& p, uint64_t now) {
+    std::lock_guard lk(k.mu);
+    if (k.late_frame != now) k.late_frame = now, k.late.clear(), k.late_with_guides = 0;
+    if (k.fog_frame == now || (s.chmask.mask & 0xfu) == 0 || p.key == kFog) return;   // (after the composite, or no colour written)
+    const bool patched = p.rt_guide != 0, blended = (s.color.blend_en & 1u) != 0;
+    if (patched && !blended) return k.late_with_guides++, void();   // (the draws that store the guides: counted, not listed)
+    char text[256];
+    std::snprintf(text, sizeof text, "key %016llx %s, %s (src %u dst %u), depth test %u write %u func %u, polygon offset %u, alpha to coverage %u, colour mask %x, scissor %dx%d, viewport %.0fx%.0f",
+                  static_cast<unsigned long long>(p.key), patched ? "patched (a lit program)" : "not patched", blended ? "blended" : "not blended", static_cast<unsigned>(s.blend[0].src_rgb), static_cast<unsigned>(s.blend[0].dst_rgb),
+                  static_cast<unsigned>(s.ds.dt), static_cast<unsigned>(s.ds.dw), static_cast<unsigned>(s.ds.df), static_cast<unsigned>(s.poly.offset_en), static_cast<unsigned>(s.ms.a2c), s.chmask.mask & 0xfu, s.scissor[2], s.scissor[3],
+                  static_cast<double>(s.viewport[0][2]), static_cast<double>(s.viewport[0][3]));
+    k.late[text]++;
+}
+/// The probe's lines for the frame, at the fog's composite (k.mu held)
+void late_log(State& k, uint64_t now) {
+    if (late_frames() <= 0 || k.late_logged >= static_cast<uint32_t>(late_frames()) || k.late_frame != now) return;
+    k.late_logged++;
+    logf("vk: rt path: late probe, frame %llu: %u draws before the fog's composite store the guides (patched, not blended); %zu groups write colour and do not (listed below: a blended lit program binds the guides' scratch set, a program that is not a lit one has none), "
+         "so a pixel they write after the face keeps the face's guide while its colour is theirs",
+         static_cast<unsigned long long>(now), k.late_with_guides, k.late.size());
+    std::string line;
+    int n = 0;
+    for (const auto& [text, count] : k.late) {
+        char one[300];
+        std::snprintf(one, sizeof one, "%s: %u draws; ", text.c_str(), count);
+        if (line.size() + std::strlen(one) > 700) logf("vk: rt path: late probe: %s", line.c_str()), line.clear();
+        line += one;
+        if (++n >= 80) break;
+    }
+    if (!line.empty()) logf("vk: rt path: late probe: %s", line.c_str());
+    k.late.clear();
+}
+
 void note_draw(const NvnState& s, const Program& p) {
     if (!wanted()) return;
     State& k = st();
     const uint64_t now = texture_frame_no();
+    if (late_frames() > 0) late_note(k, s, p, now);
     {
         std::lock_guard lk(k.mu);
         if (k.light.frame == now && k.light.cube_frame == now) return;
@@ -607,6 +680,21 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         free_dead(k);
         read_ctl(k);
         read_log(k, now);
+        late_log(k, now);
+        // images nothing uses are let go after 300 frames: the denoiser's while the mode is not `sun` or denoise is 0 (made again, cleared, when it is next wanted), all of them while the mode is `off` (the
+        // accumulation starts again when it is back). The Ray tracing: show row (F8) frees nothing: showing again goes on from where it was
+        k.dn_idle = (k.live.mode != pol::Mode::kSun || !k.dn.on) ? k.dn_idle + 1 : 0;
+        k.off_idle = k.live.mode == pol::Mode::kOff ? k.off_idle + 1 : 0;
+        if (k.dn_idle == 300 && k.hist.image) {
+            let_go(k, k.hist), let_go(k, k.mom), let_go(k, k.filt);
+            k.dn_last_ran = false;
+            logf("vk: rt path: the denoiser's images let go (no use for 300 frames)");
+        }
+        if (k.off_idle == 300 && k.accum.image) {
+            let_go(k, k.accum), let_go(k, k.hist), let_go(k, k.mom), let_go(k, k.filt);
+            k.width = k.height = 0, k.have_cam = false, k.dn_last_ran = false;
+            logf("vk: rt path: the accumulation's and the denoiser's images let go (the mode off for 300 frames)");
+        }
     }
     if (k.live.mode == pol::Mode::kOff || !scene_supported() || !guides.valid) return;
     Texture* color = at.n > 0 ? at.color[0] : nullptr;
@@ -677,7 +765,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     cam.lights = (k.live.lights ? 1u : 0u) | (k.game_lamps << 1) | (k.grid_lights << 12) | (k.bounce_used ? 1u << 31 : 0u);
     // D1: the denoiser carries the history through the camera's motion, so a camera that moved is no reason to restart; it needs its images and pipelines (said once when it cannot run)
     const bool dn_wanted = k.live.mode == pol::Mode::kSun && k.dn.on;
-    const bool dn_on = dn_wanted && !k.dn_failed && k.hist.image && k.mom.image && k.filt.image && make_denoise_pipes(k);
+    const bool dn_on = dn_wanted && make_denoiser_images(cmd, k) && make_denoise_pipes(k);
     if (dn_wanted && !dn_on && !k.dn_told) k.dn_told = true, logf("vk: rt path: the denoiser cannot run (%s): the picture shows only while the camera stands", k.dn_failed ? "its images were not made" : "its pipelines were not made");
     k.dn_in_use = dn_on;
     const pol::Reset why = !k.have_cam ? pol::Reset::kFirst : pol::reset_between(k.cam, cam, k.live.reset, !dn_on);

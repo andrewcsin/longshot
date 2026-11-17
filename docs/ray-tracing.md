@@ -1316,6 +1316,36 @@ draw's light block and environment cube are read once a frame), the bit and two 
   and at most `cap`; at 1e-5 radians a frame that is about 170 frames, and the game's clock (a minute for 0.1 % of the colour) leaves all 1,024. **A small change of the lights** (a count by at most a quarter, at least two)
   cuts the history to **32 frames** once (`kLightsKeep`), so the new light blends in over about a second. The status line's `memory:` line counts: the smoothed drift, the memory now, the frames it was held below the cap,
   the frames the sun changed without a restart, the cuts for the lights, and the restarts for a jump of the sun and for the lights.
+- **What the mode allocates, and when** (the status's `images:` line counts the images made, freed, waiting to be freed, and the megabytes held and waiting). At the scene's size W x H (1707 x 960: 1.64 million texels; 1280 x 720: 0.92):
+  | image | format and layers | bytes a texel | 1707 x 960 | made | freed |
+  |---|---|---|---|---|---|
+  | accumulation | RGBA32F, 6 W wide | 96 | 157 MB | the first run, and at a resize | at a resize (8 frames later), and when the mode has been `off` 300 frames |
+  | history | RGBA32F, 4 layers | 64 | 105 MB | the first frame the denoiser is wanted at a size (not before: `denoise=0` never takes it) | at a resize, after 300 frames without use (the mode not `sun`, or `denoise=0`), and with the accumulation's |
+  | moments | RGBA16F, 2 layers | 16 | 26 MB | with the history | with the history |
+  | filter signals | RGBA16F, 4 layers | 32 | 52 MB | with the history | with the history |
+  Made once at the first run and never freed: the counters' ring (8 x 2,560 bytes), the calibration (64), the frames' ring (8 x 512), a stand-in buffer (256), a 1 x 1 stand-in cube. Views of the game's colour and depth
+  (one for each, kept by the image's handle) go when any texture is destroyed. **A flip**: `denoise=0|1` remakes nothing at once (the images stay for 300 frames; after that `denoise=1` makes them again, cleared);
+  `off` then `sun` remakes nothing within 300 frames and everything after (the accumulation starts again); the Ray tracing: show row (F8) frees and makes nothing (the point of it); a resize lets all four go and
+  makes the accumulation at once and the denoiser's three when wanted. **The deferred free** (`free_dead`) lets an image go when the game's frame number (`texture_frame_no()`) has advanced 8 frames since it was let go, and
+  runs once a frame at the fog's composite's first call: in a stretch with no fog composite (a menu, a cutscene) nothing is freed and nothing is made, and the waiting images (at most one resize's, 340 MB at 1707 x 960)
+  stay until the world is drawn again. None of this grows with the time the mode runs. What does grow in a long session is the scene's instance store and its bottom levels, which the hit records (switched on by the
+  mode unless `RX_VK_RT_HIT=0`) keep rows of: run once with `RX_VK_RT_HIT=0` to tell the two apart.
+- **The bindless table and the hit records.** The table (`rt_bindless`) has at most 8,192 slots (`kMaxSlots`, fewer by the device's update-after-bind limits; the status says how many are in use and the capacity). A slot is
+  given to a texture a hit record names and let go when nothing touched it for 8 frames (a kept record touches the slots of its textures every fourth frame, so a large instance store holds many). `texture #N refused: not
+  uploaded` is a texture the game has not uploaded yet (or rendered by the GPU, a cube, sparse): not the table full; the table full is `the table is full` (counted as `full` in the status: a count of refusals, not of
+  frames) and is asked again each frame (the hit records' texture cache is cleared at each frame's begin). **What the bounce does without a slot**: the record has no texture, the hit's colour is the instance's mean albedo
+  (`mean albedo` in the bounce's counters: the share of hits by it against by a residual or a texture says how often), the picture a little flatter at those hits and nothing else changes.
+- **The late probe** (`RX_VK_RT_PT_LATE=<frames>`): see the eyes, below.
+- **Link's eyes.** The mode replaces the colour of every covered pixel with `albedo x diffuse + specular` from the guides. A pixel is covered when the **last lit draw that stored guides there** had every guide; the guides
+  are written by the patched lit programs (`vk_rt_guides.cpp`), **unless the draw blends** (it binds the scratch set: a blended draw must not replace the opaque surface's guide behind it), and a program that is not a
+  lit one has no guides to store. So a layer drawn **over** the face after it, **blended or by a program with no guide**, changes the scene's colour and leaves the face's guide: the mode then shows the face's
+  albedo times the light and the eye is gone. That is what the code says the eyes can be: (1) a blended lit draw (an eye decal with alpha, a second layer: the recipe analysis calls them second layers), (2) a program with
+  no guide stores (an unlit or cut-out eye program drawn after the face), (3) a coplanar opaque decal whose guide stores race with the face's (the file's own note: two coplanar surfaces may race, the stores not ordered
+  by the rasterizer). The code cannot tell which; **the probe does**: with the camera on Link's face, `RX_VK_RT_PT_LATE=3` logs, for 3 frames, at the fog's composite, **the draws before it that write colour and do not
+  store guides** (`late probe`): program key, patched (a lit program) or not, blended with its factors, depth test, write and function, polygon offset, alpha to coverage, colour mask, scissor and viewport, and the count;
+  with the number of draws that did store guides. A small group of blended or not-patched draws in the world pass is the eyes (the coordinator can then hide that program or ask for its recipe). **The rule to build once it
+  is known**: a pixel whose final colour was written by a draw that stored no guide keeps the game's colour; the way is a marker the guide-less draws leave (the blended ones can bind a set whose F0 and flags image is a
+  marker image of the scene's size, so their stores mark the pixels they touch, and the trace pass leaves marked pixels as the game drew them); not built before the run says which of the three it is.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

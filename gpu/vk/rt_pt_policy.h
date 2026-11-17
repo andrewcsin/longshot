@@ -380,6 +380,10 @@ struct Snapshot {
     bool bounce = false, hit_pipe = false, movers = false, spec = false, camera_moved = false, denoise = false;
     int dn_passes = 0;
     float drift_angle = 0.0f, drift_colour = 0.0f;   // (the sun's change a frame, smoothed: radians, share of its colour)
+    uint32_t imgs_made = 0, imgs_freed = 0, imgs_pending = 0;   // (the images of the mode: made and freed since the start, waiting to be freed)
+    uint64_t bytes_live = 0, bytes_pending = 0;               // (their memory: held, and waiting to be freed)
+    uint32_t bl_capacity = 0, bl_used = 0;                    // (the bindless table of the hit records: its slots and those in use)
+    uint64_t bl_given = 0, bl_expired = 0, bl_full = 0, bl_refused = 0, bl_stale = 0;
     uint32_t memory_cap = 0, capped_frames = 0, light_cuts = 0, sun_drifts = 0;
     int depth = 1;
     const char* hit_why = "";
@@ -440,9 +444,11 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
     at = static_cast<int>(std::strlen(buf));
     if (at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "\nvk: rt path: memory: the sun moves %.5f degrees a frame and its colour %.6f of itself (smoothed); the accumulation may remember %u of at most %u frames; %u frames it was held below that, "
+                      "\nvk: rt path: images: %u made, %u freed, %u waiting to be freed; %.1f MB held, %.1f MB waiting; bindless table of the hit records: %u of %u slots in use, %llu given, %llu let go, the table full %llu times, %llu textures refused, %llu stale\nvk: rt path: memory: the sun moves %.5f degrees a frame and its colour %.6f of itself (smoothed); the accumulation may remember %u of at most %u frames; %u frames it was held below that, "
                       "%u frames the sun changed with no restart, %u small changes of the lights cut it to %u frames; restarts for a jump of the sun (over %.1f degrees or a colour component %.0f %% of itself away) %u, "
                       "of the lights (a switch, a list appearing or going, or a count by over a quarter) %u",
+                      s.imgs_made, s.imgs_freed, s.imgs_pending, static_cast<double>(s.bytes_live) / 1048576.0, static_cast<double>(s.bytes_pending) / 1048576.0, s.bl_used, s.bl_capacity, static_cast<unsigned long long>(s.bl_given),
+                      static_cast<unsigned long long>(s.bl_expired), static_cast<unsigned long long>(s.bl_full), static_cast<unsigned long long>(s.bl_refused), static_cast<unsigned long long>(s.bl_stale),
                       static_cast<double>(s.drift_angle) * 57.29577951, static_cast<double>(s.drift_colour), s.memory_cap, s.cap, s.capped_frames, s.sun_drifts, s.light_cuts, kLightsKeep, static_cast<double>(kSunJump) * 57.29577951,
                       static_cast<double>(kColourJump) * 100.0, s.resets[3], s.resets[6]);
     at = static_cast<int>(std::strlen(buf));

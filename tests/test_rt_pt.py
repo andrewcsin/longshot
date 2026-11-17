@@ -147,6 +147,8 @@ def main():
     need("(pt.frame.z & 8) == 0 ? 1 : 5" in main_cs and "((k.runs & 1) != 0 ? 8 : 0)" in host and "static_cast<int32_t>(k.runs & 1)" in host, "the stamps' and the history's parity follow the pass's own runs, so frames it stood aside for leave the last run the previous one")
     need("memory = pol::drift_cap(k.drift, memory)" in at and "fr.frame[1] = static_cast<int32_t>(memory)" in host and "pd::cap_for(k.camera_moved, static_cast<int>(memory), k.dn)" in host and
          "kSunJump = 0.0524f" in policy and "kColourJump = 0.34f" in policy and "kLightsKeep = 32" in policy, "a slow light shortens the memory (the trace pass's and the denoiser's), a jump restarts")
+    need("RX_VK_RT_PT_LATE" in host and "late_log(k, now);" in host and "if (late_frames() > 0) late_note(k, s, p, now);" in host and "RX_VK_RT_PT_LATE" in read(ROOT / "docs" / "ray-tracing.md"), "the late probe: the draws before the fog that write colour and store no guide, named by program and state")
+    need("bindless::stats()" in host and "bl_full" in policy and "bindless table of the hit records" in policy, "the status says how full the bindless table is")
     menu = read(VK / "vk_menu.cpp")
     row = re.search(r'\{TAB_GRAPHICS, "Ray tracing: path-traced \(preview\)", &opts\.rt_pt, 0, 1, 1, tx_onoff,.*?nullptr, (\w+), (\w+)\}', menu, re.S)
     need(row and row.group(1) == "true" and row.group(2) == "true" and menu.count("&opts.rt_pt") == 1, "the row: Off / On, read once (a restart), the preset leaves it alone")

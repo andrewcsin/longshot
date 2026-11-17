@@ -25,6 +25,17 @@ def read(path):
     return path.read_text(encoding="utf-8")
 
 
+def function_body(text, marker):
+    start = text.index(marker)
+    depth = 0
+    for at in range(text.index("{", start), len(text)):
+        depth += text[at] == "{"
+        depth -= text[at] == "}"
+        if depth == 0:
+            return text[start:at + 1]
+    raise SystemExit("unterminated: " + marker)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
@@ -62,8 +73,11 @@ def main():
     need("static_assert(sizeof(Push) == 64" in host and "layout(push_constant) uniform Push {" in pd and "float sigma_n, virtual_rough, no_hit, dist_tol;" in pd and "int32_t iter, step_width, par, cap, keep, reset, view, flags;" in host, "the push constants are the shader's")
     need("push, \"denoiser's" not in host and host.count(", b, 64, \"denoiser's") == 3, "three pipelines, 64 bytes of push constants")
     # the images
-    need("make_image(cmd, k.hist, VK_FORMAT_R32G32B32A32_SFLOAT, width, height, 4, false)" in host and "make_image(cmd, k.mom, VK_FORMAT_R16G16B16A16_SFLOAT, width, height, 2, false)" in host and
-         "make_image(cmd, k.filt, VK_FORMAT_R16G16B16A16_SFLOAT, width, height, 4, false)" in host and "VK_IMAGE_VIEW_TYPE_2D_ARRAY" in host, "the history, moments and filter images: formats and layers (array views)")
+    need("make_image(cmd, k.hist, VK_FORMAT_R32G32B32A32_SFLOAT, k.width, k.height, 4, false)" in host and "make_image(cmd, k.mom, VK_FORMAT_R16G16B16A16_SFLOAT, k.width, k.height, 2, false)" in host and
+         "make_image(cmd, k.filt, VK_FORMAT_R16G16B16A16_SFLOAT, k.width, k.height, 4, false)" in host and "VK_IMAGE_VIEW_TYPE_2D_ARRAY" in host, "the history, moments and filter images: formats and layers (array views)")
+    # what is made when, and let go when: the denoiser's images only when it is wanted, every image counted, the idle ones let go
+    need("bool make_denoiser_images(" in host and "dn_wanted && make_denoiser_images(cmd, k)" in host and "k.dn_idle == 300" in host and "k.off_idle == 300" in host and "held.imgs_made++" in host and "k.imgs_freed++" in host and
+         "make_image(cmd, k.hist" not in function_body(host, "bool make_sized("), "the denoiser's images are made when wanted and let go when idle, and counted")
     # the passes' order and their profiler spans
     for span in ("rt path denoiser: the temporal pass", "rt path denoiser: the filter", "rt path denoiser: the composition"):
         need('"%s"' % span in host, "the profiler's span: " + span)

@@ -372,12 +372,36 @@ void TaskEpilogue(EmitContext& ctx) {
         // (the count is how many meshlets this task workgroup started: the first that many threads, not all of them)
         const Id started{ctx.OpLogicalAnd(ctx.U1, ctx.OpULessThan(ctx.U1, LocalInvocation(ctx), count),
                                           ctx.OpULessThan(ctx.U1, slot, ctx.Const(MESH_FALLBACK_CAPACITY)))};
+        // (#2245) the map index: it was one device atomic per *started thread* — OoT's vegetation tasks start a thread
+        // a blade of grass, fern and tree crown, so a thick patch of Kokiri's grass hit that map word 32 times a task
+        // workgroup, and the word is one across the whole device: every task program's threads, every draw, contending
+        // on it. The mesh stage's record allocator batches the same reservation (MeshFallbackEpilogue: thread 0 takes
+        // the block, the others read the base from workgroup memory) and the started threads of a task are the first
+        // `count` invocations, so a task can batch too: thread 0 adds how many its workgroup started and hands
+        // everyone the base, and thread i takes base + i. The map ends up the same: same entries, same slot per
+        // index, same total dispatch; only indices that were scattered over the tasks are now run in one task's order,
+        // which the mesh stage never depended on (its workgroups read their slot by index, in any order).
+        const Id wg_first{ctx.OpIMul(ctx.U32[1], WorkgroupId(ctx), ctx.Const(ctx.mesh_threads))};
+        Barrier(ctx);   // (every thread has read `count` and its slot before thread 0 takes the block for them)
+        // (the guard is workgroup-uniform: wg_first is one value for all of them. Past capacity no thread started,
+        // so thread 0 must add nothing: a block added with no slot written would dispatch a mesh workgroup over an
+        // unwritten map entry)
+        If(ctx, ctx.OpULessThan(ctx.U1, wg_first, ctx.Const(MESH_FALLBACK_CAPACITY)), [&] {
+            const Id room{ctx.OpISub(ctx.U32[1], ctx.Const(MESH_FALLBACK_CAPACITY), wg_first)};
+            If(ctx, ctx.OpIEqual(ctx.U1, LocalInvocation(ctx), ctx.u32_zero_value), [&] {
+                const Id n{ctx.OpUMin(ctx.U32[1], ctx.OpUMin(ctx.U32[1], count, ctx.Const(ctx.mesh_threads)), room)};
+                const Id base{ctx.OpAtomicIAdd(
+                    ctx.U32[1],
+                    BufferWord(ctx, ctx.mesh_fallback_records_member_index, ctx.Const(MESH_FALLBACK_DISPATCH_WORD)),
+                    ctx.Const(static_cast<u32>(spv::Scope::Device)), ctx.u32_zero_value, n)};
+                ctx.OpStore(ctx.mesh_primitive_count, base);   // (the workgroup's word: the mesh stage's own pattern)
+            });
+        });
+        Barrier(ctx);
         If(ctx, started, [&] {
-            const Id index{ctx.OpAtomicIAdd(
-                ctx.U32[1],
-                BufferWord(ctx, ctx.mesh_fallback_records_member_index, ctx.Const(MESH_FALLBACK_DISPATCH_WORD)),
-                ctx.Const(static_cast<u32>(spv::Scope::Device)), ctx.u32_zero_value, ctx.Const(1U))};
-            // (fewer than MESH_FALLBACK_CAPACITY: a started slot is below it)
+            const Id index{ctx.OpIAdd(ctx.U32[1], ctx.OpLoad(ctx.U32[1], ctx.mesh_primitive_count),
+                                      LocalInvocation(ctx))};
+            // (fewer than MESH_FALLBACK_CAPACITY: a started slot is below it, and the base block is that big)
             StoreWord(ctx, BufferWordAt(ctx, PushU64(ctx, ctx.mesh_fallback_payload_member_index), index), slot);
         });
         // (the payload once a task workgroup, its threads sharing the words, where its mesh workgroups read it (PayloadWord).

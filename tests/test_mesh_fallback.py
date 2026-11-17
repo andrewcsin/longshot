@@ -98,6 +98,22 @@ def main():
         raise SystemExit("a task starts a mesh workgroup for every thread, not only the meshlets it kept")
     if "PushU64(ctx, MESH_FALLBACK_" in mesh:
         raise SystemExit("a push constant byte offset is used as the push block's member index")
+    # (#2245 work) one device atomic per task workgroup, not per started thread: OoT's vegetation tasks start a
+    # thread a grass blade and fern, and every task program's threads shared one device-wide map word. Thread 0
+    # adds the workgroup's count and hands the others the base through the workgroup's own word (the pattern
+    # MeshFallbackEpilogue already uses for records).
+    if "const Id index{ctx.OpAtomicIAdd(" in task:
+        raise SystemExit("a task thread reserves its own map index: the per-thread device atomic is back (issue 2245 work)")
+    if "ctx.OpAtomicIAdd(" not in task or task.count("OpAtomicIAdd") != 1:
+        raise SystemExit(f"the task epilogue holds {task.count('OpAtomicIAdd')} device atomics, not the one block per workgroup")
+    if "ctx.OpStore(ctx.mesh_primitive_count, base)" not in task:
+        raise SystemExit("the task workgroup's map block base is not handed through the shared word")
+    if "const Id index{ctx.OpIAdd(ctx.U32[1], ctx.OpLoad(ctx.U32[1], ctx.mesh_primitive_count)," not in task:
+        raise SystemExit("a started meshlet does not take its map index as the workgroup base plus its invocation")
+    # (past capacity the guard keeps the whole workgroup out of the atomic: an added block with no slots written
+    # would dispatch mesh workgroups over unwritten map entries)
+    if "If(ctx, ctx.OpULessThan(ctx.U1, wg_first, ctx.Const(MESH_FALLBACK_CAPACITY))" not in task:
+        raise SystemExit("a task workgroup past the slots still takes a map block")
     # (a started meshlet's map entry is its slot, a u32 word: a bool stored there is invalid SPIR-V, which RADV rejects)
     if "ctx.mesh_fallback_payload_member_index), index), slot);" not in task:
         raise SystemExit("a started meshlet does not write its slot, a u32 word, into the map")

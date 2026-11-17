@@ -100,6 +100,15 @@ struct Body {
         const IR::F32 f{ir.ConvertUToF(32, 32, ir.BitwiseAnd(ir.ShiftRightLogical(h, ir.Imm32(8u)), ir.Imm32(255u)))};
         return ir.BitCast<IR::U32>(IR::F32{ir.FPAdd(IR::F32{ir.FPMul(f, ir.Imm32(scale))}, ir.Imm32(offset))});
     }
+    // (#2245) a task program: ir.Epilogue() runs TaskEpilogue, whose map reservation is what the change is about.
+    // The payload's count word is whatever the payload buffer holds (the probe never writes a task payload: the
+    // epilogue's OpUMin caps it to the task thread count either way, and the module is checked for emission and
+    // validation, not run); the per-thread attribute writes below give the program the same shape the mesh
+    // programs have, so the payload and stage bindings exist for the task stage.
+    void WriteTask(const Shape& s) {
+        (void)s;
+        ir.IsbeWriteAttribute(ir.Imm32(8u), ir.IAdd(ir.Imm32(0x1000u), ir.IMul(w, ir.Imm32(3u))));
+    }
     void Write(const Shape& s) {
         const u32 corners{s.topology == 0 ? 1U : s.topology == 1 ? 2U : 3U};
         const u32 vertex_lines{static_cast<u32>(s.vertex_lines.size())};
@@ -141,11 +150,11 @@ struct Body {
 };
 
 /// layout: -1 leaves RuntimeInfo's unset
-std::vector<u32> Emit(const Shape& s, int layout, bool vertex_stage) {
+std::vector<u32> Emit(const Shape& s, int layout, int kind) {   // 0 mesh, 1 vertex, 2 task
     ObjectPool<IR::Inst> inst_pool;
     IR::Block block{inst_pool};
     IR::Program program;
-    program.stage = Stage::Mesh;
+    program.stage = kind == 2 ? Stage::Task : Stage::Mesh;
     program.workgroup_size = {kThreads, 1, 1};
     program.output_vertices = s.max_vertices;
     program.mesh.max_vertices = s.max_vertices;
@@ -166,11 +175,12 @@ std::vector<u32> Emit(const Shape& s, int layout, bool vertex_stage) {
     IR::IREmitter ir{block};
     ir.Prologue();
     Body body{ir, ir.WorkgroupIdX(), ir.LocalInvocationIdX()};
-    body.Write(s);
+    if (kind == 2) body.WriteTask(s); else body.Write(s);
     ir.Epilogue();
-    TestEnvironment env{Stage::Mesh};
+    TestEnvironment env{kind == 2 ? Stage::Task : Stage::Mesh};
     Optimization::CollectShaderInfoPass(env, program);
-    program.info.is_mesh = true;
+    if (kind == 2) program.info.is_task = true;
+    else program.info.is_mesh = true;
     for (u32 a : program.mesh.vertex_lines) program.info.stores.Set(IR::Attribute(a));
     for (u32 a : program.mesh.primitive_lines) program.info.stores.Set(IR::Attribute(a));
     Profile profile{};
@@ -178,12 +188,13 @@ std::vector<u32> Emit(const Shape& s, int layout, bool vertex_stage) {
     profile.support_int64 = true;
     RuntimeInfo rt{};
     rt.mesh_fallback = true;
+    rt.mesh_fallback_task = kind == 2 ? true : s.task;
     rt.mesh_fallback_capacity = Backend::SPIRV::MESH_FALLBACK_CAPACITY;
     rt.mesh_fallback_task = s.task;
     rt.mesh_fallback_task_threads = s.task ? kThreads : 0;
     if (layout >= 0) rt.mesh_fallback_layout = static_cast<u32>(layout);
     Backend::Bindings bindings{};
-    if (!vertex_stage) return EmitSPIRV(profile, rt, program, bindings);
+    if (kind != 1) return EmitSPIRV(profile, rt, program, bindings);
     RuntimeInfo vrt{};
     vrt.mesh_fallback = true;
     vrt.mesh_fallback_vertex = true;
@@ -207,8 +218,8 @@ int main(int argc, char** argv) {
     const std::pair<const char*, int> layouts[] = {{"default", -1}, {"aos", 0}, {"soa", 1}};
     for (const Shape& s : Shapes()) {
         for (const auto& [layout_name, layout] : layouts) {
-            for (int v = 0; v < 2; v++) {
-                const std::vector<u32> code = Emit(s, layout, v != 0);
+            for (int v = 0; v < (s.task ? 3 : 2); v++) {
+                const std::vector<u32> code = Emit(s, layout, v);
                 if (code.size() < 5 || code[0] != spv::MagicNumber) {
                     std::fprintf(stderr, "FAIL: %s %s: no module\n", s.name, layout_name);
                     return 1;
@@ -220,9 +231,10 @@ int main(int argc, char** argv) {
                     stores += (code[at] & 0xffff) == u32(spv::Op::OpStore);
                     at += n;
                 }
-                const std::string path = std::string(argv[1]) + "/" + s.name + "-" + layout_name + (v ? "-vertex" : "-mesh") + ".spv";
+                const char* kind_name = v == 0 ? "mesh" : v == 1 ? "vertex" : "task";
+                const std::string path = std::string(argv[1]) + "/" + s.name + "-" + layout_name + "-" + kind_name + ".spv";
                 std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(code.data()), code.size() * 4);
-                std::printf("%s-%s-%s: %zu words, %zu stores\n", s.name, layout_name, v ? "vertex" : "mesh", code.size(), stores);
+                std::printf("%s-%s-%s: %zu words, %zu stores\n", s.name, layout_name, kind_name, code.size(), stores);
             }
         }
     }

@@ -2331,6 +2331,12 @@ void EmitContext::DefineMesh(const IR::Program& program) {
             mesh_payload_u32 = wg_pointer;
         }
         if (stage == Stage::Task) {
+            // (#2245) TaskEpilogue's map reservation takes its block on thread 0 and hands the others the base
+            // through this workgroup word (the mesh stage's MeshFallbackEpilogue pattern): a task module needs
+            // the word too, and each module — task, mesh — holds its own copy.
+            mesh_primitive_count =
+                DefineVariable(*this, U32[1], std::nullopt, spv::StorageClass::Workgroup);
+            Name(mesh_primitive_count, "isbe_primitive_count");
             return;
         }
     } else {

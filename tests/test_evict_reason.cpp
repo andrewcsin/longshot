@@ -16,10 +16,13 @@ static void expect(bool ok, const char* what) {
 
 int main() {
     using namespace evict_reason;
-    expect(classify(false, false) == BUDGET, "neither drawn over nor shifted: the budget");
-    expect(classify(false, true) == DRAWN_OVER, "drawn over at the same start");
-    expect(classify(true, true) == DEAD, "shifted over (also overwritten): a dead target");
-    expect(classify(true, false) == DEAD, "shifted alone: a dead target");
+    expect(classify(false, false, false) == BUDGET, "neither drawn over nor shifted nor rewritten: the budget");
+    expect(classify(false, true, false) == DRAWN_OVER, "drawn over at the same start");
+    expect(classify(true, true, false) == DEAD, "shifted over (also overwritten): a dead target");
+    expect(classify(true, false, false) == DEAD, "shifted alone: a dead target");
+    expect(classify(false, false, true) == OBSOLETE, "finalized, nothing drew over it, the game wrote over its storage: its own reason");
+    expect(classify(false, true, true) == DRAWN_OVER, "drawn over and rewritten: drawn over, the more specific");
+    expect(classify(true, false, true) == DEAD, "shifted and rewritten: a dead target");
 
     expect(!texels_lost(false, false, false), "uploaded from the game's memory: made again from there");
     expect(texels_lost(true, false, false), "drawn by the GPU, no write-back, nothing drawn over it: lost");
@@ -38,17 +41,19 @@ int main() {
     t.add(BUDGET, true, 3 << 20);
     t.add(DEAD, false, 8 << 20);
     t.add(DRAWN_OVER, true, 1 << 20, true);
-    expect(t.total() == 4 && t.n[BUDGET] == 2 && t.n[DEAD] == 1 && t.n[DRAWN_OVER] == 1, "counts by reason");
+    t.add(OBSOLETE, false, 2 << 20, true);
+    expect(t.total() == 5 && t.n[BUDGET] == 2 && t.n[DEAD] == 1 && t.n[DRAWN_OVER] == 1 && t.n[OBSOLETE] == 1, "counts by reason");
     expect(t.lost == 2 && t.lost_bytes == (4ull << 20), "the lost ones and their bytes");
     expect(t.lost_finalized == 1, "of them, the finalized one");
 
-    char line[160];
+    char line[192];
     describe(t, line, sizeof line);
-    expect(!std::strcmp(line, "budget 2, drawn over 1, dead targets 1; GPU-drawn with no copy kept: 1 live, 1 finalized, 4 MB"), line);
+    expect(!std::strcmp(line, "budget 2, drawn over 1, dead targets 1, rewritten by the game 1; GPU-drawn with no copy kept: 1 live, 1 finalized, 4 MB"),
+           line);
     Tally clean;
     clean.add(DEAD, false, 1);
     describe(clean, line, sizeof line);
-    expect(!std::strcmp(line, "budget 0, drawn over 0, dead targets 1"), "nothing lost: no second part");
+    expect(!std::strcmp(line, "budget 0, drawn over 0, dead targets 1, rewritten by the game 0"), "nothing lost: no second part");
     char tiny[8];
     describe(t, tiny, sizeof tiny);
     expect(std::strlen(tiny) == sizeof tiny - 1, "a short buffer: cut, still terminated");

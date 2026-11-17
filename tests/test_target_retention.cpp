@@ -41,6 +41,7 @@ std::map<uint64_t, std::unique_ptr<Texture>> textures;
 std::unordered_multimap<uint64_t, Texture*> by_gpu;
 std::map<uint64_t, std::pair<uint64_t, uint32_t>> gpu_owned;
 std::unordered_map<uint64_t, uint64_t> written_since_release;   // (guest address -> how many bytes of its storage the CPU has written)
+size_t n_obsolete = 0, n_other = 0;   // (the textures the pass let go of since reset(): marked obsolete, and any other)
 bool flushable(const Texture& t) { return t.flush_ok; }
 /// (what the CPU wrote of [guest, guest + size) after generation gen: the first `n` bytes of it, as one run, for the textures the run says)
 void memory_written_runs(uint64_t guest, uint64_t size, uint32_t gen, Ranges& out) {
@@ -60,7 +61,10 @@ std::vector<Texture*> choose(uint64_t completed, bool sweep, uint64_t budget) {
     const uint64_t evict_to = 0, rule_to = 0, hold_to = 0;
 #include CUT
     std::vector<Texture*> out;
-    for (const Evict& e : evict) out.push_back(e.tex);
+    for (const Evict& e : evict) {
+        out.push_back(e.tex);
+        (e.obsolete ? n_obsolete : n_other)++;
+    }
     return out;
 }
 }  // namespace mkwvk
@@ -75,6 +79,7 @@ constexpr int kPerLap = 60, kLapFrames = 300;
 
 static void reset() {
     textures.clear(), by_gpu.clear(), gpu_owned.clear(), written_since_release.clear();
+    n_obsolete = n_other = 0;
     frame_no = 1, total_bytes = 0;
 }
 static Texture* make_tile(uint64_t gpu, uint64_t bytes, uint64_t pad, uint32_t levels) {   // (drawn this present, once)
@@ -152,6 +157,8 @@ int main() {
         std::printf("storage written over two laps on, %s the budget: %zu of %d tiles alive after %d laps\n", budget == big ? "within" : "over",
                     alive, laps * kPerLap, laps);
         CHECK("tiles whose storage the game has written over go", alive <= 3 * (size_t)kPerLap);
+        // (and under a reason of their own: evict_reason.h's OBSOLETE, not the budget, and not drawn over: nothing drew over them)
+        if (budget == big) CHECK("each went as obsolete", n_obsolete == (size_t)(laps * kPerLap) - alive && n_other == 0);
     }
     // (2) not when the game wrote over a part of it only (the memory still holds the rest of what the image does), nor over a small
     // texture's (its pages are shared with what stands beside it)
@@ -162,7 +169,7 @@ int main() {
 
     // (3) a texture whose texels never went into memory (no mip chain, or over 1 MB: drawn_writeback.h notes neither) has the rest of
     // its image nowhere else: the quarter the game did not write over comes back from memory that never held it when the texture is
-    // made again. It goes once all of its storage is written over, as before it went with nothing drawn over it, never
+    // made again. It goes once all of its storage is written over; before that it stays, as it did within the budget before #1462
     CHECK("one level, three quarters written over: stays", run(10, big, 2, 0.75, kTexels, kPad, 1) == 10 * kPerLap);
     CHECK("over 1 MB, three quarters written over: stays", run(10, big, 2, 0.75, 2ull << 20, kPad) == 10 * kPerLap);
     CHECK("one level, all of it written over: goes", run(10, big, 2, 1.0, kTexels, kPad, 1) <= 3 * (size_t)kPerLap);

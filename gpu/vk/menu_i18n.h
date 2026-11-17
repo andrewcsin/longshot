@@ -8479,19 +8479,19 @@ inline constexpr Entry kzh_Hant[] = {
 };
 inline constexpr Lang kLangs[] = {
     {"en", "English", nullptr, 0},
-    {"pt-BR", "Português (Brasil)", kpt_BR, 639},
-    {"es-419", "Español (Latinoamérica)", kes_419, 645},
-    {"es", "Español (España)", kes, 647},
-    {"fr", "Français", kfr, 642},
-    {"de", "Deutsch", kde, 637},
-    {"it", "Italiano", kit, 639},
-    {"nl", "Nederlands", knl, 630},
-    {"pl", "Polski", kpl, 639},
-    {"ru", "Русский", kru, 652},
-    {"ja", "日本語", kja, 646},
-    {"ko", "한국어", kko, 650},
-    {"zh-Hans", "简体中文", kzh_Hans, 646},
-    {"zh-Hant", "繁體中文", kzh_Hant, 646},
+    {"pt-BR", "Português (Brasil)", kpt_BR, 645},
+    {"es-419", "Español (Latinoamérica)", kes_419, 651},
+    {"es", "Español (España)", kes, 653},
+    {"fr", "Français", kfr, 648},
+    {"de", "Deutsch", kde, 643},
+    {"it", "Italiano", kit, 645},
+    {"nl", "Nederlands", knl, 636},
+    {"pl", "Polski", kpl, 645},
+    {"ru", "Русский", kru, 658},
+    {"ja", "日本語", kja, 652},
+    {"ko", "한국어", kko, 656},
+    {"zh-Hans", "简体中文", kzh_Hans, 652},
+    {"zh-Hant", "繁體中文", kzh_Hant, 652},
 };
 inline constexpr int kLangCount = sizeof kLangs / sizeof kLangs[0];
 }  // namespace mkwvk::menu_i18n

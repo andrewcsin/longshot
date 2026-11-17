@@ -137,6 +137,9 @@ struct Options {
     int mic = 1;          // (longshot) the ocarina's microphone: 0 Off, 1 the system's default, 2.. a device as host->mic_name lists it (host/nn_audio_in.c)
     int microphone_gain = 100; // software capture gain, 0..400%; leaves the system's input volume alone
     int skip_title = 0;   // (longshot) start with the most recent save, pressing through the title and its file list (host/oot_autoload.c); read at the start
+    int link_tunic = -1;  // (longshot) the colour of Link's tunic (the Gameplay tab's Link's colours page, look_picker.h): -1 the game's own, else
+                          // 0xRRGGBB. Saved as link_tunic= (RRGGBB, or off); HOS_LINK_TUNIC over it for a run; menu_init gives it to the renderer
+                          // (link_look.h set_tunic), which recolours the tunic's textures when it uploads them
 };
 extern Options opts;
 constexpr int kAutoPreset = 6;   // (the Quality preset Auto (this PC): menu_auto_for_gpu, auto_settings.h)

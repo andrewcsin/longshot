@@ -136,7 +136,9 @@ int64_t edit_keys_until = 0;
 std::vector<uint32_t> scripted;
 int cur_tab = 0, tab_selected[1] = {}, wheel_rows[1] = {}, mx = 0, my = 0;
 struct { int pressed = 0, wheel = 0; } ptr;
-namespace menu_hit { enum { kRow }; struct Hit { int part = kRow, index = 0; }; }
+namespace menu_hit { enum { kRow, kButton }; struct Hit { int part = kRow, index = 0; }; }
+int page = 0;                // (the Link's colours page's box is a click the editing branch does not end: page 6, kLookHex)
+enum { kLookHex = 3 };
 struct { menu_hit::Hit at(float, float) { return {}; } } hits;
 bool pad(int button) { return (pad_press >> button & 1) != 0; }
 int held_key = 0;

@@ -42,6 +42,7 @@ void menu_quit_game();      // (the game's window closed, as the player would; t
 const char* menu_version();   // (this build's version: nx2/build.py gives it to gpu/vk/vk_version.cpp alone)
 void menu_redraw();   // (the menu drawn again at its next frame: a list it shows changed)
 bool menu_on_tab(const char* tab);   // (the menu is open on this tab (its id), not on a page of it)
+void menu_open_link_colours();   // (the Link's colours row: its page opened (Enter, A, a click): vk_menu.cpp's draw_look)
 void menu_rumble_test();   // (Test vibration: a short buzz on the controller used last, the host's rumble_test)
 namespace i18n {   // (vk_menu_i18n.h: the languages the language rows choose between)
 int lang_count();

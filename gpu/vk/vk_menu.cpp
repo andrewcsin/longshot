@@ -68,11 +68,14 @@
 #include "menu/pipeline_list.h"   // (Save my pipeline list's, still used here: its worker finished, its line measured)
 #include "menu/nfc.h"   // (the NFC module's, still used here: its tags listed when the menu opens, a scan followed)
 #include "menu/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
+#include "menu/link_colours.h"   // (the Link's colours module's, still used here: the row's cell and page show the colour as its value does)
 #include "auto_settings.h"
 #include "menu_restart.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
 #include "vk_menu_i18n.h"
 #include "display_modes.h"   // (the Aspect ratio and Output resolution rows: the screen's sizes and their shapes)
+#include "link_look.h"   // (the Link's colours row: the renderer's side of the choice)
+#include "look_picker.h"   // (and its page's colour maths and picker)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -139,6 +142,7 @@ struct Row {
                                               // file's own rows)
 };
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
+
 /// HDR: on, when the swapchain stayed SDR, why (dev.hdr_sdr_why, vk_main.cpp create_swapchain). Variants: each reason
 const char* hn_hdr(int v, int variant) {
     static const char* const t[] = {
@@ -342,6 +346,7 @@ Row rows[] = {
     // Audio
 
     // Gameplay
+
 
     // Controls (17 rows; Motion opens the 6 TAB_MOTION rows, Controls its page with the 2 TAB_PAGE rows)
     // (with Mouse camera on Native the game's own camera inversion, which turns the right stick around, never reaches
@@ -779,6 +784,7 @@ bool is_motion_row(const Row& r) {
 bool is_fps_dev_row(const Row& r) {
     return row_opens(r) == TAB_FPS_DEV || (r.tab == TAB_GAMEPLAY && !r.value && !r.setting && !strcmp(r.name, "FPS counter details"));
 }
+bool is_link_row(const Row& r) { return r.value == &opts.link_tunic; }   // (the Link's colours row, gpu/vk/menu/link_colours.cpp: a page, not a number to step)
 
 // ---- the rows that take a restart: their values at the start (menu_init, the GPU's at menu_set_gpu_count) ----
 namespace mr = menu_restart;
@@ -961,6 +967,7 @@ const char* ini_key(const Row& r) {
     // (longshot) Vibration (host/vibration.h), and its strength under the key it had as Rumble strength
     if (r.value == &opts.vibration) return "vibration";
     if (r.value == &opts.rumble) return "rumble_strength";
+    if (r.value == &opts.link_tunic) return "link_tunic";   // (the Link's colours row: RRGGBB, or off for the game's own)
     static char k[48];
     size_t n = 0;
     for (const char* p = r.name; *p && n + 1 < sizeof k; p++) k[n++] = *p == ' ' ? '_' : (char)tolower(*p);
@@ -1022,6 +1029,10 @@ void save() {
                 // ultrawide= is kept, unless the row was changed in the menu)
                 const int v = saved_value(r.value);
                 fprintf(f, "%s=%d\n", ini_key(r), env_holds(&opts.output_res) && v == aspect_started ? ultrawide_read : aspect_follows_host(v) ? 1 : 0);
+            } else if (r.value == &opts.link_tunic) {   // (RRGGBB, or off for the game's own: look_picker.h; the player's, not the environment's)
+                char text[8];
+                look_picker::format_ini(saved_value(r.value), text);
+                fprintf(f, "%s=%s\n", ini_key(r), text);
             } else if (r.value && r.value != &opts.game_lang && r.value != &output_pick && r.value != &monitor_pick) { // Device choices are saved by ID below.
                 fprintf(f, "%s=%d\n", ini_key(r), saved_value(r.value));
             }
@@ -1142,6 +1153,15 @@ void save() {
     std::string failed = whole ? std::string() : why();
     if (fclose(f) != 0 && failed.empty()) failed = why();
     if (!failed.empty()) say_once(4, path + " could not be written in place (" + failed + ")");
+}
+
+/// (longshot) Link's colours: the tunic's colour chosen (the page keeps it, the control bridge sets it): the row, the renderer, the
+/// file. HOS_LINK_TUNIC no longer holds the row: the player's choice from now on
+void link_tunic_set(int rgb) {
+    opts.link_tunic = rgb < 0 ? link_look::kGameColour : rgb & 0xFFFFFF;
+    env_release(&opts.link_tunic);
+    link_look::set_tunic(opts.link_tunic);
+    save();
 }
 
 /// (longshot) The Button prompts row: a new face shows at once where the game has every part of the prompts from
@@ -2086,6 +2106,26 @@ const char* const tab_titles[TAB_COUNT] = {"Graphics", "Audio", "Gameplay", "Con
 inline const char* tab_title(int t) { return t >= 0 && t < TAB_COUNT ? tab_titles[t] : "Settings"; }
 inline bool cheat_is_toggle(int c) { return c == 0 || c == 1 || c == 7; }
 
+/// (longshot) A colour's chip, a to b: filled with the colour, or, for the game's own, the dark slashed square (the Link's colours row and
+/// page: a colour is never told by its chip alone, the code or the name is written beside it)
+void look_chip(ui::Ctx& c, ImVec2 a, ImVec2 b, int rgb) {
+    const float s = c.s;
+    if (rgb < 0) {
+        c.d->AddRectFilled(a, b, ui::rgba(30, 25, 19), 2 * s);
+        c.d->AddLine(ImVec2(a.x + 3 * s, b.y - 3 * s), ImVec2(b.x - 3 * s, a.y + 3 * s), ui::kAccent, std::max(1.5f, 1.5f * s));
+    } else {
+        const look_picker::Rgb k = look_picker::unpack(rgb);
+        c.d->AddRectFilled(a, b, ui::rgba(k.r, k.g, k.b), 2 * s);
+    }
+    c.d->AddRect(a, b, ui::kInk, 2 * s, std::max(1.0f, s));
+}
+/// (longshot) The Link's colours row's value cell: the colour's chip, its name or code, and the arrow of a row that opens a page
+void link_value_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, bool sel) {
+    const float s = c.s, mid = (a.y + b.y) * 0.5f, in = 4 * s;
+    choice_cell(c, a, b, tx_link_tunic(opts.link_tunic), sel, false, false);
+    ui::triangle(c, ImVec2(b.x - in - 11 * s, mid), 9 * s, 1, sel ? ui::kGoldInk : ui::kDim);
+    look_chip(c, ImVec2(a.x + in + 12 * s, mid - 9 * s), ImVec2(a.x + in + 12 * s + 26 * s, mid + 9 * s), opts.link_tunic);
+}
 /// Draws a row's value cell (slider, toggle, choice, or subpage arrow), shared between the full menu and tuning bar
 void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selected, float* t0, float* t1) {
     const float s = c.s, mid = (va.y + vb.y) * 0.5f;
@@ -2098,6 +2138,8 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
         choice_cell(c, va, vb, tool, selected, cheat_chooses(r.cheat), cheat_chooses(r.cheat));
     } else if (r.cheat >= 0 && *cheat_button_text(r.cheat)) {
         choice_cell(c, va, vb, cheat_button_text(r.cheat), selected, false, false, r.cheat == 9);
+    } else if (is_link_row(r)) {
+        link_value_cell(c, va, vb, selected);
     } else if (const FieldRow* f = field_row(r)) {
         text_cell(c, va, vb, *f->field, selected, editing == f->field, "None");
     } else if (!r.value) {
@@ -2887,6 +2929,279 @@ void draw_teleport(ui::Ctx& c) {
     ui::prompt_bar(c, prompts, 5);   // (the prompts, on top of the help and the cards)
 }
 
+// ---- (longshot) the Link's colours page (page 6): the parts it lists at the left, look_picker.h's picker at the right. The row opens it
+// (look_open); menu_tick feeds the picker with each frame's inputs and tells the renderer of the colour as it moves (look_tell: live,
+// not more often than look_picker.h says); B puts back the colours it opened with, Esc, Start or closing the menu keeps them
+// (look_close: the row, the renderer and longshot_options.ini follow). A part is a colour the page lists: slice 1 has the Kokiri tunic,
+// and a part added to look_parts needs no more of the page ----
+struct LookPart {
+    const char* name;         // (a menu text)
+    int (*kept)();            // (the colour kept: kGameColour or 0xRRGGBB)
+    void (*live)(int rgb);    // (the renderer, while picking)
+    void (*keep)(int rgb);    // (kept: the row, the renderer, the file)
+};
+const LookPart look_parts[] = {
+    {"Kokiri tunic", [] { return opts.link_tunic; }, link_look::set_tunic, link_tunic_set},
+};
+constexpr int kLookParts = (int)(sizeof look_parts / sizeof look_parts[0]);
+static_assert(kLookParts >= 1 && kLookParts <= look_picker::kMaxParts, "the picker holds kMaxParts parts at most");
+enum { kLookSquare = 1, kLookBar, kLookHex };   // (the page's own hits: menu_hit::kButton's indexes)
+bool look_hex_char(char c) { return c == '#' || look_picker::hex_value(c) >= 0; }
+const char* look_hex_pad(const TextField&) { return "0123456789ABCDEF"; }
+look_picker::Picker look;
+look_picker::Applier look_told[look_picker::kMaxParts];   // (what the renderer was last told of each part)
+TextField look_hex{{}, 0, 0, 7, look_hex_char, look_hex_pad};   // (#RRGGBB)
+bool look_active = false;   // (the page is open: look_close is owed when it stops being)
+int look_drag = 0;          // (the left button went down in the square (kLookSquare) or on the bar (kLookBar): it follows the cursor until let go)
+int64_t look_last = 0;      // (the last frame the page was fed, for its time)
+float look_square[4], look_bar[4];   // (the square's and the bar's rectangles as last drawn: x0, y0, x1, y1)
+
+/// The colour each part's hex box shows: its code, or nothing for the game's own
+void look_hex_show() {
+    char text[8] = "";
+    if (look.colour[look.part] >= 0) look_picker::format_hex(look.colour[look.part], text);
+    text_set(look_hex, text);
+}
+/// The renderer told of each part's colour as the picker has it now (once a frame): a press at once, a stream at a steady rate
+void look_tell(bool press) {
+    const int64_t now = prof_now();
+    for (int i = 0; i < look.parts; i++) {
+        const int rgb = look_picker::live_colour(look, i);
+        if (look_picker::due(look_told[i], rgb, now, press)) look_parts[i].live(rgb);
+    }
+}
+/// The page opens over the colours kept
+void look_open() {
+    int colours[look_picker::kMaxParts] = {};
+    for (int i = 0; i < kLookParts; i++) colours[i] = look_parts[i].kept();
+    look_picker::open_picker(look, colours, kLookParts);
+    for (int i = 0; i < kLookParts; i++) look_told[i] = look_picker::Applier(colours[i]);
+    look_hex_show();
+    look_active = true, look_drag = 0, look_last = 0;
+}
+/// The page closes: the colours kept (Esc, Start, the menu closing), or the ones it opened with (B). What the renderer was told while
+/// picking is put right (X held, or B); a colour kept goes to the row and the file
+void look_close(bool keep) {
+    look_active = false, look_drag = 0;
+    edit_end(false);
+    const int64_t now = prof_now();
+    for (int i = 0; i < look.parts; i++) {
+        const int kept = keep ? look.colour[i] : look.before[i];
+        if (kept != look_parts[i].kept()) look_parts[i].keep(kept), look_told[i].applied = kept;
+        else if (look_picker::flush(look_told[i], kept, now)) look_parts[i].live(kept);
+    }
+    if (page == 6) page = 0;
+}
+/// Enter in the hex box: the colour typed, or why not (the box keeps the keyboard, and the line says)
+const char* look_hex_apply() {
+    int rgb = 0;
+    switch (look_picker::parse_hex(look_hex.text, &rgb)) {
+    case look_picker::kHexOk: break;
+    case look_picker::kHexDigit: return "Only the digits 0 to 9 and the letters A to F.";
+    default: return "Type six hex digits, like #1FA67A.";
+    }
+    look_picker::Input in;
+    in.hex_rgb = rgb;
+    look_picker::feed(look, in);
+    look_tell(true);
+    look_hex_show();
+    return nullptr;
+}
+/// The hex box takes the keyboard (A on it, Tab, a click)
+void look_edit() { edit_start(look_hex, look_hex_apply); }
+/// The face buttons the Switch's X (compare, held) and Y (reset) are bound to, as the confirm and back buttons are (menu_keys): one
+/// of the two the menu's A and B do not use, X's own place when it is one of them, else the top and the left ones
+void look_face_buttons(int* compare, int* reset) {
+    int rest[2], n = 0;
+    for (const int p : {menu_keys::kNorth, menu_keys::kWest, menu_keys::kEast, menu_keys::kSouth})
+        if (p != pad_confirm && p != pad_back && n < 2) rest[n++] = p;
+    const auto bound = [&](int button) { return host && host->binding ? host->binding(HOS_BIND_PAD, button, 0) : -1; };
+    const int x = bound(HOS_SW_X), y = bound(HOS_SW_Y);
+    *compare = rest[0], *reset = rest[1];
+    if (x == rest[1] || y == rest[0]) std::swap(*compare, *reset);
+}
+/// The mouse on the page: a click on a swatch or a part, a press in the square or on the bar (then the drag follows the cursor, held
+/// to their edges, until the button is let go), a click on the hex box, the wheel
+void look_mouse(look_picker::Input& in, const MkwVkPointer& ptr, int mx, int my) {
+    const menu_hit::Hit hit = hits.at((float)mx, (float)my);
+    if (ptr.pressed & HOS_MOUSE_LEFT) {
+        if (hit.part == menu_hit::kListLine) in.click_swatch = hit.index;
+        else if (hit.part == menu_hit::kRow) in.part_pick = hit.index;
+        else if (hit.part == menu_hit::kButton && (hit.index == kLookSquare || hit.index == kLookBar)) look_drag = hit.index;
+        else if (hit.part == menu_hit::kButton && hit.index == kLookHex) in.hex_focus = true;
+    }
+    if (!(ptr.held & HOS_MOUSE_LEFT)) look_drag = 0;
+    if (ptr.pressed & HOS_MOUSE_RIGHT) in.keep = true;   // (as Esc)
+    const auto along = [](float v, float a, float b) { return b > a ? (v - a) / (b - a) : 0.0f; };
+    if (look_drag == kLookSquare)
+        in.square_on = true, in.square_x = along((float)mx, look_square[0], look_square[2]), in.square_y = along((float)my, look_square[1], look_square[3]);
+    if (look_drag == kLookBar) in.bar_on = true, in.bar_y = along((float)my, look_bar[1], look_bar[3]);
+    in.wheel = ptr.wheel;
+}
+
+/// A colour as the page writes it: its code, or the game's own, in out
+void look_text(int rgb, char out[16]) {
+    if (rgb < 0) snprintf(out, 16, "Game's own");
+    else look_picker::format_hex(rgb, out);
+}
+
+void draw_look(ui::Ctx& c) {
+    const float s = c.s;
+    const float hh = title_banner(c, "Link's colours", nullptr);
+    const float bar = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
+    const float left = c.safe + 6 * s, right = c.w - c.safe - 6 * s, top = hh + 16 * s, bottom = bar - 14 * s;
+    const float list_w = std::min(230 * s, (right - left) * 0.3f);
+    const float px0 = left + list_w + 14 * s, px1 = std::min(right, px0 + 600 * s);
+    const int part = look.part, colour = look.colour[part];
+    const bool own = colour < 0;
+    char text[200], value[16], was[16];
+
+    // the parts, and what is true of the page as a whole
+    ui::box(c, ImVec2(left, top), ImVec2(left + list_w, bottom));
+    ui::text_mid(c, c.f.heading, 19 * s, left + 20 * s, top + 28 * s, ui::kGoldHi, "Parts");
+    for (int i = 0; i < kLookParts; i++) {
+        const ImVec2 a(left + 12 * s, top + 56 * s + (float)i * 46 * s), b(left + list_w - 50 * s, a.y + 40 * s);
+        name_cell(c, a, b, look_parts[i].name, i == part);
+        const float my = (a.y + b.y) * 0.5f;
+        look_chip(c, ImVec2(b.x + 12 * s, my - 11 * s), ImVec2(b.x + 34 * s, my + 11 * s), look.colour[i]);
+        hits.add(a.x, a.y, b.x + 38 * s, b.y, menu_hit::kRow, i);
+    }
+    {
+        const float nw = list_w - 40 * s;
+        float ny = bottom - 18 * s;
+        const char* quiet = "Pick a quiet place: the game keeps running behind this page.";
+        ny -= ui::para(c, c.f.body, 15 * s, ImVec2(), 0, quiet, nw, false);
+        ui::para(c, c.f.body, 15 * s, ImVec2(left + 20 * s, ny), ui::kSoft, quiet, nw);
+        if (!link_look::available()) {   // (no recipes: the colour is kept and nothing changes on screen)
+            const char* none = "Not found in this game: your choice is saved, but nothing changes on screen.";
+            ny -= ui::para(c, c.f.body, 15 * s, ImVec2(), 0, none, nw - 14 * s, false) + 16 * s;
+            ui::diamond(c, ImVec2(left + 26 * s, ny + 9 * s), 4 * s, ui::kGoldHi);
+            ui::para(c, c.f.body, 15 * s, ImVec2(left + 40 * s, ny), ui::kGoldHi, none, nw - 14 * s);
+        }
+    }
+
+    // the picker: the title and the colours before and now, the swatches, the square and the bar, the numbers and the hex box
+    ui::box(c, ImVec2(px0, top), ImVec2(px1, bottom));
+    const float x0 = px0 + 24 * s, x1 = px1 - 24 * s;
+    float y = top + 22 * s;
+    snprintf(text, sizeof text, "Colour for %s", look_parts[part].name);
+    ui::text_mid(c, c.f.heading, 21 * s, x0, y + 8 * s, ui::kInk, text);
+    if (look_picker::differs(look)) {
+        look_text(look.before[part], was), look_text(colour, value);
+        snprintf(text, sizeof text, "was %s, now %s", was, value);
+        ui::text_mid_right(c, c.f.body, 15 * s, x1, y + 8 * s, ui::kSoft, text);
+    }
+    y += 44 * s;
+    const float gap = 6 * s, sw = std::min(36 * s, (x1 - x0 - (look_picker::kPresetColumns - 1) * gap) / look_picker::kPresetColumns);
+    for (int i = 0; i < look_picker::kPresetCount; i++) {
+        const ImVec2 a(x0 + (float)(i % look_picker::kPresetColumns) * (sw + gap), y + (float)(i / look_picker::kPresetColumns) * (sw + gap));
+        const ImVec2 b(a.x + sw, a.y + sw);
+        look_chip(c, a, b, look_picker::kPresets[i].rgb);
+        if (look_picker::kPresets[i].rgb == colour) c.d->AddRect(a + ImVec2(3 * s, 3 * s), b - ImVec2(3 * s, 3 * s), ui::kInkBright, 1 * s, 2 * s);   // (the colour in use)
+        if (look.cursor == i) c.d->AddRect(a - ImVec2(3 * s, 3 * s), b + ImVec2(3 * s, 3 * s), ui::kGoldHi, 2 * s, 2.5f * s);   // (the cursor)
+        hits.add(a.x, a.y, b.x, b.y, menu_hit::kListLine, i);
+    }
+    y += (float)look_picker::kPresetRows * (sw + gap) + 4 * s;
+    {   // (the cursor's swatch by name, and its code: a colour is never told by its chip alone)
+        std::string line;
+        if (look.cursor == look_picker::kHexCell) {
+            line = i18n::tr("Hex");
+        } else {
+            const look_picker::Preset& p = look_picker::kPresets[look.cursor];
+            line = i18n::tr(p.name);
+            if (p.rgb >= 0) look_picker::format_hex(p.rgb, value), line += std::string("   ") + value;
+        }
+        ui::text_mid(c, c.f.strong, 16 * s, x0, y + 10 * s, ui::kSoft, line.c_str());
+    }
+    y += 30 * s;
+
+    // (the foot: the lightness warning, and what the controls do; sized first, so the square takes what is left)
+    const bool bad_light = look_picker::lightness_class(colour) != look_picker::kLightnessOk;
+    const float foot_w = x1 - x0;
+    const char* hint = c.pad ? look.square_mode ? "The D-pad moves in the square; hold to go faster. L3 sends it back to the swatches."
+                                                 : "LT and RT turn the hue; hold to go faster. L3 sends the D-pad into the square."
+                             : "The wheel turns the hue, with Shift the brightness. Shift and the arrows move in the square; Page Up and Page Down turn the hue.";
+    const float hint_h = ui::para(c, c.f.body, 15 * s, ImVec2(), 0, hint, foot_w, false);
+    if (bad_light)
+        snprintf(text, sizeof text, look_picker::lightness_class(colour) == look_picker::kTooDark
+                                        ? "Very dark (lightness %d): the cloth's folds will not show."
+                                        : "Very bright (lightness %d): the highlights may turn white.",
+                 look_picker::lightness_percent(colour));
+    const float warn_h = bad_light ? ui::para(c, c.f.body, 15 * s, ImVec2(), 0, text, foot_w - 18 * s, false) + 10 * s : 0;
+    const float foot_h = hint_h + warn_h + 12 * s;
+    const float sq = std::clamp(bottom - 22 * s - foot_h - y, 80 * s, 200 * s);
+    const float dim = own ? 0.45f : 1.0f;   // (the game's own: the square and the numbers show where the picker would start, faint)
+    {   // the square: saturation across, value up; the hue bar beside it: red at the top, round to red
+        const ImVec2 a(x0, y), b(x0 + sq, y + sq);
+        const look_picker::Rgb hue = look_picker::to_rgb({look.hsv[part].h, 1, 1});
+        const ImU32 pure = ui::rgba(hue.r, hue.g, hue.b), white = ui::rgba(255, 255, 255), clear = ui::rgba(0, 0, 0, 0), black = ui::rgba(0, 0, 0);
+        c.d->AddRectFilledMultiColor(a, b, white, pure, pure, white);
+        c.d->AddRectFilledMultiColor(a, b, clear, clear, black, black);
+        c.d->AddRect(a, b, ui::kEdge, 0, std::max(1.0f, s));
+        const ImVec2 at(a.x + look.hsv[part].s * sq, a.y + (1 - look.hsv[part].v) * sq);
+        c.d->AddCircle(at, 6 * s, ui::alpha(ui::rgba(0, 0, 0), dim), 0, 3.4f * s);
+        c.d->AddCircle(at, 6 * s, ui::alpha(ui::kInkBright, dim), 0, 1.7f * s);
+        look_square[0] = a.x, look_square[1] = a.y, look_square[2] = b.x, look_square[3] = b.y;
+        hits.add(a.x, a.y, b.x, b.y, menu_hit::kButton, kLookSquare);
+        const float bx0 = b.x + 16 * s, bx1 = bx0 + 22 * s;
+        for (int k = 0; k < 6; k++) {
+            const look_picker::Rgb up = look_picker::to_rgb({(float)k * 60, 1, 1}), down = look_picker::to_rgb({(float)(k + 1) * 60, 1, 1});
+            const ImU32 cu = ui::rgba(up.r, up.g, up.b), cd = ui::rgba(down.r, down.g, down.b);
+            c.d->AddRectFilledMultiColor(ImVec2(bx0, a.y + sq * (float)k / 6), ImVec2(bx1, a.y + sq * (float)(k + 1) / 6), cu, cu, cd, cd);
+        }
+        c.d->AddRect(ImVec2(bx0, a.y), ImVec2(bx1, b.y), ui::kEdge, 0, std::max(1.0f, s));
+        const float hy = a.y + sq * look.hsv[part].h / 360.0f;
+        c.d->AddRect(ImVec2(bx0 - 3 * s, hy - 3 * s), ImVec2(bx1 + 3 * s, hy + 3 * s), ui::alpha(ui::rgba(0, 0, 0), dim), 1 * s, 3.4f * s);
+        c.d->AddRect(ImVec2(bx0 - 3 * s, hy - 3 * s), ImVec2(bx1 + 3 * s, hy + 3 * s), ui::alpha(ui::kInkBright, dim), 1 * s, 1.7f * s);
+        look_bar[0] = bx0, look_bar[1] = a.y, look_bar[2] = bx1, look_bar[3] = b.y;
+        hits.add(bx0 - 8 * s, a.y - 4 * s, bx1 + 8 * s, b.y + 4 * s, menu_hit::kButton, kLookBar);
+        // the numbers and the hex box
+        const float nx = bx1 + 26 * s, nw = x1 - nx;
+        const char* names[3] = {"H", "S", "V"};
+        const int numbers[3] = {(int)std::lround(look.hsv[part].h), (int)std::lround(look.hsv[part].s * 100), (int)std::lround(look.hsv[part].v * 100)};
+        for (int k = 0; k < 3; k++) {
+            const float ty = y + 16 * s + (float)k * 32 * s;
+            ui::text_mid(c, c.f.body, 17 * s, nx, ty, ui::alpha(ui::kSoft, dim), names[k]);
+            snprintf(value, sizeof value, k ? "%d %%" : "%d", numbers[k]);
+            ui::text_mid_right(c, c.f.strong, 17 * s, nx + std::min(nw, 150 * s), ty, ui::alpha(ui::kInk, dim), value);
+        }
+        const float hy0 = y + 16 * s + 3 * 32 * s - 8 * s;
+        const ImVec2 ha(nx, hy0), hb(x1, hy0 + 38 * s);
+        text_cell(c, ha, hb, look_hex, look.cursor == look_picker::kHexCell, editing == &look_hex, "Game's own");
+        hits.add(ha.x, ha.y, hb.x, hb.y, menu_hit::kButton, kLookHex);
+        if (editing == &look_hex && edit_why) ui::para(c, c.f.body, 15 * s, ImVec2(nx, hb.y + 8 * s), ui::kGoldHi, edit_why, nw);
+    }
+    y += sq + 12 * s;
+    if (bad_light) {
+        ui::diamond(c, ImVec2(x0 + 5 * s, y + 9 * s), 4 * s, ui::kGoldHi);
+        ui::para(c, c.f.body, 15 * s, ImVec2(x0 + 18 * s, y), ui::kGoldHi, text, foot_w - 18 * s);
+        y += warn_h;
+    }
+    ui::para(c, c.f.body, 15 * s, ImVec2(x0, y), ui::kSoft, hint, foot_w);
+
+    // the prompts: what is wired, by the device last used
+    ui::Prompt prompts[10];
+    int n = 0;
+    prompts[n++] = {ui::kLeftRight, "Choose"};
+    prompts[n++] = {ui::kConfirm, "Colour"};
+    if (c.pad) {
+        prompts[n++] = {ui::kBack, "Cancel"};
+        prompts[n++] = {ui::kKey, "Compare", "X"};
+        prompts[n++] = {ui::kKey, "Reset", "Y"};
+        prompts[n++] = {ui::kTabs, "Part"};
+        prompts[n++] = {ui::kKey, "Hue", "LT / RT"};
+        prompts[n++] = {ui::kKey, "Keep", "Start"};
+    } else {
+        prompts[n++] = {ui::kKey, "Cancel", "Backspace"};
+        prompts[n++] = {ui::kKey, "Compare", "X"};
+        prompts[n++] = {ui::kKey, "Reset", "Y"};
+        prompts[n++] = {ui::kTabs, "Part"};
+        prompts[n++] = {ui::kKey, "Hex box", "Tab"};
+        prompts[n++] = {ui::kBack, "Keep"};
+    }
+    ui::prompt_bar(c, prompts, n);
+}
+
 void draw_quick_debug(ui::Ctx& c) {
     const float s = c.s, width = std::min(1040 * s, c.w - 2 * c.safe);
     const float left = (c.w - width) * .5f, right = left + width;
@@ -2997,7 +3312,8 @@ float menu_ox = 0;   // (the menu's column's left edge in the window: more than 
 /// middle (a window of 16:9 or narrower: the whole of it). The pages draw from 0 as on 16:9; their vertices and clip
 /// rectangles are moved over after, and menu_tick moves the mouse back by menu_ox before it tests the hits
 void draw_menu(ui::Ctx& c) {
-    if (!(tune_mode && page == 0)) c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::rgba(8, 5, 2, ui::kDimAlpha));   // (the game behind, dimmed)
+    // (the game behind, dimmed: less on the Link's colours page, where Link is what the player is judging a colour on)
+    if (!(tune_mode && page == 0)) c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::rgba(8, 5, 2, page == 6 ? 100 : ui::kDimAlpha));
     ui::Ctx k = c;
     k.w = std::min(c.w, std::floor(c.h * 16.0f / 9.0f + 0.5f));
     menu_ox = std::floor((c.w - k.w) * 0.5f);
@@ -3008,6 +3324,7 @@ void draw_menu(ui::Ctx& c) {
     else if (page == 1) draw_controls(k);
     else if (page == 3) draw_teleport(k);
     else if (page == 4) draw_inventory(k);
+    else if (page == 6) draw_look(k);
     else if (quick_debug && cur_tab == TAB_DEBUG) draw_quick_debug(k);
     else if (tune_mode) draw_tune_bar(k);
     else draw_options(k);
@@ -3584,6 +3901,7 @@ void menu_quit_game() {
     if (const HWND window = app_window()) PostMessageA(window, WM_CLOSE, 0, 0);
 }
 bool menu_on_tab(const char* tab) { return open_now.load() && page == 0 && !strcmp(kTabIds[cur_tab], tab); }
+void menu_open_link_colours() { look_open(), page = 6; }   // (the Link's colours row, menu/link_colours.cpp: Enter, A or a click opens its page)
 const char* motion_gyro_text(int v) { return tx_gyro(v); }
 void menu_rumble_test() {
     if (host && host->version >= 32 && host->rumble_test) host->rumble_test();
@@ -3667,6 +3985,10 @@ void menu_init() {
             has_options |= strcmp(line, "compile_shaders") != 0;
             for (Row& r : rows) {
                 if (!r.value || r.value == &opts.game_lang || strcmp(line, ini_key(r))) continue;
+                if (r.value == &opts.link_tunic) {   // (RRGGBB or off; any other text is off: look_picker.h)
+                    *r.value = look_picker::parse_ini(eq + 1).rgb;
+                    continue;
+                }
                 const int v = atoi(eq + 1);
                 *r.value = r.value == &opts.output_res ? parse_output(eq + 1) : std::min(std::max(v, r.lo), r.hi);
             }
@@ -3774,6 +4096,11 @@ void menu_init() {
     if (const char* e = getenv("HOS_REALTIME_STEP")) env_override(&opts.realtime, !env_value_off(e));
     if (const char* e = getenv("HOS_DYNRES")) env_override(&opts.resolution, env_value_off(e) ? 1 : 0);
     if (const char* e = getenv("HOS_SKIP_OPENING")) env_override(&opts.skip_opening, !env_value_off(e));
+    if (const char* e = getenv("HOS_LINK_TUNIC")) {   // (RRGGBB; off, empty or anything else: the game's own)
+        const look_picker::IniValue v = look_picker::parse_ini(e);
+        if (!v.ok) logf("menu: HOS_LINK_TUNIC=%s is not RRGGBB or off: the game's own colours", e);
+        env_override(&opts.link_tunic, v.rgb);
+    }
     // (vk_texture.cpp reads RX_VK_ASTC_RGBA8 over the row: the row shows it, fixed (row_fixed), and the ini keeps the player's)
     if (const char* e = getenv("RX_VK_ASTC_RGBA8")) env_override(&opts.astc_rgba8, !env_value_off(e));
     // (vk_main.cpp create_device reads RX_VK_PRESENT_QUEUE over the Present queue row, an empty value not: the same here)
@@ -3786,6 +4113,7 @@ void menu_init() {
     }
     outputs_sync();   // (the Aspect ratio follows the size read)
     restart_init();   // (what this run started with: the rows that take a restart differ from it once changed)
+    link_look::set_tunic(opts.link_tunic);   // (the renderer: the file's colour, or HOS_LINK_TUNIC's for this run; applied once its recipes are loaded)
 }
 
 /// (longshot) The Quality preset "Auto (this PC)", once the card is chosen (vk_main.cpp pick_device): the profile auto_settings.h
@@ -4202,6 +4530,12 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
     Row& r = rows[i];
     if (row_fixed(r.value)) return bridge_fill(i, out), -1;
     const int want = std::min(std::max(value, r.lo), r.value == &opts.pad_layout ? std::min(r.hi, 3) : r.hi);   // (4: Custom, shown only)
+    if (r.value == &opts.link_tunic) {   // (a colour, not a step: any 0xRRGGBB or -1, as the page's picker takes one)
+        link_tunic_set(want);
+        menu_refresh = true;
+        bridge_fill(i, out);
+        return 1;
+    }
     if (r.value == &opts.output_res && output_choice(want) == want &&
         dm::ratio_name(size_of(output_at(want))) != dm::ratio_name(size_of(output_at(opts.output_res)))) {
         // (a size of another shape: the Aspect ratio moves to it first, as a player would, which takes the Output resolution
@@ -4488,9 +4822,11 @@ void menu_tick() {
             }
         }
     }
+    bool back_pad = false;   // (the gamepad's back button pressed, not Esc: the Link's colours page cancels with it and keeps with Esc)
     if (open_now.load() && listening != 1) {
         press[1] |= pad(HOS_PAD_UP), press[2] |= pad(HOS_PAD_DOWN), press[3] |= pad(HOS_PAD_LEFT);
         press[4] |= pad(HOS_PAD_RIGHT), press[5] |= pad(pad_back), press[7] |= pad(pad_confirm);
+        back_pad = pad(pad_back);
     }
     std::vector<uint32_t> scripted;   // (longshot: RX_VK_MENU_SCRIPT's typing, for the text field that has the keyboard)
     {   // RX_VK_MENU_SCRIPT (test runs, which never have the focus): timed menu keys, "<seconds>:<INS|UP|DOWN|LEFT|RIGHT|ESC|ENTER|TABL|TABR>,...";
@@ -4519,6 +4855,7 @@ void menu_tick() {
             for (int p = 0; p < 4; p++)
                 if (!strcmp(key, pads[p]) && open_now.load() && listening != 1) {
                     press[5] |= p == pad_back, press[7] |= p == pad_confirm;
+                    back_pad |= p == pad_back;
                     if (editing && (p == pad_back || p == pad_confirm))
                         scripted.push_back(HOS_TEXT_KEY | (uint32_t)(p == pad_confirm ? VK_RETURN : VK_ESCAPE));
                     pad_last = true;
@@ -4656,7 +4993,8 @@ void menu_tick() {
         if (pad(pad_back)) feed(HOS_TEXT_KEY | VK_ESCAPE);
         if (mouse && done == kTextGoOn) {   // (a click elsewhere sets the text, a right click puts it back; no wheel scrolling)
             const menu_hit::Hit hit = hits.at((float)mx, (float)my);
-            const bool on_field = hit.part == menu_hit::kRow && hit.index == tab_selected[cur_tab];
+            const bool on_field = (hit.part == menu_hit::kRow && hit.index == tab_selected[cur_tab]) ||
+                                  (page == 6 && hit.part == menu_hit::kButton && hit.index == kLookHex);   // (the Link's colours page's box)
             if ((ptr.pressed & HOS_MOUSE_LEFT) && !on_field) done = kTextDone;
             if (ptr.pressed & HOS_MOUSE_RIGHT) done = kTextCancel;
         }
@@ -4775,6 +5113,41 @@ void menu_tick() {
                 }
             }
         }
+    } else if (open_now.load() && page == 6) {   // (longshot) the Link's colours page: look_picker.h's picker, fed with this frame's inputs
+        const int64_t t = prof_now();
+        look_picker::Input in;
+        in.dt = look_last ? (float)((t - look_last) / 1e9) : 0.0f;
+        look_last = t;
+        const auto key_down = [&](int k) { return mine && (GetAsyncKeyState(k) & 0x8000) != 0; };
+        const auto pad_held = [&](int p) { return (raw >> p & 1) != 0; };
+        int face_compare = 0, face_reset = 0;
+        look_face_buttons(&face_compare, &face_reset);
+        in.shift = key_down(VK_SHIFT);
+        in.dx = press[4] - press[3], in.dy = press[2] - press[1];   // (the D-pad and the arrows: the swatches, or the square once L3 turned it on)
+        in.held_x = (held[4] || pad_held(HOS_PAD_RIGHT)) - (held[3] || pad_held(HOS_PAD_LEFT));
+        in.held_y = (held[2] || pad_held(HOS_PAD_DOWN)) - (held[1] || pad_held(HOS_PAD_UP));
+        in.hue_dir = (held[14] || pad_held(HOS_PAD_RTRIGGER)) - (held[13] || pad_held(HOS_PAD_LTRIGGER));   // (RT and Page Down: on; LT and Page Up: back)
+        in.use = press[7];   // (A, Enter)
+        in.cancel = back_pad || press[9];   // (B, Backspace)
+        in.keep = (press[5] && !back_pad) || (pad(HOS_PAD_START) && !pad_held(HOS_PAD_BACK));   // (Esc, a right click, Start)
+        in.compare = pad_held(face_compare) || key_down('X');
+        static bool y_was = false;
+        const bool y_down = key_down('Y');
+        in.reset = pad(face_reset) || (y_down && !y_was);
+        y_was = y_down;
+        in.square_toggle = pad(HOS_PAD_LSTICK);
+        in.hex_focus = press[12];   // (Tab)
+        in.part_step = (press[11] || pad(HOS_PAD_RSHOULDER)) - (press[10] || pad(HOS_PAD_LSHOULDER));   // (E and RB: after; Q and LB: before)
+        if (mouse) look_mouse(in, ptr, mx, my);
+        const look_picker::Result r = look_picker::feed(look, in);
+        if (r.close) {
+            look_close(!in.cancel);
+        } else {
+            if (r.edit_hex) look_edit();
+            look_tell(!r.smooth);
+            if (editing != &look_hex) look_hex_show();
+        }
+        changed = true;
     } else if (open_now.load() && page == 4) {   // the inventory
         const int chosen = item_choice;   // (the page follows the choice when it moves; the wheel's page stays otherwise)
         if (mouse) inventory_mouse(ptr, mx, my, press, changed);
@@ -4864,6 +5237,7 @@ void menu_tick() {
                         hit.side != 0)
                         press[hit.side < 0 ? 3 : 4] = true;   // (a tool's choice: its halves as Left and Right)
                     else if (!d.value) press[7] = true;   // (a page, a tool: as Enter)
+                    else if (is_link_row(d)) press[7] = true;   // (the colours page: a click anywhere on the row opens it)
                     else switch (menu_hit::row_click(true, d.hi - d.lo == d.step, hit.side, *d.value == d.hi)) {
                     case menu_hit::kClickConfirm: press[7] = true; break;
                     case menu_hit::kClickRight: press[4] = true; break;     // (the right half as Right; a toggle's other half flips it)
@@ -4952,7 +5326,7 @@ void menu_tick() {
             else if (const FieldRow* f = press[7] ? field_row(r) : nullptr) edit_start(*f->field, f->apply), changed = true;   // (longshot)
             else if (press[7] && !r.value && can_bind()) page = 1, csel = 0, ccol = menu_hit::kCtlPrimary, changed = true;
             if (nfc_scan_moved()) changed = true;   // (a scan ends by itself: its line drawn again: gpu/vk/menu/nfc.cpp)
-            if ((press[3] || press[4] || press[7]) && r.value) {   // (Enter, or A, as Right)
+            if ((press[3] || press[4] || press[7]) && r.value && !is_link_row(r)) {   // (Enter, or A, as Right; the colours row opens its page)
                 if (press[7]) press[4] = true;
                 set_row(r, *r.value + (press[4] ? r.step : -r.step), press[4] ? 1 : -1);
                 changed = true;
@@ -4968,6 +5342,7 @@ void menu_tick() {
             changed = true;
         }
     }
+    if (look_active && !(open_now.load() && page == 6)) look_close(true);   // (the menu closed, or went to another page: the colours are kept)
     {   // (longshot) the window lets the mouse go while the menu is open, and takes it back after (host/display.c)
         static bool told = false;
         const bool now_open = open_now.load();

@@ -130,9 +130,11 @@ int main(void) {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "look_picker.h"   // (the Link's colours row: menu_init's loop reads link_tunic= through look_picker::parse_ini)
+namespace look_picker = mkwvk::look_picker;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 enum MenuTab { TAB_CONTROLS };
-struct Options { int output_res = 0, vsync = 0, resolution = 0, fps_cap = 0, upscale = 0, dlss = 0, dlss_pre_bloom = 0, handheld = 0, ultrawide = 0, stick_dead_zone = 0, game_lang = 0, audio_output = 0, vibration = 0, rumble = 0; } opts;   // (renamed rows and the Vibration rows retain their keys by value)
+struct Options { int output_res = 0, vsync = 0, resolution = 0, fps_cap = 0, upscale = 0, dlss = 0, dlss_pre_bloom = 0, handheld = 0, ultrawide = 0, stick_dead_zone = 0, game_lang = 0, audio_output = 0, vibration = 0, rumble = 0, link_tunic = -1; } opts;   // (renamed rows and the Vibration rows retain their keys by value)
 int monitor_pick; // Only needed by the extracted ini_key(); this fixture exercises stick thresholds.
 static int parse_output(const char* text) { return atoi(text); }   // (the Output row's own parse: not what this checks)
 ''' + block(menu, "struct Row {") + ";\n" + block(menu, "const char* tx_stick_dead_zone(") + "\n" + \
@@ -165,7 +167,7 @@ int main() {
 '''
     with tempfile.TemporaryDirectory(prefix="stick-dead-zone-") as tmp:
         run(a.cc, c, "stick.c", tmp, ["-std=c11", "-include", ENV_ON_H, "-O1"])
-        run(a.cxx, cxx, "menu.cpp", tmp, ["-std=c++17", "-include", ENV_ON_H])
+        run(a.cxx, cxx, "menu.cpp", tmp, ["-std=c++17", "-include", ENV_ON_H, "-I", str(ROOT / "gpu" / "vk")])
     print("ok")
 
 

@@ -33,6 +33,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r'''#include "gpu/vk/vk_menu_keys.h"
 #include "gpu/vk/monitor_choice.h"
+#include "gpu/vk/look_picker.h"   // (the Link's colours row: menu_init's loop reads link_tunic= through look_picker::parse_ini)
+namespace look_picker = mkwvk::look_picker;
 // API_ENUMS
 #include <algorithm>
 #include <atomic>

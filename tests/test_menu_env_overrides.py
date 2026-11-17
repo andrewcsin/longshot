@@ -62,6 +62,7 @@ FIXTURE = r"""
 #include "longshot_env.h"   // (gpu/vk/compat: env_value_off, the switches' rule)
 #include "hos_wide_size.h"   // (host/: the output sizes the menu accepts, hos_output_size_valid)
 #include "display_modes.h"   // (gpu/vk/: the sizes the Output resolution offers)
+#include "look_picker.h"   // (gpu/vk/: the Link's colours row, which save() writes and menu_init's environment block reads through it)
 using namespace mkwvk;
 // (the screen's display modes: HOS_DISPLAY_MODES names them here)
 std::vector<display_modes::Size> screen_modes() { return {}; }
@@ -91,6 +92,7 @@ Row rows[] = {
     {TAB_GRAPHICS, "Window scaling filter", &opts.upscale, 0, 2, 1, tx, ""},
     {TAB_GRAPHICS, "Sharpness", &opts.sharpness, 0, 100, 10, tx, ""},
     {TAB_GAMEPLAY, "Game speed", &opts.realtime, 0, 1, 1, tx, ""},
+    {TAB_GAMEPLAY, "Link's colours", &opts.link_tunic, -1, 0xFFFFFF, 1, tx, ""},
 };
 std::string ini_file;
 std::string ini_path() { return ini_file; }
@@ -140,6 +142,7 @@ int main(int argc, char** argv) {
     opts.pace = 0, opts.realtime = 0, opts.resolution = 2, opts.upscale = 0, opts.framegen = 3;
     opts.output_res = parse_output("3000x1688");
     CHECK(opts.output_res == custom_index() && custom_index() == 7);   // (2048x1152, 1280x720 to 5120x2880, then the player's)
+    opts.link_tunic = 0x1FA67A;   // (the player's tunic)
     setenv("RX_VK_PACE", "1", 1);
     setenv("HOS_REALTIME_STEP", "1", 1);
     setenv("HOS_DYNRES", "1", 1);
@@ -147,8 +150,10 @@ int main(int argc, char** argv) {
     setenv("RX_VK_FRAMEGEN_MULT", "4", 1);
     setenv("HOS_OUTPUT_RES", "2400x1350", 1);
     setenv("RX_VK_ASTC_RGBA8", "1", 1);
+    setenv("HOS_LINK_TUNIC", "2E6FD0", 1);
     env_part();
     CHECK(opts.astc_rgba8 == 1);
+    CHECK(opts.link_tunic == 0x2E6FD0);
     // This run follows the environment
     CHECK(opts.pace == 1 && opts.realtime == 1 && opts.resolution == 0 && opts.upscale == 2 && opts.framegen == 4);
     CHECK(output_at(opts.output_res).w == 2400 && output_at(opts.output_res).h == 1344);
@@ -163,6 +168,7 @@ int main(int argc, char** argv) {
     CHECK(has("upscaling=0\n"));
     CHECK(has("frame_generation=3\n"));
     CHECK(has("output_res=3000x1688\n"));
+    CHECK(has("link_tunic=1FA67A\n"));
     CHECK(opts.pace == 1 && opts.framegen == 4);   // (and the run still has the environment's)
     // The player changes an overridden row: theirs from then on, also when it comes back to the environment's value
     opts.pace = 0;
@@ -184,6 +190,11 @@ int main(int argc, char** argv) {
     env_release(&opts.realtime);
     save();
     CHECK(has("game_speed=1\n"));
+    // (and the Link's colours page keeping a colour, link_tunic_set: the environment's too, saved from then on)
+    opts.link_tunic = 0x2E6FD0;
+    env_release(&opts.link_tunic);
+    save();
+    CHECK(has("link_tunic=2E6FD0\n"));
     host->binding = [](int set, int, int slot) {
         return set == HOS_BIND_PAD ? (slot ? 17 : 1) : (slot ? 0 : 69);
     };
@@ -213,7 +224,7 @@ def fixture(source):
     env_to = init.index("restart_init();", env_from)
     env = init[env_from:env_to]
     for name in ("RX_VK_FRAMEGEN_MULT", "RX_VK_PACE", "RX_VK_UPSCALE", "HOS_REALTIME_STEP", "HOS_DYNRES", "HOS_OUTPUT_RES",
-                 "RX_VK_ASTC_RGBA8"):
+                 "RX_VK_ASTC_RGBA8", "HOS_LINK_TUNIC"):
         if '"%s"' % name not in env:
             raise SystemExit("menu_init no longer reads %s with the other overrides" % name)
     if re.search(r"opts\.\w+\s*=", env):

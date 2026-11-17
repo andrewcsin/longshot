@@ -74,6 +74,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "invert_mouse_horizontal": "&opts.mouse_invert_x",
     "invert_mouse_vertical": "&opts.mouse_invert",
     "layout_preset": "&opts.pad_layout",
+    "link_tunic": "&opts.link_tunic",
     "menu_language": "&opts.menu_lang",
     "menu_shortcut": "&opts.menu_shortcut",
     "menu_size": "&opts.menu_size",

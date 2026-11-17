@@ -58,6 +58,8 @@ FIXTURE = r'''#include <cerrno>
 #include <cstring>
 #include <dirent.h>
 #include <mutex>
+#include "look_picker.h"   // (gpu/vk/: save() writes the Link's colours row through look_picker::format_ini)
+namespace look_picker = mkwvk::look_picker;
 #include <string>
 #include <vector>
 #include <sys/resource.h>
@@ -68,7 +70,7 @@ enum { HOS_SW_N = 16, HOS_KEY_OC_NOTE_L = 24, HOS_KEY_OC_NOTE_X = 28, HOS_KEY_N 
 enum { HOS_BIND_PAD, HOS_BIND_KEY };
 struct Out { unsigned w, h; };
 struct Options { int preset = 1, fps_cap = 0, vram_budget = 1, output_res = 0, ultrawide = 1, game_lang = 0, budget = 1,
-                 hold_toggle = 0, gpu_device = 0; } opts;
+                 hold_toggle = 0, gpu_device = 0, link_tunic = -1; } opts;
 struct Row { const char* name; int* value; };
 int output_pick = 0;
 std::string output_want, output_saved_name;
@@ -374,7 +376,7 @@ def main():
         cpp = Path(tmp) / "menu_save.cpp"
         cpp.write_text(fixture, encoding="utf-8")
         exe = Path(tmp) / "menu-save"
-        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(cpp), "-o", str(exe)],
+        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(ROOT / "gpu/vk"), str(cpp), "-o", str(exe)],
                        check=True)
         for case in a.cases:
             data = Path(tmp) / case

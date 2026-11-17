@@ -64,6 +64,8 @@ FIXTURE = r"""
 #include <cstring>
 #include <set>
 #include <string>
+#include "look_picker.h"   // (the Link's colours row: menu_init's loop reads link_tunic= through look_picker::parse_ini)
+namespace look_picker = mkwvk::look_picker;
 /* OPTIONS */
 Options opts;
 /* FGSKIP */
@@ -283,7 +285,7 @@ def main():
                 fail("%s: %r is not translated" % (table, text))
 
     loop = found(r"\n +for \(Row& r : rows\) \{\n +if \(!r\.value \|\| r\.value == &opts\.game_lang \|\| strcmp\(line, "
-                 r"ini_key\(r\)\)\) continue;.*?\n +\}\n", menu, "the options file's loading loop over the rows is not where it was")
+                 r"ini_key\(r\)\)\) continue;.*?\n {12}\}\n", menu, "the options file's loading loop over the rows is not where it was")
     parts = {
         "/* OPTIONS */": found(r"struct Options \{.*?\n\};", header, "no struct Options"),
         "/* FGSKIP */": found(r"enum FgSkip \{.*?\};", dlss_h, "no enum FgSkip"),
@@ -317,10 +319,10 @@ def main():
         exe = Path(tmp) / ("row.exe" if os.name == "nt" else "row")
         src.write_text(menu_model_prelude() + src_text, encoding="utf-8")
         if Path(args.cxx).name.lower() in ("cl", "cl.exe", "clang-cl", "clang-cl.exe"):
-            command = [args.cxx, "/nologo", "/std:c++20", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", str(src),
+            command = [args.cxx, "/nologo", "/std:c++20", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(VK), str(src),
                        "/Fo" + str(Path(tmp) / "row.obj"), "/Fe" + str(exe)]
         else:
-            command = [args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", str(src), "-o",
+            command = [args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I", str(VK), str(src), "-o",
                        str(exe)]
         subprocess.run(command, cwd=tmp, check=True)
         subprocess.run([str(exe)], cwd=tmp, env=env, check=True, timeout=60)

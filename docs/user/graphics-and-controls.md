@@ -116,6 +116,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
 | | Discord status | Off, On ("Playing Longshot" and the time played in your Discord status, while Discord runs on this PC) | On |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
+| | Link's colours | Opens a page: the colour of Link's tunic and cap, from presets, a hue and shade picker or a hex code; the game's own, or a colour you chose (`link_tunic=` in `longshot_options.ini`: `RRGGBB` or `off`; `HOS_LINK_TUNIC` over it for one run). [How to use it](link-colours.md) | The game's own |
 | | Bug report | Saves a report into a new folder in `bug-reports` | |
 | Controls | Controller in background | Off, On | Off |
 | | Mouse camera | As the stick, Native, Off | As the stick |

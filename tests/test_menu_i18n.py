@@ -1,7 +1,8 @@
 """gpu/vk/menu_i18n.h, the Insert menu's translations: every table's texts are the menu's own (vk_menu.cpp and its modules,
-gpu/vk/menu/, write each English text), every translation keeps its text's printf conversions in order and its leading and trailing spaces (the menu
-joins pieces), and the language list holds what vk_menu_i18n.cpp expects. The controls and Automatic prompt hints
-must remain present in every translated table. No game, no compiler.
+gpu/vk/menu/, write each English text; look_picker.h holds the Link's colours page's preset names, which vk_menu.cpp looks up), every
+translation keeps its text's printf conversions in order and its leading and trailing spaces (the menu joins pieces), and the language
+list holds what vk_menu_i18n.cpp expects. The controls and Automatic prompt hints must remain present in every translated table, and so
+must every text of the Link's colours page, in all 13 languages. No game, no compiler.
 
 Run with: python -I tests/test_menu_i18n.py
 """
@@ -43,7 +44,9 @@ def tables():
 class MenuI18nTests(unittest.TestCase):
     def setUp(self):
         self.tables, self.langs = tables()
-        self.menu = set(c_strings(menu_sources()))   # (vk_menu.cpp's texts and its modules', gpu/vk/menu/: #1633)
+        # (the Link's colours page's preset names are in look_picker.h, a plain header the page's tests compile alone: the menu looks each up)
+        self.picker = (VK / "look_picker.h").read_text(encoding="utf-8")
+        self.menu = set(c_strings(menu_sources())) | set(c_strings(self.picker))   # (vk_menu.cpp's texts and its modules', gpu/vk/menu/: #1633)
 
     def test_languages(self):
         self.assertEqual(self.langs[0], ("en", "English", "nullptr", "0"))
@@ -180,6 +183,47 @@ class MenuI18nTests(unittest.TestCase):
                 hint = translated["Your own size, from Custom output size below."]
                 self.assertNotIn("Custom output size", hint)
                 self.assertIn(translated["Custom output size"], hint)
+
+    def test_link_colours_page_texts_are_translated(self):
+        names = re.findall(r'\{"([^"]+)", (?:kGameColour|0x[0-9A-Fa-f]{6})\}', self.picker)
+        self.assertEqual(len(names), 24, "the presets of look_picker.h")
+        sentences = (
+            "Link's colours",
+            "The colour of Link's tunic and cap: pick a preset, mix one with the picker, or type its hex code. Opens its page.",
+            "Colour for %s", "was %s, now %s",
+            "Very dark (lightness %d): the cloth's folds will not show.",
+            "Very bright (lightness %d): the highlights may turn white.",
+            "Not found in this game: your choice is saved, but nothing changes on screen.",
+            "Pick a quiet place: the game keeps running behind this page.",
+            "Type six hex digits, like #1FA67A.", "Only the digits 0 to 9 and the letters A to F.",
+            "LT and RT turn the hue; hold to go faster. L3 sends the D-pad into the square.",
+            "The D-pad moves in the square; hold to go faster. L3 sends it back to the swatches.",
+            "The wheel turns the hue, with Shift the brightness. Shift and the arrows move in the square; Page Up and Page Down turn the hue.",
+            "Kokiri tunic", "Parts", "Colour", "Compare", "Reset", "Part", "Hue", "Keep", "Hex box",
+        )
+        # ("Hex" is the one text a Latin language writes as English does: it is checked to be there, not to differ)
+        self.assertEqual(len(self.tables), 13)
+        for text in sentences + ("Hex",) + tuple(names):
+            self.assertIn(text, self.menu, "%r is no text of vk_menu.cpp or look_picker.h" % text)
+        # (the menu looks the preset names up, and the page's texts are the ones its tests wire: test_link_look_menu.py)
+        source = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
+        self.assertIn("line = i18n::tr(p.name);", source)
+        for table, pairs in self.tables.items():
+            translated = dict(pairs)
+            for text in sentences + tuple(names) + ("Hex",):
+                with self.subTest(table=table, text=text):
+                    self.assertIn(text, translated)
+                    self.assertTrue(translated[text].strip())
+            for text in sentences:
+                with self.subTest(table=table, sentence=text):
+                    self.assertNotEqual(translated[text], text)
+            # (the colours' names differ from each other in a language: a swatch is told by its name too)
+            shown = [translated[name] for name in names]
+            self.assertEqual(len(set(shown)), len(shown), "%s: two presets with one name" % table)
+            # (the format texts keep their order of conversions: checked for every text by test_conversions_and_spaces; and the code stays a code)
+            self.assertIn("#1FA67A", translated["Type six hex digits, like #1FA67A."])
+            self.assertEqual(translated["Colour for %s"].count("%s"), 1)
+            self.assertEqual(translated["was %s, now %s"].count("%s"), 2)
 
     def test_plural_forms(self):
         # (i18n::plural: Russian and Polish ask for a third form, " settings (many)", for 5 and up; the menu shows it

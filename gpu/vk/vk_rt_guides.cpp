@@ -357,6 +357,11 @@ void guides_bind_set(VkCommandBuffer cmd, const NvnState& s, const Program& p, c
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, p.rt_guide, 1, &set, 0, nullptr);
 }
 
+bool guides_store(const NvnState& s, const Program& p, const DrawTargets& at) {
+    State& k = st();
+    return p.rt_guide && k.set_real && scene_sized(at) && k.cleared_frame == texture_frame_no() && at.color[0] == k.scene && at.color[0]->id == k.scene_id && !(s.color.blend_en & 1u);
+}
+
 /// Before a draw is recorded (the pass may be open: ended here when something is recorded). The images are made and cleared before the first patched lit draw into the scene; the
 /// fog's composite is where the deferred lantern lights go in
 void guides_before_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {

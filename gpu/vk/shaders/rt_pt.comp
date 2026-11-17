@@ -77,7 +77,7 @@ layout(binding = 10, std140, row_major) uniform PtFrame {
     vec4 mover;           // (the per-pixel reset: x on; y the frames a cut-short history keeps; z the change of the game's luminance, as a share, that cuts it short; w the change of the distance, as a share, that is another surface)
     mat4 prev_view_proj;  // (D0: the frame before's, as drawn: a world point to its place in that frame)
     ivec4 scaled;         // (x the indirect light's scale a side, 1 full size; y, z the sample pixel's offset in its block; w the pass: 0 the full-size pass with everything in it (denoise 0 and 1), 2 the full-size pass of denoise=2 (the sun's direct light alone, into plane 0), 1 the scaled indirect pass (the rest, at the scaled size, at 1 too))
-    ivec4 probe;          // (the pixel probe: x, y the scene pixel whose guides and game colour are written to words kCntProbe on, -1 none)
+    ivec4 probe;          // (the pixel probe: x, y the scene pixel whose guides and game colour are written to words kCntProbe on, -1 none; z: emismeasure; w: the shadow rays' instance mask, suncards: 0x9f, 0x8f or 0x97)
     vec4 emis;            // (the materials' emission: x on (emission=1), y the largest luminance one hit or pixel adds (emisclamp), z the most the game's colour over the mean emission scales it at a pixel (emispattern, 0: flat), w gain)
     vec4 lightx;          // (the lights' words: x panes=point (the lamp agent's, 1 or 0); y lightcut, the share of a pixel's lights' weight under which a kept light is traced by chance; z lightfloor, the share of the pixel's own colour under which its lights are left out; w spare)
     ivec4 cuts;           // (x: bouncealpha, the cut-outs' test for the rays of a diffuse bounce and of the bounce hits' shadow rays; y: specalpha, the same for the specular ray and its hit's; 0 exact, 1 bits (the same here), 2 none; z: flatfrom, the bounce depth from which a hit takes the instance's mean albedo, 0 never; w: the sun's direct light accumulates over this many frames in plane 0 (sunacc), 0 or 1 not)
@@ -130,7 +130,7 @@ const int kBins = 96, kClasses = 4;
 const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;
 const uint kCntPixels = 0u, kCntSky = 1u, kCntNone = 2u, kCntShading = 3u, kCntFull = 4u, kCntClass0 = 5u, kCntLit = 9u, kCntShadowed = 10u, kCntWritten = 11u, kCntPaths = 12u, kCntSkyHit = 13u, kCntFar3 = 14u, kCntFar4 = 15u,
                 kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u,
-                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u, kCntEmitHits = 648u, kCntEmitSum = 649u, kCntEmitMax = 650u, kCntEmitPixels = 651u, kCntAlphaCand = 644u, kCntAlphaNoBits = 645u, kCntAlphaNoExact = 646u, kCntAlphaNoTex = 647u, kCntLightFloored = 630u, kCntLightGave = 631u, kCntLightCut = 632u, kCntLightPane = 633u, kCntProbe = 634u, kCntMotionOn = 618u, kCntMotionOk = 619u, kCntMotionMoved = 620u, kCntMotionShift = 621u;
+                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u, kCntEmitHits = 648u, kCntEmitSum = 649u, kCntEmitMax = 650u, kCntEmitPixels = 651u, kCntAlphaCand = 644u, kCntAlphaNoBits = 645u, kCntAlphaNoExact = 646u, kCntAlphaNoTex = 647u, kCntLightFloored = 630u, kCntLightGave = 631u, kCntLightCut = 632u, kCntLightPane = 633u, kCntProbe = 634u, kCntProbeEye = 655u, kCntMotionOn = 618u, kCntMotionOk = 619u, kCntMotionMoved = 620u, kCntMotionShift = 621u;
 const float kPi = 3.14159265359;
 const float kNoHit = 1000.0;   // (the hit distance of a ray that met nothing, or of a pixel with no ray of that kind)
 // The cut-outs' test of a ray (sunalpha, bouncealpha, specalpha: rt_pt_policy.h AlphaMode): 0 exact (the baked bits, and in a build with EXACT the game's texture where the exact rows are), 1 bits (the baked bits alone), 2 none: the ray is opaque to a cut-out (the Opaque flag, and in a build with micromaps without theirs), no candidate is offered
@@ -213,7 +213,7 @@ bool pt_sun_solid(uint instance, uint prim, vec2 bary, uint seen, float t, vec3 
 /// 1 when nothing stands between from and infinity along dir (an instance of the sun's mask)
 bool escapes(vec3 from, vec3 dir, uint am) {
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, tlas, am == kAlphaNone ? RAYS_OPAQUE : RAYS, kMaskSun, from, 0.0, dir, 100000.0);
+    rayQueryInitializeEXT(q, tlas, am == kAlphaNone ? RAYS_OPAQUE : RAYS, uint(pt.probe.w), from, 0.0, dir, 100000.0);
     PT_PROCEED(q, am)
     return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
 }
@@ -222,7 +222,7 @@ bool escapes(vec3 from, vec3 dir, uint am) {
 /// the candidates it could not decide
 bool sun_escapes(vec3 from, vec3 dir, uint am) {
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, tlas, am == kAlphaNone ? RAYS_OPAQUE : RAYS, kMaskSun, from, 0.0, dir, 100000.0);
+    rayQueryInitializeEXT(q, tlas, am == kAlphaNone ? RAYS_OPAQUE : RAYS, uint(pt.probe.w), from, 0.0, dir, 100000.0);
     if (am == kAlphaNone) {
         while (rayQueryProceedEXT(q)) {}
     } else {
@@ -745,6 +745,22 @@ void main() {
                 counts.c[kCntProbe] = 1u | (flags << 8) | (uint(clamp(nr.w, 0.0, 1.0) * 255.0 + 0.5) << 16) | (full ? 1u << 24 : 0u);
                 counts.c[kCntProbe + 1u] = floatBitsToUint(gc.r), counts.c[kCntProbe + 2u] = floatBitsToUint(gc.g), counts.c[kCntProbe + 3u] = floatBitsToUint(gc.b);
                 counts.c[kCntProbe + 4u] = packUnorm4x8(vec4(texelFetch(guide_albedo, g, 0).rgb, 0.0)), counts.c[kCntProbe + 5u] = packUnorm4x8(vec4(sp.rgb, 0.0));
+                {   // what the eye's ray meets at this pixel (every instance of a mask but 0): its number in the top level, its material slot and the distance (the host knows the rest of the instance)
+                    const vec3 pv = world_of(g, texelFetch(scene_depth, g, 0).r) - pt.eye.xyz;
+                    const float pl = length(pv);
+                    uint eye_word = 1u;
+                    if (pl > 1e-4 && !isnan(pl) && !isinf(pl)) {
+                        rayQueryEXT pq;
+                        rayQueryInitializeEXT(pq, tlas, gl_RayFlagsOpaqueEXT, 0xFFu, pt.eye.xyz, 0.0, pv / pl, pl * 1.003 + 0.02);
+                        while (rayQueryProceedEXT(pq)) {}
+                        if (rayQueryGetIntersectionTypeEXT(pq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+                            eye_word = 3u | (min(uint(rayQueryGetIntersectionInstanceCustomIndexEXT(pq, true)), 4095u) << 8);
+                            counts.c[kCntProbeEye + 1u] = uint(rayQueryGetIntersectionInstanceIdEXT(pq, true));
+                            counts.c[kCntProbeEye + 2u] = floatBitsToUint(rayQueryGetIntersectionTEXT(pq, true));
+                        }
+                    }
+                    counts.c[kCntProbeEye] = eye_word;
+                }
             }
             int cover = 1;   // (rt_guide_policy.h Cover: 1 none, 2 normal and roughness only, 3 every guide, 4 order guess, 5 material F0, 6 material F0 not found)
             int cls = 0;

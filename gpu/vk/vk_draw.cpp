@@ -7787,7 +7787,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (p.rt_gi || p.rt_refl || p.rt_lamp || p.rt_guide)   // (timed together: RX_VK_RT_COST, ours, not #727's)
         rt_cost::timed(rt_cost::kBinds, [&] {
             if (p.rt_gi) rt::gi_bind_set(cmd, p, rt_guard.at);   // (vk_rt.h: its set 1, once its own set is bound)
-            if (p.rt_refl) rt::refl_bind_set(cmd, p, rt_guard.at);   // (and the traced reflection lookup's set)
+            if (p.rt_refl) rt::refl_bind_set(cmd, p, rt_guard.at, rt::refl_draw_skipped(s, p, rt_guard.at));   // (and the traced reflection lookup's set)
             if (p.rt_lamp) rt::lamps_bind_set(cmd, p, rt_guard.at);   // (and the lamp shadows')
             if (p.rt_guide) rt::guides_bind_set(cmd, s, p, rt_guard.at);   // (ours, not #727's: and the guide buffers')
         });

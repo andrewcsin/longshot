@@ -34,6 +34,8 @@
 #include "rt_pt_policy.h"
 #include "vk_gprof.h"
 #include "vk_menu.h"    // (opts.rt_shown)
+#include "vk_rt_refl_buf.h"   // (the buffer way keeps every pixel's request: the skip is for the inline way)
+#include "vk_rt_glass.h"   // (the probe: what the eye meets at a pixel; glasspick)
 #include "vk_rt_emitters.h"   // (how many lights the grid holds)
 #include "vk_rt_alphax.h"   // (the exact test of the cut-outs' candidates: the rows, ours, not #727's)
 #include "vk_rt_bindless.h"   // (the game's textures a bounce hit's colour is made of)
@@ -254,7 +256,10 @@ struct State {
     bool after_pending = false, luma_target_set = false;
     Texture* luma_color = nullptr;
     uint32_t luma_level = 0, luma_layer = 0;
+    std::atomic<uint64_t> shown_frame{0}, refl_skipped{0};   // (the last frame the picture was shown; lit draws whose reflection was skipped since the start)
     uint64_t written[pol::kSlots]{};   // (the frame a slot was written in, 0: never)
+    float probe_now[3]{-1.0f, -1.0f, 0.0f};   // (this frame's probe place, copied to probe_at with the slot)
+    float probe_at[pol::kSlots][3]{};  // (the probe's place the slot's frame had (fractions, -1 none) and whether it was glasspick's (1) or probepixel's (0))
     uint32_t slot_now = 0;
     // the accumulation
     pol::Camera cam;
@@ -544,10 +549,10 @@ void read_ctl(State& k) {
     const bool was_late = k.live.late_keep;
     const bool was_emission = k.live.emission, was_lights = k.live.lights;
     const float was_eclamp = k.live.emis_clamp, was_egain = k.live.emis_gain, was_epattern = k.live.emis_pattern;
-    const int was_sun_alpha = k.live.sun_alpha;
+    const int was_sun_alpha = k.live.sun_alpha, was_sun_cards = k.live.sun_cards;
     for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) any |= pol::live_word(k.live, w) || pd::word(k.dn, w) || nrd::word(w);
     if (k.live.late_probe > 0) k.late_left = k.live.late_probe, k.live.late_probe = 0;   // (lateprobe=<frames>: the probe logs the next frames)
-    if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat || k.live.light_cut != was_cut || k.live.light_floor != was_floor || k.live.late_keep != was_late || k.live.sun_alpha != was_sun_alpha || k.live.emission != was_emission || k.live.lights != was_lights || k.live.emis_clamp != was_eclamp ||
+    if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat || k.live.light_cut != was_cut || k.live.light_floor != was_floor || k.live.late_keep != was_late || k.live.sun_alpha != was_sun_alpha || k.live.sun_cards != was_sun_cards || k.live.emission != was_emission || k.live.lights != was_lights || k.live.emis_clamp != was_eclamp ||
         k.live.emis_gain != was_egain || k.live.emis_pattern != was_epattern)
         k.live.reset = true;   // (the cost levers change the picture: the accumulation starts again)
     if (any)
@@ -611,7 +616,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.sun_alpha = k.live.sun_alpha, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.live.probe_x, s.probe_y = k.live.probe_y, s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -620,6 +625,14 @@ void read_log(State& k, uint64_t now) {
     s.factor_used = s.factor_knob ? k.live.factor : (k.calib_at && k.calib_at[0] > 0.0f ? k.calib_at[0] : 1.0f);
     s.accumulated = k.acc_frames, s.cap = static_cast<uint32_t>(k.live.cap), s.held = k.held;
     std::memcpy(s.resets, k.resets, sizeof s.resets);
+    if (s.probe_x >= 0.0f && (c.w[pol::kCntProbeEye] & 2u) != 0u) {   // (what the eye's ray met at the probe's pixel: the instance's number in the top level, what the scene made it from)
+        s.eye_hit = true, s.eye_instance = c.w[pol::kCntProbeEye + 1], s.eye_slot = c.w[pol::kCntProbeEye] >> 8;
+        std::memcpy(&s.eye_distance, &c.w[pol::kCntProbeEye + 2], sizeof s.eye_distance);
+        rt::SceneInstance si;
+        if (rt::describe_scene_instance(s.eye_instance, &si)) s.eye_known = true, s.eye_program = si.program, s.eye_geometry = si.geometry, s.eye_mask = si.mask, s.eye_triangles = si.triangles, s.eye_kind = si.kind;
+    }
+    if (k.probe_at[slot][2] > 0.5f) glass::pick_resolve((c.w[pol::kCntProbeEye] & 2u) != 0u ? c.w[pol::kCntProbeEye + 1] : 0xffffffffu);   // (glasspick: the instance under its pixel)
+    s.refl_skip = k.live.refl_skip, s.refl_skipped = k.refl_skipped, s.refl_rows = rt::refl_rows_text();
     for (const std::string& line : pol::status_lines(s, c)) logf("%s", line.c_str());   // (the log cuts a line at about 1,030 characters: one logf for each of the status's lines)
     k.written[slot] = 0;
 }
@@ -629,6 +642,18 @@ void read_log(State& k, uint64_t now) {
 bool wanted() {
     static const bool w = [] { return (mode() & pol::kBit) != 0 && pol::mode_from(getenv("RX_VK_RT_PT")) != pol::Mode::kOff; }();
     return w;
+}
+
+/// A lit draw whose pixels the mode lights itself (it stores guides, not blended) does not trace its reflection: the mode is on, its picture was shown the frame before or this one (the pass runs at the fog's composite, after the lit
+/// draws), the Ray tracing: show row and F8 show it now, and `reflskip` is 1. The draw's lookup is then the game's before any ray (the frame's block slot 0). Counted
+bool reflection_skipped(const NvnState& s, const Program& p, const DrawTargets& at) {
+    if (!wanted() || !p.rt_refl) return false;
+    State& k = st();
+    if (!k.live.refl_skip || k.live.mode != pol::Mode::kSun || hidden(mode(), opts.rt_shown)) return false;
+    const uint64_t now = texture_frame_no();
+    if (!k.shown_frame || now > k.shown_frame + 1 || !guides_store(s, p, at)) return false;
+    k.refl_skipped++;
+    return true;
 }
 
 /// RX_VK_RT's bits as words, for the status line that says once which were asked for and which run
@@ -828,6 +853,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     }
     if (!k.told_bits) {
         k.told_bits = true;
+        logf("vk: rt path: %s; reflskip %s (a lit draw whose pixels the mode lights does not trace its reflection while the picture is shown)", rt::refl_rows_text().c_str(), k.live.refl_skip ? "on" : "off");
         const int asked = rt_di::path_asked_bits(), run = mode();
         logf("vk: rt path: RX_VK_RT bits asked for %d (%s), running %d (%s)%s", asked, bits_text(asked).c_str(), run, bits_text(run).c_str(),
              asked == run ? "" : ": the path-traced picture has the others' light itself, so they stand aside, but the reflections (bit 8), which keep running beside it for the water (a blended surface the mode does not light yet) (RX_VK_RT_PT_ALSO=1 keeps all of them for a comparison; the Ray tracing: show row and F8 then show the game's own picture)");
@@ -943,6 +969,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     k.cam = cam, k.have_cam = true;
     const bool show = k.live.mode == pol::Mode::kSun && (dn_on || pol::shows(k.since_reset, k.live.settle));
     if (k.live.mode == pol::Mode::kSun && !show) k.held++;
+    if (show) k.shown_frame = now;
     const bool first_picture = show && k.need_clear;
     if (show) k.need_clear = false;
     if (k.frames_run == 0) k.first_run = now;
@@ -1003,8 +1030,13 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha), fr.cuts[1] = static_cast<int32_t>(k.live.spec_alpha), fr.cuts[2] = k.live.flat_from, fr.cuts[3] = k.live.sunacc > 1 && !k.camera_moved ? std::min(k.live.sunacc, static_cast<int>(memory)) : 0;
         fr.emis[0] = k.live.emission ? 1.0f : 0.0f, fr.emis[1] = k.live.emis_clamp, fr.emis[2] = k.live.emis_pattern, fr.emis[3] = k.live.emis_gain;
         fr.lightx[0] = emitters::panes_point() ? 1.0f : 0.0f, fr.lightx[1] = k.live.light_cut, fr.lightx[2] = k.live.light_floor, fr.lightx[3] = k.live.sun_alpha != 0 ? 1.0f : 0.0f;
-        fr.probe[0] = k.live.probe_x >= 0.0f ? std::min(static_cast<int32_t>(k.live.probe_x * static_cast<float>(v.width)), static_cast<int32_t>(v.width) - 1) : -1,
-        fr.probe[1] = k.live.probe_y >= 0.0f ? std::min(static_cast<int32_t>(k.live.probe_y * static_cast<float>(v.height)), static_cast<int32_t>(v.height) - 1) : -1, fr.probe[2] = k.live.emission && k.live.emis_measure ? 1 : 0, fr.probe[3] = 0;
+        float probe_fx = k.live.probe_x, probe_fy = k.live.probe_y, pick_fx = 0.0f, pick_fy = 0.0f;
+        const bool picking = glass::pick_pending(&pick_fx, &pick_fy);   // (glasspick=x,y: its pixel is the probe's until the instance under it is known)
+        if (picking) probe_fx = pick_fx, probe_fy = pick_fy;
+        glass::set_probing(probe_fx >= 0.0f);   // (the scene keeps what each instance is made from while the probe is on)
+        k.probe_now[0] = probe_fx, k.probe_now[1] = probe_fy, k.probe_now[2] = picking ? 1.0f : 0.0f;
+        fr.probe[0] = probe_fx >= 0.0f ? std::min(static_cast<int32_t>(probe_fx * static_cast<float>(v.width)), static_cast<int32_t>(v.width) - 1) : -1,
+        fr.probe[1] = probe_fy >= 0.0f ? std::min(static_cast<int32_t>(probe_fy * static_cast<float>(v.height)), static_cast<int32_t>(v.height) - 1) : -1, fr.probe[2] = k.live.emission && k.live.emis_measure ? 1 : 0, fr.probe[3] = k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards == 2 ? 0x97 : 0x9f;   // (the sun's, the sky's and the lights' shadow rays' instance mask: suncards)
         fr.scaled[0] = scale, fr.scaled[1] = sample_at[0], fr.scaled[2] = sample_at[1], fr.scaled[3] = split ? 2 : 0;
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;
@@ -1159,6 +1191,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
              "the lantern lights' pass stands aside on the frames the picture shows (it would add the same light on top)",
              k.live.lights ? "on" : "off", k.game_lamps, have_list ? "" : " (no list)", k.grid_lights, have_grid ? "" : " (no grid)", k.live.cands, static_cast<double>(rt_di::kInjectScale));
     }
+    std::memcpy(k.probe_at[slot], k.probe_now, sizeof k.probe_now);
     k.written[slot] = sampled ? now : 0;   // (only a sampled frame is logged: its luminance sums are made)
     k.frames_run++;
     // the fog's effect is measured at the first draw into the scene after the composite
@@ -1195,5 +1228,6 @@ void after_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {
 }  // namespace mkwvk::rt::path
 
 namespace mkwvk::rt {
-void pt_note_draw(const NvnState& s, const Program& p) { path::note_draw(s, p); }   // (vk_rt.h: the hook vk_draw.cpp calls)
+void pt_note_draw(const NvnState& s, const Program& p) { path::note_draw(s, p); }
+bool refl_draw_skipped(const NvnState& s, const Program& p, const DrawTargets& at) { return pt_on() && !reflbuf::wanted() && path::reflection_skipped(s, p, at); }   // (vk_rt.h: the hook vk_draw.cpp calls)   // (vk_rt.h: the hook vk_draw.cpp calls)
 }  // namespace mkwvk::rt

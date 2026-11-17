@@ -117,6 +117,7 @@ struct Live {
     // the materials' own emission (the glow of a surface the light lands on: emission=1, the default)
     bool emission = true;      // (emission=0|1: a path that lands on a glowing surface takes its glow, and a covered pixel that shows one has it: rt_scene_emission.comp's record, the mean of the glow)
     float emis_clamp = 200.0f; // (emisclamp=<luminance>: the most one hit or pixel adds: a firefly's cap, generous)
+    bool refl_skip = true;     // (reflskip=0|1: a lit draw whose pixels the mode covers (it stores guides) does not trace its reflection while the mode is on and shown: the mode overwrites them)
     bool emis_measure = true;  // (emismeasure=0|1: the game's own colour at the pixels of a glowing slot is measured into a running mean per slot: what a path that lands on a slot of alpha 3 (a glowing class with no mean of its own) takes)
     float emis_gain = 1.0f;    // (emisgain=<x>: the emission record's gain)
     float emis_pattern = 2.0f; // (emispattern=<x>: a pixel's own emission is the mean times the game's colour over the mean, at most this many times: a stained glass keeps its pattern; 0: the flat mean)
@@ -128,6 +129,7 @@ struct Live {
     bool ptjitter = false;     // (ptjitter=1: the sample pixel of a block moves through it by frame, and the plug-in is told)
     int sunacc = 0;            // (sunacc=<frames>: the sun's direct light, at full size, is a running mean of at most this many frames while the camera stands; 0: this frame's alone)
     // the cost levers: the cut-outs' test of the bounce's rays, the specular ray's, and the depth from which a hit is flat
+    int sun_cards = 0;                            // (suncards=both|cascade|camera: which leaf cards the sun's, the sky's and the lights' shadow rays meet: 0 both (the mask 0x9f: the camera's cards, kFoliage 0x10, and the cascades', kCascade 0x08 with kCaster), 1 cascade (kFoliage out: the game's shadow map holds only the cascades'), 2 camera (kCascade out: the camera's cards only; the solid casters out of view, kCaster alone, stay))
     int sun_alpha = 0;                            // (sunalpha=exact|bits: the sun's ray, the lights' primary shadow ray and a pane's: the game's texture for a cut-out's candidate where the exact rows are (0), or the baked bits alone (1))
     AlphaMode bounce_alpha = AlphaMode::kBits;    // (bouncealpha: the diffuse bounce's rays at every depth and the shadow rays cast from their hits; bits: the baked bits, the way they were; exact: the texture too: costly)
     AlphaMode spec_alpha = AlphaMode::kBits;      // (specalpha: the specular ray and the shadow rays from its hit)
@@ -182,6 +184,7 @@ inline bool live_word(Live& l, const char* w) {
     } else if ((v = value("lateprobe"))) l.late_probe = std::min(std::max(std::atoi(v), 0), 1000);
     else if ((v = value("emission"))) l.emission = std::atoi(v) != 0;
     else if ((v = value("emismeasure"))) l.emis_measure = std::atoi(v) != 0;
+    else if ((v = value("reflskip"))) l.refl_skip = std::atoi(v) != 0;
     else if ((v = value("emisclamp"))) l.emis_clamp = num(v, 0.1f, 100000.0f, l.emis_clamp);
     else if ((v = value("emisgain"))) l.emis_gain = num(v, 0.0f, 1000.0f, l.emis_gain);
     else if ((v = value("emispattern"))) l.emis_pattern = num(v, 0.0f, 100.0f, l.emis_pattern);
@@ -190,6 +193,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("ptscale"))) l.ptscale = std::atoi(v) == 1 || std::atoi(v) == 2 || std::atoi(v) == 4 ? std::atoi(v) : l.ptscale;
     else if ((v = value("ptjitter"))) l.ptjitter = std::atoi(v) != 0;
     else if ((v = value("sunacc"))) l.sunacc = std::min(std::max(std::atoi(v), 0), 1024);
+    else if ((v = value("suncards"))) l.sun_cards = !std::strcmp(v, "cascade") ? 1 : !std::strcmp(v, "camera") ? 2 : !std::strcmp(v, "both") ? 0 : l.sun_cards;
     else if ((v = value("sunalpha"))) l.sun_alpha = !std::strcmp(v, "bits") ? 1 : !std::strcmp(v, "exact") ? 0 : l.sun_alpha;
     else if ((v = value("bouncealpha"))) alpha_from(v, l.bounce_alpha);
     else if ((v = value("specalpha"))) alpha_from(v, l.spec_alpha);
@@ -218,7 +222,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_SUNCARDS", "suncards"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -427,9 +431,10 @@ enum : uint32_t {
     kCntEmitCmpN = 652,                        // (slots of #727's glow family measured this frame: compared with their record)
     kCntEmitRec,                               // (their records' luminance summed x 16)
     kCntEmitMeas,                              // (their measured luminance summed x 16)
-    kCntWords,
+    kCntProbeEye = 655,                        // (the probe's eye ray: 1 | hit << 1 | material slot << 8; the instance's number in the top level; the distance as a float)
+    kCntWords = kCntProbeEye + 3,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntWords == 655 && kCntWords <= 704, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntWords == 658 && kCntWords <= 704, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -490,7 +495,11 @@ struct Snapshot {
     int sunacc = 0;
     AlphaMode bounce_alpha = AlphaMode::kBits, spec_alpha = AlphaMode::kBits;   // (the levers' values)
     int sun_alpha = 0;
+    int sun_cards = 0;                              // (suncards: 0 both, 1 cascade, 2 camera)
     bool emis_measure = false;                      // (emismeasure on)
+    bool refl_skip = false;                         // (reflskip on)
+    uint64_t refl_skipped = 0;                      // (lit draws since the start whose reflection was skipped)
+    std::string refl_rows;                          // (the reflections' rows and limits: vk_rt.h refl_rows_text)
     bool emission = false;                          // (emission on)
     float emis_clamp = 0.0f;
     bool sun_exact = false;   // (the sun's rays had the game's texture for the cut-outs' candidates this frame)
@@ -499,6 +508,11 @@ struct Snapshot {
     uint32_t late_copies = 0, late_dirty = 0;   // (frames a copy was taken, frames that had a guided draw after it)
     bool late_keep = false;                   // (latekeep: the pixels blended lit draws touched keep the game's colour)
     float probe_x = -1.0f, probe_y = -1.0f;   // (the pixel probe's place, fractions; -1 off)
+    bool eye_hit = false, eye_known = false;   // (the probe's eye ray met an instance; the scene knows what it was made from)
+    uint32_t eye_instance = 0, eye_slot = 0, eye_mask = 0, eye_triangles = 0;
+    uint64_t eye_program = 0, eye_geometry = 0;
+    float eye_distance = 0.0f;
+    char eye_kind = 0;
     float lights_cut_share = 0.0f, lights_floor_share = 0.0f;   // (lightcut, lightfloor)
     bool panes_point = false;                                   // (the lamp agent's panes=point is on)
     const char* hit_why = "";
@@ -511,6 +525,8 @@ inline std::string levers_text(const Snapshot& s) {
     t[0] = 0;
     if (s.bounce_alpha != AlphaMode::kBits) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; cut-outs of the bounce's rays: %s", alpha_name(s.bounce_alpha));
     if (s.spec_alpha != AlphaMode::kBits) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; cut-outs of the specular ray's: %s", alpha_name(s.spec_alpha));
+    if (s.sun_cards == 1) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's rays meet the cascades' leaf cards only, not the camera's (suncards=cascade: the game's shadow map holds the cascades' alone)");
+    else if (s.sun_cards == 2) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's rays meet the camera's leaf cards only, not the cascades' (suncards=camera: a tree out of view casts no leaf shadow unless the store kept its cards)");
     if (s.sun_alpha == 1) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's cut-outs by the baked bits alone (sunalpha=bits)");
     else if (s.sun_exact) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's cut-outs by the game's texture where the exact rows are (sunalpha=exact)");
     else n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's cut-outs by the baked bits (the exact test is not in use: no exact rows, no hit records or no pipeline)");
@@ -572,6 +588,20 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                           "\n", static_cast<double>(s.probe_x), static_cast<double>(s.probe_y), (w0 >> 8) & 255u, b8(w0, 16), (w0 >> 24) & 1u ? "covered (the mode lights it)" : "not covered (the game's colour stays)", b8(c.w[kCntProbe + 4], 0), b8(c.w[kCntProbe + 4], 8),
                           b8(c.w[kCntProbe + 4], 16), b8(c.w[kCntProbe + 5], 0), b8(c.w[kCntProbe + 5], 8), b8(c.w[kCntProbe + 5], 16), f(c.w[kCntProbe + 1]), f(c.w[kCntProbe + 2]), f(c.w[kCntProbe + 3]));
         at = static_cast<int>(std::strlen(buf));
+        if (at > 0 && static_cast<size_t>(at) < sizeof buf) {
+            if (!s.eye_hit) {
+                std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: probe pixel sees: the eye's ray met no instance there (the sky, an instance of mask 0 that no ray takes, or nothing drawn); the guided draw's program is not kept by the guides (lateprobe lists the unguided draws by program)");
+            } else if (!s.eye_known) {
+                std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: probe pixel sees: instance %u of the top level at %.2f m, material slot %u; the scene does not know what made it yet (placed before the probe was on: it is placed again within a frame or two); the guided draw's program is not kept by the guides",
+                              s.eye_instance, static_cast<double>(s.eye_distance), s.eye_slot);
+            } else {
+                const char* const kind = s.eye_kind == 's' ? "skinned" : s.eye_kind == 't' ? "terrain" : s.eye_kind == 'c' ? "shadow cascade" : s.eye_kind == 'l' ? "late" : "static";
+                std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                              "\nvk: rt path: probe pixel sees: instance %u of the top level at %.2f m, instance mask %#x, class %s, material slot %u, program %016llx (glassprog=%016llx), geometry %016llx, %u triangles; the guided draw's program is not kept by the guides (lateprobe lists the unguided draws by program)",
+                              s.eye_instance, static_cast<double>(s.eye_distance), s.eye_mask, kind, s.eye_slot, static_cast<unsigned long long>(s.eye_program), static_cast<unsigned long long>(s.eye_program), static_cast<unsigned long long>(s.eye_geometry), s.eye_triangles);
+            }
+            at = static_cast<int>(std::strlen(buf));
+        }
     }
     if (s.emission && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
@@ -660,11 +690,14 @@ inline constexpr size_t kLineMost = 900;
 inline std::vector<std::string> status_lines(const Snapshot& s, const Counts& c) {
     const std::string all = status_line(s, c);
     std::vector<std::string> lines;
+    const std::string rows = s.refl_rows.empty() ? std::string() : "vk: rt path: " + s.refl_rows + "; reflskip " + (s.refl_skip ? "on: a lit draw whose pixels the mode lights (it stores guides) does not trace its reflection while the picture is shown; the water and glass (blended) do, with the rows above" :
+                                                                                                                                  "off: every lit draw traces its own reflection, the mode overwrites those of the pixels it lights") + "; " + std::to_string(s.refl_skipped) + " lit draws had theirs skipped since the start";
     size_t from = 0;
     while (from <= all.size()) {
         size_t to = all.find('\n', from);
         if (to == std::string::npos) to = all.size();
         if (to > from) lines.push_back(all.substr(from, to - from));
+        if (lines.size() == 1 && !rows.empty() && to > from && from == 0) lines.push_back(rows);   // (the first line is the mode's: the reflections' rows come right after it)
         from = to + 1;
     }
     return lines;

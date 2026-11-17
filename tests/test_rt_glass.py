@@ -51,7 +51,7 @@ def main():
     need("if (glass::passes(n.program)) in.mask = 0;" in scene, "the scene gives the glass of a window program mask 0")
     mask = scene.index("if (glass::passes(n.program)) in.mask = 0;")
     need(scene.index("if (terrain_mask && n.terrain)") < mask < scene.index("in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR"), "after the other rules, before the flags")
-    need(scene.count("glass::") == 3 and scene.count("vk_rt_glass.h") == 1, "hook lines in vk_rt_scene.cpp: poll, passes, report, and the include")
+    need(scene.count("glass::") == 6 and scene.count("vk_rt_glass.h") == 1, "hook lines in vk_rt_scene.cpp: poll, passes, report, the probe's probing and note_instance, describe_scene_instance's instance, and the include")
     need("if (glass::poll() && persist) T.make_all_urgent();" in scene and scene.index("if (glass::poll() && persist)") < scene.index("if (inst::was_reset()) {"), "the store writes its rows again when the rule changes, before they are looked at")
     need("void make_all_urgent() {" in inst and "m.urgent = true;" in function(inst, "void make_all_urgent() {"), "the store's call")
     # 2. the emitters name the programs
@@ -68,6 +68,10 @@ def main():
          "only the slot's own geometry, only a record that is not zero already, the job's own texture")
     need("S.emission_job_last[slot] = job;" in note, "the job is kept for the zero")
     need(not (VK / "shaders" / "rt_scene_emission.comp").read_text(encoding="utf-8").count("glow off"), "#727's emission shader is as it was")
+    # 4b. the probe says what the eye meets; glasspick adds that program
+    need("describe_scene_instance(" in scene and "glass::note_instance(row, n.program, GeoHash{}(n.g), in.mask" in scene and "bool probing()" in glass and "void pick_resolve(uint32_t index)" in glass and "S.picked.insert(i.program)" in glass and "S.picked.count(program)" in function(glass, "bool passes("),
+         "the scene keeps what an instance is made from while probing, the glass takes picked programs, the pick logs the key")
+    need("glass::pick_resolve(" in (VK / "vk_rt_path.cpp").read_text(encoding="utf-8") and "glass::pick_pending(&pick_fx, &pick_fy)" in (VK / "vk_rt_path.cpp").read_text(encoding="utf-8"), "the path mode's probe looks at the picked pixel")
     # 5. the windows' emission records: alpha 3 for a window program's own slot while its glow is on, 0 when not; withheld programs and the glow family's slots are left alone
     wnd = function(scene, "void window_emission(")
     need("emitters::window_state(p.key)" in wnd and "!w.on || w.withheld" in wnd and "S.emission_owner.find(material.slot)" in wnd and "owner->second == gh" in wnd, "window_emission asks the emitters, leaves the withheld and the family's slots")
@@ -79,7 +83,7 @@ def main():
     need("S.windows[p.key]" in function(emitters, "void pane_draw(") and "window_emission_ok(it->second.flat, it->second.peak)" in emitters and "if (!make_lights) continue;" in emitters, "the emitters keep the windows' state, with or without the lights")
     # 6. documented
     doc = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
-    for word in ("Emission and openings", "alpha 3", "withheld", "glasspass=", "glassprog=", "RX_VK_RT_GLASSPASS", "mask 0", "enclosed side", "undecided", "vk: rt glass:"):
+    for word in ("Emission and openings", "alpha 3", "withheld", "glasspass=", "glassprog=", "RX_VK_RT_GLASSPASS", "mask 0", "enclosed side", "undecided", "vk: rt glass:", "glasspick=", "probe pixel sees"):
         need(word in doc, "docs/ray-tracing.md: " + word)
 
 

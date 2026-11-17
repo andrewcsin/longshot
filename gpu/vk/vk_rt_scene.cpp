@@ -555,6 +555,12 @@ struct State {
         float bound[3]{};
     };
     std::unordered_map<uint64_t, WindowSlot> window_slots;   // (by geometry)
+    struct FlameJob {   // (ours, not #727's: a particle flame program's sprite texture's job: its material slot (no instance has it), the tint it was made with, the frame)
+        uint32_t slot = 0;
+        float tint[3]{};
+        uint64_t frame = 0;
+    };
+    std::unordered_map<uint64_t, FlameJob> flame_jobs;   // (by program)
     std::vector<std::pair<uint32_t, std::array<float, 4>>> emission_direct;   // (slot, record)
     std::unordered_map<uint32_t, uint64_t> emission_on;        // (ours, not #727's: by material slot: the frame a draw of its owner last said the glow is on: a draw that says off while another said on within 120 frames is not believed, as the weaker draw is not)
     std::unordered_map<uint32_t, uint64_t> emission_program;   // (ours, not #727's: by material slot: the program whose glow it is, for the status line)
@@ -1408,6 +1414,48 @@ void window_emission(State& S, const Program& p, Material& material, uint64_t gh
     ws.on = on, ws.frame = frame;
     for (int i = 0; i < 3; i++) ws.bound[i] = on ? w.value[i] : 0.0f;
     S.emission_direct.push_back({ws.slot, {ws.bound[0], ws.bound[1], ws.bound[2], on ? 3.0f : 0.0f}});
+}
+
+/// (ours, not #727's) A particle flame's hue is in its sprite's texture: the draw's fragment texture (the first colour texture) gets an emission job of the glow family's kind in its colour mode
+/// (rt_scene_emission.comp: the mean colour of the texture, all three channels, times the tint: the program's folded colour times the proxy's gain) into a material slot of the program's own, which no instance has;
+/// the emitters are told the slot and the flame's list entry reads the record. Made again when the tint moves by a tenth, and every 600 frames (a texture handle can change)
+void flame_texture_note(State& S, const NvnState& s, const Program& p) {
+    emitters::FlameRequest r;
+    if (!emitters::flame_request(p.key, r)) return;
+    const Stage* fs = nullptr;
+    for (const Stage& st : p.stages)
+        if (st.nvn_stage == 1) fs = &st;
+    if (!fs) return;
+    const uint64_t frame = texture_frame_no();
+    const auto known = S.flame_jobs.find(p.key);
+    if (known != S.flame_jobs.end()) {
+        bool same = frame - known->second.frame < 600;
+        for (int i = 0; i < 3; i++) same = same && std::fabs(known->second.tint[i] - r.tint[i]) <= 0.1f * std::max(known->second.tint[i], 1e-3f);
+        if (same) return;
+    }
+    const Shader::TextureDescriptor* tex = nullptr;
+    for (const auto& td : fs->info.texture_descriptors)
+        if (td.type == Shader::TextureType::Color2D) {
+            tex = &td;
+            break;
+        }
+    if (!tex) return;
+    EmissionJob job{};
+    const uint32_t handle = stage_cbuf_word(s, *fs, tex->cbuf_index, tex->cbuf_offset);
+    if (!(handle & 0xFFFFF) || !texture_of(static_cast<int>(handle & 0xFFFFF), &job.tex, &job.view, &job.has_view)) return;
+    if (const Texture* t = texture_get(&job.tex, true); !t || t->levels < 2) return;
+    const uint32_t slot = known != S.flame_jobs.end() ? known->second.slot : S.materials_next < kMaterials ? S.materials_next++ : 0u;
+    if (!slot) return;
+    job.slot = slot;
+    constexpr float kColourMode = 2.0f;   // (rt_scene_emission.comp: all three channels of the mean)
+    job.scale[0] = r.tint[0], job.scale[1] = r.tint[1], job.scale[2] = r.tint[2], job.scale[3] = kColourMode;
+    S.emission_jobs.push_back(job);
+    S.flame_jobs[p.key] = {slot, {r.tint[0], r.tint[1], r.tint[2]}, frame};
+    emitters::note_flame_slot(p.key, slot);
+    static std::atomic<int> told{0};
+    if (told++ < 16)
+        logf("vk: rt scene: particle flame program %016llx: its sprite's texture (the first of %zu: texture handle %u) is the mean-colour job of slot %u, tint %.4g %.4g %.4g", static_cast<unsigned long long>(p.key),
+             fs->info.texture_descriptors.size(), handle & 0xFFFFF, slot, r.tint[0], r.tint[1], r.tint[2]);
 }
 
 /// (ours, not #727's) The status lines of the emission records: the glow family's slots whose record is not zero now, by program (they must be what #727 wrote while the glow is on), and the windows' slots
@@ -3157,6 +3205,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     const uint64_t frame = texture_frame_no();
     if (S.frame != frame) begin_frame(S, frame);
     if (scene) S.scene_frame = frame;
+    if (scene && emitters::wanted()) flame_texture_note(S, s, p);   // (ours, not #727's: a particle flame's sprite texture's job)
     // (the notes' own CPU time, for the status line: one frame in sixteen is timed, with the replay's cheap clock)
     struct NoteTimed {
         State& S;

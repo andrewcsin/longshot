@@ -63,6 +63,7 @@ bool reads_storage(const Program& p);
 /// whose three components are between a millimetre and 8: a scale; 0 none)
 struct ParticleState {
     float place[3]{};
+    float origin[3]{};   // (where the record's own matrix puts a particle at its local origin: the emitter's place; a torch's flame body is at it, its embers rise from it)
     float scale = 0;
 };
 /// The particles of a draw that have a place: up to `max` instances spread over the draw, each its record read through the instance table (the table's word read directly at the layout's offset and stride).

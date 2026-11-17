@@ -563,8 +563,9 @@ vec3 emitter_emission(RtEmissive em, out uint kind) {
     if ((em.flags & kEmissiveHasSlot) != 0u && em.slot != kEmissiveNoSlot) {
         const uint slot = min(em.slot, 4095u);
         vec4 rec = materials.m[4096u + slot];
-        if (rec.a > 1.5 && rec.a < 2.5 && (pt.probe.z & 2) == 0) rec = vec4(0.0);   // (a tinted record is no emission, emistint)
-        if (rec.a > 0.5) e = rec.rgb, kind = rec.a > 2.5 ? 1u : 0u;
+        // (a tinted record is no emission, emistint; but a FLAME's entry (the bulb flag with a slot) has the record of its sprite texture's mean colour, which the job writes in colour mode, alpha 2)
+        if (rec.a > 1.5 && rec.a < 2.5 && (pt.probe.z & 2) == 0 && (em.flags & kEmissiveBulb) == 0u) rec = vec4(0.0);
+        if (rec.a > 0.5) e = rec.rgb, kind = (rec.a > 2.5 || (em.flags & kEmissiveEstimate) != 0u) ? 1u : 0u;
         else e = vec3(0.0);   // (a slot with no record, or one that is off: not a light)
     }
     e *= pt.emis.w;

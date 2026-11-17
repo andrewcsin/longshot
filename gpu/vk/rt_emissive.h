@@ -186,8 +186,8 @@ inline Built build(const std::vector<Source>& lights) {
         out.words[rec + 0] = tri_number, out.words[rec + 2] = s.slot, out.words[rec + 3] = s.flags, out.words[rec + 15] = kind;
         for (int c = 0; c < 3; c++) put_float(out.words, rec + 4 + static_cast<size_t>(c), s.emission[c]);
         out.lights_by_kind[kind]++;
-        if (s.flags & kHasSlot) (s.flags & kEstimate ? out.with_estimate : out.with_mean)++;
-        else if (s.flags & kBulb) (s.flags & kEstimate ? out.flames : out.bulbs)++;
+        if (s.flags & kBulb) (s.flags & kEstimate ? out.flames : out.bulbs)++;   // (a flame with a slot is a flame: its record is its texture's mean colour)
+        else if (s.flags & kHasSlot) (s.flags & kEstimate ? out.with_estimate : out.with_mean)++;
         else out.no_record++;
         if (s.slot != kNoSlot && s.slot < kSlotWords * 32) out.words[kHeadWords + s.slot / 32] |= 1u << (s.slot % 32), out.with_slot++;
         const uint32_t n = s.tris ? static_cast<uint32_t>(s.tris->size() / 9) : 0;

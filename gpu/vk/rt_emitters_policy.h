@@ -108,6 +108,9 @@ constexpr float kFlameSmooth = 0.3f;       // (the share of a frame's colour tak
 constexpr uint32_t kParticleSample = 8;     // (instances of a draw read a frame: spread over its instances)
 constexpr float kParticleSpread = 1.5f;     // (metres: the live particles of a draw lie within this radius of their centre: a torch, a stick's flame; a trail of sparks or a dust cloud is wider)
 constexpr float kFairyReach = 0.5f;         // (metres: a particle system whose place is this near a game lamp of the fairy's type is Navi's)
+constexpr uint64_t kFlameGrace = 3;         // (frames a flame's draw may be missing before its light starts to fade: a draw skipped for a frame or two (a partly culled torch, a particle system's burst) must not blink it)
+constexpr uint64_t kFlameFade = 6;          // (frames it then fades over before it is let go: a flame whose draw stopped (a stick burned out) is gone 9 frames after its last draw, about 0.2 s at 43 fps)
+constexpr float kFlameConfirm = 1.0f;       // (metres: a game lamp this near a flame CONFIRMS it stands where it was seen (a wall torch has one): it is kept while its draw is out of view, never made a light of; a lamp is no light here)
 constexpr float kParticleSizeDefault = 0.2f;   // (metres: the flame's radius when the records give no size)
 constexpr float kJump = 30.0f;             // (metres the camera moves between two scene frames: another place)
 constexpr uint64_t kGap = 120;             // (frames with no scene: a loading screen)
@@ -297,6 +300,8 @@ struct Emitter {
     uint64_t mesh = 0;              // (the sprite's mesh: a flame that moves is found again by it)
     float width = 0, height = 0;    // (the proxy's semi-axes, metres)
     bool particle = false;          // (made from the live particles of a draw read from the game's records)
+    bool ember = false;             // (its particles are displaced from their emitter's origin: embers and sparks rising from a torch. An ember system adds nothing of its own where a body of the same emitter is held)
+    float fade = 1.0f;              // (a flame whose draw stopped: 1 while drawn (or for kFlameGrace frames), then down to 0 over kFlameFade)
     // (one emission value a surface, docs/ray-tracing.md, One emission value a surface: `record` is what this surface's emission record holds as the host knows it (a window's, a glass's, a pane's: the folded
     // colour times the pane share, an ESTIMATE; a family's: the same, for ranking only, the record is the texture's mean times the draw's words), `slot_estimate` that the slot's record is an estimate and
     // not a texture mean; a bulb's `radiance` is the drawn colour times the blend's weight, not capped: the list's ball radiates it whole)
@@ -370,7 +375,7 @@ struct Live {
     float relcut = 0.0f;        // (`relcut=`: 0 the fixed numbers)
     int keep = -1;              // (`keep=`: -1 not asked, the environment's RX_VK_RT_EMITTER_KEEP; 0 and up asked: 0 for the area as today)
     float pane_flat = 0.0f;     // (`paneflat=<x>`: a pane needs |sum|/area of at least this to be a light, 0 the rule's kFlat only: a curved or crumpled surface (cloth, bunting) is no window)
-    int flames = 0;             // (`flames=0|1|2`: the flames of the textured unlit sprites are lights: 0 not (counted, by program), 1 the warm ones, 2 every hue; off by default: the classification has not met a torch yet)
+    int flames = -1;            // (`flames=0|1|2`: the flames of the textured unlit sprites and the particle systems are lights: 0 not (counted, by program), 1 the warm ones, 2 every hue; -1 not asked: 1 in the path-traced mode (a dungeon is black without them), else 0)
     bool flame_census = false;  // (`flamecensus=0|1`: the programs of blended, depth-testing draws that read storage blocks (a flame is a particle system) are counted and their records decoded: rt_flame_census.h)
     bool flame_lamp = false;    // (`flamelamp=1`: a flame next to a game lamp is kept: for the path mode, which does not use the game's lamps)
     float pane_max = 0.0f;      // (`panemax=<L>`: a pane whose radiance (before the gain) is above this is no light, 0 none: a glow that never changes with the time of day is no window)
@@ -535,6 +540,11 @@ inline Verdict make_flame(const BulbDraw& d, const Tuning& t, const float* eye, 
     if (v != kTaken) return v;
     e.flame = true, e.mesh = d.mesh, e.drawn_radius = d.radius;
     e.width = kFlameWidth * d.radius, e.height = kFlameHeight * d.radius;
+    {   // (the proxy ellipsoid's area (Knud Thomsen's approximation, 7 % over the 80-triangle mesh) and the radiance gain that keeps the sprite's intensity: 8 R^2 over it)
+        const float a = e.width, h = e.height, k = 1.6075f;
+        const float area = 4.0f * 3.14159265f * std::pow((std::pow(a * h, k) * 2.0f + std::pow(a * a, k)) / 3.0f, 1.0f / k) * 0.93f;
+        e.proxy_gain = area > 0.0f ? 8.0f * d.radius * d.radius / area : 1.0f;
+    }
     out = e;
     return mode == 0 ? kFlameOff : kTaken;
 }
@@ -546,7 +556,8 @@ struct ParticleDraw {
     uint32_t fragment = 0;            // (0 unlit, 1 unlit but screen-dependent: taken as 1, 2 lit (a lighting loop), 3 not read yet, 4 no texture)
     bool layout = false;              // (the vertex stage's records were found)
     uint32_t read = 0, live = 0;      // (instances read, and those with a place)
-    float centre[3]{}, spread = 0;    // (the live particles' centre, and the radius they lie within round it)
+    float centre[3]{}, spread = 0;    // (the live particles' EMITTER ORIGINS' centre (a record's matrix at its local origin), and the radius they lie within round it: the light stands at the origin, not at a spark)
+    bool displaced = false;           // (a live particle is off its emitter's origin: embers, sparks)
     float scale = 0;                  // (a size the records give, 0 none)
     float rgb[3]{}, alpha = 1.0f;     // (the program's folded colour, textures and screen factors as 1)
     uint64_t mesh = 0;
@@ -572,7 +583,7 @@ inline Verdict make_particle_flame(const ParticleDraw& p, const Tuning& t, const
     Emitter e;
     const Verdict v = make_flame(b, t, eye, program, mode, e);
     if (v != kTaken && v != kFlameOff) return v;
-    e.particle = true;
+    e.particle = true, e.ember = p.displaced;
     out = e;
     return v;
 }
@@ -707,7 +718,7 @@ inline bool has_lamp(const float place[3], const std::vector<rt_lights::Lamp>& l
 
 /// The counts of the status line, since the last one
 struct Stats {
-    uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0, flame_follows = 0, flame_refused[6]{};   // (flame_refused: a textured additive world sprite the program told no flame, by emit::SpriteAnswer)
+    uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0, flame_follows = 0, flames_gone = 0, flame_refused[6]{};   // (flame_refused: a textured additive world sprite the program told no flame, by emit::SpriteAnswer)
     uint64_t window_shapes = 0, window_new = 0, window_refused[kVerdicts]{};   // (the shapes of view-dependent programs' draws: given a light, new, and refused by reason)
 };
 
@@ -736,6 +747,28 @@ public:
         if (!again || strength(e) > strength(have)) have = e;
         have.seen = frame;
         return kTaken;
+    }
+    /// A flame exists only while its draw is made: one not drawn for kFlameGrace frames fades over kFlameFade more and is let go (counted in `stats.flames_gone`), unless a game lamp (not the fairy's) within
+    /// kFlameConfirm CONFIRMS it stands where it was seen (a wall torch is not drawn while it is out of view; its lamp is in the list all the same): then it is kept. The lamp is never the light
+    void age_flames(uint64_t frame, const std::vector<rt_lights::Lamp>& lamps, Stats& stats) {
+        for (auto it = by_key_.begin(); it != by_key_.end();) {
+            Emitter& e = it->second;
+            if (!e.flame) {
+                ++it;
+                continue;
+            }
+            const uint64_t age = frame > e.seen ? frame - e.seen : 0;
+            e.fade = 1.0f;
+            if (age > kFlameGrace && !has_lamp(e.place, lamps, nullptr, nullptr, kFlameConfirm)) {
+                if (age >= kFlameGrace + kFlameFade) {
+                    it = by_key_.erase(it);
+                    stats.flames_gone++;
+                    continue;
+                }
+                e.fade = 1.0f - static_cast<float>(age - kFlameGrace) / static_cast<float>(kFlameFade);
+            }
+            ++it;
+        }
     }
     /// A flame of the same mesh and program held within kFlameFollow of this draw's place, not drawn yet this frame, is this flame, moved: its key is taken, its path counted
     void follow(Emitter& e, uint64_t frame, Stats& stats) const {
@@ -866,7 +899,12 @@ public:
         if (info) *info = r;
         out.clear();
         for (const Row& row : rows)
-            if (row.fate == Fate::kGiven) out.push_back(row.e);
+            if (row.fate == Fate::kGiven) {
+                out.push_back(row.e);
+                Emitter& e = out.back();
+                if (e.flame && e.fade < 1.0f)   // (a flame whose draw stopped fades: its value and its stand-in colour)
+                    for (int c = 0; c < 3; c++) e.colour[c] *= e.fade, e.radiance[c] *= e.fade, e.record[c] *= e.fade;
+            }
     }
 
     bool flames_beside_lamps = false;   // (the path mode does not use the game's lamps: a flame next to one is kept; `flamelamp=1` of the control file or the mode)
@@ -913,11 +951,16 @@ private:
                 if (&a == &b || !b.e.flame || b.e.absorbed) continue;
                 const float dx = b.e.place[0] - a.e.place[0], dy = b.e.place[1] - a.e.place[1], dz = b.e.place[2] - a.e.place[2];
                 if (!(dx * dx + dy * dy + dz * dz <= kFlameMerge * kFlameMerge)) continue;
-                const bool a_wins = peak(a.e) * a.e.drawn_radius * a.e.drawn_radius != peak(b.e) * b.e.drawn_radius * b.e.drawn_radius ? peak(a.e) * a.e.drawn_radius * a.e.drawn_radius > peak(b.e) * b.e.drawn_radius * b.e.drawn_radius : a.e.key < b.e.key;
+                const auto strong = [](const Emitter& e) { return peak(e) * e.drawn_radius * e.drawn_radius; };
+                // (a body stands before embers: one torch is one emitter, where it stands; among the same sort the stronger, then the key)
+                const bool a_wins = a.e.ember != b.e.ember ? !a.e.ember : strong(a.e) != strong(b.e) ? strong(a.e) > strong(b.e) : a.e.key < b.e.key;
                 Row& win = a_wins ? a : b;
                 Row& lose = a_wins ? b : a;
-                const float scale = win.e.drawn_radius > 0.0f ? (lose.e.drawn_radius * lose.e.drawn_radius) / (win.e.drawn_radius * win.e.drawn_radius) : 0.0f;
-                for (int c = 0; c < 3; c++) win.e.colour[c] += lose.e.colour[c] * scale;
+                // (the power of a layer of the body is added, scaled by area; **embers add nothing of their own**: they are drawn some frames and not others, and rise and die, and their light would flicker the room)
+                if (!lose.e.ember && !win.e.ember) {
+                    const float scale = win.e.drawn_radius > 0.0f ? (lose.e.drawn_radius * lose.e.drawn_radius) / (win.e.drawn_radius * win.e.drawn_radius) : 0.0f;
+                    for (int c = 0; c < 3; c++) win.e.colour[c] += lose.e.colour[c] * scale, win.e.radiance[c] += lose.e.radiance[c] * scale;
+                }
                 lose.e.absorbed = win.e.key;
                 if (!a_wins) break;
             }

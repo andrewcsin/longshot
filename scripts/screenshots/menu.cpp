@@ -133,6 +133,9 @@ int main(int argc, char** argv) {
                 const auto& row = mkwvk::rows[mkwvk::tab_row_to_global(mkwvk::cur_tab, i)];
                 if (!row.heading && std::string(row.name) == "Fullscreen") {
                     mkwvk::tab_selected[mkwvk::cur_tab] = i;
+                    // A settled Screen view, rather than an off-screen selection or scroll animation.
+                    mkwvk::scroll_at[mkwvk::cur_tab] = mkwvk::scroll_want[mkwvk::cur_tab] = (float)std::max(0, i - 1);
+                    mkwvk::ease_step = 1.f;
                     found = true;
                     break;
                 }

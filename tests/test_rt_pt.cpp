@@ -232,7 +232,7 @@ int main() {
         }
         {
             pt::Live l;
-            CHECK("emitsample: on by default with its words", l.emit_sample && l.emit_cands == 12 && l.emit_cut == 0.0f && pt::live_word(l, "emitsample=0") && !l.emit_sample && pt::live_word(l, "emitcands=99") && l.emit_cands == 16 && pt::live_word(l, "emitcands=0") && l.emit_cands == 1 && pt::live_word(l, "emitcut=0.5") && l.emit_cut == 0.5f && l.emit_gain == 1.0f && pt::live_word(l, "emitgain=3") && l.emit_gain == 3.0f &&
+            CHECK("emitsample: on by default with its words", l.emit_sample && l.emit_cands == 8 && l.emit_cut == 0.0f && pt::live_word(l, "emitsample=0") && !l.emit_sample && pt::live_word(l, "emitcands=99") && l.emit_cands == 16 && pt::live_word(l, "emitcands=0") && l.emit_cands == 1 && pt::live_word(l, "emitcut=0.5") && l.emit_cut == 0.5f && l.emit_gain == 1.0f && pt::live_word(l, "emitgain=3") && l.emit_gain == 3.0f &&
                                                                                       pt::view_from("emitdirect") == pt::View::kEmitDirect);
             pt::Snapshot es;
             es.emission = true, es.emit_sample = true, es.emit_cands = 4;
@@ -240,7 +240,7 @@ int main() {
             ecn.w[pt::kCntEmitSampleReceivers] = 100, ecn.w[pt::kCntEmitSampleCands] = 350, ecn.w[pt::kCntEmitSampleNone] = 10, ecn.w[pt::kCntEmitSampleRays] = 90, ecn.w[pt::kCntEmitSampleLit] = 40, ecn.w[pt::kCntEmitSampleMany] = 60, ecn.w[pt::kCntEmitSampleSum] = 100 * 1024 / 10;
             ecn.w[pt::kCntEmitSampleGuess] = ecn.w[pt::kCntEmitSampleSum] / 4, ecn.w[pt::kCntEmitSampleBounce] = ecn.w[pt::kCntEmitSampleSum] / 2;
             const std::string et = pt::status_line(es, ecn);
-            CHECK("the emissive sampling is told: receivers, candidates, none, the cells with more emitters, rays, light and its sources", et.find("emissive sampling (emitsample on, 4 candidates): 100 receivers asked, 3.5 candidates each with triangles, 10 gave nothing, 60 of them had a cell holding more emitters than the 4 looked at (60.0 %); 90 shadow rays, 40 reached the point; light added 0.1000 a receiver on average") != std::string::npos &&
+            CHECK("the emissive sampling is told: receivers, candidates, none, the cells with more emitters, rays, light and its sources", et.find("emissive sampling (emitsample on, 4 candidates): 100 receivers asked, 3.5 candidates each with triangles (the cell's emissive list, all of it when it has no more than the candidates), 10 gave nothing, 60 of them had an emissive list longer than the 4 drawn (60.0 %); 90 shadow rays, 40 reached the point; light added 0.1000 a receiver on average") != std::string::npos &&
                                                                                                                           et.find("25.0 % from guesses") != std::string::npos && et.find("50.0 % at bounce hits") != std::string::npos);
         }
         const float gc[3] = {1.5f, 0.25f, 0.125f};

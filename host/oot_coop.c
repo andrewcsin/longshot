@@ -137,6 +137,7 @@ enum { SCENE_STORY = 1, SCENE_HINT = 2 };   /* what makes a progress flag this p
 #define M_GET_COMPASS 0xc7692e3fu
 #define M_GET_BOSS_KEY 0x5fb83617u
 #define S_CAPACITY 0xf80f8077u   /* wallet, bomb bag, quiver, seed bag, stick and nut capacities */
+#define S_TREASURE_BOX 0xce0c4dfeu   /* IsTreasureBoxOpen: one saved Bool for each chest, which the game sets when the chest's event ends (the hash of the struct's name) */
 /* The structs of the game's "seen it" markers, one saved Bool a hint, a tutorial or a person: Navi's hint balloons, the action guide's tutorial hints (one struct
    for "is new", one for "is done"), the first talk to each NPC and the special lines an NPC's own flow sets and asks (the hashes of the structs' names). Their members that
    nothing else reads are each player's own; for the special lines, the one flow that names a member by itself is not "something else". */
@@ -461,6 +462,8 @@ typedef struct {
     uint32_t hash;
     uint8_t is_int, cat, inv, scene;   /* scene: SCENE_STORY (a story-scene flag) or SCENE_HINT (a hint, tutorial or first-talk marker): host/coop_scenes.h; progress that is each player's own unless the room shares scenes */
     uint8_t hud;            /* a dungeon's map, compass or boss key (Bool): the HUD screen shows what the room set only after the game's refresh of it (hud_note) */
+    uint8_t chest;          /* a chest's own flag (a member of the struct S_TREASURE_BOX): its turning on in this game is the end of the chest's event (chest_opened) */
+    uint8_t room_set;       /* a chest flag: the room's set of it was handed to the game and its turning on has not been seen yet, so that turning on is not this player's own opening */
     uint32_t max;           /* the highest register value the room may set: 1 for a Bool, KEY_MAX or INT_MAX_ITEM for an Int */
     int32_t last;           /* the raw value last reported */
     uint64_t addr;          /* the entry */
@@ -483,7 +486,7 @@ static int hset_has(const HSet *s, uint32_t h) {
     return 0;
 }
 /* The struct memberships the classification asks about. */
-typedef struct { HSet first_get, pouch, keys, capacity, hud, hints; const CoopScenes *scenes; } Sets;
+typedef struct { HSet first_get, pouch, keys, capacity, hud, hints, chests; const CoopScenes *scenes; } Sets;
 
 typedef struct { uint32_t hash; int32_t value; uint32_t frame; int done; } TestSet;
 enum { PUB_CONTRIBUTORS = 24 };
@@ -511,6 +514,8 @@ static struct {
     GFlag *flags;           /* flags first, then the pool counters */
     int *by_hash;           /* indices of flags in hash order */
     int nflags, npools, cap;
+    int *chests;            /* indices (in flags) of the chests' own flags: they are read every frame, not in slices, so that a chest's turning on is seen the frame it happens */
+    int nchests;
     unsigned count[COOP_CAT_N];
     unsigned nscene, nhint; /* of the progress flags, those that are story scenes, and those that are hints, tutorials or first talks (both are each player's own unless the room shares scenes) */
     int bound, gate, slice, checked, refused;
@@ -538,6 +543,7 @@ static struct {
     uint64_t event_since;             /* an event is playing: when the present first saw it (ms); what the room has waits until it ends (events_hold) */
     int event_on, event_said, event_released;   /* one is being waited for; its wait was said; the cap passed and the room's values are set while it goes on */
     unsigned event_held;              /* the values the room owes this game, at the last look during the event */
+    uint64_t ev_start, ev_end;        /* the latest chain of events (events that follow each other within CHEST_EVENT_MS are one): when it began, and when the game was last seen idle after it (ms; 0 none) */
     uint64_t hud_at;                  /* when the room last gave a dungeon's map, compass or boss key (ms, never 0; 0 none owed): the game's HUD refresh is owed after it (hud_note); atomic */
     uint64_t applied_log_at;
     uint32_t boss_have[BOSS_N];       /* each boss's proof flags the room gave this game and it holds back (a bit each; boss_hold) */
@@ -744,8 +750,8 @@ static int build_table(Ctx *c, uint64_t mgr) {
     memset(G.count, 0, sizeof G.count);
     Sets s = {.scenes = &G.scenes_made};
     G.nscene = G.nhint = 0;
-    HSet *sets[] = {&s.first_get, &s.pouch, &s.keys, &s.capacity, &s.hud, &s.hints};
-    for (int i = 0; i < 6; i++) sets[i]->cap = i == 5 ? 4096 : 1024, sets[i]->h = calloc(sets[i]->cap, sizeof *sets[i]->h);   /* (room for far more markers than this game has) */
+    HSet *sets[] = {&s.first_get, &s.pouch, &s.keys, &s.capacity, &s.hud, &s.hints, &s.chests};
+    for (int i = 0; i < 7; i++) sets[i]->cap = i == 5 ? 4096 : 1024, sets[i]->h = calloc(sets[i]->cap, sizeof *sets[i]->h);   /* (room for far more markers than this game has) */
     uint64_t e;
     Walk w = {mgr, &s.first_get, 0};
     if ((e = struct_of(c, mgr, S_FIRST_GET))) members(c, e, add_member, &w);
@@ -760,6 +766,8 @@ static int build_table(Ctx *c, uint64_t mgr) {
     w.set = &s.hints;
     for (size_t i = 0; i < sizeof seen_kinds / sizeof *seen_kinds; i++)
         if ((e = struct_of(c, mgr, seen_kinds[i].hash))) members(c, e, add_member, &w);
+    w.set = &s.chests;
+    if ((e = struct_of(c, mgr, S_TREASURE_BOX))) members(c, e, add_member, &w);
 
     for (int type = 0; type < 2; type++) {
         const unsigned base = type ? C_INT : C_BOOL, stride = type ? INT_SIZE : BOOL_SIZE;
@@ -781,11 +789,17 @@ static int build_table(Ctx *c, uint64_t mgr) {
             G.nscene += cl.scene == SCENE_STORY, G.nhint += cl.scene == SCENE_HINT;
             f->cap_addr = cl.cap_member ? member_entry(c, mgr, S_CAPACITY, cl.cap_member) : 0;
             f->hud = !type && hset_has(&s.hud, h);
+            f->chest = !type && cl.cat == COOP_CAT_PROGRESS && hset_has(&s.chests, h);
             G.count[cl.cat]++;
         }
     }
-    for (int i = 0; i < 6; i++) free(sets[i]->h);
+    for (int i = 0; i < 7; i++) free(sets[i]->h);
     qsort(G.flags, (size_t)G.nflags, sizeof *G.flags, cmp_pool_last);   /* the scan reads flags in slices, the pools every frame */
+    free(G.chests);
+    G.nchests = 0;
+    G.chests = malloc((size_t)(G.nflags ? G.nflags : 1) * sizeof *G.chests);
+    for (int i = 0; i < G.nflags && G.chests; i++)
+        if (G.flags[i].chest) G.chests[G.nchests++] = i;
     for (int i = 0; i < G.nflags; i++) G.npools += coop_cat_is_pool(G.flags[i].cat);
     free(G.by_hash);
     G.by_hash = malloc((size_t)(G.nflags ? G.nflags : 1) * sizeof *G.by_hash);
@@ -890,6 +904,27 @@ static int game_get_bool(Ctx *c, uint64_t mgr, uint32_t hash, int *value) {
     return found;
 }
 
+/* When the event that gives a chest's item began: the one that plays now or that ended a moment ago (the game sets a chest's flag when the
+   chest's event ends), 0 when none did. Events that follow each other within CHEST_EVENT_MS are one: a chest's item may come in the first. */
+enum { CHEST_EVENT_MS = 1000 };
+static uint64_t chest_since(uint64_t now) {
+    if (G.event_on) return G.ev_start;
+    return G.ev_end && now - G.ev_end <= CHEST_EVENT_MS ? G.ev_start : 0;
+}
+
+/* A chest's own flag turned on in this game. When this player's own game set it (the chest's event ended: the room's set is the one progress_write
+   notes and the game hands the flag on), what the pools gained since the event began is the chest's gift: the engine ties it to this chest, so that
+   another player's game that opened the same chest does not count it twice (coop_sync_chest, docs/coop.md "Known limits of progress sync").
+   G.lock held. */
+static void chest_opened(GFlag *f, uint64_t now) {
+    const int room = f->room_set;
+    f->room_set = 0;
+    const uint64_t since = chest_since(now);
+    if (room || !since) return;
+    const int tied = coop_sync_chest(G.eng, f->hash, since, now);
+    if (TRACE_ON && tied) hos_log("coop: sync: the chest %08x was opened here: its gift (%d pool%s) is tied to it", f->hash, tied, tied == 1 ? "" : "s");
+}
+
 /* One flag of a slice, told to the engine when its value changed (G.lock held). A story-scene flag the room keeps this player's own is not
    read at all and its last value is forgotten, so that the moment the rule shares scenes the value it has then is told, set or not. */
 static void scan_flag(Ctx *c, uint64_t mgr, GFlag *f, uint64_t now) {
@@ -901,6 +936,7 @@ static void scan_flag(Ctx *c, uint64_t mgr, GFlag *f, uint64_t now) {
     if (raw == f->last) return;
     f->last = raw;
     coop_sync_local(G.eng, f->cat, f->hash, reg_of(f, raw), now);
+    if (f->chest && reg_of(f, raw) == 1) chest_opened(f, now);
     if (TRACE_ON) {   /* (what the game shows now, a value of its own or one the room gave it, and its getter's reading) */
         int got = -1;
         const int found = f->is_int ? 0 : game_get_bool(c, mgr, f->hash, &got);
@@ -1137,12 +1173,13 @@ static void events_forget(void) {
 
 static int events_hold(Ctx *c, uint64_t now) {
     if (events_idle(c)) {
+        if (G.event_on) G.ev_end = now;
         if (G.event_said) hos_log("coop: sync: the event ended after %.1f s: the room's values (%u) are set now", (double)(now - G.event_since) / 1000.0, G.event_held);
         events_forget();
         return 0;
     }
     if (G.event_released) return 0;
-    if (!G.event_on) G.event_on = 1, G.event_since = now;
+    if (!G.event_on) G.event_on = 1, G.event_since = now, G.ev_start = G.ev_end && now - G.ev_end <= CHEST_EVENT_MS ? G.ev_start : now;
     if (G.eng && TryAcquireSRWLockExclusive(&G.lock)) {   /* (the co-op thread has the engine some frames: the last count stands) */
         G.event_held = (unsigned)coop_sync_pending(G.eng);
         ReleaseSRWLockExclusive(&G.lock);
@@ -2525,6 +2562,7 @@ static void bind_tables(Ctx *c, uint64_t mgr) {
     for (int i = 0; i < G.nflags; i++) {
         GFlag *f = &G.flags[i];
         f->last = scene_held(f) ? SCENE_UNSEEN : raw_of(c, f);
+        f->room_set = 0;
         if (G.eng && !coop_cat_is_pool(f->cat) && f->last != SCENE_UNSEEN && reg_of(f, f->last)) coop_sync_local(G.eng, f->cat, f->hash, reg_of(f, f->last), now);
     }
     ReleaseSRWLockExclusive(&G.lock);
@@ -2664,7 +2702,7 @@ static int progress_write(void *game, const void *payload) {
     if (a->cat == COOP_CAT_N)
         return a->hash == F_MAGIC_SIZE ? mend_meter(w->ctx, w->mgr) : a->hash == F_EQUIP_OCARINA ? mend_equip(w->ctx, w->mgr, w->actor) :
                a->hash == BOSS_ASK ? boss_apply(w->ctx, w->mgr) : mend_lift(w->ctx, w->mgr) + mend_ocarina(w->ctx, w->mgr);
-    const GFlag *f = flag_by_hash(a->hash);
+    GFlag *f = flag_by_hash(a->hash);
     int32_t value = 0;
     if (f && a->pool && int_pending(w->ctx, w->mgr, f->hash)) {
         coop_sync_untake(G.eng, a);
@@ -2689,6 +2727,7 @@ static int progress_write(void *game, const void *payload) {
         }
         return 0;
     }
+    if (f->chest) f->room_set = 1;   /* the chest's flag turns on in the game because of the room, not because this player opened it */
     if (a->pool) coop_sync_pool_wrote(G.eng, f->hash, value);
     if (f->cat == COOP_CAT_ITEMS && f->is_int) mend_note(f->hash, value);
     if (f->hud) hud_note();
@@ -2786,6 +2825,10 @@ static void scan(Ctx *c, uint64_t mgr, uint64_t now) {
     if (!G.eng || !TryAcquireSRWLockExclusive(&G.lock)) return;   /* the co-op thread has the engine: this frame reads nothing */
     G.slice = (G.slice + 1) % SLICES;
     for (int i = from; i < to; i++) scan_flag(c, mgr, &G.flags[i], now);
+    for (int i = 0; i < G.nchests; i++) {   /* the chests' flags every frame (the others a slice of them: the frame a chest's event ends is the one its gift is tied in) */
+        GFlag *f = &G.flags[G.chests[i]];
+        if (f->last != 1) scan_flag(c, mgr, f, now);
+    }
     for (int i = nflat; i < G.nflags; i++) {
         GFlag *f = &G.flags[i];
         f->last = raw_of(c, f);

@@ -493,6 +493,94 @@ Bounds bounds_of(const NvnState& s, const DrawArgs& d, bool add_origin) {
     return b;
 }
 
+bool reads_storage(const Program& p) {
+    const Stage* fs = fragment_of(p);
+    const Stage* vs = vertex_stage(p);
+    return (fs && !fs->info.storage_buffers_descriptors.empty()) || (vs && !vs->info.storage_buffers_descriptors.empty());
+}
+
+bool particle_look(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t max_records, ParticleLook& out) {
+    out = {};
+    const Stage* vs = vertex_stage(p);
+    const Stage* fs = fragment_of(p);
+    const auto sizes = [&s](const Stage* st, uint32_t* n, uint64_t* bytes) {
+        if (!st) return;
+        *n = static_cast<uint32_t>(st->info.storage_buffers_descriptors.size());
+        for (uint32_t i = 0; i < *n && i < 4; i++) {
+            const auto& b = st->info.storage_buffers_descriptors[i];
+            bytes[i] = stage_cbuf_word(s, *st, b.cbuf_index, b.cbuf_offset + 8);
+        }
+    };
+    sizes(vs, &out.vs_blocks, out.vs_bytes), sizes(fs, &out.fs_blocks, out.fs_bytes);
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    const rt_emit_records::Vertex* v = vs ? vertex_of(S, p) : nullptr;
+    if (!v) return out.map = vs ? "the vertex stage reads fewer than two storage blocks, or the list of programs is full" : "no vertex stage", true;
+    const rt_emit_records::Map& m = v->map();
+    out.map_ok = m.ok, out.particle = m.particle(), out.record_stride = m.record_stride, out.table_stride = m.table_stride;
+    out.map = m.ok ? rt_emit_records::describe(m) : std::string("not found: ") + m.why;
+    if (!m.ok || d.instances < 1) return true;
+    const uint32_t instances = static_cast<uint32_t>(d.instances), base = static_cast<uint32_t>(d.base_instance);
+    const rt_emit_records::Env env = stage_env(s, *vs);
+    const uint32_t count = std::min(instances, max_records);
+    for (uint32_t k = 0; k < count; k++) {
+        const uint32_t instance = rt_emit::record_instance(k, count, instances);
+        rt_emit_records::Trace t;
+        const rt_emit_records::Access* table = nullptr;
+        if (v->run(env, instance, base, t))
+            for (const auto& a : t.accesses)
+                if (a.tags == rt_emit_records::kInstance && a.known && !table) table = &a;
+        char head[96];
+        std::snprintf(head, sizeof head, "instance %u", instance);
+        if (!table) {
+            out.records.push_back(std::string(head) + ": the instance table could not be read");
+            continue;
+        }
+        const uint32_t index = table->value[0];
+        uint8_t rec[rt_emit::kRecordBytesMax];
+        const uint32_t bytes = std::min(m.record_stride, rt_emit::kRecordBytesMax);
+        const auto& rd = vs->info.storage_buffers_descriptors[m.record_ssbo];
+        const uint64_t addr = stage_cbuf_word(s, *vs, rd.cbuf_index, rd.cbuf_offset) | static_cast<uint64_t>(stage_cbuf_word(s, *vs, rd.cbuf_index, rd.cbuf_offset + 4)) << 32;
+        const uint64_t size = stage_cbuf_word(s, *vs, rd.cbuf_index, rd.cbuf_offset + 8), at = static_cast<uint64_t>(index) * m.record_stride;
+        std::snprintf(head, sizeof head, "instance %u index %u", instance, index);
+        if ((size && at + bytes > size) || !memory_read_as_submitted(addr + at, rec, bytes)) {
+            out.records.push_back(std::string(head) + ": outside the record block");
+            continue;
+        }
+        std::string text = head;
+        char b[160];
+        for (const auto& f : m.fields) {
+            float x[4]{};
+            std::memcpy(x, rec + f.off, std::min<size_t>(f.width, bytes > f.off ? bytes - f.off : 0));
+            if (f.width == 16) std::snprintf(b, sizeof b, " +%u=(%.6g,%.6g,%.6g,%.6g)", f.off, static_cast<double>(x[0]), static_cast<double>(x[1]), static_cast<double>(x[2]), static_cast<double>(x[3]));
+            else std::snprintf(b, sizeof b, " +%u=%.8g", f.off, static_cast<double>(x[0]));
+            text += b;
+        }
+        for (const auto& a : t.accesses)
+            if (a.known && a.tags == 0) {
+                float x;
+                std::memcpy(&x, &a.value[0], 4);
+                std::snprintf(b, sizeof b, " all:ssbo%u+%llu=%.8g", a.ssbo, static_cast<unsigned long long>(a.byte), static_cast<double>(x));
+                text += b;
+            }
+        float place[3];
+        std::string how;
+        if (rt_emit_records::place_of(m, env, rec, bytes, place, &how)) {
+            std::snprintf(b, sizeof b, " place=%.3f,%.3f,%.3f (%s)", static_cast<double>(place[0]), static_cast<double>(place[1]), static_cast<double>(place[2]), how.c_str());
+            text += b;
+        }
+        text += " words=";
+        for (uint32_t w = 0; w + 4 <= bytes; w += 4) {
+            uint32_t u;
+            std::memcpy(&u, rec + w, 4);
+            std::snprintf(b, sizeof b, "%s%x", w ? "," : "", u);
+            text += b;
+        }
+        out.records.push_back(text);
+    }
+    return true;
+}
+
 bool unlit_of(const NvnState& s, const Program& p, Unlit& out) {
     const Stage* fs = fragment_of(p);
     // (a cheap test first: the programs of the lanterns' bulbs read no texture and no storage block, and none of the lit programs' blocks)
@@ -521,10 +609,10 @@ bool unlit_of(const NvnState& s, const Program& p, Unlit& out) {
     return true;
 }
 
-SpriteAnswer sprite_of(const NvnState& s, const Program& p, Unlit& out) {
+SpriteAnswer sprite_of(const NvnState& s, const Program& p, Unlit& out, bool allow_storage) {
     const Stage* fs = fragment_of(p);
     if (!fs || fs->info.texture_descriptors.empty()) return SpriteAnswer::kNo;   // (no texture: a bulb's program, unlit_of's)
-    if (!fs->info.storage_buffers_descriptors.empty()) return SpriteAnswer::kStorage;   // (a particle system's records)
+    if (!allow_storage && !fs->info.storage_buffers_descriptors.empty()) return SpriteAnswer::kStorage;   // (a particle system's records)
     State& S = st();
     std::lock_guard lk(S.mu);
     auto it = S.programs.find(p.key);

@@ -1549,22 +1549,29 @@ def main():
     version = int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1))
     host_struct = between(api, "typedef struct MkwVkHost {", "} MkwVkHost;")
     members = [l.strip() for l in host_struct.splitlines() if l.strip().endswith(");") and "(*" in l]
-    # (the settings path, main's four playback callbacks (interface 24, appended after it), main's microphone test (interface 25), then the combined co-op callbacks)
-    if members[-12:] != ["const char *(*options_path)(void);", "int (*audio_output_count)(void);",
+    # (the settings path, main's four playback callbacks (interface 24, appended after it), main's microphone test (interface 25), main's performance summary (26), frame trace (27),
+    # out-of-memory (28) and fullscreen monitor callbacks (29), then the combined co-op callbacks)
+    if members[-18:] != ["const char *(*options_path)(void);", "int (*audio_output_count)(void);",
                          "int (*audio_output_info)(int index, char *id, int id_capacity, char *name, int name_capacity);",
                          "void (*audio_output_select)(const char *id);", "int (*audio_output_state)(void);",
                          "int (*mic_test)(int enabled, int gain, int *levels);",
+                         "const char *(*perf_info)(char *map, int cap, int64_t movie[5]);",
+                         "int (*main_thread_times)(int64_t out[3]);",
+                         "void (*out_of_memory)(const char *what);",
+                         "int (*monitor_count)(void);",
+                         "int (*monitor_info)(int index, struct MkwVkMonitor *out);",
+                         "void (*monitor_select)(const char *id);",
                          "void (*coop_view)(MkwVkCoopView *out);",
                          "int (*coop_command)(int cmd, const char *text, uint32_t number);",
                          "int (*coop_feature)(int index, MkwVkCoopFeature *out);",
                          "int (*coop_overlay)(MkwVkCoopOverlay *out, int labels);",
                          "int (*coop_feed)(MkwVkCoopFeed *out);",
                          "int (*coop_chat)(int command, const char *text, uint32_t number);"]:
-        raise SystemExit("FAIL: vk_api.h: combined co-op callbacks must follow the playback callbacks and the microphone test, which follow options_path, in host initializer order")
+        raise SystemExit("FAIL: vk_api.h: combined co-op callbacks must follow the playback callbacks, the microphone test and main's performance, out-of-memory and monitor callbacks, which follow options_path, in host initializer order")
     if version != 40:
         raise SystemExit("FAIL: vk_api.h: the members' path tag and HOS_COOP_CMD_DIRECT are API 30, the version gate's notice kind API 31, the view's terms number API 32, "
                          "the mark's cutscene label (HOS_COOP_MARK_EVENT) API 33")
-    need(backend, r"host_take_text, hos_options_file,\s*hos_audio_output_count, hos_audio_output_info, hos_audio_output_select, hos_audio_output_state,\s*hos_mic_test,\s*hos_coop_menu_view, hos_coop_menu_command, hos_coop_menu_feature,\s*hos_coop_overlay_snapshot,\s*hos_coop_feed, hos_coop_chat_command,\s*\};",
+    need(backend, r"host_take_text, hos_options_file,\s*hos_audio_output_count, hos_audio_output_info, hos_audio_output_select, hos_audio_output_state,\s*hos_mic_test, hos_perf_info, host_main_thread_times, host_out_of_memory,\s*hos_monitor_count, hos_monitor_info, hos_monitor_select,\s*hos_coop_menu_view, hos_coop_menu_command, hos_coop_menu_feature,\s*hos_coop_overlay_snapshot,\s*hos_coop_feed, hos_coop_chat_command,\s*\};",
          "rx_backend.c: vk_host does not end with the combined co-op callbacks")
     need(menu, r"TAB_DEBUG = 4,[^\n]*\n\s*TAB_COOP = 5,[^\n]*\n\s*TAB_COUNT = 6,", "vk_menu.cpp: the Co-op tab is not the strip's last")
     need(menu, r'tab_titles\[TAB_COUNT\] = \{"Graphics", "Audio", "Gameplay", "Controls", "Debug", "Co-op"\}', "vk_menu.cpp: no Co-op title")

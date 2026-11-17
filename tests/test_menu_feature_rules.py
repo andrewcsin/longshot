@@ -158,8 +158,8 @@ extern "C" int hos_coop_menu_feature(int, MkwVkCoopFeature*);
 static float test_aspect() { return 4.0f / 3.0f; }
 struct Host { int (*binding)(int, int, int); int (*coop_command)(int, const char*, uint32_t);
               int (*coop_feature)(int, MkwVkCoopFeature*); float (*aspect_ratio)(); int (*coop_chat)(int, const char*, uint32_t);
-              void (*audio_output_select)(const char*); }
-    host_value{nullptr, nullptr, hos_coop_menu_feature, test_aspect, nullptr, nullptr}, *host = &host_value;'''
+              void (*audio_output_select)(const char*); void (*monitor_select)(const char*); }
+    host_value{nullptr, nullptr, hos_coop_menu_feature, test_aspect, nullptr, nullptr, nullptr}, *host = &host_value;'''
     cpp = replace_once(cpp, "struct Host { int (*binding)(int, int, int); int (*coop_command)(int, const char*, uint32_t); int (*coop_chat)(int, const char*, uint32_t); } host_value{nullptr, nullptr, nullptr}, *host = &host_value;",
                        host.replace("@@TYPES@@", max_features + "\n" + feature_type + "\n" + setting_type))
     cpp = replace_once(cpp, '    {TAB_GAMEPLAY, "Game speed", &opts.realtime, 0, 1, 1, tx, ""},',
@@ -177,7 +177,8 @@ struct Host { int (*binding)(int, int, int); int (*coop_command)(int, const char
     helpers += "\n" + definition(menu, "int restart_slot_of")
     helpers += "\nbool row_fixed(const int*) { return false; }\nstd::mutex menu_mu;\nvoid bridge_probe_first() {}\nvoid coop_refresh(bool*) {}\n"
     helpers += ("std::string output_id_key(const char* s) { return s; }\nstd::string output_name_key(const char* s) { return s; }\n"
-                "void refresh_outputs() {}\nbool can_outputs() { return false; }   // (Playback discovery is covered by test_audio_output_devices.py.)\n")
+                "void refresh_outputs() {}\nbool can_outputs() { return false; }   // (Playback discovery is covered by test_audio_output_devices.py.)\n"
+                "#include \"monitor_choice.h\"\nvoid refresh_monitors() {}\nbool can_monitors() { return false; }   // (Monitor discovery is covered by test_fullscreen_monitor_menu.py.)\n")
     helpers += "\n".join(definition(menu, n) for n in ("bool bridge_row", "void bridge_fill", "int menu_setting"))
     cpp = replace_once(cpp, 'const char* row_key(const Row&, const char* named) { return named; }', helpers)
     cpp = replace_once(cpp, "bool coop_feature_saved_key(const char*) { return false; }", "")

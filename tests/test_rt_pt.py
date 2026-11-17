@@ -89,7 +89,7 @@ def main():
     need("kMaxWrites = 24, kMaxBuffers = 16" in host and "bool overflow = false;" in host and "if (w.overflow) return;" in function(host, "void run(") and "if (!w.overflow)" in host, "a push past the writes' arrays is refused")
     # (the main pass: 11 writes, 13 with the cut-outs' tables; buffers 3 + 2; both under the arrays)
     pushed = function(host, "void at_fog(")
-    pushed = pushed[:pushed.index("// D1: the two signals of this frame")] + pushed[pushed.index("k.dn_frame = now;"):]   # (the denoiser's own push: tests/test_rt_pd.py counts its 10)
+    pushed = pushed[:pushed.index("// D1: the two signals of this frame")] + pushed[pushed.index("k.dn_last_ran = true;"):]   # (the denoiser's own push: tests/test_rt_pd.py counts its 10)
     need(pushed.count("w.structure(") + pushed.count("w.sampled(") + pushed.count("w.stored(") + pushed.count("w.storage_buffer(") + pushed.count("w.uniform_buffer(") <= 20, "the main pass (13 with the cut-outs' tables) and the calibration (2) push at most 15 writes between them, each in its own push")
     need("std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer};" in host, "the main pass's binding types are the shader's order")
     need(re.search(r"binding = 0\) uniform accelerationStructureEXT", main_cs) and "binding = 9) uniform samplerCube" in main_cs and "binding = 10, std140, row_major) uniform PtFrame" in main_cs and "#define RT_LIGHTS_BINDING 11" in main_cs and "#define RT_GRID_BINDING 12" in main_cs and "binding = 13, std430) readonly buffer Materials" in main_cs and "binding = 14, std430" in main_cs, "the bindings")
@@ -140,6 +140,11 @@ def main():
         need('"%s"' % view in policy, "P5: the view " + view)
     need("pt.prev_view_proj * vec4(P, 1.0)" in main_cs and "float prev_view_proj[16];" in function(host, "struct Frame {") and "float prev_eye[4];" in function(host, "struct Frame {") and "std::memcpy(fr.prev_view_proj, v.prev_view_proj" in host and
          "view == 11" in main_cs and '"motion"' in policy, "D0: the frame before's matrix through the world place, the motion view, the stamps of both frames")
+    at = function(host, "void at_fog(")
+    need("if (hidden(mode(), opts.rt_shown)) {" in at and at.index("if (hidden(mode(), opts.rt_shown))") < at.index("scene_tlas(cmd)") < at.index("run(cmd, use_hit ? k.hit : use_bounce ? k.bounce : k.main") and
+         '#include "rt_toggle.h"' in host and "k.was_hidden = true;" in at and "k.lights_picture = now" in at and at.index("if (hidden(mode(), opts.rt_shown))") < at.index("k.lights_picture = now"),
+         "the Ray tracing: show row (and F8) hides the mode: before any of the pass, so no picture is written, no history is touched and the lantern lights' pass does not stand aside")
+    need("(pt.frame.z & 8) == 0 ? 1 : 5" in main_cs and "((k.runs & 1) != 0 ? 8 : 0)" in host and "static_cast<int32_t>(k.runs & 1)" in host, "the stamps' and the history's parity follow the pass's own runs, so frames it stood aside for leave the last run the previous one")
     menu = read(VK / "vk_menu.cpp")
     row = re.search(r'\{TAB_GRAPHICS, "Ray tracing: path-traced \(preview\)", &opts\.rt_pt, 0, 1, 1, tx_onoff,.*?nullptr, (\w+), (\w+)\}', menu, re.S)
     need(row and row.group(1) == "true" and row.group(2) == "true" and menu.count("&opts.rt_pt") == 1, "the row: Off / On, read once (a restart), the preset leaves it alone")

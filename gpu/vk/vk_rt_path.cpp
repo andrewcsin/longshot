@@ -28,9 +28,11 @@
 #include <utility>
 #include <vector>
 
-#include "rt_di_policy.h"   // (kInjectScale: the lights of ours in the picture's units)
+#include "rt_di_policy.h"
+#include "rt_toggle.h"   // (the Ray tracing: show row and its key)   // (kInjectScale: the lights of ours in the picture's units)
 #include "rt_pt_policy.h"
 #include "vk_gprof.h"
+#include "vk_menu.h"    // (opts.rt_shown)
 #include "vk_rt_emitters.h"   // (how many lights the grid holds)
 #include "vk_rt_bindless.h"   // (the game's textures a bounce hit's colour is made of)
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
@@ -177,8 +179,12 @@ struct State {
     VkImageView dummy_cube_view = VK_NULL_HANDLE;
     Image hist, mom, filt;  // (D1: the signals' history by the frame's parity (RGBA32F, 4 layers: diffuse, specular), the luminance moments (RGBA16F, 2), the filter's two signals (RGBA16F, 4))
     bool dn_told = false, dn_failed = false, dn_in_use = false;
+    bool was_hidden = false;     // (the game's own picture was shown since the last run: the Ray tracing: show row)
+    bool dn_last_ran = false;    // (the last run had the denoiser: its history is the run before's)
+    uint32_t runs = 0;           // (runs of the pass: the parity of the stamps and of the history by it, so that frames the pass stood aside for leave the run before's the previous one)
+    float eye_last[3]{};         // (the camera's place in the frame before, whether or not the pass ran)
+    uint64_t eye_frame = 0;
     uint32_t still_frames = 0;   // (frames the camera has stood, 1 on the first)
-    uint64_t dn_frame = 0;       // (the frame the denoiser last ran: the history is of the frame before only if this is it)
     Image accum;            // (RGBA32F, five times the scene's width, rt_pt_policy.h kPlanes)
     uint32_t width = 0, height = 0;
     std::vector<std::pair<Image, uint64_t>> dead;
@@ -204,7 +210,6 @@ struct State {
     // the accumulation
     pol::Camera cam;
     bool have_cam = false, need_clear = true, sun_dir_known = false, camera_moved = false;
-    uint64_t cam_frame = 0;   // (the frame k.cam is of)
     float prev_eye[3]{};
     uint32_t since_reset = 0, acc_frames = 0, held = 0;
     uint32_t resets[6]{};
@@ -607,6 +612,16 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     if (!color || !color->image || !(color->usage & VK_IMAGE_USAGE_STORAGE_BIT) || !v.valid || v.frame != now || !v.depth || !v.depth->image || guides.width != v.width || guides.height != v.height ||
         at.width != v.width || at.height != v.height)
         return;
+    // the camera's place in the frame before (whether the pass runs this frame or not), for the previous matrix's partner in the motion
+    float eye_before[3];
+    for (int i = 0; i < 3; i++) eye_before[i] = k.eye_frame + 1 == now ? k.eye_last[i] : v.eye[i], k.eye_last[i] = v.eye[i];
+    k.eye_frame = now;
+    // the Ray tracing: show row, or F8: the game's own picture. Nothing is written; the accumulation and the histories stay as they are, so that showing again goes on from where they were; the lantern lights' pass
+    // does not stand aside (no picture of ours has the lights); the top level is the scene's, built whatever this does
+    if (hidden(mode(), opts.rt_shown)) {
+        k.was_hidden = true;
+        return;
+    }
     if (!k.light.known || k.light.frame + 2 < now) {
         if (!k.told_no_light) k.told_no_light = true, logf("vk: rt path: the light block of a lit draw has not been read yet (no lit draw showed its blocks): the pass waits");
         return;
@@ -669,9 +684,10 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     else k.since_reset++;
     k.camera_moved = k.have_cam && pol::camera_moved(k.cam, cam);
     k.still_frames = k.camera_moved ? 0 : k.still_frames + 1;
-    const bool consecutive = k.have_cam && k.cam_frame + 1 == now;
-    for (int i = 0; i < 3; i++) k.prev_eye[i] = consecutive ? k.cam.eye[i] : cam.eye[i];
-    k.cam = cam, k.have_cam = true, k.cam_frame = now;
+    for (int i = 0; i < 3; i++) k.prev_eye[i] = eye_before[i];
+    const bool shown_again = k.was_hidden;   // (a camera that moved while the game's picture was shown: the history is of another view)
+    k.was_hidden = false;
+    k.cam = cam, k.have_cam = true;
     const bool show = k.live.mode == pol::Mode::kSun && (dn_on || pol::shows(k.since_reset, k.live.settle));
     if (k.live.mode == pol::Mode::kSun && !show) k.held++;
     const bool first_picture = show && k.need_clear;
@@ -716,7 +732,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;
         fr.mover[0] = k.live.movers ? 1.0f : 0.0f, fr.mover[1] = static_cast<float>(k.live.move_keep), fr.mover[2] = k.live.move_luma, fr.mover[3] = k.live.move_dist;
-        fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = k.live.cap, fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0) | (dn_on ? 4 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
+        fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = k.live.cap, fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0) | (dn_on ? 4 : 0) | ((k.runs & 1) != 0 ? 8 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
         const uint32_t fslot = static_cast<uint32_t>(now % kFrameSlots);
         std::memcpy(k.frames_at + static_cast<size_t>(fslot) * kFrameBytes, &fr, sizeof fr);
         Writes w;
@@ -743,11 +759,11 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     if (dn_on) {
         // D1: the two signals of this frame, to a picture: temporal pass, the filter's steps, composition (rt_pd.comp)
         const uint32_t fslot = static_cast<uint32_t>(now % kFrameSlots);
-        const bool consecutive_dn = k.dn_frame + 1 == now;
+        const bool history_ok = k.dn_last_ran && !(shown_again && k.camera_moved);   // (the last run's histories are the frame before's, and the view is the one they are of)
         const struct Push {
             int32_t iter, step_width, par, cap, keep, reset, view, flags;
             float clamp_k, fade, sigma_l, sigma_z, sigma_n, virtual_rough, no_hit, dist_tol;
-        } base{0, 1, static_cast<int32_t>(now & 1), pd::cap_for(k.camera_moved, k.live.cap, k.dn), pd::keep_for(k.camera_moved, k.still_frames, k.dn), (why != pol::Reset::kNone || !consecutive_dn) ? 1 : 0,
+        } base{0, 1, static_cast<int32_t>(k.runs & 1), pd::cap_for(k.camera_moved, k.live.cap, k.dn), pd::keep_for(k.camera_moved, k.still_frames, k.dn), (why != pol::Reset::kNone || !history_ok) ? 1 : 0,
                static_cast<int32_t>(k.live.view), k.dn.virtual_motion ? 1 : 0, k.dn.clamp_k, static_cast<float>(k.dn.fade), k.dn.sigma_l, k.dn.sigma_z, k.dn.sigma_n, k.dn.virtual_rough, pol::kNoHit, k.live.motion_dist};
         static_assert(sizeof(Push) == 64, "rt_pd.comp's push constants");
         Writes w;
@@ -780,8 +796,11 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
             run(cmd, k.pd_compose, w, v.width, v.height, &done, sizeof done);
         }
         full_barrier(cmd, "barrier (rt path denoiser: the picture)");
-        k.dn_frame = now;
+        k.dn_last_ran = true;
+    } else {
+        k.dn_last_ran = false;
     }
+    k.runs++;
     {
         Writes w;
         w.storage_buffer(k.counters, static_cast<VkDeviceSize>(slot) * kCountersBytes, kCountersBytes);

@@ -62,7 +62,7 @@ layout(binding = 10, std140, row_major) uniform PtFrame {
     vec4 sky_col;         // (rgb: the sky's colour where there is no cube; w: the sky's gain)
     vec4 decode;          // (x: s, y: k of the cube's decode rgb * pow(a, k) * s; z: the level the sky is sampled at; w: the factor's knob, 0: the measured one)
     ivec4 size;           // (x, y: the scene's size; z: the mode, 0 probe, 1 sun; w: the view, rt_pt_policy.h View)
-    ivec4 frame;          // (x: frames since the accumulation was reset, 0: reset now; y: the accumulation's cap; z: bit 0 a cube, bit 1 show the picture; w: a seed)
+    ivec4 frame;          // (x: frames since the accumulation was reset, 0: reset now; y: the accumulation's cap; z: bit 0 a cube, bit 1 show the picture, bit 2 the denoiser's, bit 3 the run's parity (which stamp plane is this frame's); w: a seed)
     vec4 bias;            // (the lamp shadows' ray rules, vk_rt_show.h LampRules: x metres, y per metre from the camera, z per metre of the ray, w the most)
     vec4 stop;            // (x: metres short of the lamp, y: share of the ray short of it, z: the longest ray)
     vec4 lunit;           // (x: a light of ours in the picture's units, rt_di_policy.h kInjectScale; y: the sky ambient at a bounce hit's share; z: the diffuse bounce's gain; w: the lights' gain)
@@ -428,7 +428,7 @@ void main() {
         const float d = texelFetch(scene_depth, g, 0).r;
         const int view = pt.size.w;
         const bool picture = pt.size.z == 1 && (pt.frame.z & 2) != 0;
-        const int cur_plane = (pt.frame.w & 1) == 0 ? 1 : 5, prev_plane = 6 - cur_plane;   // (the surface stamps: this frame's plane and the frame before's)
+        const int cur_plane = (pt.frame.z & 8) == 0 ? 1 : 5, prev_plane = 6 - cur_plane;   // (the surface stamps: this frame's plane and the frame before's)
         if (d > 0.999) atomicAdd(s_cnt[kCntFar3], 1u);
         if (d > 0.9999) atomicAdd(s_cnt[kCntFar4], 1u);
         if (d >= 1.0) {

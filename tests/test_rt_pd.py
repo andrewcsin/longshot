@@ -43,8 +43,8 @@ def main():
     script = read(SH / "rt_pd_build.sh")
     docs = read(ROOT / "docs" / "ray-tracing.md")
 
-    # the block is the trace pass's, text for text, but for its binding
-    block = lambda text: text[text.index("uniform PtFrame {"):text.index("} pt;")]
+    # the block is the trace pass's, field for field, but for its binding and its comments
+    block = lambda text: re.sub(r"//[^\n]*", "", text[text.index("uniform PtFrame {"):text.index("} pt;")])   # (the comments differ)
     need(block(pd) == block(pt), "rt_pd.comp's block is rt_pt.comp's, field for field")
     need("layout(binding = 8, std140, row_major) uniform PtFrame" in pd and "layout(binding = 10, std140, row_major) uniform PtFrame" in pt, "the block's bindings")
     need("float prev_view_proj[16];" in host and "float prev_eye[4];" in host, "the host's block has the previous matrix")
@@ -57,7 +57,7 @@ def main():
         need(text in pd, "rt_pd.comp binding: " + text)
     need("{kSampler, kSampler, kSampler, kStorage, kStorage, kStorage, kStorage, kStorage, kUniform, kBuffer}" in host, "the host's pipelines have the shader's binding types in its order")
     # descriptor writes of the denoiser's push: 3 sampled + 5 stored + 1 uniform + 1 buffer = 10, under kMaxWrites (24) and its 2 buffers under kMaxBuffers (16)
-    run = host[host.index("// D1: the two signals of this frame, to a picture"):host.index("k.dn_frame = now;")]
+    run = host[host.index("// D1: the two signals of this frame, to a picture"):host.index("k.dn_last_ran = true;")]
     need(run.count("w.sampled(") == 3 and run.count("w.stored(") == 5 and run.count("w.uniform_buffer(") == 1 and run.count("w.storage_buffer(") == 1, "the denoiser's push is 10 descriptor writes, 2 of them buffers")
     need("static_assert(sizeof(Push) == 64" in host and "layout(push_constant) uniform Push {" in pd and "float sigma_n, virtual_rough, no_hit, dist_tol;" in pd and "int32_t iter, step_width, par, cap, keep, reset, view, flags;" in host, "the push constants are the shader's")
     need("push, \"denoiser's" not in host and host.count(", b, 64, \"denoiser's") == 3, "three pipelines, 64 bytes of push constants")

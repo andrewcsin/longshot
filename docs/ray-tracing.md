@@ -1300,6 +1300,11 @@ draw's light block and environment cube are read once a frame), the bit and two 
   filter's signals (RGBA16F, 4 layers): about 180 MB more at 1707 x 960 (and the six planes are 157 MB) (`rt path denoiser` cannot run, and the mode shows only while the camera stands, if they are not made). **Cost** (estimate, not measured): the
   temporal pass is 4 + 4 history taps and about 30 image reads a pixel, each filter step 25 taps of two signals, so the four to five passes are a few milliseconds together at 1707 x 960 on a PC GPU (the trace pass is 13 to
   30 ms); the passes' spans are in `RX_VK_PASS_TIMING=1`'s names above.
+- **The Ray tracing: show row and its key (F8) hide the mode.** With the row Off the pass stands aside as the other parts do (`rt_toggle.h hidden(mode(), opts.rt_shown)`): at the top of `at_fog`, before anything is
+  written, so the game's own lighting is the picture (the other parts hide as they already do), the lantern lights' pass does not stand aside (no picture of ours has the lights), and the top level, which the scene builds
+  whatever this does, is there for showing again at once. **The accumulation and the denoiser's histories are kept**: nothing is cleared or written while it is hidden; the stamps' parity and the history's follow the pass's own
+  runs (`k.runs`), not the game's frame number, so the last run is the previous one however many frames were hidden. Showing again with the camera where it was goes on from the same history; with the camera moved while hidden
+  the accumulation restarts as it does for a camera that moved, and the denoiser's histories are not read once.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

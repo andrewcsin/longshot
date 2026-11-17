@@ -84,7 +84,7 @@ namespace pd = mkwvk::rt_pd;
 
 constexpr uint64_t kFog = 0x1a7482c0ec9991eaull;   // (the fog's composite: the opaque scene is lit before its first draw)
 constexpr uint32_t kLightBlock = 0x4240, kSceneBlock = 0x3500;   // (the fragment stage's light block and the scene's block, by their sizes: docs/ray-tracing.md)
-constexpr uint32_t kCalibBytes = 64 + 2 * 4096 * 16;
+constexpr uint32_t kCalibBytes = 64 + 49152 * 4;   // (16 floats, 4096 slots' sums and means (four words each), and 16384 instances' counts of bright covered pixels with no record)
 constexpr uint32_t kCountersBytes = 768 * 4, kFrameBytes = 512, kFrameSlots = 8, kDummyBytes = 256;
 /// A frame's block in the ring: two for each frame, the full-size pass's (kind 0) and the scaled indirect pass's (kind 1)
 constexpr uint64_t frame_offset(uint64_t frame, uint32_t kind) { return (static_cast<uint64_t>(frame % kFrameSlots) * 2 + kind) * kFrameBytes; }
@@ -548,7 +548,7 @@ void read_ctl(State& k) {
     const int was_flat = k.live.flat_from;
     const float was_cut = k.live.light_cut, was_floor = k.live.light_floor;
     const bool was_late = k.live.late_keep;
-    const bool was_emission = k.live.emission, was_lights = k.live.lights, was_esample = k.live.emit_sample;
+    const bool was_emission = k.live.emission, was_lights = k.live.lights, was_esample = k.live.emit_sample, was_tint = k.live.emis_tint;
     const int was_ecands = k.live.emit_cands;
     const float was_ecut = k.live.emit_cut, was_egain2 = k.live.emit_gain;
     const float was_eclamp = k.live.emis_clamp, was_egain = k.live.emis_gain, was_epattern = k.live.emis_pattern;
@@ -556,7 +556,7 @@ void read_ctl(State& k) {
     for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) any |= pol::live_word(k.live, w) || pd::word(k.dn, w) || nrd::word(w);
     if (k.live.late_probe > 0) k.late_left = k.live.late_probe, k.live.late_probe = 0;   // (lateprobe=<frames>: the probe logs the next frames)
     if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat || k.live.light_cut != was_cut || k.live.light_floor != was_floor || k.live.late_keep != was_late || k.live.sun_alpha != was_sun_alpha || k.live.sun_cards != was_sun_cards || k.live.emission != was_emission || k.live.lights != was_lights || k.live.emis_clamp != was_eclamp ||
-        k.live.emis_gain != was_egain || k.live.emis_pattern != was_epattern || k.live.emit_sample != was_esample || k.live.emit_cands != was_ecands || k.live.emit_cut != was_ecut || k.live.emit_gain != was_egain2)
+        k.live.emis_gain != was_egain || k.live.emis_pattern != was_epattern || k.live.emit_sample != was_esample || k.live.emit_cands != was_ecands || k.live.emit_cut != was_ecut || k.live.emit_gain != was_egain2 || k.live.emis_tint != was_tint)
         k.live.reset = true;   // (the cost levers change the picture: the accumulation starts again)
     if (any)
         logf("vk: rt path: switches now: %s, view %d, sun gain %.3f, sky gain %.3f, factor %.4g (0: measured; the factor's quantile %.2f), sky level %.1f, cone %.3f degrees, cap %d, settle %d, log %d",
@@ -619,7 +619,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.emis_tint = k.live.emis_tint, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -658,6 +658,32 @@ void read_log(State& k, uint64_t now) {
         }
     }
     if (k.probe_at[slot][2] > 0.5f) glass::pick_resolve((c.w[pol::kCntProbeEye] & 2u) != 0u ? c.w[pol::kCntProbeEye + 1] : 0xffffffffu);   // (glasspick: the instance under its pixel)
+    if (k.live.bright_log && k.live.emission && k.calib_at) {   // (the bright covered pixels with no record, by instance: the top five programs the scene knows them by)
+        invalidate_mapped(k.calib_memory, kCalibBytes);
+        const uint32_t* bright = reinterpret_cast<const uint32_t*>(k.calib_at + 16) + 32768;
+        std::vector<std::pair<uint64_t, uint64_t>> by_program;   // (program, count)
+        uint64_t unknown = 0;
+        for (uint32_t i = 0; i < 16384; i++) {
+            if (!bright[i]) continue;
+            rt::SceneInstance si;
+            if (!rt::describe_scene_instance(i, &si)) {
+                unknown += bright[i];
+                continue;
+            }
+            auto at = std::find_if(by_program.begin(), by_program.end(), [&](const std::pair<uint64_t, uint64_t>& x) { return x.first == si.program; });
+            if (at == by_program.end()) by_program.emplace_back(si.program, bright[i]);
+            else at->second += bright[i];
+        }
+        std::sort(by_program.begin(), by_program.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        for (size_t i = 0; i < std::min<size_t>(by_program.size(), 5); i++) {
+            char b[64];
+            std::snprintf(b, sizeof b, "%s%016llx %llu", i ? ", " : "", static_cast<unsigned long long>(by_program[i].first), static_cast<unsigned long long>(by_program[i].second / 16));
+            s.bright_top += b;
+        }
+        if (unknown) s.bright_top += (s.bright_top.empty() ? "" : ", ") + std::string("instances the scene does not know ") + std::to_string(unknown / 16);
+        if (!s.bright_top.empty()) s.bright_top += " pixels a frame";
+    }
+    if ((c.w[pol::kCntProbeEye2] & 2u) != 0u) s.eye2_hit = true, s.eye2_slot = c.w[pol::kCntProbeEye2] >> 8, s.eye2_instance = c.w[pol::kCntProbeEye2 + 1], std::memcpy(&s.eye2_distance, &c.w[pol::kCntProbeEye2 + 2], sizeof s.eye2_distance);
     glass::cards_counts(&s.cards_left, &s.cards_placed, &s.cards_left_max, &s.cards_placed_max);
     s.refl_skip = k.live.refl_skip, s.refl_skipped = k.refl_skipped, s.refl_rows = rt::refl_rows_text();
     for (const std::string& line : pol::status_lines(s, c)) logf("%s", line.c_str());   // (the log cuts a line at about 1,030 characters: one logf for each of the status's lines)
@@ -1062,10 +1088,10 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         const bool picking = glass::pick_pending(&pick_fx, &pick_fy);   // (glasspick=x,y: its pixel is the probe's until the instance under it is known)
         if (picking) probe_fx = pick_fx, probe_fy = pick_fy;
         glass::set_ray_mask(k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards >= 2 ? 0x17 : 0x9f);   // (the scene counts what the choice leaves out)
-        glass::set_probing(probe_fx >= 0.0f);   // (the scene keeps what each instance is made from while the probe is on)
+        glass::set_probing(probe_fx >= 0.0f || (k.live.bright_log && k.live.emission));   // (the scene keeps what each instance is made from while the probe is on)
         k.probe_now[0] = probe_fx, k.probe_now[1] = probe_fy, k.probe_now[2] = picking ? 1.0f : 0.0f;
         fr.probe[0] = probe_fx >= 0.0f ? std::min(static_cast<int32_t>(probe_fx * static_cast<float>(v.width)), static_cast<int32_t>(v.width) - 1) : -1,
-        fr.probe[1] = probe_fy >= 0.0f ? std::min(static_cast<int32_t>(probe_fy * static_cast<float>(v.height)), static_cast<int32_t>(v.height) - 1) : -1, fr.probe[2] = k.live.emission && k.live.emis_measure ? 1 : 0, fr.probe[3] = k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards == 2 ? 0x17 : k.live.sun_cards == 3 ? 0x117 : 0x9f;   // (the mode's rays' instance mask: suncards; offscreen: bit 8 asks for the second ray)
+        fr.probe[1] = probe_fy >= 0.0f ? std::min(static_cast<int32_t>(probe_fy * static_cast<float>(v.height)), static_cast<int32_t>(v.height) - 1) : -1, fr.probe[2] = (k.live.emission && k.live.emis_measure ? 1 : 0) | (k.live.emis_tint ? 2 : 0), fr.probe[3] = k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards == 2 ? 0x17 : k.live.sun_cards == 3 ? 0x117 : 0x9f;   // (the mode's rays' instance mask: suncards; offscreen: bit 8 asks for the second ray)
         fr.scaled[0] = scale, fr.scaled[1] = sample_at[0], fr.scaled[2] = sample_at[1], fr.scaled[3] = split ? 2 : 0;
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;

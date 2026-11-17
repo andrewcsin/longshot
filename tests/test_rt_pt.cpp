@@ -232,7 +232,7 @@ int main() {
         }
         {
             pt::Live l;
-            CHECK("emitsample: on by default with its words", l.emit_sample && l.emit_cands == 4 && l.emit_cut == 0.0f && pt::live_word(l, "emitsample=0") && !l.emit_sample && pt::live_word(l, "emitcands=99") && l.emit_cands == 16 && pt::live_word(l, "emitcands=0") && l.emit_cands == 1 && pt::live_word(l, "emitcut=0.5") && l.emit_cut == 0.5f && l.emit_gain == 1.0f && pt::live_word(l, "emitgain=3") && l.emit_gain == 3.0f &&
+            CHECK("emitsample: on by default with its words", l.emit_sample && l.emit_cands == 12 && l.emit_cut == 0.0f && pt::live_word(l, "emitsample=0") && !l.emit_sample && pt::live_word(l, "emitcands=99") && l.emit_cands == 16 && pt::live_word(l, "emitcands=0") && l.emit_cands == 1 && pt::live_word(l, "emitcut=0.5") && l.emit_cut == 0.5f && l.emit_gain == 1.0f && pt::live_word(l, "emitgain=3") && l.emit_gain == 3.0f &&
                                                                                       pt::view_from("emitdirect") == pt::View::kEmitDirect);
             pt::Snapshot es;
             es.emission = true, es.emit_sample = true, es.emit_cands = 4;

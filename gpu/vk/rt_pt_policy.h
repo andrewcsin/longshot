@@ -119,7 +119,9 @@ struct Live {
     float emis_clamp = 200.0f; // (emisclamp=<luminance>: the most one hit or pixel adds: a firefly's cap, generous)
     bool refl_skip = true;     // (reflskip=0|1: a lit draw whose pixels the mode covers (it stores guides) does not trace its reflection while the mode is on and shown: the mode overwrites them)
     bool emit_sample = true;   // (emitsample=0|1: step 4: at the primary surface and at each bounce hit, one shadow ray to a point of an emissive light's real triangles, chosen by a reservoir of emitcands candidates of the cell's lights; with emission=1)
-    int emit_cands = 4;        // (emitcands=<1-16>)
+    int emit_cands = 12;       // (emitcands=<1-16>: the first run's 4 of a cell of 222 lights gave nothing to a third of the receivers)
+    bool emis_tint = false;    // (emistint=0|1: a tinted record (alpha 2: #727's sheen writer, the rupees' program and Link's gear) is shown, picked up and sampled as emission: off, it is a reflection term the mode's own specular stands for)
+    bool bright_log = true;    // (brightlog=0|1: the programs of the bright covered pixels with no emission record, by instance: the scene keeps what each instance is made from while on)
     float emit_gain = 1.0f;    // (emitgain=<x>: the sampled light's gain alone)
     float emit_cut = 0.0f;     // (emitcut=<x>: a light whose target (luminance x area x cosines over distance squared plus area) is under this is not a candidate)
     bool emis_measure = true;  // (emismeasure=0|1: the game's own colour at the pixels of a glowing slot is measured into a running mean per slot: what a path that lands on a slot of alpha 3 (a glowing class with no mean of its own) takes)
@@ -188,6 +190,8 @@ inline bool live_word(Live& l, const char* w) {
     } else if ((v = value("lateprobe"))) l.late_probe = std::min(std::max(std::atoi(v), 0), 1000);
     else if ((v = value("emission"))) l.emission = std::atoi(v) != 0;
     else if ((v = value("emismeasure"))) l.emis_measure = std::atoi(v) != 0;
+    else if ((v = value("emistint"))) l.emis_tint = std::atoi(v) != 0;
+    else if ((v = value("brightlog"))) l.bright_log = std::atoi(v) != 0;
     else if ((v = value("emitsample"))) l.emit_sample = std::atoi(v) != 0;
     else if ((v = value("emitcands"))) l.emit_cands = std::min(std::max(std::atoi(v), 1), 16);
     else if ((v = value("emitgain"))) l.emit_gain = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 1000.0f);
@@ -230,7 +234,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_SUNCARDS", "suncards"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMITSAMPLE", "emitsample"}, {"RX_VK_RT_PT_EMITCANDS", "emitcands"}, {"RX_VK_RT_PT_EMITCUT", "emitcut"}, {"RX_VK_RT_PT_EMITGAIN", "emitgain"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_SUNCARDS", "suncards"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMITSAMPLE", "emitsample"}, {"RX_VK_RT_PT_EMISTINT", "emistint"}, {"RX_VK_RT_PT_BRIGHTLOG", "brightlog"}, {"RX_VK_RT_PT_EMITCANDS", "emitcands"}, {"RX_VK_RT_PT_EMITCUT", "emitcut"}, {"RX_VK_RT_PT_EMITGAIN", "emitgain"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -466,13 +470,16 @@ enum : uint32_t {
     kCntEmitSampleFallback,                    // (... of it from a window with no measured mean (the folded colour of the list))
     kCntEmitSamplePrimary,                     // (... at primary surfaces)
     kCntEmitSampleBounce,                      // (... at bounce hits)
+    kCntKeptOnEmitter = 712,                   // (covered pixels with no record whose game colour was kept: on the own surface of a light of ours (a lantern's glass, a pane))
     kCntOffRays = 713,                         // (suncards=offscreen: second rays of the shadow-only classes traced (a ray that reached the sky pays one for each card it steps over))
     kCntOffCounted,                            // (... whose hit lay outside what the camera shows: the ray is blocked)
     kCntOffIgnored,                            // (... whose hit lay inside: the camera's own card is the first ray's, the cascade's copy is stepped over)
-    kCntEmitSampleEnd = kCntOffIgnored,
+    kCntShadowKind = 716,                      // (12 words: emissive shadow rays traced by the kind of light (bulb, pane, glass, window), 716..719; reached the point 720..723; candidates with no triangles 724, with no emission 725, with no target while they radiate (the receiver's side, the cut) 726; 727 unused)
+    kCntProbeEye2 = 728,                       // (the probe's eye ray with the shadow-only classes 0x88: 3 | slot << 8, the instance, the distance)
+    kCntEmitSampleEnd = kCntProbeEye2 + 2,
     kCntWords = kCntEmitSampleEnd + 1,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntOffRays == 713 && kCntEmitSampleEnd == 715 && kCntWords == 716 && kCntWords <= 768, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntWords == 731 && kCntWords <= 768, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -538,6 +545,11 @@ struct Snapshot {
     bool emis_measure = false;                      // (emismeasure on)
     bool refl_skip = false;                         // (reflskip on)
     bool emit_sample = false;                       // (emitsample on and emission on: the emissive triangles are sampled)
+    bool emis_tint = false;
+    std::string bright_top;                         // (the programs of the bright covered pixels with no record, host-made)
+    bool eye2_hit = false;                          // (the probe's second eye ray, the shadow-only classes, met an instance)
+    uint32_t eye2_instance = 0, eye2_slot = 0;
+    float eye2_distance = 0.0f;
     int emit_cands = 0;
     uint64_t refl_skipped = 0;                      // (lit draws since the start whose reflection was skipped)
     std::string refl_rows;                          // (the reflections' rows and limits: vk_rt.h refl_rows_text)
@@ -653,6 +665,14 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
             }
             at = static_cast<int>(std::strlen(buf));
         }
+        if (at > 0 && static_cast<size_t>(at) < sizeof buf) {   // (the same ray with the shadow-only classes: a coplanar copy that carries another slot is what shows a pane in triangles)
+            if (s.eye2_hit)
+                std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: probe pixel, the same ray with the shadow-only classes (0x88): instance %u at %.2f m, material slot %u (%s)", "\n", s.eye2_instance, static_cast<double>(s.eye2_distance), s.eye2_slot,
+                              s.eye_hit && s.eye2_slot != s.eye_slot ? "ANOTHER slot than the camera's instance: a coplanar copy with a slot of its own" : "the camera's slot");
+            else
+                std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: probe pixel, the same ray with the shadow-only classes (0x88): meets nothing", "\n");
+            at = static_cast<int>(std::strlen(buf));
+        }
         if (!s.eye_sources.empty() && at > 0 && static_cast<size_t>(at) < sizeof buf) {
             std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: probe pixel sees: instance %u was %s", s.eye_instance, s.eye_sources.c_str());
             at = static_cast<int>(std::strlen(buf));
@@ -673,11 +693,15 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
     if (s.emission && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         const uint32_t eyed = c.w[kCntEyeNone] + c.w[kCntEyeZero] + c.w[kCntEyeGlow] + c.w[kCntEyeWin];
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "\nvk: rt path: what the eye ray found at the covered pixels that were asked (%u): no instance %u, a slot with no emission record %u, a glow-family record %u, a window record (alpha 3) %u; %u pixels the game shows bright (over 0.15) had no record and show dark; "
+                      "\nvk: rt path: what the eye ray found at the covered pixels that were asked (%u): no instance %u, a slot with no emission record %u, a glow-family record %u, a window record (alpha 3) %u; %u pixels the game shows bright (over 0.15; that is everything the game lights brightly, the street by its lamps included) had no record, %u pixels (game colour over 0.04) on a light's own surface keep the game's colour; "
                       "path hits by kind: %u on a glow-family slot, %u on a window slot (%u of them with no measured mean: the slot was not on the screen lately); window slots: %u flagged alpha 3, %u measured this frame, %u hold a mean, their mean luminance %.4f",
-                      eyed, c.w[kCntEyeNone], c.w[kCntEyeZero], c.w[kCntEyeGlow], c.w[kCntEyeWin], c.w[kCntEyeBright], c.w[kCntHitGlow], c.w[kCntHitWin], c.w[kCntHitWinZero], c.w[kCntWinFlagged], c.w[kCntWinMeasured], c.w[kCntWinHeld],
+                      eyed, c.w[kCntEyeNone], c.w[kCntEyeZero], c.w[kCntEyeGlow], c.w[kCntEyeWin], c.w[kCntEyeBright], c.w[kCntKeptOnEmitter], c.w[kCntHitGlow], c.w[kCntHitWin], c.w[kCntHitWinZero], c.w[kCntWinFlagged], c.w[kCntWinMeasured], c.w[kCntWinHeld],
                       c.w[kCntWinHeld] ? static_cast<double>(c.w[kCntWinMean]) / 1024.0 / c.w[kCntWinHeld] : 0.0);
         at = static_cast<int>(std::strlen(buf));
+        if (!s.bright_top.empty() && static_cast<size_t>(at) < sizeof buf) {
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: the bright covered pixels with no emission record, by the program of their instance (the last sixteen frames' pixels, top five): %s", "\n", s.bright_top.c_str());
+            at = static_cast<int>(std::strlen(buf));
+        }
     }
     if (s.sun_cards == 3 && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: suncards=offscreen: %u second rays of the shadow-only classes traced, %u hit outside what the camera shows (blocked), %u inside (the camera's own card is the first ray's: stepped over)", c.w[kCntOffRays], c.w[kCntOffCounted], c.w[kCntOffIgnored]);
@@ -693,6 +717,11 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       asked > 0.0 ? 100.0 * c.w[kCntEmitSampleMany] / asked : 0.0, c.w[kCntEmitSampleRays], c.w[kCntEmitSampleLit], asked > 0.0 ? sum / 1024.0 / asked : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSampleGuess] / sum : 0.0,
                       sum > 0.0 ? 100.0 * c.w[kCntEmitSampleFallback] / sum : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSampleBounce] / sum : 0.0);
         at = static_cast<int>(std::strlen(buf));
+        if (static_cast<size_t>(at) < sizeof buf) {
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: emissive shadow rays by the kind of light, traced / reached the point: bulbs %u / %u, panes %u / %u, glass %u / %u, windows %u / %u; candidates drawn that had no triangles %u, no emission %u, a target of nothing while they radiate (the receiver's side, the cut) %u",
+                          "\n", c.w[kCntShadowKind], c.w[kCntShadowKind + 4], c.w[kCntShadowKind + 1], c.w[kCntShadowKind + 5], c.w[kCntShadowKind + 2], c.w[kCntShadowKind + 6], c.w[kCntShadowKind + 3], c.w[kCntShadowKind + 7], c.w[kCntShadowKind + 8], c.w[kCntShadowKind + 9], c.w[kCntShadowKind + 10]);
+            at = static_cast<int>(std::strlen(buf));
+        }
     }
     if (s.emission && s.emis_measure && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),

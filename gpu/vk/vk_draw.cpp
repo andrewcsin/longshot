@@ -1330,7 +1330,7 @@ VkResult guarded_compute(VkPipelineCache cache, const VkComputePipelineCreateInf
 }
 #endif
 VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part = -1,
-                          bool* cold = nullptr, VkShaderModule vertex_module = VK_NULL_HANDLE);
+                          bool* cold = nullptr);
 bool gpl_libs_cached() {
     static const bool on = !env_on("RX_VK_GPL_NO_CACHE");
     return on;
@@ -2475,8 +2475,11 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
 /// part: -1 the whole pipeline, or the graphics pipeline library it stands for: 0 vertex input, 1 pre-rasterization, 2 fragment
 /// shader, 3 fragment output
 /// cold: made only if the driver has it compiled already; set, and nothing made, when it would have had to compile
-/// vertex_module (ours, not #727's; vk_rt.h scene_xfb_module): the module rt_xfb_pipeline's pipeline takes in its vertex stage's place, passed to this one build alone: no state of the process carries it
-VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part, bool* cold, VkShaderModule vertex_module) {
+/// (vk_rt.h scene_xfb_module) Set while rt_xfb_pipeline builds: the vertex module the pipeline takes in its vertex stage's place. THREAD-LOCAL, and read once, in build_graphics' stage loop, which runs on the calling thread before
+/// anything in that function can start another (it makes no thread and hands no work to one before the loop): a build on another thread sees none of it, whatever a worker builds beside it (see rt_xfb_pipeline: set and cleared by a guard, so no exit leaves it set)
+thread_local VkShaderModule rt_xfb_vertex = VK_NULL_HANDLE;
+
+VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part, bool* cold) {
     if (at.n < 0 || at.n > 8 || program_modules_dropped(p)) return VK_NULL_HANDLE;   // (longshot: at most 8 colour targets)
     const Shader::Info& vs = *vertex_info(p);
     const auto t0 = std::chrono::steady_clock::now();
@@ -2491,7 +2494,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         si.stage = st.vk_stage;
         si.module = st.module;
         if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && rt::water_marked(s)) if (const VkShaderModule water = rt::water_variant(p)) si.module = water;   // (ours, not #727's: the water variant: the game's own light terms made zero)
-        if (vertex_module && st.vk_stage == VK_SHADER_STAGE_VERTEX_BIT) si.module = vertex_module;   // (rt_xfb_pipeline)
+        if (rt_xfb_vertex && st.vk_stage == VK_SHADER_STAGE_VERTEX_BIT) si.module = rt_xfb_vertex;   // (rt_xfb_pipeline)   // (rt_xfb_pipeline)
         si.pName = "main";
         pin_subgroup(si);
         stages.push_back(si);
@@ -7199,7 +7202,7 @@ static void rt_capture_draw(VkCommandBuffer cmd, NvnState& s, Program& p, const 
 }
 
 /// A draw captured by transform feedback for the ray tracing scene (vk_rt.h scene_xfb_wanted): the draw's own pipeline with
-/// the vertex module the scene part made of its vertex stage (build_graphics takes it as its vertex_module), a state each
+/// the vertex module the scene part made of its vertex stage (build_graphics takes rt_xfb_vertex in its place), a state each
 static VkPipeline rt_xfb_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, VkShaderModule m) {
     static std::mutex mu;
     static std::unordered_map<uint64_t, VkPipeline> made;   // (null: it could not be made, not tried again)
@@ -7208,7 +7211,15 @@ static VkPipeline rt_xfb_pipeline(const Program& p, const NvnState& s, const Tar
         std::lock_guard lk(mu);
         if (const auto it = made.find(key); it != made.end()) return it->second;
     }
-    const VkPipeline pl = build_graphics(p, s, at, topo, -1, nullptr, m);   // (outside the lock: the preparation's workers build these at once, and a lock held across a driver's build serialized them, or stopped them with it; the module goes to this build alone)
+    struct Set {   // (the override for this thread's one build, whatever leaves it)
+        explicit Set(VkShaderModule v) { rt_xfb_vertex = v; }
+        ~Set() { rt_xfb_vertex = VK_NULL_HANDLE; }
+    };
+    VkPipeline pl;
+    {
+        const Set only(m);
+        pl = build_graphics(p, s, at, topo);   // (outside the lock: the preparation's workers build these at once, and a lock held across a driver's build serialized them, or stopped them with it)
+    }
     std::lock_guard lk(mu);
     const auto [it, fresh] = made.emplace(key, pl);
     if (!fresh && pl) vkDestroyPipeline(dev.device, pl, nullptr);   // (another thread made it first)

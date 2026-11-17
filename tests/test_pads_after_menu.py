@@ -53,6 +53,19 @@ static XInputGetStateFn xinput_get;   /* (no XInput: SDL has the pads) */
 #define LOAD_LIBRARY_SEARCH_SYSTEM32 0x800
 static HMODULE LoadLibraryA(const char *name) { (void)name; return NULL; }
 static HMODULE LoadLibraryExA(const char *name, void *file, unsigned flags) { (void)name; (void)file; (void)flags; return NULL; }
+/* (the controller notices, host/pad_battery.c: XInput's pads are reported only when SDL is not there, and here it is;
+   tests/test_pad_battery.py runs that) */
+typedef uint8_t BYTE;
+#include "pad_battery.h"
+typedef DWORD(WINAPI *XInputGetBatteryFn)(DWORD, BYTE, BYTE *);
+static XInputGetBatteryFn xinput_battery;
+int hos_sdl_pads_state(void) { return 1; }
+int hos_pad_notice_on(void) { return 1; }
+void hos_pad_opened(int reader, int slot, const char *name, int family, int at_start, int quiet) {
+    (void)reader, (void)slot, (void)name, (void)family, (void)at_start, (void)quiet;
+}
+void hos_pad_power(int reader, int slot, PadBattery reading) { (void)reader, (void)slot, (void)reading; }
+void hos_pad_closed(int reader, int slot) { (void)reader, (void)slot; }
 static void *GetProcAddress(HMODULE m, const char *name) { (void)m; (void)name; return NULL; }
 static LONG InterlockedExchange(volatile LONG *p, LONG v) { LONG o = *p; *p = v; return o; }
 typedef int SRWLOCK;
@@ -184,7 +197,7 @@ def main():
         src.write_text(code, encoding="utf-8")
         exe = Path(tmp) / "t.exe"
         subprocess.run([a.cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                        "-o", str(exe), str(src)], check=True)
+                        "-I", str(ROOT / "host"), "-o", str(exe), str(src)], check=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True)
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)

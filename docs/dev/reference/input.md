@@ -210,10 +210,32 @@ file with a NaN or an infinity in it. A recording other than a route holds the g
 **With nothing recorded or played** every hook returns after one load of the run's mode: nothing is locked, read from
 the game or copied for a recording.
 
+## Controller notices
+
+The game never asks for a controller's battery: on the console the system shows it. [`host/pad_battery.c`](../../../host/pad_battery.c)
+stands in (the rules alone, pure, in [`host/pad_battery.h`](../../../host/pad_battery.h)).
+
+- **The readers only report.** `host/pad_sdl.c`'s once-a-second scan reports each pad it opens (the first two scans' were
+  there at the start), each open pad's battery and each pad gone; `nn_hid.c` does the same for XInput's pads (`xinput_poll`, on
+  XInput's own thread), every 5 s, and only when SDL's controller support is not there.
+- **`pad_battery.c` decides the rest**: the cut-offs by the pad's family (SDL3 gives Sony's pads tenths, Xbox pads
+  10/40/70/100 and Switch pads 0/25/50/75/100; SDL2 and XInput four steps), and a queue of notices the renderer draws
+  (`MkwVkHost.pad_notice`, `draw_pad_notice` in `gpu/vk/vk_menu.cpp`). A notice's time counts only while it is drawn with
+  the window in front.
+- **The pause menu names the controller** with its battery (`MkwVkHost.pad_status`, `draw_pad_status`) under the
+  controller picture of its System page: while `game/oot_menu.c` finds that page in front (`hos_oot_menu_system_page`: one
+  of its panes took the focus last and its screen updates; `HOS_MENU_TRACE=1` logs each change), at the place
+  `game/hos_wide_ui.c` reads from the pane that shows the page's panel (`hos_wide_ui_controller`); the host asks for both
+  through `game/game.h`'s `game_controller_page`.
+- **The log** has a `hid: "<name>": on its battery, its battery at 15%, low` line for a pad's first reading and each
+  change of power source or stage, and `no battery reading from it so far` once for a pad whose driver reports none.
+
 ## Switches
 
 | Switch | Effect |
 |---|---|
+| `HOS_PAD_NOTICE=0` | No controller notices: no battery is read, nothing is shown or logged, the pause menu names no pad |
+| `HOS_PAD_BATTERY_TEST=<percent>[,xbox\|switch\|sony][,plugged]` | Every pad reads as on its battery at that level (or plugged in), as that family's when one is named: the notices without running a battery down or having the controller |
 | `HOS_NO_SDL=1` | No SDL controllers, XInput only |
 | `HOS_XINPUT=1` | Poll XInput as well as SDL |
 | `HOS_SWITCH2=0` | Leave a Switch 2 Pro Controller to a bridge program |
@@ -236,5 +258,6 @@ Scripted input for test runs (`HOS_INPUT_SCRIPT`, `HOS_INPUT_LIVE`) is in [devel
 | `tests/test_plus_binding.py` | Plus's default keys and a pad's A: Enter (Steam Input's Desktop layout key for A) does not open the pause, the pad still maps by position |
 | `tests/test_input_movie.py` | Input recordings: the format, the recorder, playback, the frame alignment, loads, actions and rows, drift correction and divergence, starting and stopping at run time, routes |
 | `tests/test_routes.py` | Routes hold only what a route may (`assets/routes/`) |
+| `tests/test_pad_battery.py`, `tests/test_pad_panel.py` | The battery rules by family, the notices' queue and timing, both readers, and where and when the pause menu's line is drawn |
 
 None of these needs a controller; check a physical device in the game.

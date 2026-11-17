@@ -19,13 +19,18 @@ def main():
 #include <assert.h>
 #include <stdio.h>
 typedef struct { int unused; } Ctx;
-static int clears;
+static int clears, page_focuses;
 void hos_input_clear_toggles(void) { clears++; }
 static void sprint_menu_tick(uint64_t screen) { (void)screen; }   /* (oot_menu.c's, above its #if: it reads guest memory) */
+/* (the System page's two calls, defined above the systems' parts of oot_menu.c: tests/test_pad_panel.py) */
+static void system_page_focus(uint64_t screen, uint64_t pane) { (void)screen, (void)pane; page_focuses++; }
+static void system_page_tick(uint64_t screen) { (void)screen; }
 // LINUX_MENU
 int main(void) {
     hos_oot_menu_focus(0, 0, 0, 0);
     assert(clears == 1); /* the real Linux pause focus hook drops the latch */
+    assert(page_focuses == 1); /* and still tells the System page's tracker of the pane */
+    hos_oot_menu_tick(0, 0);
     HoldToggle s = {0};
     const uint64_t r = 1 << 7, zl = 1 << 8;
     assert(hold_toggle_apply(&s, r, r, 0) == r);

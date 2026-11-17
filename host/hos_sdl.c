@@ -44,6 +44,7 @@ static struct {
     /* (optional, host/pad_sdl.c's vibration: an Xbox pad's trigger motors; a pad's HID device, written beside SDL for a
        DualSense's Bluetooth haptics. Without them those pads keep their two motors) */
     void *PadTriggers, *HidOpenPath, *HidWrite, *HidClose, *HidReadTimeout;
+    void *PadPower;   /* (optional: the battery, host/pad_battery.h) */
     void *GetGamepads, *GetGamepadID, *Free;   /* (SDL3) */
     void *NumJoysticks, *IsGameController, *DeviceInstanceID, *GetJoystick, *JoystickInstanceID;   /* (SDL2; GetJoystick also SDL3's diagnostics) */
 } f;
@@ -108,6 +109,8 @@ static int get_all(HMODULE m, int three) {
     *(FARPROC *)&f.SetHintPriority = GetProcAddress(m, "SDL_SetHintWithPriority");
     *(FARPROC *)&f.JoystickGUID = GetProcAddress(m, three ? "SDL_GetJoystickGUID" : "SDL_JoystickGetGUID");
     *(FARPROC *)&f.PadMapping = GetProcAddress(m, three ? "SDL_GetGamepadMapping" : "SDL_GameControllerMapping");
+    /* (the battery: SDL3 3.2 on, by the gamepad, with a percentage; SDL2 2.0.4 on, by its joystick, in four steps) */
+    *(FARPROC *)&f.PadPower = GetProcAddress(m, three ? "SDL_GetGamepadPowerInfo" : "SDL_JoystickCurrentPowerLevel");
     /* (longshot: the Insert menu's text fields; without them a field takes nothing from the keyboard here) */
     *(FARPROC *)&f.StartTextInput = GetProcAddress(m, "SDL_StartTextInput");
     *(FARPROC *)&f.StopTextInput = GetProcAddress(m, "SDL_StopTextInput");
@@ -1177,6 +1180,23 @@ int hos_sdl_pad_sensor(void *pad, int type, float *data, int n) {
     if (!f.PadSensorData) return 0;
     return version == 3 ? CALL(_Bool (*)(void *, int, float *, int), PadSensorData)(pad, type, data, n)
                         : CALL(int (*)(void *, int, float *, int), PadSensorData)(pad, type, data, n) == 0;
+}
+/* (the controller notices, host/pad_battery.h) a pad's battery as the loaded SDL says it: 3 with SDL3's own call (*state
+   its SDL_PowerState, *percent its percentage or -1), 2 with SDL2's (*state its SDL_JoystickPowerLevel, *percent -1);
+   0 when the SDL has no such call, nothing written */
+int hos_sdl_pad_power(void *pad, int *state, int *percent) {
+    if (!f.PadPower) return 0;
+    if (version == 3) {
+        int p = -1;
+        *state = CALL(int (*)(void *, int *), PadPower)(pad, &p);
+        *percent = p;
+        return 3;
+    }
+    void *joystick = CALL(void *(*)(void *), GetJoystick)(pad);
+    if (!joystick) return 0;
+    *state = CALL(int (*)(void *), PadPower)(joystick);
+    *percent = -1;
+    return 2;
 }
 /* (Steam's stand-in pads, host/steam_pads.h) whether the SDL tells them apart; a pad's USB vendor and product (0
    unknown); its Steam Input handle, not 0 for a Steam stand-in pad */

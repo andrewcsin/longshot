@@ -405,6 +405,15 @@ weak rumble or none gets the plain motor rumble with `HOS_HD_RUMBLE=0` in `longs
 RenHDrum, which the build puts beside the game. Without it, the pad gets its motors. With **DualSense HD
 Haptics** on (the default) its speaker taps and its triggers kick back too; turn it off for the voice coils alone.
 
+**Controller notices:** the game says on screen when a controller's battery is low and again when it is very low, when a
+controller disconnects (and whether its battery was low) and when one connects while you play; each shows for a few
+seconds at the top of the screen. The pause menu's System page names the controller under the controller picture, with
+its battery percentage where the controller reports a real one (a DualSense or DualShock 4) and a small bolt while it is
+plugged in. An Xbox controller and a Switch Pro Controller or Joy-Con report a few levels: they are warned at the last
+level before empty and at empty, with no number. A controller whose driver reports no battery (Steam Input's stand-in
+controllers, the Steam Deck's own controls, the plain Linux joystick driver) gets the connected and disconnected
+notices only. `HOS_PAD_NOTICE=0` in `longshot_env.txt` turns all of it off.
+
 **The supported console's Pro Controller over USB (Windows):** the game reads it itself, with its motion sensor and
 rumble. Choose its own Layout preset for its buttons and icons; its Home button opens this menu (**Controller menu
 button**). Close Steam and any bridge program first: only one program can have the controller. Not over Bluetooth.

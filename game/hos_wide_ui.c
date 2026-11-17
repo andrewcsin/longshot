@@ -1308,9 +1308,73 @@ static void restore_width(Ctx *c, Node *n, uint64_t pane) {
     n->size_set = 0.0f;
 }
 
+/* ---- (longshot) the pause menu's System page: where its controller picture is. The page's panel (the layout
+   PaSystemController_00, a part of PaSystemMenu_00) draws its title ("Basic Controls") and the picture into a capture
+   (C_Base_00: the panes under it are placed once, in the capture's own space, 0 0 its middle) and shows that as the pane
+   P_Base_00, which is the one that moves on the screen as the page slides in. From P_Base_00's middle the title's is 518
+   up, the picture's foot about 440 down, the lowest leader line (the right stick's) 420 down and the panel's lower edge
+   664 down. host/pad_battery.c names the controller and its battery under the picture, between that line and the edge
+   (MkwVkHost.pad_status): under the title it was crowded. P_Base_00 is noted as its transform is made
+   (hos_wide_ui_placed, on every shape of screen), and read where it is at the moment it is asked for ---- */
+static const float CONTROLLER_LINE_DOWN = 550.0f;   /* (canvas units from P_Base_00's middle down to the line's middle) */
+static uint64_t controller_pane, controller_layout, controller_res;   /* (the game's threads write, whoever draws reads) */
+
+static void controller_note(Ctx *c, uint64_t pane) {
+    static _Thread_local uint64_t last_layout, last_res;   /* (a layout's panes are made one after another: its verdict kept) */
+    static _Thread_local int last_ours;
+    const uint64_t layout = recomp_load64(c, pane + PANE_LAYOUT);
+    const uint64_t res = layout ? recomp_load64(c, layout + LAYOUT_RES) : 0;
+    if (!res) return;
+    if (layout != last_layout || res != last_res)
+        last_layout = layout, last_res = res, last_ours = guest_is(recomp_load64(c, res + RES_NAME), "PaSystemController_00");
+    if (!last_ours || pane == __atomic_load_n(&controller_pane, __ATOMIC_RELAXED)) return;
+    const uint64_t names = recomp_load64(c, res + RES_PANE_NAMES), base = recomp_load64(c, layout + LAYOUT_PANES);
+    if (!names || pane < base || !guest_is(recomp_load64(c, names + (pane - base) / PANE_SIZE * 8), "P_Base_00")) return;
+    __atomic_store_n(&controller_pane, 0, __ATOMIC_RELEASE);   /* (none while the three change: a reader checks them together) */
+    __atomic_store_n(&controller_layout, layout, __ATOMIC_RELEASE);
+    __atomic_store_n(&controller_res, res, __ATOMIC_RELEASE);
+    __atomic_store_n(&controller_pane, pane, __ATOMIC_RELEASE);
+}
+
+static float guest_f(uint64_t a) {
+    const uint32_t u = (uint32_t)recomp_load32(NULL, a);
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+}
+
+/* Where the line under the System page's controller picture goes now: x and y, its middle in the picture (0 to 1 across
+   and down), and unit, one of the canvas's units there as a share of the picture's height (the page's own size, a
+   narrower screen's fit and a wider one's middle 16:9 in it). 0 when the pane was never made, or is no longer that pane
+   (the menu's layouts made again: the new one is noted as it is placed). Whether the page shows is not known here:
+   host/oot_menu.c hos_oot_menu_system_page */
+int hos_wide_ui_controller(float *x, float *y, float *unit) {
+    const uint64_t pane = __atomic_load_n(&controller_pane, __ATOMIC_ACQUIRE);
+    const uint64_t layout = __atomic_load_n(&controller_layout, __ATOMIC_ACQUIRE), res = __atomic_load_n(&controller_res, __ATOMIC_ACQUIRE);
+    if (!pane || !layout || !res || pane != __atomic_load_n(&controller_pane, __ATOMIC_ACQUIRE)) return 0;
+    if (recomp_load64(NULL, pane + PANE_LAYOUT) != layout || recomp_load64(NULL, layout + LAYOUT_RES) != res
+        || !guest_is(recomp_load64(NULL, res + RES_NAME), "PaSystemController_00"))
+        return 0;
+    const float px = guest_f(pane + PANE_X), py = guest_f(pane + PANE_Y), sy = fabsf(guest_f(pane + PANE_YY));
+    if (!(px == px && py == py && sy > 0.05f && sy < 20.0f)) return 0;   /* (not a number, or a pane closed to nothing) */
+    /* (as nx2/oot_wide.py's projection draws the page's screen: the middle 16:9, or the menus' fit. That screen is not one of
+       its kept list, so the Ultrawide menus row's keep mask does not change it: at Full width the page is drawn as at
+       Centred, seen on a 3440x1440 picture) */
+    extern volatile float hos_wide_squeeze;
+    float qx = 1.0f, qy = 1.0f;
+    const float ux = hos_ui_qx, uy = hos_ui_qy, squeeze = hos_wide_squeeze;
+    if (ux > 0.0f) qx = ux, qy = uy > 0.0f ? uy : 1.0f;
+    else if (squeeze > 0.0f) qx = squeeze;
+    *x = 0.5f + 0.5f * px / CANVAS_HALF * qx;
+    *y = 0.5f - 0.5f * (py - CONTROLLER_LINE_DOWN * sy) / CANVAS_HALF_Y * qy;
+    *unit = sy * qy / (2.0f * CANVAS_HALF_Y);
+    return *x > 0.0f && *x < 1.0f && *y > 0.0f && *y < 1.0f;
+}
+
 void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
     const uint64_t parent = ui_parent;
     ui_parent = 0;
+    controller_note(c, pane);
     ui_lock();
     Node *previous = node_find(pane);
     if (previous && (!ui_menus || !previous->in_menu || previous->wide <= 1.0f)) restore_width(c, previous, pane);

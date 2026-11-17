@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 48   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows) */
+#define MKWVK_API_VERSION 49   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: pad_notice, pad_status) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -183,6 +183,27 @@ typedef struct MkwVkSetting {
    asked (the clipboard's first line comes as typed) */
 enum { HOS_TEXT_KEY = 0x40000000 };
 enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
+
+/* (longshot, version 42) what the player is told about a controller, over the game, as the console's system would
+   (MkwVkHost.pad_notice, host/pad_battery.c): its battery low or very low (where those lie depends on the pad:
+   host/pad_battery.h), the controller gone, GONE_LOW when its battery was low as it went, or BACK: a controller
+   connected while the game ran. percent: the battery's when the pad gives a measured one, else -1. age_ms and left_ms:
+   how long it has been drawn and still is to be, for the fade. name: the controller's, as its reader names it.
+   MkwVkPadStatus (MkwVkHost.pad_status): the pad named under the controller picture of the game's own pause menu (its
+   System page, "Basic Controls"), its battery's percentage the same way, and whether it is plugged in; x and y, the
+   middle of that line in the picture (0 to 1 across and down); unit, one unit of the game's 2D canvas there as a share of
+   the picture's height (the line is drawn at the game's sizes); age_ms, how long the page has been in front, for the
+   fade */
+enum { HOS_PAD_NOTICE_LOW = 1, HOS_PAD_NOTICE_CRITICAL, HOS_PAD_NOTICE_GONE, HOS_PAD_NOTICE_GONE_LOW, HOS_PAD_NOTICE_BACK };
+typedef struct MkwVkPadNotice {
+    int kind, percent, age_ms, left_ms;
+    char name[96];
+} MkwVkPadNotice;
+typedef struct MkwVkPadStatus {
+    int percent, charging, age_ms;
+    float x, y, unit;
+    char name[96];
+} MkwVkPadStatus;
 
 /* what the executable gives the back end */
 typedef struct MkwVkHost {
@@ -392,6 +413,15 @@ typedef struct MkwVkHost {
     /* (version 48, longshot) the game's rows of the Insert menu (game/game.h game_menu_rows, game/menu/): plain data, *count
        of them, which the menu adds to its own at the start (gpu/vk/menu/game_rows.cpp) */
     const struct GameMenuRow *(*game_menu_rows)(int *count);
+    /* (version 49, longshot) the controller notice to draw now (host/pad_battery.c: a low battery, a controller gone or
+       connected) into out: 1 while there is one, 0 with none (out untouched). Asked by each frame that draws the overlays, on
+       the thread that draws them: the host counts a notice's time on screen by the time between these askings. A frame
+       with none costs one read */
+    int (*pad_notice)(MkwVkPadNotice *out);
+    /* (version 49, longshot) the controller to name over the game's own pause menu, on its System page's controller
+       picture, with its battery (host/pad_battery.c), into out: 1 while that page is in front and a controller is open, 0
+       otherwise (out untouched). Asked by each frame that draws the overlays; a frame without the page costs two reads */
+    int (*pad_status)(MkwVkPadStatus *out);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

@@ -382,9 +382,13 @@ def wiring_checks():
     if "static int host_ab_value(const char *name, int normal) { return hos_ab_value(name, normal); }" not in backend:
         fail("host/rx_backend.c: host_ab_value is not hos_ab_value")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
+    # (ab_value right after the Mods tab's last function, cheat_set: nothing declared between them; later versions append
+    # after ab_value)
+    cheat, value, end = api.find("(*cheat_set)("), api.find("int (*ab_value)(const char *name, int normal);"), api.find("} MkwVkHost;")
     if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 36 or \
             not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 35: .*?\*/\n"
                           r"    int \(\*mod_info\)\(", api, re.S) or \
+            not 0 <= cheat < value < end or "(*" in api[api.index(";", cheat):value] or \
             ("int (*ab_value)(const char *name, int normal);\n"
              "    /* Version 41: request a live output preview. */\n"
              "    int (*output_preview_request)(uint32_t width, uint32_t height);\n") not in api or \
@@ -394,7 +398,7 @@ def wiring_checks():
                           r"    int \(\*input_recording\)\(int i, char \*out, size_t cap\);\n"
                           r"    /\* Version 43: restore one control's default bindings", api, re.S):
         fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 right before the Mods tab's functions, and "
-             "ab_value (version 36) before the output preview callback")
+             "ab_value (version 36) right after them, before the output preview callback")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     if "host->ab_frame ? host->ab_frame(l_at, at) : -1" not in replay:
         fail("gpu/vk/vk_replay.cpp: the frame trace does not ask the host for ab_side")

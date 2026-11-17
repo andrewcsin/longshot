@@ -27,6 +27,75 @@ static void sprint_menu_tick(uint64_t screen) {
         vt == 0x84c07798ULL || vt == 0x84c04a18ULL)
         __atomic_store_n(&sprint_menu_seen, 1, __ATOMIC_RELAXED);
 }
+#include <string.h>
+
+/* ---- (longshot) the pause menu's System page in front, on every system: host/pad_battery.c names the controller and
+   its battery under the page's controller picture while it is (MkwVkHost.pad_status; where: host/hos_wide_ui.c
+   hos_wide_ui_controller). From the two calls above: the page of the pane that last took the focus (the pane's page
+   object and its layout's name, as focus_locked below reads them) and that screen's updates. A pane of another page
+   or of another screen (the options, a dialog) ends it; so does the screen not updating for SYSTEM_GONE_NS: the menu
+   closed, and a System page pane has to take the focus again before it counts. HOS_MENU_TRACE=1 logs each change ---- */
+#define SYSTEM_GONE_NS 200000000LL
+static uint64_t system_screen;                  /* (the game's threads write, whoever draws reads: atomic) */
+static int64_t system_seen_ns, system_from_ns;
+static int system_trace = -1;
+
+static int system_read(uint64_t a, void *dst, size_t n) {   /* (a pointer one of the game's objects holds, or 0) */
+    if (a < 0x100000 || a >= HOS_GUEST_SPACE || n > HOS_GUEST_SPACE - a) return 0;
+    memcpy(dst, GP(a), n);
+    return 1;
+}
+static uint64_t system_read64(uint64_t a) {
+    uint64_t v = 0;
+    return system_read(a, &v, 8) ? v : 0;
+}
+static void system_set(uint64_t screen, const char *why) {
+    if (__atomic_load_n(&system_screen, __ATOMIC_ACQUIRE) == screen) return;
+    if (screen) {   /* (its times first: an update of that screen on another thread finds them new) */
+        const int64_t now = hos_now_ns();
+        __atomic_store_n(&system_seen_ns, now, __ATOMIC_RELEASE), __atomic_store_n(&system_from_ns, now, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&system_screen, screen, __ATOMIC_RELEASE);
+    if (system_trace < 0) system_trace = env_on("HOS_MENU_TRACE");
+    if (system_trace) hos_log("menu: the System page %s (%s; screen %#llx)", screen ? "in front" : "no longer in front", why,
+                              (unsigned long long)screen);
+}
+static void system_page_focus(uint64_t screen, uint64_t pane) {
+    uint8_t flags = 0;
+    char page[24] = "";
+    system_read(pane + 65, &flags, 1);
+    const uint64_t obj = system_read64((flags & 0x20) ? system_read64(pane + 32) + 48 : pane + 32);
+    system_read(system_read64(system_read64(system_read64(obj + 128) + 248) + 24), page, sizeof page - 1);
+    const uint64_t was = __atomic_load_n(&system_screen, __ATOMIC_ACQUIRE);
+    if (!strcmp(page, "PaSystemMenu_00")) system_set(screen, "one of its panes has the focus");
+    else if (was && screen != was) system_set(0, "another screen's pane has the focus");
+    else if (was && (!strcmp(page, "PaCollectMenu_00") || !strcmp(page, "PaEquipmentMenu_00") || !strcmp(page, "PaItemMenu_00")))
+        system_set(0, "another page's pane has the focus");
+}
+static void system_page_tick(uint64_t screen) {
+    if (screen != __atomic_load_n(&system_screen, __ATOMIC_ACQUIRE)) return;
+    const int64_t now = hos_now_ns();
+    if (now - __atomic_exchange_n(&system_seen_ns, now, __ATOMIC_ACQ_REL) > SYSTEM_GONE_NS) system_set(0, "its screen had stopped");
+}
+/* How long the System page has been in front, in ms; -1 when it is not */
+int hos_oot_menu_system_page(void) {
+    if (!__atomic_load_n(&system_screen, __ATOMIC_ACQUIRE)) return -1;
+    const int64_t now = hos_now_ns();
+    if (now - __atomic_load_n(&system_seen_ns, __ATOMIC_ACQUIRE) > SYSTEM_GONE_NS) return -1;
+    const int64_t ms = (now - __atomic_load_n(&system_from_ns, __ATOMIC_ACQUIRE)) / 1000000;
+    return ms < 0 ? 0 : ms > 1000000 ? 1000000 : (int)ms;
+}
+
+/* (game.h) The controller's page for the controller notices (host/pad_battery.c): how long the pause menu's System page
+   has been in front, in ms, and where the line under its controller picture goes (game/hos_wide_ui.c); -1 when the page
+   is not in front, or its panel was not found */
+int game_controller_page(float *x, float *y, float *unit) {
+    const int ms = hos_oot_menu_system_page();
+    if (ms < 0) return -1;
+    int hos_wide_ui_controller(float *x, float *y, float *unit);   /* (game/hos_wide_ui.c) */
+    return hos_wide_ui_controller(x, y, unit) ? ms : -1;
+}
+
 #if defined(_WIN32)
 #include <windows.h>
 #include <ctype.h>
@@ -165,6 +234,7 @@ static struct { uint64_t screen, pane, lr; int set; } pending;
 static void focus_locked(uint64_t screen, uint64_t pane, uint64_t lr);
 void hos_oot_menu_focus(Ctx *c, uint64_t screen, uint64_t pane, uint64_t lr) {
     (void)c;
+    system_page_focus(screen, pane);
     if (trace < 0) trace = env_on("HOS_MENU_TRACE");
     if (mouse_owner == GetCurrentThreadId()) {   /* (inside mouse_tick's setter, on its thread: the lock is this thread's) */
         focus_locked(screen, pane, lr);
@@ -784,6 +854,7 @@ static Seen *screen_seen(uint64_t screen, int64_t now) {
 void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
     if (!screen) return;
     sprint_menu_tick(screen);
+    system_page_tick(screen);
     if (trace < 0) trace = env_on("HOS_MENU_TRACE");
     const int64_t now = hos_now_ns();
     AcquireSRWLockExclusive(&seen_lock);
@@ -857,8 +928,13 @@ void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
 void hos_input_clear_toggles(void);
 /* Every menu screen's pane-focus hook runs on Linux too, without mouse menu navigation. */
 void hos_oot_menu_focus(Ctx *c, uint64_t screen, uint64_t pane, uint64_t lr) {
-    (void)c, (void)screen, (void)pane, (void)lr;
+    (void)c, (void)lr;
+    system_page_focus(screen, pane);
     hos_input_clear_toggles();
 }
-void hos_oot_menu_tick(Ctx *c, uint64_t screen) { (void)c; sprint_menu_tick(screen); }
+void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
+    (void)c;
+    sprint_menu_tick(screen);
+    if (screen) system_page_tick(screen);
+}
 #endif

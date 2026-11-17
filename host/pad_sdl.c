@@ -12,7 +12,11 @@
    accelerometer (Switch Pro and pads in Switch mode, DualSense, DualShock 4, others) that was used last has them read
    each poll and turned into the six-axis state OoT aims with (host/hos_motion.h), which nn_hid.c's
    GetSixAxisSensorStates gives the game; Motion sensitivity X/Y and Invert motion X/Y apply there. Off, or with no such pad, the game sees the pad
-   lying still, as before. */
+   lying still, as before.
+
+   (longshot) The controller notices: the once-a-second scan reports each pad it opens, each open pad's battery and
+   each pad that went to host/pad_battery.c, which decides what the player is told on screen (a low battery, a pad
+   gone, a pad connected while the game runs; host/pad_battery.h has why). */
 #include "hos.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +30,7 @@
 #include "pad_speaker.h"
 #include "hos_motion.h"
 #include "steam_pads.h"
+#include "pad_battery.h"
 #include "../gpu/vk/vk_api.h"   /* (HOS_PAD_*) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -109,6 +114,10 @@ static int motion_head, motion_count, motion_live;
 static volatile LONG gyro_status;   /* 0 no controller, 1 controllers but none with a gyro, 2 one with a gyro */
 
 void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]);   /* nn_hid.c */
+/* (longshot) whether SDL's controller support runs: 0 not known yet, 1 it does, -1 it is not there (HOS_NO_SDL, no
+   SDL library, or it could not start). nn_hid.c reports XInput's pads to the controller notices only then */
+static volatile LONG pads_state;
+int hos_sdl_pads_state(void) { return (int)InterlockedCompareExchange(&pads_state, 0, 0); }
 
 /* SDL's controller support started; 0 when it could not be */
 static int pads_start(void) {
@@ -556,6 +565,9 @@ static int trigger_pull(int i, int t, int a, int64_t now) {
 static void pads_poll(void) {
     static int64_t next_scan = 0;
     if (vib_force < 0) vib_force = vibration_force(getenv("HOS_RUMBLE_BACKEND"));
+    /* (longshot) the pads the first two scans open were there at the game's start (the second: one SDL had not listed
+       yet at the first, a second after it started) */
+    static int start_scans = 2;
     hos_sdl_pads_update();
         const int64_t now = hos_now_ns();
         if (now >= next_scan) {   /* new controllers (and ones that went away) */
@@ -564,6 +576,7 @@ static void pads_poll(void) {
                 if (pads[i].gc && !hos_sdl_pad_connected(pads[i].gc)) {
                     hos_log("hid: controller \"%s\" disconnected (SDL)", hos_sdl_pad_name(pads[i].gc));
                     hos_pad_speaker_forget(pads[i].gc);
+                    hos_pad_closed(PAD_READER_SDL, i);
                     vib_leave(i, now);   /* (longshot) what played its vibration lets go of it first */
                     hos_sdl_pad_close(pads[i].gc);
                     pads[i].gc = NULL;
@@ -615,6 +628,16 @@ static void pads_poll(void) {
                 pads[slot].steam = hos_sdl_pad_steam_handle(gc);
                 pads[slot].motion_only = 0;   /* (the poll below decides, and says so) */
                 hos_sdl_pad_log_connection(gc, pads[slot].motion, pads[slot].steam != 0);
+                {   /* (longshot) reported to the controller notices (host/pad_battery.c). A real Valve pad opened beside
+                       Steam's stand-in is that pad's second face (host/steam_pads.h): its battery is read, its coming
+                       and going is the stand-in's to be said. Which of the two opens first is chance: the poll below
+                       says it again whenever it changes */
+                    int stand_in = 0;
+                    for (int k = 0; k < MAX_PADS; k++) stand_in |= k != slot && pads[k].gc && pads[k].steam;
+                    hos_pad_opened(PAD_READER_SDL, slot, hos_sdl_pad_name(gc),
+                                   pad_battery_family(hos_sdl_load(), hos_sdl_pad_type(gc)), start_scans > 0,
+                                   steam_pads_motion_only(pads[slot].vendor, pads[slot].steam, stand_in));
+                }
             }
             {   /* (longshot) the controller speaker follows the DualSense that is open (host/pad_speaker.c) */
                 void *dualsense = NULL;
@@ -629,6 +652,16 @@ static void pads_poll(void) {
                 }
                 hos_pad_speaker_pad(dualsense, wired);
             }
+            /* (longshot) each open pad's battery, with the scan. An SDL without the call, and a pad whose driver
+               reports none (Steam's stand-in pads, SDL's plain Linux driver), read as unknown */
+            if (hos_pad_notice_on())
+                for (int i = 0; i < MAX_PADS; i++) {
+                    if (!pads[i].gc) continue;
+                    int state = -1, percent = -1;
+                    const int by = hos_sdl_pad_power(pads[i].gc, &state, &percent);
+                    hos_pad_power(PAD_READER_SDL, i, by == 3 ? pad_battery_sdl3(state, percent) : pad_battery_sdl2(state));
+                }
+            if (start_scans > 0) start_scans--;
         }
         uint64_t b = 0;
         int32_t s[4] = {0};
@@ -675,6 +708,7 @@ static void pads_poll(void) {
             const int motion_only = steam_pads_motion_only(pads[i].vendor, pads[i].steam, stand_in);
             if (motion_only != pads[i].motion_only) {
                 pads[i].motion_only = motion_only;
+                hos_pad_quiet(PAD_READER_SDL, i, motion_only);   /* (longshot: the controller notices, as above) */
                 /* (its rumble goes through Steam's stand-in now: what played it here lets go, or it would play twice) */
                 if (motion_only && pads[i].vib >= 0) vib_leave(i, now);
                 /* (a real Valve pad this SDL opens with no gyroscope: an SDL with no driver for it, so the loosened
@@ -816,7 +850,13 @@ static void pads_poll(void) {
 static int pads_step(int state) {
     AcquireSRWLockExclusive(&pad_poll_lock);
     if (InterlockedCompareExchange(&pads_stopped, 0, 0)) state = -1;
-    if (!state) state = pads_start() ? 1 : -1;
+    if (!state) {
+        state = pads_start() ? 1 : -1;
+        /* (longshot) whether SDL's controller support runs, for nn_hid.c's reports of XInput's pads to the controller
+           notices (hos_sdl_pads_state). Stopped at the exit (pads_stopped), it keeps what it was: no XInput pad is
+           announced as connected then */
+        InterlockedExchange(&pads_state, state);
+    }
     if (state > 0) pads_poll();
     ReleaseSRWLockExclusive(&pad_poll_lock);
     return state;
@@ -848,9 +888,13 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
     static volatile LONG started;
     if (deck_builtin_input) *deck_builtin_input = 0;
     if (!started && !InterlockedExchange(&started, 1)) {
-        if (env_on("HOS_NO_SDL")) return 0;
+        if (env_on("HOS_NO_SDL")) {
+            InterlockedExchange(&pads_state, -1);
+            return 0;
+        }
         if (!hos_sdl_load()) {
             hos_log("hid: no SDL beside the exe or on the system: only XInput controllers (Xbox pads) work");
+            InterlockedExchange(&pads_state, -1);
             return 0;
         }
 #ifdef _WIN32

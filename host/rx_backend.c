@@ -373,6 +373,8 @@ int hos_mouse_pointer(MkwVkPointer *out);   /* display.c, posix/display_sdl.c */
 int hos_sdl_gyro_status(void);   /* pad_sdl.c */
 static uint8_t *host_romfs_read(const char *rel, size_t *n, size_t limit) { return hos_romfs_read(rel, n, limit); }
 static void host_romfs_free(void *p) { free(p); }
+int hos_pad_notice(MkwVkPadNotice *out);   /* pad_battery.c */
+int hos_pad_status(MkwVkPadStatus *out);
 const char *hos_options_file(void);   /* options_path.c */
 
 #ifdef _WIN32
@@ -523,6 +525,7 @@ static const MkwVkHost vk_host = {
 #endif
     host_romfs_read, host_romfs_free,   /* (version 46, longshot: the RomFS through host/romfs.h; 47: its only way) */
     game_menu_rows,   /* (version 48, longshot: the game's Insert menu rows, game/menu/) */
+    hos_pad_notice, hos_pad_status,   /* (version 49, longshot: the controller notices, host/pad_battery.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

@@ -10,6 +10,10 @@ thread for 1.5 s as the game calls it. The fake has a controller in slot 0 holdi
 records which thread asks it. Checked: the game's thread never asks XInput, and the controller's A still reaches
 pads_read's reading. No device is read.
 
+The controller notices' part of that code (host/pad_battery.c: XInput's pads reported when SDL's controller support is
+not there, as here) runs on that thread too: the pad is reported once, and its battery asked for, never by the game's
+thread. tests/test_pad_battery.py checks what is reported.
+
 python -I -B tests/test_xinput_thread.py [--cc gcc]
 """
 import argparse
@@ -35,6 +39,7 @@ PRELUDE = r"""#include <pthread.h>
 #include <time.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 typedef long LONG;
+typedef uint8_t BYTE;
 typedef uint16_t WORD;
 typedef uint32_t DWORD;
 typedef void *HMODULE;
@@ -66,6 +71,38 @@ static DWORD WINAPI fake_xinput(DWORD user, XINPUT_STATE *s) {
     return ERROR_SUCCESS;
 }
 static XInputGetStateFn xinput_get = fake_xinput;
+
+/* the controller notices (host/pad_battery.c): SDL's controller support is not there, so XInput's pads are reported, and
+   their battery asked for: by whom */
+#include "pad_battery.h"
+static volatile int reported_on_game, opened_elsewhere, power_elsewhere, wrong_reports, battery_on_game, battery_elsewhere;
+static void noted(volatile int *elsewhere, volatile int *on_game) {
+    __atomic_add_fetch(pthread_equal(pthread_self(), game_thread) ? on_game : elsewhere, 1, __ATOMIC_RELAXED);
+}
+typedef DWORD(WINAPI *XInputGetBatteryFn)(DWORD, BYTE, BYTE *);
+static DWORD WINAPI fake_battery(DWORD user, BYTE device, BYTE *info) {
+    (void)user, (void)device;
+    noted(&battery_elsewhere, &battery_on_game);
+    info[0] = 3, info[1] = 3;   /* (NiMH, full) */
+    return ERROR_SUCCESS;
+}
+static XInputGetBatteryFn xinput_battery = fake_battery;
+int hos_sdl_pads_state(void) { return -1; }
+int hos_pad_notice_on(void) { return 1; }
+void hos_pad_opened(int reader, int slot, const char *name, int family, int at_start, int quiet) {
+    (void)name, (void)family, (void)at_start, (void)quiet;
+    if (reader != PAD_READER_XINPUT || slot != 0) __atomic_add_fetch(&wrong_reports, 1, __ATOMIC_RELAXED);
+    noted(&opened_elsewhere, &reported_on_game);
+}
+void hos_pad_power(int reader, int slot, PadBattery reading) {
+    (void)reading;
+    if (reader != PAD_READER_XINPUT || slot != 0) __atomic_add_fetch(&wrong_reports, 1, __ATOMIC_RELAXED);
+    noted(&power_elsewhere, &reported_on_game);
+}
+void hos_pad_closed(int reader, int slot) {   /* (the pad never goes) */
+    (void)reader, (void)slot;
+    __atomic_add_fetch(&wrong_reports, 1, __ATOMIC_RELAXED);
+}
 
 #define LOAD_LIBRARY_SEARCH_SYSTEM32 0x800
 static HMODULE LoadLibraryExA(const char *name, void *file, unsigned flags) { (void)name; (void)file; (void)flags; return NULL; }
@@ -131,6 +168,9 @@ int main(void) {
     CHECK(asked_elsewhere > 0);
     CHECK(empty_asked_elsewhere >= 6);   /* (the three empty slots, asked again after a second, by the thread) */
     CHECK(a_seen);
+    /* (the notices: the pad reported once and its battery asked for, by the thread) */
+    CHECK(reported_on_game == 0 && battery_on_game == 0 && wrong_reports == 0);
+    CHECK(opened_elsewhere == 1 && battery_elsewhere >= 1 && power_elsewhere == battery_elsewhere);
     puts("PASS: XInput is read on a thread of its own, never the game's, and its pad still reaches pads_read");
     return 0;
 }
@@ -165,7 +205,8 @@ def main():
         # (_POSIX_C_SOURCE before longshot_env.h's own includes, for pthread_rwlock_t; the state cut out of nn_hid.c has
         # variables and functions only the rest of the file uses)
         subprocess.run([a.cc, "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror",
-                        "-Wno-unused-function", "-Wno-unused-variable", "-pthread", "-o", str(exe), str(src)], check=True)
+                        "-Wno-unused-function", "-Wno-unused-variable", "-pthread", "-I", str(ROOT / "host"), "-o", str(exe), str(src)],
+                       check=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True)
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)

@@ -1923,6 +1923,65 @@ void scroll_bar(ui::Ctx& c, float x, float top, float bottom, int n, int shown, 
     c.d->AddRectFilled(ImVec2(x - 2 * s, top), ImVec2(x + 2 * s, bottom), ui::rgba(0, 0, 0, 140), 2 * s);
     c.d->AddRectFilled(ImVec2(x - 2 * s, y0), ImVec2(x + 2 * s, y1), ui::kAccent, 2 * s);
 }
+/// (longshot) The last whole character off a UTF-8 text: its continuation bytes, then the byte that leads them
+void utf8_drop_last(std::string& t) {
+    while (!t.empty() && ((unsigned char)t.back() & 0xC0) == 0x80) t.pop_back();
+    if (!t.empty()) t.pop_back();
+}
+/// (longshot) A battery, its left end at p.x and its middle at p.y: its case w by h, its cap at the right, and what is left in
+/// it: fill of its inside (0 to 1) in fill_col; less than 0, empty and struck through
+void battery_sign(ui::Ctx& c, ImVec2 p, float w, float h, ImU32 ink, ImU32 fill_col, float fill) {
+    const float s = c.s, line = std::max(1.0f, 1.5f * s), inset = 3 * s;
+    const ImVec2 a(p.x, p.y - h * 0.5f), b(p.x + w, p.y + h * 0.5f);
+    c.d->AddRect(a, b, ink, 2 * s, line);
+    c.d->AddRectFilled(ImVec2(b.x + 1 * s, p.y - h * 0.22f), ImVec2(b.x + 4 * s, p.y + h * 0.22f), ink, 1 * s);
+    if (fill < 0) c.d->AddLine(ImVec2(a.x + inset, b.y - inset), ImVec2(b.x - inset, a.y + inset), fill_col, line);
+    else if (fill > 0)
+        c.d->AddRectFilled(ImVec2(a.x + inset, a.y + inset), ImVec2(a.x + inset + (w - 2 * inset) * std::min(fill, 1.0f), b.y - inset), fill_col);
+}
+/// (longshot) The controller's name and battery over the game's own pause menu, on its System page: under the controller
+/// picture, at the foot of the "Basic Controls" panel (MkwVkHost.pad_status, host/pad_battery.c; where and whether: game/oot_menu.c,
+/// game/hos_wide_ui.c). "DualSense Wireless Controller: 65%" with a small battery before it when the pad gives a measured
+/// percentage, and a small bolt before that while it is plugged in; its name alone when it gives none. At the game's sizes
+/// (st.unit: a unit of its 2D canvas in the picture), in the game's font, light on the page with a shadow under it, about
+/// the point st gives; a name too long for the room beside the right stick's labels loses its end, the percentage kept
+void draw_pad_status(ui::Ctx& c, const MkwVkPadStatus& st) {
+    const float u = st.unit * c.h, px = 40 * u, s = px / 15.0f;   // (a canvas unit in pixels; the text; the signs by it)
+    if (!(px >= 6.0f)) return;   // (a page drawn too small to read)
+    const float cx = st.x * c.w, cy = st.y * c.h, room = 1000 * u;
+    const float fade = std::clamp(st.age_ms / 250.0f, 0.0f, 1.0f);
+    const bool level = st.percent >= 0;
+    const float sign_w = level ? 22 * s : 0, sign_gap = level ? 12 * s : 0, bolt_w = level && st.charging ? 12 * s : 0;
+    const float text_room = room - sign_w - sign_gap - bolt_w;
+    char percent[16] = "";
+    if (level) snprintf(percent, sizeof percent, ": %d%%", st.percent);
+    std::string text = std::string(st.name) + percent;
+    const auto width = [&] { return c.f.body->CalcTextSizeA(px, FLT_MAX, 0, text.c_str()).x; };
+    if (width() > text_room) {   // (the name loses its end, a whole character at a time)
+        std::string name = st.name;
+        while (!name.empty() && (text = name + "..." + percent, width() > text_room)) utf8_drop_last(name);
+        if (name.empty()) text = level ? percent + 2 : "";   // (no room for a name: the percentage alone, past its ": ")
+        if (text.empty() || width() > text_room) return;
+    }
+    const float x0 = cx - (bolt_w + sign_w + sign_gap + width()) * 0.5f, tx = x0 + bolt_w + sign_w + sign_gap;
+    // (the game's page's own warm white, whatever the Menu theme: this line is on the game's menu, not on ours)
+    const ImU32 ink = ui::alpha(ui::rgba(240, 232, 214), fade), shade = ui::alpha(ui::rgba(0, 0, 0, 170), fade);
+    const float ty = ui::mid_top(c.f.body, px, cy), drop = std::max(1.0f, 2 * u);
+    c.d->AddText(c.f.body, px, ImVec2(tx + drop, ty + drop), shade, text.c_str());   // (a name: not looked up)
+    c.d->AddText(c.f.body, px, ImVec2(tx, ty), ink, text.c_str());
+    if (!level) return;
+    ui::Ctx k = c;
+    k.s = s;   // (the battery's lines by the text's size, not the Insert menu's)
+    const float bx = x0 + bolt_w;
+    battery_sign(k, ImVec2(bx, cy), sign_w - 4 * s, 11 * s, ink, ink, st.percent / 100.0f);
+    if (st.charging) {   // (plugged in: a bolt)
+        const float mx = bx - 8 * s, h = 5.5f * s;
+        const ImVec2 bolt[4] = {ImVec2(mx + 1.5f * s, cy - h), ImVec2(mx - 2.5f * s, cy + 0.5f * s), ImVec2(mx + 2.5f * s, cy - 0.5f * s),
+                                ImVec2(mx - 1.5f * s, cy + h)};
+        c.d->AddPolyline(bolt, 4, ink, std::max(1.0f, 1.6f * s));
+    }
+}
+
 /// The banner with a page's title in the middle (the Controls, Cheats and list pages), its height
 float title_banner(ui::Ctx& c, const char* title, const char* right) {
     const float hh = banner_h(c), s = c.s;
@@ -4085,6 +4144,87 @@ void draw_startup(ui::Ctx& c) {
         c.d->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), ui::rgba(0, 0, 0, (int)(std::min(f, 1.0f) * 255 + 0.5f)));
 }
 
+/// (longshot) The controller notice (MkwVkHost.pad_notice, host/pad_battery.c): what the console's system tells the player over
+/// the game, and nothing here did. A box as the menu's help box (ui::box's fill, fine edge and soft shadow; the title in the
+/// help's heading, the line under it as the help's set-off line) for a few seconds, fading in and out: a battery sign and
+/// "Controller battery low" or "very low", a struck-out pad and "Controller disconnected", or a pad and "Controller
+/// connected" (one that connects while the game runs); under it the controller's name, with the battery's percentage
+/// when the pad gives a measured one, or that its battery was low when it went. Over the game it sits at
+/// the middle of the top. While the menu is open it sits in the help's column, at the help box's left edge, between the
+/// banner and the help box (which starts 30% down at the least), so it covers no row; on a narrow window, where the help is
+/// over the column, at the middle under the banner. The texts are the menu's own (its language, menu_i18n.h); the name is
+/// drawn as the pad gives it, cut to fit, and a title too long for its room (a translation, a narrow window) is drawn smaller.
+void draw_pad_notice(ui::Ctx& c, const MkwVkPadNotice& n, bool under_banner) {
+    const float s = c.s, detail_px = 16 * s;   // (the help box's set-off line; the title is its heading, 21)
+    const bool back = n.kind == HOS_PAD_NOTICE_BACK;
+    const bool battery = n.kind != HOS_PAD_NOTICE_GONE && !back;   // (the sign: a battery, or a pad: struck out when it went)
+    const char* title = n.kind == HOS_PAD_NOTICE_LOW ? "Controller battery low"
+                        : n.kind == HOS_PAD_NOTICE_CRITICAL ? "Controller battery very low"
+                        : back ? "Controller connected" : "Controller disconnected";
+    const float fade = std::clamp(std::min(n.age_ms / 200.0f, n.left_ms / 400.0f), 0.0f, 1.0f);
+    const float pad_x = 24 * s, pad_y = 16 * s, sign_w = 34 * s, gap = 16 * s, line_gap = 8 * s;
+    const bool menu = under_banner && !tune_mode && page != 5;
+    float left = -1, room = c.w - 2 * c.safe;   // (where it starts, -1 the middle; the width it may take)
+    if (menu) {   // (the menu's own 16:9 column of the window, as draw_menu lays it out)
+        ui::Ctx k = c;
+        k.w = std::min(c.w, std::floor(c.h * 16.0f / 9.0f + 0.5f));
+        float cx0, cx1, hx0, hx1;
+        bool narrow;
+        columns(k, &cx0, &cx1, &hx0, &hx1, &narrow);
+        if (!narrow) left = hx0 + std::floor((c.w - k.w) * 0.5f), room = hx1 - hx0;
+    }
+    const float text_room = std::max(room - 2 * pad_x - sign_w - gap, 60 * s);
+    // (the title at the help's heading size, smaller when it does not fit: on half-point steps, 13 points at the least)
+    float title_px = ui::fit_px(21 * s, 13 * s, 0.5f * s, text_room, [&](float px) { return ui::size_of(c.f.heading, px, title).x; });
+    if (title_px <= 0) title_px = 13 * s;
+    // (the line under the title: the name, and after it the percentage or that the battery was low)
+    const auto line_of = [&](const std::string& name) {
+        char t[192];
+        if (n.kind == HOS_PAD_NOTICE_GONE_LOW) snprintf(t, sizeof t, "%s: its battery was low", name.c_str());
+        else if (n.kind != HOS_PAD_NOTICE_GONE && n.percent >= 0) snprintf(t, sizeof t, "%s: %d%%", name.c_str(), n.percent);
+        else snprintf(t, sizeof t, "%s", name.c_str());
+        return std::string(t);
+    };
+    const auto width = [&](const std::string& t) { return ui::size_of(c.f.body, detail_px, t.c_str()).x; };
+    // (a name too long for its room loses its end, a whole UTF-8 character at a time)
+    std::string detail = line_of(n.name);
+    if (width(detail) > text_room) {
+        std::string name = n.name;
+        while (!name.empty() && width(line_of(name + "...")) > text_room) utf8_drop_last(name);
+        detail = line_of(name + "...");
+    }
+    const float title_w = ui::size_of(c.f.heading, title_px, title).x, detail_w = width(detail);
+    const float w = pad_x + sign_w + gap + std::max(title_w, detail_w) + pad_x;
+    const float h = pad_y + 21 * s + line_gap + detail_px + pad_y;
+    const float x0 = left >= 0 ? left : std::floor((c.w - w) * 0.5f);
+    const float y0 = std::floor(menu ? banner_h(c) + 14 * s : c.safe + 6 * s);
+    const ImVec2 a(x0, y0), b(x0 + w, y0 + h);
+    // (ui::box, faded: its shadow, fill and edge, in the Menu theme's colours and with its corners)
+    const float round = ui::kRound * 1.5f * s;
+    ui::shadow(c, a, b, 18 * s, 0.8f * fade, 4 * s);
+    c.d->AddRectFilled(a, b, ui::alpha(ui::kBox, fade), round);
+    c.d->AddRect(a, b, ui::alpha(ui::kBoxEdge, fade), round, 1.5f * s);
+    // (the sign, at the box's left: amber for low; red, as the FPS counter's worst grade, for very low and for gone. The
+    // same in every Menu theme: the theme's selection colour is a blue in Modern dark, which says nothing of a battery)
+    const ImU32 ink = ui::alpha(ui::kInk, fade);
+    const ImU32 mark = ui::alpha(n.kind == HOS_PAD_NOTICE_LOW ? ui::rgba(238, 168, 52) : ui::rgba(255, 95, 80), fade);
+    const float line = std::max(1.0f, 1.5f * s), cy = y0 + h * 0.5f, sx = x0 + pad_x;
+    if (battery) {   // (what is left in it: a quarter, a sliver, or nothing once it went)
+        battery_sign(c, ImVec2(sx, cy), sign_w - 4 * s, 16 * s, ink, mark,
+                     n.kind == HOS_PAD_NOTICE_LOW ? 0.25f : n.kind == HOS_PAD_NOTICE_CRITICAL ? 0.1f : -1.0f);
+    } else {   // (a pad: its body, a stick and a button; struck through when it went)
+        const float bh = 18 * s;
+        const ImVec2 p(sx, cy - bh * 0.5f), q(sx + sign_w, cy + bh * 0.5f);
+        c.d->AddRect(p, q, ink, 6 * s, line);
+        c.d->AddCircleFilled(ImVec2(p.x + 9 * s, cy), 2.5f * s, ink);
+        c.d->AddCircleFilled(ImVec2(q.x - 9 * s, cy), 2.5f * s, ink);
+        if (!back) c.d->AddLine(ImVec2(p.x + 2 * s, q.y + 2 * s), ImVec2(q.x - 2 * s, p.y - 2 * s), mark, line * 1.4f);
+    }
+    const float tx = sx + sign_w + gap;
+    ui::text(c, c.f.heading, title_px, ImVec2(tx, y0 + pad_y + (21 * s - title_px) * 0.5f), ink, title);
+    ui::text(c, c.f.body, detail_px, ImVec2(tx, y0 + pad_y + 21 * s + line_gap), ui::alpha(ui::kSoft, fade), detail.c_str());
+}
+
 } // namespace
 
 // (#1633) What modules ask the renderer (menu_module.h): the HDR row's hint, why HDR on stays SDR, which the device
@@ -5831,7 +5971,11 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    if (!start && !fps && !open) {   // (nothing shows: no ImGui frame, no render pass)
+    MkwVkPadNotice pad_notice;   // (longshot: a controller's battery low, or the controller gone: host/pad_battery.c)
+    const bool notice = host && host->pad_notice && host->pad_notice(&pad_notice);
+    MkwVkPadStatus pad_status;   // (longshot: the controller named on the game's own pause menu; not under the Insert menu)
+    const bool status = !open && !start && host && host->pad_status && host->pad_status(&pad_status);
+    if (!start && !fps && !open && !notice && !status) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -5854,8 +5998,10 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     ui::Ctx c = ui_ctx(w, h);
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
+    if (status) draw_pad_status(c, pad_status);   // (on the game's own menu: under everything of ours)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
+    if (notice) draw_pad_notice(c, pad_notice, open);   // (over all of them)
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record(cmd, index, w, h, colour_vision);
 }
@@ -5863,11 +6009,17 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    if (!open && !fps) return;
+    MkwVkPadNotice pad_notice;   // (longshot: the controller notice, in the headless shots too)
+    const bool notice = host && host->pad_notice && host->pad_notice(&pad_notice);
+    MkwVkPadStatus pad_status;   // (longshot: and the controller named on the game's own pause menu)
+    const bool status = !open && host && host->pad_status && host->pad_status(&pad_status);
+    if (!open && !fps && !notice && !status) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
+    if (status) draw_pad_status(c, pad_status);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
+    if (notice) draw_pad_notice(c, pad_notice, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record_to(cmd, image, view, w, h);
 }

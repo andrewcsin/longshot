@@ -42,6 +42,12 @@ void hos_gameplay_hud_toggle(void);         /* the HUD shown or hidden (hos_wide
 /* Sprint (oot_sprint.c): the buttons the game gets, with Sprint's dash held, toggled or let go */
 uint64_t hos_sprint_input(uint64_t buttons, int on, int down, int l3, int toggle, int reset, int blocked);
 
+/* ---- the controller notices (host/pad_battery.c, MkwVkHost.pad_status): the game's page that shows the controller,
+   the pause menu's System page (oot_menu.c). How long it has been in front, in ms, and where the controller's name goes
+   under its picture: x and y its middle in the picture (0 to 1 across and down), unit one of the game's 2D canvas units
+   as a share of the picture's height; -1 when the page is not in front, or its panel was not found */
+int game_controller_page(float *x, float *y, float *unit);
+
 /* ---- the control bridge's game commands (host/control.c) and the input recordings' (host/input_movie.c) */
 int game_current_map(char *out, size_t cap);                          /* the map Link is in, and his age */
 int game_state(int *event, int *loading, int *child);                 /* an event playing, a map loading, the child */

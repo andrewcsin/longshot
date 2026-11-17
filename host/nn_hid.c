@@ -44,6 +44,7 @@
 #include "input_movie.h"   /* (MoviePad, MovieMotion: input recordings) */
 _Static_assert(sizeof(HosMotionState) == sizeof(((MovieMotion *)0)->v), "a motion reading is 18 floats in a recording");
 #include "hos_atomic_file.h"   /* (the sensitivity is written whole or not at all) */
+#include "pad_battery.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -60,6 +61,11 @@ enum { B_SPRINT = 48 };
 
 typedef DWORD(WINAPI *XInputGetStateFn)(DWORD, XINPUT_STATE *);
 static XInputGetStateFn xinput_get;
+/* (longshot) XInput's battery call, for the controller notices (host/pad_battery.h; xinput1_4.dll has it, 9.1.0 does
+   not): its XINPUT_BATTERY_INFORMATION is two bytes, the battery's type and its level */
+typedef DWORD(WINAPI *XInputGetBatteryFn)(DWORD, BYTE, BYTE *);
+static XInputGetBatteryFn xinput_battery;
+int hos_sdl_pads_state(void);   /* pad_sdl.c: -1 when SDL's controller support is not there */
 static int64_t sampling;
 
 int rx_option(int id, int otherwise);
@@ -1018,6 +1024,7 @@ static void xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
             if (!x) x = LoadLibraryA("xinput9_1_0.dll");
 #endif
             if (x) xinput_get = (XInputGetStateFn)GetProcAddress(x, "XInputGetState");
+            if (x) xinput_battery = (XInputGetBatteryFn)GetProcAddress(x, "XInputGetBatteryInformation");
         }
     }
     static const struct { WORD x; int b; } map[] = {
@@ -1028,11 +1035,21 @@ static void xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
         {XINPUT_GAMEPAD_BACK, HOS_PAD_BACK}, {XINPUT_GAMEPAD_DPAD_LEFT, HOS_PAD_LEFT},
         {XINPUT_GAMEPAD_DPAD_UP, HOS_PAD_UP}, {XINPUT_GAMEPAD_DPAD_RIGHT, HOS_PAD_RIGHT},
         {XINPUT_GAMEPAD_DPAD_DOWN, HOS_PAD_DOWN}};
+    /* (longshot) XInput's pads reported to the controller notices (host/pad_battery.c), only when SDL's controller
+       support is not there to report them itself, by their own names (HOS_NO_SDL, no SDL library): each pad as it
+       is found, its battery every 5 s, and its going. The pads of the first pass that reports were there at the
+       start. xinput9_1_0 has no battery call: its pads read as unknown */
+    static int reported[XUSER_MAX_COUNT], first_pass = 1;
+    static int64_t battery_next[XUSER_MAX_COUNT];
+    const int reports = hos_sdl_pads_state() < 0 && hos_pad_notice_on();
     for (int p = 0; p < XUSER_MAX_COUNT && xinput_get; p++) {
         if (now < retry[p]) continue;
         XINPUT_STATE xs;
+        char pad_name[32];
+        snprintf(pad_name, sizeof pad_name, "XInput controller %d", p + 1);
         if (xinput_get((DWORD)p, &xs) != ERROR_SUCCESS) {
             if (was_connected[p]) hos_log("hid: controller %d disconnected", p);
+            if (reported[p]) hos_pad_closed(PAD_READER_XINPUT, p), reported[p] = 0;
             was_connected[p] = 0;
             int any = 0;
             for (int q = 0; q < XUSER_MAX_COUNT; q++) any |= was_connected[q];
@@ -1042,6 +1059,18 @@ static void xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
         }
         if (!was_connected[p]) hos_log("hid: controller %d connected", p);
         was_connected[p] = 1;
+        if (reports && !reported[p]) {
+            reported[p] = 1;
+            battery_next[p] = 0;
+            hos_pad_opened(PAD_READER_XINPUT, p, pad_name, PAD_FAMILY_XBOX, first_pass, 0);
+        }
+        if (reported[p] && now >= battery_next[p]) {
+            BYTE info[2] = {0xFF, 0};   /* (type unknown: what it stays when the call is missing or fails) */
+            battery_next[p] = now + 5000000000LL;
+            if (xinput_battery && xinput_battery((DWORD)p, 0 /* (BATTERY_DEVTYPE_GAMEPAD) */, info) != ERROR_SUCCESS)
+                info[0] = 0xFF;
+            hos_pad_power(PAD_READER_XINPUT, p, pad_battery_xinput(info[0], info[1]));
+        }
         xinput_pads_now = 1;
         const WORD w = xs.Gamepad.wButtons;
         for (unsigned i = 0; i < sizeof map / sizeof *map; i++)
@@ -1058,6 +1087,7 @@ static void xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
         if (rx_option(17, 0)) v[3] = -v[3];
         stick_max(s, v);
     }
+    if (reports && xinput_get) first_pass = 0;
     *out_raw |= raw;
 }
 
@@ -1172,6 +1202,26 @@ static int pads_in_background(const char *env, int menu) {
    gyro moved while the player is in another window does not turn the camera. tests/test_motion_background.py */
 static int motion_counts(int front, const char *env, int menu) {
     return front || pads_in_background(env, menu);
+}
+
+/* (longshot) Whether the player can be looking at the game: its window in front, or the pads set to count behind
+   other windows (a game streamed from a screen of its own), or a run with no player at the window at all (headless,
+   or a window that never takes the focus). A controller notice's time on screen counts only then
+   (host/pad_battery.c). Asked by the thread that draws the notices: it keeps none of game_in_front's state */
+int hos_window_attended(void) {
+    static int unwatched = -1;   /* (the two switches, read once) */
+    if (unwatched < 0) unwatched = env_on("HOS_HEADLESS") || env_on("HOS_WINDOW_NOACTIVATE");
+    if (unwatched) return 1;
+    DWORD pid = 0;
+    HWND w = GetForegroundWindow();
+    if (w) GetWindowThreadProcessId(w, &pid);
+    if (pid == GetCurrentProcessId()) return 1;
+#ifndef __EMSCRIPTEN__
+    /* (an overlay in front, a tool or no-activate window: Steam's, the GPU driver's, a volume flyout. The player is
+       still at the game, as game_in_front takes it when the game was the last normal window) */
+    if (w && (GetWindowLongPtrA(w, GWL_EXSTYLE) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0) return 1;
+#endif
+    return pads_in_background(getenv("HOS_INPUT_BACKGROUND"), rx_option(4, 0));
 }
 
 #ifndef VK_XBUTTON1

@@ -772,7 +772,7 @@ static int cycle_level(void) {   /* 0 off, 1 Last item, 2 the arrows, bottles an
         const char *e = getenv("HOS_CYCLE_ITEMS");
         forced = e ? atoi(e) : -1;
     }
-    const int v = forced >= 0 ? forced : rx_option(HOS_OPT_CYCLE_ITEMS, 2);
+    const int v = forced >= 0 ? forced : rx_option(HOS_OPT_CYCLE_ITEMS, 0);
     return v < 0 ? 0 : v > 4 ? 4 : v;
 }
 /* play now: the HUD updated within 100 ms, the pause menu not within 150 */

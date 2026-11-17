@@ -488,7 +488,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Text size | Original, 110%, 125%, 150%, 175% (dialogue, Navi and signs) | Original |
 | | Skip title screen | Off, On (after a restart) | Off |
 | | Item wheel | Off, On (holding R or L shows your items as a wheel) | Off |
-| | Cycle items | Off, Last item, Basic, + Bombs, + Tools (a tap of R or L changes the ZR item: back to the one before, or within its kind) | Basic |
+| | Cycle items | Off, Last item, Basic, + Bombs, + Tools (a tap of R or L changes the ZR item: back to the one before, or within its kind) | Off |
 | | Game language | The game's 16 languages, each by its own name (after a restart) | `language.txt`'s, else English (US) |
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
 | | Discord status | Off, On ("Playing Longshot" and the time played in your Discord status, while Discord runs on this PC) | On |

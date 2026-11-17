@@ -121,7 +121,7 @@ struct Options {
                           // VRAM budgets: one rule by the card (texture_budget.h, mirror_budget.h)
     int audio_output = 0; // (longshot) the speakers the game mixes for: 0 Auto (the default output's), 1 Stereo, 2 5.1, 3 Mono; layout read at the start (host/nn_audio.c; HOS_AUDIO_CHANNELS)
     int item_wheel = 0;   // (longshot) holding R or L shows the items as a wheel (host/oot_wheel.c): 0 the game's own row
-    int cycle_items = 2;  // (longshot) a tap of R or L changes the ZR item (host/oot_wheel.c): 0 off, 1 the one before, 2 .. 4 within its group
+    int cycle_items = 0;  // (longshot, off by default) a tap of R or L changes the ZR item (host/oot_wheel.c): 0 off, 1 the one before, 2 .. 4 within its group
     int discord = 1;   // (longshot) the Discord status (host/discord_rpc.c): 1 on, shown while a Discord client runs on this PC
     int debug_tools = 0;   // (longshot) the Debug tab's tools (#785: flight, free camera, teleport, inventory): 0 off; HOS_OOT_CHEATS=1 also turns them on
     int volume = 100;     // (longshot) the game's sound in percent, 0 to 100 (host/nn_audio.c: HOS_OPT_VOLUME, 27)

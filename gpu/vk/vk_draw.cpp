@@ -52,6 +52,7 @@
 #include "vk_menu.h"          // (opts.anisotropy: the Anisotropic filtering row; resolution_scale)
 #include "grass_distance.h"
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
+#include "static_shadow_map.h"   // (issue 1295: the smaller static shadow map's viewport, scissor and clears)
 #include "dlss_actor.h"
 #include "hidden_mesh.h"      // (longshot: a hidden mesh's depth draws left out, hidden_depth_draw)
 #include "vk_temporal.h"
@@ -1453,6 +1454,8 @@ struct Targets {
     int n = 0;
     bool has_block_images = false;
     uint32_t width = 0, height = 0;
+    uint32_t depth_pct = 100;  // (longshot, issue 1295) the depth target made at depth_pct % of the game's side: the game's
+                               // viewport, scissor and clears scaled to it (static_shadow_map.h)
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
 };
 
@@ -5877,6 +5880,15 @@ Targets targets(NvnState& s) {
                 at.width = at.width ? std::min(at.width, w) : w;
                 at.height = at.height ? std::min(at.height, h) : h;
                 if (!at.n) at.samples = tex->samples;
+                if (tex->rt_pct != 100 && !at.n) {
+                    at.depth_pct = tex->rt_pct;
+                } else if (tex->rt_pct != 100) {   // (not seen: the static shadow map is drawn with no colour target)
+                    static int logged;
+                    if (logged++ < 4)
+                        logf("vk: depth target %#llx made at %u%% of the game's side drawn with %d colour target(s): its "
+                             "draws are not scaled (RX_VK_SHADOW_MAP_SIZE=100: whole)", (unsigned long long)tex->gpu,
+                             tex->rt_pct, at.n);
+                }
             }
         }
     }
@@ -6048,7 +6060,7 @@ int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, boo
     up[6] = s.stencil_value_mask[0], up[7] = s.stencil_value_mask[1];
     up[8] = s.stencil_mask[0], up[9] = s.stencil_mask[1];
     up[10] = at.width, up[11] = at.height, up[12] = (uint32_t)at.n, up[13] = (uint32_t)at.depth_format;
-    up[14] = at.depth != nullptr;
+    up[14] = (at.depth != nullptr ? 1u : 0u) | at.depth_pct << 1;   // (the scale of the game's viewport and scissor too)
     up[15] = (uint32_t)s.color.blend_en, up[16] = s.chmask.mask;
     up[17] = (uint32_t)topo, up[18] = mesh ? 1u : 0u;
     up[19] = s.restart ? 1u : 0u, up[20] = s.raster_discard ? 1u : 0u, up[21] = s.depth_clamp ? 1u : 0u, up[22] = s.ms.a2c ? 1u : 0u;
@@ -6100,13 +6112,20 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
                     std::find(footprint.begin(), footprint.end(), p.key) != footprint.end();
     // the viewport upside down (negative height): NVN's NDC has +y up, Vulkan's down
     float vx = s.viewport[0][0], vy = s.viewport[0][1], vw = s.viewport[0][2], vh = s.viewport[0][3];
-    if (vw == 0.0f && vh == 0.0f) vx = 0, vy = 0, vw = (float)at.width, vh = (float)at.height;
+    if (vw == 0.0f && vh == 0.0f) {
+        vx = 0, vy = 0, vw = (float)at.width, vh = (float)at.height;
+    } else if (at.depth_pct != 100) {   // (issue 1295: the game's texels of the full image, in the smaller one)
+        float v[4] = {vx, vy, vw, vh};
+        static_shadow_map::scale_viewport(v, at.depth_pct);
+        vx = v[0], vy = v[1], vw = v[2], vh = v[3];
+    }
     d.vp = {vx, vy + vh, vw, -vh, std::clamp(s.depth_near, 0.0f, 1.0f), std::clamp(s.depth_far, 0.0f, 1.0f)};
     d.sc = {{0, 0}, {at.width, at.height}};
     if (s.scissor[2] > 0 && s.scissor[3] > 0) {
-        const int32_t x0 = std::max(0, s.scissor[0]), y0 = std::max(0, s.scissor[1]);
-        const int32_t x1 = std::min<int32_t>(s.scissor[0] + s.scissor[2], (int32_t)at.width);
-        const int32_t y1 = std::min<int32_t>(s.scissor[1] + s.scissor[3], (int32_t)at.height);
+        const auto q = static_shadow_map::scale_rect(s.scissor[0], s.scissor[1], s.scissor[2], s.scissor[3], at.depth_pct);
+        const int32_t x0 = std::max(0, q.x), y0 = std::max(0, q.y);
+        const int32_t x1 = (int32_t)std::min<int64_t>((int64_t)q.x + q.w, (int64_t)at.width);
+        const int32_t y1 = (int32_t)std::min<int64_t>((int64_t)q.y + q.h, (int64_t)at.height);
         d.sc = {{x0, y0}, {(uint32_t)std::max(0, x1 - x0), (uint32_t)std::max(0, y1 - y0)}};
     }
     std::memcpy(d.blend, s.blend_color, sizeof d.blend);
@@ -6344,12 +6363,13 @@ void make_dummies() {
 
 // ---- clears: between the draws of a pass, cut by scissor 0 (as deko3d programs every clear), a channel mask with
 // a full-screen triangle (vkCmdClearAttachments has no write mask; TOTK's maxwell.md 1.3) ----
-VkRect2D clear_rect(const NvnState& s, uint32_t w, uint32_t h) {
+VkRect2D clear_rect(const NvnState& s, uint32_t w, uint32_t h, uint32_t pct = 100) {
     VkRect2D r{{0, 0}, {w, h}};
-    if (s.scissor[2] > 0 && s.scissor[3] > 0) {
-        const int32_t x0 = std::clamp(s.scissor[0], 0, (int32_t)w), y0 = std::clamp(s.scissor[1], 0, (int32_t)h);
-        const int32_t x1 = std::clamp(s.scissor[0] + s.scissor[2], 0, (int32_t)w);
-        const int32_t y1 = std::clamp(s.scissor[1] + s.scissor[3], 0, (int32_t)h);
+    if (s.scissor[2] > 0 && s.scissor[3] > 0) {   // (pct: the target at pct % of the game's side, issue 1295)
+        const auto q = static_shadow_map::scale_rect(s.scissor[0], s.scissor[1], s.scissor[2], s.scissor[3], pct);
+        const int32_t x0 = std::clamp(q.x, 0, (int32_t)w), y0 = std::clamp(q.y, 0, (int32_t)h);
+        const int32_t x1 = (int32_t)std::clamp<int64_t>((int64_t)q.x + q.w, 0, (int64_t)w);
+        const int32_t y1 = (int32_t)std::clamp<int64_t>((int64_t)q.y + q.h, 0, (int64_t)h);
         r = {{x0, y0}, {(uint32_t)std::max(0, x1 - x0), (uint32_t)std::max(0, y1 - y0)}};
     }
     return r;
@@ -6629,7 +6649,7 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
     }
     clear_after_draws(cmd);
     begin_pass(cmd, at);
-    const VkRect2D rect = clear_rect(s, at.width, at.height);
+    const VkRect2D rect = clear_rect(s, at.width, at.height, at.depth_pct);
     if (!rect.extent.width || !rect.extent.height) return;
     VkClearAttachment ca{};
     ca.aspectMask = aspect;

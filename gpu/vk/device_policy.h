@@ -178,6 +178,17 @@ inline uint64_t wb_shadow_cap(uint64_t allowed, bool integrated) {
     return integrated ? std::min<uint64_t>(eighth, 512 * kMB) : eighth;
 }
 
+/// The static shadow map's side in % of the game's (vk_texture.cpp create, static_shadow_map.h; issue 1295): 75 on a
+/// dedicated card the driver allows under 8.5 GB, 100 elsewhere and when the allowance is not known. Those are the cards that
+/// keep every large ASTC texture as BC3 too (astc_bc_policy.h); the RX 6600 in issue 1066 (8 GB) was allowed 6.5-7.4 GB and
+/// used 6.1-6.3 GB of it in Kokiri Forest, and the map at 75 % (9216) takes 126 MB of its 288 MB off. An integrated GPU stays
+/// whole: its VRAM is the system's RAM, where the allowance does not say what is short (the Ally on the Test Farm ran out of
+/// RAM with the map whole and at 75 %). 50 % only by its switch: there the grass's and the branches' shadows on the ground are
+/// visibly coarser and stepped (an RX 9070 XT at 2560x1440, Death Mountain Trail)
+inline uint32_t shadow_map_pct(uint64_t allowed, bool dedicated) {
+    return dedicated && allowed && allowed < 8 * kGB + 512 * kMB ? 75u : 100u;
+}
+
 /// What the spare capture buffers may hold (vk_memory.cpp cap_spare_max): 32 MB where the driver allows 6.5 GB or less
 /// (after a load the retired buffers, 40-60 MB each, stayed as spares for good), no limit elsewhere or with the allowance unknown
 inline uint64_t cap_spare_max(uint64_t allowed) {
@@ -253,7 +264,7 @@ inline bool parse_decimal(const char* text, double hi, double& out) {
 enum class Sw : unsigned {
     astc_on_cpu, batch_submits, compute_builds_serial, pcache_fetch_lock, split_before_draw, ub_snapshot, split_ub_flush,
     occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers, acquire_ahead,
-    mesh_fallback_strict_fmul, bc_copy_per_layer,
+    mesh_fallback_strict_fmul, bc_copy_per_layer, shadow_map_pct,
     fetch_bounds, nan_bits, gather_offset,   // (device_policy_fixes_env's three)
     count
 };
@@ -495,6 +506,9 @@ struct DevicePolicy {
     uint64_t compact_min_free = 0;
     // The write-back shadows' VRAM at most (policy_rule::wb_shadow_cap). RX_VK_WB_SHADOW_MB. Site (vk_memory.cpp shadow_room), step 3
     uint64_t wb_shadow_cap = 0;
+    // The static shadow map's side in % of the game's (policy_rule::shadow_map_pct). RX_VK_SHADOW_MAP_SIZE=100, 75 or 50;
+    // any other value is ignored and named in the log. Read (vk_texture.cpp create)
+    uint32_t shadow_map_pct = 100;
     // What the spare capture buffers may hold (policy_rule::cap_spare_max; ~0: no limit). RX_VK_CAP_SPARE_MB=<MB>, 0 no
     // limit. Read where the switch set it (set(Sw::cap_spare_max)); else the site (vk_memory.cpp cap_spare_max) asks the
     // rule with the allowance at its own first call
@@ -640,6 +654,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.target_pool_mb = target_pool::default_mb(allowed);
     p.compact_min_free = vram_compact::default_min_free(allowed);
     p.wb_shadow_cap = wb_shadow_cap(allowed, integrated);
+    p.shadow_map_pct = shadow_map_pct(allowed, f.discrete());
     p.cap_spare_max = cap_spare_max(allowed);
     p.staging_keep = staging_keep(allowed);
     p.image_blocks_at_start = (uint32_t)vram_compact::blocks_at_start(heap, 32 * kMB, true, integrated);
@@ -743,6 +758,11 @@ template <class Get> void device_policy_env(DevicePolicy& p, const DeviceFacts& 
     if (number(Sw::cap_spare_max, "RX_VK_CAP_SPARE_MB", 0, 1048576, n)) p.cap_spare_max = n ? n << 20 : ~0ull;   // (0: no limit)
     if (number(Sw::staging_keep, "RX_VK_STAGING_KEEP_MB", 0, 1048576, n)) p.staging_keep = n << 20;
     if (number(Sw::workers, "RX_VK_WORKERS", 1, 16, n)) p.workers = (unsigned)n;
+    if (const char* e = get("RX_VK_SHADOW_MAP_SIZE"); e && *e) {   // (three sizes only: the map's side in % of the game's)
+        if (policy_rule::parse_number(e, 50, 100, n) && (n == 50 || n == 75 || n == 100))
+            p.shadow_map_pct = (uint32_t)n, mark(Sw::shadow_map_pct, "RX_VK_SHADOW_MAP_SIZE", e);
+        else note("RX_VK_SHADOW_MAP_SIZE", e, " ignored (not 100, 75 or 50)");
+    }
 }
 
 /// The translation's three fixes' switches over them (RX_VK_FETCH_BOUNDS, RX_VK_NAN_BITS, RX_VK_GATHER_OFFSET), read once
@@ -868,6 +888,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         if (p.cap_spare_max == ~0ull) l.add("no limit");
         else l.add("%llu", mb(p.cap_spare_max));
         if (p.set(Sw::cap_spare_max)) l.add("*");
+        l.add("; static shadow map %u%%%s", (unsigned)p.shadow_map_pct, p.set(Sw::shadow_map_pct) ? "*" : "");
         l.add("; blocks at the start %u, of %llu MB (targets %llu); count line %u%%", (unsigned)p.image_blocks_at_start, mb(p.vma_block),
               mb(p.target_block), (unsigned)p.count_line_pct);
         l.flag("room_in_blocks_rule", p.room_in_blocks_rule);

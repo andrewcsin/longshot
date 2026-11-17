@@ -708,6 +708,7 @@ SW(RX_VK_SAMPLER_CACHE, player, bool, "the per-thread sampler table on; the para
 SW(RX_VK_SEED_CHECK, diag, bool, "off (shader seed closed after the start)", "1 keeps the shader seed open and marks each program miss with the seed stages it holds.")
 SW(RX_VK_SHADER_DIR, diag, string, "compiled-in built-in shaders", "Takes each built-in shader from <folder>/<name>.spv when that file is SPIR-V, logging each once.")
 SW(RX_VK_SHADOW_BIAS, tune, string, "250000,0 (units,slope) added on character shadow maps", "Sets the depth bias <units>,<slope> added to the characters' shadow maps; 0 leaves the game's own.")
+SW(RX_VK_SHADOW_MAP_SIZE, hw, int, "Auto: the static shadow map (12288 x 12288 D16) at 75 % of its side on a dedicated card the driver allows under 8.5 GB at the start, whole elsewhere (device_policy.h shadow_map_pct)", "100, 75 or 50 makes the static shadow map at that share of its side on any card (9216: 126 MB less, 6144: 216 MB less), its edges coarser by as much; any other value is ignored and named in the log.")
 SW(RX_VK_SHOTS, diag, string, "no screenshots", "Folder for a PNG every RX_VK_SHOT_EVERY presents; also the frame dumps' fallback folder.")
 SW(RX_VK_SHOT_EVERY, diag, int, "300 presents", "How often RX_VK_SHOTS writes a PNG, in presents (minimum 1).")
 SW(RX_VK_SHOT_FROM, diag, int, "-1: no range", "First present of a range in which every present is shot (with RX_VK_SHOTS and RX_VK_SHOT_TO).")

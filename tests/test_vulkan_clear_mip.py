@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
-from srccut import block   # noqa: E402
+from srccut import block, between   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
@@ -29,6 +29,7 @@ def main():
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "static_shadow_map.h"
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"FAIL:%d %s\n",__LINE__,#x); std::exit(1); } } while (0)
 struct Texture {
     VkImage image=(VkImage)1; VkImageType type=VK_IMAGE_TYPE_2D; VkFormat format=VK_FORMAT_R8G8B8A8_UNORM;
@@ -36,6 +37,7 @@ struct Texture {
     uint64_t gpu=0x1000;
     uint32_t width=64,height=32,depth=1,layers=4,levels=4,skip=0;
     int nvn_format=1; bool bc=false,astc=false,sparse=false,gpu_written=false,released=false,only_cleared=false;
+    uint32_t rt_pct=100;
 } tex;
 struct nvn_tex { uint64_t gpu=0x1000; };
 struct nvn_view { bool set_levels=false,set_layers=false; uint8_t base_level=0,nlevels=0; uint16_t min_layer=0,nlayers=0; };
@@ -46,6 +48,7 @@ struct nvn_p_clear_tex { const nvn_tex* tex; nvn_view view{}; bool has_view=true
 struct TextureAttachment { VkImageView view; VkFormat format; VkImage blocks; };
 unsigned selected_mip, expected_mip, first_layer, clear_count, whole_count, touched[4][4];
 unsigned block_copies;
+VkRect2D last_rect;
 void warn(int, const char*) {}
 template<typename... T> void logf(const char*,T...) {}
 Texture* texture_get(const nvn_tex*,bool) { return &tex; }
@@ -92,8 +95,8 @@ void vkCmdBeginRendering(VkCommandBuffer,const VkRenderingInfo* info) {
         CHECK(info->renderArea.extent.height==std::max(1u,tex.height>>selected_mip));
     }
 }
-void vkCmdClearAttachments(VkCommandBuffer,uint32_t,const VkClearAttachment*,uint32_t,const VkClearRect*) {
-    ++clear_count; ++touched[selected_mip][first_layer];
+void vkCmdClearAttachments(VkCommandBuffer,uint32_t,const VkClearAttachment*,uint32_t,const VkClearRect* r) {
+    ++clear_count; ++touched[selected_mip][first_layer]; last_rect=r->rect;
 }
 void vkCmdEndRendering(VkCommandBuffer) {}
 void vkCmdClearColorImage(VkCommandBuffer,VkImage,VkImageLayout,const VkClearColorValue*,uint32_t,const VkImageSubresourceRange* r) {
@@ -101,6 +104,12 @@ void vkCmdClearColorImage(VkCommandBuffer,VkImage,VkImageLayout,const VkClearCol
 }
 void vkCmdClearDepthStencilImage(VkCommandBuffer,VkImage,VkImageLayout,const VkClearDepthStencilValue*,uint32_t,const VkImageSubresourceRange*) { CHECK(false); }
 ''' + block(texture, "void copy_block_attachment(") + "\n" + block(source, "struct Sub {") + ";\n" + block(source, "bool resolve(") + "\n" + block(source, "void clear_tex(") + r'''
+struct nvn_p_copy_bt { const nvn_tex* tex; nvn_view view{}; bool has_view=true; NVNcopyRegion r{}; uint64_t buf=0; };
+bool b2t_copied;
+void b2t_head(const nvn_p_copy_bt& p, bool to_image) {   // (copy_b2t up to its copy, as vk_xfer.cpp has it)
+''' + between(block(source, "void copy_b2t("), "    Sub s;\n    if (!resolve(", "    uint64_t size = 0;") + r'''
+    b2t_copied = true;
+}
 void run(uint32_t skip,uint32_t logical,uint32_t layer,bool whole) {
     tex=Texture{}; tex.skip=skip; std::memset(touched,0,sizeof touched); clear_count=whole_count=0;
     expected_mip=logical-skip;
@@ -142,7 +151,30 @@ int main() {
     astc.r.width=64; astc.r.height=32;
     clear_tex(VK_NULL_HANDLE,state,astc);
     CHECK(!tex.gpu_written && clear_count==0 && whole_count==0 && block_copies==0);
-    std::puts("PASS: array clears and BC volume clears preserve mip and slice addressing; ASTC images are not cleared");
+    // (an image made at 50 % of the game's side, issue 1295: a copy with a buffer skipped both ways, its texels not the
+    // storage's; a whole image copied)
+    for (int pct : {100, 50}) for (int to_image=0;to_image<2;++to_image) {
+        tex=Texture{}; tex.layers=1; tex.levels=1; tex.rt_pct=(uint32_t)pct; b2t_copied=false;
+        nvn_p_copy_bt bt{&input}; bt.view.set_levels=true; bt.view.nlevels=1; bt.view.set_layers=true; bt.view.nlayers=1;
+        bt.r.width=8; bt.r.height=8;
+        b2t_head(bt,to_image!=0);
+        CHECK(b2t_copied==(pct==100));
+    }
+    // (an image made at 50 % of the game's side, issue 1295: the game's region in its texels, edges rounded outward)
+    for (int whole=0;whole<2;++whole) {
+        tex=Texture{}; tex.width=32; tex.height=16; tex.layers=1; tex.levels=1; tex.rt_pct=50;
+        expected_mip=0; clear_count=whole_count=block_copies=0;
+        nvn_p_clear_tex half{&input};
+        half.view.set_levels=true; half.view.base_level=0; half.view.nlevels=1;
+        half.view.set_layers=true; half.view.min_layer=0; half.view.nlayers=1;
+        half.r=whole ? NVNcopyRegion{0,0,0,64,32,1} : NVNcopyRegion{3,5,0,4,2,1};   // (texels 3..6, 5..6: 1..3, 2..3)
+        clear_tex(VK_NULL_HANDLE,state,half);
+        CHECK(tex.gpu_written);
+        if (whole) CHECK(whole_count==1 && clear_count==0);   // (the game's whole image: the whole smaller one)
+        else CHECK(clear_count==1 && last_rect.offset.x==1 && last_rect.offset.y==2 && last_rect.extent.width==3 &&
+                   last_rect.extent.height==2);
+    }
+    std::puts("PASS: array clears and BC volume clears preserve mip and slice addressing; ASTC images are not cleared; regions in an image at 50 % land where the game's do");
 }
 '''
     with tempfile.TemporaryDirectory(prefix="longshot-clear-mip-") as directory:
@@ -151,7 +183,7 @@ int main() {
         flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if args.sanitize else []
         subprocess.run([args.cxx,"-std=c++20","-O1","-Wall","-Werror",
                         "-Wno-missing-field-initializers",*flags,
-                        "-I"+str(args.headers),str(cpp),"-o",str(exe)],check=True)
+                        "-I"+str(args.headers),"-I"+str(ROOT / "gpu/vk"),str(cpp),"-o",str(exe)],check=True)
         subprocess.run([str(exe)],check=True,timeout=10)
 
 

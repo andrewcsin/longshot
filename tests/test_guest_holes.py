@@ -176,7 +176,8 @@ MODES = ("allholes", "holes", "data", "tail", "outside", "nofd", "pipe")
 
 def cut_upload_all_zero():
     src = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
-    return block(src, "bool upload_all_zero(Texture&", "gpu/vk/vk_texture.cpp") + "\n"
+    return (block(src, "void clear_to_zero(Texture& tex) {", "gpu/vk/vk_texture.cpp") + "\n" +
+            block(src, "bool upload_all_zero(Texture&", "gpu/vk/vk_texture.cpp") + "\n")
 
 
 def run_upload_all_zero(cxx, tmp):

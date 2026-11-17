@@ -64,6 +64,7 @@
 #include "host_shaders/bc7_encoder_comp_spv.h"
 #include "bc_levels.h"
 #include "astc_bc_policy.h"
+#include "static_shadow_map.h"   // (issue 1295: the static shadow map made smaller)
 #include "astc_reuse.h"
 #include "drawn_writeback.h"
 #include "vram_compact.h"
@@ -2155,6 +2156,21 @@ bool reuse_upload(Texture& tex, uint64_t total) {
     return true;
 }
 
+/// (longshot) The whole image cleared to zero on the upload command buffer: all-zero bits, in every format the uploads that
+/// clear take (upload_all_zero; the static shadow map made smaller, issue 1295)
+void clear_to_zero(Texture& tex) {
+    texture_resident_flush(&tex);
+    checkpoint_mark(upload_cmd(), tex.gpu, 'u');
+    const VkImageSubresourceRange range{tex.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    if (tex.aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
+        const VkClearDepthStencilValue z{0.0f, 0};
+        vkCmdClearDepthStencilImage(upload_cmd(), tex.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &range);
+    } else {
+        const VkClearColorValue z{};
+        vkCmdClearColorImage(upload_cmd(), tex.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &range);
+    }
+}
+
 /// (longshot) A big texture whose whole storage is zero: the image cleared to zero on the GPU, not unswizzled on the CPU. All-zero
 /// bits are 0 in every format this path takes (not ASTC or BC, not one widened on the way), so the clear is what the unswizzle
 /// would have made. The game's shadow map (12288 x 12288 D16, 288 MB, its storage fresh and zero) took 73 ms of the replay
@@ -2243,16 +2259,7 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
                  tex.height, tex.nvn_format, (unsigned long long)(total >> 20), ms, what);
         return false;
     }
-    texture_resident_flush(&tex);
-    checkpoint_mark(upload_cmd(), tex.gpu, 'u');
-    const VkImageSubresourceRange range{tex.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-    if (tex.aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
-        const VkClearDepthStencilValue z{0.0f, 0};
-        vkCmdClearDepthStencilImage(upload_cmd(), tex.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &range);
-    } else {
-        const VkClearColorValue z{};
-        vkCmdClearColorImage(upload_cmd(), tex.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &range);
-    }
+    clear_to_zero(tex);
     if (told.fetch_add(1) < 4)
         logf("vk: upload: %ux%u NVN %#x (%llu MB) is all zero: cleared on the GPU (checked in %.1f ms, %s)", tex.width, tex.height,
              tex.nvn_format, (unsigned long long)(total >> 20), ms, what);
@@ -2297,6 +2304,22 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     PROF(PROF_UPLOAD);
     if (upload_never(tex)) return false;
     const uint64_t total = tex.guest_size;
+    if (tex.rt_pct != 100) {   // (longshot, issue 1295: an image smaller than the game's, whose texels are not the storage's)
+        // its first upload, with nothing in it yet: cleared to zero (the game's one upload of it is its fresh, all-zero
+        // storage), not left undefined until it is drawn. Any later one (a page the CPU wrote after the GPU only cleared it:
+        // texture_touch's CPU-over-GPU path) is left out, so what the GPU cleared or drew stays: a clear of the whole image
+        // would take every shadow of the area for that page. Either way done, not tried again 30 frames on
+        st_uploads++;
+        if (!tex.uploaded && !tex.gpu_written) {
+            clear_to_zero(tex);
+            return true;
+        }
+        static int logged;
+        if (logged++ < 8)
+            logf("vk: upload into %#llx %ux%u, made at %u%% of the game's side: left out (its texels cannot be placed in "
+                 "it; what the GPU put there stays)", (unsigned long long)tex.gpu, tex.width, tex.height, tex.rt_pct);
+        return true;
+    }
     st_uploads++;
     {   // RX_VK_LOG_UPLOADS=<present>: the uploads from that present on (200 of them; what churns)
         static const int64_t from = getenv("RX_VK_LOG_UPLOADS") ? atoll(getenv("RX_VK_LOG_UPLOADS")) : -1;
@@ -2888,6 +2911,22 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             x.width = std::max(1u, x.width >> x.skip), x.height = std::max(1u, x.height >> x.skip);
             x.depth = std::max(1u, x.depth >> x.skip);
             x.levels -= x.skip;
+        }
+    }
+    {   // (longshot, issue 1295) the static shadow map (12288 x 12288 D16, 288 MB) smaller on cards with little VRAM:
+        // static_shadow_map.h. Its size by the PC and RX_VK_SHADOW_MAP_SIZE, by the allowance at the start: the same in
+        // every area of the run (device_policy.h shadow_map_pct)
+        const bool cand = static_shadow_map::candidate(x.type == VK_IMAGE_TYPE_2D, d.format, x.levels, x.layers,
+                                                       d.samples, x.width, x.height);
+        x.rt_pct = cand ? dev.policy.shadow_map_pct : 100u;
+        if (x.rt_pct != 100) {
+            const uint32_t w = static_shadow_map::side(x.width, x.rt_pct), h = static_shadow_map::side(x.height, x.rt_pct);
+            static int logged;
+            if (logged++ < 8)
+                logf("vk: texture %#llx %ux%u D16 (NVN %#x), the static shadow map: made at %ux%u, %u%% (%llu MB less; "
+                     "RX_VK_SHADOW_MAP_SIZE=100: whole)", (unsigned long long)t->gpu, x.width, x.height, d.format, w, h,
+                     x.rt_pct, (unsigned long long)(((uint64_t)x.width * x.height * 2 - (uint64_t)w * h * 2) >> 20));
+            x.width = w, x.height = h;
         }
     }
     if (!texture_size_ok(x.type, x.width, x.height, x.depth, x.layers, d.samples)) {
@@ -4651,7 +4690,9 @@ struct DrawnBatch {
 std::deque<DrawnBatch> drawn_batches;
 constexpr size_t kDrawnBatches = 4;   // (open at once: with the GPU that far behind, the textures due wait)
 void drawn_writeback_note(Texture* tex) {
-    if (tex->writeback_noted || !drawn_writeback::noted(tex->gpu, tex->guest_size, tex->levels)) return;
+    // (an image smaller than the game's, issue 1295: its texels are not the storage's. Today that is only the static shadow
+    // map, a depth image, which is never flushable and so never noted: kept for a smaller colour image, which would be)
+    if (tex->writeback_noted || tex->rt_pct != 100 || !drawn_writeback::noted(tex->gpu, tex->guest_size, tex->levels)) return;
     tex->writeback_noted = true;
     std::lock_guard lk(drawn_mu);
     drawn_noted.push_back({tex->gpu, tex});

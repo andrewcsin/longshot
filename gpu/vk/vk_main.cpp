@@ -1072,7 +1072,11 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     const bool timeline = !(timeline_env && env_value_off(timeline_env));
     const bool set_too_big = mode == VK_PRESENT_MODE_FIFO_KHR && caps.maxImageCount &&
                              (uint32_t)std::max(opts.framegen, 0) > caps.maxImageCount - std::min(caps.maxImageCount, caps.minImageCount);
-    const uint32_t fg_sets = timeline && !set_too_big ? 2 : 1;
+    // (under FIFO, display_main holds the frames a refresh apart (vk_framegen.cpp fifo_slot), which needs the display's refresh.
+    // With none known (display_refresh_mhz 0) the frames go as they come, and two sets' images would only let FIFO queue more
+    // of them than main's one set did: more delay, nothing gained. One set's there, as before: the review of #1442)
+    const bool fifo_unpaced = mode == VK_PRESENT_MODE_FIFO_KHR && display_refresh_mhz() <= 0;
+    const uint32_t fg_sets = timeline && !set_too_big && !fifo_unpaced ? 2 : 1;
     // (at most kPresentSlotsMax over the least, present_image's frame slots: an image past them would share a slot with
     // the set still shown (docs/design.md section 13, rule 4) and cost video memory for nothing. swapchain_framegen stops at
     // 4, so two sets ask for 8 today; the cap keeps that so if it changes: HumanBean's review of #1362)

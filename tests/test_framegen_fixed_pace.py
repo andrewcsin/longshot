@@ -420,7 +420,8 @@ def check_sources(source, main_cpp):
         "display_main: a frame on the timeline is late against its own time"
 
     chain = block(main_cpp, "bool create_swapchain(", where="gpu/vk/vk_main.cpp")
-    assert "const uint32_t fg_sets = timeline && !set_too_big ? 2 : 1;" in chain and \
+    assert "const uint32_t fg_sets = timeline && !set_too_big && !fifo_unpaced ? 2 : 1;" in chain and \
+        "const bool fifo_unpaced = mode == VK_PRESENT_MODE_FIFO_KHR && display_refresh_mhz() <= 0;" in chain and \
         "const bool set_too_big = mode == VK_PRESENT_MODE_FIFO_KHR && caps.maxImageCount &&" in chain and \
         'getenv("RX_VK_FG_TIMELINE")' in chain and \
         "caps.minImageCount + std::min<uint32_t>(fg_sets * (uint32_t)swapchain_framegen()," in chain and \

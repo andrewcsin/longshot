@@ -74,12 +74,10 @@ uint64_t memory_writeback_value(uint64_t guest, uint64_t size, bool* ever, uint6
 static void readback_disabled(bool off) {
 #ifdef _WIN32
     require(_putenv_s("RX_VK_NO_READBACK_WAIT", off ? "1" : "") == 0, "authored environment failed");
-    _putenv_s("RX_VK_MIRROR_DEFER", "");
     _putenv_s("RX_VK_ASYNC_IMPORT", "");
 #else
     require((off ? setenv("RX_VK_NO_READBACK_WAIT", "1", 1) : unsetenv("RX_VK_NO_READBACK_WAIT")) == 0,
             "authored environment failed");
-    unsetenv("RX_VK_MIRROR_DEFER");
     unsetenv("RX_VK_ASYNC_IMPORT");
 #endif
 }

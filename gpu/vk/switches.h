@@ -85,12 +85,21 @@ inline bool ours(const char* name, size_t len) {
 }
 /// Whether a name could be a row at all: one of the three families
 inline bool listed_family(const char* name, size_t len) { return ours(name, len) || (len > 9 && !std::strncmp(name, "LONGSHOT_", 9)); }
+/// Whether the list leaves a switch's value out. Co-op never logs its room's secret nor an address (docs/coop.md, invite codes;
+/// host/coop.c's settings lines): the secret, the relay and the STUN servers are said as set, "<private>". (A whole invite code is
+/// taken out of the environment before the renderer starts, and the few files that may name its variable are fixed by a test: not this one)
+inline bool value_private(const char* name) {
+    static const char* const names[] = {"HOS_COOP_ROOM", "HOS_COOP_SERVER", "HOS_COOP_STUN", "HOS_COOP_STUN_PUBLIC"};
+    for (const char* n : names)
+        if (!std::strcmp(name, n)) return true;
+    return false;
+}
 
 /// What the run has set, said through log(const char* line): one line naming every switch set with its value and kind
 /// ("vk: switches set (2): RX_VK_ASYNC=0 (hw), RX_VK_DRAW_STATS=1 (diag)", or "vk: switches set: none"), then one line for
 /// each RX_ or HOS_ name that is set and is no switch: a removed one with what became of it, another as not a switch of this build.
 /// env: the environment's entries, "NAME=value", ended by a nullptr (environ). A value that names a file or folder is said as
-/// "<a path>", and another is cut at 48 characters. Returns how many names were set that are no switch.
+/// "<a path>", another is cut at 48 characters, and a value_private one is said as "<private>". Returns how many names were set that are no switch.
 template <class Log> int report(const char* const* env, Log log) {
     std::string set;
     int n_set = 0, strangers = 0;
@@ -100,7 +109,8 @@ template <class Log> int report(const char* const* env, Log log) {
         const std::string name(*e, (size_t)(eq - *e));
         if (const Row* r = find(name.c_str())) {
             std::string value(eq + 1);
-            if (value.find_first_of("/\\") != std::string::npos) value = "<a path>";   // (a log is shared: no folder names)
+            if (value_private(name.c_str())) value = "<private>";
+            else if (value.find_first_of("/\\") != std::string::npos) value = "<a path>";   // (a log is shared: no folder names)
             else if (value.size() > 48) value = value.substr(0, 45) + "...";
             set += (n_set++ ? ", " : "") + name + "=" + value + " (" + kind_name(r->kind) + ")";
         } else if (!ours(name.c_str(), name.size())) {

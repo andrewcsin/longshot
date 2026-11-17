@@ -1518,6 +1518,23 @@ draw's light block and environment cube are read once a frame), the bit and two 
   makes the sun's direct light alone into plane 0, and the indirect pass (lights, bounces, specular ray) runs at the scaled size, **at scale 1 too** (a second dispatch at full size, sample pixel = pixel); the back pass adds
   plane 0 once (`nf.scale.w`). The sun is in no signal, so it is not counted twice; `denoise=0` and `1` keep everything in the one pass and the sun in the diffuse signal as before. A change between the engines restarts the
   accumulation (plane 0 is the running mean there, the sun here). `view=sun` shows the plane (it shows the full-size sun at every scale); the status line says `the sun's direct light at full size, outside the denoiser`.
+- **Late layers (Link's eyes), the owner's pictures of 2026-11-17.** In the mode the eyes are flat pink discs with the right outline (`owner-eyes-pt.png`), the eyebrows and the mouth are right, Navi's wings are gone and her body a
+  white blob; the game's own picture (F8) has irises, highlights and wings. So the pixels of the eyes are **covered** (a guided draw stored a guide there, a flat pinkish albedo, the eyeball's base) and a **later draw** put the
+  rest of the picture there (the iris and the highlight, the wings): the mode replaces a covered pixel's colour whole with `albedo x light`, so whatever a later draw wrote over it is lost. The code can say which draws can do
+  that: a draw that **blends** never stores guides (a lit draw binds the guides' scratch set), and a program that is **not a lit one** has no guide store at all. What it cannot say is which of them the eyes are.
+  **The probe that was built answered nothing**: its one run (`play-1117-084613`, `late probe, frame 7230`) is the frame the game goes from loading to play (`control: state loading -> play at frame 7230`, the Deku Tree
+  area, 10 guided draws, and 128 x 128, 320 x 180 and 640 x 360 draws that are cube maps and half-size passes, not the scene's), and the probe listed every colour-writing draw whatever its target.
+  **Now**: (1) the probe lists only draws whose viewport is the scene's, with how many guided draws came before the first of each group (a decal over a face comes after the face's own), and is **startable live**: `lateprobe=<frames>`
+  in the control file logs the next frames (`RX_VK_RT_PT_LATE` is the same at the start): stand with Link's face in the picture, write `lateprobe=3`, and the groups after the face's guided draws are the candidates;
+  (2) **`probepixel=x,y`** (fractions of the picture, `RX_VK_RT_PT_PROBEPIXEL`; `probepixel=off` is any word that does not parse) puts a line in the status with what the guides hold at that pixel (the flags, the roughness,
+  covered or not, the albedo, F0) beside the **game's own colour** there: at an eye and at the skin beside it the two lines say whether the eye pixels have a guide that is not the face's (the eyeball's own, flat) and what the
+  game drew over it; (3) **the fix for the part the code can do**: a blended draw of a lit program now binds a guide set whose F0-and-flags image is a **marker** (RGBA8 of the scene's size, cleared with the guides), so it
+  marks the pixels it touches (its flags in the alpha) and stores no guide; **`latekeep=1`** (default **off**: not known to be the eyes' draw; `RX_VK_RT_PT_LATEKEEP`) runs a small pass (`rt_pt_mark.comp`) before the trace
+  pass that takes the guide out under every marked pixel, so that pixel is not covered and **keeps the game's colour whole** (the game's lighting there, not the mode's): no per-program list, one cheap pass. **What it does
+  to other blended lit draws**: water, glass and translucent lit surfaces (they marked nothing before and were lit as the opaque surface behind them) keep the game's picture, with the game's own lighting; a decal's
+  transparent corners, where the draw wrote a fully transparent texel without a discard, are marked too, and show the game's lighting of the face instead of the mode's (a faint edge; alpha-tested decals do not have it).
+  Eyebrows, mouths and blob shadows that are blended lit decals keep the game's colour; **not covered**: a draw by a program that is not a lit one (particles, Navi's wings, unlit eyes) leaves no marker: for those the probe's
+  list says which they are, and the same marker would need a store in their programs (a patch like the lit programs'), which is not built before the probe has named them.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

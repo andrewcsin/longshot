@@ -58,6 +58,7 @@
 #include "shaders/rt_pt_hit_full_comp_spv.h"
 #include "shaders/rt_pt_comp_spv.h"
 #include "shaders/rt_pt_luma_comp_spv.h"
+#include "shaders/rt_pt_mark_comp_spv.h"
 #include "shaders/rt_pt_median_comp_spv.h"
 #include "shaders/rt_pt_omm_comp_spv.h"
 
@@ -159,12 +160,13 @@ struct Frame {
     float hit[4], bounce[4], more[4], mover[4];
     float prev_view_proj[16];
     int32_t scaled[4];
+    int32_t probe[4];
     float lightx[4];
     int32_t cuts[4];
     float prev_eye[4];
 };
 static_assert(sizeof(Frame) <= kFrameBytes);
-static_assert(sizeof(Frame) == 432, "rt_pt.comp's block");
+static_assert(sizeof(Frame) == 448, "rt_pt.comp's block");
 
 struct State {
     std::mutex mu;
@@ -173,7 +175,7 @@ struct State {
     std::string ctl_last;
     // made once
     bool tried = false, ready = false;
-    Pipe main, bounce, hit, median, luma, pd_temporal, pd_atrous, pd_compose;
+    Pipe main, bounce, hit, median, luma, mark, pd_temporal, pd_atrous, pd_compose;
     bool hit_told = false;
     const char* hit_why = "";
     bool hit_in_use = false, bounce_used = false;
@@ -189,9 +191,13 @@ struct State {
     uint32_t imgs_made = 0, imgs_freed = 0;
     uint64_t bytes_live = 0, bytes_pending = 0;
     // the late probe (RX_VK_RT_PT_LATE=<frames>): the draws before the fog's composite that write colour, by program and state, to find what writes a pixel the guides do not know of (docs, Path-traced mode)
-    std::map<std::string, uint32_t> late;
+    std::map<std::string, std::pair<uint32_t, uint32_t>> late;   // (by program and state: the draws, and the guided draws before the first)
+    std::atomic<int> late_left{[] {
+        const char* e = getenv("RX_VK_RT_PT_LATE");
+        return e && *e ? std::min(std::max(std::atoi(e), 0), 1000) : 0;
+    }()};   // (frames the probe still logs: the environment's at the start, `lateprobe=` live)
     uint64_t late_frame = 0;
-    uint32_t late_logged = 0, late_with_guides = 0;
+    uint32_t late_with_guides = 0;
     uint32_t dn_idle = 0, off_idle = 0;   // (frames the denoiser's images have had no use, the mode has been off)
     Image hist, mom, filt;  // (D1: the signals' history by the frame's parity (RGBA32F, 4 layers: diffuse, specular), the luminance moments (RGBA16F, 2), the filter's two signals (RGBA16F, 4))
     bool dn_told = false, dn_failed = false, dn_in_use = false;
@@ -502,8 +508,10 @@ void read_ctl(State& k) {
     const pol::AlphaMode was_bounce = k.live.bounce_alpha, was_spec = k.live.spec_alpha;
     const int was_flat = k.live.flat_from;
     const float was_cut = k.live.light_cut, was_floor = k.live.light_floor;
+    const bool was_late = k.live.late_keep;
     for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) any |= pol::live_word(k.live, w) || pd::word(k.dn, w) || nrd::word(w);
-    if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat || k.live.light_cut != was_cut || k.live.light_floor != was_floor) k.live.reset = true;   // (the cost levers change the picture: the accumulation starts again)
+    if (k.live.late_probe > 0) k.late_left = k.live.late_probe, k.live.late_probe = 0;   // (lateprobe=<frames>: the probe logs the next frames)
+    if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat || k.live.light_cut != was_cut || k.live.light_floor != was_floor || k.live.late_keep != was_late) k.live.reset = true;   // (the cost levers change the picture: the accumulation starts again)
     if (any)
         logf("vk: rt path: switches now: %s, view %d, sun gain %.3f, sky gain %.3f, factor %.4g (0: measured; the factor's quantile %.2f), sky level %.1f, cone %.3f degrees, cap %d, settle %d, log %d",
              pol::mode_name(k.live.mode), static_cast<int>(k.live.view), static_cast<double>(k.live.sun), static_cast<double>(k.live.sky), static_cast<double>(k.live.factor), static_cast<double>(k.live.calpct),
@@ -565,7 +573,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.late_keep = k.live.late_keep, s.probe_x = k.live.probe_x, s.probe_y = k.live.probe_y, s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -594,39 +602,36 @@ std::string bits_text(int bits) {
     return out.empty() ? "none" : out;
 }
 
-/// RX_VK_RT_PT_LATE=<frames>: for that many frames, at the fog's composite, the draws before it that write colour, grouped by program and state (read once)
-int late_frames() {
-    static const int n = [] {
-        const char* e = getenv("RX_VK_RT_PT_LATE");
-        return e && *e ? std::min(std::max(std::atoi(e), 0), 1000) : 0;
-    }();
-    return n;
-}
+/// The late probe (RX_VK_RT_PT_LATE=<frames> at the start, or the word `lateprobe=<frames>` of the control file, live): for that many frames, at the fog's composite, the draws before it that write colour into a
+/// target of the scene's size (the viewport is the scene's: the cube maps, the half-size passes and the thumbnails are left out) and store no guides, grouped by program and state, each with how many guided draws
+/// (the lit draws that store guides) had been made when its first came: a decal over a face comes after the face's own draws
 void late_note(State& k, const NvnState& s, const Program& p, uint64_t now) {
+    const View& v = view();
+    if (!v.valid || static_cast<uint32_t>(s.viewport[0][2]) != v.width || static_cast<uint32_t>(s.viewport[0][3]) != v.height) return;
     std::lock_guard lk(k.mu);
     if (k.late_frame != now) k.late_frame = now, k.late.clear(), k.late_with_guides = 0;
     if (k.fog_frame == now || (s.chmask.mask & 0xfu) == 0 || p.key == kFog) return;   // (after the composite, or no colour written)
     const bool patched = p.rt_guide != 0, blended = (s.color.blend_en & 1u) != 0;
     if (patched && !blended) return k.late_with_guides++, void();   // (the draws that store the guides: counted, not listed)
     char text[256];
-    std::snprintf(text, sizeof text, "key %016llx %s, %s (src %u dst %u), depth test %u write %u func %u, polygon offset %u, alpha to coverage %u, colour mask %x, scissor %dx%d, viewport %.0fx%.0f",
+    std::snprintf(text, sizeof text, "key %016llx %s, %s (src %u dst %u), depth test %u write %u func %u, polygon offset %u, alpha to coverage %u, colour mask %x, scissor %dx%d",
                   static_cast<unsigned long long>(p.key), patched ? "patched (a lit program)" : "not patched", blended ? "blended" : "not blended", static_cast<unsigned>(s.blend[0].src_rgb), static_cast<unsigned>(s.blend[0].dst_rgb),
-                  static_cast<unsigned>(s.ds.dt), static_cast<unsigned>(s.ds.dw), static_cast<unsigned>(s.ds.df), static_cast<unsigned>(s.poly.offset_en), static_cast<unsigned>(s.ms.a2c), s.chmask.mask & 0xfu, s.scissor[2], s.scissor[3],
-                  static_cast<double>(s.viewport[0][2]), static_cast<double>(s.viewport[0][3]));
-    k.late[text]++;
+                  static_cast<unsigned>(s.ds.dt), static_cast<unsigned>(s.ds.dw), static_cast<unsigned>(s.ds.df), static_cast<unsigned>(s.poly.offset_en), static_cast<unsigned>(s.ms.a2c), s.chmask.mask & 0xfu, s.scissor[2], s.scissor[3]);
+    auto& g = k.late[text];
+    if (g.first++ == 0) g.second = k.late_with_guides;
 }
 /// The probe's lines for the frame, at the fog's composite (k.mu held)
 void late_log(State& k, uint64_t now) {
-    if (late_frames() <= 0 || k.late_logged >= static_cast<uint32_t>(late_frames()) || k.late_frame != now) return;
-    k.late_logged++;
-    logf("vk: rt path: late probe, frame %llu: %u draws before the fog's composite store the guides (patched, not blended); %zu groups write colour and do not (listed below: a blended lit program binds the guides' scratch set, a program that is not a lit one has none), "
-         "so a pixel they write after the face keeps the face's guide while its colour is theirs",
-         static_cast<unsigned long long>(now), k.late_with_guides, k.late.size());
+    if (k.late_left.load() <= 0 || k.late_frame != now) return;
+    k.late_left--;
+    logf("vk: rt path: late probe, frame %llu (%d more): %u draws into the scene's size before the fog's composite store the guides (patched, not blended); %zu groups write colour and do not (listed below: a blended lit program "
+         "binds the guides' scratch set, a program that is not a lit one has none), so a pixel they write after the face keeps the face's guide while its colour is theirs",
+         static_cast<unsigned long long>(now), k.late_left.load(), k.late_with_guides, k.late.size());
     std::string line;
     int n = 0;
-    for (const auto& [text, count] : k.late) {
-        char one[300];
-        std::snprintf(one, sizeof one, "%s: %u draws; ", text.c_str(), count);
+    for (const auto& [text, info] : k.late) {
+        char one[360];
+        std::snprintf(one, sizeof one, "%s: %u draws, the first after %u guided draws; ", text.c_str(), info.first, info.second);
         if (line.size() + std::strlen(one) > 700) logf("vk: rt path: late probe: %s", line.c_str()), line.clear();
         line += one;
         if (++n >= 80) break;
@@ -639,7 +644,7 @@ void note_draw(const NvnState& s, const Program& p) {
     if (!wanted()) return;
     State& k = st();
     const uint64_t now = texture_frame_no();
-    if (late_frames() > 0) late_note(k, s, p, now);
+    if (k.late_left.load() > 0) late_note(k, s, p, now);
     {
         std::lock_guard lk(k.mu);
         if (k.light.frame == now && k.light.cube_frame == now) return;
@@ -863,6 +868,16 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     const uint32_t slot = static_cast<uint32_t>(now % pol::kSlots);
     clear_slot(cmd, k, slot);
     full_barrier(cmd, "barrier (rt path: the lit colour and the guides, the counters cleared)");   // (the lit draws' colour and stores)
+    // latekeep=1: a pixel a blended draw of a lit program touched (the marker the guides keep) has its guide taken out, so that it is not covered and the game's colour stays: a decal or a second layer over a face
+    if (k.live.late_keep && guides.mark && guides.specular && make_pipe(k.mark, RT_PT_MARK_COMP_SPV, sizeof RT_PT_MARK_COMP_SPV, {kSampler, kStorage}, 8, "late layers' marker pass")) {
+        Writes w;
+        w.sampled(k.point, guides.mark);
+        w.stored(guides.specular);
+        const int32_t size[2] = {static_cast<int32_t>(v.width), static_cast<int32_t>(v.height)};
+        GprofSpan timed(cmd, "rt path: the late layers' guides taken out");
+        run(cmd, k.mark, w, v.width, v.height, size, sizeof size);
+        full_barrier(cmd, "barrier (rt path: the late layers' guides)");
+    }
     {
         Frame fr{};
         std::memcpy(fr.inv_view_proj, v.inv_view_proj, sizeof fr.inv_view_proj);
@@ -884,6 +899,8 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         std::memcpy(fr.prev_view_proj, v.prev_view_proj, sizeof fr.prev_view_proj);
         fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha), fr.cuts[1] = static_cast<int32_t>(k.live.spec_alpha), fr.cuts[2] = k.live.flat_from, fr.cuts[3] = k.live.sunacc > 1 && !k.camera_moved ? std::min(k.live.sunacc, static_cast<int>(memory)) : 0;
         fr.lightx[0] = emitters::panes_point() ? 1.0f : 0.0f, fr.lightx[1] = k.live.light_cut, fr.lightx[2] = k.live.light_floor, fr.lightx[3] = 0.0f;
+        fr.probe[0] = k.live.probe_x >= 0.0f ? std::min(static_cast<int32_t>(k.live.probe_x * static_cast<float>(v.width)), static_cast<int32_t>(v.width) - 1) : -1,
+        fr.probe[1] = k.live.probe_y >= 0.0f ? std::min(static_cast<int32_t>(k.live.probe_y * static_cast<float>(v.height)), static_cast<int32_t>(v.height) - 1) : -1, fr.probe[2] = fr.probe[3] = 0;
         fr.scaled[0] = scale, fr.scaled[1] = sample_at[0], fr.scaled[2] = sample_at[1], fr.scaled[3] = split ? 2 : 0;
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;

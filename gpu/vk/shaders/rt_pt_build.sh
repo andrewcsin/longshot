@@ -27,3 +27,5 @@ build rt_pt.comp rt_pt_hit_comp RT_PT_HIT_COMP_SPV -DBOUNCE -DHIT
 build rt_pt.comp rt_pt_hit_full_comp RT_PT_HIT_FULL_COMP_SPV -DBOUNCE -DHIT -DFULL
 build rt_pt.comp rt_pt_hit_alpha_comp RT_PT_HIT_ALPHA_COMP_SPV -DBOUNCE -DHIT -DALPHA
 build rt_pt.comp rt_pt_hit_alpha_fetch_comp RT_PT_HIT_ALPHA_FETCH_COMP_SPV -DBOUNCE -DHIT -DALPHA -DFETCH
+# the late layers' marker: the guide's flags taken out under the pixels a blended lit draw touched (latekeep=1)
+build rt_pt_mark.comp rt_pt_mark_comp RT_PT_MARK_COMP_SPV

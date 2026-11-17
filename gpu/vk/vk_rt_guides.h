@@ -15,6 +15,9 @@ struct Images {
     bool valid = false;
     VkImage normal_image = VK_NULL_HANDLE, albedo_image = VK_NULL_HANDLE, specular_image = VK_NULL_HANDLE;
     VkImageView normal = VK_NULL_HANDLE, albedo = VK_NULL_HANDLE, specular = VK_NULL_HANDLE;
+    /// (ours: the late layers' marker, RGBA8 of the scene's size: a pixel a blended draw of a lit program stored into this frame has a flags byte over 0 in the alpha; it holds nothing else)
+    VkImage mark_image = VK_NULL_HANDLE;
+    VkImageView mark = VK_NULL_HANDLE;
     uint32_t width = 0, height = 0;
 };
 Images frame_images();

@@ -8,20 +8,26 @@ same files, so a copy is all it takes.
     python -I scripts/longshot_saves.py export --to DIR     (Longshot's save into any folder)
     python -I scripts/longshot_saves.py scrub SRC --slot NN --out assets/saves/<name> [--name FARM]
     python -I scripts/longshot_saves.py check-repo-saves [DIR]   (every save in assets/saves, CONTRIBUTING.md)
+    python -I scripts/longshot_saves.py to-text [<name>] --out FILE [--slot N] [--settings] [--keep-date] [--dry-run]
+    python -I scripts/longshot_saves.py from-text FILE [<name>] [--slot N] [--replace-all] [--other-version] [--dry-run]
+    python -I scripts/longshot_saves.py check-text FILE
 
-import copies into Longshot, export copies out of it. <name> is hookshot or one of EMULATORS below: lichii, frizti,
+import copies into Longshot, export copies out of it. <name> is hookshot, relink or one of EMULATORS below: lichii, frizti,
 orchid, pokedinner, eden, eglantine or nx2navi. --from/--to name the other side's folder instead of where it is looked
 for: the save folder itself (the one with account.sav and slot_*), or a folder above it (an emulator's data folder, a
 portable user folder, a game folder), which is searched for the game's saves. --longshot DIR does the same for
-Longshot's side, --hookshot DIR for Hookshot's. Longshot's and Hookshot's saves are in their data folder on Linux
-($XDG_DATA_HOME/longshot or /hookshot, default ~/.local/share/...). On Windows Longshot's are in the launcher's folder,
+Longshot's side, --hookshot DIR for Hookshot's. Longshot's, Hookshot's and ReLink's saves are in their data folder on Linux
+($XDG_DATA_HOME/longshot, /hookshot or /relink, default ~/.local/share/...). On Windows Longshot's are in the launcher's folder,
 %APPDATA%\\Longshot\\save (the old game folder %USERPROFILE%\\Games\\Longshot\\user\\save is still found, and said), and
-Hookshot's in the game folder's user\\save (default %USERPROFILE%\\Games\\Hookshot). The side being overwritten is copied first to
+Hookshot's and ReLink's in the game folder's user\\save (default %USERPROFILE%\\Games\\Hookshot or \\ReLink). The side being
+overwritten is copied first to
 <backup>/<import or export>-<name>-<YYYYmmdd-HHMMSS> (Linux: $XDG_DATA_HOME/longshot/save-backup, beside the saves, where the
 launcher keeps its backups; Windows: %LOCALAPPDATA%\\Longshot\\oot-save-backups; --backup-dir changes it). Backups an older
 script made on Linux stay in $XDG_DATA_HOME/oot-save-backups. Close every game first: --force skips that check.
 scrub makes a save in the repository (assets/saves) from one slot: its picture made mid-grey and its saved date set
 to 2026-01-01 00:00:00 (there is no player's name in these saves); check-repo-saves checks them all.
+to-text writes a save's slots as one JSON file with no picture, id, path or file time in it, from-text makes the files
+from one in any program's layout, check-text checks one (docs/user/save-text.md, scripts/oot_save_text.py).
 docs/dev/reference/saves.md has the rules.
 Standard library only; the guide is docs/user/saves.md.
 """
@@ -49,6 +55,8 @@ WINDOWS = os.name == "nt"
 # user\save\<id>)
 LONGSHOT_FOLDERS = {"linux": ["{data}/longshot"], "windows": ["{appdata}/Longshot", "{home}/Games/Longshot"]}
 HOOKSHOT_FOLDERS = {"linux": ["{data}/hookshot"], "windows": ["{home}/Games/Hookshot", "{home}/Games/Hookshot/*"]}
+# ReLink is a fork of Longshot: it keeps the game's files in the same layout with the same user id, in its own folder
+RELINK_FOLDERS = {"linux": ["{data}/relink"], "windows": ["{home}/Games/ReLink"]}
 EDEN_FOLDERS = {"linux": ["{data}/eden"], "windows": ["{appdata}/eden"]}
 # (Lichii has a data folder of its own since its build 150, 2026-11-10; a build from before keeps its saves in Eden's)
 LICHII_FOLDERS = {"linux": ["{data}/lichii"] + EDEN_FOLDERS["linux"], "windows": ["{appdata}/lichii"] + EDEN_FOLDERS["windows"]}
@@ -87,7 +95,9 @@ EMULATORS = [
 ]
 LONGSHOT = Program("longshot", "Longshot", LONGSHOT_FOLDERS, ["longshot"], [])
 HOOKSHOT = Program("hookshot", "Hookshot", HOOKSHOT_FOLDERS, ["hookshot"], [])
-OTHERS = [HOOKSHOT] + EMULATORS
+RELINK = Program("relink", "ReLink", RELINK_FOLDERS, ["relink", "relink-game"], [])
+OWN = (LONGSHOT, HOOKSHOT, RELINK)   # (the programs that play as the one user USER_ID)
+OTHERS = [HOOKSHOT, RELINK] + EMULATORS
 FOLDER = Program("folder", "the folder", {"linux": [], "windows": []}, [], [])
 
 SLOT = re.compile(r"slot_\d{2,3}$")
@@ -215,12 +225,12 @@ def old_folder_note(program, override, used):
 
 
 def new_save_folder(program, override):
-    """Where a save copied into Longshot or Hookshot goes when it has none yet: save/USER_ID in its data folder on Linux; on
-    Windows Longshot's goes to save/USER_ID in the launcher's folder (made, as on Linux) and Hookshot's to user/save/USER_ID in
-    its game folder (which has to be there: no save is made where nothing was built). A folder named with --longshot or
-    --hookshot on Windows is a game folder (user/save/USER_ID), or the folder a game was started with --user when it has a
-    save folder and no user folder (save/USER_ID). None for the others: their profile ids are their own."""
-    if program not in (LONGSHOT, HOOKSHOT):
+    """Where a save copied into Longshot, Hookshot or ReLink goes when it has none yet: save/USER_ID in its data folder on Linux;
+    on Windows Longshot's goes to save/USER_ID in the launcher's folder (made, as on Linux) and Hookshot's and ReLink's to
+    user/save/USER_ID in their game folder (which has to be there: no save is made where nothing was built). A folder named with
+    --longshot or --hookshot on Windows is a game folder (user/save/USER_ID), or the folder a game was started with --user when
+    it has a save folder and no user folder (save/USER_ID). None for the others: their profile ids are their own."""
+    if program not in OWN:
         return None
     root = override if override is not None else folders(program)[0]
     if not WINDOWS or program is LONGSHOT and override is None:
@@ -256,7 +266,7 @@ def side(program, override, flag, wanted, target):
     note = old_folder_note(program, override, located[0])
     if note:
         print(note)
-    own = program in (LONGSHOT, HOOKSHOT)
+    own = program in OWN
     return pick(found, program.display, flag + " <the user id folder>" if own else "--profile <id>", wanted)[1]
 
 
@@ -334,7 +344,8 @@ def show(title, folder, found):
 
 
 def list_all(args):
-    for program, override, flag in ((LONGSHOT, args.longshot, "--longshot"), (HOOKSHOT, args.hookshot, "--hookshot")):
+    for program, override, flag in ((LONGSHOT, args.longshot, "--longshot"), (HOOKSHOT, args.hookshot, "--hookshot"),
+                                    (RELINK, None, "--from")):
         try:
             located = locate(program, override, flag)
             show(program.display, *located)
@@ -416,7 +427,9 @@ def save_problems(path):
     return problems
 
 
-def copy_saves(src, dst, backup, keep_settings, dry_run):
+def copy_saves(src, dst, backup, keep_settings, dry_run, replace_all=True, label=None):
+    """Copies the slots and settings of the save folder src into dst: replacing all of dst's slots (replace_all), or only
+    those that src has (the others stay). label: what to call src in what it prints."""
     target_path = os.path.normcase(os.path.realpath(dst))
     backup_path = os.path.normcase(os.path.realpath(backup))
     try:
@@ -439,7 +452,11 @@ def copy_saves(src, dst, backup, keep_settings, dry_run):
     else:
         print("%s %s (there is no save there yet)" % ("Would make" if dry_run else "Making", dst))
     print("%s %d slot(s) (%s) and %s from %s to %s" % ("Would copy" if dry_run else "Copying", len(names), ", ".join(names),
-          ", ".join(files) or "no loose files", src, dst))
+          ", ".join(files) or "no loose files", label or src, dst))
+    kept = [] if replace_all else [s for s in slots(dst) if s not in names]
+    if kept:
+        print("%s %s as %s (not in what is copied)" % ("Would keep" if dry_run else "Keeping", ", ".join(kept),
+                                                       "they are" if len(kept) > 1 else "it is"))
     if keep_settings:
         print("option.sav kept as it is on the target")
     if dry_run:
@@ -461,8 +478,9 @@ def copy_saves(src, dst, backup, keep_settings, dry_run):
             shutil.copy2(os.path.join(src, f), os.path.join(incoming, f), follow_symlinks=False)
         if not had:
             os.makedirs(dst)
-        aside = swap_in(dst, incoming, names + files, slots(dst) + [f for f in files if os.path.lexists(os.path.join(dst, f))],
-                        backup if had else None)
+        old = (slots(dst) if replace_all else [s for s in names if os.path.lexists(os.path.join(dst, s))]) + \
+            [f for f in files if os.path.lexists(os.path.join(dst, f))]
+        aside = swap_in(dst, incoming, names + files, old, backup if had else None)
     except BaseException:
         if not remove_tree(incoming):
             print("Could not delete %s: delete it by hand" % incoming, file=sys.stderr)
@@ -1160,6 +1178,304 @@ def program_named(name):
     raise Fail("unknown name %s: use one of %s, or --from/--to <folder>" % (name, ", ".join(p.name for p in OTHERS)))
 
 
+def guards(args, saves, writing=True):
+    """Fail when NX2navi has a save waiting in one of `saves` (it loads that instead), or, when writing (and not a dry run),
+    when a game runs: a running game can write its save again and undo the copy."""
+    if not args.force:
+        for save in saves:
+            tx = pending_commit(save)
+            if tx:
+                raise Fail("NX2navi still has a save waiting in %s, which it loads instead of %s: start NX2navi and quit "
+                           "it from the game, then copy (or pass --force)" % (tx, save))
+    if writing and not args.dry_run and not args.force:
+        busy = running_games()
+        if busy:
+            raise Fail("close %s first (or pass --force): a running game can write its save again and undo the copy"
+                       % " and ".join(busy))
+
+
+def backup_folder(args, command, name):
+    """<backup dir>/<command>-<name>-<date>-<time>, a free name."""
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = base = os.path.join(args.backup_dir or default_backup_dir(), "%s-%s-%s" % (command, name, stamp))
+    n = 1
+    while os.path.exists(backup):   # (two copies in the same second)
+        n += 1
+        backup = "%s-%d" % (base, n)
+    return backup
+
+
+# ---- The text form of a save (docs/save-text.md): to-text, from-text and check-text ----
+# The format and its reader and writer are scripts/oot_save_text.py (on oot_savefile.py's reader of the files); this is the
+# command line: which folder, which slots, the guards and the backup every copy has.
+
+TEXT_FAIL = ()   # (what the text form raises, once it is loaded: see save_text)
+
+
+def save_text():
+    """oot_save_text, loaded when it is first needed: the other commands do not need it (nor oot_savefile.py)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)   # (python -I leaves the script's folder out of the path)
+    try:
+        import oot_save_text
+    except ImportError as e:
+        raise Fail("the text form needs scripts/oot_save_text.py and scripts/oot_savefile.py beside this script (%s)" % e)
+    global TEXT_FAIL
+    TEXT_FAIL = (oot_save_text.Fail,)   # (oot_savefile's, not this script's: main reports both the same way)
+    return oot_save_text
+
+
+def slot_number(value, flag):
+    m = re.fullmatch(r"(?:slot_)?(\d{1,3})", value)
+    if not m:
+        raise Fail("%s: a slot number, 3 or slot_03" % flag)
+    return int(m.group(1))
+
+
+def text_side(args, writing):
+    """(program, save folder) of the save a text command reads (to-text) or writes (from-text): Longshot's unless a name or a
+    folder says otherwise."""
+    folder, flag = (args.to_dir, "--to") if writing else (args.from_dir, "--from")
+    if args.name is None:
+        program = FOLDER if folder else LONGSHOT
+    else:
+        program = LONGSHOT if args.name.lower() == "longshot" else program_named(args.name)
+    if args.hookshot and program is not HOOKSHOT:
+        raise Fail("--hookshot is Hookshot's folder: it goes with the name hookshot")
+    if args.longshot and program is not LONGSHOT:
+        raise Fail("--longshot is Longshot's folder: it goes with no name (or longshot)")
+    if writing and program is FOLDER and folder and (not os.path.lexists(folder) or os.path.isdir(folder) and not os.listdir(folder)):
+        return program, folder   # (a new or empty folder is the save folder itself: the files, made for no program)
+    own = (args.longshot, "--longshot") if program is LONGSHOT else (args.hookshot, "--hookshot") if program is HOOKSHOT else (None, flag)
+    return program, side(program, folder or own[0], flag if folder else own[1], args.profile, writing)
+
+
+def header_revision(path):
+    """The flag list revision in the header of a save file, None when it has none."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(12)
+    except OSError:
+        return None
+    return int.from_bytes(head[4:8], "little") if len(head) == 12 and head[:4] == CAPTION_MAGIC else None
+
+
+def read_names(path):
+    if not os.path.lexists(path):
+        raise Fail("no names file at %s" % path)
+    raw = read_capped(path, 64 << 20, "the names file")
+    return [l.strip() for l in raw.decode("utf-8", "replace").splitlines() if l.strip() and not l.lstrip().startswith("#")]
+
+
+def slot_line(summary):
+    """One line about a slot's plain fields."""
+    parts = []
+    if "age" in summary:
+        parts.append("%s in %s" % (summary["age"], summary.get("area") or "?"))
+    if "hearts" in summary:
+        parts.append("%g hearts" % summary["hearts"]["max"])
+    if "rupees" in summary:
+        parts.append("%d rupees" % summary["rupees"])
+    if summary.get("cleared"):
+        parts.append("cleared")
+    if "saved" in summary:
+        parts.append("saved %s" % summary["saved"])
+    return ", ".join(parts) or "(no plain fields)"
+
+
+def read_text_file(text, path, cap=None):
+    if not os.path.lexists(path):
+        raise Fail("no file at %s" % path)
+    raw = read_capped(path, cap or text.MAX_TEXT, os.path.basename(path))
+    try:
+        return text.loads(raw.decode("utf-8-sig"))
+    except UnicodeDecodeError:
+        raise Fail("%s is not text (UTF-8)" % path) from None
+
+
+def to_text(args):
+    text = save_text()
+    program, save = text_side(args, writing=False)
+    guards(args, [save], writing=False)
+    if os.path.lexists(args.out) and not args.overwrite:
+        raise Fail("%s already exists: pass --overwrite to replace it" % args.out)
+    numbers = {int(n[5:]): n for n in slots(save)}
+    wanted = [slot_number(s, "--slot") for s in args.slot]
+    for n in wanted:
+        if n not in numbers:
+            raise Fail("%s has no slot_%02d (it has %s)" % (save, n, ", ".join(sorted(numbers.values())) or "no slots"))
+    chosen = sorted(set(wanted)) or sorted(numbers)
+    if not chosen:
+        raise Fail("%s has no slot_* folders: nothing to write" % save)
+    pairs = {}
+    for n in chosen:
+        folder = os.path.join(save, numbers[n])
+        refuse_links(folder)
+        pair = []
+        for f in ("progress.sav", "caption.sav"):
+            path = os.path.join(folder, f)
+            if not os.path.lexists(path):
+                raise Fail("%s has no %s" % (numbers[n], f))
+            pair.append(read_capped(path, MAX_SAVE_FILE, "%s/%s" % (numbers[n], f)))
+        pairs[n] = tuple(pair)
+    settings = []
+    for f in ("account.sav", "option.sav") if args.settings else ():
+        path = os.path.join(save, f)
+        if os.path.lexists(path):
+            refuse_links(path)
+            settings.append(read_capped(path, MAX_SAVE_FILE, f))
+        else:
+            settings.append(None)
+            print("note: %s has no %s" % (save, f))
+    names = read_names(args.names) if args.names else ()
+    source = args.source_project or (program.name if program is not FOLDER else None)
+    try:
+        doc = text.make_document(pairs, settings[0] if settings else None, settings[1] if settings else None, text_pictures(text),
+                                 source_project=source, source_version=args.source_version, keep_date=args.keep_date,
+                                 names=names, include_names=not args.no_names)
+    except text.Fail as e:
+        raise Fail(str(e))
+    body = text.dumps(doc).encode("ascii")
+    print("Read %d slot(s) (%s) from %s%s" % (len(chosen), ", ".join(numbers[n] for n in chosen), save,
+                                              "" if program is FOLDER else " (%s)" % program.display))
+    for s in doc["slots"]:
+        print("  slot_%02d: %s" % (s["slot"], slot_line(s["summary"])))
+    game, left = doc["game"], doc["provenance"]["left_out"]
+    print("Game: flag list revision %d%s" % (game["flag_list_revision"], " (game version %s)" % game["version"] if "version" in game
+                                           else " (a version this tool does not know)"))
+    print("Left out: %s" % "; ".join(x for x in (
+        "the Load screen pictures (a grey one is made when the text is turned back into files)",
+        "the saved date (2026-01-01 00:00:00 instead; --keep-date keeps it)" if left["date"] else "",
+        "account.sav and option.sav (--settings adds them)" if left["settings"] else "",
+        "the names of the flags (the hashes are what count)" if left["names"] else "") if x))
+    if args.dry_run:
+        print("Dry run: %s would be %d bytes; nothing was written" % (args.out, len(body)))
+        return
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    text.osf.write_atomic(args.out, body)
+    print("Wrote %s (%d bytes)" % (args.out, len(body)))
+
+
+def text_pictures(text):
+    return text.Pictures(size=jpeg_size, grey=grey_jpeg)
+
+
+def from_text(args):
+    text = save_text()
+    doc = read_text_file(text, args.file)
+    only = {slot_number(s, "--slot") for s in args.slot} or None
+    try:
+        files = text.document_files(doc, text_pictures(text), args.other_version, only)
+    except text.Fail as e:
+        raise Fail(str(e))
+    for n in sorted(only or ()):
+        if n not in files.slots:
+            raise Fail("%s has no slot %d (it has %s)" % (args.file, n, ", ".join(str(s["slot"]) for s in doc["slots"])))
+    program, dst = text_side(args, writing=True)
+    fresh = program is FOLDER and (not os.path.lexists(dst) or not os.listdir(dst))   # (no game has its save there)
+    guards(args, [dst], writing=not fresh)
+    if not args.other_version and os.path.isdir(dst):
+        # (what stays in the target: the slots not replaced, and the settings the text does not bring)
+        staying = [] if args.replace_all else [os.path.join(dst, s, f) for s in slots(dst) if int(s[5:]) not in files.slots
+                                               for f in ("progress.sav", "caption.sav")]
+        staying += [os.path.join(dst, f) for f, new in (("account.sav", files.account), ("option.sav", files.options))
+                    if new is None or args.keep_settings and f == "option.sav"]
+        for path in staying:
+            revision = header_revision(path)
+            if revision is not None and revision != files.revision:
+                raise Fail("the target keeps a save of another game version (flag list revision %d in %s; this file's is %d): "
+                           "pass --other-version to write it anyway" % (revision, path, files.revision))
+    with tempfile.TemporaryDirectory(prefix="oot-save-text-") as tmp:
+        for n, (progress, caption) in sorted(files.slots.items()):
+            os.makedirs(os.path.join(tmp, "slot_%02d" % n))
+            for f, data in (("progress.sav", progress), ("caption.sav", caption)):
+                with open(os.path.join(tmp, "slot_%02d" % n, f), "xb") as fh:
+                    fh.write(data)
+        for f, data in (("account.sav", files.account), ("option.sav", files.options)):
+            if data is not None:
+                with open(os.path.join(tmp, f), "xb") as fh:
+                    fh.write(data)
+        copy_saves(tmp, dst, backup_folder(args, "from-text", program.name), args.keep_settings, args.dry_run,
+                   replace_all=args.replace_all, label="the text file %s" % args.file)
+
+
+def check_text(args):
+    text = save_text()
+    doc = read_text_file(text, args.file)
+    try:
+        files = text.document_files(doc, text_pictures(text), args.other_version)
+    except text.Fail as e:
+        raise Fail(str(e))
+    game, prov = doc["game"], doc.get("provenance") or {}
+    known = text.KNOWN_REVISIONS.get(game["flag_list_revision"], {})
+    print("%s: %s %d" % (args.file, doc["format"], doc["version"]))
+    print("  game: title id %s, flag list revision %d%s" % (game["title_id"], game["flag_list_revision"],
+          ", game version %s%s" % (known["version"], ", build %s" % known["build"] if "build" in known else "") if known
+          else " (a game version this tool does not know)"))
+    source = prov.get("source_project")
+    print("  source: %s" % ((source + (" " + str(prov["source_project_version"]) if prov.get("source_project_version") else ""))
+                            if source else "not said"))
+    for s in doc["slots"]:
+        progress, caption = files.slots[s["slot"]]
+        print("  slot %d: %s (progress.sav %d bytes, caption.sav %d bytes)" % (s["slot"], slot_line(s.get("summary") or {}),
+                                                                             len(progress), len(caption)))
+    for role, data in (("account.sav", files.account), ("option.sav", files.options)):
+        if data is not None:
+            print("  %s: %d bytes" % (role, len(data)))
+    problems = text.document_problems(doc)
+    for p in problems:
+        print("  warning: %s" % p)
+    print("It makes %d slot(s)%s." % (len(files.slots), " and the settings" if files.account or files.options else ""))
+
+
+def text_main(argv):
+    p = argparse.ArgumentParser(prog="longshot_saves.py", description="The text form of a save (docs/save-text.md): to-text, "
+                                "from-text, check-text")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def common(q, writing):
+        q.add_argument("name", nargs="?", help="%s's save, or longshot (the default)" % ", ".join(e.name for e in OTHERS))
+        q.add_argument("--to" if writing else "--from", dest="to_dir" if writing else "from_dir", metavar="DIR",
+                       help="the save folder %s (or one to search)" % ("to write into" if writing else "to read"))
+        q.add_argument("--longshot", metavar="DIR", help="Longshot's data folder (Windows: the game folder)")
+        q.add_argument("--hookshot", metavar="DIR", help="Hookshot's data folder (Windows: the game folder)")
+        q.add_argument("--profile", metavar="ID", help="the emulator's profile, when several have saves")
+        q.add_argument("--slot", action="append", default=[], metavar="N", help="only this slot (3 or slot_03), as often as needed")
+        q.add_argument("--force", action="store_true", help="go on even if NX2navi has a save waiting%s" %
+                       (" or a game seems to be running" if writing else ""))
+
+    q = sub.add_parser("to-text", help="a save's slots as a text file")
+    common(q, False)
+    q.add_argument("--out", required=True, metavar="FILE", help="the text file to write (*.ootsave.json)")
+    q.add_argument("--overwrite", action="store_true", help="replace FILE when it is there")
+    q.add_argument("--settings", action="store_true", help="add account.sav and option.sav (the game's settings)")
+    q.add_argument("--keep-date", action="store_true", help="keep the date each slot was saved (else 2026-01-01 00:00:00)")
+    q.add_argument("--names", metavar="FILE", help="flag names to try, one a line: each is kept when its hash is in the save")
+    q.add_argument("--no-names", action="store_true", help="no flag names at all (the hashes are what count)")
+    q.add_argument("--source-project", metavar="NAME", help="what made the save, if not the name given")
+    q.add_argument("--source-version", metavar="VERSION", help="that project's version, for the file's provenance")
+    q.add_argument("--dry-run", action="store_true", help="say what would be written and write nothing")
+    q = sub.add_parser("from-text", help="a text file's slots into a save")
+    q.add_argument("file", help="the text file")
+    common(q, True)
+    q.add_argument("--replace-all", action="store_true", help="replace every slot of the target, not only the ones in the file")
+    q.add_argument("--keep-settings", action="store_true", help="leave the target's option.sav (the game's settings) alone")
+    q.add_argument("--other-version", action="store_true", help="write a file of a game version this tool does not know")
+    q.add_argument("--backup-dir", metavar="DIR", help="where the backup of the overwritten save goes")
+    q.add_argument("--dry-run", action="store_true", help="say what would happen and change nothing")
+    q = sub.add_parser("check-text", help="check a text file: format, game version, that every file can be made")
+    q.add_argument("file", help="the text file")
+    q.add_argument("--other-version", action="store_true", help="accept a game version this tool does not know")
+    args = p.parse_args(argv)
+    try:
+        {"to-text": to_text, "from-text": from_text, "check-text": check_text}[args.command](args)
+    except (Fail,) + TEXT_FAIL as e:
+        print("error: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
 def run(args):
     if args.command == "list":
         list_all(args)
@@ -1178,34 +1494,21 @@ def run(args):
     src, dst = (theirs, ours) if importing else (ours, theirs)
     if os.path.isdir(dst) and os.path.realpath(src) == os.path.realpath(dst):
         raise Fail("%s is both the source and the target" % src)
-    if other is HOOKSHOT and importing:
+    if other in (HOOKSHOT, RELINK) and importing:
         problems = save_problems(src)
         if problems:
-            raise Fail("%s is not a Hookshot save that can be imported: %s. Nothing was copied" % (src, "; ".join(problems)))
-    if not args.force:
-        for save in (src, dst):
-            tx = pending_commit(save)
-            if tx:
-                raise Fail("NX2navi still has a save waiting in %s, which it loads instead of %s: start NX2navi and quit "
-                           "it from the game, then copy (or pass --force)" % (tx, save))
-    if not args.dry_run and not args.force:
-        busy = running_games()
-        if busy:
-            raise Fail("close %s first (or pass --force): a running game can write its save again and undo the copy"
-                       % " and ".join(busy))
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup = base = os.path.join(args.backup_dir or default_backup_dir(), "%s-%s-%s" % (args.command, other.name, stamp))
-    n = 1
-    while os.path.exists(backup):   # (two copies in the same second)
-        n += 1
-        backup = "%s-%d" % (base, n)
-    copy_saves(src, dst, backup, args.keep_settings, args.dry_run)
+            raise Fail("%s is not a %s save that can be imported: %s. Nothing was copied"
+                       % (src, other.display, "; ".join(problems)))
+    guards(args, (src, dst))
+    copy_saves(src, dst, backup_folder(args, args.command, other.name), args.keep_settings, args.dry_run)
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv and argv[0] in ("scrub", "check-repo-saves"):
         return repo_main(argv)
+    if argv and argv[0] in ("to-text", "from-text", "check-text"):
+        return text_main(argv)
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], prog="longshot_saves.py")
     p.add_argument("command", choices=["list", "import", "export"], help="import: into Longshot; export: out of Longshot")
     p.add_argument("name", nargs="?", help="where from or to: %s" % ", ".join(e.name for e in OTHERS))

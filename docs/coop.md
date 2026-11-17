@@ -458,9 +458,9 @@ whether the room was made and joined on the Co-op tab or came from `HOS_COOP_AUT
 - The game whose own Make a room made the room makes it again, under the same secret (`room XXX… is gone from the relay`,
   `creating room XXX… again`), and the relay marks it the room's maker again.
 - The others ask for it. Until the maker's game has made it again (it noticed the loss when they did, give or take a
-  keep-alive) they are told `no such room`; right after the loss they ask again after 1, 2 and 4 s, then every 10 s, so
+  keep-alive) they are told `no such room`; right after the loss they ask again after 1, 2 and 4 s (the next one 10 s after the fourth, then every 15 s), so
   that a joiner that was a moment early is in the room again a second or so after the maker. A room that is really gone
-  is asked for once in 10 s, not in a storm: the same attempt asked again costs the relay none of the network's joins.
+  is asked for every 15 s once those are over, not in a storm: the same attempt asked again costs the relay none of the network's joins.
 - A game started with `HOS_COOP_AUTO` waits for the room for as long as it runs. A game whose room came from the Co-op
   tab waits two minutes from the relay's first `no such room`, then leaves (`room XXX… did not come back in 120 s`): the
   tab says `the room is closed` and the players Make and Join again.

@@ -55,6 +55,8 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 MUTATIONS = {
+    "relay-lost-reason": ('!permitted && __atomic_load_n(&P.relay_lost, __ATOMIC_ACQUIRE) ?', '0 ?'),
+    "relay-lost-view": ('__atomic_store_n(&P.relay_lost, v->state == COOP_RECONNECTING, __ATOMIC_RELEASE);', '(void)0;'),
     "die-writes": ('recomp_store32(c, value + 8, 0);', '(void)value;'),
     "die-once": ('P.die_at = 0, test_die(c, actor);', 'test_die(c, actor);'),
     "die-at": ('++P.die_updates >= P.die_at', '++P.die_updates > P.die_at'),

@@ -195,6 +195,7 @@ static struct {
     unsigned view_version;  /* of the session's view the roster was last taken from */
     int view_any;
     int in_room;            /* the same view says this player is in a room (joined, or joining it again): atomic, read by Link's update */
+    int relay_lost;         /* the same view says the session is joining its room again after the relay went silent or lost the room: atomic, read by Link's update */
     uint32_t forced;        /* members shown without an acceptance: the test's made-up one */
 
     SRWLOCK game_lock;      /* Link's update: one guest worker at a time */
@@ -1130,6 +1131,7 @@ static void on_view(const CoopView *v, void *user) {
     if (!P.view_any || (int)(v->version - P.view_version) >= 0) {   /* (not an older view than the last one taken) */
         P.view_any = 1, P.view_version = v->version;
         __atomic_store_n(&P.in_room, in_room, __ATOMIC_RELEASE);
+        __atomic_store_n(&P.relay_lost, v->state == COOP_RECONNECTING, __ATOMIC_RELEASE);
         coop_players_roster(&P.store, v->self, ids, sessions, n);
     }
     ReleaseSRWLockExclusive(&P.lock);
@@ -1227,10 +1229,12 @@ static void update(Ctx *c, uint64_t actor) {
     if (play == COOP_PRESENCE_CLOSED || !permitted || play == COOP_PRESENCE_EXPIRED) {
         const int timeout = permitted && play == COOP_PRESENCE_EXPIRED;
         /* the real cause: this player is in no room (it left, or co-op is off), the game is not played (a map change, a load, the title
-           screen), the room's permission is not in force (the room is not accepted now: changed rules or permissions, another save,
+           screen), the relay was lost (the session asks for its room again, and the room's permission is not in force while it does: a restarted relay
+           or 8 s of silence), the room's permission is not in force for another reason (the room is not accepted now: changed rules or permissions, another save,
            a withdrawn acceptance; a newcomer, a member not yet identified or one that left takes nobody else's), or the grace ran out. Leaving closes the game's presence too, which is not "a map change or a load" */
         const char *why = !__atomic_load_n(&P.in_room, __ATOMIC_ACQUIRE) ? "this game is not in a room (it left the room, or co-op is off)" :
                           play == COOP_PRESENCE_CLOSED ? "this game stopped being played: a map change or a load" :
+                          !permitted && __atomic_load_n(&P.relay_lost, __ATOMIC_ACQUIRE) ? "the relay was lost (this game asks for the room again)" :
                           !permitted ? "the room is not accepted now (changed rules or permissions, another save, or a withdrawn acceptance)" :
                                        "this game's body liveness grace expired";
         if (P.was_playing) remove_all(c, why, now, timeout ? 0 : AGAIN_MS);

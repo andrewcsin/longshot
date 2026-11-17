@@ -347,6 +347,32 @@ static void parse_script(void) {
                 script_end_ms / 1000.0, (long long)script_t0);
 }
 
+/* Whether a live line that starts with "!pos" is that command: its name ends at a blank or at the line's end, so a command that starts
+   the same ("!posx", "!position") is not this one */
+static int is_pos_command(const char *line) {
+    return !strncmp(line, "!pos", 4) && (!line[4] || line[4] == ' ' || line[4] == '\t' || line[4] == '\r' || line[4] == '\n');
+}
+
+/* The numbers of a "!pos" line after its name: exactly three finite numbers (metres, the frame of the control bridge's pos), with
+   blanks, tabs and the line's end around them and nothing else. 1 and the numbers in v, or 0 for any other line (v is left alone) */
+static int parse_pos(const char *s, float v[3]) {
+    float got[3];
+    unsigned n = 0;
+    for (;;) {
+        while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+        if (!*s) break;
+        if (n == 3) return 0;   /* (a fourth thing: facing and camera angles are not this command's) */
+        char *end;
+        const float f = strtof(s, &end);
+        if (end == s || f - f != 0 || (*end && *end != ' ' && *end != '\t' && *end != '\r' && *end != '\n')) return 0;   /* (not a number, not finite (inf, nan), or text stuck to it) */
+        got[n++] = f;
+        s = end;
+    }
+    if (n != 3) return 0;
+    memcpy(v, got, sizeof got);
+    return 1;
+}
+
 static void live_input(void) {
     static const char *path;
     static int64_t next_check, offset;
@@ -378,6 +404,12 @@ static void live_input(void) {
                 if (!strncmp(line, "!flasharm", 9)) rx_flash_dark_arm();
                 extern volatile int hos_oot_live_action;   /* host/hos_main.c: "!cheat <action>", as the Cheats page sends */
                 if (!strncmp(line, "!cheat ", 7)) __atomic_store_n(&hos_oot_live_action, atoi(line + 7), __ATOMIC_RELAXED);
+                void hos_oot_pos_ask(const float v[3]);   /* host/hos_main.c: "!pos X Y Z" puts Link there by the return-to-mark path; handed over as one value under a lock */
+                if (is_pos_command(line)) {
+                    float pos[3];
+                    if (parse_pos(line + 4, pos)) hos_oot_pos_ask(pos);
+                    else hos_log("hid: !pos takes exactly X Y Z (three finite numbers, metres): line ignored");
+                }
                 void hos_bind(int set, int button, int slot, int code);   /* "!bind <HOS_SW_*> <HOS_PAD_*>", as the Controls page */
                 int bind_b = -1, bind_pad = -2;
                 if (!strncmp(line, "!bind ", 6) && sscanf(line + 6, "%d %d", &bind_b, &bind_pad) == 2 &&

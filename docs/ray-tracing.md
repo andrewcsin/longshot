@@ -550,6 +550,8 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_LEAF_PROGS=<keys>`, `=none` | the falling leaves' programs captured for the sun's rays (`5bea5f63bbd3d665`); none |
 | `RX_VK_RT_XFB=0` | the cascades' transform feedback capture off (on by default: the Lost Woods' falling leaves in) |
 | `RX_VK_RT_REMEMBER=0` | static models out of the camera's view not kept as casters (interiors lose their roofs) |
+| `RX_VK_RT_REMEMBER_UNSEEN=<n>` | a kept model in the camera's view that the game has not drawn for n frames is let go (30; 0: never). Kokiri's houses are rooms of the forest's map: the forest's models stayed kept inside them (5175 of 9310 instances in the shop after two houses, 23 ms of GPU a frame against 12) |
+| `RX_VK_RT_REMEMBER_FILE=<file>` | a test's: 0 or 1 in the file, read every 30 frames, turns the kept models off or on while the game runs (0 lets them all go) |
 | `RX_VK_RT_EMISSION=0`, `RX_VK_RT_EMISSION_GAIN`, `RX_VK_RT_EMISSION_DEFAULTS=1` | no emission records; their scale (1); records also for programs whose glow words are all defaults |
 | `RX_VK_RT_REFL_OWN=0` | a self-lit hit lit flat instead of from the kept picture |
 | `RX_VK_RT_REFL_SHEEN`, `_TINT`, `_SHARE` | a gem's sphere map traced: gain (1, 0 the game's map), the map's tint on it (1), the traced share (1) |

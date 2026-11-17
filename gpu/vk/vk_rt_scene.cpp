@@ -87,6 +87,7 @@
 #include "dlss_actor.h"   // (the skinned draws' vertex layouts, as the upscalers' actor motion names them)
 #include "vk_gprof.h"
 #include "rt_budget.h"
+#include "rt_remember.h"
 #include "vk_rt_hit.h"
 #include "vk_rt_omm.h"
 #include "vk_shader.h"
@@ -557,6 +558,7 @@ struct State {
     uint64_t static_mesh_asked = 0, static_mesh_done = 0;
     float remembered_eye[3]{};                             // (the camera's place the frame before: a jump is another place)
     uint64_t st_remembered = 0;
+    uint64_t st_remembered_unseen = 0;   // (remembered models let go: in the view and not drawn)
     std::unordered_map<uint64_t, Blas> skins;   // (the skinned draws' own, by geometry and which draw of it in the frame)
     // (a skinned geometry's objects, their keys in `skins`; and the draw each was last drawn by, to place it out of view)
     std::unordered_map<uint64_t, std::vector<uint64_t>> skin_keys;
@@ -3311,7 +3313,24 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         placed_loose.emplace(key(loose, c[0], c[1], c[2]), r);
         return true;
     };
-    static const bool remember = env_int("RX_VK_RT_REMEMBER", 1) != 0;
+    static const bool remember_env = env_int("RX_VK_RT_REMEMBER", 1) != 0;
+    bool remember = remember_env;
+    if (static const char* const rf = getenv("RX_VK_RT_REMEMBER_FILE"); rf && *rf) {   // (a test's: 0 or 1 in the file, read every 30 frames, over the switch)
+        static int live = -1;
+        static uint64_t next = 0;
+        if (frame >= next) {
+            next = frame + 30;
+            if (FILE* f = std::fopen(rf, "rb")) {
+                const int c = std::fgetc(f);
+                std::fclose(f);
+                const int was = live;
+                live = c == '0' ? 0 : c == '1' ? 1 : -1;
+                if (live != was) logf("vk: rt scene: remembered models %s (RX_VK_RT_REMEMBER_FILE)", live == 0 ? "off" : live == 1 ? "on" : "as the switch");
+                if (live == 0) S.remembered.clear();
+            }
+        }
+        if (live >= 0) remember = live != 0;
+    }
     const uint32_t gen = memory_generation();
     uint64_t scratch_used = 0, tris = 0, waiting = 0, arena_used = 0, skin_tris = 0, terrain_tris = 0, omm_scratch_used = 0;
     std::vector<VkMicromapBuildInfoEXT> micromaps;
@@ -3944,6 +3963,16 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (!gone && check)
                 gone = memory_written_since(guest_of(g.vbuf), g.vsize, b->second.gen) ||
                        memory_written_since(guest_of(g.ibuf), (uint64_t)g.count << g.itype, b->second.gen);
+            // (in the camera's view and not drawn for `unseen` frames: the game no longer draws it there. Kokiri's houses are
+            // rooms of the forest's map, entered with no loading screen and no jump: the forest's models stayed in the top level
+            // inside them, 5175 of 9310 instances in the shop after two houses, and its rays took 23 ms of GPU a frame against 12.
+            // Out of the view it is kept as before. RX_VK_RT_REMEMBER_UNSEEN=<frames>, 0: never)
+            static const uint32_t unseen = rt::unseen_from(getenv("RX_VK_RT_REMEMBER_UNSEEN"));
+            if (!gone && unseen && S.cam.valid && frame - r.seen > unseen) {
+                const float at[3] = {r.n.m[3], r.n.m[7], r.n.m[11]};
+                gone = rt::in_view(S.cam.vp, at);
+                if (gone) S.st_remembered_unseen++;
+            }
             if (gone) {
                 it = S.remembered.erase(it);
                 continue;
@@ -4910,9 +4939,9 @@ void scene_present() {
             int cn = 0;
             for (int i = 1; i < R_COUNT; i++)
                 if (S.st_cascade_left[i]) cn += snprintf(casc + cn, sizeof casc - cn, "%s%s %.1f", cn ? ", " : "", reason_names[i], S.st_cascade_left[i] / f);
-            logf("vk: rt scene: a frame, draws of the sun's cascades left out: %s; %.1f instances kept from when the camera drew them, "
+            logf("vk: rt scene: a frame, draws of the sun's cascades left out: %s; %.1f instances kept from when the camera drew them (%llu let go: in the view and not drawn), "
                  "%.1f skinned objects out of view; %zu casters of the static shadow map kept",
-                 *casc ? casc : "none", S.st_remembered / f, S.st_skin_kept / f, S.statics.size());
+                 *casc ? casc : "none", S.st_remembered / f, (unsigned long long)S.st_remembered_unseen, S.st_skin_kept / f, S.statics.size());
             if (S.static_draws) {
                 char left[400] = "";
                 int ln = 0;
@@ -4935,7 +4964,7 @@ void scene_present() {
                      (unsigned long long)S.static_draws, (unsigned long long)S.static_mesh, (unsigned long long)S.static_mesh_asked,
                      (unsigned long long)S.static_mesh_done, mesh_built, mesh_tris, S.statics.size(), terrain, left);
             }
-            S.st_remembered = 0, S.st_skin_kept = 0;
+            S.st_remembered = 0, S.st_remembered_unseen = 0, S.st_skin_kept = 0;
         }
         std::memset(S.st_cascade_left, 0, sizeof S.st_cascade_left);
         std::memset(S.st_reasons, 0, sizeof S.st_reasons);

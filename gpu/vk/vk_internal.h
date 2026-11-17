@@ -225,7 +225,17 @@ uint64_t gpu_given_back_since(uint64_t seen, std::vector<rt::addr_guard::Range>*
 /// (longshot) Where a device address is (the device fault's report): in a buffer given back (which, how many submissions ago), a live mirror or import, a bottom
 /// level's buffer, or none known
 std::string gpu_address_describe(uint64_t address);
-namespace rt { std::string describe_scene_address(uint64_t address); }   // (vk_rt_scene.cpp: the scene's own buffers, "" when it is in none)
+namespace rt {
+std::string describe_scene_address(uint64_t address);   // (vk_rt_scene.cpp: the scene's own buffers, "" when it is in none)
+/// (longshot) What the scene made instance `index` of its top level from: the program key of the draw (the key `glassprog=` and the emitters' lines use), its geometry's hash, its instance mask, its
+/// triangles and its kind ('m' static, 's' skinned, 't' terrain, 'c' shadow cascade, 'l' late). Known only for instances placed since the path mode's probe was on (vk_rt_glass.h set_probing)
+struct SceneInstance {
+    uint64_t program = 0, geometry = 0;
+    uint32_t mask = 0, triangles = 0;
+    char kind = 0;
+};
+bool describe_scene_instance(uint32_t index, SceneInstance* out);
+}
 /// Around each submission's recording: mirrors wanted since the last one are made (begin), what the GPU wrote into
 /// mirrors goes back to guest memory (end, outside any pass, before the closing barrier)
 void memory_begin_submission();

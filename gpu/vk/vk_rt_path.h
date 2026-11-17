@@ -23,6 +23,8 @@ void after_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
 /// the guided ones is a late draw; before the first of a frame the scene's colour is copied (the pass is ended here, a compute copy, the pass goes on), and the late probe's groups are made. A guided draw after the copy
 /// leaves the frame's rule off. docs/ray-tracing.md, Path-traced mode, Late layers
 void before_late_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
+/// A lit draw of a program with the traced reflection: its reflection is not traced, the mode lights the pixels itself (vk_rt.h refl_draw_skipped)
+bool reflection_skipped(const NvnState& s, const Program& p, const DrawTargets& at);
 /// A lit draw's bindings: the light block (the sun's colour, the cube's decode) and the environment cube are read once a frame (called from vk_draw.cpp beside the lamp list's note)
 void note_draw(const NvnState& s, const Program& p);
 

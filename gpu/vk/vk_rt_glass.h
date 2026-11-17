@@ -13,6 +13,18 @@ void note_program(uint64_t program);
 bool poll();
 /// The scene, for each instance it makes: it has mask 0 (the glass of a window program, under `glasspass=all`). Counted for the status line
 bool passes(uint64_t program);
+/// The path mode's probe (vk_rt_path.cpp): whether the scene is to keep what each instance is (program, geometry, mask, triangles) for describe_scene_instance. Turning it on makes the stored rows
+/// be placed again (poll says so), so the table is complete a frame later
+void set_probing(bool on);
+bool probing();
+/// A `glasspick=x,y` not yet resolved (the word of the control file): its pixel as fractions; false when none
+bool pick_pending(float* x, float* y);
+/// The path mode saw instance `index` (0xffffffff: nothing) at the picked pixel: its program is added to the glass set and its key logged; the pick is done
+void pick_resolve(uint32_t index);
+/// The scene, for each instance it places while probing: its row in the top level and what it was made from
+void note_instance(uint32_t row, uint64_t program, uint64_t geometry, uint32_t mask, uint32_t triangles, char kind);
+/// What note_instance kept for a row (false: none)
+bool instance(uint32_t row, uint64_t* program, uint64_t* geometry, uint32_t* mask, uint32_t* triangles, char* kind);
 /// The status line, every 600 presents: `vk: rt glass: ...`
 void report();
 

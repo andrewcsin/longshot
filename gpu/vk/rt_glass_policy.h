@@ -8,10 +8,13 @@
 //   glasspass=off|all|camera   off: as it is (the default). all: every instance of a window program (rt_emitters_policy.h kWindow: a flat lit pane whose colour depends on the view, glowing or
 //                              not) has mask 0. camera: only while the camera is on the pane's enclosed side (the proposal below; built as rules, its probe pass is not: it acts as off)
 //   glassprog=<hex>[,<hex>...] programs that are windows besides the ones the emitters found (a test: the temple's, from the log); `none` clears the list
+//   glasspick=x,y              the program of the instance the eye's ray meets at that pixel (fractions of the picture, 0 to 1) is added to the glass set and its key logged (the path mode's probe finds the
+//                              instance; `off` or anything out of range clears a pick not yet resolved). Picked programs are kept apart from glassprog's list: a new glassprog= does not drop them
 #pragma once
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -34,7 +37,8 @@ inline bool passes_under(Mode m) { return m == Mode::kAll; }
 struct Live {
     Mode mode = Mode::kOff;
     std::vector<uint64_t> extra;   // (`glassprog=`)
-    bool operator==(const Live& o) const { return mode == o.mode && extra == o.extra; }
+    float pick_x = -1.0f, pick_y = -1.0f;   // (`glasspick=x,y`: -1 none)
+    bool operator==(const Live& o) const { return mode == o.mode && extra == o.extra && pick_x == o.pick_x && pick_y == o.pick_y; }
 };
 inline std::vector<uint64_t> programs_from(const char* text) {
     std::vector<uint64_t> out;
@@ -51,6 +55,12 @@ inline std::vector<uint64_t> programs_from(const char* text) {
 inline bool apply_word(const char* word, Live& live) {
     if (!std::strncmp(word, "glasspass=", 10)) return live.mode = mode_from(word + 10), true;
     if (!std::strncmp(word, "glassprog=", 10)) return live.extra = programs_from(word + 10), true;
+    if (!std::strncmp(word, "glasspick=", 10)) {
+        float xy[2]{-1.0f, -1.0f};
+        if (std::sscanf(word + 10, "%f,%f", &xy[0], &xy[1]) == 2 && xy[0] >= 0.0f && xy[0] <= 1.0f && xy[1] >= 0.0f && xy[1] <= 1.0f) live.pick_x = xy[0], live.pick_y = xy[1];
+        else live.pick_x = live.pick_y = -1.0f;
+        return true;
+    }
     return false;
 }
 /// The file's whole text (blank-separated words): whether anything of the glass's changed

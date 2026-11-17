@@ -355,17 +355,21 @@ rate. `tests/test_framegen_fixed_pace.py` runs the timing functions through a mo
    with NVIDIA's driver 621.24 and newer on Windows, where it was measured; Hookshot issue 1161, before the fork (an
    RTX 4090 on NVIDIA's 621.14 had a black screen with it on), was never placed, so older drivers, other drivers and
    Linux keep the replay's queue until they are measured, and `=0` is the way back.
-   runs beside it (`RX_VK_PRESENT_QUEUE=1`, `vk_main.cpp` `create_device`): 0.1% of the frames under 2 ms, on the screen 4.9
-   to 6.9 ms apart at 3x (p10 to p90). It is off by default since Hookshot issue 1161, before the fork (a black screen on an RTX 4090 with NVIDIA's 621
-   driver); turning it on for everyone needs that fault found first.
-6. **Under FIFO the made frames do not queue** (`gpu/vk/vk_framegen.cpp` `fifo_catch_up`, `gpu/vk/vk_reflex.cpp`
-   `fifo_min_interval_us`). FIFO shows one frame a refresh: when the game's frame rate times the multiplier reaches the
-   refresh, the frames queue, on main in the driver's queue and with the timeline in the sets taken ahead and their
-   refresh slots, and each game frame reaches the screen later and later (RTX 5090, 165 Hz, 3x: 40 to 51 ms after its
-   hand-over on main, 65 to 82 ms on the timeline; at 2x under the refresh, 15 and 22 ms). FIFO's catch-up
-   (`display_main`'s `take`): a set whose first frame would come over a refresh after its own time leaves its first
-   made frame out, and that frame's copy, so no image is held for it: a refresh back for each such set, a frame fewer
-   shown (from 3x: at 2x the one made frame stays, as a set of one frame is not presented ahead). For a G-SYNC or
+6. **Under FIFO the made frames do not queue** (`gpu/vk/vk_framegen.cpp` `fifo_catch_up`, `fifo_pick`,
+   `gpu/vk/vk_reflex.cpp` `fifo_min_interval_us`). FIFO shows one frame a refresh: when the game's frame rate times the
+   multiplier passes the refresh, the frames queue in the sets taken ahead and their refresh slots, the game is held
+   back, and each game frame reaches the screen later and later (RTX 5090, 165 Hz: 3x, 40 to 51 ms after its hand-over
+   before the timeline under FIFO and 65 to 82 ms with it; at 2x under the refresh, 15 and 22 ms; 6x at 43 game frames a
+   second, the game held to 27.5 and each game frame 138 ms late). FIFO's catch-up (`display_main`'s `take`): a set
+   whose game frame, its last, would be shown over a refresh after its own time keeps the most frames that bring it
+   within one, the ones left out spread over the set so the picture moves in even steps (6x with 3 shown: the 2nd, 4th
+   and 6th), and their copies are not made, so no image is held for them. Past the refresh the screen then shows 160 to
+   165 frames a second at 165 Hz, each game frame within a refresh of its time, the game at its own rate (the model in
+   `tests/test_framegen_fixed_pace.py`: 3x at 60, 4x and 6x at 43 to 60). At most all but one made frame is left out:
+   at 2x the one made frame stays, as a set of one frame is not presented ahead. The GPU's delay is fed back against
+   the set's first frame whichever frames are shown: a copy takes as long for any of them, and against the first one
+   shown 6x ran the delay down to 0, so its frames came due before their copies and a frame more a set was left out.
+   For a G-SYNC or
    FreeSync display, `RX_VK_FG_FIFO_CAP=1` has NVIDIA Reflex's sleep, while frames are made, hold the game to the
    multiplier's share of refresh - refresh²/3600 frames a second (157 at 165 Hz: 52.5 game frames at 3x), as NVIDIA's
    own Reflex keeps a G-SYNC display under the refresh with V-Sync: the least latency there. It is off by default: a

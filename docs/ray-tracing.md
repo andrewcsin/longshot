@@ -1513,6 +1513,11 @@ draw's light block and environment cube are read once a frame), the bit and two 
   rays fewer, the noise a little more (the deferred way's cut is deterministic and adds the left-out lights with the traced ones' mean visibility, which a single RIS pick cannot). **The status** says what "pixels with a light
   kept" does not (it counts any cell with a light): `the lights' effect: of the N pixels with a light kept, G gave at least X % of the pixel's own colour` (the floor, or 1 % with none), the pixels the floor left out, the kept
   lights the cut did not trace, the shadow rays that went to a pane.
+- **The sun is outside the denoiser at every scale while denoise=2 runs.** At scale 1 the sun's direct light was in the same diffuse signal as the bounce and NRD's own blur washed its shadows out (the owner's pictures of
+  2026-11-17: a tree's shadow a soft blob, characters nearly without shadows). Now `denoise=2` always **splits** the light (`scaled.w` of the trace pass's block: 2 for the full-size pass, 1 for the indirect pass): the full-size pass
+  makes the sun's direct light alone into plane 0, and the indirect pass (lights, bounces, specular ray) runs at the scaled size, **at scale 1 too** (a second dispatch at full size, sample pixel = pixel); the back pass adds
+  plane 0 once (`nf.scale.w`). The sun is in no signal, so it is not counted twice; `denoise=0` and `1` keep everything in the one pass and the sun in the diffuse signal as before. A change between the engines restarts the
+  accumulation (plane 0 is the running mean there, the sun here). `view=sun` shows the plane (it shows the full-size sun at every scale); the status line says `the sun's direct light at full size, outside the denoiser`.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

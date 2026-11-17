@@ -441,6 +441,7 @@ struct Snapshot {
     uint64_t bl_given = 0, bl_expired = 0, bl_full = 0, bl_refused = 0, bl_stale = 0;
     uint32_t memory_cap = 0, capped_frames = 0, light_cuts = 0, sun_drifts = 0;
     int depth = 1;
+    bool sun_split = false;            // (denoise=2: the sun's direct light is at full size outside the denoiser)
     int scale_wanted = 1, scale = 1;   // (the indirect light's scale asked for, and the one in use: 1 when the plug-in is not the denoiser)
     uint32_t scaled_w = 0, scaled_h = 0;
     int sample_off[2]{};
@@ -466,6 +467,8 @@ inline std::string levers_text(const Snapshot& s) {
                            s.ptjitter ? "moving through it, now at" : "at", s.sample_off[0], s.sample_off[1], s.ptjitter ? ", the plug-in told the jitter" : "", s.sunacc > 0 ? " (a running mean while the camera stands)" : "");
     else if (s.scale_wanted > 1)
         n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; indirect light at full size (1/%d asked for: it needs denoise=2 with the plug-in running)", s.scale_wanted);
+    if (s.sun_split && s.scale == 1)
+        n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's direct light at full size, outside the denoiser (denoise=2 at every scale)");
     return t;
 }
 /// The status as one text, its lines apart by newlines: the log cuts a line at about 1,030 characters, so each stays under kLineMost (the log's cut, with room). status_lines splits it

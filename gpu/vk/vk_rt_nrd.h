@@ -17,6 +17,7 @@ struct Inputs {
     uint64_t frame = 0;                      // (texture_frame_no())
     uint32_t width = 0, height = 0;          // (the size of the signals and of the plug-in's images: the scene's, or a scale of it)
     uint32_t full_width = 0, full_height = 0;   // (the scene's size; 0: the same as width and height)
+    bool sun_plane = false;                  // (the sun's direct light is in plane 0 of the trace pass's image, outside the signals: the back pass adds it)
     int scale = 1;                           // (the signals' scale a side against the scene's: one sample for each block of scale x scale pixels)
     int offset[2]{0, 0};                     // (the sample pixel's place in its block)
     float sample_jitter[2]{0.0f, 0.0f};      // (where the sample sits against its scaled pixel's centre, in scaled pixels, x right and y down: told to the plug-in as part of the jitter)

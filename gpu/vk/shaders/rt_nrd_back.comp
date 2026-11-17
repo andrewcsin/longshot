@@ -23,7 +23,7 @@ layout(binding = 7, std140, row_major) uniform NrdFrame {
     vec4 eye;
     ivec4 size;           // (x, y: the scene's size; z: the plane of this frame's surface stamps; w: the view number: 14 the diffuse alone, 15 the specular alone, 20 the plug-in's debug layer)
     vec4 hit;
-    ivec4 scale;          // (x: the scale a side of the denoised signals against the scene's, 1 full size; y, z: the sample pixel's offset in its block)
+    ivec4 scale;          // (x: the scale a side of the denoised signals against the scene's, 1 full size; y, z: the sample pixel's offset in its block; w: 1 the sun's direct light is in plane 0, outside the signals)
 } nf;
 layout(binding = 8) uniform sampler2D debug_layer;
 
@@ -61,6 +61,7 @@ void main() {
     const vec3 albedo = texelFetch(guide_albedo, g, 0).rgb, f0 = texelFetch(guide_specular, g, 0).rgb;
     const vec3 dir = normalize(world_of(g, 1.0) - nf.eye.xyz);
     vec3 diffuse, specular, sun = vec3(0.0);
+    if (nf.scale.w != 0) sun = max(imageLoad(accum, g).rgb, vec3(0.0));   // (the sun's direct light, at full size, made by the trace pass outside the denoiser, at any scale)
     if (nf.scale.x == 1) {
         diffuse = from_ycocg(texelFetch(den_diffuse, g, 0).rgb), specular = from_ycocg(texelFetch(den_specular, g, 0).rgb);
     } else {
@@ -89,7 +90,6 @@ void main() {
         }
         diffuse = sum_w > 1e-4 ? sum_d / sum_w : best_d;
         specular = sum_w > 1e-4 ? sum_s / sum_w : best_s;
-        sun = max(imageLoad(accum, g).rgb, vec3(0.0));
     }
     const vec3 spec_albedo = max(specular_albedo(f0, rough, max(dot(N, -dir), 1e-3)), vec3(0.02));
     vec3 shown = max(sun + albedo * diffuse + specular * spec_albedo, vec3(0.0));

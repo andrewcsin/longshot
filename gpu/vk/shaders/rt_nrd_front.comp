@@ -26,7 +26,7 @@ layout(binding = 3, std140, row_major) uniform NrdFrame {
     vec4 eye;             // (xyz)
     ivec4 size;           // (x, y: the scene's size; z: the plane of this frame's surface stamps; w: the view number)
     vec4 hit;             // (x, y, z: the hit distance's normalization a, b, c; w: the range past which a pixel is not denoised)
-    ivec4 scale;          // (x: the scale a side of the signals' size against the scene's, 1 full size; y, z: the sample pixel's offset in its block)
+    ivec4 scale;          // (x: the scale a side of the signals' size against the scene's, 1 full size; y, z: the sample pixel's offset in its block; w: 1 the sun's direct light is not in the signals)
 } nf;
 layout(binding = 4, rgba16f) uniform writeonly image2D out_motion;
 layout(binding = 5, r32ui) uniform writeonly uimage2D out_normal;

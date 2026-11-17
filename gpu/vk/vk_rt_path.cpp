@@ -197,6 +197,7 @@ struct State {
     bool dn_told = false, dn_failed = false, dn_in_use = false;
     bool told_bits = false;      // (the bits asked and run, said once)
     int scale_in_use = 1, sample_at[2]{};   // (the scale the frame's trace pass used, and its sample pixel in a block)
+    bool split_last = false;      // (the frame before's pass was the split one: denoise=2)
     int scale_last = 1;           // (the indirect light's scale of the frame before: a change restarts)
     uint32_t nrd_retries = 0;
     bool nrd_told = false, nrd_in_use = false;   // (denoise=2: its refusal said once; the plug-in ran the frame before)
@@ -564,7 +565,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -813,7 +814,9 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     int sample_at[2];
     pol::sample_offset(scale, k.runs, k.live.ptjitter, sample_at);
     k.scale_in_use = scale, k.sample_at[0] = sample_at[0], k.sample_at[1] = sample_at[1];
-    if (scale != k.scale_last) k.live.reset = true, k.scale_last = scale;   // (the picture changes: the accumulation and the plug-in's history start again)
+    // denoise=2 splits the light: the sun's direct light at full size outside the denoiser, the rest at the scaled size (1 included) through it; the other engines have it all in one pass. A change of either restarts
+    const bool split = use_nrd;
+    if (scale != k.scale_last || split != k.split_last) k.live.reset = true, k.scale_last = scale, k.split_last = split;   // (the picture changes: the accumulation and the plug-in's history start again)
     if (dn_wanted && k.dn.plugin && !use_nrd && !k.nrd_told) k.nrd_told = true, logf("vk: rt path: denoise=2 (the plug-in) cannot run: denoise=1 (the mode's own denoiser) takes its place");
     const bool dn_on = dn_wanted && (use_nrd || (make_denoiser_images(cmd, k) && make_denoise_pipes(k)));
     if (dn_wanted && !dn_on && !k.dn_told) k.dn_told = true, logf("vk: rt path: the denoiser cannot run (%s): the picture shows only while the camera stands", k.dn_failed ? "its images were not made" : "its pipelines were not made");
@@ -881,7 +884,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         std::memcpy(fr.prev_view_proj, v.prev_view_proj, sizeof fr.prev_view_proj);
         fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha), fr.cuts[1] = static_cast<int32_t>(k.live.spec_alpha), fr.cuts[2] = k.live.flat_from, fr.cuts[3] = k.live.sunacc > 1 && !k.camera_moved ? std::min(k.live.sunacc, static_cast<int>(memory)) : 0;
         fr.lightx[0] = emitters::panes_point() ? 1.0f : 0.0f, fr.lightx[1] = k.live.light_cut, fr.lightx[2] = k.live.light_floor, fr.lightx[3] = 0.0f;
-        fr.scaled[0] = scale, fr.scaled[1] = sample_at[0], fr.scaled[2] = sample_at[1], fr.scaled[3] = 0;
+        fr.scaled[0] = scale, fr.scaled[1] = sample_at[0], fr.scaled[2] = sample_at[1], fr.scaled[3] = split ? 2 : 0;
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;
         fr.mover[0] = k.live.movers ? 1.0f : 0.0f, fr.mover[1] = static_cast<float>(k.live.move_keep), fr.mover[2] = k.live.move_luma, fr.mover[3] = k.live.move_dist;
@@ -917,8 +920,8 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
             GprofSpan timed(cmd, use_hit ? "rt path: the sun, the lights, the sky and a bounce (the game's textures)" : use_bounce ? "rt path: the sun, the lights, the sky and a bounce" : show ? "rt path: the sun, the lights and the sky on the guides" : "rt path: the guides' coverage and the calibration");
             run(cmd, pipe, w, v.width, v.height, nullptr, 0, second);
         }
-        if (scale > 1) {
-            // the indirect light at a scaled size: one sample for each block, its pixels the guides of the block's sample pixel (rt_pt.comp scaled_pass); the full-size pass has stamped the covered pixels
+        if (split) {
+            // the indirect light at a scaled size (the full size at scale 1): one sample for each block, its pixels the guides of the block's sample pixel (rt_pt.comp scaled_pass); the full-size pass has stamped the covered pixels
             full_barrier(cmd, "barrier (rt path: the full-size pass, before the scaled one)");
             Writes w;
             bind(w, 1);
@@ -932,7 +935,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         // denoise=2: the same two signals through the plug-in (vk_rt_nrd.cpp): its inputs, its dispatches, the albedos back
         nrd::Inputs ni;
         ni.cmd = cmd, ni.frame = now, ni.width = scaled_w, ni.height = scaled_h, ni.full_width = v.width, ni.full_height = v.height;
-        ni.scale = scale, ni.offset[0] = sample_at[0], ni.offset[1] = sample_at[1];
+        ni.scale = scale, ni.offset[0] = sample_at[0], ni.offset[1] = sample_at[1], ni.sun_plane = split;
         pol::offset_jitter(scale, sample_at, ni.sample_jitter);
         ni.depth = depth, ni.guide_normal = guides.normal, ni.guide_albedo = guides.albedo, ni.guide_specular = guides.specular, ni.accum = k.accum.view, ni.scene = scene;
         ni.stamp_plane = (k.runs & 1) != 0 ? 5 : 1, ni.restart = why != pol::Reset::kNone || !(k.dn_last_ran && k.dn_engine == 2 && !(shown_again && k.camera_moved)), ni.view = static_cast<int>(k.live.view);

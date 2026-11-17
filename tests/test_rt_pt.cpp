@@ -138,6 +138,9 @@ int main() {
                            pt::live_word(l, "sunacc=0") && l.sunacc == 0 && pt::live_word(l, "ptscale=1") && l.ptscale == 1);
         pt::Snapshot q;
         CHECK("full size, nothing said", pt::levers_text(q).find("indirect light") == std::string::npos);
+        q.sun_split = true;
+        CHECK("denoise=2 at full scale says the sun is outside the denoiser", pt::levers_text(q).find("sun's direct light at full size, outside the denoiser") != std::string::npos);
+        q.sun_split = false;
         q.scale_wanted = 2;
         CHECK("asked for and not in use is said", pt::levers_text(q).find("at full size (1/2 asked for") != std::string::npos);
         q.scale = 2, q.scaled_w = 640, q.scaled_h = 360, q.sample_off[0] = 1, q.sample_off[1] = 1, q.ptjitter = true, q.sunacc = 8;

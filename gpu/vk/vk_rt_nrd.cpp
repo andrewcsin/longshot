@@ -680,7 +680,7 @@ bool run(const Inputs& in) {
     const uint32_t full_w = in.full_width ? in.full_width : in.width, full_h = in.full_height ? in.full_height : in.height;
     b.size[0] = static_cast<int32_t>(full_w), b.size[1] = static_cast<int32_t>(full_h), b.size[2] = static_cast<int32_t>(in.stamp_plane), b.size[3] = k.with_validation && in.view == 0 ? 20 : in.view;
     b.hit[0] = s.hit_a, b.hit[1] = s.hit_b, b.hit[2] = s.hit_c, b.hit[3] = f.denoising_range;
-    b.scale[0] = std::max(in.scale, 1), b.scale[1] = in.offset[0], b.scale[2] = in.offset[1], b.scale[3] = 0;
+    b.scale[0] = std::max(in.scale, 1), b.scale[1] = in.offset[0], b.scale[2] = in.offset[1], b.scale[3] = in.sun_plane ? 1 : 0;
     std::memcpy(k.blocks_at + static_cast<size_t>(slot) * kBlockSlot, &b, sizeof b);
     VkCommandBuffer cmd = in.cmd;
     {

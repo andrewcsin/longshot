@@ -31,8 +31,14 @@
 // where it had started the precompile at 5.5 GB. So a compile that held its turn for kTrimAfterMs or longer hands the
 // freed memory back when it leaves (trims(), glibc's malloc_trim; nothing on other C libraries).
 //
-// On by default on Mesa's Intel driver alone, where it was measured. RX_VK_COMPUTE_AT_ONCE=<n>: at most n at once on any
-// GPU, whatever the memory; 0: no limit, as before. tests/test_compute_gate.py.
+// On by default on Mesa's Intel driver, where it was measured, and on RADV with an integrated GPU, whose memory is the
+// system's: an AMD Radeon 760M PC with 12 GB and 2 GB of swap (Mesa 25.2.8, 12 threads, #1398) was killed for memory at a
+// game's first start, while it made the mesh fallback's compute pipelines on every CPU (precompile_at_create). RADV weighs
+// them by fallback_size_policy.h's measurements: about 2.9 GB and 14 s for the two stages of 80,000 phis on GFX9 and later,
+// under 700 MB for those up to 29,400 phis; the rest, far smaller, are taken at what Mesa's Intel compiler took for most of
+// them, under 200 MB (weight_radv: kRadvBigMB, kRadvMidMB, kRadvMB). Where the memory is there, as many run as before (up to
+// kMost); where it is short, the large ones run alone and the others wait for it. RX_VK_COMPUTE_AT_ONCE=<n>: at most n at
+// once on any GPU, whatever the memory; 0: no limit, as before. tests/test_compute_gate.py.
 #pragma once
 
 #include <algorithm>
@@ -52,10 +58,21 @@ constexpr uint64_t kFreeMB = 512;       // (one at the lanes the driver chooses:
 constexpr unsigned kMost = 16;
 constexpr uint64_t kUnknownMB = UINT64_MAX;   // (the system does not say what is available: one at a time)
 constexpr int64_t kTrimAfterMs = 1000;        // (a compile this long held memory worth handing back; the short ones did not)
+// (RADV: the two mesh fallback stages of 80,000 phis took 2.9 GB, those up to 29,400 under 700 MB: fallback_size_policy.h)
+constexpr uint32_t kRadvBigPhis = 40000;
+constexpr uint64_t kRadvBigMB = 3072;
+constexpr uint32_t kRadvMidPhis = 10000;
+constexpr uint64_t kRadvMidMB = 768;
+constexpr uint64_t kRadvMB = 256;
 
 /// A compile's weight: held to 32 lanes or not, how many phis its SPIR-V has, and whether it is a mesh fallback stage
 inline uint64_t weight(bool pinned, uint32_t phis, bool mesh_fallback = false) {
     return !pinned ? kFreeMB : phis >= kHeavyPhis ? kHeavyMB : mesh_fallback ? kMeshMB : kPinnedMB;
+}
+
+/// A compile's weight on RADV: by its SPIR-V's phis alone (its compiler's memory grows with them, whatever the lanes)
+inline uint64_t weight_radv(uint32_t phis) {
+    return phis >= kRadvBigPhis ? kRadvBigMB : phis >= kRadvMidPhis ? kRadvMidMB : kRadvMB;
 }
 
 /// What the compiles may hold together, with avail_mb available when the first one starts: what is past kReserveMB.

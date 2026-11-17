@@ -1515,7 +1515,9 @@ VkResult cached_graphics(const VkGraphicsPipelineCreateInfo* ci, VkPipeline* pl)
 }
 /// (longshot) The driver's compute compiles, as many at once as the memory holds (compute_gate.h): on Mesa's Intel driver each
 /// of the game's large compute programs holds gigabytes while it compiles, and the preparation's workers ran one each, which
-/// an Iris Xe PC with 32 GB did not hold. RX_VK_COMPUTE_AT_ONCE=<n>: at most n on any GPU, 0: no limit, as before
+/// an Iris Xe PC with 32 GB did not hold. On RADV with an integrated GPU too: a Radeon 760M PC with 12 GB was killed for memory
+/// while the first start made the mesh fallback's compute pipelines on every CPU (#1398). RX_VK_COMPUTE_AT_ONCE=<n>: at most
+/// n on any GPU, 0: no limit, as before
 uint64_t memory_available_mb() {
 #ifdef _WIN32
     MEMORYSTATUSEX m{};
@@ -1560,6 +1562,23 @@ compute_gate::Gate& compute_compiles() {
                      (unsigned long long)compute_gate::kPinnedMB, (unsigned long long)compute_gate::kHeavyMB,
                      compute_gate::kHeavyPhis, (unsigned long long)compute_gate::kMeshMB,
                      (unsigned long long)compute_gate::kFreeMB, compute_gate::kMost);
+        } else if (dev.facts.radv() && dev.facts.integrated()) {
+            // (the GPU's memory is the system's: the compiles, the game and the GPU's own allocations all take from the RAM)
+            const uint64_t avail = memory_available_mb();
+            const uint64_t budget = compute_gate::budget_for(avail);
+            gate.set(0, true, budget);
+            if (!budget)
+                logf("vk: compute pipelines: one compiled at a time (RADV, an integrated GPU, and %s; RX_VK_COMPUTE_AT_ONCE=<n> or 0 "
+                     "says otherwise)", avail == compute_gate::kUnknownMB ? "the system does not say how much memory is available"
+                                                                          : "little memory is available");
+            else
+            logf("vk: compute pipelines: as many compiled at once as %llu MB hold (%llu MB available now, %llu left to the PC), %llu MB "
+                 "for one of %u phis or more, %llu MB of %u or more, %llu MB for another, at most %u; one at a time without the memory "
+                 "(RADV, an integrated GPU; RX_VK_COMPUTE_AT_ONCE=<n> or 0 says otherwise)",
+                 (unsigned long long)budget, (unsigned long long)(avail == compute_gate::kUnknownMB ? 0 : avail),
+                 (unsigned long long)compute_gate::kReserveMB, (unsigned long long)compute_gate::kRadvBigMB, compute_gate::kRadvBigPhis,
+                 (unsigned long long)compute_gate::kRadvMidMB, compute_gate::kRadvMidPhis, (unsigned long long)compute_gate::kRadvMB,
+                 compute_gate::kMost);
         }
     });
     return gate;
@@ -1660,6 +1679,12 @@ bool compute_refused(const ComputeDescribed& d, bool pinned) {
              (unsigned long long)d.key, d.phis, limit);
     return true;
 }
+/// (longshot) What a compile weighs at the gate (compute_gate.h): on RADV by its phis (weight_radv), elsewhere by what Mesa's
+/// Intel compiler was measured to take (weight: held to 32 lanes or not, its phis, a mesh fallback stage or not)
+uint64_t compute_weight(const VkComputePipelineCreateInfo& ci) {
+    if (dev.facts.radv()) return compute_gate::weight_radv(compute_described.phis);
+    return compute_gate::weight(compute_pinned(ci), compute_described.phis, compute_described.fallback);
+}
 /// A compile's turn at the gate, for as long as it lives. A create call that only asks the caches compiles nothing and takes
 /// none. ok(): false when the preparation was stopped (the window closed) while this one waited, or the program is one the
 /// driver is not given (compute_refused): it is not compiled.
@@ -1667,7 +1692,7 @@ bool compute_refused(const ComputeDescribed& d, bool pinned) {
 struct ComputeTurn {
     explicit ComputeTurn(const VkComputePipelineCreateInfo& ci)
         : gate((ci.flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) ? nullptr : &compute_compiles()),
-          weight(compute_gate::weight(compute_pinned(ci), compute_described.phis, compute_described.fallback)) {
+          weight(compute_weight(ci)) {
         if (gate && compute_refused(compute_described, compute_pinned(ci))) gate = nullptr, stopped = true;
         if (gate && !gate->enter(weight, memory_available_mb, [] { return prepare_stopped(); })) gate = nullptr, stopped = true;
         began = std::chrono::steady_clock::now();   // (the turn is taken: the compile starts)
@@ -10060,6 +10085,8 @@ void precompile_at_create(void (*progress)(size_t done, size_t total)) {
             logf("vk: precompile: load at create: %zu of %zu steps in %.0f s (each mesh fallback program's compute pipelines, then "
                  "the noted pipelines of each program kept, from the caches)", done, total,
                  std::chrono::duration<double>(now - built0).count());
+            compute_compiles_log();   // (the compiles running long by name: on a first start the mesh fallback's are compiled, not
+                                      // found, minutes of it on an integrated GPU, #1398)
         },
         [] { return prepare_stopped(); }, [] { Sleep(100); });
     const bool gone_on = end != bounded_wait::End::kDone;

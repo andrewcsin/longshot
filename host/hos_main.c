@@ -12,6 +12,7 @@
 #ifdef TRACY_ENABLE
 #include "hos_tracy.h"
 #endif
+#include "save_backup.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -2140,6 +2141,7 @@ static int game_main(int argc, char **argv) {
         }
         else if (!image) image = argv[i];
     }
+    const int user_given = hos_user_dir != NULL;   /* (--user: save_backup.c backs up only the player's own saves) */
 #ifdef _WIN32
     {   /* (longshot) the Discord status (discord_rpc.c), a game run only (a --prepare-shaders run returned above). Linux starts
            it in its own main, below; on Windows it was never started: no status and no "discord:" line in any log */
@@ -2183,6 +2185,7 @@ static int game_main(int argc, char **argv) {
     recover_writes();   /* (what a write of a setting that a kill cut left: before anything reads the settings) */
     CreateDirectoryA(hos_user_dir, NULL);
     hos_options_carry();   /* (a game folder's settings from before into the user folder, once: host/options_path.c) */
+    hos_save_backup_start(hos_user_dir, user_given);   /* (an empty save folder restored, then backed up: host/save_backup.c) */
     if (!reserve_guest()) {
         fprintf(stderr, "cannot reserve the guest window\n");
         return 1;

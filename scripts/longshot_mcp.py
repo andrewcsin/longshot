@@ -179,28 +179,47 @@ class Runs:
         async with self.locks[key]:
             return await complete(getattr(session, method), **kwargs)
 
+    async def send(self, session, cmd, timeout, **kwargs):
+        """One bridge request on its own connection. The caller holds the run's lock."""
+        # A cancelled wait disconnects and joins its worker before the caller releases the lock.
+        connecting = asyncio.create_task(asyncio.to_thread(session.connect))
+        try:
+            bridge = await asyncio.shield(connecting)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                disconnect(await connecting)
+            raise
+        task = asyncio.create_task(asyncio.to_thread(bridge.request, cmd, timeout=timeout, **kwargs))
+        try:
+            return ctl.check(await asyncio.shield(task))
+        except asyncio.CancelledError:
+            disconnect(bridge)
+            with contextlib.suppress(Exception):
+                await task
+            raise
+        finally:
+            bridge.close()
+
     async def request(self, run, cmd, timeout=30, **kwargs):
         key, session = self.select(run)
         async with self.locks[key]:
-            # Each call gets its own connection; the per-run lock also orders mutations.
-            # A cancelled wait disconnects and joins its worker before releasing the lock.
-            connecting = asyncio.create_task(asyncio.to_thread(session.connect))
-            try:
-                bridge = await asyncio.shield(connecting)
-            except asyncio.CancelledError:
-                with contextlib.suppress(Exception):
-                    disconnect(await connecting)
-                raise
-            task = asyncio.create_task(asyncio.to_thread(bridge.request, cmd, timeout=timeout, **kwargs))
-            try:
-                return ctl.check(await asyncio.shield(task))
-            except asyncio.CancelledError:
-                disconnect(bridge)
-                with contextlib.suppress(Exception):
-                    await task
-                raise
-            finally:
-                bridge.close()
+            # The per-run lock orders every request and every read of a file the game writes for this run.
+            return await self.send(session, cmd, timeout, **kwargs)
+
+    async def capture(self, run, timeout, expected, inline, **args):
+        """A screenshot and, when asked, its PNG bytes, as one step of the run.
+
+        The reply, the check of the path it names and the read of that file happen under one hold of the run's lock: a
+        second capture to the same path cannot replace the file between the reply and the read, so the picture is the
+        one the reply describes.
+        """
+        key, session = self.select(run)
+        async with self.locks[key]:
+            reply = await self.send(session, "shot", timeout, **args)
+            if Path(reply["path"]).absolute() != expected:
+                raise ctl.Failed("game reported a different screenshot path; refusing to read it", 2)
+            data = await complete(image_bytes, expected) if inline else None
+        return reply, data
 
     async def status(self, run):
         key, session = self.select(run)
@@ -209,14 +228,16 @@ class Runs:
         return StatusResult(run_id=key, run=info, bridge=reply)
 
     async def image(self, run):
-        info = await self.local(run, "info")
-        shots = [a for a in info["artifacts"] if a.get("kind") == "shot"]
-        if not shots:
-            raise ctl.Failed("no screenshot in this run", 2)
-        path = Path(shots[-1]["path"]).resolve()
-        if not path.is_relative_to(Path(info["run"]).resolve() / "shots"):
-            raise ctl.Failed("last screenshot is outside the run's shots folder; use its file path", 2)
-        return await complete(image_bytes, path)
+        key, session = self.select(run)
+        async with self.locks[key]:   # (the read, too, is under the lock: no capture replaces the file meanwhile)
+            info = await complete(session.info)
+            shots = [a for a in info["artifacts"] if a.get("kind") == "shot"]
+            if not shots:
+                raise ctl.Failed("no screenshot in this run", 2)
+            path = Path(shots[-1]["path"]).resolve()
+            if not path.is_relative_to(Path(info["run"]).resolve() / "shots"):
+                raise ctl.Failed("last screenshot is outside the run's shots folder; use its file path", 2)
+            return await complete(image_bytes, path)
 
 
 def image_bytes(path):
@@ -351,10 +372,7 @@ def create_server(cfg=None):
         if not expected.is_relative_to(session.folder) or expected == session.folder:
             raise ctl.Failed("screenshot path must stay inside the run folder (no links out)", 2)
         args["path"] = str(expected)
-        reply = await runs.request(key, "shot", timeout, **args)
-        if Path(reply["path"]).absolute() != expected:
-            raise ctl.Failed("game reported a different screenshot path; refusing to read it", 2)
-        data = await complete(image_bytes, expected) if inline else None
+        reply, data = await runs.capture(key, timeout, expected, inline, **args)
         result = bounded(ScreenshotResult(reply=reply, inline=inline, bytes=len(data) if data is not None else None))
         return ToolResult(content=[Image(data=data, format="png")] if data is not None else [],
                           structured_content=result.model_dump())

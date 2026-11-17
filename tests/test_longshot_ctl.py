@@ -54,14 +54,16 @@ log.write(json.dumps({"cmd": "_start", "control": path, "xdg": os.environ.get("X
 print("fake: started", flush=True)
 started = time.monotonic()
 options = {"text_speed": 3, "fps_counter": 0}
+shots = [0]
 
 
-def png(path):
+def png(path, width=2):
     # Nicholas Gower's #1025 used an authored tiny PNG for end-to-end image tests; no game data is needed.
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
-    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 1, 8, 2, 0, 0, 0))
-    data += chunk(b"IDAT", zlib.compress(b"\0\xff\0\0\0\xff\0")) + chunk(b"IEND", b"")
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 1, 8, 2, 0, 0, 0))
+    row = b"".join((b"\xff\0\0", b"\0\xff\0")[i % 2] for i in range(width))   # (red, green, red, ...)
+    data += chunk(b"IDAT", zlib.compress(b"\0" + row)) + chunk(b"IEND", b"")
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "wb") as out:
         out.write(data)
@@ -187,8 +189,10 @@ def serve(f):
             print("fake: input %s completed" % cmd, flush=True)
         elif cmd == "shot":
             dest = req.get("path") or os.path.join(os.path.dirname(os.environ["FAKE_LOG"]), "shots", "shot.png")
-            png(dest)
-            r.update(present=frame[0] + 1, path=dest, width=2, height=1)
+            shots[0] += 1
+            width = 1 + shots[0] if os.environ.get("FAKE_SHOT_VARY") else 2   # (a capture of its own: wider each time)
+            png(dest, width)
+            r.update(present=frame[0] + 1, path=dest, width=width, height=1)
             # (gpu/vk/vk_replay.cpp, shot publication: exact success-line format)
             print("vk: present %d written to %s (the control bridge)" % (r["present"], dest), flush=True)
         elif cmd == "wait":

@@ -16,12 +16,14 @@ import os
 from pathlib import Path
 import queue
 import re
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -281,6 +283,63 @@ class InMemory(unittest.IsolatedAsyncioTestCase):
         session.update(extra="x" * server.MAX_JSON)
         await self.error("show", 2)
         session.update(extra=None)
+
+    @contextlib.contextmanager
+    def slow_png_reads(self, commands, hold=0.6):
+        """Make every PNG read wait up to `hold` seconds for the fake game to log another request of one of `commands`.
+
+        The wait is what lets a competing request replace the file between a capture's reply and its read, the way two
+        clients' calls interleave on a busy machine. It yields what the readers saw: `started` is set when a read begins
+        and `waited` lists, per read, how many such requests reached the game during it.
+        """
+        read = server.image_bytes
+        started, waited = threading.Event(), []
+
+        def count():
+            return sum(r["cmd"] in commands for r in self.fixture.rows())
+
+        def slow(path):
+            before = count()
+            started.set()
+            deadline = time.monotonic() + hold
+            while time.monotonic() < deadline and count() == before:
+                time.sleep(0.01)
+            waited.append(count() - before)
+            return read(path)
+
+        with mock.patch.object(server, "image_bytes", slow):
+            yield started, waited
+
+    async def test_inline_screenshot_is_read_before_another_capture_can_replace_it(self):
+        # Two calls with the same explicit path (bibiburl's finding on this pull request): the second capture must not
+        # land between the first one's reply and its inline read, or the first call returns its own frame's metadata
+        # with the second capture's picture.
+        self.fixture.cfg.env["FAKE_SHOT_VARY"] = "1"   # (each capture is a PNG of its own: wider every time)
+        await self.call("launch")
+        with self.slow_png_reads(("shot",)) as (_, waited):
+            results = await asyncio.gather(*(self.client.call_tool("screenshot", {"path": "shots/latest.png",
+                                                                                  "inline": True}) for _ in range(2)))
+        self.assertEqual(sum(r["cmd"] == "shot" for r in self.fixture.rows()), 2)
+        widths = []
+        for result in results:
+            reply = result.structured_content["reply"]
+            picture = base64.b64decode(next(c for c in result.content if c.type == "image").data)
+            self.assertEqual(struct.unpack(">I", picture[16:20])[0], reply["width"], "the picture is another capture's")
+            widths.append(reply["width"])
+        self.assertEqual(sorted(widths), [2, 3])
+        self.assertEqual(waited, [0, 0], "another capture reached the game while a picture was being read")
+
+    async def test_last_screenshot_resource_is_read_while_the_run_is_held(self):
+        launched = await self.call("launch")
+        await self.call("screenshot")
+        with self.slow_png_reads(("shot",)) as (started, waited):
+            read = asyncio.create_task(self.client.read_resource(f"longshot://runs/{launched['run_id']}/last-screenshot"))
+            await asyncio.to_thread(started.wait, 5)
+            self.assertTrue(started.is_set())
+            capture = asyncio.create_task(self.call("screenshot", path="shots/other.png"))
+            await read
+            await capture
+        self.assertEqual(waited, [0], "a capture reached the game while the last picture was being read")
 
 
 class Stdio(unittest.TestCase):

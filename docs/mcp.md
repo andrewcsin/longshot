@@ -117,7 +117,10 @@ These are resource templates, advertised by `resources/templates/list`.
 Images are files first. A screenshot path must be relative to the run folder, with no `..` or link outside it;
 absolute paths are refused. Existing files inside the run can be replaced. Inline reading requires the bridge to
 return the requested path. The image resource only reads the run's shots folder; use the returned file path for
-captures elsewhere inside the run.
+captures elsewhere inside the run. A screenshot's capture, its check of the returned path and its inline read are one
+serialized step of the run, and the image resource reads under the same lock, so two calls that name the same path each
+return their own capture and no read sees a file being replaced. Clients that talk to the game's control socket
+without this server are not covered by that lock.
 A missing or oversized image gives an error. There is no automatic resize and no desktop capture.
 
 ## A worked session
@@ -245,8 +248,11 @@ The same fixture retains sampled game state alongside session readiness. Both th
 require those fields to survive status tool and resource replies, with the sample frame distinct from the reply frame.
 The documentation checker excludes the dedicated `tests/pr_description/` data directory, whose sample PRs intentionally
 name fictional files. Ordinary Markdown guides, including guides under `tests/`, keep their link and command checks.
-`RUN_ALL_MODULES = ["fastmcp"]` lets the runner skip only the SDK checks without the package; `--strict` fails a
-missing dependency. `.forgejo/workflows/ci.yml` installs the optional SDK in a separate step before every configured
-game-free source-check shard. For local SDK checks, install the separate optional environment. Game-free checks are
-not proof of Windows gameplay, a visible window, WebGPU capture or save-safe shutdown. The narrow dependency
-exception remains a question for maintainer review.
+It does not check a command whose script lies outside the repository (the shared Tooling clone beside the checkout,
+`../Tooling/scripts/forge.py`) or link syntax written inside a code span.
+`tests/test_mcp_server.py` declares no `RUN_ALL_MODULES`: without the package it prints a SKIP line and exits 0, so
+`run_all.py --strict` passes it, and a CI job without the SDK does not run the protocol tests.
+`.forgejo/workflows/ci.yml` installs the optional SDK in a separate step before every configured
+game-free source-check shard, where they do run. For local SDK checks, install the separate optional environment.
+Game-free checks are not proof of Windows gameplay, a visible window, WebGPU capture or save-safe shutdown. The narrow
+dependency exception remains a question for maintainer review.

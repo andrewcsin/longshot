@@ -1360,16 +1360,69 @@ bool ub_read(uint64_t addr, void* dst, uint64_t n) {
 
 namespace {
 
+/// (longshot) Uniform updates on their way into one import's buffer as ONE copy from the recording's stream: its regions, and
+/// the destination's bytes they hold (sorted, none overlapping another: a copy's regions may not overlap in the destination,
+/// and two updates of the same bytes have to land in stream order)
+struct UbBatch {
+    VkBuffer src = VK_NULL_HANDLE, dst = VK_NULL_HANDLE;
+    std::vector<VkBufferCopy> regions;
+    std::vector<std::pair<uint64_t, uint64_t>> held;   // ([lo, hi) of dst, by lo)
+};
+/// Whether k bytes at `at` of dst, staged at `from` of src, can join the batch: the same two buffers (another import may hold
+/// the same guest memory: its writes stay behind a barrier), and no byte an earlier region of the batch writes. Joined when true
+bool ub_batch_add(UbBatch& b, VkBuffer src, VkBuffer dst, uint64_t from, uint64_t at, uint64_t k) {
+    if (!b.regions.empty() && (b.src != src || b.dst != dst)) return false;
+    const auto next = std::lower_bound(b.held.begin(), b.held.end(), std::pair<uint64_t, uint64_t>{at, 0});
+    if (next != b.held.end() && next->first < at + k) return false;
+    if (next != b.held.begin() && std::prev(next)->second > at) return false;
+    b.held.insert(next, {at, at + k});
+    b.src = src, b.dst = dst;
+    b.regions.push_back({from, at, k});
+    return true;
+}
+/// The batch recorded: one barrier, then its regions as one copy (what came before it in the stream has landed)
+void ub_batch_emit(VkCommandBuffer cmd, UbBatch& b) {
+    if (b.regions.empty()) return;
+    full_barrier(cmd);   // overlapping inline writes must reach memory in stream order
+    vkCmdCopyBuffer(cmd, b.src, b.dst, (uint32_t)b.regions.size(), b.regions.data());
+    b.regions.clear(), b.held.clear();
+}
+
 /// The recording's uniform updates into guest memory (after its draws: the ones that came after an update read
-/// their overlay copies)
+/// their overlay copies). (longshot) Batched: each update's bytes go into the recording's stream, and the updates that
+/// write different bytes of one import land as one copy of many regions behind one barrier. A batch ends, and the next
+/// starts behind a barrier of its own, where an update writes bytes an earlier one of the batch wrote, or goes to another
+/// buffer: stream order, as when each update had its own barrier and vkCmdUpdateBuffer (80 a frame: 0.33 ms of GPU time).
+/// One with no room in the stream is written as before (gpu_put), after the batch before it; bytes no import holds on the CPU
 void flush_ub_updates(VkCommandBuffer cmd) {
     if (ub_first_of_recording >= ub_updates.size()) return;
     memory_writer_note(kRbWriterUb, 0);   // (RX_VK_LOG_RB_WRITERS: what these write is the uniform updates')
     GprofSpan gp(cmd, "ubupd (the stream's uniform updates -> guest memory, with its barriers)");
     gp.items = (int)(ub_updates.size() - ub_first_of_recording);
-    full_barrier(cmd);
-    for (size_t i = ub_first_of_recording; i < ub_updates.size(); i++)
-        gpu_write(cmd, ub_updates[i].dst, ub_updates[i].bytes.data(), ub_updates[i].bytes.size()), gp.bytes += ub_updates[i].bytes.size();
+    UbBatch batch;
+    for (size_t i = ub_first_of_recording; i < ub_updates.size(); i++) {
+        uint64_t gpu = ub_updates[i].dst, n = ub_updates[i].bytes.size();
+        const uint8_t* d = ub_updates[i].bytes.data();
+        gp.bytes += n;
+        while (n) {
+            uint64_t k = std::min<uint64_t>(n, 65536);
+            const BufferRef b = gpu_piece_bind(gpu, k);
+            const BufferRef s = b ? stream_copy(d, k) : BufferRef{};
+            if (s) {
+                if (!ub_batch_add(batch, s.buffer, b.buffer, s.offset, b.offset, k)) {
+                    ub_batch_emit(cmd, batch);
+                    ub_batch_add(batch, s.buffer, b.buffer, s.offset, b.offset, k);
+                }
+            } else if (b) {   // (a full stream: after what the batch holds, as an update where it can be one)
+                ub_batch_emit(cmd, batch);
+                if (!gpu_put(cmd, b, d, k)) guest_cpu_write(gpu, d, k);
+            } else {
+                guest_cpu_write(gpu, d, k);   // (no import, or a failed one: on the CPU, as gpu_write)
+            }
+            gpu += k, d += k, n -= k;
+        }
+    }
+    ub_batch_emit(cmd, batch);
     full_barrier(cmd);
 }
 

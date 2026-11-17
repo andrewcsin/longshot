@@ -344,15 +344,20 @@ static void run_swings(CoopPvp *p, const CoopDuelContext *c, const CoopPvpFrame 
     const CoopPvpSwingState st = coop_pvp_swing_update(&p->swing, &f->local.peer, &p->tune);
     if (st.started) {
         p->best_valid = 0;
-        if (d->state != COOP_DUEL_ACTIVE) p->swing.resolved = 1;   /* a swing begun before the fight is nobody's hit */
+        p->swing.started_ms = f->now_ms;
+        if (d->state != COOP_DUEL_ACTIVE) p->swing.resolved = 1;   /* a swing begun before the fight (or after the round began settling) is nobody's hit */
     }
+    /* A swing that this game saw begin while the round was still live is judged in Finishing round too, as the engine's 500 ms collection barrier intends for hits
+       observed before the settle began: on a clean link the other game's death can arrive before the in-window frames of a swing that was under way (hold n1). The
+       attack is stamped with the moment the swing was first seen, which the engine checks against the settle and the 250 ms age. */
+    const int settling = d->state == COOP_DUEL_SETTLING && p->swing.started_ms && p->swing.started_ms <= d->settle_ms;
     CoopPvpLocal l = f->local;
     l.tune = p->tune;
-    if (st.in_window && !p->swing.resolved && d->state == COOP_DUEL_ACTIVE && d->hp[self]) {
+    if (st.in_window && !p->swing.resolved && (d->state == COOP_DUEL_ACTIVE || settling) && d->hp[self]) {
         coop_pvp_geometry(&p->tune, (l.peer.flags & COOP_POS_ADULT) != 0, l.peer.pos, l.peer.yaw, l.self_pos, l.self_yaw, &l.geo);
         if (!p->best_valid || l.geo.dist < p->best.dist) p->best = l.geo, p->best_valid = 1;
         if (l.geo.in_reach && l.geo.in_cone && l.geo.in_height) {
-            const CoopDuelAttack a = {.duel = d->terms.id, .session = d->terms.session[peer], .attack = st.id, .observed_ms = f->now_ms,
+            const CoopDuelAttack a = {.duel = d->terms.id, .session = d->terms.session[peer], .attack = st.id, .observed_ms = settling ? p->swing.started_ms : f->now_ms,
                                       .epoch = d->terms.rules.epoch, .round = d->round, .from = (unsigned)member};
             const unsigned before = d->hp[self];
             const int why = coop_duel_hit(d, c, &a, f->now_ms, coop_pvp_observe, &l);

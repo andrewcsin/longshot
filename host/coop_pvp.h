@@ -49,6 +49,7 @@ typedef struct {
     float frame;
     uint64_t counter, id;      /* swings seen; the current swing (0 none) */
     int resolved;              /* the current swing was offered to the ledger or its window passed */
+    uint64_t started_ms;       /* when this game first saw the current swing (its receipt time): a swing under way when the round began settling is still judged */
 } CoopPvpSwing;
 typedef struct {
     int started, in_window, passed, ended;   /* passed: still slashing, past the window; ended: the slash node is gone */

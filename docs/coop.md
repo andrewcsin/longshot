@@ -2076,7 +2076,8 @@ the signed value.
 **Flow.** Both players accept the PvP room, open the Co-op tab's **Ready for duel** (two presses) or write `!duel ready` to the live
 input file, after one practice swing. Ready places Link at his spawn (participant 0, the lower member id, at spawn 0), waits for him
 to settle there, then sends the engine's Ready. When both are ready, a 3 s countdown starts and the fight begins; a round ends when
-one side's hearts reach 0 (a simultaneous last hit is a draw with no point); each next round needs a fresh Ready; the match ends
+one side's hearts reach 0 (a simultaneous last hit is a draw with no point; a swing this game saw begin before it learned that the round was ending is
+still judged during the 500 ms collection barrier, because on a clean link the other player's death can arrive before that swing's frames do); each next round needs a fresh Ready; the match ends
 when one side wins the signed best-of. `!duel cancel` stops it. Opening the menu or chat, a cutscene, a map change, leaving the
 arena boundary, losing the room or a missing proof interrupts both games with no point for either. COMBAT_CONTROL 9 (the 104-byte
 codec of the ledger) carries Ready, each side's own status and cancel through the reliable event helper; a received message

@@ -98,9 +98,9 @@ def source(tour, a):
     # the live input: "!cheat <action>", the Debug tab's actions (the inventory)
     if not re.search(r'if \(!strncmp\(line, "!cheat ", 7\)\) __atomic_store_n\(&hos_oot_live_action, atoi\(line \+ 7\)', hid):
         fail("host/nn_hid.c's live input no longer reads \"!cheat <action>\"")
-    if "cheat_action.store(1000 + teleport_choice)" not in menu or a["teleport"] != 1000:
+    if "cheat_queue.push(1000 + teleport_choice)" not in menu or a["teleport"] != 1000:
         fail("the menu's teleport action and OOT_TELEPORT_ACTION (%d) differ" % a["teleport"])
-    if "cheat_action.store(999)" not in menu or a["age"] != 999:
+    if "cheat_queue.push(999)" not in menu or a["age"] != 999:
         fail("the menu's age action and OOT_AGE_ACTION (%d) differ" % a["age"])
     # the teleports: one for each destination, in its order; the adult-only ones those without a child map
     table = main_c.split("oot_destinations[] = {", 1)[1].split("\n};", 1)[0]

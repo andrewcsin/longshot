@@ -40,6 +40,7 @@
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
 #include "oot_cheat_items.h"
+#include "cheat_queue.h"       // (the Debug tab's actions on their way to Link's update: in order, an amount's presses summed)
 #include "progress_editor.h"   // (the Debug tools' Progress page: the editor that makes its lists from the game's files)
 #include "progress_page.h"     // (and its keys and navigation)
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
@@ -597,7 +598,8 @@ std::atomic<int> protect_hearts{-1};
 // -1 disables the shortcut, 0 enables it on the ground, and 1 means flying.
 std::atomic<int> player_flight{-1};
 std::atomic<int> free_camera{0};
-std::atomic<int> cheat_action{0};
+CheatQueue cheat_queue;   // (the Debug tab's actions: menu_take_cheat_action gives them to Link's update one at a time)
+static_assert(CheatQueue::kItemBase == OOT_CHEAT_ITEM_ACTION && CheatQueue::kItemStride == 256, "the queue sums the Inventory page's amounts: oot_cheat_items.h's action layout");
 std::atomic<int> link_age{-1};
 // (Movement speed: the choice, an index of link_speeds; the game side reads it in percent, HOS_OPT_CHEAT_SPEED)
 constexpr int link_speeds[] = {100, 125, 150, 200, 300};
@@ -4057,7 +4059,7 @@ int menu_shadow_res() {
 }
 int menu_transition_autosave() { return transition_autosave_enabled.load(std::memory_order_relaxed); }
 int menu_damage_taken() { return cheats_on() ? opts.damage_taken : 1; }   // (Normal while the tools are off; the choice is kept)
-int menu_take_cheat_action() { return cheat_action.exchange(0, std::memory_order_relaxed); }
+int menu_take_cheat_action() { return cheat_queue.take(); }
 // (longshot) what plays the controller used last, as the host wrote it back (menu_option_set)
 int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }
 
@@ -4460,8 +4462,8 @@ void cheat_press(int i, const bool* press, bool& changed) {
         if (!pouch_delta) pouch_delta = step;
         changed = true;
     }
-    if (press[7] && i >= 2 && i <= 4) cheat_action.store(i == 4 ? 100 + clock_hour : i);
-    if (press[7] && i == 6) cheat_action.store(200 + pouch_item * 32 + pouch_delta + 10);
+    if (press[7] && i >= 2 && i <= 4) cheat_queue.push(i == 4 ? 100 + clock_hour : i);
+    if (press[7] && i == 6) cheat_queue.push(200 + pouch_item * 32 + pouch_delta + 10);
     if ((press[3] || press[4] || press[7]) && i == 7) {   // (an On / Off as the first two: Left Off, Right On, confirm flips)
         free_camera.store(press[7] ? !free_camera.load() : press[4] ? 1 : 0);
         changed = true;
@@ -4472,13 +4474,13 @@ void cheat_press(int i, const bool* press, bool& changed) {
     if (i == 9 && (press[3] || press[4])) {   // (Kid | Adult: Left Kid, Right Adult, a switch when Link is the other age)
         const int age = link_age.load(std::memory_order_relaxed);
         if (age >= 0 && age != (press[4] ? 1 : 0)) {
-            cheat_action.store(999);
+            cheat_queue.push(999);
             open_now = false;
             changed = true;
         }
     }
     if (press[7] && i == 9) {
-        cheat_action.store(999);   // (host/hos_main.c OOT_AGE_ACTION)
+        cheat_queue.push(999);   // (host/hos_main.c OOT_AGE_ACTION)
         open_now = false;
         changed = true;
     }
@@ -4947,7 +4949,7 @@ void menu_tick() {
             changed = true;
         } else if (inventory_amount) {
             if (press[7]) inventory_amount = false, changed = true;
-            else if (press[3] || press[4]) cheat_action.store(OOT_CHEAT_ITEM_ACTION + item_choice * 256 + 64 + (press[4] ? 1 : -1));
+            else if (press[3] || press[4]) cheat_queue.push_amount(item_choice, press[4] ? 1 : -1);   // (summed with the presses still waiting)
         } else {
             // (the cards as drawn, inventory_columns to a row: the arrows move, Page Up and Down a page, Home and End the ends)
             const int begin = inventory_begin(), end = inventory_end();
@@ -4958,7 +4960,7 @@ void menu_tick() {
                 changed = true;
             } else if (press[7] && item_counts[item_choice].load(std::memory_order_relaxed) >= 0) {
                 if (item_kinds[item_choice]) inventory_amount = true, changed = true;   // (an amount: Left and Right change it)
-                else cheat_action.store(OOT_CHEAT_ITEM_ACTION + item_choice * 256 + 200);   // (unlock or relock)
+                else cheat_queue.push(OOT_CHEAT_ITEM_ACTION + item_choice * 256 + 200);   // (unlock or relock)
             }
             if (item_choice != chosen) inventory_reveal();   // (a click on a card: its page)
         }
@@ -4982,7 +4984,7 @@ void menu_tick() {
         if (mouse) teleport_mouse(ptr, mx, my, press, changed);
         if (press[5]) page = 0, changed = true;   // (to the Debug tab, Teleport still selected)
         else if (press[7]) {
-            cheat_action.store(1000 + teleport_choice);
+            cheat_queue.push(1000 + teleport_choice);
             open_now = false, page = 0;   // (back to the game: the map change starts with an event)
             changed = true;
         } else if (tab_left || tab_right) {   // (the first map of the previous or next section)

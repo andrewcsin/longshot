@@ -595,11 +595,23 @@ vec3 pane_final_emission(RtEmissive em, vec3 e_room, vec3 P, vec3 point, vec3 np
     rayQueryEXT q;
     rayQueryInitializeEXT(q, tlas, RAYS_OPAQUE, (uint(pt.probe.w) & 0xffu), start, 0.0, n_src, 12.0);
     while (rayQueryProceedEXT(q)) {}
-    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) return e_room;   // (a room behind it: its own light)
-    vec3 e = pane_sky_sun(start, n_src, am, factor) * rt_emissive_window_share() * pt.emis.w;
+    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {   // (a room behind it: its own light)
+        atomicAdd(counts.c[734], 1u);
+        return e_room;
+    }
+    // (the tint: the pane's own texture, its slot's mean colour (the scene's texture-mean job) with its brightness taken out: the share and the sky give the brightness; a slot with no mean is white)
+    vec3 tint = vec3(1.0);
+    if (em.slot != kEmissiveNoSlot) {
+        const vec3 a = materials.m[min(em.slot, 4095u)].rgb;
+        const float al = luma(a);
+        if (al > 0.01 && !any(isnan(a)) && !any(isinf(a))) tint = clamp(a / al, vec3(0.0), vec3(3.0));
+    }
+    vec3 e = pane_sky_sun(start, n_src, am, factor) * tint * rt_emissive_window_share() * pt.emis.w;
     const float l = luma(e);
     if (l > pt.emis.y) e *= pt.emis.y / l;
-    return any(isnan(e)) || any(isinf(e)) ? e_room : e;
+    if (any(isnan(e)) || any(isinf(e))) return atomicAdd(counts.c[727], 1u << 24), e_room;   // (cannot tell: the room's record)
+    atomicAdd(counts.c[727], 1u);
+    return e;
 }
 
 /// What a point of an emitter's real triangles radiates (the same value a hit and the pixel itself use): a record's slot: its emission record's mean, or for a window class (alpha 3) the slot's measured mean (the fallback, the

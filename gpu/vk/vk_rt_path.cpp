@@ -1513,7 +1513,9 @@ uint64_t water_frame0 = 0;
 }  // namespace
 
 bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv) {
-    if (!path::wanted() || st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) return false;
+    // (RX_VK_RT_WATER_RULE=0|1|2: 0 no water variant at all, 1 the three programs named first only, 2 (default) every program of the water's kind by the rule; the same in the preparation and in play)
+    static const int water_rule = getenv("RX_VK_RT_WATER_RULE") ? std::clamp(std::atoi(getenv("RX_VK_RT_WATER_RULE")), 0, 2) : 2;
+    if (water_rule == 0 || !path::wanted() || st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) return false;
     {
         std::lock_guard lk(water_mu);
         if (!water_seen.insert(p.key).second) {   // (looked at already: by another Program of the key, or the cache's read and the translation both)
@@ -1525,7 +1527,7 @@ bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv) {
     std::vector<uint32_t> out;
     char text[260];
     const bool patched_ok = rt_water_spirv::patch(spirv, out, &r);
-    if (!rt_water_spirv::is_water_program(p.key, r, guides_no_diffuse(p.key))) return false;   // (not a water program: its draws are not told)
+    if (water_rule == 1 ? !rt_water_spirv::is_water_key(p.key) : !rt_water_spirv::is_water_program(p.key, r, guides_no_diffuse(p.key))) return false;   // (not a water program: its draws are not told)
     if (!patched_ok) {
         std::snprintf(text, sizeof text, "left on the game's lighting: %s", r.why.c_str());
     } else if (const VkShaderModule m = make_module(out, p.key, nullptr)) {

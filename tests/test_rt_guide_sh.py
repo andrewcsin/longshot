@@ -20,6 +20,20 @@ def need(ok, why):
         raise SystemExit("FAIL: " + why)
 
 
+def validate(path, what):
+    """The patched module through spirv-val when it is on PATH (or in the tools folder of the Longshot dev tree); else says so and goes on"""
+    exe = shutil.which("spirv-val")
+    if not exe:
+        for guess in (r"D:\Games\Longshot-dev	ools\spirv-toolsin\spirv-val.exe",):
+            if Path(guess).exists():
+                exe = guess
+    if not exe:
+        print("note: spirv-val is not on PATH: the %s was not validated" % what)
+        return
+    r = subprocess.run([exe, "--target-env", "vulkan1.3", "--relax-block-layout", "--uniform-buffer-standard-layout", "--scalar-block-layout", str(path)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    need(not r.returncode, "spirv-val on the %s:\n%s" % (what, r.stdout))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
@@ -33,8 +47,10 @@ def main():
         exe = Path(tmp) / "t.exe"
         r = subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O1", str(ROOT / "tests" / "test_rt_guide_sh.cpp"), "-o", str(exe)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         need(not r.returncode, "test_rt_guide_sh.cpp did not build:\n" + r.stdout)
-        r = subprocess.run([str(exe), str(spv)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        r = subprocess.run([str(exe), str(spv), str(Path(tmp) / "patched.spv")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         need(not r.returncode and "ok" in r.stdout.split(), "the patch on the stand-in:\n%s%s" % (r.stdout, r.stderr))
+        validate(spv, "stand-in")
+        validate(Path(tmp) / "patched.spv", "patched stand-in")
     sh = (VK / "rt_guide_sh.h").read_text(encoding="utf-8")
     sp = (VK / "rt_guide_spirv.h").read_text(encoding="utf-8")
     need("w1 >= 1024" in sh and "d0.result > f.normal[0]" in sh and "common.empty()" in sh, "the finder: the albedo as the one factor both terms of a channel share, the normal as the last group of dots with a bank's rows")

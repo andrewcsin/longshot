@@ -9392,6 +9392,42 @@ void precompile_at_create() {
     predicted_check();
 }
 
+/// (ours, not #727's) The pipelines the preparation's workers are inside of: a driver that does not come back from one names it in the stall line (vk_main.cpp), which is how a hang is told from a deadlock and which program it is
+struct InFlight {
+    uint64_t prog = 0, variant = 0;
+    const char* what = "";
+    std::chrono::steady_clock::time_point since;
+};
+static std::mutex in_flight_mu;
+static std::unordered_map<std::thread::id, InFlight> in_flight_now;
+struct InFlightScope {
+    explicit InFlightScope(const Program& p, const char* what) {
+        std::lock_guard lk(in_flight_mu);
+        in_flight_now[std::this_thread::get_id()] = {p.key, p.variant, what, std::chrono::steady_clock::now()};
+    }
+    ~InFlightScope() {
+        std::lock_guard lk(in_flight_mu);
+        in_flight_now.erase(std::this_thread::get_id());
+    }
+};
+std::string precompile_in_flight() {
+    std::vector<std::pair<double, std::string>> rows;
+    const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard lk(in_flight_mu);
+        for (const auto& kv : in_flight_now) {
+            char t[120];
+            const double s = std::chrono::duration<double>(now - kv.second.since).count();
+            std::snprintf(t, sizeof t, "%016llx/%llx (%s) %.0f s", static_cast<unsigned long long>(kv.second.prog), static_cast<unsigned long long>(kv.second.variant), kv.second.what, s);
+            rows.push_back({s, t});
+        }
+    }
+    std::sort(rows.rbegin(), rows.rend());
+    std::string out;
+    for (size_t i = 0; i < rows.size() && i < 12; i++) out += (i ? ", " : "") + rows[i].second;
+    return rows.size() > 12 ? out + ", ... " + std::to_string(rows.size()) + " in all" : out;
+}
+
 /// (ours, not #727's) The preparation of a water program's variant for a note's state: the mode's lighting, published under its own key. Counted for the log's line
 std::atomic<size_t> precompile_water_built{0};
 void precompile_water_variant(const Program& p, const PipeNote& n) {
@@ -9401,7 +9437,10 @@ void precompile_water_variant(const Program& p, const PipeNote& n) {
     const Targets wt = note_targets(n);
     const auto wtopo = static_cast<VkPrimitiveTopology>(n.topo);
     const uint64_t wkey = pipeline_key(p, *ws, wt, wtopo);
-    const VkPipeline wmade = build_graphics(p, *ws, wt, wtopo);
+    const VkPipeline wmade = [&] {
+        const InFlightScope inside(p, "water variant");
+        return build_graphics(p, *ws, wt, wtopo);
+    }();
     std::lock_guard wl(note_mu);
     if (wmade && pipelines.find(wkey) == pipelines.end()) {
         auto e = std::make_unique<PipeEntry>();
@@ -9416,6 +9455,7 @@ void precompile_water_variant(const Program& p, const PipeNote& n) {
 std::atomic<size_t> precompile_cloth_built{0};
 void precompile_cloth_capture(const Program& p, const PipeNote& n) {
     const VkShaderModule m = rt::scene_xfb_prepared(p);
+    const InFlightScope inside(p, "cloth capture");   // (ours, not #727's: named in the stall line)
     if (m && rt_xfb_pipeline(p, n.s, note_targets(n), static_cast<VkPrimitiveTopology>(n.topo), m)) precompile_cloth_built++;
 }
 
@@ -9562,9 +9602,14 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                         first.lock();
                         if (pre->graphics_begun.load()) first.unlock();
                     }
-                    const VkPipeline made = build_graphics(*p, n.s, note_targets(n), (VkPrimitiveTopology)n.topo);
+                    VkPipeline made;
+                    {
+                        const InFlightScope inside(*p, "note");   // (ours, not #727's: the stall line names the programs the workers are in)
+                        made = build_graphics(*p, n.s, note_targets(n), (VkPrimitiveTopology)n.topo);
+                    }
                     pre->graphics_begun = true;
                     if (first.owns_lock()) first.unlock();
+                    {   // (the lock for the publication only: the two hooks below build pipelines and take it themselves; a hook inside it deadlocked every worker on the first water program, 2026-11-17)
                     std::lock_guard lk(note_mu);
                     auto it = pipelines.find(n.key);
                     if (it == pipelines.end()) {
@@ -9573,6 +9618,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                         e->ready.store(true, std::memory_order_release);
                         pipelines.emplace(n.key, std::move(e));
                     } else if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (unpublished: play or another note already owns the entry)
+                    }
                     precompile_cloth_capture(*p, n);   // (ours, not #727's: the swaying cloth's capture pipeline of the note, if its program sways)
                     precompile_water_variant(*p, n);   // (ours, not #727's: the water program's variant too, the mode's lighting, under its own key: play draws with it, and it was made at first sight)
                 }

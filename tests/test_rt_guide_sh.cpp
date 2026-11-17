@@ -20,6 +20,10 @@ int main(int argc, char** argv) {
     rt_guide_spirv::Result r;
     const bool ok = rt_guide_spirv::patch(in, out, 2, r);
     CHECK("the stand-in is taken with its albedo and normal", ok && r.flags == 7u && r.sites == 1u && r.why == rt_guide_spirv::Reason::kFound);
+    if (argc > 2) {   // (the patched module written for the validator, tests/test_rt_*.py: spirv-val when it is on PATH)
+        std::ofstream o(argv[2], std::ios::binary);
+        o.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size() * 4));
+    }
     CHECK("the module is longer", out.size() > in.size());
     namespace rrd = rt_roles_spirv::detail;
     rrd::Mod a, b;

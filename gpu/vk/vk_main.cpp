@@ -1135,6 +1135,8 @@ void prepare_watchdog() {
             } else {
                 continue;
             }
+            if (const std::string inside = precompile_in_flight(); !inside.empty() && still >= quiet_s)   // (ours, not #727's: the programs the workers are inside of, longest first: what a hung driver or a deadlock stands on)
+                logf("vk: preparation: pipelines in flight (program/variant, what, seconds): %s", inside.c_str());
             said_ms = now;
             if (host && host->log_flush) host->log_flush();
         }

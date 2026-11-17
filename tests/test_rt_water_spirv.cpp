@@ -24,6 +24,10 @@ int main(int argc, char** argv) {
     Report r;
     const bool ok = patch(in, out, &r);
     CHECK("the patch finds the stand-in's terms", ok && r.diffuse == 1 && r.lights == 1 && r.sun == 3 && r.ambient >= 3 && r.why.empty());
+    if (argc > 2) {   // (the patched module written for the validator, tests/test_rt_*.py: spirv-val when it is on PATH)
+        std::ofstream o(argv[2], std::ios::binary);
+        o.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size() * 4));
+    }
     CHECK("a patched module is longer or as long", out.size() >= in.size());
 
     const detail::Module a(in), b(out);

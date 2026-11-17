@@ -57,8 +57,9 @@ void vkDestroyPipeline(unsigned device, VkPipeline pipeline, const void* allocat
     CHECK(live.erase(pipeline) == 1);
     CHECK(++destroyed[pipeline] == 1);
 }
-static void precompile_water_variant(const Program&, const PipeNote&) {}   // (ours: the water program's variant, not under test here)
-static void precompile_cloth_capture(const Program&, const PipeNote&) {}   // (ours: the swaying cloth's capture pipeline, not under test here)
+struct InFlightScope { InFlightScope(const Program&, const char*) {} };   // (ours: the stall line's names)
+static void precompile_water_variant(const Program&, const PipeNote&) { CHECK(!note_locked); }   // (ours: a hook that builds a pipeline and takes the lock itself: called with the lock held it deadlocked every worker, 2026-11-17)   // (ours: the water program's variant, not under test here)
+static void precompile_cloth_capture(const Program&, const PipeNote&) { CHECK(!note_locked); }   // (ours: the swaying cloth's capture pipeline, not under test here)
 static void run(Pre* pre, const Program* p, PipeNote& n) {
 #include "precompile_graphics.inc"
 }

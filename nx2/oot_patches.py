@@ -715,6 +715,66 @@ TURN_RATE_NEW = TURN_RATE_OLD.replace(
     "    else _v=a64_fpx_mul32_fma32(c,_a,_b,_z);")
 
 
+# Auto-jump (Gameplay's row, HOS_OPT_AUTO_JUMP; host/oot_autojump.c decides). Where Link's AI selectors pick their fall on
+# losing the ground, hos_oot_autojump can pick the jump instead, as on the N64:
+# - SelectorPlayerSchedulerWalk's decision f_808170d0 at L_808175a0: its Jump output (+50) over Fall (+51) when he runs
+#   (his forward speed, at *(controller+40)+472, the controller found as oot_player_controller finds it);
+# - SelectorPlayerSchedulerRolling's decision f_80814b20: its Jump (0x3f) over Fall (0x43), also while the roll can't be
+#   cancelled (its action's flag bit 11, where it returned before its ground check and Link rolled on in the air);
+# - Rolling's cancel check f_8081d450: the shared helper's next action, Jump (0x0d) over Fall (0x21).
+AUTOJUMP_DECL = "extern int hos_oot_autojump(int roll, float speed);\n"
+AUTOJUMP_HEAD = "void f_808170d0(Ctx *__restrict A64_NOESC c) {\n"
+AUTOJUMP_OLD = "L_808175a0:;\n    c->x[1]=recomp_load8(c,c->x[19] + 51);\n"
+AUTOJUMP_NEW = ("L_808175a0:;\n    { float _sp = -1; uint64_t _q = c->x[20];"
+                " if (_q) _q = recomp_load64(c, _q + 624); if (_q) _q = recomp_load64(c, _q + 80);"
+                " if (_q) _q = recomp_load64(c, _q + 32); if (_q) _q = recomp_load64(c, _q + 16);"
+                " if (_q) _q = recomp_load64(c, _q + 8);"
+                " if (_q && recomp_load64(c, _q) == 0x84c54f10ULL) { uint64_t _r = recomp_load64(c, _q + 40);"
+                " if (_r) { uint32_t _b = (uint32_t)recomp_load32(c, _r + 472); memcpy(&_sp, &_b, 4); } }"
+                " c->x[1]=recomp_load8(c,c->x[19] + (hos_oot_autojump(0, _sp) ? 50 : 51)); }   /* (auto-jump) */\n")
+ROLLJUMP_HEAD = "void f_80814b20(Ctx *__restrict A64_NOESC c) {\n"
+ROLLJUMP_OLD = ("c->x[30] = 0x80814c30ULL; f_808176b0(c);\nif (!((c->x[0] >> 0) & 1)) { { A64_POLL(c); goto L_80814bac; } }\n"
+                "    c->x[8] = 0x43ULL;\n")
+ROLLJUMP_NEW = ROLLJUMP_OLD.replace("    c->x[8] = 0x43ULL;\n",
+                                    "    c->x[8] = hos_oot_autojump(1, 0) ? 0x3fULL : 0x43ULL;   /* (auto-jump) */\n")
+ROLLBUSY_OLD = "L_80814c18:;\nif (((c->x[8] >> 11) & 1)) { { A64_POLL(c); goto L_80814bac; } }\n"
+ROLLBUSY_NEW = ("L_80814c18:;\nif (((c->x[8] >> 11) & 1)) { if (hos_oot_autojump(1, 0)) { c->x[0] = c->x[20];"
+                " c->x[30] = 0x80814c30ULL; f_808176b0(c); if ((c->x[0] >> 0) & 1) { c->x[8] = 0x3fULL; goto L_80814be4; } }"
+                " { A64_POLL(c); goto L_80814bac; } }   /* (auto-jump) */\n")
+ROLLHELP_HEAD = "void f_8081d450(Ctx *__restrict A64_NOESC c) {\n"
+_RH_STORE = "    recomp_store32(c,c->x[8] + 0,c->x[0]);\n"
+ROLLHELP_OLD = ("L_8081d670:;\n    c->x[8]=recomp_load64(c,c->x[19] + 48);\n"
+                "    { uint64_t _r = c->x[8] & 0xfffffffffffffffcULL; c->x[8] = _r; }\n" + _RH_STORE)
+ROLLHELP_NEW = ROLLHELP_OLD.replace(_RH_STORE, "    if ((uint32_t)c->x[0] == 0x21 && hos_oot_autojump(1, 0)) c->x[0] = 0xdULL;"
+                                               "   /* (auto-jump) */\n" + _RH_STORE)
+
+
+def _swap(s, head_text, old, new):
+    """One site in one function: (s, 1) when patched, now or before; a changed anchor is left alone."""
+    at = _function(s, head_text)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    if body.count(new) == 1:
+        return s, 1
+    if body.count(old) != 1:
+        return s, 0
+    return s[:head] + body.replace(old, new, 1) + s[end:], 1
+
+
+def patch_autojump(s):
+    """Auto-jump's four sites: (s, how many are patched, now or before)."""
+    found = 0
+    for head, old, new in ((AUTOJUMP_HEAD, AUTOJUMP_OLD, AUTOJUMP_NEW), (ROLLJUMP_HEAD, ROLLJUMP_OLD, ROLLJUMP_NEW),
+                           (ROLLJUMP_HEAD, ROLLBUSY_OLD, ROLLBUSY_NEW), (ROLLHELP_HEAD, ROLLHELP_OLD, ROLLHELP_NEW)):
+        s, n = _swap(s, head, old, new)
+        found += n
+    if found and AUTOJUMP_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + AUTOJUMP_DECL, 1)
+    return s, found
+
+
 def patch_turn_rate(s):
     """The saved steering rate's two bounds: (s, 1) when both are patched, now or before; a changed anchor is left alone."""
     at = _function(s, TURN_RATE_HEAD)
@@ -1130,6 +1190,10 @@ def patch_file(s, name, protect_hearts=False):
     if turn != out:
         lines.append("oot_patches: the saved steering rate above 60 fps in " + name)
     out = turn
+    aj, found = patch_autojump(out)
+    if aj != out:
+        lines.append("oot_patches: auto-jump off edges (Gameplay's Auto-jump row) in " + name)
+    out = aj
     return out, counts, lines
 
 

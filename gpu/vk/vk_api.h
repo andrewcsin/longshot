@@ -89,6 +89,10 @@ enum { HOS_OPT_MOUSE_INVERT_X = 61 };
    screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
    member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
 enum { HOS_OPT_HUD_LAYOUT = 71 };
+/* (HOS_OPT_AUTO_JUMP, 73: Gameplay's Auto-jump row, host/oot_autojump.c, read by nx2/oot_patches.py patch_autojump's sites
+   in Link's walk and roll selectors: 0 off, the game's fall; 1 running or rolling off an edge picks the jump. 62 to 72, 80,
+   88 and 90 are taken.) */
+enum { HOS_OPT_AUTO_JUMP = 73 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

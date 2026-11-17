@@ -1655,6 +1655,9 @@ Row rows[] = {
     {TAB_GAMEPLAY, "Skip opening", &opts.skip_opening, 0, 1, 1, tx_onoff,
      "Skips the new-game opening (the story movie and Navi waking Link) and leaves later cutscenes, the Deku Tree "
      "meeting, and the title screen alone.", nullptr, false, true},
+    {TAB_GAMEPLAY, "Auto-jump", &opts.auto_jump, 0, 1, 1, tx_onoff,
+     "Link jumps on his own when he runs or rolls off an edge, as on the N64; walking off still drops, and ledge grabs "
+     "still work.", nullptr, false, true},
 
     // Controls (17 rows; Motion opens the 6 TAB_MOTION rows, Controls its page with the 2 TAB_PAGE rows)
     {TAB_CONTROLS, "Controller in background", &opts.pad_background, 0, 1, 1, tx_onoff,

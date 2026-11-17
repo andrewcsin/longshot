@@ -7286,31 +7286,46 @@ void bind_index(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkInd
 
 /// (longshot) How many 8-bit indices a draw reads from its index buffer: its count, or for an indirect draw the furthest its
 /// records reach (first index + count), as submitted. 0: none read or more than 16M
-uint64_t u8_indices_read(const DrawArgs& d) {
-    if (!d.indirect) return (uint64_t)std::max(d.count, 1);
-    if (d.max <= 0) return 0;
-    const uint64_t stride = (uint64_t)std::max(d.stride, 20);
-    uint32_t records = (uint32_t)std::min(d.max, 4096);
-    if (uint32_t n = 0; d.count_addr && memory_read_as_submitted(d.count_addr, &n, 4)) records = std::min(records, n);
-    if (!records) return 0;
-    std::vector<uint8_t> raw((size_t)((records - 1) * stride + 20));
-    if (!memory_read_as_submitted(d.indirect, raw.data(), raw.size())) return 0;
-    uint64_t end = 0;
-    for (uint32_t r = 0; r < records; r++) {
-        uint32_t w[5];   // (VkDrawIndexedIndirectCommand: count, instances, first index, vertex offset, first instance)
-        std::memcpy(w, raw.data() + r * stride, sizeof w);
-        if (w[0] && w[1]) end = std::max(end, (uint64_t)w[2] + w[0]);
+uint64_t u8_indices_read(const DrawArgs& d, bool count_buffer_bound = true) {
+    constexpr uint64_t kMaxIndices = 1u << 24;
+    if (!d.indirect) {
+        const uint64_t count = (uint64_t)std::max(d.count, 1);
+        return count <= kMaxIndices ? count : 0;
     }
-    return end <= (1u << 24) ? end : 0;
+    if (d.max < 0 || d.stride < 0) return 0;
+    const uint64_t stride = (uint64_t)std::max(d.stride, 20);
+    uint32_t records = (uint32_t)std::max(d.max, 1);
+    if (uint32_t n = 0; count_buffer_bound && d.count_addr && memory_read_as_submitted(d.count_addr, &n, 4))
+        records = std::min(records, n);
+    if (!records) return 0;
+    constexpr uint64_t kChunkBytes = 64 * 1024;
+    uint8_t raw[kChunkBytes];
+    uint64_t end = 0;
+    for (uint32_t first = 0; first < records;) {
+        const uint32_t chunk_records = (uint32_t)std::min<uint64_t>(records - first, std::max<uint64_t>(1, kChunkBytes / stride));
+        const uint64_t bytes = (uint64_t)(chunk_records - 1) * stride + 20;
+        const uint64_t offset = (uint64_t)first * stride;
+        if (d.indirect > UINT64_MAX - offset || !memory_read_as_submitted(d.indirect + offset, raw, bytes)) return 0;
+        for (uint32_t r = 0; r < chunk_records; r++) {
+            uint32_t w[5];   // (VkDrawIndexedIndirectCommand: count, instances, first index, vertex offset, first instance)
+            std::memcpy(w, raw + (uint64_t)r * stride, sizeof w);
+            if (w[0] && w[1]) {
+                end = std::max(end, (uint64_t)w[2] + w[0]);
+                if (end > kMaxIndices) return 0;
+            }
+        }
+        first += chunk_records;
+    }
+    return end;
 }
 
 /// (longshot) A draw's 8-bit indices as 16-bit ones in the recording's stream, for a card without 8-bit index buffers: RADV
 /// has none before GCN 3 (HD 7000, R9 270-390, R7 260-360), where these draws were left out and the title and the game were
 /// black with sound. Read as submitted, as the quads' indices are; with primitive restart on, 0xFF stays a restart (0xFFFF)
-BufferRef u8_indices_widened(const DrawArgs& d, bool restart) {
+BufferRef u8_indices_widened(const DrawArgs& d, bool restart, bool count_buffer_bound = true) {
     static std::atomic<bool> told{false};
     if (!told.exchange(true)) logf("vk: 8-bit indices are widened to 16 bits on the CPU (this card has no 8-bit index buffers)");
-    const uint64_t n = u8_indices_read(d);
+    const uint64_t n = u8_indices_read(d, count_buffer_bound);
     if (!n) return {};
     std::vector<uint8_t> raw((size_t)n);
     if (!memory_read_as_submitted(d.ibuf, raw.data(), n)) return {};
@@ -8346,7 +8361,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         BufferRef cnt = d.count_addr ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
         if (!args) SKIP_HERE();
         if (d.indexed) {
-            BufferRef ib = widen_u8 ? u8_indices_widened(d, restart_on) : gpu_buffer_bind(d.ibuf, 4, false);
+            BufferRef ib = widen_u8 ? u8_indices_widened(d, restart_on, !!cnt) : gpu_buffer_bind(d.ibuf, 4, false);
             if (!ib) SKIP_HERE();
             bind_index(cmd, ib.buffer, ib.offset, itype);
             occ.issue();

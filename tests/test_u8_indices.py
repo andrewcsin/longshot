@@ -35,18 +35,30 @@ def main():
         raise SystemExit("8-bit indices are widened on a card that has them")
     if draw.index("const VkIndexType itype =") < widen or "widen_u8 ? VK_INDEX_TYPE_UINT16" not in draw:
         raise SystemExit("widened indices are bound as 8-bit ones")
-    if draw.count("widen_u8 ? u8_indices_widened(d, restart_on)") != 2:
-        raise SystemExit("a direct or an indirect indexed draw does not take the widened indices")
+    if ("widen_u8 ? u8_indices_widened(d, restart_on)" not in draw or
+            "widen_u8 ? u8_indices_widened(d, restart_on, !!cnt)" not in draw):
+        raise SystemExit("a direct or an indirect indexed draw does not take the widened indices with its count-buffer limit")
     reads = block(source, "uint64_t u8_indices_read(")
     widened = block(source, "BufferRef u8_indices_widened(")
     fixture = f'''#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <vector>
 #define CHECK(x) do {{ if (!(x)) {{ std::fprintf(stderr, "FAIL:%d %s\\n", __LINE__, #x); std::exit(1); }} }} while (0)
+static bool track_allocations;
+static int allocations;
+void* operator new(std::size_t n) {{
+    if (track_allocations) allocations++;
+    if (void* p = std::malloc(n)) return p;
+    throw std::bad_alloc();
+}}
+void operator delete(void* p) noexcept {{ std::free(p); }}
+void operator delete(void* p, std::size_t) noexcept {{ std::free(p); }}
 typedef struct VkBuffer_T* VkBuffer;
 typedef uint64_t VkDeviceAddress;
 struct BufferRef {{
@@ -64,7 +76,7 @@ struct DrawArgs {{
     uint64_t indirect = 0, count_addr = 0;
     int max = 0, stride = 0;
 }};
-static uint8_t guest[0x10000];
+static uint8_t guest[0x30000];
 static int reads_failed_at = -1, reads;
 bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {{
     if (reads++ == reads_failed_at || gpu + n > sizeof guest) return false;
@@ -75,7 +87,9 @@ struct Rec {{ VkBuffer stream; uint8_t* mapped; uint64_t used, size; }};
 static uint8_t stream_bytes[1 << 20];
 static Rec rec{{(VkBuffer)0x1234, stream_bytes, 0, sizeof stream_bytes}};
 static Rec* cur = &rec;
+static int stream_allocs;
 uint64_t stream_alloc(uint64_t n, uint64_t align) {{
+    stream_allocs++;
     const uint64_t at = (cur->used + align - 1) & ~(align - 1);
     if (at + n > cur->size) return UINT64_MAX;
     cur->used = at + n;
@@ -108,7 +122,16 @@ int main() {{
     d.count = 4, reads = 0, reads_failed_at = 0;
     CHECK(!u8_indices_widened(d, false));
     reads_failed_at = -1;
+    d.count = 1 << 24;
+    CHECK(u8_indices_read(d) == (1u << 24));
+    d.count++;
+    reads = stream_allocs = allocations = 0;
+    track_allocations = true;
+    CHECK(!u8_indices_widened(d, false));
+    track_allocations = false;
+    CHECK(reads == 0 && stream_allocs == 0 && allocations == 0);
     // (indirect: as far as the records reach, first index + count, records of no instance left aside; a count buffer limits them)
+    d.count = 4;
     d.indirect = 0x400, d.max = 3, d.stride = 20;
     record(0x400, 6, 1, 10);
     record(0x414, 4, 0, 200);
@@ -131,10 +154,31 @@ int main() {{
     d.max = 2;
     CHECK(u8_indices_read(d) == 53);
     d.max = 0;
-    CHECK(u8_indices_read(d) == 0);
+    CHECK(u8_indices_read(d) == 7);   // (draw submits one record when max is zero)
     d.max = 1, d.stride = 20;
     record(0x400, 0x10, 1, 0xFFFFFF00u);   // (past 16M indices: not made)
     CHECK(u8_indices_read(d) == 0);
+    d.max = 4097, d.count_addr = 0, d.ibuf = 0x18000;
+    for (uint32_t i = 0; i < 4096; i++) record(0x400 + (uint64_t)i * 20, 1, 1, 0);
+    record(0x400 + (uint64_t)4096 * 20, 4, 1, 30000);
+    for (uint32_t i = 0; i < 30004; i++) guest[0x18000 + i] = (uint8_t)(i % 251);
+    CHECK(u8_indices_read(d) == 30004);
+    d.count_addr = 0x2F000;
+    uint32_t draws = 4096;
+    std::memcpy(guest + 0x2F000, &draws, 4);
+    CHECK(u8_indices_read(d) == 1);
+    draws = 4097;
+    std::memcpy(guest + 0x2F000, &draws, 4);
+    CHECK(u8_indices_read(d) == 30004);
+    draws = 1;
+    std::memcpy(guest + 0x2F000, &draws, 4);
+    CHECK(u8_indices_read(d, false) == 30004);
+    draws = 4097;
+    std::memcpy(guest + 0x2F000, &draws, 4);
+    r = u8_indices_widened(d, false);
+    CHECK(r && r.size == 60008);
+    out = (const uint16_t*)(stream_bytes + r.offset);
+    CHECK(out[30003] == guest[0x18000 + 30003]);
     std::printf("PASS: 8-bit indices widen to 16 bits, restarts kept, as far as the draw reads\\n");
 }}
 '''

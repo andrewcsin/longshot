@@ -34,6 +34,9 @@ uint32_t hos_output_size(int height) { return height ? 1440 : 2560; }
 const char *hos_options_file(void) { return "./longshot_options.ini"; }
 void hos_log(const char *fmt, ...) { (void)fmt; }
 int GetSystemMetrics(int metric) { return metric == SM_CXSCREEN ? 1600 : 1200; }
+/* (main's fullscreen monitor choice: no saved monitor here, so the startup falls back to GetSystemMetrics) */
+void hos_monitor_prepare(void) {}
+int hos_monitor_screen_size(int *width, int *height) { (void)width; (void)height; return 0; }
 static void start(void) {
 STARTUP
 }

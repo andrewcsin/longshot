@@ -32,6 +32,10 @@ struct { struct { unsigned width, height; } swap_extent; } dev;
 int upscaler() { return 0; }
 #include "upscaler_rows.h"
 namespace ur = upscaler_rows;
+#include "monitor_choice.h"
+// (main's fullscreen monitor choice, which outputs_follow_screen refreshes: no monitors listed here)
+std::vector<monitor_choice::Choice> fullscreen_monitors;
+void refresh_monitors() {}
 ''' + source[end:]
     start = source.index("struct Out {")
     end = source.index("const char* tx(int)", start)

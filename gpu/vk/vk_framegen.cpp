@@ -590,12 +590,13 @@ void display_main() {
     static const char* timeline_env = getenv("RX_VK_FG_TIMELINE");
     const bool timeline_off = timeline_env && env_value_off(timeline_env);
     static const bool ahead_env = !getenv("RX_VK_PRESENT_AHEAD") || atoi(getenv("RX_VK_PRESENT_AHEAD")) != 0;
-    // (a set the display thread has taken: how it is shown, and its copies when presented ahead)
+    // (a set the display thread has taken: how it is shown, when its first copy was seen done (ready_at, while the set
+    // before was shown), and its copies when presented ahead)
     struct Taken {
         Job j{};
         bool auto_timed = false, line = false, timed = false, ahead = false, early = false;
         int shown = 0;
-        int64_t step = 0;
+        int64_t step = 0, ready_at = 0;
         PendingPresent pending[kMaxMult];
     };
     Taken taken[2];   // (the set being shown, and the next one, taken early: take_early)
@@ -621,8 +622,9 @@ void display_main() {
                  hist[5], hist[6]);
             if (stat.by_time)
                 logf("vk: frame interpolation: %d sets on the game's timeline (the swapchain does not wait for a refresh), %d "
-                     "taken early; copies done %.1f ms after their game frame, %.1f ms past their lead for the GPU "
-                     "(RX_VK_FG_TIMELINE=0: off)", stat.by_time, stat.early, stat.ready ? stat.ready_ns / 1e6 / stat.ready : 0.0,
+                     "taken early; first copies done %.1f ms after their game frame (seen within 2 ms), %.1f ms past their "
+                     "lead for the GPU (RX_VK_FG_TIMELINE=0: off)",
+                     stat.by_time, stat.early, stat.ready ? stat.ready_ns / 1e6 / stat.ready : 0.0,
                      fg.late_ns.load(std::memory_order_relaxed) / 1e6);
             memset(hist, 0, sizeof hist);
             stat = {0, 0, 0, j.at, 0, 0, 0, 0};
@@ -696,17 +698,19 @@ void display_main() {
         Taken& s = taken[0];
         const Job& j = s.j;
         const bool pace = opts.pace != 0;
-        if (s.ahead && s.pending[0].used)
-            vkWaitForFences(dev.device, 1, &s.pending[0].done, VK_TRUE, 100000000ull);   // (100 ms at most)
+        const bool first = s.ahead && s.pending[0].used;   // (its first copy made ahead)
+        if (first) vkWaitForFences(dev.device, 1, &s.pending[0].done, VK_TRUE, 100000000ull);   // (100 ms at most)
         // (longshot) A fixed multiplier's set on the game's timeline, presented ahead (its first copy's end waited for): its own
         // delay and how late its first frame can be shown against its time, a millisecond to spare, set the delay of the sets
-        // after it (pace_delay). Not from a set after a long game frame (over 1.5 smoothed ones: its first frame's time came
-        // early by the difference, which is not the GPU's), nor one not presented ahead (no copy waited for)
+        // after it (pace_delay). The copy's end as seen while the set before was shown (ready_at, taken early), else now: a set
+        // taken early was often done well before the set before it ended. Not from a set after a long game frame (over 1.5
+        // smoothed ones: its first frame's time came early by the difference, which is not the GPU's), nor one not presented
+        // ahead (no copy waited for)
         if (s.line) {
             stat.by_time++;
             stat.early += s.early;
-            if (s.ahead && s.pending[0].used) {
-                const int64_t at = now_ns();
+            if (first) {
+                const int64_t at = s.ready_at ? s.ready_at : now_ns();
                 stat.ready++;
                 stat.ready_ns += at - j.at;
                 if (j.set->span_ns * 2 <= j.set->frame_ns * 3)
@@ -723,13 +727,17 @@ void display_main() {
             if (!timed && due > j.at + interval + s.step) due = j.at + interval + s.step;
             if (timed && due > now + 100000000) due = now;   // (a game frame time gone wrong: not held back)
             // (the wait in steps of 2 ms at most while the next set may still be taken early: at 2x it comes while this set's
-            // game frame waits, and a look at the wait's start alone took none of 300 sets)
+            // game frame waits, and a look at the wait's start alone took none of 300 sets; and while a set taken early has its
+            // first copy's end still to be seen, ready_at)
             for (;;) {
                 take_early(s.shown - k, due);
+                const bool may_see = held == 2 && !taken[1].ready_at && taken[1].pending[0].used;
+                if (may_see && vkWaitForFences(dev.device, 1, &taken[1].pending[0].done, VK_TRUE, 0) == VK_SUCCESS)   // (no wait)
+                    taken[1].ready_at = now_ns();
                 now = now_ns();
                 if (due - now <= 1000000) break;
                 const bool may_take = held == 1 && s.line && s.ahead;
-                wait_until_near(may_take ? std::min<int64_t>(due - now - 1000000, 2000000) : due - now - 1000000);
+                wait_until_near(may_take || may_see ? std::min<int64_t>(due - now - 1000000, 2000000) : due - now - 1000000);
             }
             while (now_ns() < due) SwitchToThread();
             const int64_t t = now_ns();

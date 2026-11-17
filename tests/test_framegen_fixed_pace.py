@@ -43,10 +43,10 @@ PREFIX = r'''#include <algorithm>
 
 MAIN = r'''
 /* The display loop as display_main runs it for sets on the timeline, presented ahead and taken early: set i's game frame
-   comes at now, its frames are done gpu ns later (its copies went to the GPU when it came); the display thread shows the
-   sets in order, each frame at its time or as soon as it can, and feeds each set's need back once its first copy is done,
-   unless it followed a long game frame. r.extra: the GPU's delay at the end; r.shown and r.due: every present's time and
-   its due time (the first set left out) */
+   comes at now, its first copy is done gpu ns later (its copies went to the GPU when it came, their end seen while the set
+   before was shown); the display thread shows the sets in order, each frame at its time or as soon as it can, and feeds
+   each set's need back once its first copy is done, unless it followed a long game frame. r.extra: the GPU's delay at the
+   end; r.shown and r.due: every present's time and its due time (the first set left out) */
 struct Run { int64_t extra; int n; int64_t shown[4096]; int64_t due[4096]; };
 static void run(const int64_t* gaps, int sets, int64_t gpu, int made, Run& r, int64_t start_extra = 0) {
     int64_t last = 0, game_ns = 0, extra = start_extra, display = 0;
@@ -57,10 +57,10 @@ static void run(const int64_t* gaps, int sets, int64_t gpu, int made, Run& r, in
         int64_t due[8];
         const int64_t set_extra = extra;
         fixed_dues(last, now, made, pace_lead(game_ns, made) + set_extra, due);
-        const int64_t ready = std::max(now + gpu, display);          /* its first copy done, waited for when it is shown */
+        const int64_t copied = now + gpu;                              /* its first copy done */
         if (i > 0 && gaps[i] * 2 <= game_ns * 3)
-            extra = pace_delay(extra, set_extra + (ready - due[0]) + 1000000, game_ns);
-        int64_t t = ready;
+            extra = pace_delay(extra, set_extra + (copied - due[0]) + 1000000, game_ns);
+        int64_t t = std::max(copied, display);                         /* shown once the set before was */
         for (int k = 0; k <= made; k++) {
             t = std::max(t, due[k]);
             if (i > 0 && r.n < 4096) r.due[r.n] = due[k], r.shown[r.n++] = t;
@@ -188,8 +188,11 @@ def check_sources(source, main_cpp):
     m = re.search(r"if \(s\.line\) \{(.*?)\n        \}\n", display, re.S)
     assert m, "display_main: the feedback of a set on the timeline"
     feed = m.group(1)
-    assert re.search(r"if \(s\.ahead && s\.pending\[0\]\.used\) \{.*pace_delay\(", feed, re.S), \
+    assert re.search(r"if \(first\) \{.*pace_delay\(", feed, re.S) and \
+        "const bool first = s.ahead && s.pending[0].used;" in display, \
         "display_main: only a set whose first copy was waited for feeds the GPU's delay back"
+    assert "const int64_t at = s.ready_at ? s.ready_at : now_ns();" in feed, \
+        "display_main: the copy's end as seen while the set before was shown, else now"
     assert "j.set->span_ns * 2 <= j.set->frame_ns * 3" in feed, \
         "display_main: a set after a long game frame does not feed it back"
     assert "j.set->extra_ns + (at - j.set->due[0]) + 1000000" in feed, \
@@ -209,6 +212,7 @@ def check_sources(source, main_cpp):
         "take_early: only where the swapchain holds this set's images still to present and all of the next one's"
     assert "!on_line(j.set)" in early and "!taken[0].line || !taken[0].ahead" in early, \
         "take_early: only a set on the timeline after one presented ahead"
+    assert "taken[1].ready_at = now_ns();" in loop, "display_main: a set taken early has its first copy's end seen"
 
     chain = block(main_cpp, "bool create_swapchain(", where="gpu/vk/vk_main.cpp")
     assert "const uint32_t fg_sets = mode == VK_PRESENT_MODE_FIFO_KHR ? 1 : 2;" in chain and \

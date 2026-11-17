@@ -261,6 +261,12 @@ int hos_sdl_fullscreen_target(void *window,int on,uint32_t token) {
         saved=1;
     }
     if (on && token!=UINT32_MAX) {
+        /* SDL2 ignores an unchanged FULLSCREEN_DESKTOP request, and positioning while
+           fullscreen changes only its saved windowed placement. Leave first so the
+           next entry selects this display; keep our original saved placement across
+           retargets and failed re-entry. SDL3 supports pending fullscreen positions. */
+        if (version==2 && hos_sdl_is_fullscreen(window) &&
+            CALL(int (*)(void *,uint32_t),SetWindowFullscreen)(window,0)!=0) return 0;
         /* SDL's CENTERED_DISPLAY encoding reserves 16 bits for the display token. */
         int centered=0x2fff0000 | (int)token;
         /* SDL3 deliberately retains pending positions for fullscreen display selection, even on

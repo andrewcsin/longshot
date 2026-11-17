@@ -97,7 +97,7 @@ branch was still based on `ac778751`; the full-suite evidence above is against `
 The branch was subsequently refreshed onto `17394b71111f8b7d9d6ecc65f430175145394743` without
 committing the feature. The replay preserved the new atomic-settings implementation, telemetry
 callback and frame-generation/HUD changes. Translation counts were recalculated from the combined
-tables. The monitor callbacks now follow version-27 `main_thread_times` and require ABI 28.
+tables. That historical snapshot's monitor callbacks followed version-26 `perf_info` and required ABI 27.
 
 Affected checks on that source: Windows 30 pass and five failures also reproduced on clean main;
 two declared POSIX-only checks were excluded from the final Windows selection. Linux 33 pass and
@@ -139,3 +139,14 @@ Before publication/readiness, complete:
 
 The monitor selection itself requires no shader-cache invalidation or shader preparation. A later build
 may still require preparation for unrelated source changes under the normal cache compatibility rules.
+
+### Current rebase and review
+
+The branch is rebased onto main `8e9cfc3a`. ABI 28 preserves the upstream `perf_info` and
+`main_thread_times` order, then appends the monitor callbacks; initializer and compiled offset checks agree.
+Independent review found and corrected SDL2's unchanged-fullscreen-flags no-op during monitor retargeting:
+the host now leaves fullscreen before positioning and re-entering, retaining the original windowed placement
+through retargets and failed re-entry. The fixture models SDL2's no-op semantics and tests failed leave,
+failed re-entry/retry, and restoration with changing observed positions. No game rebuild or launch is part
+of this rebase validation. Earlier screenshots, host builds and measurements retain their original revisions;
+they are not represented as new runtime evidence for this source.

@@ -12,6 +12,7 @@
 #define MAX_PATH_LEN 512u
 #define MAX_LIST (1u << 20)    /* names in one list */
 #define CACHE_MAGIC 0x4e43534cu   /* "LSCN" */
+#define FLOW_FOLDER "Event/EventFlow/"   /* the folder of the event flows (one of the scanned roots) */
 
 /* The folders the scan reads: where the game keeps what reads a flag (flows, map placements, logic graphs, AI schedules, actor packs,
    tables). The folders of pictures, models, sounds, voices, movies and shaders hold none and are the weight of the game. */
@@ -82,6 +83,26 @@ static int push(List *l, uint32_t v) {
     }
     l->v[l->n++] = v;
     return 1;
+}
+
+/* (hash << 32 | file number) pairs: which files of the flows hold a member of a kind that keeps its own flow's */
+typedef struct { uint64_t *v; size_t n, cap; } List64;
+
+static int push64(List64 *l, uint64_t v) {
+    if (l->n == MAX_LIST) return 0;
+    if (l->n == l->cap) {
+        const size_t nc = l->cap ? l->cap * 2 : 1024;
+        uint64_t *nv = realloc(l->v, nc * sizeof *nv);
+        if (!nv) return 0;
+        l->v = nv, l->cap = nc;
+    }
+    l->v[l->n++] = v;
+    return 1;
+}
+
+static int cmp64(const void *a, const void *b) {
+    const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
 }
 
 static int cmp32(const void *a, const void *b) {
@@ -189,6 +210,9 @@ uint32_t coop_scenes_key(const CoopSceneFiles *files) {
     uint32_t h = FNV_START;
     const uint32_t version = COOP_SCENES_VERSION;
     h = fnv32(h, &version, sizeof version);
+    for (size_t i = 0; files->kinds && i < files->nkinds; i++)   /* (the second list is made for these kinds) */
+        h = fnv32(h, &files->kinds[i].hash, sizeof files->kinds[i].hash), h = fnv32(h, &files->kinds[i].length, sizeof files->kinds[i].length),
+        h = fnv32(h, &files->kinds[i].own_flow, sizeof files->kinds[i].own_flow);
     for (size_t i = 0; i < t.n; i++) {
         h = fnv32(h, t.f[i].path, strlen(t.f[i].path) + 1);
         h = fnv32(h, &t.f[i].size, sizeof t.f[i].size);
@@ -239,6 +263,33 @@ static int scan_names(const uint8_t *b, size_t n, List *gates) {
         const size_t len = j - (i + PLAYED_PREFIX_LEN);
         if (len >= 1 && len <= COOP_SCENES_NAME_MAX && !push(gates, murmur(b + i, PLAYED_PREFIX_LEN + len))) return 0;
         i = j;
+    }
+    return 1;
+}
+
+/* Every "<kind>.<member>" in b for a kind of kinds (the hash and length of a struct's name, ended by the dot) and a member that is a whole token of 1 to
+   COOP_SCENES_NAME_MAX name characters: the flag's hash, which is the hash of the whole name. What comes before the kind does not matter (as with the played flags'
+   prefix). A lower case kind, a kind with other letters before the dot, another separator and a member past the bound name nothing. The dots are what is looked for, so no
+   name of the game is kept here. A member of a kind with own_flow that the file of an event flow (in_flow) holds goes to flowed with the file's number, not to named: whether
+   it is read by anything else is decided when every file has been read (the flow that names it alone is its own). */
+static int scan_kinds(const uint8_t *b, size_t n, const CoopSceneKind *kinds, size_t nkinds, int in_flow, uint32_t file, List *named, List64 *flowed) {
+    if (!kinds || !nkinds) return 1;
+    for (size_t i = 1; i + 1 < n;) {
+        const uint8_t *p = memchr(b + i, '.', n - i - 1);
+        if (!p) break;
+        i = (size_t)(p - b);
+        size_t end = i + 1;
+        while (end < n && name_char(b[end])) end++;
+        const size_t len = end - (i + 1);
+        if (len >= 1 && len <= COOP_SCENES_NAME_MAX) {
+            for (size_t k = 0; k < nkinds; k++) {
+                const size_t kl = kinds[k].length;
+                if (!kl || i < kl || murmur(b + i - kl, kl) != kinds[k].hash) continue;
+                const uint32_t flag = murmur(b + i - kl, kl + 1 + len);
+                if (kinds[k].own_flow && in_flow ? !push64(flowed, (uint64_t)flag << 32 | file) : !push(named, flag)) return 0;
+            }
+        }
+        i = end > i + 1 ? end : i + 1;
     }
     return 1;
 }
@@ -333,6 +384,7 @@ static void say(char *why, size_t cap, const char *text) {
 void coop_scenes_free(CoopScenes *s) {
     if (!s) return;
     free(s->hash);
+    free(s->named);
     memset(s, 0, sizeof *s);
 }
 
@@ -359,7 +411,8 @@ int coop_scenes_make(const CoopSceneFiles *files, CoopScenes *out, char *why, si
         say(why, cap, "the game's EventSetting table is not in its RSDB folder");
         return 0;
     }
-    List played = {0}, gates = {0};
+    List played = {0}, gates = {0}, named = {0};
+    List64 flowed = {0};
     uint32_t files_read = 0, skipped = 0;
     int table_ok = 0, fail = 0;
     for (size_t i = 0; i < t.n && !fail; i++) {
@@ -371,24 +424,49 @@ int coop_scenes_make(const CoopSceneFiles *files, CoopScenes *out, char *why, si
             continue;
         }
         files_read++;
-        if (!scan_names(data, n, &gates)) fail = 1;
+        if (!scan_names(data, n, &gates) || !scan_kinds(data, n, files->kinds, files->nkinds, !strncmp(t.f[i].path, FLOW_FOLDER, sizeof FLOW_FOLDER - 1), (uint32_t)i + 1, &named, &flowed)) fail = 1;
         if (is_table) table_ok = table_events(data, n, &played);
         free(data);
     }
     tree_free(&t);
     if (fail) {
-        free(played.v), free(gates.v);
+        free(played.v), free(gates.v), free(named.v), free(flowed.v);
         say(why, cap, "the lists of names are too large or memory ran out");
         return 0;
     }
     if (!table_ok) {
-        free(played.v), free(gates.v);
+        free(played.v), free(gates.v), free(named.v), free(flowed.v);
         say(why, cap, "the game's EventSetting table cannot be read, decoded or followed");
         return 0;
     }
-    sort_unique(&played), sort_unique(&gates);
+    /* a member that the files of two flows or more name, or that a flow and another file name, is read by something else; one that a single flow names is its own flow's */
+    List own = {0};   /* the members a single flow names (so far) */
+    if (flowed.n) qsort(flowed.v, flowed.n, sizeof *flowed.v, cmp64);
+    for (size_t i = 0; i < flowed.n;) {
+        size_t j = i;
+        unsigned files_of = 0;
+        while (j < flowed.n && flowed.v[j] >> 32 == flowed.v[i] >> 32) files_of += j == i || flowed.v[j] != flowed.v[j - 1], j++;
+        if (files_of >= 2) {
+            if (!push(&named, (uint32_t)(flowed.v[i] >> 32))) {
+                free(played.v), free(gates.v), free(named.v), free(flowed.v), free(own.v);
+                say(why, cap, "the lists of names are too large or memory ran out");
+                return 0;
+            }
+        } else if (!push(&own, (uint32_t)(flowed.v[i] >> 32))) {
+            free(played.v), free(gates.v), free(named.v), free(flowed.v), free(own.v);
+            say(why, cap, "the lists of names are too large or memory ran out");
+            return 0;
+        }
+        i = j;
+    }
+    free(flowed.v), flowed.v = NULL;
+    sort_unique(&played), sort_unique(&gates), sort_unique(&named);
+    uint32_t flow_only = 0;   /* (one that another file also names is named, not its flow's own) */
+    for (size_t i = 0; i < own.n; i++)
+        if (!named.n || !bsearch(&own.v[i], named.v, named.n, sizeof *named.v, cmp32)) flow_only++;
+    free(own.v);
     if (!played.n) {
-        free(played.v), free(gates.v);
+        free(played.v), free(gates.v), free(named.v), free(flowed.v);
         say(why, cap, "the game's EventSetting table names no event");
         return 0;
     }
@@ -405,43 +483,59 @@ int coop_scenes_make(const CoopSceneFiles *files, CoopScenes *out, char *why, si
     out->files = files_read, out->skipped = skipped;
     out->hash = played.v;
     if (!kept) free(out->hash), out->hash = NULL;
+    out->named = named.v, out->nnamed = named.n;
+    out->flow_only = flow_only;
+    if (!named.n) free(out->named), out->named = NULL;
     out->stamp = coop_scenes_stamp(out->hash, out->n);
     return 1;
 }
 
-/* ---- the cache file: LSCN, version, key, events, gated, count, the list, a sum of all before (little endian) */
+/* ---- the cache file: LSCN, version, key, events, gated, count, named count, flow-only count, the list, the named list, a sum of all before (little endian) */
 
 static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8), p[2] = (uint8_t)(v >> 16), p[3] = (uint8_t)(v >> 24); }
 static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
 int coop_scenes_pack(const CoopScenes *s, uint32_t key, uint8_t **out, size_t *n) {
-    if (!s || !s->hash || !s->n || s->n > MAX_LIST || !out || !n) return 0;
-    const size_t size = 28 + 4 * s->n;
+    if (!s || !s->hash || !s->n || s->n > MAX_LIST || s->nnamed > MAX_LIST || (s->nnamed && !s->named) || !out || !n) return 0;
+    const size_t size = 36 + 4 * (s->n + s->nnamed);
     uint8_t *b = malloc(size);
     if (!b) return 0;
     put32(b, CACHE_MAGIC), put32(b + 4, COOP_SCENES_VERSION), put32(b + 8, key), put32(b + 12, s->events), put32(b + 16, s->gated), put32(b + 20, (uint32_t)s->n);
-    for (size_t i = 0; i < s->n; i++) put32(b + 24 + 4 * i, s->hash[i]);
+    put32(b + 24, (uint32_t)s->nnamed), put32(b + 28, s->flow_only);
+    for (size_t i = 0; i < s->n; i++) put32(b + 32 + 4 * i, s->hash[i]);
+    for (size_t i = 0; i < s->nnamed; i++) put32(b + 32 + 4 * (s->n + i), s->named[i]);
     put32(b + size - 4, fnv32(FNV_START, b, size - 4));
     *out = b, *n = size;
     return 1;
 }
 
+/* a sorted list of count hashes at b, without repeat and without zero: a malloc'd copy, NULL when it is not one (or count is 0) */
+static uint32_t *unpack_list(const uint8_t *b, uint32_t count) {
+    uint32_t *hash = malloc((count ? count : 1) * sizeof *hash);
+    if (!hash) return NULL;
+    for (uint32_t i = 0; i < count; i++) {
+        hash[i] = get32(b + 4ull * i);
+        if (!hash[i] || (i && hash[i - 1] >= hash[i])) {   /* (a list that is not sorted and without repeat is not one this module made) */
+            free(hash);
+            return NULL;
+        }
+    }
+    return hash;
+}
+
 int coop_scenes_unpack(const uint8_t *b, size_t n, uint32_t key, CoopScenes *out) {
     if (!out) return 0;
     memset(out, 0, sizeof *out);
-    if (!b || n < 28 || get32(b) != CACHE_MAGIC || get32(b + 4) != COOP_SCENES_VERSION || get32(b + 8) != key) return 0;
-    const uint32_t count = get32(b + 20);
-    if (!count || count > MAX_LIST || n != 28 + 4ull * count || get32(b + n - 4) != fnv32(FNV_START, b, n - 4)) return 0;
-    uint32_t *hash = malloc(count * sizeof *hash);
-    if (!hash) return 0;
-    for (uint32_t i = 0; i < count; i++) {
-        hash[i] = get32(b + 24 + 4ull * i);
-        if (!hash[i] || (i && hash[i - 1] >= hash[i])) {   /* (a list that is not sorted and without repeat is not one this module made) */
-            free(hash);
-            return 0;
-        }
+    if (!b || n < 36 || get32(b) != CACHE_MAGIC || get32(b + 4) != COOP_SCENES_VERSION || get32(b + 8) != key) return 0;
+    const uint32_t count = get32(b + 20), named = get32(b + 24);
+    if (!count || count > MAX_LIST || named > MAX_LIST || n != 36 + 4ull * count + 4ull * named || get32(b + n - 4) != fnv32(FNV_START, b, n - 4)) return 0;
+    uint32_t *hash = unpack_list(b + 32, count), *names = named ? unpack_list(b + 32 + 4ull * count, named) : NULL;
+    if (!hash || (named && !names)) {
+        free(hash), free(names);
+        return 0;
     }
     out->hash = hash, out->n = count, out->events = get32(b + 12), out->gated = get32(b + 16);
+    out->named = names, out->nnamed = named, out->flow_only = get32(b + 28);
     out->stamp = coop_scenes_stamp(hash, count);
     return 1;
 }

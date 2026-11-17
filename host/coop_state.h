@@ -101,6 +101,8 @@ enum { COOP_RULE_WARP = 64 };
 // Story scenes (host/coop_scenes.h): 0 each player (the default; absent is the same), 1 shared. The game sets a saved flag for every event it
 // plays; with 0 the ones that only say "this scene was played" stay each player's own, so every player watches each scene in their own game,
 // and what a scene gives (items, opened doors and chests, defeated bosses: other flags) is shared as before. With 1 they are shared too.
+// The same value rules the game's other "seen it" markers that nothing else reads: the hints Navi gives, the action guide's tutorial hints and
+// the first talk to each person (docs/coop.md, Story scenes).
 enum { COOP_RULE_SCENES = 66, COOP_SCENES_EACH = 0, COOP_SCENES_SHARED = 1 };
 enum { COOP_RULE_SOCIAL = 101, COOP_SOCIAL_CHAT = 1 };
 enum { COOP_RULE_CLOCK = 57 };   // 0 off, 1 players in the same map follow the furthest-ahead clock (host/coop_clock.h)

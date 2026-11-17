@@ -359,8 +359,8 @@ static const CoopFeatureRule feature_rules[] = {
     {COOP_RULE_SOCIAL, "coop_social_permissions", 0, COOP_SOCIAL_CHAT, 0, "Room chat",
      "On: accepted players may exchange short text messages. Each player can mute a member locally."},
     {COOP_RULE_SCENES, "coop_story_scenes", COOP_SCENES_EACH, COOP_SCENES_SHARED, COOP_SCENES_EACH, "Story scenes",
-     "Per player: each player watches every story scene in their own game; what a scene gives (items, doors, chests, bosses) stays shared. "
-     "Shared: a scene one player watched counts as watched for everyone."},
+     "Per player: each player watches every story scene, and is shown every hint, tutorial and first talk, in their own game; what a scene gives (items, doors, chests, bosses) stays shared. "
+     "Shared: what one player watched or was shown counts for everyone."},
     // S10: a signed temporary kit. Hidden draft keys retain the generic received-rules preview;
     // the item-palette UI is separate. Defaults grant nothing.
     {32, "coop_loadout_age", 0, 1, 0},

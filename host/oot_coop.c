@@ -125,6 +125,7 @@ enum {
     RING_MAX = 0xFFFFF,     /* the most slots a ring can have: the queue word counts the slots taken in 20 bits */
 };
 #define SCENE_UNSEEN INT32_MIN   /* a story-scene flag's "last value" while the room keeps it this player's own: no value the game shows */
+enum { SCENE_STORY = 1, SCENE_HINT = 2 };   /* what makes a progress flag this player's own unless the room shares scenes: a story scene's played flag, or a hint, tutorial or first-talk marker */
 
 /* Struct and member hashes (MurmurHash3 of the names the game uses). */
 #define S_POUCH 0x3da094e3u      /* item counts, one struct per item */
@@ -136,6 +137,14 @@ enum {
 #define M_GET_COMPASS 0xc7692e3fu
 #define M_GET_BOSS_KEY 0x5fb83617u
 #define S_CAPACITY 0xf80f8077u   /* wallet, bomb bag, quiver, seed bag, stick and nut capacities */
+/* The structs of the game's "seen it" markers, one saved Bool a hint, a tutorial or a person: Navi's hint balloons, the action guide's tutorial hints (one struct
+   for "is new", one for "is done"), the first talk to each NPC and the special lines an NPC's own flow sets and asks (the hashes of the structs' names). Their members that
+   nothing else reads are each player's own; for the special lines, the one flow that names a member by itself is not "something else". */
+#define S_HINT_BALLOON 0x86b99550u
+#define S_GUIDE_NEW 0x541947d0u
+#define S_GUIDE_END 0x57f52eb8u
+#define S_FIRST_TALK 0x81fb8547u
+#define S_SPECIAL_TALK 0xab601492u   /* the lines a person says after a special first talk, which that person's own event flow sets and asks by the marker's full name */
 #define F_RUPEES 0xa77921d7u
 #define F_MAGIC_SIZE 0x12d63a97u
 #define F_LIFT_GRADE 0x59979321u /* Enum: what Link can lift: None, Low, Middle, High */
@@ -416,6 +425,14 @@ static int boss_proof_of(uint32_t h, unsigned *bit) {
    the played-flag struct and in one table of hashes; a read whose hash the code makes at run time is not found. */
 static const uint32_t code_read_scenes[] = {0x0dcdd8ed, 0x15b67d0e, 0x19984997, 0x1f1ea94d, 0x2e91309b, 0x42f2a2b5, 0x44ca113d, 0x47607f90, 0x48d0a2b4,
                                             0x60992704, 0x6c763708, 0x78525c68, 0x78a420f6, 0xa8bf4fdd, 0xac8176c5, 0xace7885f, 0xe9235fd3, 0xf66ceb94};
+/* The kinds of "seen it" marker as the scene list needs them (host/coop_scenes.h: CoopSceneFiles.kinds). */
+static const CoopSceneKind seen_kinds[] = {{S_HINT_BALLOON, 28, 0}, {S_GUIDE_NEW, 17, 0}, {S_GUIDE_END, 17, 0}, {S_FIRST_TALK, 10, 0}, {S_SPECIAL_TALK, 18, 1}};   /* (each struct's hash, the length of its name, and whether the one flow that names a member is its own) */
+/* Members of those structs that the game's own CODE reads by their hashes, which no file of the game's data names (the map's icon of a shop appears once the shop's keeper has
+   been talked to): shared whatever the room's rule says, as the flags the data names are. Found as the story scenes' were, by reading the code for each member's hash as a
+   constant in a function that holds its struct's handle; a read whose hash the code makes at run time (an NPC's own first-talk test) is the marker's own and not listed. */
+static const uint32_t code_read_hints[] = {0x5aaf665c,
+                                            /* the special lines that a BoolExp program of the game's flag list or its code reads (7): most are also named by another file, three are named by their own flow alone */
+                                            0x7742091f, 0xb8c0d92b, 0x43351858, 0x87fb0ec1, 0x6a848145, 0x19dadb95, 0x58bc20c6};
 /* PlayerStatus.LiftGrade's values (the hashes of their names, None to High) and the strength items that give Low, Middle and
    High: the Goron's Bracelet, the Silver and the Golden Gauntlets (their counts). */
 static const uint32_t lift_values[] = {0xb6eede09, 0xd9e40095, 0xb6a1ccdf, 0x165af889};
@@ -442,7 +459,7 @@ static int in_list(const uint32_t *list, size_t n, uint32_t h) {
 
 typedef struct {
     uint32_t hash;
-    uint8_t is_int, cat, inv, scene;   /* scene: a story-scene flag (host/coop_scenes.h), progress that is each player's own unless the room shares scenes */
+    uint8_t is_int, cat, inv, scene;   /* scene: SCENE_STORY (a story-scene flag) or SCENE_HINT (a hint, tutorial or first-talk marker): host/coop_scenes.h; progress that is each player's own unless the room shares scenes */
     uint8_t hud;            /* a dungeon's map, compass or boss key (Bool): the HUD screen shows what the room set only after the game's refresh of it (hud_note) */
     uint32_t max;           /* the highest register value the room may set: 1 for a Bool, KEY_MAX or INT_MAX_ITEM for an Int */
     int32_t last;           /* the raw value last reported */
@@ -466,7 +483,7 @@ static int hset_has(const HSet *s, uint32_t h) {
     return 0;
 }
 /* The struct memberships the classification asks about. */
-typedef struct { HSet first_get, pouch, keys, capacity, hud; const CoopScenes *scenes; } Sets;
+typedef struct { HSet first_get, pouch, keys, capacity, hud, hints; const CoopScenes *scenes; } Sets;
 
 typedef struct { uint32_t hash; int32_t value; uint32_t frame; int done; } TestSet;
 enum { PUB_CONTRIBUTORS = 24 };
@@ -495,7 +512,7 @@ static struct {
     int *by_hash;           /* indices of flags in hash order */
     int nflags, npools, cap;
     unsigned count[COOP_CAT_N];
-    unsigned nscene;        /* of the progress flags, those that are story scenes */
+    unsigned nscene, nhint; /* of the progress flags, those that are story scenes, and those that are hints, tutorials or first talks (both are each player's own unless the room shares scenes) */
     int bound, gate, slice, checked, refused;
     int loaded;             /* a save was loaded since the title screen last started (its clock runs too) */
     unsigned binds;         /* the saves bound so far (the first is no other save's: a bind after it is the same save again or another one) */
@@ -677,7 +694,11 @@ static Class classify(int is_int, uint32_t h, uint32_t reset, int32_t file, int 
         k.cat = COOP_FLAG_IN(song_flags, h) ? COOP_CAT_SONGS : hset_has(&s->first_get, h) ? COOP_CAT_ITEMS : COOP_CAT_PROGRESS;
         k.inv = default_true != 0;
         unsigned proof_bit = 0;   /* a boss's proof flags are never scenes: its end set is given only when the whole proof is here, which "each player's own" would keep from happening */
-        k.scene = k.cat == COOP_CAT_PROGRESS && coop_scenes_has(s->scenes, h) && !COOP_FLAG_IN(code_read_scenes, h) && boss_proof_of(h, &proof_bit) < 0;
+        if (k.cat == COOP_CAT_PROGRESS) {
+            if (coop_scenes_has(s->scenes, h) && !COOP_FLAG_IN(code_read_scenes, h) && boss_proof_of(h, &proof_bit) < 0) k.scene = SCENE_STORY;
+            /* a hint, a tutorial or a first talk: each player's own too, unless a file of the game names it or its code reads it (a shop's map icon, a person that moves by it) */
+            else if (hset_has(&s->hints, h) && !coop_scenes_named(s->scenes, h) && !COOP_FLAG_IN(code_read_hints, h)) k.scene = SCENE_HINT;
+        }
     } else if (h == F_RUPEES) {
         k.cat = COOP_CAT_RUPEES, k.cap_member = CAP_RUPEES;
     } else if (hset_has(&s->keys, h)) {
@@ -722,9 +743,9 @@ static int build_table(Ctx *c, uint64_t mgr) {
     G.nflags = G.npools = 0;
     memset(G.count, 0, sizeof G.count);
     Sets s = {.scenes = &G.scenes_made};
-    G.nscene = 0;
-    HSet *sets[] = {&s.first_get, &s.pouch, &s.keys, &s.capacity, &s.hud};
-    for (int i = 0; i < 5; i++) sets[i]->cap = 1024, sets[i]->h = calloc(1024, sizeof *sets[i]->h);
+    G.nscene = G.nhint = 0;
+    HSet *sets[] = {&s.first_get, &s.pouch, &s.keys, &s.capacity, &s.hud, &s.hints};
+    for (int i = 0; i < 6; i++) sets[i]->cap = i == 5 ? 4096 : 1024, sets[i]->h = calloc(sets[i]->cap, sizeof *sets[i]->h);   /* (room for far more markers than this game has) */
     uint64_t e;
     Walk w = {mgr, &s.first_get, 0};
     if ((e = struct_of(c, mgr, S_FIRST_GET))) members(c, e, add_member, &w);
@@ -736,6 +757,9 @@ static int build_table(Ctx *c, uint64_t mgr) {
     if ((e = struct_of(c, mgr, S_CAPACITY))) members(c, e, add_member, &w);
     w.set = &s.hud;
     if ((e = struct_of(c, mgr, S_DUNGEON))) members(c, e, add_nested_hud, &w);
+    w.set = &s.hints;
+    for (size_t i = 0; i < sizeof seen_kinds / sizeof *seen_kinds; i++)
+        if ((e = struct_of(c, mgr, seen_kinds[i].hash))) members(c, e, add_member, &w);
 
     for (int type = 0; type < 2; type++) {
         const unsigned base = type ? C_INT : C_BOOL, stride = type ? INT_SIZE : BOOL_SIZE;
@@ -754,13 +778,13 @@ static int build_table(Ctx *c, uint64_t mgr) {
             GFlag *f = add_flag();
             if (!f) break;
             f->hash = h, f->is_int = (uint8_t)type, f->cat = (uint8_t)cl.cat, f->inv = cl.inv, f->scene = cl.scene, f->addr = a, f->max = cl.max;
-            G.nscene += cl.scene;
+            G.nscene += cl.scene == SCENE_STORY, G.nhint += cl.scene == SCENE_HINT;
             f->cap_addr = cl.cap_member ? member_entry(c, mgr, S_CAPACITY, cl.cap_member) : 0;
             f->hud = !type && hset_has(&s.hud, h);
             G.count[cl.cat]++;
         }
     }
-    for (int i = 0; i < 5; i++) free(sets[i]->h);
+    for (int i = 0; i < 6; i++) free(sets[i]->h);
     qsort(G.flags, (size_t)G.nflags, sizeof *G.flags, cmp_pool_last);   /* the scan reads flags in slices, the pools every frame */
     for (int i = 0; i < G.nflags; i++) G.npools += coop_cat_is_pool(G.flags[i].cat);
     free(G.by_hash);
@@ -2292,7 +2316,7 @@ static void scenes_work(void *arg) {
     size_t pack_n = 0;
     if (hos_romfs_read("Pack/ZsDic.pack.zs", &pack, &pack_n)) fs.reader = hos_zs_reader_open(pack, pack_n);
     free(pack);
-    const CoopSceneFiles files = {&fs, scenes_list, scenes_read, scenes_unzs};
+    const CoopSceneFiles files = {&fs, scenes_list, scenes_read, scenes_unzs, seen_kinds, sizeof seen_kinds / sizeof *seen_kinds};
     const uint32_t key = coop_scenes_key(&files);
     CoopScenes made = {0};
     int ok = 0, cached = 0;
@@ -2324,6 +2348,8 @@ static void scenes_work(void *arg) {
                 "other data of the game (a door, a person, a way that opens by them) and stay shared. Made from %u files of this game in %.1f s%s (list %08x)",
                 made.n, made.events, made.gated, made.files, (double)(coop_now_ms() - began) / 1000.0,
                 made.skipped ? "; some files could not be read, so those are not searched" : "", made.stamp);
+    hos_log("coop: sync: hints, tutorials and first talks: %zu names of them are read by other data of the game (a map icon, a person that moves, another hint, another flow) and stay shared; "
+            "%u more are named by one event flow alone, the one that sets and asks them; the rest are each player's own unless the room shares scenes", made.nnamed, made.flow_only);
     G.scenes_made = made;
     __atomic_store_n(&G.scenes_state, SC_READY, __ATOMIC_RELEASE);
 }
@@ -2416,9 +2442,9 @@ static void unbind(const char *why) {
 }
 
 static void say_counts(const char *what) {
-    hos_log("coop: sync: %s: %u progress flags (%u of them story scenes: each player's own unless the room shares scenes), %u items, %u songs, "
-            "%u quest items, %u key counters, %u rupee counter, %u ammunition counters; the room's rules decide which are shared",
-            what, G.count[COOP_CAT_PROGRESS], G.nscene, G.count[COOP_CAT_ITEMS], G.count[COOP_CAT_SONGS], G.count[COOP_CAT_QUEST],
+    hos_log("coop: sync: %s: %u progress flags (%u of them story scenes and %u of them hints, tutorials and first talks: each player's own unless the room shares scenes), "
+            "%u items, %u songs, %u quest items, %u key counters, %u rupee counter, %u ammunition counters; the room's rules decide which are shared",
+            what, G.count[COOP_CAT_PROGRESS], G.nscene, G.nhint, G.count[COOP_CAT_ITEMS], G.count[COOP_CAT_SONGS], G.count[COOP_CAT_QUEST],
             G.count[COOP_CAT_KEYS], G.count[COOP_CAT_RUPEES], G.count[COOP_CAT_AMMO]);
 }
 

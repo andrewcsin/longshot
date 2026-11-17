@@ -42,7 +42,7 @@ each has the other's number and it matches its own, which takes the round trip o
 | 3 | r20 | The shared day and night: message kind 13 (CLOCK) and room rule 57 (`coop_clock`; [Shared day and night](#shared-day-and-night)). A game of version 2 (r19) knows neither the kind nor the rule, so a game of version 2 and one of version 3 refuse each other as the older and the newer: no CLOCK message and no charter with rule 57 reaches a build that cannot read it, and the refused game's player is told who has to update. The rule itself is still off unless the room's maker signs it. |
 | 4 | r21 | The flags the room shares: `unshared_flags` grew by 60 flags each game keeps to itself, the fight flags of the eight bosses are kept by each game and a beaten boss's end set is given whole ([A beaten boss](#a-beaten-boss)), and Game Over's Try Again keeps the room's acceptance ([Progress sync](#progress-sync)). No message changed, but the table is part of the schema the games compare: a build with another table drops this one's progress digests without a word, so a game of version 3 (r20) and one of version 4 refuse each other as the older and the newer, in words, and nothing crosses between them. |
 | 5 | r22 | The POS message, still version 4, gains the flag `COOP_POS_EVENT` (16): a pose sent while the sender's game plays an event (a cutscene or a conversation) with the place and the animation where it began, which the receiver shows still and labels (see [While a player is in a cutscene](#while-a-player-is-in-a-cutscene)). A pose with the flag needs a place (in the world, not slow), and a flag bit above it is no flag: the sender does not make such a pose and the parser refuses it (it took any bit before). r21 and r22 refuse each other (an r21 game would read the flag as nothing and show a held pose as a walking one), and each tells its player who has to update; no other message of the layers changed. |
-| 6 | r23 | The progress schema (the u32 in every DIGEST and SECTION) carries each flag's story-scene bit, and rule 66 `coop_story_scenes` is registered (see [Story scenes](#story-scenes)): a build without the feature makes another table and merges nothing with this one, so r22 and r23 refuse each other in words instead of staying silent. No message's layout changed. |
+| 6 | r23 | The progress schema (the u32 in every DIGEST and SECTION) carries each flag's story-scene bit, and rule 66 `coop_story_scenes` is registered (see [Story scenes](#story-scenes)): a build without the feature makes another table and merges nothing with this one, so r22 and r23 refuse each other in words instead of staying silent. No message's layout changed. The same schema also carries the markers of the hints, tutorials and first talks ([Hints, tutorials and first talks](#hints-tutorials-and-first-talks)), which raises no number of its own: the schema hash changes with them (a build before them makes another table and merges nothing with this one, without a word), and the version stays 6 because no r23 build has left the maker's PC. |
 
 **When the number goes up.** By one, in the commit that changes a message of any layer or the way a layer reads one (a new
 version of POS, a new field in a charter, a new kind a layer needs the other to have): `COOP_VERSION` in `host/coop_proto.h`,
@@ -1265,8 +1265,9 @@ values (N) are set now, while it plays`. The magic meter's give and the sword ki
 The game sets a saved flag for every event it plays, a cutscene as well as a talk, and skips a scene whose flag is set. Shared
 like the others, such a flag would make every other game skip a scene one player watched, the moment it arrived. So these
 **story-scene flags stay each player's own**: every player watches each story scene in their own game, and what a scene gives
-(items, opened doors and chests, defeated bosses: other flags) is shared as before. A room rule can share them
-([Story scenes](#story-scenes)).
+(items, opened doors and chests, defeated bosses: other flags) is shared as before. So do the game's hints, tutorials and first
+talks (Navi's balloons, the action guide's tutorial pages, the first talk to each person) that nothing else reads: every player
+is shown each of them in their own game. A room rule can share all of these ([Story scenes](#story-scenes)).
 
 What one room merged belongs to that room and that save: leaving the room, joining another or loading another save
 forgets it. Another save loaded while in a room is a new offer, and the save is copied again first; the same save loaded
@@ -1474,8 +1475,10 @@ Shared*) decides what happens to those flags:
 - **Per player** (the default, and what a charter without the rule means): the played flags that no other data of the game
   reads stay each player's own. They are not told to the room and a value that arrives for one is not taken, so every player
   watches each story scene in their own game, when they reach it. What a scene gives is other flags (items, opened doors and
-  chests, defeated bosses, keys, songs, quest items) and those stay shared as the categories above say.
-- **Shared**: the played flags are progress like the others; a player who reaches a place after another has seen its scene skips it.
+  chests, defeated bosses, keys, songs, quest items) and those stay shared as the categories above say. The same goes for the
+  game's hints, tutorials and first talks that nothing else reads ([Hints, tutorials and first talks](#hints-tutorials-and-first-talks)).
+- **Shared**: the played flags, and those markers, are progress like the others; a player who reaches a place after another has seen
+  its scene skips it, and is not shown a hint or a tutorial the other was, or the first talk to a person.
 
 **The flags that are never each player's own.** A played flag that other data of the game names is read by something, so it
 opens a way and stays shared whatever the rule says. In the game's own files that is a map's placement of a door, a person or an
@@ -1495,11 +1498,12 @@ played events of the bosses' end sets, [A beaten boss](#a-beaten-boss), which ar
 At the first start with co-op on, and again when a file of the folders scanned changes size, a thread of its own reads this PC's
 own game files (the rows of the EventSetting table; the folders that hold event flows, maps, logic graphs, AI schedules, actor
 packs and tables, which takes a few seconds) and keeps the result, hashes only, in `coop-scene-flags.bin` in the user folder
-(delete it to make it again). Progress sync starts when the list is there. The log says
+(delete it to make it again; it holds the events that stay each player's own and the names of the markers above that a file holds, and its version is part
+of what it was made for: a game with the older file makes it again). Progress sync starts when the list is there. The log says
 `story scenes: N of this game's M events are each player's own ...`. When the list cannot be made (a RomFS folder cannot be read, the
 table is missing or damaged) progress sync shares nothing and the log says why; a restart tries again. Windows has not run this.
 
-**Games that do not match.** The list is part of the progress schema (each flag's row says whether it is a story scene): a game
+**Games that do not match.** The list is part of the progress schema (each flag's row says whether it is a story scene or one of the markers above): a game
 whose list differs, because of another build or dump of the game, merges nothing with this one, and says which member it was
 (`member N's progress table is not this game's`) instead of leaving it unidentified in silence. The co-op version goes up with
 the feature, to 6 (r23; the table at the top): r22 and r23 refuse each other, so a game of an older build says who has to update, in words.
@@ -1512,7 +1516,41 @@ taken and what was merged stays.
 folders read and skipped, files that cannot be read or decoded, hostile tables, the cache file; and that the source holds no list),
 `tests/test_zs_reader.py` and `tests/test_coop_romfs_read.py` (the host's reads of the game's files), `tests/test_oot_coop.py`
 (the table, the schema, what is told and taken by the rule, the list awaited, the rule read from the offer),
-`tests/test_coop_story_rule.py` (the rule and its words on the page) and `tests/test_coop_sync.py` (digests of another table counted).
+`tests/test_coop_story_rule.py` (the rule and its words on the page) and `tests/test_coop_sync.py` (digests of another table counted). The markers: `tests/test_coop_scenes.py`
+(the second list from a made-up RomFS: a kind's name given by its hash and length, whole member names, what comes before the kind, what is no name, the cache and its key),
+`tests/test_oot_coop.py` (`check_hints`: classified, held, applied, told and counted by the same rule; one that is named or read stays shared; a story scene stays a story
+scene; the schema follows), whose `--mutations` also break seventeen places of that rule (`test_coop_scenes.py --mutations` ten more in the scene module: any naming treated as free, the own flow of a kind that has none, two flows counted as one, ...).
+
+### Hints, tutorials and first talks
+
+The game keeps three more kinds of "this was shown" marker besides the played events: one saved Bool for each hint
+Navi gives (the balloon over Navi), for each tutorial the action guide shows (one for "is new", one for "is done"), for each person's first talk (which makes
+the second talk different) and for each line a person says only after a special first talk (one of the hundreds a person's own conversation sets and asks by name). Shared like the others, each told one player's hint or first talk to every other game, whose player then never saw that hint or tutorial
+and heard only the second-time lines. They are classified as the played flags are: **Per player**, one of these markers is not told to the room and a value that
+arrives for it is not taken (the same room rule, the same hold, the same schema bit), unless something else reads it. The test is the one of the played flags ([Story scenes](#story-scenes)):
+
+- a file of the folders the story scenes' list scans names the marker whole, as the struct's name, a dot and the marker's name (a map placement whose icon of a shop appears once its
+  keeper was talked to, an AI schedule or a logic graph that moves a person by it, a hint whose condition is another hint, a person's flow that asks about
+  another person's talk: something depends on it, so it stays shared); the person's own flow and Navi's and the action guide's own "was it shown" tests ask by names
+  the game makes at run time, are not in any file as names and are what the marker is for;
+- or the game's own code, or a BoolExp program of the game's flag list, reads the marker by its hash (the shops' map icons again), which no file holds by name: a short list
+  of numbers, `code_read_hints` in `host/oot_coop.c`, found as the story scenes' were by reading the code for each marker's hash as a constant and the programs' operands. A read
+  whose hash the code makes at run time is not found, and is the marker's own.
+
+The special lines are the one kind with a looser test (`own_flow`): a person's conversation sets such a line's marker and asks it by its full name, so its own event flow names it
+and that is no other reader. A special line that exactly one event flow file names, and no other file, no BoolExp program and no code, is each player's own too; one that a second
+flow (a variant of the same flow too), a logic graph, an AI schedule, a placement or a pack names, or a BoolExp program or the code reads, stays shared: something depends on it
+(the Kokiri guards, a person's schedule). The count of the special lines that are each player's own is not in the list of names (they are named by one flow alone): the log
+line says how many.
+
+The game's flag list says which flags are such markers (five structs of it, whose names are known by their hashes and lengths: the host never holds a marker's name), the scan of the
+RomFS says which of them a file names, and the rest are each player's own. The log says how many: `playing a save: N progress flags (S of them story scenes and H of them
+hints, tutorials and first talks: each player's own unless the room shares scenes), ...`, and, once the list is made, `hints, tutorials and first talks: K names of them are read
+by other data of the game ... and stay shared; M more are named by one event flow alone ...`. The count of markers that stay each player's own is not a list: what a build shares is whatever its table says
+(a build with another count has another [schema](#co-op-version) and merges nothing with this one).
+
+**Not covered.** The flat saved Bools that a flow sets and asks by their full name and that belong to none of the five structs (a dungeon's Navi help, a sign already read, a first talk
+of one shop's keeper): each is named by its own flow, and nothing says its flow is a conversation and not a door, so they stay shared ([Known limits](#known-limits-of-progress-sync)).
 
 ### Known limits of progress sync
 
@@ -1525,8 +1563,10 @@ folders read and skipped, files that cannot be read or decoded, hostile tables, 
   co-op's players met a softlock this way (their issue 129). The rule leaves the played flags of every other event each player's
   own (the default), so only the flags that other data of the game reads are exposed to it. Not yet looked at: whether the
   game's code, as opposed to its data, reads a played flag by its hash: a flag read only there is each player's own too.
-- **Navi's tutorial hints and two camera looks** (the saved flags named `NaviHelp...`, `NaviHint...` and two `FocusOn...`: 44 and 2 in
-  the game's list) are shared like any flag; the other co-op leaves them out as one player's own. Not met in this co-op.
+- **Flat markers that a flow sets and asks by their full name stay shared.** The hints Navi gives, the action guide's tutorial hints, the first talks and the special lines of a person
+  that nothing else reads are each player's own ([Hints, tutorials and first talks](#hints-tutorials-and-first-talks)); a dungeon's Navi help, a sign read, the Navi hints of a boss fight
+  and the like are saved Bools of no such struct, named in the flow that sets and asks them, so they are shared like any flag (the other co-op leaves the Navi ones out as one player's
+  own). One player's reading of a sign then marks it read for the other.
 - **A set can meet the game's drain.** Progress sets run on the presenting thread, the game's drain of the pending sets on a
   worker of the frame's module phase, and nothing orders them. A set that lands between a setter taking a ring slot and
   finishing (about twenty instructions) ends the game, one that lands just before the drain's exchange is lost. Making the

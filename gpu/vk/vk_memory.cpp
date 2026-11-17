@@ -3657,12 +3657,15 @@ uint64_t mirror_budget() {
     return b + mirror_heat_extra;
 }
 uint64_t mirror_bytes = 0, mirror_epoch = 0;
-// (longshot) the mirrors of pools under 32 MB, held to RX_VK_MIRROR_SMALL_PCT (70) % of the budget: the rest stays for a big pool.
-// First come, first served, a hundred small pools bound at the start filled the 512 MB of a 4 GB card, most of them written by
-// the GPU (never given back), and a 132 MB pool the game's indirect dispatches read stayed in system memory in most starts:
-// the dispatches 4.6 ms a frame against 2.8 with it in VRAM (55 fps against 59.5, standing, Kokiri Forest)
-uint64_t mirror_small_bytes = 0;
-constexpr uint64_t kSmallPool = 32ull << 20;
+// (longshot, mirrors_by_heat) the mirrors, past RX_VK_MIRROR_SMALL_PCT (70) % of the budget, only for a pool the GPU binds much
+// (mirror_hot_bytes): the rest stays for a hot pool. First come, first served, a hundred small pools bound at the start filled the
+// 512 MB of a 4 GB card, most of them written by the GPU (never given back), and a 132 MB pool the game's indirect dispatches read
+// stayed in system memory in most starts: the dispatches 4.6 ms a frame against 2.8 with it in VRAM (55 fps against 59.5, standing,
+// Kokiri Forest)
+uint64_t mirror_hot_bytes() {   // (RX_VK_MIRROR_HOT_MB, 64: a pool's heat, bound bytes decayed, from which it is hot)
+    static const uint64_t hot = (uint64_t)(getenv("RX_VK_MIRROR_HOT_MB") ? std::max(1, atoi(getenv("RX_VK_MIRROR_HOT_MB"))) : 64) << 20;
+    return hot;
+}
 uint64_t mirror_small_cap() {
     static const uint64_t pct = [] {
         const char* e = getenv("RX_VK_MIRROR_SMALL_PCT");
@@ -4935,7 +4938,6 @@ void mirror_free(Pool& p) {
     shadow_free(p);
     p.mirror = VK_NULL_HANDLE, p.mirror_alloc = nullptr;
     mirror_bytes -= std::min(mirror_bytes, size);
-    if (size < kSmallPool) mirror_small_bytes -= std::min(mirror_small_bytes, size);   // (longshot: mirrors_by_heat)
     st_mirror_bytes_freed += size;
     st_mirrors_freed++;
     p.mstate = Pool::MIRROR_NONE;
@@ -5264,9 +5266,15 @@ void trims_settle() {
 // stayed WANTED for good: mirrors_give_back only frees mirrors idle for kIdleEpochs, and the small ones are bound every frame.
 // Here a wanted pool that does not fit takes the room of mirrored pools bound at least four times less (heat), freed as the
 // idle ones are: done on the GPU, not GPU-only or GPU-written data, no inheritance pending (read in system memory after, slower,
-// not wrong). Every 64 submissions, the hottest wanted pool first. RX_VK_MIRROR_HEAT=0: as before
+// not wrong). Every 64 submissions, the hottest wanted pool first. On by default on cards of 6.5 GB or less (mirror_budget's rule
+// for them), where the budget is what keeps the hot pools out; measured only on a 4 GB card, so larger cards keep first come, first
+// served: their budget and the last 30 % mirror_small_cap keeps are not measured with it. RX_VK_MIRROR_HEAT=0 / 1: off / on on any card
 bool mirror_heat_on() {
-    static const bool on = !getenv("RX_VK_MIRROR_HEAT") || atoi(getenv("RX_VK_MIRROR_HEAT")) != 0;
+    static const bool on = [] {
+        if (const char* e = getenv("RX_VK_MIRROR_HEAT")) return !env_value_off(e);
+        const uint64_t vram = device_vram_bytes();
+        return vram && vram <= (6ull << 30) + (512ull << 20);
+    }();
     return on;
 }
 void mirrors_by_heat() {   // (pools_mu held)
@@ -5276,6 +5284,9 @@ void mirrors_by_heat() {   // (pools_mu held)
     for (Pool* w : wanted) {
         const uint64_t n = w->hi - w->lo, budget = mirror_budget(), wh = __atomic_load_n(&w->heat, __ATOMIC_RELAXED);
         if (!wh || n > budget || n > (1ull << 30) || mirror_bytes + n <= budget) continue;   // (fits already: mirror_make makes it)
+        // (not hot: room made up to the budget is past the small cap, which mirror_make keeps from it, and the mirrors freed for
+        // it would be made again at their next binding)
+        if (wh < mirror_hot_bytes() && mirror_small_cap() < budget) continue;
         // (the room it needs from the mirrored pools that give the most room for the least heat, colder ones first by heat a
         // MB: a few small pools bound every frame can each be hotter than it, and the 23 of them held the room it needs. They
         // go only if all of their heat together is at most half of its own: what the GPU then reads over PCIe is less, and
@@ -5285,26 +5296,27 @@ void mirrors_by_heat() {   // (pools_mu held)
             if (p.mstate == Pool::MIRROR_ON && !p.gpu_only && !p.gpu_written && !p.inherit_pending && p.last_value <= mem_completed &&
                 __atomic_load_n(&p.heat, __ATOMIC_RELAXED) < wh / 2)
                 cold.push_back(&p);
-        std::sort(cold.begin(), cold.end(), [](const Pool* a, const Pool* b) {
-            return (double)a->heat / (double)(a->hi - a->lo) < (double)b->heat / (double)(b->hi - b->lo);
+        std::sort(cold.begin(), cold.end(), [](const Pool* a, const Pool* b) {   // (heat per MB of mirror given back)
+            return (double)a->heat / (double)std::max<uint64_t>(1, mirror_size(*a)) <
+                   (double)b->heat / (double)std::max<uint64_t>(1, mirror_size(*b));
         });
         uint64_t room = 0, cost = 0;
         size_t take = 0;
         while (take < cold.size() && mirror_bytes - std::min(room, mirror_bytes) + n > budget)
-            room += cold[take]->hi - cold[take]->lo, cost += __atomic_load_n(&cold[take]->heat, __ATOMIC_RELAXED), take++;
+            room += mirror_size(*cold[take]), cost += __atomic_load_n(&cold[take]->heat, __ATOMIC_RELAXED), take++;
         if (mirror_bytes - std::min(room, mirror_bytes) + n > budget || cost > wh / 2) {   // (not enough colder room: as before)
             // (longshot) The hottest pool left out, the mirrors full of ones the GPU writes (never given back: what it wrote is only
             // there): it gets room past the budget, once, while the card has it. On a 4 GB RTX 3050 Ti at 512 MB, a 132 MB pool
             // bound 7 times a submission was in VRAM in some starts and not in others, first come first served: the GPU 12.4-13.6 ms
             // a frame against 15.0 (standing, Kokiri Forest), and with a budget of 640 MB for all pools the textures ran short.
-            // RX_VK_MIRROR_HEAT_EXTRA=0: off
-            static const bool extra_on = !getenv("RX_VK_MIRROR_HEAT_EXTRA") || atoi(getenv("RX_VK_MIRROR_HEAT_EXTRA")) != 0;
+            // RX_VK_MIRROR_HEAT_EXTRA=1 (a test, off: measured on one card only): on
+            static const bool extra_on = env_on("RX_VK_MIRROR_HEAT_EXTRA");
             uint64_t used = 0, allowed = 0;
             if (extra_on && !mirror_heat_extra && w == wanted.front() && n <= (256ull << 20) && wh >= (16ull << 20) &&
                 vram_usage(&used, &allowed) && allowed && used + n + (64ull << 20) <= allowed / 100 * 92) {
                 mirror_heat_extra = n;
                 logf("vk: mirrors by heat: pool %#llx (%llu MB, heat %llu KB) given room past the budget (%llu MB more; VRAM %llu of "
-                     "%llu MB used) (RX_VK_MIRROR_HEAT_EXTRA=0: off)", (unsigned long long)w->lo, (unsigned long long)(n >> 20),
+                     "%llu MB used) (RX_VK_MIRROR_HEAT_EXTRA)", (unsigned long long)w->lo, (unsigned long long)(n >> 20),
                      (unsigned long long)(wh >> 10), (unsigned long long)(n >> 20), (unsigned long long)(used >> 20),
                      (unsigned long long)(allowed >> 20));
                 continue;
@@ -5465,10 +5477,9 @@ bool mirror_make(Pool& pool) {
             }
         }
         // (longshot) the last RX_VK_MIRROR_SMALL_PCT (70) % of the budget only for a pool the GPU binds much (its heat, at least
-        // RX_VK_MIRROR_HOT_MB (64) MB of bound bytes, decayed): v7 held only the pools under 32 MB to 70 %, and pools of 44 to 68 MB
-        // took the rest before the 132 MB one
-        static const uint64_t hot = (uint64_t)(getenv("RX_VK_MIRROR_HOT_MB") ? std::max(1, atoi(getenv("RX_VK_MIRROR_HOT_MB"))) : 64) << 20;
-        const bool small_full = mirror_heat_on() && __atomic_load_n(&p->heat, __ATOMIC_RELAXED) < hot &&
+        // RX_VK_MIRROR_HOT_MB (64) MB of bound bytes, decayed: mirror_hot_bytes). Holding only the pools under 32 MB to 70 %, pools of
+        // 44 to 68 MB took the rest before the 132 MB one
+        const bool small_full = mirror_heat_on() && __atomic_load_n(&p->heat, __ATOMIC_RELAXED) < mirror_hot_bytes() &&
                                 mirror_bytes + take > mirror_small_cap();
         if (mirror_bytes + take > mirror_budget() || n > (1ull << 30) || tight || small_full) {
             if (sparse_buf) sparse_buffer_unused(sparse_buf, n, sparse_req, spare_after);
@@ -5633,7 +5644,6 @@ bool mirror_make(Pool& pool) {
         p->sync_seg = texture_segment();
         mirror_synced.push_back(p);
         mirror_bytes += mirror_size(*p);
-        if (mirror_size(*p) < kSmallPool) mirror_small_bytes += mirror_size(*p);   // (longshot: mirrors_by_heat)
         st_mirrors++;
         st_sync_bytes += (int64_t)mirror_size(*p);
     }

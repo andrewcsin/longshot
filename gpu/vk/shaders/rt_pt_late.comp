@@ -1,0 +1,56 @@
+#version 460
+// The path-traced mode's late layers (vk_rt_path.cpp, docs/ray-tracing.md, Path-traced mode, Late layers): the last pass of the picture. For a covered pixel (the trace pass stamped it) it compares the game's colour
+// before the first late draw (`before`) with its final colour at the fog's composite (`after`): where they differ a late draw (a decal, a glow, a shadow, a particle: a draw that wrote colour and stored no guides) painted
+// there, and the mode's colour M (already in the scene) takes the change instead of losing it, per channel:
+//     final <= before:  M x final / before      (the late draw darkened or recoloured: an alpha-blended decal's iris, a blob shadow, smoke)
+//     final >  before:  M + (final - before)    (the late draw added light: a glow, an additive particle, Navi)
+// continuous at final = before (both give M), each limit the exact one of its kind (a multiply, an add). A pixel it did not change is not written. Ours, not #727's.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, r11f_g11f_b10f) uniform readonly image2D before_img;
+layout(binding = 1, r11f_g11f_b10f) uniform readonly image2D after_img;
+layout(binding = 2, r11f_g11f_b10f) uniform image2D scene;
+layout(binding = 3, rgba32f) uniform readonly image2D accum;
+layout(binding = 4, std430) buffer Counts { uint c[704]; } counts;
+layout(push_constant) uniform Push {
+    ivec2 size;
+    int stamp_plane;   // (the plane of this frame's surface stamps in the trace pass's image)
+    int view;          // (17: the mask of what the rule changed: red a channel scaled, green a channel added, yellow both, grey a covered pixel it left)
+} pc;
+const uint kCntLateSeen = 640u;
+shared uint s_c[4];
+void main() {
+    const uint lid = gl_LocalInvocationIndex;
+    if (lid < 4u) s_c[lid] = 0u;
+    memoryBarrierShared();
+    barrier();
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (all(lessThan(g, pc.size)) && imageLoad(accum, g + ivec2(pc.stamp_plane * pc.size.x, 0)).x > 0.0) {
+        atomicAdd(s_c[0], 1u);
+        const vec3 before = imageLoad(before_img, g).rgb, after = imageLoad(after_img, g).rgb, m = imageLoad(scene, g).rgb;
+        if (any(isnan(before)) || any(isnan(after)) || any(isnan(m)) || any(isinf(after)) || any(isinf(before)) || any(isinf(m))) {
+            // (nothing to compare)
+        } else if (before != after) {
+            bool scaled = false, added = false;
+            vec3 result = m;
+            for (int c = 0; c < 3; c++) {
+                if (after[c] < before[c]) {
+                    result[c] = m[c] * (after[c] / before[c]);
+                    scaled = true;
+                } else if (after[c] > before[c]) {
+                    result[c] = m[c] + (after[c] - before[c]);
+                    added = true;
+                }
+            }
+            result = max(result, vec3(0.0));
+            atomicAdd(s_c[3], 1u);
+            if (scaled) atomicAdd(s_c[1], 1u);
+            if (added) atomicAdd(s_c[2], 1u);
+            imageStore(scene, g, vec4(pc.view == 17 ? vec3(scaled ? 1.0 : 0.0, added ? 1.0 : 0.0, 0.0) : result, 1.0));
+        } else if (pc.view == 17) {
+            imageStore(scene, g, vec4(0.05, 0.05, 0.05, 1.0));
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lid < 4u && s_c[lid] != 0u) atomicAdd(counts.c[kCntLateSeen + lid], s_c[lid]);
+}

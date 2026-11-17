@@ -1354,11 +1354,11 @@ Row rows[] = {
      "a GPU with ray tracing. Applies after a restart.", hn_pt_aside, true, true},
     {TAB_GRAPHICS, "Ray-traced reflections", &opts.rt_refl, 0, 1, 1, tx_onoff,
      "Water, metal and polished floors reflect the scene itself where the game shows its environment map. Needs a GPU with ray "
-     "tracing. Applies after a restart.", hn_pt_aside, true, true},
+     "tracing. Applies after a restart.", nullptr, true, true},
     {TAB_GRAPHICS, "Reflections: max roughness", &opts.rt_refl_rough, 0, 3, 1, tx_refl_rough,
      "With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep the game's "
      "environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for more GPU time: High and Max "
-     "also trace rough metal with several rays. Low keeps them to water, glass and polished metal.", hn_pt_aside, false, true},
+     "also trace rough metal with several rays. Low keeps them to water, glass and polished metal.", nullptr, false, true},
     {TAB_GRAPHICS, "Ray-traced lamp shadows", &opts.rt_lamps, 0, 1, 1, tx_onoff,
      "Lamps, lanterns and torches cast shadows: a ray from each lit pixel to the lamp that lights it, where the game lights the world "
      "from them with no shadow at all. Not the sun's. Needs a GPU with ray tracing. Applies after a restart.", hn_pt_aside, true, true},
@@ -1370,7 +1370,7 @@ Row rows[] = {
      "\"Ray tracing: lantern light\" sets how strong the light is.", hn_pt_aside, true, true},
     {TAB_GRAPHICS, "Ray tracing: path-traced (preview)", &opts.rt_pt, 0, 1, 1, tx_onoff,   // (ours, not #727's: RX_VK_RT's bit 64, vk_rt_path.cpp)
      "A preview of a path-traced picture: the sun, the sky, the lamps and bounces of light, traced for every pixel (or for some of them, see Path tracing: indirect resolution) and cleaned by a denoiser, "
-     "so it stays sharp while the camera moves and cleaner the longer it stands still. The ambient occlusion, sun shadows, global illumination, reflections, lamp shadows and lantern lights rows do not run while this is On: "
+     "so it stays sharp while the camera moves and cleaner the longer it stands still. The ambient occlusion, sun shadows, global illumination, lamp shadows and lantern lights rows do not run while this is On (the Ray-traced reflections row keeps running beside it, for the water, which this picture does not light yet): "
      "this picture has all of that light itself, and the Ray tracing: show row and F8 then show the game's own picture. Left out: reflections of the sky in smooth surfaces, water, glass and particles (the game's own), "
      "pixels the game gives no surface for. Needs a GPU with ray tracing; uses the game's textures for the light that bounces (a little more memory and CPU time). Applies after a restart.", nullptr, true, true},
     {TAB_GRAPHICS, "Path tracing: indirect resolution", &opts.rt_pt_scale, 0, 2, 1, tx_pt_scale,   // (ours, not #727's: vk_rt_path.cpp)

@@ -353,8 +353,8 @@ int main() {
     /* 3x on a 165 Hz VRR display, the game's frames 10 and 20 ms apart in turn (66.7 a second, 200 frames asked of a 165
        Hz display; three in 3.3 ms in the short ones): the slots hold them a refresh apart, so each is shown when it is
        presented and none waits; FIFO's catch-up leaves out the made frames the refresh has no room for, so the game keeps
-       its own rate (without it the three sets held it at the display's 55) and each game frame is shown within a refresh
-       and a half of its own time */
+       its own rate (without it the three sets held it at the display's 55) and each game frame is shown within two
+       refreshes of its own time (8.5 ms at most fed back, 9.8 not) */
     static int64_t g1020[600];
     for (int i = 0; i < 600; i++) g1020[i] = i % 2 ? 20 * ms : 10 * ms;
     /* each run twice: every set fed back, and none (display_main leaves a set out when its first copy waited, as_came:
@@ -368,9 +368,11 @@ int main() {
         CHECK(o.fps > 66.0 && o.fps < 67.5);
         CHECK(o.shown_fps > (feed ? 160.0 : 145.0) && o.shown_fps <= 165.1);
         CHECK(o.lag_max <= 2 * hz165);
-        /* and fed back, the display, not the GPU, held the sets: the GPU's delay stays near the copies' own 5 ms and 1 to
-           spare (it rose to a whole game frame, 18.3 ms, when the time the thread came to a set was fed back) */
-        CHECK(f.extra_max <= 70 * ms);   /* TEMP */
+        /* and fed back, the GPU's delay stays under 10 ms: the copies' own 5 ms and 1 to spare, and up to 2.75 ms more
+           for the long game frames' sets, as at V-Sync Off: with the game no longer held to 55 a second the 10 and 20 ms
+           gaps reach the pacing (8.75 ms at most; it rose to a whole game frame, 18.3 ms, when the time the thread came to
+           a set was fed back) */
+        CHECK(f.extra_max <= 10 * ms);
     }
     /* 4x at 60 fps on a 239.5 Hz display taken as 240: the slots come a little faster than the screen, FIFO's images
        hold the thread back, and the screen shows them evenly at its own rate */
@@ -442,8 +444,8 @@ def check_sources(source, main_cpp):
     assert "s.timed = s.auto_timed || s.line;" in display, "display_main: such a set is shown at its times"
     assert re.search(r"int64_t due = timed \? j\.set->due\[f\]", display), "display_main: each frame at its own due time"
     take = block(display, "const auto take = [&](Taken& s, const Job& j, int room, int left)", where="gpu/vk/vk_framegen.cpp")
-    # (FIFO's catch-up: a set whose game frame would be shown over a refresh after its own time leaves made frames out at
-    # its front, and their copies; the frames shown are the set's k + first)
+    # (FIFO's catch-up: a set whose game frame would be shown over a refresh after its own time leaves made frames out,
+    # spread over it, and their copies; the frames shown are the ones fifo_pick picks)
     assert "(s.first = fifo_catch_up(j.set->made, j.set->due, slot, left, fifo_refresh, now_ns())))" in take and \
         "s.shown -= s.first, stat.caught += s.first;" in take and "dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR" in take and \
         "present_ahead_wanted(true, j.set->made + 1, dev.swap_spare.load(std::memory_order_relaxed)) &&" in take and \

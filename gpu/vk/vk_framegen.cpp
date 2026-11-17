@@ -677,7 +677,7 @@ void lat_shown_main(FILE* fl) {
             std::unique_lock busy(present_image_mu, std::try_to_lock);
             if (busy.owns_lock()) r = wait_for_present(dev.device, s.sc, s.id, 0);
         }
-        if (r != VK_SUCCESS) continue;
+        if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) continue;   // (suboptimal: shown too, the chain to be made again)
         LARGE_INTEGER qpc;
         QueryPerformanceCounter(&qpc);
         const int64_t now = now_ns();
@@ -1611,9 +1611,9 @@ void framegen_queue(uint64_t value) {
 void wide_sides_tick() { wide_now = wide_sides(); }
 
 
-/// (RX_VK_FG_LATENCY_LOG) Before the swapchain is destroyed: the log's waits for its presents end first
+/// (RX_VK_FG_LATENCY_LOG) Before the swapchain is destroyed: the log's waits for its presents end first. Every time, also
+/// before the log's thread has started: its first present's id may be queued for a chain retired meanwhile
 void fg_latency_swapchain_gone() {
-    if (!lat_waits.load(std::memory_order_relaxed)) return;
     std::lock_guard g(lat_sc_mu);
     lat_gone = dev.swapchain_generation + 1;
 }

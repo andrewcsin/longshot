@@ -27,6 +27,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV_ON_H = ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"
+WROTE_REGIONS_H = ROOT / "gpu" / "vk" / "wrote_regions.h"   # (gpu_wrote_into's lock-free look first: the real one)
 SWITCH = "RX_VK_NO_DRAWN_OVER_BUFFER_WRITE"
 
 FIXTURE = r'''#include <algorithm>
@@ -71,6 +72,7 @@ void logf_at(LogLevel, const char*, ...) {}
 void vw_note(Texture&) {}
 void watch_tex(const Texture*, const char*) {}
 void drawn_writeback_note(Texture*) {}
+void reuse_released(const nvn_tex*) {}   // (texture_released's ASTC reuse listing: not this test's)
 bool texture_resident(Texture*, uint32_t, uint32_t) { return true; }
 std::mutex gpu_wrote_mu;
 std::map<uint64_t, std::pair<uint64_t, uint64_t>> gpu_wrote;
@@ -271,8 +273,8 @@ def main():
         tmp = Path(tmp)
         (tmp / "f.cpp").write_text(code, encoding="utf-8")
         exe = tmp / ("f.exe" if os.name == "nt" else "f")
-        built = subprocess.run([cxx, "-std=c++20", "-include", str(ENV_ON_H), "-O0", "-Wall", "-Wextra", "-Werror",
-                                str(tmp / "f.cpp"), "-o", str(exe)])
+        built = subprocess.run([cxx, "-std=c++20", "-include", str(ENV_ON_H), "-include", str(WROTE_REGIONS_H), "-O0",
+                                "-Wall", "-Wextra", "-Werror", str(tmp / "f.cpp"), "-o", str(exe)])
         if built.returncode:
             raise SystemExit("FAIL: the code cut out of %s does not build in this test's FIXTURE: if the error names a "
                              "Texture field, a global or a function that code uses, add it to FIXTURE" % a.source.name)

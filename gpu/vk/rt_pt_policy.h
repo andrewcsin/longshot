@@ -45,6 +45,7 @@ inline View view_from(const char* name) {
 // The signals a denoiser takes (P5): this frame's samples, not accumulated, in the planes kPlaneDiffuse and kPlaneSpecular: the diffuse irradiance (the albedo taken out: radiance = albedo * it), the specular light
 // divided by the specular albedo (the split-sum fit of the BRDF's integral, F0 A + B), each with its hit distance in the alpha (metres; kNoHit where the ray met nothing or there was none). With the guides'
 // albedo and normal and roughness and the depth they are the inputs of a denoiser (NRD's, DLSS-RR's, FSR Ray Regeneration's).
+inline constexpr int kHistLayers = 2;   // (the sun's history image: layers by the run's parity; the emitters' direct light's histories will take the rest)
 inline constexpr int kPlaneColour = 0, kPlaneSurface = 1, kPlaneFlags = 2, kPlaneDiffuse = 3, kPlaneSpecular = 4, kPlaneStampB = 5, kPlanes = 6;   // (the surface stamps, kPlaneSurface and kPlaneStampB, alternate with the frame: this frame's in one, the frame before's in the other)
 inline constexpr float kNoHit = 1000.0f;
 
@@ -133,7 +134,7 @@ struct Live {
     // the indirect light at a lower resolution (denoise=2 only): a scale of 1, 2 or 4 a side
     int ptscale = 0;           // (ptscale=1|2|4; 0: the row's value, opts.rt_pt_scale)
     bool ptjitter = false;     // (ptjitter=1: the sample pixel of a block moves through it by frame, and the plug-in is told)
-    int sunacc = 0;            // (sunacc=<frames>: the sun's direct light, at full size, is a running mean of at most this many frames while the camera stands; 0: this frame's alone)
+    int sunacc = 12;           // (sunacc=<frames>: the sun's direct light, at full size, is kept per pixel across frames, through the motion vectors, a running mean of at most this many frames (6 where the pixel moved a texel; none under a skinned caster's shadow, nor right after one); 0 or 1: this frame's alone)
     // the cost levers: the cut-outs' test of the bounce's rays, the specular ray's, and the depth from which a hit is flat
     int sun_cards = 0;                            // (suncards=both|cascade|visible|offscreen: which instances the mode's rays meet: 0 both (the mask 0x9f: the camera's cards, kFoliage 0x10, and the cascades', kCascade 0x08 with kCaster), 1 cascade (kFoliage out: the game's shadow map holds only the cascades'), 3 offscreen (the mask of visible, and a second ray of the shadow-only classes 0x88 for a ray that reached the sky, counted only where its hit lies outside what the camera shows), 2 visible (neither the cascades' cards, 0x08, nor the remembered casters, 0x80: the mask without 0x88; what the camera draws stays). camera (the camera's cards only) cannot be a mask: the cascades' cards carry 0x88, which a 0x97 ray still meets by its 0x80)
     int sun_alpha = 0;                            // (sunalpha=exact|bits: the sun's ray, the lights' primary shadow ray and a pane's: the game's texture for a cut-out's candidate where the exact rows are (0), or the baked bits alone (1))
@@ -477,9 +478,13 @@ enum : uint32_t {
     kCntShadowKind = 716,                      // (12 words: emissive shadow rays traced by the kind of light (bulb, pane, glass, window), 716..719; reached the point 720..723; candidates with no triangles 724, with no emission 725, with no target while they radiate (the receiver's side, the cut) 726; 727 unused)
     kCntProbeEye2 = 728,                       // (the probe's eye ray with the shadow-only classes 0x88: 3 | slot << 8, the instance, the distance)
     kCntEmitSampleEnd = kCntProbeEye2 + 2,
-    kCntWords = kCntEmitSampleEnd + 1,
+    kCntSunReused = 731,                       // (the sun's history: covered pixels that took history)
+    kCntSunFresh,                              // (... started afresh: no history (a new surface, the first frame))
+    kCntSunSkinned,                            // (... in a skinned caster's shadow: no history kept)
+    kCntSunEnd = kCntSunSkinned + 1,           // (733 free)
+    kCntWords = kCntSunEnd + 1,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntWords == 731 && kCntWords <= 768, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntWords == 735 && kCntWords <= 768, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -590,7 +595,7 @@ inline std::string levers_text(const Snapshot& s) {
     if (s.flat_from > 0) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; hits flat (the instance's mean albedo) from bounce %d", s.flat_from);
     if (s.scale > 1)
         n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; indirect light at 1/%d a side (%ux%u, the sample pixel of a block %s (%d, %d)%s), the sun's direct light at full size%s", s.scale, s.scaled_w, s.scaled_h,
-                           s.ptjitter ? "moving through it, now at" : "at", s.sample_off[0], s.sample_off[1], s.ptjitter ? ", the plug-in told the jitter" : "", s.sunacc > 0 ? " (a running mean while the camera stands)" : "");
+                           s.ptjitter ? "moving through it, now at" : "at", s.sample_off[0], s.sample_off[1], s.ptjitter ? ", the plug-in told the jitter" : "", s.sunacc > 1 ? " (kept per pixel across frames, through the motion vectors)" : "");
     else if (s.scale_wanted > 1)
         n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; indirect light at full size (1/%d asked for: it needs denoise=2 with the plug-in running)", s.scale_wanted);
     if (s.late_keep) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; late layers: the pixels blended lit draws touched keep the game's colour (latekeep=1)");
@@ -702,6 +707,12 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
             std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: the bright covered pixels with no emission record, by the program of their instance (the last sixteen frames' pixels, top five): %s", "\n", s.bright_top.c_str());
             at = static_cast<int>(std::strlen(buf));
         }
+    }
+    if (s.sunacc > 1 && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        const double all = static_cast<double>(c.w[kCntSunReused]) + c.w[kCntSunFresh] + c.w[kCntSunSkinned];
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: the sun's history (sunacc=%d: a running mean of at most that many frames, 6 where the pixel moved a texel): %u covered pixels took history (%.1f %%), %u started afresh (a new surface, the first frame), %u are in a skinned caster's shadow and keep none",
+                      s.sunacc, c.w[kCntSunReused], all > 0.0 ? 100.0 * c.w[kCntSunReused] / all : 0.0, c.w[kCntSunFresh], c.w[kCntSunSkinned]);
+        at = static_cast<int>(std::strlen(buf));
     }
     if (s.sun_cards == 3 && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: suncards=offscreen: %u second rays of the shadow-only classes traced, %u hit outside what the camera shows (blocked), %u inside (the camera's own card is the first ray's: stepped over)", c.w[kCntOffRays], c.w[kCntOffCounted], c.w[kCntOffIgnored]);

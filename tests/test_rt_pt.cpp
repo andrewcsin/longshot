@@ -171,7 +171,7 @@ int main() {
         CHECK("asked for and not in use is said", pt::levers_text(q).find("at full size (1/2 asked for") != std::string::npos);
         q.scale = 2, q.scaled_w = 640, q.scaled_h = 360, q.sample_off[0] = 1, q.sample_off[1] = 1, q.ptjitter = true, q.sunacc = 8;
         const std::string t = pt::levers_text(q);
-        CHECK("in use is said, with the size and the sample", t.find("1/2 a side (640x360") != std::string::npos && t.find("moving through it, now at (1, 1)") != std::string::npos && t.find("told the jitter") != std::string::npos && t.find("running mean") != std::string::npos);
+        CHECK("in use is said, with the size and the sample", t.find("1/2 a side (640x360") != std::string::npos && t.find("moving through it, now at (1, 1)") != std::string::npos && t.find("told the jitter") != std::string::npos && t.find("kept per pixel across frames, through the motion vectors") != std::string::npos);
     }
     CHECK("the lights' words: off by default, the shares bounded", l.light_cut == 0.0f && l.light_floor == 0.0f && pt::live_word(l, "lightcut=0.05") && l.light_cut == 0.05f && pt::live_word(l, "lightcut=9") && l.light_cut == 0.05f &&
                                                                     pt::live_word(l, "lightfloor=0.005") && l.light_floor == 0.005f && pt::live_word(l, "lightfloor=-1") && l.light_floor == 0.005f && pt::live_word(l, "lightcut=0") && l.light_cut == 0.0f);

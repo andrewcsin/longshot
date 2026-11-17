@@ -45,6 +45,7 @@ def main():
     need("RX_VK_RT_KEPT_SWAP_PROBE" in scene and "vk: rt scene swap probe:" in scene and "if (replaced && !swap_on) {" in scene, "the probe says what the rule would let go and lets nothing go")
     need("&& !S.codrawn.full()) S.codrawn.add(" in scene and "together.full() ||" in header, "a full history learns nothing and refuses every replacement")
     need("memory_read_as_submitted(g.ibuf + static_cast<uint64_t>(at) * isz, &index, isz)" in scene, "a copy's sphere is of the draw's own indices' vertices")
+    need("swap_min_pct" in scene and "S.st_swap_coarser++" in scene and "keptswap_word() == 2" in scene, "keptswap=1 keeps a copy for a coarser replacer (under half its triangles), counted; keptswap=2 takes any")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("Kept copies a level of detail has replaced" in docs and "keptswap=0|1" in docs, "docs/ray-tracing.md says the rule")
     print("ok: test_rt_kept_swap")

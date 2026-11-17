@@ -48,6 +48,9 @@ struct State {
     std::atomic<bool> cache_started{false}, cache_done{false};
     size_t scanned_total = 0;
     std::vector<std::pair<uint64_t, uint64_t>> flagged_programs;   // (key, variant of each program of the cache whose vertex stage sways: the capture's stages are made for these at the start)
+    std::unordered_set<uint64_t> frame_class;   // (the flagged programs whose sine is fed by a frame word: wind and time, Scan::frame_word; id_of)
+    uint64_t taken_by_class[2] = {};            // (draws taken: [0] programs fed by an object's own words alone, [1] by a frame word)
+    uint64_t tight_left = 0;                    // (asks answered not-swaying by clothscan=1 for a program fed by an object's own words alone)
     uint64_t start_flagged = 0, start_ready = 0;                   // (the capture's stages ready after the start's making against the programs flagged; ~0: not made yet)
     bool start_made = false, prepared_run = false;
 };
@@ -68,6 +71,28 @@ std::string words_text(const Scan& s) {
 }
 const char* pass_name(int pass) { return pass == 0 ? "the pre-pass" : pass == 1 ? "a sun cascade" : "the static shadow map"; }
 
+/// The cache scanned (S.cache_done): with `wanted` the capture's stages of the flagged programs among them are made (scene_xfb_prepare), and the start line says how many are ready
+size_t make_stages(State& S, const char* who, const std::unordered_set<uint64_t>* wanted) {
+    std::vector<std::pair<uint64_t, uint64_t>> list, mine;
+    size_t frame = 0;
+    {
+        std::lock_guard lk(S.mu);
+        list = S.flagged_programs;
+        frame = S.frame_class.size();
+    }
+    if (wanted)
+        for (const auto& kv : list)
+            if (wanted->count(id_of(kv.first, kv.second))) mine.push_back(kv);
+    const size_t ready = wanted && fix_on() ? scene_xfb_prepare(mine) : 0;
+    {
+        std::lock_guard lk(S.mu);
+        S.start_flagged = list.size(), S.start_ready = ready, S.start_made = true;
+    }
+    logf("vk: rt cloth: %s: the program cache's vertex stages scanned (%zu in all so far); the capture's stages ready at the start: %zu of the %zu programs flagged (%zu of them fed by the frame's wind and time words, the rest by an object's own: clothscan=1 takes the first alone)%s", who, st().scanned_total, ready, list.size(), frame,
+         wanted ? " (those of the preparation's notes made now; the rest at first sight)" : " (play makes a stage at its program's first draw)");
+    return ready;
+}
+
 /// The program cache's vertex stages scanned on the calling thread. With `wanted` (the preparation: the programs its notes name) the capture's stages of the flagged ones among them are made too (scene_xfb_prepare); play's start only counts, and makes a stage when its program is first drawn
 size_t scan_cache_run(State& S, const char* who, const std::unordered_set<uint64_t>* wanted) {
     program_cache_each([&](const KeptProgram& k) {
@@ -78,27 +103,15 @@ size_t scan_cache_run(State& S, const char* who, const std::unordered_set<uint64
             std::lock_guard lk(S.mu);
             S.scans[id_of(k.key, k.variant)] = sc;
             S.scanned_total++;
-            if (sc.ok && sc.sine_to_position) S.flagged_programs.emplace_back(k.key, k.variant);
+            if (sc.ok && sc.sine_to_position) {
+                S.flagged_programs.emplace_back(k.key, k.variant);
+                if (sc.frame_word) S.frame_class.insert(id_of(k.key, k.variant));
+            }
             break;
         }
     });
     S.cache_done = true;
-    std::vector<std::pair<uint64_t, uint64_t>> list, mine;
-    {
-        std::lock_guard lk(S.mu);
-        list = S.flagged_programs;
-    }
-    if (wanted)
-        for (const auto& kv : list)
-            if (wanted->count(id_of(kv.first, kv.second))) mine.push_back(kv);
-    const size_t ready = wanted && fix_on() ? scene_xfb_prepare(mine) : 0;
-    {
-        std::lock_guard lk(S.mu);
-        S.start_flagged = list.size(), S.start_ready = ready, S.start_made = true;
-    }
-    logf("vk: rt cloth: %s: the program cache's vertex stages scanned (%zu in all so far); the capture's stages ready at the start: %zu of the %zu programs flagged%s", who, st().scanned_total, ready, list.size(),
-         wanted ? " (those of the preparation's notes made now; the rest at first sight)" : " (play makes a stage at its program's first draw)");
-    return ready;
+    return make_stages(S, who, wanted);
 }
 
 void scan_cache(State& S) {
@@ -142,6 +155,12 @@ bool on() {
     return v;
 }
 
+bool scan_tight() {
+    static const bool env = env_on("RX_VK_RT_CLOTH_SCAN");
+    const int word = casters::clothscan_word();
+    return word >= 0 ? word != 0 : env;   // (default off: the loose scan, as before; clothscan=1 / RX_VK_RT_CLOTH_SCAN=1 take the programs fed by a frame word alone)
+}
+
 bool prepare_on() {
     static const bool v = [] {
         const char* e = getenv("RX_VK_RT_CLOTH_PREPARE");
@@ -152,10 +171,19 @@ bool prepare_on() {
 
 size_t prepare_run(const std::vector<std::pair<uint64_t, uint64_t>>& note_programs) {
     State& S = st();
-    if (!prepare_on() || !fix_on() || S.cache_started.exchange(true)) return 0;
+    if (!prepare_on() || !fix_on()) return 0;
     std::unordered_set<uint64_t> wanted;
     for (const auto& kv : note_programs) wanted.insert(id_of(kv.first, kv.second));
-    return scan_cache_run(S, "preparation", &wanted);
+    if (!S.cache_started.exchange(true)) return scan_cache_run(S, "preparation", &wanted);
+    // (the scan the translate hook began first, as it does in a preparation: its cache read is waited for, and the stages are made from it. Returning here, as it once did, made none: "0 capturing vertex stages made", 2026-11-17)
+    for (int i = 0; i < 6000 && !S.cache_done.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    return S.cache_done.load() ? make_stages(S, "preparation", &wanted) : 0;
+}
+
+int prepare_class(uint64_t key, uint64_t variant) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.frame_class.count(id_of(key, variant)) ? 1 : 0;
 }
 
 bool fix_on() {
@@ -180,7 +208,12 @@ int flagged(uint64_t key, uint64_t variant) {
         retry_unread(S);
         return -1;
     }
-    return it->second.ok && it->second.sine_to_position ? 1 : 0;
+    if (!it->second.ok || !it->second.sine_to_position) return 0;
+    if (scan_tight() && !it->second.frame_word) {   // (clothscan=1: a sine of an object's own words alone is not the wind)
+        S.tight_left++;
+        return 0;
+    }
+    return 1;
 }
 
 int admit(uint64_t frame, float distance, uint32_t triangles) {
@@ -218,9 +251,10 @@ void fix_cut_refused() {
     S.fix_cut_refused_n++;
 }
 
-void fix_taken(uint32_t triangles, bool cascade, bool cut_out) {
+void fix_taken(uint32_t triangles, bool cascade, bool cut_out, uint64_t key, uint64_t variant) {
     State& S = st();
     std::lock_guard lk(S.mu);
+    S.taken_by_class[S.frame_class.count(id_of(key, variant)) ? 1 : 0]++;
     S.fix_cut_taken_n += cut_out;
     S.fix_taken_n[cascade ? 1 : 0]++, S.fix_tris[cascade ? 1 : 0] += triangles;
 }
@@ -232,9 +266,10 @@ void fix_report(uint64_t presents) {
     if (!S.fix_frames) return;
     const double f = static_cast<double>(S.fix_frames);
     logf("vk: rt cloth: capture %s (stages ready at the start %llu of the %llu programs flagged%s): a frame has %.1f draws of the swaying cloth taken (%.0f triangles; pre-pass %.1f, cascades %.1f), %.1f left out for the cap, %.1f for the distance, %.1f asked and not captured (the "
-         "capturing vertex stage was not ready), %.1f cut-outs left to their rest shape (their cut does not go with the capture: bits not made yet, or not bits), %.1f draws of programs not read yet; programs read %llu of the %llu drawn (%llu not read, %llu retries of the cache, %llu read by them: a blind scan shows here); of the draws taken %.1f are cut-outs with their baked bits and the rest are solid", fix_on() ? "on" : "off", static_cast<unsigned long long>(S.start_ready), static_cast<unsigned long long>(S.start_flagged), S.start_made ? "" : ", not made yet", static_cast<double>(S.fix_taken_n[0] + S.fix_taken_n[1]) / f,
+         "capturing vertex stage was not ready), %.1f cut-outs left to their rest shape (their cut does not go with the capture: bits not made yet, or not bits), %.1f draws of programs not read yet; programs read %llu of the %llu drawn (%llu not read, %llu retries of the cache, %llu read by them: a blind scan shows here); of the draws taken %.1f are cut-outs with their baked bits and the rest are solid; the draws taken are of programs fed by the frame's wind and time words %.1f, by an object's own words alone %.1f (clothscan=%d: %llu asks of the second kind answered not swaying)", fix_on() ? "on" : "off", static_cast<unsigned long long>(S.start_ready), static_cast<unsigned long long>(S.start_flagged), S.start_made ? "" : ", not made yet", static_cast<double>(S.fix_taken_n[0] + S.fix_taken_n[1]) / f,
          static_cast<double>(S.fix_tris[0] + S.fix_tris[1]) / f, static_cast<double>(S.fix_taken_n[0]) / f, static_cast<double>(S.fix_taken_n[1]) / f, static_cast<double>(S.fix_cap) / f,
-         static_cast<double>(S.fix_far) / f, static_cast<double>(S.fix_not_ready_n) / f, static_cast<double>(S.fix_cut_refused_n) / f, static_cast<double>(S.fix_unknown) / f, static_cast<unsigned long long>(S.asked.size() - S.unknown.size()), static_cast<unsigned long long>(S.asked.size()), static_cast<unsigned long long>(S.unknown.size()), static_cast<unsigned long long>(S.retries), static_cast<unsigned long long>(S.read_by_retry), static_cast<double>(S.fix_cut_taken_n) / f);
+         static_cast<double>(S.fix_far) / f, static_cast<double>(S.fix_not_ready_n) / f, static_cast<double>(S.fix_cut_refused_n) / f, static_cast<double>(S.fix_unknown) / f, static_cast<unsigned long long>(S.asked.size() - S.unknown.size()), static_cast<unsigned long long>(S.asked.size()), static_cast<unsigned long long>(S.unknown.size()), static_cast<unsigned long long>(S.retries), static_cast<unsigned long long>(S.read_by_retry), static_cast<double>(S.fix_cut_taken_n) / f, static_cast<double>(S.taken_by_class[1]) / f, static_cast<double>(S.taken_by_class[0]) / f, scan_tight() ? 1 : 0, static_cast<unsigned long long>(S.tight_left));
+    S.taken_by_class[0] = S.taken_by_class[1] = S.tight_left = 0;
     S.fix_taken_n[0] = S.fix_taken_n[1] = S.fix_tris[0] = S.fix_tris[1] = S.fix_cap = S.fix_far = S.fix_not_ready_n = S.fix_frames = S.fix_unknown = S.fix_cut_refused_n = S.fix_cut_taken_n = 0;
 }
 

@@ -36,8 +36,12 @@ int admit(uint64_t frame, float distance, uint32_t triangles);
 void fix_not_ready();
 /// A cut-out the capture did not take: its cut does not go with it (bits not made yet, a micromap device, the game draws none of it): the rest shape's note stands
 void fix_cut_refused();
-void fix_taken(uint32_t triangles, bool cascade, bool cut_out = false);
+void fix_taken(uint32_t triangles, bool cascade, bool cut_out = false, uint64_t key = 0, uint64_t variant = 0);
 /// (the preparation, vk_draw.cpp precompile_run) The program cache scanned once and the capture's vertex stages made of the flagged programs among the notes' (key, variant); how many are ready. 0 with the capture off
+/// clothscan=1 (live word; RX_VK_RT_CLOTH_SCAN=1): only the programs whose sine is fed by a frame word (the wind and time block, Scan::frame_word) are the swaying cloth; default 0, the loose scan
+bool scan_tight();
+/// The preparation's class of a program: 1 fed by the frame's wind and time words, 0 by an object's own words alone (or not known)
+int prepare_class(uint64_t key, uint64_t variant);
 bool prepare_on();   // (RX_VK_RT_CLOTH_PREPARE=0: the preparation leaves the capture out; play's capture is not touched)
 size_t prepare_run(const std::vector<std::pair<uint64_t, uint64_t>>& note_programs);
 /// The line every 600 presents

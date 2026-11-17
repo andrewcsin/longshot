@@ -12,9 +12,12 @@ the game left in the game folder's perf_pending/.
     player or a tester to read. The launcher's "Keep a copy of what was sent" (keep_sent=0 in longshot_perf.ini when it is
     off), or LONGSHOT_PERF_KEEP_SENT, turns that off, and empties perf_sent/.
   - Turning the tick off deletes what is waiting, and what perf_sent/ kept: the player said no.
-  - Polite by default: the summaries go over one connection, at most LONGSHOT_PERF_MAX_SENDS (12) a start, and a relay that
+  - Polite by default: the summaries go over one connection, at most LONGSHOT_PERF_MAX_SENDS (5: under the perf route's
+    ingress, 6 a minute with a burst of 6) a start, one sender at a time (perf_pending/.sending), and a relay that
     answers busy (429 or 5xx) is left alone until the time it names (Retry-After), else an hour, doubled each time it is
-    busy again up to a day (perf_pending/.next). The switches: docs/performance-statistics.md, "Switches".
+    busy again up to a day (perf_pending/.next). A status that is not the relay saying the summary will never be taken
+    (only 400, 413, 415, 422) keeps the summary for the next start. The switches: docs/performance-statistics.md,
+    "Switches".
 
 python -I nx2/perf_report.py <game folder>            what would be sent, sends nothing
 python -I nx2/perf_report.py <game folder> --send     sends it (what the launchers start: start_sending)
@@ -49,7 +52,15 @@ MAX_BODY = 60 * 1024   # (the relay's limit is 64 KiB: a bigger one is refused t
 RELEASE_VERSION = re.compile(r"^v?\d+\.\d+\.\d+(?:-rc\.\d+)?$|^nightly-\d+-[0-9a-f]{8}$")
 FIRST_LINE = re.compile(r"\blongshot (\S+)(?: \(source ([0-9a-f]+)\))?")
 NEXT = ".next"   # (in perf_pending/: when the relay may be asked again after it answered busy, and the wait it took)
+LOCK = ".sending"   # (in perf_pending/: held while a sender runs; O_EXCL, taken over once it's LOCK_STALE old)
+LOCK_STALE = 900   # (seconds: a whole send runs minutes at most (its timeouts' worst case); older than this: the sender died)
 BUSY_FIRST, BUSY_MOST = 3600, 86400   # (seconds: a busy relay's first wait without a Retry-After, and the longest)
+# The status that means "this summary will never be taken" (bad body, too big, wrong kind, unprocessable): only those
+# are deleted. Every other answer (a redirect, 404 while the service is redeployed, 408, 425) keeps it for later.
+REFUSED = (400, 413, 415, 422)
+MAX_SENDS = 5   # (one start's share, oldest first: the perf route's ingress takes 6 a minute with a burst of 6 per
+                # address (the deploy repo's deploy/telemetry/40-ingress.yaml); the two numbers live together, if you
+                # raise one, raise the other in the same change)
 HEADERS = {"Content-Type": "application/json", "User-Agent": "longshot-perf-report"}
 
 
@@ -194,13 +205,17 @@ def build_facts(folder):
 
 
 def answer(code, retry_after=None):
-    """(result, seconds to wait) of the relay's status: 'sent' (2xx), 'refused' (4xx but 429: never better next time) or
-    'busy' (429, 5xx), with its Retry-After in seconds when it gave one"""
+    """(result, seconds to wait) of the relay's status: 'sent' (2xx), 'refused' (only REFUSED's codes: this summary will
+    never be taken there, so it goes), 'busy' (429, 5xx: asked again after its wait), 'later' (every other answer: 3xx a
+    redirect http.client does not follow, 404 while the service is redeployed or its route is missing, 408, 425: kept
+    for the next start; a missing route is not the relay asking to be left alone, so no wait is noted)"""
     if 200 <= code < 300:
         return "sent", None
     if code == 429 or code >= 500:
         return "busy", wait_of(retry_after)
-    return "refused", None
+    if code in REFUSED:
+        return "refused", None
+    return "later", None
 
 
 def wait_of(retry_after):
@@ -296,16 +311,62 @@ def note_busy(folder, retry_after):
         pass
 
 
+def take_send_lock(folder):
+    """perf_pending/.sending with O_EXCL: True when this process may send, False while another sender holds it. A lock
+    older than LOCK_STALE is taken over (its sender died between making it and removing it; a whole send runs minutes
+    at most, its timeouts' worst case). A folder that can't hold a lock (read-only, gone): sent unsent, as before"""
+    path = os.path.join(folder, PENDING, LOCK)
+    for again in (False, True):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                if time.time() - os.stat(path).st_mtime < LOCK_STALE:
+                    return False
+                os.remove(path)   # (stale: the sender that made it is gone; take it once more)
+            except OSError:
+                return False
+            if again:
+                return False
+            continue
+        except OSError:
+            return True   # (no lock can be made: send unsent, the old behavior)
+        try:
+            os.write(fd, b"%d\n" % os.getpid())
+        finally:
+            os.close(fd)
+        return True
+
+
+def release_send_lock(folder):
+    try:
+        os.remove(os.path.join(folder, PENDING, LOCK))
+    except OSError:
+        pass
+
+
 def send_waiting(folder, url=None, timeout=None):
     """Sends what is waiting, when the tick is on: {"sent": n, "refused": n, "left": n}. Stops at the first one the relay
-    couldn't take now, and after LONGSHOT_PERF_MAX_SENDS; nothing while the relay asked to be left alone (LONGSHOT_PERF_BACKOFF)"""
+    couldn't take now, and after LONGSHOT_PERF_MAX_SENDS; nothing while the relay asked to be left alone
+    (LONGSHOT_PERF_BACKOFF); nothing while another sender holds .sending (two detached senders would post the same
+    summaries, and a summary has no id for the service to dedupe on)"""
     url = endpoint() if url is None else url
     timeout = env_number("LONGSHOT_PERF_TIMEOUT", 10, 2, 60) if timeout is None else timeout
-    most = env_number("LONGSHOT_PERF_MAX_SENDS", 12, 1, MAX_PENDING)
+    most = env_number("LONGSHOT_PERF_MAX_SENDS", MAX_SENDS, 1, MAX_PENDING)
     backoff = env_switch("LONGSHOT_PERF_BACKOFF") is not False
     counts = {"sent": 0, "refused": 0, "left": 0}
     if not folder or not sending(folder):
         return counts
+    if not take_send_lock(folder):   # (another sender is on it: everything stays, nothing is asked twice)
+        counts["left"] = len(waiting(folder))
+        return counts
+    try:
+        return send_unlocked(folder, url, timeout, most, backoff, counts)
+    finally:
+        release_send_lock(folder)
+
+
+def send_unlocked(folder, url, timeout, most, backoff, counts):
     names = waiting(folder)
     for old in names[:-MAX_PENDING]:   # (too many: the oldest go unsent)
         try:

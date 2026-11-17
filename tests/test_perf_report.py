@@ -262,15 +262,18 @@ def sender_switches(tmp):
         f = game_folder(tmp, "a start's share", summaries=20)
         relay.bodies.clear()
         got = pr.send_waiting(str(f), url=relay.url)
-        check(got == {"sent": 12, "refused": 0, "left": 8} and [b["n"] for b in relay.bodies] == list(range(12)),
-              "at most 12 a start by default, oldest first; the rest wait (%s)" % got)
+        check(got == {"sent": pr.MAX_SENDS, "refused": 0, "left": 20 - pr.MAX_SENDS} and
+              [b["n"] for b in relay.bodies] == list(range(pr.MAX_SENDS)),
+              "at most MAX_SENDS (%d, under the ingress's 6 a minute burst of 6) a start by default, oldest first; the "
+              "rest wait (%s)" % (pr.MAX_SENDS, got))
         with Env(LONGSHOT_PERF_MAX_SENDS="3"):
             got = pr.send_waiting(str(f), url=relay.url)
-        check(got == {"sent": 3, "refused": 0, "left": 5}, "LONGSHOT_PERF_MAX_SENDS=3 (%s)" % got)
+        check(got == {"sent": 3, "refused": 0, "left": 20 - pr.MAX_SENDS - 3}, "LONGSHOT_PERF_MAX_SENDS=3 (%s)" % got)
         with Env(LONGSHOT_PERF_MAX_SENDS="1000"):
-            check(pr.env_number("LONGSHOT_PERF_MAX_SENDS", 12, 1, 48) == 48, "a switch past its range: clamped")
+            check(pr.env_number("LONGSHOT_PERF_MAX_SENDS", pr.MAX_SENDS, 1, 48) == 48, "a switch past its range: clamped")
         with Env(LONGSHOT_PERF_MAX_SENDS="lots"):
-            check(pr.env_number("LONGSHOT_PERF_MAX_SENDS", 12, 1, 48) == 12, "a switch that isn't a number: the default")
+            check(pr.env_number("LONGSHOT_PERF_MAX_SENDS", pr.MAX_SENDS, 1, 48) == pr.MAX_SENDS,
+                  "a switch that isn't a number: the default")
         with Env(LONGSHOT_PERF_TIMEOUT="0"):
             check(pr.env_number("LONGSHOT_PERF_TIMEOUT", 10, 2, 60) == 2, "LONGSHOT_PERF_TIMEOUT at least 2 s")
     finally:
@@ -310,6 +313,48 @@ def sender_switches(tmp):
               "Retry-After as an HTTP date; one that can't be read is none")
     finally:
         busy.close()
+
+    statuses = Relay(codes=[404, 404])
+    try:
+        f = game_folder(tmp, "a route missing during a deploy", summaries=2)
+        got = pr.send_waiting(str(f), url=statuses.url)
+        check(got == {"sent": 0, "refused": 0, "left": 2} and
+              len(list((f / pr.PENDING).glob("*.json"))) == 2 and not (f / pr.PENDING / pr.NEXT).exists(),
+              "404 (the route missing during a deploy): both summaries stay, and no busy-backoff note either (%s)" % got)
+    finally:
+        statuses.close()
+
+    never = Relay(codes=[400, 413, 415, 422])
+    try:
+        f = game_folder(tmp, "will never be taken", summaries=4)
+        got = pr.send_waiting(str(f), url=never.url)
+        check(got == {"sent": 0, "refused": 4, "left": 0} and not list((f / pr.PENDING).glob("*.json")),
+              "400, 413, 415, 422: never to be taken: the summaries go (%s)" % got)
+    finally:
+        never.close()
+
+    check(all(pr.answer(c) == ("later", None) for c in (301, 302, 307, 308, 404, 408, 425)),
+          "3xx, 404, 408, 425: 'later' each (kept for the next start, none kept out of it)")
+    check(pr.answer(400)[0] == "refused" and pr.answer(413)[0] == "refused" and pr.answer(415)[0] == "refused" and
+          pr.answer(422)[0] == "refused" and pr.answer(204)[0] == "sent" and pr.answer(500)[0] == "busy" and
+          pr.answer(429, "5") == ("busy", 5),
+          "only 400/413/415/422 refused; 2xx sent; 429 and 5xx busy, Retry-After read")
+
+    lock = Relay()
+    try:
+        f = game_folder(tmp, "another sender holds it", summaries=3)
+        (f / pr.PENDING / pr.LOCK).write_text("999999999\n")   # (the sender that made it: still running)
+        got = pr.send_waiting(str(f), url=lock.url)
+        check(got == {"sent": 0, "refused": 0, "left": 3} and not lock.bodies and
+              len(list((f / pr.PENDING).glob("*.json"))) == 3 and (f / pr.PENDING / pr.LOCK).exists(),
+              "another sender holds .sending: nothing sent, nothing posted, its lock stays its own (%s)" % got)
+        dead = pr.time.time() - pr.LOCK_STALE - 10
+        os.utime(f / pr.PENDING / pr.LOCK, (dead, dead))
+        got = pr.send_waiting(str(f), url=lock.url)
+        check(got == {"sent": 3, "refused": 0, "left": 0} and not (f / pr.PENDING / pr.LOCK).exists(),
+              "a sender dead longer than LOCK_STALE: the lock is taken, the send runs, the lock is gone after (%s)" % got)
+    finally:
+        lock.close()
 
     relay = Relay()
     try:

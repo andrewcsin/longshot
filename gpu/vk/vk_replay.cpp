@@ -8262,7 +8262,29 @@ int jitter_option(int id) {
     return (int)(d ? d : fsr3_inputs::jitter_size(axis));
 }
 
+/// (longshot, HOS_RX_TRACE: MkwVkRenderer.trace_images_capture, vk_api.h) The images the GPU wrote, for a trace's snapshot:
+/// on the game's thread between its calls, after the replay of what it submitted (each image's read-back waits for the GPU
+/// itself). Not with the render thread: its replay runs behind the game's calls, and the images would be an earlier
+/// frame's than the guest memory the snapshot takes with them
+int trace_images_capture(int (*take)(void* ctx, const MkwVkTraceImage* image, const void* texels), void* ctx) {
+    if (async_on()) {
+        logf("vk: trace: the GPU's images are read only with the replay on the game's submitting thread: record with "
+             "RX_VK_ASYNC=0 (this run has the render thread)");
+        return -1;
+    }
+    wait_queue_empty();
+    std::lock_guard lk(replay_mu);
+    return texture_trace_capture(take, ctx);
+}
+void trace_images_report(MkwVkTraceReport* out) {
+    std::lock_guard lk(replay_mu);   // (it looks at the textures)
+    texture_trace_report(out);
+}
+
 void fill_replay_table(MkwVkRenderer& t) {
+    t.trace_images_capture = trace_images_capture;
+    t.trace_image_restore = texture_trace_restore;
+    t.trace_images_report = trace_images_report;
     t.stats = stats;
     t.nvn_submit = submit;
     t.nvn_submit_q = submit_q;

@@ -602,6 +602,9 @@ def build_fixture(cxx, temp):
     tex = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
     upload_state = between(tex, "// ---- the recording's upload command buffer ----", "// ---- staging: host-visible arenas")
     hooks = [
+        # (HOS_RX_TRACE's player gave no images here: texture_begin_recording's hook for them is off)
+        "static std::atomic<bool> trace_any{false};\nstatic void trace_restore_apply() {}"
+        if "trace_restore_apply();" in tex else "",
         block(tex, "void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {"),
         block(tex, "bool texture_uploads_recorded() {"),
     ]

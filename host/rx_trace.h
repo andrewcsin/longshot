@@ -10,12 +10,14 @@
 #include <stdint.h>
 
 #include "../gpu/render/rx_nvn.h"
+#include "../gpu/vk/vk_api.h"
 
 extern int rx_trace_on;
 void rx_trace_init(void);
 
 void rx_trace_submit(const uint64_t *handles, int n, uint64_t queue, int with_queue);
 void rx_trace_present(const nvn_tex *t, const int crop[4]);
+void rx_trace_presented(void);   /* (after the renderer made that present: the snapshot is taken here) */
 void rx_trace_finish(void);
 void rx_trace_event_signal(uint64_t gpu, uint32_t value);
 void rx_trace_register_texture(int id, const nvn_tex *t, const nvn_view *v);
@@ -36,4 +38,7 @@ void rx_trace_guest_freed(uint64_t lo, uint64_t hi);
 /* (host/rx_backend.c, for the recorder) the write marks of every GPU-visible range, read and cleared, as the
    renderer's own collection takes them; ranges is the caller's room for max of them. -1: a build without the marks */
 int64_t rx_trace_collect(uint64_t (*ranges)[2], int max, uint32_t **pages);
+/* (host/rx_backend.c, for the recorder) MkwVkRenderer.trace_images_capture of the renderer in use: the images the GPU
+   wrote, each handed to take. -1: no Vulkan back end, or it cannot now (it says why in the log) */
+int rx_trace_images(int (*take)(void *ctx, const MkwVkTraceImage *image, const void *texels), void *ctx);
 #endif

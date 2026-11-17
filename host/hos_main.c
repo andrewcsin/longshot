@@ -6,7 +6,7 @@
    then the module's constructors), then nninitStartup and nnMain.
 
    Usage: <game>.exe [image.bin] [--romfs <dir>] [--user <dir>] [--trace] [--prepare-shaders] [--compile-shaders all|most]
-          <game>.exe --play-trace <file> [--frames N]   (no game: one recorded frame of the renderer's work, host/rx_trace_play.c)
+          <game>.exe --play-trace <file> [--frames N] [--carry]   (no game: one recorded frame of the renderer's work, host/rx_trace_play.c)
    Environment: HOS_TRACE=1 (log HLE calls), HOS_MEMORY_MB (memory the game is told it has),
                 HOS_NVN_CONTINUE=1 (go on past nvnBootstrapLoader),
                 HOS_RX_TRACE=<file> with HOS_RX_TRACE_AT=<present> (the frame after that present recorded for --play-trace,
@@ -2256,7 +2256,7 @@ static int game_main(int argc, char **argv) {
     void hos_crash_watch_start(int argc, char **argv);
     hos_crash_watch_start(argc, argv);
     const char *image = NULL, *play_trace = NULL;
-    int play_frames = 1;
+    int play_frames = 1, play_carry = 0;
     /* (longshot) --compile-shaders all or most: what a preparation of this run builds (gpu/vk/vk_draw.cpp compile_all), over
        compile_shaders= in longshot_options.ini; as RX_VK_COMPILE_SHADERS, set before --prepare-shaders runs, wherever it stands */
     for (int i = 1; i + 1 < argc; i++)
@@ -2276,6 +2276,7 @@ static int game_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--trace")) hos_trace = 1;
         else if (!strcmp(argv[i], "--play-trace") && i + 1 < argc) play_trace = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) play_frames = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--carry")) play_carry = 1;
         else if (!strcmp(argv[i], "--prepare-shaders")) {   /* (longshot) a build's last step: no game */
 #ifdef _WIN32
             _putenv("LONGSHOT_PREPARE_ONLY=1");
@@ -2299,8 +2300,8 @@ static int game_main(int argc, char **argv) {
             fprintf(stderr, "cannot reserve the guest window\n");
             return 1;
         }
-        int rx_trace_play(const char *path, int frames);
-        return rx_trace_play(play_trace, play_frames > 0 ? play_frames : 1);
+        int rx_trace_play(const char *path, int frames, int carry);
+        return rx_trace_play(play_trace, play_frames > 0 ? play_frames : 1, play_carry);
     }
 #ifdef _WIN32
     {   /* (longshot) the Discord status (discord_rpc.c), a game run only (a --prepare-shaders run returned above). Linux starts

@@ -229,6 +229,12 @@ bool texture_gpu_written_ever(uint64_t gpu, uint64_t size);   // (longshot) its 
 /// would have left them there: before those virtual pages are unmapped or remapped (the work recorded before is
 /// submitted; the replay's lock held). How many were.
 int texture_flush_to_guest(uint64_t gpu, uint64_t size);
+/// (longshot, HOS_RX_TRACE: MkwVkRenderer trace_images_capture, trace_image_restore, trace_images_report; vk_api.h has the
+/// rules) The images the GPU wrote, read back one by one for a trace (replay_mu held, the queue caught up); one of them to
+/// put back at the next recording's start; and what became of those given
+int texture_trace_capture(int (*take)(void* ctx, const MkwVkTraceImage* image, const void* texels), void* ctx);
+void texture_trace_restore(const MkwVkTraceImage* image, const void* texels);
+void texture_trace_report(MkwVkTraceReport* out);
 size_t texture_count();
 uint64_t texture_made();
 /// (and by kind: 0 colour targets, 1 depth, 2 ASTC or BC, 3 other; with their bytes)

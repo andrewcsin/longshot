@@ -3076,6 +3076,10 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
 
 } // namespace
 
+namespace {
+extern std::atomic<bool> trace_any;   // (HOS_RX_TRACE's player gave images to put back: texture_trace_restore, below)
+void trace_restore_apply();
+} // namespace
 thread_local uint64_t work_epoch = 0;   // (vk_work.h: the recording thread's own)
 thread_local bool other_work_since_barrier = true;   // (vk_work.h; true at the start: nothing known)
 namespace {
@@ -3160,6 +3164,7 @@ void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {
     up_astc_texels = 0;
     memory_table_begin();
     memory_rb_recording_begun();   // (which readback pages its uploads may refresh: memory_rb_refresh)
+    if (trace_any.load(std::memory_order_acquire)) trace_restore_apply();   // (first of the recording's uploads)
 }
 VkCommandBuffer upload_command_buffer() {
     return upload_cmd();
@@ -4700,6 +4705,259 @@ static void note_drawn_storage(Texture* tex) {
     gpu_wrote.drew(tex->id, tex->gpu, end, rec_value);
     tex->gpu_draw_value = rec_value;
 }
+
+// ---- (longshot) HOS_RX_TRACE: the images the GPU wrote, out at a trace's snapshot and back in before a played round ----
+// A trace (host/rx_trace.c) holds one frame of the game's calls and the guest memory they read. What earlier frames left
+// in images alone is in neither: the exposure's history, the sky and ambient tables the game makes from the time of day,
+// shadow maps it keeps, textures it drew once (a button prompt). A frame played without them (longshot --play-trace) was a
+// dusk where the live frame was daylight. So the recorder asks for every image whose content is the GPU's (gpu_written:
+// rendered into, written by a dispatch or a copy; the others are uploads from guest memory, which the trace's pages have),
+// and the player gives them back before a round. Which of them the frame reads is not asked: all are kept.
+// The texels go by the Vulkan image, not by the game's storage layout: every aspect, level and layer the image has, in
+// the image's own format, so depth, block-compressed and decoded images go the same way as colour ones (vk_api.h
+// MkwVkTraceImage has the order). Not read: multisampled images (no copy to a buffer) and sparse ones (not all bound).
+namespace {
+struct TraceBlocks { uint32_t bw, bh, bytes; };   // (bytes 0: a format not known here)
+TraceBlocks trace_blocks(VkFormat f, VkImageAspectFlags aspect) {
+    if (aspect == VK_IMAGE_ASPECT_STENCIL_BIT) return {1, 1, 1};
+    if (aspect == VK_IMAGE_ASPECT_DEPTH_BIT) {   // (a copy's depth: D16 as it is, D24 in the low bits of 32, D32F as it is)
+        switch (f) {
+        case VK_FORMAT_D16_UNORM: return {1, 1, 2};
+        case VK_FORMAT_X8_D24_UNORM_PACK32: case VK_FORMAT_D24_UNORM_S8_UINT: case VK_FORMAT_D32_SFLOAT:
+        case VK_FORMAT_D32_SFLOAT_S8_UINT: return {1, 1, 4};
+        default: return {1, 1, 0};
+        }
+    }
+    if (is_bc(f)) {
+        switch (f) {
+        case VK_FORMAT_BC1_RGB_UNORM_BLOCK: case VK_FORMAT_BC1_RGB_SRGB_BLOCK: case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+        case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: case VK_FORMAT_BC4_UNORM_BLOCK: case VK_FORMAT_BC4_SNORM_BLOCK: return {4, 4, 8};
+        default: return {4, 4, 16};
+        }
+    }
+    if (is_astc(f)) {   // (the formats in the enum's order, UNORM then SRGB of each size; 16 bytes a block)
+        static const uint8_t dims[14][2] = {{4, 4}, {5, 4}, {5, 5}, {6, 5}, {6, 6}, {8, 5}, {8, 6}, {8, 8}, {10, 5}, {10, 6},
+                                            {10, 8}, {10, 10}, {12, 10}, {12, 12}};
+        const int i = ((int)f - (int)VK_FORMAT_ASTC_4x4_UNORM_BLOCK) / 2;
+        if (i < 0 || i >= 14) return {1, 1, 0};
+        return {dims[i][0], dims[i][1], 16};
+    }
+    switch (f) {
+    case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT: case VK_FORMAT_R8_SRGB:
+        return {1, 1, 1};
+    case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT:
+    case VK_FORMAT_R16_UNORM: case VK_FORMAT_R16_SNORM: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16_SINT:
+    case VK_FORMAT_R16_SFLOAT: case VK_FORMAT_R5G6B5_UNORM_PACK16: case VK_FORMAT_B5G6R5_UNORM_PACK16:
+    case VK_FORMAT_A1R5G5B5_UNORM_PACK16: case VK_FORMAT_B5G5R5A1_UNORM_PACK16: case VK_FORMAT_R5G5B5A1_UNORM_PACK16:
+    case VK_FORMAT_R4G4B4A4_UNORM_PACK16: case VK_FORMAT_B4G4R4A4_UNORM_PACK16: case VK_FORMAT_A4B4G4R4_UNORM_PACK16:
+    case VK_FORMAT_A4R4G4B4_UNORM_PACK16:
+        return {1, 1, 2};
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SNORM: case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R8G8B8A8_SINT:
+    case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB:
+    case VK_FORMAT_A8B8G8R8_UNORM_PACK32: case VK_FORMAT_A8B8G8R8_SNORM_PACK32: case VK_FORMAT_A8B8G8R8_UINT_PACK32:
+    case VK_FORMAT_A8B8G8R8_SINT_PACK32: case VK_FORMAT_A8B8G8R8_SRGB_PACK32: case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+    case VK_FORMAT_A2B10G10R10_UINT_PACK32: case VK_FORMAT_A2B10G10R10_SINT_PACK32: case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32: case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32: case VK_FORMAT_R16G16_UNORM:
+    case VK_FORMAT_R16G16_SNORM: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16_SFLOAT:
+    case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R32_SFLOAT:
+        return {1, 1, 4};
+    case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16B16A16_SNORM: case VK_FORMAT_R16G16B16A16_UINT:
+    case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32_SINT:
+    case VK_FORMAT_R32G32_SFLOAT:
+        return {1, 1, 8};
+    case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_R32G32B32A32_SINT: case VK_FORMAT_R32G32B32A32_SFLOAT:
+        return {1, 1, 16};
+    default: return {1, 1, 0};
+    }
+}
+/// The copies between an image of that make and a buffer holding its texels in the trace's order, and the buffer's
+/// bytes; false: an image the trace does not read (its format's block size is not known here)
+bool trace_copies(VkFormat format, VkImageAspectFlags aspects, VkImageType type, uint32_t width, uint32_t height, uint32_t depth,
+                  uint32_t levels, uint32_t layers, std::vector<VkBufferImageCopy>& copies, uint64_t& total) {
+    copies.clear(), total = 0;
+    const bool vol = type == VK_IMAGE_TYPE_3D;
+    for (const VkImageAspectFlags a : {VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT}) {
+        if (!(aspects & a)) continue;
+        const TraceBlocks b = trace_blocks(format, a);
+        if (!b.bytes) return false;
+        for (uint32_t level = 0; level < levels; level++) {
+            const uint32_t w = std::max(1u, width >> level), h = std::max(1u, height >> level);
+            const uint32_t d = vol ? std::max(1u, depth >> level) : 1;
+            VkBufferImageCopy c{};
+            c.bufferOffset = total;   // (rows and slices packed: bufferRowLength and bufferImageHeight 0)
+            c.imageSubresource = {a, level, 0, vol ? 1 : std::max(1u, layers)};
+            c.imageExtent = {w, h, d};
+            copies.push_back(c);
+            const uint64_t n = (uint64_t)((w + b.bw - 1) / b.bw) * ((h + b.bh - 1) / b.bh) * d * b.bytes * c.imageSubresource.layerCount;
+            total += (n + 15) & ~15ull;
+        }
+    }
+    return total != 0;
+}
+void trace_describe(const Texture& t, MkwVkTraceImage& m) {
+    m = MkwVkTraceImage{};
+    m.tex.magic = NVN_MAGIC('T', 'E', 'X', 0);
+    m.tex.d = t.d, m.tex.L = t.L, m.tex.gpu = t.gpu;
+    m.format = (uint32_t)t.format, m.aspect = (uint32_t)t.aspect, m.type = (uint32_t)t.type, m.samples = (uint32_t)t.samples;
+    m.width = t.width, m.height = t.height, m.depth = t.depth, m.levels = t.levels, m.layers = t.layers;
+    if (t.only_cleared) m.flags |= MKWVK_TRACE_IMAGE_ONLY_CLEARED;
+}
+bool trace_same_image(const Texture& t, const MkwVkTraceImage& m) {
+    return t.image && !t.sparse && m.format == (uint32_t)t.format && m.aspect == (uint32_t)t.aspect && m.type == (uint32_t)t.type &&
+           m.samples == (uint32_t)t.samples && m.width == t.width && m.height == t.height && m.depth == t.depth &&
+           m.levels == t.levels && m.layers == t.layers;
+}
+// (the images given to put back: trace_mu. The headers and texels are the caller's, kept for the run)
+struct TraceGiven { const MkwVkTraceImage* image; const void* texels; };
+std::mutex trace_mu;
+std::vector<TraceGiven> trace_given, trace_unread;
+std::atomic<bool> trace_any{false};
+MkwVkTraceReport trace_counts{};
+uint64_t trace_report_frame = 0;   // (frame_no at the report before: what was used since)
+} // namespace
+
+int texture_trace_capture(int (*take)(void* ctx, const MkwVkTraceImage* image, const void* texels), void* ctx) {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<Texture*> todo;
+    for (auto& kv : textures)
+        if (kv.second->gpu_written && kv.second->image) todo.push_back(kv.second.get());
+    std::sort(todo.begin(), todo.end(), [](const Texture* a, const Texture* b) { return a->id < b->id; });   // (as they were made)
+    int handed = 0, unread = 0;
+    uint64_t bytes = 0;
+    std::vector<VkBufferImageCopy> copies;
+    for (Texture* t : todo) {
+        MkwVkTraceImage m;
+        trace_describe(*t, m);
+        uint64_t total = 0;
+        VkBuffer buf = VK_NULL_HANDLE;
+        VmaAllocation alloc = nullptr;
+        void* map = nullptr;
+        bool ok = t->samples == VK_SAMPLE_COUNT_1_BIT && !t->sparse &&
+                  trace_copies(t->format, t->aspect, t->type, t->width, t->height, t->depth, t->levels, t->layers, copies, total);
+        if (ok && (!create_buffer_cached(total, VK_BUFFER_USAGE_TRANSFER_DST_BIT, buf, alloc, &map) || !map)) {
+            if (buf) destroy_buffer(buf, alloc);
+            buf = VK_NULL_HANDLE, ok = false;
+        }
+        if (ok) {
+            // (a submission and a wait of its own for each image: the wait covers everything submitted before it, and one
+            // image's buffer is in memory at a time. A snapshot takes seconds anyway)
+            ok = readback_begin();
+            if (ok) {
+                full_barrier(rb_cmd);   // (after what the submissions before wrote)
+                vkCmdCopyImageToBuffer(rb_cmd, t->image, VK_IMAGE_LAYOUT_GENERAL, buf, (uint32_t)copies.size(), copies.data());
+                ok = readback_submit_wait();
+                if (!ok) {   // (the copy may still be writing the buffer: it goes once the GPU is past it, as flush_textures')
+                    t->last_value = std::max(t->last_value, rec_value + 1);
+                    Dead d{rec_value + 1, VK_NULL_HANDLE, nullptr, {}, {}};
+                    d.buffer = buf, d.buffer_alloc = alloc;
+                    dead.push_back(std::move(d));
+                    buf = VK_NULL_HANDLE;
+                }
+            }
+            if (ok) invalidate_mapped(alloc, total);
+        }
+        if (!ok) {
+            static int told;
+            if (told++ < 16)
+                logf("vk: trace: image #%u %#llx %ux%ux%u x%u levels %u format %d samples %d%s not read back: not in the trace",
+                     t->id, (unsigned long long)t->gpu, t->width, t->height, t->depth, t->layers, t->levels, (int)t->format,
+                     (int)t->samples, t->sparse ? " (sparse)" : "");
+            m.flags |= MKWVK_TRACE_IMAGE_NOT_READ;
+            unread++;
+        } else {
+            m.bytes = total, bytes += total;
+        }
+        const int go_on = take(ctx, &m, ok ? map : nullptr);
+        if (buf) destroy_buffer(buf, alloc);
+        handed++;
+        if (!go_on) break;
+    }
+    logf("vk: trace: %d images the GPU wrote handed over (%llu MB; %d of them not read back), %.1f s", handed,
+         (unsigned long long)(bytes >> 20), unread, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    return handed;
+}
+
+void texture_trace_restore(const MkwVkTraceImage* image, const void* texels) {
+    if (!image) return;
+    std::lock_guard lk(trace_mu);
+    if (!texels || (image->flags & MKWVK_TRACE_IMAGE_NOT_READ)) {
+        trace_counts.not_read++;
+        for (const TraceGiven& g : trace_unread)
+            if (g.image == image) return;
+        trace_unread.push_back({image, nullptr});
+        return;
+    }
+    trace_given.push_back({image, texels});
+    trace_any.store(true, std::memory_order_release);
+}
+
+namespace {
+/// texture_begin_recording, with images given: each into its image, by the recording's upload command buffer, where an
+/// image this run has not made yet gets its first layout too (create). After them the image is the content, as when
+/// the GPU of the recording run had written it: guest memory is not uploaded over it
+void trace_restore_apply() {
+    std::vector<TraceGiven> given;
+    {
+        std::lock_guard lk(trace_mu);
+        given.swap(trace_given);
+        trace_any.store(false, std::memory_order_release);
+    }
+    MkwVkTraceReport did{};
+    std::vector<VkBufferImageCopy> copies;
+    for (const TraceGiven& g : given) {
+        const MkwVkTraceImage& m = *g.image;
+        const nvn_tex t = m.tex;
+        Texture* tex = texture_get(&t, false);
+        uint64_t total = 0;
+        bool ok = tex && trace_same_image(*tex, m) &&
+                  trace_copies(tex->format, tex->aspect, tex->type, tex->width, tex->height, tex->depth, tex->levels, tex->layers,
+                               copies, total) && total == m.bytes;
+        Staging st{};
+        if (ok) st = staging(total, 16), ok = st.data != nullptr;
+        if (!ok) {
+            static int told;
+            if (told++ < 16)
+                logf("vk: trace: the image at %#llx (%ux%ux%u x%u levels %u format %u) is not put back: %s", (unsigned long long)m.tex.gpu,
+                     m.width, m.height, m.depth, m.layers, m.levels, m.format,
+                     !tex ? "no image could be made for it" : !trace_same_image(*tex, m) ? "this run's image is of another make"
+                                                                                         : "no staging memory");
+            did.refused++;
+            continue;
+        }
+        std::memcpy(st.data, g.texels, (size_t)total);
+        flush_mapped_range(st.allocation, st.offset, total);
+        for (VkBufferImageCopy& c : copies) c.bufferOffset += st.offset;
+        vkCmdCopyBufferToImage(upload_cmd(), st.buffer, tex->image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)copies.size(), copies.data());
+        // (as texture_written leaves it, without the write-back a texture drawn in one frame gets two frames later: the
+        // recording run's memory already has what it wrote back)
+        vw_note(*tex);
+        tex->gpu_written = true, tex->uploaded = true, tex->released = false;
+        tex->only_cleared = (m.flags & MKWVK_TRACE_IMAGE_ONLY_CLEARED) != 0;
+        tex->gpu_gen = memory_generation();
+        tex->last_written = frame_no;
+        did.restored++, did.restored_bytes += total;
+    }
+    std::lock_guard lk(trace_mu);
+    trace_counts.restored += did.restored, trace_counts.restored_bytes += did.restored_bytes, trace_counts.refused += did.refused;
+}
+} // namespace
+
+void texture_trace_report(MkwVkTraceReport* out) {
+    std::lock_guard lk(trace_mu);
+    for (const TraceGiven& g : trace_unread) {   // (one the trace could not read, used since the report before: a likely difference)
+        auto [a, b] = by_gpu.equal_range(g.image->tex.gpu);
+        for (auto it = a; it != b; ++it)
+            if (it->second->width == g.image->width && it->second->height == g.image->height &&
+                (uint32_t)it->second->format == g.image->format && it->second->last_frame >= trace_report_frame) {
+                trace_counts.not_read_used++;
+                break;
+            }
+    }
+    *out = trace_counts;
+    trace_counts = MkwVkTraceReport{};
+    trace_report_frame = frame_no;
+}
+
 void texture_written(Texture* tex, const char* why) {
     if (!tex) return;
     vw_note(*tex);

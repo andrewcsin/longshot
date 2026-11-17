@@ -22,10 +22,11 @@
    while this thread already puts the next call's records there, which is the game's race, not a frame that plays the
    same every time.
 
-   From the second round on a page holds what the frame left in it until the round's first record for it, where the
-   recorded run had what the frame before left: the trace has one frame and no way back to its start. The pools and
-   page tables are put back to the snapshot's when the frame changed them, and the events the game signals to the
-   values they had at the snapshot. */
+   Every round starts from the snapshot (rx_trace_play has the rule): the images the GPU had written, which the trace
+   holds and the renderer puts back (MkwVkRenderer.trace_image_restore); guest memory, where the frame's memory records
+   wrote over it; the pools and page tables when the frame changed them; the events' values. What the playing renderer
+   itself wrote into guest memory outside those records (its write-backs) stays as the round before left it. With
+   --carry only the first round starts so, and each later one from what the round before left. */
 #include "hos.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -257,6 +258,32 @@ static const MkwVkHost play_host = {
 };
 
 /* ---- the records ---- */
+/* What the frame's memory records wrote over, kept while the first round plays: each piece's bytes, then where they were
+   and how many. Taken back last piece first before a later round, guest memory is what the frame began with */
+static uint8_t *undo;
+static uint64_t undo_len, undo_cap;
+static int undo_keep;
+static void undo_note(uint64_t guest, uint64_t n) {
+    const uint64_t piece = rx_trace_padded(n) + 16;
+    if (undo_len + piece > undo_cap) {
+        undo_cap = (undo_len + piece) * 2 + (1u << 20);
+        undo = (uint8_t *)hos_xrealloc(undo, (size_t)undo_cap, "play: the memory the frame writes over");
+    }
+    memcpy(undo + undo_len, GP(guest), (size_t)n);
+    memcpy(undo + undo_len + rx_trace_padded(n), &guest, 8);
+    memcpy(undo + undo_len + rx_trace_padded(n) + 8, &n, 8);
+    undo_len += piece;
+}
+static void undo_all(void) {
+    for (uint64_t at = undo_len; at >= 16;) {
+        uint64_t guest, n;
+        memcpy(&guest, undo + at - 16, 8), memcpy(&n, undo + at - 8, 8);
+        at -= 16 + rx_trace_padded(n);
+        memcpy(GP(guest), undo + at, (size_t)n);
+        mark_pages(guest, n, 1);
+    }
+}
+
 /* where n bytes of a MEM record go: NULL outside the guest window, or when the pages cannot be had (said) */
 static uint8_t *mem_place(uint64_t guest, uint64_t n) {
     if (!n || !hos_guest_range(guest, n) || guest + n > hos_guest_size()) {
@@ -364,6 +391,7 @@ static int play_record(const RxTraceRecord *r, const uint8_t *p) {
         const uint64_t n = r->size - sizeof *m;
         uint8_t *to = mem_place(m->guest, n);
         if (!to) return 0;
+        if (undo_keep) undo_note(m->guest, n);
         memcpy(to, m + 1, (size_t)n);
         mark_pages(m->guest, n, 1);
         break;
@@ -477,7 +505,7 @@ static int play_record(const RxTraceRecord *r, const uint8_t *p) {
     return 1;
 #undef NEED
 }
-static int is_call(uint32_t kind) { return kind >= RX_TRACE_SUBMIT; }
+static int is_call(uint32_t kind) { return kind >= RX_TRACE_SUBMIT && kind != RX_TRACE_IMAGE; }
 
 static int start_renderer(void) {
     /* (no render thread and no recorder thread unless asked for: see the top of this file. Each of the two switches
@@ -507,8 +535,13 @@ static int start_renderer(void) {
 }
 
 /* longshot --play-trace: the exit code. The guest window is reserved; nothing of the game is loaded */
-int rx_trace_play(const char *path, int frames) {
+int rx_trace_play(const char *path, int frames, int carry) {
     int ok = 0;
+    /* (the images the GPU wrote, from the snapshot: each record whole, an MkwVkTraceImage and its texels, kept for the run:
+       the renderer is given pointers) */
+    uint8_t **images = NULL;
+    size_t n_images = 0;
+    uint64_t image_bytes = 0;
     uint8_t *frame = NULL, *scratch = NULL, *snap_pools = NULL, *snap_vmaps = NULL;
     uint64_t frame_len = 0, frame_cap = 0, snap_pools_n = 0, snap_vmaps_n = 0;
     RxTraceEvent *snap_events = NULL;   /* (the events' values at the snapshot: put back before each later round) */
@@ -561,6 +594,16 @@ int rx_trace_play(const char *path, int frames) {
             mem_bytes += n;
             continue;
         }
+        if (r.kind == RX_TRACE_IMAGE) {
+            if (r.size < sizeof(MkwVkTraceImage) || r.size > (1ull << 36)) goto cut;
+            uint8_t *whole = (uint8_t *)hos_xmalloc((size_t)rx_trace_padded(r.size) + 8, "play: an image the GPU wrote");
+            if (!rx_trace_read_bytes(f, whole, rx_trace_padded(r.size))) goto cut;
+            const MkwVkTraceImage *image = (const MkwVkTraceImage *)whole;
+            if (!(image->flags & MKWVK_TRACE_IMAGE_NOT_READ) && image->bytes != r.size - sizeof *image) goto cut;
+            images = (uint8_t **)hos_xrealloc(images, (n_images + 1) * sizeof *images, "play: the images");
+            images[n_images++] = whole, image_bytes += r.size - sizeof *image;
+            continue;
+        }
         if (r.size > (1ull << 31)) goto cut;   /* (no other record is that large) */
         scratch = (uint8_t *)hos_xrealloc(scratch, (size_t)rx_trace_padded(r.size) + 8, "play: a record");
         if (!rx_trace_read_bytes(f, scratch, rx_trace_padded(r.size))) goto cut;
@@ -581,8 +624,9 @@ int rx_trace_play(const char *path, int frames) {
         if (!play_record(&r, scratch)) goto out;
     }
     if (!vk && !start_renderer()) goto out;
-    say("the snapshot is in place: %llu MB of guest memory, %llu calls made", (unsigned long long)(mem_bytes >> 20),
-        (unsigned long long)calls);
+    say("the snapshot is in place: %llu MB of guest memory, %llu calls made, %zu images the GPU wrote (%llu MB) to put back "
+        "before %s", (unsigned long long)(mem_bytes >> 20), (unsigned long long)calls, n_images,
+        (unsigned long long)(image_bytes >> 20), carry ? "the first round (--carry)" : "each round");
 
     /* the frame, whole in memory: its recordings are the handles the submits are given, and stay for the run */
     int frame_tables = 0;
@@ -614,7 +658,23 @@ int rx_trace_play(const char *path, int frames) {
         (unsigned long long)of_kind[RX_TRACE_MEM]);
 
     const int64_t t0 = hos_now_ns();
+    MkwVkTraceReport first = {0}, last = {0};
     for (int round = 0; round < frames; round++) {
+        /* What a round starts from. By default every round starts as the recorded frame did: guest memory as the
+           snapshot left it (what the frame's records wrote over is taken back) and the snapshot's images put back, so
+           each round draws the recorded frame and two builds' rounds can be compared. --carry: only the first round
+           does; a later one starts from what the round before left, in memory and in the images, as frame N + 1 starts
+           from frame N: what accumulates over frames (a temporal effect of the game's) then does, over a still camera.
+           The renderer puts an image back at the round's first submit, before anything of it is drawn */
+        undo_keep = !carry && round == 0;
+        if (round && !carry) undo_all();
+        if (round == 0 || !carry) {
+            if (vk->trace_images_report) vk->trace_images_report(&last);   /* (counted from here: this round's alone) */
+            for (size_t i = 0; i < n_images && vk->trace_image_restore; i++) {
+                const MkwVkTraceImage *image = (const MkwVkTraceImage *)images[i];
+                vk->trace_image_restore(image, image->flags & MKWVK_TRACE_IMAGE_NOT_READ ? NULL : (const void *)(image + 1));
+            }
+        }
         if (round && frame_tables) {
             RxTraceRecord back = {RX_TRACE_POOLS, 0, snap_pools_n, 0, now_tick};
             if (snap_pools && !play_record(&back, snap_pools)) goto out;
@@ -634,6 +694,20 @@ int rx_trace_play(const char *path, int frames) {
             if (!play_record(&r, payload)) goto out;
         if (got < 0) goto cut;
         vk->nvn_finish();   /* (the round's work done before the next round's memory goes in) */
+        if (vk->trace_images_report && (round == 0 || round == frames - 1)) {
+            vk->trace_images_report(&last);
+            if (round == 0) first = last;
+        }
+    }
+    {   /* (to tell what a difference from the live frame can come from: an image not put back is one) */
+        const MkwVkTraceReport *of[2] = {&first, &last};
+        for (int i = 0; i < (frames > 1 ? 2 : 1); i++)
+            say("%s round: %llu images the GPU wrote put back (%llu MB), %llu not (this run's image is of another make), %llu "
+                "not in the trace (not read back when it was recorded), %llu of those used by the frame%s",
+                i ? "the last" : "the first", (unsigned long long)of[i]->restored, (unsigned long long)(of[i]->restored_bytes >> 20),
+                (unsigned long long)of[i]->refused, (unsigned long long)of[i]->not_read, (unsigned long long)of[i]->not_read_used,
+                of[i]->refused || of[i]->not_read_used ? ": the picture can differ from the live frame there"
+                : i && carry ? " (--carry: only the first round's are put back)" : "");
     }
     {
         int64_t presents = 0, draws = 0, drawn = 0, skipped = 0, pipelines = 0;

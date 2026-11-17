@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 45   /* (44: binding_is_default; 45: Windows Vulkan loader resolver) */
+#define MKWVK_API_VERSION 46   /* (44: binding_is_default; 45: Windows Vulkan loader resolver; 46: a trace's GPU images) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -422,6 +422,32 @@ typedef struct MkwVkJitter {
     uint32_t width, height, phases;
 } MkwVkJitter;
 
+/* Version 46 (longshot): one of the images the GPU wrote, for a trace (HOS_RX_TRACE, host/rx_trace.c): a render target, a
+   shadow map, a table a compute pass filled, a texture the game drew once. Its texels are nowhere in guest memory, so a
+   frame played with no game (longshot --play-trace) needs them from the run that recorded it.
+   tex: the texture as the renderer keeps it (its descriptor, layout and storage address; the other members zero), which is
+   what finds the same image again in another run. format to layers: the Vulkan image as it was made (VkFormat,
+   VkImageAspectFlags, VkImageType, its sample count, its size, mip levels and array layers), which the playing run's
+   image must match. bytes texels follow: for each aspect (colour; or depth, then stencil), each mip level, largest
+   first: all of the level's layers (a 3D image: its slices), rows packed with no padding, a block-compressed format in
+   blocks; each level starts at a multiple of 16 bytes.
+   flags MKWVK_TRACE_IMAGE_NOT_READ: no texels (bytes 0): an image that could not be read back (multisampled, sparse,
+   a format the reader does not know, or the read-back failed) */
+enum { MKWVK_TRACE_IMAGE_NOT_READ = 1, MKWVK_TRACE_IMAGE_ONLY_CLEARED = 2 };
+typedef struct MkwVkTraceImage {
+    nvn_tex tex;
+    uint32_t format, aspect, type, samples;
+    uint32_t width, height, depth, levels, layers;
+    uint32_t flags;
+    uint64_t bytes;
+} MkwVkTraceImage;
+/* what became of the images given to trace_image_restore since the report before: put into their images (and their
+   bytes), refused (the playing run's image has another format or size, or could not be made), given as not read, and
+   how many of those not read the frame went on to use */
+typedef struct MkwVkTraceReport {
+    uint64_t restored, restored_bytes, refused, not_read, not_read_used;
+} MkwVkTraceReport;
+
 /* what the back end gives the executable: the rx_* functions (gpu/render/rx_nvn.h, rx_core) */
 typedef struct MkwVkRenderer {
     uint32_t version;
@@ -500,6 +526,19 @@ typedef struct MkwVkRenderer {
     int (*output_trial_phase)(uint64_t serial, int cancel);
     int (*output_trial_publish)(uint64_t serial, void (*apply)(void *state, uint64_t generation), void *state);
     void (*nvn_present_trial)(const nvn_tex *t, const int crop[4], uint64_t generation);
+    /* Version 46 (longshot): a trace's GPU images (MkwVkTraceImage, above).
+       trace_images_capture: every image the GPU wrote, read back and handed to take one at a time (image and its texels,
+       NULL for one not read; both the renderer's, good for the call; take returns 0 to stop). On the calling thread, between
+       the game's calls: it lets the replay catch up and waits for the GPU. Only with the replay on the submitting thread
+       (RX_VK_ASYNC=0): with the render thread the images are a frame behind the game's calls. Returns how many images it
+       handed over, -1 when it could not (said in the log).
+       trace_image_restore: an image to put back, texels as capture gave them (NULL: one not read, only counted). Kept, not
+       copied (the caller keeps image and texels until the renderer ends), and put into the image at the start of the next
+       submit's replay, before anything of that submit is drawn; the image is made then if the run has none yet.
+       trace_images_report: what happened to those since the last call of it. */
+    int (*trace_images_capture)(int (*take)(void *ctx, const MkwVkTraceImage *image, const void *texels), void *ctx);
+    void (*trace_image_restore)(const MkwVkTraceImage *image, const void *texels);
+    void (*trace_images_report)(MkwVkTraceReport *out);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

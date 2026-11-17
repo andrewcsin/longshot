@@ -8,7 +8,10 @@
    Layout, little-endian, nothing compressed:
 
      RxTraceHeader                 what the player checks before it touches anything else (rx_trace_refusal)
-     the state at the snapshot     records, in this order:
+     the state at the snapshot     as it is when the present HOS_RX_TRACE_AT named has been made; records, in this order:
+       IMAGE ...                     every image whose content the GPU wrote (a render target, a shadow map, a table a
+                                     dispatch filled, a texture the game drew once): read back from the renderer, which
+                                     alone has them. The player hands them back before a round
        POOLS, VMAPS                  the memory pools and the virtual pools' page tables (what gpu_pools, gpu_guest and
                                      gpu_ptr answer from)
        MEM ...                       every page of the pools that is not all zero, in runs of pages
@@ -39,8 +42,8 @@
    RX_TRACE_TEX_TAG | its place among them; the player puts the address of the record's copy there before it hands
    the recording over (rx_trace_walk finds the pointers for both).
 
-   Not in a trace (version 1): the calls before the snapshot, so nothing that lives only on the GPU (what earlier
-   frames drew into textures); fence waits (nvn_wait: fence values count a run's submits); resize and
+   Not in a trace: the renderer's own images that no texture of the game names (a temporal upscaler's history, frame
+   generation's); multisampled and sparse images (IMAGE records without texels); fence waits (nvn_wait: fence values count a run's submits); resize and
    set_texture_pool_size; what the renderer itself asks the host while it runs. */
 #ifndef RX_TRACE_FORMAT_H
 #define RX_TRACE_FORMAT_H
@@ -50,9 +53,12 @@
 #include <string.h>
 
 #include "../gpu/render/rx_nvn.h"
+#include "../gpu/vk/vk_api.h"   /* (MkwVkTraceImage: an IMAGE record is the renderer's own description of an image) */
 
 #define RX_TRACE_MAGIC "LSRXTRC1"
-#define RX_TRACE_VERSION 3   /* (2: a submit carries the textures its recordings name; 3: the state has the programs) */
+/* (2: a submit carries the textures its recordings name; 3: the state has the programs; 4: and the images the GPU wrote,
+   taken once the snapshot's present is made) */
+#define RX_TRACE_VERSION 4
 /* a texture pointer of a recording in the file: the tag (no address a process can have) and the texture's place in its
    SUBMIT record's list */
 #define RX_TRACE_TEX_TAG 0xFFFF000000000000ull
@@ -109,6 +115,9 @@ enum {
     RX_TRACE_FINISH,           /* nothing */
     RX_TRACE_WRITE_TEXELS,     /* RxTraceTexels, then the bytes texels the call was given */
     RX_TRACE_READ_TEXELS,      /* RxTraceTexels: guest is where the texels go (0: not guest memory, the call is left out) */
+    /* state again (after the calls: a kind's number stays what it was) */
+    RX_TRACE_IMAGE,            /* MkwVkTraceImage (gpu/vk/vk_api.h), then its bytes texels in the order it says there; none
+                                  for an image the renderer could not read back (MKWVK_TRACE_IMAGE_NOT_READ) */
     RX_TRACE_KINDS_
 };
 
@@ -151,7 +160,8 @@ static inline uint64_t rx_trace_struct_check(void) {
         sizeof(nvn_p_dispatch_indirect), sizeof(nvn_p_draw_mesh),
         sizeof(RxTraceRecord), sizeof(RxTracePools), sizeof(RxTraceVmaps), sizeof(RxTraceMem), sizeof(RxTraceSpan),
         sizeof(RxTraceSubmit), sizeof(RxTracePresent), sizeof(RxTraceEvent), sizeof(RxTraceRegTexture),
-        sizeof(RxTraceRegSampler), sizeof(RxTraceTexels), RX_TRACE_KINDS_,
+        sizeof(RxTraceRegSampler), sizeof(RxTraceTexels), sizeof(MkwVkTraceImage), offsetof(MkwVkTraceImage, bytes),
+        RX_TRACE_KINDS_,
     };
     uint64_t h = 0xcbf29ce484222325ull;   /* (FNV-1a over the words' bytes) */
     for (size_t i = 0; i < sizeof v; i++) h = (h ^ ((const uint8_t *)v)[i]) * 0x100000001b3ull;

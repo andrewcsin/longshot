@@ -36,6 +36,13 @@ struct GridFrame {
 void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io);
 /// `panes=point` (the control file, live; rt_emitters::Live): the Lamps picture and the deferred way send a pane's shadow ray to a point of one of the group's real panes
 bool panes_point();
+/// A window program's state for the path mode's emission records (vk_rt_scene.cpp window_emission): it is a window program, its glow is on now by the same rule that makes it a light (dim by day: off),
+/// and the bound of the class per channel (the folded upper bound times 1.25); `withheld`: its panes are not planes or its folded colour is above the bound, so it is never flagged (the 7b79f cloth)
+struct WindowState {
+    bool known = false, on = false, withheld = false;
+    float bound[3]{};
+};
+WindowState window_state(uint64_t program);
 /// `relcut=<share>` is on: the passes' hook gives the light block of the lit draws to note_light_block (once a frame), which reads the sun's colour and the ambient: the scene's light now
 bool wants_light_block();
 void note_light_block(const NvnState& s);

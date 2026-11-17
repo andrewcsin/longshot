@@ -55,7 +55,7 @@ def main():
     need("if (glass::poll() && persist) T.make_all_urgent();" in scene and scene.index("if (glass::poll() && persist)") < scene.index("if (inst::was_reset()) {"), "the store writes its rows again when the rule changes, before they are looked at")
     need("void make_all_urgent() {" in inst and "m.urgent = true;" in function(inst, "void make_all_urgent() {"), "the store's call")
     # 2. the emitters name the programs
-    need("if (e.kind == rt_emitters::kWindow && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) glass::note_program(p.key);" in function(emitters, "void pane_draw("), "a window program is told, glowing or dim")
+    need("glass::note_program(p.key);" in function(emitters, "void pane_draw(") and "if (e.kind == rt_emitters::kWindow && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) {" in function(emitters, "void pane_draw("), "a window program is told, glowing or dim")
     # 3. the module
     need("rt_glass::passes_under(S.live.mode)" in function(glass, "bool passes(") and "S.windows.count(program)" in function(glass, "bool passes(") and "S.live.extra" in function(glass, "bool passes("), "passes() is the mode and the program lists")
     need('getenv("RX_VK_RT_LAMPS_CTL")' in function(glass, "bool poll()") and 'getenv("RX_VK_RT_GLASSPASS")' in glass, "the word is the lamp shadows' file's, and the environment's at the start")
@@ -68,9 +68,18 @@ def main():
          "only the slot's own geometry, only a record that is not zero already, the job's own texture")
     need("S.emission_job_last[slot] = job;" in note, "the job is kept for the zero")
     need(not (VK / "shaders" / "rt_scene_emission.comp").read_text(encoding="utf-8").count("glow off"), "#727's emission shader is as it was")
-    # 5. documented
+    # 5. the windows' emission records: alpha 3 for a window program's own slot while its glow is on, 0 when not; withheld programs and the glow family's slots are left alone
+    wnd = function(scene, "void window_emission(")
+    need("emitters::window_state(p.key)" in wnd and "!w.on || w.withheld" in wnd and "S.emission_owner.find(material.slot)" in wnd and "owner->second == gh" in wnd, "window_emission asks the emitters, leaves the withheld and the family's slots")
+    need("S.materials_next++" in wnd and "material.slot = own;" in wnd and "S.mean_jobs.push_back(t);" in wnd, "a window geometry has a slot of its own, with its albedo's mean")
+    need("on ? 3.0f : 0.0f" in wnd, "the record's alpha is 3 while on and 0 when off")
+    need("if (m.slot && fs) window_emission(S, p, m, gh);" in scene and scene.index("if (m.slot && fs) emission_note(S, s, *fs, m, gh, g);") < scene.index("if (m.slot && fs) window_emission(S, p, m, gh);"), "after emission_note, in the same place")
+    need("vkCmdUpdateBuffer(cmd, S.materials, (uint64_t)(kMaterials + r.first) * 16, 16, r.second.data());" in scene, "the records are written whole into the emission block")
+    need("window_report(S)" in scene, "the status line")
+    need("S.windows[p.key]" in function(emitters, "void pane_draw(") and "window_emission_ok(it->second.flat, it->second.peak)" in emitters and "if (!make_lights) continue;" in emitters, "the emitters keep the windows' state, with or without the lights")
+    # 6. documented
     doc = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
-    for word in ("Emission and openings", "glasspass=", "glassprog=", "RX_VK_RT_GLASSPASS", "mask 0", "enclosed side", "undecided", "vk: rt glass:"):
+    for word in ("Emission and openings", "alpha 3", "withheld", "glasspass=", "glassprog=", "RX_VK_RT_GLASSPASS", "mask 0", "enclosed side", "undecided", "vk: rt glass:"):
         need(word in doc, "docs/ray-tracing.md: " + word)
 
 

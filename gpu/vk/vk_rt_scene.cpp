@@ -536,6 +536,16 @@ struct State {
         uint64_t frame;
     };
     std::unordered_map<uint32_t, EmissionLast> emission_last;   // (by material slot: what its record was last written from)
+    // (ours, not #727's: a window program's geometry has a slot of its own whose emission record says alpha 3, "a glowing class that is on now and has no mean of its own", rgb the class's upper bound,
+    // or 0: the path mode measures the glow from the game's colour there; written directly, by window_emission)
+    struct WindowSlot {
+        uint32_t slot = 0;
+        uint64_t program = 0, frame = 0;
+        bool on = false;
+        float bound[3]{};
+    };
+    std::unordered_map<uint64_t, WindowSlot> window_slots;   // (by geometry)
+    std::vector<std::pair<uint32_t, std::array<float, 4>>> emission_direct;   // (slot, record)
     std::unordered_map<uint32_t, EmissionJob> emission_job_last;   // (ours, not #727's: by material slot: the job that wrote it, so that a glow that goes off is written as zero with the same texture)
     std::unordered_map<uint32_t, uint64_t> emission_owner;      // (by material slot: the geometry whose glow it holds)
     std::unordered_map<uint64_t, float> glow_falloff;           // (glow_falloff's, by geometry, point and radius)
@@ -1328,6 +1338,61 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
              "falloff %.4g, point %g %g %g)", slot, scale[0], scale[1], scale[2], intensity, power, radius, j, k, falloff, point[0], point[1], point[2]);
 }
 
+/// (ours, not #727's) A window program's draw: its geometry gets a slot of its own (a slot is an albedo texture's: a wall that shares the window's texture would be measured as glow too, so the window never
+/// shares) and the slot's emission record says alpha 3 with the class's upper bound while the emitters say the pane is lit now (the rule that makes it a light, by the time of day too), else 0.
+/// A program the emitters withhold (panes that are not planes, a folded colour above the bound: 7b79f) and one the glow family has a record for are left alone
+void window_emission(State& S, const Program& p, Material& material, uint64_t gh) {
+    const emitters::WindowState w = emitters::window_state(p.key);
+    if (!w.known || !material.slot || material.slot >= kMaterials) return;
+    if (const auto owner = S.emission_owner.find(material.slot); owner != S.emission_owner.end() && owner->second == gh) return;   // (the glow family's record stands)
+    const uint64_t frame = texture_frame_no();
+    auto it = S.window_slots.find(gh);
+    if (it == S.window_slots.end()) {
+        if (!w.on || w.withheld) return;   // (nothing to flag yet: the geometry keeps its slot, shared or not)
+        const auto known = S.slot_mean.find(material.slot);
+        if (S.materials_next >= kMaterials || known == S.slot_mean.end()) return;   // (no room, or its mean is not asked yet: next frame)
+        MeanJob t = known->second;
+        const uint32_t own = S.materials_next++;
+        t.slot = own;
+        S.mean_jobs.push_back(t);
+        S.slot_mean[own] = t;
+        material.slot = own;
+        State::WindowSlot ws;
+        ws.slot = own, ws.program = p.key;
+        it = S.window_slots.emplace(gh, ws).first;
+    }
+    State::WindowSlot& ws = it->second;
+    const bool on = w.on && !w.withheld;
+    bool same = ws.on == on && frame - ws.frame < 600;
+    for (int i = 0; i < 3; i++) same = same && std::fabs(ws.bound[i] - (on ? w.bound[i] : 0.0f)) <= 0.1f * std::max(ws.bound[i], 1e-3f);
+    if (same) return;
+    ws.on = on, ws.frame = frame;
+    for (int i = 0; i < 3; i++) ws.bound[i] = on ? w.bound[i] : 0.0f;
+    S.emission_direct.push_back({ws.slot, {ws.bound[0], ws.bound[1], ws.bound[2], on ? 3.0f : 0.0f}});
+}
+
+/// (ours, not #727's) The status line of the windows' emission records: the slots flagged alpha 3 now, by program
+void window_report(const State& S) {
+    if (S.window_slots.empty()) return;
+    std::vector<std::pair<uint64_t, uint32_t>> by_program;
+    uint32_t on = 0;
+    for (const auto& kv : S.window_slots) {
+        if (!kv.second.on) continue;
+        on++;
+        const auto at = std::find_if(by_program.begin(), by_program.end(), [&](const std::pair<uint64_t, uint32_t>& x) { return x.first == kv.second.program; });
+        if (at == by_program.end()) by_program.push_back({kv.second.program, 1});
+        else at->second++;
+    }
+    std::string list;
+    for (const auto& x : by_program) {
+        char b[40];
+        std::snprintf(b, sizeof b, " %016llx x%u", static_cast<unsigned long long>(x.first), x.second);
+        list += b;
+    }
+    logf("vk: rt scene: the windows' emission records: %u slots flagged alpha 3 now (glow on), %zu windows' geometries have a slot of their own; by program:%s", on, S.window_slots.size(),
+         list.empty() ? " none" : list.c_str());
+}
+
 /// A lit draw of the scene (the forward lighting's: it tests the depth and leaves it): its geometry's material, once. The
 /// albedo is taken to be the fragment stage's first 2D texture sampled through an sRGB view (the normal maps, masks and
 /// lookup tables are linear); its mean is asked of the GPU (shaders/rt_scene_mean.comp) into the materials' buffer, a slot a
@@ -1532,6 +1597,7 @@ void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, 
     // (a tinted draw: its slot by its geometry and object block, the geometry's own record left as it is)
     if (float t[3]; fs && s.ubo[0][1].addr && material_tint(s, *fs, p.key, t)) return tinted_material(S, s, *fs, p, gh, t);
     if (m.slot && fs) emission_note(S, s, *fs, m, gh, g);
+    if (m.slot && fs) window_emission(S, p, m, gh);   // (ours, not #727's: a window program's slot, alpha 3 while its glow is on)
     if (m.slot) return void(S.st_mat[1]++);
     if (!fs || fs->info.texture_descriptors.empty()) return void(S.st_mat[2]++);   // (no textures: a depth-only draw of it)
     int mine = m.prog[0] == p.key ? 0 : m.prog[1] == p.key ? 1 : -1;
@@ -4361,6 +4427,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         S.emission_jobs.erase(S.emission_jobs.begin(), S.emission_jobs.begin() + n);
         descriptors_disturbed();
     }
+    if (!S.emission_direct.empty() && S.materials) {   // (ours, not #727's: the window slots' records, written whole: rgb the bound, alpha 3 or 0)
+        full_barrier(cmd, "barrier (rt scene: before the windows' emission records)");
+        for (const auto& r : S.emission_direct) vkCmdUpdateBuffer(cmd, S.materials, (uint64_t)(kMaterials + r.first) * 16, 16, r.second.data());
+        S.emission_direct.clear();
+        full_barrier(cmd, "barrier (rt scene: the windows' emission records)");
+    }
     if (!S.ground_jobs.empty() && S.materials && make_mean(S) && make_ground(S)) {
         const size_t n = std::min<size_t>(S.ground_jobs.size(), 64);
         std::vector<VkImageView> views(2 * n, VK_NULL_HANDLE);
@@ -5198,7 +5270,7 @@ void scene_present() {
         std::memset(S.st_cascade_left, 0, sizeof S.st_cascade_left);
         std::memset(S.st_reasons, 0, sizeof S.st_reasons);
     }
-    if (S.presents % 600 == 0) inst::report(), glass::report();   // (ours, not #727's)
+    if (S.presents % 600 == 0) inst::report(), glass::report(), window_report(S);   // (ours, not #727's)
     if (S.presents % 600 == 0) inst_bound_report(S, texture_frame_no());   // (ours, not #727's: also with the store off, for the bottom levels and the video memory)
     if (cost::on() && S.presents % 600 == 0) cost::report(S.cost);   // (ours, not #727's)
     big::present(S.presents);   // (ours, not #727's: the leave list's control file every 30 presents, the biggest instances told every 600)

@@ -103,6 +103,25 @@ inline void icosphere(const float centre[3], float r, std::vector<float>& out) {
     }
 }
 
+/// The 80 triangles of an ellipsoid at `centre` with the horizontal semi-axis `a` (x and z) and the vertical `h` (y): a flame's proxy (a flame burns upward)
+inline void ellipsoid(const float centre[3], float a, float h, std::vector<float>& out) {
+    const float origin[3] = {0, 0, 0};
+    const size_t first = out.size();
+    icosphere(origin, 1.0f, out);
+    for (size_t i = first; i + 3 <= out.size(); i += 3) out[i] = centre[0] + a * out[i], out[i + 1] = centre[1] + h * out[i + 1], out[i + 2] = centre[2] + a * out[i + 2];
+}
+/// The area of triangles of nine floats each
+inline float triangles_area(const std::vector<float>& t) {
+    double area = 0;
+    for (size_t i = 0; i + 9 <= t.size(); i += 9) {
+        const float* p = &t[i];
+        const float u[3] = {p[3] - p[0], p[4] - p[1], p[5] - p[2]}, v[3] = {p[6] - p[0], p[7] - p[1], p[8] - p[2]};
+        const float c[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+        area += 0.5 * std::sqrt(static_cast<double>(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]));
+    }
+    return static_cast<float>(area);
+}
+
 /// What a light is for the cell lists: where it is, its area, power (the luminance of what it emits, the stand-in colour where the slot's record is not known here) and whether it has triangles
 struct Info {
     float centre[3]{}, normal[3]{}, area = 0, power = 0;

@@ -263,6 +263,8 @@ struct Entry {
     bool leaving = false;           // (it is no longer made: it fades out and is let go)
     float entered_range = 0;        // (the range it has in the grid; 0: not entered yet)
     float entered_place[3]{};
+    float ball_place[3]{}, ball_size = 0, gain = 1.0f;   // (gain: a flame proxy's radiance over its colour)
+                // (where and how big the ball or a flame's proxy was made: a flame that moves has it made again)
     std::shared_ptr<const std::vector<float>> ball;   // (a bulb's ball for the emissive list: its 80 triangles at its place and drawn radius, made once)
     float emitted[3]{};                               // (the colour its emissive record has: the record is patched when the light's colour moves by a twentieth: the hour moves a bulb's)
 };
@@ -397,6 +399,7 @@ private:
             const rt_emitters::Emitter& e = en.e;
             rt_emissive::Source& s = sources[i];
             s.kind = e.kind;
+            en.gain = 1.0f;
             for (int c = 0; c < 3; c++) s.emission[c] = e.colour[c];
             if (e.withheld) continue;   // (no triangles: nothing to aim at)
             if (e.kind == rt_emitters::kBulb && e.glass_tris) {
@@ -409,17 +412,30 @@ private:
                     s.flags |= rt_emissive::kGuess | rt_emissive::kBulb;
                     const float ball = 4.0f * 3.14159265f * e.drawn_radius * e.drawn_radius;
                     const float share = e.glass_area > 0.0f ? std::min(ball / e.glass_area, 1.0f) : 1.0f;
+                    en.gain = share;
                     for (int c = 0; c < 3; c++) s.emission[c] = e.colour[c] * share;
                 }
                 continue;
             }
             if (e.kind == rt_emitters::kBulb) {
-                if (!en.ball && e.drawn_radius > 0.0f) {
+                const float dx = e.place[0] - en.ball_place[0], dy = e.place[1] - en.ball_place[1], dz = e.place[2] - en.ball_place[2];
+                const bool stale = e.flame && (dx * dx + dy * dy + dz * dz > kMoved * kMoved || en.ball_size != e.drawn_radius);   // (a flame that moves: its proxy follows)
+                if ((!en.ball || stale) && e.drawn_radius > 0.0f) {
                     auto ball = std::make_shared<std::vector<float>>();
-                    rt_emissive::icosphere(e.place, e.drawn_radius, *ball);
-                    en.ball = std::move(ball);
+                    if (e.flame) rt_emissive::ellipsoid(e.place, e.width, e.height, *ball);
+                    else rt_emissive::icosphere(e.place, e.drawn_radius, *ball);
+                    en.ball = std::move(ball), en.ball_size = e.drawn_radius;
+                    std::memcpy(en.ball_place, e.place, sizeof en.ball_place);
                 }
                 s.tris = en.ball.get(), s.flags = rt_emissive::kBulb | rt_emissive::kClosed;
+                if (e.flame && en.ball) {
+                    // (a flame: the radiance that keeps the sprite's intensity from any side, 8 R^2 over the proxy's area; a guess in the texture's coverage)
+                    const float area = rt_emissive::triangles_area(*en.ball);
+                    const float gain = area > 0.0f ? 8.0f * e.drawn_radius * e.drawn_radius / area : 1.0f;
+                    en.gain = gain;
+                    for (int c = 0; c < 3; c++) s.emission[c] = e.colour[c] * gain;
+                    s.flags |= rt_emissive::kGuess;
+                }
                 continue;
             }
             s.tris = e.tris.get();
@@ -459,7 +475,7 @@ private:
         const size_t rec = rt_emissive::kHeadWords + rt_emissive::kSlotWords;
         for (size_t i = 0; i < entries_.size() && rec + (i + 1) * rt_emissive::kLightWords <= emissive_.words.size(); i++) {
             for (int c = 0; c < 3; c++) {
-                rt_emissive::put_float(emissive_.words, rec + i * rt_emissive::kLightWords + 4 + static_cast<size_t>(c), entries_[i].e.colour[c]);
+                rt_emissive::put_float(emissive_.words, rec + i * rt_emissive::kLightWords + 4 + static_cast<size_t>(c), entries_[i].e.colour[c] * entries_[i].gain);
                 entries_[i].emitted[c] = entries_[i].e.colour[c];
             }
         }

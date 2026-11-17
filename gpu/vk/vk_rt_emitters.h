@@ -15,6 +15,8 @@ namespace mkwvk::rt::emitters {
 
 /// The switches, read once
 const rt_emitters::Tuning& tuning();
+/// The path-traced mode is on: the game's lamps are not used in it, so a flame next to one is kept (the control file's `flamelamp=1` does the same). To be called by whoever turns the mode on or off
+void set_path_mode(bool on);
 inline bool wanted() { return tuning().on; }
 /// A draw into the scene's colour (vk_rt_scene.cpp scene_note_draw, before it is recorded): a light when it is a bulb. Called with the switch on only
 void draw(const NvnState& s, const Program& p, const DrawArgs& d);

@@ -3,6 +3,10 @@
 Adapted from Nicholas Gower's #1025 in-memory, stdio and live-doc-catalogue checks.
 No SDK replacement, game build, GPU or game data is used.
     python -I -B tests/test_mcp_server.py
+
+Without the optional SDK (scripts/mcp_requirements.txt) there is nothing to run: the file prints a SKIP line and exits 0.
+It declares no RUN_ALL_MODULES because tests/run_all.py --strict fails a check whose module is missing, and a run
+without the SDK is meant to pass; tests/test_mcp_optional.py keeps that so.
 """
 import asyncio
 import base64
@@ -19,14 +23,17 @@ import threading
 import time
 import unittest
 
-RUN_ALL_MODULES = ["fastmcp"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 try:
     from fastmcp import Client
 except ImportError:
-    raise unittest.SkipTest("install scripts/mcp_requirements.txt for MCP protocol tests")
+    why = "fastmcp is not installed; python -m pip install -r scripts/mcp_requirements.txt runs the MCP protocol tests"
+    if __name__ != "__main__":
+        raise unittest.SkipTest(why)
+    print("SKIP: " + why)
+    raise SystemExit(0)
 import longshot_mcp as server
 from test_longshot_ctl import FAKE
 

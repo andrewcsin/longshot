@@ -1,11 +1,15 @@
 """The optional server fails once, helpfully, without site packages; its core stays stdlib-only."""
 import ast
+import importlib.util
 from pathlib import Path
 import subprocess
 import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("run_all", ROOT / "tests" / "run_all.py")
+run_all = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run_all)
 
 
 class OptionalMcp(unittest.TestCase):
@@ -15,6 +19,19 @@ class OptionalMcp(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "")
         self.assertEqual(result.stderr.splitlines(), ["Install: python -m pip install -r scripts/mcp_requirements.txt"])
+
+    def test_protocol_tests_skip_cleanly_when_the_sdk_is_absent(self):
+        # sys.modules[name] = None makes the import fail whether or not the SDK is installed on the PC running this.
+        code = "import runpy, sys\nsys.modules['fastmcp'] = None\nrunpy.run_path(sys.argv[1], run_name='__main__')\n"
+        path = ROOT / "tests" / "test_mcp_server.py"
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(path)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(result.stdout.startswith("SKIP: "), result.stdout)
+        self.assertIn("scripts/mcp_requirements.txt", result.stdout)
+        # run_all.py --strict fails a check whose declared module is missing (CircleCI runs it that way, without the
+        # SDK), so the skip is the test's own, as test_bake_ds.py's.
+        self.assertEqual(run_all.read_declarations(str(path), "tests/test_mcp_server.py", {})["modules"], [])
 
     def test_session_and_general_checks_do_not_import_sdk(self):
         for path in ("scripts/longshot_ctl.py", "tests/test_longshot_ctl.py", "tests/test_docs.py"):

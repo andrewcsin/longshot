@@ -896,7 +896,7 @@
       },
       "reviewed_source": {
         "repository": "https://git.magicbean.dev/MagicBeanDev/Longshot",
-        "revision": "sha256:651d22c24b0da86543fc225b86601daaaec8afbb75334fe542af2cc20d84bade",
+        "revision": "sha256:30b7cb8a441d42d1a9a4a2b185b819a13672d263e9f28f1d309e555175b8a936",
         "files": {
           "gpu/render/nvn_api.h": "f40e44b4b63aa20892399547167d367a652c1ed0793ca4a0f9299a8988289b82",
           "gpu/render/rx_nvn.h": "1e0ddee230142034e7859d859a12e9201b92b280d66cb992f5f2883cbdc96b4d",
@@ -916,7 +916,7 @@
           "gpu/vk/threaded_rendering.h": "82c8f5a5b7cc463f980f6517814150698eb1394114d029116d44ee7b63108f8c",
           "gpu/vk/upscaler_rows.h": "c77883df60bc52e74306c741a46f9344ddbe3cfe535cad291425474f6829c99a",
           "gpu/vk/vk_antilag.h": "e43538dde4493328eef266c1580a983e2187645c613d00a108fa92ed1376b5be",
-          "gpu/vk/vk_api.h": "8881d9230b2c6a94bf4355ff633e9d5626d518394e8dd2f9de699d62a787ad26",
+          "gpu/vk/vk_api.h": "2e37ee6c507989d83e642eaa9c3cbad2acdb8883f5f3e7b6b267fbef52c795a8",
           "gpu/vk/vk_bug_report.h": "3a9d8bf79b99e8592cb008df93f247fae9b376dd8149a818a75fd9976b35183e",
           "gpu/vk/vk_dlss.h": "459c6f928b6d815d92bded239ba4b3bf7cf6edea35922de6e376b08f3fe64e65",
           "gpu/vk/vk_draw.h": "7d0a8891c7092daec2c8b492a0c26ceceb45c84de89d4c23bd2a726562ddc755",
@@ -926,7 +926,7 @@
           "gpu/vk/vk_fsr3fi.h": "e137c057ee0f18dce5195ca7f7efd8cdd13c424e848a8bcff78b69fdb80ce851",
           "gpu/vk/vk_fsr4.h": "f577f70073044c9c9bc5a85c9ced40d569a312ca25d7e4ad349d776ccb96507e",
           "gpu/vk/vk_imgui.h": "45aada65115337b5b949f6d956b29190dd21e476ce8b73e90d65b49088e25177",
-          "gpu/vk/vk_internal.h": "71669e65f0531ca3c0aad29a0fd77a2fe1b111ff6a6f467aceb85ec1d2f9842b",
+          "gpu/vk/vk_internal.h": "6cf0ec07f68e1986f8523ca52ecd7eb9454017e4e99bab0be751542eec4c4c84",
           "gpu/vk/vk_loader.h": "39ab0d15d59867f2234f797e795f7268d0f21460e0bc58ea753ee8ca2970170d",
           "gpu/vk/vk_menu.cpp": "d819ef54c46c6af48beb80c1ad2c3dce09dd7d2364512162eedd8458afbd4eb5",
           "gpu/vk/vk_menu.h": "9481c0e2417faa4b8e061521739f85500e47ed843b3ed105efe0aa5606552b59",
@@ -934,9 +934,10 @@
           "gpu/vk/vk_menu_i18n.cpp": "22f4bfe8d70be35cc368ee38a59e8be9437787303d310d1c765c5df83c07f1d9",
           "gpu/vk/vk_menu_i18n.h": "4123574ca3bb9dd6afe35967f25095e3737c1e143b67e5ed63e5fde3c3179caa",
           "gpu/vk/vk_menu_keys.h": "152e46c0d7ecfb97af4433fc7e9e98bc100ff32f1b747970e0c66241c5be2d0a",
+          "gpu/vk/vk_new.h": "6c784f809c05dd15ebb90ca0e77a66e18e30449754559063b3c86df5d4045ff7",
           "gpu/vk/vk_paths.h": "6bf574e3b2dd0a92c6f35791d76b41a6449780ee55a6aeba7a851c1fa254cfa7",
           "gpu/vk/vk_progress.h": "36d4b8babcef62e4d870515cc157fbf8216fd60562b67f0bfa44df09c50def7c",
-          "gpu/vk/vk_recorder.h": "3ebd9b1a793c637662f4cc16a3fa04e394e6566118ed82f51e5ed912210dc34f",
+          "gpu/vk/vk_recorder.h": "0948bd3a9e5a49fe624cb752abdc06840f3d284383510d21f3e86684cae19d76",
           "gpu/vk/vk_reflex.h": "a617d12dc9bd0600afd7e3d941b4eb1996472393cf0ab31fbdde9768af2710ed",
           "gpu/vk/vk_state.h": "667332378ab8c3a7690d50f75d8be890485f8dec6b48bc8bae86be3e8b189d78",
           "gpu/vk/vk_temporal.h": "c7ff824a7fe8e888e33a298336be2e4462275be119365d98172881ae1c6dc22b",
@@ -988,7 +989,7 @@
         "contains_save_data": false,
         "contains_private_paths": false,
         "font_source": "Bundled Libertinus Sans Regular/Bold and Serif Semibold; third_party/fonts/libertinus/OFL.txt.",
-        "notes": "Recaptured for fullscreen monitor PR #1277 from clean 54d25c79 with the maintained game-free menu fixture, bundled ImGui/Libertinus and SDL software rendering. The final first-view Graphics capture, Quality preset help, labels and navigation were visually compared with the previous a06f7e2e illustration; the current source revision and scrollbar are recorded rather than relabeling the older capture. Fullscreen monitor is below this view in Screen, demonstrated by a separate same-position before/after PR pair. Compiler-discovered dependency provenance includes monitor_choice.h; no game, live monitor probe, save, private path or game-derived asset is used. Fixture-only graphics-screen mode does not alter this standard graphics view. Retained after rebase onto 8e9cfc3a, reviewed at 0aa01320: dependency discovery adds or removes no inputs. Changes are the appended main-thread timing/ABI declarations, optional DLSS CNN model choices below the captured view, and an Intel compiler hint outside the view. The maintained default Graphics/Screen rows, illustrated values and help are unchanged. No new rendering is claimed; captured_source, game_version, PNG and original fixture hashes retain their actual identities."
+        "notes": "Recaptured for fullscreen monitor PR #1277 from clean 54d25c79 with the maintained game-free menu fixture, bundled ImGui/Libertinus and SDL software rendering. The final first-view Graphics capture, Quality preset help, labels and navigation were visually compared with the previous a06f7e2e illustration; the current source revision and scrollbar are recorded rather than relabeling the older capture. Fullscreen monitor is below this view in Screen, demonstrated by a separate same-position before/after PR pair. Compiler-discovered dependency provenance includes monitor_choice.h; no game, live monitor probe, save, private path or game-derived asset is used. Fixture-only graphics-screen mode does not alter this standard graphics view. Retained after rebase onto 8e9cfc3a, reviewed at 0aa01320: dependency discovery adds or removes no inputs. Changes are the appended main-thread timing/ABI declarations, optional DLSS CNN model choices below the captured view, and an Intel compiler hint outside the view. The maintained default Graphics/Screen rows, illustrated values and help are unchanged. No new rendering is claimed; captured_source, game_version, PNG and original fixture hashes retain their actual identities. Retained after rebase onto f88e6e3a: preprocessing adds only vk_new.h, with no removed dependency. The ABI 29 header preserves upstream out_of_memory before monitor callbacks; vk_internal.h adds allocation-handler declarations; vk_recorder.h and vk_new.h guard nothrow allocations. These inputs do not change the illustrated menu controls or help. No new rendering is claimed; original capture, fixture and PNG identities remain unchanged."
       }
     },
     {

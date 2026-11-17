@@ -58,3 +58,12 @@ The illustrated first Graphics view and Screen controls/defaults/help are unchan
 advance to the inspected content; no capture, website preview, game build or runtime test is relabeled as new.
 The SDL2 retarget correction changes host behavior, not the illustrated menu. The earlier native measurements
 remain evidence for their original instrumented e335bd5c base, not fresh FPS measurements of the newer renderer.
+
+## Retention after rebase onto f88e6e3a
+
+Preprocessing adds only `gpu/vk/vk_new.h` and removes no input. The changed existing inputs are
+`vk_api.h` (upstream out-of-memory callback and appended ABI-29 monitor callbacks), `vk_internal.h`
+(allocation-handler declarations) and `vk_recorder.h` (nothrow-allocation guards using the new header).
+These allocation and interface changes do not alter the illustrated menu rows, values or help.
+The reviewed-source dependency hashes advance; the original capture revision, fixture and PNG identities
+remain unchanged. No new image capture, game build, runtime check or performance measurement is claimed.

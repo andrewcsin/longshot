@@ -27,8 +27,8 @@ SDL display indexes and SDL session IDs are not persisted.
 
 `MkwVkMonitor` contains an opaque preference ID, a UTF-8 label, desktop pixel dimensions, and flags for
 the actual current and primary displays. Three callbacks are appended to `MkwVkHost`: `monitor_count`,
-`monitor_info` and `monitor_select`, after the existing version-27 `main_thread_times` callback. The interface
-version changes from 27 to 28. Other branches that
+`monitor_info` and `monitor_select`, after the existing version-28 `out_of_memory` callback. The interface
+version changes from 28 to 29. Other branches that
 extend the same ABI require explicit reconciliation before integration.
 
 ## Platform qualification
@@ -142,8 +142,8 @@ may still require preparation for unrelated source changes under the normal cach
 
 ### Current rebase and review
 
-The branch is rebased onto main `8e9cfc3a`. ABI 28 preserves the upstream `perf_info` and
-`main_thread_times` order, then appends the monitor callbacks; initializer and compiled offset checks agree.
+The branch is rebased onto main `f88e6e3a`. ABI 29 preserves the upstream `perf_info`,
+`main_thread_times` and `out_of_memory` order, then appends the monitor callbacks; initializer and compiled offset checks enforce that order.
 Independent review found and corrected SDL2's unchanged-fullscreen-flags no-op during monitor retargeting:
 the host now leaves fullscreen before positioning and re-entering, retaining the original windowed placement
 through retargets and failed re-entry. The fixture models SDL2's no-op semantics and tests failed leave,

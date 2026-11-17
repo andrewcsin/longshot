@@ -231,6 +231,8 @@ void compare_alpha(State& S, const Program& p, const Stage& fs, const Use& u) {
 
 bool wanted() { return hrec::wanted(); }
 
+bool stage_from_cache(const Program& p, const Stage& stage, std::vector<uint32_t>& out) { return read_from_cache(p, stage, out); }
+
 void begin(uint64_t frame) {
     State& S = st();
     std::lock_guard lk(S.mu);

@@ -122,6 +122,9 @@ struct Entry {
     uint32_t cut_tex = 0;       // (a cut-out's alpha texture's id; 0: none)
     float thr_raw = 0, thr_used = 0;
     int64_t age = -1;
+    float fade_share = -1.0f, fade_near = -1.0f, fade_far = -1.0f;
+    const char* fade_words = nullptr;
+    bool fade_hidden = false;
     float m[12]{};
     Box box;   // (in the world; not ok: not read)
 };
@@ -284,6 +287,12 @@ inline std::string describe(size_t rank, const Entry& e, const Rec* r) {
         std::snprintf(buf, sizeof buf, ", cut by texture #%u, alpha reference word %g (bits made with %g%s)", e.cut_tex, static_cast<double>(e.thr_raw), static_cast<double>(e.thr_used),
                       e.thr_used >= 2.0f ? ": none: left out" : "");
         s += buf;
+    }
+    if (e.fade_share >= 0.0f) {   // (the game's program discards beyond the texture's alpha: the share at the nearest and the farthest point to the camera, and the words it reads)
+        std::snprintf(buf, sizeof buf, ", fade share %.2f (nearest %.2f, farthest %.2f)%s, from: ", static_cast<double>(e.fade_share), static_cast<double>(e.fade_near), static_cast<double>(e.fade_far),
+                      e.fade_hidden ? ": left out of every ray" : "");
+        s += buf;
+        s += e.fade_words ? e.fade_words : "?";
     }
     if (!r) return s + "; no draw seen";
     s += "; passes " + pass_names(r->passes) + ", " + std::to_string(r->draws) + " draws; ";

@@ -38,11 +38,17 @@ struct Placed {
     uint32_t cut_tex = 0;       // (a cut-out's alpha texture, its handle's id; 0: none known)
     float thr_raw = 0, thr_used = 0;   // (the draw's alpha reference c5[108] as read, and the one the bits are made with: rt_fade_policy.h)
     int64_t age = -1;           // (the frames since the camera drew a kept model; -1: drawn this frame, or not told)
+    float fade_share = -1.0f, fade_near = -1.0f, fade_far = -1.0f;   // (the share the game's program discards beyond the texture's alpha, rt_fade_rule.h: all, -1: not read)
+    const char* fade_words = nullptr;   // (what that program's discard reads, rt_fade_spirv.h's text; lives as long as the program's record)
+    bool fade_hidden = false;   // (taken by no ray for it)
 };
 
 /// What the scene does with it: keep it, or leave it out of the top level (RX_VK_RT_SCENE_LEAVE, the control file)
 enum class Verdict { kKeep, kLeft };
 Verdict place(const Placed& p);
+
+/// The box of a geometry's instance in the world (its own read once, as the placed instance's box is): false if the geometry does not read
+bool world_box(uint64_t key, const Geom& g, const float m[12], float lo[3], float hi[3]);
 
 /// A top level is being built: the camera's place, and the frame's list starts again
 void frame(const float eye[3], bool eye_ok);

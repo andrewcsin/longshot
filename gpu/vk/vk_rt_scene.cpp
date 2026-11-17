@@ -95,6 +95,7 @@
 #include "vk_rt_emitters.h"   // (the emitter lights: the hooks of scene_note_draw and scene_tlas)
 #include "vk_rt_alphax.h"   // (ours, not #727's: the blockers only the static shadow map draws)
 #include "vk_rt_fade.h"   // (ours, not #727's: the cut-outs' alpha reference, rt_fade_policy.h)
+#include "vk_rt_fadeout.h"   // (ours, not #727's: what the game's program discards beyond the alpha, rt_fade_rule.h)
 #include "vk_rt_hit.h"
 #include "vk_rt_census.h"
 #include "vk_rt_hitrec.h"
@@ -335,6 +336,7 @@ struct Note {
     uint64_t noted_frame = 0;
     uint32_t inst = 0;       // (ours, not #727's: the instance store's slot + 1 while a static shadow map caster is kept there, vk_rt_inst.h)
     uint64_t object = 0;     // (its object block's address: a tinted record's key with the geometry, material_note)
+    fadeout::Facts fade;     // (ours, not #727's: what the game's program discards of it beyond the texture's alpha, vk_rt_fadeout.h; share -1: not read)
 };
 
 /// A static model the camera's pass drew, kept for the frames it does not: a caster out of view (scene_tlas)
@@ -3476,6 +3478,8 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         if (xfb_cloth_note(S, s, p, d, frame, cascade, n.m, mat != S.geo_material.end() ? mat->second.slot : 0)) return leave(R_TAKEN);
     }
     if (cutout && (!n.skinned || skinned_bits())) cut_note(s, p, n.c);
+    if (cutout && !n.skinned && !cascade && !static_map && !late)   // (ours, not #727's: the discard's terms beyond the alpha, read from the program's SPIR-V: only with fadeout=1 or a scene probe)
+        n.fade = fadeout::note(s, p, GeoHash{}(n.g), {n.g.vbuf, n.g.vsize, n.g.ibuf, n.g.stride, n.g.pos, n.g.count, n.g.base_vertex, n.g.itype, n.g.half}, n.m);
     if (hrec::wanted()) n.tex_uv = hrec::uv_of(s);
     if (late) {
         // (a skinned one's palette as it is now: the game may write that memory again before the next frame's top level)
@@ -3520,7 +3524,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     if (S.frame != frame || S.notes.empty()) return VK_NULL_HANDLE;   // (nothing noted yet: a later call of the frame may have it)
     S.tlas_frame = frame, S.tlas_ok = false;
     big::frame(S.cam.eye, S.cam.valid);   // (ours, not #727's: the frame's list of the biggest instances starts again)
-    fade::tick();   // (ours, not #727's: the line of the cut-outs' alpha references, every 600 frames)
+    fade::tick();
+    fadeout::tick();   // (ours, not #727's: the line of the cut-outs' alpha references, every 600 frames)
     // (ours, not #727's: the instance store, RX_VK_RT_PERSIST. What lists instances by their number in the array keeps it off)
     inst::frame_begin(frame, big::active() ? "RX_VK_RT_SCENE_BIG, _LEAVE or _WHO is on, or the control file has a leave rule or sun probes (they list instances by number)"   // (ours, not #727's)
                              : debug_mode() ? "RX_VK_RT_DEBUG is on (its picture names instances by number)"
@@ -3666,6 +3671,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         static const int terrain_mask = env_int("RX_VK_RT_TERRAIN_MASK", 0);
         if (terrain_mask && n.terrain) in.mask = (uint8_t)terrain_mask;
         if (n.mask == kCutout && n.c.format && n.c.format != kHoles && n.c.threshold >= rt_fade::kHidden) in.mask = 0;   // (ours, not #727's: a cut-out the game draws nothing of, its reference past every alpha: taken by no ray, the way glass is below)
+        if (n.mask == kCutout && n.fade.hidden) in.mask = 0;   // (ours, not #727's: a cut-out the game's program discards the most of, fadeout=1: taken by no ray, rt_fade_rule.h)
         if (glass::passes(n.program)) in.mask = 0;   // (ours, not #727's: the glass of a window under glasspass=all is taken by no ray: the sun and the sky come in)
         if (big::active()) {   // (ours, not #727's: the biggest instances told, the leave list: vk_rt_scene_big.h)
             big::Placed bp;
@@ -3675,6 +3681,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             bp.terrain = n.terrain, bp.skinned = n.skinned, bp.cascade = n.cascade, bp.late = n.late, bp.shown = shown, bp.kept = kept_gen != 0;
             if (n.c.format && n.c.format != kHoles) bp.cut_tex = n.c.tex & 0xFFFFF, bp.thr_raw = n.c.thr_raw, bp.thr_used = n.c.threshold;   // (ours, not #727's: the cut's facts for the probes' line)
             bp.age = cost_age;
+            bp.fade_share = n.fade.share, bp.fade_near = n.fade.at_nearest, bp.fade_far = n.fade.at_farthest, bp.fade_words = n.fade.words, bp.fade_hidden = n.fade.hidden;
             const big::Verdict verdict = big::place(bp);
             if (verdict == big::Verdict::kLeft) return;
         }
@@ -5094,6 +5101,7 @@ bool scene_xfb_wanted(const Program& p) {
 }
 
 void scene_program_translated(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
+    fadeout::program_translated(p, spirv);   // (ours, not #727's: a cut-out program's fade terms, read once: vk_rt_fadeout.h)
     if (emit::on()) emit::program(p, spirv);   // (RX_VK_RT_EMIT_CENSUS: a program made in this run, read as it is made)
     if ((cloth::on() || cloth::fix_on()) && !p.mesh && !p.fallback && !p.compute && spirv.size() == p.stages.size())   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE reads each vertex stage's SPIR-V)
         for (size_t k = 0; k < p.stages.size(); k++)

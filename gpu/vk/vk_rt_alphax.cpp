@@ -101,6 +101,7 @@ bool decide(State& S) {
     S.tune.lod_near = std::clamp(env_float("RX_VK_RT_ALPHA_LOD_NEAR", 24.0f), 0.1f, 100000.0f);
     S.tune.lod_max = std::clamp(env_float("RX_VK_RT_ALPHA_LOD_MAX", 6.0f), 0.0f, 16.0f);
     S.tune.fade = env_int("RX_VK_RT_ALPHA_FADE", 1, 0, 1) != 0;
+    S.tune.fadeout = env_int("RX_VK_RT_ALPHA_FADEOUT", 0, 0, 1) != 0;   // (the per-program fade reader: vk_rt_fadeout.h; the control file's fadeout= is the live word)
     S.tune.blocker_near = std::clamp(env_float("RX_VK_RT_BLOCKER_NEAR", 50.0f), 0.0f, 100000.0f);
     if (!hit::wanted() || (!asked && !S.ctl && S.tune.blocker_near <= 0.0f)) return false;
     if (!bindless::ready()) return logf("vk: rt alpha exact: no bindless table (%s): the bits alone", bindless::missing()), false;
@@ -159,7 +160,7 @@ void read_ctl(State& S) {
     S.ctl_told = true;
     S.ctl_last.assign(text, n);
     for (char* w = strtok(text, " \r\n\t"); w; w = strtok(nullptr, " \r\n\t"))
-        if (!rt_alphax::apply_word(S.tune, w)) logf("vk: rt alpha exact: the control file's word '%s' is not one of exact=0|1, on, off, lod=, lodnear=, lodmax=, blockernear=, fade=0|1, holes=0|1", w);
+        if (!rt_alphax::apply_word(S.tune, w)) logf("vk: rt alpha exact: the control file's word '%s' is not one of exact=0|1, on, off, lod=, lodnear=, lodmax=, blockernear=, fade=0|1, fadeout=0|1, holes=0|1", w);
     logf("vk: rt alpha exact: terrain holes %s", S.tune.holes ? "on" : "off");
     logf("vk: rt alpha exact: switches now: %s, level of detail %.1f + log2(1 + distance / %.1f m), at most %.1f", S.tune.on ? "on" : "off", S.tune.lod_bias, S.tune.lod_near, S.tune.lod_max);
 }
@@ -367,6 +368,13 @@ bool fade_rule() {
     std::lock_guard lk(S.mu);
     decide(S);
     return S.tune.fade;
+}
+
+bool fadeout_rule() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    decide(S);
+    return S.tune.fadeout;
 }
 
 float blocker_near() {

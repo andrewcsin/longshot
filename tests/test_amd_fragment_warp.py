@@ -98,7 +98,10 @@ def main():
     shfl_idx = warp[warp.index("Id EmitShuffleIndex("):warp.index("Id EmitShuffleUp(")]
     if "clamp_val.IsImmediate()" not in shfl_idx or "BroadcastLane(ctx, value, target_lane)" not in shfl_idx:
         raise SystemExit("EmitShuffleIndex lacks fast-path for immediate clamp and lane")
-    if shfl_idx.index("SetInBoundsFlag(inst, in_range);") > shfl_idx.index("if (!StageSupportsSubgroups(ctx))"):
+    if "if (StageSupportsSubgroups(ctx) && lane.IsImmediate()" not in shfl_idx:
+        raise SystemExit("EmitShuffleIndex fast-path must be gated by StageSupportsSubgroups(ctx)")
+    general = shfl_idx[shfl_idx.index("ComputeMinThreadId"):]
+    if general.index("SetInBoundsFlag(inst, in_range);") > general.index("if (!StageSupportsSubgroups(ctx))"):
         raise SystemExit("EmitShuffleIndex must compute in_bounds before returning on !StageSupportsSubgroups(ctx)")
     # (not the quad swap: a program with quad shuffles alone has no lane id input nor ballot capability for it)
     quad = warp[warp.index("Id EmitQuadSwap("):]

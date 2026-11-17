@@ -415,7 +415,7 @@ void FoldISub32(IR::Inst& inst) {
     if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a - b; })) {
         return;
     }
-    if (inst.Arg(1).IsImmediate() && inst.Arg(1).U32() == 0) {
+    if (!inst.HasAssociatedPseudoOperation() && inst.Arg(1).IsImmediate() && inst.Arg(1).U32() == 0) {
         inst.ReplaceUsesWith(inst.Arg(0));
         return;
     }
@@ -1057,6 +1057,9 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
         if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return b >= 32 ? 0U : (a << b); })) {
             return;
         }
+        if (inst.HasAssociatedPseudoOperation()) {
+            return;
+        }
         const IR::Value base{inst.Arg(0)};
         const IR::Value shift{inst.Arg(1)};
         if (shift.IsImmediate() && shift.U32() == 0) {
@@ -1073,6 +1076,9 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
         if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return b >= 32 ? 0U : (a >> b); })) {
             return;
         }
+        if (inst.HasAssociatedPseudoOperation()) {
+            return;
+        }
         const IR::Value base{inst.Arg(0)};
         const IR::Value shift{inst.Arg(1)};
         if (shift.IsImmediate() && shift.U32() == 0) {
@@ -1087,6 +1093,9 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
     }
     case IR::Opcode::ShiftRightArithmetic32: {
         if (FoldWhenAllImmediates(inst, [](s32 a, s32 b) { return static_cast<u32>(b >= 32 ? (a < 0 ? -1 : 0) : (a >> b)); })) {
+            return;
+        }
+        if (inst.HasAssociatedPseudoOperation()) {
             return;
         }
         const IR::Value base{inst.Arg(0)};
@@ -1168,6 +1177,9 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
         if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a & b; })) {
             return;
         }
+        if (inst.HasAssociatedPseudoOperation()) {
+            return;
+        }
         const IR::Value a{inst.Arg(0)};
         const IR::Value b{inst.Arg(1)};
         if ((a.IsImmediate() && a.U32() == 0) || (b.IsImmediate() && b.U32() == 0)) {
@@ -1188,6 +1200,9 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
         if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a | b; })) {
             return;
         }
+        if (inst.HasAssociatedPseudoOperation()) {
+            return;
+        }
         const IR::Value a{inst.Arg(0)};
         const IR::Value b{inst.Arg(1)};
         if ((a.IsImmediate() && a.U32() == 0xFFFFFFFFU) || (b.IsImmediate() && b.U32() == 0xFFFFFFFFU)) {
@@ -1206,6 +1221,9 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
     }
     case IR::Opcode::BitwiseXor32: {
         if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a ^ b; })) {
+            return;
+        }
+        if (inst.HasAssociatedPseudoOperation()) {
             return;
         }
         const IR::Value a{inst.Arg(0)};

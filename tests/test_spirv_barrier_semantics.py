@@ -26,6 +26,11 @@ def main():
     barriers = BARRIERS.read_text(encoding="utf-8")
     if "AtomicCounterMemory" in barriers:
         raise SystemExit("emit_spirv_barriers.cpp: AtomicCounterMemory is invalid in Vulkan SPIR-V")
+    mem_barrier = block(barriers, "void MemoryBarrier(")
+    if "has_workgroup" not in mem_barrier or "spv::MemorySemanticsMask::WorkgroupMemory" not in mem_barrier:
+        raise SystemExit("emit_spirv_barriers.cpp: MemoryBarrier must gate WorkgroupMemory by has_workgroup")
+    if "?" not in mem_barrier or mem_barrier.count("spv::MemorySemanticsMask::AcquireRelease") < 2:
+        raise SystemExit("emit_spirv_barriers.cpp: MemoryBarrier must conditionally include WorkgroupMemory")
     subgroup = block(barriers, "void EmitSubgroupBarrier(")
     if "spv::Scope::Workgroup : spv::Scope::Subgroup" not in subgroup:
         raise SystemExit("emit_spirv_barriers.cpp: EmitSubgroupBarrier must use Workgroup memory scope when WorkgroupMemory is set")

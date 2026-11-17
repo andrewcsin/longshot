@@ -631,10 +631,10 @@ int main() {
         };
         const float navi[3] = {-10.082f, 80.089f, -5.451f};
         const Case cases[] = {
-            {"the torch's flame body: alpha, unlit, screen-dependent, one live record at the torch", 0xa2debe06673a442cull, 5, 6, 1, true, 1, 1, {-12.875f, 80.5f, -10.452f}, 0, 1.1f, re::kTaken},
-            {"the torch's embers: alpha, unlit, four read, two live a few centimetres apart", 0xf3d0fe92d13a5590ull, 5, 6, 1, true, 4, 2, {-12.87f, 80.75f, -10.45f}, 0.05f, 0.15f, re::kTaken},
-            {"Navi's trail: alpha, unlit (taken here; the fairy's lamp leaves it out where the lights are made)", 0x0948a49a3c3068a8ull, 5, 6, 1, true, 1, 1, {-10.082f, 80.089f, -5.451f}, 0, 0, re::kTaken},
-            {"Navi's sparkle: additive, unlit", 0x402f575872a22079ull, 5, 2, 1, true, 1, 1, {-10.082f, 80.089f, -5.451f}, 0, 0.13f, re::kTaken},
+            {"the torch's heat haze (a2debe06): a refraction of the scene behind it, no emission: not a flame", 0xa2debe06673a442cull, 5, 6, 1, true, 1, 1, {-12.875f, 80.5f, -10.452f}, 0, 1.1f, re::kFlameHaze},
+            {"the torch's flip-book puffs (f3d0fe92): the same fragment stage as the stick's flame: four read, two live a few centimetres apart", 0xf3d0fe92d13a5590ull, 5, 6, 1, true, 4, 2, {-12.87f, 80.75f, -10.45f}, 0.05f, 0.15f, re::kTaken},
+            {"Navi's trail: alpha, unlit, not the flip-book family: no emission", 0x0948a49a3c3068a8ull, 5, 6, 1, true, 1, 1, {-10.082f, 80.089f, -5.451f}, 0, 0, re::kFlameHaze},
+            {"Navi's sparkle: additive, unlit, not the flip-book family", 0x402f575872a22079ull, 5, 2, 1, true, 1, 1, {-10.082f, 80.089f, -5.451f}, 0, 0.13f, re::kFlameHaze},
             {"Navi's body: additive, lit", 0x2b37a33d189014a8ull, 5, 2, 2, true, 1, 1, {-10.082f, 80.089f, -5.451f}, 0, 1.0f, re::kFlameLit},
             {"Navi's glow: additive, lit", 0x763d007f5cfd92e2ull, 5, 2, 2, true, 1, 1, {-10.082f, 80.089f, -5.451f}, 0, 1.0f, re::kFlameLit},
             {"the stick's embers: additive, lit, 300 instances", 0xf237d57dcbf8a629ull, 5, 2, 2, true, 8, 8, {-14.0f, 80.0f, -4.0f}, 2.5f, 0.04f, re::kFlameLit},
@@ -650,6 +650,7 @@ int main() {
         for (const Case& c : cases) {
             re::ParticleDraw d;
             d.blended = d.depth_test = true, d.depth_write = false, d.src = c.src, d.dst = c.dst, d.fragment = c.fragment, d.layout = c.layout, d.read = c.read, d.live = c.live;
+            d.flipbook = c.verdict == re::kTaken || c.verdict == re::kFlameLayout || c.verdict == re::kFlameSpread || c.verdict == re::kFlameLive;
             for (int k = 0; k < 3; k++) d.centre[k] = c.place[k];
             d.spread = c.spread, d.scale = c.scale, d.rgb[0] = 2.0f, d.rgb[1] = 1.2f, d.rgb[2] = 0.6f, d.alpha = 0.9f;
             re::Emitter e;
@@ -659,7 +660,7 @@ int main() {
             if (v == re::kTaken) CHECK("a taken particle flame is a flame, a particle, at the live centre, with the coverage", e.flame && e.particle && near(e.place[0], c.place[0]) && e.colour[0] > 0.0f && e.colour[0] <= 2.0f * 0.9f * re::kFlameCoverage + 1e-4f);
         }
         re::ParticleDraw off;
-        off.blended = off.depth_test = true, off.depth_write = false, off.src = 5, off.dst = 6, off.fragment = 1, off.layout = true, off.read = off.live = 1, off.rgb[0] = 2, off.rgb[1] = 1, off.rgb[2] = 0.5f;
+        off.flipbook = true, off.blended = off.depth_test = true, off.depth_write = false, off.src = 5, off.dst = 6, off.fragment = 1, off.layout = true, off.read = off.live = 1, off.rgb[0] = 2, off.rgb[1] = 1, off.rgb[2] = 0.5f;
         re::Emitter e;
         CHECK("flames=0 tells the candidate and does not take it", re::make_particle_flame(off, t, eye, 1, 0, e) == re::kFlameOff && e.particle);
         off.depth_write = true;
@@ -672,7 +673,7 @@ int main() {
         rl::Lamp fairy;
         fairy.type = rl::kTypeFairy, fairy.place[0] = -10.1f, fairy.place[1] = 80.1f, fairy.place[2] = -5.45f;
         re::ParticleDraw nd;
-        nd.blended = nd.depth_test = true, nd.depth_write = false, nd.src = 5, nd.dst = 6, nd.fragment = 1, nd.layout = true, nd.read = nd.live = 1, nd.rgb[0] = 2, nd.rgb[1] = 1, nd.rgb[2] = 0.5f;
+        nd.flipbook = true, nd.blended = nd.depth_test = true, nd.depth_write = false, nd.src = 5, nd.dst = 6, nd.fragment = 1, nd.layout = true, nd.read = nd.live = 1, nd.rgb[0] = 2, nd.rgb[1] = 1, nd.rgb[2] = 0.5f;
         for (int k = 0; k < 3; k++) nd.centre[k] = navi[k];
         re::Emitter nav, body, embers;
         re::make_particle_flame(nd, t, eye, 11, 1, nav);
@@ -692,13 +693,29 @@ int main() {
         list.eligible({}, out, &rank);
         CHECK("with no fairy's lamp Navi's system would be a light: the rule is the lamp's, and told", out.size() == 2);
     }
+    // the flip-book family: a refraction program is no flame, a quad of a few centimetres is a spark
+    {
+        re::Tuning t = re::tuning_from(true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        const float eye[3] = {0, 1, 3};
+        re::ParticleDraw d;
+        d.blended = d.depth_test = true, d.depth_write = false, d.src = 5, d.dst = 6, d.fragment = 1, d.layout = true, d.read = d.live = 1, d.rgb[0] = 2, d.rgb[1] = 1, d.rgb[2] = 0.5f, d.alpha = 1.0f;
+        re::Emitter e;
+        CHECK("a fragment stage that is not the family's: haze", re::make_particle_flame(d, t, eye, 1, 1, e) == re::kFlameHaze);
+        d.flipbook = true;
+        CHECK("the family's, with no size known: a flame", re::make_particle_flame(d, t, eye, 1, 1, e) == re::kTaken);
+        d.quad = 0.02f;
+        CHECK("quads of 2 cm: sparks, no light", re::make_particle_flame(d, t, eye, 1, 1, e) == re::kFlameSpark);
+        d.quad = 0.3f;
+        CHECK("quads of 30 cm: a flame", re::make_particle_flame(d, t, eye, 1, 1, e) == re::kTaken);
+        CHECK("the family's code is one hash", re::kFlipbookHash == 0x8a601bfcc63d8730ull && std::string(re::verdict_name(re::kFlameHaze)).find("scene behind it") != std::string::npos);
+    }
     // a flame exists only while its draw is made: it fades and is let go, a lamp's presence confirms it, embers add nothing of their own, and no two lights stand for one emitter
     {
         re::Tuning t = re::tuning_from(true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
         const float eye[3] = {0, 1, 3};
         const auto flame_at = [&](float x, uint64_t program, bool ember) {
             re::ParticleDraw d;
-            d.blended = d.depth_test = true, d.depth_write = false, d.src = 5, d.dst = 6, d.fragment = 1, d.layout = true, d.read = d.live = 1, d.centre[0] = x, d.centre[1] = 1.0f, d.displaced = ember;
+            d.flipbook = true, d.blended = d.depth_test = true, d.depth_write = false, d.src = 5, d.dst = 6, d.fragment = 1, d.layout = true, d.read = d.live = 1, d.centre[0] = x, d.centre[1] = 1.0f, d.displaced = ember;
             d.rgb[0] = 2.0f, d.rgb[1] = 1.0f, d.rgb[2] = 0.5f, d.alpha = 1.0f, d.scale = 1.1f;
             re::Emitter e;
             re::make_particle_flame(d, t, eye, program, 1, e);

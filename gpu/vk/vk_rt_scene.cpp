@@ -1474,12 +1474,19 @@ void flame_texture_note(State& S, const NvnState& s, const Program& p) {
         for (int i = 0; i < 3; i++) same = same && std::fabs(known->second.tint[i] - r.tint[i]) <= 0.1f * std::max(known->second.tint[i], 1e-3f);
         if (same) return;
     }
+    // (the flame's colour is in its flip-book: the ARRAY texture; the 2D one the fragment stage reads first is a distortion buffer of the screen (the family's `fs_tex2_40`), whose mean is no colour of the flame)
     const Shader::TextureDescriptor* tex = nullptr;
     for (const auto& td : fs->info.texture_descriptors)
-        if (td.type == Shader::TextureType::Color2D) {
+        if (td.type == Shader::TextureType::ColorArray2D) {
             tex = &td;
             break;
         }
+    if (!tex)
+        for (const auto& td : fs->info.texture_descriptors)
+            if (td.type == Shader::TextureType::Color2D) {
+                tex = &td;
+                break;
+            }
     if (!tex) return;
     EmissionJob job{};
     const uint32_t handle = stage_cbuf_word(s, *fs, tex->cbuf_index, tex->cbuf_offset);

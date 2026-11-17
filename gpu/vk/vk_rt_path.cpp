@@ -35,6 +35,7 @@
 #include "vk_gprof.h"
 #include "vk_menu.h"    // (opts.rt_shown)
 #include "vk_rt_emitters.h"   // (how many lights the grid holds)
+#include "vk_rt_alphax.h"   // (the exact test of the cut-outs' candidates: the rows, ours, not #727's)
 #include "vk_rt_bindless.h"   // (the game's textures a bounce hit's colour is made of)
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
 #include "vk_rt_hitrec.h"   // (the records and the residuals: RX_VK_RT_HIT=1)
@@ -53,6 +54,8 @@
 #include "shaders/rt_pt_bounce_comp_spv.h"
 #include "shaders/rt_pt_bounce_full_comp_spv.h"
 #include "shaders/rt_pt_hit_alpha_comp_spv.h"
+#include "shaders/rt_pt_hit_alpha_exact_comp_spv.h"
+#include "shaders/rt_pt_hit_alpha_exact_fetch_comp_spv.h"
 #include "shaders/rt_pt_hit_alpha_fetch_comp_spv.h"
 #include "shaders/rt_pt_hit_comp_spv.h"
 #include "shaders/rt_pt_hit_full_comp_spv.h"
@@ -177,7 +180,7 @@ struct State {
     std::string ctl_last;
     // made once
     bool tried = false, ready = false;
-    Pipe main, bounce, hit, median, luma, mark, copy, late_pass, pd_temporal, pd_atrous, pd_compose;
+    Pipe main, bounce, hit, hit_exact, median, luma, mark, copy, late_pass, pd_temporal, pd_atrous, pd_compose;
     bool hit_told = false;
     const char* hit_why = "";
     bool hit_in_use = false, bounce_used = false;
@@ -212,6 +215,7 @@ struct State {
     uint32_t dn_idle = 0, off_idle = 0;   // (frames the denoiser's images have had no use, the mode has been off)
     Image hist, mom, filt;  // (D1: the signals' history by the frame's parity (RGBA32F, 4 layers: diffuse, specular), the luminance moments (RGBA16F, 2), the filter's two signals (RGBA16F, 4))
     bool dn_told = false, dn_failed = false, dn_in_use = false;
+    bool sun_exact = false;      // (the frame's pass had the exact test)
     bool told_bits = false;      // (the bits asked and run, said once)
     int scale_in_use = 1, sample_at[2]{};   // (the scale the frame's trace pass used, and its sample pixel in a block)
     bool split_last = false;      // (the frame before's pass was the split one: denoise=2)
@@ -435,6 +439,19 @@ bool make_bounce_pipe(State& k, bool with_hit) {
     return make_pipe(p, code, bytes, b, 0, what, second);
 }
 
+/// The hit's build with the exact test of the cut-outs' candidates in the game's texture (sunalpha=exact): the hit's bindings with the exact rows' buffer between the cut-outs' tables and the records; the bindless table is its
+/// set 1 as the hit's (k.mu held; once)
+bool make_exact_pipe(State& k) {
+    Pipe& p = k.hit_exact;
+    if (p.pipeline) return true;
+    if (p.tried) return false;
+    VkDescriptorSetLayout second = VK_NULL_HANDLE;
+    if (!scene_alpha() || !alphax::variants() || !(second = bindless::layout())) return p.tried = true, false;
+    std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer};
+    return scene_position_fetch() ? make_pipe(p, RT_PT_HIT_ALPHA_EXACT_FETCH_COMP_SPV, sizeof RT_PT_HIT_ALPHA_EXACT_FETCH_COMP_SPV, b, 0, "pass with the bounce, the hit's colour and the exact test, position fetch", second)
+                                  : make_pipe(p, RT_PT_HIT_ALPHA_EXACT_COMP_SPV, sizeof RT_PT_HIT_ALPHA_EXACT_COMP_SPV, b, 0, "pass with the bounce, the hit's colour and the exact test", second);
+}
+
 bool make_once(VkCommandBuffer cmd, State& k) {
     if (k.tried) return k.ready;
     k.tried = true;
@@ -521,9 +538,10 @@ void read_ctl(State& k) {
     const int was_flat = k.live.flat_from;
     const float was_cut = k.live.light_cut, was_floor = k.live.light_floor;
     const bool was_late = k.live.late_keep;
+    const int was_sun_alpha = k.live.sun_alpha;
     for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) any |= pol::live_word(k.live, w) || pd::word(k.dn, w) || nrd::word(w);
     if (k.live.late_probe > 0) k.late_left = k.live.late_probe, k.live.late_probe = 0;   // (lateprobe=<frames>: the probe logs the next frames)
-    if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat || k.live.light_cut != was_cut || k.live.light_floor != was_floor || k.live.late_keep != was_late) k.live.reset = true;   // (the cost levers change the picture: the accumulation starts again)
+    if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat || k.live.light_cut != was_cut || k.live.light_floor != was_floor || k.live.late_keep != was_late || k.live.sun_alpha != was_sun_alpha) k.live.reset = true;   // (the cost levers change the picture: the accumulation starts again)
     if (any)
         logf("vk: rt path: switches now: %s, view %d, sun gain %.3f, sky gain %.3f, factor %.4g (0: measured; the factor's quantile %.2f), sky level %.1f, cone %.3f degrees, cap %d, settle %d, log %d",
              pol::mode_name(k.live.mode), static_cast<int>(k.live.view), static_cast<double>(k.live.sun), static_cast<double>(k.live.sky), static_cast<double>(k.live.factor), static_cast<double>(k.live.calpct),
@@ -585,7 +603,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.late_copy = k.live.late_copy, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.live.probe_x, s.probe_y = k.live.probe_y, s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.sun_alpha = k.live.sun_alpha, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.live.probe_x, s.probe_y = k.live.probe_y, s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -869,6 +887,10 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     }
     k.hit_in_use = use_hit;
     k.bounce_used = use_bounce;
+    // sunalpha=exact (the default): the sun's ray, the lights' primary ray and a pane's take the game's texture for a cut-out's candidate where the exact rows are there (a build of the hit's pass with them, once; the bindless table
+    // is its set 1); the bounce's rays and the specular ray's take the baked bits (bouncealpha, specalpha). Without the rows, or sunalpha=bits, the hit's own build, the bits alone
+    const bool use_exact = use_hit && bits && k.live.sun_alpha == 0 && alphax::variants() && alphax::table() != VK_NULL_HANDLE && make_exact_pipe(k);
+    k.sun_exact = use_exact;
 
     // the accumulation: why it restarts, and whether the picture shows
     pol::Camera cam = camera_of(v, k.light);
@@ -971,7 +993,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         fr.more[0] = use_bounce ? static_cast<float>(k.live.depth) : 1.0f, fr.more[1] = k.live.rr_min, fr.more[2] = k.live.spec ? 1.0f : 0.0f, fr.more[3] = k.live.spec_rough;
         std::memcpy(fr.prev_view_proj, v.prev_view_proj, sizeof fr.prev_view_proj);
         fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha), fr.cuts[1] = static_cast<int32_t>(k.live.spec_alpha), fr.cuts[2] = k.live.flat_from, fr.cuts[3] = k.live.sunacc > 1 && !k.camera_moved ? std::min(k.live.sunacc, static_cast<int>(memory)) : 0;
-        fr.lightx[0] = emitters::panes_point() ? 1.0f : 0.0f, fr.lightx[1] = k.live.light_cut, fr.lightx[2] = k.live.light_floor, fr.lightx[3] = 0.0f;
+        fr.lightx[0] = emitters::panes_point() ? 1.0f : 0.0f, fr.lightx[1] = k.live.light_cut, fr.lightx[2] = k.live.light_floor, fr.lightx[3] = k.live.sun_alpha != 0 ? 1.0f : 0.0f;
         fr.probe[0] = k.live.probe_x >= 0.0f ? std::min(static_cast<int32_t>(k.live.probe_x * static_cast<float>(v.width)), static_cast<int32_t>(v.width) - 1) : -1,
         fr.probe[1] = k.live.probe_y >= 0.0f ? std::min(static_cast<int32_t>(k.live.probe_y * static_cast<float>(v.height)), static_cast<int32_t>(v.height) - 1) : -1, fr.probe[2] = fr.probe[3] = 0;
         fr.scaled[0] = scale, fr.scaled[1] = sample_at[0], fr.scaled[2] = sample_at[1], fr.scaled[3] = split ? 2 : 0;
@@ -1000,10 +1022,11 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
             w.storage_buffer(have_grid ? list.grid : k.dummy, 0, have_grid ? VK_WHOLE_SIZE : kDummyBytes);
             w.storage_buffer(materials ? materials : k.dummy, 0, materials ? VK_WHOLE_SIZE : kDummyBytes);
             if (bits) w.storage_buffer(hit::table(), 0, VK_WHOLE_SIZE), w.storage_buffer(hit::bits(), 0, VK_WHOLE_SIZE);
+            if (use_exact) w.storage_buffer(alphax::table(), 0, VK_WHOLE_SIZE);
             if (use_hit) w.storage_buffer(records, 0, VK_WHOLE_SIZE), w.storage_buffer(resids, 0, VK_WHOLE_SIZE);
         };
         const VkDescriptorSet second = use_hit ? bindless::set() : VK_NULL_HANDLE;
-        const Pipe& pipe = use_hit ? k.hit : use_bounce ? k.bounce : k.main;
+        const Pipe& pipe = use_exact ? k.hit_exact : use_hit ? k.hit : use_bounce ? k.bounce : k.main;
         {
             Writes w;
             bind(w, 0);

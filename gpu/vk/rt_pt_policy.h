@@ -67,7 +67,7 @@ inline void offset_jitter(int scale, const int off[2], float out[2]) {
 }
 
 // ---- the live words (RX_VK_RT_PT_CTL, read once a frame; the same names are the environment's at the start: RX_VK_RT_PT_<WORD>) ----------------------------------------------------------
-/// The cut-outs' test of a class of rays. exact and bits are the same in this pass (the baked bits decide, a candidate loop; the pass has no texture lookup in it); none: the ray is opaque to a cut-out
+/// The cut-outs' test of a class of rays. exact: the baked bits, and in the build with the exact test the game's texture where the exact rows are; bits: the baked bits alone; none: the ray is opaque to a cut-out
 enum class AlphaMode : uint8_t { kExact, kBits, kNone };
 inline const char* alpha_name(AlphaMode m) {
     static const char* const t[] = {"exact", "bits", "none"};
@@ -122,8 +122,9 @@ struct Live {
     bool ptjitter = false;     // (ptjitter=1: the sample pixel of a block moves through it by frame, and the plug-in is told)
     int sunacc = 0;            // (sunacc=<frames>: the sun's direct light, at full size, is a running mean of at most this many frames while the camera stands; 0: this frame's alone)
     // the cost levers: the cut-outs' test of the bounce's rays, the specular ray's, and the depth from which a hit is flat
-    AlphaMode bounce_alpha = AlphaMode::kExact;   // (bouncealpha: the diffuse bounce's rays at every depth and the shadow rays cast from their hits)
-    AlphaMode spec_alpha = AlphaMode::kExact;     // (specalpha: the specular ray and the shadow rays from its hit)
+    int sun_alpha = 0;                            // (sunalpha=exact|bits: the sun's ray, the lights' primary shadow ray and a pane's: the game's texture for a cut-out's candidate where the exact rows are (0), or the baked bits alone (1))
+    AlphaMode bounce_alpha = AlphaMode::kBits;    // (bouncealpha: the diffuse bounce's rays at every depth and the shadow rays cast from their hits; bits: the baked bits, the way they were; exact: the texture too: costly)
+    AlphaMode spec_alpha = AlphaMode::kBits;      // (specalpha: the specular ray and the shadow rays from its hit)
     int flat_from = 0;                            // (flatfrom: the bounce depth from which a hit takes the instance's mean albedo, no texture work; 1 the first hit, 0 never)
     // the per-pixel reset: a pixel whose surface changed against the accumulated one starts again
     bool movers = true;        // (on: a pixel whose distance, normal or albedo changed restarts; its neighbours and a pixel whose game colour changed keep a short history)
@@ -178,6 +179,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("ptscale"))) l.ptscale = std::atoi(v) == 1 || std::atoi(v) == 2 || std::atoi(v) == 4 ? std::atoi(v) : l.ptscale;
     else if ((v = value("ptjitter"))) l.ptjitter = std::atoi(v) != 0;
     else if ((v = value("sunacc"))) l.sunacc = std::min(std::max(std::atoi(v), 0), 1024);
+    else if ((v = value("sunalpha"))) l.sun_alpha = !std::strcmp(v, "bits") ? 1 : !std::strcmp(v, "exact") ? 0 : l.sun_alpha;
     else if ((v = value("bouncealpha"))) alpha_from(v, l.bounce_alpha);
     else if ((v = value("specalpha"))) alpha_from(v, l.spec_alpha);
     else if ((v = value("flatfrom"))) l.flat_from = std::min(std::max(std::atoi(v), 0), 8);
@@ -205,7 +207,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -403,9 +405,13 @@ enum : uint32_t {
     kCntLateRatio,                             // (pixels where a late draw darkened or recoloured a channel: the mode's colour is scaled by final over before)
     kCntLateAdd,                               // (pixels where a late draw added light in a channel: the mode's colour has the difference added)
     kCntLateChanged,                           // (pixels the rule changed)
+    kCntAlphaCand = 644,                       // (the sun's rays: cut-out candidates met)
+    kCntAlphaNoBits,                           // (of them, confirmed solid for want of bits: no table entry, a level or a triangle out of range, past the cap of 64, no word)
+    kCntAlphaNoExact,                          // (the bits decided: no exact row (sunalpha=exact, a cell the bits cover))
+    kCntAlphaNoTex,                            // (an exact row with no texture the table could lend, or of a kind that has none: the bits decided)
     kCntWords,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntWords == 644 && kCntWords <= 704, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntWords == 648 && kCntWords <= 704, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -464,7 +470,9 @@ struct Snapshot {
     int sample_off[2]{};
     bool ptjitter = false;
     int sunacc = 0;
-    AlphaMode bounce_alpha = AlphaMode::kExact, spec_alpha = AlphaMode::kExact;   // (the levers' values)
+    AlphaMode bounce_alpha = AlphaMode::kBits, spec_alpha = AlphaMode::kBits;   // (the levers' values)
+    int sun_alpha = 0;
+    bool sun_exact = false;   // (the sun's rays had the game's texture for the cut-outs' candidates this frame)
     int flat_from = 0;
     bool late_copy = false;                   // (latecopy on)
     uint32_t late_copies = 0, late_dirty = 0;   // (frames a copy was taken, frames that had a guided draw after it)
@@ -477,11 +485,14 @@ struct Snapshot {
 inline double mean_luma(const Counts& c, uint32_t sum_at, uint32_t n_at) { return c.w[n_at] ? static_cast<double>(c.w[sum_at]) / kLumaScale / c.w[n_at] : 0.0; }
 /// The levers that are not at their defaults, for the paths' line: empty when none is
 inline std::string levers_text(const Snapshot& s) {
-    char t[480];
+    char t[900];
     int n = 0;
     t[0] = 0;
-    if (s.bounce_alpha != AlphaMode::kExact) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; cut-outs of the bounce's rays: %s", alpha_name(s.bounce_alpha));
-    if (s.spec_alpha != AlphaMode::kExact) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; cut-outs of the specular ray's: %s", alpha_name(s.spec_alpha));
+    if (s.bounce_alpha != AlphaMode::kBits) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; cut-outs of the bounce's rays: %s", alpha_name(s.bounce_alpha));
+    if (s.spec_alpha != AlphaMode::kBits) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; cut-outs of the specular ray's: %s", alpha_name(s.spec_alpha));
+    if (s.sun_alpha == 1) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's cut-outs by the baked bits alone (sunalpha=bits)");
+    else if (s.sun_exact) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's cut-outs by the game's texture where the exact rows are (sunalpha=exact)");
+    else n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's cut-outs by the baked bits (the exact test is not in use: no exact rows, no hit records or no pipeline)");
     if (s.flat_from > 0) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; hits flat (the instance's mean albedo) from bounce %d", s.flat_from);
     if (s.scale > 1)
         n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; indirect light at 1/%d a side (%ux%u, the sample pixel of a block %s (%d, %d)%s), the sun's direct light at full size%s", s.scale, s.scaled_w, s.scaled_h,
@@ -541,6 +552,13 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                           b8(c.w[kCntProbe + 4], 16), b8(c.w[kCntProbe + 5], 0), b8(c.w[kCntProbe + 5], 8), b8(c.w[kCntProbe + 5], 16), f(c.w[kCntProbe + 1]), f(c.w[kCntProbe + 2]), f(c.w[kCntProbe + 3]));
         at = static_cast<int>(std::strlen(buf));
     }
+    if (c.w[kCntAlphaCand] > 0 && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "\nvk: rt path: the sun's cut-out candidates: %u met; %u confirmed solid for want of bits (no table entry, a level or a triangle out of range, past the cap of 64, no word: a card whose bits are not baked), "
+                      "%u decided by the bits with no exact row, %u with an exact row and no texture the table could lend (the bits decided)",
+                      c.w[kCntAlphaCand], c.w[kCntAlphaNoBits], c.w[kCntAlphaNoExact], c.w[kCntAlphaNoTex]);
+        at = static_cast<int>(std::strlen(buf));
+    }
     if (s.late_copy && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
                       "\nvk: rt path: late layers (latecopy): the scene's colour was copied before the first late draw in %u frames, %u frames had a guided draw after it and are left as they are; of %u covered pixels looked at, %u changed (%u scaled by final over before, "
@@ -562,11 +580,14 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
     at = static_cast<int>(std::strlen(buf));
     if (at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "\nvk: rt path: paths of up to %d bounces: %u rays met a surface past the first, the roulette ended %u paths and let %u go on (%.1f %%), specular ray %s: %u rays, %u met a surface; about %.2f rays a covered pixel; hit distances: diffuse %.2f m on average over %u hits, specular %.2f m over %u%s",
+                      "\nvk: rt path: paths of up to %d bounces: %u rays met a surface past the first, the roulette ended %u paths and let %u go on (%.1f %%), specular ray %s: %u rays, %u met a surface; about %.2f rays a covered pixel; hit distances: diffuse %.2f m on average over %u hits, specular %.2f m over %u",
                       s.depth, c.w[kCntBounceMore], c.w[kCntRouletteKilled], c.w[kCntRouletteKept],
                       c.w[kCntRouletteKilled] + c.w[kCntRouletteKept] ? 100.0 * c.w[kCntRouletteKept] / (c.w[kCntRouletteKilled] + c.w[kCntRouletteKept]) : 0.0, s.spec ? "on" : "off", c.w[kCntSpecRays], c.w[kCntSpecMet],
                       c.w[kCntWritten] ? static_cast<double>(c.w[kCntPaths] + c.w[kCntBounceSun] + c.w[kCntBounceLight]) / c.w[kCntWritten] : 0.0,
-                      c.w[kCntSkyHit] ? 0.01 * c.w[kCntDiffDist] / c.w[kCntSkyHit] : 0.0, c.w[kCntSkyHit], c.w[kCntSpecMet] ? 0.01 * c.w[kCntSpecDist] / c.w[kCntSpecMet] : 0.0, c.w[kCntSpecMet], levers_text(s).c_str());
+                      c.w[kCntSkyHit] ? 0.01 * c.w[kCntDiffDist] / c.w[kCntSkyHit] : 0.0, c.w[kCntSkyHit], c.w[kCntSpecMet] ? 0.01 * c.w[kCntSpecDist] / c.w[kCntSpecMet] : 0.0, c.w[kCntSpecMet]);
+    at = static_cast<int>(std::strlen(buf));
+    if (at > 0 && static_cast<size_t>(at) < sizeof buf)
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: the levers and the sun's rays%s", levers_text(s).c_str());
     at = static_cast<int>(std::strlen(buf));
     if (at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),

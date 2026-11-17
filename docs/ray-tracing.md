@@ -1437,7 +1437,7 @@ draw's light block and environment cube are read once a frame), the bit and two 
   | the specular ray (traversal), and the sun and light rays cast from its hit | no | yes | no |
   | the colour of a diffuse bounce hit at depth N or more (1 is the first hit) | no | no | yes |
   | the colour of the specular ray's hit | no | no | no |
-  **What the cut-out test is in this pass**: the trace pass is not built with `EXACT`, so a ray that has the test (`RT_PROCEED` in the build for a device with no micromaps and cut-outs by their bits) offers each cut-out
+  **What the cut-out test is in this pass** (as built first; `sunalpha` below adds a build with the game's texture for the sun's rays, and the defaults of `bouncealpha` and `specalpha` are `bits` now): the trace pass is not built with `EXACT`, so a ray that has the test (`RT_PROCEED` in the build for a device with no micromaps and cut-outs by their bits) offers each cut-out
   triangle as a candidate and the baked coverage bits decide whether it is solid: there is **no texture lookup** in it. So `exact` and `bits` are the same here (the pass as it was, bit for bit; `bits` is accepted for
   the words' sake), and the lever is `none`: the ray is flown with the Opaque flag (and in a build with micromaps without theirs), the cut-outs are solid to it, no candidate is offered and `rayQueryProceedEXT`
   runs no loop body. (I chose the ray flag over skipping the loop after the fact: the hardware then never stops for the candidates, which is what the time is.) **What to expect**: the candidate loop is the cut-outs'
@@ -1575,6 +1575,23 @@ draw's light block and environment cube are read once a frame), the bit and two 
   the second layer recorded (`result = underneath x (1 - alpha) + water colour x alpha`, with the reflection added to the water colour), so the late layers' copy (before and after) already gives the part of this that is the
   game's (its alpha and its colour) and the mode only adds the ray-traced reflection and the opaque surface's own light; the refraction's offset (the game samples the picture under it displaced) stays the game's, being in the
   copy. The first step that would show something: (2) alone with the water's normal read from the game's picture (no second layer: the opaque surface's normal under it would be wrong, a flat up vector is right for a pond).
+- **The sun's cut-outs by the game's texture** (`sunalpha=exact|bits`, default **exact** when the exact rows are there; `RX_VK_RT_PT_SUNALPHA`). The owner's trees: the mode's shadow a nearly solid mass with a few holes and
+  straight-edged black patches, the game's finely dappled, with `RX_VK_RT_ALPHA=1`. The path pass exists only with `-DALPHA` (the baked bits in the ray's loop), so the sun's ray decided a leaf card by the **coarse baked bits
+  alone** (a card's triangle has 4^level micro-triangles, level 3 to 5, and the bits were baked from the texture at that coarseness). Now there is a **second build of the hit's pass with `-DEXACT`** (two of them, with and without
+  position fetch, `rt_pt_build.sh`): the bindings are the hit's with the **exact rows' buffer at 16** between the cut-outs' tables (14, 15) and the hit's records and residuals (17, 18); the bindless table is its set 1 as the hit's
+  (`RT_BINDLESS_DECLARED`: `rt_refl_buf_hit.glsl` declares it first, `rt_alpha.glsl`'s EXACT part uses it); the pass takes it when the hit's pipeline is in use, the cut-outs' bits are (no micromaps), `alphax::variants()` says the exact
+  rows are wanted and have a table, and `sunalpha` is `exact`. A candidate in a cell the bits cover is then **looked at in the game's texture at the candidate's own point** (`rt_alpha_texel`, the older passes' test: the same rows,
+  `RX_VK_RT_ALPHA_CTL`'s `exact=` flips the rows' own switch live, bit 0 of their header, and the pass follows it). **Which rays**: the **primary sun ray** (`sun_escapes`), the **lights' primary shadow ray** and a **pane's** (the same
+  call, `pane_visible`, with the same mode) take `sunalpha`; the **bounce's rays and the specular ray's** take `bouncealpha` and `specalpha`, whose **default is now `bits`** (the baked bits alone, the way the pass always did: the
+  texture on every bounce ray is the cost the owner measured the candidates at); `bouncealpha=exact` gives them the texture too. A ray of mode `bits` in an EXACT build uses `pt_solid_bits`, rt_alpha.glsl's decisions without its texture part;
+  in the other builds `exact` and `bits` are the same loop. **Cost**: one texture fetch per cut-out candidate the sun ray meets at a pixel (a few at most under a tree), at full size; the bounces cost what they did.
+  **Why whole triangles come out black rather than coarse**: from the code, three classes, in the order of how likely they are here. (1) **An instance with no bits is opaque**: a cut-out draw whose bits are not baked yet is
+  not FORCE_NO_OPAQUE, so the ray takes its whole card at once, with no candidate (`hit::Why`: `kWaiting` the frame's budget of bakes is used and its turn has not come; `kNoTexture` its alpha texture is not there yet; `kArenaFull`;
+  `kNotInFamily` its program's coordinates are not found; `kSkinned`; `kNotBaked`): with `RX_VK_RT_KEEP=300` bottom levels (and their bakes) go and come, so more cards are waiting at any time; `RX_VK_RT_ALPHA_CENSUS=1` lists them
+  by class (that count is the scene's, the shader cannot see an instance that offers no candidate). (2) **A candidate confirmed for want of bits**: past the cap of 64 candidates a ray, an instance past the table's length, a level or
+  a triangle out of range, a word past the arena: the shader counts these (`confirmed solid for want of bits`). (3) **A texture the table refused**: an exact row with no slot (the texture not uploaded, a cube, sparse) or of a kind with
+  none: the bits decide, coarsely (`with an exact row and no texture the table could lend`), counted; and `no exact row` (a cell the bits cover but the draw has no record) is counted too. The status's `the sun's cut-out
+  candidates` line says how many of each the sun's rays met (the candidates they met, so a class (1) card, which gives none, shows only in the census).
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

@@ -95,13 +95,19 @@ int main() {
         for (int i = 0; i < 300; i++) pt::drift_update(c, a, b);
         CHECK("a colour that moves 1e-4 a frame: held to about 100 frames", pt::drift_cap(c, 1024) > 70 && pt::drift_cap(c, 1024) < 140);
     }
-    CHECK("the levers: defaults, words, the bits are the exact", l.bounce_alpha == pt::AlphaMode::kExact && l.spec_alpha == pt::AlphaMode::kExact && l.flat_from == 0 && pt::live_word(l, "bouncealpha=none") && l.bounce_alpha == pt::AlphaMode::kNone &&
+    CHECK("the levers: defaults (bits for the bounce and the specular ray, exact for the sun), words", l.bounce_alpha == pt::AlphaMode::kBits && l.spec_alpha == pt::AlphaMode::kBits && l.sun_alpha == 0 && pt::live_word(l, "sunalpha=bits") && l.sun_alpha == 1 && pt::live_word(l, "sunalpha=junk") && l.sun_alpha == 1 && pt::live_word(l, "sunalpha=exact") && l.sun_alpha == 0 && l.flat_from == 0 && pt::live_word(l, "bouncealpha=none") && l.bounce_alpha == pt::AlphaMode::kNone &&
                                                                   pt::live_word(l, "bouncealpha=bits") && l.bounce_alpha == pt::AlphaMode::kBits && pt::live_word(l, "bouncealpha=junk") && l.bounce_alpha == pt::AlphaMode::kBits &&
                                                                   pt::live_word(l, "specalpha=none") && l.spec_alpha == pt::AlphaMode::kNone && pt::live_word(l, "flatfrom=2") && l.flat_from == 2 && pt::live_word(l, "flatfrom=99") && l.flat_from == 8 &&
                                                                   pt::live_word(l, "flatfrom=0") && l.flat_from == 0 && pt::live_word(l, "bouncealpha=exact") && pt::live_word(l, "specalpha=exact"));
     {
         pt::Snapshot q;
-        CHECK("no lever, nothing said", pt::levers_text(q).empty());
+        CHECK("no lever off its default: only the sun's cut-outs are said (by the baked bits when the exact test is not in use)", pt::levers_text(q).find("indirect light") == std::string::npos && pt::levers_text(q).find("flat") == std::string::npos && pt::levers_text(q).find("the exact test is not in use") != std::string::npos);
+        q.sun_exact = true;
+        CHECK("the exact test in use is said", pt::levers_text(q).find("by the game's texture where the exact rows are") != std::string::npos);
+        q.sun_exact = false;
+        q.sun_alpha = 1;
+        CHECK("sunalpha=bits is said", pt::levers_text(q).find("baked bits alone (sunalpha=bits)") != std::string::npos);
+        q.sun_alpha = 0;
         q.bounce_alpha = pt::AlphaMode::kNone, q.flat_from = 2;
         const std::string t = pt::levers_text(q);
         CHECK("the levers off their defaults are named", t.find("bounce's rays: none") != std::string::npos && t.find("from bounce 2") != std::string::npos && t.find("specular") == std::string::npos);

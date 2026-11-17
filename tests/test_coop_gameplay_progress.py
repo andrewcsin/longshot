@@ -32,8 +32,8 @@ FIXTURE = r'''
 #include "coop_gameplay.h"
 #include "oot_coop_kit.h"
 typedef struct { int unused; } Ctx;
-typedef struct { uint32_t hash; int cat, is_int, hud; } GFlag;
-static GFlag flag = {123, COOP_CAT_ITEMS, 0, 0};
+typedef struct { uint32_t hash; int cat, is_int, hud; unsigned char chest, room_set; } GFlag;
+static GFlag flag = {123, COOP_CAT_ITEMS, 0, 0, 0, 0};
 static int locked, guest_calls, writes, takes, cancel_after_take, untaken, tries;
 static int temporary;
 int coop_profile_active(void) { return temporary; }
@@ -89,7 +89,7 @@ int coop_sync_take(CoopSync *engine, CoopApply *out, int max) {
 void coop_sync_untake(CoopSync *engine, const CoopApply *value) { (void)engine; (void)value; untaken++; }
 void coop_sync_pool_wrote(CoopSync *engine, uint32_t hash, int32_t value) { (void)engine; (void)hash; (void)value; }
 const char *coop_cat_name(int category) { (void)category; return "items"; }
-static const GFlag *flag_by_hash(uint32_t hash) { return hash == flag.hash ? &flag : NULL; }
+static GFlag *flag_by_hash(uint32_t hash) { return hash == flag.hash ? &flag : NULL; }
 static int int_pending(Ctx *ctx, uint64_t mgr, uint32_t hash) { (void)ctx; (void)mgr; (void)hash; guest_calls++; return 0; }
 static int32_t raw_of(Ctx *ctx, const GFlag *f) { (void)ctx; (void)f; guest_calls++; return 0; }
 static int apply_value(const GFlag *f, const CoopApply *value, int32_t raw, int32_t *out) { (void)raw; *out = value->value; return f != NULL; }

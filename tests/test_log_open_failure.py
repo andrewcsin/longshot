@@ -15,6 +15,7 @@ that before it runs the code. A second run with a real logs/ folder checks that 
 python -I -B tests/test_log_open_failure.py [--cc gcc]
 """
 import argparse
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -46,6 +47,11 @@ static const char *game_exe;
 static int startup_stderr = -1;
 static int file_type = FILE_TYPE_UNKNOWN;   /* (what the run says stderr is: an icon run's /dev/null, or Steam's log pipe) */
 #define FILE_TYPE_PIPE 3
+/* (the block reads argv for --prepare-shaders: the fixture hands it a played game by default (argc 1: no build-step
+   flag), or the builder's command line for the steam-prepare case) */
+static char arg0[] = "longshot", argp[] = "--prepare-shaders";
+static int argc = 1;
+static char *argv[3] = {arg0, argp, NULL};
 static HANDLE GetStdHandle(DWORD which) { (void)which; return (HANDLE)&startup_stderr; }
 static DWORD GetFileType(HANDLE h) { (void)h; return (DWORD)file_type; }
 static DWORD hos_game_path_a(char *out, DWORD size) { snprintf(out, size, "%s", game_exe); return (DWORD)strlen(out); }
@@ -55,19 +61,22 @@ static void hos_crash_record_prepare(const char *log_path) { (void)log_path; }
 static void open_log(void) {
 ''' + "{body}" + r'''
 }
-int main(int argc, char **argv) {
+int main(int real_argc, char **real_argv) {
     const char *why = "";
-    game_exe = argv[1];
-    const char *mode = argv[2];
+    (void)argc; (void)argv;   /* (used by the cut block when it scans for --prepare-shaders; keeps the fixture compiling against any revision of the block) */
+    game_exe = real_argv[1];
+    const char *mode = real_argv[2];
     const int unopenable = !strcmp(mode, "unopenable");
     const int steampipe = !strcmp(mode, "steam-pipe");
     const int shellpipe = !strcmp(mode, "shell-pipe");
     const int steamtty = !strcmp(mode, "steam-tty");
+    const int steamprep = !strcmp(mode, "steam-prepare");
+    if (steamprep) argc = 2;   /* (the builder's command line: this run carries --prepare-shaders) */
     char log[MAX_PATH];
     snprintf(log, sizeof log, "%s", game_exe);
     *strrchr(log, '/') = 0;
     strcat(log, "/logs/longshot_log.txt");
-    if (steampipe || shellpipe || steamtty) {
+    if (steampipe || shellpipe || steamtty || steamprep) {
         /* (stderr as a pipe, like Steam's srt-logger FIFO or a shell's `game | tee`. Steam sets its marker variable in
            everything it starts; the game's own log replaces an invisible Steam pipe (#1259) and leaves a chosen pipe
            alone. stdin tells Steam's seat from a developer's session holding Steam's markers in a terminal: Steam gives
@@ -86,7 +95,7 @@ int main(int argc, char **argv) {
             const int nul0 = open("/dev/null", O_RDONLY);   /* (Steam's stdin for what it starts) */
             why = "stdin is /dev/null"; CHECK(nul0 >= 0 && dup2(nul0, 0) == 0 && close(nul0) == 0);
         }
-        if (steampipe || steamtty) setenv("SteamGameId", "14308674106319437824", 1);   /* (a real non-Steam tile id from the Deck) */
+        if (steampipe || steamtty || steamprep) setenv("SteamGameId", "14308674106319437824", 1);   /* (a real non-Steam tile id from the Deck) */
     } else {
         const int null = open("/dev/null", O_WRONLY);   /* (stderr as a desktop launcher leaves it) */
         why = "set up";
@@ -106,7 +115,7 @@ int main(int argc, char **argv) {
         const int next = open("/dev/null", O_RDONLY);
         CHECK(next != 2);
         printf("PASS: an unopenable log leaves the stderr the game was started with\n");
-    } else if (steampipe || shellpipe || steamtty) {
+    } else if (steampipe || shellpipe || steamtty || steamprep) {
         FILE *f = fopen(log, "r");
         char line[64] = "";
         struct stat st;
@@ -119,11 +128,13 @@ int main(int argc, char **argv) {
             printf("PASS: a Steam gaming-mode log pipe still gets the game's own longshot_log.txt\n");
         } else {
             why = (shellpipe ? "a pipe the player chose (game | tee) is an external stderr: no file, stderr still the pipe"
-                             : "Steam's markers in a developer's own terminal session (stdin a tty): stream, no surprise file");
+                             : steamtty ? "Steam's markers in a developer's own terminal session (stdin a tty): stream, no surprise file"
+                                        : "the builder's --prepare-shaders step under Steam's markers: its merged stdout/stderr pipe is read line by line by make_game.py: no file, stderr still the pipe");
             CHECK(!f);
             CHECK(fstat(2, &st) == 0 && S_ISFIFO(st.st_mode));
             printf("PASS: %s\n", shellpipe ? "a shell-piped stderr is left exactly as the player made it"
-                                           : "a Steam-marked terminal session keeps its live stream and writes no file");
+                                           : steamtty ? "a Steam-marked terminal session keeps its live stream and writes no file"
+                                                      : "a Steam-marked --prepare-shaders build step keeps its pipe: the builder still reads its stderr");
         }
     } else {
         FILE *f = fopen(log, "r");
@@ -152,14 +163,15 @@ def main():
         subprocess.run([a.cc, "-std=c11", "-D_XOPEN_SOURCE=700", "-Wall", "-Werror", str(src), "-o", str(exe)],
                        check=True)
         failed = 0
-        for case in ("openable", "unopenable", "steam-pipe", "shell-pipe", "steam-tty"):
+        base_env = {k: v for k, v in os.environ.items() if k not in ("SteamGameId", "SteamAppId")}   # (a dev machine with Steam open: the fixture sets the marker per case itself)
+        for case in ("openable", "unopenable", "steam-pipe", "shell-pipe", "steam-tty", "steam-prepare"):
             game = tmp / case
             game.mkdir()
             if case != "unopenable":
                 (game / "logs").mkdir()
             else:
                 (game / "logs").write_text("a file where the logs folder would be\n", encoding="utf-8")
-            r = subprocess.run([str(exe), str(game / "longshot"), case], stdout=subprocess.PIPE, text=True)
+            r = subprocess.run([str(exe), str(game / "longshot"), case], stdout=subprocess.PIPE, text=True, env=base_env)
             print(r.stdout.strip())
             failed |= r.returncode != 0
         raise SystemExit(1 if failed else 0)

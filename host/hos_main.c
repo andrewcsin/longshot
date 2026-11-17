@@ -1909,6 +1909,15 @@ static int game_main(int argc, char **argv) {
 #endif
         HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
         const DWORD err_kind = (!err || err == INVALID_HANDLE_VALUE) ? FILE_TYPE_UNKNOWN : GetFileType(err);
+        /* Steam markers say the process came from Steam, not that its stderr is Steam's log pipe: the launcher's build
+           steps (nx2/make_game.py's run: stdout=PIPE, stderr merged into it, its lines read for @@progress and its
+           silence accounted) keep Steam's markers through game_env's filter, and their stderr is a pipe the builder
+           reads. A --prepare-shaders run is that builder subprocess, never a played game: its pipe stays the
+           builder's, the log gate does not fire for it. (An icon start under UNKNOWN still writes its log as always;
+           only the new PIPE arm steps aside for the build step.) */
+        int prepare_only = 0;
+        for (int i = 1; i < argc; i++)
+            if (!strcmp(argv[i], "--prepare-shaders")) prepare_only = 1;
         /* (Steam's Gaming mode hands the game its own log pipe on stderr — measured on Deck hardware 2026-11-17: fd/2 is an
            anonymous FIFO shared with Steam, drained into Steam's console-linux.txt. The player cannot see that sink, and a
            Gaming-mode crash report came with no game log (#1259): the game saw "external stderr" and wrote no file, while
@@ -1922,7 +1931,7 @@ static int game_main(int argc, char **argv) {
            marker; a terminal stderr streams; a redirect to a real file (DISK) is honored as it was) */
         if (err_kind == FILE_TYPE_UNKNOWN
 #ifndef _WIN32
-            || (err_kind == FILE_TYPE_PIPE &&
+            || (!prepare_only && err_kind == FILE_TYPE_PIPE &&
                 (getenv("SteamGameId") || getenv("SteamAppId")) && !isatty(STDIN_FILENO))
 #endif
             ) {

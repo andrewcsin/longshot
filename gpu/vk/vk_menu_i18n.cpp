@@ -23,6 +23,7 @@
 #include "vk_menu.h"
 #include "vk_paths.h"
 #include "../../host/hos_atomic_file.h"   // (language.txt is written whole or not at all)
+#include "../../host/hos_fopen_read.h"    // (language.txt and the game's texts: a regular file, not a FIFO)
 
 namespace mkwvk::i18n {
 

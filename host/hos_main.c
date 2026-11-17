@@ -48,6 +48,8 @@ const char *hos_version(void);   /* (host/version.c: the one file nx2/build.py g
 #include <sys/syscall.h>
 #endif
 #include "hos_atomic_file.h"   /* (the files the saves' move copies, saves-moved.txt and the stand-ins' clean-up: whole or not at all) */
+#include "hos_fopen_read.h"    /* (the start-up files and the saves' copies: regular files, not FIFOs) */
+#include "hos_fopen_write.h"   /* (the log and the files the game writes by itself: not through a link) */
 /* (linux) the separator of the paths the executable's folder is joined with */
 #ifdef _WIN32
 #define SEP 92

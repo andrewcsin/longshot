@@ -14,6 +14,7 @@
 #include <time.h>
 #include <windows.h>   /* (the exe's folder; the browser build: the Microsoft C runtime's time functions) */
 #include "hos_atomic_file.h"   /* (language.txt's first write is whole or not at all) */
+#include "hos_fopen_read.h"    /* (language.txt: a regular file, not a FIFO) */
 
 static int64_t boot_ns;
 

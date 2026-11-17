@@ -41,6 +41,7 @@
 #include "hos_motion.h"
 #include "hold_toggle.h"
 #include "hos_atomic_file.h"   /* (the sensitivity is written whole or not at all) */
+#include "hos_fopen_read.h"    /* (mouse_sens.txt: a regular file, not a FIFO) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif

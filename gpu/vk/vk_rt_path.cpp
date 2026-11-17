@@ -1400,20 +1400,26 @@ struct WaterVar {   // (the variant of a water program, by its key: beside the P
     bool failed = false;   // (its pipeline was refused: the program's own module is drawn from then on)
 };
 std::map<uint64_t, WaterVar> water_vars;
+std::unordered_set<uint64_t> water_seen;   // (the fragment programs the water rule has been asked of)
     // (by program: what the patch found, or why none)
 uint64_t water_frame0 = 0;
 }  // namespace
 
 bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv) {
-    if (!path::wanted() || !rt_water_spirv::is_water_key(p.key) || st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) return false;
+    if (!path::wanted() || st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) return false;
     {
         std::lock_guard lk(water_mu);
-        if (water_vars[p.key].module) return true;   // (made already: by another Program of the key, or the cache's read and the translation both)
+        if (!water_seen.insert(p.key).second) {   // (looked at already: by another Program of the key, or the cache's read and the translation both)
+            const auto v = water_vars.find(p.key);
+            return v != water_vars.end() && v->second.module != VK_NULL_HANDLE;
+        }
     }
     rt_water_spirv::Report r;
     std::vector<uint32_t> out;
     char text[260];
-    if (!rt_water_spirv::patch(spirv, out, &r)) {
+    const bool patched_ok = rt_water_spirv::patch(spirv, out, &r);
+    if (!rt_water_spirv::is_water_program(p.key, r, guides_no_diffuse(p.key))) return false;   // (not a water program: its draws are not told)
+    if (!patched_ok) {
         std::snprintf(text, sizeof text, "left on the game's lighting: %s", r.why.c_str());
     } else if (const VkShaderModule m = make_module(out, p.key, nullptr)) {
         {
@@ -1445,8 +1451,8 @@ VkShaderModule water_variant(const Program& p) {
 }
 
 bool water_choice(const Program& p) {
-    if (!rt_water_spirv::is_water_key(p.key)) return false;
     std::lock_guard lk(water_mu);
+    if (!water_made.count(p.key)) return false;   // (not a water program: the rule found none of the water's lighting in it, or it was not asked yet)
     WaterCount& c = water_counts[p.key];
     const WaterVar& var = water_vars[p.key];
     if (!var.module) return c.game++, c.why = "no variant: the patch found nothing or was not made", false;

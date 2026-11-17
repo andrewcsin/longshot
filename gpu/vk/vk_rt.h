@@ -235,6 +235,8 @@ std::string water_report();
 /// (ours, not #727's) The preparation and the mode's pipelines. A program the mode patched (guides, reflection, lamp or GI lookup, a water variant) has other modules than the game's: its pipelines are other ones in the pipeline cache (keyed by the module's code),
 /// made when the preparation loaded the program with the mode in its environment (RX_VK_RT with bit 64), else at first sight in play
 bool program_patched(const Program& p);
+/// The guide patch found a specular lookup in the program's fragment module and no diffuse environment lookup (the forward-lit family's mark: its ambient is baked in the vertex attributes)
+bool guides_no_diffuse(uint64_t key);
 void precompile_report(size_t notes, size_t patched);
 void precompile_variants_report(size_t built);   // (the water programs' variants the preparation built)
 

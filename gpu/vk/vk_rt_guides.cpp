@@ -71,6 +71,8 @@ struct State {
     VkDescriptorSet set_mark = VK_NULL_HANDLE, ring_mark[kSets]{}, set_mark_surface = VK_NULL_HANDLE, ring_mark_surface[kSets]{}, set_mark_writing = VK_NULL_HANDLE, ring_mark_writing[kSets]{};
     VkDescriptorSet set_none = VK_NULL_HANDLE, set_real = VK_NULL_HANDLE, ring[kSets]{};   // (the images' set is the next of a ring when the images are made again: a resize)
     uint32_t turn = 0;
+    std::mutex mu_no_diffuse;   // (ours: the programs the patch found no diffuse environment lookup in)
+    std::unordered_set<uint64_t> no_diffuse;
     std::mutex mu_programs;   // (ours: the blended lit draws by program and class since the last report)
     std::unordered_map<uint64_t, std::array<uint32_t, 2>> programs;
     Set3 none, real;                       // (the scratch images of one texel; the scene's size)
@@ -317,6 +319,12 @@ Images frame_images() {
 
 bool guides_on() { return guides::on(); }
 
+bool guides_no_diffuse(uint64_t key) {
+    State& k = st();
+    std::lock_guard lk(k.mu_no_diffuse);
+    return k.no_diffuse.count(key) != 0;
+}
+
 // ---- the way out: the lit programs' fragment modules, their set, and what is bound there ------------------------------------
 
 uint32_t guides_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint32_t refl_set, uint32_t lamp_set, uint64_t key) {
@@ -341,6 +349,10 @@ uint32_t guides_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint
     rt_guide_spirv::Result r;
     if (!rt_guide_spirv::patch(spirv, out, set, r)) {
         if (r.why != rt_guide_spirv::Reason::kNoSpecular) k.unpatched++;   // (a module with no specular lookup is no lit program: not counted as one with no guides)
+        if (key && r.why == rt_guide_spirv::Reason::kNoNormal) {
+            std::lock_guard nl(k.mu_no_diffuse);
+            k.no_diffuse.insert(key);
+        }
         if (key && r.why != rt_guide_spirv::Reason::kNoSpecular) {   // (ours: which program keeps no guide stores, and why, once each: the census names the ones that remain)
             static std::mutex told_mu;
             static std::unordered_set<uint64_t> told;

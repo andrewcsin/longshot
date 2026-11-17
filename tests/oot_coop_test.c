@@ -1463,6 +1463,205 @@ static void check_hud_refresh(Ctx *c) {
     if (!failures) printf("PASS: a map, compass or boss key from the room: the game's HUD refresh owed once, 300 ms after the last write, in play and outside events\n");
 }
 
+/* ---- a chest's gift (docs/coop.md, "Known limits of progress sync"): when this player's own game turns a chest's flag on, the host tells the engine, with the start of the
+   event; the room's own set of it, a flag with no event around it and a gain from before the event are not the gift. Two real engines in one room: the game under test (G.eng,
+   through scan_flag, events_hold and progress_write, the host's own code) and its friend's, which makes the call the friend's host would make. A chest opened by both gives
+   the pool one key, whichever of the two keys is the lower: the game under test must tell the engine, or the pool holds two. */
+enum { CHEST_A = 0x20000021, CHEST_B = 0x20000022, CHEST_C = 0x20000023 };
+typedef struct { char text[16384]; size_t at; } Lines;
+static void line_keep(void *user, const char *line) {
+    Lines *l = user;
+    const size_t n = strlen(line);
+    if (l->at + n + 2 < sizeof l->text) memcpy(l->text + l->at, line, n), l->at += n, l->text[l->at++] = '\n', l->text[l->at] = 0;
+}
+static unsigned chest_ties(const Lines *l, uint32_t chest) {
+    char what[64];
+    snprintf(what, sizeof what, "comes from the chest %08x", chest);
+    return (unsigned)occurrences(l->text, what);
+}
+static void chest_pump(CoopSync *e[2], ConsentLink l[2], unsigned ms) {   /* l[0] carries e[0]'s messages to e[1], l[1] e[1]'s to e[0] */
+    for (unsigned t = 0; t < ms; t += 20) {
+        now_ms += 20;
+        coop_sync_tick(e[0], now_ms, consent_send, &l[0]);
+        coop_sync_tick(e[1], now_ms, consent_send, &l[1]);
+    }
+}
+/* two games in one room, accepted, with three small keys each (the pool holds 3) */
+static void chest_room(CoopSync *e[2], ConsentLink l[2]) {
+    static const uint8_t index_key[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    uint8_t seed[32] = {1};
+    const int ids[] = {1, 2};
+    const uint64_t sessions[] = {101, 202};
+    CoopRules rules;
+    coop_rules_default(&rules);
+    for (int i = 0; i < 2; i++) {
+        e[i] = coop_sync_new((uint64_t)(i + 1), G.schema);
+        seed[0] = (uint8_t)(i + 1);
+        coop_sync_index_key(e[i], index_key), coop_sync_seed(e[i], seed), coop_sync_limits(e[i], limit_fn, NULL);
+        coop_sync_name(e[i], i ? "Two" : "One");
+        coop_sync_rebind(e[i]);
+        coop_sync_settings(e[i], &rules, i == 0);
+        coop_sync_room(e[i], "CHESTS", i + 1, ids, sessions, 2, 1, now_ms);
+    }
+    l[0] = (ConsentLink){e[1], 1}, l[1] = (ConsentLink){e[0], 2};
+    for (int round = 0; round < 3; round++) {
+        chest_pump(e, l, 8000);
+        for (int i = 0; i < 2; i++) {
+            CoopOffer o;
+            if (coop_sync_offer(e[i], &o, now_ms) && !o.accepted) coop_sync_accept(e[i], o.token);
+            if (coop_sync_copy_wanted(e[i])) coop_sync_copied(e[i], 1);
+            coop_sync_pool_local(e[i], COOP_CAT_KEYS, I_KEYS, 3, -1, now_ms);
+        }
+    }
+    chest_pump(e, l, 4000);
+}
+/* One chest event in both games, then each game's pool. mine: which engine is the game under test. late: the chest flag is read a frame after the event ended. outside: both
+   games took a key from elsewhere (no event) before the event began. chain: the event ends, another begins half a second later, and the chest flag turns on at the end of that. */
+typedef struct { int mine, late, outside, chain; } ChestRun;
+static void chest_run(Ctx *c, ChestRun run, uint64_t events, Lines *lines, int64_t pool[2]) {
+    CoopSync *e[2];
+    ConsentLink l[2];
+    chest_room(e, l);
+    memset(lines, 0, sizeof *lines);
+    coop_sync_trace(e[run.mine], line_keep, lines);
+    G.eng = e[run.mine];
+    GFlag *chest = must(CHEST_A);
+    st(chest->addr + B_CURRENT, 0, 1), chest->last = 0, chest->room_set = 0;
+    st(events + 104, 0, 8), events_forget(), G.ev_start = G.ev_end = 0;
+    int32_t keys = 3;
+    if (run.outside) {
+        keys++;
+        coop_sync_pool_local(e[0], COOP_CAT_KEYS, I_KEYS, keys, -1, now_ms), coop_sync_pool_local(e[1], COOP_CAT_KEYS, I_KEYS, keys, -1, now_ms);
+        chest_pump(e, l, 3000);
+    }
+    st(events + 104, 1, 8);   /* both press A: the chest's event begins */
+    now_ms += 100, events_hold(c, now_ms);
+    const uint64_t began = now_ms;
+    chest_pump(e, l, 1400);
+    keys++;   /* the item is given: both games' keys rise before either's chest flag turns on */
+    coop_sync_pool_local(e[run.mine], COOP_CAT_KEYS, I_KEYS, keys, -1, now_ms);
+    coop_sync_pool_local(e[1 - run.mine], COOP_CAT_KEYS, I_KEYS, keys, -1, now_ms);
+    chest_pump(e, l, 1400);
+    if (run.chain) {   /* the event ends and another begins at once: one chain */
+        st(events + 104, 0, 8), events_hold(c, now_ms);
+        chest_pump(e, l, 500);
+        st(events + 104, 1, 8), events_hold(c, now_ms);
+        chest_pump(e, l, 1000);
+    }
+    st(events + 104, 0, 8);   /* the event ends and the game turns the chest's flag on */
+    st(chest->addr + B_CURRENT, 1, 1);
+    if (run.late) events_hold(c, now_ms), now_ms += 33;
+    scan_flag(c, mgr, chest, now_ms);
+    if (!run.late) events_hold(c, now_ms);
+    coop_sync_chest(e[1 - run.mine], CHEST_A, began, now_ms);   /* (the friend's host does what this host did) */
+    chest_pump(e, l, 8000);
+    for (int i = 0; i < 2; i++) coop_sync_pool(e[i], I_KEYS, &pool[i]);
+    G.eng = NULL;
+    coop_sync_free(e[0]), coop_sync_free(e[1]);
+}
+static void check_chests(Ctx *c) {
+    const uint32_t d1 = 0x61000001u;
+    make_database();
+    add(0, CHEST_A, 8, 0, 0, 0), add(0, CHEST_B, 8, 0, 0, 0), add(0, CHEST_C, 8, 0, 0, 0);
+    add(1, I_KEYS, 8, 0, 0, 3);
+    {
+        const uint32_t top[][2] = {{0x5301, d1}}, forest[][2] = {{M_SMALL_KEYS, I_KEYS}};
+        const uint32_t chests[][2] = {{0x5601, CHEST_A}, {0x5602, CHEST_B}, {0x5603, CHEST_C}};
+        add_struct(S_DUNGEON, top, 1), add_struct(d1, forest, 1), add_struct(S_TREASURE_BOX, chests, 3);
+    }
+    CHECK(build_table(c, mgr) == 1);
+    /* the table: the members of the chests' struct are chest flags (progress, shared); the others are not */
+    GFlag *chest = must(CHEST_A);
+    CHECK(chest && chest->chest && chest->cat == COOP_CAT_PROGRESS && !chest->is_int && !chest->room_set);
+    CHECK(must(CHEST_B)->chest && must(CHEST_C)->chest && !must(plain[0])->chest && !must(I_KEYS)->chest);
+    CHECK(G.nchests == 3);   /* read every frame, in the order of the table */
+    for (int i = 0; i < G.nchests; i++) CHECK(G.flags[G.chests[i]].chest);
+    const uint64_t events_holder = galloc(8), events = galloc(112);   /* the event manager: [[0x84c9e090] + 104] is the playing event */
+    st(0x84c9e090ull, events_holder, 8), st(events_holder, events, 8), st(events + 104, 0, 8);
+    G.trace = 1;
+    now_ms = 20000000;
+
+    /* a chest opened by both: the pool holds one key, whichever of the two keys is the lower, however the host sees the flag (the frame the event ends, a frame later) */
+    for (int mine = 0; mine < 2; mine++)
+        for (int late = 0; late < 2; late++) {
+            Lines lines;
+            int64_t pool[2] = {-1, -1};
+            logat = 0, logbuf[0] = 0;
+            chest_run(c, (ChestRun){.mine = mine, .late = late}, events, &lines, pool);
+            CHECK(pool[0] == 4 && pool[1] == 4);
+            CHECK(chest_ties(&lines, CHEST_A) == 1);   /* the game under test tied the gift to the chest, once */
+            CHECK(strstr(logbuf, "was opened here") != NULL);
+        }
+    /* the keys both took from elsewhere before are kept: the gift is what was gained since the event began, not the last few gains */
+    for (int mine = 0; mine < 2; mine++) {
+        Lines lines;
+        int64_t pool[2] = {-1, -1};
+        chest_run(c, (ChestRun){.mine = mine, .outside = 1}, events, &lines, pool);
+        CHECK(pool[0] == 6 && pool[1] == 6);
+    }
+    /* an event that ends and another that begins half a second later are one chain: the item came in the first */
+    for (int mine = 0; mine < 2; mine++) {
+        Lines lines;
+        int64_t pool[2] = {-1, -1};
+        chest_run(c, (ChestRun){.mine = mine, .chain = 1}, events, &lines, pool);
+        CHECK(pool[0] == 4 && pool[1] == 4);
+        CHECK(chest_ties(&lines, CHEST_A) == 1);
+    }
+
+    /* the room's set of a chest is not this player's opening: nothing is tied to it, whatever this game gained meanwhile (and the next turning on is its own again) */
+    {
+        CoopSync *e[2];
+        ConsentLink l[2];
+        chest_room(e, l);
+        Lines lines;
+        memset(&lines, 0, sizeof lines);
+        coop_sync_trace(e[0], line_keep, &lines);
+        G.eng = e[0];
+        GFlag *b = must(CHEST_B);
+        logat = 0, logbuf[0] = 0;
+        ProgressWrite w = {.ctx = c, .mgr = mgr};
+        const CoopApply set = {0, COOP_CAT_PROGRESS, CHEST_B, 1};
+        st(events + 104, 1, 8), events_forget(), G.ev_start = G.ev_end = 0;
+        now_ms += 100, events_hold(c, now_ms);
+        CHECK(progress_write(&w, &set) == 1 && b->room_set);   /* the room gave it: set in the game's own ring */
+        chest_pump(e, l, 1000);
+        coop_sync_pool_local(e[0], COOP_CAT_KEYS, I_KEYS, 4, -1, now_ms);   /* a key from somewhere else in the same event */
+        chest_pump(e, l, 1000);
+        st(events + 104, 0, 8), st(b->addr + B_CURRENT, 1, 1);   /* the game's drain turns the flag on */
+        scan_flag(c, mgr, b, now_ms), events_hold(c, now_ms);
+        CHECK(!b->room_set && b->last == 1);
+        CHECK(chest_ties(&lines, CHEST_B) == 0 && strstr(logbuf, "was opened here") == NULL);
+        G.eng = NULL;
+        coop_sync_free(e[0]), coop_sync_free(e[1]);
+    }
+    /* a chest flag with no event around it (a load that puts a set chest back is not a flip, a flag turning on outside any event) ties nothing */
+    {
+        CoopSync *e[2];
+        ConsentLink l[2];
+        chest_room(e, l);
+        Lines lines;
+        memset(&lines, 0, sizeof lines);
+        coop_sync_trace(e[0], line_keep, &lines);
+        G.eng = e[0];
+        GFlag *cc = must(CHEST_C);
+        logat = 0, logbuf[0] = 0;
+        st(events + 104, 1, 8), events_forget(), G.ev_start = G.ev_end = 0;
+        now_ms += 100, events_hold(c, now_ms);
+        chest_pump(e, l, 1400);
+        coop_sync_pool_local(e[0], COOP_CAT_KEYS, I_KEYS, 4, -1, now_ms);
+        chest_pump(e, l, 500);
+        st(events + 104, 0, 8), events_hold(c, now_ms);   /* the event ended */
+        chest_pump(e, l, 1500);                            /* and a moment more than the window passes */
+        st(cc->addr + B_CURRENT, 1, 1);
+        scan_flag(c, mgr, cc, now_ms);
+        CHECK(chest_ties(&lines, CHEST_C) == 0 && cc->last == 1);
+        G.eng = NULL;
+        coop_sync_free(e[0]), coop_sync_free(e[1]);
+    }
+    G.trace = 0;
+    if (!failures) printf("PASS: a chest's gift: the host ties it to the chest flag its own player's game turned on (not the room's set, not a flag with no event around it), from the start of the event or chain, and a chest two games opened is one key in the pool\n");
+}
+
 /* a beaten boss: one set for each of the eight bosses (tests/oot_coop_boss_checks.h) */
 #include "oot_coop_boss_checks.h"
 
@@ -2791,6 +2990,7 @@ int main(int argc, char **argv) {
     check_accept_log(COOP_ROOM_COOP);
     check_accept_log(COOP_ROOM_PVP_SETUP);
     check_hud_refresh(&c);
+    check_chests(&c);
     if (failures) {
         fprintf(stderr, "%d checks failed; the log:\n%s", failures, logbuf);
         return 1;

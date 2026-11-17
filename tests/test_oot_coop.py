@@ -326,6 +326,20 @@ MUTATIONS = {
     "own-flow-for-every-kind": ("{S_HINT_BALLOON, 28, 0}", "{S_HINT_BALLOON, 28, 1}"),
     "code-read-special-line-dropped": ("0x7742091f, 0xb8c0d92b, 0x43351858, 0x87fb0ec1, 0x6a848145, 0x19dadb95, 0x58bc20c6};", "0xb8c0d92b, 0x43351858, 0x87fb0ec1, 0x6a848145, 0x19dadb95, 0x58bc20c6};"),
     "hint-list-not-asked-for-by-the-thread": ("scenes_unzs, seen_kinds, sizeof seen_kinds / sizeof *seen_kinds};", "scenes_unzs, NULL, 0};"),
+    # each breaks one rule of a chest's gift (the host tells the engine when its own player's game turns a chest's flag on: docs/coop.md, "Known limits of progress sync")
+    "chest-not-told": ("const int tied = coop_sync_chest(G.eng, f->hash, since, now);", "const int tied = 0;"),
+    "room-chest-told": ("if (room || !since) return;", "if (!since) return;"),
+    "no-event-told": ("if (room || !since) return;", "if (room) return;"),
+    "room-set-not-noted": ("    if (f->chest) f->room_set = 1;   /* the chest's flag turns on in the game because of the room, not because this player opened it */\n", ""),
+    "event-chain-broken": ("G.ev_start = G.ev_end && now - G.ev_end <= CHEST_EVENT_MS ? G.ev_start : now;", "G.ev_start = now;"),
+    "event-just-ended-forgotten": ("    return G.ev_end && now - G.ev_end <= CHEST_EVENT_MS ? G.ev_start : 0;", "    return 0;"),
+    "stale-event-kept": ("    return G.ev_end && now - G.ev_end <= CHEST_EVENT_MS ? G.ev_start : 0;", "    return G.ev_start;"),
+    "gift-from-too-early": ("    if (G.event_on) return G.ev_start;", "    if (G.event_on) return 1;"),
+    "chests-not-from-the-struct": ("w.set = &s.chests;\n    if ((e = struct_of(c, mgr, S_TREASURE_BOX)))", "w.set = &s.chests;\n    if ((e = struct_of(c, mgr, S_FIRST_GET)))"),
+    "chest-bit-not-set": ("f->chest = !type && cl.cat == COOP_CAT_PROGRESS && hset_has(&s.chests, h);", "f->chest = 0;"),
+    "chest-list-empty": ("if (G.flags[i].chest) G.chests[G.nchests++] = i;", "if (0) G.chests[G.nchests++] = i;"),
+    "chests-read-in-slices-only": ("for (int i = 0; i < G.nchests; i++) {   /* the chests' flags every frame", "for (int i = 0; i < 0 * G.nchests; i++) {   /* the chests' flags every frame"),
+    "bind-keeps-the-room-mark": ("        f->room_set = 0;\n", ""),
 }
 
 
@@ -412,13 +426,40 @@ def hint_wiring(coop):
     return problems
 
 
+def chest_wiring(coop):
+    """What a chest's gift needs outside the cut-out pieces (the list of what is missing; empty when it all is there): the scan reads the chests' flags every frame (the
+    frame a chest's event ends is the one its gift is tied in, before the present's apply), the progress writer notes a chest it sets after the set that was made, a bind
+    forgets the note, the events' memory is kept where the room's values are held, and the table reads the chests' struct."""
+    problems = []
+
+    def part(marker):
+        return piece(coop, marker) if coop.count(marker) == 1 else ""
+
+    scan = part("static void scan(")
+    if "i < G.nchests; i++" not in scan or "scan_flag(c, mgr, f, now)" not in scan:
+        problems.append("scan does not read the chests' flags every frame (G.nchests)")
+    write = part("static int progress_write(")
+    if "if (f->chest) f->room_set = 1;" not in write or write.find("if (!set_flag(") > write.find("f->room_set = 1;"):
+        problems.append("progress_write does not note a chest flag it set after the set that was made (room_set)")
+    if "f->room_set = 0;" not in part("static void bind_tables("):
+        problems.append("a bind does not forget the room's notes of chest flags (room_set in bind_tables)")
+    hold = part("static int events_hold(")
+    if "G.ev_end = now;" not in hold or "G.ev_start =" not in hold:
+        problems.append("events_hold does not keep when the latest event began and ended (ev_start, ev_end)")
+    if "struct_of(c, mgr, S_TREASURE_BOX)" not in part("static int build_table("):
+        problems.append("build_table does not read the members of the chests' struct (S_TREASURE_BOX)")
+    if "chest_opened(f, now);" not in part("static void scan_flag("):
+        problems.append("scan_flag does not tell chest_opened when a chest's flag turns on")
+    return problems
+
+
 def run_mutation(a, host, coop, docs, temp, name):
     """One broken copy of host/oot_coop.c (MUTATIONS[name]): (name, whether it was caught, the first line of what caught it)."""
     old, new = MUTATIONS[name]
     if coop.count(old) != 1:
         raise SystemExit("mutation anchor missing or ambiguous: %s (%d): %s" % (name, coop.count(old), old[:70]))
     broken = coop.replace(old, new, 1)
-    if boss_wiring(broken, docs) or hint_wiring(broken):
+    if boss_wiring(broken, docs) or hint_wiring(broken) or chest_wiring(broken):
         return name, True, "the wiring check fails"
     # (a broken copy compiles without -Werror and without the sanitizers, and may leave a variable unused: only the real source is held to them)
     extra, r = run_fixture(a, host, broken, temp, name, [["-Wno-error"]])
@@ -459,6 +500,7 @@ def main():
         print("the flags left out of the room are named in no other source (but the age)")
     boss_problems = boss_wiring(coop, (a.source_root.resolve() / "docs" / "coop.md").read_text(encoding="utf-8"))
     boss_problems += hint_wiring(coop)
+    boss_problems += chest_wiring(coop)
     for problem in boss_problems:   # (reported, and the fixture still runs: a failing-before run shows the behaviour's checks too)
         print("FAIL: %s" % problem)
     if boss_problems:

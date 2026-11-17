@@ -1556,23 +1556,23 @@ of one shop's keeper): each is named by its own flow, and nothing says its flow 
 
 ### Known limits of progress sync
 
-- **Two players taking the same chest** before the other's chest flag is there both get its item: the game sets a chest's own
-  flag when the chest's event ends, a second or two after it gave the item, so the window is the whole event and not only the
-  network delay. What the pools count is one gift. When a game's own player's chest flag turns on (not when the room sets it),
-  the game ties what its pools gained since that chest's event began to the flag, and its record of each such pool names the
-  chest (`chest`, the flag's hash, signed with the rest of the record). Of the records of one pool that name one chest the one
-  of the lowest key keeps its gain; every other game takes its own back, once, as a spend of the same amount, the moment it
-  holds the record of a lower key naming that chest. Games decide from signed records only, so they agree whoever passed a
-  record on and in whatever order the messages came; a key chest opened by two (or three) players at once is one key in the
-  pool, on both sides, a moment after the later event ends (`coop: sync: pool keys ...: the chest ... gave member N the same
-  gift: this game takes its 1 back` with `HOS_COOP_TRACE=1`). The item itself stays in the game that opened the chest: what no
-  pool counts (a heart piece, a rupee with rupees per player) each player who opened the chest has. The rule is for what a
-  pool counts: items and flags are merged by their highest value and were never counted twice. It needs the chest's own flag
-  to turn on after the gift, as in the one chest seen in a game; a chest whose flag turns on before its gift, a record that
-  names a chest of its latest gift only (a player who opens a second chest before he held the lower key's record for the
-  first keeps that first gain), and records of keys this player did not accept (a pool counts none of them) leave the pool as it was.
-  A player the room admitted to the pools could name any chest in his record with a lower key than yours and take your gain
-  for it: no more than he could do by spending the keys the pool holds.
+- **Two players taking the same chest** before the other's chest flag is there both get its item: the game turns a chest's own flag
+  on when the chest's event ends, a second or two after it gave the item, so the window is the whole event and not only the
+  network delay. A pool still counts one gift. When the chest's flag turns on in a game because its own player opened the
+  chest (not because the room set it), the game ties what its pools gained since the chest's event began to that flag, and its
+  record of each such pool names the chest (`chest`, the flag's hash, signed with the rest of the record). Of the records of
+  one pool that name one chest the one of the lowest key keeps its gain; every other game takes its own back, once, as a
+  spend of the same amount, when it holds that record (with `HOS_COOP_TRACE=1`: `the chest ... gave member N the same gift:
+  this game takes its 1 back`). Games decide from signed records only, so they agree whoever passed a record on and in
+  whatever order the messages came: a key chest opened by two (or three) players at once is one key in the pool, on every
+  side, a moment after the last event ends. The item itself stays in the game that opened the chest, and what no pool counts
+  (a heart piece, rupees per player) each player who opened it has: flags and items were never counted twice, only a pool's
+  gains. What it does not cover: a chest whose flag turns on before its item is given (only the one chest seen in a game
+  is known), a player who opens a second chest before he held the lower key's record for the first (a record names the chest
+  of its latest gift only; that gain stays), and a key this player did not accept (a pool counts none of its records, so its
+  chest takes nothing back; if the player accepts it later the games look again). A player the room admitted to the pools can
+  name any chest in his record and, with a lower key than yours, take your gain for it: no more than he could do by spending
+  the keys the pool holds.
 - **A played-event flag that opens a way arrives at once**, also in a game that did not play that event, with every setting of
   [Story scenes](#story-scenes). The room's own change (a ladder that falls, a lift that lowers) is not made in a game that is
   already in the room, and the event cannot play there again; leaving and entering the room makes it from the flag. Another

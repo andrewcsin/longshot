@@ -33,6 +33,10 @@
 // 12. A game that takes nothing for a while (an event is playing there): what the room has stays queued and is counted
 //    (coop_sync_pending) without being taken, only values the game lacks and only once the room is open to it, and every one
 //    is handed out after, none lost and none lowered.
+// 13. A chest's gift counts once (coop_sync_chest; tests/test_coop_chest_once.py breaks the engine on purpose): a chest opened by two or three
+//    players before either chest flag exists (its event ends 1.4 s after the item is given) is one key in the pool, whichever key is the lower, also
+//    0.6 s apart and at 30 % loss; two chests are two, a key taken before the event and a door's key spent meanwhile are kept, a pooled wallet works
+//    the same; a record's chest is signed with it; a key this player did not accept takes nothing back until it is accepted.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -834,6 +838,27 @@ static void check_chest_once(void) {
     flag_of(&g[1], KEYS_FOREST)->value -= 1;
     now = run(&net, now, 12000);
     chest_report("one chest opened by both and a door opened at once", g, 2, KEYS_FOREST, 3);
+    for (int i = 0; i < 2; i++) game_free(&g[i]);
+    free(net.q), net = (Net){0};
+
+    // a key both picked up before (a pot, a skulltula) is not the chest's gift: it is kept, the chest's is one: 3 + 2 + 1
+    now = chest_room(&net, g, 2, "CHEST9", 0);
+    flag_of(&g[0], KEYS_FOREST)->value += 1, flag_of(&g[1], KEYS_FOREST)->value += 1;
+    now = run(&net, now, 5000);
+    o[0] = (Open){0, now + 100, CHEST_1, KEYS_FOREST, 1, 0}, o[1] = (Open){1, now + 100, CHEST_1, KEYS_FOREST, 1, 0};
+    now = run_opens(&net, now, o, 2, 12000);
+    chest_report("keys taken before the chest's event are not its gift", g, 2, KEYS_FOREST, 6);
+    for (int i = 0; i < 2; i++) game_free(&g[i]);
+    free(net.q), net = (Net){0};
+
+    // a host that does not know when the event began (since 0) ties the gains of the last 20 s at most: a key taken 25 s ago is not a chest's gift
+    now = chest_room(&net, g, 2, "CHESTA", 0);
+    flag_of(&g[0], KEYS_FOREST)->value += 1;
+    now = run(&net, now, 25000);
+    CHECK(coop_sync_chest(g[0].eng, CHEST_1, 0, now) == 0, "a key taken 25 s before the chest's flag is tied to it");
+    flag_of(&g[0], KEYS_FOREST)->value += 1;
+    now = run(&net, now, 2000);
+    CHECK(coop_sync_chest(g[0].eng, CHEST_2, 0, now) == 1, "a key taken 2 s before the chest's flag is not tied to it");
     for (int i = 0; i < 2; i++) game_free(&g[i]);
     free(net.q), net = (Net){0};
 
@@ -2100,6 +2125,94 @@ static uint64_t game_kid(const Game *g, const char *code) {
     game_key_seed(g, code, k);
     coop_sign_keypair(k, sk, pk);
     return pk_kid(pk);
+}
+
+// ---- 8b. the gift of a chest against a hostile member and a half-accepted room
+
+// A client value whose game signs with a key of a lower id than the one of client than_client in room code.
+static uint64_t client_with_lower_kid(uint64_t than_client, const char *code) {
+    static Game probe;
+    memset(&probe, 0, sizeof probe);
+    probe.client = than_client;
+    const uint64_t want = game_kid(&probe, code);
+    for (uint64_t c = 0x900;; c++) {
+        probe.client = c;
+        if (game_kid(&probe, code) < want) return c;
+    }
+}
+
+static void check_chest_hostile(void) {
+    // the chest a record names is signed with it: Y's record with another chest, newer than the one X holds, fails its signature and is refused, and the genuine
+    // record, with its own chest, is taken
+    {
+        Net net = {0};
+        Game x, y, z;
+        game_init(&x, 1, 0x1C1), game_init(&y, 2, 0x1C2), game_init(&z, 3, 0x1C3);
+        defaults(&x, 1), defaults(&y, 0), defaults(&z, 0);
+        flag_of(&x, KEYS_FOREST)->value = 3, flag_of(&y, KEYS_FOREST)->value = 3, flag_of(&z, KEYS_FOREST)->value = 3;
+        net.games[0] = &x, net.games[1] = &y, net.games[2] = &z, net.present[0] = net.present[1] = net.present[2] = 1;
+        uint64_t now = run(&net, (net_roster(&net, "CHESTH", 1000), 1000), 15000);
+        uint8_t seed[32], buf[COOP_MAX_PAYLOAD];
+        game_key_seed(&y, "CHESTH", seed);
+        const uint32_t epoch = coop_sync_pool_epoch(x.eng), chest = 0xC4E5701, other = 0xC4E5702;
+        uint8_t *end = entry_record_chest(buf + 6, "CHESTH", COOP_CAT_KEYS, KEYS_FOREST, seed, epoch, 1001, 3, 1, 0, chest);
+        memcpy(buf + 6 + 6 + COOP_PK_LEN + 20, &other, 4);   // the chest field of the entry, changed after the signature
+        CoopSyncStats before, forged, genuine;
+        coop_sync_stats(x.eng, &before);
+        inject(&x, NULL, 2, buf, end, 1, now);
+        coop_sync_stats(x.eng, &forged);
+        CHECK(forged.rejected == before.rejected + 1 && forged.merged == before.merged, "chest: a record with another chest than the one it was signed with is refused (rejected %u -> %u, merged %u -> %u)",
+              before.rejected, forged.rejected, before.merged, forged.merged);
+        end = entry_record_chest(buf + 6, "CHESTH", COOP_CAT_KEYS, KEYS_FOREST, seed, epoch, 1001, 3, 1, 0, chest);
+        inject(&x, NULL, 2, buf, end, 1, now + 10);
+        coop_sync_stats(x.eng, &genuine);
+        CHECK(genuine.merged == forged.merged + 1 && genuine.rejected == forged.rejected, "chest: the same record with its own chest is taken (merged %u -> %u, rejected %u -> %u)",
+              forged.merged, genuine.merged, forged.rejected, genuine.rejected);
+        // two records in one section (Y's next one and Z's, passed on by Y) are both taken: a record is as long as a section says
+        uint8_t seedz[32];
+        game_key_seed(&z, "CHESTH", seedz);
+        end = entry_record_chest(buf + 6, "CHESTH", COOP_CAT_KEYS, KEYS_FOREST, seed, epoch, 1002, 3, 1, 0, chest);
+        end = entry_record_chest(end, "CHESTH", COOP_CAT_KEYS, KEYS_FOREST, seedz, epoch, 1001, 3, 1, 0, chest);
+        inject(&x, NULL, 2, buf, end, 2, now + 20);
+        CoopSyncStats two;
+        coop_sync_stats(x.eng, &two);
+        CHECK(two.merged == genuine.merged + 2, "chest: two records of one section are both taken (merged %u -> %u)", genuine.merged, two.merged);
+        game_free(&x), game_free(&y), game_free(&z);
+        free(net.q);
+    }
+
+    // a record of a key this player did not accept counts for nothing in its pool, so its chest takes nothing back from this player: A did not accept C (the maker B admitted
+    // it), C's key is the lower, C and A open one chest, and A's pool holds its own key
+    {
+        Net net = {0};
+        Game a, b, c;
+        const uint64_t client_c = client_with_lower_kid(0x1D1, "CHESTU");
+        game_init(&a, 1, 0x1D1), game_init(&b, 2, 0x1D2), game_init(&c, 3, client_c);
+        defaults(&a, 0), defaults(&b, 1), defaults(&c, 0);
+        flag_of(&a, KEYS_FOREST)->value = flag_of(&b, KEYS_FOREST)->value = flag_of(&c, KEYS_FOREST)->value = 3;
+        net.games[0] = &a, net.games[1] = &b, net.games[2] = &c, net.present[0] = net.present[1] = 1;
+        uint64_t now = run(&net, (net_roster(&net, "CHESTU", 1000), 1000), 15000);
+        a.ask = 1;   // A accepts nobody more; the maker accepts the newcomer and so admits it to the pools
+        net.present[2] = 1;
+        now = run(&net, (net_roster(&net, "CHESTU", now), now), 15000);
+        CHECK(coop_sync_accepted_key(b.eng, game_kid(&c, "CHESTU")) && !coop_sync_accepted_key(a.eng, game_kid(&c, "CHESTU")), "chest: the maker accepted C and A did not");
+        Open o[2] = {{0, now + 100, CHEST_1, KEYS_FOREST, 1, 0}, {2, now + 100, CHEST_1, KEYS_FOREST, 1, 0}};
+        now = run_opens(&net, now, o, 2, 15000);
+        int64_t v = -1;
+        coop_sync_pool(a.eng, KEYS_FOREST, &v);
+        CHECK(v == 4, "chest: a record of a key A did not accept names the chest and takes A's gain back (A's pool %lld, not 4)", (long long)v);
+        // A accepts C later: the record counts from then on, and A, whose key is the higher, takes its gain back (the engine looks again as its records change): one key everywhere
+        a.ask = 0;
+        now = run(&net, now, 15000);
+        for (int i = 0; i < 3; i++) {
+            coop_sync_pool(net.games[i]->eng, KEYS_FOREST, &v);
+            CHECK(v == 4 && value_of(net.games[i], KEYS_FOREST) == 4, "chest: once A accepts C, A takes its gain back and the pool holds one key for the chest in all three games (player %d: pool %lld, shown %d)",
+                  i + 1, (long long)v, value_of(net.games[i], KEYS_FOREST));
+        }
+        game_free(&a), game_free(&b), game_free(&c);
+        free(net.q);
+    }
+    printf("coop-sync-test: chest gifts against others: a record's chest is signed with it and records of one section are all taken; a key this player did not accept takes nothing back until it is accepted, then one key is in the pool in all three games\n");
 }
 
 // A DIGEST of the identity of key (sk, pk) for member id in session (prev: the session before it, from the fifth review
@@ -4196,6 +4309,7 @@ int main(int argc, char **argv) {
     }
     if (argc > 1 && !strcmp(argv[1], "chest-once")) {   // only the chest's gift (tests/test_coop_chest_once.py breaks the engine on purpose)
         check_chest_once();
+        check_chest_hostile();
         return fails != 0;
     }
     if (getenv("COOP_ADVERSARY")) {
@@ -4215,6 +4329,7 @@ int main(int argc, char **argv) {
     check_rules();
     check_keys();
     check_chest_once();
+    check_chest_hostile();
     check_carry_over();
     check_event_hold();
     check_hostile();

@@ -395,9 +395,16 @@ def prepare(game, b, required=True):
     return None
 
 
+def fsr_args(environ):
+    """--fsr for make_game.py when the shell asks for AMD FSR 4 (LONGSHOT_FSR=1). A pack of the renderer alone is built by
+    nx2/build.py, which reads LONGSHOT_FSR itself; make_game.py clears it unless it gets --fsr. Without this a pack that
+    builds the game (a change under host/) silently lost FSR 4 that the same shell's renderer-only pack had"""
+    return ["--fsr"] if environ.get("LONGSHOT_FSR") == "1" else []
+
+
 def make_game(tree, b, work, game, env):
     run([sys.executable, "-I", "nx2/make_game.py", "--romfs", b["romfs"], "--exefs", b["exefs"], "--work", work, "--out", game,
-         "--language", b.get("language", "en-US")], tree, dict(env, LONGSHOT_KEEP_BUILD_FILES="1"))
+         "--language", b.get("language", "en-US")] + fsr_args(os.environ), tree, dict(env, LONGSHOT_KEEP_BUILD_FILES="1"))
 
 
 def read_base(d):

@@ -5537,7 +5537,7 @@ void present_hand_off(uint32_t index, VkFence done);
 void present_finish(VkResult res, bool on_presenter);
 std::atomic<bool> presenter_surface_lost{false};   // (the presenter thread's present: VK_ERROR_SURFACE_LOST_KHR, for present_image)
 }  // namespace
-// doc: docs/design.md#13-frame-generations-presents-at-v-sync-off-as-rules (rule 4: a frame slot per frame of both sets)
+// doc: docs/design.md#13-frame-generations-presents-as-rules (rule 4: a frame slot per frame of both sets)
 /// (longshot) The frame slots present_image uses while frame generation runs, for the sets a swapchain is made for
 /// (vk_main.cpp create_swapchain: framegen is swapchain_framegen's multiplier, 0 none; two_sets where the swapchain does not
 /// wait for a refresh and RX_VK_FG_TIMELINE is on). Each present waits for the copy last made in its slot, so the slots are

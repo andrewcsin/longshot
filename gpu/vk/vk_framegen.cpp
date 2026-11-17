@@ -200,7 +200,7 @@ void fixed_dues(int64_t last, int64_t now, int made, int64_t delay, int64_t* due
 /// one), and its game frame that much later, where the next set's first one follows
 int64_t pace_lead(int64_t frame, int made) { return made > 0 ? frame * made / (made + 1) : 0; }
 
-// doc: docs/design.md#13-frame-generations-presents-at-v-sync-off-as-rules (rule 3: the GPU's delay from sets taken as they came)
+// doc: docs/design.md#13-frame-generations-presents-as-rules (rule 3: the GPU's delay from sets taken as they came)
 /// (longshot) The GPU's delay that a fixed multiplier's sets are shown at past their lead (fg.late_ns), from what the last
 /// set needed: its own delay (extra_ns) and how late (negative: early) its first frame could be shown against its time,
 /// and a millisecond to spare. The set's frames are done with the game frame's GPU work, so shown at times that did not
@@ -213,7 +213,7 @@ int64_t pace_delay(int64_t extra, int64_t need, int64_t frame) {
     return std::clamp<int64_t>(extra, 0, frame);
 }
 
-// doc: docs/design.md#13-frame-generations-presents-at-v-sync-off-as-rules (rule 2: sets on the game's timeline, any mode)
+// doc: docs/design.md#13-frame-generations-presents-as-rules (rule 2: sets on the game's timeline, any mode)
 /// (longshot) Whether display_main shows a fixed multiplier's set at its times on the game's timeline (by_time): whatever
 /// Frame pacing says and whatever the swapchain's mode. Where it does not wait for a refresh (immediate: V-Sync Off;
 /// mailbox), shown as they came, a set's frames went out within a millisecond, the made frames hardly on the screen, and
@@ -588,7 +588,7 @@ void wait_until_near(int64_t ns) {
     std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
 }
 
-// doc: docs/design.md#13-frame-generations-presents-at-v-sync-off-as-rules (rule 4: the spare images a set presented ahead holds)
+// doc: docs/design.md#13-frame-generations-presents-as-rules (rule 4: the spare images a set presented ahead holds)
 /// Present ahead (display_main): a set's copies go to the GPU together, ahead of their presents, which holds as many
 /// swapchain images acquired at once as the set has frames, so only where the swapchain has that many to spare (an acquire
 /// past them has to time out, the Vulkan spec); a set it cannot hold is shown one frame at a time. pace: Frame pacing On,

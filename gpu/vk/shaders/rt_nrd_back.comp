@@ -1,7 +1,9 @@
 #version 460
 // The path-traced mode's denoiser plug-in, the back pass (vk_rt_nrd.cpp, rt_nrd_policy.h, docs/ray-tracing.md, Path-traced mode, the plug-in). Ours, not #727's. The plug-in's two denoised signals (Y, Co, Cg and the
 // normalized hit distance) are made linear and the albedos put back, as rt_pd.comp's composition does: albedo * the diffuse irradiance + the specular light * the specular albedo, into the scene's colour, for the pixels the
-// front pass covered. With the plug-in's debug layer asked for (a view number of 20), the layer is what the covered pixels show where it has anything (its alpha).
+// front pass covered. SCALED (nf.scale.x > 1): the signals are at the scale's size, one sample for each block of scale x scale pixels; each full-size pixel takes them from the four samples round it (a bilinear
+// weight over the samples' places, which are the blocks' sample pixels), each weighed again by how well its surface agrees with the pixel's (the sample's distance in the stamp against the pixel's, and the normals'
+// cosine to the 32nd), a joint bilateral upsample; where none of them agrees, the nearest covered one. The sun's direct light, which the trace pass made at full size into plane 0, is added whole. With the plug-in's debug layer asked for (a view number of 20), the layer is what the covered pixels show where it has anything (its alpha).
 #extension GL_EXT_samplerless_texture_functions : enable
 
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -21,6 +23,7 @@ layout(binding = 7, std140, row_major) uniform NrdFrame {
     vec4 eye;
     ivec4 size;           // (x, y: the scene's size; z: the plane of this frame's surface stamps; w: the view number: 14 the diffuse alone, 15 the specular alone, 20 the plug-in's debug layer)
     vec4 hit;
+    ivec4 scale;          // (x: the scale a side of the denoised signals against the scene's, 1 full size; y, z: the sample pixel's offset in its block)
 } nf;
 layout(binding = 8) uniform sampler2D debug_layer;
 
@@ -46,7 +49,7 @@ void main() {
     if (any(greaterThanEqual(g, nf.size.xy))) return;
     if (imageLoad(accum, g + ivec2(nf.size.z * nf.size.x, 0)).x <= 0.0) return;   // (not covered: the game's colour stays)
     const int view = nf.size.w;
-    if (view >= 1 && view <= 13) return;   // (the trace pass's own views are in the scene already)
+    if ((view >= 1 && view <= 13) || view == 16) return;   // (the trace pass's own views are in the scene already)
     if (view == 20) {
         const vec4 d = texelFetch(debug_layer, g, 0);
         if (d.a > 0.0) imageStore(scene, g, vec4(pow(d.rgb, vec3(2.2)), 1.0));
@@ -57,9 +60,39 @@ void main() {
     const float rough = clamp(nr.w, 0.0, 1.0);
     const vec3 albedo = texelFetch(guide_albedo, g, 0).rgb, f0 = texelFetch(guide_specular, g, 0).rgb;
     const vec3 dir = normalize(world_of(g, 1.0) - nf.eye.xyz);
-    const vec3 diffuse = from_ycocg(texelFetch(den_diffuse, g, 0).rgb), specular = from_ycocg(texelFetch(den_specular, g, 0).rgb);
+    vec3 diffuse, specular, sun = vec3(0.0);
+    if (nf.scale.x == 1) {
+        diffuse = from_ycocg(texelFetch(den_diffuse, g, 0).rgb), specular = from_ycocg(texelFetch(den_specular, g, 0).rgb);
+    } else {
+        // the joint bilateral upsample from the scaled signals
+        const int S = nf.scale.x;
+        const ivec2 off = nf.scale.yz, ss = (nf.size.xy + (S - 1)) / S;
+        const float dist = imageLoad(accum, g + ivec2(nf.size.z * nf.size.x, 0)).x;
+        const ivec2 t0 = ivec2(floor(vec2(g - off) / float(S)));
+        const vec2 f = (vec2(g - off) - vec2(t0) * float(S)) / float(S);
+        vec3 sum_d = vec3(0.0), sum_s = vec3(0.0), best_d = vec3(0.0), best_s = vec3(0.0);
+        float sum_w = 0.0, best = -1.0;
+        for (int j = 0; j < 2; j++) {
+            for (int i = 0; i < 2; i++) {
+                const ivec2 tc = clamp(t0 + ivec2(i, j), ivec2(0), ss - 1);
+                const ivec2 gt = min(tc * S + off, nf.size.xy - 1);
+                const vec4 stt = imageLoad(accum, gt + ivec2(nf.size.z * nf.size.x, 0));
+                if (stt.x <= 0.0) continue;   // (its sample pixel is not covered: it has no light of its own)
+                const float ws = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y);
+                const vec4 nq = texelFetch(guide_normal, gt, 0);
+                const vec3 Nq = nq.xyz / max(length(nq.xyz), 1e-4);
+                const float w = ws * exp(-abs(stt.x - dist) / (0.02 * dist + 1e-4)) * pow(max(dot(N, Nq), 0.0), 32.0);
+                const vec3 dq = from_ycocg(texelFetch(den_diffuse, tc, 0).rgb), sq = from_ycocg(texelFetch(den_specular, tc, 0).rgb);
+                sum_d += w * dq, sum_s += w * sq, sum_w += w;
+                if (ws > best) best = ws, best_d = dq, best_s = sq;
+            }
+        }
+        diffuse = sum_w > 1e-4 ? sum_d / sum_w : best_d;
+        specular = sum_w > 1e-4 ? sum_s / sum_w : best_s;
+        sun = max(imageLoad(accum, g).rgb, vec3(0.0));
+    }
     const vec3 spec_albedo = max(specular_albedo(f0, rough, max(dot(N, -dir), 1e-3)), vec3(0.02));
-    vec3 shown = max(albedo * diffuse + specular * spec_albedo, vec3(0.0));
+    vec3 shown = max(sun + albedo * diffuse + specular * spec_albedo, vec3(0.0));
     if (view == 14) shown = pow(diffuse / (1.0 + diffuse), vec3(2.2));
     else if (view == 15) shown = pow(specular / (1.0 + specular), vec3(2.2));
     if (!any(isnan(shown)) && !any(isinf(shown))) imageStore(scene, g, vec4(shown, 1.0));

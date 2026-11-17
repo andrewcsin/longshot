@@ -83,8 +83,8 @@ def main():
 
     # 2. the block and the writes
     block = main_cs[main_cs.index("uniform PtFrame {"):main_cs.index("} pt;")]
-    need(block.count("mat4") == 2 and block.count("vec4") == 17 and block.count("ivec4") == 4, "the pass's block: two matrices, thirteen vectors, four integer vectors (400 bytes)")
-    need("static_assert(sizeof(Frame) == 400" in host and "float inv_view_proj[16];" in function(host, "struct Frame {") and "float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];" in function(host, "struct Frame {") and
+    need(block.count("mat4") == 2 and block.count("vec4") == 18 and block.count("ivec4") == 5, "the pass's block: two matrices, thirteen vectors, five integer vectors (416 bytes)")
+    need("static_assert(sizeof(Frame) == 416" in host and "float inv_view_proj[16];" in function(host, "struct Frame {") and "float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];" in function(host, "struct Frame {") and
          "int32_t size[4], frame[4];" in function(host, "struct Frame {") and "float bias[4], stop[4], lunit[4];" in function(host, "struct Frame {") and "int32_t lights[4];" in function(host, "struct Frame {") and "float hit[4], bounce[4], more[4], mover[4];" in function(host, "struct Frame {"), "the host's block is the shader's")
     need("kMaxWrites = 24, kMaxBuffers = 16" in host and "bool overflow = false;" in host and "if (w.overflow) return;" in function(host, "void run(") and "if (!w.overflow)" in host, "a push past the writes' arrays is refused")
     # (the main pass: 11 writes, 13 with the cut-outs' tables; buffers 3 + 2; both under the arrays)
@@ -141,7 +141,7 @@ def main():
     need("pt.prev_view_proj * vec4(P, 1.0)" in main_cs and "float prev_view_proj[16];" in function(host, "struct Frame {") and "float prev_eye[4];" in function(host, "struct Frame {") and "std::memcpy(fr.prev_view_proj, v.prev_view_proj" in host and
          "view == 11" in main_cs and '"motion"' in policy, "D0: the frame before's matrix through the world place, the motion view, the stamps of both frames")
     at = function(host, "void at_fog(")
-    need("if (hidden(mode(), opts.rt_shown)) {" in at and at.index("if (hidden(mode(), opts.rt_shown))") < at.index("scene_tlas(cmd)") < at.index("run(cmd, use_hit ? k.hit : use_bounce ? k.bounce : k.main") and
+    need("if (hidden(mode(), opts.rt_shown)) {" in at and at.index("if (hidden(mode(), opts.rt_shown))") < at.index("scene_tlas(cmd)") < at.index("run(cmd, pipe, w, v.width, v.height") and
          '#include "rt_toggle.h"' in host and "k.was_hidden = true;" in at and "k.lights_picture = now" in at and at.index("if (hidden(mode(), opts.rt_shown))") < at.index("k.lights_picture = now"),
          "the Ray tracing: show row (and F8) hides the mode: before any of the pass, so no picture is written, no history is touched and the lantern lights' pass does not stand aside")
     need("(pt.frame.z & 8) == 0 ? 1 : 5" in main_cs and "((k.runs & 1) != 0 ? 8 : 0)" in host and "static_cast<int32_t>(k.runs & 1)" in host, "the stamps' and the history's parity follow the pass's own runs, so frames it stood aside for leave the last run the previous one")
@@ -151,11 +151,18 @@ def main():
     need("bindless::stats()" in host and "bl_full" in policy and "bindless table of the hit records" in policy, "the status says how full the bindless table is")
     need("int32_t cuts[4];" in function(host, "struct Frame {") and "ivec4 cuts;" in main_cs and "fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha)" in host and "k.live.reset = true;   // (the cost levers" in host, "the levers: bouncealpha, specalpha and flatfrom reach the pass in the block and restart the accumulation")
     need("uint am = uint(pt.cuts.x)" in main_cs and "uint am = uint(pt.cuts.y)" in main_cs and "depth >= uint(pt.cuts.z)" in main_cs and "#define PT_PROCEED(q, am)" in main_cs and "am == kAlphaNone ? RAYS_OPAQUE : RAYS" in main_cs and
-         "escapes(from, normalize(L + t * (r * cos(phi)) + b * (r * sin(phi))), 0u)" in main_cs and "lights_reservoir(P, N, V, rough, sp.rgb, true, g, 8u, factor, diffuse_l, highlight_l, ray_l, had_l, 0u)" in main_cs and "if (escapes(from, dir, 0u))" in main_cs,
+         "escapes(from, normalize(L + t * (r * cos(phi)) + b * (r * sin(phi))), 0u)" in main_cs and "lights_reservoir(P, N, V, rough, f0, true, gseed, 8u, factor, diffuse_l, highlight_l, ray_l, had_l, 0u)" in main_cs and "if (escapes(from, dir, 0u))" in main_cs,
          "the levers' rays: the bounce's and the specular ray's carry a mode, the primary sun, light and sky rays stay as they were")
+    need("void scaled_pass(ivec2 gs)" in main_cs and "void indirect_light(" in main_cs and "if (pt.scaled.w == 1) {" in main_cs and "scaled_pass(g);" in main_cs and "const bool scaled_mode = pt.scaled.x > 1;" in main_cs and "ivec4 scaled;" in main_cs and
+         "int32_t scaled[4];" in function(host, "struct Frame {") and "frame_offset(now, 1)" in host and "run(cmd, pipe, w, scaled_w, scaled_h, nullptr, 0, second)" in host and "fr_scaled.scaled[3] = 1;" in host and
+         "kFrameSlots) * 2 * kFrameBytes" in host, "the scaled pass: its own block (kind 1) in the ring, its own dispatch at the scaled size, the indirect light one function for both sizes")
+    need("const int scale = use_nrd ? scale_wanted : 1;" in host and "if (scale != k.scale_last) k.live.reset = true" in host and "ni.scale = scale" in host and "pol::offset_jitter(scale, sample_at, ni.sample_jitter);" in host and
+         "ni.full_width = v.width" in host, "the scale applies only while the plug-in denoises, a change restarts, the plug-in is told the sample's place")
     menu = read(VK / "vk_menu.cpp")
+    need('"Path tracing: indirect resolution", &opts.rt_pt_scale, 0, 2, 1, tx_pt_scale' in menu and "int rt_pt_scale = 1;" in read(VK / "vk_menu.h") and "Path tracing: indirect resolution" in read(ROOT / "README.md"), "the Graphics tab's row: Full, Half (the default), Quarter, applies at once")
+    need("depth = 2;" in policy, "depth is 2 by default")
     row = re.search(r'\{TAB_GRAPHICS, "Ray tracing: path-traced \(preview\)", &opts\.rt_pt, 0, 1, 1, tx_onoff,.*?nullptr, (\w+), (\w+)\}', menu, re.S)
-    need(row and row.group(1) == "true" and row.group(2) == "true" and menu.count("&opts.rt_pt") == 1, "the row: Off / On, read once (a restart), the preset leaves it alone")
+    need(row and row.group(1) == "true" and row.group(2) == "true" and menu.count("&opts.rt_pt,") == 1, "the row: Off / On, read once (a restart), the preset leaves it alone")
     need("int rt_pt = 0;" in read(VK / "vk_menu.h"), "opts.rt_pt is Off by default")
     hitrec = read(VK / "vk_rt_hitrec.cpp")
     need('getenv("RX_VK_RT_HIT")' in hitrec and "rt::pt_on()" in function(hitrec, "bool wanted() {"), "the hit records come on with the mode unless RX_VK_RT_HIT says otherwise")
@@ -167,7 +174,7 @@ def main():
 
     # 5. the order at the fog's composite, the mode's rules in the host
     body = function(host, "void at_fog(")
-    need(body.index("end_pass(cmd);") < body.index("scene_tlas(cmd)") and body.index("clear_slot(") < body.index("run(cmd, use_hit ? k.hit : use_bounce ? k.bounce : k.main") < body.index("vkCmdDispatch(cmd, 1, 1, 1)"), "at_fog: the pass, then the calibration, outside a render pass")
+    need(body.index("end_pass(cmd);") < body.index("scene_tlas(cmd)") and body.index("clear_slot(") < body.index("run(cmd, pipe, w, v.width, v.height") < body.index("vkCmdDispatch(cmd, 1, 1, 1)"), "at_fog: the pass, then the calibration, outside a render pass")
     need("k.live.mode == pol::Mode::kSun && (dn_on || pol::shows(k.since_reset, k.live.settle))" in body and "pol::reset_between(k.cam, cam, k.live.reset, !dn_on)" in body, "the picture shows when the camera has stood, or always with the denoiser; a move resets, unless the denoiser carries the history")
     need("first_picture ? 0" in body, "the first frame of the picture starts the mean again (the image holds the frames before the reset)")
     need("RX_VK_RT_PT_CTL" in host and "pol::live_word(k.live, w)" in function(host, "void read_ctl("), "the control file")

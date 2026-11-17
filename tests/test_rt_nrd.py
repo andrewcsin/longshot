@@ -72,10 +72,10 @@ def main():
     # the shaders' blocks are the same, field for field (the host fills one block for both)
     block = lambda text: re.sub(r"[ \t]+\n", "\n", re.sub(r"//[^\n]*", "", text[text.index("uniform NrdFrame {"):text.index("} nf;")]))   # (the comments differ)
     need(block(front) == block(back), "rt_nrd_front.comp's block is rt_nrd_back.comp's, field for field")
-    need("static_assert(sizeof(Block) == 272 && sizeof(Block) <= kBlockSlot" in host, "the host's block is 272 bytes (3 matrices and 5 vectors)")
+    need("static_assert(sizeof(Block) == 288 && sizeof(Block) <= kBlockSlot" in host, "the host's block is 288 bytes (3 matrices, 5 vectors and the scale)")
     fields = re.findall(r"^\s*(mat4|vec4|ivec4) (\w+);", block(front), re.M)
-    need([f[1] for f in fields] == ["inv_view_proj", "vp", "vp_prev", "vz", "vz_prev", "eye", "size", "hit"], "the block's fields")
-    need("float inv_view_proj[16], vp[16], vp_prev[16];" in host and "float vz[4], vz_prev[4], eye[4];" in host and "int32_t size[4];" in host and "float hit[4];" in host, "the host's block has the shader's fields in order")
+    need([f[1] for f in fields] == ["inv_view_proj", "vp", "vp_prev", "vz", "vz_prev", "eye", "size", "hit", "scale"], "the block's fields")
+    need("float inv_view_proj[16], vp[16], vp_prev[16];" in host and "float vz[4], vz_prev[4], eye[4];" in host and "int32_t size[4];" in host and "float hit[4];" in host and "int32_t scale[4];" in host, "the host's block has the shader's fields in order")
     need("std140, row_major" in front and "std140, row_major" in back, "row major blocks")
 
     # the bindings are the host's, in order
@@ -111,7 +111,7 @@ def main():
     need("const float t = y.x - y.z;" in back and "max(vec3(t + y.y, y.x + y.z, t - y.y), vec3(0.0))" in back, "the back pass makes Y, Co, Cg linear")
     need("albedo * diffuse + specular * spec_albedo" in back, "the back pass puts the albedos back")
     need("imageLoad(accum, g + ivec2(nf.size.z * nf.size.x, 0)).x <= 0.0) return;" in back and "st.x <= 0.0" in front, "both passes' coverage is the trace pass's surface stamp")
-    need("const float kFar = 1.0e7;" in front and "imageStore(out_view_z, g, vec4(kFar));" in front and "vec3(0.0, 0.0, 1.0), 1.0" in front, "a pixel with no guide has a far depth and a normal that is not NaN")
+    need("const float kFar = 1.0e7;" in front and "imageStore(out_view_z, gs, vec4(kFar));" in front and "vec3(0.0, 0.0, 1.0), 1.0" in front, "a pixel with no guide has a far depth and a normal that is not NaN")
     need("b.size[3] = k.with_validation && in.view == 0 ? 20 : in.view;" in host and "view == 20" in back, "the debug layer is view 20 of the back pass")
 
     # the host: the DLL is looked for, refused when it is not ours, nothing recorded when it is refused, the objects kept across a size change and let go when idle
@@ -133,7 +133,7 @@ def main():
     need("teardown(k, true)" in retry and "k.failed = false" in retry and "if (!k.loaded) k.tried_load = false;" in retry and "k.retries++" in retry and "logf(" in retry, "nrdretry lets go, forgets and keeps a loaded library")
     need("nrd::retries() != k.nrd_retries" in path and "k.nrd_told = false" in path, "a retry makes the mode say a refusal again")
     # the hand-over: a few lines in the trace pass's file
-    for text in ('#include "vk_rt_nrd.h"', "|| nrd::word(w)", "nrd::prepare(cmd, v.width, v.height)", "nrd::run(ni)", "nrd::tick(now,", "nrd::release();", "nrd::stats()", "nrd::status_text()",
+    for text in ('#include "vk_rt_nrd.h"', "|| nrd::word(w)", "nrd::prepare(cmd, pol::scaled_extent(v.width, scale_wanted), pol::scaled_extent(v.height, scale_wanted))", "nrd::run(ni)", "nrd::tick(now,", "nrd::release();", "nrd::stats()", "nrd::status_text()",
                  "use_nrd || (make_denoiser_images(cmd, k) && make_denoise_pipes(k))", "denoise=2 (the plug-in) cannot run: denoise=1 (the mode's own denoiser) takes its place", "k.dn_engine == 2", "k.dn_engine == 1"):
         need(text in path, "vk_rt_path.cpp: " + text)
     need("ni.stamp_plane = (k.runs & 1) != 0 ? 5 : 1" in path, "the stamp plane is the trace pass's (frame.z bit 8: the run's parity)")

@@ -9,6 +9,8 @@
 //   diffuse     RGBA16F  rgb: the irradiance as Y, Co, Cg; a: the hit distance normalized (rt_nrd_policy.h hit_scale: the plug-in is given the same three numbers)
 //   specular    RGBA16F  likewise, with the surface's roughness in the normalization
 // A pixel is covered where the trace pass stamped it this frame (the surface stamp's distance is above 0).
+// SCALED (nf.scale.x > 1): the outputs are at the signals' size, ceil(scene / scale) a side: an output pixel is a block of scale x scale scene pixels, and its guides (the normal, the roughness, the depth, the
+// motion, the coverage) are those of the block's sample pixel (nf.scale.yz in the block), where the trace pass traced; the signals are read at the output pixel.
 #extension GL_EXT_samplerless_texture_functions : enable
 
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -24,6 +26,7 @@ layout(binding = 3, std140, row_major) uniform NrdFrame {
     vec4 eye;             // (xyz)
     ivec4 size;           // (x, y: the scene's size; z: the plane of this frame's surface stamps; w: the view number)
     vec4 hit;             // (x, y, z: the hit distance's normalization a, b, c; w: the range past which a pixel is not denoised)
+    ivec4 scale;          // (x: the scale a side of the signals' size against the scene's, 1 full size; y, z: the sample pixel's offset in its block)
 } nf;
 layout(binding = 4, rgba16f) uniform writeonly image2D out_motion;
 layout(binding = 5, r32ui) uniform writeonly uimage2D out_normal;
@@ -59,16 +62,18 @@ uint pack_normal(vec3 n, float roughness) {
 vec2 uv_of(vec4 clip) { return vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - 0.5 * clip.y / clip.w); }
 
 void main() {
-    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(g, nf.size.xy))) return;
+    const ivec2 gs = ivec2(gl_GlobalInvocationID.xy);   // (the output pixel)
+    const int S = nf.scale.x;
+    if (any(greaterThanEqual(gs, (nf.size.xy + (S - 1)) / S))) return;
+    const ivec2 g = min(gs * S + nf.scale.yz, nf.size.xy - 1);   // (its sample pixel in the scene)
     const int W = nf.size.x;
     const vec4 st = imageLoad(accum, g + ivec2(nf.size.z * W, 0));
     if (st.x <= 0.0) {
-        imageStore(out_motion, g, vec4(0.0));
-        imageStore(out_normal, g, uvec4(pack_normal(vec3(0.0, 0.0, 1.0), 1.0)));
-        imageStore(out_view_z, g, vec4(kFar));
-        imageStore(out_diffuse, g, vec4(0.0));
-        imageStore(out_specular, g, vec4(0.0));
+        imageStore(out_motion, gs, vec4(0.0));
+        imageStore(out_normal, gs, uvec4(pack_normal(vec3(0.0, 0.0, 1.0), 1.0)));
+        imageStore(out_view_z, gs, vec4(kFar));
+        imageStore(out_diffuse, gs, vec4(0.0));
+        imageStore(out_specular, gs, vec4(0.0));
         return;
     }
     const vec4 nr = texelFetch(guide_normal, g, 0);
@@ -80,9 +85,9 @@ void main() {
     vec3 mv = vec3(0.0);
     if (c_now.w > 1e-6 && c_prev.w > 1e-6) mv = vec3(uv_of(c_prev) - uv_of(c_now), view_z_prev - view_z);
     if (any(isnan(mv)) || any(isinf(mv))) mv = vec3(0.0);
-    imageStore(out_motion, g, vec4(mv, 0.0));
-    imageStore(out_normal, g, uvec4(pack_normal(N, rough)));
-    imageStore(out_view_z, g, vec4(view_z));
-    imageStore(out_diffuse, g, signal(imageLoad(accum, g + ivec2(3 * W, 0)), view_z, 1.0));
-    imageStore(out_specular, g, signal(imageLoad(accum, g + ivec2(4 * W, 0)), view_z, rough));
+    imageStore(out_motion, gs, vec4(mv, 0.0));
+    imageStore(out_normal, gs, uvec4(pack_normal(N, rough)));
+    imageStore(out_view_z, gs, vec4(view_z));
+    imageStore(out_diffuse, gs, signal(imageLoad(accum, gs + ivec2(3 * W, 0)), view_z, 1.0));
+    imageStore(out_specular, gs, signal(imageLoad(accum, gs + ivec2(4 * W, 0)), view_z, rough));
 }

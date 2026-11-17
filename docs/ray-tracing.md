@@ -1196,7 +1196,7 @@ draw's light block and environment cube are read once a frame), the bit and two 
   for; and the picture shows only after the camera has stood `settle` (2) frames: while it moves the picture is the game's own with our other parts as today. **Moving things in a still view** are handled by the per-pixel reset (below). One path a pixel a frame at the scene's size; the frame rate while it accumulates is low.
 - **What the status line counts for P1**: pixels written, rays (the sun's and the sky's), sky rays that met a surface, the frames accumulated, frames the picture was held back, the resets by cause.
 - **Switches**: `RX_VK_RT_PT=probe|sun|off`, `RX_VK_RT_PT_VIEW`, `_SUNGAIN`, `_SKY`, `_FACTOR` (0: measured), `_CALPCT`, `_SKYLEVEL`, `_CONE`, `_CAP`, `_SETTLE`, `_LOG`, `_SKYCOLOR=r,g,b`; and the control file `RX_VK_RT_PT_CTL`
-  (its words once a frame: `probe`, `sun`, `off`, `reset`, `view=`, `sungain=`, `sky=`, `factor=`, `calpct=`, `skylevel=`, `skycolor=`, `cone=`, `cap=`, `settle=`, `log=`, `movers=`, `movekeep=`, `moveluma=`, `movedist=`, `depth=`, `spec=`, `specrough=`, `rrmin=`, `motiondist=`, and the denoiser's below). Profile spans (`RX_VK_PASS_TIMING=1`): `rt path: ...`.
+  (its words once a frame: `probe`, `sun`, `off`, `reset`, `view=`, `sungain=`, `sky=`, `factor=`, `calpct=`, `skylevel=`, `skycolor=`, `cone=`, `cap=`, `settle=`, `log=`, `movers=`, `movekeep=`, `moveluma=`, `movedist=`, `depth=`, `spec=`, `specrough=`, `rrmin=`, `motiondist=`, `ptscale=`, `ptjitter=`, `sunacc=`, and the denoiser's below). Profile spans (`RX_VK_PASS_TIMING=1`): `rt path: ...`.
 - **P2: the lights** (`lights=1`, the default; `RX_VK_RT_PT_LIGHTS`, `_CANDS`, `_LIGHTGAIN`): the grid's lights of the cell a pixel's place is in (the lights we make from glowing materials: lanterns' glass, window panes) and the
   game's lamp list (up to 64: torches, the fairy) are the candidates of a **reservoir** (resampled importance sampling): `cands` (4) candidates are drawn uniformly from the cell's lights and the list, each weighed by its unshadowed
   contribution `luma(incident) * N.L * unit`, one is kept (weighted reservoir sampling, no reuse between frames: the accumulation does that), its shadow ray is traced (the Lamps picture's: its start, stop and mask), and its diffuse
@@ -1413,6 +1413,39 @@ draw's light block and environment cube are read once a frame), the bit and two 
   bounce costing almost nothing without it), `flatfrom=2` should take most of the textured hits' time past the first bounce at the price of the colour of the second bounce's surfaces being their average (a painted
   wall or a mosaic floor seen in a bounce is one flat colour, not its pattern: the bounce light's tint is right, its detail is not), and `flatfrom=1` makes the first hits flat too, which is `hit=0` for the bounce.
   The counters count a flat hit as a hit by the mean albedo.
+- **The indirect light at a lower resolution** (`ptscale=1|2|4`, `RX_VK_RT_PT_PTSCALE`; the Graphics tab's row **Path tracing: indirect resolution**: Full, Half (default), Quarter; `ptjitter=1`, `sunacc=<frames>`; applies at once, no restart
+  of the game, the accumulation and the plug-in's history start again). **It applies only while the plug-in denoises** (`denoise=2`, the plug-in ready): otherwise the pass runs at full size and the status line says
+  `indirect light at full size (1/2 asked for: it needs denoise=2 with the plug-in running)`. The word wins over the row; the row is saved in `longshot_options.ini`.
+  1. **Full size, every pixel, every frame, not through the denoiser: the sun's direct light.** The full-size pass (`rt_pt.comp`, kind 0 of its block) classes the pixels, measures the calibration, stamps the surfaces and,
+     for a covered pixel, traces the sun's one shadow ray and makes `albedo x the sun's diffuse + the sun's highlight` whole into **plane 0** of the accumulation image (the denoise=0 picture's mean is not there with
+     denoise=2). `sunacc=N` (N over 1) makes it a running mean of at most N frames while the camera stands (and restarts a pixel whose surface changed as the stamps tell): not a filter, the mode's own accumulation; the
+     moving picture's penumbra noise is left to the upscaler. Default 0: this frame's alone.
+  2. **At the scaled size (ceil(W/S) x ceil(H/S)), one sample for each block of S x S pixels**: the scaled pass (kind 1 of the block, the same pipeline, `scaled_pass` and `indirect_light`) takes the block's **sample pixel**
+     (the centre-most one, (S/2, S/2) in the block; with `ptjitter=1` it moves through the block by the pass's run number in an R2 low-discrepancy order) and traces there: the lights' direct light (the reservoir and its shadow ray),
+     the sky's diffuse with its bounces (Russian roulette as before) and the specular ray, into the two signals with their hit distances, planes 3 and 4 at the scaled coordinates. The guides are those of the sample
+     pixel. A sample pixel the full-size pass did not cover (no guide, the sky, an emitter) gets nothing and is not denoised. The random numbers are drawn for the scaled pixel.
+  3. **The plug-in runs at the scaled size**: its instance and images are made for it (a change of S, or of the scene's size, makes them again, through the deferred teardown, and restarts its history: `ni.restart`). Its
+     inputs (`rt_nrd_front.comp`) are the scaled signals with the motion, normal, roughness and view depth **of the sample pixel**. Its settings are the plug-in's own unless a `nrd*` word says otherwise: with the sun
+     out of its signal nothing here overrides its pre-pass or blur (the earlier advice `nrdprepassd=0 nrdblurmax=8` was for the sun in the signal at S = 1).
+  4. **The jitter it is told** (`ptjitter`, or not: the centre-most pixel is not the scaled pixel's centre either): the camera's own jitter in scaled pixels plus **the sample's place against its scaled pixel's centre**, `(offset + 0.5 - S/2) / S`
+     in x and y, in pixels with x to the right and y down. **Assumptions**: the plug-in's jitter is the sample's place against the pixel's centre in those axes (so the two add), as `jitter_pixels` gives the camera's, whose
+     sign is itself not verified; the previous frame's offset is remembered for `jitter_prev`. If the sign is wrong, the picture with `ptjitter=1` shows a crawl at edges and the default (no jitter, a constant offset)
+     is a constant half-pixel-ish shift of the bounced light, which the bilateral upsample hides.
+  5. **Back to full size** (`rt_nrd_back.comp`): each pixel takes the scaled outputs of the four samples round it (a bilinear weight over the samples' places, which are the blocks' sample pixels), each weighed again by how
+     well its sample agrees with the pixel (the stamp's distance within 2 % of the pixel's, the normals' cosine to the 32nd), a joint bilateral upsample; where none agrees (the weights sum under 1e-4), **the nearest covered
+     sample** (the largest bilinear weight); then `picture = sun + albedo x diffuse + specular x specular albedo`, and what the plug-in's composition leaves (the pixels that are not covered keep the game's colour).
+  6. **Views at the scaled size**: `diffuse`, `specular`, `distance`, `specalbedo`, `diffalbedo` (6 to 10) are the traced signals, each sample a **block** of its pixels' size (blocky: they show what is traced and given to
+     the plug-in); `motion` (11), `cover`, `ratio`, `albedosun`, `sky`, `visible` (1 to 5) are full-size, from the full-size pass; `fdiffuse` (14) and `fspecular` (15) are the denoised signals **upsampled**; the new view
+     **`sun`** (16) is the full-size sun plane; `history`, `valid` (12, 13) are the denoise=1 engine's. The per-pixel reset's counters (`movers`) and the counters of the full-size pass count full-size pixels; the rays a covered
+     pixel takes (`about N rays a covered pixel`) is the rays of both passes over the covered full-size pixels, so it falls with S.
+  7. **`depth` is 2 by default** (was 3).
+  **What to expect**: rays a covered pixel are about `1 + (R - 1) / S^2`, R the rays of the indirect light and the sun together at S = 1 (about 6 at depth 2 with a light kept, about 10 in the enclosed street of the measured 52 ms):
+  S = 2 about 3.3 against 10, S = 4 about 1.6 (the street's pass about 52 -> 18 -> 9 ms, plus what the full-size pass costs without rays and the plug-in's 1.4 ms, which falls to a quarter and a sixteenth too). **Memory** (ours
+  and the plug-in's own inputs and outputs, 40 bytes a texel at the signals' size; its pools scale the same way: take the `pools` of its log line at S = 1 over S^2): the accumulation image (six planes, 96 bytes a full
+  texel) does not change with S, 88 MB at 1280 x 720 and 157 MB at 1707 x 960 (planes 3 and 4 are only used at the scaled size: 2 x 16 bytes a full texel are idle, a saving left for later); the plug-in's inputs and
+  outputs: 37 / 9.2 / 2.3 MB at 1280 x 720 for S = 1 / 2 / 4, and 66 / 16 / 4.1 MB at 1707 x 960. **What it costs in the picture**: bounced light and the lights' light come from one pixel in four (sixteen) and are
+  spread by the denoiser's filter and the bilateral upsample: thin shadows of the bounced light, small lit corners and the lamps' light on a narrow object blur a little; edges between surfaces are kept by the
+  depth and normal weights; the sun's light and shadows are exact at every pixel.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

@@ -53,6 +53,7 @@ struct Options {
     int rt_ao = 0, rt_shadows = 0, rt_gi = 0, rt_refl = 0, rt_lamps = 0;
     int rt_di = 0;        // (ours, not #727's) the Ray-traced lantern lights row: 0 Off, 1 Low, 2 Medium, 3 High, 4 Ultra (rt_di_policy.h quality_of). Off and on: RX_VK_RT's bit 32, read once; the step every frame (vk_rt_di.cpp). A saved 1 from before the steps is Low
     int rt_pt = 0;        // (ours, not #727's) the Ray tracing: path-traced (preview) row: 0 Off, 1 On: RX_VK_RT's bit 64, read once (vk_rt_scene.cpp mode(), vk_rt_path.cpp)
+    int rt_pt_scale = 1;  // (ours, not #727's) the Path tracing: indirect resolution row: 0 Full, 1 Half (the default), 2 Quarter: the indirect light is traced for one pixel of each 1 x 1, 2 x 2 or 4 x 4; read every frame (vk_rt_path.cpp), applies at once
     int rt_shown = 1;     // the Ray tracing: show row (rt_toggle.h): 1 the traced picture, 0 the game's own. Applied at once, with the F8 key;
                           // not saved: every start shows ray tracing
     int rt_view = 0;      // the Ray tracing: view row (rt_views.h): 0 the normal picture, else one picture (AO, Sun shadows, Lamps, GI, Reflections)

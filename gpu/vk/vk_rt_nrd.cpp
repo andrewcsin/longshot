@@ -63,8 +63,9 @@ struct Block {
     float vz[4], vz_prev[4], eye[4];
     int32_t size[4];
     float hit[4];
+    int32_t scale[4];
 };
-static_assert(sizeof(Block) == 272 && sizeof(Block) <= kBlockSlot, "rt_nrd_front.comp's block");
+static_assert(sizeof(Block) == 288 && sizeof(Block) <= kBlockSlot, "rt_nrd_front.comp's block");
 
 struct Api {
     lsnrd_abi_fn abi = nullptr;
@@ -110,7 +111,7 @@ struct State {
     // the frame before's camera (the front pass's previous matrices and the plug-in's)
     bool have_last = false;
     uint64_t last_frame = 0, nrd_frames = 0;
-    float last_vp[16]{}, last_vz[4]{}, last_view[16]{}, last_proj_col[16]{}, last_jitter[2]{};
+    float last_vp[16]{}, last_vz[4]{}, last_view[16]{}, last_proj_col[16]{}, last_jitter[2]{}, last_sample_jitter[2]{};
     // images and views let go wait for their frames to pass
     std::vector<std::pair<Img, uint64_t>> dead;
     // the pipelines, layouts, samplers, pool and rings let go wait the same frames (command buffers of the last frames use them)
@@ -634,7 +635,7 @@ bool run(const Inputs& in) {
     pol::world_to_clip_unjittered(in.view_mat, in.proj, vp);
     std::memcpy(vz, in.view_mat + 8, sizeof vz);
     const bool gap = pol::frame_gap_restart(k.last_frame, in.frame, k.have_last);
-    if (gap) std::memcpy(k.last_vp, vp, sizeof vp), std::memcpy(k.last_vz, vz, sizeof vz), std::memcpy(k.last_view, in.view_mat, sizeof k.last_view), pol::projection_for_plugin(in.proj, k.last_proj_col), k.last_jitter[0] = in.jitter[0], k.last_jitter[1] = in.jitter[1];
+    if (gap) std::memcpy(k.last_vp, vp, sizeof vp), std::memcpy(k.last_vz, vz, sizeof vz), std::memcpy(k.last_view, in.view_mat, sizeof k.last_view), pol::projection_for_plugin(in.proj, k.last_proj_col), k.last_jitter[0] = in.jitter[0], k.last_jitter[1] = in.jitter[1], k.last_sample_jitter[0] = in.sample_jitter[0], k.last_sample_jitter[1] = in.sample_jitter[1];
     lsnrd_frame f = k.frame_defaults;
     pol::projection_for_plugin(in.proj, f.view_to_clip);
     std::memcpy(f.view_to_clip_prev, k.last_proj_col, sizeof f.view_to_clip_prev);
@@ -646,6 +647,10 @@ bool run(const Inputs& in) {
     f.motion_scale[0] = f.motion_scale[1] = 1.0f, f.motion_scale[2] = -1.0f;
     pol::jitter_pixels(in.jitter, in.width, in.height, f.jitter);
     pol::jitter_pixels(k.last_jitter, in.width, in.height, f.jitter_prev);
+    // the indirect light at a lower resolution: the sample pixel of a block is not the scaled pixel's centre, and the plug-in is told how far it is (assumed: its jitter is the sample's place against the pixel's
+    // centre, x to the right and y down, as jitter_pixels gives the camera's, so the two add; the sign of the camera's own is not verified either)
+    f.jitter[0] += in.sample_jitter[0], f.jitter[1] += in.sample_jitter[1];
+    f.jitter_prev[0] += k.last_sample_jitter[0], f.jitter_prev[1] += k.last_sample_jitter[1];
     f.width = in.width, f.height = in.height;
     f.frame_index = static_cast<uint32_t>(k.nrd_frames);
     f.restart = (in.restart || gap) ? 1u : 0u;
@@ -672,8 +677,10 @@ bool run(const Inputs& in) {
     std::memcpy(b.inv_view_proj, in.inv_view_proj, sizeof b.inv_view_proj);
     std::memcpy(b.vp, vp, sizeof vp), std::memcpy(b.vp_prev, k.last_vp, sizeof vp), std::memcpy(b.vz, vz, sizeof vz), std::memcpy(b.vz_prev, k.last_vz, sizeof vz);
     for (int i = 0; i < 3; i++) b.eye[i] = in.eye[i];
-    b.size[0] = static_cast<int32_t>(in.width), b.size[1] = static_cast<int32_t>(in.height), b.size[2] = static_cast<int32_t>(in.stamp_plane), b.size[3] = k.with_validation && in.view == 0 ? 20 : in.view;
+    const uint32_t full_w = in.full_width ? in.full_width : in.width, full_h = in.full_height ? in.full_height : in.height;
+    b.size[0] = static_cast<int32_t>(full_w), b.size[1] = static_cast<int32_t>(full_h), b.size[2] = static_cast<int32_t>(in.stamp_plane), b.size[3] = k.with_validation && in.view == 0 ? 20 : in.view;
     b.hit[0] = s.hit_a, b.hit[1] = s.hit_b, b.hit[2] = s.hit_c, b.hit[3] = f.denoising_range;
+    b.scale[0] = std::max(in.scale, 1), b.scale[1] = in.offset[0], b.scale[2] = in.offset[1], b.scale[3] = 0;
     std::memcpy(k.blocks_at + static_cast<size_t>(slot) * kBlockSlot, &b, sizeof b);
     VkCommandBuffer cmd = in.cmd;
     {
@@ -716,12 +723,12 @@ bool run(const Inputs& in) {
         w.uniform(k.blocks, static_cast<VkDeviceSize>(slot) * kBlockSlot, kBlockSlot);
         w.sampled(k.point, k.with_validation ? k.validation.read : k.diffuse_out.read);   // (the debug layer when it is made; a stand-in image else, never read)
         GprofSpan timed(cmd, "rt path nrd: the back pass (the albedos, the picture)");
-        dispatch_own(cmd, k.back, w, in.width, in.height);
+        dispatch_own(cmd, k.back, w, full_w, full_h);
     }
     full_barrier(cmd, "barrier (rt path nrd: the picture)");
     // the camera of this frame is the next one's previous
     std::memcpy(k.last_vp, vp, sizeof vp), std::memcpy(k.last_vz, vz, sizeof vz), std::memcpy(k.last_view, in.view_mat, sizeof k.last_view), pol::projection_for_plugin(in.proj, k.last_proj_col);
-    k.last_jitter[0] = in.jitter[0], k.last_jitter[1] = in.jitter[1];
+    k.last_jitter[0] = in.jitter[0], k.last_jitter[1] = in.jitter[1], k.last_sample_jitter[0] = in.sample_jitter[0], k.last_sample_jitter[1] = in.sample_jitter[1];
     k.last_frame = in.frame, k.have_last = true, k.nrd_frames++;
     if (!k.told_ready) k.told_ready = true, logf("vk: rt nrd: the first frame: %u dispatches, restart %d, jitter %.3f %.3f pixels", dn, static_cast<int>(f.restart), static_cast<double>(f.jitter[0]), static_cast<double>(f.jitter[1]));
     return true;

@@ -132,6 +132,7 @@ const char* tx_framegen(int v) {
     return t[v];
 }
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
+const char* tx_pt_scale(int v) { return v <= 0 ? "Full" : v == 1 ? "Half" : "Quarter"; }   // (ours, not #727's: the path-traced mode's indirect resolution)
 const char* tx_fps_level(int v) { return fps_stats::level_name(v); }
 const char* tx_fps_corner(int v) { return fps_stats::corner_name(v); }   // (the FPS counter row: Off, FPS, Frame time, Graph, Breakdown)
 const char* tx_profile(int v) { return v ? "Handheld" : "Docked"; }   // (opts.handheld: the Profile row)
@@ -1366,6 +1367,11 @@ Row rows[] = {
      "While the camera moves the picture is the game's own, and a second or two after it stops the traced one fades in and gets cleaner. A character or a moving thing that walks through restarts its own pixels, "
      "so it is grainy for a moment, not smeared. Left out: reflections of the sky in smooth surfaces, water, glass and particles (the game's own), pixels the game gives no surface for, and any noise filter, so the picture is grainy at first. "
      "Needs a GPU with ray tracing, uses the game's textures for the light that bounces (a little more memory and CPU time), and takes the lantern lights' place. Applies after a restart.", nullptr, true, true},
+    {TAB_GRAPHICS, "Path tracing: indirect resolution", &opts.rt_pt_scale, 0, 2, 1, tx_pt_scale,   // (ours, not #727's: vk_rt_path.cpp)
+     "How many pixels the path-traced picture's bounced light is traced for. Full traces it for every pixel; Half for one pixel of every four (a quarter of the rays); Quarter for one of every sixteen. "
+     "The sun's own light and its shadows are always traced for every pixel, and the bounced light is cleaned and spread over the pixels around it by the denoiser, so the picture loses little where the light is soft "
+     "and a little detail in small corners and thin shadows of the bounced light. It saves most of the cost of the path-traced mode. Applies at once, and only while the denoiser plug-in is working "
+     "(otherwise the picture is traced for every pixel).", nullptr, false, true},
     {TAB_GRAPHICS, "Ray tracing: show", &opts.rt_shown, 0, 1, 1, tx_onoff,
      "For comparing: Off shows the game's own picture while the game runs, On the ray-traced one. F8 does the same. Applies at "
      "once, does nothing while the rows above are all Off, and is On again at every start (it is not saved).", nullptr, false, true},

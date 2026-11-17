@@ -434,6 +434,7 @@ SW(RX_VK_READBACK_OFF_FILE, diag, string, "unset: invalidate always writes GPU-w
 SW(RX_VK_READBACK_PART, kill, bool, "on: a readback waits for the part that writes its range", "=0 makes a readback wait for its submission's last part always, as before.")
 SW(RX_VK_READBACK_SETTLE_ALWAYS, kill, bool, "off: a readback settles stopped queues only after a new CPU signal", "=1 makes every readback look at the stopped queues whenever anything is stopped, as before.")
 SW(RX_VK_READBACK_WAIT_MS, tune, int, "250 ms", "Longest a readback waits for its write-back's value before reading what memory holds; 0 is no limit.")
+SW(RX_VK_REAP_RETIRED, attempt, bool, "off: retired pool records stay for the session", "1 frees a retired pool's record once it holds nothing and nothing still points at it.")
 SW(RX_VK_RECORDER, player, enum, "the Threaded rendering row: thread where it resolves on, else off", "Chooses the command recorder for the run (sync, defer, thread; anything else off), over the Threaded rendering row.")
 SW(RX_VK_RECORDER_IDLE, attempt, enum, "spin, then a condition variable", "wait: the idle recorder spins 20 us then waits on the ring's address (WaitOnAddress/futex) instead.")
 SW(RX_VK_RECORDER_OWN, attempt, bool, "off", "A recording slot resets its own command and descriptor pools at reuse without waiting for the recorder thread.")

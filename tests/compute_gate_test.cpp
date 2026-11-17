@@ -60,6 +60,35 @@ void rules() {
     expect(!compute_gate::trims(false, 60000), "no gate: nothing is handed back, as before");
     expect(!compute_gate::trims(true, compute_gate::kTrimAfterMs - 1), "a short compile hands nothing back");
     expect(compute_gate::trims(true, compute_gate::kTrimAfterMs) && compute_gate::trims(true, 600000), "a long one does");
+
+    // (RADV, an integrated GPU: #1398, a Radeon 760M with 12 GB killed for memory while its first start compiled the mesh
+    // fallback's stages on 12 threads. By the phis alone: the 80,000-phi stages took 2.9 GB, those up to 29,400 under 700 MB)
+    using compute_gate::weight_radv;
+    expect(weight_radv(79947) == compute_gate::kRadvBigMB && weight_radv(compute_gate::kRadvBigPhis) == compute_gate::kRadvBigMB &&
+               compute_gate::kRadvBigMB >= 2900,
+           "RADV: a stage of 80,000 phis weighs less than its measured 2.9 GB");
+    expect(weight_radv(29372) == compute_gate::kRadvMidMB && weight_radv(compute_gate::kRadvBigPhis - 1) == compute_gate::kRadvMidMB &&
+               compute_gate::kRadvMidMB >= 700,
+           "RADV: a stage of up to 29,400 phis weighs less than its measured 700 MB");
+    expect(weight_radv(0) == compute_gate::kRadvMB && weight_radv(compute_gate::kRadvMidPhis - 1) == compute_gate::kRadvMB &&
+               compute_gate::kRadvMB < compute_gate::kRadvMidMB && compute_gate::kRadvMidMB < compute_gate::kRadvBigMB,
+           "RADV: a small stage weighs the least");
+    // (the 760M's PC at its first start, say 7 GB available: 3 GB past the reserve. The large stage runs alone, the small ones
+    // side by side, up to what fits; with plenty of memory, as many as before)
+    {
+        const uint64_t avail = 7 * 1024, b = budget_for(avail);
+        expect(!may_start(1, compute_gate::kRadvMB, compute_gate::kRadvBigMB, 0, true, b, avail) &&
+                   may_start(0, 0, compute_gate::kRadvBigMB, 0, true, b, avail),
+               "RADV, 7 GB available: a stage of 80,000 phis starts beside another");
+        expect(may_start(10, 10 * compute_gate::kRadvMB, compute_gate::kRadvMB, 0, true, b, avail) &&
+                   !may_start(12, 12 * compute_gate::kRadvMB, compute_gate::kRadvMB, 0, true, b, avail),
+               "RADV, 7 GB available: not about 11 small stages at once, or more");
+        expect(!may_start(3, 3 * compute_gate::kRadvMB, compute_gate::kRadvMB, 0, true, b, kReserveMB + compute_gate::kRadvMB - 1),
+               "RADV: one more starts with the memory gone meanwhile");
+        const uint64_t lots = 32 * 1024;
+        expect(may_start(kMost - 1, (kMost - 1) * compute_gate::kRadvMB, compute_gate::kRadvMB, 0, true, budget_for(lots), lots),
+               "RADV, 32 GB available: fewer small stages at once than kMost");
+    }
 }
 
 /// `threads` threads each take `each` turns of weight_mb at a gate; avail_mb is what the memory reads. The most that ran at once

@@ -11,7 +11,9 @@ Compile and run the rule and the gate (tests/compute_gate_test.cpp): the budget 
 let through, one more only while its weight fits and the memory is there, never more than an asked limit, every compile given
 its turn, a stop that ends a wait.
 And the source: every compile of a game compute program goes through the gate (cached_compute, and prepare_run's own call),
-a create call that only asks the caches takes no turn, and the gate is on by default on Mesa's Intel driver alone.
+a create call that only asks the caches takes no turn, and the gate is on by default on Mesa's Intel driver and on RADV
+with an integrated GPU alone (#1398: a Radeon 760M PC with 12 GB killed for memory at a first start), RADV's compiles weighed
+by their phis.
 No game or GPU is needed.
 
 python -I -B tests/test_compute_gate.py [--cxx g++]
@@ -81,8 +83,7 @@ def check_source():
                         ("gate->enter(weight, memory_available_mb, [] { return prepare_stopped(); })",
                          "a wait at the gate does not end when the preparation is stopped, or does not read the memory"),
                         ("gate->leave(weight);", "a turn is not given back, or not its weight"),
-                        ("weight(compute_gate::weight(compute_pinned(ci), compute_described.phis, compute_described.fallback))",
-                         "a compile is not weighed by whether it is held to 32 lanes, its size and whether it is a mesh fallback stage"),
+                        ("weight(compute_weight(ci))", "a compile is not weighed by compute_weight"),
                         ("if (compute_gate::trims(gated, held_ms)) malloc_trim(0);",
                          "a long compile no longer hands the memory it freed back to the system"),
                         ("began = std::chrono::steady_clock::now();   // (the turn is taken: the compile starts)",
@@ -99,16 +100,27 @@ def check_source():
         raise SystemExit("a compile leaves the active list before the watchdog hears it ended: the short timeout can race the completion")
     if turn.index("gate->leave(weight);") > turn.index("malloc_trim(0);"):
         raise SystemExit("the memory is handed back before the turn is: the next compile waits for it")
+    weigh = function(draw, "uint64_t compute_weight(const VkComputePipelineCreateInfo& ci) {")
+    for needle, why in (("if (dev.facts.radv()) return compute_gate::weight_radv(compute_described.phis);",
+                         "a compile on RADV is not weighed by its phis (weight_radv)"),
+                        ("return compute_gate::weight(compute_pinned(ci), compute_described.phis, compute_described.fallback);",
+                         "a compile elsewhere is not weighed by whether it is held to 32 lanes, its size and whether it is a mesh "
+                         "fallback stage")):
+        if needle not in weigh:
+            raise SystemExit(why)
     gate = function(draw, "compute_gate::Gate& compute_compiles() {")
     for needle, why in (('getenv("RX_VK_COMPUTE_AT_ONCE")', "the switch is gone"),
                         ("gate.set(n, false);", "an asked limit also looks at the memory"),
                         ("} else if (dev.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) {",
-                         "the gate's default is no longer Mesa's Intel driver alone, where it was measured"),
+                         "the gate's default is no longer Mesa's Intel driver's, where it was measured"),
+                        # (#1398: a Radeon 760M's first start killed for memory while it compiled the mesh fallback's stages)
+                        ("} else if (dev.facts.radv() && dev.facts.integrated()) {",
+                         "the gate's default is no longer RADV's on an integrated GPU, whose memory is the system's"),
                         ("gate.set(0, true, budget);", "the default does not look at the memory"),
                         ("compute_gate::budget_for(avail)", "the default budget is not the memory's")):
         if needle not in gate:
             raise SystemExit(why)
-    if gate.count("gate.set(") != 2:
+    if gate.count("gate.set(0, true, budget);") != 2 or gate.count("gate.set(") != 3:
         raise SystemExit("the gate is set somewhere else: any other GPU must keep no limit unless RX_VK_COMPUTE_AT_ONCE asks")
 
 

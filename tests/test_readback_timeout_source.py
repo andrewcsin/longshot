@@ -78,6 +78,7 @@ struct Dev { VkDevice device = &the_device; VkQueue queue = &the_queue; uint32_t
 VkResult vkCreateCommandPool(VkDevice, const VkCommandPoolCreateInfo*, const void*, VkCommandPool* p) { *p = &the_pool; return VK_SUCCESS; }
 VkResult vkAllocateCommandBuffers(VkDevice, const VkCommandBufferAllocateInfo*, VkCommandBuffer* c) { *c = &the_cmd; return VK_SUCCESS; }
 VkResult vkCreateFence(VkDevice, const VkFenceCreateInfo*, const void*, VkFence* f) { *f = &the_fence; return VK_SUCCESS; }
+void vkDestroyCommandPool(VkDevice, VkCommandPool, const void*) {}
 VkResult vkResetCommandPool(VkDevice, VkCommandPool, uint32_t) { return VK_SUCCESS; }
 VkResult vkBeginCommandBuffer(VkCommandBuffer, const VkCommandBufferBeginInfo*) { return VK_SUCCESS; }
 void vkCmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo*) {}

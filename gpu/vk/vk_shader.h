@@ -178,6 +178,13 @@ void program_cache_note_built(const Program& p);
 /// (longshot) p's graphics modules were let go (program_cache_drop_modules) and not made again yet: no pipeline is built from it
 /// until program_cache_complete_graphics has made them
 bool program_modules_dropped(const Program& p);
+/// (longshot) What the release did so far, for the census's line (vk_programs.cpp): programs whose graphics modules were let go, those
+/// whose modules play made again, the remakes that did not read or make, and the time the remakes took (ms, reading and making)
+struct ModulesRemade {
+    uint64_t let_go = 0, remade = 0, failed = 0;
+    double ms = 0;
+};
+ModulesRemade program_modules_remade();
 /// (longshot) Every kept graphics and mesh program's key, in the file's order, no record read; *loaded: the variants in memory already
 std::vector<uint64_t> program_cache_keys(std::vector<Program*>* loaded);
 const Program* program_find(uint64_t key, uint64_t variant);

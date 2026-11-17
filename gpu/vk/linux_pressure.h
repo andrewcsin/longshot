@@ -21,13 +21,12 @@ namespace linux_pressure {
 /// - kDefaultCommitReserve (2560 MB, RX_VK_COMMIT_RESERVE_MB): MemAvailable + SwapFree, the Linux counterpart to Windows'
 ///   ullAvailPageFile commit reserve.
 /// - kClearMargin (256 MB) and kBudgetFloor (512 MB): hysteresis and floor for texture_frame()'s budget hold.
-/// - kModuleDropMaxRam (20 GB): post-precompile VkShaderModule release runs by default only on <= 20 GB RAM systems (16 GB
-///   handhelds and PCs; RX_VK_DROP_MODULES=1 forces it on larger desktops, RX_VK_KEEP_MODULES=1 or RX_VK_DROP_MODULES=0 keeps them).
+/// (Whether the shader modules are let go after the precompile is module_drop.h's rule, the same on Linux and Windows: this file's
+/// shortfall is the number it takes from Linux.)
 constexpr uint64_t kDefaultAvailReserve = 1536ull << 20;
 constexpr uint64_t kDefaultCommitReserve = 2560ull << 20;
 constexpr uint64_t kClearMargin = 256ull << 20;
 constexpr uint64_t kBudgetFloor = 512ull << 20;
-constexpr uint64_t kModuleDropMaxRam = 20ull << 30;
 
 inline uint64_t reserve_from_env(const char* env, uint64_t def_bytes) {
     if (!env || !*env) return def_bytes;
@@ -97,24 +96,6 @@ constexpr uint64_t shortfall(uint64_t avail_bytes, uint64_t swap_free_bytes,
     const uint64_t total_free = avail_bytes <= UINT64_MAX - swap_free_bytes ? avail_bytes + swap_free_bytes : UINT64_MAX;
     const uint64_t commit_over = has_swap && commit_reserve_bytes > total_free ? commit_reserve_bytes - total_free : 0;
     return avail_over > commit_over ? avail_over : commit_over;
-}
-
-/// Whether post-precompile VkShaderModules should be let go at pipeline_cache_play(): off when keep_env (RX_VK_KEEP_MODULES) is
-/// on or drop_env (RX_VK_DROP_MODULES) is explicitly off ("0", "off", "false", "no"); on when drop_env is on or when the machine
-/// has <= kModuleDropMaxRam (20 GB) of physical RAM (16 GB handhelds and PCs) or already has a memory shortfall at start-up.
-/// 32-64 GB Linux desktops keep their modules by default so new pipeline variants in play never read the disk.
-inline bool should_drop_modules(uint64_t total_ram_bytes, uint64_t current_shortfall, const char* keep_env,
-                                const char* drop_env = nullptr) {
-    if (keep_env && *keep_env && std::strcmp(keep_env, "0") != 0 && std::strcmp(keep_env, "off") != 0 &&
-        std::strcmp(keep_env, "false") != 0 && std::strcmp(keep_env, "no") != 0)
-        return false;
-    if (drop_env && *drop_env) {
-        if (!std::strcmp(drop_env, "0") || !std::strcmp(drop_env, "off") || !std::strcmp(drop_env, "false") ||
-            !std::strcmp(drop_env, "no"))
-            return false;
-        return true;
-    }
-    return (total_ram_bytes > 0 && total_ram_bytes <= kModuleDropMaxRam) || current_shortfall > 0;
 }
 
 /// Hysteresis state for texture_frame()'s Linux memory-pressure budget hold:

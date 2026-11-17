@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -909,12 +910,16 @@ struct KeyVariantHash {
 struct Dropped {
     const Program* program = nullptr;   // (the program whose graphics modules were let go)
     bool failed = false;                // (they did not read or make again: its new pipeline states are left out, not its built ones)
+    bool by_load = false;               // (let go by the load at create (program_cache_drop_loaded), not by the release after the precompile)
 };
 std::mutex mu;
 std::unordered_set<KeyVariant, KeyVariantHash> built;   // (precompile_run built their noted graphics pipelines)
 std::unordered_map<KeyVariant, Dropped, KeyVariantHash> dropped;
 std::atomic<bool> any{false};   // (set by program_cache_drop_modules or _drop_loaded: until then nothing here is looked up)
-std::atomic<int64_t> remade{0};   // (programs whose modules program_cache_complete_graphics made again)
+// (what the release after the precompile did, for the census's line: programs let go, programs whose modules were made again, the
+// remakes that did not read or make, and the time the remakes took, reading the records and making the modules. A program the load
+// at create let go (program_cache_drop_loaded, Dropped::by_load) is counted apart, in remade_loaded, for the load's own line)
+std::atomic<uint64_t> let_go{0}, remade{0}, remake_failed{0}, remake_ns{0}, remade_loaded{0};
 }   // namespace module_remake
 
 void program_cache_note_built(const Program& p) {
@@ -931,6 +936,15 @@ bool program_modules_dropped(const Program& p) {
     return it != module_remake::dropped.end() && it->second.program == &p;
 }
 
+ModulesRemade program_modules_remade() {
+    ModulesRemade r;
+    r.let_go = module_remake::let_go.load(std::memory_order_relaxed);
+    r.remade = module_remake::remade.load(std::memory_order_relaxed);
+    r.failed = module_remake::remake_failed.load(std::memory_order_relaxed);
+    r.ms = (double)module_remake::remake_ns.load(std::memory_order_relaxed) / 1e6;
+    return r;
+}
+
 bool program_cache_complete_graphics(const Program& prog) {
     if (prog.failed) return false;
     if (!module_remake::any.load(std::memory_order_acquire)) return true;
@@ -945,6 +959,7 @@ bool program_cache_complete_graphics(const Program& prog) {
         return prog.fallback && (st.vk_stage & (VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT));
     };
     const size_t head_size = disk_zstd ? kZstdHead : 16;
+    const auto remake_t0 = std::chrono::steady_clock::now();
     // (read with the worker's own handle on the file, and the modules made before taking light_mu: neither light_mu nor disk_mu is
     // held across the disk reads or vkCreateShaderModule, so a dispatch or pick on the replay thread never waits behind them)
     FILE* own_in = !disk_path.empty() ? fopen(disk_path.c_str(), "rb") : nullptr;
@@ -978,6 +993,7 @@ bool program_cache_complete_graphics(const Program& prog) {
         }
     }
     if (own_in) fclose(own_in);
+    const uint64_t remake_ns = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - remake_t0).count();
     const auto destroy_made = [&] {
         for (VkShaderModule m : made)
             if (m) vkDestroyShaderModule(dev.device, m, nullptr);
@@ -992,6 +1008,7 @@ bool program_cache_complete_graphics(const Program& prog) {
     if (!ok) {
         destroy_made();
         it->second.failed = true;
+        if (!it->second.by_load) module_remake::remake_failed++;
         return false;
     }
     Program& p = const_cast<Program&>(prog);
@@ -1000,8 +1017,10 @@ bool program_cache_complete_graphics(const Program& prog) {
         if (!p.stages[i].module) p.stages[i].module = made[i];
         else vkDestroyShaderModule(dev.device, made[i], nullptr);
     }
+    // (the release after the precompile and the load at create count apart: each census line says its own)
+    if (it->second.by_load) module_remake::remade_loaded++;
+    else module_remake::remade++, module_remake::remake_ns += remake_ns;
     module_remake::dropped.erase(it);
-    module_remake::remade.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -1010,7 +1029,7 @@ bool drop_loaded_modules_on() {
     return on;
 }
 
-int64_t program_cache_remade() { return module_remake::remade.load(std::memory_order_relaxed); }
+int64_t program_cache_remade() { return (int64_t)module_remake::remade_loaded.load(std::memory_order_relaxed); }
 
 size_t program_cache_drop_loaded(Program& p) {
     if (p.compute || p.failed || p.fallback || p.stages.empty()) return 0;
@@ -1029,7 +1048,7 @@ size_t program_cache_drop_loaded(Program& p) {
         st.module = VK_NULL_HANDLE;
         n++;
     }
-    if (n) module_remake::dropped[kv] = module_remake::Dropped{&p, false};
+    if (n) module_remake::dropped[kv] = module_remake::Dropped{&p, false, true};
     return n;
 }
 
@@ -1044,6 +1063,10 @@ size_t program_cache_drop_modules() {
         for (auto& p : kv.second) {
             if (!p || !p->ready.load(std::memory_order_acquire) || p->failed) continue;
             if (p->compute) {
+                // (Intel's quick compute builds, Windows only (serial_builds_on): precompile_run made this program's pipeline without the
+                // optimizer and its first dispatch queues compute_optimize, which makes the optimized pipeline from this module: kept
+                // while that build is owed, as the dispatch's own first build keeps its module. Linux never owes one)
+                if (p->optimize_owed.load(std::memory_order_acquire)) continue;
                 if ((p->compute_pipeline != VK_NULL_HANDLE || p->compute_state.load(std::memory_order_acquire) == 2) &&
                     !p->stages.empty() && p->stages[0].module) {
                     vkDestroyShaderModule(dev.device, p->stages[0].module, nullptr);
@@ -1088,7 +1111,10 @@ size_t program_cache_drop_modules() {
                     any_gfx = true;
                 }
             }
-            if (any_gfx) module_remake::dropped[key_variant] = module_remake::Dropped{p.get(), false};
+            if (any_gfx) {
+                module_remake::dropped[key_variant] = module_remake::Dropped{p.get(), false};
+                module_remake::let_go++;
+            }
         }
     }
     return dropped;

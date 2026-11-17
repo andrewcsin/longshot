@@ -38,6 +38,7 @@
 #include "intel_compiles.h"
 #include "mesh_mode.h"
 #include "mirror_budget.h"
+#include "module_drop.h"
 #include "retired_give_back.h"
 #include "target_pool.h"
 #include "texture_budget.h"
@@ -478,8 +479,9 @@ struct DevicePolicy {
     // Threaded rendering's Auto by the cores the process may use, where the mode is safe on this run (threaded_rendering.h):
     // the render thread from 4 cores, the recorder thread too from 6. Site (vk_menu.cpp), step 7
     bool threaded_auto_render = false, threaded_auto_recorder = false;
-    // Linux with 20 GB of RAM or less: the shader modules are let go after the precompile (1.5-1.8 GB); a memory shortfall
-    // then does the same on any PC, at the site. RX_VK_DROP_MODULES, RX_VK_KEEP_MODULES. Site (vk_draw.cpp), step 2
+    // 20 GB of RAM or less, on Linux and on Windows: the shader modules are let go after the precompile (1.5-1.8 GB); a memory
+    // shortfall at the start then does the same on any PC, at the site (module_drop.h's rule). RX_VK_DROP_MODULES, RX_VK_KEEP_MODULES.
+    // Site (vk_draw.cpp pipeline_cache_play), step 2
     bool drop_modules_small_ram = false;
 };
 
@@ -593,7 +595,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
         const threaded::Choice cpu = threaded::auto_picks(f.cores_usable);
         p.threaded_auto_render = cpu.render_thread, p.threaded_auto_recorder = cpu.recorder_thread;
     }
-    p.drop_modules_small_ram = !f.windows && f.ram > 0 && f.ram <= 20 * kGB;
+    p.drop_modules_small_ram = module_drop::small_ram(f.ram);
     return p;
 }
 

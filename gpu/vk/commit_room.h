@@ -47,6 +47,11 @@ inline uint64_t headroom(uint64_t avail, uint64_t grow) { return avail > UINT64_
 /// Whether the growth is worth reading: only below the reserve, where the commit rule would act. Above it the answer is the same
 inline bool wants_growth(uint64_t avail, uint64_t reserve) { return reserve && avail < reserve; }
 
+/// How far the headroom is under the reserve: what the commit rule takes off the textures' budget (vk_texture.cpp texture_frame), and
+/// what the shader-module release counts as a shortfall on Windows (module_drop.h, vk_texture.cpp commit_now). 0 when the headroom
+/// covers the reserve, or with the reserve 0 (RX_VK_COMMIT_RESERVE_MB=0 turns the rule off)
+inline uint64_t short_by(uint64_t headroom, uint64_t reserve) { return reserve > headroom ? reserve - headroom : 0; }
+
 /// A record of NtQuerySystemInformation's SystemPageFileInformationEx (0x90) on 64-bit Windows: the sizes in pages, the name
 /// a UNICODE_STRING (bytes, then the address of its UTF-16 text). 0x28 bytes
 struct Record {

@@ -58,6 +58,7 @@
 #include "reactive_policy.h"
 #include "upscaler_rows.h"
 #include "linux_pressure.h"
+#include "module_drop.h"
 #include "pcache_stamp.h"
 #include "pcache_load.h"     // (longshot: whether the pipeline cache file is read)
 #ifndef _WIN32
@@ -10514,9 +10515,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     std::unordered_set<uint64_t> listed_here;   // (the listed keys this install has a program of)
     const size_t programs_n = program_cache_load_some(wanted, [&](Program& p) {
         ensure_layout(p);
-#ifdef __linux__
         if (!p.compute && wanted_variants.count(mix(p.key, p.variant))) program_cache_note_built(p);   // (pipeline_cache_play)
-#endif
         if (p.compute) {
             computes.push_back(&p);
             if (plan.keys.count(p.key)) listed_here.insert(p.key);
@@ -11757,37 +11756,55 @@ int64_t draw_slotgen_saves() {   // (Descriptor reuse: of those, what the global
 void pipeline_cache_play() {
     play_cache_begin();
     programs_play_begin();   // (the census: what is made from here on is made in play)
-#ifdef __linux__
-    // (longshot) On Linux with <= 20 GB of RAM (the Steam Deck's 16 GB shared memory and 16 GB PCs) or when memory pressure is
-    // already active (or RX_VK_DROP_MODULES=1), the VkShaderModules of ready programs whose pipelines were built in precompile_run
-    // (~37,000 modules, ~1.5-1.8 GB of uncompressed SPIR-V in the driver's heap) have done their work once precompile_run finishes.
-    // Any graphics program whose noted pipelines were built remakes its module from longshot_programs.bin
-    // (program_cache_complete_graphics) if play ever builds a new state variant; programs without a built graphics pipeline (not
-    // noted by program_cache_note_built) keep their vertex and fragment modules so in-play pipeline builds do not read the disk.
-    // 32-64 GB Linux desktops keep their modules by default so new pipeline variants in play never touch the disk.
-    // RX_VK_KEEP_MODULES=1 (or RX_VK_DROP_MODULES=0) keeps all
-    if (!env_on("LONGSHOT_PREPARE_ONLY") && !prepare_left_workers()) {
-        uint64_t avail_bytes = 0, swap_free_bytes = 0, total_bytes = 0;
-        bool has_swap = true;
-        uint64_t over = 0;
-        if (linux_pressure::read_meminfo(&avail_bytes, &swap_free_bytes, nullptr, &total_bytes, &has_swap)) {
-            over = linux_pressure::shortfall(avail_bytes, swap_free_bytes,
-                                             linux_pressure::avail_reserve(getenv("RX_VK_AVAIL_RESERVE_MB")),
-                                             linux_pressure::commit_reserve(getenv("RX_VK_COMMIT_RESERVE_MB")),
-                                             has_swap);
-        }
-        size_t dropped_modules = 0;
-        if (linux_pressure::should_drop_modules(total_bytes, over, getenv("RX_VK_KEEP_MODULES"), getenv("RX_VK_DROP_MODULES"))) {
-            dropped_modules = program_cache_drop_modules();
-            if (dropped_modules)
-                logf("vk: programs: %zu shader modules let go after the precompile (RX_VK_KEEP_MODULES=1 keeps them)",
-                     dropped_modules);
-        }
+    // (longshot) The VkShaderModules of ready programs whose pipelines were built in precompile_run (RX_VK_LOAD=start, or an install the
+    // load's safety net took back to it: ~37,000 modules, ~1.5-1.8 GB of uncompressed SPIR-V in the driver's heap) have done their work
+    // once precompile_run finishes. They are let go where module_drop.h says so, on Linux and on Windows alike: with 20 GB of RAM or less
+    // (the Steam Deck's 16 GB shared memory, 16 GB PCs), when memory is already short (Linux: MemAvailable and SwapFree under their
+    // reserves; Windows: the commit headroom under RX_VK_COMMIT_RESERVE_MB's, as texture_frame's commit rule reads it, commit_now), or
+    // with RX_VK_DROP_MODULES=1. Any graphics program whose noted pipelines were built remakes its modules from longshot_programs.bin
+    // (program_cache_complete_graphics, the first thing in the job a new pipeline state queues for a worker) if play ever builds a new
+    // state variant; programs without a built graphics pipeline (not noted by program_cache_note_built) keep their vertex and fragment
+    // modules so in-play pipeline builds do not read the disk, and a compute program whose optimized build is still owed (Intel's quick
+    // compute builds, Windows) keeps its module for it. 32-64 GB PCs keep their modules by default, so new pipeline variants in play
+    // never touch the disk. RX_VK_KEEP_MODULES=1 (or RX_VK_DROP_MODULES=0) keeps all.
+    // (glibc's malloc_trim hands the heap's free chunks back after the drop. Windows has no such call and none is made: what the driver
+    // frees it frees on its own terms, and the last line below says what the process's private memory did)
+    module_drop::Inputs in;
+    in.keep_env = getenv("RX_VK_KEEP_MODULES"), in.drop_env = getenv("RX_VK_DROP_MODULES");
+    in.preparing = env_on("LONGSHOT_PREPARE_ONLY"), in.workers_left = prepare_left_workers();
+    const char* short_of = "free memory";
+#if defined(_WIN32)
+    const CommitNow now = commit_now();
+    in.ram_bytes = now.ram_bytes, in.shortfall_bytes = now.commit_short;
+    short_of = "commit headroom";
+#elif defined(__linux__)
+    uint64_t avail_bytes = 0, swap_free_bytes = 0;
+    bool has_swap = true;
+    if (linux_pressure::read_meminfo(&avail_bytes, &swap_free_bytes, nullptr, &in.ram_bytes, &has_swap))
+        in.shortfall_bytes = linux_pressure::shortfall(avail_bytes, swap_free_bytes,
+                                                       linux_pressure::avail_reserve(getenv("RX_VK_AVAIL_RESERVE_MB")),
+                                                       linux_pressure::commit_reserve(getenv("RX_VK_COMMIT_RESERVE_MB")), has_swap);
+    short_of = "available RAM and swap";
+#endif
+    const module_drop::Decision decision = module_drop::decide(in);
+    char why[256];
+    module_drop::say(why, sizeof why, in, decision, short_of);
+    logf("vk: programs: shader modules %s after the precompile: %s", decision.drop ? "let go" : "kept", why);
+    if (decision.drop) {
+        const uint64_t private_before = private_bytes_now();
+        const auto t0 = std::chrono::steady_clock::now();
+        const size_t dropped_modules = program_cache_drop_modules();
+        if (dropped_modules) {
+            logf("vk: programs: %zu shader modules let go after the precompile (RX_VK_KEEP_MODULES=1 keeps them)", dropped_modules);
 #if defined(__GLIBC__)
-        if (dropped_modules) malloc_trim(0);
+            malloc_trim(0);
 #endif
+            logf("vk: programs: the release took %.1f ms, and the process's private memory went %llu -> %llu MB across it (glibc's "
+                 "malloc_trim included; Windows has none)",
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+                 (unsigned long long)(private_before >> 20), (unsigned long long)(private_bytes_now() >> 20));
+        }
     }
-#endif
 }
 
 // ---- (longshot) What the programs' loader asks of the pipelines (vk_pipelines.h) ----

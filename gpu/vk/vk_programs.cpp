@@ -727,6 +727,10 @@ void programs_census_log(const char* when) {
          n(c.used_codes_differ), n(c.after_16), n(c.after_100), n(c.after_1000), n(c.after_more), n(c.needy), n(c.needy_after_100),
          n(c.needy_in_load), n(c.play_loads), c.play_load_ns.load() / 1e6, n(c.play_pipes_new), n(c.play_from_driver),
          n(c.play_from_start), n(c.play_compiled), (long long)skips, (long long)waits, wait_ms);
+    if (const ModulesRemade r = program_modules_remade(); r.let_go)
+        logf("vk: shader modules let go after the precompile (%s): %llu programs' graphics modules were let go, %llu made again by play "
+             "(%.1f ms reading and making them), %llu could not be made again (their new pipeline states are left out)",
+             when, (unsigned long long)r.let_go, (unsigned long long)r.remade, r.ms, (unsigned long long)r.failed);
     if (!programs_load_at_create()) return;
     double median = 0, p99 = 0, worst = 0;
     {

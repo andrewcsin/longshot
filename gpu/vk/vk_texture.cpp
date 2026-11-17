@@ -4727,6 +4727,26 @@ uint64_t linux_pressure_shortfall(uint64_t* seq) {
     if (seq) *seq = linux_shortfall_seq.load(std::memory_order_acquire);
     return linux_shortfall_bytes.load(std::memory_order_acquire);
 }
+// (longshot, pipeline_cache_play: the shader-module release's Windows numbers, module_drop.h) the PC's RAM, and how far the commit
+// headroom is under the commit rule's reserve right now: the textures' own reader (commit_headroom: what Windows lets the process
+// commit before its limit, and what the page files can grow by) and reserve (RX_VK_COMMIT_RESERVE_MB, 0: no shortfall), so the release
+// and texture_frame's commit rule agree on what "short" is. Both 0 off Windows (Linux reads /proc/meminfo at the site) and where the
+// headroom cannot be read
+CommitNow commit_now() {
+    CommitNow now;
+#if defined(_WIN32)
+    now.ram_bytes = system_ram_bytes();
+    uint64_t free_bytes = 0;
+    if (commit_headroom(&free_bytes)) now.commit_short = commit_room::short_by(free_bytes, commit_reserve());
+#endif
+    return now;
+}
+// (longshot) the process's private bytes now (Windows' private commit; on Linux the shim's), 0 where they cannot be read
+uint64_t private_bytes_now() {
+    PROCESS_MEMORY_COUNTERS_EX pm{};
+    pm.cb = sizeof pm;
+    return K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm) ? (uint64_t)pm.PrivateUsage : 0;
+}
 
 // (longshot) The dead transient targets' switches (texture_frame's eviction reads them too).
 // RX_VK_DEAD_EVERY=<presents>: how often they are looked for; RX_VK_DEAD_MIN_UNUSED

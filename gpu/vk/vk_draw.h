@@ -91,6 +91,15 @@ void draw_records_log(uint64_t frame_lo, uint64_t frame_hi);
 void pass_traces_log(uint64_t frame_lo, uint64_t frame_hi);   // (RX_VK_PASS_TRACE=1)
 /// (longshot) The latest Linux memory-pressure shortfall (bytes) and sample number from texture_frame() without holding pools_mu
 uint64_t linux_pressure_shortfall(uint64_t* seq = nullptr);
+/// (longshot, Windows) The PC's RAM and how far its commit headroom is under the commit rule's reserve (RX_VK_COMMIT_RESERVE_MB) now,
+/// the textures' own numbers, for pipeline_cache_play's release of the shader modules (module_drop.h). Both 0 off Windows, where
+/// Linux's /proc/meminfo is read at the site, and where the headroom cannot be read
+struct CommitNow {
+    uint64_t ram_bytes = 0, commit_short = 0;
+};
+CommitNow commit_now();
+/// (longshot) The process's private bytes now (Windows: PrivateUsage, the private commit), 0 where they cannot be read
+uint64_t private_bytes_now();
 /// Changes with every uniform update the stream makes (vk_replay.cpp): descriptors bound before may be stale
 uint64_t ub_generation();
 /// A background thread (shader translation, pipeline builds) reads guest memory from the captures only, never the stream's

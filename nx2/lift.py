@@ -17,6 +17,7 @@ import argparse
 import collections
 import glob
 import json
+import re
 import os
 import struct
 import sys
@@ -126,6 +127,33 @@ def coverage(L, img, out_dir):
 
 
 
+# A function's most-used guest registers and its NZCV flags as C locals (a64-kit's A64_LOCAL_REGS / A64_LOCAL_FLAGS),
+# written back to the context only where they must be: at calls, returns, atomics and the like, not around every one of
+# them. Kokiri on a Ryzen 9 3900X: 49.8 -> 56.0 fps (4, 6 and 8 registers without the flags: 54.1 to 54.9; 31 and more
+# measured no gain). A64_LOCAL_REGS=0 A64_LOCAL_FLAGS= turns both off. Set in the environment, the values join the
+# lift key (make_game.py); a default changed here re-lifts, as this file is one of the lift's sources.
+LOCAL_DEFAULTS = {"A64_LOCAL_REGS": "6", "A64_LOCAL_FLAGS": "1"}
+PATCH_MODULES = ("oot_patches.py", "lift_fixes.py", "fastfp.py")
+
+
+def patched_functions():
+    """The functions the text patches name (f_XXXXXXXX in PATCH_MODULES): they match the lifted C by its text (c->x[N],
+    c->z), so they keep their registers and flags in the context (Lifter.no_local) when the others have locals"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    named = set()
+    for mod in PATCH_MODULES:
+        with open(os.path.join(here, mod), encoding="utf-8") as f:
+            named |= {int(h, 16) for h in re.findall(r"\bf_([0-9a-f]{8})\b", f.read())}
+    return named
+
+
+def spliced_functions(lifter):
+    """The functions with C spliced in after one of their instructions (Lifter.after: oot_wide, oot_fov, oot_shadow,
+    oot_jitter): that C hands the context to the host (hos_oot_shadow reads and writes c->x[23]), which would see a
+    local register's stale copy and lose its write, so they keep their registers and flags in the context too"""
+    return {e for e, (body, _) in lifter.funcs.items() if any(pc in lifter.after for pc in body)}
+
+
 def main():
     kit.wait_for_quiet('the lift')
     p = argparse.ArgumentParser()
@@ -143,6 +171,8 @@ def main():
                    help="no extra entries at the code addresses ADR / ADRP+ADD take (nx2/adr_entries.py)")
     a = p.parse_args()
     a.exefs = a.exefs or kit.need_exefs()
+    for name, value in LOCAL_DEFAULTS.items():   # (before the emit's processes start: they read it from the environment)
+        os.environ.setdefault(name, value)
     t0 = time.time()
     last = [t0]
 
@@ -188,8 +218,17 @@ def main():
         oot_shadow.install(L, img, next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), ""))
         import oot_jitter   # (the temporal upscalers' camera jitter, DLSS's and FSR 3.1's: none unless one runs, host/rx_backend.c)
         oot_jitter.install(L, img)
+    if a64_lift.local_regs() or a64_lift.local_flags():
+        named = patched_functions()
+        L.no_local |= named
+        print("local registers %s, flags %s: %d functions the patches name keep the context" % (
+            a64_lift.local_regs(), a64_lift.local_flags(), len(named)))
     discover.discover(L, img_dir, chunks.file_jobs(), max_insns=a.max_func)
     print("discovered %d functions (%.0fs)" % (len(L.funcs), time.time() - t0))
+    if a64_lift.local_regs() or a64_lift.local_flags():
+        hooked = spliced_functions(L)
+        L.no_local |= hooked
+        print("local registers: %d functions with C spliced in (Lifter.after) keep the context" % len(hooked))
     last[0] = time.time()
 
     def report():   # (reads the functions, writes none: with --write, run while the emit's new processes already work)

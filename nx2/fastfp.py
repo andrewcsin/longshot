@@ -453,6 +453,10 @@ def emit_function(self, e, texts):
     text = "\n".join(out)
     if frame:
         text = frame_stores(text)
+    # A64_LOCAL_FLAGS renames c->n/z/c/v in every function: one whose C is edited by its text  # (fastfp)
+    # (oot_patches.py matches c->z) keeps its flags in the context, as it keeps its registers  # (fastfp)
+    if e in self.no_local and a64_lift.local_flags():  # (fastfp)
+        return a64_lift.SYNC_MARK.sub("", text) + "\n", self.refs  # (fastfp)
     return localize_regs(text, local, dirty) + "\n", self.refs
 
 

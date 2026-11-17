@@ -47,7 +47,7 @@ const int DLSS_NR_COMPOSITE_COMP_SPV[]={0};
 bool make_pipeline(const int*,size_t,const int*,int,int,int&,int&,int&) { return true; }
 struct VkDescriptorImageInfo { int sampler,view,layout; };
 struct VkWriteDescriptorSet { int sType=0,dstBinding=0,descriptorCount=0,descriptorType=0; const VkDescriptorImageInfo* pImageInfo=nullptr; };
-int written=0,original=0; int push[7]{};
+int written=0,original=0; int push[9]{};
 void full_barrier(int) {}
 void vkCmdBindPipeline(int,int,int) {}
 void vkCmdPushDescriptorSetKHR(int,int,int,int,int n,VkWriteDescriptorSet* writes) {
@@ -65,12 +65,13 @@ int main() {
         assert(written==state.nr_composed.view && written!=0 && written!=output.view);
         assert(state.nr_composed.width==30 && state.nr_composed.height==15 && original==2);
     }
-    state={};state.nr_scaled=true;state.nr_hdr_original={7,20,10};
+    state={};state.nr_scaled=true;state.nr_hdr_original={7,40,20};
     assert(nr_composite(0,10,5,true,output));
     assert(written==output.view); // Before debug writes the SR output directly.
+    assert(push[4]==20 && push[5]==10); // Active render subrect, not the larger allocation.
     state.nr_controls.debug=0;
     assert(nr_composite(0,10,5,true,output));
-    assert(written==state.nr_composed.view && state.nr_composed.width==20);
+    assert(written==state.nr_composed.view && state.nr_composed.width==40);
 }
 '''.replace('FUNCTION',block(source,'bool nr_composite('))
     sampling=r'''
@@ -97,13 +98,13 @@ vec2 fract(vec2 v) { return {v.x-std::floor(v.x),v.y-std::floor(v.y)}; }
 ivec2 clamp(ivec2 v,ivec2 lo,ivec2 hi) { return {std::clamp(v.x,lo.x,hi.x),std::clamp(v.y,lo.y,hi.y)}; }
 struct vec4 { float x,y,z,w; };
 vec4 mix(vec4 a,vec4 b,float t) { return {a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t,a.w+(b.w-a.w)*t}; }
-struct sampler2D { int width,height; } hdr_original{20,10};
+struct sampler2D { int width,height; } hdr_original{40,20};
 ivec2 textureSize(sampler2D t,int) { return {t.width,t.height}; }
 vec4 texelFetch(sampler2D t,ivec2 p,int) {
     assert(p.x>=0 && p.y>=0 && p.x<t.width && p.y<t.height);
     return {float(p.x),float(p.y),1,1};
 }
-struct { int debug_view=1,hdr=2; ivec2 input_size{10,5}; } pc;
+struct { int debug_view=1,hdr=2; ivec2 input_size{10,5},original_size{20,10}; } pc;
 ivec2 dst{29,14};vec2 uv{29.5f/30,14.5f/15};
 vec4 a{-1,-2,-3,1},stored{};
 int result=0;

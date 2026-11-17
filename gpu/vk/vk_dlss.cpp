@@ -860,7 +860,7 @@ bool nr_composite(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool neu
     State& s = st();
     const VkDescriptorType types[] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
-    if (!s.nr_comp && !make_pipeline(BUILTIN_SPV_ARGS(DLSS_NR_COMPOSITE_COMP_SPV), types, 6, 28,
+    if (!s.nr_comp && !make_pipeline(BUILTIN_SPV_ARGS(DLSS_NR_COMPOSITE_COMP_SPV), types, 6, 36,
                                     s.nr_set, s.nr_layout, s.nr_comp)) return false;
     if (!s.point) {
         VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -869,11 +869,14 @@ bool nr_composite(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool neu
         if (vkCreateSampler(dev.device, &info, nullptr, &s.point) != VK_SUCCESS) return false;
     }
     const bool use_original=s.nr_hdr_active || s.nr_scaled;
-    const bool separate = !s.nr_controls.debug || output.view == s.color.view;
+    // The After adapter returns nr_composed; its HDR/scaled proxy may differ from the SR output.
+    const bool separate = !s.nr_controls.debug || output.view == s.color.view || s.nr_stage_after;
     if (separate && !make_image(cmd, s.nr_composed, VK_FORMAT_R16G16B16A16_SFLOAT, use_original ? s.nr_hdr_original.width : s.color.width, use_original ? s.nr_hdr_original.height : s.color.height)) return false;
     const TemporalImage& target = separate ? static_cast<const TemporalImage&>(s.nr_composed) : output;
     const uint32_t dw = s.nr_controls.debug ? output.width : use_original ? s.nr_original_w : width, dh = s.nr_controls.debug ? output.height : use_original ? s.nr_original_h : height;
-    struct Push { int32_t w, h, iw, ih; float color; int32_t debug; int32_t hdr; } pc{(int32_t)dw, (int32_t)dh, (int32_t)width, (int32_t)height,
+    // The original's active subrect can be smaller than its allocation (dynamic-resolution DLSS inputs).
+    struct Push { int32_t w, h, iw, ih, ow, oh; float color; int32_t debug; int32_t hdr; } pc{(int32_t)dw, (int32_t)dh, (int32_t)width, (int32_t)height,
+        (int32_t)(use_original ? s.nr_original_w : width), (int32_t)(use_original ? s.nr_original_h : height),
         std::clamp(s.nr_controls.color, 0, 100) / 100.0f, s.nr_controls.debug, s.nr_hdr_active ? 1 : s.nr_scaled ? 2 : 0};
     if (!neural && (pc.debug == 2 || pc.debug == 3)) pc.debug = 1;
     const VkDescriptorImageInfo info[] = {{s.point, s.color.view, VK_IMAGE_LAYOUT_GENERAL},

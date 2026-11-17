@@ -8,11 +8,11 @@ layout(binding=2) uniform sampler2D depth;
 layout(binding=3) uniform sampler2D motion;
 layout(binding=4, rgba16f) uniform writeonly image2D result;
 layout(binding=5) uniform sampler2D hdr_original;
-layout(push_constant) uniform P { ivec2 size; ivec2 input_size; float color; int debug_view; int hdr; } pc;
+layout(push_constant) uniform P { ivec2 size; ivec2 input_size; ivec2 original_size; float color; int debug_view; int hdr; } pc;
 const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
-vec4 sample_low(sampler2D tex,vec2 uv){
- vec2 q=uv*vec2(pc.input_size)-0.5;ivec2 b=ivec2(floor(q));vec2 t=fract(q);
- ivec2 hi=pc.input_size-1;
+vec4 sample_low(sampler2D tex,vec2 uv,ivec2 extent){
+ vec2 q=uv*vec2(extent)-0.5;ivec2 b=ivec2(floor(q));vec2 t=fract(q);
+ ivec2 hi=extent-1;
  return mix(mix(texelFetch(tex,clamp(b,ivec2(0),hi),0),texelFetch(tex,clamp(b+ivec2(1,0),ivec2(0),hi),0),t.x),mix(texelFetch(tex,clamp(b+ivec2(0,1),ivec2(0),hi),0),texelFetch(tex,clamp(b+ivec2(1,1),ivec2(0),hi),0),t.x),t.y);
 }
 void main() {
@@ -20,12 +20,12 @@ void main() {
     if (any(greaterThanEqual(dst, pc.size))) return;
     ivec2 p = min(ivec2((vec2(dst) + 0.5) * vec2(pc.input_size) / vec2(pc.size)), pc.input_size - 1);
     vec2 uv=(vec2(dst)+0.5)/vec2(pc.size);
-    vec4 a=all(equal(pc.size,pc.input_size)) ? texelFetch(original,dst,0) : sample_low(original,uv);
-    vec4 b=all(equal(pc.size,pc.input_size)) ? texelFetch(neural,dst,0) : sample_low(neural,uv);
+    vec4 a=all(equal(pc.size,pc.input_size)) ? texelFetch(original,dst,0) : sample_low(original,uv,pc.input_size);
+    vec4 b=all(equal(pc.size,pc.input_size)) ? texelFetch(neural,dst,0) : sample_low(neural,uv,pc.input_size);
     vec3 al = max(a.rgb, vec3(0)); al *= al;
     vec3 bl = max(b.rgb, vec3(0)); bl *= bl;
     vec3 c;
-    if (pc.debug_view == 1) { imageStore(result, dst, pc.hdr != 0 ? texelFetch(hdr_original,dst,0) : a); return; }
+    if (pc.debug_view == 1) { imageStore(result, dst, pc.hdr != 0 ? sample_low(hdr_original,uv,pc.original_size) : a); return; }
     if (pc.debug_view == 2) { imageStore(result, dst, b); return; }
     if (pc.debug_view == 3) {
         float d = clamp(dot(abs(bl-al), Y) * 20.0, 0.0, 1.0);

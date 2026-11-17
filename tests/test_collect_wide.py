@@ -26,14 +26,21 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# (HOS_COLLECT_VECTOR follows the switches' one rule, env_value_off in gpu/vk/compat/longshot_env.h: unset is on, the words
+#  below, any case and with spaces around them, are off, anything else is on. HOS_COLLECT_WIDE, main's own switch, reads only
+#  a leading 0)
+OFF = ("", "0", "false", "off", "no")
+VECTOR_VALUES = (None, "1", "0", "off", "false", "no", "OFF", " No ", "", "on", "yes", "2")
 
 FIXTURE = r"""
 #define _POSIX_C_SOURCE 200112L
+#define _CRT_SECURE_NO_WARNINGS   /* (Windows' CRT marks getenv and memcpy deprecated: before the first include, as the header's own is) */
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "longshot_env.h"   /* (env_value_off: the switches' one rule, as host/rx_backend.c includes it) */
 
 #define A64_DIRTY_PAGES (1ull << 16)
 static uint8_t a64_dirty[A64_DIRTY_PAGES];
@@ -291,22 +298,27 @@ def main():
         c.write_text(fixture(src), encoding="utf-8")
         for label, flags, run, want in builds(arches, darwin):
             exe = Path(tmp) / ("fixture-" + label.replace(" ", "-"))
-            subprocess.run([a.cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", *flags, str(c), "-o", str(exe)], check=True)
+            subprocess.run([a.cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu" / "vk" / "compat"),
+                            *flags, str(c), "-o", str(exe)], check=True)
             if want == "AVX2" and not has_avx2(a.cc, tmp, flags, run):
                 print("%s: built; not run (this CPU has no AVX2)" % label)
                 continue
-            for wide, vector in (("1", "1"), ("0", "1"), ("1", "0"), ("0", "0")):
+            for wide, vector in ((w, v) for v in VECTOR_VALUES for w in (None, "0")):
                 env = dict(os.environ)
                 env.pop("HOS_COLLECT_WIDE", None)
                 env.pop("HOS_COLLECT_VECTOR", None)
-                if wide == "0":
-                    env["HOS_COLLECT_WIDE"] = "0"
-                if vector == "0":
-                    env["HOS_COLLECT_VECTOR"] = "0"
-                out = subprocess.run(run + [str(exe), wide, vector], env=env, stdout=subprocess.PIPE, text=True)
+                if wide is not None:
+                    env["HOS_COLLECT_WIDE"] = wide
+                if vector is not None:
+                    env["HOS_COLLECT_VECTOR"] = vector
+                # (HOS_COLLECT_WIDE: main's own read, a leading 0; HOS_COLLECT_VECTOR: the switches' one rule)
+                want_wide = wide is None
+                want_vector = vector is None or vector.strip().lower() not in OFF
+                out = subprocess.run(run + [str(exe), "1" if want_wide else "0", "1" if want_vector else "0"], env=env,
+                                     stdout=subprocess.PIPE, text=True)
                 sys.stdout.write(out.stdout)
                 if out.returncode:
-                    raise SystemExit("FAIL: %s, HOS_COLLECT_WIDE=%s HOS_COLLECT_VECTOR=%s" % (label, wide, vector))
+                    raise SystemExit("FAIL: %s, HOS_COLLECT_WIDE=%r HOS_COLLECT_VECTOR=%r" % (label, wide, vector))
                 if want and ("vector walk: built" not in out.stdout or "(%s)" % want not in out.stdout):
                     raise SystemExit("FAIL: %s: the vector walk in %s loads is not the one built" % (label, want))
                 if not want and "vector walk: not built" not in out.stdout:

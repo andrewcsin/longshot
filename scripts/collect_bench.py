@@ -33,10 +33,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAM = r"""
+#define _CRT_SECURE_NO_WARNINGS   /* (Windows' CRT marks getenv and memcpy deprecated: before the first include, as the header's own is) */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "longshot_env.h"   /* (env_value_off: the switches' one rule, as host/rx_backend.c includes it) */
 #ifdef _WIN32
 #include <windows.h>
 static uint64_t now_ns(void) {
@@ -234,8 +236,8 @@ def main():
         c.write_text(program(src), encoding="utf-8")
         for loads, extra in builds:
             exe = out / ("collect_bench-" + cpu + "-" + loads)
-            subprocess.run([a.cc, "-std=gnu17", "-O2", "-g0", "-Wall", "-Wextra", *flags, *extra, str(c),
-                            "-o", str(exe)], check=True)
+            subprocess.run([a.cc, "-std=gnu17", "-O2", "-g0", "-Wall", "-Wextra", "-I", str(ROOT / "gpu" / "vk" / "compat"), *flags,
+                            *extra, str(c), "-o", str(exe)], check=True)
             if loads == "AVX2":
                 probe = out / "avx2_probe.c"
                 probe.write_text(AVX2_PROBE, encoding="utf-8")

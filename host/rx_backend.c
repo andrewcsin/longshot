@@ -11,6 +11,7 @@
 #include "../gpu/vk/vk_api.h"
 #include "../gpu/vk/dlss_math.h"
 #include "control.h"
+#include "../gpu/vk/compat/longshot_env.h"   /* (env_value_off: the switches' one rule) */
 #include "audio_output_devices.h"
 int hos_monitor_count(void);
 int hos_monitor_info(int index, MkwVkMonitor *out);
@@ -195,7 +196,7 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
     if (vector < 0) {
         const char *e = getenv("HOS_COLLECT_VECTOR");
         int unread = -1;
-        vector = !(e && e[0] == '0');
+        vector = !(e && env_value_off(e));   /* (the switches' one rule: =0, false, off, no or empty turn it off) */
         if (__atomic_compare_exchange_n(&vector_on, &unread, vector, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
             hos_log("mem: the write marks' walk: %s", vector ? "64 marks a test, in " MARKS_LOADS " (HOS_COLLECT_VECTOR=0: word loads)"
                                                              : "word loads (HOS_COLLECT_VECTOR=0)");

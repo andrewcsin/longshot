@@ -18,7 +18,7 @@ FIXTURE = r'''
 #include "oot_coop_kit.h"
 typedef struct { int unused; } Ctx;
 static struct {
-    int lock, on, bound, loaded, gate, presence;
+    int lock, on, bound, loaded, gate, presence, scene;
     CoopSync *eng;
     CoopGameplay gameplay;
     OotCoopKitRun kit;
@@ -134,6 +134,27 @@ int main(void) {
         assert(!native_calls && G.gameplay.context.capabilities == (changed == 0 || changed == 3 ? COOP_GAMEPLAY_PRESENTATION : 0));
     }
     setup(); accept_kit(&c); frame(&c,0); hos_oot_coop_kit_update(&c); assert(!native_calls);
+    { /* (holds n6 and n7: a game that stopped ticking for 5 to 7 s lost its ready kit for good, and with it the next duel in that copy) a stall, the game's play clock not ticking
+         while the scene stands (the gate closed, the scene still there), ends a round but keeps the kit; a load, a map change or a transition (no scene) still cancel it */
+        char why[200];
+        setup(); accept_kit(&c); hos_oot_coop_kit_update(&c); assert(native_calls==1 && hos_oot_coop_kit_ready(7,8));
+        G.scene=1; G.gate=0; temporary_kit_present(&c,10,0);
+        assert(hos_oot_coop_kit_check(7,8,0,why,sizeof why)==1 && G.kit.state==OOT_KIT_READY);
+        G.gate=1; temporary_kit_present(&c,10,1);
+        assert(hos_oot_coop_kit_ready(7,8));
+        G.scene=0; G.gate=0; temporary_kit_present(&c,10,0);
+        assert(hos_oot_coop_kit_check(7,8,0,why,sizeof why)==0 && G.kit.state==OOT_KIT_CANCELLED && strstr(why,"cancelled"));
+    }
+    { /* (hold n9: a revived player's kit was cancelled in the death event, `no kit consent is recorded`, so his next Ready was refused and the other game counted down alone) an event,
+         a death's or a conversation's, with the scene standing and the gate open (not safe to play, but the same scene) ends a round and keeps the kit; a load, a map change or Link
+         out of the world (no scene) still cancel it */
+        char why[200];
+        setup(); accept_kit(&c); hos_oot_coop_kit_update(&c); assert(native_calls==1 && hos_oot_coop_kit_ready(7,8));
+        G.scene=1; G.gate=1; temporary_kit_present(&c,10,0);      /* safe is 0 with the gate open: an event */
+        assert(hos_oot_coop_kit_check(7,8,0,why,sizeof why)==1 && G.kit.state==OOT_KIT_READY);
+        G.scene=0; G.gate=0; temporary_kit_present(&c,10,0);
+        assert(hos_oot_coop_kit_check(7,8,0,why,sizeof why)==0 && G.kit.state==OOT_KIT_CANCELLED);
+    }
     setup(); current.presence_accepted=1; assert(coop_feature_set(&current.rules,40,16));
     assert(!hos_oot_coop_kit_token(stamp,sizeof stamp)); frame(&c,1); hos_oot_coop_kit_update(&c); assert(!native_calls);
     setup(); current.presence_accepted=1; assert(hos_oot_coop_kit_token(stamp,sizeof stamp)); temporary=0;

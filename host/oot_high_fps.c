@@ -1,6 +1,7 @@
 /* (longshot) The sound manager's job at 60 Hz, the physics solver's steps rounded up, a horse's jump blend and a moving floor's
-   carry, under a Frame rate cap above 60: the lifted f_80435300, f_83373400, f_838ceb80, f_838cfc10, f_82c59eb0, f_80159dc0,
-   f_8015d490 and f_838baa40 call these (nx2/oot_patches.py); host/oot_high_fps.h has why and the logic.
+   carry, under a Frame rate cap above 60, and the cloth's time below 60 fps: the lifted f_80435300, f_83373400, f_838ceb80,
+   f_838cfc10, f_82c59eb0, f_80159dc0, f_8015d490, f_838baa40 and f_81b3aa48 call these (nx2/oot_patches.py);
+   host/oot_high_fps.h has why and the logic.
    HOS_FPS_LOG (on, by the switches' rule: =0 is off): what they do, every 600 calls. */
 #include "hos.h"
 #include "oot_high_fps.h"
@@ -133,4 +134,25 @@ int hos_oot_floor_carry_slow(uint32_t inv_dt_bits, uint64_t slot) {
                     (long long)k, (long long)n, oot_bits_float(inv_dt_bits), oot_bits_float(frame));
     }
     return slow;
+}
+
+/* The time f_81b3aa48 loads from the cloth's step context, times the game's frame step below 60 fps (floats' bits). HOS_FPS_CLOTH=0
+   (or off, false, no): the game's, a 60th a frame */
+uint32_t hos_oot_cloth_seconds(uint32_t seconds_bits, uint32_t step_bits) {
+    static int on = -1;   /* (read by the game's threads) */
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char *e = getenv("HOS_FPS_CLOTH");
+        v = !(e && *e && env_value_off(e));
+        __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    }
+    const uint32_t seconds = oot_cloth_seconds(seconds_bits, step_bits, v);
+    if (fps_log()) {
+        static volatile LONG64 calls;
+        const LONG64 n = InterlockedIncrement64(&calls);
+        if (n % 600 == 1)
+            hos_log("oot: cloth time %.2f ms (the game's %.2f ms: frame step %.3f%s; %lld setups)", oot_bits_float(seconds) * 1000.0f,
+                    oot_bits_float(seconds_bits) * 1000.0f, oot_bits_float(step_bits), v ? "" : ", HOS_FPS_CLOTH=0", (long long)n);
+    }
+    return seconds;
 }

@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #define CHECK(name, condition) do { if (!(condition)) { std::fprintf(stderr, "FAIL %s at line %d\n", name, __LINE__); return 1; } } while (0)
 
@@ -36,9 +38,64 @@ int main() {
                                    pt::live_word(l, "lightgain=3") && l.light_gain == 3.0f);
     CHECK("the signals' views", pt::view_from("diffuse") == pt::View::kDiffuse && pt::view_from("specular") == pt::View::kSpecular && pt::view_from("distance") == pt::View::kDistance &&
                                   pt::view_from("specalbedo") == pt::View::kSpecAlbedo && pt::view_from("diffalbedo") == pt::View::kDiffAlbedo && pt::view_from("nonsense") == pt::View::kNone &&
-                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::kPlanes == 5 && pt::kPlaneSpecular == pt::kPlanes - 1);
+                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::view_from("motion") == pt::View::kMotion && pt::view_from("history") == pt::View::kHistory && pt::view_from("fspecular") == pt::View::kFilteredSpecular && pt::kViews == 16 && pt::kPlanes == 6 && pt::kPlaneSpecular < pt::kPlanes && pt::kPlaneStampB == pt::kPlanes - 1);
     CHECK("the bounces' words", l.depth == 3 && l.spec && l.rr_min == 0.1f && l.spec_rough == 0.4f && pt::live_word(l, "depth=99") && l.depth == 8 && pt::live_word(l, "depth=1") && l.depth == 1 &&
                                   pt::live_word(l, "rrmin=0.5") && l.rr_min == 0.5f && pt::live_word(l, "rrmin=0") && l.rr_min == 0.5f && pt::live_word(l, "spec=0") && !l.spec && pt::live_word(l, "specrough=0.2") && l.spec_rough == 0.2f);
+    {
+        pt::Camera a, b;
+        a.width = b.width = 100, a.height = b.height = 100, a.view[0] = b.view[0] = 1.0f;
+        b.view[3] = 2.0f;
+        CHECK("a camera that moved: a reset, unless the history is carried", pt::camera_moved(a, b) && pt::reset_between(a, b, false) == pt::Reset::kCamera && pt::reset_between(a, b, false, false) == pt::Reset::kNone);
+        b.sun[0] = 1.0f;   // (a sun that was not known and is: a jump)
+        CHECK("a moved camera does not hide the sun's change", pt::reset_between(a, b, false, false) == pt::Reset::kSun && pt::reset_between(a, b, true, false) == pt::Reset::kAsked);
+    }
+    {
+        // the light that moves: a slow drift is no restart, a jump is, and the memory is held to what the light's change allows
+        pt::Camera a, b;
+        a.width = b.width = 100, a.height = b.height = 100, a.view[0] = b.view[0] = 1.0f;
+        a.sun[1] = b.sun[1] = 1.0f, a.sun_colour[0] = b.sun_colour[0] = 8.131f, a.sun_colour[1] = b.sun_colour[1] = 7.0f, a.sun_colour[2] = b.sun_colour[2] = 6.0f, a.lights = b.lights = 1u | (3u << 1) | (100u << 12);
+        b.sun_colour[0] = 8.122f;   // (a minute of the game's clock)
+        CHECK("the sun's colour a minute on (8.131 to 8.122) is no restart", pt::reset_between(a, b, false) == pt::Reset::kNone && pt::colour_change(a.sun_colour, b.sun_colour) < 0.002f);
+        b.sun[0] = 0.002f, b.sun[1] = 0.999998f;   // (a tenth of a degree)
+        CHECK("a tenth of a degree is no restart", pt::sun_angle(a.sun, b.sun) > 0.0015f && pt::sun_angle(a.sun, b.sun) < 0.0025f && pt::reset_between(a, b, false) == pt::Reset::kNone);
+        b.sun[0] = 0.0436f, b.sun[1] = 0.99905f;   // (2.5 degrees: under the jump)
+        CHECK("2.5 degrees is no restart, 4 degrees is", pt::reset_between(a, b, false) == pt::Reset::kNone);
+        b.sun[0] = 0.0698f, b.sun[1] = 0.99756f;
+        CHECK("4 degrees is a jump", pt::reset_between(a, b, false) == pt::Reset::kSun && pt::reset_between(a, b, false, false) == pt::Reset::kSun);
+        b = a, b.sun_colour[0] = 14.0f;
+        CHECK("a colour by a large factor is a jump", pt::reset_between(a, b, false) == pt::Reset::kSun);
+        b = a, b.sun_colour[0] = 9.0f;
+        CHECK("a tenth of a colour is not", pt::reset_between(a, b, false) == pt::Reset::kNone);
+        b = a, b.sun[0] = b.sun[1] = b.sun[2] = 0.0f;
+        CHECK("the sun that is not known any more is a jump", pt::reset_between(a, b, false) == pt::Reset::kSun);
+        // the lights
+        b = a, b.lights = 1u | (4u << 1) | (100u << 12);
+        CHECK("a lamp more in the list: small, no restart", pt::lights_change(a.lights, b.lights) == pt::LightsChange::kSmall && pt::reset_between(a, b, false) == pt::Reset::kNone);
+        b.lights = 1u | (3u << 1) | (160u << 12);
+        CHECK("a grid by over a quarter more: an area change, a restart", pt::lights_change(a.lights, b.lights) == pt::LightsChange::kBig && pt::reset_between(a, b, false) == pt::Reset::kLights);
+        b.lights = 1u | (3u << 1);
+        CHECK("the grid gone: big", pt::lights_change(a.lights, b.lights) == pt::LightsChange::kBig);
+        b.lights = a.lights | (1u << 31);
+        CHECK("the bounce switched: big", pt::lights_change(a.lights, b.lights) == pt::LightsChange::kBig);
+        b.lights = 2u << 12;
+        CHECK("lights that are not on, then on: big", pt::lights_change(0u, a.lights) == pt::LightsChange::kBig && pt::lights_change(a.lights, a.lights) == pt::LightsChange::kSame);
+        // the memory the drift allows: all of it where the light stands, less as it moves, never under the floor
+        pt::Drift d;
+        CHECK("no drift, all the memory", pt::drift_cap(d, 1024) == 1024);
+        a.sun[1] = 1.0f, b = a;
+        b.sun[0] = 0.00001f;   // (a thousandth of a degree a frame)
+        for (int i = 0; i < 200; i++) pt::drift_update(d, a, b);
+        const uint32_t held = pt::drift_cap(d, 1024);
+        CHECK("a sun that moves 1e-5 radians a frame: the memory is held to about 170 frames", held > 120 && held < 230);
+        b.sun[0] = 0.01f;
+        for (int i = 0; i < 200; i++) pt::drift_update(d, a, b);
+        CHECK("a faster one: the floor", pt::drift_cap(d, 1024) == pt::kDriftFloor && pt::drift_cap(d, 8) == 8);
+        pt::Drift c;
+        b = a, b.sun_colour[0] = a.sun_colour[0] * 1.0001f;
+        for (int i = 0; i < 300; i++) pt::drift_update(c, a, b);
+        CHECK("a colour that moves 1e-4 a frame: held to about 100 frames", pt::drift_cap(c, 1024) > 70 && pt::drift_cap(c, 1024) < 140);
+    }
+    CHECK("the motion's tolerance word", l.motion_dist == 0.03f && pt::live_word(l, "motiondist=0.1") && l.motion_dist == 0.1f);
     CHECK("the per-pixel reset is on, with its words", l.movers && l.move_keep == 8 && pt::live_word(l, "movers=0") && !l.movers && pt::live_word(l, "movekeep=99999") && l.move_keep == 1024 &&
                                                           pt::live_word(l, "moveluma=0.5") && l.move_luma == 0.5f && pt::live_word(l, "movedist=7") && l.move_dist == 0.01f);
     CHECK("the bounce's words", pt::live_word(l, "bounce=1") && l.bounce && pt::live_word(l, "bouncegain=2") && l.bounce_gain == 2.0f && pt::live_word(l, "bounceamb=0.5") && l.bounce_ambient == 0.5f &&
@@ -76,8 +133,8 @@ int main() {
     CHECK("a zoom does", pt::reset_between(a, b, false) == pt::Reset::kCamera);
     b = a, b.sun[0] = 0.1f;
     CHECK("the sun's turn does", pt::reset_between(a, b, false) == pt::Reset::kSun);
-    b = a, b.sun_colour[0] = 14.0f;
-    CHECK("the sun's colour does", pt::reset_between(a, b, false) == pt::Reset::kSun);
+    b = a, b.sun_colour[0] = 30.0f;
+    CHECK("the sun's colour by a large factor does", pt::reset_between(a, b, false) == pt::Reset::kSun);
     b = a, b.width = 1280;
     CHECK("a resize does", pt::reset_between(a, b, false) == pt::Reset::kSize && pt::reset_between(a, a, true) == pt::Reset::kAsked);
     b = a, b.lights = 7;
@@ -112,6 +169,26 @@ int main() {
     const std::string line2 = pt::status_line(s, c);
     CHECK("the cube's reason and the knob", line2.find("cube not found") != std::string::npos && line2.find("no lit draw this frame bound a cube") != std::string::npos && line2.find("(the knob)") != std::string::npos &&
                                                 line2.find("vk: rt path: probe,") != std::string::npos);
+    {
+        // the log cuts a line at about 1,030 characters: every line of the status stays under kLineMost and says whose it is, with the worst values (every counter filled, every part on)
+        pt::Counts big;
+        for (uint32_t i = 0; i < pt::kCntWords; i++) big.w[i] = 4000000000u;
+        s.denoise = true, s.dn_passes = 5, s.camera_moved = true, s.movers = true, s.spec = true, s.depth = 8, s.hit_pipe = false;
+        s.hit_why = "the instances' records are made only with RX_VK_RT_HIT=1 and nothing else is wrong with them";
+        s.cube = false, s.cube_why = "no lit draw this frame bound a cube, or the texture is not a cube, or the cube could not be viewed as a cube for the frame";
+        for (int i = 1; i < 7; i++) s.resets[i] = 4000000000u;
+        for (int i = 0; i < 3; i++) s.sun_colour[i] = 123456.789f, s.ambient[i] = 98765.4321f, s.ground[i] = 98765.4321f;
+        const std::vector<std::string> lines = pt::status_lines(s, big);
+        bool short_enough = lines.size() >= 8, own = true;
+        for (const std::string& l : lines) {
+            short_enough = short_enough && l.size() < pt::kLineMost;
+            own = own && l.compare(0, 13, "vk: rt path: ") == 0;
+        }
+        CHECK("every line of the status is under the log's cut and starts with its prefix", short_enough && own);
+        std::string joined;
+        for (const std::string& l : lines) joined += l + "\n";
+        CHECK("the lines say the same as the one text", joined == pt::status_line(s, big) + "\n");
+    }
     std::printf("ok\n");
     return 0;
 }

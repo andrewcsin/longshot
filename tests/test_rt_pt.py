@@ -65,9 +65,9 @@ def main():
     need("const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;" in main_cs and "kLo = -16.0f, kStep = 0.25f, kLitMin = 0.3f;" in policy and "kLumaScale = 8.0f, kLumaMax = 16.0f;" in policy,
          "the bins' range, the lit threshold and the luminance's fixed point")
     need("const float kLo = -16.0, kStep = 0.25, kAverage = 0.9;" in median and "kAverage = 0.9f" in policy and "exp2(kAverage * log2(factor) + (1.0 - kAverage) * log2(measured))" in median, "the median pass's average is the policy's")
-    need("kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u,\n                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u;" in main_cs and
+    need("kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u,\n                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u, kCntMotionOn = 618u, kCntMotionOk = 619u, kCntMotionMoved = 620u, kCntMotionShift = 621u;" in main_cs and
          "kCntFar3 = 14u, kCntFar4 = 15u" in main_cs, "the pass's counters' words")
-    need("kCntLightRays = 20," in policy and "kCntGameLuma = 27, kCntGameN = 28," in policy and "kCntHitRecord = 29, kCntHitTexture = 30, kCntHitMean = 31," in policy and "kAmbHistAt = kHistAt + kClasses * kBins" in policy and "kCntWords == 618" in policy, "the policy's P2 words")
+    need("kCntLightRays = 20," in policy and "kCntGameLuma = 27, kCntGameN = 28," in policy and "kCntHitRecord = 29, kCntHitTexture = 30, kCntHitMean = 31," in policy and "kAmbHistAt = kHistAt + kClasses * kBins" in policy and "kCntWords == 630" in policy, "the policy's P2 words")
     for text in ("kCntPixels = 0,", "kCntSky,", "kCntNone,", "kCntShading,", "kCntFull,", "kCntClass0, kCntClass1, kCntClass2, kCntClass3,", "kCntLit,", "kCntShadowed,", "kCntWritten,", "kCntPaths,", "kCntSkyHit,",
                  "kCntFogBefore = 16", "kHistAt = 32,", "kCntMoved = kCubeHistAt + kBins,"):
         need(text in policy, "the policy's words: " + text)
@@ -83,12 +83,13 @@ def main():
 
     # 2. the block and the writes
     block = main_cs[main_cs.index("uniform PtFrame {"):main_cs.index("} pt;")]
-    need(block.count("mat4") == 1 and block.count("vec4") == 15 and block.count("ivec4") == 3, "the pass's block: a matrix, twelve vectors, three integer vectors (304 bytes)")
-    need("static_assert(sizeof(Frame) == 304" in host and "float inv_view_proj[16];" in function(host, "struct Frame {") and "float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];" in function(host, "struct Frame {") and
+    need(block.count("mat4") == 2 and block.count("vec4") == 16 and block.count("ivec4") == 3, "the pass's block: two matrices, thirteen vectors, three integer vectors (384 bytes)")
+    need("static_assert(sizeof(Frame) == 384" in host and "float inv_view_proj[16];" in function(host, "struct Frame {") and "float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];" in function(host, "struct Frame {") and
          "int32_t size[4], frame[4];" in function(host, "struct Frame {") and "float bias[4], stop[4], lunit[4];" in function(host, "struct Frame {") and "int32_t lights[4];" in function(host, "struct Frame {") and "float hit[4], bounce[4], more[4], mover[4];" in function(host, "struct Frame {"), "the host's block is the shader's")
     need("kMaxWrites = 24, kMaxBuffers = 16" in host and "bool overflow = false;" in host and "if (w.overflow) return;" in function(host, "void run(") and "if (!w.overflow)" in host, "a push past the writes' arrays is refused")
     # (the main pass: 11 writes, 13 with the cut-outs' tables; buffers 3 + 2; both under the arrays)
     pushed = function(host, "void at_fog(")
+    pushed = pushed[:pushed.index("// D1: the two signals of this frame")] + pushed[pushed.index("k.dn_last_ran = true;"):]   # (the denoiser's own push: tests/test_rt_pd.py counts its 10)
     need(pushed.count("w.structure(") + pushed.count("w.sampled(") + pushed.count("w.stored(") + pushed.count("w.storage_buffer(") + pushed.count("w.uniform_buffer(") <= 20, "the main pass (13 with the cut-outs' tables) and the calibration (2) push at most 15 writes between them, each in its own push")
     need("std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer};" in host, "the main pass's binding types are the shader's order")
     need(re.search(r"binding = 0\) uniform accelerationStructureEXT", main_cs) and "binding = 9) uniform samplerCube" in main_cs and "binding = 10, std140, row_major) uniform PtFrame" in main_cs and "#define RT_LIGHTS_BINDING 11" in main_cs and "#define RT_GRID_BINDING 12" in main_cs and "binding = 13, std430) readonly buffer Materials" in main_cs and "binding = 14, std430" in main_cs, "the bindings")
@@ -132,11 +133,22 @@ def main():
     need("rt_pt" not in scene.replace("opts.rt_pt", "") and "path::" not in scene and scene.count("opts.rt_pt") == 1 and "(opts.rt_pt ? kPath : 0);   // (ours, not #727's" in scene,
          "vk_rt_scene.cpp: the row's bit is one marked word in mode() (the gate is rt_di::gate's, which leaves bit 64 as it is)")
     need("vec3 sky_and_bounces(" in main_cs and "vec3 specular_ray(" in main_cs and "bool nearest_hit(" in main_cs and "square(g, 80u + uint(k)).x >= chance" in main_cs and "weight /= chance;" in main_cs and
-         "k < int(pt.more.x)" in main_cs and "shared uint s_more[8];" in main_cs, "P4: the chain with its Russian roulette, the specular ray")
-    need("kPlanes = 5" in policy and "static_cast<uint32_t>(pol::kPlanes) * width" in host and "g + ivec2(3 * pt.size.x, 0), vec4(diff, diff_t)" in main_cs and "g + ivec2(4 * pt.size.x, 0), vec4(spec / spec_albedo, spec_t)" in main_cs and
+         "k < int(pt.more.x)" in main_cs and "shared uint s_more[16];" in main_cs, "P4: the chain with its Russian roulette, the specular ray")
+    need("kPlanes = 6" in policy and "static_cast<uint32_t>(pol::kPlanes) * width" in host and "g + ivec2(3 * pt.size.x, 0), vec4(diff, diff_t)" in main_cs and "g + ivec2(4 * pt.size.x, 0), vec4(spec / spec_albedo, spec_t)" in main_cs and
          "vec3 specular_albedo(" in main_cs and "const vec3 colour = albedo * diff + spec;" in main_cs and "kPlaneDiffuse = 3, kPlaneSpecular = 4" in policy, "P5: the diffuse and specular signals, apart, in the accumulation image's planes 3 and 4")
     for view in ("diffuse", "specular", "distance", "specalbedo", "diffalbedo"):
         need('"%s"' % view in policy, "P5: the view " + view)
+    need("pt.prev_view_proj * vec4(P, 1.0)" in main_cs and "float prev_view_proj[16];" in function(host, "struct Frame {") and "float prev_eye[4];" in function(host, "struct Frame {") and "std::memcpy(fr.prev_view_proj, v.prev_view_proj" in host and
+         "view == 11" in main_cs and '"motion"' in policy, "D0: the frame before's matrix through the world place, the motion view, the stamps of both frames")
+    at = function(host, "void at_fog(")
+    need("if (hidden(mode(), opts.rt_shown)) {" in at and at.index("if (hidden(mode(), opts.rt_shown))") < at.index("scene_tlas(cmd)") < at.index("run(cmd, use_hit ? k.hit : use_bounce ? k.bounce : k.main") and
+         '#include "rt_toggle.h"' in host and "k.was_hidden = true;" in at and "k.lights_picture = now" in at and at.index("if (hidden(mode(), opts.rt_shown))") < at.index("k.lights_picture = now"),
+         "the Ray tracing: show row (and F8) hides the mode: before any of the pass, so no picture is written, no history is touched and the lantern lights' pass does not stand aside")
+    need("(pt.frame.z & 8) == 0 ? 1 : 5" in main_cs and "((k.runs & 1) != 0 ? 8 : 0)" in host and "static_cast<int32_t>(k.runs & 1)" in host, "the stamps' and the history's parity follow the pass's own runs, so frames it stood aside for leave the last run the previous one")
+    need("memory = pol::drift_cap(k.drift, memory)" in at and "fr.frame[1] = static_cast<int32_t>(memory)" in host and "pd::cap_for(k.camera_moved, static_cast<int>(memory), k.dn)" in host and
+         "kSunJump = 0.0524f" in policy and "kColourJump = 0.34f" in policy and "kLightsKeep = 32" in policy, "a slow light shortens the memory (the trace pass's and the denoiser's), a jump restarts")
+    need("RX_VK_RT_PT_LATE" in host and "late_log(k, now);" in host and "if (late_frames() > 0) late_note(k, s, p, now);" in host and "RX_VK_RT_PT_LATE" in read(ROOT / "docs" / "ray-tracing.md"), "the late probe: the draws before the fog that write colour and store no guide, named by program and state")
+    need("bindless::stats()" in host and "bl_full" in policy and "bindless table of the hit records" in policy, "the status says how full the bindless table is")
     menu = read(VK / "vk_menu.cpp")
     row = re.search(r'\{TAB_GRAPHICS, "Ray tracing: path-traced \(preview\)", &opts\.rt_pt, 0, 1, 1, tx_onoff,.*?nullptr, (\w+), (\w+)\}', menu, re.S)
     need(row and row.group(1) == "true" and row.group(2) == "true" and menu.count("&opts.rt_pt") == 1, "the row: Off / On, read once (a restart), the preset leaves it alone")
@@ -152,7 +164,7 @@ def main():
     # 5. the order at the fog's composite, the mode's rules in the host
     body = function(host, "void at_fog(")
     need(body.index("end_pass(cmd);") < body.index("scene_tlas(cmd)") and body.index("clear_slot(") < body.index("run(cmd, use_hit ? k.hit : use_bounce ? k.bounce : k.main") < body.index("vkCmdDispatch(cmd, 1, 1, 1)"), "at_fog: the pass, then the calibration, outside a render pass")
-    need("k.live.mode == pol::Mode::kSun && pol::shows(k.since_reset, k.live.settle)" in body and "pol::reset_between(k.cam, cam, k.live.reset)" in body, "the picture shows when the camera has stood; a move resets")
+    need("k.live.mode == pol::Mode::kSun && (dn_on || pol::shows(k.since_reset, k.live.settle))" in body and "pol::reset_between(k.cam, cam, k.live.reset, !dn_on)" in body, "the picture shows when the camera has stood, or always with the denoiser; a move resets, unless the denoiser carries the history")
     need("first_picture ? 0" in body, "the first frame of the picture starts the mean again (the image holds the frames before the reset)")
     need("RX_VK_RT_PT_CTL" in host and "pol::live_word(k.live, w)" in function(host, "void read_ctl("), "the control file")
     need("(mode() & pol::kBit) != 0" in function(host, "bool wanted()") and 'getenv("RX_VK_RT_PT")' in function(host, "bool wanted()"), "the bit and the switch, read once")

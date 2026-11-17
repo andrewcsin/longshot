@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "rt_guide_policy.h"
 
@@ -30,10 +31,10 @@ inline Mode mode_from(const char* text) {
 inline const char* mode_name(Mode m) { return m == Mode::kProbe ? "probe" : m == Mode::kSun ? "sun" : "off"; }
 
 /// The views (written over the scene's colour for the covered pixels; the game's exposure and tone map run over them: the values are raised to 2.2 first, as the guide views are)
-enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo };
-inline constexpr int kViews = 11;
+enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion, kHistory, kValid, kFilteredDiffuse, kFilteredSpecular };   // (the last four are the denoiser's: rt_pd_policy.h view_of)
+inline constexpr int kViews = 16;
 inline View view_from(const char* name) {
-    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo"};
+    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion", "history", "valid", "fdiffuse", "fspecular"};
     if (name)
         for (int i = 0; i < kViews; i++)
             if (!std::strcmp(name, names[i])) return static_cast<View>(i);
@@ -44,7 +45,7 @@ inline View view_from(const char* name) {
 // The signals a denoiser takes (P5): this frame's samples, not accumulated, in the planes kPlaneDiffuse and kPlaneSpecular: the diffuse irradiance (the albedo taken out: radiance = albedo * it), the specular light
 // divided by the specular albedo (the split-sum fit of the BRDF's integral, F0 A + B), each with its hit distance in the alpha (metres; kNoHit where the ray met nothing or there was none). With the guides'
 // albedo and normal and roughness and the depth they are the inputs of a denoiser (NRD's, DLSS-RR's, FSR Ray Regeneration's).
-inline constexpr int kPlaneColour = 0, kPlaneSurface = 1, kPlaneFlags = 2, kPlaneDiffuse = 3, kPlaneSpecular = 4, kPlanes = 5;
+inline constexpr int kPlaneColour = 0, kPlaneSurface = 1, kPlaneFlags = 2, kPlaneDiffuse = 3, kPlaneSpecular = 4, kPlaneStampB = 5, kPlanes = 6;   // (the surface stamps, kPlaneSurface and kPlaneStampB, alternate with the frame: this frame's in one, the frame before's in the other)
 inline constexpr float kNoHit = 1000.0f;
 
 // ---- the live words (RX_VK_RT_PT_CTL, read once a frame; the same names are the environment's at the start: RX_VK_RT_PT_<WORD>) ----------------------------------------------------------
@@ -83,6 +84,7 @@ struct Live {
     int move_keep = 8;         // (frames a neighbour of a mover, or a pixel whose game colour changed, keeps at most)
     float move_luma = 0.35f;   // (the change of the game's own lit luma, as a share, that shortens a pixel's history)
     float move_dist = 0.01f;   // (the change of the distance to the eye, as a share, that is another surface)
+    float motion_dist = 0.03f; // (D0: the distance's tolerance, as a share, where a pixel is looked for in the frame before: a slanted surface changes within a texel)
 };
 /// Whole-line word parser shared by the environment and the control file: name=value
 inline bool live_word(Live& l, const char* w) {
@@ -125,6 +127,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("movers"))) l.movers = std::atoi(v) != 0;
     else if ((v = value("movekeep"))) l.move_keep = std::min(std::max(std::atoi(v), 1), 1024);
     else if ((v = value("moveluma"))) l.move_luma = num(v, 0.01f, 100.0f, l.move_luma);
+    else if ((v = value("motiondist"))) l.motion_dist = num(v, 0.0001f, 1.0f, l.motion_dist);
     else if ((v = value("movedist"))) l.move_dist = num(v, 0.0001f, 1.0f, l.move_dist);
     else if ((v = value("cap"))) l.cap = std::min(std::max(std::atoi(v), 1), 65535);
     else if ((v = value("settle"))) l.settle = std::min(std::max(std::atoi(v), 0), 600);
@@ -142,7 +145,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
                                                                   {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
-                                                                  {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}};
+                                                                  {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
         if (!e || !*e) continue;
@@ -207,20 +210,72 @@ inline const char* reset_name(Reset r) {
     return t[static_cast<int>(r)];
 }
 inline bool same(float a, float b, float tol) { return std::fabs(a - b) <= tol * (1.0f + std::fabs(a) + std::fabs(b)); }
+// ---- the light that moves: a slow change of the sun or of the lights shortens the history, a jump restarts it ----------------------------------------------------------------------------------
+// The game's clock moves the sun all the time (its colour changes in the fourth digit a minute), so a change is the rule, not a reason to start again. What a change does instead: the accumulation's memory is held to
+// the number of frames over which the light moves by an amount the picture can take (kSunTol of angle, kColourTol of colour), judged by the change a frame, smoothed. A jump (a time skip: the direction by more than
+// kSunJump, a colour component by more than kColourJump of itself) or an area change (the lights' counts) restarts; a small change of the lights' counts cuts the history to kLightsKeep frames once.
+inline constexpr float kSunJump = 0.0524f;     // (3 degrees)
+inline constexpr float kColourJump = 0.34f;    // (a component more than a third of itself away: a factor of 1.5)
+inline constexpr float kSunTol = 0.0017f;      // (0.1 degree: a shadow's edge a metre from its caster moves by under 2 millimetres)
+inline constexpr float kColourTol = 0.01f;     // (a hundredth of the colour)
+inline constexpr uint32_t kDriftFloor = 16;    // (the memory is never held below this)
+inline constexpr uint32_t kLightsKeep = 32;    // (the history a small change of the lights leaves: it blends in over about a second)
+inline float sun_angle(const float a[3], const float b[3]) {
+    const float la = a[0] * a[0] + a[1] * a[1] + a[2] * a[2], lb = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
+    if (la < 1e-6f || lb < 1e-6f) return la < 1e-6f && lb < 1e-6f ? 0.0f : 3.14159265f;   // (no direction known: the same as no direction, another than a known one)
+    const float cx = a[1] * b[2] - a[2] * b[1], cy = a[2] * b[0] - a[0] * b[2], cz = a[0] * b[1] - a[1] * b[0];   // (atan2 of the cross and the dot: exact for the tiny angles a slow sun makes, where acos's argument is 1)
+    return std::atan2(std::sqrt(cx * cx + cy * cy + cz * cz), a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
+}
+inline float colour_change(const float a[3], const float b[3]) {
+    float worst = 0.0f;
+    for (int i = 0; i < 3; i++) worst = std::max(worst, std::fabs(b[i] - a[i]) / std::max(std::max(std::fabs(a[i]), std::fabs(b[i])), 1e-3f));
+    return worst;
+}
+enum class LightsChange : uint8_t { kSame, kSmall, kBig };
+/// The lights' signature (Camera::lights: bit 0 lights on, the game's lamps from bit 1, the grid's lights from bit 12, bit 31 the bounce) between two frames: a switch or a list that appears or goes is big; a count that
+/// moves by at most a quarter (and at least two) is small
+inline LightsChange lights_change(uint32_t was, uint32_t now) {
+    if (was == now) return LightsChange::kSame;
+    if (((was ^ now) & (1u | (1u << 31))) != 0) return LightsChange::kBig;
+    const uint32_t wl = (was >> 1) & 0x7ffu, nl = (now >> 1) & 0x7ffu, wg = (was >> 12) & 0x7ffffu, ng = (now >> 12) & 0x7ffffu;
+    const uint32_t was_n = wl + wg, now_n = nl + ng;
+    if (was_n == 0 || now_n == 0) return LightsChange::kBig;
+    const uint32_t moved = (wl > nl ? wl - nl : nl - wl) + (wg > ng ? wg - ng : ng - wg);
+    return moved <= std::max(2u, was_n / 4) ? LightsChange::kSmall : LightsChange::kBig;
+}
+/// The light's change a frame, smoothed (an exponential mean over about ten frames)
+struct Drift {
+    float angle = 0.0f, colour = 0.0f;   // (radians, share of the colour a frame)
+};
+/// Whether the camera moved between two frames (the view, the eye, the projection's scales, as reset_between tells it)
+inline bool camera_moved(const Camera& was, const Camera& now) {
+    for (int i = 0; i < 16; i++)
+        if (!same(was.view[i], now.view[i], 1e-5f)) return true;
+    for (int i = 0; i < 3; i++)
+        if (!same(was.eye[i], now.eye[i], 1e-5f)) return true;
+    for (int i = 0; i < 2; i++)
+        if (!same(was.scale[i], now.scale[i], 1e-5f)) return true;
+    return false;
+}
 /// Why the accumulation restarts between two frames (kNone: it goes on). The jitter is not in the view matrix, so a camera that stands is the same to within a float's rounding
-inline Reset reset_between(const Camera& was, const Camera& now, bool asked) {
+/// (camera_counts false: a camera that moved is no reason, the history is carried through the motion: D1)
+inline Reset reset_between(const Camera& was, const Camera& now, bool asked, bool camera_counts = true) {
     if (asked) return Reset::kAsked;
     if (was.width != now.width || was.height != now.height) return Reset::kSize;
-    for (int i = 0; i < 16; i++)
-        if (!same(was.view[i], now.view[i], 1e-5f)) return Reset::kCamera;
-    for (int i = 0; i < 3; i++)
-        if (!same(was.eye[i], now.eye[i], 1e-5f)) return Reset::kCamera;
-    for (int i = 0; i < 2; i++)
-        if (!same(was.scale[i], now.scale[i], 1e-5f)) return Reset::kCamera;
-    for (int i = 0; i < 3; i++)
-        if (!same(was.sun[i], now.sun[i], 1e-4f) || !same(was.sun_colour[i], now.sun_colour[i], 1e-3f)) return Reset::kSun;
-    if (was.lights != now.lights) return Reset::kLights;
+    if (camera_counts && camera_moved(was, now)) return Reset::kCamera;
+    if (sun_angle(was.sun, now.sun) > kSunJump || colour_change(was.sun_colour, now.sun_colour) > kColourJump) return Reset::kSun;   // (a jump: a slow drift is drift_update's)
+    if (lights_change(was.lights, now.lights) == LightsChange::kBig) return Reset::kLights;
     return Reset::kNone;
+}
+/// The drift's update with this frame's light against the frame before's
+inline void drift_update(Drift& d, const Camera& was, const Camera& now) {
+    d.angle += 0.1f * (sun_angle(was.sun, now.sun) - d.angle);
+    d.colour += 0.1f * (colour_change(was.sun_colour, now.sun_colour) - d.colour);
+}
+/// The most frames the accumulation may remember while the light drifts at this rate: the frames in which it moves kSunTol (or its colour kColourTol), at least kDriftFloor and at most `cap`
+inline uint32_t drift_cap(const Drift& d, uint32_t cap) {
+    const float frames = std::min(kSunTol / std::max(d.angle, 1e-9f), kColourTol / std::max(d.colour, 1e-9f));
+    return std::min(cap, std::max(kDriftFloor, static_cast<uint32_t>(std::min(frames, 1e9f))));
 }
 /// The picture shows once the camera has stood `settle` frames (the frames since a reset, counting from 0)
 inline bool shows(uint32_t frames_since_reset, int settle) { return static_cast<int>(frames_since_reset) >= settle; }
@@ -265,9 +320,21 @@ enum : uint32_t {
     kCntSpecMet,                               // (of them, those that met a surface: the rest met the sky)
     kCntDiffDist,                              // (P5: the diffuse sky ray's hit distances summed, in centimetres; their number is kCntSkyHit)
     kCntSpecDist,                              // (the specular rays' hit distances summed, in centimetres; their number is kCntSpecMet)
+    kCntMotionOn,                              // (D0: covered pixels whose place in the frame before is on the screen)
+    kCntMotionOk,                              // (of them, those whose surface there is the same: distance, normal and albedo within the tolerances)
+    kCntMotionMoved,                           // (of them, those that moved by more than half a texel)
+    kCntMotionShift,                           // (the moved ones' shift, in 1/16 texels, summed)
+    kCntPdCovered,                             // (D1: pixels the denoiser had, the covered ones)
+    kCntPdReused,                              // (of them, those whose diffuse history was carried over: some tap kept)
+    kCntPdSpecVirtual,                         // (specular histories found at the reflection's virtual place)
+    kCntPdSpecSurface,                         // (specular histories found at the surface's own place)
+    kCntPdClamped,                             // (samples cut for being far above the history's mean)
+    kCntPdDiffLength,                          // (the diffuse histories' lengths summed after this frame's sample)
+    kCntPdSpecLength,                          // (the specular histories')
+    kCntPdSpecNone,                            // (specular histories that found nothing)
     kCntWords,
 };
-static_assert(kCntMoved == 608 && kCntWords == 618 && kCntWords <= 640, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntWords == 630 && kCntWords <= 640, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -310,13 +377,21 @@ struct Snapshot {
     int cands = 0;
     uint32_t game_lamps = 0, grid_lights = 0, di_aside = 0;   // (the game's lamps in the list, the grid's lights, the frames the lantern pass stood aside)
     bool grid = false, list = false;
-    bool bounce = false, hit_pipe = false, movers = false, spec = false;
+    bool bounce = false, hit_pipe = false, movers = false, spec = false, camera_moved = false, denoise = false;
+    int dn_passes = 0;
+    float drift_angle = 0.0f, drift_colour = 0.0f;   // (the sun's change a frame, smoothed: radians, share of its colour)
+    uint32_t imgs_made = 0, imgs_freed = 0, imgs_pending = 0;   // (the images of the mode: made and freed since the start, waiting to be freed)
+    uint64_t bytes_live = 0, bytes_pending = 0;               // (their memory: held, and waiting to be freed)
+    uint32_t bl_capacity = 0, bl_used = 0;                    // (the bindless table of the hit records: its slots and those in use)
+    uint64_t bl_given = 0, bl_expired = 0, bl_full = 0, bl_refused = 0, bl_stale = 0;
+    uint32_t memory_cap = 0, capped_frames = 0, light_cuts = 0, sun_drifts = 0;
     int depth = 1;
     const char* hit_why = "";
 };
 inline double mean_luma(const Counts& c, uint32_t sum_at, uint32_t n_at) { return c.w[n_at] ? static_cast<double>(c.w[sum_at]) / kLumaScale / c.w[n_at] : 0.0; }
+/// The status as one text, its lines apart by newlines: the log cuts a line at about 1,030 characters, so each stays under kLineMost (the log's cut, with room). status_lines splits it
 inline std::string status_line(const Snapshot& s, const Counts& c) {
-    char buf[4200];
+    char buf[5200];
     const uint64_t pixels = c.w[kCntPixels];
     const auto pct = [&](uint32_t n) { return pixels ? 100.0 * static_cast<double>(n) / static_cast<double>(pixels) : 0.0; };
     uint32_t total[kBins];
@@ -326,11 +401,11 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                   "vk: rt path: %s, %ux%u, frame %llu (the pass has run %llu frames); pixels %llu: %.1f %% sky (depth 1; %.1f %% over 0.999, %.1f %% over 0.9999), %.1f %% lit with no guide, %.1f %% normal and roughness only, %.1f %% full guides "
                   "(%.1f %% F0 0.04 and the channel order proven, %.1f %% order a guess, %.1f %% a material's F0, %.1f %% a material's F0 not found); sun %s (colour %.4g %.4g %.4g), cube %s%s, decode s %.4g k %.4g, "
                   "the game's hemisphere sky %.3g %.3g %.3g ground %.3g %.3g %.3g ambient scale %.4g; "
-                  "calibration: %u sunlit unshadowed full-guide pixels (%u shadowed), ratio game/predicted p10 p25 p50 p75 p90 %s; all classes; class 0: %s, 1: %s, 2: %s, 3: %s; factor used %.4g (%s); "
-                  "the game's own lit colour: mean luminance %.5g over the covered pixels (it must not change with the mode); "
+                  "\nvk: rt path: calibration: %u sunlit unshadowed full-guide pixels (%u shadowed), ratio game/predicted p10 p25 p50 p75 p90 %s; all classes; class 0: %s, 1: %s, 2: %s, 3: %s; factor used %.4g (%s); "
+                  "\nvk: rt path: the game's own lit colour: mean luminance %.5g over the covered pixels (it must not change with the mode); "
                   "the game's ambient where the sun does not light: its lit luminance over the albedo's, p10 .. p90 %s, the cube's diffuse luminance along the normal %s; "
                   "fog: the opaque world's mean luminance %.5g before the composite, %.5g after (ratio %.4f over %u / %u pixels); "
-                  "picture: %u pixels written, %u rays, %u sky rays met a surface, accumulated %u of at most %u frames, %u frames held back; resets: first %u, camera %u, sun %u, size %u, asked %u, lights %u",
+                  "\nvk: rt path: picture: %u pixels written, %u rays, %u sky rays met a surface, accumulated %u of at most %u frames, %u frames held back; resets: first %u, camera %u, sun %u, size %u, asked %u, lights %u",
                   mode_name(s.mode), s.width, s.height, static_cast<unsigned long long>(s.frame), static_cast<unsigned long long>(s.frames_run), static_cast<unsigned long long>(pixels), pct(c.w[kCntSky]),
                   pct(c.w[kCntFar3]), pct(c.w[kCntFar4]), pct(c.w[kCntNone]), pct(c.w[kCntShading]), pct(c.w[kCntFull]), pct(c.w[kCntClass0]), pct(c.w[kCntClass1]), pct(c.w[kCntClass2]), pct(c.w[kCntClass3]),
                   s.sun_known ? "read" : "NOT READ", static_cast<double>(s.sun_colour[0]), static_cast<double>(s.sun_colour[1]), static_cast<double>(s.sun_colour[2]), s.cube ? "found" : "not found",
@@ -342,25 +417,65 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                   c.w[kCntFogBeforeN], c.w[kCntWritten], c.w[kCntPaths], c.w[kCntSkyHit], s.accumulated, s.cap, s.held, s.resets[1], s.resets[2], s.resets[3], s.resets[4], s.resets[5], s.resets[6]);
     if (at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "; lights %s (%d candidates, %u game lamps%s, %u in the grid%s): %u pixels with a light kept, %u with candidates none of which reached them, %u shadow rays, %u pixels on an emitter's own surface (the game's colour stays), "
-                      "the lantern lights' pass stood aside %u frames; bounce %s%s: %u rays met a surface (%u sun rays, %u light rays; colour from a residual %u, a texture %u, the mean albedo %u)",
+                      "\nvk: rt path: lights %s (%d candidates, %u game lamps%s, %u in the grid%s): %u pixels with a light kept, %u with candidates none of which reached them, %u shadow rays, %u pixels on an emitter's own surface (the game's colour stays), "
+                      "\nvk: rt path: the lantern lights' pass stood aside %u frames; bounce %s%s: %u rays met a surface (%u sun rays, %u light rays; colour from a residual %u, a texture %u, the mean albedo %u)",
                       s.lights ? "on" : "off", s.cands, s.game_lamps, s.list ? "" : " (no list)", s.grid_lights, s.grid ? "" : " (no grid)", c.w[kCntLightPicks], c.w[kCntLightNone], c.w[kCntLightRays], c.w[kCntEmissive],
                       s.di_aside, s.bounce ? "on" : "off", s.bounce ? (s.hit_pipe ? ", hits by the game's textures" : (std::string(", hits by the mean albedo (") + s.hit_why + ")").c_str()) : "", c.w[kCntBounceHit],
                       c.w[kCntBounceSun], c.w[kCntBounceLight], c.w[kCntHitRecord], c.w[kCntHitTexture], c.w[kCntHitMean]);
     at = static_cast<int>(std::strlen(buf));
     if (at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "; per-pixel reset %s: %u pixels restarted by a changed distance, normal or albedo, %u cut short beside one that restarted, %u cut short by a change of the game's own colour",
+                      "\nvk: rt path: per-pixel reset %s: %u pixels restarted by a changed distance, normal or albedo, %u cut short beside one that restarted, %u cut short by a change of the game's own colour",
                       s.movers ? "on" : "off", c.w[kCntMoved], c.w[kCntNear], c.w[kCntLumaShort]);
     at = static_cast<int>(std::strlen(buf));
     if (at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "; paths of up to %d bounces: %u rays met a surface past the first, the roulette ended %u paths and let %u go on (%.1f %%), specular ray %s: %u rays, %u met a surface; about %.2f rays a covered pixel; hit distances: diffuse %.2f m on average over %u hits, specular %.2f m over %u",
+                      "\nvk: rt path: paths of up to %d bounces: %u rays met a surface past the first, the roulette ended %u paths and let %u go on (%.1f %%), specular ray %s: %u rays, %u met a surface; about %.2f rays a covered pixel; hit distances: diffuse %.2f m on average over %u hits, specular %.2f m over %u",
                       s.depth, c.w[kCntBounceMore], c.w[kCntRouletteKilled], c.w[kCntRouletteKept],
                       c.w[kCntRouletteKilled] + c.w[kCntRouletteKept] ? 100.0 * c.w[kCntRouletteKept] / (c.w[kCntRouletteKilled] + c.w[kCntRouletteKept]) : 0.0, s.spec ? "on" : "off", c.w[kCntSpecRays], c.w[kCntSpecMet],
                       c.w[kCntWritten] ? static_cast<double>(c.w[kCntPaths] + c.w[kCntBounceSun] + c.w[kCntBounceLight]) / c.w[kCntWritten] : 0.0,
                       c.w[kCntSkyHit] ? 0.01 * c.w[kCntDiffDist] / c.w[kCntSkyHit] : 0.0, c.w[kCntSkyHit], c.w[kCntSpecMet] ? 0.01 * c.w[kCntSpecDist] / c.w[kCntSpecMet] : 0.0, c.w[kCntSpecMet]);
+    at = static_cast<int>(std::strlen(buf));
+    if (at > 0 && static_cast<size_t>(at) < sizeof buf)
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "\nvk: rt path: motion (camera %s): %u covered pixels have their place on the screen in the frame before, %u of them (%.1f %%) the same surface there, %u moved by over half a texel (%.2f texels on average)",
+                      s.camera_moved ? "moved" : "still", c.w[kCntMotionOn], c.w[kCntMotionOk], c.w[kCntMotionOn] ? 100.0 * c.w[kCntMotionOk] / c.w[kCntMotionOn] : 0.0, c.w[kCntMotionMoved],
+                      c.w[kCntMotionMoved] ? c.w[kCntMotionShift] / (16.0 * c.w[kCntMotionMoved]) : 0.0);
+    at = static_cast<int>(std::strlen(buf));
+    if (at > 0 && static_cast<size_t>(at) < sizeof buf)
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "\nvk: rt path: images: %u made, %u freed, %u waiting to be freed; %.1f MB held, %.1f MB waiting; bindless table of the hit records: %u of %u slots in use, %llu given, %llu let go, the table full %llu times, %llu textures refused, %llu stale\nvk: rt path: memory: the sun moves %.5f degrees a frame and its colour %.6f of itself (smoothed); the accumulation may remember %u of at most %u frames; %u frames it was held below that, "
+                      "%u frames the sun changed with no restart, %u small changes of the lights cut it to %u frames; restarts for a jump of the sun (over %.1f degrees or a colour component %.0f %% of itself away) %u, "
+                      "of the lights (a switch, a list appearing or going, or a count by over a quarter) %u",
+                      s.imgs_made, s.imgs_freed, s.imgs_pending, static_cast<double>(s.bytes_live) / 1048576.0, static_cast<double>(s.bytes_pending) / 1048576.0, s.bl_used, s.bl_capacity, static_cast<unsigned long long>(s.bl_given),
+                      static_cast<unsigned long long>(s.bl_expired), static_cast<unsigned long long>(s.bl_full), static_cast<unsigned long long>(s.bl_refused), static_cast<unsigned long long>(s.bl_stale),
+                      static_cast<double>(s.drift_angle) * 57.29577951, static_cast<double>(s.drift_colour), s.memory_cap, s.cap, s.capped_frames, s.sun_drifts, s.light_cuts, kLightsKeep, static_cast<double>(kSunJump) * 57.29577951,
+                      static_cast<double>(kColourJump) * 100.0, s.resets[3], s.resets[6]);
+    at = static_cast<int>(std::strlen(buf));
+    if (s.denoise && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        const double cov = c.w[kCntPdCovered] ? c.w[kCntPdCovered] : 1.0;
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "\nvk: rt path: denoiser on (%d filter steps): %u covered pixels, diffuse history carried for %.1f %% (mean length %.1f frames), specular found at the virtual place for %.1f %% and at the surface's own for %.1f %%, none for %.1f %% (mean length %.1f), "
+                      "%u samples cut as fireflies",
+                      s.dn_passes, c.w[kCntPdCovered], 100.0 * c.w[kCntPdReused] / cov, c.w[kCntPdDiffLength] / cov, 100.0 * c.w[kCntPdSpecVirtual] / cov, 100.0 * c.w[kCntPdSpecSurface] / cov, 100.0 * c.w[kCntPdSpecNone] / cov,
+                      c.w[kCntPdSpecLength] / cov, c.w[kCntPdClamped]);
+    }
     return buf;
+}
+
+inline constexpr size_t kLineMost = 900;
+/// The status line's lines, for the log: one logf each
+inline std::vector<std::string> status_lines(const Snapshot& s, const Counts& c) {
+    const std::string all = status_line(s, c);
+    std::vector<std::string> lines;
+    size_t from = 0;
+    while (from <= all.size()) {
+        size_t to = all.find('\n', from);
+        if (to == std::string::npos) to = all.size();
+        if (to > from) lines.push_back(all.substr(from, to - from));
+        from = to + 1;
+    }
+    return lines;
 }
 
 }  // namespace mkwvk::rt_pt

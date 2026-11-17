@@ -247,7 +247,12 @@ static int adopt(CoopPvp *p, const CoopDuelControl *m, const CoopDuelContext *c,
 
 static int handle(CoopPvp *p, const CoopDuelContext *c, int from, uint64_t session, const CoopDuelControl *m, uint64_t now) {
     const unsigned peer = 1 - c->self;
-    const CoopDuelTerms *bound = p->has ? &p->duel.terms : &p->base;
+    const int idle = !p->has || p->duel.state == COOP_DUEL_PREVIEW || p->duel.state == COOP_DUEL_ROUND_END || terminal(p);
+    /* A Ready that opens a NEW match is judged against the room's CURRENT terms: the opponent may have come back under a new session (it left the room and
+       joined again, or the relay gave it another) since the last match this game kept, and that record still names the old one, so the Ready was dropped as a
+       stranger's and the game that pressed Ready second counted down alone. adopt() checks the digest under the new id, which covers both sessions. */
+    const int opens = m->kind == COOP_DUEL_READY && idle && (m->duel >> 32) > p->serial;
+    const CoopDuelTerms *bound = p->has && !opens ? &p->duel.terms : &p->base;
     if (!p->base_ok || c->self > 1 || from != bound->member[peer] || session != bound->session[peer] || m->session != session)
         return COOP_DUEL_PEER;
     /* This game's own capabilities (his placement included) must be whole before another game's Ready can begin a match or ready one:
@@ -256,8 +261,7 @@ static int handle(CoopPvp *p, const CoopDuelContext *c, int from, uint64_t sessi
        player's own Ready, which places him. */
     if (m->kind == COOP_DUEL_READY && c->capabilities != COOP_DUEL_CAP_REQUIRED) return COOP_DUEL_CAPABILITY;
     if (m->kind == COOP_DUEL_READY) {
-        const int idle = !p->has || p->duel.state == COOP_DUEL_PREVIEW || p->duel.state == COOP_DUEL_ROUND_END || terminal(p);
-        if (idle && (m->duel >> 32) > p->serial) {
+        if (opens) {
             const int why = adopt(p, m, c, now);
             if (why) return why;
         } else if (p->has && p->duel.state == COOP_DUEL_ROUND_END && m->duel == p->duel.terms.id && m->round == p->duel.round + 1) {

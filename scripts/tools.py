@@ -264,11 +264,12 @@ def _unpack_into(archive, lead, tmp):
 STAMPS = ".tools"
 
 
-def stamp_of(folder, name):
-    """The SHA-256 of the archive the tool in folder was unpacked from (folder/.tools/<name>), or None"""
+def stamp_of(folder, name, full=False):
+    """The archive's SHA-256, or the full (SHA-256, prefix, dest) stamp when full; None if missing or empty."""
     try:
         with open(os.path.join(folder, STAMPS, name), encoding="utf-8") as f:
-            return f.read().split()[0]
+            fields = f.read().split()
+            return tuple(fields) if full and fields else fields[0]
     except (OSError, IndexError):
         return None
 
@@ -284,12 +285,12 @@ def install(folder, tools, cache=CACHE, getter=None):
     another stamp (tools.lock changed) is unpacked again; one with none (an install made before the stamps) is kept"""
     for t in tools:
         dest = os.path.join(folder, *t.dest.split("/"))
-        had = stamp_of(folder, t.name)
-        if os.path.isdir(dest) and had in (None, t.sha256):
+        had = stamp_of(folder, t.name, full=True)
+        if os.path.isdir(dest) and had in (None, (t.sha256, t.prefix, t.dest)):
             print("%-12s there already" % t.name)
             continue
         if os.path.isdir(dest):
-            print("%-12s %s: tools.lock names another archive, unpacked again" % (t.name, t.version))
+            print("%-12s %s: tools.lock names another archive or extraction mapping, unpacked again" % (t.name, t.version))
             shutil.rmtree(dest)
         n = unpack(fetch(t, cache, getter), t.prefix, dest)
         write_stamp(folder, t)

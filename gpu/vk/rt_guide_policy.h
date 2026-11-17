@@ -25,6 +25,11 @@
 
 namespace mkwvk::rt_guide {
 
+/// (ours: the late layers) A blended draw of a lit program is a SURFACE layer (a decal, a terrain blend, moss over rock: it paints over the depth the face wrote, lit by the game's lighting like the face) when it
+/// tests depth, does not write it and blends by the standard alpha (source alpha, one minus source alpha); an effect (an additive glow, smoke, water, a glass that writes depth) is not. NVN blend factors: 5 and 6.
+/// The late rule scales the mode's colour by the layer's change as a ratio for such a pixel (the layer is an albedo: its game lighting is not carried over), else adds the difference
+inline bool surface_layer(bool depth_test, bool depth_write, uint32_t src_rgb, uint32_t dst_rgb) { return depth_test && !depth_write && src_rgb == 5 && dst_rgb == 6; }
+
 constexpr uint32_t kBindings = 3;   // (the set's storage images: the normal, the albedo, the specular)
 
 /// The flags byte (the specular image's alpha, flags / 255). 0: no guide

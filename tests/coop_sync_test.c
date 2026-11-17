@@ -716,6 +716,130 @@ static void check_keys(void) {
     printf("coop-sync-test: sync keys: a key picked up by one opens a door for the other, once, at 30 %% loss\n");
 }
 
+// ---- 4b. one chest opened by two players: its gift is in the pool once
+
+// What a chest does in a game, from the player's press to the end of its event (the pilots' pair of PR 68's pool bug: both Links open the same
+// small-key chest, and the pooled count went from 3 to 5): the room's values wait while the event plays (hold_apply, as the host's present
+// holds them), the item is given OPEN_GIVE_MS before the event ends (the pool counter rises at once), and the chest's own flag is set when the
+// event has ended. at: when the player presses A.
+typedef struct { int game; uint64_t at; uint32_t chest, pool; int units; int state; } Open;
+enum { OPEN_GIVE_MS = 1400, OPEN_END_MS = 2800, CHEST_1 = 200, CHEST_2 = 201, CHEST_3 = 202 };   // (progress flags of the fake game)
+
+static uint64_t run_opens(Net *net, uint64_t now, Open *o, int n, unsigned ms) {
+    for (unsigned t = 0; t < ms; t += 8) {
+        for (int i = 0; i < n; i++) {
+            Game *g = net->games[o[i].game];
+            if (o[i].state == 0 && now >= o[i].at) g->hold_apply = 1, o[i].state = 1;
+            if (o[i].state == 1 && now >= o[i].at + OPEN_GIVE_MS) flag_of(g, o[i].pool)->value += o[i].units, o[i].state = 2;
+            if (o[i].state == 2 && now >= o[i].at + OPEN_END_MS) g->hold_apply = 0, flag_of(g, o[i].chest)->value = 1, o[i].state = 3;
+        }
+        now = run_by(net, now, 8, 8);
+    }
+    return now;
+}
+
+// n players (the first makes the room, keys pooled, rupees pooled when asked) who each brought three keys and 50 rupees: the pool is 3 and 50.
+static uint64_t chest_room(Net *net, Game *g, int n, const char *code, int rupees_pool) {
+    for (int i = 0; i < n; i++) {
+        game_init(&g[i], i + 1, 0xCE50 + (uint64_t)i);
+        settings(&g[i], i == 0, COOP_MODE_SHARED, COOP_MODE_POOL, rupees_pool ? COOP_MODE_POOL : COOP_MODE_OWN, COOP_MODE_OWN, COOP_MODE_SHARED);
+        flag_of(&g[i], KEYS_FOREST)->value = 3;
+        flag_of(&g[i], RUPEE)->value = 50;
+        net->games[i] = &g[i], net->present[i] = 1;
+    }
+    return run(net, (net_roster(net, code, 1000), 1000), 15000);
+}
+
+static void chest_report(const char *what, Game *g, int n, uint32_t pool, int want) {
+    int64_t v = 0;
+    for (int i = 0; i < n; i++) {
+        coop_sync_pool(g[i].eng, pool, &v);
+        CHECK(value_of(&g[i], pool) == want && v == want, "%s: player %d shows %d and the pool holds %lld, not %d", what, i + 1, value_of(&g[i], pool),
+              (long long)v, want);
+        CHECK(!g[i].lowered, "%s: no apply lowered a flag", what);
+    }
+}
+
+static void check_chest_once(void) {
+    Net net = {0};
+    Game g[3];
+    Open o[3];
+    uint64_t now;
+
+    // both press A at one instant: both give the key before either's chest flag exists; the chest is one chest, so its key is one key
+    now = chest_room(&net, g, 2, "CHEST1", 0);
+    o[0] = (Open){0, now + 100, CHEST_1, KEYS_FOREST, 1, 0}, o[1] = (Open){1, now + 100, CHEST_1, KEYS_FOREST, 1, 0};
+    now = run_opens(&net, now, o, 2, 12000);
+    chest_report("one chest opened by both at once", g, 2, KEYS_FOREST, 4);
+    CHECK(value_of(&g[0], CHEST_1) == 1 && value_of(&g[1], CHEST_1) == 1, "both games show the chest open");
+    for (int i = 0; i < 2; i++) game_free(&g[i]);
+    free(net.q), net = (Net){0};
+
+    // the second presses A 0.6 s after the first: the first's chest flag is still 2 s from existing
+    now = chest_room(&net, g, 2, "CHEST2", 0);
+    o[0] = (Open){0, now + 100, CHEST_1, KEYS_FOREST, 1, 0}, o[1] = (Open){1, now + 700, CHEST_1, KEYS_FOREST, 1, 0};
+    now = run_opens(&net, now, o, 2, 12000);
+    chest_report("one chest opened 0.6 s apart", g, 2, KEYS_FOREST, 4);
+    for (int i = 0; i < 2; i++) game_free(&g[i]);
+    free(net.q), net = (Net){0};
+
+    // the same, over a path that loses 30 % of the messages, repeats and reorders some
+    net = (Net){.loss = 30, .dup = 5, .reorder = 20};
+    now = chest_room(&net, g, 2, "CHEST3", 0);
+    o[0] = (Open){0, now + 100, CHEST_1, KEYS_FOREST, 1, 0}, o[1] = (Open){1, now + 100, CHEST_1, KEYS_FOREST, 1, 0};
+    now = run_opens(&net, now, o, 2, 30000);
+    chest_report("one chest opened by both at once, 30 % loss", g, 2, KEYS_FOREST, 4);
+    for (int i = 0; i < 2; i++) game_free(&g[i]);
+    free(net.q), net = (Net){0};
+
+    // three players at one chest: one key
+    now = chest_room(&net, g, 3, "CHEST4", 0);
+    for (int i = 0; i < 3; i++) o[i] = (Open){i, now + 100, CHEST_1, KEYS_FOREST, 1, 0};
+    now = run_opens(&net, now, o, 3, 12000);
+    chest_report("one chest opened by three at once", g, 3, KEYS_FOREST, 4);
+    for (int i = 0; i < 3; i++) game_free(&g[i]);
+    free(net.q), net = (Net){0};
+
+    // two chests at one instant: two keys, and a third chest after them: three
+    now = chest_room(&net, g, 2, "CHEST5", 0);
+    o[0] = (Open){0, now + 100, CHEST_1, KEYS_FOREST, 1, 0}, o[1] = (Open){1, now + 100, CHEST_2, KEYS_FOREST, 1, 0};
+    now = run_opens(&net, now, o, 2, 12000);
+    chest_report("two chests at once", g, 2, KEYS_FOREST, 5);
+    o[0] = (Open){0, now + 100, CHEST_3, KEYS_FOREST, 1, 0};
+    now = run_opens(&net, now, o, 1, 12000);
+    chest_report("a third chest after them", g, 2, KEYS_FOREST, 6);
+    for (int i = 0; i < 2; i++) game_free(&g[i]);
+    free(net.q), net = (Net){0};
+
+    // one player opens, the other only hears of it: the pool holds the one key and the other player took nothing
+    now = chest_room(&net, g, 2, "CHEST6", 0);
+    o[0] = (Open){0, now + 100, CHEST_1, KEYS_FOREST, 1, 0};
+    now = run_opens(&net, now, o, 1, 12000);
+    chest_report("one chest opened by one", g, 2, KEYS_FOREST, 4);
+    CHECK(value_of(&g[1], CHEST_1) == 1, "the chest shows open for the other");
+    for (int i = 0; i < 2; i++) game_free(&g[i]);
+    free(net.q), net = (Net){0};
+
+    // both open one chest and one of them opens a door with a key at once: 3 + 1 - 1
+    now = chest_room(&net, g, 2, "CHEST7", 0);
+    o[0] = (Open){0, now + 100, CHEST_1, KEYS_FOREST, 1, 0}, o[1] = (Open){1, now + 100, CHEST_1, KEYS_FOREST, 1, 0};
+    now = run_opens(&net, now, o, 2, OPEN_END_MS + 300);
+    flag_of(&g[1], KEYS_FOREST)->value -= 1;
+    now = run(&net, now, 12000);
+    chest_report("one chest opened by both and a door opened at once", g, 2, KEYS_FOREST, 3);
+    for (int i = 0; i < 2; i++) game_free(&g[i]);
+    free(net.q), net = (Net){0};
+
+    // a pooled wallet: a chest with 20 rupees opened by both is 20 rupees
+    now = chest_room(&net, g, 2, "CHEST8", 1);
+    o[0] = (Open){0, now + 100, CHEST_1, RUPEE, 20, 0}, o[1] = (Open){1, now + 100, CHEST_1, RUPEE, 20, 0};
+    now = run_opens(&net, now, o, 2, 12000);
+    chest_report("a rupee chest opened by both at once, rupees pooled", g, 2, RUPEE, 70);
+    for (int i = 0; i < 2; i++) game_free(&g[i]);
+    free(net.q);
+    puts("coop-sync-test: one chest opened by two or three players at once, apart, over a lossy path: its gift is in the pool once, two chests are two, a door's key is spent once");
+}
+
 // ---- 5. carry-over between rooms and saves
 
 static void reload_save(Game *g) {   // the game loads another save: every flag at its default, reported again
@@ -4057,6 +4181,10 @@ int main(int argc, char **argv) {
         check_consent_relax_copy();
         return fails != 0;
     }
+    if (argc > 1 && !strcmp(argv[1], "chest-once")) {   // only the chest's gift (tests/test_coop_chest_once.py breaks the engine on purpose)
+        check_chest_once();
+        return fails != 0;
+    }
     if (getenv("COOP_ADVERSARY")) {
         check_adversary();
         return fails != 0;
@@ -4073,6 +4201,7 @@ int main(int argc, char **argv) {
     check_small_path();
     check_rules();
     check_keys();
+    check_chest_once();
     check_carry_over();
     check_event_hold();
     check_hostile();

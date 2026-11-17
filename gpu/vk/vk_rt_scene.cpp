@@ -2738,6 +2738,30 @@ void debug_counters_log(State& S) {
 
 }  // namespace
 
+/// (longshot) Which of the scene's own buffers a device address is in (a device fault's report: the bottom levels' arena, the skinned and mesh arenas, the instances
+/// and the rest); "" for none
+std::string describe_scene_address(uint64_t address) {
+    if (!address) return {};
+    State& S = st();
+    const struct { const char* name; uint64_t at, bytes; } buffers[] = {
+        {"the bottom levels' arena", S.arena_address, S.arena_bytes},
+        {"the mesh arena", S.mesh_arena_address, S.mesh_arena_bytes},
+        {"the scene's pool", S.pool_address, S.pool_bytes},
+        {"the transform-feedback arena", S.xfb_address, S.xfb_bytes},
+        {"the leaf arena", S.leaf_arena_address, S.leaf_arena_bytes},
+        {"the scratch", S.scratch_address, S.scratch_bytes},
+        {"the cut-outs' arena", S.omm_arena_address, S.omm_arena_bytes},
+        {"the cut-outs' scratch", S.omm_scratch_address, S.omm_scratch_bytes},
+    };
+    for (const auto& b : buffers)
+        if (b.at && address >= b.at && address - b.at < b.bytes) {
+            char text[96];
+            std::snprintf(text, sizeof text, "%s (%#llx + %llu)", b.name, static_cast<unsigned long long>(b.at), static_cast<unsigned long long>(address - b.at));
+            return text;
+        }
+    return {};
+}
+
 // ---- vk_main.cpp's hooks ------------------------------------------------------------------------------------------------
 void scene_device_extensions(std::vector<const char*>& want, const std::vector<VkExtensionProperties>& all) {
     if (!on()) return;

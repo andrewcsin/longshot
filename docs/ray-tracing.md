@@ -1485,7 +1485,20 @@ them with `check`), `hrec::keep_row`:
   asked, not the record's own residual: a record that fell back for a stream it cannot read (`kPlStream`) has none, and its reason turns to `kPlStale` (`rflags` bits 8 to 15, 0x34 to 0x37) when the entry goes to
   another residual, which the check showed in the Market after a teleport, where the new area's residuals take the table's entries the old area's draws held;
 - **the addresses** of the game's index and vertex streams (as a recording binds them) are the pools' state when the record was made: `gpu_pools_generation()` (a pool made, replaced or let go) is kept with the
-  row, and a row made under another is made again at its next look. A mirror made for a pool that had none changes the address and is not told by it: the look one in 16 frames makes it again;
+  row, and a row made under another is made again at its next look. A mirror made for a pool that had none changes the address and is not told by it: the look one in 16 frames makes it again.
+  **A record never names memory that is gone**, and the turn is not what keeps that: a stored row stays on the GPU for every frame after the one that wrote it, while the replay gives pools' mirrors and
+  imports back (a mirror idle for long or for room, a retired pool's import, an evicted one, a sparse mirror's block; the game's memory does not move, the copy of it the shader reads does) and destroys the
+  buffer once the GPU is past the recording it was given back in, a frame that began before. Its deferral covers the work recorded before the giving back, not a row the next frames still read: a ray that hit
+  the instance read an address in a destroyed buffer, which is a GPU page fault (the blue screens of 2026-11-17 were Windows' scheduler failing on one; with hardware scheduling off it is `submit failed (-4)`,
+  `device fault: GPU page fault detected`, `read invalid at ...`, right after `mirror of pool ... given back`). The replay keeps a ring of the address ranges it gave back (`rt_addr_guard.h`, `gpu_given_back_since`:
+  the buffer's device address and size, the pool, the submission, numbered in order, 256 of them), and **before every upload of the records** (`hrec::flush`, the exact test's flush alike) each row of the table, kept
+  or placed, is looked at against the ranges given back since the last look: a row with an address of the index, the vertex, the colour or a recipe stream in one is **withdrawn**, written as "in no buffer" (`kWhyAddress`:
+  the shaders answer with the instance's mean albedo; the exact test's row is none, the bits alone), whatever its turn, and the stored rows are written whole. The test is by range, not by generation: a buffer that
+  comes back at the same address with other contents does not revive a row (the row is its old self until its slot is made again, which reads the buffers as they are), and a pool made or replaced does not
+  withdraw rows that name buffers still alive. A ring overrun since the last look (more than 256 given back) withdraws every row that names an address, and a range whose buffer had no known address counts as every
+  address. `vk: rt hit: <n> records withdrawn in the last 600 frames ...` says how many, and a device fault now adds `vk:   address: <addr> is in <where>`: a buffer given back (which kind, its range, its pool,
+  how many submissions ago), a live import or mirror, a bottom level's or the scene's other buffers, or no buffer known. The scene's other uses of the game's addresses are resolved in the recording that uses them
+  (builds, the skinning pass, the cut-outs' bake, the temporal pass) and are protected by the replay's deferral as the game's own draws are;
 - **the lit draw's values the record was made from** (the program, the coordinate's matrix, the streams) are one set for a geometry, the last textured lit draw of it, whichever instance drew it: that was the old
   path's rule and is kept (a model placed twice with other tilings has the last drawn's matrix in both records). A kept record keeps the set alive (its age, 600 frames, is run only against geometry with no record
   kept), and a set let go tells the store, so the records of it are made again without it, as the old rules make them;

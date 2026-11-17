@@ -60,8 +60,9 @@ python -I scripts/dev_packs.py rt   ../base-main ../rt-my-change my-change
   stdev. For where a frame waited: `DisplayLatency` minus `CPUBusy` (its call to the screen) against `DisplayLatency`
   minus `GPULatency` + `GPUTime` (its GPU work's end to the screen).
 - With frame generation on, read which engine made the frames: `DLSS Frame Gen (NGX): of the last 600 presents <n> made
-  by DLSS-G`. Where DLSS or DLAA does not run every frame (Hyrule Market as a child, for one), the built-in maker makes
-  the rest: compare like with like, and say it in the run's row.
+  by DLSS-G`, in the measured stretch only. The title screen, file select and load draw no scene, so DLSS-G has no
+  inputs there and the built-in maker makes those frames (`without new inputs`): a count over the whole log mixes them in.
+  Say in the run's row which engine made the measured frames.
 - Read back from each run's `longshot_log.txt` what it actually used (output and render size, upscaler, preset, frame
   generation, the switches it names) and write those, not what you meant to set.
 - Steam's Game Mode sets `RADV_FORCE_VRS_CONFIG_FILE`, which keys every RADV pipeline differently: a cache warmed

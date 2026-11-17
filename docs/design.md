@@ -316,8 +316,8 @@ dump, the runtime made game-neutral, the stage-1 tools checked on MKW's dump as 
 
 ## 13. Frame generation's presents at V-Sync Off, as rules
 
-Checked 2026-11-16 (Windows 11, RTX 5090, NVIDIA 621.24, 5120x2160 at 165 Hz with G-Sync, DLSS Frame Gen and the built-in
-maker at 3x and 4x, PresentMon 2.3.0). Each fault these rules keep away looked like frame generation turned off: the FPS
+Checked 2026-11-16 (Windows 11, RTX 5090, NVIDIA 621.24, 5120x2160 at 165 Hz with G-Sync, DLSS Frame Gen at 3x and 4x,
+PresentMon 2.3.0). Each fault these rules keep away looked like frame generation turned off: the FPS
 counter and the display thread's own counts said the frames were made and on time, and the screen showed the game's frame
 rate. `tests/test_framegen_fixed_pace.py` runs the timing functions through a model of the display loop.
 

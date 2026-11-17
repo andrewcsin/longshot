@@ -9,7 +9,7 @@ maps or binaries (on Linux, the game folder).
 
 Prints the functions by inclusive share (in the stack at all) and by self share (the leaf), and the leaf modules.
 """
-import bisect, collections, itertools, os, re, stat, subprocess, sys
+import bisect, collections, itertools, os, re, shutil, stat, subprocess, sys
 from contextlib import ExitStack
 from tempfile import TemporaryFile
 
@@ -34,10 +34,31 @@ VK_MODS = ("longshot_vk.dll", "longshot_vk.so")
 RUN_MODS = GAME_MODS + VK_MODS
 # A sample whose leaf is outside Longshot is a wait only when a wait is on its stack: libc's memcpy and the driver's own
 # vkCmd* work are CPU time of the thread. These names (as the samples are named: Longshot's frames, leaf first) wait.
+# (issue 1337, from a Windows HOS_PROFILE=1 run's 1.44 M samples in a system module: sleep_away (132,579), libc++'s condition
+# variable waits (137,869), the hang watch's sleep (14,415) and the replay's ::wait were counted as running. What runs in the
+# system under Longshot's frames (operator new, steady_clock::now, event_signal, discard_pages) is not in the list and stays
+# running)
 WAIT_FRAMES = ("SleepConditionVariableSRW", "WaitForSingleObject", "hos_cv_sleep", "condition_variable::wait",
                "hos_sleep_ns", "sleep_ns", "hos_thread_wait", "vc_acquire", "present_out", "vkWaitForFences",
                "vkWaitSemaphores", "wait_value", "vk_timeline_wait", "recording_wait", ":Sleep", ":SleepEx",
-               "WaitForMultipleObjects", "WaitOnAddress")
+               "WaitForMultipleObjects", "WaitOnAddress", "sleep_away", "__libcpp_condvar_wait",
+               "__libcpp_condvar_timedwait", "__libcpp_mutex_lock", "::wait", "gpu_hang_watch_start")
+
+
+def base_name(n):
+    """a frame's name without its parameter list (and a trailing const), as nm -C and llvm-cxxfilt write C++ names:
+    "longshot_vk:mkwvk::(anonymous namespace)::wait(unsigned long long, unsigned long long)" ->
+    "longshot_vk:mkwvk::(anonymous namespace)::wait". The parentheses of "(anonymous namespace)" and an operator()'s are
+    kept: only the balanced group that ends the name goes"""
+    n = n[:-6] if n.endswith(") const") else n
+    if not n.endswith(")"):
+        return n
+    depth = 0
+    for i in range(len(n) - 1, -1, -1):
+        depth += {")": 1, "(": -1}.get(n[i], 0)
+        if depth == 0:
+            return n[:i] if i and not n[:i].endswith("operator") else n
+    return n
 
 
 def waiting(leaf_module, names):
@@ -46,7 +67,7 @@ def waiting(leaf_module, names):
         return False
     for n in names:
         if n.startswith(("longshot:", "longshot_vk:", "longshot.exe:", "longshot_vk.dll:")):
-            return n.endswith(WAIT_FRAMES)
+            return base_name(n).endswith(WAIT_FRAMES)
     return True   # (no frame of Longshot's at all: a thread blocked outside it)
 
 
@@ -67,15 +88,44 @@ def load_elf(path):
     return [a for a, _ in syms], [n for _, n in syms]
 
 
+def demangler():
+    """llvm-cxxfilt (or c++filt) for the Itanium names of llvm-mingw's linker maps: the toolchain's (LONGSHOT_MINGW), else
+    one on PATH; None without one"""
+    mingw = os.environ.get("LONGSHOT_MINGW")
+    for exe in ([os.path.join(mingw, "bin", "llvm-cxxfilt" + (".exe" if os.name == "nt" else ""))] if mingw else []):
+        if os.path.isfile(exe):
+            return exe
+    return shutil.which("llvm-cxxfilt") or shutil.which("c++filt")
+
+
+def demangle_all(names):
+    """the Itanium names (_Z...) of a list demangled in place, in one run of the demangler (issue 1337: the Windows maps
+    are llvm-mingw's, and demangle() below reads MSVC's ?name@ns@@ names only); left as they are without one"""
+    idx = [i for i, n in enumerate(names) if n.startswith("_Z")]
+    tool = demangler() if idx else None
+    if not tool:
+        return names
+    try:
+        out = subprocess.run([tool], input="\n".join(names[i] for i in idx), capture_output=True, text=True,
+                             encoding="utf-8", errors="replace").stdout.split("\n")
+    except OSError:
+        return names
+    for i, d in zip(idx, out):
+        if d:
+            names[i] = d
+    return names
+
+
 def load_symbols(folder=None):
     """{module: (addresses, names)} for the modules found in folder (RX_MAPS, else the build): the linker maps of the
-    Windows build, the binaries of the Linux one"""
+    Windows build (their Itanium names demangled), the binaries of the Linux one"""
     folder = folder or os.environ.get("RX_MAPS", BUILD)
     maps = {}
     for mod in ("longshot_vk.dll", "longshot.exe"):
         mp = os.path.join(folder, mod[:-4] + ".map")
         if os.path.exists(mp):
-            maps[mod] = load_map(mp, 0x180000000 if mod.endswith(".dll") else 0x140000000)
+            addrs, names = load_map(mp, 0x180000000 if mod.endswith(".dll") else 0x140000000)
+            maps[mod] = (addrs, demangle_all(names))
     for mod in ("longshot_vk.so", "longshot"):
         b = os.path.join(folder, mod)
         if os.path.isfile(b):

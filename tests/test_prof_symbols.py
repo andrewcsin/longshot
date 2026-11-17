@@ -118,11 +118,70 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--cc", default="cc")
     a = p.parse_args()
+    waits_and_names(prof)
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         windows_map(tmp)
+        itanium_map(tmp, prof)
         linux_elf(tmp, a.cc)
     print("ok")
+
+
+def waits_and_names(prof):
+    """issue 1337: a Windows sample in the system under one of Longshot's waits is a wait, whatever the name's parameter
+    list; what runs in the system under Longshot's frames stays running; Linux's nm -C names match their list too"""
+    check(prof.base_name("longshot_vk:mkwvk::(anonymous namespace)::wait(unsigned long long, unsigned long long)")
+          == "longshot_vk:mkwvk::(anonymous namespace)::wait", "base_name keeps (anonymous namespace), drops the parameters")
+    check(prof.base_name("longshot_vk:mkwvk::Recorder::operator()(int)") == "longshot_vk:mkwvk::Recorder::operator()",
+          "base_name keeps operator()")
+    check(prof.base_name("longshot:sleep_away") == "longshot:sleep_away", "base_name leaves a C name as it is")
+    check(prof.base_name("longshot_vk:mkwvk::Queue::size() const") == "longshot_vk:mkwvk::Queue::size",
+          "base_name drops a const method's parameters")
+    waits = [
+        ("ntdll.dll", ["ntdll.dll+a15e4", "longshot:sleep_away", "longshot:f_800998a0"]),
+        ("ntdll.dll", ["ntdll.dll+a15e4", "longshot_vk:std::__1::__libcpp_condvar_wait(std::__1::condition_variable*, void*)"]),
+        ("ntdll.dll", ["ntdll.dll+a15e4", "longshot_vk:std::__1::__libcpp_condvar_timedwait(void**, void*, timespec*)"]),
+        ("ntdll.dll", ["ntdll.dll+a15e4", "longshot_vk:mkwvk::(anonymous namespace)::wait(unsigned long long, unsigned long long)"]),
+        ("ntdll.dll", ["ntdll.dll+a15e4", "longshot_vk:mkwvk::gpu_hang_watch_start()"]),
+        ("libc.so.6", ["libc.so.6+98d61", "longshot:std::condition_variable::wait(std::unique_lock<std::mutex>&)"]),
+        ("ntdll.dll", ["ntdll.dll+a15e4", "longshot:hos_cv_sleep"]),
+    ]
+    for leaf, names in waits:
+        check(prof.waiting(leaf, names), "a wait counted as running: %s" % names[1])
+    running = [
+        ("ntdll.dll", ["ntdll.dll+1234", "longshot_vk:operator new(unsigned long long)"]),
+        ("ntdll.dll", ["ntdll.dll+1234", "longshot_vk:std::__1::chrono::steady_clock::now()"]),
+        ("ntdll.dll", ["ntdll.dll+1234", "longshot:discard_pages"]),
+        ("longshot.exe", ["longshot.exe+1000", "longshot:sleep_away"]),
+    ]
+    for leaf, names in running:
+        check(not prof.waiting(leaf, names), "work counted as a wait: %s" % names)
+
+
+def itanium_map(tmp, prof):
+    """issue 1337: llvm-mingw's maps hold Itanium names; load_symbols demangles them (a stand-in demangler here, so the
+    check runs without one)"""
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    maps = tmp / "itanium"
+    maps.mkdir()
+    (maps / "longshot_vk.map").write_text(
+        " Address         Publics by Value              Rva+Base               Lib:Object\n\n"
+        " 0001:00000000       _ZN5mkwvk12guarded_copyEPvPKvy 0000000180001000 f   vk_memory.o\n"
+        " 0001:00000100       plain_c_name               0000000180001100 f   vk_memory.o\n")
+    seen = []
+
+    def fake(cmd, input=None, **kw):
+        seen.append(input)
+        return SimpleNamespace(stdout="mkwvk::guarded_copy(void*, void const*, unsigned long long)\n")
+    with patch.object(prof, "demangler", return_value="llvm-cxxfilt"), patch.object(prof.subprocess, "run", side_effect=fake):
+        _, names = prof.load_symbols(str(maps))["longshot_vk.dll"]
+    check(seen == ["_ZN5mkwvk12guarded_copyEPvPKvy"], "only the Itanium names go to the demangler, in one run")
+    check(names == ["mkwvk::guarded_copy(void*, void const*, unsigned long long)", "plain_c_name"],
+          "the Windows map's Itanium name demangled, the C name left as it is: %s" % names)
+    with patch.object(prof, "demangler", return_value=None):
+        _, names = prof.load_symbols(str(maps))["longshot_vk.dll"]
+    check(names[0] == "_ZN5mkwvk12guarded_copyEPvPKvy", "without a demangler the names stay as the map has them")
 
 
 if __name__ == "__main__":

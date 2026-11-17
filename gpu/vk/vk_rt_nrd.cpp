@@ -640,7 +640,10 @@ bool run(const Inputs& in) {
     std::memcpy(f.view_to_clip_prev, k.last_proj_col, sizeof f.view_to_clip_prev);
     pol::transpose_for_plugin(in.view_mat, f.world_to_view);
     pol::transpose_for_plugin(k.last_view, f.world_to_view_prev);
-    f.motion_scale[0] = f.motion_scale[1] = f.motion_scale[2] = 1.0f;   // (2.5 dimensional: the uv's motion and the depth's)
+    // (2.5 dimensional: the uv's motion and the depth's. The plug-in works with the depth's magnitude (its shaders take abs of the view depth) and adds the motion's third
+    // component to it for the depth before; the front pass writes that component from our view depths, which are negative, so its sign is turned here. With +1 every pixel's
+    // history was looked for at the wrong depth whenever the camera moved along its view, and was thrown away: the owner's first run, 2026-11-17)
+    f.motion_scale[0] = f.motion_scale[1] = 1.0f, f.motion_scale[2] = -1.0f;
     pol::jitter_pixels(in.jitter, in.width, in.height, f.jitter);
     pol::jitter_pixels(k.last_jitter, in.width, in.height, f.jitter_prev);
     f.width = in.width, f.height = in.height;

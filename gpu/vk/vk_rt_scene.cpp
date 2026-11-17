@@ -98,6 +98,7 @@
 #include "vk_rt_alphax.h"   // (ours, not #727's: the blockers only the static shadow map draws)
 #include "vk_rt_fade.h"   // (ours, not #727's: the cut-outs' alpha reference, rt_fade_policy.h)
 #include "vk_rt_fadeout.h"   // (ours, not #727's: what the game's program discards beyond the alpha, rt_fade_rule.h)
+#include "vk_rt_temple.h"   // (ours, not #727's: inside a building, rt_temple_policy.h)
 #include "vk_rt_hit.h"
 #include "vk_rt_census.h"
 #include "vk_rt_hitrec.h"
@@ -1392,7 +1393,9 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
     // and the Know-It-All house's trunk carry one and glowed grey. RX_VK_RT_EMISSION_DEFAULTS=1 takes them as before)
     static const bool defaults = env_int("RX_VK_RT_EMISSION_DEFAULTS", 0) != 0;
     // (ours, not #727's: a default block is one whatever its radius word: Link's carried a radius that was not exactly 1 and passed #727's equality; a radius of 0.01 or less is no glow)
-    if (!defaults && intensity == 1 && power == 1 && c[0] == 1 && c[1] == 1 && c[2] == 1) return glow_off();
+    // (ours, not #727's, from the day run's window frames: a block whose chosen colour is EXACTLY white (1 1 1) has no glow colour at all, whatever its intensity, power, radius and mask: the colour table's neutral
+    // entry, as a painted frame's or a wall's block has it (slot 236: intensity 0.8, power 1, radius 0.4, colour 1 1 1, mask 1: a record of 1.3 grey over the white frames of a window by day). A lantern's glow has a hue)
+    if (!defaults && c[0] == 1 && c[1] == 1 && c[2] == 1) return glow_off();
     if (!(radius_raw > 0.01f)) return glow_off();
     // (the falloff over the surface, from the geometry; the wrapped N.L taken as a half)
     const float point[3] = {w(56), w(57), w(58)};
@@ -1499,7 +1502,7 @@ void flame_sprite_note(State& S, const NvnState& s, const Program& p) {
     if (!fs) return;
     const Shader::TextureDescriptor* tex = nullptr;
     for (const auto& td : fs->info.texture_descriptors)
-        if (td.type == Shader::TextureType::ColorArray2D && td.cbuf_index == 2 && td.cbuf_offset == 0x48) tex = &td;
+        if (td.type == Shader::TextureType::ColorArray2D && td.cbuf_index == 2 && (td.cbuf_offset == 0x48 || !tex)) tex = &td;   // (the family's own place, 0x48; a program named by flameprog= has its first array texture)
     if (!tex) return;
     nvn_tex nt{};
     nvn_view nv{};
@@ -3696,6 +3699,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     const bool kept_changed = casters::poll(S.presents);   // (the live words keptclass= and keepall=: RX_VK_RT_PT_CTL)
     if (kept_changed && persist) T.make_all_urgent();      // (the kept class changes the masks of the stored rows)
     if (const int keepall = casters::take_keepall(); keepall >= 0) preload_mark(S, keepall != 0);
+    if (temple::frame(S.cam.eye, S.cam.valid, pt_on(), S.presents)) preload_mark(S, true);   // (ours, not #727's: inside a building the models seen are kept as the area's: roofkeep=, vk_rt_temple.h)
     const bool path_mode = pt_on();
     if (!S.cloth_keys.empty() && !cloth::fix_on()) S.cloth_keys.clear();   // (ours, not #727's: the swaying cloth's capture is off now: its kept copies are placed again)
     const bool census_frame = casters::begin(S.presents);
@@ -3832,12 +3836,14 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         // (a cascade's draw of what the scene's pre-pass has drawn before is a thing of the world out of view now: a caster a
         // reflection may show. What only the cascades ever draw is the game's shadow blocker, to no eye)
         // (ours, not #727's: in the path-traced mode with keptclass=1 a remembered model and a static shadow map caster of the camera's own geometry keep the camera's class, rt_kept_policy.h)
-        if (in.mask == kBlocker && shown) in.mask = kept::caster_mask(n.mask, true, path_mode, casters::keptclass(), census_src == static_cast<int>(casters::kRemembered) || census_src == static_cast<int>(casters::kStaticMap));
+        if (in.mask == kBlocker && shown) in.mask = kept::caster_mask(n.mask, true, path_mode, casters::keptclass() || temple::keptclass(), census_src == static_cast<int>(casters::kRemembered) || census_src == static_cast<int>(casters::kStaticMap));
         // (RX_VK_RT_TERRAIN_MASK=<mask>, a test: the height-field ground under a mask of its own, to see it apart)
         static const int terrain_mask = env_int("RX_VK_RT_TERRAIN_MASK", 0);
         if (terrain_mask && n.terrain) in.mask = (uint8_t)terrain_mask;
         if (n.mask == kCutout && n.c.format && n.c.format != kHoles && n.c.threshold >= rt_fade::kHidden) in.mask = 0;   // (ours, not #727's: a cut-out the game draws nothing of, its reference past every alpha: taken by no ray, the way glass is below)
         if (n.mask == kCutout && n.fade.hidden) in.mask = 0;   // (ours, not #727's: a cut-out the game's program discards the most of, fadeout=1: taken by no ray, rt_fade_rule.h)
+        if (path_mode && (census_src == -1 || census_src == static_cast<int>(casters::kRemembered)) && !n.skinned && !n.terrain && (n.mask == kOpaque || n.mask == kCutout) && n.g.count >= 900)   // (ours, not #727's: a model of the camera's, its box for the estimate of being inside a building: vk_rt_temple.h)
+            temple::note_model(GeoHash{}(n.g), {n.g.vbuf, n.g.vsize, n.g.ibuf, n.g.stride, n.g.pos, n.g.count, n.g.base_vertex, n.g.itype, n.g.half}, m);
         if (glass::passes(n.program)) in.mask = 0;   // (ours, not #727's: the glass of a window under glasspass=all is taken by no ray: the sun and the sky come in)
         if (big::active()) {   // (ours, not #727's: the biggest instances told, the leave list: vk_rt_scene_big.h)
             big::Placed bp;

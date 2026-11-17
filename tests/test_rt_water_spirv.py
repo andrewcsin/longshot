@@ -25,6 +25,20 @@ def read(path):
     return path.read_text(encoding="utf-8")
 
 
+def validate(path, what):
+    """The patched module through spirv-val when it is on PATH (or in the tools folder of the Longshot dev tree); else says so and goes on"""
+    exe = shutil.which("spirv-val")
+    if not exe:
+        for guess in (r"D:\Games\Longshot-dev	ools\spirv-toolsin\spirv-val.exe",):
+            if Path(guess).exists():
+                exe = guess
+    if not exe:
+        print("note: spirv-val is not on PATH: the %s was not validated" % what)
+        return
+    r = subprocess.run([exe, "--target-env", "vulkan1.3", "--relax-block-layout", "--uniform-buffer-standard-layout", "--scalar-block-layout", str(path)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    need(not r.returncode, "spirv-val on the %s:\n%s" % (what, r.stdout))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
@@ -38,8 +52,10 @@ def main():
         exe = Path(tmp) / "t.exe"
         r = subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O1", str(ROOT / "tests" / "test_rt_water_spirv.cpp"), "-o", str(exe)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         need(not r.returncode, "test_rt_water_spirv.cpp did not build:\n" + r.stdout)
-        r = subprocess.run([str(exe), str(spv)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        r = subprocess.run([str(exe), str(spv), str(Path(tmp) / "patched.spv")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         need(not r.returncode and "ok" in r.stdout.split(), "the patch's structure:\n%s%s" % (r.stdout, r.stderr))
+        validate(spv, "stand-in")
+        validate(Path(tmp) / "patched.spv", "patched stand-in")
 
     draw = read(VK / "vk_draw.cpp")
     prog = read(VK / "vk_progcache.cpp")
@@ -53,6 +69,8 @@ def main():
     need('"Path tracing: water", &opts.rt_pt_water, 0, 1, 1, tx_pt_water' in read(VK / "vk_menu.cpp") and "int rt_pt_water = 0;" in read(VK / "vk_menu.h") and "l.water_light = std::atoi(v) != 0;" in read(VK / "rt_pt_policy.h"), "the row and the word")
     need("precompile_water_variant(*p, n);" in draw and "void precompile_water_variant(const Program& p, const PipeNote& n) {" in draw and "rt::precompile_report(graphics_n, patched);" in draw and "rt::precompile_variants_report(" in draw and "bool program_patched(const Program& p)" in host,
          "the preparation: the water variants built under their own keys, and the line that says how many notes are of patched programs")
+    need("                    }" + chr(10) + "                    precompile_cloth_capture(*p, n);" in draw and 'const InFlightScope inside(*p, "note");' in draw and "pipelines in flight (program/variant, what, seconds)" in read(VK / "vk_main.cpp"),
+         "the precompile's hooks run outside the publication's lock, and the stall line names the programs in flight")
     doc = read(ROOT / "docs" / "ray-tracing.md")
     for word in ("waterlight", "Path tracing: water", "spirv-val", "water_vars"):
         need(word in doc, "docs/ray-tracing.md: " + word)

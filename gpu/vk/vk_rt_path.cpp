@@ -36,6 +36,7 @@
 #include "vk_menu.h"    // (opts.rt_shown)
 #include "vk_rt_refl_buf.h"   // (the buffer way keeps every pixel's request: the skip is for the inline way)
 #include "vk_rt_glass.h"   // (the probe: what the eye meets at a pixel; glasspick)
+#include "vk_rt_temple.h"   // (ours, not #727's: inside a building the rays' mask, rt_temple_policy.h)
 #include "vk_rt_emitters.h"   // (how many lights the grid holds)
 #include "vk_rt_alphax.h"   // (the exact test of the cut-outs' candidates: the rows, ours, not #727's)
 #include "vk_rt_bindless.h"   // (the game's textures a bounce hit's colour is made of)
@@ -695,7 +696,7 @@ void read_log(State& k, uint64_t now) {
     }
     if (s.probe_x >= 0.0f && s.eye_hit) s.eye_sources = rt::describe_scene_instance_sources(s.eye_instance);   // (the casters' census's account: the source, the remembered age, the object block, the camera instances sharing the block or the matrix)
     if (s.probe_x >= 0.0f && (c.w[pol::kCntProbeSun] & 256u) != 0u) {   // (the sun's ray from the probe's surface point: the instances it meets in order, with the shadow rays' mask and without the casters' bit 0x80)
-        const uint32_t mask = k.live.sun_cards == 1 ? 0x8fu : k.live.sun_cards == 2 ? 0x97u : 0x9fu;
+        const uint32_t mask = k.live.sun_cards == 1 ? 0x8fu : k.live.sun_cards == 2 ? 0x97u : rt::temple::ray_mask(0x9f);   // (ours, not #727's: the mask the probe's first list really used, inside a building with shell=1: 0x17)
         for (uint32_t list = 0; list < 2; list++) {
             const uint32_t* w = &c.w[pol::kCntProbeSun + list * pol::kCntProbeSunWords];
             const uint32_t n = std::min<uint32_t>(w[0] & 255u, 6u);
@@ -1290,7 +1291,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         glass::set_probing(probe_fx >= 0.0f || (k.live.bright_log && k.live.emission));   // (the scene keeps what each instance is made from while the probe is on)
         k.probe_now[0] = probe_fx, k.probe_now[1] = probe_fy, k.probe_now[2] = picking ? 1.0f : 0.0f;
         fr.probe[0] = probe_fx >= 0.0f ? std::min(static_cast<int32_t>(probe_fx * static_cast<float>(v.width)), static_cast<int32_t>(v.width) - 1) : -1,
-        fr.probe[1] = probe_fy >= 0.0f ? std::min(static_cast<int32_t>(probe_fy * static_cast<float>(v.height)), static_cast<int32_t>(v.height) - 1) : -1, fr.probe[2] = (k.live.emission && k.live.emis_measure ? 1 : 0) | (k.live.emis_tint ? 2 : 0), fr.probe[3] = k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards == 2 ? 0x17 : k.live.sun_cards == 3 ? 0x117 : 0x9f;   // (the mode's rays' instance mask: suncards; offscreen: bit 8 asks for the second ray)
+        fr.probe[1] = probe_fy >= 0.0f ? std::min(static_cast<int32_t>(probe_fy * static_cast<float>(v.height)), static_cast<int32_t>(v.height) - 1) : -1, fr.probe[2] = (k.live.emission && k.live.emis_measure ? 1 : 0) | (k.live.emis_tint ? 2 : 0), fr.probe[3] = k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards == 2 ? 0x17 : k.live.sun_cards == 3 ? 0x117 : static_cast<int>(rt::temple::ray_mask(0x9f));   // (ours, not #727's: inside a building the shadow-only bits go, vk_rt_temple.h) (the mode's rays' instance mask: suncards; offscreen: bit 8 asks for the second ray)
         fr.scaled[0] = scale, fr.scaled[1] = sample_at[0], fr.scaled[2] = sample_at[1], fr.scaled[3] = split ? 2 : 0;
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;
@@ -1512,7 +1513,9 @@ uint64_t water_frame0 = 0;
 }  // namespace
 
 bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv) {
-    if (!path::wanted() || st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) return false;
+    // (RX_VK_RT_WATER_RULE=0|1|2: 0 no water variant at all, 1 the three programs named first only, 2 (default) every program of the water's kind by the rule; the same in the preparation and in play)
+    static const int water_rule = getenv("RX_VK_RT_WATER_RULE") ? std::clamp(std::atoi(getenv("RX_VK_RT_WATER_RULE")), 0, 2) : 2;
+    if (water_rule == 0 || !path::wanted() || st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) return false;
     {
         std::lock_guard lk(water_mu);
         if (!water_seen.insert(p.key).second) {   // (looked at already: by another Program of the key, or the cache's read and the translation both)
@@ -1524,7 +1527,7 @@ bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv) {
     std::vector<uint32_t> out;
     char text[260];
     const bool patched_ok = rt_water_spirv::patch(spirv, out, &r);
-    if (!rt_water_spirv::is_water_program(p.key, r, guides_no_diffuse(p.key))) return false;   // (not a water program: its draws are not told)
+    if (water_rule == 1 ? !rt_water_spirv::is_water_key(p.key) : !rt_water_spirv::is_water_program(p.key, r, guides_no_diffuse(p.key))) return false;   // (not a water program: its draws are not told)
     if (!patched_ok) {
         std::snprintf(text, sizeof text, "left on the game's lighting: %s", r.why.c_str());
     } else if (const VkShaderModule m = make_module(out, p.key, nullptr)) {

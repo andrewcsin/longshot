@@ -14,7 +14,7 @@ namespace mkwvk::rt_flame_sprite {
 
 constexpr float kOriginBound = 3.0f;     // (metres: a sprite's centre lies within this of its record's own origin. The torch's puffs rise 1.2 m and spread 0.6 m from it; three metres is twice that, and a reading
                                          // that puts a quad further is wrong, not a bigger flame)
-constexpr float kSparkSize = 0.04f;      // (metres: smaller than this on its longest side, a sprite is a few pixels: a spark, no light)
+constexpr float kSparkSize = 0.10f;      // (metres: smaller than this on its longest side, a sprite is a few pixels: a spark, no light. The torch run's sprites of f3d0fe92d13a5590 were 1.7 to 5.1 cm: sparks that made 147 lights of no power at 4 cm)
 constexpr float kSizeMax = 5.0f;         // (metres: a larger quad is not a flame's puff)
 constexpr float kLayerMax = 4096.0f;     // (the flip-book layer a record can give: the array's depth clamps it again in the job)
 constexpr float kColourMax = 1000.0f;    // (a colour or weight component)
@@ -25,7 +25,7 @@ constexpr uint32_t kSlots = 192;         // (material slots reserved for the spr
 
 enum class Why : uint32_t { kOk = 0, kNotFinite, kFarFromOrigin, kSpark, kTooLarge, kLayer, kColour, kOpacity, kUv, kNoOrigin, kLanesFull, kNoSlot, kCount };
 inline const char* why_name(Why w) {
-    static const char* const names[static_cast<size_t>(Why::kCount)] = {"ok", "not finite", "far from its record's origin", "a spark (under 4 cm)", "larger than 5 m", "flip-book layer out of range", "colour out of range",
+    static const char* const names[static_cast<size_t>(Why::kCount)] = {"ok", "not finite", "far from its record's origin", "a spark (under 10 cm)", "larger than 5 m", "flip-book layer out of range", "colour out of range",
                                                                        "opacity out of range", "texture coordinates out of range", "no origin read", "more than 8 sprites in the flame", "no slot for its record"};
     return names[static_cast<size_t>(w)];
 }

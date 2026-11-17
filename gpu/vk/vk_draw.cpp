@@ -9870,7 +9870,18 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
     const size_t total = refs.size();
     // (the compute pipelines after them, every kept compute program's, counted in the progress from the start: reported as the
     // notes' total once those were done, the screen read "32,623 / 32,623", 100%, "a few seconds left" while they were built, #714)
-    const std::vector<uint64_t> computes = program_cache_compute_keys();
+    // (longshot) Only those the precompile keeps where RX_VK_PRECOMPILE_COMPUTES says which, or its default does: on Mesa's
+    // Intel driver the listed ones (precompile_computes_which), as the preparation's own warm builds them. Every kept one there
+    // was 4,059 programs at a game's first start on an Iris Xe with 16 GB, the driver's compiles on 12 threads, and Linux killed
+    // the game for memory at 1,852 of them (#1344). A program left out is made at its first dispatch, as with "listed"
+    std::vector<uint64_t> computes = program_cache_compute_keys();
+    if (const char* which = precompile_computes_which()) {
+        const ComputePlan plan = computes_plan(which, !env_on("RX_VK_NO_STATE_LIST"));
+        if (!plan.all)
+            computes.erase(std::remove_if(computes.begin(), computes.end(),
+                                          [&](uint64_t k) { return plan.none || !plan.keys.count(k); }),
+                           computes.end());
+    }
     const size_t all_n = total + computes.size();
     std::atomic<size_t> done{0}, built{0}, failed{0}, no_program{0};
     const std::string notes_path = pipe_notes_path();

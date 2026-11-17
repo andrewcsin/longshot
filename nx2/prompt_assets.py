@@ -284,7 +284,7 @@ def faces_font(otf, faces, label_otf=None):
 # ---- the textures with button icons (UI/Layout2Archive/Common.*.bntx: 878 textures, ASTC 4x4 and BC4, the Switch 2's block-linear
 # layout). prompts/Common.bntx is the game's file, decompressed; prompts/<face>/textures.bin the blocks to write over it, for each
 # Switch button and each pad input it can be bound to (host/prompts.c writes those of the controls in use):
-#     "HPTX", u32 count, then count times: u8 Switch button (HOS_SW_*), u8 pad input (HOS_PAD_*), u16 0, u32 runs,
+#     "HPTX", u32 count, then count times: u8 Switch button (HOS_SW_*), u8 pad input (HOS_PAD_*), u16 flags (TEX_*), u32 runs,
 #     runs times: u32 offset in the file, u32 length, the bytes
 # Each face's images are made first, as layers (face_layers), then encoded: --dump writes the layers as PNG, and a PNG of the same
 # name in nx2/prompt_faces/<face>/ takes a layer's place (prompt_faces.override). A layer's name: the texture's, then for a Switch
@@ -295,6 +295,12 @@ SW = {n: i for i, n in enumerate(["a", "b", "x", "y", "ls", "rs", "l", "r", "zl"
 # the ocarina's notes (white icons, dark letters) and the white letters on black (KeyTexFont, BC4)
 NOTES = {"OcarinaButtonA_00": "a", "OcarinaButtonB_00": "b", "OcarinaButtonX_00": "x", "OcarinaButtonY_00": "y",
          "OcarinaButtonL_00": "l", "OcarinaButtonR_00": "r"}
+# (longshot) an entry's flags (host/prompts.c texture_runs): TEX_SWITCH_NOTE a note as the Switch 2 plays it, left out with the
+# Ocarina controls row on N64 / GameCube; TEX_N64_NOTE a note as that row plays it, only then: the low D (the L note) the icon
+# of the pad input on the A button, and F, A, B and the high D (R, A, Y, X) arrows down, right, left and up, the right stick's
+# ways, as the N64's C buttons showed them
+TEX_SWITCH_NOTE, TEX_N64_NOTE = 1, 2
+N64_ARROWS = {"OcarinaButtonR_00": "down", "OcarinaButtonA_00": "right", "OcarinaButtonY_00": "left", "OcarinaButtonX_00": "up"}
 LETTERS = {"KeyTexFontA_00": "a", "KeyTexFontB_00": "b", "KeyTexFontX_00": "x", "KeyTexFontY_00": "y"}
 # the Pro Controller in the pause menu's controls page (System): the picture, the page's copy of it (tinted: PICTURE_TINT) and its
 # shadow (PICTURE_SHADOW); a face's own picture (nx2/prompt_faces.py) takes their place, else the face buttons' discs (centre,
@@ -452,8 +458,26 @@ class Layer:
     """an image of a texture's: written whole, or its box (pixels) of it, or (over: a layer's name) drawn over that layer where
     it has any of itself; for a Switch button (0xff: always) on a pad input"""
 
-    def __init__(self, name, texture, sw, pad, im, box=None, over=None):
+    def __init__(self, name, texture, sw, pad, im, box=None, over=None, flags=0):
         self.name, self.texture, self.sw, self.pad, self.im, self.box, self.over = name, texture, sw, pad, im, box, over
+        self.flags = flags
+
+
+def arrow_note(size, way):
+    """(longshot) an N64 / GameCube note's icon: a disc with an arrow cut out pointing this way (up, down, left, right), as
+    (the silhouette, the holes) L masks of size x size, like Icons.masks"""
+    from PIL import Image, ImageDraw
+    big = size * 4
+    shape, holes = Image.new("L", (big, big), 0), Image.new("L", (big, big), 0)
+    ImageDraw.Draw(shape).ellipse((0, 0, big - 1, big - 1), fill=255)
+    c, r = big / 2, big * 0.26   # (the triangle's half length and half width: centred on the disc)
+    tip = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}[way]
+    side = (-tip[1], tip[0])
+    pts = [(c + tip[0] * r, c + tip[1] * r),
+           (c - tip[0] * r + side[0] * r, c - tip[1] * r + side[1] * r),
+           (c - tip[0] * r - side[0] * r, c - tip[1] * r - side[1] * r)]
+    ImageDraw.Draw(holes).polygon(pts, fill=255)
+    return shape.resize((size, size), Image.LANCZOS), holes.resize((size, size), Image.LANCZOS)
 
 
 def face_layers(b, tex, face, otf):
@@ -477,7 +501,24 @@ def face_layers(b, tex, face, otf):
             o = ((w - icon.width) // 2, (h - icon.height) // 2)
             im.paste(Image.new("RGBA", icon.size, (255, 255, 255, 255)), o, shape)
             im.paste(Image.new("RGBA", icon.size, (0, 0, 0, 255)), o, holes)
-            layers.append(Layer(f"{name}.{pad}.png", name, SW[sw], PADS.index(pad), im))
+            layers.append(Layer(f"{name}.{pad}.png", name, SW[sw], PADS.index(pad), im, flags=TEX_SWITCH_NOTE))
+    # (longshot) the notes as the Ocarina controls row's N64 / GameCube plays them (TEX_N64_NOTE)
+    def note_image(w, h, shape, holes):
+        im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        o = ((w - shape.width) // 2, (h - shape.height) // 2)
+        im.paste(Image.new("RGBA", shape.size, (255, 255, 255, 255)), o, shape)
+        im.paste(Image.new("RGBA", shape.size, (0, 0, 0, 255)), o, holes)
+        return im
+    t = tex["OcarinaButtonL_00"]
+    for pad in PADS:   # (the low D: whatever is on the A button, on every face, the Switch's own controls too)
+        if pad in icons.code:
+            icon, shape, holes = icons.masks(pad, int(min(t[2], t[3]) * 0.9))
+            layers.append(Layer(f"OcarinaButtonL_00.n64.{pad}.png", "OcarinaButtonL_00", SW["a"], PADS.index(pad),
+                                note_image(t[2], t[3], shape, holes), flags=TEX_N64_NOTE))
+    for name, way in N64_ARROWS.items():
+        t = tex[name]
+        shape, holes = arrow_note(int(min(t[2], t[3]) * 0.9), way)
+        layers.append(Layer(f"{name}.n64.png", name, 0xFF, 0, note_image(t[2], t[3], shape, holes), flags=TEX_N64_NOTE))
     for name, sw in LETTERS.items():
         t = tex[name]
         w, h = t[2], t[3]
@@ -523,22 +564,23 @@ def face_layers(b, tex, face, otf):
 
 
 def face_textures(b, tex, layers):
-    """textures.bin's entries for these layers: [(Switch button, pad input, runs)], Switch button 0xff for those always written"""
+    """textures.bin's entries for these layers: [(Switch button, pad input, flags, runs)], Switch button 0xff for those always
+    written"""
     from PIL import ImageChops
     entries, made = [], {}
     for layer in layers:
         t, im = tex[layer.texture], layer.im
         made[layer.name] = im
         if layer.over:
-            entries.append((layer.sw, layer.pad, runs(t, ImageChops.lighter(made[layer.over], im), mask=im)))
+            entries.append((layer.sw, layer.pad, layer.flags, runs(t, ImageChops.lighter(made[layer.over], im), mask=im)))
         elif layer.box:
             x0, y0, x1, y1 = layer.box
             if im.getbbox():   # (a hand-made image may reach further)
                 bx0, by0, bx1, by1 = im.getbbox()
                 x0, y0, x1, y1 = min(x0, bx0), min(y0, by0), max(x1, bx1), max(y1, by1)
-            entries.append((layer.sw, layer.pad, runs(t, im, (x0, y0, x1, y1))))
+            entries.append((layer.sw, layer.pad, layer.flags, runs(t, im, (x0, y0, x1, y1))))
         else:
-            entries.append((layer.sw, layer.pad, runs(t, im)))
+            entries.append((layer.sw, layer.pad, layer.flags, runs(t, im)))
     return entries
 
 
@@ -836,8 +878,8 @@ def picture_layers(b, tex, im):
 def write_textures(path, entries):
     with open(path, "wb") as f:
         f.write(b"HPTX" + struct.pack("<I", len(entries)))
-        for sw, pad, rs in entries:
-            f.write(struct.pack("<BBHI", sw, pad, 0, len(rs)))
+        for sw, pad, flags, rs in entries:
+            f.write(struct.pack("<BBHI", sw, pad, flags, len(rs)))
             for off, data in rs:
                 f.write(struct.pack("<II", off, len(data)) + bytes(data))
 

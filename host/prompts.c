@@ -57,9 +57,15 @@ int rx_option(int id, int otherwise);   /* rx_backend.c: the Insert menu's rows 
 #define STICK_KEYS 0xF8C0
 #define STICK_GAME 0xF8D0
 /* what the prompts follow (current_binds): each Switch button's pad input, then its first key (BUTTON_BINDS: all the textures
-   and the layouts follow), then the first key of each way the keys move (HOS_KEY_MOVE_*'s order: the sticks' icons in texts) */
+   and the layouts follow), then the first key of each way the keys move (HOS_KEY_MOVE_*'s order: the sticks' icons in texts),
+   then the Ocarina controls row (BIND_OCARINA, 1 N64 / GameCube: the ocarina's notes in the textures, texture_runs) */
 #define BUTTON_BINDS (2 * HOS_SW_N)
-#define BINDS (BUTTON_BINDS + 4)
+#define BIND_OCARINA (BUTTON_BINDS + 4)
+#define BINDS (BUTTON_BINDS + 5)
+/* (the textures follow the buttons and the Ocarina controls row; the font the buttons and the movement keys) */
+static int textures_differ(const int *a, const int *b) {
+    return memcmp(a, b, BUTTON_BINDS * sizeof *a) || a[BIND_OCARINA] != b[BIND_OCARINA];
+}
 static const char *const faces[HOS_PROMPT_N] = {"switch", "xbox", "ps4", "ps5", "steamdeck", "keyboard"};
 /* the Switch buttons' code points in the font, in HOS_SW_* order (nx2/prompt_assets.py SWITCH) */
 static const uint16_t switch_code[HOS_SW_N] = {0xE040, 0xE041, 0xE042, 0xE043, 0xE056, 0xE057, 0xE044, 0xE045,
@@ -138,6 +144,7 @@ static int first_key(int b) {
 static void current_binds(int *bind) {
     for (int b = 0; b < HOS_SW_N; b++) bind[b] = hos_binding(HOS_BIND_PAD, b, 0), bind[HOS_SW_N + b] = first_key(b);
     for (int m = 0; m < 4; m++) bind[BUTTON_BINDS + m] = first_key(HOS_KEY_MOVE_UP + m);
+    bind[BIND_OCARINA] = rx_option(HOS_OPT_OCARINA_STICK, 0) != 0;
 }
 
 /* the code whose icon the keyboard face shows for stick icon i (stick_code's order) with these movement keys (move: the first
@@ -556,16 +563,17 @@ static int write_patched(const char *game, const char *out, const char *keypath,
 }
 
 /* the runs of a face's textures.bin (t, tn bytes) that the controls (bind: each Switch button's pad input) choose, in the
-   file's order; *nruns of them */
-static Run *texture_runs(const uint8_t *t, long tn, const int *bind, size_t *nruns) {
+   file's order; *nruns of them. An entry's flags (nx2/prompt_assets.py TEX_*): 1 an ocarina note as the Switch 2 plays it,
+   left out with the Ocarina controls row on N64 / GameCube (n64), 2 a note as the N64 / GameCube row plays it, only then */
+static Run *texture_runs(const uint8_t *t, long tn, const int *bind, int n64, size_t *nruns) {
     const uint32_t count = rd32le(t + 4);
     size_t at = 8, cap_runs = 256;
     Run *runs = (Run *)malloc(cap_runs * sizeof *runs);
     *nruns = 0;
     for (uint32_t e = 0; e < count && at + 8 <= (size_t)tn; e++) {
-        const int sw = t[at], pad = t[at + 1];
+        const int sw = t[at], pad = t[at + 1], flags = t[at + 2] | t[at + 3] << 8;
         const uint32_t nr = rd32le(t + at + 4);
-        const int on = sw == 0xff || (sw < HOS_SW_N && bind[sw] == pad);
+        const int on = (flags & 1 ? !n64 : flags & 2 ? n64 : 1) && (sw == 0xff || (sw < HOS_SW_N && bind[sw] == pad));
         at += 8;
         for (uint32_t r = 0; r < nr && at + 8 <= (size_t)tn; r++) {
             const uint32_t off = rd32le(t + at), len = rd32le(t + at + 4);
@@ -600,9 +608,10 @@ static int build_textures(char *out, size_t cap) {
     if (!t) return 0;   /* (built without the textures: the game's) */
     int bind[BINDS], own[HOS_SW_N];
     current_binds(bind);
-    uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ull, &face, sizeof face), bind, BUTTON_BINDS * sizeof *bind), t, (size_t)tn);
+    uint64_t h = fnv(fnv(fnv(fnv(0xcbf29ce484222325ull, &face, sizeof face), bind, BUTTON_BINDS * sizeof *bind),
+                         &bind[BIND_OCARINA], sizeof *bind), t, (size_t)tn);
     size_t nruns;
-    Run *runs = texture_runs(t, tn, texture_bind(face, bind, own), &nruns);
+    Run *runs = texture_runs(t, tn, texture_bind(face, bind, own), bind[BIND_OCARINA], &nruns);
     snprintf(path, sizeof path, "%sprompts/Common.bntx", dir);
     live_textures_start(path, runs, nruns);   /* (before write_patched sorts them: the ranges only) */
     char keypath[MAX_PATH], made[MAX_PATH];
@@ -842,7 +851,8 @@ static int live_textures(const char *dir, int face, const int *bind) {
     size_t nruns, written, put_back;
     if (!__atomic_load_n(&tex.l.base, __ATOMIC_ACQUIRE)) return 0;   /* (finalized since: hos_prompts_pool_gone; tex_lock held) */
     int own[HOS_SW_N];
-    Run *runs = texture_runs(tex.bins[texture_face(face)], tex.nbins[texture_face(face)], texture_bind(face, bind, own), &nruns);
+    Run *runs = texture_runs(tex.bins[texture_face(face)], tex.nbins[texture_face(face)], texture_bind(face, bind, own),
+                             bind[BIND_OCARINA], &nruns);
     const size_t outside = put_runs(&tex.l, runs, nruns, &written, &put_back);
     free(runs);
     hos_log("prompts: now %s textures: %zu runs written, %zu put back%s", faces[face], written, put_back,
@@ -1206,14 +1216,15 @@ void hos_prompts_live(void) {
         const int found[PARTS] = {0, lay.base != 0, font.at != 0};   /* (the textures: looked at under tex_lock) */
         char dir[MAX_PATH];
         int start, ready = -1;
-        if (tex.l.base && (part_face[PART_TEXTURES] != face || memcmp(part_bind[PART_TEXTURES], bind, BUTTON_BINDS * sizeof *bind)) &&
+        if (tex.l.base && (part_face[PART_TEXTURES] != face || textures_differ(part_bind[PART_TEXTURES], bind)) &&
             (ready = setup(dir, sizeof dir, &start)))
             texture_bin(dir, face);   /* (read before tex_lock) */
         for (int p = 0; p < PARTS; p++) {
             if (p == PART_TEXTURES) AcquireSRWLockExclusive(&tex_lock);   /* (the pool kept, or let go, till its writes end) */
             const int here = p == PART_TEXTURES ? tex.l.base != 0 : found[p];
-            const size_t follows = (p == PART_FONT ? BINDS : BUTTON_BINDS) * sizeof *bind;   /* (the movement keys: the font alone) */
-            if (here && (part_face[p] != face || memcmp(part_bind[p], bind, follows))) {
+            const size_t follows = (p == PART_FONT ? BIND_OCARINA : BUTTON_BINDS) * sizeof *bind;   /* (the movement keys: the font alone) */
+            if (here && (part_face[p] != face || (p == PART_TEXTURES ? textures_differ(part_bind[p], bind) :
+                                                  memcmp(part_bind[p], bind, follows)))) {
                 if (ready < 0) ready = setup(dir, sizeof dir, &start);
                 if (ready && p == PART_TEXTURES) live_textures(dir, face, bind);
                 if (ready && p == PART_LAYOUTS) live_layouts(dir, face, bind);

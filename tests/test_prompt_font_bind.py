@@ -148,6 +148,7 @@ def main():
         "#define STATIC_AT %d" % prompt_assets.STATIC_AT, *defines(src),
         "_Static_assert(HOS_PAD_ART_N == %d, \"vk_api.h HOS_PAD_ART_N is not nx2/prompt_assets.py PADS\");" % len(prompt_assets.PADS),
         "static int move_key[4][2];",
+        "static int rx_option(int id, int otherwise) { (void)id; return otherwise; }   /* (the Ocarina controls row: Switch 2) */",
         "static int hos_binding(int set, int button, int slot) {",
         "    if (set == HOS_BIND_KEY) {",
         "        if (button >= HOS_KEY_MOVE_UP && button <= HOS_KEY_MOVE_RIGHT) return move_key[button - HOS_KEY_MOVE_UP][slot];",
@@ -398,9 +399,9 @@ def defines(src):
     """host/prompts.c's keyboard face's defines (KEY_BASE: past every face's code points) and BINDS (BUTTON_BINDS: a source
     without the movement keys has none)"""
     out = []
-    for name in ("KEY_BASE", "SLOT_BASE", "SLOTS", "STICK_KEYS", "STICK_GAME", "BUTTON_BINDS", "BINDS"):
+    for name in ("KEY_BASE", "SLOT_BASE", "SLOTS", "STICK_KEYS", "STICK_GAME", "BUTTON_BINDS", "BIND_OCARINA", "BINDS"):
         d = re.search(r"#define %s .*" % name, src)
-        check(d is not None or name == "BUTTON_BINDS", "host/prompts.c has no %s" % name)
+        check(d is not None or name in ("BUTTON_BINDS", "BIND_OCARINA"), "host/prompts.c has no %s" % name)
         if d:
             out.append(d.group(0).split("/*")[0].rstrip())
     return out

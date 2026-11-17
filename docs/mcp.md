@@ -5,7 +5,7 @@ in-game checks. It starts a built Longshot, sends frame-timed controller input, 
 PNG files. It is a separate stdio process, not part of the game. It opens no network listener.
 
 This guide and the protocol-test approach come from Nicholas Gower's
-[original work](https://github.com/NotRexed/Hookshot/issues/1025).
+[original work](https://git.magicbean.dev/MagicBeanDev/Hookshot/pulls/1025).
 His guide and checks are retained in the import history, changed only by the project's rename. The adapter now calls the standard-library
 [control client and sessions](control.md#sessions); it adds no game-side command, file transport or log parser.
 The command-line client works without MCP. The scenario runner and contributor-process proposals from that original work

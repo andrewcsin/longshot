@@ -2,10 +2,12 @@
    longshot --play-trace (host/rx_trace_play.c) to play back with no game. The file's layout is host/rx_trace_format.h's.
 
    host/rx_backend.c calls in here beside each call it makes to the renderer (host/rx_trace.h). From the start the
-   recorder only keeps what the game registered: the texture and sampler slots, the textures and the programs alive, which a player
-   has to give a renderer that never saw the game make them, and the value of each event the game signalled. At the HOS_RX_TRACE_AT-th present it writes the header and
-   the snapshot (the pools, the virtual pools' page tables, every page of the pools that is not zero, the kept
-   registrations), then every call up to and with the next present, and stops.
+   recorder only keeps what the game registered: the texture and sampler slots, the textures and the programs alive,
+   which a player has to give a renderer that never saw the game make them, and the value of each event the game
+   signalled. Once the HOS_RX_TRACE_AT-th present is made it writes the header and the snapshot (the images the GPU
+   wrote, read back by the renderer: MkwVkRenderer.trace_images_capture; the pools, the virtual pools' page tables,
+   every page of the pools that is not zero, the kept registrations), then every call up to and with the next
+   present, and stops.
 
    Guest memory. The renderer reads guest memory at its calls, some of it through captures and the rest in place, and
    which is which depends on the graphics card and the commit. So the recorder does not log what the renderer asked
@@ -60,6 +62,8 @@ static SRWLOCK trace_lock = SRWLOCK_INIT;   /* everything below */
 static FILE *trace_file;
 static int64_t trace_at, trace_presents;
 static int trace_frame;        /* between the snapshot and the next present: the calls are written */
+static _Thread_local int trace_snapshot_due;   /* this thread holds trace_lock over the renderer's present: rx_trace_presented */
+static uint64_t trace_images, trace_image_bytes, trace_images_unread;
 static int trace_failed;       /* a write failed: the rest is left out, and the file has no FRAME_END */
 static uint64_t trace_seq, trace_bytes;
 static uint8_t *stage;         /* STAGE_PAGES pages: memory is copied here first, then written from here */
@@ -239,7 +243,14 @@ static int page_is_zero(const uint8_t *p) {
 }
 /* The header and the state a player starts from. The pools' pages are written whole whatever their marks say: a mark
    only says a page changed since the renderer last looked, and the player's renderer has seen nothing. */
-static void snapshot(void) {
+static int take_image(void *ctx, const MkwVkTraceImage *image, const void *texels) {
+    (void)ctx;
+    put(RX_TRACE_IMAGE, image, sizeof *image, texels, texels ? (size_t)image->bytes : 0);
+    trace_images++, trace_image_bytes += texels ? image->bytes : 0, trace_images_unread += !texels;
+    return !trace_failed;
+}
+/* 0: no snapshot, and so no trace (said) */
+static int snapshot(void) {
     RxTraceHeader h;
     memset(&h, 0, sizeof h);
     memcpy(h.magic, RX_TRACE_MAGIC, sizeof h.magic);
@@ -253,6 +264,14 @@ static void snapshot(void) {
     if (!rx_trace_write_header(trace_file, &h)) trace_failed = 1;
     trace_bytes = sizeof h;
     const int64_t t0 = hos_now_ns();
+    /* The images first: the renderer lets its replay catch up for them and reads each back, and what that writes into
+       guest memory (its write-backs) is then in the pages taken below. Without them a played frame is drawn over empty
+       images where the live one had the frames before it: no trace is better than one that plays another picture */
+    if (rx_trace_images(take_image, NULL) < 0) {
+        hos_log("rx trace: the renderer could not hand over the images the GPU wrote (its line above says why): no trace. "
+                "Record with RX_VK_ASYNC=0");
+        return 0;
+    }
     put_state(1);
     uint64_t pages = 0, zero = 0;
     for (int i = 0; i < n_pools; i++) {
@@ -303,10 +322,13 @@ static void snapshot(void) {
     free(reg_tex), free(reg_samp), free(live_tex), free(events), free(live_prog);
     reg_tex = NULL, reg_samp = NULL, live_tex = NULL, events = NULL, live_prog = NULL, n_reg_tex = 0;
     n_live_tex = cap_live_tex = 0, n_events = cap_events = 0, n_live_prog = cap_live_prog = 0;
-    hos_log("rx trace: snapshot at present %lld: %d pools, %llu pages (%llu MB; %llu zero pages left out), %d sampler and "
-            "%d texture slots, %zu programs, %zu events, %.1f s; recording the frame",
+    hos_log("rx trace: snapshot at present %lld: %d pools, %llu pages (%llu MB; %llu zero pages left out), %llu images the GPU "
+            "wrote (%llu MB; %llu not read back), %d sampler and %d texture slots, %zu programs, %zu events, %.1f s; recording "
+            "the frame",
             (long long)trace_at, n_pools, (unsigned long long)pages, (unsigned long long)(pages >> 8),
-            (unsigned long long)zero, samplers, slots, programs, signalled, (double)(hos_now_ns() - t0) / 1e9);
+            (unsigned long long)zero, (unsigned long long)trace_images, (unsigned long long)(trace_image_bytes >> 20),
+            (unsigned long long)trace_images_unread, samplers, slots, programs, signalled, (double)(hos_now_ns() - t0) / 1e9);
+    return 1;
 }
 
 /* The textures a submit's recordings name: host/nvn_native.c's own copies (tex_copy), one a distinct texture, in this
@@ -411,8 +433,27 @@ void rx_trace_present(const nvn_tex *t, const int crop[4]) {
         else
             hos_log("rx trace: the trace could not be written whole: it will not play");
     } else if (rx_trace_on && n == trace_at) {
-        snapshot();
+        /* The snapshot waits for this present to be made: the renderer lets the submits of the frame before go on at
+           the present at the latest (those stopped at an event wait), so only then is that frame whole, in the images
+           and in guest memory. The lock is kept over the renderer's call, so no other thread's call reaches the
+           renderer in between: each waits here, in its own rx_trace_ call, and is the frame's once the snapshot is taken */
+        trace_snapshot_due = 1;
+        return;
+    }
+    ReleaseSRWLockExclusive(&trace_lock);
+}
+void rx_trace_presented(void) {
+    if (!trace_snapshot_due) return;
+    trace_snapshot_due = 0;   /* (trace_lock is this thread's, from rx_trace_present) */
+    if (snapshot()) {
         trace_frame = 1;
+    } else {
+        fclose(trace_file);
+        trace_file = NULL;
+        free(seen), free(stage), free(pools), free(ranges), free(reg_tex), free(reg_samp), free(live_tex), free(events), free(live_prog);
+        seen = NULL, stage = NULL, pools = NULL, ranges = NULL, reg_tex = NULL, reg_samp = NULL, live_tex = NULL, events = NULL;
+        live_prog = NULL, n_reg_tex = 0, n_live_tex = cap_live_tex = 0, n_events = cap_events = 0, n_live_prog = cap_live_prog = 0;
+        __atomic_store_n(&rx_trace_on, 0, __ATOMIC_RELAXED);
     }
     ReleaseSRWLockExclusive(&trace_lock);
 }

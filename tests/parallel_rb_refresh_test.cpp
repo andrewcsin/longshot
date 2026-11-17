@@ -121,6 +121,10 @@ uint64_t rec_value = 0;
 thread_local bool up_used = false;
 thread_local uint64_t tl_seg = 0;
 uint32_t epoch = 0;
+// (HOS_RX_TRACE's images to put back at a recording's start, vk_texture.cpp texture_trace_restore: a trace's player gives
+// them; none here, so texture_begin_recording must not reach the stand-in)
+std::atomic<bool> trace_any{false};
+void trace_restore_apply() { std::abort(); }
 #include "rb_texture.inc"
 
 /// A storage descriptor bound as vk_draw.cpp binds it (its actual code: the bare entries' guess, then the binding)

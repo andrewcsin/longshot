@@ -7,7 +7,8 @@ among them), and reads the file back both ways the player does: record by record
 from memory (the frame, whose submits are handed to the renderer in place). Every record must come back with its kind,
 order, tick and bytes, each payload in memory at a multiple of 8, and a submit's recordings where its sizes say. A file
 cut short and a record of no kind are refused, and so is a header of another build, renderer interface, struct layout,
-guest window or format, each for its own reason.
+guest window or format, each for its own reason. An image the GPU wrote (the renderer's description of it,
+gpu/vk/vk_api.h MkwVkTraceImage, then its texels) and one it could not read back are records like the others.
 
 A recording's texture pointers are the recording process's own heap addresses (host/nvn_native.c tex_copy), so the
 recorder writes each as a tag and a place and the player puts an address there: both find them with rx_trace_walk, which
@@ -227,6 +228,18 @@ int main(int argc, char **argv) {
         s.slot = 0x102, s.has_view = 1, s.view.base_level = 2, s.view.nlevels = 3, s.tex = tex;
         emit(f, RX_TRACE_REG_TEXTURE, &s, sizeof s, NULL, 0);
     }
+    {   /* (an image the GPU wrote, its texels after the renderer's description of it, and one it could not read back) */
+        MkwVkTraceImage m;
+        static uint8_t texels[48];
+        for (size_t k = 0; k < sizeof texels; k++) texels[k] = (uint8_t)(200 - k);
+        memset(&m, 0, sizeof m);
+        m.tex = tex, m.format = 109, m.aspect = 1, m.type = 1, m.samples = 1;
+        m.width = 4, m.height = 2, m.depth = 1, m.levels = 2, m.layers = 1, m.bytes = sizeof texels;
+        CHECK(sizeof m % 8 == 0);   /* (the texels follow it at a multiple of 8) */
+        emit(f, RX_TRACE_IMAGE, &m, sizeof m, texels, sizeof texels);
+        m.samples = 4, m.flags = MKWVK_TRACE_IMAGE_NOT_READ, m.bytes = 0;
+        emit(f, RX_TRACE_IMAGE, &m, sizeof m, NULL, 0);
+    }
     emit(f, RX_TRACE_FRAME_BEGIN, NULL, 0, NULL, 0);
     const int frame_first = n_wrote;
     {
@@ -341,6 +354,12 @@ int main(int argc, char **argv) {
     while ((state = rx_trace_next(buf, len, &at, &r, &p)) == 1) {
         CHECK(((uintptr_t)p & 7) == 0);
         same(i, &r, p);
+        if (r.kind == RX_TRACE_IMAGE) {   /* (as the player keeps one: the description, then its texels, or none) */
+            const MkwVkTraceImage *m = (const MkwVkTraceImage *)p;
+            CHECK(r.size >= sizeof *m && m->tex.serial == 4242 && m->width == 4);
+            if (m->flags & MKWVK_TRACE_IMAGE_NOT_READ) CHECK(r.size == sizeof *m && m->bytes == 0);
+            else CHECK(m->bytes == r.size - sizeof *m && ((const uint8_t *)(m + 1))[47] == 200 - 47);
+        }
         if (r.kind == RX_TRACE_SUBMIT) {   /* (the handles the player gives the renderer: each recording, whole) */
             const RxTraceSubmit *s = (const RxTraceSubmit *)p;
             const uint64_t *n = (const uint64_t *)(s + 1);
@@ -399,7 +418,7 @@ def check_source():
     backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
     calls = 0
     for number, line in enumerate(backend.splitlines(), 1):
-        names = [n for n in re.findall(r"\brx_trace_(\w+)\(", line) if n not in ("init", "collect")]
+        names = [n for n in re.findall(r"\brx_trace_(\w+)\(", line) if n not in ("init", "collect", "images")]
         if not names:
             continue
         calls += len(names)

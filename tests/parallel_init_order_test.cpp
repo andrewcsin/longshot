@@ -184,6 +184,10 @@ thread_local VkCommandBuffer last_pass_end_cmd = VK_NULL_HANDLE;
 bool is_bc(VkFormat) { return false; }
 bool is_astc(VkFormat) { return false; }
 #include "init_upload.inc"
+// (HOS_RX_TRACE's images to put back at a recording's start, vk_texture.cpp texture_trace_restore: a trace's player gives
+// them; none here, so texture_begin_recording must not reach the stand-in)
+std::atomic<bool> trace_any{false};
+void trace_restore_apply() { std::abort(); }
 #include "init_hooks.inc"
 
 // ---- create()'s initialization of a new image ----

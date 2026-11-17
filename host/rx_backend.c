@@ -427,6 +427,9 @@ int rx_prepare_shaders(void) {
     const MkwVkRenderer *r = load_vulkan("longshot_vk.dll");
     return r && r->start(NULL);
 }
+int rx_trace_images(int (*take)(void *ctx, const MkwVkTraceImage *image, const void *texels), void *ctx) {
+    return vk && vk->trace_images_capture ? vk->trace_images_capture(take, ctx) : -1;
+}
 /* (longshot) longshot --play-trace (host/rx_trace_play.c): the Vulkan back end loaded with the player's host functions
    in place of the game's, for the player to start and call itself. NULL when it did not load (logged) */
 const MkwVkRenderer *rx_load_for_trace(const MkwVkHost *host) {
@@ -477,8 +480,9 @@ static volatile LONG presents;   /* (the frames shown, for the camera jitter bel
 void rx_nvn_present(const nvn_tex *t, const int crop[4]) {
     InterlockedIncrement(&presents);
     hos_slow_frame_present();   /* (HOS_SLOW_FRAMES: a late frame's samples written out, host/slow_frames.c) */
-    if (rx_trace_on) rx_trace_present(t, crop);   /* (HOS_RX_TRACE: the snapshot at its present, the frame's end at the next) */
+    if (rx_trace_on) rx_trace_present(t, crop);   /* (HOS_RX_TRACE: its present counted, the frame's end at the next) */
     vk ? vk->nvn_present(t, crop) : wgr_nvn_present(t, crop);
+    if (rx_trace_on) rx_trace_presented();   /* (and the snapshot once its present is made: the frame before is whole then) */
 }
 /* (longshot, nx2/oot_jitter.py) the temporal upscaler's camera jitter (NVIDIA DLSS, AMD FSR 4: gpu/vk/vk_temporal.cpp): this frame's sub-pixel offset of the scene's projection, in clip
    space (what P[0][2] and P[1][2] get), into out, for the projection matrix at guest address projection (row major, as the

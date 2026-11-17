@@ -58,6 +58,7 @@ FIXTURE = r"""
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -65,6 +66,8 @@ FIXTURE = r"""
 #include <string>
 /* OPTIONS */
 Options opts;
+const char* nr_ini_key(const int*) { return nullptr; }
+bool has_nr = false, has_nr_profile = false;
 /* FGSKIP */
 /* DLSSWHY */
 /* FGMAKER */
@@ -281,8 +284,7 @@ def main():
             if '    {"%s", ' % text not in body:
                 fail("%s: %r is not translated" % (table, text))
 
-    loop = found(r"\n +for \(Row& r : rows\) \{\n +if \(!r\.value \|\| r\.value == &opts\.game_lang \|\| strcmp\(line, "
-                 r"ini_key\(r\)\)\) continue;.*?\n +\}\n", menu, "the options file's loading loop over the rows is not where it was")
+    loop = block(block(menu, "void menu_init() {"), "for (Row& r : rows) {")
     parts = {
         "/* OPTIONS */": found(r"struct Options \{.*?\n\};", header, "no struct Options"),
         "/* FGSKIP */": found(r"enum FgSkip \{.*?\};", dlss_h, "no enum FgSkip"),

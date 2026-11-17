@@ -75,8 +75,15 @@ static int setenv(const char* name, const char* value, int) { return _putenv_s(n
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
 /* OPTIONS */
 Options opts;
+void nr_environment() {}
+const char* nr_ini_key(const int*) { return nullptr; }
+int saved_value(int*);
+int nr_persisted_value(const int* p) { return saved_value(const_cast<int*>(p)); }
+bool nr_slider(const int*) { return false; }
 /* TABS */
 /* ROW */
+bool nr_prepare_row(Row&, int&, int) { return true; }
+void nr_row_changed(Row&) {}
 /* OUTPUTS */
 const char* tx(int) { return ""; }
 Row rows[] = {
@@ -111,7 +118,7 @@ void logf(const char*, ...) {}   // (save()'s line when the file cannot be writt
 /* INI_KEY */
 /* SAVE */
 void env_part() {
-/* ENV */
+    /* ENV */
 }
 std::string slurp() {
     std::string text;

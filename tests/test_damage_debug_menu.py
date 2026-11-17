@@ -47,6 +47,8 @@ def main():
     source += 'constexpr int kRows = sizeof rows / sizeof rows[0];\n'
     source += '''
 bool cheats_env = false;
+bool dlss_built() { return false; }
+bool is_nr_row(const Row&) { return false; }
 bool quick_debug = false;
 bool reflex_available() { return false; }
 bool antilag_available() { return false; }

@@ -154,6 +154,8 @@ static int cur_tab, tab_selected[2];
 static bool changed, tune_mode;   // (tune_mode: the compact bar, open; it opens when its key is held as the menu opens)
 static bool compact_key_held;     // (menu_tick's tune_down: Right Shift, or Right Ctrl, held)
 static bool restart_ask() { return false; }
+static struct { bool active = false; } nr_comparison;
+static void nr_compare_leave(bool) {}
 static int detect_pad_layout() { return 0; }
 static void dlss_probe() {}
 static void dlss_fg_probe() {}
@@ -234,6 +236,7 @@ static std::string mic_key(const char* name) { return name; }
 static void mic_tell_host() {}
 static int rumble_step(int v) { return v; }
 struct Row { int tab; const char* name; int* value; int lo, hi; };
+const char* nr_ini_key(const int*) { return nullptr; }
 // INI_KEY
 // BIND_NAMES
 static Row rows[] = {{0, "Menu shortcut", &opts.menu_shortcut, 0, 2}};
@@ -249,6 +252,7 @@ static int loaded_as(int shortcut, int version, const char* toggles = "") {
     }
     opts = Options{};
     mic_want.clear();
+    [[maybe_unused]] bool has_nr = false, has_nr_profile = false;
     bool has_options = false, has_memory_budget = false;
     [[maybe_unused]] bool has_output = false;   // (menu_init's: an output_res= line read)
     // LOAD_OPTIONS
@@ -307,7 +311,7 @@ def main():
     key_poll = tick[tick.index("    enum { K_N ="):tick.index("    // (longshot) the gamepads")]
     esc_at = tick.index("    const bool esc_opens")
     # (the Esc block ends where the keys' branches begin: the text field's first, as the Insert menu's text fields have it)
-    esc_block = tick[esc_at:tick.index("    if (open_now.load() && debug_warning) {", esc_at)]
+    esc_block = tick[esc_at:tick.index("    // Recoverable NR issues", esc_at)]
     tx_at = menu.index("const char* tx_menu_shortcut(int v) {")
     tx = menu[tx_at:menu.index("\n}\n", tx_at) + 3]
     header = (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")

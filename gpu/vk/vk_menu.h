@@ -45,6 +45,9 @@ struct Options {
                           // (second-generation transformer), 3 NVIDIA's default (upscaler_rows.h model_preset; vk_dlss.cpp).
                           // RX_VK_DLSS_PRESET over it
     int sharpness = 0;    // 0 to 100
+    int dlss5 = 0;       // Experimental Neural Rendering request.
+    int dlss5_intensity = 35;
+    int dlss5_debug = 0; // Session-only RX_VK_DLSS_NR_DEBUG, never persisted.
     int anisotropy = 4;   // (longshot) Anisotropic filtering: 0 the game's own (1x or 2x), 1 2x, 2 4x, 3 8x, 4 16x (the
                           // device's limit at most; gpu/vk/vk_draw.cpp aniso_override, RX_VK_ANISO over it)
     int shadow_res = 0;   // (longshot) Shadow resolution, the sun's cascades: 0 Auto (the size for the card's memory,
@@ -149,6 +152,8 @@ std::string driver_text();   // (vk_main.cpp: the driver as it names itself, for
 std::string device_name_text();   // (vk_main.cpp: the GPU the game runs on, as its driver names it)
 void menu_tick();             // (each frame shown: the keys, while the game's window has the focus)
 bool menu_is_open();
+bool menu_nr_editing();       // A model slider is held: defer expensive feature recreation until release.
+bool menu_comparing();        // Comparison owns input but compares the paused scene and unobscured.
 /// (longshot) The game's scene tone mapped by PsychoV35: HDR set to Native on an HDR display, and the Tone mapper row so
 bool scene_tonemap_on();
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)

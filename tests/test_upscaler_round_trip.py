@@ -70,12 +70,18 @@ void menu_debug_rows(int, int) { CHECK(false); }
 /* OPTIONS */
 /* AUTO_PRESET */
 Options opts;
+const char* nr_ini_key(const int*) { return nullptr; }
+int saved_value(int*);
+int nr_persisted_value(const int* p) { return saved_value(const_cast<int*>(p)); }
+bool nr_slider(const int*) { return false; }
 bool debug_warning = false;
 int debug_warning_choice = 0;
 void sync_transition_autosave() {}
 
 /* TABS */
 /* ROW */
+bool nr_prepare_row(Row&, int&, int) { return true; }
+void nr_row_changed(Row&) {}
 unsigned available = (1u << ur::kUpscalers) - 1;
 int upscaler() { return available & ur::bit(opts.dlss) ? opts.dlss : (int)ur::GAME; }
 unsigned upscalers_available() { return available; }
@@ -151,6 +157,7 @@ void restart() {
     auto_for = auto_tuned = 0;
     auto_tuning = {};
     // The hardware stand-ins (auto_choice and auto_fp) describe the same PC after a restart.
+    [[maybe_unused]] bool has_nr = false, has_nr_profile = false;
     bool has_options = false, has_output = false, has_memory_budget = false;
     /* LOAD */
     CHECK(has_options && !has_output && has_memory_budget);

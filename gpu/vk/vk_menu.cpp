@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <climits>
 #include <utility>
 #include <cstdio>
 #include <cstdlib>
@@ -59,6 +60,7 @@
 #include "auto_settings.h"
 #include "menu_restart.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
+#include "dlss_nr_controls.h"
 #include "vk_menu_i18n.h"
 #include "display_modes.h"   // (the Aspect ratio and Output resolution rows: the screen's sizes and their shapes)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
@@ -100,9 +102,46 @@ enum MenuTab {
     TAB_COUNT = 5,
     TAB_MOTION = TAB_COUNT,   // (longshot: not a tab of the strip, the Motion page that the Controls tab's Motion row
                               // opens: one past the strip's tabs, so a tab added before TAB_COUNT moves it along)
-    TAB_FPS_DEV = TAB_MOTION + 1,   // (longshot: not a tab either, the FPS counter's Dev lines page, from the Gameplay tab)
+    TAB_DLSS5 = TAB_MOTION + 1,   // Graphics submenu, outside the main tab strip
+    TAB_FPS_DEV = TAB_DLSS5 + 1,
     TAB_PAGE = TAB_FPS_DEV + 1   // (longshot: the Controls page's rows, above its grid; no tab shows them)
 };
+
+
+bool nr_slider(const int* value) { return value == &opts.dlss5_intensity; }
+bool nr_control(const int* value) { return nr_slider(value); }
+const char* tx_nr(int v) {
+    if (!v) return "Off";
+    if (dlss_nr::blocking(dlss_nr_issue())) return "On (unavailable)";
+    if (opts.dlss5_debug == 1 || opts.dlss5_debug >= 4) return "On (debug bypass)";
+    if (!(upscaler_rows::supports_nr(temporal_mode()))) return "On (choose DLSS/DLAA/FSR)";
+    switch (dlss_nr_status()) {
+    case NR_ACTIVE:
+#if defined(__linux__) && !defined(_WIN32)
+        return "On (experimental active)";
+#else
+        return "On (active)";
+#endif
+    case NR_PENDING: return "On (applying...)";
+    case NR_FAILED: return "On (failed: see log)";
+    default: return "On (waiting for scene)";
+    }
+}
+const char* tx_nr_strength(int v) {
+    static char b[24];
+    if (v < 0) return "Follow structure";
+    snprintf(b, sizeof b, "%d%%", v);
+    return b;
+}
+
+dlss_nr::Settings nr_model() {
+    dlss_nr::Settings model;
+    model.intensity = opts.dlss5_intensity;
+    return model;
+}
+void nr_publish() {
+    dlss_nr_publish({opts.dlss5 != 0, nr_model(), 100, 0, opts.dlss5_debug, opts.hdr == 2});
+}
 
 struct Row {
     MenuTab tab;
@@ -759,7 +798,8 @@ bool framegen_by_dlss_offered() { return dlss_fg_unavailable() == FG_SKIP_NONE; 
 bool framegen_by_fixed() { return dlss_fg_forced(); }
 /// A row with nothing else to choose here: shown without its arrows, Left and Right leave it (and the saved value) alone
 bool row_fixed(const int* value) {
-    return (value == &opts.dlss && ur::upscaler_fixed(upscalers_available())) ||
+    return (nr_control(value) && dlss_nr::blocking(dlss_nr_issue())) ||
+           (value == &opts.dlss && ur::upscaler_fixed(upscalers_available())) ||
            (value == &opts.resolution && ur::render_fixed(upscaler())) || (value == &opts.upscale && !filter_needed()) ||
            (value == &opts.dlss_model && ur::model_fixed(upscaler(), dlss_preset_env() != nullptr)) ||
            (value == &opts.framegen_by && framegen_by_fixed()) ||   // (its line says why)
@@ -1506,6 +1546,7 @@ Row rows[] = {
      hn_upscaler},
     {TAB_GRAPHICS, "DLSS model", &opts.dlss_model, 0, ur::kModels - 1, 1, tx_dlss_model,
      "Which of NVIDIA's DLSS networks draws the picture.", hn_dlss_model, false, true},
+    {TAB_GRAPHICS, "DLSS 5 Neural Rendering", nullptr, 0, 0, 0, nullptr, "Experimental Neural Rendering controls and comparison. Requires DLSS, DLAA or FSR and a compatible user-supplied NR runtime."},
     {TAB_GRAPHICS, "Render resolution", &opts.resolution, 0, ur::kValues - 1, 1, tx_resolution,
      "The share of the output the 3D is drawn at; the Upscaler fills in the rest.", hn_resolution},
     {TAB_GRAPHICS, "Sharpness", &opts.sharpness, 0, 100, 10, tx_percent,
@@ -1583,6 +1624,19 @@ Row rows[] = {
     // (no Mesh shaders row: changing it translated every shader again at the next start, for nothing a player gains. A launch
     // switch now, RX_VK_MESH_SHADERS: gpu/vk/mesh_mode.h)
 
+    // NR has one enable request and one strength; diagnostics are launch switches.
+#if defined(__linux__) && !defined(_WIN32)
+    {TAB_DLSS5, "Neural Rendering", &opts.dlss5, 0, 1, 1, tx_nr, "Experimental native Linux NR. Opt in with RX_VK_DLSS_NR_LINUX=1. Needs DLSS/DLAA/FSR and native NGX NR capability; Windows DLLs do not work natively. Errors stay here.", nullptr, false, true, -1, false},
+#else
+    {TAB_DLSS5, "Neural Rendering", &opts.dlss5, 0, 1, 1, tx_nr, "Saved request and actual runtime state. Needs DLSS/DLAA/FSR and your own ngx/nvngx_dlssnr.dll. Errors stay here.", nullptr, false, true, -1, false},
+#endif
+    {TAB_DLSS5, "Intensity", &opts.dlss5_intensity, 0, 200, 5, tx_nr_strength, "Native model strength. Original default: 35%. Model edits apply after slider release and a short pause.", nullptr, false, true, -1, false},
+    {TAB_DLSS5, "Compare", nullptr, 0, 0, 0, nullptr, "Select or Right opens the comparison toolbar. Use its NR control to compare. Save confirms; Cancel restores.", nullptr, false, true, -1, false},
+#if defined(__linux__) && !defined(_WIN32)
+    {TAB_DLSS5, "Retry detection", nullptr, 0, 0, 0, nullptr, "Recheck native NGX capability. A changed driver/runtime or the Linux opt-in environment setting requires a restart.", nullptr, false, true, -1, false},
+#else
+    {TAB_DLSS5, "Retry detection", nullptr, 0, 0, 0, nullptr, "Recheck the local DLL and NGX capability. A previously failed DLL load or changed GPU driver may require a restart.", nullptr, false, true, -1, false},
+#endif
     // Audio
     {TAB_AUDIO, "Volume", &opts.volume, 0, 100, 5, tx_percent,
      "How loud the game plays. The game's own sound settings and Windows' volume still apply.", nullptr, false, true},
@@ -2012,7 +2066,8 @@ void outputs_sync() {
 }
 
 int cur_tab = TAB_GRAPHICS;
-int tab_selected[TAB_FPS_DEV + 1] = {};   // (and the pages' a row opens: Motion, the FPS counter's details)
+int tab_selected[TAB_FPS_DEV + 1] = {};   // (and the Motion and DLSS 5 submenus)
+bool is_nr_row(const Row& r) { return r.tab == TAB_GRAPHICS && !r.value && !strcmp(r.name, "DLSS 5 Neural Rendering"); }
 bool is_motion_row(const Row& r) { return r.tab == TAB_CONTROLS && !r.value && !strcmp(r.name, "Motion"); }
 bool is_fps_dev_row(const Row& r) { return r.tab == TAB_GAMEPLAY && !r.value && !strcmp(r.name, "FPS counter details"); }
 
@@ -2088,6 +2143,8 @@ bool intel_compiler_row() {
 bool laptop_row() { return dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }   // (Set up for a weak laptop)
 bool is_laptop_row(const Row& r) { return !r.value && r.tab == TAB_DEBUG && !strcmp(r.name, "Set up for a weak laptop"); }
 bool row_shown(int i) {
+    if (rows[i].tab == TAB_DLSS5 && !dlss_built()) return false;
+    if (is_nr_row(rows[i]) && !dlss_built()) return false;
     const int* v = rows[i].value;
     return ((rows[i].cheat < 0 && v != &opts.damage_taken) || cheats_on()) && (v != &opts.reflex || reflex_available()) &&
            (v != &opts.antilag || antilag_available()) && (v != &opts.intel_compiles || intel_compiler_row()) &&
@@ -2131,9 +2188,9 @@ constexpr int64_t kMarqueeStep = 150000000LL, kMarqueeRest = 1200000000LL;   // 
 int hover_tab = -1;
 int drag_row = -1;
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
-bool is_slider(const Row& r) { return !strcmp(r.name, "Microphone gain") || r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
+bool is_slider(const Row& r) { return !strcmp(r.name, "Microphone gain") || nr_slider(r.value) || r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
 /// (a scale: the arrows and a click stop at its ends; Rumble strength would go from Off to its strongest)
-bool stops_at_ends(const Row& r) { return !strcmp(r.name, "Microphone gain") || r.value == &opts.ultrawide || r.value == &opts.mouse_sens || r.value == &opts.rumble || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
+bool stops_at_ends(const Row& r) { return !strcmp(r.name, "Microphone gain") || r.value == &opts.ultrawide || nr_slider(r.value) || r.value == &opts.mouse_sens || r.value == &opts.rumble || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
 /// (the ini's Rumble strength on the menu's steps: 0 to 150, the nearest 25)
 int rumble_step(int v) { return (std::min(std::max(v, 0), 150) + 12) / 25 * 25; }
 // (longshot) A run's environment over a saved row (RX_VK_PACE=1, HOS_OUTPUT_RES=...): for that run only. save() writes the
@@ -2179,8 +2236,14 @@ bool env_holds(const int* value) {
 }
 Out player_custom_output{0, 0};   // (the player's own Output resolution size when HOS_OUTPUT_RES names another of its own)
 std::string ini_path() { return options_path(); }   // (the user folder's when --user names one: vk_paths.h)
+const char* nr_ini_key(const int* value) {
+    if (value == &opts.dlss5) return "dlss5";
+    if (value == &opts.dlss5_intensity) return "dlss5_intensity";
+    return nullptr;
+}
 const char* ini_key(const Row& r) {
     if (r.value == &monitor_pick) return "fullscreen_monitor";
+    if (const char* nr = nr_ini_key(r.value)) return nr;
     if (r.value == &opts.output_res) return "output_res";   // (host/nn_applet.c reads it at the start)
     if (r.value == &opts.vsync) return "vsync";
     // (rows renamed since their values were first saved keep their keys: an options file from before still loads)
@@ -2342,6 +2405,7 @@ void mic_chosen() {
     mic_row_ends();
     mic_tell_host();
 }
+int nr_persisted_value(const int* value);
 void save() {
     // (one writer at a time: the present's thread, the game's (menu_option_set) and the control bridge's, menu_setting_set)
     static std::mutex save_mu;
@@ -2363,7 +2427,6 @@ void save() {
             const char* eq = strchr(line, '=');
             if (!eq || eq == line) continue;
             const std::string key(line, (size_t)(eq - line));
-            // (memory_budget and auto_for too: save() writes them, and the file's old line, kept after it, won at the next start;
             // auto_output, the Output resolution Auto once set, is no longer written: its old line is dropped)
             bool mine = key == "audio_output_device_id" || key == "audio_output_device_name" || key == "output_device" ||
                         key == "microphone_device" || key == "options_version" || key == "memory_budget" || key == "auto_for" ||
@@ -2384,16 +2447,16 @@ void save() {
     const auto write_lines = [&](FILE* f) {
         for (const Row& r : rows) {
             if (r.value == &opts.output_res) {   // (the size itself: host/nn_applet.c reads it)
-                const int v = saved_value(r.value);
+                const int v = nr_persisted_value(r.value);
                 const Out o = v == custom_index() && player_custom_output.w && env_holds(r.value) ? player_custom_output : output_at(v);
                 fprintf(f, "%s=%ux%u\n", ini_key(r), o.w, o.h);
             } else if (r.value == &opts.ultrawide) {   // (the Aspect ratio: 1 the monitor's own shape, else 0; output_res holds the rest)
                 // (a run whose Output resolution HOS_OUTPUT_RES holds took the row from the environment's size: the player's own
                 // ultrawide= is kept, unless the row was changed in the menu)
-                const int v = saved_value(r.value);
+                const int v = nr_persisted_value(r.value);
                 fprintf(f, "%s=%d\n", ini_key(r), env_holds(&opts.output_res) && v == aspect_started ? ultrawide_read : aspect_follows_host(v) ? 1 : 0);
-            } else if (r.value && r.value != &opts.game_lang && r.value != &output_pick && r.value != &monitor_pick) { // Device choices are saved by ID below.
-                fprintf(f, "%s=%d\n", ini_key(r), saved_value(r.value));
+            } else if (r.value && r.value != &opts.game_lang && r.value != &opts.dlss5_debug && r.value != &output_pick && r.value != &monitor_pick) {   // Device choices are saved by ID below; game_lang belongs to language.txt.
+                fprintf(f, "%s=%d\n", ini_key(r), nr_persisted_value(r.value));
             }
         }
         if (!mic_want.empty()) fprintf(f, "microphone_device=%s\n", mic_want.c_str());   // (longshot: also while it is unplugged)
@@ -2932,6 +2995,12 @@ void share_pipeline_list() {
 
 /// A row's new value v, as the arrows set it (dir: 1 up, -1 down, for the rows that skip or wrap), saved unless !keep
 /// (a slider's drag: saved once it is let go)
+void nr_compare_enter();
+bool nr_prepare_row(Row& r, int&, int) {
+    if (r.value == &opts.dlss5 && !opts.dlss5) dlss_nr_retry();
+    return true;
+}
+void nr_row_changed(Row&) { nr_publish(); }
 bool debug_warning = false;
 int debug_warning_choice = 0;
 
@@ -2945,6 +3014,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.value == &output_pick && output_forced()) return;
     // (nothing else to choose: no change, no save. A saved choice that cannot run here is kept)
     if (row_fixed(r.value)) return;
+    if (!nr_prepare_row(r, v, dir)) return;
     // (the scaling rows: only what can run here; the Render resolution row through the Upscaler's own steps)
     // (the Upscaler by engine; the Render resolution's Native is the engine's full-size form: upscaler_rows.h)
     if (r.value == &opts.dlss) v = ur::step_engine(upscaler(), dir, upscalers_available());
@@ -2982,6 +3052,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
             opts.preset = 0; // Custom
         }
     }
+    nr_row_changed(r);
     if (r.value == &opts.transition_autosave) sync_transition_autosave();
     if (r.value == &opts.mic && can_mic()) mic_chosen();   // (longshot)
     if (r.value == &output_pick) output_chosen();
@@ -3220,6 +3291,45 @@ const std::vector<int>& bindable_keys() {
 }
 int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 5 the restart question (2: was the
                        // debug tools' own page, now on the Debug tab)
+dlss_nr::Comparison nr_comparison;
+std::atomic<bool> comparison_open{false};
+std::atomic<bool> comparison_release{false};
+struct NrSaved { int requested, intensity, debug; } nr_saved;
+int nr_persisted_value(const int* value) {
+    if (nr_comparison.active) {
+        if (value == &opts.dlss5) return nr_saved.requested;
+        if (value == &opts.dlss5_intensity) return nr_saved.intensity;
+    }
+    return saved_value(const_cast<int*>(value));
+}
+int nr_compare_selected = 0;
+bool nr_compare_dragging = false;
+void nr_compare_enter() {
+    if (dlss_nr::blocking(dlss_nr_check())) { menu_refresh = true; return; }
+    nr_saved = {opts.dlss5, opts.dlss5_intensity, opts.dlss5_debug};
+    nr_comparison.enter(opts.dlss5 != 0);
+    opts.dlss5_debug = 0;
+    comparison_open = true;
+    dlss_nr_compare(nr_comparison.override_for(false, false));
+    nr_compare_selected = 0;
+    nr_publish();
+    menu_refresh = true;
+}
+void nr_compare_leave(bool commit) {
+    if (commit) opts.dlss5 = nr_comparison.on;
+    else opts.dlss5 = nr_saved.requested, opts.dlss5_intensity = nr_saved.intensity;
+    opts.dlss5_debug = nr_saved.debug;
+    nr_comparison.leave();
+    comparison_open = false;
+    comparison_release = true;
+    dlss_nr_compare(-1);
+    open_now = true;
+    nr_publish();
+    page = 0, cur_tab = TAB_DLSS5;
+    menu_refresh = true;
+    if (commit) save();
+}
+
 int csel = 0, ccol = menu_hit::kCtlPrimary;   // the page's row (options, then bindings and reset) and binding column
 const int kTop = tab_row_count(TAB_PAGE);   // (Layout preset and Button prompts: a preset shows in the grid at once)
 int listening = 0;     // waiting for the new input: 1 a gamepad's, 2 a key
@@ -3249,6 +3359,7 @@ double fps_ms_now = 0;   // (the frame time, for its colour)
 double fps_rate_now = 0;   // (the number's rate, the game's own with frame generation: its colour)
 char fps_part_text[fps_stats::kParts][24];
 char fps_gpu_text[24] = "";
+char fps_nr_time_text[24] = "-", fps_nr_vram_text[24] = "";
 char fps_rt_text[fps_stats::kRtParts][24];   // (the render thread's parts, fps_texts)
 char fps_gpu_busy_text[24] = "";              // (the GPU's share of the frame)
 bool fps_rt_on = false;                       // (a render thread was measured)
@@ -3273,7 +3384,7 @@ float scroll_at[TAB_FPS_DEV + 2];   // (the first row shown, eased toward the se
                                    // the Controls page: kControlsSlot)
 constexpr int kControlsSlot = TAB_FPS_DEV + 1;
 int wheel_rows[TAB_FPS_DEV + 2];   // (the mouse wheel's notches since the last drawing, a slot each: scroll_rows scrolls by them)
-int scrolled_to[TAB_FPS_DEV + 2] = {-1, -1, -1, -1, -1, -1, -1};   // (the selection scroll_rows last brought into view)
+int scrolled_to[TAB_FPS_DEV + 2] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};   // (the selection scroll_rows last brought into view)
 float scroll_want[TAB_FPS_DEV + 2];   // (where scroll_at is going: the wheel moves it, a new selection too)
 float ease_step = 0;     // (this drawing's share of the way: the time since the last one)
 
@@ -3598,6 +3709,34 @@ std::string restart_line(ui::Ctx& c, float px, float width) {
     return line;
 }
 
+
+void draw_nr_compare(ui::Ctx& c) {
+    const float s = c.s, bw = std::min(980*s, c.w-2*c.safe), bh = 72*s;
+    const float x = (c.w-bw)*0.5f, y = c.h-c.safe-bh;
+    const auto stats = dlss_nr_metrics();
+    const bool desired = nr_comparison.on;
+    const char* state = dlss_nr::blocking(dlss_nr_issue()) ? "NR unavailable" :
+        stats.active != desired ? "NR applying..." : stats.active ? "NR ON" : "NR OFF";
+    char strength[128];
+    snprintf(strength, sizeof strength, i18n::tr("Intensity %d%%"), opts.dlss5_intensity);
+    const std::string labels[] = {state, strength, "Save", "Cancel"};
+    c.d->AddRectFilled(ImVec2(x,y),ImVec2(x+bw,y+bh),ui::rgba(30,24,17,190),3*s);
+    c.d->AddRect(ImVec2(x,y),ImVec2(x+bw,y+bh),ui::alpha(ui::kEdge,0.8f),3*s);
+    hits.clear(x,y,x+bw,y+bh);
+    for (int i=0;i<4;++i) {
+        const ImVec2 a(x+bw*i/4+5*s,y+5*s), b(x+bw*(i+1)/4-5*s,y+39*s);
+        const bool selected = nr_compare_selected==i;
+        if (selected) ui::gold(c,a,b);
+        else c.d->AddRectFilled(a,b,ui::alpha(ui::kCellName,0.5f));
+        c.d->AddRect(a,b,selected ? ui::kGoldHi : ui::alpha(ui::kEdge,0.55f),0,std::max(1.0f,s));
+        const std::string label=fit(c,c.f.strong,17*s,b.x-a.x-10*s,i18n::tr_text(labels[i]),false);
+        ui::text_mid_centre(c,c.f.strong,17*s,(a.x+b.x)*0.5f,(a.y+b.y)*0.5f,selected ? ui::kGoldInk : ui::kInk,label.c_str());
+        hits.add(a.x,a.y,b.x,b.y,menu_hit::kNrButton,i,i==1 ? a.x : 0,i==1 ? b.x : 0);
+    }
+    const std::string hint = fit(c,c.f.body,13*s,bw-24*s,
+        i18n::tr(" | Arrows: choose/adjust | Enter: select | Esc: Cancel"),false);
+    ui::text(c,c.f.body,13*s,ImVec2(x+12*s,y+bh-24*s),ui::kSoft,hint.c_str());
+}
 /// (longshot) The Debug tab's order: the tools' rows by their group (Row::cheat), Up and Down walking them so; Inventory item
 /// and Change quantity are not shown (the Inventory page edits every amount)
 struct DebugGroup { const char* title; int from, to; };   // (debug_tools_order[from, to))
@@ -3856,7 +3995,7 @@ const char* bug_report_hint() {
 }
 
 const char* const tab_titles[TAB_COUNT] = {"Graphics", "Audio", "Gameplay", "Controls", "Debug"};
-inline const char* tab_title(int t) { return t >= 0 && t < TAB_COUNT ? tab_titles[t] : "Settings"; }
+inline const char* tab_title(int t) { if (t == TAB_DLSS5) return "DLSS 5 Neural Rendering"; return t >= 0 && t < TAB_COUNT ? tab_titles[t] : "Settings"; }
 inline bool cheat_is_toggle(int c) { return c == 0 || c == 1 || c == 7; }
 
 /// Draws a row's value cell (slider, toggle, choice, or subpage arrow), shared between the full menu and tuning bar
@@ -3889,8 +4028,8 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
         const float half = (vb.x - va.x) * 0.5f - 18 * s;
         if (is_slider(r)) {
             slider_cell(c, va, vb, r.text(*r.value), menu_hit::slider_permille(*r.value, r.lo, r.hi), selected, t0, t1);
-        } else if (r.hi - r.lo == r.step && !fixed && ui::size_of(c.f.strong, 18 * s, lo.c_str()).x <= half &&
-                   ui::size_of(c.f.strong, 18 * s, hi.c_str()).x <= half) {
+        } else if ((r.hi - r.lo == r.step && !fixed && ui::size_of(c.f.strong, 18 * s, lo.c_str()).x <= half &&
+                   ui::size_of(c.f.strong, 18 * s, hi.c_str()).x <= half)) {
             halves_cell(c, va, vb, lo.c_str(), hi.c_str(), *r.value == r.hi, selected, fixed);
         } else {
             const bool output_row = r.value == &opts.output_res;
@@ -3953,6 +4092,7 @@ void draw_options(ui::Ctx& c) {
     const bool mic_help = mic_help_row(selr);
     const FieldRow* field = field_row(selr);   // (longshot: a text field: why Enter did not take it, while it is edited)
     const char* hint = selr.value && selr.hint ? selr.hint(*selr.value, -1) : field && editing == field->field ? edit_why : nullptr;
+    if (cur_tab == TAB_DLSS5 && dlss_nr_issue() != dlss_nr::Issue::none) hint = dlss_nr::message(dlss_nr_issue());
     if (is_share_row(selr) && !share_said.empty()) hint = share_said.c_str();   // (what the last save did)
     if (&selr == &rows[kBugReportRow]) hint = bug_report_hint();   // (the Bug report: where it was saved, or why not)
     const std::string pending_line = (cur_tab == TAB_GRAPHICS || cur_tab == TAB_DEBUG) && restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
@@ -3988,7 +4128,7 @@ void draw_options(ui::Ctx& c) {
         } else {
             prompt_list[prompts_n++] = {ui::kConfirm, confirms ? (pending == &selr ? "Confirm" : selr.name) : &selr == &rows[kBugReportRow] || is_share_row(selr) ? "Save" : "Open"};
         }
-        if (cur_tab == TAB_MOTION || cur_tab == TAB_FPS_DEV) prompt_list[prompts_n++] = {ui::kBack, "Back"};   // (Esc: to Controls, or Gameplay)
+        if (cur_tab == TAB_MOTION || cur_tab == TAB_DLSS5 || cur_tab == TAB_FPS_DEV) prompt_list[prompts_n++] = {ui::kBack, "Back"};   // (Esc: to Controls)
         else {
             prompt_list[prompts_n++] = {ui::kTabs, "Tabs"}, prompt_list[prompts_n++] = {ui::kBack, "Close"};
         }
@@ -4591,6 +4731,7 @@ float menu_ox = 0;   // (the menu's column's left edge in the window: more than 
 /// middle (a window of 16:9 or narrower: the whole of it). The pages draw from 0 as on 16:9; their vertices and clip
 /// rectangles are moved over after, and menu_tick moves the mouse back by menu_ox before it tests the hits
 void draw_menu(ui::Ctx& c) {
+    if (nr_comparison.active) { menu_ox = 0; hits.clear(0,0,c.w,c.h); draw_nr_compare(c); return; }
     if (!(tune_mode && page == 0)) c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::rgba(8, 5, 2, ui::kDimAlpha));   // (the game behind, dimmed)
     ui::Ctx k = c;
     k.w = std::min(c.w, std::floor(c.h * 16.0f / 9.0f + 0.5f));
@@ -4735,10 +4876,13 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     int corner = std::clamp(opts.fps_corner, 0, 3);
     if (under_banner && !tune_mode && !beside) corner = 0, level = std::min(level, (int)fs::kFrameTime);
     const bool left = corner & 1, bottom = corner >= 2;
+    const bool nr_dev = level >= fs::kDev && dlss_nr_metrics().active;
     // (the column's height, to anchor it at the bottom)
     const float row = 17 * s, gh = 50 * s, lh = 16 * s;
     float h = 32 * s + (fps_sub[0] ? row : 0);
     if (level >= fs::kFrameTime && fps_ms_text[0]) h += row;
+    if (nr_dev) h += lh; // NR time, directly beneath GPU time.
+    if (nr_dev && opts.fps_dev_show[fs::kVram]) h += lh;
     if (level >= fs::kGraph) h += 8 * s + gh + 4 * s;
     const bool rt_lane = fps_render_thread_on();   // (no render thread, threaded rendering off: no lane, no legend section)
     if (level >= fs::kBreakdown) h += (rt_lane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;   // (the render lane, the legend's rows)
@@ -5065,6 +5209,7 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         snprintf(busy, sizeof busy, "%s  %s", fps_gpu_text, fps_gpu_busy_text);
         cell(-1, 0, false, "GPU time", busy, ink);
         by += lh;
+        if (nr_dev) { cell(-1, 0, false, "NR time", fps_nr_time_text, ink); by += lh; }
     }
     c.d->AddLine(ImVec2(x0, std::floor(by + 3 * s) + 0.5f), ImVec2(x1, std::floor(by + 3 * s) + 0.5f), ui::rgba(255, 255, 255, 40), std::max(1.0f, s));
     by += 6 * s;
@@ -5085,6 +5230,10 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         dev_cell(d.b == -1 ? -1 : 0, d.a);
         if (d.b >= 0) dev_cell(1, d.b);
         by += lh;
+        if (nr_dev && d.a == fs::kVram) {
+            cell(-1, 0, false, "NR VRAM", fps_nr_vram_text, ink);
+            by += lh;
+        }
     }
 }
 
@@ -5188,6 +5337,18 @@ void startup_screen(const StartupView* view) {
 }
 
 static bool first_start = false;   // (menu_init: no options file yet. menu_first_start_for_gpu picks the preset for the card)
+void nr_environment() {
+    if (const char* e = getenv("RX_VK_DLSS_NR")) env_override(&opts.dlss5, !env_value_off(e));
+    if (const char* e = getenv("RX_VK_DLSS_NR_INTENSITY")) {
+        char* end = nullptr;
+        const float f = strtof(e, &end);
+        if (end != e && !*end && std::isfinite(f))
+            env_override(&opts.dlss5_intensity, (int)(std::clamp(f, 0.0f, 2.0f) * 100.0f + 0.5f));
+    }
+    if (const char* e = getenv("RX_VK_DLSS_NR_DEBUG")) opts.dlss5_debug = std::clamp(atoi(e),0,5);
+    nr_publish();
+}
+
 void menu_init() {
     static bool done;
     if (done) return;
@@ -5222,9 +5383,16 @@ void menu_init() {
             // folder before the game ever started: still a first start, so Auto (this PC) chooses as it would with no file)
             has_options |= strcmp(line, "compile_shaders") != 0;
             for (Row& r : rows) {
-                if (!r.value || r.value == &opts.game_lang || strcmp(line, ini_key(r))) continue;
-                const int v = atoi(eq + 1);
-                *r.value = r.value == &opts.output_res ? parse_output(eq + 1) : std::min(std::max(v, r.lo), r.hi);
+                if (!r.value || r.value == &opts.dlss5_debug || r.value == &opts.game_lang || strcmp(line, ini_key(r))) continue;
+                int v = atoi(eq + 1);
+                if (nr_ini_key(r.value)) {
+                    char* end = nullptr;
+                    const long long parsed = strtoll(eq + 1, &end, 10);
+                    if (end == eq + 1) continue;
+                    v = (int)std::clamp(parsed, (long long)INT_MIN, (long long)INT_MAX);
+                }
+                *r.value =
+                           r.value == &opts.output_res ? parse_output(eq + 1) : std::min(std::max(v, r.lo), r.hi);
             }
             if (!strncmp(line, "toggle_", 7))
                 for (int i = 0; i < HOS_SW_N; i++)
@@ -5314,6 +5482,7 @@ void menu_init() {
     if (opts.preset > 0 && !has_memory_budget) opts.budget = opts.preset;   // (a file from before memory_budget: its preset's)
     if (opts.preset == kAutoPreset && !has_memory_budget) opts.budget = 0;   // (Auto: its tier's, menu_auto_for_gpu)
     menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);   // (the Debug rows that apply in play: what was loaded)
+
     fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);
     output_field_show();   // (longshot: Custom output size, the size of the player's own, as the file has it)
     // (the environment over the saved rows, for this run only: env_override, save)
@@ -5333,6 +5502,7 @@ void menu_init() {
         player_custom_output = custom_output;   // (parse_output replaces the player's own size with the environment's)
         env_override(&opts.output_res, parse_output(e));
     }
+    nr_environment();
     outputs_sync();   // (the Aspect ratio follows the size read)
     restart_init();   // (what this run started with: the rows that take a restart differ from it once changed)
 }
@@ -5464,7 +5634,10 @@ void menu_set_gpu_count(int count) {
         if (rows[i].value == &opts.gpu_device) restart_state.restart_value(restart_slot[i], opts.gpu_device);
 }
 
-bool menu_is_open() { return open_now.load(std::memory_order_relaxed); }
+bool menu_is_open() { return open_now.load(std::memory_order_relaxed) || comparison_release.load(std::memory_order_relaxed); }
+bool menu_comparing() { return comparison_open.load(std::memory_order_relaxed); }
+std::atomic<bool> nr_dragging{false};
+bool menu_nr_editing() { return nr_dragging.load(std::memory_order_relaxed); }
 double menu_target_ms() { return fps_target_ms(); }   // (the performance summary's: perf_report.cpp)
 int menu_fps_cap() { return fps_cap_now(); }          // (likewise: its fps_cap label)
 bool scene_tonemap_on() { return dev.hdr && opts.hdr == 2 && opts.hdr_tonemap == 1; }
@@ -5535,6 +5708,18 @@ void fps_texts(int64_t now) {
     if (level < fs::kBreakdown) return;
     for (int p = 0; p < fs::kParts; p++) fs::frame_time_text(fps_part_text[p], sizeof fps_part_text[p], half.part[p]);
     fs::frame_time_text(fps_gpu_text, sizeof fps_gpu_text, half.gpu_ms);
+    {
+        static uint64_t last_ns = 0, last_samples = 0;
+        static bool was_active = false;
+        const auto nr = dlss_nr_metrics();
+        const bool measured = nr.timing_valid && nr.active && was_active && nr.samples > last_samples && nr.gpu_ns >= last_ns;
+        if (measured) fs::frame_time_text(fps_nr_time_text, sizeof fps_nr_time_text,
+            double(nr.gpu_ns-last_ns)/double(nr.samples-last_samples)/1e6);
+        else snprintf(fps_nr_time_text, sizeof fps_nr_time_text, "-");
+        snprintf(fps_nr_vram_text, sizeof fps_nr_vram_text, "%.2f GB", double(nr.owned_bytes)/(1024.0*1024.0*1024.0));
+        if (nr.timing_valid) last_ns = nr.gpu_ns, last_samples = nr.samples;
+        was_active = nr.active;
+    }
     for (int k = 0; k < fs::kRtParts; k++) fs::frame_time_text(fps_rt_text[k], sizeof fps_rt_text[k], half.rt[k]);
     fps_rt_on = half.rt[fs::kRtWork] + half.rt[fs::kRtWorkers] + half.rt[fs::kRtGpu] + half.rt[fs::kRtIdle] > 0;
     snprintf(fps_gpu_busy_text, sizeof fps_gpu_busy_text, "%.0f%%", half.avg_ms > 0 ? std::min(100.0, 100.0 * half.gpu_ms / half.avg_ms) : 0.0);
@@ -5629,7 +5814,7 @@ void menu_option_set(int id, int value) {
 // its own thread: menu_mu keeps them apart from menu_tick (the present's thread) and from menu_option_set (the game's)
 bool bridge_row(int i) { return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && row_shown(i); }
 void bridge_fill(int i, MkwVkSetting* out) {
-    static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "debug", "motion", "gameplay", "controls"};
+    static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "debug", "motion", "dlss5", "gameplay", "controls"};
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_PAGE + 1, "a name for each MenuTab");
     const Row& r = rows[i];
     *out = MkwVkSetting{};
@@ -5948,6 +6133,7 @@ void outputs_follow_screen() {
          dm::ratio_name({sw, sh}).c_str(), added);
 }
 
+
 /* Called at tick exit, after every navigation/close path. Only an explicit button enables capture. */
 void mic_test_tick(bool focused) {
     if (!focused || !open_now.load() || cur_tab != TAB_AUDIO || page != 0 || opts.mic == 0) mic_testing = false;
@@ -5960,6 +6146,13 @@ void menu_tick() {
     share_finish();   // (Save my pipeline list's worker, done)
     fullscreen_tick();
     game_lang_tick();
+    if (comparison_release.load()) {
+        bool down = false;
+        const int release_keys[] = {VK_RETURN,VK_ESCAPE,VK_INSERT,VK_F1,VK_LEFT,VK_RIGHT,VK_UP,VK_DOWN,VK_TAB,'Q','E'};
+        for (const int key : release_keys)
+            down |= (GetAsyncKeyState(key) & 0x8000) != 0;
+        if (!down) comparison_release = false;
+    }
     outputs_follow_screen();
     enum { K_N = 18 };
     static bool held[K_N];
@@ -6148,6 +6341,9 @@ void menu_tick() {
     if ((press[0] || press[6]) && debug_warning) {
         debug_warning = false;
         changed = true;
+    } else if ((press[0] || press[6]) && nr_comparison.active) {
+        nr_compare_leave(false);
+        changed = true;
     } else if ((press[0] || press[6]) && open_now.load() && page == 5) {
         later();
     } else if ((press[0] || press[6]) && open_now.load() && restart_ask()) {
@@ -6167,7 +6363,47 @@ void menu_tick() {
         if (open_now.load()) refresh_outputs();
         if (open_now.load()) refresh_monitors();
     }
-    if (open_now.load() && debug_warning) {
+    // Recoverable NR issues never open a menu, alter preferences, or create a modal.
+    static int64_t nr_next_check = 0;
+    static dlss_nr::Issue last_issue = dlss_nr::Issue::none;
+    if (prof_now() >= nr_next_check && (opts.dlss5 || (open_now.load() && cur_tab == TAB_DLSS5))) {
+        nr_next_check = prof_now() + 1000000000LL;
+        dlss_nr_check();
+    }
+    if (last_issue != dlss_nr_issue()) { last_issue = dlss_nr_issue(); changed = true; }
+    if (nr_comparison.active) {
+        int adjust = 0;
+        if (press[3] || tab_left) nr_compare_selected = (nr_compare_selected+3)%4, changed = true;
+        if (press[4] || tab_right) nr_compare_selected = (nr_compare_selected+1)%4, changed = true;
+        if (press[1]) adjust = 1;
+        if (press[2]) adjust = -1;
+        bool activate = press[7];
+        if (mouse) {
+            const auto hit = hits.at((float)mx,(float)my);
+            if (hit.part == menu_hit::kNrButton && hit.index >= 0 && hit.index < 4) {
+                if (moved || ptr.pressed || ptr.wheel) nr_compare_selected = hit.index, changed = true;
+                if (ptr.pressed & HOS_MOUSE_LEFT) activate = true;
+                if (ptr.wheel && hit.index == 1) adjust = ptr.wheel > 0 ? 1 : -1;
+                if (activate && hit.side && hit.index == 1) adjust = hit.side;
+            }
+            if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
+        }
+        if (activate || adjust) {
+            switch (nr_compare_selected) {
+            case 0: nr_comparison.toggle(); break;
+            case 1: opts.dlss5_intensity = std::clamp(opts.dlss5_intensity+(adjust ? adjust : 1)*5,0,200); break;
+            case 2: if (activate) nr_compare_leave(true); break;
+            case 3: if (activate) nr_compare_leave(false); break;
+            }
+            nr_publish();
+            changed = true;
+        }
+        if (press[5]) nr_compare_leave(false), changed = true;
+        if (nr_comparison.active) dlss_nr_compare(nr_comparison.override_for(false, false));
+        static int64_t repaint = 0;
+        if (prof_now() >= repaint) repaint = prof_now()+150000000LL, changed = true;
+
+    } else if (open_now.load() && debug_warning) {
         if (press[3] || press[4]) debug_warning_choice = 1 - debug_warning_choice, changed = true;
         if (mouse) {
             const auto hit = hits.at((float)mx, (float)my);
@@ -6414,6 +6650,7 @@ void menu_tick() {
                     if (!d.value && d.cheat >= 0 && (cheat_chooses(d.cheat) || age_shown(d.cheat) || d.cheat <= 1 || d.cheat == 7) &&
                         hit.side != 0)
                         press[hit.side < 0 ? 3 : 4] = true;   // (a tool's choice: its halves as Left and Right)
+                    else if (d.tab == TAB_DLSS5 && !strcmp(d.name, "Compare")) press[4] = true;
                     else if (!d.value) press[7] = true;   // (a page, a tool: as Enter)
                     else switch (menu_hit::row_click(true, d.hi - d.lo == d.step, hit.side, *d.value == d.hi)) {
                     case menu_hit::kClickConfirm: press[7] = true; break;
@@ -6432,14 +6669,14 @@ void menu_tick() {
             tune_cancelled = true;
         const bool tune_toggle = tune_release || pad(HOS_PAD_WEST);
         if (tune_toggle && listening == 0) tune_mode = !tune_mode, changed = true;
-        if (press[5] && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS, press[5] = false, changed = true;   // (back)
-        if (press[5] && cur_tab == TAB_FPS_DEV) cur_tab = TAB_GAMEPLAY, press[5] = false, changed = true;   // (back)
         if (press[5] && pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: cancelled)
+        else if (press[5] && cur_tab == TAB_DLSS5) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;
         else if (press[5] && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS, press[5] = false, changed = true;   // (back)
         else if (press[5] && cur_tab == TAB_FPS_DEV) cur_tab = TAB_GAMEPLAY, press[5] = false, changed = true;   // (back)
         else if (press[5] && restart_ask()) page = 5, ask_sel = 0, changed = true;   // (the restart question first)
         else if (press[5]) open_now = false, tune_mode = false, quick_debug = false;
         // (the tabs: LB and RB, Q and E, or Tab; from the Motion page, as from Controls)
+        if ((tab_left || tab_right) && cur_tab == TAB_DLSS5) cur_tab = TAB_GRAPHICS;
         if ((tab_left || tab_right) && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS;
         if ((tab_left || tab_right) && cur_tab == TAB_FPS_DEV) cur_tab = TAB_GAMEPLAY;
         if (tab_left) cur_tab = (cur_tab + TAB_COUNT - 1) % TAB_COUNT, changed = true;
@@ -6485,6 +6722,13 @@ void menu_tick() {
                 }
             }
         } else if (r.cheat >= 0) cheat_press(r.cheat, press, changed);   // (a debug tool: on the Debug tab itself)
+        else if (r.tab == TAB_DLSS5 && !strcmp(r.name, "Compare")) {
+            if (press[4] || press[7]) nr_compare_enter(), changed = true;
+        } else if ((press[4] || press[7]) && r.tab == TAB_DLSS5 && !r.value) {
+            if (!strcmp(r.name, "Retry detection")) dlss_nr_retry();
+            changed = true;
+        }
+        else if (press[7] && is_nr_row(r)) cur_tab = TAB_DLSS5, tab_selected[TAB_DLSS5] = 0, press[7] = false, changed = true;
         else if (press[7] && !strcmp(r.name, "Test microphone")) {
             if (opts.mic != 0 && host && host->mic_test) mic_testing = !mic_testing;
             press[7] = false, changed = true;
@@ -6526,6 +6770,7 @@ void menu_tick() {
             PostMessageA(app_window(), WM_APP + 8, (WPARAM)now_open, (LPARAM)(now_open && esc_opens));
         }
     }
+    nr_dragging.store(nr_compare_dragging || (open_now.load() && cur_tab == TAB_DLSS5 && drag_row >= 0), std::memory_order_relaxed);
     fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);   // (what vk_fps.cpp measures)
     if (opts.show_fps) {
         static int64_t next = 0, last_game = 0, last_shown = 0;
@@ -6575,7 +6820,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
     if (open) draw_menu(c);
-    if (fps) draw_fps(c, open);
+    if (fps) draw_fps(c, open && !nr_comparison.active);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record(cmd, index, w, h);
 }
@@ -6587,7 +6832,7 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     if (open) draw_menu(c);
-    if (fps) draw_fps(c, open);
+    if (fps) draw_fps(c, open && !nr_comparison.active);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record_to(cmd, image, view, w, h);
 }

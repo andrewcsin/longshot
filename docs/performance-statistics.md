@@ -61,7 +61,10 @@ summary carries no ID, so two summaries can't be tied to one player.
 - **The launcher** (LongshotLauncher, with `nx2/perf_report.py`): it shows the tick, and at its start runs
   `nx2/perf_report.py <folder> --send` in a process of its own, so Play, which closes the launcher at once, doesn't cut a
   send short. It sends what is waiting to `perf_reports` in `nx2/addresses.ini`, oldest first, over one kept
-  connection (one TLS handshake for them all; through a system proxy, one request each), at most 12 a start. A summary
+  connection (one TLS handshake for them all; through a system proxy, one request each), at most 5 a start (the ingest
+  route takes 6 a minute with a burst of 6 per address — the two numbers live together, if you raise one, raise the
+  other). One sender runs at a time: it holds `perf_pending/.sending`, a lease it renews while it sends, so a slow
+  send keeps its turn and a sender killed mid-send is taken over. A summary
   the relay took or refused is deleted (one it took is kept as sent in `perf_sent/`, unless the copies are off); one it
   couldn't reach, or one it answered busy (429 or 5xx), stays for next time. A busy relay isn't asked again before its
   `Retry-After` (at most a day), or else an hour, doubled each time it is busy again, up to a day: the time is kept in
@@ -82,7 +85,7 @@ default; either is said on the sender's stderr. The game reads its own from the 
 | Switch | Default | Range | What it does |
 |---|---|---|---|
 | `RX_VK_PERF_INTERVAL` (the game) | `300` s | 60 to 840 | Seconds of play between two summaries. A summary ends on the frame past it, and the relay takes a map's seconds up to 900: 840 leaves a minute for that frame |
-| `LONGSHOT_PERF_MAX_SENDS` | `12` | 1 to 48 | Summaries sent at one start (an hour of play); the rest wait for the next start |
+| `LONGSHOT_PERF_MAX_SENDS` | `5` | 1 to 48 | Summaries sent at one start; the rest wait for the next start (5 sits under the ingest route's 6 a minute, burst 6 — the numbers live together) |
 | `LONGSHOT_PERF_TIMEOUT` | `10` s | 2 to 60 | A request's time limit |
 | `LONGSHOT_PERF_BACKOFF` | on | on, off | Leaves a busy relay alone as above; off asks it at every start |
 | `LONGSHOT_PERF_KEEP_SENT` | the launcher's choice (on) | on, off | Keeps the copies in `perf_sent/`, over `keep_sent` in `longshot_perf.ini`; off keeps none and deletes those kept |

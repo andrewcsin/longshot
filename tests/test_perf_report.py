@@ -117,6 +117,56 @@ def launcher_side(tmp):
     pr.set_sending(str(f), True)
     check(pr.sending(str(f)) and (f / pr.CHOICE).read_text() == "send=1\n", "on: send=1 in longshot_perf.ini")
 
+    # (the heartbeat: a sender whose send outlives one LEASE — a relay that trickles — keeps its lock: the holder's
+    #  lease is renewed while it sends, so a second sender is refused mid-send with the lease still in force)
+    beat = Relay()   # (one held-open request; the reply only goes when we say)
+    try:
+        import socket, time
+        hb = game_folder(tmp, "a send longer than one lease", summaries=1)
+        srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
+        port = srv.getsockname()[1]
+        def serve():
+            conn, _ = srv.accept()
+            conn.recv(65536)
+            # (held ~2 s: six beats at the 0.3 s patched below — more than a whole wall second apart, so at least
+            #  one beat renews the lease end across a second boundary, whatever its phase; the heartbeat must beat
+            #  while we hold the reply)
+            time.sleep(2.0)
+            conn.sendall(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n"); conn.close()
+        t = threading.Thread(target=serve, daemon=True); t.start()
+        lk = hb / pr.PENDING / pr.LOCK
+        real_beat, pr.BEAT = pr.BEAT, 0.3
+        try:
+            send_thread = threading.Thread(target=lambda: pr.send_waiting(str(hb), url="http://127.0.0.1:%d/perf" % port, timeout=8))
+            send_thread.start()
+            for _ in range(200):   # (wait for the sender to take its lock)
+                if lk.exists():
+                    break
+                time.sleep(0.02)
+            beaten = [lk.stat().st_mtime] if lk.exists() else []
+            for _ in range(160):
+                try:
+                    m = lk.stat().st_mtime   # (each beat rewrites the body: the lock's mtime walks with the beats;
+                except OSError:              #  watching it is phase-free — a lease end second can straddle a tick)
+                    break
+                if m > beaten[-1]:
+                    beaten.append(m)
+                    if len(beaten) >= 3:
+                        break   # (three beats at 0.3 s apart: the heartbeat beats while the send is in flight)
+                time.sleep(0.05)
+            refused = pr.take_send_lock(str(hb)) if send_thread.is_alive() else True
+            if refused:
+                pr.release_send_lock(str(hb))
+            send_thread.join(15)
+        finally:
+            pr.BEAT = real_beat
+            srv.close()
+        check(len(beaten) >= 3 and not refused and send_thread.is_alive() is False,
+              "a send outliving one lease: the heartbeat beats while it runs (lock mtime moved %d times) and a "
+              "second sender is refused mid-send" % (len(beaten) - 1))
+    finally:
+        beat.close()
+
     relay = Relay()
     try:
         got = pr.send_waiting(str(f), url=relay.url)
@@ -262,10 +312,17 @@ def sender_switches(tmp):
         f = game_folder(tmp, "a start's share", summaries=20)
         relay.bodies.clear()
         got = pr.send_waiting(str(f), url=relay.url)
-        check(got == {"sent": pr.MAX_SENDS, "refused": 0, "left": 20 - pr.MAX_SENDS} and
-              [b["n"] for b in relay.bodies] == list(range(pr.MAX_SENDS)),
-              "at most MAX_SENDS (%d, under the ingress's 6 a minute burst of 6) a start by default, oldest first; the "
-              "rest wait (%s)" % (pr.MAX_SENDS, got))
+        check(pr.MAX_SENDS == 5 and got == {"sent": 5, "refused": 0, "left": 15} and
+              [b["n"] for b in relay.bodies] == list(range(5)),
+              "at most 5 a start by default (pinned as a literal: the ingress route takes 6 a minute with a burst of "
+              "6 per address — raise one number, raise the other; docs/performance-statistics.md says the same), "
+              "oldest first; the rest wait (%s)" % got)
+        doc = (ROOT / "docs" / "performance-statistics.md").read_text(encoding="utf-8")
+        check("at most 5" in doc and "6 a minute" in doc and "burst of 6" in doc,
+              "the docs name the same two numbers (5 a start, 6 a minute burst 6): they live together")
+        src_line = next(l for l in (ROOT / "nx2" / "perf_report.py").read_text(encoding="utf-8").splitlines() if l.startswith("MAX_SENDS ="))
+        check("6 a minute" in src_line and "burst of 6" in src_line,
+              "the constant's own comment names the ingress pairing (%s)" % src_line.strip())
         with Env(LONGSHOT_PERF_MAX_SENDS="3"):
             got = pr.send_waiting(str(f), url=relay.url)
         check(got == {"sent": 3, "refused": 0, "left": 20 - pr.MAX_SENDS - 3}, "LONGSHOT_PERF_MAX_SENDS=3 (%s)" % got)
@@ -343,18 +400,150 @@ def sender_switches(tmp):
     lock = Relay()
     try:
         f = game_folder(tmp, "another sender holds it", summaries=3)
-        (f / pr.PENDING / pr.LOCK).write_text("999999999\n")   # (the sender that made it: still running)
+        (f / pr.PENDING / pr.LOCK).write_text("%d %d\n" % (os.getppid(), int(pr.time.time() + pr.LEASE)))   # (a
+        #  sender that IS running (this suite's parent): its lease runs, its pid checks alive)
         got = pr.send_waiting(str(f), url=lock.url)
         check(got == {"sent": 0, "refused": 0, "left": 3} and not lock.bodies and
               len(list((f / pr.PENDING).glob("*.json"))) == 3 and (f / pr.PENDING / pr.LOCK).exists(),
               "another sender holds .sending: nothing sent, nothing posted, its lock stays its own (%s)" % got)
-        dead = pr.time.time() - pr.LOCK_STALE - 10
-        os.utime(f / pr.PENDING / pr.LOCK, (dead, dead))
+        (f / pr.PENDING / pr.LOCK).write_text("999999999 %d\n" % int(pr.time.time() - 10))   # (its lease ran out: dead)
         got = pr.send_waiting(str(f), url=lock.url)
         check(got == {"sent": 3, "refused": 0, "left": 0} and not (f / pr.PENDING / pr.LOCK).exists(),
-              "a sender dead longer than LOCK_STALE: the lock is taken, the send runs, the lock is gone after (%s)" % got)
+              "a sender whose lease ran out un-renewed: the lock is taken over, the send runs, the lock is gone after (%s)" % got)
+        # (release is by OWNER, not by pathname: a holder that finished after someone else took its expired lock over
+        #  must not delete the new lock — the review's repro had a third sender then post the same summaries twice)
+        f = game_folder(tmp, "release by owner", summaries=1)
+        lk = f / pr.PENDING / pr.LOCK
+        lk.write_text("999999999 %d\n" % int(pr.time.time() - 1))   # (expired: this process takes it over)
+        check(pr.take_send_lock(str(f)), "an expired lock from a sender that is gone: taken over")
+        lk.write_text("%d %d\n" % (os.getppid(), int(pr.time.time()) + pr.LEASE))   # (a takeover happened meanwhile:
+        pr.release_send_lock(str(f))                                                #  the lock is another's now)
+        check(lk.exists() and lk.read_text().split()[0] == str(os.getppid()),
+              "release only removes the lock whose body names the releaser: another holder's lock stays")
+        lk.write_text("%d %d\n" % (os.getpid(), int(pr.time.time()) + pr.LEASE))    # (ours again by the body)
+        pr.release_send_lock(str(f))
+        check(not lk.exists(), "the holder's own release clears it")
+        # (a live holder is refused even when its lease expired, unless its pid is certainly gone; a dead pid is
+        #  taken over even when its lease still runs — the wall a backwards clock jump cannot move (issue #1265 review))
+        # (the install of a taken-over lock must be atomic: four senders racing over one folder post every summary
+        #  exactly once between them — a remove-then-create takeover lets two claim one expired lock and both send)
+        import multiprocessing as _mp
+        ctx = _mp.get_context("fork") if hasattr(_mp, "get_context") else None
+        if ctx is not None:   # (posix only: fork is what makes four senders real here)
+            f = game_folder(tmp, "four senders at once", summaries=4)
+            lock.bodies.clear()   # (the shared relay: only this race's POSTs count)
+            q = ctx.Queue()
+            def _send(folder, url):
+                q.put(pr.send_waiting(str(folder), url=url, timeout=2))
+            kids = [ctx.Process(target=_send, args=(str(f), lock.url)) for _ in range(4)]
+            [k.start() for k in kids]
+            [k.join(20) for k in kids]
+            results = [q.get(timeout=2) for _ in kids]
+            posted = sorted(b["n"] for b in lock.bodies)
+            check(posted == [0, 1, 2, 3] and not pr.waiting(str(f)) and not (f / pr.PENDING / pr.LOCK).exists(),
+                  "four senders race one folder: every summary posted exactly once, no lock left (%s, POSTs=%s)" % (results, posted))
+        # (the takeover install is atomic by construction — link, not remove-then-rename — pinned with a rendezvous
+        #  inside the claim: taker A moves the expired lock aside and pauses exactly where a remove-then-rename
+        #  takeover would still delete a fresh lock made meanwhile; B (this process) makes its lock; A's install must
+        #  then FAIL against B's, not overwrite it (issue #1265, review))
+        if ctx is not None:
+            f = game_folder(tmp, "the claim rendezvous", summaries=1)
+            lk = f / pr.PENDING / pr.LOCK
+            lk.write_text("999999999 %d\n" % (int(pr.time.time()) - 1))   # (expired: both takers eye it)
+            ev_claimed, ev_b_done = ctx.Event(), ctx.Event()
+            def taker_a(qq):
+                real_rename = pr.os.rename
+                def slow_rename(a, b, *rest):
+                    r = real_rename(a, b, *rest)
+                    if str(a).endswith(pr.LOCK):   # (the claim rename: hold A between claim and install)
+                        ev_claimed.set()
+                        ev_b_done.wait(10)
+                    return r
+                pr.os.rename = slow_rename
+                qq.put(pr.take_send_lock(str(f)))
+            qq = ctx.Queue()
+            kid = ctx.Process(target=taker_a, args=(qq,))
+            kid.start()
+            assert ev_claimed.wait(10), "taker A never claimed"
+            b_ok = pr.take_send_lock(str(f))   # (B: the expired lock is aside; a fresh lock is made here)
+            ev_b_done.set()
+            a_ok = qq.get(timeout=10)
+            kid.join(10)
+            body_pid = int(lk.read_text().split()[0]) if lk.exists() else None
+            check(b_ok and not a_ok and body_pid == os.getpid(),
+                  "taker A's install fails against B's fresh lock (link, not overwrite): A=%s B=%s lock owner=%s" % (a_ok, b_ok, body_pid))
+            pr.release_send_lock(str(f))
+        f = game_folder(tmp, "pid is the wall", summaries=1)
+        lk = f / pr.PENDING / pr.LOCK
+        lk.write_text("%d %d\n" % (os.getppid(), int(pr.time.time()) - 1))   # (lease expired, holder ALIVE (parent))
+        check(not pr.take_send_lock(str(f)), "a holder whose pid is running: its lock holds past its lease (a slow "
+                                             "sender mid-heartbeat is not taken over) (%s)")
+        lk.write_text("999999999 %d\n" % int(pr.time.time() + 10 * pr.LEASE))   # (dead pid, lease still running)
+        check(pr.take_send_lock(str(f)), "a holder whose pid is certainly gone: taken over mid-lease — no waiting "
+                                         "for the wall clock to catch up after a clock jump backwards")
+        pr.release_send_lock(str(f))
+        # (a .sending left as a DIRECTORY — an older or broken form — must not wedge sending forever)
+        f = game_folder(tmp, "lock as a directory", summaries=1)
+        (f / pr.PENDING / pr.LOCK).mkdir()
+        got = pr.send_waiting(str(f), url=lock.url)
+        check(got["sent"] == 1, "a .sending left as a directory: cleared, the send runs (%s)" % got)
+        # (a lock whose body couldn't be written (a full disk) must be removed, not handed out unreadable and not
+        #  left to block the retry: the sender itself goes ahead, and the next start finds no lock at all)
+        import errno as _e
+        from unittest import mock
+        f = game_folder(tmp, "a full disk at the lock", summaries=1)
+        with mock.patch.object(pr.os, "write", side_effect=OSError(_e.ENOSPC, "disk full")):
+            got = pr.send_waiting(str(f), url=lock.url)
+        check(not str(got).startswith("EXC") and not (f / pr.PENDING / pr.LOCK).exists(),
+              "ENOSPC writing the lock body: no crash, no unreadable lock left behind (%s)" % got)
+        f = game_folder(tmp, "the retry after a full disk", summaries=1)
+        (f / pr.PENDING / pr.LOCK).write_text("999999999 %d\n" % (int(pr.time.time()) - 1))   # (a half-made lock its
+        got = pr.send_waiting(str(f), url=lock.url)                                           #  dead sender left)
+        check(got["sent"] == 1 and not (f / pr.PENDING / pr.LOCK).exists(),
+              "the send right after: no wedged lock, the dead sender's half-lock is taken and gone (%s)" % got)
     finally:
         lock.close()
+
+    # (a redirect is the relay pointing elsewhere, not taking the summary: urllib must NOT follow it into a GET whose
+    #  200 would read as accepted (issue #1265, review). The proxied path is what a player's system proxy hits.)
+    import http.server as _hs
+    seen = []
+    class Redirector(_hs.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append("POST"); self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(302); self.send_header("Location", "/elsewhere"); self.send_header("Content-Length", "0")
+            self.end_headers()
+        def do_GET(self):
+            seen.append("GET"); self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+        def log_message(self, *a):
+            pass
+    srv = _hs.ThreadingHTTPServer(("127.0.0.1", 0), Redirector)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = "http://127.0.0.1:%d/perf" % srv.server_address[1]
+        f = game_folder(tmp, "a proxy that redirects", summaries=1)
+        with Env(http_proxy=url, HTTP_PROXY=url, no_proxy="", NO_PROXY=""):
+            got = pr.send_waiting(str(f), url=url)
+        check(got["left"] == 1 and got["sent"] == 0 and seen == ["POST"],
+              "a 302 (through the system's proxy) is the answer: the summary is kept, nothing follows to a GET (%s %s)" % (got, seen))
+    finally:
+        srv.shutdown(); srv.server_close()
+
+    # (source pins for the review round-two shape: the loop notices an untick mid-send, the takeover installs by
+    #  link (atomic), the release checks the body's owner, and the proxy answer never follows a redirect)
+    import inspect as _inspect
+    _send_these = _inspect.getsource(pr.send_these)
+    assert "if not sending(folder):" in _send_these, \
+        "send_these notices set_sending(False) mid-loop and re-sweeps (issue #1265, review)"
+    _take = _inspect.getsource(pr.take_send_lock)
+    assert "os.link(" in _take and "os.rename(mine, path)" not in _take, \
+        "a takeover installs its lock by link (atomic), never remove-then-rename (issue #1265, review)"
+    _rel = _inspect.getsource(pr.release_send_lock)
+    assert "_lock_read(path)[0] != os.getpid()" in _rel, \
+        "release removes only the lock whose body names the releaser (issue #1265, review)"
+    _post = _inspect.getsource(pr.post)
+    assert "build_opener(_NoRedirect)" in _post and "urllib.request.urlopen" not in _post, \
+        "post() judges the 3xx itself; urllib never follows it into a GET that reads as accepted (issue #1265, review)"
 
     relay = Relay()
     try:

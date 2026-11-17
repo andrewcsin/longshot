@@ -39,6 +39,7 @@
 #include "vk_paths.h"
 #include "pipeline_cache_file.h"
 #include "vk_draw.h"
+#include "draw_key.h"     // (the draw path's questions answered from their arguments alone: pipe_same, dyn_same, ...)
 #include "flat_map.h"
 #include "vk_menu.h"          // (opts.anisotropy: the Anisotropic filtering row; resolution_scale)
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
@@ -522,12 +523,6 @@ VkBuffer zero_buffer = VK_NULL_HANDLE;   // (attributes the program reads that n
 VmaAllocation zero_alloc = nullptr;
 
 // ---- NVN state to Vulkan ----
-VkCompareOp compare_op(uint32_t f) {
-    return f >= 1 && f <= 8 ? (VkCompareOp)(f - 1) : VK_COMPARE_OP_ALWAYS;   // (NEVER = 1 .. ALWAYS = 8)
-}
-VkStencilOp stencil_op(uint32_t o) {
-    return o >= 1 && o <= 8 ? (VkStencilOp)(o - 1) : VK_STENCIL_OP_KEEP;   // (KEEP = 1 .. DECR_WRAP = 8)
-}
 VkBlendFactor blend_factor(uint32_t f) {
     switch (f) {
     case NVN_BLEND_FUNC_ZERO: return VK_BLEND_FACTOR_ZERO;
@@ -583,15 +578,6 @@ bool topology(int prim, VkPrimitiveTopology& t) {
     }
     case NVN_DRAW_PRIMITIVE_QUADS: t = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; return true;   // (indices made: draw())
     default: return false;
-    }
-}
-int topology_class(VkPrimitiveTopology t) {
-    switch (t) {
-    case VK_PRIMITIVE_TOPOLOGY_POINT_LIST: return 0;
-    case VK_PRIMITIVE_TOPOLOGY_LINE_LIST: case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP:
-    case VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY: case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY: return 1;
-    case VK_PRIMITIVE_TOPOLOGY_PATCH_LIST: return 3;
-    default: return 2;
     }
 }
 /// NVN vertex attribute format -> Vulkan (gpu/render/rx_draw.cpp nvn_attribute's table)
@@ -2311,21 +2297,6 @@ VkPipeline gpl_link(const Program& p, const NvnState& s, const Targets& at, VkPr
 
 /// The pipeline entry of a draw (a new one is queued for a worker; RX_VK_SYNC_PIPELINES=1 builds it here)
 /// What a graphics pipeline was built from, so the next draw of the same material does not hash it again
-bool pipe_same(uint64_t prog, uint64_t variant, int topo, uint32_t samples, int n, uint32_t depth, const uint32_t* formats,
-               int nvattr, const uint32_t* vattr, const uint32_t* div, uint32_t blend_en, const uint64_t* blend,
-               uint32_t chmask, uint32_t poly, uint32_t clamp, uint32_t a2c, uint64_t cprog, uint64_t cvariant, int ctopo,
-               uint32_t csamples, int cn, uint32_t cdepth, const uint32_t* cformats, int cnvattr, const uint32_t* cvattr,
-               const uint32_t* cdiv, uint32_t cblend_en, const uint64_t* cblend, uint32_t cchmask, uint32_t cpoly,
-               uint32_t cclamp, uint32_t ca2c) {
-    if (prog != cprog || variant != cvariant || topo != ctopo || samples != csamples || n != cn || depth != cdepth ||
-        nvattr != cnvattr || blend_en != cblend_en || chmask != cchmask || poly != cpoly || clamp != cclamp || a2c != ca2c)
-        return false;
-    for (int i = 0; i < 8; i++)
-        if (formats[i] != cformats[i] || blend[i] != cblend[i]) return false;
-    for (int i = 0; i < 16; i++)
-        if (vattr[i] != cvattr[i] || div[i] != cdiv[i]) return false;
-    return true;
-}
 struct PipeFast {
     bool on = false;
     PipeEntry* pe = nullptr;
@@ -3911,26 +3882,6 @@ void dump_ssbos(VkCommandBuffer cmd, const Program& p, const char* when) {
     }
 }
 
-// The table-entry flip log is diagnostic. It stops after 60 lines, and after this many looks: a game that
-// never flips was taking a mutex and updating a map for every storage-buffer table entry of every draw.
-// unlimited (RX_VK_LOG_TABLE=1) keeps looking until the 60 lines.
-bool table_track_open(int logged, int seen, int unlimited) {
-    constexpr int kTableTrackLooks = 65536;
-    return logged < 60 && (unlimited || seen < kTableTrackLooks);
-}
-
-/// A program's descriptor counts in one word (Program::desc_counts): buffers, images, texel views, 21 bits each.
-/// ~0: not counted, or a count that does not fit (then they are counted at every build, as before)
-uint64_t desc_counts_pack(size_t nbuf, size_t nimg, size_t nview) {
-    constexpr size_t kMost = (1u << 21) - 1;
-    if (nbuf > kMost || nimg > kMost || nview > kMost) return ~0ull;
-    return (uint64_t)nbuf | (uint64_t)nimg << 21 | (uint64_t)nview << 42;
-}
-void desc_counts_unpack(uint64_t packed, size_t* nbuf, size_t* nimg, size_t* nview) {
-    constexpr uint64_t kMask = (1u << 21) - 1;
-    *nbuf = (size_t)(packed & kMask), *nimg = (size_t)(packed >> 21 & kMask), *nview = (size_t)(packed >> 42 & kMask);
-}
-
 void build_descriptors(const NvnState& s, const Program& p) {
     // (longshot) the thread's writer asked for once: each dw() is a thread-local lookup, a call in a shared library, and a
     // build made dozens of them
@@ -4445,46 +4396,6 @@ bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n) {
 bool mesh_args_ready();             // (below: the task programs' firsts)
 extern uint64_t mesh_args_address;
 namespace {
-
-/// A write's words appended to out (the words of the pushed state, a write after another): its type and binding, then its descriptors
-void words_append(const VkWriteDescriptorSet& w, std::vector<uint64_t>& out) {
-    out.push_back((uint64_t)w.descriptorType << 32 | w.dstBinding);
-    for (uint32_t k = 0; k < w.descriptorCount; k++) {
-        if (w.pBufferInfo) {
-            const VkDescriptorBufferInfo& b = w.pBufferInfo[k];
-            out.push_back((uint64_t)b.buffer), out.push_back(b.offset), out.push_back(b.range);
-        } else if (w.pImageInfo) {
-            const VkDescriptorImageInfo& i = w.pImageInfo[k];
-            out.push_back((uint64_t)i.sampler), out.push_back((uint64_t)i.imageView);
-        } else if (w.pTexelBufferView) {
-            out.push_back((uint64_t)w.pTexelBufferView[k]);
-        }
-    }
-}
-/// Whether the words in [o, end) are words_append's of w (1), or not (0: they are after the call). -1: w is not the write they were made for
-/// (its words do not fill them exactly), and nothing was touched
-int words_same_store(const VkWriteDescriptorSet& w, uint64_t* o, const uint64_t* end) {
-    const size_t per = w.pBufferInfo ? 3 : w.pImageInfo ? 2 : w.pTexelBufferView ? 1 : 0;
-    if ((size_t)(end - o) != 1 + (size_t)w.descriptorCount * per) return -1;
-    bool same = true;
-    auto put = [&](uint64_t v) {
-        same &= *o == v;
-        *o++ = v;
-    };
-    put((uint64_t)w.descriptorType << 32 | w.dstBinding);
-    for (uint32_t k = 0; k < w.descriptorCount; k++) {
-        if (w.pBufferInfo) {
-            const VkDescriptorBufferInfo& b = w.pBufferInfo[k];
-            put((uint64_t)b.buffer), put(b.offset), put(b.range);
-        } else if (w.pImageInfo) {
-            const VkDescriptorImageInfo& i = w.pImageInfo[k];
-            put((uint64_t)i.sampler), put((uint64_t)i.imageView);
-        } else if (w.pTexelBufferView) {
-            put((uint64_t)w.pTexelBufferView[k]);
-        }
-    }
-    return same ? 1 : 0;
-}
 
 bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p) {
     DescWriter& wr = dw();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: build_descriptors resets it in place)
@@ -5059,18 +4970,6 @@ thread_local DynState last_dyn;
 thread_local bool last_dyn_valid = false;
 #define DYN_CHANGED(f) ((!last_dyn_valid || std::memcmp(&d.f, &last_dyn.f, sizeof d.f)) && (FINE_X(FC_DYN_CALLS, 1), true))
 
-/// The inputs a draw's dynamic state is built from. Most draws repeat the draw before them.
-bool dyn_same(const float* fp, int nf, const uint32_t* up, int nu, const uint8_t* raw, int nb, const float* cfp,
-              const uint32_t* cup, const uint8_t* craw) {
-    if (nf <= 0 || nu <= 0 || nb <= 0) return false;
-    for (int i = 0; i < nf; i++)
-        if (fp[i] != cfp[i]) return false;
-    for (int i = 0; i < nu; i++)
-        if (up[i] != cup[i]) return false;
-    for (int i = 0; i < nb; i++)
-        if (raw[i] != craw[i]) return false;
-    return true;
-}
 constexpr int kDynF = 13, kDynU = 35;
 struct DynFast {
     bool on = false;
@@ -5564,9 +5463,6 @@ void reactive_scene_draw(VkCommandBuffer cmd, const Program& p, const NvnState& 
     }
     end_pass(cmd);   // (a copy cannot be made in a pass)
     reactive::copy_scene(cmd, at.color[0], at.color_level[0], at.color_layer[0], at.width, at.height);
-}
-bool writes_sampled_target(uint16_t writes, uint16_t sampled_targets) {
-    return (writes & sampled_targets) != 0;
 }
 // doc: docs/design.md#4-the-lessons-from-mkw-as-rules-here (rule 5: a draw that samples what its pass wrote gets a pass of its own)
 /// A draw that samples a target this pass already wrote, or writes a target an earlier draw of this pass sampled: in
@@ -6944,11 +6840,6 @@ uint32_t mesh_args_take(uint32_t n) {   // (n entries of the ring, never entry 0
     return at + 1;
 }
 
-/// A vertex stream bound earlier this submission, still the same buffer (a mirror made since, or a new submission, is not)
-bool vertex_bind_reuse(uint64_t addr, uint64_t size, uint64_t stamp, uint64_t cached_addr, uint64_t cached_size,
-                       uint64_t cached_stamp, int cached) {
-    return cached && addr && size && addr == cached_addr && size == cached_size && stamp == cached_stamp;
-}
 struct KeptVertex {
     uint64_t addr = 0, size = 0, stamp = 0;
     BufferRef ref{};
@@ -7248,46 +7139,6 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
 }
 } // namespace
 
-/// The vertex streams already bound on this command buffer (a new recording, or a mirror made since, is not)
-bool vertex_set_same(uint64_t stamp, const uint64_t* addr, const uint64_t* size, const uint32_t* stride,
-                     uint64_t cached_stamp, const uint64_t* cached_addr, const uint64_t* cached_size,
-                     const uint32_t* cached_stride, int on) {
-    if (!on || stamp != cached_stamp) return false;
-    for (int i = 0; i < 16; i++) {
-        const bool used = i != 15 && addr[i];
-        if (!used) {
-            if (cached_addr[i] || cached_stride[i]) return false;
-            continue;
-        }
-        const uint64_t sz = size[i] ? size[i] : 1;
-        if (cached_addr[i] != addr[i] || cached_size[i] != sz || cached_stride[i] != stride[i]) return false;
-    }
-    return true;
-}
-/// (longshot) The vertex bindings that differ from the ones last bound on this command buffer: first..first+count, count 0
-/// when none does. Only those are bound again: the driver takes every binding it is handed, and all 16 were handed to it
-/// whenever one stream changed, the unused ones with the zero buffer again (1.1 % of the replay thread on a Steam Deck,
-/// in the driver). Nothing bound on this command buffer yet (valid false): all 16
-void vertex_bind_range(const VkBuffer* b, const VkDeviceSize* o, const VkDeviceSize* z, const VkDeviceSize* s, const VkBuffer* lb,
-                       const VkDeviceSize* lo, const VkDeviceSize* lz, const VkDeviceSize* ls, bool valid, uint32_t* first,
-                       uint32_t* count) {
-    if (!valid) {
-        *first = 0, *count = 16;
-        return;
-    }
-    uint32_t a = 16, e = 0;
-    for (uint32_t i = 0; i < 16; i++)
-        if (b[i] != lb[i] || o[i] != lo[i] || z[i] != lz[i] || s[i] != ls[i]) {
-            if (a == 16) a = i;
-            e = i + 1;
-        }
-    *first = a == 16 ? 0 : a, *count = a == 16 ? 0 : e - a;
-}
-/// The index buffer already bound on this command buffer (a new recording is not)
-bool index_bind_same(uint64_t buffer, uint64_t offset, uint32_t type, uint64_t cached_buffer, uint64_t cached_offset,
-                     uint32_t cached_type, int on) {
-    return on && buffer && buffer == cached_buffer && offset == cached_offset && type == cached_type;
-}
 void bind_index(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkIndexType type) {
     const uint64_t b = (uint64_t)(uintptr_t)buffer;
     if (index_bind_same(b, (uint64_t)offset, (uint32_t)type, last_ib.buffer, last_ib.offset, last_ib.type, last_ib.on))

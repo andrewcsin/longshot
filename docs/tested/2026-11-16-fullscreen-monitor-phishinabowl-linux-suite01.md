@@ -1,3 +1,0 @@
-| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
-|---|---|---|---|---|---|---|---|
-| 2026-11-16 | ac778751 plus uncommitted fullscreen-monitor snapshot; comparison main 623a0ca3 | Ubuntu 26.04.1 LTS, game-free | RTX 5090 Laptop GPU / not exercised by fixtures | Core Ultra 9 275HX / about 61 GB | LLVM 23.1.6; default platform skips; three concurrent checks | phishinabowl linux-suite01: tests/run_all.py, isolated topic/main controls | Initial 695 checks: 646 pass, 32 fail, 17 skip, 366 s. Every failure compared with main; selector-related corrections pass all 23 selected reruns. Remaining 21 failures reproduce on pinned main. Not a new full run after fixes or validation against latest main. |

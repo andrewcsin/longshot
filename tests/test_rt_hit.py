@@ -82,7 +82,7 @@ def main():
     need('env_int("RX_VK_RT_ALPHA_SKINNED", 1) != 0;\n    return on && scene_alpha();' in scene, "skinned_bits is not behind RX_VK_RT_ALPHA_SKINNED and scene_alpha()")
     need("if (cutout && (!n.skinned || skinned_bits())) cut_note(s, p, n.c);" in scene, "a skinned cut-out is not noted for its bits")
     need("n.c.format && n.c.format != kHoles && !n.skinned ? n.c.m : nullptr" in scene, "the hit record's matrix of a skinned draw changed")
-    need(scene.count("cut_bits(") == 5, "cut_bits is called at its definition and four places (static, remembered, skinned, a skinned object kept)")
+    need(scene.count("cut_bits(") == 8, "cut_bits is called at its declaration and definition, four places (static, remembered, skinned, a skinned object kept) and the swaying cloth's two (xfb_cloth_note, the captured bottom level's placing)")
     need("hit::tally(in.mask, alpha, why);" in scene and scene.count("hit::tally(in.mask, e.alpha, e.alpha_why);") == 2, "the census's tallies")
     need("e.alpha_why = hit::Why::kPooled;" in scene, "the static shadow map's mesh draws are not named in the census")
     need("mb.level = hit::mesh_level()" in scene and "mb.level = mesh_omm_level()" not in scene, "the mesh cards' bits are not baked at their own level")

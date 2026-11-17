@@ -50,7 +50,7 @@ inline float glow_strength(int step) {
     static const float v[8] = {0.5f, 1.0f, 2.0f, 4.0f, 6.0f, 8.0f, 12.0f, 16.0f};
     return v[step < 0 ? 0 : step > 7 ? 7 : step];
 }
-inline constexpr int kHistLayers = 6;   // (the sun's history image: layers by the run's parity; the emitters' direct light's histories will take the rest)
+inline constexpr int kHistLayers = 8;   // (the sun's history image: layers by the run's parity; the emitters' direct light's histories will take the rest)
 inline constexpr int kPlaneColour = 0, kPlaneSurface = 1, kPlaneFlags = 2, kPlaneDiffuse = 3, kPlaneSpecular = 4, kPlaneStampB = 5, kPlanes = 6;   // (the surface stamps, kPlaneSurface and kPlaneStampB, alternate with the frame: this frame's in one, the frame before's in the other)
 inline constexpr float kNoHit = 1000.0f;
 
@@ -117,6 +117,7 @@ struct Live {
     bool spec = true;          // (one ray for the highlight's sky and surfaces on the smooth surfaces)
     float spec_rough = 0.4f;   // (the roughness below which a surface gets that ray)
     bool late_copy = true;     // (latecopy=0|1: the late draws' change of a covered pixel's colour (a decal, a glow, a shadow, a particle) is taken over into the mode's colour: the scene's colour before the first late draw is kept and compared)
+    bool late_guide = true;    // (lateguide=0|1: a guided draw after the late copy no longer turns the frame's rule off: the copy is taken again at the next late draw (up to six times a frame) and a pixel whose albedo guide differs from the copy's was painted by a guided draw after it and is left to the mode; 0: the old rule, the frame is left as it is)
     bool late_surface = true;  // (latesurface=0|1: a pixel a surface layer painted (a blended lit draw that paints over the depth: a decal, a terrain blend) takes the late layers' change as a ratio, M x final / before, not as the difference added: the layer's game lighting is not carried over; 0: the old rule for every late draw)
     bool late_keep = false;    // (latekeep=1: a pixel a blended draw of a lit program touched after the face keeps the game's colour: its guide is taken out)
     float probe_x = -1.0f, probe_y = -1.0f;   // (probepixel=x,y, fractions of the picture's width and height (0 to 1): the status line says what the guides hold at that pixel, and the game's own colour there; -1 off)
@@ -132,6 +133,8 @@ struct Live {
     float emit_gain = 0.0f;    // (emitgain=<x>: the glow strength, the light the emitters cast (the sampled light and the emission met at hits), not what their own pixel shows; 0: the Path tracing: glow strength row's value, which this word wins over when written)
     bool emit_full = true;     // (emitfull=0|1: the emitters' direct light at the pixel is a full-size term of the full-size pass, kept per pixel across frames outside the denoiser; 0: the half-size pass's primary vertex samples it, as before)
     int emit_acc = 32;         // (emitacc=<frames>: the full-size term's diffuse history)
+    int emit_reuse = 20;       // (emitreuse=<frames>: the light a pixel kept in the frame before, when it was lit, weighs 1 + this many frames (at most) of its target in this frame's choice among the cell's lights; 0: no reuse)
+    bool hist_bilinear = true; // (histfetch=bilinear|nearest: the per-pixel histories are fetched bilinearly at the exact place of the frame before, each tap weighed by its validity; nearest: the texel the place falls in, which jumped to a neighbour by turns under the game's jitter)
     int emit_hl = 6;           // (emithl=<frames>: the full-size term's highlight history, standing: none where the pixel moved a third of a texel, the highlight moves with the eye)
     float emit_cut = 0.0f;     // (emitcut=<x>: a light whose target (luminance x area x cosines over distance squared plus area) is under this is not a candidate)
     bool emis_measure = true;  // (emismeasure=0|1: the game's own colour at the pixels of a glowing slot is measured into a running mean per slot: what a path that lands on a slot of alpha 3 (a glowing class with no mean of its own) takes)
@@ -143,7 +146,7 @@ struct Live {
     // the indirect light at a lower resolution (denoise=2 only): a scale of 1, 2 or 4 a side
     int ptscale = 0;           // (ptscale=1|2|4; 0: the row's value, opts.rt_pt_scale)
     bool ptjitter = false;     // (ptjitter=1: the sample pixel of a block moves through it by frame, and the plug-in is told)
-    int sunacc = 12;           // (sunacc=<frames>: the sun's direct light, at full size, is kept per pixel across frames, through the motion vectors, a running mean of at most this many frames (6 where the pixel moved a texel; none under a skinned caster's shadow, nor right after one); 0 or 1: this frame's alone)
+    int sunacc = 0;            // (sunacc=<frames>, 0 by default: this frame's sample alone, which the game's own upscaler (FSR 4, DLSS) averages itself; with a number the sun's direct light, at full size, is kept per pixel across frames, through the motion vectors, a running mean of at most this many frames (6 where the pixel moved a texel; none under a skinned caster's shadow, nor right after one); 0 or 1: this frame's alone)
     // the cost levers: the cut-outs' test of the bounce's rays, the specular ray's, and the depth from which a hit is flat
     int sun_cards = 0;                            // (suncards=both|cascade|visible|offscreen: which instances the mode's rays meet: 0 both (the mask 0x9f: the camera's cards, kFoliage 0x10, and the cascades', kCascade 0x08 with kCaster), 1 cascade (kFoliage out: the game's shadow map holds only the cascades'), 3 offscreen (the mask of visible, and a second ray of the shadow-only classes 0x88 for a ray that reached the sky, counted only where its hit lies outside what the camera shows), 2 visible (neither the cascades' cards, 0x08, nor the remembered casters, 0x80: the mask without 0x88; what the camera draws stays). camera (the camera's cards only) cannot be a mask: the cascades' cards carry 0x88, which a 0x97 ray still meets by its 0x80)
     int sun_alpha = 0;                            // (sunalpha=exact|bits: the sun's ray, the lights' primary shadow ray and a pane's: the game's texture for a cut-out's candidate where the exact rows are (0), or the baked bits alone (1))
@@ -192,6 +195,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("hitsteps"))) l.hit_steps = std::min(std::max(std::atoi(v), 0), 128);
     else if ((v = value("hitlod"))) l.hit_lod = num(v, -4.0f, 8.0f, l.hit_lod);
     else if ((v = value("latecopy"))) l.late_copy = std::atoi(v) != 0;
+    else if ((v = value("lateguide"))) l.late_guide = std::atoi(v) != 0;
     else if ((v = value("latesurface"))) l.late_surface = std::atoi(v) != 0;
     else if ((v = value("latekeep"))) l.late_keep = std::atoi(v) != 0;
     else if ((v = value("probepixel"))) {
@@ -207,6 +211,8 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("emitcands"))) l.emit_cands = std::min(std::max(std::atoi(v), 1), 16);
     else if ((v = value("emitgain"))) l.emit_gain = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 1000.0f);
     else if ((v = value("emitfull"))) l.emit_full = std::atoi(v) != 0;
+    else if ((v = value("emitreuse"))) l.emit_reuse = std::min(std::max(std::atoi(v), 0), 255);
+    else if ((v = value("histfetch"))) l.hist_bilinear = std::strcmp(v, "nearest") != 0;
     else if ((v = value("emitacc"))) l.emit_acc = std::min(std::max(std::atoi(v), 1), 256);
     else if ((v = value("emithl"))) l.emit_hl = std::min(std::max(std::atoi(v), 1), 64);
     else if ((v = value("emitcut"))) l.emit_cut = std::max(static_cast<float>(std::atof(v)), 0.0f);
@@ -248,7 +254,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_SUNCARDS", "suncards"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATESURFACE", "latesurface"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMITSAMPLE", "emitsample"}, {"RX_VK_RT_PT_EMISTINT", "emistint"}, {"RX_VK_RT_PT_BRIGHTLOG", "brightlog"}, {"RX_VK_RT_PT_EMITCANDS", "emitcands"}, {"RX_VK_RT_PT_EMITCUT", "emitcut"}, {"RX_VK_RT_PT_EMITGAIN", "emitgain"}, {"RX_VK_RT_PT_EMITFULL", "emitfull"}, {"RX_VK_RT_PT_EMITACC", "emitacc"}, {"RX_VK_RT_PT_EMITHL", "emithl"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_SUNCARDS", "suncards"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATESURFACE", "latesurface"}, {"RX_VK_RT_PT_LATEGUIDE", "lateguide"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMITSAMPLE", "emitsample"}, {"RX_VK_RT_PT_EMISTINT", "emistint"}, {"RX_VK_RT_PT_BRIGHTLOG", "brightlog"}, {"RX_VK_RT_PT_EMITCANDS", "emitcands"}, {"RX_VK_RT_PT_EMITCUT", "emitcut"}, {"RX_VK_RT_PT_EMITGAIN", "emitgain"}, {"RX_VK_RT_PT_EMITFULL", "emitfull"}, {"RX_VK_RT_PT_EMITACC", "emitacc"}, {"RX_VK_RT_PT_EMITREUSE", "emitreuse"}, {"RX_VK_RT_PT_HISTFETCH", "histfetch"}, {"RX_VK_RT_PT_EMITHL", "emithl"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -500,9 +506,12 @@ enum : uint32_t {
     kCntLateSurface = 743,                     // (the late layers: covered pixels a surface layer painted, taken by the ratio rule)
     kCntEmitSrc = 744,                         // (8 words: the sampler's light by what the kept light radiates by x 1024: a texture's mean, an estimate, a bulb, a flame; then kept points on an emitter's back face refused before the ray, on the receiver's far side)
     kCntEmitSrcEnd = kCntEmitSrc + 7,
-    kCntWords = kCntEmitSrcEnd + 1,
+    kCntEmitHist = 752,                        // (8 words: the full-size emitter term's histories: pixels, the diffuse history's lengths summed, those at the cap, the highlight's lengths summed, at its cap, pixels whose kept light of the frame before was a candidate, that chose it again, that boosted it as lit)
+    kCntEmitHistEnd = kCntEmitHist + 7,
+    kCntLateReguided = 760,                    // (the late layers: covered pixels a guided draw painted after the copy (their albedo guide differs): left to the mode)
+    kCntWords = kCntLateReguided + 1,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntWords == 752 && kCntWords <= 768, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntEmitHist == 752 && kCntLateReguided == 760 && kCntWords == 761 && kCntWords <= 768, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -570,7 +579,8 @@ struct Snapshot {
     bool emit_sample = false;                       // (emitsample on and emission on: the emissive triangles are sampled)
     bool emis_tint = false;
     bool emit_full = false;                         // (emitfull on)
-    int emit_acc = 0, emit_hl = 0;
+    int emit_acc = 0, emit_hl = 0, emit_reuse = 0;
+    bool hist_bilinear = true;
     float glow_strength = 1.0f;                     // (the glow strength in use: emitgain, or the menu row's)
     std::string bright_top;
     std::string slot_report;                        // (the slots on the screen: the stored record beside what the game shows there, host-made)                         // (the programs of the bright covered pixels with no record, host-made)
@@ -588,6 +598,8 @@ struct Snapshot {
     uint32_t late_copies = 0, late_dirty = 0;   // (frames a copy was taken, frames that had a guided draw after it)
     bool late_keep = false;                   // (latekeep: the pixels blended lit draws touched keep the game's colour)
     bool late_surface = false;                // (latesurface on)
+    bool late_guide = false;                  // (lateguide on)
+    uint32_t late_recopies = 0;               // (copies taken again after a guided draw, since the start)
     uint32_t late_surface_pixels = 0;         // (covered pixels a surface layer painted this frame: the ratio rule took them)
     float probe_x = -1.0f, probe_y = -1.0f;   // (the pixel probe's place, fractions; -1 off)
     bool eye_hit = false, eye_known = false;   // (the probe's eye ray met an instance; the scene knows what it was made from)
@@ -755,6 +767,15 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       px > 0.0 ? c.w[kCntEmitFull + 4] / 1024.0 / px : 0.0, px > 0.0 ? c.w[kCntEmitFull + 5] / 1024.0 / px : 0.0, c.w[kCntEmitFull + 6], c.w[kCntEmitFull + 7], c.w[kCntEmitSamplePrimary], c.w[kCntEmitSampleBounce]);
         at = static_cast<int>(std::strlen(buf));
     }
+    if (s.emission && s.emit_full && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        const double hp = c.w[kCntEmitHist];
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "\nvk: rt path: the emitters' full-size histories (camera %s, histfetch %s, diffuse cap %d, highlight cap %d, reuse cap %d): %u pixels, the diffuse history %.1f frames long on average with %.1f %% of the pixels at the cap, the highlight's %.1f with %.1f %% at its cap; "
+                      "the kept light of the frame before was among the candidates of %u pixels (%.1f %%), chosen again by %u, boosted as lit for %u",
+                      s.camera_moved ? "moving" : "standing", s.hist_bilinear ? "bilinear" : "nearest", s.emit_acc, s.emit_hl, s.emit_reuse, c.w[kCntEmitHist], hp > 0.0 ? c.w[kCntEmitHist + 1] / hp : 0.0, hp > 0.0 ? 100.0 * c.w[kCntEmitHist + 2] / hp : 0.0,
+                      hp > 0.0 ? c.w[kCntEmitHist + 3] / hp : 0.0, hp > 0.0 ? 100.0 * c.w[kCntEmitHist + 4] / hp : 0.0, c.w[kCntEmitHist + 5], hp > 0.0 ? 100.0 * c.w[kCntEmitHist + 5] / hp : 0.0, c.w[kCntEmitHist + 6], c.w[kCntEmitHist + 7]);
+        at = static_cast<int>(std::strlen(buf));
+    }
     if (s.emission && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         const double asked = c.w[kCntEmitSampleReceivers];
         const double sum = static_cast<double>(c.w[kCntEmitSampleSum]);
@@ -789,8 +810,8 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
     if (s.late_copy && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
                       "\nvk: rt path: late layers (latecopy): the scene's colour was copied before the first late draw in %u frames, %u frames had a guided draw after it and are left as they are; of %u covered pixels looked at, %u changed (%u scaled by final over before, "
-                      "%u with the difference added); surface layers (latesurface %s): %u pixels painted by a blended lit draw that paints over the depth were taken by the ratio rule in both directions, their game lighting not carried over",
-                      s.late_copies, s.late_dirty, c.w[kCntLateSeen], c.w[kCntLateChanged], c.w[kCntLateRatio], c.w[kCntLateAdd], s.late_surface ? "on" : "off", c.w[kCntLateSurface]);
+                      "%u with the difference added); surface layers (latesurface %s): %u pixels painted by a blended lit draw that paints over the depth were taken by the ratio rule in both directions, their game lighting not carried over; lateguide %s: %u copies taken again after a guided draw (since the start), %u pixels painted by a guided draw after the last copy left to the mode",
+                      s.late_copies, s.late_dirty, c.w[kCntLateSeen], c.w[kCntLateChanged], c.w[kCntLateRatio], c.w[kCntLateAdd], s.late_surface ? "on" : "off", c.w[kCntLateSurface], s.late_guide ? "on" : "off", s.late_recopies, c.w[kCntLateReguided]);
         at = static_cast<int>(std::strlen(buf));
     }
     if (s.lights && at > 0 && static_cast<size_t>(at) < sizeof buf)

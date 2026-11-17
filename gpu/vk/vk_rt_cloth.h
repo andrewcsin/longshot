@@ -34,6 +34,8 @@ int flagged(uint64_t key, uint64_t variant);
 int admit(uint64_t frame, float distance, uint32_t triangles);
 /// What happened to a draw the capture wanted: not ready (its capturing vertex stage is not made yet), or taken
 void fix_not_ready();
+/// A cut-out the capture did not take: its cut does not go with it (bits not made yet, a micromap device, the game draws none of it): the rest shape's note stands
+void fix_cut_refused();
 void fix_taken(uint32_t triangles, bool cascade);
 /// The line every 600 presents
 void fix_report(uint64_t presents);

@@ -107,10 +107,14 @@ void hos_oot_coop_clock_update(Ctx *c, uint64_t actor);
 /* The shared world, the game side (host/oot_coop_world.c; docs/coop.md "The shared world"). _start: once, from co-op's start, whether co-op is on or not:
    registers the world writer (durable) and the message kinds on the supported build. _update: each update of Link, on the guest thread; until co-op is on,
    the room's coop_world rule says breakables are shared, this game has not opted out and a save is played it reads two values and returns. _tick: each
-   present, on the presenting thread: when the game is not being played the layer stops and forgets what it kept. */
+   present that read the game's flags, on the presenting thread, with the gate's answer (open: the game is being played): a closed gate (a menu, a pause, a
+   cutscene, a loading screen, an area change) only makes the world wait and keep what it knew, until the gate has been closed for a minute at a stretch, and
+   then it stops and forgets; an open tick cancels that count. _end: a hard stop, each present with no save loaded or on a temporary copy: the world stops and
+   forgets at once. */
 void hos_oot_coop_world_start(void);
 void hos_oot_coop_world_update(Ctx *c, uint64_t actor);
 void hos_oot_coop_world_tick(int open);
+void hos_oot_coop_world_end(void);
 
 /* host/nn_fs.c: the save folder copied, under the lock the save mount's writes take, to <user>/<folder>/<prefix><UTC
    time>/ (the newest keep copies without a prefix are kept; prefixed ones stay until the player deletes them). 1 and

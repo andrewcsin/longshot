@@ -156,7 +156,7 @@ static const char *test_getenv(const char *name) {
 #define getenv test_getenv
 static int ini_coop;
 static int hos_ini_option(const char *key, int otherwise) { return !strcmp(key, "coop") ? ini_coop : otherwise; }
-static struct { int msg, view, tick, remove, players, players_ticks, tick_loaded, tick_open, clock, world, world_ticks, world_open; CoopViewFn view_fn; } hooks;
+static struct { int msg, view, tick, remove, players, players_ticks, tick_loaded, tick_open, clock, world, world_ticks, world_open, world_ends; CoopViewFn view_fn; } hooks;
 int coop_on_message(uint8_t kind, CoopMsgFn fn, void *user) { (void)kind, (void)user; hooks.msg += fn != NULL; return 1; }
 int coop_on_view(CoopViewFn fn, void *user) { (void)user; hooks.view++, hooks.view_fn = fn; return 1; }
 int coop_on_tick(CoopTickFn fn, void *user) { (void)user; hooks.tick += fn != NULL; return 1; }
@@ -199,7 +199,8 @@ void hos_oot_coop_clock_start(void) { hooks.clock++; }   /* (host/oot_coop_clock
 void hos_oot_coop_players_tick(int loaded, int open) { hooks.players_ticks++, hooks.tick_loaded = loaded, hooks.tick_open = open; }
 void hos_oot_coop_warp_present(Ctx *c) { (void)c; }
 void hos_oot_coop_world_start(void) { hooks.world++; }   /* (host/oot_coop_world.c: the shared world's breakables: started once, ticked at each present) */
-void hos_oot_coop_world_tick(int open) { hooks.world_ticks++, hooks.world_open = open; }
+void hos_oot_coop_world_tick(int open) { hooks.world_ticks++, hooks.world_open = open; }   /* (each present that read the flags: the gate's answer; a closed gate only makes the world wait) */
+void hos_oot_coop_world_end(void) { hooks.world_ends++; }   /* (a hard stop: no save is loaded, or a temporary copy: the world forgets at once) */
 static int rules_said, views, scans, applies, probes;
 static void read_rules(CoopRules *r, int say) { coop_rules_default(r); rules_said += say; }
 static void read_test_aid(void) {}
@@ -2782,12 +2783,12 @@ int main(int argc, char **argv) {
         TICK(), hos_oot_coop_present(&c);                        /* the first look: the save's clock appears */
         CHECK(!G.bound && G.loaded);
         CHECK(hooks.players_ticks == 1 && hooks.tick_loaded == 1 && !hooks.tick_open);   /* the layer hears the gate: loaded, not in play */
-        CHECK(hooks.world_ticks == 1 && !hooks.world_open);                              /* the shared world too: not played, so it stops and forgets */
+        CHECK(hooks.world_ticks == 1 && !hooks.world_open && !hooks.world_ends);        /* the shared world too: the gate is closed (not played yet), so it waits; nothing forgets */
         TICK(), hos_oot_coop_present(&c);
         CHECK(G.bound && scans == 1 && applies == 0);            /* the save in play is read; nothing is set while the event manager does not read (the chat's feed, the kit's give and the meter's give treat that as unsafe too) */
         CHECK(hooks.view == 1);
         CHECK(hooks.players_ticks == 2 && hooks.tick_loaded == 1 && hooks.tick_open == 1);
-        CHECK(hooks.world_ticks == 2 && hooks.world_open == 1);
+        CHECK(hooks.world_ticks == 2 && hooks.world_open == 1 && !hooks.world_ends);   /* ... and the open gate is told to it too */
         CHECK(!chat_safe); /* unknown event manager hides the feed */
         const uint64_t chat_holder = galloc(8), chat_events = galloc(112);
         st(0x84c9e090ULL, chat_holder, 8), st(chat_holder, chat_events, 8);
@@ -2850,6 +2851,7 @@ int main(int argc, char **argv) {
         TICK(), hos_oot_coop_present(&c);
         TICK(), hos_oot_coop_present(&c);
         CHECK(!G.bound && !scans && !applies);
+        CHECK(hooks.world_ends == 2 && !hooks.world_ticks);        /* a temporary copy never shares the world: each present is a hard stop, never the closed gate's tick */
         temporary_profile = 0;
 
         /* an event plays in this game (a cutscene, a conversation: the event manager's current event, the one convention of the chat's feed,
@@ -2980,9 +2982,11 @@ int main(int argc, char **argv) {
         G.state = ST_ON, G.on = G.bound = G.playing = 1;
         G.presence_play = COOP_PRESENCE_HELD;
         st(GAMEDATA_SLOT, 0, 8);
+        const int world_ticks = hooks.world_ticks, world_ends = hooks.world_ends;
         hos_oot_coop_present(&c);
         CHECK(!G.playing && !G.bound && G.presence_play == COOP_PRESENCE_CLOSED);
         CHECK(!hooks.tick_loaded && !hooks.tick_open);
+        CHECK(hooks.world_ends == world_ends + 1 && hooks.world_ticks == world_ticks);   /* no save is loaded: the shared world forgets at once (a hard stop, not the closed gate's wait) */
         st(GAMEDATA_SLOT, holder, 8);
     }
 #endif

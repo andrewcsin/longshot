@@ -267,8 +267,9 @@ int coop_member_accepted(int member) { return member == 2 && member2_accepted; }
 /* what the adapter sends: kept for the second game */
 typedef struct { int event; size_t n; uint8_t bytes[COOP_LEDGER_SET_BYTES]; } Out;
 static Out outbox[256];
-static unsigned outn, sent_to_others;
+static unsigned outn, sent_to_others, sent_total;   /* sent_total: everything sent to the second game */
 static int send_to_peer(int event, const void *bytes, size_t n) {
+    sent_total++;
     CHECK(outn < 256 && n <= COOP_LEDGER_SET_BYTES);
     outbox[outn].event = event, outbox[outn].n = n, memcpy(outbox[outn].bytes, bytes, n), outn++;
     return 1;
@@ -278,7 +279,9 @@ int coop_send_to(int member, uint8_t kind, const void *bytes, size_t n) {
     if (member != 2) { sent_to_others++; return 0; }
     return send_to_peer(0, bytes, n);
 }
+static int event_full;   /* the reliable queue to the second game is full: nothing goes out */
 int coop_send_event(int member, uint8_t kind, const void *bytes, size_t n) {
+    if (event_full) return COOP_EVENT_FULL;
     CHECK(kind == COOP_K_WORLD_EVENT);
     if (member != 2) { sent_to_others++; return COOP_EVENT_UNAVAILABLE; }
     return send_to_peer(1, bytes, n) ? COOP_EVENT_QUEUED : COOP_EVENT_FULL;
@@ -330,8 +333,9 @@ static void fresh(void) {
     coop_world_init(&W.world, &(CoopWorldSink){sink_datagram, sink_event, NULL, NULL});
     playing = 1, temporary = 0, offer_accepted = 1, member2_accepted = 1, rule_bits = 1;
     snprintf(map_name, sizeof map_name, "TestField");
-    outn = to_adapter_n = 0, deletes = 0, sent_to_others = 0, dispatch_refused = 0, dispatch_busy = 0;
+    outn = to_adapter_n = 0, deletes = 0, sent_to_others = 0, sent_total = 0, dispatch_refused = 0, dispatch_busy = 0, event_full = 0;
     W.share = 1;
+    hos_oot_coop_world_tick(1);   /* (an open tick: no closed gate is being timed from an earlier case) */
     peer_start("TestField");
     log_clear();
 }
@@ -689,13 +693,21 @@ static void stops_when_not_played(void) {
     log_clear();
     hos_oot_coop_world_tick(1);                                                  /* playing: nothing */
     CHECK(W.world.running);
-    hos_oot_coop_world_tick(0);                                                  /* the title screen, a load, a temporary copy */
-    CHECK(!W.world.running && !item_of(0x3A01) && !W.ticketed);
+    hos_oot_coop_world_tick(0);                                                  /* the gate closes (a menu, a pause, a load): the layer waits, the items are dropped */
+    CHECK(!W.world.running && W.world.kept && !item_of(0x3A01) && !W.ticketed);
+    hos_oot_coop_world_end();                                                    /* no save is loaded, a temporary copy: forgotten at once, also what was waiting */
+    CHECK(!W.world.running && !W.world.kept && !item_of(0x3A01) && !W.ticketed);
+    fresh();
+    pot_at(0x3A02, 1);
+    join_settle();
+    CHECK(W.world.running && item_of(0x3A02));
+    hos_oot_coop_world_end();                                                    /* from a world that runs: at once */
+    CHECK(!W.world.running && !W.world.kept && !item_of(0x3A02) && !W.ticketed);
     playing = 0;
     reads = 0;
     step(200, &ctx);
     CHECK(reads == 0);                                                           /* and Link's update reads nothing */
-    puts("PASS world game side: when the game is not played the layer stops and forgets, and Link's update reads nothing");
+    puts("PASS world game side: when the game is not played a closed gate makes the layer wait, a hard stop makes it forget at once, and Link's update reads nothing");
 }
 
 static void flood_of_breaks(void) {
@@ -766,9 +778,11 @@ static void waiting_forgets_when_it_should(void) {
     peer_start("TestField");
     step(5000, &ctx);
     CHECK(W.world.running && !coop_world_room_broke(&peer, idof(0x7B01)));
-    /* a temporary copy, a game that is not played, an opt-out, or a game that left the room: nothing is kept either */
-    struct { const char *what; int *flag; int off; } cases[] = {{"a temporary copy", &temporary, 1}, {"not playing", &playing, 0}};
-    for (unsigned i = 0; i < 2; i++) {
+    /* a temporary copy, a game with no save loaded, an opt-out, or a game that left the room: nothing is kept either (the present's two hard stops call
+       hos_oot_coop_world_end: forgotten at once, without waiting for Link's update, which is not called then) */
+    struct { const char *what; int *flag; int off; int via_end; } cases[] = {
+        {"a temporary copy", &temporary, 1, 0}, {"no save is loaded", &playing, 0, 1}, {"a temporary copy at the present", &temporary, 1, 1}};
+    for (unsigned i = 0; i < 3; i++) {
         fresh();
         member2_accepted = 0;
         const uint64_t p = pot_at(0x7B10 + i, 1);
@@ -779,8 +793,8 @@ static void waiting_forgets_when_it_should(void) {
         step(500, &ctx);
         CHECK(W.world.kept);
         *cases[i].flag = cases[i].off;
-        step(300, &ctx);
-        if (!playing) hos_oot_coop_world_tick(0);                                /* (Link's update is not called when the game is not played: the present's tick forgets) */
+        if (cases[i].via_end) hos_oot_coop_world_end();
+        else step(300, &ctx);
         CHECK(!W.world.kept && !W.world.running);
         if (W.world.kept) fprintf(stderr, "   (%s)\n", cases[i].what);
         *cases[i].flag = !cases[i].off;
@@ -805,7 +819,7 @@ static void waiting_forgets_when_it_should(void) {
     W.share = 0, offer_accepted = 0;
     step(500, &ctx);
     CHECK(!W.world.kept && !W.world.running && W.n.walks == 0);
-    puts("PASS world game side: while the room waits what the layer kept is forgotten when the rule goes off, on a temporary copy, when the game is not played or the room is left; an opt-out keeps nothing");
+    puts("PASS world game side: while the room waits what the layer kept is forgotten when the rule goes off, on a temporary copy, when no save is loaded or the room is left; an opt-out keeps nothing");
 }
 
 /* ---- the registry census */
@@ -1118,6 +1132,231 @@ static void summary_carries_the_census(void) {
     puts("PASS world game side: the periodic summary line carries the last census's counters (entries, state 4, family-named, shaped, Link) or says there is none");
 }
 
+/* ---- a closed gate (a menu, a pause, a cutscene, a loading screen, an area change) makes the world wait; it does not make it forget
+   (the second hold, h4: the player opened the Insert menu to press Accept, the gate closed, and the world forgot the two pots this game had broken) */
+
+static unsigned breaks_held(void) { return coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK); }
+
+/* The gate is closed for `ms`: Link's update is not called (the game is not being played) and the present ticks it closed at every frame. */
+static void closed_for(unsigned ms) {
+    playing = 0;
+    for (unsigned t = 0; t < ms; t += 8) {
+        step(8, &ctx);
+        hos_oot_coop_world_tick(0);
+    }
+}
+/* The gate opens again: the present says so, and Link's next update brings the room back. */
+static void reopened(void) {
+    playing = 1;
+    hos_oot_coop_world_tick(1);
+}
+/* A member arrives: every game accepts the room again (this one waits meanwhile), and the newcomer is a game of its own that asks. */
+static void newcomer_arrives(void) {
+    offer_accepted = 0;
+    step(300, &ctx);
+    offer_accepted = 1, member2_accepted = 1;
+    peer_start("TestField");
+    step(5000, &ctx);
+}
+/* This game plays alone, with two pots, and breaks the first (its life runs out: the walk sees it and tells a room of one). */
+static void alone_breaks_one(uint64_t first, uint64_t second) {
+    fresh();
+    W.trace = 1;
+    member2_accepted = 0;
+    link_actor = galloc(0x400);
+    const uint64_t a = pot_at(first, 1);
+    pot_at(second, 3);
+    join_settle();
+    set_life(a, 0);
+    step(400, &ctx);
+    CHECK(W.world.running && W.n.breaks == 1 && breaks_held() == 1);
+}
+
+static void a_closed_gate_keeps_what_the_game_knew(void) {
+    alone_breaks_one(0x7C01, 0x7C02);
+    const unsigned walks = W.n.walks, sent = sent_total, gone = deletes;
+    stores = 0;
+    log_clear();
+    closed_for(20000);                                                           /* the player has the menu open: 2,500 closed ticks */
+    CHECK(!W.world.running && W.world.kept && breaks_held() == 1);               /* the layer waits and holds the break (its own state: nothing is copied here) */
+    CHECK(W.n.walks == walks && sent_total == sent && sent_to_others == 0 && stores == 0 && deletes == gone);   /* nothing ran, was sent or was written */
+    CHECK(!W.ticketed && !item_of(0x7C02));
+    CHECK(logged_count("the game is not being played: the shared world waits") == 1 && line_has("the shared world waits", "breaks held 1") && !logged("shared world stops"));
+    reopened();
+    step(300, &ctx);
+    CHECK(W.world.running && !W.world.kept && breaks_held() == 1 && W.n.walks > walks && item_of(0x7C02));   /* the next refresh brings the room back */
+    CHECK(!logged("this game is in"));                                           /* in the same area: nothing new to say */
+    newcomer_arrives();                                                          /* then a game joins, and is given the break */
+    CHECK(W.world.running && coop_world_room_broke(&peer, idof(0x7C01)) && !coop_world_room_broke(&peer, idof(0x7C02)));
+    CHECK(line_has("member 2 is given the area's set: 1 breaks, 0 kills", "breaks held 1"));
+    CHECK(W.n.breaks == 1 && deletes == gone && !coop_world_room_broke(&W.world, idof(0x7C01)));   /* and what this game broke is not applied back to it */
+    W.trace = 0;
+    puts("PASS world game side: a gate closed for 20 s keeps the breaks the layer knew, runs, sends and writes nothing meanwhile, and a game that joins afterwards is given them");
+}
+
+static void a_closed_gate_while_the_room_waits(void) {
+    alone_breaks_one(0x7C11, 0x7C12);
+    offer_accepted = 0;                                                          /* a member arrives: this game waits for the room to be accepted again ... */
+    step(300, &ctx);
+    CHECK(W.world.kept && !W.world.running && breaks_held() == 1);
+    log_clear();
+    closed_for(20000);                                                           /* ... and the player opens the Insert menu to press Accept */
+    CHECK(W.world.kept && !W.world.running && breaks_held() == 1 && !logged("shared world stops"));
+    reopened();
+    offer_accepted = 1, member2_accepted = 1;
+    peer_start("TestField");
+    step(5000, &ctx);
+    CHECK(W.world.running && coop_world_room_broke(&peer, idof(0x7C11)) && !coop_world_room_broke(&peer, idof(0x7C12)) && W.n.breaks == 1);
+    W.trace = 0;
+    puts("PASS world game side: a gate that closes while the room waits for its acceptance keeps the breaks too (the h4 case)");
+}
+
+static void a_gate_closed_for_a_minute_forgets(void) {
+    alone_breaks_one(0x7C21, 0x7C22);
+    playing = 0;
+    hos_oot_coop_world_tick(0);                                                  /* the first closed tick starts the timer */
+    const uint64_t since = now_ms;
+    CHECK(W.world.kept && breaks_held() == 1);
+    now_ms = since + 59999;
+    hos_oot_coop_world_tick(0);
+    CHECK(W.world.kept && !W.world.running && breaks_held() == 1 && !logged("shared world stops"));   /* a millisecond short of a minute: still waiting */
+    now_ms = since + 60000;
+    hos_oot_coop_world_tick(0);
+    CHECK(!W.world.kept && !W.world.running && breaks_held() == 0);              /* a minute: stopped and forgotten, as it was before */
+    CHECK(line_has("the game was not played for 60 s: the shared world stops and forgets", "breaks held 1"));
+    hos_oot_coop_world_tick(0);
+    CHECK(logged_count("shared world stops") == 1);                              /* said once */
+    log_clear();
+    reopened();
+    newcomer_arrives();
+    CHECK(W.world.running && !coop_world_room_broke(&peer, idof(0x7C21)) && breaks_held() == 0);   /* nothing is given: the world was forgotten */
+    CHECK(logged("coop: world: this game is in TestField") && logged("coop: world: census in TestField:"));   /* and it starts as a new one: the area and the census are said again */
+    W.trace = 0;
+    puts("PASS world game side: a gate closed for a whole minute (59,999 ms is not) stops the world and forgets what it kept, once, and a game that joins is given nothing");
+}
+
+static void an_open_tick_cancels_the_timer(void) {
+    alone_breaks_one(0x7C31, 0x7C32);
+    closed_for(40000);
+    CHECK(W.world.kept && breaks_held() == 1);
+    reopened();
+    step(300, &ctx);
+    CHECK(W.world.running && breaks_held() == 1);                                /* played again for a moment: the world is back */
+    closed_for(40000);                                                           /* 80 s after the first closed tick, but never a minute closed at once */
+    CHECK(W.world.kept && !W.world.running && breaks_held() == 1);
+    reopened();
+    newcomer_arrives();
+    CHECK(W.world.running && coop_world_room_broke(&peer, idof(0x7C31)));
+    W.trace = 0;
+    puts("PASS world game side: an open tick cancels the closed-gate timer: two stretches of 40 s with a moment of play between them forget nothing");
+}
+
+static void a_flicker_costs_one_refresh(void) {
+    alone_breaks_one(0x7C41, 0x7C42);
+    step(1000, &ctx);                                                            /* (the walks are at their ordinary 100 ms again) */
+    while (now_ms - W.refresh_ms > 8) step(8, &ctx);                             /* just after a refresh and a walk */
+    const unsigned walks = W.n.walks;
+    closed_for(8);                                                               /* one closed tick: the play flag was off for a frame */
+    CHECK(W.world.kept && !W.world.running);
+    reopened();
+    step(8, &ctx);
+    CHECK(W.world.running && breaks_held() == 1);                                /* the very next update brings the room back, not 100 ms later ... */
+    CHECK(W.n.walks == walks + 1 && item_of(0x7C42));                            /* ... and walks again: what was listed is listed again at once */
+    W.trace = 0;
+    puts("PASS world game side: a gate that closes for one frame costs one refresh and one walk: the very next update brings the room back and lists again");
+}
+
+static void an_area_change_while_closed_invents_no_break(void) {
+    fresh();
+    W.trace = 1;
+    member2_accepted = 0;
+    link_actor = galloc(0x400);                                                  /* Link stands at 0 0 0 */
+    const uint64_t b = pot_at(0x7C52, 5);
+    pot_at(0x7C51, 1.5f);                                                        /* a pot that stands beside him and is not broken */
+    join_settle();
+    set_life(b, 0);
+    step(400, &ctx);
+    CHECK(W.n.breaks == 1 && breaks_held() == 1 && item_of(0x7C51));
+    closed_for(3000);                                                            /* a loading screen: the game loads another area */
+    clear_world();
+    snprintf(map_name, sizeof map_name, "OtherField");
+    pot_at(0x7C61, 40);
+    reopened();
+    step(2000, &ctx);
+    CHECK(W.world.running && W.world.room.area == coop_owner_area_token("OtherField"));
+    CHECK(W.n.breaks == 1 && W.n.vanished == 0 && breaks_held() == 0);          /* the pot that stood beside Link in the old area did not "leave the map" in the new one */
+    closed_for(3000);                                                            /* and back */
+    clear_world();
+    snprintf(map_name, sizeof map_name, "TestField");
+    pot_at(0x7C51, 1.5f);
+    reopened();
+    step(2000, &ctx);
+    CHECK(W.world.running && breaks_held() == 1 && W.n.breaks == 1 && W.n.vanished == 0);   /* the old area's break is still held */
+    W.trace = 0;
+    puts("PASS world game side: an area change while the gate is closed drops what was listed (no break is invented in the new area) and keeps each area's breaks");
+}
+
+static void a_hard_stop_forgets_at_once(void) {
+    alone_breaks_one(0x7C71, 0x7C72);
+    hos_oot_coop_world_end();                                                    /* no save is loaded, or a temporary copy */
+    CHECK(!W.world.running && !W.world.kept && breaks_held() == 0 && !item_of(0x7C72) && !W.ticketed);
+    CHECK(line_has("the game is not being played: the shared world stops", "breaks held 1"));
+    log_clear();
+    reopened();
+    newcomer_arrives();
+    CHECK(W.world.running && !coop_world_room_broke(&peer, idof(0x7C71)));
+    CHECK(logged("coop: world: this game is in TestField") && logged("coop: world: census in TestField:"));   /* a stopped world starts as a new one (the census is not 10 s old: it is taken again because of the stop) */
+    alone_breaks_one(0x7C73, 0x7C74);                                            /* a world that waits behind a closed gate is forgotten at once too */
+    closed_for(5000);
+    CHECK(W.world.kept && breaks_held() == 1);
+    hos_oot_coop_world_end();
+    CHECK(!W.world.kept && !W.world.running && breaks_held() == 0);
+    alone_breaks_one(0x7C75, 0x7C76);                                            /* a temporary copy: Link's update says no consent, the present's end says stop */
+    temporary = 1;
+    hos_oot_coop_world_end();
+    CHECK(!W.world.kept && !W.world.running && breaks_held() == 0);
+    const unsigned walks = W.n.walks;
+    step(1000, &ctx);
+    CHECK(!W.world.kept && !W.world.running && W.n.walks == walks);              /* and it does not come back */
+    temporary = 0;
+    W.trace = 0;
+    puts("PASS world game side: a hard stop (no save loaded, a temporary copy) forgets at once, a running world and one that waits behind a closed gate alike");
+}
+
+static void breaks_held_is_said(void) {
+    fresh();
+    W.trace = 1;
+    const uint64_t a = pot_at(0x7D01, 1);
+    pot_at(0x7D02, 3);
+    join_settle();                                                               /* both games are in the room from the start */
+    set_life(a, 0);
+    step(400, &ctx);
+    CHECK(W.n.breaks == 1 && breaks_held() == 1);
+    log_clear();
+    step(10500, &ctx);
+    CHECK(line_has("coop: world: breakables listed 2, ", "breaks held 1"));    /* the summary says what this game knows of its area */
+    CHECK(!logged("is given the area's set"));                                   /* nobody was given a set: the other game had the delta, and the periodic checks answer empty sets */
+    /* a game that joins later is given the set, and the trace line says how many breaks this game holds */
+    alone_breaks_one(0x7D11, 0x7D12);
+    newcomer_arrives();
+    CHECK(logged_count("is given the area's set") == 1 && line_has("coop: world: member 2 is given the area's set: 1 breaks, 0 kills; ", "breaks held 1"));
+    /* a set that does not go out (the reliable queue is full) is not one that was given: the line comes with the set that does */
+    alone_breaks_one(0x7D31, 0x7D32);
+    event_full = 1;
+    newcomer_arrives();
+    CHECK(!coop_world_room_broke(&peer, idof(0x7D31)) && !logged("is given the area's set"));
+    event_full = 0;
+    step(10000, &ctx);
+    CHECK(coop_world_room_broke(&peer, idof(0x7D31)) && logged_count("is given the area's set") == 1);
+    /* only with the trace on */
+    alone_breaks_one(0x7D21, 0x7D22);
+    W.trace = 0;
+    log_clear();
+    newcomer_arrives();
+    CHECK(coop_world_room_broke(&peer, idof(0x7D21)) && !logged("is given the area's set"));
+    puts("PASS world game side: the summary line and the line for a game that is given the set say how many breaks this game holds (HOS_COOP_TRACE: the second only with it, and only for a set with something in it)");
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
@@ -1156,6 +1395,14 @@ int main(int argc, char **argv) {
     last_sight_when_it_leaves();
     walk_period();
     summary_carries_the_census();
+    a_closed_gate_keeps_what_the_game_knew();
+    a_closed_gate_while_the_room_waits();
+    a_gate_closed_for_a_minute_forgets();
+    an_open_tick_cancels_the_timer();
+    a_flicker_costs_one_refresh();
+    an_area_change_while_closed_invents_no_break();
+    a_hard_stop_forgets_at_once();
+    breaks_held_is_said();
     if (failures) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;

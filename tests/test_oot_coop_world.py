@@ -11,7 +11,10 @@ nothing; 40 breaks are carried out 8 a walk; every guest register is as it was a
 (entries and nodes, unreadable actors, the states, printable names, Link's own actor, the other players' bodies, family-named actors by state, the
 breakable's shape, the nearest to Link) is counted step by step, once for each area and then every 10 s, with every line under 400 characters, the periodic
 summary carries its counters, a listed breakable's death word and life are logged once each time either changes, one that leaves the registry says its last
-word, life and time since it was seen, and the walk is every 100 ms, every 33 ms while a word or a life changes or a room break is carried out.
+word, life and time since it was seen, and the walk is every 100 ms, every 33 ms while a word or a life changes or a room break is carried out. A closed gate
+(a menu, a pause, a cutscene, a loading screen, an area change) makes the world wait and keep the breaks it knew, for a minute at a stretch (nothing runs, is sent
+or written meanwhile; a game that joins after it is given the breaks; an open tick cancels the count; a flicker costs one refresh); a minute closed, a game with
+no save loaded and a temporary copy (a hard stop: end) forget at once; the summary line and the line for a game that is given the set say "breaks held N".
 
     python -I -B tests/test_oot_coop_world.py [--cc gcc] [--mutation NAME]
 """
@@ -121,6 +124,50 @@ MUTATIONS = {
     "summary-census-area": ('W.reg_area[0] ? W.reg_area : "no map", W.reg.entries', '"no map", W.reg.entries'),
     "summary-census-always": ("    if (W.reg_ms)\n", "    if (1)\n"),
     "summary-census-never": ("    if (W.reg_ms)\n", "    if (0)\n"),
+    # a closed gate (a menu, a pause, a cutscene, a loading screen, an area change) makes the world wait and forget nothing; a minute of it, or a hard stop, forgets
+    "soft-close-removed": ("if (now - W.closed_ms >= CLOSED_FORGET_MS) world_forgets(now, 1);", "if (1) world_forgets(now, 1);"),
+    "wait-removed": ("    else world_waits(now);", "    else if (0) world_waits(now);"),
+    "grace-too-short": ("CLOSED_FORGET_MS = 60000 };", "CLOSED_FORGET_MS = 30000 };"),
+    "grace-too-long": ("CLOSED_FORGET_MS = 60000 };", "CLOSED_FORGET_MS = 120000 };"),
+    "grace-boundary": ("if (now - W.closed_ms >= CLOSED_FORGET_MS)", "if (now - W.closed_ms > CLOSED_FORGET_MS)"),
+    "timer-never-cancelled": ("    if (open) {\n        W.closed_ms = 0;\n        return;\n    }\n", "    if (open) return;\n"),
+    "open-tick-closes": ("    if (open) {\n        W.closed_ms = 0;\n        return;\n    }\n", "    if (open) W.closed_ms = 0;\n"),
+    "timer-restarted-every-tick": ("if (!W.closed_ms) W.closed_ms = now;", "W.closed_ms = now;"),
+    "end-waits": ("    world_forgets(coop_now_ms(), 0);\n", "    world_waits(coop_now_ms());\n"),
+    "wait-without-holding": ("room.session[W.self] = W.session, room.holding = 1;", "room.session[W.self] = W.session;"),
+    "wait-without-session": ("room.session[W.self] = W.session, room.holding = 1;", "room.holding = 1;"),
+    "wait-wrong-session": ("room.session[W.self] = W.session, room.holding = 1;", "room.session[W.self] = W.session + 1, room.holding = 1;"),
+    "self-not-remembered": ("    W.self = v.self, W.session = v.session;\n", ""),
+    "session-not-remembered": ("W.self = v.self, W.session = v.session;", "W.self = v.self;"),
+    "items-kept-while-closed": ("    memset(W.item, 0, sizeof W.item);\n    W.ticketed = 0, W.refresh_ms", "    W.ticketed = 0, W.refresh_ms"),
+    "ticket-kept-while-closed": ("W.ticketed = 0, W.refresh_ms = W.walk_ms = 0;", "W.refresh_ms = W.walk_ms = 0;"),
+    "refresh-not-at-once": ("W.ticketed = 0, W.refresh_ms = W.walk_ms = 0;", "W.ticketed = 0, W.walk_ms = 0;"),
+    "walk-not-at-once": ("W.ticketed = 0, W.refresh_ms = W.walk_ms = 0;", "W.ticketed = 0, W.refresh_ms = 0;"),
+    "closed-forgets-the-area": ("    memset(W.item, 0, sizeof W.item);\n    W.ticketed = 0,", "    memset(W.item, 0, sizeof W.item);\n    W.area[0] = 0;\n    W.ticketed = 0,"),
+    "forgotten-keeps-the-area": ("    W.reg_ms = 0, W.area[0] = 0;", "    W.reg_ms = 0;"),
+    "forgotten-keeps-the-census": ("    W.reg_ms = 0, W.area[0] = 0;", "    W.area[0] = 0;"),
+    "forget-keeps-the-layer": ("    coop_world_room(&W.world, NULL, now);\n    ReleaseSRWLockExclusive(&W.lock);\n    drop_listing();\n    W.reg_ms", "    (void)now;\n    ReleaseSRWLockExclusive(&W.lock);\n    drop_listing();\n    W.reg_ms"),
+    # what the log says about it
+    "waits-silent": ("    if (was && W.trace) hos_log(", "    if (0) hos_log("),
+    "waits-said-every-tick": ("    if (was && W.trace) hos_log(", "    if (W.trace) hos_log("),
+    "waits-held-lost": ("    const unsigned held = coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK);\n    ReleaseSRWLockExclusive(&W.lock);\n    drop_listing();",
+                        "    const unsigned held = 0;\n    ReleaseSRWLockExclusive(&W.lock);\n    drop_listing();"),
+    "forget-silent": ("    if (had && W.trace && timed)", "    if (0 && W.trace && timed)"),
+    "forget-said-every-tick": ("    if (had && W.trace && timed)", "    if (W.trace && timed)"),
+    "forget-line-for-the-hard-stop": ("    if (had && W.trace && timed)", "    if (had && W.trace && !timed)"),
+    "hard-stop-silent": ("    else if (had && W.trace)\n", "    else if (0)\n"),
+    "forget-held-after-the-stop": ("    const unsigned held = coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK);\n    coop_world_room(&W.world, NULL, now);",
+                                   "    coop_world_room(&W.world, NULL, now);\n    const unsigned held = coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK);"),
+    # what a log says about what this game knows (the summary line, a newcomer given the set)
+    "summary-breaks-held-lost": ("W.world.stats.breaks_known, coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK), W.census.named,", "W.world.stats.breaks_known, 0, W.census.named,"),
+    "summary-breaks-held-is-the-rooms": ("W.world.stats.breaks_known, coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK), W.census.named,", "W.world.stats.breaks_known, W.world.stats.breaks_known, W.census.named,"),
+    "set-line-silent": ("if (queued && W.trace && coop_ledger_set_head", "if (0 && queued && W.trace && coop_ledger_set_head"),
+    "set-line-without-trace": ("if (queued && W.trace && coop_ledger_set_head", "if (queued && coop_ledger_set_head"),
+    "set-line-before-queued": ("if (queued && W.trace && coop_ledger_set_head", "if (W.trace && coop_ledger_set_head"),
+    "set-line-for-empty-sets": (" && set.breaks + set.kills > 0)", ")"),
+    "set-line-kills-for-breaks": ("(unsigned)set.breaks, (unsigned)set.kills,", "(unsigned)set.kills, (unsigned)set.breaks,"),
+    "set-line-held-lost": ("                coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK));\n    return queued;", "                0);\n    return queued;"),
+    "set-line-wrong-member": ("breaks held %u\", member, (unsigned)set.breaks", "breaks held %u\", 1, (unsigned)set.breaks"),
 }
 
 

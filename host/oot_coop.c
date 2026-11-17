@@ -3121,7 +3121,7 @@ static void copy_present(Ctx *c) {
     hos_coop_chat_scene(safe);
     temporary_kit_present(c, mgr, safe);
     hos_oot_coop_players_tick(G.loaded, open);
-    hos_oot_coop_world_tick(0);   /* a temporary copy never shares the world */
+    hos_oot_coop_world_end();   /* a temporary copy never shares the world: a hard stop, forgotten at once */
     if (__atomic_load_n(&hos_oot_hits_active, __ATOMIC_RELAXED)) {
         char area[COOP_POS_TEXT + 1] = {0};
         int hos_oot_current_map(char *out, size_t cap);
@@ -3152,7 +3152,7 @@ void hos_oot_coop_present(Ctx *c) {
         __atomic_store_n(&G.presence_play, COOP_PRESENCE_CLOSED, __ATOMIC_RELEASE);
         if (on) hos_coop_chat_scene(0);
         hos_oot_coop_players_tick(0, 0);   /* (no save: the title screen as far as the room is told) */
-        hos_oot_coop_world_tick(0);
+        hos_oot_coop_world_end();   /* (no save: nothing to wait for: forgotten at once; the closed gate of a save that is played only waits) */
         return;
     }
     if (G.bound && (mgr != G.mgr || recomp_load64(c, mgr + C_BOOL + CN_ENTRIES) != G.bool_entries ||

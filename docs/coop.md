@@ -2886,7 +2886,20 @@ two-game proof of its round exists; **design** means this text is the contract t
   accept the room again, and the durable capability is gone until it has. For that time (and while the relay is silent and this member joins the
   room again) the shared world **waits**: nothing runs, is sent, taken or recorded (so a pot that breaks meanwhile is not shared), and the breaks this
   game knew stay as long as its own session is the same, so the member that arrives is given them when the room is accepted again. Anything else
-  that takes consent away (the rule off, an opt-out, a temporary copy, a game that is not played, leaving the room, another session) forgets them.
+  that takes consent away (the rule off, an opt-out, a temporary copy, no save loaded, leaving the room, another session) forgets them.
+- **A menu, a pause, a cutscene, a loading screen or an area change: the world waits, and keeps what it knew for a minute.** A real player closes the
+  game's gate (the game is not being played) all the time, and the second hold (h4) showed what forgetting at once cost: a game broke two pots, its player
+  opened the Insert menu to press Accept, the gate closed, the world stopped and forgot both breaks, and the game that joined was given nothing. Now the
+  first closed tick starts a timer and, until the gate has been closed for `CLOSED_FORGET_MS` (60 s) at a stretch, the world **waits** exactly as it does for
+  the room's acceptance (the layer's `holding` room, with the member id and session the last refresh read): nothing runs, is sent, taken or written, the
+  layer keeps the breaks it knows and the list of those this game broke itself, and what the adapter had listed is dropped (the actors may not be there when
+  the game is played again, and a pot that stood beside Link in the area left must not look like one that vanished beside him in the next area). An open tick
+  cancels the timer and Link's next update brings the room back at once (a refresh and a walk), so a gate that flickers for a frame costs one of each; the
+  area changes it spans are fine, the layer keeps each area's breaks. A gate closed for a whole minute stops the world and forgets everything, as it always
+  did, and so do the two hard stops, at once: no save loaded (the game's flags are gone) and a temporary copy (`hos_oot_coop_world_end`, called from the
+  present at those two places; a closed gate of a save that is played calls `hos_oot_coop_world_tick(open)` and only waits). With the trace on, the log says
+  once `the game is not being played: the shared world waits, for up to 60 s (breaks held N)` and, when it stops, `the game was not played for 60 s: the
+  shared world stops and forgets (breaks held N)` or (a hard stop) `the game is not being played: the shared world stops (breaks held N)`.
 - **A first run says what the walk sees (`HOS_COOP_TRACE=1`).** The game side finds its pots and crates by walking the game's live-actor registry from
   Link's own update. With the trace on, the first walk in each area and then one walk every 10 s is a **census** of the whole registry, whatever the walk
   lists, counted step by step so that a run that lists nothing says which step fails: `census in <area>: locked, nodes (depth), entries (bounded), unreadable,
@@ -2894,9 +2907,11 @@ two-game proof of its round exists; **design** means this text is the contract t
   then `census names`, 24 distinct file names (31 characters of each) with their count and the state of the first, eight to a line, `census shaped like
   a breakable and not family-named`, and `nearest to Link`, the 12 actors in state 2 and above nearest to his place, six to a line. Every line stays under
   400 characters. `Link seen 1` (and `puppets` once a body is shown) is the proof that the walk reads the registry at all; `entries 0` says it read nothing.
-  The ordinary summary line carries the entries the last walk visited and the last census's counters (`the last census in <area>: entries, in state 4,
-  family-named (in state 4), shaped like a breakable, Link seen`, or `no census taken` without the trace). The numbers decide nothing: nothing is
-  listed, written or told because of them.
+  The ordinary summary line carries the entries the last walk visited, the last census's counters (`the last census in <area>: entries, in state 4,
+  family-named (in state 4), shaped like a breakable, Link seen`, or `no census taken` without the trace) and `breaks held N`, the layer's count of breaks in
+  this game's area (what this game knows; it is not `kept N of the room's`, which counts only what the room told this game). A game that is given the area's
+  set (a SET with a break or a kill in it, sent to a member: a newcomer's ask answered, or a periodic comparison that found a difference) is a trace line:
+  `member M is given the area's set: B breaks, K kills; breaks held N`. The numbers decide nothing: nothing is listed, written or told because of them.
 - **A break is written into the pot's life, and only a death already requested stops that.** A pot or a crate the room has broken is broken the game's own
   way: its life value is written 0 and the game's own step starts the death. The one thing read from the death component's flags (at +0x20 of it) for
   that is bit 14 (a death was requested: it breaks by itself, nothing is written) and the life already reading 0. No other bit is read for a decision:

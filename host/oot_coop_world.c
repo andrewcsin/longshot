@@ -8,6 +8,13 @@
    updates him, once a frame at most and the walk at most every WALK_MS: never on the session's, the network's or the render thread. The session's
    thread only pushes what arrives into the layer's ring (under W.lock); the game's thread takes it from there.
 
+   When the game is not played. The present ticks the adapter (hos_oot_coop_world_tick) with the gate's answer. A closed gate (the menu, a pause, a cutscene, a loading
+   screen, an area change: a real player does all of these all the time) does not make the world forget: the layer WAITS, as it does while the room is accepted
+   again (nothing runs, is sent, taken or written; the breaks it knows and the list of those this game broke itself stay for the same member id and session; what
+   this game listed is dropped), until the gate has been closed for CLOSED_FORGET_MS at a stretch; then it stops and forgets. The first closed tick starts that
+   timer and an open tick cancels it, so Link's next update brings the room back at once. A hard stop (no save is loaded, a temporary copy) calls
+   hos_oot_coop_world_end and forgets at once. The breaks themselves are the layer's (the ledger and its list of own breaks): this file keeps no copy of them.
+
    What it reads. The live actors, from the actor system's name-indexed tree (the same registry the game's own lookups walk), each pointer checked
    against the guest window, at most WALK_MAX entries. An actor counts when it is in the map (state 4), is a placed one (its instance record holds a
    placement hash, not all ones: the same in every game, unlike its number and address) and is a breakable: its actor file name starts with a family
@@ -35,7 +42,9 @@
    What a run says about a break (HOS_COOP_TRACE). The walk is every WALK_MS, and every WALK_FAST_MS while a listed breakable's death word or life changed
    in the last FAST_HOLD_MS or a room break is being carried out, so a short death is seen. Each time a listed breakable's death word or life differs from
    the walk before, one line says both (`placement H: death word 0xA -> 0xB, life X -> Y`; also after the room's write); a listed breakable that leaves
-   the registry says its last word, its last life and how long before it was last seen. The summary line carries the last census's counters.
+   the registry says its last word, its last life and how long before it was last seen. The summary line carries the last census's counters and `breaks held N`
+   (the layer's count of breaks in this game's area: what this game knows). A game that is given the area's set (a SET with something in it, sent to a member)
+   is a line too: `member M is given the area's set: B breaks, K kills; breaks held N`. A closed gate says once that the world waits and once that it stops.
 
    The game's routines and structures (this build's addresses; the other players' adapter names the first two):
    - the actor system [0x84eb0d90]: its tree at +56 (a node's left at +0, right at +8), an entry is the node minus 8, the entry's actor at +40 and the
@@ -97,7 +106,8 @@ enum {
     NEAR_PER_LINE = 6,     /* ... and says this many to a line (a log line stays under 400 characters) */
     APPLY_PER_WALK = 8     /* the room's breaks carried out in one walk: the guest thread is not flooded */
 };
-enum { WALK_MS = 100, WALK_FAST_MS = 33, FAST_HOLD_MS = 500, BREAK_HOLD_MS = 700, APPLY_DELETE_MS = 1500, FORGET_MS = 5000, REFRESH_MS = 100, CENSUS_MS = 10000 };
+enum { WALK_MS = 100, WALK_FAST_MS = 33, FAST_HOLD_MS = 500, BREAK_HOLD_MS = 700, APPLY_DELETE_MS = 1500, FORGET_MS = 5000, REFRESH_MS = 100, CENSUS_MS = 10000,
+       CLOSED_FORGET_MS = 60000 };   /* a gate closed for this long at a stretch (a menu, a pause, a cutscene, a load) stops the world and makes it forget */
 #define BREAK_NEAR_M 3.0f
 #define BREAK_NEAR_MOVED_M 8.0f
 #define MOVED_M 0.5f
@@ -146,6 +156,9 @@ static struct {
     SRWLOCK game_lock;           /* Link's update: one guest worker at a time */
     CoopWorld world;
     uint64_t refresh_ms, walk_ms, said_ms, area_token, fast_until;   /* fast_until: the walks come every WALK_FAST_MS until then */
+    uint64_t closed_ms;          /* when the present first saw the gate closed in this stretch, 0 when it is open (the present's thread only: tick and end) */
+    int self;                    /* this game's member id and session as the last refresh read them: what a closed gate makes the layer wait with */
+    uint64_t session;
     char area[COOP_POS_TEXT + 1];
     Item item[ITEMS];
     unsigned full;               /* breakables not tracked for want of room */
@@ -422,9 +435,18 @@ static int sink_datagram(void *user, int member, const uint8_t *bytes, size_t n)
     (void)user;
     return coop_send_to(member, COOP_K_WORLD, bytes, n);
 }
+
+/* A reliable event to a member. A SET with something in it is a newcomer being given the area's breaks and kills (the layer answers its ask, or a periodic
+   comparison found a difference): the trace says how many the message carries and how many breaks this game holds (the periodic checks answer an empty SET when the
+   two games hold the same, which is not a line). Runs inside coop_world_frame, under W.lock: the ledger is read, not changed. */
 static int sink_event(void *user, int member, const uint8_t *bytes, size_t n) {
     (void)user;
-    return coop_send_event(member, COOP_K_WORLD_EVENT, bytes, n) == COOP_EVENT_QUEUED;
+    const int queued = coop_send_event(member, COOP_K_WORLD_EVENT, bytes, n) == COOP_EVENT_QUEUED;
+    CoopLedgerSetHead set;
+    if (queued && W.trace && coop_ledger_set_head(bytes, n, &set) && set.breaks + set.kills > 0)
+        hos_log("coop: world: member %d is given the area's set: %u breaks, %u kills; breaks held %u", member, (unsigned)set.breaks, (unsigned)set.kills,
+                coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK));
+    return queued;
 }
 
 /* ---- Link's update */
@@ -433,7 +455,9 @@ static int sink_event(void *user, int member, const uint8_t *bytes, size_t n) {
    members, this game's area. Called from Link's update; the session's own locks are only tried, so a busy thread means the last answer stands.
    When everything but the room's acceptance is there (the rule is on, nothing opted out, a normal save, in the room) the room says holding: a member
    arrived or left, so every game must accept the room again (or the relay went silent and this member joins it again), and the layer keeps what it
-   knew until then, so the member that arrives is given the breaks. Any other missing consent says nothing at all, and the layer forgets. */
+   knew until then, so the member that arrives is given the breaks. Any other missing consent says nothing at all, and the layer forgets. Once it has
+   validated the member id it remembers it and the session (W.self, W.session): a closed gate makes the layer wait with them (world_waits). A layer
+   that runs was given them by the last refresh (a refresh that says nothing stops it in the same update), so they are never stale where they are used. */
 static void refresh(uint64_t now, int playing, CoopWorldRoom *room) {
     memset(room, 0, sizeof *room);
     W.ticketed = 0;
@@ -445,6 +469,7 @@ static void refresh(uint64_t now, int playing, CoopWorldRoom *room) {
     CoopView v;
     coop_view_get(&v);
     if ((v.state != COOP_JOINED && v.state != COOP_RECONNECTING) || v.self < 1 || v.self > COOP_OWNER_MEMBERS) return;
+    W.self = v.self, W.session = v.session;
     if (v.state == COOP_RECONNECTING || !offer.accepted || !hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, &ticket)) {
         room->self = v.self, room->session[v.self] = v.session, room->holding = 1;
         return;
@@ -606,12 +631,12 @@ static void say(uint64_t now) {
     else
         snprintf(census, sizeof census, "no census taken (HOS_COOP_TRACE is off)");
     hos_log("coop: world: breakables listed %u, broken here %u (%u left the map beside Link), the room's applied %u and removed %u, refused %u, "
-            "%u walks, %u untracked for want of room; the layer pushed %u, took %u, refused %u, kept %u of the room's; "
+            "%u walks, %u untracked for want of room; the layer pushed %u, took %u, refused %u, kept %u of the room's; breaks held %u; "
             "the last walk saw %u named for a family (%u listed, %u with no placement, %u with no life component, %u with no death component); "
             "the last walk visited %u registry entries; %s",
             W.n.listed, W.n.breaks, W.n.vanished, W.n.applied, W.n.deleted, W.n.refused, W.n.walks, W.full, W.world.stats.pushed, W.world.stats.taken,
-            W.world.stats.refused, W.world.stats.breaks_known, W.census.named, W.census.listed, W.census.no_placement, W.census.no_life, W.census.no_death,
-            W.census.visited, census);
+            W.world.stats.refused, W.world.stats.breaks_known, coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK), W.census.named, W.census.listed,
+            W.census.no_placement, W.census.no_life, W.census.no_death, W.census.visited, census);
 }
 
 void hos_oot_coop_world_update(Ctx *c, uint64_t actor) {
@@ -681,16 +706,68 @@ void hos_oot_coop_world_start(void) {
     hos_log("coop: world: breakables can be shared (the room's coop_world rule decides; %s)", W.share ? "this game takes part" : "this game has opted out");
 }
 
-/* The present's tick: the game is not being played (the title screen, a load, no save, a temporary copy): the layer stops and forgets what it kept, so
-   a room that is joined again or a save that is loaded again starts as a newcomer does. Never waits for Link's update. */
-void hos_oot_coop_world_tick(int open) {
-    if (open || !__atomic_load_n(&W.on, __ATOMIC_ACQUIRE) || !TryAcquireSRWLockExclusive(&W.game_lock)) return;
+/* Whenever the game is not being played what this game listed is dropped: the actors may not be there when it is played again (a loading screen, an area change), and
+   a pot that stood beside Link in the area left would look like one that vanished beside him in the next. The next refresh and walk are not waited for. */
+static void drop_listing(void) {
+    memset(W.item, 0, sizeof W.item);
+    W.ticketed = 0, W.refresh_ms = W.walk_ms = 0;
+}
+
+/* A closed gate, for less than CLOSED_FORGET_MS so far: the layer WAITS, as it does while the room is accepted again (CoopWorldRoom.holding): nothing runs, is sent, taken
+   or written, and the breaks it knows and the list of those this game broke itself stay for the same member id and session (W.self, W.session: before the first
+   refresh there are none, and the layer is empty anyway). Link's next update refreshes and brings the room back. game_lock is held. */
+static void world_waits(uint64_t now) {
+    CoopWorldRoom room;
+    memset(&room, 0, sizeof room);
+    if (W.self >= 1) room.self = W.self, room.session[W.self] = W.session, room.holding = 1;
     AcquireSRWLockExclusive(&W.lock);
     const int was = W.world.running;
-    coop_world_room(&W.world, NULL, coop_now_ms());
+    coop_world_room(&W.world, &room, now);
+    const unsigned held = coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK);
     ReleaseSRWLockExclusive(&W.lock);
-    memset(W.item, 0, sizeof W.item);
-    W.ticketed = 0, W.refresh_ms = W.walk_ms = W.reg_ms = W.fast_until = 0, W.area[0] = 0, W.reg_area[0] = 0;
+    drop_listing();
+    if (was && W.trace) hos_log("coop: world: the game is not being played: the shared world waits, for up to %u s (breaks held %u)", CLOSED_FORGET_MS / 1000u, held);
+}
+
+/* The game is not played and is not soon: the layer stops and forgets what it kept (the breaks, the list of those this game broke itself), so a room that is joined
+   again or a save that is loaded again starts as a newcomer does. timed: the gate has been closed for CLOSED_FORGET_MS; else a hard stop (no save, a temporary copy).
+   game_lock is held. */
+static void world_forgets(uint64_t now, int timed) {
+    AcquireSRWLockExclusive(&W.lock);
+    const int had = W.world.running || W.world.kept;
+    const unsigned held = coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK);
+    coop_world_room(&W.world, NULL, now);
+    ReleaseSRWLockExclusive(&W.lock);
+    drop_listing();
+    W.reg_ms = 0, W.area[0] = 0;   /* (a stopped world starts as a new one: the next walk takes a census and the area is said again) */
+    if (had && W.trace && timed)
+        hos_log("coop: world: the game was not played for %u s: the shared world stops and forgets (breaks held %u)", CLOSED_FORGET_MS / 1000u, held);
+    else if (had && W.trace)
+        hos_log("coop: world: the game is not being played: the shared world stops (breaks held %u)", held);
+}
+
+/* The present's tick, on the presenting thread, with the gate's answer: open is 1 while the game is being played. A closed gate is a menu, a pause, a cutscene, a
+   loading screen or an area change, which a real player does all the time: the world only WAITS (world_waits) and forgets nothing, until the gate has been closed for
+   CLOSED_FORGET_MS at a stretch, and then it stops and forgets (world_forgets). The first closed tick starts the timer and an open tick cancels it. Never waits for
+   Link's update: a tick that finds it running does nothing, and the next one (a frame later) tries again. */
+void hos_oot_coop_world_tick(int open) {
+    if (!__atomic_load_n(&W.on, __ATOMIC_ACQUIRE)) return;
+    if (open) {
+        W.closed_ms = 0;
+        return;
+    }
+    const uint64_t now = coop_now_ms();
+    if (!W.closed_ms) W.closed_ms = now;
+    if (!TryAcquireSRWLockExclusive(&W.game_lock)) return;
+    if (now - W.closed_ms >= CLOSED_FORGET_MS) world_forgets(now, 1);
+    else world_waits(now);
     ReleaseSRWLockExclusive(&W.game_lock);
-    if (was && W.trace) hos_log("coop: world: the game is not being played: the shared world stops");
+}
+
+/* A hard stop, on the presenting thread: no save is loaded, or this is a temporary copy. The world forgets at once, whether it runs or waits behind a closed gate, so a
+   save that is loaded or a room that is joined again starts as a newcomer does. Never waits for Link's update. */
+void hos_oot_coop_world_end(void) {
+    if (!__atomic_load_n(&W.on, __ATOMIC_ACQUIRE) || !TryAcquireSRWLockExclusive(&W.game_lock)) return;
+    world_forgets(coop_now_ms(), 0);
+    ReleaseSRWLockExclusive(&W.game_lock);
 }

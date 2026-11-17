@@ -95,6 +95,17 @@ int main() {
         for (int i = 0; i < 300; i++) pt::drift_update(c, a, b);
         CHECK("a colour that moves 1e-4 a frame: held to about 100 frames", pt::drift_cap(c, 1024) > 70 && pt::drift_cap(c, 1024) < 140);
     }
+    CHECK("the levers: defaults, words, the bits are the exact", l.bounce_alpha == pt::AlphaMode::kExact && l.spec_alpha == pt::AlphaMode::kExact && l.flat_from == 0 && pt::live_word(l, "bouncealpha=none") && l.bounce_alpha == pt::AlphaMode::kNone &&
+                                                                  pt::live_word(l, "bouncealpha=bits") && l.bounce_alpha == pt::AlphaMode::kBits && pt::live_word(l, "bouncealpha=junk") && l.bounce_alpha == pt::AlphaMode::kBits &&
+                                                                  pt::live_word(l, "specalpha=none") && l.spec_alpha == pt::AlphaMode::kNone && pt::live_word(l, "flatfrom=2") && l.flat_from == 2 && pt::live_word(l, "flatfrom=99") && l.flat_from == 8 &&
+                                                                  pt::live_word(l, "flatfrom=0") && l.flat_from == 0 && pt::live_word(l, "bouncealpha=exact") && pt::live_word(l, "specalpha=exact"));
+    {
+        pt::Snapshot q;
+        CHECK("no lever, nothing said", pt::levers_text(q).empty());
+        q.bounce_alpha = pt::AlphaMode::kNone, q.flat_from = 2;
+        const std::string t = pt::levers_text(q);
+        CHECK("the levers off their defaults are named", t.find("bounce's rays: none") != std::string::npos && t.find("from bounce 2") != std::string::npos && t.find("specular") == std::string::npos);
+    }
     CHECK("the motion's tolerance word", l.motion_dist == 0.03f && pt::live_word(l, "motiondist=0.1") && l.motion_dist == 0.1f);
     CHECK("the per-pixel reset is on, with its words", l.movers && l.move_keep == 8 && pt::live_word(l, "movers=0") && !l.movers && pt::live_word(l, "movekeep=99999") && l.move_keep == 1024 &&
                                                           pt::live_word(l, "moveluma=0.5") && l.move_luma == 0.5f && pt::live_word(l, "movedist=7") && l.move_dist == 0.01f);

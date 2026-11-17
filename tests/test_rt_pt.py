@@ -83,8 +83,8 @@ def main():
 
     # 2. the block and the writes
     block = main_cs[main_cs.index("uniform PtFrame {"):main_cs.index("} pt;")]
-    need(block.count("mat4") == 2 and block.count("vec4") == 16 and block.count("ivec4") == 3, "the pass's block: two matrices, thirteen vectors, three integer vectors (384 bytes)")
-    need("static_assert(sizeof(Frame) == 384" in host and "float inv_view_proj[16];" in function(host, "struct Frame {") and "float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];" in function(host, "struct Frame {") and
+    need(block.count("mat4") == 2 and block.count("vec4") == 17 and block.count("ivec4") == 4, "the pass's block: two matrices, thirteen vectors, four integer vectors (400 bytes)")
+    need("static_assert(sizeof(Frame) == 400" in host and "float inv_view_proj[16];" in function(host, "struct Frame {") and "float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];" in function(host, "struct Frame {") and
          "int32_t size[4], frame[4];" in function(host, "struct Frame {") and "float bias[4], stop[4], lunit[4];" in function(host, "struct Frame {") and "int32_t lights[4];" in function(host, "struct Frame {") and "float hit[4], bounce[4], more[4], mover[4];" in function(host, "struct Frame {"), "the host's block is the shader's")
     need("kMaxWrites = 24, kMaxBuffers = 16" in host and "bool overflow = false;" in host and "if (w.overflow) return;" in function(host, "void run(") and "if (!w.overflow)" in host, "a push past the writes' arrays is refused")
     # (the main pass: 11 writes, 13 with the cut-outs' tables; buffers 3 + 2; both under the arrays)
@@ -116,7 +116,7 @@ def main():
     need(main_cs.count("#ifdef BOUNCE") >= 2 and "bounce_radiance(" in main_cs and "RAYS_NEAREST, kMaskSun, from, 0.0, dir, pt.bounce.z" in main_cs and "rt_refl_hit_albedo(inst, prim, bary, Hp, width, area, albedo, src)" in main_cs,
          "the bounce: a nearest-hit ray and the hit's colour")
     need("#define hx pt" in main_cs and '#include "rt_refl_buf_hit.glsl"' in main_cs and "binding = HB + 0, std430" in hit_glsl and "#define HB 16" in main_cs and "#define HB 14" in main_cs, "the hit's file is the reflection buffer's, its bindings follow the alpha tables'")
-    need("if (l > 32.0) out_radiance *= 32.0 / l;" in main_cs and "lights_reservoir(Hp, Hn, -dir, 1.0, vec3(0.04), false, g, 16u + salt, factor, diffuse_l, highlight_l, rays, had);" in main_cs, "a hit has the sun and one reservoir light, a fire fly's cap")
+    need("if (l > 32.0) out_radiance *= 32.0 / l;" in main_cs and "lights_reservoir(Hp, Hn, -dir, 1.0, vec3(0.04), false, g, 16u + salt, factor, diffuse_l, highlight_l, rays, had, am);" in main_cs, "a hit has the sun and one reservoir light, a fire fly's cap")
     body3 = function(host, "void at_fog(")
     for what in ("hrec::wanted()", "bindless::ready()", "bindless::usable()", "bindless::set()", "bindless::layout()", "hrec::table()", "hrec::resids()", "make_bounce_pipe(k, true)"):
         need(what in body3[body3.index("bool use_bounce = false"):body3.index("k.hit_in_use = use_hit;")], "the hit path is not taken until it exists: " + what)
@@ -149,6 +149,10 @@ def main():
          "kSunJump = 0.0524f" in policy and "kColourJump = 0.34f" in policy and "kLightsKeep = 32" in policy, "a slow light shortens the memory (the trace pass's and the denoiser's), a jump restarts")
     need("RX_VK_RT_PT_LATE" in host and "late_log(k, now);" in host and "if (late_frames() > 0) late_note(k, s, p, now);" in host and "RX_VK_RT_PT_LATE" in read(ROOT / "docs" / "ray-tracing.md"), "the late probe: the draws before the fog that write colour and store no guide, named by program and state")
     need("bindless::stats()" in host and "bl_full" in policy and "bindless table of the hit records" in policy, "the status says how full the bindless table is")
+    need("int32_t cuts[4];" in function(host, "struct Frame {") and "ivec4 cuts;" in main_cs and "fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha)" in host and "k.live.reset = true;   // (the cost levers" in host, "the levers: bouncealpha, specalpha and flatfrom reach the pass in the block and restart the accumulation")
+    need("uint am = uint(pt.cuts.x)" in main_cs and "uint am = uint(pt.cuts.y)" in main_cs and "depth >= uint(pt.cuts.z)" in main_cs and "#define PT_PROCEED(q, am)" in main_cs and "am == kAlphaNone ? RAYS_OPAQUE : RAYS" in main_cs and
+         "escapes(from, normalize(L + t * (r * cos(phi)) + b * (r * sin(phi))), 0u)" in main_cs and "lights_reservoir(P, N, V, rough, sp.rgb, true, g, 8u, factor, diffuse_l, highlight_l, ray_l, had_l, 0u)" in main_cs and "if (escapes(from, dir, 0u))" in main_cs,
+         "the levers' rays: the bounce's and the specular ray's carry a mode, the primary sun, light and sky rays stay as they were")
     menu = read(VK / "vk_menu.cpp")
     row = re.search(r'\{TAB_GRAPHICS, "Ray tracing: path-traced \(preview\)", &opts\.rt_pt, 0, 1, 1, tx_onoff,.*?nullptr, (\w+), (\w+)\}', menu, re.S)
     need(row and row.group(1) == "true" and row.group(2) == "true" and menu.count("&opts.rt_pt") == 1, "the row: Off / On, read once (a restart), the preset leaves it alone")

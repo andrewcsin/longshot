@@ -49,6 +49,19 @@ inline constexpr int kPlaneColour = 0, kPlaneSurface = 1, kPlaneFlags = 2, kPlan
 inline constexpr float kNoHit = 1000.0f;
 
 // ---- the live words (RX_VK_RT_PT_CTL, read once a frame; the same names are the environment's at the start: RX_VK_RT_PT_<WORD>) ----------------------------------------------------------
+/// The cut-outs' test of a class of rays. exact and bits are the same in this pass (the baked bits decide, a candidate loop; the pass has no texture lookup in it); none: the ray is opaque to a cut-out
+enum class AlphaMode : uint8_t { kExact, kBits, kNone };
+inline const char* alpha_name(AlphaMode m) {
+    static const char* const t[] = {"exact", "bits", "none"};
+    return t[static_cast<int>(m)];
+}
+inline bool alpha_from(const char* v, AlphaMode& m) {
+    if (!std::strcmp(v, "exact")) m = AlphaMode::kExact;
+    else if (!std::strcmp(v, "bits")) m = AlphaMode::kBits;
+    else if (!std::strcmp(v, "none")) m = AlphaMode::kNone;
+    else return false;
+    return true;
+}
 struct Live {
     Mode mode = Mode::kSun;
     View view = View::kNone;
@@ -79,6 +92,10 @@ struct Live {
     float rr_min = 0.1f;       // (the Russian roulette's least chance of a path going on, 0.02..1)
     bool spec = true;          // (one ray for the highlight's sky and surfaces on the smooth surfaces)
     float spec_rough = 0.4f;   // (the roughness below which a surface gets that ray)
+    // the cost levers: the cut-outs' test of the bounce's rays, the specular ray's, and the depth from which a hit is flat
+    AlphaMode bounce_alpha = AlphaMode::kExact;   // (bouncealpha: the diffuse bounce's rays at every depth and the shadow rays cast from their hits)
+    AlphaMode spec_alpha = AlphaMode::kExact;     // (specalpha: the specular ray and the shadow rays from its hit)
+    int flat_from = 0;                            // (flatfrom: the bounce depth from which a hit takes the instance's mean albedo, no texture work; 1 the first hit, 0 never)
     // the per-pixel reset: a pixel whose surface changed against the accumulated one starts again
     bool movers = true;        // (on: a pixel whose distance, normal or albedo changed restarts; its neighbours and a pixel whose game colour changed keep a short history)
     int move_keep = 8;         // (frames a neighbour of a mover, or a pixel whose game colour changed, keeps at most)
@@ -120,6 +137,9 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("hit"))) l.hit = std::min(std::max(std::atoi(v), 0), 2);
     else if ((v = value("hitsteps"))) l.hit_steps = std::min(std::max(std::atoi(v), 0), 128);
     else if ((v = value("hitlod"))) l.hit_lod = num(v, -4.0f, 8.0f, l.hit_lod);
+    else if ((v = value("bouncealpha"))) alpha_from(v, l.bounce_alpha);
+    else if ((v = value("specalpha"))) alpha_from(v, l.spec_alpha);
+    else if ((v = value("flatfrom"))) l.flat_from = std::min(std::max(std::atoi(v), 0), 8);
     else if ((v = value("depth"))) l.depth = std::min(std::max(std::atoi(v), 1), 8);
     else if ((v = value("rrmin"))) l.rr_min = num(v, 0.02f, 1.0f, l.rr_min);
     else if ((v = value("spec"))) l.spec = std::atoi(v) != 0;
@@ -144,7 +164,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -386,9 +406,21 @@ struct Snapshot {
     uint64_t bl_given = 0, bl_expired = 0, bl_full = 0, bl_refused = 0, bl_stale = 0;
     uint32_t memory_cap = 0, capped_frames = 0, light_cuts = 0, sun_drifts = 0;
     int depth = 1;
+    AlphaMode bounce_alpha = AlphaMode::kExact, spec_alpha = AlphaMode::kExact;   // (the levers' values)
+    int flat_from = 0;
     const char* hit_why = "";
 };
 inline double mean_luma(const Counts& c, uint32_t sum_at, uint32_t n_at) { return c.w[n_at] ? static_cast<double>(c.w[sum_at]) / kLumaScale / c.w[n_at] : 0.0; }
+/// The levers that are not at their defaults, for the paths' line: empty when none is
+inline std::string levers_text(const Snapshot& s) {
+    char t[240];
+    int n = 0;
+    t[0] = 0;
+    if (s.bounce_alpha != AlphaMode::kExact) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; cut-outs of the bounce's rays: %s", alpha_name(s.bounce_alpha));
+    if (s.spec_alpha != AlphaMode::kExact) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; cut-outs of the specular ray's: %s", alpha_name(s.spec_alpha));
+    if (s.flat_from > 0) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; hits flat (the instance's mean albedo) from bounce %d", s.flat_from);
+    return t;
+}
 /// The status as one text, its lines apart by newlines: the log cuts a line at about 1,030 characters, so each stays under kLineMost (the log's cut, with room). status_lines splits it
 inline std::string status_line(const Snapshot& s, const Counts& c) {
     char buf[5200];
@@ -430,11 +462,11 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
     at = static_cast<int>(std::strlen(buf));
     if (at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "\nvk: rt path: paths of up to %d bounces: %u rays met a surface past the first, the roulette ended %u paths and let %u go on (%.1f %%), specular ray %s: %u rays, %u met a surface; about %.2f rays a covered pixel; hit distances: diffuse %.2f m on average over %u hits, specular %.2f m over %u",
+                      "\nvk: rt path: paths of up to %d bounces: %u rays met a surface past the first, the roulette ended %u paths and let %u go on (%.1f %%), specular ray %s: %u rays, %u met a surface; about %.2f rays a covered pixel; hit distances: diffuse %.2f m on average over %u hits, specular %.2f m over %u%s",
                       s.depth, c.w[kCntBounceMore], c.w[kCntRouletteKilled], c.w[kCntRouletteKept],
                       c.w[kCntRouletteKilled] + c.w[kCntRouletteKept] ? 100.0 * c.w[kCntRouletteKept] / (c.w[kCntRouletteKilled] + c.w[kCntRouletteKept]) : 0.0, s.spec ? "on" : "off", c.w[kCntSpecRays], c.w[kCntSpecMet],
                       c.w[kCntWritten] ? static_cast<double>(c.w[kCntPaths] + c.w[kCntBounceSun] + c.w[kCntBounceLight]) / c.w[kCntWritten] : 0.0,
-                      c.w[kCntSkyHit] ? 0.01 * c.w[kCntDiffDist] / c.w[kCntSkyHit] : 0.0, c.w[kCntSkyHit], c.w[kCntSpecMet] ? 0.01 * c.w[kCntSpecDist] / c.w[kCntSpecMet] : 0.0, c.w[kCntSpecMet]);
+                      c.w[kCntSkyHit] ? 0.01 * c.w[kCntDiffDist] / c.w[kCntSkyHit] : 0.0, c.w[kCntSkyHit], c.w[kCntSpecMet] ? 0.01 * c.w[kCntSpecDist] / c.w[kCntSpecMet] : 0.0, c.w[kCntSpecMet], levers_text(s).c_str());
     at = static_cast<int>(std::strlen(buf));
     if (at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),

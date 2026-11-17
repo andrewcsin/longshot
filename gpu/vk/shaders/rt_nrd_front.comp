@@ -1,0 +1,88 @@
+#version 460
+// The path-traced mode's denoiser plug-in, the front pass (vk_rt_nrd.cpp, rt_nrd_policy.h, docs/ray-tracing.md, Path-traced mode, the plug-in). Ours, not #727's. The trace pass's two signals of this frame (rt_pt_policy.h
+// kPlaneDiffuse and kPlaneSpecular: the diffuse irradiance with the albedo taken out and the specular light with the specular albedo taken out, each with its hit distance in the alpha) are written as the plug-in's
+// inputs, with the guides it takes with them:
+//   motion      RGBA16F  xy: where the surface was in the frame before minus where it is, in uv (the camera's unjittered matrices of both frames, through the surface's world place); z: the view depth before minus now.
+//                        A character the game moves has no motion of its own here (the game's actor motion is the upscaler's chain's, not this pass's): its pixels are looked for where a static surface would have been.
+//   normal      R32_UINT the normal and the linear roughness, 10, 10, 10 and 2 bits (the plug-in's encoding 2: rt_nrd_policy.h pack_normal); viewed as A2B10G10R10 by the plug-in's shaders
+//   view z      R32F     the view depth, negative (the camera looks down -z): the plug-in reads either sign. A pixel with no guide has 1e7, which is past the denoising range: not denoised, not written
+//   diffuse     RGBA16F  rgb: the irradiance as Y, Co, Cg; a: the hit distance normalized (rt_nrd_policy.h hit_scale: the plug-in is given the same three numbers)
+//   specular    RGBA16F  likewise, with the surface's roughness in the normalization
+// A pixel is covered where the trace pass stamped it this frame (the surface stamp's distance is above 0).
+#extension GL_EXT_samplerless_texture_functions : enable
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D scene_depth;
+layout(binding = 1) uniform sampler2D guide_normal;
+layout(binding = 2, rgba32f) uniform image2D accum;
+layout(binding = 3, std140, row_major) uniform NrdFrame {
+    mat4 inv_view_proj;   // (this frame's, as drawn: a texel and its depth to the world)
+    mat4 vp;              // (this frame's world to clip without the upscaler's jitter)
+    mat4 vp_prev;         // (the frame before's, without its jitter)
+    vec4 vz;              // (the view matrix's third row: the view depth of a world point)
+    vec4 vz_prev;
+    vec4 eye;             // (xyz)
+    ivec4 size;           // (x, y: the scene's size; z: the plane of this frame's surface stamps; w: the view number)
+    vec4 hit;             // (x, y, z: the hit distance's normalization a, b, c; w: the range past which a pixel is not denoised)
+} nf;
+layout(binding = 4, rgba16f) uniform writeonly image2D out_motion;
+layout(binding = 5, r32ui) uniform writeonly uimage2D out_normal;
+layout(binding = 6, r32f) uniform writeonly image2D out_view_z;
+layout(binding = 7, rgba16f) uniform writeonly image2D out_diffuse;
+layout(binding = 8, rgba16f) uniform writeonly image2D out_specular;
+
+const float kFar = 1.0e7;
+
+vec3 world_of(ivec2 g, float depth) {
+    const vec2 uv = (vec2(g) + 0.5) / vec2(nf.size.xy);
+    const vec4 w = nf.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth * 2.0 - 1.0, 1.0);
+    return w.xyz / w.w;
+}
+float spec_curve(float r) { return (1.0 - exp2(-200.0 * r * r)) * sqrt(clamp(r, 0.0, 1.0)); }
+float normalized_hit(float hit_t, float view_z, float roughness) {
+    const float f = (nf.hit.x + abs(view_z) * nf.hit.y) * mix(nf.hit.z, 1.0, spec_curve(roughness));
+    return clamp(hit_t / max(f, 1e-6), 0.0, 1.0);
+}
+vec4 signal(vec4 s, float view_z, float roughness) {
+    vec3 c = s.rgb;
+    c = (any(isnan(c)) || any(isinf(c))) ? vec3(0.0) : clamp(c, vec3(0.0), vec3(60000.0));
+    const float h = (isnan(s.a) || isinf(s.a)) ? 0.0 : max(s.a, 0.0);
+    return vec4(dot(c, vec3(0.25, 0.5, 0.25)), 0.5 * (c.r - c.b), dot(c, vec3(-0.25, 0.5, -0.25)), normalized_hit(h, view_z, roughness));
+}
+uint pack_normal(vec3 n, float roughness) {
+    const vec3 m = n / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-9);
+    const float c0 = (m.x + m.y) * 0.5 + 0.5, c1 = (m.y - m.x) * 0.5 + 0.5;
+    const float r = max(clamp(roughness, 0.0, 1.0), 1.5 / 512.0);
+    const float c2 = (n.z < 0.0 ? -r : r) * 0.5 + 0.5;
+    return uint(round(clamp(c0, 0.0, 1.0) * 1023.0)) | (uint(round(clamp(c1, 0.0, 1.0) * 1023.0)) << 10) | (uint(round(clamp(c2, 0.0, 1.0) * 1023.0)) << 20);
+}
+vec2 uv_of(vec4 clip) { return vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - 0.5 * clip.y / clip.w); }
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, nf.size.xy))) return;
+    const int W = nf.size.x;
+    const vec4 st = imageLoad(accum, g + ivec2(nf.size.z * W, 0));
+    if (st.x <= 0.0) {
+        imageStore(out_motion, g, vec4(0.0));
+        imageStore(out_normal, g, uvec4(pack_normal(vec3(0.0, 0.0, 1.0), 1.0)));
+        imageStore(out_view_z, g, vec4(kFar));
+        imageStore(out_diffuse, g, vec4(0.0));
+        imageStore(out_specular, g, vec4(0.0));
+        return;
+    }
+    const vec4 nr = texelFetch(guide_normal, g, 0);
+    const vec3 N = nr.xyz / max(length(nr.xyz), 1e-4);
+    const float rough = clamp(nr.w, 0.0, 1.0);
+    const vec3 P = world_of(g, texelFetch(scene_depth, g, 0).r);
+    const float view_z = dot(nf.vz, vec4(P, 1.0)), view_z_prev = dot(nf.vz_prev, vec4(P, 1.0));
+    const vec4 c_now = nf.vp * vec4(P, 1.0), c_prev = nf.vp_prev * vec4(P, 1.0);
+    vec3 mv = vec3(0.0);
+    if (c_now.w > 1e-6 && c_prev.w > 1e-6) mv = vec3(uv_of(c_prev) - uv_of(c_now), view_z_prev - view_z);
+    if (any(isnan(mv)) || any(isinf(mv))) mv = vec3(0.0);
+    imageStore(out_motion, g, vec4(mv, 0.0));
+    imageStore(out_normal, g, uvec4(pack_normal(N, rough)));
+    imageStore(out_view_z, g, vec4(view_z));
+    imageStore(out_diffuse, g, signal(imageLoad(accum, g + ivec2(3 * W, 0)), view_z, 1.0));
+    imageStore(out_specular, g, signal(imageLoad(accum, g + ivec2(4 * W, 0)), view_z, rough));
+}

@@ -18,6 +18,7 @@ namespace mkwvk::rt_pd {
 /// The denoiser's switches, live through the control file (RX_VK_RT_PT_CTL) and from the environment (RX_VK_RT_PT_DENOISE and the others) at the start
 struct Settings {
     bool on = true;           // (denoise=1: the picture shows while the camera moves; 0: the game's own picture then, the mean restarting when the camera stops)
+    bool plugin = false;      // (denoise=2: the same, made by the denoiser plug-in when it is there: vk_rt_nrd.cpp; the mode's own when it is not)
     int passes = 3;           // (a-trous steps, 0..5: the steps are 1, 2, 4, ... texels apart)
     int move_cap = 8;         // (the history's longest memory while the camera moves, in frames)
     int keep = 2;             // (the memory the history is cut to on the first frame the camera stands: what it carried is resampled, and blurred by that)
@@ -45,7 +46,7 @@ inline bool word(Settings& s, const char* w) {
         return d >= lo && d <= hi ? static_cast<float>(d) : otherwise;
     };
     const char* v;
-    if ((v = value("denoise"))) s.on = std::atoi(v) != 0;
+    if ((v = value("denoise"))) s.on = std::atoi(v) != 0, s.plugin = std::atoi(v) == 2;
     else if ((v = value("dnpasses"))) s.passes = std::min(std::max(std::atoi(v), 0), 5);
     else if ((v = value("dncap"))) s.move_cap = std::min(std::max(std::atoi(v), 1), 1024);
     else if ((v = value("dnkeep"))) s.keep = std::min(std::max(std::atoi(v), 1), 1024);

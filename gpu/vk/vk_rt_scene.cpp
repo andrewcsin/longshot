@@ -85,7 +85,7 @@
 
 #include "dlss_actor.h"   // (the skinned draws' vertex layouts, as the upscalers' actor motion names them)
 #include "vk_rt_casters.h"   // (ours, not #727's)
-#include "vk_rt_cloth.h"     // (ours, not #727's: RX_VK_RT_CLOTH_PROBE)
+#include "vk_rt_cloth.h"     // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, and the swaying cloth's capture)
 #include "vk_rt_glass.h"   // (ours, not #727's: window glass that lets rays through)
 #include "vk_gprof.h"
 #include "rt_budget.h"
@@ -505,6 +505,7 @@ struct State {
     float remembered_eye[3]{};                             // (the camera's place the frame before: a jump is another place)
     uint64_t st_remembered = 0;
     uint32_t preloaded = 0;   // (ours, not #727's: remembered models marked as the preload set)
+    std::unordered_set<uint64_t> cloth_keys;   // (ours, not #727's: the programs the cloth capture takes: their kept copies (the static shadow map's, the remembered ones) are not placed)
     uint64_t st_bound[inst::bound::kReasons]{};   // (ours, not #727's: remembered slots let go by the store's bounds since the last status line, by reason)
     uint64_t bound_hold = 0;                      // (the store's tick before which no remembered model takes a slot again: a pass let go for the bottom levels or the video memory)
     uint64_t blas_budget = 0;                     // (the bottom levels' budget in bytes, from scene_present)
@@ -626,6 +627,8 @@ struct State {
         bool ccw = false;
         bool leaf = false;         // (a falling leaf's, leaf_note)
         uint64_t leaf_cut = 0;
+        bool cloth = false, cloth_cascade = false;   // (ours, not #727's: a draw whose vertex stage moves the position by a sine of a uniform, xfb_cloth_note; a sun cascade's or the pre-pass's)
+        uint32_t material = 0;                         // (its geometry's slot in the materials, where the lit draw has told it)
     };   // (one a thread: xfb_pending, before xfb_note)
     struct XfbModule {
         VkShaderModule module = VK_NULL_HANDLE;
@@ -2416,6 +2419,49 @@ bool xfb_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, 
     return true;
 }
 
+/// (ours, not #727's) A draw whose vertex stage moves the position by a sine of a uniform-fed value (the swaying banners, bunting and ropes: vk_rt_cloth.h finds them in the SPIR-V) is taken by transform feedback as the
+/// particles are, each frame, so that its bottom level follows the game's own vertex stage; the view-projection is the vertex stage's own camera block's, as the mesh draws' (view: words 0 to 11, projection: 28 to 43 of
+/// uniform block 0). It needs the capturing vertex stage made (scene_xfb_module): until then, and when the frame's budget is spent or the draw is far, the draw is left to the static note (its rest shape). True: taken
+bool xfb_cloth_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame, bool cascade, const float* m, uint32_t material) {
+    if (!xfb_ok || d.mesh || !d.indexed || d.indirect || d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d.count < 3 || d.instances != 1 || d.count > 3 * 40000) return false;
+    // (the pre-pass's draws: each capture ends the scene's pass and opens it again; RX_VK_RT_CLOTH_PRE=0 leaves the pre-pass's copy of the cloth in its rest shape and takes the cascades' alone)
+    static const bool pre_pass = env_int("RX_VK_RT_CLOTH_PRE", 1) != 0;
+    if (!cascade && !pre_pass) return false;
+    const Stage* vs = nullptr;
+    for (const Stage& st : p.stages) {
+        if (st.vk_stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT | VK_SHADER_STAGE_GEOMETRY_BIT)) return false;
+        if (st.nvn_stage == 0) vs = &st;
+    }
+    if (!vs) return false;
+    const nvn_p_bind_buf& block = s.ubo[0][0];
+    float c[0xb0 / 4];
+    if (!block.addr || block.size < sizeof c || !ub_read(block.addr, c, sizeof c)) return false;
+    const float* proj = c + 0x70 / 4;
+    const float view[16] = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], 0, 0, 0, 1};
+    State::XfbPending x;
+    for (int r = 0; r < 4; r++)
+        for (int k = 0; k < 4; k++) {
+            float sum = 0;
+            for (int i = 0; i < 4; i++) sum += proj[r * 4 + i] * view[i * 4 + k];
+            if (!std::isfinite(sum)) return false;
+            x.vp[r * 4 + k] = sum;
+        }
+    float inv[16];
+    if (!invert4(x.vp, inv) || !make_xfb(S)) return false;
+    if (!scene_xfb_module(p)) return cloth::fix_not_ready(), false;   // (its capturing vertex stage is not made yet: the rest shape stands meanwhile)
+    float dist2 = 0;
+    if (S.cam.valid)
+        for (int i = 0; i < 3; i++) dist2 += (m[i * 4 + 3] - S.cam.eye[i]) * (m[i * 4 + 3] - S.cam.eye[i]);
+    if (cloth::admit(frame, std::sqrt(dist2), (uint32_t)d.count / 3) != 0) return false;
+    const uint64_t pk = mix(p.key, 0xfeedbacc0ull);
+    x.on = true, x.pk = pk, x.corners = (uint32_t)d.count / 3 * 3, x.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
+    x.cloth = true, x.cloth_cascade = cascade, x.material = material;
+    xfb_pending = x;
+    xfb_wanted = true;
+    cloth::fix_taken((uint32_t)d.count / 3, cascade);
+    return true;
+}
+
 constexpr uint64_t kLeafCorners = 3 * 100000;           // (the most corners a leaf draw may have)
 constexpr uint64_t kLeafIndexBytes = kLeafCorners / 3 * 2;  // (16-bit micromap indices, one a triangle)
 /// The falling leaves' arena (32 MB, RX_VK_RT_LEAF_MB) and the micromaps' index stream (0, 1, 0, 1 ... as 16-bit indices: a
@@ -3401,6 +3447,12 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
             if (facts.bone_block < 0 && s.ubo[0][slot].addr && s.ubo[0][slot].size >= 48 && s.ubo[0][slot].size % 48 == 0) facts.bone_block = slot;
         cloth::note_draw(facts);
     }
+    if (!n.skinned && !late && cloth::fix_on() && !p.fallback && !p.mesh && cloth::flagged(p.key, p.variant) == 1) {   // (ours, not #727's: the swaying cloth, xfb_cloth_note)
+        S.cloth_keys.insert(p.key);
+        if (static_map) return leave(R_TAKEN);   // (drawn once, while the area loads, with the wind of that moment: not kept; the cascades' own draws of it each frame follow the wind)
+        const auto mat = S.geo_material.find(GeoHash{}(n.g));
+        if (xfb_cloth_note(S, s, p, d, frame, cascade, n.m, mat != S.geo_material.end() ? mat->second.slot : 0)) return leave(R_TAKEN);
+    }
     if (cutout && (!n.skinned || skinned_bits())) cut_note(s, p, n.c);
     if (hrec::wanted()) n.tex_uv = hrec::uv_of(s);
     if (late) {
@@ -3462,6 +3514,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     if (kept_changed && persist) T.make_all_urgent();      // (the kept class changes the masks of the stored rows)
     if (const int keepall = casters::take_keepall(); keepall >= 0) preload_mark(S, keepall != 0);
     const bool path_mode = pt_on();
+    if (!S.cloth_keys.empty() && !cloth::fix_on()) S.cloth_keys.clear();   // (ours, not #727's: the swaying cloth's capture is off now: its kept copies are placed again)
     const bool census_frame = casters::begin(S.presents);
     if (census_frame && persist) T.make_all_urgent();
     int census_src = -3;   // (what place() is placing: -1 the camera's draw, a casters::Source, -3 not counted: carried, late, skinned, terrain)
@@ -3702,6 +3755,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             at = own + carried + static_work[static_i++];
         }
         const Note& n = at < own ? S.notes[at] : at < own + carried ? S.carried[at - own] : S.statics[at - own - carried];
+        if (at >= own && !S.cloth_keys.empty() && n.program && S.cloth_keys.count(n.program)) {   // (ours, not #727's: a copy of the swaying cloth kept from before the capture took it: carried, a static shadow map caster)
+            if (at >= own + carried && n.inst) T.release(n.inst - 1), S.statics[at - own - carried].inst = 0;
+            continue;
+        }
         census_src = at < own ? (n.cascade ? (int)casters::kCascadeDraw : n.late ? -3 : -1) : at < own + carried ? -3 : (int)casters::kStaticMap;   // (ours, not #727's: for the census)
         if (persist && n.inst && at >= own + carried && !T.due(n.inst - 1, frame, persist_check)) continue;   // (ours, not #727's: a caster in its slot, not looked at this frame)
         const Geo& g = n.g;
@@ -4308,6 +4365,11 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (persist) next_work();
         while (it != S.remembered.end()) {
             Remembered& r = it->second;
+            if (!S.cloth_keys.empty() && S.cloth_keys.count(r.n.program)) {   // (ours, not #727's: the swaying cloth is taken each frame now: its kept copy goes)
+                if (persist && r.inst && r.inst != kDormant) T.release(r.inst - 1);
+                rem_erase();
+                continue;
+            }
             if (S.log_frame)
                 logf("vk: rt scene remembered: prog %016llx %u idx frames %u unseen %llu at %.2f %.2f %.2f", (unsigned long long)r.n.program,
                      r.n.g.count, r.frames, (unsigned long long)(frame - r.seen), r.n.m[3], r.n.m[7], r.n.m[11]);
@@ -5006,14 +5068,15 @@ bool scene_xfb_wanted(const Program& p) {
 
 void scene_program_translated(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
     if (emit::on()) emit::program(p, spirv);   // (RX_VK_RT_EMIT_CENSUS: a program made in this run, read as it is made)
-    if (cloth::on() && !p.mesh && !p.fallback && !p.compute && spirv.size() == p.stages.size())   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE reads each vertex stage's SPIR-V)
+    if ((cloth::on() || cloth::fix_on()) && !p.mesh && !p.fallback && !p.compute && spirv.size() == p.stages.size())   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE reads each vertex stage's SPIR-V)
         for (size_t k = 0; k < p.stages.size(); k++)
             if (p.stages[k].nvn_stage == 0) cloth::program_translated(p.key, p.variant, spirv[k]);
     if (!xfb_ok || p.mesh || p.fallback || p.compute || spirv.size() != p.stages.size()) return;
     for (size_t k = 0; k < p.stages.size(); k++) {
         const Stage& stage = p.stages[k];
         // (the family xfb_note takes: a vertex stage with the particles' camera block)
-        if (stage.nvn_stage != 0 || !(stage.info.constant_buffer_mask & (1u << 13)) || stage.info.constant_buffer_used_sizes[13] < 192) continue;
+        const bool particles = (stage.info.constant_buffer_mask & (1u << 13)) && stage.info.constant_buffer_used_sizes[13] >= 192;
+        if (stage.nvn_stage != 0 || !(particles || (cloth::fix_on() && cloth::flagged(p.key, p.variant) == 1))) continue;   // (the swaying cloth's vertex stages too: ours, not #727's)
         constexpr size_t kXfbFresh = 512;
         State& S = st();
         std::lock_guard lk(S.xfb_mu);
@@ -5095,7 +5158,8 @@ void scene_xfb_end(VkCommandBuffer cmd) {
     xfb_pending = {};
     if (!x.on || !x.begun) return;
     MeshEntry& e = M.meshes[mix(x.pk, M.mesh_nth[x.pk]++)];
-    e.cascade = !x.leaf, e.ccw = x.ccw, e.program = x.pk, e.xfb = true, e.leaf = x.leaf, e.leaf_cut = x.leaf_cut;
+    e.cascade = x.cloth ? x.cloth_cascade : !x.leaf, e.ccw = x.ccw, e.program = x.pk, e.xfb = true, e.leaf = x.leaf, e.leaf_cut = x.leaf_cut;
+    if (x.cloth) e.material = x.material;   // (ours, not #727's: the swaying cloth's geometry's slot, as the lit draw gave it)
     if (!e.slot) {
         if (M.mesh_slots + 1 >= kMeshSlots) return;
         e.slot = ++M.mesh_slots;
@@ -5149,7 +5213,7 @@ void scene_xfb_end(VkCommandBuffer cmd) {
     MeshDraw md{mix(x.pk, M.mesh_nth[x.pk] - 1), M.mesh_arena_used, e.cap, false, 0};
     M.mesh_draws.push_back(md);
     M.mesh_arena_used += bytes;
-    M.st_mesh++, M.st_mesh_cascade++, M.st_xfb++, M.st_mesh_tris += x.corners / 3, M.st_mesh_cap += e.cap / 3;
+    M.st_mesh++, M.st_mesh_cascade += e.cascade, M.st_xfb++, M.st_mesh_tris += x.corners / 3, M.st_mesh_cap += e.cap / 3;
 }
 
 bool scene_mesh_capture_wanted() {
@@ -5389,6 +5453,7 @@ void scene_present() {
     if (S.presents % 600 == 0 && inst::active())
         casters::report_kept(S.presents, inst::stable(), [](uint32_t row) { return inst::store().kind(row) != inst::kFree; }, S.preloaded, inst_limits().max_preload);   // (ours, not #727's: real and drawn now, real and kept, shadow-only)
     cloth::end_frame(S.presents);   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, every 600 presents)
+    cloth::fix_report(S.presents);  // (ours, not #727's: the swaying cloth's capture, every 600 presents)
     casters::end(S.presents);   // (ours, not #727's: the census's frame ends; its line every 600 presents)   // (ours, not #727's)
     if (S.presents % 600 == 0) inst_bound_report(S, texture_frame_no());   // (ours, not #727's: also with the store off, for the bottom levels and the video memory)
     if (cost::on() && S.presents % 600 == 0) cost::report(S.cost);   // (ours, not #727's)

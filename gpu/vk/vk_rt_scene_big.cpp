@@ -57,6 +57,7 @@ size_t top_count() {
     }();
     return n;
 }
+std::atomic<bool> g_live_active{false};   // (the control file's words now: a leave rule or sun probes)
 const char* ctl_path() {
     static const char* const p = [] {
         const char* e = getenv("RX_VK_RT_SCENE_CTL");
@@ -212,7 +213,6 @@ bool wanted() {
     return w;
 }
 
-std::atomic<bool> g_live_active{false};   // (the control file's words now: a leave rule or sun probes)
 bool active() {
     static const bool env = top_count() || !leave_env().empty() || !who_env().empty();
     return env || g_live_active.load(std::memory_order_relaxed);

@@ -11,6 +11,7 @@
 #include <unordered_map>
 
 #include "rt_cloth_scan.h"
+#include "vk_rt_casters.h"
 #include "vk_internal.h"
 #include "vk_shader.h"
 
@@ -34,6 +35,9 @@ struct State {
     std::unordered_map<uint64_t, Seen> by_key;         // (by key: what was seen drawn)
     Window win;
     uint64_t frames = 0;
+    // (the capture's: this frame's budget and the sums since the last line)
+    uint64_t fix_frame = ~0ull, fix_used = 0;
+    uint64_t fix_taken_n[2] = {}, fix_tris[2] = {}, fix_far = 0, fix_cap = 0, fix_not_ready_n = 0, fix_frames = 0, fix_unknown = 0;
     std::atomic<bool> cache_started{false}, cache_done{false};
     size_t scanned_total = 0;
 };
@@ -80,8 +84,77 @@ bool on() {
     return v;
 }
 
+bool fix_on() {
+    static const bool env = [] {
+        const char* e = getenv("RX_VK_RT_CLOTH");
+        return e && *e && atoi(e) != 0;   // (off unless asked: the capture has never run, and it is the transform-feedback path that lost the device on 2026-11-16)
+    }();
+    const int word = casters::cloth_word();
+    return word >= 0 ? word != 0 : env;
+}
+
+int flagged(uint64_t key, uint64_t variant) {
+    State& S = st();
+    scan_cache(S);
+    std::lock_guard lk(S.mu);
+    const auto it = S.scans.find(id_of(key, variant));
+    if (it == S.scans.end()) {
+        S.fix_unknown++;
+        return -1;
+    }
+    return it->second.ok && it->second.sine_to_position ? 1 : 0;
+}
+
+int admit(uint64_t frame, float distance, uint32_t triangles) {
+    static const uint64_t cap = [] {
+        const char* e = getenv("RX_VK_RT_CLOTH_TRIS");
+        const long v = e && *e ? atol(e) : 60000;
+        return static_cast<uint64_t>(std::clamp<long>(v, 1000, 1000000));
+    }();
+    static const float range = [] {
+        const char* e = getenv("RX_VK_RT_CLOTH_RANGE");
+        const double v = e && *e ? atof(e) : 120.0;
+        return static_cast<float>(std::clamp(v, 5.0, 5000.0));
+    }();
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (S.fix_frame != frame) S.fix_frame = frame, S.fix_used = 0, S.fix_frames++;
+    // (nearest first: the draws come in the game's order, not the camera's, so the distance a draw may have shrinks as the budget fills: the first of a full frame are taken whatever their distance within the range, the last only if they are near)
+    const float share = static_cast<float>(S.fix_used) / static_cast<float>(cap);
+    const float reach = range * std::max(0.1f, 1.0f - 0.9f * share);
+    if (S.fix_used + triangles > cap) return S.fix_cap++, 2;
+    if (distance > reach) return S.fix_far++, 1;
+    S.fix_used += triangles;
+    return 0;
+}
+
+void fix_not_ready() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    S.fix_not_ready_n++;
+}
+
+void fix_taken(uint32_t triangles, bool cascade) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    S.fix_taken_n[cascade ? 1 : 0]++, S.fix_tris[cascade ? 1 : 0] += triangles;
+}
+
+void fix_report(uint64_t presents) {
+    if (presents % 600 != 0) return;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (!S.fix_frames) return;
+    const double f = static_cast<double>(S.fix_frames);
+    logf("vk: rt cloth: capture %s: a frame has %.1f draws of the swaying cloth taken (%.0f triangles; pre-pass %.1f, cascades %.1f), %.1f left out for the cap, %.1f for the distance, %.1f asked and not captured (the "
+         "capturing vertex stage was not ready), %.1f draws of programs not scanned yet", fix_on() ? "on" : "off", static_cast<double>(S.fix_taken_n[0] + S.fix_taken_n[1]) / f,
+         static_cast<double>(S.fix_tris[0] + S.fix_tris[1]) / f, static_cast<double>(S.fix_taken_n[0]) / f, static_cast<double>(S.fix_taken_n[1]) / f, static_cast<double>(S.fix_cap) / f,
+         static_cast<double>(S.fix_far) / f, static_cast<double>(S.fix_not_ready_n) / f, static_cast<double>(S.fix_unknown) / f);
+    S.fix_taken_n[0] = S.fix_taken_n[1] = S.fix_tris[0] = S.fix_tris[1] = S.fix_cap = S.fix_far = S.fix_not_ready_n = S.fix_frames = S.fix_unknown = 0;
+}
+
 void program_translated(uint64_t key, uint64_t variant, const std::vector<uint32_t>& vertex_spirv) {
-    if (!on()) return;
+    if (!on() && !fix_on()) return;
     const Scan sc = scan_vertex(vertex_spirv.data(), vertex_spirv.size());
     State& S = st();
     std::lock_guard lk(S.mu);

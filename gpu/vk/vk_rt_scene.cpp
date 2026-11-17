@@ -4586,7 +4586,7 @@ void scene_xfb_end(VkCommandBuffer cmd) {
     }
     mp.records = M.xfb_address + x.at, mp.result = x.leaf ? M.leaf_arena_address + M.leaf_arena_used : M.mesh_arena_address + M.mesh_arena_used;
     mp.count = M.mesh_counts_address + (uint64_t)e.slot * kMeshSlotWords * 4;
-    mp.words = 4, mp.cap = e.cap, mp.pos = 0, mp.header = 8 | 0x80000000u;   // (no validity word; the depth as Vulkan's)
+    mp.words = 4, mp.cap = e.cap, mp.pos = 0, mp.header = 8 | 0x80000000u | (x.leaf ? 0x10000000u : 0u);   // (no validity word; the depth as Vulkan's; bit 28: a leaf's, its triangles' edges 2 m at most)
     end_pass(cmd);
     vkCmdFillBuffer(cmd, M.xfb, x.at, 4, x.corners);   // (the header's count)
     full_barrier(cmd, "barrier (rt scene: before a captured draw's positions are read)");

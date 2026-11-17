@@ -81,13 +81,27 @@ void main() {
             const uint at = header + (tri + c) * pc.words;
             ok = ok && (captured || r.w[at] != 0u) && uintBitsToFloat(r.w[at + pc.pos + 3u]) != 0.0;
         }
-        const uint at = header + v * pc.words + pc.pos;
-        vec4 clip = vec4(uintBitsToFloat(r.w[at]), uintBitsToFloat(r.w[at + 1u]), uintBitsToFloat(r.w[at + 2u]),
-                               uintBitsToFloat(r.w[at + 3u]));
-        if (captured) clip.z = 2.0 * clip.z - clip.w;
-        const vec4 p = pc.inv_vp * clip;
-        world = p.xyz / p.w;
-        ok = ok && p.w != 0.0 && !any(isinf(world)) && !any(isnan(world));
+        // (each corner of the triangle to the world, this invocation's own kept: a captured draw (transform feedback: particles,
+        //  the falling leaves) is checked whole, since one corner a vertex stage parks off the view (a dead particle, a corner past
+        //  the far plane) unprojects to a finite place hundreds of metres away, and its triangle then spans the area: every ray
+        //  of the frame walks it and the sun's rays draw it as a huge shadow that comes and goes (Kokiri's falling leaves with
+        //  PR 227's Foliage distance at 125%: the AO and sun rays 0.45 -> 7.8 ms). An edge over kMostEdge metres: not a triangle
+        //  of a captured draw (2 m for a falling leaf's), left out.)
+        const float kMostEdge = (pc.header & 0x10000000u) != 0u ? 2.0 : 30.0;   // (bit 28: a falling leaf's draw, small cards)
+        vec3 corner[3];
+        for (uint c = 0u; c < 3u; c++) {
+            const uint at = header + (tri + c) * pc.words + pc.pos;
+            vec4 clip = vec4(uintBitsToFloat(r.w[at]), uintBitsToFloat(r.w[at + 1u]), uintBitsToFloat(r.w[at + 2u]),
+                                   uintBitsToFloat(r.w[at + 3u]));
+            if (captured) clip.z = 2.0 * clip.z - clip.w;
+            const vec4 p = pc.inv_vp * clip;
+            corner[c] = p.xyz / p.w;
+            ok = ok && p.w != 0.0 && !any(isinf(corner[c])) && !any(isnan(corner[c]));
+        }
+        world = corner[v - tri];
+        if (ok && captured)
+            ok = distance(corner[0], corner[1]) <= kMostEdge && distance(corner[1], corner[2]) <= kMostEdge &&
+                 distance(corner[2], corner[0]) <= kMostEdge;
     }
     if (!ok) world = vec3(uintBitsToFloat(0x7fc00000u));
     Floats o = Floats(result);

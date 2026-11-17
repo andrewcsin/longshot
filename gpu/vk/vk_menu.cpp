@@ -384,6 +384,10 @@ Row rows[] = {
     {TAB_DEBUG, "Progress", nullptr, 0, 0, 0, nullptr,
      "Enter opens the progress editor: what the save has by area (chests, Gold Skulltulas, hearts, dungeon items, bosses), hearts, "
      "rupees and the place Link starts. Set or clear one thing or a whole group; the game saves it.", nullptr, false, true, 12},
+    {TAB_DEBUG, "Actors in this area", nullptr, 0, 0, 0, nullptr,
+     "Turns the people, animals and other actors placed in the area Link is in off or on, family by family. It applies when the "
+     "area loads again (Reload area does it from the list). Doors, chests and areas are never offered, and entries tied to an "
+     "event or a door stay.", nullptr, false, true, 13},
     {TAB_DEBUG, "Developer", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     // (its rows: gpu/vk/menu/pipeline_list.cpp's Save my pipeline list first, then the features' (framegen.cpp's Frame pacing,
     // threads.cpp, replay_cache.cpp, gpu.cpp's Robust buffers and ASTC as RGBA8, intel.cpp), laptop.cpp's last)
@@ -740,7 +744,65 @@ HostFlags progress_flags;
 std::unique_ptr<progress::Editor> progress_editor;
 progress::Page progress_page;
 int progress_visible = 8;   // (the rows that fit, as last drawn)
-constexpr int kCheatRows = 13;   // (the debug tools' rows: Row::cheat 0 to 12)
+// the Actors in this area page (page 7; host/oot_actors.c answers MkwVkHost actors_list): the area's placed actors by family
+constexpr int kActorRows = 48;
+MkwVkActorRow actor_rows[kActorRows];
+int actor_shown = 0;        // (the families in actor_rows: at most kActorRows)
+int actor_total = 0;        // (the families the area has)
+char actor_area[64] = "";   // (the area's name, "" before a save is loaded)
+int32_t actor_never = 0;    // (the placed actors this page never offers: doors, chests, areas...)
+int actor_choice = 0;
+char actor_choice_name[sizeof(MkwVkActorRow::name)] = "";   // (the chosen family's name: the order can change, the choice stays)
+int actor_page_rows = 1;    // (as last drawn: the rows that fit, Page Up / Down)
+float actor_scroll_px = 0, actor_want_px = 0;   // (the rows' scroll, eased toward actor_want_px)
+bool actor_follow = true;   // (the scroll follows the choice; the wheel lets go of it until the choice moves)
+int actor_wheel = 0;        // (the wheel's notches since the last drawing: it scrolls by them)
+bool actor_refused = false; // (Reload area: the game did not take it; the log says why)
+int64_t actor_next = 0;     // (when the list is read again)
+/// Whether this host has the list (API version 38): an older one shows the page with "Not available in this build."
+bool actors_available() { return host && host->version >= 38 && host->actors_list; }
+/// The choice: family i of the list (held to the rows there are); its name is kept for the next reading
+void actors_choose(int i) {
+    actor_choice = std::clamp(i, 0, std::max(0, actor_shown - 1));
+    if (actor_shown) snprintf(actor_choice_name, sizeof actor_choice_name, "%s", actor_rows[actor_choice].name);
+}
+/// The area's families as the host has them now: at most four times a second (it locks the host's table and copies a few
+/// rows), at once with force. The chosen family stays chosen by its name wherever the order put it; one that is gone leaves
+/// the choice at its place, held to the rows there are
+void actors_poll(bool force) {
+    const int64_t now = prof_now();
+    if (!force && now < actor_next) return;
+    actor_next = now + 250000000LL;
+    int total = 0;
+    actor_area[0] = 0, actor_never = 0;
+    if (host && host->version >= 38 && host->actors_list)
+        total = host->actors_list(actor_rows, kActorRows, actor_area, sizeof actor_area, &actor_never);
+    actor_total = std::max(0, total);
+    actor_shown = std::min(actor_total, kActorRows);
+    int at = -1;
+    for (int i = 0; i < actor_shown && at < 0; ++i)
+        if (!strcmp(actor_rows[i].name, actor_choice_name)) at = i;
+    actors_choose(at >= 0 ? at : actor_choice);
+}
+/// The chosen family turned off (off 1) or on (0): the host keeps it for this area and applies it when the area loads again,
+/// and the list is read again at once. A family whose every actor is tied to an event or a door stays whatever is asked, and
+/// one that is as asked already has nothing to do: false for both
+bool actors_switch(int off) {
+    if (actor_choice >= actor_shown) return false;
+    const MkwVkActorRow& r = actor_rows[actor_choice];
+    if ((r.total > 0 && r.tied >= r.total) || r.state == off) return false;
+    if (host && host->version >= 38 && host->actors_set) host->actors_set(r.name, off);
+    actors_poll(true);
+    return true;
+}
+/// Reload area: asks the game to load the area again, Link at its entrance. Whether it was sent (the log says why not)
+bool actors_reload_area() { return host && host->version >= 38 && host->actors_reload && host->actors_reload() != 0; }
+/// The page opens: the list read now, the scroll from the top, the choice kept by its name when that family is there
+void actors_open() {
+    actor_refused = false, actor_follow = true, actor_scroll_px = actor_want_px = 0;
+    actors_poll(true);
+}
+constexpr int kCheatRows = 14;   // (the debug tools' rows: Row::cheat 0 to 13)
 /// A debug tool's value as its row shows it ("" an action: confirm does it)
 std::string cheat_value(int i) {
     char t[16];
@@ -763,13 +825,13 @@ bool age_shown(int i) { return i == 9 && link_age.load(std::memory_order_relaxed
 /// What confirm does on a tool's row, for its prompt (nullptr: nothing)
 const char* cheat_confirm(int i) {
     static const char* const says[kCheatRows] = {"Toggle", "Toggle", "Apply", "Apply", "Set", nullptr, "Apply", "Toggle", "Open list",
-                                                 "Switch", "Open", nullptr, "Open"};
+                                                 "Switch", "Open", nullptr, "Open", "Open list"};
     return i >= 0 && i < kCheatRows ? says[i] : nullptr;
 }
 /// The button label on an action tool's row ("": not a button action)
 const char* cheat_button_text(int i) {
     static const char* const buttons[kCheatRows] = {"", "", "Mark", "Return", "", "", "", "", "Choose map", "Switch", "Edit items", "",
-                                                    "Edit progress"};
+                                                    "Edit progress", "Choose actors"};
     return i >= 0 && i < kCheatRows ? buttons[i] : "";
 }
 
@@ -1486,8 +1548,8 @@ const std::vector<int>& bindable_keys() {
     }
     return k;
 }
-int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 5 the restart question (2: was the
-                       // debug tools' own page, now on the Debug tab)
+int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 5 the restart question, 6 the progress editor,
+                       // 7 the actors of the area (2: was the debug tools' own page, now on the Debug tab)
 int csel = 0, ccol = menu_hit::kCtlPrimary;   // the page's row (options, then bindings and reset) and binding column
 // (Layout preset and Button prompts: a preset shows in the grid at once. Counted the first time it is asked, not while the
 // DLL starts: the rows are built then, after every module registered)
@@ -1874,8 +1936,8 @@ std::string restart_line(ui::Ctx& c, float px, float width) {
 /// and Change quantity are not shown (the Inventory page edits every amount)
 struct DebugGroup { const char* title; int from, to; };   // (debug_tools_order[from, to))
 // (-1 is the saved Damage taken option, not a cheat action: beside Heart protection in Player)
-constexpr int debug_tools_order[] = {0, -1, 1, 11, 9, 10, 12, 8, 2, 3, 7, 4};
-constexpr DebugGroup debug_groups[] = {{"Player", 0, 7}, {"Travel", 7, 10}, {"Camera & world", 10, 12}};
+constexpr int debug_tools_order[] = {0, -1, 1, 11, 9, 10, 12, 8, 13, 2, 3, 7, 4};
+constexpr DebugGroup debug_groups[] = {{"Player", 0, 7}, {"Travel", 7, 11}, {"Camera & world", 11, 13}};
 constexpr int kDebugGroups = sizeof debug_groups / sizeof debug_groups[0];
 constexpr int kDebugGeneralRows = 2;
 constexpr int kDebugTools = sizeof debug_tools_order / sizeof debug_tools_order[0];
@@ -3017,6 +3079,136 @@ void draw_teleport(ui::Ctx& c) {
     ui::prompt_bar(c, prompts, 5);   // (the prompts, on top of the help and the cards)
 }
 
+/// A family's counts in words: how many are placed, how many are tied to an event or a door (they stay), how many were left
+/// out when the area last loaded; a family tied all through says nothing can be turned off
+std::string actor_counts(const MkwVkActorRow& r) {
+    char t[160];
+    if (r.total > 0 && r.tied >= r.total)
+        snprintf(t, sizeof t, "%d placed · all tied to an event or a door: nothing can be turned off", (int)r.total);
+    else
+        snprintf(t, sizeof t, "%d placed · %d tied to an event or a door (stay) · %d left out at the last load", (int)r.total,
+                 (int)r.tied, (int)r.gone);
+    return t;
+}
+
+void draw_actors(ui::Ctx& c) {
+    const float s = c.s;
+    const bool have = actors_available();
+    const int sel = std::clamp(actor_choice, 0, std::max(0, actor_shown - 1));
+    const MkwVkActorRow* row = actor_shown ? &actor_rows[sel] : nullptr;
+    char count[32];
+    snprintf(count, sizeof count, actor_total == 1 ? "%d family" : "%d families", actor_total);
+    const float hh = title_banner(c, "Actors in this area", have && actor_area[0] && actor_total ? count : nullptr);
+    float cx0, cx1, hx0, hx1;
+    bool narrow;
+    columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
+    column(c, cx0, cx1, hh);
+    const bool can_reload = have && actor_area[0];
+    ui::Prompt prompts[4] = {};
+    int prompts_n = 0;
+    if (row) {
+        prompts[prompts_n++] = {ui::kUpDown, "Move"};
+        prompts[prompts_n++] = {ui::kLeftRight, "Switch"};
+    }
+    if (can_reload) prompts[prompts_n++] = {ui::kTabs, "Reload area"};
+    prompts[prompts_n++] = {ui::kBack, "Back"};
+    const float bar = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
+    const float left = cx0 + 24 * s, right = cx1 - 24 * s, top = hh + 16 * s;
+    const float strip = 58 * s, detail = bar - 14 * s - strip;
+    const float head = 40 * s, pitch = 62 * s, card_h = 54 * s, note_h = 26 * s;
+    const float list_top = top + head, list_bottom = std::max(list_top, detail - 6 * s - note_h);
+    if (!narrow) {   // (the row's own help while no family is chosen, then the chosen family's)
+        const char* help = nullptr;
+        for (const Row& r : rows)
+            if (r.cheat == 13) help = r.help;
+        if (row && row->total > 0 && row->tied >= row->total)
+            help = "Every actor of this family is tied to an event or a door, so it stays. Nothing can be turned off here.";
+        else if (row && row->state)
+            help = "Off: the next time this area loads, this family's placed actors are left out, except those tied to an event "
+                   "or a door. On puts them back.";
+        else if (row)
+            help = "On: this family is placed as the game has it. Off leaves its placed actors out the next time this area "
+                   "loads, except those tied to an event or a door.";
+        help_box(c, hx0, hx1, std::max(hh + 26 * s, c.h * .30f), row ? row->name : "Actors in this area", help, nullptr, nullptr, 0,
+                 false, hh + 18 * s, bar - 12 * s);
+    }
+    if (have && actor_area[0]) {   // (the area's name over its families, a rule after it)
+        const float hy = top + head * 0.5f, tw = ui::size_of(c.f.heading, 20 * s, actor_area).x;
+        ui::text_mid(c, c.f.heading, 20 * s, left, hy, ui::kInkBright, actor_area);
+        if (left + tw + 14 * s < right)
+            c.d->AddLine(ImVec2(left + tw + 14 * s, hy + s), ImVec2(right, hy + s), ui::alpha(ui::kAccent, 0.45f), std::max(1.0f, s));
+    }
+    const char* note = !have ? "Not available in this build." : !actor_area[0] ? "Load a save and go into an area."
+                       : !row ? "Nothing counted in this area yet: it is counted as the area loads." : nullptr;
+    if (note) {   // (one note for the page, as the inventory's on the title screen)
+        ui::diamond(c, ImVec2(left + 5 * s, list_top + 8 * s), 4 * s, ui::kGoldHi);
+        ui::para(c, c.f.body, 16 * s, ImVec2(left + 18 * s, list_top), ui::kSoft, note, right - left - 18 * s);
+    }
+    if (row) {
+        // (the families a row each, scrolled to keep the chosen one in view; the wheel moves them and lets go of the choice)
+        const float total = actor_shown * pitch, view = list_bottom - list_top;
+        actor_page_rows = std::max(1, (int)(view / pitch) - 1);
+        float& at = actor_scroll_px;
+        float& want = actor_want_px;
+        if (actor_wheel) want -= actor_wheel * pitch, actor_wheel = 0;
+        if (total <= view) want = 0;
+        else if (!actor_follow) want = std::clamp(want, 0.0f, total - view);
+        else {
+            const float y0 = sel * pitch - pitch * 0.5f, y1 = (sel + 1) * pitch + pitch * 0.5f;
+            if (y0 < want) want = y0;
+            if (y1 > want + view) want = y1 - view;
+            want = std::clamp(want, 0.0f, total - view);
+        }
+        at += (want - at) * ease_step;
+        if (std::fabs(want - at) < 0.5f) at = want;
+        if (total > view) scroll_bar(c, cx0 + 12 * s, list_top, list_bottom, (int)total, (int)view, at);
+        const float cell_w = 2 * std::max(ui::size_of(c.f.strong, 18 * s, "Off").x, ui::size_of(c.f.strong, 18 * s, "On").x) + 64 * s;
+        c.d->PushClipRect(ImVec2(left - 12 * s, list_top), ImVec2(right + 12 * s, list_bottom), true);
+        for (int i = 0; i < actor_shown; ++i) {
+            const MkwVkActorRow& r = actor_rows[i];
+            const ImVec2 a(left, list_top + i * pitch - at), b(right, a.y + card_h);
+            if (b.y < list_top || a.y > list_bottom) continue;
+            const bool selected = i == sel, fixed = r.total > 0 && r.tied >= r.total;
+            c.d->AddRectFilled(a, b, selected ? ui::kCellNameSel : ui::kCellName, 3 * s);
+            c.d->AddRect(a, b, ui::kEdge, 3 * s, std::max(1.0f, s));
+            if (selected) c.d->AddRectFilled(a, ImVec2(a.x + 4 * s, b.y), ui::kGoldHi);
+            const ImVec2 va(b.x - 12 * s - cell_w, a.y + (card_h - 38 * s) * 0.5f), vb(b.x - 12 * s, va.y + 38 * s);
+            c.d->PushClipRect(a, ImVec2(va.x - 10 * s, b.y), true);
+            ui::text_mid(c, selected ? c.f.strong : c.f.body, 17 * s, a.x + 18 * s, a.y + card_h * 0.34f,
+                         selected ? ui::kInkBright : ui::kInk, r.name);
+            const std::string counts = fit(c, c.f.body, 15 * s, va.x - a.x - 28 * s, actor_counts(r), false);
+            ui::text_mid(c, c.f.body, 15 * s, a.x + 18 * s, a.y + card_h * 0.72f, fixed ? ui::kDim : ui::kSoft, counts.c_str());
+            c.d->PopClipRect();
+            halves_cell(c, va, vb, "Off", "On", fixed || r.state == 0, selected, fixed);
+            hits.add(a.x, std::max(a.y, list_top), b.x, std::min(b.y, list_bottom), menu_hit::kListLine, i);
+            hits.add(va.x, std::max(va.y, list_top), vb.x, std::min(vb.y, list_bottom), menu_hit::kListLine, i, va.x, vb.x);
+        }
+        c.d->PopClipRect();
+    } else {
+        actor_wheel = 0;
+    }
+    if (can_reload && (row || actor_never > 0)) {   // (under the list: what this page never offers)
+        char never[96];
+        snprintf(never, sizeof never, "Never offered: %d placed (doors, chests, areas, anchors, geometry...)", (int)actor_never);
+        ui::text_mid(c, c.f.body, 15 * s, left, list_bottom + note_h * 0.5f + 3 * s, ui::kDim, never);
+    }
+    if (detail >= top) {   // (the standing note, and Reload area: what the tab keys do)
+        c.d->AddLine(ImVec2(left, detail), ImVec2(right, detail), ui::alpha(ui::kEdge, 0.8f));
+        const float my = detail + strip * 0.5f + 2 * s;
+        const float bw = ui::size_of(c.f.strong, 20 * s, "Reload area").x + 56 * s;
+        const ImVec2 a(right - bw, my - 18 * s), b(right, my + 18 * s);
+        c.d->PushClipRect(ImVec2(left, detail), ImVec2(can_reload ? a.x - 12 * s : right, detail + strip), true);
+        if (have) ui::text_mid(c, c.f.strong, 17 * s, left, actor_refused ? my - 10 * s : my, ui::kInkBright, "Changes apply when this area loads again.");
+        if (actor_refused) ui::text_mid(c, c.f.body, 15 * s, left, my + 12 * s, ui::kGoldHi, "The game did not reload the area. The log says why.");
+        c.d->PopClipRect();
+        if (can_reload) {
+            ui::button(c, a, b, "Reload area", false);
+            hits.add(a.x, a.y, b.x, b.y, menu_hit::kButton, 0);
+        }
+    }
+    ui::prompt_bar(c, prompts, prompts_n);   // (the prompts, on top of the help and the rows)
+}
+
 void draw_quick_debug(ui::Ctx& c) {
     const float s = c.s, width = std::min(1040 * s, c.w - 2 * c.safe);
     const float left = (c.w - width) * .5f, right = left + width;
@@ -3139,6 +3331,7 @@ void draw_menu(ui::Ctx& c) {
     else if (page == 3) draw_teleport(k);
     else if (page == 4) draw_inventory(k);
     else if (page == 6 && progress_editor) draw_progress(k);
+    else if (page == 7) draw_actors(k);
     else if (quick_debug && cur_tab == TAB_DEBUG) draw_quick_debug(k);
     else if (tune_mode) draw_tune_bar(k);
     else draw_options(k);
@@ -4049,6 +4242,7 @@ int menu_memory_tier() {
     if (opts.preset > 0 && opts.preset < kAutoPreset) return opts.preset;   // (a file with a preset and memory_budget=0)
     return auto_choice.tier;
 }
+int menu_actors_active() { return cheats_on() ? 1 : 0; }   // (HOS_OPT_CHEAT_ACTORS: the Actors page's switches apply while the tools are on)
 /// The size the host draws the sun's cascades at (HOS_OPT_SHADOW_RES: 0 the game's 1600, 1 2200, 2 3072): the row's, or for
 /// Auto the one for the card's memory tier, the preset's (opts.budget) or else Auto's own for this PC (auto_choice): the
 /// game's on Minimum and Low (4 and 6 GB, where 113 MB is a lot), 2200 on Balanced (8 GB), 3072 from High (12 GB) up
@@ -4434,8 +4628,24 @@ void teleport_mouse(const MkwVkPointer& ptr, int mx, int my, bool* press, bool& 
     if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
     if (ptr.wheel) teleport_wheel += ptr.wheel, teleport_follow = false, changed = true;
 }
-/// A debug tool's row on the Debug tab (Row::cheat i): Left and Right, and confirm (press[7]: A, Enter, a click). Teleport and
-/// Inventory open their pages; back from them comes to the Debug tab, the row still selected
+/// (longshot) the mouse on the Actors page: a click on a family's row selects it, one on its state's left or right half turns
+/// it Off or On (as Left and Right), the Reload area button reloads (reload); the wheel scrolls the rows and leaves the choice
+/// where it is; a right click goes back
+void actors_mouse(const MkwVkPointer& ptr, int mx, int my, bool* press, bool& changed, bool& reload) {
+    const menu_hit::Hit hit = hits.at((float)mx, (float)my);
+    if (ptr.pressed & HOS_MOUSE_LEFT) {
+        if (hit.part == menu_hit::kListLine && hit.index >= 0 && hit.index < actor_shown) {
+            actors_choose(hit.index), actor_follow = false, actor_refused = false, changed = true;   // (the row is in view: no scrolling to it)
+            if (hit.side) press[hit.side < 0 ? 3 : 4] = true;
+        } else if (hit.part == menu_hit::kButton) {
+            reload = true;
+        }
+    }
+    if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
+    if (ptr.wheel) actor_wheel += ptr.wheel, actor_follow = false, changed = true;
+}
+/// A debug tool's row on the Debug tab (Row::cheat i): Left and Right, and confirm (press[7]: A, Enter, a click). Teleport,
+/// Inventory and Actors in this area open their pages; back from them comes to the Debug tab, the row still selected
 void cheat_press(int i, const bool* press, bool& changed) {
     if (i < 2 && (press[3] || press[4] || press[7])) {   // (Left Off, Right On, confirm flips)
         const bool was = i == 0 ? protect_hearts.load() == 1 : player_flight.load() >= 0;
@@ -4471,6 +4681,7 @@ void cheat_press(int i, const bool* press, bool& changed) {
     if (press[7] && i == 8) page = 3, teleport_follow = true, changed = true;
     if (press[7] && i == 12) open_progress(), changed = true;
     if (press[7] && i == 10) page = 4, choose_inventory_filter(0), changed = true;
+    if (press[7] && i == 13) page = 7, actors_open(), changed = true;
     if (i == 9 && (press[3] || press[4])) {   // (Kid | Adult: Left Kid, Right Adult, a switch when Link is the other age)
         const int age = link_age.load(std::memory_order_relaxed);
         if (age >= 0 && age != (press[4] ? 1 : 0)) {
@@ -5000,6 +5211,30 @@ void menu_tick() {
             else if (press[16]) teleport_choice = kTeleports - 1;
             else teleport_choice = std::clamp(teleport_step_rows(teleport_choice, rows) + (press[4] - press[3]), 0, kTeleports - 1);
             if (teleport_choice != was) teleport_follow = true, changed = true;
+        }
+    } else if (open_now.load() && page == 7) {   // the actors of the area
+        bool reload = false;
+        if (mouse) actors_mouse(ptr, mx, my, press, changed, reload);
+        actors_poll(false);
+        if (press[5]) page = 0, changed = true;   // (to the Debug tab, Actors in this area still selected)
+        else if (tab_left || tab_right || reload) {   // (Reload area: Q and E, the shoulders or its button; nothing without an area)
+            if (actor_area[0]) {
+                // (sent: back to the game, the area loads again; refused: the page stays, the log says why)
+                if (actors_reload_area()) open_now = false, page = 0;
+                else actor_refused = true;
+                changed = true;
+            }
+        } else {
+            // (the families as drawn, a row each: Up and Down a row, Page Up and Down the rows that fit, Home and End the ends;
+            // Left turns the chosen family Off, Right On, confirm flips it)
+            const int was = actor_choice;
+            if (press[15]) actors_choose(0);
+            else if (press[16]) actors_choose(actor_shown - 1);
+            else actors_choose(actor_choice + (press[2] - press[1]) + (press[14] - press[13]) * actor_page_rows);
+            if (actor_choice != was) actor_follow = true, actor_refused = false, changed = true;
+            if ((press[3] || press[4] || press[7]) && actor_shown &&
+                actors_switch(press[7] ? (actor_rows[actor_choice].state ? 0 : 1) : press[3] ? 1 : 0))
+                actor_refused = false, changed = true;
         }
     } else if (open_now.load()) {
         if (mouse) {   // (the mouse: see the top of this file)

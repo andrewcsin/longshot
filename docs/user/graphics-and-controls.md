@@ -143,7 +143,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Tap tag | Holds the chosen tag to the game's reader | |
 | | Remove tag | Takes it off the reader | |
 | | Scan tag on controller | Reads a tag you own with a Switch 2 Pro Controller (USB) and saves it in your NFC folder | |
-| Debug | Debug tools | Off, On (while on, the tools below it: Heart protection, No-clip flight, Mark position, Return to mark, Set time, Inventory item, Change quantity, Free camera, Teleport, Switch age, Inventory, Progress, Movement speed) | Off |
+| Debug | Debug tools | Off, On (while on, the tools below it: Heart protection, No-clip flight, Mark position, Return to mark, Set time, Inventory item, Change quantity, Free camera, Teleport, Switch age, Inventory, Progress, Movement speed, Actors in this area) | Off |
 | | Autosave: | On or Off, available with Debug tools off. Enabling Debug tools switches Autosave to Off. Off skips supported autosaves, including the verified map transitions. You can still save manually. | On |
 | | Player: Damage taken | Half, Normal, Double, Quadruple (live, while Debug tools is on; Half rounds damage up to a quarter heart; Heart protection wins) | Normal |
 | | Developer: Save my pipeline list | Saves a zip of the pipelines your play built into Downloads ([send your pipeline list](reporting-and-contributing.md#send-your-pipeline-list)) | |
@@ -169,6 +169,15 @@ changes a row, Left and Right change a number, **Set all** and **Clear all** (E 
 twice. The page makes its lists from your own game files the first time it opens (a few seconds) and the changes go
 through the game's own flag writes, so the pause screens and the game's save see them. See
 [the Progress editor](../dev/reference/progress-editor.md).
+
+**Actors in this area** (Debug tab, with the tools on) opens a list of the people, animals and other actors placed in
+the area Link is in. They are listed as families, such as `Animal_Cucco_*`, each with how many are placed, how many are
+tied to an event or a door (those stay whatever you choose) and how many were left out when the area last loaded. Left
+and Right (or a click on its state) turn a family Off or On, and Enter flips it; the change applies when the area loads
+again, and **Reload area** (<kbd>Q</kbd> or <kbd>E</kbd>, LB or RB on a controller, or its button) loads the area again
+at once, with Link at its entrance. Doors, chests, areas, anchors, shops, bosses and Link are never offered. The choice
+lasts until the game closes, and it does not touch actors the game makes while you play. See
+[turning actors off in an area](../dev/reference/actors.md).
 
 ## About some settings
 

@@ -70,12 +70,17 @@ def check_host_callbacks(api, backend):
                 'perf_tracking': 'hos_perf_tracking'}
     progress = {'progress_read': 'host_progress_read', 'progress_apply': 'host_progress_apply',
                 'progress_state': 'host_progress_state'}
+    actors = {'actors_list': 'hos_oot_actors_list', 'actors_set': 'hos_oot_actors_set', 'actors_reload': 'hos_oot_actors_reload'}
     assert len(fields) == len(table), 'Host interface/initializer lengths differ'
     start = fields.index('take_text')   # (later versions append their own after these)
     assert fields[start:start + len(expected)] == list(expected), 'Append monitor callbacks after out-of-memory without shifting earlier callbacks'
     start = fields.index('progress_read')   # (version 38 follows the version 32 to 34 calls: rumble_test, the nfc_* ones and ab_frame)
     assert start > fields.index('ab_frame') and fields[start:start + len(progress)] == list(progress), 'Append the progress calls after the last earlier callback (ab_frame) without shifting earlier callbacks'
-    for field, value in {**expected, **progress}.items():
+    # (version 38: the Debug tab's Actors page appends its three callbacks after the progress calls, in this order)
+    first = fields.index('actors_list')
+    assert first > fields.index('progress_state'), 'Append the Actors page callbacks after the progress calls without shifting them'
+    assert fields[first:first + len(actors)] == list(actors), 'Keep the Actors page callbacks together, in order'
+    for field, value in {**expected, **progress, **actors}.items():
         assert table[fields.index(field)] == value, 'Wrong host callback slot: ' + field
 
 PARSER = r'''
@@ -88,6 +93,7 @@ PARSER = r'''
 _Static_assert(MKWVK_API_VERSION >= 26, "performance info needs a new ABI version");
 _Static_assert(MKWVK_API_VERSION >= 30, "opt-in pose sampling extends the performance ABI");
 _Static_assert(MKWVK_API_VERSION >= 38, "the Progress editor's calls extend the host table (versions 32 to 34 are the rumble test, the NFC calls and ab_frame)");
+_Static_assert(MKWVK_API_VERSION >= 39, "the Debug tab's Actors page appends its calls after the Progress editor's");
 _Static_assert(offsetof(MkwVkHost, options_path) == offsetof(MkwVkHost, take_text) + sizeof(((MkwVkHost *)0)->take_text),
                "keep the version-23 settings path after text input");
 _Static_assert(offsetof(MkwVkHost, audio_output_count) == offsetof(MkwVkHost, options_path) + sizeof(((MkwVkHost *)0)->options_path),
@@ -111,6 +117,12 @@ _Static_assert(offsetof(MkwVkHost, progress_read) >= offsetof(MkwVkHost, ab_fram
 _Static_assert(offsetof(MkwVkHost, progress_apply) == offsetof(MkwVkHost, progress_read) + sizeof(((MkwVkHost *)0)->progress_read) &&
                offsetof(MkwVkHost, progress_state) == offsetof(MkwVkHost, progress_apply) + sizeof(((MkwVkHost *)0)->progress_apply),
                "the progress calls are read, apply, state");
+_Static_assert(offsetof(MkwVkHost, actors_list) >= offsetof(MkwVkHost, progress_state) + sizeof(((MkwVkHost *)0)->progress_state),
+               "append the Debug tab's Actors page after the Progress editor's calls (progress_state and what follows it) without shifting them");
+_Static_assert(offsetof(MkwVkHost, actors_set) == offsetof(MkwVkHost, actors_list) + sizeof(((MkwVkHost *)0)->actors_list),
+               "the Actors page's switch follows its list");
+_Static_assert(offsetof(MkwVkHost, actors_reload) == offsetof(MkwVkHost, actors_set) + sizeof(((MkwVkHost *)0)->actors_set),
+               "the Actors page's reload follows its switch");
 int main(void) {
     char id[HOS_OUTPUT_ID_CAP] = "old";
     assert(audio_output_copy_id(id, sizeof id, "opaque=id") && !strcmp(id, "opaque=id"));

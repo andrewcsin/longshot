@@ -170,6 +170,7 @@ int menu_heart_protection();
 int menu_player_flight();
 int menu_free_camera();
 int menu_link_speed();   // (Movement speed in percent, 100 while the tools are off)
+int menu_actors_active();   // (HOS_OPT_CHEAT_ACTORS: 1 while the Debug tools are on: the Actors page's switches apply then)
 int menu_transition_autosave();
 /// The memory tier the settings go by (1 Minimum ... 5 Ultra): the preset Custom came from (memory_budget), else the preset's,
 /// else, for Custom with none (Custom chosen on the preset row, or an options file from before memory_budget), Auto (this PC)'s

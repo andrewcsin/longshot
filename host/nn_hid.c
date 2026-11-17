@@ -385,6 +385,8 @@ static void live_input(void) {
                     hos_bind(HOS_BIND_PAD, bind_b, 0, bind_pad);
                 extern volatile int hos_prompts_row;   /* host/prompts.c: "!prompts <0 Auto, HOS_PROMPT_* + 1>", as the row */
                 if (!strncmp(line, "!prompts ", 9)) __atomic_store_n(&hos_prompts_row, atoi(line + 9), __ATOMIC_RELAXED);
+                int hos_oot_actors_command(const char *line);   /* host/oot_actors.c: "!actors off|on|clear|list|reload", as the Actors page; its answer is in the log */
+                hos_oot_actors_command(line);
                 hos_log("hid: live command at %.1f s: %.*s", at / 1000.0, (int)(n > 1 ? n - 1 : 0), line);
                 continue;
             }

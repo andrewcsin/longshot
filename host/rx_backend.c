@@ -77,6 +77,9 @@ int hos_prompts_face(void);         /* prompts.c */
 int hos_prompts_live_parts(void);   /* prompts.c */
 const char *hos_perf_info(char *map, int cap, int64_t movie[5], float pose[5], int *has_pose);   /* hos_main.c */
 void hos_perf_tracking(int enabled);   /* hos_main.c: read Link's pose only for the opt-in performance summary */
+int hos_oot_actors_list(MkwVkActorRow *rows, int max, char *area, int area_cap, int32_t *never);   /* oot_actors.c: the Debug tab's Actors page */
+void hos_oot_actors_set(const char *family, int off);
+int hos_oot_actors_reload(void);
 #if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
 void hos_mark_written(const void *p, size_t n);
 #endif
@@ -318,6 +321,7 @@ static const MkwVkHost vk_host = {
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
     hos_mod_info, hos_mod_edit, hos_mods_changed, hos_cheat_info, hos_cheat_set,
     host_progress_read, host_progress_apply, host_progress_state,
+    hos_oot_actors_list, hos_oot_actors_set, hos_oot_actors_reload,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

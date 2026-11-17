@@ -634,6 +634,7 @@ int hos_oot_trace_save(Ctx *c) {
 }
 
 volatile int hos_oot_live_action;   /* (test runs) the live input file's "!cheat <action>": host/nn_hid.c */
+void hos_oot_actors_tick(int64_t now);   /* host/oot_actors.c */
 
 int hos_oot_hearts_enabled(void) {
     int rx_option(int id, int otherwise);
@@ -1397,6 +1398,31 @@ int hos_oot_age_ask(int adult) {
     ReleaseSRWLockExclusive(&oot_map_lock);
     return ticket;
 }
+/* The Debug tab's Actors page, "Reload area" (host/oot_actors.c): the area the game is in loaded again, Link at its entrance, as the
+   Teleport page's map change to it: asked as the bridge asks (taken at the player's next update), so what the game says of a refusal is
+   in the log as for any teleport. 1 asked, 0 not: no area, an event playing, a map loading, or the map is not a Teleport destination */
+int hos_oot_reload_area(void) {
+    char map[80];
+    int event = 0, loading = 0, child = 1;
+    if (!hos_oot_current_map(map, sizeof map) || !hos_oot_state(&event, &loading, &child)) {
+        hos_log("actors: reload: no area is loaded");
+        return 0;
+    }
+    if (event || loading) {
+        hos_log("actors: reload: %s", event ? "an event is playing" : "a map is loading");
+        return 0;
+    }
+    for (unsigned i = 0; i < sizeof oot_destinations / sizeof oot_destinations[0]; i++) {
+        const OotDestination *d = &oot_destinations[i];
+        if ((d->child_banc && !strcmp(d->child_banc, map)) || (d->adult_banc && !strcmp(d->adult_banc, map))) {
+            hos_oot_teleport_ask((int)i);
+            hos_log("actors: reload: %s again, through the Teleport list's entry %u", map, i);
+            return 1;
+        }
+    }
+    hos_log("actors: reload: %s is not a Teleport destination: walk out of it and back in", map);
+    return 0;
+}
 /* 1 sent (map: the map it goes to; accepted: whether the game's event manager took the request), -1 refused (why: the
    reason), 2 (the age switch) Link was that age already, nothing done, 0 not taken yet (or being taken), -2 replaced by a
    later ask or cancelled */
@@ -1594,6 +1620,7 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     oot_inventory_refresh(c, now);
     oot_player_speed(c, components);
     oot_map_refresh(c, now);
+    hos_oot_actors_tick(now);   /* (host/oot_actors.c: a load of an area has gone quiet: its summary) */
     if (action >= OOT_CHEAT_ITEM_ACTION && action < OOT_CHEAT_ITEM_ACTION + 256 * (int)OOT_ITEM_COUNT) {
         oot_inventory_edit(c, action);
     } else if (action == OOT_AGE_ACTION) {

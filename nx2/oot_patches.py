@@ -30,6 +30,10 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   (f_80797240) asks the Compaction thread for a round whenever none runs (its flag bit 1, always set), and each texture a
   round moved is made again; hos_oot_tex_compact_due says whether it may ask now (HOS_TEX_COMPACT_MS: once a second as
   shipped, 0 at every frame, the game's own). The round itself is untouched.
+- The Debug tab's Actors page (host/oot_actors.c): the layout reader (f_80c1ba50) tells the host a layout begins, and its one call of the
+  actor registry (f_83b072b0, for each entry of a map's Static and Dynamic layouts) goes through the host with the game's function. An entry
+  the rules leave out gets what the registry answers for a kind it cannot make, 0 and the id 0xffffffff, and is never created. The supported
+  build only.
 - Ocarina note controls: the note-wait action's start (f_828a9190) and tick (f_828a9280) report the wait to the host (hos_oc_wait, hos_oc_beat), which swaps the five notes for its own controls (host/nn_hid.c); a tick whose gates refuse reports no wait, so a dialogue keeps its buttons.
 - The game's job barriers waiting for their work (host/oot_barrier.h): three parallel-for jobs (f_800998a0, f_800738e0,
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
@@ -1393,6 +1397,35 @@ def patch_voice_option(s):
     return s.replace('#include "a64.h"\n', '#include "a64.h"\n' + VOICE_OPTION_DECL, 1), 1
 
 
+# The layout reader (f_80c1ba50, BancLayout_Parse) reads each entry of a map's layout (its Static and its Dynamic file) and registers it with
+# the actor registry, f_83b072b0, at the return address 0x80c1beac (its only call in it). The actor filter (host/oot_actors.c) hears a layout
+# begin (hos_oot_actors_layout, first in the reader: x0 its slot) and is given that call with the game's function (hos_oot_actor_add): an
+# entry the rules leave out gets the registry's answer for a kind it cannot make (0, and 0xffffffff for its id), as the reader already
+# handles. The registry's other callers (creation by name) stay as they are. Both edits or none.
+ACTOR_LAYOUT_HEAD = "void f_80c1ba50(Ctx *__restrict A64_NOESC c) {\n"
+ACTOR_LAYOUT_OLD = "c->x[30] = 0x80c1beacULL; f_83b072b0(c);"
+ACTOR_LAYOUT_NEW = "c->x[30] = 0x80c1beacULL; hos_oot_actor_add(c, f_83b072b0);   /* (nx2/oot_patches.py: host/oot_actors.c) */"
+ACTOR_LAYOUT_BEGIN = "    hos_oot_actors_layout(c);   /* (nx2/oot_patches.py: host/oot_actors.c: a layout begins) */\n"
+ACTOR_LAYOUT_DECL = "void hos_oot_actors_layout(Ctx *A64_NOESC c);\nvoid hos_oot_actor_add(Ctx *A64_NOESC c, A64Fn game);\n"
+
+
+def patch_actor_layout(s):
+    """The actor filter's two hooks in one file's text: (text, 1 when made now or found made, else 0); the head and the call
+    are both made or neither"""
+    start = s.find(ACTOR_LAYOUT_HEAD)
+    if start < 0:
+        return s, 0
+    if ACTOR_LAYOUT_NEW in s and s[start:].startswith(ACTOR_LAYOUT_HEAD + ACTOR_LAYOUT_BEGIN):
+        return s, 1
+    end = s.find("\n}", start)
+    if end < 0 or s[start:end].count(ACTOR_LAYOUT_OLD) != 1 or s.count('#include "a64.h"\n') != 1:
+        return s, 0
+    body = s[start:end].replace(ACTOR_LAYOUT_OLD, ACTOR_LAYOUT_NEW, 1)
+    body = ACTOR_LAYOUT_HEAD + ACTOR_LAYOUT_BEGIN + body[len(ACTOR_LAYOUT_HEAD):]
+    s = s[:start] + body + s[end:]
+    return s.replace('#include "a64.h"\n', '#include "a64.h"\n' + ACTOR_LAYOUT_DECL, 1), 1
+
+
 # (the wait action's start and tick, code_033.c; the anchors carry call-return PC literals, so each is once in its function)
 OC_DECL = ("extern volatile int hos_oc_wait;\nextern volatile int hos_oc_last_kind;\n"
            "extern volatile unsigned hos_oc_beat;\n"
@@ -1625,6 +1658,11 @@ def patch_file(s, name, protect_hearts=False):
     if voice != out:
         lines.append("oot_patches: the Voice Language option followed after option.sav is read in " + name)
     out = voice
+    layout, found = patch_actor_layout(out) if protect_hearts else (out, 0)
+    counts["actor layout hook"] += found
+    if layout != out:
+        lines.append("oot_patches: the actor filter's hooks in the layout reader in " + name)
+    out = layout
     out, whole = patch_whole_frames(out)
     counts["whole sites"] += out.count(WHOLE_MARK)   # (made now, or by an earlier run over this file)
     if whole:
@@ -1718,6 +1756,7 @@ def report(paths, counts, protect_hearts=False):
         done["zstd stream hook"] = 0
         done["zstd frames hook"] = 0
         done["voice option check"] = 0
+        done["actor layout hook"] = 0
     total = collections.Counter()
     for c in counts:
         total.update(c)

@@ -23,7 +23,8 @@ typedef struct MkwVkMonitor {
     int width, height;        /* desktop pixels, not DPI-scaled window coordinates */
     int flags;                /* HOS_MONITOR_* */
 } MkwVkMonitor;
-enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA, HOS_OPT_CHEAT_SPEED };
+enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA, HOS_OPT_CHEAT_SPEED,
+       HOS_OPT_CHEAT_ACTORS };   /* (HOS_OPT_CHEAT_ACTORS, version 38: 1 while the Debug tools are on, so the host applies the Actors page's switches) */
 /* (longshot) the Gameplay tab's Text size (host/oot_text_size.c): 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% */
 enum { HOS_OPT_TEXT_SIZE = 10 };
 /* (longshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
@@ -150,6 +151,15 @@ typedef struct MkwVkSetting {
 } MkwVkSetting;
 
 /* (version 38, longshot) the flag and change types of the Progress editor's calls (progress_api.h) */
+
+/* (version 38, longshot) one row of the Debug tab's Actors page: a family of the area's placed actors (MkwVkHost actors_list).
+   name is the family's pattern ("Animal_Cucco_*": the first two words of the kinds' names and a *; a kind with fewer words
+   alone); total are placed in the area, tied of them are linked to an event or a door and stay whatever the switch says, gone
+   were left out when the area last loaded; state is 0 on, 1 off (asked: it applies when the area loads again) */
+typedef struct MkwVkActorRow {
+    char name[64];
+    int32_t total, tied, gone, state;
+} MkwVkActorRow;
 
 /* (longshot, version 22) typed text for the Insert menu's text fields (MkwVkHost.take_text, host/rx_backend.c): a character
    comes as its Unicode code point, an editing key as HOS_TEXT_KEY | its Windows key code (VK_LEFT, VK_RIGHT, VK_HOME, VK_END,
@@ -343,6 +353,16 @@ typedef struct MkwVkHost {
     int (*progress_read)(const MkwVkFlag *flags, int n, int32_t *values);
     int (*progress_apply)(const MkwVkProgressOp *ops, int n);
     int (*progress_state)(int ticket);
+    /* (version 38, longshot) the Debug tab's Actors page (gpu/vk/vk_menu.cpp, host/oot_actors.c): the placed actors of the area
+       Link is in (the map's name into area, "" before a save is loaded), counted by family as its layouts load. actors_list
+       fills at most max rows, the most placed first, and returns how many there are; *never gets the count of placed actors
+       this tool never offers (doors, areas, anchors, geometry...). actors_set turns a family (a row's name) off (off 1) or back
+       on (0) for that area: it applies when the area loads again, and is kept until it is turned back on. actors_reload asks
+       the game to load the area again, Link at its entrance (the Teleport's own map change): 1 sent, 0 refused (the log says
+       why). Without the Debug tools on (HOS_OPT_CHEAT_ACTORS) the page's switches are not applied */
+    int (*actors_list)(MkwVkActorRow *rows, int max, char *area, int area_cap, int32_t *never);
+    void (*actors_set)(const char *family, int off);
+    int (*actors_reload)(void);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

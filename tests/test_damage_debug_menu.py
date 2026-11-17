@@ -45,6 +45,7 @@ def main():
     for name in ("tx_onoff", "tx_damage_taken", "tx_robust", "tx_intel_compiles"):
         source += block(menu, "const char* " + name + "(") + '\n'
     # Help text is not used by this navigation fixture.
+    source += 'const char* tx_vsync(int) { return ""; }\nconst char* hn_pace(int, int) { return nullptr; }\nconst char* hn_threaded(int, int) { return nullptr; }\nconst char* hn_present_queue(int, int) { return nullptr; }\n'   # (Frame pacing, Threaded rendering and Present queue's)
     source += 'const char* hn_robust(int, int) { return nullptr; }\n'
     source += 'const char* hn_astc_rgba8(int, int) { return nullptr; }\n'
     source += 'const char* hn_intel_compiles(int, int) { return nullptr; }\n'
@@ -116,7 +117,7 @@ int main() {
     assert(menu_transition_autosave() == 0 && saves == 1);
     int order[64], dev, heading;
     const char* expected[] = {"Debug tools", "Autosave:", "Heart protection", "Damage taken", "No-clip flight",
-        "Movement speed", "Switch age", "Inventory", "Teleport", "Mark position", "Return to mark",
+        "Movement speed", "Switch age", "Inventory", "Progress", "Teleport", "Actors in this area", "Mark position", "Return to mark",
         "Free camera", "Set time"};
     for (int env = 0; env < 2; ++env) for (int enabled = 0; enabled < 2; ++enabled) {
         cheats_env = env;
@@ -130,7 +131,7 @@ int main() {
         const int n = debug_rows(order, &dev, &heading);
         assert(heading >= 0);
         assert(dev == (env || enabled ? (int)std::size(expected) : kDebugGeneralRows));
-        assert(n == dev + 7); // Only the existing Developer rows follow (Frame pacing and Threaded rendering among them).
+        assert(n == dev + 8); // Only the existing Developer rows follow (Frame pacing, Threaded rendering and Present queue among them).
         for (int i = 0; i < dev; ++i) {
             const Row& row = rows[tab_row_to_global(TAB_DEBUG, order[i])];
             assert(!std::strcmp(row.name, expected[i]));
@@ -149,11 +150,11 @@ int main() {
         assert(opts.damage_taken == 3); // Hiding the tools must not reset the saved option.
         assert(menu_damage_taken() == (env || enabled ? 3 : 1)); // Hidden means Normal for the host.
     }
-    assert(kDebugGroups == 3 && kDebugTools == 11);
+    assert(kDebugGroups == 3 && kDebugTools == 13);
     assert(!std::strcmp(debug_groups[0].title, "Player"));
-    assert(debug_groups[0].from == 0 && debug_groups[0].to == 6);
-    assert(debug_groups[1].from == 6 && debug_groups[1].to == 9);
-    assert(debug_groups[2].from == 9 && debug_groups[2].to == 11);
+    assert(debug_groups[0].from == 0 && debug_groups[0].to == 7);   // (Player: ..., Inventory, Progress)
+    assert(debug_groups[1].from == 7 && debug_groups[1].to == 11);   // (Travel: Teleport, Actors in this area, Mark, Return)
+    assert(debug_groups[2].from == 11 && debug_groups[2].to == 13);
 }
 '''
     with tempfile.TemporaryDirectory(prefix="damage-debug-menu-") as tmp:

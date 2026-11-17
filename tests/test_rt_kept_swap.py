@@ -1,4 +1,4 @@
-"""The remembered copies a level of detail has replaced (gpu/vk/rt_kept_swap.h; vk_rt_scene.cpp; keptswap=0|1, RX_VK_RT_KEPT_SWAP, default ON; keptgone=0 is the kill switch too): the rule built as C++ (tests/test_rt_kept_swap.cpp: a swap lets the copy
+"""The remembered copies a level of detail has replaced (gpu/vk/rt_kept_swap.h; vk_rt_scene.cpp; keptswap=0|1, RX_VK_RT_KEPT_SWAP, default OFF; keptgone=0 is the kill switch too): the rule built as C++ (tests/test_rt_kept_swap.cpp: a swap lets the copy
 go; parts of one building drawn together, a culled building beside a neighbour, a late arrival are kept; a far picture is replaced by one of several near parts) and that the scene learns the pairs drawn together, judges
 only in the remembered loop, and says what it let go. No game, GPU or Vulkan.
 
@@ -33,7 +33,7 @@ def main():
     header = (VK / "rt_kept_swap.h").read_text(encoding="utf-8")
     need("vulkan" not in header.lower().replace("nothing of vulkan here", ""), "rt_kept_swap.h is free of Vulkan")
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
-    need('!getenv("RX_VK_RT_KEPT_SWAP") || atoi(getenv("RX_VK_RT_KEPT_SWAP")) != 0' in scene and "casters::keptswap_word()" in scene, "the word over the environment, default ON")
+    need('getenv("RX_VK_RT_KEPT_SWAP") && atoi(getenv("RX_VK_RT_KEPT_SWAP")) != 0' in scene and "casters::keptswap_word()" in scene, "the word over the environment, default OFF")
     need("if (casters::keptgone_word() == 0) return false;" in scene, "keptgone=0 is the kill switch of the swap rule too")
     need("const bool new_run = r.seen + 2 < frame;" in scene and "if (new_run) r.streak = frame;" in scene, "a run of the camera's draws is tracked")
     need("S.codrawn.add(drawn_now[i].key, drawn_now[j].key)" in scene and "kept_swap::overlap(drawn_now[i], drawn_now[j])" in scene, "the pairs drawn together are learnt")

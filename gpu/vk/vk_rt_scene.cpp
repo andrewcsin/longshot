@@ -3787,8 +3787,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     std::vector<TerrainJob> terrain_jobs;
     std::unordered_map<uint64_t, uint32_t> nth;   // (the same model drawn twice with other bones: the n-th draw of it keeps its own bottom level)
     std::vector<CutJob> cut_jobs;
-    const bool swap_on = [] {   // (default ON; keptswap=0 and RX_VK_RT_KEPT_SWAP=0 turn it off, and so does keptgone=0, the owner's kill switch for every kept-copy rule)
-        static const bool env = !getenv("RX_VK_RT_KEPT_SWAP") || atoi(getenv("RX_VK_RT_KEPT_SWAP")) != 0;
+    const bool swap_on = [] {   // (default OFF since the all-in build's run: it let go hundreds of buildings' copies an interval; keptswap=1 and RX_VK_RT_KEPT_SWAP=1 turn it on, keptgone=0 turns it off)
+        static const bool env = getenv("RX_VK_RT_KEPT_SWAP") && atoi(getenv("RX_VK_RT_KEPT_SWAP")) != 0;
         const int word = casters::keptswap_word();
         if (word >= 0) return word != 0;
         if (casters::keptgone_word() == 0) return false;

@@ -68,10 +68,14 @@ def check_host_callbacks(api, backend):
                 'monitor_count': 'hos_monitor_count',
                 'monitor_info': 'hos_monitor_info', 'monitor_select': 'hos_monitor_select',
                 'perf_tracking': 'hos_perf_tracking'}
+    progress = {'progress_read': 'host_progress_read', 'progress_apply': 'host_progress_apply',
+                'progress_state': 'host_progress_state'}
     assert len(fields) == len(table), 'Host interface/initializer lengths differ'
     start = fields.index('take_text')   # (later versions append their own after these)
     assert fields[start:start + len(expected)] == list(expected), 'Append monitor callbacks after out-of-memory without shifting earlier callbacks'
-    for field, value in expected.items():
+    start = fields.index('progress_read')   # (version 34 follows main's version 32 to 34 calls: rumble_test, the nfc_* ones and ab_frame)
+    assert start > fields.index('ab_frame') and fields[start:start + len(progress)] == list(progress), 'Append the progress calls after the last earlier callback (ab_frame) without shifting earlier callbacks'
+    for field, value in {**expected, **progress}.items():
         assert table[fields.index(field)] == value, 'Wrong host callback slot: ' + field
 
 PARSER = r'''
@@ -83,6 +87,7 @@ PARSER = r'''
 #include "gpu/vk/vk_api.h"
 _Static_assert(MKWVK_API_VERSION >= 26, "performance info needs a new ABI version");
 _Static_assert(MKWVK_API_VERSION >= 30, "opt-in pose sampling extends the performance ABI");
+_Static_assert(MKWVK_API_VERSION >= 34, "the Progress editor's calls extend the performance ABI (opt-in pose sampling)");
 _Static_assert(offsetof(MkwVkHost, options_path) == offsetof(MkwVkHost, take_text) + sizeof(((MkwVkHost *)0)->take_text),
                "keep the version-23 settings path after text input");
 _Static_assert(offsetof(MkwVkHost, audio_output_count) == offsetof(MkwVkHost, options_path) + sizeof(((MkwVkHost *)0)->options_path),
@@ -101,6 +106,11 @@ _Static_assert(offsetof(MkwVkHost, monitor_info) == offsetof(MkwVkHost, monitor_
                "monitor info slot follows monitor count");
 _Static_assert(offsetof(MkwVkHost, monitor_select) == offsetof(MkwVkHost, monitor_info) + sizeof(((MkwVkHost *)0)->monitor_info),
                "monitor select slot follows monitor info");
+_Static_assert(offsetof(MkwVkHost, progress_read) >= offsetof(MkwVkHost, ab_frame) + sizeof(((MkwVkHost *)0)->ab_frame),
+               "append the progress calls after the last earlier call (ab_frame, or what other pull requests appended after it) without shifting earlier callbacks");
+_Static_assert(offsetof(MkwVkHost, progress_apply) == offsetof(MkwVkHost, progress_read) + sizeof(((MkwVkHost *)0)->progress_read) &&
+               offsetof(MkwVkHost, progress_state) == offsetof(MkwVkHost, progress_apply) + sizeof(((MkwVkHost *)0)->progress_apply),
+               "the progress calls are read, apply, state");
 int main(void) {
     char id[HOS_OUTPUT_ID_CAP] = "old";
     assert(audio_output_copy_id(id, sizeof id, "opaque=id") && !strcmp(id, "opaque=id"));
@@ -190,7 +200,7 @@ def main():
         header = ROOT / 'host'
         src, exe = work/'parser.c', work/'parser.exe'
         src.write_text(PARSER, encoding='utf-8')
-        run([args.cc,'-std=c11','-Wall','-Wextra','-Werror','-I',ROOT,'-I',header,src,'-o',exe]);run([exe])
+        run([args.cc,'-std=c11','-Wall','-Wextra','-Werror','-D_CRT_SECURE_NO_WARNINGS','-I',ROOT,'-I',header,src,'-o',exe]);run([exe])
         # (the playback row's code: the Audio module's, gpu/vk/menu/audio.cpp, #1633)
         module = (ROOT / 'gpu/vk/menu/audio.cpp').read_text(encoding='utf-8')
         pick = re.search(r'^int output_pick = 0;.*\n', module, re.M)

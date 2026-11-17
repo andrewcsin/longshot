@@ -136,6 +136,7 @@ SW(HOS_OOT_CHEATS, player, bool, "the Debug tab's tools row (off)", "=1 turns th
 SW(HOS_OOT_PROTECT_HEARTS, attempt, bool, "off", "=1 turns heart protection on at start (the host's own, and the menu's when HOS_OOT_CHEATS=1).")
 SW(HOS_OOT_TELEPORT_EVENT, diag, string, "Dm_SY_BancChangeGo", "Names the game event the Debug tab's teleport runs, in place of Dm_SY_BancChangeGo.")
 SW(HOS_OOT_TELEPORT_STARTER, kill, bool, "the teleport's event is run with its starter", "=0 runs the Debug tab's teleport event without the starter.")
+SW(HOS_OOT_TRACE_PROGRESS, diag, bool, "off", "Logs one line for each change the Debug tab's Progress editor applies (the flag's hash, not a name) and one for each batch that stops.")
 SW(HOS_OOT_TRACE_SAVES, diag, bool, "off", "Logs each save request (reason, mode, caller) and each suppressed transition autosave.")
 SW(HOS_OPTIONS_FILE, diag, string, "--user's folder, the launcher's folder, else beside the game", "Names the settings file (longshot_options.ini) to use, so a scripted run leaves the player's alone.")
 SW(HOS_OS_YIELD, kill, bool, "off: nn::os::YieldThread gives up the virtual core only (no SwitchToThread)", "=1: the game's yields give up the processor too, as before; HOS_AB may flip it.")

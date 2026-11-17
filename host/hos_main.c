@@ -20,6 +20,7 @@
 #include "game_layout.h"
 #include "options_path.h"
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
+#include "oot_progress.h"   /* (the Progress editor's game side: Link's update applies its queue) */
 #include "../gpu/vk/vk_api.h"
 #include "../gpu/vk/oot_cheat_items.h"
 #include <math.h>
@@ -1062,45 +1063,48 @@ static struct {
     uint64_t result;          /* (and the event manager's answer to the request: 0 seen when the map did not change) */
 } teleport;
 
-static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {
-    teleport.why = "no such destination", teleport.banc = NULL;
-    if (index >= sizeof oot_destinations / sizeof oot_destinations[0]) return 0;
-    const int64_t now = hos_now_ns();
-    if (teleport.requested_at && now - teleport.requested_at < 8000000000LL) {
-        hos_log("cheats: teleport ignored, a request is still in progress");
+/* What every teleport checks before it builds a request: the last one was 8 s ago or more, the game's event manager and the
+   calls it needs are there, no event is playing and no map is loading. 1 with the time, the event manager and Link's age
+   (1: a child; as the game's flag reads when it has none), 0 with teleport.why the reason. quiet: no log line for a refusal,
+   for a caller that asks again at the next update and says so itself (oot_travel) */
+static int oot_teleport_ready(Ctx *c, int quiet, int64_t *now, uint64_t *events, int *child) {
+    *now = hos_now_ns();
+    if (teleport.requested_at && *now - teleport.requested_at < 8000000000LL) {
+        if (!quiet) hos_log("cheats: teleport ignored, a request is still in progress");
         teleport.why = "another teleport is still in progress (one every 8 s)";
         return 0;
     }
-    const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);
-    A64Fn make_arg = a64_lookup(0x80d99f10ULL), request = a64_lookup(0x80d9a820ULL);
-    A64Fn set_link = a64_lookup(0x802dc440ULL), release_link = a64_lookup(0x8022b6f0ULL);
-    if (!events || !make_arg || !request || !set_link || !release_link) {
-        hos_log("cheats: teleport unavailable (event manager %#llx)", (unsigned long long)events);
+    *events = oot_singleton(c, OOT_EVENTMGR_SLOT);
+    if (!*events || !a64_lookup(0x80d99f10ULL) || !a64_lookup(0x80d9a820ULL) || !a64_lookup(0x802dc440ULL) ||
+        !a64_lookup(0x8022b6f0ULL)) {
+        if (!quiet) hos_log("cheats: teleport unavailable (event manager %#llx)", (unsigned long long)*events);
         teleport.why = "the game's event manager is not there yet";
         return 0;
     }
-    if (recomp_load64(c, events + 104)) {   /* (the Main sequence's "Event" test: an event is playing) */
-        hos_log("cheats: teleport waits until the current event ends");
+    if (recomp_load64(c, *events + 104)) {   /* (the Main sequence's "Event" test: an event is playing) */
+        if (!quiet) hos_log("cheats: teleport waits until the current event ends");
         teleport.why = "an event is playing (a cutscene, a map change's)";
         return 0;
     }
-    int loading = 0, child = 1;
+    int loading = 0;
     if (oot_gamedata_bool(c, 0xef2b60c2u, &loading) && loading) {   /* Sequence_IsLoadingBanc */
-        hos_log("cheats: teleport ignored while a map loads");
+        if (!quiet) hos_log("cheats: teleport ignored while a map loads");
         teleport.why = "a map is loading";
         return 0;
     }
-    if (!oot_gamedata_bool(c, 0xcea220d3u, &child)) hos_log("cheats: Sequence_IsChildhood not found, using child maps");
-    const OotDestination *d = &oot_destinations[index];
-    const char *banc = child ? d->child_banc : d->adult_banc;
-    const char *start = child ? d->child_start : d->adult_start;
-    const char *boot = child ? d->child_boot : d->adult_boot;
-    if (!banc) {
-        hos_log("cheats: teleport %u has no %s map", index, child ? "child" : "adult");
-        teleport.why = child ? "this destination has no map for the child" : "this destination has no map for the adult";
-        return 0;
-    }
+    *child = 1;
+    if (!oot_gamedata_bool(c, 0xcea220d3u, child)) hos_log("cheats: Sequence_IsChildhood not found, using child maps");
+    return 1;
+}
 
+/* The teleport's core: the request of the event that changes the map to the start `start` of the map `banc`, arriving by the
+   event `boot` (the table's teleports, oot_teleport, and the Progress editor's travel, oot_travel, send theirs through it).
+   After oot_teleport_ready: now, events and child as it gave them. index: the table's row, for the log of the last one.
+   1 sent, 0 not (teleport.why says why). teleport.banc is left at banc, the caller's string */
+static int oot_teleport_send(Ctx *c, uint64_t actor, int64_t now, uint64_t events, int child, unsigned index,
+                             const char *banc, const char *start, const char *boot) {
+    A64Fn make_arg = a64_lookup(0x80d99f10ULL), request = a64_lookup(0x80d9a820ULL);
+    A64Fn set_link = a64_lookup(0x802dc440ULL), release_link = a64_lookup(0x8022b6f0ULL);
     /* The event reads its string arguments after this request returns, so they live in memory that stays. */
     static uint64_t strings;
     if (!strings) strings = hos_sys_alloc(512, 16);
@@ -1181,6 +1185,41 @@ static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {
     if (ok) teleport.banc = banc;
     else teleport.why = "the game's event request could not be built";
     return ok;   /* (sent; the request's own result is only logged) */
+}
+
+static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {
+    teleport.why = "no such destination", teleport.banc = NULL;
+    if (index >= sizeof oot_destinations / sizeof oot_destinations[0]) return 0;
+    int64_t now;
+    uint64_t events;
+    int child;
+    if (!oot_teleport_ready(c, 0, &now, &events, &child)) return 0;
+    const OotDestination *d = &oot_destinations[index];
+    const char *banc = child ? d->child_banc : d->adult_banc;
+    const char *start = child ? d->child_start : d->adult_start;
+    const char *boot = child ? d->child_boot : d->adult_boot;
+    if (!banc) {
+        hos_log("cheats: teleport %u has no %s map", index, child ? "child" : "adult");
+        teleport.why = child ? "this destination has no map for the child" : "this destination has no map for the adult";
+        return 0;
+    }
+    return oot_teleport_send(c, actor, now, events, child, index, banc, start, boot);
+}
+
+/* The Progress editor's travel (host/oot_progress.c, MKWVK_PROGRESS_TRAVEL): the map change to the start `start` of the map
+   `banc` (names the player's own game files give), arriving by the event `boot`, by the request the table's teleports send
+   and under the same checks. 1 sent, 0 not now (an event is playing, a map is loading, another teleport is less than 8 s
+   old: the caller asks again at the next update, so a refusal is not logged here). The strings are the caller's: the request
+   copies them (oot_teleport_send), and teleport.banc, which the bridge's reply reads, is not left at them */
+static int oot_travel(Ctx *c, uint64_t actor, const char *banc, const char *start, const char *boot) {
+    teleport.banc = NULL;
+    int64_t now;
+    uint64_t events;
+    int child;
+    if (!oot_teleport_ready(c, 1, &now, &events, &child)) return 0;
+    const int sent = oot_teleport_send(c, actor, now, events, child, ~0u, banc, start, boot);
+    teleport.banc = NULL;
+    return sent;
 }
 
 /* Writes a GameData bool directly: GameDataMgr+32 is the (hash, index) table (+44 its size), the bools are 24-byte
@@ -1518,6 +1557,9 @@ static int oot_flight_moved_away(Ctx *c, uint64_t actor, const float held[3]) {
     return apart > 2.0f * 2.0f;
 }
 
+/* What the Progress editor's changes call back into: the pouch's event and the travel (host/oot_progress.c) */
+static const OotProgressHooks oot_progress_game = {oot_pouch_change, oot_travel};
+
 static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components) {
     int rx_option(int id, int otherwise);
     static uint64_t flying_actor, marked_actor, marked_controller;
@@ -1567,6 +1609,7 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     } else if (action >= 100 && action < 124) {
         oot_set_time(c, action - 100);
     }
+    hos_oot_progress_update(c, actor, now, &oot_progress_game);   /* (the Progress editor's queue, after the action above, before the flight's early return) */
     if (!flying && action != 2 && action != 3) return;
 
     // Follow OneShotPhysicsCctChangePosition to Link's controller.

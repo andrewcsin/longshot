@@ -15,6 +15,7 @@
 int hos_monitor_count(void);
 int hos_monitor_info(int index, MkwVkMonitor *out);
 void hos_monitor_select(const char *id);
+#include "oot_progress.h"
 
 /* the stand-ins when there is no Vulkan back end (host/rx_nowgpu.c, host/posix/linux_stubs.c) */
 int wgr_start(void *hwnd);
@@ -242,6 +243,12 @@ static void host_slept_ns(int64_t out[2]) {
     out[1] = hos_slept_ns[1] + __atomic_load_n(&hos_acquire_slept_ns, __ATOMIC_RELAXED);
 }
 
+/* (longshot, API version 34) the Debug tools' Progress editor (host/oot_progress.c): the flags read from the menu's thread, the
+   changes queued for Link's updates */
+static int host_progress_read(const MkwVkFlag *flags, int n, int32_t *values) { return hos_oot_progress_read(flags, n, values); }
+static int host_progress_apply(const MkwVkProgressOp *ops, int n) { return hos_oot_progress_apply(ops, n); }
+static int host_progress_state(int ticket) { return hos_oot_progress_state(ticket); }
+
 /* (longshot) typed text for the Insert menu's text fields (MkwVkHost.take_text): the window's thread puts each character and
    editing key in (host/display.c WM_CHAR and WM_KEYDOWN, host/posix/display_sdl.c SDL's text input and key events), the menu
    takes them out at its frames, in order. Nothing is kept while no field has the keyboard, and the window then takes no text
@@ -310,6 +317,7 @@ static const MkwVkHost vk_host = {
     hos_nfc_count, hos_nfc_name, hos_nfc_tap, hos_nfc_state, hos_nfc_dir, hos_nfc_scan, hos_nfc_scan_name,
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
     hos_mod_info, hos_mod_edit, hos_mods_changed, hos_cheat_info, hos_cheat_set,
+    host_progress_read, host_progress_apply, host_progress_state,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

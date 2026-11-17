@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "../render/rx_nvn.h"   /* (the NVN objects and command records: C) */
+#include "progress_api.h"      /* (version 34: MkwVkFlag, MkwVkProgressOp) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -147,6 +148,8 @@ typedef struct MkwVkSetting {
     int value, lo, hi, step;
     int restart, fixed;   /* the change applies at the next start; nothing to choose on this PC (the menu shows it greyed) */
 } MkwVkSetting;
+
+/* (version 34, longshot) the flag and change types of the Progress editor's calls (progress_api.h) */
 
 /* (longshot, version 22) typed text for the Insert menu's text fields (MkwVkHost.take_text, host/rx_backend.c): a character
    comes as its Unicode code point, an editing key as HOS_TEXT_KEY | its Windows key code (VK_LEFT, VK_RIGHT, VK_HOME, VK_END,
@@ -331,6 +334,15 @@ typedef struct MkwVkHost {
     uint64_t (*mods_changed)(void);
     int (*cheat_info)(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
     void (*cheat_set)(int i, int on);
+    /* Version 34 (longshot): the Debug tools' Progress editor. progress_read: the live value of each of n flags into values
+       (MKWVK_FLAG_NONE for one the game does not have); returns n, or -1 while no save is loaded. Read on the caller's thread
+       from the game's memory. progress_apply: queue n changes (at most MKWVK_PROGRESS_MAX_OPS), applied in order at Link's next
+       updates through the game's own setters, at most 32 an update; returns a ticket above 0, or 0 when refused (no save is
+       loaded, an earlier batch is still waiting, too many). progress_state: 0 waiting, 1 all applied, 2 stopped (a ring of the
+       game was full or the game would not take a change: what was applied stays), -1 no such ticket */
+    int (*progress_read)(const MkwVkFlag *flags, int n, int32_t *values);
+    int (*progress_apply)(const MkwVkProgressOp *ops, int n);
+    int (*progress_state)(int ticket);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

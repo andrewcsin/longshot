@@ -20,6 +20,10 @@ steer it and read its state from a shell, a test or a coding agent. Standard lib
                                                 loading_start, loading_end, change, map [--map NAME]
     teleport [INDEX|MAP] [--arrive SECS]        (OoT) the debug teleport: sent or refused; none: the destinations
     age [child|adult] [--arrive SECS]           (OoT) the Debug tab's Switch age (none: the other age), reloading the map
+    camera X Y Z [--yaw D] [--pitch D] [--frames N] [--wait SECS]   (OoT) the free camera placed at the eye X Y Z (metres), looking
+                                                toward yaw (degrees, 0 toward +z, 90 toward +x) and pitch (up positive), for N
+                                                calls of the game's view hook (60); --wait: until they are done (status's free_camera)
+    camera --off                                the view handed back to the game's camera
     option get [NAME]  /  option set NAME VALUE the Insert menu's settings
     saves  /  slots [--thumbs DIR]              the save folder the game uses; its slots, newest first
     saves --repo [DIR]                          the saves in the repository (no game): names, README first lines
@@ -283,6 +287,31 @@ def show(a, reply, plain):
         print(plain(reply))
 
 
+def camera_command(a, b):
+    """camera X Y Z ... or camera --off: the free camera placed or handed back; with --wait, until its frames are done"""
+    if a.off:
+        if a.x is not None or a.wait is not None:
+            raise Failed("camera: --off goes alone", 2)
+        show(a, check(b.request("camera", off=True)), lambda r: "camera handed back to the game")
+        return
+    if a.y is None or a.z is None:
+        raise Failed("camera X Y Z (or --off)", 2)
+    r = check(b.request("camera", x=a.x, y=a.y, z=a.z, yaw=a.yaw, pitch=a.pitch, frames=a.frames))
+    if a.wait is None:
+        show(a, r, lambda r: "camera asked for, %d frames: status's free_camera says how many are left" % r["frames"])
+        return
+    end = time.monotonic() + a.wait   # (the hook takes it at its next call and counts the frames down: not pending, none to come)
+    while True:
+        st = check(b.request("status")).get("free_camera") or {}
+        if st and not st.get("pending") and not st.get("scripted"):
+            break
+        if time.monotonic() >= end:
+            raise Failed("camera: %d frames not done in %g s (the game's view is not being built: a load, the title?)"
+                         % (st.get("frames_left", a.frames), a.wait), 3)
+        time.sleep(0.05)
+    show(a, dict(r, free_camera=st), lambda r: "camera done: %d frames at %s" % (r["frames"], json.dumps(st.get("pose"))))
+
+
 def run(a):
     if a.command == "launch":
         return launch(a)
@@ -396,6 +425,8 @@ def run(a):
                 w = check(b.request("wait", timeout=a.arrive, event="loading_end"))
                 show(a, dict(r, arrived=w), lambda r: "age switch: the %s, in %s after %d frames (frame %d)" % (
                     plain_text(r["age"]), plain_text(r.get("map") or "-"), w["waited"], w["frame"]))
+        elif a.command == "camera":
+            camera_command(a, b)
         elif a.command == "option":
             if a.action == "get":
                 r = check(b.request("option_get", name=a.name))
@@ -1309,6 +1340,15 @@ def main(argv=None):
     q.add_argument("--arrive", type=float, metavar="SECS", help="then wait up to SECS until the map has reloaded (its "
                    "load ended)")
     q.add_argument("--no-wait", action="store_true", help="reply once asked, without whether the game took it")
+    q = sub.add_parser("camera", help="(OoT) the free camera placed at an eye, yaw and pitch for some of the view hook's calls")
+    q.add_argument("x", nargs="?", type=float, help="the eye, in metres")
+    q.add_argument("y", nargs="?", type=float)
+    q.add_argument("z", nargs="?", type=float)
+    q.add_argument("--yaw", type=float, default=0, help="the heading it looks toward, degrees: 0 toward +z, 90 toward +x")
+    q.add_argument("--pitch", type=float, default=0, help="degrees, up positive (-88 to 88)")
+    q.add_argument("--frames", type=int, default=60, help="calls of the game's view hook, about a frame each (1 to 216000)")
+    q.add_argument("--wait", type=float, metavar="SECS", help="then wait up to SECS until the frames are done")
+    q.add_argument("--off", action="store_true", help="hand the view back to the game's camera at once")
     q = sub.add_parser("saves", help="the save folder the game uses: its files, newest slot first")
     q.add_argument("--repo", nargs="?", const="", metavar="DIR", help="the saves in the repository instead (assets/saves, "
                    "no game needed): each with its README's first line; DIR another checkout")

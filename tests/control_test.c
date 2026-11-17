@@ -233,7 +233,41 @@ static void fake_teleport_cancel(int ticket) {
     if (tp_ticket == ticket) __atomic_store_n(&teleport_asked, -1, __ATOMIC_RELAXED);
     log_unlock();
 }
+/* (OoT) the free camera: an ask is taken by the game's thread at its next turn, which counts the frames down as the view hook
+   does, and the state says what it wrote */
+static HosControlCamera cam_asked;
+static volatile int cam_pending, cam_frames, cam_held;
+static HosControlCameraState cam_state;
+static int fake_camera(const HosControlCamera *req) {
+    log_lock();
+    cam_asked = *req, cam_pending = 1;
+    log_unlock();
+    return 1;
+}
+static int fake_camera_state(HosControlCameraState *out) {
+    log_lock();
+    *out = cam_state;
+    out->pending = cam_pending;
+    log_unlock();
+    return 1;
+}
+static void camera_turn(void) {
+    log_lock();
+    if (cam_pending && !cam_held) {
+        cam_pending = 0, cam_frames = cam_asked.frames;
+        if (!cam_frames) cam_state.active = cam_state.scripted = 0, cam_state.frames_left = 0;
+    }
+    if (cam_frames > 0) {
+        cam_state.valid = cam_state.active = 1, cam_state.x = cam_asked.x, cam_state.y = cam_asked.y, cam_state.z = cam_asked.z;
+        cam_state.yaw = cam_asked.yaw, cam_state.pitch = cam_asked.pitch;
+        cam_state.frames_left = --cam_frames, cam_state.scripted = cam_frames > 0;
+        if (!cam_frames) cam_state.active = 0;
+    }
+    log_unlock();
+}
+
 static HosControlGame game = {
+    .camera = fake_camera, .camera_state = fake_camera_state,
     .frame = fake_frame, .frame_info = fake_frame_info, .shot = fake_shot, .setting = fake_setting,
     .setting_set = fake_setting_set, .mem_region = fake_mem_region, .mem_read = fake_mem_read,
     .mem_write = fake_mem_write, .save_root = fake_save_root, .log = fake_log, .quit = fake_quit,
@@ -250,6 +284,7 @@ static void *game_thread(void *unused) {
         uint64_t b = 0;
         int32_t st[4] = {0, 0, 0, 0};
         const int ex = hos_control_input(&b, st);
+        camera_turn();
         if (!teleport_held) {   /* (taken, then done a while later, as the game's update takes it and then asks for it) */
             log_lock();
             const int t = __atomic_exchange_n(&teleport_asked, -1, __ATOMIC_RELAXED);
@@ -993,6 +1028,37 @@ int main(int argc, char **argv) {
         ask(sub, "{\"id\":\"u\",\"cmd\":\"unsubscribe\"}\n", "\"u\"", line, sizeof line, 2000);
         hangup(sub);
         puts("PASS: subscribe: presents, state changes, filtered log lines; unsubscribe");
+    }
+
+    /* (OoT) the free camera placed from a script: the reply is at once, status says the pose and the frames left, a bad
+       request is told apart, and off hands the view back */
+    {
+        ask(c, "{\"id\":60,\"cmd\":\"status\"}\n", "60", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"free_camera\":{\"active\":false,\"scripted\":false,\"frames_left\":0,\"pending\":false,\"pose\":null}"));
+        ask(c, "{\"id\":61,\"cmd\":\"camera\",\"x\":1,\"y\":2}\n", "61", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"error\":\"bad_request\""));
+        ask(c, "{\"id\":62,\"cmd\":\"camera\",\"x\":1,\"y\":2,\"z\":3,\"pitch\":89}\n", "62", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"error\":\"bad_request\""));
+        ask(c, "{\"id\":63,\"cmd\":\"camera\",\"x\":1,\"y\":2,\"z\":3,\"frames\":1.5}\n", "63", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"error\":\"bad_request\""));
+        cam_held = 1;
+        ask(c, "{\"id\":64,\"cmd\":\"camera\",\"x\":56.5,\"y\":105.25,\"z\":-34.75,\"yaw\":90,\"pitch\":-30,\"frames\":400}\n", "64", line,
+            sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"camera\":true,\"frames\":400"));
+        ask(c, "{\"id\":65,\"cmd\":\"status\"}\n", "65", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"pending\":true"));
+        cam_held = 0;
+        status_until(c, "66", "\"scripted\":true", NULL, line, sizeof line, 2000);
+        CHECK(strstr(line, "\"active\":true") && strstr(line, "\"pending\":false") &&
+              strstr(line, "\"pose\":{\"x\":56.500,\"y\":105.250,\"z\":-34.750,\"yaw\":90.00,\"pitch\":-30.00}"));
+        status_until(c, "67", "\"active\":false", NULL, line, sizeof line, 4000);
+        CHECK(strstr(line, "\"frames_left\":0") && strstr(line, "\"pose\":{\"x\":56.500"));
+        ask(c, "{\"id\":68,\"cmd\":\"camera\",\"x\":0,\"y\":0,\"z\":0,\"frames\":216000}\n", "68", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"camera\":true"));
+        ask(c, "{\"id\":69,\"cmd\":\"camera\",\"off\":true}\n", "69", line, sizeof line, 2000);
+        CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"camera\":false,\"frames\":0"));
+        status_until(c, "690", "\"scripted\":false", NULL, line, sizeof line, 2000);
+        CHECK(strstr(line, "\"active\":false") && strstr(line, "\"frames_left\":0"));
     }
 
     /* (OoT) the map and the teleport */

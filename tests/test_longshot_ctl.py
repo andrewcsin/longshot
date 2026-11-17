@@ -126,7 +126,9 @@ def serve(f):
         r = {"id": rid, "ok": True, "frame": frame[0]}
         if cmd == "status":
             r.update(protocol=1, fps=59.9, state="play", draws=2400.0, window={"width": 1280, "height": 720}, version="fake",
-                     map="KokiriForest_Child", game=game_state[0])
+                     map="KokiriForest_Child", game=game_state[0],
+                     free_camera={"active": False, "scripted": False, "frames_left": 0, "pending": False,
+                                  "pose": {"x": 1.0, "y": 2.0, "z": 3.0, "yaw": 90.0, "pitch": -30.0}})
             if os.environ.get("FAKE_SESSION"):
                 age = time.monotonic() - started
                 present = age >= float(os.environ.get("FAKE_PRESENT_AFTER", "0"))
@@ -147,6 +149,8 @@ def serve(f):
                 r.update(sent=None if req.get("wait") is False else True)
                 if r["sent"]:
                     r.update(map="GerudoFortress_Adult", accepted=req.get("to") != "gerudofortress_adult")
+        elif cmd == "camera":
+            r.update(camera=not req.get("off"), frames=0 if req.get("off") else req.get("frames", 60))
         elif cmd == "age":   # (Link is the child here: to the child is nothing to do)
             if req.get("to") == "child":
                 r.update(age="child", sent=False)
@@ -1121,6 +1125,18 @@ class LongshotCtl(unittest.TestCase):
         r = ctl("teleport", "refuse", env=self.env, check=1)
         self.assertIn("refused: the game refused the teleport: a map is loading", r.stderr)
         ctl("teleport", "--arrive", "5", env=self.env, check=2)
+        r = ctl("camera", "1", "2", "3", "--yaw", "90", "--pitch", "-30", "--frames", "120", env=self.env, check=0)
+        self.assertIn("camera asked for, 120 frames", r.stdout)
+        sent = self.last("camera")
+        self.assertEqual((sent["x"], sent["y"], sent["z"], sent["yaw"], sent["pitch"], sent["frames"]), (1, 2, 3, 90, -30, 120))
+        r = ctl("camera", "1", "2", "3", "--wait", "5", env=self.env, check=0)   # (status says it is done)
+        self.assertIn("camera done: 60 frames", r.stdout)
+        self.assertEqual(self.last("camera")["frames"], 60)
+        r = ctl("camera", "--off", env=self.env, check=0)
+        self.assertIn("handed back", r.stdout)
+        self.assertIs(self.last("camera")["off"], True)
+        ctl("camera", "1", "2", env=self.env, check=2)
+        ctl("camera", "--off", "1", "2", "3", env=self.env, check=2)
         r = ctl("age", env=self.env, check=0)   # (none: the other age, waited for)
         self.assertEqual(r.stdout.strip(), "age switch sent: the adult, reloading KokiriForest_Adult")
         self.assertEqual(self.last("age")["timeout"], 10)

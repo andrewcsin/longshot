@@ -36,6 +36,20 @@ typedef struct HosControlOotWatch {
     char flags[HOS_CONTROL_OOT_FLAGS][48];
 } HosControlOotWatch;
 
+/* (OoT) the free camera placed from a script: the eye in metres, the heading it looks toward in degrees (0 toward +z, 90
+   toward +x, as status's camera) and its elevation (up positive), held for `frames` calls of the view hook (0: handed back to
+   the game's camera). The pose the hook last wrote, for status: valid once the camera has been active, active while it
+   writes the view, scripted for the frames of a placing, frames_left of them still to come, pending while an ask waits for
+   the hook's next call */
+typedef struct HosControlCamera {
+    double x, y, z, yaw, pitch;
+    int frames;
+} HosControlCamera;
+typedef struct HosControlCameraState {
+    int valid, active, scripted, frames_left, pending;
+    double x, y, z, yaw, pitch;
+} HosControlCameraState;
+
 /* The game as the bridge sees it: control.c's own for the game, a fake one in tests/control_test.c */
 typedef struct HosControlGame {
     int64_t (*frame)(void);   /* the game's presents so far */
@@ -92,6 +106,10 @@ typedef struct HosControlGame {
     void (*oot_watch)(int slot, const HosControlOotWatch *watch);
     /* Consume the latest pending sample for that connection, 0 when none. No guest reads or socket I/O. */
     int (*oot_poll)(int slot, char *out, size_t cap);
+    /* (OoT) the free camera placed (the request taken at the hook's next call, a later ask replaces one not taken yet: 1 asked) and
+       its pose and frames left, for status */
+    int (*camera)(const HosControlCamera *req);
+    int (*camera_state)(HosControlCameraState *out);
 } HosControlGame;
 
 /* Listens on path and serves on a thread of its own. 0 when it could not (logged) */

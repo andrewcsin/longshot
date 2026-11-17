@@ -56,6 +56,11 @@ def main():
     need("1.0f - 0.9f * share" in cloth, "nearest first: the radius shrinks as the budget fills")
     need("void retry_unread(State& S) {" in cloth and "retry_unread(S);" in cloth and "programs read %llu of the %llu drawn" in cloth, "a program not read at the start is read on a retry, never taken as not swaying for want of being read, and the line says read against drawn")
     need("casters::mark_captured(row_now);" in scene, "the probe says an instance is a captured swaying-cloth draw")
+    draw = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
+    run = draw[draw.index("void precompile_run("):]
+    need("rt::cloth::prepare_run();" in run and "precompile_cloth_capture(*p, n);" in run, "the preparation makes the capture's stages and a pipeline for each note of a program that sways")
+    need("rt::scene_xfb_prepared(p)" in draw and "rt_xfb_pipeline(p, n.s, note_targets(n)" in draw, "the preparation's pipeline is the capture's own (rt_xfb_pipeline), none made for a program without a stage")
+    need("scene_xfb_prepare(list)" in cloth and "the capture's stages ready at the start" in cloth and "stages ready at the start %llu of the %llu programs flagged" in cloth, "the start and the cloth line say how many stages are ready of the programs flagged")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("The swaying cloth" in docs and "RX_VK_RT_CLOTH_TRIS" in docs and "cloth=0|1" in docs and "default **on**" in docs, "docs/ray-tracing.md says the capture, the cap, the word and that it is off")
     print("ok: test_rt_cloth_fix")

@@ -522,7 +522,7 @@ struct State {
     uint64_t st_remembered = 0;
     uint32_t preloaded = 0;   // (ours, not #727's: remembered models marked as the preload set)
     bool vram_hot = false;    // (ours, not #727's: the video memory is over the bound: idle bottom levels are freed and no kept caster builds a new one, vram_idle_pass)
-    uint64_t st_idle_freed = 0, st_idle_bytes = 0, st_idle_freed_seen = 0, st_idle_bytes_seen = 0, st_build_held = 0;
+    uint64_t st_idle_freed = 0, st_idle_bytes = 0, st_idle_freed_seen = 0, st_idle_bytes_seen = 0, st_idle_spared = 0, st_idle_spared_bytes = 0;
     kept_swap::CoDrawn codrawn;   // (ours, not #727's: the pairs of geometries the camera drew in one frame where their spheres overlap: parts of one thing, never levels of detail of it)
     uint64_t st_swap = 0, st_swap_pairs = 0;
     std::unordered_map<uint64_t, uint32_t> swap_by_program;
@@ -2439,8 +2439,9 @@ void xfb_dump(uint64_t id, const char* source, const std::vector<uint32_t>& befo
              (unsigned long long)id, source, before.size(), after.size(), dir && *dir ? "" : " (no RX_VK_RT_XFB_DUMP: not written)");
 }
 
-void xfb_scan(State& S) {
-    std::thread([&S] {
+/// (the body of xfb_scan, on the calling thread: the preparation's sync scan too, scene_xfb_prepare)
+void xfb_scan_run(State& S) {
+    {
         std::unordered_set<uint64_t> want;
         {
             std::lock_guard lk(S.xfb_mu);
@@ -2508,7 +2509,10 @@ void xfb_scan(State& S) {
         }
         S.xfb_scanning = false;
         logf("vk: rt scene: %zu of %zu vertex stages made to capture their positions (transform feedback)", got, want.size());
-    }).detach();
+    }
+}
+void xfb_scan(State& S) {
+    std::thread([&S] { xfb_scan_run(S); }).detach();
 }
 
 bool make_xfb(State& S) {
@@ -4354,10 +4358,6 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (!b.shown) inst::store().bottom_changed(&b, false);   // (ours, not #727's: its caster slots are kCaster now, not kBlocker)
             b.shown = true;
         }
-        if (stale && !b.built && S.vram_hot && at >= own) {   // (ours, not #727's: the video memory is over the bound: no new bottom level for a kept caster (the static shadow map's, a carried draw's); the frame's own draws build)
-            S.st_build_held++;
-            continue;
-        }
         if (stale && b.queued != frame && frame >= b.retry) {
             const uint32_t prims = (uint32_t)g.count / 3;
             Build k{};
@@ -4579,7 +4579,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (frame - swap_grid_frame >= 4 || swap_grid.empty()) {
                 swap_grid.clear(), swap_grid_frame = frame;
                 for (const auto& kv : S.remembered)
-                    if (kv.second.sphere && kv.second.frames >= 4) swap_grid[cell_key(cell_of(kv.second.sc[0]), cell_of(kv.second.sc[1]), cell_of(kv.second.sc[2]))].push_back(kv.first);
+                    if (kv.second.sphere && kv.second.frames >= 8) swap_grid[cell_key(cell_of(kv.second.sc[0]), cell_of(kv.second.sc[1]), cell_of(kv.second.sc[2]))].push_back(kv.first);
             }
         }
         const bool check = frame % 16 == 0 || (persist && !persist_check);   // (ours, not #727's: a slot is looked at once in 16 frames, and then it is checked)
@@ -5443,6 +5443,29 @@ VkShaderModule scene_xfb_module(const Program& p) {
     return VK_NULL_HANDLE;
 }
 
+size_t scene_xfb_prepare(const std::vector<std::pair<uint64_t, uint64_t>>& programs) {   // (ours, not #727's: the cloth capture's stages made before the first draw, vk_rt_cloth.cpp)
+    State& S = st();
+    if (!xfb_ok) return 0;
+    {
+        std::lock_guard lk(S.xfb_mu);
+        for (const auto& [key, variant] : programs) S.xfb_modules[mix(key, variant)];
+        if (S.xfb_scanning) return 0;   // (a scan is under way: its answer is for the next count)
+        S.xfb_scanning = true;
+    }
+    xfb_scan_run(S);
+    size_t ready = 0;
+    std::lock_guard lk(S.xfb_mu);
+    for (const auto& [key, variant] : programs) ready += S.xfb_modules[mix(key, variant)].done ? 1 : 0;
+    return ready;
+}
+
+VkShaderModule scene_xfb_prepared(const Program& p) {   // (ours, not #727's: the stage the preparation made, none asked of the cache)
+    State& S = st();
+    std::lock_guard lk(S.xfb_mu);
+    const auto it = S.xfb_modules.find(mix(p.key, p.variant));
+    return it != S.xfb_modules.end() && it->second.done ? it->second.module : VK_NULL_HANDLE;
+}
+
 void scene_xfb_drop() {
     State& M = st();
     std::lock_guard mk(M.mu);
@@ -5776,6 +5799,7 @@ void scene_present() {
     if (S.presents % 600 == 0 && inst::active())
         casters::report_kept(S.presents, inst::stable(), [](uint32_t row) { return inst::store().kind(row) != inst::kFree; }, S.preloaded, inst_limits().max_preload);   // (ours, not #727's: real and drawn now, real and kept, shadow-only)
     cloth::end_frame(S.presents);   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, every 600 presents)
+    if (S.presents % 600 == 0) memory_report(S);   // (ours, not #727's: what our parts hold of the video memory, counted at our allocation sites)
     if (S.presents % 600 == 0 && (S.st_swap || S.st_swap_pairs)) {   // (ours, not #727's: the remembered copies a level of detail replaced, by program, the top few)
         std::vector<std::pair<uint32_t, uint64_t>> top;
         for (const auto& kv : S.swap_by_program) top.push_back({kv.second, kv.first});

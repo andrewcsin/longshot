@@ -124,6 +124,10 @@ bool scene_xfb_wanted(const Program& p);
 /// and not only once the program cache's file has them
 void scene_program_translated(const Program& p, const std::vector<std::vector<uint32_t>>& spirv);
 VkShaderModule scene_xfb_module(const Program& p);
+/// (ours, not #727's) The cloth capture's vertex stages of the given programs (key, variant), made at once from the program cache on the calling thread: how many are ready after. The preparation's and the play's start (vk_rt_cloth.cpp)
+size_t scene_xfb_prepare(const std::vector<std::pair<uint64_t, uint64_t>>& programs);
+/// The capturing stage made for the program, none asked of the cache: null when not made
+VkShaderModule scene_xfb_prepared(const Program& p);
 bool scene_xfb_begin(VkCommandBuffer cmd);
 void scene_xfb_end(VkCommandBuffer cmd);
 void scene_xfb_drop();

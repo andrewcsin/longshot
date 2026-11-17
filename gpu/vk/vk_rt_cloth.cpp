@@ -15,6 +15,7 @@
 #include "rt_cloth_scan.h"
 #include "vk_rt_casters.h"
 #include "vk_internal.h"
+#include "vk_rt.h"
 #include "vk_shader.h"
 
 namespace mkwvk::rt::cloth {
@@ -46,6 +47,9 @@ struct State {
     uint64_t retries = 0, read_by_retry = 0;
     std::atomic<bool> cache_started{false}, cache_done{false};
     size_t scanned_total = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> flagged_programs;   // (key, variant of each program of the cache whose vertex stage sways: the capture's stages are made for these at the start)
+    uint64_t start_flagged = 0, start_ready = 0;                   // (the capture's stages ready after the start's making against the programs flagged; ~0: not made yet)
+    bool start_made = false, prepared_run = false;
 };
 State& st() {
     static State& s = *new State;
@@ -64,23 +68,37 @@ std::string words_text(const Scan& s) {
 }
 const char* pass_name(int pass) { return pass == 0 ? "the pre-pass" : pass == 1 ? "a sun cascade" : "the static shadow map"; }
 
+/// The program cache's vertex stages scanned on the calling thread, then the capture's stages of those that sway made (scene_xfb_prepare): the start of play and the preparation both do it, so the first draw finds them ready
+void scan_cache_run(State& S, const char* who) {
+    program_cache_each([&](const KeptProgram& k) {
+        if (k.mesh) return;
+        for (const auto& st : k.stages) {
+            if (st.first != VK_SHADER_STAGE_VERTEX_BIT) continue;
+            const Scan sc = scan_vertex(st.second.data(), st.second.size());
+            std::lock_guard lk(S.mu);
+            S.scans[id_of(k.key, k.variant)] = sc;
+            S.scanned_total++;
+            if (sc.ok && sc.sine_to_position) S.flagged_programs.emplace_back(k.key, k.variant);
+            break;
+        }
+    });
+    S.cache_done = true;
+    std::vector<std::pair<uint64_t, uint64_t>> list;
+    {
+        std::lock_guard lk(S.mu);
+        list = S.flagged_programs;
+    }
+    const size_t ready = fix_on() ? scene_xfb_prepare(list) : 0;
+    {
+        std::lock_guard lk(S.mu);
+        S.start_flagged = list.size(), S.start_ready = ready, S.start_made = true;
+    }
+    logf("vk: rt cloth: %s: the program cache's vertex stages scanned (%zu in all so far); the capture's stages ready at the start: %zu of the %zu programs flagged", who, st().scanned_total, ready, list.size());
+}
+
 void scan_cache(State& S) {
     if (S.cache_started.exchange(true)) return;
-    std::thread([&S] {
-        program_cache_each([&](const KeptProgram& k) {
-            if (k.mesh) return;
-            for (const auto& st : k.stages) {
-                if (st.first != VK_SHADER_STAGE_VERTEX_BIT) continue;
-                const Scan sc = scan_vertex(st.second.data(), st.second.size());
-                std::lock_guard lk(S.mu);
-                S.scans[id_of(k.key, k.variant)] = sc;
-                S.scanned_total++;
-                break;
-            }
-        });
-        S.cache_done = true;
-        logf("vk: rt cloth: the program cache's vertex stages scanned: %zu in all so far", st().scanned_total);
-    }).detach();
+    std::thread([&S] { scan_cache_run(S, "play"); }).detach();
 }
 
 /// The programs asked of and not read (the cache was empty or short at the start, or they were made since): the cache is read again, for them alone, every minute while there are any. A program is never taken as "not swaying" for want of being read
@@ -117,6 +135,14 @@ void retry_unread(State& S) {
 bool on() {
     static const bool v = env_on("RX_VK_RT_CLOTH_PROBE");
     return v;
+}
+
+size_t prepare_run() {
+    State& S = st();
+    if (!fix_on() || S.cache_started.exchange(true)) return 0;
+    scan_cache_run(S, "preparation");
+    std::lock_guard lk(S.mu);
+    return S.start_ready;
 }
 
 bool fix_on() {
@@ -192,8 +218,8 @@ void fix_report(uint64_t presents) {
     std::lock_guard lk(S.mu);
     if (!S.fix_frames) return;
     const double f = static_cast<double>(S.fix_frames);
-    logf("vk: rt cloth: capture %s: a frame has %.1f draws of the swaying cloth taken (%.0f triangles; pre-pass %.1f, cascades %.1f), %.1f left out for the cap, %.1f for the distance, %.1f asked and not captured (the "
-         "capturing vertex stage was not ready), %.1f cut-outs left to their rest shape (their cut does not go with the capture: bits not made yet, or not bits), %.1f draws of programs not read yet; programs read %llu of the %llu drawn (%llu not read, %llu retries of the cache, %llu read by them: a blind scan shows here); of the draws taken %.1f are cut-outs with their baked bits and the rest are solid", fix_on() ? "on" : "off", static_cast<double>(S.fix_taken_n[0] + S.fix_taken_n[1]) / f,
+    logf("vk: rt cloth: capture %s (stages ready at the start %llu of the %llu programs flagged%s): a frame has %.1f draws of the swaying cloth taken (%.0f triangles; pre-pass %.1f, cascades %.1f), %.1f left out for the cap, %.1f for the distance, %.1f asked and not captured (the "
+         "capturing vertex stage was not ready), %.1f cut-outs left to their rest shape (their cut does not go with the capture: bits not made yet, or not bits), %.1f draws of programs not read yet; programs read %llu of the %llu drawn (%llu not read, %llu retries of the cache, %llu read by them: a blind scan shows here); of the draws taken %.1f are cut-outs with their baked bits and the rest are solid", fix_on() ? "on" : "off", static_cast<unsigned long long>(S.start_ready), static_cast<unsigned long long>(S.start_flagged), S.start_made ? "" : ", not made yet", static_cast<double>(S.fix_taken_n[0] + S.fix_taken_n[1]) / f,
          static_cast<double>(S.fix_tris[0] + S.fix_tris[1]) / f, static_cast<double>(S.fix_taken_n[0]) / f, static_cast<double>(S.fix_taken_n[1]) / f, static_cast<double>(S.fix_cap) / f,
          static_cast<double>(S.fix_far) / f, static_cast<double>(S.fix_not_ready_n) / f, static_cast<double>(S.fix_cut_refused_n) / f, static_cast<double>(S.fix_unknown) / f, static_cast<unsigned long long>(S.asked.size() - S.unknown.size()), static_cast<unsigned long long>(S.asked.size()), static_cast<unsigned long long>(S.unknown.size()), static_cast<unsigned long long>(S.retries), static_cast<unsigned long long>(S.read_by_retry), static_cast<double>(S.fix_cut_taken_n) / f);
     S.fix_taken_n[0] = S.fix_taken_n[1] = S.fix_tris[0] = S.fix_tris[1] = S.fix_cap = S.fix_far = S.fix_not_ready_n = S.fix_frames = S.fix_unknown = S.fix_cut_refused_n = S.fix_cut_taken_n = 0;

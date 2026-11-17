@@ -45,6 +45,7 @@
 #include "dlss_actor.h"
 #include "vk_rt.h"
 #include "vk_rt_cost.h"   // (ours, not #727's: RX_VK_RT_COST)
+#include "vk_rt_cloth.h"   // (ours, not #727's: the preparation of the cloth capture)
 namespace rt_cost = mkwvk::rt::cost;
 #include "vk_temporal.h"
 #include "vk_fsr3.h"          // (AMD FSR 3.1 in the gameplay upscale's place)
@@ -9411,6 +9412,13 @@ void precompile_water_variant(const Program& p, const PipeNote& n) {
     } else if (wmade) vkDestroyPipeline(dev.device, wmade, nullptr);
 }
 
+/// (ours, not #727's) The swaying cloth's capture pipeline for a note whose program the cloth scan flagged: the game's state with the capturing vertex stage (rt_xfb_pipeline), made in the preparation as the capture asks for it in play (the pipeline cache keeps it by the module's code)
+std::atomic<size_t> precompile_cloth_built{0};
+void precompile_cloth_capture(const Program& p, const PipeNote& n) {
+    const VkShaderModule m = rt::scene_xfb_prepared(p);
+    if (m && rt_xfb_pipeline(p, n.s, note_targets(n), static_cast<VkPrimitiveTopology>(n.topo), m)) precompile_cloth_built++;
+}
+
 void precompile_run(void (*progress)(size_t done, size_t total)) {
     // (longshot, RX_VK_LOAD=create: only once every note has been built into the pipeline cache, so that a load from the
     // caches alone never meets a pipeline the prepare should have compiled. The first start after a preparation builds them
@@ -9501,6 +9509,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             if (const Program* p = program_find(n->prog, n->variant)) patched += rt::program_patched(*p) ? 1 : 0;
         rt::precompile_report(graphics_n, patched);
     }
+    const size_t cloth_ready = rt::cloth::prepare_run();   // (ours, not #727's: the swaying cloth's capturing vertex stages, made here when the capture is on in this process's environment)
     Pre* pre = new Pre;
     pre->notes = std::move(notes), pre->computes = std::move(computes), pre->fallbacks = std::move(fallbacks);
     auto& next = pre->next;
@@ -9564,6 +9573,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                         e->ready.store(true, std::memory_order_release);
                         pipelines.emplace(n.key, std::move(e));
                     } else if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (unpublished: play or another note already owns the entry)
+                    precompile_cloth_capture(*p, n);   // (ours, not #727's: the swaying cloth's capture pipeline of the note, if its program sways)
                     precompile_water_variant(*p, n);   // (ours, not #727's: the water program's variant too, the mode's lighting, under its own key: play draws with it, and it was made at first sight)
                 }
             }
@@ -9612,6 +9622,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
          "of it the caches opened, the notes and programs read)", programs_n, graphics_n, computes_n, fallbacks_n,
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), read_ms);
     rt::precompile_variants_report(precompile_water_built.load());   // (ours, not #727's)
+    logf("vk: precompile: the swaying cloth's capture: %zu capturing vertex stages made, %zu capture pipelines built (the capture is %s in this environment)", cloth_ready, precompile_cloth_built.load(), rt::cloth::fix_on() ? "on" : "off");   // (ours, not #727's)
     logf("vk: precompile: compute pipelines: %zu kept ready (%zu from the pipeline caches, %zu compiled now), %zu not made",
          cs_cached + cs_compiled, cs_cached, cs_compiled, cs_failed);
     // (every note built, by a run that got to its end: RX_VK_LOAD=create may load them from the caches from the next start on)

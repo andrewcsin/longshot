@@ -44,6 +44,7 @@
 #include "sparse_spare.h"
 #include "linux_pressure.h"
 #include "page_table_census.h"   // (the page table's windows, and the census of the pools outside them)
+#include "mem_account.h"
 #include <atomic>
 #include <unordered_set>
 #ifdef __linux__
@@ -1054,6 +1055,7 @@ std::vector<std::unique_ptr<Capture>> spare;   // (taken ones, their buffers kep
 struct CapEntry { uint32_t gen, slot; };
 constexpr uint64_t kCapChunkPages = 1u << 16;   // (a chunk of the table: 256 MB of guest memory, made when first used)
 std::vector<std::unique_ptr<CapEntry[]>> cap_table;
+uint64_t cap_table_chunks = 0;   // (the chunks made, for the budget line: mem_account.h. Written where cap_table is)
 inline CapEntry cap_entry(uint64_t page) {
     const uint64_t c = page / kCapChunkPages;
     if (c >= cap_table.size() || !cap_table[c]) return {0, 0};
@@ -1065,6 +1067,7 @@ inline void cap_entry_set(uint64_t page, CapEntry e) {
     if (!cap_table[c]) {
         cap_table[c].reset(new CapEntry[kCapChunkPages]);
         std::memset(cap_table[c].get(), 0, kCapChunkPages * sizeof(CapEntry));
+        cap_table_chunks++;
     }
     cap_table[c][page % kCapChunkPages] = e;
 }
@@ -4779,6 +4782,62 @@ retired_give_back::Mode retired_mode() {
     }();
     return m;
 }
+// (mem_account.h) What the pools here hold, for the budget line. texture_frame logs it without pools_mu, so the counters that
+// lock guards are copied here at each submission, with it held (retired_imports_give_back); the capture spares and the staging
+// blocks kept are read under their own leaf locks when the line is made, every 600 presents. Not counted, so in the line's
+// "unaccounted": a mirror or a shadow given back until the GPU is past it (dead_mirrors, dead_sparse, dead_shadows), a
+// capture's buffer and staging block while the capture is being taken
+extern uint64_t shadow_bytes, evicted_import_bytes;   // (below)
+namespace {
+struct {
+    std::atomic<uint64_t> imports{0}, imports_going{0}, retired_imports{0}, retired_records{0}, mirrors{0}, shadows{0}, captures{0},
+        cap_table{0};
+    std::atomic<bool> captures_in_vram{false};
+} account;
+void account_publish(uint64_t live_bytes, uint64_t retired_bytes) {   // (pools_mu held)
+    const auto set = [](std::atomic<uint64_t>& a, uint64_t v) { a.store(v, std::memory_order_relaxed); };
+    // (an import given back is the driver's until the GPU is past it: dead_imports and evicted_pools)
+    set(account.imports_going, dead_import_bytes + evicted_import_bytes);
+    set(account.imports, live_bytes + dead_import_bytes + evicted_import_bytes);
+    set(account.retired_imports, retired_bytes);
+    set(account.retired_records, retired_pools.size() * sizeof(Pool));
+    set(account.mirrors, mirror_bytes);
+    set(account.shadows, shadow_bytes);
+    set(account.captures, cap_bytes);
+    set(account.cap_table, cap_table_chunks * kCapChunkPages * sizeof(CapEntry));
+    // (the captures' buffers are all of one kind of memory: asked of the first one kept)
+    static bool asked;
+    if (!asked && !cap_bufs.empty()) asked = true, account.captures_in_vram = allocation_in_vram(cap_bufs.begin()->second.alloc);
+}
+[[maybe_unused]] const bool account_registered = [] {
+    using namespace mem_account;
+    static const auto get = [](const std::atomic<uint64_t>& a) { return a.load(std::memory_order_relaxed); };
+    // (guest memory the driver has pinned. It counts it in a system heap, or in the device's where that is the only one)
+    static const auto pinned = [] { return system_heap_exists() ? RAM : VRAM; };
+    add({"imports", [](Report& r) { r.held[pinned()] = get(account.imports), r.pending[pinned()] = get(account.imports_going); }});
+    add({"retired imports", [](Report& r) { r.held[pinned()] = get(account.retired_imports); }});
+    add({"retired records", [](Report& r) { r.held[RAM] = get(account.retired_records); }});
+    add({"mirrors", [](Report& r) { r.held[VRAM] = get(account.mirrors); }});
+    add({"shadows", [](Report& r) { r.held[VRAM] = get(account.shadows); }});
+    add({"captures", [](Report& r) { r.held[account.captures_in_vram ? VRAM : RAM] = get(account.captures); }});
+    add({"capture spares", [](Report& r) {
+             // (cap_buf_get holds the lock while it makes a buffer, ~100 ms of vkAllocateMemory on AMD's driver: the line does
+             // not wait for that, it says what the spares held at the last look)
+             static uint64_t last[kLedgers];
+             if (std::unique_lock lk(cap_free_mu, std::try_to_lock); lk.owns_lock()) {
+                 last[VRAM] = last[RAM] = 0;
+                 for (const FreeBuf& f : cap_free) last[allocation_in_vram(f.alloc) ? VRAM : RAM] += f.size;
+             }
+             for (const auto l : {VRAM, RAM}) r.held[l] = r.reuse[l] = last[l];
+         }});
+    add({"capture staging spares", [](Report& r) {
+             std::lock_guard lk(stage_mu);
+             r.held[RAM] = r.reuse[RAM] = stage_free_bytes;
+         }});
+    add({"capture table", [](Report& r) { r.held[RAM] = get(account.cap_table); }});
+    return true;
+}();
+}  // namespace
 void retired_imports_give_back() {   // (pools_mu held)
     using retired_give_back::Mode;
     const Mode mode = retired_mode();
@@ -4827,6 +4886,7 @@ void retired_imports_give_back() {   // (pools_mu held)
         }
         retired_alive++, retired_bytes += p.hi - p.lo;
     }
+    account_publish(live_bytes, retired_bytes);
     static uint64_t logged_epoch;
     if (mirror_epoch - logged_epoch >= 1200) {
         logged_epoch = mirror_epoch;

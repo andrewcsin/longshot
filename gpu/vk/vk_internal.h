@@ -438,6 +438,13 @@ bool image_compact_pass_end(uint64_t* freed_bytes, uint32_t* freed_blocks);
 void destroy_image(VkImage image, VmaAllocation allocation);
 /// What an allocation really takes (VkMemoryRequirements.size: padding, alignment, the driver's metadata), 0 for none
 uint64_t allocation_size(VmaAllocation allocation);
+/// (mem_account.h) What the images create_image made and destroy_image has not destroyed take, by allocation_size: those in a
+/// device-local heap, or those in system memory; whether an allocation's memory is in a device-local heap (false for none);
+/// and whether the device has a heap that is not device-local (an integrated GPU with one heap has none: the driver counts all
+/// the renderer holds as the device's)
+uint64_t images_made_bytes(bool in_vram);
+bool allocation_in_vram(VmaAllocation allocation);
+bool system_heap_exists();
 /// (dedicated: its own memory object, not a share of a 64 MB block: for the 16 to 32 MB ones that fit two to a block and leave
 /// the rest of it free)
 bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, VkBuffer& buffer,

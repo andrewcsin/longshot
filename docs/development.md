@@ -57,7 +57,7 @@ Run everything with `python -I` from this folder.
 | `python -I nx2/test_leaf.py [--count 3000 --states 4] [--calls]` | random whole functions (or call trees), Unicorn vs recompiled native code on the real image |
 | `python -I nx2/lift.py --standalone --write` then `python -I nx2/build.py --standalone --jobs 4` | the standalone game: `work/sa/build/longshot.exe` + `longshot_vk.dll` |
 | `powershell -File scripts/run-vk.ps1 [-Window] [-Seconds 120] [-Name x]` | a muted test run on Vulkan, with screenshots in `work/runs/<name>/shots` |
-| `python -I scripts/memtour.py <game folder> --save <save folder> [--dests 13,1,2 \| all] [--dwell 40]` | a memory tour (Linux): the game folder started headless through the control bridge, the save loaded, a teleport through areas with a walk in each, and the game's resident + swapped memory, `MemAvailable` and swap sampled every 2 s: `mem.csv`, `marks.csv` and `summary.md` (peaks and each area's numbers) in a new folder. For "the game outgrows my RAM" reports, and for A/B runs of a change that should move it ([control.md](control.md)) |
+| `python -I scripts/memtour.py <game folder> --save <save folder> [--dests 13,1,2 \| all] [--dwell 40]` | a memory tour (Linux): the game folder started headless through the control bridge, the save loaded, a teleport through areas with a walk in each, and the game's resident + swapped memory, `MemAvailable` and swap sampled every 2 s, with the renderer's newest `vk: budget:` line (its pools' VRAM and RAM): `mem.csv`, `marks.csv` and `summary.md` (peaks and each area's numbers) in a new folder. For "the game outgrows my RAM" reports, and for A/B runs of a change that should move it ([control.md](control.md)) |
 | `python -I scripts/profile_report.py <profile folder>` | the [profiling mode](#the-profiling-mode)'s folder (`HOS_PROFILE=1`) read into `report.md` (frame times, what limits the frame, the hottest code by thread, each stutter's causes), `trace.json.gz` for Perfetto (each thread's stack over time, frames, waits, counters) and `speedscope.json` (flame graphs) |
 | `python -I scripts/prof.py <stacks file>` | a profile sampled with `HOS_PROFILE_EVERY=<seconds>` + `HOS_SAMPLE=<thread>` + `HOS_SAMPLE_FILE=<stacks file>` (the sampler runs only with `HOS_PROFILE_EVERY` set), named from the linker maps |
 | `python -I scripts/coverage/cover.py run <game folder> [--gen <lifted C folder>]` | which lifted functions a play session runs, and when each first ran (Windows; a DLL loaded into the built game marks each `f_` function once; Ctrl+Alt+M marks the title screen, being in play and later moments): `report` (their share of the lifted C and its compile cost, how many had run by each mark, a hot list's cover) and `compare` (one session's functions as a list, another session played against it) read the run folder on any OS. Results go to `%LOCALAPPDATA%\LongshotCover`: offsets, names and times, nothing from the game |
@@ -635,6 +635,22 @@ call its own driver function, including sparse-memory release.
 
 Pipeline-cache file ownership, temporary storage and failure behavior are described in
 [pipeline cache storage](pipeline-cache-storage.md).
+
+Every 600 presents the log has the renderer's memory lines: `vk: memory:` (the process's working set and private memory, the
+staging arenas), `vk: memory heaps:` and `vk: image blocks` (what the allocator holds in each heap and image pool),
+`vk: render target images:`, `vk: VRAM:` (the driver's count and allowance, the textures and their budget) and
+`vk: budget:`, which sums what every pool of the renderer holds (`gpu/vk/mem_account.h`):
+`vk: budget: VRAM <sum> of <allowed> MB (<used> MB by the driver, <unaccounted> MB unaccounted): <pool> <MB>, ...; RAM <sum> MB
+(the process's private memory <private> MB): <pool> <MB>, ...`. The pools are listed largest first, those under 1 MB together
+as `others`. VRAM is what the driver counts for the device (on an integrated GPU with one heap, everything); RAM is system
+memory. The process's private memory is printed beside the RAM sum, not as a whole it is part of: on Linux the guest memory
+behind `imports` is shared memory, outside that figure. `unaccounted` is what no pool reports: the driver's count less the
+sum, so the driver's own objects, the pipelines, an upscaler's library, what the renderer holds that no pool counts yet (the
+recordings' streams, the mesh rings, a mirror or a shadow given back until the GPU is past it, a capture's buffer and staging
+block while it is taken, a dead sparse texture's memory), and any pool's counting error. It is below zero when the pools
+count more than the driver does, and `unaccounted n/a` where the driver gives no count of its own (no
+`VK_EXT_memory_budget`). The line is counted only: no limit or eviction follows it. `scripts/memtour.py` writes its figures
+into `mem.csv`.
 
 | Switch | What it does |
 |---|---|

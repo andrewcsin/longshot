@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "rt_emissive.h"
 #include "rt_emitters_policy.h"
 
 namespace mkwvk::rt_grid {
@@ -90,10 +91,13 @@ inline Params params_from(const char* cell, const char* per_cell, const char* ca
 }
 /// The buffer's size in bytes: the header, the lights' region, and the largest table and index list
 inline uint64_t buffer_bytes(const Params& p) {
-    return (static_cast<uint64_t>(kHeadWords) + static_cast<uint64_t>(p.capacity) * kLightWords + static_cast<uint64_t>(kTableMax) * kBucketWords + kIndexMax + static_cast<uint64_t>(p.capacity) * kPaneLightWords) * 4;
+    return (static_cast<uint64_t>(kHeadWords) + static_cast<uint64_t>(p.capacity) * kLightWords + static_cast<uint64_t>(kTableMax) * kBucketWords + kIndexMax + static_cast<uint64_t>(p.capacity) * kPaneLightWords) * 4 +
+           rt_emissive::region_bytes(p.capacity);   // (the emissive region after the pane region: rt_emissive.h)
 }
 /// The pane region's first word: after the lights, the largest table and the largest index list (so that it stays where it is whatever the grid's size)
 inline uint32_t pane_region_word(const Params& p) { return kHeadWords + p.capacity * kLightWords + kTableMax * kBucketWords + kIndexMax; }
+/// The emissive region's first word: after the pane region (the shader finds it as the header's word 7 + the capacity * kPaneLightWords, the capacity being (word 4 - 8) / 20)
+inline uint32_t emissive_region_word(const Params& p) { return pane_region_word(p) + p.capacity * kPaneLightWords; }
 
 struct Stats {
     uint32_t lights = 0, cells = 0, most = 0, overflowed = 0, dropped = 0, table = 0, indices = 0, probes = 0;
@@ -259,6 +263,8 @@ struct Entry {
     bool leaving = false;           // (it is no longer made: it fades out and is let go)
     float entered_range = 0;        // (the range it has in the grid; 0: not entered yet)
     float entered_place[3]{};
+    std::shared_ptr<const std::vector<float>> ball;   // (a bulb's ball for the emissive list: its 80 triangles at its place and drawn radius, made once)
+    float emitted[3]{};                               // (the colour its emissive record has: the record is patched when the light's colour moves by a twentieth: the hour moves a bulb's)
 };
 
 struct BookStats {
@@ -302,11 +308,15 @@ public:
             const auto it = at.find(e.key);
             if (it != at.end()) {
                 Entry& have = entries_[it->second];
+                if (have.e.slot != e.slot || have.e.slot_has_record != e.slot_has_record || have.e.withheld != e.withheld || have.e.tris != e.tris) emissive_dirty_ = true;   // (the emissive list is made again)
+                for (int c = 0; c < 3; c++)
+                    if (std::fabs(e.colour[c] - have.emitted[c]) > 0.05f * std::max(have.emitted[c], 1e-3f)) colour_dirty_ = true;   // (the records' colours are patched)
                 have.e = e, have.leaving = false;
             } else {
                 Entry n;
                 n.e = e;
                 entries_.push_back(n);
+                emissive_dirty_ = true;
                 at[e.key] = entries_.size() - 1;
                 dirty = true;
             }
@@ -334,10 +344,15 @@ public:
         }
         if (dirty || !built_) rebuild();
         words(look);
+        if (dirty || emissive_dirty_ || emissive_version_ == 0) make_emissive();
+        else if (colour_dirty_) patch_emissive_colours();
     }
     /// The lights' words (capacity * 20 reserved, the first count * 20 used), and a number that changes when they do
     const std::vector<uint32_t>& lights() const { return lights_; }
     uint64_t lights_version() const { return lights_version_; }
+    /// The emissive triangles of the lights (rt_emissive.h), in the grid's light numbers, and a number that changes when the list does (the set of lights, a slot or a withheld draw: not a colour)
+    const rt_emissive::Built& emissive() const { return emissive_; }
+    uint64_t emissive_version() const { return emissive_version_; }
     /// The panes' words (kPaneLightWords a light, the first count lights' used), and a number that changes when they do (the set of lights or a light's panes: not the colours)
     const std::vector<uint32_t>& panes() const { return panes_; }
     uint64_t panes_version() const { return panes_version_; }
@@ -371,6 +386,52 @@ private:
         stats_.rebuilds++, stats_.rebuild_ms += grid_.stats.ms, stats_.last_ms = grid_.stats.ms;
         lights_.clear();   // (the numbers changed: the words are made again)
     }
+    /// The emissive list: for each light in the grid's numbers its triangles (a pane's or glass's real ones, a bulb's ball), the slot or the value it emits. A draw withheld from the emission records (cloth) has no
+    /// triangle: it is not in the list. The colours are the game's (gain 1: the lantern light row scales our stand-in lights, not a surface's emission)
+    void make_emissive() {
+        emissive_dirty_ = false;
+        std::vector<rt_emissive::Source> sources(entries_.size());
+        for (size_t i = 0; i < entries_.size(); i++) {
+            Entry& en = entries_[i];
+            const rt_emitters::Emitter& e = en.e;
+            rt_emissive::Source& s = sources[i];
+            s.kind = e.kind;
+            for (int c = 0; c < 3; c++) s.emission[c] = e.colour[c];
+            if (e.withheld) continue;   // (no triangles: nothing to aim at)
+            if (e.kind == rt_emitters::kBulb) {
+                if (!en.ball && e.drawn_radius > 0.0f) {
+                    auto ball = std::make_shared<std::vector<float>>();
+                    rt_emissive::icosphere(e.place, e.drawn_radius, *ball);
+                    en.ball = std::move(ball);
+                }
+                s.tris = en.ball.get(), s.flags = rt_emissive::kBulb | rt_emissive::kClosed;
+                continue;
+            }
+            s.tris = e.tris.get();
+            s.flags = e.flat ? rt_emissive::kOneSided : rt_emissive::kClosed;
+            if (e.slot != rt_emissive::kNoSlot && e.slot_has_record) s.slot = e.slot, s.flags |= rt_emissive::kHasSlot;
+            else s.flags |= rt_emissive::kGuess;
+        }
+        for (Entry& en : entries_)
+            for (int c = 0; c < 3; c++) en.emitted[c] = en.e.colour[c];
+        colour_dirty_ = false;
+        rt_emissive::Built built = rt_emissive::build(sources);
+        if (built.words != emissive_.words) emissive_version_++;
+        emissive_ = std::move(built);
+        if (emissive_version_ == 0) emissive_version_ = 1;
+    }
+    /// A light's colour moved (the hour moves a bulb's, a guess's): the records' emission words are written again, the triangles are not made again
+    void patch_emissive_colours() {
+        colour_dirty_ = false;
+        const size_t rec = rt_emissive::kHeadWords + rt_emissive::kSlotWords;
+        for (size_t i = 0; i < entries_.size() && rec + (i + 1) * rt_emissive::kLightWords <= emissive_.words.size(); i++) {
+            for (int c = 0; c < 3; c++) {
+                rt_emissive::put_float(emissive_.words, rec + i * rt_emissive::kLightWords + 4 + static_cast<size_t>(c), entries_[i].e.colour[c]);
+                entries_[i].emitted[c] = entries_[i].e.colour[c];
+            }
+        }
+        emissive_version_++;
+    }
     /// The records: GpuLight's words, the colour times the gain and the fade; the region has the capacity's size
     void words(const rt_look::EmitterValues& look) {
         std::vector<uint32_t> w(static_cast<size_t>(p_.capacity) * kLightWords, 0u);
@@ -399,6 +460,9 @@ private:
     std::vector<Entry> entries_;
     Built grid_;
     bool built_ = false;
+    rt_emissive::Built emissive_;
+    uint64_t emissive_version_ = 0;
+    bool emissive_dirty_ = true, colour_dirty_ = false;
     std::vector<uint32_t> lights_, panes_;
     uint64_t grid_version_ = 0, lights_version_ = 0, panes_version_ = 0;
     uint32_t over_capacity_ = 0;

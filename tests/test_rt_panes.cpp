@@ -83,6 +83,23 @@ int main() {
         CHECK("gap 0: a shape a window, a pane each", shapes.size() == 2 && shapes[0].n_patches == 1 && shapes[1].n_patches == 1);
     }
 
+    // the most planar pane of a shape (the windows' emission rule judges panes, not the group merged round a corner)
+    {
+        std::vector<float> w;
+        quad_x(w, 0, 2, 0, 1);   // (a plane of 2 m2)
+        // (a billowing piece: two triangles folded 60 degrees along a crease, 1 m2 each side, a gap away: |sum|/area under 0.95)
+        const float p0[3] = {0, 0, 5}, p1[3] = {0, 1, 5}, p2[3] = {0.5f, 0.5f, 5.5f}, p3[3] = {0, 0, 6}, p4[3] = {-0.5f, 0.5f, 5.5f};
+        for (const float* v : {p0, p2, p1, p0, p3, p2}) for (int k = 0; k < 3; k++) w.push_back(v[k]);
+        (void)p4;
+        const auto shapes = re::island_shapes(w, true, 5.0f);
+        CHECK("a group of a plane and a fold is one shape", shapes.size() == 1);
+        CHECK("its most planar pane is the plane", near_to(shapes[0].pane_flat, 1.0f, 1e-3f));
+        std::vector<float> fold;
+        for (const float* v : {p0, p2, p1, p0, p3, p2}) for (int k = 0; k < 3; k++) fold.push_back(v[k]);
+        const auto only = re::island_shapes(fold, true, 3.0f);
+        CHECK("a fold alone has no plane: under the window rule's 0.95 and still a shape", only.size() == 1 && only[0].pane_flat < re::kWindowFlatMin);
+    }
+
     // a pane made from a group carries its panes and its flatness
     {
         std::vector<float> w;
@@ -113,7 +130,7 @@ int main() {
         CHECK("the record's cone words say where they are and how many", g.type == rl::kTypeArea && at == 0 && count == 2);
         CHECK("the header says where the region is, after the largest index list", book.grid().head[7] == rg::pane_region_word(book.params()) &&
                                                                                    book.grid().head[7] == rg::kHeadWords + book.params().capacity * rg::kLightWords + rg::kTableMax * rg::kBucketWords + rg::kIndexMax);
-        CHECK("the buffer is that much larger", rg::buffer_bytes(book.params()) == (static_cast<uint64_t>(book.grid().head[7]) + static_cast<uint64_t>(book.params().capacity) * rg::kPaneLightWords) * 4);
+        CHECK("the buffer is that much larger", rg::buffer_bytes(book.params()) == (static_cast<uint64_t>(book.grid().head[7]) + static_cast<uint64_t>(book.params().capacity) * rg::kPaneLightWords) * 4 + mkwvk::rt_emissive::region_bytes(book.params().capacity));
         const uint64_t version = book.panes_version();
         book.update(in, 2.0f, 0.1);
         CHECK("a change of the gain is no change of the panes", book.panes_version() == version);

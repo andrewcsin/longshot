@@ -547,6 +547,8 @@ struct State {
     };
     std::unordered_map<uint64_t, WindowSlot> window_slots;   // (by geometry)
     std::vector<std::pair<uint32_t, std::array<float, 4>>> emission_direct;   // (slot, record)
+    std::unordered_map<uint32_t, uint64_t> emission_on;        // (ours, not #727's: by material slot: the frame a draw of its owner last said the glow is on: a draw that says off while another said on within 120 frames is not believed, as the weaker draw is not)
+    std::unordered_map<uint32_t, uint64_t> emission_program;   // (ours, not #727's: by material slot: the program whose glow it is, for the status line)
     std::unordered_map<uint32_t, EmissionJob> emission_job_last;   // (ours, not #727's: by material slot: the job that wrote it, so that a glow that goes off is written as zero with the same texture)
     std::unordered_map<uint32_t, uint64_t> emission_owner;      // (by material slot: the geometry whose glow it holds)
     std::unordered_map<uint64_t, float> glow_falloff;           // (glow_falloff's, by geometry, point and radius)
@@ -1259,7 +1261,7 @@ float glow_falloff(State& S, const Geo& g, float radius, const float point[3]) {
     return result;
 }
 
-void emission_note(State& S, const NvnState& s, const Stage& fs, Material& material, uint64_t gh, const Geo& g) {
+void emission_note(State& S, const NvnState& s, const Stage& fs, Material& material, uint64_t gh, const Geo& g, uint64_t program) {
     uint32_t slot = material.slot;
     static const bool on = env_int("RX_VK_RT_EMISSION", 1) != 0;
     static const float gain = getenv("RX_VK_RT_EMISSION_GAIN") ? (float)atof(getenv("RX_VK_RT_EMISSION_GAIN")) : 1.0f;
@@ -1278,10 +1280,14 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
         const auto job = S.emission_job_last.find(slot);
         if (owner == last || owner->second != gh || was == S.emission_last.end() || job == S.emission_job_last.end()) return;
         if (!(was->second.scale[0] + was->second.scale[1] + was->second.scale[2] > 0.0f)) return;   // (already zero)
+        // (a geometry is drawn more than once a frame, a lantern out beside one that is lit from one buffer: the glow is off only when no draw of it said on for 120 frames, as a much weaker draw is not believed either.
+        // Zeroing at the first off draw left the family's records at zero: the lanterns did not glow)
+        const auto on = S.emission_on.find(slot);
+        if (on != S.emission_on.end() && texture_frame_no() - on->second < 120) return;
         EmissionJob zero = job->second;
         zero.scale[0] = zero.scale[1] = zero.scale[2] = zero.scale[3] = 0.0f;
         S.emission_jobs.push_back(zero);
-        was->second = {{0.0f, 0.0f, 0.0f}, texture_frame_no()};
+        was->second = {{0.0f, 0.0f, 0.0f}, 0};   // (frame 0: a draw that says on again is not held back by the 8 frames)
     };
     if (!(kf >= 0 && kf < 7 && jf >= 0 && jf < 64 && intensity > 0 && power > 0)) return glow_off();
     const uint32_t k = (uint32_t)kf, j = (uint32_t)jf;
@@ -1316,6 +1322,7 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
         material.slot = slot = own;
     }
     S.emission_owner[slot] = gh;
+    S.emission_on[slot] = frame, S.emission_program[slot] = program;   // (ours, not #727's)
     const auto last = S.emission_last.find(slot);
     if (last != S.emission_last.end()) {
         float change = 0, size = 1e-6f, now = 0;
@@ -1358,6 +1365,9 @@ void window_emission(State& S, const Program& p, Material& material, uint64_t gh
         S.mean_jobs.push_back(t);
         S.slot_mean[own] = t;
         material.slot = own;
+        // (the geometry's stored instance rows keep the custom index they were written with: MaterialWatch (material_note's exit) marks the geometry's rows for a rewrite, and this rewrites every stored
+        // row at the next frame besides, so that a pane placed before the swap does not keep the old shared slot, which has no record)
+        glass::rules_changed();
         State::WindowSlot ws;
         ws.slot = own, ws.program = p.key;
         it = S.window_slots.emplace(gh, ws).first;
@@ -1372,26 +1382,36 @@ void window_emission(State& S, const Program& p, Material& material, uint64_t gh
     S.emission_direct.push_back({ws.slot, {ws.bound[0], ws.bound[1], ws.bound[2], on ? 3.0f : 0.0f}});
 }
 
-/// (ours, not #727's) The status line of the windows' emission records: the slots flagged alpha 3 now, by program
+/// (ours, not #727's) The status lines of the emission records: the glow family's slots whose record is not zero now, by program (they must be what #727 wrote while the glow is on), and the windows' slots
+/// flagged alpha 3 now by program, with the draws withheld and why (the numbers of the first of each program)
 void window_report(const State& S) {
-    if (S.window_slots.empty()) return;
-    std::vector<std::pair<uint64_t, uint32_t>> by_program;
-    uint32_t on = 0;
-    for (const auto& kv : S.window_slots) {
-        if (!kv.second.on) continue;
-        on++;
-        const auto at = std::find_if(by_program.begin(), by_program.end(), [&](const std::pair<uint64_t, uint32_t>& x) { return x.first == kv.second.program; });
-        if (at == by_program.end()) by_program.push_back({kv.second.program, 1});
-        else at->second++;
+    const auto by_program = [](const std::vector<uint64_t>& programs) {
+        std::vector<std::pair<uint64_t, uint32_t>> counts;
+        for (const uint64_t k : programs) {
+            const auto at = std::find_if(counts.begin(), counts.end(), [&](const std::pair<uint64_t, uint32_t>& x) { return x.first == k; });
+            if (at == counts.end()) counts.push_back({k, 1});
+            else at->second++;
+        }
+        std::string list;
+        for (const auto& x : counts) {
+            char b[40];
+            std::snprintf(b, sizeof b, " %016llx x%u", static_cast<unsigned long long>(x.first), x.second);
+            list += b;
+        }
+        return list.empty() ? std::string(" none") : list;
+    };
+    std::vector<uint64_t> family, windows;
+    uint32_t dead = 0;
+    for (const auto& kv : S.emission_last) {
+        const bool lit = kv.second.scale[0] + kv.second.scale[1] + kv.second.scale[2] > 0.0f;
+        if (!lit) dead++;
+        else if (const auto prog = S.emission_program.find(kv.first); prog != S.emission_program.end()) family.push_back(prog->second);
     }
-    std::string list;
-    for (const auto& x : by_program) {
-        char b[40];
-        std::snprintf(b, sizeof b, " %016llx x%u", static_cast<unsigned long long>(x.first), x.second);
-        list += b;
-    }
-    logf("vk: rt scene: the windows' emission records: %u slots flagged alpha 3 now (glow on), %zu windows' geometries have a slot of their own; by program:%s", on, S.window_slots.size(),
-         list.empty() ? " none" : list.c_str());
+    for (const auto& kv : S.window_slots)
+        if (kv.second.on) windows.push_back(kv.second.program);
+    logf("vk: rt scene: the glow family's emission records: %zu slots with a record that is not zero now, %u zeroed (off for 120 frames); by program:%s", family.size(), dead, by_program(family).c_str());
+    logf("vk: rt scene: the windows' emission records: %zu slots flagged alpha 3 now (glow on), %zu windows' geometries have a slot of their own; by program:%s; withheld: %s", windows.size(),
+         S.window_slots.size(), by_program(windows).c_str(), emitters::withheld_summary().empty() ? "none" : emitters::withheld_summary().c_str());
 }
 
 /// A lit draw of the scene (the forward lighting's: it tests the depth and leaves it): its geometry's material, once. The
@@ -1597,8 +1617,10 @@ void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, 
     S.st_mat[0]++;
     // (a tinted draw: its slot by its geometry and object block, the geometry's own record left as it is)
     if (float t[3]; fs && s.ubo[0][1].addr && material_tint(s, *fs, p.key, t)) return tinted_material(S, s, *fs, p, gh, t);
-    if (m.slot && fs) emission_note(S, s, *fs, m, gh, g);
+    if (m.slot && fs) emission_note(S, s, *fs, m, gh, g, p.key);
     if (m.slot && fs) window_emission(S, p, m, gh);   // (ours, not #727's: a window program's slot, alpha 3 while its glow is on)
+    // (ours, not #727's: the lights this draw made stand on this material slot: the path mode's emissive list reads the slot's record, where it has one: the glow family's, or the window's own)
+    if (m.slot) emitters::note_draw_slot(m.slot, S.window_slots.count(gh) != 0 || (S.emission_owner.count(m.slot) != 0 && S.emission_owner[m.slot] == gh));
     if (m.slot) return void(S.st_mat[1]++);
     if (!fs || fs->info.texture_descriptors.empty()) return void(S.st_mat[2]++);   // (no textures: a depth-only draw of it)
     int mine = m.prog[0] == p.key ? 0 : m.prog[1] == p.key ? 1 : -1;

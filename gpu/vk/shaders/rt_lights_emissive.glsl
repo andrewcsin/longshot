@@ -1,0 +1,98 @@
+// The emissive triangles of the lights we make, for the path mode to aim a ray at (ours, not #727's: rt_emissive.h has the layout and the C++ of this arithmetic, docs/ray-tracing.md, Emission and
+// openings, Emissive triangles). Included AFTER rt_lights.glsl and rt_lights_panes.glsl, with RT_GRID_BINDING defined before rt_lights.glsl: the region is in the light grid's buffer, after the
+// pane region, so nothing more is bound. A light is the grid's light number i (rt_grid_light(i)): its emissive record has the same number.
+//
+//   uint  rt_emissive_lights()                  how many lights the region has records for (0: none yet)
+//   RtEmissive rt_emissive(uint light)          the record of the grid's light `light`
+//   bool  rt_emissive_slot_sampled(uint slot)   "this surface is sampled directly": a diffuse bounce that lands on a surface of this material slot must not add its emission again
+//   bool  rt_emissive_sample(light, xi, point, normal, area, em)   a point of the light's real triangles, uniform by area; pdf of the point 1 / area
+//   float rt_emissive_target(em, emission, P, N, cut)              how much a receiver (P, N) wants this light, for choosing one among a cell's; 0 under `cut`
+//
+// What a point of the surface radiates: for a record with kHasSlot the slot's record or its measured mean (the value a hit or the pixel itself uses, so the three agree); otherwise em.emission:
+// the game's own drawn colour of a bulb (kBulb: honest at the hour it is drawn, 6.7 by night, 0.16 to 0.2 by day, and stale for a bulb out of view), or the folded colour times the pane share (kGuess:
+// an upper bound's half, not a measurement).
+#ifndef RT_GRID_BINDING
+#error "rt_lights_emissive.glsl needs RT_GRID_BINDING (the light grid's buffer) defined before rt_lights.glsl"
+#endif
+const uint kEmissivePaneLight = 96u;   // (rt_light_grid.h kPaneLightWords: kPatchesMax * kPatchWords)
+const uint kEmissiveHead = 16u, kEmissiveSlotWords = 128u, kEmissiveLightWords = 16u, kEmissiveTriWords = 12u;
+const uint kEmissiveNoSlot = 0xffffffffu;
+const uint kEmissiveOneSided = 1u, kEmissiveHasSlot = 2u, kEmissiveGuess = 4u, kEmissiveBulb = 8u, kEmissiveClosed = 16u;   // (rt_emissive.h Flags)
+
+struct RtEmissive {
+    uint first, count, slot, flags;   // (the first triangle's number, how many, the material slot or kEmissiveNoSlot, the flags)
+    vec3 emission;                    // (see above)
+    float area;                       // (the triangles' area, square metres)
+    vec3 centre;                      // (area-weighted)
+    float radius;                     // (the bounds' radius round the centre)
+    vec3 normal;                      // (the mean outward normal, unit; zero for a closed object)
+    uint kind;                        // (0 bulb, 1 pane, 2 glass, 3 window)
+};
+
+/// The region's first word: the pane region's first word (header word 7) plus a pane region's size, the capacity being (header word 4 - 8) / 20. 0: the grid is not built
+uint rt_emissive_base() {
+    if (rt_grid[0] == 0u || rt_grid[4] <= 8u || rt_grid[7] == 0u) return 0u;
+    return rt_grid[7] + ((rt_grid[4] - 8u) / 20u) * kEmissivePaneLight;
+}
+uint rt_emissive_lights() {
+    const uint e = rt_emissive_base();
+    return e == 0u ? 0u : rt_grid[e];
+}
+bool rt_emissive_slot_sampled(uint slot) {
+    const uint e = rt_emissive_base();
+    if (e == 0u || slot >= kEmissiveSlotWords * 32u) return false;
+    return ((rt_grid[e + kEmissiveHead + slot / 32u] >> (slot % 32u)) & 1u) != 0u;
+}
+RtEmissive rt_emissive(uint light) {
+    RtEmissive r;
+    r.first = 0u, r.count = 0u, r.slot = kEmissiveNoSlot, r.flags = 0u, r.emission = vec3(0.0), r.area = 0.0, r.centre = vec3(0.0), r.radius = 0.0, r.normal = vec3(0.0), r.kind = 0u;
+    const uint e = rt_emissive_base();
+    if (e == 0u || light >= rt_grid[e]) return r;
+    const uint w = e + rt_grid[e + 3u] + light * kEmissiveLightWords;
+    r.first = rt_grid[w], r.count = rt_grid[w + 1u], r.slot = rt_grid[w + 2u], r.flags = rt_grid[w + 3u];
+    r.emission = vec3(uintBitsToFloat(rt_grid[w + 4u]), uintBitsToFloat(rt_grid[w + 5u]), uintBitsToFloat(rt_grid[w + 6u]));
+    r.area = uintBitsToFloat(rt_grid[w + 7u]);
+    r.centre = vec3(uintBitsToFloat(rt_grid[w + 8u]), uintBitsToFloat(rt_grid[w + 9u]), uintBitsToFloat(rt_grid[w + 10u]));
+    r.radius = uintBitsToFloat(rt_grid[w + 11u]);
+    r.normal = vec3(uintBitsToFloat(rt_grid[w + 12u]), uintBitsToFloat(rt_grid[w + 13u]), uintBitsToFloat(rt_grid[w + 14u]));
+    r.kind = rt_grid[w + 15u];
+    return r;
+}
+
+/// A point of the light's real triangles, uniform by area (an alias table: xi.x picks an entry, xi.y the coin, xi.zw the point in the triangle by the square-root mapping): the point, the triangle's
+/// geometric normal (out of the surface by the draw's winding), the light's total area (the pdf of the point is 1 / area), and the record. false: the light has no triangle (a withheld draw, none read)
+bool rt_emissive_sample(uint light, vec4 xi, out vec3 point, out vec3 normal, out float area, out RtEmissive em) {
+    point = vec3(0.0), normal = vec3(0.0), area = 0.0;
+    em = rt_emissive(light);
+    if (em.count == 0u) return false;
+    const uint e = rt_emissive_base();
+    const uint tris = e + rt_grid[e + 4u];
+    const uint k = min(uint(xi.x * float(em.count)), em.count - 1u);
+    const uint wk = tris + (em.first + k) * kEmissiveTriWords;
+    const uint pick = xi.y < uintBitsToFloat(rt_grid[wk + 7u]) ? k : rt_grid[wk + 11u];
+    const uint w = tris + (em.first + pick) * kEmissiveTriWords;
+    const vec3 v0 = vec3(uintBitsToFloat(rt_grid[w]), uintBitsToFloat(rt_grid[w + 1u]), uintBitsToFloat(rt_grid[w + 2u]));
+    const vec3 v1 = vec3(uintBitsToFloat(rt_grid[w + 4u]), uintBitsToFloat(rt_grid[w + 5u]), uintBitsToFloat(rt_grid[w + 6u]));
+    const vec3 v2 = vec3(uintBitsToFloat(rt_grid[w + 8u]), uintBitsToFloat(rt_grid[w + 9u]), uintBitsToFloat(rt_grid[w + 10u]));
+    const float r = sqrt(xi.z), u = 1.0 - r, t3 = xi.w * r, t2 = r - t3;
+    point = u * v0 + t2 * v1 + t3 * v2;
+    const vec3 c = cross(v1 - v0, v2 - v0);
+    const float l = length(c);
+    normal = l > 0.0 ? c / l : vec3(0.0);
+    area = em.area;
+    return true;
+}
+
+/// How much a receiver at P with normal N wants this light, for choosing one among the lights of its grid cell (resampled importance sampling, as rt_pt's reservoir does): the luminance of what it
+/// radiates (`emission`: the slot's value or em.emission) times its area, over the squared distance to its centre plus its area (the near field bounded as the grid's area light is), times the receiver's
+/// cosine and, for a one-sided pane, the emitter's. 0 under `cut` (a share of the scene's light now: the listing rule that replaces a range: a light that gives less than this is not worth a ray). The
+/// grid's ranges stay as a bound for which cells list a light, not as its reach
+float rt_emissive_target(RtEmissive em, vec3 emission, vec3 P, vec3 N, float cut) {
+    const vec3 d = em.centre - P;
+    const float d2 = dot(d, d);
+    const vec3 L = d * inversesqrt(max(d2, 1e-8));
+    const float cos_r = max(dot(N, L), 0.0);
+    const float cos_e = (em.flags & kEmissiveClosed) != 0u || dot(em.normal, em.normal) < 0.5 ? 1.0 : max(dot(em.normal, -L), 0.0);
+    const float t = dot(emission, vec3(0.2126, 0.7152, 0.0722)) * em.area * cos_r * cos_e / (d2 + em.area);
+    return t >= cut ? t : 0.0;
+}

@@ -230,7 +230,7 @@ int main() {
         CHECK("set", near(q.cell, 4.0f) && q.per_cell == 12 && q.capacity == 512 && near(q.fade_seconds, 0.25f));
         const rg::Params bad = rg::params_from("0", "x", "-3", "999");
         CHECK("bad ones are the default", near(bad.cell, 8.0f) && bad.per_cell == 24 && bad.capacity == 1024 && near(bad.fade_seconds, 0.5f));
-        CHECK("the buffer's size", rg::buffer_bytes(d) == (8ull + 1024 * 20 + (1ull << 16) * 4 + (1ull << 19) + 1024ull * 8 * 12) * 4);
+        CHECK("the buffer's size", rg::buffer_bytes(d) == (8ull + 1024 * 20 + (1ull << 16) * 4 + (1ull << 19) + 1024ull * 8 * 12) * 4 + mkwvk::rt_emissive::region_bytes(1024));
     }
 
     // what a rebuild of a thousand lights costs: lights over 200 x 40 x 200 m, ranges 3 to 30 m (the cost is told, the bound is generous)

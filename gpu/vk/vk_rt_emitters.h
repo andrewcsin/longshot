@@ -4,6 +4,7 @@
 // RX_VK_RT_EMITTERS=<0|1> (1 by default when RX_VK_RT_LIGHTS is on), RX_VK_RT_EMITTER_GAIN (the start of the Ray tracing: lantern light row, F5 / F6), _CUTOFF, _RANGE, _KEEP, _MAX, _LIST, RX_VK_RT_BULB_RADIUS, RX_VK_RT_GLOW.
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include "rt_emitters_policy.h"
@@ -32,17 +33,26 @@ struct GridFrame {
     uint64_t panes_version = 0;   // (the pane region: rt_light_grid.h, shaders/rt_lights_panes.glsl; written when the set of lights or their panes changed)
     bool panes_changed = false;
     std::vector<uint32_t> panes;
+    uint64_t emissive_version = 0;   // (the emissive region: rt_emissive.h, written after the pane region)
+    bool emissive_changed = false;
+    std::vector<uint32_t> emissive;
 };
 void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io);
 /// `panes=point` (the control file, live; rt_emitters::Live): the Lamps picture and the deferred way send a pane's shadow ray to a point of one of the group's real panes
 bool panes_point();
-/// A window program's state for the path mode's emission records (vk_rt_scene.cpp window_emission): it is a window program, its glow is on now by the same rule that makes it a light (dim by day: off),
-/// and the bound of the class per channel (the folded upper bound times 1.25); `withheld`: its panes are not planes or its folded colour is above the bound, so it is never flagged (the 7b79f cloth)
+/// The DRAW just made by `program`, for the path mode's emission records (vk_rt_scene.cpp window_emission asks right after emitters::draw, on the same thread): it gave window panes and no lantern's glass,
+/// its glow is on now by the same rule that makes it a light (dim by day: off), and the bound of the class per channel (the folded upper bound times 1.25); `withheld`: none of its panes (islands) is a
+/// plane or its folded colour is above the bound, so this draw's geometry is not flagged (the 7b79f cloth)
 struct WindowState {
     bool known = false, on = false, withheld = false;
     float bound[3]{};
 };
 WindowState window_state(uint64_t program);
+/// The scene, after a lit draw's material is settled (vk_rt_scene.cpp material_note): the material slot of the geometry the lights this draw made stand on, and whether that slot has an emission
+/// record (the glow family's, or a window's own): the emissive list (rt_emissive.h) says so, the path mode reads the slot's record or its measured mean for the value
+void note_draw_slot(uint32_t slot, bool has_record);
+/// The draws withheld so far, one per program with the numbers of the first (the status line of the windows' records)
+std::string withheld_summary();
 /// `relcut=<share>` is on: the passes' hook gives the light block of the lit draws to note_light_block (once a frame), which reads the sun's colour and the ambient: the scene's light now
 bool wants_light_block();
 void note_light_block(const NvnState& s);

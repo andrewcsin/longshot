@@ -378,16 +378,16 @@ void probe_draw(const NvnState& s, const Program& p, const DrawTargets& at) {
 }
 
 // ---- the pass's switches ------------------------------------------------------------------------------------------------
-struct Named { const char* name; float Tune::* field; };
+struct Named { const char* name; const char* env; float Tune::* field; };   // (env: the whole name, so tests/test_switch_table.py sees the read)
 const Named kNamed[] = {
-    {"BITS", &Tune::bits}, {"AO_RAYS", &Tune::ao_rays}, {"AO_RADIUS", &Tune::ao_radius}, {"AO_STRENGTH", &Tune::ao_strength},
-    {"AO_POWER", &Tune::ao_power}, {"AO_FALLOFF", &Tune::ao_falloff}, {"AO_STEPS", &Tune::ao_steps},
-    {"AO_THICKNESS", &Tune::ao_thickness}, {"AO_MARCH_RADIUS", &Tune::ao_march_radius}, {"AO_MARCH_WEIGHT", &Tune::ao_march_weight}, {"LIFT", &Tune::lift}, {"SUN_LOG", &Tune::sun_log}, {"SUN_GATE_FAR", &Tune::sun_gate_far}, {"SUN_KEEP", &Tune::sun_keep}, {"SUN_FADE", &Tune::sun_fade}, {"SUN_TILT", &Tune::sun_tilt}, {"SUN_TURN", &Tune::sun_turn}, {"BACK", &Tune::back}, {"LEAF_MIN", &Tune::leaf_min}, {"LEAF_MIN_FAR", &Tune::leaf_min_far}, {"AO_FAR", &Tune::ao_far}, {"AO_QUARTER", &Tune::ao_quarter}, {"AO_CONTACT", &Tune::ao_contact}, {"SUN_SOFT", &Tune::sun_soft}, {"SHADOW_RAYS", &Tune::shadow_rays},
-    {"SHADOW_DIST", &Tune::shadow_dist}, {"SHADOW_BIAS", &Tune::shadow_bias}, {"SHADOW_SLOPE", &Tune::shadow_slope},
-    {"CONTACT", &Tune::contact}, {"CONTACT_STEPS", &Tune::contact_steps}, {"CONTACT_THICKNESS", &Tune::contact_thickness},
-    {"BIAS", &Tune::bias}, {"HISTORY", &Tune::history}, {"HISTORY_TOL", &Tune::history_tol}, {"CLAMP", &Tune::clamp},
-    {"FILTER", &Tune::filter}, {"MARCH", &Tune::march}, {"HYBRID", &Tune::hybrid}, {"SUN_CUTOUT", &Tune::cutout}, {"CUTOUT_COVER", &Tune::cutout_cover}, {"AO_MASK", &Tune::ao_mask}, {"SHADOW_MASK", &Tune::shadow_mask},
-    {"AO_INTO_SSAO", &Tune::ao_into_ssao}, {"AO_QUALITY", &Tune::ao_quality},
+    {"BITS", nullptr, &Tune::bits}, {"AO_RAYS", "RX_VK_RT_AO_RAYS", &Tune::ao_rays}, {"AO_RADIUS", "RX_VK_RT_AO_RADIUS", &Tune::ao_radius}, {"AO_STRENGTH", "RX_VK_RT_AO_STRENGTH", &Tune::ao_strength},
+    {"AO_POWER", "RX_VK_RT_AO_POWER", &Tune::ao_power}, {"AO_FALLOFF", "RX_VK_RT_AO_FALLOFF", &Tune::ao_falloff}, {"AO_STEPS", "RX_VK_RT_AO_STEPS", &Tune::ao_steps},
+    {"AO_THICKNESS", "RX_VK_RT_AO_THICKNESS", &Tune::ao_thickness}, {"AO_MARCH_RADIUS", "RX_VK_RT_AO_MARCH_RADIUS", &Tune::ao_march_radius}, {"AO_MARCH_WEIGHT", "RX_VK_RT_AO_MARCH_WEIGHT", &Tune::ao_march_weight}, {"LIFT", "RX_VK_RT_LIFT", &Tune::lift}, {"SUN_LOG", "RX_VK_RT_SUN_LOG", &Tune::sun_log}, {"SUN_GATE_FAR", "RX_VK_RT_SUN_GATE_FAR", &Tune::sun_gate_far}, {"SUN_KEEP", "RX_VK_RT_SUN_KEEP", &Tune::sun_keep}, {"SUN_FADE", "RX_VK_RT_SUN_FADE", &Tune::sun_fade}, {"SUN_TILT", "RX_VK_RT_SUN_TILT", &Tune::sun_tilt}, {"SUN_TURN", "RX_VK_RT_SUN_TURN", &Tune::sun_turn}, {"BACK", "RX_VK_RT_BACK", &Tune::back}, {"LEAF_MIN", "RX_VK_RT_LEAF_MIN", &Tune::leaf_min}, {"LEAF_MIN_FAR", "RX_VK_RT_LEAF_MIN_FAR", &Tune::leaf_min_far}, {"AO_FAR", "RX_VK_RT_AO_FAR", &Tune::ao_far}, {"AO_QUARTER", "RX_VK_RT_AO_QUARTER", &Tune::ao_quarter}, {"AO_CONTACT", "RX_VK_RT_AO_CONTACT", &Tune::ao_contact}, {"SUN_SOFT", "RX_VK_RT_SUN_SOFT", &Tune::sun_soft}, {"SHADOW_RAYS", "RX_VK_RT_SHADOW_RAYS", &Tune::shadow_rays},
+    {"SHADOW_DIST", "RX_VK_RT_SHADOW_DIST", &Tune::shadow_dist}, {"SHADOW_BIAS", "RX_VK_RT_SHADOW_BIAS", &Tune::shadow_bias}, {"SHADOW_SLOPE", "RX_VK_RT_SHADOW_SLOPE", &Tune::shadow_slope},
+    {"CONTACT", "RX_VK_RT_CONTACT", &Tune::contact}, {"CONTACT_STEPS", "RX_VK_RT_CONTACT_STEPS", &Tune::contact_steps}, {"CONTACT_THICKNESS", "RX_VK_RT_CONTACT_THICKNESS", &Tune::contact_thickness},
+    {"BIAS", "RX_VK_RT_BIAS", &Tune::bias}, {"HISTORY", "RX_VK_RT_HISTORY", &Tune::history}, {"HISTORY_TOL", "RX_VK_RT_HISTORY_TOL", &Tune::history_tol}, {"CLAMP", "RX_VK_RT_CLAMP", &Tune::clamp},
+    {"FILTER", "RX_VK_RT_FILTER", &Tune::filter}, {"MARCH", "RX_VK_RT_MARCH", &Tune::march}, {"HYBRID", "RX_VK_RT_HYBRID", &Tune::hybrid}, {"SUN_CUTOUT", "RX_VK_RT_SUN_CUTOUT", &Tune::cutout}, {"CUTOUT_COVER", "RX_VK_RT_CUTOUT_COVER", &Tune::cutout_cover}, {"AO_MASK", "RX_VK_RT_AO_MASK", &Tune::ao_mask}, {"SHADOW_MASK", "RX_VK_RT_SHADOW_MASK", &Tune::shadow_mask},
+    {"AO_INTO_SSAO", "RX_VK_RT_AO_INTO_SSAO", &Tune::ao_into_ssao}, {"AO_QUALITY", "RX_VK_RT_AO_QUALITY", &Tune::ao_quality},
 };
 int debug_of(const char* name) {   // (shaders/rt_ao_common.glsl kDebug*)
     static const char* const names[] = {"", "worldpos", "normal", "ao", "shadow", "depth", "mask_r", "mask_g", "mask_b", "mask_a",
@@ -424,12 +424,9 @@ void tune_set(Tune& t, const char* name, const char* value) {
 }
 /// The switches of this file's head, from the environment
 void tune_env(Tune& t) {
-    char name[64];
-    for (const Named& n : kNamed) {
-        snprintf(name, sizeof name, "RX_VK_RT_%s", n.name);
-        if (!strcmp(n.name, "BITS")) continue;   // (RX_VK_RT itself)
-        if (const char* e = getenv(name); e && *e) tune_set(t, n.name, e);
-    }
+    for (const Named& n : kNamed)
+        if (n.env)   // (BITS is RX_VK_RT itself)
+            if (const char* e = getenv(n.env); e && *e) tune_set(t, n.name, e);
     if (const char* e = getenv("RX_VK_RT_CHANNELS")) tune_set(t, "CHANNELS", e);
     if (const char* e = getenv("RX_VK_RT_FORCE")) tune_set(t, "FORCE", e);
     if (const char* e = getenv("RX_VK_RT_SUN_GATE")) tune_set(t, "SUN_GATE", e);

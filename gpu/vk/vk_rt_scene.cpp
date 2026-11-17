@@ -2439,8 +2439,9 @@ void xfb_dump(uint64_t id, const char* source, const std::vector<uint32_t>& befo
              (unsigned long long)id, source, before.size(), after.size(), dir && *dir ? "" : " (no RX_VK_RT_XFB_DUMP: not written)");
 }
 
-void xfb_scan(State& S) {
-    std::thread([&S] {
+/// (the body of xfb_scan, on the calling thread: the preparation's sync scan too, scene_xfb_prepare)
+void xfb_scan_run(State& S) {
+    {
         std::unordered_set<uint64_t> want;
         {
             std::lock_guard lk(S.xfb_mu);
@@ -2508,7 +2509,10 @@ void xfb_scan(State& S) {
         }
         S.xfb_scanning = false;
         logf("vk: rt scene: %zu of %zu vertex stages made to capture their positions (transform feedback)", got, want.size());
-    }).detach();
+    }
+}
+void xfb_scan(State& S) {
+    std::thread([&S] { xfb_scan_run(S); }).detach();
 }
 
 bool make_xfb(State& S) {
@@ -5437,6 +5441,29 @@ VkShaderModule scene_xfb_module(const Program& p) {
     if (m.retry && frame >= m.retry) m.retry = 0;
     if (!m.retry && !S.xfb_scanning) S.xfb_scanning = true, xfb_scan(S);
     return VK_NULL_HANDLE;
+}
+
+size_t scene_xfb_prepare(const std::vector<std::pair<uint64_t, uint64_t>>& programs) {   // (ours, not #727's: the cloth capture's stages made before the first draw, vk_rt_cloth.cpp)
+    State& S = st();
+    if (!xfb_ok) return 0;
+    {
+        std::lock_guard lk(S.xfb_mu);
+        for (const auto& [key, variant] : programs) S.xfb_modules[mix(key, variant)];
+        if (S.xfb_scanning) return 0;   // (a scan is under way: its answer is for the next count)
+        S.xfb_scanning = true;
+    }
+    xfb_scan_run(S);
+    size_t ready = 0;
+    std::lock_guard lk(S.xfb_mu);
+    for (const auto& [key, variant] : programs) ready += S.xfb_modules[mix(key, variant)].done ? 1 : 0;
+    return ready;
+}
+
+VkShaderModule scene_xfb_prepared(const Program& p) {   // (ours, not #727's: the stage the preparation made, none asked of the cache)
+    State& S = st();
+    std::lock_guard lk(S.xfb_mu);
+    const auto it = S.xfb_modules.find(mix(p.key, p.variant));
+    return it != S.xfb_modules.end() && it->second.done ? it->second.module : VK_NULL_HANDLE;
 }
 
 void scene_xfb_drop() {

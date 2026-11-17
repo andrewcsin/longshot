@@ -73,6 +73,11 @@ namespace mkwvk::rt_emitters {
 
 constexpr uint32_t kCap = 4096;            // (the most lights the list can hold; the grid's capacity, RX_VK_RT_GRID_LIGHTS (1024), is what it holds)
 constexpr uint32_t kLogEvery = 600;        // (frames between status lines)
+/// The flip-book flame family's fragment stage: FNV-1a over its SPIR-V words (vk_rt_emit.cpp), the same code in bc37351dfb65b070 (the stick), f3d0fe92d13a5590, dae857fbef2fae90 and 6c75c0e196223cd5 (the torch's
+/// puffs): a texture array read by a flip-book layer, a colour ramp mix(in5, in4, t^2) x in12 and an opacity in4.w x t.w x in12.w x in9.x, then the fog and the lights. Another fragment stage that reads the scene
+/// behind it (a2debe06673a442c, 763b8ffdf77e1b4f, a318afb9f96c6c80: refractions) is no emitter
+constexpr uint64_t kFlipbookHash = 0x8a601bfcc63d8730ull;
+constexpr float kSparkSize = 0.04f;         // (metres: a flip-book sprite whose quad is smaller than this on every side is a spark: a few pixels, no light)
 constexpr uint32_t kFlamesTold = 24;      // (flame candidates told in full while the word is 0)
 constexpr uint32_t kLogNew = 1024;        // (new lights told in full, an area's worth: the full list is RX_VK_RT_EMITTER_LIST's)
 constexpr float kCell = 0.05f;             // (metres: lights within a cell of each other are one)
@@ -208,13 +213,14 @@ struct BulbDraw {
 };
 /// Why a draw gave no light (the status line counts them)
 enum Verdict : uint32_t { kTaken = 0, kNotBulb, kNoBlend, kBlendUnknown, kNotExact, kDim, kShape, kNoPlace, kFar, kHasLamp, kCapped, kPending, kShapeArea, kShapeLarge, kShapeTris, kShapeSmallPane,
-                          kShapeFairy, kFlameOff, kFlameDepth, kFlameBlend, kFlameHue, kFlameSize, kFlameLit, kFlameLayout, kFlameLive, kFlameSpread, kVerdicts };
+                          kShapeFairy, kFlameOff, kFlameDepth, kFlameBlend, kFlameHue, kFlameSize, kFlameLit, kFlameLayout, kFlameLive, kFlameSpread, kFlameHaze, kFlameSpark, kVerdicts };
 inline const char* verdict_name(uint32_t v) {
     static const char* names[kVerdicts] = {"taken", "not a bulb", "not blended", "blend unknown", "colour not exact", "dim", "shape", "no place", "far", "has a game lamp", "list full", "program not read yet",
                                           "shape: area under the glass minimum (0.02 m2)", "shape: area over 400 m2", "shape: over 1024 triangles in a shape", "shape: a flat surface under the pane minimum (0.04 m2)",
                                           "shape: the fairy's", "flame: switched off (flames=0)", "flame: not a world sprite (depth test off or depth write on)", "flame: not additive",
                                           "flame: not warm (flames=1 takes red over blue, flames=2 any hue)", "flame: size or triangles out of range", "flame: a lit program (a lighting loop: the world's light on a particle)", "flame: no layout of the records found",
-                                          "flame: no live particle read", "flame: the live particles are spread wider than a flame"};
+                                          "flame: no live particle read", "flame: the live particles are spread wider than a flame", "flame: a program that shows the scene behind it (a refraction, a haze, a distortion): no emission of its own",
+                                          "flame: a spark (a sprite of a few pixels)"};
     return v < kVerdicts ? names[v] : "?";
 }
 /// The weight of a blend: what fraction of the colour reaches the picture; negative when the blend is not one we know
@@ -561,6 +567,8 @@ struct ParticleDraw {
     float scale = 0;                  // (a size the records give, 0 none)
     float rgb[3]{}, alpha = 1.0f;     // (the program's folded colour, textures and screen factors as 1)
     uint64_t mesh = 0;
+    bool flipbook = false;            // (the fragment stage is the flip-book flame family's, kFlipbookHash)
+    float quad = 0;                   // (the largest side of the sprites' quads this draw puts in the world, metres; 0 not known)
 };
 /// The flame a particle system's draw is, or why not. The rules, in order: it blends and tests depth and does not write it; the program is unlit (a lighting loop is the world's light on a particle:
 /// smoke, dust, Navi's lit glow); the records' layout was found and a live particle read; the live particles lie within kParticleSpread of their centre (a trail of embers or a dust cloud is wider); then
@@ -570,6 +578,8 @@ inline Verdict make_particle_flame(const ParticleDraw& p, const Tuning& t, const
     if (p.fragment == 2) return kFlameLit;
     if (p.fragment == 3) return kPending;
     if (p.fragment == 4) return kNotBulb;
+    if (!p.flipbook) return kFlameHaze;   // (a fragment stage that is not the flip-book family's: a2debe06, 763b8ffd, a318afb9 read the scene behind them and bend it: they emit nothing)
+    if (p.quad > 0.0f && p.quad < kSparkSize) return kFlameSpark;
     if (!p.layout) return kFlameLayout;
     if (p.live == 0) return kFlameLive;
     if (!(p.spread <= kParticleSpread)) return kFlameSpread;

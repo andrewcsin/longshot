@@ -40,6 +40,7 @@ struct Unlit {
     bool exact = false, alpha_exact = true, blended = false;
     int src = 0, dst = 0;
     uint64_t shape = 0;
+    uint64_t frag_hash = 0;   // (the fragment stage's words' FNV-1a, 0 when not read: a flip-book flame's is rt_emit::kFlipbookHash)
 };
 bool unlit_of(const NvnState& s, const Program& p, Unlit& out);
 
@@ -76,6 +77,23 @@ struct ParticleRead {
 };
 bool particle_places(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t max, ParticleRead& out);
 bool particle_look(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t max_records, ParticleLook& out);
+
+/// One sprite of a flip-book flame draw, as its vertex stage puts it in the world this frame (rt_spv_vm.h runs the stage on the draw's own words): the quad's corners (the stage's location 15, world place) and
+/// texture coordinates (location 11), the flip-book layer (location 1, x), the colour pair and the opacity weights the fragment stage mixes (locations 4, 5, 12) and the opacity (location 9, x)
+struct FlipSprite {
+    uint32_t instance = 0, corners = 0;
+    float corner[4][3]{}, uv[4][2]{};
+    float layer = 0, in4[4]{}, in5[4]{}, in12[4]{}, opacity = 0;
+    float size = 0;   // (the largest distance between two corners, metres)
+};
+struct FlipRead {
+    std::vector<FlipSprite> sprites;
+    bool ran = false;
+    std::string why;   // (why the vertex stage could not be run, when it could not)
+    uint32_t vertices = 0;
+};
+/// The sprites of a flip-book flame draw (up to `max` instances spread over the draw): the vertex stage run for each of the draw's vertices of an instance (a quad: 4)
+bool flip_sprites(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t max, FlipRead& out);
 
 /// (the storage rule: a program that reads storage blocks is a particle system's; `allow_storage` reads its folded colour and verdict anyway, for the census)
 enum class SpriteAnswer { kNo, kPending, kStorage, kLit, kScreen, kYes };

@@ -1474,12 +1474,19 @@ void flame_texture_note(State& S, const NvnState& s, const Program& p) {
         for (int i = 0; i < 3; i++) same = same && std::fabs(known->second.tint[i] - r.tint[i]) <= 0.1f * std::max(known->second.tint[i], 1e-3f);
         if (same) return;
     }
+    // (the flame's colour is in its flip-book: the ARRAY texture; the 2D one the fragment stage reads first is a distortion buffer of the screen (the family's `fs_tex2_40`), whose mean is no colour of the flame)
     const Shader::TextureDescriptor* tex = nullptr;
     for (const auto& td : fs->info.texture_descriptors)
-        if (td.type == Shader::TextureType::Color2D) {
+        if (td.type == Shader::TextureType::ColorArray2D) {
             tex = &td;
             break;
         }
+    if (!tex)
+        for (const auto& td : fs->info.texture_descriptors)
+            if (td.type == Shader::TextureType::Color2D) {
+                tex = &td;
+                break;
+            }
     if (!tex) return;
     EmissionJob job{};
     const uint32_t handle = stage_cbuf_word(s, *fs, tex->cbuf_index, tex->cbuf_offset);
@@ -4488,7 +4495,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             logf("vk: rt inst: the camera jumped more than 30 m: the remembered models are let go but the preload set's %u", S.preloaded);
         }
         // (ours, not #727's: keptgone=0|1, RX_VK_RT_KEPT_GONE (default on), RX_VK_RT_KEPT_GONE_FRAMES (20): rt_kept_gone.h)
-        static const bool gone_env = env_int("RX_VK_RT_KEPT_GONE", 1) != 0;
+        static const bool gone_env = env_int("RX_VK_RT_KEPT_GONE", 0) != 0;   // (off since 2026-11-17: in view and not drawn is not "gone": the game culls what is hidden)
         static const uint32_t gone_frames = (uint32_t)std::clamp(env_int("RX_VK_RT_KEPT_GONE_FRAMES", 20), 4, 600);
         const int gone_word = casters::keptgone_word();
         const bool gone_on = (gone_word >= 0 ? gone_word != 0 : gone_env) && S.cam.valid;

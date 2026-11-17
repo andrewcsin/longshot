@@ -31,6 +31,8 @@ struct Row {
     uint64_t vs_bytes[4]{}, fs_bytes[4]{};
     std::string map;                       // (the layout the vertex stage's reads give, or why none)
     std::vector<std::string> records;      // (the first records, decoded: the raw words beside the fields' reading)
+    uint64_t frag_hash = 0;                // (the fragment stage's words' FNV-1a: the flip-book flame family's is rt_emitters::kFlipbookHash)
+    std::vector<std::string> sprites;      // (a flip-book program's first sprites as the vertex stage puts them in the world this frame: rt_spv_vm.h)
     bool looked = false;
 };
 
@@ -71,12 +73,13 @@ inline std::string bytes_text(uint32_t n, const uint64_t* bytes) {
 
 /// The program's line: what a status interval of `frames` frames saw
 inline std::string format_row(const Row& r, uint32_t frames) {
-    char b[1800];
+    char b[1800], code[48] = "";
+    if (r.frag_hash) std::snprintf(code, sizeof code, " (code %016llx)", static_cast<unsigned long long>(r.frag_hash));
     std::snprintf(b, sizeof b,
                   "vk: rt emitters: flame census: program %016llx: %u draws in %u frames (%.2f a frame; %u indexed, %u indirect), instances %llu in all and %u at most, %u vertices or indices at most; blend src %d dst %d "
                   "(alpha %d %d), depth test %d write %d; fragment %s%s; storage blocks: vertex stage %u (%s bytes), fragment stage %u (%s bytes); the vertex stage's layout: %s; record stride %u, instance table stride %u",
                   static_cast<unsigned long long>(r.program), r.draws, frames, frames ? static_cast<double>(r.draws) / static_cast<double>(frames) : 0.0, r.draws_indexed, r.draws_indirect,
-                  static_cast<unsigned long long>(r.instances), r.instances_max, r.count_max, r.src, r.dst, r.src_a, r.dst_a, r.depth_test ? 1 : 0, r.depth_write ? 1 : 0, r.fragment.c_str(), "", r.vs_blocks,
+                  static_cast<unsigned long long>(r.instances), r.instances_max, r.count_max, r.src, r.dst, r.src_a, r.dst_a, r.depth_test ? 1 : 0, r.depth_write ? 1 : 0, r.fragment.c_str(), code, r.vs_blocks,
                   bytes_text(r.vs_blocks, r.vs_bytes).c_str(), r.fs_blocks, bytes_text(r.fs_blocks, r.fs_bytes).c_str(), r.map.empty() ? "not looked at" : r.map.c_str(), r.record_stride, r.table_stride);
     std::string s = b;
     if (r.folded) {
@@ -90,6 +93,33 @@ inline std::string format_row(const Row& r, uint32_t frames) {
         s += b;
     }
     return s;
+}
+
+inline const char* hex16(uint64_t v) {
+    static thread_local char b[24];
+    std::snprintf(b, sizeof b, "%016llx", static_cast<unsigned long long>(v));
+    return b;
+}
+
+/// A sprite as the vertex stage puts it this frame (emit::FlipSprite's numbers)
+struct SpriteLine {
+    uint32_t instance = 0, corners = 0;
+    float corner[4][3]{}, uv[4][2]{};
+    float layer = 0, in4[4]{}, in5[4]{}, in12[4]{}, opacity = 0, size = 0;
+};
+/// A sprite's line: where the vertex stage puts its quad this frame and what its fragment stage will read
+inline std::string format_sprite(uint64_t program, uint32_t k, const SpriteLine& sp) {
+    char b[900];
+    int at = std::snprintf(b, sizeof b, "vk: rt emitters: flame census: program %016llx: sprite %u (instance %u): quad", static_cast<unsigned long long>(program), k, sp.instance);
+    for (uint32_t c = 0; c < sp.corners && c < 4 && at > 0 && static_cast<size_t>(at) < sizeof b; c++)
+        at += std::snprintf(b + at, sizeof b - static_cast<size_t>(at), " (%.3f %.3f %.3f uv %.3f %.3f)", static_cast<double>(sp.corner[c][0]), static_cast<double>(sp.corner[c][1]), static_cast<double>(sp.corner[c][2]),
+                            static_cast<double>(sp.uv[c][0]), static_cast<double>(sp.uv[c][1]));
+    if (at > 0 && static_cast<size_t>(at) < sizeof b)
+        std::snprintf(b + at, sizeof b - static_cast<size_t>(at), "; size %.3f m, flip-book layer %.2f, colour pair in4 %.3g %.3g %.3g %.3g in5 %.3g %.3g %.3g, weights in12 %.3g %.3g %.3g %.3g, opacity %.3g", static_cast<double>(sp.size),
+                      static_cast<double>(sp.layer), static_cast<double>(sp.in4[0]), static_cast<double>(sp.in4[1]), static_cast<double>(sp.in4[2]), static_cast<double>(sp.in4[3]), static_cast<double>(sp.in5[0]),
+                      static_cast<double>(sp.in5[1]), static_cast<double>(sp.in5[2]), static_cast<double>(sp.in12[0]), static_cast<double>(sp.in12[1]), static_cast<double>(sp.in12[2]), static_cast<double>(sp.in12[3]),
+                      static_cast<double>(sp.opacity));
+    return b;
 }
 
 /// A decoded record's line

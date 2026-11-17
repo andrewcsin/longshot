@@ -50,7 +50,7 @@ inline float glow_strength(int step) {
     static const float v[8] = {0.5f, 1.0f, 2.0f, 4.0f, 6.0f, 8.0f, 12.0f, 16.0f};
     return v[step < 0 ? 0 : step > 7 ? 7 : step];
 }
-inline constexpr int kHistLayers = 8;   // (the sun's history image: layers by the run's parity; the emitters' direct light's histories will take the rest)
+inline constexpr int kHistLayers = 12;   // (the sun's history image: layers by the run's parity; the emitters' direct light's histories will take the rest)
 inline constexpr int kPlaneColour = 0, kPlaneSurface = 1, kPlaneFlags = 2, kPlaneDiffuse = 3, kPlaneSpecular = 4, kPlaneStampB = 5, kPlanes = 6;   // (the surface stamps, kPlaneSurface and kPlaneStampB, alternate with the frame: this frame's in one, the frame before's in the other)
 inline constexpr float kNoHit = 1000.0f;
 
@@ -134,6 +134,7 @@ struct Live {
     bool emit_full = true;     // (emitfull=0|1: the emitters' direct light at the pixel is a full-size term of the full-size pass, kept per pixel across frames outside the denoiser; 0: the half-size pass's primary vertex samples it, as before)
     int emit_acc = 32;         // (emitacc=<frames>: the full-size term's diffuse history)
     int emit_reuse = 20;       // (emitreuse=<frames>: the light a pixel kept in the frame before, when it was lit, weighs 1 + this many frames (at most) of its target in this frame's choice among the cell's lights; 0: no reuse)
+    bool emit_anim = true;     // (emitanim=0|1: the emitters' history is scaled, per channel, by the change of the lights' emission sum before this frame's sample is blended in (a flame's flicker shows in the frame, a light that goes out does not fade over the history's length), and cut short where the geometry sum changed by a fifth (a light or the pixel moved); 0: the history is a plain mean)
     bool hist_bilinear = true; // (histfetch=bilinear|nearest: the per-pixel histories are fetched bilinearly at the exact place of the frame before, each tap weighed by its validity; nearest: the texel the place falls in, which jumped to a neighbour by turns under the game's jitter)
     int emit_hl = 6;           // (emithl=<frames>: the full-size term's highlight history, standing: none where the pixel moved a third of a texel, the highlight moves with the eye)
     float emit_cut = 0.0f;     // (emitcut=<x>: a light whose target (luminance x area x cosines over distance squared plus area) is under this is not a candidate)
@@ -212,6 +213,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("emitgain"))) l.emit_gain = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 1000.0f);
     else if ((v = value("emitfull"))) l.emit_full = std::atoi(v) != 0;
     else if ((v = value("emitreuse"))) l.emit_reuse = std::min(std::max(std::atoi(v), 0), 255);
+    else if ((v = value("emitanim"))) l.emit_anim = std::atoi(v) != 0;
     else if ((v = value("histfetch"))) l.hist_bilinear = std::strcmp(v, "nearest") != 0;
     else if ((v = value("emitacc"))) l.emit_acc = std::min(std::max(std::atoi(v), 1), 256);
     else if ((v = value("emithl"))) l.emit_hl = std::min(std::max(std::atoi(v), 1), 64);
@@ -254,7 +256,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_SUNCARDS", "suncards"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATESURFACE", "latesurface"}, {"RX_VK_RT_PT_LATEGUIDE", "lateguide"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMITSAMPLE", "emitsample"}, {"RX_VK_RT_PT_EMISTINT", "emistint"}, {"RX_VK_RT_PT_BRIGHTLOG", "brightlog"}, {"RX_VK_RT_PT_EMITCANDS", "emitcands"}, {"RX_VK_RT_PT_EMITCUT", "emitcut"}, {"RX_VK_RT_PT_EMITGAIN", "emitgain"}, {"RX_VK_RT_PT_EMITFULL", "emitfull"}, {"RX_VK_RT_PT_EMITACC", "emitacc"}, {"RX_VK_RT_PT_EMITREUSE", "emitreuse"}, {"RX_VK_RT_PT_HISTFETCH", "histfetch"}, {"RX_VK_RT_PT_EMITHL", "emithl"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_SUNCARDS", "suncards"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATESURFACE", "latesurface"}, {"RX_VK_RT_PT_LATEGUIDE", "lateguide"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMITSAMPLE", "emitsample"}, {"RX_VK_RT_PT_EMISTINT", "emistint"}, {"RX_VK_RT_PT_BRIGHTLOG", "brightlog"}, {"RX_VK_RT_PT_EMITCANDS", "emitcands"}, {"RX_VK_RT_PT_EMITCUT", "emitcut"}, {"RX_VK_RT_PT_EMITGAIN", "emitgain"}, {"RX_VK_RT_PT_EMITFULL", "emitfull"}, {"RX_VK_RT_PT_EMITACC", "emitacc"}, {"RX_VK_RT_PT_EMITREUSE", "emitreuse"}, {"RX_VK_RT_PT_HISTFETCH", "histfetch"}, {"RX_VK_RT_PT_EMITANIM", "emitanim"}, {"RX_VK_RT_PT_EMITHL", "emithl"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -510,9 +512,11 @@ enum : uint32_t {
     kCntEmitHistEnd = kCntEmitHist + 7,
     kCntLateReguided = 760,                    // (the late layers: covered pixels a guided draw painted after the copy (their albedo guide differs): left to the mode)
     kCntLateWriting = 761,                     // (the late layers: covered pixels a depth-writing alpha layer painted, taken by the ratio rule under latesurface=2)
-    kCntWords = kCntLateWriting + 1,
+    kCntEmitAnim = 762,                        // (4 words: the emitters' history scaled by the change of the lights' emission: pixels rescaled, the sum of the luminance ratios x 1024, pixels cut short because a light or the pixel moved, pixels that had the record to compare)
+    kCntEmitAnimEnd = kCntEmitAnim + 3,
+    kCntWords = kCntEmitAnimEnd + 1,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntEmitHist == 752 && kCntLateReguided == 760 && kCntLateWriting == 761 && kCntWords == 762 && kCntWords <= 768, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntEmitHist == 752 && kCntLateReguided == 760 && kCntLateWriting == 761 && kCntEmitAnim == 762 && kCntWords == 766 && kCntWords <= 768, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -582,6 +586,7 @@ struct Snapshot {
     bool emit_full = false;                         // (emitfull on)
     int emit_acc = 0, emit_hl = 0, emit_reuse = 0;
     bool hist_bilinear = true;
+    bool emit_anim = false;
     float glow_strength = 1.0f;                     // (the glow strength in use: emitgain, or the menu row's)
     std::string bright_top;
     std::string slot_report;                        // (the slots on the screen: the stored record beside what the game shows there, host-made)                         // (the programs of the bright covered pixels with no record, host-made)
@@ -768,6 +773,12 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       "%u pixels shadowed by a skinned caster alone keep no history, %u took diffuse history; the half-size primary vertex samples none (it added %u in light x 1024 where this term is off), the bounce vertices %u; the term's cost is in the full-size pass: write emitfull=0 live and read the pass's time",
                       static_cast<double>(s.glow_strength), s.emit_acc, s.emit_hl, c.w[kCntEmitFull], c.w[kCntEmitFull + 1], c.w[kCntEmitFull + 2], c.w[kCntEmitFull + 3], c.w[kCntEmitFull + 2] ? 100.0 * c.w[kCntEmitFull + 3] / c.w[kCntEmitFull + 2] : 0.0,
                       px > 0.0 ? c.w[kCntEmitFull + 4] / 1024.0 / px : 0.0, px > 0.0 ? c.w[kCntEmitFull + 5] / 1024.0 / px : 0.0, c.w[kCntEmitFull + 6], c.w[kCntEmitFull + 7], c.w[kCntEmitSamplePrimary], c.w[kCntEmitSampleBounce]);
+        at = static_cast<int>(std::strlen(buf));
+    }
+    if (s.emission && s.emit_full && s.emit_anim && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "\nvk: rt path: the emitters' history follows the lights' animation (emitanim on): of %u pixels that had the record to compare, %u were rescaled by the change of the lights' emission (%.3f times on average), %u fell back to a short history because a light or the pixel moved",
+                      c.w[kCntEmitAnim + 3], c.w[kCntEmitAnim], c.w[kCntEmitAnim] ? c.w[kCntEmitAnim + 1] / 1024.0 / c.w[kCntEmitAnim] : 0.0, c.w[kCntEmitAnim + 2]);
         at = static_cast<int>(std::strlen(buf));
     }
     if (s.emission && s.emit_full && at > 0 && static_cast<size_t>(at) < sizeof buf) {

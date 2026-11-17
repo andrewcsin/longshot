@@ -1285,7 +1285,7 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
         std::lock_guard lk(told_mu);
         if (told.size() < 96 && std::find(told.begin(), told.end(), program) == told.end()) {
             told.push_back(program);
-            const uint32_t jj = jf >= 0 && jf < 64 ? (uint32_t)jf : 0;
+            const uint32_t jj = jf >= 0 && jf < 64 ? static_cast<uint32_t>(jf) : 0;
             logf("vk: rt scene: glow family program %016llx: raw words radius %g, intensity %g, power %g, colour %u = %g %g %g, mask %g (a default block: intensity 1, power 1, colour 1 1 1, whatever the radius)",
                  static_cast<unsigned long long>(program), radius_raw, intensity, power, jj, w(4 * jj + 32), w(4 * jj + 33), w(4 * jj + 34), kf);
         }

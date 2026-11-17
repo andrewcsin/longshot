@@ -98,6 +98,7 @@ bool on() { return census_env(); }
 bool wanted() { return census_env() || glass::probing() || g_status.load(std::memory_order_relaxed); }
 void set_status(bool path_mode) { g_status.store(path_mode, std::memory_order_relaxed); }
 
+int keptswap_word() { return st().live.keptswap; }
 int keptgone_word() { return st().live.keptgone; }
 int cloth_word() { return st().live.cloth; }   // (read without the lock: an int written by poll once a frame)
 bool keptclass() { return st().live.keptclass; }   // (read without the lock: a bool written by poll once a frame)

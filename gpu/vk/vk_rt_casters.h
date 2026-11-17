@@ -25,6 +25,8 @@ bool keptclass();
 int cloth_word();
 /// The live word keptgone=0|1: -1 when it was not said
 int keptgone_word();
+/// The live word keptswap=0|1: -1 when it was not said
+int keptswap_word();
 /// A keepall word written since the last call: 1 mark every remembered model as the preload set, 0 put them back, -1 nothing new
 int take_keepall();
 /// The scene, at the start of a frame's top level: the frame is a collecting one (the store writes every row again this frame: one frame of 600)

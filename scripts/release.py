@@ -16,6 +16,12 @@ Versions and notes:
         commits since the last stable call for (CI runs it before it builds anything)
     python -I scripts/release.py nightly-name
         nightly-<commits since the product's first commit>-<8 hex of HEAD>: the nightly's version
+    python -I scripts/release.py nightly-news
+        yes when HEAD brings something the notes list since the newest nightly on its history (git-cliff, cliff.toml: a ci:
+        or chore: commit is in no notes), else no: the release workflow makes no nightly with nothing new on its page
+    python -I scripts/release.py nightly-age
+        the seconds since the newest published nightly came out, or none: the release workflow builds a nightly at
+        least once an hour while merges keep coming
     python -I scripts/release.py notes <tag> [--out <file>]
         the release notes: git-cliff with cliff.toml, over the commits since the tag before (of the product's numbers); an rc
         after the first also lists what the earlier release candidates since the last stable brought
@@ -47,10 +53,15 @@ this is; $FORGEJO_API, $FORGEJO_UPLOAD_API):
         that fails those checks stops it
     python -I scripts/release.py channels
         what each channel offers now, as the launcher reads it
+    python -I scripts/release.py artifacts <folder> --run <run id> <name>...
+        the build jobs' files: the named artifacts of a workflow run (CI: $GITHUB_RUN_ID), each unpacked into <folder>, from
+        the address without Cloudflare when $FORGEJO_UPLOAD_API names one (through Cloudflare they come at about 1 MB/s)
 """
 import argparse
 import base64
+import datetime
 import hashlib
+import io
 import json
 import os
 import re
@@ -62,6 +73,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER = "https://git.magicbean.dev"
@@ -231,6 +243,20 @@ def nightly_name(product, root=ROOT):
     return "nightly-%s-%s" % (count, git("rev-parse", "--short=8", "HEAD", root=root))
 
 
+def nightly_age(rels, now=None):
+    """The seconds since the newest published nightly came out (its published_at, else created_at), or None when there is
+    none: a nightly that waited for more merges still builds when the one before is an hour old"""
+    published = [r for r in rels if NIGHTLY.match(r["tag_name"]) and not r.get("draft")]
+    if not published:
+        return None
+    newest = max(published, key=lambda r: int(NIGHTLY.match(r["tag_name"]).group(1)))
+    stamp = newest.get("published_at") or newest.get("created_at")
+    if not stamp:
+        return None
+    when = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    return int((time.time() if now is None else now) - when.timestamp())
+
+
 def previous_tag(tag, first_major, root=ROOT):
     """The tag the notes of tag start after: the newest version tag before it on its history (for a stable, the stable
     before it, so its notes cover its release candidates too)"""
@@ -241,6 +267,27 @@ def previous_tag(tag, first_major, root=ROOT):
         older = [t for t in tags_merged(root, ref) if t != tag and is_version(t, first_major) and version_key(t) < version_key(tag)
                  and (not STABLE.match(tag) or STABLE.match(t))]
     return max(older, key=version_key, default=None)
+
+
+def previous_nightly(tag, root=ROOT):
+    """The newest nightly tag on HEAD's history other than tag (the ones past the newest 5 are pruned, tag and all): a
+    nightly's notes list what is new since it first. None for the first nightly"""
+    found = [t for t in (git("tag", "--merged", "HEAD", "--list", "nightly-*", root=root) or "").split()
+             if NIGHTLY.match(t) and t != tag]
+    return max(found, key=lambda t: int(NIGHTLY.match(t).group(1)), default=None)
+
+
+def nightly_news(product, root=ROOT):
+    """Whether HEAD brings anything a nightly's notes list as new since the newest nightly on its history: git-cliff's
+    notes over those commits (cliff.toml) have an entry. Only ci: or chore: commits since (nightly-322-5bc54c6c, one
+    ci(release) commit): no, and no nightly is made (they are in no notes); the next one comes with what follows. The
+    first nightly: yes"""
+    previous = previous_nightly(nightly_name(product, root), root)
+    if previous is None:
+        return True
+    if git("rev-list", "--count", previous + "..HEAD", root=root) == "0":
+        return False
+    return any(line.startswith("- ") for line in git_cliff("--strip", "all", previous + "..HEAD", root=root).splitlines())
 
 
 RC_TAGS = r"^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$"   # (git-cliff --ignore-tags: the earlier release candidates in one list)
@@ -278,7 +325,18 @@ def notes(tag, product, root=ROOT):
     ref = "HEAD" if NIGHTLY.match(tag) or git("rev-parse", "-q", "--verify", "refs/tags/" + tag, root=root, check=False) is None else tag
     # (no tag before and no first commit, the launcher's first release: every commit of the checkout, which is ref's. No
     # range then: git-cliff takes a lone ref for a range and stops, SetCommitRangeError("HEAD", unable to parse OID))
-    text = git_cliff("--tag", tag, "--strip", "all", *([since + ".." + ref] if since else []), root=root)
+    prev_nightly = previous_nightly(tag, root) if NIGHTLY.match(tag) else None
+    text = git_cliff("--tag", tag, "--strip", "all", *([(prev_nightly or since) + ".." + ref] if prev_nightly or since else []), root=root)
+    if prev_nightly:   # (a nightly: new since the nightly before, then everything since the last version, like an rc's page)
+        head, _, rest = text.partition("\n")
+        if head.startswith("## "):
+            text = "%s, new since %s\n%s" % (head, prev_nightly, rest)
+        older = git_cliff("--tag", prev_nightly, "--strip", "all", *([since + ".." + prev_nightly] if since else []), root=root)
+        head, _, rest = older.partition("\n")
+        older = rest if head.startswith("## ") else older
+        if not older.strip():
+            return text + "\n"
+        return "%s\n\n## Earlier changes%s\n%s\n" % (text, " (since %s)" % since if since else "", older.rstrip())
     earlier = earlier_rcs(tag, first, root)
     if not earlier:
         return text + "\n"
@@ -643,6 +701,42 @@ class _TokenStaysHome(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_TokenStaysHome)
 
 
+def artifacts(run_id, names, out, product, limit=4 << 30):
+    """The named artifacts of workflow run run_id (its build jobs' files: upload-artifact's), each unpacked into out. From
+    the address without Cloudflare when FORGEJO_UPLOAD_API names one, as download does: through Cloudflare, as
+    download-artifact fetches them, they come at about 1 MB/s, a minute and more for a builder. Each name must be the run's
+    once, and each file in it a plain name that no other has; nothing is written into out until every one is fetched"""
+    repo = repo_of(product)
+    # (the run's list; Forgejo gives each artifact's archive_download_url under its public address, which download changes)
+    listed = api("GET", "/repos/%s/actions/runs/%d/artifacts?limit=50" % (repo, run_id), upload=True) or []
+    items = (listed.get("artifacts") or []) if isinstance(listed, dict) else listed
+    files = {}
+    for name in names:
+        found = [a for a in items if a.get("name") == name and not a.get("expired")]
+        if len(found) != 1:
+            fail("run %d has %d artifacts named %s, not one" % (run_id, len(found), name))
+        data = download(found[0]["archive_download_url"], limit=limit)
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                for info in z.infolist():
+                    if info.is_dir():
+                        continue
+                    base = info.filename
+                    if not base or base != os.path.basename(base) or "\\" in base or base in (".", ".."):
+                        fail("%s: %r is not a plain file name" % (name, info.filename))
+                    if base in files:
+                        fail("%s: %s is in two artifacts" % (name, base))
+                    files[base] = z.read(info)
+        except zipfile.BadZipFile as e:
+            fail("%s: not a zip (%s)" % (name, e))
+        print("%s: %d MB" % (name, len(data) >> 20), flush=True)
+    os.makedirs(out, exist_ok=True)
+    for base, data in sorted(files.items()):
+        with open(os.path.join(out, base), "wb") as f:
+            f.write(data)
+    return sorted(files)
+
+
 def released_as(commit, product, root=ROOT, but=None):
     """The tag of the published release CI made of commit (a nightly, or for a stable its release candidate), or None.
     Forgejo's list says a release's tag, git (the tags fetched) which commit it is. CI publishes a release only when every
@@ -694,6 +788,8 @@ def main(argv=None):
     s.add_argument("--releases", help="the releases as Forgejo's API lists them (a JSON file), instead of asking it")
     s.add_argument("--main", default="origin/main")
     sub.add_parser("nightly-name")
+    sub.add_parser("nightly-news")
+    sub.add_parser("nightly-age")
     s = sub.add_parser("notes")
     s.add_argument("tag")
     s.add_argument("--out")
@@ -726,6 +822,10 @@ def main(argv=None):
     s.add_argument("--not", dest="but")
     s = sub.add_parser("git-cliff")
     s.add_argument("folder")
+    s = sub.add_parser("artifacts")
+    s.add_argument("out")
+    s.add_argument("--run", type=int, required=True)
+    s.add_argument("names", nargs="+")
     a = p.parse_args(argv)
     product = a.product or product_of()
     first = PRODUCTS[product]["first_major"]
@@ -752,6 +852,11 @@ def main(argv=None):
         print("%s: ok (%s channel)" % (a.tag, channel_of(a.tag, first)))
     elif a.cmd == "nightly-name":
         print(nightly_name(product))
+    elif a.cmd == "nightly-news":
+        print("yes" if nightly_news(product) else "no")
+    elif a.cmd == "nightly-age":
+        age = nightly_age(releases(repo_of(product)))
+        print("none" if age is None else age)
     elif a.cmd == "notes":
         text = notes(a.tag, product)
         if a.out:
@@ -814,6 +919,9 @@ def main(argv=None):
         prune(a.keep, product)
     elif a.cmd == "git-cliff":
         print(fetch_git_cliff(a.folder))
+    elif a.cmd == "artifacts":
+        for name in artifacts(a.run, a.names, a.out, product):
+            print(os.path.join(a.out, name))
     elif a.cmd == "released-as":
         if not re.match(r"^[0-9a-f]{40}$", a.commit):
             fail("%s: a full commit hash is needed" % a.commit)

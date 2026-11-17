@@ -7,6 +7,7 @@ exact same fail-before checks.
 """
 import argparse
 import contextlib
+from functools import partial
 import importlib.util
 import io
 import os
@@ -58,6 +59,7 @@ class LinuxPreflightTests(unittest.TestCase):
         self.real_compile = False
         self.runner = self.stack.enter_context(mock.patch.object(subprocess, "run", side_effect=self.run_process))
         self.make = load("linux_make_game", SOURCE / "nx2/make_game.py")
+        self.addCleanup(getattr(self.make, "release_work", lambda: None))   # (Windows deletes no work folder with its lock open)
         self.build = load("build", SOURCE / "nx2/build.py")
         sys.modules["build"] = self.build
         self.processes.clear()
@@ -65,6 +67,9 @@ class LinuxPreflightTests(unittest.TestCase):
         self.checkout.mkdir()
         (self.checkout / "requirements.txt").write_bytes((ROOT / "requirements.txt").read_bytes())
         self.stack.enter_context(mock.patch.object(self.make, "ROOT", str(self.checkout)))
+        # Keep the shipped-profile lookup in the authored checkout, not the import-time ROOT.
+        self.stack.enter_context(mock.patch.object(self.make, "vk_profile_for",
+                                                  partial(self.make.vk_profile_for, root=str(self.checkout))))
         self.stack.enter_context(mock.patch.object(self.make, "LINUX", True))
         self.stack.enter_context(mock.patch.object(self.make, "CROSS", False))
         self.stack.enter_context(mock.patch.object(self.build, "LINUX", True))

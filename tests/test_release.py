@@ -2,7 +2,7 @@
 SHA256SUMS and its signature; the channels as the launcher reads them from the release list; the version a tag must reach
 (the bump from the commits since the last stable), in a git repository made here; the nightly's name; and publish and
 prune against a fake Forgejo on 127.0.0.1 (a draft first, every file uploaded and checked, published last; only nightlies
-pruned); the release page (the launcher's download links, Longshot's "download the launcher" notice, per channel); and the
+pruned); the build jobs' artifacts, from the address without Cloudflare; the release page (the launcher's download links, Longshot's "download the launcher" notice, per channel); and the
 release a tag's commit already has (released-as: found by its tag's commit, taken only signed and whole).
 Needs git and the openssl command line.
 
@@ -10,6 +10,7 @@ Needs git and the openssl command line.
 """
 import base64
 import contextlib
+import datetime
 import hashlib
 import http.server
 import importlib.util
@@ -17,6 +18,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +27,7 @@ import threading
 import unittest
 from unittest import mock
 import urllib.parse
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("release", ROOT / "scripts" / "release.py")
@@ -134,6 +137,15 @@ class Channels(unittest.TestCase):
         rels[-1]["draft"] = True
         self.assertEqual(release.newest(rels, "stable", 3), "v3.0.0")
 
+    def test_the_newest_nightlys_age(self):
+        # (the newest by count, published ones only, from published_at; none when there is none: the nightly then builds)
+        rels = [{"tag_name": t, "draft": d, "published_at": p} for t, d, p in (
+            ("nightly-9-aaaaaaaa", False, "2026-11-15T10:00:00Z"), ("nightly-12-bbbbbbbb", False, "2026-11-15T09:00:00+00:00"),
+            ("nightly-13-cccccccc", True, "2026-11-15T11:00:00Z"), ("v3.0.0", False, "2026-11-15T11:30:00Z"))]
+        noon = datetime.datetime(2026, 11, 15, 12, tzinfo=datetime.timezone.utc).timestamp()
+        self.assertEqual(release.nightly_age(rels, now=noon), 3 * 3600)
+        self.assertIsNone(release.nightly_age(rels[2:], now=noon))
+
 
 class Bump(unittest.TestCase):
     def setUp(self):
@@ -203,6 +215,24 @@ class Bump(unittest.TestCase):
         self.assertRegex(name, r"^nightly-2-[0-9a-f]{8}$")
         self.assertEqual(release.channel_of(name, 1), "nightly")
 
+    def test_a_nightly_with_nothing_new_is_not_made(self):
+        # (only ci: or chore: commits since the newest nightly put nothing on its page, nightly-322-5bc54c6c: none is made.
+        # git-cliff decides, over the commits since that nightly; the first nightly is always made)
+        self.commit("fix: a")
+        with mock.patch.object(release, "git_cliff") as cliff, mock.patch.dict(release.PRODUCTS["launcher"], since=None):
+            self.assertTrue(release.nightly_news("launcher", root=str(self.dir)))
+            cliff.assert_not_called()
+            previous = release.nightly_name("launcher", root=str(self.dir))
+            self.git("tag", previous)
+            self.assertTrue(release.nightly_news("launcher", root=str(self.dir)))   # (HEAD's own nightly: a run made again)
+            cliff.assert_not_called()
+            self.commit("ci: b")
+            cliff.return_value = ""
+            self.assertFalse(release.nightly_news("launcher", root=str(self.dir)))
+            self.assertEqual(cliff.call_args.args, ("--strip", "all", previous + "..HEAD"))
+            cliff.return_value = "### Fixes\n\n- c"
+            self.assertTrue(release.nightly_news("launcher", root=str(self.dir)))
+
     def test_the_notes_start_after_the_previous_tag(self):
         self.git("tag", "v3.0.0")
         self.commit("feat: a")
@@ -265,6 +295,26 @@ class Bump(unittest.TestCase):
         self.assertNotIn("Earlier", first)
         self.git("tag", "v3.0.1")
         self.assertEqual(release.earlier_rcs("v3.0.1", 3, str(self.dir)), [])
+
+    def test_a_nightly_after_the_first_has_two_lists(self):
+        # (new since the nightly before, then everything since the last version in one list, as an rc's page does; the first
+        # nightly, and a nightly whose predecessor is the last version's commit, keep one list)
+        self.git("tag", "v3.0.0-rc.1")
+        stub = self.cliff_stub(self.dir)
+        with mock.patch.dict(os.environ, stub):
+            first = release.notes("nightly-5-aaaaaaaa", "longshot", root=str(self.dir))
+        self.assertNotIn("Earlier", first)
+        self.commit("fix: a")
+        self.git("tag", "nightly-6-bbbbbbbb")
+        self.commit("fix: b")
+        self.git("tag", "nightly-7-cccccccc")
+        self.commit("fix: c")
+        self.assertEqual(release.previous_nightly("nightly-8-dddddddd", str(self.dir)), "nightly-7-cccccccc")
+        with mock.patch.dict(os.environ, stub):
+            page = release.notes("nightly-8-dddddddd", "longshot", root=str(self.dir))
+        new, older = page.split("\n## Earlier changes (since v3.0.0-rc.1)\n")
+        self.assertIn("nightly-7-cccccccc..HEAD", new.split())
+        self.assertIn("v3.0.0-rc.1..nightly-7-cccccccc", older.split())
 
     def test_the_earlier_rcs_with_no_stable_skip_the_newer_commits(self):
         # (the launcher before v1.0.0: no stable and no first commit, so no range; what came after the last earlier rc is
@@ -757,6 +807,86 @@ class TokenStaysHome(unittest.TestCase):
             os.environ.pop("FORGEJO_UPLOAD_API", None)
             self.assertEqual(release.download(url), b"the sums")
         self.assertEqual(seen, {"forge": "token secret", "store": None})
+
+
+class Artifacts(unittest.TestCase):
+    """artifacts: the build jobs' files, the named artifacts of the run, each unpacked into the folder, from the address
+    without Cloudflare (FORGEJO_UPLOAD_API) though the run's list links them under the public one; nothing written when
+    one is missing or holds a file that is not a plain name"""
+
+    def setUp(self):
+        def zipped(files):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                for name, data in files.items():
+                    z.writestr(name, data)
+            return buf.getvalue()
+        zips = {7: zipped({"Longshot-v3.0.0-x86_64.AppImage": b"\x7fELF image"}),
+                8: zipped({"LongshotBuilder-v3.0.0-windows-x64.zip": b"PK builder"}),
+                9: zipped({"../escape": b"out of the folder"})}
+        listing = [{"id": i, "name": n, "expired": False, "archive_download_url":
+                    "https://public.invalid/api/v1/repos/MagicBeanDev/Test/actions/artifacts/%d/zip" % i}
+                   for i, n in ((7, "Longshot-linux-x86_64"), (8, "LongshotBuilder-windows"), (9, "bad"))]
+        seen = self.seen = []
+
+        class Forge(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                zip_of = re.match(r"^/api/v1/repos/MagicBeanDev/Test/actions/artifacts/(\d+)/zip$", self.path)
+                if self.path.startswith("/api/v1/repos/MagicBeanDev/Test/actions/runs/42/artifacts"):
+                    data = json.dumps(listing).encode()
+                elif zip_of and int(zip_of.group(1)) in zips:
+                    data = zips[int(zip_of.group(1))]
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Forge)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.dir = Path(tempfile.mkdtemp(prefix="release-artifacts-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        patcher = mock.patch.dict(os.environ, {"FORGEJO_UPLOAD_API": "http://127.0.0.1:%d/api/v1" % server.server_port,
+                                               "RELEASE_TOKEN": "t", "GITHUB_REPOSITORY": "MagicBeanDev/Test"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("FORGEJO_API", None)
+        self.out = self.dir / "files"
+
+    def artifacts(self, *names):
+        return run("artifacts", self.out, "--run", 42, *names)
+
+    def test_the_builders_from_the_address_without_cloudflare(self):
+        code, _ = self.artifacts("Longshot-linux-x86_64", "LongshotBuilder-windows")
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()),
+                         ["Longshot-v3.0.0-x86_64.AppImage", "LongshotBuilder-v3.0.0-windows-x64.zip"])
+        self.assertEqual((self.out / "Longshot-v3.0.0-x86_64.AppImage").read_bytes(), b"\x7fELF image")
+        self.assertEqual([path for path, _ in self.seen], ["/api/v1/repos/MagicBeanDev/Test/actions/runs/42/artifacts?limit=50",
+                                                           "/api/v1/repos/MagicBeanDev/Test/actions/artifacts/7/zip",
+                                                           "/api/v1/repos/MagicBeanDev/Test/actions/artifacts/8/zip"])
+        self.assertEqual({token for _, token in self.seen}, {"token t"})
+
+    def test_a_name_the_run_lacks_writes_nothing(self):
+        with self.assertRaises(SystemExit):
+            self.artifacts("Longshot-linux-x86_64", "LongshotBuilder-nothing")
+        self.assertFalse(self.out.exists())
+
+    def test_a_file_that_is_not_a_plain_name_writes_nothing(self):
+        with self.assertRaises(SystemExit):
+            self.artifacts("Longshot-linux-x86_64", "bad")
+        self.assertFalse(self.out.exists())
+        self.assertFalse((self.dir / "escape").exists())
 
 
 if __name__ == "__main__":

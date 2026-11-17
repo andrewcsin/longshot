@@ -22,6 +22,10 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
 - The OptimizeChangeBank thread's allocations tried again when their heap is full (host/oot_heap_retry.c): f_804566e0's two
   calls of f_80522050, its GPU memory (GPU_ALLOC_SITES), and its two tryAllocs of CPU buffers (HEAP_ALLOC_SITES). They went on
   with a null pointer and crashed writing through it (issue 1697). The supported build only.
+- The Voice Language option kept after a restart (host/oot_voice.c): the voice resource's update (f_80a9ca30) asks
+  GameDataMgr whether the option was written (f_80a9d1c0) and applies it only then; option.sav's value replaces the
+  option without a write, so a saved choice was never applied (issue 430). The call goes through hos_oot_voice_option,
+  which also says yes when the option's value is not the one of the update before. The supported build only.
 - Ocarina note controls: the note-wait action's start (f_828a9190) and tick (f_828a9280) report the wait to the host (hos_oc_wait, hos_oc_beat), which swaps the five notes for its own controls (host/nn_hid.c); a tick whose gates refuse reports no wait, so a dialogue keeps its buttons.
 """
 import collections
@@ -557,12 +561,17 @@ def patch_whole_frames(s):
     return s, done
 
 
-# Above a Frame rate cap of 60, two places that need whole 60 fps frames (host/oot_high_fps.h has why and the logic; at a cap of
+# Above a Frame rate cap of 60, three places that need whole 60 fps frames (host/oot_high_fps.h has why and the logic; at a cap of
 # 60 the host hands back what the game computed):
 # - the sound manager's job, f_80435300 (phase in w2; phase 0 loads the game step, [[slot]]+0x10, and hands it to the sound
 #   engine): its head asks hos_oot_sound_gate whether to run now (60 Hz above 60 fps, the other phases following phase 0), and
 #   the step it loads goes through hos_oot_sound_step (a whole one while the gate holds the job). After zortos293/Lichii PR #1289
 #   (auz466), which does the same as a code patch for the emulator.
+# - the music manager's update, f_83373400 (game::Bgm, run by that job, so at 60 Hz too): its own loads of the time object's step
+#   (+16) and seconds (+24) go through hos_oot_sound_step and hos_oot_sound_seconds, so while the gate holds the job it counts a
+#   whole step, not the frame's part of one (handed the part, its clock ran at 60 / fps of the real one). Its head takes the
+#   change flags the gate held back (hos_oot_bgm_begin) and its four reads of the battle manager's change flags ([x26]+2200)
+#   get them with the byte (hos_oot_bgm_flags): flags set for one frame the gate held are not lost (the battle music after a fight).
 # - the physics solver's step count, set each update from the frame step in f_838ceb80 and f_838cfc10 (the same code in both):
 #   hos_oot_solver_steps rounds it up instead of down, at least 1, so Link stays on moving platforms (issue 1798).
 SOUND_HEAD = "void f_80435300(Ctx *__restrict A64_NOESC c) {\n"
@@ -577,6 +586,19 @@ SOUND_NEW = SOUND_OLD.replace("uint64_t _v=recomp_load32(c,(c->x[8]+16ULL));",
 SOUND_GATE = ("    if (!hos_oot_sound_gate(c, (uint32_t)c->x[2], " + SOUND_SLOT + " + 2192)) return;"
               "   /* (nx2/oot_patches.py: the sound job at 60 Hz above 60 fps) */\n")
 SOUND_DECL = "extern int hos_oot_sound_gate(Ctx *c, uint32_t phase, uint64_t slot);\nextern uint32_t hos_oot_sound_step(uint32_t step_bits);\n"
+BGM_HEAD = "void f_83373400(Ctx *__restrict A64_NOESC c) {\n"
+BGM_OLD = ("    { { uint64_t _v=recomp_load32(c,(c->x[8]+16ULL)); a64_vset64(c->vreg[8],_v); } }\n"
+           "    { { uint64_t _v=recomp_load32(c,(c->x[8]+24ULL)); a64_vset64(c->vreg[9],_v); } }\n")
+BGM_NEW = ("    { { uint64_t _v=hos_oot_sound_step((uint32_t)recomp_load32(c,(c->x[8]+16ULL))); a64_vset64(c->vreg[8],_v); } }"
+           "   /* (nx2/oot_patches.py: the music manager's whole step above 60 fps) */\n"
+           "    { { uint64_t _v=hos_oot_sound_seconds((uint32_t)recomp_load32(c,(c->x[8]+24ULL)), "
+           "(uint32_t)recomp_load32(c,(c->x[8]+16ULL))); a64_vset64(c->vreg[9],_v); } }\n")
+BGM_DECL = "extern uint32_t hos_oot_sound_step(uint32_t step_bits);\nextern uint32_t hos_oot_sound_seconds(uint32_t seconds_bits, uint32_t step_bits);\n"
+BGM_FLAGS_OLD = "    c->x[8]=recomp_load8(c,c->x[26] + 2200);\n"   # (the update's four reads of the change flags)
+BGM_FLAGS_NEW = ("    c->x[8]=hos_oot_bgm_flags(c->x[26] + 2200, recomp_load8(c,c->x[26] + 2200));"
+                 "   /* (nx2/oot_patches.py: with the flags of frames the gate held) */\n")
+BGM_FLAGS_HEAD = "    hos_oot_bgm_begin();   /* (nx2/oot_patches.py: the change flags held back since the last run) */\n"
+BGM_FLAGS_DECL = "extern void hos_oot_bgm_begin(void);\nextern uint64_t hos_oot_bgm_flags(uint64_t at, uint64_t flags);\n"
 SOLVER_HEADS = ("void f_838ceb80(Ctx *__restrict A64_NOESC c) {\n", "void f_838cfc10(Ctx *__restrict A64_NOESC c) {\n")
 # (the cut of frame step * steps a frame + 0.001, then its store into the solver: vreg 0 the float cut, vreg 1 the steps a frame)
 SOLVER_OLD = ("    c->x[1]=recomp_fp_to_int(c->vreg[0][0]&UINT64_C(0xffffffff),32,32,1,3,c->fpcr,&c->fpsr);\n"
@@ -616,6 +638,43 @@ def patch_sound_job(s):
     return s, 1
 
 
+def patch_bgm_time(s):
+    """The music manager's step and seconds through the host: (s, 1) when its update is in s with them (made now or before),
+    (s, 0) when it is not here or its code differs (another game version: left as it is)"""
+    at = _function(s, BGM_HEAD)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    if body.count(BGM_NEW) == 1:
+        return s, 1
+    if body.count(BGM_OLD) != 1:
+        return s, 0
+    s = s[:head] + body.replace(BGM_OLD, BGM_NEW, 1) + s[end:]
+    if BGM_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + BGM_DECL, 1)
+    return s, 1
+
+
+def patch_bgm_flags(s):
+    """The music manager's change flags with the ones the gate held back: (s, 1) when its update is in s with them (made now
+    or before), (s, 0) when it is not here or its code differs (another game version: left as it is)"""
+    at = _function(s, BGM_HEAD)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    if body.count(BGM_FLAGS_NEW) == 4 and body.count(BGM_FLAGS_HEAD) == 1:
+        return s, 1
+    if body.count(BGM_FLAGS_OLD) != 4 or BGM_FLAGS_HEAD in body:
+        return s, 0
+    body = BGM_HEAD + BGM_FLAGS_HEAD + body[len(BGM_HEAD):].replace(BGM_FLAGS_OLD, BGM_FLAGS_NEW)
+    s = s[:head] + body + s[end:]
+    if BGM_FLAGS_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + BGM_FLAGS_DECL, 1)
+    return s, 1
+
+
 def patch_solver_steps(s):
     """The solver step count's two places: (s, how many of them are in s with the hook, made now or before)"""
     done = 0
@@ -633,6 +692,41 @@ def patch_solver_steps(s):
     if done and SOLVER_DECL not in s:
         s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + SOLVER_DECL, 1)
     return s, done
+
+
+# f_8263e8e0, the steering update: after applying a turn it clamps the saved rate (+36) to the turn's magnitude times
+# the step. The turn was already scaled by the step, so a rate-limited update keeps rate * step squared: above 60 fps
+# Gohma can keep circling the ceiling without reaching her next point (issue 312). Convert the turn back to a rate for
+# both bounds when 0 < step < 1. At a step of 1 or more, and for invalid steps, keep the game's arithmetic unchanged.
+TURN_RATE_HEAD = "void f_8263e8e0(Ctx *__restrict A64_NOESC c) {\n"
+TURN_RATE_OLD = """    {uint64_t _a=0,_b=0,_z,_v;memcpy(&_a,c->vreg[0],4);memcpy(&_b,c->vreg[1],4);_z=(_a^_b)&0x80000000ULL;
+    _v=a64_fpx_mul32_fma32(c,_a,_b,_z);
+    a64_vset64(c->vreg[1],_v);}
+    {uint64_t _a=0,_b=0,_z,_v;memcpy(&_a,c->vreg[0],4);memcpy(&_b,c->vreg[8],4);_z=(_a^_b)&0x80000000ULL;
+    _v=a64_fpx_mul32_fma32(c,_a,_b,_z);
+    a64_vset64(c->vreg[0],_v);}
+"""
+# v8 holds the positive step throughout both instructions. Its binary32 bits test the interval without a host FP
+# comparison (or changing the guest's flags); division still uses the guest FP helper, as the original multiply does.
+TURN_RATE_NEW = TURN_RATE_OLD.replace(
+    "    _v=a64_fpx_mul32_fma32(c,_a,_b,_z);",
+    "    if ((uint32_t)c->vreg[8][0] > 0 && (uint32_t)c->vreg[8][0] < 0x3f800000u)\n"
+    "        _v=a64_fpx_div32_div32(c,_a,_b);\n"
+    "    else _v=a64_fpx_mul32_fma32(c,_a,_b,_z);")
+
+
+def patch_turn_rate(s):
+    """The saved steering rate's two bounds: (s, 1) when both are patched, now or before; a changed anchor is left alone."""
+    at = _function(s, TURN_RATE_HEAD)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    if body.count(TURN_RATE_NEW) == 1:
+        return s, 1
+    if body.count(TURN_RATE_OLD) != 1:
+        return s, 0
+    return s[:head] + body.replace(TURN_RATE_OLD, TURN_RATE_NEW, 1) + s[end:], 1
 
 
 def patch_text_speed(s):
@@ -760,6 +854,25 @@ def patch_heap_retry(s):
         if decl not in s:
             s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + decl, 1)
     return s, found
+
+
+# The voice resource's update (f_80a9ca30) asks GameDataMgr whether OptionData.VoiceLanguage was written (f_80a9d1c0, its one
+# call there, by its return address) and reads and applies the option only then. Made through host/oot_voice.c
+# hos_oot_voice_option, which calls the game's own and also answers yes when the option's value changed without a write
+# (option.sav read after the start: issue 430). f_80a9d1c0's other callers stay as they are.
+VOICE_OPTION_OLD = "c->x[30] = 0x80a9ca9cULL; f_80a9d1c0(c);"
+VOICE_OPTION_NEW = "c->x[30] = 0x80a9ca9cULL; hos_oot_voice_option(c, f_80a9d1c0);   /* (nx2/oot_patches.py: host/oot_voice.c) */"
+VOICE_OPTION_DECL = "void hos_oot_voice_option(Ctx *A64_NOESC c, A64Fn game);\n"
+
+
+def patch_voice_option(s):
+    """The voice resource's question in one file's text: (text, 1 when made now or found made, else 0)"""
+    if VOICE_OPTION_NEW in s:
+        return s, 1
+    if s.count(VOICE_OPTION_OLD) != 1 or s.count('#include "a64.h"\n') != 1:
+        return s, 0
+    s = s.replace(VOICE_OPTION_OLD, VOICE_OPTION_NEW, 1)
+    return s.replace('#include "a64.h"\n', '#include "a64.h"\n' + VOICE_OPTION_DECL, 1), 1
 
 
 # (the wait action's start and tick, code_033.c; the anchors carry call-return PC literals, so each is once in its function)
@@ -937,6 +1050,12 @@ def patch_file(s, name, protect_hearts=False):
         out = center
         counts["disable camera centering"] += 1
         lines.append("oot_patches: disable camera centering switch in " + name)
+    if protect_hearts and "if (hos_oot_trace_save(c)) return;" not in out:
+        signature = "void f_80bc72d0(Ctx *__restrict A64_NOESC c) {\n"
+        if signature in out:
+            out = out.replace(signature, signature + "    if (hos_oot_trace_save(c)) return;\n", 1)
+            out = out.replace('#include "a64.h"\n', '#include "a64.h"\nextern int hos_oot_trace_save(Ctx *c);\n', 1)
+            lines.append("oot_patches: save request trace in " + name)
     opening = patch_opening(out) if protect_hearts else None
     if opening is not None:
         n = opening.count(OPENING_REQUEST) + opening.count(OPENING_TIMELINE) + opening.count(OPENING_QUERY)
@@ -977,6 +1096,11 @@ def patch_file(s, name, protect_hearts=False):
     if heap != out:
         lines.append("oot_patches: heap-full retries of the OptimizeChangeBank allocations in " + name)
     out = heap
+    voice, found = patch_voice_option(out) if protect_hearts else (out, 0)
+    counts["voice option check"] += found
+    if voice != out:
+        lines.append("oot_patches: the Voice Language option followed after option.sav is read in " + name)
+    out = voice
     out, whole = patch_whole_frames(out)
     counts["whole sites"] += out.count(WHOLE_MARK)   # (made now, or by an earlier run over this file)
     if whole:
@@ -986,11 +1110,26 @@ def patch_file(s, name, protect_hearts=False):
     if sound != out:
         lines.append("oot_patches: the sound job at 60 Hz above 60 fps in " + name)
     out = sound
+    bgm, found = patch_bgm_time(out)
+    counts["music manager time"] += found
+    if bgm != out:
+        lines.append("oot_patches: the music manager's whole step above 60 fps in " + name)
+    out = bgm
+    flags, found = patch_bgm_flags(out)
+    counts["music manager flags"] += found
+    if flags != out:
+        lines.append("oot_patches: the music manager's change flags kept above 60 fps in " + name)
+    out = flags
     solver, found = patch_solver_steps(out)
     counts["solver sites"] += found
     if solver != out:
         lines.append("oot_patches: the solver steps rounded up above 60 fps in " + name)
     out = solver
+    turn, found = patch_turn_rate(out)
+    counts["saved turn rate"] += found
+    if turn != out:
+        lines.append("oot_patches: the saved steering rate above 60 fps in " + name)
+    out = turn
     return out, counts, lines
 
 
@@ -998,7 +1137,7 @@ def report(paths, counts, protect_hearts=False):
     """The warnings from the files' counts (each file's patch_file counts, in the order of paths), and the step divides' rule:
     both or neither, so a file of paths that has the hook is put back"""
     done = {"dynamic resolution branch": 0, "text speed block": 0, "fixed path's scale": 0, "movie's frame count": 0,
-            "ocarina note wait": 0}
+            "ocarina note wait": 0, "saved turn rate": 0}
     if protect_hearts:   # (the supported build's: these places are its functions)
         done["menu focus hook"] = 0
         done["menu tick hook"] = 0
@@ -1014,6 +1153,7 @@ def report(paths, counts, protect_hearts=False):
         done["scene format"] = 0
         done["zstd stream hook"] = 0
         done["zstd frames hook"] = 0
+        done["voice option check"] = 0
     total = collections.Counter()
     for c in counts:
         total.update(c)
@@ -1030,6 +1170,10 @@ def report(paths, counts, protect_hearts=False):
     whole_sites = total["whole sites"]   # (the counters of WHOLE_SITES with the whole frames: patch_whole_frames)
     if total["sound jobs"] != 1:   # (without it, above 60 fps sounds and then the music can stop after a few loading zones)
         print("oot_patches: WARNING: the sound job was found %d times, not once" % total["sound jobs"])
+    if total["music manager time"] != 1:   # (without it, above 60 fps the music manager's timers run at 60 / fps of real time)
+        print("oot_patches: WARNING: the music manager's time was found %d times, not once" % total["music manager time"])
+    if total["music manager flags"] != 1:   # (without it, above 60 fps the battle music can play on after a fight)
+        print("oot_patches: WARNING: the music manager's change flags were found %d times, not once" % total["music manager flags"])
     if total["solver sites"] != len(SOLVER_HEADS):   # (without them, above 60 fps moving platforms can drop Link)
         print("oot_patches: WARNING: the solver step count was found at %d of %d places" % (total["solver sites"], len(SOLVER_HEADS)))
     for what, n in done.items():

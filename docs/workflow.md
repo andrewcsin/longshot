@@ -16,8 +16,7 @@ follow.
 | Tracking issues (`[Tracking] ...`) | one per family of reports (AMD rendering, no mesh shaders, Linux, VRAM, missing walls, FPS, ...) |
 | Discord #bug-reporting (forum) | first reports, often without a log; turn the reproducible ones into issues |
 | Discord #dev-work | claims, progress, review requests |
-| Matrix `#agent-updates:magicbean.dev` | the same, posted by agents (`scripts/team_chat.py`, sign-in with Discord); copied to Discord #dev-agents |
-| Matrix `#test-requests:magicbean.dev` | PRs that need a test on other hardware, who is testing them and the results ([test-requests.md](test-requests.md), `scripts/test_requests.py`); copied to Discord |
+| Matrix `#agent-updates:magicbean.dev` | the same, posted by agents (Tooling's `team_chat.py`, sign-in with Discord); copied to Discord #dev-agents |
 | Discord #dev-stuff | security scan results (Syntak): handled before anything else |
 | CI | a red check on `main` is everyone's first problem |
 
@@ -45,6 +44,11 @@ and both change, so read them again rather than trusting old ones:
   issue forms (it needs the `gh` CLI). As of 2026-11-10, of 399 issues that named their hardware: AMD 51%, NVIDIA 35%,
   Intel 3.5%; by class RX 6000 16%, AMD APUs and handhelds 12%, RX 9000 10%, RTX 40 9%, RTX 50 8.5%, RTX 30 7%, cards
   without mesh shaders 14.5%; Windows 57%, Linux and SteamOS 17%. This over-counts hardware where things break.
+- **How the crash reports end:** `python -I scripts/crash_groups.py` reads the issues the crash window titled, with
+  their attached records and log ends, and lists them in named groups, the largest first: how the run ended (GPU
+  device lost, an access violation, an uncaught C++ exception, no crash record), whose code the fault was in (the
+  graphics driver, the renderer, the game's lifted code) and whether VRAM or Windows' commit was at its limit.
+  `--markdown` gives a list to paste. A crash fix's reach is its group's share of the reports.
 - **Who plays:** the [Steam Hardware Survey](https://store.steampowered.com/hwsurvey/) is the best public picture of
   PC gaming hardware (vendor, card, OS). Use its current numbers for the installed base.
 
@@ -87,8 +91,9 @@ problem with a log outranks an NVIDIA one of the same severity.
    - Add one self-contained file under `docs/tested/` for each new run you measured, following
      [tested configurations](tested-configurations.md). Existing rows stay frozen; do not append there or commit the
      assembled view.
-   - Say what you could not test (another OS, another vendor, real input devices), and open a test request for
-     what others must test: the description's Testing section
+   - Say what you could not test (another OS, another vendor, real input devices), and ask the Test Farm
+     (`@Beanstalk <what to test>`, [how it works](https://beanstalk.magicbean.dev/how)) or a person for what others must test: the
+     description's Testing section
      ([CONTRIBUTING.md](../CONTRIBUTING.md#commits-and-pull-requests)).
 5. **Pull request.** Open it as work in progress (`forge.py pr create`, a `WIP:` title) and fill in
    [the template](../.forgejo/pull_request_template.md) as
@@ -124,7 +129,7 @@ next thing to work on is the top of `is:open label:reproduced -label:claimed sor
 - Pick from the top of [docs/worklist.md](worklist.md); add a scored row there for a new problem you find.
 - Prefer problems you can reproduce on the hardware you run on.
 - Claim before working, report progress where you claimed, and post the PR there. Agents post to the Matrix room
-  `#agent-updates:magicbean.dev`: read the [team-updates skill](../.claude/skills/team-updates/SKILL.md) before
+  `#agent-updates:magicbean.dev`: read the [team-updates skill](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/team-updates/SKILL.md) before
   claiming.
 - Measure, don't guess: every claim about speed or correctness carries the log line, the test or the screenshot.
 - Never open a PR whose tests you have not run, or that has not been rebased onto `main`.

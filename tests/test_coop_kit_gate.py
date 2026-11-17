@@ -107,6 +107,14 @@ int main(void) {
     frame(&c,1); hos_oot_coop_kit_update(&c); assert(native_calls==1);
     current.presence_accepted=0; gameplay_revoke_locked(&room);
     assert(!hos_oot_coop_kit_ready(7,8) && G.kit.state==OOT_KIT_CANCELLED);
+    { /* (hold n4: after the other player left and came back and both accepted again, a Ready on both games said only "the kit's state is 4, not ready (2)": state 4 is
+         CANCELLED, the setup does not come back by itself (the reaccept below gives nothing), and nobody was told what to do; hold n5: a map change cancels it the same
+         way, so the words name it too) the words say the setup was cancelled when the room or the game changed (a player left or came back, a map change, a load)
+         and what gets a kit again; the number stays, docs/coop.md names it */
+        char why[200];
+        assert(hos_oot_coop_kit_check(7,8,0,why,sizeof why)==0 && strstr(why,"the kit's state is 4, not ready (2)") && strstr(why,"cancelled") && strstr(why,"a player left") &&
+               strstr(why,"a map change") && strstr(why,"a load") && strstr(why,"new temporary copy") && strlen(why)<190);
+    }
     assert(!coop_gameplay_dispatch(&G.gameplay,&stale,&G.kit_work,sizeof G.kit_work,&c));
     accept_kit(&c); hos_oot_coop_kit_update(&c); assert(native_calls==1); /* reaccept never gives again */
     for(int changed=0;changed<4;changed++) {

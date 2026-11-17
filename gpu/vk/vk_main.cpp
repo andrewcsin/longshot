@@ -1236,8 +1236,8 @@ void prepare_watchdog() {
 // (precompile_run): a minute and more, before the game's first frame. They run on a thread of their own while this one, the
 // renderer's start, shows the window at once with what they are doing on it, and keeps it shown and sized; on Windows it is also
 // the window's thread, and handles its messages meanwhile (it would not answer otherwise). Closing the window stops them
-// (mkwvk_close_asked): what was made is kept, the next start goes on from there. RX_VK_STARTUP_SCREEN=0: as before, all
-// of it before the window shows anything (and a console with the count on Windows)
+// (mkwvk_close_asked): what was made is kept, the next start goes on from there. A start without a window
+// (offscreen) prepares all of it before anything else (and a console with the count on Windows)
 std::atomic<int> prep_stage{0};   // 0 the programs, 1 the pipelines the notes predict (a first start), 2 the noted pipelines
 std::atomic<size_t> prep_done{0}, prep_total{0};
 // (the parts' guesses before they run, and the parts that do not run: the one bar's total, PrepareBar)
@@ -1251,10 +1251,6 @@ const MkwVkWindow* prep_window = nullptr;   // (its size)
 void prep_progress(size_t done, size_t total) {
     prep_done.store(done, std::memory_order_relaxed);
     prep_total.store(total, std::memory_order_relaxed);
-}
-bool screen_wanted() {
-    const char* e = getenv("RX_VK_STARTUP_SCREEN");
-    return !e || atoi(e) != 0;
 }
 /// The window's size now (0x0: minimized, or unknown)
 void window_size(uint32_t* w, uint32_t* h) {
@@ -1449,7 +1445,7 @@ bool started_up() {
         return true;
     }
     if (precompile_wanted()) {   // (a release build, before the game: nothing to build during play)
-        if (!dev.offscreen && screen_wanted()) {
+        if (!dev.offscreen) {
             prepare_with_screen();
             return true;
         }
@@ -1752,7 +1748,7 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
     logf("report: gpu %s", device_report_text().c_str());
     logf("report: cpu %s", mkwvk::bug_report::cpu_text().c_str());
     logf("report: os %s", mkwvk::bug_report::os_text().c_str());
-    if (!dev.mesh_shader && !dev.mesh_fallback && !env_on("RX_VK_NO_MESH_WARNING")) {
+    if (!dev.mesh_shader && !dev.mesh_fallback) {
         // (the game draws its foliage, grass and many effects with mesh shaders: without them those draws are left out and the
         // picture is broken (an RX 580's "static"-like scenes, 2026-11-08). Said once, on its own thread, and the game goes on.)
         // (a GPU with no buffer device addresses has no fallback to run either)

@@ -52,7 +52,6 @@ class TargetImagePoolTests(unittest.TestCase):
         image = block(vma, "bool create_image(const VkImageCreateInfo& ci")
         self.assertIn("target && target_images_pool() ? target_images_pool() : images_pool()", image)
         pool = block(vma, "VmaPool target_images_pool()")
-        self.assertIn('getenv("RX_VK_TARGET_BLOCKS")', pool)
         self.assertIn("pi.blockSize = kImageBlock;", pool)
         self.assertIn("void vma_log_image_blocks()", vma)
 

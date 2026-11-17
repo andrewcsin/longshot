@@ -504,8 +504,8 @@ def face_layers(b, tex, face, otf):
             im.paste(Image.new("RGBA", icon.size, (0, 0, 0, 255)), o, holes)
             layers.append(Layer(f"{name}.{pad}.png", name, SW[sw], PADS.index(pad), im, flags=TEX_SWITCH_NOTE))
     # (longshot) the notes as the Ocarina controls row's N64 / GameCube plays them (TEX_N64_NOTE)
-    def note_image(w, h, shape, holes):
-        im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    def note_image(w, h, shape, holes):   # (see-through white, as the game's notes: what the compression leaves shows no box)
+        im = Image.new("RGBA", (w, h), (255, 255, 255, 0))
         o = ((w - shape.width) // 2, (h - shape.height) // 2)
         im.paste(Image.new("RGBA", shape.size, (255, 255, 255, 255)), o, shape)
         im.paste(Image.new("RGBA", shape.size, (0, 0, 0, 255)), o, holes)

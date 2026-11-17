@@ -10,8 +10,8 @@ links to those public files.
 `manifest.json` records each image's dimensions, SHA-256, capture conditions, application release and reviewed UI
 source hashes. All six launcher images are UI-only captures built from Launcher nightly-52-b1d9f7a9 source
 `b1d9f7a9b19fa99b91ec3e8cd24455d4703d6d25`; they replace the earlier official-AppImage and rc.3 fixture captures.
-The Graphics image is recaptured from fullscreen monitor PR #1277, `54d25c79ead4d07e22cdcf5f07e481e19f90f78c`, on main `e335bd5c`.
-The [fullscreen-monitor source review](source-review-fullscreen-monitor.md) records the current capture and comparison.
+The Graphics image is recaptured for the Graphics tab's Reset to defaults (#1117), `49cca71fb3a0c289baf4bca4ef55cbf5a301ec5d`, on main `544229a2`.
+The [Reset to defaults source review](source-review-graphics-reset.md) records the current capture and comparison.
 Its review revision is a SHA-256 of the sorted file/hash pairs in `reviewed_source.files`, so it remains verifiable
 after squash merging without depending on a temporary topic commit. Earlier captures and reviews remain in repository history.
 These are real maintained views rendered with synthetic state, not screenshots of a running game or a claim of

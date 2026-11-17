@@ -20,7 +20,7 @@ below, then look up any single setting in the list at the bottom.
 
 </a>
 
-*UI-only example from development build 54d25c79 on Linux. The Custom values shown are illustrative, not recommended defaults.*
+*UI-only example from development build 49cca71f on Linux. The Custom values shown are illustrative, not recommended defaults.*
 
 Your choices are saved as you go, in `longshot_options.ini`: with your saves when the launcher starts the game on Windows, the
 same file for every version, else in the game folder (the README says where). A setting marked **After a restart**
@@ -38,6 +38,11 @@ then adjusts the render resolution during the first minute of play. If you chang
 Output resolution starts at the game's own 2560x1440, or at your screen's size where that is smaller (a Steam Deck's
 1280x800, a 1080p monitor), in your screen's shape: a 2560x1080 ultrawide starts at 2560x1080 and a 2256x1504 laptop at
 2256x1504, pixel for pixel. 2048x1152, marked "(reduced)", is the game's own smaller picture, lighter on the GPU.
+
+To go back to that start, choose **Graphics → Reset to defaults**, the tab's first row, and press <kbd>Enter</kbd> or A
+twice. It puts the Graphics rows back as a new install starts on your PC: **Auto (this PC)** chooses again, the Output
+resolution goes back to a new install's, and the other rows to their defaults. **Fullscreen**, **Fullscreen monitor**,
+the **HDR** rows and **GPU device** stay as you set them, and the other tabs are not touched.
 
 | Your PC | Quality preset | Upscaler and render resolution | Frame rate cap | Frame generation |
 |---|---|---|---|---|

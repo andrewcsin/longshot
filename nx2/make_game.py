@@ -63,6 +63,7 @@ import object_store as _object_store
 import lift_store as _lift_store
 import game_title
 import log_redact as _log_redact
+import link_look_assets
 # (longshot) RX_TARGET=windows on Linux: the Windows game, with llvm-mingw's Linux release (LONGSHOT_MINGW, or llvm-mingw
 # beside the builder), to run under Proton or copy to a Windows PC
 LINUX, CROSS = not _toolchain.windows(), _toolchain.windows() and os.name != "nt"
@@ -3461,6 +3462,12 @@ def main(a=None):
     if run(PY + [os.path.join(HERE, "text_assets.py"), "--romfs", romfs, "--out", texts], check=False, output=sys.stderr):
         print("the texts were not reworded for a PC: the game shows its own", flush=True)
         shutil.rmtree(texts, ignore_errors=True)
+    # (longshot) Link's colours (nx2/link_look_assets.py, gpu/vk/link_look.cpp): the recipe table in look/ and the private copies of the
+    # models that share Link's tunic texture in mods/00-longshot-link-look, from the player's own files. Optional: without them the
+    # tunic keeps the game's colours. Before the prompts: its size row goes into their table (below)
+    if run(PY + [os.path.join(HERE, "link_look_assets.py"), "--romfs", romfs, "--out", out], check=False, output=sys.stderr):
+        print("Link's colours were not prepared: the tunic keeps the game's colours", flush=True)
+        link_look_assets.clean(out)   # (a build before this one may have left its files: the step could not even start)
     # (longshot) the button prompts of other controllers (host/prompts.c): the game's icon font redrawn per controller, with fontTools.
     # Without it the game shows its own icons
     prompts = os.path.join(out, "prompts")
@@ -3469,10 +3476,17 @@ def main(a=None):
         print("the button prompts of other controllers were not made (no fontTools): the game shows its own", flush=True)
     # (kept when nothing they are made from changed, in a packaged builder too: the stamp has the builder's release, so the
     # first build after a builder update draws them again)
-    elif run(PY + [os.path.join(HERE, "prompt_assets.py"), "--romfs", romfs, "--out", prompts, "--incremental"],
+    elif run(PY + [os.path.join(HERE, "prompt_assets.py"), "--romfs", romfs, "--out", prompts, "--incremental"] + (
+            ["--extra-sizes", os.path.join(out, link_look_assets.SIZES)] if os.path.isfile(os.path.join(out, link_look_assets.SIZES)) else []),
              check=False, output=sys.stderr):
         print("the button prompts of other controllers were not made: the game shows its own", flush=True)
         shutil.rmtree(prompts, ignore_errors=True)
+    # (the private copies of Link's textures need the size table's row for the new file, which the prompts' table carries: where the
+    # prompts were not made there is no row, and the copies go: the models that share Link's tunic texture then follow his colour)
+    if not os.path.isfile(os.path.join(prompts, "rsizetable.zs")) and os.path.isdir(os.path.join(out, "mods", link_look_assets.MOD)):
+        shutil.rmtree(os.path.join(out, "mods", link_look_assets.MOD), ignore_errors=True)
+        print("Link's colours: no size table row for the private copies (the button prompts were not made): Mido and the ocarina holder "
+              "follow Link's colour", flush=True)
     PHASES.part("button prompts")
     icon = os.path.join(ROOT, "assets", "longshot.png")
     if LINUX and not game_title.write_png(out, os.path.join(out, "longshot.png")) and os.path.exists(icon):   # (the window's icon: host/posix/display_sdl.c; the game's own when its .nup had one)

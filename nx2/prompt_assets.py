@@ -24,7 +24,10 @@ rework one by hand (nx2/prompt_faces/README.md).
 
 The font is larger than the game's, and the game drops a file larger than its entry in the resource size table: <out>/
 rsizetable.zs is the game's table with the font's entry raised to fit it, served in its place (host/prompts.c merges it into a
-mod's own table when a mod ships one).
+mod's own table when a mod ships one). --extra-sizes FILE adds rows the build's other files need ("path size" lines, the path as
+the table has it: without .zs; nx2/link_look_assets.py's look/sizes.txt, the row for its private copy of a texture): each is added,
+or raised when the table has it smaller, and the table is written for them even when the font needs no raise, so host/prompts.c's
+merge into a mod's table carries them too.
 
 A .bfotf is an OpenType font behind an 8-byte header and XORed per little-endian word: the header is the magic 0x18029a7f and the
 font's size (big-endian), each XORed with the same key as the font. The .zs files are zstd frames made with the dictionary zs.zsdic
@@ -113,11 +116,32 @@ def read_zs(romfs, rel, dictionary):
     return d.stream_reader(data).read()
 
 
-def size_table(romfs, dictionary, game_size, font_size):
+def read_extra_sizes(path):
+    """the rows of an --extra-sizes file, [(path, size)] sorted, the larger where a path is given twice: "path size" lines, # for a
+    comment. A line that is neither is said and left out: a bad row must not cost the build its prompts. [] without the file"""
+    rows = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, TypeError):
+        return []
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        name, _, size = line.strip().rpartition(" ")
+        if name and size.isdigit() and 0 < int(size) < 1 << 32:
+            rows[name.strip()] = max(rows.get(name.strip(), 0), int(size))
+        else:
+            print(f"prompts: {path}: not a row of the size table, left out: {line[:60]}", file=sys.stderr)
+    return sorted(rows.items())
+
+
+def size_table(romfs, dictionary, game_size, font_size, extra=()):
     """the game's resource size table (System/Resource/ResourceSizeTable.*.rsizetable.zs: "RESTBL", u32 version, u32 name length,
     u32 hashed entries, u32 named entries; the hashed ones u32 CRC-32 of the path, u32 size, by hash) with the External font's
-    entry raised from the game's font (game_size bytes) to fit one of font_size: the game drops a file larger than its entry. None
-    when it fits already"""
+    entry raised from the game's font (game_size bytes) to fit one of font_size: the game drops a file larger than its entry. And
+    the rows of extra ([(path, size)]: files the build adds, nx2/link_look_assets.py) added in their place by CRC, or raised when the
+    table has the path smaller. None when it fits already and nothing in extra changes it"""
     import zlib
     folder = os.path.join(romfs, "System", "Resource")
     name = next((n for n in sorted(os.listdir(folder)) if n.startswith("ResourceSizeTable.") and n.endswith(".rsizetable.zs")),
@@ -129,16 +153,28 @@ def size_table(romfs, dictionary, game_size, font_size):
         raise SystemExit(f"prompts: {name} is not a RESTBL table")
     hashed, = struct.unpack_from("<I", b, 14)
     want = zlib.crc32(FONT[:-3].encode())
+    changed = False
     for i in range(hashed):
         at = 22 + 8 * i
         h, size = struct.unpack_from("<II", b, at)
         if h == want:
             fit = font_size + size - game_size   # (the entry's allowance over the file kept: 288 bytes)
-            if fit <= size:
-                return None
-            struct.pack_into("<I", b, at + 4, fit)
-            return bytes(b)
-    raise SystemExit(f"prompts: {name} has no entry for {FONT[:-3]}")
+            if fit > size:
+                struct.pack_into("<I", b, at + 4, fit)
+                changed = True
+            break
+    else:
+        raise SystemExit(f"prompts: {name} has no entry for {FONT[:-3]}")
+    rows = {struct.unpack_from("<I", b, 22 + 8 * i)[0]: struct.unpack_from("<I", b, 26 + 8 * i)[0] for i in range(hashed)}
+    for path, size in extra or ():
+        crc = zlib.crc32(path.encode())
+        if size > rows.get(crc, 0):
+            rows[crc], changed = size, True
+    if not changed:
+        return None
+    named_at = 22 + 8 * hashed   # (the named entries, for paths whose CRC another has: as they were)
+    return (bytes(b[:14]) + struct.pack("<II", len(rows), struct.unpack_from("<I", b, 18)[0])
+            + b"".join(struct.pack("<II", crc, size) for crc, size in sorted(rows.items())) + bytes(b[named_at:]))
 
 
 def unwrap(blob):
@@ -1118,14 +1154,18 @@ def prompt_key(a):
     tables.update({n: prompt_file(os.path.join(folder, n)) for n in sorted(os.listdir(folder))
                    if n.startswith("ResourceSizeTable.") and n.endswith(".rsizetable.zs")})
     switches = {n: os.environ.get(n) for n in PROMPT_ENV}
+    extra = [list(row) for row in read_extra_sizes(getattr(a, "extra_sizes", None))]   # (the rows the table gets: nx2/link_look_assets.py)
     # A custom archspec database can select another ASTC binary without changing the package's version.
     for n in ("ARCHSPEC_CPU_DIR", "ARCHSPEC_EXTENSION_CPU_DIR"):
         if n in os.environ:
             switches[n] = [os.environ[n], prompt_tree(os.environ[n], ".json")]
-    return {"source": source, "builder": builder_release(), "font": fonts, "table": tables, "game assets": game,
-            "overrides": prompt_tree(os.path.join(HERE, "prompt_faces"), ".png"), "packages": prompt_packages(),
-            "switch": switches, "parameters": [a.faces, a.no_textures, a.dump],
-            "Python/platform": [sys.version, sys.platform, platform.machine(), sys.byteorder]}
+    key = {"source": source, "builder": builder_release(), "font": fonts, "table": tables, "game assets": game,
+           "overrides": prompt_tree(os.path.join(HERE, "prompt_faces"), ".png"), "packages": prompt_packages(),
+           "switch": switches, "parameters": [a.faces, a.no_textures, a.dump],
+           "Python/platform": [sys.version, sys.platform, platform.machine(), sys.byteorder]}
+    if extra:   # (only when there are some: a build without them keeps the stamp it had)
+        key["look sizes"] = extra
+    return key
 
 
 def prompt_outputs(out):
@@ -1427,12 +1467,14 @@ def generate(a):
         print("prompts: the Talk ring", file=sys.stderr)
     else:
         print("prompts: the Talk ring keeps the Switch's places (its layout is not the one known)", file=sys.stderr)
-    table, path = size_table(a.romfs, dictionary, len(game_font), len(font)), os.path.join(a.out, "rsizetable.zs")
+    extra = read_extra_sizes(getattr(a, "extra_sizes", None))
+    table, path = size_table(a.romfs, dictionary, len(game_font), len(font), extra), os.path.join(a.out, "rsizetable.zs")
     if table:
         import zstandard
         with open(path, "wb") as f:
             f.write(zstandard.ZstdCompressor(level=3).compress(table))
-        print(f"prompts: the size table lets the font have {len(font)} bytes", file=sys.stderr)
+        print(f"prompts: the size table lets the font have {len(font)} bytes" + (f" and has {len(extra)} more rows" if extra else ""),
+              file=sys.stderr)
     elif os.path.exists(path):
         os.remove(path)
 
@@ -1446,6 +1488,7 @@ def main():
     ap.add_argument("--dump", help="also write every face's images as PNG into <dir>/<face>/ (the names nx2/prompt_faces/<face>/ "
                     "takes in their place), and the game's textures they go into into <dir>/game/")
     ap.add_argument("--incremental", action="store_true", help="keep complete, unchanged output (make_game.py's builds)")
+    ap.add_argument("--extra-sizes", help="a file of \"path size\" lines: rows to add to the size table (nx2/link_look_assets.py's look/sizes.txt)")
     a = ap.parse_args()
     make_prompts(a, a.incremental and not a.dump)   # a layer dump is requested output too: always draw it
 

@@ -111,6 +111,9 @@ def unframe(data):
 # second a grown placement file's 0x20, a new file 0x50 and a named entry)
 GAME = [(0x10, 100), (0x20, 200), (0x30, 300), (0x40, 400)], [("Collide/A", 50), ("Collide/B", 60)]
 OURS = restbl([(0x10, 100), (0x20, 200), (0x30, 900), (0x40, 400)], GAME[1])
+# ours with a row the game's table lacks: the private copy of a texture, which nx2/prompt_assets.py --extra-sizes (nx2/link_look_assets.py's
+# look/sizes.txt) adds even where the font needs no raise
+OURS_ROW = restbl([(0x10, 100), (0x20, 200), (0x30, 300), (0x35, 700), (0x40, 400)], GAME[1])
 MOD_A = restbl([(0x10, 111), (0x20, 200), (0x30, 300), (0x40, 400)], GAME[1])
 MOD_B = restbl([(0x10, 100), (0x20, 250), (0x30, 300), (0x40, 400), (0x50, 500)], [("Collide/A", 50), ("Collide/B", 70)])
 
@@ -367,6 +370,19 @@ int main(int argc, char **argv) {
     # no mod: our table and the font
     served, _, log = case("none", {})
     check(served == {TABLE: "game/prompts/rsizetable.zs", FONT: "game/cache/prompts/External.bfotf.zs"}, "no mod: %s" % served)
+    # our extra row (a file the game's table has no row for) is in what is served: with no mod, ours as it is; with a later mod's table, that
+    # table with the row added (the mod's other rows and raises kept); with an earlier mod's table and a later mod without one, the same
+    served, _, log = case("row-none", {}, ours=OURS_ROW)
+    check(served == {TABLE: "game/prompts/rsizetable.zs", FONT: "game/cache/prompts/External.bfotf.zs"}, "our row, no mod: %s" % served)
+    for name, mods in (("row-later", {"seed": {TABLE: frame(MOD_B)}}), ("row-earlier", {"01-a": {TABLE: frame(MOD_B)}, "02-b": {FONT: b"a font"}})):
+        served, _, log = case(name, mods, ours=OURS_ROW)
+        # (the merged table is in the game folder's modcache since the Mods tab: case() reads only the older path, so read it here)
+        content = unframe((tmp / name / served[TABLE]).read_bytes())
+        check(served[TABLE] == "game/modcache/rsizetable.zs", "our row, %s: %s" % (name, served))
+        # (row-earlier's later mod brings a font the game has no entry for: the merge adds an estimate for it, so only row-later is exactly the merge)
+        check(name != "row-later" or content == merged(MOD_B, OURS_ROW), "our row, %s, the table" % name)
+        check(struct.pack("<II", 0x35, 700) in content and struct.pack("<II", 0x50, 500) in content, "our row and the mod's own, %s" % name)
+        check("served from modcache" in log, "our row, %s, its log:\n%s" % (name, log))
     # a mod with a table: the mod's with ours merged in, and the font; in either order of opening
     for i, opens in enumerate(((TABLE, FONT), (FONT, TABLE))):
         served, content, log = case("one-%d" % i, {"seed": {TABLE: frame(MOD_B)}}, opens=opens)
@@ -437,7 +453,7 @@ int main(int argc, char **argv) {
     check(served == {text: "mods/seed/romfs/" + text, other: "(the game's)"}, "a mod's own texts: %s\n%s" % (served, log))
     served, log = texts_case("texts-off", off=True)
     check(served == {text: "(the game's)", other: "(the game's)"} and "HOS_TEXTS=0" in log, "HOS_TEXTS=0: %s\n%s" % (served, log))
-    n = 13
+    n = 16
     if zstandard:   # (Clawshot writes its table at level 19, with the frame's size: zstandard's default)
         served, content, log = case("level19", {"seed": {TABLE: zstandard.ZstdCompressor(level=19).compress(MOD_B)}})
         check(content == merged(MOD_B, OURS), "a compressed mod table: %s" % served)

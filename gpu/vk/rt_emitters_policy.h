@@ -77,7 +77,7 @@ constexpr uint32_t kLogEvery = 600;        // (frames between status lines)
 /// puffs): a texture array read by a flip-book layer, a colour ramp mix(in5, in4, t^2) x in12 and an opacity in4.w x t.w x in12.w x in9.x, then the fog and the lights. Another fragment stage that reads the scene
 /// behind it (a2debe06673a442c, 763b8ffdf77e1b4f, a318afb9f96c6c80: refractions) is no emitter
 constexpr uint64_t kFlipbookHash = 0x8a601bfcc63d8730ull;
-constexpr float kSparkSize = 0.04f;         // (metres: a flip-book sprite whose quad is smaller than this on every side is a spark: a few pixels, no light)
+constexpr float kSparkSize = 0.10f;         // (metres: a flip-book sprite whose quad is smaller than this on every side is a spark: a few pixels, no light)
 constexpr uint32_t kFlamesTold = 24;      // (flame candidates told in full while the word is 0)
 constexpr uint32_t kLogNew = 1024;        // (new lights told in full, an area's worth: the full list is RX_VK_RT_EMITTER_LIST's)
 constexpr float kCell = 0.05f;             // (metres: lights within a cell of each other are one)
@@ -218,7 +218,7 @@ inline const char* verdict_name(uint32_t v) {
                                           "shape: the fairy's", "flame: switched off (flames=0)", "flame: not a world sprite (depth test off or depth write on)", "flame: not additive",
                                           "flame: not warm (flames=1 takes red over blue, flames=2 any hue)", "flame: size or triangles out of range", "flame: a lit program (a lighting loop: the world's light on a particle)", "flame: no layout of the records found",
                                           "flame: no live particle read", "flame: the live particles are spread wider than a flame", "flame: a program that shows the scene behind it (a refraction, a haze, a distortion): no emission of its own",
-                                          "flame: a spark (a sprite of a few pixels)"};
+                                          "flame: a spark (a sprite under 10 cm)"};
     return v < kVerdicts ? names[v] : "?";
 }
 /// The weight of a blend: what fraction of the colour reaches the picture; negative when the blend is not one we know
@@ -383,6 +383,7 @@ struct Live {
     int keep = -1;              // (`keep=`: -1 not asked, the environment's RX_VK_RT_EMITTER_KEEP; 0 and up asked: 0 for the area as today)
     float pane_flat = 0.0f;     // (`paneflat=<x>`: a pane needs |sum|/area of at least this to be a light, 0 the rule's kFlat only: a curved or crumpled surface (cloth, bunting) is no window)
     int flames = -1;            // (`flames=0|1|2`: the flames of the textured unlit sprites and the particle systems are lights: 0 not (counted, by program), 1 the warm ones, 2 every hue; -1 not asked: 1 in the path-traced mode (a dungeon is black without them), else 0)
+    uint64_t flame_prog[4]{};   // (`flameprog=<key>`: up to four more programs the flames treat as the flip-book family, for the next check run to wire in what the pixel history names; 0 none)
     bool flame_census = false;  // (`flamecensus=0|1`: the programs of blended, depth-testing draws that read storage blocks (a flame is a particle system) are counted and their records decoded: rt_flame_census.h)
     bool flame_lamp = false;    // (`flamelamp=1`: a flame next to a game lamp is kept: for the path mode, which does not use the game's lamps)
     float pane_max = 0.0f;      // (`panemax=<L>`: a pane whose radiance (before the gain) is above this is no light, 0 none: a glow that never changes with the time of day is no window)
@@ -411,6 +412,14 @@ inline bool apply_live_word(const char* word, Live& live) {
         const long v = std::strtol(word + 7, nullptr, 10);
         return live.flames = v >= 0 && v <= 2 ? static_cast<int>(v) : 0, true;
     }
+    if (!std::strncmp(word, "flameprog=", 10)) {
+        const uint64_t key = std::strtoull(word + 10, nullptr, 16);
+        for (uint64_t& slot : live.flame_prog)
+            if (slot == key) return true;
+        for (uint64_t& slot : live.flame_prog)
+            if (!slot) return slot = key, true;
+        return true;
+    }
     if (!std::strncmp(word, "flamecensus=", 12)) return live.flame_census = std::atoi(word + 12) != 0, true;
     if (!std::strncmp(word, "flamelamp=", 10)) return live.flame_lamp = std::atoi(word + 10) != 0, true;
     if (!std::strncmp(word, "keep=", 5)) {
@@ -429,7 +438,7 @@ inline bool apply_live_text(const char* text, Live& live) {
         apply_live_word(all.substr(at, end == std::string::npos ? std::string::npos : end - at).c_str(), live);
         at = end == std::string::npos ? end : all.find_first_not_of(gaps, end);
     }
-    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max || live.flames != before.flames || live.flame_lamp != before.flame_lamp || live.flame_census != before.flame_census;
+    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max || live.flames != before.flames || live.flame_lamp != before.flame_lamp || live.flame_census != before.flame_census || std::memcmp(live.flame_prog, before.flame_prog, sizeof live.flame_prog) != 0;
 }
 /// The scene's light now, in the units a lamp's colour has (the sun's colour is the unit): the luminance of the sun's colour plus that of the hemisphere's ambient times the game's
 /// ambient scale (the light block's words c6[20..22], c6[292..298], c6[272]: the baked probes' light is in no word of it, so by night and under cover this is the sun's or the moon's alone).

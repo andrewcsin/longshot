@@ -1501,7 +1501,7 @@ void flame_sprite_note(State& S, const NvnState& s, const Program& p) {
     if (!fs) return;
     const Shader::TextureDescriptor* tex = nullptr;
     for (const auto& td : fs->info.texture_descriptors)
-        if (td.type == Shader::TextureType::ColorArray2D && td.cbuf_index == 2 && td.cbuf_offset == 0x48) tex = &td;
+        if (td.type == Shader::TextureType::ColorArray2D && td.cbuf_index == 2 && (td.cbuf_offset == 0x48 || !tex)) tex = &td;   // (the family's own place, 0x48; a program named by flameprog= has its first array texture)
     if (!tex) return;
     nvn_tex nt{};
     nvn_view nv{};

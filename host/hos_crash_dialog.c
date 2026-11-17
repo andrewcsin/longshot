@@ -284,10 +284,17 @@ static int log_is_run(const char *path, const char *run_id, uint64_t *at) {
     char line[4096];
     int yes = 0;
     uint64_t taken = 0;
+    uint64_t banner_at = 0;   /* (this run's own "] longshot <version>" line: the one nearest before its run_id.
+                                The run logs the banner first and the run id next, back to back, and the report
+                                needs the version — a gate that starts at the run_id line always drops it (issue
+                                #1374, review round three). Facts of an earlier run in an inherited log sit before
+                                this banner, so they stay out; the line parser takes "] longshot " as the version. */
+    int have_banner = 0;
     for (; taken < (256ull << 20) && fgets(line, sizeof line, f);) {
         const uint64_t line_at = taken;
         taken += strlen(line);
-        if (strstr(line, want)) { yes = 1; if (at) *at = line_at; break; }
+        if (strstr(line, "] longshot ")) { banner_at = line_at; have_banner = 1; }
+        if (strstr(line, want)) { yes = 1; if (at) *at = have_banner ? banner_at : line_at; break; }
     }
     fclose(f);
     return yes;

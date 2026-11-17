@@ -305,11 +305,12 @@ int main(int argc, char **argv) {
     snprintf(logs, sizeof logs, "%s/logs", dir);
     mkdir(logs, 0700);
     snprintf(log, sizeof log, "%s/longshot_log.txt", logs);
-    hos_crash_record_start(dir, "vtest-1", log);
+    hos_crash_record_start(dir, getenv("CRASH_TEST_RECORD_VERSION") ? getenv("CRASH_TEST_RECORD_VERSION") : "vtest-1", log);
     /* (the exec'd run after a Restart now: stderr and the log are the same open file the run before left; the game
        does not start its log over, it appends where that run stopped) */
     FILE *f = getenv("RESTARTED") ? fopen(log, "a") : fopen(log, "w");
-    fprintf(f, "[hos host] longshot vtest-1\n[hos host] run_id: %s\n", hos_crash_record_run());
+    fprintf(f, "[hos host] longshot %s\n[hos host] run_id: %s\n",
+            getenv("CRASH_TEST_LOG_VERSION") ? getenv("CRASH_TEST_LOG_VERSION") : "vtest-1", hos_crash_record_run());
     for (int i = 3; i < argc; i++) fprintf(f, "%s\n", argv[i]);
     /* (the restarted run's own lines: only it writes these, the way the real game keeps logging after a restart) */
     if (getenv("RESTARTED") && getenv("CRASH_TEST_RESTARTED_LOG")) fprintf(f, "%s\n", getenv("CRASH_TEST_RESTARTED_LOG"));
@@ -413,7 +414,7 @@ def source_checks():
         "a quit is noted first, before the renderer's close that can take seconds"
     own = dialog[dialog.index("static int log_is_run(const char *path, const char *run_id, uint64_t *at) {"):]
     own = own[:own.index("\n}\n")]
-    assert "read_text" not in own and "fgets" in own and "*at = line_at" in own, \
+    assert "read_text" not in own and "fgets" in own and "*at =" in own and "banner_at" in own, \
         "the log-ownership probe streams the file for its run_id line AND says where it sits: a head window " \
         "(read_text) misses the run after a posix Restart now, whose line sits where the run before stopped (issue #1374)"
     rdl = dialog[dialog.index("static void read_log(RunLog *r, const Who *who) {"):]
@@ -977,6 +978,34 @@ def behaviour(cc, tmp):
         "read from the located run_id line on, not from byte zero of the shared log"
     assert "RESTARTED-START-MARKER" in clip, "the restarted run's own line is still in its tail"
     print("PASS: the run after a Restart now: facts (map, stage) come from its own lines, not the run before")
+    # round three (review): the gate starts at the run's OWN banner, not at its run_id line: the version line sits
+    # one line before the run_id, and a gate that starts at run_id always drops the version — the report falls back
+    # to the crash record's, or says "not known" (P3). The case makes the two versions distinct on purpose: the
+    # report must name the one in the run's own LOG, not the record's — proving the gate reaches the banner line.
+    folder, got = game("relaunch", *(filler + ["[hos Main] map: Kokiri Forest (spot 0)"]), ends=2, buttons="0",
+                       extra={"CRASH_TEST_RELAUNCH_TO": "crash",
+                              "CRASH_TEST_RESTARTED_LOG": "RESTARTED-START-MARKER",
+                              "CRASH_TEST_LOG_VERSION": "vlog-9",       # (what the restarted run logs)
+                              "CRASH_TEST_RECORD_VERSION": "vrec-7"})   # (what the crash record alone would say)
+    clip = next((e[1] for e in got if e[0] == "CLIP"), "")
+    assert "Version: vlog-9" in clip and "Version: vrec-7" not in clip, \
+        "the restarted run's report lost the version from its own log: the gate started at the run_id line, one " \
+        "line after the version banner, and the report fell back to the crash record (issue #1374, review round " \
+        "three): %s" % [l for l in clip.splitlines() if l.startswith("Version")][:1]
+    assert "Map: Kokiri" not in clip, \
+        "reaching back to this run's banner must not reach back past it: the run before's map is still out " \
+        "(issue #1374, review round three)"
+    print("PASS: the report's version comes from the run's own banner, and the gate still excludes the run before")
+    # round three, P2 (Windows): hos_log batches up to 250 ms, and the startup failures write straight to stderr —
+    # physically BEFORE the queued banner — so a reader gated at the run's boundary would never see the failure.
+    # The shipped game writes its boundary first (hos_log_flush right after run_id). Pinned on the source: Windows
+    # can't be built here, and the flush's own writer machinery is the tested logger, not this file's.
+    main_c = open(os.path.join(ROOT, "host", "hos_main.c"), encoding="utf-8").read()
+    at_banner = main_c.index('hos_log("run_id: %s"')
+    assert "hos_log_flush();" in main_c[at_banner:at_banner + 900], \
+        "the run's banner and run_id are not on disk before the direct-stderr startup diagnostics can write: on " \
+        "Windows the batched logger lands after them and the startup-failure box loses its log (issue #1374, " \
+        "review round three)"
     for mode, extra in (("crash", {"HOS_HEADLESS": "1"}), ("crash", {"HOS_CRASH_WATCH": "0"}), ("prepare", {}),
                         ("crash", {"HOS_PGO": str(tmp / "pgo")}), ("crash", {"GAMESCOPE_WAYLAND_DISPLAY": "gamescope-0"}),
                         ("crash", {"XDG_CURRENT_DESKTOP": "gamescope"})):

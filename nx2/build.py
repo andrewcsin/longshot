@@ -714,11 +714,18 @@ def chunk_opt_o2(gen):
     return chunks
 
 
+def chunk_level():
+    """The optimisation level LONGSHOT_CHUNK_OPT's chunks compile at: LONGSHOT_CHUNK_LEVEL (O1, O2 or O3; default O2)"""
+    raw = os.environ.get("LONGSHOT_CHUNK_LEVEL", "").strip().upper()
+    return raw if raw in ("O1", "O2", "O3") else "O2"
+
+
 def chunk_flags(src, split_fl):
-    """A lifted chunk's flags: split_fl at -O2 in place of OPT when LONGSHOT_CHUNK_OPT selects it (no light flags: -O2 runs
-    every pass), else None. The object key names the flags, so the -O2 object is never taken for the -O1 one"""
+    """A lifted chunk's flags: split_fl at LONGSHOT_CHUNK_LEVEL (default -O2) in place of OPT when LONGSHOT_CHUNK_OPT selects
+    it (no light flags: the level runs every pass), else None. The object key names the flags, so a -O2 or -O3 object is never
+    taken for the -O1 one"""
     if CHUNK_OPT_O2 is not None and (CHUNK_OPT_O2 == "*" or os.path.basename(src) in CHUNK_OPT_O2):
-        return [("-O2" if f == "-" + OPT else f) for f in split_fl]
+        return [("-" + chunk_level() if f == "-" + OPT else f) for f in split_fl]
     return None
 
 
@@ -1662,9 +1669,9 @@ def main():
     global CHUNK_OPT_O2
     CHUNK_OPT_O2 = chunk_opt_o2(gen)
     if CHUNK_OPT_O2 == "*":
-        print("build: LONGSHOT_CHUNK_OPT=all: every lifted chunk (%d) at -O2" % len(chunks), flush=True)
+        print("build: LONGSHOT_CHUNK_OPT=all: every lifted chunk (%d) at -%s" % (len(chunks), chunk_level()), flush=True)
     elif CHUNK_OPT_O2:
-        print("build: LONGSHOT_CHUNK_OPT: %d lifted chunks at -O2: %s" % (len(CHUNK_OPT_O2), " ".join(sorted(CHUNK_OPT_O2))), flush=True)
+        print("build: LONGSHOT_CHUNK_OPT: %d lifted chunks at -%s: %s" % (len(CHUNK_OPT_O2), chunk_level(), " ".join(sorted(CHUNK_OPT_O2))), flush=True)
     srcs = [os.path.join(gen, c) for c in chunks]
     host_srcs = []
     srcs += [os.path.join(gen, f) for f in ("a64_table.c", "a64_hooks.c", "a64_suyu.c")] + \
@@ -2003,8 +2010,8 @@ def main():
         print("@@plan %d %d" % (len(work_jobs), len(jobs)), flush=True)
         print("@@eta %d" % eta_left(pending, eta_jobs), flush=True)
     shown = " ".join(f for f in fl if f.startswith("-D") or f.startswith("-O"))
-    if CHUNK_OPT_O2 is not None:   # (the chunks are at -O2; the line names the levels in use)
-        shown = shown.replace("-O1", "-O2")
+    if CHUNK_OPT_O2 is not None:   # (the chunks are at LONGSHOT_CHUNK_LEVEL; the line names the levels in use)
+        shown = shown.replace("-O1", "-" + chunk_level())
     print("%d files, %d jobs, %s" % (len(jobs), a.jobs, shown), flush=True)
     t0, failed = time.time(), []
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:

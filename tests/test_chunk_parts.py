@@ -128,6 +128,18 @@ def test_chunk_flags_puts_o2():
         build.CHUNK_OPT_O2 = {"code_002.c"}
         check("an unselected chunk is left to source_flags", build.chunk_flags("gen/code_001.c", ["-O1"]) is None)
         check("a selected chunk by name is -O2", build.chunk_flags("gen/code_002.c", ["-O1"]) == ["-O2"])
+        old_level = os.environ.get("LONGSHOT_CHUNK_LEVEL")
+        try:
+            build.CHUNK_OPT_O2 = "*"
+            os.environ["LONGSHOT_CHUNK_LEVEL"] = "O3"
+            check("the level switch reaches the flags", build.chunk_flags("gen/code_001.c", ["-O1"]) == ["-O3"])
+            os.environ["LONGSHOT_CHUNK_LEVEL"] = "nonsense"
+            check("an unknown level is O2", build.chunk_flags("gen/code_001.c", ["-O1"]) == ["-O2"])
+        finally:
+            if old_level is None:
+                os.environ.pop("LONGSHOT_CHUNK_LEVEL", None)
+            else:
+                os.environ["LONGSHOT_CHUNK_LEVEL"] = old_level
     finally:
         build.CHUNK_OPT_O2 = old
 

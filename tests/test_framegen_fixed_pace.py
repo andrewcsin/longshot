@@ -121,12 +121,18 @@ static void count(const Run& r, int64_t close, int& late, int& together) {
    past its slot by over
    1 ms (the thread held) is the next one's slot. r.present, r.flip, r.content: each frame's present, when the screen
    showed it, where its picture is on the game's timeline; r.game: the game's frames; r.waiting: the most presents waiting
-   to be shown at a present; r.extra_max: the GPU's delay at its most over the second half */
-struct Fifo { int n, waiting, games; int64_t extra_max; int64_t present[8192], flip[8192], content[8192], game[2048]; };
+   to be shown at a present; r.extra_max: the GPU's delay at its most over the second half. FIFO's catch-up as take has it
+   (fifo_catch_up, the set taken as it comes): a set that would come over a refresh late leaves its first made frame out;
+   r.caught: the frames so left out, r.due: each shown frame's own time */
+struct Fifo {
+    int n, waiting, games, caught;
+    int64_t extra_max;
+    int64_t present[8192], flip[8192], content[8192], due[8192], game[2048];
+};
 static void run_fifo(const int64_t* gaps, int sets, const int64_t* gpu, int made, int64_t refresh, int64_t screen,
                      int64_t wake, Fifo& r, bool feed = true) {
     int64_t last = 0, game_ns = 0, extra = 0, slot = 0, t = 0, done[3] = {0, 0, 0};
-    r.n = 0, r.waiting = 0, r.games = 0, r.extra_max = 0;
+    r.n = 0, r.waiting = 0, r.games = 0, r.caught = 0, r.extra_max = 0;
     const auto waiting_at = [&](int64_t at) {
         int w = 0;
         for (int q = r.n - 1; q >= 0 && r.flip[q] > at; q--) w++;
@@ -140,12 +146,15 @@ static void run_fifo(const int64_t* gaps, int sets, const int64_t* gpu, int made
         int64_t due[8];
         const int64_t set_extra = extra;
         fixed_dues(last, now, made, pace_lead(game_ns, made) + set_extra, due);
+        const int first = i > 0 ? fifo_catch_up(made, slot, 0, refresh, now, due[0]) : 0;
+        r.caught += first;
         const bool held = t >= now + gpu[i];                               /* its copy done before the thread came */
         t = std::max(t, now + gpu[i]);                                     /* its first copy waited for */
         const int64_t at = held ? now + gpu[i] : t;
-        if (feed && i > 0 && span * 2 <= game_ns * 3) extra = pace_delay(extra, set_extra + (at - due[0]) + 1000000, game_ns);
+        if (feed && i > 0 && span * 2 <= game_ns * 3)
+            extra = pace_delay(extra, set_extra + (at - due[first]) + 1000000, game_ns);
         if (i >= sets / 2) r.extra_max = std::max(r.extra_max, extra);
-        for (int k = 0; k <= made && i > 0; k++) {
+        for (int k = first; k <= made && i > 0; k++) {
             int64_t d = std::max(fifo_slot(due[k], slot, refresh, t), t);
             slot = d;
             t = d + wake;
@@ -153,7 +162,8 @@ static void run_fifo(const int64_t* gaps, int sets, const int64_t* gpu, int made
             if (t > slot + 1000000) slot = t;
             r.waiting = std::max(r.waiting, waiting_at(t));
             const int64_t flip = r.n ? std::max(t, r.flip[r.n - 1] + screen) : t;
-            if (r.n < 8192) r.present[r.n] = t, r.flip[r.n] = flip, r.content[r.n++] = last + span * (k + 1) / (made + 1);
+            if (r.n < 8192)
+                r.present[r.n] = t, r.flip[r.n] = flip, r.due[r.n] = due[k], r.content[r.n++] = last + span * (k + 1) / (made + 1);
         }
         done[i % 3] = t;
         last = now;
@@ -367,12 +377,25 @@ def check_sources(source, main_cpp):
     assert "if (t > slot + 1000000) slot = t;" in display and "slot = slot_was;" in display, \
         "display_main: a late present is the next one's slot; a present not shown gives its slot back"
     at = display.index("if (s.refresh && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR) {")
-    assert display.index("int64_t due = timed ? j.set->due[k]") < at < display.index("if (due < now) due = now;") < \
+    assert display.index("int64_t due = timed ? j.set->due[f]") < at < display.index("if (due < now) due = now;") < \
         display.index("slot = due;") < display.index("take_early(s.shown - k, due);"), \
         "display_main: the slot on the frame's own due time, before a late one goes out at once; the slot it was given kept"
     assert "s.timed = s.auto_timed || s.line;" in display, "display_main: such a set is shown at its times"
-    assert re.search(r"int64_t due = timed \? j\.set->due\[k\]", display), "display_main: each frame at its own due time"
-    take = block(display, "const auto take = [&](Taken& s, const Job& j, int room)", where="gpu/vk/vk_framegen.cpp")
+    assert re.search(r"int64_t due = timed \? j\.set->due\[f\]", display), "display_main: each frame at its own due time"
+    take = block(display, "const auto take = [&](Taken& s, const Job& j, int room, int left)", where="gpu/vk/vk_framegen.cpp")
+    # (FIFO's catch-up: a set whose first frame would come over a refresh after its own time leaves its first made frame
+    # out, and its copy; the frames shown are the set's k + first)
+    assert "(s.first = fifo_catch_up(j.set->made, slot, left, fifo_refresh, now_ns(), j.set->due[0])))" in take and \
+        "s.shown -= s.first, stat.caught++;" in take and "dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR" in take and \
+        "present_ahead_wanted(true, j.set->made + 1, dev.swap_spare.load(std::memory_order_relaxed)) &&" in take and \
+        "fifo_refresh = s.line ? s.refresh : 0;" in take, \
+        "take: under FIFO a set over a refresh behind its own time leaves its first made frame out (fifo_catch_up)"
+    assert take.index("s.shown -= s.first") < take.index("s.ahead = present_ahead_wanted("), \
+        "take: the frame left out before the set's copies"
+    assert display.count("const int f = k + s.first;") == 2 and "j.set->due[s.first]" in display and \
+        "j.set->frame[k]" not in display and "j.set->game[k]" not in display, \
+        "display_main: the copies, the presents and the GPU's delay take the set's frame k + first"
+    assert "take(taken[1], j, spare - left, left);" in display, "take_early: the set before's frames still to show"
     order = [take.index(t) for t in ("s.ahead = present_ahead_wanted(pace || line, s.shown,",
                                      "s.line = line && s.ahead;", "s.timed = s.auto_timed || s.line;",
                                      "copy_up_to(s, room);")]
@@ -395,7 +418,7 @@ def check_sources(source, main_cpp):
         "display_main: the copy's end as seen while the set before was shown, else now"
     assert "j.set->span_ns * 2 <= j.set->frame_ns * 3" in feed, \
         "display_main: a set after a long game frame does not feed it back"
-    assert "j.set->extra_ns + (at - j.set->due[0]) + 1000000" in feed, \
+    assert "j.set->extra_ns + (at - j.set->due[s.first]) + 1000000" in feed, \
         "display_main: the need is the set's own delay and its lateness, a millisecond to spare"
     loop = display[display.index("    for (;;) {"):]
     assert loop.index("copy_up_to(s, (int)dev.swap_spare.load(std::memory_order_relaxed));") < \
@@ -409,7 +432,7 @@ def check_sources(source, main_cpp):
                      loop, re.S), \
         "display_main: the wait looks for the next set every 2 ms at most (at 2x it comes during the game frame's wait)"
     early = block(display, "const auto take_early = [&](int left, int64_t until)", where="gpu/vk/vk_framegen.cpp")
-    assert "shown > spare || spare - left < 1" in early and "take(taken[1], j, spare - left);" in early, \
+    assert "shown > spare || spare - left < 1" in early and "take(taken[1], j, spare - left, left);" in early, \
         "take_early: a set the swapchain can hold, its copies for the images this set does not hold"
     assert "!on_line(j.set)" in early and "!taken[0].line" in early, \
         "take_early: only a set on the timeline after one on it (presented ahead)"

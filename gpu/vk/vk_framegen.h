@@ -6,6 +6,8 @@
 namespace mkwvk {
 
 bool framegen_on();
+/// (RX_VK_FG_LATENCY_LOG) Before the swapchain is destroyed (retire_swapchain): the log's waits for its presents end first
+void fg_latency_swapchain_gone();
 /// Records the frame's processing into the present's recording (src: the window texture's view, sw x sh, the crop
 /// x, y, w, h; native_pq: the encoding of that captured present); false when interpolation cannot run
 /// (the present goes to the window as without it)

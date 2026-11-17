@@ -361,15 +361,36 @@ def _pid_gone(pid):
 
 
 def _lock_holds(path):
-    """True while the lock at path stands for a running sender: its lease runs (its heartbeat renews it every BEAT;
-    STALL of slack for a stalled file system), or, for a body without a lease (an older sender's form), its mtime is
-    younger than LEGACY. A holder whose pid is certainly gone is NOT holding anything, lease or no lease — the one
-    wall a clock that jumps backwards can't move (issue #1265, review)."""
+    """True while the lock at path stands for a sender that may still act. The protocol wall: a lock whose body
+    names a running pid is NEVER stale — no takeover, no matter how far its lease ran out. That one rule closes the
+    four claim/release windows a round-three review reproduced on 81926bf5 (a taker judging the lock before B's fresh
+    takeover, an empty mid-create body, a heartbeat beat landing after release, a release's remove hitting a
+    successor's lock): all four need a *live holder's* lock to be claimable, and under the wall none is. The lease
+    is liveness only where the pid itself is evidence we cannot read: a body an older sender wrote (no pid form we
+    know), a pid we cannot signal (another user's: PermissionError), and Windows. A holder whose pid is certainly
+    gone (ProcessLookupError) is NOT holding anything, lease or no lease — the one wall a clock that jumps backwards
+    can't move (issue #1265, reviews)."""
     pid, lease = _lock_read(path)
     if pid is None:
-        return False   # (a form with no body to read — a directory left by an older or broken form: not a holder)
+        # (a body we cannot parse. A directory (older or broken form): not a holder. A regular file whose body is
+        #  empty or unparseable: a sender may be mid-create right now (the name exists before the pid lands), so it
+        #  holds until it ages past LEGACY — a create+write completes in microseconds, an unreadable body that stays
+        #  is a corpse the next sender clears. Claiming through a half-made lock was the round-three review's P2.)
+        try:
+            st = os.stat(path)
+            import stat as _stat
+            if _stat.S_ISDIR(st.st_mode):
+                return False
+            return time.time() - st.st_mtime < LEGACY
+        except OSError:
+            return False
     if _pid_gone(pid):
         return False
+    if pid > 1 and os.name == "posix":
+        # (a live, nameable holder: the wall. Its sender unwinds to release even when a send wedges, and a wedged
+        #  file system makes take_send_lock's own arm proceed unsent anyway — blocking others costs nothing there,
+        #  and a live holder being taken over costs the exact double post this lock exists to prevent.)
+        return True
     if lease:
         return time.time() < lease + STALL
     try:
@@ -382,11 +403,13 @@ def take_send_lock(folder):
     """True when this process may send; False while another sender's lock holds. The lock (perf_pending/.sending)
     names its holder and its lease in the body, and the holder renews the lease every BEAT while it sends (see
     _heartbeat): a live sender is never taken over, however slow the relay, and a killed one's pid is checked, not
-    guessed at from the wall clock's age. A takeover installs the new lock with link() — link fails when a name
-    exists, so exactly one of two racing takers installs it (an mtime-then-remove takeover let two senders reclaim
-    one stale lock and post the same summaries twice, and a remove by pathname deleted the next sender's lock; issue
-    #1265, review). A folder that can't hold a lock at all (read-only, gone): True — nothing can be asked twice
-    under that, and losing summaries to a lock it can't make would be worse."""
+    guessed at from the wall clock's age (see _lock_holds: the wall). A takeover claims the expired lock by rename
+    and installs the new one with an O_CREAT | O_EXCL create — atomic on every file system, including the vfat/exfat
+    SD cards a Deck game folder may live on (hard links, which an earlier draft used, do not exist there) — so two
+    racing takers cannot both reclaim one stale lock and post the same summaries twice; and what the claim moved is
+    inspected before it is discarded, so a taker can never step on a fresh lock installed in the breath it spent
+    judging (issue #1265, reviews). A folder that can't hold a lock at all (read-only, gone): True — nothing can be
+    asked twice under that, and losing summaries to a lock it can't make would be worse."""
     path = os.path.join(folder, PENDING, LOCK)
     for _ in range(3):
         try:
@@ -408,6 +431,28 @@ def take_send_lock(folder):
                 os.rename(path, mine)
             except OSError:
                 continue   # (another taker won the claim a breath ago: re-read the fresh state)
+            # (what did we just move? A round-three review caught that a taker which judged the lock stale a breath
+            #  ago can rename a FRESH lock another taker installed in that breath. The claimed file itself tells us:
+            #  if it names a live sender, it was never ours to claim — slide it back, but through the same O_EXCL
+            #  create, never a rename: a rename would clobber a lock that appeared at path while we held the corpse
+            #  (and a file that was live in our hands is the very lock the wall says nobody may displace). If path
+            #  is taken, that occupant stands; we drop our copy and re-read.)
+            if _lock_holds(mine):
+                restored = False
+                try:
+                    with open(mine, "rb") as f:
+                        body = f.read(64)   # (slide it back with an O_EXCL create of the SAME body — not a rename:
+                    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)   #  a rename could clobber a lock that
+                    os.write(fd, body)                                        #  appeared at path while we inspected)
+                    os.close(fd)
+                    restored = True
+                except OSError:
+                    pass
+                try:
+                    os.unlink(mine)   # (ours either way now: restored to path, or path was taken and this was a
+                except OSError:       #  mis-claim — either way no stray .sending.<pid> is left behind)
+                    pass
+                continue   # (re-read the fresh state; the healthy sender we nearly stepped on keeps its turn)
             try:
                 os.unlink(mine)
             except IsADirectoryError:
@@ -482,11 +527,13 @@ def _heartbeat(folder, stop):
             with open(mine, "wb") as f:
                 f.write(_lock_body(os.getpid()))
             os.replace(mine, path)   # (ours by the check above; the rename carries a fresh lease AND mtime. The
-                                     #  check-then-replace has a window: a taker that finds us wedged (our last beat
-                                     #  120+ s past, our pid alive) could install between them. Accepted, not papered
-                                     #  over: reaching it needs a send stalled on a stuck file system for two whole
-                                     #  minutes — there the file system is failing anyway, and the cost is at most
-                                     #  one summary posted twice, the same floor as the broken-folder arm.)
+                                     #  parked-beat window a round-three review measured (a beat landing after a
+                                     #  normal release) is closed where the thread lives: send_waiting joins this
+                                     #  thread BEFORE its release. If the join's bound expired on a wedged file
+                                     #  system and this beat still lands late, the wall in _lock_holds is the back-
+                                     #  stop: the landing names OUR pid, so it can only ever block other senders,
+                                     #  never admit a second poster — and our own sender is exiting, so the pid
+                                     #  check clears it at the next start.)
         except OSError:
             pass
 
@@ -514,6 +561,12 @@ def send_waiting(folder, url=None, timeout=None):
         return send_unlocked(folder, url, timeout, most, backoff, counts)
     finally:
         stop.set()
+        beat.join(5 * BEAT)   # (before release, not after: a round-three review's beat parked between the ownership
+                              #  check and its rename landed AFTER a normal release and stomped the successor's fresh
+                              #  lock. Joined first, no beat can exist once the lock is removed. The join is bounded
+                              #  (5 beats) because a beat can only still be in flight on a file system that is itself
+                              #  wedged — where every other call on this folder fails the same way; past the bound the
+                              #  release goes ahead, the same floor as the broken-folder arm.)
         release_send_lock(folder)
 
 

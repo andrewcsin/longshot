@@ -481,6 +481,57 @@ def sender_switches(tmp):
         check(pr.take_send_lock(str(f)), "a holder whose pid is certainly gone: taken over mid-lease — no waiting "
                                          "for the wall clock to catch up after a clock jump backwards")
         pr.release_send_lock(str(f))
+        # (round three, the wall: a live holder's lock is NEVER claimable, however far past its lease. A review
+        #  reproduced four windows on 81923547f15ca684808bbb445f6e4f that all required a live holder's lock to read
+        #  stale — a taker mid-claim, an empty mid-create body, a parked beat, a check-then-unlink release. With the
+        #  wall none of them has anything to claim (issue #1265, review round three).)
+        f = game_folder(tmp, "the wall over a wedged sender", summaries=1)
+        lk = f / pr.PENDING / pr.LOCK
+        lk.write_text("%d %d\n" % (os.getppid(), int(pr.time.time()) - pr.STALL - 600))   # (alive, lease long gone:
+        check(not pr.take_send_lock(str(f)),                                              #  a send wedged on a stuck FS)
+              "a live holder wedged long past lease+STALL: still never taken over — the wall, not the clock")
+        lk.write_text("")   # (an empty body mid-create: a sender may be writing the pid this instant; not claimable
+        (f / pr.PENDING / pr.LOCK).touch()                                    #  until it ages past LEGACY)
+        import os as _os
+        _os.utime(str(lk), (pr.time.time() - 1, pr.time.time() - 1))          # (a fresh empty body: holds)
+        check(not pr.take_send_lock(str(f)), "an empty lock body younger than LEGACY: a mid-create sender holds; "
+                                             "claiming through it double-posted in the round-three review")
+        lk.write_text("")
+        _os.utime(str(lk), (pr.time.time() - pr.LEGACY - 5, pr.time.time() - pr.LEGACY - 5))
+        check(pr.take_send_lock(str(f)), "an unreadable body older than LEGACY: a corpse, cleared and claimed")
+        pr.release_send_lock(str(f))
+        # (round three, the pre-claim TOCTOU the review reproduced: A judges the expired lock stale and pauses before
+        #  its claim rename; B takes over cleanly in that breath; A's rename then moves B's FRESH lock away. Shipped
+        #  code inspects what the claim moved: it names a live sender, so A slides it back into the free path and
+        #  retries — B keeps its lock and A is refused. Rendezvous-pinned, not raced (issue #1265, review round three).)
+        if ctx is not None:
+            f = game_folder(tmp, "the claim inspects its corpse", summaries=1)
+            lk = f / pr.PENDING / pr.LOCK
+            lk.write_text("999999999 %d\n" % (int(pr.time.time()) - 1))   # (expired: A eyes it)
+            ev_paused, ev_b_done = ctx.Event(), ctx.Event()
+            def taker_a(qq):
+                real_judge = pr._lock_holds
+                def judge(path, *rest):
+                    r = real_judge(path, *rest)
+                    if str(path).endswith(pr.LOCK) and not r:   # (A just judged it claimable: pause THERE,
+                        ev_paused.set()                          #  before the claim rename touches anything
+                        ev_b_done.wait(10)
+                    return r
+                pr._lock_holds = judge
+                qq.put(pr.take_send_lock(str(f)))
+            qq = ctx.Queue()
+            kid = ctx.Process(target=taker_a, args=(qq,))
+            kid.start()
+            assert ev_paused.wait(10), "taker A never judged-and-paused"
+            b_ok = pr.take_send_lock(str(f))   # (B claims the expired lock and installs its own, cleanly)
+            ev_b_done.set()
+            a_ok = qq.get(timeout=10)
+            kid.join(10)
+            body_pid = int(lk.read_text().split()[0]) if lk.exists() else None
+            check(b_ok and not a_ok and body_pid == os.getpid(),
+                  "A judged stale, B took over mid-judgement, A's claim moved B's live lock and put it back: "
+                  "A=%s B=%s lock owner=%s (issue #1265, review round three)" % (a_ok, b_ok, body_pid))
+            pr.release_send_lock(str(f))
         # (a .sending left as a DIRECTORY — an older or broken form — must not wedge sending forever)
         f = game_folder(tmp, "lock as a directory", summaries=1)
         (f / pr.PENDING / pr.LOCK).mkdir()
@@ -535,9 +586,20 @@ def sender_switches(tmp):
     assert "if not sending(folder):" in _send_these, \
         "send_these notices set_sending(False) mid-loop and re-sweeps (issue #1265, review)"
     _take = _inspect.getsource(pr.take_send_lock)
-    assert "os.link(" not in _take and "O_CREAT | os.O_EXCL" in _take and "os.rename(mine, path)" not in _take, \
+    assert "os.link(" not in _take and "O_CREAT | os.O_EXCL" in _take and "os.remove(path)" not in _take.split("claim it")[0].split("for _ in")[1], \
         "a takeover claims by rename and installs by O_EXCL create (atomic everywhere: link() has no hard links on " \
         "vfat/exfat, a Deck's microSD game folder), never remove-then-rename (issue #1265, review round three)"
+    assert "_lock_holds(mine)" in _take, \
+        "a taker inspects what its claim moved before discarding it: a lock renamed away that names a LIVE sender " \
+        "goes back to its name (the round-three pre-claim TOCTOU; issue #1265)"
+    _holds = _inspect.getsource(pr._lock_holds)
+    assert "_pid_gone(pid)" in _holds and "return True" in _holds, \
+        "the wall: a lock whose body names a running pid never goes stale (closes the claim/release windows " \
+        "a round-three review reproduced on 81926bf5; issue #1265)"
+    _swait = _inspect.getsource(pr.send_waiting)
+    assert _swait.index("beat.join(") < _swait.index("release_send_lock"), \
+        "the heartbeat thread is joined BEFORE the lock is released: a beat cannot land after hand-off " \
+        "(issue #1265, review round three)"
     _rel = _inspect.getsource(pr.release_send_lock)
     assert "_lock_read(path)[0] != os.getpid()" in _rel, \
         "release removes only the lock whose body names the releaser (issue #1265, review)"

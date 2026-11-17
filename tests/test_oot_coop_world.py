@@ -56,7 +56,7 @@ MUTATIONS = {
     "written-while-dying": ("if (s.life <= 0 || s.dying) return 0;", "if (s.life <= 0) return 0;"),
     "stale-actor-written": ("if (!kind || s.hash != w->hash || s.number != w->number) return 0;", "if (!kind) return 0;"),
     "no-delete-fallback": ("if (now - it->tried_ms >= APPLY_DELETE_MS) {", "if (0) {"),
-    "unloaded-is-a-break": ("if (dist(it->pos, link) <= near && W.area[0]) {", "if (1) {"),
+    "unloaded-is-a-break": ("if (dist(it->pos, link) <= reach && W.area[0]) {", "if (1) {"),
     "no-consent-check": ("const int ticketed = hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 0, ticket);", "const int ticketed = 1;"),
     "opt-out-ignored": ('if (!W.share) VERDICT(WORLD_STOPS, "this game opted out");', 'if (0) VERDICT(WORLD_STOPS, "this game opted out");'),
     "census-not-counted": ("kc->named++;", ""),
@@ -393,6 +393,7 @@ void recomp_store8(Ctx *, uint64_t, uint8_t);
 # Breaks of the whole file (the fixture is not compiled): the compile of compile_whole_file must fail.
 FILE_MUTATIONS = {
     "file-no-profile-include": ('#include "coop_profile.h"\n', ""),
+    "file-near-identifier": ("const float reach = dist(", "const float near = dist("),
 }
 ALL_MUTATIONS = {**MUTATIONS, **FILE_MUTATIONS}
 
@@ -410,8 +411,10 @@ def compile_whole_file(cc, host, text, mutation=None):
         (temp / "oot_coop_world.c").write_text(text, encoding="utf-8")
         command = [cc, "-std=gnu11", "-fsyntax-only", "-D_CRT_SECURE_NO_WARNINGS", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
                    "-Werror=implicit-function-declaration", "-I" + str(temp), "-I" + str(host), "-I" + str(host.parent / "gpu" / "vk" / "compat")]
-        if os.name != "nt":   # (on Windows the real windows.h is there; here host/posix's stands in for it)
-            command += ["-I" + str(host / "posix")]
+        if os.name != "nt":
+            # (on Windows the real windows.h is there; here host/posix's stands in for it, and minwindef.h's two empty macros, `near` and `far`, are given by hand: a name
+            # of that kind in this file is a syntax error on Windows that no Linux compile sees)
+            command += ["-Dnear=", "-Dfar=", "-I" + str(host / "posix")]
         r = subprocess.run(command + [str(temp / "oot_coop_world.c")], capture_output=True, text=True, timeout=120)
         return r.returncode, r.stdout + r.stderr
 

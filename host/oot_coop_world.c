@@ -862,8 +862,8 @@ static void note_items(const Seen *seen, unsigned n, const float link[3], uint64
             hos_log("coop: world: placement %016llx: left the map %llu ms after the write", (unsigned long long)it->hash, (unsigned long long)(now - it->applied_ms));
         }
         if (!it->reported && !it->removed && it->life > 0 && now - it->gone_ms >= BREAK_HOLD_MS) {
-            const float near = dist(it->first, it->pos) > MOVED_M ? BREAK_NEAR_MOVED_M : BREAK_NEAR_M;
-            if (dist(it->pos, link) <= near && W.area[0]) {
+            const float reach = dist(it->first, it->pos) > MOVED_M ? BREAK_NEAR_MOVED_M : BREAK_NEAR_M;   /* (not `near`: windows.h defines that name, empty) */
+            if (dist(it->pos, link) <= reach && W.area[0]) {
                 W.n.vanished++;
                 told_break(it, "it left the map beside Link", now);
             } else

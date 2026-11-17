@@ -147,6 +147,10 @@ void tell(State& S, uint64_t frame) {
              "re-reads a frame are the islands line's misses; draws withheld: %s",
              em.lights, em.triangles, static_cast<double>(em.area), by_kind.c_str(), em.with_slot, em.left_out, rt_emissive::kTrisMax, static_cast<double>(em.words.size() * 4) / 1024.0,
              withheld_text(S).empty() ? "none" : withheld_text(S).c_str());
+        std::string hist;
+        for (uint32_t k = 0; k <= rt_emissive::kCellMax; k++) hist += (k ? " " : "") + std::to_string(em.cells_hist[k]);
+        logf("vk: rt emitters: the emissive cell lists (a few draws find the lights that matter): %u cells, mean %.2f lights, capped at %u (%u cells were cut); cells with 0..%u lights: %s", em.cells,
+             static_cast<double>(em.cells_mean), rt_emissive::kCellMax, em.cells_capped, rt_emissive::kCellMax, hist.c_str());
     }
     logf("vk: rt emitters: islands: %llu draws' shapes taken from the cache, %llu made (%.2f ms in all, the vertices read once)", static_cast<unsigned long long>(S.cache_hits),
          static_cast<unsigned long long>(S.cache_misses), static_cast<double>(S.cache_ns) / 1.0e6);

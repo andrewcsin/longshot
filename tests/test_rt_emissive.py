@@ -56,6 +56,9 @@ def main():
     need("e.withheld = e.kind == rt_emitters::kWindow && (!rt_emitters::window_emission_ok(pd.pane_flat" in em and "if (e.withheld) continue;" in grid, "a withheld draw is not in the list")
     need("rt_emissive::icosphere(e.place, e.drawn_radius, *ball);" in grid and "e.drawn_radius = d.radius;" in (VK / "rt_emitters_policy.h").read_text(encoding="utf-8"), "a bulb's ball is made from its place and drawn radius")
     need("the emissive list (what the path mode aims rays at)" in em, "the status line")
+    need("uint rt_emissive_cell_count(uvec2 cell)" in glsl and "rt_grid[e + rt_grid[e + 8u] + (cell.x - rt_grid[5])] >> 16" in glsl and "list[c.first + k] = ranked[k].second | (k == 0 ? n << 16 : 0u);" in head,
+         "the cell lists: the shader reads what the C++ writes")
+    need("e.kind == rt_emitters::kBulb && e.glass_tris" in grid and "b.e.glass_tris = g.e.tris" in (VK / "rt_emitters_policy.h").read_text(encoding="utf-8"), "a bulb with its glass merged in is the glass's triangles")
     # 3. documented
     doc = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     for word in ("Emissive triangles", "rt_lights_emissive.glsl", "rt_emissive_sample", "rt_emissive_target", "rt_emissive_slot_sampled", "alias table", "the emissive list"):

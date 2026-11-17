@@ -196,6 +196,75 @@ int main() {
         CHECK("the grid's buffer has room for the region after the pane region", rg::emissive_region_word(book.params()) == rg::pane_region_word(book.params()) + book.params().capacity * rg::kPaneLightWords &&
                                                                               rg::buffer_bytes(book.params()) == (static_cast<uint64_t>(rg::emissive_region_word(book.params())) * 4) + rm::region_bytes(book.params().capacity));
     }
+    // the listing weight and the cell lists
+    {
+        rm::Info pane;
+        pane.has_tris = true, pane.one_sided = true, pane.area = 2.0f, pane.power = 1.0f, pane.normal[0] = 1.0f;
+        const float front_lo[3] = {1, -1, -1}, front_hi[3] = {9, 1, 1}, behind_lo[3] = {-9, -1, -1}, behind_hi[3] = {-1, 1, 1}, far_lo[3] = {49, -1, -1}, far_hi[3] = {57, 1, 1};
+        CHECK("a pane weighs on its front side", rm::listing_weight(pane, front_lo, front_hi, 0.0f) > 0.0f);
+        CHECK("not in a cell wholly behind its plane", rm::listing_weight(pane, behind_lo, behind_hi, 0.0f) == 0.0f);
+        CHECK("farther weighs less", rm::listing_weight(pane, far_lo, far_hi, 0.0f) < rm::listing_weight(pane, front_lo, front_hi, 0.0f));
+        pane.one_sided = false;
+        CHECK("a closed object weighs on every side", rm::listing_weight(pane, behind_lo, behind_hi, 0.0f) > 0.0f);
+        const float w = rm::listing_weight(pane, front_lo, front_hi, 0.0f);
+        CHECK("under the cut: 0", rm::listing_weight(pane, front_lo, front_hi, w * 2.0f) == 0.0f && rm::listing_weight(pane, front_lo, front_hi, w * 0.5f) == w);
+        rm::Info dark = pane;
+        dark.power = 0.0f;
+        rm::Info bare = pane;
+        bare.has_tris = false;
+        CHECK("off, or with no triangle: 0", rm::listing_weight(dark, front_lo, front_hi, 0.0f) == 0.0f && rm::listing_weight(bare, front_lo, front_hi, 0.0f) == 0.0f);
+        // twelve lights in one cell: one near and bright, one off, one dim far, and nine more that are on: the list is the eight heaviest, the heaviest first
+        std::vector<float> quad_a, quad_b;
+        quad(quad_a, 0, 1, 0, 1);
+        std::vector<rm::Source> src(12);
+        for (int i = 0; i < 12; i++) {
+            std::vector<float>* t = new std::vector<float>();
+            const float z = static_cast<float>(i) * 2.0f;
+            quad(*t, 0, 1, z, z + 1);
+            src[static_cast<size_t>(i)].tris = t, src[static_cast<size_t>(i)].flags = rm::kClosed, src[static_cast<size_t>(i)].kind = 1;
+            src[static_cast<size_t>(i)].emission[0] = i == 3 ? 0.0f : 1.0f + static_cast<float>(i == 7 ? 50 : 0);   // (light 3 is off, light 7 is bright)
+        }
+        rm::Built b = rm::build(src);
+        std::vector<uint32_t> indices(12);
+        for (uint32_t i = 0; i < 12; i++) indices[i] = i;
+        std::vector<rm::CellBox> cells(1);
+        cells[0] = {{-4, -4, -4}, {4, 4, 30}, 0, 12};
+        rm::append_cells(b, cells, indices, 0.0f);
+        CHECK("the header says where the lists are and how long", b.words[8] > 0 && b.words[9] == 12 && b.words.size() == b.words[8] + 12);
+        const uint32_t first = b.words[b.words[8]];
+        CHECK("eight lights, capped from eleven that are on, the bright one first", (first >> 16) == 8 && (first & 0xffffu) == 7 && b.cells == 1 && b.cells_capped == 1 && b.cells_hist[8] == 1);
+        bool off_listed = false;
+        for (uint32_t k = 0; k < 8; k++) off_listed = off_listed || (k == 0 ? (first & 0xffffu) : b.words[b.words[8] + k]) == 3;
+        CHECK("the light that is off is not listed", !off_listed);
+        CHECK("the nearest of the others come next (the cell's own box is near the first windows)", b.words[b.words[8] + 1] == 0 || b.words[b.words[8] + 1] == 1);
+        CHECK("the mean length", near_to(b.cells_mean, 8.0f));
+        for (const rm::Source& s : src) delete s.tris;
+    }
+    // a lantern's bulb with its glass merged into it: the glass stands for it, the ball does not also come
+    {
+        auto glass = std::make_shared<std::vector<float>>();
+        quad(*glass, 0, 1, 0, 1), quad(*glass, 0, 1, 2, 3);
+        re::Emitter bulb;
+        bulb.kind = re::kBulb, bulb.radius = 0.15f, bulb.range = 3.0f, bulb.key = 21, bulb.drawn_radius = 0.05f, bulb.colour[0] = 6.7f;
+        bulb.place[0] = 0, bulb.place[1] = 0.5f, bulb.place[2] = 0.5f;
+        bulb.glass_tris = glass, bulb.glass_area = 4.0f;
+        rg::Book book;
+        std::vector<re::Emitter> in = {bulb};
+        book.update(in, 1.0f, 0.1);
+        book.update(in, 1.0f, 0.6);
+        const rm::Built& b = book.emissive();
+        const size_t rec = rm::kHeadWords + rm::kSlotWords;
+        CHECK("the lantern is the glass's triangles, not the ball's", b.lights == 1 && b.triangles == 4 && b.words[rec + 15] == 2);
+        const float ball = 4.0f * 3.14159265f * 0.05f * 0.05f;
+        CHECK("with no record: the bulb's power spread over the glass, a guess", (b.words[rec + 3] & rm::kGuess) != 0 && (b.words[rec + 3] & rm::kBulb) != 0 && (b.words[rec + 3] & rm::kHasSlot) == 0 &&
+                                                                                 near_to(rd(b.words, rec + 4), 6.7f * ball / 4.0f, 1e-4f));
+        in[0].glass_slot = 33, in[0].glass_has_record = true;
+        book.update(in, 1.0f, 0.1);
+        CHECK("with a record on the glass's slot: the slot, and the slot's bit", (book.emissive().words[rec + 3] & rm::kHasSlot) != 0 && book.emissive().words[rec + 2] == 33 &&
+                                                                              (book.emissive().words[rm::kHeadWords + 1] & (1u << 1)) != 0);
+        // (the cells: the bulb's cells list the lantern)
+        CHECK("the cell lists exist for the grid's cells", book.emissive().cells > 0 && book.emissive().words[9] == book.grid().indices.size());
+    }
     std::puts("ok");
     return 0;
 }

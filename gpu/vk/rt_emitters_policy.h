@@ -264,6 +264,12 @@ struct Emitter {
     bool slot_has_record = false;   // (the slot has an emission record to read: the glow family's, or a window's own)
     bool withheld = false;          // (the draw is withheld from the emission records: cloth, not planes, a folded colour above the bound: not in the emissive list)
     float drawn_radius = 0;         // (a bulb: the radius of the ball the game draws, not the light's chosen radius)
+    // (a bulb that stands for a lantern whose glass was merged into it (merge_glass): that glass's triangles, slot and area. A shadow ray to the ball inside it meets the glass, which is in the top level;
+    // the path mode's emissive list takes the glass's triangles for the lantern and not the ball)
+    std::shared_ptr<const std::vector<float>> glass_tris;
+    uint32_t glass_slot = 0xffffffffu;
+    bool glass_has_record = false;
+    float glass_area = 0;
 };
 inline float peak(const Emitter& e) { return std::max({e.colour[0], e.colour[1], e.colour[2]}); }
 /// A pane's kinds: a window is a pane whose program depends on the view
@@ -692,6 +698,7 @@ private:
                 if (!(dx * dx + dy * dy + dz * dz <= reach * reach)) continue;
                 b.e.stop = std::max(b.e.stop, g.e.bound);
                 g.e.absorbed = g.e.absorbed ? g.e.absorbed : b.e.key;
+                if (g.e.tris && !g.e.withheld && !b.e.glass_tris) b.e.glass_tris = g.e.tris, b.e.glass_slot = g.e.slot, b.e.glass_has_record = g.e.slot_has_record, b.e.glass_area = g.e.area;
             }
         }
         for (Row& a : rows) {

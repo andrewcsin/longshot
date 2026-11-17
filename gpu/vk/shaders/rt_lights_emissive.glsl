@@ -4,6 +4,8 @@
 //
 //   uint  rt_emissive_lights()                  how many lights the region has records for (0: none yet)
 //   RtEmissive rt_emissive(uint light)          the record of the grid's light `light`
+//   uint  rt_emissive_cell_count(uvec2 cell)    the lights worth a ray in a grid cell (cell = rt_grid_cell(P)): at most 8, ON, with triangles, not wholly behind a pane, the heaviest first
+//   uint  rt_emissive_cell_light(uvec2 cell, uint k)   the grid's light number of the k-th of them (draw among 0 .. count - 1: a few uniform draws find the lights that matter)
 //   bool  rt_emissive_slot_sampled(uint slot)   "this surface is sampled directly": a diffuse bounce that lands on a surface of this material slot must not add its emission again
 //   bool  rt_emissive_sample(light, xi, point, normal, area, em)   a point of the light's real triangles, uniform by area; pdf of the point 1 / area
 //   float rt_emissive_target(em, emission, P, N, cut)              how much a receiver (P, N) wants this light, for choosing one among a cell's; 0 under `cut`
@@ -42,6 +44,18 @@ bool rt_emissive_slot_sampled(uint slot) {
     const uint e = rt_emissive_base();
     if (e == 0u || slot >= kEmissiveSlotWords * 32u) return false;
     return ((rt_grid[e + kEmissiveHead + slot / 32u] >> (slot % 32u)) & 1u) != 0u;
+}
+/// The cell lists (rt_emissive.h, header word 8): the list of the cell `cell` (rt_grid_cell's result: x the first word of its indices in the grid's index list, y how many) is in the region at word 8's
+/// value + (x - the index list's first word); its first word has the count in the high 16 bits and the first light in the low 16
+uint rt_emissive_cell_count(uvec2 cell) {
+    const uint e = rt_emissive_base();
+    if (e == 0u || cell.y == 0u || rt_grid[e + 9u] == 0u) return 0u;
+    return rt_grid[e + rt_grid[e + 8u] + (cell.x - rt_grid[5])] >> 16;
+}
+uint rt_emissive_cell_light(uvec2 cell, uint k) {
+    const uint e = rt_emissive_base();
+    const uint w = rt_grid[e + rt_grid[e + 8u] + (cell.x - rt_grid[5]) + k];
+    return k == 0u ? (w & 0xffffu) : w;
 }
 RtEmissive rt_emissive(uint light) {
     RtEmissive r;

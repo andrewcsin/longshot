@@ -109,6 +109,7 @@ Keys whose numbers are not obvious from the row:
 |---|---|
 | `hud_layout` | The HUD layout row, on a screen that is not 16:9: 0 the HUD at the screen's edges (default), 1 in the middle 16:9. Read at each present (`host/hos_wide_ui.c`); `HOS_WIDE_UI` stands over it |
 | `walk_mode` | 0 Hold, 1 Toggle |
+| `link_tunic` | The Gameplay tab's Link's colours row, a button row of its own module (`gpu/vk/menu/link_colours.cpp`) whose colour is chosen on its own page: `RRGGBB` (six hex digits) or `off` (the game's own colours, the default); a value that does not read is read as `off`. The control bridge's `option set link_tunic <number>` takes 0xRRGGBB as a number, -1 for the game's own. The renderer needs `look/recipes.txt` in the game folder, which `make_game.py` writes from the player's own files (`nx2/link_look_assets.py`); without it the choice is kept and does nothing ([Link's colours](link-colours.md)) |
 | `threaded_rendering` | The Debug tab's Threaded rendering row (`gpu/vk/threaded_rendering.h`): 0 Auto (default), 1 On (`RX_VK_ASYNC=1` and `RX_VK_RECORDER=thread`), 2 Off. Auto goes by the physical cores the process may run on (`usable_cores` in `gpu/vk/vk_progcache.cpp`): 6 or more cores, the render thread and the recorder thread, as On; 4 or 5, the render thread alone; fewer, Off. Auto is also Off, whatever the cores, where the mode is not safe on the run (the capture off, pools without mirrors, `RX_VK_LOW_SPEC`, a frame dump). `threaded::kAutoEnabled` turned off makes Auto Off on every PC |
 
 A new row on the Graphics, Audio, Gameplay, Controls or NFC tab needs its line in the settings table of
@@ -158,6 +159,7 @@ These override a menu row for the run only (kind `player`).
 | `HOS_DYNRES=0/1`, `HOS_REALTIME_STEP=0/1`, `HOS_TEXT_SPEED=0..3` | Resolution (Auto), Game speed, Text speed |
 | `HOS_FPS_MAX=<30 or 61..1000>` | Game frame rate cap |
 | `HOS_WIDE_UI=0/1` | HUD layout on a screen that is not 16:9 |
+| `HOS_LINK_TUNIC=<RRGGBB>` | Link's colours (`off` or empty: the game's own); over the row and `link_tunic=` for the run, and the file keeps the player's choice ([Link's colours](link-colours.md)) |
 | `RX_VK_DEVICE=<n>` | GPU device (the index of `vk: device <n>` in the log) |
 | `RX_VK_FIFO=1`, `RX_VK_IMMEDIATE=1` | V-Sync on, off |
 | `RX_VK_PACE=0/1`, `RX_VK_UPSCALE=0..2` | Frame pacing, upscaling filter |

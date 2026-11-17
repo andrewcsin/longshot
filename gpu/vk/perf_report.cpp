@@ -64,7 +64,7 @@ pr::Machine machine;
 std::filesystem::path folder;   // (the game folder: vk_paths.h, wide on Windows)
 std::atomic<int64_t> events[pr::kEvents];
 int64_t started_ns = 0, last_movie[5] = {};
-double since_map = 0, since_sample = 0, since_summary = 0, avg_ms = 0, last_ms = 0;
+double since_map = 0, since_summary = 0, avg_ms = 0, last_ms = 0;
 bool first = true;
 int seq = 0;
 int64_t l_failed = 0;   // (the renderer's counts at the summary before: at the start, perf_report_init)
@@ -175,7 +175,6 @@ void finish_sample() {
     if (collecting_pose_valid && collecting.frames > 0) samples.push_back(collecting);
     collecting = {};
     collecting_pose_valid = false;
-    since_sample = 0;
 }
 
 void begin_sample() {
@@ -210,14 +209,16 @@ void write_summary(const std::filesystem::path& dir, const std::string& name, co
 }
 
 /// The summary of what came in since the one before (under mu), written on a thread of its own unless `now` (the exit, a
-/// lost device: the process ends next)
+/// lost device: the process ends next). The second being sampled carries on into the next summary, so the frames just
+/// after this one are sampled too; the last summary takes it as it is
 void summarize(bool now) {
     if (!current) return;
-    finish_sample();
+    if (now) finish_sample();
     if (!ticked(folder)) {   // (unticked in the launcher while the game ran: nothing more measured or written)
         if (host->perf_tracking) host->perf_tracking(0);
         perf_measure.store(false, std::memory_order_relaxed);
         maps.clear(), samples.clear(), current = nullptr;
+        collecting = {}, collecting_pose_valid = false;
         logf("vk: performance statistics off (unticked in the launcher): nothing more is written");
         return;
     }
@@ -310,7 +311,7 @@ void perf_frame(const fs::Frame& f, double wait_ms) {
     if (!primed) w = pr::Waits{}, primed = true;
 
     std::lock_guard lk(mu);
-    if (!current || since_map >= kMapEvery || since_sample >= 1.0) {
+    if (!current || since_map >= kMapEvery) {   // (each second: where Link is, and the next one-second sample)
         finish_sample();
         // (a 17th map in one period: that summary now, with the 16 it has, then the new map in the next)
         if (where_now()) summarize(false), since_summary = 0, where_now();
@@ -323,19 +324,15 @@ void perf_frame(const fs::Frame& f, double wait_ms) {
     avg_ms = usual * 0.98 + f.ms * 0.02;
     const double cap_ms = menu_target_ms();
     const double target = cap_ms > 0 ? cap_ms : usual;
-    int64_t hitches_before = 0;
-    for (int64_t count : current->hitch) hitches_before += count;
-    pr::add_frame(*current, f, w, target, last_ms, usual);
-    int64_t hitches_after = 0;
-    for (int64_t count : current->hitch) hitches_after += count;
+    const bool hitch = pr::add_frame(*current, f, w, target, last_ms, usual);
     if (collecting_pose_valid) {
         collecting.frames++;
         collecting.frame_ms += f.ms;
         if (f.gpu_ms > 0) collecting.gpu_frames++, collecting.gpu_ms += f.gpu_ms;
-        collecting.hitches += (uint64_t)(hitches_after - hitches_before);
+        collecting.hitches += hitch;
     }
     last_ms = f.ms;
-    since_map += f.ms / 1000.0, since_sample += f.ms / 1000.0, since_summary += f.ms / 1000.0;
+    since_map += f.ms / 1000.0, since_summary += f.ms / 1000.0;
     if (since_summary >= period) summarize(false), since_summary = 0;
 }
 

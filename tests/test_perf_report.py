@@ -373,6 +373,17 @@ def wiring():
           "a summary holds 16 maps at most, as the relay takes them: a 17th ends it early")
     check("shaders_preparing() ? pr::kPreparingShaders : pr::kTitleAndIntro" in cpp and
           "bool shaders_preparing()" in main_cpp, "before a map: Preparing shaders, then Title and intro (not 'not known')")
+    header = (vk / "perf_report.h").read_text(encoding="utf-8")
+    m = re.search(r"constexpr size_t kMaxBody = (\d+) \* (\d+);", header)
+    check(m is not None and int(m.group(1)) * int(m.group(2)) == pr.MAX_BODY,
+          "the game fits its summaries to the sender's MAX_BODY (a bigger one is refused and deleted)")
+    frame_fn = cpp[cpp.index("void perf_frame("):]
+    frame_fn = frame_fn[:frame_fn.index("\n}\n")]
+    check("since_sample" not in cpp and "if (!current || since_map >= kMapEvery) {" in frame_fn and
+          "constexpr double kMapEvery = 1;" in cpp, "one clock for the map and the one-second sample")
+    summarize = cpp[cpp.index("void summarize("):]
+    check("if (now) finish_sample();" in summarize[:summarize.index("\n}\n")],
+          "a summary mid-second keeps the second being sampled: the frames after it are sampled too")
 
 
 def unit(cxx):

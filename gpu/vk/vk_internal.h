@@ -28,6 +28,7 @@
 
 typedef struct VmaAllocation_T* VmaAllocation;   // (vk_mem_alloc.h's handle)
 
+#include "rt_addr_guard.h"
 namespace mkwvk {
 
 extern std::vector<std::string> gpu_device_names;
@@ -217,6 +218,14 @@ UniformUpload uniform_upload(uint64_t size);   // empty: no recording or no room
 uint64_t gpu_bind_stamp();
 /// (longshot) The number of the set of pools, which changes when a pool is made, replaced or let go (a device address of the game's memory a record kept may then be another's)
 uint64_t gpu_pools_generation();
+/// (longshot) The ranges of device addresses of buffers the replay gave back (a mirror, an import, a block of a sparse mirror) after number `seen` (0: all it still
+/// holds), oldest first; the answer is the number to pass next time. lost: more came than the ring holds, a caller that kept addresses treats every one as gone.
+/// A hit record of the ray tracing keeps the game's streams' addresses across frames and is withdrawn when one is in these (rt_addr_guard.h)
+uint64_t gpu_given_back_since(uint64_t seen, std::vector<rt::addr_guard::Range>* out, bool* lost);
+/// (longshot) Where a device address is (the device fault's report): in a buffer given back (which, how many submissions ago), a live mirror or import, a bottom
+/// level's buffer, or none known
+std::string gpu_address_describe(uint64_t address);
+namespace rt { std::string describe_scene_address(uint64_t address); }   // (vk_rt_scene.cpp: the scene's own buffers, "" when it is in none)
 /// Around each submission's recording: mirrors wanted since the last one are made (begin), what the GPU wrote into
 /// mirrors goes back to guest memory (end, outside any pass, before the closing barrier)
 void memory_begin_submission();

@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "rt_addr_guard.h"   // (ours, not #727's: the game's buffers the replay gave back)
 #include "rt_alpha_exact_math.h"
 #include "vk_rt_bindless.h"
 #include "vk_rt_hitmesh.h"
@@ -68,6 +69,7 @@ struct State {
     VmaAllocation memory = nullptr;
     uint32_t capacity = 0;
     bool table_new = false;   // (made new this frame: the instance store's rows are all written)
+    uint64_t given_seen = 0;   // (the last of the replay's given-back ranges looked at)
     std::vector<Dead> dead;
     // the log: instances placed since the last line
     uint64_t st_frames = 0, st_static = 0, st_skinned = 0, st_cards = 0, st_holes = 0, st_why[kWhys]{};
@@ -298,6 +300,18 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
         S.table_new = true;
     }
     S.recs.resize(instances, rt_alphax::none());
+    // (the game's buffers the replay gave back since the last look: an exact record that names one is written as none, the bits alone, until its slot is made again. As
+    // vk_rt_hitrec.cpp's flush does for the hit records: docs/ray-tracing.md, "A record never names memory that is gone")
+    std::vector<addr_guard::Range> given_back;
+    bool given_lost = false;
+    S.given_seen = gpu_given_back_since(S.given_seen, &given_back, &given_lost);
+    bool withdrawn = false;
+    if (given_lost || !given_back.empty())
+        for (rt_alphax::Rec& r : S.recs) {
+            const uint32_t kind = r.flags & 15u;
+            if (kind == rt_hitrec::kKindTextured && (addr_guard::gone(addr_guard::join(r.index), given_back, given_lost) || addr_guard::gone(addr_guard::join(r.vertex), given_back, given_lost)))
+                r = rt_alphax::none(), withdrawn = true;
+        }
     if (const uint32_t stable = inst::stable(); stable && !S.table_new) {
         // (the instance store's rows that changed, and the frame's placed instances after them: the header, then the records. Ours, not #727's)
         std::vector<uint32_t> head(static_cast<size_t>(rt_alphax::kHeader) * 4, 0u);
@@ -313,7 +327,7 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
         };
         bool all = false;
         const std::vector<inst::Run>& runs = inst::table_runs(&all);
-        if (all || runs.size() > 256) write(0, std::min(stable, instances));
+        if (all || withdrawn || runs.size() > 256) write(0, std::min(stable, instances));
         else
             for (const inst::Run& r : runs) write(r.first, std::min(r.second + 1, std::min(stable, instances)) - std::min(r.first, instances));
         if (instances > stable) write(stable, instances - stable);

@@ -1,5 +1,6 @@
 // Window glass that lets rays through (gpu/vk/rt_glass_policy.h, rt_inst_policy.h make_all_urgent), run on invented values. tests/test_rt_glass.py builds and runs this. No Vulkan, no game.
 #include "../gpu/vk/rt_glass_policy.h"
+#include "../gpu/vk/rt_emitters_policy.h"
 #include "../gpu/vk/rt_inst_policy.h"
 
 #include <cmath>
@@ -36,6 +37,12 @@ int main() {
     CHECK("the camera's side", rg::camera_side(centre, normal, east) == rg::Side::kPlus && rg::camera_side(centre, normal, west) == rg::Side::kMinus);
     CHECK("an opening only while the camera is on the enclosed side", rg::is_opening(rg::Side::kMinus, rg::camera_side(centre, normal, west)) && !rg::is_opening(rg::Side::kMinus, rg::camera_side(centre, normal, east)));
     CHECK("undecided stays opaque", !rg::is_opening(rg::Side::kUndecided, rg::Side::kPlus) && !rg::is_opening(rg::Side::kUndecided, rg::Side::kMinus));
+    // the windows' emission records: which programs may be flagged, and the bound
+    namespace re = mkwvk::rt_emitters;
+    CHECK("a plane with a modest colour may be flagged", re::window_emission_ok(1.0f, 2.4f) && re::window_emission_ok(0.95f, 16.0f));
+    CHECK("cloth that billows (0.82 to 0.92) is withheld, however dim", !re::window_emission_ok(0.85f, 0.5f) && !re::window_emission_ok(0.92f, 0.5f));
+    CHECK("a folded colour of 47 (7b79f) is withheld, flat or not", !re::window_emission_ok(1.0f, 47.2f) && !re::window_emission_ok(0.85f, 47.2f));
+    CHECK("the bound is the folded colour with a margin of a quarter", std::fabs(re::window_bound(2.0f) - 2.5f) < 1e-6f && re::window_bound(-1.0f) == 0.0f && re::window_bound(0.0f) == 0.0f);
     std::puts("ok");
     return 0;
 }

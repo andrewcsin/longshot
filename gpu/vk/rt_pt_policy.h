@@ -445,9 +445,11 @@ enum : uint32_t {
     kCntWinHeld,                               // (... holding a mean (weight above 0))
     kCntWinMean,                               // (their means' luminance x weight, summed x 1024, each held to 8)
     kCntProbeRec = 670,                        // (the probe pixel's slot record: red, green, blue, alpha as floats, and the measured mean's luminance)
-    kCntWords = kCntProbeRec + 5,
+    kCntProbeSun = 675,                        // (the probe's sun ray from its surface point: two lists, with the shadow rays' mask and without bit 0x80, of 13 words: 1 << 8 | hits, then up to six (instance, distance as a float))
+    kCntProbeSunWords = 13,
+    kCntWords = kCntProbeSun + 2 * kCntProbeSunWords,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntWords == 675 && kCntWords <= 704, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntWords == 701 && kCntWords <= 704, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -527,6 +529,7 @@ struct Snapshot {
     uint64_t eye_program = 0, eye_geometry = 0;
     float eye_distance = 0.0f;
     char eye_kind = 0;
+    std::string eye_sources, sun_lines;   // (the probe: what placed the eye's instance and which camera instances share its block or matrix (the casters' census); the sun ray from its surface point, in order, with the shadow rays' mask and without 0x80)
     float lights_cut_share = 0.0f, lights_floor_share = 0.0f;   // (lightcut, lightfloor)
     bool panes_point = false;                                   // (the lamp agent's panes=point is on)
     const char* hit_why = "";
@@ -622,6 +625,14 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                 std::snprintf(buf + n, sizeof buf - static_cast<size_t>(n), "; the slot's emission record: %.4f %.4f %.4f alpha %.0f (0 none, 1 or 2 the glow family's mean, 3 a window class that is on), the measured mean's luminance %.4f",
                               fl(c.w[kCntProbeRec]), fl(c.w[kCntProbeRec + 1]), fl(c.w[kCntProbeRec + 2]), fl(c.w[kCntProbeRec + 3]), fl(c.w[kCntProbeRec + 4]));
             }
+            at = static_cast<int>(std::strlen(buf));
+        }
+        if (!s.eye_sources.empty() && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: probe pixel sees: instance %u was %s", s.eye_instance, s.eye_sources.c_str());
+            at = static_cast<int>(std::strlen(buf));
+        }
+        if (!s.sun_lines.empty() && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%s", s.sun_lines.c_str());
             at = static_cast<int>(std::strlen(buf));
         }
     }

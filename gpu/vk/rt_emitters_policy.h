@@ -266,6 +266,15 @@ inline float weight(const Emitter& e) { return is_pane(e) && e.flat ? e.area : e
 inline void apply_gain(Emitter& e, float gain) {
     for (float& c : e.colour) c *= gain;
 }
+/// A window program's emission record for the path mode (alpha 3 in `materials.m[4096 + slot]`: "a glowing class that is on now and has no mean of its own": the pass measures the glow from the game's
+/// own colour). The folded colour is an upper bound, which is exactly what the record's rgb is for; a program is WITHHELD (never flagged) when its panes are not planes (|sum of area-weighted normals| / area
+/// under kWindowFlatMin: cloth that billows is no window, the 7b79f case at 0.82 to 0.92 where the log's windows are 1.00) or its folded colour is above kWindowBoundMax (47 for 7b79f, the windows' are
+/// 0.1 to 5): neither is evidence of emission
+constexpr float kWindowFlatMin = 0.95f, kWindowBoundMax = 16.0f, kWindowBoundMargin = 1.25f;
+inline bool window_emission_ok(float flatness, float peak_rgb) { return flatness >= kWindowFlatMin && peak_rgb <= kWindowBoundMax; }
+/// The record's rgb: the folded upper bound per channel with a margin
+inline float window_bound(float folded) { return std::max(folded, 0.0f) * kWindowBoundMargin; }
+
 /// A flat pane's range for its colour: where the unwindowed E = L A / (d^2 + A) has fallen to cutoff, at least two radii, at most range_max (make_pane's rule)
 inline float flat_range(const Emitter& e, const Tuning& t) {
     const float reach = std::sqrt(std::max(peak(e) * e.area / t.cutoff - e.area, 0.0f));

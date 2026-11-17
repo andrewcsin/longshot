@@ -1,0 +1,33 @@
+// The casters' census and what each instance of the top level was made from, for the path mode's probe (docs/ray-tracing.md, "The casters' census"; RX_VK_RT_CASTER_CENSUS=1). No behaviour:
+// the scene tells it what it places, it counts and answers. The comparison is rt_caster_census.h's.
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+#include "rt_caster_census.h"
+
+namespace mkwvk::rt::casters {
+
+/// RX_VK_RT_CASTER_CENSUS=1: the census is on (every 600 presents one frame has every kept caster looked at again, and the tally is logged)
+bool on();
+/// Whether the scene should tell what it places: the census is on or the path mode's probe is (vk_rt_glass.h probing)
+bool wanted();
+/// The scene, at the start of a frame's top level: the frame is a collecting one (the store writes every row again this frame: one frame of 600)
+bool begin(uint64_t presents);
+/// The scene, for each instance that is the camera's (a static or cut-out draw of the pre-pass) or a caster of `source` (-1: the camera's). `seen`: the frame the camera last drew it (a remembered model's age)
+void note(uint32_t row, int source, const Item& item, uint64_t seen);
+/// A mesh-shader draw's instance (a cascade's cards or solid draw, or the camera's: source -1): it has no object block or matrix
+void note_mesh(uint32_t row, int source, uint32_t triangles, uint32_t mask, uint64_t program);
+/// The scene, in a collecting frame: one of the static shadow map's casters (placed or not), by kind (rt_caster_census.h StaticKind), its triangles, whether a material slot is known for its geometry and
+/// whether it carries a cut-out's records
+void note_static(int kind, uint32_t triangles, bool material, bool cut);
+/// And the camera's static models in the remembered set: how many, how many whose geometry at that place is not among the static map's, how many whose geometry is not
+void note_camera_models(uint64_t models, uint64_t missing_place, uint64_t missing_geometry);
+/// The scene, at the end of a frame's top level: the frame's tally is added when it was a collecting one, the camera's instances become what the probe asks against, the line is logged every 600
+void end(uint64_t presents);
+/// What the probe says of an instance (its number in the top level): the source that placed it, its remembered age, its object block, and the camera instances that share the block or the
+/// matrix. Empty when nothing was kept of it (placed before the probe was on)
+std::string describe(uint32_t row, uint64_t now, bool brief = false);
+
+}  // namespace mkwvk::rt::casters

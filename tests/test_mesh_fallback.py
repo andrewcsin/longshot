@@ -158,6 +158,14 @@ def main():
     draw = DRAW.read_text(encoding="utf-8")
     if "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d)" not in draw:
         raise SystemExit("vk_draw.cpp has no fallback dispatch")
+    # (#2245 measurement, the review's finding) the fb args span must open after the eligibility checks: opened at
+    # the top it timed the empty returns every non-mesh draw makes through mesh_indirect_convert, and gprof_begin
+    # refuses a second open span, so real conversions went untimed (run01 read 'free' from that; run13 corrected it)
+    conv = draw.index("bool mesh_indirect_convert(")
+    checks = draw.find("if (rewrite || !d.mesh || !d.indirect) return false;", conv)
+    span = draw.find("GprofSpan gp_args", conv)
+    if span < 0 or checks < 0 or span < checks:
+        raise SystemExit("the fb args span opens before mesh_indirect_convert's eligibility checks (it would time empty returns)")
     if "vkCmdDispatchIndirect(cmd, mesh_conv_buf, mesh_conv_off);" not in draw:
         raise SystemExit("an indirect mesh draw does not dispatch from its converted arguments")
     if "batch.first_task += (uint32_t)batch.groups[0];" not in draw or \

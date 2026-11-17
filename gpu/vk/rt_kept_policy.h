@@ -17,7 +17,7 @@ constexpr uint8_t kOpaque = 0x01, kCutout = 0x02, kBlocker = 0x40, kCaster = 0x8
 struct Live {
     bool keptclass = false;   // (keptclass=1)
     int keepall = -1;         // (the last keepall word: 1 mark, 0 unmark, -1 none yet; a word is an action, read when it changes)
-    int keptswap = -1;        // (keptswap=0|1: a remembered copy a level of detail has replaced is let go, rt_kept_swap.h; -1 not said: the environment's, default OFF)
+    int keptswap = -1;        // (keptswap=0|1: a remembered copy a level of detail has replaced is let go, rt_kept_swap.h; -1 not said: the environment's, default ON; keptgone=0 turns it off too)
     int keptgone = -1;        // (keptgone=0|1: a remembered copy the game has replaced is let go, rt_kept_gone.h; -1 not said: the environment's, default OFF)
     int cloth = -1;           // (cloth=0|1: the swaying cloth's capture, vk_rt_cloth.h; -1 not said: the environment's, default on)
 };

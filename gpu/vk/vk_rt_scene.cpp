@@ -3757,10 +3757,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     std::vector<TerrainJob> terrain_jobs;
     std::unordered_map<uint64_t, uint32_t> nth;   // (the same model drawn twice with other bones: the n-th draw of it keeps its own bottom level)
     std::vector<CutJob> cut_jobs;
-    const bool swap_on = [] {
-        static const bool env = getenv("RX_VK_RT_KEPT_SWAP") && atoi(getenv("RX_VK_RT_KEPT_SWAP")) != 0;
+    const bool swap_on = [] {   // (default ON; keptswap=0 and RX_VK_RT_KEPT_SWAP=0 turn it off, and so does keptgone=0, the owner's kill switch for every kept-copy rule)
+        static const bool env = !getenv("RX_VK_RT_KEPT_SWAP") || atoi(getenv("RX_VK_RT_KEPT_SWAP")) != 0;
         const int word = casters::keptswap_word();
-        return word >= 0 ? word != 0 : env;
+        if (word >= 0) return word != 0;
+        if (casters::keptgone_word() == 0) return false;
+        return env;
     }();
     std::vector<kept_swap::Entry> drawn_now;   // (ours, not #727's: the geometries the camera's pre-pass drew this frame, with spheres)
     std::vector<float> casc_dists;   // (ours, not #727's: the distances of this frame's cascade notes from the camera: how far the cascades draw)
@@ -4527,8 +4529,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (S.remembered.empty()) S.codrawn.clear();
         static std::unordered_map<uint64_t, std::vector<uint64_t>> swap_grid;   // (cells of 20 m: the keys of the remembered copies with a sphere, made again every 4 frames)
         static uint64_t swap_grid_frame = 0;
-        const auto cell_of = [](float v) { return (int64_t)std::floor(v / 20.0f); };
-        const auto cell_key = [](int64_t x, int64_t y, int64_t z) { return mix(mix(mix(0x5ea9ull, (uint64_t)x), (uint64_t)y), (uint64_t)z); };
+        const auto cell_of = [](float v) { return static_cast<int64_t>(std::floor(v / 20.0f)); };
+        const auto cell_key = [](int64_t x, int64_t y, int64_t z) { return mix(mix(mix(0x5ea9ull, static_cast<uint64_t>(x)), static_cast<uint64_t>(y)), static_cast<uint64_t>(z)); };
         if (swap_on) {
             for (size_t i = 0; i < drawn_now.size(); i++)
                 for (size_t j = i + 1; j < drawn_now.size(); j++)

@@ -38,6 +38,8 @@ bool run(const Inputs& in);
 void tick(uint64_t frame, bool in_use);
 /// All of its images and pipelines let go (kept: the DLL)
 void release();
+/// How many times `nrdretry=1` has acted (the caller says a refusal again when it changes)
+uint32_t retries();
 /// Whether `denoise=2` has failed or is not there (the mode's own denoiser has taken its place)
 bool failed();
 /// For the status line: the images it made and freed, what it holds and what waits to be freed; its text (empty when it has nothing)

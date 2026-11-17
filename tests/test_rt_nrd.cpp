@@ -234,6 +234,13 @@ int main() {
         nr::apply(z, u);
         CHECK("an accumulation of 0 frames keeps the fast memory at 1 at most", u.max_accumulated == 0 && u.max_fast_accumulated == 1 && u.max_stabilized == 0);
     }
+    // ---- the deferred free, the failed plug-in's idleness, the retry word
+    CHECK("an object let go waits 8 frames, or goes at once", !nr::dead_due(100, 100, false) && !nr::dead_due(107, 100, false) && nr::dead_due(108, 100, false) && nr::dead_due(100, 100, true));
+    CHECK("a failed plug-in is not in use", nr::counts_in_use(true, false) && !nr::counts_in_use(true, true) && !nr::counts_in_use(false, false));
+    {
+        nr::Params p;
+        CHECK("nrdretry", !p.retry && nr::word(p, "nrdretry=1") && p.retry && nr::word(p, "nrdretry=0") && !p.retry && !nr::word(p, "nrdretry"));
+    }
     std::puts("ok");
     return 0;
 }

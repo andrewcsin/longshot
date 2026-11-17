@@ -124,6 +124,14 @@ def main():
     need("GprofSpan timed(cmd, x.name" in host and "GprofSpan timed(cmd, \"rt path nrd: the front pass" in host and "GprofSpan timed(cmd, \"rt path nrd: the back pass" in host, "the passes are named in the profiler")
     need("A2B10G10R10_UNORM_PACK32" in host and "VK_IMAGE_USAGE_SAMPLED_BIT;   // (the other format cannot be stored to" in host, "the normal is stored as 32-bit words and read as 10-10-10-2 through a read-only view")
 
+    # everything let go waits the frames the images wait: the statics go to a dead list, a failed plug-in is idle, nrdretry forgets a refusal and keeps a loaded library
+    need("std::vector<std::pair<Statics, uint64_t>> dead_statics;" in host and "k.dead_statics.push_back({std::move(d), texture_frame_no()})" in host and host.count("pol::dead_due(now,") == 2, "the statics are freed after the images' frames")
+    teardown = function_body(host, "void teardown(State& k, bool full)")
+    need("destroy_pipe(" not in teardown and "vkDestroy" not in teardown and "destroy_buffer(" not in teardown, "a teardown destroys nothing at once")
+    need("pol::counts_in_use(in_use, k.failed)" in host, "a failed plug-in counts as idle")
+    retry = function_body(host, "bool word(const char* w)")
+    need("teardown(k, true)" in retry and "k.failed = false" in retry and "if (!k.loaded) k.tried_load = false;" in retry and "k.retries++" in retry and "logf(" in retry, "nrdretry lets go, forgets and keeps a loaded library")
+    need("nrd::retries() != k.nrd_retries" in path and "k.nrd_told = false" in path, "a retry makes the mode say a refusal again")
     # the hand-over: a few lines in the trace pass's file
     for text in ('#include "vk_rt_nrd.h"', "|| nrd::word(w)", "nrd::prepare(cmd, v.width, v.height)", "nrd::run(ni)", "nrd::tick(now,", "nrd::release();", "nrd::stats()", "nrd::status_text()",
                  "use_nrd || (make_denoiser_images(cmd, k) && make_denoise_pipes(k))", "denoise=2 (the plug-in) cannot run: denoise=1 (the mode's own denoiser) takes its place", "k.dn_engine == 2", "k.dn_engine == 1"):

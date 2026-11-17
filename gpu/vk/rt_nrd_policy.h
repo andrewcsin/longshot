@@ -266,6 +266,7 @@ struct Params {
     int accum = -1, fast = -1, stab = -1, fix = -1, firefly = -1, reconstruct = -1;
     float prepass_d = -1.0f, prepass_s = -1.0f, blur_min = -1.0f, blur_max = -1.0f, hit_a = -1.0f, hit_b = -1.0f, hit_c = -1.0f, responsive = -1.0f, lobe = -1.0f, rough = -1.0f, plane = -1.0f;
     bool validate = false;   // (the plug-in's debug layer over the picture)
+    bool retry = false;      // (nrdretry=1, once: forget a refusal and try again)
 };
 inline bool word(Params& p, const char* w) {
     const auto value = [&](const char* name) -> const char* {
@@ -299,6 +300,7 @@ inline bool word(Params& p, const char* w) {
     else if ((v = value("nrdrough"))) p.rough = real(v, 0.0f, 1.0f, p.rough);
     else if ((v = value("nrdplane"))) p.plane = real(v, 0.0f, 1.0f, p.plane);
     else if ((v = value("nrdvalidate"))) p.validate = std::atoi(v) != 0;
+    else if ((v = value("nrdretry"))) p.retry = std::atoi(v) != 0;
     else return false;
     return true;
 }
@@ -341,6 +343,11 @@ inline void apply(const Params& p, lsnrd_settings& s) {
     s.max_fast_accumulated = std::min(s.max_fast_accumulated, std::max(s.max_accumulated, 1u));
     s.max_stabilized = std::min(s.max_stabilized, s.max_accumulated);
 }
+
+/// Objects let go (images, pipelines, rings) are freed once the game's frame number has advanced 8 frames since (command buffers of the frames before may use them), or at once when `all`
+inline bool dead_due(uint64_t now, uint64_t since, bool all) { return all || now - since >= 8; }
+/// Whether a frame counts as the plug-in's use for the idle count: wanted, and not failed (a failed plug-in's images are let go after 300 frames)
+inline bool counts_in_use(bool wanted, bool failed) { return wanted && !failed; }
 
 /// What a frame's restart is: the mode's own reasons (a jump of the lights, the first frame, a camera that cut) or the frame before's matrices not being the previous frame's
 inline bool frame_gap_restart(uint64_t last_frame, uint64_t now, bool have_last) { return !have_last || now < last_frame || now - last_frame > 2; }

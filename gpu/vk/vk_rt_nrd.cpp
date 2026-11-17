@@ -113,6 +113,18 @@ struct State {
     float last_vp[16]{}, last_vz[4]{}, last_view[16]{}, last_proj_col[16]{}, last_jitter[2]{};
     // images and views let go wait for their frames to pass
     std::vector<std::pair<Img, uint64_t>> dead;
+    // the pipelines, layouts, samplers, pool and rings let go wait the same frames (command buffers of the last frames use them)
+    struct Statics {
+        std::vector<Pipe> pipes;
+        Pipe front, back;
+        VkDescriptorSetLayout constants_layout = VK_NULL_HANDLE;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkSampler samplers[2]{}, point = VK_NULL_HANDLE;
+        VkBuffer blocks = VK_NULL_HANDLE, constants = VK_NULL_HANDLE;
+        VmaAllocation blocks_memory = nullptr, constants_memory = nullptr;
+    };
+    std::vector<std::pair<Statics, uint64_t>> dead_statics;
+    uint32_t retries = 0;   // (nrdretry words acted on: the mode's side reads it to say a refusal again)
     uint32_t made = 0, freed = 0;
     uint64_t bytes_live = 0, bytes_pending = 0;
     uint32_t idle = 0;
@@ -296,10 +308,28 @@ void let_go(State& k, Img& im) {
     if (im.image) k.dead.push_back({im, texture_frame_no()}), k.bytes_live -= std::min(k.bytes_live, im.bytes), k.bytes_pending += im.bytes;
     im = Img{};
 }
+void destroy_pipe(Pipe& p);
 void free_dead(State& k, bool all) {
     const uint64_t now = texture_frame_no();
+    for (size_t i = 0; i < k.dead_statics.size();) {
+        if (!pol::dead_due(now, k.dead_statics[i].second, all)) {
+            i++;
+            continue;
+        }
+        State::Statics& d = k.dead_statics[i].first;
+        for (Pipe& p : d.pipes) destroy_pipe(p);
+        destroy_pipe(d.front), destroy_pipe(d.back);
+        if (d.constants_layout) vkDestroyDescriptorSetLayout(dev.device, d.constants_layout, nullptr);
+        if (d.pool) vkDestroyDescriptorPool(dev.device, d.pool, nullptr);
+        for (VkSampler s : d.samplers)
+            if (s) vkDestroySampler(dev.device, s, nullptr);
+        if (d.point) vkDestroySampler(dev.device, d.point, nullptr);
+        if (d.blocks) destroy_buffer(d.blocks, d.blocks_memory);
+        if (d.constants) destroy_buffer(d.constants, d.constants_memory);
+        k.dead_statics.erase(k.dead_statics.begin() + static_cast<ptrdiff_t>(i));
+    }
     for (size_t i = 0; i < k.dead.size();) {
-        if (!all && now - k.dead[i].second < 8) {
+        if (!pol::dead_due(now, k.dead[i].second, all)) {
             i++;
             continue;
         }
@@ -387,17 +417,14 @@ void teardown(State& k, bool full) {
     if (k.inst && k.api.destroy) k.api.destroy(k.inst);
     k.inst = nullptr, k.layout = nullptr, k.ready = false;
     if (full) {
-        for (Pipe& p : k.pipes) destroy_pipe(p);
-        k.pipes.clear();
-        destroy_pipe(k.front), destroy_pipe(k.back);
-        if (k.constants_layout) vkDestroyDescriptorSetLayout(dev.device, k.constants_layout, nullptr);
-        if (k.pool) vkDestroyDescriptorPool(dev.device, k.pool, nullptr);
+        State::Statics d;
+        d.pipes = std::move(k.pipes), d.front = k.front, d.back = k.back, d.constants_layout = k.constants_layout, d.pool = k.pool, d.samplers[0] = k.samplers[0], d.samplers[1] = k.samplers[1], d.point = k.point;
+        d.blocks = k.blocks, d.blocks_memory = k.blocks_memory, d.constants = k.constants, d.constants_memory = k.constants_memory;
+        if (!d.pipes.empty() || d.front.pipeline || d.back.pipeline || d.pool || d.blocks || d.constants || d.samplers[0] || d.point) k.dead_statics.push_back({std::move(d), texture_frame_no()});
+        k.pipes.clear(), k.front = Pipe{}, k.back = Pipe{};
         k.constants_layout = VK_NULL_HANDLE, k.pool = VK_NULL_HANDLE, k.constants_set = VK_NULL_HANDLE;
-        for (VkSampler& s : k.samplers)
-            if (s) vkDestroySampler(dev.device, s, nullptr), s = VK_NULL_HANDLE;
-        if (k.point) vkDestroySampler(dev.device, k.point, nullptr), k.point = VK_NULL_HANDLE;
-        if (k.blocks) destroy_buffer(k.blocks, k.blocks_memory), k.blocks = VK_NULL_HANDLE, k.blocks_memory = nullptr, k.blocks_at = nullptr;
-        if (k.constants) destroy_buffer(k.constants, k.constants_memory), k.constants = VK_NULL_HANDLE, k.constants_memory = nullptr, k.constants_at = nullptr;
+        k.samplers[0] = k.samplers[1] = VK_NULL_HANDLE, k.point = VK_NULL_HANDLE;
+        k.blocks = k.constants = VK_NULL_HANDLE, k.blocks_memory = k.constants_memory = nullptr, k.blocks_at = k.constants_at = nullptr;
         k.statics = false;
     }
     for (Img& im : k.permanent) let_go(k, im);
@@ -550,7 +577,20 @@ VkImageView view_of(const State& k, const lsnrd_resource& r) {
 bool word(const char* w) {
     State& k = st();
     std::lock_guard lk(k.mu);
-    return pol::word(k.params, w);
+    if (!pol::word(k.params, w)) return false;
+    if (k.params.retry) {   // nrdretry=1: what the plug-in's objects were is let go (deferred, like the images) and the refusal forgotten; a DLL that was there is kept, one that was not is looked for again
+        k.params.retry = false;
+        if (k.ready || k.inst || k.statics) teardown(k, true);
+        k.failed = false, k.why_not.clear(), k.told_ready = false, k.idle = 0, k.retries++;
+        if (!k.loaded) k.tried_load = false;
+        logf("vk: rt nrd: nrdretry: the plug-in is tried again (%s)", k.loaded ? "its library stays loaded" : "its library is looked for again");
+    }
+    return true;
+}
+uint32_t retries() {
+    State& k = st();
+    std::lock_guard lk(k.mu);
+    return k.retries;
 }
 
 bool failed() {
@@ -689,7 +729,7 @@ void tick(uint64_t frame, bool in_use) {
     State& k = st();
     std::lock_guard lk(k.mu);
     free_dead(k, false);
-    k.idle = in_use ? 0 : k.idle + 1;
+    k.idle = pol::counts_in_use(in_use, k.failed) ? 0 : k.idle + 1;   // (a plug-in that failed is not in use: its images go after 300 frames)
     if (k.idle == 300 && (k.ready || k.inst || k.statics)) {
         teardown(k, true);
         logf("vk: rt nrd: the plug-in's objects let go (no use for 300 frames)");
@@ -706,7 +746,7 @@ Stats stats() {
     State& k = st();
     std::lock_guard lk(k.mu);
     Stats s;
-    s.made = k.made, s.freed = k.freed, s.pending = static_cast<uint32_t>(k.dead.size()), s.bytes_live = k.bytes_live, s.bytes_pending = k.bytes_pending, s.active = k.ready;
+    s.made = k.made, s.freed = k.freed, s.pending = static_cast<uint32_t>(k.dead.size() + k.dead_statics.size()), s.bytes_live = k.bytes_live, s.bytes_pending = k.bytes_pending, s.active = k.ready;
     return s;
 }
 

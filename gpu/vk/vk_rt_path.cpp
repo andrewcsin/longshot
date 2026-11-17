@@ -190,6 +190,7 @@ struct State {
     uint32_t dn_idle = 0, off_idle = 0;   // (frames the denoiser's images have had no use, the mode has been off)
     Image hist, mom, filt;  // (D1: the signals' history by the frame's parity (RGBA32F, 4 layers: diffuse, specular), the luminance moments (RGBA16F, 2), the filter's two signals (RGBA16F, 4))
     bool dn_told = false, dn_failed = false, dn_in_use = false;
+    uint32_t nrd_retries = 0;
     bool nrd_told = false, nrd_in_use = false;   // (denoise=2: its refusal said once; the plug-in ran the frame before)
     uint8_t dn_engine = 0;                       // (the engine that made the last run's history: 0 none, 1 the mode's own, 2 the plug-in)
     pol::Drift drift;            // (the sun's change a frame, smoothed)
@@ -692,6 +693,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         // images nothing uses are let go after 300 frames: the denoiser's while the mode is not `sun` or denoise is 0 (made again, cleared, when it is next wanted), all of them while the mode is `off` (the
         // accumulation starts again when it is back). The Ray tracing: show row (F8) frees nothing: showing again goes on from where it was
         k.dn_idle = (k.live.mode != pol::Mode::kSun || !k.dn.on || k.nrd_in_use) ? k.dn_idle + 1 : 0;   // (the plug-in's frames leave the mode's own images idle)
+        if (nrd::retries() != k.nrd_retries) k.nrd_retries = nrd::retries(), k.nrd_told = false;   // (nrdretry: a refusal is said again)
         nrd::tick(now, k.live.mode == pol::Mode::kSun && k.dn.on && k.dn.plugin);
         k.off_idle = k.live.mode == pol::Mode::kOff ? k.off_idle + 1 : 0;
         if (k.dn_idle == 300 && k.hist.image) {

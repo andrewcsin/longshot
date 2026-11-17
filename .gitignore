@@ -54,3 +54,4 @@ _deps/
 .vs/
 .vscode/
 CppProperties.json
+.worktrees/

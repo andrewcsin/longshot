@@ -62,18 +62,31 @@ int main(int argc, char **argv) {
     const int unopenable = !strcmp(mode, "unopenable");
     const int steampipe = !strcmp(mode, "steam-pipe");
     const int shellpipe = !strcmp(mode, "shell-pipe");
+    const int steamtty = !strcmp(mode, "steam-tty");
     char log[MAX_PATH];
     snprintf(log, sizeof log, "%s", game_exe);
     *strrchr(log, '/') = 0;
     strcat(log, "/logs/longshot_log.txt");
-    if (steampipe || shellpipe) {
+    if (steampipe || shellpipe || steamtty) {
         /* (stderr as a pipe, like Steam's srt-logger FIFO or a shell's `game | tee`. Steam sets its marker variable in
-           everything it starts; the game's own log replaces an invisible Steam pipe (#1259) and leaves a chosen pipe alone) */
+           everything it starts; the game's own log replaces an invisible Steam pipe (#1259) and leaves a chosen pipe
+           alone. stdin tells Steam's seat from a developer's session holding Steam's markers in a terminal: Steam gives
+           its started programs /dev/null on stdin (measured on Deck hardware), a terminal session has a tty there) */
         int fds[2];
         why = "pipe"; CHECK(pipe(fds) == 0);
         why = "stderr is the pipe"; CHECK(dup2(fds[1], 2) == 2 && close(fds[1]) == 0);
         file_type = FILE_TYPE_PIPE;
-        if (steampipe) setenv("SteamGameId", "14308674106319437824", 1);   /* (a real non-Steam tile id from the Deck) */
+        if (steamtty) {
+            const int m = posix_openpt(O_RDWR | O_NOCTTY);
+            char *sl = m >= 0 ? ptsname(m) : NULL;
+            why = "pty for the developer-session stdin"; CHECK(m >= 0 && sl && grantpt(m) == 0 && unlockpt(m) == 0);
+            const int s = open(sl, O_RDWR);
+            why = "stdin is the pty"; CHECK(s >= 0 && dup2(s, 0) == 0);
+        } else {
+            const int nul0 = open("/dev/null", O_RDONLY);   /* (Steam's stdin for what it starts) */
+            why = "stdin is /dev/null"; CHECK(nul0 >= 0 && dup2(nul0, 0) == 0 && close(nul0) == 0);
+        }
+        if (steampipe || steamtty) setenv("SteamGameId", "14308674106319437824", 1);   /* (a real non-Steam tile id from the Deck) */
     } else {
         const int null = open("/dev/null", O_WRONLY);   /* (stderr as a desktop launcher leaves it) */
         why = "set up";
@@ -93,7 +106,7 @@ int main(int argc, char **argv) {
         const int next = open("/dev/null", O_RDONLY);
         CHECK(next != 2);
         printf("PASS: an unopenable log leaves the stderr the game was started with\n");
-    } else if (steampipe || shellpipe) {
+    } else if (steampipe || shellpipe || steamtty) {
         FILE *f = fopen(log, "r");
         char line[64] = "";
         struct stat st;
@@ -105,10 +118,12 @@ int main(int argc, char **argv) {
             CHECK(fstat(2, &st) == 0 && S_ISREG(st.st_mode));
             printf("PASS: a Steam gaming-mode log pipe still gets the game's own longshot_log.txt\n");
         } else {
-            why = "a pipe the player chose (game | tee) is an external stderr: no file, stderr still the pipe";
+            why = (shellpipe ? "a pipe the player chose (game | tee) is an external stderr: no file, stderr still the pipe"
+                             : "Steam's markers in a developer's own terminal session (stdin a tty): stream, no surprise file");
             CHECK(!f);
             CHECK(fstat(2, &st) == 0 && S_ISFIFO(st.st_mode));
-            printf("PASS: a shell-piped stderr is left exactly as the player made it\n");
+            printf("PASS: %s\n", shellpipe ? "a shell-piped stderr is left exactly as the player made it"
+                                           : "a Steam-marked terminal session keeps its live stream and writes no file");
         }
     } else {
         FILE *f = fopen(log, "r");
@@ -134,10 +149,10 @@ def main():
         src = tmp / "fixture.c"
         src.write_text(FIXTURE.replace("{body}", text[start:end]), encoding="utf-8")
         exe = tmp / "fixture"
-        subprocess.run([a.cc, "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-Werror", str(src), "-o", str(exe)],
+        subprocess.run([a.cc, "-std=c11", "-D_XOPEN_SOURCE=700", "-Wall", "-Werror", str(src), "-o", str(exe)],
                        check=True)
         failed = 0
-        for case in ("openable", "unopenable", "steam-pipe", "shell-pipe"):
+        for case in ("openable", "unopenable", "steam-pipe", "shell-pipe", "steam-tty"):
             game = tmp / case
             game.mkdir()
             if case != "unopenable":

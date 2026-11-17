@@ -76,6 +76,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -93,6 +94,7 @@
 #include "vk_rt_emit.h"
 #include "vk_rt_emitters.h"   // (the emitter lights: the hooks of scene_note_draw and scene_tlas)
 #include "vk_rt_alphax.h"   // (ours, not #727's: the blockers only the static shadow map draws)
+#include "vk_rt_fade.h"   // (ours, not #727's: the cut-outs' alpha reference, rt_fade_policy.h)
 #include "vk_rt_hit.h"
 #include "vk_rt_census.h"
 #include "vk_rt_hitrec.h"
@@ -292,6 +294,7 @@ struct Cut {
     uint32_t tex = 0;                 // (the texture's handle)
     float m[6]{1, 0, 0, 1, 0, 0};
     float threshold = 0.5f;
+    float thr_raw = std::numeric_limits<float>::quiet_NaN();   // (ours, not #727's: the draw's c5[108] as read, for the fade rule and the probes' line: rt_fade_policy.h)
 };
 /// shaders/rt_scene_cut.comp's push constants
 struct CutPush {
@@ -2554,7 +2557,9 @@ void cut_note(const NvnState& s, const Program& p, Cut& c) {
                 const uint32_t w = stage_cbuf_word(s, st, 5, 0x1b0);
                 float f;
                 std::memcpy(&f, &w, 4);
-                if (f > 0.0f && f <= 1.0f) k.threshold = f;
+                k.thr_raw = f;   // (ours, not #727's: the word as the draw has it; a word outside (0, 1] is a fade or a pass-all, not "unknown": rt_fade_policy.h)
+                const rt_fade::Rule rule = fade::note(f);
+                if (rule.known) k.threshold = rule.used;
             }
         }
     }
@@ -3426,6 +3431,7 @@ hit::Region cut_bits(const Note& n, uint64_t frame, hit::Why* why = nullptr) {
     if (n.mask != kCutout || !scene_alpha()) return {};
     if (why) *why = n.skinned && !skinned_bits() ? hit::Why::kSkinned : hit::Why::kNotInFamily;
     if (!n.c.format || n.c.format == kHoles || (n.skinned && !skinned_bits()) || n.terrain) return {};
+    if (n.c.threshold >= rt_fade::kHidden) return {};   // (ours, not #727's: the game draws none of it, the instance is taken by no ray: place() below; nothing is baked for it)
     hit::Source s;
     s.geometry = GeoHash{}(n.g), s.vbuf = n.g.vbuf, s.vsize = n.g.vsize, s.ibuf = n.g.ibuf, s.count = n.g.count, s.base_vertex = n.g.base_vertex;
     s.itype = n.g.itype, s.cbuf = n.c.buf, s.csize = n.c.size, s.cstride = n.c.stride, s.coffset = n.c.offset, s.cformat = n.c.format;
@@ -3445,6 +3451,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     if (S.frame != frame || S.notes.empty()) return VK_NULL_HANDLE;   // (nothing noted yet: a later call of the frame may have it)
     S.tlas_frame = frame, S.tlas_ok = false;
     big::frame(S.cam.eye, S.cam.valid);   // (ours, not #727's: the frame's list of the biggest instances starts again)
+    fade::tick();   // (ours, not #727's: the line of the cut-outs' alpha references, every 600 frames)
     // (ours, not #727's: the instance store, RX_VK_RT_PERSIST. What lists instances by their number in the array keeps it off)
     inst::frame_begin(frame, big::wanted() ? "RX_VK_RT_SCENE_BIG, _LEAVE, _CTL or _WHO is on (they list instances by number)"   // (ours, not #727's)
                              : debug_mode() ? "RX_VK_RT_DEBUG is on (its picture names instances by number)"
@@ -3588,6 +3595,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         // (RX_VK_RT_TERRAIN_MASK=<mask>, a test: the height-field ground under a mask of its own, to see it apart)
         static const int terrain_mask = env_int("RX_VK_RT_TERRAIN_MASK", 0);
         if (terrain_mask && n.terrain) in.mask = (uint8_t)terrain_mask;
+        if (n.mask == kCutout && n.c.format && n.c.format != kHoles && n.c.threshold >= rt_fade::kHidden) in.mask = 0;   // (ours, not #727's: a cut-out the game draws nothing of, its reference past every alpha: taken by no ray, the way glass is below)
         if (glass::passes(n.program)) in.mask = 0;   // (ours, not #727's: the glass of a window under glasspass=all is taken by no ray: the sun and the sky come in)
         if (big::wanted()) {   // (ours, not #727's: the biggest instances told, the leave list: vk_rt_scene_big.h)
             big::Placed bp;
@@ -3595,6 +3603,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             bp.has_geom = true, bp.g = {n.g.vbuf, n.g.vsize, n.g.ibuf, n.g.stride, n.g.pos, n.g.count, n.g.base_vertex, n.g.itype, n.g.half};
             std::memcpy(bp.m, m, sizeof bp.m);
             bp.terrain = n.terrain, bp.skinned = n.skinned, bp.cascade = n.cascade, bp.late = n.late, bp.shown = shown, bp.kept = kept_gen != 0;
+            if (n.c.format && n.c.format != kHoles) bp.cut_tex = n.c.tex & 0xFFFFF, bp.thr_raw = n.c.thr_raw, bp.thr_used = n.c.threshold;   // (ours, not #727's: the cut's facts for the probes' line)
+            bp.age = cost_age;
             const big::Verdict verdict = big::place(bp);
             if (verdict == big::Verdict::kLeft) return;
         }

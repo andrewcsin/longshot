@@ -32,6 +32,9 @@ struct Placed {
     uint8_t mask = 0;
     uint32_t tris = 0;
     bool mesh = false, terrain = false, skinned = false, cascade = false, late = false, shown = false, kept = false;
+    uint32_t cut_tex = 0;       // (a cut-out's alpha texture, its handle's id; 0: none known)
+    float thr_raw = 0, thr_used = 0;   // (the draw's alpha reference c5[108] as read, and the one the bits are made with: rt_fade_policy.h)
+    int64_t age = -1;           // (the frames since the camera drew a kept model; -1: drawn this frame, or not told)
 };
 
 /// What the scene does with it: keep it, or leave it out of the top level (RX_VK_RT_SCENE_LEAVE, the control file)

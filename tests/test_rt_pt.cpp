@@ -144,6 +144,20 @@ int main() {
         const std::string t = pt::levers_text(q);
         CHECK("in use is said, with the size and the sample", t.find("1/2 a side (640x360") != std::string::npos && t.find("moving through it, now at (1, 1)") != std::string::npos && t.find("told the jitter") != std::string::npos && t.find("running mean") != std::string::npos);
     }
+    CHECK("the lights' words: off by default, the shares bounded", l.light_cut == 0.0f && l.light_floor == 0.0f && pt::live_word(l, "lightcut=0.05") && l.light_cut == 0.05f && pt::live_word(l, "lightcut=9") && l.light_cut == 0.05f &&
+                                                                    pt::live_word(l, "lightfloor=0.005") && l.light_floor == 0.005f && pt::live_word(l, "lightfloor=-1") && l.light_floor == 0.005f && pt::live_word(l, "lightcut=0") && l.light_cut == 0.0f);
+    {
+        pt::Counts big;
+        pt::Snapshot q;
+        q.lights = true, q.panes_point = true, q.lights_cut_share = 0.02f, q.lights_floor_share = 0.005f;
+        big.w[pt::kCntLightPicks] = 700, big.w[pt::kCntLightGave] = 90, big.w[pt::kCntLightFloored] = 400, big.w[pt::kCntLightCut] = 30, big.w[pt::kCntLightPane] = 55;
+        const std::string t = pt::status_line(q, big);
+        CHECK("the lights' effect is said: pixels that gave, the floor, the cut, the pane rays", t.find("of the 700 pixels with a light kept, 90 gave at least 0.5 %") != std::string::npos && t.find("400 were left out by the floor (lightfloor 0.0050)") != std::string::npos &&
+                                                                                              t.find("30 kept lights under the cut") != std::string::npos && t.find("55 shadow rays went to a point of a real pane (panes=point)") != std::string::npos);
+        q.lights_floor_share = 0.0f, q.panes_point = false;
+        const std::string u = pt::status_line(q, big);
+        CHECK("with no floor a hundredth is the measure, and panes are centre", u.find("gave at least 1.0 %") != std::string::npos && u.find("(panes=centre)") != std::string::npos);
+    }
     CHECK("the motion's tolerance word", l.motion_dist == 0.03f && pt::live_word(l, "motiondist=0.1") && l.motion_dist == 0.1f);
     CHECK("the per-pixel reset is on, with its words", l.movers && l.move_keep == 8 && pt::live_word(l, "movers=0") && !l.movers && pt::live_word(l, "movekeep=99999") && l.move_keep == 1024 &&
                                                           pt::live_word(l, "moveluma=0.5") && l.move_luma == 0.5f && pt::live_word(l, "movedist=7") && l.move_dist == 0.01f);

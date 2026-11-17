@@ -1498,6 +1498,21 @@ draw's light block and environment cube are read once a frame), the bit and two 
   (the list is read), and the guide buffers' views (Normal, Normal-map detail, Roughness, Albedo, F0, Guide coverage: bit 64 turns the guides on); AO, Sun shadows, GI and Reflections are not offered (their bits are off),
   and a row that held one of them moves on to the next that can be shown. The other Ray tracing rows keep their saved value and say, on the line under their help, that they are not running while the path-traced row is On
   (`hn_pt_aside`; not with `RX_VK_RT` set without bit 64, or with `RX_VK_RT_PT_ALSO=1`).
+- **The lamp agent's panes and the lights' cut and floor in the path mode.** `shaders/rt_lights_panes.glsl` is included after `rt_lights.glsl`. **`panes=point`** (the lamp agent's word in its control file, read through
+  `emitters::panes_point()` into the frame block each frame: `lightx.x`; the pass has no push constants): the shadow ray of a pane light (`rt_pane_count`) goes to **`rt_pane_target_sample`**, a random pane by area and a
+  random point of it, ended `kPaneFront` (5 cm) in front of the pane's plane, and **is not stopped short** (`pane_visible`: the same start rules, the end the target itself); for the primary surface's reservoir pick, for the light
+  sampled at a bounce hit and at the specular ray's hit (they are the same function). A light with no pane, and `panes=centre`, are today's `lamp_visible` with its stop, bit for bit. **The two cosines and the strength are the
+  group's centroid's**, as in the Lamps picture and the deferred way: so that the A/B isolates the shadowing. For a sampled point on a pane the cosine at the receiver and the light's distance would differ a little
+  (a window some metres from the centroid), which would change the brightness as well as the shadow; I kept them so the owner sees only what the rays change. The random numbers are `square(g, salt + 20)` (the point) and
+  `+ 21` (the pane): the pass accumulates, so a random point per frame averages to the pane's soft shadow.
+  **The lights' relative cut and floor** (`lightcut=<share>` 0 to 0.25, `lightfloor=<share>` 0 to 0.1, `RX_VK_RT_PT_LIGHTCUT`, `_LIGHTFLOOR`; default 0 = off = today; a change restarts the accumulation; suggested to try:
+  `lightfloor=0.005` and `lightcut=0.05`, the deferred way's own defaults). With RIS only a few candidates are looked at, so `est_sum = total x the candidates' mean weight` stands for the sum of all the cell's lights'
+  weights. **The floor**: a pixel whose `est_sum` is under `lightfloor` times the luminance of **its own game colour** (the scene's colour as the lit draws left it) takes **no light and traces no ray** (the
+  deferred way's `floored`); by day, where about 400 lights are in the grid and every pixel keeps one, the pixel's own colour is large and the lights' weight small, so this is the lever. At a bounce hit it is not applied
+  (the hit's own colour is not known). **The cut**: a kept light under `lightcut` times `est_sum` is **traced by chance**, with the probability of its share over the cut, and the light added with the inverse weight: unbiased, the
+  rays fewer, the noise a little more (the deferred way's cut is deterministic and adds the left-out lights with the traced ones' mean visibility, which a single RIS pick cannot). **The status** says what "pixels with a light
+  kept" does not (it counts any cell with a light): `the lights' effect: of the N pixels with a light kept, G gave at least X % of the pixel's own colour` (the floor, or 1 % with none), the pixels the floor left out, the kept
+  lights the cut did not trace, the shadow rays that went to a pane.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

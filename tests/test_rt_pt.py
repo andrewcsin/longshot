@@ -65,9 +65,9 @@ def main():
     need("const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;" in main_cs and "kLo = -16.0f, kStep = 0.25f, kLitMin = 0.3f;" in policy and "kLumaScale = 8.0f, kLumaMax = 16.0f;" in policy,
          "the bins' range, the lit threshold and the luminance's fixed point")
     need("const float kLo = -16.0, kStep = 0.25, kAverage = 0.9;" in median and "kAverage = 0.9f" in policy and "exp2(kAverage * log2(factor) + (1.0 - kAverage) * log2(measured))" in median, "the median pass's average is the policy's")
-    need("kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u,\n                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u, kCntMotionOn = 618u, kCntMotionOk = 619u, kCntMotionMoved = 620u, kCntMotionShift = 621u;" in main_cs and
+    need("kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u,\n                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u, kCntLightFloored = 630u, kCntLightGave = 631u, kCntLightCut = 632u, kCntLightPane = 633u, kCntMotionOn = 618u, kCntMotionOk = 619u, kCntMotionMoved = 620u, kCntMotionShift = 621u;" in main_cs and
          "kCntFar3 = 14u, kCntFar4 = 15u" in main_cs, "the pass's counters' words")
-    need("kCntLightRays = 20," in policy and "kCntGameLuma = 27, kCntGameN = 28," in policy and "kCntHitRecord = 29, kCntHitTexture = 30, kCntHitMean = 31," in policy and "kAmbHistAt = kHistAt + kClasses * kBins" in policy and "kCntWords == 630" in policy, "the policy's P2 words")
+    need("kCntLightRays = 20," in policy and "kCntGameLuma = 27, kCntGameN = 28," in policy and "kCntHitRecord = 29, kCntHitTexture = 30, kCntHitMean = 31," in policy and "kAmbHistAt = kHistAt + kClasses * kBins" in policy and "kCntWords == 634" in policy, "the policy's P2 words")
     for text in ("kCntPixels = 0,", "kCntSky,", "kCntNone,", "kCntShading,", "kCntFull,", "kCntClass0, kCntClass1, kCntClass2, kCntClass3,", "kCntLit,", "kCntShadowed,", "kCntWritten,", "kCntPaths,", "kCntSkyHit,",
                  "kCntFogBefore = 16", "kHistAt = 32,", "kCntMoved = kCubeHistAt + kBins,"):
         need(text in policy, "the policy's words: " + text)
@@ -83,8 +83,8 @@ def main():
 
     # 2. the block and the writes
     block = main_cs[main_cs.index("uniform PtFrame {"):main_cs.index("} pt;")]
-    need(block.count("mat4") == 2 and block.count("vec4") == 18 and block.count("ivec4") == 5, "the pass's block: two matrices, thirteen vectors, five integer vectors (416 bytes)")
-    need("static_assert(sizeof(Frame) == 416" in host and "float inv_view_proj[16];" in function(host, "struct Frame {") and "float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];" in function(host, "struct Frame {") and
+    need(block.count("mat4") == 2 and block.count("vec4") == 19 and block.count("ivec4") == 5, "the pass's block: two matrices, fourteen vectors, five integer vectors (432 bytes)")
+    need("static_assert(sizeof(Frame) == 432" in host and "float inv_view_proj[16];" in function(host, "struct Frame {") and "float eye[4], sun[4], sun_col[4], sky_col[4], decode[4];" in function(host, "struct Frame {") and
          "int32_t size[4], frame[4];" in function(host, "struct Frame {") and "float bias[4], stop[4], lunit[4];" in function(host, "struct Frame {") and "int32_t lights[4];" in function(host, "struct Frame {") and "float hit[4], bounce[4], more[4], mover[4];" in function(host, "struct Frame {"), "the host's block is the shader's")
     need("kMaxWrites = 24, kMaxBuffers = 16" in host and "bool overflow = false;" in host and "if (w.overflow) return;" in function(host, "void run(") and "if (!w.overflow)" in host, "a push past the writes' arrays is refused")
     # (the main pass: 11 writes, 13 with the cut-outs' tables; buffers 3 + 2; both under the arrays)
@@ -116,7 +116,7 @@ def main():
     need(main_cs.count("#ifdef BOUNCE") >= 2 and "bounce_radiance(" in main_cs and "RAYS_NEAREST, kMaskSun, from, 0.0, dir, pt.bounce.z" in main_cs and "rt_refl_hit_albedo(inst, prim, bary, Hp, width, area, albedo, src)" in main_cs,
          "the bounce: a nearest-hit ray and the hit's colour")
     need("#define hx pt" in main_cs and '#include "rt_refl_buf_hit.glsl"' in main_cs and "binding = HB + 0, std430" in hit_glsl and "#define HB 16" in main_cs and "#define HB 14" in main_cs, "the hit's file is the reflection buffer's, its bindings follow the alpha tables'")
-    need("if (l > 32.0) out_radiance *= 32.0 / l;" in main_cs and "lights_reservoir(Hp, Hn, -dir, 1.0, vec3(0.04), false, g, 16u + salt, factor, diffuse_l, highlight_l, rays, had, am);" in main_cs, "a hit has the sun and one reservoir light, a fire fly's cap")
+    need("if (l > 32.0) out_radiance *= 32.0 / l;" in main_cs and "lights_reservoir(Hp, Hn, -dir, 1.0, vec3(0.04), false, g, 16u + salt, factor, diffuse_l, highlight_l, rays, had, am, 0.0);" in main_cs, "a hit has the sun and one reservoir light, a fire fly's cap")
     body3 = function(host, "void at_fog(")
     for what in ("hrec::wanted()", "bindless::ready()", "bindless::usable()", "bindless::set()", "bindless::layout()", "hrec::table()", "hrec::resids()", "make_bounce_pipe(k, true)"):
         need(what in body3[body3.index("bool use_bounce = false"):body3.index("k.hit_in_use = use_hit;")], "the hit path is not taken until it exists: " + what)
@@ -151,7 +151,7 @@ def main():
     need("bindless::stats()" in host and "bl_full" in policy and "bindless table of the hit records" in policy, "the status says how full the bindless table is")
     need("int32_t cuts[4];" in function(host, "struct Frame {") and "ivec4 cuts;" in main_cs and "fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha)" in host and "k.live.reset = true;   // (the cost levers" in host, "the levers: bouncealpha, specalpha and flatfrom reach the pass in the block and restart the accumulation")
     need("uint am = uint(pt.cuts.x)" in main_cs and "uint am = uint(pt.cuts.y)" in main_cs and "depth >= uint(pt.cuts.z)" in main_cs and "#define PT_PROCEED(q, am)" in main_cs and "am == kAlphaNone ? RAYS_OPAQUE : RAYS" in main_cs and
-         "escapes(from, normalize(L + t * (r * cos(phi)) + b * (r * sin(phi))), 0u)" in main_cs and "lights_reservoir(P, N, V, rough, f0, true, gseed, 8u, factor, diffuse_l, highlight_l, ray_l, had_l, 0u)" in main_cs and "if (escapes(from, dir, 0u))" in main_cs,
+         "escapes(from, normalize(L + t * (r * cos(phi)) + b * (r * sin(phi))), 0u)" in main_cs and "lights_reservoir(P, N, V, rough, f0, true, gseed, 8u, factor, diffuse_l, highlight_l, ray_l, had_l, 0u, own_luma)" in main_cs and "if (escapes(from, dir, 0u))" in main_cs,
          "the levers' rays: the bounce's and the specular ray's carry a mode, the primary sun, light and sky rays stay as they were")
     need("void scaled_pass(ivec2 gs)" in main_cs and "void indirect_light(" in main_cs and "if (pt.scaled.w == 1) {" in main_cs and "scaled_pass(g);" in main_cs and "const bool scaled_mode = pt.scaled.x > 1;" in main_cs and "ivec4 scaled;" in main_cs and
          "int32_t scaled[4];" in function(host, "struct Frame {") and "frame_offset(now, 1)" in host and "run(cmd, pipe, w, scaled_w, scaled_h, nullptr, 0, second)" in host and "fr_scaled.scaled[3] = 1;" in host and
@@ -161,6 +161,10 @@ def main():
     need("rt_di::path_run_bits(asked_rows, getenv(\"RX_VK_RT_PT_ALSO\"))" in scene and "rt_di::path_asked_bits() = asked_rows" in scene and scene.index("path_run_bits") < scene.index("rt_di::refused(asked)"), "vk_rt_scene.cpp: one marked line makes the bits that run (the others stand aside under bit 64) before the gate's checks")
     need("inline int path_run_bits(int asked, const char* also) { return (asked & 64) != 0 && !path_also(also) ? 64 : asked; }" in read(VK / "rt_di_policy.h") and "RX_VK_RT bits asked for" in host and "bits_text(run)" in host, "with the mode on the other parts do not run, and the first status line says which bits were asked and which run")
     menu = read(VK / "vk_menu.cpp")
+    need('#include "rt_lights_panes.glsl"' in main_cs and "rt_pane_target_sample(l, vec3(square(g, salt + 20u), square(g, salt + 21u).x), pane_target)" in main_cs and "float pane_visible(" in main_cs and
+         "const float est_sum = float(total) * (sum_target / float(m));" in main_cs and "est_sum < pt.lightx.z * own_luma" in main_cs and "pt.lightx.y * est_sum" in main_cs and "const float scale = est_sum / kept_target / chance;" in main_cs and
+         "float lightx[4];" in function(host, "struct Frame {") and "fr.lightx[0] = emitters::panes_point()" in host and "kCntLightFloored = 630" in policy,
+         "panes=point (the lamp agent's accessor into the block, a pane light's ray to a random pane point, no stop), the lights' relative cut (by chance) and floor, counted")
     need(menu.count("hn_pt_aside, ") >= 6 and "const char* hn_pt_aside(int, int variant)" in menu and "do not run while this is On" in menu, "the other Ray tracing rows say they do not run while the path-traced row is On, and its own help says so")
     need('"Path tracing: indirect resolution", &opts.rt_pt_scale, 0, 2, 1, tx_pt_scale' in menu and "int rt_pt_scale = 1;" in read(VK / "vk_menu.h") and "Path tracing: indirect resolution" in read(ROOT / "README.md"), "the Graphics tab's row: Full, Half (the default), Quarter, applies at once")
     need("depth = 2;" in policy, "depth is 2 by default")

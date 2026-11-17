@@ -72,7 +72,7 @@ def main():
     need("floor_value > 0.0 && scale * wsum < floor_value * own_luma" in glsl and "fl > 0.0 && pc.stop.w * wsum < fl * luma(imageLoad(scene, g).rgb)" in deferred, "the shared floor is the deferred way's")
     need("wtraced > 0.0 ? wvis / wtraced : 1.0" in glsl and "wtraced > 0.0 ? wvis / wtraced : 1.0" in deferred, "the shared mean visibility is the deferred way's")
     rt_pt = (SH / "rt_pt.comp").read_text(encoding="utf-8")
-    need("rt_lights_panes" not in rt_pt, "rt_pt.comp is the path agent's: the functions are there for it to call, nothing calls them yet")
+    need('#include "rt_lights_panes.glsl"' in rt_pt and "rt_pane_target_sample(" in rt_pt and "rt_pane_target_closest(" not in rt_pt, "rt_pt.comp (the path agent's) includes the panes' functions and takes the sampling one: the pass accumulates, so a random pane point a frame")
     # 3. the passes: the ray goes to a pane only under bit 8 of the mask, which the ray's own mask never sees
     lamps = (SH / "rt_show_lamps.comp").read_text(encoding="utf-8")
     injected = (SH / "rt_di.comp").read_text(encoding="utf-8")

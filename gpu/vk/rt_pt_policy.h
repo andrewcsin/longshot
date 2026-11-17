@@ -432,9 +432,11 @@ enum : uint32_t {
     kCntEmitRec,                               // (their records' luminance summed x 16)
     kCntEmitMeas,                              // (their measured luminance summed x 16)
     kCntProbeEye = 655,                        // (the probe's eye ray: 1 | hit << 1 | material slot << 8; the instance's number in the top level; the distance as a float)
-    kCntWords = kCntProbeEye + 3,
+    kCntProbeSun = 658,                        // (the probe's sun ray from its surface point: two lists, with the shadow rays' mask and without bit 0x80, of 13 words: 1 << 8 | hits, then up to six (instance, distance as a float))
+    kCntProbeSunWords = 13,
+    kCntWords = kCntProbeSun + 2 * kCntProbeSunWords,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntWords == 658 && kCntWords <= 704, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntProbeSun == 658 && kCntWords == 684 && kCntWords <= 704, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -513,6 +515,7 @@ struct Snapshot {
     uint64_t eye_program = 0, eye_geometry = 0;
     float eye_distance = 0.0f;
     char eye_kind = 0;
+    std::string eye_sources, sun_lines;   // (the probe: what placed the eye's instance and which camera instances share its block or matrix (the casters' census); the sun ray from its surface point, in order, with the shadow rays' mask and without 0x80)
     float lights_cut_share = 0.0f, lights_floor_share = 0.0f;   // (lightcut, lightfloor)
     bool panes_point = false;                                   // (the lamp agent's panes=point is on)
     const char* hit_why = "";
@@ -600,6 +603,14 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                               "\nvk: rt path: probe pixel sees: instance %u of the top level at %.2f m, instance mask %#x, class %s, material slot %u, program %016llx (glassprog=%016llx), geometry %016llx, %u triangles; the guided draw's program is not kept by the guides (lateprobe lists the unguided draws by program)",
                               s.eye_instance, static_cast<double>(s.eye_distance), s.eye_mask, kind, s.eye_slot, static_cast<unsigned long long>(s.eye_program), static_cast<unsigned long long>(s.eye_program), static_cast<unsigned long long>(s.eye_geometry), s.eye_triangles);
             }
+            at = static_cast<int>(std::strlen(buf));
+        }
+        if (!s.eye_sources.empty() && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: probe pixel sees: instance %u was %s", s.eye_instance, s.eye_sources.c_str());
+            at = static_cast<int>(std::strlen(buf));
+        }
+        if (!s.sun_lines.empty() && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%s", s.sun_lines.c_str());
             at = static_cast<int>(std::strlen(buf));
         }
     }

@@ -84,6 +84,7 @@
 #include <vector>
 
 #include "dlss_actor.h"   // (the skinned draws' vertex layouts, as the upscalers' actor motion names them)
+#include "vk_rt_casters.h"   // (ours, not #727's)
 #include "vk_rt_glass.h"   // (ours, not #727's: window glass that lets rays through)
 #include "vk_gprof.h"
 #include "rt_budget.h"
@@ -2854,6 +2855,9 @@ bool describe_scene_instance(uint32_t index, SceneInstance* out) {   // (ours, n
     return true;
 }
 
+/// (longshot) What the casters' census kept of instance `index`: the source that placed it, its remembered age, its object block and the camera instances that share the block or the matrix; "" when nothing
+std::string describe_scene_instance_sources(uint32_t index, bool brief) { return casters::describe(index, st().frame, brief); }
+
 // ---- vk_main.cpp's hooks ------------------------------------------------------------------------------------------------
 void scene_device_extensions(std::vector<const char*>& want, const std::vector<VkExtensionProperties>& all) {
     if (!on()) return;
@@ -3412,6 +3416,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     const bool persist = inst::active(), persist_check = inst::checking();
     const uint32_t inst_base = inst::stable();
     inst::Store& T = inst::store();
+    // (ours, not #727's: RX_VK_RT_CASTER_CENSUS=1: one frame in 600 has every kept caster looked at again (each stored row written), so that the census sees them all; casters::note says what place() makes)
+    const bool census_frame = casters::begin(S.presents);
+    if (census_frame && persist) T.make_all_urgent();
+    int census_src = -3;   // (what place() is placing: -1 the camera's draw, a casters::Source, -3 not counted: carried, late, skinned, terrain)
     if (glass::poll() && persist) T.make_all_urgent();   // (ours, not #727's: the glass's rule for instance masks changed: the stored rows are written again at their next look)
     uint32_t put_slot = inst::kNoSlot;   // (the instance place() writes goes to this slot, not after the frame's)
     bool probe_store = false;            // (near_first of a candidate for a slot also looks at the stored instances)
@@ -3567,6 +3575,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         }
         hit::place(row, alpha);
         hit::tally(in.mask, alpha, why);
+        if (casters::wanted() && census_src != -3 && !n.skinned && !n.terrain) {   // (ours, not #727's: the census and the probe's account of what the instance was made from)
+            casters::Item item;
+            item.object = n.object, item.geometry = GeoHash{}(n.g), item.tris = (uint32_t)n.g.count / 3, item.mask = in.mask, item.program = n.program;
+            std::memcpy(item.m, m, sizeof item.m);
+            casters::note(row, census_src, item, cost_age >= 0 ? frame - (uint64_t)cost_age : 0);
+        }
         if (glass::probing()) glass::note_instance(row, n.program, GeoHash{}(n.g), in.mask, (uint32_t)n.g.count / 3, n.skinned ? 's' : n.terrain ? 't' : n.cascade ? 'c' : n.late ? 'l' : 'm');   // (ours, not #727's: what instance `row` is made of, for describe_scene_instance)
         if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
             hrec::place(row,
@@ -3641,6 +3655,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             at = own + carried + static_work[static_i++];
         }
         const Note& n = at < own ? S.notes[at] : at < own + carried ? S.carried[at - own] : S.statics[at - own - carried];
+        census_src = at < own ? (n.cascade ? (int)casters::kCascadeDraw : n.late ? -3 : -1) : at < own + carried ? -3 : (int)casters::kStaticMap;   // (ours, not #727's: for the census)
         if (persist && n.inst && at >= own + carried && !T.due(n.inst - 1, frame, persist_check)) continue;   // (ours, not #727's: a caster in its slot, not looked at this frame)
         const Geo& g = n.g;
         const uint64_t unit = (uint64_t)1 << g.itype, ibytes = (uint64_t)g.count * unit;
@@ -4305,8 +4320,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                     hit::Why why;
                     const hit::Region bits = cut_bits(c, frame, &why);
                     cost_age = (int64_t)(frame - r.seen);   // (ours, not #727's)
+                    census_src = (int)casters::kRemembered;   // (ours, not #727's)
                     place(c, c.m, b->second.address, b->second.mm != VK_NULL_HANDLE && b->second.cut, true, std::max<uint32_t>(b->second.gen, 1), bits, why);
                     cost_age = -1;
+                    census_src = -3;
                     put_slot = inst::kNoSlot;
                     S.st_remembered++;
                 }
@@ -4319,6 +4336,27 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                     (f->second.inst == kDormant ? T.dormant : T.pending).push_back(key);
         if (cost_on) S.cost.remembered += prof_now() - cost_rem0;   // (ours, not #727's)
         if (bound_sent || bound_woken || bound_aged) inst::note_dormant(bound_sent, bound_woken, bound_aged);   // (ours, not #727's)
+        if (census_frame) {   // (ours, not #727's: the census's split of the static shadow map's casters, and the camera's static models that are not among them)
+            std::unordered_set<uint64_t> static_geos;
+            for (const Note& x : S.statics) static_geos.insert(GeoHash{}(x.g));
+            for (const Note& x : S.statics) {
+                if (x.skinned || x.terrain) continue;
+                const uint64_t gh = GeoHash{}(x.g);
+                uint64_t h = gh;
+                for (int i = 0; i < 12; i++) h = mix(h, (uint64_t)(int64_t)std::llround((double)x.m[i] * 1024.0));   // (keep_static's key)
+                const auto b = S.blas.find(x.g);
+                const bool shown = b != S.blas.end() && b->second.shown;
+                const auto mat = S.geo_material.find(gh);
+                casters::note_static(shown ? (S.remembered.count(h) ? (int)casters::kSamePlace : (int)casters::kOtherPlace) : (int)casters::kOtherGeo, (uint32_t)x.g.count / 3,
+                                     mat != S.geo_material.end() && mat->second.slot != 0, x.c.format != 0);
+            }
+            uint64_t missing_place = 0, missing_geometry = 0;
+            for (const auto& [h, r] : S.remembered) {
+                missing_place += !S.static_keys.count(h);
+                missing_geometry += !static_geos.count(GeoHash{}(r.n.g));
+            }
+            casters::note_camera_models(S.remembered.size(), missing_place, missing_geometry);
+        }
         // (the skinned objects out of view: lanterns on their chains, a sign, a character standing by. Each drawn on 8 frames
         // or more stays where and as it was last drawn: its bottom level is ours and holds that pose. Let go of when its
         // place is in the camera's view, within 40 m, and the game has not drawn it for 3 frames (it is gone: picked up,
@@ -4611,6 +4649,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             in.accelerationStructureReference = b.address;
             if (mesh_big(md, e, in)) continue;   // (ours, not #727's)
             instances.push_back(in);
+            if (casters::wanted()) casters::note_mesh(inst_base + static_cast<uint32_t>(instances.size() - 1), e.cascade ? (e.cards ? casters::kCascadeCards : casters::kCascadeSolidMesh) : -1, md.cap / 3, in.mask, e.program);   // (ours, not #727's)
             hit::place(inst_base + static_cast<uint32_t>(instances.size() - 1), e.alpha);   // (inst_base: ours, not #727's)
             hit::tally(in.mask, e.alpha, e.alpha_why);
             if (hrec::wanted()) hrec::mesh(inst_base + static_cast<uint32_t>(instances.size() - 1), md.key);   // (ours, not #727's: the card draw's kept coordinates, vk_rt_hitmesh.h)
@@ -4724,6 +4763,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         in.accelerationStructureReference = b.address;
         if (mesh_big(md, e, in)) continue;   // (ours, not #727's)
         instances.push_back(in);
+        if (casters::wanted()) casters::note_mesh(inst_base + static_cast<uint32_t>(instances.size() - 1), e.cascade ? (md.cards ? casters::kCascadeCards : casters::kCascadeSolidMesh) : -1, md.cap / 3, in.mask, e.program);   // (ours, not #727's)
         hit::place(inst_base + static_cast<uint32_t>(instances.size() - 1), e.alpha);   // (inst_base: ours, not #727's)
         hit::tally(in.mask, e.alpha, e.alpha_why);
         if (hrec::wanted()) hrec::mesh(inst_base + static_cast<uint32_t>(instances.size() - 1), md.key);   // (ours, not #727's: the card draw's kept coordinates, vk_rt_hitmesh.h)
@@ -5281,7 +5321,8 @@ void scene_present() {
         std::memset(S.st_cascade_left, 0, sizeof S.st_cascade_left);
         std::memset(S.st_reasons, 0, sizeof S.st_reasons);
     }
-    if (S.presents % 600 == 0) inst::report(), glass::report(), window_report(S);   // (ours, not #727's)
+    if (S.presents % 600 == 0) inst::report(), glass::report(), window_report(S);
+    casters::end(S.presents);   // (ours, not #727's: the census's frame ends; its line every 600 presents)   // (ours, not #727's)
     if (S.presents % 600 == 0) inst_bound_report(S, texture_frame_no());   // (ours, not #727's: also with the store off, for the bottom levels and the video memory)
     if (cost::on() && S.presents % 600 == 0) cost::report(S.cost);   // (ours, not #727's)
     big::present(S.presents);   // (ours, not #727's: the leave list's control file every 30 presents, the biggest instances told every 600)

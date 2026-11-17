@@ -631,6 +631,29 @@ void read_log(State& k, uint64_t now) {
         rt::SceneInstance si;
         if (rt::describe_scene_instance(s.eye_instance, &si)) s.eye_known = true, s.eye_program = si.program, s.eye_geometry = si.geometry, s.eye_mask = si.mask, s.eye_triangles = si.triangles, s.eye_kind = si.kind;
     }
+    if (s.probe_x >= 0.0f && s.eye_hit) s.eye_sources = rt::describe_scene_instance_sources(s.eye_instance);   // (the casters' census's account: the source, the remembered age, the object block, the camera instances sharing the block or the matrix)
+    if (s.probe_x >= 0.0f && (c.w[pol::kCntProbeSun] & 256u) != 0u) {   // (the sun's ray from the probe's surface point: the instances it meets in order, with the shadow rays' mask and without the casters' bit 0x80)
+        const uint32_t mask = k.live.sun_cards == 1 ? 0x8fu : k.live.sun_cards == 2 ? 0x97u : 0x9fu;
+        for (uint32_t list = 0; list < 2; list++) {
+            const uint32_t* w = &c.w[pol::kCntProbeSun + list * pol::kCntProbeSunWords];
+            const uint32_t n = std::min<uint32_t>(w[0] & 255u, 6u);
+            char head[160];
+            std::snprintf(head, sizeof head, "\nvk: rt path: probe pixel's sun ray, %s (mask %#x): %u instances met in order (cut-outs as whole triangles)%s", list == 0 ? "with the shadow rays' mask" : "without the casters' bit 0x80", list == 0 ? mask : mask & ~0x80u, n, n ? ":" : ": none, the ray reaches the sky");
+            s.sun_lines += head;
+            for (uint32_t i = 0; i < n; i++) {
+                float t = 0.0f;
+                std::memcpy(&t, &w[2 + i * 2], sizeof t);
+                rt::SceneInstance si;
+                const uint32_t id = w[1 + i * 2];
+                char one[260];
+                if (rt::describe_scene_instance(id, &si))
+                    std::snprintf(one, sizeof one, " [#%u at %.2f m, mask %#x, program %016llx, %u triangles, %s]", id, static_cast<double>(t), si.mask, static_cast<unsigned long long>(si.program), si.triangles, rt::describe_scene_instance_sources(id, true).c_str());
+                else
+                    std::snprintf(one, sizeof one, " [#%u at %.2f m, not known to the scene yet]", id, static_cast<double>(t));
+                s.sun_lines += one;
+            }
+        }
+    }
     if (k.probe_at[slot][2] > 0.5f) glass::pick_resolve((c.w[pol::kCntProbeEye] & 2u) != 0u ? c.w[pol::kCntProbeEye + 1] : 0xffffffffu);   // (glasspick: the instance under its pixel)
     s.refl_skip = k.live.refl_skip, s.refl_skipped = k.refl_skipped, s.refl_rows = rt::refl_rows_text();
     for (const std::string& line : pol::status_lines(s, c)) logf("%s", line.c_str());   // (the log cuts a line at about 1,030 characters: one logf for each of the status's lines)

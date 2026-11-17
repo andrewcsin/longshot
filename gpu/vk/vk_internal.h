@@ -235,6 +235,8 @@ struct SceneInstance {
     char kind = 0;
 };
 bool describe_scene_instance(uint32_t index, SceneInstance* out);
+/// (longshot) The casters' census's account of instance `index` (vk_rt_casters.h): source, remembered age, object block, camera instances that share the block or the matrix; "" when not kept
+std::string describe_scene_instance_sources(uint32_t index, bool brief = false);   // (brief: the source and age only)
 }
 /// Around each submission's recording: mirrors wanted since the last one are made (begin), what the GPU wrote into
 /// mirrors goes back to guest memory (end, outside any pass, before the closing barrier)

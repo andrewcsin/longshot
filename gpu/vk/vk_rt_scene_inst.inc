@@ -197,6 +197,37 @@ uint32_t preload_mark(State& S, bool on) {
     return n;
 }
 
+/// (ours, not #727's) Every 64 presents, with the store or without it: while the video memory the driver counts is over vram_high of what it allows, the bottom levels nothing holds (not pinned by a slot, unused for more than 2 frames: "idle,
+/// not yet let go") are freed at once, the oldest first, until the use is down to vram_low; and no new bottom level of a kept caster is built while it is over (S.vram_hot, the note loop). Idle ones used to wait for RX_VK_RT_KEEP frames and
+/// the bottom levels' own budget, which a Market night run never passed (1,156 of 1,536 MB) while 10,000 idle entries sat there and the video memory went from 11.3 to 12.4 of 13.4 GB: the watchdog's 90 %
+void vram_idle_pass(State& S, uint64_t now) {
+    uint64_t used = 0, allowed = 0;
+    if (!vram_usage(&used, &allowed) || !allowed) return void(S.vram_hot = false);
+    const inst::bound::Limits& L = inst_limits();
+    S.vram_hot = static_cast<double>(used) > L.vram_high * static_cast<double>(allowed);
+    if (!S.vram_hot) return;
+    const int64_t need = static_cast<int64_t>(used) - static_cast<int64_t>(L.vram_low * static_cast<double>(allowed));
+    std::vector<std::pair<uint64_t, Geo>> idle;
+    for (const auto& kv : S.blas)
+        if (kv.second.as && now - kv.second.used > 2 && !inst::store().pinned(&kv.second)) idle.push_back({kv.second.used, kv.first});
+    std::sort(idle.begin(), idle.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    int64_t freed = 0;
+    for (const auto& [u, geo] : idle) {
+        if (freed >= need) break;
+        const auto it = S.blas.find(geo);
+        if (it == S.blas.end()) continue;
+        freed += static_cast<int64_t>(it->second.bytes);
+        S.st_idle_bytes += it->second.bytes, S.st_idle_freed++, S.st_idle_bytes_seen += it->second.bytes, S.st_idle_freed_seen++;
+        drop_blas(S, it->second);
+        S.blas.erase(it);
+        S.st_evicted++;
+    }
+    static std::atomic<int> told{0};
+    if (S.st_idle_freed && told++ < 12)
+        logf("vk: rt scene: the video memory is over %.0f %% of what the driver allows (%llu of %llu MB): idle bottom levels freed, the oldest first (%llu so far, %llu MB); no new bottom level of a kept caster is built while it is over",
+             L.vram_high * 100.0, (unsigned long long)(used >> 20), (unsigned long long)(allowed >> 20), (unsigned long long)S.st_idle_freed, (unsigned long long)(S.st_idle_bytes >> 20));
+}
+
 /// Every 64 presents (scene_present): remembered models let go where an age, the cap, the bottom levels' budget, the video memory or a table the records keep in use says. The slot is released, the model is
 /// taken out of the map of remembered ones (it comes again only when the camera draws it for 8 frames) and its bottom level dropped when nothing holds it or draws it
 void inst_bound_pass(State& S, uint64_t now, uint64_t budget) {
@@ -283,6 +314,9 @@ void inst_bound_report(State& S, uint64_t now) {
          "%llu for the video memory, %llu for a table", T.live(), T.live_of(inst::kStatic), T.live_of(inst::kRemembered), (unsigned long long)T.oldest_age(inst::kRemembered), S.blas.size(), built,
          (unsigned long long)(S.blas_bytes >> 20), (unsigned long long)(S.blas_budget >> 20), T.pins(), held_by_nothing, (unsigned long long)(used >> 20), (unsigned long long)(allowed >> 20),
          (unsigned long long)S.st_bound[0], (unsigned long long)S.st_bound[1], (unsigned long long)S.st_bound[2], (unsigned long long)S.st_bound[3], (unsigned long long)S.st_bound[4]);
+    logf("vk: rt scene bound: idle bottom levels freed because the video memory was over %.0f %% of what is allowed: %llu (%llu MB) since the last line; %llu new bottom levels of kept casters held back meanwhile; the video memory is %s the bound now",
+         inst_limits().vram_high * 100.0, (unsigned long long)S.st_idle_freed_seen, (unsigned long long)(S.st_idle_bytes_seen >> 20), (unsigned long long)S.st_build_held, S.vram_hot ? "over" : "under");
+    S.st_idle_freed_seen = S.st_idle_bytes_seen = S.st_build_held = 0;
     std::memset(S.st_bound, 0, sizeof S.st_bound);
     const bool blas_hot = S.blas_budget && (double)S.blas_bytes > 0.9 * (double)S.blas_budget, vram_hot = vram && (double)used > 0.9 * (double)allowed;
     if ((blas_hot || vram_hot) && now - S.bound_warned >= 600) {

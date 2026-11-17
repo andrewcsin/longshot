@@ -519,6 +519,8 @@ struct State {
     float remembered_eye[3]{};                             // (the camera's place the frame before: a jump is another place)
     uint64_t st_remembered = 0;
     uint32_t preloaded = 0;   // (ours, not #727's: remembered models marked as the preload set)
+    bool vram_hot = false;    // (ours, not #727's: the video memory is over the bound: idle bottom levels are freed and no kept caster builds a new one, vram_idle_pass)
+    uint64_t st_idle_freed = 0, st_idle_bytes = 0, st_idle_freed_seen = 0, st_idle_bytes_seen = 0, st_build_held = 0;
     kept_swap::CoDrawn codrawn;   // (ours, not #727's: the pairs of geometries the camera drew in one frame where their spheres overlap: parts of one thing, never levels of detail of it)
     uint64_t st_swap = 0, st_swap_pairs = 0;
     std::unordered_map<uint64_t, uint32_t> swap_by_program;
@@ -4309,6 +4311,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (!b.shown) inst::store().bottom_changed(&b, false);   // (ours, not #727's: its caster slots are kCaster now, not kBlocker)
             b.shown = true;
         }
+        if (stale && !b.built && S.vram_hot && at >= own) {   // (ours, not #727's: the video memory is over the bound: no new bottom level for a kept caster (the static shadow map's, a carried draw's); the frame's own draws build)
+            S.st_build_held++;
+            continue;
+        }
         if (stale && b.queued != frame && frame >= b.retry) {
             const uint32_t prims = (uint32_t)g.count / 3;
             Build k{};
@@ -5607,6 +5613,7 @@ void scene_present() {
             ++it;
         }
         S.blas_budget = budget;
+        vram_idle_pass(S, now);   // (ours, not #727's: over the video memory's bound the idle bottom levels go at once, with the store or without it)
         inst_bound_pass(S, now, budget);   // (ours, not #727's: the store's kept models let go, the least recently drawn first, where the bounds say)
         if (S.blas_bytes > budget) {
             std::vector<std::pair<uint64_t, const Geo*>> by_age;

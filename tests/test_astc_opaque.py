@@ -39,7 +39,7 @@ DECODER_FUNCTIONS = ["bool IsError(uint mode)", "uvec2 DecodeBlockSize(uint mode
                      "void ComputeEndpoints(out uvec4 ep1, out uvec4 ep2, uint color_endpoint_mode, uint color_values[32],",
                      "ivec4 BlueContract(int a, int r, int g, int b)", "bool IsHDRColorEndpointMode(uint cem)",
                      "uint SwizzleOffset(uvec2 pos)", "void main()"]
-DECODER_SHA256 = "0355200ef57158e59f1c2f431141b5a68db6cac191b4b39c98da65a9037a0b49"
+DECODER_SHA256 = "44c7f6974e537a8021889ed0621ada38b57125a3bbd6609c54d8a270d42b03d6"
 # BC1 for an opaque source is BC3's colour block in the four-colour order (host_shaders/bc_encoder.comp: no texel's alpha
 # under 0.5, so never the three-colour mode, whose index 3 is black in BC1_RGB)
 ENCODER_FUNCTIONS = ["uvec2 EncodeColor(in vec4 texels[16], bool punch_through)", "void main()"]

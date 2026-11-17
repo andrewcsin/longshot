@@ -11,7 +11,10 @@
 
 typedef void* VkCommandBuffer;
 typedef void* VkImage;
-enum { VK_IMAGE_ASPECT_COLOR_BIT = 1, VK_IMAGE_LAYOUT_GENERAL = 1 };
+typedef int VkFormat;
+enum { VK_IMAGE_ASPECT_COLOR_BIT = 1, VK_IMAGE_LAYOUT_GENERAL = 1, VK_FORMAT_FEATURE_BLIT_SRC_BIT = 0x400 };
+struct VkFormatProperties { uint32_t linearTilingFeatures, optimalTilingFeatures, bufferFeatures; };
+VkFormatProperties format_props(VkFormat) { return {0, VK_FORMAT_FEATURE_BLIT_SRC_BIT, 0}; }
 struct VkImageSubresourceLayers { uint32_t aspectMask, mipLevel, baseArrayLayer, layerCount; };
 struct VkOffset3D { int32_t x, y, z; };
 struct VkExtent3D { uint32_t width, height, depth; };
@@ -23,7 +26,8 @@ struct VkImageCopy {
     VkExtent3D extent;
 };
 struct Texture {
-    bool bc = false, astc = false, bc_resized = false;
+    bool bc = false, astc = false, bc_resized = false, bc1 = false;
+    VkFormat format = 0;
     uint32_t width = 0, height = 0, skip = 0;
     uint64_t gpu = 0;
     VkImage image = nullptr;
@@ -39,12 +43,17 @@ bool bc_ready() { return true; }
 bool bc_scratch_layout(VkCommandBuffer, bool) { return true; }
 void full_barrier(VkCommandBuffer) {}
 template <class... A> void logf(const char*, A...) {}
+bool bc1_to_bc3(Texture&, VkCommandBuffer, bool) { return true; }
 
 struct Run { uint32_t src_layer, n, dst_layer, scratch_first; bool to_scratch, resized, encoded; };
 static std::vector<Run> runs;
 void vkCmdCopyImage(VkCommandBuffer, VkImage, int, VkImage dst, int, uint32_t, const VkImageCopy* cp) {
     runs.push_back({cp->srcSubresource.baseArrayLayer, cp->srcSubresource.layerCount, 0, cp->dstSubresource.baseArrayLayer,
                     dst == bc_scratch && cp->dstSubresource.layerCount == cp->srcSubresource.layerCount, false, false});
+}
+// (from a source kept as BC, RX_VK_ASTC_BC1: a blit into the scratch's first n layers, a run as the copy's)
+void bc_blit_to_scratch(VkCommandBuffer, VkImage, uint32_t, uint32_t layer, int, int, uint32_t, uint32_t, uint32_t n) {
+    runs.push_back({layer, n, 0, 0, true, false, false});
 }
 static void encoded(uint32_t n, uint32_t layer, bool resized) {
     if (runs.empty() || runs.back().encoded || runs.back().n != n) {

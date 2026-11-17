@@ -54,7 +54,9 @@ struct Texture {
 };
 
 uint64_t frame_no = 1, rec_value = 1, total_bytes = 0, destroy_gen = 1, st_bc1_back = 0;
-constexpr uint32_t kBcDim = 2048, kBcLayers = 8;
+constexpr uint32_t kBcDim = 2048;
+uint32_t scratch_layers = 1;   // (the scratch's layers: 1 as RX_VK_BC_LAYERS unset; copies() sets 8, as RX_VK_BC_LAYERS=8)
+uint32_t bc_layers() { return scratch_layers; }
 const VkImage bc_scratch = handle<VkImage>(0x5C);
 const VkCommandBuffer the_cmd = handle<VkCommandBuffer>(0xC0), the_upload_cmd = handle<VkCommandBuffer>(0xC1);
 VkCommandBuffer want_cmd = the_cmd;   // (where the code under test records: an upload's commands go to upload_cmd())
@@ -435,6 +437,7 @@ void remake() {
 }
 
 void copies() {
+    scratch_layers = 8;   // (RX_VK_BC_LAYERS=8: runs of several layers, so a copy of ten splits into two)
     {   // decoded ASTC (RGBA8) into BC3: as before, a copy into the scratch and an encode, 8 layers a run
         fresh();
         Texture src = texture(0, 64, 32, 1, 10), dst = texture(16, 64, 32, 1, 10);
@@ -528,6 +531,7 @@ void copies() {
         ops.clear();
         require(was.same(bc1_a), "no BC3 image: the destination is BC1 still, its image and count as they were");
     }
+    scratch_layers = 1;
 }
 
 /// A texture kept as BC1 as an upload takes it: 8 x 8 texels of ASTC 4 x 4, two levels, every block in the game's memory opaque

@@ -13,6 +13,13 @@
    placement hash, not all ones: the same in every game, unlike its number and address) and is a breakable: its actor file name starts with a family
    named below, it is not a respawning or a dream one, and it has a life component that points back to it and a death component.
 
+   What it counts. Each walk counts the entries it visited. With HOS_COOP_TRACE, the first walk in each area and then one walk every CENSUS_MS is a
+   census of the whole registry, whatever it lists: entries and tree nodes, actors that cannot be read, the state of every readable one, how many have a
+   printable file name, the first 24 distinct names with their count and first state, whether Link's own actor and the other players' bodies are in it,
+   the family-named ones by state, the ones whose components have a breakable's shape whatever they are called, and the 12 nearest to Link. A first run
+   in the real game that lists nothing says which step of the walk fails. The reads it rests on (the tree's root, an entry's actor and next, an actor's
+   state and file name) are the small functions at the start of "reading the game".
+
    What it detects. A breakable has broken when its death component says a death was requested (bit 14 of the death flags: the game's own state for any
    break, a sword, a bomb, a throw that lands, which does not touch the pot's life) or its life reads 0 (the same moment for a sword or a bomb). One that
    leaves the registry within BREAK_NEAR_M of Link (8 m if it was moved) and stays away for BREAK_HOLD_MS has broken too; one that leaves from farther
@@ -62,17 +69,26 @@ int hos_oot_current_map(char *out, size_t cap);        /* (hos_main.c) */
 
 enum {
     A_ID = 0x18, A_STATE = 0x2c, A_FILE = 0x260, A_PARTS = 0x270, A_RECORD = 0x3d8, A_POS = 0x31c, A_SIZE = 0x400,
-    PARTS_DEATH = 0x1c0, PARTS_LIFE = 0x2b8, LIFE_OWNER = 0x18, LIFE_CELL = 0x1c10, CELL_VALUE = 8,
+    PARTS_DEATH = 0x1c0, PARTS_LIFE = 0x2b8, PARTS_DESTRUCTION = 0xf0, PARTS_DROP = 0x1c8, PARTS_TARGET = 0x418,
+    LIFE_OWNER = 0x18, LIFE_CELL = 0x1c10, CELL_VALUE = 8,
     DEATH_FLAGS = 0x20, DEATH_ARMED = 0x2000, DEATH_REQUESTED = 0x4000, DEATH_STAGE = 0xe,
     RECORD_FLAGS = 0x14, RECORD_KEYED_BIT = 3,
     RECORD_HASH = 0x88,
     SYS_TREE = 56, ENTRY_ACTOR = 40, ENTRY_NEXT = 56,
+    STATE_IN_MAP = 4,
     WALK_MAX = 4096,       /* entries of one walk */
     ITEMS = 192,           /* breakables this game keeps track of */
     NAME_MAX_LEN = 63,
+    STATE_BINS = 7,        /* the census's states: 0-1, 2, 3, 4, 5, 6, 7 and more */
+    NAMES_KEPT = 24,       /* distinct file names the census keeps ... */
+    NAME_SHOWN = 31,       /* ... this many characters of each */
+    NAMES_PER_LINE = 8,
+    SHAPED_KEPT = 8,
+    NEAR_KEPT = 12,        /* actors nearest to Link the census keeps ... */
+    NEAR_PER_LINE = 6,     /* ... and says this many to a line (a log line stays under 400 characters) */
     APPLY_PER_WALK = 8     /* the room's breaks carried out in one walk: the guest thread is not flooded */
 };
-enum { WALK_MS = 100, BREAK_HOLD_MS = 700, APPLY_DELETE_MS = 1500, FORGET_MS = 5000, REFRESH_MS = 100 };
+enum { WALK_MS = 100, BREAK_HOLD_MS = 700, APPLY_DELETE_MS = 1500, FORGET_MS = 5000, REFRESH_MS = 100, CENSUS_MS = 10000 };
 #define BREAK_NEAR_M 3.0f
 #define BREAK_NEAR_MOVED_M 8.0f
 #define MOVED_M 0.5f
@@ -91,8 +107,24 @@ typedef struct {
     uint8_t used, listed, reported, applied, removed, dying, refused, death_said, left_said;
 } Item;
 
-/* What one walk saw: the actors a family's name picked out (in the map), and how many of them were listed and why each of the others was not. */
-typedef struct { unsigned named, listed, no_placement, no_life, no_death; } Census;
+/* What one walk saw: the entries it visited, the actors a family's name picked out (in the map), and how many of them were listed and why each of the
+   others was not. */
+typedef struct { unsigned visited, named, listed, no_placement, no_life, no_death; } Census;
+
+/* The registry census (a census walk only, see "What it counts"): every entry, whether this build lists it or not. */
+typedef struct { char name[NAME_SHOWN + 1]; unsigned count, state; } CensusName;
+typedef struct { char name[NAME_SHOWN + 1]; unsigned state; float metres; } CensusNear;
+typedef struct {
+    unsigned locked, nodes, depth_max, entries, bounded, unreadable;
+    unsigned state_bin[STATE_BINS];                 /* the readable actors by state: 0-1, 2, 3, 4, 5, 6, 7 and more */
+    unsigned printable, link_seen, link_state, puppets;
+    unsigned family, family_bin[4];                 /* family-named in any state, and in states 3 to 6 */
+    unsigned shaped, shaped_other;                  /* a breakable's shape (states 3 to 6), and how many of those are not family-named */
+    unsigned names, near_n;
+    CensusName name[NAMES_KEPT];
+    char shaped_name[SHAPED_KEPT][NAME_SHOWN + 1];
+    CensusNear nearest[NEAR_KEPT];
+} Registry;
 
 typedef struct { uint64_t actor, hash; uint32_t number; int mode; } WorldWrite;
 enum { WRITE_LIFE, WRITE_DELETE };
@@ -109,6 +141,9 @@ static struct {
     unsigned full;               /* breakables not tracked for want of room */
     struct { unsigned listed, breaks, vanished, applied, deleted, refused, walks; } n, said;
     Census census;               /* the last walk's: what a first run in the real game reads when nothing is listed */
+    Registry reg;                /* the last census walk's */
+    uint64_t reg_ms;
+    char reg_area[COOP_POS_TEXT + 1];
     CoopGameplayTicket ticket;
     int ticketed;
 } W = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT};
@@ -134,6 +169,20 @@ static const char *text_at(Ctx *c, uint64_t a, char *out, size_t cap) {
     return out;
 }
 
+/* What the registry's reads mean on this build. The walk is made of these and of nothing else that knows an offset of the registry, an actor's state or its
+   file name: if a first run shows one of them wrong, that one changes. */
+static uint64_t tree_root(Ctx *c, uint64_t system) { return rd64(c, system + SYS_TREE); }
+static uint64_t node_left(Ctx *c, uint64_t node) { return rd64(c, node); }
+static uint64_t node_right(Ctx *c, uint64_t node) { return rd64(c, node + 8); }
+static uint64_t node_entry(uint64_t node) { return node - 8; }   /* an entry is its tree node minus 8 */
+static uint64_t entry_actor(Ctx *c, uint64_t entry) { return rd64(c, entry + ENTRY_ACTOR); }
+static uint64_t entry_next(Ctx *c, uint64_t entry) { return rd64(c, entry + ENTRY_NEXT); }
+static int actor_readable(uint64_t actor) { return rd_ok(actor, A_SIZE); }
+static uint32_t actor_state(Ctx *c, uint64_t actor) { return rd32(c, actor + A_STATE); }
+static const char *actor_name(Ctx *c, uint64_t actor, char *out, size_t cap) { return text_at(c, rd64(c, actor + A_FILE), out, cap); }
+
+static float dist(const float *a, const float *b) { return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])); }
+
 typedef struct { uint64_t x[8]; } Call;
 static uint64_t game_call(Ctx *c, uint64_t fn, const Call *k) {
     A64Fn f = a64_lookup(fn);
@@ -155,15 +204,115 @@ static int is_breakable_name(const char *name) {
     return 0;
 }
 
+/* A family's name, whatever the state and the kind (the census counts these; is_breakable_name picks the ones this build shares). */
+static int has_family_prefix(const char *name) {
+    for (size_t i = 0; i < sizeof families / sizeof *families; i++)
+        if (!strncmp(name, families[i], strlen(families[i]))) return 1;
+    return 0;
+}
+
+/* ---- the registry census (a census walk's every entry, step by step; nothing here decides anything) */
+
+static unsigned state_bin(uint32_t state) { return state <= 1 ? 0 : state >= 7 ? STATE_BINS - 1 : state - 1; }
+static void name_copy(char *to, const char *from) {
+    size_t n = strlen(from);
+    if (n > NAME_SHOWN) n = NAME_SHOWN;
+    memcpy(to, from, n);
+    to[n] = 0;
+}
+static void census_name(Registry *k, const char *name, uint32_t state) {
+    for (unsigned i = 0; i < k->names; i++)
+        if (!strncmp(k->name[i].name, name, NAME_SHOWN)) { k->name[i].count++; return; }
+    if (k->names == NAMES_KEPT) return;
+    name_copy(k->name[k->names].name, name);
+    k->name[k->names].count = 1, k->name[k->names].state = state;
+    k->names++;
+}
+static void census_near(Registry *k, const char *name, uint32_t state, float metres) {
+    unsigned i = k->near_n;
+    if (i == NEAR_KEPT) {
+        if (metres >= k->nearest[NEAR_KEPT - 1].metres) return;
+        i = NEAR_KEPT - 1;
+    } else
+        k->near_n++;
+    for (; i > 0 && k->nearest[i - 1].metres > metres; i--) k->nearest[i] = k->nearest[i - 1];
+    name_copy(k->nearest[i].name, name[0] ? name : "(no text)");
+    k->nearest[i].state = state, k->nearest[i].metres = metres;
+}
+/* A breakable's shape, whatever the actor is called (the packs: a Destruction, a Death, a Drop and a Life component and no Target; 75 of 75 breakables
+   that are not enemies, 17 of 17 enemies the other way). */
+static int actor_shaped(Ctx *c, uint64_t actor) {
+    const uint64_t parts = rd64(c, actor + A_PARTS);
+    return rd_ok(parts, PARTS_TARGET + 8) && rd64(c, parts + PARTS_DESTRUCTION) && rd64(c, parts + PARTS_DEATH) && rd64(c, parts + PARTS_DROP) &&
+           rd64(c, parts + PARTS_LIFE) && !rd64(c, parts + PARTS_TARGET);
+}
+/* One entry of the registry: each step counts before the next can drop it. self: the update's own actor (Link); link: his place. */
+static void census_entry(Ctx *c, Registry *k, uint64_t actor, uint64_t self, const float link[3]) {
+    k->entries++;
+    if (!actor_readable(actor)) { k->unreadable++; return; }
+    const uint32_t state = actor_state(c, actor);
+    k->state_bin[state_bin(state)]++;
+    if (actor == self) k->link_seen = 1, k->link_state = state;
+    char name[NAME_MAX_LEN + 1];
+    actor_name(c, actor, name, sizeof name);
+    if (name[0]) {
+        k->printable++;
+        census_name(k, name, state);
+        if (!strncmp(name, "CoopPuppet_", 11)) k->puppets++;
+    }
+    const int family = has_family_prefix(name);
+    if (family) {
+        k->family++;
+        if (state >= 3 && state <= 6) k->family_bin[state - 3]++;
+    }
+    if (state >= 3 && state <= 6 && actor_shaped(c, actor) && ++k->shaped && !family) {
+        if (k->shaped_other < SHAPED_KEPT) name_copy(k->shaped_name[k->shaped_other], name[0] ? name : "(no text)");
+        k->shaped_other++;
+    }
+    if (state >= 2) {
+        float at[3];
+        for (int i = 0; i < 3; i++) at[i] = rdf(c, actor + A_POS + 4u * (unsigned)i);
+        census_near(k, name, state, dist(link, at));
+    }
+}
+/* The census in the log: a counters line, then the names (NAMES_PER_LINE to a line), the shaped ones that are not family-named, the nearest to Link. */
+static void census_trace(const Registry *k, const char *area) {
+    hos_log("coop: world: census in %s: locked %u, nodes %u (depth %u), entries %u (bounded %u), unreadable %u, states 0-1:%u 2:%u 3:%u 4:%u 5:%u 6:%u 7+:%u, "
+            "printable %u, Link seen %u (state %u), puppets %u, family-named by state 3:%u 4:%u 5:%u 6:%u (any state %u), shaped %u (other-named %u)",
+            area[0] ? area : "no map", k->locked, k->nodes, k->depth_max, k->entries, k->bounded, k->unreadable, k->state_bin[0], k->state_bin[1], k->state_bin[2],
+            k->state_bin[3], k->state_bin[4], k->state_bin[5], k->state_bin[6], k->printable, k->link_seen, k->link_state, k->puppets, k->family_bin[0],
+            k->family_bin[1], k->family_bin[2], k->family_bin[3], k->family, k->shaped, k->shaped_other);
+    char line[400];
+    for (unsigned i = 0; i < k->names; i += NAMES_PER_LINE) {
+        size_t at = 0;
+        unsigned j = i;
+        for (; j < k->names && j < i + NAMES_PER_LINE && at < sizeof line; j++)
+            at += (size_t)snprintf(line + at, sizeof line - at, "%s%s x%u s%u", j > i ? ", " : "", k->name[j].name, k->name[j].count, k->name[j].state);
+        hos_log("coop: world: census names %u-%u: %s", i + 1, j, line);
+    }
+    if (k->shaped_other) {
+        size_t at = 0;
+        for (unsigned j = 0; j < k->shaped_other && j < SHAPED_KEPT && at < sizeof line; j++)
+            at += (size_t)snprintf(line + at, sizeof line - at, "%s%s", j ? ", " : "", k->shaped_name[j]);
+        hos_log("coop: world: census shaped like a breakable and not family-named (%u): %s", k->shaped_other, line);
+    }
+    for (unsigned i = 0; i < k->near_n; i += NEAR_PER_LINE) {
+        size_t at = 0;
+        for (unsigned j = i; j < k->near_n && j < i + NEAR_PER_LINE && at < sizeof line; j++)
+            at += (size_t)snprintf(line + at, sizeof line - at, "%s%s s%u %.2f m", j > i ? "; " : "", k->nearest[j].name, k->nearest[j].state, (double)k->nearest[j].metres);
+        hos_log("coop: world: nearest to Link: %s", line);
+    }
+}
+
 /* One actor of the registry: 1 when it is a placed breakable in the map; its facts in out. dying: its death component says a death was requested.
    armed: the death component is idle and armed, so a life that runs out starts a death. keyed: the record says the game keeps this placement's state by
    its hash (only logged: a wrong guess at that bit must not take a pot out of the world). flags: the death component's word as it is (logged).
    census (may be NULL): counts the actors a family's name picked out and why each was or was not listed. */
 typedef struct { uint64_t actor, hash; uint32_t number, flags; int32_t life; float pos[3]; uint8_t dying, armed, keyed; } Seen;
 static int seen_of(Ctx *c, uint64_t actor, Seen *out, Census *census) {
-    if (!rd_ok(actor, A_SIZE) || rd32(c, actor + A_STATE) != 4) return 0;
+    if (!actor_readable(actor) || actor_state(c, actor) != STATE_IN_MAP) return 0;
     char name[NAME_MAX_LEN + 1];
-    text_at(c, rd64(c, actor + A_FILE), name, sizeof name);
+    actor_name(c, actor, name, sizeof name);
     if (!is_breakable_name(name)) return 0;
     if (census) census->named++;
     const uint64_t record = rd64(c, actor + A_RECORD);
@@ -186,28 +335,35 @@ static int seen_of(Ctx *c, uint64_t actor, Seen *out, Census *census) {
 }
 
 /* The registry walk: every placed breakable in the map into out (up to cap). */
-static unsigned walk(Ctx *c, Seen *out, unsigned cap, Census *census) {
+static unsigned walk(Ctx *c, Seen *out, unsigned cap, Census *census, Registry *reg, uint64_t self, const float link[3]) {
     const uint64_t system = rd64(c, ACTOR_SYS);
     if (!rd_ok(system, SYS_TREE + 8)) return 0;
     const int locked = a64_lookup(SYS_LOCK_FN) && a64_lookup(SYS_UNLOCK_FN);
     uint64_t pending[64];
     unsigned depth = 0, visited = 0, n = 0;
+    int stop = 0;
+    if (reg) reg->locked = locked != 0;
     if (locked) { const Call k = {.x = {system}}; game_call(c, SYS_LOCK_FN, &k); }
-    uint64_t node = rd64(c, system + SYS_TREE);
-    while ((node || depth) && visited < WALK_MAX && n < cap) {
+    uint64_t node = tree_root(c, system);
+    while ((node || depth) && !stop && visited < WALK_MAX && (n < cap || reg)) {   /* (a census walk goes on to the end of the registry) */
         if (!node) { node = pending[--depth]; continue; }
         if (!rd_ok(node, 16) || depth >= 64) break;
-        const uint64_t left = rd64(c, node), right = rd64(c, node + 8);
+        if (reg) reg->nodes++, reg->depth_max = depth > reg->depth_max ? depth : reg->depth_max;
+        const uint64_t left = node_left(c, node), right = node_right(c, node);
         if (right) pending[depth++] = right;
-        uint64_t entry = node - 8;
-        for (; entry && visited < WALK_MAX && n < cap; visited++) {
-            if (!rd_ok(entry, ENTRY_NEXT + 8)) { visited = WALK_MAX; break; }
-            if (seen_of(c, rd64(c, entry + ENTRY_ACTOR), &out[n], census)) n++;
-            entry = rd64(c, entry + ENTRY_NEXT);
+        uint64_t entry = node_entry(node);
+        for (; entry && visited < WALK_MAX && (n < cap || reg); visited++) {
+            if (!rd_ok(entry, ENTRY_NEXT + 8)) { stop = 1; break; }
+            const uint64_t actor = entry_actor(c, entry);
+            if (reg) census_entry(c, reg, actor, self, link);
+            if (n < cap && seen_of(c, actor, &out[n], census)) n++;
+            entry = entry_next(c, entry);
         }
         node = left;
     }
     if (locked) { const Call k = {.x = {system}}; game_call(c, SYS_UNLOCK_FN, &k); }
+    if (reg && visited >= WALK_MAX) reg->bounded = 1;
+    census->visited = visited;
     return n;
 }
 
@@ -312,8 +468,6 @@ static Item *item_new(uint64_t hash) {
     return NULL;
 }
 
-static float dist(const float *a, const float *b) { return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])); }
-
 static int told_break(Item *it, const char *why, uint64_t now) {
     it->reported = 1;
     AcquireSRWLockExclusive(&W.lock);
@@ -417,9 +571,11 @@ static void say(uint64_t now) {
     W.said = W.n;
     hos_log("coop: world: breakables listed %u, broken here %u (%u left the map beside Link), the room's applied %u and removed %u, refused %u, "
             "%u walks, %u untracked for want of room; the layer pushed %u, took %u, refused %u, kept %u of the room's; "
-            "the last walk saw %u named for a family (%u listed, %u with no placement, %u with no life component, %u with no death component)",
+            "the last walk saw %u named for a family (%u listed, %u with no placement, %u with no life component, %u with no death component); "
+            "the last walk visited %u registry entries (the last census: %u entries, Link seen %u)",
             W.n.listed, W.n.breaks, W.n.vanished, W.n.applied, W.n.deleted, W.n.refused, W.n.walks, W.full, W.world.stats.pushed, W.world.stats.taken,
-            W.world.stats.refused, W.world.stats.breaks_known, W.census.named, W.census.listed, W.census.no_placement, W.census.no_life, W.census.no_death);
+            W.world.stats.refused, W.world.stats.breaks_known, W.census.named, W.census.listed, W.census.no_placement, W.census.no_life, W.census.no_death,
+            W.census.visited, W.reg.entries, W.reg.link_seen);
 }
 
 void hos_oot_coop_world_update(Ctx *c, uint64_t actor) {
@@ -441,12 +597,19 @@ void hos_oot_coop_world_update(Ctx *c, uint64_t actor) {
     if (shared && W.ticketed && now - W.walk_ms >= WALK_MS) {
         W.walk_ms = now;
         W.n.walks++;
-        Seen seen[ITEMS];
-        Census census = {0};
-        const unsigned n = walk(c, seen, ITEMS, &census);
-        W.census = census;
         float link[3];
         for (int i = 0; i < 3; i++) link[i] = rdf(c, actor + A_POS + 4u * (unsigned)i);
+        Seen seen[ITEMS];
+        Census census = {0};
+        const int count = W.trace && (!W.reg_ms || strcmp(W.area, W.reg_area) || now - W.reg_ms >= CENSUS_MS);   /* a census: each area's first walk, then every CENSUS_MS */
+        if (count) memset(&W.reg, 0, sizeof W.reg);
+        const unsigned n = walk(c, seen, ITEMS, &census, count ? &W.reg : NULL, actor, link);
+        W.census = census;
+        if (count) {
+            W.reg_ms = now;
+            snprintf(W.reg_area, sizeof W.reg_area, "%s", W.area);
+            census_trace(&W.reg, W.area);
+        }
         note(seen, n, link, now);
         carry_out(c, now);
         say(now);
@@ -491,7 +654,7 @@ void hos_oot_coop_world_tick(int open) {
     coop_world_room(&W.world, NULL, coop_now_ms());
     ReleaseSRWLockExclusive(&W.lock);
     memset(W.item, 0, sizeof W.item);
-    W.ticketed = 0, W.refresh_ms = W.walk_ms = 0, W.area[0] = 0;
+    W.ticketed = 0, W.refresh_ms = W.walk_ms = W.reg_ms = 0, W.area[0] = 0, W.reg_area[0] = 0;
     ReleaseSRWLockExclusive(&W.game_lock);
     if (was && W.trace) hos_log("coop: world: the game is not being played: the shared world stops");
 }

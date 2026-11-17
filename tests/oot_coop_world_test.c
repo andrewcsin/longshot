@@ -35,7 +35,7 @@ static int TryAcquireSRWLockExclusive(SRWLOCK *l) { (void)l; return 1; }
 static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
 
-static struct { uint64_t base, size; uint8_t *mem; } regions[2] = {{0x83f00000ull, 0x1000000, NULL}, {0x10000000ull, 4u << 20, NULL}};
+static struct { uint64_t base, size; uint8_t *mem; } regions[2] = {{0x83f00000ull, 0x1000000, NULL}, {0x10000000ull, 48u << 20, NULL}};
 static unsigned reads, stores;   /* guest reads and writes of any kind */
 static uint8_t *host_ptr(uint64_t a, uint64_t n) {
     for (int i = 0; i < 2; i++)
@@ -85,7 +85,11 @@ static void hos_log(const char *fmt, ...) {
     va_end(ap);
     if (logat < sizeof logbuf - 1) logbuf[logat++] = '\n', logbuf[logat] = 0;
 }
-static int logged(const char *text) { return strstr(logbuf, text) != NULL; }
+static int logged(const char *text) {   /* (OOT_COOP_WORLD_DUMP=1 prints the whole log when a line is missing) */
+    const int found = strstr(logbuf, text) != NULL;
+    if (!found && getenv("OOT_COOP_WORLD_DUMP")) fprintf(stderr, "---- the log has no \"%s\":\n%s----\n", text, logbuf);
+    return found;
+}
 static void log_clear(void) { logat = 0, logbuf[0] = 0; }
 
 static uint64_t now_ms = 5000000;
@@ -124,7 +128,7 @@ static A64Fn a64_lookup(uint64_t addr) {
 enum { E_NODE = 8, E_ACTOR = 40, E_NEXT = 56, E_SIZE = 64 };
 static uint64_t the_sys, last_node;
 typedef struct { uint64_t actor, orig, entry, life, cell, record, death; uint32_t number; uint64_t dying_at; int deaf, keyed; } FakeActor;
-static FakeActor actors[64];
+static FakeActor actors[320];
 static unsigned nactors;
 static uint32_t next_number = 700;
 
@@ -138,7 +142,7 @@ static uint64_t add_actor(const char *file, uint64_t hash, int32_t life, float x
     f->number = next_number++;
     f->actor = f->orig = galloc(0x400);
     f->record = galloc(0x100);
-    const uint64_t parts = galloc(0x400);
+    const uint64_t parts = galloc(0x500);
     f->life = galloc(0x1d00);
     f->cell = galloc(16);
     f->death = galloc(0x100);
@@ -305,7 +309,8 @@ static void step(unsigned ms, Ctx *c) {
 static void fresh(void) {
     clear_world();
     memset(&W.item, 0, sizeof W.item);
-    memset(&W.n, 0, sizeof W.n), memset(&W.said, 0, sizeof W.said);
+    memset(&W.n, 0, sizeof W.n), memset(&W.said, 0, sizeof W.said), memset(&W.census, 0, sizeof W.census);
+    memset(&W.reg, 0, sizeof W.reg), W.reg_ms = 0, W.reg_area[0] = 0;
     W.full = 0, W.refresh_ms = W.walk_ms = W.said_ms = 0, W.area[0] = 0, W.ticketed = 0;
     coop_world_init(&W.world, &(CoopWorldSink){sink_datagram, sink_event, NULL, NULL});
     playing = 1, temporary = 0, offer_accepted = 1, member2_accepted = 1, rule_bits = 1;
@@ -726,6 +731,160 @@ static void waiting_forgets_when_it_should(void) {
     puts("PASS world game side: while the room waits what the layer kept is forgotten when the rule goes off, on a temporary copy, when the game is not played or the room is left; an opt-out keeps nothing");
 }
 
+/* ---- the registry census */
+
+static unsigned longest_line(const char *prefix) {   /* the longest log line that starts with `prefix` (a census line stays under 400 characters) */
+    unsigned longest = 0;
+    for (const char *p = logbuf; p && *p;) {
+        const char *end = strchr(p, '\n');
+        const size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (!strncmp(p, prefix, strlen(prefix)) && n > longest) longest = (unsigned)n;
+        p = end ? end + 1 : NULL;
+    }
+    return longest;
+}
+static unsigned logged_count(const char *text) {
+    unsigned n = 0;
+    for (const char *p = logbuf; (p = strstr(p, text)) != NULL; p += strlen(text)) n++;
+    return n;
+}
+/* the components of a breakable's shape: a Destruction and a Drop beside the Death and Life it has, and no Target */
+static void make_shaped(uint64_t actor) {
+    const uint64_t parts = rd64(NULL, actor + 0x270);
+    st(parts + 0xf0, 1, 8), st(parts + 0x1c8, 1, 8);
+}
+
+static void registry_census(void) {
+    fresh();
+    W.trace = 1;
+    link_actor = add_actor("Player_Link", ~0ULL, 1, 0, 0, 0, 4);                 /* Link is in the registry: the proof that the walk reads it */
+    add_actor("CoopPuppet_Member2", ~0ULL, 1, 20, 0, 0, 4);                      /* the other player's body */
+    const uint64_t shaped_pot = pot_at(0xA101, 1);
+    add_actor("Obj_BrokenBox_A_01", 0xA102, 1, 2, 0, 0, 4);
+    pot_at(0xA103, 3);
+    add_actor("Obj_Pot_A_02", 0xA104, 1, 4, 0, 0, 3);                            /* family-named, in state 3 */
+    add_actor("Obj_Pot_A_03", 0xA105, 1, 5, 0, 0, 5);                            /* ... in state 5 */
+    add_actor("Obj_Pot_A_04", 0xA106, 1, 6, 0, 0, 9);                            /* ... in state 9 */
+    add_actor("Obj_Grass", ~0ULL, 1, 7, 0, 0, 1);                                /* not live (state 1) */
+    add_actor("Obj_Grass", ~0ULL, 1, 8, 0, 0, 2);                                /* the same name again, state 2 */
+    const uint64_t box = add_actor("Obj_Secret_Box", ~0ULL, 1, 9, 0, 0, 4);      /* a breakable's shape under a name nobody listed */
+    const uint64_t odd = add_actor("Obj_Odd", ~0ULL, 1, 10, 0, 0, 4);
+    st(odd + 0x260, gtext("\x01\x02"), 8);                                       /* a name that is not text */
+    make_shaped(shaped_pot), make_shaped(box);
+    const uint64_t keese = add_actor("Enemy_Keese", ~0ULL, 1, 11, 0, 0, 4);      /* every component of a breakable's shape, and a Target: an enemy */
+    make_shaped(keese);
+    st(rd64(NULL, keese + 0x270) + 0x418, 1, 8);
+    add_actor("Obj_Pot_A_01_Respawn", 0xA107, 1, 30, 0, 0, 4);                   /* family-named, but a kind this build does not share: the census counts it all the same */
+    const uint64_t hidden = add_actor("Obj_Hidden_Thing", ~0ULL, 1, 40, 0, 0, 9);   /* a breakable's shape in a state the census does not look at */
+    make_shaped(hidden);
+    const uint64_t bad = add_actor("Obj_Bad", ~0ULL, 1, 0, 0, 0, 4);
+    st(fake_find(bad)->entry + 40, 0x1234, 8);                                   /* an entry whose actor is outside the game's memory */
+    step(200, &ctx);
+    CHECK(logged("coop: world: census in TestField: locked 1, nodes 16 (depth 0), entries 16 (bounded 0), unreadable 1, states 0-1:1 2:1 3:1 4:9 5:1 6:0 7+:2, "
+                 "printable 14, Link seen 1 (state 4), puppets 1, family-named by state 3:1 4:4 5:1 6:0 (any state 7), shaped 2 (other-named 1)"));
+    CHECK(logged("coop: world: census names 1-8: Player_Link x1 s4, CoopPuppet_Member2 x1 s4, Obj_Pot_A_01 x2 s4, Obj_BrokenBox_A_01 x1 s4, Obj_Pot_A_02 x1 s3, "
+                 "Obj_Pot_A_03 x1 s5, Obj_Pot_A_04 x1 s9, Obj_Grass x2 s1"));
+    CHECK(logged("coop: world: census names 9-12: Obj_Secret_Box x1 s4, Enemy_Keese x1 s4, Obj_Pot_A_01_Respawn x1 s4, Obj_Hidden_Thing x1 s9") && !logged("Obj_Odd"));
+    CHECK(logged("coop: world: census shaped like a breakable and not family-named (1): Obj_Secret_Box"));
+    CHECK(logged("coop: world: nearest to Link: Player_Link s4 0.00 m; Obj_Pot_A_01 s4 1.00 m; Obj_BrokenBox_A_01 s4 2.00 m; Obj_Pot_A_01 s4 3.00 m; "
+                 "Obj_Pot_A_02 s3 4.00 m; Obj_Pot_A_03 s5 5.00 m"));
+    CHECK(logged("coop: world: nearest to Link: Obj_Pot_A_04 s9 6.00 m; Obj_Grass s2 8.00 m; Obj_Secret_Box s4 9.00 m; (no text) s4 10.00 m; Enemy_Keese s4 11.00 m; "
+                 "CoopPuppet_Member2 s4 20.00 m"));
+    CHECK(logged("the last walk visited 16 registry entries (the last census: 16 entries, Link seen 1)"));
+    CHECK(longest_line("coop: world: census") < 400 && longest_line("coop: world: nearest") < 400);
+    CHECK(W.n.listed == 3 && W.census.named == 3);                               /* what the walk lists is what it was: the pots in state 4 (the census decides nothing) */
+    /* once for each area, then every 10 s: not every walk */
+    log_clear();
+    step(9000, &ctx);
+    CHECK(!logged("coop: world: census in"));
+    step(1500, &ctx);
+    CHECK(logged_count("coop: world: census in TestField:") == 1);
+    log_clear();
+    snprintf(map_name, sizeof map_name, "OtherField");                           /* another area: a census at its first walk, not after 10 s */
+    step(300, &ctx);
+    CHECK(logged("coop: world: census in OtherField: locked 1, nodes 16") && logged_count("coop: world: census in") == 1);
+    /* the small reads the walk is made of */
+    char buf[64];
+    CHECK(actor_state(&ctx, actors[0].actor) == 4 && actor_state(&ctx, actors[8].actor) == 1);
+    CHECK(!strcmp(actor_name(&ctx, actors[0].actor, buf, sizeof buf), "Player_Link") && !actor_name(&ctx, odd, buf, sizeof buf)[0]);
+    CHECK(entry_actor(&ctx, actors[0].entry) == actors[0].actor && entry_next(&ctx, actors[0].entry) == 0 && node_entry(actors[0].entry + 8) == actors[0].entry);
+    CHECK(tree_root(&ctx, the_sys) == actors[0].entry + 8 && node_left(&ctx, actors[0].entry + 8) == actors[1].entry + 8 && node_right(&ctx, actors[0].entry + 8) == 0);
+    /* the registry reads nothing at all (the actor system's pointer is 0): the census says so, in numbers */
+    st(0x84eb0d90ull, 0, 8);
+    W.reg_ms = 0;
+    log_clear();
+    step(200, &ctx);
+    CHECK(logged("coop: world: census in OtherField: locked 0, nodes 0 (depth 0), entries 0 (bounded 0), unreadable 0, states 0-1:0 2:0 3:0 4:0 5:0 6:0 7+:0, "
+                 "printable 0, Link seen 0 (state 0)") && W.census.visited == 0);
+    st(0x84eb0d90ull, the_sys, 8);
+    /* Link is not in the registry: the census says that too; with HOS_COOP_TRACE off there is no census at all */
+    link_actor = galloc(0x400);
+    W.reg_ms = 0;
+    log_clear();
+    step(200, &ctx);
+    CHECK(logged("Link seen 0 (state 0)") && W.reg.entries == 16);
+    W.trace = 0, W.reg_ms = 0;
+    memset(&W.reg, 0, sizeof W.reg);
+    log_clear();
+    step(300, &ctx);
+    CHECK(W.reg.entries == 0 && !logged("coop: world: census") && W.census.visited == 16);   /* (the cheap count of a walk stays) */
+    puts("PASS world game side: a census walk counts the registry step by step (entries, nodes, unreadable, states, printable names, Link, puppets, family-named by state, shaped, nearest), once for each area and then every 10 s, and only with the trace on");
+}
+
+static void census_tables(void) {
+    fresh();
+    W.trace = 1;
+    link_actor = add_actor("Player_Link", ~0ULL, 1, 0, 0, 0, 4);
+    char name[80];
+    for (unsigned i = 0; i < 30; i++) {                                          /* 30 distinct long names, the far ones first: only 24 names and the 12 nearest are kept */
+        snprintf(name, sizeof name, "Id%02u_Enemy_Dekubaba_Withered_DekuStickDrop", i);
+        add_actor(name, ~0ULL, 1, (float)(30 - i), 0, 0, 4);
+    }
+    for (unsigned i = 30; i < 33; i++) {                                         /* three far ones last: a full table turns them away */
+        snprintf(name, sizeof name, "Id%02u_Enemy_Dekubaba_Withered_DekuStickDrop", i);
+        add_actor(name, ~0ULL, 1, (float)(10 + i), 0, 0, 4);
+    }
+    step(200, &ctx);
+    CHECK(logged("coop: world: census names 1-8: Player_Link x1 s4, Id00_Enemy_Dekubaba_Withered_De x1 s4, Id01_Enemy_Dekubaba_Withered_De x1 s4"));   /* (31 characters of each name) */
+    CHECK(logged("coop: world: census names 17-24: ") && !logged("census names 25") && logged_count("coop: world: census names") == 3);
+    CHECK(logged("coop: world: nearest to Link: Player_Link s4 0.00 m; Id29_Enemy_Dekubaba_Withered_De s4 1.00 m; Id28_Enemy_Dekubaba_Withered_De s4 2.00 m;"));
+    CHECK(logged("Id19_Enemy_Dekubaba_Withered_De s4 11.00 m") && !logged("12.00 m") && !logged("Id18_Enemy_Dekubaba_Withered_De s4"));   /* the 12 nearest: Link and the 11 next */
+    CHECK(logged("census in TestField: locked 1, nodes 34 (depth 0), entries 34 (bounded 0), unreadable 0") && !logged("Id30_Enemy_Dekubaba_Withered_De s4 40.00 m"));
+    CHECK(longest_line("coop: world: census") < 400 && longest_line("coop: world: nearest") < 400);
+    CHECK(longest_line("coop: world: census names") > 300);                      /* (the lines are full: the limit is real) */
+    puts("PASS world game side: the census keeps 24 distinct names and the 12 nearest to Link, 31 characters of each name, every line under 400 characters");
+}
+
+static void census_beyond_the_cap(void) {
+    /* the census goes on to the end of the registry when the walk has all the breakables it can keep (ITEMS): Link is the last entry */
+    fresh();
+    W.trace = 1;
+    for (unsigned i = 0; i < ITEMS + 3; i++) pot_at(0x6000 + i, 0.5f * (float)i);
+    link_actor = add_actor("Player_Link", ~0ULL, 1, 0, 0, 0, 4);
+    step(200, &ctx);
+    CHECK(W.n.listed == ITEMS && logged("entries 196 (bounded 0)") && logged("Link seen 1 (state 4)") && W.census.visited == ITEMS);   /* (an ordinary walk stops when it has all it can keep) */
+    puts("PASS world game side: the census goes on to the end of the registry when the walk has all the breakables it can keep (Link, the last entry, is seen)");
+}
+
+static void census_depth(void) {
+    /* a tree with right branches: the walk goes down the left and comes back for the right, and the census says how deep it went */
+    fresh();
+    W.trace = 1;
+    link_actor = add_actor("Player_Link", ~0ULL, 1, 0, 0, 0, 4);
+    add_actor("Obj_A", ~0ULL, 1, 1, 0, 0, 4);
+    add_actor("Obj_B", ~0ULL, 1, 2, 0, 0, 4);
+    add_actor("Obj_C", ~0ULL, 1, 3, 0, 0, 4);
+    const uint64_t n0 = actors[0].entry + E_NODE, n1 = actors[1].entry + E_NODE, n2 = actors[2].entry + E_NODE;
+    st(n0, n1, 8), st(n0 + 8, n2, 8);                                            /* n0: left n1, right n2 */
+    st(n1, 0, 8), st(n1 + 8, 0, 8);
+    st(n2, 0, 8), st(n2 + 8, 0, 8);
+    st(actors[2].entry + E_NEXT, actors[3].entry, 8);                            /* n2's entry is followed by another of the same key (the entry chain) */
+    st(actors[3].entry + E_NEXT, 0, 8);
+    step(200, &ctx);
+    CHECK(logged("nodes 3 (depth 1), entries 4 (bounded 0)") && logged("Link seen 1 (state 4)"));
+    puts("PASS world game side: the census counts the tree's nodes and how deep the walk went when the tree has right branches");
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
@@ -753,6 +912,10 @@ int main(int argc, char **argv) {
     room_for_items();
     late_member_is_given_the_set();
     waiting_forgets_when_it_should();
+    registry_census();
+    census_tables();
+    census_beyond_the_cap();
+    census_depth();
     if (failures) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;

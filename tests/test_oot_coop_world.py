@@ -6,7 +6,9 @@ reads the opt-out; not playing, a temporary copy, an unaccepted room, the rule o
 lists placed pots and crates in the map and nothing else; a pot that breaks (its life runs out, a thrown one lands, one that leaves the map beside Link) is told
 to the room once and never applied back; a break the room made is written into the pot's life and the game breaks it by itself, one that does not start to break
 is removed 1.5 s later; a break waits for consent; a break for an actor this game does not list, another placement or another area does nothing; 40 breaks are
-carried out 8 a walk; every guest register is as it was after every call.
+carried out 8 a walk; every guest register is as it was after every call. A census of the whole registry (HOS_COOP_TRACE: entries and nodes, unreadable actors,
+the states, printable names, Link's own actor, the other players' bodies, family-named actors by state, the breakable's shape, the nearest to Link) is counted
+step by step, once for each area and then every 10 s, with every line under 400 characters.
 
     python -I -B tests/test_oot_coop_world.py [--cc gcc] [--mutation NAME]
 """
@@ -39,6 +41,42 @@ MUTATIONS = {
     "unaccepted-room-forgets": ("room->self = v.self, room->session[v.self] = v.session, room->holding = 1;", "room->self = 0;"),
     "reconnecting-forgets": ("if ((v.state != COOP_JOINED && v.state != COOP_RECONNECTING) ||", "if (v.state != COOP_JOINED ||"),
     "temporary-copy-waits": ("if (!playing || !W.share || coop_profile_active() || !hos_oot_coop_offer(&offer)) return;", "if (!playing || !W.share || !hos_oot_coop_offer(&offer)) return;"),
+    # the registry census (what a first run in the real game that lists nothing reads)
+    "census-entries-uncounted": ("    k->entries++;\n", ""),
+    "census-unreadable-uncounted": ("if (!actor_readable(actor)) { k->unreadable++; return; }", "if (!actor_readable(actor)) { return; }"),
+    "census-state-bins": ("return state <= 1 ? 0 : state >= 7 ? STATE_BINS - 1 : state - 1; }", "return state >= STATE_BINS ? STATE_BINS - 1 : state; }"),
+    "census-link-not-seen": ("if (actor == self) k->link_seen = 1, k->link_state = state;", "if (0) k->link_seen = 1, k->link_state = state;"),
+    "census-link-any-actor": ("if (actor == self) k->link_seen = 1, k->link_state = state;", "if (actor) k->link_seen = 1, k->link_state = state;"),
+    "census-link-not-passed": ("count ? &W.reg : NULL, actor, link);", "count ? &W.reg : NULL, 0, link);"),
+    "census-printable-only-in-map": ("        k->printable++;\n", "        k->printable += state == STATE_IN_MAP;\n"),
+    "census-puppets-uncounted": ('if (!strncmp(name, "CoopPuppet_", 11)) k->puppets++;', "if (0) k->puppets++;"),
+    "census-family-only-in-map": ("        k->family++;\n", "        k->family += state == STATE_IN_MAP;\n"),
+    "census-family-kind-filtered": ("const int family = has_family_prefix(name);", "const int family = is_breakable_name(name);"),
+    "census-family-bins": ("if (state >= 3 && state <= 6) k->family_bin[state - 3]++;", "if (state == 4) k->family_bin[1]++;"),
+    "census-shape-target": ("rd64(c, parts + PARTS_LIFE) && !rd64(c, parts + PARTS_TARGET);", "rd64(c, parts + PARTS_LIFE);"),
+    "census-shape-any-state": ("if (state >= 3 && state <= 6 && actor_shaped(c, actor) && ++k->shaped && !family) {", "if (actor_shaped(c, actor) && ++k->shaped && !family) {"),
+    "census-shaped-name-lost": ('if (k->shaped_other < SHAPED_KEPT) name_copy(k->shaped_name[k->shaped_other], name[0] ? name : "(no text)");', ""),
+    "census-nearest-states": ("    if (state >= 2) {\n        float at[3];", "    if (state >= 1) {\n        float at[3];"),
+    "census-nearest-keeps-far": ("if (metres >= k->nearest[NEAR_KEPT - 1].metres) return;", "if (0) return;"),
+    "census-nearest-from-nowhere": ("census_near(k, name, state, dist(link, at));", "census_near(k, name, state, dist(at, at));"),
+    "census-name-not-merged": ("{ k->name[i].count++; return; }", "{ return; }"),
+    "census-names-uncapped": ("if (k->names == NAMES_KEPT) return;", "if (0) return;"),
+    "census-name-state": ("k->name[k->names].count = 1, k->name[k->names].state = state;", "k->name[k->names].count = 1, k->name[k->names].state = 0;"),
+    "census-not-per-area": ("strcmp(W.area, W.reg_area) || ", ""),
+    "census-every-walk": ("const int count = W.trace && (!W.reg_ms || strcmp(W.area, W.reg_area) || now - W.reg_ms >= CENSUS_MS);", "const int count = W.trace;"),
+    "census-without-trace": ("const int count = W.trace && (", "const int count = ("),
+    "census-never-repeated": ("|| now - W.reg_ms >= CENSUS_MS);", ");"),
+    "census-silent": ("            census_trace(&W.reg, W.area);\n", ""),
+    "census-names-line-too-long": ("NAMES_PER_LINE = 8,", "NAMES_PER_LINE = 12,"),
+    "census-nearest-line-too-long": ("NEAR_PER_LINE = 6,", "NEAR_PER_LINE = 12,"),
+    "census-stops-at-cap": ("while ((node || depth) && !stop && visited < WALK_MAX && (n < cap || reg)) {", "while ((node || depth) && !stop && visited < WALK_MAX && n < cap) {"),
+    "census-lock-unsaid": ("if (reg) reg->locked = locked != 0;", "if (reg) reg->locked = 0;"),
+    "census-nodes-uncounted": ("if (reg) reg->nodes++, reg->depth_max", "if (reg) reg->depth_max"),
+    "census-depth-uncounted": ("if (reg) reg->nodes++, reg->depth_max = depth > reg->depth_max ? depth : reg->depth_max;", "if (reg) reg->nodes++;"),
+    "census-visited-uncounted": ("    census->visited = visited;\n", ""),
+    "walk-entry-chain-cut": ("static uint64_t entry_next(Ctx *c, uint64_t entry) { return rd64(c, entry + ENTRY_NEXT); }", "static uint64_t entry_next(Ctx *c, uint64_t entry) { return 0; }"),
+    "walk-right-branch-lost": ("const uint64_t left = node_left(c, node), right = node_right(c, node);", "const uint64_t left = node_left(c, node), right = 0;"),
+    "walk-state-gate": ("if (!actor_readable(actor) || actor_state(c, actor) != STATE_IN_MAP) return 0;", "if (!actor_readable(actor)) return 0;"),
 }
 
 

@@ -2887,6 +2887,14 @@ two-game proof of its round exists; **design** means this text is the contract t
   room again) the shared world **waits**: nothing runs, is sent, taken or recorded (so a pot that breaks meanwhile is not shared), and the breaks this
   game knew stay as long as its own session is the same, so the member that arrives is given them when the room is accepted again. Anything else
   that takes consent away (the rule off, an opt-out, a temporary copy, a game that is not played, leaving the room, another session) forgets them.
+- **A first run says what the walk sees (`HOS_COOP_TRACE=1`).** The game side finds its pots and crates by walking the game's live-actor registry from
+  Link's own update. With the trace on, the first walk in each area and then one walk every 10 s is a **census** of the whole registry, whatever the walk
+  lists, counted step by step so that a run that lists nothing says which step fails: `census in <area>: locked, nodes (depth), entries (bounded), unreadable,
+  states 0-1:a 2:b 3:c 4:d 5:e 6:f 7+:g, printable, Link seen (state), puppets, family-named by state 3:a 4:b 5:c 6:d (any state), shaped (other-named)`,
+  then `census names`, 24 distinct file names (31 characters of each) with their count and the state of the first, eight to a line, `census shaped like
+  a breakable and not family-named`, and `nearest to Link`, the 12 actors in state 2 and above nearest to his place, six to a line. Every line stays under
+  400 characters. `Link seen 1` (and `puppets` once a body is shown) is the proof that the walk reads the registry at all; `entries 0` says it read nothing.
+  The ordinary summary line carries the entries the last walk visited. The numbers decide nothing: nothing is listed, written or told because of them.
 - **Difficulty by the number of players in the area** (rule 51 `coop_difficulty`, **built** in the layer: signed, 0 off and the default, 1 on;
   absent, negative or any other value is off): a shared enemy has 100% of its life plus 40% for each accepted member in the same area beyond
   the first (this game counted when it is fit), at most 400%: 2 players 140%, 3 players 180%, 4 players 220%, 8 players 380%, 9 or more 400%.

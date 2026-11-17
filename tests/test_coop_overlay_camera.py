@@ -48,6 +48,8 @@ bool temporal_off() { return off; }
 bool coop_overlay_wants_camera() { return labels; }
 bool tonemap = false;
 bool scene_tonemap_on() { return tonemap; }
+bool frame_inputs = false;   // (main's: no engine, but AMD FSR 3.1's frame interpolation asked for: the chain's motion, the network draws as before)
+bool temporal_fg_inputs() { return frame_inputs; }
 int env_switch(const char* name) { CHECK(!std::strcmp(name, "RX_VK_PSYCHOV35_DLSS")); return 1; }
 @@COLOUR@@
 struct Texture { int format; uint32_t width, height; };
@@ -59,6 +61,8 @@ int stretches = 0, lookups = 0;
 bool stretch(VkCommandBuffer, uint64_t, bool, Texture*, VkImageView, Texture*, VkImageView, uint32_t) {
     ++stretches; return true;
 }
+int fg_input_calls = 0;
+void fg_inputs(VkCommandBuffer, bool, Texture*, VkImageView, Texture*, uint32_t) { ++fg_input_calls; }
 @@UPSCALE@@
 struct Desc { uint32_t count = 1, handle = 0; int format = 1; };
 struct Info { bool uses_cooperative_matrix = true; std::vector<Desc> texture_descriptors, image_descriptors; };
@@ -123,7 +127,19 @@ int main() {
     p.key = 42; off = true;
     CHECK(temporal_stand_in(1,s,p) && stretches == 1);
     CHECK(!last_dyn_valid && !last_desc_valid && !last_vb_valid && last_pipeline == 0 && !vertex_set.on && !last_ib.on);
-    std::puts("PASS: default-mode name camera discovers size; overlays off cost no lookups; game dispatch/state untouched; Off still replaces");
+    // Main's frame generation inputs alone (no engine, no Off, no names): the chain's motion is made and the network still draws (false), and the GPU state it touched is invalidated.
+    off = false; labels = false; frame_inputs = true; fg_input_calls = 0; lookups = 0; stretches = 0;
+    last_dyn_valid = last_desc_valid = last_vb_valid = true; last_pipeline = 7;
+    vertex_set.on = last_ib.on = true;
+    p.key = 42;
+    CHECK(!temporal_stand_in(1,s,p));
+    CHECK(fg_input_calls == 1 && stretches == 0 && lookups == 2);
+    CHECK(!last_dyn_valid && !last_desc_valid && !last_vb_valid && last_pipeline == 0 && !vertex_set.on && !last_ib.on);
+    // ... and for a cooperative-matrix network of another key too (frame generation takes any of the shape; the observation-only mode of the names does not)
+    p.key = 43; fg_input_calls = 0; last_pipeline = 7;
+    CHECK(!temporal_stand_in(1,s,p) && fg_input_calls == 1);
+    frame_inputs = false;
+    std::puts("PASS: default-mode name camera discovers size; overlays off cost no lookups; game dispatch/state untouched; Off still replaces; frame generation's inputs still run");
 }
 '''
 

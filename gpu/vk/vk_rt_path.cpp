@@ -43,6 +43,8 @@
 #include "vk_rt_hitrec.h"   // (the records and the residuals: RX_VK_RT_HIT=1)
 #include "vk_rt_nrd.h"   // (denoise=2: the denoiser plug-in, ours, not #727's)
 #include "vk_rt_show.h"   // (LampRules: the shadow rays of the lights are the Lamps picture's)
+#include "rt_water_spirv.h"   // (the water's game lighting made zero in a patched variant of its program)
+#include "vk_progcache.h"      // (make_module)
 #include "vk_shader.h"
 #include "vk_texture.h"
 
@@ -230,6 +232,9 @@ struct State {
     bool told_bits = false;      // (the bits asked and run, said once)
     int scale_in_use = 1, sample_at[2]{};   // (the scale the frame's trace pass used, and its sample pixel in a block)
     bool split_last = false;      // (the frame before's pass was the split one: denoise=2)
+    uint32_t mask_level_tmp = 0, mask_layer_tmp = 0;   // (the light mask's level and layer of this frame)
+    int depth_last = 0;           // (the path's depth of the frame before, and the bounce strength: a change restarts)
+    float bounce_last = 0.0f;
     int scale_last = 1;           // (the indirect light's scale of the frame before: a change restarts)
     uint32_t nrd_retries = 0;
     bool nrd_told = false, nrd_in_use = false;   // (denoise=2: its refusal said once; the plug-in ran the frame before)
@@ -410,7 +415,8 @@ bool make_pipes(State& k) {
     // (rt_pt.comp's bindings: + the game's lamps' list, the light grid, the materials)
     std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer};
     if (scene_alpha()) b.push_back(kBuffer), b.push_back(kBuffer);
-    b.push_back(kStorage);   // (the sun's history, the last binding)
+    b.push_back(kStorage);   // (the sun's history)
+    b.push_back(kSampler);   // (the game's light mask: the occlusion, the last binding)
     const bool ok = scene_alpha()  ? make_pipe(k.main, RT_PT_ALPHA_COMP_SPV, sizeof RT_PT_ALPHA_COMP_SPV, b, 0, "pass, cut-outs by their bits")
                     : scene_cuts() ? make_pipe(k.main, RT_PT_OMM_COMP_SPV, sizeof RT_PT_OMM_COMP_SPV, b, 0, "pass, micromaps")
                                    : make_pipe(k.main, RT_PT_COMP_SPV, sizeof RT_PT_COMP_SPV, b, 0, "pass");
@@ -435,7 +441,8 @@ bool make_bounce_pipe(State& k, bool with_hit) {
     std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer};
     if (scene_alpha()) b.push_back(kBuffer), b.push_back(kBuffer);
     if (with_hit) b.push_back(kBuffer), b.push_back(kBuffer);   // (the records, the residuals)
-    b.push_back(kStorage);   // (the sun's history, the last binding)
+    b.push_back(kStorage);   // (the sun's history)
+    b.push_back(kSampler);   // (the game's light mask: the occlusion, the last binding)
     VkDescriptorSetLayout second = VK_NULL_HANDLE;
     if (with_hit && !(second = bindless::layout())) return p.tried = true, false;
     const bool fetch = scene_position_fetch();
@@ -464,7 +471,8 @@ bool make_exact_pipe(State& k) {
     VkDescriptorSetLayout second = VK_NULL_HANDLE;
     if (!scene_alpha() || !alphax::variants() || !(second = bindless::layout())) return p.tried = true, false;
     std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer};
-    b.push_back(kStorage);   // (the sun's history, the last binding)
+    b.push_back(kStorage);   // (the sun's history)
+    b.push_back(kSampler);   // (the game's light mask: the occlusion, the last binding)
     return scene_position_fetch() ? make_pipe(p, RT_PT_HIT_ALPHA_EXACT_FETCH_COMP_SPV, sizeof RT_PT_HIT_ALPHA_EXACT_FETCH_COMP_SPV, b, 0, "pass with the bounce, the hit's colour and the exact test, position fetch", second)
                                   : make_pipe(p, RT_PT_HIT_ALPHA_EXACT_COMP_SPV, sizeof RT_PT_HIT_ALPHA_EXACT_COMP_SPV, b, 0, "pass with the bounce, the hit's colour and the exact test", second);
 }
@@ -563,6 +571,7 @@ void read_ctl(State& k) {
     const float was_ecut = k.live.emit_cut, was_egain2 = k.live.emit_gain;
     const bool was_efull = k.live.emit_full;
     const int was_eacc = k.live.emit_acc, was_ehl = k.live.emit_hl, was_ereuse = k.live.emit_reuse;
+    const bool was_matocc = k.live.mat_occ;
     const bool was_hbil = k.live.hist_bilinear, was_eanim = k.live.emit_anim;
     const float was_eclamp = k.live.emis_clamp, was_egain = k.live.emis_gain, was_epattern = k.live.emis_pattern;
     const int was_lsurf = k.live.late_surface;
@@ -571,7 +580,7 @@ void read_ctl(State& k) {
     for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) any |= pol::live_word(k.live, w) || pd::word(k.dn, w) || nrd::word(w);
     if (k.live.late_probe > 0) k.late_left = k.live.late_probe, k.live.late_probe = 0;   // (lateprobe=<frames>: the probe logs the next frames)
     if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat || k.live.light_cut != was_cut || k.live.light_floor != was_floor || k.live.late_keep != was_late || k.live.late_surface != was_lsurf || k.live.late_guide != was_lguide || k.live.sun_alpha != was_sun_alpha || k.live.sun_cards != was_sun_cards || k.live.emission != was_emission || k.live.lights != was_lights || k.live.emis_clamp != was_eclamp ||
-        k.live.emis_gain != was_egain || k.live.emis_pattern != was_epattern || k.live.emit_sample != was_esample || k.live.emit_cands != was_ecands || k.live.emit_cut != was_ecut || k.live.emit_gain != was_egain2 || k.live.emit_full != was_efull || k.live.emit_acc != was_eacc || k.live.emit_hl != was_ehl || k.live.emit_reuse != was_ereuse || k.live.hist_bilinear != was_hbil || k.live.emit_anim != was_eanim || k.live.emis_tint != was_tint)
+        k.live.emis_gain != was_egain || k.live.emis_pattern != was_epattern || k.live.emit_sample != was_esample || k.live.emit_cands != was_ecands || k.live.emit_cut != was_ecut || k.live.emit_gain != was_egain2 || k.live.emit_full != was_efull || k.live.emit_acc != was_eacc || k.live.emit_hl != was_ehl || k.live.emit_reuse != was_ereuse || k.live.hist_bilinear != was_hbil || k.live.mat_occ != was_matocc || k.live.emit_anim != was_eanim || k.live.emis_tint != was_tint)
         k.live.reset = true;   // (the cost levers change the picture: the accumulation starts again)
     if (any)
         logf("vk: rt path: switches now: %s, view %d, sun gain %.3f, sky gain %.3f, factor %.4g (0: measured; the factor's quantile %.2f), sky level %.1f, cone %.3f degrees, cap %d, settle %d, log %d",
@@ -634,7 +643,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.late_surface = k.live.late_surface, s.late_surface_pixels = c.w[pol::kCntLateSurface], s.late_writing_pixels = c.w[pol::kCntLateWriting], s.surface_programs = guides::surface_programs(), s.emit_full = k.live.emit_full && k.live.emit_sample && k.live.emission, s.emit_acc = k.live.emit_acc, s.emit_reuse = k.live.emit_reuse, s.hist_bilinear = k.live.hist_bilinear, s.emit_anim = k.live.emit_anim, s.emit_hl = k.live.emit_hl, s.glow_strength = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow), s.emis_tint = k.live.emis_tint, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.late_recopies = k.late_recopy_total, s.late_guide = k.live.late_guide, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? pol::depth_of(k.live.depth, opts.rt_pt_depth) : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.late_surface = k.live.late_surface, s.late_surface_pixels = c.w[pol::kCntLateSurface], s.late_writing_pixels = c.w[pol::kCntLateWriting], s.surface_programs = guides::surface_programs(), s.emit_full = k.live.emit_full && k.live.emit_sample && k.live.emission, s.emit_acc = k.live.emit_acc, s.emit_reuse = k.live.emit_reuse, s.hist_bilinear = k.live.hist_bilinear, s.mat_occ = k.live.mat_occ, s.emit_anim = k.live.emit_anim, s.emit_hl = k.live.emit_hl, s.glow_strength = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow), s.emis_tint = k.live.emis_tint, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.water_report = rt::water_report(), s.late_recopies = k.late_recopy_total, s.late_guide = k.live.late_guide, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -727,7 +736,10 @@ void read_log(State& k, uint64_t now) {
 
 }  // namespace
 
-int late_surface() { return st().live.late_surface; }   // (ours: read by the guides' bind of a blended lit draw, once a draw: a bool the path mode writes once a frame)
+int late_surface() { return st().live.late_surface; }
+
+/// ours: whether the water draws with its patched variant now: the mode shown (not hidden by F8 or the show row), `waterlight=1` and the row on the mode's lighting
+bool water_mode_now() { return wanted() && !hidden(mode(), opts.rt_shown) && st().live.water_light && opts.rt_pt_water == 0; }   // (ours: read by the guides' bind of a blended lit draw, once a draw: a bool the path mode writes once a frame)
 
 bool wanted() {
     static const bool w = [] { return (mode() & pol::kBit) != 0 && pol::mode_from(getenv("RX_VK_RT_PT")) != pol::Mode::kOff; }();
@@ -993,6 +1005,8 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     const VkImageView scene = game_view(k, color, VK_IMAGE_ASPECT_COLOR_BIT, at.color_level[0], at.color_layer[0]);
     const VkImageView depth = game_view(k, v.depth, VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0);
     if (!scene || !depth) return;
+    VkImageView mask_view = VK_NULL_HANDLE;   // (the game's light mask of this frame, scene size: matocc reads its red, the game's own ambient occlusion)
+    if (Texture* mt = nullptr; k.live.mat_occ && rt::mask_target(&mt, &k.mask_level_tmp, &k.mask_layer_tmp) && mt && mt->image && mt->width == v.width && mt->height == v.height) mask_view = game_view(k, mt, VK_IMAGE_ASPECT_COLOR_BIT, k.mask_level_tmp, k.mask_layer_tmp);
     const VkAccelerationStructureKHR tlas = scene_tlas(cmd);   // (its builds are recorded here; it ends with a barrier)
     if (!tlas) return;
     const bool bits = scene_alpha();
@@ -1049,6 +1063,11 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     k.scale_in_use = scale, k.sample_at[0] = sample_at[0], k.sample_at[1] = sample_at[1];
     // denoise=2 splits the light: the sun's direct light at full size outside the denoiser, the rest at the scaled size (1 included) through it; the other engines have it all in one pass. A change of either restarts
     const bool split = use_nrd;
+    {   // (the Path tracing: bounces and bounce light strength rows (or their words) change the picture: it starts again, as the indirect resolution row's change does)
+        const int depth_now = pol::depth_of(k.live.depth, opts.rt_pt_depth);
+        const float bounce_now = k.live.bounce_gain >= 0.0f ? k.live.bounce_gain : pol::bounce_strength(opts.rt_pt_bounce);
+        if (depth_now != k.depth_last || bounce_now != k.bounce_last) k.live.reset = true, k.depth_last = depth_now, k.bounce_last = bounce_now;
+    }
     if (scale != k.scale_last || split != k.split_last) k.live.reset = true, k.scale_last = scale, k.split_last = split;   // (the picture changes: the accumulation and the plug-in's history start again)
     if (dn_wanted && k.dn.plugin && !use_nrd && !k.nrd_told) k.nrd_told = true, logf("vk: rt path: denoise=2 (the plug-in) cannot run: denoise=1 (the mode's own denoiser) takes its place");
     const bool dn_on = dn_wanted && (use_nrd || (make_denoiser_images(cmd, k) && make_denoise_pipes(k)));
@@ -1128,11 +1147,11 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         fr.size[0] = static_cast<int32_t>(v.width), fr.size[1] = static_cast<int32_t>(v.height), fr.size[2] = k.live.mode == pol::Mode::kSun ? 1 : 0, fr.size[3] = static_cast<int32_t>(k.live.view);
         const LampRules rules = lamp_rules();
         std::memcpy(fr.bias, rules.bias, sizeof fr.bias), std::memcpy(fr.stop, rules.stop, sizeof rules.stop);
-        fr.lunit[0] = rt_di::kInjectScale, fr.lunit[1] = k.live.bounce_ambient, fr.lunit[2] = k.live.bounce_gain, fr.lunit[3] = k.live.light_gain;
+        fr.lunit[0] = rt_di::kInjectScale, fr.lunit[1] = k.live.bounce_ambient, fr.lunit[2] = k.live.bounce_gain >= 0.0f ? k.live.bounce_gain : pol::bounce_strength(opts.rt_pt_bounce), fr.lunit[3] = k.live.light_gain;
         fr.lights[0] = k.live.lights && (have_list || have_grid) ? k.live.cands : 0, fr.lights[1] = (have_grid ? 1 : 0) | (have_list ? 2 : 0), fr.lights[2] = static_cast<int32_t>(rules.mask), fr.lights[3] = static_cast<int32_t>(list.count);
         fr.hit[0] = use_hit ? static_cast<float>(k.live.hit) : 0.0f, fr.hit[1] = static_cast<float>(k.live.hit_steps), fr.hit[2] = k.live.hit_lod, fr.hit[3] = static_cast<float>(bindless::capacity());
         fr.bounce[0] = use_bounce ? 1.0f : 0.0f, fr.bounce[1] = 2.0f / (std::max(std::fabs(v.proj[5]), 1e-3f) * static_cast<float>(v.height)), fr.bounce[2] = 300.0f, fr.bounce[3] = 1.0f;
-        fr.more[0] = use_bounce ? static_cast<float>(k.live.depth) : 1.0f, fr.more[1] = k.live.rr_min, fr.more[2] = k.live.spec ? 1.0f : 0.0f, fr.more[3] = k.live.spec_rough;
+        fr.more[0] = use_bounce ? static_cast<float>(pol::depth_of(k.live.depth, opts.rt_pt_depth)) : 1.0f, fr.more[1] = k.live.rr_min, fr.more[2] = k.live.spec ? 1.0f : 0.0f, fr.more[3] = k.live.spec_rough;
         std::memcpy(fr.prev_view_proj, v.prev_view_proj, sizeof fr.prev_view_proj);
         fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha), fr.cuts[1] = static_cast<int32_t>(k.live.spec_alpha), fr.cuts[2] = k.live.flat_from, fr.cuts[3] = k.live.sunacc > 1 ? std::min(k.live.sunacc, static_cast<int>(memory)) : 0;
         fr.emit[0] = k.live.emission && k.live.emit_sample ? 1.0f : 0.0f, fr.emit[1] = static_cast<float>(k.live.emit_cands), fr.emit[2] = k.live.emit_cut, fr.emit[3] = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow);
@@ -1152,7 +1171,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;
         fr.mover[0] = k.live.movers ? 1.0f : 0.0f, fr.mover[1] = static_cast<float>(k.live.move_keep), fr.mover[2] = k.live.move_luma, fr.mover[3] = k.live.move_dist;
-        fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = static_cast<int32_t>(memory), fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0) | (dn_on ? 4 : 0) | ((k.runs & 1) != 0 ? 8 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
+        fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = static_cast<int32_t>(memory), fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0) | (dn_on ? 4 : 0) | ((k.runs & 1) != 0 ? 8 : 0) | (mask_view ? 16 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
         // the frame's two blocks: the full-size pass's, and the scaled indirect pass's (the same but for its kind)
         std::memcpy(k.frames_at + frame_offset(now, 0), &fr, sizeof fr);
         Frame fr_scaled = fr;
@@ -1176,7 +1195,8 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
             if (bits) w.storage_buffer(hit::table(), 0, VK_WHOLE_SIZE), w.storage_buffer(hit::bits(), 0, VK_WHOLE_SIZE);
             if (use_exact) w.storage_buffer(alphax::table(), 0, VK_WHOLE_SIZE);
             if (use_hit) w.storage_buffer(records, 0, VK_WHOLE_SIZE), w.storage_buffer(resids, 0, VK_WHOLE_SIZE);
-            w.stored(k.sunh.view);   // (the sun's history: the last binding)
+            w.stored(k.sunh.view);   // (the sun's history)
+            w.sampled(k.point, mask_view ? mask_view : guides.albedo);   // (the game's light mask, scene size: its red the game's occlusion; the albedo guide stands in where there is none, and the frame's bit says not to read it)
         };
         const VkDescriptorSet second = use_hit ? bindless::set() : VK_NULL_HANDLE;
         const Pipe& pipe = use_exact ? k.hit_exact : use_hit ? k.hit : use_bounce ? k.bounce : k.main;
@@ -1345,4 +1365,75 @@ void after_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {
 namespace mkwvk::rt {
 void pt_note_draw(const NvnState& s, const Program& p) { path::note_draw(s, p); }
 bool refl_draw_skipped(const NvnState& s, const Program& p, const DrawTargets& at) { return pt_on() && !reflbuf::wanted() && path::reflection_skipped(s, p, at); }   // (vk_rt.h: the hook vk_draw.cpp calls)   // (vk_rt.h: the hook vk_draw.cpp calls)
+}  // namespace mkwvk::rt
+
+// ---- the water's game lighting taken out: a water program's variant (rt_water_spirv.h), chosen at the draw (vk_draw.cpp) ----
+namespace mkwvk::rt {
+namespace {
+struct WaterCount {
+    uint64_t patched = 0, game = 0;
+    std::string why;   // (why the game's lighting was drawn, the last reason)
+};
+std::mutex water_mu;
+std::map<uint64_t, WaterCount> water_counts;   // (by program, since the last status)
+std::map<uint64_t, std::string> water_made;    // (by program: what the patch found, or why none)
+uint64_t water_frame0 = 0;
+}  // namespace
+
+bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv) {
+    if (!path::wanted() || !rt_water_spirv::is_water_key(p.key) || st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT || st.module_water) return false;
+    rt_water_spirv::Report r;
+    std::vector<uint32_t> out;
+    char text[260];
+    if (!rt_water_spirv::patch(spirv, out, &r)) {
+        std::snprintf(text, sizeof text, "left on the game's lighting: %s", r.why.c_str());
+    } else if (const VkShaderModule m = make_module(out, p.key, nullptr)) {
+        st.module_water = m;
+        p.rt_water = 1;
+        p.rt_water_found[0] = r.diffuse, p.rt_water_found[1] = r.lights, p.rt_water_found[2] = r.sun, p.rt_water_found[3] = r.ambient;
+        const bool whole = r.diffuse && r.lights && r.sun && r.ambient;
+        std::snprintf(text, sizeof text, "%s: its game lighting made zero in a variant: %u loads of the diffuse scale, %u of the light count, %u of the sun's colour, %u of the baked ambient%s", whole ? "patched" : "patched in part", r.diffuse, r.lights, r.sun, r.ambient,
+                      whole ? "" : " (a term not found stays the game's)");
+    } else {
+        std::snprintf(text, sizeof text, "left on the game's lighting: the patched module was not made");
+    }
+    {
+        std::lock_guard lk(water_mu);
+        water_made[p.key] = text;
+    }
+    logf("vk: rt water: program %016llx %s (the patch has not been through spirv-val)", static_cast<unsigned long long>(p.key), text);
+    return p.rt_water != 0;
+}
+
+bool water_choice(const Program& p) {
+    if (!p.rt_water && !rt_water_spirv::is_water_key(p.key)) return false;
+    std::lock_guard lk(water_mu);
+    WaterCount& c = water_counts[p.key];
+    if (!p.rt_water) return c.game++, c.why = "no variant: the patch found nothing or was not made", false;
+    if (p.rt_water_failed.load(std::memory_order_relaxed)) return c.game++, c.why = "the driver refused the variant's pipeline", false;
+    if (!path::water_mode_now()) return c.game++, c.why = !path::wanted() ? "the path-traced mode is off" : opts.rt_pt_water != 0 ? "the Path tracing: water row says the game's lighting" : hidden(mode(), opts.rt_shown) ? "the picture is hidden (F8)" : "waterlight=0", false;
+    return c.patched++, true;
+}
+
+void water_failed(const Program& p, int r) {
+    if (p.rt_water_failed.exchange(true)) return;
+    logf("vk: rt water: the patched variant of program %016llx was refused by the driver (%d): the game's own program is drawn from now on", static_cast<unsigned long long>(p.key), r);
+}
+
+std::string water_report() {
+    std::lock_guard lk(water_mu);
+    const uint64_t now = texture_frame_no();
+    const uint64_t frames = now > water_frame0 ? now - water_frame0 : 1;
+    water_frame0 = now;
+    std::string out;
+    for (const auto& [key, made] : water_made) {
+        const WaterCount c = water_counts[key];
+        char b[420];
+        std::snprintf(b, sizeof b, "%s%016llx %s; %.1f draws a frame with the patched variant, %.1f with the game's lighting%s%s", out.empty() ? "" : "; ", static_cast<unsigned long long>(key), made.c_str(), static_cast<double>(c.patched) / static_cast<double>(frames),
+                      static_cast<double>(c.game) / static_cast<double>(frames), c.game ? " (" : "", c.game ? (c.why + ")").c_str() : "");
+        out += b;
+    }
+    water_counts.clear();
+    return out;
+}
 }  // namespace mkwvk::rt

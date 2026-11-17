@@ -23,6 +23,7 @@ namespace mkwvk {
 
 struct Texture;
 struct Program;
+struct Stage;
 
 namespace rt {
 
@@ -173,6 +174,8 @@ void mask_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, cons
 void mask_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
 /// After a dispatch was recorded (the game's SSAO is compute)
 void mask_after_dispatch(VkCommandBuffer cmd, const NvnState& s, const Program& p);
+/// (ours, not #727's) The light mask of this frame (the combine's target: R the game's ambient occlusion): the path-traced mode reads it at the fog's composite; false: the combine has not drawn this frame
+bool mask_target(Texture** tex, uint32_t* level, uint32_t* layer);
 /// (RX_VK_RT_AO_INTO_SSAO) before the light mask's combine is recorded: the traced AO into the game's SSAO image
 void mask_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
 /// a compute dispatch that writes one storage image (its texture, level, layer): true when it is the game's SSAO and is left
@@ -216,6 +219,15 @@ bool refl_draw_skipped(const NvnState& s, const Program& p, const DrawTargets& a
 std::string refl_rows_text();
 /// After a dispatch was recorded: RX_VK_RT_DEBUG's reflection pictures go over the scene's colour
 void refl_after_dispatch(VkCommandBuffer cmd, const NvnState& s, const Program& p);
+/// (ours, not #727's) The water's game lighting taken out (rt_water_spirv.h, docs/ray-tracing.md, Water). A water program's fragment module as patched by the others, made again with the game's light terms zero: Stage::module_water,
+/// Program::rt_water; false: not a water program, the mode is off, or the patch found nothing
+bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv);
+/// A water draw: whether it draws with the patched variant now (the path-traced mode on and shown, `waterlight=1` and the Path tracing: water row on the mode's lighting, the variant made and not refused); counted by program
+bool water_choice(const Program& p);
+/// The water variant's pipeline or library of program p was refused by the driver (result r): the unpatched program is drawn from now on, one log line
+void water_failed(const Program& p, int r);
+/// The water draws since the last call by program: what the patch found, the draws a frame with the variant and with the game's lighting, and why the game's
+std::string water_report();
 
 // ---- vk_rt_lights.cpp -------------------------------------------------------------------------------------------------
 /// The game's local lights (lamps, torches, the fairy), from the list it gives every lit draw (rt_lights_policy.h). RX_VK_RT_LIGHTS=1

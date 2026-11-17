@@ -2231,9 +2231,10 @@ void gpl_build_cold(const Program& p, const NvnState& s, const Targets& at, VkPr
     gpl_libs[key] = made;
 }
 /// cold: the keys of the pre-rasterization and fragment libraries this call found cold (0: not)
+constexpr uint64_t kWaterSalt = 0x77617465722d7631ull;   // (ours, not #727's: the water variant's mark in its program's variant hash)
 VkPipeline gpl_link(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, uint64_t cold[2]) {
     if (at.n < 0 || at.n > 8) return VK_NULL_HANDLE;   // (longshot: at most 8 colour targets)
-    const uint64_t program = mix(p.key, p.variant);
+    const uint64_t program = mix(p.key, p.variant ^ (s.rt_water ? kWaterSalt : 0));   // (ours, not #727's: the water variant's libraries are its own)
     uint64_t input = (uint64_t)topology_class(topo) + 1;
     if (!p.mesh && !p.fallback) {
         const Shader::Info& vs = p.stages[0].info;
@@ -2302,7 +2303,7 @@ const Shader::Info* vertex_info(const Program& p) {
 /// A graphics pipeline's key: what is baked into it (the rest is dynamic state)
 uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {
     if (at.n < 0 || at.n > 8) return 0;   // (longshot: at most 8 colour targets)
-    uint64_t key = mix(mix(p.key, p.variant), (uint64_t)topology_class(topo) << 8 | (uint64_t)at.samples);
+    uint64_t key = mix(mix(p.key, p.variant ^ (s.rt_water ? kWaterSalt : 0)), (uint64_t)topology_class(topo) << 8 | (uint64_t)at.samples);   // (ours, not #727's: the water variant has pipelines of its own)
     const Shader::Info& vs = *vertex_info(p);
     if (!p.mesh && !p.fallback) {
         for (int i = 0; i < 16; i++)
@@ -2346,7 +2347,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     const uint32_t clamp = s.depth_clamp ? 1u : 0u, a2c = s.ms.a2c ? 1u : 0u;
     for (const PipeFast& f : pipe_fast)
         if (f.on && f.pe &&
-            pipe_same((uint64_t)(uintptr_t)&p, p.variant, topo_c, (uint32_t)at.samples, at.n, (uint32_t)at.depth_format,
+            pipe_same((uint64_t)(uintptr_t)&p, p.variant ^ (s.rt_water ? kWaterSalt : 0), topo_c, (uint32_t)at.samples, at.n, (uint32_t)at.depth_format,
                       formats, s.nvattr, vattr, divs, blend_en, blend, chmask, poly, clamp, a2c, f.prog, f.variant, f.topo,
                       f.samples, f.n, f.depth, f.formats, f.nvattr, f.vattr, f.div, f.blend_en, f.blend, f.chmask, f.poly,
                       f.clamp, f.a2c)) {
@@ -2357,7 +2358,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         if (!e) return e;
         if (!(pipe_fast[0].on && pipe_fast[0].pe == e)) pipe_fast[1] = pipe_fast[0];
         PipeFast& f = pipe_fast[0];
-        f.on = true, f.pe = e, f.prog = (uint64_t)(uintptr_t)&p, f.variant = p.variant, f.topo = topo_c;
+        f.on = true, f.pe = e, f.prog = (uint64_t)(uintptr_t)&p, f.variant = p.variant ^ (s.rt_water ? kWaterSalt : 0), f.topo = topo_c;
         f.samples = (uint32_t)at.samples, f.n = at.n, f.depth = (uint32_t)at.depth_format, f.nvattr = s.nvattr;
         f.blend_en = blend_en, f.chmask = chmask, f.poly = poly, f.clamp = clamp, f.a2c = a2c;
         std::memcpy(f.formats, formats, sizeof formats);
@@ -2490,6 +2491,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         VkPipelineShaderStageCreateInfo si{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         si.stage = st.vk_stage;
         si.module = st.module;
+        if (s.rt_water && st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && st.module_water) si.module = st.module_water;   // (ours, not #727's: the water variant: the game's own light terms made zero)
         if (rt_xfb_vertex && st.vk_stage == VK_SHADER_STAGE_VERTEX_BIT) si.module = rt_xfb_vertex;   // (rt_xfb_pipeline)
         si.pName = "main";
         pin_subgroup(si);
@@ -2736,6 +2738,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         if (r != VK_SUCCESS) {
             static std::atomic<int> logged;
             if (logged++ < 10) logf("vk: library %d of %016llx not made (%d)", part, (unsigned long long)p.key, (int)r);
+            if (s.rt_water) rt::water_failed(p, (int)r);   // (ours, not #727's: the water variant's library refused: the unpatched program is drawn from now on)
             return VK_NULL_HANDLE;
         }
         pcache_built_since_save += lib_cached && !cold;   // (one that was compiled, here or by a worker: the cache has something to save)
@@ -2744,6 +2747,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
     if (r != VK_SUCCESS) {
         static std::atomic<int> logged;
         if (logged++ < 10) logf("vk: graphics pipeline for %016llx not made (%d)", (unsigned long long)p.key, (int)r);
+        if (s.rt_water) rt::water_failed(p, (int)r);   // (ours, not #727's: the water variant's pipeline refused: the unpatched program is drawn from now on)
         pl = VK_NULL_HANDLE;
     }
     pcache_built_since_save += !driver_cache_only && !quick_build;
@@ -7469,6 +7473,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (rt_capture_only) return rt_capture_draw(cmd, s, p, d, at);   // (no pipeline, no pass)
     topo = pipeline_topology(p, topo);   // (the mesh fallback's: its mesh program's points, lines or triangles)
+    std::unique_ptr<NvnState> rt_water_copy;   // (ours, not #727's: the water variant's copy of the state, made for a water draw only)
+    const NvnState* rt_pipe_state = &s;
     PipeEntry* pe;
     {
         PROF_HOT(PROF_PIPE);
@@ -7478,7 +7484,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             ensure_layout(p);
         }
         const int64_t pipes_new = use_counters.pipes_new;
-        pe = graphics_pipeline(p, s, at, topo, types);
+        // (ours, not #727's: a water program draws with its patched variant while the path-traced mode shows and the row and the word say the mode's lighting: the pipeline is looked up and built with a copy of the state that carries the mark)
+        if (p.rt_refl && rt::water_choice(p)) rt_water_copy = std::make_unique<NvnState>(s), rt_water_copy->rt_water = 1, rt_pipe_state = rt_water_copy.get();
+        pe = graphics_pipeline(p, *rt_pipe_state, at, topo, types);
         if (use.on) use.pipeline(pe->ready.load(std::memory_order_acquire), use_counters.pipes_new != pipes_new);
     }
     if (!pe->ready.load(std::memory_order_acquire)) {
@@ -7489,7 +7497,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         // every full pipeline, as it says: no quick one
         if (always_wait) {
             wait_for(pe->ready);
-        } else if (!pe->pipeline.load(std::memory_order_acquire) && !quick_pipeline(*pe, p, s, at, topo, !may_skip)) {
+        } else if (!pe->pipeline.load(std::memory_order_acquire) && !quick_pipeline(*pe, p, *rt_pipe_state, at, topo, !may_skip)) {
             if (may_skip) {
                 static thread_local quick_pipe::FrameBudget wait_budget;
                 const auto now_ms = [] {

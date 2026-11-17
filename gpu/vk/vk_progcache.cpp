@@ -390,6 +390,7 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
                 if (refl) const_cast<Program&>(p).rt_refl = (uint8_t)refl;
                 if (lamp) const_cast<Program&>(p).rt_lamp = (uint8_t)lamp;
                 if (guide) const_cast<Program&>(p).rt_guide = (uint8_t)guide;
+                rt::water_module(const_cast<Program&>(p), st, patched);   // (ours, not #727's: a water program's variant with its own light terms zero)
             }
         }
     // (each stage's phis, for fallback_compute_pipelines: the SPIR-V is not kept after this. Before the program is published)
@@ -543,6 +544,7 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
             // (ours, not #727's: and the guide buffers' stores, after all three)
             if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) p->rt_guide = (uint8_t)rt::guides_patch_fragment(spirv, p->rt_gi, p->rt_refl, p->rt_lamp);
             st.module = make_module(spirv, key, nullptr);
+            if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) rt::water_module(*p, st, spirv);   // (ours, not #727's: a water program's variant with its own light terms zero, made from the module as patched above)
             st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
             ok = ok && st.module;
         }

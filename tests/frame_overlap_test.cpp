@@ -63,6 +63,35 @@ int main() {
         CHECK(gap_column(0) == 0 && gap_column(1) == 1 && gap_column(11) == 11 && gap_column(12) == kGapColumns - 1 &&
               gap_column(40) == kGapColumns - 1 && gap_column(-1) == 0 && kGapColumns == 13);
     }
+    // ---- frame ahead: which parts of the signal's job took something that came with the signal ----
+    {
+        CHECK(part_final(PartInputs{}) && !part_final(PartInputs{3, 0}) && !part_final(PartInputs{0, 1}));
+        AheadTally t;
+        CHECK(final_share(t) == 100.0);
+        t.frame_end();   // (a frame with no part in the signal's job: not a frame of the tally)
+        CHECK(t.frames == 0 && t.first_three_final == 0);
+        // (frame 1: eleven parts, the first takes 40 pages of the signal's capture, the fifth 2 live ones)
+        for (int i = 0; i < 11; i++) t.part(i == 0 ? PartInputs{40, 0} : i == 4 ? PartInputs{0, 2} : PartInputs{});
+        t.frame_end();
+        CHECK(t.frames == 1 && t.parts == 11 && t.final_parts == 9 && t.by_signal == 1 && t.by_live == 1);
+        CHECK(t.signal_pages == 40 && t.live_pages == 2 && t.first_final == 0 && t.first_three_final == 0);
+        // (frame 2: all final)
+        for (int i = 0; i < 11; i++) t.part(PartInputs{});
+        t.frame_end();
+        CHECK(t.frames == 2 && t.final_parts == 20 && t.first_final == 1 && t.first_three_final == 1);
+        // (frame 3: the third part takes both kinds: the first is final, the first three are not; counted once as a part)
+        for (int i = 0; i < 4; i++) t.part(i == 2 ? PartInputs{5, 1} : PartInputs{});
+        t.frame_end();
+        CHECK(t.frames == 3 && t.parts == 26 && t.final_parts == 23 && t.by_signal == 2 && t.by_live == 2);
+        CHECK(t.first_final == 2 && t.first_three_final == 1);
+        // (frame 4: two parts only, both final: its first three are all it has; the fourth part of a frame does not count there)
+        t.part(PartInputs{}), t.part(PartInputs{});
+        t.frame_end();
+        for (int i = 0; i < 5; i++) t.part(i == 3 ? PartInputs{1, 0} : PartInputs{});
+        t.frame_end();
+        CHECK(t.frames == 5 && t.first_final == 4 && t.first_three_final == 3);
+        CHECK(final_share(t) > 87.8 && final_share(t) < 87.9);   // (29 of 33)
+    }
     if (!fails) std::printf("PASS: the frame overlap's rules\n");
     return fails != 0;
 }

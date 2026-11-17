@@ -6861,4 +6861,33 @@ void memory_stats(int64_t* mirrors, uint64_t* mirror_mb, int64_t* sync_bytes, in
     *mirrors = st_mirrors, *mirror_mb = mirror_bytes >> 20, *sync_bytes = st_sync_bytes, *sync_copies = st_sync_copies;
     *wb_bytes = st_wb_bytes;
 }
+/// (frame overlap, vk_replay.cpp: counters) the mirror syncs' dirty pages so far that came from the capture taken last, and
+/// those copied from guest memory as it was at the replay (mirror_sync)
+void memory_sync_sources(int64_t* capture, int64_t* live) { *capture = st_sync_cap_pages, *live = st_sync_live_pages; }
+/// (the same) The capture the next memory_take_capture takes, looked at and left: its pages (written since the capture before
+/// it) and how many pools they lie in (pages in no imported pool count as one more)
+void memory_capture_peek(int64_t* pages, int64_t* pools) {
+    static thread_local std::vector<uint32_t> pg;
+    pg.clear();
+    {
+        std::lock_guard lk(cap_mu);
+        if (!captures.empty()) pg = captures.front()->pages;
+    }
+    *pages = (int64_t)pg.size(), *pools = 0;
+    if (pg.empty()) return;
+    std::lock_guard lk(pools_mu);
+    static thread_local std::vector<uint64_t> seen;
+    seen.clear();
+    uint64_t lo = 1, hi = 0;
+    for (uint32_t page : pg) {
+        const uint64_t g = (uint64_t)page << kPageShift;
+        if (g >= lo && g < hi) continue;
+        uint64_t key = 0;
+        lo = 1, hi = 0;
+        auto it = imported.upper_bound(g);
+        if (it != imported.begin() && (--it, g >= it->second.lo && g < it->second.hi)) key = lo = it->second.lo, hi = it->second.hi;
+        if (std::find(seen.begin(), seen.end(), key) == seen.end()) seen.push_back(key);
+    }
+    *pools = (int64_t)seen.size();
+}
 } // namespace mkwvk

@@ -394,6 +394,8 @@ SW(RX_VK_IMPORT_CHUNK_MB, hw, int, "4 MB where pools have VRAM mirrors (discrete
 SW(RX_VK_IMPORT_HIGH, hw, int, "85% on Linux and Windows NVIDIA; 0 (idle-import valve off) on Windows AMD/Intel; the retired valve always 85", "Percent of the system heap budget past which idle (and retired) imports of game memory are given back; 0 turns it off.")
 SW(RX_VK_IMPORT_LOW, tune, int, "70% for the idle-import valve, 75% for the retired valve", "Percent of the system heap budget the import give-back valves bring usage down to.")
 SW(RX_VK_IMPORT_SPAN_MB, tune, int, "64 MB", "Up to this size an import also takes the chunks of game pools that run across its ends; 0 does not.")
+SW(RX_VK_INDEX_AT_OFFSET, diag, bool, "direct index buffers bind at their pool's start, and the draw's offset is its first index", "=1 binds at each draw's offset instead, for an A/B.")
+SW(RX_VK_INDEX_UINT8, diag, bool, "8-bit index buffers are requested where the driver supports them", "=0 does not request them, to test the fallback that widens 8-bit indices.")
 SW(RX_VK_IR, diag, string, "unset: nothing written", "Program key prefixes whose stages' Eden IR and SPIR-V are written to the working folder, plus compute info lines.")
 SW(RX_VK_KEEP_FINALIZED_MB, tune, int, "128 MB", "Sets how many MB of small finalized GPU-drawn textures are kept from eviction; 0 evicts them as before.")
 SW(RX_VK_KEEP_MODULES, hw, bool, "Linux: modules kept above 20 GB of RAM with no shortfall, dropped otherwise", "Keeps the shader modules after the precompile whatever the RAM rule says.")

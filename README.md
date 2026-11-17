@@ -550,7 +550,9 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   runs (RTX 40 and newer, at 2x to 8x; AMD FSR 3.1 makes the frames it does not, such as Frame generation's Auto), and the
   default there; **FSR 3.1 FG**, AMD FSR 3.1's frame interpolation (any GPU it runs on, at every multiplier and at Auto,
   from the scene's depth and motion; below), the default everywhere else; **Built-in FG**, the renderer's own. **Frame pacing** shows frames at an even interval: less stutter, up to one frame of delay. It paces
-  the frames that frame generation shows, so it has no effect while Frame generation is Off.
+  the frames that frame generation shows, so it has no effect while Frame generation is Off. With V-Sync Off, a fixed
+  multiplier shows each frame at its own time on the game's timeline whether Frame pacing is On or Off (where the
+  window's swapchain holds all of a set's frames at once: up to 6x on an NVIDIA card).
 - **Game frame rate cap** limits the frames the game renders. With a cap of 60 and Frame generation at 2x, the output
   can reach 120 FPS. Choose **Auto** in Frame generation to target the display's refresh rate instead of a fixed multiplier.
   A cap **past 60 is experimental**: the game keeps real time, but some cutscenes and bosses still count frames and can

@@ -2958,9 +2958,12 @@ int hos_oot_coop_kit_check(uint32_t offer, uint32_t epoch, uint32_t wait_ms, cha
     coop_view_get(&view);
     gameplay_revoke_locked(&view);
     const CoopGameplayContext *context = &G.gameplay.context;
-    char said[160];
+    char said[200];
     said[0] = 0;
-    if (G.kit.state != OOT_KIT_READY) snprintf(said, sizeof said, "the kit's state is %d, not ready (%d)", (int)G.kit.state, OOT_KIT_READY);
+    if (G.kit.state == OOT_KIT_CANCELLED)   /* the setup does not come back when the room or the game changes (docs/coop.md): say so and what gets a kit again, with the state's number as before */
+        snprintf(said, sizeof said, "the kit's state is %d, not ready (%d): its setup was cancelled when the room or the game changed (a player left or came back, a map change, a load); leave and make a new temporary copy",
+                 (int)G.kit.state, OOT_KIT_READY);
+    else if (G.kit.state != OOT_KIT_READY) snprintf(said, sizeof said, "the kit's state is %d, not ready (%d)", (int)G.kit.state, OOT_KIT_READY);
     else if (!(context->capabilities & COOP_GAMEPLAY_TEMPORARY))
         snprintf(said, sizeof said, "no temporary capability in the room's gameplay context (capabilities %#x)", (unsigned)context->capabilities);
     else if (!offer || offer != G.kit.offer || offer != context->offer)

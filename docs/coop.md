@@ -2104,8 +2104,12 @@ Link was being placed; a duel already running; an unsupported build), and every 
 nothing is one line (`a Ready|status|cancel message from member N ... was ignored|is held for up to 10 s|was dropped after 10 s:
 <reason>`, at most one a second, with a `(+N more)` count; a message that is not a control message or never reached the queue).
 A Ready that finds the copy's sword-practice kit not verified names the condition that failed in the line (`... kit is not verified (the kit's state
-is 4, not ready (2))`, the temporary capability, the offer, the rules epoch or the save's generation), and a kit lock that another thread holds for
-a moment is waited out for up to 600 ms (the time the PvP update keeps its last good read of the kit) instead of reading as "not verified".
+is 4, not ready (2): its setup was cancelled when the room or the game changed (a player left or came back, a map change, a load); leave and make a new temporary copy)`,
+the temporary capability, the offer, the rules epoch or the save's generation). State 4 is a cancelled setup: when the other player leaves or comes back, when this game
+changes map or loads, or when the rules or the save change, each game's kit stays cancelled and does not come back when everyone accepts again (the kit's own rule,
+above), so a second duel after any of those needs a new temporary copy in each game (in a two-game run a map change cancelled both games' kits, and a Ready in the
+other map was refused for the kit, not for the arena's map); a kit lock that another thread holds for a moment is waited out for up to 600 ms (the time the
+PvP update keeps its last good read of the kit) instead of reading as "not verified".
 Link and his held sword are named to the power reader from the first update in a room with signed terms, so the practice swing
 before Ready counts. Placement asks the game whether Link is safe to move; the menu's flight option reads -1 with the debug tools
 off and that is not flight (the same defect once refused every Go to friend).

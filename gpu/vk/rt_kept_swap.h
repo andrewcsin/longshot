@@ -26,7 +26,8 @@ inline uint64_t pair_key(uint64_t a, uint64_t b) {
     return h * 0xff51afd7ed558ccdull;
 }
 
-/// The pairs that were drawn in the same frame while their spheres overlapped: capped, so a long session cannot grow it without end (past the cap nothing more is added, and the rule keeps more, never less)
+/// The pairs that were drawn in the same frame while their spheres overlapped: capped, so a long session cannot grow it without end. **Past the cap a pair is not learnt, which means LESS protection, not more** (the first run of the rule
+/// filled 400,000 in a dense street and let 3,000 to 5,900 copies go an interval): a full history says nothing, and `replaces` refuses
 class CoDrawn {
 public:
     static constexpr size_t kCap = 400000;
@@ -35,6 +36,7 @@ public:
     }
     bool has(uint64_t a, uint64_t b) const { return set_.count(pair_key(a, b)) != 0; }
     size_t size() const { return set_.size(); }
+    bool full() const { return set_.size() >= kCap; }
     void clear() { set_.clear(); }
 
 private:
@@ -57,7 +59,7 @@ inline bool stands_where(const Entry& a, const Entry& b) {
 
 /// A is replaced by B
 inline bool replaces(const Entry& b, const Entry& a, const CoDrawn& together, uint64_t window = 8) {
-    if (a.key == b.key || !stands_where(a, b)) return false;
+    if (together.full() || a.key == b.key || !stands_where(a, b)) return false;
     if (together.has(a.key, b.key)) return false;
     const uint64_t lo = a.seen > window ? a.seen - window : 0;
     return b.streak >= lo && b.streak <= a.seen + window;

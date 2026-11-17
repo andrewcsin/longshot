@@ -53,6 +53,7 @@ int main() {
     ks::CoDrawn small;
     for (uint64_t i = 0; i < ks::CoDrawn::kCap + 10; i++) small.add(i, i + 1000000);
     CHECK("the history is capped", small.size() == ks::CoDrawn::kCap);
+    CHECK("a full history refuses: a pair not learnt is no proof", small.full() && !ks::replaces(crown, picture, small));
     std::puts("ok");
     return 0;
 }

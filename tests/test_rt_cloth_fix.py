@@ -54,6 +54,8 @@ def main():
     need("if (!S.cloth_keys.empty() && !cloth::fix_on()) S.cloth_keys.clear();" in scene, "turned off, the kept copies are placed again")
     need('getenv("RX_VK_RT_CLOTH")' in cloth and 'getenv("RX_VK_RT_CLOTH_TRIS")' in cloth and 'getenv("RX_VK_RT_CLOTH_RANGE")' in cloth, "the switch, the cap and the range")
     need("1.0f - 0.9f * share" in cloth, "nearest first: the radius shrinks as the budget fills")
+    need("void retry_unread(State& S) {" in cloth and "retry_unread(S);" in cloth and "programs read %llu of the %llu drawn" in cloth, "a program not read at the start is read on a retry, never taken as not swaying for want of being read, and the line says read against drawn")
+    need("casters::mark_captured(row_now);" in scene, "the probe says an instance is a captured swaying-cloth draw")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("The swaying cloth" in docs and "RX_VK_RT_CLOTH_TRIS" in docs and "cloth=0|1" in docs and "default **on**" in docs, "docs/ray-tracing.md says the capture, the cap, the word and that it is off")
     print("ok: test_rt_cloth_fix")

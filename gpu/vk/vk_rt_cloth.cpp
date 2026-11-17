@@ -3,12 +3,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "rt_cloth_scan.h"
 #include "vk_rt_casters.h"
@@ -37,7 +39,11 @@ struct State {
     uint64_t frames = 0;
     // (the capture's: this frame's budget and the sums since the last line)
     uint64_t fix_frame = ~0ull, fix_used = 0;
-    uint64_t fix_taken_n[2] = {}, fix_tris[2] = {}, fix_far = 0, fix_cap = 0, fix_not_ready_n = 0, fix_frames = 0, fix_unknown = 0, fix_cut_refused_n = 0;
+    uint64_t fix_taken_n[2] = {}, fix_tris[2] = {}, fix_far = 0, fix_cap = 0, fix_not_ready_n = 0, fix_frames = 0, fix_unknown = 0, fix_cut_refused_n = 0, fix_cut_taken_n = 0;
+    std::unordered_set<uint64_t> asked, unknown;   // (the programs flagged() was asked of; those of them with no scan yet)
+    std::atomic<bool> retrying{false};
+    std::chrono::steady_clock::time_point last_retry{};
+    uint64_t retries = 0, read_by_retry = 0;
     std::atomic<bool> cache_started{false}, cache_done{false};
     size_t scanned_total = 0;
 };
@@ -77,6 +83,35 @@ void scan_cache(State& S) {
     }).detach();
 }
 
+/// The programs asked of and not read (the cache was empty or short at the start, or they were made since): the cache is read again, for them alone, every minute while there are any. A program is never taken as "not swaying" for want of being read
+void retry_unread(State& S) {
+    if (!S.cache_done.load() || S.retrying.load()) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (S.unknown.empty() || now - S.last_retry < std::chrono::seconds(60)) return;
+    S.last_retry = now;
+    if (S.retrying.exchange(true)) return;
+    const std::unordered_set<uint64_t> wanted = S.unknown;   // (S.mu held by the caller)
+    S.retries++;
+    std::thread([&S, wanted] {
+        uint64_t got = 0;
+        program_cache_each([&](const KeptProgram& k) {
+            if (k.mesh || !wanted.count(id_of(k.key, k.variant))) return;
+            for (const auto& st : k.stages) {
+                if (st.first != VK_SHADER_STAGE_VERTEX_BIT) continue;
+                const Scan sc = scan_vertex(st.second.data(), st.second.size());
+                std::lock_guard lk(S.mu);
+                S.scans[id_of(k.key, k.variant)] = sc;
+                S.scanned_total++, S.read_by_retry++, got++;
+                S.unknown.erase(id_of(k.key, k.variant));
+                break;
+            }
+        });
+        static std::atomic<int> told{0};
+        if (got && told++ < 20) logf("vk: rt cloth: %llu programs that had not been read were read from the program cache on a retry", static_cast<unsigned long long>(got));
+        S.retrying = false;
+    }).detach();
+}
+
 }  // namespace
 
 bool on() {
@@ -97,9 +132,13 @@ int flagged(uint64_t key, uint64_t variant) {
     State& S = st();
     scan_cache(S);
     std::lock_guard lk(S.mu);
-    const auto it = S.scans.find(id_of(key, variant));
+    const uint64_t id = id_of(key, variant);
+    S.asked.insert(id);
+    const auto it = S.scans.find(id);
     if (it == S.scans.end()) {
         S.fix_unknown++;
+        S.unknown.insert(id);
+        retry_unread(S);
         return -1;
     }
     return it->second.ok && it->second.sine_to_position ? 1 : 0;
@@ -140,9 +179,10 @@ void fix_cut_refused() {
     S.fix_cut_refused_n++;
 }
 
-void fix_taken(uint32_t triangles, bool cascade) {
+void fix_taken(uint32_t triangles, bool cascade, bool cut_out) {
     State& S = st();
     std::lock_guard lk(S.mu);
+    S.fix_cut_taken_n += cut_out;
     S.fix_taken_n[cascade ? 1 : 0]++, S.fix_tris[cascade ? 1 : 0] += triangles;
 }
 
@@ -153,10 +193,10 @@ void fix_report(uint64_t presents) {
     if (!S.fix_frames) return;
     const double f = static_cast<double>(S.fix_frames);
     logf("vk: rt cloth: capture %s: a frame has %.1f draws of the swaying cloth taken (%.0f triangles; pre-pass %.1f, cascades %.1f), %.1f left out for the cap, %.1f for the distance, %.1f asked and not captured (the "
-         "capturing vertex stage was not ready), %.1f cut-outs left to their rest shape (their cut does not go with the capture: bits not made yet, or not bits), %.1f draws of programs not scanned yet", fix_on() ? "on" : "off", static_cast<double>(S.fix_taken_n[0] + S.fix_taken_n[1]) / f,
+         "capturing vertex stage was not ready), %.1f cut-outs left to their rest shape (their cut does not go with the capture: bits not made yet, or not bits), %.1f draws of programs not read yet; programs read %llu of the %llu drawn (%llu not read, %llu retries of the cache, %llu read by them: a blind scan shows here); of the draws taken %.1f are cut-outs with their baked bits and the rest are solid", fix_on() ? "on" : "off", static_cast<double>(S.fix_taken_n[0] + S.fix_taken_n[1]) / f,
          static_cast<double>(S.fix_tris[0] + S.fix_tris[1]) / f, static_cast<double>(S.fix_taken_n[0]) / f, static_cast<double>(S.fix_taken_n[1]) / f, static_cast<double>(S.fix_cap) / f,
-         static_cast<double>(S.fix_far) / f, static_cast<double>(S.fix_not_ready_n) / f, static_cast<double>(S.fix_cut_refused_n) / f, static_cast<double>(S.fix_unknown) / f);
-    S.fix_taken_n[0] = S.fix_taken_n[1] = S.fix_tris[0] = S.fix_tris[1] = S.fix_cap = S.fix_far = S.fix_not_ready_n = S.fix_frames = S.fix_unknown = S.fix_cut_refused_n = 0;
+         static_cast<double>(S.fix_far) / f, static_cast<double>(S.fix_not_ready_n) / f, static_cast<double>(S.fix_cut_refused_n) / f, static_cast<double>(S.fix_unknown) / f, static_cast<unsigned long long>(S.asked.size() - S.unknown.size()), static_cast<unsigned long long>(S.asked.size()), static_cast<unsigned long long>(S.unknown.size()), static_cast<unsigned long long>(S.retries), static_cast<unsigned long long>(S.read_by_retry), static_cast<double>(S.fix_cut_taken_n) / f);
+    S.fix_taken_n[0] = S.fix_taken_n[1] = S.fix_tris[0] = S.fix_tris[1] = S.fix_cap = S.fix_far = S.fix_not_ready_n = S.fix_frames = S.fix_unknown = S.fix_cut_refused_n = S.fix_cut_taken_n = 0;
 }
 
 void program_translated(uint64_t key, uint64_t variant, const std::vector<uint32_t>& vertex_spirv) {
@@ -166,6 +206,7 @@ void program_translated(uint64_t key, uint64_t variant, const std::vector<uint32
     std::lock_guard lk(S.mu);
     S.scans[id_of(key, variant)] = sc;
     S.scanned_total++;
+    S.unknown.erase(id_of(key, variant));
 }
 
 void note_draw(const DrawFacts& d) {

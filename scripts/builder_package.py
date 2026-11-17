@@ -135,7 +135,8 @@ def make_zip(package_dir, version, setup, out):
         dirs.sort()
         for n in names:
             full = os.path.join(d, n)
-            entries["LongshotBuilder/" + os.path.relpath(full, package_dir).replace(os.sep, "/")] = full
+            # Keep generated release metadata authoritative over a prepopulated package.
+            entries.setdefault("LongshotBuilder/" + os.path.relpath(full, package_dir).replace(os.sep, "/"), full)
     with zipfile.ZipFile(out + ".new", "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for name in sorted(entries):
             info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))

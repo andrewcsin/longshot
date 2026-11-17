@@ -57,7 +57,7 @@ struct Options {
     int rt_pt_water = 0;  // (ours, not #727's) the Path tracing: water row: 0 the mode's lighting (the water's own game lighting made zero in a patched variant of its program), 1 the game's own program; read at every water draw, applies at once
     int rt_pt_depth = 1;  // (ours, not #727's) the Path tracing: bounces row: the path's depth, the steps 1, 2, 3, 4, 6, 8 (rt_pt_policy.h depth_of), default 2; read every frame (vk_rt_path.cpp), applies at once with the history restarted, depth= over it
     int rt_pt_bounce = 3; // (ours, not #727's) the Path tracing: bounce light strength row: the steps 1, 2, 3, 4, 6, 8 (rt_pt_policy.h bounce_strength), default 4: the light that arrives by a bounce, at the primary's half-size path and in the specular ray's hit alike; read every frame, applies at once, bouncegain= over it
-    int rt_pt_glow = 1;   // (ours, not #727's) the Path tracing: glow strength row: the steps 0.5, 1, 2, 4, 6, 8, 12, 16 (rt_pt_policy.h glow_strength), default 4: the light the emitters cast; read every frame (vk_rt_path.cpp), applies at once, emitgain= over it
+    int rt_pt_glow = 1;   // (ours, not #727's) the Path tracing: glow strength row: the steps 0.5, 1, 2, 4, 6, 8, 12, 16 (rt_pt_policy.h glow_strength), default 1: the light the emitters cast; read every frame (vk_rt_path.cpp), applies at once, emitgain= over it
     int rt_shown = 1;     // the Ray tracing: show row (rt_toggle.h): 1 the traced picture, 0 the game's own. Applied at once, with the F8 key;
                           // not saved: every start shows ray tracing
     int rt_view = 0;      // the Ray tracing: view row (rt_views.h): 0 the normal picture, else one picture (AO, Sun shadows, Lamps, GI, Reflections)

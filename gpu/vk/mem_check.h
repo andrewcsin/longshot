@@ -14,20 +14,29 @@
 //   seq_mismatch             The capture a submission takes is the one its own submit made. They are paired by their
 //                            place in a queue alone: one capture made with no take, or the reverse, shifts every later
 //                            pair by one and nothing else would say so.
-//   sync_over_gpu            A mirror sync does not copy a capture's page over GPU words the capture cannot hold: a page
-//                            the GPU wrote in a submission that was not done when the capture was made, and that the
-//                            capture did not mark late (so nothing waits for the write-back or fixes the copy).
-//   sync_over_gpu_only       A mirror sync does not copy the CPU's page over one the GPU wrote through a pointer (a bare
-//                            or wide range): those words are in the mirror alone and are never written back.
-//                            Both are told by the page's records first (a candidate), and then judged by its bytes: a
-//                            written binding covers pages the GPU never touches, and a sync that puts back the bytes
-//                            the mirror already had loses nothing. The renderer reads the mirror's page back as it was
-//                            before the sync and hands in three copies of the page: what the last sync of it copied
-//                            (prev), what this one copies (cur), and the mirror before it. A word the CPU left as it
-//                            was (cur == prev) that the mirror held differently is a word only the GPU can have
-//                            written, and the sync replaced it: that is a loss, counted ("changed"). No such word:
-//                            "same", harmless. No earlier copy of the page to compare with, or no read-back: "not
-//                            judged". A word the CPU also changed is not counted either way.
+//   sync_over_gpu            A mirror sync of a capture's page, where the GPU wrote the page in a submission that was not
+//                            done when the capture was made and the capture did not mark the page late.
+//   sync_over_gpu_only       A mirror sync of a page the GPU wrote through a pointer (a bare or wide range): words that
+//                            are in the mirror alone and are never written back.
+//                            Neither count is a count of losses. Both are told by the page's records first (a
+//                            candidate) and then looked at by the page's bytes: the renderer reads the mirror's page
+//                            back as it was before the sync and hands in three copies of the page, what the last sync
+//                            of it copied (prev), what this one copies (cur), and the mirror before it. "replaced": the
+//                            sync put a word over a different one in the mirror while the capture's word equals the
+//                            last synced one (cur == prev, mirror != cur). That is one of two things the bytes cannot
+//                            tell apart. A loss: the CPU never wrote the word, the GPU did, and the page was copied
+//                            whole because the CPU wrote another word of it. Or the CPU's own write of the same value
+//                            as before: a counter or a list the GPU fills and the game sets back to zero every frame.
+//                            On the console memory is shared and a write of zero is a write whatever was there; here
+//                            only the page's write mark says the CPU wrote, and not which words. (A sync that copied
+//                            only the words whose values changed was tried: the resets never reached the mirror, the
+//                            GPU's counters grew, and its work more than doubled.) One case is certain, and counted
+//                            apart: a page synced from live guest memory whose only stamp since its pool's sync is the
+//                            GPU's own (gpu_stamp). No write of the CPU's made that page dirty, so the copy is not
+//                            there to bring a reset, and a word it replaced is a loss (but for a CPU write still
+//                            waiting to be collected, which the live bytes hold already: rare, and not told apart). A
+//                            page synced from a capture was written by the CPU, by construction: a capture takes the
+//                            pages whose mark was set. "same": no such word. "not judged": by reason.
 //   live reads               Design rule 2: nothing the replay reads comes from live guest memory. Each dirty page a
 //                            sync copies from guest memory as it is now is counted by why no capture had it.
 //   gen                      The generation counter only goes up (64 bits; 0 means "never written"). Its speed is in
@@ -54,8 +63,9 @@ enum Kind : int {
     kTakeOpen,          // (a capture taken while a recording is open)
     kCollectOpen,       // (the written pages collected while a recording is open)
     kSeqMismatch,       // (the capture taken is not the one the submission's submit made)
-    kSyncOverGpu,       // (a capture's page copied over a newer GPU write, the page not late: GPU words replaced)
-    kSyncOverGpuOnly,   // (the CPU's page copied over a page the GPU wrote through a pointer: GPU words replaced)
+    kSyncOverGpu,       // (a capture's page copied over a newer GPU write, the page not late: words replaced. A loss, or
+                        //  the CPU's write of the value it wrote before: see the top)
+    kSyncOverGpuOnly,   // (the CPU's page copied over a page the GPU wrote through a pointer: words replaced, the same)
     kGenBack,           // (the generation counter went backwards: it wrapped)
     kKinds
 };
@@ -86,6 +96,7 @@ struct Cand {
     uint64_t cap_done = 0;     // (the GPU's progress when the capture was made)
     uint8_t writer = 0;        // (Writer, and its key: a program's)
     uint64_t writer_key = 0;
+    bool gpu_stamp = false;    // (synced from live memory, dirty by the GPU's own stamp alone: no CPU write made it so)
 };
 enum : int { kCandGpu = 1, kCandGpuOnly = 2, kCandWatched = 4 };
 // (why a candidate got no verdict)
@@ -111,9 +122,10 @@ inline const char* path_name(Path p) {
     return names[p];
 }
 constexpr size_t kPage = 4096;
-/// The words of [lo, hi) of a page that a sync replaced and only the GPU can have written: the CPU left them as they
-/// were since the last sync of the page (cur == prev), and the mirror held something else. *first: the first one's offset
-inline uint32_t lost_words(const uint8_t* prev, const uint8_t* cur, const uint8_t* mirror, size_t lo, size_t hi, size_t* first) {
+/// The words of [lo, hi) of a page that a sync replaced with the value the page's last sync had given them: cur == prev,
+/// and the mirror held something else. Either the GPU's words lost, or the CPU's writes of the same value as before:
+/// the bytes do not say which. *first: the first one's offset
+inline uint32_t replaced_words(const uint8_t* prev, const uint8_t* cur, const uint8_t* mirror, size_t lo, size_t hi, size_t* first) {
     uint32_t n = 0;
     for (size_t at = (lo + 3) & ~size_t(3); at + 4 <= hi && at + 4 <= kPage; at += 4) {
         if (std::memcmp(cur + at, prev + at, 4) != 0 || std::memcmp(mirror + at, cur + at, 4) == 0) continue;
@@ -129,7 +141,7 @@ public:
     static constexpr uint64_t kSummaryEvery = 600;      // (submits a summary line)
     static constexpr uint64_t kMaxRangePages = 16384;   // (a GPU write of more than 64 MB is not noted page by page)
     static constexpr size_t kMaxTracked = size_t(1) << 21;   // (records kept; past it they are dropped and counted)
-    static constexpr size_t kMaxWatched = 32768;             // (pages whose last synced bytes are kept: 128 MB)
+    static constexpr size_t kMaxWatched = 65536;             // (pages whose last synced bytes are kept: 256 MB)
     static constexpr size_t kMaxBig = 4096;                  // (GPU writes too large to note page by page, kept as ranges)
 
     explicit Check(LogFn log = nullptr) : log_(log) {}
@@ -189,18 +201,21 @@ public:
     // ---- the GPU's writes ----
     /// The GPU writes guest pages [page0, page1] in the submission with this timeline value (a written binding, a copy)
     /// writer, key: what wrote (Writer; a program's key). A range too large to note page by page is kept as a range
-    void gpu_wrote(uint64_t page0, uint64_t page1, uint64_t value, uint8_t writer = kWriterUnknown, uint64_t key = 0) {
+    /// gen: the generation the renderer stamped the pages with for this write (0: not said)
+    void gpu_wrote(uint64_t page0, uint64_t page1, uint64_t value, uint8_t writer = kWriterUnknown, uint64_t key = 0, uint64_t gen = 0) {
         locked([&] {
             if (page1 < page0) return;
             if (page1 - page0 >= kMaxRangePages) {
                 if (Big* b = big(page0, page1)) {
                     if (value >= b->gpu_value) b->gpu_value = value, b->writer = writer, b->writer_key = key;
+                    if (gen > b->gpu_gen) b->gpu_gen = gen;
                 }
                 return;
             }
             for (uint64_t p = page0; p <= page1; p++) {
                 PageRec& r = rec((uint32_t)p);
                 if (value >= r.gpu_value) r.gpu_value = value, r.writer = writer, r.writer_key = key;
+                if (gen > r.gpu_gen) r.gpu_gen = gen;
             }
         });
     }
@@ -221,7 +236,7 @@ public:
     /// buffer (from_capture), or from guest memory as it is now. What comes back says whether the page is a candidate for
     /// one of the two sync rules (the renderer then hands in its bytes: exchange, and judged or unjudged) and whether its
     /// bytes are followed (exchange alone). Nothing is counted as a break here: the bytes decide
-    Cand sync_page(uint64_t page, bool from_capture, uint64_t pool_lo) {
+    Cand sync_page(uint64_t page, bool from_capture, uint64_t pool_lo, uint64_t page_gen = 0) {
         (void)pool_lo;
         Cand c;
         std::lock_guard lk(mu_);
@@ -233,8 +248,12 @@ public:
             if (page < b.page0 || page > b.page1) continue;
             if (b.gpu_only) r.flags |= kGpuOnly;
             if (b.gpu_value > r.gpu_value) r.gpu_value = b.gpu_value, r.writer = b.writer, r.writer_key = b.writer_key;
+            if (b.gpu_gen > r.gpu_gen) r.gpu_gen = b.gpu_gen;
         }
         c.gpu_value = r.gpu_value, c.cap_done = r.cap_done, c.writer = r.writer, c.writer_key = r.writer_key;
+        // (page_gen: the page's generation, the stamp that made it dirty. From live memory with the GPU's own stamp as its
+        // newest: no capture took the page and nothing of the CPU's stamped it since, so the CPU did not write it)
+        c.gpu_stamp = !from_capture && page_gen && page_gen == r.gpu_gen;
         if (r.flags & kGpuOnly) c.mask |= kCandGpuOnly, cands_[1]++;
         if (from_capture && (r.flags & kCaptured) && !(r.flags & kCapLate) && r.gpu_value > r.cap_done) c.mask |= kCandGpu, cands_[0]++;
         return c;
@@ -287,24 +306,29 @@ public:
                     continue;
                 }
                 size_t first = 0;
-                const uint32_t lost = lost_words(prev, cur, mirror, lo, hi, &first);
+                const uint32_t lost = replaced_words(prev, cur, mirror, lo, hi, &first);
                 if (!lost) {
                     same_[k]++;
                     continue;
                 }
                 uint32_t had = 0, got = 0;
                 std::memcpy(&had, mirror + first, 4), std::memcpy(&got, cur + first, 4);
+                if (c.gpu_stamp) certain_[k]++;
+                const char* const which = c.gpu_stamp
+                    ? "the page was dirty by the GPU's own stamp alone, no CPU write made it so: a loss"
+                    : "a loss if the CPU did not write those words, its own write of the same value as before if it did (a counter "
+                      "set back to zero): the bytes cannot tell";
                 if (k)
-                    violation(kSyncOverGpuOnly, "a sync of page %#llx (pool %#llx) replaced %u words the GPU wrote through a pointer, "
-                              "which the CPU had not changed since the page's last sync (first at +%#x: the mirror had %08x, the copy "
-                              "has %08x); %s", (unsigned long long)(page << 12), (unsigned long long)pool_lo, lost, (unsigned)first, had,
-                              got, what ? what : "");
+                    violation(kSyncOverGpuOnly, "a sync of page %#llx (pool %#llx) replaced %u words of a page the GPU writes through a "
+                              "pointer with the values the page's last sync had given them (first at +%#x: the mirror had %08x, the "
+                              "copy has %08x); %s; %s", (unsigned long long)(page << 12), (unsigned long long)pool_lo, lost,
+                              (unsigned)first, had, got, which, what ? what : "");
                 else
-                    violation(kSyncOverGpu, "a sync of page %#llx (pool %#llx) from a capture replaced %u words the GPU wrote, which the "
-                              "CPU had not changed since the page's last sync (first at +%#x: the mirror had %08x, the capture has "
-                              "%08x); written by %s (%016llx) in submission %llu, the capture made with the GPU at %llu and the page "
+                    violation(kSyncOverGpu, "a sync of page %#llx (pool %#llx) from a capture replaced %u words with the values the "
+                              "page's last sync had given them (first at +%#x: the mirror had %08x, the capture has %08x); %s; the "
+                              "page written by %s (%016llx) in submission %llu, the capture made with the GPU at %llu and the page "
                               "not late; %s", (unsigned long long)(page << 12), (unsigned long long)pool_lo, lost, (unsigned)first, had,
-                              got, writer_name(c.writer), (unsigned long long)c.writer_key, (unsigned long long)c.gpu_value,
+                              got, which, writer_name(c.writer), (unsigned long long)c.writer_key, (unsigned long long)c.gpu_value,
                               (unsigned long long)c.cap_done, what ? what : "");
             }
         });
@@ -368,6 +392,11 @@ public:
         std::lock_guard lk(mu_);
         return same_[k == kSyncOverGpuOnly];
     }
+    /// Of a rule's replaced ones, those on a page no CPU write made dirty (synced live, dirty by the GPU's stamp alone)
+    uint64_t certain(Kind k) {
+        std::lock_guard lk(mu_);
+        return certain_[k == kSyncOverGpuOnly];
+    }
     uint64_t not_judged(Kind k) {
         std::lock_guard lk(mu_);
         return unjudged_all(k == kSyncOverGpuOnly);
@@ -410,6 +439,7 @@ private:
         uint64_t writer_key = 0;  // (what made that write: a program's key)
         uint32_t flags = 0;
         uint8_t writer = 0;       // (Writer)
+        uint64_t gpu_gen = 0;     // (the generation of the renderer's newest stamp of the page for a GPU write)
     };
 
     PageRec& rec(uint32_t page) {
@@ -434,18 +464,22 @@ private:
         const double rate = seconds > 0 ? (double)dgen / seconds : 0;   // (generations a second)
         std::string text = format(
             "vk: mem check: %llu submits: take_open %llu, collect_open %llu, seq_mismatch %llu (%llu of %llu takes not paired); "
-            "sync_over_gpu: %llu changed, %llu same (%llu unbound), %llu not judged (of %llu candidates; not judged: %s; candidates "
-            "by path: %llu no write-back, %llu in place, %llu mirror write-back not late); sync_over_gpu_only: %llu changed, %llu "
+            "sync_over_gpu: %llu replaced (a loss or the CPU's reset; %llu on a page no CPU write made dirty), %llu same (%llu "
+            "unbound), %llu not judged (of %llu candidates; not judged: %s; candidates "
+            "by path: %llu no write-back, %llu in place, %llu mirror write-back not late); sync_over_gpu_only: %llu replaced (a loss "
+            "or the CPU's reset; %llu on a page no CPU write made dirty), %llu "
             "same (%llu unbound), %llu not judged (of %llu candidates; not judged: %s); %llu pages synced, %llu pages late at the "
             "replay; gen_back %llu; live reads: %llu never captured, %llu written since their capture, %llu capture retired, %llu "
             "not copied by their capture; gen %llu (+%llu, %.0f a second); %llu pages tracked, %llu followed, %llu large ranges "
             "(%llu table resets, %llu ranges too large to note)",
             (unsigned long long)submits_, (unsigned long long)counts_[kTakeOpen], (unsigned long long)counts_[kCollectOpen],
             (unsigned long long)counts_[kSeqMismatch], (unsigned long long)unpaired_, (unsigned long long)takes_,
-            (unsigned long long)counts_[kSyncOverGpu], (unsigned long long)same_[0], (unsigned long long)unbound_[0],
+            (unsigned long long)counts_[kSyncOverGpu], (unsigned long long)certain_[0], (unsigned long long)same_[0],
+            (unsigned long long)unbound_[0],
             (unsigned long long)unjudged_all(0), (unsigned long long)cands_[0], whys(0).c_str(),
             (unsigned long long)paths_[kPathNoWriteBack], (unsigned long long)paths_[kPathInPlace], (unsigned long long)paths_[kPathMirror],
-            (unsigned long long)counts_[kSyncOverGpuOnly], (unsigned long long)same_[1], (unsigned long long)unbound_[1],
+            (unsigned long long)counts_[kSyncOverGpuOnly], (unsigned long long)certain_[1], (unsigned long long)same_[1],
+            (unsigned long long)unbound_[1],
             (unsigned long long)unjudged_all(1), (unsigned long long)cands_[1], whys(1).c_str(), (unsigned long long)syncs_,
             (unsigned long long)late_at_replay_, (unsigned long long)counts_[kGenBack], (unsigned long long)lives_[kLiveNeverCaptured],
             (unsigned long long)lives_[kLiveWrittenSince], (unsigned long long)lives_[kLiveRetired],
@@ -470,6 +504,7 @@ private:
         uint64_t page0 = 0, page1 = 0, gpu_value = 0, writer_key = 0;
         uint8_t writer = 0;
         bool gpu_only = false;
+        uint64_t gpu_gen = 0;
     };
     Big* big(uint64_t page0, uint64_t page1) {
         for (Big& b : big_)
@@ -512,6 +547,7 @@ private:
     uint64_t made_ = 0, takes_ = 0, unpaired_ = 0, syncs_ = 0, submits_ = 0, table_resets_ = 0, ranges_skipped_ = 0;
     uint64_t cands_[2] = {}, same_[2] = {}, unbound_[2] = {}, late_at_replay_ = 0;   // ([0]: sync_over_gpu, [1]: sync_over_gpu_only)
     uint64_t unjudged_[2][kWhys] = {}, paths_[kPaths] = {};
+    uint64_t certain_[2] = {};   // (replaced on a page no CPU write made dirty: gpu_stamp)
     std::vector<Big> big_;
     uint64_t last_gen_ = 0, sum_gen_ = 0;
     int64_t sum_ns_ = 0;

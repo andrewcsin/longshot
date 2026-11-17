@@ -863,7 +863,7 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
         at = static_cast<int>(std::strlen(buf));
     }
     if (!s.water_report.empty() && at > 0 && static_cast<size_t>(at) < sizeof buf) {
-        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: the water (waterlight, the Path tracing: water row): %s", s.water_report.c_str());
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\n%s", s.water_report.c_str());
         at = static_cast<int>(std::strlen(buf));
     }
     if (s.late_copy && !s.surface_programs.empty() && at > 0 && static_cast<size_t>(at) < sizeof buf) {

@@ -907,7 +907,7 @@ void pixhist_report(State& k, uint64_t now) {
             std::snprintf(t, sizeof t, "vk: rt pixhist: frame %llu #%zu %s the fog: program %016llx, %s%s, depth test %u write %u func %u, %s, colour mask %x, target %llu: colour %.4f %.4f %.4f -> %.4f %.4f %.4f; albedo guide %.3f %.3f %.3f (flags %.0f) -> %.3f %.3f %.3f (flags %.0f)",
                           static_cast<unsigned long long>(frame), i, e.after_fog ? "after" : "before", static_cast<unsigned long long>(e.key), e.blended ? "blended" : "not blended",
                           e.blended ? (std::string(" (src ") + std::to_string(e.src) + " dst " + std::to_string(e.dst) + ")").c_str() : "", e.depth_test, e.depth_write, e.depth_func,
-                          e.patched ? "patched, stores guides" : "not patched (stores no guides)", e.mask, static_cast<unsigned long long>(e.target), static_cast<double>(a[0]), static_cast<double>(a[1]), static_cast<double>(a[2]),
+                          e.patched ? "patched, stores guides" : (e.key == kFog ? "the fog's composite: the mode's own picture is written over the scene's colour at this draw (its pass runs here), so this change is the mode's picture and the fog" : "not patched (stores no guides)"), e.mask, static_cast<unsigned long long>(e.target), static_cast<double>(a[0]), static_cast<double>(a[1]), static_cast<double>(a[2]),
                           static_cast<double>(b[0]), static_cast<double>(b[1]), static_cast<double>(b[2]), static_cast<double>(a[4]), static_cast<double>(a[5]), static_cast<double>(a[6]), static_cast<double>(a[7]) * 255.0,
                           static_cast<double>(b[4]), static_cast<double>(b[5]), static_cast<double>(b[6]), static_cast<double>(b[7]) * 255.0);
             logf("%s", t);
@@ -1612,21 +1612,35 @@ void precompile_variants_report(size_t built) {
     logf("vk: precompile: %zu water variants built (the mode's lighting, under their own keys)", built);
 }
 
+/// The status's water lines (each its own line, with its prefix): the programs DRAWN since the last status, one line each with their draws a frame with the variant and with the game's lighting and why; and, once and again when it grows,
+/// the list of every program the rule patched
 std::string water_report() {
     std::lock_guard lk(water_mu);
     const uint64_t now = texture_frame_no();
     const uint64_t frames = now > water_frame0 ? now - water_frame0 : 1;
     water_frame0 = now;
     std::string out;
+    static size_t listed = 0;
     for (const auto& kv : water_counts) water_made.try_emplace(kv.first, "no variant made yet (the program's module has not been through the patch)");   // (a water draw of a program the patch never saw is told too)
-    for (const auto& [key, made] : water_made) {
-        const WaterCount c = water_counts[key];
+    if (water_made.size() != listed) {
+        listed = water_made.size();
+        std::string keys;
+        char b[40];
+        for (const auto& kv : water_made) {
+            std::snprintf(b, sizeof b, "%s%016llx", keys.empty() ? "" : " ", static_cast<unsigned long long>(kv.first));
+            keys += b;
+            if (keys.size() > 800) out += "vk: rt path: the water programs the rule took (" + std::to_string(listed) + " in all, each with its variant or why not in the log's rt water lines): " + keys + "\n", keys.clear();
+        }
+        if (!keys.empty()) out += "vk: rt path: the water programs the rule took (" + std::to_string(listed) + " in all, each with its variant or why not in the log's rt water lines): " + keys + "\n";
+    }
+    for (const auto& [key, c] : water_counts) {
         char b[420];
-        std::snprintf(b, sizeof b, "%s%016llx %s; %.1f draws a frame with the patched variant, %.1f with the game's lighting%s%s", out.empty() ? "" : "; ", static_cast<unsigned long long>(key), made.c_str(), static_cast<double>(c.patched) / static_cast<double>(frames),
+        std::snprintf(b, sizeof b, "vk: rt path: the water, program %016llx: %.1f draws a frame with the patched variant, %.1f with the game's lighting%s%s\n", static_cast<unsigned long long>(key), static_cast<double>(c.patched) / static_cast<double>(frames),
                       static_cast<double>(c.game) / static_cast<double>(frames), c.game ? " (" : "", c.game ? (c.why + ")").c_str() : "");
         out += b;
     }
     water_counts.clear();
+    if (!out.empty()) out.pop_back();   // (the last newline: the status adds its own)
     return out;
 }
 }  // namespace mkwvk::rt

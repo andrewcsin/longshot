@@ -5610,6 +5610,7 @@ void present_hand_off(uint32_t index, VkFence done);
 void present_finish(VkResult res, bool on_presenter);
 std::atomic<bool> presenter_surface_lost{false};   // (the presenter thread's present: VK_ERROR_SURFACE_LOST_KHR, for present_image)
 }  // namespace
+// doc: docs/design.md#13-frame-generations-presents-at-v-sync-off-as-rules (rule 4: a frame slot per frame of a set)
 /// (longshot) The frame slots present_image uses. Each present waits for the copy last made in its slot, so the slots are
 /// also how many presents can be on the GPU at once: 3, and a fixed frame generation multiplier's own from 4x up (framegen
 /// 0 off, 1 Auto, 2 to 8 the multiplier), while frame generation runs. A set presented ahead (vk_framegen.cpp display_main)

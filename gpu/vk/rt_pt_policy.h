@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "rt_guide_policy.h"
 
@@ -336,6 +337,7 @@ struct Snapshot {
     const char* hit_why = "";
 };
 inline double mean_luma(const Counts& c, uint32_t sum_at, uint32_t n_at) { return c.w[n_at] ? static_cast<double>(c.w[sum_at]) / kLumaScale / c.w[n_at] : 0.0; }
+/// The status as one text, its lines apart by newlines: the log cuts a line at about 1,030 characters, so each stays under kLineMost (the log's cut, with room). status_lines splits it
 inline std::string status_line(const Snapshot& s, const Counts& c) {
     char buf[5200];
     const uint64_t pixels = c.w[kCntPixels];
@@ -347,11 +349,11 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                   "vk: rt path: %s, %ux%u, frame %llu (the pass has run %llu frames); pixels %llu: %.1f %% sky (depth 1; %.1f %% over 0.999, %.1f %% over 0.9999), %.1f %% lit with no guide, %.1f %% normal and roughness only, %.1f %% full guides "
                   "(%.1f %% F0 0.04 and the channel order proven, %.1f %% order a guess, %.1f %% a material's F0, %.1f %% a material's F0 not found); sun %s (colour %.4g %.4g %.4g), cube %s%s, decode s %.4g k %.4g, "
                   "the game's hemisphere sky %.3g %.3g %.3g ground %.3g %.3g %.3g ambient scale %.4g; "
-                  "calibration: %u sunlit unshadowed full-guide pixels (%u shadowed), ratio game/predicted p10 p25 p50 p75 p90 %s; all classes; class 0: %s, 1: %s, 2: %s, 3: %s; factor used %.4g (%s); "
-                  "the game's own lit colour: mean luminance %.5g over the covered pixels (it must not change with the mode); "
+                  "\nvk: rt path: calibration: %u sunlit unshadowed full-guide pixels (%u shadowed), ratio game/predicted p10 p25 p50 p75 p90 %s; all classes; class 0: %s, 1: %s, 2: %s, 3: %s; factor used %.4g (%s); "
+                  "\nvk: rt path: the game's own lit colour: mean luminance %.5g over the covered pixels (it must not change with the mode); "
                   "the game's ambient where the sun does not light: its lit luminance over the albedo's, p10 .. p90 %s, the cube's diffuse luminance along the normal %s; "
                   "fog: the opaque world's mean luminance %.5g before the composite, %.5g after (ratio %.4f over %u / %u pixels); "
-                  "picture: %u pixels written, %u rays, %u sky rays met a surface, accumulated %u of at most %u frames, %u frames held back; resets: first %u, camera %u, sun %u, size %u, asked %u, lights %u",
+                  "\nvk: rt path: picture: %u pixels written, %u rays, %u sky rays met a surface, accumulated %u of at most %u frames, %u frames held back; resets: first %u, camera %u, sun %u, size %u, asked %u, lights %u",
                   mode_name(s.mode), s.width, s.height, static_cast<unsigned long long>(s.frame), static_cast<unsigned long long>(s.frames_run), static_cast<unsigned long long>(pixels), pct(c.w[kCntSky]),
                   pct(c.w[kCntFar3]), pct(c.w[kCntFar4]), pct(c.w[kCntNone]), pct(c.w[kCntShading]), pct(c.w[kCntFull]), pct(c.w[kCntClass0]), pct(c.w[kCntClass1]), pct(c.w[kCntClass2]), pct(c.w[kCntClass3]),
                   s.sun_known ? "read" : "NOT READ", static_cast<double>(s.sun_colour[0]), static_cast<double>(s.sun_colour[1]), static_cast<double>(s.sun_colour[2]), s.cube ? "found" : "not found",
@@ -363,20 +365,20 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                   c.w[kCntFogBeforeN], c.w[kCntWritten], c.w[kCntPaths], c.w[kCntSkyHit], s.accumulated, s.cap, s.held, s.resets[1], s.resets[2], s.resets[3], s.resets[4], s.resets[5], s.resets[6]);
     if (at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "; lights %s (%d candidates, %u game lamps%s, %u in the grid%s): %u pixels with a light kept, %u with candidates none of which reached them, %u shadow rays, %u pixels on an emitter's own surface (the game's colour stays), "
-                      "the lantern lights' pass stood aside %u frames; bounce %s%s: %u rays met a surface (%u sun rays, %u light rays; colour from a residual %u, a texture %u, the mean albedo %u)",
+                      "\nvk: rt path: lights %s (%d candidates, %u game lamps%s, %u in the grid%s): %u pixels with a light kept, %u with candidates none of which reached them, %u shadow rays, %u pixels on an emitter's own surface (the game's colour stays), "
+                      "\nvk: rt path: the lantern lights' pass stood aside %u frames; bounce %s%s: %u rays met a surface (%u sun rays, %u light rays; colour from a residual %u, a texture %u, the mean albedo %u)",
                       s.lights ? "on" : "off", s.cands, s.game_lamps, s.list ? "" : " (no list)", s.grid_lights, s.grid ? "" : " (no grid)", c.w[kCntLightPicks], c.w[kCntLightNone], c.w[kCntLightRays], c.w[kCntEmissive],
                       s.di_aside, s.bounce ? "on" : "off", s.bounce ? (s.hit_pipe ? ", hits by the game's textures" : (std::string(", hits by the mean albedo (") + s.hit_why + ")").c_str()) : "", c.w[kCntBounceHit],
                       c.w[kCntBounceSun], c.w[kCntBounceLight], c.w[kCntHitRecord], c.w[kCntHitTexture], c.w[kCntHitMean]);
     at = static_cast<int>(std::strlen(buf));
     if (at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "; per-pixel reset %s: %u pixels restarted by a changed distance, normal or albedo, %u cut short beside one that restarted, %u cut short by a change of the game's own colour",
+                      "\nvk: rt path: per-pixel reset %s: %u pixels restarted by a changed distance, normal or albedo, %u cut short beside one that restarted, %u cut short by a change of the game's own colour",
                       s.movers ? "on" : "off", c.w[kCntMoved], c.w[kCntNear], c.w[kCntLumaShort]);
     at = static_cast<int>(std::strlen(buf));
     if (at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "; paths of up to %d bounces: %u rays met a surface past the first, the roulette ended %u paths and let %u go on (%.1f %%), specular ray %s: %u rays, %u met a surface; about %.2f rays a covered pixel; hit distances: diffuse %.2f m on average over %u hits, specular %.2f m over %u",
+                      "\nvk: rt path: paths of up to %d bounces: %u rays met a surface past the first, the roulette ended %u paths and let %u go on (%.1f %%), specular ray %s: %u rays, %u met a surface; about %.2f rays a covered pixel; hit distances: diffuse %.2f m on average over %u hits, specular %.2f m over %u",
                       s.depth, c.w[kCntBounceMore], c.w[kCntRouletteKilled], c.w[kCntRouletteKept],
                       c.w[kCntRouletteKilled] + c.w[kCntRouletteKept] ? 100.0 * c.w[kCntRouletteKept] / (c.w[kCntRouletteKilled] + c.w[kCntRouletteKept]) : 0.0, s.spec ? "on" : "off", c.w[kCntSpecRays], c.w[kCntSpecMet],
                       c.w[kCntWritten] ? static_cast<double>(c.w[kCntPaths] + c.w[kCntBounceSun] + c.w[kCntBounceLight]) / c.w[kCntWritten] : 0.0,
@@ -384,19 +386,34 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
     at = static_cast<int>(std::strlen(buf));
     if (at > 0 && static_cast<size_t>(at) < sizeof buf)
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "; motion (camera %s): %u covered pixels have their place on the screen in the frame before, %u of them (%.1f %%) the same surface there, %u moved by over half a texel (%.2f texels on average)",
+                      "\nvk: rt path: motion (camera %s): %u covered pixels have their place on the screen in the frame before, %u of them (%.1f %%) the same surface there, %u moved by over half a texel (%.2f texels on average)",
                       s.camera_moved ? "moved" : "still", c.w[kCntMotionOn], c.w[kCntMotionOk], c.w[kCntMotionOn] ? 100.0 * c.w[kCntMotionOk] / c.w[kCntMotionOn] : 0.0, c.w[kCntMotionMoved],
                       c.w[kCntMotionMoved] ? c.w[kCntMotionShift] / (16.0 * c.w[kCntMotionMoved]) : 0.0);
     at = static_cast<int>(std::strlen(buf));
     if (s.denoise && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         const double cov = c.w[kCntPdCovered] ? c.w[kCntPdCovered] : 1.0;
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "; denoiser on (%d filter steps): %u covered pixels, diffuse history carried for %.1f %% (mean length %.1f frames), specular found at the virtual place for %.1f %% and at the surface's own for %.1f %%, none for %.1f %% (mean length %.1f), "
+                      "\nvk: rt path: denoiser on (%d filter steps): %u covered pixels, diffuse history carried for %.1f %% (mean length %.1f frames), specular found at the virtual place for %.1f %% and at the surface's own for %.1f %%, none for %.1f %% (mean length %.1f), "
                       "%u samples cut as fireflies",
                       s.dn_passes, c.w[kCntPdCovered], 100.0 * c.w[kCntPdReused] / cov, c.w[kCntPdDiffLength] / cov, 100.0 * c.w[kCntPdSpecVirtual] / cov, 100.0 * c.w[kCntPdSpecSurface] / cov, 100.0 * c.w[kCntPdSpecNone] / cov,
                       c.w[kCntPdSpecLength] / cov, c.w[kCntPdClamped]);
     }
     return buf;
+}
+
+inline constexpr size_t kLineMost = 900;
+/// The status line's lines, for the log: one logf each
+inline std::vector<std::string> status_lines(const Snapshot& s, const Counts& c) {
+    const std::string all = status_line(s, c);
+    std::vector<std::string> lines;
+    size_t from = 0;
+    while (from <= all.size()) {
+        size_t to = all.find('\n', from);
+        if (to == std::string::npos) to = all.size();
+        if (to > from) lines.push_back(all.substr(from, to - from));
+        from = to + 1;
+    }
+    return lines;
 }
 
 }  // namespace mkwvk::rt_pt

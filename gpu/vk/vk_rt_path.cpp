@@ -519,7 +519,7 @@ void read_log(State& k, uint64_t now) {
     s.factor_used = s.factor_knob ? k.live.factor : (k.calib_at && k.calib_at[0] > 0.0f ? k.calib_at[0] : 1.0f);
     s.accumulated = k.acc_frames, s.cap = static_cast<uint32_t>(k.live.cap), s.held = k.held;
     std::memcpy(s.resets, k.resets, sizeof s.resets);
-    logf("%s", pol::status_line(s, c).c_str());
+    for (const std::string& line : pol::status_lines(s, c)) logf("%s", line.c_str());   // (the log cuts a line at about 1,030 characters: one logf for each of the status's lines)
     k.written[slot] = 0;
 }
 

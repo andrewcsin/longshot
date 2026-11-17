@@ -1305,6 +1305,9 @@ draw's light block and environment cube are read once a frame), the bit and two 
   whatever this does, is there for showing again at once. **The accumulation and the denoiser's histories are kept**: nothing is cleared or written while it is hidden; the stamps' parity and the history's follow the pass's own
   runs (`k.runs`), not the game's frame number, so the last run is the previous one however many frames were hidden. Showing again with the camera where it was goes on from the same history; with the camera moved while hidden
   the accumulation restarts as it does for a camera that moved, and the denoiser's histories are not read once.
+- **The status is several lines.** The log cuts a line at about 1,030 characters, so the status (`rt_pt_policy.h status_lines`) is written as a line for each group, each under 900 characters and each starting with `vk: rt path:`:
+  the coverage and the light block; the calibration; the game's own colour, the ambient and the fog; the picture and the resets by reason; the lights; the lantern pass and the bounce; the per-pixel reset; the paths and
+  the hit distances; the motion; the memory of the accumulation (drift); the denoiser. The test builds the worst case and counts the characters.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

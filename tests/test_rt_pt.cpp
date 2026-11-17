@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #define CHECK(name, condition) do { if (!(condition)) { std::fprintf(stderr, "FAIL %s at line %d\n", name, __LINE__); return 1; } } while (0)
 
@@ -121,6 +123,26 @@ int main() {
     const std::string line2 = pt::status_line(s, c);
     CHECK("the cube's reason and the knob", line2.find("cube not found") != std::string::npos && line2.find("no lit draw this frame bound a cube") != std::string::npos && line2.find("(the knob)") != std::string::npos &&
                                                 line2.find("vk: rt path: probe,") != std::string::npos);
+    {
+        // the log cuts a line at about 1,030 characters: every line of the status stays under kLineMost and says whose it is, with the worst values (every counter filled, every part on)
+        pt::Counts big;
+        for (uint32_t i = 0; i < pt::kCntWords; i++) big.w[i] = 4000000000u;
+        s.denoise = true, s.dn_passes = 5, s.camera_moved = true, s.movers = true, s.spec = true, s.depth = 8, s.hit_pipe = false;
+        s.hit_why = "the instances' records are made only with RX_VK_RT_HIT=1 and nothing else is wrong with them";
+        s.cube = false, s.cube_why = "no lit draw this frame bound a cube, or the texture is not a cube, or the cube could not be viewed as a cube for the frame";
+        for (int i = 1; i < 7; i++) s.resets[i] = 4000000000u;
+        for (int i = 0; i < 3; i++) s.sun_colour[i] = 123456.789f, s.ambient[i] = 98765.4321f, s.ground[i] = 98765.4321f;
+        const std::vector<std::string> lines = pt::status_lines(s, big);
+        bool short_enough = lines.size() >= 8, own = true;
+        for (const std::string& l : lines) {
+            short_enough = short_enough && l.size() < pt::kLineMost;
+            own = own && l.compare(0, 13, "vk: rt path: ") == 0;
+        }
+        CHECK("every line of the status is under the log's cut and starts with its prefix", short_enough && own);
+        std::string joined;
+        for (const std::string& l : lines) joined += l + "\n";
+        CHECK("the lines say the same as the one text", joined == pt::status_line(s, big) + "\n");
+    }
     std::printf("ok\n");
     return 0;
 }

@@ -4385,9 +4385,16 @@ uint64_t vk_retirement_value() {
         perf_report_final(perf_report::kDeviceLost);   // (the performance summary's last, once, before the process ends)
         checkpoints_report();
     });
-    replay_fatal(why ? why
-                     : "the GPU device was lost (VK_ERROR_DEVICE_LOST): the driver stopped or reset the GPU, and nothing sent "
-                       "to it runs any more (on Linux, dmesg or journalctl -k around this time names the reset)");
+    // (the presents on a queue of their own: once an RTX 4090 on NVIDIA's 621.14 had a black screen with them, Hookshot issue
+    // 1161: the way back named where a player reads it)
+    static char lost[400];
+    std::snprintf(lost, sizeof lost, "%s%s",
+                  why ? why
+                      : "the GPU device was lost (VK_ERROR_DEVICE_LOST): the driver stopped or reset the GPU, and nothing sent "
+                        "to it runs any more (on Linux, dmesg or journalctl -k around this time names the reset)",
+                  dev.present_queue_supported ? ". The presents were on a queue of their own: RX_VK_PRESENT_QUEUE=0 in "
+                                                "longshot_env.txt turns that off; please report your GPU and driver" : "");
+    replay_fatal(lost);
 }
 
 /// (longshot) A GPU hang the driver never reports as a lost device. RTX 4070 Ti, NVIDIA 595.99.02, Linux, Hyrule Castle: the

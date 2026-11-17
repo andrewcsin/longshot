@@ -42,10 +42,13 @@ std::unordered_multimap<uint64_t, Texture*> by_gpu;
 std::map<uint64_t, std::pair<uint64_t, uint32_t>> gpu_owned;
 std::unordered_map<uint64_t, uint64_t> written_since_release;   // (guest address -> how many bytes of its storage the CPU has written)
 size_t n_obsolete = 0, n_other = 0;   // (the textures the pass let go of since reset(): marked obsolete, and any other)
+std::unordered_map<uint64_t, int> reads;   // (guest address -> how often the pass in hand asked for its written runs)
+int max_reads = 0;                          // (the most of any texture in any pass since reset())
 bool flushable(const Texture& t) { return t.flush_ok; }
 /// (what the CPU wrote of [guest, guest + size) after generation gen: the first `n` bytes of it, as one run, for the textures the run says)
 void memory_written_runs(uint64_t guest, uint64_t size, uint32_t gen, Ranges& out) {
     (void)size, (void)gen;
+    reads[guest]++;
     const auto it = written_since_release.find(guest);
     if (it != written_since_release.end() && it->second) out.push_back({0, it->second});
 }
@@ -59,7 +62,9 @@ std::vector<Texture*> choose(uint64_t completed, bool sweep, uint64_t budget) {
     const bool known = true;
     const uint64_t used = 1ull << 30, allowed = 8ull << 30;   // (far from the driver's limit: keep_rendered's 3600 presents)
     const uint64_t evict_to = 0, rule_to = 0, hold_to = 0;
+    reads.clear();
 #include CUT
+    for (const auto& [guest, n] : reads) max_reads = std::max(max_reads, n);
     std::vector<Texture*> out;
     for (const Evict& e : evict) {
         out.push_back(e.tex);
@@ -79,7 +84,7 @@ constexpr int kPerLap = 60, kLapFrames = 300;
 
 static void reset() {
     textures.clear(), by_gpu.clear(), gpu_owned.clear(), written_since_release.clear();
-    n_obsolete = n_other = 0;
+    n_obsolete = n_other = 0, max_reads = 0;
     frame_no = 1, total_bytes = 0;
 }
 static Texture* make_tile(uint64_t gpu, uint64_t bytes, uint64_t pad, uint32_t levels) {   // (drawn this present, once)
@@ -174,6 +179,15 @@ int main() {
     CHECK("over 1 MB, three quarters written over: stays", run(10, big, 2, 0.75, 2ull << 20, kPad) == 10 * kPerLap);
     CHECK("one level, all of it written over: goes", run(10, big, 2, 1.0, kTexels, kPad, 1) <= 3 * (size_t)kPerLap);
     CHECK("over 1 MB, all of it written over: goes", run(10, big, 2, 1.0, 2ull << 20, kPad) <= 3 * (size_t)kPerLap);
+
+    // (4) what the pass costs: finalized_obsolete reads a texture's page generations (about 50 lookups for a tile), and the kept count, its
+    // log line and the choice all ask whether a texture is obsolete: once per texture and pass, not once for each of them. (Half of the
+    // storage written over: nothing goes, so every pass asks about every finalized tile again)
+    for (const uint64_t budget : std::initializer_list<uint64_t>{big, 1ull << 20}) {
+        run(10, budget, 2, 0.5);
+        std::printf("a texture's written runs read at most %d times in a pass, %s the budget\n", max_reads, budget == big ? "within" : "over");
+        CHECK("a pass reads a texture's written runs once", max_reads == 1);
+    }
 
     if (!fails) std::puts("PASS: a finalized render target goes once the game has written over its storage");
     return fails ? 1 : 0;

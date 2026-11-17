@@ -48,12 +48,14 @@ struct Program_ {
     re::Emission e;
     bool read = false;       // (its code was found and read)
     double ms = 0;
+    uint64_t retry = 0;      // (the frame before which a failed read of its code is not tried again)
     uint64_t hash = 0;       // (FNV-1a of the fragment stage's words: the flip-book flame family's fragment stages are one code, rt_emit::kFlipbookHash)
 };
 
 struct State {
     std::mutex mu;
     std::unordered_map<uint64_t, std::unique_ptr<Program_>> programs;
+    std::unordered_map<uint64_t, uint64_t> vertex_retry;   // (a vertex stage whose code could not be read: the frame before which it is not tried again, by program)
     std::unordered_map<uint64_t, std::unique_ptr<rt_spv_vm::Vm>> vms;   // (a flip-book flame program's vertex stage, as the interpreter has it)
     rt_emit::Report report;
     std::unordered_set<uint64_t> programs_told;   // (the report's programs, each counted once)
@@ -111,6 +113,17 @@ void analyse(Program_& pg, const std::vector<uint32_t>& code) {
     for (const uint32_t w : code) pg.hash = (pg.hash ^ w) * 0x100000001b3ull;
     pg.read = true;
     pg.ms = static_cast<double>(prof_now() - t0) / 1.0e6;
+}
+
+/// A program's analysis, made when its code can be read (S.mu held). **A read that fails is tried again, not given up for good**: a program that is not in the cache file yet (a cold cache: the file is filled as the
+/// game builds its programs; the first run of a new build is one) has no code to read, and an entry kept unread made every bulb, glass, pane, window and flame refuse for the rest of the run
+void ensure_read(Program_& pg, const Stage& fs) {
+    if (pg.read) return;
+    const uint64_t frame = texture_frame_no();
+    if (frame < pg.retry) return;
+    std::vector<uint32_t> code;
+    if (read_code(fs, code)) analyse(pg, code);
+    else pg.retry = frame + 30;
 }
 
 void place(const Bounds& b, const float p[3], float out[3]) {
@@ -202,8 +215,11 @@ const rt_emit_records::Vertex* vertex_of(State& S, const Program& p) {
     auto it = S.vertices.find(p.key);
     if (it == S.vertices.end()) {
         if (S.vertices.size() >= kProgramsMax) return nullptr;
+        const auto wait = S.vertex_retry.find(p.key);
+        if (wait != S.vertex_retry.end() && texture_frame_no() < wait->second) return nullptr;
         std::vector<uint32_t> code;
-        it = S.vertices.emplace(p.key, read_code(*vs, code) ? std::make_unique<rt_emit_records::Vertex>(std::move(code)) : nullptr).first;
+        if (!read_code(*vs, code)) return S.vertex_retry[p.key] = texture_frame_no() + 30, nullptr;   // (not readable yet: tried again, not given up for good)
+        it = S.vertices.emplace(p.key, std::make_unique<rt_emit_records::Vertex>(std::move(code))).first;
     }
     return it->second.get();
 }
@@ -614,7 +630,8 @@ bool flip_sprites(const NvnState& s, const Program& p, const DrawArgs& d, uint32
     if (it == S.vms.end()) {
         if (S.vms.size() >= 64) return out.why = "the interpreter's programs are full", false;
         std::vector<uint32_t> code;
-        it = S.vms.emplace(p.key, read_code(*vs, code) ? std::make_unique<rt_spv_vm::Vm>(std::move(code)) : nullptr).first;
+        if (!read_code(*vs, code)) return out.why = "the vertex stage's code could not be read yet", false;   // (tried again at the next draw: not given up for good)
+        it = S.vms.emplace(p.key, std::make_unique<rt_spv_vm::Vm>(std::move(code))).first;
     }
     const rt_spv_vm::Vm* vm = it->second.get();
     if (!vm || !vm->ok()) return out.why = "the vertex stage could not be read", false;
@@ -760,10 +777,10 @@ bool unlit_of(const NvnState& s, const Program& p, Unlit& out) {
     if (it == S.programs.end()) {
         if (S.programs.size() >= kProgramsMax) return false;
         auto pg = std::make_unique<Program_>();
-        std::vector<uint32_t> code;
-        if (read_code(*fs, code)) analyse(*pg, code);
+        ensure_read(*pg, *fs);
         it = S.programs.emplace(p.key, std::move(pg)).first;
     }
+    ensure_read(*it->second, *fs);   // (a program whose code could not be read before is read when it can be)
     const Program_& pg = *it->second;
     if (!pg.read || pg.e.verdict != re::Verdict::kUnlit || pg.e.dep != re::Dep::kSolid) return false;
     const re::Folded f = fold_for(s, *fs, pg.e);
@@ -789,10 +806,10 @@ SpriteAnswer sprite_of(const NvnState& s, const Program& p, Unlit& out, bool all
         if (S.read_now >= kReadsAFrame || S.programs.size() >= kProgramsMax) return SpriteAnswer::kPending;
         S.read_now++;
         auto pg = std::make_unique<Program_>();
-        std::vector<uint32_t> code;
-        if (read_code(*fs, code)) analyse(*pg, code);
+        ensure_read(*pg, *fs);
         it = S.programs.emplace(p.key, std::move(pg)).first;
     }
+    ensure_read(*it->second, *fs);   // (a program whose code could not be read before is read when it can be)
     const Program_& pg = *it->second;
     out = {};
     out.frag_hash = pg.hash;   // (told whatever the answer: the family's programs are known by it)
@@ -822,10 +839,10 @@ LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out, unsigned accept)
         if (S.read_now >= kReadsAFrame || S.programs.size() >= kProgramsMax) return LitAnswer::kPending;
         S.read_now++;
         auto pg = std::make_unique<Program_>();
-        std::vector<uint32_t> code;
-        if (read_code(*fs, code)) analyse(*pg, code);
+        ensure_read(*pg, *fs);
         it = S.programs.emplace(p.key, std::move(pg)).first;
     }
+    ensure_read(*it->second, *fs);   // (a program whose code could not be read before is read when it can be)
     const Program_& pg = *it->second;
     if (!pg.read || pg.e.verdict != re::Verdict::kEmits) return LitAnswer::kNo;
     // (a program that flips its normal by the front-facing flag reads that flag: the analysis calls it `screen`, but the flag only turns the normal the rim takes the absolute value of, so for
@@ -1011,12 +1028,12 @@ void draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTarg
     if (it == S.programs.end()) {
         if (S.programs.size() >= kProgramsMax) return;
         auto pg = std::make_unique<Program_>();
-        std::vector<uint32_t> code;
-        if (read_code(*fs, code)) analyse(*pg, code);
+        ensure_read(*pg, *fs);
         it = S.programs.emplace(p.key, std::move(pg)).first;
         if (it->second->read && it->second->ms > 200)
             logf("vk: rt emit: program %016llx took %.0f ms to read", static_cast<unsigned long long>(p.key), it->second->ms);
     }
+    ensure_read(*it->second, *fs);   // (a program whose code could not be read before is read when it can be)
     const Program_& pg = *it->second;
     const int verdict = pg.read ? static_cast<int>(pg.e.verdict) : kUnread;
     const rt_emit_records::Vertex* vertex = d.mesh ? nullptr : vertex_of(S, p);

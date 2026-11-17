@@ -584,8 +584,10 @@ void bulb_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
     bool flame = false;
     if (g_census.load()) census_draw(s, p, d);
     if (!emit::unlit_of(s, p, u)) {
-        if (s.ds.dt && !s.ds.dw && emit::reads_storage(p) && particle_flame_draw(s, p, d, v)) return;   // (a particle system: its records are read)   // (a lit program, or one with a texture: the cheap tests are there; a textured unlit one is a flame's candidate)
-        if (!(static_cast<int>(s.blend[0].dst_rgb) == rt_emitters::kBlendOne) || !(s.ds.dt && !s.ds.dw)) return;   // (not additive, or not a world sprite: nothing to say of it)
+        // (the draw's kind, rt_emitters::blend_kind: a particle system (it reads storage blocks) is looked at whether or not its flames are on, the textured additive sprite is counted, any other is nothing here)
+        const rt_emitters::BlendKind kind = rt_emitters::blend_kind(false, emit::reads_storage(p), s.ds.dt != 0, s.ds.dw != 0, static_cast<int>(s.blend[0].dst_rgb) == rt_emitters::kBlendOne, true, 1);
+        if (kind == rt_emitters::BlendKind::kParticleFlame) return void(particle_flame_draw(s, p, d, v));
+        if (kind != rt_emitters::BlendKind::kSpriteCounted) return;
         const emit::SpriteAnswer answer = emit::sprite_of(s, p, u);
         if (answer == emit::SpriteAnswer::kNo || answer == emit::SpriteAnswer::kPending) return;
         if (answer != emit::SpriteAnswer::kYes) {
@@ -754,7 +756,8 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
 void draw(const NvnState& s, const Program& p, const DrawArgs& d, bool skinned) {
     // (a skinned draw (Link, the characters) has no fixed triangles: its vertices are in the model's frame, placed by the bones, and read through the object block's matrix they stand at the actor's origin. No
     // light comes of them)
-    if (skinned) return;
+    const rt_emitters::DrawPlan plan = rt_emitters::draw_plan(skinned, (s.color.blend_en & 1) != 0, tuning().panes);
+    if (plan.nothing) return;
     const View& v = view();
     const uint64_t f = texture_frame_no();
     if (g_order_frame.exchange(f) != f) g_order.store(0);
@@ -763,11 +766,8 @@ void draw(const NvnState& s, const Program& p, const DrawArgs& d, bool skinned) 
     t_sprites.clear(), t_sprite_program = 0;
     t_window.program = p.key;
     const bool panes = tuning().panes && g_pane_lights.load();   // (`panelights=0|1` live over RX_VK_RT_PANES)
-    if (s.color.blend_en & 1) {   // (a bulb is blended into the scene: unlit, a colour of draw words alone)
-        bulb_draw(s, p, d, v);
-        if (!tuning().panes) return;
-    }
-    if (tuning().panes) pane_draw(s, p, d, v, panes);   // (without the panes' lights the windows are still looked at: their state is the path mode's emission record)
+    if (plan.blend_paths) bulb_draw(s, p, d, v);   // (a bulb is blended into the scene: unlit, a colour of draw words alone; a particle system reads storage blocks)
+    if (plan.pane_paths) pane_draw(s, p, d, v, panes);   // (without the panes' lights the windows are still looked at: their state is the path mode's emission record)
 }
 
 void camera(const float eye[3], uint64_t frame) {

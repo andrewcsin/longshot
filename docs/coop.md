@@ -2664,7 +2664,8 @@ which an empty-ring gate never got past). Setup has at most 300 safe updates. Mi
 native support, a non-temporary mount or failed readback prevents readiness; an uncertain give is never retried.
 The actual mount must be under the active copy's `user/save`, not merely contain the word `coop-sessions`.
 
-Leaving, revocation, a new session/save or changed rules cancels setup, and so does a map change or a load (the game stops being played). A cancel says so in the
+Leaving, revocation, a new session/save or changed rules cancels setup, and so does a map change or a load (the game stops being played). A stall and an event do not: when
+the game's play clock stops ticking for a few seconds, or an event runs (a player's death and his revival in place, a conversation), with the scene still standing, a duel's round ends (the play flag rule) but a ready kit stays ready. A cancel says so in the
 log with its cause (`coop: kit: setup cancelled: <why>; restart a temporary baseline for another kit`). Accepting again does not refill or reapply
 it: restart a temporary baseline for another kit. Already completed native operations may remain in that isolated
 copy, which is kept for recovery; they are not rolled back into a real save. Temporary sessions neither scan nor

@@ -2893,7 +2893,10 @@ static void temporary_kit_present(Ctx *c, uint64_t mgr, int open) {
                      (G.kit.state == OOT_KIT_IDLE || G.kit.state == OOT_KIT_APPLYING), __ATOMIC_RELEASE);
     if (!allowed) {
         if (G.kit.state == OOT_KIT_APPLYING) G.kit.state = OOT_KIT_CANCELLED;
-        if (!open) G.kit_offer = 0;
+        /* the consent ends with the scene, not with a pause or an event: a stall (the play clock not ticking) and an event (a death's, a conversation's: not safe to play, the same
+           scene) both close `open` while the scene stands (G.scene), and a ready kit must outlive them (holds n6, n7 and n9); a load, a map change, a transition or Link leaving
+           the world (no scene) still end it, as do a change of the room, the save or the rules (kit_consent_locked and gameplay_revoke_locked) */
+        if (!open && !G.scene) G.kit_offer = 0;
         ReleaseSRWLockExclusive(&G.lock);
         return;
     }

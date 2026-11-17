@@ -606,10 +606,7 @@ VkPipeline astc_pipe = VK_NULL_HANDLE;
 /// system memory an integrated GPU draws from anyway. Ryzen 9000's was not tried
 bool astc_on_cpu() {
     static const bool on = [] {
-        bool v = false;
-#ifdef _WIN32
-        v = dev.props.vendorID == 0x1002 && (dev.props.deviceID == 0x164E || dev.props.deviceID == 0x13C0);
-#endif
+        bool v = dev.policy.astc_on_cpu;   // (device_policy.h: the rule above, by this PC)
         if (const char* e = getenv("RX_VK_ASTC_CPU")) v = !env_value_off(e);
         if (v) logf("vk: ASTC decoded on the CPU (RX_VK_ASTC_CPU=0: by the GPU; on by default for the graphics in AMD's Ryzen 7000 and 9000 desktop CPUs on Windows)");
         return v;

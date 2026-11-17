@@ -186,6 +186,13 @@ logs `vk: switches set (n): ...` with every switch the run has set, and a line f
 (misspelt, removed, or from another build). The table below describes the switches people use most; the table in
 the source has all of them.
 
+Once the device is made it also logs five `vk: policy:` lines (`gpu/vk/device_policy.h`): what it learnt of the PC (the
+GPU, its driver and memory, the RAM, the CPU count, what the card can do) and what the `hw` rules give that PC with no
+switch set: the driver workarounds, the sizes, the thread counts. They are the defaults, not what a switch changed
+(`vk: switches set` says that), and most rules are still decided where they are used: the sizes there go by the driver's
+allowance when each is first needed, which can be lower than the one at the start that these lines use.
+`tests/test_device_policy.py` pins every one of them on made-up PCs.
+
 Set `HOS_OOT_TRACE_SAVES=1` to log save requests and report when the transition autosave is suppressed. The trace defaults to off.
 
 The running game reads its switches from the environment or from `longshot_env.txt` beside `image.bin` (one

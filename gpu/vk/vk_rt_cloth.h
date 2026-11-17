@@ -26,7 +26,7 @@ void program_translated(uint64_t key, uint64_t variant, const std::vector<uint32
 /// The scene, at the end of each present: the line every 600 presents
 void end_frame(uint64_t presents);
 /// The capture of the swaying cloth (docs/ray-tracing.md, "The swaying cloth"): the draws whose vertex stage moves the position by a sine of a uniform are taken by transform feedback each frame, as the falling
-/// leaves are, and their bottom levels follow the game's own vertex stage. RX_VK_RT_CLOTH=1 and the live word `cloth=1` turn it on (default OFF: the capture has never run; with it off nothing of it runs: no scan, no patched vertex stage, no capture; the cascades' and the pre-pass's draws alike)
+/// leaves are, and their bottom levels follow the game's own vertex stage. RX_VK_RT_CLOTH=0 and the live word `cloth=0` turn it off (default ON since 2026-11-17: the owner ran it for three sessions; with it off nothing of it runs: no scan, no patched vertex stage, no capture; the cascades' and the pre-pass's draws alike)
 bool fix_on();
 /// 1: the program's vertex stage moves the position by a sine of a uniform-fed value (scanned: the programs translated in this run, and the program cache read once on a thread); 0: it does not; -1: not known yet
 int flagged(uint64_t key, uint64_t variant);

@@ -87,7 +87,7 @@ bool on() {
 bool fix_on() {
     static const bool env = [] {
         const char* e = getenv("RX_VK_RT_CLOTH");
-        return e && *e && atoi(e) != 0;   // (off unless asked: the capture has never run, and it is the transform-feedback path that lost the device on 2026-11-16)
+        return !e || !*e || atoi(e) != 0;   // (on unless RX_VK_RT_CLOTH=0: run with the owner on 2026-11-17, no fault in three sessions; cloth=0 is the kill switch)
     }();
     const int word = casters::cloth_word();
     return word >= 0 ? word != 0 : env;

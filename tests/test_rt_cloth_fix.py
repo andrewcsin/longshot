@@ -1,6 +1,6 @@
 """The swaying cloth's capture (vk_rt_scene.cpp xfb_cloth_note, vk_rt_cloth.cpp; RX_VK_RT_CLOTH, the live word cloth=0|1, default on): the draws whose vertex stage moves the position by a sine of a uniform-fed value
-are taken by transform feedback each frame, as the falling leaves are, with the vertex stage's own camera block, and their kept copies (the static shadow map's, the remembered ones) are not placed. OFF by default
-(it has never run; the transform-feedback capture is what lost the device on 2026-11-16), and with it off nothing of it runs. Text checks of the hooks: the old path stands where the capture does not take a draw (the vertex stage not made, the cap, the distance). No game, GPU or Vulkan.
+are taken by transform feedback each frame, as the falling leaves are, with the vertex stage's own camera block, and their kept copies (the static shadow map's, the remembered ones) are not placed. ON by default
+(the owner ran it for three sessions without a fault; cloth=0 is the kill switch), and with it off nothing of it runs. Text checks of the hooks: the old path stands where the capture does not take a draw (the vertex stage not made, the cap, the distance). No game, GPU or Vulkan.
 
 python -I -B tests/test_rt_cloth_fix.py
 """
@@ -45,7 +45,7 @@ def main():
     need("S.cloth_keys.count(n.program)" in scene and "S.cloth_keys.count(r.n.program)" in scene, "kept copies of a taken program are not placed")
     need("particles || (cloth::fix_on() && cloth::flagged(p.key, p.variant) == 1)" in scene, "the capturing vertex stage of a translated program is kept for the cloth too")
     need("cloth::fix_report(S.presents);" in scene, "the line every 600 presents")
-    need("return e && *e && atoi(e) != 0;" in cloth, "RX_VK_RT_CLOTH is off unless it is set to something other than 0")
+    need("return !e || !*e || atoi(e) != 0;" in cloth, "RX_VK_RT_CLOTH is on unless it is 0")
     fix_on = cloth[cloth.index("bool fix_on() {"):cloth.index("int flagged(")]
     need("word >= 0 ? word != 0 : env;" in fix_on, "the live word over the environment")
     # with it off nothing of the capture runs: every entry is behind fix_on() and the scan and the capture are behind it
@@ -55,7 +55,7 @@ def main():
     need('getenv("RX_VK_RT_CLOTH")' in cloth and 'getenv("RX_VK_RT_CLOTH_TRIS")' in cloth and 'getenv("RX_VK_RT_CLOTH_RANGE")' in cloth, "the switch, the cap and the range")
     need("1.0f - 0.9f * share" in cloth, "nearest first: the radius shrinks as the budget fills")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
-    need("The swaying cloth" in docs and "RX_VK_RT_CLOTH_TRIS" in docs and "cloth=0|1" in docs and "default **off**" in docs, "docs/ray-tracing.md says the capture, the cap, the word and that it is off")
+    need("The swaying cloth" in docs and "RX_VK_RT_CLOTH_TRIS" in docs and "cloth=0|1" in docs and "default **on**" in docs, "docs/ray-tracing.md says the capture, the cap, the word and that it is off")
     print("ok: test_rt_cloth_fix")
 
 

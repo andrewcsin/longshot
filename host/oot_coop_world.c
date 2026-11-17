@@ -60,13 +60,15 @@
    (the layer's count of breaks in this game's area: what this game knows). A game that is given the area's set (a SET with something in it, sent to a member)
    is a line too: `member M is given the area's set: B breaks, K kills; breaks held N`. A closed gate says once that the world waits and once that it stops. Every change of the
    world's state or of its reason is one line, never one for each frame: `the shared world runs`, `the shared world waits: <why>`, `the shared world stops: <why>` (why: this
-   game opted out, a temporary copy, not in a room, the room's offer is not there, the room's offer is not accepted, the relay is silent, no durable ticket, the room's rule is
-   off; `decide` is the table), and `breaks held N -> M` whenever the layer's count of breaks changes.
+   game opted out, a temporary copy, not in a room, the room's offer is not there, the room's offer is not accepted, the relay is silent, no durable ticket (also `no durable ticket:
+   the gameplay lock stayed busy for 3 s`), the room's rule is off; `decide` is the table), and `breaks held N -> M` whenever the layer's count of breaks changes.
 
    What the room's offer does to the world (the table is `decide`, read by `refresh`). A consent or a place that is not there for good stops the layer and it forgets what it kept
    (not played, this game opted out, a temporary copy, not in a room, an accepted offer whose rule is off or absent). What is only missing for now makes the layer wait and keep the
    breaks it knows, so a game that arrives is given them: the room's offer is not there for a moment, or is not accepted (a member arrived or left: every game accepts again;
    the rules of an offer that is not accepted are not consent and a new one may carry none yet, so they are not read), the relay is silent, or there is no durable ticket.
+   A gameplay lock that is busy this moment when the ticket is asked (the ticket call says -1, not 0) is no answer and no revoked capability: the refresh has none, the layer is not told
+   again, and nothing changes or is said; only a lock busy for 3 s in a row is a ticket this game does not get (see `refresh`).
 
    The Life policy (hos_oot_hits_bind, bound once at start; hos_oot_hits_policy_on only while the room shares enemies, so a room without bit 2 costs
    nothing, and not while the world waits behind a closed gate). before: a request that would take a listed, living Baba's life to 0 or below, while it has 1
@@ -146,6 +148,7 @@ enum {
 enum { WALK_MS = 100, WALK_FAST_MS = 33, FAST_HOLD_MS = 500, BREAK_HOLD_MS = 700, APPLY_DELETE_MS = 1500, FORGET_MS = 5000, REFRESH_MS = 100, CENSUS_MS = 10000,
        UNLIST_MS = 500, FIGHT_MS = 3000,
        CLOSED_FORGET_MS = 60000 };   /* a gate closed for this long at a stretch (a menu, a pause, a cutscene, a load) stops the world and makes it forget */
+enum { TICKET_BUSY_MS = 3000 };   /* refreshes in a row that found the gameplay lock busy for this long: the lock is taken for a ticket this game does not get (the trace says "3 s") */
 #define BREAK_NEAR_M 3.0f
 #define BREAK_NEAR_MOVED_M 8.0f
 #define MOVED_M 0.5f
@@ -213,9 +216,10 @@ typedef struct { uint64_t actor, hash; uint32_t number; int mode; uint32_t value
 enum { WRITE_LIFE, WRITE_DELETE, WRITE_LOWER, WRITE_DIE };
 
 /* What the layer is told each refresh. STOPS: nothing (a room that says nothing), and the layer forgets what it kept. WAITS: the room says holding: nothing runs, is sent, taken or
-   recorded, and the layer keeps the breaks it knows for this member id and session, so a member that arrives is given them. RUNS: the whole room. WORLD_UNSAID: the trace has said
-   nothing yet (and what the gate made the trace forget). */
-typedef enum { WORLD_UNSAID, WORLD_RUNS, WORLD_WAITS, WORLD_STOPS } WorldState;
+   recorded, and the layer keeps the breaks it knows for this member id and session, so a member that arrives is given them. RUNS: the whole room. DEFERS: no answer this refresh, the
+   gameplay lock was busy when a ticket was asked for (the ticket call says -1): the layer is told nothing and keeps what it was told last, and nothing is said. WORLD_UNSAID: the trace
+   has said nothing yet (and what the gate made the trace forget). */
+typedef enum { WORLD_UNSAID, WORLD_RUNS, WORLD_WAITS, WORLD_STOPS, WORLD_DEFERS } WorldState;
 
 static struct {
     int on;                      /* registered with the session: Link's update runs (atomic) */
@@ -248,6 +252,7 @@ static struct {
     char reg_area[COOP_POS_TEXT + 1];
     CoopGameplayTicket ticket;
     int ticketed;
+    uint64_t busy_ms;            /* when the first of the refreshes in a row that found the gameplay lock busy began, 0 when the last refresh did not (see refresh) */
 } W = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT};
 
 /* ---- the Life policy: what the guest worker threads touch (atomics only: no lock, no guest call, no allocation, no log) */
@@ -684,7 +689,9 @@ static void on_owned(void *user, const CoopOwnerEvent *e) {
    whose rule 48 is off, absent or without a kind this build acts on (the room's consent is withdrawn, or never was). What is only missing for now WAITS: the offer is not there (for a
    moment), the offer is not accepted (a member arrived or left: every game accepts again; the rules of an offer that is not accepted are not consent and a new one may carry none yet,
    so they are not read before the acceptance), the relay is silent, no durable ticket. Everything there RUNS. An accepted offer's rule is read before the relay and the ticket: a
-   consent that is off stops whatever else is missing. why: the reason in the words of the trace (a static text). offer, v and ticket are filled as far as the table got. */
+   consent that is off stops whatever else is missing. The ticket is asked with a call that tells a lock that is busy this moment (-1) from a ticket that is not there (0): a busy lock
+   is no answer, so the table DEFERS (no state at all; refresh decides what that means). why: the reason in the words of the trace (a static text). offer, v and ticket are filled as
+   far as the table got. */
 static WorldState decide(int playing, CoopOffer *offer, CoopView *v, CoopGameplayTicket *ticket, const char **why) {
     if (!playing) VERDICT(WORLD_STOPS, "the game is not being played");
     if (!W.share) VERDICT(WORLD_STOPS, "this game opted out");
@@ -695,7 +702,9 @@ static WorldState decide(int playing, CoopOffer *offer, CoopView *v, CoopGamepla
     if (!offer->accepted) VERDICT(WORLD_WAITS, "the room's offer is not accepted");
     if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_STOPS, "the room's rule is off");
     if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");
-    if (!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, ticket)) VERDICT(WORLD_WAITS, "no durable ticket");
+    const int ticketed = hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 0, ticket);
+    if (ticketed < 0) VERDICT(WORLD_DEFERS, "");
+    if (!ticketed) VERDICT(WORLD_WAITS, "no durable ticket");
     *why = "";
     return WORLD_RUNS;
 }
@@ -724,31 +733,43 @@ static void say_held(void) {
    update; the session's own locks are only tried, so a busy thread means the last answer stands. A stop says nothing at all and the layer forgets; a wait says holding and the layer keeps
    what it knew until the room is accepted again, so the member that arrives is given the breaks. Once the member id is validated it is remembered with the session (W.self, W.session) as
    long as the layer exists (running or waiting): a closed gate makes the layer wait with them (world_waits). A layer that runs was given them by the last refresh (a refresh that stops it
-   does so in the same update), so they are never stale where they are used. */
-static void refresh(uint64_t now, int playing, CoopWorldRoom *room) {
+   does so in the same update), so they are never stale where they are used.
+   Returns 1 when the refresh has an answer for the layer (room), 0 when it has none: the gameplay lock was busy when a ticket was asked for, the room's own or a member's (the ticket
+   call says -1: it is no revoked capability, only a lock the co-op thread held for a moment; the h7 hold took it for one about every 15 s and the world waited and ran again each time, its
+   engines dropped and its owner election started over). Then everything stays as the last answer left it: the room the layer was told (the caller does not tell it again), the ticket
+   and its flag, the roster, the decision's state and its trace (nothing is said). Refreshes in a row that find the lock busy for TICKET_BUSY_MS (W.busy_ms: the first of them starts the
+   count, any answer, and a closed gate, ends it) are a lock that stays busy: that is a ticket this game does not get, and the world waits for it, with the reason said. */
+static int refresh(uint64_t now, int playing, CoopWorldRoom *room) {
     memset(room, 0, sizeof *room);
-    W.ticketed = 0;
     CoopOffer offer;
     CoopView v;
     CoopGameplayTicket ticket = {0};
     const char *why = "";
-    const WorldState state = decide(playing, &offer, &v, &ticket, &why);
-    say_state(state, why);
-    if (state == WORLD_STOPS) return;
-    W.self = v.self, W.session = v.session;
-    if (state == WORLD_WAITS) {
-        room->self = v.self, room->session[v.self] = v.session, room->holding = 1;
-        return;
-    }
-    room->bits = coop_world_rule_bits(&offer.rules), room->self = v.self;
-    room->difficulty = coop_world_difficulty(&offer.rules);
-    room->session[v.self] = v.session;
-    for (int m = 1; m <= COOP_OWNER_MEMBERS; m++) {
+    WorldState state = decide(playing, &offer, &v, &ticket, &why);
+    for (int m = 1; state == WORLD_RUNS && m <= COOP_OWNER_MEMBERS; m++) {   /* the members' tickets: a busy lock is no answer for them either, and a member is not dropped for it */
         CoopGameplayTicket t;
-        if (m != v.self && hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, (unsigned)m, &t)) {
-            room->accepted |= 1u << m, room->session[m] = t.session;
-        }
+        if (m == v.self) continue;
+        const int given = hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, (unsigned)m, &t);
+        if (given < 0) state = WORLD_DEFERS;
+        else if (given) room->accepted |= 1u << m, room->session[m] = t.session;
     }
+    if (state == WORLD_DEFERS) {
+        if (!W.busy_ms) W.busy_ms = now;
+        if (now - W.busy_ms < TICKET_BUSY_MS) return 0;
+        memset(room, 0, sizeof *room);
+        state = WORLD_WAITS, why = "no durable ticket: the gameplay lock stayed busy for 3 s";
+    } else W.busy_ms = 0;
+    say_state(state, why);
+    W.ticketed = 0;
+    if (state == WORLD_STOPS) return 1;
+    W.self = v.self, W.session = v.session;
+    room->self = v.self, room->session[v.self] = v.session;
+    if (state == WORLD_WAITS) {
+        room->holding = 1;
+        return 1;
+    }
+    room->bits = coop_world_rule_bits(&offer.rules);
+    room->difficulty = coop_world_difficulty(&offer.rules);
     char area[COOP_POS_TEXT + 1] = {0};
     if (hos_oot_current_map(area, sizeof area) > 0 && area[0]) room->area = coop_owner_area_token(area);
     if (strcmp(area, W.area)) {
@@ -756,7 +777,7 @@ static void refresh(uint64_t now, int playing, CoopWorldRoom *room) {
         if (W.trace) hos_log("coop: world: this game is in %s", area[0] ? area : "no map");
     }
     W.ticket = ticket, W.ticketed = 1;
-    (void)now;
+    return 1;
 }
 
 static Item *item_of(uint64_t hash) {
@@ -1128,10 +1149,11 @@ void hos_oot_coop_world_update(Ctx *c, uint64_t actor) {
     CoopWorldRoom room;
     if (!W.refresh_ms || now - W.refresh_ms >= REFRESH_MS) {
         W.refresh_ms = now;
-        refresh(now, 1, &room);
-        AcquireSRWLockExclusive(&W.lock);
-        coop_world_room(&W.world, &room, now);
-        ReleaseSRWLockExclusive(&W.lock);
+        if (refresh(now, 1, &room)) {   /* (no answer when the gameplay lock was busy: the layer keeps running on the last room) */
+            AcquireSRWLockExclusive(&W.lock);
+            coop_world_room(&W.world, &room, now);
+            ReleaseSRWLockExclusive(&W.lock);
+        }
     }
     AcquireSRWLockExclusive(&W.lock);
     coop_world_frame(&W.world, now);
@@ -1211,6 +1233,7 @@ static void drop_listing(void) {
     if (W.enemies_live) enemies_clear();
     policy_follow(0);
     W.ticketed = 0, W.refresh_ms = W.walk_ms = 0;
+    W.busy_ms = 0;   /* (the count of refreshes that found the gameplay lock busy ends with the gate: the lock was not asked meanwhile) */
 }
 
 /* A closed gate, for less than CLOSED_FORGET_MS so far: the layer WAITS, as it does while the room is accepted again (CoopWorldRoom.holding): nothing runs, is sent, taken

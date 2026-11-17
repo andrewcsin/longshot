@@ -226,6 +226,7 @@ static void clear_world(void) {
 /* ---- the session and the consent */
 static int playing = 1, temporary, offer_accepted = 1, member2_accepted = 1;
 static int offer_present = 1, offer_has_rules = 1, ticket_missing;   /* the room's offer: there at all; carrying the room's rules (an epoch); the durable ticket is not given */
+static int ticket_busy, member_ticket_busy, own_ticket_busy;   /* the gameplay lock is busy (the engine's thread holds it): for every ticket; for the members' tickets from this member id on (1: all of them, 3: member 3 and up); for the room's own ticket only */
 static unsigned rule_bits = 1;
 static int difficulty_rule = -1;   /* rule 51: -1 for absent, else its value */
 static char map_name[64] = "TestField";
@@ -261,7 +262,17 @@ int hos_oot_coop_gameplay_register(const CoopGameplayWriter *writer) {
     registered++;
     return coop_gameplay_register(&gameplay, writer);
 }
+static int lock_busy_for(unsigned member) { return ticket_busy || (member && member_ticket_busy && member >= (unsigned)member_ticket_busy) || (!member && own_ticket_busy); }
+/* host/oot_coop.c: the plain call reads a busy lock as no ticket (0), the _try call says -1 (no answer) */
 int hos_oot_coop_gameplay_ticket(unsigned slot, unsigned member, CoopGameplayTicket *ticket) {
+    if (ticket_missing || lock_busy_for(member)) return 0;
+    owner_context();
+    const uint64_t session = member && member <= COOP_GAMEPLAY_MEMBERS ? gameplay.context.accepted_session[member] : !member ? gameplay.context.room_session : 0;
+    return coop_gameplay_ticket(&gameplay, slot, member, session, ticket);
+}
+static unsigned tries_busy;   /* how many asks the busy lock answered with -1 */
+int hos_oot_coop_gameplay_ticket_try(unsigned slot, unsigned member, CoopGameplayTicket *ticket) {
+    if (lock_busy_for(member)) return tries_busy++, -1;
     if (ticket_missing) return 0;
     owner_context();
     const uint64_t session = member && member <= COOP_GAMEPLAY_MEMBERS ? gameplay.context.accepted_session[member] : !member ? gameplay.context.room_session : 0;
@@ -380,10 +391,11 @@ static void fresh(void) {
     memset(&W.n, 0, sizeof W.n), memset(&W.said, 0, sizeof W.said), memset(&W.census, 0, sizeof W.census);
     memset(&W.reg, 0, sizeof W.reg), W.reg_ms = 0, W.reg_area[0] = 0;
     W.full = 0, W.refresh_ms = W.walk_ms = W.said_ms = W.fast_until = 0, W.area[0] = 0, W.ticketed = 0, W.policy_state = 0, W.enemies_ok = 1, W.enemies_live = 0;
-    W.said_state = 0, W.said_why = NULL, W.held_said = 0;   /* (nothing said yet) */
+    W.said_state = 0, W.said_why = NULL, W.held_said = 0, W.busy_ms = 0;   /* (nothing said yet, no busy lock seen) */
     lp_reset();
     coop_world_init(&W.world, &(CoopWorldSink){sink_datagram, sink_event, on_owned, NULL});
     playing = 1, temporary = 0, offer_accepted = 1, member2_accepted = 1, rule_bits = 1, difficulty_rule = -1, offer_present = 1, offer_has_rules = 1, ticket_missing = 0;
+    ticket_busy = member_ticket_busy = own_ticket_busy = 0, tries_busy = 0;
     snprintf(map_name, sizeof map_name, "TestField");
     outn = to_adapter_n = 0, deletes = 0, sent_to_others = 0, sent_total = 0, dispatch_refused = 0, dispatch_busy = 0, event_full = 0;
     policy_on_state = policy_on_calls = policy_on_ever = 0, peer_n = 0, snapshot_calls = 0, body_age = 0;
@@ -2213,18 +2225,20 @@ static void summary_says_the_enemies(void) {
 /* ---- the room's offer is absent or not accepted yet: the world waits and forgets nothing; only a consent that is really not there stops it
    (the fifth hold, h5: a member arrived, the room's offer changed and carried no rule until it was accepted, and the layer had forgotten the breaks by the first closed gate) */
 
-/* One row of the decision table: the facts, what the layer is told (run, hold = wait, forget = stop) and the trace line that says why. */
+/* One row of the decision table: the facts, what the layer is told (run, hold = wait, forget = stop, or no answer at all: 'D'efer, for a gameplay lock that is busy when
+   the ticket is asked) and the trace line that says why. */
 typedef struct {
     const char *what;
     int playing, share, copy, state, self;     /* the game, the opt-out, a temporary copy, and the place in the room */
     int present, accepted, rules, bits;        /* the offer: there at all; accepted by this player; carrying the room's rules (an epoch); rule 48's value (0xffff: none) */
     int ticket;                                /* the durable ticket is given */
-    char verdict;                              /* 'R'un, 'H'old, 'F'orget */
+    char verdict;                              /* 'R'un, 'H'old, 'F'orget, 'D'efer */
     const char *line;                          /* the trace line, after "coop: world: the shared world " */
+    int busy, member_busy, own_busy;           /* the gameplay lock is busy: for every ticket; for the members' tickets only; for the room's own ticket only */
 } Row;
 
 static Row row_base(const char *what, char verdict, const char *line) {
-    Row r = {what, 1, 1, 0, COOP_JOINED, 1, 1, 1, 1, 1, 1, verdict, line};
+    Row r = {what, 1, 1, 0, COOP_JOINED, 1, 1, 1, 1, 1, 1, verdict, line, 0, 0, 0};
     return r;
 }
 
@@ -2245,14 +2259,24 @@ static void check_row(const Row *r) {
     const CoopView saved = view;
     view.state = (CoopState)r->state, view.self = r->self;
     W.share = r->share, temporary = r->copy, offer_present = r->present, offer_accepted = r->accepted, offer_has_rules = r->rules, rule_bits = (unsigned)r->bits;
-    ticket_missing = !r->ticket;
+    ticket_missing = !r->ticket, ticket_busy = r->busy, member_ticket_busy = r->member_busy, own_ticket_busy = r->own_busy;
     W.self = 0, W.session = 0;
+    W.busy_ms = r->verdict == 'D' ? 0 : 7;                                       /* (an answer ends a count of busy refreshes; no answer starts one) */
     const int before = failures;
     CoopWorldRoom room, none;
     memset(&none, 0, sizeof none);
-    refresh(now_ms, r->playing, &room);
+    const int answered = refresh(now_ms, r->playing, &room);
+    if (r->verdict == 'D') {                                                     /* no answer: nothing is changed, nothing is said */
+        CHECK(!answered && tries_busy > 0 && W.busy_ms == now_ms && !W.ticketed && W.self == 0 && W.session == 0 && W.area[0] == 0);
+        CHECK(W.said_state == WORLD_UNSAID && !W.said_why && logged_count("coop: world: ") == 0);
+        if (failures != before) fprintf(stderr, "   (row: %s)\n", r->what);
+        view = saved;
+        return;
+    }
+    CHECK(answered && W.busy_ms == 0 && tries_busy == 0);                         /* (a row that is decided before the ticket is asked never asks the busy lock) */
     if (r->verdict == 'R')
-        CHECK(room.bits == (unsigned)r->bits && !room.holding && room.self == 1 && room.session[1] == 101 && W.ticketed && W.self == 1 && W.session == 101);
+        CHECK(room.bits == (unsigned)r->bits && !room.holding && room.self == 1 && room.session[1] == 101 && room.accepted == 1u << 2 && room.session[2] == 202 &&
+              W.ticketed && W.self == 1 && W.session == 101);
     else if (r->verdict == 'H')
         CHECK(!room.bits && room.holding == 1 && room.self == 1 && room.session[1] == 101 && !W.ticketed && W.self == 1 && W.session == 101);   /* (the layer waits with them) */
     else
@@ -2295,7 +2319,22 @@ static void decision_table(void) {
     ROW("no durable ticket", 'H', "waits: no durable ticket", r.ticket = 0);
     ROW("everything is there", 'R', "runs", r.share = 1);
     ROW("the rule is on for breakables and enemies", 'R', "runs", r.bits = 3);
-    puts("PASS world game side: the room's decision table: not playing, an opt-out, a temporary copy or no place in a room stop; an offer that is absent or not accepted waits whatever its rules say; an accepted offer without the rule stops; a silent relay or no durable ticket wait; else it runs, each with its trace line");
+    /* the gameplay lock is busy when the ticket is asked (the engine's thread holds it for a moment): that is no answer, and no revoked capability: the layer is told nothing, nothing is
+       said and nothing is changed; a row that is decided before the ticket is asked never asks the lock, so a busy lock changes none of them */
+    ROW("busy: not playing", 'F', "stops: the game is not being played", r.playing = 0, r.busy = 1);
+    ROW("busy: this game opted out", 'F', "stops: this game opted out", r.share = 0, r.busy = 1);
+    ROW("busy: a temporary copy", 'F', "stops: a temporary copy", r.copy = 1, r.busy = 1);
+    ROW("busy: left the room", 'F', "stops: not in a room", r.state = COOP_LEFT, r.busy = 1);
+    ROW("busy: the offer is not there", 'H', "waits: the room's offer is not there", r.present = 0, r.busy = 1);
+    ROW("busy: the offer is not accepted", 'H', "waits: the room's offer is not accepted", r.accepted = 0, r.busy = 1);
+    ROW("busy: accepted, rule off", 'F', "stops: the room's rule is off", r.bits = 0, r.busy = 1);
+    ROW("busy: the relay is silent", 'H', "waits: the relay is silent", r.state = COOP_RECONNECTING, r.busy = 1);
+    ROW("busy: the room's own ticket", 'D', "", r.busy = 1);
+    ROW("busy: the room's own ticket, the rule for breakables and enemies", 'D', "", r.busy = 1, r.bits = 3);
+    ROW("busy: the room's own ticket alone (the members' are given)", 'D', "", r.own_busy = 1);
+    ROW("busy: the members' tickets", 'D', "", r.member_busy = 1);
+    ROW("busy: the members' tickets, no durable ticket of its own", 'H', "waits: no durable ticket", r.member_busy = 1, r.ticket = 0);   /* (a real 0 for the room's own is asked first) */
+    puts("PASS world game side: the room's decision table: not playing, an opt-out, a temporary copy or no place in a room stop; an offer that is absent or not accepted waits whatever its rules say; an accepted offer without the rule stops; a silent relay or no durable ticket wait; else it runs, each with its trace line; a busy gameplay lock when the ticket is asked is no answer at all");
 }
 
 /* A gap in the room's offer, as the real game shows it when a member arrives or the relay hiccups. */
@@ -2620,6 +2659,217 @@ static void a_gap_in_the_offer_holds_the_babas(void) {
     puts("PASS world game side: a gap in the room's offer holds the Babas as it holds the pots (the list and the Life policy's table dropped, the policy off but bound, the count kept, all back when the offer is accepted); a rule that is off on an accepted offer stops the Babas and forgets their count");
 }
 
+/* ---- a gameplay lock that is busy is no revoked capability (the seventh hold, h7: both games' logs said `the shared world waits: no durable ticket` and then `runs` about every
+   15 s, 25 times in A's and 9 in B's: the ticket call only TRIES the engine's lock, and a lock the co-op thread held for a moment read as a ticket that was gone. Each flip made the
+   layer drop its engines, so the owner election of a Baba started again, and turned the enemies' Life policy off for the refresh). The call now tells a busy lock (-1) from a ticket
+   that is not there (0), and a refresh that finds the lock busy has no answer: the layer, the roster, the ticket, the decision's state and its trace stay as they were. */
+
+static const char busy_waits[] = "coop: world: the shared world waits: no durable ticket: the gameplay lock stayed busy for 3 s";
+static unsigned state_lines_said(void) { return logged_count("coop: world: the shared world "); }
+static int owner_of(uint64_t hash, uint32_t *epoch) { return coop_owner_owner(&W.world.owner, idof(hash), epoch); }
+static int same_room(const CoopWorldRoom *a, const CoopWorldRoom *b) {   /* (field by field: the struct has padding) */
+    return a->bits == b->bits && a->self == b->self && !memcmp(a->session, b->session, sizeof a->session) && a->accepted == b->accepted && a->area == b->area &&
+           a->status == b->status && a->holding == b->holding && a->difficulty == b->difficulty;
+}
+
+/* Both games in the room, this game's Link near a Deku Baba that the other game listed first (so it owned it) and whose body is far: after the wait this game asks and is handed it
+   (owner: member 1, epoch 2). One of its two pots is broken by this game, and the Baba has taken a hit that is not lethal (100 of 200 units counted: its life has started). */
+typedef struct { uint64_t baba, broken, standing, h_baba, h_broken, h_standing; uint32_t epoch; } BusyScene;
+static BusyScene busy_scene(uint64_t hash) {
+    BusyScene s = {0};
+    fresh();
+    enemies_on(0);
+    new_link();
+    W.trace = 1;
+    s.h_broken = hash + 1, s.h_standing = hash + 2, s.h_baba = hash + 3;
+    peer_lists(s.h_baba, 2);
+    step(2500, &ctx);
+    s.baba = baba_at(s.h_baba, 2, 2, 3.0f);
+    s.broken = pot_at(s.h_broken, 1), s.standing = pot_at(s.h_standing, 5);
+    body_have[2] = 1, body_pose[2].flags = COOP_POS_IN_WORLD, body_pose[2].pos[0] = 60, body_age = 100;
+    snprintf(body_pose[2].area, sizeof body_pose[2].area, "TestField");
+    step(12000, &ctx);
+    CHECK(owner_of(s.h_baba, &s.epoch) == 1 && s.epoch == 2);
+    CHECK(lift_hit(s.baba, 1) == 1);
+    set_life(s.broken, 0);
+    step(500, &ctx);
+    CoopWorldEnemyView v;
+    CHECK(W.n.hits == 1 && view_of(&W.world, s.h_baba, &v) && v.mine && v.remaining == 100 && coop_ledger_total(&W.world.ledger, idof(s.h_baba)) == 100);
+    CHECK(W.n.breaks == 1 && breaks_held() == 1 && W.world.running && W.ticketed && policy_on_state == 1 && pol_hold(s.baba) && enemy_of(s.h_baba) && item_of(s.h_standing));
+    log_clear();
+    return s;
+}
+
+static void a_busy_lock_is_not_a_revoked_capability(void) {
+    BusyScene s = busy_scene(0xBB10);
+    const CoopWorldRoom room0 = W.world.room;
+    const CoopGameplayTicket ticket0 = W.ticket;
+    const unsigned walks = W.n.walks, applied = W.n.applied;
+    uint32_t epoch = 0;
+    CoopWorldEnemyView v;
+    ticket_busy = 1;                                                             /* the engine's thread holds the gameplay lock: every ask says -1 ... */
+    step(2000, &ctx);                                                            /* ... for 19 refreshes, and for 8 more below: 2.8 s in all, a little less than the bound (3 s) */
+    CHECK(tries_busy >= 17 && W.busy_ms != 0);
+    CHECK(state_lines_said() == 0 && !logged("the Life policy is "));            /* no waits, no runs: nothing is said (h7 said both about every 15 s) */
+    CHECK(W.world.running && !W.world.kept && W.ticketed && W.said_state == WORLD_RUNS && !memcmp(&W.ticket, &ticket0, sizeof ticket0));
+    CHECK(same_room(&W.world.room, &room0));                                     /* the layer's room is the last one told: its roster, its sessions, its area */
+    CHECK(owner_of(s.h_baba, &epoch) == 1 && epoch == s.epoch);                  /* the owner engine did not start again: the Baba is this game's, at the same epoch */
+    CHECK(policy_on_state == 1 && pol_hold(s.baba) && enemy_of(s.h_baba) && W.enemies_live && item_of(s.h_standing));   /* the Life policy is on, the listing stands */
+    CHECK(W.n.walks >= walks + 17);                                              /* the walks went on, on the ticket it had */
+    CHECK(coop_ledger_total(&W.world.ledger, idof(s.h_baba)) == 100 && breaks_held() == 1 && view_of(&W.world, s.h_baba, &v) && v.mine && v.remaining == 100);
+    coop_world_break(&peer, idof(s.h_standing), now_ms);                         /* the world plays on: the other game breaks the pot that stands, and it is carried out */
+    step(800, &ctx);
+    CHECK(W.n.applied == applied + 1 && death_started(s.standing) && state_lines_said() == 0 && W.world.running && W.busy_ms != 0);
+    ticket_busy = 0;                                                             /* the lock answers: the same room, nothing to say */
+    step(300, &ctx);
+    CHECK(W.busy_ms == 0 && state_lines_said() == 0 && owner_of(s.h_baba, &epoch) == 1 && epoch == s.epoch && W.world.running);
+    /* the lock busy now and then (300 ms of every 1,500, the h7 pace, about three refreshes of fifteen) for 20 s: the world never flips */
+    const unsigned tries = tries_busy;
+    unsigned lost = 0;
+    for (unsigned t = 0; t < 20000; t += 8) {
+        ticket_busy = now_ms % 1500 < 300;
+        step(8, &ctx);
+        lost += !W.world.running || W.world.kept || !W.ticketed || !policy_on_state || W.said_state != WORLD_RUNS;
+    }
+    ticket_busy = 0;
+    CHECK(tries_busy >= tries + 20 && lost == 0 && state_lines_said() == 0 && !logged("the Life policy is "));
+    CHECK(owner_of(s.h_baba, &epoch) == 1 && epoch == s.epoch && coop_ledger_total(&W.world.ledger, idof(s.h_baba)) == 100 && breaks_held() == 2);   /* (this game's pot and the other game's) */
+    puts("PASS world game side: a gameplay lock that is busy when the ticket is asked is no revoked capability: the world keeps running (no waits or runs line, the Baba's owner and epoch, the Life policy, the ledger, the breaks and the room as they were), through 2.8 s of it and a lock busy now and then");
+}
+
+/* A busy lock on a member's ticket is no answer either: the member stays in the roster. A lock that answers 0 for it later is a member that is not accepted. */
+static void a_busy_member_ticket_keeps_the_member(void) {
+    BusyScene s = busy_scene(0xBB30);
+    uint32_t epoch = 0;
+    CHECK((W.world.room.accepted >> 2 & 1) && W.world.room.session[2] == 202);
+    const CoopWorldRoom room0 = W.world.room;
+    member_ticket_busy = 1;                                                      /* only the members' tickets: the room's own is there */
+    step(2000, &ctx);
+    CHECK(tries_busy >= 15 && W.busy_ms != 0 && state_lines_said() == 0 && W.world.running && W.ticketed);
+    CHECK(same_room(&W.world.room, &room0));                                     /* member 2 is still accepted, with its session, and nobody else is */
+    CHECK(owner_of(s.h_baba, &epoch) == 1 && epoch == s.epoch && policy_on_state == 1);
+    member2_accepted = 0;                                                        /* the member leaves while the lock is busy: no word of it ... */
+    step(1000, &ctx);
+    CHECK((W.world.room.accepted >> 2 & 1) && W.world.room.session[2] == 202 && state_lines_said() == 0 && W.world.running);
+    member_ticket_busy = 0;                                                      /* ... until the lock answers: a real 0 takes it out of the roster, the world runs on */
+    step(300, &ctx);
+    CHECK(!(W.world.room.accepted >> 2 & 1) && W.world.room.session[2] == 0 && W.world.running && W.busy_ms == 0 && state_lines_said() == 0);
+    puts("PASS world game side: a busy lock on a member's ticket keeps the member in the roster and the room as it was; a member that is really not accepted leaves it when the lock answers");
+}
+
+/* A lock that never answers is a ticket this game does not get: after 3 s in a row the world waits, and the trace says why. */
+static void a_lock_that_stays_busy_makes_the_world_wait(void) {
+    BusyScene s = busy_scene(0xBB20);
+    uint32_t epoch = 0;
+    ticket_busy = 1;
+    step(2900, &ctx);
+    CHECK(W.world.running && state_lines_said() == 0 && owner_of(s.h_baba, &epoch) == 1 && epoch == s.epoch);   /* (as for any busy lock, below the bound) */
+    step(600, &ctx);                                                             /* 3.5 s of a lock that never answers */
+    CHECK(W.world.kept && !W.world.running && !W.ticketed && W.said_state == WORLD_WAITS);
+    CHECK(has_line(busy_waits) && state_lines_said() == 1);
+    CHECK(breaks_held() == 1 && coop_ledger_total(&W.world.ledger, idof(s.h_baba)) == 100);   /* a wait keeps the ledger */
+    CHECK(!enemy_of(s.h_baba) && !W.enemies_live && policy_on_state == 0 && logged_count("the Life policy is off") == 1);
+    const unsigned walks = W.n.walks;
+    step(10000, &ctx);
+    CHECK(W.n.walks == walks && state_lines_said() == 1 && W.world.kept && !W.world.running);   /* it goes on waiting, said once, and nothing is walked */
+    ticket_busy = 0;
+    step(600, &ctx);
+    CoopWorldEnemyView v;
+    CHECK(W.world.running && W.ticketed && W.busy_ms == 0 && logged_count("coop: world: the shared world runs") == 1 && state_lines_said() == 2);
+    CHECK(breaks_held() == 1 && view_of(&W.world, s.h_baba, &v) && v.remaining == 100 && policy_on_state == 1);   /* and plays again with what it kept */
+    puts("PASS world game side: a gameplay lock that stays busy for 3 s is taken for a ticket that is not there: the world waits (said once, with the reason), keeps its ledger, and runs again when the lock answers");
+}
+
+/* The bound, exactly (refresh called with its own clock): 3,000 ms of refreshes in a row that found the lock busy; the first one starts the count, a real answer ends it. */
+static void the_busy_bound_is_three_seconds(void) {
+    for (int which = 0; which < 4; which++) {                                    /* every ticket; the members' tickets; the third member's (the second one's was given first); the room's own alone */
+        const int before = failures;
+        fresh();
+        W.trace = 1;
+        CoopWorldRoom room;
+        int *busy = which == 3 ? &own_ticket_busy : which ? &member_ticket_busy : &ticket_busy;
+        const int on = which == 2 ? 3 : 1;
+        const uint64_t t0 = now_ms + 1000;
+        CHECK(refresh(now_ms, 1, &room) == 1 && W.ticketed && W.busy_ms == 0 && W.said_state == WORLD_RUNS);
+        log_clear();
+        *busy = on;
+        CHECK(refresh(t0, 1, &room) == 0 && W.busy_ms == t0 && W.ticketed && W.said_state == WORLD_RUNS);   /* the first -1 starts the count and answers nothing */
+        CHECK(refresh(t0 + 1500, 1, &room) == 0 && W.busy_ms == t0 && refresh(t0 + 2999, 1, &room) == 0 && W.ticketed && state_lines_said() == 0);
+        CHECK(refresh(t0 + 3000, 1, &room) == 1);                                /* 3,000 ms: the lock is taken for a ticket that is not there */
+        CHECK(room.holding == 1 && !room.bits && !room.accepted && room.self == 1 && room.session[1] == 101 && !W.ticketed && W.self == 1 && W.session == 101);
+        CHECK(has_line(busy_waits) && state_lines_said() == 1 && W.said_state == WORLD_WAITS);
+        CHECK(refresh(t0 + 3100, 1, &room) == 1 && room.holding == 1 && !W.ticketed && state_lines_said() == 1 && W.busy_ms == t0);   /* it goes on waiting, said once */
+        *busy = 0;
+        CHECK(refresh(t0 + 3200, 1, &room) == 1 && room.bits == 1 && !room.holding && W.ticketed && W.busy_ms == 0);
+        CHECK(has_line("coop: world: the shared world runs") && state_lines_said() == 2);
+        /* two stretches that are not one: a real answer between them ends the count */
+        log_clear();
+        const uint64_t t1 = t0 + 10000;
+        *busy = on;
+        CHECK(refresh(t1, 1, &room) == 0 && refresh(t1 + 2999, 1, &room) == 0);
+        *busy = 0;
+        CHECK(refresh(t1 + 3000, 1, &room) == 1 && W.busy_ms == 0 && room.bits == 1);
+        *busy = on;
+        CHECK(refresh(t1 + 3100, 1, &room) == 0 && W.busy_ms == t1 + 3100 && refresh(t1 + 3100 + 2999, 1, &room) == 0 && W.ticketed && state_lines_said() == 0);
+        if (failures != before) fprintf(stderr, "   (the %s)\n", which == 3 ? "room's own ticket alone" : which == 2 ? "third member's ticket" : which ? "members' tickets" : "tickets");
+    }
+    puts("PASS world game side: the busy bound is 3,000 ms of refreshes in a row (2,999 is not), for every ticket, the room's own alone and the members' (the first and a later one), and a real answer between two stretches ends the count");
+}
+
+/* No answer leaves the state of the decision as it was: nothing yet (the first refresh finds the lock busy), or a wait that the busy lock keeps. */
+static void no_answer_leaves_everything_as_it_was(void) {
+    CoopWorldRoom room;
+    fresh();
+    W.trace = 1;
+    W.self = 0, W.session = 0;
+    ticket_busy = 1;
+    CHECK(refresh(now_ms, 1, &room) == 0 && !W.ticketed && W.self == 0 && W.session == 0 && W.said_state == WORLD_UNSAID && !W.area[0] && logged_count("coop: world: ") == 0);
+    fresh();
+    W.trace = 1;
+    offer_accepted = 0;                                                          /* the room waits for its acceptance ... */
+    CHECK(refresh(now_ms, 1, &room) == 1 && room.holding == 1 && W.said_state == WORLD_WAITS && state_lines_said() == 1);
+    offer_accepted = 1, ticket_busy = 1;                                         /* ... it is accepted, and the lock is busy: no word yet, so it still waits, and says nothing */
+    log_clear();
+    CHECK(refresh(now_ms + 100, 1, &room) == 0 && W.said_state == WORLD_WAITS && !W.ticketed && state_lines_said() == 0);
+    ticket_busy = 0;
+    CHECK(refresh(now_ms + 200, 1, &room) == 1 && room.bits == 1 && W.ticketed && has_line("coop: world: the shared world runs") && state_lines_said() == 1);
+    puts("PASS world game side: a refresh that finds the lock busy changes and says nothing: not the first one, and not the one after a wait; the world runs when the lock answers");
+}
+
+/* A real 0 is still a ticket that is not there: the world waits, says so at once and drops its engines (the owner election, the listing, the Life policy), and the ledger stays. */
+static void a_real_missing_ticket_still_waits_and_drops_only_the_engines(void) {
+    BusyScene s = busy_scene(0xBB40);
+    ticket_missing = 1;
+    step(1000, &ctx);
+    CHECK(logged_count("coop: world: the shared world waits: no durable ticket") == 1 && state_lines_said() == 1 && !logged("gameplay lock"));
+    CHECK(W.world.kept && !W.world.running && !W.ticketed && W.said_state == WORLD_WAITS && W.busy_ms == 0 && tries_busy == 0);
+    CHECK(owner_of(s.h_baba, NULL) == 0 && !enemy_of(s.h_baba) && !W.enemies_live && policy_on_state == 0);   /* the engines are gone ... */
+    CHECK(breaks_held() == 1 && coop_ledger_total(&W.world.ledger, idof(s.h_baba)) == 100);   /* ... the ledger is not */
+    ticket_missing = 0;
+    step(600, &ctx);
+    CoopWorldEnemyView v;
+    CHECK(W.world.running && W.ticketed && state_lines_said() == 2 && breaks_held() == 1 && view_of(&W.world, s.h_baba, &v) && v.remaining == 100 && policy_on_state == 1);
+    puts("PASS world game side: a ticket that is really not there (0) still makes the world wait at once and drop its engines, and forget nothing else");
+}
+
+/* A closed gate ends a count of busy refreshes as it ends the listing: a lock that was busy for 2.5 s before a menu is not busy for 3 s a second and a half after it. */
+static void a_closed_gate_ends_the_busy_count(void) {
+    BusyScene s = busy_scene(0xBB50);
+    ticket_busy = 1;
+    step(2500, &ctx);
+    CHECK(W.busy_ms != 0 && W.world.running);
+    closed_for(1000);                                                            /* a menu: the gate's own wait */
+    CHECK(W.world.kept && !W.world.running && W.busy_ms == 0);
+    reopened();
+    step(1500, &ctx);                                                            /* the lock is still busy: no answer, so the world is still waiting; 1.5 s of it, not 5 */
+    CHECK(W.world.kept && !W.world.running && !logged("gameplay lock") && W.busy_ms != 0);
+    ticket_busy = 0;
+    step(600, &ctx);
+    CoopWorldEnemyView v;
+    CHECK(W.world.running && breaks_held() == 1 && view_of(&W.world, s.h_baba, &v) && v.remaining == 100 && W.busy_ms == 0);
+    puts("PASS world game side: a closed gate ends the count of busy refreshes: the lock is not taken for gone 3 s after a menu that came in the middle of it");
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
@@ -2699,6 +2949,13 @@ int main(int argc, char **argv) {
     a_closed_gate_and_its_end_are_said_once();
     breaks_held_changes_are_said();
     a_gap_in_the_offer_holds_the_babas();
+    a_busy_lock_is_not_a_revoked_capability();
+    a_busy_member_ticket_keeps_the_member();
+    a_lock_that_stays_busy_makes_the_world_wait();
+    the_busy_bound_is_three_seconds();
+    no_answer_leaves_everything_as_it_was();
+    a_real_missing_ticket_still_waits_and_drops_only_the_engines();
+    a_closed_gate_ends_the_busy_count();
     if (failures) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;

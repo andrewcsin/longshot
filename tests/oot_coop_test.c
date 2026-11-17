@@ -2041,6 +2041,55 @@ static void check_scenes(Ctx *c) {
     CHECK(build_table(c, mgr) == 1 && G.schema == plain_schema && G.nscene == 0);   /* no list, the schema of before */
     printf("PASS: story scenes: classified, held, applied and told to the engine by the room's rule; the list is awaited; the rule is read from the offer\n");
 }
+/* The ticket calls under the gameplay lock (host/oot_coop.c): the plain one reads a lock that is busy this moment as no ticket (0), which is right for a caller that asks
+   once a frame and wants the ticket; the _try one says -1 for it (no answer: nothing was asked, nothing is known, and it is no revocation), and 1 or 0 only when it asked.
+   The shared world's decision reads the second: the seventh hold (h7) showed a world that waited and ran again about every 15 s because a busy lock was taken for a
+   capability that was gone. */
+static void check_ticket_try(void) {
+#ifdef OOT_TICKET_TRY_MISSING   /* (a source before the call: the check fails, the fixture still builds) */
+    CHECK(0 && "host/oot_coop.c has no hos_oot_coop_gameplay_ticket_try");
+#else
+    const CoopGameplay saved = G.gameplay;   /* (what the checks after this one are given: left as it was) */
+    G.gameplay = (CoopGameplay){0};
+    const CoopGameplayWriter world = {COOP_GAMEPLAY_VERSION, sizeof world, COOP_GAMEPLAY_WORLD, COOP_GAMEPLAY_DURABLE, sizeof(int), body_ok};
+    CHECK(coop_gameplay_register(&G.gameplay, &world));
+    CoopGameplayContext context = {0};
+    context.version = COOP_GAMEPLAY_VERSION, context.size = sizeof context, context.capabilities = COOP_GAMEPLAY_DURABLE;
+    context.offer = 9, context.rules_epoch = 3, context.terms = 7, context.room_session = 101, context.save_generation = 1, context.area_generation = 1;
+    context.accepted_session[2] = 202;
+    coop_gameplay_publish(&G.gameplay, &context);
+    lock_held = 0;
+    CoopGameplayTicket mine, theirs, plain, other, none;
+    /* asked: the room's own ticket (the room's session) and an accepted member's (its session) */
+    CHECK(hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 0, &mine) == 1 && mine.slot == COOP_GAMEPLAY_WORLD && mine.member == 0 && mine.session == 101 && ticket_works(&mine));
+    CHECK(hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 2, &theirs) == 1 && theirs.member == 2 && theirs.session == 202 && ticket_works(&theirs));
+    CHECK(hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, &plain) == 1 && !memcmp(&plain, &mine, sizeof plain));   /* (the plain call gives the same ticket) */
+    /* asked and not available is a real answer: a member nobody accepted, an id that is no member, a slot with no writer */
+    memset(&none, 0x5a, sizeof none);
+    CHECK(hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 3, &none) == 0 && !ticket_works(&none));
+    CHECK(hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, COOP_GAMEPLAY_MEMBERS + 1, &none) == 0);
+    CHECK(hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_PROGRESS, 0, &none) == 0);
+    /* the lock is busy: -1 whatever the answer would have been, and the ticket is left alone; the plain call says 0 */
+    lock_held = 1;
+    memset(&other, 0x5a, sizeof other);
+    memcpy(&none, &other, sizeof none);
+    CHECK(hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 0, &other) == -1 && !memcmp(&other, &none, sizeof other));
+    CHECK(hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 2, &other) == -1 && !memcmp(&other, &none, sizeof other));
+    CHECK(hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 3, &other) == -1 && hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_PROGRESS, 0, &other) == -1);
+    CHECK(hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, &other) == 0 && hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 2, &other) == 0);
+    lock_held = 0;
+    CHECK(ticket_works(&mine) && ticket_works(&theirs));   /* (a ticket given before is as good as it was: a busy lock changed nothing) */
+    /* the capability really gone (the context closed): 0 for each, and a busy lock is still no answer */
+    coop_gameplay_publish(&G.gameplay, &(CoopGameplayContext){0});
+    CHECK(hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 0, &none) == 0 && hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 2, &none) == 0);
+    CHECK(!ticket_works(&mine) && !ticket_works(&theirs));
+    lock_held = 1;
+    CHECK(hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 0, &none) == -1);
+    lock_held = 0;
+    G.gameplay = saved;
+#endif
+}
+
 int main(int argc, char **argv) {
     if (argc == 2) {
         check_accept_log(!strcmp(argv[1], "accept-log-pvp") ? COOP_ROOM_PVP_SETUP : COOP_ROOM_COOP);
@@ -2996,6 +3045,7 @@ int main(int argc, char **argv) {
     check_consent_publication();
     check_consent_keep_publication();
     check_consent_relax_publication();
+    check_ticket_try();
     check_accept_log(COOP_ROOM_COOP);
     check_accept_log(COOP_ROOM_PVP_SETUP);
     check_hud_refresh(&c);

@@ -18,7 +18,10 @@ no save loaded and a temporary copy (a hard stop: end) forget at once; the summa
 offer decides in a table (decide): not playing, an opt-out, a temporary copy or no place in a room stop the world and it forgets; an offer that is absent or not accepted
 makes it wait and keep its breaks whatever the rules of that offer say (a new offer may carry none, and an unaccepted offer's rules are not consent); an accepted offer
 without the rule stops it; a silent relay or no durable ticket make it wait; else it runs. Each change of that state and its reason is one trace line, and each change of the
-number of breaks the layer holds is one ("breaks held N -> M").
+number of breaks the layer holds is one ("breaks held N -> M"). A gameplay lock that is busy when a ticket is asked (the ticket call says -1, not 0: the room's own ticket or a
+member's) is no answer and no revoked capability (the seventh hold, h7): the refresh has none, so the layer is not told again and keeps running (no waits or runs line, the Baba's
+owner and epoch, the Life policy, the ledger, the breaks, the roster and the ticket as they were); a real 0 still waits and drops only the engines; 3,000 ms of refreshes in a row
+that find it busy are a ticket that is not there (the world waits, with the reason said), a real answer or a closed gate ends the count.
 
 The same fixture covers the Deku Baba (Enemy_Dekubaba, bit 2 of the rule): listed with its maximum life, the Life policy that holds a lethal hit at 1 and queues
 the losses, the walk that counts them, lowers the life cell, writes the death (a death word of 0x0 at rest, as a pot's: no bit 13 is asked) or deletes the Baba
@@ -50,12 +53,12 @@ MUTATIONS = {
     "stale-actor-written": ("if (!kind || s.hash != w->hash || s.number != w->number) return 0;", "if (!kind) return 0;"),
     "no-delete-fallback": ("if (now - it->tried_ms >= APPLY_DELETE_MS) {", "if (0) {"),
     "unloaded-is-a-break": ("if (dist(it->pos, link) <= near && W.area[0]) {", "if (1) {"),
-    "no-consent-check": ('if (!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, ticket)) VERDICT(WORLD_WAITS, "no durable ticket");', 'if (0) VERDICT(WORLD_WAITS, "no durable ticket");'),
+    "no-consent-check": ("const int ticketed = hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 0, ticket);", "const int ticketed = 1;"),
     "opt-out-ignored": ('if (!W.share) VERDICT(WORLD_STOPS, "this game opted out");', 'if (0) VERDICT(WORLD_STOPS, "this game opted out");'),
     "census-not-counted": ("kc->named++;", ""),
     "death-never-said": ("if (W.trace && it->applied && s->dying && !it->death_said) {", "if (0) {"),
     "left-never-said": ("if (W.trace && it->applied && !it->left_said) {", "if (0) {"),
-    "unaccepted-room-forgets": ("room->self = v.self, room->session[v.self] = v.session, room->holding = 1;", "room->self = 0;"),
+    "unaccepted-room-forgets": ("        room->holding = 1;\n        return 1;\n", "        room->self = 0;\n        return 1;\n"),
     "reconnecting-forgets": ("if ((v->state != COOP_JOINED && v->state != COOP_RECONNECTING) ||", "if (v->state != COOP_JOINED ||"),
     "temporary-copy-waits": ('if (coop_profile_active()) VERDICT(WORLD_STOPS, "a temporary copy");', 'if (0) VERDICT(WORLD_STOPS, "a temporary copy");'),
     # the registry census (what a first run in the real game that lists nothing reads)
@@ -297,18 +300,20 @@ MUTATIONS = {
     "rule-read-after-the-relay": ('    if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_STOPS, "the room\'s rule is off");\n    if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");\n',
                                   '    if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");\n    if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_STOPS, "the room\'s rule is off");\n'),
     "rule-read-after-the-ticket": ('    if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_STOPS, "the room\'s rule is off");\n    if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");\n'
-                                   '    if (!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, ticket)) VERDICT(WORLD_WAITS, "no durable ticket");\n',
+                                   '    const int ticketed = hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 0, ticket);\n    if (ticketed < 0) VERDICT(WORLD_DEFERS, "");\n'
+                                   '    if (!ticketed) VERDICT(WORLD_WAITS, "no durable ticket");\n',
                                    '    if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");\n'
-                                   '    if (!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, ticket)) VERDICT(WORLD_WAITS, "no durable ticket");\n'
+                                   '    const int ticketed = hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 0, ticket);\n    if (ticketed < 0) VERDICT(WORLD_DEFERS, "");\n'
+                                   '    if (!ticketed) VERDICT(WORLD_WAITS, "no durable ticket");\n'
                                    '    if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_STOPS, "the room\'s rule is off");\n'),
     "relay-silent-runs": ('if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");', 'if (0) VERDICT(WORLD_WAITS, "the relay is silent");'),
     "relay-silent-forgets": ('if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");', 'if (v->state == COOP_RECONNECTING) VERDICT(WORLD_STOPS, "the relay is silent");'),
     "no-ticket-forgets": ('VERDICT(WORLD_WAITS, "no durable ticket");', 'VERDICT(WORLD_STOPS, "no durable ticket");'),
-    "stop-is-told-as-a-wait": ("    if (state == WORLD_STOPS) return;\n", "    if (0) return;\n"),
-    "wait-is-told-as-a-run": ("    if (state == WORLD_WAITS) {\n        room->self = v.self,", "    if (0) {\n        room->self = v.self,"),
-    "hold-without-holding-flag": ("room->session[v.self] = v.session, room->holding = 1;", "room->session[v.self] = v.session;"),
-    "hold-without-session": ("room->self = v.self, room->session[v.self] = v.session, room->holding = 1;", "room->self = v.self, room->holding = 1;"),
-    "ticket-flag-not-cleared": ("    W.ticketed = 0;\n    CoopOffer offer;", "    CoopOffer offer;"),
+    "stop-is-told-as-a-wait": ("    if (state == WORLD_STOPS) return 1;\n", "    if (0) return 1;\n"),
+    "wait-is-told-as-a-run": ("    if (state == WORLD_WAITS) {\n        room->holding = 1;", "    if (0) {\n        room->holding = 1;"),
+    "hold-without-holding-flag": ("        room->holding = 1;\n        return 1;\n", "        return 1;\n"),
+    "hold-without-session": ("    room->self = v.self, room->session[v.self] = v.session;\n    if (state == WORLD_WAITS) {", "    room->self = v.self;\n    if (state == WORLD_WAITS) {"),
+    "ticket-flag-not-cleared": ("    W.ticketed = 0;\n    if (state == WORLD_STOPS) return 1;\n", "    if (state == WORLD_STOPS) return 1;\n"),
     # what the trace says about the state: once for each change of the state or of its reason, with the reason spelled
     "state-said-every-refresh": ("if (state == W.said_state && !strcmp(why, W.said_why)) return;", "if (0) return;"),
     "state-reason-change-unsaid": ("if (state == W.said_state && !strcmp(why, W.said_why)) return;", "if (state == W.said_state) return;"),
@@ -332,6 +337,31 @@ MUTATIONS = {
     "held-not-said-after-a-walk": ("    say_held();\n    ReleaseSRWLockExclusive(&W.game_lock);\n}\n\nvoid hos_oot_coop_world_start", "    ReleaseSRWLockExclusive(&W.game_lock);\n}\n\nvoid hos_oot_coop_world_start"),
     "held-not-said-after-a-stop": ('(breaks held %u)", held);\n    say_held();\n}', '(breaks held %u)", held);\n}'),
     "held-not-said-after-a-wait": ("CLOSED_FORGET_MS / 1000u, held);\n    say_held();\n}", "CLOSED_FORGET_MS / 1000u, held);\n}"),
+    # a gameplay lock that is busy when a ticket is asked is no answer (the seventh hold, h7): the room's own ticket and the members', the refresh that has none, the bound and the count
+    "busy-own-ticket-waits": ('VERDICT(WORLD_DEFERS, "");', 'VERDICT(WORLD_WAITS, "no durable ticket");'),
+    "busy-own-ticket-forgets": ('VERDICT(WORLD_DEFERS, "");', 'VERDICT(WORLD_STOPS, "no durable ticket");'),
+    "busy-own-ticket-runs": ('VERDICT(WORLD_DEFERS, "");', 'VERDICT(WORLD_RUNS, "");'),
+    "own-ticket-plain-call": ("hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, 0, ticket)", "hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, ticket)"),
+    "member-tickets-plain-call": ("hos_oot_coop_gameplay_ticket_try(COOP_GAMEPLAY_WORLD, (unsigned)m, &t)", "hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, (unsigned)m, &t)"),
+    "busy-member-ticket-drops-the-member": ("        if (given < 0) state = WORLD_DEFERS;\n        else if (given)", "        if (given < 0) (void)0;\n        else if (given)"),
+    "busy-member-ticket-accepts-the-member": ("        if (given < 0) state = WORLD_DEFERS;\n        else if (given)", "        if (given < 0) room->accepted |= 1u << m;\n        else if (given)"),
+    "busy-member-ticket-forgets": ("if (given < 0) state = WORLD_DEFERS;", "if (given < 0) state = WORLD_STOPS;"),
+    "busy-member-ticket-waits": ("if (given < 0) state = WORLD_DEFERS;", "if (given < 0) state = WORLD_WAITS;"),
+    "busy-clears-the-ticket-flag": ("TICKET_BUSY_MS) return 0;", "TICKET_BUSY_MS) { W.ticketed = 0; return 0; }"),
+    "busy-says-waits": ("TICKET_BUSY_MS) return 0;", 'TICKET_BUSY_MS) { say_state(WORLD_WAITS, "no durable ticket"); return 0; }'),
+    "busy-updates-the-layer": ("TICKET_BUSY_MS) return 0;", "TICKET_BUSY_MS) return 1;"),
+    "refresh-answer-ignored": ("if (refresh(now, 1, &room)) {", "if (refresh(now, 1, &room) || 1) {"),
+    "busy-bound-never": ("if (now - W.busy_ms < TICKET_BUSY_MS) return 0;", "if (1) return 0;"),
+    "busy-bound-at-once": ("if (now - W.busy_ms < TICKET_BUSY_MS) return 0;", "if (0) return 0;"),
+    "busy-bound-one-ms-late": ("if (now - W.busy_ms < TICKET_BUSY_MS) return 0;", "if (now - W.busy_ms <= TICKET_BUSY_MS) return 0;"),
+    "busy-bound-two-seconds": ("TICKET_BUSY_MS = 3000", "TICKET_BUSY_MS = 2000"),
+    "busy-bound-four-seconds": ("TICKET_BUSY_MS = 3000", "TICKET_BUSY_MS = 4000"),
+    "busy-count-never-starts": ("        if (!W.busy_ms) W.busy_ms = now;\n", ""),
+    "busy-count-restarts-at-each-refresh": ("if (!W.busy_ms) W.busy_ms = now;", "W.busy_ms = now;"),
+    "busy-count-not-ended-by-an-answer": ("    } else W.busy_ms = 0;\n", "    }\n"),
+    "busy-count-not-ended-by-a-gate": ("    W.busy_ms = 0;   /* (the count of refreshes that found the gameplay lock busy ends with the gate: the lock was not asked meanwhile) */\n", ""),
+    "busy-wait-keeps-the-members-it-found": ("        memset(room, 0, sizeof *room);\n        state = WORLD_WAITS,", "        state = WORLD_WAITS,"),
+    "busy-reason-spelled": ('stayed busy for 3 s";', 'stayed busy for 4 s";'),
 }
 
 # each reason is spelled as the trace says it: a changed word is a changed line

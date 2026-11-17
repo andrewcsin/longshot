@@ -1911,6 +1911,17 @@ int hos_oot_coop_gameplay_ticket(unsigned slot, unsigned member, CoopGameplayTic
     return ok;
 }
 
+/* The same ask, told apart (the shared world's decision reads it): 1 given, 0 not available, -1 the lock is busy this moment (the ask is deferred, it is no revocation:
+   hos_oot_coop_gameplay_ticket above says 0 for a busy lock, which is right for a caller that asks once a frame and only wants the ticket). *ticket is left alone for -1. */
+int hos_oot_coop_gameplay_ticket_try(unsigned slot, unsigned member, CoopGameplayTicket *ticket) {
+    if (!TryAcquireSRWLockExclusive(&G.lock)) return -1;
+    const uint64_t session = member && member <= COOP_GAMEPLAY_MEMBERS ? G.gameplay.context.accepted_session[member] :
+                             !member ? G.gameplay.context.room_session : 0;
+    const int ok = coop_gameplay_ticket(&G.gameplay, slot, member, session, ticket);
+    ReleaseSRWLockExclusive(&G.lock);
+    return ok;
+}
+
 int hos_oot_coop_gameplay_dispatch(const CoopGameplayTicket *ticket, const void *payload, size_t size, void *game) {
     if (!TryAcquireSRWLockExclusive(&G.lock)) return -1;   /* defer, not a revocation */
     const int ok = coop_gameplay_dispatch(&G.gameplay, ticket, payload, size, game);

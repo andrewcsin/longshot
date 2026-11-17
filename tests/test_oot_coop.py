@@ -61,6 +61,10 @@ flag database in a fake guest memory (a getter and setters stand in for the game
 - and the wiring: one call at the end of the present (host/nvn_native.c), the RomFS open hook and the save-writer
   bookkeeping in host/nn_fs.c, no direct write of the flag table (HOS_COOP_ACCEPT and HOS_COOP_TEST_SET refused from
   longshot_env.txt: tests/test_env_file.py).
+- the gameplay ticket calls under the gameplay lock (the shared world's decision reads the second): the plain call reads a lock that is busy this moment as no ticket (0), the
+  _try call (hos_oot_coop_gameplay_ticket_try) says -1 for it (no answer, never a revoked capability; the ticket is left alone), 1 for a ticket given (the room's own with the room's
+  session, an accepted member's with its session) and 0 only when it asked and the capability is not there (a member nobody accepted, an id that is no member, a slot with no
+  writer, a context that is closed); --mutations breaks the call in four places (ticket-try-*).
 - acceptance logs run the real offer_update and signed progress engine: Co-op still reports copy/apply, while PvP
   describes setup only both before and after a completed copy; the PvP progress gate stays closed.
 
@@ -117,7 +121,7 @@ PIECES = [
     "static void publish(", "static int scenes_rule(", "static void offer_update(",
     "int hos_oot_coop_presence_play(",
     "enum { SAVE_SLOTS", "static struct {\n    SRWLOCK lock;\n    uint64_t lineage;", "static int slot_of(", "static void files_title(", "static void files_note(", "static int files_commit(",
-    "int hos_oot_coop_hud_due(",
+    "int hos_oot_coop_hud_due(", "int hos_oot_coop_gameplay_ticket(", "int hos_oot_coop_gameplay_ticket_try(",
     "static void unbind(", "static void say_counts(", "static void bind_tables(", "static int player_in_world(",
     "static volatile int title_starts;", "void hos_oot_coop_rom_open(", "void hos_oot_coop_save_written(", "static int gate(", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
     "static void gameplay_context_locked(", "static int start(", "static void copy_present(", "void hos_oot_coop_present(",
@@ -137,6 +141,8 @@ OPTIONAL_PIECES = {"#define S_HINT_BALLOON", "#define S_GUIDE_NEW", "#define S_G
 # (the HUD's refresh of a dungeon's map, compass and boss key: a source before it lacks them)
 OPTIONAL_PIECES |= {"#define M_GET_MAP", "#define M_GET_COMPASS", "#define M_GET_BOSS_KEY", "static void pick_hud(", "static void add_nested_hud(", "enum { HUD_REFRESH_MS",
                     "static void hud_note(", "int hos_oot_coop_hud_due("}
+# (the ticket call that tells a busy lock from a ticket that is not there: a source before it lacks it)
+OPTIONAL_PIECES |= {"int hos_oot_coop_gameplay_ticket_try("}
 
 
 def piece(text, marker):
@@ -340,6 +346,12 @@ MUTATIONS = {
     "chest-list-empty": ("if (G.flags[i].chest) G.chests[G.nchests++] = i;", "if (0) G.chests[G.nchests++] = i;"),
     "chests-read-in-slices-only": ("for (int i = 0; i < G.nchests; i++) {   /* the chests' flags every frame", "for (int i = 0; i < 0 * G.nchests; i++) {   /* the chests' flags every frame"),
     "bind-keeps-the-room-mark": ("        f->room_set = 0;\n", ""),
+    # the ticket call that tells a busy lock (-1) from a ticket that is not there (0): the shared world waits only for the second
+    "ticket-try-busy-is-none": ("    if (!TryAcquireSRWLockExclusive(&G.lock)) return -1;\n    const uint64_t session", "    if (!TryAcquireSRWLockExclusive(&G.lock)) return 0;\n    const uint64_t session"),
+    "ticket-try-busy-is-given": ("    if (!TryAcquireSRWLockExclusive(&G.lock)) return -1;\n    const uint64_t session", "    if (!TryAcquireSRWLockExclusive(&G.lock)) return 1;\n    const uint64_t session"),
+    "ticket-try-ignores-the-lock": ("    if (!TryAcquireSRWLockExclusive(&G.lock)) return -1;\n    const uint64_t session", "    const uint64_t session"),
+    "ticket-try-room-session-for-members": ("G.gameplay.context.accepted_session[member] :\n                             !member ? G.gameplay.context.room_session : 0;\n    const int ok = coop_gameplay_ticket(&G.gameplay, slot, member, session, ticket);\n    ReleaseSRWLockExclusive(&G.lock);\n    return ok;\n}\n\nint hos_oot_coop_gameplay_dispatch",
+                                            "G.gameplay.context.room_session :\n                             !member ? G.gameplay.context.room_session : 0;\n    const int ok = coop_gameplay_ticket(&G.gameplay, slot, member, session, ticket);\n    ReleaseSRWLockExclusive(&G.lock);\n    return ok;\n}\n\nint hos_oot_coop_gameplay_dispatch"),
 }
 
 
@@ -356,6 +368,8 @@ def run_fixture(a, host, coop, temp, name, tries, argv=()):
             str(host / "coop_scenes.c"), str(host / "coop_proto.c"), str(ROOT / "third_party" / "monocypher" / "monocypher.c"), "-lm", "-o", str(exe)]
     if "int hos_oot_coop_hud_due(" not in coop:   # (a source before the HUD's refresh: the fixture's checks fail, it still builds)
         base.insert(1, "-DOOT_HUD_DUE_MISSING")
+    if "int hos_oot_coop_gameplay_ticket_try(" not in coop:   # (a source before the busy lock's own answer: the check fails, the fixture still builds)
+        base.insert(1, "-DOOT_TICKET_TRY_MISSING")
     for extra in tries:
         r = subprocess.run(base + extra, capture_output=True, text=True, timeout=300)
         if r.returncode == 0:

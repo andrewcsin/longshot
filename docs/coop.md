@@ -2926,7 +2926,7 @@ two-game proof of its round exists; **design** means this text is the contract t
   | 6 | the offer is there and not accepted, **whatever its rules say** | waits, keeps | `the room's offer is not accepted` |
   | 7 | the offer is accepted and rule 48 is off, absent or only a kind this build does not act on | stopped, forgets | `the room's rule is off` |
   | 8 | the relay is silent (reconnecting) | waits, keeps | `the relay is silent` |
-  | 9 | no durable ticket | waits, keeps | `no durable ticket` |
+  | 9 | no durable ticket (the ticket call said 0, the capability is not there; a lock that is busy this moment is not this row: below) | waits, keeps | `no durable ticket` |
   | 10 | everything is there | runs | |
 
   A wait fills the layer's `holding` room with this game's member id and session (the adapter remembers them whenever it knows them, so a closed gate can make the
@@ -2939,6 +2939,20 @@ two-game proof of its round exists; **design** means this text is the contract t
   ticket, a closed gate), or stops, what this game listed of them is dropped, the Life policy's table is emptied and the policy is off (`hos_oot_hits_policy_on(0)`;
   it stays bound), and it is on only while the world runs. A wait keeps the layer's ledger, so a Baba whose life started keeps its count and is listed again with it
   when the offer is accepted again; a stop forgets the count as it forgets the breaks.
+- **A busy gameplay lock is not a revoked capability (the seventh hold, h7).** The last two-game hold passed the first round in the pictures, but both logs said `the shared world
+  waits: no durable ticket` and then `the shared world runs` about every 15 s (25 times in A's, 9 in B's). `hos_oot_coop_gameplay_ticket` only *tries* the engine's lock
+  (the co-op thread holds it for a moment now and then) and read a lock it could not take as "no ticket", the one row of the table that is about a capability that is gone.
+  Every flip made the layer drop its engines (the owner engine starts again at each wait and start: the election and the hand-overs of a Baba restart; the ledger stays) and
+  turned the enemies' Life policy off for the refresh. `hos_oot_coop_gameplay_dispatch` already answered -1 for a busy lock ("defer, not a revocation"); the new
+  `hos_oot_coop_gameplay_ticket_try` does the same for the ticket: **1** given, **0** not available (a real answer), **-1** the lock is busy (no answer; the ticket is left alone).
+  The plain call stays as it was for the callers that ask once a frame and only want the ticket. The shared world asks with `_try` for the room's own ticket (the table's row 9)
+  and for each member's (the roster), and **a refresh that finds the lock busy has no answer**: `refresh` returns 0 and nothing changes (the layer is not told again and
+  keeps running on the last room, so the owner state, the ledger, the breaks, the listing and the Life policy are as they were; the ticket and its flag, the roster, the
+  decision's state and its trace stay; no `waits` or `runs` line), and the next refresh, 100 ms later, asks again. A -1 for a member's ticket is no answer for that member
+  either (a member is not dropped for it); a real 0 for it is a member that is not accepted, as before, and a real 0 for the room's own ticket still waits at once and drops only
+  the engines. A lock that **never** answers is a capability this game does not get: after `TICKET_BUSY_MS` (3 s) of refreshes in a row that found it busy (the first starts
+  the count; any refresh that got an answer, and a closed gate, ends it) the world waits, and the trace says `the shared world waits: no durable ticket: the gameplay lock
+  stayed busy for 3 s` once; it runs again, with one line, when the lock answers.
 - **A menu, a pause, a cutscene, a loading screen or an area change: the world waits, and keeps what it knew for a minute.** A real player closes the
   game's gate (the game is not being played) all the time, and the second hold (h4) showed what forgetting at once cost: a game broke two pots, its player
   opened the Insert menu to press Accept, the gate closed, the world stopped and forgot both breaks, and the game that joined was given nothing. Now the

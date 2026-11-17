@@ -46,7 +46,10 @@ int hos_oot_coop_presence(void);   /* accepted signed COOP_PRESENCE_* mask; 0 wh
    checks its own explicitly present rule; native effects additionally use owner tickets below. NULL outputs allowed. */
 int hos_oot_coop_presentation(CoopRules *rules, uint32_t *members);
 int hos_oot_coop_gameplay_register(const CoopGameplayWriter *writer);
-int hos_oot_coop_gameplay_ticket(unsigned slot, unsigned member, CoopGameplayTicket *ticket);
+int hos_oot_coop_gameplay_ticket(unsigned slot, unsigned member, CoopGameplayTicket *ticket);   /* 1 given; 0 not given, which is also what a busy lock reads as */
+/* The same ticket, told apart: 1 given, 0 not available (a real answer: the capability is not there), -1 the lock is busy this moment (nothing was asked, so nothing is
+   known: defer and ask again; it is no revocation, as hos_oot_coop_gameplay_dispatch's -1 is none). *ticket is written for 1 and 0 and left alone for -1. */
+int hos_oot_coop_gameplay_ticket_try(unsigned slot, unsigned member, CoopGameplayTicket *ticket);
 int hos_oot_coop_gameplay_dispatch(const CoopGameplayTicket *ticket, const void *payload, size_t size, void *game);
 /* Temporary-kit readback, never a duel permission. Current accepted context only. */
 int hos_oot_coop_kit_ready(uint32_t offer, uint32_t epoch);

@@ -68,8 +68,8 @@ struct PipeEntry {
 struct { bool on = false; void skipped() {} void pipeline(bool, bool) {} void pipeline_made(unsigned char) {} } use;
 struct { long long pipes_new = 0; } use_counters;
 struct Targets { bool persistent = true; };
-struct NvnState { unsigned char rt_water = 0; };
-namespace rt { inline bool water_choice(const Program&) { return false; } }
+struct NvnState {};
+namespace rt { inline bool water_choice(const Program&) { return false; } inline bool water_marked(const NvnState&) { return false; } inline void water_mark(NvnState&) {} }
 struct ParLock {};
 struct DrawArgs { bool indirect = true; int groups[3]{1, 1, 1}; int first_task = 0; void* occ_pool = nullptr; };
 #define VK_NULL_HANDLE nullptr

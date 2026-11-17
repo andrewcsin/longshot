@@ -1376,21 +1376,32 @@ struct WaterCount {
 };
 std::mutex water_mu;
 std::map<uint64_t, WaterCount> water_counts;   // (by program, since the last status)
-std::map<uint64_t, std::string> water_made;    // (by program: what the patch found, or why none)
+std::map<uint64_t, std::string> water_made;
+struct WaterVar {   // (the variant of a water program, by its key: beside the Program, not in it (its size is in the translator's stamp, nor in NvnState, whose file is))
+    VkShaderModule module = VK_NULL_HANDLE;
+    bool failed = false;   // (its pipeline was refused: the program's own module is drawn from then on)
+};
+std::map<uint64_t, WaterVar> water_vars;
+    // (by program: what the patch found, or why none)
 uint64_t water_frame0 = 0;
 }  // namespace
 
 bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv) {
-    if (!path::wanted() || !rt_water_spirv::is_water_key(p.key) || st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT || st.module_water) return false;
+    if (!path::wanted() || !rt_water_spirv::is_water_key(p.key) || st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) return false;
+    {
+        std::lock_guard lk(water_mu);
+        if (water_vars[p.key].module) return true;   // (made already: by another Program of the key, or the cache's read and the translation both)
+    }
     rt_water_spirv::Report r;
     std::vector<uint32_t> out;
     char text[260];
     if (!rt_water_spirv::patch(spirv, out, &r)) {
         std::snprintf(text, sizeof text, "left on the game's lighting: %s", r.why.c_str());
     } else if (const VkShaderModule m = make_module(out, p.key, nullptr)) {
-        st.module_water = m;
-        p.rt_water = 1;
-        p.rt_water_found[0] = r.diffuse, p.rt_water_found[1] = r.lights, p.rt_water_found[2] = r.sun, p.rt_water_found[3] = r.ambient;
+        {
+            std::lock_guard lk(water_mu);
+            water_vars[p.key].module = m;
+        }
         const bool whole = r.diffuse && r.lights && r.sun && r.ambient;
         std::snprintf(text, sizeof text, "%s: its game lighting made zero in a variant: %u loads of the diffuse scale, %u of the light count, %u of the sun's colour, %u of the baked ambient%s", whole ? "patched" : "patched in part", r.diffuse, r.lights, r.sun, r.ambient,
                       whole ? "" : " (a term not found stays the game's)");
@@ -1402,21 +1413,37 @@ bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv) {
         water_made[p.key] = text;
     }
     logf("vk: rt water: program %016llx %s (the patch has not been through spirv-val)", static_cast<unsigned long long>(p.key), text);
-    return p.rt_water != 0;
+    return water_variant(p) != VK_NULL_HANDLE;
+}
+
+/// (the mark on a state copy: the field of a compute push's length, which a draw does not read, in a value no push has; a pipeline built on a worker takes it with its copy of the state)
+constexpr uint32_t kWaterMark = 0x77617465u;
+void water_mark(NvnState& s) { s.cs_push_n = kWaterMark; }
+bool water_marked(const NvnState& s) { return s.cs_push_n == kWaterMark; }
+VkShaderModule water_variant(const Program& p) {
+    std::lock_guard lk(water_mu);
+    const auto v = water_vars.find(p.key);
+    return v == water_vars.end() ? VK_NULL_HANDLE : v->second.module;
 }
 
 bool water_choice(const Program& p) {
-    if (!p.rt_water && !rt_water_spirv::is_water_key(p.key)) return false;
+    if (!rt_water_spirv::is_water_key(p.key)) return false;
     std::lock_guard lk(water_mu);
     WaterCount& c = water_counts[p.key];
-    if (!p.rt_water) return c.game++, c.why = "no variant: the patch found nothing or was not made", false;
-    if (p.rt_water_failed.load(std::memory_order_relaxed)) return c.game++, c.why = "the driver refused the variant's pipeline", false;
+    const WaterVar& var = water_vars[p.key];
+    if (!var.module) return c.game++, c.why = "no variant: the patch found nothing or was not made", false;
+    if (var.failed) return c.game++, c.why = "the driver refused the variant's pipeline", false;
     if (!path::water_mode_now()) return c.game++, c.why = !path::wanted() ? "the path-traced mode is off" : opts.rt_pt_water != 0 ? "the Path tracing: water row says the game's lighting" : hidden(mode(), opts.rt_shown) ? "the picture is hidden (F8)" : "waterlight=0", false;
     return c.patched++, true;
 }
 
 void water_failed(const Program& p, int r) {
-    if (p.rt_water_failed.exchange(true)) return;
+    {
+        std::lock_guard lk(water_mu);
+        WaterVar& v = water_vars[p.key];
+        if (v.failed) return;
+        v.failed = true;
+    }
     logf("vk: rt water: the patched variant of program %016llx was refused by the driver (%d): the game's own program is drawn from now on", static_cast<unsigned long long>(p.key), r);
 }
 

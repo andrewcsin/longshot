@@ -220,10 +220,14 @@ std::string refl_rows_text();
 /// After a dispatch was recorded: RX_VK_RT_DEBUG's reflection pictures go over the scene's colour
 void refl_after_dispatch(VkCommandBuffer cmd, const NvnState& s, const Program& p);
 /// (ours, not #727's) The water's game lighting taken out (rt_water_spirv.h, docs/ray-tracing.md, Water). A water program's fragment module as patched by the others, made again with the game's light terms zero: Stage::module_water,
-/// Program::rt_water; false: not a water program, the mode is off, or the patch found nothing
+/// the table beside the program (vk_rt_path.cpp); false: not a water program, the mode is off, or the patch found nothing
 bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv);
 /// A water draw: whether it draws with the patched variant now (the path-traced mode on and shown, `waterlight=1` and the Path tracing: water row on the mode's lighting, the variant made and not refused); counted by program
 bool water_choice(const Program& p);
+/// The water variant's marks on a copy of the draw's state (a field a draw does not read: no member of the stamped structures), and the variant's module of a program (null: none)
+void water_mark(NvnState& s);
+bool water_marked(const NvnState& s);
+VkShaderModule water_variant(const Program& p);
 /// The water variant's pipeline or library of program p was refused by the driver (result r): the unpatched program is drawn from now on, one log line
 void water_failed(const Program& p, int r);
 /// The water draws since the last call by program: what the patch found, the draws a frame with the variant and with the game's lighting, and why the game's

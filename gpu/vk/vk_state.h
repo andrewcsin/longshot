@@ -12,7 +12,6 @@ namespace mkwvk {
 constexpr int kNvnStages = 8;
 
 struct NvnState {
-    uint8_t rt_water = 0;   // (ours, not #727's: set on the copy a water draw's pipeline is looked up and built with: the water variant, vk_draw.cpp graphics_pipeline; in the pipeline's key)
     nvn_prog prog{};
     bool has_prog = false;
     nvn_p_bind_buf ubo[kNvnStages][16]{}, ssbo[kNvnStages][16]{};

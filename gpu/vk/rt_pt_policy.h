@@ -519,14 +519,14 @@ enum : uint32_t {
     kCntOffCounted,                            // (... whose hit lay outside what the camera shows: the ray is blocked)
     kCntOffIgnored,                            // (... whose hit lay inside: the camera's own card is the first ray's, the cascade's copy is stepped over)
     kCntShadowKind = 716,                      // (12 words: emissive shadow rays traced by the kind of light (bulb, pane, glass, window), 716..719; reached the point 720..723; candidates with no triangles 724, with no emission 725, with no target while they radiate (the receiver's side, the cut) 726; 727 unused)
-    kCntPaneOpen = 727,                        // (ours: panes judged open air, the low 24 bits; judged unknown (not told: the room's record) in the top 8)
+    kCntPaneOpen = 727,                        // (ours: panes whose near side is closed in, the low 24 bits; undecided (the room's record) in the top 8)
     kCntProbeEye2 = 728,                       // (the probe's eye ray with the shadow-only classes 0x88: 3 | slot << 8, the instance, the distance)
     kCntEmitSampleEnd = kCntProbeEye2 + 2,
     kCntSunReused = 731,                       // (the sun's history: covered pixels that took history)
     kCntSunFresh,                              // (... started afresh: no history (a new surface, the first frame))
     kCntSunSkinned,                            // (... in a skinned caster's shadow: no history kept)
     kCntSunEnd = kCntSunSkinned + 1,           // (734 free)
-    kCntPaneRoom = 734,                        // (ours: panes judged a room behind)
+    kCntPaneRoom = 734,                        // (ours: panes whose near side is outdoors)
     kCntEmitFull = 735,                        // (the full-size emitter term, 8 words: pixels asked, none kept, shadow rays, reached, diffuse light x 1024, highlight light x 1024, pixels shadowed by a skinned caster only, pixels that took diffuse history)
     kCntEmitFullEnd = kCntEmitFull + 7,
     kCntLateSurface = 743,                     // (the late layers: covered pixels a surface layer painted, taken by the ratio rule)
@@ -840,7 +840,7 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
             at = static_cast<int>(std::strlen(buf));
         }
         if (static_cast<size_t>(at) < sizeof buf) {   // (ours, not #727's: a pane passes light: what the window panes were judged: kCntPaneRoom, kCntPaneOpen, unknown in the open word's top byte)
-            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: window panes judged (pane passes light, windowshare): room behind %u, open air %u, unknown %u (a pixel's kept window sample, outer face tested by a 12 m ray)",
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: window panes judged (pane passes light, windowshare), by the receiver's side: near side outdoors (sky overhead: the far side is a room, the game's glow) %u, near side closed in (a ceiling over it: the far side is the outdoors, the sun and the sky) %u, undecided (no sky overhead but a ray over the hemisphere escapes: the room's record) %u",
                           c.w[kCntPaneRoom], c.w[kCntPaneOpen] & 0xffffffu, c.w[kCntPaneOpen] >> 24);
             at = static_cast<int>(std::strlen(buf));
         }

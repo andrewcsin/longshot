@@ -51,11 +51,11 @@ def main():
     need("if (glass::passes(n.program)) in.mask = 0;" in scene, "the scene gives the glass of a window program mask 0")
     mask = scene.index("if (glass::passes(n.program)) in.mask = 0;")
     need(scene.index("if (terrain_mask && n.terrain)") < mask < scene.index("in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR"), "after the other rules, before the flags")
-    need(scene.count("glass::") == 8 and scene.count("vk_rt_glass.h") == 1, "hook lines in vk_rt_scene.cpp: poll, passes, report, the probe's probing and note_instance, describe_scene_instance's instance, note_mask, the swap of a window slot (rules_changed), and the include")
+    need(scene.count("glass::") == 10 and scene.count("vk_rt_glass.h") == 1, "hook lines in vk_rt_scene.cpp: poll, passes, report, the probe's probing and note_instance, describe_scene_instance's instance, note_mask, the census and trial (collecting, note_placed), the swap of a window slot (rules_changed), and the include")
     need("if (glass::poll() && persist) T.make_all_urgent();" in scene and scene.index("if (glass::poll() && persist)") < scene.index("if (inst::was_reset()) {"), "the store writes its rows again when the rule changes, before they are looked at")
     need("void make_all_urgent() {" in inst and "m.urgent = true;" in function(inst, "void make_all_urgent() {"), "the store's call")
     # 2. the emitters name the programs
-    need("glass::note_program(p.key);" in function(emitters, "void pane_draw(") and "if (e.kind == rt_emitters::kWindow && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) {" in function(emitters, "void pane_draw("), "a window program is told, glowing or dim")
+    need("glass::note_program(p.key);" in function(emitters, "void pane_draw(") and "if (!glass_pane && e.kind == rt_emitters::kWindow && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) {" in function(emitters, "void pane_draw("), "a window program is told, glowing or dim")
     # 3. the module
     need("rt_glass::passes_under(S.live.mode)" in function(glass, "bool passes(") and "S.windows.count(program)" in function(glass, "bool passes(") and "S.live.extra" in function(glass, "bool passes("), "passes() is the mode and the program lists")
     need('getenv("RX_VK_RT_LAMPS_CTL")' in function(glass, "bool poll()") and 'getenv("RX_VK_RT_GLASSPASS")' in glass, "the word is the lamp shadows' file's, and the environment's at the start")
@@ -96,6 +96,11 @@ def main():
     for word in ("Emission and openings", "alpha 3", "withheld", "glasspass=", "glassprog=", "RX_VK_RT_GLASSPASS", "mask 0", "enclosed side", "undecided", "vk: rt glass:", "glasspick=", "probe pixel sees"):
         need(word in doc, "docs/ray-tracing.md: " + word)
 
+    glass_cpp = (VK / "vk_rt_glass.cpp").read_text(encoding="utf-8")
+    need("if (glass::collecting()) glass::note_placed({n.program, GeoHash{}(n.g)" in scene and "uint64_t scene_geometry_hash(const NvnState& s, const DrawArgs& d) {" in scene, "the scene tells the glass module what it places while the census or the trial is on, and gives the emitters its geometry hash")
+    need("glass::is_window_geometry(scene_geometry_hash(s, d))" in emitters, "the pick is matched with the scene's geometry key")
+    need("S.casters.count(g.geometry)" in glass_cpp and "S.live.panes == 2 && S.trial_set.count(geometry)" in glass_cpp, "camera-only is no caster copy over the window; the trial's set is its geometries")
+    need("glasscensus=" in doc and "glasspanes=2" in doc and "scene_geometry_hash" in doc, "docs/ray-tracing.md: the census, the trial and the hash")
 
 if __name__ == "__main__":
     main()

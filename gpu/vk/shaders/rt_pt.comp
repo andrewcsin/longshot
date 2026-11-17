@@ -588,28 +588,49 @@ vec3 pane_target_emission(RtEmissive em, vec3 e, float factor) {
     return any(isnan(p)) || any(isinf(p)) ? e : max(e, p);
 }
 /// The radiance a window gives a receiver at P from its sampled point (np: its normal, out of the front face): see above
-vec3 pane_final_emission(RtEmissive em, vec3 e_room, vec3 P, vec3 point, vec3 np, uint am, float factor) {
+vec3 pane_final_emission(RtEmissive em, vec3 e_room, vec3 P, vec3 point, vec3 np, uint am, float factor, ivec2 g, uint salt) {
     if (!is_window_pane(em)) return e_room;
-    const vec3 n_src = dot(np, P - point) > 0.0 ? -np : np;   // (out of the face the receiver is not on)
-    const vec3 start = point + n_src * 0.05;
-    rayQueryEXT q;
-    rayQueryInitializeEXT(q, tlas, RAYS_OPAQUE, (uint(pt.probe.w) & 0xffu), start, 0.0, n_src, 12.0);
-    while (rayQueryProceedEXT(q)) {}
-    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {   // (a room behind it: its own light)
-        atomicAdd(counts.c[734], 1u);
-        return e_room;
+    // (which side is outdoors is decided from the receiver's side, which is always in the scene, and not from the far side, whose room may not be: a house with no back wall drawn would read as open air)
+    const vec3 n_near = dot(np, P - point) > 0.0 ? np : -np;   // (the face the receiver is on)
+    const vec3 n_far = -n_near;
+    const uint mask = uint(pt.probe.w) & 0xffu;
+    // 1. out of the facade as far as it is free (up to a metre: an eave, a balcony) and then straight up: sky overhead means the near side is outdoors
+    float out_t = 1.0;
+    {
+        rayQueryEXT q;
+        rayQueryInitializeEXT(q, tlas, RAYS_OPAQUE, mask, point + n_near * 0.05, 0.0, n_near, 1.0);
+        while (rayQueryProceedEXT(q)) {}
+        if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) out_t = max(rayQueryGetIntersectionTEXT(q, true), 0.0);
     }
-    // (the tint: the pane's own texture, its slot's mean colour (the scene's texture-mean job) with its brightness taken out: the share and the sky give the brightness; a slot with no mean is white)
+    bool sky_above;
+    {
+        rayQueryEXT q;
+        rayQueryInitializeEXT(q, tlas, RAYS_OPAQUE, mask, point + n_near * (0.05 + max(out_t - 0.1, 0.0)), 0.0, vec3(0.0, 1.0, 0.0), 1000.0);
+        while (rayQueryProceedEXT(q)) {}
+        sky_above = rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+    }
+    if (sky_above) return atomicAdd(counts.c[734], 1u), e_room;   // (the near side is outdoors: the far side is a room, the pane radiates the game's own glow)
+    // 2. a ceiling over it: one ray over the hemisphere of the near face; one that escapes (an arcade, a stall, a room open at the side) leaves it undecided, and undecided is the room's record
+    bool sky_side;
+    {
+        rayQueryEXT q;
+        rayQueryInitializeEXT(q, tlas, RAYS_OPAQUE, mask, point + n_near * 0.05, 0.0, cosine_dir(n_near, square(g, salt + 50u)), 1000.0);
+        while (rayQueryProceedEXT(q)) {}
+        sky_side = rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+    }
+    if (sky_side) return atomicAdd(counts.c[727], 1u << 24), e_room;
+    // 3. closed in: the far side is the outdoors, the sun and the sky arriving on the far face, tinted by the pane's own texture (the mean of its slot's colour, brightness taken out)
+    const vec3 start = point + n_far * 0.05;
     vec3 tint = vec3(1.0);
     if (em.slot != kEmissiveNoSlot) {
         const vec3 a = materials.m[min(em.slot, 4095u)].rgb;
         const float al = luma(a);
         if (al > 0.01 && !any(isnan(a)) && !any(isinf(a))) tint = clamp(a / al, vec3(0.0), vec3(3.0));
     }
-    vec3 e = pane_sky_sun(start, n_src, am, factor) * tint * rt_emissive_window_share() * pt.emis.w;
+    vec3 e = pane_sky_sun(start, n_far, am, factor) * tint * rt_emissive_window_share() * pt.emis.w;
     const float l = luma(e);
     if (l > pt.emis.y) e *= pt.emis.y / l;
-    if (any(isnan(e)) || any(isinf(e))) return atomicAdd(counts.c[727], 1u << 24), e_room;   // (cannot tell: the room's record)
+    if (any(isnan(e)) || any(isinf(e))) return e_room;
     atomicAdd(counts.c[727], 1u);
     return e;
 }
@@ -704,7 +725,7 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
     if (!rt_emissive_sample(kept, vec4(square(g, salt + 40u), square(g, salt + 41u)), point, np, area, em2)) return vec3(0.0);
     if (is_window_pane(kept_em)) {   // (a pane passes light: what arrives on its other face, the room's own light or the sun and the sky; the choice above took the proxy)
         uint kk;
-        kept_e = pane_final_emission(kept_em, emitter_emission(kept_em, kk), P, point, np, am, pane_factor);
+        kept_e = pane_final_emission(kept_em, emitter_emission(kept_em, kk), P, point, np, am, pane_factor, g, salt);
     }
     const vec3 d = point - P;
     const float d2 = max(dot(d, d), 0.0025);   // (5 cm: the geometry term's nearest distance)

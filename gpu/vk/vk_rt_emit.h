@@ -96,6 +96,16 @@ struct FlipRead {
 /// The sprites of a flip-book flame draw (up to `max` instances spread over the draw): the vertex stage run for each of the draw's vertices of an instance (a quad: 4)
 bool flip_sprites(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t max, FlipRead& out);
 
+/// A flame drawn as a mesh (the torch's program a2debe06673a442c): the world places of one instance's vertices as its vertex stage puts them this frame, three floats each in the order of the draw's primitives
+/// (the stage's location 15, or 12 when it has no 15: a2debe06's world place), up to `max_vertices` of the draw's. `strip`: the draw's primitive is a triangle strip
+struct MeshRead {
+    std::vector<float> places;
+    uint32_t vertices = 0, location = 0;
+    bool strip = false, ran = false;
+    std::string why;
+};
+bool flame_mesh(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t instance, uint32_t max_vertices, MeshRead& out);
+
 /// (the storage rule: a program that reads storage blocks is a particle system's; `allow_storage` reads its folded colour and verdict anyway, for the census)
 enum class SpriteAnswer { kNo, kPending, kStorage, kLit, kScreen, kYes };
 SpriteAnswer sprite_of(const NvnState& s, const Program& p, Unlit& out, bool allow_storage = false);

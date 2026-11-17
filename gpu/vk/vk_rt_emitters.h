@@ -61,6 +61,17 @@ bool sprite_jobs(uint64_t program, std::vector<SpriteJob>& out);
 /// The material slots reserved for the sprites' records (`first`, `count` of them), told once by the scene; until then no sprite is a light
 void set_sprite_pool(uint32_t first, uint32_t count);
 bool sprite_pool_wanted();
+/// A flame the game draws as a mesh, named by the control file's `flameprog=<key>` and not of the flip-book family (the torch's program a2debe06673a442c; docs/ray-tracing.md, The flame as a mesh, with its colour
+/// measured): the draw's triangles are the light's, and its colour is what the draw adds to the picture, measured by the path pass's hook (vk_rt_path.cpp flame_measure_hook: the scene's colour before the
+/// draw and after it, the mean of the rise over the pixels the draw changed, written into the light's record `slot`). `measure_wanted`: a program is named and the flames are on (a cheap test for the hook);
+/// `measure_take`: the DRAW just noted by `program` (on the same thread) made a measured light, its slot (taken once); `measure_result`: what the pass measured, read back some frames later, for the light's
+/// ranking and the status line
+/// A draw into a target that is not the scene's colour (vk_rt_scene.cpp scene_note_draw, before it is recorded): a program `flameprog=` names is looked at all the same, for a flame the game draws into a particle layer
+/// and composites after (the stick's: program ada8fb4146e75f6d is the composite, the flame's own draws go into the layer). Nothing else of such a draw is looked at
+void draw_offscreen(const NvnState& s, const Program& p, const DrawArgs& d);
+bool measure_wanted();
+bool measure_take(uint64_t program, uint32_t* slot);
+void measure_result(uint32_t slot, const float rgb[3], uint32_t pixels);
 /// The scene, after a lit draw's material is settled (vk_rt_scene.cpp material_note): the material slot of the geometry the lights this draw made stand on, and whether that slot has an emission
 /// record (the glow family's, or a window's own): the emissive list (rt_emissive.h) says so, the path mode reads the slot's record or its measured mean for the value
 void note_draw_slot(uint32_t slot, bool has_record, bool estimate);

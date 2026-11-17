@@ -209,7 +209,11 @@ VkDescriptorSetLayout refl_set_layout();
 /// Before a draw is recorded, with the recording (its pass may be open: ended here when something is recorded)
 void refl_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
 /// After a draw's own descriptors are bound, for a program with Program::rt_refl: its set
-void refl_bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
+void refl_bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets& at, bool skip = false);   // (skip, ours, not #727's: the path-traced mode covers this draw's pixels, its lookup is the game's: the block's slot 0, "off")
+/// (ours, not #727's) Whether a lit draw's reflection is not traced because the path-traced mode lights its pixels itself (vk_rt_path.cpp): the mode is on and shown, `reflskip` is 1, and the draw stores guides
+bool refl_draw_skipped(const NvnState& s, const Program& p, const DrawTargets& at);
+/// (ours, not #727's) The reflections' rows and limits as a text (the Graphics tab's rows, the roughness limits they set): the path mode's first status line
+std::string refl_rows_text();
 /// After a dispatch was recorded: RX_VK_RT_DEBUG's reflection pictures go over the scene's colour
 void refl_after_dispatch(VkCommandBuffer cmd, const NvnState& s, const Program& p);
 
@@ -267,6 +271,8 @@ VkDescriptorSetLayout guides_set_layout();
 void guides_before_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
 /// After a draw's own descriptors are bound, for a program with Program::rt_guide: its set (the images for an opaque lit draw into the scene, a scratch one else)
 void guides_bind_set(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawTargets& at);
+/// (ours) Whether guides_bind_set binds the real set for this draw: an unblended lit draw into the scene of a frame whose guides are cleared (its pixels store guides)
+bool guides_store(const NvnState& s, const Program& p, const DrawTargets& at);
 /// Once a frame, at the game's present: the status line
 void guides_present();
 /// The guides are on (RX_VK_RT_GUIDES, or the lantern lights' deferred way wants them); one load after the first call

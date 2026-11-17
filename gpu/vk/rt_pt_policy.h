@@ -117,6 +117,7 @@ struct Live {
     // the materials' own emission (the glow of a surface the light lands on: emission=1, the default)
     bool emission = true;      // (emission=0|1: a path that lands on a glowing surface takes its glow, and a covered pixel that shows one has it: rt_scene_emission.comp's record, the mean of the glow)
     float emis_clamp = 200.0f; // (emisclamp=<luminance>: the most one hit or pixel adds: a firefly's cap, generous)
+    bool refl_skip = true;     // (reflskip=0|1: a lit draw whose pixels the mode covers (it stores guides) does not trace its reflection while the mode is on and shown: the mode overwrites them)
     bool emis_measure = true;  // (emismeasure=0|1: the game's own colour at the pixels of a glowing slot is measured into a running mean per slot: what a path that lands on a slot of alpha 3 (a glowing class with no mean of its own) takes)
     float emis_gain = 1.0f;    // (emisgain=<x>: the emission record's gain)
     float emis_pattern = 2.0f; // (emispattern=<x>: a pixel's own emission is the mean times the game's colour over the mean, at most this many times: a stained glass keeps its pattern; 0: the flat mean)
@@ -182,6 +183,7 @@ inline bool live_word(Live& l, const char* w) {
     } else if ((v = value("lateprobe"))) l.late_probe = std::min(std::max(std::atoi(v), 0), 1000);
     else if ((v = value("emission"))) l.emission = std::atoi(v) != 0;
     else if ((v = value("emismeasure"))) l.emis_measure = std::atoi(v) != 0;
+    else if ((v = value("reflskip"))) l.refl_skip = std::atoi(v) != 0;
     else if ((v = value("emisclamp"))) l.emis_clamp = num(v, 0.1f, 100000.0f, l.emis_clamp);
     else if ((v = value("emisgain"))) l.emis_gain = num(v, 0.0f, 1000.0f, l.emis_gain);
     else if ((v = value("emispattern"))) l.emis_pattern = num(v, 0.0f, 100.0f, l.emis_pattern);
@@ -218,7 +220,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -492,6 +494,9 @@ struct Snapshot {
     AlphaMode bounce_alpha = AlphaMode::kBits, spec_alpha = AlphaMode::kBits;   // (the levers' values)
     int sun_alpha = 0;
     bool emis_measure = false;                      // (emismeasure on)
+    bool refl_skip = false;                         // (reflskip on)
+    uint64_t refl_skipped = 0;                      // (lit draws since the start whose reflection was skipped)
+    std::string refl_rows;                          // (the reflections' rows and limits: vk_rt.h refl_rows_text)
     bool emission = false;                          // (emission on)
     float emis_clamp = 0.0f;
     bool sun_exact = false;   // (the sun's rays had the game's texture for the cut-outs' candidates this frame)
@@ -680,11 +685,14 @@ inline constexpr size_t kLineMost = 900;
 inline std::vector<std::string> status_lines(const Snapshot& s, const Counts& c) {
     const std::string all = status_line(s, c);
     std::vector<std::string> lines;
+    const std::string rows = s.refl_rows.empty() ? std::string() : "vk: rt path: " + s.refl_rows + "; reflskip " + (s.refl_skip ? "on: a lit draw whose pixels the mode lights (it stores guides) does not trace its reflection while the picture is shown; the water and glass (blended) do, with the rows above" :
+                                                                                                                                  "off: every lit draw traces its own reflection, the mode overwrites those of the pixels it lights") + "; " + std::to_string(s.refl_skipped) + " lit draws had theirs skipped since the start";
     size_t from = 0;
     while (from <= all.size()) {
         size_t to = all.find('\n', from);
         if (to == std::string::npos) to = all.size();
         if (to > from) lines.push_back(all.substr(from, to - from));
+        if (lines.size() == 1 && !rows.empty() && to > from && from == 0) lines.push_back(rows);   // (the first line is the mode's: the reflections' rows come right after it)
         from = to + 1;
     }
     return lines;

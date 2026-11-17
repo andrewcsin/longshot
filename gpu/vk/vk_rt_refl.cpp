@@ -868,17 +868,27 @@ VkDescriptorSetLayout refl_set_layout() {
     return make_set_layout(k) ? k.set_layout : VK_NULL_HANDLE;
 }
 
-void refl_bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {
-    if (reflbuf::wanted()) return reflbuf::bind_set(cmd, p, at);   // (ours, not #727's: the buffer way's set)
+void refl_bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets& at, bool skip) {
+    if (reflbuf::wanted()) return reflbuf::bind_set(cmd, p, at);   // (the buffer way keeps its requests of every pixel: a blended draw reads them at its reflection's virtual position, docs/ray-tracing.md, Reflection buffer)   // (ours, not #727's: the buffer way's set)
     State& k = st();
     // (no lock: set_none is made before the first draw is recorded (refl_before_draw), and the frame's flags are the
     // recording thread's own)
     VkDescriptorSet set = k.set_none;
     uint32_t offset = 0;
     if (k.prepared && k.set_scene && scene_sized(at) && at.color[0] == k.scene && at.color[0]->id == k.scene_id)
-        set = k.set_scene, offset = k.block_offset, k.bound++;
+        set = k.set_scene, offset = skip ? 0u : k.block_offset, k.bound++;   // (skip, ours, not #727's: the block's slot 0 is zeros, "off": the lookup returns the game's before any ray)
     if (!set) return;
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, p.rt_refl, 1, &set, 1, &offset);
+}
+
+/// (ours, not #727's) The rows and what they set, for the path mode's first status line
+std::string refl_rows_text() {
+    const Tune& t = tune();
+    static const char* const names[4] = {"Low", "Medium", "High", "Max"};
+    char b[400];
+    std::snprintf(b, sizeof b, "reflections: %s; Ray-traced reflections row %s, Reflections: max roughness row %s (%d), roughness limit %.2f (metal and glass %.2f), %d ray%s a pixel, switched %s", refl_on() ? "bit 8 on" : "bit 8 off", opts.rt_refl ? "On" : "Off",
+                  names[std::clamp(opts.rt_refl_rough, 0, 3)], opts.rt_refl_rough, static_cast<double>(t.rough), static_cast<double>(t.metal_rough), t.rays, t.rays == 1 ? "" : "s", t.off ? "off" : "on");
+    return b;
 }
 
 // ---- the hooks ---------------------------------------------------------------------------------------------------------

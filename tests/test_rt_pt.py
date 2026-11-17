@@ -182,6 +182,12 @@ def main():
          "if (pt.emis.x <= 0.0 && on_emitter(P, cell0))" in main_cs and "imageStore(accum, g, vec4(finite ? own_emission : vec3(0.0), 1.0));" in main_cs and "max(imageLoad(accum, g).rgb, vec3(0.0))" in read(SH / "rt_pd.comp") and
          "bool lights = false;" in policy, "the pixel's own emission: found by a ray from the eye (the instance's slot, no guide, no list), added outside the signals (the split's plane 0, the denoiser's composition, the mean), on_emitter only without the emission, the stand-in lights off")
     slots_cs = read(SH / "rt_pt_slots.comp")
+    path_h = read(VK / "vk_rt_path.h")
+    refl_cpp = read(VK / "vk_rt_refl.cpp")
+    need("bool reflection_skipped(const NvnState& s, const Program& p, const DrawTargets& at) {" in host and "k.live.refl_skip" in host and "hidden(mode(), opts.rt_shown)" in function(host, "bool reflection_skipped(") and "now > k.shown_frame + 1" in host and "guides_store(s, p, at)" in host and
+         "if (show) k.shown_frame = now;" in host and "!reflbuf::wanted() && path::reflection_skipped(s, p, at)" in host and "bool reflection_skipped(" in path_h and "offset = skip ? 0u : k.block_offset" in refl_cpp and "return reflbuf::bind_set(cmd, p, at);" in refl_cpp and
+         "rt::refl_bind_set(cmd, p, rt_guard.at, rt::refl_draw_skipped(s, p, rt_guard.at))" in read(VK / "vk_draw.cpp") and "bool guides_store(const NvnState& s, const Program& p, const DrawTargets& at) {" in read(VK / "vk_rt_guides.cpp") and "l.refl_skip = std::atoi(v) != 0;" in policy,
+         "reflskip: a guided, unblended lit draw of the inline way binds the frame's block slot 0 (off) while the picture is shown and not hidden; the buffer way is left as it is; the rows are told")
     need("kCntProbeEye = 655u" in main_cs and "counts.c[kCntProbeEye] = eye_word;" in main_cs and "rayQueryInitializeEXT(pq, tlas, gl_RayFlagsOpaqueEXT, 0xFFu" in main_cs and "kCntProbeEye = 655," in policy and "rt::describe_scene_instance(s.eye_instance, &si)" in host,
          "the probe's eye ray: the instance's number, the slot and the distance in three words, the instance described by the scene")
     need("vec3 measured_emission(uint slot, vec3 bound)" in main_cs and "if (e.a > 2.5)" in main_cs and "const uint kSlotMeans = 16384u;" in main_cs and "buffer Calib { float v[16]; uint s[]; } calib;" in main_cs and "if (pt.probe.z != 0 && game_ok)" in main_cs and

@@ -34,6 +34,7 @@
 #include "rt_pt_policy.h"
 #include "vk_gprof.h"
 #include "vk_menu.h"    // (opts.rt_shown)
+#include "vk_rt_refl_buf.h"   // (the buffer way keeps every pixel's request: the skip is for the inline way)
 #include "vk_rt_glass.h"   // (the probe: what the eye meets at a pixel; glasspick)
 #include "vk_rt_emitters.h"   // (how many lights the grid holds)
 #include "vk_rt_alphax.h"   // (the exact test of the cut-outs' candidates: the rows, ours, not #727's)
@@ -255,6 +256,7 @@ struct State {
     bool after_pending = false, luma_target_set = false;
     Texture* luma_color = nullptr;
     uint32_t luma_level = 0, luma_layer = 0;
+    std::atomic<uint64_t> shown_frame{0}, refl_skipped{0};   // (the last frame the picture was shown; lit draws whose reflection was skipped since the start)
     uint64_t written[pol::kSlots]{};   // (the frame a slot was written in, 0: never)
     float probe_now[3]{-1.0f, -1.0f, 0.0f};   // (this frame's probe place, copied to probe_at with the slot)
     float probe_at[pol::kSlots][3]{};  // (the probe's place the slot's frame had (fractions, -1 none) and whether it was glasspick's (1) or probepixel's (0))
@@ -630,6 +632,7 @@ void read_log(State& k, uint64_t now) {
         if (rt::describe_scene_instance(s.eye_instance, &si)) s.eye_known = true, s.eye_program = si.program, s.eye_geometry = si.geometry, s.eye_mask = si.mask, s.eye_triangles = si.triangles, s.eye_kind = si.kind;
     }
     if (k.probe_at[slot][2] > 0.5f) glass::pick_resolve((c.w[pol::kCntProbeEye] & 2u) != 0u ? c.w[pol::kCntProbeEye + 1] : 0xffffffffu);   // (glasspick: the instance under its pixel)
+    s.refl_skip = k.live.refl_skip, s.refl_skipped = k.refl_skipped, s.refl_rows = rt::refl_rows_text();
     for (const std::string& line : pol::status_lines(s, c)) logf("%s", line.c_str());   // (the log cuts a line at about 1,030 characters: one logf for each of the status's lines)
     k.written[slot] = 0;
 }
@@ -639,6 +642,18 @@ void read_log(State& k, uint64_t now) {
 bool wanted() {
     static const bool w = [] { return (mode() & pol::kBit) != 0 && pol::mode_from(getenv("RX_VK_RT_PT")) != pol::Mode::kOff; }();
     return w;
+}
+
+/// A lit draw whose pixels the mode lights itself (it stores guides, not blended) does not trace its reflection: the mode is on, its picture was shown the frame before or this one (the pass runs at the fog's composite, after the lit
+/// draws), the Ray tracing: show row and F8 show it now, and `reflskip` is 1. The draw's lookup is then the game's before any ray (the frame's block slot 0). Counted
+bool reflection_skipped(const NvnState& s, const Program& p, const DrawTargets& at) {
+    if (!wanted() || !p.rt_refl) return false;
+    State& k = st();
+    if (!k.live.refl_skip || k.live.mode != pol::Mode::kSun || hidden(mode(), opts.rt_shown)) return false;
+    const uint64_t now = texture_frame_no();
+    if (!k.shown_frame || now > k.shown_frame + 1 || !guides_store(s, p, at)) return false;
+    k.refl_skipped++;
+    return true;
 }
 
 /// RX_VK_RT's bits as words, for the status line that says once which were asked for and which run
@@ -838,6 +853,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     }
     if (!k.told_bits) {
         k.told_bits = true;
+        logf("vk: rt path: %s; reflskip %s (a lit draw whose pixels the mode lights does not trace its reflection while the picture is shown)", rt::refl_rows_text().c_str(), k.live.refl_skip ? "on" : "off");
         const int asked = rt_di::path_asked_bits(), run = mode();
         logf("vk: rt path: RX_VK_RT bits asked for %d (%s), running %d (%s)%s", asked, bits_text(asked).c_str(), run, bits_text(run).c_str(),
              asked == run ? "" : ": the path-traced picture has the others' light itself, so they stand aside, but the reflections (bit 8), which keep running beside it for the water (a blended surface the mode does not light yet) (RX_VK_RT_PT_ALSO=1 keeps all of them for a comparison; the Ray tracing: show row and F8 then show the game's own picture)");
@@ -953,6 +969,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     k.cam = cam, k.have_cam = true;
     const bool show = k.live.mode == pol::Mode::kSun && (dn_on || pol::shows(k.since_reset, k.live.settle));
     if (k.live.mode == pol::Mode::kSun && !show) k.held++;
+    if (show) k.shown_frame = now;
     const bool first_picture = show && k.need_clear;
     if (show) k.need_clear = false;
     if (k.frames_run == 0) k.first_run = now;
@@ -1211,5 +1228,6 @@ void after_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {
 }  // namespace mkwvk::rt::path
 
 namespace mkwvk::rt {
-void pt_note_draw(const NvnState& s, const Program& p) { path::note_draw(s, p); }   // (vk_rt.h: the hook vk_draw.cpp calls)
+void pt_note_draw(const NvnState& s, const Program& p) { path::note_draw(s, p); }
+bool refl_draw_skipped(const NvnState& s, const Program& p, const DrawTargets& at) { return pt_on() && !reflbuf::wanted() && path::reflection_skipped(s, p, at); }   // (vk_rt.h: the hook vk_draw.cpp calls)   // (vk_rt.h: the hook vk_draw.cpp calls)
 }  // namespace mkwvk::rt

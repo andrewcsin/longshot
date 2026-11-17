@@ -189,6 +189,15 @@ int main() {
             e.eye_known = false;
             CHECK("an instance the scene does not know yet says so", pt::status_line(e, ec).find("the scene does not know what made it yet") != std::string::npos);
         }
+        {
+            pt::Snapshot r;
+            r.refl_rows = "reflections: bit 8 on; Reflections: max roughness row Max (3)", r.refl_skip = true, r.refl_skipped = 4242;
+            pt::Counts rc;
+            const std::vector<std::string> lines = pt::status_lines(r, rc);
+            CHECK("the reflections' rows come right after the mode's first line, with the skip and its count", lines.size() > 2 && lines[1].find("max roughness row Max (3); reflskip on:") != std::string::npos && lines[1].find("4242 lit draws had theirs skipped") != std::string::npos);
+            pt::Live l;
+            CHECK("reflskip is on by default and has its word", l.refl_skip && pt::live_word(l, "reflskip=0") && !l.refl_skip && pt::live_word(l, "reflskip=1") && l.refl_skip);
+        }
         const float gc[3] = {1.5f, 0.25f, 0.125f};
         std::memcpy(&c.w[pt::kCntProbe + 1], &gc[0], 4), std::memcpy(&c.w[pt::kCntProbe + 2], &gc[1], 4), std::memcpy(&c.w[pt::kCntProbe + 3], &gc[2], 4);
         c.w[pt::kCntProbe] = 1u | (3u << 8) | (128u << 16) | (1u << 24), c.w[pt::kCntProbe + 4] = 0x00ff8000u, c.w[pt::kCntProbe + 5] = 0x000a0a0au;

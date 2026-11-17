@@ -3442,6 +3442,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     inst::Store& T = inst::store();
     // (ours, not #727's: RX_VK_RT_CASTER_CENSUS=1: one frame in 600 has every kept caster looked at again (each stored row written), so that the census sees them all; casters::note says what place() makes)
     casters::set_status(pt_on());
+    {   // (ours, not #727's: the path-traced mode announces itself to the emitters, so that a flame beside one of the game's lamps is kept as an emitter: set when the state changes, every frame it is looked at)
+        static int announced = -1;
+        if (announced != (pt_on() ? 1 : 0)) announced = pt_on() ? 1 : 0, emitters::set_path_mode(pt_on());
+    }
     const bool kept_changed = casters::poll(S.presents);   // (the live words keptclass= and keepall=: RX_VK_RT_PT_CTL)
     if (kept_changed && persist) T.make_all_urgent();      // (the kept class changes the masks of the stored rows)
     if (const int keepall = casters::take_keepall(); keepall >= 0) preload_mark(S, keepall != 0);

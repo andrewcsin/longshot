@@ -13,7 +13,7 @@ import re
 import sys
 
 SCENE = Path(__file__).resolve().parents[1] / "gpu" / "vk" / "vk_rt_scene.cpp"
-CHECK = "if (!defaults && intensity == 1 && power == 1 && w(72) == 1 && c[0] == 1 && c[1] == 1 && c[2] == 1) return glow_off();"
+CHECK = "if (!defaults && intensity == 1 && power == 1 && c[0] == 1 && c[1] == 1 && c[2] == 1) return glow_off();"
 
 
 def problems(scene):
@@ -24,6 +24,10 @@ def problems(scene):
     at, job = body.find(CHECK), body.find("S.emission_jobs.push_back(job);")
     if at < 0 or job < 0 or at > job:
         bad.append("emission_note does not refuse a block of default glow words before writing its record")
+    if "if (!(radius_raw > 0.01f)) return glow_off();" not in body or "radius = radius_raw" not in body:
+        bad.append("a raw radius word of 0.01 or less is not refused, or the clamped radius is still used")
+    if body.find("S.emission_owner[slot] = gh, S.emission_on[slot] = frame") < body.find("S.emission_jobs.push_back(job);"):
+        bad.append("the slot's owner is set before the record is written")
     if 'env_int("RX_VK_RT_EMISSION_DEFAULTS", 0)' not in body:
         bad.append("RX_VK_RT_EMISSION_DEFAULTS is not read (off by default)")
     return bad

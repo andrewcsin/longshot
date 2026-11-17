@@ -493,6 +493,50 @@ Bounds bounds_of(const NvnState& s, const DrawArgs& d, bool add_origin) {
     return b;
 }
 
+bool particle_places(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t max, ParticleRead& out) {
+    out = {};
+    const Stage* vs = vertex_stage(p);
+    if (!vs || d.instances < 1) return false;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    const rt_emit_records::Vertex* v = vertex_of(S, p);
+    if (!v || !v->map().ok) return false;
+    const rt_emit_records::Map& m = v->map();
+    out.layout = true;
+    const rt_emit_records::Env env = stage_env(s, *vs);
+    const uint32_t instances = static_cast<uint32_t>(d.instances), base = static_cast<uint32_t>(d.base_instance), count = std::min(instances, max);
+    const auto& rd = vs->info.storage_buffers_descriptors[m.record_ssbo];
+    const uint64_t addr = stage_cbuf_word(s, *vs, rd.cbuf_index, rd.cbuf_offset) | static_cast<uint64_t>(stage_cbuf_word(s, *vs, rd.cbuf_index, rd.cbuf_offset + 4)) << 32;
+    const uint64_t size = stage_cbuf_word(s, *vs, rd.cbuf_index, rd.cbuf_offset + 8);
+    for (uint32_t k = 0; k < count; k++) {
+        const uint32_t instance = rt_emit::record_instance(k, count, instances);
+        uint32_t index = 0;
+        if (!env.storage(m.table_ssbo, m.table_off + static_cast<uint64_t>(base + instance) * m.table_stride, 4, 0, &index)) continue;
+        out.read++;
+        uint8_t rec[rt_emit::kRecordBytesMax];
+        const uint32_t bytes = std::min(m.record_stride, rt_emit::kRecordBytesMax);
+        const uint64_t at = static_cast<uint64_t>(index) * m.record_stride;
+        if ((size && at + bytes > size) || !memory_read_as_submitted(addr + at, rec, bytes)) continue;
+        ParticleState ps;
+        if (!rt_emit_records::place_of(m, env, rec, bytes, ps.place, nullptr)) continue;
+        bool finite = true;
+        for (const float x : ps.place) finite = finite && std::isfinite(x) && std::fabs(x) < 1.0e5f;
+        if (!finite) continue;
+        for (const uint32_t off : {192u, 208u}) {
+            if (off + 12 > bytes) continue;
+            float f[3];
+            std::memcpy(f, rec + off, sizeof f);
+            const float top = std::max({f[0], f[1], f[2]});
+            if (std::min({f[0], f[1], f[2]}) >= 0.001f && top <= 8.0f) {
+                ps.scale = top;
+                break;
+            }
+        }
+        out.live.push_back(ps);
+    }
+    return !out.live.empty();
+}
+
 bool reads_storage(const Program& p) {
     const Stage* fs = fragment_of(p);
     const Stage* vs = vertex_stage(p);
@@ -628,15 +672,14 @@ SpriteAnswer sprite_of(const NvnState& s, const Program& p, Unlit& out, bool all
     }
     const Program_& pg = *it->second;
     if (!pg.read || pg.e.verdict != re::Verdict::kUnlit) return SpriteAnswer::kLit;
-    if (pg.e.dep != re::Dep::kSolid) return SpriteAnswer::kScreen;
-    const re::Folded f = fold_for(s, *fs, pg.e);
+    const re::Folded f = fold_for(s, *fs, pg.e);   // (a colour that depends on the screen (a soft particle's fade of the depth) is folded with that factor taken as it is: an upper bound, told as kScreen)
     out = {};
     for (int c = 0; c < 3; c++) out.rgb[c] = f.v[c];
     out.alpha = f.alpha, out.exact = false, out.alpha_exact = false;
     out.src = static_cast<int>(s.blend[0].src_rgb), out.dst = static_cast<int>(s.blend[0].dst_rgb);
     out.blended = (s.color.blend_en & 1) != 0;
     out.shape = pg.e.shape;
-    return SpriteAnswer::kYes;
+    return pg.e.dep != re::Dep::kSolid ? SpriteAnswer::kScreen : SpriteAnswer::kYes;
 }
 
 LitAnswer lit_of(const NvnState& s, const Program& p, Lit& out, unsigned accept) {
@@ -739,11 +782,12 @@ bool glow_family_of(const NvnState& s, const Program& p, const DrawArgs& d, Lit&
         std::memcpy(&f, &u, 4);
         return std::isfinite(f) ? f : 0.0f;
     };
-    const float kf = w(79), jf = w(78), intensity = w(106), radius = std::clamp(w(72), 0.01f, 1.0f), power = w(75);
-    if (!(kf >= 0 && kf < 7 && jf >= 0 && jf < 64 && intensity > 0 && power > 0)) return false;
+    const float kf = w(79), jf = w(78), intensity = w(106), radius = w(72), power = w(75);   // (the raw radius word, as emission_note has it)
+    if (!(kf >= 0 && kf < 7 && jf >= 0 && jf < 64 && intensity > 0 && power > 0 && radius > 0.01f)) return false;
     const uint32_t j = static_cast<uint32_t>(jf);
     const float c[3] = {w(4 * j + 32), w(4 * j + 33), w(4 * j + 34)}, point[3] = {w(56), w(57), w(58)};
     if (!(c[0] > 0 || c[1] > 0 || c[2] > 0)) return false;
+    if (intensity == 1 && power == 1 && c[0] == 1 && c[1] == 1 && c[2] == 1) return false;   // (a default block, whatever its radius word: the same rule as emission_note's)
     // (the falloff is the geometry's and the words': read once for a mesh, radius and point)
     uint64_t fk = mesh_key(s, d);
     if (!fk) return false;

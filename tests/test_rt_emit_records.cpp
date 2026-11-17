@@ -274,6 +274,20 @@ int main() {
         std::string how;
         CHECK("the place is the matrix times the position", rr::place_of(v.map(), env, rec, sizeof rec, place, &how) && std::fabs(place[0] - 12.0f) < 1e-5f && std::fabs(place[1] - 22.0f) < 1e-5f &&
                                                                   std::fabs(place[2] - 33.0f) < 1e-5f && how.find("c14 matrix") == 0);
+        // a record with its own 4x3 matrix (the torch's and the stick's: rows at +16 +32 +48, the translation in their fourth words) and a local position at +128
+        {
+            rr::Map rows;
+            rows.ok = true, rows.record_ssbo = 1, rows.record_stride = 288;
+            for (const uint32_t off : {16u, 32u, 48u, 128u}) rows.fields.push_back({1, off, 16});
+            float r2[72]{};
+            const float m[12] = {1, 0, 0, -12.0f, 0, 1, 0, 80.0f, 0, 0, 1, -10.0f};
+            for (uint32_t k = 0; k < 3; k++) std::memcpy(r2 + 4 + 4 * k, m + 4 * k, 16);
+            r2[32] = 0.5f, r2[33] = 0.25f, r2[34] = -1.0f;
+            float at[3];
+            std::string how2;
+            CHECK("the rows' fourth words are the translation", rr::place_of(rows, env, reinterpret_cast<const uint8_t*>(r2), sizeof r2, at, &how2) && std::fabs(at[0] + 11.5f) < 1e-5f && std::fabs(at[1] - 80.25f) < 1e-5f &&
+                                                                 std::fabs(at[2] + 11.0f) < 1e-5f && how2.find("translation in their fourth words") != std::string::npos);
+        }
         Module other;
         rr::Vertex no_matrix(other.make(272, true, true, false));
         CHECK("with no matrix read, no place", !rr::place_of(no_matrix.map(), env, rec, sizeof rec, place, &how));

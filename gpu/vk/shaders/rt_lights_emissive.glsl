@@ -10,16 +10,17 @@
 //   bool  rt_emissive_sample(light, xi, point, normal, area, em)   a point of the light's real triangles, uniform by area; pdf of the point 1 / area
 //   float rt_emissive_target(em, emission, P, N, cut)              how much a receiver (P, N) wants this light, for choosing one among a cell's; 0 under `cut`
 //
-// What a point of the surface radiates: for a record with kHasSlot the slot's record or its measured mean (the value a hit or the pixel itself uses, so the three agree); otherwise em.emission:
-// the game's own drawn colour of a bulb (kBulb: honest at the hour it is drawn, 6.7 by night, 0.16 to 0.2 by day, and stale for a bulb out of view), or the folded colour times the pane share (kGuess:
-// an upper bound's half, not a measurement).
+// What a point of the surface radiates: ONE value a surface. For a record with kHasSlot (every surface: a window, a glass, a pane, a glow family's) the slot's emission record (materials.m[4096 + slot]),
+// the value the pixel and a hit use too; kEstimate says the record is an estimate (the folded colour times the pane share, not a texture's mean). A lantern is one emitter, its glass, whose record has the
+// bulb's power in it. A surface with no record is not in the list. Only a bulb (kBulb: the game's own drawn colour, honest at the hour it is drawn, not capped) and a flame (kBulb and kEstimate) have no
+// slot, and radiate em.emission.
 #ifndef RT_GRID_BINDING
 #error "rt_lights_emissive.glsl needs RT_GRID_BINDING (the light grid's buffer) defined before rt_lights.glsl"
 #endif
 const uint kEmissivePaneLight = 96u;   // (rt_light_grid.h kPaneLightWords: kPatchesMax * kPatchWords)
 const uint kEmissiveHead = 16u, kEmissiveSlotWords = 128u, kEmissiveLightWords = 16u, kEmissiveTriWords = 12u;
 const uint kEmissiveNoSlot = 0xffffffffu;
-const uint kEmissiveOneSided = 1u, kEmissiveHasSlot = 2u, kEmissiveGuess = 4u, kEmissiveBulb = 8u, kEmissiveClosed = 16u;   // (rt_emissive.h Flags)
+const uint kEmissiveOneSided = 1u, kEmissiveHasSlot = 2u, kEmissiveGuess = 4u, kEmissiveEstimate = 4u, kEmissiveBulb = 8u, kEmissiveClosed = 16u;   // (rt_emissive.h Flags)
 
 struct RtEmissive {
     uint first, count, slot, flags;   // (the first triangle's number, how many, the material slot or kEmissiveNoSlot, the flags)
@@ -97,16 +98,43 @@ bool rt_emissive_sample(uint light, vec4 xi, out vec3 point, out vec3 normal, ou
     return true;
 }
 
+/// The largest cosine between a direction N and the directions from a point to the points of a sphere whose centre makes the angle with cosine `a` to N and whose half angle has the sine `s` (the radius over the
+/// distance): 1 when N lies inside the cone, else cos(angle - half angle). The cosines of a large light (a group of windows of 12.8 m2 and more) are taken over its extent, not at its centre
+float rt_emissive_cos_bound(float a, float s) {
+    const float ch = sqrt(max(1.0 - s * s, 0.0));
+    return a >= ch ? 1.0 : a * ch + sqrt(max(1.0 - a * a, 0.0)) * s;
+}
+
 /// How much a receiver at P with normal N wants this light, for choosing one among the lights of its grid cell (resampled importance sampling, as rt_pt's reservoir does): the luminance of what it
-/// radiates (`emission`: the slot's value or em.emission) times its area, over the squared distance to its centre plus its area (the near field bounded as the grid's area light is), times the receiver's
-/// cosine and, for a one-sided pane, the emitter's. 0 under `cut` (a share of the scene's light now: the listing rule that replaces a range: a light that gives less than this is not worth a ray). The
+/// radiates (`emission`: the slot's value or em.emission) times its area, over the squared distance to its centre plus its area (the near field bounded as the grid's area light is), times the receive
+/// cosine and, for a one-sided pane, the emitter's, **both bounded over the light's extent** (rt_emissive_cos_bound: a light half behind the receiver's horizon or the pane's plane still counts for the
+/// part that does not; the centre's cosines gave it 0). 0 under `cut` (a share of the scene's light now: the listing rule that replaces a range: a light that gives less than this is not worth a ray). The
 /// grid's ranges stay as a bound for which cells list a light, not as its reach
 float rt_emissive_target(RtEmissive em, vec3 emission, vec3 P, vec3 N, float cut) {
     const vec3 d = em.centre - P;
     const float d2 = dot(d, d);
-    const vec3 L = d * inversesqrt(max(d2, 1e-8));
-    const float cos_r = max(dot(N, L), 0.0);
-    const float cos_e = (em.flags & kEmissiveClosed) != 0u || dot(em.normal, em.normal) < 0.5 ? 1.0 : max(dot(em.normal, -L), 0.0);
+    const float dist = sqrt(max(d2, 1e-8));
+    const vec3 L = d / dist;
+    const float s = min(em.radius / max(dist, 1e-4), 1.0);
+    const bool inside = dist <= em.radius;
+    const float cos_r = inside ? 1.0 : rt_emissive_cos_bound(dot(N, L), s);
+    const bool two_sided = (em.flags & kEmissiveClosed) != 0u || dot(em.normal, em.normal) < 0.5;
+    const float cos_e = two_sided || inside ? 1.0 : rt_emissive_cos_bound(dot(em.normal, -L), s);
     const float t = dot(emission, vec3(0.2126, 0.7152, 0.0722)) * em.area * cos_r * cos_e / (d2 + em.area);
     return t >= cut ? t : 0.0;
+}
+
+/// The cosine at the emitter for a sampled point whose triangle has the outward normal `np` (rt_emissive_sample's), seen from a receiver along the unit direction `Lv` (receiver to point): **0 for a back
+/// face, closed emitter or pane alike** (the sign, not the absolute value: a closed glass's far side is no light and its ray would have to cross the object), so the shadow ray is not cast
+float rt_emissive_cos_e(vec3 np, vec3 Lv) {
+    return max(dot(np, -Lv), 0.0);
+}
+
+/// Whether the light of material slot `slot` is among the candidates of the grid cell `cell`: a diffuse bounce that lands on a surface of that slot may skip its emission ("sampled directly") only
+/// if the vertex before it, in this cell, could have drawn that light; else the hit counts. (rt_emissive_slot_sampled is the scene-wide bit: a bound, not the rule)
+bool rt_emissive_cell_samples_slot(uvec2 cell, uint slot) {
+    const uint n = rt_emissive_cell_count(cell);
+    for (uint k = 0u; k < n; k++)
+        if (rt_emissive(rt_emissive_cell_light(cell, k)).slot == slot) return true;
+    return false;
 }

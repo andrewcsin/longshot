@@ -104,8 +104,8 @@ def main():
     # 3. the hooks in the scene's file: an include and two lines behind the switch (the draw, the camera)
     need(len(re.findall(r"(?<![\w])emitters::", scene)) == 10 and scene.count('#include "vk_rt_emitters.h"') == 1, "scene: more than the include, two hooks of the emitter lights and the windows' state and status (window_emission, window_report) and the slot of a draw's lights (note_draw_slot) and the path mode's announcement (set_path_mode)")
     need("    if (scene && emit::on()) cost::timed(cost::kEmit, [&] { emit::draw(s, p, d, at); });" in scene and
-         "    if (scene && emitters::wanted()) cost::timed(cost::kEmitters, [&] { emitters::draw(s, p, d); });" in scene and
-         scene.index("emit::draw(s, p, d, at);") < scene.index("emitters::draw(s, p, d);") < scene.index("if (!s.ds.dw && !lit) return;"),
+         "    if (scene && emitters::wanted()) cost::timed(cost::kEmitters, [&] { emitters::draw(s, p, d, skinned(s) >= 0); });" in scene and
+         scene.index("emit::draw(s, p, d, at);") < scene.index("emitters::draw(s, p, d, skinned(s) >= 0);") < scene.index("if (!s.ds.dw && !lit) return;"),
          "scene: the draw hook is not behind the scene's colour target test, after the census' and before the scene's own work")
     need("        std::memcpy(S.remembered_eye, S.cam.eye, sizeof S.remembered_eye);\n        if (emitters::wanted()) emitters::camera(S.cam.eye, frame);" in scene,
          "scene: the camera hook is not the line after the camera's last place is kept")

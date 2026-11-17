@@ -45,7 +45,8 @@ constexpr uint32_t kTrisMax = 32768;   // (triangles the pool holds: 1.5 MB; the
 enum Flags : uint32_t {
     kOneSided = 1,    // (a pane: it radiates from its front side only)
     kHasSlot = 2,     // (the surface has a material slot with an emission record: read it)
-    kGuess = 4,       // (the emission is the folded colour times the pane share: no record to read)
+    kEstimate = 4,    // (the surface's record is an ESTIMATE (the folded colour times the pane share, or a flame's coverage), not a texture's mean: the status counts the light that comes of them)
+    kGuess = kEstimate,   // (the name it had)
     kBulb = 8,        // (the emission is the game's own drawn colour of an unlit ball, in no instance)
     kClosed = 16,     // (a closed object: radiates from every side)
 };
@@ -159,10 +160,12 @@ struct Source {
 struct Built {
     std::vector<uint32_t> words;
     uint32_t lights = 0, triangles = 0, left_out = 0, with_slot = 0;
+    uint32_t with_mean = 0, with_estimate = 0, bulbs = 0, flames = 0, no_record = 0;   // (the lights by what they radiate by: a record that is a texture's mean, a record that is an estimate, a bulb's drawn colour, a flame's estimate, and surfaces with no record: not in the list)
     float area = 0;
     float area_by_kind[4]{};
     uint32_t tris_by_kind[4]{}, lights_by_kind[4]{};
-    uint32_t cells = 0, cells_capped = 0, cells_hist[kCellMax + 1]{};   // (the cell lists: cells, those whose list was cut at kCellMax, and how many have 0 .. kCellMax lights)
+    uint32_t cells = 0, cells_capped = 0, cells_hist[kCellMax + 1]{};
+    uint64_t cells_cut = 0;   // (candidates the cap of kCellMax left out, over all cells: what the cap cut)   // (the cell lists: cells, those whose list was cut at kCellMax, and how many have 0 .. kCellMax lights)
     float cells_mean = 0;
 };
 
@@ -183,6 +186,9 @@ inline Built build(const std::vector<Source>& lights) {
         out.words[rec + 0] = tri_number, out.words[rec + 2] = s.slot, out.words[rec + 3] = s.flags, out.words[rec + 15] = kind;
         for (int c = 0; c < 3; c++) put_float(out.words, rec + 4 + static_cast<size_t>(c), s.emission[c]);
         out.lights_by_kind[kind]++;
+        if (s.flags & kHasSlot) (s.flags & kEstimate ? out.with_estimate : out.with_mean)++;
+        else if (s.flags & kBulb) (s.flags & kEstimate ? out.flames : out.bulbs)++;
+        else out.no_record++;
         if (s.slot != kNoSlot && s.slot < kSlotWords * 32) out.words[kHeadWords + s.slot / 32] |= 1u << (s.slot % 32), out.with_slot++;
         const uint32_t n = s.tris ? static_cast<uint32_t>(s.tris->size() / 9) : 0;
         if (n == 0) continue;
@@ -266,22 +272,34 @@ struct CellBox {
     float lo[3], hi[3];
     uint32_t first, count;
 };
+/// The candidates of a cell are ALL the lights of the list (`grid_indices` is only the index list's size and where each cell's segment is: the stand-in ranges say nothing here), ranked by the light's own
+/// weight: its record's power times its area over the squared distance (plus the area) to the cell's nearest point; a light under `cut` there, off, with no triangle or behind a pane is no candidate. The
+/// cap is kCellMax by that measure, and what it cut is counted. A cell's segment is at least kCellMax words (the grid pads it)
+constexpr float kListCut = 0.02f;   // (the weight under which a light is not worth a ray in a cell: the cutoff the stand-in lights have too)
 inline void append_cells(Built& b, const std::vector<CellBox>& cells, const std::vector<uint32_t>& grid_indices, float cut) {
     const std::vector<Info> info = infos_of(b);
     std::vector<uint32_t> list(grid_indices.size(), 0u);
+    std::vector<float> reach2(info.size(), 0.0f);   // (the squared distance beyond which a light weighs under `cut`: power * area / cut - area; none without a cut)
+    for (size_t i = 0; i < info.size(); i++) reach2[i] = cut > 0.0f ? std::max(info[i].power * info[i].area / cut - info[i].area, 0.0f) : 1.0e30f;
     double sum = 0;
     for (const CellBox& c : cells) {
         std::vector<std::pair<float, uint32_t>> ranked;
-        for (uint32_t k = 0; k < c.count && c.first + k < grid_indices.size(); k++) {
-            const uint32_t light = grid_indices[c.first + k];
-            if (light >= info.size()) continue;
-            const float w = listing_weight(info[light], c.lo, c.hi, cut);
+        for (uint32_t light = 0; light < info.size(); light++) {
+            const Info& l = info[light];
+            if (!l.has_tris || !(l.power > 0.0f) || !(l.area > 0.0f)) continue;
+            float d2 = 0;
+            for (int k = 0; k < 3; k++) {
+                const float g = l.centre[k] < c.lo[k] ? c.lo[k] - l.centre[k] : l.centre[k] > c.hi[k] ? l.centre[k] - c.hi[k] : 0.0f;
+                d2 += g * g;
+            }
+            if (d2 > reach2[light]) continue;   // (too far: under the cut)
+            const float w = listing_weight(l, c.lo, c.hi, cut);
             if (w > 0.0f) ranked.push_back({w, light});
         }
         std::stable_sort(ranked.begin(), ranked.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
         const uint32_t n = static_cast<uint32_t>(std::min<size_t>(ranked.size(), kCellMax));
         b.cells++, b.cells_hist[n]++, sum += n;
-        if (ranked.size() > kCellMax) b.cells_capped++;
+        if (ranked.size() > kCellMax) b.cells_capped++, b.cells_cut += ranked.size() - kCellMax;
         for (uint32_t k = 0; k < n && c.first + k < list.size(); k++) list[c.first + k] = ranked[k].second | (k == 0 ? n << 16 : 0u);
     }
     b.cells_mean = b.cells ? static_cast<float>(sum / b.cells) : 0.0f;

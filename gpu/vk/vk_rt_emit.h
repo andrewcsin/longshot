@@ -59,6 +59,21 @@ struct ParticleLook {
 };
 /// Whether either stage of the program reads a storage block (a particle system's records)
 bool reads_storage(const Program& p);
+/// One live particle of a draw: where it is in the world (the stage's own arithmetic on its record, rt_emit_records.h place_of), and a size the record gives (the largest component of a vec4 at +192 or +208
+/// whose three components are between a millimetre and 8: a scale; 0 none)
+struct ParticleState {
+    float place[3]{};
+    float scale = 0;
+};
+/// The particles of a draw that have a place: up to `max` instances spread over the draw, each its record read through the instance table (the table's word read directly at the layout's offset and stride).
+/// `out.layout` is set when the vertex stage's records were found; `out.read` how many instances were read. An unused slot (the game fills it with 0x6f6f6f6f) and any record whose place is not finite or is
+/// beyond 100 km is not live
+struct ParticleRead {
+    std::vector<ParticleState> live;
+    bool layout = false;     // (the vertex stage's records were found)
+    uint32_t read = 0;       // (instances read)
+};
+bool particle_places(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t max, ParticleRead& out);
 bool particle_look(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t max_records, ParticleLook& out);
 
 /// (the storage rule: a program that reads storage blocks is a particle system's; `allow_storage` reads its folded colour and verdict anyway, for the census)

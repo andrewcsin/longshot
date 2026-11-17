@@ -65,9 +65,10 @@ struct State {
 /// gave (the window class) and whether it also gave a lantern's glass, the most planar pane's flatness, the folded colour's peak and bound, and whether any pane is lit now
 struct DrawWindow {
     uint64_t program = 0;
-    uint32_t windows = 0, glass = 0, shapes = 0;
-    bool on = false;
+    uint32_t windows = 0, glass = 0, panes = 0, shapes = 0;
+    bool on = false, family = false;
     float bound[3]{}, flat = 0.0f, peak = 0.0f, area = 0.0f;
+    float estimate[3]{};   // (the surface's emission value: the folded colour times the pane share, per channel the largest of the draw's taken shapes; a lantern's glass with its bulb inside: the bulb's power spread over it)
     uint64_t keys[32]{};   // (the lights this draw made: the scene tells their material slot after it, note_draw_slot)
     uint32_t nkeys = 0;
 };
@@ -177,14 +178,14 @@ void tell(State& S, uint64_t frame) {
             std::snprintf(b, sizeof b, "%s%s %u lights %u triangles %.2f m2", by_kind.empty() ? "" : "; ", kinds[k], em.lights_by_kind[k], em.tris_by_kind[k], static_cast<double>(em.area_by_kind[k]));
             by_kind += b;
         }
-        logf("vk: rt emitters: the emissive list (what the path mode aims rays at): %u lights, %u triangles, %.2f m2 (%s); %u with a material slot, %u triangles left out past the pool of %u; %.2f KB; "
+        logf("vk: rt emitters: the emissive list (what the path mode aims rays at): %u lights, %u triangles, %.2f m2 (%s); %u with a material slot (%u by a record that is a texture's mean, %u by an estimate: the folded colour times the pane share), %u bulbs by their drawn colour, %u flames, %u surfaces with no record (not in the list); %u triangles left out past the pool of %u; %.2f KB; "
              "re-reads a frame are the islands line's misses; draws withheld: %s",
-             em.lights, em.triangles, static_cast<double>(em.area), by_kind.c_str(), em.with_slot, em.left_out, rt_emissive::kTrisMax, static_cast<double>(em.words.size() * 4) / 1024.0,
+             em.lights, em.triangles, static_cast<double>(em.area), by_kind.c_str(), em.with_slot, em.with_mean, em.with_estimate, em.bulbs, em.flames, em.no_record, em.left_out, rt_emissive::kTrisMax, static_cast<double>(em.words.size() * 4) / 1024.0,
              withheld_text(S).empty() ? "none" : withheld_text(S).c_str());
         std::string hist;
         for (uint32_t k = 0; k <= rt_emissive::kCellMax; k++) hist += (k ? " " : "") + std::to_string(em.cells_hist[k]);
-        logf("vk: rt emitters: the emissive cell lists (a few draws find the lights that matter): %u cells, mean %.2f lights, capped at %u (%u cells were cut); cells with 0..%u lights: %s", em.cells,
-             static_cast<double>(em.cells_mean), rt_emissive::kCellMax, em.cells_capped, rt_emissive::kCellMax, hist.c_str());
+        logf("vk: rt emitters: the emissive cell lists (a few draws find the lights that matter): %u cells, mean %.2f lights, capped at %u (%u cells were cut, %llu candidates left out by the cap, by record power over the squared distance); cells with 0..%u lights: %s", em.cells,
+             static_cast<double>(em.cells_mean), rt_emissive::kCellMax, em.cells_capped, static_cast<unsigned long long>(em.cells_cut), rt_emissive::kCellMax, hist.c_str());
     }
     tell_flames(S);
     logf("vk: rt emitters: islands: %llu draws' shapes taken from the cache, %llu made (%.2f ms in all, the vertices read once)", static_cast<unsigned long long>(S.cache_hits),
@@ -330,7 +331,7 @@ void census_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
     switch (emit::sprite_of(s, p, u, true)) {
         case emit::SpriteAnswer::kYes: mine.fragment = "unlit with textures", mine.folded = true, std::memcpy(mine.rgb, u.rgb, sizeof mine.rgb), mine.alpha = u.alpha; break;
         case emit::SpriteAnswer::kLit: mine.fragment = "lit (a lighting loop)"; break;
-        case emit::SpriteAnswer::kScreen: mine.fragment = "unlit but screen-dependent"; break;
+        case emit::SpriteAnswer::kScreen: mine.fragment = "unlit but screen-dependent", mine.folded = true, std::memcpy(mine.rgb, u.rgb, sizeof mine.rgb), mine.alpha = u.alpha; break;
         case emit::SpriteAnswer::kPending: mine.fragment = "not read yet"; break;
         default: mine.fragment = "without textures"; break;
     }
@@ -344,12 +345,64 @@ void census_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
     std::lock_guard lk(S.mu);
     rt_flame_census::Row* r = S.census.row(p.key);
     if (!r) return;
+    if (mine.fragment == "not read yet") r->looked = false;   // (the program was not read this frame: asked again with the next draw)
     r->fragment = mine.fragment, r->folded = mine.folded, r->alpha = mine.alpha, r->placed = mine.placed, r->radius = mine.radius;
     std::memcpy(r->rgb, mine.rgb, sizeof r->rgb), std::memcpy(r->centre, mine.centre, sizeof r->centre);
     r->vs_blocks = pl.vs_blocks, r->fs_blocks = pl.fs_blocks, r->record_stride = pl.record_stride, r->table_stride = pl.table_stride;
     std::memcpy(r->vs_bytes, pl.vs_bytes, sizeof r->vs_bytes), std::memcpy(r->fs_bytes, pl.fs_bytes, sizeof r->fs_bytes);
     r->map = pl.map, r->records = pl.records;
     if (pl.records.empty() && pl.map_ok) r->records.push_back("(the draw has no instance to read)");
+}
+
+/// A blended draw that tests depth and does not write it, whose program reads storage blocks: a particle system. Its live particles are read from the game's records (emit::particle_places), and the draw
+/// is a flame or why not (rt_emitters::make_particle_flame: unlit, a layout found, a live particle, the particles no wider than a flame; the fairy's system is left out where the lights are made, by the
+/// game's own lamp of her type). `flames=0` counts and tells the candidates only. Returns false when the draw is not one of these (no storage block, no texture)
+bool particle_flame_draw(const NvnState& s, const Program& p, const DrawArgs& d, const View& v) {
+    emit::Unlit u;
+    const emit::SpriteAnswer answer = emit::sprite_of(s, p, u, true);
+    rt_emitters::ParticleDraw pd;
+    pd.blended = true, pd.depth_test = s.ds.dt != 0, pd.depth_write = s.ds.dw != 0;
+    pd.src = static_cast<int>(s.blend[0].src_rgb), pd.dst = static_cast<int>(s.blend[0].dst_rgb);
+    pd.fragment = answer == emit::SpriteAnswer::kYes ? 0u : answer == emit::SpriteAnswer::kScreen ? 1u : answer == emit::SpriteAnswer::kPending ? 3u : answer == emit::SpriteAnswer::kNo ? 4u : 2u;
+    if (pd.fragment <= 1) {   // (only an unlit program's records are read: the others are refused before that, and a frame has hundreds of lit particle draws)
+        emit::ParticleRead got;
+        emit::particle_places(s, p, d, rt_emitters::kParticleSample, got);
+        pd.layout = got.layout, pd.read = got.read, pd.live = static_cast<uint32_t>(got.live.size());
+        for (const emit::ParticleState& ps : got.live)
+            for (int c = 0; c < 3; c++) pd.centre[c] += ps.place[c] / static_cast<float>(got.live.size()), pd.scale = std::max(pd.scale, ps.scale);
+        for (const emit::ParticleState& ps : got.live) {
+            const float dx = ps.place[0] - pd.centre[0], dy = ps.place[1] - pd.centre[1], dz = ps.place[2] - pd.centre[2];
+            pd.spread = std::max(pd.spread, std::sqrt(dx * dx + dy * dy + dz * dz));
+        }
+        for (int c = 0; c < 3; c++) pd.rgb[c] = u.rgb[c];
+        pd.alpha = u.alpha;
+    }
+    pd.mesh = p.key;
+    rt_emitters::Emitter e;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    const uint64_t frame = texture_frame_no();
+    frame_begin(S, frame);
+    const int mode = g_flames.load();
+    const rt_emitters::Verdict verdict = rt_emitters::make_particle_flame(pd, tuning(), v.valid ? v.eye : nullptr, p.key, mode, e);
+    S.table.add(p.key, "flame", verdict);
+    S.stats.verdicts[verdict]++;
+    if (verdict == rt_emitters::kFlameOff && S.flames_told < rt_emitters::kFlamesTold) {
+        S.flames_told++;
+        logf("vk: rt emitters: flame candidate %u (flames=0, not a light) of program %016llx, a particle system: %u of %u instances read live, centre %.2f %.2f %.2f, spread %.2f m, size %.3f, folded colour "
+             "(textures as 1) %.4g %.4g %.4g alpha %.3g, blend src %d dst %d, fragment %s",
+             S.flames_told, static_cast<unsigned long long>(p.key), pd.live, pd.read, static_cast<double>(pd.centre[0]), static_cast<double>(pd.centre[1]), static_cast<double>(pd.centre[2]),
+             static_cast<double>(pd.spread), static_cast<double>(pd.scale), static_cast<double>(pd.rgb[0]), static_cast<double>(pd.rgb[1]), static_cast<double>(pd.rgb[2]), static_cast<double>(pd.alpha),
+             pd.src, pd.dst, pd.fragment == 0 ? "unlit" : "unlit, screen-dependent");
+        return true;
+    }
+    if (verdict != rt_emitters::kTaken) return true;
+    char detail[200];
+    std::snprintf(detail, sizeof detail, "a particle flame: %u of %u instances live, spread %.2f m, size %.3f, blend src %d dst %d", pd.live, pd.read, static_cast<double>(pd.spread), static_cast<double>(pd.scale), pd.src,
+                  pd.dst);
+    S.stats.draws++;
+    keep_light(S, frame, e, "a particle flame", detail);
+    return true;
 }
 
 /// A textured unlit additive draw that tests depth and does not write it (S.mu held): a flame, or why not. With `flames=0` it is counted, by program, and the first few are told in full: what the
@@ -380,7 +433,8 @@ void bulb_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
     emit::Unlit u;
     bool flame = false;
     if (g_census.load()) census_draw(s, p, d);
-    if (!emit::unlit_of(s, p, u)) {   // (a lit program, or one with a texture: the cheap tests are there; a textured unlit one is a flame's candidate)
+    if (!emit::unlit_of(s, p, u)) {
+        if (s.ds.dt && !s.ds.dw && emit::reads_storage(p) && particle_flame_draw(s, p, d, v)) return;   // (a particle system: its records are read)   // (a lit program, or one with a texture: the cheap tests are there; a textured unlit one is a flame's candidate)
         if (!(static_cast<int>(s.blend[0].dst_rgb) == rt_emitters::kBlendOne) || !(s.ds.dt && !s.ds.dw)) return;   // (not additive, or not a world sprite: nothing to say of it)
         const emit::SpriteAnswer answer = emit::sprite_of(s, p, u);
         if (answer == emit::SpriteAnswer::kNo || answer == emit::SpriteAnswer::kPending) return;
@@ -484,15 +538,29 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         pd.textured = lit.assumed_textures > 0, pd.view = window;
         rt_emitters::Emitter e;
         const rt_emitters::Verdict verdict = rt_emitters::make_pane(pd, tuning(), v.valid ? v.eye : nullptr, p.key, e);
+        if (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim) {
+            // (one emission value a surface: the record this surface's slot gets: the folded colour times the pane share, an estimate (no texture's mean is read for these classes); a glass with a bulb
+            // inside it (the lantern): the bulb's power, the drawn colour times the ball's area over the glass's, which is what the lantern radiates: one emitter, one value)
+            for (int i = 0; i < 3; i++) e.record[i] = pd.rgb[i] * tuning().pane_share;
+            float radiance[3], ball = 0;
+            if (e.kind == rt_emitters::kGlass && S.list.bulb_near(e.place, e.bound + rt_emitters::kInsideSlack, radiance, &ball) && e.area > 0.0f) {
+                const float share = std::min(4.0f * 3.14159265f * ball * ball / e.area, 1.0f);
+                for (int i = 0; i < 3; i++) e.record[i] = radiance[i] * share;
+            }
+            t_window.family = t_window.family || std::strcmp(lit.cls, "family") == 0;
+            if (verdict == rt_emitters::kTaken) {
+                t_window.on = true;
+                for (int i = 0; i < 3; i++) t_window.estimate[i] = std::max(t_window.estimate[i], e.record[i]);
+            }
+            if (e.kind == rt_emitters::kPane) t_window.panes++;
+        }
         if (e.kind == rt_emitters::kWindow && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) {
             glass::note_program(p.key);   // (the program draws windows, lit or by day not: vk_rt_glass.h)
             // (this draw's window state for the path mode's emission record: on while the same rule that makes it a light says so, the folded colour its upper bound, the most planar pane's flatness)
             t_window.windows++, t_window.flat = std::max(t_window.flat, pd.pane_flat), t_window.area += pd.surface.area;
             for (int i = 0; i < 3; i++) t_window.peak = std::max(t_window.peak, pd.rgb[i]);
-            if (verdict == rt_emitters::kTaken) {
-                t_window.on = true;
+            if (verdict == rt_emitters::kTaken)
                 for (int i = 0; i < 3; i++) t_window.bound[i] = std::max(t_window.bound[i], pd.rgb[i]);
-            }
         }
         if (e.kind == rt_emitters::kGlass && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) t_window.glass++;   // (a lantern's glass: this draw is no window's)
         t_window.shapes++;
@@ -531,7 +599,10 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
 
 }  // namespace
 
-void draw(const NvnState& s, const Program& p, const DrawArgs& d) {
+void draw(const NvnState& s, const Program& p, const DrawArgs& d, bool skinned) {
+    // (a skinned draw (Link, the characters) has no fixed triangles: its vertices are in the model's frame, placed by the bones, and read through the object block's matrix they stand at the actor's origin. No
+    // light comes of them)
+    if (skinned) return;
     const View& v = view();
     const uint64_t f = texture_frame_no();
     if (g_order_frame.exchange(f) != f) g_order.store(0);
@@ -633,21 +704,23 @@ void set_path_mode(bool on) {
     std::lock_guard lk(S.mu);
     g_path_mode.store(on);
     S.list.flames_beside_lamps = S.live.flame_lamp || on;
+    S.book.set_path_reach(on);
 }
 
-void note_draw_slot(uint32_t slot, bool has_record) {
+void note_draw_slot(uint32_t slot, bool has_record, bool estimate) {
     if (t_window.nkeys == 0) return;
     State& S = st();
     std::lock_guard lk(S.mu);
-    S.list.set_slot(t_window.keys, t_window.nkeys, slot, has_record);
+    S.list.set_slot(t_window.keys, t_window.nkeys, slot, has_record, estimate);
 }
 
 WindowState window_state(uint64_t program) {
     WindowState out;
     const DrawWindow& w = t_window;
-    if (w.program != program || w.windows == 0 || w.glass != 0) return out;   // (not this draw, no window pane in it, or it also gave a lantern's glass: not a window's)
+    // (not this draw, or no surface light in it, or a glow-family draw (its own record stands). A window, a glass or a pane each get a record of their own now: one emission value a surface)
+    if (w.program != program || w.windows + w.glass + w.panes == 0 || w.family) return out;
     out.known = true;
-    out.withheld = !rt_emitters::window_emission_ok(w.flat, w.peak);
+    out.withheld = w.windows > 0 && w.glass == 0 && w.panes == 0 && !rt_emitters::window_emission_ok(w.flat, w.peak);
     if (out.withheld) {
         State& S = st();
         std::lock_guard lk(S.mu);
@@ -660,7 +733,7 @@ WindowState window_state(uint64_t program) {
         }
     }
     out.on = w.on && !out.withheld;
-    for (int i = 0; i < 3; i++) out.bound[i] = rt_emitters::window_bound(w.bound[i]);
+    for (int i = 0; i < 3; i++) out.value[i] = w.estimate[i];
     return out;
 }
 

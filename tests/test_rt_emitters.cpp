@@ -617,6 +617,81 @@ int main() {
         CHECK("our light's ray stops at its radius and the margin, the lamp shadows' stop at least", near(rs::emitter_stop(0.15f, 0.2f), 0.3f) && near(rs::emitter_stop(0.15f, 0.01f), 0.15f));
     }
 
+    // the particle route: every program of the first torch run's census (play-1117-154616) through the rules, as the run read it
+    {
+        struct Case {
+            const char* name;
+            uint64_t program;
+            int src, dst;
+            uint32_t fragment;   // (0 unlit, 1 unlit but screen-dependent, 2 lit, 3 not read yet, 4 no texture)
+            bool layout;
+            uint32_t read, live;
+            float place[3], spread, scale;
+            re::Verdict verdict;
+        };
+        const float navi[3] = {-10.082f, 80.089f, -5.451f};
+        const Case cases[] = {
+            {"the torch's flame body: alpha, unlit, screen-dependent, one live record at the torch", 0xa2debe06673a442cull, 5, 6, 1, true, 1, 1, {-12.875f, 80.5f, -10.452f}, 0, 1.1f, re::kTaken},
+            {"the torch's embers: alpha, unlit, four read, two live a few centimetres apart", 0xf3d0fe92d13a5590ull, 5, 6, 1, true, 4, 2, {-12.87f, 80.75f, -10.45f}, 0.05f, 0.15f, re::kTaken},
+            {"Navi's trail: alpha, unlit (taken here; the fairy's lamp leaves it out where the lights are made)", 0x0948a49a3c3068a8ull, 5, 6, 1, true, 1, 1, {-10.082f, 80.089f, -5.451f}, 0, 0, re::kTaken},
+            {"Navi's sparkle: additive, unlit", 0x402f575872a22079ull, 5, 2, 1, true, 1, 1, {-10.082f, 80.089f, -5.451f}, 0, 0.13f, re::kTaken},
+            {"Navi's body: additive, lit", 0x2b37a33d189014a8ull, 5, 2, 2, true, 1, 1, {-10.082f, 80.089f, -5.451f}, 0, 1.0f, re::kFlameLit},
+            {"Navi's glow: additive, lit", 0x763d007f5cfd92e2ull, 5, 2, 2, true, 1, 1, {-10.082f, 80.089f, -5.451f}, 0, 1.0f, re::kFlameLit},
+            {"the stick's embers: additive, lit, 300 instances", 0xf237d57dcbf8a629ull, 5, 2, 2, true, 8, 8, {-14.0f, 80.0f, -4.0f}, 2.5f, 0.04f, re::kFlameLit},
+            {"dust and smoke: alpha, lit", 0x3cc8ae83f4c5331dull, 5, 6, 2, true, 1, 1, {-16.4f, 77.6f, -11.8f}, 0, 1.0f, re::kFlameLit},
+            {"a lit alpha mesh with no instance table (webs, foliage)", 0x6c7aac9866d4e203ull, 5, 6, 2, false, 0, 0, {0, 0, 0}, 0, 0, re::kFlameLit},
+            {"unlit, two instance tables: no layout", 0xe31ca431fb51e73bull, 5, 6, 1, false, 0, 0, {0, 0, 0}, 0, 0, re::kFlameLayout},
+            {"unlit particles spread over 3.7 m (footsteps' dust)", 0x8fe5591da551b78aull, 5, 6, 1, true, 3, 3, {-15.5f, 79.2f, 2.0f}, 3.7f, 0.1f, re::kFlameSpread},
+            {"a program not read yet", 0x042fa7fe5b176dc8ull, 5, 2, 3, true, 0, 0, {0, 0, 0}, 0, 0, re::kPending},
+            {"a record slot unused: no live particle", 0xa4a3398ee4462139ull, 5, 6, 1, true, 4, 0, {0, 0, 0}, 0, 0, re::kFlameLive},
+        };
+        re::Tuning t = re::tuning_from(true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        const float eye[3] = {-10, 81, -2};
+        for (const Case& c : cases) {
+            re::ParticleDraw d;
+            d.blended = d.depth_test = true, d.depth_write = false, d.src = c.src, d.dst = c.dst, d.fragment = c.fragment, d.layout = c.layout, d.read = c.read, d.live = c.live;
+            for (int k = 0; k < 3; k++) d.centre[k] = c.place[k];
+            d.spread = c.spread, d.scale = c.scale, d.rgb[0] = 2.0f, d.rgb[1] = 1.2f, d.rgb[2] = 0.6f, d.alpha = 0.9f;
+            re::Emitter e;
+            const re::Verdict v = re::make_particle_flame(d, t, eye, c.program, 1, e);
+            if (v != c.verdict) std::fprintf(stderr, "case %s: got %s\n", c.name, re::verdict_name(v));
+            CHECK(c.name, v == c.verdict);
+            if (v == re::kTaken) CHECK("a taken particle flame is a flame, a particle, at the live centre, with the coverage", e.flame && e.particle && near(e.place[0], c.place[0]) && e.colour[0] > 0.0f && e.colour[0] <= 2.0f * 0.9f * re::kFlameCoverage + 1e-4f);
+        }
+        re::ParticleDraw off;
+        off.blended = off.depth_test = true, off.depth_write = false, off.src = 5, off.dst = 6, off.fragment = 1, off.layout = true, off.read = off.live = 1, off.rgb[0] = 2, off.rgb[1] = 1, off.rgb[2] = 0.5f;
+        re::Emitter e;
+        CHECK("flames=0 tells the candidate and does not take it", re::make_particle_flame(off, t, eye, 1, 0, e) == re::kFlameOff && e.particle);
+        off.depth_write = true;
+        CHECK("a draw that writes depth is no flame", re::make_particle_flame(off, t, eye, 1, 1, e) == re::kFlameDepth);
+        off.depth_write = false, off.rgb[0] = 0.5f, off.rgb[1] = 1.0f, off.rgb[2] = 2.0f;
+        CHECK("a clearly blue tint is not warm, any hue takes it", re::make_particle_flame(off, t, eye, 1, 1, e) == re::kFlameHue && re::make_particle_flame(off, t, eye, 1, 2, e) == re::kTaken);
+        off.rgb[0] = off.rgb[1] = off.rgb[2] = 1.0f;
+        CHECK("a white tint (the hue is in the texture) is taken", re::make_particle_flame(off, t, eye, 1, 1, e) == re::kTaken);
+        // the fairy's lamp leaves Navi's system out of the lights, the torch stays; the torch's body and embers are one light
+        rl::Lamp fairy;
+        fairy.type = rl::kTypeFairy, fairy.place[0] = -10.1f, fairy.place[1] = 80.1f, fairy.place[2] = -5.45f;
+        re::ParticleDraw nd;
+        nd.blended = nd.depth_test = true, nd.depth_write = false, nd.src = 5, nd.dst = 6, nd.fragment = 1, nd.layout = true, nd.read = nd.live = 1, nd.rgb[0] = 2, nd.rgb[1] = 1, nd.rgb[2] = 0.5f;
+        for (int k = 0; k < 3; k++) nd.centre[k] = navi[k];
+        re::Emitter nav, body, embers;
+        re::make_particle_flame(nd, t, eye, 11, 1, nav);
+        for (const Case& c : {cases[0], cases[1]}) {
+            re::ParticleDraw d = nd;
+            for (int k = 0; k < 3; k++) d.centre[k] = c.place[k];
+            d.spread = c.spread, d.scale = c.scale;
+            re::make_particle_flame(d, t, eye, c.program, 1, c.program == cases[0].program ? body : embers);
+        }
+        re::List list;
+        re::Stats stats;
+        list.note(1, nav, stats), list.note(1, body, stats), list.note(1, embers, stats);
+        std::vector<re::Emitter> out;
+        re::Rank rank;
+        list.eligible({fairy}, out, &rank);
+        CHECK("Navi's system is left out (her lamp is there), the torch's body and embers are one light", out.size() == 1 && rank.lamped == 1 && rank.merged == 1 && near(out[0].place[0], -12.875f) && out[0].particle);
+        list.eligible({}, out, &rank);
+        CHECK("with no fairy's lamp Navi's system would be a light: the rule is the lamp's, and told", out.size() == 2);
+    }
     std::printf("margin %.2f cap %u gpu %u\n", static_cast<double>(rs::kEmitterShadowMargin), re::kCap, rl::kGpuMost);
     std::printf("ok\n");
     // flames: textured unlit additive draws that test depth and do not write it

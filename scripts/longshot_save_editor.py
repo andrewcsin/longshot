@@ -21,6 +21,7 @@ first, writes each file whole and swaps it in by a rename, reads it back, and pu
 import argparse
 import collections
 import datetime
+import json
 import math
 import os
 import re
@@ -97,14 +98,22 @@ class Names:
 
     def __init__(self, files, language=None):
         self.text, self.language = {}, None
-        try:
-            wanted = language or DEFAULT_LANGUAGE
-            archive = files.match("Mals", r"%s\.Product\.\d+\.sarc\.zs" % re.escape(wanted))
-        except Fail:
+        archive = None
+        for wanted in ([language] if language else [DEFAULT_LANGUAGE, "EUen"]):
+            try:
+                archive = files.match("Mals", r"%s\.Product\.\d+\.sarc\.zs" % re.escape(wanted))
+            except Fail:
+                continue
+            self.language = wanted
+            break
+        if archive is None:
             if language:
-                raise
+                try:
+                    have = sorted(n.split(".")[0] for n in os.listdir(files.path("Mals")) if n.endswith(".sarc.zs"))
+                except OSError:
+                    have = []
+                raise Fail("the game has no text archive Mals/%s.Product.*.sarc.zs (languages: %s)" % (language, ", ".join(have) or "none"))
             return
-        self.language = wanted
         members = files.sarc(archive)
         for member in ("ActorMsg/PouchContent.msbt", "ActorMsg/Enemy.msbt"):
             if member in members:
@@ -785,6 +794,8 @@ def evaluate(game, cat, slot):
 
 def render(report, missing_only=False):
     """The text of one slot's report."""
+    if report.get("unreadable"):
+        return "%s: cannot be read: %s" % (report["slot"], report["unreadable"])
     lines = []
     head = "%s: %s Link in %s" % (report["slot"], report["age"] or "?", report["place"]["name"] or "an unknown place")
     bits = ["%g hearts" % report["hearts"], "%s rupees" % report["rupees"]]
@@ -1137,12 +1148,16 @@ def cmd_report(args, game, folder):
     cat = game.catalogue
     reports = []
     for n in numbers:
-        slot = Slot(folder, n, game)
-        if slot.progress is None:
-            raise Fail("no slot_%02d in %s" % (n, folder))
-        reports.append(evaluate(game, cat, slot))
+        try:
+            slot = Slot(folder, n, game)
+            if slot.progress is None:
+                raise Fail("no slot_%02d in %s" % (n, folder))
+            reports.append(evaluate(game, cat, slot))
+        except Fail as e:
+            if args.slot:
+                raise
+            reports.append({"slot": "slot_%02d" % n, "unreadable": str(e)})     # (one damaged slot does not hide the others)
     if args.json:
-        import json
         print(json.dumps({"save": folder, "game_revision": game.data.revision, "slots": reports}, indent=2))
     else:
         print("Save: %s" % folder)
@@ -1292,6 +1307,9 @@ def build_parser():
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):      # (the game's text has typographic quotes: a Windows console says "?" for them)
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     # (the options common to every command have no default of their own, so that one given before the command's name survives)
     defaults = argparse.Namespace(game=None, language=None, longshot=None, save=None, profile=None, backup_dir=None,
                                   dry_run=False, force=False)

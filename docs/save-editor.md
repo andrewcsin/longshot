@@ -1,0 +1,133 @@
+# The save editor: what a save has, and changing it
+
+`scripts/longshot_save_editor.py` looks into your Ocarina of Time saves **outside the game** and changes them. It says,
+slot by slot, what the slot has and what it is missing (by name and by area), and it makes the same kind of edits the
+game's Debug tools do: set or clear a flag or a whole group, give an item, hearts or rupees, put Link at a named start place,
+copy a slot. It is for finishing a save with nothing missing, for setting up a test, and for putting something right that went
+wrong. It never runs the game.
+
+It needs Python 3 and zstd (`python -m pip install zstandard`, or Python 3.14 or newer, which has it), and **your own game
+folder**: the tool reads what the game has (its flag list, its items, its quests, where it places things, its names) from your
+files, so it knows this game version and ships nothing of it. Keep the output private like your saves: the lists are made from
+the game.
+
+Saves are [where they always are](saves-script.md#where-longshot-keeps-them): the tool finds Longshot's, or takes `--save <folder>`
+(a save folder, or one above it) and `--longshot <folder>` and `--profile <id>` as [the save script](saves-script.md) does.
+
+## Quick start
+
+Close the game first. `GAME` is the folder you built the game in (the one that holds `romfs`), or the `romfs` folder itself;
+`LONGSHOT_GAME` can name it once instead of `--game`.
+
+```sh
+python -I scripts/longshot_save_editor.py --game GAME report                  # every slot: what it has, what is missing
+python -I scripts/longshot_save_editor.py --game GAME report 3 --missing      # slot 3: only what is not complete
+python -I scripts/longshot_save_editor.py --game GAME report --json           # the same, for a program
+python -I scripts/longshot_save_editor.py --game GAME give 3 hearts=10 rupees=500 hookshot
+python -I scripts/longshot_save_editor.py --game GAME set 3 skulltulas/KakarikoVillage songs
+python -I scripts/longshot_save_editor.py --game GAME start 3 KokiriForest/FrontDekuTree --age child
+python -I scripts/longshot_save_editor.py --game GAME copy 3 4 --overwrite
+```
+
+(`--game`, `--save`, `--backup-dir`, `--dry-run` and `--force` go before or after the command's name.) A slot is `3`, `03` or
+`slot_03`. `targets`, `items` and `places` list what `set`, `give` and `start` take.
+
+## The report
+
+One line for the slot (where Link is, hearts, rupees, the game's clock, when it was saved), then each category as
+`have of total`. A category that is complete says so; one that is not lists the areas that are not complete, and every missing
+entry with its **id** (the thing to give `set` or `clear`), what it is and where. `--missing` shows only those.
+
+| Category | What is counted, and where the tool reads it |
+|---|---|
+| Equipment, Items, Masks, Upgrades, Songs, Quest items | the game's item table: every item the game lets Link keep, cut into groups by its kind; "have" is the game's own got-it flag. Counted items (bombs, arrows, seeds ...) have an amount, and a cap the bags, quivers and wallets Link has set |
+| Hearts | the maximum life, against what the game can give: the hearts Link starts with, the heart containers it places and four heart pieces to a heart |
+| Heart containers, Heart pieces | one entry for each the game marks on its map. A piece is told by a flag of its own, by the placed piece, or by the chest that holds it |
+| Rupees | what Link carries against what his biggest wallet holds |
+| Chests opened | every chest the game places: the game keeps a flag for each. The entry says what the chest holds and where |
+| Gold Skulltulas | every one the game places (the child's and the adult's map share them, so each counts once) |
+| Dungeon maps, compasses and boss keys; Small keys | the dungeons the game keeps a record for, and what each really has: a map, a compass or a boss key only where a chest drops one; the small keys found against the keys the dungeon places |
+| Bosses beaten | the kill counter of each dungeon boss and of Ganondorf and Ganon |
+| Hall of Fallen Foes | the kill counter of every enemy the Hall has a statue and a counter for |
+| Story, Side quests | the game's own quest list: done at its last step. Mini-games and tutorials are left out: they go back to the start each time and are never "finished" |
+
+A save is **100%** when every line is complete. The game itself has no percentage; this is the tool's, made from the lists
+above, and it counts what the file can say. A real finished game can still lack entries (a chest that holds rupees may be closed
+again by the game; Biggoron's Sword and the Giant's Knife exclude each other), so read what is missing before you chase it.
+
+The files hold **no player name and no play time**: the Load screen shows a picture, the place, the date, hearts and rupees,
+and the report shows the same, plus the world's clock (`day 3 10:59`), which is the game's time of day, not time played.
+
+## Changing a save
+
+Every change takes a **target**:
+
+| Target | Means |
+|---|---|
+| `all` | everything in the report |
+| `skulltulas` | a category (the names the report prints) |
+| `skulltulas/KakarikoVillage` | one area of a category |
+| `skulltulas/KakarikoVillage/2` | one entry (the id the report prints) |
+| `Weapon_Sword_Master` | an item, by its name in the game's files or in its text |
+| `flag:NAME` or `flag:NAME=VALUE` | one flag of the game's list by name (or `0x` and its hash); a Bool without a value; an enum value by name, a number as a number |
+
+`set` makes the target done, owned or found; `clear` takes it away (a quest back to its first step, an item back to none, a
+key out of the file). `give` is for amounts:
+
+- `give 3 hookshot` an item (it matches the item's id or name in any case, and the plural); `give 3 bombs=20` a counted item:
+  within the cap the bomb bags Link has set, and with no bag the tool says which to give first;
+- `give 3 hearts=10` the maximum life (1 to what the game can give); `give 3 rupees=500` within his wallet, `rupees` alone fills it;
+- `give 3 ForestTemple-keys=3` small keys in hand, up to the dungeon's.
+
+`start 3 AREA/NAME` puts Link at one of the game's named start places (`places` lists them, with the area's age: give
+`--age child` or `--age adult` for an area both ages have). The tool checks the place is inside the area and that the game has
+the area's placement files, and says when the game will make Link the other age. The slot's picture on the Load screen stays
+the old one; its place, hearts and rupees follow the edit.
+
+`copy 3 4` copies a slot's files to another slot; it refuses to replace a slot that holds a save unless you say `--overwrite`.
+
+**What an edit does not do.** It writes the flags the game's own lists name and nothing more, and the game does not check them
+against each other. `set` on a boss writes the boss's kill counter: it does not set what the boss fight itself sets (its door,
+its warp, its reward), so the boss may still be in its room. A quest set to its last step does not hand out what the quest
+gives. A heart piece set in the report does not raise the hearts: give them with `hearts=N`. Items are not equipped for you.
+Edit what you mean to change and play on from a copy first.
+
+## What keeps your save safe
+
+Every command that changes a save:
+
+1. **refuses to start while a game is running**: a running game writes its save again when it quits and would undo the edit
+   (`--force` only when the check is wrong);
+2. **copies the whole save folder first**, to `oot-save-backups/edit-<profile>-<date>-<time>` (the folder
+   [the save script](saves-script.md) uses; `--backup-dir` changes it). To undo an edit, close the game and put the backup's
+   files back;
+3. writes each file **whole beside its place and swaps it in with a rename**, so a file is either the old one or the new one;
+4. **reads every file back** and parses it again, and if that fails, or a later write fails, puts the files back.
+
+It also refuses a save of another game version (the flag list's revision is in the file) for any edit, and a save folder that
+holds a link. A command that finds nothing to change writes nothing and makes no backup. `--dry-run` says what would
+change and writes nothing.
+
+The save file's layout (what the tool reads and writes, from the table to the list of keys at the end) is in
+[`scripts/oot_savefile.py`](../scripts/oot_savefile.py)'s header.
+
+## When something goes wrong
+
+| What you see | What to do |
+|---|---|
+| `holds no game files` | `--game` is the folder with `romfs` in it, or the `romfs` folder (the one with `GameData`, `Banc` and `RSDB`) |
+| `reading the game's files needs zstd` | `python -m pip install zstandard`, or use Python 3.14 or newer |
+| `close Longshot first` | quit the game from its menu so it saves, then run again |
+| `was saved by another game version` | the save was written by a build with another flag list: edit it with that build's game folder |
+| `no item called ...` / `... is N items` | `items` lists the names; give the id, or more of the name |
+| `holds 0 to N now (no ... bag: give ... first)` | counted items need their bag, quiver or wallet: give it first |
+| the report's totals look wrong for your game | say which game version, without posting the save or the lists |
+
+## What was tested
+
+On Linux, with Python 3.12 and 3.14: `tests/test_longshot_save_editor.py` runs the format, the report and every command on a
+made-up game and made-up saves (no game file is read): a file read and written unchanged is byte for byte what it was, every
+command and its refusals, the backup, a running game, another version, a failed write put back. The report was also checked
+against a real finished save: it says the same things the game's own data says about it (not published: it is a player's save).
+One edited save was loaded in the game (see the pull request). **Not tested:** Windows, and a game version other than the one
+the tool was written against.

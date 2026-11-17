@@ -602,6 +602,19 @@ class ReportTest(Case):
         code, js, _ = self.run_main("report", "--json")
         self.assertEqual([s["slot"] for s in json.loads(js)["slots"]], ["slot_00", "slot_03"])
 
+    def test_a_damaged_slot_is_said_and_does_not_hide_the_others(self):
+        make_save_folder(self.save, self.game, slots=(0, 1))
+        (self.save / "slot_01" / "progress.sav").write_bytes(b"not a save " * 20)
+        code, out, _ = self.run_main("report")
+        self.assertEqual(code, 0)
+        self.assertIn("slot_00: ", out)
+        self.assertIn("slot_01: cannot be read", out)
+        code, js, _ = self.run_main("report", "--json")
+        self.assertEqual([("unreadable" in s) for s in json.loads(js)["slots"]], [False, True])
+        code, _, err = self.run_main("report", "1")       # (asked for by number: the reason is the error)
+        self.assertEqual(code, 1)
+        self.assertIn("no save header", err)
+
     def test_report_changes_nothing(self):
         make_save_folder(self.save, self.game)
         before = {p: p.read_bytes() for p in self.save.rglob("*.sav")}

@@ -311,6 +311,8 @@ int main(int argc, char **argv) {
     FILE *f = getenv("RESTARTED") ? fopen(log, "a") : fopen(log, "w");
     fprintf(f, "[hos host] longshot vtest-1\n[hos host] run_id: %s\n", hos_crash_record_run());
     for (int i = 3; i < argc; i++) fprintf(f, "%s\n", argv[i]);
+    /* (the restarted run's own lines: only it writes these, the way the real game keeps logging after a restart) */
+    if (getenv("RESTARTED") && getenv("CRASH_TEST_RESTARTED_LOG")) fprintf(f, "%s\n", getenv("CRASH_TEST_RESTARTED_LOG"));
     fclose(f);
     char *prepare[] = {argv[0], (char *)"--prepare-shaders", NULL};
     if (!strcmp(mode, "prepare")) hos_crash_watch_start(2, prepare);
@@ -409,11 +411,16 @@ def source_checks():
     close = close[:close.index("\n}\n")]
     assert close.index("hos_crash_quit_asked();") < close.index("if (!vk_module) return;"), \
         "a quit is noted first, before the renderer's close that can take seconds"
-    own = dialog[dialog.index("static int log_is_run(const char *path, const char *run_id) {"):]
+    own = dialog[dialog.index("static int log_is_run(const char *path, const char *run_id, uint64_t *at) {"):]
     own = own[:own.index("\n}\n")]
-    assert "read_text" not in own and "fgets" in own, \
-        "the log-ownership probe streams the file for its run_id line: a head window (read_text) misses the " \
-        "run after a posix Restart now, whose line sits where the run before stopped (issue #1374)"
+    assert "read_text" not in own and "fgets" in own and "*at = line_at" in own, \
+        "the log-ownership probe streams the file for its run_id line AND says where it sits: a head window " \
+        "(read_text) misses the run after a posix Restart now, whose line sits where the run before stopped (issue #1374)"
+    rdl = dialog[dialog.index("static void read_log(RunLog *r, const Who *who) {"):]
+    rdl = rdl[:rdl.index("\n}\n")]
+    assert "line_at >= r->from" in rdl, \
+        "the facts the report reads come from the located run_id line on: a shared log holds the run before too, " \
+        "and its map must not describe the restarted run (issue #1374, review round two)"
     spawn = dialog[dialog.index("static int spawn_exe(const char *exe_path, const char *const *args, int n, int wait_ms, int *code) {"):]
     spawn = spawn[:spawn.index("\n}\n")]
     assert "CREATE_NO_WINDOW" in spawn and re.search(r"CreateProcessW\(program, cmd, NULL, NULL, FALSE,", spawn), \
@@ -943,8 +950,9 @@ def behaviour(cc, tmp):
     # play session is past 8 KB, and the report searched only the log's first 8192 bytes for its run_id line, so its
     # own crash said "the game logged to no file" while its lines sat in the file past the window.
     filler = ["filler line %04d and some more text to reach past the window" % i for i in range(400)]
-    folder, got = game("relaunch", *(filler + ["RESTARTED-TAIL-MARKER"]), ends=2, buttons="0",
-                       extra={"CRASH_TEST_RELAUNCH_TO": "crash"})
+    folder, got = game("relaunch", *filler, ends=2, buttons="0",
+                       extra={"CRASH_TEST_RELAUNCH_TO": "crash",
+                              "CRASH_TEST_RESTARTED_LOG": "RESTARTED-TAIL-MARKER"})   # (the restarted run's own line)
     crash_boxes = [e[1] for e in got if e[0] == "BOX" and e[1].startswith("Longshot closed unexpectedly")]
     assert len(crash_boxes) == 1, ("the run after a restart still shows its crash once", got)
     clip = next((e[1] for e in got if e[0] == "CLIP"), "")
@@ -954,6 +962,21 @@ def behaviour(cc, tmp):
         "old 8 KB head window, and find_run_log never looked further (issue #1374)" % sum(len(x) + 1 for x in filler)
     assert "RESTARTED-TAIL-MARKER" in clip, "the restarted run's report must carry its own log tail"
     print("PASS: the run after a Restart now: its crash report finds the deep run_id line and carries the log tail")
+    # round two (review): the file holds TWO runs now — the facts the report reads (map, stage) must come from this
+    # run's own lines, not from the run before it. The run before played in Kokiri Forest; the restarted run crashed
+    # at the start, before any map: its report must not blame "while you were playing" with the old run's map.
+    folder, got = game("relaunch", *(filler + ["[hos Main] map: Kokiri Forest (spot 0)"]), ends=2, buttons="0",
+                       extra={"CRASH_TEST_RELAUNCH_TO": "crash",
+                              "CRASH_TEST_RESTARTED_LOG": "RESTARTED-START-MARKER"})
+    box = next(e[1] for e in got if e[0] == "BOX" and e[1].startswith("Longshot closed unexpectedly"))
+    clip = next((e[1] for e in got if e[0] == "CLIP"), "")
+    assert "during the start" in box, \
+        "the restarted run's box names the stage from its own run: the run before loaded a map, this one never did"
+    assert "Map: Kokiri" not in clip and "Map: Title and intro" in clip, \
+        "the restarted run's report keeps the run before's map as its own (issue #1374, review): the facts must be " \
+        "read from the located run_id line on, not from byte zero of the shared log"
+    assert "RESTARTED-START-MARKER" in clip, "the restarted run's own line is still in its tail"
+    print("PASS: the run after a Restart now: facts (map, stage) come from its own lines, not the run before")
     for mode, extra in (("crash", {"HOS_HEADLESS": "1"}), ("crash", {"HOS_CRASH_WATCH": "0"}), ("prepare", {}),
                         ("crash", {"HOS_PGO": str(tmp / "pgo")}), ("crash", {"GAMESCOPE_WAYLAND_DISPLAY": "gamescope-0"}),
                         ("crash", {"XDG_CURRENT_DESKTOP": "gamescope"})):

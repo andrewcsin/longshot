@@ -235,6 +235,14 @@ int main() {
             CHECK("emitsample: on by default with its words", l.emit_sample && l.emit_cands == 8 && l.emit_cut == 0.0f && pt::live_word(l, "emitsample=0") && !l.emit_sample && pt::live_word(l, "emitcands=99") && l.emit_cands == 16 && pt::live_word(l, "emitcands=0") && l.emit_cands == 1 && pt::live_word(l, "emitcut=0.5") && l.emit_cut == 0.5f && l.emit_gain == 0.0f && pt::glow_strength(3) == 4.0f && pt::glow_strength(7) == 16.0f && pt::live_word(l, "emitfull=0") && !l.emit_full && l.emit_acc == 32 && l.emit_hl == 6 && pt::live_word(l, "emitgain=3") && l.emit_gain == 3.0f &&
                                                                                       pt::view_from("emitdirect") == pt::View::kEmitDirect);
             CHECK("emitreuse and histfetch: 20 and bilinear by default, their words", l.emit_reuse == 20 && l.hist_bilinear && pt::live_word(l, "emitreuse=0") && l.emit_reuse == 0 && pt::live_word(l, "histfetch=nearest") && !l.hist_bilinear && pt::live_word(l, "histfetch=bilinear") && l.hist_bilinear);
+            CHECK("emitanim is on by default with its word", pt::Live{}.emit_anim && [] { pt::Live q; return pt::live_word(q, "emitanim=0") && !q.emit_anim; }());
+            {
+                pt::Snapshot as;
+                as.emission = true, as.emit_full = true, as.emit_anim = true;
+                pt::Counts ac;
+                ac.w[pt::kCntEmitAnim] = 40, ac.w[pt::kCntEmitAnim + 1] = 40 * 1024 * 2, ac.w[pt::kCntEmitAnim + 2] = 5, ac.w[pt::kCntEmitAnim + 3] = 900;
+                CHECK("the animation's rescaled pixels, their mean ratio and the fallbacks are told", pt::status_line(as, ac).find("of 900 pixels that had the record to compare, 40 were rescaled by the change of the lights' emission (2.000 times on average), 5 fell back to a short history") != std::string::npos);
+            }
             {
                 pt::Snapshot hs;
                 hs.emission = true, hs.emit_full = true, hs.emit_acc = 32, hs.emit_hl = 6, hs.emit_reuse = 20, hs.hist_bilinear = true, hs.camera_moved = false;

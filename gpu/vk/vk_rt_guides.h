@@ -20,8 +20,12 @@ struct Images {
     VkImageView mark = VK_NULL_HANDLE;
     /// (ours: the same for the blended lit draws that are surface layers (rt_guide_policy.h surface_layer): the late rule scales the mode's colour by their change as a ratio)
     VkImageView mark_surface = VK_NULL_HANDLE;
+    /// (ours: the same for the depth-writing alpha layers, class 2 of rt_guide_policy.h surface_class)
+    VkImageView mark_writing = VK_NULL_HANDLE;
     uint32_t width = 0, height = 0;
 };
 Images frame_images();
+/// (ours) The blended lit draws since the last call, by program and class, most draws first, as a text ("" when none)
+std::string surface_programs();
 
 }  // namespace mkwvk::rt::guides

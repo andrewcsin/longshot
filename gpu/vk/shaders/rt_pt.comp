@@ -84,7 +84,7 @@ layout(binding = 10, std140, row_major) uniform PtFrame {
     vec4 prev_eye;        // (xyz: the camera's place in the frame before; w: the distance's tolerance where a pixel is looked for there)
     vec4 emit;            // (emitsample: x on, y the candidates a receiver draws, z the cut (a light whose target is under it is not a candidate), w the gain of the sampled light alone (emitgain: the stand-in lights' strength came from the game's lamp values, not from the glass's drawn colour))
     vec4 emit2;           // (emitfull: x the full-size emitters' direct light on, y the frames its diffuse history holds (emitacc), z the frames its highlight's holds (emithl), w the frames the kept light's reuse is capped at (emitreuse, 0 off); the glow strength is in emit.w)
-    vec4 jit;             // (xy: the displacement of a static surface point between the frames by the game's jitter, in texels, in the convention of D0's shift: its motion is measured with this taken out; z: histfetch, 1 bilinear, 0 the nearest texel)
+    vec4 jit;             // (w: emitanim, 1 the history is scaled by the change of the lights' emission and cut short by their movement; xy: the displacement of a static surface point between the frames by the game's jitter, in texels, in the convention of D0's shift: its motion is measured with this taken out; z: histfetch, 1 bilinear, 0 the nearest texel)
 } pt;
 #define RT_LIGHTS_SET 0
 #define RT_LIGHTS_BINDING 11   // (the game's list)
@@ -152,7 +152,7 @@ const int kBins = 96, kClasses = 4;
 const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;
 const uint kCntPixels = 0u, kCntSky = 1u, kCntNone = 2u, kCntShading = 3u, kCntFull = 4u, kCntClass0 = 5u, kCntLit = 9u, kCntShadowed = 10u, kCntWritten = 11u, kCntPaths = 12u, kCntSkyHit = 13u, kCntFar3 = 14u, kCntFar4 = 15u,
                 kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u,
-                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u, kCntEmitHits = 648u, kCntEmitSum = 649u, kCntEmitMax = 650u, kCntEmitPixels = 651u, kCntAlphaCand = 644u, kCntAlphaNoBits = 645u, kCntAlphaNoExact = 646u, kCntAlphaNoTex = 647u, kCntLightFloored = 630u, kCntLightGave = 631u, kCntLightCut = 632u, kCntLightPane = 633u, kCntProbe = 634u, kCntProbeEye = 655u, kCntEyeNone = 658u, kCntEmitHist = 752u, kCntEmitSrc = 744u, kCntEmitFull = 735u, kCntSunReused = 731u, kCntKeptOnEmitter = 712u, kCntShadowKind = 716u, kCntProbeEye2 = 728u, kCntEmitSampleReceivers = 701u, kCntProbeRec = 670u, kCntProbeSun = 675u, kCntMotionOn = 618u, kCntMotionOk = 619u, kCntMotionMoved = 620u, kCntMotionShift = 621u;
+                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u, kCntEmitHits = 648u, kCntEmitSum = 649u, kCntEmitMax = 650u, kCntEmitPixels = 651u, kCntAlphaCand = 644u, kCntAlphaNoBits = 645u, kCntAlphaNoExact = 646u, kCntAlphaNoTex = 647u, kCntLightFloored = 630u, kCntLightGave = 631u, kCntLightCut = 632u, kCntLightPane = 633u, kCntProbe = 634u, kCntProbeEye = 655u, kCntEyeNone = 658u, kCntEmitAnim = 762u, kCntEmitHist = 752u, kCntEmitSrc = 744u, kCntEmitFull = 735u, kCntSunReused = 731u, kCntKeptOnEmitter = 712u, kCntShadowKind = 716u, kCntProbeEye2 = 728u, kCntEmitSampleReceivers = 701u, kCntProbeRec = 670u, kCntProbeSun = 675u, kCntMotionOn = 618u, kCntMotionOk = 619u, kCntMotionMoved = 620u, kCntMotionShift = 621u;
 const float kPi = 3.14159265359;
 const float kNoHit = 1000.0;   // (the hit distance of a ray that met nothing, or of a pixel with no ray of that kind)
 // The cut-outs' test of a ray (sunalpha, bouncealpha, specalpha: rt_pt_policy.h AlphaMode): 0 exact (the baked bits, and in a build with EXACT the game's texture where the exact rows are), 1 bits (the baked bits alone), 2 none: the ray is opaque to a cut-out (the Opaque flag, and in a build with micromaps without theirs), no candidate is offered
@@ -167,6 +167,7 @@ shared uint s_light[4];
 shared uint s_ef[8];      // (the full-size emitter term: pixels asked, none kept, shadow rays, reached, diffuse light x 1024 (held to 4 a pixel), highlight light, pixels shadowed by a skinned caster only, pixels that took diffuse history; flushed to kCntEmitFull on)
 shared uint s_sa[4];      // (the sun's history: pixels that took history, started afresh, were shadowed by a skinned caster; flushed to kCntSunReused on)
 shared uint s_ek[12];     // (the emissive shadow rays by the kind of light (0 bulb, 1 pane, 2 glass, 3 window): traced 0..3, reached 4..7; candidates with no triangles 8, with no emission 9, with no target (the receiver's side, the cut) 10; flushed to kCntShadowKind on)
+shared uint s_an[4];      // (the animation: pixels whose history was rescaled by the change of the lights' emission, the sum of the luminance ratios x 1024 (held to 16), pixels that fell back to a short history because a light or the pixel moved, pixels that had the record to compare; flushed to kCntEmitAnim on)
 shared uint s_hl[8];      // (the full-size emitter term's histories: pixels, the sum of the diffuse history's lengths, those at the cap, the highlight's sum, at its cap, pixels whose kept light of the frame before was a candidate (in the list), that chose it again, that boosted it as lit; flushed to kCntEmitHist on)
 shared uint s_src[8];     // (the light the sampler added by what the kept light radiates by: a record that is a texture's mean, an estimate, a bulb, a flame (x 1024, held to 4 a receiver), then: kept points on a back face refused before the ray, kept points on the receiver's far side; flushed to kCntEmitSrc on)
 shared uint s_es[16];     // (emitsample's counters (12 to 14: suncards=offscreen's second rays traced, counted, ignored): receivers, candidates, none kept, rays, rays unblocked, receivers whose cell holds more emitters than the candidates, light added x 1024 (held to 4 a receiver), of it from a guess, from the fallback, at primary surfaces, at bounce hits; flushed to kCntEmitSampleReceivers on)
@@ -578,7 +579,8 @@ vec3 emitter_emission(RtEmissive em, out uint kind) {
 /// times its area over distance squared plus area, times the cosines; 0 under the cut), a point of the kept one's real triangles (uniform by area), one shadow ray to it (from the receiver to the point and 5 cm out of the surface,
 /// the lamp shadows' rules), and the point's own light: emission x cos at the receiver x cos at the emitter x area / distance squared / pi, weighed by the reservoir's weight. To be times the receiver's albedo, as the
 /// reservoir's diffuse is. primary: the receiver is the pixel's own surface (counted apart from a bounce's)
-vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3 from, ivec2 g, uint salt, uint am, bool primary, uint prev_light, float prev_boost, out uint kept_light_out, out bool kept_lit_out, out vec3 highlight, out bool skinned_only) {
+vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3 from, ivec2 g, uint salt, uint am, bool primary, uint prev_light, float prev_boost, out uint kept_light_out, out bool kept_lit_out, out vec3 s_sum, out float g_sum, out vec3 highlight, out bool skinned_only) {
+    s_sum = vec3(0.0), g_sum = 0.0;
     highlight = vec3(0.0), skinned_only = false, kept_light_out = 0xffffffffu, kept_lit_out = false;
     if (pt.emit.x <= 0.0) return vec3(0.0);
     const uvec2 cell = (pt.lights.y & 1) != 0 ? rt_grid_cell(P) : uvec2(0u);
@@ -616,6 +618,10 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
         // (the reuse: the light this pixel kept in the frame before, when it was lit, weighs prev_boost times its target in this frame's choice: a RIS with the weighted target as ITS target function, so the estimate below
         // stays unbiased for any boost, the kept light gone from the list or occluded now included: the boost is only a selection weight, the shadow ray still says what the chosen light gives; the cell's own count and
         // the fixed 1/(sum of weights) carry the rest)
+        // (what the light's animation and its movement are told by: the emission of each listed light times its geometry (the target per unit of luminance): their sum per channel is what the pixel's diffuse light is proportional to,
+        // and the sum of the geometry alone says whether a light or the pixel moved)
+        const float lum_e = luma(e), geo = lum_e > 0.0 ? target / lum_e : 0.0;
+        s_sum += e * geo, g_sum += geo;
         const float wgt = light == prev_light ? target * prev_boost : target;
         if (light == prev_light) atomicAdd(s_hl[5], full ? 1u : 0u);
         sum_target += wgt;
@@ -626,6 +632,7 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
         if (full) atomicAdd(s_ef[1], 1u);
         return vec3(0.0);
     }
+    s_sum *= float(n_list) / float(draws), g_sum *= float(n_list) / float(draws);
     if (full && kept == prev_light) atomicAdd(s_hl[6], 1u);
     kept_light_out = kept;
     vec3 point, np;
@@ -687,7 +694,9 @@ vec3 emissive_direct(vec3 P, vec3 N, vec3 from, ivec2 g, uint salt, uint am, boo
     vec3 hl;
     bool sk, lit;
     uint kl;
-    return emissive_core(P, N, vec3(0.0, 0.0, 1.0), 0.5, vec3(0.04), false, from, g, salt, am, primary, 0xffffffffu, 1.0, kl, lit, hl, sk);
+    vec3 ss;
+    float gs;
+    return emissive_core(P, N, vec3(0.0, 0.0, 1.0), 0.5, vec3(0.04), false, from, g, salt, am, primary, 0xffffffffu, 1.0, kl, lit, ss, gs, hl, sk);
 }
 
 #ifdef BOUNCE
@@ -989,6 +998,7 @@ void main() {
     if (lid < 4u) s_sa[lid] = 0u;
     if (lid < 8u) s_src[lid] = 0u;
     if (lid < 8u) s_hl[lid] = 0u;
+    if (lid < 4u) s_an[lid] = 0u;
     if (lid < 8u) s_ef[lid] = 0u;
     for (uint i = lid; i < uint(kClasses * kBins); i += 64u) s_hist[i] = 0u;
     for (uint i = lid; i < uint(kBins); i += 64u) s_amb[i] = 0u, s_cubeh[i] = 0u;
@@ -1247,16 +1257,44 @@ void main() {
                                     const uint code = uint(kr.r + 0.5) + (uint(kr.g + 0.5) << 10);
                                     if (code > 0u && kr.b > 0.5) prev_light = code - 1u, prev_hold = kr.a, prev_boost = 1.0 + min(kr.a, pt.emit2.w);
                                 }
-                                vec3 ehl;
+                                vec3 ehl, s_now;
                                 bool esk, klit;
                                 uint klight;
-                                const vec3 ed = emissive_core(P, N, V, rough, sp.rgb, true, from, g, 3000u, pt.lightx.w > 0.5 ? 1u : 0u, false, prev_light, prev_boost, klight, klit, ehl, esk);
+                                float g_now;
+                                const vec3 ed = emissive_core(P, N, V, rough, sp.rgb, true, from, g, 3000u, pt.lightx.w > 0.5 ? 1u : 0u, false, prev_light, prev_boost, klight, klit, s_now, g_now, ehl, esk);
                                 const uint dcap = uint(max(pt.emit2.y, 1.0)), hcap = uint(max(pt.emit2.z, 1.0));
                                 uint dn = 0u, hn = 0u;
                                 vec3 dold = vec3(0.0), hold = vec3(0.0);
                                 if (have) {
                                     hist_read(taps, 2 + 1 - eb, dold, dn);
                                     hist_read(taps, 4 + 1 - eb, hold, hn);
+                                }
+                                // the lights' animation and movement (emitanim): the history is a mean over frames of the estimate of the SUM of the listed lights' light at this pixel, which is proportional, per channel, to S = the sum
+                                // of each light's emission times its geometry. The ratio of S now to S when the history was made is how the light changed (a flame's flicker, a torch going out): the history is scaled by it before this frame's sample
+                                // is blended in, held to 1/20 .. 20 per channel, so the noise stays averaged and the change shows in the frame. G, the sum of the geometry alone, changes only when a light or the pixel moves (or a light leaves
+                                // or enters the list): where it changed by a fifth the history is kept short (4 frames, the highlight 1), not rescaled. In a cell with several lights, of which one animates, S is the sum over all of them, so the
+                                // history is scaled by the change of the TOTAL, which is right to the extent that the lights' visibility (shadows) at the pixel stays: the error is at most the change of the animated light's share, and a shadowed
+                                // animated light is the case it overstates (the others' share is scaled too); that error is bounded by the clamp
+                                if (have && pt.jit.w > 0.5 && (dn > 0u || hn > 0u)) {
+                                    vec3 s_old, g_old3;
+                                    uint ns, ng;
+                                    hist_read(taps, 8 + 1 - eb, s_old, ns);
+                                    hist_read(taps, 10 + 1 - eb, g_old3, ng);
+                                    if (ns > 0u && ng > 0u && luma(s_old) > 1e-7 && g_old3.x > 1e-9) {
+                                        atomicAdd(s_an[3], 1u);
+                                        const float rg = g_now / g_old3.x;
+                                        if (rg < 0.8 || rg > 1.25) {
+                                            dn = min(dn, 4u), hn = min(hn, 1u);   // (a light or the pixel moved: the shading of where it was is not kept)
+                                            atomicAdd(s_an[2], 1u);
+                                        } else {
+                                            const vec3 ratio = clamp(s_now / max(s_old, vec3(1e-7)), vec3(0.05), vec3(20.0));
+                                            if (abs(luma(ratio) - 1.0) > 0.01) {
+                                                dold *= ratio, hold *= ratio;
+                                                atomicAdd(s_an[0], 1u);
+                                                atomicAdd(s_an[1], uint(min(luma(ratio), 16.0) * 1024.0));
+                                            }
+                                        }
+                                    }
                                 }
                                 if (esk) dn = min(dn, 2u), hn = min(hn, 1u);   // (a shadow a character alone casts moves with it: a short history, no mark left behind)
                                 if (dn > 0u) atomicAdd(s_ef[7], 1u);
@@ -1276,6 +1314,8 @@ void main() {
                                 const uint code_new = klight == 0xffffffffu ? 0u : klight + 1u;
                                 const float hold_new = klight != 0xffffffffu && klit ? (klight == prev_light ? min(prev_hold + 1.0, 255.0) : 1.0) : 0.0;
                                 imageStore(sun_hist, ivec3(g, 6 + eb), vec4(float(code_new & 1023u), float(code_new >> 10), klit ? 1.0 : 0.0, hold_new));
+                                imageStore(sun_hist, ivec3(g, 8 + eb), vec4(s_now, 1.0));   // (the lights' emission sum and geometry sum this history is made with: the next frame's comparison)
+                                imageStore(sun_hist, ivec3(g, 10 + eb), vec4(g_now, 0.0, 0.0, 1.0));
                                 if (ok) emit_full_part = albedo * dmean + hmean;
                             }
                             const vec3 sun_rad = albedo * diff + spec + own_emission;
@@ -1371,6 +1411,7 @@ void main() {
     if (lid < 4u && s_sa[lid] != 0u) atomicAdd(counts.c[kCntSunReused + lid], s_sa[lid]);
     if (lid < 8u && s_src[lid] != 0u) atomicAdd(counts.c[kCntEmitSrc + lid], s_src[lid]);
     if (lid < 8u && s_hl[lid] != 0u) atomicAdd(counts.c[kCntEmitHist + lid], s_hl[lid]);
+    if (lid < 4u && s_an[lid] != 0u) atomicAdd(counts.c[kCntEmitAnim + lid], s_an[lid]);
     if (lid < 8u && s_ef[lid] != 0u) atomicAdd(counts.c[kCntEmitFull + lid], s_ef[lid]);
     if (lid < 4u && s_emit[lid] != 0u) {
         if (lid == 2u) atomicMax(counts.c[kCntEmitHits + lid], s_emit[lid]);

@@ -29,6 +29,9 @@ namespace mkwvk::rt_guide {
 /// tests depth, does not write it and blends by the standard alpha (source alpha, one minus source alpha); an effect (an additive glow, smoke, water, a glass that writes depth) is not. NVN blend factors: 5 and 6.
 /// The late rule scales the mode's colour by the layer's change as a ratio for such a pixel (the layer is an albedo: its game lighting is not carried over), else adds the difference
 inline bool surface_layer(bool depth_test, bool depth_write, uint32_t src_rgb, uint32_t dst_rgb) { return depth_test && !depth_write && src_rgb == 5 && dst_rgb == 6; }
+/// The class of a blended lit draw for the late rule: 0 none (an effect: an additive glow, no depth test), 1 a decal (alpha blend, depth tested, no depth write: paints over the face's depth), 2 a depth-writing alpha layer (a terrain blend,
+/// vegetation cards, a translucent surface: alpha blend, depth tested and written). `latesurface=1` takes class 1 as a surface, `latesurface=2` both
+inline uint32_t surface_class(bool depth_test, bool depth_write, uint32_t src_rgb, uint32_t dst_rgb) { return !depth_test || src_rgb != 5 || dst_rgb != 6 ? 0u : depth_write ? 2u : 1u; }
 
 constexpr uint32_t kBindings = 3;   // (the set's storage images: the normal, the albedo, the specular)
 

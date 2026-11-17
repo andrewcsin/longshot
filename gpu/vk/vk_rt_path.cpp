@@ -215,6 +215,7 @@ struct State {
     } cur;
     Image before, after, before_guide;   // (before_guide: the albedo guide at the last copy, RGBA8)
     uint32_t late_guided = 0, late_copies = 0, late_dirty_frames = 0;
+    std::map<uint64_t, uint32_t> unguided;   // (the opaque colour draws into the scene of a program the guide patch did not take, by program, since the last status: their pixels are the game's own colour, the mode does not light them)
     bool late_taken = false, late_dirty = false, late_stale = false, late_guide_copied = false;   // (stale: a guided draw came after the last copy)
     uint32_t late_recopies = 0, late_recopy_total = 0;      // (the copies taken again this frame, and since the start)
     // the late probe (RX_VK_RT_PT_LATE=<frames>): the draws before the fog's composite that write colour, by program and state, to find what writes a pixel the guides do not know of (docs, Path-traced mode)
@@ -289,6 +290,22 @@ State& st() {
     static State& s = *new State;   // (never destroyed: the game's threads may come while the process leaves)
     return s;
 }
+/// (k.mu held)
+std::string unguided_report() {
+    State& k = st();
+    std::vector<std::pair<uint32_t, uint64_t>> by;
+    for (const auto& [key, n] : k.unguided) by.push_back({n, key});
+    k.unguided.clear();
+    std::sort(by.rbegin(), by.rend());
+    std::string out;
+    char b[48];
+    for (size_t i = 0; i < by.size() && i < 12; i++) {
+        std::snprintf(b, sizeof b, "%s%016llx %u", i ? ", " : "", static_cast<unsigned long long>(by[i].second), by[i].first);
+        out += b;
+    }
+    return out;
+}
+
 
 bool scene_sized(const DrawTargets& at) {
     const View& v = view();
@@ -643,7 +660,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? pol::depth_of(k.live.depth, opts.rt_pt_depth) : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.late_surface = k.live.late_surface, s.late_surface_pixels = c.w[pol::kCntLateSurface], s.late_writing_pixels = c.w[pol::kCntLateWriting], s.surface_programs = guides::surface_programs(), s.emit_full = k.live.emit_full && k.live.emit_sample && k.live.emission, s.emit_acc = k.live.emit_acc, s.emit_reuse = k.live.emit_reuse, s.hist_bilinear = k.live.hist_bilinear, s.mat_occ = k.live.mat_occ, s.emit_anim = k.live.emit_anim, s.emit_hl = k.live.emit_hl, s.glow_strength = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow), s.emis_tint = k.live.emis_tint, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.water_report = rt::water_report(), s.late_recopies = k.late_recopy_total, s.late_guide = k.live.late_guide, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? pol::depth_of(k.live.depth, opts.rt_pt_depth) : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.late_surface = k.live.late_surface, s.late_surface_pixels = c.w[pol::kCntLateSurface], s.late_writing_pixels = c.w[pol::kCntLateWriting], s.surface_programs = guides::surface_programs(), s.emit_full = k.live.emit_full && k.live.emit_sample && k.live.emission, s.emit_acc = k.live.emit_acc, s.emit_reuse = k.live.emit_reuse, s.hist_bilinear = k.live.hist_bilinear, s.mat_occ = k.live.mat_occ, s.emit_anim = k.live.emit_anim, s.emit_hl = k.live.emit_hl, s.glow_strength = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow), s.emis_tint = k.live.emis_tint, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.water_report = rt::water_report(), s.unguided_report = unguided_report(), s.late_recopies = k.late_recopy_total, s.late_guide = k.live.late_guide, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -834,6 +851,7 @@ void before_late_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& 
         }
         return;
     }
+    if (!d.blended && d.colour) k.unguided[p.key]++;   // (an opaque draw of a program with no guide stores: the terrain's c47fca91e9571382 family has no environment cube, so no stores)
     if (k.late_left.load() > 0) late_group(k, d);
     // the first late draw after the guided ones: the scene's colour as it is now is the colour before the late draws
     if (!k.live.late_copy || k.late_guided == 0 || !k.ready) return;

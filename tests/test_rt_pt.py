@@ -269,6 +269,8 @@ def main():
     need("RX_VK_RT_PT_CTL" in host and "pol::live_word(k.live, w)" in function(host, "void read_ctl("), "the control file")
     need("(mode() & pol::kBit) != 0" in function(host, "bool wanted()") and 'getenv("RX_VK_RT_PT")' in function(host, "bool wanted()"), "the bit and the switch, read once")
 
+    need("k.unguided[p.key]++;" in host and "std::string unguided_report() {" in host and "s.unguided_report = unguided_report()" in host and "opaque draws into the scene of programs with no guide stores" in policy and "char buf[20000];" in policy,
+         "the opaque draws of programs with no guide stores, by program, in the status (the terrain family without an environment cube has none: its triangles are the game's own colour)")
     # 6. documented
     doc = read(ROOT / "docs" / "ray-tracing.md")
     for word in ("## Path-traced mode", "RX_VK_RT_PT", "RX_VK_RT_PT_CTL", "vk: rt path:", "rt_pt_build.sh", "probe", "calibration", "the environment cube", "the fog"):

@@ -2592,3 +2592,5 @@ shader's own evaluator, equals the whole tree evaluated with the same words and 
 assignments) and equals the neutral reference, with the flag, where it is approximate. The census over the program cache (a scratch tool, not in the tree) repeats
 it for every understood program with all words 0, all words 1 and random words. The cost is logged every 600 frames (`vk: rt recipe: CPU in those frames`):
 the words read a draw, the folds and their microseconds.
+
+**Opaque draws with no guide stores.** The status lists, by program and number of draws since the last status, the opaque colour draws into the scene of programs the guide patch did not take (no environment cube: the ground program c47fca91e9571382 and its family of 14219 words, b72ac1b4e29f8483 and ef010f268399d2f3, shade by spherical harmonics and have no lighting loop). Their pixels stay the game's own lit colour, which the mode does not light.

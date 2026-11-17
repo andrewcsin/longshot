@@ -18,8 +18,10 @@ Open a [new report](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new) 
 **Gameplay → Bug report** in the in-game menu gathers all of it in one press, into a new folder
 `bug-reports/<date>_<time>` in the game folder:
 
-- `report.txt`, with the report form's answers (the version, where you are, your graphics card and driver, CPU, RAM and
-  system, the menu options and switches you changed) and a link that opens the form with them filled in;
+- `report.txt`, with the report form's answers (the version, where you are (the map, Link's age, the game's time of day, and
+  where Link stands, which way he faces and which way the camera looks, as one line a developer can go straight to:
+  [Where Link is](../dev/developing.md#where-link-is-the-place-log-line-and-the-bug-report)), your graphics card and
+  driver, CPU, RAM and system, the menu options and switches you changed) and a link that opens the form with them filled in;
 - `longshot_log.txt` (this run's log so far) and `longshot_log.1.txt` (the run before's, which has the crash if the game
   crashed last time);
 - `picture.png`, the game's picture without the menu.

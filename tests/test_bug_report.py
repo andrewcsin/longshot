@@ -11,7 +11,11 @@ Checked:
   ### heading each), the GPU as written and the system naming its OS; its link fills in the form's own fields
   (Forgejo's field:<id> query, for ids the form has) and stays within 2000 characters: more switches than fit are
   counted, not listed;
-- where the player is comes from the last map line (host/hos_main.c logs them), the run before's crash line is named;
+- where the player is: the place the host reads when the report is made (its line, tests/test_oot_place.py: map, age, the game's
+  clock, "facing F", "camera YAW PITCH" and last the "!pos X Y Z" command to paste into the live input file), the first line of
+  "Where in the game" and the link's where field; when the host has none, the
+  log's last place: line, then its last map: line (host/hos_main.c still logs those); a place older than 10 s says how long ago;
+  the run before's last place and its crash line are named;
 - the switches set are listed by name, and a value only when it is a number, a size or on/off and its name holds none of
   TOKEN, KEY, ROOM, SECRET, PASS, SERVER, USER: paths, addresses, scripts and secrets are left out; other variables are not
   listed; the link carries the switches' names and never a value;
@@ -20,8 +24,8 @@ Checked:
 - started from a terminal (no log file), the run before's log is the game folder's longshot_log.txt, and without a frame
   the report says it has no picture; a picture that comes after the report went without it is removed again; a second
   report in the same second gets a folder of its own; a folder that cannot be made is reported with the system's reason;
-- the wiring: the Gameplay tab's row and its help, the press, the picture asked of shot_ask (its own image, copied from the
-  game's frame without the menu), the host's map line.
+- the wiring: the Gameplay tab's row and its help, the press (the place asked of the host then), the picture asked of shot_ask
+  (its own image, copied from the game's frame without the menu), the host's map line.
 
 python -I -B tests/test_bug_report.py [--cxx g++]
 """
@@ -37,6 +41,17 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "v2.1.0-rc.3-39-gbdfe09c (source 763271ad)"
+# (made-up places: the grammar host/oot_place.c writes, tests/test_oot_place.py; no number here is a place in the game)
+LIVE_PLACE = "KokiriForest_Child (child), 13:20, facing 90, camera 45 12, !pos -52.5 149.9 180.2"
+LOG_PLACE_FIRST = "HyruleField_Child (child), 08:00, facing 0, camera -30 8, !pos 10.0 0.0 -5.0"
+LOG_PLACE_LAST = "HyruleField_Child (child), 08:20, facing -45, camera -60 10, !pos 410.5 2.0 -95.0"
+RUN_BEFORE_PLACE = "Market_Child (child), 19:05, facing 135, camera 170 -5, !pos 3.0 0.0 7.5"
+PLACE_GRAMMAR = re.compile(r"(?P<map>\S+) \((?P<age>child|adult|age not known)\)(?:, (?P<hour>\d\d):(?P<minute>\d\d))?"
+                           r"(?:, facing (?P<facing>-?\d+))?(?:, camera (?P<camera>-?\d+) (?P<pitch>-?\d+))?"
+                           r"(?:, !pos (?P<x>-?\d+\.\d) (?P<y>-?\d+\.\d) (?P<z>-?\d+\.\d))?")
+for _place in (LIVE_PLACE, LOG_PLACE_FIRST, LOG_PLACE_LAST, RUN_BEFORE_PLACE):   # (every made-up place is a line of the grammar)
+    if not PLACE_GRAMMAR.fullmatch(_place):
+        raise SystemExit("bug report: %r is not a line of the place grammar" % _place)
 
 DRIVER = r'''#include "vk_bug_report.h"
 #include <atomic>
@@ -71,6 +86,10 @@ int main(int argc, char** argv) {
     const std::string mode = argv[1];
     Inputs in;
     in.version = "''' + VERSION + r'''";
+    const bool live = mode == "live" || mode == "many-live";   // (the host's place, asked for when the report is made)
+    if (live) in.place = "''' + LIVE_PLACE + r'''", in.place_age_ms = 120;
+    if (mode == "stale") in.place = "''' + LIVE_PLACE + r'''", in.place_age_ms = 41000;
+    if (mode == "nothing") in.place = "", in.place_age_ms = -1;   // (the host has read none yet: the log decides)
     in.gpu = "NVIDIA GeForce RTX 4090, NVIDIA 580.95.05";
     in.options = "Upscaler: NVIDIA DLSS (default: Game's)\n";
     in.system = "13th Gen Intel(R) Core(TM) i9-13900K (32 threads), 94 GB, Arch Linux (Linux 7.2.15)";
@@ -79,7 +98,7 @@ int main(int argc, char** argv) {
               "RX_VK_SHOT_EVERY=60", "RX_VK_X_MODE=off", "HOS_OUTPUT_RES=3840x2160", "RX_VK_NEG=-1", "RX_VK_SCALE=1.5",
               "HOS_COOP_ROOM=93127", "RX_API_KEY=58213", "HOS_COOP_SERVER=47731", "HOS_COOP_USER=1", "HOS_COOP_PASSWORD=hunter2",
               "HOS_RELAY=192.168.1.5", "HOS_RELAY_HOST=relay.example.org:47732", "RX_VK_LONG=1234567890123"};
-    if (mode == "many")   // (a long longshot_env.txt: more switches than a link takes)
+    if (mode == "many" || mode == "many-live")   // (a long longshot_env.txt: more switches than a link takes)
         for (int i = 0; i < 80; i++) in.env.push_back("RX_TEST_SWITCH_" + std::to_string(i) + "=" + std::string(20, 'v'));
     if (mode == "context" || mode == "context-count") {
         in.options.clear();
@@ -211,6 +230,8 @@ def wiring():
     # (the report's folder and the logs are the game folder's: the settings file is in the user folder, vk_paths.h options_path)
     check("in.game_dir = game_folder_path();" in save and "ini_path()" not in save,
           "bug_report_save does not take the game folder (game_folder_path) for the report and the logs")
+    check("host->place" in save and "in.place = " in save and "in.place_age_ms" in save,
+          "bug_report_save does not ask the host for the place (MkwVkHost::place) when the report is made")
     picture = menu[menu.index("bool bug_report_picture(const char* path, uint64_t ticket) {"):]
     picture = picture[:picture.index("\n}\n")]
     check("in.ask_picture = bug_report_picture;" in save and "shot_ask_next(path," in picture and
@@ -245,6 +266,15 @@ def wiring():
         check("id: " + field + "\n" in form, "the issue form has no field id " + field)
     check('kForm = "https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?template=.forgejo/ISSUE_TEMPLATE/1-game-problem.yml"'
           in report, "the link does not open the game problem form")
+    # (the place line is quoted in the form's Where field and in vk_bug_report.h: a line of the grammar, its !pos command last)
+    shown = re.search(r"for example `(KokiriForest_Child \(child\)[^`\n]*)`", form)
+    check(shown, "the issue form's Where field has no example place line")
+    quoted = re.findall(r'"(KokiriForest_Child \(child\)[^"\n]*)"', (ROOT / "gpu" / "vk" / "vk_bug_report.h").read_text(encoding="utf-8"))
+    check(quoted, "vk_bug_report.h has no example place line (on one line, in quotes)")
+    for where, line in [(".forgejo/ISSUE_TEMPLATE/1-game-problem.yml", shown.group(1))] + [("gpu/vk/vk_bug_report.h", q) for q in quoted]:
+        m = PLACE_GRAMMAR.fullmatch(line)
+        check(m and all(m.group(g) is not None for g in ("facing", "camera", "pitch", "x")),
+              "%s: %r is not a line of the grammar with its facing, camera and position" % (where, line))
 
 
 def main():
@@ -363,6 +393,7 @@ def main():
             for _ in range(60000):
                 f.write(filler)
             f.write("[hos Main] map: DeathMountainTrail_Child (child)\n")
+            f.write("[hos Main] place: DeathMountainTrail_Child (child), 10:00, facing 20, camera -10 5, !pos 8.0 9.0 10.0\n")
             for _ in range(60000):
                 f.write(filler)
             f.write("[hos host] the last line\n")
@@ -373,7 +404,8 @@ def main():
         check(copy.startswith("[hos host] longshot " + VERSION) and copy.endswith("[hos host] the last line\n") and
               "of this log's middle left out here" in copy, "the long log's copy lost its start, its end or the note")
         report = (game_path / folders[0] / "report.txt").read_text(encoding="utf-8")
-        check(section(report, "Where in the game").startswith("DeathMountainTrail_Child (child)"), "the middle's map")
+        check(section(report, "Where in the game").splitlines()[0] == "DeathMountainTrail_Child (child), 10:00, facing 20, camera -10 5, !pos 8.0 9.0 10.0",
+              "the middle's place")
         check(home not in copy, "the long log's copy names the home folder")
 
         # 4b. more switches than a link takes: the link stays within 2000 characters and carries the options and how many
@@ -401,7 +433,8 @@ def main():
         # read-back below says so if a name ever does that again)
         nul = tmp / "power-cut.log"
         nul_text = ("[hos host] longshot " + VERSION + "\n[hos Main] fs: mounted content: -> " + home + "/Games\n"
-                    "[hos Main] map: KokiriForest_Child (child)\n[hos Main] half a line\0 [hos Main] map: LostWoods_Child (child)\n" +
+                    "[hos Main] map: KokiriForest_Child (child)\n[hos Main] half a line\0 [hos Main] map: LostWoods_Child (child)\n"
+                    "[hos Main] place: LostWoods_Child (child), 06:10, facing -90, camera 30 -2, !pos 1.5 2.5 -3.5\n" +
                     "\0" * 4096)
         nul.write_bytes(nul_text.encode("utf-8"))
         check(nul.read_bytes() == nul_text.encode("utf-8"), "the test's own log with NUL bytes was not written as given")
@@ -409,7 +442,8 @@ def main():
         copy = (game_path / folders[0] / "longshot_log.txt").read_bytes()
         check(copy == nul_text.replace(home, home_as).encode("utf-8"), "the copy of a log with NUL bytes differs: %r" % copy[-200:])
         report = (game_path / folders[0] / "report.txt").read_text(encoding="utf-8")
-        check(section(report, "Where in the game").startswith("LostWoods_Child (child)"), "the map after a NUL is lost")
+        check(section(report, "Where in the game").splitlines()[0] == "LostWoods_Child (child), 06:10, facing -90, camera 30 -2, !pos 1.5 2.5 -3.5",
+              "the place after a NUL is lost")
 
         # 7. a report's folder that cannot be made (bug-reports is a file here): the system's reason, GetLastError's on Windows
         blocked = tmp / "blocked" / "Longshot"
@@ -418,6 +452,77 @@ def main():
         folders, out = run(exe, "plain", str(blocked) + os.sep, str(now_log), home, user, windows)
         said = next((ln for ln in out if "menu: bug report not written:" in ln), "")
         check(folders == [""] and ("(Windows error " if windows else "(Not a directory)") in said, "no folder: %s" % out)
+
+        # 8. where Link is: the place the host reads when the report is made (live), else the log's last place: line, else the
+        # log's last map: line (the checks above); the second line says which. A report asked after a crash gives the place the
+        # run before was last at
+        place_game = tmp / "home" / user / "Games" / "LongshotPlace"
+        (place_game / "logs").mkdir(parents=True)
+        place_log = place_game / "logs" / "longshot_log.txt"
+        place_log.write_text(
+            "[hos host] longshot " + VERSION + "\n"
+            "[hos Main] map: HyruleField_Child (child)\n"
+            "[hos Main] place: " + LOG_PLACE_FIRST + "\n"
+            "[hos host] vk: something " + home + "/Games\n"
+            "[hos Main] place: " + LOG_PLACE_LAST + "\n", encoding="utf-8")
+        (place_game / "logs" / "longshot_log.1.txt").write_text(
+            "[hos host] longshot v2.0.14\n"
+            "[hos Main] map: Market_Child (child)\n"
+            "[hos Main] place: " + RUN_BEFORE_PLACE + "\n"
+            "[hos host] CRASH: exception 0xc0000005 (read 0x0, guest 0x0) at longshot+0x1234\n", encoding="utf-8")
+        place_dir = str(place_game) + os.sep
+
+        def where_of(mode, game_dir=place_dir, current=place_log):
+            folders, out = run(exe, mode, game_dir, str(current), home, user, windows)
+            report = (Path(game_dir) / folders[0] / "report.txt").read_text(encoding="utf-8")
+            where = section(report, "Where in the game")
+            link = report[report.index("https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?template=.forgejo/ISSUE_TEMPLATE/1-game-problem.yml"):].split()[0]
+            return where.splitlines(), parse_qs(urlsplit(link).query).get("field:where", [""])[0], report, link, Path(game_dir) / folders[0]
+
+        # 8a. live: the place the host just read wins over the log's, and the link's where field is the same line
+        lines, field, report, link, folder = where_of("live")
+        check(lines[0] == LIVE_PLACE, "live: the first line is %r" % lines[0])
+        check(field == LIVE_PLACE, "live: the link's where field is %r" % field)
+        check(len(lines) == 2 and "read from the game" in lines[1] and "this run's log names" not in lines[1] and "ago" not in lines[1],
+              "live: the second line says where it comes from: %r" % lines[1:])
+        check("The run before was last at " + RUN_BEFORE_PLACE + "." in lines[1], "live: the run before's place: %r" % lines[1])
+        parsed = PLACE_GRAMMAR.fullmatch(lines[0])
+        check(parsed and parsed.groupdict() == {"map": "KokiriForest_Child", "age": "child", "hour": "13", "minute": "20", "x": "-52.5",
+                                                "y": "149.9", "z": "180.2", "facing": "90", "camera": "45", "pitch": "12"},
+              "live: the line does not read back")
+        check(lines[0].split(", ")[-1] == "!pos -52.5 149.9 180.2" and field.split(", ")[-1] == lines[0].split(", ")[-1],
+              "live: the line's last part and the where field's is not the !pos command to paste")
+        no_private(files_of(folder), home, user, place_dir)
+
+        # 8b. live, but Link was not updated for 41 s (the game's own pause menu, a load, the title): still the place, and
+        # the second line says how long ago
+        lines, field, report, link, folder = where_of("stale")
+        check(lines[0] == LIVE_PLACE and field == LIVE_PLACE, "stale: the place is %r, the field %r" % (lines[0], field))
+        check("41 s" in lines[1] and "last" in lines[1] and "read from the game" in lines[1], "stale: the second line: %r" % lines[1])
+
+        # 8c. the host has read none (a start, the title screen): the log's last place: line, not its first
+        lines, field, report, link, folder = where_of("nothing")
+        check(lines[0] == LOG_PLACE_LAST and field == LOG_PLACE_LAST, "log: the place is %r, the field %r" % (lines[0], field))
+        check("The last place this run's log names" in lines[1] and "read from the game" not in lines[1],
+              "log: the second line: %r" % lines[1])
+        check("The run before was last at " + RUN_BEFORE_PLACE + "." in lines[1] and "CRASH" not in lines[1],
+              "log: the run before's place: %r" % lines[1])
+        check("Market_Child" in files_of(folder)["longshot_log.1.txt"], "the crash's log is not in the report")
+
+        # 8d. the same for a host that has no place at all (the plain mode leaves the input as a menu without it would)
+        lines, field, report, link, folder = where_of("plain")
+        check(lines[0] == LOG_PLACE_LAST and field == LOG_PLACE_LAST, "no input: the place is %r, the field %r" % (lines[0], field))
+
+        # 8e. a log with a map: line only (this host's logs from before the place line): the map, as before
+        lines, field, report, link, folder = where_of("plain", str(game_path) + os.sep, now_log)
+        check(lines[0] == "HyruleField_Child (child)" and field == "HyruleField_Child (child)" and
+              "The map this run's log names last" in lines[1], "map only: %r %r" % (lines, field))
+
+        # 8f. the place does not push the link past 2000 characters when there are many switches
+        lines, field, report, link, folder = where_of("many-live")
+        check(len(link) <= 2000 and field == LIVE_PLACE and "in short" in report, "many switches and a place: %d characters" % len(link))
+        check(all(parse_qs(urlsplit(link).query).get(name) for name in ("field:version", "field:gpu", "field:system", "field:settings")),
+              "the link lost a field to the place")
 
         # PC-dependent values are not fixed-default changes, but they reach the issue: in the same answer, the form's
         # "Changes from the defaults" (the form has no field of their own), under their own line after the changes, in the

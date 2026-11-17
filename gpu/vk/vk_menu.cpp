@@ -2068,8 +2068,13 @@ bool bug_report_picture(const char* path, uint64_t ticket) {
 /// A or Enter on the Bug report: the report gathered here (the menu's part) and written on a thread of its own
 void bug_report_save() {
     if (bug_report::state() == bug_report::kSaving) return;
-    if (host && host->log_flush) host->log_flush();   // (the log's queued lines into the file first)
     bug_report::Inputs in;
+    {   // (where Link is: what the host read last, at most a half second ago while the game updates him: host/oot_place.c)
+        char place[256];
+        int64_t read_ms = 0;
+        if (host && host->place && host->place(place, sizeof place, &read_ms)) in.place = place, in.place_age_ms = read_ms;
+    }
+    if (host && host->log_flush) host->log_flush();   // (the log's queued lines into the file first)
     bug_report::fill_here(in);
     in.version = LONGSHOT_VERSION;
     in.gpu = device_report_text();

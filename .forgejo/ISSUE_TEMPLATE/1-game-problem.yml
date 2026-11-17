@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        **The fastest way:** in the game, press Insert, then **Gameplay → Bug report**. It writes a folder with the answers below, both logs and a picture; open the link at the end of its `report.txt` (it fills in the first fields) and drag the folder's files in.
+        **The fastest way:** in the game, press Insert, then **Gameplay → Bug report**. It writes a folder with the answers below (including where you are: the map and where Link stands), both logs and a picture; open the link at the end of its `report.txt` (it fills in the first fields) and drag the folder's files in.
 
         Before you start: try the [newest release](https://git.magicbean.dev/MagicBeanDev/Longshot/releases), search the [open issues](https://git.magicbean.dev/MagicBeanDev/Longshot/issues) (add to one that matches), and write in English. **Never attach game files or saves.**
   - type: input
@@ -52,7 +52,7 @@ body:
     id: where
     attributes:
       label: Where in the game
-      description: The area, cutscene or menu, and what you were doing.
+      description: The area, cutscene or menu, and what you were doing. The in-game Bug report fills in the map and where Link stands, for example `KokiriForest_Child (child), 13:20, facing 90, camera 45 12, !pos -52.5 149.9 180.2`; add what you were doing there.
       placeholder: Kokiri Forest, walking out of Link's house
     validations:
       required: true

@@ -14,7 +14,7 @@
 
 namespace mkwvk::bug_report {
 
-/// What a report is made of: the menu's part (version, gpu, options, game_dir) and this process's (fill_here)
+/// What a report is made of: the menu's part (version, gpu, options, place, game_dir) and this process's (fill_here)
 struct Inputs {
     std::string version;   // LONGSHOT_VERSION, as the log's first line has it
     std::string gpu;       // the device the game runs on and its driver, as the form asks: "NVIDIA GeForce RTX 4090, NVIDIA 580.95.05"
@@ -22,6 +22,11 @@ struct Inputs {
     std::string pc_options; // the rows whose defaults depend on this PC, "Name: value (default depends on this PC)": in the same
                             // answer after options, under a line of their own, not counted as changes
     std::string system;    // CPU, RAM and system (system_text)
+    std::string place;     // where Link is, as the host last read it (MkwVkHost.place, host/oot_place.c), as the log's place: line has it:
+                           // "KokiriForest_Child (child), 13:20, facing 90, camera 45 12, !pos -52.5 149.9 180.2" (the clock, which way
+                           // Link faces and the camera looks, and last the live input file's !pos command: Link's x y z); "" when it
+                           // has read none (a start, the title: the log decides)
+    int64_t place_age_ms = -1;   // how long ago the host read it; -1 with no place
     std::vector<std::string> env;   // the environment, NAME=VALUE: the game's switches set, and software hooked in
     std::string game_dir;  // the game folder, its separator at the end: the logs are in its logs/, and the report's folder goes there
     std::string current_log;   // the file this run logs to (stderr), "" when that is no file (a terminal, a pipe)

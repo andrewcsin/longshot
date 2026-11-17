@@ -49,6 +49,9 @@ constexpr const char* kForm = "https://git.magicbean.dev/MagicBeanDev/Longshot/i
 // about 4 KB at most; GitHub's sign-in page, where the form lived first, failed from links of 3500 characters of escaped text
 // on. 2000 passes both, and every browser and chat program takes it)
 constexpr size_t kLinkMax = 2000;
+// (a place the host read at most this long ago is where Link was when the report was made: he is read twice a second while the game
+// updates him; one older says so in the report, as the game's own pause menu, a loading screen and the title do not update him)
+constexpr int64_t kPlaceFreshMs = 10000;
 
 bool is_sep(char c) { return c == '/' || c == '\\'; }
 bool same_char(char a, char b, bool windows) {
@@ -164,12 +167,13 @@ struct LogFacts {
     bool copied = false, cut = false;
     uint64_t size = 0;
     std::time_t written = 0;
-    std::string version, map, trouble;   // (its first line's version, the last map it names, its first sign of trouble)
+    std::string version, map, place, trouble;   // (its first line's version, the last map and the last place it names, its first sign of trouble)
 };
 void take_facts(const std::string& line, LogFacts& f) {
     size_t at;
     if (f.version.empty() && (at = line.find("] longshot ")) != std::string::npos) f.version = trimmed(line.substr(at + 11));
     if ((at = line.find("] map: ")) != std::string::npos) f.map = trimmed(line.substr(at + 7));   // (host/hos_main.c, on Link's update)
+    if ((at = line.find("] place: ")) != std::string::npos) f.place = trimmed(line.substr(at + 9));   // (host/oot_place.c, as often as it is worth a line)
     if (f.trouble.empty() && (line.find("FATAL:") != std::string::npos || line.find("CRASH:") != std::string::npos ||
                               line.find("device lost") != std::string::npos))
         f.trouble = trimmed(line).substr(0, 300);
@@ -459,12 +463,31 @@ std::string write(const Inputs& in) {
     if (!same_file(before, in.current_log, in.windows)) last = copy_log(before, dir + "longshot_log.1.txt", in);
     const bool picture = asked && wait_picture(ticket, picture_path, in.picture_wait_ms);
 
-    // (the first line answers the form's one-line field, as the link fills it in; the second says where it comes from)
-    std::string where;
-    if (!now.map.empty()) where = now.map + "\n(The map this run's log names last: add what you were doing there.";
-    else if (in.current_log.empty()) where = "Not known\n(This run's log is not in a file: the game was started from a terminal, or by a program that reads its output.";
-    else where = "Not known\n(This run's log names no map yet: no save loaded since the start.";
-    where += last.copied && !last.map.empty() ? " The run before was last in " + last.map + ".)" : std::string(")");
+    // (the first line answers the form's one-line field, as the link fills it in; the second says where it comes from. The place is
+    // what the host read when the report was asked for; else the last place: line of this run's log, else its last map: line)
+    std::string answer, origin;
+    const bool read_now = !in.place.empty() && in.place_age_ms >= 0;
+    if (read_now && in.place_age_ms <= kPlaceFreshMs) {
+        answer = in.place;
+        origin = "Where Link was when this report was made, read from the game: add what you were doing there.";
+    } else if (read_now) {   // (Link is not updated in the game's own pause menu, a loading screen and the title: the last place read)
+        answer = in.place;
+        origin = "Link was last updated " + std::to_string(in.place_age_ms / 1000) + " s before this report was made (the game's own pause menu, "
+                 "a loading screen or the title screen), so this is where he last stood, read from the game: add what you were doing there.";
+    } else if (!now.place.empty()) {
+        answer = now.place;
+        origin = "The last place this run's log names: add what you were doing there.";
+    } else if (!now.map.empty()) {
+        answer = now.map;
+        origin = "The map this run's log names last: add what you were doing there.";
+    } else if (in.current_log.empty()) {
+        origin = "This run's log is not in a file: the game was started from a terminal, or by a program that reads its output.";
+    } else {
+        origin = "This run's log names no map yet: no save loaded since the start.";
+    }
+    const std::string where = (answer.empty() ? "Not known" : answer) + "\n(" + origin +
+        (last.copied && !last.place.empty() ? " The run before was last at " + last.place + "." :
+         last.copied && !last.map.empty() ? " The run before was last in " + last.map + "." : std::string()) + ")";
     const std::string options = in.options.empty() ? (in.pc_options.empty() ? "Every Insert menu option is at its default.\n" :
         "Every Insert menu option with a fixed default is at its default.\n") : in.options;
     // (the rows whose defaults depend on this PC: in the same answer, the form's "Changes from the defaults", under a line of
@@ -511,7 +534,7 @@ std::string write(const Inputs& in) {
     // fit, the options, those rows and how many switches there are; then the options and how many of each; else only the counts)
     // (Forgejo fills a form's field from the query's field:<its id>: routers/web/repo/issue.go, setTemplateIfExists)
     std::string link = std::string(kForm) + "&field:version=" + url_part(in.version) +
-                       (now.map.empty() ? "" : "&field:where=" + url_part(now.map)) + "&field:gpu=" + url_part(gpu) +
+                       (answer.empty() ? "" : "&field:where=" + url_part(answer)) + "&field:gpu=" + url_part(gpu) +
                        "&field:system=" + url_part(in.system);
     const auto count = [](const std::string& s) { return std::to_string(std::count(s.begin(), s.end(), '\n')); };
     const std::string named = sw.empty() ? "Switches set: none.\n" : "Switches set (their values are in the attached report.txt): " + names + ".\n";

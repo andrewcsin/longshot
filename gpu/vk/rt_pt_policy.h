@@ -119,7 +119,7 @@ struct Live {
     float emis_clamp = 200.0f; // (emisclamp=<luminance>: the most one hit or pixel adds: a firefly's cap, generous)
     bool refl_skip = true;     // (reflskip=0|1: a lit draw whose pixels the mode covers (it stores guides) does not trace its reflection while the mode is on and shown: the mode overwrites them)
     bool emit_sample = true;   // (emitsample=0|1: step 4: at the primary surface and at each bounce hit, one shadow ray to a point of an emissive light's real triangles, chosen by a reservoir of emitcands candidates of the cell's lights; with emission=1)
-    int emit_cands = 12;       // (emitcands=<1-16>: the first run's 4 of a cell of 222 lights gave nothing to a third of the receivers)
+    int emit_cands = 8;        // (emitcands=<1-16>: the cell's emissive list holds at most 8 lights: with 8 or more the reservoir takes all of them and is exact)
     bool emis_tint = false;    // (emistint=0|1: a tinted record (alpha 2: #727's sheen writer, the rupees' program and Link's gear) is shown, picked up and sampled as emission: off, it is a reflection term the mode's own specular stands for)
     bool bright_log = true;    // (brightlog=0|1: the programs of the bright covered pixels with no emission record, by instance: the scene keeps what each instance is made from while on)
     float emit_gain = 1.0f;    // (emitgain=<x>: the sampled light's gain alone)
@@ -711,7 +711,7 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
         const double asked = c.w[kCntEmitSampleReceivers];
         const double sum = static_cast<double>(c.w[kCntEmitSampleSum]);
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "\nvk: rt path: emissive sampling (emitsample %s, %d candidates): %u receivers asked, %.1f candidates each with triangles, %u gave nothing, %u of them had a cell holding more emitters than the %d looked at (%.1f %%); %u shadow rays, %u reached the point; "
+                      "\nvk: rt path: emissive sampling (emitsample %s, %d candidates): %u receivers asked, %.1f candidates each with triangles (the cell's emissive list, all of it when it has no more than the candidates), %u gave nothing, %u of them had an emissive list longer than the %d drawn (%.1f %%); %u shadow rays, %u reached the point; "
                       "light added %.4f a receiver on average (held to 4), of it %.1f %% from guesses (a pane with no record), %.1f %% from windows with no measured mean (the list's folded colour), %.1f %% at bounce hits",
                       s.emit_sample ? "on" : "off", s.emit_cands, c.w[kCntEmitSampleReceivers], asked > 0.0 ? c.w[kCntEmitSampleCands] / asked : 0.0, c.w[kCntEmitSampleNone], c.w[kCntEmitSampleMany], s.emit_cands,
                       asked > 0.0 ? 100.0 * c.w[kCntEmitSampleMany] / asked : 0.0, c.w[kCntEmitSampleRays], c.w[kCntEmitSampleLit], asked > 0.0 ? sum / 1024.0 / asked : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSampleGuess] / sum : 0.0,

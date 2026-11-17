@@ -50,6 +50,14 @@ struct WindowState {
     float value[3]{};   // (the surface's emission value, an estimate: the folded colour times the pane share; a lantern's glass: its bulb's power spread over it)
 };
 WindowState window_state(uint64_t program);
+/// A flame's hue is in its sprite's texture, taken as 1 by the fold: the scene (vk_rt_scene.cpp flame_texture_note, asked after emitters::draw on the same thread) gives the draw's fragment texture a job
+/// of the glow family's kind (rt_scene_emission.comp, colour mode: the texture's mean colour, all three channels, times `tint`) into a material slot of its own for the program, and tells the slot back
+/// (note_flame_slot): the flame's list entry then radiates the record (the texture's mean colour times the program's tint times the proxy's gain) and is warm
+struct FlameRequest {
+    float tint[3]{};
+};
+bool flame_request(uint64_t program, FlameRequest& out);
+void note_flame_slot(uint64_t program, uint32_t slot);
 /// The scene, after a lit draw's material is settled (vk_rt_scene.cpp material_note): the material slot of the geometry the lights this draw made stand on, and whether that slot has an emission
 /// record (the glow family's, or a window's own): the emissive list (rt_emissive.h) says so, the path mode reads the slot's record or its measured mean for the value
 void note_draw_slot(uint32_t slot, bool has_record, bool estimate);

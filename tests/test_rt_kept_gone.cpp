@@ -11,8 +11,9 @@ namespace kg = mkwvk::rt::kept_gone;
 namespace {
 // a camera at the origin looking down +z: x_clip = f x, y_clip = f y, w = z (f = 1: a 90 degree view)
 const float kVp[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0};
-kg::Copy copy(float x, float y, float z, float r, uint64_t seen, uint64_t cascade_seen, float seen_distance) {
+kg::Copy copy(float x, float y, float z, float r, uint64_t seen, uint64_t cascade_seen, float seen_distance, bool known = false) {
     kg::Copy c;
+    c.cascade_known = known;
     c.center[0] = x, c.center[1] = y, c.center[2] = z, c.radius = r, c.seen = seen, c.cascade_seen = cascade_seen, c.seen_distance = seen_distance;
     return c;
 }
@@ -44,6 +45,14 @@ int main() {
     never.vp = nullptr;
     CHECK("no camera: nothing is judged", !kg::superseded(never, copy(0, 0, 20, 5, 400, 400, 45)));
 
+    // the player looks down at the shadow: the crown (above the picture) is out of view, the cascades prove it is gone
+    CHECK("out of view but the cascades drew this geometry and not this copy: gone", kg::superseded(v, copy(0, 30, 20, 8, 400, 400, 45, true)));
+    CHECK("the same geometry unknown to the cascades: not judged out of view", !kg::superseded(v, copy(0, 30, 20, 8, 400, 400, 45, false)));
+    CHECK("proof: a cascade drew it 5 frames ago: stays", !kg::superseded(v, copy(0, 30, 20, 8, 400, 995, 45, true)));
+    CHECK("proof: the camera drew it 5 frames ago: stays", !kg::superseded(v, copy(0, 30, 20, 8, 995, 400, 45, true)));
+    CHECK("proof: behind the camera inside the reach, no cascade has drawn it for long: gone (the cascades draw casters behind the camera)", kg::superseded(v, copy(0, 0, -30, 8, 400, 400, 45, true)));
+    CHECK("proof: beyond the reach: not proven", !kg::superseded(v, copy(0, 0, 110, 5, 400, 400, 200, true)));
+    CHECK("proof: the reach not known: not proven", !kg::superseded(blind, copy(0, 30, 20, 8, 400, 400, 45, true)));
     std::vector<float> few(10, 50.0f), many;
     for (int i = 0; i < 100; i++) many.push_back(static_cast<float>(i));
     CHECK("too few cascade draws to know the reach", kg::percentile(few, 0.9f) == 0.0f);

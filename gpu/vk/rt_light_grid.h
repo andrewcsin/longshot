@@ -314,7 +314,7 @@ public:
             if (it != at.end()) {
                 Entry& have = entries_[it->second];
                 if (have.e.slot != e.slot || have.e.slot_has_record != e.slot_has_record || have.e.withheld != e.withheld || have.e.tris != e.tris ||
-                    have.e.glass_tris != e.glass_tris || have.e.glass_slot != e.glass_slot || have.e.glass_has_record != e.glass_has_record || have.e.slot_estimate != e.slot_estimate ||
+                    have.e.glass_tris != e.glass_tris || have.e.glass_slot != e.glass_slot || have.e.glass_has_record != e.glass_has_record || have.e.slot_estimate != e.slot_estimate || (e.flame && have.e.slot != e.slot) ||
                     have.e.glass_estimate != e.glass_estimate) emissive_dirty_ = true;   // (the emissive list is made again)
                 float base[3];
                 base_of(e, base);
@@ -457,6 +457,8 @@ private:
                     en.gain = area > 0.0f ? 8.0f * e.drawn_radius * e.drawn_radius / area : 1.0f;
                     for (int c = 0; c < 3; c++) s.emission[c] *= en.gain;
                     s.flags |= rt_emissive::kEstimate;
+                    // (a flame whose sprite's texture has a job: the record is the texture's mean colour times the program's tint and the proxy's gain; the reader takes it, so the flame has its hue)
+                    if (e.slot != rt_emissive::kNoSlot && e.slot_has_record) s.slot = e.slot, s.flags |= rt_emissive::kHasSlot;
                 }
                 continue;
             }

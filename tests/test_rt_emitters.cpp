@@ -692,6 +692,90 @@ int main() {
         list.eligible({}, out, &rank);
         CHECK("with no fairy's lamp Navi's system would be a light: the rule is the lamp's, and told", out.size() == 2);
     }
+    // a flame exists only while its draw is made: it fades and is let go, a lamp's presence confirms it, embers add nothing of their own, and no two lights stand for one emitter
+    {
+        re::Tuning t = re::tuning_from(true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        const float eye[3] = {0, 1, 3};
+        const auto flame_at = [&](float x, uint64_t program, bool ember) {
+            re::ParticleDraw d;
+            d.blended = d.depth_test = true, d.depth_write = false, d.src = 5, d.dst = 6, d.fragment = 1, d.layout = true, d.read = d.live = 1, d.centre[0] = x, d.centre[1] = 1.0f, d.displaced = ember;
+            d.rgb[0] = 2.0f, d.rgb[1] = 1.0f, d.rgb[2] = 0.5f, d.alpha = 1.0f, d.scale = 1.1f;
+            re::Emitter e;
+            re::make_particle_flame(d, t, eye, program, 1, e);
+            return e;
+        };
+        re::Emitter body = flame_at(0.0f, 7, false);
+        CHECK("a body is no ember, its proxy gain is the intensity-keeping one", !body.ember && body.proxy_gain > 0.5f && body.proxy_gain < 5.0f && flame_at(0.0f, 8, true).ember);
+        re::List list;
+        re::Stats stats;
+        list.note(10, body, stats);
+        std::vector<rl::Lamp> none;
+        const auto held = [&](uint64_t frame, const std::vector<rl::Lamp>& lamps) {
+            list.age_flames(frame, lamps, stats);
+            std::vector<re::Emitter> out;
+            list.eligible(lamps, out);
+            return out;
+        };
+        auto out = held(12, none);
+        CHECK("drawn two frames ago: whole (a draw skipped for a frame or two does not blink it)", out.size() == 1 && near(out[0].colour[0], body.colour[0]));
+        out = held(10 + re::kFlameGrace + 3, none);
+        CHECK("not drawn for the grace and three more frames: fading", out.size() == 1 && out[0].colour[0] < body.colour[0] && out[0].colour[0] > 0.0f && near(out[0].colour[0], body.colour[0] * 0.5f, 1e-2f));
+        out = held(10 + re::kFlameGrace + re::kFlameFade, none);
+        CHECK("gone when the fade is over, and counted", out.empty() && list.size() == 0 && stats.flames_gone == 1);
+        // drawn again every third frame: never blinks
+        re::List steady;
+        re::Stats s2;
+        bool whole = true;
+        for (uint64_t f = 1; f <= 60; f++) {
+            if (f % 3 == 1) steady.note(f, body, s2);
+            steady.age_flames(f, none, s2);
+            std::vector<re::Emitter> o;
+            steady.eligible(none, o);
+            whole = whole && o.size() == 1 && near(o[0].colour[0], f == 1 ? body.colour[0] : o[0].colour[0]);
+            whole = whole && o[0].colour[0] >= body.colour[0] * 0.99f;
+        }
+        CHECK("a flame drawn every third frame keeps its whole light", whole && s2.flames_gone == 0);
+        // a game lamp where it stood confirms it: kept, never faded, while its draw is out of view; the fairy's lamp does not
+        rl::Lamp lamp;
+        lamp.type = 0, lamp.place[0] = 0.3f, lamp.place[1] = 1.0f;
+        re::List torch;
+        re::Stats s3;
+        torch.note(1, body, s3);
+        torch.flames_beside_lamps = true;   // (the path mode: the game's lamps are not used, a flame beside one is kept)
+        out.clear();
+        torch.age_flames(500, {lamp}, s3);
+        torch.eligible({lamp}, out);
+        CHECK("a lamp within a metre keeps a flame not drawn for 500 frames, whole", out.size() == 1 && near(out[0].colour[0], body.colour[0]) && s3.flames_gone == 0);
+        rl::Lamp fairy = lamp;
+        fairy.type = rl::kTypeFairy;
+        torch.age_flames(500, {fairy}, s3);
+        CHECK("a fairy's lamp confirms nothing", torch.size() == 0 && s3.flames_gone == 1);
+        // embers: a body and its embers are one light, the embers' power not added; embers alone stand
+        re::Emitter embers = flame_at(0.1f, 9, true), body2 = flame_at(0.0f, 7, false);
+        embers.colour[0] = 5.0f;
+        re::List torch2;
+        re::Stats s4;
+        torch2.note(1, embers, s4), torch2.note(1, body2, s4);
+        std::vector<re::Emitter> o2;
+        re::Rank rk;
+        torch2.eligible({}, o2, &rk);
+        CHECK("body and embers: one light, the body's, with none of the embers' power", o2.size() == 1 && !o2[0].ember && near(o2[0].colour[0], body2.colour[0]) && rk.merged == 1);
+        re::List alone;
+        alone.note(1, embers, s4);
+        alone.eligible({}, o2, &rk);
+        CHECK("embers with no body stand (a stick whose flame is such a system)", o2.size() == 1 && o2[0].ember);
+        re::Emitter other = flame_at(0.2f, 10, true);
+        re::List two;
+        two.note(1, embers, s4), two.note(1, other, s4);
+        two.eligible({}, o2, &rk);
+        CHECK("two ember systems of one emitter are one light", o2.size() == 1);
+        // the same program within 0.75 m is one flame that moved, even when its draw skipped frames in between (follow)
+        re::List moving;
+        re::Stats s5;
+        moving.note(1, flame_at(0.0f, 7, false), s5);
+        moving.note(4, flame_at(0.6f, 7, false), s5);
+        CHECK("a flame that moved 0.6 m between two draws is still one light", moving.size() == 1 && s5.flame_follows == 1);
+    }
     std::printf("margin %.2f cap %u gpu %u\n", static_cast<double>(rs::kEmitterShadowMargin), re::kCap, rl::kGpuMost);
     std::printf("ok\n");
     // flames: textured unlit additive draws that test depth and do not write it
@@ -784,7 +868,7 @@ int main() {
         CHECK("with the lamps unused (the path mode): the flame is kept", kept.size() == 1);
         // the control file's words
         re::Live live;
-        CHECK("flames is off until asked", live.flames == 0 && !live.flame_lamp);
+        CHECK("flames is not asked until written (-1: the path mode's default, 1, else 0)", live.flames == -1 && !live.flame_lamp);
         CHECK("the words are the lights'", re::apply_live_text("flames=1 flamelamp=1", live) && live.flames == 1 && live.flame_lamp);
         re::apply_live_text("flames=2", live);
         CHECK("flames=2: every hue", live.flames == 2);

@@ -337,7 +337,7 @@ inline float as_float(uint32_t bits) {
 /// position (the first 16-byte field of it, or for the layout with a rotation in the record the first from +64 on) through the draw's matrix `M` (a constant block whose columns the stage
 /// reads at words 0, 4, 8 and 12: `M p + t`), or through the three 16-byte rows the record has at +16, +32 and +48 plus the translation the stage reads at words 12 to 14 of a block.
 /// `how` says which. false: the layout is neither
-inline bool place_of(const Map& m, const Env& env, const uint8_t* rec, size_t bytes, float out[3], std::string* how) {
+inline bool place_of(const Map& m, const Env& env, const uint8_t* rec, size_t bytes, float out[3], std::string* how, float* origin = nullptr) {   // (origin: where the record's own matrix puts a particle at its local origin: the emitter's place)
     const auto field = [&](uint32_t off, uint32_t lane) {
         uint32_t u = 0;
         if (off + lane * 4 + 4 <= bytes) std::memcpy(&u, rec + off + lane * 4, 4);
@@ -364,6 +364,8 @@ inline bool place_of(const Map& m, const Env& env, const uint8_t* rec, size_t by
     const int block = m.matrix_block();
     if (block >= 0 && !rows) {
         for (uint32_t r = 0; r < 3; r++) out[r] = word(block, r) * p[0] + word(block, 4 + r) * p[1] + word(block, 8 + r) * p[2] + word(block, 12 + r);
+        if (origin)
+            for (uint32_t r = 0; r < 3; r++) origin[r] = word(block, 12 + r);
         if (how) *how = "c" + std::to_string(block) + " matrix times the position at +" + std::to_string(pos);
         return true;
     }
@@ -374,6 +376,8 @@ inline bool place_of(const Map& m, const Env& env, const uint8_t* rec, size_t by
     // (the three rows are a 4x3 matrix: their fourth words are the translation, as the torch's and the stick's records have them (play-1117-154616); a block that has words 12 to 14 read adds its own)
     for (uint32_t r = 0; r < 3; r++)
         out[r] = field(16 * (r + 1), 0) * p[0] + field(16 * (r + 1), 1) * p[1] + field(16 * (r + 1), 2) * p[2] + (t >= 0 ? word(t, 12 + r) : field(16 * (r + 1), 3));
+    if (origin)
+        for (uint32_t r = 0; r < 3; r++) origin[r] = t >= 0 ? word(t, 12 + r) : field(16 * (r + 1), 3);
     if (how)
         *how = t >= 0 ? "the rows at +16 +32 +48 times the position at +" + std::to_string(pos) + ", plus c" + std::to_string(t) + " words 12-14"
                       : "the rows at +16 +32 +48 (a 4x3 matrix, translation in their fourth words) times the position at +" + std::to_string(pos);

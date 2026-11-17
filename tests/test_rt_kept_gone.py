@@ -33,7 +33,8 @@ def main():
     header = (VK / "rt_kept_gone.h").read_text(encoding="utf-8")
     need("vulkan" not in header.lower().replace("nothing of vulkan here", ""), "rt_kept_gone.h is free of Vulkan")
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
-    need("if (const auto f = S.remembered.find(h); f != S.remembered.end()) f->second.cseen = frame;" in scene and "casc_dists.push_back(std::sqrt(d2));" in scene, "a cascade's note of the key refreshes the copy, and the cascades' reach is learnt from their notes")
+    need("if (const auto f = S.remembered.find(h); f != S.remembered.end()) f->second.cseen = frame, f->second.cascade_known = true;" in scene and "casc_dists.push_back(std::sqrt(d2));" in scene, "a cascade's note of the key refreshes the copy, and the cascades' reach is learnt from their notes")
+    need("f->second.cseen = frame, f->second.cascade_known = true;" in scene and "kc.cascade_known = r.cascade_known;" in scene and "S.static_keys.count(it->first)" in scene and "S.st_gone_spared++" in scene, "the cascade proof, and a caster the static shadow map holds at the place is spared and counted")
     need("r.cseen = frame, r.sphere = geo_sphere(n.g, n.m, r.sc, &r.sr);" in scene and "r.seen_d = std::sqrt(d2);" in scene, "a copy has its sphere and the distance it was last drawn at")
     judge = scene[scene.index("if (gone_on && r.sphere && r.seen != frame && r.frames >= 8) {"):]
     judge = judge[:judge.index("if (S.log_frame)")]

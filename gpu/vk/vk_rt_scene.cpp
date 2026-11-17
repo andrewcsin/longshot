@@ -2110,11 +2110,11 @@ hit::Region static_cards_alpha(State& S, VkCommandBuffer cmd, uint64_t key, uint
     nvn_tex nt;
     nvn_view nv;
     bool has_view = false;
-    if (S.mesh_tex && texture_of((int)(S.mesh_tex & 0xFFFFF), &nt, &nv, &has_view))
+    if (S.mesh_tex && texture_of(static_cast<int>(S.mesh_tex & 0xFFFFF), &nt, &nv, &has_view))
         if (Texture* t = texture_get(&nt, true)) alpha = texture_view(t, &nt, has_view ? &nv : nullptr, VK_IMAGE_VIEW_TYPE_2D_ARRAY, ViewUse::Sample);
     const bool shape = !alpha && S.mesh_shape;
     if (!alpha && !shape) return {};
-    static const float threshold = getenv("RX_VK_RT_OMM_ALPHA") ? (float)atof(getenv("RX_VK_RT_OMM_ALPHA")) : 0.5f;
+    static const float threshold = getenv("RX_VK_RT_OMM_ALPHA") ? static_cast<float>(atof(getenv("RX_VK_RT_OMM_ALPHA"))) : 0.5f;
     hit::MeshBake mb;
     mb.records = records, mb.words = words, mb.uv = S.mesh_uv, mb.level = hit::mesh_level(), mb.prims = kStaticCardTris;
     mb.threshold = shape ? S.mesh_threshold : threshold, mb.shape = shape, mb.alpha = alpha;
@@ -2331,13 +2331,13 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     if (e.cascade) S.st_mesh_cascade++;
     const uint32_t omm_words = (1u << (2 * mesh_omm_level())) / 32;
     const uint64_t obytes = (((uint64_t)e.cap / 3 * (omm_words * 4 + 8)) + 15) & ~15ull;
-    static const float alpha_threshold = getenv("RX_VK_RT_OMM_ALPHA") ? (float)atof(getenv("RX_VK_RT_OMM_ALPHA")) : 0.5f;
+    static const float alpha_threshold = getenv("RX_VK_RT_OMM_ALPHA") ? static_cast<float>(atof(getenv("RX_VK_RT_OMM_ALPHA"))) : 0.5f;
     if (cards && scene_alpha()) {   // (no micromaps: the same states, into the arena of bits that lasts as long as the bottom level)
         hit::MeshBake mb;
         mb.records = records, mb.words = p.fallback_record_words, mb.uv = S.mesh_uv, mb.level = hit::mesh_level(), mb.prims = e.cap / 3;
         mb.threshold = shape ? S.mesh_threshold : alpha_threshold, mb.shape = shape, mb.alpha = alpha;
         e.alpha = hit::mesh_bake(cmd, md.key, mb, frame, &e.alpha_why);
-        md.cards = (bool)e.alpha;
+        md.cards = static_cast<bool>(e.alpha);
         if (md.cards) S.st_cards++;
     } else if (cards && S.omm_arena_used + obytes <= S.omm_arena_bytes) {
         // (the same records once more: each triangle's 64 states and its VkMicromapTriangleEXT)
@@ -3056,13 +3056,13 @@ bool xfb_cloth_note(State& S, const NvnState& s, const Program& p, const DrawArg
     float dist2 = 0;
     if (S.cam.valid)
         for (int i = 0; i < 3; i++) dist2 += (m[i * 4 + 3] - S.cam.eye[i]) * (m[i * 4 + 3] - S.cam.eye[i]);
-    if (cloth::admit(frame, std::sqrt(dist2), (uint32_t)d.count / 3) != 0) return false;
+    if (cloth::admit(frame, std::sqrt(dist2), static_cast<uint32_t>(d.count) / 3) != 0) return false;
     const uint64_t pk = mix(p.key, 0xfeedbacc0ull);
-    x.on = true, x.pk = pk, x.corners = (uint32_t)d.count / 3 * 3, x.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
+    x.on = true, x.pk = pk, x.corners = static_cast<uint32_t>(d.count) / 3 * 3, x.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
     x.cloth = true, x.cloth_cascade = cascade, x.note = n;
     xfb_pending = x;
     xfb_wanted = true;
-    cloth::fix_taken((uint32_t)d.count / 3, cascade, n.mask == kCutout);
+    cloth::fix_taken(static_cast<uint32_t>(d.count) / 3, cascade, n.mask == kCutout);
     return true;
 }
 
@@ -3423,7 +3423,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     };
     if (d.mesh && static_map && !p.fallback) S.static_mesh++;   // (counted once: the capture's own pass is the fallback's)
     if (d.mesh) {
-        if (big::wanted()) big::drew(p.key, p.key, rt_big::pass_of(static_map, cascade, material_only, late), (s.color.blend_en & 1) != 0, s.ds.dw, s.ds.dt, (uint32_t)d.count, true);   // (ours, not #727's: vk_rt_scene_big.h)
+        if (big::wanted()) big::drew(p.key, p.key, rt_big::pass_of(static_map, cascade, material_only, late), (s.color.blend_en & 1) != 0, s.ds.dw, s.ds.dt, static_cast<uint32_t>(d.count), true);   // (ours, not #727's: vk_rt_scene_big.h)
         // (RX_VK_RT_MESH_TEST: what that program's draws are, said forty times)
         static const uint64_t test_key = getenv("RX_VK_RT_MESH_TEST") ? strtoull(getenv("RX_VK_RT_MESH_TEST"), nullptr, 16) : 0;
         static std::atomic<int> told{0};
@@ -3543,7 +3543,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     if (d.prim == NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP) {   // (the height field ground)
         Note t;
         if (S.notes.size() >= 32768 || !terrain_note(s, p, d, t)) return leave(R_PRIM);
-        if (big::wanted()) big::drew(GeoHash{}(t.g), p.key, rt_big::pass_of(static_map, cascade, material_only, late), (s.color.blend_en & 1) != 0, s.ds.dw, s.ds.dt, (uint32_t)d.count, false);   // (ours, not #727's)
+        if (big::wanted()) big::drew(GeoHash{}(t.g), p.key, rt_big::pass_of(static_map, cascade, material_only, late), (s.color.blend_en & 1) != 0, s.ds.dw, s.ds.dt, static_cast<uint32_t>(d.count), false);   // (ours, not #727's)
         if (lit) material_note(S, s, p, t.g, true);
         if (census::on()) for (const Stage& st : p.stages) if (st.nvn_stage == 1) census::note(s, p, {census::kTerrain, kOpaque, lit, cascade, {}, ground_map(s, st)});
         if (!solid || late || material_only) return;   // (the ground is in the pre-pass)
@@ -3574,7 +3574,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     n.g.vbuf = vbuf, n.g.vsize = vsize, n.g.ibuf = d.ibuf, n.g.stride = stride, n.g.pos = pos.offset;
     n.g.count = d.count - d.count % 3, n.g.base_vertex = d.base_vertex, n.g.itype = (uint8_t)d.itype, n.g.half = half;
     n.object = s.ubo[0][1].addr;
-    if (big::wanted()) big::drew(GeoHash{}(n.g), p.key, rt_big::pass_of(static_map, cascade, material_only, late), (s.color.blend_en & 1) != 0, s.ds.dw, s.ds.dt, (uint32_t)d.count, false);   // (ours, not #727's: what drew this geometry, vk_rt_scene_big.h)
+    if (big::wanted()) big::drew(GeoHash{}(n.g), p.key, rt_big::pass_of(static_map, cascade, material_only, late), (s.color.blend_en & 1) != 0, s.ds.dw, s.ds.dt, static_cast<uint32_t>(d.count), false);   // (ours, not #727's: what drew this geometry, vk_rt_scene_big.h)
     if (lit) material_note(S, s, p, n.g);
     if (census::on()) census::note(s, p, {skinned(s) >= 0 ? census::kSkinned : census::kStatic, cutout ? kCutout : skinned(s) >= 0 ? kSkinned : kOpaque, lit, cascade, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g))});
     if (!solid || material_only) return;
@@ -3613,7 +3613,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     n.mask = cutout ? kCutout : n.skinned ? kSkinned : kOpaque, n.ccw = ccw, n.cascade = cascade;
     if (cloth::on() && !n.skinned) {   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, a draw taken as a static model: what its vertex stage and attributes say of it)
         cloth::DrawFacts facts;
-        facts.key = p.key, facts.variant = p.variant, facts.triangles = (uint32_t)n.g.count / 3, facts.pass = static_map ? 2 : cascade ? 1 : 0, facts.nvattr = (uint32_t)s.nvattr;
+        facts.key = p.key, facts.variant = p.variant, facts.triangles = static_cast<uint32_t>(n.g.count) / 3, facts.pass = static_map ? 2 : cascade ? 1 : 0, facts.nvattr = static_cast<uint32_t>(s.nvattr);
         for (int i = 1; i < s.nvattr && facts.int_attr < 0; i++) {
             const uint32_t f = attr(s, i).fmt;
             if (f == NVN_FORMAT_RGBA16UI || f == NVN_FORMAT_RGBA8UI || f == NVN_FORMAT_R8UI || f == NVN_FORMAT_R16UI || f == NVN_FORMAT_RG8UI) facts.int_attr = i, facts.int_fmt = f;
@@ -3828,7 +3828,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         // (a cascade's draw of what the scene's pre-pass has drawn before is a thing of the world out of view now: a caster a
         // reflection may show. What only the cascades ever draw is the game's shadow blocker, to no eye)
         // (ours, not #727's: in the path-traced mode with keptclass=1 a remembered model and a static shadow map caster of the camera's own geometry keep the camera's class, rt_kept_policy.h)
-        if (in.mask == kBlocker && shown) in.mask = kept::caster_mask(n.mask, true, path_mode, casters::keptclass(), census_src == (int)casters::kRemembered || census_src == (int)casters::kStaticMap);
+        if (in.mask == kBlocker && shown) in.mask = kept::caster_mask(n.mask, true, path_mode, casters::keptclass(), census_src == static_cast<int>(casters::kRemembered) || census_src == static_cast<int>(casters::kStaticMap));
         // (RX_VK_RT_TERRAIN_MASK=<mask>, a test: the height-field ground under a mask of its own, to see it apart)
         static const int terrain_mask = env_int("RX_VK_RT_TERRAIN_MASK", 0);
         if (terrain_mask && n.terrain) in.mask = (uint8_t)terrain_mask;
@@ -3837,7 +3837,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (glass::passes(n.program)) in.mask = 0;   // (ours, not #727's: the glass of a window under glasspass=all is taken by no ray: the sun and the sky come in)
         if (big::active()) {   // (ours, not #727's: the biggest instances told, the leave list: vk_rt_scene_big.h)
             big::Placed bp;
-            bp.key = GeoHash{}(n.g), bp.program = n.program, bp.mask = in.mask, bp.tris = (uint32_t)n.g.count / 3;
+            bp.key = GeoHash{}(n.g), bp.program = n.program, bp.mask = in.mask, bp.tris = static_cast<uint32_t>(n.g.count) / 3;
             bp.has_geom = true, bp.g = {n.g.vbuf, n.g.vsize, n.g.ibuf, n.g.stride, n.g.pos, n.g.count, n.g.base_vertex, n.g.itype, n.g.half};
             std::memcpy(bp.m, m, sizeof bp.m);
             bp.terrain = n.terrain, bp.skinned = n.skinned, bp.cascade = n.cascade, bp.late = n.late, bp.shown = shown, bp.kept = kept_gen != 0;
@@ -3858,7 +3858,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (put_slot != inst::kNoSlot) {
             inst::Bytes bytes;
             std::memcpy(bytes.b.data(), &in, 64);
-            T.put(put_slot, bytes, (bool)alpha, n.mask == kCutout ? 1 : n.mask == kSkinned ? 2 : 0);
+            T.put(put_slot, bytes, static_cast<bool>(alpha), n.mask == kCutout ? 1 : n.mask == kSkinned ? 2 : 0);
             row = put_slot;
         } else {
             instances.push_back(in);
@@ -3873,11 +3873,11 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         glass::note_mask(in.mask);   // (ours, not #727's: what the path mode's ray mask leaves out, counted)
         if (casters::wanted() && census_src != -3 && !n.skinned && !n.terrain) {   // (ours, not #727's: the census and the probe's account of what the instance was made from)
             casters::Item item;
-            item.object = n.object, item.geometry = GeoHash{}(n.g), item.tris = (uint32_t)n.g.count / 3, item.mask = in.mask, item.program = n.program;
+            item.object = n.object, item.geometry = GeoHash{}(n.g), item.tris = static_cast<uint32_t>(n.g.count) / 3, item.mask = in.mask, item.program = n.program;
             std::memcpy(item.m, m, sizeof item.m);
-            casters::note(row, census_src, item, cost_age >= 0 ? frame - (uint64_t)cost_age : 0, shown);
+            casters::note(row, census_src, item, cost_age >= 0 ? frame - static_cast<uint64_t>(cost_age) : 0, shown);
         }
-        if (glass::probing()) glass::note_instance(row, n.program, GeoHash{}(n.g), in.mask, (uint32_t)n.g.count / 3, n.skinned ? 's' : n.terrain ? 't' : n.cascade ? 'c' : n.late ? 'l' : 'm');   // (ours, not #727's: what instance `row` is made of, for describe_scene_instance)
+        if (glass::probing()) glass::note_instance(row, n.program, GeoHash{}(n.g), in.mask, static_cast<uint32_t>(n.g.count) / 3, n.skinned ? 's' : n.terrain ? 't' : n.cascade ? 'c' : n.late ? 'l' : 'm');   // (ours, not #727's: what instance `row` is made of, for describe_scene_instance)
         if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
             hrec::place(row,
                         {n.tex_uv, n.g.ibuf, n.g.count, n.g.base_vertex, n.g.itype, n.skinned ? hrec::kSkinned : n.terrain ? hrec::kTerrain : hrec::kStatic,
@@ -3934,13 +3934,13 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             T.static_pending.clear();
             for (size_t i = 0; i < S.statics.size(); i++) {
                 const Note& x = S.statics[i];
-                if (x.inst && !x.terrain && T.kind(x.inst - 1) == inst::kStatic) T.set_aux(x.inst - 1, (uint32_t)i);
-                else T.static_pending.push_back((uint32_t)i);
+                if (x.inst && !x.terrain && T.kind(x.inst - 1) == inst::kStatic) T.set_aux(x.inst - 1, static_cast<uint32_t>(i));
+                else T.static_pending.push_back(static_cast<uint32_t>(i));
             }
         } else {
-            for (size_t i = T.static_known; i < S.statics.size(); i++) T.static_pending.push_back((uint32_t)i);
+            for (size_t i = T.static_known; i < S.statics.size(); i++) T.static_pending.push_back(static_cast<uint32_t>(i));
         }
-        T.static_known = (uint32_t)S.statics.size(), T.statics_stale = false;
+        T.static_known = static_cast<uint32_t>(S.statics.size()), T.statics_stale = false;
         T.statics_work(frame, persist_check, static_work);
     }
     size_t static_i = 0;
@@ -3955,7 +3955,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (at >= own + carried && n.inst) T.release(n.inst - 1), S.statics[at - own - carried].inst = 0;
             continue;
         }
-        census_src = at < own ? (n.cascade ? (int)casters::kCascadeDraw : n.late ? -3 : -1) : at < own + carried ? -3 : (int)casters::kStaticMap;   // (ours, not #727's: for the census)
+        census_src = at < own ? (n.cascade ? static_cast<int>(casters::kCascadeDraw) : n.late ? -3 : -1) : at < own + carried ? -3 : static_cast<int>(casters::kStaticMap);   // (ours, not #727's: for the census)
         if (persist && n.inst && at >= own + carried && !T.due(n.inst - 1, frame, persist_check)) continue;   // (ours, not #727's: a caster in its slot, not looked at this frame)
         const Geo& g = n.g;
         const uint64_t unit = (uint64_t)1 << g.itype, ibytes = (uint64_t)g.count * unit;
@@ -4516,7 +4516,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             const uint32_t slot = T.alloc(h, inst::near_of(GeoHash{}(g), n.m), inst::kStatic, &b, 60000, false);
             if (slot == inst::kNoSlot) continue;
             S.statics[at - own - carried].inst = slot + 1;
-            T.set_aux(slot, (uint32_t)(at - own - carried));
+            T.set_aux(slot, static_cast<uint32_t>(at - own - carried));
             put_slot = slot;
         }   // (what follows is as it was)
         hit::Why why;
@@ -4559,7 +4559,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         }
         // (ours, not #727's: keptgone=0|1, RX_VK_RT_KEPT_GONE (default on), RX_VK_RT_KEPT_GONE_FRAMES (20): rt_kept_gone.h)
         static const bool gone_env = env_int("RX_VK_RT_KEPT_GONE", 0) != 0;   // (off since 2026-11-17: in view and not drawn is not "gone": the game culls what is hidden)
-        static const uint32_t gone_frames = (uint32_t)std::clamp(env_int("RX_VK_RT_KEPT_GONE_FRAMES", 20), 4, 600);
+        static const uint32_t gone_frames = static_cast<uint32_t>(std::clamp(env_int("RX_VK_RT_KEPT_GONE_FRAMES", 20), 4, 600));
         const int gone_word = casters::keptgone_word();
         const bool gone_on = (gone_word >= 0 ? gone_word != 0 : gone_env) && S.cam.valid;
         kept_gone::View kgv;
@@ -4586,8 +4586,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         const int64_t cost_rem0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
         // (ours, not #727's: the kept set's bound. RX_VK_RT_KEEP_BOUND=<m>: a remembered model farther from the camera than that has no slot until it is near again; RX_VK_RT_KEEP_AGE=<frames>: one the
         // camera has not drawn for that long is let go of. Both 0 (off) by default, both only with the instance store)
-        static const float keep_bound = (float)std::max(env_int("RX_VK_RT_KEEP_BOUND", 0), 0);
-        static const int keep_age = std::max(env_int("RX_VK_RT_KEEP_AGE", (int)inst_limits().max_age), 0);   // (the default is the store's bound; 0 off)
+        static const float keep_bound = static_cast<float>(std::max(env_int("RX_VK_RT_KEEP_BOUND", 0), 0));
+        static const int keep_age = std::max(env_int("RX_VK_RT_KEEP_AGE", static_cast<int>(inst_limits().max_age)), 0);   // (the default is the store's bound; 0 off)
         uint32_t bound_sent = 0, bound_woken = 0, bound_aged = 0;
         // (ours, not #727's: with the store the loop is over the models that need a look this frame: those with no slot, the stored ones whose turn it is, the dormant once in 16 frames)
         std::vector<uint64_t> rem_work;
@@ -4668,7 +4668,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 continue;
             }
             if (persist && (keep_bound > 0 || keep_age > 0) && r.frames >= 8 && !r.preload) {   // (ours, not #727's: the kept set's bound, RX_VK_RT_KEEP_BOUND and _KEEP_AGE)
-                if (keep_age > 0 && frame - r.seen > (uint64_t)keep_age) {   // (not drawn for so long: let go of whole)
+                if (keep_age > 0 && frame - r.seen > static_cast<uint64_t>(keep_age)) {   // (not drawn for so long: let go of whole)
                     if (r.inst && r.inst != kDormant) T.release(r.inst - 1);
                     rem_erase();
                     bound_aged++;
@@ -4732,8 +4732,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                     c.cascade = true;   // (placed as what only a cascade drew, and the camera has shown: a caster)
                     hit::Why why;
                     const hit::Region bits = cut_bits(c, frame, &why);
-                    cost_age = (int64_t)(frame - r.seen);   // (ours, not #727's)
-                    census_src = (int)casters::kRemembered;   // (ours, not #727's)
+                    cost_age = static_cast<int64_t>(frame - r.seen);   // (ours, not #727's)
+                    census_src = static_cast<int>(casters::kRemembered);   // (ours, not #727's)
                     place(c, c.m, b->second.address, b->second.mm != VK_NULL_HANDLE && b->second.cut, true, std::max<uint32_t>(b->second.gen, 1), bits, why);
                     cost_age = -1;
                     census_src = -3;
@@ -4756,11 +4756,11 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 if (x.skinned || x.terrain) continue;
                 const uint64_t gh = GeoHash{}(x.g);
                 uint64_t h = gh;
-                for (int i = 0; i < 12; i++) h = mix(h, (uint64_t)(int64_t)std::llround((double)x.m[i] * 1024.0));   // (keep_static's key)
+                for (int i = 0; i < 12; i++) h = mix(h, static_cast<uint64_t>(static_cast<int64_t>(std::llround(static_cast<double>(x.m[i]) * 1024.0))));   // (keep_static's key)
                 const auto b = S.blas.find(x.g);
                 const bool shown = b != S.blas.end() && b->second.shown;
                 const auto mat = S.geo_material.find(gh);
-                casters::note_static(shown ? (S.remembered.count(h) ? (int)casters::kSamePlace : (int)casters::kOtherPlace) : (int)casters::kOtherGeo, (uint32_t)x.g.count / 3,
+                casters::note_static(shown ? (S.remembered.count(h) ? static_cast<int>(casters::kSamePlace) : static_cast<int>(casters::kOtherPlace)) : static_cast<int>(casters::kOtherGeo), static_cast<uint32_t>(x.g.count) / 3,
                                      mat != S.geo_material.end() && mat->second.slot != 0, x.c.format != 0);
             }
             uint64_t missing_place = 0, missing_geometry = 0;
@@ -4910,7 +4910,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     }
     if (!S.emission_direct.empty() && S.materials) {   // (ours, not #727's: the window slots' records, written whole: rgb the bound, alpha 3 or 0)
         full_barrier(cmd, "barrier (rt scene: before the windows' emission records)");
-        for (const auto& r : S.emission_direct) vkCmdUpdateBuffer(cmd, S.materials, (uint64_t)(kMaterials + r.first) * 16, 16, r.second.data());
+        for (const auto& r : S.emission_direct) vkCmdUpdateBuffer(cmd, S.materials, static_cast<uint64_t>(kMaterials + r.first) * 16, 16, r.second.data());
         S.emission_direct.clear();
         full_barrier(cmd, "barrier (rt scene: the windows' emission records)");
     }
@@ -5185,7 +5185,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             static const float world[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
             hit::Why why;
             const hit::Region bits = cut_bits(e.note, frame, &why);
-            census_src = e.cloth_cascade ? (int)casters::kCascadeDraw : -1;
+            census_src = e.cloth_cascade ? static_cast<int>(casters::kCascadeDraw) : -1;
             const uint32_t row_now = inst_base + static_cast<uint32_t>(instances.size());
             place(e.note, world, b.address, false, e.cloth_cascade, 0, bits, why);
             if (casters::wanted()) casters::mark_captured(row_now);   // (the probe says it)
@@ -5291,7 +5291,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     }
     if (persist) T.settle();   // (ours, not #727's: what the camera's draws hid and no longer hide shows again, in this frame's rows)
     if (persist_check) inst_check(S, frame, own_now, near_dedupe);   // (ours, not #727's)
-    const uint32_t dyn = (uint32_t)instances.size();   // (ours, not #727's: the instances placed this frame, after the store's rows)
+    const uint32_t dyn = static_cast<uint32_t>(instances.size());   // (ours, not #727's: the instances placed this frame, after the store's rows)
     if (!inst_base && instances.empty()) return VK_NULL_HANDLE;
 
     // (the instances: written into their buffer in the command buffer's own order, so no frame in flight reads another's)
@@ -5344,12 +5344,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     else
         for (uint32_t at = 0; at < count; at += 1024) {   // (65536 bytes an update at most)
             const uint32_t n = std::min<uint32_t>(1024, count - at);
-            vkCmdUpdateBuffer(cmd, S.instances, (uint64_t)at * sizeof instances[0], (uint64_t)n * sizeof instances[0], &instances[at]);
+            vkCmdUpdateBuffer(cmd, S.instances, static_cast<uint64_t>(at) * sizeof instances[0], static_cast<uint64_t>(n) * sizeof instances[0], &instances[at]);
         }
     hit::flush(cmd, count);   // (the cut-outs' bits made, and the instances' table written, as the instances were)
     if (hrec::wanted()) hrec::flush(cmd, count);
     if (cost_on)   // (ours, not #727's: what the frame wrote for each instance: the instance, the bits' table, the exact records, the hit records)
-        S.cost.flush += prof_now() - cost_flush0, S.cost.flush_bytes += (uint64_t)count * (64 + 16 + (hit::exact_wanted() ? 80 : 0) + (hrec::wanted() ? 208 : 0));
+        S.cost.flush += prof_now() - cost_flush0, S.cost.flush_bytes += static_cast<uint64_t>(count) * (64 + 16 + (hit::exact_wanted() ? 80 : 0) + (hrec::wanted() ? 208 : 0));
     full_barrier(cmd, "barrier (rt scene: before the top level)");   // (the bottom levels built, the instances written; the scratch free again)
     ti.dstAccelerationStructure = S.tlas;
     ti.scratchData.deviceAddress = S.scratch_address;

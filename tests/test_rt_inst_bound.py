@@ -33,7 +33,7 @@ def main():
         need(not r.returncode and "ok" in r.stdout.split(), "test_rt_inst_bound.cpp failed:\n" + r.stderr + r.stdout)
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     inc = (VK / "vk_rt_scene_inst.inc").read_text(encoding="utf-8")
-    for want in ("inst_bound_pass(S, now, budget);", "inst_bound_report(S, texture_frame_no());", "T.tick() < S.bound_hold", 'env_int("RX_VK_RT_KEEP_AGE", (int)inst_limits().max_age)', "S.blas_budget = budget;"):
+    for want in ("inst_bound_pass(S, now, budget);", "inst_bound_report(S, texture_frame_no());", "T.tick() < S.bound_hold", 'env_int("RX_VK_RT_KEEP_AGE", static_cast<int>(inst_limits().max_age))', "S.blas_budget = budget;"):
         need(want in scene, "vk_rt_scene.cpp has " + want)
     for want in ("RX_VK_RT_INST_MAX", "RX_VK_RT_INST_AGE", "RX_VK_RT_INST_BOUND", "vk: rt scene: WARNING: the bottom levels use", "vk: rt scene: WARNING: video memory is", "vk: rt scene bound:", "S.bound_hold = T.tick() + 300", "S.table_guard.allowed(", "S.table_guard.fire(", "held by kept records alone", "refused for room since the start"):
         need(want in inc, "vk_rt_scene_inst.inc has " + want)

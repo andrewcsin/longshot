@@ -388,8 +388,8 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
                 st.module = m;
                 if (gi) const_cast<Program&>(p).rt_gi = true;
                 if (refl) const_cast<Program&>(p).rt_refl = (uint8_t)refl;
-                if (lamp) const_cast<Program&>(p).rt_lamp = (uint8_t)lamp;
-                if (guide) const_cast<Program&>(p).rt_guide = (uint8_t)guide;
+                if (lamp) const_cast<Program&>(p).rt_lamp = static_cast<uint8_t>(lamp);
+                if (guide) const_cast<Program&>(p).rt_guide = static_cast<uint8_t>(guide);
                 rt::water_module(const_cast<Program&>(p), st, patched);   // (ours, not #727's: a water program's variant with its own light terms zero)
             }
         }
@@ -540,9 +540,9 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
             // (and the traced reflection lookup, with its bit 8)
             if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) p->rt_refl = (uint8_t)rt::refl_patch_fragment(spirv, p->rt_gi);
             // (and the lamp shadows' visibility, with its bit 16, after both)
-            if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) p->rt_lamp = (uint8_t)rt::lamps_patch_fragment(spirv, p->rt_gi, p->rt_refl);
+            if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) p->rt_lamp = static_cast<uint8_t>(rt::lamps_patch_fragment(spirv, p->rt_gi, p->rt_refl));
             // (ours, not #727's: and the guide buffers' stores, after all three)
-            if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) p->rt_guide = (uint8_t)rt::guides_patch_fragment(spirv, p->rt_gi, p->rt_refl, p->rt_lamp);
+            if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) p->rt_guide = static_cast<uint8_t>(rt::guides_patch_fragment(spirv, p->rt_gi, p->rt_refl, p->rt_lamp));
             st.module = make_module(spirv, key, nullptr);
             if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) rt::water_module(*p, st, spirv);   // (ours, not #727's: a water program's variant with its own light terms zero, made from the module as patched above)
             st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());

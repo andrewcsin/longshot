@@ -80,7 +80,7 @@ def main():
     need("material.slot = own;" in wnd and wnd.index("material.slot = own;") < wnd.index("glass::rules_changed();"), "the swap of a window geometry's slot rewrites the stored rows")
     need("on ? 3.0f : 0.0f" in wnd, "the record's alpha is 3 while on and 0 when off")
     need("if (m.slot && fs) window_emission(S, p, m, gh);" in scene and scene.index("if (m.slot && fs) emission_note(S, s, *fs, m, gh, g, p.key);") < scene.index("if (m.slot && fs) window_emission(S, p, m, gh);"), "after emission_note, in the same place")
-    need("vkCmdUpdateBuffer(cmd, S.materials, (uint64_t)(kMaterials + r.first) * 16, 16, r.second.data());" in scene, "the records are written whole into the emission block")
+    need("vkCmdUpdateBuffer(cmd, S.materials, static_cast<uint64_t>(kMaterials + r.first) * 16, 16, r.second.data());" in scene, "the records are written whole into the emission block")
     need("window_report(S)" in scene, "the status line")
     pd = function(emitters, "void pane_draw(")
     need("t_window.flat = std::max(t_window.flat, pd.pane_flat)" in pd and "t_window.glass++" in pd and "if (!make_lights) continue;" in pd, "the emitters keep this draw's window state (the most planar pane, a lantern's glass), with or without the lights")

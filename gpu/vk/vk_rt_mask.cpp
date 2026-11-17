@@ -882,7 +882,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
     for (int i = 0; i < 4; i++) q.chan[i] = t.chan[i] >= 0 ? t.chan[i] : chan[i];
     q.extra2[0] = std::max(t.leaf_min, 0.0f), q.extra2[1] = std::max(t.leaf_min_far, 0.0f), q.extra2[2] = std::max(t.sun_gate_far, 1.0f), q.extra2[3] = std::max(t.sun_fade, 0.0f);
     q.extra3[0] = scene_alpha() ? alphax::blocker_near() : 0.0f,   // (ours, not #727's: R, rt_ao_trace.comp's sun_drop)
-                  q.extra3[1] = 0, q.extra3[2] = std::max(t.ao_contact, 0.0f), q.extra3[3] = (float)scale;
+                  q.extra3[1] = 0, q.extra3[2] = std::max(t.ao_contact, 0.0f), q.extra3[3] = static_cast<float>(scale);
     q.extra[0] = t.lift, q.extra[1] = t.ao_march_weight, q.extra[2] = std::max(t.ao_far, 1.0f), q.extra[3] = t.back;
     flush_mapped(up.memory, sizeof(Params));
 

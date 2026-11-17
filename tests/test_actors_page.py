@@ -154,7 +154,7 @@ def check_settings_page():
     for words in ("families", "tied to an event, a door or a group", "applies when the area loads again", "**Reload area**",
                   "never offered", "until the game closes", "does not touch actors the game makes while you play"):
         check(words.lower() in para.lower(), "the settings page's Actors in this area paragraph does not say: " + words)
-    for words in ("Animal_Cucco_*",):
+    for words in ("Animal_Example_*",):
         check(para.count(words) <= 1, "the settings page names an actor more than once")
 
 

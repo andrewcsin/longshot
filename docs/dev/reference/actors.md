@@ -7,7 +7,7 @@ or while it plays with a line in the live input file (`HOS_INPUT_LIVE`, [develop
 
 | Switch or line | What it does |
 |---|---|
-| `HOS_OOT_ACTORS_OFF=<area>:<pattern>[!],...` | Rules from the start of the run: each item turns the kinds that match the pattern off in the area. The area is a map's name (`Market_Child`, as the log's `map:` line shows it), the pattern a kind's name or a family (`Animal_Cucco_*`), both with `*` and `?`, case apart; the area `*` is every area. A trailing `!` forces the rule over the entries the layout ties to an event or a door (below). Read once, when the first layout is read; a bad item is named in the log and skipped |
+| `HOS_OOT_ACTORS_OFF=<area>:<pattern>[!],...` | Rules from the start of the run: each item turns the kinds that match the pattern off in the area. The area is a map's name (`Town_Child`, as the log's `map:` line shows it), the pattern a kind's name or a family (`Animal_Example_*`), both with `*` and `?`, case apart; the area `*` is every area. A trailing `!` forces the rule over the entries the layout ties to an event or a door (below). Read once, when the first layout is read; a bad item is named in the log and skipped |
 | `!actors off <area> <pattern> [force]` | The same, from the live input file. `here` (or `.`) is the area the game is in. A pattern that could only match kinds that are never offered is refused with the reason |
 | `!actors on <area> <pattern>` | Puts the matching kinds back on: the last rule that matches a kind decides, so a family can be on inside an area that is all off |
 | `!actors clear [<area>]` | Takes the rules away (those of the area, of every area for no argument) |
@@ -31,19 +31,17 @@ no physics, and nothing runs to a half state. Two things keep a rule from breaki
   rule is forced (`force`, a trailing `!`).
 - **A group's leader and an event group's people stay, forced or not.** The Static layout's `AiGroups` (a logic module and the actors it
   works with) are read with the ties, for two cases. (1) The first reference of a group that has another person or animal among its
-  references leads it (Castle Town's street vendor `Npc_Hylia_035_Child` leads its customers) and is kept whatever the rule says,
-  `force` included: leaving that one actor out stopped the Castle Town load for good (black screen, the game running one frame in
-  many seconds). (2) When a group also names an event actor (`EventRequestActor`), every person and animal of the group is tied to
-  that event: Castle Town's guards `Npc_Hylia_Soldier_005_Child`, `_006_` and `_008_` each sit in a group with two event actors and
-  an area, and leaving them out froze the game's logic about a minute into play, when Link walked past that area (the screen stands
-  still, one game frame takes seconds). In the game the customers of the two street vendors, the cucco, the people in no group,
-  Malon and Talon, and a guard whose group has no event did not stop anything (one run each, Castle Town, `Market_Child`). Both rules
-  are read from those cases: other areas were not tried, and they keep more than they have to (the leaders are 154 actors in 46 of the
-  game's areas; the event groups tie people in every area that has guards or a scripted crowd).
+  references leads it (a street vendor leads its customers) and is kept whatever the rule says, `force` included: leaving a vendor out
+  stopped the area's load for good (black screen, the game running one frame in many seconds). (2) When a group also names an event
+  actor, every person and animal of the group is tied to that event: guards in a group with two event actors and an area froze the
+  game's logic about a minute into play, when Link walked past that area (the screen stands still, one game frame takes seconds). In
+  the same game area, one run each, leaving out the customers of two street vendors, an animal of a larger group, the people in no
+  group, two people of a group of shop people, and a guard whose group has no event stopped nothing. Both rules are read from those
+  cases: other areas were not tried, and they keep more than they have to (the leaders are 154 actors in 46 areas; the event groups
+  tie the people in every area that has guards or a scripted crowd).
 
 The log says what happened: `actors: reading the Static layout of <area>: <n> entries, <n> links`, `actors: <area>: left out <kind>` the first
 time each kind is left out in a layout, and a line a second after a load has finished (`actors: <area>: <n> families, <n> placed, <n> never
 offered, <n> tied, <n> left out (load <n>)`). A layout that cannot be read whole, or whose entries do not match its file, is counted and left
 alone, and the log says so. Not covered: actors the game makes while it plays (events, shots, the field's enemy spawners). What leaving
-out the other members of a group does was only tried in Castle Town (the people, the cucco, the soldiers and Malon and Talon, each left
-out there without a stall), not in other areas.
+out the other members of a group does was only tried in one game area (see the group rules above), not in others.

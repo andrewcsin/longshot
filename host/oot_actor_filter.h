@@ -1,8 +1,8 @@
 /* (longshot) The actor filter: which of an area's placed actors are left out when its layout loads (host/oot_actors.c), and what the
    Debug tab's Actors page shows. Plain C with no operating-system call, so tests/test_actor_filter.py compiles this very file.
 
-   A rule is (area, pattern, on or off): the area (a map's name, "Market_Child") and the pattern (a kind's name, or a family's,
-   "Animal_Hen_*") are globs, case does not matter, and the last rule that matches decides, so a family can be put back inside an area
+   A rule is (area, pattern, on or off): the area (a map's name, "Town_Child") and the pattern (a kind's name, or a family's,
+   "Animal_Test_*") are globs, case does not matter, and the last rule that matches decides, so a family can be put back inside an area
    that is all off. A rule made in the menu applies only while the Debug tools are on; one from the live command or the environment
    (explicit) always does. Two things keep the tool from breaking the game, whatever a rule says:
    - a kind that is not a person, an animal, an enemy, a breakable or an effect, and any that names a door, a gate, a lock, a chest,
@@ -91,6 +91,8 @@ static inline int oaf_glob(const char *p, const char *s) {
     return *p == 0;
 }
 
+/* The one place this tool names the game's kinds: the words below and the prefixes after them. The kinds the page and the commands show are
+   not listed anywhere: their names are read from the player's own layout files at run time. */
 /* what a kind's name says it is, as the tool reads it: (word in the name, what it makes it) */
 static const struct { const char *needle, *why; } oaf_never_words[] = {
     {"Player", "Link or the player"}, {"Door", "a door or gate"}, {"Gate", "a door or gate"}, {"Shutter", "a door or gate"},
@@ -130,7 +132,7 @@ static inline const char *oaf_pattern_refusal(const char *pattern) {
     return OAF_NOT_OFFERED;
 }
 
-/* "Npc_Village_002_Child" -> "Npc_Village_*": the kind's first two words and a *; a kind of fewer than three words is its own */
+/* "Npc_Town_002_Child" -> "Npc_Town_*": the kind's first two words and a *; a kind of fewer than three words is its own */
 static inline void oaf_family(const char *kind, char *out, size_t cap) {
     if (!cap) return;
     size_t second = 0;

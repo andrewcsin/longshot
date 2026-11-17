@@ -6,11 +6,11 @@
    - or a door kind links to it, or it links to a door kind (OAF_TIE_DOOR): a person at a door, a guard, a house's owner.
 
    - or it leads a behaviour group (OAF_TIE_LEADER): the first reference of an AiGroup (a logic module and the actors it works with, in the
-     Static layout) whose other references include a person or an animal that the tool offers. Castle Town's street vendor is one (its
-     customers are the others); leaving it out stopped the whole load in the game, while leaving out its customers did not;
+     Static layout) whose other references include a person or an animal that the tool offers. A street vendor is one (its customers
+     are the others): leaving a vendor out stopped an area's whole load in the game, while leaving out its customers did not;
    - or a behaviour group names an event actor among its references (OAF_TIE_ASKED): the people and animals of that group are asked for by
-     the event, when Link steps on the group's area. Castle Town's guards are such groups (a guard, two EventRequestActors, an area);
-     leaving a guard out froze the game's logic a minute into play, while leaving out the groups without an event did not.
+     the event, when Link steps on the group's area. Guards are such groups (a guard, two event actors, an area): leaving a guard out
+     froze the game's logic a minute into play, while leaving out the people of groups without an event did not.
 
    The filter keeps a tied entry unless the rule is forced, and a leader or an asked-for person whatever the rule says. A layout that cannot be read whole (not a BYML file, an entry without a
    kind or a hash, an offset outside the file) is refused: the filter then leaves that layout alone, so nothing is ever left out on a

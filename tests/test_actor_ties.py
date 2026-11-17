@@ -108,29 +108,29 @@ def link(src, dst, kind="Reference"):
 
 def static_layout():
     return {
-        "FilePath": "Work/Banc/Scene/Market/Market_Child.bcett.json",
+        "FilePath": "Work/Banc/Scene/Town/Town_Child.bcett.json",
         "AiGroups": [],
         "Actors": [
-            {"Gyaml": "Animal_Hen_Meadow", "Hash": HASHES["a"], "Translate": [0, 1, 2]},       # a person links to it: nothing ties it
-            {"Gyaml": "Animal_Hen_Pen_01", "Hash": HASHES["b"]},                                 # an event links to it
-            {"Gyaml": "EventRequestActor", "Hash": HASHES["c"], "Links": [link("c", "b")]},
-            {"Gyaml": "Npc_Village_002_Child", "Hash": HASHES["d"], "Links": [link("d", "e"), link("d", "a")]},   # it links to a door
-            {"Gyaml": "Obj_Door_A_09", "Hash": HASHES["e"]},
-            {"Gyaml": "Npc_Village_003_Child", "Hash": HASHES["f"], "Links": [link("f", "g", "EventProxyRequestLink")]},   # a link named for an event
-            {"Gyaml": "Obj_Plant_Grass_A_01", "Hash": HASHES["g"]},
-            {"Gyaml": "Obj_Door_A_10", "Hash": HASHES["h"], "Links": [link("h", "i"), {"Src": HASHES["h"], "Dst": U64(12345), "Gyaml": "Reference"}]},
-            {"Gyaml": "Animal_Hen_Coop_01", "Hash": HASHES["i"]},                                 # a door links to it
+            {"Gyaml": "Animal_Test_Meadow", "Hash": HASHES["a"], "Translate": [0, 1, 2]},       # a person links to it: nothing ties it
+            {"Gyaml": "Animal_Test_Pen_01", "Hash": HASHES["b"]},                                 # an event links to it
+            {"Gyaml": "Event_Test_Actor", "Hash": HASHES["c"], "Links": [link("c", "b")]},
+            {"Gyaml": "Npc_Town_002_Child", "Hash": HASHES["d"], "Links": [link("d", "e"), link("d", "a")]},   # it links to a door
+            {"Gyaml": "Obj_Test_Door_09", "Hash": HASHES["e"]},
+            {"Gyaml": "Npc_Town_003_Child", "Hash": HASHES["f"], "Links": [link("f", "g", "EventProxy_Test_Link")]},   # a link named for an event
+            {"Gyaml": "Obj_Plant_Test_01", "Hash": HASHES["g"]},
+            {"Gyaml": "Obj_Test_Door_10", "Hash": HASHES["h"], "Links": [link("h", "i"), {"Src": HASHES["h"], "Dst": U64(12345), "Gyaml": "Reference"}]},
+            {"Gyaml": "Animal_Test_Coop_01", "Hash": HASHES["i"]},                                 # a door links to it
         ],
     }
 
 
 def dynamic_layout():
-    return {"FilePath": "Work/Banc/Scene/Market/Market_Child.bcett.json",
-            "Actors": [{"Gyaml": "EftLoc_Insects_Fly_00", "Hash": U64(HASHES["a"] + 1)}, {"Gyaml": "Animal_Hen_Meadow", "Hash": U64(HASHES["b"] + 1)}]}
+    return {"FilePath": "Work/Banc/Scene/Town/Town_Child.bcett.json",
+            "Actors": [{"Gyaml": "EftLoc_Test_Fly_00", "Hash": U64(HASHES["a"] + 1)}, {"Gyaml": "Animal_Test_Meadow", "Hash": U64(HASHES["b"] + 1)}]}
 
 
 CROWD = {name: U64((1 << 63) + 0x2000000000000000 + 6151 * i) for i, name in enumerate(
-    ["vendor", "buyer1", "buyer2", "stall", "sensor", "guard", "mate", "lone", "prop", "talker1", "talker2", "ghost", "hen", "farmer", "event", "sentry", "gofer", "alarm"])}
+    ["vendor", "buyer1", "buyer2", "stall", "sensor", "guard", "mate", "lone", "prop", "talker1", "talker2", "ghost", "test", "farmer", "event", "sentry", "gofer", "alarm"])}
 
 
 def ref(name):
@@ -138,40 +138,40 @@ def ref(name):
 
 
 def crowd_layout(groups=None):
-    """A Static layout with behaviour groups (AiGroups: a logic module and its References, by hash), as the Castle Town's has them. The first
+    """A Static layout with behaviour groups (AiGroups: a logic module and its References, by hash), as a town's has them. The first
     reference of a group that has other people or animals among its references is its leader (OAF_TIE_LEADER); the people and animals of a
     group that also names an event actor are asked for by it (OAF_TIE_ASKED): the event asks for them when Link steps on its area"""
     actors = [
-        {"Gyaml": "Npc_Market_Vendor_Child", "Hash": CROWD["vendor"]},
-        {"Gyaml": "Npc_Market_Buyer_001_Child", "Hash": CROWD["buyer1"]},
-        {"Gyaml": "Npc_Market_Buyer_002_Child", "Hash": CROWD["buyer2"]},
-        {"Gyaml": "Obj_Stall_A_01", "Hash": CROWD["stall"]},
+        {"Gyaml": "Npc_Town_Vendor_Child", "Hash": CROWD["vendor"]},
+        {"Gyaml": "Npc_Town_Buyer_001_Child", "Hash": CROWD["buyer1"]},
+        {"Gyaml": "Npc_Town_Buyer_002_Child", "Hash": CROWD["buyer2"]},
+        {"Gyaml": "Obj_Test_Stall_01", "Hash": CROWD["stall"]},
         {"Gyaml": "Area", "Hash": CROWD["sensor"]},
-        {"Gyaml": "Npc_Soldier_A_Child", "Hash": CROWD["guard"]},
-        {"Gyaml": "Npc_Soldier_B_Child", "Hash": CROWD["mate"]},
-        {"Gyaml": "Npc_Soldier_C_Child", "Hash": CROWD["lone"]},
-        {"Gyaml": "Land_Stool_A_01", "Hash": CROWD["prop"]},
-        {"Gyaml": "Npc_Market_Talker_001_Child", "Hash": CROWD["talker1"]},
-        {"Gyaml": "Npc_Market_Talker_002_Child", "Hash": CROWD["talker2"]},
-        {"Gyaml": "Animal_Hen_Meadow", "Hash": CROWD["hen"]},
-        {"Gyaml": "Npc_Farmer_Child", "Hash": CROWD["farmer"]},
-        {"Gyaml": "EventRequestActor", "Hash": CROWD["event"], "Links": [{"Src": CROWD["event"], "Dst": CROWD["vendor"], "Gyaml": "Reference", "Name": "x"}]},
-        {"Gyaml": "Npc_Soldier_D_Child", "Hash": CROWD["sentry"]},
-        {"Gyaml": "Npc_Market_Gofer_Child", "Hash": CROWD["gofer"]},
-        {"Gyaml": "EventRequestActor", "Hash": CROWD["alarm"]},
+        {"Gyaml": "Npc_Guard_A_Child", "Hash": CROWD["guard"]},
+        {"Gyaml": "Npc_Guard_B_Child", "Hash": CROWD["mate"]},
+        {"Gyaml": "Npc_Guard_C_Child", "Hash": CROWD["lone"]},
+        {"Gyaml": "Land_Test_Stool_01", "Hash": CROWD["prop"]},
+        {"Gyaml": "Npc_Town_Talker_001_Child", "Hash": CROWD["talker1"]},
+        {"Gyaml": "Npc_Town_Talker_002_Child", "Hash": CROWD["talker2"]},
+        {"Gyaml": "Animal_Test_Meadow", "Hash": CROWD["test"]},
+        {"Gyaml": "Npc_Tiller_Child", "Hash": CROWD["farmer"]},
+        {"Gyaml": "Event_Test_Actor", "Hash": CROWD["event"], "Links": [{"Src": CROWD["event"], "Dst": CROWD["vendor"], "Gyaml": "Reference", "Name": "x"}]},
+        {"Gyaml": "Npc_Guard_D_Child", "Hash": CROWD["sentry"]},
+        {"Gyaml": "Npc_Town_Gofer_Child", "Hash": CROWD["gofer"]},
+        {"Gyaml": "Event_Test_Actor", "Hash": CROWD["alarm"]},
     ]
     if groups is None:
         groups = [
-            {"Logic": "Logic/Module/Market_Prefab_a.logic.module.ain", "References": [ref("vendor"), ref("buyer1"), ref("buyer2"), ref("sensor")]},   # a vendor and its customers
-            {"Logic": "Logic/Module/Market_Prefab_b.logic.module.ain", "References": [ref("guard"), ref("event"), ref("sensor")]},   # a guard, an event, an area: no other person
-            {"Logic": "Logic/Module/Market_Prefab_c.logic.module.ain", "References": [ref("lone")]},                                    # one of its own
-            {"Logic": "Logic/Module/Market_Prefab_d.logic.module.ain", "References": [ref("prop"), ref("talker1"), ref("talker2")]},    # a prop first: nothing to keep
-            {"Logic": "Logic/Module/Market_Prefab_e.logic.module.ain", "References": [ref("ghost"), ref("farmer"), ref("hen")]},        # the first one is not in the layout
-            {"Logic": "Logic/Module/Market_Prefab_f.logic.module.ain", "References": [ref("hen"), ref("farmer"), ref("hen")]},          # an animal and a person; the animal again is not a peer
-            {"Logic": "Logic/Module/Market_Prefab_h.logic.module.ain", "References": [ref("sensor"), ref("sentry"), ref("alarm"), ref("gofer")]},   # an area, a person, an event, a person: both people are asked for by the event
-            {"Logic": "Logic/Module/Market_Prefab_g.logic.module.ain"},                                                                    # no References at all
+            {"Logic": "Logic/Module/Town_Prefab_a.logic.module.ain", "References": [ref("vendor"), ref("buyer1"), ref("buyer2"), ref("sensor")]},   # a vendor and its customers
+            {"Logic": "Logic/Module/Town_Prefab_b.logic.module.ain", "References": [ref("guard"), ref("event"), ref("sensor")]},   # a guard, an event, an area: no other person
+            {"Logic": "Logic/Module/Town_Prefab_c.logic.module.ain", "References": [ref("lone")]},                                    # one of its own
+            {"Logic": "Logic/Module/Town_Prefab_d.logic.module.ain", "References": [ref("prop"), ref("talker1"), ref("talker2")]},    # a prop first: nothing to keep
+            {"Logic": "Logic/Module/Town_Prefab_e.logic.module.ain", "References": [ref("ghost"), ref("farmer"), ref("test")]},        # the first one is not in the layout
+            {"Logic": "Logic/Module/Town_Prefab_f.logic.module.ain", "References": [ref("test"), ref("farmer"), ref("test")]},          # an animal and a person; the animal again is not a peer
+            {"Logic": "Logic/Module/Town_Prefab_h.logic.module.ain", "References": [ref("sensor"), ref("sentry"), ref("alarm"), ref("gofer")]},   # an area, a person, an event, a person: both people are asked for by the event
+            {"Logic": "Logic/Module/Town_Prefab_g.logic.module.ain"},                                                                    # no References at all
         ]
-    return {"FilePath": "Work/Banc/Scene/Market/Market_Child.bcett.json", "AiGroups": groups, "Actors": actors}
+    return {"FilePath": "Work/Banc/Scene/Town/Town_Child.bcett.json", "AiGroups": groups, "Actors": actors}
 
 
 FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
@@ -208,47 +208,47 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 9; i++) h[i] = base + step * (uint64_t)i;
     OalScan s;
     assert(oal_scan(st, n_static, &s) == 1 && s.ok);
-    assert(s.is_static && !strcmp(s.map, "Market_Child") && s.n == 9 && s.links == 6);
-    assert(entry(&s, h[0], "Animal_Hen_Meadow")->ties == 0);
-    assert(entry(&s, h[1], "Animal_Hen_Pen_01")->ties == OAF_TIE_EVENT);                    /* an event kind links to it */
-    assert(entry(&s, h[2], "EventRequestActor")->ties == 0);
-    assert(entry(&s, h[3], "Npc_Village_002_Child")->ties == OAF_TIE_DOOR);                  /* it links to a door */
-    assert(entry(&s, h[4], "Obj_Door_A_09")->ties == 0);
-    assert(entry(&s, h[5], "Npc_Village_003_Child")->ties == 0);                              /* its link names an event: the target is tied, it is not */
-    assert(entry(&s, h[6], "Obj_Plant_Grass_A_01")->ties == OAF_TIE_EVENT);
-    assert(entry(&s, h[7], "Obj_Door_A_10")->ties == 0);
-    assert(entry(&s, h[8], "Animal_Hen_Coop_01")->ties == OAF_TIE_DOOR);                      /* a door kind links to it */
+    assert(s.is_static && !strcmp(s.map, "Town_Child") && s.n == 9 && s.links == 6);
+    assert(entry(&s, h[0], "Animal_Test_Meadow")->ties == 0);
+    assert(entry(&s, h[1], "Animal_Test_Pen_01")->ties == OAF_TIE_EVENT);                    /* an event kind links to it */
+    assert(entry(&s, h[2], "Event_Test_Actor")->ties == 0);
+    assert(entry(&s, h[3], "Npc_Town_002_Child")->ties == OAF_TIE_DOOR);                  /* it links to a door */
+    assert(entry(&s, h[4], "Obj_Test_Door_09")->ties == 0);
+    assert(entry(&s, h[5], "Npc_Town_003_Child")->ties == 0);                              /* its link names an event: the target is tied, it is not */
+    assert(entry(&s, h[6], "Obj_Plant_Test_01")->ties == OAF_TIE_EVENT);
+    assert(entry(&s, h[7], "Obj_Test_Door_10")->ties == 0);
+    assert(entry(&s, h[8], "Animal_Test_Coop_01")->ties == OAF_TIE_DOOR);                      /* a door kind links to it */
     assert(!oal_find(&s, 12345) && !oal_find(&s, 0));                                         /* a link to a hash the layout does not have: nothing */
     oal_free(&s);
-    assert(oal_scan(dy, n_dynamic, &s) == 1 && !s.is_static && !strcmp(s.map, "Market_Child") && s.n == 2 && s.links == 0);
-    assert(entry(&s, h[0] + 1, "EftLoc_Insects_Fly_00")->ties == 0);
+    assert(oal_scan(dy, n_dynamic, &s) == 1 && !s.is_static && !strcmp(s.map, "Town_Child") && s.n == 2 && s.links == 0);
+    assert(entry(&s, h[0] + 1, "EftLoc_Test_Fly_00")->ties == 0);
     oal_free(&s);
 
     /* a behaviour group's first reference is its leader when other people or animals are among its references: it stays, forced or not;
-       the people and animals of a group that names an event actor are asked for by it, stay forced or not (Castle Town's guards: leaving one out froze the game
+       the people and animals of a group that names an event actor are asked for by it, stay forced or not (guards in a group with two event actors: leaving one out froze the game
        a minute into play, when Link stepped on the group's area and its event asked for the guard) */
     {
         uint64_t c[18];
         for (int i = 0; i < 18; i++) c[i] = cbase + cstep * (uint64_t)i;
         assert(oal_scan(crowd, n_crowd, &s) == 1 && s.ok && s.is_static && s.n == 17 && s.links == 1);
-        assert(entry(&s, c[0], "Npc_Market_Vendor_Child")->ties == (OAF_TIE_EVENT | OAF_TIE_LEADER));   /* an event asks for it, and it leads its customers */
-        assert(entry(&s, c[1], "Npc_Market_Buyer_001_Child")->ties == 0);                                  /* a customer is not */
-        assert(entry(&s, c[2], "Npc_Market_Buyer_002_Child")->ties == 0);
-        assert(entry(&s, c[3], "Obj_Stall_A_01")->ties == 0);
+        assert(entry(&s, c[0], "Npc_Town_Vendor_Child")->ties == (OAF_TIE_EVENT | OAF_TIE_LEADER));   /* an event asks for it, and it leads its customers */
+        assert(entry(&s, c[1], "Npc_Town_Buyer_001_Child")->ties == 0);                                  /* a customer is not */
+        assert(entry(&s, c[2], "Npc_Town_Buyer_002_Child")->ties == 0);
+        assert(entry(&s, c[3], "Obj_Test_Stall_01")->ties == 0);
         assert(entry(&s, c[4], "Area")->ties == 0);
-        assert(entry(&s, c[5], "Npc_Soldier_A_Child")->ties == OAF_TIE_ASKED);   /* first, and the group names an event: asked for (no other person: no leader) */
-        assert(entry(&s, c[6], "Npc_Soldier_B_Child")->ties == 0);
-        assert(entry(&s, c[7], "Npc_Soldier_C_Child")->ties == 0);       /* first and alone */
-        assert(entry(&s, c[8], "Land_Stool_A_01")->ties == 0);           /* a prop first: never offered anyway */
-        assert(entry(&s, c[9], "Npc_Market_Talker_001_Child")->ties == 0);
-        assert(entry(&s, c[10], "Npc_Market_Talker_002_Child")->ties == 0);
+        assert(entry(&s, c[5], "Npc_Guard_A_Child")->ties == OAF_TIE_ASKED);   /* first, and the group names an event: asked for (no other person: no leader) */
+        assert(entry(&s, c[6], "Npc_Guard_B_Child")->ties == 0);
+        assert(entry(&s, c[7], "Npc_Guard_C_Child")->ties == 0);       /* first and alone */
+        assert(entry(&s, c[8], "Land_Test_Stool_01")->ties == 0);           /* a prop first: never offered anyway */
+        assert(entry(&s, c[9], "Npc_Town_Talker_001_Child")->ties == 0);
+        assert(entry(&s, c[10], "Npc_Town_Talker_002_Child")->ties == 0);
         assert(!oal_find(&s, c[11]));                                    /* the first reference of the fifth group is not in the layout: nothing to keep */
-        assert(entry(&s, c[12], "Animal_Hen_Meadow")->ties == OAF_TIE_LEADER);   /* an animal first, a person among the others (its own second mention is not a peer) */
-        assert(entry(&s, c[13], "Npc_Farmer_Child")->ties == 0);
-        assert(entry(&s, c[14], "EventRequestActor")->ties == 0);
-        assert(entry(&s, c[15], "Npc_Soldier_D_Child")->ties == OAF_TIE_ASKED);    /* after an area, before an event: the group names one */
-        assert(entry(&s, c[16], "Npc_Market_Gofer_Child")->ties == OAF_TIE_ASKED);  /* and every person of the group, not only the first */
-        assert(entry(&s, c[17], "EventRequestActor")->ties == 0);
+        assert(entry(&s, c[12], "Animal_Test_Meadow")->ties == OAF_TIE_LEADER);   /* an animal first, a person among the others (its own second mention is not a peer) */
+        assert(entry(&s, c[13], "Npc_Tiller_Child")->ties == 0);
+        assert(entry(&s, c[14], "Event_Test_Actor")->ties == 0);
+        assert(entry(&s, c[15], "Npc_Guard_D_Child")->ties == OAF_TIE_ASKED);    /* after an area, before an event: the group names one */
+        assert(entry(&s, c[16], "Npc_Town_Gofer_Child")->ties == OAF_TIE_ASKED);  /* and every person of the group, not only the first */
+        assert(entry(&s, c[17], "Event_Test_Actor")->ties == 0);
         oal_free(&s);
     }
     /* groups that cannot be read (AiGroups not an array, a group that is not a dictionary): the layout is refused whole */

@@ -115,7 +115,7 @@ static char logbuf[1 << 16];
 void hos_log(const char *fmt, ...) { va_list a; size_t n = strlen(logbuf); va_start(a, fmt); vsnprintf(logbuf + n, sizeof logbuf - n, fmt, a); va_end(a); strcat(logbuf, "\n"); }
 static int64_t clock_ns = 1000;
 int64_t hos_now_ns(void) { return clock_ns; }
-static const char *area = "Market_Child";
+static const char *area = "Town_Child";
 static int debug_on = 1, reload_ok = 1, reloads;
 int rx_option(int id, int otherwise) { return id == HOS_OPT_CHEAT_ACTORS ? debug_on : otherwise; }
 int hos_oot_current_map(char *out, size_t cap) { if (!area[0]) return 0; snprintf(out, cap, "%s", area); return 1; }
@@ -166,11 +166,11 @@ static void load_file(const char *path) {
 }
 static void read_layout(const char *path, uint64_t slot, int dynamic) {
     load_file(path);
-    static const char *const kinds[9] = {"Animal_Hen_Meadow", "Animal_Hen_Pen_01", "EventRequestActor", "Npc_Village_002_Child", "Obj_Door_A_09",
-                                         "Npc_Village_003_Child", "Obj_Plant_Grass_A_01", "Obj_Door_A_10", "Animal_Hen_Coop_01"};
+    static const char *const kinds[9] = {"Animal_Test_Meadow", "Animal_Test_Pen_01", "Event_Test_Actor", "Npc_Town_002_Child", "Obj_Test_Door_09",
+                                         "Npc_Town_003_Child", "Obj_Plant_Test_01", "Obj_Test_Door_10", "Animal_Test_Coop_01"};
     model_entries = dynamic ? 2 : 9;
     for (int i = 0; i < model_entries; i++) {
-        entry[i].kind = dynamic ? (i ? "Animal_Hen_Meadow" : "EftLoc_Insects_Fly_00") : kinds[i];
+        entry[i].kind = dynamic ? (i ? "Animal_Test_Meadow" : "EftLoc_Test_Fly_00") : kinds[i];
         entry[i].hash = dynamic ? H(i) + 1 : H(i);
     }
     game_calls = 0;
@@ -190,53 +190,53 @@ int main(int argc, char **argv) {
     read_layout(st, 7, 0);
     CHECK(game_calls == 9);
     for (int i = 0; i < 9; i++) CHECK(instances[i] && out_ids[i] == (unsigned)(0x101 + i));
-    CHECK(says("reading the Static layout of Market_Child: 9 entries, 6 links"));
+    CHECK(says("reading the Static layout of Town_Child: 9 entries, 6 links"));
     CHECK(!says("left out"));
     /* a family off: the free entry goes; the two the layout ties (an event, a door) stay */
-    CHECK(hos_oot_actors_command("!actors off Market_Child Animal_Hen_*") == 1);
+    CHECK(hos_oot_actors_command("!actors off Town_Child Animal_Test_*") == 1);
     clear_log();
     read_layout(st, 7, 0);
     CHECK(game_calls == 8 && !instances[0] && out_ids[0] == 0xffffffff);   /* the registry's answer for a kind it cannot make */
     CHECK(instances[1] && instances[8] && instances[3] && instances[4]);
-    CHECK(says("left out Animal_Hen_Meadow") && !says("left out Animal_Hen_Pen_01") && !says("left out Animal_Hen_Coop_01"));
+    CHECK(says("left out Animal_Test_Meadow") && !says("left out Animal_Test_Pen_01") && !says("left out Animal_Test_Coop_01"));
     /* the game's thread logs the summary once, a second after the last entry */
     hos_oot_actors_tick(clock_ns + 500000000);
     CHECK(!says("3 families"));
     clock_ns += 2000000000;
     clear_log();
     hos_oot_actors_tick(clock_ns);
-    CHECK(says("actors: Market_Child: 3 families, 9 placed, 3 never offered, 4 tied, 1 left out (load 2)"));
+    CHECK(says("actors: Town_Child: 3 families, 9 placed, 3 never offered, 4 tied, 1 left out (load 2)"));
     clear_log();
     hos_oot_actors_tick(clock_ns + 1);
     CHECK(logbuf[0] == 0);
     /* forced: the tied ones go too; a rule for every area and every kind: still never a door or an event actor */
-    CHECK(hos_oot_actors_command("!actors off Market_Child Animal_Hen_* force") == 1);
+    CHECK(hos_oot_actors_command("!actors off Town_Child Animal_Test_* force") == 1);
     read_layout(st, 7, 0);
     CHECK(game_calls == 6 && !instances[0] && !instances[1] && !instances[8] && instances[3] && instances[4]);
     CHECK(hos_oot_actors_command("!actors clear") == 1 && hos_oot_actors_command("!actors off * * force") == 1);
     read_layout(st, 7, 0);
     CHECK(game_calls == 3 && instances[2] && instances[4] && instances[7] && !instances[3] && !instances[5] && !instances[6]);
-    CHECK(says("left out Npc_Village_002_Child") && says("left out Obj_Plant_Grass_A_01"));
-    CHECK(!says("left out Obj_Door") && !says("left out EventRequestActor"));
+    CHECK(says("left out Npc_Town_002_Child") && says("left out Obj_Plant_Test_01"));
+    CHECK(!says("left out Obj_Test_Door") && !says("left out Event_Test_Actor"));
     CHECK(hos_oot_actors_command("!actors clear") == 1);
     /* the menu's switch waits while the Debug tools are off, and is applied from the load after they are on */
-    hos_oot_actors_set("Npc_Village_*", 1);
+    hos_oot_actors_set("Npc_Town_*", 1);
     debug_on = 0;
     read_layout(st, 7, 0);
     CHECK(game_calls == 9);
     debug_on = 1;
     read_layout(st, 7, 0);
     CHECK(game_calls == 8 && instances[3] && !instances[5]);   /* (the one at the door is tied: kept) */
-    hos_oot_actors_set("Npc_Village_*", 0);
+    hos_oot_actors_set("Npc_Town_*", 0);
     read_layout(st, 7, 0);
     CHECK(game_calls == 9);
     /* a rule for another area does nothing here */
-    CHECK(hos_oot_actors_command("!actors off Market_Adult Npc_Village_*") == 1);
+    CHECK(hos_oot_actors_command("!actors off Town_Adult Npc_Town_*") == 1);
     read_layout(st, 7, 0);
     CHECK(game_calls == 9);
     CHECK(hos_oot_actors_command("!actors clear") == 1);
     /* an entry that is not the file's (the hash read in the wrong place): the layout is counted from there and nothing is left out */
-    CHECK(hos_oot_actors_command("!actors off Market_Child Npc_Village_*") == 1);
+    CHECK(hos_oot_actors_command("!actors off Town_Child Npc_Town_*") == 1);
     clear_log();
     shown_hash_shift = 1;
     read_layout(st, 7, 0);
@@ -273,10 +273,10 @@ int main(int argc, char **argv) {
     char where[64];
     int32_t never = -1;
     int n = hos_oot_actors_list(rows, 8, where, sizeof where, &never);
-    CHECK(!strcmp(where, "Market_Child") && n == 4 && never == 3);
-    CHECK(!strcmp(rows[0].name, "Animal_Hen_*") && rows[0].total == 4 && rows[0].tied == 2 && rows[0].gone == 0 && rows[0].state == 0);
-    CHECK(!strcmp(rows[1].name, "Npc_Village_*") && rows[1].total == 2 && rows[1].tied == 1);
-    hos_oot_actors_set("Npc_Village_*", 1);
+    CHECK(!strcmp(where, "Town_Child") && n == 4 && never == 3);
+    CHECK(!strcmp(rows[0].name, "Animal_Test_*") && rows[0].total == 4 && rows[0].tied == 2 && rows[0].gone == 0 && rows[0].state == 0);
+    CHECK(!strcmp(rows[1].name, "Npc_Town_*") && rows[1].total == 2 && rows[1].tied == 1);
+    hos_oot_actors_set("Npc_Town_*", 1);
     n = hos_oot_actors_list(rows, 8, where, sizeof where, &never);
     CHECK(rows[1].state == 1 && rows[0].state == 0);
     CHECK(hos_oot_actors_list(rows, 1, where, sizeof where, NULL) == 4);                       /* the room is cut, the count is not */
@@ -285,18 +285,18 @@ int main(int argc, char **argv) {
     CHECK(n == 3 && rows[0].total == 3 && rows[1].gone == 1);                                   /* afresh: the Dynamic layout's entries are gone */
     area = "";
     CHECK(hos_oot_actors_list(rows, 8, where, sizeof where, &never) == 0 && where[0] == 0 && never == 0);
-    area = "Market_Child";
+    area = "Town_Child";
     hos_oot_actors_set(NULL, 1);
     /* the list and reload commands, and a line that is not this command's */
     clear_log();
-    CHECK(hos_oot_actors_command("!actors list") == 1 && says("actors: Market_Child: 3 families") && says("actors:   Npc_Village_* placed 2 tied 1 left out 1 off"));
-    CHECK(says("rule Market_Child Npc_Village_* off (menu)"));
+    CHECK(hos_oot_actors_command("!actors list") == 1 && says("actors: Town_Child: 3 families") && says("actors:   Npc_Town_* placed 2 tied 1 left out 1 off"));
+    CHECK(says("rule Town_Child Npc_Town_* off (menu)"));
     CHECK(hos_oot_actors_command("!actors reload") == 1 && reloads == 1 && says("reload asked"));
     reload_ok = 0;
     clear_log();
     CHECK(hos_oot_actors_command("!actors reload") == 1 && says("reload refused"));
     clear_log();
-    CHECK(hos_oot_actors_command("!actors off Market_Child Obj_Door_*") == 1 && says("not done: never offered"));
+    CHECK(hos_oot_actors_command("!actors off Town_Child Obj_Test_Door_*") == 1 && says("not done: never offered"));
     CHECK(hos_oot_actors_command("!cheat 3") == 0 && hos_oot_actors_command("2:A,3:B") == 0 && hos_oot_actors_command("!actorsoff") == 0);
     /* the registry's other callers are not ours: f_83af4380 is as the game wrote it */
     {

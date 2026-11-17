@@ -4,16 +4,16 @@ The driver takes every binding it is handed. A draw whose streams differed from 
 the unused ones with the zero buffer again: 1.1 % of the replay thread on a Steam Deck, in the driver. vertex_bind_range
 gives the bindings that differ from what this command buffer has, and only those are bound.
 
-Cuts vertex_bind_range out of the source and runs it; checks draw() binds its range and still remembers all 16.
+Runs vertex_bind_range (gpu/vk/draw_key.h, which vk_draw.cpp includes); checks draw() binds its range and still remembers all 16.
 
-python -I -B tests/test_vertex_bind_range.py [--cxx g++]
+python -I -B tests/test_vertex_bind_range.py [--cxx g++] [--headers <Vulkan headers>]
 """
 import argparse
 import subprocess
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]   # (draw_key.h includes Vulkan's, for its types)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,6 +31,7 @@ def block(text, marker):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
+    p.add_argument("--headers", type=Path, help="the Vulkan headers, where the compiler does not find them itself")
     a = p.parse_args()
     source = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
     draw = block(source, "void draw(")
@@ -47,25 +48,32 @@ def main():
                    "std::memcpy(last_vb.z, vsizes, sizeof vsizes), std::memcpy(last_vb.s, vstrides, sizeof vstrides);"):
         if needle not in draw:
             raise SystemExit("draw() no longer remembers all 16 bindings after a bind: " + needle)
-    fn = block(source, "void vertex_bind_range(")
+    # (the functions run below are draw_key.h's, which vk_draw.cpp includes: they were cut out of vk_draw.cpp by their text)
+    key = (ROOT / "gpu" / "vk" / "draw_key.h").read_text(encoding="utf-8")
+    if '#include "draw_key.h"' not in source:
+        raise SystemExit("vk_draw.cpp does not include draw_key.h: what runs below is not what a draw runs")
+    for fn in ("void vertex_bind_range(",):
+        if fn in source or fn not in key:
+            raise SystemExit("draw_key.h is not the one place that defines " + fn)
     fixture = f'''#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-using VkBuffer = uint64_t;
-using VkDeviceSize = uint64_t;
 #define CHECK(x) do {{ if (!(x)) {{ std::fprintf(stderr, "FAIL:%d %s\\n", __LINE__, #x); std::exit(1); }} }} while (0)
-{fn}
+#include "draw_key.h"
+using namespace mkwvk;
+// (a buffer is a made-up number, never handed to a driver)
+static VkBuffer buf(uint64_t v) {{ return (VkBuffer)v; }}
 int main() {{
     VkBuffer b[16], lb[16];
     VkDeviceSize o[16], z[16], s[16], lo[16], lz[16], ls[16];
-    for (int i = 0; i < 16; i++) b[i] = lb[i] = 100 + i, o[i] = lo[i] = 8 * i, z[i] = lz[i] = 65536, s[i] = ls[i] = 12;
+    for (int i = 0; i < 16; i++) b[i] = lb[i] = buf(100 + i), o[i] = lo[i] = 8 * i, z[i] = lz[i] = 65536, s[i] = ls[i] = 12;
     uint32_t first = 99, count = 99;
     vertex_bind_range(b, o, z, s, lb, lo, lz, ls, false, &first, &count);   // (nothing bound on this command buffer yet)
     CHECK(first == 0 && count == 16);
     vertex_bind_range(b, o, z, s, lb, lo, lz, ls, true, &first, &count);    // (the same 16: nothing to bind)
     CHECK(count == 0);
-    b[3] = 7;                                                               // (one stream's buffer)
+    b[3] = buf(7);                                                          // (one stream's buffer)
     vertex_bind_range(b, o, z, s, lb, lo, lz, ls, true, &first, &count);
     CHECK(first == 3 && count == 1);
     o[9] = 4096;                                                            // (and another's offset: the range over both)
@@ -77,7 +85,7 @@ int main() {{
     s[0] = ls[0], z[15] = 1;                                                // (a size alone, the last binding)
     vertex_bind_range(b, o, z, s, lb, lo, lz, ls, true, &first, &count);
     CHECK(first == 15 && count == 1);
-    b[0] = 1;                                                               // (the first and the last: all 16)
+    b[0] = buf(1);                                                          // (the first and the last: all 16)
     vertex_bind_range(b, o, z, s, lb, lo, lz, ls, true, &first, &count);
     CHECK(first == 0 && count == 16);
     std::puts("vertex bind range: ok");
@@ -87,7 +95,8 @@ int main() {{
     with tempfile.TemporaryDirectory(prefix="vertex-bind-range-") as tmp:
         cpp, exe = Path(tmp) / "t.cpp", Path(tmp) / "t"
         cpp.write_text(fixture, encoding="utf-8")
-        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
+        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu" / "vk"),
+                        *(["-I", str(a.headers)] if a.headers else []), str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

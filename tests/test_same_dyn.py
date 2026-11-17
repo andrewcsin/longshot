@@ -1,6 +1,6 @@
 """A draw does not rebuild dynamic state that matches the draw before it.
 
-python -I -B tests/test_same_dyn.py [--cxx g++]
+python -I -B tests/test_same_dyn.py [--cxx g++] [--headers <Vulkan headers>]
 """
 import argparse
 import re
@@ -11,15 +11,24 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 
+RUN_ALL_ARGS = ["--headers", "{vulkan_headers}"]   # (draw_key.h includes Vulkan's, for its types)
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
+    p.add_argument("--headers", type=Path, help="the Vulkan headers, where the compiler does not find them itself")
     a = p.parse_args()
     source = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
-    fn = block(source, "bool dyn_same(")
+    # (the functions run below are draw_key.h's, which vk_draw.cpp includes: they were cut out of vk_draw.cpp by their text)
+    key = (ROOT / "gpu" / "vk" / "draw_key.h").read_text(encoding="utf-8")
+    if '#include "draw_key.h"' not in source:
+        raise SystemExit("vk_draw.cpp does not include draw_key.h: what runs below is not what a draw runs")
+    for fn in ("bool dyn_same(",):
+        if fn in source or fn not in key:
+            raise SystemExit("draw_key.h is not the one place that defines " + fn)
     pack = block(source, "int dyn_pack(")
     for needle in ("s.viewport", "s.scissor", "s.chmask", "s.blend", "s.ds", "cur_program", "s.poly"):
         if needle not in pack:
@@ -42,7 +51,8 @@ def main():
 #include <cstdlib>
 #include <cstring>
 #define CHECK(x) do {{ if (!(x)) {{ std::fprintf(stderr, "FAIL:%d %s\\n", __LINE__, #x); std::exit(1); }} }} while (0)
-{fn}
+#include "draw_key.h"
+using namespace mkwvk;
 int main() {{
     float fp[2]{{1.f, 2.f}}, cfp[2]{{1.f, 2.f}};
     uint32_t up[2]{{3, 4}}, cup[2]{{3, 4}};
@@ -70,7 +80,8 @@ int main() {{
         cpp = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / "fixture"
         cpp.write_text(fixture, encoding="utf-8")
-        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
+        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu" / "vk"),
+                        *(["-I", str(a.headers)] if a.headers else []), str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

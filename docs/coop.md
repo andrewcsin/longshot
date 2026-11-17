@@ -2841,8 +2841,8 @@ the `world` fuzz harness (`tests/fuzz/fuzz_world.c`).
 The status of each part is said where it is described: **built** means the code and its game-free tests are in this branch and the
 two-game proof of its round exists; **design** means this text is the contract the round will be checked against.
 
-- **Shared: things that have one true state for everyone in the same area.** A broken pot or crate (design: round 1), an enemy and its
-  death (round 2: built for the Deku Baba, tested without a game; **not run in a game yet**), a boss and its fight (design: round 3). **Not shared, each game's own:** hearts, magic, the damage Link
+- **Shared: things that have one true state for everyone in the same area.** A broken pot or crate (built, run in two games: round 1), an enemy and its
+  death (round 2: built for the Deku Baba and run in two games: one life, one owner, one kill, 140% for two players, the hand-over), a boss and its fight (design: round 3). **Not shared, each game's own:** hearts, magic, the damage Link
   takes, the player's own death, drops and pickups (a pot's rupee is rolled in each game; sharing drops is a later change), progress
   sync's pools and counts, anything a player moves without breaking it, platform timing, enemy shots and bombs, cutscenes.
 - **One owner per shared object, no host.** An enemy or boss has one owner at a time, chosen by the rules of "Owner election" above: the
@@ -2869,7 +2869,7 @@ two-game proof of its round exists; **design** means this text is the contract t
   again, because the ledger sends a changed total once (a total that reaches a game before that game has heard the sender's PRESENT waits 3 s and is
   then dropped: the sender's next hit repairs it). **Limit:** a game that leaves the area and comes back starts its own total at 0 while the
   others still hold its old one, so its first hits after it comes back count only once they pass that.
-- **The Deku Baba, the game side (built, `host/oot_coop_world.c`; **not run in a game yet**; bit 2 of rule 48).** On the supported build the adapter lists
+- **The Deku Baba, the game side (built, `host/oot_coop_world.c`; run in two games; bit 2 of rule 48).** On the supported build the adapter lists
   every placed Deku Baba in the map (the ordinary and the withered one, by the prefix of the actor's file name, with a life and a death
   component; not the stalk it leaves behind, not the museum's display actors, not a Baba the game made) every walk, with its **maximum life** as its base
   (read from the life component's maximum cell; the life it has when first listed stands when that cell cannot be read, and the log says so). The life is one: every game's Baba keeps its own body and its own AI toward its own
@@ -3048,7 +3048,7 @@ Every new rule defaults to 0 and **absent means off**. Numbers in use today are 
 
 | Rule | Key | Reserved for |
 |---|---|---|
-| 48 | `coop_world` | **built:** bit 1 breakables (a pot, a crate), bit 2 enemies (the layer, and the game side for the Deku Baba: one life, one owner, one kill; not yet run in a game). Reserved: 4 drops, 8 enemy shots, 16 made objects, 32 bosses. Local opt-out: `coop_world_share=0` or `HOS_COOP_WORLD_SHARE=0` |
+| 48 | `coop_world` | **built:** bit 1 breakables (a pot, a crate), bit 2 enemies (the layer, and the game side for the Deku Baba: one life, one owner, one kill; both run in two games). Reserved: 4 drops, 8 enemy shots, 16 made objects, 32 bosses. Local opt-out: `coop_world_share=0` or `HOS_COOP_WORLD_SHARE=0` |
 | 49 | `coop_dungeon` | bit 1 held played events, 2 live events, 4 platforms |
 | 50 | `coop_boss` | bit 0 intros together, bit 1 move me into a fight |
 | 51 | `coop_difficulty` | **built:** 1 gives a shared enemy (the Deku Baba) +40% life for each extra player in its area (at most 400%), fixed when its life starts; 0 and absent are off. The damage Link takes and a boss's life are reserved |

@@ -248,6 +248,18 @@ uint32_t describe_textures(Line& line, rt_census::Facts& f, const NvnState& s, c
     return alpha_id;
 }
 
+}  // namespace
+
+std::string fragment_textures(const NvnState& s, const Program& p) {
+    rt_census::Facts f;
+    Line line;
+    Draw d;
+    describe_textures(line, f, s, stage_of(p, 1), d, 0);
+    return std::string(line.text, static_cast<size_t>(std::max(0, std::min(line.n, 1000))));
+}
+
+namespace {
+
 /// Reads everything about a program the census tells, into facts and the log: a head line (class, role, mask, the program's ids, the coordinate
 /// under each rule, the picks) and the attributes and textures after it, under the program's tag
 void analyse(State& S, const NvnState& s, const Program& p, const Draw& d, uint64_t frame) {

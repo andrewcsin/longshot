@@ -84,7 +84,7 @@ namespace pd = mkwvk::rt_pd;
 
 constexpr uint64_t kFog = 0x1a7482c0ec9991eaull;   // (the fog's composite: the opaque scene is lit before its first draw)
 constexpr uint32_t kLightBlock = 0x4240, kSceneBlock = 0x3500;   // (the fragment stage's light block and the scene's block, by their sizes: docs/ray-tracing.md)
-constexpr uint32_t kCalibBytes = 64 + 49152 * 4;   // (16 floats, 4096 slots' sums and means (four words each), and 16384 instances' counts of bright covered pixels with no record)
+constexpr uint32_t kCalibBytes = 64 + (49152 + 32768) * 4;   // (16 floats, 4096 slots' sums and means (four words each), and 16384 instances' counts of bright covered pixels with no record)
 constexpr uint32_t kCountersBytes = 768 * 4, kFrameBytes = 512, kFrameSlots = 8, kDummyBytes = 256;
 /// A frame's block in the ring: two for each frame, the full-size pass's (kind 0) and the scaled indirect pass's (kind 1)
 constexpr uint64_t frame_offset(uint64_t frame, uint32_t kind) { return (static_cast<uint64_t>(frame % kFrameSlots) * 2 + kind) * kFrameBytes; }
@@ -668,6 +668,26 @@ void read_log(State& k, uint64_t now) {
         }
     }
     if (k.probe_at[slot][2] > 0.5f) glass::pick_resolve((c.w[pol::kCntProbeEye] & 2u) != 0u ? c.w[pol::kCntProbeEye + 1] : 0xffffffffu);   // (glasspick: the instance under its pixel)
+    if (k.live.emission && k.live.emis_measure && k.calib_at) {   // (the records beside the game's picture: the slots on the screen, the most pixels first, six)
+        invalidate_mapped(k.calib_memory, kCalibBytes);
+        const uint32_t* rep = reinterpret_cast<const uint32_t*>(k.calib_at + 16) + 49152;
+        std::vector<std::pair<uint32_t, uint32_t>> on_screen;   // (pixels, slot)
+        for (uint32_t i = 0; i < 4096; i++) {
+            float a;
+            std::memcpy(&a, &rep[i * 8 + 3], sizeof a);
+            if (rep[i * 8 + 7] > 0u && a > 0.5f) on_screen.emplace_back(rep[i * 8 + 7], i);
+        }
+        std::sort(on_screen.begin(), on_screen.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+        for (size_t j = 0; j < std::min<size_t>(on_screen.size(), 6); j++) {
+            float v[7];
+            std::memcpy(v, &rep[on_screen[j].second * 8], sizeof v);
+            const double rl = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2], gl = 0.2126 * v[4] + 0.7152 * v[5] + 0.0722 * v[6];
+            char b[200];
+            std::snprintf(b, sizeof b, "%sslot %u (%u px): record %.4f %.4f %.4f a%.0f, game %.4f %.4f %.4f, game/record %.2f", j ? "; " : "", on_screen[j].second, on_screen[j].first, static_cast<double>(v[0]), static_cast<double>(v[1]), static_cast<double>(v[2]), static_cast<double>(v[3]),
+                          static_cast<double>(v[4]), static_cast<double>(v[5]), static_cast<double>(v[6]), rl > 0.0 ? gl / rl : 0.0);
+            s.slot_report += b;
+        }
+    }
     if (k.live.bright_log && k.live.emission && k.calib_at) {   // (the bright covered pixels with no record, by instance: the top five programs the scene knows them by)
         invalidate_mapped(k.calib_memory, kCalibBytes);
         const uint32_t* bright = reinterpret_cast<const uint32_t*>(k.calib_at + 16) + 32768;

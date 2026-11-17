@@ -498,9 +498,11 @@ enum : uint32_t {
     kCntEmitFull = 735,                        // (the full-size emitter term, 8 words: pixels asked, none kept, shadow rays, reached, diffuse light x 1024, highlight light x 1024, pixels shadowed by a skinned caster only, pixels that took diffuse history)
     kCntEmitFullEnd = kCntEmitFull + 7,
     kCntLateSurface = 743,                     // (the late layers: covered pixels a surface layer painted, taken by the ratio rule)
-    kCntWords = kCntLateSurface + 1,
+    kCntEmitSrc = 744,                         // (8 words: the sampler's light by what the kept light radiates by x 1024: a texture's mean, an estimate, a bulb, a flame; then kept points on an emitter's back face refused before the ray, on the receiver's far side)
+    kCntEmitSrcEnd = kCntEmitSrc + 7,
+    kCntWords = kCntEmitSrcEnd + 1,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntWords == 744 && kCntWords <= 768, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntWords == 752 && kCntWords <= 768, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -570,7 +572,8 @@ struct Snapshot {
     bool emit_full = false;                         // (emitfull on)
     int emit_acc = 0, emit_hl = 0;
     float glow_strength = 1.0f;                     // (the glow strength in use: emitgain, or the menu row's)
-    std::string bright_top;                         // (the programs of the bright covered pixels with no record, host-made)
+    std::string bright_top;
+    std::string slot_report;                        // (the slots on the screen: the stored record beside what the game shows there, host-made)                         // (the programs of the bright covered pixels with no record, host-made)
     bool eye2_hit = false;                          // (the probe's second eye ray, the shadow-only classes, met an instance)
     uint32_t eye2_instance = 0, eye2_slot = 0;
     float eye2_distance = 0.0f;
@@ -724,6 +727,10 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       eyed, c.w[kCntEyeNone], c.w[kCntEyeZero], c.w[kCntEyeGlow], c.w[kCntEyeWin], c.w[kCntEyeBright], c.w[kCntKeptOnEmitter], c.w[kCntHitGlow], c.w[kCntHitWin], c.w[kCntHitWinZero], c.w[kCntWinFlagged], c.w[kCntWinMeasured], c.w[kCntWinHeld],
                       c.w[kCntWinHeld] ? static_cast<double>(c.w[kCntWinMean]) / 1024.0 / c.w[kCntWinHeld] : 0.0);
         at = static_cast<int>(std::strlen(buf));
+        if (!s.slot_report.empty() && static_cast<size_t>(at) < sizeof buf) {
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: the records beside the game's picture (slots on the screen, the most pixels first: the stored record rgb alpha, what the game shows at their pixels, the ratio of their luminances): %s", s.slot_report.c_str());
+            at = static_cast<int>(std::strlen(buf));
+        }
         if (!s.bright_top.empty() && static_cast<size_t>(at) < sizeof buf) {
             std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: the bright covered pixels with no emission record, by the program of their instance (the last sixteen frames' pixels, top five): %s", "\n", s.bright_top.c_str());
             at = static_cast<int>(std::strlen(buf));
@@ -753,10 +760,10 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
         const double sum = static_cast<double>(c.w[kCntEmitSampleSum]);
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
                       "\nvk: rt path: emissive sampling (emitsample %s, %d candidates): %u receivers asked, %.1f candidates each with triangles (the cell's emissive list, all of it when it has no more than the candidates), %u gave nothing, %u of them had an emissive list longer than the %d drawn (%.1f %%); %u shadow rays, %u reached the point; "
-                      "light added %.4f a receiver on average (held to 4), of it %.1f %% from guesses (a pane with no record), %.1f %% from windows with no measured mean (the list's folded colour), %.1f %% at bounce hits",
+                      "light added %.4f a receiver on average (held to 4), by what the kept light radiates by: %.1f %% records with a texture's mean, %.1f %% estimates (records made from the fold, not a texture's mean), %.1f %% bulbs, %.1f %% flames; %.1f %% at bounce hits; kept points refused before the ray: %u on the emitter's back face, %u on the receiver's far side",
                       s.emit_sample ? "on" : "off", s.emit_cands, c.w[kCntEmitSampleReceivers], asked > 0.0 ? c.w[kCntEmitSampleCands] / asked : 0.0, c.w[kCntEmitSampleNone], c.w[kCntEmitSampleMany], s.emit_cands,
-                      asked > 0.0 ? 100.0 * c.w[kCntEmitSampleMany] / asked : 0.0, c.w[kCntEmitSampleRays], c.w[kCntEmitSampleLit], asked > 0.0 ? sum / 1024.0 / asked : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSampleGuess] / sum : 0.0,
-                      sum > 0.0 ? 100.0 * c.w[kCntEmitSampleFallback] / sum : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSampleBounce] / sum : 0.0);
+                      asked > 0.0 ? 100.0 * c.w[kCntEmitSampleMany] / asked : 0.0, c.w[kCntEmitSampleRays], c.w[kCntEmitSampleLit], asked > 0.0 ? sum / 1024.0 / asked : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSrc] / sum : 0.0,
+                      sum > 0.0 ? 100.0 * c.w[kCntEmitSrc + 1] / sum : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSrc + 2] / sum : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSrc + 3] / sum : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSampleBounce] / sum : 0.0, c.w[kCntEmitSrc + 4], c.w[kCntEmitSrc + 5]);
         at = static_cast<int>(std::strlen(buf));
         if (static_cast<size_t>(at) < sizeof buf) {
             std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: emissive shadow rays by the kind of light, traced / reached the point: bulbs %u / %u, panes %u / %u, glass %u / %u, windows %u / %u; candidates drawn that had no triangles %u, no emission %u, a target of nothing while they radiate (the receiver's side, the cut) %u",
@@ -768,7 +775,7 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
                       "\nvk: rt path: measured emission (the game's own colour at a glowing slot's pixels, a running mean a slot): %u slots of #727's glow family were measured this frame; their records' mean luminance %.3f, the measured %.3f (ratio %.2f: if they agree "
                       "the measurement can replace the record everywhere)",
-                      c.w[kCntEmitCmpN], c.w[kCntEmitCmpN] ? static_cast<double>(c.w[kCntEmitRec]) / 16.0 / c.w[kCntEmitCmpN] : 0.0, c.w[kCntEmitCmpN] ? static_cast<double>(c.w[kCntEmitMeas]) / 16.0 / c.w[kCntEmitCmpN] : 0.0,
+                      c.w[kCntEmitCmpN], c.w[kCntEmitCmpN] ? static_cast<double>(c.w[kCntEmitRec]) / 256.0 / c.w[kCntEmitCmpN] : 0.0, c.w[kCntEmitCmpN] ? static_cast<double>(c.w[kCntEmitMeas]) / 256.0 / c.w[kCntEmitCmpN] : 0.0,
                       c.w[kCntEmitRec] ? static_cast<double>(c.w[kCntEmitMeas]) / c.w[kCntEmitRec] : 0.0);
         at = static_cast<int>(std::strlen(buf));
     }

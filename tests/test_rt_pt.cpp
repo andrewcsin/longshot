@@ -238,10 +238,10 @@ int main() {
             es.emission = true, es.emit_sample = true, es.emit_cands = 4;
             pt::Counts ecn;
             ecn.w[pt::kCntEmitSampleReceivers] = 100, ecn.w[pt::kCntEmitSampleCands] = 350, ecn.w[pt::kCntEmitSampleNone] = 10, ecn.w[pt::kCntEmitSampleRays] = 90, ecn.w[pt::kCntEmitSampleLit] = 40, ecn.w[pt::kCntEmitSampleMany] = 60, ecn.w[pt::kCntEmitSampleSum] = 100 * 1024 / 10;
-            ecn.w[pt::kCntEmitSampleGuess] = ecn.w[pt::kCntEmitSampleSum] / 4, ecn.w[pt::kCntEmitSampleBounce] = ecn.w[pt::kCntEmitSampleSum] / 2;
+            ecn.w[pt::kCntEmitSrc] = ecn.w[pt::kCntEmitSampleSum] / 2, ecn.w[pt::kCntEmitSrc + 1] = ecn.w[pt::kCntEmitSampleSum] / 4, ecn.w[pt::kCntEmitSrc + 2] = ecn.w[pt::kCntEmitSampleSum] / 8, ecn.w[pt::kCntEmitSrc + 3] = ecn.w[pt::kCntEmitSampleSum] / 8, ecn.w[pt::kCntEmitSrc + 4] = 7, ecn.w[pt::kCntEmitSrc + 5] = 3, ecn.w[pt::kCntEmitSampleBounce] = ecn.w[pt::kCntEmitSampleSum] / 2;
             const std::string et = pt::status_line(es, ecn);
             CHECK("the emissive sampling is told: receivers, candidates, none, the cells with more emitters, rays, light and its sources", et.find("emissive sampling (emitsample on, 4 candidates): 100 receivers asked, 3.5 candidates each with triangles (the cell's emissive list, all of it when it has no more than the candidates), 10 gave nothing, 60 of them had an emissive list longer than the 4 drawn (60.0 %); 90 shadow rays, 40 reached the point; light added 0.1000 a receiver on average") != std::string::npos &&
-                                                                                                                          et.find("25.0 % from guesses") != std::string::npos && et.find("50.0 % at bounce hits") != std::string::npos);
+                                                                                                                          et.find("50.0 % records with a texture's mean, 25.0 % estimates (records made from the fold, not a texture's mean), 12.5 % bulbs, 12.5 % flames") != std::string::npos && et.find("7 on the emitter's back face, 3 on the receiver's far side") != std::string::npos && et.find("50.0 % at bounce hits") != std::string::npos);
         }
         const float gc[3] = {1.5f, 0.25f, 0.125f};
         std::memcpy(&c.w[pt::kCntProbe + 1], &gc[0], 4), std::memcpy(&c.w[pt::kCntProbe + 2], &gc[1], 4), std::memcpy(&c.w[pt::kCntProbe + 3], &gc[2], 4);
@@ -274,7 +274,7 @@ int main() {
         CHECK("the status says what the light is made of and the emission's counters", t.find("the light is made of the emission alone, no lights") != std::string::npos && t.find("40 hits carried one, 3.0000 on average (each held to 4 for the average; after the clamp of 200), the largest 90.0000") != std::string::npos &&
                                                                                            t.find("123 covered pixels showed their own") != std::string::npos);
         q.emis_measure = true;
-        c.w[pt::kCntEmitCmpN] = 4, c.w[pt::kCntEmitRec] = 4 * 16 * 10, c.w[pt::kCntEmitMeas] = 4 * 16 * 8;
+        c.w[pt::kCntEmitCmpN] = 4, c.w[pt::kCntEmitRec] = 4 * 256 * 10, c.w[pt::kCntEmitMeas] = 4 * 256 * 8;
         const std::string mt = pt::status_line(q, c);
         CHECK("the measured emission against #727's record is said", mt.find("4 slots of #727's glow family were measured this frame; their records' mean luminance 10.000, the measured 8.000 (ratio 0.80") != std::string::npos);
         CHECK("emismeasure is on by default and has its word", pt::Live{}.emis_measure);

@@ -63,7 +63,7 @@ constexpr VkResult VK_ERROR_SURFACE_LOST_KHR = -1000000000;
 constexpr int VK_PRESENT_MODE_MAILBOX_KHR=1, VK_PRESENT_MODE_IMMEDIATE_KHR=2;
 struct VkSemaphoreCreateInfo { int type; };
 struct Extent { uint32_t width,height; };
-struct Device { int device=1;uint64_t swapchain=0;int swap_format=0;Extent swap_extent{};bool swap_mutable=false;std::atomic<uint32_t> swap_spare{0};
+struct Device { int device=1;uint64_t swapchain=0;int swap_format=0;Extent swap_extent{};bool swap_mutable=false;std::atomic<uint32_t> swap_spare{0};std::atomic<uint32_t> swap_slots{3};
     std::vector<VkImage> swap_images;std::vector<VkSemaphore> swap_rendered;
     std::atomic<uint64_t> swap_resize{0};std::mutex present_mu;uint64_t swapchain_generation=0;
     int instance=1;uint64_t surface=1;bool present_queue_supported=true; } dev;
@@ -225,6 +225,7 @@ int main() {
         std::puts("FAIL: retired swapchain remains published after creation failure");return 15;
     }
     if(dev.swap_spare) {std::puts("FAIL: images to spare still counted with no swapchain");return 32;}
+    if(dev.swap_slots!=3) {std::puts("FAIL: frame slots of a swapchain that is gone still counted");return 33;}
     create_result=0;
     if(!recreate() || !dev.swapchain || dev.swap_images.size()!=4)return 16;
     data_result=1; // VK_INCOMPLETE from the image-data query must not publish a partial chain.

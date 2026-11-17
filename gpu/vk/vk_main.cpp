@@ -853,6 +853,7 @@ void retire_swapchain() {
     dev.swap_rendered.clear();
     dev.swap_images.clear();
     dev.swap_spare = 0;
+    dev.swap_slots = 3;
 }
 
 bool invalidate_lost_surface(VkResult result) {
@@ -995,6 +996,10 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     const uint32_t fg_sets = mode == VK_PRESENT_MODE_FIFO_KHR || !timeline ? 1 : 2;
     if (swapchain_framegen() >= 3 || (swapchain_framegen() >= 2 && fg_sets == 2))
         ci.minImageCount = std::max(ci.minImageCount, caps.minImageCount + fg_sets * (uint32_t)swapchain_framegen());
+    // (present_image's frame slots for the same sets: a slot per frame of two where the next set is taken early, else 3 as
+    // before. The chain is made again when the multiplier, V-Sync or RX_VK_FG_TIMELINE change, so the count changes only
+    // with it)
+    dev.swap_slots = (uint32_t)present_slots_for(swapchain_framegen(), fg_sets == 2);
     if (caps.maxImageCount) ci.minImageCount = std::min(ci.minImageCount, caps.maxImageCount);
     ci.imageFormat = fmt.format;
     ci.imageColorSpace = fmt.colorSpace;

@@ -337,11 +337,14 @@ rate. `tests/test_framegen_fixed_pace.py` runs the timing functions through a mo
    frames are done with the game frame's GPU work, so its times wait for that (`fg.late_ns`). A set whose copies went to the
    GPU late for another reason (no swapchain image free, the display thread busy with the set before) would raise the delay
    by its own lateness, which sends the next set's copies later still: at 4x it ran to a whole game frame.
-4. **A set presented ahead needs a frame slot per frame and two sets' spare swapchain images** (`gpu/vk/vk_replay.cpp`
-   `present_slots_for`, `gpu/vk/vk_main.cpp` `create_swapchain`, `present_ahead_wanted`). Each present waits for the copy last
-   made in its slot: with fewer slots than frames, a set's 4th copy waited for its own first copy, so for all the game's work
-   queued before it. An app may hold at most imageCount - minImageCount acquired images (an NVIDIA surface: 8 images, 6
-   spare): the next set's copies go as images come free (`copy_up_to`), never all or none.
+4. **A set presented ahead needs a frame slot per frame of both sets in flight, and two sets' spare swapchain images**
+   (`gpu/vk/vk_replay.cpp` `present_slots_for`, `gpu/vk/vk_main.cpp` `create_swapchain`, `present_ahead_wanted`). Each present
+   waits for the copy last made in its slot: with fewer slots than a set's frames, its 4th copy waited for its own first
+   copy, and with a slot per frame of one set the next set's copy k waited for the shown set's copy k, each so for all the
+   game's work queued before it, while frames of the shown set were due. The slot count is the swapchain's
+   (`dev.swap_slots`), set when it is made for its sets; FIFO and `RX_VK_FG_TIMELINE=0` keep 3. An app may hold at most
+   imageCount - minImageCount acquired images (an NVIDIA surface: 8 images, 6 spare): the next set's copies go as images
+   come free (`copy_up_to`), never all or none.
 5. **A present waits on the queue it is made on.** On the replay's graphics queue it waits behind the game's next frame (3 to
    12 ms at 5120x2160), and a second queue of the graphics family takes turns with it on the GPU. A compute family's queue
    runs beside it (`RX_VK_PRESENT_QUEUE=1`, `vk_main.cpp` `create_device`): 0.1% of the frames under 2 ms, on the screen 4.9

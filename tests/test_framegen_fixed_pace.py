@@ -16,8 +16,9 @@ the game's own frame rate. The real fixed_dues, pace_lead, pace_delay and fixed_
   before (a set's copies only once all fit, every set fed back) it ran to a whole game frame;
 - the delay never passes a game frame, and a hitch leaves it;
 - only a set with its times on a swapchain that is not FIFO is shown at them, and RX_VK_FG_TIMELINE=0 turns it off;
-- present_image's frame slots: 3, and a fixed multiplier's own from 4x up while frame generation runs (a set's copies
-  all at once, none waiting in its own first copy's slot).
+- present_image's frame slots: 3, and a slot per frame of two sets where the swapchain is made for two (V-Sync Off,
+  RX_VK_FG_TIMELINE on) while frame generation runs: a set's copies all at once, none waiting in its own first copy's
+  slot or in the slot of the shown set's copy; FIFO and RX_VK_FG_TIMELINE=0 keep 3.
 
 The text checks: every fixed set with a frame before (blend) and a made frame gets its times, whatever Frame pacing says;
 display_main decides from the swapchain's mode, puts only a set presented ahead on the timeline, takes the next one early
@@ -187,12 +188,14 @@ int main() {
         CHECK(r.extra <= gpu + 3 * ms);                                  /* the GPU's, 1 to spare, the unevenness */
     }
 
-    /* present_image's frame slots: 3; from 4x up while frame generation runs, the multiplier's (at most kPresentSlotsMax) */
-    CHECK(present_slots_for(0, false) == 3 && present_slots_for(1, true) == 3);   /* off; Auto */
-    CHECK(present_slots_for(2, true) == 3 && present_slots_for(3, true) == 3);
-    CHECK(present_slots_for(4, true) == 4 && present_slots_for(6, true) == 6 && present_slots_for(8, true) == 8);
-    CHECK(present_slots_for(4, false) == 3);                                       /* not running (offscreen, failed) */
+    /* present_image's frame slots for a swapchain's sets: 3; where it is made for two sets of a fixed multiplier, a slot per
+       frame of both (no copy waits in the slot of its own set's first copy or of the shown set's copy), at most
+       kPresentSlotsMax; one set (FIFO, RX_VK_FG_TIMELINE=0): 3, as before */
+    CHECK(present_slots_for(0, true) == 3 && present_slots_for(1, true) == 3);    /* none; Auto */
+    CHECK(present_slots_for(2, true) == 4 && present_slots_for(3, true) == 6 && present_slots_for(4, true) == 8);
+    CHECK(present_slots_for(2, false) == 3 && present_slots_for(3, false) == 3 && present_slots_for(4, false) == 3);
     CHECK(present_slots_for(99, true) == kPresentSlotsMax);
+    for (int m = 2; m <= 4; m++) CHECK(present_slots_for(m, true) >= 2 * m);    /* both sets' frames, up to 4x (8 images) */
 
     /* the delay's limits: never past a game frame, a hitch (a need past four frames) leaves it, no frame time yet leaves it */
     const int64_t frame = 18 * ms;
@@ -244,7 +247,9 @@ def check_sources(source, main_cpp):
     assert order == sorted(order), \
         "take: a set on the timeline is presented ahead with Frame pacing Off too, and on it only presented ahead"
     assert "const bool line = on_line(j.set);" in take, "take: the swapchain's mode decides, not Frame pacing"
-    assert "s.as_came = now_ns() - j.queued <= 3000000;" in take, "take: whether its copies go as the set came"
+    copy = block(display, "const auto copy = [&](Taken& s, int k)", where="gpu/vk/vk_framegen.cpp")
+    assert "if (k == 0) s.as_came = now_ns() - j.queued <= 3000000;" in copy and "as_came" not in take, \
+        "copy: whether the set's first copy went as the set came, once that copy's present_image returned"
     assert "fg.jobs.push_back({fg.recorded, fg.recorded_at, value, now_ns()});" in source, \
         "framegen_queue: the time a set is handed to the display thread"
     m = re.search(r"if \(s\.line\) \{(.*?)\n        \}\n", display, re.S)
@@ -287,6 +292,8 @@ def check_sources(source, main_cpp):
         "caps.minImageCount + fg_sets * (uint32_t)swapchain_framegen()" in chain, \
         "create_swapchain: two sets' images where the swapchain does not wait for a refresh, one set's under FIFO and " \
         "with RX_VK_FG_TIMELINE=0"
+    assert "dev.swap_slots = (uint32_t)present_slots_for(swapchain_framegen(), fg_sets == 2);" in chain, \
+        "create_swapchain: present_image's frame slots for the sets the chain is made for"
 
 
 def check_slots(replay, internal, imgui):
@@ -295,10 +302,11 @@ def check_slots(replay, internal, imgui):
     assert "Frame frames[kPresentSlotsMax];" in replay and "LogSlot log_slots[kPresentSlotsMax];" in replay, \
         "vk_replay.cpp: the frame slots and their frame-log slots, kPresentSlotsMax of each"
     image = block(replay, "void present_image(VkImage src,", where="gpu/vk/vk_replay.cpp")
-    for part in ("const uint32_t slots = (uint32_t)present_slots_for(opts.framegen, framegen_on());",
+    for part in ("const uint32_t slots = framegen_on() ? std::clamp<uint32_t>(dev.swap_slots.load(std::memory_order_relaxed), 3u,",
                  "const uint32_t slot = frame_index % slots;", "Frame& f = frames[slot];",
-                 "frame_index = (slot + 1) % slots;"):
+                 "frame_index = (slot + 1) % slots;", "for (uint32_t k = slots; k < slots_was; k++)"):
         assert part in image, "present_image: " + part
+    assert "std::atomic<uint32_t> swap_slots{3};" in internal, "vk_internal.h: the swapchain's frame slots, 3 to start"
     assert "ii.ImageCount = kPresentSlotsMax + 1;" in imgui, \
         "vk_imgui.cpp: ImGui's vertex buffers, one more than the presents in flight"
     return int(m.group(1))

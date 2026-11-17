@@ -5610,15 +5610,18 @@ void present_hand_off(uint32_t index, VkFence done);
 void present_finish(VkResult res, bool on_presenter);
 std::atomic<bool> presenter_surface_lost{false};   // (the presenter thread's present: VK_ERROR_SURFACE_LOST_KHR, for present_image)
 }  // namespace
-// doc: docs/design.md#13-frame-generations-presents-at-v-sync-off-as-rules (rule 4: a frame slot per frame of a set)
-/// (longshot) The frame slots present_image uses. Each present waits for the copy last made in its slot, so the slots are
-/// also how many presents can be on the GPU at once: 3, and a fixed frame generation multiplier's own from 4x up (framegen
-/// 0 off, 1 Auto, 2 to 8 the multiplier), while frame generation runs. A set presented ahead (vk_framegen.cpp display_main)
-/// submits all of its copies at once: with fewer slots than frames its 4th copy waited in its own first copy's slot, until
-/// the GPU had done that copy and so the game's work queued before it, and with the next set taken early it held the frames
-/// of the set still being shown
-int present_slots_for(int framegen, bool fg_on) {
-    return fg_on && framegen >= 4 ? std::min(framegen, kPresentSlotsMax) : 3;
+// doc: docs/design.md#13-frame-generations-presents-at-v-sync-off-as-rules (rule 4: a frame slot per frame of both sets)
+/// (longshot) The frame slots present_image uses while frame generation runs, for the sets a swapchain is made for
+/// (vk_main.cpp create_swapchain: framegen is swapchain_framegen's multiplier, 0 none; two_sets where the swapchain does not
+/// wait for a refresh and RX_VK_FG_TIMELINE is on). Each present waits for the copy last made in its slot, so the slots are
+/// also how many presents can be on the GPU at once: 3, and a slot per frame of two sets where the next set is taken while
+/// one is shown (2 x the multiplier, at most kPresentSlotsMax). A set presented ahead (vk_framegen.cpp display_main) submits
+/// its copies at once: with fewer slots than its frames its 4th copy waited in its own first copy's slot, and with a slot per
+/// frame of one set the next set's copy k waited in the slot of the shown set's copy k (the review, 2026-11-17), each until
+/// the GPU had done that copy and so the game's work queued before it, which held the frames of the set still being shown.
+/// FIFO and RX_VK_FG_TIMELINE=0 keep 3, as before
+int present_slots_for(int framegen, bool two_sets) {
+    return two_sets && framegen >= 2 ? std::min(2 * framegen, kPresentSlotsMax) : 3;
 }
 void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view) {
     std::lock_guard lk(present_image_mu);
@@ -5664,8 +5667,15 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
                                 dev.swap_extent.height);
     }
     menu_tick();
-    // (the slots in turn, as many as present_slots_for gives now: a slot past them waits with its fence signalled)
-    const uint32_t slots = (uint32_t)present_slots_for(opts.framegen, framegen_on());
+    // (the slots in turn: the swapchain's count while frame generation runs (create_swapchain: present_slots_for), else 3; a
+    // slot past them waits with its fence signalled. Where the count went down, the frame log's pictures in the slots past it
+    // are dropped (RX_VK_FRAMELOG, at most kPresentSlotsMax - 3 of them): read only once the count came back up, they went
+    // in late and out of order)
+    const uint32_t slots = framegen_on() ? std::clamp<uint32_t>(dev.swap_slots.load(std::memory_order_relaxed), 3u,
+                                                                 (uint32_t)kPresentSlotsMax) : 3u;
+    static uint32_t slots_was = 3;
+    for (uint32_t k = slots; k < slots_was; k++) log_slots[k].used = false;
+    slots_was = slots;
     const uint32_t slot = frame_index % slots;
     Frame& f = frames[slot];
     const int log_slot = (int)slot;

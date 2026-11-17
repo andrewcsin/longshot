@@ -623,6 +623,10 @@ void display_main() {
         present_defer_into = &s.pending[k];
         present_image(j.set->frame[k].image, fg.w, fg.h, nullptr, j.set->frame[k].view);
         present_defer_into = nullptr;
+        // (as it came: its first copy went to the GPU within 3 ms of the set's coming, a wait in present_image for a frame
+        // slot, a swapchain image or a new swapchain counted. Set before the copy, a set whose first copy waited fed the
+        // GPU's delay back: the review, 2026-11-17)
+        if (k == 0) s.as_came = now_ns() - j.queued <= 3000000;
     };
     // The copies of a set presented ahead still to go to the GPU, in order, for as many of its frames as `room` (the spare
     // swapchain images not held by the set before)
@@ -634,7 +638,6 @@ void display_main() {
     const auto take = [&](Taken& s, const Job& j, int room) {
         s = Taken{};
         s.j = j;
-        s.as_came = now_ns() - j.queued <= 3000000;
         if (last_at) {
             const int64_t d = j.at - last_at;
             if (d > 0 && d < 100000000) interval = (interval * 7 + std::clamp<int64_t>(d, 4000000, 50000000)) / 8;

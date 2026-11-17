@@ -556,6 +556,52 @@ void lights_reservoir(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool spec, i
     }
 }
 
+// ---- the panes pass light (ours, not #727's; docs/ray-tracing.md, A pane passes light) ----------------------------------------------------------------------------------------------------------------------
+// A window is a thin sheet that cannot be seen through and that passes light: towards a receiver it radiates what arrives on its OTHER face, times a share (rt_emissive_window_share: a choice, the control file's
+// `windowshare=`). If that other face looks on a room (something stands within 12 m along its normal) what arrives is the room's own light, the game's glow term of the window: its record (the game's on and
+// off, its strength: lit at night, next to nothing at noon). If it looks on open air what arrives is the sun (a shadow ray) and the sky along the face's normal, the same terms a surface in the open has: so
+// the hall of the temple is lit by its windows by day, a house's window glows by night and not at noon. Which face is "other" follows from the receiver: the side it is not on.
+bool is_window_pane(RtEmissive em) { return em.kind == 3u && (em.flags & kEmissiveHasSlot) != 0u && (em.flags & kEmissiveOneSided) != 0u; }
+vec3 pane_sky_sun(vec3 start, vec3 n, uint am, float factor) {
+    vec3 out_l = vec3(0.0);
+    const vec3 L = normalize(pt.sun.xyz);
+    const float nl = dot(n, L);
+    if (nl > 0.0 && sun_escapes(start, L, am)) out_l += pt.sun_col.rgb * (nl / kPi) * factor * pt.sun_col.w;
+    if (pt.lunit.y > 0.0 && (pt.frame.z & 1) != 0) {
+        const vec4 c = textureLod(sky_cube, vec3(n.x, n.y, -n.z), 7.0);
+        out_l += c.rgb * pow(abs(c.a), pt.decode.y) * pt.decode.x * pt.sky_col.w * pt.lunit.y;
+    }
+    return out_l;
+}
+/// What a window can give at most, for the choice among a cell's lights (the target): the share times half the sun's term and half the sky's, no ray; a proxy that is positive wherever the exact value can be, so
+/// the choice stays unbiased (the exact value is taken for the light that is kept)
+vec3 pane_target_emission(RtEmissive em, vec3 e, float factor) {
+    if (!is_window_pane(em)) return e;
+    vec3 p = pt.sun_col.rgb * (0.5 / kPi) * factor * pt.sun_col.w;
+    if (pt.lunit.y > 0.0 && (pt.frame.z & 1) != 0) {
+        const vec4 c = textureLod(sky_cube, vec3(0.0, 1.0, 0.0), 7.0);
+        p += 0.5 * c.rgb * pow(abs(c.a), pt.decode.y) * pt.decode.x * pt.sky_col.w * pt.lunit.y;
+    }
+    p *= rt_emissive_window_share() * pt.emis.w;
+    const float l = luma(p);
+    if (l > pt.emis.y) p *= pt.emis.y / l;
+    return any(isnan(p)) || any(isinf(p)) ? e : max(e, p);
+}
+/// The radiance a window gives a receiver at P from its sampled point (np: its normal, out of the front face): see above
+vec3 pane_final_emission(RtEmissive em, vec3 e_room, vec3 P, vec3 point, vec3 np, uint am, float factor) {
+    if (!is_window_pane(em)) return e_room;
+    const vec3 n_src = dot(np, P - point) > 0.0 ? -np : np;   // (out of the face the receiver is not on)
+    const vec3 start = point + n_src * 0.05;
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, tlas, RAYS_OPAQUE, (uint(pt.probe.w) & 0xffu), start, 0.0, n_src, 12.0);
+    while (rayQueryProceedEXT(q)) {}
+    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) return e_room;   // (a room behind it: its own light)
+    vec3 e = pane_sky_sun(start, n_src, am, factor) * rt_emissive_window_share() * pt.emis.w;
+    const float l = luma(e);
+    if (l > pt.emis.y) e *= pt.emis.y / l;
+    return any(isnan(e)) || any(isinf(e)) ? e_room : e;
+}
+
 /// What a point of an emitter's real triangles radiates (the same value a hit and the pixel itself use): a record's slot: its emission record's mean, or for a window class (alpha 3) the slot's measured mean (the fallback, the
 /// folded colour of the lamp agent's list, where the slot has not been on the screen lately); a bulb: its own drawn colour; a pane with no record: the folded guess. Times the gain, its luminance held to the clamp. kind: 0 a record or
 /// a bulb, 1 a guess, 2 the fallback of a window with no measured mean
@@ -598,6 +644,7 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
     atomicAdd(s_es[0], 1u);
     if (full) atomicAdd(s_ef[0], 1u);
     if (!all_listed) atomicAdd(s_es[5], 1u);
+    const float pane_factor = pt.decode.w > 0.0 ? pt.decode.w : (calib.v[0] > 0.0 ? calib.v[0] : 1.0);
     uint kept = 0u;
     float kept_target = 0.0, sum_target = 0.0;
     RtEmissive kept_em;
@@ -613,7 +660,7 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
         }
         atomicAdd(s_es[1], 1u);
         uint kind;
-        const vec3 e = emitter_emission(em, kind);
+        const vec3 e = pane_target_emission(em, emitter_emission(em, kind), pane_factor);   // (a window: what it can give at most, for the choice; the exact value is taken below for the light that is kept)
         const float target = rt_emissive_target(em, e, P, N, pt.emit.z);
         if (!(target > 0.0)) {
             atomicAdd(s_ek[luma(e) > 0.0 ? 10 : 9], 1u);
@@ -643,6 +690,10 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
     float area;
     RtEmissive em2;
     if (!rt_emissive_sample(kept, vec4(square(g, salt + 40u), square(g, salt + 41u)), point, np, area, em2)) return vec3(0.0);
+    if (is_window_pane(kept_em)) {   // (a pane passes light: what arrives on its other face, the room's own light or the sun and the sky; the choice above took the proxy)
+        uint kk;
+        kept_e = pane_final_emission(kept_em, emitter_emission(kept_em, kk), P, point, np, am, pane_factor);
+    }
     const vec3 d = point - P;
     const float d2 = max(dot(d, d), 0.0025);   // (5 cm: the geometry term's nearest distance)
     const vec3 Lv = d * inversesqrt(max(dot(d, d), 1e-12));

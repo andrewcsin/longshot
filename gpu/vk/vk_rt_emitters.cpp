@@ -271,15 +271,16 @@ void poll_ctl(State& S) {
     S.live = now;
     g_pane_lights.store(S.live.pane_lights), g_point.store(S.live.point), g_block.store(S.live.relcut > 0.0f), g_flames.store(S.live.flames), g_census.store(S.live.flame_census || (getenv("RX_VK_RT_FLAME_CENSUS") && std::atoi(getenv("RX_VK_RT_FLAME_CENSUS")) != 0));
     S.list.flames_beside_lamps = S.live.flame_lamp || g_path_mode.load();
+    S.book.set_window_share(S.live.window_share);
     if (gap_now(S) != gap_before) {
         S.islands.clear();
         const uint32_t gone = S.list.drop_panes();
         logf("vk: rt emitters: the island gap is now %.2f: %u panes let go, they are made again from their draws", static_cast<double>(gap_now(S)), gone);
     }
-    logf("vk: rt emitters: live words now: panes=%s panelights=%d islandgap=%s relcut=%g (scene light %g) keep=%s paneflat=%g panemax=%g flames=%d flamelamp=%d flamecensus=%d flameprog=%016llx,%016llx,%016llx,%016llx", S.live.point ? "point" : "centre", S.live.pane_lights ? 1 : 0,
+    logf("vk: rt emitters: live words now: panes=%s panelights=%d islandgap=%s relcut=%g (scene light %g) keep=%s paneflat=%g panemax=%g flames=%d flamelamp=%d flamecensus=%d windowshare=%g flameprog=%016llx,%016llx,%016llx,%016llx", S.live.point ? "point" : "centre", S.live.pane_lights ? 1 : 0,
          S.live.island_gap >= 0.0f ? std::to_string(static_cast<double>(S.live.island_gap)).c_str() : "env", static_cast<double>(S.live.relcut), static_cast<double>(S.scene_light),
          S.live.keep >= 0 ? std::to_string(S.live.keep).c_str() : "env", static_cast<double>(S.live.pane_flat), static_cast<double>(S.live.pane_max), flames_mode(),
-         S.live.flame_lamp ? 1 : 0, S.live.flame_census ? 1 : 0, static_cast<unsigned long long>(S.live.flame_prog[0]), static_cast<unsigned long long>(S.live.flame_prog[1]), static_cast<unsigned long long>(S.live.flame_prog[2]),
+         S.live.flame_lamp ? 1 : 0, S.live.flame_census ? 1 : 0, static_cast<double>(S.live.window_share), static_cast<unsigned long long>(S.live.flame_prog[0]), static_cast<unsigned long long>(S.live.flame_prog[1]), static_cast<unsigned long long>(S.live.flame_prog[2]),
          static_cast<unsigned long long>(S.live.flame_prog[3]));
 }
 

@@ -386,6 +386,7 @@ struct Live {
     uint64_t flame_prog[4]{};   // (`flameprog=<key>`: up to four more programs the flames treat as the flip-book family, for the next check run to wire in what the pixel history names; 0 none)
     bool flame_census = false;  // (`flamecensus=0|1`: the programs of blended, depth-testing draws that read storage blocks (a flame is a particle system) are counted and their records decoded: rt_flame_census.h)
     bool flame_lamp = false;    // (`flamelamp=1`: a flame next to a game lamp is kept: for the path mode, which does not use the game's lamps)
+    float window_share = 0.0f;  // (`windowshare=<x>`: the share of what arrives on a window pane's other face that it lets through, 0 the shader's 0.5)
     float pane_max = 0.0f;      // (`panemax=<L>`: a pane whose radiance (before the gain) is above this is no light, 0 none: a glow that never changes with the time of day is no window)
 };
 /// One word: true when it is one of these words
@@ -407,6 +408,10 @@ inline bool apply_live_word(const char* word, Live& live) {
     if (!std::strncmp(word, "panemax=", 8)) {
         const float v = static_cast<float>(std::atof(word + 8));
         return live.pane_max = std::isfinite(v) && v > 0.0f ? v : 0.0f, true;
+    }
+    if (!std::strncmp(word, "windowshare=", 12)) {
+        const float v = static_cast<float>(std::atof(word + 12));
+        return live.window_share = std::isfinite(v) && v > 0.0f ? std::min(v, 4.0f) : 0.0f, true;
     }
     if (!std::strncmp(word, "flames=", 7)) {
         const long v = std::strtol(word + 7, nullptr, 10);

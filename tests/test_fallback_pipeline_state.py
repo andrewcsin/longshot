@@ -160,6 +160,7 @@ struct BufferRef {
 };
 /* KEPT_VERTEX */
 KeptVertex kept_vb[16]{};
+/* DRAW_KEY */
 /* VERTEX_BIND_REUSE */
 /* VERTEX_SET_SAME */
 /* VERTEX_BIND_RANGE */
@@ -303,7 +304,12 @@ def main():
     fixture = fixture.replace("/* VERTEX_INFO */", block(source, "const Shader::Info* vertex_info("))
     fixture = fixture.replace("/* BUILD_GRAPHICS */", block(source, "VkPipeline build_graphics(const Program& p, "
                               "const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part, bool* cold) {"))
-    cache = CACHE
+    # (the three vertex predicates are gpu/vk/draw_key.h's, which vk_draw.cpp includes; a --source from before the
+    # header still has them in the file, and they are cut from it as they were)
+    in_header = [m for m in ("bool vertex_bind_reuse(", "bool vertex_set_same(", "void vertex_bind_range(") if m not in source]
+    if in_header and '#include "draw_key.h"' not in source:
+        raise SystemExit("the source neither defines " + in_header[0] + " nor includes draw_key.h")
+    cache = CACHE.replace("/* DRAW_KEY */", '#include "draw_key.h"\nusing namespace mkwvk;' if in_header else "")
     for token, marker in [
             ("LAST_VB", "struct LastVb {"), ("VERTEX_SET", "struct VertexSet {"),
             ("KEPT_VERTEX", "struct KeptVertex {"),
@@ -311,7 +317,7 @@ def main():
             ("VERTEX_SET_SAME", "bool vertex_set_same("),
             ("VERTEX_BIND_RANGE", "void vertex_bind_range("),
             ("BIND_PIPELINE", "if (pl != last_pipeline) {")]:
-        extracted = block(source, marker) + (";" if marker.startswith("struct ") else "")
+        extracted = "" if marker in in_header else block(source, marker) + (";" if marker.startswith("struct ") else "")
         cache = cache.replace("/* " + token + " */", extracted)
     start = source.index("    uint64_t vaddr[16]{};")
     end = source.index("    if (g_fine) fine_ns[FT_VERTEX]", start)

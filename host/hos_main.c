@@ -1223,7 +1223,9 @@ static int oot_travel(Ctx *c, uint64_t actor, const char *banc, const char *star
 }
 
 /* Writes a GameData bool directly: GameDataMgr+32 is the (hash, index) table (+44 its size), the bools are 24-byte
-   entries at GameDataMgr+24 (+16 their count) with the value at +22, as f_8022d9c0 reads them. 1 when found. */
+   entries at GameDataMgr+24 (+16 their count) with the live value at +22, as f_8022d9c0 reads them, and the saved copy at +23,
+   which is what the game's autosave writes to the file: both are written, or the value is live only and the save lacks it (a song
+   unlocked this way was not in the autosave: ClearedSave, hold 1, 5 of 12 songs). The age toggle shares it. 1 when found. */
 static int oot_gamedata_set_bool(Ctx *c, uint32_t hash, int value) {
     const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
     if (!mgr) return 0;
@@ -1236,7 +1238,9 @@ static int oot_gamedata_set_bool(Ctx *c, uint32_t hash, int value) {
         if (key != hash) continue;
         const uint32_t index = recomp_load32(c, table + slot * 8ULL + 4), count = recomp_load32(c, mgr + 16);
         if (index >= count) return 0;
-        recomp_store8(c, recomp_load64(c, mgr + 24) + index * 24ULL + 22, value ? 1 : 0);
+        const uint64_t entry = recomp_load64(c, mgr + 24) + index * 24ULL;
+        recomp_store8(c, entry + 22, value ? 1 : 0);
+        recomp_store8(c, entry + 23, value ? 1 : 0);
         return 1;
     }
     return 0;

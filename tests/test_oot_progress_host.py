@@ -1043,6 +1043,30 @@ static void table(void) {
     CHECK(!memcmp(&c, &original, sizeof c));
 }
 
+/* The debug inventory's song unlock (oot_inventory_edit -> oot_gamedata_set_bool) writes a Bool directly. The game's autosave keeps
+   what the SAVED copy (the byte after the live one) holds: a song unlocked by the live byte alone read as learned in the running
+   game and was not in the file (ClearedSave, hold 1: 5 of 12 songs). Both copies are written, and nothing else of the entry */
+static void bool_both_copies(void) {
+    game_reset();
+    add_bool(0x01c20002u, 0);
+    add_bool(0xb492ac33u, 1);
+    const uint64_t song = find_entry(MGR + K_BOOL, 0x18, 0x01c20002u), other = find_entry(MGR + K_BOOL, 0x18, 0xb492ac33u);
+    CHECK(song && other);
+    *at(song + 0x17) = 0, *at(other + 0x17) = 1;
+    unsigned char around[0x18];
+    memcpy(around, at(song), sizeof around);
+    CHECK(oot_gamedata_set_bool(&c, 0x01c20002u, 1) == 1);
+    CHECK(*at(song + 0x16) == 1 && *at(song + 0x17) == 1);
+    for (unsigned i = 0; i < sizeof around; i++)
+        if (i != 0x16 && i != 0x17) CHECK(*at(song + i) == around[i]);
+    CHECK(*at(other + 0x16) == 1 && *at(other + 0x17) == 1);
+    CHECK(oot_gamedata_set_bool(&c, 0x01c20002u, 0) == 1);
+    CHECK(*at(song + 0x16) == 0 && *at(song + 0x17) == 0);
+    CHECK(*at(other + 0x16) == 1 && *at(other + 0x17) == 1);
+    CHECK(oot_gamedata_set_bool(&c, 0xdeadbeefu, 1) == 0);   /* (a flag the game does not have) */
+    CHECK(!memcmp(&c, &original, sizeof c));
+}
+
 int main(void) {
     for (unsigned i = 0; i < 32; i++) c.x[i] = 0x12340000ULL + i;
     c.x[31] = STACK_TOP;
@@ -1050,7 +1074,7 @@ int main(void) {
     put_env("HOS_OOT_TELEPORT_EVENT", NULL), put_env("HOS_OOT_TELEPORT_STARTER", NULL), put_env("HOS_OOT_TRACE_PROGRESS", NULL);
     reads(), search(), window();
     refusals(), order_and_pace(), ring_full(), give_up(), skips_and_setters(), pouch(), travel(), gap(), tickets(), logs();
-    table();
+    table(), bool_both_copies();
     puts("PASS: flags read, changes applied in order through the game's setters, travel and the table's teleports");
     return 0;
 }

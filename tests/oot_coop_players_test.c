@@ -1458,9 +1458,11 @@ static void game_side(const char *steps_path) {
     frame(16), frame(16);
     CHECK(!calls[FN_CREATE] && P.puppet[2].state == PP_NONE);
 
-    /* HOS_COOP_TEST_DIE (a test switch; hold fold68-reload: HOS_COOP_TEST_SET of the PlayerStatus.Life Int did not kill Link, the game rewrites that Int from Link's own life cell within a frame):
-       at Link's Nth update the quarter hearts of his life cell, the word at +8 of the value object at his actor + 7184 (host/oot_coop_hits.c, where a hit's write goes), are set to 0, once,
-       with one log line; a pointer that leads nowhere writes nothing and says so */
+    /* HOS_COOP_TEST_DIE (a test switch; hold fold68-reload: HOS_COOP_TEST_SET of the PlayerStatus.Life Int did not kill Link, the game rewrites that Int from Link's own life cell within a frame; its
+       first version looked for the life at Link's actor + 7184, where the game keeps something else (0x2f: "his life could not be found")): the object a life write is made through is found as
+       host/hos_main.c's hos_oot_lift_player finds it, actor -> +624 components -> +800 movement (whose +24 is the actor) -> movement - 0x1d50 (the player object); its +7184 is the value object and
+       the quarter hearts are the word at +8 of that (host/oot_coop_hits.c, where a hit's write goes). At Link's Nth update they are set to 0, once, with one log line; a graph that leads nowhere writes
+       nothing and says so */
     {
         const uint64_t keep_actor = link_actor;
         fresh();
@@ -1469,8 +1471,10 @@ static void game_side(const char *steps_path) {
         hos_oot_coop_players_start();
         link_actor = galloc(0x2000);
         st(link_actor + 0x260, gtext("Player_Child"), 8);
-        const uint64_t life_object = galloc(0x40);
-        st(link_actor + 7184, life_object, 8), st(life_object + 8, 16, 4);
+        const uint64_t components = galloc(0x400), player_object = galloc(0x2000), life_object = galloc(0x40), movement = player_object + 0x1d50;
+        st(link_actor + 624, components, 8), st(components + 800, movement, 8), st(movement + 24, link_actor, 8);
+        st(player_object + 7184, life_object, 8), st(life_object + 8, 16, 4);
+        st(link_actor + 7184, 0x2f, 8);   /* (what the game keeps there: not a pointer) */
         link_at("Forest", 10, 5, 20, 0);
         frame(16), frame(16);
         CHECK(ld(life_object + 8, 4) == 16 && !logged("Link's life set to 0"));
@@ -1479,19 +1483,22 @@ static void game_side(const char *steps_path) {
         st(life_object + 8, 16, 4), log_clear();
         frame(16), frame(16);
         CHECK(ld(life_object + 8, 4) == 16 && !logged("Link's life set to 0"));   /* once */
-        fresh();
-        setenv("HOS_COOP_PLAYERS", "1", 1), setenv("HOS_COOP_TEST_DIE", "1", 1);
-        room(1);
-        hos_oot_coop_players_start();
-        st(link_actor + 7184, 0, 8);
-        link_at("Forest", 10, 5, 20, 0);
-        frame(16);
-        CHECK(logged("coop: test: HOS_COOP_TEST_DIE: Link's life could not be found") && !logged("life set to 0"));
+        for (int broken = 0; broken < 3; broken++) {   /* a graph that leads nowhere: no components, a movement of another actor, no value object */
+            fresh();
+            setenv("HOS_COOP_PLAYERS", "1", 1), setenv("HOS_COOP_TEST_DIE", "1", 1);
+            room(1);
+            hos_oot_coop_players_start();
+            st(link_actor + 624, broken == 0 ? 0 : components, 8), st(movement + 24, broken == 1 ? link_actor + 8 : link_actor, 8);
+            st(player_object + 7184, broken == 2 ? 0 : life_object, 8), st(life_object + 8, 16, 4);
+            link_at("Forest", 10, 5, 20, 0);
+            frame(16);
+            CHECK(logged("coop: test: HOS_COOP_TEST_DIE: Link's life could not be found") && !logged("life set to 0") && ld(life_object + 8, 4) == 16);
+        }
         fresh();   /* not set: nothing */
         setenv("HOS_COOP_PLAYERS", "1", 1);
         room(1);
         hos_oot_coop_players_start();
-        st(link_actor + 7184, life_object, 8), st(life_object + 8, 16, 4);
+        st(link_actor + 624, components, 8), st(movement + 24, link_actor, 8), st(player_object + 7184, life_object, 8), st(life_object + 8, 16, 4);
         for (int i = 0; i < 5; i++) frame(16);
         CHECK(ld(life_object + 8, 4) == 16 && !logged("coop: test:"));
         link_actor = keep_actor;

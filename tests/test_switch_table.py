@@ -128,6 +128,24 @@ int main() {
     need(lines.size() == 1 && lines[0] == "vk: switches set (1): " + first + "=<a path> (" + kind + ")", "a path is not said");
     lines = run({w.c_str()}, &strangers);
     need(lines.size() == 1 && lines[0] == "vk: switches set (1): " + first + "=<a path> (" + kind + ")", "a Windows path is not said");
+    {   // (co-op never logs its room's secret nor an address: host/coop.c's settings lines, docs/coop.md's invite codes; the list says those switches are set and no more)
+        const char* const names[] = {"HOS_COOP_ROOM", "HOS_COOP_SERVER", "HOS_COOP_STUN", "HOS_COOP_STUN_PUBLIC"};
+        const char* const values[] = {"K7XG2M-RTB9DH-W4PZ5N", "relay.example.org:24680", "stun.example.org:3478", "stun.a.example.org,stun.b.example.org:3479"};
+        std::vector<std::string> pairs;
+        std::string want;
+        for (int i = 0; i < 4; i++) {
+            need(find(names[i]) != nullptr, "a switch that holds the room's secret or an address has its row");
+            if (!find(names[i])) continue;
+            pairs.push_back(std::string(names[i]) + "=" + values[i]);
+            want += (i ? ", " : "") + std::string(names[i]) + "=<private> (" + kind_name(find(names[i])->kind) + ")";
+        }
+        std::vector<const char*> env;
+        for (const std::string& p : pairs) env.push_back(p.c_str());
+        lines = run(env, &strangers);
+        need(lines.size() == 1 && lines[0] == "vk: switches set (4): " + want, "the room's secret and the addresses co-op never logs are said as set, without their value");
+        for (const std::string& l : lines)
+            for (const char* v : values) need(l.find(v) == std::string::npos, "a private value is in the log");
+    }
     if (gone[0].name) {
         const std::string g = std::string(gone[0].name) + "=1";
         lines = run({g.c_str()}, &strangers);

@@ -20,11 +20,14 @@
 // STATUS LINE every 600 frames: `vk: rt guides:` (rt_guide_policy.h status_line).
 #include "vk_rt_guides.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -63,10 +66,12 @@ struct State {
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     // (the late layers' marker, for the path-traced mode: a blended draw of a lit program binds a set whose F0-and-flags image is this one, so its stores mark the pixels it touches; Images::mark)
-    Image mark, mark_surface;   // (mark_surface: the same for the blended lit draws that are surface layers (rt_guide::surface_layer), a marker of their own so that the late rule can tell them from effects)
-    VkDescriptorSet set_mark = VK_NULL_HANDLE, ring_mark[kSets]{}, set_mark_surface = VK_NULL_HANDLE, ring_mark_surface[kSets]{};
+    Image mark, mark_surface, mark_writing;   // (mark_writing: the same for the depth-writing alpha layers, class 2)   // (mark_surface: the same for the blended lit draws that are surface layers (rt_guide::surface_layer), a marker of their own so that the late rule can tell them from effects)
+    VkDescriptorSet set_mark = VK_NULL_HANDLE, ring_mark[kSets]{}, set_mark_surface = VK_NULL_HANDLE, ring_mark_surface[kSets]{}, set_mark_writing = VK_NULL_HANDLE, ring_mark_writing[kSets]{};
     VkDescriptorSet set_none = VK_NULL_HANDLE, set_real = VK_NULL_HANDLE, ring[kSets]{};   // (the images' set is the next of a ring when the images are made again: a resize)
     uint32_t turn = 0;
+    std::mutex mu_programs;   // (ours: the blended lit draws by program and class since the last report)
+    std::unordered_map<uint64_t, std::array<uint32_t, 2>> programs;
     Set3 none, real;                       // (the scratch images of one texel; the scene's size)
     uint32_t width = 0, height = 0;        // (the scene's size the real images are made for)
     std::vector<std::pair<Image, uint64_t>> dead;   // (images of another size, and the frame they were let go at)
@@ -171,19 +176,19 @@ bool make_once(VkCommandBuffer cmd, State& k) {
     } disturbed;
     end_pass(cmd);
     if (!make_set_layout(k)) return logf("vk: rt guides: the set layout was not made: off"), false;
-    const uint32_t sets = 3 * kSets + 1;
+    const uint32_t sets = 4 * kSets + 1;
     const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sets * rt_guide::kBindings};
     VkDescriptorPoolCreateInfo pc{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pc.maxSets = sets, pc.poolSizeCount = 1, pc.pPoolSizes = &size;
     if (vkCreateDescriptorPool(dev.device, &pc, nullptr, &k.pool) != VK_SUCCESS) return logf("vk: rt guides: no descriptor pool: off"), false;
-    VkDescriptorSetLayout layouts[3 * kSets + 1];
-    VkDescriptorSet made[3 * kSets + 1]{};
+    VkDescriptorSetLayout layouts[4 * kSets + 1];
+    VkDescriptorSet made[4 * kSets + 1]{};
     for (VkDescriptorSetLayout& l : layouts) l = k.set_layout;
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = k.pool, ai.descriptorSetCount = sets, ai.pSetLayouts = layouts;
     if (vkAllocateDescriptorSets(dev.device, &ai, made) != VK_SUCCESS) return logf("vk: rt guides: no descriptor sets: off"), false;
-    k.set_none = made[3 * kSets];
-    for (uint32_t i = 0; i < kSets; i++) k.ring[i] = made[i], k.ring_mark[i] = made[kSets + i], k.ring_mark_surface[i] = made[2 * kSets + i];
+    k.set_none = made[4 * kSets];
+    for (uint32_t i = 0; i < kSets; i++) k.ring[i] = made[i], k.ring_mark[i] = made[kSets + i], k.ring_mark_surface[i] = made[2 * kSets + i], k.ring_mark_writing[i] = made[3 * kSets + i];
     for (uint32_t i = 0; i < rt_guide::kBindings; i++)
         if (!make_image(cmd, k.none.image[i], kFormats[i], 1, 1)) return logf("vk: rt guides: the scratch images were not made: off"), false;
     write_set(k.set_none, k.none);
@@ -205,16 +210,18 @@ bool prepare(VkCommandBuffer cmd, State& k) {
         let_go(k, k.real);
         if (k.mark.image) k.dead.push_back({k.mark, texture_frame_no()});
         if (k.mark_surface.image) k.dead.push_back({k.mark_surface, texture_frame_no()});
-        k.mark = Image{}, k.mark_surface = Image{};
-        k.width = k.height = 0, k.set_real = k.set_mark = k.set_mark_surface = VK_NULL_HANDLE;
+        if (k.mark_writing.image) k.dead.push_back({k.mark_writing, texture_frame_no()});
+        k.mark = Image{}, k.mark_surface = Image{}, k.mark_writing = Image{};
+        k.width = k.height = 0, k.set_real = k.set_mark = k.set_mark_surface = k.set_mark_writing = VK_NULL_HANDLE;
         bool ok = true;
         for (uint32_t i = 0; i < rt_guide::kBindings && ok; i++) ok = make_image(cmd, k.real.image[i], kFormats[i], v.width, v.height);
-        ok = ok && make_image(cmd, k.mark, kFormats[2], v.width, v.height) && make_image(cmd, k.mark_surface, kFormats[2], v.width, v.height);
+        ok = ok && make_image(cmd, k.mark, kFormats[2], v.width, v.height) && make_image(cmd, k.mark_surface, kFormats[2], v.width, v.height) && make_image(cmd, k.mark_writing, kFormats[2], v.width, v.height);
         if (!ok) {
             let_go(k, k.real);
             if (k.mark.image) k.dead.push_back({k.mark, texture_frame_no()});
             if (k.mark_surface.image) k.dead.push_back({k.mark_surface, texture_frame_no()});
-            k.mark = Image{}, k.mark_surface = Image{};
+            if (k.mark_writing.image) k.dead.push_back({k.mark_writing, texture_frame_no()});
+            k.mark = Image{}, k.mark_surface = Image{}, k.mark_writing = Image{};
             k.images_ok = false;
             return logf("vk: rt guides: the images were not made (%ux%u): the lit draws bind the scratch set", v.width, v.height), false;
         }
@@ -229,6 +236,10 @@ bool prepare(VkCommandBuffer cmd, State& k) {
         marked_surface.image[2] = k.mark_surface;
         k.set_mark_surface = k.ring_mark_surface[turn];
         write_set(k.set_mark_surface, marked_surface);
+        Set3 marked_writing = marked;
+        marked_writing.image[2] = k.mark_writing;
+        k.set_mark_writing = k.ring_mark_writing[turn];
+        write_set(k.set_mark_writing, marked_writing);
         k.width = v.width, k.height = v.height;
         logf("vk: rt guides: images for a scene of %ux%u: normal and roughness RGBA16F, albedo RGBA8, F0 and flags RGBA8", v.width, v.height);
     } else {
@@ -239,6 +250,7 @@ bool prepare(VkCommandBuffer cmd, State& k) {
         for (const Image& im : k.real.image) vkCmdClearColorImage(cmd, im.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &all);
         vkCmdClearColorImage(cmd, k.mark.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &all);
         vkCmdClearColorImage(cmd, k.mark_surface.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &all);
+        vkCmdClearColorImage(cmd, k.mark_writing.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &all);
     }
     full_barrier(cmd, "barrier (rt guides: the images cleared)");   // (the lit draws store into them)
     return true;
@@ -296,7 +308,7 @@ Images frame_images() {
     im.valid = true, im.width = k.width, im.height = k.height;
     im.normal_image = k.real.image[0].image, im.albedo_image = k.real.image[1].image, im.specular_image = k.real.image[2].image;
     im.normal = k.real.image[0].view, im.albedo = k.real.image[1].view, im.specular = k.real.image[2].view;
-    im.mark = k.mark.view, im.mark_image = k.mark.image, im.mark_surface = k.mark_surface.view;
+    im.mark = k.mark.view, im.mark_image = k.mark.image, im.mark_surface = k.mark_surface.view, im.mark_writing = k.mark_writing.view;
     return im;
 }
 
@@ -359,7 +371,16 @@ void guides_bind_set(VkCommandBuffer cmd, const NvnState& s, const Program& p, c
     if (scene_sized(at)) {
         if (k.cleared_frame == texture_frame_no() && k.set_real && at.color[0] == k.scene && at.color[0]->id == k.scene_id && !(s.color.blend_en & 1u)) set = k.set_real, k.with++;
         else if (k.cleared_frame == texture_frame_no() && k.set_mark && at.color[0] == k.scene && at.color[0]->id == k.scene_id)
-            set = k.set_mark_surface && path::late_surface() && rt_guide::surface_layer(s.ds.dt, s.ds.dw, s.blend[0].src_rgb, s.blend[0].dst_rgb) ? k.set_mark_surface : k.set_mark, k.none_set++;   // (ours: a surface layer marks the pixels in its own image)   // (a blended lit draw: no guides, and it marks the pixels it touches)
+        {   // (ours: a blended lit draw's class for the late rule (rt_guide_policy.h surface_class): a decal marks its pixels in the surface marker, a depth-writing alpha layer in the writing marker, an effect in the plain one; the draws are counted by program)
+            const int mode = path::late_surface();
+            const uint32_t cls = mode > 0 ? rt_guide::surface_class(s.ds.dt, s.ds.dw, s.blend[0].src_rgb, s.blend[0].dst_rgb) : 0u;
+            set = k.set_mark_surface && cls == 1u ? k.set_mark_surface : k.set_mark_writing && cls == 2u && mode >= 2 ? k.set_mark_writing : k.set_mark;
+            k.none_set++;
+            if (cls != 0u) {
+                std::lock_guard lk(k.mu_programs);
+                k.programs[p.key][cls - 1]++;
+            }
+        }
         else k.none_set++;
     }
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, p.rt_guide, 1, &set, 0, nullptr);
@@ -411,3 +432,24 @@ void guides_present() {
 }
 
 }  // namespace mkwvk::rt
+
+namespace mkwvk::rt::guides {
+/// (ours) The blended lit draws since the last call, by program and class (a decal: depth tested, not written; a depth-writing alpha layer), most draws first, as a text; "" when there were none
+std::string surface_programs() {
+    State& k = st();
+    std::vector<std::pair<uint64_t, std::array<uint32_t, 2>>> list;
+    {
+        std::lock_guard lk(k.mu_programs);
+        list.assign(k.programs.begin(), k.programs.end());
+        k.programs.clear();
+    }
+    std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.second[0] + a.second[1] > b.second[0] + b.second[1]; });
+    std::string out;
+    for (size_t i = 0; i < std::min<size_t>(list.size(), 8); i++) {
+        char b[100];
+        std::snprintf(b, sizeof b, "%s%016llx %u draws as a decal, %u as a depth-writing layer", i ? "; " : "", static_cast<unsigned long long>(list[i].first), list[i].second[0], list[i].second[1]);
+        out += b;
+    }
+    return out;
+}
+}  // namespace mkwvk::rt::guides

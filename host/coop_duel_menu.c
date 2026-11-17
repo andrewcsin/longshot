@@ -12,7 +12,8 @@
 #include <string.h>
 int hos_oot_coop_offer(CoopOffer *out);
 int hos_oot_coop_presentation(CoopRules *rules, uint32_t *members);
-int hos_oot_coop_kit_ready(uint32_t offer, uint32_t epoch);
+int hos_oot_coop_kit_check(uint32_t offer, uint32_t epoch, uint32_t wait_ms, char *why, size_t cap);
+enum { KIT_WAIT_MS = 600 };   /* a Ready waits a busy kit lock out as long as the PvP update holds its last good read of the kit (host/oot_coop_pvp.c, KIT_HOLD_MS) */
 int hos_oot_coop_pvp_enabled(void);
 int hos_oot_coop_pvp_request(void);
 void hos_oot_coop_pvp_cancel(void);
@@ -130,8 +131,9 @@ int hos_coop_duel_menu_ready(const char *digest, uint32_t epoch) {
     if (rx_option(HOS_OPT_CHAT_FOCUS, 0) || rx_option(1, 0)) {   /* existing Insert-menu input owner */
         hos_log("coop: duel: Ready refused while the menu or chat owns input; no fight started"); return 0;
     }
-    if (!hos_oot_coop_kit_ready(offer.token, offer.rules.epoch)) {
-        hos_log("coop: duel: Ready refused: this copy's sword-practice kit is not verified; no fight started"); return 0;
+    char why[200];
+    if (hos_oot_coop_kit_check(offer.token, offer.rules.epoch, KIT_WAIT_MS, why, sizeof why) != 1) {
+        hos_log("coop: duel: Ready refused: this copy's sword-practice kit is not verified (%s); no fight started", why); return 0;
     }
     int no_arena = 0;
     CoopDuelTerms terms;

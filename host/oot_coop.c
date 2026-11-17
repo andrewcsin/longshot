@@ -2915,19 +2915,41 @@ void hos_oot_coop_ocarina_update(Ctx *c, uint64_t actor) {
     ReleaseSRWLockExclusive(&G.lock);
 }
 
-int hos_oot_coop_kit_ready(uint32_t offer, uint32_t epoch) {
-    if (!TryAcquireSRWLockExclusive(&G.lock)) return 0;
+/* One look at whether this copy's sword-practice kit is verified for the room's offer. 1: verified. 0: not, and `why` (when given) names the first condition that
+   failed (the kit's state, the context's temporary capability, the offer, the epoch, the save's generation). -1: the lock stayed busy for all of `wait_ms`
+   (a Ready that is asked for answers with a wait; the PvP update's own look gives none, it holds its last good read for 600 ms instead). */
+int hos_oot_coop_kit_check(uint32_t offer, uint32_t epoch, uint32_t wait_ms, char *why, size_t cap) {
+    if (why && cap) why[0] = 0;
+    const uint64_t start = coop_now_ms();
+    while (!TryAcquireSRWLockExclusive(&G.lock)) {
+        if (coop_now_ms() - start >= wait_ms) {
+            if (why && cap) snprintf(why, cap, "the kit's lock was busy%s", wait_ms ? " for the whole wait" : "");
+            return -1;
+        }
+        coop_sleep_ms(1);
+    }
     CoopView view;
     coop_view_get(&view);
     gameplay_revoke_locked(&view);
     const CoopGameplayContext *context = &G.gameplay.context;
-    const int ready = G.kit.state == OOT_KIT_READY && (context->capabilities & COOP_GAMEPLAY_TEMPORARY) &&
-                      offer && offer == G.kit.offer && offer == context->offer &&
-                      epoch == G.kit.epoch && epoch == context->rules_epoch &&
-                      G.kit.generation == context->save_generation;
+    char said[160];
+    said[0] = 0;
+    if (G.kit.state != OOT_KIT_READY) snprintf(said, sizeof said, "the kit's state is %d, not ready (%d)", (int)G.kit.state, OOT_KIT_READY);
+    else if (!(context->capabilities & COOP_GAMEPLAY_TEMPORARY))
+        snprintf(said, sizeof said, "no temporary capability in the room's gameplay context (capabilities %#x)", (unsigned)context->capabilities);
+    else if (!offer || offer != G.kit.offer || offer != context->offer)
+        snprintf(said, sizeof said, "the offer differs (asked %08x, kit %08x, context %08x)", offer, G.kit.offer, context->offer);
+    else if (epoch != G.kit.epoch || epoch != context->rules_epoch)
+        snprintf(said, sizeof said, "the rules epoch differs (asked %u, kit %u, context %u)", epoch, G.kit.epoch, context->rules_epoch);
+    else if (G.kit.generation != context->save_generation)
+        snprintf(said, sizeof said, "the save's generation differs (kit %llu, context %llu)", (unsigned long long)G.kit.generation,
+                 (unsigned long long)context->save_generation);
     ReleaseSRWLockExclusive(&G.lock);
-    return ready;
+    if (why && cap) snprintf(why, cap, "%s", said);
+    return said[0] ? 0 : 1;
 }
+
+int hos_oot_coop_kit_ready(uint32_t offer, uint32_t epoch) { return hos_oot_coop_kit_check(offer, epoch, 0, NULL, 0) == 1; }
 
 /* The three counters a duel pins (docs/coop.md, "Diagnostic arena readiness and duel ledger"): this save's load, the area's scene,
    and the kit's readback. 1 only while the kit is verified, so a revoked or unfinished kit pins nothing. */

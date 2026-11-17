@@ -50,6 +50,8 @@ int hos_oot_coop_gameplay_ticket(unsigned slot, unsigned member, CoopGameplayTic
 int hos_oot_coop_gameplay_dispatch(const CoopGameplayTicket *ticket, const void *payload, size_t size, void *game);
 /* Temporary-kit readback, never a duel permission. Current accepted context only. */
 int hos_oot_coop_kit_ready(uint32_t offer, uint32_t epoch);
+/* The same look, told: 1 verified, 0 not (`why` names the first condition that failed), -1 the lock stayed busy for all of wait_ms. */
+int hos_oot_coop_kit_check(uint32_t offer, uint32_t epoch, uint32_t wait_ms, char *why, size_t cap);
 /* Generation counters for the native duel adapter (host/oot_coop_pvp.c): save load, area scene, verified kit. */
 int hos_oot_coop_duel_generations(uint64_t *save, uint64_t *area, uint64_t *kit);
 int hos_oot_coop_kit_token(char *out, size_t cap);

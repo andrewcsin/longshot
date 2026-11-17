@@ -2057,6 +2057,9 @@ age flag could not be read`; the placement would not take or did not settle; the
 Link was being placed; a duel already running; an unsupported build), and every control message from the other game that changes
 nothing is one line (`a Ready|status|cancel message from member N ... was ignored|is held for up to 10 s|was dropped after 10 s:
 <reason>`, at most one a second, with a `(+N more)` count; a message that is not a control message or never reached the queue).
+A Ready that finds the copy's sword-practice kit not verified names the condition that failed in the line (`... kit is not verified (the kit's state
+is 4, not ready (2))`, the temporary capability, the offer, the rules epoch or the save's generation), and a kit lock that another thread holds for
+a moment is waited out for up to 600 ms (the time the PvP update keeps its last good read of the kit) instead of reading as "not verified".
 Link and his held sword are named to the power reader from the first update in a room with signed terms, so the practice swing
 before Ready counts. Placement asks the game whether Link is safe to move; the menu's flight option reads -1 with the debug tools
 off and that is not flight (the same defect once refused every Go to friend).

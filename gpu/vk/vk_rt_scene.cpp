@@ -353,9 +353,39 @@ struct MeshPush {
     uint64_t records, result, count;
     uint32_t words, cap, pos, header;
     uint64_t pool;                   // (a static shadow map's draw: the area's pool, header bit 30)
-    uint32_t pool_bytes, pad;
+    uint32_t pool_bytes;
+    float most_edge;                 // (a triangle with a longer edge is left out, 2 m a falling leaf's; 0: none: mesh_edge)
 };
 static_assert(sizeof(MeshPush) == 120, "rt_scene_mesh.comp's push constants");
+/// RX_VK_RT_MESH_EDGE=<metres> (30): a triangle rt_scene_mesh.comp builds (the mesh-shader foliage, a captured draw; not the static
+/// shadow map's pool) with an edge longer than this is left out: a corner its stage parks off the view makes one that spans the area
+/// (2 m for a falling leaf's draw). 0: no check. RX_VK_RT_MESH_EDGE_CTL=<file>: a test's number over it, read every quarter second
+float mesh_edge() {
+    static const float base = [] {
+        const char* e = getenv("RX_VK_RT_MESH_EDGE");
+        const float v = e && *e ? static_cast<float>(atof(e)) : 30.0f;
+        return v > 0.0f ? v : 0.0f;
+    }();
+    static const char* const path = getenv("RX_VK_RT_MESH_EDGE_CTL");
+    if (!path) return base;
+    static std::mutex m;
+    static float live = base;
+    static std::chrono::steady_clock::time_point next{};
+    std::lock_guard<std::mutex> lock(m);
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next) {
+        next = now + std::chrono::milliseconds(250);
+        float v = base;
+        if (FILE* f = fopen(path, "rb")) {
+            if (fscanf(f, "%f", &v) != 1) v = base;
+            fclose(f);
+        }
+        v = v > 0.0f ? v : 0.0f;
+        if (v != live) logf("rt mesh edge: %g m (RX_VK_RT_MESH_EDGE_CTL)", v);
+        live = v;
+    }
+    return live;
+}
 /// A mesh draw across frames (its program and which draw of it in the frame): its bottom level, the corners it is sized for
 struct MeshEntry {
     Blas b;
@@ -1858,6 +1888,7 @@ void capture_static_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
             vp[r * 4 + k] = sum;
         }
     MeshPush mp{};
+    mp.most_edge = mesh_edge();
     if (!invert4(vp, mp.inv_vp)) return;
     const uint64_t pk = mix(p.key, 0x57a71c57ull), key = mix(pk, S.static_mesh_nth[pk]++);
     const uint64_t frame = texture_frame_no();
@@ -2032,6 +2063,7 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     }
     const uint64_t bytes = ((uint64_t)e.cap * 12 + 15) & ~15ull;
     MeshPush mp{};
+    mp.most_edge = mesh_edge();
     if (S.mesh_arena_used + bytes > S.mesh_arena_bytes || !invert4(vp, mp.inv_vp)) return;
     e.alpha = {};   // (made again below with this capture's triangles)
     e.alpha_why = cards ? hit::Why::kNotBaked : S.mesh_uv ? hit::Why::kNoTexture : hit::Why::kSolidMesh;
@@ -4566,6 +4598,7 @@ void scene_xfb_end(VkCommandBuffer cmd) {
     }
     const uint64_t bytes = ((uint64_t)e.cap * 12 + 15) & ~15ull;
     MeshPush mp{};
+    mp.most_edge = mesh_edge();
     // (a falling leaf's triangles: into the leaves' arena, for the next frame's top level)
     if (x.leaf ? M.leaf_arena_used + bytes > M.leaf_arena_bytes : M.mesh_arena_used + bytes > M.mesh_arena_bytes) return;
     if (!invert4(x.vp, mp.inv_vp)) return;

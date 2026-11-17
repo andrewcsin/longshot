@@ -29,7 +29,8 @@ layout(push_constant) uniform P {
     uint header;                     // (the header's words; bit 31: positions captured by transform feedback: no validity
                                      // word, and the depth already Vulkan's, (z + w) / 2, turned back to the game's)
     uint64_t pool;                   // (bit 30: the area's pool)
-    uint pool_bytes, pad;
+    uint pool_bytes;
+    float most_edge;                 // (RX_VK_RT_MESH_EDGE: the longest edge kept, 2 m a falling leaf's; 0: no check)
 } pc;
 
 void main() {
@@ -88,7 +89,7 @@ void main() {
         //  at 125% (the falling leaves' area and the mesh-shader foliage's reach grow) the AO and sun rays went 0.45 -> 7.8 ms. An edge
         //  over kMostEdge metres (2 m for a falling leaf's draw): not a triangle of this geometry, left out. Meshlets and particles
         //  have no triangle that long; the world's large surfaces are the notes' static draws, not built here.)
-        const float kMostEdge = (pc.header & 0x10000000u) != 0u ? 2.0 : 30.0;   // (bit 28: a falling leaf's draw, small cards)
+        const float kMostEdge = (pc.header & 0x10000000u) != 0u ? min(pc.most_edge, 2.0) : pc.most_edge;   // (bit 28: a falling leaf's draw, small cards)
         vec3 corner[3];
         for (uint c = 0u; c < 3u; c++) {
             const uint at = header + (tri + c) * pc.words + pc.pos;
@@ -100,7 +101,7 @@ void main() {
             ok = ok && p.w != 0.0 && !any(isinf(corner[c])) && !any(isnan(corner[c]));
         }
         world = corner[v - tri];
-        if (ok && !pooled)   // (the static shadow map's pool is the world's own geometry: left as it is)
+        if (ok && !pooled && kMostEdge > 0.0)   // (the static shadow map's pool is the world's own geometry: left as it is)
             ok = distance(corner[0], corner[1]) <= kMostEdge && distance(corner[1], corner[2]) <= kMostEdge &&
                  distance(corner[2], corner[0]) <= kMostEdge;
     }

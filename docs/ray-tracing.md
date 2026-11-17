@@ -184,6 +184,14 @@ records buffer; right after such a pre-pass draw `rt_scene_mesh.comp` turns the 
 bottom level is built from them. Each mesh draw is captured every 4th frame, in turn (`RX_VK_RT_MESH_EVERY`), so a blade
 of grass in the structure is up to 3 frames behind the wind. The cascades' own mesh draws are captured the same way.
 
+A corner the game parks off the view (a faded foliage instance, a particle out of its life) comes back from the clip-space
+unprojection at a finite but far place, and its triangle would span the area: every ray traverses it and the sun draws a
+huge flickering shadow (Kokiri Forest at Foliage distance 125%: the rays' pass 0.45 to 7.8 ms). So `rt_scene_mesh.comp`
+unprojects a triangle's three corners together and leaves it out when an edge is longer than 30 m (2 m for a falling
+leaf's draw; `RX_VK_RT_MESH_EDGE`). The static shadow map's pool, the world's own geometry, is not checked. With the
+check off and down to 0.05 m, the sun and AO views of five areas at Foliage 100% differ no more than two shots of the same
+camera do.
+
 With native mesh shaders (the default) the same capture runs for the ray tracing alone: after a native task/mesh draw of
 the pre-pass or of a sun cascade whose bottom level is due, `draw()` runs once more with the program's compute fallback
 variant (`mesh_fallback_forced`), its task and mesh stages writing the records and nothing drawn, and the cards are cut by
@@ -538,6 +546,7 @@ The reflections run inside the game's lit passes, so the pass report cannot name
 | `RX_VK_RT_REFL_SCREEN=1` | screen-space hits back in the reflections (off: every hit from the structure) |
 | `RX_VK_RT_REFL_GLOW`, `RX_VK_RT_REFL_NEAR`, `RX_VK_RT_REFL_NEAR_FAR`, `RX_VK_RT_REFL_BOUND` | a hit's emission scale (1); the near-hit fade, metres and metres a metre of distance (0.1, 0.004); a flat-lit hit's bound against the kept picture around it (1.5, 0 none) |
 | `RX_VK_RT_MESH_EVERY=<n>` | a mesh draw, or a draw captured by transform feedback, captured every n-th frame (4) |
+| `RX_VK_RT_MESH_EDGE=<m>`, `RX_VK_RT_MESH_EDGE_CTL=<file>` | the longest edge of a mesh or captured draw's triangle kept (30 m; a falling leaf's 2 m at most; 0 no check); a test's live number over it, read every quarter second |
 | `RX_VK_RT_LEAF_PROGS=<keys>`, `=none` | the falling leaves' programs captured for the sun's rays (`5bea5f63bbd3d665`); none |
 | `RX_VK_RT_XFB=0` | the cascades' transform feedback capture off (on by default: the Lost Woods' falling leaves in) |
 | `RX_VK_RT_REMEMBER=0` | static models out of the camera's view not kept as casters (interiors lose their roofs) |

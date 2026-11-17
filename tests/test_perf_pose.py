@@ -37,8 +37,8 @@ from srccut import between, block   # noqa: E402
 
 def cut(source, tap):
     """The host's pieces, in the order the source has them, as one header; and the check the bridge's camera is the one run"""
-    state_camera = block(tap, "static int state_camera(double *yaw) {")
-    if ("const double x = at[0] - eye[0], z = at[2] - eye[2];" not in state_camera
+    state_camera = block(tap, "static int state_camera(double *yaw, double *pitch) {")   # (the pitch is the Bug report's, beside the heading)
+    if ("const double x = at[0] - eye[0], z = at[2] - eye[2]," not in state_camera
             or "*yaw = atan2(x, z) * 57.29577951308232;" not in state_camera):
         raise SystemExit("FAIL: the bridge's camera (oot_state_tap.c state_camera) is not the arithmetic tests/perf_pose_test.c runs "
                          "beside the pose: update bridge_camera there")

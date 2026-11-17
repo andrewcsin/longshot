@@ -64,6 +64,7 @@ static uint32_t recomp_load32(Ctx *c, uint64_t at) { return (uint32_t)recomp_loa
 static int save_loaded, save_child = 1;
 static char save_map[80];
 static void hos_log(const char *fmt, ...) { (void)fmt; }
+static void hos_place_loaded(int loaded) { (void)loaded; }   /* (host/oot_place.c: the map line's refresh tells the place line whether a save is loaded) */
 void rx_option_set(int id, int value) { (void)id, (void)value; }
 static int oot_item_count(Ctx *c, const char *name) { (void)c, (void)name; return save_loaded ? 0 : -1; }
 static int oot_gamedata_bool(Ctx *c, uint32_t hash, int *value) {

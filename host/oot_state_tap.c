@@ -9,14 +9,19 @@
    range-checked and missing/non-finite values are null. state_lock hands only copied JSON to the bridge. No lock is
    held over socket I/O. Samples stop when Link is not updated (title, pause, load); their frame and t expose staleness.
 
-   pos is in metres; facing and camera in degrees, 0 toward +z and 90 toward +x; life/max_life in quarter hearts.
+   pos is in metres; facing, camera and camera_pitch in degrees (the heading 0 toward +z and 90 toward +x, the pitch positive looking
+   down); life/max_life in quarter hearts.
    A watched Enum is "#" followed by the hash of its value's name. Changed Bool/Int/Enum/UInt flags are keyed by hash;
    the first sample establishes a baseline, at most 32 changes are sent, and more counts any left out.
 
    GameDataMgr's typed containers have their count at +8, entries at +16, and a {u32 hash,u32 entry} table at +24,
-   probed from hash % size (+36), as host/hos_main.c's debug tools use them. Both lookup and scan cap the table size. */
+   probed from hash % size (+36), as host/hos_main.c's debug tools use them. Both lookup and scan cap the table size.
+
+   hos_oot_place_read, at the end, is not the bridge's: Link's place for the log's place: lines and the Insert menu's Bug report
+   (host/oot_place.c), read with these readers whether HOS_CONTROL is on or not. */
 #include "hos.h"
 #include "control.h"
+#include "oot_place.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -41,6 +46,9 @@ extern volatile LONG64 hos_present_count;   /* (host/nvn_native.c: the game's pr
 #define STATE_RUPEES 0xa77921d7u     /* PlayerStatus.CurrentRupee (Int) */
 #define STATE_PROMPT 0x9824206cu     /* the A button's action (String64; its name is not known) */
 #define STATE_MUSIC 0xcad3ffe5u      /* the music playing (String64; its name is not known) */
+#define STATE_WORLD_SLOT 0x84c9e898ULL   /* the world manager's holder (host/hos_main.c oot_set_time) */
+#define STATE_WORLD_CLOCK 0x510          /* the world manager's clock (docs/oot/environment.md, "The clock") */
+#define STATE_CLOCK_SECONDS 0x28         /* the clock's seconds of the day, 0 to 86399 */
 
 enum { KIND_BOOL, KIND_INT, KIND_FLOAT, KIND_ENUM, KIND_TEXT, KIND_UINT, KINDS };
 /* each container's place in GameDataMgr, the size of its entries and where an entry keeps its value (a String64's: a
@@ -229,8 +237,10 @@ static double state_wrap(double d) {
     return (d < 0 ? d + 360.0 : d) - 180.0;
 }
 
-/* The gameplay camera's yaw (degrees, 0 toward +z, 90 toward +x), 0 when it cannot be read */
-static int state_camera(double *yaw) {
+/* The gameplay camera's heading and pitch (degrees) from the line between its view's eye and target, 0 when it cannot be read: the
+   heading 0 toward +z and 90 toward +x, the pitch 0 level and positive looking down. The bridge's camera and camera_pitch, and the
+   camera of the place line (hos_oot_place_read, below), are these two numbers */
+static int state_camera(double *yaw, double *pitch) {
     const uint64_t manager = state_u64(state_u64(STATE_CAMERAS_SLOT));
     const uint64_t cameras = manager && state_u32(manager + 32) ? state_u64(manager + 40) : 0;
     const uint64_t camera = cameras ? state_u64(cameras) : 0, view = camera ? state_u64(camera + 120) : 0;
@@ -238,9 +248,10 @@ static int state_camera(double *yaw) {
     if (!view || state_u64(view) != STATE_VIEW_VTABLE || !state_peek(view + 96, eye, sizeof eye) ||
         !state_peek(view + 120, at, sizeof at))
         return 0;
-    const double x = at[0] - eye[0], z = at[2] - eye[2];
-    if (!(x * x + z * z > 1e-9) || !isfinite(x) || !isfinite(z)) return 0;
+    const double x = at[0] - eye[0], z = at[2] - eye[2], level = x * x + z * z;
+    if (!(level > 1e-9) || !isfinite(level) || !isfinite(eye[1]) || !isfinite(at[1])) return 0;
     *yaw = atan2(x, z) * 57.29577951308232;
+    *pitch = atan2(eye[1] - at[1], sqrt(level)) * 57.29577951308232;
     return 1;
 }
 
@@ -526,9 +537,9 @@ void hos_oot_state_tap(uint64_t actor) {
     else state_put(l, ",\"pos\":null");
     if (state_float(mgr, STATE_ROT, &rot)) state_put(l, ",\"facing\":%.1f", state_wrap(rot + 180.0));
     else state_put(l, ",\"facing\":null");
-    double yaw;
-    if (state_camera(&yaw)) state_put(l, ",\"camera\":%.1f", yaw);
-    else state_put(l, ",\"camera\":null");
+    double yaw, pitch;
+    if (state_camera(&yaw, &pitch)) state_put(l, ",\"camera\":%.1f,\"camera_pitch\":%.1f", yaw, pitch);
+    else state_put(l, ",\"camera\":null,\"camera_pitch\":null");
     const uint64_t events = state_u64(state_u64(STATE_EVENTMGR_SLOT));
     uint64_t event;
     state_put(l, ",\"event\":%s", events && state_peek(events + 104, &event, sizeof event) ?
@@ -590,4 +601,30 @@ void hos_oot_state_tap(uint64_t actor) {
     AcquireSRWLockExclusive(&state_lock);
     state_schedule();
     ReleaseSRWLockExclusive(&state_lock);
+}
+
+/* Where Link is, for the log's place: lines and the Insert menu's Bug report (host/oot_place.c): the map, his age, position,
+   facing and the gameplay camera's yaw and pitch as the sample above reads them (with HOS_CONTROL off too: this is the host's
+   own, twice a second), and the game's clock. Called from Link's update with the actor, under the same lock as
+   hos_oot_state_tap, and read as it reads: bounded, and a part that cannot be read is left out (the camera too: a view that
+   cannot be read, or one without a heading, leaves both its yaw and its pitch out). 0 when there is no map, or one is loading:
+   the map's name and the actor's position are then not of one map. */
+int hos_oot_place_read(uint64_t actor, HosPlace *out) {
+    const uint64_t mgr = state_u64(state_u64(STATE_GAMEDATA_SLOT));
+    int64_t v;
+    float p[3], rot;
+    double yaw, pitch;
+    memset(out, 0, sizeof *out);
+    out->clock_s = -1;
+    if (!mgr || !state_text(mgr, STATE_MAP, out->map) || !out->map[0]) return 0;
+    if (state_number(mgr, KIND_BOOL, STATE_LOADING, &v) && v) return 0;
+    out->age = state_number(mgr, KIND_BOOL, STATE_CHILD, &v) ? (v ? 1 : 0) : -1;
+    if (state_peek(actor + STATE_LINK_POS, p, sizeof p) && isfinite(p[0]) && isfinite(p[1]) && isfinite(p[2]))
+        out->have_pos = 1, memcpy(out->pos, p, sizeof p);
+    if (state_float(mgr, STATE_ROT, &rot)) out->have_facing = 1, out->facing = (float)state_wrap(rot + 180.0);
+    if (state_camera(&yaw, &pitch)) out->have_camera = 1, out->camera_yaw = (float)state_wrap(yaw), out->camera_pitch = (float)pitch;
+    const uint64_t world = state_u64(state_u64(STATE_WORLD_SLOT)), clock = world ? state_u64(world + STATE_WORLD_CLOCK) : 0;
+    uint32_t seconds;
+    if (clock && state_peek(clock + STATE_CLOCK_SECONDS, &seconds, sizeof seconds) && seconds < 86400) out->clock_s = (int)seconds;
+    return 1;
 }

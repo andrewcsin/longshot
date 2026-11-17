@@ -196,7 +196,7 @@ none comes, so the last snapshot is returned with its original `frame` and `t`. 
 | `frame`, `t` | Present number and host monotonic seconds when sampled |
 | `map` | The sampled map, or `null` |
 | `pos` | Link's `[x, y, z]` in metres (in a cutscene, the actor's position) |
-| `facing`, `camera` | Link's and the gameplay camera's yaw in degrees (0 toward +z, 90 toward +x) |
+| `facing`, `camera`, `camera_pitch` | Link's yaw, the gameplay camera's yaw and its pitch in degrees: yaw 0 toward +z, 90 toward +x; pitch 0 level, positive looking down |
 | `event`, `loading`, `age` | An event playing (cutscene, conversation, map change), a map loading, `"child"` or `"adult"` |
 | `life`, `max_life`, `rupees` | Quarter hearts, maximum quarter hearts, rupees |
 | `prompt`, `music` | The A button's action and the music, as the game names them |

@@ -581,7 +581,7 @@ def wiring(root, tap, mutation):
             check("0x%08xu" % value in main_c, "hos_main.c has another hash for " + name)
 
 
-CORE_FIELDS = ("t", "frame", "map", "pos", "facing", "camera", "event", "loading", "age", "life", "max_life",
+CORE_FIELDS = ("t", "frame", "map", "pos", "facing", "camera", "camera_pitch", "event", "loading", "age", "life", "max_life",
                "rupees", "prompt", "music")
 MUTATIONS = tuple("drop-" + field for field in CORE_FIELDS) + (
     "cadence", "default-cadence", "independent", "null-range", "nonfinite", "lookup-cap", "changes-cap", "hash",
@@ -861,7 +861,7 @@ def socket_cases(fixture, module, address):
         check("flags" not in plain and "changed" not in plain and "more" not in plain,
               "unrequested fields leaked to a default subscriber")
         want = {"map": "KokiriForest_Child", "pos": [-20.1, 0.0, 6.8], "facing": 108.6, "camera": 45.0,
-                "event": True, "loading": False, "age": "child", "life": 12, "max_life": 12, "rupees": 5,
+                "camera_pitch": 35.3, "event": True, "loading": False, "age": "child", "life": 12, "max_life": 12, "rupees": 5,
                 "prompt": "Open", "music": 'BGM_"House"\x01'}
         for key, value in want.items():
             check(one.get(key) == value, "%s is %r, not %r" % (key, one.get(key), value))
@@ -887,7 +887,7 @@ def socket_cases(fixture, module, address):
         fixture.step("unreadable")
         fixture.step("sample 112")
         three = fast.event("fast", 112)
-        check(three["map"] is None and three["camera"] is None and three["event"] is False,
+        check(three["map"] is None and three["camera"] is None and three["camera_pitch"] is None and three["event"] is False,
               "unreadable text/view or stopped event: %r" % three)
         check(three["life"] == 12 and three["prompt"] == "Open" and three["changed"] == {},
               "unreadable map discarded readable fields")

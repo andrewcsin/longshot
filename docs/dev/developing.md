@@ -267,6 +267,60 @@ launcher); started from a terminal, it logs to stderr.
 
 What the renderer's frame and timing lines mean: [profiling](reference/profiling.md#reading-the-renderers-log-lines).
 
+### Where Link is: the `place:` log line and the Bug report
+
+The host reads where Link is twice a second while the game updates him (`hos_oot_place_read` in `host/oot_state_tap.c`,
+the state tap's readers; with `HOS_CONTROL` on or off), and keeps it as one line a person can paste (`host/oot_place.c`):
+
+```
+KokiriForest_Child (child), 13:20, facing 90, camera 45 12, !pos -52.5 149.9 180.2
+```
+
+| Part | What it is |
+|---|---|
+| `KokiriForest_Child` | the scene's name as the game spells it: the name the log's `map:` line has had since the first Bug report |
+| `(child)` | `(child)`, `(adult)` or `(age not known)` |
+| `13:20` | the game's clock, 24 hours (the world manager's clock; a dungeon shows a fixed 06:00 on screen, the clock behind it runs on) |
+| `facing 90` | the way Link faces, whole degrees from -180 to 179, 0 toward +z, 90 toward +x: the control bridge's `facing` ([game fields](reference/control-bridge.md#status)) |
+| `camera 45 12` | the gameplay camera's yaw and then its pitch, whole degrees: the yaw from -180 to 179 with 0 toward +z and 90 toward +x (the bridge's `camera`), the pitch 0 level and positive looking down (the bridge's `camera_pitch`) |
+| `!pos -52.5 149.9 180.2` | Link's position, one decimal, in the game's units (metres): the bridge's `pos`, written as the live input file's `!pos X Y Z` command |
+
+The `!pos` part comes last so that cutting the line from `!pos` to its end gives a command to paste into the live input file
+(`HOS_INPUT_LIVE`, [scripted input](#scripted-input)): `!pos X Y Z` puts Link at that position in the map he is in. It needs a
+build that has that command; a build without it ignores the line. `facing` and `camera` are for the person reading, who looks
+that way by hand: the command takes the three position numbers and nothing else (it refuses a line with more).
+
+A part that cannot be read is left out with its comma, and with no map there is no line (a map still loading is no place: its
+name and Link's position are not then of one map). The camera needs its yaw and its pitch both: a view that cannot be read, or
+one looking straight up or down, so with no heading, leaves it out. `!pos` is there only with a position (a facing and a camera
+are still printed without one), and a clock that cannot be read leaves out `13:20`. A number that is not a number or is absurd
+(coordinates beyond 1e8, angles of 1e6 or more) counts as not read. The game has no room number to read, so the line has none.
+Positions are not personal, and nothing else is in the line: no name, no path, nothing of a save. The grammar is fixed, every
+part after the age optional and in this order:
+
+```
+<map> (<age>)[, HH:MM][, facing F][, camera YAW PITCH][, !pos X Y Z]
+```
+
+`tests/test_oot_place.py` reads every line back with it, hands the end of each line from `!pos` to a copy of the live input
+file's parser, and checks that the examples in this file, in the issue form and in the headers are lines of it.
+
+It goes to two places.
+
+- **The log.** `place: <line>` in `longshot_log.txt`, written when the map or Link's age changed (at once; the first reading of a
+  map has Link where the load put him and the facing and camera of the map before, so a second line follows 2 s later when his
+  entry has changed what the line says), and otherwise only when Link is at least 3 units from where the last `place:` line put him and at
+  least 5 s have passed: standing still writes nothing, running writes one line every 5 s at most (about 85 bytes). The `map:` line
+  stays as it was, written on a change only. A crash report or a log read later says where the game was with its last `place:`
+  line (the crash window takes facts from every line of the log, not only the last ones it shows).
+- **The Bug report** (Gameplay tab). When its key is pressed the menu asks the host for the place read last (`MkwVkHost.place`,
+  appended after the Mods tab's `cheat_set`, API version 36): its line and how many ms ago it was read. `report.txt`'s "Where in
+  the game" gives it as its first line, which is also the link's `where` field, and says in the second where it comes from: read
+  from the game (at most 10 s old), read from the game but `N s` before (the game's own pause menu and a loading screen do not
+  update Link), or, when the host has read none (a start, or back at the title or the file select, where the place is forgotten),
+  the last `place:` line of this run's log, then the last `map:` line, then "Not known". "The run before was last at ..." gives
+  the place the run before ended at, which is where the game crashed when it did.
+
 ### Crash records
 
 After a crash the game writes `bug-reports/pending/crash-<UTC time>.txt` beside the log: version, time, exception or

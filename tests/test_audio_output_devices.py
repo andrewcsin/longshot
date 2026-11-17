@@ -71,6 +71,8 @@ def check_host_callbacks(api, backend):
     assert len(fields) == len(table), 'Host interface/initializer lengths differ'
     start = fields.index('take_text')   # (later versions append their own after these)
     assert fields[start:start + len(expected)] == list(expected), 'Append monitor callbacks after out-of-memory without shifting earlier callbacks'
+    after = fields.index('cheat_set') + 1   # (version 35's, the Mods tab's, is the host table's tail on main; the Bug report's place follows it)
+    assert fields[after] == 'place' and table[after] == 'hos_oot_place_line', 'Append the Bug report place after the Mods tab callbacks, without shifting earlier callbacks'
     for field, value in expected.items():
         assert table[fields.index(field)] == value, 'Wrong host callback slot: ' + field
 
@@ -83,6 +85,7 @@ PARSER = r'''
 #include "gpu/vk/vk_api.h"
 _Static_assert(MKWVK_API_VERSION >= 26, "performance info needs a new ABI version");
 _Static_assert(MKWVK_API_VERSION >= 30, "opt-in pose sampling extends the performance ABI");
+_Static_assert(MKWVK_API_VERSION >= 36, "the Bug report's place is the version-36 slot");
 _Static_assert(offsetof(MkwVkHost, options_path) == offsetof(MkwVkHost, take_text) + sizeof(((MkwVkHost *)0)->take_text),
                "keep the version-23 settings path after text input");
 _Static_assert(offsetof(MkwVkHost, audio_output_count) == offsetof(MkwVkHost, options_path) + sizeof(((MkwVkHost *)0)->options_path),
@@ -101,6 +104,8 @@ _Static_assert(offsetof(MkwVkHost, monitor_info) == offsetof(MkwVkHost, monitor_
                "monitor info slot follows monitor count");
 _Static_assert(offsetof(MkwVkHost, monitor_select) == offsetof(MkwVkHost, monitor_info) + sizeof(((MkwVkHost *)0)->monitor_info),
                "monitor select slot follows monitor info");
+_Static_assert(offsetof(MkwVkHost, place) == offsetof(MkwVkHost, cheat_set) + sizeof(((MkwVkHost *)0)->cheat_set),
+               "append the Bug report's place after the Mods tab's callbacks without shifting earlier callbacks");
 int main(void) {
     char id[HOS_OUTPUT_ID_CAP] = "old";
     assert(audio_output_copy_id(id, sizeof id, "opaque=id") && !strcmp(id, "opaque=id"));

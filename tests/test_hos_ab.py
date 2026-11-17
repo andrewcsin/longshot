@@ -363,9 +363,9 @@ def wiring_checks():
         fail("host/rx_backend.c: rx_nvn_present does not count the frame (hos_ab_present) before the renderer presents")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    # (the Mods tab's functions, version 35, come after it)
-    if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:] != [
-            "hos_mod_info", "hos_mod_edit", "hos_mods_changed", "hos_cheat_info", "hos_cheat_set"]:
+    # (the Mods tab's functions, version 35, come after it; later versions append after those)
+    mods = ["hos_mod_info", "hos_mod_edit", "hos_mods_changed", "hos_cheat_info", "hos_cheat_set"]
+    if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:][:len(mods)] != mods:
         fail("host/rx_backend.c: vk_host does not have hos_ab_frame (MkwVkHost.ab_frame, version 34) right before the "
              "Mods tab's functions")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")

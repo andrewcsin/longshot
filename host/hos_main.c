@@ -20,6 +20,7 @@
 #include "game_layout.h"
 #include "options_path.h"
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
+#include "oot_place.h"   /* (where Link is: the log's place: line, the Bug report's live place) */
 #include "../gpu/vk/vk_api.h"
 #include "../gpu/vk/oot_cheat_items.h"
 #include <math.h>
@@ -757,6 +758,7 @@ static void oot_inventory_refresh(Ctx *c, int64_t now) {
         if (!i) loaded = count >= 0;
         rx_option_set(OOT_CHEAT_ITEM_BASE + (int)i, count);
     }
+    hos_place_loaded(loaded);   /* (back at the title or the file select, the place read last is no longer where anything is) */
     {   /* Link's age for the Debug tab's Switch age row: 0 child, 1 adult, -1 no save loaded (Sequence_IsChildhood) */
         int child = 1;
         rx_option_set(OOT_CHEAT_AGE_ID, loaded && oot_gamedata_bool(c, 0xcea220d3u, &child) ? (child ? 0 : 1) : -1);
@@ -1815,6 +1817,11 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     oot_update_player_cheats(c, actor, components);
     void hos_oot_state_tap(uint64_t actor);   /* the control bridge's copied snapshot and per-connection samples */
     hos_oot_state_tap(actor);
+    {   /* where Link is: twice a second, for the log's place: lines and the Insert menu's Bug report (host/oot_place.c) */
+        HosPlace place;
+        const int64_t seen = hos_now_ns();
+        if (hos_place_due(seen) && hos_oot_place_read(actor, &place)) hos_place_note(&place, seen);
+    }
     ReleaseSRWLockExclusive(&cheats_lock);
 #else
     (void)c;

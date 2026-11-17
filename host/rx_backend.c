@@ -71,6 +71,7 @@ int hos_nfc_state(void);
 const char *hos_nfc_dir(void);
 int hos_nfc_scan(int start);
 const char *hos_nfc_scan_name(void);
+int hos_oot_place_line(char *out, int cap, int64_t *age_ms);   /* oot_place.c: where Link is, for the Insert menu's Bug report */
 void hos_bind(int set, int button, int slot, int code);
 int hos_prompts_face(void);         /* prompts.c */
 int hos_prompts_live_parts(void);   /* prompts.c */
@@ -310,6 +311,7 @@ static const MkwVkHost vk_host = {
     hos_nfc_count, hos_nfc_name, hos_nfc_tap, hos_nfc_state, hos_nfc_dir, hos_nfc_scan, hos_nfc_scan_name,
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
     hos_mod_info, hos_mod_edit, hos_mods_changed, hos_cheat_info, hos_cheat_set,
+    hos_oot_place_line,   /* (version 36, longshot: where Link is, for the Bug report, host/oot_place.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

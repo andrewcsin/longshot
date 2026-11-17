@@ -1021,11 +1021,21 @@ def status(s, as_json=False):
 
 def history(s, n=20, as_json=False):
     p = os.path.join(state_dir(s), "history.jsonl")
+    recs, malformed = [], 0
     try:
         with open(p, encoding="utf-8") as f:
-            recs = [json.loads(l) for l in f if l.strip()][-n:]
+            for line in f:
+                if not line.strip():
+                    continue
+                try:
+                    recs.append(json.loads(line))
+                except json.JSONDecodeError:
+                    malformed += 1
     except (OSError, ValueError):
         recs = []
+    if malformed:
+        say("warning: skipped %d malformed history line%s in %s" % (malformed, "s" if malformed != 1 else "", p))
+    recs = recs[-n:]
     if as_json:
         print(json.dumps(recs, indent=1))
         return 0

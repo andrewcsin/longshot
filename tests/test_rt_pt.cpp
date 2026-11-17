@@ -208,6 +208,18 @@ int main() {
             pt::Live l;
             CHECK("reflskip is on by default and has its word", l.refl_skip && pt::live_word(l, "reflskip=0") && !l.refl_skip && pt::live_word(l, "reflskip=1") && l.refl_skip);
         }
+        {
+            pt::Snapshot e = q;
+            e.emission = true;
+            pt::Counts ec;
+            ec.w[pt::kCntEyeNone] = 3, ec.w[pt::kCntEyeZero] = 4, ec.w[pt::kCntEyeGlow] = 5, ec.w[pt::kCntEyeWin] = 6, ec.w[pt::kCntEyeBright] = 7, ec.w[pt::kCntHitGlow] = 8, ec.w[pt::kCntHitWin] = 9, ec.w[pt::kCntHitWinZero] = 2;
+            ec.w[pt::kCntWinFlagged] = 54, ec.w[pt::kCntWinMeasured] = 11, ec.w[pt::kCntWinHeld] = 20, ec.w[pt::kCntWinMean] = 20 * 51;
+            ec.w[pt::kCntEmitHits] = 4, ec.w[pt::kCntEmitSum] = 4 * 51;
+            const std::string t = pt::status_line(e, ec);
+            CHECK("the eye ray's classes, the hits' kinds and the window slots are told", t.find("covered pixels that were asked (18): no instance 3, a slot with no emission record 4, a glow-family record 5, a window record (alpha 3) 6; 7 pixels the game shows bright") != std::string::npos &&
+                                                                                       t.find("8 on a glow-family slot, 9 on a window slot (2 of them with no measured mean") != std::string::npos && t.find("54 flagged alpha 3, 11 measured this frame, 20 hold a mean, their mean luminance 0.0498") != std::string::npos);
+            CHECK("a small average is not truncated to nothing", t.find("4 hits carried one, 0.0498 on average") != std::string::npos);
+        }
         const float gc[3] = {1.5f, 0.25f, 0.125f};
         std::memcpy(&c.w[pt::kCntProbe + 1], &gc[0], 4), std::memcpy(&c.w[pt::kCntProbe + 2], &gc[1], 4), std::memcpy(&c.w[pt::kCntProbe + 3], &gc[2], 4);
         c.w[pt::kCntProbe] = 1u | (3u << 8) | (128u << 16) | (1u << 24), c.w[pt::kCntProbe + 4] = 0x00ff8000u, c.w[pt::kCntProbe + 5] = 0x000a0a0au;
@@ -234,9 +246,9 @@ int main() {
         pt::Counts c;
         pt::Snapshot q;
         q.emission = true, q.emis_clamp = 200.0f;
-        c.w[pt::kCntEmitHits] = 40, c.w[pt::kCntEmitSum] = 40 * 16 * 5, c.w[pt::kCntEmitMax] = 16 * 90, c.w[pt::kCntEmitPixels] = 123;
+        c.w[pt::kCntEmitHits] = 40, c.w[pt::kCntEmitSum] = 40 * 1024 * 3, c.w[pt::kCntEmitMax] = 1024 * 90, c.w[pt::kCntEmitPixels] = 123;
         const std::string t = pt::status_line(q, c);
-        CHECK("the status says what the light is made of and the emission's counters", t.find("the light is made of the emission alone, no lights") != std::string::npos && t.find("40 hits carried one, 5.000 on average (after the clamp of 200), the largest 90.000") != std::string::npos &&
+        CHECK("the status says what the light is made of and the emission's counters", t.find("the light is made of the emission alone, no lights") != std::string::npos && t.find("40 hits carried one, 3.0000 on average (each held to 4 for the average; after the clamp of 200), the largest 90.0000") != std::string::npos &&
                                                                                            t.find("123 covered pixels showed their own") != std::string::npos);
         q.emis_measure = true;
         c.w[pt::kCntEmitCmpN] = 4, c.w[pt::kCntEmitRec] = 4 * 16 * 10, c.w[pt::kCntEmitMeas] = 4 * 16 * 8;

@@ -93,6 +93,12 @@ bool passes(uint64_t program) {
     return true;
 }
 
+void rules_changed() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    S.dirty = true;
+}
+
 void set_probing(bool on) {
     State& S = st();
     std::lock_guard lk(S.mu);

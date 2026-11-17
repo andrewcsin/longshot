@@ -432,9 +432,22 @@ enum : uint32_t {
     kCntEmitRec,                               // (their records' luminance summed x 16)
     kCntEmitMeas,                              // (their measured luminance summed x 16)
     kCntProbeEye = 655,                        // (the probe's eye ray: 1 | hit << 1 | material slot << 8; the instance's number in the top level; the distance as a float)
-    kCntWords = kCntProbeEye + 3,
+    kCntEyeNone = 658,                         // (covered pixels whose eye ray met no instance)
+    kCntEyeZero,                               // (... met an instance whose slot has no emission record (alpha 0))
+    kCntEyeGlow,                               // (... a record of the glow family (alpha 1 or 2))
+    kCntEyeWin,                                // (... a window class's record (alpha 3))
+    kCntEyeBright,                             // (covered pixels the game shows bright (luminance over 0.15) whose slot has no record or that met no instance: what the mode shows dark)
+    kCntHitGlow,                               // (path hits on a slot of the glow family)
+    kCntHitWin,                                // (path hits on a slot of alpha 3)
+    kCntHitWinZero,                            // (... of them, whose measured mean was nothing: the slot was not on the screen lately)
+    kCntWinFlagged = 666,                      // (slots whose record says alpha 3 now)
+    kCntWinMeasured,                           // (... measured this frame (a covered pixel of it was on the screen))
+    kCntWinHeld,                               // (... holding a mean (weight above 0))
+    kCntWinMean,                               // (their means' luminance x weight, summed x 1024, each held to 8)
+    kCntProbeRec = 670,                        // (the probe pixel's slot record: red, green, blue, alpha as floats, and the measured mean's luminance)
+    kCntWords = kCntProbeRec + 5,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntWords == 658 && kCntWords <= 704, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntWords == 675 && kCntWords <= 704, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -600,15 +613,30 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                               "\nvk: rt path: probe pixel sees: instance %u of the top level at %.2f m, instance mask %#x, class %s, material slot %u, program %016llx (glassprog=%016llx), geometry %016llx, %u triangles; the guided draw's program is not kept by the guides (lateprobe lists the unguided draws by program)",
                               s.eye_instance, static_cast<double>(s.eye_distance), s.eye_mask, kind, s.eye_slot, static_cast<unsigned long long>(s.eye_program), static_cast<unsigned long long>(s.eye_program), static_cast<unsigned long long>(s.eye_geometry), s.eye_triangles);
             }
+            if (s.eye_hit) {
+                const int n = static_cast<int>(std::strlen(buf));
+                const auto fl = [&](uint32_t bits) { float x; std::memcpy(&x, &bits, sizeof x); return static_cast<double>(x); };
+                std::snprintf(buf + n, sizeof buf - static_cast<size_t>(n), "; the slot's emission record: %.4f %.4f %.4f alpha %.0f (0 none, 1 or 2 the glow family's mean, 3 a window class that is on), the measured mean's luminance %.4f",
+                              fl(c.w[kCntProbeRec]), fl(c.w[kCntProbeRec + 1]), fl(c.w[kCntProbeRec + 2]), fl(c.w[kCntProbeRec + 3]), fl(c.w[kCntProbeRec + 4]));
+            }
             at = static_cast<int>(std::strlen(buf));
         }
     }
     if (s.emission && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "\nvk: rt path: the light is made of %s: emission of the materials (the record's mean, a path that lands on a glowing surface takes it): %u hits carried one, %.3f on average (after the clamp of %.0f), the largest %.3f (a firefly's source: emisclamp); "
+                      "\nvk: rt path: the light is made of %s: emission of the materials (the record's mean, a path that lands on a glowing surface takes it): %u hits carried one, %.4f on average (each held to 4 for the average; after the clamp of %.0f), the largest %.4f (a firefly's source: emisclamp); "
                       "%u covered pixels showed their own surface's emission",
-                      s.lights ? "the stand-in lights and the emission" : "the emission alone, no lights", c.w[kCntEmitHits], c.w[kCntEmitHits] ? static_cast<double>(c.w[kCntEmitSum]) / 16.0 / c.w[kCntEmitHits] : 0.0, static_cast<double>(s.emis_clamp),
-                      static_cast<double>(c.w[kCntEmitMax]) / 16.0, c.w[kCntEmitPixels]);
+                      s.lights ? "the stand-in lights and the emission" : "the emission alone, no lights", c.w[kCntEmitHits], c.w[kCntEmitHits] ? static_cast<double>(c.w[kCntEmitSum]) / 1024.0 / c.w[kCntEmitHits] : 0.0, static_cast<double>(s.emis_clamp),
+                      static_cast<double>(c.w[kCntEmitMax]) / 1024.0, c.w[kCntEmitPixels]);
+        at = static_cast<int>(std::strlen(buf));
+    }
+    if (s.emission && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        const uint32_t eyed = c.w[kCntEyeNone] + c.w[kCntEyeZero] + c.w[kCntEyeGlow] + c.w[kCntEyeWin];
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "\nvk: rt path: what the eye ray found at the covered pixels that were asked (%u): no instance %u, a slot with no emission record %u, a glow-family record %u, a window record (alpha 3) %u; %u pixels the game shows bright (over 0.15) had no record and show dark; "
+                      "path hits by kind: %u on a glow-family slot, %u on a window slot (%u of them with no measured mean: the slot was not on the screen lately); window slots: %u flagged alpha 3, %u measured this frame, %u hold a mean, their mean luminance %.4f",
+                      eyed, c.w[kCntEyeNone], c.w[kCntEyeZero], c.w[kCntEyeGlow], c.w[kCntEyeWin], c.w[kCntEyeBright], c.w[kCntHitGlow], c.w[kCntHitWin], c.w[kCntHitWinZero], c.w[kCntWinFlagged], c.w[kCntWinMeasured], c.w[kCntWinHeld],
+                      c.w[kCntWinHeld] ? static_cast<double>(c.w[kCntWinMean]) / 1024.0 / c.w[kCntWinHeld] : 0.0);
         at = static_cast<int>(std::strlen(buf));
     }
     if (s.emission && s.emis_measure && at > 0 && static_cast<size_t>(at) < sizeof buf) {

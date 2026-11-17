@@ -64,7 +64,8 @@ it. The default waits until the bridge answers, then prints the socket's path. S
   `HOS_CONTROL_MEM=ro` allows reads, `rw` allows reads and writes (aliases: `r`/`read` for `ro`, `readwrite` for `rw`;
   case does not matter; any other value logs once and leaves it off). See [Guest memory](#guest-memory).
 - **What a client can do.** Anything the player can do with a controller and the Insert menu's settings (not its debug
-  tools). It can also write a PNG to any path the game's user can write, list the save folder, and end the game.
+  tools, except the ones below: `teleport`, `age` and `camera` are the Debug tab's own tools, asked for by their own
+  commands). It can also write a PNG to any path the game's user can write, list the save folder, and end the game.
 - **Bounded messages.** A request line is at most 64 KB (longer: `too_long`, and the rest of the line is skipped); an
   `id` at most 200 characters as JSON; at most 8 clients, 64 requests waiting, 256 inputs queued, 8 memory requests of
   1 MB each. Replies a client does not read are dropped with the client once 8 MB wait.
@@ -169,6 +170,7 @@ version.
 
 `map` is the game's own name for the map (`Sequence_CurrentBanc`), read on the game's thread with the player's update
 every 250 ms: the last one known, so it stays through loads and menus, and it is `null` until Link was first seen.
+`free_camera` is the free camera's state (see **camera**): `null` on a game with no such tool.
 `game` is the game's read-only snapshot from Link's update. A `status` request asks for one fresh snapshot; requests
 waiting together share that capture. The socket thread never reads the guest or blocks waiting for the game.
 If no Link update arrives within 250 ms (title, pause or loading), the reply keeps the last snapshot and its
@@ -403,6 +405,47 @@ With `"wait": false` the reply is at once, with `"sent": null`. The game logs it
 < {"id":14,"ok":true,"frame":7310,"age":"adult","sent":true,"map":"KokiriForest_Adult","accepted":true}
 ```
 
+**camera**: the free camera placed from a script (OoT). `x`, `y`, `z`: the eye in metres, the game's own coordinates (status's
+`game.pos` is Link's in the same ones); `yaw`: the heading it looks toward, in degrees, 0 toward +z and 90 toward +x (as
+`game.camera`); `pitch`: degrees, up positive, -88 to 88; `frames`: how many calls of the game's view hook to hold it (default
+60, 1 to 216000). The hook is the one the Free camera row uses, called about once a frame while the game builds its gameplay view,
+so frames are counted by it and not by wall time: a stall of the game is not a stall of the count. The request goes over the Free
+camera row and the foreground window (the Debug tools need not be on, the window need not be in front): on every call the pose
+written is the one asked, not moved from the last one. It changes the picture (what the game then draws follows the free camera, as the Free camera row
+shows); it does not move Link, the game's camera object, or the game's clock, and leaves Link's input alone. A later `camera`
+replaces one still running. `"off": true` (or `frames` 0) hands the view back to the game at once.
+
+```
+> {"id":20,"cmd":"camera","x":56.58,"y":140,"z":-34.73,"yaw":90,"pitch":-35,"frames":90}
+< {"id":20,"ok":true,"frame":7001,"camera":true,"frames":90}
+> {"id":21,"cmd":"camera","off":true}
+< {"id":21,"ok":true,"frame":7020,"camera":false,"frames":0}
+```
+
+The reply is at once; it does not say the game took it. The hook takes it at its next call: until then `status` has
+`free_camera.pending: true`. The request ends by itself, with a log line each (`cheats: camera request ...`):
+
+- when its frames are done: the view is the game's again (when the Free camera row is on, the player's flying goes on from the
+  last pose);
+- when the view of the gameplay camera is another object than the one it started on (an event's camera, an area's): handed
+  back, with both pointers in the log, since the pose may not mean the same there;
+- when a `camera` with `off` or a later `camera` takes over.
+
+A scene that is not being built (the title, a load, a pause) does not call the hook: nothing counts down and `pending` stays set,
+so wait with a timeout. Seen only in the supported build (the same hook as the Free camera row).
+
+`status`'s `free_camera`:
+
+```
+"free_camera":{"active":true,"scripted":true,"frames_left":71,"pending":false,
+               "pose":{"x":56.580,"y":140.000,"z":-34.730,"yaw":90.00,"pitch":-35.00}}
+```
+
+`active`: the hook is writing the view (a placing, or the Free camera row); `scripted`: a placing holds it, `frames_left` calls
+still to come; `pending`: an ask waits for the hook's next call; `pose`: what the hook last wrote (the eye in metres, yaw and
+pitch as for the command; `null` before the free camera was ever active), kept after it ends. A script waits for the end with
+`pending` false and `scripted` false in `status`.
+
 **quit**: the reply, then the game exits as when its window is closed (the log flushed, exit code 0). The socket is
 removed.
 
@@ -522,6 +565,8 @@ python -I scripts/longshot_ctl.py option set text_speed 3
 python -I scripts/longshot_ctl.py teleport                              # the destinations
 python -I scripts/longshot_ctl.py teleport 1 --arrive 30                # sent (or refused, and why), then arrived
 python -I scripts/longshot_ctl.py age adult --arrive 30                 # the Debug tab's Switch age, then reloaded
+python -I scripts/longshot_ctl.py camera 56.58 140 -34.73 --yaw 90 --pitch -35 --frames 90 --wait 20   # the free camera placed, until done
+python -I scripts/longshot_ctl.py camera --off                          # the view back to the game's camera
 python -I scripts/longshot_ctl.py release                               # this client's inputs and abandoned ones (--all)
 python -I scripts/longshot_ctl.py watch --events present,state --log "hid:"
 python -I scripts/longshot_ctl.py --json watch --events oot --every 6 --flags PlayerStatus.Life,0x31ab5580 --changes

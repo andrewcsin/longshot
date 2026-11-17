@@ -23,6 +23,8 @@ TOOLS = [
     r"void hos_oot_flight_pose\(",
     r"void hos_oot_lift_player\(",
     r"static void oot_build_free_view\(",
+    r"int hos_oot_camera_ask\(",
+    r"int hos_oot_camera_state\(",
     r"void hos_oot_free_view\(",
     r'getenv\("HOS_OOT_PROTECT_HEARTS"\)',
 ]
@@ -80,18 +82,23 @@ def first_statement(lines, index):
 
 def free_view_restart(text):
     """The free camera starts over from the game's eye only when it was not active: a long gap between two calls or another
-    view object of camera zero used to restart it (the camera was back where the game had it)."""
-    m = re.search(r"static void oot_build_free_view\(.*?\n}\n", text, re.S)
+    view object of camera zero used to restart it (the camera was back where the game had it). A placing from the bridge ends
+    when the view changes and is not moved by the player's input."""
+    m = re.search(r"static int free_view_script\(.*?static void oot_build_free_view\(.*?\n}\n", text, re.S)
     if not m:
-        return ["oot_build_free_view not found"]
+        return ["the free camera's functions (free_view_script ... oot_build_free_view) not found"]
     body = m.group(0)
     problems = []
-    if not re.search(r"if \(!active_view\) \{\s+double target\[3\];", body):
-        problems.append("oot_build_free_view does not restart from the game's eye only when no view was active")
+    if not re.search(r"else if \(!f->active_view\) \{\s+double target\[3\];", body):
+        problems.append("the free camera does not restart from the game's eye only when no view was active")
     if re.search(r"elapsed\s*>\s*500000000|active_view\s*!=\s*view\s*\|\|", body):
-        problems.append("oot_build_free_view restarts on a gap or on another view again")
-    if "active_view = last_view = view;" not in body:
-        problems.append("oot_build_free_view does not take the view on every call")
+        problems.append("the free camera restarts on a gap or on another view again")
+    if "f->active_view = f->last_view = view;" not in body:
+        problems.append("the free camera does not take the view on every call")
+    if not re.search(r"f->script_view != view\) \{[^}]*the view changed[^}]*f->script_frames = 0;", body, re.S):
+        problems.append("a placing from the bridge is not handed back when the view changes")
+    if not re.search(r"const int control = !scripted &&", body):
+        problems.append("the player's input moves a placing from the bridge")
     return problems
 
 

@@ -18,6 +18,7 @@
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "../gpu/vk/vk_api.h"
 #include "../gpu/vk/oot_cheat_items.h"
+#include "control.h"   /* (the control bridge's camera types: hos_oot_camera_ask) */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1564,68 +1565,151 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
 }
 
 #if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
-static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
-    int rx_option(int id, int otherwise);
-    static uint64_t active_view, last_view;
-    static int64_t last_tick;
-    static double eye[3], yaw, pitch;
-    const int64_t now = hos_now_ns();
-    const int64_t elapsed = now - last_tick;
+/* The free camera's state that the control bridge's thread shares with the view hook: the placing asked for (taken at the
+   hook's next call), and the pose the hook last wrote, for status. One lock for both (the hook holds it while it builds the
+   view). Angles here are the bridge's: the heading the camera looks toward (degrees, 0 toward +z, 90 toward +x, as status's
+   camera) and its elevation (degrees, up positive). The view's own are the angles of the eye from the target. */
+static const double kFreeViewPi = 3.14159265358979323846;
+static SRWLOCK free_view_lock = SRWLOCK_INIT;
+static struct { int asked, frames; double eye[3], heading, elevation; } free_view_ask;
+static HosControlCameraState free_view_now;
 
-    if (!view) {
-        active_view = 0;
+static double free_view_wrap(double degrees) {
+    const double d = fmod(degrees + 180.0, 360.0);
+    return (d < 0 ? d + 360.0 : d) - 180.0;
+}
+
+/* (the bridge) the camera placed at req's place for req->frames hook calls (0: handed back to the game), whatever the Free
+   camera row and the foreground window say: taken at the hook's next call. A later ask replaces one not taken yet. */
+int hos_oot_camera_ask(const HosControlCamera *req) {
+    AcquireSRWLockExclusive(&free_view_lock);
+    free_view_ask.asked = 1, free_view_ask.frames = req->frames;
+    free_view_ask.eye[0] = req->x, free_view_ask.eye[1] = req->y, free_view_ask.eye[2] = req->z;
+    free_view_ask.heading = req->yaw, free_view_ask.elevation = req->pitch;
+    ReleaseSRWLockExclusive(&free_view_lock);
+    return 1;
+}
+
+int hos_oot_camera_state(HosControlCameraState *out) {
+    AcquireSRWLockShared(&free_view_lock);
+    *out = free_view_now;
+    out->pending = free_view_ask.asked;
+    ReleaseSRWLockShared(&free_view_lock);
+    return 1;
+}
+
+/* The free camera's own state (the hook's thread; the bridge's two functions above only exchange the ask and the pose) */
+typedef struct {
+    uint64_t active_view, last_view, script_view;
+    int64_t last_tick;
+    int script_frames, script_total;   /* (a placing from the bridge: the hook calls left, and asked) */
+    double eye[3], yaw, pitch;
+} FreeView;
+
+/* The bridge's ask, if there is one, taken; the placing ended when the gameplay camera's view is another object than the one it
+   started on (an event's camera, an area's: the pose may not mean the same there). 1 while a placing holds the camera. */
+static int free_view_script(FreeView *f, uint64_t view) {
+    if (free_view_ask.asked) {
+        free_view_ask.asked = 0;
+        if (f->script_frames > 0)
+            hos_log("cheats: camera request replaced after %d of %d frames", f->script_total - f->script_frames, f->script_total);
+        f->script_frames = f->script_total = free_view_ask.frames;
+        f->script_view = 0;
+        if (f->script_frames > 0)
+            hos_log("cheats: camera request: %d frames at %.2f %.2f %.2f, heading %.1f, elevation %.1f", f->script_frames,
+                    free_view_ask.eye[0], free_view_ask.eye[1], free_view_ask.eye[2], free_view_ask.heading, free_view_ask.elevation);
+        else hos_log("cheats: camera request: handed back to the game");
+    }
+    if (f->script_frames > 0 && f->script_view && f->script_view != view) {
+        hos_log("cheats: camera request ended after %d of %d frames: the view changed (%#llx, was %#llx), handed back",
+                f->script_total - f->script_frames, f->script_total, (unsigned long long)view, (unsigned long long)f->script_view);
+        f->script_frames = 0;
+    }
+    return f->script_frames > 0;
+}
+
+/* The pose for this call: a placing's, written as asked; else the player's flight from where it was, which starts from the game's
+   own eye only when it was not active (a stall of the view update, however long, or another view object of camera zero used to
+   start it over, and the camera was back where the game had it) */
+static void free_view_pose(FreeView *f, uint64_t view, int scripted, int64_t elapsed) {
+    if (scripted) {
+        f->script_view = view;
+        memcpy(f->eye, free_view_ask.eye, sizeof f->eye);
+        f->yaw = free_view_ask.heading * (kFreeViewPi / 180.0) - kFreeViewPi;
+        f->pitch = fmax(-1.55, fmin(1.55, -free_view_ask.elevation * (kFreeViewPi / 180.0)));
+    } else if (!f->active_view) {
+        double target[3];
+        memcpy(f->eye, A64_PTR(view + 96), sizeof f->eye);
+        memcpy(target, A64_PTR(view + 120), sizeof target);
+        const double x = f->eye[0] - target[0], y = f->eye[1] - target[1], z = f->eye[2] - target[2];
+        f->yaw = atan2(x, z);
+        f->pitch = atan2(y, hypot(x, z));
+        hos_log("cheats: free camera at %.2f %.2f %.2f (view %#llx, last view %#llx, %lld ms since the last call)", f->eye[0], f->eye[1],
+                f->eye[2], (unsigned long long)view, (unsigned long long)f->last_view, f->last_tick ? (long long)(elapsed / 1000000) : -1LL);
+    } else if (f->active_view != view) {
+        hos_log("cheats: free camera keeps its place over another view (%#llx, was %#llx)", (unsigned long long)view,
+                (unsigned long long)f->active_view);
+    }
+    f->active_view = f->last_view = view;
+}
+
+/* Called with free_view_lock held. row_on: the Free camera row (the player flies it); a placing from the bridge goes over it for
+   its frames, whatever the row says, and the pose is written on every call, not moved. */
+static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out, int row_on) {
+    int rx_option(int id, int otherwise);
+    static FreeView f;
+    const int64_t now = hos_now_ns();
+    const int64_t elapsed = now - f.last_tick;
+
+    const int scripted = free_view_script(&f, view);
+    if (!scripted && !row_on) {
+        f.active_view = 0;
+        free_view_now.active = free_view_now.scripted = 0, free_view_now.frames_left = 0;
         return;
     }
-    /* (it starts from the game's own eye only when it was not active: a stall of the view update, however long, or another view
-       object of camera zero (an event camera, an area's) used to start it over, and the camera was back where the game had it) */
-    if (!active_view) {
-        double target[3];
-        memcpy(eye, A64_PTR(view + 96), sizeof eye);
-        memcpy(target, A64_PTR(view + 120), sizeof target);
-        const double x = eye[0] - target[0], y = eye[1] - target[1], z = eye[2] - target[2];
-        yaw = atan2(x, z);
-        pitch = atan2(y, hypot(x, z));
-        hos_log("cheats: free camera at %.2f %.2f %.2f (view %#llx, last view %#llx, %lld ms since the last call)", eye[0], eye[1],
-                eye[2], (unsigned long long)view, (unsigned long long)last_view, last_tick ? (long long)(elapsed / 1000000) : -1LL);
-    } else if (active_view != view) {
-        hos_log("cheats: free camera keeps its place over another view (%#llx, was %#llx)", (unsigned long long)view,
-                (unsigned long long)active_view);
-    }
-    active_view = last_view = view;
-    last_tick = now;
+    free_view_pose(&f, view, scripted, elapsed);
+    f.last_tick = now;
     DWORD foreground = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
     const double dt = elapsed > 0 && elapsed < 100000000 ? (double)elapsed * 1e-9 : 0;
-    const int control = foreground == GetCurrentProcessId() && !rx_option(1, 0);
+    const int control = !scripted && foreground == GetCurrentProcessId() && !rx_option(1, 0);
     int height = 0;
     uint64_t hos_free_camera_input(int *height);
     const uint64_t input = control ? hos_free_camera_input(&height) : 0;
     if (control) {
-        yaw -= 1.6 * dt * (int16_t)(input >> 32) / 32767.0;
-        pitch -= 1.2 * dt * (int16_t)(input >> 48) / 32767.0;
-        pitch = fmax(-1.55, fmin(1.55, pitch));
+        f.yaw -= 1.6 * dt * (int16_t)(input >> 32) / 32767.0;
+        f.pitch -= 1.2 * dt * (int16_t)(input >> 48) / 32767.0;
+        f.pitch = fmax(-1.55, fmin(1.55, f.pitch));
     }
-    const double sy = sin(yaw), cy = cos(yaw), sp = sin(pitch), cp = cos(pitch);
+    const double sy = sin(f.yaw), cy = cos(f.yaw), sp = sin(f.pitch), cp = cos(f.pitch);
     const double axes[3][3] = {{cy, 0, -sy}, {-sp * sy, cp, -sp * cy}, {cp * sy, sp, cp * cy}};
     if (control) {
         const double step = dt * (GetAsyncKeyState(VK_CONTROL) < 0 ? 30.0 : 8.0);
         const double right = (int16_t)input / 32767.0;
         const double forward = (int16_t)(input >> 16) / 32767.0;
         const int key_height = (GetAsyncKeyState(VK_PRIOR) < 0) - (GetAsyncKeyState(VK_NEXT) < 0);
-        eye[1] += step * (key_height ? key_height : height);
+        f.eye[1] += step * (key_height ? key_height : height);
         for (int i = 0; i < 3; i++)
-            eye[i] += step * (right * axes[0][i] - forward * axes[2][i]);
+            f.eye[i] += step * (right * axes[0][i] - forward * axes[2][i]);
     }
     for (int row = 0; row < 3; row++) {
         const double *axis = axes[row];
         const float values[4] = {(float)axis[0], (float)axis[1], (float)axis[2],
-            (float)-(axis[0] * eye[0] + axis[1] * eye[1] + axis[2] * eye[2])};
+            (float)-(axis[0] * f.eye[0] + axis[1] * f.eye[1] + axis[2] * f.eye[2])};
         for (int col = 0; col < 4; col++) {
             uint32_t bits;
             memcpy(&bits, &values[col], sizeof bits);
             recomp_store32(c, out + (row * 4 + col) * 4, bits);
         }
     }
+    if (scripted && --f.script_frames == 0)
+        hos_log("cheats: camera request done after %d frames: %s", f.script_total,
+                row_on ? "the Free camera row flies on from there" : "handed back to the game");
+    free_view_now.valid = 1, free_view_now.active = 1, free_view_now.scripted = f.script_frames > 0;
+    free_view_now.frames_left = f.script_frames;
+    free_view_now.x = f.eye[0], free_view_now.y = f.eye[1], free_view_now.z = f.eye[2];
+    free_view_now.yaw = free_view_wrap((f.yaw + kFreeViewPi) * (180.0 / kFreeViewPi));
+    free_view_now.pitch = -f.pitch * (180.0 / kFreeViewPi);
 }
 #endif
 
@@ -1637,11 +1721,9 @@ void hos_oot_free_view(Ctx *c, uint64_t view) {
     // Camera zero supplies the gameplay view. The same matrix routine also serves other cameras.
     if (oot_gameplay_view(c) != view) return;
 
-    static SRWLOCK lock = SRWLOCK_INIT;
-    AcquireSRWLockExclusive(&lock);
-    const int enabled = rx_option(HOS_OPT_CHEAT_CAMERA, 0);
-    oot_build_free_view(c, enabled ? view : 0, view + 8);
-    ReleaseSRWLockExclusive(&lock);
+    AcquireSRWLockExclusive(&free_view_lock);
+    oot_build_free_view(c, view, view + 8, rx_option(HOS_OPT_CHEAT_CAMERA, 0));
+    ReleaseSRWLockExclusive(&free_view_lock);
 #else
     (void)c;
     (void)view;

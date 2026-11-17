@@ -15,7 +15,7 @@
    (gpu/vk/vk_replay.cpp shot_ask), the Insert menu's settings through its own setter. The game never waits for the
    bridge: the controller's read takes one short lock that the bridge never holds over I/O.
 
-   Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, saves, teleport and age (OoT),
+   Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, saves, teleport, age and camera (OoT),
    subscribe,
    unsubscribe, quit, and guest memory (mem_read, mem_read_many, mem_write) when HOS_CONTROL_MEM allows it.
    Inputs are timed in frames, from the first controller read after the request. The state (intro, menu, loading,
@@ -911,6 +911,18 @@ static void status_game(Buf *b, const char *sample) {
     else buf_puts(b, sample);
 }
 
+/* (OoT) the free camera: whether the hook writes the view, whether a placing (the camera command) holds it and the hook calls
+   it has left, whether an ask waits for the hook's next call, and the pose last written (null before the camera was active) */
+static void status_camera(Buf *b) {
+    HosControlCameraState s;
+    if (!G.game->camera_state || !G.game->camera_state(&s)) { buf_puts(b, "null"); return; }
+    buf_printf(b, "{\"active\":%s,\"scripted\":%s,\"frames_left\":%d,\"pending\":%s,\"pose\":", s.active ? "true" : "false",
+               s.scripted ? "true" : "false", s.frames_left, s.pending ? "true" : "false");
+    if (s.valid) buf_printf(b, "{\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"yaw\":%.2f,\"pitch\":%.2f}", s.x, s.y, s.z, s.yaw, s.pitch);
+    else buf_puts(b, "null");
+    buf_puts(b, "}");
+}
+
 static void status_reply(int ci, const char *id, const char *sample, int64_t now) {
     stats_tick(now);   /* the reply's frame must not precede the snapshot just copied */
     int active = 0, clients = 0;
@@ -931,6 +943,8 @@ static void status_reply(int ci, const char *id, const char *sample, int64_t now
     else buf_puts(&b, "null");
     buf_puts(&b, ",\"game\":");
     status_game(&b, sample);
+    buf_puts(&b, ",\"free_camera\":");
+    status_camera(&b);
     buf_puts(&b, ",\"version\":");
     buf_str(&b, G.game->version ? G.game->version : "unknown");
     const char *r = G.game->renderer ? G.game->renderer() : NULL;
@@ -1391,6 +1405,43 @@ static void cmd_teleport(int ci, const JDoc *d, int req, const char *id) {
     reply_start(&b, id, 1);
     destination_json(&b, index, child, adult);
     buf_puts(&b, ",\"sent\":null");
+    reply_end(c, &b);
+}
+/* ---- (OoT) the free camera placed from a script: x, y, z (metres), yaw (the heading it looks toward, degrees, 0 toward +z, 90
+   toward +x: status's camera) and pitch (degrees, up positive), held for frames calls of the view hook (counted by the hook, not
+   by time; default 60), whatever the Free camera row and the foreground window say; the pose is written on every call. off: true
+   (or frames 0) hands the view back at once. It ends by itself when the frames are done or when the game's camera view changes.
+   The reply is at once; status's free_camera says what is left ---- */
+static void cmd_camera(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->camera) return reply_error(c, id, "unavailable", "this game has no free camera");
+    int bad = 0;
+    HosControlCamera cam = {0};
+    const double frames = bool_arg(d, req, "off", 0) ? 0 : num_arg(d, req, "frames", 60, &bad);
+    if (bad || frames != floor(frames) || frames < 0 || frames > 216000)
+        return reply_error(c, id, "bad_request", "frames: 1 to 216000 (0 or off: hands the view back)");
+    if (frames > 0) {
+        const char *const keys[3] = {"x", "y", "z"};
+        double *const at[3] = {&cam.x, &cam.y, &cam.z};
+        for (int i = 0; i < 3; i++) {
+            const JNode *n = j_get(d, req, keys[i]);
+            if (!n || n->type != J_NUM || !(fabs(n->num) <= 1e6))
+                return reply_error(c, id, "bad_request", "camera: x, y and z, the eye in metres (within 1000000)");
+            *at[i] = n->num;
+        }
+        cam.yaw = num_arg(d, req, "yaw", 0, &bad), cam.pitch = num_arg(d, req, "pitch", 0, &bad);
+        if (bad || !(fabs(cam.yaw) <= 36000) || !(fabs(cam.pitch) <= 88))
+            return reply_error(c, id, "bad_request", "yaw: degrees, 0 toward +z, 90 toward +x; pitch: -88 to 88, up positive");
+    }
+    cam.frames = (int)frames;
+    if (!G.game->camera(&cam)) return reply_error(c, id, "unavailable", "the game did not take the camera");
+    if (cam.frames > 0)
+        ctl_log("control: free camera at %.2f %.2f %.2f, yaw %.1f, pitch %.1f for %d frames asked for", cam.x, cam.y, cam.z, cam.yaw,
+                cam.pitch, cam.frames);
+    else ctl_log("control: free camera handed back asked for");
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_printf(&b, ",\"camera\":%s,\"frames\":%d", cam.frames > 0 ? "true" : "false", cam.frames);
     reply_end(c, &b);
 }
 /* ---- (OoT) the Debug tab's Switch age: Link's age flipped and the map reloaded in the other age, as the menu does it,
@@ -1872,6 +1923,7 @@ static void request(int ci, const char *line, size_t len) {
     else if (!strcmp(cmd, "saves")) cmd_saves(ci, id);
     else if (!strcmp(cmd, "teleport")) cmd_teleport(ci, &d, req, id);
     else if (!strcmp(cmd, "age")) cmd_age(ci, &d, req, id);
+    else if (!strcmp(cmd, "camera")) cmd_camera(ci, &d, req, id);
     else if (!strcmp(cmd, "shot")) cmd_shot(ci, &d, req, id);
     else if (!strcmp(cmd, "wait")) cmd_wait(ci, &d, req, id);
     else if (!strcmp(cmd, "option_get")) cmd_option_get(ci, &d, req, id);
@@ -2500,6 +2552,8 @@ void hos_oot_sample_cancel(uint64_t ticket);
 int hos_oot_sample(uint64_t ticket, char *out, size_t cap);
 void hos_oot_watch(int slot, const HosControlOotWatch *watch);
 int hos_oot_poll(int slot, char *out, size_t cap);
+int hos_oot_camera_ask(const HosControlCamera *req);
+int hos_oot_camera_state(HosControlCameraState *out);
 static HosControlGame game = {
     .frame = game_frame, .frame_info = rx_control_frame_info, .shot = rx_control_shot, .setting = rx_control_setting,
     .setting_set = rx_control_setting_set, .mem_region = game_mem_region, .mem_read = game_mem_read,
@@ -2508,7 +2562,8 @@ static HosControlGame game = {
     .teleport = hos_oot_teleport_ask, .teleport_result = hos_oot_teleport_result,
     .teleport_cancel = hos_oot_teleport_cancel, .age = hos_oot_age_ask, .oot_state = hos_oot_state,
     .oot_sample_ask = hos_oot_sample_ask, .oot_sample_cancel = hos_oot_sample_cancel,
-    .oot_sample = hos_oot_sample, .oot_watch = hos_oot_watch, .oot_poll = hos_oot_poll};
+    .oot_sample = hos_oot_sample, .oot_watch = hos_oot_watch, .oot_poll = hos_oot_poll,
+    .camera = hos_oot_camera_ask, .camera_state = hos_oot_camera_state};
 
 void hos_control_start(const char *version) {
     const char *path = getenv("HOS_CONTROL");

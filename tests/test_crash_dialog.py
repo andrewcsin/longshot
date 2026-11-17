@@ -306,7 +306,9 @@ int main(int argc, char **argv) {
     mkdir(logs, 0700);
     snprintf(log, sizeof log, "%s/longshot_log.txt", logs);
     hos_crash_record_start(dir, "vtest-1", log);
-    FILE *f = fopen(log, "w");
+    /* (the exec'd run after a Restart now: stderr and the log are the same open file the run before left; the game
+       does not start its log over, it appends where that run stopped) */
+    FILE *f = getenv("RESTARTED") ? fopen(log, "a") : fopen(log, "w");
     fprintf(f, "[hos host] longshot vtest-1\n[hos host] run_id: %s\n", hos_crash_record_run());
     for (int i = 3; i < argc; i++) fprintf(f, "%s\n", argv[i]);
     fclose(f);
@@ -316,7 +318,9 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "relaunch")) {   /* (Linux's Restart now: the same process again, a new run) */
         hos_crash_quit_asked();
         hos_crash_clean_end();
-        char *again[] = {argv[0], argv[1], (char *)"clean", NULL};
+        const char *to = getenv("CRASH_TEST_RELAUNCH_TO");   /* (what the restarted run does: default "clean") */
+        setenv("RESTARTED", "1", 1);   /* (the exec sees the environment: the restarted run keeps the open log) */
+        char *again[] = {argv[0], argv[1], (char *)(to && *to ? to : "clean"), NULL};
         execv("/proc/self/exe", again);
         return 9;
     }
@@ -405,6 +409,11 @@ def source_checks():
     close = close[:close.index("\n}\n")]
     assert close.index("hos_crash_quit_asked();") < close.index("if (!vk_module) return;"), \
         "a quit is noted first, before the renderer's close that can take seconds"
+    own = dialog[dialog.index("static int log_is_run(const char *path, const char *run_id) {"):]
+    own = own[:own.index("\n}\n")]
+    assert "read_text" not in own and "fgets" in own, \
+        "the log-ownership probe streams the file for its run_id line: a head window (read_text) misses the " \
+        "run after a posix Restart now, whose line sits where the run before stopped (issue #1374)"
     spawn = dialog[dialog.index("static int spawn_exe(const char *exe_path, const char *const *args, int n, int wait_ms, int *code) {"):]
     spawn = spawn[:spawn.index("\n}\n")]
     assert "CREATE_NO_WINDOW" in spawn and re.search(r"CreateProcessW\(program, cmd, NULL, NULL, FALSE,", spawn), \
@@ -930,6 +939,21 @@ def behaviour(cc, tmp):
     assert boxes(got) == ["Longshot couldn't start"] and "Vulkan 1.3" in got[0][1], got
     _, got = game("relaunch", ends=2)
     assert boxes(got) == [], "a restart in the same process (execve) says nothing, from the old helper or the new"
+    # issue #1374: the run after a Restart now appends to the log the run before left, at that run's offset; any
+    # play session is past 8 KB, and the report searched only the log's first 8192 bytes for its run_id line, so its
+    # own crash said "the game logged to no file" while its lines sat in the file past the window.
+    filler = ["filler line %04d and some more text to reach past the window" % i for i in range(400)]
+    folder, got = game("relaunch", *(filler + ["RESTARTED-TAIL-MARKER"]), ends=2, buttons="0",
+                       extra={"CRASH_TEST_RELAUNCH_TO": "crash"})
+    crash_boxes = [e[1] for e in got if e[0] == "BOX" and e[1].startswith("Longshot closed unexpectedly")]
+    assert len(crash_boxes) == 1, ("the run after a restart still shows its crash once", got)
+    clip = next((e[1] for e in got if e[0] == "CLIP"), "")
+    assert clip.startswith("Longshot crash report"), ("Report manually copies the full report", clip[:120])
+    assert "Not found: the game logged to no file" not in clip, \
+        "the restarted run's report says the game logged to no file: its run_id line sits at %d bytes, past the " \
+        "old 8 KB head window, and find_run_log never looked further (issue #1374)" % sum(len(x) + 1 for x in filler)
+    assert "RESTARTED-TAIL-MARKER" in clip, "the restarted run's report must carry its own log tail"
+    print("PASS: the run after a Restart now: its crash report finds the deep run_id line and carries the log tail")
     for mode, extra in (("crash", {"HOS_HEADLESS": "1"}), ("crash", {"HOS_CRASH_WATCH": "0"}), ("prepare", {}),
                         ("crash", {"HOS_PGO": str(tmp / "pgo")}), ("crash", {"GAMESCOPE_WAYLAND_DISPLAY": "gamescope-0"}),
                         ("crash", {"XDG_CURRENT_DESKTOP": "gamescope"})):

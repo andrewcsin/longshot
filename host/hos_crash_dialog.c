@@ -269,12 +269,24 @@ typedef struct RunLog {
     int count, next, found;
     char path[PATH_MAX_UTF8];
 } RunLog;
+/* Does this log belong to this run? Search the file for its `run_id: <wanted>` line wherever the line sits:
+   Linux's "Restart now" execs the new run in the same process with the log still open, so the restarted run
+   appends at the offset the run before reached (any real play session is far past 8 KB). A head window the
+   size of that line's own position used to be the whole question, and the restarted run's own crash report
+   claimed the game had logged to no file while its lines sat a screen deeper in that file. Same ceiling
+   read_log below reads to. */
 static int log_is_run(const char *path, const char *run_id) {
-    char *head = read_text(path, 8192, NULL);
     char want[48];
     snprintf(want, sizeof want, "run_id: %s", run_id);
-    const int yes = head && strstr(head, want) != NULL;
-    free(head);
+    FILE *f = open_utf8(path, "rb");
+    if (!f) return 0;
+    char line[4096];
+    int yes = 0;
+    for (uint64_t taken = 0; taken < (256ull << 20) && fgets(line, sizeof line, f);) {
+        taken += strlen(line);
+        if (strstr(line, want)) { yes = 1; break; }
+    }
+    fclose(f);
     return yes;
 }
 /* This run's log: the path it named, else its first rotated name (longshot_log.1.txt: a start since moved it), when its run

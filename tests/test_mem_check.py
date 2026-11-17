@@ -9,11 +9,13 @@ raises none:
   with no take, after which every later take is off by one;
 - a mirror sync of a capture's page the GPU wrote after the capture's view of it, the page not late: a candidate by the
   records (and none when the page is late, the GPU was done before the capture, or the copy is from live memory), and a
-  break only by the bytes: a word the CPU left alone since the page's last sync, which the mirror held differently,
-  replaced. The same bytes put back, or only words the CPU changed, is counted as harmless; no earlier copy of the page,
-  or no read-back, as not judged;
-- the same for a page the GPU wrote through a pointer;
-- lost_words itself: the part of the page the sync copied, and whole words only;
+  count only by the bytes: a word the copy holds as the page's last sync left it, which the mirror held differently,
+  replaced. That is a loss or the CPU's own write of the same value (a counter set back to zero), which the bytes cannot
+  tell apart, and the line says so. The same bytes put back, or only words whose values changed, is counted as "same";
+  no earlier copy of the page, or no read-back, as not judged;
+- the same for a page the GPU wrote through a pointer, and the one certain case counted apart: a page synced from live
+  memory that only the GPU's own stamp made dirty;
+- replaced_words itself: the part of the page the sync copied, and whole words only;
 - why a candidate got no verdict, by reason; a sparse mirror's block with no memory (harmless); how a candidate came to
   be one, by path; a GPU write too large to note page by page, kept as a range;
 - the live reads, counted by cause; the pages found late at the replay;
@@ -135,21 +137,21 @@ int main() {
         }
         only(c, kSeqMismatch, 5);
     }
-    {   // lost_words: a word the CPU left alone that the mirror held differently; only in [lo, hi), whole words
+    {   // replaced_words: a word the copy holds as the last sync left it, that the mirror held differently; only in [lo, hi), whole words
         const Page prev(0x11111111);
         Page cur(0x11111111), mirror(0x11111111);
         size_t first = 99;
-        CHECK(lost_words(prev.b, cur.b, mirror.b, 0, kPage, &first) == 0);
+        CHECK(replaced_words(prev.b, cur.b, mirror.b, 0, kPage, &first) == 0);
         mirror.word(5, 0x99999999);                      // (the GPU's word)
-        CHECK(lost_words(prev.b, cur.b, mirror.b, 0, kPage, &first) == 1 && first == 20);
-        cur.word(5, 0x22222222);                         // (the CPU changed that word too: its word wins, nothing counted)
-        CHECK(lost_words(prev.b, cur.b, mirror.b, 0, kPage, &first) == 0);
+        CHECK(replaced_words(prev.b, cur.b, mirror.b, 0, kPage, &first) == 1 && first == 20);
+        cur.word(5, 0x22222222);                         // (the CPU gave that word another value: its word wins, nothing counted)
+        CHECK(replaced_words(prev.b, cur.b, mirror.b, 0, kPage, &first) == 0);
         cur.word(5, 0x11111111);
         mirror.word(900, 0x77777777);
-        CHECK(lost_words(prev.b, cur.b, mirror.b, 0, kPage, &first) == 2 && first == 20);
-        CHECK(lost_words(prev.b, cur.b, mirror.b, 24, kPage, &first) == 1 && first == 3600);   // (the sync began past word 5)
-        CHECK(lost_words(prev.b, cur.b, mirror.b, 24, 3600, &first) == 0);                     // (and ended before word 900)
-        CHECK(lost_words(prev.b, cur.b, mirror.b, 22, 24, &first) == 0);                       // (word 5 only in part)
+        CHECK(replaced_words(prev.b, cur.b, mirror.b, 0, kPage, &first) == 2 && first == 20);
+        CHECK(replaced_words(prev.b, cur.b, mirror.b, 24, kPage, &first) == 1 && first == 3600);   // (the sync began past word 5)
+        CHECK(replaced_words(prev.b, cur.b, mirror.b, 24, 3600, &first) == 0);                     // (and ended before word 900)
+        CHECK(replaced_words(prev.b, cur.b, mirror.b, 22, 24, &first) == 0);                       // (word 5 only in part)
     }
     {   // a sync of a capture's page over a GPU write newer than the capture: a candidate, a break by its bytes
         Check c;
@@ -224,6 +226,24 @@ int main() {
         c.judged(3, k, 0x3000, true, got.b, a.b, mirror.b, 0, kPage, "");
         only(c, kSyncOverGpuOnly, 1);
         CHECK(c.candidates(kSyncOverGpuOnly) == 3);
+        CHECK(!k.gpu_stamp && c.certain(kSyncOverGpuOnly) == 0);   // (no stamp of the GPU's was said for the page)
+        // (the certain case: synced from live memory, dirty by the GPU's own stamp alone. A capture's page, or a page
+        // stamped since, was written by the CPU: its replaced words may be the CPU's own)
+        c.gpu_wrote(3, 3, 60, kWriterUnknown, 0, 500);   // (the renderer stamped the page with generation 500 for this write)
+        CHECK(!c.sync_page(3, true, 0x3000, 500).gpu_stamp && !c.sync_page(3, false, 0x3000, 501).gpu_stamp);
+        CHECK(!c.sync_page(3, false, 0x3000).gpu_stamp);
+        k = c.sync_page(3, false, 0x3000, 500);
+        CHECK(k.gpu_stamp);
+        c.judged(3, k, 0x3000, true, got.b, a.b, mirror.b, 0, kPage, "");
+        only(c, kSyncOverGpuOnly, 2);
+        CHECK(c.certain(kSyncOverGpuOnly) == 1 && c.certain(kSyncOverGpu) == 0);
+        CHECK(c.summary(1, 1).find("sync_over_gpu_only: 2 replaced (a loss or the CPU's reset; 1 on a page no CPU write made dirty), 1 "
+                                   "same") != std::string::npos);
+        // (a write too large to note page by page keeps its stamp too)
+        c.gpu_only(100000, 100000 + Check::kMaxRangePages);
+        c.gpu_wrote(100000, 100000 + Check::kMaxRangePages, 61, kWriterUnknown, 0, 700);
+        CHECK(c.sync_page(100005, false, 0).gpu_stamp == false);
+        CHECK(c.sync_page(100005, false, 0, 700).gpu_stamp);
     }
     {   // the live reads, by cause; none of them is a break of the other rules; the pages found late at the replay
         Check c;
@@ -288,6 +308,7 @@ int main() {
         CHECK(lines.back().find("page 0x3000 (pool 0x2000) replaced 1 words") != std::string::npos);
         CHECK(lines.back().find("first at +0x8: the mirror had 55555555, the copy has 44444444") != std::string::npos);
         CHECK(lines.back().find("a made-up page") != std::string::npos);
+        CHECK(lines.back().find("a loss if the CPU did not write those words, its own write of the same value") != std::string::npos);
         c.candidate_path(7, k, 0x7000, kPathMirror, "a made-up page");
         CHECK(lines.size() == Check::kLogFirst + 2);
         CHECK(lines.back().rfind("vk: mem check: sync_over_gpu candidate (written back from a mirror since the capture, and not late) #1: "
@@ -299,10 +320,12 @@ int main() {
         CHECK(lines.size() == 1);
         CHECK(lines[0].rfind("vk: mem check: 600 submits: ", 0) == 0);
         CHECK(lines[0].find("collect_open 20,") != std::string::npos);
-        CHECK(lines[0].find("sync_over_gpu: 0 changed, 0 same (0 unbound), 0 not judged (of 0 candidates; not judged: 0 first sync seen, "
+        CHECK(lines[0].find("sync_over_gpu: 0 replaced (a loss or the CPU's reset; 0 on a page no CPU write made dirty), 0 same (0 unbound), 0 not judged (of 0 candidates; not judged: 0 first sync seen, "
                              "0 read-backs pending, 0 past the pages followed, 0 other; candidates by path: 0 no write-back, 0 in place, "
                              "1 mirror write-back not late)") != std::string::npos);
-        CHECK(lines[0].find("sync_over_gpu_only: 1 changed, 0 same (0 unbound), 0 not judged (of 1 candidates;") != std::string::npos);
+        CHECK(lines[0].find("sync_over_gpu_only: 1 replaced (a loss or the CPU's reset; 0 on a page no CPU write made dirty), 0 same (0 unbound), "
+                             "0 not judged (of 1 candidates;") != std::string::npos);
+        CHECK(lines.size() == 1);
         CHECK(lines[0].find("gen 6000 (+5990, 10 a second)") != std::string::npos);
     }
     std::printf("PASS: mem_check.h counts each rule's break, and nothing in a run that breaks none\n");
@@ -336,16 +359,18 @@ def check_source():
          ["if (!mem_check_on()) return;", "mem_checker().collect(mem_check_recording_open(), value);", "mem_checker().submit(gen_now,"])
     need("vk_memory.cpp: memory_stamp_gpu()", block(memory, "void memory_stamp_gpu(uint64_t guest, uint64_t size) {"),
          ["if (mem_check_on()) mem_check_gpu_wrote(guest, size);"])
+    need("vk_memory.cpp: mem_check_gpu_wrote()", block(memory, "void mem_check_gpu_wrote(uint64_t guest, uint64_t size) {"),
+         ["page_gen(guest >> kPageShift)"])
     need("vk_memory.cpp: memory_note_gpu_write()", block(memory, "void memory_note_gpu_write(uint64_t gpu, uint64_t size) {"),
          ["if (mem_check_on()) mem_check_gpu_only(guest, size);"])
     need("vk_memory.cpp: mirror_sync()", block(memory, "void mirror_sync(Pool& p) {"),
-         ["mem_check_sync(p, page, true, (const uint8_t*)b->second.map + (uint64_t)e.slot * 4096);",
-          "mem_check_sync(p, page, false, (const uint8_t*)host->guest_base() + (page << kPageShift));",
+         ["mem_check_sync(p, page, true, (const uint8_t*)b->second.map + (uint64_t)e.slot * 4096, pg);",
+          "mem_check_sync(p, page, false, (const uint8_t*)host->guest_base() + (page << kPageShift), pg);",
           "mem_checker().live_read(page, pg, e.gen, e.gen && cap_bufs.count(e.gen));"])
     # (a candidate's mirror is read back ahead of the sync's own copies, and judged only once the GPU is done with it)
-    sync = block(memory, "void mem_check_sync(Pool& p, uint64_t page, bool from_capture, const uint8_t* src) {")
+    sync = block(memory, "void mem_check_sync(Pool& p, uint64_t page, bool from_capture, const uint8_t* src, uint64_t page_gen) {")
     need("vk_memory.cpp: mem_check_sync()", sync,
-         ["mem_checker().sync_page(page, from_capture, p.lo);", "mem_checker().exchange(page, pr.cur.data(), pr.prev.data());",
+         ["mem_checker().sync_page(page, from_capture, p.lo, page_gen);", "mem_checker().exchange(page, pr.cur.data(), pr.prev.data());",
           "vkCmdCopyBuffer(upload_command_buffer(), p.mirror, probe_buf, 1, &c);", "pr.value = mem_rec_value;",
           "if (p.mirror && p.sparse && !sparse_has(p, ga0 - p.lo, gb0 - ga0)) {", "mem_checker().unbound(cand);",
           "mem_checker().candidate_path(page, cand, p.lo, path, what.c_str());"])
@@ -367,7 +392,7 @@ def check_source():
     # (off, a hook is one test: no call into the check but behind the switch, in a function that is itself behind it)
     guarded = ("mem_check_on()", "void mem_check_", "mem_check::Check& mem_checker() {")
     inside = [block(memory, marker) for marker in ("void mem_check_gpu_wrote(uint64_t guest, uint64_t size) {",
-                                                    "void mem_check_sync(Pool& p, uint64_t page, bool from_capture, const uint8_t* src) {",
+                                                    "void mem_check_sync(Pool& p, uint64_t page, bool from_capture, const uint8_t* src, uint64_t page_gen) {",
                                                     "void mem_check_probes_resolve() {", "void capture_late_at_replay(Capture& c) {",
                                                     "void mem_check_gpu_only(uint64_t guest, uint64_t size) {",
                                                     "void mem_check_take(const Capture* c, uint64_t value) {",

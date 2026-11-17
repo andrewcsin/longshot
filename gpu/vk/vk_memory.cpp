@@ -830,7 +830,7 @@ thread_local int mem_check_writer_kind = 0;
 thread_local uint64_t mem_check_writer_key = 0;
 void mem_check_gpu_wrote(uint64_t guest, uint64_t size) {
     mem_checker().gpu_wrote(guest >> kPageShift, (guest + size - 1) >> kPageShift, mem_rec_value, (uint8_t)mem_check_writer_kind,
-                            mem_check_writer_key);
+                            mem_check_writer_key, page_gen(guest >> kPageShift));   // (the stamp memory_stamp just gave them)
     mem_check_writer_kind = 0, mem_check_writer_key = 0;
 }
 void mem_check_probes_resolve();   // (below, with mirror_sync: the candidates' read-backs the GPU is done with, judged)
@@ -3299,6 +3299,34 @@ bool late_at_replay_in_place() {
 /// their write-backs. The pages found here go the late pages' ways like the others (take_capture: the fix on the GPU,
 /// else the wait), and the fix keeps their CPU words as submitted (late_fix_build: late_new).
 /// Only with mirrors: without one nothing is synced over the GPU's words. Not a page whose newest write is in place.
+///
+/// Whose word a late page keeps, word by word, and why a CPU write of the same value as before is not lost by it (the
+/// case that undid the sync by changed words: a counter the GPU fills and the game sets back to 0 reads "unchanged" to any
+/// compare of the CPU's values). No value of the CPU's is compared here. The page's copy holds the CPU's words as they
+/// were at the submit. A word of it is replaced only where a diff write-back of a submission k stamped it with
+/// k > late_done (late_fix.comp: int(stamp - after) > 0, after = late_done for these pages), and then by the shadow's
+/// word, the newest value a write-back put in guest memory. Every other word stays the capture's, zero or not, changed
+/// or not. So the question is only the order of the CPU's write and submission k's, and it is the order they had on
+/// this PC:
+///  - the CPU wrote the word after k's write-back landed (it read the GPU's count, then set it to 0): k was done before
+///    the write, so before capture_make read the GPU's progress (late_done is the timeline's counter read there, after
+///    every write of the game's thread that the capture holds). k <= late_done: no word is taken from k, and the page
+///    is not late for k at all. The capture's 0 goes to the mirror.
+///  - the CPU wrote the word before k was done, k's write-back landing after: k > late_done, the word is stamped k
+///    and takes k's value. Guest memory itself holds k's value over the CPU's by then, as shared memory would.
+/// What it rests on, and where it can still be wrong:
+///  - late_done must not be behind the GPU: a write-back already in guest memory that late_done does not count would
+///    be put over a CPU write made after it. It is read from the semaphore, not kept; the gap left is between the
+///    write-back's copy running and its submission's signal, and only for a write the CPU made without waiting for k.
+///  - a write the CPU makes without waiting for the GPU, while k runs, has no order on the console either. The late
+///    pages have always given such a word to the GPU (capture_make's own late pages are copied again from guest
+///    memory after k); this completes their list by the same rule and adds no order of its own. It is nearer the
+///    submit than they are: their second copy takes the CPU's words of later frames too.
+///  - the stamps are a compare of the GPU's values: a write-back that finds the mirror's word equal to its shadow's
+///    writes and stamps nothing, so a word k wrote with the value the shadow already had stays the capture's. That is
+///    the write-back diff's own limit (guest memory holds the same), not this function's.
+///  - a page that cannot be merged this way (no stamps yet, a whole copy or a write in place since late_done) goes the
+///    other late pages' way: copied again from guest memory once k is done, by the same order.
 void capture_late_at_replay(Capture& c) {
     c.late_new.clear();
     if (!late_at_replay_on() || !mirror_on() || c.pages.empty() || !c.map) return;
@@ -4171,7 +4199,7 @@ void append_capture_copy(std::vector<VkBufferCopy>& runs, const VkBufferCopy& ne
 // the sync's own copies in the same uploads), and once the GPU is done with that recording it is compared with what the
 // sync copied and with what the last sync of the page copied. Only with the switch set: none of this exists otherwise.
 extern std::unordered_map<uint32_t, uint64_t> rb_pages;   // (below: the pages the game reads back)
-constexpr uint32_t kProbeSlots = 2048;   // (4 KB each: candidates waiting for the GPU; more at once are not judged)
+constexpr uint32_t kProbeSlots = 16384;   // (4 KB each, 64 MB: candidates waiting for the GPU; more at once are not judged)
 struct MemProbe {
     mem_check::Cand cand;
     uint64_t page = 0, pool_lo = 0, value = 0;
@@ -4207,9 +4235,11 @@ std::string mem_check_describe(const Pool& p, uint64_t page) {
     return text;
 }
 /// (pools_mu held) A dirty page of p's mirror is about to be synced from src (4 KB: its capture's slot, or guest memory)
-void mem_check_sync(Pool& p, uint64_t page, bool from_capture, const uint8_t* src) {
-    const mem_check::Cand cand = mem_checker().sync_page(page, from_capture, p.lo);
+/// page_gen: the page's generation, the stamp that made it dirty
+void mem_check_sync(Pool& p, uint64_t page, bool from_capture, const uint8_t* src, uint64_t page_gen) {
+    const mem_check::Cand cand = mem_checker().sync_page(page, from_capture, p.lo, page_gen);
     if (!cand.mask) return;
+    if (probe_free.empty() && !probes.empty()) mem_check_probes_resolve();   // (the ones the GPU is done with, for their slots)
     const bool wanted = (cand.mask & (mem_check::kCandGpu | mem_check::kCandGpuOnly)) != 0;
     MemProbe pr;
     pr.cur.resize(mem_check::kPage), pr.prev.resize(mem_check::kPage);
@@ -4330,7 +4360,7 @@ void mirror_sync(Pool& p) {
                     b->second.last_use = std::max(b->second.last_use, cur_cap_value);
                     (e.gen == cur_cap_gen ? st_sync_cap_pages : st_sync_old_pages)++;
                     if (mem_check_on())   // (RX_VK_MEM_CHECK: over a newer GPU write?)
-                        mem_check_sync(p, page, true, (const uint8_t*)b->second.map + (uint64_t)e.slot * 4096);
+                        mem_check_sync(p, page, true, (const uint8_t*)b->second.map + (uint64_t)e.slot * 4096, pg);
                     page++;
                     continue;
                 }
@@ -4341,7 +4371,7 @@ void mirror_sync(Pool& p) {
             live_by_pool[p.lo]++;
             if (mem_check_on()) {   // (RX_VK_MEM_CHECK: a live read, by why no capture had the page)
                 const CapEntry e = cap_entry(page);
-                mem_check_sync(p, page, false, (const uint8_t*)host->guest_base() + (page << kPageShift));
+                mem_check_sync(p, page, false, (const uint8_t*)host->guest_base() + (page << kPageShift), pg);
                 mem_checker().live_read(page, pg, e.gen, e.gen && cap_bufs.count(e.gen));
             }
             {   // (RX_VK_LOG_LIVE=1: why, 300 lines: the page's generation, its entry's, the newest capture's)

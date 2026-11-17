@@ -7242,8 +7242,9 @@ uint64_t vertex_whole_extent(uint64_t addr) {
     const uint64_t end = gpu_pool_end(addr);
     return end > addr ? end - addr : 1;
 }
-/// (longshot) The most one import holds: pool_lookup takes no more into one, mirrors are refused above it, and the import
-/// table's scans assume none is larger
+/// (longshot) The most extent_bind asks one import to hold: pool_lookup takes no more than this into one import (it leaves the
+/// imports overlapping and logs it), and a mirror is refused above it. That caps what is asked for here, not the import that
+/// answers: the merge escape can leave an import larger than this over smaller ones (import_reach.h)
 constexpr uint64_t kImportMax = 1ull << 30;
 /// (longshot) What a draw may read of an index buffer or vertex stream (extent), bound: all of it where one import may hold
 /// it and does; else its first `token` bytes, as before, and logged (pieces of several imports would bind it all)

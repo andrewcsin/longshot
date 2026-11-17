@@ -1,0 +1,66 @@
+#version 460
+// The path-traced mode's denoiser plug-in, the back pass (vk_rt_nrd.cpp, rt_nrd_policy.h, docs/ray-tracing.md, Path-traced mode, the plug-in). Ours, not #727's. The plug-in's two denoised signals (Y, Co, Cg and the
+// normalized hit distance) are made linear and the albedos put back, as rt_pd.comp's composition does: albedo * the diffuse irradiance + the specular light * the specular albedo, into the scene's colour, for the pixels the
+// front pass covered. With the plug-in's debug layer asked for (a view number of 20), the layer is what the covered pixels show where it has anything (its alpha).
+#extension GL_EXT_samplerless_texture_functions : enable
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D guide_normal;
+layout(binding = 1) uniform sampler2D guide_albedo;
+layout(binding = 2) uniform sampler2D guide_specular;
+layout(binding = 3) uniform sampler2D den_diffuse;
+layout(binding = 4) uniform sampler2D den_specular;
+layout(binding = 5, rgba32f) uniform image2D accum;
+layout(binding = 6, r11f_g11f_b10f) uniform writeonly image2D scene;
+layout(binding = 7, std140, row_major) uniform NrdFrame {
+    mat4 inv_view_proj;
+    mat4 vp;
+    mat4 vp_prev;
+    vec4 vz;
+    vec4 vz_prev;
+    vec4 eye;
+    ivec4 size;           // (x, y: the scene's size; z: the plane of this frame's surface stamps; w: the view number: 14 the diffuse alone, 15 the specular alone, 20 the plug-in's debug layer)
+    vec4 hit;
+} nf;
+layout(binding = 8) uniform sampler2D debug_layer;
+
+vec3 world_of(ivec2 g, float depth) {
+    const vec2 uv = (vec2(g) + 0.5) / vec2(nf.size.xy);
+    const vec4 w = nf.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth * 2.0 - 1.0, 1.0);
+    return w.xyz / w.w;
+}
+vec3 specular_albedo(vec3 f0, float rough, float n_dot_v) {
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022), c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    const vec4 r = rough * c0 + c1;
+    const float a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
+    const vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
+vec3 from_ycocg(vec3 y) {
+    const float t = y.x - y.z;
+    return max(vec3(t + y.y, y.x + y.z, t - y.y), vec3(0.0));
+}
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, nf.size.xy))) return;
+    if (imageLoad(accum, g + ivec2(nf.size.z * nf.size.x, 0)).x <= 0.0) return;   // (not covered: the game's colour stays)
+    const int view = nf.size.w;
+    if (view >= 1 && view <= 13) return;   // (the trace pass's own views are in the scene already)
+    if (view == 20) {
+        const vec4 d = texelFetch(debug_layer, g, 0);
+        if (d.a > 0.0) imageStore(scene, g, vec4(pow(d.rgb, vec3(2.2)), 1.0));
+        return;
+    }
+    const vec4 nr = texelFetch(guide_normal, g, 0);
+    const vec3 N = nr.xyz / max(length(nr.xyz), 1e-4);
+    const float rough = clamp(nr.w, 0.0, 1.0);
+    const vec3 albedo = texelFetch(guide_albedo, g, 0).rgb, f0 = texelFetch(guide_specular, g, 0).rgb;
+    const vec3 dir = normalize(world_of(g, 1.0) - nf.eye.xyz);
+    const vec3 diffuse = from_ycocg(texelFetch(den_diffuse, g, 0).rgb), specular = from_ycocg(texelFetch(den_specular, g, 0).rgb);
+    const vec3 spec_albedo = max(specular_albedo(f0, rough, max(dot(N, -dir), 1e-3)), vec3(0.02));
+    vec3 shown = max(albedo * diffuse + specular * spec_albedo, vec3(0.0));
+    if (view == 14) shown = pow(diffuse / (1.0 + diffuse), vec3(2.2));
+    else if (view == 15) shown = pow(specular / (1.0 + specular), vec3(2.2));
+    if (!any(isnan(shown)) && !any(isinf(shown))) imageStore(scene, g, vec4(shown, 1.0));
+}

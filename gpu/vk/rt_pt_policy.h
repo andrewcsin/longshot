@@ -379,6 +379,7 @@ struct Snapshot {
     bool grid = false, list = false;
     bool bounce = false, hit_pipe = false, movers = false, spec = false, camera_moved = false, denoise = false;
     int dn_passes = 0;
+    std::string nrd;                     // (the denoiser plug-in's own line, vk_rt_nrd.cpp status_text: empty while it is not in use)
     float drift_angle = 0.0f, drift_colour = 0.0f;   // (the sun's change a frame, smoothed: radians, share of its colour)
     uint32_t imgs_made = 0, imgs_freed = 0, imgs_pending = 0;   // (the images of the mode: made and freed since the start, waiting to be freed)
     uint64_t bytes_live = 0, bytes_pending = 0;               // (their memory: held, and waiting to be freed)
@@ -452,7 +453,9 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       static_cast<double>(s.drift_angle) * 57.29577951, static_cast<double>(s.drift_colour), s.memory_cap, s.cap, s.capped_frames, s.sun_drifts, s.light_cuts, kLightsKeep, static_cast<double>(kSunJump) * 57.29577951,
                       static_cast<double>(kColourJump) * 100.0, s.resets[3], s.resets[6]);
     at = static_cast<int>(std::strlen(buf));
-    if (s.denoise && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+    if (s.denoise && !s.nrd.empty() && at > 0 && static_cast<size_t>(at) < sizeof buf)
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\n%s", s.nrd.c_str());
+    else if (s.denoise && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         const double cov = c.w[kCntPdCovered] ? c.w[kCntPdCovered] : 1.0;
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
                       "\nvk: rt path: denoiser on (%d filter steps): %u covered pixels, diffuse history carried for %.1f %% (mean length %.1f frames), specular found at the virtual place for %.1f %% and at the surface's own for %.1f %%, none for %.1f %% (mean length %.1f), "

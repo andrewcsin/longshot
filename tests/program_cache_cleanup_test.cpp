@@ -130,6 +130,7 @@ struct { int64_t play_loads = 0, play_load_ns = 0; } census;
 std::atomic<bool> programs_in_play{false};
 void programs_load_wait(uint64_t) {}   // (the load at a program's create call, gpu/vk/vk_programs.cpp: none here)
 void module_id_learned(uint64_t, uint64_t, VkShaderModule) {}   // (shader module identifiers, vk_programs.cpp: none here)
+void wg_split_code_seen(uint64_t, uint64_t, const std::vector<uint32_t>&) {}   // (RX_VK_WG_SPLIT, vk_draw.cpp: none here)
 #include "cache_functions.inc"
 
 void save(uint64_t key, bool empty_second = false, int bad_answer = 0) {

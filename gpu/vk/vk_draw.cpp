@@ -92,6 +92,8 @@
 #include "longshot_env.h"
 #endif
 #include "vk_programs.h"
+#include "vk_progcache.h"   // (make_module, program_cache_code: RX_VK_WG_SPLIT)
+#include "wg_split.h"
 #include "vk_pipelines.h"
 #include "warm_bounded.h"
 #include "crash_markers.h"   // (the files that count the starts that crashed in a step: a close puts them back)
@@ -10954,6 +10956,101 @@ void compute_optimize(Program& q) {
         logf("vk: compute pipeline of %016llx: optimized in %lld ms, bound from now on", (unsigned long long)q.key, (long long)ms);
 }
 
+// ---- (longshot) RX_VK_WG_SPLIT: a listed compute program's workgroups split in z (wg_split.h has why and when). Its split
+// pipeline is its own: made once on the serial job queue from the program's SPIR-V rewritten (wg_split::rewrite), kept here by
+// program key, variant and layout, never noted, precompiled or asked of the caches by module identifier; Program and its
+// pipelines are untouched. A dispatch binds it only when it is made and the dispatch is direct (wgsplit::pick); indirect
+// dispatches, and every dispatch until it is made or when it is declined, run today's pipeline and grid. Lanes: the split
+// relies on each wave32 sitting inside one 64-invocation z plane, as the 8x8x8 pipeline already relies on (27ee9883 reads the
+// first active lane's z by ballot and shuffle); a game-free probe showed it on RADV Van Gogh for both shapes, so only there,
+// with compute pinned to 32 lanes, unless RX_VK_WG_SPLIT_ANY_GPU=1 (debug: to look at the split's picture on another GPU) ----
+namespace {
+using WgSplitSlot = wgsplit::Slot<VkPipeline>;
+std::mutex wg_split_mu;
+std::map<std::tuple<uint64_t, uint64_t, VkPipelineLayout>, std::unique_ptr<WgSplitSlot>> wg_split_pipes;
+std::map<std::pair<uint64_t, uint64_t>, std::vector<uint32_t>> wg_split_code;   // (key, variant: its SPIR-V as the cache read it)
+
+const char* wg_split_value() {
+    static const std::string v = getenv("RX_VK_WG_SPLIT") ? getenv("RX_VK_WG_SPLIT") : "";
+    return v.c_str();
+}
+bool wg_split_on() {
+    static const bool on = [] {
+        const char* v = wg_split_value();
+        if (!*v || !strcmp(v, "0")) return false;
+        const bool vangogh = dev.driver_id == VK_DRIVER_ID_MESA_RADV && strstr(dev.props.deviceName, "VANGOGH");
+        const bool pinned = (dev.sg32_stages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
+        const bool any = env_on("RX_VK_WG_SPLIT_ANY_GPU") && (pinned || dev.subgroup_size == 32);
+        const bool yes = (vangogh && pinned) || any;
+        logf("vk: workgroup split (RX_VK_WG_SPLIT=%s): %s", v,
+             yes ? (vangogh ? "on (RADV Van Gogh, compute at 32 lanes)" : "on (RX_VK_WG_SPLIT_ANY_GPU: a debug run, not a measurement)")
+                 : "declined: only on RADV Van Gogh with compute pinned to 32 lanes, where the lane mapping was shown");
+        return yes;
+    }();
+    return on;
+}
+bool wg_split_wanted(uint64_t key) {
+    return wg_split_on() && wgsplit::listed(key, wg_split_value());
+}
+
+void wg_split_build(const Program& p, WgSplitSlot& slot) {
+    VkShaderModule m = VK_NULL_HANDLE;
+    const auto decline = [&](const char* why) {
+        if (m) vkDestroyShaderModule(dev.device, m, nullptr);
+        logf("vk: workgroup split of %016llx (variant %016llx): declined, %s; today's pipeline stays", (unsigned long long)p.key,
+             (unsigned long long)p.variant, why);
+        slot.decline();
+    };
+    std::vector<uint32_t> code;
+    {
+        std::lock_guard lk(wg_split_mu);
+        if (auto it = wg_split_code.find({p.key, p.variant}); it != wg_split_code.end()) code = it->second;
+    }
+    if (code.empty() && !program_cache_code(p, code)) return decline("its SPIR-V is not at hand (translated this run: a later run)");
+    if (slot.k < 2) return decline("its workgroup is 256 invocations or fewer");
+    std::vector<uint32_t> out;
+    std::string why;
+    wgsplit::Shape sh;
+    if (!wgsplit::rewrite(code.data(), code.size(), slot.k, out, why, &sh)) return decline(why.c_str());
+    m = make_module(out, p.key);
+    if (!m) return decline("its module was not made");
+    VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);
+    ci.stage.module = m;
+    VkPipeline made = VK_NULL_HANDLE;
+    if (cached_compute(&ci, &made) != VK_SUCCESS || !made) return decline("its pipeline was not made");
+    vkDestroyShaderModule(dev.device, m, nullptr);   // (the pipeline holds what it needs of it)
+    slot.publish(made);
+    // (measured windows start after this line: until it, the program's dispatches ran today's pipeline)
+    logf("vk: workgroup split of %016llx (variant %016llx): %ux%ux%u as %ux%ux%u, %u loads given the IDs, %u shared accesses "
+         "of %u-word slots checked; bound for its direct dispatches from now on", (unsigned long long)p.key,
+         (unsigned long long)p.variant, sh.x, sh.y, sh.z, sh.x, sh.y, sh.z / slot.k, sh.loads_remapped, sh.shared_accesses,
+         sh.slot_words);
+}
+
+/// The split pipeline and grid for this dispatch, or none: today's
+wgsplit::Choice<VkPipeline> wg_split_for(Program& p, bool indirect, uint32_t x, uint32_t y, uint32_t z) {
+    if (!p.compute || !wg_split_wanted(p.key)) return {};
+    WgSplitSlot* slot = nullptr;
+    {
+        std::lock_guard lk(wg_split_mu);
+        auto& e = wg_split_pipes[{p.key, p.variant, p.layout}];
+        if (!e) e = std::make_unique<WgSplitSlot>(wgsplit::split_for(p.workgroup[0], p.workgroup[1], p.workgroup[2]));
+        slot = e.get();
+    }
+    if (slot->claim()) {
+        Program* q = &p;
+        jobs_push_serial([q, slot] { wg_split_build(*q, *slot); }, [slot] { slot->decline(); });
+    }
+    return wgsplit::choose(slot, indirect, x, y, z, dev.props.limits.maxComputeWorkGroupCount[2]);
+}
+}   // namespace
+/// (vk_progcache.cpp) a compute program's SPIR-V as the cache read it: kept for its split when RX_VK_WG_SPLIT lists it
+void wg_split_code_seen(uint64_t key, uint64_t variant, const std::vector<uint32_t>& spirv) {
+    if (!wg_split_wanted(key)) return;
+    std::lock_guard lk(wg_split_mu);
+    wg_split_code.emplace(std::make_pair(key, variant), spirv);
+}
+
 void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
     PROF(PROF_DISPATCH);
     DispatchClock dclock;
@@ -11268,7 +11365,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         jobs_push_serial([q] { compute_optimize(*q); });
     }
     const VkPipeline optimized = p.compute_optimized.load(std::memory_order_acquire);   // (compute_optimize)
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : pipe);
+    const auto split = wg_split_for(p, indirect != 0, x, y, z);   // (RX_VK_WG_SPLIT: off, the dispatch as before)
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, wgsplit::bound(split.pipe, optimized, pipe));
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_HERE();
     push_constants(cmd, p, nullptr);
     gprof_begin(cmd);
@@ -11340,7 +11438,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             }
             vkCmdDispatchIndirect(cmd, args.buffer, args.offset);
         } else {
-            vkCmdDispatch(cmd, x, y, z);
+            vkCmdDispatch(cmd, x, y, split.pipe ? split.z : z);
         }
     }
     framegen_hud_before(cmd, picture, picture_level);   // (the game's own network drew the gameplay upscale)

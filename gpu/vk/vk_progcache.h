@@ -88,6 +88,10 @@ std::vector<DiskRecord> program_cache_take(uint64_t key, const std::vector<DiskR
 /// needs. program_cache_complete reads the code and makes the module. Null: not a record to read this way
 std::unique_ptr<Program> program_cache_read_light(FILE* in, std::mutex* mu, uint64_t key, const DiskRecord& d);
 bool program_cache_complete_unshared(Program& p, FILE* in);   // (program_cache_complete for a program no other thread has yet)
+/// (RX_VK_WG_SPLIT) a compute program's SPIR-V read again from the cache's file, where it still has its place there
+bool program_cache_code(const Program& p, std::vector<uint32_t>& out);
+/// (vk_draw.cpp, RX_VK_WG_SPLIT) a compute program's SPIR-V as the cache read it, kept for its split when the switch lists it
+void wg_split_code_seen(uint64_t key, uint64_t variant, const std::vector<uint32_t>& spirv);
 /// The cache's file, for a thread's own handle on it (empty: no cache)
 std::string program_cache_path();
 

@@ -41,9 +41,10 @@ def main():
          made.index("const int64_t ms"), "the optimized build is not queued once the quick one is made")
     need("jobs_push_serial([job] { compute_optimize(const_cast<Program&>(*job)); }, " not in build,
          "the optimized build is queued in the front lane, ahead of the passes still to be built")
-    # (bound once made, the quick one kept: a recording may hold it)
+    # (bound once made, the quick one kept: a recording may hold it. RX_VK_WG_SPLIT's split pipeline goes before both, and only
+    # once made for a direct dispatch: wg_split_for gives none with the switch off; wgsplit::bound's order is test_wg_split's)
     need("const VkPipeline optimized = p.compute_optimized.load(std::memory_order_acquire);" in dispatch and
-         "vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : pipe);" in dispatch,
+         "vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, wgsplit::bound(split.pipe, optimized, pipe));" in dispatch,
          "the dispatch does not bind the optimized pipeline once made")
     opt = block(draw, "void compute_optimize(Program& q) {")
     need("compute_pipeline_info(q, true)" in opt and "DISABLE_OPTIMIZATION" not in opt, "the second build is not the optimized one")

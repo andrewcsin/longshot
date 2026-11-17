@@ -31,6 +31,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "wg_split.h"   // (RX_VK_WG_SPLIT: program_cache_code's place)
 #include "zstd.h"
 
 #include "shader_recompiler/shader_info.h"
@@ -513,6 +514,7 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
             st.module = make_module(spirv, key, nullptr);
             st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
             st.calls = fallback_size::spirv_calls(spirv.data(), spirv.size());
+            if (p->compute) wg_split_code_seen(key, p->variant, spirv);   // (RX_VK_WG_SPLIT: nothing unless it lists the key)
             ok = ok && st.module;
         }
         ok = ok && answers_fit(*p, p->answers);   // (longshot: an answer past the stages or their slots: not this record)
@@ -637,6 +639,7 @@ bool complete_from(Program& p, FILE* in, std::mutex* mu, bool* busy = nullptr) {
     }
     st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
     st.calls = fallback_size::spirv_calls(spirv.data(), spirv.size());
+    wg_split_code_seen(p.key, p.variant, spirv);   // (RX_VK_WG_SPLIT: nothing unless it lists the key)
     module_id_learned(p.key, p.variant, st.module);   // (the next run's load makes its pipeline without this read: vk_programs.h)
     return true;
 }
@@ -781,6 +784,27 @@ std::vector<uint64_t> program_cache_compute_keys() {
 std::string program_cache_path() {
     disk_init();
     return disk_on ? disk_path : std::string();
+}
+/// (RX_VK_WG_SPLIT, vk_draw.cpp wg_split_build) a compute program's SPIR-V read again from the cache's file, where the program
+/// still has its place there: read without its code (program_cache_read_light, its module never made: a pipeline found by
+/// its module's identifier), or read whole from an uncompressed record. false: no place to read it from
+bool program_cache_code(const Program& p, std::vector<uint32_t>& out) {
+    wgsplit::Place place;
+    {
+        std::lock_guard lk(light_mu);   // (complete_from takes the place as it reads the code)
+        place = wgsplit::code_place(p.code_at, p.code_words, p.stages.empty() ? 0 : p.stages[0].code_at,
+                                    p.stages.empty() ? 0 : p.stages[0].code_words);
+    }
+    const int64_t at = place.at;
+    const uint64_t words = place.words;
+    const std::string path = program_cache_path();
+    if (!words || path.empty()) return false;
+    FILE* in = fopen(path.c_str(), "rb");
+    if (!in) return false;
+    out.resize((size_t)words);
+    const bool ok = _fseeki64(in, at, SEEK_SET) == 0 && fread(out.data(), 4, out.size(), in) == out.size();
+    fclose(in);
+    return ok && out[0] == 0x07230203u;   // (SPIR-V's magic: the place still holds a module)
 }
 
 /// (the precompile, before the game: vk_draw.cpp) the kept compute programs and those named, ready, each given to fn. The rest of the

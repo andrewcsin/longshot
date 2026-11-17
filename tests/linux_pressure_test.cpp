@@ -242,15 +242,8 @@ void test_meminfo_and_shortfall(const std::string& dir) {
     CHECK(read_meminfo(&avail, &swap_free, path.c_str(), &total_ram, &has_swap));
     CHECK(has_swap && avail == 400 * kMB && swap_free == 2000 * kMB && total_ram == (15120384ull << 10));
 
-    // 3. should_drop_modules: on by default for <= 20 GB RAM or active pressure, off on 32-64 GB desktops
-    CHECK(should_drop_modules(15120 * kMB, 0, nullptr, nullptr));
-    CHECK(should_drop_modules(20480 * kMB, 0, nullptr, nullptr));
-    CHECK(!should_drop_modules(32768 * kMB, 0, nullptr, nullptr));
-    CHECK(!should_drop_modules(65536 * kMB, 0, nullptr, nullptr));
-    CHECK(should_drop_modules(32768 * kMB, 128 * kMB, nullptr, nullptr));   // active pressure at start
-    CHECK(should_drop_modules(32768 * kMB, 0, nullptr, "1"));               // RX_VK_DROP_MODULES=1 forces drop
-    CHECK(!should_drop_modules(15120 * kMB, 512 * kMB, "1", nullptr));      // RX_VK_KEEP_MODULES=1 keeps all
-    CHECK(!should_drop_modules(15120 * kMB, 512 * kMB, nullptr, "0"));      // RX_VK_DROP_MODULES=0 keeps all
+    // 3. (the rule that lets the shader modules go, on RAM and shortfall and the two switches, is module_drop.h's and runs on
+    // both OSes: tests/module_drop_test.cpp)
 
     // 4. PressureHold: hysteresis (256 MB clear margin), baseline hold (no per-frame ratchet), 512 MB floor, and stepped recovery
     PressureHold hold;
@@ -346,6 +339,10 @@ void test_module_drop_and_reload(const std::string& dir) {
     // compute pipelines are built: nothing is dropped (0 modules), so in-play first draws keep their modules in memory.
     CHECK(program_cache_drop_modules() == 0);
     CHECK(active_modules == 6);
+    {   // (nothing let go, nothing made again, no time spent: the census says nothing)
+        const ModulesRemade r = program_modules_remade();
+        CHECK(r.let_go == 0 && r.remade == 0 && r.failed == 0 && r.ms == 0.0);
+    }
 
     // When precompile_run builds fb's fallback compute pipeline and comp's compute pipeline, its graphics pipelines not noted:
     // only fb's compute stage (1) and comp's compute stage (1) drop (2 total), while fb's vertex + fragment modules and
@@ -368,6 +365,7 @@ void test_module_drop_and_reload(const std::string& dir) {
     CHECK(program_cache_drop_modules() == 4);
     CHECK(active_modules == 0);
     CHECK(program_modules_dropped(*programs[0x1001][0]) && program_modules_dropped(*programs[0x1002][0]));
+    CHECK(program_modules_remade().let_go == 2 && program_modules_remade().remade == 0);
 
     // Another program of the same key and variant (one borrowed for the prepare) has its own modules: not dropped for it
     {
@@ -396,12 +394,17 @@ void test_module_drop_and_reload(const std::string& dir) {
     CHECK(programs[0x1002][0]->stages[0].module == VK_NULL_HANDLE);
     CHECK(module_words[programs[0x1002][0]->stages[1].module] == vs_spv);
     CHECK(module_words[programs[0x1002][0]->stages[2].module] == fs_spv);
+    {   // (the census's line: two programs' modules made again, none that did not make, and the time it took)
+        const ModulesRemade r = program_modules_remade();
+        CHECK(r.let_go == 2 && r.remade == 2 && r.failed == 0 && r.ms > 0.0);
+    }
 
     // And dropping again releases those 4 remade modules cleanly:
     CHECK(program_cache_drop_modules() == 4);
     CHECK(active_modules == 0);
     CHECK(program_modules_dropped(*programs[0x1001][0]));
     CHECK(program_modules_dropped(*programs[0x1002][0]));
+    CHECK(program_modules_remade().let_go == 4);   // (two programs let go, then two again)
 
     // Failure case 1: make_module fails (e.g. out of memory). program_cache_complete_graphics returns false, marks
     // the remake failed in its own table (leaving p.failed == false so already-built pipelines keep drawing!), and a second call
@@ -414,6 +417,7 @@ void test_module_drop_and_reload(const std::string& dir) {
     CHECK(!program_cache_complete_graphics(*programs[0x1001][0]));
     CHECK(make_module_calls == calls_before + 1);
     fail_make_module = false;
+    CHECK(program_modules_remade().failed == 1 && program_modules_remade().remade == 2);
 
     // Failure case 2: a stale record head at record_at (its size does not match). Refused before make_module is called, and
     // marked failed to make again: a second call reads nothing
@@ -424,6 +428,31 @@ void test_module_drop_and_reload(const std::string& dir) {
     CHECK(make_module_calls == calls_before_stale);
     CHECK(!program_cache_complete_graphics(*programs[0x1002][0]));
     CHECK(make_module_calls == calls_before_stale);
+    CHECK(program_modules_remade().failed == 2 && program_modules_remade().remade == 2 && program_modules_remade().let_go == 4);
+
+    // Intel's quick compute builds, Windows only (serial_builds_on): precompile_run made a compute program's pipeline without the
+    // optimizer and set optimize_owed, and the program's first dispatch queues compute_optimize, which makes the optimized
+    // pipeline from the program's module. The drop keeps that module while the build is owed, and lets it go when it is not
+    {
+        auto owed = std::make_unique<Program>();
+        owed->key = 0x1004;
+        owed->compute = true;
+        owed->stages.resize(1);
+        owed->stages[0].nvn_stage = 5;
+        owed->stages[0].vk_stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        owed->stages[0].module = make_module(std::vector<uint32_t>(32, 0x77778888u), 0x1004);
+        owed->compute_pipeline = 0x998;   // (made without the optimizer, before the title)
+        owed->optimize_owed.store(true, std::memory_order_release);
+        owed->ready.store(true, std::memory_order_release);
+        Program* const q = owed.get();
+        programs[0x1004].push_back(std::move(owed));
+        CHECK(active_modules == 1);
+        CHECK(program_cache_drop_modules() == 0);
+        CHECK(active_modules == 1 && q->stages[0].module != VK_NULL_HANDLE);
+        q->optimize_owed.store(false, std::memory_order_release);
+        CHECK(program_cache_drop_modules() == 1);
+        CHECK(active_modules == 0 && q->stages[0].module == VK_NULL_HANDLE);
+    }
 
     std::fclose(disk_in);
     disk_in = nullptr;

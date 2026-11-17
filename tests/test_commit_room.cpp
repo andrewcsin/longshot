@@ -76,6 +76,13 @@ int main() {
     CHECK(wants_growth(1 * GB, 2560 * MB) && !wants_growth(2560 * MB, 2560 * MB) && !wants_growth(8 * GB, 2560 * MB));
     CHECK(!wants_growth(0, 0));
 
+    // (how far the headroom is under the reserve: the commit rule's excess, which the textures' budget gives up and the shader-module
+    // release counts as a shortfall, module_drop.h; the same number budget_after takes off)
+    CHECK(short_by(3000 * MB, 2560 * MB) == 0 && short_by(2560 * MB, 2560 * MB) == 0 && short_by(2559 * MB, 2560 * MB) == 1 * MB);
+    CHECK(short_by(0, 2560 * MB) == 2560 * MB && short_by(0, 0) == 0 && short_by(1 * GB, 0) == 0);
+    for (const uint64_t room : {0 * MB, 279 * MB, 2559 * MB, 2560 * MB, 8 * GB})
+        CHECK(budget_after(5 * GB, 2560 * MB, room) == 5 * GB - std::min<uint64_t>(5 * GB, short_by(room, 2560 * MB)));
+
     // (the reported run: 32 GB, a page file of 2 GB at the start that Windows grew; 2,503 MB of textures with 370 MB left under
     // the limit of the moment were cut to 313 MB, and with 28 MB left a cache goes to 0. With the growth counted they stay)
     const uint64_t reserve = 2560 * MB;

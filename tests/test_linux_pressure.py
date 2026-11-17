@@ -11,9 +11,10 @@ nearly full and earlyoom killed the process. Checked here without a GPU or game:
   on entry and after 5 s idle, and checks malloc_trim every 600 frames;
 - imports_give_back() acts once per sample, trims spare capture buffers to 32 MB and unpins idle unmirrored guest-pool imports
   for the shortfall less dead_import_bytes and evicted_import_bytes;
-- pipeline_cache_play() on Linux (<= 20 GB RAM or under pressure) drops ready programs' VkShaderModules whose pipelines were
-  built in the precompile (remade from longshot_programs.bin by program_cache_complete_graphics when play builds a new pipeline
-  variant), then runs malloc_trim(0).
+- pipeline_cache_play() (on Linux with <= 20 GB RAM or under pressure, and on Windows by the same rule, module_drop.h, tests/
+  test_module_drop.py) drops ready programs' VkShaderModules whose pipelines were built in the precompile (remade from
+  longshot_programs.bin by program_cache_complete_graphics when play builds a new pipeline variant), then runs malloc_trim(0)
+  where glibc has it.
 
 python -I -B tests/test_linux_pressure.py [--cxx g++]
 """
@@ -91,10 +92,15 @@ def check_source():
 
     play = block(draw, "void pipeline_cache_play()")
     need("vk_draw.cpp: pipeline_cache_play()", play,
-         ["#ifdef __linux__",
-          "linux_pressure::should_drop_modules(total_bytes, over, getenv(\"RX_VK_KEEP_MODULES\"), getenv(\"RX_VK_DROP_MODULES\"))",
+         ["#elif defined(__linux__)",
+          "linux_pressure::read_meminfo(&avail_bytes, &swap_free_bytes, nullptr, &in.ram_bytes, &has_swap)",
+          'linux_pressure::avail_reserve(getenv("RX_VK_AVAIL_RESERVE_MB"))',
+          'linux_pressure::commit_reserve(getenv("RX_VK_COMMIT_RESERVE_MB"))',
+          'in.keep_env = getenv("RX_VK_KEEP_MODULES"), in.drop_env = getenv("RX_VK_DROP_MODULES");',
+          "module_drop::decide(in)",
           "program_cache_drop_modules()",
-          "if (dropped_modules) malloc_trim(0);"])
+          "if (dropped_modules) {",
+          "malloc_trim(0);"])
     if "vkDestroyPipelineCache" in play:
         raise SystemExit("vk_draw.cpp: pipeline_cache_play() destroys pcache, losing start-cache hits for in-play builds")
     pre = block(draw, "void precompile_run(")
@@ -138,7 +144,7 @@ def main():
     cache_h = (ROOT / "gpu/vk/vk_progcache.h").read_text(encoding="utf-8")
     header = (ROOT / "gpu/vk/vk_shader.h").read_text(encoding="utf-8")
 
-    structs = "\n".join(block(header, m) + ";" for m in ("struct Stage {", "struct Program {"))
+    structs = "\n".join(block(header, m) + ";" for m in ("struct Stage {", "struct Program {", "struct ModulesRemade {"))
     structs += "\n" + block(cache_h, "struct DiskRecord {") + ";"
     functions = "\n".join(block(shader, m) for m in ("uint64_t answers_hash(", "bool answers_fit("))
     functions += "\n" + block(cache, "void idx_put(")
@@ -150,6 +156,7 @@ def main():
     functions += block(cache, "namespace module_remake {") + "\n"
     functions += block(cache, "void program_cache_note_built(") + "\n"
     functions += block(cache, "bool program_modules_dropped(") + "\n"
+    functions += block(cache, "ModulesRemade program_modules_remade() {") + "\n"
     functions += block(cache, "bool program_cache_complete_graphics(") + "\n"
     functions += block(cache, "size_t program_cache_drop_modules(") + "\n"
 

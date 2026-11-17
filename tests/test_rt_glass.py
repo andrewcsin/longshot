@@ -51,7 +51,7 @@ def main():
     need("if (glass::passes(n.program)) in.mask = 0;" in scene, "the scene gives the glass of a window program mask 0")
     mask = scene.index("if (glass::passes(n.program)) in.mask = 0;")
     need(scene.index("if (terrain_mask && n.terrain)") < mask < scene.index("in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR"), "after the other rules, before the flags")
-    need(scene.count("glass::") == 7 and scene.count("vk_rt_glass.h") == 1, "hook lines in vk_rt_scene.cpp: poll, passes, report, the probe's probing and note_instance, describe_scene_instance's instance, note_mask, and the include")
+    need(scene.count("glass::") == 8 and scene.count("vk_rt_glass.h") == 1, "hook lines in vk_rt_scene.cpp: poll, passes, report, the probe's probing and note_instance, describe_scene_instance's instance, note_mask, the swap of a window slot (rules_changed), and the include")
     need("if (glass::poll() && persist) T.make_all_urgent();" in scene and scene.index("if (glass::poll() && persist)") < scene.index("if (inst::was_reset()) {"), "the store writes its rows again when the rule changes, before they are looked at")
     need("void make_all_urgent() {" in inst and "m.urgent = true;" in function(inst, "void make_all_urgent() {"), "the store's call")
     # 2. the emitters name the programs
@@ -77,6 +77,7 @@ def main():
     wnd = function(scene, "void window_emission(")
     need("emitters::window_state(p.key)" in wnd and "!w.on || w.withheld" in wnd and "S.emission_owner.find(material.slot)" in wnd and "owner->second == gh" in wnd, "window_emission asks the emitters, leaves the withheld and the family's slots")
     need("S.materials_next++" in wnd and "material.slot = own;" in wnd and "S.mean_jobs.push_back(t);" in wnd, "a window geometry has a slot of its own, with its albedo's mean")
+    need("material.slot = own;" in wnd and wnd.index("material.slot = own;") < wnd.index("glass::rules_changed();"), "the swap of a window geometry's slot rewrites the stored rows")
     need("on ? 3.0f : 0.0f" in wnd, "the record's alpha is 3 while on and 0 when off")
     need("if (m.slot && fs) window_emission(S, p, m, gh);" in scene and scene.index("if (m.slot && fs) emission_note(S, s, *fs, m, gh, g, p.key);") < scene.index("if (m.slot && fs) window_emission(S, p, m, gh);"), "after emission_note, in the same place")
     need("vkCmdUpdateBuffer(cmd, S.materials, (uint64_t)(kMaterials + r.first) * 16, 16, r.second.data());" in scene, "the records are written whole into the emission block")

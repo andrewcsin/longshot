@@ -1364,6 +1364,9 @@ void window_emission(State& S, const Program& p, Material& material, uint64_t gh
         S.mean_jobs.push_back(t);
         S.slot_mean[own] = t;
         material.slot = own;
+        // (the geometry's stored instance rows keep the custom index they were written with: MaterialWatch (material_note's exit) marks the geometry's rows for a rewrite, and this rewrites every stored
+        // row at the next frame besides, so that a pane placed before the swap does not keep the old shared slot, which has no record)
+        glass::rules_changed();
         State::WindowSlot ws;
         ws.slot = own, ws.program = p.key;
         it = S.window_slots.emplace(gh, ws).first;

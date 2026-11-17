@@ -2171,6 +2171,7 @@ The spans nest (the loops contain `place` and the search), so they do not add up
 | `RX_VK_RT_SHOW_LAMPS=<all\|game\|emitters>` | the Lamps picture shows the game's lamps and ours (`all`, the default), the game's alone, or ours alone |
 | `RX_VK_RT_CENSUS=<n>` | every n-th frame, a line for each distinct program the scene takes (vertex attributes, textures, the colour and alpha picks) and totals by class: [Census](#census) |
 | `RX_VK_RT_EMIT_CENSUS=<n>` | every n-th frame, a `vk: rt emit:` line (key=value words) for each distinct draw whose fragment program emits light of its own, and a summary: [Emission census](#emission-census) |
+| `RX_VK_RT_ALPHA_FADE=0|1` (1), `fade=0|1` in the control file | with a cut-out's alpha reference (the material block's word c5[108]) outside (0, 1]: read as the game reads it (1: over 1 the model is left out, at or under 0 it is whole) or as before (0: taken as 0.5): [Cut-outs that fade out](#cut-outs-that-fade-out) |
 | `RX_VK_RT_BLOCKER_NEAR=<metres>` (50; 0: off), `blockernear=` in the control file | with `RX_VK_RT_ALPHA=1`: the kBlocker class counts for a sun ray only when its receiver is further from the camera than this: [Blockers](#blockers) |
 | `RX_VK_RT_ALPHA_EXACT=0\|1`, `RX_VK_RT_ALPHA_CTL=<file>`, `RX_VK_RT_ALPHA_LOD`, `RX_VK_RT_ALPHA_LOD_NEAR`, `RX_VK_RT_ALPHA_LOD_MAX` | with `RX_VK_RT_ALPHA=1`, a candidate in a covered cell is looked at in the game's texture (on by default), the live words and the texture's level: [The exact test](#the-exact-test-rx_vk_rt_alpha_exact) |
 | `RX_VK_RT_HIT=1` (unset with bit 64 on: 1; `0` forbids) | the scene's instances get a record that says where a hit's texture coordinate and colour texture are, and the game's textures a bindless table; the views `RX_VK_RT_DEBUG=hitc` (primary rays shaded with each hit's colour texture, level 0, no light) and `hitu` (the coordinate as red and green) show them; `hitc` draws a lit program's whole base colour where the [recipe](#the-recipe-at-a-hit) is understood, and `hita` shows which instances have one; the height-field ground and the mesh-shader cards have records of their own ([the ground and the mesh cards](#textured-hits)). Nothing else changes. Off by default: [Textured hits](#textured-hits) |
@@ -2283,6 +2284,32 @@ it there, and what is under solid ground is dark. So back-face hits count; only 
 
 *Cost and limits.* Every patch is no longer opaque (a candidate loop on each ground hit; the bake is one dispatch a patch built, 4 samples a micro-triangle: a patch of 938 triangles at level 4 is a
 million fetches). Holes of the map smaller than a micro-triangle that the four places miss stay solid in the bits-only rays (the exact rays look at the texel).
+
+### Cut-outs that fade out
+
+What the game's fragment stages discard by, read from their SPIR-V in the program cache (a scan of 46,413 fragment stages, 19,809 of them with a discard; the groups below are those of at most three texture samples,
+the depth-only programs of the pre-pass and the cascades, which the scene takes a draw's geometry from):
+
+- **The plain cut-out family**: `alpha < c5[108]` and nothing else (the `.a` of the first 2D texture at the program's uv, c5 word 108 = byte 0x1b0 of the material block): 209 programs of one sample with attribute 5 as the uv
+  (`060f95b97897c523`, `d4c156cb4503b850`, `5c1aa67aea93a84f`, `2bea42ca25b78cb7`, `c0484693b99c5337`, ...), 23 with a layer (`8a8304edb7bdf4bf`, `22063ecfa481a731`, `50f7cddcf3bb96bd`). These are what `cut_note` bakes.
+- **The mesh cards' dissolve**: `3e56f2fd4b0c4e1a`, `f93c1d64658c850b` (the camera's pre-pass of the cards), `2918fc795610b2d4`, `ccf4f709e0deeac1`, `6b7f79e2ff3a2746` and 19 more: the same alpha test, but when the mesh stage's word
+  `in_attr0.x` is above 0 the alpha is lowered by `0.5 * (noise - in_attr0.x) - 0.5`, the noise the red of a 32x32 texture at 3 times the card's uv: a stipple fade tiled on the card.
+- **Dither fades of models with no alpha test** (57 programs of one or two samples, 39 of two or three: `7a1b38a9be53e3b2`, `e5bd34e02a6f1d32`, `07f00dd56883db78`, `4885086b8b77b913`, ...): three discards, each by a word of the
+  material block. c5[213] under 1: a 4 x 4 Bayer matrix by the pixel's place (`FragCoord`), the pixel kept where `bayer / 16 - 0.09375 <= c5[213]` (at 0 two pixels of sixteen stay, from 0.84 all). c5[209] other than 0: the pixels
+  inside an arch of the screen (a window around the screen's middle: what the camera must see through). c5[232] above 0: a noise texture (c2+0x78) at 4 times the pixel's world place relative to the camera, discarded where
+  `noise + c5[232] >= 1`. The scene takes such a draw for a cut-out when its program has a discard and a 2D texture, and then bakes that texture's alpha, which is the dissolve's noise.
+- **An alpha test with a term of distance or noise** (66 programs: `5ba7cf23d6857836`, `a32b9ff2220e8cf6`, `1a65437ae5818afa`, `88dc2d3ec8ed7639`, `3bde059fb051af1f`, `e4cda89d60750275`, ...): c5[108] together with the
+  world place of the fragment (`in_attr2`), the camera's place (c4[16..18]) and words of blocks 3, 5 and 6; one of them a hash noise by the place. The bake knows none of those terms.
+
+The scene's cut family reads only c5[108] and the first 2D texture. So the one channel it can follow is the word: the game fades a model by raising it. It took the word only inside (0, 1] and any other as 0.5: a model whose
+word the game has raised past the largest alpha (1), to draw nothing, stood as the texture's silhouette at 0.5. With `RX_VK_RT_ALPHA_FADE=1` (the default; `fade=0|1` live in `RX_VK_RT_ALPHA_CTL`) the word is read as the
+game's `alpha >= word` reads it: over 1 nothing passes, the instance is not baked and is taken by no ray (its mask is 0, as the glass's is); at or under 0 (or not a number) everything passes, the model is whole; in (0, 1] the bits and
+the exact test are made with the word taken to 1/64, so that a fade through the range makes at most 33 sets of bits, each shared by every instance of the geometry, not one for every value the game's clock gives. `fade=0` is the old rule.
+A draw whose word is exactly 1 is still drawn. The dither and dissolve words above are not read: a draw faded by them is whole.
+
+`vk: rt alpha fade:` says every 600 frames how many notes had the word in each range (at or under 0, in (0, 0.5), 0.5, in (0.5, 1], over 1, not a number) and the lowest and highest. The sun probes' line (`RX_VK_RT_SCENE_WHO`
+with `RX_VK_RT_SCENE_BIG`) says, for a cut-out, `cut by texture #<id>, alpha reference word <w> (bits made with <u>)`, `kept (not drawn this frame)` and `the camera drew it <n> frames ago`: with them one look at the block names the
+program, the class, the triangles, the texture and the word, and says whether the camera is drawing the model or the scene is keeping it.
 
 ### Blockers
 

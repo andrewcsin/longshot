@@ -119,6 +119,9 @@ struct Entry {
     uint32_t tris = 0, copies = 1;
     uint8_t mask = 0;
     bool mesh = false, terrain = false, skinned = false, cascade = false, late = false, shown = false, kept = false;
+    uint32_t cut_tex = 0;       // (a cut-out's alpha texture's id; 0: none)
+    float thr_raw = 0, thr_used = 0;
+    int64_t age = -1;
     float m[12]{};
     Box box;   // (in the world; not ok: not read)
 };
@@ -276,6 +279,12 @@ inline std::string describe(size_t rank, const Entry& e, const Rec* r) {
         std::snprintf(buf, sizeof buf, ", box not read");
     s += buf;
     s += std::string(e.cascade ? ", from a cascade note" : "") + (e.late ? ", carried late" : "") + (e.shown ? ", shown by the camera" : "") + (e.kept ? ", kept (not drawn this frame)" : "");
+    if (e.age >= 0) s += ", the camera drew it " + std::to_string(e.age) + " frames ago";
+    if (e.cut_tex) {   // (a cut-out: its alpha texture, the game's reference and the one the bits are made with: a reference past 1 is a fade the game draws nothing through)
+        std::snprintf(buf, sizeof buf, ", cut by texture #%u, alpha reference word %g (bits made with %g%s)", e.cut_tex, static_cast<double>(e.thr_raw), static_cast<double>(e.thr_used),
+                      e.thr_used >= 2.0f ? ": none: left out" : "");
+        s += buf;
+    }
     if (!r) return s + "; no draw seen";
     s += "; passes " + pass_names(r->passes) + ", " + std::to_string(r->draws) + " draws; ";
     for (uint8_t i = 0; i < r->n; i++) {

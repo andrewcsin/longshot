@@ -238,6 +238,7 @@ Verdict place(const Placed& p) {
     Item it;
     it.e.key = p.key, it.e.program = p.program, it.e.tris = p.tris, it.e.mask = p.mask;
     it.e.mesh = p.mesh, it.e.terrain = p.terrain, it.e.skinned = p.skinned, it.e.cascade = p.cascade, it.e.late = p.late, it.e.shown = p.shown, it.e.kept = p.kept;
+    it.e.cut_tex = p.cut_tex, it.e.thr_raw = p.thr_raw, it.e.thr_used = p.thr_used, it.e.age = p.age;
     std::memcpy(it.e.m, p.m, sizeof it.e.m);
     it.g = p.g, it.has_geom = p.has_geom && !p.terrain && !p.skinned && !p.mesh;
     const pol::Leave& l = S.live.leave;

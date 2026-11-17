@@ -28,6 +28,9 @@ bool holes_on();
 /// The records and the header written, recorded into cmd after the top level's records (hit::flush); the status line every 600 frames
 void flush(VkCommandBuffer cmd, uint32_t instances);
 
+/// Whether a cut-out's alpha reference is read as the game reads it (RX_VK_RT_ALPHA_FADE, default 1; the control file's fade=0|1: live), whether or not the exact test is built: vk_rt_fade.h
+bool fade_rule();
+
 /// The distance (metres) within which the receiver of a sun ray is near the camera: a blocker only the static shadow map draws is passed over then (0: the rule is off, or the EXACT builds are
 /// not used: the blockers count everywhere, as #727 has them). RX_VK_RT_BLOCKER_NEAR (default 50), the control file's blockernear=
 float blocker_near();

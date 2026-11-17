@@ -178,6 +178,7 @@ static struct {
     int show;               /* the switch: the other players are shown, and this game's place is sent at the full rate */
     int trace;
     int probe;              /* HOS_COOP_EQUIP_PROBE with the trace: log what an EquipmentUser holds, per kind and hand slot (a diagnostic) */
+    unsigned die_at, die_updates;   /* HOS_COOP_TEST_DIE (a test switch): Link's life cell is set to 0 at his die_at-th update, once; die_updates counts them */
     int outfit;             /* the tunic, boots and mask of a body are drawn (HOS_COOP_PLAYERS_OUTFIT, the routine that removes a piece is in the image) */
     int follow;             /* bodies are drawn followed in even steps (host/coop_follow.h); HOS_COOP_FOLLOW=0 draws the place as it is worked out (a diagnostic for before/after traces) */
     int anim;               /* generated animation by default; environment is a diagnostic override */
@@ -1288,12 +1289,26 @@ static void update(Ctx *c, uint64_t actor) {
     P.was_in_room = in_room, P.shown_now = shown;
 }
 
+/* HOS_COOP_TEST_DIE: Link's life is set to 0 as a lethal hit's own write does it (host/oot_coop_hits.c: the word at +8 of the value object at his actor + 7184 holds the quarter hearts). The Int
+   PlayerStatus.Life in the game's data table is only a copy the game rewrites from that word within a frame, so setting that Int (HOS_COOP_TEST_SET) does not kill (hold fold68-reload). */
+static void test_die(Ctx *c, uint64_t actor) {
+    const uint64_t value = actor ? rd64(c, actor + 7184) : 0;
+    if (!value || !rd_ok(value + 8, 4)) {
+        hos_log("coop: test: HOS_COOP_TEST_DIE: Link's life could not be found (his actor %#llx, the value object %#llx)", (unsigned long long)actor, (unsigned long long)value);
+        return;
+    }
+    const uint32_t before = (uint32_t)recomp_load32(c, value + 8);
+    recomp_store32(c, value + 8, 0);
+    hos_log("coop: test: Link's life set to 0 (was %u quarter hearts) at his update %u", before, P.die_updates);
+}
+
 void hos_oot_coop_players_update(Ctx *c, uint64_t actor) {
     if (!__atomic_load_n(&P.on, __ATOMIC_ACQUIRE)) return;
     /* co-op off, the title screen, a load: nothing to send from here and nothing made to remove */
     if ((hos_oot_coop_presence_play() == COOP_PRESENCE_CLOSED || !hos_oot_coop_presence()) &&
         !__atomic_load_n(&P.was_playing, __ATOMIC_RELAXED)) return;
     if (!TryAcquireSRWLockExclusive(&P.game_lock)) return;
+    if (P.die_at && ++P.die_updates >= P.die_at) P.die_at = 0, test_die(c, actor);
     update(c, actor);
     ReleaseSRWLockExclusive(&P.game_lock);
 }
@@ -1443,6 +1458,9 @@ void hos_oot_coop_players_start(void) {
     if (P.pose.armed)
         hos_log("coop: players: pose trace is on (HOS_COOP_POSE_TRACE): %s is written once co-op is in play, at most %u MiB", P.pose.path,
                 (unsigned)(P.pose.max_bytes >> 20));
+    const char *die = getenv("HOS_COOP_TEST_DIE");   /* (a test switch: Link's life is set to 0 at his Nth update, once; see test_die) */
+    if (die && *die && (P.die_at = (unsigned)strtoul(die, NULL, 0)))
+        hos_log("coop: test: HOS_COOP_TEST_DIE is on: Link's life is set to 0 at his update %u", P.die_at);
     if (show) {
         P.show = 1;
         const char *animation = getenv("HOS_COOP_PLAYERS_ANIM");

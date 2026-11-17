@@ -1622,6 +1622,7 @@ from `coop_feature_rule`. Invalid or overflowing settings are refused, never tru
 | `HOS_COOP_ACCEPT=always` | Every room's offer accepted without asking (tests); the environment only |
 | `HOS_COOP_PROBE=1` | Once a save is played, the flag table as the runtime reads it, checked against the game's getter; nothing written. Co-op need not be on |
 | `HOS_COOP_TEST_SET=<hash>=<value>@<frame>,...` | That flag (hex hash) set through the game's own routine at that frame of play (tests); the environment only |
+| `HOS_COOP_TEST_DIE=<n>` | Link's life (the quarter hearts of his own life cell, where a lethal hit writes) set to 0 at his `n`-th update, once, so the game's own death and Game Over come (tests; needs the body adapter, `HOS_COOP_PLAYERS` on, which is the default); the environment only. Setting the `PlayerStatus.Life` Int with `HOS_COOP_TEST_SET` does not kill: the game rewrites that Int from the cell within a frame |
 
 Progress sync runs whenever co-op does: from the game's start with `coop=1` in `longshot_options.ini` or `HOS_COOP=1`,
 or from the moment co-op is switched on while the game runs. Switched on after a return to the title screen

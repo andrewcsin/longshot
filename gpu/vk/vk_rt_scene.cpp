@@ -85,6 +85,7 @@
 
 #include "dlss_actor.h"   // (the skinned draws' vertex layouts, as the upscalers' actor motion names them)
 #include "vk_rt_casters.h"   // (ours, not #727's)
+#include "vk_rt_cloth.h"     // (ours, not #727's: RX_VK_RT_CLOTH_PROBE)
 #include "vk_rt_glass.h"   // (ours, not #727's: window glass that lets rays through)
 #include "vk_gprof.h"
 #include "rt_budget.h"
@@ -3389,6 +3390,17 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     n.m[3] += block[16], n.m[7] += block[17], n.m[11] += block[18];
     n.program = p.key;
     n.mask = cutout ? kCutout : n.skinned ? kSkinned : kOpaque, n.ccw = ccw, n.cascade = cascade;
+    if (cloth::on() && !n.skinned) {   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, a draw taken as a static model: what its vertex stage and attributes say of it)
+        cloth::DrawFacts facts;
+        facts.key = p.key, facts.variant = p.variant, facts.triangles = (uint32_t)n.g.count / 3, facts.pass = static_map ? 2 : cascade ? 1 : 0, facts.nvattr = (uint32_t)s.nvattr;
+        for (int i = 1; i < s.nvattr && facts.int_attr < 0; i++) {
+            const uint32_t f = attr(s, i).fmt;
+            if (f == NVN_FORMAT_RGBA16UI || f == NVN_FORMAT_RGBA8UI || f == NVN_FORMAT_R8UI || f == NVN_FORMAT_R16UI || f == NVN_FORMAT_RG8UI) facts.int_attr = i, facts.int_fmt = f;
+        }
+        for (const int slot : {3, 4})
+            if (facts.bone_block < 0 && s.ubo[0][slot].addr && s.ubo[0][slot].size >= 48 && s.ubo[0][slot].size % 48 == 0) facts.bone_block = slot;
+        cloth::note_draw(facts);
+    }
     if (cutout && (!n.skinned || skinned_bits())) cut_note(s, p, n.c);
     if (hrec::wanted()) n.tex_uv = hrec::uv_of(s);
     if (late) {
@@ -4990,6 +5002,9 @@ bool scene_xfb_wanted(const Program& p) {
 
 void scene_program_translated(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
     if (emit::on()) emit::program(p, spirv);   // (RX_VK_RT_EMIT_CENSUS: a program made in this run, read as it is made)
+    if (cloth::on() && !p.mesh && !p.fallback && !p.compute && spirv.size() == p.stages.size())   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE reads each vertex stage's SPIR-V)
+        for (size_t k = 0; k < p.stages.size(); k++)
+            if (p.stages[k].nvn_stage == 0) cloth::program_translated(p.key, p.variant, spirv[k]);
     if (!xfb_ok || p.mesh || p.fallback || p.compute || spirv.size() != p.stages.size()) return;
     for (size_t k = 0; k < p.stages.size(); k++) {
         const Stage& stage = p.stages[k];
@@ -5369,6 +5384,7 @@ void scene_present() {
     if (S.presents % 600 == 0) inst::report(), glass::report(), window_report(S);
     if (S.presents % 600 == 0 && inst::active())
         casters::report_kept(S.presents, inst::stable(), [](uint32_t row) { return inst::store().kind(row) != inst::kFree; }, S.preloaded, inst_limits().max_preload);   // (ours, not #727's: real and drawn now, real and kept, shadow-only)
+    cloth::end_frame(S.presents);   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, every 600 presents)
     casters::end(S.presents);   // (ours, not #727's: the census's frame ends; its line every 600 presents)   // (ours, not #727's)
     if (S.presents % 600 == 0) inst_bound_report(S, texture_frame_no());   // (ours, not #727's: also with the store off, for the bottom levels and the video memory)
     if (cost::on() && S.presents % 600 == 0) cost::report(S.cost);   // (ours, not #727's)

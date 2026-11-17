@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "vk_internal.h"
+#include "vk_rt_cloth.h"
 #include "vk_rt_glass.h"
 
 namespace mkwvk::rt::casters {
@@ -244,7 +245,12 @@ std::string describe(uint32_t row, uint64_t now, bool brief) {
         };
         list("the object block", block), list("the world matrix (another geometry)", matrix);
     }
-    return std::string(text, static_cast<size_t>(std::min<int>(at, sizeof text - 1)));
+    std::string out(text, static_cast<size_t>(std::min<int>(at, sizeof text - 1)));
+    if (!brief && !r.mesh && r.item.program) {   // (the cloth probe's account of the program: a camera draw taken as a static model)
+        const std::string cloth = cloth::describe(r.item.program);
+        if (!cloth.empty()) out += "; " + cloth;
+    }
+    return out;
 }
 
 }  // namespace mkwvk::rt::casters

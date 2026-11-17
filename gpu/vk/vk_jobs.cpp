@@ -74,10 +74,9 @@ void worker() {
 }
 
 void start() {
-    // (longshot: with 16 hardware threads or more, 6 workers; RX_VK_WORKERS=<n>: n, 1 to 16)
-    const unsigned hw = std::thread::hardware_concurrency();
-    unsigned n = hw >= 16 ? 6u : std::clamp(hw / 3, 2u, 4u);
-    if (const char* e = getenv("RX_VK_WORKERS")) n = (unsigned)std::clamp(atoi(e), 1, 16);
+    // (longshot: with 16 hardware threads or more, 6 workers, else a third of them, 2 to 4; RX_VK_WORKERS=<n>: n, 1 to 16.
+    // device_policy.h workers: the rule and the switch, read as the device is made, before any job)
+    const unsigned n = dev.policy.workers;
     for (unsigned i = 0; i < n; i++) std::thread(worker).detach();
     started = true;
     logf("vk: %u background workers (shader translation, pipelines)", n);

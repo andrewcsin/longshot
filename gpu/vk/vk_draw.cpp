@@ -765,20 +765,14 @@ std::string pcache_dir;
 // RX_VK_PCACHE_FETCH_LOCK=0: off, =1: on any GPU
 std::shared_timed_mutex pcache_fetch_mu;
 bool pcache_fetch_lock_on() {
-    static const bool on = [] {
-        const char* e = getenv("RX_VK_PCACHE_FETCH_LOCK");
-#ifdef _WIN32
-        return e ? env_on("RX_VK_PCACHE_FETCH_LOCK") : dev.props.vendorID == 0x8086;
-#else
-        return e && env_on("RX_VK_PCACHE_FETCH_LOCK");
-#endif
-    }();
+    static const bool on = dev.policy.pcache_fetch_lock;   // (device_policy.h: Intel's Windows driver, then the switch; once)
     return on;
 }
-/// (issue 496) compute pipelines built one at a time, on a thread of their own (jobs_push_serial): Intel's by default.
-/// RX_VK_COMPUTE_SERIAL=1 or 0 says so on any GPU
+/// (issue 496) compute pipelines built one at a time, on a thread of their own (jobs_push_serial): by default with Intel's
+/// Windows driver, whose compiler the issue is (device_policy.h compute_builds_serial; it was every Intel GPU, Mesa's
+/// driver too). RX_VK_COMPUTE_SERIAL=1 or 0 says so on any GPU
 bool serial_builds_on() {
-    static const bool on = getenv("RX_VK_COMPUTE_SERIAL") ? getenv("RX_VK_COMPUTE_SERIAL")[0] == '1' : dev.props.vendorID == 0x8086;
+    static const bool on = dev.policy.compute_builds_serial;
     return on;
 }
 thread_local int pcache_fetch_depth = 0;   // (a fetch inside a fetch on the same thread: pcache_saved_now's save)
@@ -1257,7 +1251,8 @@ driver_faults::Quarantine& fault_quarantine() {
         }
         const auto keys = driver_faults::parse(text, dev.props.vendorID, dev.props.driverVersion);
         q.load(keys);
-        q.set_serial(driver_faults_mode() == 2 || dev.props.vendorID == 0x1002);
+        // (device_policy.h fault_gate_serial: AMD's Windows driver, whose hang issue 996 is; it was every AMD GPU, RADV's too)
+        q.set_serial(driver_faults_mode() == 2 || dev.policy.fault_gate_serial);
         if (!keys.empty())
             logf("vk: %zu programs the driver faulted on in earlier runs are not asked of it (%s; RX_VK_DRIVER_FAULTS=0: they are)",
                  keys.size(), driver_faults_path().c_str());
@@ -3422,8 +3417,7 @@ int desc_reuse_level();   // (below: RX_VK_DESC_REUSE and the Descriptor reuse r
 /// (longshot) Whether a uniform buffer is copied into the stream as submitted rather than bound where the game keeps it
 /// (RX_VK_UB_SNAPSHOT; the reason in uniform_range). On by default on Intel, its iGPUs and its discrete Arc cards alike
 bool ub_snapshot_wanted() {
-    if (const char* e = getenv("RX_VK_UB_SNAPSHOT")) return !env_value_off(e);
-    return dev.props.vendorID == 0x8086;
+    return dev.policy.ub_snapshot;   // (device_policy.h: Intel, then the switch)
 }
 /// (longshot) A draw's uniform copies (uniform_range) are read from guest memory together once its descriptors are built, with
 /// pools_mu taken once for all of them (memory_read_as_submitted_many) rather than once a copy: the lock and its release were
@@ -5193,7 +5187,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     {   // (longshot) A colour pass after a depth pass tests EQUAL against what another program wrote. Intel's compiler does not give two
         // programs the same position to the last bit, and the ground came out in holes: the sky through them, a white forest.
         // A small margin towards the camera instead. RX_VK_EQ_BIAS=<units>, 0: as the game asks
-        static const float eq_bias = getenv("RX_VK_EQ_BIAS") ? (float)atof(getenv("RX_VK_EQ_BIAS")) : dev.props.vendorID == 0x8086 ? 64.0f : 0.0f;
+        static const float eq_bias = dev.policy.equal_depth_bias;   // (device_policy.h: 64 on Intel, then the switch)
         if (eq_bias > 0 && d.dt && !d.dw && d.dop == VK_COMPARE_OP_EQUAL) {
             d.dop = VK_COMPARE_OP_LESS_OR_EQUAL;
             d.bias_en = VK_TRUE;
@@ -9322,8 +9316,8 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     std::vector<std::thread> threads;
     const unsigned cpus = usable_cpus();
     // (in play: a quarter of the CPUs, two to four, the game's own threads before them)
-    const unsigned quarter = std::clamp(std::max(1u, std::thread::hardware_concurrency()) / 4, 2u, 4u);
-    const unsigned workers = background ? std::min(quarter, cpus) : prepare_cpus();
+    // (device_policy.h program_workers_in_play; and never more than the process may use now)
+    const unsigned workers = background ? std::min(dev.policy.program_workers_in_play, cpus) : prepare_cpus();
     if (!background)
         logf("vk: preparation: %u workers for the shader programs (%u CPUs usable; %s)", workers, cpus,
              segment_heap() ? "the segment heap: as many as the free memory allows" : "half the CPUs");

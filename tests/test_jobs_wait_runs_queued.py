@@ -27,6 +27,10 @@ inline int SetThreadPriority(HANDLE, int) { return 1; }
 inline long SetThreadDescription(HANDLE, const wchar_t*) { return 0; }
 namespace mkwvk {
 inline void logf(const char*, ...) {}
+// (dev.policy.workers, which start() reads: gpu/vk/device_policy.h makes it of the PC's threads, 2 to 6, and of
+// RX_VK_WORKERS, and tests/test_device_policy.py checks both. No device here: 4, or the run's RX_VK_WORKERS)
+struct StandInDevice { struct { unsigned workers; } policy; };
+inline StandInDevice dev{{std::getenv("RX_VK_WORKERS") ? (unsigned)std::atoi(std::getenv("RX_VK_WORKERS")) : 4u}};
 }
 """
 

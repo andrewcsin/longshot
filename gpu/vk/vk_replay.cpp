@@ -225,12 +225,11 @@ bool batch_gpu_idle() {
 }
 bool batch_on() {
     static const bool on = [] {
-        const bool radv = dev.facts.radv();   // (the driver as create_device asked it)
-        const char* e = getenv("RX_VK_BATCH");
-        // (k10) not on GCN (no stage pinned to 32 lanes, 64-lane waves): an RX 580 ran Kokiri Forest at 24 fps without and 20 with
-        const bool gcn = dev.sg32_stages == 0 && dev.subgroup_size > 32;   // (for the line below; the rule is device_policy.h's)
-        const bool v = e ? atoi(e) != 0 : dev.policy.batch_submits;
-        logf("vk: batched submits %s (RX_VK_BATCH%s)", v ? "on" : "off", !e && radv ? gcn ? ", off on GCN" : ", on with RADV" : "");
+        // (device_policy.h batch_submits: RADV, and (k10) not on GCN 1-4, where an RX 580 ran Kokiri Forest at 24 fps without
+        // and 20 with; then the switch)
+        const bool v = dev.policy.batch_submits;
+        logf("vk: batched submits %s (RX_VK_BATCH%s)", v ? "on" : "off",
+             !dev.policy.set(Sw::batch_submits) && dev.facts.radv() ? dev.facts.radv_gcn() ? ", off on GCN" : ", on with RADV" : "");
         return v;
     }();
     return on && batch_tl != VK_NULL_HANDLE;
@@ -463,9 +462,7 @@ int par_threads();
 bool occ_copy_wanted() {
     static const bool on = [] {
         if (par_threads() != 0) return false;
-        if (const char* e = getenv("RX_VK_OCC_COPY")) return atoi(e) != 0;
-        return dev.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS &&
-               dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+        return dev.policy.occ_copy;   // (device_policy.h: Intel's Windows driver on a discrete GPU, then the switch)
     }();
     return on;
 }
@@ -1992,11 +1989,7 @@ thread_local bool split_off = false;
 /// On by default on Intel, where it was measured; RX_VK_SPLIT_BEFORE_DRAW=1 turns it on elsewhere, =0 off (a part ends
 /// after its 120th draw or dispatch, whatever follows, as before)
 bool part_ends_before_draw() {
-    static const bool on = [] {
-        const char* e = getenv("RX_VK_SPLIT_BEFORE_DRAW");
-        return e ? !env_value_off(e) : dev.props.vendorID == 0x8086;
-    }();
-    return on;
+    return dev.policy.split_before_draw;   // (device_policy.h: Intel, then the switch)
 }
 
 void maybe_split(VkCommandBuffer& cmd) {
@@ -2030,10 +2023,8 @@ void split_part(VkCommandBuffer& cmd) {
     // Measured on an Intel iGPU only (no mirrors), so the default there; with mirrors (Arc discrete) the write goes to the
     // mirror, and it was not tested there: left as before. RX_VK_SPLIT_UBFLUSH=1: written at each part's end, as before,
     // =0: at the last part's on any GPU)
-    static const bool part_flush = [] {
-        const char* e = getenv("RX_VK_SPLIT_UBFLUSH");
-        return e ? env_on("RX_VK_SPLIT_UBFLUSH") : dev.props.vendorID != 0x8086 || pools_mirrored();
-    }();
+    // (device_policy.h split_ub_flush: not on Intel without mirrors, the mirrors as the run has them; then the switch)
+    const bool part_flush = dev.policy.split_ub_flush;
     if (part_flush) flush_ub_updates(cmd);
     memory_end_submission(cmd, rec_cur->part);
     full_barrier(cmd, "barrier (recording end)");

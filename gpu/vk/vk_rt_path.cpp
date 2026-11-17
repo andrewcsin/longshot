@@ -69,6 +69,7 @@
 #include "shaders/rt_pt_luma_comp_spv.h"
 #include "shaders/rt_pt_mark_comp_spv.h"
 #include "shaders/rt_pt_copy_guide_comp_spv.h"
+#include "shaders/rt_pt_pixel_comp_spv.h"
 #include "shaders/rt_pt_median_comp_spv.h"
 #include "shaders/rt_pt_omm_comp_spv.h"
 #include "shaders/rt_pt_slots_comp_spv.h"
@@ -213,6 +214,23 @@ struct State {
         uint32_t depth_test = 0, depth_write = 0, depth_func = 0, offset = 0, a2c = 0, mask = 0, src = 0, dst = 0;
         int scissor[2]{};
     } cur;
+    // (the pixel history probe, pixhist=x,y: a 1 x 1 copy of the pixel into a host-visible buffer before each draw into the scene, read some frames later)
+    struct PixEntry {
+        uint64_t frame = 0, key = 0, target = 0;
+        uint32_t slot = 0, src = 0, dst = 0, blended = 0, depth_test = 0, depth_write = 0, depth_func = 0, patched = 0, mask = 0;
+        bool after_fog = false, closing = false;
+    };
+    Pipe pixel;
+    VkBuffer pix_buf = VK_NULL_HANDLE;
+    VmaAllocation pix_mem = nullptr;
+    float* pix_at = nullptr;
+    int pix_left = 0, pix_px = 0, pix_py = 0, pix_w = 0, pix_h = 0;
+    float pix_x = -1.0f, pix_y = -1.0f;
+    uint32_t pix_n = 0;
+    uint64_t pix_frame = ~0ull;
+    bool pix_dirty = false, pix_failed = false;
+    VkImageView pix_view = VK_NULL_HANDLE;
+    std::vector<PixEntry> pix_entries;
     Image before, after, before_guide;   // (before_guide: the albedo guide at the last copy, RGBA8)
     uint32_t late_guided = 0, late_copies = 0, late_dirty_frames = 0;
     std::map<uint64_t, uint32_t> unguided;   // (the opaque colour draws into the scene of a program the guide patch did not take, by program, since the last status: their pixels are the game's own colour, the mode does not light them)
@@ -834,12 +852,100 @@ void copy_scene(VkCommandBuffer cmd, State& k, VkImageView src, VkImageView dst,
     run(cmd, k.copy, w, width, height, size, sizeof size);
 }
 
+// ---- the pixel history probe: pixhist=x,y[,frames] (docs/ray-tracing.md, The pixel history probe) ----
+constexpr uint32_t kPixMax = 2048, kPixFrames = 8;
+/// A sample of the pixel into the next slot of the frame's part of the buffer (k.mu held; outside a pass: ended here), for the draw `d` about to be recorded (closing: the end of a run of scene draws)
+void pixhist_sample(VkCommandBuffer cmd, State& k, uint64_t now, const State::CurDraw& d, uint64_t key, uint64_t target, VkImageView view, bool closing) {
+    if (k.pix_n >= kPixMax || !view) return;
+    if (!k.pixel.pipeline && !make_pipe(k.pixel, RT_PT_PIXEL_COMP_SPV, sizeof RT_PT_PIXEL_COMP_SPV, {kStorage, kBuffer}, 12, "pixel history's copy pass")) return void(k.pix_failed = true);
+    if (!k.pix_buf) {
+        void* at = nullptr;
+        if (!create_buffer(static_cast<uint64_t>(kPixFrames) * kPixMax * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, k.pix_buf, k.pix_mem, &at) || !at) return void(k.pix_failed = true);
+        k.pix_at = static_cast<float*>(at);
+        std::memset(k.pix_at, 0, static_cast<size_t>(kPixFrames) * kPixMax * 16);
+    }
+    struct Disturbed {   // (from here commands are recorded: the game's programs push their descriptors again after)
+        ~Disturbed() { descriptors_disturbed(); }
+    } disturbed;
+    end_pass(cmd);
+    full_barrier(cmd, "barrier (rt path: the pixel history's copy)");
+    const uint32_t slot = static_cast<uint32_t>(now % kPixFrames) * kPixMax + k.pix_n++;
+    Writes w;
+    w.stored(view);
+    w.storage_buffer(k.pix_buf, 0, static_cast<VkDeviceSize>(kPixFrames) * kPixMax * 16);
+    const int32_t pc[3] = {k.pix_px, k.pix_py, static_cast<int32_t>(slot)};
+    run(cmd, k.pixel, w, 1, 1, pc, sizeof pc);
+    full_barrier(cmd, "barrier (rt path: the pixel history's copy, done)");
+    State::PixEntry e;
+    e.frame = now, e.key = key, e.target = target, e.slot = slot, e.closing = closing, e.after_fog = k.fog_frame == now;
+    e.src = d.src, e.dst = d.dst, e.blended = d.blended, e.depth_test = d.depth_test, e.depth_write = d.depth_write, e.depth_func = d.depth_func, e.patched = d.patched, e.mask = d.mask;
+    k.pix_entries.push_back(e);
+    k.pix_dirty = !closing;
+}
+
+/// The frames that are old enough are read and told: each draw that changed the pixel (k.mu held)
+void pixhist_report(State& k, uint64_t now) {
+    while (!k.pix_entries.empty() && k.pix_entries.front().frame + pol::kReadBehind <= now) {
+        const uint64_t frame = k.pix_entries.front().frame;
+        size_t end = 0;
+        while (end < k.pix_entries.size() && k.pix_entries[end].frame == frame) end++;
+        invalidate_mapped(k.pix_mem, static_cast<uint64_t>(kPixFrames) * kPixMax * 16);
+        const auto rgb = [&](const State::PixEntry& e) { return k.pix_at + static_cast<size_t>(e.slot) * 4; };
+        uint32_t changed = 0;
+        std::string lines;
+        for (size_t i = 0; i + 1 < end; i++) {
+            const State::PixEntry& e = k.pix_entries[i];
+            if (e.closing) continue;
+            const float* a = rgb(e);
+            const float* b = rgb(k.pix_entries[i + 1]);
+            if (std::fabs(a[0] - b[0]) + std::fabs(a[1] - b[1]) + std::fabs(a[2] - b[2]) < 1e-6f) continue;
+            changed++;
+            char t[420];
+            std::snprintf(t, sizeof t, "\n  #%zu %s the fog: program %016llx, %s%s, depth test %u write %u func %u, %s, colour mask %x, target %llu: %.4f %.4f %.4f -> %.4f %.4f %.4f", i, e.after_fog ? "after" : "before", static_cast<unsigned long long>(e.key),
+                          e.blended ? "blended" : "not blended", e.blended ? (std::string(" (src ") + std::to_string(e.src) + " dst " + std::to_string(e.dst) + ")").c_str() : "", e.depth_test, e.depth_write, e.depth_func,
+                          e.patched ? "patched, stores guides" : "not patched (stores no guides)", e.mask, static_cast<unsigned long long>(e.target), static_cast<double>(a[0]), static_cast<double>(a[1]), static_cast<double>(a[2]), static_cast<double>(b[0]),
+                          static_cast<double>(b[1]), static_cast<double>(b[2]));
+            lines += t;
+        }
+        logf("vk: rt pixhist: frame %llu, pixel (%d, %d) of %dx%d: %zu samples (one before each scene draw and one at the end of the run), %u of them changed the pixel, in order:%s%s", static_cast<unsigned long long>(frame), k.pix_px, k.pix_py, k.pix_w, k.pix_h,
+             end, changed, lines.c_str(), end >= kPixMax ? "\n  (the buffer's slots ran out: later draws are not told)" : "");
+        k.pix_entries.erase(k.pix_entries.begin(), k.pix_entries.begin() + static_cast<std::ptrdiff_t>(end));
+    }
+}
+
+/// The hook before every draw: the probe's sample (k.mu held)
+void pixhist_hook(VkCommandBuffer cmd, State& k, const Program& p, const DrawTargets& at, uint64_t now) {
+    if (k.live.pixhist_frames > 0 && k.pix_left <= 0) {
+        k.pix_x = k.live.pixhist_x, k.pix_y = k.live.pixhist_y, k.pix_left = k.live.pixhist_frames, k.live.pixhist_frames = 0, k.pix_frame = ~0ull;
+        logf("vk: rt pixhist: on for %d frames at (%.3f, %.3f) of the picture", k.pix_left, static_cast<double>(k.pix_x), static_cast<double>(k.pix_y));
+    }
+    if (!k.pix_entries.empty() || k.pix_left > 0) pixhist_report(k, now);
+    if (k.pix_left <= 0 || k.pix_failed) return;
+    if (k.pix_frame != now) {
+        if (k.pix_frame != ~0ull && --k.pix_left <= 0) return;
+        k.pix_frame = now, k.pix_n = 0, k.pix_dirty = false;
+    }
+    const State::CurDraw& d = k.cur;
+    const bool mine = d.key == p.key && d.frame == now;
+    if (scene_sized(at) && at.color[0] && (at.color[0]->usage & VK_IMAGE_USAGE_STORAGE_BIT)) {
+        const View& v = view();
+        k.pix_w = static_cast<int>(v.width), k.pix_h = static_cast<int>(v.height);
+        k.pix_px = std::min(std::max(static_cast<int>(k.pix_x * static_cast<float>(v.width)), 0), k.pix_w - 1);
+        k.pix_py = std::min(std::max(static_cast<int>(k.pix_y * static_cast<float>(v.height)), 0), k.pix_h - 1);
+        k.pix_view = game_view(k, at.color[0], VK_IMAGE_ASPECT_COLOR_BIT, at.color_level[0], at.color_layer[0]);
+        pixhist_sample(cmd, k, now, mine ? d : State::CurDraw{}, p.key, at.color[0]->id, k.pix_view, false);
+    } else if (k.pix_dirty) {
+        pixhist_sample(cmd, k, now, State::CurDraw{}, 0, 0, k.pix_view, true);   // (the first draw outside the scene after a run of scene draws: the scene as that run left it)
+    }
+}
+
 void before_late_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {
     if (!wanted()) return;
     State& k = st();
-    if (k.late_left.load() <= 0 && !k.live.late_copy) return;
+    if (k.late_left.load() <= 0 && !k.live.late_copy && k.live.pixhist_frames <= 0 && k.pix_left <= 0 && k.pix_entries.empty()) return;
     std::lock_guard lk(k.mu);
     const uint64_t now = texture_frame_no();
+    pixhist_hook(cmd, k, p, at, now);   // (ours: the pixel history probe, off unless pixhist= was written)
     if (k.late_frame != now) k.late_frame = now, k.late.clear(), k.late_guided = 0, k.late_taken = false, k.late_dirty = false, k.late_stale = false, k.late_recopies = 0, k.late_guide_copied = false;
     const State::CurDraw& d = k.cur;
     if (d.key != p.key || d.frame != now || !d.colour || p.key == kFog || k.fog_frame == now || !scene_sized(at)) return;   // (not this draw's, no colour, the fog's, after it, or not into the scene)

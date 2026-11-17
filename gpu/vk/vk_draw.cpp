@@ -9598,7 +9598,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     }
     size_t cs_cached = 0, cs_compiled = 0, cs_failed = 0;
     const auto compute_counts = [&] {
-        cs_cached = pre->computes_cached.load(), cs_compiled = pre->computes_compiled.load(), cs_failed = pre->computes_failed.load()
+        cs_cached = pre->computes_cached.load(), cs_compiled = pre->computes_compiled.load(), cs_failed = pre->computes_failed.load();
     };
     if (gone_on) {
         compute_counts();   // (as far as they got: the stragglers go on)

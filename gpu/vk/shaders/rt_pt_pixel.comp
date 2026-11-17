@@ -1,0 +1,9 @@
+#version 460
+// The pixel history probe's copy (vk_rt_path.cpp pixhist, docs/ray-tracing.md, The pixel history probe): one texel of the scene's colour into a slot of a host-visible buffer, as the pixel stood between two draws. Ours, not #727's.
+layout(local_size_x = 1) in;
+layout(binding = 0, r11f_g11f_b10f) uniform readonly image2D src;
+layout(binding = 1, std430) buffer Out { vec4 v[]; } o;
+layout(push_constant) uniform Push { ivec2 px; int slot; } pc;
+void main() {
+    o.v[pc.slot] = imageLoad(src, pc.px);
+}

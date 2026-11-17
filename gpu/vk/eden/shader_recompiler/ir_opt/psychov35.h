@@ -60,6 +60,9 @@ enum : unsigned {
     // (the output encoder pass's, output_encode_pass.h)
     kSettingColorSpace,     // Global Color Space: 0 Vanilla (the game's matrix), 1 BT.709, 2 DCI-P3 (D65)
     kSettingOutputScale,    // the UI's white over PQ's 10000 nits: the mod's UI Brightness / 10000
+    // (the working gamut passes', working_gamut_pass.h)
+    kSettingWorkingGamut,   // 1 while PsychoV35 is on: the AA in BT.2020, the networks' pictures back in BT.709; else 0
+    kSettingAaStrength,     // AA Strength, 0 to 1 (aa_strength_pass.h): 0 with PsychoV35 (the game's AA off), 1 without it
     kSettingCount
 };
 
@@ -225,9 +228,10 @@ std::array<typename Ops::F, 3> SceneToneMap(Ops& o, const std::array<typename Op
     for (int i = 0; i < 3; i++) offset_lms[i] = o.Mul(offset_lms[i], scale);
     const V out709 = mat(kToBt709, offset_lms);
     V out;
-    // (the scene buffer's later passes take no negative; Exposure at 0 is black, as the mod has it)
+    // (signed BT.709, as the mod's: a colour outside BT.709 kept, the AA reading it in BT.2020, working_gamut_pass.h;
+    // Exposure at 0 is black, as the mod has it)
     const auto black = o.Eq(settings.anchor_scale, zero);
-    for (int i = 0; i < 3; i++) out[i] = o.Select(black, zero, o.Max(o.Add(level, out709[i]), zero));
+    for (int i = 0; i < 3; i++) out[i] = o.Select(black, zero, o.Add(level, out709[i]));
     return out;
 }
 

@@ -36,6 +36,8 @@
 #include "shader_recompiler/ir_opt/fragment_output_guard.h"
 #include "shader_recompiler/ir_opt/scene_tonemap_pass.h"
 #include "shader_recompiler/ir_opt/output_encode_pass.h"
+#include "shader_recompiler/ir_opt/working_gamut_pass.h"
+#include "shader_recompiler/ir_opt/aa_strength_pass.h"
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
@@ -1437,6 +1439,25 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             } reset_table;
             auto t = translate(env, false);
             questions += env.texture_questions;
+            {   // (longshot) PsychoV35's working gamut (working_gamut_pass.h): the AA's scene reads in BT.2020 and the gameplay
+                // networks' pictures back in BT.709, while the renderer's bank says PsychoV35 is on
+                using Shader::Optimization::WorkingGamutRole;
+                const WorkingGamutRole role = Shader::Optimization::WorkingGamutRoleOf(p.key);
+                if (role != WorkingGamutRole::None) {
+                    const bool reads = role == WorkingGamutRole::SceneReads;
+                    const char* why = reads ? Shader::Optimization::SceneReadsToBt2020Pass(t->program)
+                                            : Shader::Optimization::WritesToBt709Pass(t->program);
+                    logf("vk: program %016llx: %s %s%s", (unsigned long long)p.key,
+                         reads ? "the AA's scene reads" : "the network's picture",
+                         why ? "left as the game's: " : reads ? "in BT.2020 with PsychoV35" : "back in BT.709 with PsychoV35",
+                         why ? why : "");
+                }
+                if (Shader::Optimization::AaStrengthProgram(p.key)) {   // (after the working gamut: aa_strength_pass.h)
+                    const char* why = Shader::Optimization::AaStrengthPass(t->program);
+                    logf("vk: program %016llx: AA Strength %s%s", (unsigned long long)p.key, why ? "left out: " : "from the bank",
+                         why ? why : "");
+                }
+            }
             Shader::RuntimeInfo rt{};
             dump_ir(p, "compute", t->program);   // (before the SPIR-V: the programs it fails on are the ones to read)
             if (getenv("RX_VK_IR"))

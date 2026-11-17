@@ -5539,6 +5539,9 @@ void psychov35_bank(float* out) {
     out[pv::kSettingSceneScale] = white / ui;
     out[pv::kSettingColorSpace] = (float)std::clamp(o.pv35_color_space, 0, 2);
     out[pv::kSettingOutputScale] = ui / 10000.0f;
+    out[pv::kSettingWorkingGamut] = scene_tonemap_on() ? 1.0f : 0.0f;
+    // (the mod's AA Strength at 0, as its author advises: the game's AA off, the upscaler anti-aliasing the scene alone)
+    out[pv::kSettingAaStrength] = scene_tonemap_on() ? 0.0f : 1.0f;
 }
 // (the tools off on the Debug tab: flight, the free camera and heart protection put away; -1, heart protection never set, is the
 // host's own HOS_OOT_PROTECT_HEARTS)

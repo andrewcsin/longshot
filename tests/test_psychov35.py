@@ -195,7 +195,7 @@ def bank(st):
 
 def scene_tonemap(scene, gain, peak, st=DEFAULTS):
     """scene_tonemap.slangi's ApplySceneToneMap with the mod's settings st, white and graphics white the same; the scene
-    pass's clamp at 0 after it"""
+    pass keeps it signed, as the mod (a colour outside BT.709 for the AA in BT.2020)"""
     if st["exposure"] == 0:
         return [0.0] * 3
     u = list(scene)
@@ -217,7 +217,7 @@ def scene_tonemap(scene, gain, peak, st=DEFAULTS):
     a_out = .18 * gain * reference * st["exposure"]
     cone = (1.3355037565264822 if st["vanilla_slope"] else 1.0) * st["tone_slope"]
     out = psychotm_test35(u, peak, cone, .18, a_out, st["highlights"], st["shadows"], st["contrast"], st["saturation"])
-    return [max(0.0, v) for v in out]
+    return out
 
 
 def header_checks():

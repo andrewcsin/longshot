@@ -38,7 +38,7 @@ int main() {
                                    pt::live_word(l, "lightgain=3") && l.light_gain == 3.0f);
     CHECK("the signals' views", pt::view_from("diffuse") == pt::View::kDiffuse && pt::view_from("specular") == pt::View::kSpecular && pt::view_from("distance") == pt::View::kDistance &&
                                   pt::view_from("specalbedo") == pt::View::kSpecAlbedo && pt::view_from("diffalbedo") == pt::View::kDiffAlbedo && pt::view_from("nonsense") == pt::View::kNone &&
-                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::view_from("motion") == pt::View::kMotion && pt::view_from("history") == pt::View::kHistory && pt::view_from("fspecular") == pt::View::kFilteredSpecular && pt::kViews == 19 && pt::view_from("late") == pt::View::kLate && pt::kPlanes == 6 && pt::kPlaneSpecular < pt::kPlanes && pt::kPlaneStampB == pt::kPlanes - 1);
+                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::view_from("motion") == pt::View::kMotion && pt::view_from("history") == pt::View::kHistory && pt::view_from("fspecular") == pt::View::kFilteredSpecular && pt::kViews == 20 && pt::view_from("late") == pt::View::kLate && pt::kPlanes == 6 && pt::kPlaneSpecular < pt::kPlanes && pt::kPlaneStampB == pt::kPlanes - 1);
     CHECK("the bounces' words", l.depth == 2 && l.spec && l.rr_min == 0.1f && l.spec_rough == 0.4f && pt::live_word(l, "depth=99") && l.depth == 8 && pt::live_word(l, "depth=1") && l.depth == 1 &&
                                   pt::live_word(l, "rrmin=0.5") && l.rr_min == 0.5f && pt::live_word(l, "rrmin=0") && l.rr_min == 0.5f && pt::live_word(l, "spec=0") && !l.spec && pt::live_word(l, "specrough=0.2") && l.spec_rough == 0.2f);
     {
@@ -171,7 +171,7 @@ int main() {
         CHECK("asked for and not in use is said", pt::levers_text(q).find("at full size (1/2 asked for") != std::string::npos);
         q.scale = 2, q.scaled_w = 640, q.scaled_h = 360, q.sample_off[0] = 1, q.sample_off[1] = 1, q.ptjitter = true, q.sunacc = 8;
         const std::string t = pt::levers_text(q);
-        CHECK("in use is said, with the size and the sample", t.find("1/2 a side (640x360") != std::string::npos && t.find("moving through it, now at (1, 1)") != std::string::npos && t.find("told the jitter") != std::string::npos && t.find("running mean") != std::string::npos);
+        CHECK("in use is said, with the size and the sample", t.find("1/2 a side (640x360") != std::string::npos && t.find("moving through it, now at (1, 1)") != std::string::npos && t.find("told the jitter") != std::string::npos && t.find("kept per pixel across frames, through the motion vectors") != std::string::npos);
     }
     CHECK("the lights' words: off by default, the shares bounded", l.light_cut == 0.0f && l.light_floor == 0.0f && pt::live_word(l, "lightcut=0.05") && l.light_cut == 0.05f && pt::live_word(l, "lightcut=9") && l.light_cut == 0.05f &&
                                                                     pt::live_word(l, "lightfloor=0.005") && l.light_floor == 0.005f && pt::live_word(l, "lightfloor=-1") && l.light_floor == 0.005f && pt::live_word(l, "lightcut=0") && l.light_cut == 0.0f);
@@ -232,7 +232,7 @@ int main() {
         }
         {
             pt::Live l;
-            CHECK("emitsample: on by default with its words", l.emit_sample && l.emit_cands == 8 && l.emit_cut == 0.0f && pt::live_word(l, "emitsample=0") && !l.emit_sample && pt::live_word(l, "emitcands=99") && l.emit_cands == 16 && pt::live_word(l, "emitcands=0") && l.emit_cands == 1 && pt::live_word(l, "emitcut=0.5") && l.emit_cut == 0.5f && l.emit_gain == 1.0f && pt::live_word(l, "emitgain=3") && l.emit_gain == 3.0f &&
+            CHECK("emitsample: on by default with its words", l.emit_sample && l.emit_cands == 8 && l.emit_cut == 0.0f && pt::live_word(l, "emitsample=0") && !l.emit_sample && pt::live_word(l, "emitcands=99") && l.emit_cands == 16 && pt::live_word(l, "emitcands=0") && l.emit_cands == 1 && pt::live_word(l, "emitcut=0.5") && l.emit_cut == 0.5f && l.emit_gain == 0.0f && pt::glow_strength(3) == 4.0f && pt::glow_strength(7) == 16.0f && pt::live_word(l, "emitfull=0") && !l.emit_full && l.emit_acc == 32 && l.emit_hl == 6 && pt::live_word(l, "emitgain=3") && l.emit_gain == 3.0f &&
                                                                                       pt::view_from("emitdirect") == pt::View::kEmitDirect);
             pt::Snapshot es;
             es.emission = true, es.emit_sample = true, es.emit_cands = 4;

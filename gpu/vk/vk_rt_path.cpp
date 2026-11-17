@@ -174,10 +174,11 @@ struct Frame {
     float lightx[4];
     int32_t cuts[4];
     float prev_eye[4];
-    float emit[4];   // (emitsample: on, candidates, cut, the nearest distance squared)
+    float emit[4];   // (emitsample: on, candidates, cut, the glow strength: emitgain if written, else the menu row's)
+    float emit2[4];  // (emitfull: on, the diffuse history's frames, the highlight's, unused)
 };
 static_assert(sizeof(Frame) <= kFrameBytes);
-static_assert(sizeof(Frame) == 480, "rt_pt.comp's block");
+static_assert(sizeof(Frame) == 496, "rt_pt.comp's block");
 
 struct State {
     std::mutex mu;
@@ -219,6 +220,7 @@ struct State {
     }()};   // (frames the probe still logs: the environment's at the start, `lateprobe=` live)
     uint64_t late_frame = 0;
     uint32_t dn_idle = 0, off_idle = 0;   // (frames the denoiser's images have had no use, the mode has been off)
+    Image sunh;             // (the sun's per-pixel history (RGBA16F, two layers by the run's parity, kHistLayers): the sun's light and the number of frames it holds; the motion vectors of the stamps carry it across a moving camera)
     Image hist, mom, filt;  // (D1: the signals' history by the frame's parity (RGBA32F, 4 layers: diffuse, specular), the luminance moments (RGBA16F, 2), the filter's two signals (RGBA16F, 4))
     bool dn_told = false, dn_failed = false, dn_in_use = false;
     bool sun_exact = false;      // (the frame's pass had the exact test)
@@ -405,6 +407,7 @@ bool make_pipes(State& k) {
     // (rt_pt.comp's bindings: + the game's lamps' list, the light grid, the materials)
     std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer};
     if (scene_alpha()) b.push_back(kBuffer), b.push_back(kBuffer);
+    b.push_back(kStorage);   // (the sun's history, the last binding)
     const bool ok = scene_alpha()  ? make_pipe(k.main, RT_PT_ALPHA_COMP_SPV, sizeof RT_PT_ALPHA_COMP_SPV, b, 0, "pass, cut-outs by their bits")
                     : scene_cuts() ? make_pipe(k.main, RT_PT_OMM_COMP_SPV, sizeof RT_PT_OMM_COMP_SPV, b, 0, "pass, micromaps")
                                    : make_pipe(k.main, RT_PT_COMP_SPV, sizeof RT_PT_COMP_SPV, b, 0, "pass");
@@ -429,6 +432,7 @@ bool make_bounce_pipe(State& k, bool with_hit) {
     std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer};
     if (scene_alpha()) b.push_back(kBuffer), b.push_back(kBuffer);
     if (with_hit) b.push_back(kBuffer), b.push_back(kBuffer);   // (the records, the residuals)
+    b.push_back(kStorage);   // (the sun's history, the last binding)
     VkDescriptorSetLayout second = VK_NULL_HANDLE;
     if (with_hit && !(second = bindless::layout())) return p.tried = true, false;
     const bool fetch = scene_position_fetch();
@@ -457,6 +461,7 @@ bool make_exact_pipe(State& k) {
     VkDescriptorSetLayout second = VK_NULL_HANDLE;
     if (!scene_alpha() || !alphax::variants() || !(second = bindless::layout())) return p.tried = true, false;
     std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer};
+    b.push_back(kStorage);   // (the sun's history, the last binding)
     return scene_position_fetch() ? make_pipe(p, RT_PT_HIT_ALPHA_EXACT_FETCH_COMP_SPV, sizeof RT_PT_HIT_ALPHA_EXACT_FETCH_COMP_SPV, b, 0, "pass with the bounce, the hit's colour and the exact test, position fetch", second)
                                   : make_pipe(p, RT_PT_HIT_ALPHA_EXACT_COMP_SPV, sizeof RT_PT_HIT_ALPHA_EXACT_COMP_SPV, b, 0, "pass with the bounce, the hit's colour and the exact test", second);
 }
@@ -505,6 +510,8 @@ bool make_sized(VkCommandBuffer cmd, State& k, uint32_t width, uint32_t height) 
         let_go(k, k.accum);
         return logf("vk: rt path: the accumulation image was not made (%ux%u)", width, height), false;
     }
+    let_go(k, k.sunh);
+    if (!make_image(cmd, k.sunh, VK_FORMAT_R16G16B16A16_SFLOAT, width, height, static_cast<uint32_t>(pol::kHistLayers), false)) return let_go(k, k.accum), let_go(k, k.sunh), logf("vk: rt path: the sun's history image was not made (%ux%u)", width, height), false;
     let_go(k, k.hist), let_go(k, k.mom), let_go(k, k.filt);   // (a size of their own: made again when the denoiser is next wanted)
     let_go(k, k.before), let_go(k, k.after);   // (the late layers' images: made again at the first late draw)
     k.dn_failed = false;
@@ -551,12 +558,14 @@ void read_ctl(State& k) {
     const bool was_emission = k.live.emission, was_lights = k.live.lights, was_esample = k.live.emit_sample, was_tint = k.live.emis_tint;
     const int was_ecands = k.live.emit_cands;
     const float was_ecut = k.live.emit_cut, was_egain2 = k.live.emit_gain;
+    const bool was_efull = k.live.emit_full;
+    const int was_eacc = k.live.emit_acc, was_ehl = k.live.emit_hl;
     const float was_eclamp = k.live.emis_clamp, was_egain = k.live.emis_gain, was_epattern = k.live.emis_pattern;
     const int was_sun_alpha = k.live.sun_alpha, was_sun_cards = k.live.sun_cards;
     for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) any |= pol::live_word(k.live, w) || pd::word(k.dn, w) || nrd::word(w);
     if (k.live.late_probe > 0) k.late_left = k.live.late_probe, k.live.late_probe = 0;   // (lateprobe=<frames>: the probe logs the next frames)
     if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat || k.live.light_cut != was_cut || k.live.light_floor != was_floor || k.live.late_keep != was_late || k.live.sun_alpha != was_sun_alpha || k.live.sun_cards != was_sun_cards || k.live.emission != was_emission || k.live.lights != was_lights || k.live.emis_clamp != was_eclamp ||
-        k.live.emis_gain != was_egain || k.live.emis_pattern != was_epattern || k.live.emit_sample != was_esample || k.live.emit_cands != was_ecands || k.live.emit_cut != was_ecut || k.live.emit_gain != was_egain2 || k.live.emis_tint != was_tint)
+        k.live.emis_gain != was_egain || k.live.emis_pattern != was_epattern || k.live.emit_sample != was_esample || k.live.emit_cands != was_ecands || k.live.emit_cut != was_ecut || k.live.emit_gain != was_egain2 || k.live.emit_full != was_efull || k.live.emit_acc != was_eacc || k.live.emit_hl != was_ehl || k.live.emis_tint != was_tint)
         k.live.reset = true;   // (the cost levers change the picture: the accumulation starts again)
     if (any)
         logf("vk: rt path: switches now: %s, view %d, sun gain %.3f, sky gain %.3f, factor %.4g (0: measured; the factor's quantile %.2f), sky level %.1f, cone %.3f degrees, cap %d, settle %d, log %d",
@@ -619,7 +628,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.emis_tint = k.live.emis_tint, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.emit_full = k.live.emit_full && k.live.emit_sample && k.live.emission, s.emit_acc = k.live.emit_acc, s.emit_hl = k.live.emit_hl, s.glow_strength = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow), s.emis_tint = k.live.emis_tint, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -898,7 +907,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
             logf("vk: rt path: the denoiser's images let go (no use for 300 frames)");
         }
         if (k.off_idle == 300 && k.accum.image) {
-            let_go(k, k.accum), let_go(k, k.hist), let_go(k, k.mom), let_go(k, k.filt), let_go(k, k.before), let_go(k, k.after);
+            let_go(k, k.accum), let_go(k, k.sunh), let_go(k, k.hist), let_go(k, k.mom), let_go(k, k.filt), let_go(k, k.before), let_go(k, k.after);
             nrd::release();
             k.width = k.height = 0, k.have_cam = false, k.dn_last_ran = false;
             logf("vk: rt path: the accumulation's and the denoiser's images let go (the mode off for 300 frames)");
@@ -1080,8 +1089,9 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         fr.bounce[0] = use_bounce ? 1.0f : 0.0f, fr.bounce[1] = 2.0f / (std::max(std::fabs(v.proj[5]), 1e-3f) * static_cast<float>(v.height)), fr.bounce[2] = 300.0f, fr.bounce[3] = 1.0f;
         fr.more[0] = use_bounce ? static_cast<float>(k.live.depth) : 1.0f, fr.more[1] = k.live.rr_min, fr.more[2] = k.live.spec ? 1.0f : 0.0f, fr.more[3] = k.live.spec_rough;
         std::memcpy(fr.prev_view_proj, v.prev_view_proj, sizeof fr.prev_view_proj);
-        fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha), fr.cuts[1] = static_cast<int32_t>(k.live.spec_alpha), fr.cuts[2] = k.live.flat_from, fr.cuts[3] = k.live.sunacc > 1 && !k.camera_moved ? std::min(k.live.sunacc, static_cast<int>(memory)) : 0;
-        fr.emit[0] = k.live.emission && k.live.emit_sample ? 1.0f : 0.0f, fr.emit[1] = static_cast<float>(k.live.emit_cands), fr.emit[2] = k.live.emit_cut, fr.emit[3] = k.live.emit_gain;
+        fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha), fr.cuts[1] = static_cast<int32_t>(k.live.spec_alpha), fr.cuts[2] = k.live.flat_from, fr.cuts[3] = k.live.sunacc > 1 ? std::min(k.live.sunacc, static_cast<int>(memory)) : 0;
+        fr.emit[0] = k.live.emission && k.live.emit_sample ? 1.0f : 0.0f, fr.emit[1] = static_cast<float>(k.live.emit_cands), fr.emit[2] = k.live.emit_cut, fr.emit[3] = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow);
+        fr.emit2[0] = k.live.emission && k.live.emit_sample && k.live.emit_full ? 1.0f : 0.0f, fr.emit2[1] = static_cast<float>(k.live.emit_acc), fr.emit2[2] = static_cast<float>(k.live.emit_hl), fr.emit2[3] = 0.0f;
         fr.emis[0] = k.live.emission ? 1.0f : 0.0f, fr.emis[1] = k.live.emis_clamp, fr.emis[2] = k.live.emis_pattern, fr.emis[3] = k.live.emis_gain;
         fr.lightx[0] = emitters::panes_point() ? 1.0f : 0.0f, fr.lightx[1] = k.live.light_cut, fr.lightx[2] = k.live.light_floor, fr.lightx[3] = k.live.sun_alpha != 0 ? 1.0f : 0.0f;
         float probe_fx = k.live.probe_x, probe_fy = k.live.probe_y, pick_fx = 0.0f, pick_fy = 0.0f;
@@ -1120,6 +1130,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
             if (bits) w.storage_buffer(hit::table(), 0, VK_WHOLE_SIZE), w.storage_buffer(hit::bits(), 0, VK_WHOLE_SIZE);
             if (use_exact) w.storage_buffer(alphax::table(), 0, VK_WHOLE_SIZE);
             if (use_hit) w.storage_buffer(records, 0, VK_WHOLE_SIZE), w.storage_buffer(resids, 0, VK_WHOLE_SIZE);
+            w.stored(k.sunh.view);   // (the sun's history: the last binding)
         };
         const VkDescriptorSet second = use_hit ? bindless::set() : VK_NULL_HANDLE;
         const Pipe& pipe = use_exact ? k.hit_exact : use_hit ? k.hit : use_bounce ? k.bounce : k.main;

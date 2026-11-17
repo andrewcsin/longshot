@@ -21,6 +21,9 @@ int main() {
     CHECK("keepall=1 is an action once", kept::apply_text("keepall=1", live, &ka) && ka == 1 && !kept::apply_text("keepall=1", live, &ka));
     CHECK("keepall=0", kept::apply_text("keepall=0;keptclass=0", live, &ka) && ka == 0 && !live.keptclass);
 
+    CHECK("cloth=0 is a word", kept::apply_text("cloth=0", live, &ka) && live.cloth == 0 && !kept::apply_text("cloth=0", live, &ka));
+    CHECK("cloth=1", kept::apply_text("suncards=visible cloth=1", live, &ka) && live.cloth == 1);
+
     // the mask
     CHECK("a shadow-only geometry stays a blocker", kept::caster_mask(kept::kOpaque, false, true, true, true) == kept::kBlocker);
     CHECK("shown, kept class off: a caster", kept::caster_mask(kept::kOpaque, true, true, false, true) == kept::kCaster);

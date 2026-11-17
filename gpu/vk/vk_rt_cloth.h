@@ -25,6 +25,18 @@ void note_draw(const DrawFacts& d);
 void program_translated(uint64_t key, uint64_t variant, const std::vector<uint32_t>& vertex_spirv);
 /// The scene, at the end of each present: the line every 600 presents
 void end_frame(uint64_t presents);
+/// The capture of the swaying cloth (docs/ray-tracing.md, "The swaying cloth"): the draws whose vertex stage moves the position by a sine of a uniform are taken by transform feedback each frame, as the falling
+/// leaves are, and their bottom levels follow the game's own vertex stage. RX_VK_RT_CLOTH=1 and the live word `cloth=1` turn it on (default OFF: the capture has never run; with it off nothing of it runs: no scan, no patched vertex stage, no capture; the cascades' and the pre-pass's draws alike)
+bool fix_on();
+/// 1: the program's vertex stage moves the position by a sine of a uniform-fed value (scanned: the programs translated in this run, and the program cache read once on a thread); 0: it does not; -1: not known yet
+int flagged(uint64_t key, uint64_t variant);
+/// The frame's budget: what one frame may take, and the answer for one draw (nearest first: the radius shrinks as the budget fills). `distance` metres from the camera, `triangles` of the draw. 0 taken, 1 too far, 2 over the cap
+int admit(uint64_t frame, float distance, uint32_t triangles);
+/// What happened to a draw the capture wanted: not ready (its capturing vertex stage is not made yet), or taken
+void fix_not_ready();
+void fix_taken(uint32_t triangles, bool cascade);
+/// The line every 600 presents
+void fix_report(uint64_t presents);
 /// What the probe says of a program: "its vertex stage moves the position by a sine of ..." or "it has a joint attribute the skinned test did not take" or what was found instead; "" when the probe is off or the program was not seen drawn
 std::string describe(uint64_t key);
 

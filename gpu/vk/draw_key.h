@@ -1,9 +1,14 @@
 // The draw path's questions that are answered from their arguments alone (vk_draw.cpp): whether a draw's pipeline, dynamic
 // state, vertex streams, index buffer and pushed descriptors are the ones before it, whether it writes a target its pass
-// sampled, and the NVN values that are a Vulkan one by arithmetic. They take scalars, arrays and Vulkan's plain structs, call
-// no Vulkan function and read no global, thread-local, switch or device: nothing here needs a device, so the checks in
-// tests/ include this header and run them, where they used to cut each one out of vk_draw.cpp by its text. Inline: each is
-// in a draw's hot path. Only Vulkan's headers (for its types) and the standard library.
+// sampled, what NVN's values are in Vulkan, and a graphics pipeline's key from the words baked into it. They take scalars,
+// arrays and plain structs, call no Vulkan function, write no log and read no global, thread-local, switch or device:
+// nothing here needs a device, so the checks in tests/ include this header and run them, where they used to cut each one out
+// of vk_draw.cpp by its text. Inline: each is in a draw's hot path. Only Vulkan's headers (for its types), NVN's (for its
+// constants) and the standard library.
+//
+// The keys pipeline_key() makes are kept on players' disks (the pipeline state list, the predicted keys, the notes): a change
+// to mix() or to what pipeline_key() mixes, or in which order, makes every one of them a key nothing asks for.
+// tests/test_pipeline_key_values.py holds keys worked out apart from this file; nx2/bake.py restates the chain in Python.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -11,6 +16,8 @@
 #include <vector>
 
 #include <vulkan/vulkan_core.h>
+
+#include "../render/nvn_api.h"   // (NVN's constants: C)
 
 namespace mkwvk {
 
@@ -30,8 +37,150 @@ inline int topology_class(VkPrimitiveTopology t) {
     default: return 2;
     }
 }
+inline VkBlendFactor blend_factor(uint32_t f) {
+    switch (f) {
+    case NVN_BLEND_FUNC_ZERO: return VK_BLEND_FACTOR_ZERO;
+    case NVN_BLEND_FUNC_ONE: return VK_BLEND_FACTOR_ONE;
+    case NVN_BLEND_FUNC_SRC_COLOR: return VK_BLEND_FACTOR_SRC_COLOR;
+    case NVN_BLEND_FUNC_ONE_MINUS_SRC_COLOR: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+    case NVN_BLEND_FUNC_SRC_ALPHA: return VK_BLEND_FACTOR_SRC_ALPHA;
+    case NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    case NVN_BLEND_FUNC_DST_ALPHA: return VK_BLEND_FACTOR_DST_ALPHA;
+    case NVN_BLEND_FUNC_ONE_MINUS_DST_ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+    case NVN_BLEND_FUNC_DST_COLOR: return VK_BLEND_FACTOR_DST_COLOR;
+    case NVN_BLEND_FUNC_ONE_MINUS_DST_COLOR: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+    case NVN_BLEND_FUNC_SRC_ALPHA_SATURATE: return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+    case NVN_BLEND_FUNC_CONSTANT_COLOR: return VK_BLEND_FACTOR_CONSTANT_COLOR;
+    case NVN_BLEND_FUNC_CONSTANT_ALPHA: return VK_BLEND_FACTOR_CONSTANT_ALPHA;
+    case NVN_BLEND_FUNC_ONE_MINUS_CONSTANT_COLOR: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+    case NVN_BLEND_FUNC_ONE_MINUS_CONSTANT_ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+    case NVN_BLEND_FUNC_SRC1_COLOR: return VK_BLEND_FACTOR_SRC1_COLOR;
+    case NVN_BLEND_FUNC_SRC1_ALPHA: return VK_BLEND_FACTOR_SRC1_ALPHA;
+    case NVN_BLEND_FUNC_ONE_MINUS_SRC1_COLOR: return VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
+    case NVN_BLEND_FUNC_ONE_MINUS_SRC1_ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+    default: return VK_BLEND_FACTOR_ONE;
+    }
+}
+inline VkBlendOp blend_op(uint32_t e) {
+    switch (e) {
+    case NVN_BLEND_EQUATION_SUB: return VK_BLEND_OP_SUBTRACT;
+    case NVN_BLEND_EQUATION_REVERSE_SUB: return VK_BLEND_OP_REVERSE_SUBTRACT;
+    case NVN_BLEND_EQUATION_MIN: return VK_BLEND_OP_MIN;
+    case NVN_BLEND_EQUATION_MAX: return VK_BLEND_OP_MAX;
+    default: return VK_BLEND_OP_ADD;
+    }
+}
+/// Vulkan topology (false: one Vulkan has none of: quads, quad strips, polygons, line loops)
+inline bool topology(int prim, VkPrimitiveTopology& t) {
+    switch (prim) {
+    case NVN_DRAW_PRIMITIVE_POINTS: t = VK_PRIMITIVE_TOPOLOGY_POINT_LIST; return true;
+    case NVN_DRAW_PRIMITIVE_LINES: t = VK_PRIMITIVE_TOPOLOGY_LINE_LIST; return true;
+    case NVN_DRAW_PRIMITIVE_LINE_STRIP: t = VK_PRIMITIVE_TOPOLOGY_LINE_STRIP; return true;
+    case NVN_DRAW_PRIMITIVE_TRIANGLES: t = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; return true;
+    case NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP: t = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; return true;
+    case NVN_DRAW_PRIMITIVE_TRIANGLE_FAN: t = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN; return true;
+    case NVN_DRAW_PRIMITIVE_POLYGON: t = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN; return true;
+    case NVN_DRAW_PRIMITIVE_LINES_ADJACENCY: t = VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY; return true;
+    case NVN_DRAW_PRIMITIVE_LINE_STRIP_ADJACENCY: t = VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY; return true;
+    case NVN_DRAW_PRIMITIVE_TRIANGLES_ADJACENCY: t = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY; return true;
+    case NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP_ADJACENCY: t = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY; return true;
+    case NVN_DRAW_PRIMITIVE_PATCHES: t = VK_PRIMITIVE_TOPOLOGY_PATCH_LIST; return true;   // (draw() says so in the log)
+    case NVN_DRAW_PRIMITIVE_QUADS: t = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; return true;   // (indices made: draw())
+    default: return false;
+    }
+}
+/// NVN vertex attribute format -> Vulkan (gpu/render/rx_draw.cpp nvn_attribute's table)
+inline VkFormat vertex_format(int f) {
+    static const VkFormat r8[] = {VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM, VK_FORMAT_R8_UINT, VK_FORMAT_R8_SINT};
+    static const VkFormat r16[] = {VK_FORMAT_R16_SFLOAT, VK_FORMAT_R16_UNORM, VK_FORMAT_R16_SNORM, VK_FORMAT_R16_UINT, VK_FORMAT_R16_SINT};
+    static const VkFormat r32[] = {VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32_UINT, VK_FORMAT_R32_SINT};
+    static const VkFormat rg8[] = {VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R8G8_UINT, VK_FORMAT_R8G8_SINT};
+    static const VkFormat rg16[] = {VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16_SNORM, VK_FORMAT_R16G16_UINT, VK_FORMAT_R16G16_SINT};
+    static const VkFormat rg32[] = {VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32_SINT};
+    static const VkFormat rgb8[] = {VK_FORMAT_R8G8B8_UNORM, VK_FORMAT_R8G8B8_SNORM, VK_FORMAT_R8G8B8_UINT, VK_FORMAT_R8G8B8_SINT};
+    static const VkFormat rgb16[] = {VK_FORMAT_R16G16B16_SFLOAT, VK_FORMAT_R16G16B16_UNORM, VK_FORMAT_R16G16B16_SNORM, VK_FORMAT_R16G16B16_UINT, VK_FORMAT_R16G16B16_SINT};
+    static const VkFormat rgb32[] = {VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32B32_UINT, VK_FORMAT_R32G32B32_SINT};
+    static const VkFormat rgba8[] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_SINT};
+    static const VkFormat rgba16[] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_UNORM, VK_FORMAT_R16G16B16A16_SNORM, VK_FORMAT_R16G16B16A16_UINT, VK_FORMAT_R16G16B16A16_SINT};
+    static const VkFormat rgba32[] = {VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32G32B32A32_SINT};
+    static const struct { int lo; const VkFormat* f; } ranges[] = {
+        {0x01, r8}, {0x05, r16}, {0x0A, r32}, {0x0D, rg8}, {0x11, rg16}, {0x16, rg32},
+        {0x19, rgb8}, {0x1D, rgb16}, {0x22, rgb32}, {0x25, rgba8}, {0x29, rgba16}, {0x2E, rgba32}};
+    static const int counts[] = {4, 5, 3, 4, 5, 3, 4, 5, 3, 4, 5, 3};
+    for (int i = 0; i < 12; i++)
+        if (f >= ranges[i].lo && f < ranges[i].lo + counts[i]) return ranges[i].f[f - ranges[i].lo];
+    if (f >= 0x51 && f <= 0x68) {   // (*_UI2F / *_I2F: integers converted to float by the shader (UnsignedScaled /
+        // SignedScaled attributes): the 32-bit ones were read as float bits before, and R32 has no scaled format)
+        static const VkFormat us[12] = {VK_FORMAT_R8_UINT, VK_FORMAT_R16_UINT, VK_FORMAT_R32_UINT, VK_FORMAT_R8G8_UINT,
+                                        VK_FORMAT_R16G16_UINT, VK_FORMAT_R32G32_UINT, VK_FORMAT_R8G8B8_UINT,
+                                        VK_FORMAT_R16G16B16_UINT, VK_FORMAT_R32G32B32_UINT, VK_FORMAT_R8G8B8A8_UINT,
+                                        VK_FORMAT_R16G16B16A16_UINT, VK_FORMAT_R32G32B32A32_UINT};
+        static const VkFormat ss[12] = {VK_FORMAT_R8_SINT, VK_FORMAT_R16_SINT, VK_FORMAT_R32_SINT, VK_FORMAT_R8G8_SINT,
+                                        VK_FORMAT_R16G16_SINT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R8G8B8_SINT,
+                                        VK_FORMAT_R16G16B16_SINT, VK_FORMAT_R32G32B32_SINT, VK_FORMAT_R8G8B8A8_SINT,
+                                        VK_FORMAT_R16G16B16A16_SINT, VK_FORMAT_R32G32B32A32_SINT};
+        return (((f - 0x51) & 1) ? ss : us)[(f - 0x51) / 2];
+    }
+    switch (f) {
+    case NVN_FORMAT_RGB10A2: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    case NVN_FORMAT_RGB10A2UI: return VK_FORMAT_A2B10G10R10_UINT_PACK32;
+    case NVN_FORMAT_RGB10A2SN: return VK_FORMAT_A2B10G10R10_SNORM_PACK32;
+    case NVN_FORMAT_RGB10A2I: return VK_FORMAT_A2B10G10R10_SINT_PACK32;
+    case NVN_FORMAT_RGB10A2_UI2F: return VK_FORMAT_A2B10G10R10_UINT_PACK32;
+    case NVN_FORMAT_RGB10A2_I2F: return VK_FORMAT_A2B10G10R10_SINT_PACK32;
+    case NVN_FORMAT_R11G11B10F: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    case NVN_FORMAT_BGRA8: case NVN_FORMAT_BGRX8: return VK_FORMAT_B8G8R8A8_UNORM;
+    case NVN_FORMAT_RGBX8: return VK_FORMAT_R8G8B8A8_UNORM;
+    default: return VK_FORMAT_UNDEFINED;
+    }
+}
 
 // ---- pipelines ----
+inline uint64_t mix(uint64_t h, uint64_t v) {
+    h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    return h * 0xff51afd7ed558ccdull;
+}
+
+/// What is baked into a graphics pipeline, as the words its key is made of (vk_draw.cpp key_inputs reads them out of the
+/// program, the state, the targets and the device). 64-bit words hold values already cast as the key mixes them
+struct KeyInputs {
+    uint64_t prog = 0, variant = 0;          // (Program::key and Program::variant)
+    uint64_t topo_class = 0, samples = 0;    // (topology_class of the pipeline's topology; the targets' sample count)
+    bool vertex_input = false;               // (neither a mesh program nor the mesh fallback's: the four below are in the key)
+    uint32_t loads = 0;                      // (bit i: the vertex stage loads generic attribute i)
+    uint64_t vattr[16]{};                    // (NvnState::vattr)
+    int nvattr = 0;
+    uint64_t divisor[16]{};                  // (each vertex stream's)
+    int n = 0;                               // (colour targets: 0 to 8)
+    uint64_t color_format[8]{}, depth_format = 0;   // (VkFormat)
+    uint64_t blend[8]{};                     // (each target's blend state, the 8 bytes of nvn_blend_st)
+    uint64_t blend_en = 0;                   // (bit i: target i blends)
+    uint64_t write_masks = 0;                // (4 bits a target: target_write_mask)
+    uint64_t poly_mode = 0, depth_clamp = 0, a2c = 0;
+    // (what the device sets as dynamic state is not in the key)
+    bool eds3_blend = false, eds3_polygon = false, eds3_clamp = false, eds3_a2c = false;
+};
+/// A graphics pipeline's key: what is baked into it (the rest is dynamic state). 0: more colour targets than a pipeline has
+inline uint64_t pipeline_key(const KeyInputs& k) {
+    if (k.n < 0 || k.n > 8) return 0;   // (longshot: at most 8 colour targets)
+    uint64_t key = mix(mix(k.prog, k.variant), k.topo_class << 8 | k.samples);
+    if (k.vertex_input) {
+        for (int i = 0; i < 16; i++)
+            if (k.loads >> i & 1) key = mix(key, k.vattr[i] << 8 | (i < k.nvattr));
+        for (int i = 0; i < 16; i++) key = mix(key, k.divisor[i]);
+    }
+    for (int i = 0; i < k.n; i++) {
+        key = mix(key, k.color_format[i]);
+        if (!k.eds3_blend) key = mix(key, (k.blend_en >> i & 1) ? k.blend[i] : 0);
+    }
+    key = mix(key, k.depth_format);
+    if (!k.eds3_blend) key = mix(key, k.write_masks << 8 | k.blend_en);
+    if (!k.eds3_polygon) key = mix(key, k.poly_mode);
+    if (!k.eds3_clamp) key = mix(key, k.depth_clamp);
+    if (!k.eds3_a2c) key = mix(key, k.a2c);
+    return key;
+}
+
 /// What a graphics pipeline was built from, so the next draw of the same material does not hash it again
 inline bool pipe_same(uint64_t prog, uint64_t variant, int topo, uint32_t samples, int n, uint32_t depth, const uint32_t* formats,
                       int nvattr, const uint32_t* vattr, const uint32_t* div, uint32_t blend_en, const uint64_t* blend,

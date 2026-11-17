@@ -22,6 +22,7 @@
 #include "rt_emit_near.h"
 #include "rt_emit_islands.h"
 #include "rt_emit_records.h"
+#include "rt_spv_vm.h"
 #include "rt_emitters_policy.h"
 #include "rt_emit_spirv.h"
 #include "vk_internal.h"
@@ -47,11 +48,13 @@ struct Program_ {
     re::Emission e;
     bool read = false;       // (its code was found and read)
     double ms = 0;
+    uint64_t hash = 0;       // (FNV-1a of the fragment stage's words: the flip-book flame family's fragment stages are one code, rt_emit::kFlipbookHash)
 };
 
 struct State {
     std::mutex mu;
     std::unordered_map<uint64_t, std::unique_ptr<Program_>> programs;
+    std::unordered_map<uint64_t, std::unique_ptr<rt_spv_vm::Vm>> vms;   // (a flip-book flame program's vertex stage, as the interpreter has it)
     rt_emit::Report report;
     std::unordered_set<uint64_t> programs_told;   // (the report's programs, each counted once)
     std::atomic<uint64_t> open_frame{0};
@@ -104,6 +107,8 @@ bool read_code(const Stage& fs, std::vector<uint32_t>& out) {
 void analyse(Program_& pg, const std::vector<uint32_t>& code) {
     const int64_t t0 = prof_now();
     re::emit_find(code.data(), code.size(), nullptr, 0, pg.e);
+    pg.hash = 0xcbf29ce484222325ull;
+    for (const uint32_t w : code) pg.hash = (pg.hash ^ w) * 0x100000001b3ull;
     pg.read = true;
     pg.ms = static_cast<double>(prof_now() - t0) / 1.0e6;
 }
@@ -537,6 +542,123 @@ bool particle_places(const NvnState& s, const Program& p, const DrawArgs& d, uin
     return !out.live.empty();
 }
 
+namespace {
+/// One vertex attribute of the draw (location `loc`) for the vertex `index` of instance `instance`, four words (floats; missing components 0, 0, 0, 1): the formats the flame streams use. false: another format
+bool fetch_attribute(const NvnState& s, int32_t base_vertex, uint32_t index, uint32_t instance, uint32_t loc, uint32_t out[4]) {
+    if (static_cast<int>(loc) >= s.nvattr) return false;
+    const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[loc]);
+    const uint32_t stream = a.stream & 15, stride = s.vstream[stream].stride, divisor = s.vstream[stream].divisor;
+    const uint64_t vbuf = s.vbuf[stream].address;
+    if (!vbuf || !stride) return false;
+    const uint64_t element = divisor ? instance / divisor : static_cast<uint64_t>(static_cast<int64_t>(index) + base_vertex);
+    uint32_t comps = 0, unit = 4;
+    bool half = false, unorm = false;
+    switch (a.fmt) {
+    case NVN_FORMAT_R32F: comps = 1; break;
+    case NVN_FORMAT_RG32F: comps = 2; break;
+    case NVN_FORMAT_RGB32F: comps = 3; break;
+    case NVN_FORMAT_RGBA32F: comps = 4; break;
+    case NVN_FORMAT_R16F: comps = 1, unit = 2, half = true; break;
+    case NVN_FORMAT_RG16F: comps = 2, unit = 2, half = true; break;
+    case NVN_FORMAT_RGBA16F: comps = 4, unit = 2, half = true; break;
+    case NVN_FORMAT_RGBA8: comps = 4, unit = 1, unorm = true; break;
+    default: return false;
+    }
+    uint8_t raw[16]{};
+    if (!memory_read_as_submitted(vbuf + element * stride + a.offset, raw, comps * unit)) return false;
+    const float def[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    for (uint32_t c = 0; c < 4; c++) {
+        float fv = def[c];
+        if (c < comps) {
+            if (half) {
+                uint16_t h;
+                std::memcpy(&h, raw + 2 * c, 2);
+                fv = half_to_float(h);
+            } else if (unorm) {
+                fv = static_cast<float>(raw[c]) / 255.0f;
+            } else {
+                std::memcpy(&fv, raw + 4 * c, 4);
+            }
+        }
+        std::memcpy(&out[c], &fv, 4);
+    }
+    return true;
+}
+/// The vertex `v` of an instance of the draw: its index (a strip's or an index buffer's), false when the index buffer is not readable
+bool vertex_index_of(const DrawArgs& d, uint32_t v, uint32_t* index) {
+    *index = static_cast<uint32_t>(d.first) + v;
+    if (!d.indexed) return true;
+    const uint32_t isz = 1u << d.itype;
+    uint32_t raw = 0;
+    if (!d.ibuf || !memory_read_as_submitted(d.ibuf + static_cast<uint64_t>(d.first + static_cast<int>(v)) * isz, &raw, isz)) return false;
+    *index = isz == 2 ? raw & 0xffffu : raw;
+    return true;
+}
+/// The words of a location's output as floats (n of them), false when the stage did not write the location
+bool output_floats(const rt_spv_vm::Out& o, uint32_t loc, float* dst, uint32_t n) {
+    const auto at = o.location.find(loc);
+    if (at == o.location.end()) return false;
+    for (uint32_t c = 0; c < n; c++) std::memcpy(&dst[c], &at->second[c], 4);
+    return true;
+}
+}  // namespace
+
+bool flip_sprites(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t max, FlipRead& out) {
+    out = {};
+    const Stage* vs = vertex_stage(p);
+    if (!vs || d.mesh || d.instances < 1 || d.count < 3) return out.why = "no vertex stage, a mesh draw or nothing drawn", false;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    auto it = S.vms.find(p.key);
+    if (it == S.vms.end()) {
+        if (S.vms.size() >= 64) return out.why = "the interpreter's programs are full", false;
+        std::vector<uint32_t> code;
+        it = S.vms.emplace(p.key, read_code(*vs, code) ? std::make_unique<rt_spv_vm::Vm>(std::move(code)) : nullptr).first;
+    }
+    const rt_spv_vm::Vm* vm = it->second.get();
+    if (!vm || !vm->ok()) return out.why = "the vertex stage could not be read", false;
+    const rt_emit_records::Env renv = stage_env(s, *vs);
+    const uint32_t instances = static_cast<uint32_t>(d.instances);
+    const uint32_t per_instance = std::min<uint32_t>(static_cast<uint32_t>(d.count), 4u);   // (a quad: four vertices of a strip or the first four of its indices)
+    const uint32_t take = std::min(instances, max);
+    out.ran = true, out.vertices = per_instance;
+    for (uint32_t k = 0; k < take; k++) {
+        FlipSprite sp;
+        sp.instance = rt_emit::record_instance(k, take, instances);
+        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        bool all_zero = true, good = true;
+        for (uint32_t v = 0; v < per_instance && good; v++) {
+            uint32_t index = 0;
+            if (!vertex_index_of(d, v, &index)) return out.why = "the index buffer is not readable", false;
+            rt_spv_vm::Env env;
+            env.vertex = index, env.base_vertex = static_cast<uint32_t>(d.base_vertex), env.instance = sp.instance, env.base_instance = static_cast<uint32_t>(d.base_instance);
+            env.cbuf = renv.cbuf;
+            env.storage = [&renv](uint32_t ssbo, uint64_t byte, uint32_t width, uint32_t* o) { return renv.storage(ssbo, byte, width, 0, o); };
+            env.attr = [&](uint32_t loc, uint32_t o[4]) { return fetch_attribute(s, d.base_vertex, index, sp.instance, loc, o); };
+            rt_spv_vm::Out o;
+            if (!vm->run(env, o)) return out.why = "the vertex stage's run stopped: " + o.why, false;
+            float w4[4]{}, u4[4]{};
+            if (!output_floats(o, 15, w4, 3) || !output_floats(o, 11, u4, 2)) return out.why = "the stage has no world place (location 15) or texture coordinates (location 11)", false;
+            for (int c = 0; c < 3; c++) {
+                good = good && std::isfinite(w4[c]);
+                sp.corner[v][c] = w4[c], lo[c] = std::min(lo[c], w4[c]), hi[c] = std::max(hi[c], w4[c]);
+                all_zero = all_zero && w4[c] == 0.0f;
+            }
+            sp.uv[v][0] = u4[0], sp.uv[v][1] = u4[1];
+            if (v == 0) {   // (the sprite's own varyings: the same at every corner)
+                float l4[4]{}, o9[4]{};
+                output_floats(o, 1, l4, 1), output_floats(o, 9, o9, 1), output_floats(o, 4, sp.in4, 4), output_floats(o, 5, sp.in5, 4), output_floats(o, 12, sp.in12, 4);
+                sp.layer = l4[0], sp.opacity = o9[0];
+            }
+        }
+        sp.corners = per_instance;
+        if (!good || all_zero) continue;   // (a particle the stage culled leaves its place at 0: not alive)
+        sp.size = std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) + (hi[2] - lo[2]) * (hi[2] - lo[2]));
+        out.sprites.push_back(sp);
+    }
+    return true;
+}
+
 bool reads_storage(const Program& p) {
     const Stage* fs = fragment_of(p);
     const Stage* vs = vertex_stage(p);
@@ -671,9 +793,12 @@ SpriteAnswer sprite_of(const NvnState& s, const Program& p, Unlit& out, bool all
         it = S.programs.emplace(p.key, std::move(pg)).first;
     }
     const Program_& pg = *it->second;
+    out = {};
+    out.frag_hash = pg.hash;   // (told whatever the answer: the family's programs are known by it)
     if (!pg.read || pg.e.verdict != re::Verdict::kUnlit) return SpriteAnswer::kLit;
     const re::Folded f = fold_for(s, *fs, pg.e);   // (a colour that depends on the screen (a soft particle's fade of the depth) is folded with that factor taken as it is: an upper bound, told as kScreen)
     out = {};
+    out.frag_hash = pg.hash;
     for (int c = 0; c < 3; c++) out.rgb[c] = f.v[c];
     out.alpha = f.alpha, out.exact = false, out.alpha_exact = false;
     out.src = static_cast<int>(s.blend[0].src_rgb), out.dst = static_cast<int>(s.blend[0].dst_rgb);

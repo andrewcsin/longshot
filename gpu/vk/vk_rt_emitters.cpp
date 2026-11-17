@@ -134,6 +134,7 @@ void tell_flames(State& S) {
     for (const rt_flame_census::Row& r : S.census.rows()) {
         logf("%s", rt_flame_census::format_row(r, rt_emitters::kLogEvery).c_str());
         for (uint32_t k = 0; k < r.records.size(); k++) logf("%s", rt_flame_census::format_record(r.program, k, r.records[k]).c_str());
+        for (const std::string& line : r.sprites) logf("%s", line.c_str());
     }
     S.census.clear();
 }
@@ -340,7 +341,9 @@ void census_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
     if (!look) return;
     rt_flame_census::Row mine;
     emit::Unlit u;
-    switch (emit::sprite_of(s, p, u, true)) {
+    const emit::SpriteAnswer census_answer = emit::sprite_of(s, p, u, true);
+    mine.frag_hash = u.frag_hash;
+    switch (census_answer) {
         case emit::SpriteAnswer::kYes: mine.fragment = "unlit with textures", mine.folded = true, std::memcpy(mine.rgb, u.rgb, sizeof mine.rgb), mine.alpha = u.alpha; break;
         case emit::SpriteAnswer::kLit: mine.fragment = "lit (a lighting loop)"; break;
         case emit::SpriteAnswer::kScreen: mine.fragment = "unlit but screen-dependent", mine.folded = true, std::memcpy(mine.rgb, u.rgb, sizeof mine.rgb), mine.alpha = u.alpha; break;
@@ -362,7 +365,22 @@ void census_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
     std::memcpy(r->rgb, mine.rgb, sizeof r->rgb), std::memcpy(r->centre, mine.centre, sizeof r->centre);
     r->vs_blocks = pl.vs_blocks, r->fs_blocks = pl.fs_blocks, r->record_stride = pl.record_stride, r->table_stride = pl.table_stride;
     std::memcpy(r->vs_bytes, pl.vs_bytes, sizeof r->vs_bytes), std::memcpy(r->fs_bytes, pl.fs_bytes, sizeof r->fs_bytes);
-    r->map = pl.map, r->records = pl.records;
+    r->map = pl.map, r->records = pl.records, r->frag_hash = mine.frag_hash;
+    if (mine.frag_hash == rt_emitters::kFlipbookHash) {   // (the flip-book family: the vertex stage's own run, a few sprites as it puts them in the world this frame)
+        emit::FlipRead fr;
+        const bool ran = emit::flip_sprites(s, p, d, rt_flame_census::kRecordsMax, fr);
+        r->sprites.clear();
+        if (!ran) r->sprites.push_back("vk: rt emitters: flame census: program " + std::string(rt_flame_census::hex16(p.key)) + ": the vertex stage was not run: " + fr.why);
+        for (uint32_t k = 0; k < fr.sprites.size(); k++) {
+            const emit::FlipSprite& sp = fr.sprites[k];
+            rt_flame_census::SpriteLine line;
+            line.instance = sp.instance, line.corners = sp.corners, line.layer = sp.layer, line.opacity = sp.opacity, line.size = sp.size;
+            std::memcpy(line.corner, sp.corner, sizeof line.corner), std::memcpy(line.uv, sp.uv, sizeof line.uv);
+            std::memcpy(line.in4, sp.in4, sizeof line.in4), std::memcpy(line.in5, sp.in5, sizeof line.in5), std::memcpy(line.in12, sp.in12, sizeof line.in12);
+            r->sprites.push_back(rt_flame_census::format_sprite(p.key, k, line));
+        }
+        if (ran && fr.sprites.empty()) r->sprites.push_back("vk: rt emitters: flame census: program " + std::string(rt_flame_census::hex16(p.key)) + ": no live sprite among the instances read");
+    }
     if (pl.records.empty() && pl.map_ok) r->records.push_back("(the draw has no instance to read)");
 }
 
@@ -396,6 +414,12 @@ bool particle_flame_draw(const NvnState& s, const Program& p, const DrawArgs& d,
         pd.alpha = u.alpha > 0.0f ? u.alpha : 1.0f;
     }
     pd.mesh = p.key;
+    pd.flipbook = u.frag_hash == rt_emitters::kFlipbookHash;
+    if (pd.flipbook && pd.fragment <= 1) {   // (the sprites' size, from the vertex stage's own run: a quad of a few centimetres is a spark, no light)
+        emit::FlipRead fr;
+        if (emit::flip_sprites(s, p, d, rt_emitters::kParticleSample, fr))
+            for (const emit::FlipSprite& sp : fr.sprites) pd.quad = std::max(pd.quad, sp.size);
+    }
     rt_emitters::Emitter e;
     State& S = st();
     std::lock_guard lk(S.mu);

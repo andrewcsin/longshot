@@ -86,6 +86,7 @@
 
 #include "dlss_actor.h"   // (the skinned draws' vertex layouts, as the upscalers' actor motion names them)
 #include "vk_rt_casters.h"   // (ours, not #727's)
+#include "rt_kept_gone.h"     // (ours, not #727's: a remembered copy the game has replaced)
 #include "vk_rt_cloth.h"     // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, and the swaying cloth's capture)
 #include "vk_rt_glass.h"   // (ours, not #727's: window glass that lets rays through)
 #include "vk_gprof.h"
@@ -346,6 +347,10 @@ struct Remembered {
     uint32_t frames = 0;   // (how many it has: what moves is at a place for one)
     uint32_t inst = 0;     // (ours, not #727's: the instance store's slot + 1 while it is kept there; kDormant: let go for the kept set's bound)
     bool preload = false;  // (ours, not #727's: of the preload set: keepall=1; not aged, not let go for the distance, its own cap, the first let go for the memory)
+    // (ours, not #727's: what tells a copy the game has replaced from one that is out of sight, rt_kept_gone.h: the frame a sun cascade last drew its key, the distance the camera's pass last drew it at, its sphere)
+    uint64_t cseen = 0;
+    float seen_d = 0.0f, sc[3] = {}, sr = 0.0f;
+    bool sphere = false;
     Note n;
 };
 
@@ -512,6 +517,8 @@ struct State {
     float remembered_eye[3]{};                             // (the camera's place the frame before: a jump is another place)
     uint64_t st_remembered = 0;
     uint32_t preloaded = 0;   // (ours, not #727's: remembered models marked as the preload set)
+    uint64_t st_gone = 0;   // (ours, not #727's: remembered copies let go as replaced by the game since the last line, and by program)
+    std::unordered_map<uint64_t, uint32_t> gone_by_program;
     std::unordered_set<uint64_t> cloth_keys;   // (ours, not #727's: the programs the cloth capture takes: their kept copies (the static shadow map's, the remembered ones) are not placed)
     uint64_t st_bound[inst::bound::kReasons]{};   // (ours, not #727's: remembered slots let go by the store's bounds since the last status line, by reason)
     uint64_t bound_hold = 0;                      // (the store's tick before which no remembered model takes a slot again: a pass let go for the bottom levels or the video memory)
@@ -1233,6 +1240,38 @@ float half_to_float(uint16_t h) {
     float f;
     std::memcpy(&f, &u, 4);
     return f;
+}
+
+/// (ours, not #727's) The sphere of a geometry in the world: its vertices (up to 64, evenly) through the matrix, the middle of their box and half its diagonal. False: they could not be read
+bool geo_sphere(const Geo& g, const float* m, float c[3], float* radius) {
+    const uint32_t unit = g.half ? 2 : 4;
+    if (g.stride < 3 * unit || g.vsize < g.stride || g.vsize > (64ull << 20) || g.pos + 3 * unit > g.stride) return false;
+    const uint64_t count = g.vsize / g.stride, step = std::max<uint64_t>(1, count / 64);
+    std::vector<uint8_t> v(g.stride);
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    bool any = false;
+    for (uint64_t i = 0; i < count; i += step) {
+        if (!memory_read_as_submitted(g.vbuf + i * g.stride, v.data(), g.stride)) return false;
+        float p[3], w[3];
+        for (int k = 0; k < 3; k++) {
+            if (g.half) {
+                uint16_t h;
+                std::memcpy(&h, &v[g.pos + 2 * k], 2);
+                p[k] = half_to_float(h);
+            } else {
+                std::memcpy(&p[k], &v[g.pos + 4 * k], 4);
+            }
+        }
+        for (int r = 0; r < 3; r++) w[r] = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
+        if (!std::isfinite(w[0] + w[1] + w[2])) continue;
+        for (int k = 0; k < 3; k++) lo[k] = std::min(lo[k], w[k]), hi[k] = std::max(hi[k], w[k]);
+        any = true;
+    }
+    if (!any) return false;
+    float d2 = 0;
+    for (int k = 0; k < 3; k++) c[k] = 0.5f * (lo[k] + hi[k]), d2 += (hi[k] - lo[k]) * (hi[k] - lo[k]);
+    *radius = 0.5f * std::sqrt(d2);
+    return true;
 }
 
 /// The glow's falloff over a geometry: the mean over its vertices (up to 4096 of them, evenly) of min(1, (radius / d)^2), d
@@ -3655,6 +3694,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     std::vector<TerrainJob> terrain_jobs;
     std::unordered_map<uint64_t, uint32_t> nth;   // (the same model drawn twice with other bones: the n-th draw of it keeps its own bottom level)
     std::vector<CutJob> cut_jobs;
+    std::vector<float> casc_dists;   // (ours, not #727's: the distances of this frame's cascade notes from the camera: how far the cascades draw)
     // (kept_gen: not 0 for an instance not drawn this frame (remembered, of the static shadow map, carried, a skinned object
     // out of view); the logged frame names it)
     int64_t cost_age = -1;   // (ours, not #727's: the frames since the camera drew the kept model place() is called for, RX_VK_RT_COST)
@@ -4322,10 +4362,22 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         uint64_t h = GeoHash{}(g);
         for (int i = 0; i < 12; i++) h = mix(h, (uint64_t)(int64_t)std::llround((double)n.m[i] * 1024.0));
         // (the camera's draw is remembered also when a cascade's placed it at this place first: the cascades draw before it)
+        if (remember && at < own && n.cascade && !n.late && !n.skinned && !n.terrain && S.cam.valid) {   // (ours, not #727's: a sun cascade drew this key: the copy is still in the game; and how far the cascades draw)
+            if (!S.remembered.empty())
+                if (const auto f = S.remembered.find(h); f != S.remembered.end()) f->second.cseen = frame;
+            float d2 = 0;
+            for (int i = 0; i < 3; i++) d2 += (n.m[i * 4 + 3] - S.cam.eye[i]) * (n.m[i * 4 + 3] - S.cam.eye[i]);
+            casc_dists.push_back(std::sqrt(d2));
+        }
         if (remember && at < own && !n.cascade && !n.late && !n.skinned && !n.terrain) {
             Remembered& r = S.remembered[h];
             if (r.seen != frame) r.frames++, r.seen = frame;
-            if (r.frames == 1) r.n = n;
+            if (r.frames == 1) r.n = n, r.cseen = frame, r.sphere = geo_sphere(n.g, n.m, r.sc, &r.sr);   // (the sphere: ours, not #727's)
+            if (S.cam.valid) {   // (ours, not #727's: how far the camera was from it when it last drew it)
+                float d2 = 0;
+                for (int i = 0; i < 3; i++) d2 += (n.m[i * 4 + 3] - S.cam.eye[i]) * (n.m[i * 4 + 3] - S.cam.eye[i]);
+                r.seen_d = std::sqrt(d2);
+            }
             if (persist && r.frames == 1) T.pending.push_back(h);   // (ours, not #727's: looked at each frame until it has a slot)
         }
         const bool stored = persist && n.inst && at >= own + carried;   // (ours, not #727's: a stored caster is written again in its slot, its place found before)
@@ -4386,6 +4438,14 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 if (!kv.second.inst || kv.second.inst == kDormant) T.pending.push_back(kv.first);
             logf("vk: rt inst: the camera jumped more than 30 m: the remembered models are let go but the preload set's %u", S.preloaded);
         }
+        // (ours, not #727's: keptgone=0|1, RX_VK_RT_KEPT_GONE (default on), RX_VK_RT_KEPT_GONE_FRAMES (20): rt_kept_gone.h)
+        static const bool gone_env = env_int("RX_VK_RT_KEPT_GONE", 1) != 0;
+        static const uint32_t gone_frames = (uint32_t)std::clamp(env_int("RX_VK_RT_KEPT_GONE_FRAMES", 20), 4, 600);
+        const int gone_word = casters::keptgone_word();
+        const bool gone_on = (gone_word >= 0 ? gone_word != 0 : gone_env) && S.cam.valid;
+        kept_gone::View kgv;
+        kgv.vp = S.cam.vp, kgv.frame = frame, kgv.frames = gone_frames, kgv.cascade_reach = gone_on ? kept_gone::percentile(casc_dists, 0.9f) : 0.0f;
+        std::memcpy(kgv.eye, S.cam.eye, sizeof kgv.eye);
         const bool check = frame % 16 == 0 || (persist && !persist_check);   // (ours, not #727's: a slot is looked at once in 16 frames, and then it is checked)
         const int64_t cost_rem0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
         // (ours, not #727's: the kept set's bound. RX_VK_RT_KEEP_BOUND=<m>: a remembered model farther from the camera than that has no slot until it is near again; RX_VK_RT_KEEP_AGE=<frames>: one the
@@ -4413,6 +4473,17 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 if (persist && r.inst && r.inst != kDormant) T.release(r.inst - 1);
                 rem_erase();
                 continue;
+            }
+            if (gone_on && r.sphere && r.seen != frame && r.frames >= 8) {   // (ours, not #727's: a copy the game has replaced: wholly in view, nearer than it was last drawn, drawn by no pass for a few frames)
+                kept_gone::Copy kc;
+                std::memcpy(kc.center, r.sc, sizeof kc.center);
+                kc.radius = r.sr, kc.seen = r.seen, kc.cascade_seen = r.cseen, kc.seen_distance = r.seen_d;
+                if (kept_gone::superseded(kgv, kc)) {
+                    S.st_gone++, S.gone_by_program[r.n.program]++;
+                    if (persist && r.inst && r.inst != kDormant) T.release(r.inst - 1);
+                    rem_erase();
+                    continue;
+                }
             }
             if (S.log_frame)
                 logf("vk: rt scene remembered: prog %016llx %u idx frames %u unseen %llu at %.2f %.2f %.2f", (unsigned long long)r.n.program,
@@ -5508,6 +5579,20 @@ void scene_present() {
     if (S.presents % 600 == 0 && inst::active())
         casters::report_kept(S.presents, inst::stable(), [](uint32_t row) { return inst::store().kind(row) != inst::kFree; }, S.preloaded, inst_limits().max_preload);   // (ours, not #727's: real and drawn now, real and kept, shadow-only)
     cloth::end_frame(S.presents);   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, every 600 presents)
+    if (S.presents % 600 == 0 && S.st_gone) {   // (ours, not #727's: the remembered copies the game has replaced, let go: by program, the top few)
+        std::vector<std::pair<uint32_t, uint64_t>> top;
+        for (const auto& kv : S.gone_by_program) top.push_back({kv.second, kv.first});
+        std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::string list;
+        for (size_t i = 0; i < top.size() && i < 4; i++) {
+            char one[48];
+            std::snprintf(one, sizeof one, "%s%016llx x%u", list.empty() ? "" : ", ", (unsigned long long)top[i].second, top[i].first);
+            list += one;
+        }
+        logf("vk: rt scene: %llu remembered copies let go as replaced by the game (wholly in the camera's view, nearer than they were last drawn, drawn by no pass for %d frames or more; keptgone=0 keeps them) since the last line; by program: %s",
+             (unsigned long long)S.st_gone, 20, list.c_str());
+        S.st_gone = 0, S.gone_by_program.clear();
+    }
     cloth::fix_report(S.presents);  // (ours, not #727's: the swaying cloth's capture, every 600 presents)
     casters::end(S.presents);   // (ours, not #727's: the census's frame ends; its line every 600 presents)   // (ours, not #727's)
     if (S.presents % 600 == 0) inst_bound_report(S, texture_frame_no());   // (ours, not #727's: also with the store off, for the bottom levels and the video memory)

@@ -2347,7 +2347,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     const uint32_t clamp = s.depth_clamp ? 1u : 0u, a2c = s.ms.a2c ? 1u : 0u;
     for (const PipeFast& f : pipe_fast)
         if (f.on && f.pe &&
-            pipe_same(static_cast<uint64_t>(static_cast<uintptr_t>(&p)), p.variant ^ (rt::water_marked(s) ? kWaterSalt : 0), topo_c, static_cast<uint32_t>(at.samples), at.n, static_cast<uint32_t>(at.depth_format),
+            pipe_same(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&p)), p.variant ^ (rt::water_marked(s) ? kWaterSalt : 0), topo_c, static_cast<uint32_t>(at.samples), at.n, static_cast<uint32_t>(at.depth_format),
                       formats, s.nvattr, vattr, divs, blend_en, blend, chmask, poly, clamp, a2c, f.prog, f.variant, f.topo,
                       f.samples, f.n, f.depth, f.formats, f.nvattr, f.vattr, f.div, f.blend_en, f.blend, f.chmask, f.poly,
                       f.clamp, f.a2c)) {
@@ -2358,7 +2358,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         if (!e) return e;
         if (!(pipe_fast[0].on && pipe_fast[0].pe == e)) pipe_fast[1] = pipe_fast[0];
         PipeFast& f = pipe_fast[0];
-        f.on = true, f.pe = e, f.prog = static_cast<uint64_t>(static_cast<uintptr_t>(&p)), f.variant = p.variant ^ (rt::water_marked(s) ? kWaterSalt : 0), f.topo = topo_c;
+        f.on = true, f.pe = e, f.prog = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&p)), f.variant = p.variant ^ (rt::water_marked(s) ? kWaterSalt : 0), f.topo = topo_c;
         f.samples = (uint32_t)at.samples, f.n = at.n, f.depth = (uint32_t)at.depth_format, f.nvattr = s.nvattr;
         f.blend_en = blend_en, f.chmask = chmask, f.poly = poly, f.clamp = clamp, f.a2c = a2c;
         std::memcpy(f.formats, formats, sizeof formats);

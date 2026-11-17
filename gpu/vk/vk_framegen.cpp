@@ -576,11 +576,11 @@ void wait_until_near(int64_t ns) {
 /// swapchain images acquired at once as the set has frames, so only where the swapchain has that many to spare (an acquire
 /// past them has to time out, the Vulkan spec); a set it cannot hold is shown one frame at a time. pace: Frame pacing On,
 /// or the set on the game's timeline (fixed_on_timeline)
-static bool present_ahead_wanted(bool env_on, bool pace, int shown, uint32_t spare) {
+static bool present_ahead_wanted(bool pace, int shown, uint32_t spare) {
     // (2x was the only one at first; at 3x and 4x the made frames' copies queued behind the game's next frame the same way,
     // so their presents reached the screen unevenly. vk_main.cpp asks for the images the sets need: 6 spare on an NVIDIA
     // surface, sets of up to 6 frames)
-    return env_on && pace && shown >= 2 && spare >= (uint32_t)shown;
+    return pace && shown >= 2 && spare >= (uint32_t)shown;
 }
 
 void display_main() {
@@ -595,7 +595,6 @@ void display_main() {
     int hist[7] = {};   // (<2 ms apart: two presents the screen hardly tells apart)
     static const char* timeline_env = getenv("RX_VK_FG_TIMELINE");
     const bool timeline_off = timeline_env && env_value_off(timeline_env);
-    static const bool ahead_env = !getenv("RX_VK_PRESENT_AHEAD") || atoi(getenv("RX_VK_PRESENT_AHEAD")) != 0;
     // (a set the display thread has taken: how it is shown; presented ahead, its copies, how many went to the GPU so far
     // (copied), whether its first one went as the set came (as_came: within 3 ms of framegen_queue), and when that one was
     // seen done (ready_at, while the set before was shown))
@@ -669,20 +668,20 @@ void display_main() {
         s.shown = s.auto_timed ? j.set->shown : j.set->made + 1;
         s.step = interval / std::max(s.shown, 1);
         if (s.auto_timed) menu_note_frame(true, 0);   // (the overlay's game rate: Auto counts each game frame, given a refresh or not)
-        // (longshot) Present ahead (#1702; RX_VK_PRESENT_AHEAD=0: off). Each frame's copy into the window was submitted at its
+        // (longshot) Present ahead (#1702). Each frame's copy into the window was submitted at its
         // time, behind the game's next frame on the same queue, and shown only once that frame's rendering was done: at 2x the
         // game's own frames reached the screen ~3 ms after the made ones, 5.7 and 11 ms apart instead of 8.3 (PresentMon, RTX
         // 5080, 60 fps), and a VRR display's refresh changed every frame (flicker on OLED). Now a set's copies go to the GPU
         // together, the first one's end is waited for, and only the presents keep their times on the line.
         const bool line = on_line(j.set);
-        s.ahead = present_ahead_wanted(ahead_env, pace || line, s.shown, dev.swap_spare.load(std::memory_order_relaxed));
+        s.ahead = present_ahead_wanted(pace || line, s.shown, dev.swap_spare.load(std::memory_order_relaxed));
         // (on the game's timeline only presented ahead: a set shown one frame at a time has no first copy that tells the GPU's
         // delay (pace_delay), and keeps the even line or none, as before)
         s.line = line && s.ahead;
         s.timed = s.auto_timed || s.line;
         if (s.ahead) {
             static bool said;
-            if (!said) said = true, logf("vk: present ahead: a set's copies submitted at once, its presents on time (RX_VK_PRESENT_AHEAD=0: off)");
+            if (!said) said = true, logf("vk: present ahead: a set's copies submitted at once, its presents on time");
             copy_up_to(s, room);
         }
     };
@@ -702,7 +701,7 @@ void display_main() {
             if (fg.jobs.empty()) return;
             j = fg.jobs.front();
             const int shown = j.set->made + 1;
-            if (!on_line(j.set) || !ahead_env || shown < 2 || shown > spare || spare - left < 1) return;
+            if (!on_line(j.set) || shown < 2 || shown > spare || spare - left < 1) return;
             fg.jobs.pop_front();
         }
         take(taken[1], j, spare - left);

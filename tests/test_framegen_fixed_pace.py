@@ -241,7 +241,7 @@ def check_sources(source, main_cpp):
                      r"timeline_off\)", display), "display_main: the swapchain's mode decides, not Frame pacing"
     assert re.search(r"int64_t due = timed \? j\.set->due\[k\]", display), "display_main: each frame at its own due time"
     take = block(display, "const auto take = [&](Taken& s, const Job& j, int room)", where="gpu/vk/vk_framegen.cpp")
-    order = [take.index(t) for t in ("s.ahead = present_ahead_wanted(ahead_env, pace || line, s.shown,",
+    order = [take.index(t) for t in ("s.ahead = present_ahead_wanted(pace || line, s.shown,",
                                      "s.line = line && s.ahead;", "s.timed = s.auto_timed || s.line;",
                                      "copy_up_to(s, room);")]
     assert order == sorted(order), \

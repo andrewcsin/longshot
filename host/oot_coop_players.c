@@ -1289,12 +1289,17 @@ static void update(Ctx *c, uint64_t actor) {
     P.was_in_room = in_room, P.shown_now = shown;
 }
 
-/* HOS_COOP_TEST_DIE: Link's life is set to 0 as a lethal hit's own write does it (host/oot_coop_hits.c: the word at +8 of the value object at his actor + 7184 holds the quarter hearts). The Int
-   PlayerStatus.Life in the game's data table is only a copy the game rewrites from that word within a frame, so setting that Int (HOS_COOP_TEST_SET) does not kill (hold fold68-reload). */
+/* HOS_COOP_TEST_DIE: Link's life is set to 0 as a lethal hit's own write does it (host/oot_coop_hits.c: the word at +8 of the value object at +7184 of the player object holds the quarter hearts). The player
+   object is found as hos_oot_lift_player (host/hos_main.c) finds it: the actor's +624 components, their +800 movement (whose +24 is the actor), minus 0x1d50. (Not at the actor's own +7184: the first
+   version read the life there and found 0x2f, hold fold68-final-a.) The Int PlayerStatus.Life in the game's data table is only a copy the game rewrites from that word within a frame, so setting that Int
+   (HOS_COOP_TEST_SET) does not kill (hold fold68-reload). */
 static void test_die(Ctx *c, uint64_t actor) {
-    const uint64_t value = actor ? rd64(c, actor + 7184) : 0;
+    const uint64_t components = actor ? rd64(c, actor + 624) : 0, movement = components ? rd64(c, components + 800) : 0;
+    const uint64_t player = movement >= 0x1d50 && rd64(c, movement + 24) == actor ? movement - 0x1d50 : 0;
+    const uint64_t value = player ? rd64(c, player + 7184) : 0;
     if (!value || !rd_ok(value + 8, 4)) {
-        hos_log("coop: test: HOS_COOP_TEST_DIE: Link's life could not be found (his actor %#llx, the value object %#llx)", (unsigned long long)actor, (unsigned long long)value);
+        hos_log("coop: test: HOS_COOP_TEST_DIE: Link's life could not be found (his actor %#llx, the player object %#llx, the value object %#llx)", (unsigned long long)actor,
+                (unsigned long long)player, (unsigned long long)value);
         return;
     }
     const uint32_t before = (uint32_t)recomp_load32(c, value + 8);

@@ -18,9 +18,16 @@ hash for hash), and runs tests/coop_scenes_test.c over it (the module with ASan 
 - the cache file: round trip, another key, damage anywhere, a short or long file, an empty list: refused;
 - a tree that cannot be listed, a missing or undecodable table, a file over the read cap, and hostile tables (cut short, offsets
   and counts out of range, other value kinds, a long name) refused or read as far as they are sound, never crashed on;
+- the second list, the "seen it" markers (a hint Navi gave, a tutorial the action guide showed, a first talk): the hashes of the structs' names are given
+  to the module, and every "<kind>.<member>" a scanned file holds, the kind a whole token and the member a whole name, is named (a member something else
+  reads), whatever comes before the kind; another struct, a lower case kind, other letters before the dot, another separator, a member past the bound, a folder
+  the scan skips, an unreadable or undecodable file name nothing; the list is sorted, whatever order the folders come in; it is part of the cache and of its key;
+- a kind with own_flow (the markers an event flow sets and asks by their full name): a member that exactly one flow file names, once or twice, and no other readable file of the folders
+  scanned names, is the flow's own and is not in the list (counted apart); a member two flow files name (a flow's variant too), or a flow and any other file, or a file that is no flow, is;
+  a skipped folder, an unreadable or undecodable file does not count; a kind without own_flow names it whatever file holds it; `--mutations` breaks the module in ten places, each must fail;
 - the source holds no list of the game's flags.
 
-    python -I -B tests/test_coop_scenes.py [--cc gcc]
+    python -I -B tests/test_coop_scenes.py [--cc gcc] [--mutations]
 """
 import argparse
 import os
@@ -39,6 +46,9 @@ TABLE = "RSDB/EventSetting.Product.999.rstbl.byml.zs"
 PREFIX = "HavePlayedEvent."
 LONG255 = "L" + "x" * 254
 LONG256 = "M" + "y" * 255
+KINDS = ("Zz_Talked", "Zz_Hint", "Zz_Own")   # made-up struct names of "seen it" markers: the module is given their hashes and lengths only
+OWN_FLOW = ("Zz_Own",)                        # the kinds whose members the one event flow that names them reads for itself (CoopSceneKind.own_flow)
+FLOW = "Event/EventFlow/"
 
 
 def murmur3(data, seed=0):
@@ -157,6 +167,34 @@ FILES = [
 ]
 
 
+# files that hold "<kind>.<member>" tokens: path, how it is stored, the flags it names (a kind and a member each, made up), and whether the host can read it
+KIND_FILES = [
+    ("Event/EventFlow/Kind.bfevfl.zs", "zs", ["Zz_Talked.Npc_Flow", "Zz_Hint.H001"]),
+    ("Logic/kind.ainb", "plain", ["Zz_Hint.H002"]),
+    ("Banc/Area/Kind.byml", "plain", ["Zz_Talked.Npc_Banc", "Zz_Other.Npc_Other"]),   # (a struct that is no kind of the module's names nothing)
+    ("Game/kindend.bin", "end", ["Zz_Talked.Npc_End"]),                              # (the member is the last bytes of the file)
+    ("Game/kindbound.bin", "bound", ["Zz_Talked." + LONG255]),                       # (a member of exactly 255 characters names; one of 256 does not)
+    ("Game/kindcase.bin", "kindcase", ["Zz_Hint.H_Dot", "Zz_Talked.Npc_Long"]),      # (after a run of tokens that are no name: these are, the second after other letters)
+    ("Sound/kindignored.bin", "plain", ["Zz_Talked.Npc_Unscanned"]),                 # (a folder the scan skips)
+    ("Banc/Area/KindBad.bcett.byml.zs", "bad", ["Zz_Hint.H_InBad"]),                 # (a frame the reader cannot decode)
+    ("Pack/Actor/KindLocked.pack.zs", "locked", ["Zz_Hint.H_Locked"]),               # (a file the host cannot read)
+    # a kind whose members the one flow that names them reads for itself (own_flow): a member named by a single event flow file and nothing else is not named
+    ("Event/EventFlow/OwnA.bfevfl.zs", "zs", ["Zz_Own.Only_A", "Zz_Own.Twice", "Zz_Own.Twice"]),           # (one flow, a name twice in it: still one)
+    ("Event/EventFlow/OwnB.bfevfl.zs", "zs", ["Zz_Own.Two_Flows", "Zz_Own.Flow_And_Logic", "Zz_Own.Flow_And_Sound"]),
+    ("Event/EventFlow/OwnC.110.bfevfl.zs", "zs",    ["Zz_Own.Two_Flows"]),                                 # (a second flow file, even a variant of the first: another reader)
+    ("Logic/own.ainb", "plain", ["Zz_Own.Flow_And_Logic", "Zz_Own.Only_Logic"]),                           # (a file that is no flow: something else reads it)
+    ("Banc/Area/OwnBanc.byml", "plain", ["Zz_Own.Only_Banc"]),
+    ("Sound/ownignored.bin", "plain", ["Zz_Own.Flow_And_Sound"]),                                          # (a folder the scan skips names nothing)
+    ("Event/EventFlow/OwnLocked.bfevfl.zs", "locked", ["Zz_Own.Flow_And_Locked"]),                         # (nor a file the host cannot read)
+    ("Event/EventFlow/OwnD.bfevfl.zs", "zs", ["Zz_Own.Flow_And_Locked"]),
+    ("Event/EventFlow/OwnBad.bfevfl.zs", "bad", ["Zz_Own.Flow_And_Bad"]),
+    ("Event/EventFlow/OwnE.bfevfl.zs", "zs",    ["Zz_Own.Flow_And_Bad", "Zz_Talked.Npc_Own_Flow"]),        # (a kind without own_flow named by a flow is named all the same)
+]
+# the same tokens that are no name of a kind's member
+KIND_CASE_NOISE = ("zz_talked.Npc_Case ZZ_TALKED.Npc_Case Zz_Talkeds.Npc_S Zz_Talked. Zz_Talked: Npc_Colon Zz_Talked_Npc_Under "
+                   ".Zz_Talked Zz_Talked.\0 Zz_Hint.-Npc_Dash Zz_Talked." + LONG256 + " ")
+
+
 def scanned(path):
     return any(path == r or path.startswith(r + "/") for r in SCANNED)
 
@@ -181,6 +219,25 @@ def render(how, names):
     return (zs(blob) if how == "zs" else blob), 0
 
 
+def render_kind(how, names):
+    """the bytes of a file that holds kind tokens and whether the host cannot read it"""
+    ends = [b"\0", b'"', b" ", b"\n", b"\xff"]
+    blob = bytearray(bytes(range(1, 40)))
+    for i, name in enumerate(names):
+        blob += b"\x01\x02junk" + name.encode() + ends[i % len(ends)]
+    if how == "end":
+        blob = bytearray(b"noise" + names[0].encode())
+    if how == "bound":
+        blob = bytearray(b"\x01" + names[0].encode() + b"\0")
+    if how == "kindcase":
+        blob = bytearray(KIND_CASE_NOISE.encode() + b"Foo." + names[0].encode() + b" Xjunk" + names[1].encode() + b"\0")
+    if how == "bad":
+        return b"ZSX\0" + bytes(blob), 0
+    if how == "locked":
+        return bytes(blob), 1
+    return (zs(bytes(blob)) if how == "zs" else bytes(blob)), 0
+
+
 def table_rows(events):
     """one row per event; the first also holds a token in a string value: the table is a scanned file too (the game's own names two flags so)"""
     rows = [{"__RowId": e, "Other": 1} for e in events]
@@ -199,6 +256,9 @@ def build():
     files = [(TABLE, zs(byml(table_rows(EVENTS))), 0)]
     for path, how, names in FILES:
         data, readable = render(how, names)
+        files.append((path, data, readable))
+    for path, how, names in KIND_FILES:
+        data, readable = render_kind(how, names)
         files.append((path, data, readable))
     return files
 
@@ -219,8 +279,27 @@ def expectations():
             gated |= set(names)
     events = [e for e in EVENTS if len(e) <= 255]
     scenes = sorted(murmur3(PREFIX + e) for e in events if e not in gated)
-    numbers = {"events": len(events), "gated": len([e for e in events if e in gated]), "scenes": len(scenes), "files": files, "skipped": skipped}
-    return numbers, scenes
+    named, seen, own = set(), {}, 0
+    for path, how, names in KIND_FILES:
+        if not scanned(path):
+            continue
+        if how in ("bad", "locked"):
+            skipped += 1
+            continue
+        files += 1
+        for n in names:
+            kind, member = n.split(".", 1)
+            if kind in KINDS and len(member) <= 255:
+                seen.setdefault(n, set()).add(path)
+    for n, paths in seen.items():   # the spec: a member of a kind with own_flow is named by two files or more, or by a file that is no event flow; any other kind's by one
+        named_it = n.split(".", 1)[0] not in OWN_FLOW or len(paths) >= 2 or any(not p.startswith(FLOW) for p in paths)
+        if named_it:
+            named.add(murmur3(n))
+        else:
+            own += 1
+    named = sorted(named)
+    numbers = {"events": len(events), "gated": len([e for e in events if e in gated]), "scenes": len(scenes), "files": files, "skipped": skipped, "nnamed": len(named), "own": own}
+    return numbers, scenes, named
 
 
 def hostile(directory):
@@ -267,9 +346,49 @@ def no_game_list_in_source(failures):
             failures.append("host/%s names an event of the game: %s" % (name, word))
 
 
+# broken copies of host/coop_scenes.c (anchor, replacement), each once in the source: the driver must fail every one (python -I -B tests/test_coop_scenes.py --mutations)
+MUTATIONS = {
+    "any-naming-is-free": ("if (kinds[k].own_flow && in_flow ?", "if (kinds[k].own_flow ?"),
+    "own-flow-off": ("if (kinds[k].own_flow && in_flow ?", "if (0 && kinds[k].own_flow && in_flow ?"),
+    "other-kinds-own-flow": ("if (kinds[k].own_flow && in_flow ?", "if (in_flow ?"),
+    "a-non-flow-file-is-a-flow": ("!strncmp(t.f[i].path, FLOW_FOLDER, sizeof FLOW_FOLDER - 1)", "!strncmp(t.f[i].path, \"\", 0)"),
+    "two-flows-are-one": ("if (files_of >= 2) {", "if (files_of >= 3) {"),
+    "a-flow-twice-is-two": ("files_of += j == i || flowed.v[j] != flowed.v[j - 1], j++;", "files_of += 1, j++;"),
+    "one-flow-is-named": ("if (files_of >= 2) {", "if (files_of >= 1) {"),
+    "named-elsewhere-counted-own": ("if (!named.n || !bsearch(&own.v[i], named.v, named.n, sizeof *named.v, cmp32)) flow_only++;", "flow_only++;"),
+    "kinds-not-in-the-key": ("        h = fnv32(h, &files->kinds[i].hash, sizeof files->kinds[i].hash), h = fnv32(h, &files->kinds[i].length, sizeof files->kinds[i].length),\n        h = fnv32(h, &files->kinds[i].own_flow, sizeof files->kinds[i].own_flow);", "        h = fnv32(h, &files->kinds[i].hash, sizeof files->kinds[i].hash), h = fnv32(h, &files->kinds[i].length, sizeof files->kinds[i].length);"),
+    "flow-only-not-kept": ("put32(b + 24, (uint32_t)s->nnamed), put32(b + 28, s->flow_only);", "put32(b + 24, (uint32_t)s->nnamed), put32(b + 28, 0);"),
+}
+
+
+def mutations(args, temp, expected, root, bad):
+    """Every broken copy of coop_scenes.c is compiled with the driver (no sanitizers: a broken copy only has to fail its checks); each must exit non-zero."""
+    source = (ROOT / "host" / "coop_scenes.c").read_text(encoding="utf-8")
+    failed = []
+    for name, (old, new) in sorted(MUTATIONS.items()):
+        if source.count(old) != 1:
+            failed.append("%s: anchor missing or ambiguous (%d)" % (name, source.count(old)))
+            continue
+        folder = temp / ("mut-" + name)
+        folder.mkdir()
+        (folder / "coop_scenes.c").write_text(source.replace(old, new, 1), encoding="utf-8")
+        exe = folder / "driver.exe"
+        r = subprocess.run([args.cc, "-std=gnu11", "-O1", "-g", "-w", "-I" + str(ROOT / "host"), str(ROOT / "tests" / "coop_scenes_test.c"), str(folder / "coop_scenes.c"), "-o", str(exe)],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode:
+            failed.append("%s: does not compile: %s" % (name, (r.stdout + r.stderr)[:200]))
+            continue
+        r = subprocess.run([str(exe), str(root), str(expected)] + [str(p) for p, _ in bad], capture_output=True, text=True, timeout=300)
+        print("%s: %s" % ("CAUGHT" if r.returncode else "SURVIVED", name))
+        if not r.returncode:
+            failed.append("%s survived" % name)
+    return failed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default=os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "gcc")
+    parser.add_argument("--mutations", action="store_true", help="also compile broken copies of host/coop_scenes.c; each must fail the driver")
     args = parser.parse_args()
     assert murmur3("") == 0 and murmur3("test") == 0xba6bd213 and murmur3("Hello, world!") == 0xc0363e43
     assert murmur3("The quick brown fox jumps over the lazy dog") == 0x2e4ff723 and murmur3("SelectedCaptionIndex") == 0x1a49c4f6
@@ -277,10 +396,10 @@ def main():
     no_game_list_in_source(failures)
     with tempfile.TemporaryDirectory(prefix="longshot-coop-scenes-") as temp:
         temp = Path(temp)
-        numbers, scenes = expectations()
+        numbers, scenes, named = expectations()
         (temp / "root.bin").write_bytes(container(build()))
         bad = hostile(temp)
-        lines = ["%s %d" % (k, v) for k, v in numbers.items()] + ["scene %x" % h for h in scenes]
+        lines = ["%s %d" % (k, v) for k, v in numbers.items()] + ["scene %x" % h for h in scenes] + ["named %x" % h for h in named] + ["kind %x %d %d" % (murmur3(k), len(k), k in OWN_FLOW) for k in KINDS]
         lines += ["hostile-%d %d" % (i, events) for i, (_, events) in enumerate(bad)]
         (temp / "expected.txt").write_text("\n".join(lines) + "\n")
         exe = temp / "coop_scenes_test.exe"
@@ -302,6 +421,8 @@ def main():
         sys.stdout.write(r.stdout + r.stderr)
         if r.returncode:
             failures.append("tests/coop_scenes_test.c exited %d" % r.returncode)
+        elif args.mutations:
+            failures += mutations(args, temp, temp / "expected.txt", temp / "root.bin", bad)
     if failures:
         for f in failures:
             print("FAIL: %s" % f)

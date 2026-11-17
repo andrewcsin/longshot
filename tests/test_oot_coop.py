@@ -86,11 +86,11 @@ PIECES = [
     "#define GAMEDATA_SLOT", "#define GET_BOOL_FN", "#define SET_BOOL_FN", "#define SET_INT_FN", "#define SET_ENUM_FN", "#define PLAYER_PTR", "#define S64_PUSH_FN", "#define REFRESH_KIND_FN",
     "enum {\n    C_BOOL", "#define S_POUCH", "#define M_STOCK", "#define S_FIRST_GET", "#define S_DUNGEON", "#define M_SMALL_KEYS",
     "#define M_GET_MAP", "#define M_GET_COMPASS", "#define M_GET_BOSS_KEY",
-    "#define S_CAPACITY", "#define F_RUPEES", "#define F_MAGIC_SIZE", "#define F_LIFT_GRADE", "#define F_EQUIP_OCARINA", "#define F_OCARINA_FAIRY",
-    "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define F_CURRENT_MAP", "#define BOSS_ASK", "#define CAP_RUPEES", "#define SCENE_UNSEEN",
+    "#define S_CAPACITY", "#define S_HINT_BALLOON", "#define S_GUIDE_NEW", "#define S_GUIDE_END", "#define S_FIRST_TALK", "#define S_SPECIAL_TALK", "#define F_RUPEES", "#define F_MAGIC_SIZE", "#define F_LIFT_GRADE", "#define F_EQUIP_OCARINA", "#define F_OCARINA_FAIRY",
+    "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define F_CURRENT_MAP", "#define BOSS_ASK", "#define CAP_RUPEES", "#define SCENE_UNSEEN", "enum { SCENE_STORY",
     "static const uint32_t transition_flags[]", "static const uint32_t song_flags[]", "static const uint32_t heart_reward_flags[]",
     "static const uint32_t unshared_flags[]", "enum { BOSS_N", "typedef struct { uint32_t hash; uint8_t end; } BossFlag;", "typedef struct {\n    const char *name, *scene;",
-    "static const BossSet boss_sets[BOSS_N]", "static int boss_own(", "static int boss_proof_of(", "static const uint32_t code_read_scenes[]", "static const uint32_t lift_values[]", "static const uint32_t lift_items[]",
+    "static const BossSet boss_sets[BOSS_N]", "static int boss_own(", "static int boss_proof_of(", "static const uint32_t code_read_scenes[]", "static const CoopSceneKind seen_kinds[]", "static const uint32_t code_read_hints[]", "static const uint32_t lift_values[]", "static const uint32_t lift_items[]",
     "static const uint32_t quest_counts[]", "static const uint32_t own_counts[]", "static const struct { uint32_t count, cap_member; } ammo[]",
     "static int in_list(", "#define COOP_FLAG_IN(", "typedef struct {\n    uint32_t hash;", "typedef struct { uint32_t *h; unsigned cap; } HSet;",
     "static void hset_add(", "static int hset_has(", "typedef struct { HSet first_get", "typedef struct { uint32_t hash; int32_t value; uint32_t frame;",
@@ -123,7 +123,8 @@ PIECES = [
 ]
 
 
-OPTIONAL_PIECES = {"static const uint32_t code_read_scenes[]", "#define SCENE_UNSEEN", "static int scene_held(", "static void scan_flag(", "static int scenes_rule(", "int hos_oot_coop_presence_play(", "static const uint32_t unshared_flags[]", "static int ring_room(", "#define S64_PUSH_FN", "#define F_EQUIP_OCARINA",
+OPTIONAL_PIECES = {"#define S_HINT_BALLOON", "#define S_GUIDE_NEW", "#define S_GUIDE_END", "#define S_FIRST_TALK", "#define S_SPECIAL_TALK", "enum { SCENE_STORY", "static const CoopSceneKind seen_kinds[]",
+                   "static const uint32_t code_read_hints[]", "static const uint32_t code_read_scenes[]", "#define SCENE_UNSEEN", "static int scene_held(", "static void scan_flag(", "static int scenes_rule(", "int hos_oot_coop_presence_play(", "static const uint32_t unshared_flags[]", "static int ring_room(", "#define S64_PUSH_FN", "#define F_EQUIP_OCARINA",
                    "#define F_OCARINA_FAIRY", "#define F_OCARINA_TIME", "static int string_text(", "static int push_string(", "static const char *const ocarina_names[2]",
                    "enum { OCARINA_WAIT", "static int item_held(", "static int mend_ocarina(", "enum { EVENT_HOLD_MS", "static void events_forget(", "static int events_hold(",
                    "#define REFRESH_KIND_FN", "static int ocarina_known(", "static void ocarina_wish(", "static void ocarina_drop(", "static uint64_t link_equipment(", "static int mend_equip(",
@@ -303,6 +304,27 @@ MUTATIONS = {
                          "if (0) {   /* the room or the save it came from is gone */"),
     "bind-keeps-the-proof": ("boss_clear();    /* nor what it gave of a boss's end set */", "(void)0;"),
     "fights-shared": ("COOP_FLAG_IN(unshared_flags, h) || boss_own(h)) return k;", "COOP_FLAG_IN(unshared_flags, h)) return k;"),
+    # each breaks one rule of the hints, tutorials and first talks (the markers of the "seen it" structs: each player's own unless something reads them)
+    "hints-shared": ("else if (hset_has(&s->hints, h) && !coop_scenes_named(s->scenes, h) && !COOP_FLAG_IN(code_read_hints, h)) k.scene = SCENE_HINT;",
+                     "else if (0 && hset_has(&s->hints, h) && !coop_scenes_named(s->scenes, h) && !COOP_FLAG_IN(code_read_hints, h)) k.scene = SCENE_HINT;"),
+    "named-hint-made-own": ("hset_has(&s->hints, h) && !coop_scenes_named(s->scenes, h) && !COOP_FLAG_IN(code_read_hints, h)", "hset_has(&s->hints, h) && !COOP_FLAG_IN(code_read_hints, h)"),
+    "code-read-hint-made-own": ("hset_has(&s->hints, h) && !coop_scenes_named(s->scenes, h) && !COOP_FLAG_IN(code_read_hints, h)", "hset_has(&s->hints, h) && !coop_scenes_named(s->scenes, h)"),
+    "every-progress-flag-a-hint": ("else if (hset_has(&s->hints, h) && !coop_scenes_named(s->scenes, h) && !COOP_FLAG_IN(code_read_hints, h)) k.scene = SCENE_HINT;",
+                                   "else if (!coop_scenes_named(s->scenes, h) && !COOP_FLAG_IN(code_read_hints, h)) k.scene = SCENE_HINT;"),
+    "hint-over-story-scene": ("            else if (hset_has(&s->hints, h) && !coop_scenes_named(s->scenes, h) && !COOP_FLAG_IN(code_read_hints, h)) k.scene = SCENE_HINT;",
+                              "            if (hset_has(&s->hints, h) && !coop_scenes_named(s->scenes, h) && !COOP_FLAG_IN(code_read_hints, h)) k.scene = SCENE_HINT;"),
+    "first-struct-not-read": ("    for (size_t i = 0; i < sizeof seen_kinds / sizeof *seen_kinds; i++)\n        if ((e = struct_of(c, mgr, seen_kinds[i].hash)))", "    for (size_t i = 1; i < sizeof seen_kinds / sizeof *seen_kinds; i++)\n        if ((e = struct_of(c, mgr, seen_kinds[i].hash)))"),
+    "last-struct-not-read": ("    for (size_t i = 0; i < sizeof seen_kinds / sizeof *seen_kinds; i++)\n        if ((e = struct_of(c, mgr, seen_kinds[i].hash)))", "    for (size_t i = 0; i + 1 < sizeof seen_kinds / sizeof *seen_kinds; i++)\n        if ((e = struct_of(c, mgr, seen_kinds[i].hash)))"),
+    "hints-in-the-wrong-set": ("    w.set = &s.hints;\n", "    w.set = &s.first_get;\n"),
+    "hints-counted-nowhere": ("G.nscene += cl.scene == SCENE_STORY, G.nhint += cl.scene == SCENE_HINT;", "G.nscene += cl.scene == SCENE_STORY;"),
+    "hints-counted-as-scenes": ("G.nscene += cl.scene == SCENE_STORY, G.nhint += cl.scene == SCENE_HINT;", "G.nscene += cl.scene != 0, G.nhint += cl.scene == SCENE_HINT;"),
+    "hint-bit-not-in-the-schema": ("(uint64_t)f->scene << 41, f->max};", "(uint64_t)(f->scene == SCENE_STORY) << 41, f->max};"),
+    "hint-not-held": ("static int scene_held(const GFlag *f) { return f->scene && ", "static int scene_held(const GFlag *f) { return f->scene == SCENE_STORY && "),
+    "special-struct-not-read": ("{S_FIRST_TALK, 10, 0}, {S_SPECIAL_TALK, 18, 1}};", "{S_FIRST_TALK, 10, 0}};"),
+    "special-own-flow-off": ("{S_SPECIAL_TALK, 18, 1}", "{S_SPECIAL_TALK, 18, 0}"),
+    "own-flow-for-every-kind": ("{S_HINT_BALLOON, 28, 0}", "{S_HINT_BALLOON, 28, 1}"),
+    "code-read-special-line-dropped": ("0x7742091f, 0xb8c0d92b, 0x43351858, 0x87fb0ec1, 0x6a848145, 0x19dadb95, 0x58bc20c6};", "0xb8c0d92b, 0x43351858, 0x87fb0ec1, 0x6a848145, 0x19dadb95, 0x58bc20c6};"),
+    "hint-list-not-asked-for-by-the-thread": ("scenes_unzs, seen_kinds, sizeof seen_kinds / sizeof *seen_kinds};", "scenes_unzs, NULL, 0};"),
 }
 
 
@@ -376,13 +398,26 @@ def boss_wiring(coop, docs):
     return problems
 
 
+def hint_wiring(coop):
+    """What the hints', tutorials' and first talks' markers need outside the cut-out pieces (the list of what is missing; empty when it all is there): the thread that makes the
+    story scenes' list gives the module the four structs' kinds (without them no file names a marker, so every one would be each player's own, the pause map's icons' too), and the table
+    is made from the same kinds."""
+    problems = []
+    work = piece(coop, "static void scenes_work(") if coop.count("static void scenes_work(") == 1 else ""
+    if "scenes_unzs, seen_kinds, sizeof seen_kinds / sizeof *seen_kinds}" not in work:
+        problems.append("scenes_work does not give coop_scenes_make the kinds of the hint, tutorial and first-talk structs (seen_kinds)")
+    if "struct_of(c, mgr, seen_kinds[i].hash)" not in (piece(coop, "static int build_table(") if coop.count("static int build_table(") == 1 else ""):
+        problems.append("build_table does not read the members of the seen_kinds structs")
+    return problems
+
+
 def run_mutation(a, host, coop, docs, temp, name):
     """One broken copy of host/oot_coop.c (MUTATIONS[name]): (name, whether it was caught, the first line of what caught it)."""
     old, new = MUTATIONS[name]
     if coop.count(old) != 1:
         raise SystemExit("mutation anchor missing or ambiguous: %s (%d): %s" % (name, coop.count(old), old[:70]))
     broken = coop.replace(old, new, 1)
-    if boss_wiring(broken, docs):
+    if boss_wiring(broken, docs) or hint_wiring(broken):
         return name, True, "the wiring check fails"
     # (a broken copy compiles without -Werror and without the sanitizers, and may leave a variable unused: only the real source is held to them)
     extra, r = run_fixture(a, host, broken, temp, name, [["-Wno-error"]])
@@ -422,6 +457,7 @@ def main():
     else:
         print("the flags left out of the room are named in no other source (but the age)")
     boss_problems = boss_wiring(coop, (a.source_root.resolve() / "docs" / "coop.md").read_text(encoding="utf-8"))
+    boss_problems += hint_wiring(coop)
     for problem in boss_problems:   # (reported, and the fixture still runs: a failing-before run shows the behaviour's checks too)
         print("FAIL: %s" % problem)
     if boss_problems:

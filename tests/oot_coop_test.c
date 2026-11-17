@@ -1514,6 +1514,157 @@ static void check_boss_proof_is_not_a_scene(void) {
     if (failures == before) puts("PASS: a beaten boss's proof flags are shared progress even when the list of story scenes names them (Per player would keep every boss's set from being whole)");
 }
 
+/* ---- hints, tutorials and first talks: the markers of the game's four "seen it" structs (Navi's hint balloons, the action guide's "is new" and "is done" tutorial hints, the first talk to
+   each NPC) are one saved Bool each. Shared like the rest, one player's hint or first talk marked it seen for the other, who then missed the hint or heard the second-time lines.
+   They are each player's own like the story scenes (same rule, same hold), unless a file of the game names them (the second half of the list: a map icon, a person that moves, another hint
+   reads one) or the game's code reads them (code_read_hints), which stay shared; and a story scene stays a story scene. */
+static Class hint_class(uint32_t h, const uint32_t *members, size_t n, const CoopScenes *made) {
+    Sets s;
+    memset(&s, 0, sizeof s);
+    s.hints.cap = 64, s.hints.h = calloc(64, sizeof *s.hints.h);
+    for (size_t i = 0; i < n; i++) hset_add(&s.hints, members[i]);
+    s.scenes = made;
+    const Class k = classify(0, h, 8, 0, 0, &s);
+    free(s.hints.h);
+    return k;
+}
+
+static void check_hints(Ctx *c) {
+    const int before = failures;
+    const unsigned keep = st_count;
+    const uint32_t talked[][2] = {{0x6001, plain[30]}, {0x6002, plain[31]}}, hint[][2] = {{0x6101, plain[32]}, {0x6102, plain[33]}};
+    const uint32_t gnew[][2] = {{0x6201, plain[34]}}, gend[][2] = {{0x6301, plain[35]}};
+    G.scenes_made = (CoopScenes){0};
+    CHECK(build_table(c, mgr) == 1);
+    const unsigned progress = G.count[COOP_CAT_PROGRESS];
+    const uint32_t no_structs = G.schema;
+    CHECK(G.nhint == 0 && !must(plain[30])->scene);   /* (the structs are not in the game's list yet: nothing is a hint) */
+    add_struct(S_FIRST_TALK, talked, 2), add_struct(S_HINT_BALLOON, hint, 2), add_struct(S_GUIDE_NEW, gnew, 1), add_struct(S_GUIDE_END, gend, 1);
+
+    /* nothing names a member: all six are hints, progress still (the room's progress mode governs them first), each player's own; a flag in none of the structs is as before */
+    CHECK(build_table(c, mgr) == 1);
+    CHECK(G.nhint == 6 && G.nscene == 0 && G.count[COOP_CAT_PROGRESS] == progress);
+    for (int i = 30; i < 36; i++) {
+        GFlag *f = must(plain[i]);
+        CHECK(f && f->cat == COOP_CAT_PROGRESS && f->scene == SCENE_HINT && scene_held(f));
+    }
+    CHECK(!must(plain[29])->scene && !must(plain[36])->scene && !must(plain[0])->scene);
+    CHECK(G.schema != no_structs);                                     /* a table with hints is another schema than one without (games of one head with the other do not merge) */
+    const uint32_t hint_schema = G.schema;
+    CHECK(build_table(c, mgr) == 1 && G.schema == hint_schema);
+
+    /* a file of the game names a member (a placement, a flow, a logic graph, a hint's own condition reads it): shared, whatever the rule says */
+    const uint32_t named_one[] = {plain[31]}, named_two[] = {plain[31], plain[33]};
+    G.scenes_made = (CoopScenes){.named = (uint32_t *)named_one, .nnamed = 1};
+    CHECK(build_table(c, mgr) == 1);
+    CHECK(G.nhint == 5 && !must(plain[31])->scene && must(plain[31])->cat == COOP_CAT_PROGRESS && must(plain[30])->scene == SCENE_HINT && must(plain[35])->scene == SCENE_HINT);
+    CHECK(!scene_held(must(plain[31])) && G.schema != hint_schema);
+    G.scenes_made = (CoopScenes){.named = (uint32_t *)named_two, .nnamed = 2};
+    CHECK(build_table(c, mgr) == 1 && G.nhint == 4 && !must(plain[33])->scene);
+    G.scenes_made = (CoopScenes){.named = (uint32_t *)named_one, .nnamed = 1};
+    const uint32_t named_schema = (build_table(c, mgr), G.schema);
+    G.scenes_made = (CoopScenes){.named = (uint32_t *)named_two, .nnamed = 2};
+    CHECK(build_table(c, mgr) == 1 && G.schema != named_schema);        /* another list of names: a schema of its own */
+
+    /* a member that is also a story scene is a story scene: counted there, not twice */
+    {
+        const uint32_t on_list[] = {plain[32]};
+        set_scenes(on_list, 1);
+        G.scenes_made.named = (uint32_t *)named_one, G.scenes_made.nnamed = 1;
+        CHECK(build_table(c, mgr) == 1 && G.nscene == 1 && G.nhint == 4 && must(plain[32])->scene == SCENE_STORY && must(plain[30])->scene == SCENE_HINT);
+    }
+
+    /* what the game's own code reads stays shared whatever the list says (a short list of numbers: no file holds those reads), each entry once */
+    {
+        const CoopScenes empty = {0};
+        const uint32_t other = 0x12345678u;
+        CHECK(sizeof code_read_hints / sizeof *code_read_hints == 8);   /* (one first talk the code reads, seven special lines a BoolExp program or the code reads) */
+        for (size_t i = 0; i < sizeof code_read_hints / sizeof *code_read_hints; i++) {
+            const uint32_t both[] = {code_read_hints[i], other};
+            CHECK(hint_class(code_read_hints[i], both, 2, &empty).cat == COOP_CAT_PROGRESS && hint_class(code_read_hints[i], both, 2, &empty).scene == 0);
+            CHECK(hint_class(other, both, 2, &empty).scene == SCENE_HINT);
+            for (size_t j = 0; j < i; j++) CHECK(code_read_hints[i] != code_read_hints[j]);
+        }
+        const uint32_t member[] = {other};
+        CHECK(hint_class(other, member, 1, &empty).scene == SCENE_HINT && hint_class(other, member, 1, NULL).scene == SCENE_HINT);   /* (no list at all: the same) */
+        CHECK(hint_class(other + 1, member, 1, &empty).scene == 0);                                                                  /* in none of the structs: shared */
+        CHECK(hint_class(other, member, 1, &empty).cat == COOP_CAT_PROGRESS);
+    }
+    /* the four structs the table is made from, by hash, once each and with names that fit the scan's bound */
+    CHECK(sizeof seen_kinds / sizeof *seen_kinds == 5);
+    CHECK(seen_kinds[0].hash == S_HINT_BALLOON && seen_kinds[1].hash == S_GUIDE_NEW && seen_kinds[2].hash == S_GUIDE_END && seen_kinds[3].hash == S_FIRST_TALK &&
+          seen_kinds[4].hash == S_SPECIAL_TALK);
+    /* only the special lines (a person's own flow sets and asks them by name) let the flow that names a member alone be its own reader */
+    CHECK(!seen_kinds[0].own_flow && !seen_kinds[1].own_flow && !seen_kinds[2].own_flow && !seen_kinds[3].own_flow && seen_kinds[4].own_flow);
+    for (size_t i = 0; i < sizeof seen_kinds / sizeof *seen_kinds; i++) {
+        CHECK(seen_kinds[i].hash && seen_kinds[i].length >= 1 && seen_kinds[i].length <= COOP_SCENES_NAME_MAX);
+        for (size_t j = 0; j < i; j++) CHECK(seen_kinds[i].hash != seen_kinds[j].hash);
+    }
+
+    /* the rule decides, as for scenes: held (neither told nor taken) unless the room shares them; the count line says how many */
+    G.scenes_made = (CoopScenes){.named = (uint32_t *)named_one, .nnamed = 1};
+    CHECK(build_table(c, mgr) == 1);
+    {
+        GFlag *h30 = must(plain[30]), *h31 = must(plain[31]);
+        G.scenes_shared = 0;
+        CHECK(scene_held(h30) && !scene_held(h31));
+        G.scenes_shared = 1;
+        CHECK(!scene_held(h30) && !scene_held(h31));
+        G.scenes_shared = 0;
+        int32_t v = -7;
+        CoopApply a = {0, COOP_CAT_PROGRESS, plain[30], 1};
+        CHECK(!apply_value(h30, &a, 0, &v));                              /* a value that arrives for a hint is not taken */
+        a.hash = plain[31];
+        CHECK(apply_value(h31, &a, 0, &v) && v == 1);                      /* one something reads is */
+        G.scenes_shared = 1;
+        a.hash = plain[30];
+        CHECK(apply_value(h30, &a, 0, &v) && v == 1);
+        G.scenes_shared = 0;
+        logat = 0, logbuf[0] = 0;
+        say_counts("playing a save");
+        CHECK(strstr(logbuf, "hints, tutorials and first talks") && strstr(logbuf, "story scenes and 5 of them hints"));
+    }
+    {   /* told to the engine: one player's hint stays in his game, a marker something reads goes to the room */
+        CoopRules rules;
+        coop_rules_default(&rules);
+        G.eng = scene_engine(&rules);
+        CHECK(G.eng != NULL);
+        if (G.eng) {
+            G.scenes_shared = 0, G.mgr = 0, G.bound = 0, G.checked = 0, G.refused = 0;
+            st(entry_lookup(mgr, C_BOOL, BOOL_SIZE, plain[30]) + B_CURRENT, 1, 1);   /* a hint shown here */
+            st(entry_lookup(mgr, C_BOOL, BOOL_SIZE, plain[34]) + B_CURRENT, 1, 1);   /* a tutorial shown here */
+            st(entry_lookup(mgr, C_BOOL, BOOL_SIZE, plain[31]) + B_CURRENT, 1, 1);   /* and a marker something reads */
+            bind_tables(c, mgr);
+            CHECK(G.bound);
+            CHECK(coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[30]) == 0 && coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[34]) == 0);   /* not told */
+            CHECK(coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[31]) == 1);                                                                /* told: something reads it */
+            G.scenes_shared = 1;                                                    /* the maker shares scenes: told at the next look */
+            scan_flag(c, mgr, must(plain[30]), now_ms), scan_flag(c, mgr, must(plain[34]), now_ms);
+            CHECK(coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[30]) == 1 && coop_sync_flag(G.eng, COOP_CAT_PROGRESS, plain[34]) == 1);
+            coop_sync_free(G.eng);
+            G.eng = NULL;
+        }
+        for (int i = 0; i < NB; i++) st(entry_lookup(mgr, C_BOOL, BOOL_SIZE, plain[i]) + B_CURRENT, i & 1, 1);
+        G.scenes_shared = 0, G.mgr = 0, G.bound = 0, G.checked = 0;
+    }
+
+    {   /* the special lines: the fifth struct is read like the others (what a file names stays shared, as for the rest; the flow that names one alone is the scene module's) */
+        const uint32_t special[][2] = {{0x6401, plain[36]}, {0x6402, plain[37]}};
+        add_struct(S_SPECIAL_TALK, special, 2);
+        const uint32_t named_special[] = {plain[37]};
+        G.scenes_made = (CoopScenes){0};
+        CHECK(build_table(c, mgr) == 1 && G.nhint == 8 && must(plain[36])->scene == SCENE_HINT && must(plain[37])->scene == SCENE_HINT);
+        G.scenes_made = (CoopScenes){.named = (uint32_t *)named_special, .nnamed = 1};
+        CHECK(build_table(c, mgr) == 1 && G.nhint == 7 && must(plain[36])->scene == SCENE_HINT && !must(plain[37])->scene);
+    }
+
+    /* put the database back: the structs gone from the list, the table as before */
+    st_count = keep, st(mgr + 0xc10, keep, 4);
+    G.scenes_made = (CoopScenes){0};
+    CHECK(build_table(c, mgr) == 1 && G.nhint == 0 && G.schema == no_structs && G.count[COOP_CAT_PROGRESS] == progress);
+    if (failures == before) puts("PASS: hints, tutorials and first talks (the markers of the four \"seen it\" structs) are each player's own like the story scenes, held and applied by the same rule; one a file of the game names or its code reads stays shared; a story scene stays a story scene; the schema follows");
+}
+
 static void check_scenes(Ctx *c) {
     /* the table: three plain progress flags are on the list; a flag the table has no entry for, a song and a first-get marker are
        there too, and none of those is a scene (the classification decides what a flag is; the list only says which progress flags are scenes) */
@@ -1805,6 +1956,8 @@ int main(int argc, char **argv) {
     CHECK(build_table(&c, mgr) == 1 && G.schema == schema);
 
     check_scenes(&c);
+    CHECK(build_table(&c, mgr) == 1);
+    check_hints(&c);
     CHECK(build_table(&c, mgr) == 1);
 
     /* a damaged table: an entry index past the entries is skipped, a container past the guest is not read */

@@ -2906,10 +2906,39 @@ two-game proof of its round exists; **design** means this text is the contract t
 - **No temporary copies.** The world writer is durable (slot 2): the room accepted, the backup completed, a normal save. A temporary copy
   has presentation only, so it neither sends nor applies a world effect.
 - **A member arrives or leaves: the world waits and keeps what it knew.** Joining or leaving changes the room's member list, so every game must
-  accept the room again, and the durable capability is gone until it has. For that time (and while the relay is silent and this member joins the
-  room again) the shared world **waits**: nothing runs, is sent, taken or recorded (so a pot that breaks meanwhile is not shared), and the breaks this
-  game knew stay as long as its own session is the same, so the member that arrives is given them when the room is accepted again. Anything else
-  that takes consent away (the rule off, an opt-out, a temporary copy, no save loaded, leaving the room, another session) forgets them.
+  accept the room again, and the durable capability is gone until it has. For that time the shared world **waits**: nothing runs, is sent, taken or
+  recorded (so a pot that breaks meanwhile is not shared), and the breaks this game knew stay as long as its own session is the same, so the member that
+  arrives is given them when the room is accepted again. The wait covers every moment the room is only missing *for now*: the room's offer is not there,
+  the offer is not accepted (a new offer may carry no rule at all, and the rules of an offer that is not accepted are not consent, so they are not read), the
+  relay is silent and this member joins the room again, or the durable ticket is not given. Only what takes consent away for good forgets them (the table below).
+- **The room's decision is one table (the fifth hold, h5).** The h5 hold showed a game that broke both pots of the first pair alone and then forgot them
+  before its player opened a menu: when the member arrived the room's offer changed and carried no rule 48 until it was accepted, and the adapter read the rule
+  *before* it looked at the acceptance, took "no rule" for "no consent" and told the layer nothing, which stops the layer and makes it forget; the newcomer was
+  given nothing. `decide` in `host/oot_coop_world.c` (read by `refresh`, every 100 ms) is now the one place that turns the game and the room into a state, in this order:
+
+  | Order | What the game and the room say | The layer is | The trace's reason |
+  |---|---|---|---|
+  | 1 | the game is not being played | stopped, forgets | `the game is not being played` |
+  | 2 | this game opted out | stopped, forgets | `this game opted out` |
+  | 3 | a temporary copy | stopped, forgets | `a temporary copy` |
+  | 4 | not in a room (the state is neither joined nor reconnecting, or the member id is not 1 to 8) | stopped, forgets | `not in a room` |
+  | 5 | the room's offer is not there | waits, keeps | `the room's offer is not there` |
+  | 6 | the offer is there and not accepted, **whatever its rules say** | waits, keeps | `the room's offer is not accepted` |
+  | 7 | the offer is accepted and rule 48 is off, absent or only a kind this build does not act on | stopped, forgets | `the room's rule is off` |
+  | 8 | the relay is silent (reconnecting) | waits, keeps | `the relay is silent` |
+  | 9 | no durable ticket | waits, keeps | `no durable ticket` |
+  | 10 | everything is there | runs | |
+
+  A wait fills the layer's `holding` room with this game's member id and session (the adapter remembers them whenever it knows them, so a closed gate can make the
+  layer wait with them); a stop tells it nothing. The rule of an accepted offer is read before the relay and the ticket, so a consent that is off stops the
+  world whatever else is missing. With the trace on, every change of the state or of its reason is one line, never one for each frame:
+  `coop: world: the shared world runs`, `the shared world waits: <reason>` or `the shared world stops: <reason>`; and `coop: world: breaks held N -> M` whenever the
+  layer's count of breaks in this game's area changes (a break of this game, one the room told, a set it was given, an area change, a stop that forgot them). After a
+  closed gate made a running world wait or forget (the lines below), the next refresh says what the world is again.
+  The Babas follow the same table as the pots (nothing in it is about one kind): while the world waits, whatever the reason (a gap in the offer, a silent relay, no
+  ticket, a closed gate), or stops, what this game listed of them is dropped, the Life policy's table is emptied and the policy is off (`hos_oot_hits_policy_on(0)`;
+  it stays bound), and it is on only while the world runs. A wait keeps the layer's ledger, so a Baba whose life started keeps its count and is listed again with it
+  when the offer is accepted again; a stop forgets the count as it forgets the breaks.
 - **A menu, a pause, a cutscene, a loading screen or an area change: the world waits, and keeps what it knew for a minute.** A real player closes the
   game's gate (the game is not being played) all the time, and the second hold (h4) showed what forgetting at once cost: a game broke two pots, its player
   opened the Insert menu to press Accept, the gate closed, the world stopped and forgot both breaks, and the game that joined was given nothing. Now the

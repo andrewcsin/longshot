@@ -14,12 +14,17 @@ summary carries its counters, a listed breakable's death word and life are logge
 word, life and time since it was seen, and the walk is every 100 ms, every 33 ms while a word or a life changes or a room break is carried out. A closed gate
 (a menu, a pause, a cutscene, a loading screen, an area change) makes the world wait and keep the breaks it knew, for a minute at a stretch (nothing runs, is sent
 or written meanwhile; a game that joins after it is given the breaks; an open tick cancels the count; a flicker costs one refresh); a minute closed, a game with
-no save loaded and a temporary copy (a hard stop: end) forget at once; the summary line and the line for a game that is given the set say "breaks held N".
+no save loaded and a temporary copy (a hard stop: end) forget at once; the summary line and the line for a game that is given the set say "breaks held N". The room's
+offer decides in a table (decide): not playing, an opt-out, a temporary copy or no place in a room stop the world and it forgets; an offer that is absent or not accepted
+makes it wait and keep its breaks whatever the rules of that offer say (a new offer may carry none, and an unaccepted offer's rules are not consent); an accepted offer
+without the rule stops it; a silent relay or no durable ticket make it wait; else it runs. Each change of that state and its reason is one trace line, and each change of the
+number of breaks the layer holds is one ("breaks held N -> M").
 
 The same fixture covers the Deku Baba (Enemy_Dekubaba, bit 2 of the rule): listed with its maximum life, the Life policy that holds a lethal hit at 1 and queues
 the losses, the walk that counts them, lowers the life cell, writes the death (a death word of 0x0 at rest, as a pot's: no bit 13 is asked) or deletes the Baba
-when no death starts, tells the kill once, hints the owner election and logs the owner's changes; a closed gate empties the Baba list and the policy's table and
-turns the policy off while the world waits; the summary's second line says what the Babas and the policy did.
+when no death starts, tells the kill once, hints the owner election and logs the owner's changes; a closed gate, or a room whose offer is absent or not accepted (the pots' table),
+empties the Baba list and the policy's table and turns the policy off while the world waits (it stays bound), a rule that is off on an accepted offer does the same and forgets the
+count; the summary's second line says what the Babas and the policy did.
 
     python -I -B tests/test_oot_coop_world.py [--cc gcc] [--mutation NAME]
 """
@@ -45,14 +50,14 @@ MUTATIONS = {
     "stale-actor-written": ("if (!kind || s.hash != w->hash || s.number != w->number) return 0;", "if (!kind) return 0;"),
     "no-delete-fallback": ("if (now - it->tried_ms >= APPLY_DELETE_MS) {", "if (0) {"),
     "unloaded-is-a-break": ("if (dist(it->pos, link) <= near && W.area[0]) {", "if (1) {"),
-    "no-consent-check": ("!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, &ticket)) {", "0) {"),
-    "opt-out-ignored": ("if (!playing || !W.share ||", "if (!playing ||"),
+    "no-consent-check": ('if (!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, ticket)) VERDICT(WORLD_WAITS, "no durable ticket");', 'if (0) VERDICT(WORLD_WAITS, "no durable ticket");'),
+    "opt-out-ignored": ('if (!W.share) VERDICT(WORLD_STOPS, "this game opted out");', 'if (0) VERDICT(WORLD_STOPS, "this game opted out");'),
     "census-not-counted": ("kc->named++;", ""),
     "death-never-said": ("if (W.trace && it->applied && s->dying && !it->death_said) {", "if (0) {"),
     "left-never-said": ("if (W.trace && it->applied && !it->left_said) {", "if (0) {"),
     "unaccepted-room-forgets": ("room->self = v.self, room->session[v.self] = v.session, room->holding = 1;", "room->self = 0;"),
-    "reconnecting-forgets": ("if ((v.state != COOP_JOINED && v.state != COOP_RECONNECTING) ||", "if (v.state != COOP_JOINED ||"),
-    "temporary-copy-waits": ("if (!playing || !W.share || coop_profile_active() || !hos_oot_coop_offer(&offer)) return;", "if (!playing || !W.share || !hos_oot_coop_offer(&offer)) return;"),
+    "reconnecting-forgets": ("if ((v->state != COOP_JOINED && v->state != COOP_RECONNECTING) ||", "if (v->state != COOP_JOINED ||"),
+    "temporary-copy-waits": ('if (coop_profile_active()) VERDICT(WORLD_STOPS, "a temporary copy");', 'if (0) VERDICT(WORLD_STOPS, "a temporary copy");'),
     # the registry census (what a first run in the real game that lists nothing reads)
     "census-entries-uncounted": ("    k->entries++;\n", ""),
     "census-unreadable-uncounted": ("if (!actor_readable(actor)) { k->unreadable++; return; }", "if (!actor_readable(actor)) { return; }"),
@@ -198,6 +203,10 @@ MUTATIONS = {
     "policy-bit-ignored": ("const int shared_e = W.enemies_ok && coop_world_on(&W.world, COOP_WORLD_ENEMIES);",
                            "const int shared_e = W.enemies_ok && coop_world_on(&W.world, COOP_WORLD_BREAKABLES);"),
     "policy-always-on": ("    policy_follow(shared_e);", "    policy_follow(1);"),
+    # the Babas follow the room's decision table: a world that waits (a gap in the offer) or stops has no Baba listed, no Life policy table and the policy off (it stays bound)
+    "waiting-leaves-the-policy-on": ("    policy_follow(shared_e);", "    policy_follow(shared_e || W.world.kept);"),
+    "waiting-keeps-the-baba-list": ("    if (!shared_e && W.enemies_live) enemies_clear();", "    if (!shared_e && W.enemies_live && !W.world.kept) enemies_clear();"),
+    "waiting-keeps-the-policy-table": ("    if (!shared_e && W.enemies_live) enemies_clear();", "    if (!shared_e && W.enemies_live) { memset(W.enemy, 0, sizeof W.enemy); W.enemies_live = 0; }"),
     "policy-never-off": ("    hos_oot_hits_policy_on(want);", "    hos_oot_hits_policy_on(1);"),
     "bind-result-ignored": ("W.enemies_ok = hos_oot_hits_bind(&life_policy);", "W.enemies_ok = (hos_oot_hits_bind(&life_policy), 1);"),
     "bind-skipped": ("W.enemies_ok = hos_oot_hits_bind(&life_policy);", "W.enemies_ok = 1;"),
@@ -272,7 +281,63 @@ MUTATIONS = {
     "summary-handovers-swapped": ("W.world.stats.handovers_given, W.world.stats.handovers_taken, e->named", "W.world.stats.handovers_taken, W.world.stats.handovers_given, e->named"),
     "summary-second-path-lost": ("__atomic_load_n(&LP.losses, __ATOMIC_RELAXED), __atomic_load_n(&LP.path1, __ATOMIC_RELAXED),", "__atomic_load_n(&LP.losses, __ATOMIC_RELAXED), 0,"),
     "summary-lowered-lost": ("W.n.hits, W.n.hits_lost, W.n.lowered, W.n.died,", "W.n.hits, W.n.hits_lost, 0, W.n.died,"),
+    # the room's decision table (decide): every row, the order of the rows, and what the layer is told
+    "not-playing-runs": ('if (!playing) VERDICT(WORLD_STOPS, "the game is not being played");', 'if (0) VERDICT(WORLD_STOPS, "the game is not being played");'),
+    "left-room-not-stopped": ("if ((v->state != COOP_JOINED && v->state != COOP_RECONNECTING) || v->self < 1", "if (0 || v->self < 1"),
+    "member-zero-in-a-room": ("|| v->self < 1 ||", "|| v->self < 0 ||"),
+    "member-id-unbounded": ("|| v->self > COOP_OWNER_MEMBERS) VERDICT(", "|| v->self > COOP_OWNER_MEMBERS + 1) VERDICT("),
+    "offer-missing-forgets": ('if (!hos_oot_coop_offer(offer)) VERDICT(WORLD_WAITS, "the room\'s offer is not there");', 'if (!hos_oot_coop_offer(offer)) VERDICT(WORLD_STOPS, "the room\'s offer is not there");'),
+    "offer-missing-not-checked": ("if (!hos_oot_coop_offer(offer)) VERDICT(", "if (0 && !hos_oot_coop_offer(offer)) VERDICT("),
+    "unaccepted-offer-forgets": ('if (!offer->accepted) VERDICT(WORLD_WAITS, "the room\'s offer is not accepted");', 'if (!offer->accepted) VERDICT(WORLD_STOPS, "the room\'s offer is not accepted");'),
+    "unaccepted-offer-not-checked": ('if (!offer->accepted) VERDICT(WORLD_WAITS, "the room\'s offer is not accepted");', 'if (0) VERDICT(WORLD_WAITS, "the room\'s offer is not accepted");'),
+    "rules-read-before-the-acceptance": ('    if (!offer->accepted) VERDICT(WORLD_WAITS, "the room\'s offer is not accepted");\n',
+                                         '    if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_STOPS, "the room\'s rule is off");\n    if (!offer->accepted) VERDICT(WORLD_WAITS, "the room\'s offer is not accepted");\n'),
+    "accepted-rule-off-waits": ('if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_STOPS, "the room\'s rule is off");', 'if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_WAITS, "the room\'s rule is off");'),
+    "accepted-rule-off-runs": ('if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_STOPS, "the room\'s rule is off");', 'if (0) VERDICT(WORLD_STOPS, "the room\'s rule is off");'),
+    "rule-read-after-the-relay": ('    if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_STOPS, "the room\'s rule is off");\n    if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");\n',
+                                  '    if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");\n    if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_STOPS, "the room\'s rule is off");\n'),
+    "rule-read-after-the-ticket": ('    if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_STOPS, "the room\'s rule is off");\n    if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");\n'
+                                   '    if (!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, ticket)) VERDICT(WORLD_WAITS, "no durable ticket");\n',
+                                   '    if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");\n'
+                                   '    if (!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, ticket)) VERDICT(WORLD_WAITS, "no durable ticket");\n'
+                                   '    if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_STOPS, "the room\'s rule is off");\n'),
+    "relay-silent-runs": ('if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");', 'if (0) VERDICT(WORLD_WAITS, "the relay is silent");'),
+    "relay-silent-forgets": ('if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");', 'if (v->state == COOP_RECONNECTING) VERDICT(WORLD_STOPS, "the relay is silent");'),
+    "no-ticket-forgets": ('VERDICT(WORLD_WAITS, "no durable ticket");', 'VERDICT(WORLD_STOPS, "no durable ticket");'),
+    "stop-is-told-as-a-wait": ("    if (state == WORLD_STOPS) return;\n", "    if (0) return;\n"),
+    "wait-is-told-as-a-run": ("    if (state == WORLD_WAITS) {\n        room->self = v.self,", "    if (0) {\n        room->self = v.self,"),
+    "hold-without-holding-flag": ("room->session[v.self] = v.session, room->holding = 1;", "room->session[v.self] = v.session;"),
+    "hold-without-session": ("room->self = v.self, room->session[v.self] = v.session, room->holding = 1;", "room->self = v.self, room->holding = 1;"),
+    "ticket-flag-not-cleared": ("    W.ticketed = 0;\n    CoopOffer offer;", "    CoopOffer offer;"),
+    # what the trace says about the state: once for each change of the state or of its reason, with the reason spelled
+    "state-said-every-refresh": ("if (state == W.said_state && !strcmp(why, W.said_why)) return;", "if (0) return;"),
+    "state-reason-change-unsaid": ("if (state == W.said_state && !strcmp(why, W.said_why)) return;", "if (state == W.said_state) return;"),
+    "state-not-kept": ("W.said_state = state, W.said_why = why;", "W.said_why = why;"),
+    "reason-not-kept": ("W.said_state = state, W.said_why = why;", 'W.said_state = state, W.said_why = "";'),
+    "state-run-unsaid": ('    if (state == WORLD_RUNS) hos_log("coop: world: the shared world runs");\n', "    if (state == WORLD_RUNS) (void)0;\n"),
+    "state-said-without-trace": ("    if (!W.trace) return;\n    if (state == WORLD_RUNS)", "    if (state == WORLD_RUNS)"),
+    "wait-said-as-stop": ('state == WORLD_WAITS ? "waits" : "stops"', 'state == WORLD_WAITS ? "stops" : "waits"'),
+    "reason-unsaid": ('state == WORLD_WAITS ? "waits" : "stops", why);', 'state == WORLD_WAITS ? "waits" : "stops", "");'),
+    "gate-wait-keeps-the-said-state": ("    if (was) W.said_state = WORLD_UNSAID;", ""),
+    "gate-wait-forgets-the-said-state-always": ("    if (was) W.said_state = WORLD_UNSAID;", "    W.said_state = WORLD_UNSAID;"),
+    "gate-forget-keeps-the-said-state": ("    if (had) W.said_state = WORLD_UNSAID;", ""),
+    "gate-forget-forgets-the-said-state-always": ("    if (had) W.said_state = WORLD_UNSAID;", "    W.said_state = WORLD_UNSAID;"),
+    # what the trace says about the breaks the layer holds: each change, N -> M
+    "held-never-said": ("if (held != W.held_said) hos_log(", "if (0) hos_log("),
+    "held-said-every-time": ("if (held != W.held_said) hos_log(", "if (1) hos_log("),
+    "held-not-kept": ("    W.held_said = held;\n", ""),
+    "held-said-without-trace": ("    if (!W.trace) return;\n    AcquireSRWLockExclusive(&W.lock);\n    const unsigned held", "    AcquireSRWLockExclusive(&W.lock);\n    const unsigned held"),
+    "held-old-number-lost": ('"coop: world: breaks held %u -> %u", W.held_said, held);', '"coop: world: breaks held %u -> %u", held, held);'),
+    "held-numbers-swapped": ('"coop: world: breaks held %u -> %u", W.held_said, held);', '"coop: world: breaks held %u -> %u", held, W.held_said);'),
+    "held-not-said-after-a-walk": ("    say_held();\n    ReleaseSRWLockExclusive(&W.game_lock);\n}\n\nvoid hos_oot_coop_world_start", "    ReleaseSRWLockExclusive(&W.game_lock);\n}\n\nvoid hos_oot_coop_world_start"),
+    "held-not-said-after-a-stop": ('(breaks held %u)", held);\n    say_held();\n}', '(breaks held %u)", held);\n}'),
+    "held-not-said-after-a-wait": ("CLOSED_FORGET_MS / 1000u, held);\n    say_held();\n}", "CLOSED_FORGET_MS / 1000u, held);\n}"),
 }
+
+# each reason is spelled as the trace says it: a changed word is a changed line
+for _reason in ("the game is not being played", "this game opted out", "a temporary copy", "not in a room", "the room's offer is not there", "the room's offer is not accepted",
+                "the relay is silent", "no durable ticket", "the room's rule is off"):
+    MUTATIONS["reason-spelled-" + _reason.replace("'", "").replace(" ", "-")] = ('"%s");' % _reason, '"%s?");' % _reason)
 
 
 def life_types(host):

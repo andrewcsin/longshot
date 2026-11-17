@@ -58,7 +58,15 @@
    the walk before, one line says both (`placement H: death word 0xA -> 0xB, life X -> Y`; also after the room's write); a listed breakable that leaves
    the registry says its last word, its last life and how long before it was last seen. The summary line carries the last census's counters and `breaks held N`
    (the layer's count of breaks in this game's area: what this game knows). A game that is given the area's set (a SET with something in it, sent to a member)
-   is a line too: `member M is given the area's set: B breaks, K kills; breaks held N`. A closed gate says once that the world waits and once that it stops.
+   is a line too: `member M is given the area's set: B breaks, K kills; breaks held N`. A closed gate says once that the world waits and once that it stops. Every change of the
+   world's state or of its reason is one line, never one for each frame: `the shared world runs`, `the shared world waits: <why>`, `the shared world stops: <why>` (why: this
+   game opted out, a temporary copy, not in a room, the room's offer is not there, the room's offer is not accepted, the relay is silent, no durable ticket, the room's rule is
+   off; `decide` is the table), and `breaks held N -> M` whenever the layer's count of breaks changes.
+
+   What the room's offer does to the world (the table is `decide`, read by `refresh`). A consent or a place that is not there for good stops the layer and it forgets what it kept
+   (not played, this game opted out, a temporary copy, not in a room, an accepted offer whose rule is off or absent). What is only missing for now makes the layer wait and keep the
+   breaks it knows, so a game that arrives is given them: the room's offer is not there for a moment, or is not accepted (a member arrived or left: every game accepts again;
+   the rules of an offer that is not accepted are not consent and a new one may carry none yet, so they are not read), the relay is silent, or there is no durable ticket.
 
    The Life policy (hos_oot_hits_bind, bound once at start; hos_oot_hits_policy_on only while the room shares enemies, so a room without bit 2 costs
    nothing, and not while the world waits behind a closed gate). before: a request that would take a listed, living Baba's life to 0 or below, while it has 1
@@ -204,6 +212,11 @@ typedef struct { uint64_t actor, hash; uint32_t number; int mode; uint32_t value
    DIE: an enemy's life cell 0, so that the game's own life step starts its death. */
 enum { WRITE_LIFE, WRITE_DELETE, WRITE_LOWER, WRITE_DIE };
 
+/* What the layer is told each refresh. STOPS: nothing (a room that says nothing), and the layer forgets what it kept. WAITS: the room says holding: nothing runs, is sent, taken or
+   recorded, and the layer keeps the breaks it knows for this member id and session, so a member that arrives is given them. RUNS: the whole room. WORLD_UNSAID: the trace has said
+   nothing yet (and what the gate made the trace forget). */
+typedef enum { WORLD_UNSAID, WORLD_RUNS, WORLD_WAITS, WORLD_STOPS } WorldState;
+
 static struct {
     int on;                      /* registered with the session: Link's update runs (atomic) */
     int trace, share, known, locks;
@@ -217,6 +230,9 @@ static struct {
     uint64_t closed_ms;          /* when the present first saw the gate closed in this stretch, 0 when it is open (the present's thread only: tick and end) */
     int self;                    /* this game's member id and session as the last refresh read them: what a closed gate makes the layer wait with */
     uint64_t session;
+    WorldState said_state;       /* the state the trace last said, WORLD_UNSAID when nothing was said yet or the gate made it say again */
+    const char *said_why;        /* ... and its reason */
+    unsigned held_said;          /* the number of breaks the layer held when the trace last said it */
     char area[COOP_POS_TEXT + 1];
     Item item[ITEMS];
     Enemy enemy[ENEMIES];
@@ -660,30 +676,71 @@ static void on_owned(void *user, const CoopOwnerEvent *e) {
 
 /* ---- Link's update */
 
-/* What the room and the game say now, for the layer: the rule's bits (0 unless every consent is there), the roster's sessions, the accepted
-   members, this game's area. Called from Link's update; the session's own locks are only tried, so a busy thread means the last answer stands.
-   When everything but the room's acceptance is there (the rule is on, nothing opted out, a normal save, in the room) the room says holding: a member
-   arrived or left, so every game must accept the room again (or the relay went silent and this member joins it again), and the layer keeps what it
-   knew until then, so the member that arrives is given the breaks. Any other missing consent says nothing at all, and the layer forgets. Once it has
-   validated the member id it remembers it and the session (W.self, W.session): a closed gate makes the layer wait with them (world_waits). A layer
-   that runs was given them by the last refresh (a refresh that says nothing stops it in the same update), so they are never stale where they are used. */
+/* ---- what the room and the game say, for the layer: the decision */
+
+#define VERDICT(state, text) do { *why = (text); return (state); } while (0)
+
+/* The decision table, read in this order. What is not there for good STOPS the layer: the game is not played, this game opted out, a temporary copy, not in a room, and an ACCEPTED offer
+   whose rule 48 is off, absent or without a kind this build acts on (the room's consent is withdrawn, or never was). What is only missing for now WAITS: the offer is not there (for a
+   moment), the offer is not accepted (a member arrived or left: every game accepts again; the rules of an offer that is not accepted are not consent and a new one may carry none yet,
+   so they are not read before the acceptance), the relay is silent, no durable ticket. Everything there RUNS. An accepted offer's rule is read before the relay and the ticket: a
+   consent that is off stops whatever else is missing. why: the reason in the words of the trace (a static text). offer, v and ticket are filled as far as the table got. */
+static WorldState decide(int playing, CoopOffer *offer, CoopView *v, CoopGameplayTicket *ticket, const char **why) {
+    if (!playing) VERDICT(WORLD_STOPS, "the game is not being played");
+    if (!W.share) VERDICT(WORLD_STOPS, "this game opted out");
+    if (coop_profile_active()) VERDICT(WORLD_STOPS, "a temporary copy");
+    coop_view_get(v);
+    if ((v->state != COOP_JOINED && v->state != COOP_RECONNECTING) || v->self < 1 || v->self > COOP_OWNER_MEMBERS) VERDICT(WORLD_STOPS, "not in a room");
+    if (!hos_oot_coop_offer(offer)) VERDICT(WORLD_WAITS, "the room's offer is not there");
+    if (!offer->accepted) VERDICT(WORLD_WAITS, "the room's offer is not accepted");
+    if (!coop_world_rule_bits(&offer->rules)) VERDICT(WORLD_STOPS, "the room's rule is off");
+    if (v->state == COOP_RECONNECTING) VERDICT(WORLD_WAITS, "the relay is silent");
+    if (!hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, ticket)) VERDICT(WORLD_WAITS, "no durable ticket");
+    *why = "";
+    return WORLD_RUNS;
+}
+
+/* The trace says the state once for each change of the state or of its reason (not at every refresh); the state is kept whether or not the trace is on. */
+static void say_state(WorldState state, const char *why) {
+    if (state == W.said_state && !strcmp(why, W.said_why)) return;
+    W.said_state = state, W.said_why = why;
+    if (!W.trace) return;
+    if (state == WORLD_RUNS) hos_log("coop: world: the shared world runs");
+    else hos_log("coop: world: the shared world %s: %s", state == WORLD_WAITS ? "waits" : "stops", why);
+}
+
+/* The trace says how many breaks the layer holds (the ledger's count in this game's area: what this game knows) each time that number changes, wherever it changed: a break of this
+   game, one the room told, a set this game was given, an area change, a stop that forgot them. game_lock is held. */
+static void say_held(void) {
+    if (!W.trace) return;
+    AcquireSRWLockExclusive(&W.lock);
+    const unsigned held = coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK);
+    ReleaseSRWLockExclusive(&W.lock);
+    if (held != W.held_said) hos_log("coop: world: breaks held %u -> %u", W.held_said, held);
+    W.held_said = held;
+}
+
+/* What the room and the game say now, for the layer: the decision, then (running) the rule's bits, the roster's sessions, the accepted members and this game's area. Called from Link's
+   update; the session's own locks are only tried, so a busy thread means the last answer stands. A stop says nothing at all and the layer forgets; a wait says holding and the layer keeps
+   what it knew until the room is accepted again, so the member that arrives is given the breaks. Once the member id is validated it is remembered with the session (W.self, W.session) as
+   long as the layer exists (running or waiting): a closed gate makes the layer wait with them (world_waits). A layer that runs was given them by the last refresh (a refresh that stops it
+   does so in the same update), so they are never stale where they are used. */
 static void refresh(uint64_t now, int playing, CoopWorldRoom *room) {
     memset(room, 0, sizeof *room);
     W.ticketed = 0;
     CoopOffer offer;
-    CoopGameplayTicket ticket;
-    if (!playing || !W.share || coop_profile_active() || !hos_oot_coop_offer(&offer)) return;
-    const unsigned bits = coop_world_rule_bits(&offer.rules);
-    if (!bits) return;
     CoopView v;
-    coop_view_get(&v);
-    if ((v.state != COOP_JOINED && v.state != COOP_RECONNECTING) || v.self < 1 || v.self > COOP_OWNER_MEMBERS) return;
+    CoopGameplayTicket ticket = {0};
+    const char *why = "";
+    const WorldState state = decide(playing, &offer, &v, &ticket, &why);
+    say_state(state, why);
+    if (state == WORLD_STOPS) return;
     W.self = v.self, W.session = v.session;
-    if (v.state == COOP_RECONNECTING || !offer.accepted || !hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_WORLD, 0, &ticket)) {
+    if (state == WORLD_WAITS) {
         room->self = v.self, room->session[v.self] = v.session, room->holding = 1;
         return;
     }
-    room->bits = bits, room->self = v.self;
+    room->bits = coop_world_rule_bits(&offer.rules), room->self = v.self;
     room->difficulty = coop_world_difficulty(&offer.rules);
     room->session[v.self] = v.session;
     for (int m = 1; m <= COOP_OWNER_MEMBERS; m++) {
@@ -1111,6 +1168,7 @@ void hos_oot_coop_world_update(Ctx *c, uint64_t actor) {
         }
         say(now);
     }
+    say_held();
     ReleaseSRWLockExclusive(&W.game_lock);
 }
 
@@ -1168,7 +1226,9 @@ static void world_waits(uint64_t now) {
     const unsigned held = coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK);
     ReleaseSRWLockExclusive(&W.lock);
     drop_listing();
+    if (was) W.said_state = WORLD_UNSAID;   /* (the trace said the world waits: when Link's next update brings it back, that is said too) */
     if (was && W.trace) hos_log("coop: world: the game is not being played: the shared world waits, for up to %u s (breaks held %u)", CLOSED_FORGET_MS / 1000u, held);
+    say_held();
 }
 
 /* The game is not played and is not soon: the layer stops and forgets what it kept (the breaks, the list of those this game broke itself), so a room that is joined
@@ -1182,10 +1242,12 @@ static void world_forgets(uint64_t now, int timed) {
     ReleaseSRWLockExclusive(&W.lock);
     drop_listing();
     W.reg_ms = 0, W.area[0] = 0;   /* (a stopped world starts as a new one: the next walk takes a census and the area is said again) */
+    if (had) W.said_state = WORLD_UNSAID;   /* (a layer that started again from nothing: the next refresh says what it finds) */
     if (had && W.trace && timed)
         hos_log("coop: world: the game was not played for %u s: the shared world stops and forgets (breaks held %u)", CLOSED_FORGET_MS / 1000u, held);
     else if (had && W.trace)
         hos_log("coop: world: the game is not being played: the shared world stops (breaks held %u)", held);
+    say_held();
 }
 
 /* The present's tick, on the presenting thread, with the gate's answer: open is 1 while the game is being played. A closed gate is a menu, a pause, a cutscene, a

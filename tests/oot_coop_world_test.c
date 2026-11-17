@@ -225,6 +225,7 @@ static void clear_world(void) {
 
 /* ---- the session and the consent */
 static int playing = 1, temporary, offer_accepted = 1, member2_accepted = 1;
+static int offer_present = 1, offer_has_rules = 1, ticket_missing;   /* the room's offer: there at all; carrying the room's rules (an epoch); the durable ticket is not given */
 static unsigned rule_bits = 1;
 static int difficulty_rule = -1;   /* rule 51: -1 for absent, else its value */
 static char map_name[64] = "TestField";
@@ -238,10 +239,13 @@ int coop_profile_active(void) { return temporary; }
 int hos_oot_coop_playing(void) { return playing; }
 int hos_oot_coop_offer(CoopOffer *out) {
     memset(out, 0, sizeof *out);
+    if (!offer_present) return 0;                    /* (the room's offer is momentarily not there) */
     out->accepted = offer_accepted;
-    out->rules.epoch = 1;
-    if (rule_bits != 0xffff) coop_feature_set(&out->rules, COOP_RULE_WORLD, (int)rule_bits);
-    if (difficulty_rule >= 0) coop_feature_set(&out->rules, COOP_RULE_DIFFICULTY, difficulty_rule);
+    if (offer_has_rules) {                           /* (a new offer that is not accepted yet may carry no rules at all: epoch 0, no rule 48) */
+        out->rules.epoch = 1;
+        if (rule_bits != 0xffff) coop_feature_set(&out->rules, COOP_RULE_WORLD, (int)rule_bits);
+        if (difficulty_rule >= 0) coop_feature_set(&out->rules, COOP_RULE_DIFFICULTY, difficulty_rule);
+    }
     return 1;
 }
 static void owner_context(void) {
@@ -258,6 +262,7 @@ int hos_oot_coop_gameplay_register(const CoopGameplayWriter *writer) {
     return coop_gameplay_register(&gameplay, writer);
 }
 int hos_oot_coop_gameplay_ticket(unsigned slot, unsigned member, CoopGameplayTicket *ticket) {
+    if (ticket_missing) return 0;
     owner_context();
     const uint64_t session = member && member <= COOP_GAMEPLAY_MEMBERS ? gameplay.context.accepted_session[member] : !member ? gameplay.context.room_session : 0;
     return coop_gameplay_ticket(&gameplay, slot, member, session, ticket);
@@ -375,9 +380,10 @@ static void fresh(void) {
     memset(&W.n, 0, sizeof W.n), memset(&W.said, 0, sizeof W.said), memset(&W.census, 0, sizeof W.census);
     memset(&W.reg, 0, sizeof W.reg), W.reg_ms = 0, W.reg_area[0] = 0;
     W.full = 0, W.refresh_ms = W.walk_ms = W.said_ms = W.fast_until = 0, W.area[0] = 0, W.ticketed = 0, W.policy_state = 0, W.enemies_ok = 1, W.enemies_live = 0;
+    W.said_state = 0, W.said_why = NULL, W.held_said = 0;   /* (nothing said yet) */
     lp_reset();
     coop_world_init(&W.world, &(CoopWorldSink){sink_datagram, sink_event, on_owned, NULL});
-    playing = 1, temporary = 0, offer_accepted = 1, member2_accepted = 1, rule_bits = 1, difficulty_rule = -1;
+    playing = 1, temporary = 0, offer_accepted = 1, member2_accepted = 1, rule_bits = 1, difficulty_rule = -1, offer_present = 1, offer_has_rules = 1, ticket_missing = 0;
     snprintf(map_name, sizeof map_name, "TestField");
     outn = to_adapter_n = 0, deletes = 0, sent_to_others = 0, sent_total = 0, dispatch_refused = 0, dispatch_busy = 0, event_full = 0;
     policy_on_state = policy_on_calls = policy_on_ever = 0, peer_n = 0, snapshot_calls = 0, body_age = 0;
@@ -821,7 +827,10 @@ static void waiting_forgets_when_it_should(void) {
     offer_accepted = 0;
     step(500, &ctx);
     CHECK(W.world.kept);
-    rule_bits = 0;
+    rule_bits = 0;                                                               /* the rule of an offer that is not accepted is not consent, either way: it waits on */
+    step(300, &ctx);
+    CHECK(W.world.kept && !W.world.running);
+    offer_accepted = 1;                                                          /* accepted with the rule off: now it stops, and forgets */
     step(300, &ctx);
     CHECK(!W.world.kept && !W.world.running);
     rule_bits = 1, offer_accepted = 1, member2_accepted = 1;
@@ -2201,6 +2210,416 @@ static void summary_says_the_enemies(void) {
     puts("PASS world game side: the periodic summary says what the Babas and the Life policy did on a second line, and both lines fit the log buffer");
 }
 
+/* ---- the room's offer is absent or not accepted yet: the world waits and forgets nothing; only a consent that is really not there stops it
+   (the fifth hold, h5: a member arrived, the room's offer changed and carried no rule until it was accepted, and the layer had forgotten the breaks by the first closed gate) */
+
+/* One row of the decision table: the facts, what the layer is told (run, hold = wait, forget = stop) and the trace line that says why. */
+typedef struct {
+    const char *what;
+    int playing, share, copy, state, self;     /* the game, the opt-out, a temporary copy, and the place in the room */
+    int present, accepted, rules, bits;        /* the offer: there at all; accepted by this player; carrying the room's rules (an epoch); rule 48's value (0xffff: none) */
+    int ticket;                                /* the durable ticket is given */
+    char verdict;                              /* 'R'un, 'H'old, 'F'orget */
+    const char *line;                          /* the trace line, after "coop: world: the shared world " */
+} Row;
+
+static Row row_base(const char *what, char verdict, const char *line) {
+    Row r = {what, 1, 1, 0, COOP_JOINED, 1, 1, 1, 1, 1, 1, verdict, line};
+    return r;
+}
+
+static int has_line(const char *text) {   /* a log line that is exactly `text` */
+    const size_t n = strlen(text);
+    for (const char *p = logbuf; *p;) {
+        const char *end = line_end(p);
+        if ((size_t)(end - p) == n && !strncmp(p, text, n)) return 1;
+        p = *end ? end + 1 : end;
+    }
+    if (getenv("OOT_COOP_WORLD_DUMP")) fprintf(stderr, "---- no log line is exactly \"%s\":\n%s----\n", text, logbuf);
+    return 0;
+}
+
+static void check_row(const Row *r) {
+    fresh();
+    W.trace = 1;
+    const CoopView saved = view;
+    view.state = (CoopState)r->state, view.self = r->self;
+    W.share = r->share, temporary = r->copy, offer_present = r->present, offer_accepted = r->accepted, offer_has_rules = r->rules, rule_bits = (unsigned)r->bits;
+    ticket_missing = !r->ticket;
+    W.self = 0, W.session = 0;
+    const int before = failures;
+    CoopWorldRoom room, none;
+    memset(&none, 0, sizeof none);
+    refresh(now_ms, r->playing, &room);
+    if (r->verdict == 'R')
+        CHECK(room.bits == (unsigned)r->bits && !room.holding && room.self == 1 && room.session[1] == 101 && W.ticketed && W.self == 1 && W.session == 101);
+    else if (r->verdict == 'H')
+        CHECK(!room.bits && room.holding == 1 && room.self == 1 && room.session[1] == 101 && !W.ticketed && W.self == 1 && W.session == 101);   /* (the layer waits with them) */
+    else
+        CHECK(!memcmp(&room, &none, sizeof room) && !W.ticketed);
+    char text[200];
+    snprintf(text, sizeof text, "coop: world: the shared world %s", r->line);
+    CHECK(has_line(text) && logged_count("coop: world: the shared world ") == 1);
+    if (failures != before) fprintf(stderr, "   (row: %s)\n", r->what);
+    view = saved;
+}
+#define ROW(what, verdict, line, ...) do { Row r = row_base(what, verdict, line); __VA_ARGS__; check_row(&r); } while (0)
+
+static void decision_table(void) {
+    /* a consent or a place that is not there: the layer is told nothing and forgets */
+    ROW("not playing", 'F', "stops: the game is not being played", r.playing = 0);
+    ROW("this game opted out", 'F', "stops: this game opted out", r.share = 0);
+    ROW("a temporary copy", 'F', "stops: a temporary copy", r.copy = 1);
+    ROW("left the room", 'F', "stops: not in a room", r.state = COOP_LEFT);
+    ROW("no member id", 'F', "stops: not in a room", r.self = 0);
+    ROW("a member id out of range", 'F', "stops: not in a room", r.self = COOP_OWNER_MEMBERS + 1);
+    ROW("left the room, the offer gone too", 'F', "stops: not in a room", r.state = COOP_LEFT, r.present = 0);
+    ROW("a temporary copy, the offer gone too", 'F', "stops: a temporary copy", r.copy = 1, r.present = 0);
+    /* the offer is not there or not accepted yet: the layer waits, whatever the rules of an offer that is not accepted say (they are not consent, and may be absent) */
+    ROW("the offer is not there", 'H', "waits: the room's offer is not there", r.present = 0);
+    ROW("not accepted, no rules at all", 'H', "waits: the room's offer is not accepted", r.accepted = 0, r.rules = 0);
+    ROW("not accepted, rule 48 signed 0", 'H', "waits: the room's offer is not accepted", r.accepted = 0, r.bits = 0);
+    ROW("not accepted, no rule 48 among the rules", 'H', "waits: the room's offer is not accepted", r.accepted = 0, r.bits = 0xffff);
+    ROW("not accepted, a kind this build does not act on", 'H', "waits: the room's offer is not accepted", r.accepted = 0, r.bits = 4);
+    ROW("not accepted, rule 48 on", 'H', "waits: the room's offer is not accepted", r.accepted = 0);
+    ROW("not accepted, the relay silent too", 'H', "waits: the room's offer is not accepted", r.accepted = 0, r.state = COOP_RECONNECTING);
+    /* an accepted offer whose rule is off or absent: the room's consent is withdrawn (or never was): the layer stops and forgets */
+    ROW("accepted, rule 48 signed 0", 'F', "stops: the room's rule is off", r.bits = 0);
+    ROW("accepted, no rule 48 among the rules", 'F', "stops: the room's rule is off", r.bits = 0xffff);
+    ROW("accepted, no rules at all", 'F', "stops: the room's rule is off", r.rules = 0);
+    ROW("accepted, a kind this build does not act on", 'F', "stops: the room's rule is off", r.bits = 4);
+    ROW("accepted, rule off, the relay silent", 'F', "stops: the room's rule is off", r.bits = 0, r.state = COOP_RECONNECTING);
+    ROW("accepted, rule off, no durable ticket", 'F', "stops: the room's rule is off", r.bits = 0, r.ticket = 0);
+    /* accepted with the rule on: a silent relay or no durable ticket wait, else it runs */
+    ROW("the relay is silent", 'H', "waits: the relay is silent", r.state = COOP_RECONNECTING);
+    ROW("no durable ticket", 'H', "waits: no durable ticket", r.ticket = 0);
+    ROW("everything is there", 'R', "runs", r.share = 1);
+    ROW("the rule is on for breakables and enemies", 'R', "runs", r.bits = 3);
+    puts("PASS world game side: the room's decision table: not playing, an opt-out, a temporary copy or no place in a room stop; an offer that is absent or not accepted waits whatever its rules say; an accepted offer without the rule stops; a silent relay or no durable ticket wait; else it runs, each with its trace line");
+}
+
+/* A gap in the room's offer, as the real game shows it when a member arrives or the relay hiccups. */
+enum { GAP_NO_RULES, GAP_ABSENT, GAP_RULE_ZERO, GAP_RELAY, GAP_NO_TICKET, GAPS };
+static const char *const gap_name[GAPS] = {"a new offer, not accepted, with no rules", "the offer is not there", "a new offer, not accepted, rule 48 signed 0", "the relay is silent", "no durable ticket"};
+static const char *const gap_line[GAPS] = {"waits: the room's offer is not accepted", "waits: the room's offer is not there", "waits: the room's offer is not accepted", "waits: the relay is silent",
+                                           "waits: no durable ticket"};
+static void gap_begins(int gap) {
+    switch (gap) {
+    case GAP_NO_RULES: offer_accepted = 0, offer_has_rules = 0; break;
+    case GAP_ABSENT: offer_present = 0; break;
+    case GAP_RULE_ZERO: offer_accepted = 0, rule_bits = 0; break;
+    case GAP_RELAY: view.state = COOP_RECONNECTING; break;
+    default: ticket_missing = 1; break;
+    }
+}
+static void gap_ends(void) { offer_present = 1, offer_has_rules = 1, offer_accepted = 1, rule_bits = 1, ticket_missing = 0, view.state = COOP_JOINED; }
+
+static void a_gap_in_the_offer_keeps_the_breaks(void) {
+    for (int gap = 0; gap < GAPS; gap++) {
+        const int before = failures;
+        const uint64_t first = 0x8A01 + 0x10u * (unsigned)gap, second = first + 1;
+        alone_breaks_one(first, second);                                         /* this game plays alone and breaks a pot */
+        const unsigned walks = W.n.walks, gone = deletes;
+        log_clear();
+        gap_begins(gap);
+        step(2000, &ctx);                                                        /* twenty refreshes, however many walks' time */
+        CHECK(!W.world.running && W.world.kept && breaks_held() == 1);           /* the layer waits and holds the break */
+        CHECK(W.n.walks == walks && sent_to_others == 0 && deletes == gone);
+        char waits[160];
+        snprintf(waits, sizeof waits, "coop: world: the shared world %s", gap_line[gap]);
+        CHECK(logged_count(waits) == 1 && !logged("the shared world stops") && !logged("the shared world runs"));   /* said once, not at every refresh */
+        gap_ends();                                                              /* the offer is accepted again, and a game that is in the room asks */
+        member2_accepted = 1;
+        peer_start("TestField");
+        step(5000, &ctx);
+        CHECK(W.world.running && coop_world_room_broke(&peer, idof(first)) && !coop_world_room_broke(&peer, idof(second)));   /* the newcomer is given the break */
+        CHECK(line_has("member 2 is given the area's set: 1 breaks, 0 kills", "breaks held 1"));
+        CHECK(logged_count("coop: world: the shared world runs") == 1 && W.n.breaks == 1 && deletes == gone);
+        if (failures != before) fprintf(stderr, "   (gap: %s)\n", gap_name[gap]);
+    }
+    W.trace = 0;
+    puts("PASS world game side: an offer that is absent or not accepted (with no rules, or the rule signed 0), a silent relay or no durable ticket make the layer wait and keep its breaks, said once; a game that joins afterwards is given them");
+}
+
+/* The h5 hold in the fixture: both pots of the first pair broken by this game alone, a member joins (the offer changes, carries no rule and is not accepted), this game
+   accepts, opens the Insert menu (the gate closes), and the newcomer is given both pots. */
+static void the_h5_sequence(void) {
+    fresh();
+    W.trace = 1;
+    member2_accepted = 0;
+    link_actor = galloc(0x400);
+    const uint64_t a = pot_at(0x8B01, 1), b = pot_at(0x8B02, 3);
+    pot_at(0x8B03, 6);                                                           /* a pot nobody broke */
+    join_settle();
+    set_life(a, 0), set_life(b, 0);
+    step(600, &ctx);
+    CHECK(W.world.running && W.n.breaks == 2 && breaks_held() == 2);
+    offer_accepted = 0, offer_has_rules = 0;                                     /* B joins: the room's new offer carries no rule until it is accepted */
+    step(3000, &ctx);
+    CHECK(W.world.kept && !W.world.running && breaks_held() == 2);
+    offer_accepted = 1, offer_has_rules = 1;                                     /* this game presses Accept (alone: B has not yet) */
+    step(600, &ctx);
+    CHECK(W.world.running && breaks_held() == 2);
+    log_clear();
+    closed_for(20000);                                                           /* the Insert menu: the first closed gate */
+    CHECK(W.world.kept && !W.world.running && breaks_held() == 2);
+    CHECK(line_has("the game is not being played: the shared world waits", "breaks held 2"));   /* (h5 read: breaks held 0) */
+    reopened();
+    member2_accepted = 1;                                                        /* B accepts: it is given both pots */
+    peer_start("TestField");
+    step(5000, &ctx);
+    CHECK(W.world.running && coop_world_room_broke(&peer, idof(0x8B01)) && coop_world_room_broke(&peer, idof(0x8B02)) && !coop_world_room_broke(&peer, idof(0x8B03)));
+    CHECK(line_has("member 2 is given the area's set: 2 breaks, 0 kills", "breaks held 2") && W.n.breaks == 2 && deletes == 0);
+    /* the gate closes while the offer is still not accepted */
+    alone_breaks_one(0x8B11, 0x8B12);
+    offer_accepted = 0, offer_has_rules = 0;
+    step(300, &ctx);
+    closed_for(20000);
+    CHECK(W.world.kept && !W.world.running && breaks_held() == 1);
+    reopened();
+    step(300, &ctx);
+    CHECK(W.world.kept && !W.world.running && breaks_held() == 1);               /* still not accepted: still waiting, nothing lost */
+    offer_accepted = 1, offer_has_rules = 1, member2_accepted = 1;
+    peer_start("TestField");
+    step(5000, &ctx);
+    CHECK(W.world.running && coop_world_room_broke(&peer, idof(0x8B11)) && !coop_world_room_broke(&peer, idof(0x8B12)));
+    W.trace = 0;
+    puts("PASS world game side: the h5 sequence: two breaks, a new offer without the rule, Accept, the Insert menu, then the newcomer is given both (also when the gate closes before Accept)");
+}
+
+static void an_accepted_rule_that_is_off_forgets_at_once(void) {
+    for (int variant = 0; variant < 3; variant++) {                              /* rule 48 signed 0; no rule 48 among the rules; no rules at all */
+        const int before = failures;
+        const uint64_t first = 0x8C01 + 0x10u * (unsigned)variant;
+        alone_breaks_one(first, first + 1);
+        log_clear();
+        if (variant == 0) rule_bits = 0;
+        else if (variant == 1) rule_bits = 0xffff;
+        else offer_has_rules = 0;
+        step(120, &ctx);                                                         /* one refresh: the offer is accepted and its rule is not there */
+        const unsigned walks = W.n.walks;
+        CHECK(!W.world.running && !W.world.kept && breaks_held() == 0 && !W.ticketed);
+        CHECK(logged_count("coop: world: the shared world stops: the room's rule is off") == 1 && logged_count("coop: world: breaks held 1 -> 0") == 1);
+        step(2000, &ctx);
+        CHECK(W.n.walks == walks && logged_count("the shared world stops") == 1 && logged_count("breaks held 1 -> 0") == 1);   /* said once */
+        rule_bits = 1, offer_has_rules = 1, member2_accepted = 1;                /* the rule is back and a game joins: there is nothing to give */
+        peer_start("TestField");
+        step(5000, &ctx);
+        CHECK(W.world.running && !coop_world_room_broke(&peer, idof(first)) && breaks_held() == 0);
+        if (failures != before) fprintf(stderr, "   (variant %d)\n", variant);
+    }
+    W.trace = 0;
+    puts("PASS world game side: an accepted offer whose rule 48 is signed 0, absent or without rules at all stops the world at once and it forgets, said once");
+}
+
+/* the trace's "the shared world ..." lines in order, each without its prefix, joined by " | " */
+static const char *state_lines(void) {
+    static char out[2048];
+    const char prefix[] = "coop: world: the shared world ";
+    out[0] = 0;
+    for (const char *p = logbuf; *p;) {
+        const char *end = line_end(p);
+        if (!strncmp(p, prefix, sizeof prefix - 1)) {
+            size_t at = strlen(out);
+            const size_t n = (size_t)(end - p) - (sizeof prefix - 1);
+            if (at + n + 4 < sizeof out) {
+                if (at) memcpy(out + at, " | ", 3), at += 3;
+                memcpy(out + at, p + sizeof prefix - 1, n), out[at + n] = 0;
+            }
+        }
+        p = *end ? end + 1 : end;
+    }
+    return out;
+}
+
+static void each_change_of_state_is_said_once(void) {
+    fresh();
+    W.trace = 1;
+    pot_at(0x8D01, 1);
+    step(400, &ctx);                                                             /* it runs: said once, not at every refresh */
+    CHECK(!strcmp(state_lines(), "runs"));
+    offer_present = 0, step(400, &ctx);
+    offer_present = 1, offer_accepted = 0, offer_has_rules = 0, step(400, &ctx);   /* another reason, the same state: a line */
+    offer_has_rules = 1, step(400, &ctx);                                        /* the rules come, still not accepted: the same state and reason: nothing */
+    offer_accepted = 1, step(400, &ctx);
+    view.state = COOP_RECONNECTING, step(400, &ctx);
+    view.state = COOP_JOINED, step(400, &ctx);
+    ticket_missing = 1, step(400, &ctx);
+    ticket_missing = 0, step(400, &ctx);
+    rule_bits = 0, step(400, &ctx);
+    rule_bits = 1, step(400, &ctx);
+    view.state = COOP_LEFT, step(400, &ctx);
+    view.state = COOP_JOINED, step(400, &ctx);
+    temporary = 1, step(400, &ctx);
+    temporary = 0, step(400, &ctx);
+    W.share = 0, step(400, &ctx);
+    W.share = 1, step(400, &ctx);
+    const char *want = "runs | waits: the room's offer is not there | waits: the room's offer is not accepted | runs | waits: the relay is silent | runs | waits: no durable ticket | runs | "
+                       "stops: the room's rule is off | runs | stops: not in a room | runs | stops: a temporary copy | runs | stops: this game opted out | runs";
+    CHECK(!strcmp(state_lines(), want));
+    if (strcmp(state_lines(), want)) fprintf(stderr, "   (said: %s)\n   (want: %s)\n", state_lines(), want);
+    W.trace = 0;                                                                 /* only with the trace on */
+    log_clear();
+    offer_present = 0, step(400, &ctx);
+    CHECK(!logged("the shared world"));
+    offer_present = 1;
+    puts("PASS world game side: with the trace on, every change of the world's state or of its reason is one line (runs, waits: why, stops: why), never one for each frame or refresh");
+}
+
+static void a_closed_gate_and_its_end_are_said_once(void) {
+    alone_breaks_one(0x8E01, 0x8E02);
+    log_clear();
+    closed_for(2000);                                                            /* a menu: the world waits (the line of the closed gate) ... */
+    CHECK(logged_count("the game is not being played: the shared world waits") == 1 && !logged("coop: world: the shared world"));
+    reopened();
+    step(300, &ctx);
+    CHECK(!strcmp(state_lines(), "runs"));                                       /* ... and the next refresh says it runs again, once */
+    step(2000, &ctx);
+    CHECK(!strcmp(state_lines(), "runs"));
+    temporary = 1;                                                               /* a world that is stopped says nothing more for a closed gate */
+    step(300, &ctx);
+    closed_for(2000);
+    log_clear();
+    reopened();
+    step(300, &ctx);
+    CHECK(state_lines()[0] == 0);
+    hos_oot_coop_world_end();                                                    /* the present's hard stop at every frame of a temporary copy: nothing was kept, nothing is said again */
+    hos_oot_coop_world_end();
+    step(300, &ctx);
+    CHECK(state_lines()[0] == 0);
+    alone_breaks_one(0x8E11, 0x8E12);
+    closed_for(60016);                                                           /* a whole minute: it stops and forgets */
+    CHECK(!W.world.kept && !W.world.running);
+    log_clear();
+    reopened();
+    step(300, &ctx);
+    CHECK(!strcmp(state_lines(), "runs"));                                       /* and starts again as a new one: said again */
+    alone_breaks_one(0x8E21, 0x8E22);
+    hos_oot_coop_world_end();                                                    /* a hard stop of a world that runs (no gate waited first) forgets it ... */
+    log_clear();
+    step(300, &ctx);
+    CHECK(!strcmp(state_lines(), "runs"));                                       /* ... and it starts again as a new one: said again */
+    W.trace = 0;
+    puts("PASS world game side: a closed gate that made a running world wait or forget is followed by one line when it runs again; a stopped world says nothing for a closed gate");
+}
+
+static void breaks_held_changes_are_said(void) {
+    fresh();
+    W.trace = 1;
+    const uint64_t a = pot_at(0x8F01, 1);
+    pot_at(0x8F02, 3);
+    join_settle();
+    CHECK(!logged("coop: world: breaks held "));                                 /* nothing held: nothing changed */
+    set_life(a, 0);                                                              /* this game breaks a pot */
+    step(400, &ctx);
+    CHECK(logged_count("coop: world: breaks held 0 -> 1") == 1 && logged_count("coop: world: breaks held ") == 1);
+    coop_world_break(&peer, idof(0x8F09), now_ms);                               /* the other game breaks one */
+    step(400, &ctx);
+    CHECK(logged_count("coop: world: breaks held 1 -> 2") == 1 && logged_count("coop: world: breaks held ") == 2);
+    step(3000, &ctx);
+    closed_for(2000);
+    reopened();
+    step(300, &ctx);
+    CHECK(logged_count("coop: world: breaks held ") == 2);                       /* nothing changes while nothing is held or lost: no line */
+    hos_oot_coop_world_end();                                                    /* a hard stop forgets them */
+    CHECK(logged_count("coop: world: breaks held 2 -> 0") == 1 && logged_count("coop: world: breaks held ") == 3);
+    fresh();                                                                     /* a wait for another session than the layer kept its breaks for forgets them (the layer's rule): said too */
+    W.trace = 1;
+    member2_accepted = 0;
+    const uint64_t d = pot_at(0x8F21, 1);
+    pot_at(0x8F22, 3);
+    join_settle();
+    set_life(d, 0);
+    step(400, &ctx);
+    offer_accepted = 0;
+    step(300, &ctx);
+    CHECK(W.world.kept && breaks_held() == 1);
+    W.session = 999;
+    hos_oot_coop_world_tick(0);
+    CHECK(!W.world.kept && breaks_held() == 0 && logged_count("coop: world: breaks held 1 -> 0") == 1);
+    hos_oot_coop_world_tick(1);
+    fresh();                                                                     /* only with the trace on */
+    W.trace = 0;
+    const uint64_t c = pot_at(0x8F11, 1);
+    join_settle();
+    set_life(c, 0);
+    step(400, &ctx);
+    CHECK(breaks_held() == 1 && !logged("coop: world: breaks held "));
+    puts("PASS world game side: with the trace on, each change of the number of breaks the layer holds is one line (N -> M): a break of this game, of the room, a hard stop; not while it only waits");
+}
+
+/* The Babas follow the same table as the pots (decide). A gap in the room's offer (the offer absent, a new one not accepted yet with no rules or with the rule signed 0, a silent
+   relay, no durable ticket) makes the world WAIT: the layer keeps its ledger (a life that started keeps its count), but what this game listed of the Babas is dropped, the Life
+   policy's table is emptied and the policy is off (it stays bound) for as long as the world waits; accepted again, the world runs, the policy is on and the Babas are listed again
+   with the count they had. An accepted offer whose rule is off STOPS it: the layer forgets the count too, and the policy is off (bound) until the rule is back. */
+static void a_gap_in_the_offer_holds_the_babas(void) {
+    for (int gap = 0; gap < GAPS; gap++) {
+        const int before = failures;
+        const uint64_t hash = 0xBA31 + 0x10u * (unsigned)gap;
+        fresh();
+        enemies_on(1);
+        new_link();
+        member2_accepted = 0;
+        W.trace = 1;
+        const uint64_t baba = baba_at(hash, 2, 2, 3);
+        join_settle();
+        CHECK(policy_on_state == 1 && pol_hold(baba) && enemy_of(hash) && W.enemies_live);
+        CHECK(lift_hit(baba, 1) == 1);                                           /* a hit that is not lethal: 100 of 200 units counted, the life started */
+        step(300, &ctx);
+        CoopWorldEnemyView v;
+        CHECK(W.n.hits == 1 && view_of(&W.world, hash, &v) && v.remaining == 100 && coop_ledger_total(&W.world.ledger, idof(hash)) == 100);
+        const int binds = bind_calls;
+        log_clear();
+        gap_begins(gap);
+        step(2000, &ctx);
+        CHECK(!W.world.running && W.world.kept);                                 /* the layer waits ... */
+        CHECK(coop_ledger_total(&W.world.ledger, idof(hash)) == 100);            /* ... and keeps the count of the life that started */
+        CHECK(!enemy_of(hash) && !W.enemies_live && !pol_known(baba) && !pol_hold(baba) && policy_on_state == 0);   /* what was listed is dropped, the policy is off */
+        CHECK(bound_policy == &life_policy && W.enemies_ok && bind_calls == binds);   /* ... and still bound */
+        char waits[160];
+        snprintf(waits, sizeof waits, "coop: world: the shared world %s", gap_line[gap]);
+        CHECK(logged_count(waits) == 1 && logged_count("the Life policy is off") == 1 && !logged("the shared world stops"));
+        gap_ends();
+        rule_bits = 3;                                                           /* (gap_ends signs the pots only) */
+        step(600, &ctx);
+        CHECK(W.world.running && policy_on_state == 1 && pol_hold(baba) && enemy_of(hash) && W.enemies_live && W.n.e_listed == 2);   /* played again: listed again, held again */
+        CHECK(view_of(&W.world, hash, &v) && v.remaining == 100 && logged_count("the Life policy is on") == 1);   /* with the count it had */
+        CHECK(lift_hit(baba, 1) == 1);                                           /* the lethal request is held at 1 again, and counted */
+        step(400, &ctx);
+        CHECK(W.n.hits == 2 && W.n.died == 1 && life_of(baba) == 0 && death_started(baba));
+        if (failures != before) fprintf(stderr, "   (gap: %s)\n", gap_name[gap]);
+    }
+    {   /* an accepted offer whose rule 48 is signed 0: the consent is gone, the world stops and forgets */
+        const int before = failures;
+        fresh();
+        enemies_on(1);
+        new_link();
+        member2_accepted = 0;
+        W.trace = 1;
+        const uint64_t baba = baba_at(0xBA91, 2, 2, 3);
+        join_settle();
+        CHECK(lift_hit(baba, 1) == 1);
+        step(300, &ctx);
+        CoopWorldEnemyView v;
+        CHECK(view_of(&W.world, 0xBA91, &v) && v.remaining == 100 && coop_ledger_total(&W.world.ledger, idof(0xBA91)) == 100);
+        const int binds = bind_calls;
+        log_clear();
+        rule_bits = 0;
+        step(500, &ctx);
+        CHECK(!W.world.running && !W.world.kept && coop_ledger_total(&W.world.ledger, idof(0xBA91)) == 0);
+        CHECK(!enemy_of(0xBA91) && !W.enemies_live && !pol_known(baba) && !pol_hold(baba) && policy_on_state == 0);
+        CHECK(bound_policy == &life_policy && W.enemies_ok && bind_calls == binds);
+        CHECK(logged_count("coop: world: the shared world stops: the room's rule is off") == 1 && logged_count("the Life policy is off") == 1 && !logged("the shared world waits"));
+        rule_bits = 3;
+        step(600, &ctx);
+        CHECK(W.world.running && policy_on_state == 1 && pol_hold(baba) && enemy_of(0xBA91));
+        CHECK(view_of(&W.world, 0xBA91, &v) && v.remaining == 200);              /* what the layer forgot is not counted: a start from nothing */
+        if (failures != before) fprintf(stderr, "   (the rule signed 0 on an accepted offer)\n");
+    }
+    W.trace = 0;
+    puts("PASS world game side: a gap in the room's offer holds the Babas as it holds the pots (the list and the Life policy's table dropped, the policy off but bound, the count kept, all back when the offer is accepted); a rule that is off on an accepted offer stops the Babas and forgets their count");
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
@@ -2272,6 +2691,14 @@ int main(int argc, char **argv) {
 #ifndef _WIN32
     policy_threads();
 #endif
+    decision_table();
+    a_gap_in_the_offer_keeps_the_breaks();
+    the_h5_sequence();
+    an_accepted_rule_that_is_off_forgets_at_once();
+    each_change_of_state_is_said_once();
+    a_closed_gate_and_its_end_are_said_once();
+    breaks_held_changes_are_said();
+    a_gap_in_the_offer_holds_the_babas();
     if (failures) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;

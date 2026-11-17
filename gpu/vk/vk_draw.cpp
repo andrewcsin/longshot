@@ -6845,9 +6845,6 @@ uint64_t mesh_ring_at = 0;
 thread_local VkBuffer mesh_conv_buf = VK_NULL_HANDLE;   // (the converted records for the draw in progress)
 thread_local uint64_t mesh_conv_off = 0;
 bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
-    // (#2245 measurement, RX_VK_PASS_TIMING) the fill-and-copy that turns NVN2's {task count, first task} records into
-    // {n,1,1} dispatch arguments, on the GPU: until now its cost sat in unnamed gaps of the recording buffer.
-    GprofSpan gp_args(cmd, "fb args (mesh records -> dispatch words)");
     mesh_conv_buf = VK_NULL_HANDLE;
     static const uint32_t word = getenv("RX_VK_MESH_IND_COUNT_WORD") ? (uint32_t)atoi(getenv("RX_VK_MESH_IND_COUNT_WORD")) & 3 : 0;
     // (amd-fix: the rewrite with the firsts in the draw does it, RX_VK_MESH_ARGS; this one drew every draw from its first 0)
@@ -6872,6 +6869,12 @@ bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
         off = mesh_ring_at;
         mesh_ring_at += bytes;
     }
+    // (#2245 measurement, RX_VK_PASS_TIMING) the fill-and-copy that turns NVN2's {task count, first task} records into
+    // {n,1,1} dispatch arguments, on the GPU: until now its cost sat in unnamed gaps of the recording buffer. The
+    // span starts here, after the eligibility checks and the ring reservation: called from every draw, a span opened
+    // at the top would time ordinary draws as empty spans (gprof_begin refuses a second open span, so a real
+    // conversion could go untimed). It covers the pass end, the barriers, the fill and the copies.
+    GprofSpan gp_args(cmd, "fb args (mesh records -> dispatch words)");
     end_pass(cmd);
     VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};

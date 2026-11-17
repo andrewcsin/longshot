@@ -523,10 +523,45 @@ static void rejoin_tests(void) {
     CHECK(G[A].p.duel.state == COOP_DUEL_INTERRUPTED && !G[A].p.duel.ready[B] && has_note(A, "was ignored"));
     puts("PASS: the opponent that comes back under a new session is judged against the current terms: its first Ready opens a new match whichever game pressed first");
 }
+/* PvpNight F4 (hold n1, clean link): both players swing for the last heart, but one game learns that the other is out BEFORE it has judged the other's swing, because
+   a status message beats the swing's in-window frames. Its round was then in Finishing round, where a swing was never judged, so the round did not end as a draw: the
+   player whose swing had been under way for 100 ms won. A swing whose first frame was seen before that round began is judged during it (the engine's 500 ms collection
+   barrier admits hits observed before the settle began). A's swing runs two steps ahead of B's here, so B is out first and A hears it before B's swing reaches its window. */
+static void staggered_swing_tests(void) {
+    CoopPvpTune t; coop_pvp_tune_default(&t); tune = t;
+    CoopRules r = rules(2, 400);
+    fresh_pair(&r); to_active();
+    slash(B); run_ms(800); expect_hp(4, 8);
+    body[B].pos[2] = -0.7f; set_body(A, 0, 0, -2, 0); body[B].yaw = PI;
+    slash(A); run_ms(800); expect_hp(4, 4);
+    for (unsigned fr = 0; fr < 26; fr++) {
+        if (fr < 24) { strcpy(body[A].node, "CutS1"); body[A].frame = (float)fr; } else strcpy(body[A].node, "Wait");
+        if (fr >= 2) { strcpy(body[B].node, "CutS1"); body[B].frame = (float)(fr - 2); }
+        step(33);
+    }
+    strcpy(body[B].node, "Wait"); step(33); run_ms(2500);
+    CHECK(hp(B, 1) == 0);                                                          /* B is out (its own game) */
+    CHECK(hp(A, 0) == 0 && hp(B, 0) == 0);                                         /* and A's swing-for-swing hit landed: both out, in both games */
+    CHECK(G[A].p.duel.state == COOP_DUEL_ROUND_END && G[B].p.duel.state == COOP_DUEL_ROUND_END);
+    CHECK(!G[A].p.duel.score[0] && !G[A].p.duel.score[1] && !G[B].p.duel.score[0] && !G[B].p.duel.score[1]);   /* a draw: no point for either */
+    /* a swing that BEGAN after the round was settling is still nobody's hit */
+    fresh_pair(&r); to_active();
+    slash(B); run_ms(800); expect_hp(4, 8);
+    body[B].pos[2] = -0.7f; set_body(A, 0, 0, -2, 0); body[B].yaw = PI;
+    slash(A); run_ms(800); expect_hp(4, 4);
+    unsigned fr = 0;                                                                 /* A's lethal swing, stepped until both games are in Finishing round */
+    strcpy(body[A].node, "CutS1");
+    for (; fr < 24 && !(G[A].p.duel.state == COOP_DUEL_SETTLING && G[B].p.duel.state == COOP_DUEL_SETTLING); fr++) { body[A].frame = (float)fr; step(33); }
+    strcpy(body[A].node, "Wait"); step(33);
+    CHECK(G[A].p.duel.state == COOP_DUEL_SETTLING && G[B].p.duel.state == COOP_DUEL_SETTLING);
+    slash(B); run_ms(2500);                                                          /* a swing begun now cannot take A's last hearts */
+    CHECK(hp(A, 0) == 4 && hp(B, 0) == 4 && G[A].p.duel.state == COOP_DUEL_ROUND_END && G[A].p.duel.score[0] == 1 && G[B].p.duel.score[0] == 1);
+    puts("PASS: a swing under way when the other game's death arrives is judged in Finishing round (a draw); one begun after it is not");
+}
 int main(void) {
     coop_pvp_tune_default(&tune);
     tune_tests(); geometry_tests(); swing_tests(); observer_tests(); duel_tests(); interference_tests(); overlap_tests();
-    draw_and_budget_tests(); interruption_tests(); wire_tests(); rejoin_tests();
+    draw_and_budget_tests(); interruption_tests(); wire_tests(); rejoin_tests(); staggered_swing_tests();
     printf("PASS: %u duel observer fixture assertions\n", checks);
     return 0;
 }

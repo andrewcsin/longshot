@@ -19,6 +19,17 @@ static int chat_input, menu_input;
 static char menu_log[256];
 void coop_view_get(CoopView *v) { *v = menu_view; }
 int hos_oot_coop_offer(CoopOffer *o) { *o = menu_offer; return 1; }
+static unsigned presentation_busy_ms;   /* the room's lock is busy for this long: a look that waits less than that gives up (-1) */
+static uint32_t presentation_wait_given;
+/* what the game's look gives (host/oot_coop.c, hos_oot_coop_presentation_wait, executed by tests/test_coop_kit_gate.py): 1 presented, 0 not presented, -1 the lock stayed busy for all of wait_ms */
+int hos_oot_coop_presentation_wait(CoopRules *r, uint32_t *members, uint32_t wait_ms) {
+    presentation_queries++; presentation_wait_given = wait_ms;
+    memset(r, 0, sizeof *r); *members = 0;
+    if (presentation_busy_ms > wait_ms) return -1;
+    if (!presentation_ready) return 0;
+    *r = presentation_rules; *members = presented_members;
+    return 1;
+}
 int hos_oot_coop_presentation(CoopRules *r, uint32_t *members) {
     presentation_queries++;
     memset(r, 0, sizeof *r); *members = 0;
@@ -365,6 +376,17 @@ static void menu_tests(const char *path) {
     chat_input=1; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==asked+2); chat_input=0;
     menu_input=1; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==asked+2); menu_input=0;
     CHECK(hos_coop_duel_live("ready")==1 && pvp_requests==asked+3);
+    { /* (hold, PvP stage: A's second Ready was refused "Accept these signed terms first" while the room's lock was only busy: the look took it with a TryAcquire and a busy lock read as unaccepted terms)
+         a Ready waits a busy room lock out as long as it waits the kit's, a busy lock is never said to be unaccepted terms, the menu's drawing never waits, and terms that really are not accepted still are said */
+        const unsigned base = pvp_requests;
+        presentation_busy_ms = 300; CHECK(hos_coop_duel_menu_ready(out.duel_digest,3)==1 && pvp_requests==base+1 && presentation_wait_given>=600); presentation_busy_ms = 0;
+        presentation_busy_ms = 100000; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==base+1 && strstr(menu_log,"busy") && !strstr(menu_log,"Accept these signed terms")); presentation_busy_ms = 0;
+        presentation_busy_ms = 300; CHECK(hos_coop_duel_live("ready")==1 && pvp_requests==base+2); presentation_busy_ms = 0;
+        MkwVkCoopView drawn; memset(&drawn, 0, sizeof drawn);
+        presentation_busy_ms = 100000; presentation_wait_given = 999; hos_coop_duel_menu_view(&drawn, &menu_view, &menu_offer);
+        CHECK(presentation_wait_given==0 && strstr(drawn.duel_note,"busy") && !strstr(drawn.duel_note,"Accept these signed terms")); presentation_busy_ms = 0;
+        presentation_ready = 0; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && strstr(menu_log,"Accept these signed terms") && pvp_requests==base+2); presentation_ready = 1;
+    }
     CHECK(hos_coop_duel_live("cancel")==1 && pvp_cancels==1); CHECK(!hos_coop_duel_live("bogus") && !hos_coop_duel_live(NULL));
     presentation_ready=0; CHECK(!hos_coop_duel_live("ready") && pvp_requests==asked+3); presentation_ready=1;
     temporary=0; CHECK(!hos_coop_duel_native_terms(&nt,&who,&why) && why && strstr(why,"Use a temporary save copy") && !hos_coop_duel_live("ready") && pvp_requests==asked+3); temporary=1;

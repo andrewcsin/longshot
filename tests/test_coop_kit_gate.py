@@ -98,6 +98,16 @@ int main(void) {
         busy=3; sleeps=0; now_ms=1000;
         assert(hos_oot_coop_kit_check(7,8,600,why,sizeof why)==1 && sleeps==3 && !busy && !locked);
         busy=0;
+        { /* (PvP hold: A's Ready was refused "Accept these signed terms first" while the room's lock was only busy) the presentation look tells a busy lock (-1) from "not presented" (0) and waits a
+             busy lock out for the time it is given; the plain look (the adapter's, every quarter second) never waits and is unchanged: 0 when the lock is busy */
+            CoopRules prules; uint32_t pmembers;
+            busy=-1; sleeps=0; now_ms=1000;
+            assert(hos_oot_coop_presentation_wait(&prules,&pmembers,0)==-1 && !sleeps && !hos_oot_coop_presentation(&prules,&pmembers) && !pmembers);
+            assert(hos_oot_coop_presentation_wait(&prules,&pmembers,600)==-1 && sleeps>=1 && now_ms-1000<=601);
+            busy=3; sleeps=0; now_ms=1000;
+            assert(hos_oot_coop_presentation_wait(&prules,&pmembers,600)>=0 && sleeps==3 && !busy && !locked);
+            busy=0;
+        }
         assert(hos_oot_coop_kit_check(8,8,0,why,sizeof why)==0 && strstr(why,"offer") && !locked);
         assert(hos_oot_coop_kit_check(7,9,0,why,sizeof why)==0 && strstr(why,"epoch"));
         G.kit.generation++; assert(hos_oot_coop_kit_check(7,8,0,why,sizeof why)==0 && strstr(why,"generation")); G.kit.generation--;
@@ -186,7 +196,8 @@ def main():
     functions = ["static int presentation_locked(", "static int kit_consent_locked(", "static const char *kit_consent_why(", "static int kit_stamp_locked(",
                  "int hos_oot_coop_kit_token(", "int hos_oot_coop_kit_accept(", "static void gameplay_revoke_locked(",
                  "static int offer_of(", "static void gameplay_context_locked(", "static int kit_write(",
-                 "static void temporary_kit_present(", "void hos_oot_coop_kit_update(", "int hos_oot_coop_kit_check(", "int hos_oot_coop_kit_ready("]
+                 "static void temporary_kit_present(", "void hos_oot_coop_kit_update(", "int hos_oot_coop_kit_check(", "int hos_oot_coop_kit_ready(",
+                 "int hos_oot_coop_presentation_wait(", "int hos_oot_coop_presentation("]
     production = "\n".join(helper.piece(source, marker) for marker in functions)
     state = (a.source_root / "host/coop_state.c").read_text()
     registry = state[state.index("// Add each lane's definitions"):state.index("static void features_write(")]

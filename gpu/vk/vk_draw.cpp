@@ -3818,14 +3818,18 @@ void ub_snap_check(UbSnap* memo, bool hit, uint64_t addr, uint8_t* dst, uint64_t
         memo->bytes.assign(now.begin(), now.end());
     }
 }
-// (longshot) The Grass distance row (opts.grass_distance): how far the short grass blades reach (Kokiri Forest's tufts, the
-// moss on its stones). The game draws them from patches that a compute program picks around Link (383a566958350efe), its
+// (longshot) The Grass distance row (opts.grass_distance): how far the grass reaches. Two kinds. The short blades (Kokiri
+// Forest's tufts, the moss on its stones): The game draws them from patches that a compute program picks around Link (383a566958350efe), its
 // scene buffer's word 75 the radius (22 m), and each blade goes through a random cut by its distance in the task stage of
 // both programs that draw it: 43ec86f35fd937b9 (the colour) and 8a8304edb7bdf4bf (a pass over the same blades), words 46 and
 // 47 of their scene buffer (the shaders' c3) giving a fade from 12 to 22 m. At n times the reach the radius is n times as
 // large and both fades n times as far: the copy the GPU reads is changed, never the game's memory. Only a positive value of
-// those words is changed (the same buffer slot has other numbers in other stages). RX_VK_GRASS_DISTANCE=<n> (1 to 8) over the
-// row for a run
+// those words is changed (the same buffer slot has other numbers in other stages). The main grass (Hyrule Field's): compute
+// d5a9475f2790532e gives each ground tile a blade count of the density times 1 - (1 + w97 - w96 / d^2), d the tile's distance:
+// full to sqrt(w96) (8 m), then falling as 1 / d^2 to none at sqrt(w96 / w97) (65 m); both words n^2 times as large keep the
+// full count n times as far, the end where it is (the game's own foliage setting for it moves them so). That compute runs when
+// the game makes a tile, so a change of the row reaches the main grass as Link moves on or the area loads again.
+// RX_VK_GRASS_DISTANCE=<n> (1 to 8) over the row for a run
 thread_local uint64_t ub_prog_key = 0;   // (the program whose descriptors build_descriptors is making: draw and dispatch set it)
 float grass_reach() {
     static const char* const env = getenv("RX_VK_GRASS_DISTANCE");
@@ -3835,13 +3839,16 @@ float grass_reach() {
     const int v = opts.grass_distance;
     return v >= 0 && v < 4 ? times[v] : 1.0f;
 }
-// The words of a scene buffer (binding c3) the row changes for one program: 0 if it changes none of them
-int grass_words(uint64_t key, uint16_t* words, bool* farther) {
+// The words of a scene buffer (binding c3) the row changes for one program, and the power of the reach each is multiplied
+// by: 0 if it changes none of them
+int grass_words(uint64_t key, uint16_t* words, int* power) {
     switch (key) {
-    case 0x383a566958350efeull: words[0] = 75, farther[0] = true; return 1;   // (the radius: times the reach)
+    case 0x383a566958350efeull: words[0] = 75, power[0] = 1; return 1;   // (the short blades' radius: times the reach)
     case 0x43ec86f35fd937b9ull:
-    case 0x8a8304edb7bdf4bfull:   // (the fade's two ends: divided by the reach, as the cut is distance times them)
-        words[0] = 46, farther[0] = false, words[1] = 47, farther[1] = false; return 2;
+    case 0x8a8304edb7bdf4bfull:   // (the short blades' fade ends: divided by the reach, as the cut is distance times them)
+        words[0] = 46, power[0] = -1, words[1] = 47, power[1] = -1; return 2;
+    case 0xd5a9475f2790532eull:   // (the main grass: the square of its full-count distance, and that over the square of its end)
+        words[0] = 96, power[0] = 2, words[1] = 97, power[1] = 2; return 2;
     default: return 0;
     }
 }
@@ -3931,8 +3938,8 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                                               dev.props.limits.maxUniformBufferRange);
         {   // (the Grass distance row: grass_reach)
             uint16_t words[2];
-            bool farther[2];
-            const int nw = index == 3 && ub_prog_key ? grass_words(ub_prog_key, words, farther) : 0;
+            int power[2];
+            const int nw = index == 3 && ub_prog_key ? grass_words(ub_prog_key, words, power) : 0;
             const float reach = nw ? grass_reach() : 1.0f;
             if (nw && reach != 1.0f && stream_reserve(n, align)) {
                 uint64_t at = ub_overlay(u.addr, n, cur->mapped, stream_alloc, align);
@@ -3946,8 +3953,15 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                     float v;
                     std::memcpy(&v, cur->mapped + at + words[i] * 4ull, 4);
                     if (!(v > 0.0f)) continue;
-                    v = farther[i] ? v * reach : v / reach;
+                    const float was = v;
+                    v *= power[i] == 2 ? reach * reach : power[i] == 1 ? reach : 1.0f / reach;
                     std::memcpy(cur->mapped + at + words[i] * 4ull, &v, 4);
+                    static std::mutex told_mu;   // (once for each program and word: what the row changes)
+                    static std::set<std::pair<uint64_t, uint16_t>> told;
+                    std::lock_guard<std::mutex> lk(told_mu);
+                    if (told.insert({ub_prog_key, words[i]}).second)
+                        logf("vk: Grass distance %gx: program %016llx word %u %g -> %g", (double)reach,
+                             (unsigned long long)ub_prog_key, (unsigned)words[i], (double)was, (double)v);
                 }
                 return {cur->stream, at, n};
             }

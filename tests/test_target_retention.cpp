@@ -29,10 +29,10 @@
 namespace mkwvk {
 struct Texture {   // (the fields the pass and finalized_obsolete read)
     uint64_t gpu = 0, guest = 0, guest_size = 0, last_frame = 0, last_written = 0, first_written = 0, first_render_frame = 0, last_value = 0;
-    uint64_t bytes = 0, pad = 0, written_back_for = 0;
+    uint64_t bytes = 0, pad = 0, written_back_for = 0, obsolete_pass = 0;
     uint32_t levels = 1, layers = 1, depth = 1, width = 0, height = 0, id = 0, release_gen = 0;
     int nvn_format = 0;
-    bool gpu_written = false, released = false;
+    bool gpu_written = false, released = false, obsolete = false;
     bool flush_ok = true;   // (flushable(): its texels can be written back)
 };
 using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;

@@ -37,8 +37,8 @@ def main():
     src = (ROOT / "gpu" / "vk" / "vk_texture.cpp").read_text(encoding="utf-8")
     cut = between(src, START, END)
     # (a source with no such rule: the pass is run with a stand-in that says no texture is obsolete, which is what it does without one)
-    marker = "bool finalized_obsolete(const Texture& t)"
-    obsolete = block(src, marker) if marker in src else "bool finalized_obsolete(const Texture&) { return false; }"
+    marker = "bool finalized_obsolete("
+    obsolete = block(src, marker) if marker in src else "bool finalized_obsolete(Texture&) { return false; }"
     with tempfile.TemporaryDirectory(prefix="target-retention-") as temp:
         d = Path(temp)
         (d / "cut.inc").write_text(cut, encoding="utf-8")

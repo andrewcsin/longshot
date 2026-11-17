@@ -68,6 +68,8 @@ struct Texture {
     bool released = false;    // its texture was finalized after the GPU wrote it: CPU writes count again
     uint64_t release_gen = 0;
     uint64_t gpu_draw_value = 0;   // (last recording that wrote the image, for byte-exact storage invalidation)
+    uint64_t obsolete_pass = 0;    // (the eviction pass finalized_obsolete last answered for, and its answer: asked once per texture and pass)
+    bool obsolete = false;
     uint64_t gpu_wrote_seen = 0;   // (the newest finished GPU write into its storage it was uploaded after)
     uint64_t last_written = 0;     // (the frame the GPU last wrote it: a render target, each frame it is used)
     uint64_t first_written = 0;    // (the frame its GPU contents began: written in that frame alone, a table the game baked)

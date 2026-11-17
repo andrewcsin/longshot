@@ -4802,15 +4802,20 @@ void reuse_retire_frame() {
 /// write over is in memory only for a texture whose write-back was done for this drawing (written_back_for: a mip chain, up to 1 MB;
 /// written, or the memory was the CPU's already); one that write-back never covers (one level, or larger) has it only in its image, so
 /// it goes when all of its storage is written over. Only a texture of 32 KB or more: a small one shares its pages with what the game
-/// keeps beside it, and a write there says nothing of it. The eviction pass lets such a texture go whatever the budget says
-bool finalized_obsolete(const Texture& t) {
+/// keeps beside it, and a write there says nothing of it. The eviction pass lets such a texture go whatever the budget says. The answer
+/// is kept in the texture for the pass (obsolete_pass): the kept count, its log line and the choice each ask, and a texture's page
+/// generations are walked once, not once for each of them
+bool finalized_obsolete(Texture& t) {
     if (!t.released || !t.gpu_written || t.gpu >= (1ull << 40) || t.guest_size < (32ull << 10)) return false;
+    if (t.obsolete_pass == frame_no) return t.obsolete;
     static thread_local Ranges written;
     written.clear();
     memory_written_runs(t.guest, t.guest_size, t.release_gen, written);
     uint64_t sum = 0;
     for (const auto& r : written) sum += r.second - r.first;
-    return t.written_back_for == t.last_written ? sum * 4 >= t.guest_size * 3 : sum >= t.guest_size;
+    t.obsolete_pass = frame_no;
+    t.obsolete = t.written_back_for == t.last_written ? sum * 4 >= t.guest_size * 3 : sum >= t.guest_size;
+    return t.obsolete;
 }
 void texture_complete_writes(uint64_t completed) {
     std::lock_guard lk(gpu_wrote_mu);
@@ -5549,7 +5554,7 @@ void texture_frame(uint64_t completed) {
     // may have put other things there since, and a write-back over scene data can crash it)
     static const uint64_t keep_finalized_max =
         (uint64_t)(getenv("RX_VK_KEEP_FINALIZED_MB") ? std::max(0, atoi(getenv("RX_VK_KEEP_FINALIZED_MB"))) : 128) << 20;
-    const auto keep_finalized = [&](const Texture* tex) {
+    const auto keep_finalized = [&](Texture* tex) {
         if (!keep_finalized_max || !tex->gpu_written || !tex->released || !tex->first_written ||
             tex->first_written != tex->last_written || tex->bytes > (4ull << 20) || finalized_obsolete(*tex))
             return false;

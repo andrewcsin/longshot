@@ -321,6 +321,13 @@ void coop_sync_local(CoopSync *s, int cat, uint32_t hash, uint32_t value, uint64
 // then it joins the pool (the pool rises to it if lower: nothing is taken away) and each later change counts as a gain
 // or a spend.
 void coop_sync_pool_local(CoopSync *s, int cat, uint32_t hash, int32_t value, int32_t cap, uint64_t now_ms);
+// The chest flag chest (its hash) was set in this game by its own player's opening of the chest, not by the room: the gains of every pool that
+// this game made since_ms (when the event that opened the chest began) up to now_ms are that chest's gift. This game's record of each such pool
+// names the chest, and of the records of a pool that name one chest only the one of the lowest key keeps its gain: every other game takes
+// its own back, as a spend of the same units, once it holds the lower key's record (the header of coop_state.c). Two players who press A at one
+// chest before either chest flag exists give themselves its item twice and the pool counts it once. The pools it tied (0: no gain in the
+// window, a pool that is not bound, or co-op on a copy).
+int coop_sync_chest(CoopSync *s, uint32_t chest, uint64_t since_ms, uint64_t now_ms);
 
 typedef struct {
     uint8_t pool;      // 0: a flag (value: the merged value), 1: a pool counter (value: what to show, within its cap)

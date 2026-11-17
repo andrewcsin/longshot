@@ -63,13 +63,16 @@ static uint32_t rnd(void) {
 
 // ---- a fake game: its flags, in the categories of the real one
 
-enum { MAX_FLAGS = 8000, MAX_PLAYERS = 6, RUPEE = 0x52555045, ARROWS = 0x4152524F, KEYS_FOREST = 0x4B455901, KEYS_WATER = 0x4B455902 };
+enum { MAX_FLAGS = 8000, MAX_PLAYERS = 6, RUPEE = 0x52555045, ARROWS = 0x4152524F, KEYS_FOREST = 0x4B455901, KEYS_WATER = 0x4B455902,
+       CHEST_FIRST = 200, CHEST_LAST = 209 };   // (the chests' own flags are the fake game's progress flags 200 to 209)
 
 typedef struct {
     uint32_t hash;
     uint8_t cat;
     int32_t value, reported, cap;   // reported: what the engine last heard
     int known;                      // reported at least once since the last rebind
+    uint8_t chest;                  // a chest's own flag (the game's table says which: the host knows the family of the flags that say a chest is open)
+    uint8_t from_room;              // the room gave this value (an apply), not this game's player
 } Flag;
 
 typedef struct {
@@ -84,6 +87,7 @@ typedef struct {
     int lowered;                    // an apply lowered a flag or an item: never allowed
     int hold_pools;                 // no save played yet (the title screen): its pool counters are not reported
     int hold_apply;                 // an event is playing: the game takes nothing from its engine this frame (the host's present)
+    uint64_t event_since;           // when the event that plays, or played last, began
     unsigned applied;
     unsigned applied_closed;        // values handed out while the room was not open to it: never allowed
     struct Adv *ledger;             // the randomised run's ledger of its pools (section 10), NULL elsewhere
@@ -147,6 +151,7 @@ static void game_init(Game *g, int id, uint64_t client) {
     flag_add(g, COOP_CAT_RUPEES, RUPEE, 0, 200);
     flag_add(g, COOP_CAT_AMMO, ARROWS, 0, 30);
     flag_add(g, COOP_CAT_KEYS, KEYS_FOREST, 0, -1);
+    for (uint32_t h = CHEST_FIRST; h <= CHEST_LAST; h++) flag_of(g, h)->chest = 1;
 }
 
 // The player's acceptance (unless the game asks) and the copy of the save, as the game side does when every room is accepted.
@@ -169,7 +174,9 @@ static void game_frame(Game *g, uint64_t now) {
             if (g->ledger) adv_led_report(g->ledger, g, f, was, 1);
         } else if (!f->known || f->value != f->reported) {
             if (f->value || f->known) coop_sync_local(g->eng, f->cat, f->hash, (uint32_t)f->value, now);
-            f->reported = f->value, f->known = 1;
+            // a chest flag the player's own game set (not one the room gave) ends the chest's event: its gift is what the pools gained since the event began
+            if (f->chest && f->value && !f->reported && !f->from_room) coop_sync_chest(g->eng, f->hash, g->event_since, now);
+            f->reported = f->value, f->known = 1, f->from_room = 0;
         }
     }
     CoopApply a[64];
@@ -185,7 +192,7 @@ static void game_frame(Game *g, uint64_t now) {
                 if (g->ledger) adv_led_applied(g->ledger, g, f);
             } else {
                 if (a[i].value <= f->value) g->lowered++;
-                f->value = a[i].value;
+                f->value = a[i].value, f->from_room = 1;
             }
             g->applied++;
         }
@@ -447,7 +454,7 @@ static void check_algebra(void) {
                 size_t at = 6;
                 for (int e = 0; e < b[5]; e++) {
                     if (b[at] == COOP_R_FLAG && coop_sync_flag(g.eng, b[at + 1], le32(b + at + 2)) < le32(b + at + 6)) shrank++;
-                    at += b[at] == COOP_R_POOL ? 2 + 4 + COOP_PK_LEN + 20 + COOP_SIG_LEN : 10;
+                    at += b[at] == COOP_R_POOL ? 2 + 4 + COOP_PK_LEN + 24 + COOP_SIG_LEN : 10;
                 }
             }
         uint32_t sums[COOP_SYNC_SECTIONS];
@@ -723,13 +730,13 @@ static void check_keys(void) {
 // holds them), the item is given OPEN_GIVE_MS before the event ends (the pool counter rises at once), and the chest's own flag is set when the
 // event has ended. at: when the player presses A.
 typedef struct { int game; uint64_t at; uint32_t chest, pool; int units; int state; } Open;
-enum { OPEN_GIVE_MS = 1400, OPEN_END_MS = 2800, CHEST_1 = 200, CHEST_2 = 201, CHEST_3 = 202 };   // (progress flags of the fake game)
+enum { OPEN_GIVE_MS = 1400, OPEN_END_MS = 2800, CHEST_1 = CHEST_FIRST, CHEST_2, CHEST_3 };
 
 static uint64_t run_opens(Net *net, uint64_t now, Open *o, int n, unsigned ms) {
     for (unsigned t = 0; t < ms; t += 8) {
         for (int i = 0; i < n; i++) {
             Game *g = net->games[o[i].game];
-            if (o[i].state == 0 && now >= o[i].at) g->hold_apply = 1, o[i].state = 1;
+            if (o[i].state == 0 && now >= o[i].at) g->hold_apply = 1, g->event_since = now, o[i].state = 1;
             if (o[i].state == 1 && now >= o[i].at + OPEN_GIVE_MS) flag_of(g, o[i].pool)->value += o[i].units, o[i].state = 2;
             if (o[i].state == 2 && now >= o[i].at + OPEN_END_MS) g->hold_apply = 0, flag_of(g, o[i].chest)->value = 1, o[i].state = 3;
         }
@@ -961,7 +968,7 @@ static void check_event_hold(void) {
 
 // ---- 6. a hostile member
 
-enum { REC_BYTES = 2 + 4 + COOP_PK_LEN + 20 + COOP_SIG_LEN };   // a pool record's entry
+enum { REC_BYTES = 2 + 4 + COOP_PK_LEN + 24 + COOP_SIG_LEN };   // a pool record's entry
 
 static uint8_t *put_le(uint8_t *p, uint64_t v, int n) {
     for (int i = 0; i < n; i++) *p++ = (uint8_t)(v >> 8 * i);
@@ -974,9 +981,9 @@ static uint8_t *entry_flag(uint8_t *p, int cat, uint32_t hash, uint32_t v) {
     return put_le(p, v, 4);
 }
 
-// A pool record of room code signed with the key of seed, as coop_state.c makes one.
-static uint8_t *entry_record(uint8_t *p, const char *code, int cat, uint32_t hash, const uint8_t seed[32], uint32_t epoch, uint32_t seq,
-                             int32_t base, uint32_t gain, uint32_t spend) {
+// A pool record of room code signed with the key of seed, as coop_state.c makes one: its latest gift from the chest flag chest (0: none).
+static uint8_t *entry_record_chest(uint8_t *p, const char *code, int cat, uint32_t hash, const uint8_t seed[32], uint32_t epoch, uint32_t seq,
+                                   int32_t base, uint32_t gain, uint32_t spend, uint32_t chest) {
     uint8_t sk[COOP_SK_LEN], pk[COOP_PK_LEN], ctx[16], m[96], *at = m;
     coop_sign_keypair(seed, sk, pk);
     ROOM_CTX(ctx, code);
@@ -984,13 +991,19 @@ static uint8_t *entry_record(uint8_t *p, const char *code, int cat, uint32_t has
     memcpy(at, ctx, sizeof ctx), at += sizeof ctx;
     *at++ = (uint8_t)cat;
     at = put_le(at, hash, 4), at = put_le(at, epoch, 4), at = put_le(at, seq, 4), at = put_le(at, (uint32_t)base ^ 0x80000000u, 4);
-    at = put_le(at, gain, 4), at = put_le(at, spend, 4);
+    at = put_le(at, gain, 4), at = put_le(at, spend, 4), at = put_le(at, chest, 4);
     *p++ = COOP_R_POOL, *p++ = (uint8_t)cat;
     p = put_le(p, hash, 4);
     memcpy(p, pk, sizeof pk), p += sizeof pk;
     p = put_le(p, epoch, 4), p = put_le(p, seq, 4), p = put_le(p, (uint32_t)base ^ 0x80000000u, 4), p = put_le(p, gain, 4), p = put_le(p, spend, 4);
+    p = put_le(p, chest, 4);
     coop_sign(p, sk, m, (size_t)(at - m));
     return p + COOP_SIG_LEN;
+}
+
+static uint8_t *entry_record(uint8_t *p, const char *code, int cat, uint32_t hash, const uint8_t seed[32], uint32_t epoch, uint32_t seq,
+                             int32_t base, uint32_t gain, uint32_t spend) {
+    return entry_record_chest(p, code, cat, hash, seed, epoch, seq, base, gain, spend, 0);
 }
 
 // The section in buf (n bytes, its entries' count set) as member signer's game sends it: with that game's next counter

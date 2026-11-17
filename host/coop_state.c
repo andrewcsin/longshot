@@ -14,15 +14,24 @@
 //   SECTION  u8 version, u32 schema, u8 n, n x entry, u64 counter, u8[64] signature
 //   flag     u8 1, u8 category, u32 hash, u32 value
 //   record   u8 5, u8 category, u32 hash, u8[32] key, u32 pools' epoch, u32 seq, u32 base (top bit flipped), u32 gain,
-//            u32 spend, u8[64] signature
+//            u32 spend, u32 chest, u8[64] signature
 // Signed messages begin with "longshot-coop/4 member", "longshot-coop/4 section", "longshot-coop/5 rules" or
 // "longshot-coop/3 pool" and the room's 16-byte context (BLAKE2b keyed with the room's secret), so a signature means
 // nothing in another room or in another role:
 //   member   context, u8 member id, u64 session, u64 the session before, key, u8 name length, name
 //   section  context, u8 sender's member id, u64 its session, the SECTION's bytes up to its signature (its counter last)
 //   rules    context, all charter fields through features (including unknown IDs, unchanged)
-//   pool     context, u8 category, u32 hash, u32 pools' epoch, u32 seq, u32 base, u32 gain, u32 spend
+//   pool     context, u8 category, u32 hash, u32 pools' epoch, u32 seq, u32 base, u32 gain, u32 spend, u32 chest
 // A key id is the first 8 bytes of BLAKE2b-256 of the key, little-endian.
+//
+// A chest's gift counts once. The game sets a chest's own flag when the chest's event ends, and gives the item before that (1.4 s before in a
+// game), so two players who press A at one chest within those seconds each give themselves the item before either flag exists, and a pool
+// counts both gains. The game side tells the engine when its own player's chest flag is set (coop_sync_chest, with when the event began): the
+// engine ties the gains of each pool since then to that flag, and this game's record of the pool names it (`chest`, the flag's hash, signed with
+// the rest) and remembers how much it gave. Of the records of one pool that name one chest, the one of the lowest key keeps its gain; each
+// other game takes its own back, once, as a spend of the same units, the moment it holds the record of a lower key naming that chest. A game
+// decides from signed records only, so every game agrees, whoever passed a record on and in whatever order they came. A record names the
+// chest of its latest gift only: a player who opens another chest before it held a lower key's record for the first keeps that gain.
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,7 +73,9 @@ enum {
     SEC_WINDOW = 64,             // a section's counter is taken once, and at most this far below the highest taken
     SEC_PRE = 23 + 16 + 1 + 8,   // what a section's signature covers before its bytes: role, context, sender, session
     FLAG_SIZE = 10,
-    REC_SIZE = 2 + 4 + COOP_PK_LEN + 4 * 5 + COOP_SIG_LEN,
+    REC_SIZE = 2 + 4 + COOP_PK_LEN + 4 * 6 + COOP_SIG_LEN,
+    GIFTS_KEPT = 4,              // the latest gains of a pool this game made, which a chest of its player's can take as its gift
+    CHEST_WINDOW_MS = 20000,     // a chest's event is shorter: what a pool gained longer ago than this before the chest's flag is not its gift, whatever the game says
     NAME_CAP = COOP_NAME_MAX + 1,
     CTX_LEN = 16,
     CHARTER_FIELDS_MAX = 4 + 1 + COOP_CAT_N + 4 + 1 + 8 * MAX_ADMIT + 1 + 8 * MAX_REMOVED + COOP_PK_LEN + COOP_FEATURE_BYTES,
@@ -86,7 +97,7 @@ typedef struct {
 typedef struct {
     uint64_t kid;
     uint8_t pk[COOP_PK_LEN], sig[COOP_SIG_LEN];
-    uint32_t epoch, seq, gain, spend;
+    uint32_t epoch, seq, gain, spend, chest;   // chest: the flag of the chest that gave the latest gift (0: none), see coop_sync_chest
     int32_t base;
 } Rec;
 
@@ -121,6 +132,10 @@ typedef struct {
     int64_t carry;
     Joins joins;
     int recheck;                    // the records this game counts changed: its claim is made again (pool_recheck)
+    struct { uint64_t at; uint32_t units; int tied; } gifts[GIFTS_KEPT];   // this game's latest gains (oldest first): when, how much, whether a chest took it
+    int ngifts;
+    struct { uint32_t chest, epoch, units; int done; } tie;   // the chest this game's latest gift came from, in which epoch, how much it gave, and whether it was
+                                                              // settled which game keeps it (this game's record names it as long as it is the latest)
 } Pool;
 
 typedef struct {
@@ -803,8 +818,11 @@ static size_t rec_message(const CoopSync *s, const Pool *p, const Rec *r, uint8_
     put32(&at, base_encode(r->base));
     put32(&at, r->gain);
     put32(&at, r->spend);
+    put32(&at, r->chest);
     return (size_t)(at - m);
 }
+
+static void tie_check(CoopSync *s, Pool *p, uint64_t now);
 
 // This game's own record of p changed: signed, stored and sent.
 static void own_record(CoopSync *s, Pool *p, Rec *r, uint64_t now) {
@@ -1875,6 +1893,7 @@ static int msg_add_rec(Msg *m, const Pool *p, const Rec *r) {
     put32(&m->at, base_encode(r->base));
     put32(&m->at, r->gain);
     put32(&m->at, r->spend);
+    put32(&m->at, r->chest);
     putn(&m->at, r->sig, COOP_SIG_LEN);
     m->n++;
     return 1;
@@ -2076,8 +2095,8 @@ static void on_record(CoopSync *s, int from, const uint8_t *e) {
     memset(&r, 0, sizeof r);
     memcpy(r.pk, e + 6, COOP_PK_LEN);
     const uint8_t *f = e + 6 + COOP_PK_LEN;
-    r.epoch = get32(f), r.seq = get32(f + 4), r.base = base_decode(get32(f + 8)), r.gain = get32(f + 12), r.spend = get32(f + 16);
-    memcpy(r.sig, f + 20, COOP_SIG_LEN);
+    r.epoch = get32(f), r.seq = get32(f + 4), r.base = base_decode(get32(f + 8)), r.gain = get32(f + 12), r.spend = get32(f + 16), r.chest = get32(f + 20);
+    memcpy(r.sig, f + 24, COOP_SIG_LEN);
     // what this game cannot count is dropped, never held against the sender: an honest member may hold a newer
     // charter (another admission or pools' epoch) than this game for a moment
     if (!s->have_room || !coop_cat_is_pool(cat) || s->room.mode[cat] != COOP_MODE_POOL || !limit_of(s, cat, hash) || r.epoch != s->ch.pool_epoch ||
@@ -2106,6 +2125,7 @@ static void on_record(CoopSync *s, int from, const uint8_t *e) {
     if (ok != 1) return;
     trace_rec(s, "received", p, &r, from);
     rec_set(s, p, old ? (int)(old - p->rec) : p->nrec, &r);
+    tie_check(s, p, s->now);
     s->st.merged++;
 }
 
@@ -2283,8 +2303,10 @@ void coop_sync_tick(CoopSync *s, uint64_t now, CoopSyncSendFn send, void *user) 
     // a claim waiting to be made again (a removal, or the player accepting more keys) is made now, also while the game
     // reports no pool counter (its title screen, a load): until then the others count this player's keys as the old
     // claim had them, and a pool reset in that time would carry them for nobody but this game
-    for (int k = 0; k < s->npools; k++)
+    for (int k = 0; k < s->npools; k++) {
         if (s->pools[k].recheck) pool_recheck(s, &s->pools[k], now), pool_check(s, &s->pools[k]);
+        tie_check(s, &s->pools[k], now);
+    }
 
     // local changes: three sends, 0, 80 and 250 ms after the change
     Msg m;
@@ -2377,16 +2399,72 @@ void coop_sync_local(CoopSync *s, int cat, uint32_t hash, uint32_t value, uint64
     }
 }
 
-static void contribute(CoopSync *s, Pool *p, int spend, uint32_t add, uint64_t now) {
+static int contribute(CoopSync *s, Pool *p, int spend, uint32_t add, uint64_t now) {
     Rec *mine = rec_of(p, s->kid);
-    if (!mine) return;
+    if (!mine) return 0;
     Rec r = *mine;
     uint32_t *v = spend ? &r.spend : &r.gain;
     uint64_t nv = (uint64_t)*v + add;   // saturates: never wraps to a small value
     if (nv > POOL_REG_MAX) nv = POOL_REG_MAX;
-    if (nv == *v) return;
+    if (nv == *v) return 0;
     *v = (uint32_t)nv;
     own_record(s, p, &r, now);
+    return 1;
+}
+
+// A gain this game made, kept for the chest whose event gave it (coop_sync_chest): the latest few, oldest first.
+static void gift_note(Pool *p, uint64_t now, uint32_t units) {
+    if (p->ngifts == GIFTS_KEPT) memmove(&p->gifts[0], &p->gifts[1], (GIFTS_KEPT - 1) * sizeof p->gifts[0]), p->ngifts--;
+    p->gifts[p->ngifts].at = now, p->gifts[p->ngifts].units = units, p->gifts[p->ngifts].tied = 0;
+    p->ngifts++;
+}
+
+// This game's record of p names chest as the source of its latest gift of units.
+static void tie_gift(CoopSync *s, Pool *p, uint32_t chest, uint32_t units, uint64_t now) {
+    Rec *mine = rec_of(p, s->kid);
+    if (!mine || mine->epoch != s->ch.pool_epoch) return;
+    Rec r = *mine;
+    r.chest = chest;
+    if (p->tie.chest == chest && p->tie.epoch == r.epoch) p->tie.units += units;   // (more than one gift of one chest's event)
+    else p->tie.chest = chest, p->tie.epoch = r.epoch, p->tie.units = units, p->tie.done = 0;
+    tracef(s, "pool %s %08x: this game's gain of %u comes from the chest %08x", cat_names[p->cat], p->hash, p->tie.units, chest);
+    own_record(s, p, &r, now);
+}
+
+// This game's latest gift came from a chest that the record of a member with a lower key names too: another player opened it as well and its
+// game gave itself the item, so that member's gain is the chest's and this game takes its own back, as a spend of the same units, once.
+static void tie_check(CoopSync *s, Pool *p, uint64_t now) {
+    if (!p->tie.chest || p->tie.done || p->tie.epoch != s->ch.pool_epoch) return;
+    const Rec *mine = rec_of(p, s->kid);
+    if (!mine || mine->chest != p->tie.chest || mine->epoch != p->tie.epoch) return;
+    for (int i = 0; i < p->nrec; i++) {
+        const Rec *r = &p->rec[i];
+        if (r->kid >= s->kid || r->chest != p->tie.chest || r->epoch != p->tie.epoch || !rec_counts(s, r)) continue;
+        p->tie.done = 1;
+        tracef(s, "pool %s %08x: the chest %08x gave member %d the same gift: this game takes its %u back", cat_names[p->cat], p->hash, p->tie.chest,
+               member_of_kid(s, r->kid), p->tie.units);
+        contribute(s, p, 1, p->tie.units, now);
+        return;
+    }
+}
+
+int coop_sync_chest(CoopSync *s, uint32_t chest, uint64_t since_ms, uint64_t now) {
+    if (s->temporary || !chest) return 0;
+    if (now > s->now) s->now = now;
+    if (since_ms + CHEST_WINDOW_MS < now) since_ms = now - CHEST_WINDOW_MS;
+    int n = 0;
+    for (int k = 0; k < s->npools; k++) {
+        Pool *p = &s->pools[k];
+        if (!p->bound || !pool_synced(s, p)) continue;
+        uint32_t units = 0;
+        for (int i = 0; i < p->ngifts; i++)
+            if (!p->gifts[i].tied && p->gifts[i].at >= since_ms && p->gifts[i].at <= now) units += p->gifts[i].units, p->gifts[i].tied = 1;
+        if (!units) continue;
+        tie_gift(s, p, chest, units, now);
+        tie_check(s, p, now);
+        n++;
+    }
+    return n;
 }
 
 // The records this game counts changed (a removal dropped some, or its player accepted more keys): its claim is made
@@ -2474,7 +2552,7 @@ void coop_sync_pool_local(CoopSync *s, int cat, uint32_t hash, int32_t value, in
     }
     if (p->recheck) pool_recheck(s, p, now);
     int64_t d = (int64_t)value - p->expected;
-    if (d > 0) contribute(s, p, 0, (uint32_t)d, now);
+    if (d > 0 && contribute(s, p, 0, (uint32_t)d, now)) gift_note(p, now, (uint32_t)d);
     else if (d < 0) contribute(s, p, 1, (uint32_t)-d, now);
     p->expected = value;
     pool_check(s, p);

@@ -203,7 +203,7 @@ static size_t build_digest(FzIn *f, uint8_t *out) {
 }
 
 // What a section's parts take, in bytes: a pool record, a flag, and the counter and signature after the records.
-enum { POOL_BYTES = 1 + 1 + 4 + COOP_PK_LEN + 5 * 4 + COOP_SIG_LEN, FLAG_BYTES = 1 + 1 + 4 + 4, SEC_TAIL_BYTES = 8 + COOP_SIG_LEN };
+enum { POOL_BYTES = 1 + 1 + 4 + COOP_PK_LEN + 6 * 4 + COOP_SIG_LEN, FLAG_BYTES = 1 + 1 + 4 + 4, SEC_TAIL_BYTES = 8 + COOP_SIG_LEN };
 
 // A SECTION of up to 11 records. It stops adding at what fits a message (COOP_MAX_MESSAGE, as the engine's own sections do, and what
 // its receiver refuses beyond): eleven pool records are 1,420 bytes. The count it says is the number it made, or one more.
@@ -227,6 +227,7 @@ static size_t build_section(FzIn *f, uint8_t *out) {
             put32(&p, fz_u8(f) & 15);                      // seq
             put32(&p, 0x80000000u + (uint32_t)(int32_t)((int)(fz_u8(f) % 40) - 5));   // base
             put32(&p, fz_u8(f) % 30), put32(&p, fz_u8(f) % 30);   // gain, spend
+            put32(&p, fz_u8(f) & 3);                       // chest (a few of them, so that records name the same one)
             memset(p, fz_u8(f), COOP_SIG_LEN), p += COOP_SIG_LEN;
         } else {
             put8(&p, e & 32 ? COOP_R_FLAG : (uint8_t)(1 + (e >> 6 & 3))), put8(&p, cat), put32(&p, hash);

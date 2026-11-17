@@ -147,6 +147,14 @@ def check_docs():
     for text in ("story-scene", "rule 66", "coop_story_scenes", "r22", "refuse each other"):
         if text not in row6.group(1):
             raise SystemExit("FAIL: docs/coop.md: the row of version 6 (r23) does not say %r" % text)
+    # a pool record's chest field (the gift of one chest counts once in a pool) is version 7, r24: the record is four bytes longer and its signed bytes change, so an r23
+    # game cannot read one and the two refuse each other in words
+    row7 = re.search(r"^\|\s*7\s*\|\s*r24\s*\|(.*)\|\s*$", section, re.M)
+    if number < 7 or len(rows) < 8 or rows[7][1] != "r24" or not row7:
+        raise SystemExit("FAIL: docs/coop.md: version 7 must be r24, the pool record's chest field row (got %r)" % rows)
+    for text in ("`chest`", "pool record", "r23", "refuse each other"):
+        if text not in row7.group(1):
+            raise SystemExit("FAIL: docs/coop.md: the row of version 7 (r24) does not say %r" % text)
     # the words, as the game says them (tests/coop_proto_test.c pins the game's side of the same strings)
     for text in ("PlayerX uses an older co-op version (r17 or earlier). Both players need the same Longshot test build: ask PlayerX to update to the newest one.",
                  "PlayerX uses a newer co-op version (r19). Both players need the same Longshot test build: update your game to the newest one."):

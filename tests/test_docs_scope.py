@@ -52,6 +52,36 @@ class DocumentationScope(unittest.TestCase):
                 self.assertEqual([problem.split(": ", 1)[1] for problem in docs.check_links([guide])],
                                  ["link does not resolve: missing.md"])
 
+    def test_commands_in_another_repository_are_not_checked_here(self):
+        # AGENTS.md sends contributors to a Tooling clone beside this checkout ("python -I ../Tooling/scripts/forge.py").
+        # That script is not in this repository, and whether the clone sits beside a given checkout says nothing about
+        # the documentation: the check must give the same answer in a clean clone and in a work area that has one.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "checkout"
+            root.mkdir()
+            guide = root / "guide.md"
+            guide.write_text("python -I ../Tooling/scripts/forge.py login\n"
+                             "python -I scripts/missing.py\npython -I ../scripts/also_missing.py\n", encoding="utf-8")
+            (root / "scripts").mkdir()
+            (root / "scripts" / "present.py").write_text("", encoding="utf-8")
+            inside = root / "inside.md"
+            inside.write_text("python -I scripts/present.py\npython -I scripts/../scripts/present.py\n", encoding="utf-8")
+            with mock.patch.object(docs, "ROOT", root):
+                self.assertEqual([problem.split(": ", 1)[1] for problem in docs.check_commands([guide])],
+                                 ["command names a missing file: scripts/missing.py"])
+                self.assertEqual(docs.check_commands([inside]), [])
+
+    def test_a_link_written_inside_a_code_span_is_not_a_link(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            guide = root / "guide.md"
+            guide.write_text("paste the address as `![caption](url)` and ``[a `tick`](x.md)``, [Missing](missing.md)\n"
+                             "[`code` in the text](also-missing.md) and `[two](a.md)` `[spans](b.md)`\n",
+                             encoding="utf-8")
+            with mock.patch.object(docs, "ROOT", root):
+                self.assertEqual([problem.split(": ", 1)[1] for problem in docs.check_links([guide])],
+                                 ["link does not resolve: missing.md", "link does not resolve: also-missing.md"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,9 @@ POWERSHELL_COMMAND = re.compile(r"\bpowershell\s+-File\s+([A-Za-z0-9_./\\-]+\.ps
 # A link with a scheme ("https:", "mailto:", forge.py's "attach:") is not a path in this repository. Two characters
 # at least before the colon, so a Windows drive letter stays a path.
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:")
+# Link syntax inside a code span is text to show ("paste it as `![caption](url)`"), not a link. A span opens with a run of
+# backticks and closes at the next run of the same length.
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
 # The website's pages link to each other by site route ("/install/"), which is not a path in this
 # repository and cannot be resolved here. Their relative links are checked like any other.
 SITE_PAGES = "website/src/content/"
@@ -51,7 +54,7 @@ def check_links(files):
     for file in files:
         text = file.read_text(encoding="utf-8", errors="replace")
         for number, line in without_fences(text):
-            for raw in LINK.findall(line):
+            for raw in LINK.findall(CODE_SPAN.sub("", line)):
                 target = raw.strip().split(" ", 1)[0].strip("<>")
                 if not target or target.startswith("#") or SCHEME.match(target):
                     continue
@@ -74,6 +77,8 @@ def check_commands(files):
             for pattern in (PYTHON_COMMAND, POWERSHELL_COMMAND):
                 for raw in pattern.findall(line):
                     path = (ROOT / raw.replace("\\", "/")).resolve()
+                    if not path.is_relative_to(ROOT.resolve()):
+                        continue   # (another repository's script, as the Tooling clone beside this checkout)
                     if not path.is_file():
                         problems.append(f"{file.relative_to(ROOT)}:{number}: command names a missing file: {raw}")
     return problems

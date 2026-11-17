@@ -54,6 +54,7 @@ struct Options {
     int rt_di = 0;        // (ours, not #727's) the Ray-traced lantern lights row: 0 Off, 1 Low, 2 Medium, 3 High, 4 Ultra (rt_di_policy.h quality_of). Off and on: RX_VK_RT's bit 32, read once; the step every frame (vk_rt_di.cpp). A saved 1 from before the steps is Low
     int rt_pt = 0;        // (ours, not #727's) the Ray tracing: path-traced (preview) row: 0 Off, 1 On: RX_VK_RT's bit 64, read once (vk_rt_scene.cpp mode(), vk_rt_path.cpp)
     int rt_pt_scale = 1;  // (ours, not #727's) the Path tracing: indirect resolution row: 0 Full, 1 Half (the default), 2 Quarter: the indirect light is traced for one pixel of each 1 x 1, 2 x 2 or 4 x 4; read every frame (vk_rt_path.cpp), applies at once
+    int rt_pt_water = 0;  // (ours, not #727's) the Path tracing: water row: 0 the mode's lighting (the water's own game lighting made zero in a patched variant of its program), 1 the game's own program; read at every water draw, applies at once
     int rt_pt_glow = 3;   // (ours, not #727's) the Path tracing: glow strength row: the steps 0.5, 1, 2, 4, 6, 8, 12, 16 (rt_pt_policy.h glow_strength), default 4: the light the emitters cast; read every frame (vk_rt_path.cpp), applies at once, emitgain= over it
     int rt_shown = 1;     // the Ray tracing: show row (rt_toggle.h): 1 the traced picture, 0 the game's own. Applied at once, with the F8 key;
                           // not saved: every start shows ray tracing

@@ -43,6 +43,8 @@
 #include "vk_rt_hitrec.h"   // (the records and the residuals: RX_VK_RT_HIT=1)
 #include "vk_rt_nrd.h"   // (denoise=2: the denoiser plug-in, ours, not #727's)
 #include "vk_rt_show.h"   // (LampRules: the shadow rays of the lights are the Lamps picture's)
+#include "rt_water_spirv.h"   // (the water's game lighting made zero in a patched variant of its program)
+#include "vk_progcache.h"      // (make_module)
 #include "vk_shader.h"
 #include "vk_texture.h"
 
@@ -634,7 +636,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.late_surface = k.live.late_surface, s.late_surface_pixels = c.w[pol::kCntLateSurface], s.late_writing_pixels = c.w[pol::kCntLateWriting], s.surface_programs = guides::surface_programs(), s.emit_full = k.live.emit_full && k.live.emit_sample && k.live.emission, s.emit_acc = k.live.emit_acc, s.emit_reuse = k.live.emit_reuse, s.hist_bilinear = k.live.hist_bilinear, s.emit_anim = k.live.emit_anim, s.emit_hl = k.live.emit_hl, s.glow_strength = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow), s.emis_tint = k.live.emis_tint, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.late_recopies = k.late_recopy_total, s.late_guide = k.live.late_guide, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.late_surface = k.live.late_surface, s.late_surface_pixels = c.w[pol::kCntLateSurface], s.late_writing_pixels = c.w[pol::kCntLateWriting], s.surface_programs = guides::surface_programs(), s.emit_full = k.live.emit_full && k.live.emit_sample && k.live.emission, s.emit_acc = k.live.emit_acc, s.emit_reuse = k.live.emit_reuse, s.hist_bilinear = k.live.hist_bilinear, s.emit_anim = k.live.emit_anim, s.emit_hl = k.live.emit_hl, s.glow_strength = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow), s.emis_tint = k.live.emis_tint, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.water_report = rt::water_report(), s.late_recopies = k.late_recopy_total, s.late_guide = k.live.late_guide, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -727,7 +729,10 @@ void read_log(State& k, uint64_t now) {
 
 }  // namespace
 
-int late_surface() { return st().live.late_surface; }   // (ours: read by the guides' bind of a blended lit draw, once a draw: a bool the path mode writes once a frame)
+int late_surface() { return st().live.late_surface; }
+
+/// ours: whether the water draws with its patched variant now: the mode shown (not hidden by F8 or the show row), `waterlight=1` and the row on the mode's lighting
+bool water_mode_now() { return wanted() && !hidden(mode(), opts.rt_shown) && st().live.water_light && opts.rt_pt_water == 0; }   // (ours: read by the guides' bind of a blended lit draw, once a draw: a bool the path mode writes once a frame)
 
 bool wanted() {
     static const bool w = [] { return (mode() & pol::kBit) != 0 && pol::mode_from(getenv("RX_VK_RT_PT")) != pol::Mode::kOff; }();
@@ -1345,4 +1350,75 @@ void after_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {
 namespace mkwvk::rt {
 void pt_note_draw(const NvnState& s, const Program& p) { path::note_draw(s, p); }
 bool refl_draw_skipped(const NvnState& s, const Program& p, const DrawTargets& at) { return pt_on() && !reflbuf::wanted() && path::reflection_skipped(s, p, at); }   // (vk_rt.h: the hook vk_draw.cpp calls)   // (vk_rt.h: the hook vk_draw.cpp calls)
+}  // namespace mkwvk::rt
+
+// ---- the water's game lighting taken out: a water program's variant (rt_water_spirv.h), chosen at the draw (vk_draw.cpp) ----
+namespace mkwvk::rt {
+namespace {
+struct WaterCount {
+    uint64_t patched = 0, game = 0;
+    std::string why;   // (why the game's lighting was drawn, the last reason)
+};
+std::mutex water_mu;
+std::map<uint64_t, WaterCount> water_counts;   // (by program, since the last status)
+std::map<uint64_t, std::string> water_made;    // (by program: what the patch found, or why none)
+uint64_t water_frame0 = 0;
+}  // namespace
+
+bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv) {
+    if (!path::wanted() || !rt_water_spirv::is_water_key(p.key) || st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT || st.module_water) return false;
+    rt_water_spirv::Report r;
+    std::vector<uint32_t> out;
+    char text[260];
+    if (!rt_water_spirv::patch(spirv, out, &r)) {
+        std::snprintf(text, sizeof text, "left on the game's lighting: %s", r.why.c_str());
+    } else if (const VkShaderModule m = make_module(out, p.key, nullptr)) {
+        st.module_water = m;
+        p.rt_water = 1;
+        p.rt_water_found[0] = r.diffuse, p.rt_water_found[1] = r.lights, p.rt_water_found[2] = r.sun, p.rt_water_found[3] = r.ambient;
+        const bool whole = r.diffuse && r.lights && r.sun && r.ambient;
+        std::snprintf(text, sizeof text, "%s: its game lighting made zero in a variant: %u loads of the diffuse scale, %u of the light count, %u of the sun's colour, %u of the baked ambient%s", whole ? "patched" : "patched in part", r.diffuse, r.lights, r.sun, r.ambient,
+                      whole ? "" : " (a term not found stays the game's)");
+    } else {
+        std::snprintf(text, sizeof text, "left on the game's lighting: the patched module was not made");
+    }
+    {
+        std::lock_guard lk(water_mu);
+        water_made[p.key] = text;
+    }
+    logf("vk: rt water: program %016llx %s (the patch has not been through spirv-val)", static_cast<unsigned long long>(p.key), text);
+    return p.rt_water != 0;
+}
+
+bool water_choice(const Program& p) {
+    if (!p.rt_water && !rt_water_spirv::is_water_key(p.key)) return false;
+    std::lock_guard lk(water_mu);
+    WaterCount& c = water_counts[p.key];
+    if (!p.rt_water) return c.game++, c.why = "no variant: the patch found nothing or was not made", false;
+    if (p.rt_water_failed.load(std::memory_order_relaxed)) return c.game++, c.why = "the driver refused the variant's pipeline", false;
+    if (!path::water_mode_now()) return c.game++, c.why = !path::wanted() ? "the path-traced mode is off" : opts.rt_pt_water != 0 ? "the Path tracing: water row says the game's lighting" : hidden(mode(), opts.rt_shown) ? "the picture is hidden (F8)" : "waterlight=0", false;
+    return c.patched++, true;
+}
+
+void water_failed(const Program& p, int r) {
+    if (p.rt_water_failed.exchange(true)) return;
+    logf("vk: rt water: the patched variant of program %016llx was refused by the driver (%d): the game's own program is drawn from now on", static_cast<unsigned long long>(p.key), r);
+}
+
+std::string water_report() {
+    std::lock_guard lk(water_mu);
+    const uint64_t now = texture_frame_no();
+    const uint64_t frames = now > water_frame0 ? now - water_frame0 : 1;
+    water_frame0 = now;
+    std::string out;
+    for (const auto& [key, made] : water_made) {
+        const WaterCount c = water_counts[key];
+        char b[420];
+        std::snprintf(b, sizeof b, "%s%016llx %s; %.1f draws a frame with the patched variant, %.1f with the game's lighting%s%s", out.empty() ? "" : "; ", static_cast<unsigned long long>(key), made.c_str(), static_cast<double>(c.patched) / static_cast<double>(frames),
+                      static_cast<double>(c.game) / static_cast<double>(frames), c.game ? " (" : "", c.game ? (c.why + ")").c_str() : "");
+        out += b;
+    }
+    water_counts.clear();
+    return out;
+}
 }  // namespace mkwvk::rt

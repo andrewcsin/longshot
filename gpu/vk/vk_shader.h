@@ -21,6 +21,7 @@ struct Stage {
     int nvn_stage = 0;   // 0 vertex, 1 fragment, 5 compute (what its banks are read for)
     VkShaderStageFlagBits vk_stage = VK_SHADER_STAGE_VERTEX_BIT;
     VkShaderModule module = VK_NULL_HANDLE;
+    VkShaderModule module_water = VK_NULL_HANDLE;   // (ours, not #727's: a water program's fragment module with the game's own light terms made zero, rt_water_spirv.h; drawn by the pipelines of the water variant)
     Shader::Info info;
     std::vector<uint8_t> c1;   // its c1 constants (the code area's tail)
     // (longshot) its SPIR-V's OpPhi instructions (fallback_size_policy.h), noted where the SPIR-V is written to or read from the
@@ -79,6 +80,9 @@ struct Program {
     bool rt_gi = false;
     uint8_t rt_refl = 0;   // (the descriptor set of the traced reflection lookup, 0 none; not written to the program cache)
     uint8_t rt_lamp = 0;   // (the descriptor set of the lamp visibility function, 0 none; not written to the program cache)
+    uint8_t rt_water = 0;  // (ours, not #727's: a water program with a patched fragment module (Stage::module_water); not written to the program cache)
+    mutable std::atomic<bool> rt_water_failed{false};   // (the water variant's pipeline was refused: the unpatched program is drawn from then on)
+    uint32_t rt_water_found[4]{};   // (what the patch found: the diffuse scale, the light count, the sun's colour, the ambient: loads made zero)
     uint8_t rt_guide = 0;  // (ours, not #727's: the descriptor set of the guide buffers' stores, 0 none; not written to the program cache; vk_rt_guides.cpp)
     // (longshot) the GPU has no mesh shaders: the task and mesh stages are compute pipelines, and a generated vertex
     // stage reads the records they write. Its stages are (task,) mesh, vertex, fragment.

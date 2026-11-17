@@ -139,6 +139,7 @@ const char* hn_pt_aside(int, int variant) {
     return variant == 0 ? text : nullptr;
 }
 const char* tx_pt_scale(int v) { return v <= 0 ? "Full" : v == 1 ? "Half" : "Quarter"; }   // (ours, not #727's: the path-traced mode's indirect resolution)
+const char* tx_pt_water(int v) { return v ? "Game's lighting" : "Mode's"; }   // (ours, not #727's: the path-traced mode's water)
 const char* tx_pt_glow(int v) {   // (ours, not #727's: the path-traced mode's glow strength)
     static const char* t[] = {"0.5", "1", "2", "4", "6", "8", "12", "16"};
     return (unsigned)v < 8 ? t[v] : t[3];
@@ -1382,6 +1383,10 @@ Row rows[] = {
      "The sun's own light and its shadows are always traced for every pixel, and the bounced light is cleaned and spread over the pixels around it by the denoiser, so the picture loses little where the light is soft "
      "and a little detail in small corners and thin shadows of the bounced light. It saves most of the cost of the path-traced mode. Applies at once, and only while the denoiser plug-in is working "
      "(otherwise the picture is traced for every pixel).", nullptr, false, true},
+    {TAB_GRAPHICS, "Path tracing: water", &opts.rt_pt_water, 0, 1, 1, tx_pt_water,   // (ours, not #727's: vk_rt_path.cpp, vk_draw.cpp)
+     "How the water is lit in the path-traced picture. Mode's takes out the water's own game lighting (its baked ambient, the sun, the game's light list and its glints), so the water shows the refracted, "
+     "path-traced room and the traced reflection of what is lit, and no white glints of lights the mode has off; Game's lighting draws the water as the game does. Applies at once (the water is drawn with one "
+     "of two programs, chosen at every draw); a program the patch could not cover, or one the driver refuses, keeps the game's lighting, and the status line says which.", nullptr, false, true},
     {TAB_GRAPHICS, "Path tracing: glow strength", &opts.rt_pt_glow, 0, 7, 1, tx_pt_glow,   // (ours, not #727's: vk_rt_path.cpp)
      "How strongly the glowing things (windows, lanterns, torches) light their surroundings in the path-traced picture, as a multiple of what their glow is: the light they cast on the walls, the ground and the characters, "
      "not how bright they look themselves. Higher is brighter and reaches further. Applies at once.", nullptr, false, true},

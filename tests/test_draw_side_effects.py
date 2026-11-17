@@ -55,6 +55,7 @@ struct Stages {
 struct Program {
     std::atomic<bool> ready{false};
     bool failed = false, fallback = false, fallback_task = false;
+    unsigned char rt_refl = 0;   // (ours: a water program is told by it, vk_draw.cpp)
     int layout = 1, fallback_topology = 0;
     Stages stages{&ready, {}};
 };
@@ -67,7 +68,8 @@ struct PipeEntry {
 struct { bool on = false; void skipped() {} void pipeline(bool, bool) {} void pipeline_made(unsigned char) {} } use;
 struct { long long pipes_new = 0; } use_counters;
 struct Targets { bool persistent = true; };
-struct NvnState {};
+struct NvnState { unsigned char rt_water = 0; };
+namespace rt { inline bool water_choice(const Program&) { return false; } }
 struct ParLock {};
 struct DrawArgs { bool indirect = true; int groups[3]{1, 1, 1}; int first_task = 0; void* occ_pool = nullptr; };
 #define VK_NULL_HANDLE nullptr
@@ -132,7 +134,7 @@ void exposure_note(NvnState&, const Program&) {}
 void ensure_layout(Program&) {}
 // These cases use non-fallback programs, whose topology stays unchanged.
 int pipeline_topology(const Program&, int drawn) { return drawn; }
-PipeEntry* graphics_pipeline(const Program&, NvnState&, const Targets&, int, const unsigned char*) { return &pipe_entry; }
+PipeEntry* graphics_pipeline(const Program&, const NvnState&, const Targets&, int, const unsigned char*) { return &pipe_entry; }
 @WRITES_MEMORY@
 void decision(const Program* cp, const Targets& at) {
     NvnState s; DrawArgs d; int cmd = 0, topo = 0; unsigned char types[8]{};

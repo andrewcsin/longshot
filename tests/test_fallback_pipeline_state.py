@@ -47,19 +47,23 @@ struct Info {
 struct Stage {
     VkShaderStageFlagBits vk_stage;
     VkShaderModule module = VK_NULL_HANDLE;
+    VkShaderModule module_water = VK_NULL_HANDLE;   // (ours: the water variant's fragment module)
     Shader::Info info{};
 };
 struct Program {
     uint64_t key = 1;
+    uint64_t variant = 0;
     bool mesh = false, fallback = false;
     std::vector<Stage> stages;
     VkPipelineLayout layout = VK_NULL_HANDLE;
 };
 bool program_modules_dropped(const Program&) { return false; }
+namespace rt { inline void water_failed(const Program&, int) {} }   // (ours: the water variant's refusal)
 // Plain fields model the state consumed below; NVN's packed command ABI is not under test.
 struct nvn_va_st { uint32_t fmt = 0, stream = 0, offset = 0; };
 struct nvn_blend_st { uint32_t src_rgb = 0, dst_rgb = 0, eq_rgb = 0, src_a = 0, dst_a = 0, eq_a = 0; };
 struct NvnState {
+    uint8_t rt_water = 0;   // (ours: the water variant's mark)
     nvn_va_st vattr[16]{};
     int nvattr = 0;
     struct Stream { uint32_t stride = 0, divisor = 0; } vstream[16];

@@ -27,7 +27,8 @@ script made on Linux stay in $XDG_DATA_HOME/oot-save-backups. Close every game f
 scrub makes a save in the repository (assets/saves) from one slot: its picture made mid-grey and its saved date set
 to 2026-01-01 00:00:00 (there is no player's name in these saves); check-repo-saves checks them all.
 to-text writes a save's slots as one JSON file with no picture, id, path or file time in it, from-text makes the files
-from one in any program's layout, check-text checks one (docs/user/save-text.md, scripts/oot_save_text.py).
+from one in any program's layout, check-text checks one (docs/user/save-text.md, scripts/oot_save_text.py); --from-zip and
+--to-zip read and make NX2navi's share zip (manifest.json and save/...) instead of a save folder.
 docs/dev/reference/saves.md has the rules.
 Standard library only; the guide is docs/user/saves.md.
 """
@@ -35,6 +36,7 @@ import argparse
 import collections
 import datetime
 import glob
+import json
 import os
 import re
 import shutil
@@ -42,6 +44,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import zipfile
+import zlib
 
 TITLE = "0400486024DEC000"
 NO_ACCOUNT = "0000000000000000"
@@ -1294,10 +1298,120 @@ def read_text_file(text, path, cap=None):
         raise Fail("%s is not text (UTF-8)" % path) from None
 
 
+# ---- NX2navi's share zip: manifest.json and save/ (launcher/saves.py export_save and import_zip, runtime/save_share.c) ----
+# The container NX2navi's players send each other (and attach to bug reports): the game's own save files under save/, with the
+# game's pictures in them, and a manifest. Read as NX2navi's import reads it; written without a picture, a time or an id.
+
+NX2NAVI_ZIP, NX2NAVI_GAME = "nx2navi-save", "The Legend of Zelda: Ocarina of Time"
+ZIP_MAX_FILES, ZIP_MAX_BYTES = 4000, 256 << 20   # (NX2navi's limits: more is a folder picked by mistake)
+ZIP_SAVE_FILE = re.compile(r"(account\.sav|option\.sav|slot_\d\d/progress\.sav)\Z")
+ZIP_TIME = (2026, 1, 1, 0, 0, 0)
+
+
+def unpack_nx2navi_zip(path, into):
+    """The save of an NX2navi share zip unpacked into the folder `into`, and the zip's manifest. Checked as NX2navi's own import
+    checks it: the manifest's format, a format version it knows and this game's title id, every path inside save/, no link, at
+    most 4,000 files and 256 MB, a save file of this game among them, and each file's CRC as it is unpacked; key files are
+    left out. Fail otherwise, with nothing unpacked beyond what was."""
+    if not os.path.lexists(path):
+        raise Fail("no file at %s" % path)
+    try:
+        z = zipfile.ZipFile(path)
+    except (zipfile.BadZipFile, OSError) as e:
+        raise Fail("%s cannot be read as a zip file (%s)" % (path, e)) from None
+    with z:
+        try:
+            info = z.getinfo("manifest.json")
+        except KeyError:
+            raise Fail("%s is not a save exported by NX2navi (it has no manifest.json)" % path) from None
+        try:
+            if info.file_size > 1 << 16:
+                raise ValueError("too large")
+            manifest = json.loads(z.read(info).decode("utf-8"))
+        except (ValueError, zipfile.BadZipFile, OSError, EOFError, zlib.error) as e:
+            raise Fail("the manifest.json of %s cannot be read (%s)" % (path, e)) from None
+        if not isinstance(manifest, dict) or manifest.get("format") != NX2NAVI_ZIP:
+            raise Fail("its manifest.json is not an NX2navi save manifest")
+        version = manifest.get("format_version")
+        if type(version) is not int or version < 1:
+            raise Fail("its manifest.json has no format version")
+        if version > 1:
+            raise Fail("it was made by a newer NX2navi (format %d): update this tool" % version)
+        if str(manifest.get("title_id", "")).lower() != TITLE.lower():
+            raise Fail("it is a save of another game (%s)" % (manifest.get("game") or manifest.get("title_id") or "not named"))
+        members, total = [], 0
+        for member in z.infolist():
+            if not member.filename.startswith("save/") or member.is_dir():
+                continue   # (the manifest, a bug report's files)
+            rel = member.filename[len("save/"):]
+            if "\\" in rel or rel.startswith("/") or ":" in rel or any(p in ("", ".", "..") for p in rel.split("/")):
+                raise Fail("it holds a file outside the save (%s)" % member.filename)
+            if (member.external_attr >> 16) & 0o170000 == 0o120000:
+                raise Fail("it holds a link (%s)" % member.filename)
+            if rel.lower().endswith((".keys", ".keys.txt")):
+                continue   # (a key file: never part of a save)
+            total += member.file_size
+            members.append((member, rel))
+            if len(members) > ZIP_MAX_FILES or total > ZIP_MAX_BYTES:
+                raise Fail("it holds more than a save (%d files, %d MB so far)" % (len(members), total >> 20))
+        if not any(ZIP_SAVE_FILE.match(rel) for _, rel in members):
+            raise Fail("it holds no save of this game (no account.sav, option.sav or slot_NN/progress.sav)")
+        try:
+            for member, rel in members:
+                dest = os.path.join(into, *rel.split("/"))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with z.open(member) as src, open(dest, "xb") as out:   # (the CRC is checked as the member is read)
+                    shutil.copyfileobj(src, out)
+        except (zipfile.BadZipFile, EOFError, zlib.error) as e:
+            raise Fail("%s is damaged (%s)" % (path, e)) from None
+    return manifest
+
+
+def pack_nx2navi_zip(folder, out, game_version):
+    """The files of the save folder `folder` as an NX2navi share zip at `out`: manifest.json (no export time) and save/..., every
+    entry dated 2026-01-01 00:00. Returns the number of save files."""
+    names = sorted(os.path.relpath(os.path.join(root, f), folder).replace(os.sep, "/")
+                   for root, _, files in os.walk(folder) for f in files)
+    manifest = {"format": NX2NAVI_ZIP, "format_version": 1, "game": NX2NAVI_GAME, "title_id": TITLE.lower(),
+                "game_version": game_version or "", "nx2navi": "", "exported_by": "longshot_saves.py", "files": len(names),
+                "bug_report": False}
+    tmp = out + ".part"
+
+    def add(z, name, data):
+        info = zipfile.ZipInfo(name, ZIP_TIME)
+        info.compress_type, info.external_attr = zipfile.ZIP_DEFLATED, 0o644 << 16
+        z.writestr(info, data)
+
+    try:
+        with zipfile.ZipFile(tmp, "w") as z:
+            add(z, "manifest.json", json.dumps(manifest, indent=1) + "\n")
+            for name in names:
+                with open(os.path.join(folder, *name.split("/")), "rb") as f:
+                    add(z, "save/" + name, f.read())
+        os.replace(tmp, out)
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
+    return len(names)
+
+
 def to_text(args):
     text = save_text()
-    program, save = text_side(args, writing=False)
-    guards(args, [save], writing=False)
+    if not args.from_zip:
+        program, save = text_side(args, writing=False)
+        guards(args, [save], writing=False)
+        return to_text_from(args, text, program, save, save)
+    if args.name or args.from_dir:
+        raise Fail("--from-zip is the save: it takes no name and no --from")
+    with tempfile.TemporaryDirectory(prefix="oot-nx2navi-zip-") as tmp:
+        manifest = unpack_nx2navi_zip(args.from_zip, tmp)
+        args.source_project = args.source_project or "nx2navi"
+        args.source_version = args.source_version or manifest.get("nx2navi") or None
+        return to_text_from(args, text, FOLDER, tmp, args.from_zip)
+
+
+def to_text_from(args, text, program, save, where):
     if os.path.lexists(args.out) and not args.overwrite:
         raise Fail("%s already exists: pass --overwrite to replace it" % args.out)
     numbers = {int(n[5:]): n for n in slots(save)}
@@ -1327,7 +1441,7 @@ def to_text(args):
             settings.append(read_capped(path, MAX_SAVE_FILE, f))
         else:
             settings.append(None)
-            print("note: %s has no %s" % (save, f))
+            print("note: %s has no %s" % (where, f))
     names = read_names(args.names) if args.names else ()
     source = args.source_project or (program.name if program is not FOLDER else None)
     try:
@@ -1337,7 +1451,7 @@ def to_text(args):
     except text.Fail as e:
         raise Fail(str(e))
     body = text.dumps(doc).encode("ascii")
-    print("Read %d slot(s) (%s) from %s%s" % (len(chosen), ", ".join(numbers[n] for n in chosen), save,
+    print("Read %d slot(s) (%s) from %s%s" % (len(chosen), ", ".join(numbers[n] for n in chosen), where,
                                               "" if program is FOLDER else " (%s)" % program.display))
     for s in doc["slots"]:
         print("  slot_%02d: %s" % (s["slot"], slot_line(s["summary"])))
@@ -1372,6 +1486,8 @@ def from_text(args):
     for n in sorted(only or ()):
         if n not in files.slots:
             raise Fail("%s has no slot %d (it has %s)" % (args.file, n, ", ".join(str(s["slot"]) for s in doc["slots"])))
+    if args.to_zip:
+        return text_to_zip(args, text, files)
     program, dst = text_side(args, writing=True)
     fresh = program is FOLDER and (not os.path.lexists(dst) or not os.listdir(dst))   # (no game has its save there)
     guards(args, [dst], writing=not fresh)
@@ -1387,17 +1503,42 @@ def from_text(args):
                 raise Fail("the target keeps a save of another game version (flag list revision %d in %s; this file's is %d): "
                            "pass --other-version to write it anyway" % (revision, path, files.revision))
     with tempfile.TemporaryDirectory(prefix="oot-save-text-") as tmp:
-        for n, (progress, caption) in sorted(files.slots.items()):
-            os.makedirs(os.path.join(tmp, "slot_%02d" % n))
-            for f, data in (("progress.sav", progress), ("caption.sav", caption)):
-                with open(os.path.join(tmp, "slot_%02d" % n, f), "xb") as fh:
-                    fh.write(data)
-        for f, data in (("account.sav", files.account), ("option.sav", files.options)):
-            if data is not None:
-                with open(os.path.join(tmp, f), "xb") as fh:
-                    fh.write(data)
+        write_save_files(tmp, files)
         copy_saves(tmp, dst, backup_folder(args, "from-text", program.name), args.keep_settings, args.dry_run,
                    replace_all=args.replace_all, label="the text file %s" % args.file)
+
+
+def write_save_files(folder, files):
+    """The files of oot_save_text.Files as a save folder: slot_NN/progress.sav and caption.sav, account.sav, option.sav."""
+    for n, (progress, caption) in sorted(files.slots.items()):
+        os.makedirs(os.path.join(folder, "slot_%02d" % n))
+        for f, data in (("progress.sav", progress), ("caption.sav", caption)):
+            with open(os.path.join(folder, "slot_%02d" % n, f), "xb") as fh:
+                fh.write(data)
+    for f, data in (("account.sav", files.account), ("option.sav", files.options)):
+        if data is not None:
+            with open(os.path.join(folder, f), "xb") as fh:
+                fh.write(data)
+
+
+def text_to_zip(args, text, files):
+    """from-text --to-zip: the files as an NX2navi share zip (its Import a Save takes it: every slot of the save is replaced)."""
+    if args.name or args.to_dir or args.replace_all or args.keep_settings:
+        raise Fail("--to-zip makes a new zip: it takes no name, no --to, no --replace-all and no --keep-settings")
+    if os.path.lexists(args.to_zip) and not args.overwrite:
+        raise Fail("%s already exists: pass --overwrite to replace it" % args.to_zip)
+    with tempfile.TemporaryDirectory(prefix="oot-save-text-") as tmp:
+        write_save_files(tmp, files)
+        names = sorted("slot_%02d/%s" % (n, f) for n in files.slots for f in ("progress.sav", "caption.sav"))
+        names += [f for f, data in (("account.sav", files.account), ("option.sav", files.options)) if data is not None]
+        print("%s %s: %d save file(s) (%s) and a manifest.json, as NX2navi's own export writes them" %
+              ("Would make" if args.dry_run else "Making", args.to_zip, len(names), ", ".join(names)))
+        if args.dry_run:
+            print("Dry run: nothing was written")
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(args.to_zip)), exist_ok=True)
+        pack_nx2navi_zip(tmp, args.to_zip, text.KNOWN_REVISIONS.get(files.revision, {}).get("version"))
+    print("Wrote %s. NX2navi's Import a Save takes it and replaces the whole save with it (every slot)." % args.to_zip)
 
 
 def check_text(args):
@@ -1435,7 +1576,7 @@ def text_main(argv):
     sub = p.add_subparsers(dest="command", required=True)
 
     def common(q, writing):
-        q.add_argument("name", nargs="?", help="%s's save, or longshot (the default)" % ", ".join(e.name for e in OTHERS))
+        q.add_argument("name", nargs="?", help="the program whose save it is: longshot (the default), %s" % ", ".join(e.name for e in OTHERS))
         q.add_argument("--to" if writing else "--from", dest="to_dir" if writing else "from_dir", metavar="DIR",
                        help="the save folder %s (or one to search)" % ("to write into" if writing else "to read"))
         q.add_argument("--longshot", metavar="DIR", help="Longshot's data folder (Windows: the game folder)")
@@ -1455,6 +1596,7 @@ def text_main(argv):
     q.add_argument("--no-names", action="store_true", help="no flag names at all (the hashes are what count)")
     q.add_argument("--source-project", metavar="NAME", help="what made the save, if not the name given")
     q.add_argument("--source-version", metavar="VERSION", help="that project's version, for the file's provenance")
+    q.add_argument("--from-zip", metavar="ZIP", help="read an NX2navi share zip (NX2navi-save-*.zip) instead of a save folder")
     q.add_argument("--dry-run", action="store_true", help="say what would be written and write nothing")
     q = sub.add_parser("from-text", help="a text file's slots into a save")
     q.add_argument("file", help="the text file")
@@ -1463,6 +1605,8 @@ def text_main(argv):
     q.add_argument("--keep-settings", action="store_true", help="leave the target's option.sav (the game's settings) alone")
     q.add_argument("--other-version", action="store_true", help="write a file of a game version this tool does not know")
     q.add_argument("--backup-dir", metavar="DIR", help="where the backup of the overwritten save goes")
+    q.add_argument("--to-zip", metavar="ZIP", help="make an NX2navi share zip (its Import a Save takes it) instead of writing a save")
+    q.add_argument("--overwrite", action="store_true", help="with --to-zip: replace the zip when it is there")
     q.add_argument("--dry-run", action="store_true", help="say what would happen and change nothing")
     q = sub.add_parser("check-text", help="check a text file: format, game version, that every file can be made")
     q.add_argument("file", help="the text file")

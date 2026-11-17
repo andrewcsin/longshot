@@ -20,6 +20,8 @@ python -I scripts/longshot_saves.py check-text slot3.ootsave.json               
 python -I scripts/longshot_saves.py from-text slot3.ootsave.json                     # into Longshot (slot_03 replaced, the rest kept)
 python -I scripts/longshot_saves.py from-text slot3.ootsave.json relink --dry-run    # say what would happen, change nothing
 python -I scripts/longshot_saves.py from-text slot3.ootsave.json --to ~/new-folder   # the files, made in a new or empty folder
+python -I scripts/longshot_saves.py to-text --from-zip NX2navi-save-2026-11-12_10-00-00.zip --out theirs.ootsave.json
+python -I scripts/longshot_saves.py from-text slot3.ootsave.json --to-zip for-nx2navi.zip
 ```
 
 `NAME` is any program [`import` and `export` take](saves-script.md#the-script): `longshot` (the default), `hookshot`,
@@ -35,6 +37,7 @@ guards every copy has: it refuses while a game runs and while NX2navi has a save
 | `to-text --keep-date` | keep the date each slot was saved; without it the date is the scrubber's, 2026-01-01 00:00:00 |
 | `to-text --names FILE`, `--no-names` | flag names to try, one a line (each is kept only when its hash is in the save), or none at all |
 | `to-text --source-project`, `--source-version` | what made the save, for the file's provenance (the name given is the default) |
+| `to-text --from-zip ZIP`, `from-text --to-zip ZIP` | NX2navi's share zip ([below](#nx2navis-share-zip)) instead of a save folder |
 | `from-text --replace-all` | replace every slot of the target, not only the slots the file has |
 | `from-text --keep-settings` | leave the target's `option.sav` alone |
 | `from-text --other-version`, `check-text --other-version` | accept a game version this tool does not know (below) |
@@ -157,6 +160,17 @@ Longshot, Hookshot and ReLink `save/<user id>/` (the same id), an emulator's `<p
 It replaces the slots the text has and keeps the target's others (`--replace-all` replaces all); the target's settings stay
 unless the text has them (`to-text --settings`). A target with no save yet gets one made for Longshot, Hookshot and ReLink
 (on Windows when their game folder is there); for the others start the game once and save, as for `import` and `export`.
+
+## NX2navi's share zip
+
+NX2navi's players send each other one zip (`NX2navi-save-<date>_<time>.zip`: a `manifest.json` and the save's files under `save/`,
+its launcher's and its game's Export save write it, and a bug report attaches it). It is the game's own files, pictures
+and all. `to-text --from-zip` reads it with the checks NX2navi's own import makes (the manifest's format, format version and
+title id, every path inside `save/`, no link, 4,000 files and 256 MB at most, a save file in it, each file's CRC; key files are
+left out), so what players send can become text. `from-text --to-zip` makes one NX2navi's **Import a Save** takes: the files
+with a mid-grey picture, the manifest without an export time, every entry dated 2026-01-01; NX2navi replaces the whole save
+with it, every slot. Both directions were checked against NX2navi's own `launcher/saves.py` (its `export_save` zip read here,
+this tool's zip read by its `read_zip` and imported by its `import_zip`).
 
 ## Game versions
 

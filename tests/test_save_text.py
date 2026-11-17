@@ -7,6 +7,7 @@ import contextlib
 import copy
 import importlib.util
 import io
+import zipfile
 import json
 import os
 from pathlib import Path
@@ -963,6 +964,136 @@ class Commands(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("another game version", err)
         self.assertEqual(self.run_main("check-text", str(self.out), "--other-version")[0], 0)
+
+    # -- NX2navi's share zip
+    def nx2navi_zip(self, name="share.zip", manifest=None, members=None, attrs=None):
+        """A zip as NX2navi's export writes it: manifest.json and save/... (the made-up save of make_save by default)."""
+        folder = self.tmp / "zip-src"
+        if not folder.exists():
+            make_save(folder, slots=(1, 4))
+        manifest = {"format": "nx2navi-save", "format_version": 1, "game": "The Legend of Zelda: Ocarina of Time",
+                    "title_id": "0400486024dec000", "game_version": "1.1.1", "nx2navi": "0.9.9", "exported": "2026-11-12T10:00:00Z",
+                    "exported_by": "launcher", "files": 6, "bug_report": False} if manifest is None else manifest
+        path = self.tmp / name
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            if manifest is not False:
+                z.writestr("manifest.json", manifest if isinstance(manifest, str) else json.dumps(manifest, indent=1) + "\n")
+            for p in sorted(folder.rglob("*")) if members is None else ():
+                if p.is_file():
+                    z.write(p, "save/" + p.relative_to(folder).as_posix())
+            for member, data in (members or {}).items():
+                info = zipfile.ZipInfo(member)
+                info.external_attr = (attrs or {}).get(member, 0o644 << 16)
+                z.writestr(info, data)
+        return path
+
+    def test_to_text_reads_an_nx2navi_zip(self):
+        zip_path = self.nx2navi_zip()
+        out = self.to_text("--from-zip", str(zip_path))
+        doc = json.loads(self.out.read_text())
+        self.assertEqual([s["slot"] for s in doc["slots"]], [1, 4])
+        self.assertEqual(doc["provenance"]["source_project"], "nx2navi")
+        self.assertEqual(doc["provenance"]["source_project_version"], "0.9.9")
+        self.assertIn(str(zip_path), out)
+        self.assertNotIn("oot-nx2navi-zip", out)                         # (not the folder it was unpacked into)
+        self.assertNotIn("account", doc)
+        self.assertEqual(self.run_main("to-text", "--from-zip", str(zip_path), "--out", str(self.tmp / "s.json"), "--settings")[0], 0)
+        self.assertIn("account", json.loads((self.tmp / "s.json").read_text()))
+
+    def test_a_text_file_makes_an_nx2navi_zip(self):
+        make_save(self.hookshot)
+        self.to_text("hookshot", "--keep-date", "--settings")
+        zip_path = self.tmp / "for-nx2navi.zip"
+        code, out, err = self.run_main("from-text", str(self.out), "--to-zip", str(zip_path))
+        self.assertEqual(code, 0, err)
+        with zipfile.ZipFile(zip_path) as z:
+            self.assertIsNone(z.testzip())
+            names = z.namelist()
+            manifest = json.loads(z.read("manifest.json"))
+            self.assertEqual(sorted(names), ["manifest.json", "save/account.sav", "save/option.sav", "save/slot_00/caption.sav",
+                                             "save/slot_00/progress.sav", "save/slot_03/caption.sav", "save/slot_03/progress.sav"])
+            self.assertEqual(z.read("save/slot_03/progress.sav"), made_progress())
+            self.assertEqual(z.read("save/slot_03/caption.sav"), made_caption(jpeg=oot.grey_jpeg(543, 306)))
+            self.assertTrue(all(i.date_time == (2026, 1, 1, 0, 0, 0) for i in z.infolist()))     # (no time of ours in it)
+        self.assertEqual((manifest["format"], manifest["format_version"], manifest["title_id"], manifest["game_version"]),
+                         ("nx2navi-save", 1, "0400486024dec000", "1.1.1"))
+        self.assertEqual((manifest["files"], manifest["bug_report"], manifest["exported_by"]), (6, False, "longshot_saves.py"))
+        self.assertNotIn("exported", manifest)
+        # (and what NX2navi's import reads, this tool reads: back to the same text)
+        again = self.tmp / "again.json"
+        self.assertEqual(self.run_main("to-text", "--from-zip", str(zip_path), "--out", str(again), "--keep-date", "--settings")[0], 0)
+        a, b = json.loads(self.out.read_text()), json.loads(again.read_text())
+        for key in ("game", "names", "slots", "account", "options"):
+            self.assertEqual(a[key], b[key], key)
+
+    def test_zip_commands_refuse(self):
+        make_save(self.hookshot)
+        self.to_text("hookshot")
+        z = self.tmp / "x.zip"
+        for args in ((str(self.out), "hookshot", "--to-zip", str(z)), (str(self.out), "--to", str(self.tmp), "--to-zip", str(z)),
+                     (str(self.out), "--replace-all", "--to-zip", str(z))):
+            code, _, err = self.run_main("from-text", *args)
+            self.assertEqual(code, 1)
+            self.assertIn("takes no name", err)
+        self.assertEqual(self.run_main("from-text", str(self.out), "--to-zip", str(z), "--dry-run")[0], 0)
+        self.assertFalse(z.exists())
+        self.assertEqual(self.run_main("from-text", str(self.out), "--to-zip", str(z))[0], 0)
+        code, _, err = self.run_main("from-text", str(self.out), "--to-zip", str(z))
+        self.assertEqual(code, 1)
+        self.assertIn("already exists", err)
+        self.assertEqual(self.run_main("from-text", str(self.out), "--to-zip", str(z), "--overwrite")[0], 0)
+        self.assertFalse((self.tmp / "x.zip.part").exists())
+        code, _, err = self.run_main("to-text", "hookshot", "--from-zip", str(z), "--out", str(self.tmp / "q.json"))
+        self.assertEqual(code, 1)
+        self.assertIn("takes no name", err)
+
+    def test_an_nx2navi_zip_is_checked_as_nx2navi_checks_it(self):
+        good = {"format": "nx2navi-save", "format_version": 1, "title_id": "0400486024dec000"}
+        save = {"save/slot_00/progress.sav": made_progress(), "save/slot_00/caption.sav": made_caption()}
+
+        def refused(why, **kw):
+            path = self.nx2navi_zip(name="bad-%d.zip" % len(list(self.tmp.glob("bad-*"))), **kw)
+            code, _, err = self.run_main("to-text", "--from-zip", str(path), "--out", str(self.tmp / "o.json"), "--overwrite")
+            self.assertEqual(code, 1, why)
+            self.assertIn(why, err)
+            self.assertFalse((self.tmp / "o.json").exists())
+
+        refused("no manifest.json", manifest=False, members=save)
+        refused("cannot be read", manifest="not json", members=save)
+        refused("not an NX2navi save manifest", manifest=dict(good, format="other"), members=save)
+        refused("no format version", manifest={"format": "nx2navi-save", "title_id": "0400486024dec000"}, members=save)
+        refused("newer NX2navi", manifest=dict(good, format_version=2), members=save)
+        refused("another game", manifest=dict(good, title_id="0100000000010000", game="Another Game"), members=save)
+        refused("outside the save", manifest=good, members=dict(save, **{"save/../evil.sav": b"x"}))
+        refused("outside the save", manifest=good, members=dict(save, **{"save/a\\b.sav": b"x"}))
+        refused("outside the save", manifest=good, members=dict(save, **{"save//x.sav": b"x"}))
+        refused("holds a link", manifest=good, members=dict(save, **{"save/slot_01": b"/etc"}),
+                attrs={"save/slot_01": 0o120777 << 16})
+        refused("holds no save of this game", manifest=good, members={"save/notes.txt": b"x"})
+        refused("more than a save", manifest=good, members=dict(save, **{"save/f%d" % i: b"" for i in range(4001)}))
+        # (a bug report's own files and key files are not part of the save)
+        path = self.nx2navi_zip(name="ok.zip", manifest=good, members=dict(save, **{"bug-report/nx2navi.log": b"log",
+                                                                                      "save/title.keys": b"secret"}))
+        self.assertEqual(self.run_main("to-text", "--from-zip", str(path), "--out", str(self.out))[0], 0)
+        self.assertNotIn("secret", self.out.read_text())
+
+    def test_a_damaged_nx2navi_zip_is_refused(self):
+        path = self.nx2navi_zip()
+        data = bytearray(path.read_bytes())
+        info = zipfile.ZipFile(path).getinfo("save/slot_01/progress.sav")
+        data[info.header_offset + 30 + len(info.filename) + 40] ^= 0xFF      # (a byte in the member's data)
+        path.write_bytes(bytes(data))
+        code, _, err = self.run_main("to-text", "--from-zip", str(path), "--out", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertTrue("damaged" in err or "cannot be read" in err, err)
+        junk = self.tmp / "junk.zip"
+        junk.write_bytes(b"PK not a zip")
+        code, _, err = self.run_main("to-text", "--from-zip", str(junk), "--out", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertIn("cannot be read as a zip file", err)
+        code, _, err = self.run_main("to-text", "--from-zip", str(self.tmp / "none.zip"), "--out", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertIn("no file at", err)
 
     # -- ReLink next to the others
     def test_relink_is_a_program_like_the_others(self):

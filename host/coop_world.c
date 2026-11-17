@@ -30,8 +30,93 @@ static void owner_send(void *user, int member, int reliable, const uint8_t *b, s
     else to_many(w, w->room.area, reliable, b, n);
 }
 
+/* ---- the owner's batch (bytes) */
+
+static void put8(uint8_t **p, unsigned v) { *(*p)++ = (uint8_t)v; }
+static void put32(uint8_t **p, uint32_t v) { for (int i = 0; i < 4; i++) *(*p)++ = (uint8_t)(v >> (8 * i)); }
+static void put64(uint8_t **p, uint64_t v) { for (int i = 0; i < 8; i++) *(*p)++ = (uint8_t)(v >> (8 * i)); }
+typedef struct { const uint8_t *p; size_t n; int bad; } Rd;
+static uint8_t rd8(Rd *r) { if (!r->n) { r->bad = 1; return 0; } r->n--; return *r->p++; }
+static uint32_t rd32(Rd *r) { uint32_t v = 0; for (int i = 0; i < 4; i++) v |= (uint32_t)rd8(r) << (8 * i); return v; }
+static uint64_t rd64(Rd *r) { uint64_t v = 0; for (int i = 0; i < 8; i++) v |= (uint64_t)rd8(r) << (8 * i); return v; }
+
+static int batch_ok(const CoopWorldBatch *b) {
+    if (!b->area || !b->n || b->n > COOP_WORLD_BATCH_MAX) return 0;
+    for (unsigned i = 0; i < b->n; i++)
+        if (!b->e[i].id.key || !b->e[i].epoch || (b->e[i].flags & ~COOP_OBJ_FLAGS)) return 0;
+    return 1;
+}
+
+size_t coop_world_batch_pack(uint8_t *out, size_t cap, const CoopWorldBatch *b) {
+    if (!out || !b || !batch_ok(b)) return 0;
+    const size_t need = COOP_WORLD_BATCH_HEAD + (size_t)COOP_WORLD_BATCH_ENTRY * b->n;
+    if (cap < need) return 0;
+    uint8_t *p = out;
+    put8(&p, COOP_WORLD_VERSION), put8(&p, COOP_WORLD_BATCH), put64(&p, b->area), put8(&p, b->n);
+    for (unsigned i = 0; i < b->n; i++) put64(&p, b->e[i].id.session), put64(&p, b->e[i].id.key), put32(&p, b->e[i].epoch), put8(&p, b->e[i].flags);
+    return (size_t)(p - out);
+}
+
+int coop_world_batch_parse(const uint8_t *bytes, size_t n, CoopWorldBatch *out) {
+    if (!bytes || !out) return 0;
+    Rd r = {bytes, n, 0};
+    CoopWorldBatch b;
+    memset(&b, 0, sizeof b);
+    if (rd8(&r) != COOP_WORLD_VERSION || rd8(&r) != COOP_WORLD_BATCH) return 0;
+    b.area = rd64(&r), b.n = rd8(&r);
+    if (b.n > COOP_WORLD_BATCH_MAX) return 0;
+    for (unsigned i = 0; i < b.n; i++) b.e[i].id.session = rd64(&r), b.e[i].id.key = rd64(&r), b.e[i].epoch = rd32(&r), b.e[i].flags = rd8(&r);
+    if (r.bad || r.n || !batch_ok(&b)) return 0;
+    *out = b;
+    return 1;
+}
+
+static int batch_type(const uint8_t *bytes, size_t n) { return bytes && n >= 2 && bytes[0] == COOP_WORLD_VERSION && bytes[1] == COOP_WORLD_BATCH; }
+
+/* ---- the enemies this game lists (the functions that make them are below) */
+
+static CoopWorldEnemy *enemy_find(const CoopWorld *w, CoopObjectId id) {
+    for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++) {
+        const CoopWorldEnemy *e = &w->enemy[i];
+        if (e->used && e->id.key == id.key && e->id.session == id.session) return (CoopWorldEnemy *)e;
+    }
+    return NULL;
+}
+
+/* a kill of the life this entry is of is recorded: that life is over */
+static int enemy_killed(const CoopWorld *w, const CoopWorldEnemy *e) { return coop_ledger_killed(&w->ledger, e->id) >= e->gen; }
+
+/* The owner engine's events run inside its calls, which must not be entered again: an ask waits here for the end of the frame (the same ask is one),
+   and a hand-over's state goes into the ledger (a different engine). */
+static void ask_queue(CoopWorld *w, CoopObjectId id, int member) {
+    for (unsigned i = 0; i < w->asks; i++)
+        if (w->ask[i].member == member && w->ask[i].id.key == id.key && w->ask[i].id.session == id.session) return;
+    if (w->asks >= COOP_WORLD_ASKS) {
+        w->stats.asks_lost++;   /* (the asker replaces an owner that does not answer within COOP_OWNER_ASK_MS) */
+        return;
+    }
+    w->ask[w->asks].id = id, w->ask[w->asks].member = member, w->asks++;
+}
+
+/* A hand-over to this game: the old owner's state is every player's total of this enemy. Only a state that names this enemy in this area is taken. */
+static void take_state(CoopWorld *w, const CoopOwnerEvent *e) {
+    if (e->state_n) {
+        CoopLedgerDamageMsg m;
+        if (!coop_ledger_damage_parse(e->state, e->state_n, &m) || m.area != e->area || m.id.key != e->id.key || m.id.session != e->id.session) {
+            w->stats.refused++;
+            return;
+        }
+        coop_ledger_seed_take(&w->ledger, e->state, e->state_n, w->owner.now);
+    }
+    w->stats.handovers_taken++;
+}
+
 static void owner_event(void *user, const CoopOwnerEvent *e) {
     CoopWorld *w = user;
+    if (coop_world_on(w, COOP_WORLD_ENEMIES)) {
+        if (e->type == COOP_OWNER_EV_ASKED) ask_queue(w, e->id, e->member);
+        else if (e->type == COOP_OWNER_EV_GAINED && e->state) take_state(w, e);   /* (a state only comes with a hand-over) */
+    }
     if (w->sink.owned) w->sink.owned(w->sink.user, e);
 }
 
@@ -74,9 +159,20 @@ static void stop(CoopWorld *w) {
 }
 
 /* The room waits for its acceptance (a member arrived or left): the engines stop, nothing is run, sent, taken or recorded, and the ledger and the list of
-   this game's own breaks stay for this member id and this session. Another session (or none) while waiting forgets them. */
+   this game's own breaks and kills stay for this member id and this session, with what a life needs of the enemies (its percentage, that it is dead).
+   What was only listed, and the questions waiting for an answer, are dropped: the next walk lists again. Another session (or none) while waiting forgets
+   them. A member that arrives changes the count of players, and a life that started with another count must keep its percentage: that is why a started
+   life is kept. */
 static void wait(CoopWorld *w, int self, uint64_t session) {
     if (w->running) {
+        for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++) {
+            CoopWorldEnemy *e = &w->enemy[i];
+            if (!e->used || enemy_killed(w, e)) continue;
+            if (e->started) e->gone = 1;
+            else memset(e, 0, sizeof *e);
+        }
+        memset(w->ask, 0, sizeof w->ask);
+        w->asks = 0;
         memset(&w->owner, 0, sizeof w->owner);
         memset(w->slot, 0, sizeof w->slot);
         w->head = w->count = 0;
@@ -85,6 +181,7 @@ static void wait(CoopWorld *w, int self, uint64_t session) {
         memset(w->held, 0, sizeof w->held);
         memset(w->bucket, 0, sizeof w->bucket);
         memset(&w->room, 0, sizeof w->room);
+        w->in_seen = 0;
         w->running = 0, w->kept = 1, w->kept_self = self, w->kept_session = session;
     } else if (w->kept && (w->kept_self != self || w->kept_session != session)) {
         stop(w);
@@ -103,6 +200,15 @@ static void start(CoopWorld *w, int self, uint64_t session) {
     w->kept = 0, w->running = 1;
 }
 
+/* This game no longer lists them (another area, or the room no longer shares enemies): the owner engine is told, unless it drops them itself. */
+static void enemies_drop(CoopWorld *w, int unlist, uint64_t now) {
+    for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++)
+        if (unlist && w->enemy[i].used) coop_owner_unlist(&w->owner, w->enemy[i].id, now);
+    memset(w->enemy, 0, sizeof w->enemy);
+    memset(w->ask, 0, sizeof w->ask);
+    w->asks = 0;
+}
+
 void coop_world_room(CoopWorld *w, const CoopWorldRoom *r, uint64_t now) {
     const unsigned bits = r ? r->bits & COOP_WORLD_SUPPORTED : 0;
     if (!r || r->self < 1 || r->self > COOP_OWNER_MEMBERS) {
@@ -115,7 +221,10 @@ void coop_world_room(CoopWorld *w, const CoopWorldRoom *r, uint64_t now) {
         else if (w->running || w->kept) stop(w);
         return;
     }
-    if (!w->running || w->room.self != r->self || w->room.session[r->self] != session) start(w, r->self, session);
+    const int same = w->running && w->room.self == r->self && w->room.session[r->self] == session;
+    if (!same) start(w, r->self, session);
+    if (w->ledger.area != r->area) enemies_drop(w, 0, now);   /* another area (also after a wait): what was listed in the one left is gone, its kills are not */
+    else if (same && (w->room.bits & COOP_WORLD_ENEMIES) && !(bits & COOP_WORLD_ENEMIES)) enemies_drop(w, 1, now);   /* the room stops sharing enemies */
     w->room = *r, w->room.bits = bits;
     coop_owner_roster(&w->owner, r->session, r->accepted, now);
     coop_ledger_roster(&w->ledger, r->session, r->accepted, now);
@@ -147,7 +256,7 @@ int coop_world_push(CoopWorld *w, int event, int from, uint64_t session, const u
     if (from < 1 || from > COOP_OWNER_MEMBERS || from == w->room.self || !session || session != w->room.session[from] ||
         !(w->room.accepted >> from & 1) || !bytes || !n) return w->stats.refused++, 0;
     const int type_l = coop_ledger_type(bytes, n);
-    if (!coop_owner_type(bytes, n) && !type_l) return w->stats.refused++, 0;
+    if (!coop_owner_type(bytes, n) && !type_l && !batch_type(bytes, n)) return w->stats.refused++, 0;
     if (type_l == COOP_LEDGER_SET) {   /* the one big message: a newcomer's answer. One waits at a time, the newest. */
         if (n > COOP_LEDGER_SET_BYTES) return w->stats.refused++, 0;
         w->big.event = (uint8_t)(event != 0), w->big.from = (uint8_t)from, w->big.n = (uint16_t)n, w->big.session = session, w->big.at_ms = now;
@@ -195,12 +304,42 @@ static int allowance(CoopWorld *w, int from, unsigned entries, uint64_t now) {
     return 1;
 }
 
+/* The kill entries of a DELTA that this game can believe now: out is the same message with only those (0 when none). A kill ends a life, and the
+   room's key is shared, so a kill counts only for an enemy this game lists, of the life that is alive here or an earlier one, and either from the member
+   this game knows as its owner or when the totals already reach its life. A kill that is neither is counted (kills_unproven) and not kept; the ledgers'
+   periodic comparison brings a kill that was true but arrived before its proof. */
+static size_t proven_kills(CoopWorld *w, int from, const uint8_t *bytes, size_t n, uint8_t *out, size_t cap) {
+    CoopLedgerDeltaMsg m, ok;
+    if (!coop_ledger_delta_parse(bytes, n, &m)) return 0;
+    memset(&ok, 0, sizeof ok);
+    ok.area = m.area, ok.kind = m.kind;
+    for (unsigned i = 0; i < m.n; i++) {
+        const CoopWorldEnemy *e = enemy_find(w, m.e[i].id);
+        const int proven = e && m.e[i].value <= e->gen &&
+                           (enemy_killed(w, e) || coop_owner_owner(&w->owner, e->id, NULL) == from || coop_ledger_total(&w->ledger, e->id) >= e->base);
+        if (proven) ok.e[ok.n++] = m.e[i];
+        else w->stats.kills_unproven++;
+    }
+    return ok.n ? coop_ledger_delta_pack(out, cap, &ok) : 0;
+}
+
 static int deliver(CoopWorld *w, int from, uint64_t session, const uint8_t *bytes, size_t n, uint64_t now, int may_hold) {
+    uint8_t proven[COOP_LEDGER_DELTA_HEAD + 20 * COOP_LEDGER_DAMAGE_MAX];
     if (session != w->room.session[from] || !(w->room.accepted >> from & 1)) return w->stats.refused++, DROPPED;
     const int type_o = coop_owner_type(bytes, n), type_l = coop_ledger_type(bytes, n);
     if (type_o) {
         w->stats.taken++;
         if (coop_owner_receive(&w->owner, from, bytes, n, now) == COOP_OWNER_REFUSED) w->stats.refused++;
+        return DELIVERED;
+    }
+    if (batch_type(bytes, n)) {   /* the owner names what it owns: each is a sample of that owner's claim, which also tells the engine the owner is alive */
+        CoopWorldBatch m;
+        if (!(w->room.bits & (COOP_WORLD_ENEMIES | COOP_WORLD_BOSSES)) || !coop_world_batch_parse(bytes, n, &m)) return w->stats.refused++, DROPPED;
+        int refused = 0;
+        w->stats.taken++;
+        for (unsigned i = 0; i < m.n; i++)
+            refused |= coop_owner_sample(&w->owner, from, m.area, m.e[i].id, m.e[i].epoch, m.e[i].flags, now) == COOP_OWNER_REFUSED;
+        if (refused) w->stats.refused++;
         return DELIVERED;
     }
     if (!type_l) return w->stats.refused++, DROPPED;
@@ -218,6 +357,10 @@ static int deliver(CoopWorld *w, int from, uint64_t session, const uint8_t *byte
             return w->stats.expired++, DROPPED;
         }
         if (!allowance(w, from, entries, now)) return w->stats.limited++, DROPPED;
+        if (type_l == COOP_LEDGER_DELTA && kind == COOP_LEDGER_KILL) {   /* (a break needs no proof: it is one-way and ends nothing) */
+            n = proven_kills(w, from, bytes, n, proven, sizeof proven), bytes = proven;
+            if (!n) return DROPPED;
+        }
     }
     w->stats.taken++;
     if (coop_ledger_receive(&w->ledger, from, bytes, n, now) == COOP_LEDGER_REFUSED) w->stats.refused++;
@@ -235,6 +378,45 @@ static void hold(CoopWorld *w, const CoopWorldSlot *s) {
         return;
     }
     w->stats.lost++;
+}
+
+/* What this game owns, named to the members in its area every COOP_WORLD_BATCH_MS (a datagram: the next one says it again). */
+static void batch_send(CoopWorld *w, uint64_t now) {
+    if (!coop_world_on(w, COOP_WORLD_ENEMIES) || (w->batch_ms && now - w->batch_ms < COOP_WORLD_BATCH_MS)) return;
+    w->batch_ms = now;
+    const uint32_t who = coop_owner_area_members(&w->owner, w->room.area);
+    CoopWorldBatch m;
+    memset(&m, 0, sizeof m);
+    m.area = w->room.area;
+    for (unsigned i = 0;; i++) {
+        const int last = i >= COOP_OWNER_OBJECTS;
+        if (!last) {
+            const CoopOwnerObject *o = &w->owner.o[i];
+            if (o->used && o->owner == w->room.self && o->area == w->room.area)
+                m.e[m.n].id = o->id, m.e[m.n].epoch = o->epoch, m.e[m.n].flags = o->flags[w->room.self] & COOP_OBJ_FLAGS, m.n++;
+        }
+        if (m.n == COOP_WORLD_BATCH_MAX || (last && m.n)) {
+            uint8_t buf[COOP_WORLD_BATCH_HEAD + COOP_WORLD_BATCH_ENTRY * COOP_WORLD_BATCH_MAX];
+            const size_t len = coop_world_batch_pack(buf, sizeof buf, &m);
+            for (int to = 1; to <= COOP_OWNER_MEMBERS; to++)
+                if (len && (who >> to & 1)) to_one(w, to, 0, buf, len);
+            m.n = 0;
+        }
+        if (last) break;
+    }
+}
+
+static void answer_asks(CoopWorld *w, uint64_t now);
+static void enemies_frame(CoopWorld *w);
+
+/* A member that enters this game's area (or is heard again after this game waited) was not told the totals sent before it came, and the ledger sends a
+   changed total once: this game's own total of each enemy it has damaged goes out again, to everyone in the area (a total merges by the highest). */
+static void totals_for_newcomers(CoopWorld *w) {
+    const uint32_t in = coop_owner_area_members(&w->owner, w->room.area);
+    if (coop_world_on(w, COOP_WORLD_ENEMIES) && (in & ~w->in_seen))
+        for (unsigned i = 0; i < COOP_LEDGER_OBJECTS; i++)
+            if (w->ledger.d[i].used && w->ledger.d[i].area == w->room.area) w->ledger.d[i].sent_total = 0, w->ledger.d[i].sent_ms = 0;
+    w->in_seen = in;
 }
 
 void coop_world_frame(CoopWorld *w, uint64_t now) {
@@ -258,29 +440,206 @@ void coop_world_frame(CoopWorld *w, uint64_t now) {
         deliver(w, w->big.from, w->big.session, w->big_bytes, w->big.n, now, 0);
     }
     coop_owner_tick(&w->owner, now);
+    totals_for_newcomers(w);
     coop_ledger_tick(&w->ledger, now, coop_owner_area_members(&w->owner, w->room.area), coop_owner_area_lead(&w->owner, w->room.area, w->room.self));
+    batch_send(w, now);
+    answer_asks(w, now);
+    enemies_frame(w);
 }
 
 /* ---- breaks */
 
-static int own_has(const CoopWorld *w, uint64_t area, CoopObjectId id) {
-    for (uint32_t i = 0; i < w->own_n; i++)
-        if (w->own[i].area == area && w->own[i].id.key == id.key && w->own[i].id.session == id.session) return 1;
+static int own_has(const CoopWorld *w, uint64_t area, CoopObjectId id, int kill, uint32_t gen) {
+    for (uint32_t i = 0; i < w->own_n; i++) {
+        const CoopWorldOwn *o = &w->own[i];
+        if (o->area == area && o->id.key == id.key && o->id.session == id.session && o->kill == kill && o->gen == gen) return 1;
+    }
     return 0;
+}
+
+static void own_put(CoopWorld *w, CoopObjectId id, int kill, uint32_t gen) {
+    if (w->own_n < COOP_WORLD_OWN) w->own_n++;
+    else w->stats.own_full++;
+    CoopWorldOwn *o = &w->own[w->own_next];
+    o->area = w->room.area, o->id = id, o->kill = (uint8_t)kill, o->gen = gen;
+    w->own_next = (w->own_next + 1) % COOP_WORLD_OWN;
 }
 
 int coop_world_break(CoopWorld *w, CoopObjectId id, uint64_t now) {
     if (!coop_world_on(w, COOP_WORLD_BREAKABLES) || !coop_ledger_break(&w->ledger, id, now)) return 0;
-    if (w->own_n < COOP_WORLD_OWN) w->own_n++;
-    else w->stats.own_full++;
-    w->own[w->own_next].area = w->room.area, w->own[w->own_next].id = id;
-    w->own_next = (w->own_next + 1) % COOP_WORLD_OWN;
+    own_put(w, id, 0, 0);
     w->stats.breaks_sent++;
     return 1;
 }
 
 int coop_world_room_broke(const CoopWorld *w, CoopObjectId id) {
-    return coop_world_on(w, COOP_WORLD_BREAKABLES) && coop_ledger_broken(&w->ledger, id) && !own_has(w, w->room.area, id);
+    return coop_world_on(w, COOP_WORLD_BREAKABLES) && coop_ledger_broken(&w->ledger, id) && !own_has(w, w->room.area, id, 0, 0);
 }
 
 void coop_world_applied(CoopWorld *w) { w->stats.breaks_applied++; }
+
+/* ---- enemies */
+
+unsigned coop_world_life_pct(unsigned difficulty, unsigned players) {
+    if (difficulty != COOP_DIFFICULTY_AUTO || players <= 1) return 100;
+    const uint64_t pct = 100u + (uint64_t)COOP_WORLD_LIFE_PER_PLAYER_PCT * (players - 1u);
+    return pct > COOP_WORLD_LIFE_PCT_MAX ? COOP_WORLD_LIFE_PCT_MAX : (unsigned)pct;
+}
+
+uint32_t coop_world_scaled_damage(uint32_t damage, unsigned pct) {
+    if (!damage) return 0;
+    const uint64_t v = (uint64_t)damage * COOP_WORLD_LIFE_UNIT * 100u / (pct ? pct : 100u);
+    return v < 1 ? 1 : v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;
+}
+
+unsigned coop_world_difficulty(const CoopRules *rules) {
+    if (!rules || !rules->epoch || rules->features.count > COOP_FEATURE_MAX) return COOP_DIFFICULTY_OFF;   /* (read as rule_bits is) */
+    for (unsigned i = 0; i < rules->features.count; i++) {
+        const uint8_t *p = rules->features.bytes + 3 * i;
+        if (p[0] != COOP_RULE_DIFFICULTY) continue;
+        const int v = (int16_t)(uint16_t)(p[1] | (unsigned)p[2] << 8);
+        return v == COOP_DIFFICULTY_AUTO ? COOP_DIFFICULTY_AUTO : COOP_DIFFICULTY_OFF;
+    }
+    return COOP_DIFFICULTY_OFF;
+}
+
+/* A life starts: its percentage is fixed for as long as it lasts, whoever joins or leaves meanwhile. */
+static void start_life(CoopWorld *w, CoopWorldEnemy *e, unsigned pct_now) {
+    unsigned pct = pct_now ? pct_now : coop_world_life_pct(w->room.difficulty, coop_world_players(w));
+    if (pct < 100) pct = 100;
+    if (pct > COOP_WORLD_LIFE_PCT_MAX) pct = COOP_WORLD_LIFE_PCT_MAX;
+    e->started = 1, e->pct = pct;
+}
+
+static uint32_t remaining_of(const CoopWorld *w, const CoopWorldEnemy *e) {
+    const uint32_t total = coop_ledger_total(&w->ledger, e->id);
+    return total >= e->base ? 0 : e->base - total;
+}
+
+/* A free entry, or the memory of a life that nobody lists any more. */
+static CoopWorldEnemy *enemy_slot(CoopWorld *w) {
+    for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++)
+        if (!w->enemy[i].used) return &w->enemy[i];
+    for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++)
+        if (w->enemy[i].gone) return &w->enemy[i];
+    return NULL;
+}
+
+int coop_world_enemy_list(CoopWorld *w, CoopObjectId id, uint32_t base_life, unsigned flags, uint64_t now) {
+    if (!coop_world_on(w, COOP_WORLD_ENEMIES) || id.session || !id.key || !base_life || base_life > COOP_WORLD_BASE_LIFE_MAX || (flags & ~COOP_OBJ_FLAGS) ||
+        ((flags & COOP_OBJ_BOSS) && !coop_world_on(w, COOP_WORLD_BOSSES)))
+        return 0;
+    CoopWorldEnemy *e = enemy_find(w, id);
+    int created = 0, fresh = 0;
+    if (!e) {   /* the first listing: its life is the one alive (or the one that ended, for a game that learns of a kill it has not seen) */
+        if (!(e = enemy_slot(w))) return 0;
+        memset(e, 0, sizeof *e);
+        const uint32_t dead = coop_ledger_killed(&w->ledger, id);
+        e->used = 1, e->id = id, e->base = base_life * COOP_WORLD_LIFE_UNIT, e->gen = dead ? dead : 1;
+        created = fresh = 1;
+    } else if (e->gone) {
+        e->gone = 0;
+        if (enemy_killed(w, e)) {   /* listed again after its life ended and this game's actor left: a respawn, the next life */
+            e->gen = coop_ledger_gen(&w->ledger, id), e->started = 0, e->pct = 0, e->forgot = 0;
+            fresh = 1;
+        }
+    }
+    if (enemy_killed(w, e)) return 1;   /* a dead life is not offered to the election again */
+    if (fresh) {
+        coop_ledger_cap(&w->ledger, id, 2 * e->base, now);   /* no player's total can be more than twice the life */
+        if (coop_ledger_total(&w->ledger, id) > 0) start_life(w, e, 0);   /* the others hit it before this game listed it */
+    }
+    if (!coop_owner_list(&w->owner, id, flags, now)) {
+        if (created) memset(e, 0, sizeof *e);
+        return 0;
+    }
+    return 1;
+}
+
+void coop_world_enemy_unlist(CoopWorld *w, CoopObjectId id, uint64_t now) {
+    CoopWorldEnemy *e = w->running ? enemy_find(w, id) : NULL;
+    if (!e) return;
+    coop_owner_unlist(&w->owner, id, now);
+    if (e->started || enemy_killed(w, e)) e->gone = 1;   /* a life that started or ended is remembered (its percentage; whether a listing again is a respawn) */
+    else memset(e, 0, sizeof *e);
+}
+
+int coop_world_enemy_view(const CoopWorld *w, CoopObjectId id, CoopWorldEnemyView *out) {
+    const CoopWorldEnemy *e = coop_world_on(w, COOP_WORLD_ENEMIES) ? enemy_find(w, id) : NULL;
+    if (!e || e->gone || !out) return 0;
+    const int owner = coop_owner_owner(&w->owner, id, NULL), killed = enemy_killed(w, e);
+    out->owner = owner, out->mine = owner == w->room.self, out->started = e->started, out->killed = killed;
+    out->pct = e->started ? e->pct : coop_world_life_pct(w->room.difficulty, coop_world_players(w));
+    out->total = killed ? 0 : coop_ledger_total(&w->ledger, id);
+    out->remaining = killed ? 0 : remaining_of(w, e);
+    out->base = e->base;
+    return 1;
+}
+
+uint32_t coop_world_enemy_hit(CoopWorld *w, CoopObjectId id, uint32_t damage, unsigned pct_now, uint64_t now) {
+    CoopWorldEnemy *e = damage && coop_world_on(w, COOP_WORLD_ENEMIES) ? enemy_find(w, id) : NULL;
+    if (!e || e->gone || enemy_killed(w, e)) return 0;
+    if (!e->started) start_life(w, e, pct_now);
+    coop_ledger_hit(&w->ledger, id, coop_world_scaled_damage(damage, e->pct), now);
+    coop_owner_fight(&w->owner, id, 0, now);
+    w->stats.enemy_hits++;
+    return remaining_of(w, e);
+}
+
+int coop_world_enemy_kill(CoopWorld *w, CoopObjectId id, uint64_t now) {
+    CoopWorldEnemy *e = coop_world_on(w, COOP_WORLD_ENEMIES) ? enemy_find(w, id) : NULL;
+    if (!e || enemy_killed(w, e)) return 0;   /* (a life the room has ended already: the game's own death flow after the owner's word is no new kill) */
+    if (coop_owner_owner(&w->owner, id, NULL) != w->room.self && coop_ledger_total(&w->ledger, id) < e->base) return w->stats.kills_refused++, 0;
+    if (!coop_ledger_kill(&w->ledger, id, e->gen, now)) return 0;
+    own_put(w, id, 1, e->gen);
+    coop_owner_forget(&w->owner, id), e->forgot = 1;
+    w->stats.kills_sent++;
+    return 1;
+}
+
+int coop_world_room_killed(const CoopWorld *w, CoopObjectId id) {
+    const CoopWorldEnemy *e = coop_world_on(w, COOP_WORLD_ENEMIES) ? enemy_find(w, id) : NULL;
+    return e && !e->gone && enemy_killed(w, e) && !own_has(w, w->room.area, id, 1, e->gen);
+}
+
+int coop_world_enemy_hint(CoopWorld *w, CoopObjectId id, float mine_m, float owner_m, uint64_t now) {
+    const CoopWorldEnemy *e = coop_world_on(w, COOP_WORLD_ENEMIES) ? enemy_find(w, id) : NULL;
+    if (!e || e->gone || enemy_killed(w, e)) return 0;
+    return coop_owner_hint(&w->owner, id, mine_m, owner_m, now);
+}
+
+/* The questions the owner engine raised in this frame's calls, now that they are over: an enemy this game lists and that is alive is handed over with
+   every player's total (a state that cannot carry them is no hand-over: it would heal), any other is declined. */
+static void answer_asks(CoopWorld *w, uint64_t now) {
+    for (unsigned i = 0; i < w->asks; i++) {
+        const CoopWorldAsk a = w->ask[i];
+        const CoopWorldEnemy *e = coop_world_on(w, COOP_WORLD_ENEMIES) ? enemy_find(w, a.id) : NULL;
+        uint8_t state[COOP_OWNER_STATE_MAX];
+        size_t n = 0;
+        int give = e && !e->gone && !enemy_killed(w, e);
+        if (give) {
+            n = coop_ledger_seed_pack(&w->ledger, a.id, state, sizeof state);
+            give = n || !coop_ledger_total(&w->ledger, a.id);
+        }
+        if (give) {
+            if (coop_owner_answer(&w->owner, a.id, a.member, state, n, now)) w->stats.handovers_given++;
+        } else if (coop_owner_decline(&w->owner, a.id, a.member, now)) {
+            w->stats.asks_declined++;
+        }
+    }
+    w->asks = 0;
+}
+
+/* Once a frame, after the engines: a life the room ended leaves the election (the engine is told once), and a life another game began (its first total
+   arrived) starts here at the count this game sees now. */
+static void enemies_frame(CoopWorld *w) {
+    for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++) {
+        CoopWorldEnemy *e = &w->enemy[i];
+        if (!e->used) continue;
+        if (enemy_killed(w, e)) {
+            if (!e->forgot) coop_owner_forget(&w->owner, e->id), e->forgot = 1;
+        } else if (!e->started && coop_ledger_total(&w->ledger, e->id) > 0) {
+            start_life(w, e, 0);
+        }
+    }
+}

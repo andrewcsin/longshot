@@ -393,7 +393,7 @@ static void consent_and_off(void) {
     rule_bits = 0xffff;                               /* the rule is absent */
     step(500, &ctx);
     CHECK(W.n.walks == 0 && !W.world.running);
-    rule_bits = 2;                                    /* a kind this build does not act on */
+    rule_bits = 4;                                    /* a kind this build does not act on (drops: enemies, bit 2, are the layer's since round 2) */
     step(500, &ctx);
     CHECK(W.n.walks == 0 && !W.world.running);
     rule_bits = 1, W.share = 0, stores = 0;           /* this game opted out */

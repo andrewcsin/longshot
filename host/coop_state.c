@@ -422,7 +422,10 @@ static const CoopFeatureRule feature_rules[] = {
      "Players in the same map follow the furthest-ahead clock. A song, a bed or a cutscene's fixed hour moves everyone there. The time is saved with the game. Each player can opt out with coop_clock_follow=0."},
     // The shared world (host/coop_world.h): bits of what is shared with everyone in the same area. Absent and 0 are off; each player may opt out locally.
     {COOP_RULE_WORLD, "coop_world", 0, 63, 0, "Shared world",
-     "Add: 1 pots and crates broken for everyone in the area. Bits this build does not act on change nothing. Each player may opt out."},
+     "Add: 1 pots and crates broken for everyone in the area; 2 enemies (built as a layer: the game does not list any yet). Bits this build does not act on change nothing. Each player may opt out."},
+    // Shared difficulty (host/coop_world.h): 1 gives a shared enemy 40% more life for each extra player in its area (at most 400%), fixed when its fight starts. Absent and 0 are off.
+    {COOP_RULE_DIFFICULTY, "coop_difficulty", 0, 1, 0, "Shared difficulty",
+     "On: shared enemies have 40% more life for each extra player in their area (up to 400%), fixed when the fight starts. Needs coop_world bit 2."},
 };
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop

@@ -7,7 +7,9 @@
        decides nothing and touches no engine. The game side holds one lock around every call of this layer, so push and the rest never overlap.
      - the game's own thread (Link's update, once a frame): coop_world_room says what the room allows and where this game is; coop_world_frame
        takes what was pushed through the checks below into the engines, runs their timers and sends what they say.
-     - the same thread asks what to do: coop_world_break (this game broke something) and coop_world_room_broke (the room broke it).
+     - the same thread asks what to do: coop_world_break (this game broke something) and coop_world_room_broke (the room broke it); for enemies
+       (round 2) the walk lists each one it has (coop_world_enemy_list, every walk), tells the layer each hit and each death (coop_world_enemy_hit, _kill),
+       reads what is left of an enemy's life and whether the room killed it (_view, coop_world_room_killed) and says how near its Link is (_hint).
 
    What is checked, in this order, before anything a peer said changes anything here:
      1. the room's signed rule says this kind of thing is shared (`bits`), this game has not opted out, the room is accepted on a normal save
@@ -16,7 +18,9 @@
      3. a break or a damage total counts only from a member this game has heard name its own area in a PRESENT: until then it waits (at most
         COOP_WORLD_WAIT_MS) and is then dropped, which the ledgers' periodic comparison repairs;
      4. at most COOP_WORLD_DELTA_BURST entries of break or kill at once and COOP_WORLD_DELTA_PER_S a second from one session (the rest is repaired
-        by the comparison, never lost for good).
+        by the comparison, never lost for good);
+     5. a kill is taken only for an enemy this game lists, of the life it has or an earlier one, from the member it knows as the owner or when the
+        totals reach the life (kills_unproven counts the rest).
    What the game side must then still check is its own: that the thing exists in its own listing now and that the effect goes in through the
    game's own routine. This layer never writes anything but its own memory.
 
@@ -34,17 +38,17 @@
 /* the room's signed rule coop_world (COOP_RULE_WORLD, coop_state.h): bits, 0 (the default and an absent rule) is off */
 enum {
     COOP_WORLD_BREAKABLES = 1,   /* a pot, a crate: one break is true for everyone in the area */
-    COOP_WORLD_ENEMIES = 2,      /* enemies, townspeople and animals (a later change) */
+    COOP_WORLD_ENEMIES = 2,      /* enemies (the family the game side lists; round 2: the Deku Baba): one life, one owner, one kill for everyone in the area */
     COOP_WORLD_DROPS = 4,
     COOP_WORLD_SHOTS = 8,
     COOP_WORLD_MADE = 16,
     COOP_WORLD_BOSSES = 32,
     COOP_WORLD_BITS = 63,
-    COOP_WORLD_SUPPORTED = COOP_WORLD_BREAKABLES   /* the bits this build acts on: a room that signs more changes nothing for the rest */
+    COOP_WORLD_SUPPORTED = COOP_WORLD_BREAKABLES | COOP_WORLD_ENEMIES   /* the bits this build acts on: a room that signs more changes nothing for the rest */
 };
 enum {
     COOP_WORLD_SLOTS = 32,               /* pushed and not yet taken (a SET, up to 15,374 bytes, has a slot of its own) */
-    COOP_WORLD_SLOT_BYTES = 1024,        /* PRESENT is at most 832, OWNERS 971, STATE 224 */
+    COOP_WORLD_SLOT_BYTES = 1024,        /* PRESENT is at most 832, OWNERS 971, BATCH 1019, STATE 224 */
     COOP_WORLD_PER_FRAME = 24,           /* inputs taken per frame */
     COOP_WORLD_WAIT = 12,                /* inputs that wait for a sender's PRESENT */
     COOP_WORLD_WAIT_BYTES = 352,         /* a DELTA is at most 12 + 20 * 16 = 332 bytes, a DAMAGE 31 + 12 * 16 = 223 */
@@ -52,8 +56,33 @@ enum {
     COOP_WORLD_DELTA_BURST = 32,
     COOP_WORLD_DELTA_PER_S = 8
 };
+/* enemies: the layer's life unit is a hundredth of a game life point, so a scaled hit (a hit of 2 on an enemy with 140% of its life counts 142, not 1 or 2)
+   is never rounded away */
+enum {
+    COOP_WORLD_ENEMIES_MAX = 64,           /* enemies tracked in this game's area (the ledger keeps totals for 64) */
+    COOP_WORLD_LIFE_UNIT = 100,
+    COOP_WORLD_LIFE_PER_PLAYER_PCT = 40,   /* difficulty (rule 51 = 1): the enemy's life is +40% for each extra player in the area ... */
+    COOP_WORLD_LIFE_PCT_MAX = 400,         /* ... at most +300% */
+    COOP_WORLD_BASE_LIFE_MAX = 4096,       /* game life points of one enemy */
+    COOP_WORLD_ASKS = 8                    /* hand-over questions waiting to be answered */
+};
+enum { COOP_DIFFICULTY_OFF = 0, COOP_DIFFICULTY_AUTO = 1 };
 /* milliseconds */
-enum { COOP_WORLD_WAIT_MS = 3000 };
+enum { COOP_WORLD_WAIT_MS = 3000, COOP_WORLD_BATCH_MS = 250 };   /* (ten batches in a row lost, at one in five lost, to make a live owner silent for 2.5 s) */
+
+/* The owner's batch (a datagram of kind 11, type 8 beside the engines' 1..7 and 16..20): every enemy the sender owns, named at least every
+   COOP_WORLD_BATCH_MS, with its epoch and what the sender says of it. The owner engine takes an owner that is not heard for COOP_OWNER_SILENT_MS (2.5 s)
+   for gone, so without it ownership would pass back and forth between two games that are both there; a batch is also where the state of an enemy that
+   moves will ride (a later round: this one shares the life and the death of enemies that stand still). u8 version (COOP_WORLD_VERSION), u8 type
+   COOP_WORLD_BATCH, u64 area, u8 n (1..COOP_WORLD_BATCH_MAX), n x (id, u32 epoch, u8 flags COOP_OBJ_*). Every parser takes exactly its length. */
+enum { COOP_WORLD_VERSION = 1, COOP_WORLD_BATCH = 8, COOP_WORLD_BATCH_MAX = 48, COOP_WORLD_BATCH_HEAD = 11, COOP_WORLD_BATCH_ENTRY = 21 };
+typedef struct {
+    uint64_t area;
+    uint8_t n;
+    struct { CoopObjectId id; uint32_t epoch; uint8_t flags; } e[COOP_WORLD_BATCH_MAX];
+} CoopWorldBatch;
+size_t coop_world_batch_pack(uint8_t *out, size_t cap, const CoopWorldBatch *b);   /* 0 when it does not fit or is not valid */
+int coop_world_batch_parse(const uint8_t *bytes, size_t n, CoopWorldBatch *out);   /* 1 when exact and valid */
 
 /* A datagram (kind 11) or a reliable event (kind 12) to one member; 1 when queued, 0 when it was not (no room, not in a room). */
 typedef struct {
@@ -78,16 +107,24 @@ typedef struct {
     uint64_t area;                               /* coop_owner_area_token of this game's map; 0: not in a world (title, loading) */
     unsigned status;                             /* COOP_OWNER_ST_*: this game is loading, paused, dead or downed */
     unsigned holding;                            /* see above: only with bits 0 */
+    unsigned difficulty;                         /* rule 51 coop_difficulty: COOP_DIFFICULTY_OFF (also absent) or COOP_DIFFICULTY_AUTO */
 } CoopWorldRoom;
 
 typedef struct {
     uint32_t pushed, lost, taken, refused, waited, expired, limited, breaks_sent, breaks_known, breaks_applied, own_full;
+    uint32_t enemy_hits, kills_sent, kills_refused, kills_unproven, handovers_given, handovers_taken, asks_declined, asks_lost;
 } CoopWorldStats;
 
 typedef struct { uint8_t event, from; uint16_t n; uint64_t session, at_ms; uint8_t bytes[COOP_WORLD_SLOT_BYTES]; } CoopWorldSlot;
 typedef struct { uint8_t used, from; uint16_t n; uint64_t session, at_ms; uint8_t bytes[COOP_WORLD_WAIT_BYTES]; } CoopWorldHeld;
 typedef struct { uint64_t session, at_ms; uint32_t tokens; } CoopWorldBucket;
-typedef struct { uint64_t area; CoopObjectId id; } CoopWorldOwn;
+/* a break (kill 0) or a kill (kill 1, gen: the life that ended) this game made itself: the room never applies it back to this game */
+typedef struct { uint64_t area; CoopObjectId id; uint32_t gen; uint8_t kill; } CoopWorldOwn;
+/* an enemy this game lists: the capacity it was listed with (game life points times COOP_WORLD_LIFE_UNIT), the life (generation) it is of, the life
+   percentage that life started with, and the facts a life keeps while this game's listing does not: gone (the walk unlisted it: a started or dead life is
+   remembered, any other is freed), forgot (the owner engine was told the life is over) */
+typedef struct { CoopObjectId id; uint32_t base, pct, gen; uint8_t used, started, gone, forgot; } CoopWorldEnemy;
+typedef struct { CoopObjectId id; int member; } CoopWorldAsk;
 
 typedef struct {
     CoopWorldSink sink;
@@ -108,6 +145,11 @@ typedef struct {
     CoopWorldBucket bucket[COOP_OWNER_MEMBERS + 1];
     CoopWorldOwn own[COOP_WORLD_OWN];
     uint32_t own_n, own_next;
+    CoopWorldEnemy enemy[COOP_WORLD_ENEMIES_MAX];
+    CoopWorldAsk ask[COOP_WORLD_ASKS];           /* the owner engine's ASKED events, answered once the engine call that raised them is over */
+    unsigned asks;
+    uint64_t batch_ms;                           /* when this game last named what it owns (COOP_WORLD_BATCH_MS) */
+    uint32_t in_seen;                            /* the members in this game's area at the last frame: a member that was not is told this game's damage totals again */
     CoopWorldStats stats;
 } CoopWorld;
 
@@ -137,6 +179,54 @@ int coop_world_break(CoopWorld *w, CoopObjectId id, uint64_t now);
 int coop_world_room_broke(const CoopWorld *w, CoopObjectId id);
 /* The game side applied the room's break to its copy (counted). */
 void coop_world_applied(CoopWorld *w);
+
+/* ---- enemies (this game's own area; the room must share COOP_WORLD_ENEMIES) */
+/* The percentage of an enemy's life a hit counts against: 100 with the difficulty off or one player, else 100 + COOP_WORLD_LIFE_PER_PLAYER_PCT for each
+   player beyond the first (the count is coop_world_players), at most COOP_WORLD_LIFE_PCT_MAX. */
+unsigned coop_world_life_pct(unsigned difficulty, unsigned players);
+/* A hit of `damage` game life points counted against an enemy whose life is pct percent of its own: damage * 100 * 100 / pct layer units, at least 1
+   (0 for no damage; a pct of 0 is taken as 100; saturates at 2^32 - 1). */
+uint32_t coop_world_scaled_damage(uint32_t damage, unsigned pct);
+/* The rule's value of rule 51 (coop_difficulty) in a signed room: COOP_DIFFICULTY_AUTO only for the value 1; absent, 0, negative or any other value is
+   COOP_DIFFICULTY_OFF. The caller puts it in CoopWorldRoom.difficulty. */
+unsigned coop_world_difficulty(const CoopRules *rules);
+
+/* One enemy as this game's walk lists it, every walk (a listing not repeated is dropped by the owner engine): id (a placed one: session 0 and the
+   placement hash), the game life points it has when it is whole (1..COOP_WORLD_BASE_LIFE_MAX; the first listing's number stands), flags COOP_OBJ_*
+   (COOP_OBJ_BOSS only when the room shares bosses). 1 when listed, 0 when the world is off for enemies, the id, the life or the flags are not valid or
+   the table is full. A first listing makes the enemy known to the owner election (whoever lists it can come to own it) and caps any one player's total at
+   twice the life. A listing of a life that is over (the room killed it) is 1 and is not offered to the election. An enemy that was unlisted (below) after
+   its life ended and is listed again is the next life: new totals, a percentage not yet fixed. */
+int coop_world_enemy_list(CoopWorld *w, CoopObjectId id, uint32_t base_life, unsigned flags, uint64_t now);
+/* This game no longer has it (the area unloaded it, the actor is gone): an owner says so and the next lister takes it. The totals stay, and a life that
+   started or ended is remembered (its percentage; that a listing again is a respawn): call it when the actor leaves, not before. */
+void coop_world_enemy_unlist(CoopWorld *w, CoopObjectId id, uint64_t now);
+typedef struct {
+    int owner;           /* the member that owns it, 0 for none yet (or for a dead one) */
+    int mine;            /* this game owns it */
+    int started;         /* its life has started (a first total above 0): pct is fixed from then on */
+    int killed;          /* a kill of its life is recorded (by anyone, this game included): the life is over */
+    unsigned pct;        /* the percentage a hit counts against: the life's own once started, else the one a hit now would start it with */
+    uint32_t total;      /* every player's total of this life, layer units (0 once it is killed: the ledger forgets it) */
+    uint32_t remaining;  /* capacity minus the total, never below 0, layer units; 0 when killed. The game lowers its copy's life to ceil(remaining / COOP_WORLD_LIFE_UNIT), never raises it */
+    uint32_t base;       /* capacity, layer units */
+} CoopWorldEnemyView;
+/* 1 and the facts when the enemy is listed (listed and not unlisted since) and the world shares enemies, else 0. */
+int coop_world_enemy_view(const CoopWorld *w, CoopObjectId id, CoopWorldEnemyView *out);
+/* This game's own hit: `damage` game life points, counted as the life's percentage says. The first hit (or a first remote total) of a life fixes pct
+   (pct_now: what the caller used, kept within 100 and COOP_WORLD_LIFE_PCT_MAX; 0: the one for the players in the area now); a life that started ignores
+   pct_now. Returns what is left of the enemy's life, layer units, after it (0 is dead), or 0 when nothing was counted: the enemy is not listed, the
+   world is off for enemies, there was no damage or the life is over. The enemy keeps its owner for COOP_OWNER_FIGHT_MS. */
+uint32_t coop_world_enemy_hit(CoopWorld *w, CoopObjectId id, uint32_t damage, unsigned pct_now, uint64_t now);
+/* This game's own death flow ran for the enemy. Recorded and sent when this game owns it, or the totals already reach its life; a copy with less is
+   refused (kills_refused): it never ends a life that the owner has not. 1 when new and sent, 0 otherwise, also when the room has killed it already (the
+   game's own death after the owner's word is no new kill and no refusal). The election forgets the enemy at once. */
+int coop_world_enemy_kill(CoopWorld *w, CoopObjectId id, uint64_t now);
+/* 1 when the room killed the enemy's life and this game did not: the game side makes its copy die (its own death flow, never a write of a flag). */
+int coop_world_room_killed(const CoopWorld *w, CoopObjectId id);
+/* How far this game's Link and the owner's Link are from the enemy, metres (negative: not known): a nearer player is given the enemy after a while,
+   out of a fight. 1 when an ask for it was sent. The owner's answer (the totals in the state) and the new owner's claim need nothing more from the game. */
+int coop_world_enemy_hint(CoopWorld *w, CoopObjectId id, float mine_m, float owner_m, uint64_t now);
 
 /* ---- questions for the game side and for logs */
 int coop_world_on(const CoopWorld *w, unsigned bit);            /* 1 when the room shares this kind of thing now (engines run, game in an area) */

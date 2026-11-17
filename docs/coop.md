@@ -1004,7 +1004,7 @@ co-op registry before using it. This is the allocation table; a reservation is n
 | 8 | HIT | Reserved by `coop-hits` (committed-hit observations there) |
 | 9 | COMBAT_CONTROL | Reserved by `coop-hits` |
 | 10 | ATTACK | Reserved by `coop-hits` |
-| 11 | WORLD | The shared world's replaceable datagrams: one batch of every object the sender owns (10–15 Hz, the world layer's); `host/coop_owner.h`'s PRESENT and OWNERS ride here. See [The shared world](#the-shared-world-owners-and-ledgers) |
+| 11 | WORLD | The shared world's replaceable datagrams: the owner's **batch** (type 8, every 250 ms to the members in the area: each enemy the sender owns with its epoch and flags; `host/coop_world.h`); `host/coop_owner.h`'s PRESENT and OWNERS ride here. See [The shared world](#the-shared-world-owners-and-ledgers) |
 | 12 | WORLD_EVENT | The shared world's reliable events, carried by EVENT16/ACK17: spawn, remove, break, kill; `host/coop_owner.h`'s CLAIM, RELEASE, ASK, STATE and ACK; `host/coop_ledger.h`'s DAMAGE, DELTA, SET_ASK and SET |
 | 13 | CLOCK | Shared day and night (rule 57): `host/coop_clock.[ch]` (the message and the engine), `host/oot_coop_clock.c`; formerly reserved as AREA by `coop-area` |
 | 14 | WARP | Reserved by `coop-warp`; that branch currently uses POS |
@@ -2787,8 +2787,8 @@ guest memory and opens no socket: `host/coop_owner.[ch]` (who runs an object whi
 `host/coop_ledger.[ch]` (what every peer keeps so that a hit counts once and a broken thing stays broken). A game layer feeds them
 what its actor walk lists and what the session delivers and sends what they return; the game side is each feature's own change.
 There is no host and no server: an owner is a function of what every peer already has, and every figure merges in an order-free way.
-They add no wire kind of their own: their messages start with a version byte and a type byte (owner 1–7, ledger 16–20) and ride kinds 11
-and 12 above.
+They add no wire kind of their own: their messages start with a version byte and a type byte (owner 1–7, ledger 16–20, and the layer's own
+owner batch, type 8) and ride kinds 11 and 12 above.
 
 ### Owner election (`coop_owner.h`)
 
@@ -2842,25 +2842,41 @@ The status of each part is said where it is described: **built** means the code 
 two-game proof of its round exists; **design** means this text is the contract the round will be checked against.
 
 - **Shared: things that have one true state for everyone in the same area.** A broken pot or crate (design: round 1), an enemy and its
-  death (design: round 2), a boss and its fight (design: round 3). **Not shared, each game's own:** hearts, magic, the damage Link
+  death (round 2: the layer is built and tested without a game, the game side is not), a boss and its fight (design: round 3). **Not shared, each game's own:** hearts, magic, the damage Link
   takes, the player's own death, drops and pickups (a pot's rupee is rolled in each game; sharing drops is a later change), progress
   sync's pools and counts, anything a player moves without breaking it, platform timing, enemy shots and bombs, cutscenes.
 - **One owner per shared object, no host.** An enemy or boss has one owner at a time, chosen by the rules of "Owner election" above: the
   lowest accepted session among the members in the same area that list it and are fit, epoch+1 after 2.5 s of silence or at once when
   the owner leaves, changes area, loads or is downed; a nearer player may ask for it out of a fight. A hand-over carries every
-  player's damage total, so it never heals. A broken thing has **no owner**: a break is true for everyone the moment anyone does it.
+  player's damage total, so it never heals. A broken thing has **no owner**: a break is true for everyone the moment anyone does it. A copy
+  hears that its owner is still there from the owner's **batch** (every 250 ms, to the members in the area): without it the 2.5 s silence rule
+  would pass an enemy back and forth between two games that are both there.
 - **Damage is counted once** by the cumulative totals of "Ledgers": each player's running total per enemy life, merged by the highest,
   then summed, applied by the owner through the game's own life step; a copy that a player hits is held at 1 life until the owner's sum
   says dead; a kill is a set entry (object, life generation). A boss kill is never a write: it is the owner's own death flow, and the
   boss's end set (its beaten flags and played events) is applied once in each game from one proven death.
+- **Enemies in the layer (built, game-free: `host/coop_world.[ch]`; bit 2 of rule 48).** The layer's life unit is a hundredth of a game life point,
+  so scaling never rounds a hit away: an enemy's capacity is its life times 100 and a hit of `d` points counts `d x 10,000 / pct` units, at least 1.
+  Only a placed enemy is listed (its placement hash, 1 to 4,096 life points, 64 at a time) and every walk lists it again; the first listing's life
+  stands and caps any one player's total at twice of it. A life starts at its first total above 0 (this game's own hit, or the first total that
+  arrives from another player) and its percentage is fixed from then on: a member that joins or leaves, also through the room's waiting, changes
+  nothing in a life that has started. A kill is recorded and sent once by the game that owns the enemy, or by any game once the totals reach the
+  life; a copy with less is refused (it never ends a life the owner has not). A game takes a kill that arrives only for an enemy it lists, of the
+  life it has or an earlier one, and from the member it knows as its owner or when the totals reach the life (any other is counted and kept
+  nowhere; the comparison of the sets repairs a true kill that arrived before its proof). A dead life is not offered to the election, and an
+  enemy listed again after this game's own actor left is the next life, with new totals. A hand-over is answered only for an enemy that is alive and
+  listed, with every player's total in the state; one that cannot carry them is declined. A game that enters the area is told every player's total
+  again, because the ledger sends a changed total once (a total that reaches a game before that game has heard the sender's PRESENT waits 3 s and is
+  then dropped: the sender's next hit repairs it). **Limit:** a game that leaves the area and comes back starts its own total at 0 while the
+  others still hold its old one, so its first hits after it comes back count only once they pass that.
 - **A forged death must not become progress.** A kill or a break is applied only when the signed room rule is present and on for that kind,
   this game has not opted out, the room is accepted and backed up on a normal save (never a temporary copy), the sender is a current
   accepted session in this game's area and fit, the object exists in this game's own listing, and, for a kill, the sender owns the object or
   the merged totals reach its life; at a bounded rate and age; and the effect goes in through the game's own routine, so the game's rules
   decide what it sets. The room key is shared: this limits what a lie costs (one object, once) and is not protection against a dishonest
   invited player.
-- **Room rule and default.** `coop_world` is signed rule 48, 0 to 63, **default 0 and absent means off**: bit 1 breakables, 2 enemies,
-  townspeople and animals, 4 drops, 8 enemy shots, 16 made objects, 32 bosses (bosses are their own bit so ordinary enemies can be shared
+- **Room rule and default.** `coop_world` is signed rule 48, 0 to 63, **default 0 and absent means off**: bit 1 breakables, 2 enemies (this
+  build acts on bits 1 and 2), 4 drops, 8 enemy shots, 16 made objects, 32 bosses (bosses are their own bit so ordinary enemies can be shared
   before a boss is). A game opts out locally with `coop_world_share=0` (`longshot_options.ini`) or `HOS_COOP_WORLD_SHARE=0` (the environment wins);
   an opted-out game sends nothing, applies nothing and runs no world engine. With co-op off, the rule absent or the opt-out, Link's update
   returns before any read of the game.
@@ -2871,22 +2887,27 @@ two-game proof of its round exists; **design** means this text is the contract t
   room again) the shared world **waits**: nothing runs, is sent, taken or recorded (so a pot that breaks meanwhile is not shared), and the breaks this
   game knew stay as long as its own session is the same, so the member that arrives is given them when the room is accepted again. Anything else
   that takes consent away (the rule off, an opt-out, a temporary copy, a game that is not played, leaving the room, another session) forgets them.
-- **Difficulty by the number of players in the area** (rule 51 `coop_difficulty`, design: round 2): per extra accepted player in the
-  same area, enemy life +40% (cap 300%), damage Link takes +20% (cap 200%), boss life +100% (cap 800%), snapshotted when an enemy's life
-  starts and never changed during that life, applied once by the owner with a fixed-point carry (small hits are not rounded away, healing
-  and scripted changes are not scaled). The numbers are the other project's starting point and are **not measured here**.
-- **New message kinds, new version.** Kinds 11 and 12 raise the co-op version in the first commit that sends them (see "Co-op version").
+- **Difficulty by the number of players in the area** (rule 51 `coop_difficulty`, **built** in the layer: signed, 0 off and the default, 1 on;
+  absent, negative or any other value is off): a shared enemy has 100% of its life plus 40% for each accepted member in the same area beyond
+  the first (this game counted when it is fit), at most 400%: 2 players 140%, 3 players 180%, 4 players 220%, 8 players 380%, 9 or more 400%.
+  The percentage is fixed when the enemy's life starts and never changes during it, so a player who joins or leaves neither heals nor kills it; each
+  game scales its own hits by the percentage it fixed (units above: a hit of 2 at 140% counts 142 of 200, a hit of 1 at 400% counts 25). The damage
+  Link takes (+20% per extra player) and a boss's life (+100%) are designed and not built. The numbers are the other project's starting point,
+  described and not copied, and are **not measured here**: two players do not both stand in reach of the same enemy all the time, so +40% is a
+  guess meant to keep a fight both join shorter than alone and one only one fights longer, not a slog.
+- **New message kinds, new version.** Kinds 11 and 12 raise the co-op version in the first commit that sends them (see "Co-op version"); the
+  commit that first sends an enemy message, the owner's batch among them, raises it again.
 
 ### Reserved numbers
 
-Every new rule defaults to 0 and **absent means off**. Numbers in use today are 16, 18–21, 30–48, 57 (`coop_clock`), 64, 66 (`coop_story_scenes`), 72, 80, 83–99 and 101.
+Every new rule defaults to 0 and **absent means off**. Numbers in use today are 16, 18–21, 30–48, 51, 57 (`coop_clock`), 64, 66 (`coop_story_scenes`), 72, 80, 83–99 and 101.
 
 | Rule | Key | Reserved for |
 |---|---|---|
-| 48 | `coop_world` | **built:** bit 1 breakables (a pot, a crate). Reserved: 2 enemies, townspeople and animals, 4 drops, 8 enemy shots, 16 made objects, 32 bosses. Local opt-out: `coop_world_share=0` or `HOS_COOP_WORLD_SHARE=0` |
+| 48 | `coop_world` | **built:** bit 1 breakables (a pot, a crate), bit 2 enemies (the layer: one life, one owner, one kill; the game side lists none yet). Reserved: 4 drops, 8 enemy shots, 16 made objects, 32 bosses. Local opt-out: `coop_world_share=0` or `HOS_COOP_WORLD_SHARE=0` |
 | 49 | `coop_dungeon` | bit 1 held played events, 2 live events, 4 platforms |
 | 50 | `coop_boss` | bit 0 intros together, bit 1 move me into a fight |
-| 51 | `coop_difficulty` | difficulty from the player count |
+| 51 | `coop_difficulty` | **built in the layer:** 1 gives a shared enemy +40% life for each extra player in its area (at most 400%), fixed when its life starts; 0 and absent are off. The damage Link takes and a boss's life are reserved |
 | 56 | `coop_downed` | the down-but-not-out player (58 bleed seconds, 59 revive hold in tenths) |
 | 60 | `coop_voice` | proximity voice |
 

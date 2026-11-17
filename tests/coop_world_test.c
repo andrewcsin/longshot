@@ -26,11 +26,26 @@ static uint64_t clock_ms;
 static CoopWorld *world[GAMES + 1];
 static CoopWorldRoom room[GAMES + 1];
 static int present[GAMES + 1];       /* the game is in the room at all */
+static unsigned difficulty;          /* the rule 51 value every simulated game's room says */
+static int drop_damage;              /* the session loses every damage total (a hand-over's state is then the only way a total travels) */
+
+/* what each game's actor walk lists, every 96 ms as the adapter's does: enemy k with its base life (0: not loaded in that game) */
+enum { FOES = 70 };
+static uint32_t walking[GAMES + 1][FOES];
+static int hinted[GAMES + 1];                        /* the enemy whose hand-over this game's walk hints at, -1 for none */
+static float hint_mine[GAMES + 1], hint_owner[GAMES + 1];
+static uint64_t walk_ms[GAMES + 1];
+static unsigned walk_flags[GAMES + 1][FOES];         /* COOP_OBJ_* the walk says of enemy k */
+/* the owner's batches each game sent (counted before the session loses any), what they named, the last one's bytes, and how many were sent to each game */
+static unsigned batches_sent[GAMES + 2], batch_entries[GAMES + 2], batches_to[GAMES + 2];
+static uint8_t last_batch[GAMES + 2][COOP_WORLD_SLOT_BYTES];
+static size_t last_batch_n[GAMES + 2];
 
 static unsigned rnd(void) { return rng = rng * 1664525u + 1013904223u; }
 
 static int enqueue(int to, int from, int event, const uint8_t *b, size_t n) {
     if (event && net_full) return 0;
+    if (event && drop_damage && coop_ledger_type(b, n) == COOP_LEDGER_DAMAGE) return 1;   /* (queued, then lost) */
     if (!event && rnd() % 100 < 20) return 1;            /* a datagram is lost now and then */
     assert(net_n < net_cap && n <= COOP_LEDGER_SET_BYTES);
     Packet *p = &net[net_n++];
@@ -40,16 +55,26 @@ static int enqueue(int to, int from, int event, const uint8_t *b, size_t n) {
     else datagrams_to[to]++;
     return 1;
 }
-static int sink_datagram(void *user, int member, const uint8_t *b, size_t n) { return enqueue(member, (int)(intptr_t)user, 0, b, n); }
+static int sink_datagram(void *user, int member, const uint8_t *b, size_t n) {
+    const int from = (int)(intptr_t)user;
+    if (n >= 2 && b[0] == COOP_WORLD_VERSION && b[1] == COOP_WORLD_BATCH) {
+        CoopWorldBatch m;
+        assert(coop_world_batch_parse(b, n, &m));                  /* every batch a game sends is exact */
+        batches_sent[from]++, batch_entries[from] += m.n, batches_to[member]++;
+        memcpy(last_batch[from], b, n), last_batch_n[from] = n;
+    }
+    return enqueue(member, from, 0, b, n);
+}
 static int sink_event(void *user, int member, const uint8_t *b, size_t n) { return enqueue(member, (int)(intptr_t)user, 1, b, n); }
 
 static CoopObjectId pot(uint64_t k) { CoopObjectId id = {0, k}; return id; }
+static CoopObjectId foe(unsigned k) { CoopObjectId id = {0, 0x7000u + k}; return id; }   /* a placed enemy: session 0 and the placement hash */
 
 static void set_room(int g, int in, unsigned bits, uint64_t area) {
     present[g] = in;
     CoopWorldRoom *r = &room[g];
     memset(r, 0, sizeof *r);
-    r->bits = bits, r->self = g, r->area = area;
+    r->bits = bits, r->self = g, r->area = area, r->difficulty = difficulty;
     for (int m = 1; m <= GAMES; m++) {
         r->session[m] = SESSION[m];
         if (m != g && present[m] && in) r->accepted |= 1u << m;
@@ -65,14 +90,17 @@ static void refresh_rooms(void) {   /* who accepts whom follows who is in the ro
 
 static void reset(void) {
     if (!net) net = calloc(net_cap, sizeof *net);
-    net_n = 0, net_full = 0, clock_ms = 1000;
+    net_n = 0, net_full = 0, clock_ms = 1000, difficulty = 0, drop_damage = 0;
     memset(events_to, 0, sizeof events_to), memset(datagrams_to, 0, sizeof datagrams_to);
+    memset(batches_sent, 0, sizeof batches_sent), memset(batch_entries, 0, sizeof batch_entries), memset(batches_to, 0, sizeof batches_to);
+    memset(last_batch_n, 0, sizeof last_batch_n);
     for (int g = 1; g <= GAMES; g++) {
         if (!world[g]) world[g] = calloc(1, sizeof **world);
         const CoopWorldSink s = {sink_datagram, sink_event, NULL, (void *)(intptr_t)g};
         coop_world_init(world[g], &s);
         memset(&room[g], 0, sizeof room[g]);
         present[g] = 0;
+        memset(walking[g], 0, sizeof walking[g]), memset(walk_flags[g], 0, sizeof walk_flags[g]), hinted[g] = -1, hint_mine[g] = hint_owner[g] = -1.0f, walk_ms[g] = 0;
     }
 }
 
@@ -89,6 +117,12 @@ static void step(unsigned ms) {
             if (present[g]) {
                 coop_world_room(world[g], &room[g], clock_ms);
                 coop_world_frame(world[g], clock_ms);
+                if (clock_ms - walk_ms[g] >= 96) {
+                    walk_ms[g] = clock_ms;
+                    for (unsigned k = 0; k < FOES; k++)
+                        if (walking[g][k]) coop_world_enemy_list(world[g], foe(k), walking[g][k], walk_flags[g][k], clock_ms);
+                    if (hinted[g] >= 0) coop_world_enemy_hint(world[g], foe((unsigned)hinted[g]), hint_mine[g], hint_owner[g], clock_ms);
+                }
             }
     }
 }
@@ -113,7 +147,11 @@ static void rule(void) {
     r.features.bytes[1] = 63;
     assert(coop_world_rule_bits(&r) == COOP_WORLD_SUPPORTED);     /* bits this build does not act on change nothing */
     r.features.bytes[1] = 2;
-    assert(coop_world_rule_bits(&r) == 0);                        /* a room that shares only what a later change shares: nothing here */
+    assert(coop_world_rule_bits(&r) == COOP_WORLD_ENEMIES);       /* enemies alone are shared as well since round 2 */
+    r.features.bytes[1] = 3;
+    assert(coop_world_rule_bits(&r) == (COOP_WORLD_BREAKABLES | COOP_WORLD_ENEMIES));
+    r.features.bytes[1] = 4;
+    assert(coop_world_rule_bits(&r) == 0);                        /* a room that shares only what a later change shares (drops): nothing here */
     r.features.bytes[1] = 0xff, r.features.bytes[2] = 0xff;       /* -1 */
     assert(coop_world_rule_bits(&r) == 0);
     r.features.bytes[0] = COOP_RULE_WORLD + 1, r.features.bytes[1] = 1, r.features.bytes[2] = 0;
@@ -139,8 +177,8 @@ static void off(void) {
     join_all(1, 1, 0, 0);
     step(1000);
     assert(!coop_world_on(world[1], COOP_WORLD_BREAKABLES) && !coop_world_break(world[1], pot(5), clock_ms));
-    /* a game on its own bit of an unsupported kind only: no engine */
-    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    /* a game on its own bit of an unsupported kind only (drops: later changes): no engine */
+    join_all(COOP_WORLD_DROPS, COOP_WORLD_DROPS, AREA_X, AREA_X);
     step(500);
     assert(!world[1]->running);
     puts("PASS world: with the rule off, no area or only a kind this build does not act on, nothing runs, nothing is sent and nothing is broken");
@@ -520,7 +558,875 @@ static void holding_forgets_when_it_should(void) {
     puts("PASS world: what a waiting game kept is forgotten when the rule goes off, its own session changes or it is told it is not played");
 }
 
+/* ---- enemies: one life, one owner and one kill for everyone in the area */
+
+enum { LIFE2 = 2, LIFE4 = 4, BOTH = COOP_WORLD_BREAKABLES | COOP_WORLD_ENEMIES };
+
+static void load(int g, unsigned k, uint32_t base) {   /* this game's walk lists enemy k from now on */
+    walking[g][k] = base;
+    coop_world_enemy_list(world[g], foe(k), base, 0, clock_ms);
+}
+static void unload(int g, unsigned k) {                /* the actor is gone from this game's map: the walk says so */
+    walking[g][k] = 0;
+    coop_world_enemy_unlist(world[g], foe(k), clock_ms);
+}
+static uint32_t hit(int g, unsigned k, uint32_t damage) { return coop_world_enemy_hit(world[g], foe(k), damage, 0, clock_ms); }
+static CoopWorldEnemyView view_of(int g, unsigned k) {
+    CoopWorldEnemyView v;
+    memset(&v, 0, sizeof v);
+    assert(coop_world_enemy_view(world[g], foe(k), &v) == 1);
+    return v;
+}
+static int has_view(int g, unsigned k) {
+    CoopWorldEnemyView v;
+    return coop_world_enemy_view(world[g], foe(k), &v);
+}
+static int owner_of(int g, unsigned k) { return coop_owner_owner(&world[g]->owner, foe(k), NULL); }
+static uint32_t total_of(int g, unsigned k) { return coop_ledger_total(&world[g]->ledger, foe(k)); }
+static uint32_t own_total(int g, unsigned k) { return coop_ledger_player_total(&world[g]->ledger, foe(k), SESSION[g]); }
+static int push_to(int g, int from, int event, const uint8_t *b, size_t n) { return coop_world_push(world[g], event, from, SESSION[from], b, n, clock_ms); }
+static void leave(int g) {
+    present[g] = 0;
+    refresh_rooms();
+}
+static void restart(int g) {   /* a game that left and joined again starts a world of its own */
+    const CoopWorldSink s = {sink_datagram, sink_event, NULL, (void *)(intptr_t)g};
+    coop_world_init(world[g], &s);
+    walk_ms[g] = 0;
+}
+/* A list (PRESENT) can be lost and is repeated every 2 s: what a scenario needs another game to have heard, it waits for (at most 20 s). */
+static void until_players(int g, unsigned n) {
+    for (unsigned i = 0; i < 80 && coop_world_players(world[g]) != n; i++) step(250);
+    assert(coop_world_players(world[g]) == n);
+}
+static void until_listing(int g, int member, unsigned k) {   /* game g's election has heard `member` list enemy k, lately */
+    for (unsigned i = 0; i < 80; i++) {
+        for (unsigned j = 0; j < COOP_OWNER_OBJECTS; j++) {
+            const CoopOwnerObject *o = &world[g]->owner.o[j];
+            if (o->used && o->id.key == foe(k).key && o->listed_ms[member] && clock_ms - o->listed_ms[member] < 3000) return;
+        }
+        step(250);
+    }
+    assert(!"the listing was never heard");
+}
+static void hold_rooms(unsigned ms) {   /* a member arrives or leaves: every game in the room waits for the room's acceptance */
+    for (int g = 1; g <= GAMES; g++)
+        if (present[g]) room[g].bits = 0, room[g].holding = 1;
+    step(ms);
+}
+static void accept_rooms(unsigned bits) {
+    for (int g = 1; g <= GAMES; g++) room[g].bits = bits;
+    refresh_rooms();
+}
+static size_t damage_of(uint8_t *b, size_t cap, uint64_t area, unsigned k, uint32_t gen, uint64_t session, uint32_t total) {
+    CoopLedgerDamageMsg m;
+    memset(&m, 0, sizeof m);
+    m.area = area, m.id = foe(k), m.gen = gen, m.n = 1, m.e[0].session = session, m.e[0].total = total;
+    return coop_ledger_damage_pack(b, cap, &m);
+}
+static size_t kill_of(uint8_t *b, size_t cap, uint64_t area, unsigned k, uint32_t gen) { return delta_of(b, cap, area, COOP_LEDGER_KILL, 0x7000u + k, gen); }
+static size_t ask_of(uint8_t *b, size_t cap, unsigned k, uint32_t epoch) {
+    const CoopOwnerCtl c = {COOP_OWNER_ASK, AREA_X, foe(k), epoch, 0};
+    return coop_owner_ctl_pack(b, cap, &c);
+}
+
+static void enemy_numbers(void) {
+    static const unsigned on[10] = {100, 100, 140, 180, 220, 260, 300, 340, 380, 400};   /* for 0, 1, 2 ... 9 players */
+    for (unsigned n = 0; n < 10; n++) {
+        assert(coop_world_life_pct(COOP_DIFFICULTY_AUTO, n) == on[n]);
+        assert(coop_world_life_pct(COOP_DIFFICULTY_OFF, n) == 100 && coop_world_life_pct(2, n) == 100);   /* no value but 1 is on */
+    }
+    assert(coop_world_life_pct(COOP_DIFFICULTY_AUTO, 64) == 400 && coop_world_life_pct(COOP_DIFFICULTY_AUTO, 0xFFFFFFFFu) == 400);
+    assert(coop_world_scaled_damage(2, 140) == 142 && coop_world_scaled_damage(1, 400) == 25 && coop_world_scaled_damage(1, 100) == 100);
+    assert(coop_world_scaled_damage(3, 180) == 166 && coop_world_scaled_damage(2, 100) == 200);
+    assert(coop_world_scaled_damage(0, 140) == 0 && coop_world_scaled_damage(0, 100) == 0);
+    for (unsigned pct = 100; pct <= 400; pct++) assert(coop_world_scaled_damage(1, pct) >= 25);
+    assert(coop_world_scaled_damage(1, 1000000) == 1);                               /* a hit is never rounded away */
+    assert(coop_world_scaled_damage(5, 0) == 500);                                   /* (a percentage of 0 is no percentage: 100) */
+    assert(coop_world_scaled_damage(1u << 20, 100) == (1u << 20) * 100u);            /* no overflow */
+    assert(coop_world_scaled_damage(1u << 20, 140) == (uint32_t)((uint64_t)(1u << 20) * 10000u / 140u));
+    assert(coop_world_scaled_damage(0xFFFFFFFFu, 100) == 0xFFFFFFFFu);               /* saturates */
+    CoopRules r;
+    memset(&r, 0, sizeof r);
+    assert(coop_world_difficulty(&r) == COOP_DIFFICULTY_OFF);                        /* no rules at all */
+    r.epoch = 1;
+    assert(coop_world_difficulty(&r) == COOP_DIFFICULTY_OFF);                        /* absent: off, not its default */
+    r.features.count = 1, r.features.bytes[0] = COOP_RULE_DIFFICULTY, r.features.bytes[1] = 1, r.features.bytes[2] = 0;
+    assert(coop_world_difficulty(&r) == COOP_DIFFICULTY_AUTO);
+    r.features.bytes[1] = 0;
+    assert(coop_world_difficulty(&r) == COOP_DIFFICULTY_OFF);
+    r.features.bytes[1] = 2;
+    assert(coop_world_difficulty(&r) == COOP_DIFFICULTY_OFF);                        /* no value but 1 is on */
+    r.features.bytes[1] = 0xff, r.features.bytes[2] = 0xff;                          /* -1 */
+    assert(coop_world_difficulty(&r) == COOP_DIFFICULTY_OFF);
+    r.features.bytes[1] = 1, r.features.bytes[2] = 1;                                /* 257 */
+    assert(coop_world_difficulty(&r) == COOP_DIFFICULTY_OFF);
+    r.features.bytes[1] = 1, r.features.bytes[2] = 0;
+    r.features.bytes[0] = COOP_RULE_DIFFICULTY - 1;
+    assert(coop_world_difficulty(&r) == COOP_DIFFICULTY_OFF);                        /* another rule's value is not this one's */
+    r.features.bytes[0] = COOP_RULE_WORLD;
+    assert(coop_world_difficulty(&r) == COOP_DIFFICULTY_OFF);
+    r.features.count = 2, r.features.bytes[0] = COOP_RULE_WORLD, r.features.bytes[1] = 3, r.features.bytes[2] = 0;
+    r.features.bytes[3] = COOP_RULE_DIFFICULTY, r.features.bytes[4] = 1, r.features.bytes[5] = 0;
+    assert(coop_world_difficulty(&r) == COOP_DIFFICULTY_AUTO && coop_world_rule_bits(&r) == BOTH);   /* both rules signed together */
+    r.features.count = COOP_FEATURE_MAX + 1;
+    assert(coop_world_difficulty(&r) == COOP_DIFFICULTY_OFF);
+    r.features.count = 2, r.epoch = 0;
+    assert(coop_world_difficulty(&r) == COOP_DIFFICULTY_OFF);                        /* rules with no epoch are no rules */
+    assert(coop_world_difficulty(NULL) == COOP_DIFFICULTY_OFF);
+    puts("PASS world enemies: the life percentage table (1 to 9 players, cap 400), a hit is scaled to at least 1 without overflow, and rule 51 is on only as 1 in a signed set");
+}
+
+static void enemies_off(void) {
+    CoopWorldEnemyView v;
+    uint8_t b[400];
+    /* a room that shares only breakables: no enemy is listed, hit, killed, viewed or told */
+    join_all(COOP_WORLD_BREAKABLES, COOP_WORLD_BREAKABLES, AREA_X, AREA_X);
+    step(3000);
+    assert(world[1]->running && !coop_world_on(world[1], COOP_WORLD_ENEMIES));
+    assert(coop_world_enemy_list(world[1], foe(0), LIFE2, 0, clock_ms) == 0);
+    assert(coop_world_enemy_hit(world[1], foe(0), 1, 0, clock_ms) == 0 && coop_world_enemy_kill(world[1], foe(0), clock_ms) == 0);
+    assert(coop_world_enemy_view(world[1], foe(0), &v) == 0 && coop_world_room_killed(world[1], foe(0)) == 0);
+    assert(coop_world_enemy_hint(world[1], foe(0), 1.0f, 90.0f, clock_ms) == 0);
+    coop_world_enemy_unlist(world[1], foe(0), clock_ms);
+    assert(world[1]->stats.enemy_hits == 0 && world[1]->stats.kills_sent == 0 && total_of(1, 0) == 0);
+    for (unsigned i = 0; i < COOP_OWNER_OBJECTS; i++) assert(!world[1]->owner.o[i].used);   /* the election was told of nothing */
+    assert(batches_sent[1] == 0 && batches_sent[2] == 0);                                      /* and no batch is sent when enemies are not shared */
+    /* what a peer says about an enemy is refused: the room does not share them */
+    const uint32_t r0 = world[1]->stats.refused;
+    size_t n = damage_of(b, sizeof b, AREA_X, 0, 1, SESSION[2], 100);
+    assert(n && push_to(1, 2, 1, b, n));
+    n = kill_of(b, sizeof b, AREA_X, 0, 1);
+    assert(n && push_to(1, 2, 1, b, n));
+    step(200);
+    assert(world[1]->stats.refused == r0 + 2 && total_of(1, 0) == 0 && coop_ledger_killed(&world[1]->ledger, foe(0)) == 0);
+    /* the rule off: nothing runs, and every call is harmless */
+    join_all(0, 0, AREA_X, AREA_X);
+    step(500);
+    assert(!world[1]->running);
+    assert(!coop_world_enemy_list(world[1], foe(0), LIFE2, 0, clock_ms) && !coop_world_enemy_hit(world[1], foe(0), 1, 0, clock_ms) &&
+           !coop_world_enemy_kill(world[1], foe(0), clock_ms) && !coop_world_enemy_view(world[1], foe(0), &v) && !coop_world_room_killed(world[1], foe(0)) &&
+           !coop_world_enemy_hint(world[1], foe(0), 1.0f, 90.0f, clock_ms));
+    coop_world_enemy_unlist(world[1], foe(0), clock_ms);
+    /* enemies shared but this game is in no area (loading, the title screen) */
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, 0, 0);
+    step(500);
+    assert(!coop_world_on(world[1], COOP_WORLD_ENEMIES) && !coop_world_enemy_list(world[1], foe(0), LIFE2, 0, clock_ms));
+    /* a room that shares only enemies shares no breaks */
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    step(3000);
+    assert(coop_world_on(world[1], COOP_WORLD_ENEMIES) && !coop_world_on(world[1], COOP_WORLD_BREAKABLES));
+    assert(coop_world_enemy_list(world[1], foe(0), LIFE2, 0, clock_ms) == 1 && coop_world_break(world[1], pot(5), clock_ms) == 0);
+    puts("PASS world enemies: with the enemy bit off, the rule off or no area nothing is listed, hit, killed, told or applied, and enemies alone share no breaks");
+}
+
+static void enemy_arguments(void) {
+    uint8_t b[400];
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    step(4500);
+    const CoopObjectId made = {909, 0x7000}, nokey = {0, 0};
+    assert(coop_world_enemy_list(world[1], made, LIFE2, 0, clock_ms) == 0);          /* a made object is not a placed one */
+    assert(coop_world_enemy_list(world[1], nokey, LIFE2, 0, clock_ms) == 0);
+    assert(coop_world_enemy_list(world[1], foe(0), 0, 0, clock_ms) == 0);            /* no life */
+    assert(coop_world_enemy_list(world[1], foe(0), COOP_WORLD_BASE_LIFE_MAX + 1, 0, clock_ms) == 0);
+    assert(coop_world_enemy_list(world[1], foe(0), LIFE2, COOP_OBJ_FLAGS + 1, clock_ms) == 0);   /* flags the engine does not know */
+    assert(coop_world_enemy_list(world[1], foe(0), LIFE2, COOP_OBJ_BOSS, clock_ms) == 0);        /* a boss is another bit of the rule */
+    assert(!has_view(1, 0) && coop_world_enemy_hit(world[1], foe(0), 1, 0, clock_ms) == 0 && coop_world_enemy_kill(world[1], foe(0), clock_ms) == 0);
+    assert(coop_world_enemy_list(world[1], foe(0), COOP_WORLD_BASE_LIFE_MAX, COOP_OBJ_FIGHTING | COOP_OBJ_TARGETING, clock_ms) == 1);
+    CoopWorldEnemyView v = view_of(1, 0);
+    assert(v.base == COOP_WORLD_BASE_LIFE_MAX * COOP_WORLD_LIFE_UNIT && v.remaining == v.base && !v.started && !v.killed && v.total == 0 && v.pct == 100);
+    /* the first listing's number stands, and sets the plausibility cap (twice the life) */
+    assert(coop_world_enemy_list(world[1], foe(1), LIFE4, 0, clock_ms) == 1 && coop_world_enemy_list(world[1], foe(1), 9, 0, clock_ms) == 1);
+    assert(view_of(1, 1).base == 400);
+    assert(hit(1, 1, 1) == 300 && total_of(1, 1) == 100);
+    step(300);
+    size_t n = damage_of(b, sizeof b, AREA_X, 1, 1, SESSION[2], 801);                  /* above 2 x 400 */
+    const uint32_t refused = world[1]->stats.refused;
+    assert(n && push_to(1, 2, 1, b, n));
+    step(50);
+    assert(world[1]->stats.refused == refused + 1 && total_of(1, 1) == 100);
+    n = damage_of(b, sizeof b, AREA_X, 1, 1, SESSION[2], 800);                         /* at it */
+    assert(n && push_to(1, 2, 1, b, n));
+    step(50);
+    assert(total_of(1, 1) == 900 && view_of(1, 1).remaining == 0);
+    /* the table holds 64 enemies; one that is not started is forgotten at once when the game unlists it */
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    step(1000);
+    for (unsigned k = 0; k < COOP_WORLD_ENEMIES_MAX; k++) assert(coop_world_enemy_list(world[1], foe(k), LIFE2, 0, clock_ms) == 1);
+    assert(coop_world_enemy_list(world[1], foe(64), LIFE2, 0, clock_ms) == 0);
+    assert(coop_world_enemy_list(world[1], foe(5), LIFE2, 0, clock_ms) == 1);          /* one it knows is listed again */
+    coop_world_enemy_unlist(world[1], foe(10), clock_ms);
+    assert(!has_view(1, 10) && coop_world_enemy_list(world[1], foe(64), LIFE2, 0, clock_ms) == 1);
+    puts("PASS world enemies: only placed enemies with a life of 1 to 4096 and known flags are listed, the first number stands and caps a total at twice the life, 64 at most");
+}
+
+static void election(void) {
+    /* two games: the lowest accepted session in the area that lists an enemy owns it */
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    for (unsigned k = 0; k < 3; k++) load(1, k, LIFE2), load(2, k, LIFE2);
+    step(3000);
+    for (unsigned k = 0; k < 3; k++) {
+        assert(owner_of(1, k) == 1 && owner_of(2, k) == 1);
+        CoopWorldEnemyView a = view_of(1, k), c = view_of(2, k);
+        assert(a.owner == 1 && a.mine && c.owner == 1 && !c.mine);
+    }
+    uint32_t epoch = 0;
+    assert(coop_owner_owner(&world[1]->owner, foe(0), &epoch) == 1 && epoch == 1);
+    /* and it stays so: the owner's batches say it is there (without them the engine takes it for silent after 2.5 s and the two games swap the enemy) */
+    step(20000);
+    for (unsigned k = 0; k < 3; k++) assert(owner_of(1, k) == 1 && owner_of(2, k) == 1);
+    assert(coop_owner_owner(&world[2]->owner, foe(0), &epoch) == 1 && epoch == 1 && world[1]->owner.stats.claims[COOP_CLAIM_SILENT] == 0 &&
+           world[2]->owner.stats.claims[COOP_CLAIM_SILENT] == 0);
+    /* the owner's game no longer has an enemy loaded (the area unloaded it): it says so, and the next lister takes it */
+    unload(1, 2);
+    step(1500);
+    assert(owner_of(2, 2) == 2 && owner_of(1, 2) == 2);
+    load(1, 2, LIFE2);
+    step(1500);
+    assert(owner_of(1, 2) == 2 && owner_of(2, 2) == 2);                                 /* and the one that listed it again has not taken it back */
+    /* a third game joins, and lists an enemy that B and C have and A has not: the lowest session that lists it, B, owns it; A listing it later changes nothing */
+    present[3] = 1;
+    set_room(3, 1, COOP_WORLD_ENEMIES, AREA_X);
+    refresh_rooms();
+    load(2, 3, LIFE2), load(3, 3, LIFE2);
+    step(3000);
+    assert(owner_of(1, 3) == 2 && owner_of(2, 3) == 2 && owner_of(3, 3) == 2);
+    load(1, 3, LIFE2);
+    step(3000);
+    assert(owner_of(1, 3) == 2 && owner_of(2, 3) == 2 && owner_of(3, 3) == 2);          /* it is sticky though A has the lowest session */
+    assert(owner_of(1, 0) == 1 && owner_of(2, 0) == 1);                                 /* and the others are still A's */
+    /* the owner leaves: the next lowest session that lists it takes it, one epoch up */
+    leave(2);
+    step(4000);
+    assert(owner_of(1, 3) == 1 && owner_of(3, 3) == 1);
+    assert(coop_owner_owner(&world[3]->owner, foe(3), &epoch) == 1 && epoch >= 2);
+    /* and when it comes back it takes nothing from the new owner */
+    present[2] = 1;
+    restart(2);
+    refresh_rooms();
+    step(4000);
+    assert(owner_of(1, 3) == 1 && owner_of(2, 3) == 1 && owner_of(3, 3) == 1);
+    puts("PASS world enemies: the lowest accepted session in the area that lists an enemy owns it, with two and with three games; the owner is sticky and a leaving owner's enemy goes to the next");
+}
+
+static void damage_once(void) {
+    uint8_t b[400];
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    for (unsigned k = 0; k < 3; k++) load(1, k, LIFE4), load(2, k, LIFE4);
+    step(3000);
+    /* a hit is counted against the life, and keeps the enemy with its owner for a fight */
+    assert(hit(1, 0, 1) == 300 && total_of(1, 0) == 100);
+    CoopOwnerObject *fight = NULL;
+    for (unsigned i = 0; i < COOP_OWNER_OBJECTS; i++)
+        if (world[1]->owner.o[i].used && world[1]->owner.o[i].id.key == foe(0).key) fight = &world[1]->owner.o[i];
+    assert(fight && fight->fight_until_ms >= clock_ms + COOP_OWNER_FIGHT_MS);
+    assert(hit(1, 0, 1) == 200 && world[1]->stats.enemy_hits == 2);
+    assert(hit(1, 0, 0) == 0 && world[1]->stats.enemy_hits == 2);                      /* no damage is no hit */
+    step(600);
+    assert(total_of(2, 0) == 200 && view_of(2, 0).remaining == 200);                    /* B counted A's two hits */
+    /* two players strike at once: each total counts, and they are summed (2 and 2 make 4, not 2) */
+    assert(hit(1, 1, 2) == 200);
+    assert(hit(2, 1, 2) == 200);                                                        /* B does not know A's yet */
+    step(600);
+    assert(own_total(1, 1) == 200 && own_total(2, 1) == 200);
+    assert(coop_ledger_player_total(&world[1]->ledger, foe(1), SESSION[2]) == 200 && coop_ledger_player_total(&world[2]->ledger, foe(1), SESSION[1]) == 200);
+    assert(total_of(1, 1) == 400 && total_of(2, 1) == 400 && view_of(1, 1).remaining == 0 && view_of(2, 1).remaining == 0);
+    /* the same total again, or an older one that arrived late, changes nothing; a higher one counts once */
+    size_t n = damage_of(b, sizeof b, AREA_X, 0, 1, SESSION[2], 100);
+    assert(n && push_to(1, 2, 1, b, n) && push_to(1, 2, 1, b, n));
+    step(50);
+    assert(total_of(1, 0) == 300 && coop_ledger_player_total(&world[1]->ledger, foe(0), SESSION[2]) == 100);   /* B's 100 raised it once */
+    const uint32_t raised = world[1]->ledger.stats.damage_raised;
+    n = damage_of(b, sizeof b, AREA_X, 0, 1, SESSION[2], 100);
+    assert(n && push_to(1, 2, 1, b, n));
+    n = damage_of(b, sizeof b, AREA_X, 0, 1, SESSION[2], 50);
+    assert(n && push_to(1, 2, 1, b, n));
+    step(50);
+    assert(world[1]->ledger.stats.damage_raised == raised && total_of(1, 0) == 300);
+    n = damage_of(b, sizeof b, AREA_X, 0, 1, SESSION[2], 150);
+    assert(n && push_to(1, 2, 1, b, n));
+    step(50);
+    assert(world[1]->ledger.stats.damage_raised == raised + 1 && total_of(1, 0) == 350 && view_of(1, 0).remaining == 50);
+    /* a hit on an enemy this game does not list counts for nothing */
+    assert(hit(1, 60, 1) == 0 && !has_view(1, 60) && world[1]->stats.enemy_hits == 3);
+    puts("PASS world enemies: hits are totals per player, counted once each and summed (2 and 2 make 4); a repeated, older or reordered total changes nothing");
+}
+
+static void life_snapshot(void) {
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    for (unsigned k = 0; k < 6; k++) load(1, k, LIFE2), load(2, k, LIFE2);
+    step(3000);
+    assert(coop_world_players(world[1]) == 2 && coop_world_players(world[2]) == 2);
+    CoopWorldEnemyView v = view_of(1, 0);
+    assert(!v.started && v.pct == 140 && v.remaining == 200 && v.base == 200);          /* what a hit now would start it with */
+    /* a hit of 2 at 140% counts 142 of the 200, and leaves 58; the second kills */
+    assert(hit(1, 0, 2) == 58);
+    v = view_of(1, 0);
+    assert(v.started && v.pct == 140 && v.total == 142 && v.remaining == 58);
+    step(600);
+    v = view_of(2, 0);                                                                  /* the other game saw the first total: its life started at its count */
+    assert(v.started && v.pct == 140 && v.total == 142 && v.remaining == 58);
+    assert(hit(1, 0, 2) == 0);                                                          /* 284 of 200: it is dead */
+    step(600);
+    /* a third game arrives (every game waits for the room's acceptance, then all accept): the lives already started keep their percentage */
+    hold_rooms(300);
+    present[3] = 1;
+    set_room(3, 1, COOP_WORLD_ENEMIES, AREA_X);
+    for (unsigned k = 0; k < 6; k++) load(3, k, LIFE2);
+    accept_rooms(COOP_WORLD_ENEMIES);
+    step(1000);
+    until_players(1, 3), until_players(2, 3), until_players(3, 3);
+    assert(coop_world_players(world[1]) == 3 && coop_world_players(world[2]) == 3 && coop_world_players(world[3]) == 3);
+    v = view_of(1, 0);
+    assert(v.started && v.pct == 140 && v.total == 284);                                /* the hits already counted keep their units */
+    assert(view_of(2, 0).pct == 140 && view_of(2, 0).total == 284);
+    assert(view_of(3, 0).total == 284 && view_of(3, 0).started);                       /* and the game that arrived was told them (they were sent once, before it came) */
+    v = view_of(1, 1);
+    assert(!v.started && v.pct == 180);                                                 /* a life that starts now starts at 3 players */
+    assert(hit(1, 1, 1) == 145);                                                        /* 55 of 200 at 180% */
+    assert(own_total(1, 1) == 55 && view_of(1, 1).pct == 180);
+    step(600);
+    assert(view_of(2, 1).started && view_of(2, 1).pct == 180 && view_of(2, 1).total == 55);   /* the other game's life starts at what it counts then */
+    assert(coop_world_enemy_hit(world[2], foe(0), 1, 400, clock_ms) == 0 && own_total(2, 0) == 71);   /* a started life ignores the caller's percentage: 71, not 25 */
+    /* a player leaves: nothing changes in a life that started with three */
+    leave(3);
+    step(1000);
+    assert(coop_world_players(world[1]) == 2 && coop_world_players(world[2]) == 2);
+    assert(view_of(1, 1).pct == 180 && view_of(2, 1).pct == 180);
+    assert(hit(1, 1, 1) == 90 && own_total(1, 1) == 110);                                /* 55 more, not 71 */
+    /* a fresh life takes the count it finds now, or the one the caller used (kept within 100 and 400) */
+    assert(view_of(1, 2).pct == 140 && hit(1, 2, 1) == 129 && own_total(1, 2) == 71);
+    assert(coop_world_enemy_hit(world[1], foe(3), 1, 220, clock_ms) == 155 && own_total(1, 3) == 45 && view_of(1, 3).pct == 220);
+    assert(coop_world_enemy_hit(world[1], foe(4), 1, 7, clock_ms) == 100 && own_total(1, 4) == 100 && view_of(1, 4).pct == 100);
+    assert(coop_world_enemy_hit(world[1], foe(5), 1, 999, clock_ms) == 175 && own_total(1, 5) == 25 && view_of(1, 5).pct == 400);
+    assert(coop_world_enemy_hit(world[1], foe(5), 1, 100, clock_ms) == 150 && own_total(1, 5) == 50);   /* the started life's own percentage, not the caller's */
+    puts("PASS world enemies: a life's percentage is fixed when it starts (own hit or a first remote total), a third game or a leaving one never changes it, and a hit of 2 at 140% leaves 58 of 200");
+}
+
+static void kill_once(void) {
+    uint8_t b[400];
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    for (unsigned k = 0; k < 3; k++) load(1, k, LIFE2), load(2, k, LIFE2);
+    step(3000);
+    assert(hit(1, 0, 2) == 0 && coop_world_enemy_kill(world[1], foe(0), clock_ms) == 1);   /* the owner's own death flow ran: told once */
+    assert(coop_world_enemy_kill(world[1], foe(0), clock_ms) == 0);
+    assert(world[1]->stats.kills_sent == 1 && world[1]->stats.kills_refused == 0);
+    assert(!coop_world_room_killed(world[1], foe(0)));                                   /* the room did not kill it for A: A did */
+    CoopWorldEnemyView v = view_of(1, 0);
+    assert(v.killed && v.remaining == 0 && owner_of(1, 0) == 0);                         /* and nobody owns a dead enemy */
+    assert(hit(1, 0, 1) == 0 && world[1]->stats.enemy_hits == 1);                        /* a hit on a dead one counts for nothing */
+    step(600);
+    assert(coop_world_room_killed(world[2], foe(0)));                                    /* it did for B */
+    v = view_of(2, 0);
+    assert(v.killed && v.remaining == 0 && owner_of(2, 0) == 0);
+    assert(hit(2, 0, 1) == 0 && coop_world_enemy_kill(world[2], foe(0), clock_ms) == 0);   /* B's copy dying by the owner's word is no new kill */
+    assert(world[2]->stats.kills_sent == 0 && world[2]->stats.kills_refused == 0 && world[2]->stats.enemy_hits == 0);
+    assert(coop_ledger_killed(&world[1]->ledger, foe(0)) == 1 && coop_ledger_killed(&world[2]->ledger, foe(0)) == 1);
+    assert(!coop_world_enemy_hint(world[2], foe(0), 1.0f, 99.0f, clock_ms));
+    step(4000);                                                                          /* the walks go on listing it: a dead life is not offered again */
+    assert(owner_of(1, 0) == 0 && owner_of(2, 0) == 0 && coop_world_room_killed(world[2], foe(0)) && !coop_world_room_killed(world[1], foe(0)));
+    /* an owner's kill needs no total: its death flow decided (an instant kill) */
+    assert(coop_world_enemy_kill(world[1], foe(1), clock_ms) == 1 && total_of(1, 1) == 0);
+    step(600);
+    assert(coop_world_room_killed(world[2], foe(1)) && !coop_world_room_killed(world[1], foe(1)));
+    /* the kill is told to a game that joins later */
+    present[3] = 1;
+    set_room(3, 1, COOP_WORLD_ENEMIES, AREA_X);
+    refresh_rooms();
+    for (unsigned k = 0; k < 3; k++) load(3, k, LIFE2);
+    step(5000);
+    assert(coop_world_room_killed(world[3], foe(0)) && coop_world_room_killed(world[3], foe(1)) && !coop_world_room_killed(world[3], foe(2)));
+    v = view_of(3, 0);
+    assert(v.killed && v.remaining == 0 && hit(3, 0, 1) == 0 && coop_world_enemy_kill(world[3], foe(0), clock_ms) == 0);
+    assert(world[3]->stats.kills_refused == 0 && world[3]->stats.kills_sent == 0);
+    /* a kill message again, or from another member, adds nothing */
+    size_t n = kill_of(b, sizeof b, AREA_X, 0, 1);
+    assert(n && push_to(2, 1, 1, b, n) && push_to(2, 3, 1, b, n));
+    step(50);
+    assert(world[2]->stats.kills_sent == 0 && coop_ledger_killed(&world[2]->ledger, foe(0)) == 1 && coop_ledger_count(&world[2]->ledger, COOP_LEDGER_KILL) == 2);
+    assert(world[2]->stats.kills_unproven == 0);                                         /* (a kill the room already has is not a kill to prove) */
+    puts("PASS world enemies: a kill is told once, the room's kill is seen by the other games only (not the killer), nobody owns the dead, and a game that joins later is told");
+}
+
+static void copy_kill(void) {
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    for (unsigned k = 0; k < 3; k++) load(1, k, LIFE2), load(2, k, LIFE2);
+    step(3000);
+    assert(owner_of(2, 0) == 1);
+    /* a copy's kill with no totals is refused: it never ends a life the owner has not */
+    assert(coop_world_enemy_kill(world[2], foe(0), clock_ms) == 0 && world[2]->stats.kills_refused == 1 && world[2]->stats.kills_sent == 0);
+    assert(coop_ledger_killed(&world[2]->ledger, foe(0)) == 0 && !view_of(2, 0).killed);
+    step(600);
+    assert(!view_of(1, 0).killed && !coop_world_room_killed(world[1], foe(0)));
+    /* with half of the life counted it is still refused */
+    assert(hit(1, 0, 1) == 100);
+    step(600);
+    assert(coop_world_enemy_kill(world[2], foe(0), clock_ms) == 0 && world[2]->stats.kills_refused == 2);
+    /* once the totals reach the life it is the room's (A's and B's hits sum to 200), though B is not the owner */
+    assert(hit(2, 0, 1) == 0);
+    step(150);                                                                           /* (B's total goes out) */
+    assert(coop_world_enemy_kill(world[2], foe(0), clock_ms) == 1 && world[2]->stats.kills_sent == 1 && world[2]->stats.kills_refused == 2);
+    assert(!coop_world_room_killed(world[2], foe(0)));
+    step(600);
+    assert(coop_world_room_killed(world[1], foe(0)) && view_of(1, 0).killed && owner_of(1, 0) == 0);
+    assert(coop_world_enemy_kill(world[1], foe(0), clock_ms) == 0 && world[1]->stats.kills_sent == 0 && world[1]->stats.kills_refused == 0);   /* A's own death flow: nothing new */
+    puts("PASS world enemies: a copy's kill is refused until the totals reach the life, then it is the room's; the owner's own flow after it is no new kill");
+}
+
+static void handover_when_owner_leaves(void) {
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    load(1, 0, LIFE4), load(2, 0, LIFE4);
+    step(3000);
+    assert(hit(1, 0, 1) == 300 && hit(2, 0, 1) == 300);
+    step(600);
+    assert(view_of(2, 0).remaining == 200 && owner_of(2, 0) == 1);
+    leave(1);                                                                            /* the owner goes: B is the next lister */
+    step(4000);
+    CoopWorldEnemyView v = view_of(2, 0);
+    assert(v.owner == 2 && v.mine && v.total == 200 && v.remaining == 200);             /* capacity minus both totals: it did not heal */
+    assert(hit(2, 0, 1) == 100);
+    puts("PASS world enemies: when the owner leaves the next lister owns it with the life that was left (no heal)");
+}
+
+static void handover_by_hint(void) {
+    /* the session loses every damage total: A's total reaches B only in the state A hands over */
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    drop_damage = 1;
+    load(1, 0, LIFE4), load(2, 0, LIFE4);
+    load(1, 1, LIFE4), load(2, 1, LIFE4);
+    step(6000);
+    assert(hit(2, 0, 1) == 300);                                                         /* B's hit keeps the enemy with its owner for 12 s: B waits that out */
+    step(13000);
+    assert(hit(1, 0, 1) == 300);
+    assert(total_of(1, 0) == 100 && total_of(2, 0) == 100 && owner_of(1, 0) == 1);       /* each knows only its own */
+    hinted[2] = 0, hint_mine[2] = 5.0f, hint_owner[2] = 60.0f;                           /* B's Link is near, the owner's far */
+    step(2000);
+    assert(owner_of(2, 0) == 1 && world[2]->stats.handovers_taken == 0);                 /* not yet: it must stay nearer for 3 s */
+    step(3000);
+    assert(owner_of(1, 0) == 2 && owner_of(2, 0) == 2);
+    assert(world[1]->stats.handovers_given == 1 && world[2]->stats.handovers_taken == 1 && world[1]->stats.asks_declined == 0);
+    uint32_t epoch = 0;
+    assert(coop_owner_owner(&world[2]->owner, foe(0), &epoch) == 2 && epoch == 2);
+    CoopWorldEnemyView v = view_of(2, 0);
+    assert(v.mine && v.total == 200 && v.remaining == 200);                              /* A's 100 came in the state, B's own 100: no heal */
+    assert(coop_ledger_player_total(&world[2]->ledger, foe(0), SESSION[1]) == 100 && v.started && v.pct == 100);
+    assert(owner_of(1, 1) == 1 && owner_of(2, 1) == 1);                                  /* the other enemy was not asked for */
+    /* the new owner's kill needs no totals (200 of 400) */
+    hinted[2] = -1;
+    assert(coop_world_enemy_kill(world[2], foe(0), clock_ms) == 1 && world[2]->stats.kills_refused == 0 && world[2]->stats.kills_sent == 1);
+    drop_damage = 0;
+    step(600);
+    assert(coop_world_room_killed(world[1], foe(0)));
+    puts("PASS world enemies: a nearer player asks, the owner gives the totals in the state (the session lost the DAMAGE messages), the new owner has capacity minus both totals and may kill alone");
+}
+
+static void asks_and_states(void) {
+    uint8_t b[400];
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    load(1, 0, LIFE4), load(2, 0, LIFE4), load(1, 2, LIFE4), load(2, 2, LIFE4);
+    step(3000);
+    until_listing(1, 2, 0), until_listing(1, 2, 2);
+    uint32_t epoch = 0;
+    assert(coop_owner_owner(&world[1]->owner, foe(0), &epoch) == 1);
+    /* the owner's engine tells the layer of an ask inside its own call; the answer waits for the end of the frame; the same ask twice is one */
+    size_t n = ask_of(b, sizeof b, 0, epoch);
+    assert(n && push_to(1, 2, 1, b, n) && push_to(1, 2, 1, b, n));
+    clock_ms += 8;
+    coop_world_frame(world[1], clock_ms);
+    assert(world[1]->stats.handovers_given == 1 && world[1]->asks == 0 && world[1]->stats.asks_declined == 0);
+    /* an ask for an enemy that is dead is declined (the owner learns of the kill in the same frame: a copy's kill that the totals prove) */
+    assert(hit(1, 2, 2) == 200 && hit(2, 2, 2) == 200);
+    step(600);
+    assert(owner_of(1, 2) == 1 && total_of(1, 2) == 400);
+    assert(coop_owner_owner(&world[1]->owner, foe(2), &epoch) == 1);
+    n = kill_of(b, sizeof b, AREA_X, 2, 1);
+    assert(n && push_to(1, 2, 1, b, n));
+    n = ask_of(b, sizeof b, 2, epoch);
+    assert(n && push_to(1, 2, 1, b, n));
+    step(8);
+    assert(coop_ledger_killed(&world[1]->ledger, foe(2)) == 1 && world[1]->stats.asks_declined == 1 && world[1]->stats.handovers_given == 1);
+    /* an ask for an enemy this game's walk does not list (the engine has it, the layer has not) is declined too */
+    coop_owner_list(&world[1]->owner, foe(5), 0, clock_ms);
+    load(2, 5, LIFE4);
+    step(2000);
+    coop_owner_list(&world[1]->owner, foe(5), 0, clock_ms);
+    until_listing(1, 2, 5);
+    step(1500);
+    coop_owner_list(&world[1]->owner, foe(5), 0, clock_ms);
+    assert(coop_owner_owner(&world[1]->owner, foe(5), &epoch) == 1);
+    n = ask_of(b, sizeof b, 5, epoch);
+    assert(n && push_to(1, 2, 1, b, n));
+    step(8);
+    assert(world[1]->stats.asks_declined == 2 && world[1]->stats.handovers_given == 1);
+    /* more asks than fit are lost and counted, never answered wrongly */
+    CoopOwnerEvent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = COOP_OWNER_EV_ASKED, ev.area = AREA_X, ev.member = 2;
+    for (unsigned k = 0; k < COOP_WORLD_ASKS + 3; k++) {
+        ev.id = foe(20 + k);
+        world[1]->owner.sink.event(world[1]->owner.sink.user, &ev);
+    }
+    assert(world[1]->asks == COOP_WORLD_ASKS && world[1]->stats.asks_lost == 3);
+    step(8);
+    assert(world[1]->asks == 0 && world[1]->stats.handovers_given == 1);
+    /* a state that names another enemy, another area or is not a damage message is refused; the right one is taken, however it came */
+    memset(&ev, 0, sizeof ev);
+    ev.type = COOP_OWNER_EV_GAINED, ev.id = foe(0), ev.area = AREA_X, ev.member = 2, ev.epoch = 9;
+    uint8_t state[COOP_OWNER_STATE_MAX];
+    size_t sn = damage_of(state, sizeof state, AREA_X, 1, 1, SESSION[2], 150);            /* for foe(1) */
+    ev.state = state, ev.state_n = sn;
+    const uint32_t refused = world[2]->stats.refused, taken = world[2]->stats.handovers_taken;
+    world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
+    assert(world[2]->stats.refused == refused + 1 && world[2]->stats.handovers_taken == taken && coop_ledger_total(&world[2]->ledger, foe(1)) == 0);
+    sn = damage_of(state, sizeof state, AREA_Y, 0, 1, SESSION[1], 150);                  /* another area */
+    ev.state = state, ev.state_n = sn;
+    world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
+    assert(world[2]->stats.refused == refused + 2);
+    ev.state = (const uint8_t *)"\x01\x02\x03", ev.state_n = 3;
+    world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
+    assert(world[2]->stats.refused == refused + 3 && world[2]->stats.handovers_taken == taken);
+    sn = damage_of(state, sizeof state, AREA_X, 0, 1, SESSION[1], 150);                  /* the right one (in a game that lists it) */
+    ev.state = state, ev.state_n = sn;
+    world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
+    assert(world[2]->stats.handovers_taken == taken + 1 && coop_ledger_player_total(&world[2]->ledger, foe(0), SESSION[1]) == 150);
+    ev.state = state, ev.state_n = 0;                                                    /* a state with no totals (nobody had hit it) is still a hand-over */
+    world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
+    assert(world[2]->stats.handovers_taken == taken + 2);
+    ev.state = NULL, ev.state_n = 0;                                                     /* an election: no state, no hand-over */
+    world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
+    assert(world[2]->stats.handovers_taken == taken + 2);
+    puts("PASS world enemies: asks are answered once at the end of the frame, declined for a dead or unlisted enemy, never queued past 8; a hand-over state is taken only for its enemy");
+}
+
+static void respawn(void) {
+    uint8_t b[400];
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    load(1, 0, LIFE2), load(2, 0, LIFE2);
+    step(3000);
+    assert(hit(1, 0, 2) == 0 && coop_world_enemy_kill(world[1], foe(0), clock_ms) == 1);
+    step(600);
+    assert(coop_world_room_killed(world[2], foe(0)));
+    /* both games' actors are gone, and a new one is placed (a respawn): the next life, with new totals */
+    unload(1, 0), unload(2, 0);
+    step(100);
+    assert(!has_view(1, 0) && !has_view(2, 0));                                          /* (unlisted: not listed) */
+    load(1, 0, LIFE2), load(2, 0, LIFE2);
+    step(4000);
+    CoopWorldEnemyView v = view_of(1, 0);
+    assert(!v.killed && !v.started && v.total == 0 && v.remaining == 200 && v.owner == 1 && v.mine);
+    assert(!view_of(2, 0).killed && view_of(2, 0).owner == 1 && !coop_world_room_killed(world[2], foe(0)) && !coop_world_room_killed(world[1], foe(0)));
+    assert(coop_ledger_gen(&world[1]->ledger, foe(0)) == 2 && coop_ledger_killed(&world[2]->ledger, foe(0)) == 1);
+    assert(hit(1, 0, 1) == 100 && own_total(1, 0) == 100);
+    step(600);
+    assert(total_of(2, 0) == 100 && view_of(2, 0).started);
+    /* a late total of the first life changes nothing in the second */
+    size_t n = damage_of(b, sizeof b, AREA_X, 0, 1, SESSION[2], 190);
+    assert(n && push_to(1, 2, 1, b, n));
+    step(50);
+    assert(total_of(1, 0) == 100);
+    /* the second life is killed by B, with both totals (A's 100 and B's 100) though A killed the first: A's memory of its own kill is of the first life only */
+    assert(hit(2, 0, 1) == 0);
+    step(150);
+    assert(coop_world_enemy_kill(world[2], foe(0), clock_ms) == 1);
+    step(600);
+    assert(coop_ledger_killed(&world[1]->ledger, foe(0)) == 2 && coop_world_room_killed(world[1], foe(0)) && !coop_world_room_killed(world[2], foe(0)));
+    assert(coop_ledger_gen(&world[1]->ledger, foe(0)) == 3 && hit(1, 0, 1) == 0);
+    puts("PASS world enemies: a respawn after a kill is a new life with new totals, a late total of the old one changes nothing, and the room's second kill is seen by the game that made the first");
+}
+
+static void forged_enemy_messages(void) {
+    uint8_t b[400], pb[64];
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    room[1].accepted = (1u << 2) | (1u << 3);                                             /* A also accepts member 3, who is not running: only what the test pushes speaks for it */
+    for (unsigned k = 0; k < 3; k++) load(1, k, LIFE2), load(2, k, LIFE2);
+    step(3000);
+    size_t pl = present_of(pb, sizeof pb, 1, AREA_X);
+    assert(pl && push_to(1, 3, 0, pb, pl));
+    step(100);
+    assert(owner_of(1, 0) == 1);
+    size_t n;
+    uint32_t refused = world[1]->stats.refused;
+    /* a sender that is not accepted (any more), another session, a member that is not on the roster */
+    room[1].accepted = 1u << 2;
+    step(50);
+    n = damage_of(b, sizeof b, AREA_X, 0, 1, SESSION[3], 150);
+    assert(n && !push_to(1, 3, 1, b, n));
+    n = kill_of(b, sizeof b, AREA_X, 0, 1);
+    assert(n && !push_to(1, 3, 1, b, n));
+    room[1].accepted = (1u << 2) | (1u << 3);
+    step(50);
+    pl = present_of(pb, sizeof pb, 2, AREA_X);
+    assert(coop_world_push(world[1], 0, 3, SESSION[3], pb, pl, clock_ms));
+    n = damage_of(b, sizeof b, AREA_X, 0, 1, SESSION[3], 150);
+    assert(n && !coop_world_push(world[1], 1, 3, SESSION[3] + 1, b, n, clock_ms) && !coop_world_push(world[1], 1, 4, 404, b, n, clock_ms));
+    step(100);
+    assert(total_of(1, 0) == 0 && coop_ledger_killed(&world[1]->ledger, foe(0)) == 0 && world[1]->stats.refused == refused + 4);
+    /* another area */
+    n = damage_of(b, sizeof b, AREA_Y, 0, 1, SESSION[3], 150);
+    assert(n && push_to(1, 3, 1, b, n));
+    n = kill_of(b, sizeof b, AREA_Y, 0, 1);
+    assert(n && push_to(1, 3, 1, b, n));
+    step(100);
+    assert(total_of(1, 0) == 0 && coop_ledger_killed(&world[1]->ledger, foe(0)) == 0 && !coop_world_room_killed(world[1], foe(0)));
+    /* a total above the plausibility cap (twice the life, 400) is refused */
+    refused = world[1]->stats.refused;
+    n = damage_of(b, sizeof b, AREA_X, 0, 1, SESSION[3], 401);
+    assert(n && push_to(1, 3, 1, b, n));
+    step(50);
+    assert(world[1]->stats.refused == refused + 1 && total_of(1, 0) == 0);
+    /* a kill from a member that does not own the enemy and has no totals behind it moves nothing */
+    n = kill_of(b, sizeof b, AREA_X, 0, 1);
+    assert(n && push_to(1, 3, 1, b, n));
+    step(50);
+    assert(coop_ledger_killed(&world[1]->ledger, foe(0)) == 0 && !coop_world_room_killed(world[1], foe(0)) && !view_of(1, 0).killed && world[1]->stats.kills_unproven == 1);
+    assert(owner_of(1, 0) == 1 && coop_ledger_gen(&world[1]->ledger, foe(0)) == 1);      /* the life was not ended: hits still count */
+    assert(hit(1, 0, 1) == 100);
+    /* B (a copy) sends a kill without totals: the same; and one of a made-up generation from the owner is no better */
+    n = kill_of(b, sizeof b, AREA_X, 1, 1);
+    assert(n && push_to(1, 2, 1, b, n));
+    n = kill_of(b, sizeof b, AREA_X, 1, 5);
+    assert(n && push_to(2, 1, 1, b, n));                                                 /* (A is the owner at B) */
+    step(50);
+    assert(coop_ledger_killed(&world[1]->ledger, foe(1)) == 0 && coop_ledger_killed(&world[2]->ledger, foe(1)) == 0);
+    assert(world[1]->stats.kills_unproven == 2 && world[2]->stats.kills_unproven == 1);
+    /* a kill for an enemy this game does not list is not kept */
+    n = kill_of(b, sizeof b, AREA_X, 9, 1);
+    assert(n && push_to(2, 1, 1, b, n) && push_to(1, 3, 1, b, n));
+    step(50);
+    assert(coop_ledger_killed(&world[2]->ledger, foe(9)) == 0 && coop_ledger_killed(&world[1]->ledger, foe(9)) == 0);
+    assert(world[2]->stats.kills_unproven == 2 && world[1]->stats.kills_unproven == 3);
+    /* the owner's kill without totals (its own death flow) and a copy's kill with the totals behind it are the room's */
+    n = kill_of(b, sizeof b, AREA_X, 1, 1);
+    assert(n && push_to(2, 1, 1, b, n));                                                 /* A owns foe(1) at B */
+    n = damage_of(b, sizeof b, AREA_X, 2, 1, SESSION[3], 200);
+    assert(n && push_to(1, 3, 1, b, n));
+    step(50);
+    assert(coop_ledger_killed(&world[2]->ledger, foe(1)) == 1 && coop_world_room_killed(world[2], foe(1)));
+    n = kill_of(b, sizeof b, AREA_X, 2, 1);
+    assert(n && push_to(1, 3, 1, b, n));
+    step(50);
+    assert(coop_ledger_killed(&world[1]->ledger, foe(2)) == 1 && coop_world_room_killed(world[1], foe(2)) && world[1]->stats.kills_unproven == 3);
+    puts("PASS world enemies: an unaccepted sender, another session, another area, a total above the cap, and a kill from a non-owner without totals, of a made-up generation or for an enemy not listed change nothing");
+}
+
+static void enemy_bit_and_area_changes(void) {
+    join_all(BOTH, BOTH, AREA_X, AREA_X);
+    for (unsigned k = 0; k < 3; k++) load(1, k, LIFE4), load(2, k, LIFE4);
+    step(3000);
+    assert(hit(1, 0, 1) == 300 && hit(1, 1, 1) == 300 && coop_world_enemy_kill(world[1], foe(2), clock_ms) == 1);
+    step(600);
+    /* the room stops sharing enemies (the rule changes) but keeps breakables: the enemies are dropped from the election, the totals stay */
+    room[1].bits = COOP_WORLD_BREAKABLES;
+    step(100);
+    assert(!coop_world_on(world[1], COOP_WORLD_ENEMIES) && coop_world_on(world[1], COOP_WORLD_BREAKABLES) && !has_view(1, 0));
+    assert(hit(1, 0, 1) == 0 && coop_world_enemy_list(world[1], foe(0), LIFE4, 0, clock_ms) == 0 && world[1]->stats.enemy_hits == 2);
+    for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++) assert(!world[1]->enemy[i].used);
+    assert(total_of(1, 0) == 100);
+    room[1].bits = BOTH;
+    step(400);
+    CoopWorldEnemyView v = view_of(1, 0);                                                /* listed again: the life is known to have started */
+    assert(v.started && v.total == 100 && v.remaining == 300);
+    /* the game goes to another area and comes back: what it listed there is forgotten, the area's kills are not */
+    for (unsigned k = 0; k < 3; k++) walking[1][k] = 0;
+    room[1].area = AREA_Y;
+    step(300);
+    for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++) assert(!world[1]->enemy[i].used);
+    assert(!has_view(1, 0));
+    room[1].area = AREA_X;
+    for (unsigned k = 0; k < 3; k++) load(1, k, LIFE4);
+    step(600);
+    assert(view_of(1, 2).killed && coop_world_room_killed(world[1], foe(2)) == 0);       /* A's own kill, still dead for the room */
+    puts("PASS world enemies: enemies dropped from the room's rule leave the election and come back; an area left forgets what was listed and keeps its kills");
+}
+
+static void waiting_keeps_lives(void) {
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    for (unsigned k = 0; k < 3; k++) load(1, k, LIFE4), load(2, k, LIFE4);
+    step(3000);
+    assert(hit(1, 0, 1) == 329);
+    assert(coop_world_enemy_kill(world[1], foe(1), clock_ms) == 1);
+    step(600);
+    assert(view_of(2, 0).started && view_of(2, 0).pct == 140 && coop_world_room_killed(world[2], foe(1)));
+    /* an ask waiting to be answered when the room starts to wait is dropped, and so are the enemies that were only listed */
+    CoopOwnerEvent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = COOP_OWNER_EV_ASKED, ev.id = foe(0), ev.area = AREA_X, ev.member = 2;
+    world[1]->owner.sink.event(world[1]->owner.sink.user, &ev);
+    assert(world[1]->asks == 1);
+    hold_rooms(300);
+    assert(!world[1]->running && !world[2]->running && world[1]->asks == 0);
+    unsigned used = 0;
+    for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++) used += world[1]->enemy[i].used;
+    assert(used == 2);                                                                   /* the started enemy and the dead one: a life's facts are kept, a listing is not */
+    /* a third game arrives and all accept again: what a life needs is what it was */
+    present[3] = 1;
+    set_room(3, 1, COOP_WORLD_ENEMIES, AREA_X);
+    for (unsigned k = 0; k < 3; k++) load(3, k, LIFE4);
+    accept_rooms(COOP_WORLD_ENEMIES);
+    step(1000);
+    until_players(1, 3), until_players(2, 3), until_players(3, 3);
+    step(1000);
+    assert(coop_world_players(world[1]) == 3);
+    CoopWorldEnemyView v = view_of(1, 0);
+    assert(v.started && v.pct == 140 && v.total == 71 && v.remaining == 329);            /* not 180: the count at the join does not restart a life */
+    assert(view_of(2, 0).started && view_of(2, 0).pct == 140);
+    assert(view_of(1, 1).killed && !coop_world_room_killed(world[1], foe(1)));           /* A's own kill is still its own */
+    assert(view_of(2, 1).killed && coop_world_room_killed(world[2], foe(1)) && coop_world_room_killed(world[3], foe(1)));
+    assert(!view_of(1, 2).started && view_of(1, 2).pct == 180);
+    puts("PASS world enemies: a waiting room drops the questions and the listings and keeps what a life needs (the totals, the percentage, the dead), so a join never restarts a life");
+}
+
+static void reset_batch_counters(void) {
+    memset(batches_sent, 0, sizeof batches_sent), memset(batch_entries, 0, sizeof batch_entries), memset(batches_to, 0, sizeof batches_to);
+}
+
+static void owner_batch(void) {
+    uint8_t b[COOP_WORLD_SLOT_BYTES + 8], c[COOP_WORLD_SLOT_BYTES + 8];
+    CoopWorldBatch m, back, x;
+    /* the bytes */
+    memset(&m, 0, sizeof m);
+    m.area = AREA_X, m.n = 2;
+    m.e[0].id = foe(0), m.e[0].epoch = 3, m.e[0].flags = COOP_OBJ_FIGHTING;
+    m.e[1].id = foe(1), m.e[1].epoch = 1;
+    size_t n = coop_world_batch_pack(b, sizeof b, &m);
+    assert(n == COOP_WORLD_BATCH_HEAD + 2 * COOP_WORLD_BATCH_ENTRY && b[0] == COOP_WORLD_VERSION && b[1] == COOP_WORLD_BATCH);
+    assert(coop_world_batch_parse(b, n, &back) && back.area == AREA_X && back.n == 2 && back.e[0].id.key == foe(0).key && back.e[0].id.session == 0 &&
+           back.e[0].epoch == 3 && back.e[0].flags == COOP_OBJ_FIGHTING && back.e[1].id.key == foe(1).key && back.e[1].epoch == 1 && back.e[1].flags == 0);
+    assert(!coop_world_batch_pack(b, n - 1, &m) && !coop_world_batch_pack(NULL, 99, &m) && !coop_world_batch_pack(b, sizeof b, NULL));
+    assert(!coop_world_batch_parse(b, n - 1, &back) && !coop_world_batch_parse(b, n + 1, &back) && !coop_world_batch_parse(b, 1, &back) &&
+           !coop_world_batch_parse(NULL, 0, &back));
+    memcpy(c, b, n), c[0] ^= 1;
+    assert(!coop_world_batch_parse(c, n, &back));                                       /* another version */
+    memcpy(c, b, n), c[1] = COOP_WORLD_BATCH + 1;
+    assert(!coop_world_batch_parse(c, n, &back));                                       /* another type */
+    memcpy(c, b, n), c[10] = COOP_WORLD_BATCH_MAX + 1;
+    assert(!coop_world_batch_parse(c, n, &back));                                       /* too many entries */
+    memcpy(c, b, n), c[10] = 0;
+    assert(!coop_world_batch_parse(c, n, &back));                                       /* none */
+    x = m, x.area = 0;
+    assert(!coop_world_batch_pack(b, sizeof b, &x));
+    x = m, x.n = 0;
+    assert(!coop_world_batch_pack(b, sizeof b, &x));
+    x = m, x.n = COOP_WORLD_BATCH_MAX + 1;
+    assert(!coop_world_batch_pack(b, sizeof b, &x));
+    x = m, x.e[1].id.key = 0;
+    assert(!coop_world_batch_pack(b, sizeof b, &x));
+    x = m, x.e[0].epoch = 0;
+    assert(!coop_world_batch_pack(b, sizeof b, &x));
+    x = m, x.e[1].flags = COOP_OBJ_FLAGS + 1;
+    assert(!coop_world_batch_pack(b, sizeof b, &x));
+    for (unsigned i = 0; i < COOP_WORLD_BATCH_MAX; i++) m.e[i].id = foe(i), m.e[i].epoch = 1 + i, m.e[i].flags = (uint8_t)(i & COOP_OBJ_FLAGS);
+    m.n = COOP_WORLD_BATCH_MAX;
+    n = coop_world_batch_pack(b, sizeof b, &m);                                         /* the full one fits a slot */
+    assert(n == COOP_WORLD_BATCH_HEAD + COOP_WORLD_BATCH_ENTRY * COOP_WORLD_BATCH_MAX && n <= COOP_WORLD_SLOT_BYTES);
+    assert(coop_world_batch_parse(b, n, &back) && back.n == COOP_WORLD_BATCH_MAX && back.e[47].epoch == 48 && back.e[47].flags == (47 & COOP_OBJ_FLAGS));
+
+    /* what a game owns is named to the members in its area, about every 250 ms, and to nobody else */
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    present[3] = 1;
+    set_room(3, 1, COOP_WORLD_ENEMIES, AREA_Y);
+    refresh_rooms();
+    for (unsigned k = 0; k < 3; k++) load(1, k, LIFE2), load(2, k, LIFE2);
+    load(2, 3, LIFE2), load(3, 0, LIFE2);
+    walk_flags[1][1] = COOP_OBJ_FIGHTING;
+    step(4000);
+    until_players(1, 2), until_players(2, 2);
+    reset_batch_counters();
+    step(2100);
+    assert(batches_sent[1] >= 8 && batches_sent[1] <= 9 && batch_entries[1] == 3 * batches_sent[1]);   /* A owns three */
+    assert(batches_sent[2] >= 8 && batches_sent[2] <= 9 && batch_entries[2] == batches_sent[2]);       /* B owns one */
+    assert(batches_sent[3] == 0 && batches_to[3] == 0);                                                 /* C is in another area: it owns one there, told to nobody, and is told nothing */
+    assert(batches_to[2] == batches_sent[1] && batches_to[1] == batches_sent[2]);
+    assert(coop_world_batch_parse(last_batch[1], last_batch_n[1], &back) && back.area == AREA_X && back.n == 3);
+    for (unsigned i = 0; i < back.n; i++) {
+        const unsigned k = (unsigned)(back.e[i].id.key - foe(0).key);
+        assert(k < 3 && back.e[i].id.session == 0 && back.e[i].epoch == 1 && back.e[i].flags == (k == 1 ? COOP_OBJ_FIGHTING : 0u));
+    }
+    assert(coop_world_batch_parse(last_batch[2], last_batch_n[2], &back) && back.n == 1 && back.e[0].id.key == foe(3).key && back.e[0].epoch == 1);
+    room[3].area = AREA_X;                                                              /* C walks in: now it is told */
+    step(3000);
+    assert(batches_to[3] > 0);
+    /* a game that owns more than a batch holds names them in several, all of them each time */
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    for (unsigned k = 0; k < 60; k++) load(1, k, LIFE2);
+    step(3000);
+    until_players(1, 2);
+    assert(owner_of(1, 0) == 1 && owner_of(1, 59) == 1);
+    reset_batch_counters();
+    step(1100);
+    assert(batches_sent[1] >= 4 && batches_sent[1] % 2 == 0 && batch_entries[1] == 30 * batches_sent[1]);
+
+    /* what a batch may say */
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    load(1, 0, LIFE2), load(2, 0, LIFE2);
+    step(4500);
+    until_players(1, 2);
+    memset(&m, 0, sizeof m);
+    m.area = AREA_Y, m.n = 1, m.e[0].id = foe(0), m.e[0].epoch = 1;                      /* B said it is in X: a batch for Y is made up */
+    n = coop_world_batch_pack(b, sizeof b, &m);
+    uint32_t refused = world[1]->stats.refused;
+    assert(n && push_to(1, 2, 0, b, n));
+    step(50);
+    assert(world[1]->stats.refused == refused + 1 && owner_of(1, 0) == 1);
+    m.area = AREA_X;
+    n = coop_world_batch_pack(b, sizeof b, &m);
+    refused = world[1]->stats.refused;
+    assert(n && push_to(1, 2, 0, b, n - 1));                                            /* cut short */
+    step(50);
+    assert(world[1]->stats.refused == refused + 1);
+    m.e[0].epoch = 5000;                                                                /* a jump no hand-over explains */
+    n = coop_world_batch_pack(b, sizeof b, &m);
+    refused = world[1]->stats.refused;
+    assert(n && push_to(1, 2, 0, b, n));
+    step(50);
+    assert(world[1]->stats.refused == refused + 1 && owner_of(1, 0) == 1);
+    m.e[0].epoch = 1;                                                                   /* B names it at A's own epoch: the lower member keeps it */
+    n = coop_world_batch_pack(b, sizeof b, &m);
+    refused = world[1]->stats.refused;
+    assert(n && push_to(1, 2, 0, b, n));
+    step(50);
+    assert(world[1]->stats.refused == refused && owner_of(1, 0) == 1);
+    join_all(COOP_WORLD_BREAKABLES, COOP_WORLD_BREAKABLES, AREA_X, AREA_X);             /* a room that shares no enemies takes no batch */
+    step(3000);
+    refused = world[1]->stats.refused;
+    assert(n && push_to(1, 2, 0, b, n));
+    step(50);
+    assert(world[1]->stats.refused == refused + 1);
+    for (unsigned i = 0; i < COOP_OWNER_OBJECTS; i++) assert(!world[1]->owner.o[i].used);
+    puts("PASS world enemies: the owner's batch names what it owns every 250 ms to the members in its area, in several datagrams when needed; a made-up, cut, jumping or unshared one is refused; owners stay owners");
+}
+
+static void late_totals(void) {
+    /* a total is sent when it changes and the ledger does not repeat it: a game that enters the area mid-life is told the totals again (and one that
+       enters through the room's waiting too) */
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    for (unsigned k = 0; k < 2; k++) load(1, k, LIFE4), load(2, k, LIFE4);
+    step(3000);
+    assert(hit(1, 0, 1) == 300 && hit(2, 0, 1) == 300 && hit(1, 1, 2) == 200);
+    step(600);
+    assert(total_of(1, 0) == 200 && total_of(2, 0) == 200);
+    present[3] = 1;
+    set_room(3, 1, COOP_WORLD_ENEMIES, AREA_X);
+    refresh_rooms();
+    for (unsigned k = 0; k < 2; k++) load(3, k, LIFE4);
+    step(1000);
+    until_players(1, 3), until_players(2, 3), until_players(3, 3);
+    step(2500);
+    CoopWorldEnemyView v = view_of(3, 0);
+    assert(v.started && v.total == 200 && v.remaining == 200 && coop_ledger_player_total(&world[3]->ledger, foe(0), SESSION[1]) == 100 &&
+           coop_ledger_player_total(&world[3]->ledger, foe(0), SESSION[2]) == 100);
+    assert(view_of(3, 1).total == 200 && view_of(3, 1).started);
+    /* the others' totals did not change by being told again */
+    assert(total_of(1, 0) == 200 && total_of(2, 0) == 200 && total_of(1, 1) == 200);
+    puts("PASS world enemies: a game that enters the area mid-life is told every player's total again, not only at that player's next hit");
+}
+
 int main(void) {
+    setvbuf(stdout, NULL, _IOLBF, 0);   /* (the lines that passed survive an assertion that aborts) */
     rule();
     off();
     breaks_cross();
@@ -537,6 +1443,23 @@ int main(void) {
     holding_keeps_the_set();
     holding_forgets_when_it_should();
     apply_count();
+    enemy_numbers();
+    enemies_off();
+    enemy_arguments();
+    election();
+    damage_once();
+    life_snapshot();
+    kill_once();
+    copy_kill();
+    handover_when_owner_leaves();
+    handover_by_hint();
+    asks_and_states();
+    respawn();
+    forged_enemy_messages();
+    enemy_bit_and_area_changes();
+    waiting_keeps_lives();
+    owner_batch();
+    late_totals();
     puts("PASS: the shared world's layer");
     return 0;
 }

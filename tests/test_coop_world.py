@@ -9,6 +9,17 @@ and comes back; a member that is not accepted is neither heard, counted nor sent
 this game's own id, noise, a break for another area, a kill or a damage total in a breakables-only room change nothing; a break from a member
 that has not said where it is waits for its PRESENT and is dropped after 3 s; one session cannot make more than 32 breaks at once.
 
+Enemies (the room's bit 2, rule 51 for the difficulty): the life percentage table (1 to 9 players, capped at 400) and a hit scaled to at least 1 without
+overflow; rule 51 is on only as 1 in a signed set; with the enemy bit off or in no area nothing is listed, hit, killed, told or applied; the lowest accepted
+session in the area that lists an enemy owns it (two and three games, sticky for 20 s because the owner's batch says it is there, a leaving owner's enemy goes to
+the next); hits are totals per player, counted once each and summed (2 and 2 make 4), a repeated or older total changes nothing; a life's percentage is fixed
+when it starts (its own first hit or a first remote total) and a third game that joins, or one that leaves, changes nothing; a hit of 2 at 140% leaves 58 of 200;
+a kill is told once, the room's kill is seen by the other games and not by the killer, a copy's kill is refused until the totals reach the life or it owns the
+enemy; a hand-over (the owner leaves, or a nearer player asks through the hint) does not heal, with the totals in the state even when the session lost every
+DAMAGE message; an ask for a dead or unlisted enemy is declined; a respawn after a kill is a new life with new totals; a forged total above the cap, a kill from
+a non-owner without totals, of a made-up generation or for an enemy not listed, another area, another session or an unaccepted sender change nothing; a waiting
+room keeps a life's percentage and its dead; a game that enters the area is told every player's total again; the owner's batch is exact, refused when made up.
+
     python -I -B tests/test_coop_world.py [--cc gcc] [--mutation NAME | --mutations]
 
 --mutation breaks one production rule on purpose: the compiled fixture must fail. --mutations does that for every rule below, one
@@ -43,9 +54,9 @@ MUTATIONS = {
                                  "|| !session || session != w->room.session[from] ||\n        !bytes || !n)"),
                                 ("coop_world.c", "if (session != w->room.session[from] || !(w->room.accepted >> from & 1)) return w->stats.refused++, DROPPED;",
                                  "if (session != w->room.session[from]) return w->stats.refused++, DROPPED;")],
-    "noise-taken": [("coop_world.c", "if (!coop_owner_type(bytes, n) && !type_l) return w->stats.refused++, 0;", "")],
-    "own-applied-back": [("coop_world.c", " && !own_has(w, w->room.area, id);", ";")],
-    "own-never-recorded": [("coop_world.c", "w->own[w->own_next].area = w->room.area, w->own[w->own_next].id = id;", "")],
+    "noise-taken": [("coop_world.c", "if (!coop_owner_type(bytes, n) && !type_l && !batch_type(bytes, n)) return w->stats.refused++, 0;", "")],
+    "own-applied-back": [("coop_world.c", " && !own_has(w, w->room.area, id, 0, 0);", ";")],
+    "own-never-recorded": [("coop_world.c", "o->area = w->room.area, o->id = id, o->kill = (uint8_t)kill, o->gen = gen;", "(void)o;")],
     "other-area-delta-applied": [("coop_world.c", "        if (area != w->room.area) return DROPPED;", "")],
     "no-wait-for-present": [("coop_world.c", "            if (may_hold) return HOLD;", "            (void)may_hold;")],
     "wait-never-expires": [("coop_world.c", "if (now - h->at_ms > COOP_WORLD_WAIT_MS) {", "if (0) {")],
@@ -64,7 +75,7 @@ MUTATIONS = {
     "start-keeps-another-session": [("coop_world.c", "const int keep = w->kept && w->kept_self == self && session && w->kept_session == session;",
                                      "const int keep = w->kept && w->kept_self == self;")],
     "waiting-without-a-session": [("coop_world.c", "if (r->holding && session) wait(w, r->self, session);", "if (r->holding) wait(w, r->self, session);")],
-    "running-session-change-ignored": [("coop_world.c", " || w->room.session[r->self] != session) start(w, r->self, session);", ") start(w, r->self, session);")],
+    "running-session-change-ignored": [("coop_world.c", "w->room.session[r->self] == session;\n    if (!same)", "1;\n    if (!same)")],
     "present-to-members-not-accepted": [("coop_world.c", "uint32_t who = reliable ? coop_owner_area_members(&w->owner, area) : w->room.accepted;",
                                          "uint32_t who = reliable ? coop_owner_area_members(&w->owner, area) : 0xFFFFFFFEu;"),
                                         ("coop_world.c", "if (!(who >> m & 1) || m == w->room.self || !w->room.session[m] || !(w->room.accepted >> m & 1)) continue;",
@@ -75,6 +86,130 @@ MUTATIONS = {
     "nobody-counted-in-area": [("coop_world.c", "if (m != w->room.self && x->accepted && x->area == w->room.area && !x->status &&",
                                 "if (0 && x->accepted && x->area == w->room.area && !x->status &&")],
     "applied-not-counted": [("coop_world.c", "void coop_world_applied(CoopWorld *w) { w->stats.breaks_applied++; }", "void coop_world_applied(CoopWorld *w) { (void)w; }")],
+    # ---- enemies: the numbers
+    "enemy-bit-not-supported": [("coop_world.h", "COOP_WORLD_SUPPORTED = COOP_WORLD_BREAKABLES | COOP_WORLD_ENEMIES", "COOP_WORLD_SUPPORTED = COOP_WORLD_BREAKABLES")],
+    "life-pct-uncapped": [("coop_world.c", "return pct > COOP_WORLD_LIFE_PCT_MAX ? COOP_WORLD_LIFE_PCT_MAX : (unsigned)pct;", "return (unsigned)pct;")],
+    "life-pct-difficulty-ignored": [("coop_world.c", "if (difficulty != COOP_DIFFICULTY_AUTO || players <= 1) return 100;", "if (players <= 1) return 100;")],
+    "life-pct-nobody-scaled": [("coop_world.c", "if (difficulty != COOP_DIFFICULTY_AUTO || players <= 1) return 100;", "if (difficulty != COOP_DIFFICULTY_AUTO) return 100;")],
+    "life-pct-step-from-zero": [("coop_world.c", "(uint64_t)COOP_WORLD_LIFE_PER_PLAYER_PCT * (players - 1u);", "(uint64_t)COOP_WORLD_LIFE_PER_PLAYER_PCT * players;")],
+    "damage-rounds-to-zero": [("coop_world.c", "return v < 1 ? 1 : v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;", "return v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;")],
+    "damage-not-saturated": [("coop_world.c", "return v < 1 ? 1 : v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;", "return v < 1 ? 1 : (uint32_t)v;")],
+    "damage-product-overflows": [("coop_world.c", "(uint64_t)damage * COOP_WORLD_LIFE_UNIT * 100u / (pct ? pct : 100u)", "(uint64_t)(damage * COOP_WORLD_LIFE_UNIT * 100u) / (pct ? pct : 100u)")],
+    "damage-zero-counted": [("coop_world.c", "    if (!damage) return 0;\n    const uint64_t v", "    const uint64_t v")],
+    "damage-percent-zero-divides": [("coop_world.c", "/ (pct ? pct : 100u)", "/ pct")],
+    "difficulty-any-nonzero-on": [("coop_world.c", "return v == COOP_DIFFICULTY_AUTO ? COOP_DIFFICULTY_AUTO : COOP_DIFFICULTY_OFF;", "return v != 0 ? COOP_DIFFICULTY_AUTO : COOP_DIFFICULTY_OFF;")],
+    "difficulty-absent-on": [("coop_world.c", "    }\n    return COOP_DIFFICULTY_OFF;\n}\n\n/* A life starts", "    }\n    return COOP_DIFFICULTY_AUTO;\n}\n\n/* A life starts")],
+    "difficulty-another-rule-taken": [("coop_world.c", "if (p[0] != COOP_RULE_DIFFICULTY) continue;", "")],
+    "difficulty-without-epoch-taken": [("coop_world.c", "if (!rules || !rules->epoch || rules->features.count > COOP_FEATURE_MAX) return COOP_DIFFICULTY_OFF;",
+                                        "if (!rules || rules->features.count > COOP_FEATURE_MAX) return COOP_DIFFICULTY_OFF;")],
+    "difficulty-count-unchecked": [("coop_world.c", "if (!rules || !rules->epoch || rules->features.count > COOP_FEATURE_MAX) return COOP_DIFFICULTY_OFF;",
+                                    "if (!rules || !rules->epoch) return COOP_DIFFICULTY_OFF;")],
+    # ---- enemies: listing, the first number, the cap
+    "enemy-bit-ignored-when-listing": [("coop_world.c", "if (!coop_world_on(w, COOP_WORLD_ENEMIES) || id.session || !id.key", "if (id.session || !id.key")],
+    "made-object-listed": [("coop_world.c", "|| id.session || !id.key || !base_life ||", "|| !id.key || !base_life ||")],
+    "life-above-4096-listed": [("coop_world.c", "|| !base_life || base_life > COOP_WORLD_BASE_LIFE_MAX ||", "|| !base_life ||")],
+    "no-life-listed": [("coop_world.c", "|| !base_life || base_life > COOP_WORLD_BASE_LIFE_MAX ||", "|| base_life > COOP_WORLD_BASE_LIFE_MAX ||")],
+    "boss-flag-listed": [("coop_world.c", "((flags & COOP_OBJ_BOSS) && !coop_world_on(w, COOP_WORLD_BOSSES))", "0")],
+    "first-number-not-kept": [("coop_world.c", "    CoopWorldEnemy *e = enemy_find(w, id);\n    int created = 0, fresh = 0;",
+                               "    CoopWorldEnemy *e = enemy_find(w, id);\n    if (e) e->base = base_life * COOP_WORLD_LIFE_UNIT;\n    int created = 0, fresh = 0;")],
+    "no-plausibility-cap": [("coop_world.c", "        coop_ledger_cap(&w->ledger, id, 2 * e->base, now);   /* no player's total can be more than twice the life */\n", "")],
+    "election-not-told": [("coop_world.c", "if (!coop_owner_list(&w->owner, id, flags, now)) {", "if (!(flags, 1)) {")],
+    "unlist-not-told-to-election": [("coop_world.c", "    coop_owner_unlist(&w->owner, id, now);\n    if (e->started || enemy_killed(w, e)) e->gone = 1;",
+                                     "    if (e->started || enemy_killed(w, e)) e->gone = 1;")],
+    "unlist-forgets-a-started-life": [("coop_world.c", "if (e->started || enemy_killed(w, e)) e->gone = 1;", "if (0) e->gone = 1;")],
+    "view-mine-is-any-owner": [("coop_world.c", "out->mine = owner == w->room.self,", "out->mine = owner != 0,")],
+    "view-started-hidden": [("coop_world.c", "out->started = e->started,", "out->started = 0,")],
+    "view-listed-after-unlist": [("coop_world.c", "if (!e || e->gone || !out) return 0;", "if (!e || !out) return 0;")],
+    "view-dead-has-life": [("coop_world.c", "out->remaining = killed ? 0 : remaining_of(w, e);", "out->remaining = remaining_of(w, e);")],
+    "remaining-underflows": [("coop_world.c", "return total >= e->base ? 0 : e->base - total;", "return e->base - total;")],
+    # ---- enemies: hits, the life's percentage, the dead
+    "hit-on-dead-counted": [("coop_world.c", "if (!e || e->gone || enemy_killed(w, e)) return 0;\n    if (!e->started) start_life(w, e, pct_now);",
+                             "if (!e || e->gone) return 0;\n    if (!e->started) start_life(w, e, pct_now);")],
+    "hit-not-a-fight": [("coop_world.c", "    coop_owner_fight(&w->owner, id, 0, now);\n    w->stats.enemy_hits++;", "    w->stats.enemy_hits++;")],
+    "hit-unscaled": [("coop_world.c", "coop_ledger_hit(&w->ledger, id, coop_world_scaled_damage(damage, e->pct), now);", "coop_ledger_hit(&w->ledger, id, damage, now);")],
+    "hit-uses-the-callers-percentage": [("coop_world.c", "coop_world_scaled_damage(damage, e->pct)", "coop_world_scaled_damage(damage, pct_now ? pct_now : e->pct)")],
+    "percentage-taken-again-at-every-hit": [("coop_world.c", "    if (!e->started) start_life(w, e, pct_now);", "    start_life(w, e, pct_now);")],
+    "percentage-below-100-taken": [("coop_world.c", "    if (pct < 100) pct = 100;\n", "")],
+    "percentage-above-400-taken": [("coop_world.c", "    if (pct > COOP_WORLD_LIFE_PCT_MAX) pct = COOP_WORLD_LIFE_PCT_MAX;\n", "")],
+    "percentage-ignores-the-players": [("coop_world.c", "unsigned pct = pct_now ? pct_now : coop_world_life_pct(w->room.difficulty, coop_world_players(w));",
+                                        "unsigned pct = pct_now ? pct_now : 100;")],
+    "percentage-ignores-the-rule": [("coop_world.c", "unsigned pct = pct_now ? pct_now : coop_world_life_pct(w->room.difficulty, coop_world_players(w));",
+                                     "unsigned pct = pct_now ? pct_now : coop_world_life_pct(COOP_DIFFICULTY_OFF, coop_world_players(w));")],
+    "remote-total-never-starts-a-life": [("coop_world.c", "} else if (!e->started && coop_ledger_total(&w->ledger, e->id) > 0) {", "} else if (0) {")],
+    "dead-life-offered-again": [("coop_world.c", "    if (enemy_killed(w, e)) return 1;   /* a dead life is not offered to the election again */\n", "")],
+    "late-joiner-takes-the-dead-for-alive": [("coop_world.c", "e->gen = dead ? dead : 1;", "e->gen = dead + 1;")],
+    "respawn-is-never-a-new-life": [("coop_world.c", "        if (enemy_killed(w, e)) {   /* listed again after its life ended", "        if (0) {   /* listed again after its life ended")],
+    "listed-again-while-dead-is-a-respawn": [("coop_world.c", "    } else if (e->gone) {\n        e->gone = 0;", "    } else {\n        e->gone = 0;")],
+    "respawn-keeps-the-old-start": [("coop_world.c", "e->gen = coop_ledger_gen(&w->ledger, id), e->started = 0, e->pct = 0, e->forgot = 0;",
+                                     "e->gen = coop_ledger_gen(&w->ledger, id), e->pct = 0, e->forgot = 0;")],
+    # ---- enemies: the kill
+    "kill-needs-nothing": [("coop_world.c", "    if (coop_owner_owner(&w->owner, id, NULL) != w->room.self && coop_ledger_total(&w->ledger, id) < e->base) return w->stats.kills_refused++, 0;\n", "")],
+    "kill-owner-only": [("coop_world.c", "coop_owner_owner(&w->owner, id, NULL) != w->room.self && coop_ledger_total(&w->ledger, id) < e->base) return",
+                         "coop_owner_owner(&w->owner, id, NULL) != w->room.self) return")],
+    "kill-totals-only": [("coop_world.c", "coop_owner_owner(&w->owner, id, NULL) != w->room.self && coop_ledger_total(&w->ledger, id) < e->base) return",
+                          "coop_ledger_total(&w->ledger, id) < e->base) return")],
+    "kill-refusal-not-counted": [("coop_world.c", "return w->stats.kills_refused++, 0;", "return 0;")],
+    "kill-of-a-dead-life-counted": [("coop_world.c", "    if (!e || enemy_killed(w, e)) return 0;   /* (a life the room has ended already", "    if (!e) return 0;   /* (a life the room has ended already")],
+    "kill-not-counted": [("coop_world.c", "    w->stats.kills_sent++;\n", "")],
+    "own-kill-not-recorded": [("coop_world.c", "    own_put(w, id, 1, e->gen);\n", "")],
+    "own-kill-applied-back": [("coop_world.c", " && enemy_killed(w, e) && !own_has(w, w->room.area, id, 1, e->gen);", " && enemy_killed(w, e);")],
+    "own-kill-of-any-life": [("coop_world.c", "o->kill == kill && o->gen == gen) return 1;", "o->kill == kill) return 1;")],
+    "kill-not-forgotten-by-the-election": [("coop_world.c", "    coop_owner_forget(&w->owner, id), e->forgot = 1;\n    w->stats.kills_sent++;", "    w->stats.kills_sent++;")],
+    "room-kill-not-forgotten-by-the-election": [("coop_world.c", "if (!e->forgot) coop_owner_forget(&w->owner, e->id), e->forgot = 1;", "if (0) coop_owner_forget(&w->owner, e->id), e->forgot = 1;")],
+    # ---- enemies: what a peer's kill must prove
+    "kill-taken-without-proof": [("coop_world.c", "if (type_l == COOP_LEDGER_DELTA && kind == COOP_LEDGER_KILL) {   /* (a break needs no proof", "if (0) {   /* (a break needs no proof")],
+    "kill-proof-without-the-owner": [("coop_world.c", "coop_owner_owner(&w->owner, e->id, NULL) == from || ", "")],
+    "kill-proof-without-totals": [("coop_world.c", " || coop_ledger_total(&w->ledger, e->id) >= e->base);", ");")],
+    "kill-proof-of-a-made-up-life": [("coop_world.c", "const int proven = e && m.e[i].value <= e->gen &&", "const int proven = e &&")],
+    "kill-for-an-unlisted-enemy-taken": [("coop_world.c", "const int proven = e && m.e[i].value <= e->gen &&\n                           (enemy_killed(w, e) || coop_owner_owner(&w->owner, e->id, NULL) == from || coop_ledger_total(&w->ledger, e->id) >= e->base);",
+                                          "const int proven = !e || (m.e[i].value <= e->gen &&\n                           (enemy_killed(w, e) || coop_owner_owner(&w->owner, e->id, NULL) == from || coop_ledger_total(&w->ledger, e->id) >= e->base));")],
+    "known-kill-needs-proof-again": [("coop_world.c", "(enemy_killed(w, e) || coop_owner_owner(", "(coop_owner_owner(")],
+    "unproven-kill-not-counted": [("coop_world.c", "        else w->stats.kills_unproven++;", "        else {}")],
+    # ---- enemies: hand-over
+    "ask-not-queued": [("coop_world.c", "if (e->type == COOP_OWNER_EV_ASKED) ask_queue(w, e->id, e->member);", "if (e->type == COOP_OWNER_EV_ASKED) {}")],
+    "ask-queue-unbounded": [("coop_world.c", "    if (w->asks >= COOP_WORLD_ASKS) {", "    if (0) {")],
+    "lost-ask-not-counted": [("coop_world.c", "        w->stats.asks_lost++;", "")],
+    "ask-answered-for-a-dead-enemy": [("coop_world.c", "int give = e && !e->gone && !enemy_killed(w, e);", "int give = e && !e->gone;")],
+    "ask-answered-for-an-unlisted-enemy": [("coop_world.c", "int give = e && !e->gone && !enemy_killed(w, e);", "int give = !e || (!e->gone && !enemy_killed(w, e));")],
+    "ask-never-declined": [("coop_world.c", "} else if (coop_owner_decline(&w->owner, a.id, a.member, now)) {", "} else if (0) {")],
+    "decline-not-counted": [("coop_world.c", "            w->stats.asks_declined++;", "")],
+    "asks-never-cleared": [("coop_world.c", "    w->asks = 0;\n}\n\n/* Once a frame, after the engines", "}\n\n/* Once a frame, after the engines")],
+    "handover-gives-no-totals": [("coop_world.c", "n = coop_ledger_seed_pack(&w->ledger, a.id, state, sizeof state);", "n = 0;"),
+                                 ("coop_world.c", "give = n || !coop_ledger_total(&w->ledger, a.id);", "give = 1;")],
+    "handover-given-not-counted": [("coop_world.c", "if (coop_owner_answer(&w->owner, a.id, a.member, state, n, now)) w->stats.handovers_given++;",
+                                    "coop_owner_answer(&w->owner, a.id, a.member, state, n, now);")],
+    "handover-totals-not-taken": [("coop_world.c", "        coop_ledger_seed_take(&w->ledger, e->state, e->state_n, w->owner.now);\n", "")],
+    "handover-state-of-another-enemy-taken": [("coop_world.c", " || m.area != e->area || m.id.key != e->id.key || m.id.session != e->id.session) {", ") {")],
+    "handover-state-refusal-not-counted": [("coop_world.c", "            w->stats.refused++;\n            return;\n        }\n        coop_ledger_seed_take", "            return;\n        }\n        coop_ledger_seed_take")],
+    "handover-taken-not-counted": [("coop_world.c", "    w->stats.handovers_taken++;\n}", "}")],
+    "election-counts-as-handover": [("coop_world.c", "else if (e->type == COOP_OWNER_EV_GAINED && e->state) take_state(w, e);", "else if (e->type == COOP_OWNER_EV_GAINED) take_state(w, e);")],
+    "hint-not-passed-on": [("coop_world.c", "return coop_owner_hint(&w->owner, id, mine_m, owner_m, now);", "return 0;")],
+    # ---- enemies: waiting, the area, the rule
+    "waiting-forgets-a-started-life": [("coop_world.c", "            if (e->started) e->gone = 1;\n            else memset(e, 0, sizeof *e);", "            memset(e, 0, sizeof *e);")],
+    "waiting-keeps-a-life-not-started": [("coop_world.c", "            if (e->started) e->gone = 1;\n            else memset(e, 0, sizeof *e);", "            e->gone = 1;")],
+    "waiting-forgets-the-dead": [("coop_world.c", "if (!e->used || enemy_killed(w, e)) continue;", "if (!e->used) continue;")],
+    "waiting-keeps-the-questions": [("coop_world.c", "        memset(w->ask, 0, sizeof w->ask);\n        w->asks = 0;\n        memset(&w->owner, 0, sizeof w->owner);",
+                                     "        memset(&w->owner, 0, sizeof w->owner);")],
+    "area-left-keeps-the-enemies": [("coop_world.c", "if (w->ledger.area != r->area) enemies_drop(w, 0, now);", "if (0) enemies_drop(w, 0, now);")],
+    "enemy-bit-dropped-keeps-the-enemies": [("coop_world.c", "else if (same && (w->room.bits & COOP_WORLD_ENEMIES) && !(bits & COOP_WORLD_ENEMIES)) enemies_drop(w, 1, now);",
+                                             "else if (0) enemies_drop(w, 1, now);")],
+    # ---- enemies: the owner's batch, and the totals a newcomer is told
+    "batch-never-sent": [("coop_world.c", "if (!coop_world_on(w, COOP_WORLD_ENEMIES) || (w->batch_ms && now - w->batch_ms < COOP_WORLD_BATCH_MS)) return;", "if (1) return;")],
+    "batch-to-every-member": [("coop_world.c", "if (len && (who >> to & 1)) to_one(w, to, 0, buf, len);", "if (len && to != w->room.self) to_one(w, to, 0, buf, len);")],
+    "batch-without-flags": [("coop_world.c", "m.e[m.n].flags = o->flags[w->room.self] & COOP_OBJ_FLAGS,", "m.e[m.n].flags = 0,")],
+    "batch-not-split": [("coop_world.c", "if (m.n == COOP_WORLD_BATCH_MAX || (last && m.n)) {", "if (last && m.n) {")],
+    "batch-not-sampled": [("coop_world.c", "            refused |= coop_owner_sample(&w->owner, from, m.area, m.e[i].id, m.e[i].epoch, m.e[i].flags, now) == COOP_OWNER_REFUSED;", "            (void)i;")],
+    "batch-refusal-not-counted": [("coop_world.c", "        if (refused) w->stats.refused++;\n        return DELIVERED;", "        return DELIVERED;")],
+    "batch-taken-when-enemies-are-not-shared": [("coop_world.c", "if (!(w->room.bits & (COOP_WORLD_ENEMIES | COOP_WORLD_BOSSES)) || !coop_world_batch_parse(bytes, n, &m))",
+                                                 "if (!coop_world_batch_parse(bytes, n, &m))")],
+    "batch-with-trailing-bytes": [("coop_world.c", "if (r.bad || r.n || !batch_ok(&b)) return 0;", "if (r.bad || !batch_ok(&b)) return 0;")],
+    "batch-without-an-area": [("coop_world.c", "if (!b->area || !b->n || b->n > COOP_WORLD_BATCH_MAX) return 0;", "if (!b->n || b->n > COOP_WORLD_BATCH_MAX) return 0;")],
+    "batch-without-entries": [("coop_world.c", "if (!b->area || !b->n || b->n > COOP_WORLD_BATCH_MAX) return 0;", "if (!b->area || b->n > COOP_WORLD_BATCH_MAX) return 0;")],
+    "batch-entry-without-a-name": [("coop_world.c", "if (!b->e[i].id.key || !b->e[i].epoch ||", "if (!b->e[i].epoch ||")],
+    "batch-entry-without-an-epoch": [("coop_world.c", "if (!b->e[i].id.key || !b->e[i].epoch ||", "if (!b->e[i].id.key ||")],
+    "batch-entry-with-unknown-flags": [("coop_world.c", " || (b->e[i].flags & ~COOP_OBJ_FLAGS)) return 0;", ") return 0;")],
+    "totals-not-told-again-to-a-newcomer": [("coop_world.c", "if (coop_world_on(w, COOP_WORLD_ENEMIES) && (in & ~w->in_seen))", "if (0)")],
+    "totals-told-again-every-frame": [("coop_world.c", "    w->in_seen = in;\n", "")],
 }
 
 
@@ -114,6 +249,45 @@ def run_fixture(exe, timeout=600):
     return subprocess.run([str(exe)], capture_output=True, text=True, timeout=timeout)
 
 
+# The registry's rows for the world (host/coop_state.c, compiled as it is: only the registry and its lookups): rule 48 and rule 51 are there with the bounds
+# and defaults the layer reads them with, no id is twice in the table, and 50 (coop_boss) stays free.
+REGISTRY_FIXTURE = r'''
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "coop_proto.h"
+#include "coop_state.h"
+@@REGISTRY@@
+int main(void) {
+    const CoopFeatureRule *w = coop_feature_definition(COOP_RULE_WORLD), *d = coop_feature_definition(COOP_RULE_DIFFICULTY);
+    assert(COOP_RULE_WORLD == 48 && COOP_RULE_DIFFICULTY == 51);
+    assert(w && !strcmp(w->key, "coop_world") && w->lo == 0 && w->hi == 63 && w->def == 0 && w->name && w->help);
+    assert(d && !strcmp(d->key, "coop_difficulty") && d->lo == 0 && d->hi == 1 && d->def == 0);
+    assert(d->name && d->name[0] && d->help && d->help[0]);                       /* it shows on the Room rules page */
+    assert(!coop_feature_definition(50));                                         /* 50 is reserved for coop_boss: nothing took it */
+    for (int i = 0; coop_feature_at(i); i++)
+        for (int j = i + 1; coop_feature_at(j); j++) assert(coop_feature_at(i)->id != coop_feature_at(j)->id);
+    puts("PASS registry: rule 48 coop_world (0..63, off) and rule 51 coop_difficulty (0..1, off, shown) are there, 50 is free, no id is twice");
+    return 0;
+}
+'''
+
+
+def check_registry(cc, root, folder):
+    state = (root / "host" / "coop_state.c").read_text(encoding="utf-8")
+    start = state.index("// Add each lane's definitions")
+    end = state.index("static int feature_value(", start)
+    source, exe = folder / "registry.c", folder / "registry.exe"
+    source.write_text(REGISTRY_FIXTURE.replace("@@REGISTRY@@", state[start:end]), encoding="utf-8")
+    r = subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I" + str(root / "host"), str(source), "-o", str(exe)], capture_output=True, text=True)
+    if r.returncode:
+        print(r.stdout + r.stderr)
+        return False
+    r = subprocess.run([str(exe)], capture_output=True, text=True)
+    sys.stdout.write(r.stdout + r.stderr)
+    return r.returncode == 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "gcc")
@@ -124,6 +298,9 @@ def main():
     root = a.source_root.resolve()
     with tempfile.TemporaryDirectory(prefix="longshot-coop-world-") as temp:
         temp = Path(temp)
+        if not a.mutation and not check_registry(a.cc, root, temp):
+            print("FAIL: the registry rows of the shared world")
+            return 1
         if a.mutations:
             alive = []
             for name in sorted(MUTATIONS):

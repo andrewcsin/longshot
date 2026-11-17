@@ -309,6 +309,52 @@ int main() {
         book.update(in, 1.0f, 0.1);
         CHECK("its colour changed: the record keeps the gain", near_to(rd(book.emissive().words, rec + 4), 4.0f * gain, 1e-3f));
     }
+    // the cell lists take all the lights, ranked by their own weight, not the grid's stand-in membership
+    {
+        std::vector<rm::Source> src(10);
+        std::vector<std::vector<float>*> tris;
+        for (int i = 0; i < 10; i++) {
+            std::vector<float>* t = new std::vector<float>();
+            quad(*t, 0, 1, static_cast<float>(i) * 2.0f, static_cast<float>(i) * 2.0f + 1.0f);
+            tris.push_back(t);
+            src[static_cast<size_t>(i)].tris = t, src[static_cast<size_t>(i)].flags = rm::kClosed, src[static_cast<size_t>(i)].kind = 1;
+            src[static_cast<size_t>(i)].emission[0] = i == 9 ? 100.0f : 1.0f;
+        }
+        rm::Built b = rm::build(src);
+        std::vector<uint32_t> indices(16, 0u);
+        indices[0] = 0;   // (the grid lists only light 0 in this cell: its stand-in ranges reach nothing else)
+        std::vector<rm::CellBox> cells(1);
+        cells[0] = {{-3, -3, -3}, {3, 3, 25}, 0, 1};
+        rm::append_cells(b, cells, indices, rm::kListCut);
+        const uint32_t first = b.words[b.words[8]];
+        CHECK("the list has eight of the ten (all of them were candidates, the grid's one is not the limit), the bright one first", (first >> 16) == 8 && (first & 0xffffu) == 9 && b.cells_capped == 1);
+        CHECK("the cap's cut is counted: two candidates left out", b.cells_cut == 2);
+        for (std::vector<float>* t : tris) delete t;
+        // a faint light far away is under the cut: not a candidate
+        rm::Source far;
+        std::vector<float> ft;
+        quad(ft, 0, 1, 0, 1);
+        far.tris = &ft, far.flags = rm::kClosed, far.kind = 1, far.emission[0] = 0.01f;
+        rm::Built fb = rm::build({far});
+        std::vector<rm::CellBox> distant(1);
+        distant[0] = {{200, 0, 0}, {208, 8, 8}, 0, 1};
+        std::vector<uint32_t> idx(8, 0u);
+        rm::append_cells(fb, distant, idx, rm::kListCut);
+        CHECK("a light that weighs under the cut in a cell is not listed", (fb.words[fb.words[8]] >> 16) == 0 && fb.cells_capped == 0);
+    }
+    // the grid pads a cell's segment to a cell list's length; a path-mode light is listed where its record's power reaches
+    {
+        rg::Params p;
+        std::vector<rg::Input> in(1);
+        in[0].place[0] = 1, in[0].place[1] = 1, in[0].place[2] = 1, in[0].range = 2.0f, in[0].peak = 1.0f, in[0].key = 5;
+        const rg::Built g = rg::build(in, p);
+        CHECK("every cell's segment is at least kCellMax words, the counts are the grid's", g.indices.size() >= rm::kCellMax && g.indices.size() % rm::kCellMax == 0 && g.stats.most == 1);
+        re::Emitter e;
+        e.kind = re::kWindow, e.flat = true, e.area = 2.0f, e.record[0] = e.record[1] = e.record[2] = 1.0f;
+        CHECK("the reach of a window of 2 m2 at 1: sqrt(2 / 0.02 - 2), capped by the range max", near_to(rg::Book::emissive_reach(e, 30.0f), std::sqrt(98.0f), 1e-3f) && near_to(rg::Book::emissive_reach(e, 5.0f), 5.0f));
+        e.record[0] = e.record[1] = e.record[2] = 0.0f, e.colour[0] = 0.0f;
+        CHECK("no value, no reach", rg::Book::emissive_reach(e, 30.0f) == 0.0f);
+    }
     std::puts("ok");
     return 0;
 }

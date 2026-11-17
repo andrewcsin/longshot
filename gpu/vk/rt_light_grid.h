@@ -171,7 +171,8 @@ inline Built build(const std::vector<Input>& in, const Params& p) {
         while (end < pairs.size() && pairs[end].c[0] == pairs[at].c[0] && pairs[end].c[1] == pairs[at].c[1] && pairs[end].c[2] == pairs[at].c[2]) end++;
         const uint32_t n = static_cast<uint32_t>(end - at);
         Cell cell{{pairs[at].c[0], pairs[at].c[1], pairs[at].c[2]}, static_cast<uint32_t>(out.indices.size()), std::min(n, p.per_cell)};
-        if (out.indices.size() + cell.count > kIndexMax) {
+        const size_t room = std::max<size_t>(cell.count, rt_emissive::kCellMax);   // (a cell's segment is at least a cell list's long: the emissive cell lists (rt_emissive.h) sit in the same places of a copy of the index list)
+        if (out.indices.size() + room > kIndexMax) {
             out.stats.dropped += n;
             at = end;
             continue;
@@ -198,6 +199,7 @@ inline Built build(const std::vector<Input>& in, const Params& p) {
             });
             for (const auto& r : ranked) out.indices.push_back(r.second);
         }
+        out.indices.resize(cell.first + room, 0u);   // (the padding: the shader walks `count` indices and no more)
         out.stats.most = std::max(out.stats.most, cell.count);
         cells.push_back(cell);
         at = end;
@@ -301,6 +303,7 @@ public:
             }
             now.push_back(light);
             rt_emitters::apply_range(now.back(), look, tuning, relative_cutoff);
+            if (path_reach_) now.back().range = std::max(now.back().range, emissive_reach(now.back(), tuning.range_max));   // (the path mode: a light is listed where its record's power reaches, not only where its stand-in does)
         }
         std::unordered_map<uint64_t, size_t> at;
         for (size_t i = 0; i < entries_.size(); i++) at[entries_[i].e.key] = i;
@@ -375,6 +378,19 @@ public:
         return s;
     }
 
+    /// The path-traced mode is on: a light's grid range is at least the distance at which its record's power gives the list's cut (rt_emissive::kListCut), at most `range_max`: the stand-in's range (0.3 to
+    /// 0.8 m for most glass and bulbs: its irradiance falls under the cutoff at a few radii) is not where a lantern or a window matters to a surface. Off for the lantern light mode, which reads the
+    /// same grid for its stand-ins
+    void set_path_reach(bool on) { path_reach_ = on; }
+    /// The distance (metres) at which a light of this entry weighs the list's cut: sqrt(power * area / cut - area), power the luminance of the value the list radiates, area its triangles' or its ball's
+    static float emissive_reach(const rt_emitters::Emitter& e, float range_max) {
+        float base[3];
+        base_of(e, base);
+        const float power = 0.2126f * base[0] + 0.7152f * base[1] + 0.0722f * base[2];
+        const float area = e.area > 0.0f ? e.area : 4.0f * 3.14159265f * e.drawn_radius * e.drawn_radius;
+        if (!(power > 0.0f) || !(area > 0.0f)) return 0.0f;
+        return std::min(std::sqrt(std::max(power * area / rt_emissive::kListCut - area, 0.0f)), range_max);
+    }
 private:
     void rebuild() {
         std::sort(entries_.begin(), entries_.end(), [](const Entry& a, const Entry& b) { return a.e.key < b.e.key; });
@@ -472,7 +488,7 @@ private:
             box.first = w[2], box.count = w[3];
             cells.push_back(box);
         }
-        rt_emissive::append_cells(built, cells, grid_.indices, 0.0f);
+        rt_emissive::append_cells(built, cells, grid_.indices, rt_emissive::kListCut);
     }
     /// A light's colour moved (the hour moves a bulb's, a guess's): the records' emission words are written again, the triangles are not made again
     void patch_emissive_colours() {
@@ -518,7 +534,7 @@ private:
     bool built_ = false;
     rt_emissive::Built emissive_;
     uint64_t emissive_version_ = 0;
-    bool emissive_dirty_ = true, colour_dirty_ = false;
+    bool emissive_dirty_ = true, colour_dirty_ = false, path_reach_ = false;
     std::vector<uint32_t> lights_, panes_;
     uint64_t grid_version_ = 0, lights_version_ = 0, panes_version_ = 0;
     uint32_t over_capacity_ = 0;

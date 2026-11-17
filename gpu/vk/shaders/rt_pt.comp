@@ -555,21 +555,16 @@ void lights_reservoir(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool spec, i
 /// a bulb, 1 a guess, 2 the fallback of a window with no measured mean
 vec3 g_emit_direct = vec3(0.0);   // (the last emissive_direct of a primary surface: the view's picture)
 vec3 emitter_emission(RtEmissive em, out uint kind) {
-    kind = (em.flags & kEmissiveGuess) != 0u ? 1u : 0u;
+    // (ours, not #727's: ONE emission value a surface: the slot's record, the value a hit and the pixel use too. Alpha 3 is a record that is an ESTIMATE (the folded colour times the pane share: kind 1); alpha 1 a
+    // texture's mean (kind 0). No measured mean, no list value of its own, no fallback. A bulb and a flame have no slot: their own drawn value)
+    kind = (em.flags & kEmissiveEstimate) != 0u ? 1u : 0u;
     vec3 e = em.emission;
     if ((em.flags & kEmissiveHasSlot) != 0u && em.slot != kEmissiveNoSlot) {
         const uint slot = min(em.slot, 4095u);
         vec4 rec = materials.m[4096u + slot];
         if (rec.a > 1.5 && rec.a < 2.5 && (pt.probe.z & 2) == 0) rec = vec4(0.0);   // (a tinted record is no emission, emistint)
-        if (rec.a > 2.5) {
-            const vec3 m = measured_emission(slot, rec.rgb);
-            if (luma(m) > 0.0) e = m, kind = 0u;
-            else kind = 2u;
-        } else if (rec.a > 0.5) {
-            e = rec.rgb, kind = 0u;
-        } else if (kind != 1u) {
-            e = vec3(0.0);   // (a slot with no record: off)
-        }
+        if (rec.a > 0.5) e = rec.rgb, kind = rec.a > 2.5 ? 1u : 0u;
+        else e = vec3(0.0);   // (a slot with no record, or one that is off: not a light)
     }
     e *= pt.emis.w;
     const float l = luma(e);
@@ -693,10 +688,9 @@ vec3 hit_emission(uint record) {
     if (e.a > 1.5 && e.a < 2.5 && (pt.probe.z & 2) == 0) e = vec4(0.0);   // (a tinted record is no emission, emistint)
     if (!(e.a > 0.5)) return vec3(0.0);
     vec3 le = e.rgb * pt.emis.w;
-    if (e.a > 2.5) le = measured_emission(min(record, 4095u), e.rgb) * pt.emis.w;   // (alpha 3: a glowing class that is on, with no mean of its own: the slot's measured mean)
+    // (ours, not #727's: alpha 3 is a record that is an estimate: the flat record, as a texture's mean is. The measured mean is a status line only)
     float ll = luma(le);
     atomicAdd(s_eye[e.a > 2.5 ? 6 : 5], 1u);
-    if (e.a > 2.5 && !(ll > 0.0)) atomicAdd(s_eye[7], 1u);
     if (!(ll > 0.0) || isnan(ll) || isinf(ll)) return vec3(0.0);
     const float counted = ll;
     if (ll > pt.emis.y) le *= pt.emis.y / ll, ll = pt.emis.y;

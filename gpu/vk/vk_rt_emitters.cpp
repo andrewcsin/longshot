@@ -184,8 +184,8 @@ void tell(State& S, uint64_t frame) {
              withheld_text(S).empty() ? "none" : withheld_text(S).c_str());
         std::string hist;
         for (uint32_t k = 0; k <= rt_emissive::kCellMax; k++) hist += (k ? " " : "") + std::to_string(em.cells_hist[k]);
-        logf("vk: rt emitters: the emissive cell lists (a few draws find the lights that matter): %u cells, mean %.2f lights, capped at %u (%u cells were cut); cells with 0..%u lights: %s", em.cells,
-             static_cast<double>(em.cells_mean), rt_emissive::kCellMax, em.cells_capped, rt_emissive::kCellMax, hist.c_str());
+        logf("vk: rt emitters: the emissive cell lists (a few draws find the lights that matter): %u cells, mean %.2f lights, capped at %u (%u cells were cut, %llu candidates left out by the cap, by record power over the squared distance); cells with 0..%u lights: %s", em.cells,
+             static_cast<double>(em.cells_mean), rt_emissive::kCellMax, em.cells_capped, static_cast<unsigned long long>(em.cells_cut), rt_emissive::kCellMax, hist.c_str());
     }
     tell_flames(S);
     logf("vk: rt emitters: islands: %llu draws' shapes taken from the cache, %llu made (%.2f ms in all, the vertices read once)", static_cast<unsigned long long>(S.cache_hits),
@@ -704,6 +704,7 @@ void set_path_mode(bool on) {
     std::lock_guard lk(S.mu);
     g_path_mode.store(on);
     S.list.flames_beside_lamps = S.live.flame_lamp || on;
+    S.book.set_path_reach(on);
 }
 
 void note_draw_slot(uint32_t slot, bool has_record, bool estimate) {

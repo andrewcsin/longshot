@@ -56,6 +56,11 @@ def main():
     need("e.withheld = e.kind == rt_emitters::kWindow && (!rt_emitters::window_emission_ok(pd.pane_flat" in em and "if (e.withheld) continue;" in grid, "a withheld draw is not in the list")
     need("rt_emissive::icosphere(e.place, e.drawn_radius, *ball);" in grid and "e.drawn_radius = d.radius;" in (VK / "rt_emitters_policy.h").read_text(encoding="utf-8"), "a bulb's ball is made from its place and drawn radius")
     need("the emissive list (what the path mode aims rays at)" in em, "the status line")
+    need("float rt_emissive_cos_bound(float a, float s)" in glsl and "rt_emissive_cos_bound(dot(N, L), s)" in glsl and "rt_emissive_cos_bound(dot(em.normal, -L), s)" in glsl, "the target's cosines are bounded over the light's extent")
+    need("float rt_emissive_cos_e(vec3 np, vec3 Lv)" in glsl and "return max(dot(np, -Lv), 0.0);" in glsl, "a back face is refused by the sign")
+    need("bool rt_emissive_cell_samples_slot(uvec2 cell, uint slot)" in glsl, "a hit counts unless the vertex before could have sampled the light")
+    need("if (path_reach_) now.back().range = std::max(now.back().range, emissive_reach(" in grid and "S.book.set_path_reach(on);" in em, "the path mode lists a light where its record's power reaches")
+    need("candidates the cap left out" in em or "left out by the cap" in em, "the cap's cut is told")
     need("uint rt_emissive_cell_count(uvec2 cell)" in glsl and "rt_grid[e + rt_grid[e + 8u] + (cell.x - rt_grid[5])] >> 16" in glsl and "list[c.first + k] = ranked[k].second | (k == 0 ? n << 16 : 0u);" in head,
          "the cell lists: the shader reads what the C++ writes")
     need("e.kind == rt_emitters::kBulb && e.glass_tris" in grid and "b.e.glass_tris = g.e.tris" in (VK / "rt_emitters_policy.h").read_text(encoding="utf-8"), "a bulb with its glass merged in is the glass's triangles")

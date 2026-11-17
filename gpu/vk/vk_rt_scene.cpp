@@ -98,6 +98,7 @@
 #include "vk_rt_alphax.h"   // (ours, not #727's: the blockers only the static shadow map draws)
 #include "vk_rt_fade.h"   // (ours, not #727's: the cut-outs' alpha reference, rt_fade_policy.h)
 #include "vk_rt_fadeout.h"   // (ours, not #727's: what the game's program discards beyond the alpha, rt_fade_rule.h)
+#include "vk_rt_temple.h"   // (ours, not #727's: inside a building, rt_temple_policy.h)
 #include "vk_rt_hit.h"
 #include "vk_rt_census.h"
 #include "vk_rt_hitrec.h"
@@ -3698,6 +3699,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     const bool kept_changed = casters::poll(S.presents);   // (the live words keptclass= and keepall=: RX_VK_RT_PT_CTL)
     if (kept_changed && persist) T.make_all_urgent();      // (the kept class changes the masks of the stored rows)
     if (const int keepall = casters::take_keepall(); keepall >= 0) preload_mark(S, keepall != 0);
+    if (temple::frame(S.cam.eye, S.cam.valid, pt_on(), S.presents)) preload_mark(S, true);   // (ours, not #727's: inside a building the models seen are kept as the area's: roofkeep=, vk_rt_temple.h)
     const bool path_mode = pt_on();
     if (!S.cloth_keys.empty() && !cloth::fix_on()) S.cloth_keys.clear();   // (ours, not #727's: the swaying cloth's capture is off now: its kept copies are placed again)
     const bool census_frame = casters::begin(S.presents);
@@ -3834,12 +3836,14 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         // (a cascade's draw of what the scene's pre-pass has drawn before is a thing of the world out of view now: a caster a
         // reflection may show. What only the cascades ever draw is the game's shadow blocker, to no eye)
         // (ours, not #727's: in the path-traced mode with keptclass=1 a remembered model and a static shadow map caster of the camera's own geometry keep the camera's class, rt_kept_policy.h)
-        if (in.mask == kBlocker && shown) in.mask = kept::caster_mask(n.mask, true, path_mode, casters::keptclass(), census_src == static_cast<int>(casters::kRemembered) || census_src == static_cast<int>(casters::kStaticMap));
+        if (in.mask == kBlocker && shown) in.mask = kept::caster_mask(n.mask, true, path_mode, casters::keptclass() || temple::keptclass(), census_src == static_cast<int>(casters::kRemembered) || census_src == static_cast<int>(casters::kStaticMap));
         // (RX_VK_RT_TERRAIN_MASK=<mask>, a test: the height-field ground under a mask of its own, to see it apart)
         static const int terrain_mask = env_int("RX_VK_RT_TERRAIN_MASK", 0);
         if (terrain_mask && n.terrain) in.mask = (uint8_t)terrain_mask;
         if (n.mask == kCutout && n.c.format && n.c.format != kHoles && n.c.threshold >= rt_fade::kHidden) in.mask = 0;   // (ours, not #727's: a cut-out the game draws nothing of, its reference past every alpha: taken by no ray, the way glass is below)
         if (n.mask == kCutout && n.fade.hidden) in.mask = 0;   // (ours, not #727's: a cut-out the game's program discards the most of, fadeout=1: taken by no ray, rt_fade_rule.h)
+        if (path_mode && (census_src == -1 || census_src == static_cast<int>(casters::kRemembered)) && !n.skinned && !n.terrain && (n.mask == kOpaque || n.mask == kCutout) && n.g.count >= 900)   // (ours, not #727's: a model of the camera's, its box for the estimate of being inside a building: vk_rt_temple.h)
+            temple::note_model(GeoHash{}(n.g), {n.g.vbuf, n.g.vsize, n.g.ibuf, n.g.stride, n.g.pos, n.g.count, n.g.base_vertex, n.g.itype, n.g.half}, m);
         if (glass::passes(n.program)) in.mask = 0;   // (ours, not #727's: the glass of a window under glasspass=all is taken by no ray: the sun and the sky come in)
         if (big::active()) {   // (ours, not #727's: the biggest instances told, the leave list: vk_rt_scene_big.h)
             big::Placed bp;

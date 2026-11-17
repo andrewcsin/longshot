@@ -33,7 +33,7 @@ def main():
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     inc = (VK / "vk_rt_scene_inst.inc").read_text(encoding="utf-8")
     casters = (VK / "vk_rt_casters.cpp").read_text(encoding="utf-8")
-    need("in.mask = kept::caster_mask(n.mask, true, path_mode, casters::keptclass(), census_src == static_cast<int>(casters::kRemembered) || census_src == static_cast<int>(casters::kStaticMap));" in scene, "place() takes the kept class from the policy, for remembered and static shadow map casters only")
+    need("in.mask = kept::caster_mask(n.mask, true, path_mode, casters::keptclass() || temple::keptclass(), census_src == static_cast<int>(casters::kRemembered) || census_src == static_cast<int>(casters::kStaticMap));" in scene, "place() takes the kept class from the policy, for remembered and static shadow map casters only")
     need("if (in.mask == kBlocker && shown)" in scene, "the old rule's condition stands")
     need("const bool kept_changed = casters::poll(S.presents);" in scene and "if (kept_changed && persist) T.make_all_urgent();" in scene, "the store's rows are written again when keptclass changes")
     need("const bool path_mode = pt_on();" in scene, "the kept class is of the path-traced mode only")

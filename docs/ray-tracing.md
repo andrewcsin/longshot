@@ -2316,6 +2316,7 @@ The spans nest (the loops contain `place` and the search), so they do not add up
 | `RX_VK_RT_EMIT_CENSUS=<n>` | every n-th frame, a `vk: rt emit:` line (key=value words) for each distinct draw whose fragment program emits light of its own, and a summary: [Emission census](#emission-census) |
 | `RX_VK_RT_ALPHA_FADE=0|1` (1), `fade=0|1` in the control file | with a cut-out's alpha reference (the material block's word c5[108]) outside (0, 1]: read as the game reads it (1: over 1 the model is left out, at or under 0 it is whole) or as before (0: taken as 0.5): [Cut-outs that fade out](#cut-outs-that-fade-out) |
 | `RX_VK_RT_ALPHA_FADEOUT=0|1` (0), `fadeout=0|1` in the control file | a cut-out instance whose program the game discards the most of beyond the texture's alpha (a distance term, a noise, a fade word; read from the program's SPIR-V) is taken by no ray; off, nothing is evaluated unless a scene probe is set: [Cut-outs that fade out](#cut-outs-that-fade-out) |
+| `RX_VK_RT_SHELL=0|1` (0), `RX_VK_RT_ROOFKEEP=0|1` (0), `shell=` and `roofkeep=` in the path mode's control file | inside a building the mode's rays leave the shadow-only casters (0x80, 0x08) out (mask 0x17) and the models seen inside are kept as the area's preload set: [Inside a building](#inside-a-building) |
 | `RX_VK_RT_BLOCKER_NEAR=<metres>` (50; 0: off), `blockernear=` in the control file | with `RX_VK_RT_ALPHA=1`: the kBlocker class counts for a sun ray only when its receiver is further from the camera than this: [Blockers](#blockers) |
 | `RX_VK_RT_ALPHA_EXACT=0\|1`, `RX_VK_RT_ALPHA_CTL=<file>`, `RX_VK_RT_ALPHA_LOD`, `RX_VK_RT_ALPHA_LOD_NEAR`, `RX_VK_RT_ALPHA_LOD_MAX` | with `RX_VK_RT_ALPHA=1`, a candidate in a covered cell is looked at in the game's texture (on by default), the live words and the texture's level: [The exact test](#the-exact-test-rx_vk_rt_alpha_exact) |
 | `RX_VK_RT_HIT=1` (unset with bit 64 on: 1; `0` forbids) | the scene's instances get a record that says where a hit's texture coordinate and colour texture are, and the game's textures a bindless table; the views `RX_VK_RT_DEBUG=hitc` (primary rays shaded with each hit's colour texture, level 0, no light) and `hitu` (the coordinate as red and green) show them; `hitc` draws a lit program's whole base colour where the [recipe](#the-recipe-at-a-hit) is understood, and `hita` shows which instances have one; the height-field ground and the mesh-shader cards have records of their own ([the ground and the mesh cards](#textured-hits)). Nothing else changes. Off by default: [Textured hits](#textured-hits) |
@@ -2470,6 +2471,27 @@ The instance's line (`scene who`) then ends `, fade share 0.93 (nearest 0.93, fa
 program's discard reads. `vk: rt fade-out:` says every 600 frames (while anything was evaluated) how many programs with a fade term were drawn, the instances by share (all drawn, between, nothing drawn), how many were
 left out of every ray, how many draws were of programs not read, plain alpha tests or with no box, and the top programs by draws with their mean share. The cascades' and the static shadow map's copies of the same model keep the game's own
 shadow (their program has no fade term), so a faded model still casts what the game's shadow map shows.
+
+## Inside a building
+
+A temple window of the game is a painted, lattice-textured surface nobody sees through; the light in the hall is an effect the game draws. In the mode the owner's decision is that a pane is an emitter of the emissive list (the lamp
+agent's part: it radiates what arrives on its outer face, tinted by its texture) and the hall is lit by the panes alone. What `vk_rt_temple.cpp` and `rt_temple_policy.h` do is keep the rest of the scene from getting in the way, in
+two parts, each with a word whose other value is today's behaviour (`RX_VK_RT_PT_CTL` every 30 presents, the environment at the start).
+
+- **`shell=0|1`** (`RX_VK_RT_SHELL`, **0**: the rules act only when asked for; the estimate and `vk: rt temple:` run whenever the mode does, to be read without them). The scene estimates, a frame at a time, whether the camera is inside a building: one of its own solid models (drawn now or remembered, 900 triangles or more, not skinned or terrain) has a box of
+  12 m diagonal and 4 m height or more with the eye inside it, 1 m from its sides and 3 m under its top (`eye_inside`); 20 frames in a row to go in, 120 to come out (a doorway, a look at the sky). While inside, the mode's rays
+  (`fr.probe[3]`, `vk_rt_path.cpp`; the owner's `suncards` is respected: only the default 0x9f is changed) get **0x17**: the shadow-only casters (0x80, the game's shadow-map stand-ins and shells; 0x08, the cascades' draws) are
+  left out, so that a shell the shadow map has standing in an opening does not close it. With the word on, it turns the kept class on (`keptclass`, rt_kept_policy.h): a remembered model and a static shadow map caster of geometry the camera has
+  drawn carry the camera's own class (0x01 or 0x02), so that no real model is lost with the shell. **The lamp agent's pane rays** start at a pane's outer face and must use `temple::light_ray_mask()` (0x17 with the word, else
+  0x9f) and a start 0.03 m outward of the face (the pane and its inner layer are camera class and would be met by a ray from the plane itself); the hall's own rays pay no attention to the panes' shells either.
+  Where the camera has not drawn a real wall yet nothing stands there for these rays: the light leaks through the gap until the wall has been seen (the preload below).
+- **`roofkeep=0|1`** (`RX_VK_RT_ROOFKEEP`, **0**: the preload set is not aged and the video memory may already be near its bound). While inside, every 120 frames the remembered models (drawn for 8 frames) are marked as the area's preload set (`keepall`, "The preload set"): not aged, not sent away by the distance, and
+  kept past a camera jump of 30 m. The roof, once the camera has looked at it, is not forgotten when it looks away. A lid made at the top of the building's box was not built: a walled yard has no roof.
+
+**To prove the shell before turning it on** (the words live in the files named by `RX_VK_RT_PT_CTL` and `RX_VK_RT_LAMPS_CTL`): stand in the hall with the mode on and write `probepixel=x,y` (a floor pixel) in the path mode's file: `probe pixel's sun ray` lists up to six instances the sun meets in order (distance, mask, program, triangles, what placed it: shadow-only or drawn by the camera), once with the rays' mask (0x9f, or 0x17 with `shell=1` while the estimate says inside) and once without 0x80; `shell=0` / `shell=1` in the same file changes the first list. The same word with a pixel on a pane seen from outside gives the ray from the pane's outer face along the sun. `glasspick=x,y` in the lamps' file names the pane's program.
+
+`vk: rt temple:` says every 600 frames how many frames the camera was inside, in how many of them a roof (a model of the camera's whose box lies 2 m over the eye and covers it, 6 m across) was among the models it has, how many
+model boxes were read, how many changes of inside and outside, how many preload marks, and the mask the rays get.
 
 ### Blockers
 

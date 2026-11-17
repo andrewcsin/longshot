@@ -1,0 +1,170 @@
+; The workgroup split's fixture (tests/test_wg_split.py, gpu/vk/wg_split.cpp): a compute module shaped like the ground fog's
+; lighting pass 27ee9883 (game-free, written by hand): 8x8x8 invocations, a 9-word slot of workgroup memory each at byte
+; (lin * 36 + c) with lin = z*64 + y*8 + x, a loop whose phi carries the slot's base, subgroup barriers, the first active
+; lane's local z read by ballot and shuffle, a called function and an uncalled one with a workgroup atomic on its own slot, a
+; term that cancels (x << b << b minus itself, b = 0 here), and spare values for the test to put in the loop phi's place.
+; fixture_spv.h is generated from this file: python -I -B tests/test_wg_split.py --regenerate (needs spirv-as)
+               OpCapability Shader
+               OpCapability GroupNonUniform
+               OpCapability GroupNonUniformBallot
+               OpCapability GroupNonUniformShuffle
+       %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %wgid %lid %sglid %shared %out
+               OpExecutionMode %main LocalSize 8 8 8
+               OpName %c_stride "c_stride"
+               OpName %c_yshift "c_yshift"
+               OpName %c_zshift "c_zshift"
+               OpName %c_last "c_last"
+               OpName %c_barrier_scope "c_barrier_scope"
+               OpName %c_memory_scope "c_memory_scope"
+               OpName %c_group_scope "c_group_scope"
+               OpName %c_two "c_two"
+               OpName %live "live"
+               OpName %dead "dead"
+               OpName %sglid "sglid"
+               OpName %c_bigshift "c_bigshift"
+               OpName %pb "pb"
+               OpName %pbo "pbo"
+               OpName %pbn "pbn"
+               OpName %a0 "a0"
+               OpName %ptr_wgu "ptr_wgu"
+               OpDecorate %wgid BuiltIn WorkgroupId
+               OpDecorate %lid BuiltIn LocalInvocationId
+               OpDecorate %sglid BuiltIn SubgroupLocalInvocationId
+               OpDecorate %rta ArrayStride 4
+               OpDecorate %blk Block
+               OpMemberDecorate %blk 0 Offset 0
+               OpDecorate %out DescriptorSet 0
+               OpDecorate %out Binding 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+       %bool = OpTypeBool
+         %v3 = OpTypeVector %uint 3
+         %v4 = OpTypeVector %uint 4
+    %ptr_in3 = OpTypePointer Input %v3
+    %ptr_in1 = OpTypePointer Input %uint
+    %c_words = OpConstant %uint 4608
+        %arr = OpTypeArray %uint %c_words
+    %ptr_wga = OpTypePointer Workgroup %arr
+    %ptr_wgu = OpTypePointer Workgroup %uint
+        %rta = OpTypeRuntimeArray %uint
+        %blk = OpTypeStruct %rta
+    %ptr_blk = OpTypePointer StorageBuffer %blk
+     %ptr_sb = OpTypePointer StorageBuffer %uint
+       %wgid = OpVariable %ptr_in3 Input
+        %lid = OpVariable %ptr_in3 Input
+      %sglid = OpVariable %ptr_in1 Input
+     %shared = OpVariable %ptr_wga Workgroup
+        %out = OpVariable %ptr_blk StorageBuffer
+     %c_zero = OpConstant %uint 0
+      %c_one = OpConstant %uint 1
+      %c_two = OpConstant %uint 2
+    %c_three = OpConstant %uint 3
+       %c_31 = OpConstant %uint 31
+   %c_yshift = OpConstant %uint 3
+   %c_zshift = OpConstant %uint 6
+   %c_stride = OpConstant %uint 36
+     %c_last = OpConstant %uint 32
+%c_barrier_scope = OpConstant %uint 3
+%c_memory_scope = OpConstant %uint 3
+%c_group_scope = OpConstant %uint 3
+      %c_sem = OpConstant %uint 264
+     %c_four = OpConstant %uint 4
+ %c_bigshift = OpConstant %uint 0
+  %c_groups_x = OpConstant %uint 3
+  %c_groups_y = OpConstant %uint 2
+  %c_invocations = OpConstant %uint 512
+       %true = OpConstantTrue %bool
+       %live = OpFunction %void None %fn
+         %l0 = OpLabel
+               OpControlBarrier %c_barrier_scope %c_barrier_scope %c_sem
+               OpReturn
+               OpFunctionEnd
+       %dead = OpFunction %void None %fn
+         %d0 = OpLabel
+         %dl = OpLoad %v3 %lid
+         %dx = OpCompositeExtract %uint %dl 0
+         %dy = OpCompositeExtract %uint %dl 1
+         %dz = OpCompositeExtract %uint %dl 2
+        %dys = OpShiftLeftLogical %uint %dy %c_yshift
+        %dzs = OpShiftLeftLogical %uint %dz %c_zshift
+        %dyx = OpIAdd %uint %dys %dx
+       %dlin = OpIAdd %uint %dzs %dyx
+      %dbase = OpIMul %uint %dlin %c_stride
+        %dpb = OpShiftRightArithmetic %uint %dbase %c_two
+         %dp = OpAccessChain %ptr_wgu %shared %dpb
+         %da = OpAtomicIAdd %uint %dp %c_one %c_zero %c_one
+               OpReturn
+               OpFunctionEnd
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+          %l = OpLoad %v3 %lid
+          %x = OpCompositeExtract %uint %l 0
+          %y = OpCompositeExtract %uint %l 1
+          %z = OpCompositeExtract %uint %l 2
+         %ys = OpShiftLeftLogical %uint %y %c_yshift
+         %zs = OpShiftLeftLogical %uint %z %c_zshift
+         %yx = OpIAdd %uint %ys %x
+        %lin = OpIAdd %uint %zs %yx
+       %base = OpIMul %uint %lin %c_stride
+         %ba = OpGroupNonUniformBallot %v4 %c_group_scope %true
+         %bx = OpCompositeExtract %uint %ba 0
+         %bn = OpSNegate %uint %bx
+         %bl = OpBitwiseAnd %uint %bx %bn
+         %bm = OpExtInst %uint %glsl FindUMsb %bl
+      %first = OpBitwiseAnd %uint %bm %c_31
+         %zf = OpGroupNonUniformShuffle %uint %c_group_scope %z %first
+          %w = OpLoad %v3 %wgid
+         %wz = OpCompositeExtract %uint %w 2
+        %wz8 = OpShiftLeftLogical %uint %wz %c_three
+         %gz = OpIAdd %uint %wz8 %zf
+        %a0b = OpShiftRightArithmetic %uint %base %c_two
+         %a0 = OpAccessChain %ptr_wgu %shared %a0b
+               OpStore %a0 %gz
+        %big = OpShiftLeftLogical %uint %x %c_bigshift
+       %big2 = OpShiftLeftLogical %uint %big %c_bigshift
+       %bigd = OpISub %uint %big2 %big2
+       %a8l = OpIAdd %uint %base %c_last
+        %a8o = OpIAdd %uint %a8l %bigd
+        %pbo = OpIAdd %uint %base %c_four
+        %a8b = OpShiftRightArithmetic %uint %a8o %c_two
+         %a8 = OpAccessChain %ptr_wgu %shared %a8b
+               OpStore %a8 %x
+               OpBranch %head
+       %head = OpLabel
+         %pb = OpPhi %uint %base %entry %pb %body
+          %i = OpPhi %uint %c_zero %entry %in %body
+       %more = OpULessThan %bool %i %c_three
+               OpLoopMerge %done %body None
+               OpBranchConditional %more %body %done
+       %body = OpLabel
+               OpControlBarrier %c_barrier_scope %c_barrier_scope %c_sem
+               OpMemoryBarrier %c_memory_scope %c_sem
+        %pbb = OpShiftRightArithmetic %uint %pb %c_two
+         %pa = OpAccessChain %ptr_wgu %shared %pbb
+         %pv = OpLoad %uint %pa
+        %pv1 = OpIAdd %uint %pv %i
+               OpStore %pa %pv1
+         %in = OpIAdd %uint %i %c_one
+        %pbn = OpIAdd %uint %pb %c_four
+               OpBranch %head
+       %done = OpLabel
+       %call = OpFunctionCall %void %live
+         %r0 = OpLoad %uint %a0
+         %r8 = OpLoad %uint %a8
+         %rs = OpIAdd %uint %r0 %r8
+         %gx = OpCompositeExtract %uint %w 0
+         %gy = OpCompositeExtract %uint %w 1
+        %gyz = OpIMul %uint %wz %c_groups_y
+        %gyz2 = OpIAdd %uint %gyz %gy
+        %gxyz = OpIMul %uint %gyz2 %c_groups_x
+        %gall = OpIAdd %uint %gxyz %gx
+         %ol = OpIMul %uint %gall %c_invocations
+        %ol2 = OpIAdd %uint %ol %lin
+         %op = OpAccessChain %ptr_sb %out %c_zero %ol2
+        %rs2 = OpIAdd %uint %rs %gy
+               OpStore %op %rs2
+               OpReturn
+               OpFunctionEnd

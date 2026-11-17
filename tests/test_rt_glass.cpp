@@ -18,6 +18,7 @@ int main() {
     CHECK("the start is today's", live.mode == rg::Mode::kOff && live.extra.empty());
     CHECK("glasspass=all", rg::apply_text("glasspass=all", live) && live.mode == rg::Mode::kAll && !rg::apply_text("glasspass=all", live));
     CHECK("glassprog", rg::apply_text("glassprog=7b79f7353d5c033d,6aaa30c5e1ef7654", live) && live.extra.size() == 2 && live.extra[0] == 0x7b79f7353d5c033dull && live.extra[1] == 0x6aaa30c5e1ef7654ull);
+    CHECK("glasspick", rg::apply_text("glasspick=0.25,0.5", live) && live.pick_x == 0.25f && live.pick_y == 0.5f && rg::apply_text("glasspick=off", live) && live.pick_x < 0.0f && !rg::apply_text("glasspick=off", live) && rg::apply_text("glasspick=3,3", live) == false && live.pick_x < 0.0f);
     CHECK("none clears the list", rg::apply_text("glassprog=none", live) && live.extra.empty());
     CHECK("the other words of the file are the others'", !rg::apply_text("off bias=0.1 di=0 panes=point relcut=0.02 keep=600 list=1", live));
     CHECK("ours among theirs", rg::apply_text("marks=1\tglasspass=off  panes=point\nglassprog=ab", live) && live.mode == rg::Mode::kOff && live.extra.size() == 1 && live.extra[0] == 0xab);

@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 #include "rt_glass_policy.h"
 #include "vk_internal.h"
@@ -22,6 +23,11 @@ struct State {
     std::unordered_set<uint64_t> windows;   // (the programs the emitters found: a flat lit pane whose colour depends on the view)
     std::string last_ctl;
     bool dirty = true;                       // (a rule that sets masks changed: poll says so once)
+    std::unordered_set<uint64_t> picked;     // (programs `glasspick=` added: kept apart from glassprog's list)
+    struct Inst { uint64_t program = 0, geometry = 0; uint32_t mask = 0, triangles = 0; char kind = 0; };
+    std::vector<Inst> insts;                 // (by row of the top level, while probing)
+    bool probing = false, pick_now = false;
+    float pick_x = -1.0f, pick_y = -1.0f;
     uint64_t passed_frame = 0, passed_now = 0, passed_last = 0, instances_total = 0;
 };
 State& st() {
@@ -50,10 +56,15 @@ bool poll() {
             fclose(f);
             if (S.last_ctl != std::string(text, n)) {
                 S.last_ctl.assign(text, n);
+                const float before_x = S.live.pick_x, before_y = S.live.pick_y;
                 rt_glass::Live now = S.live;
                 if (rt_glass::apply_text(S.last_ctl, now)) {
                     S.live = now;
                     S.dirty = true;
+                    if (S.live.pick_x >= 0.0f && (S.live.pick_x != before_x || S.live.pick_y != before_y)) {
+                        S.pick_now = true, S.pick_x = S.live.pick_x, S.pick_y = S.live.pick_y;
+                        logf("vk: rt glass: glasspick (%.3f, %.3f): the path mode's probe looks at that pixel; the program under it is added to the glass set", static_cast<double>(S.pick_x), static_cast<double>(S.pick_y));
+                    } else if (S.live.pick_x < 0.0f) S.pick_now = false;
                     std::string extra;
                     for (const uint64_t p : S.live.extra) {
                         char b[24];
@@ -77,9 +88,66 @@ bool passes(uint64_t program) {
     if (!rt_glass::passes_under(S.live.mode)) return false;   // (read without the lock: a word of a byte, the live word's only reader beside poll's writer, once a frame)
     std::lock_guard lk(S.mu);
     if (!rt_glass::passes_under(S.live.mode)) return false;
-    if (!S.windows.count(program) && std::find(S.live.extra.begin(), S.live.extra.end(), program) == S.live.extra.end()) return false;
+    if (!S.windows.count(program) && !S.picked.count(program) && std::find(S.live.extra.begin(), S.live.extra.end(), program) == S.live.extra.end()) return false;
     S.passed_now++, S.instances_total++;
     return true;
+}
+
+void set_probing(bool on) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (S.probing == on) return;
+    S.probing = on;
+    if (!on) S.insts.clear(), S.insts.shrink_to_fit();
+    if (on) S.dirty = true;   // (the stored instances are placed again: the table of what they are made of is complete a frame later)
+}
+
+bool probing() { return st().probing; }   // (read without the lock: a bool the path mode writes once a frame, the scene reads while it places)
+
+bool pick_pending(float* x, float* y) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (!S.pick_now) return false;
+    *x = S.pick_x, *y = S.pick_y;
+    return true;
+}
+
+void note_instance(uint32_t row, uint64_t program, uint64_t geometry, uint32_t mask, uint32_t triangles, char kind) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (row >= (1u << 22)) return;
+    if (row >= S.insts.size()) S.insts.resize(row + 1);
+    S.insts[row] = {program, geometry, mask, triangles, kind};
+}
+
+bool instance(uint32_t row, uint64_t* program, uint64_t* geometry, uint32_t* mask, uint32_t* triangles, char* kind) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (row >= S.insts.size() || !S.insts[row].kind) return false;
+    const State::Inst& i = S.insts[row];
+    *program = i.program, *geometry = i.geometry, *mask = i.mask, *triangles = i.triangles, *kind = i.kind;
+    return true;
+}
+
+void pick_resolve(uint32_t index) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (!S.pick_now) return;
+    S.pick_now = false;
+    if (index == 0xffffffffu) {
+        logf("vk: rt glass: glasspick (%.3f, %.3f): the eye's ray met no instance there (the sky, or an instance of mask 0), nothing added", static_cast<double>(S.pick_x), static_cast<double>(S.pick_y));
+        return;
+    }
+    if (index >= S.insts.size() || !S.insts[index].kind) {
+        logf("vk: rt glass: glasspick (%.3f, %.3f): instance %u is not known to the scene (placed before the probe was on): pick again in a moment", static_cast<double>(S.pick_x), static_cast<double>(S.pick_y), index);
+        return;
+    }
+    const State::Inst& i = S.insts[index];
+    const bool is_new = S.picked.insert(i.program).second;
+    if (is_new) S.dirty = true;
+    logf("vk: rt glass: glasspick (%.3f, %.3f): instance %u, program %016llx (glassprog=%016llx), geometry %016llx, mask %#x, %u triangles: %s; glasspass is %s%s",
+         static_cast<double>(S.pick_x), static_cast<double>(S.pick_y), index, static_cast<unsigned long long>(i.program), static_cast<unsigned long long>(i.program), static_cast<unsigned long long>(i.geometry), i.mask, i.triangles,
+         is_new ? "added to the glass set" : "already in the glass set", rt_glass::mode_name(S.live.mode), rt_glass::passes_under(S.live.mode) ? "" : " (set glasspass=all for it to take effect)");
 }
 
 void report() {

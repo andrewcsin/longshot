@@ -177,6 +177,18 @@ int main() {
         q.probe_x = 0.5f, q.probe_y = 0.5f;
         const std::string none = pt::status_line(q, c);
         CHECK("a probe on a pixel that was not drawn says so", none.find("probe pixel (0.500, 0.500): the sky or not drawn this frame") != std::string::npos);
+        {
+            pt::Snapshot e = q;
+            pt::Counts ec;
+            ec.w[pt::kCntProbe] = 1u;
+            const std::string blind = pt::status_line(e, ec);
+            CHECK("a probe pixel whose eye ray met nothing says so, and that the guides keep no program", blind.find("probe pixel sees: the eye's ray met no instance there") != std::string::npos && blind.find("guided draw's program is not kept by the guides") != std::string::npos);
+            e.eye_hit = e.eye_known = true, e.eye_instance = 1234, e.eye_slot = 57, e.eye_distance = 12.5f, e.eye_mask = 1, e.eye_triangles = 80, e.eye_kind = 'm', e.eye_program = 0x7b79f7353d5c033dull, e.eye_geometry = 0xabcull;
+            const std::string seen = pt::status_line(e, ec);
+            CHECK("the instance, mask, class, slot and the program key in the glassprog form", seen.find("probe pixel sees: instance 1234 of the top level at 12.50 m, instance mask 0x1, class static, material slot 57, program 7b79f7353d5c033d (glassprog=7b79f7353d5c033d), geometry 0000000000000abc, 80 triangles") != std::string::npos);
+            e.eye_known = false;
+            CHECK("an instance the scene does not know yet says so", pt::status_line(e, ec).find("the scene does not know what made it yet") != std::string::npos);
+        }
         const float gc[3] = {1.5f, 0.25f, 0.125f};
         std::memcpy(&c.w[pt::kCntProbe + 1], &gc[0], 4), std::memcpy(&c.w[pt::kCntProbe + 2], &gc[1], 4), std::memcpy(&c.w[pt::kCntProbe + 3], &gc[2], 4);
         c.w[pt::kCntProbe] = 1u | (3u << 8) | (128u << 16) | (1u << 24), c.w[pt::kCntProbe + 4] = 0x00ff8000u, c.w[pt::kCntProbe + 5] = 0x000a0a0au;

@@ -427,9 +427,10 @@ enum : uint32_t {
     kCntEmitCmpN = 652,                        // (slots of #727's glow family measured this frame: compared with their record)
     kCntEmitRec,                               // (their records' luminance summed x 16)
     kCntEmitMeas,                              // (their measured luminance summed x 16)
-    kCntWords,
+    kCntProbeEye = 655,                        // (the probe's eye ray: 1 | hit << 1 | material slot << 8; the instance's number in the top level; the distance as a float)
+    kCntWords = kCntProbeEye + 3,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntWords == 655 && kCntWords <= 704, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntWords == 658 && kCntWords <= 704, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -499,6 +500,11 @@ struct Snapshot {
     uint32_t late_copies = 0, late_dirty = 0;   // (frames a copy was taken, frames that had a guided draw after it)
     bool late_keep = false;                   // (latekeep: the pixels blended lit draws touched keep the game's colour)
     float probe_x = -1.0f, probe_y = -1.0f;   // (the pixel probe's place, fractions; -1 off)
+    bool eye_hit = false, eye_known = false;   // (the probe's eye ray met an instance; the scene knows what it was made from)
+    uint32_t eye_instance = 0, eye_slot = 0, eye_mask = 0, eye_triangles = 0;
+    uint64_t eye_program = 0, eye_geometry = 0;
+    float eye_distance = 0.0f;
+    char eye_kind = 0;
     float lights_cut_share = 0.0f, lights_floor_share = 0.0f;   // (lightcut, lightfloor)
     bool panes_point = false;                                   // (the lamp agent's panes=point is on)
     const char* hit_why = "";
@@ -572,6 +578,20 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                           "\n", static_cast<double>(s.probe_x), static_cast<double>(s.probe_y), (w0 >> 8) & 255u, b8(w0, 16), (w0 >> 24) & 1u ? "covered (the mode lights it)" : "not covered (the game's colour stays)", b8(c.w[kCntProbe + 4], 0), b8(c.w[kCntProbe + 4], 8),
                           b8(c.w[kCntProbe + 4], 16), b8(c.w[kCntProbe + 5], 0), b8(c.w[kCntProbe + 5], 8), b8(c.w[kCntProbe + 5], 16), f(c.w[kCntProbe + 1]), f(c.w[kCntProbe + 2]), f(c.w[kCntProbe + 3]));
         at = static_cast<int>(std::strlen(buf));
+        if (at > 0 && static_cast<size_t>(at) < sizeof buf) {
+            if (!s.eye_hit) {
+                std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: probe pixel sees: the eye's ray met no instance there (the sky, an instance of mask 0 that no ray takes, or nothing drawn); the guided draw's program is not kept by the guides (lateprobe lists the unguided draws by program)");
+            } else if (!s.eye_known) {
+                std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: probe pixel sees: instance %u of the top level at %.2f m, material slot %u; the scene does not know what made it yet (placed before the probe was on: it is placed again within a frame or two); the guided draw's program is not kept by the guides",
+                              s.eye_instance, static_cast<double>(s.eye_distance), s.eye_slot);
+            } else {
+                const char* const kind = s.eye_kind == 's' ? "skinned" : s.eye_kind == 't' ? "terrain" : s.eye_kind == 'c' ? "shadow cascade" : s.eye_kind == 'l' ? "late" : "static";
+                std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                              "\nvk: rt path: probe pixel sees: instance %u of the top level at %.2f m, instance mask %#x, class %s, material slot %u, program %016llx (glassprog=%016llx), geometry %016llx, %u triangles; the guided draw's program is not kept by the guides (lateprobe lists the unguided draws by program)",
+                              s.eye_instance, static_cast<double>(s.eye_distance), s.eye_mask, kind, s.eye_slot, static_cast<unsigned long long>(s.eye_program), static_cast<unsigned long long>(s.eye_program), static_cast<unsigned long long>(s.eye_geometry), s.eye_triangles);
+            }
+            at = static_cast<int>(std::strlen(buf));
+        }
     }
     if (s.emission && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),

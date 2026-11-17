@@ -2778,6 +2778,16 @@ std::string describe_scene_address(uint64_t address) {
     return {};
 }
 
+/// (longshot) What instance `index` of the top level was made from (vk_internal.h SceneInstance): false when it is not known (placed before the path mode's probe was on, or a number past the table)
+bool describe_scene_instance(uint32_t index, SceneInstance* out) {   // (ours, not #727's)
+    uint64_t program = 0, geometry = 0;
+    uint32_t mask = 0, triangles = 0;
+    char kind = 0;
+    if (!glass::instance(index, &program, &geometry, &mask, &triangles, &kind)) return false;
+    *out = SceneInstance{program, geometry, mask, triangles, kind};
+    return true;
+}
+
 // ---- vk_main.cpp's hooks ------------------------------------------------------------------------------------------------
 void scene_device_extensions(std::vector<const char*>& want, const std::vector<VkExtensionProperties>& all) {
     if (!on()) return;
@@ -3491,6 +3501,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         }
         hit::place(row, alpha);
         hit::tally(in.mask, alpha, why);
+        if (glass::probing()) glass::note_instance(row, n.program, GeoHash{}(n.g), in.mask, (uint32_t)n.g.count / 3, n.skinned ? 's' : n.terrain ? 't' : n.cascade ? 'c' : n.late ? 'l' : 'm');   // (ours, not #727's: what instance `row` is made of, for describe_scene_instance)
         if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
             hrec::place(row,
                         {n.tex_uv, n.g.ibuf, n.g.count, n.g.base_vertex, n.g.itype, n.skinned ? hrec::kSkinned : n.terrain ? hrec::kTerrain : hrec::kStatic,

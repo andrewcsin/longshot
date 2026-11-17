@@ -26,13 +26,16 @@ static struct {
     uint64_t kit_session, kit_generation, save_generation, area_generation;
     CoopView view;
 } G;
-static int locked, native_calls, temporary = 1;
+static int locked, native_calls, temporary = 1, busy;   /* busy: that many more refusals of the lock (negative: always) */
+static unsigned sleeps;
+static uint64_t now_ms = 1;
 static volatile int hos_oot_coop_kit_active;
 static CoopOffer current;
 static CoopView room;
-static int TryAcquireSRWLockExclusive(int *lock) { (void)lock; assert(!locked); locked = 1; return 1; }
+static int TryAcquireSRWLockExclusive(int *lock) { (void)lock; if (busy) { if (busy > 0) busy--; return 0; } assert(!locked); locked = 1; return 1; }
 static void ReleaseSRWLockExclusive(int *lock) { (void)lock; assert(locked); locked = 0; }
-static uint64_t coop_now_ms(void) { return 1; }
+static uint64_t coop_now_ms(void) { return now_ms; }
+static void coop_sleep_ms(uint32_t ms) { sleeps++; now_ms += ms; }
 static void hos_log(const char *fmt, ...) { (void)fmt; }
 int coop_profile_active(void) { return temporary; }
 void coop_view_get(CoopView *out) { *out = room; }
@@ -82,6 +85,25 @@ int main(void) {
     accept_kit(&c); CoopGameplayTicket stale;
     assert(coop_gameplay_ticket(&G.gameplay,COOP_GAMEPLAY_KIT,0,101,&stale));
     assert(!hos_oot_coop_kit_ready(7,8)); hos_oot_coop_kit_update(&c); assert(native_calls==1 && hos_oot_coop_kit_ready(7,8));
+    { /* (hold: B's Ready was refused as "kit is not verified" with a verified kit: the look takes the lock with a TryAcquire, and a busy lock read as no) the look tells
+         a busy lock from a no, names the condition that failed, and waits a busy lock out for the time it is given (the PvP update's own look gives none) */
+        char why[200];
+        assert(hos_oot_coop_kit_check(7,8,0,why,sizeof why)==1);
+        busy=-1; sleeps=0;
+        assert(hos_oot_coop_kit_check(7,8,0,why,sizeof why)==-1 && strstr(why,"busy") && !sleeps && !hos_oot_coop_kit_ready(7,8));
+        now_ms=1000; sleeps=0;
+        assert(hos_oot_coop_kit_check(7,8,600,why,sizeof why)==-1 && strstr(why,"busy") && sleeps>=1 && now_ms-1000<=601);
+        busy=3; sleeps=0; now_ms=1000;
+        assert(hos_oot_coop_kit_check(7,8,600,why,sizeof why)==1 && sleeps==3 && !busy && !locked);
+        busy=0;
+        assert(hos_oot_coop_kit_check(8,8,0,why,sizeof why)==0 && strstr(why,"offer") && !locked);
+        assert(hos_oot_coop_kit_check(7,9,0,why,sizeof why)==0 && strstr(why,"epoch"));
+        G.kit.generation++; assert(hos_oot_coop_kit_check(7,8,0,why,sizeof why)==0 && strstr(why,"generation")); G.kit.generation--;
+        { const unsigned caps=G.gameplay.context.capabilities; G.gameplay.context.capabilities &= ~COOP_GAMEPLAY_TEMPORARY;
+          assert(hos_oot_coop_kit_check(7,8,0,why,sizeof why)==0 && strstr(why,"capabilit")); G.gameplay.context.capabilities=caps; }
+        G.kit.state=OOT_KIT_APPLYING; assert(hos_oot_coop_kit_check(7,8,0,why,sizeof why)==0 && strstr(why,"state")); G.kit.state=OOT_KIT_READY;
+        assert(hos_oot_coop_kit_check(7,8,0,why,sizeof why)==1 && hos_oot_coop_kit_ready(7,8));
+    }
     frame(&c,1); hos_oot_coop_kit_update(&c); assert(native_calls==1);
     current.presence_accepted=0; gameplay_revoke_locked(&room);
     assert(!hos_oot_coop_kit_ready(7,8) && G.kit.state==OOT_KIT_CANCELLED);
@@ -121,7 +143,7 @@ def main():
     functions = ["static int presentation_locked(", "static int kit_consent_locked(", "static int kit_stamp_locked(",
                  "int hos_oot_coop_kit_token(", "int hos_oot_coop_kit_accept(", "static void gameplay_revoke_locked(",
                  "static int offer_of(", "static void gameplay_context_locked(", "static int kit_write(",
-                 "static void temporary_kit_present(", "void hos_oot_coop_kit_update(", "int hos_oot_coop_kit_ready("]
+                 "static void temporary_kit_present(", "void hos_oot_coop_kit_update(", "int hos_oot_coop_kit_check(", "int hos_oot_coop_kit_ready("]
     production = "\n".join(helper.piece(source, marker) for marker in functions)
     state = (a.source_root / "host/coop_state.c").read_text()
     registry = state[state.index("// Add each lane's definitions"):state.index("static void features_write(")]

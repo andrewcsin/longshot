@@ -1051,7 +1051,7 @@ int hos_oot_coop_kit_accept(const char *stamp, uint32_t token) {
     return temporary && sync_has && sync_offer.presence_accepted && stamp &&
            !strcmp(stamp, "fixture-kit") && token == sync_offer.token;
 }
-int hos_oot_coop_kit_ready(uint32_t token, uint32_t epoch) { (void)token; (void)epoch; return 0; }
+int hos_oot_coop_kit_check(uint32_t token, uint32_t epoch, uint32_t wait_ms, char *why, size_t cap) { (void)token; (void)epoch; (void)wait_ms; if (why && cap) why[0] = 0; return 0; }
 int hos_oot_coop_pvp_enabled(void) { return 0; }
 int hos_oot_coop_pvp_request(void) { return 0; }
 void hos_oot_coop_pvp_cancel(void) {}

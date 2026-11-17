@@ -12,7 +12,8 @@ static CoopView menu_view;
 static CoopOffer menu_offer;
 static CoopRules presentation_rules;
 static uint32_t presented_members;
-static int temporary = 1, presentation_ready = 1, kit_ready = 1;
+static int temporary = 1, presentation_ready = 1, kit_ready = 1, kit_busy;   /* kit_busy: the kit's lock is busy for a wait shorter than 600 ms */
+static uint32_t kit_wait_given;
 static unsigned presentation_queries, kit_queries, chat_queries, menu_queries;
 static int chat_input, menu_input;
 static char menu_log[256];
@@ -25,10 +26,14 @@ int hos_oot_coop_presentation(CoopRules *r, uint32_t *members) {
     *r = presentation_rules; *members = presented_members;
     return 1;
 }
-int hos_oot_coop_kit_ready(uint32_t offer, uint32_t epoch) {
-    kit_queries++;
+/* what the game's look gives (host/oot_coop.c, hos_oot_coop_kit_check, executed by tests/test_coop_kit_gate.py): 1 verified, 0 not (why says which condition), -1 the lock stayed busy for all of wait_ms */
+int hos_oot_coop_kit_check(uint32_t offer, uint32_t epoch, uint32_t wait_ms, char *why, size_t cap) {
+    kit_queries++, kit_wait_given = wait_ms;
     CHECK(offer == menu_offer.token && epoch == menu_offer.rules.epoch);
-    return kit_ready;
+    if (kit_busy && wait_ms < 600) { snprintf(why, cap, "the kit's lock was busy"); return -1; }
+    if (!kit_ready) { snprintf(why, cap, "the kit's state is 4, not ready"); return 0; }
+    why[0] = 0;
+    return 1;
 }
 int rx_option(int id, int otherwise) {
     CHECK(!otherwise && (id == 1 || id == HOS_OPT_CHAT_FOCUS));
@@ -298,7 +303,7 @@ static void menu_tests(const char *path) {
     CHECK(strstr(menu_log,"menu or chat owns input"));
     menu_input=0; kit_ready=0;
     CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3));
-    CHECK(kit_queries==kit_before+1 && strstr(menu_log,"kit is not verified"));
+    CHECK(kit_queries==kit_before+1 && strstr(menu_log,"kit is not verified") && strstr(menu_log,"the kit's state is 4, not ready"));   /* the refusal names the condition */
     kit_ready=1;
     CoopArena a=arena(); uint8_t bytes[COOP_ARENA_BYTES];
     CHECK(coop_arena_pack(bytes,sizeof bytes,&a)==sizeof bytes);
@@ -353,12 +358,16 @@ static void menu_tests(const char *path) {
     CHECK(!hos_coop_duel_menu_ready(out.duel_digest,2) && pvp_requests==asked+1);
     menu_view.member[1].session++; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==asked+1); menu_view.member[1].session--;
     kit_ready=0; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==asked+1); kit_ready=1;
-    chat_input=1; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==asked+1); chat_input=0;
-    menu_input=1; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==asked+1); menu_input=0;
-    CHECK(hos_coop_duel_live("ready")==1 && pvp_requests==asked+2);
+    /* (hold: B's Ready was refused for a kit that was verified: the lock was busy) a busy kit lock is waited out for the PvP update's own 600 ms, and is no refusal; a kit that is not ready still is one */
+    kit_busy=1; CHECK(hos_coop_duel_menu_ready(out.duel_digest,3)==1 && pvp_requests==asked+2 && kit_wait_given>=600); kit_busy=0;
+    CHECK(kit_wait_given>=600);   /* the look is always asked to wait */
+    kit_busy=1; kit_ready=0; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==asked+2); kit_ready=1; kit_busy=0;
+    chat_input=1; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==asked+2); chat_input=0;
+    menu_input=1; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && pvp_requests==asked+2); menu_input=0;
+    CHECK(hos_coop_duel_live("ready")==1 && pvp_requests==asked+3);
     CHECK(hos_coop_duel_live("cancel")==1 && pvp_cancels==1); CHECK(!hos_coop_duel_live("bogus") && !hos_coop_duel_live(NULL));
-    presentation_ready=0; CHECK(!hos_coop_duel_live("ready") && pvp_requests==asked+2); presentation_ready=1;
-    temporary=0; CHECK(!hos_coop_duel_native_terms(&nt,&who,&why) && why && strstr(why,"Use a temporary save copy") && !hos_coop_duel_live("ready") && pvp_requests==asked+2); temporary=1;
+    presentation_ready=0; CHECK(!hos_coop_duel_live("ready") && pvp_requests==asked+3); presentation_ready=1;
+    temporary=0; CHECK(!hos_coop_duel_native_terms(&nt,&who,&why) && why && strstr(why,"Use a temporary save copy") && !hos_coop_duel_live("ready") && pvp_requests==asked+3); temporary=1;
     presentation_ready=0; CHECK(!hos_coop_duel_native_terms(&nt,&who,&why) && why && strstr(why,"Accept these signed terms first")); presentation_ready=1;
     native_switch=0; setting("HOS_COOP_ARENA_FILE",NULL); setting("HOS_COOP_HITS_TRACE","1");
     menu_offer.accepted=1; menu_view.state=COOP_OFF; memset(&out,0,sizeof out); hos_coop_duel_menu_view(&out,&menu_view,&menu_offer);

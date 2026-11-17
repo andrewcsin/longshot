@@ -23,7 +23,10 @@ MUTATIONS = {
     "native-terms-why-room": ("coop_duel_menu.c", "{ if (why) *why = reason; return 0; }", "{ return 0; }"),
     "native-terms-why-arena": ("coop_duel_menu.c", "if (why) *why = \"the arena descriptor or the signed rules did not make duel terms\"; return 0; }", "if (why) *why = NULL; return 0; }"),
     "native-terms-why-reset": ("coop_duel_menu.c", "    if (why) *why = NULL;\n    if (!out ||", "    if (!out ||"),
-    "kit-ready": ("coop_duel_menu.c", "if (!hos_oot_coop_kit_ready(offer.token, offer.rules.epoch))", "if ((void)hos_oot_coop_kit_ready(offer.token, offer.rules.epoch), 0)"),
+    "kit-ready": ("coop_duel_menu.c", "if (hos_oot_coop_kit_check(offer.token, offer.rules.epoch, KIT_WAIT_MS, why, sizeof why) != 1)", "if ((void)hos_oot_coop_kit_check(offer.token, offer.rules.epoch, KIT_WAIT_MS, why, sizeof why), 0)"),
+    "kit-wait": ("coop_duel_menu.c", "KIT_WAIT_MS, why, sizeof why) != 1)", "0, why, sizeof why) != 1)"),
+    "kit-no-passes": ("coop_duel_menu.c", "KIT_WAIT_MS, why, sizeof why) != 1)", "KIT_WAIT_MS, why, sizeof why) < 0)"),
+    "kit-why": ("coop_duel_menu.c", "this copy's sword-practice kit is not verified (%s); no fight started\", why);", "this copy's sword-practice kit is not verified (%s); no fight started\", \"\");"),
     "chat-input": ("coop_duel_menu.c", "rx_option(HOS_OPT_CHAT_FOCUS, 0) || rx_option(1, 0)", "((void)rx_option(HOS_OPT_CHAT_FOCUS, 0), 0) || rx_option(1, 0)"),
     "menu-input": ("coop_duel_menu.c", "rx_option(HOS_OPT_CHAT_FOCUS, 0) || rx_option(1, 0)", "rx_option(HOS_OPT_CHAT_FOCUS, 0) || ((void)rx_option(1, 0), 0)"),
 }

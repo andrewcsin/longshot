@@ -369,6 +369,15 @@ static void menu_tests(const char *path) {
     presentation_ready=0; CHECK(!hos_coop_duel_live("ready") && pvp_requests==asked+3); presentation_ready=1;
     temporary=0; CHECK(!hos_coop_duel_native_terms(&nt,&who,&why) && why && strstr(why,"Use a temporary save copy") && !hos_coop_duel_live("ready") && pvp_requests==asked+3); temporary=1;
     presentation_ready=0; CHECK(!hos_coop_duel_native_terms(&nt,&who,&why) && why && strstr(why,"Accept these signed terms first")); presentation_ready=1;
+    /* PvpNight: a Ready the ROOM cannot hold (terms not accepted, not a temporary copy, a third player, a member away) says why in the room's own words;
+       it used to log "terms, consent or participant sessions changed", which is the digest check's sentence and false for all of these */
+    presentation_ready=0; menu_log[0]=0; CHECK(!hos_coop_duel_live("ready")); CHECK(strstr(menu_log,"Accept these signed terms first") && !strstr(menu_log,"changed")); presentation_ready=1;
+    temporary=0; menu_log[0]=0; CHECK(!hos_coop_duel_live("ready")); CHECK(strstr(menu_log,"Use a temporary save copy") && !strstr(menu_log,"changed")); temporary=1;
+    menu_view.n=3; menu_log[0]=0; CHECK(!hos_coop_duel_live("ready") && pvp_requests==asked+3);
+    CHECK(strstr(menu_log,"Exactly two present accepted players are required") && !strstr(menu_log,"changed")); menu_view.n=2;
+    menu_view.member[1].away=1; menu_log[0]=0; CHECK(!hos_coop_duel_live("ready") && pvp_requests==asked+3);
+    CHECK(strstr(menu_log,"Exactly two present accepted players are required")); menu_view.member[1].away=0;
+    menu_log[0]=0; menu_view.member[1].session++; CHECK(!hos_coop_duel_menu_ready(out.duel_digest,3) && strstr(menu_log,"participant sessions changed")); menu_view.member[1].session--;   /* the digest check keeps its own sentence */
     native_switch=0; setting("HOS_COOP_ARENA_FILE",NULL); setting("HOS_COOP_HITS_TRACE","1");
     menu_offer.accepted=1; menu_view.state=COOP_OFF; memset(&out,0,sizeof out); hos_coop_duel_menu_view(&out,&menu_view,&menu_offer);
     CHECK(!out.duel_diagnostic); setting("HOS_COOP_HITS_TRACE",NULL);

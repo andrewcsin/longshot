@@ -27,6 +27,8 @@ MUTATIONS = {
     "kit-wait": ("coop_duel_menu.c", "KIT_WAIT_MS, why, sizeof why) != 1)", "0, why, sizeof why) != 1)"),
     "kit-no-passes": ("coop_duel_menu.c", "KIT_WAIT_MS, why, sizeof why) != 1)", "KIT_WAIT_MS, why, sizeof why) < 0)"),
     "kit-why": ("coop_duel_menu.c", "this copy's sword-practice kit is not verified (%s); no fight started\", why);", "this copy's sword-practice kit is not verified (%s); no fight started\", \"\");"),
+    "ready-room-why": ("coop_duel_menu.c", "hos_log(\"coop: duel: Ready refused: %s (no fight started)\", room_why);", "hos_log(\"coop: duel: Ready refused: %s (no fight started)\", \"terms, consent or participant sessions changed\");"),
+    "ready-room-gate": ("coop_duel_menu.c", "if (!room_checks(&view, &offer, &room_why)) { hos_log(", "if (0) { hos_log("),
     "chat-input": ("coop_duel_menu.c", "rx_option(HOS_OPT_CHAT_FOCUS, 0) || rx_option(1, 0)", "((void)rx_option(HOS_OPT_CHAT_FOCUS, 0), 0) || rx_option(1, 0)"),
     "menu-input": ("coop_duel_menu.c", "rx_option(HOS_OPT_CHAT_FOCUS, 0) || rx_option(1, 0)", "rx_option(HOS_OPT_CHAT_FOCUS, 0) || ((void)rx_option(1, 0), 0)"),
 }

@@ -614,6 +614,25 @@ static void arena_and_cancel(void) {
     send_result = COOP_EVENT_QUEUED; run(90); CHECK(!D.retry_n && sent_n >= 1);
     puts("PASS: leaving the arena, a cancel and an open menu interrupt; a message that could not be queued is retried");
 }
+/* PvpNight: the descriptor is for ONE map (coop_arena_matches binds its map, build and variant; nothing in the runtime called it). A Ready in another map
+   would have placed Link at the spawn's coordinates inside that other map (the placement is position only), and a map change in the middle of a duel
+   must end it even when Link's coordinates still fall inside the arena's polygon. */
+static void arena_map(void) {
+    reset_adapter(); tick(30); D.slow_at = 0; tick(30);
+    strcpy(map_now, "another-map");   /* Link stands at (0.5, 0, 7) in the fixture: inside the arena's polygon, in the wrong map */
+    log_n = 0; CHECK(hos_oot_coop_pvp_request()); tick(30);
+    CHECK(saw("Ready refused:") && saw("another-map") && saw("synthetic-fixture"));   /* the refusal names both maps */
+    CHECK(!place_calls && !D.arm && !D.pvp.has && !sent_n);                         /* and nothing moved */
+    strcpy(map_now, "synthetic-fixture"); log_n = 0; CHECK(hos_oot_coop_pvp_request()); tick(30);
+    CHECK(!saw("Ready refused:") && place_calls == 1);                              /* the arena's own map places Link as before */
+    reach_active();
+    strcpy(map_now, "another-map"); log_n = 0; both(90);
+    CHECK(D.pvp.duel.state == COOP_DUEL_INTERRUPTED && saw("state Interrupted") && !D.pvp.duel.score[0] && !D.pvp.duel.score[1]);
+    both(90); CHECK(peer.duel.state == COOP_DUEL_INTERRUPTED);                      /* the other game is told, no point for anyone */
+    log_n = 0; place_calls = 0; CHECK(hos_oot_coop_pvp_request()); both(90);        /* and a new Ready in the other map is refused too */
+    CHECK(saw("Ready refused:") && !place_calls);
+    puts("PASS: the arena's map is the only map a Ready places Link in; a map change ends a duel with no point");
+}
 static void kit_consent(void) {
     token_ok = accept_ok = 1; strcpy(token_text, "stamp-1");
     reset_adapter(); token_calls = accept_calls = 0; run(1000);
@@ -642,7 +661,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "off")) { off_and_unsupported(); }
     else {
         setenv("HOS_COOP_PVP_NATIVE", "1", 1);
-        switched_on(); native_reads(); refusals(); owners_before_ready(); arm_losses(); dropped_messages(); engine_refusal(); peer_readies_first(); a_duel(); body_unreadable(); slow_reads_held(); playing_held(); arena_and_cancel(); queue_trace(); kit_consent();
+        switched_on(); native_reads(); refusals(); owners_before_ready(); arm_losses(); dropped_messages(); engine_refusal(); peer_readies_first(); a_duel(); body_unreadable(); slow_reads_held(); playing_held(); arena_and_cancel(); arena_map(); queue_trace(); kit_consent();
     }
     printf("PASS: %u adapter fixture assertions (%s)\n", checks, argv[1]);
     return 0;

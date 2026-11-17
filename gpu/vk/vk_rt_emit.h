@@ -43,6 +43,11 @@ struct Unlit {
 };
 bool unlit_of(const NvnState& s, const Program& p, Unlit& out);
 
+/// A sprite's candidate: an unlit program (no lighting loop) with textures and nothing screen-dependent in its colour: a tint of draw words times a texture at the vertex stage's coordinates (a flame, a glow,
+/// a decal; the blend and the depth state tell which). `out.rgb` takes the texture channels as 1 (an upper bound: exact is false). kPending: the program has not been read yet (at most 3 programs a frame)
+enum class SpriteAnswer { kNo, kPending, kStorage, kLit, kScreen, kYes };
+SpriteAnswer sprite_of(const NvnState& s, const Program& p, Unlit& out);
+
 /// What a lit program's emission with the lights off is for a draw (rt_emit_spirv.h: verdict emits; class solid with dependence solid: draw words, textures at the
 /// vertex stage's coordinates and nothing per pixel, so the same from every camera position), folded with the draw's words, the texture channels taken as 1.
 /// `accept` says which classes count (RX_VK_RT_GLOW): kGlowSolid the class above, kGlowView also a class `pixel` whose dependence is `view` (a factor of a normal or

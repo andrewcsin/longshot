@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 #define CHECK(name, condition) do { if (!(condition)) { std::fprintf(stderr, "FAIL %s at line %d\n", name, __LINE__); return 1; } } while (0)
@@ -618,5 +619,102 @@ int main() {
 
     std::printf("margin %.2f cap %u gpu %u\n", static_cast<double>(rs::kEmitterShadowMargin), re::kCap, rl::kGpuMost);
     std::printf("ok\n");
+    // flames: textured unlit additive draws that test depth and do not write it
+    {
+        const auto flame = [](float r, float g, float b, float x) {
+            re::BulbDraw d = bulb(r, g, b, x, 1.0f, 0.0f);
+            d.exact = d.alpha_exact = false, d.flame = true, d.depth_test = true, d.depth_write = false, d.mesh = 77;
+            d.src = re::kBlendOne, d.dst = re::kBlendOne, d.radius = 0.2f, d.tris = 8;
+            return d;
+        };
+        re::Tuning t = re::tuning_from(true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        re::Emitter e;
+        const float eye[3] = {0, 1, 3};
+        CHECK("a warm additive sprite that tests depth is a flame", re::make_flame(flame(8, 4, 1, 0), t, eye, 5, 1, e) == re::kTaken && e.flame && e.kind == re::kBulb && e.mesh == 77 &&
+                                                                  near(e.colour[0], 8 * re::kFlameCoverage) && near(e.drawn_radius, 0.2f) && near(e.width, 0.1f) && near(e.height, 0.2f));
+        CHECK("off: the candidate is told, not taken", re::make_flame(flame(8, 4, 1, 0), t, eye, 5, 0, e) == re::kFlameOff && e.flame);
+        re::BulbDraw d = flame(8, 4, 1, 0);
+        d.depth_write = true;
+        CHECK("a sprite that writes depth is no flame", re::make_flame(d, t, eye, 5, 1, e) == re::kFlameDepth);
+        d = flame(8, 4, 1, 0), d.depth_test = false;
+        CHECK("nor one with no depth test (the screen's)", re::make_flame(d, t, eye, 5, 1, e) == re::kFlameDepth);
+        d = flame(8, 4, 1, 0), d.src = re::kBlendSrcAlpha, d.dst = re::kBlendOneMinusSrcAlpha;
+        CHECK("smoke and dust blend by the inverse of the alpha: no flame", re::make_flame(d, t, eye, 5, 1, e) == re::kFlameBlend);
+        CHECK("a blue glow is no flame by warm, any hue takes it", re::make_flame(flame(1, 3, 8, 0), t, eye, 5, 1, e) == re::kFlameHue && re::make_flame(flame(1, 3, 8, 0), t, eye, 5, 2, e) == re::kTaken);
+        CHECK("a white glow is no warm flame", re::make_flame(flame(8, 8, 8, 0), t, eye, 5, 1, e) == re::kFlameHue);
+        d = flame(8, 4, 1, 0), d.radius = 0.01f;
+        CHECK("a spark is too small", re::make_flame(d, t, eye, 5, 1, e) == re::kFlameSize);
+        d = flame(8, 4, 1, 0), d.radius = 1.5f;
+        CHECK("a halo is too large", re::make_flame(d, t, eye, 5, 1, e) == re::kFlameSize);
+        d = flame(8, 4, 1, 0), d.tris = 400;
+        CHECK("a mesh of hundreds of triangles is no flame", re::make_flame(d, t, eye, 5, 1, e) == re::kFlameSize);
+        CHECK("the verdicts are named", std::string(re::verdict_name(re::kFlameOff)).find("flames=0") != std::string::npos && std::string(re::verdict_name(re::kFlameSize)).find("size") != std::string::npos);
+
+        // the list: a flame that moves keeps its key, and its colour is smoothed
+        re::List list;
+        re::Stats stats;
+        re::Emitter a, b2;
+        re::make_flame(flame(10, 5, 1, 0), t, eye, 5, 1, a);
+        CHECK("the first draw is new", list.note(1, a, stats) == re::kTaken && list.size() == 1);
+        const uint64_t key = a.key;
+        re::make_flame(flame(10, 5, 1, 0.3f), t, eye, 5, 1, b2);
+        list.note(2, b2, stats);
+        CHECK("moved 30 cm: the same flame", list.size() == 1 && stats.flame_follows == 1 && stats.created == 1);
+        re::Emitter far_one;
+        re::make_flame(flame(10, 5, 1, 5.0f), t, eye, 5, 1, far_one);
+        list.note(2, far_one, stats);
+        CHECK("another torch of the same mesh 5 m away is another light", list.size() == 2);
+        uint32_t moving = 0;
+        CHECK("the status counts the flames and those that moved", list.count_flames(&moving) == 2 && moving == 1);
+        std::vector<re::List::FlameRow> rows;
+        list.flame_rows(rows);
+        CHECK("by program: one row, two flames, one moving, a power", rows.size() == 1 && rows[0].n == 2 && rows[0].moving == 1 && rows[0].power > 0.0f);
+        re::Emitter dim_one;
+        re::make_flame(flame(2, 1, 0.2f, 0.3f), t, eye, 5, 1, dim_one);
+        const float before = a.colour[0];
+        list.note(3, dim_one, stats);
+        std::vector<re::Emitter> out;
+        list.eligible({}, out);
+        float held = 0;
+        for (const re::Emitter& h : out)
+            if (h.key == key) held = h.colour[0];
+        CHECK("the flicker is smoothed: a drop to a fifth is a share of the way", held > dim_one.colour[0] && held < before && near(held, before + (dim_one.colour[0] - before) * re::kFlameSmooth, 1e-2f));
+
+        // the sprites of one torch are merged: the stronger stands with the radiance of the others scaled by area, the power kept
+        re::List torch;
+        re::Stats s2;
+        re::Emitter core, halo;
+        re::make_flame(flame(10, 5, 1, 0), t, eye, 5, 1, core);
+        re::BulbDraw hd = flame(10, 5, 1, 0.1f);
+        hd.radius = 0.1f, hd.mesh = 78;
+        re::make_flame(hd, t, eye, 6, 1, halo);
+        torch.note(1, core, s2), torch.note(1, halo, s2);
+        std::vector<re::Row> rrows;
+        const re::Rank rk = torch.rank({}, rrows);
+        CHECK("two sprites 10 cm apart are one torch", rk.given == 1 && rk.merged == 1);
+        for (const re::Row& r : rrows)
+            if (r.fate == re::Fate::kGiven) CHECK("the stronger's colour holds the other's scaled by area (0.25)", near(r.e.colour[0], core.colour[0] * 1.25f, 1e-2f));
+        // a flame next to a game lamp: left out as a bulb is, kept for the path mode
+        rl::Lamp lamp;
+        lamp.place[0] = 0.2f, lamp.place[1] = 1.0f, lamp.place[2] = 0.0f;
+        std::vector<rl::Lamp> lamps = {lamp};
+        re::List lit;
+        re::Stats s3;
+        lit.note(1, core, s3);
+        std::vector<re::Emitter> kept;
+        lit.eligible(lamps, kept);
+        CHECK("by a game lamp (0.2 m): the flame is left out as a bulb is", kept.empty());
+        lit.flames_beside_lamps = true;
+        lit.eligible(lamps, kept);
+        CHECK("with the lamps unused (the path mode): the flame is kept", kept.size() == 1);
+        // the control file's words
+        re::Live live;
+        CHECK("flames is off until asked", live.flames == 0 && !live.flame_lamp);
+        CHECK("the words are the lights'", re::apply_live_text("flames=1 flamelamp=1", live) && live.flames == 1 && live.flame_lamp);
+        re::apply_live_text("flames=2", live);
+        CHECK("flames=2: every hue", live.flames == 2);
+        re::apply_live_text("flames=9", live);
+        CHECK("a bad value is off", live.flames == 0);
+    }
     return 0;
 }

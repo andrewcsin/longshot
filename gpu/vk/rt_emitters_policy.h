@@ -73,6 +73,7 @@ namespace mkwvk::rt_emitters {
 
 constexpr uint32_t kCap = 4096;            // (the most lights the list can hold; the grid's capacity, RX_VK_RT_GRID_LIGHTS (1024), is what it holds)
 constexpr uint32_t kLogEvery = 600;        // (frames between status lines)
+constexpr uint32_t kFlamesTold = 24;      // (flame candidates told in full while the word is 0)
 constexpr uint32_t kLogNew = 1024;        // (new lights told in full, an area's worth: the full list is RX_VK_RT_EMITTER_LIST's)
 constexpr float kCell = 0.05f;             // (metres: lights within a cell of each other are one)
 constexpr float kPaneCell = 0.5f;          // (metres: panes within a cell are one window: its glass and its inner layer are two draws)
@@ -94,6 +95,15 @@ constexpr float kMinColour = 0.05f;        // (a bulb whose weighted colour is u
 constexpr float kFarMax = 500.0f;          // (metres from the camera: a place beyond is no place)
 constexpr float kBulbRadiusMax = 0.5f;     // (metres: a drawn ball larger than this is no lantern's bulb)
 constexpr uint32_t kBulbTrisMax = 512;     // (triangles: a mesh larger than this is no bulb)
+// (flames: unlit, textured, additive draws that test depth and do not write it; docs/ray-tracing.md, Flames)
+constexpr float kFlameRadiusMin = 0.03f;   // (metres: the drawn sprite's bounds' radius: a smaller one is a spark)
+constexpr float kFlameRadiusMax = 0.8f;    // (metres: a larger one is a glow, a shaft or a halo)
+constexpr uint32_t kFlameTrisMax = 64;     // (triangles: a flame is a few quads; a larger mesh is not)
+constexpr float kFlameCoverage = 0.3f;     // (the mean of the sprite's texture over its quad times its alpha, taken for 0.3: a guess; the folded colour takes the texture as 1, an upper bound)
+constexpr float kFlameWidth = 0.5f, kFlameHeight = 1.0f;   // (the proxy's semi-axes in the bounds' radius: a flame is narrower than its quad and as tall as the quad's half diagonal)
+constexpr float kFlameFollow = 0.75f;      // (metres: a flame of the same mesh this near to where one was drawn is that one, moved: the stick in Link's hand keeps its light)
+constexpr float kFlameMerge = 0.4f;        // (metres: flames this near are one torch: its sprites are several draws)
+constexpr float kFlameSmooth = 0.3f;       // (the share of a frame's colour taken when a flame's colour changes: the game's flicker, smoothed over about three frames)
 constexpr float kJump = 30.0f;             // (metres the camera moves between two scene frames: another place)
 constexpr uint64_t kGap = 120;             // (frames with no scene: a loading screen)
 /// NVN blend factors the weight reads (gpu/render/nvn_api.h NVN_BLEND_FUNC_*)
@@ -183,14 +193,18 @@ struct BulbDraw {
     float centre[3]{};              // (the mesh's centre in the world, the object block's matrix applied, no origin)
     float radius = 0;               // (the mesh's radius in the world)
     uint32_t tris = 0;
+    // (a textured unlit draw, a flame's candidate: the folded colour takes the texture as 1, an upper bound)
+    bool flame = false, depth_test = false, depth_write = true;
+    uint64_t mesh = 0;              // (the draw's vertex buffer's key: the same for a flame that moves)
 };
 /// Why a draw gave no light (the status line counts them)
 enum Verdict : uint32_t { kTaken = 0, kNotBulb, kNoBlend, kBlendUnknown, kNotExact, kDim, kShape, kNoPlace, kFar, kHasLamp, kCapped, kPending, kShapeArea, kShapeLarge, kShapeTris, kShapeSmallPane,
-                          kShapeFairy, kVerdicts };
+                          kShapeFairy, kFlameOff, kFlameDepth, kFlameBlend, kFlameHue, kFlameSize, kVerdicts };
 inline const char* verdict_name(uint32_t v) {
     static const char* names[kVerdicts] = {"taken", "not a bulb", "not blended", "blend unknown", "colour not exact", "dim", "shape", "no place", "far", "has a game lamp", "list full", "program not read yet",
                                           "shape: area under the glass minimum (0.02 m2)", "shape: area over 400 m2", "shape: over 1024 triangles in a shape", "shape: a flat surface under the pane minimum (0.04 m2)",
-                                          "shape: the fairy's"};
+                                          "shape: the fairy's", "flame: switched off (flames=0)", "flame: not a world sprite (depth test off or depth write on)", "flame: not additive",
+                                          "flame: not warm (flames=1 takes red over blue, flames=2 any hue)", "flame: size or triangles out of range"};
     return v < kVerdicts ? names[v] : "?";
 }
 /// The weight of a blend: what fraction of the colour reaches the picture; negative when the blend is not one we know
@@ -270,6 +284,13 @@ struct Emitter {
     uint32_t glass_slot = 0xffffffffu;
     bool glass_has_record = false;
     float glass_area = 0;
+    // (a flame: a bulb's light whose drawn thing is a sprite, textured, additive, in the world. Its proxy for the path mode is an ellipsoid of the sprite's size, its radiance the drawn colour times the
+    // coverage, spread so that the intensity seen from any side is the sprite's: see make_flame)
+    bool flame = false;
+    uint64_t mesh = 0;              // (the sprite's mesh: a flame that moves is found again by it)
+    float width = 0, height = 0;    // (the proxy's semi-axes, metres)
+    float proxy_gain = 1.0f;        // (the proxy's radiance over the colour: 8 R^2 over the proxy's area)
+    float moved = 0;                // (metres the flame has moved since it was first drawn, for the status)
 };
 inline float peak(const Emitter& e) { return std::max({e.colour[0], e.colour[1], e.colour[2]}); }
 /// A pane's kinds: a window is a pane whose program depends on the view
@@ -335,6 +356,8 @@ struct Live {
     float relcut = 0.0f;        // (`relcut=`: 0 the fixed numbers)
     int keep = -1;              // (`keep=`: -1 not asked, the environment's RX_VK_RT_EMITTER_KEEP; 0 and up asked: 0 for the area as today)
     float pane_flat = 0.0f;     // (`paneflat=<x>`: a pane needs |sum|/area of at least this to be a light, 0 the rule's kFlat only: a curved or crumpled surface (cloth, bunting) is no window)
+    int flames = 0;             // (`flames=0|1|2`: the flames of the textured unlit sprites are lights: 0 not (counted, by program), 1 the warm ones, 2 every hue; off by default: the classification has not met a torch yet)
+    bool flame_lamp = false;    // (`flamelamp=1`: a flame next to a game lamp is kept: for the path mode, which does not use the game's lamps)
     float pane_max = 0.0f;      // (`panemax=<L>`: a pane whose radiance (before the gain) is above this is no light, 0 none: a glow that never changes with the time of day is no window)
 };
 /// One word: true when it is one of these words
@@ -357,6 +380,11 @@ inline bool apply_live_word(const char* word, Live& live) {
         const float v = static_cast<float>(std::atof(word + 8));
         return live.pane_max = std::isfinite(v) && v > 0.0f ? v : 0.0f, true;
     }
+    if (!std::strncmp(word, "flames=", 7)) {
+        const long v = std::strtol(word + 7, nullptr, 10);
+        return live.flames = v >= 0 && v <= 2 ? static_cast<int>(v) : 0, true;
+    }
+    if (!std::strncmp(word, "flamelamp=", 10)) return live.flame_lamp = std::atoi(word + 10) != 0, true;
     if (!std::strncmp(word, "keep=", 5)) {
         const long v = std::strtol(word + 5, nullptr, 10);
         return live.keep = v >= 0 && v < 10000000 ? static_cast<int>(v) : -1, true;
@@ -373,7 +401,7 @@ inline bool apply_live_text(const char* text, Live& live) {
         apply_live_word(all.substr(at, end == std::string::npos ? std::string::npos : end - at).c_str(), live);
         at = end == std::string::npos ? end : all.find_first_not_of(gaps, end);
     }
-    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max;
+    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max || live.flames != before.flames || live.flame_lamp != before.flame_lamp;
 }
 /// The scene's light now, in the units a lamp's colour has (the sun's colour is the unit): the luminance of the sun's colour plus that of the hemisphere's ambient times the game's
 /// ambient scale (the light block's words c6[20..22], c6[292..298], c6[272]: the baked probes' light is in no word of it, so by night and under cover this is the sun's or the moon's alone).
@@ -460,6 +488,36 @@ inline Verdict make_bulb(const BulbDraw& d, const Tuning& t, const float* eye, u
     e.drawn_radius = d.radius;
     out = e;
     return std::isfinite(e.range) ? kTaken : kNoPlace;
+}
+
+/// The light for a flame's candidate: a textured unlit draw that blends additively into the world, tests depth and does not write it, is a few small quads of a warm colour. `mode`: 0 off (the verdict says
+/// what it would have been after the others: the status counts them), 1 warm colours, 2 any hue. The colour is the folded colour (the texture taken as 1) times the blend's weight times kFlameCoverage:
+/// a guess of the texture's mean, so the power is half an order exact. The proxy (an ellipsoid of the sprite's bounds) is given the radiance that keeps the intensity the sprite shows from any side:
+/// the sprite's visible area 2 R^2 (a square of half diagonal R) times its radiance, over the proxy's mean projected area (a quarter of its surface), so L_proxy = 8 R^2 L / area
+inline Verdict make_flame(const BulbDraw& d, const Tuning& t, const float* eye, uint64_t program, int mode, Emitter& out) {
+    if (!d.blended) return kNoBlend;
+    if (d.dst != kBlendOne) return kFlameBlend;   // (smoke, dust and decals blend by the inverse of the alpha: they darken as much as they add)
+    const float w = blend_weight(d.src, d.dst, d.alpha);
+    if (w < 0.0f) return kBlendUnknown;
+    if (!d.depth_test || d.depth_write) return kFlameDepth;
+    if (!d.placed) return kNoPlace;
+    if (!(d.radius >= kFlameRadiusMin && d.radius <= kFlameRadiusMax) || d.tris == 0 || d.tris > kFlameTrisMax) return kFlameSize;
+    if (mode != 2) {
+        const float r = d.rgb[0], g = d.rgb[1], b = d.rgb[2];
+        if (!(r >= g && g >= b * 0.9f && b <= 0.6f * r)) return kFlameHue;
+    }
+    BulbDraw b = d;
+    b.exact = b.alpha_exact = true;
+    b.alpha = std::clamp(d.alpha, 0.0f, 1.0f);
+    for (float& c : b.rgb) c *= kFlameCoverage;
+    b.radius = std::min(d.radius, kBulbRadiusMax), b.tris = std::min(d.tris, kBulbTrisMax);
+    Emitter e;
+    const Verdict v = make_bulb(b, t, eye, program, e);
+    if (v != kTaken) return v;
+    e.flame = true, e.mesh = d.mesh, e.drawn_radius = d.radius;
+    e.width = kFlameWidth * d.radius, e.height = kFlameHeight * d.radius;
+    out = e;
+    return mode == 0 ? kFlameOff : kTaken;
 }
 
 /// The triangles of a draw, in the world: their area, area-weighted normal sum and centroid, as `add` takes them
@@ -582,7 +640,7 @@ inline bool has_lamp(const float place[3], const std::vector<rt_lights::Lamp>& l
 
 /// The counts of the status line, since the last one
 struct Stats {
-    uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0;
+    uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0, flame_follows = 0, flame_refused[6]{};   // (flame_refused: a textured additive world sprite the program told no flame, by emit::SpriteAnswer)
     uint64_t window_shapes = 0, window_new = 0, window_refused[kVerdicts]{};   // (the shapes of view-dependent programs' draws: given a light, new, and refused by reason)
 };
 
@@ -593,6 +651,7 @@ public:
     /// `stats` counts the new lights and the merges. `is_new`: set when the light is new
     Verdict note(uint64_t frame, Emitter e, Stats& stats, bool* is_new = nullptr) {
         e.seen = frame;
+        if (e.flame) follow(e, frame, stats);
         const auto it = by_key_.find(e.key);
         if (it == by_key_.end()) {
             if (by_key_.size() >= cap) return kCapped;
@@ -604,9 +663,51 @@ public:
         Emitter& have = it->second;
         const bool again = have.seen == frame;   // (a second draw of the frame: the stronger stands)
         if (again) stats.merged++;
+        if (e.flame && !again)   // (the game's flicker, smoothed: a share of the new colour, so the room does not strobe)
+            for (int c = 0; c < 3; c++) e.colour[c] = have.colour[c] + (e.colour[c] - have.colour[c]) * kFlameSmooth;
+        if (e.flame) e.moved = std::max(e.moved, have.moved);
         if (!again || strength(e) > strength(have)) have = e;
         have.seen = frame;
         return kTaken;
+    }
+    /// A flame of the same mesh and program held within kFlameFollow of this draw's place, not drawn yet this frame, is this flame, moved: its key is taken, its path counted
+    void follow(Emitter& e, uint64_t frame, Stats& stats) const {
+        const Emitter* best = nullptr;
+        float best_d2 = kFlameFollow * kFlameFollow;
+        for (const auto& kv : by_key_) {
+            const Emitter& h = kv.second;
+            if (!h.flame || h.mesh != e.mesh || h.program != e.program || h.seen == frame) continue;
+            const float dx = h.place[0] - e.place[0], dy = h.place[1] - e.place[1], dz = h.place[2] - e.place[2], d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= best_d2) best = &h, best_d2 = d2;
+        }
+        if (!best) return;
+        if (best_d2 > 0.02f * 0.02f) e.moved = best->moved + std::sqrt(best_d2), stats.flame_follows++;
+        e.key = best->key;
+    }
+    /// The held flames by program: how many, how many have moved, and the power they send out (pi * the radiance * the sprite's visible area 2 R^2, the colour's peak: scene units times square metres)
+    struct FlameRow {
+        uint64_t program = 0;
+        uint32_t n = 0, moving = 0;
+        float power = 0;
+    };
+    void flame_rows(std::vector<FlameRow>& out) const {
+        out.clear();
+        for (const auto& kv : by_key_) {
+            const Emitter& h = kv.second;
+            if (!h.flame) continue;
+            FlameRow* row = nullptr;
+            for (FlameRow& r : out) row = r.program == h.program ? &r : row;
+            if (!row) out.push_back({h.program, 0, 0, 0.0f}), row = &out.back();
+            row->n++, row->moving += h.moved > 0.0f ? 1u : 0u, row->power += 3.14159265f * peak(h) * 2.0f * h.drawn_radius * h.drawn_radius;
+        }
+        std::sort(out.begin(), out.end(), [](const FlameRow& a, const FlameRow& b) { return a.power > b.power; });
+    }
+    /// How many held lights are flames, and how many of those have moved
+    uint32_t count_flames(uint32_t* moving = nullptr) const {
+        uint32_t n = 0, m = 0;
+        for (const auto& kv : by_key_) n += kv.second.flame ? 1u : 0u, m += kv.second.flame && kv.second.moved > 0.0f ? 1u : 0u;
+        if (moving) *moving = m;
+        return n;
     }
     /// With `keep` > 0: lights not drawn for more than `keep` frames go; returns how many
     uint32_t age(uint64_t frame, uint32_t keep) {
@@ -662,12 +763,13 @@ public:
         for (const auto& kv : by_key_) rows.push_back({kv.second, 0.0f, Fate::kGiven});
         std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.e.key < b.e.key; });
         merge_glass(rows);
+        merge_flames(rows);
         Rank r;
         for (Row& row : rows) {
             Emitter& e = row.e;
             row.strength = peak(e) * weight(e);
             if (e.absorbed) row.fate = Fate::kMerged, r.merged++;
-            else if ((e.kind == kBulb || e.kind == kGlass) && has_lamp(e.place, lamps, nullptr, nullptr, e.kind == kGlass ? std::max(kLampMatch, e.stop) : kLampMatch))
+            else if ((e.kind == kBulb || e.kind == kGlass) && !(e.flame && flames_beside_lamps) && has_lamp(e.place, lamps, nullptr, nullptr, e.kind == kGlass ? std::max(kLampMatch, e.stop) : kLampMatch))
                 row.fate = Fate::kLamp, r.lamped++;
             else r.given++;
         }
@@ -683,6 +785,7 @@ public:
             if (row.fate == Fate::kGiven) out.push_back(row.e);
     }
 
+    bool flames_beside_lamps = false;   // (the path mode does not use the game's lamps: a flame next to one is kept; `flamelamp=1` of the control file or the mode)
     uint32_t cap = kCap;   // (the lights the list holds: the grid's capacity, set once)
 
 private:
@@ -710,6 +813,25 @@ private:
                 if (!(dx * dx + dy * dy + dz * dz <= near_by * near_by)) continue;
                 const bool a_wins = strength(a.e) != strength(b.e) ? strength(a.e) > strength(b.e) : a.e.key < b.e.key;
                 (a_wins ? b : a).e.absorbed = (a_wins ? a : b).e.key;
+                if (!a_wins) break;
+            }
+        }
+    }
+    /// The sprites of one torch (rows sorted by key): flames within kFlameMerge of a stronger one are merged into it, their radiance (scaled by their area over its own) added to its colour: the power is kept, the
+    /// proxy is the stronger's
+    static void merge_flames(std::vector<Row>& rows) {
+        for (Row& a : rows) {
+            if (!a.e.flame || a.e.absorbed) continue;
+            for (Row& b : rows) {
+                if (&a == &b || !b.e.flame || b.e.absorbed) continue;
+                const float dx = b.e.place[0] - a.e.place[0], dy = b.e.place[1] - a.e.place[1], dz = b.e.place[2] - a.e.place[2];
+                if (!(dx * dx + dy * dy + dz * dz <= kFlameMerge * kFlameMerge)) continue;
+                const bool a_wins = peak(a.e) * a.e.drawn_radius * a.e.drawn_radius != peak(b.e) * b.e.drawn_radius * b.e.drawn_radius ? peak(a.e) * a.e.drawn_radius * a.e.drawn_radius > peak(b.e) * b.e.drawn_radius * b.e.drawn_radius : a.e.key < b.e.key;
+                Row& win = a_wins ? a : b;
+                Row& lose = a_wins ? b : a;
+                const float scale = win.e.drawn_radius > 0.0f ? (lose.e.drawn_radius * lose.e.drawn_radius) / (win.e.drawn_radius * win.e.drawn_radius) : 0.0f;
+                for (int c = 0; c < 3; c++) win.e.colour[c] += lose.e.colour[c] * scale;
+                lose.e.absorbed = win.e.key;
                 if (!a_wins) break;
             }
         }

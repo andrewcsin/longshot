@@ -62,7 +62,7 @@ def main():
     need('"vk: rt glass: glasspass %s; %zu window programs found by the emitters, %zu named; %llu instances had mask 0 on the last frame (%llu in all)"' in glass, "the status line")
     # 4. emission_note: a glow that goes off is written as zero with the job's own texture; no shader changed
     note = function(scene, "void emission_note(")
-    need("return glow_off();" in note and note.count("return glow_off();") == 4, "all four ways a glow is off write zero")
+    need("return glow_off();" in note and note.count("return glow_off();") == 5, "all five ways a glow is off write zero")
     off = note[note.index("const auto glow_off = [&] {"):note.index("if (!(kf >= 0")]
     need("owner->second != gh" in off and "S.emission_jobs.push_back(zero);" in off and "zero.scale[0] = zero.scale[1] = zero.scale[2] = zero.scale[3] = 0.0f;" in off and "already zero" in off,
          "only the slot's own geometry, only a record that is not zero already, the job's own texture")
@@ -85,7 +85,7 @@ def main():
     pd = function(emitters, "void pane_draw(")
     need("t_window.flat = std::max(t_window.flat, pd.pane_flat)" in pd and "t_window.glass++" in pd and "if (!make_lights) continue;" in pd, "the emitters keep this draw's window state (the most planar pane, a lantern's glass), with or without the lights")
     ws = function(emitters, "WindowState window_state(")
-    need("w.program != program || w.windows == 0 || w.glass != 0" in ws and "window_emission_ok(w.flat, w.peak)" in ws and "S.windows" not in emitters, "window_state is the draw just made: no glass in it, judged by its most planar pane and its folded colour, not by the program's worst shape")
+    need("w.program != program || w.windows + w.glass + w.panes == 0 || w.family" in ws and "window_emission_ok(w.flat, w.peak)" in ws and "S.windows" not in emitters, "window_state is the draw just made: a surface light in it, no glow family's, judged by its most planar pane and its folded colour, not by the program's worst shape")
     need("t_window = {};" in function(emitters, "void draw("), "the draw's state starts again at every draw")
     need("family.push_back(prog->second)" in function(scene, "void window_report(") and "withheld_summary()" in function(scene, "void window_report("), "the status lines: the family's nonzero records by program, the windows' flagged by program, the withheld with their numbers")
     # 5b. the family's records are what #727 wrote while the glow is on: a draw that says off does not zero within 120 frames of a draw that said on

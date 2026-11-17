@@ -4,6 +4,8 @@
 // there, and the mode's colour M (already in the scene) takes the change instead of losing it, per channel:
 //     final <= before:  M x final / before      (the late draw darkened or recoloured: an alpha-blended decal's iris, a blob shadow, smoke)
 //     final >  before:  M + (final - before)    (the late draw added light: a glow, an additive particle, Navi)
+// A pixel a SURFACE layer painted (a blended lit draw that paints over the depth: a decal, a terrain blend, moss over rock; the guides' surface marker) takes the change as a ratio in both directions, M x final / before held to
+// 0 .. 8: the layer is an albedo, and its game lighting, which this mode does not have, must not be added to the mode's colour (the owner's Deku Tree: a mossy patch fully bright in a black mound).
 // continuous at final = before (both give M), each limit the exact one of its kind (a multiply, an add). A pixel it did not change is not written. Ours, not #727's.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0, r11f_g11f_b10f) uniform readonly image2D before_img;
@@ -11,16 +13,18 @@ layout(binding = 1, r11f_g11f_b10f) uniform readonly image2D after_img;
 layout(binding = 2, r11f_g11f_b10f) uniform image2D scene;
 layout(binding = 3, rgba32f) uniform readonly image2D accum;
 layout(binding = 4, std430) buffer Counts { uint c[768]; } counts;
+layout(binding = 5, rgba8) uniform readonly image2D mark_surface;   // (the guides' surface marker: a pixel a surface layer painted has a flags byte over 0 in the alpha)
 layout(push_constant) uniform Push {
     ivec2 size;
     int stamp_plane;   // (the plane of this frame's surface stamps in the trace pass's image)
     int view;          // (17: the mask of what the rule changed: red a channel scaled, green a channel added, yellow both, grey a covered pixel it left)
+    int surface;       // (latesurface: 1 the surface layers' ratio rule, 0 the one rule for every late draw)
 } pc;
-const uint kCntLateSeen = 640u;
-shared uint s_c[4];
+const uint kCntLateSeen = 640u, kCntLateSurface = 743u;
+shared uint s_c[5];
 void main() {
     const uint lid = gl_LocalInvocationIndex;
-    if (lid < 4u) s_c[lid] = 0u;
+    if (lid < 5u) s_c[lid] = 0u;
     memoryBarrierShared();
     barrier();
     const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
@@ -32,8 +36,12 @@ void main() {
         } else if (before != after) {
             bool scaled = false, added = false;
             vec3 result = m;
+            const bool layer = pc.surface != 0 && imageLoad(mark_surface, g).a > 0.0;
             for (int c = 0; c < 3; c++) {
-                if (after[c] < before[c]) {
+                if (layer) {
+                    result[c] = m[c] * clamp(after[c] / max(before[c], 1e-4), 0.0, 8.0);
+                    scaled = true;
+                } else if (after[c] < before[c]) {
                     result[c] = m[c] * (after[c] / before[c]);
                     scaled = true;
                 } else if (after[c] > before[c]) {
@@ -43,6 +51,7 @@ void main() {
             }
             result = max(result, vec3(0.0));
             atomicAdd(s_c[3], 1u);
+            if (layer) atomicAdd(s_c[4], 1u);
             if (scaled) atomicAdd(s_c[1], 1u);
             if (added) atomicAdd(s_c[2], 1u);
             imageStore(scene, g, vec4(pc.view == 17 ? vec3(scaled ? 1.0 : 0.0, added ? 1.0 : 0.0, 0.0) : result, 1.0));
@@ -53,4 +62,5 @@ void main() {
     memoryBarrierShared();
     barrier();
     if (lid < 4u && s_c[lid] != 0u) atomicAdd(counts.c[kCntLateSeen + lid], s_c[lid]);
+    if (lid == 4u && s_c[4] != 0u) atomicAdd(counts.c[kCntLateSurface], s_c[4]);
 }

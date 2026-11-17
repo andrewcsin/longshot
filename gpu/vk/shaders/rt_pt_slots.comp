@@ -8,7 +8,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0, std430) buffer Calib { float v[16]; uint s[]; } calib;
 layout(binding = 1, std430) readonly buffer Materials { vec4 m[]; } materials;
 layout(binding = 2, std430) buffer Counts { uint c[768]; } counts;
-const uint kCntEmitCmpN = 652u, kCntWin = 666u, kMeans = 16384u, kBrightAt = 32768u;
+const uint kCntEmitCmpN = 652u, kCntWin = 666u, kMeans = 16384u, kBrightAt = 32768u, kReport = 49152u;   // (kReport: eight words a slot, the stored record's rgba, the game's mean rgb at its pixels this frame and their number: what the host prints for the slots on screen)
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 void main() {
     const uint t = gl_GlobalInvocationID.y * 64u + gl_GlobalInvocationID.x;
@@ -22,10 +22,17 @@ void main() {
     const bool window = materials.m[4096u + t].a > 2.5;   // (a slot of alpha 3: the window class, flagged on by the scene)
     if (window) atomicAdd(counts.c[kCntWin], 1u);
     if (window && n > 0u) atomicAdd(counts.c[kCntWin + 1u], 1u);
-    const vec3 sum = vec3(float(calib.s[at]), float(calib.s[at + 1u]), float(calib.s[at + 2u])) / 16.0;
+    const vec3 sum = vec3(float(calib.s[at]), float(calib.s[at + 1u]), float(calib.s[at + 2u])) / 256.0;
     calib.s[at] = 0u, calib.s[at + 1u] = 0u, calib.s[at + 2u] = 0u, calib.s[at + 3u] = 0u;
     vec3 mean = vec3(uintBitsToFloat(calib.s[mean_at]), uintBitsToFloat(calib.s[mean_at + 1u]), uintBitsToFloat(calib.s[mean_at + 2u]));
     float weight = uintBitsToFloat(calib.s[mean_at + 3u]);
+    {   // (the report: the slot's stored record beside what the game shows at its pixels this frame; zero when the slot is not on the screen)
+        const vec4 rec0 = materials.m[4096u + t];
+        const vec3 shown = n > 0u ? sum / float(n) : vec3(0.0);
+        const uint r = kReport + t * 8u;
+        calib.s[r] = floatBitsToUint(rec0.r), calib.s[r + 1u] = floatBitsToUint(rec0.g), calib.s[r + 2u] = floatBitsToUint(rec0.b), calib.s[r + 3u] = floatBitsToUint(rec0.a);
+        calib.s[r + 4u] = floatBitsToUint(shown.r), calib.s[r + 5u] = floatBitsToUint(shown.g), calib.s[r + 6u] = floatBitsToUint(shown.b), calib.s[r + 7u] = n;
+    }
     if (n > 0u) {
         const vec3 now = sum / float(n);
         mean = weight > 0.0 ? mix(mean, now, 0.2) : now;
@@ -33,8 +40,8 @@ void main() {
         const vec4 rec = materials.m[4096u + t];
         if (rec.a > 0.5 && rec.a < 2.5 && luma(rec.rgb) > 0.0) {   // (a slot of the glow family: its record and the measurement side by side)
             atomicAdd(counts.c[kCntEmitCmpN], 1u);
-            atomicAdd(counts.c[kCntEmitCmpN + 1u], uint(min(luma(rec.rgb), 4000.0) * 16.0));
-            atomicAdd(counts.c[kCntEmitCmpN + 2u], uint(min(luma(mean), 4000.0) * 16.0));
+            atomicAdd(counts.c[kCntEmitCmpN + 1u], uint(min(luma(rec.rgb), 4000.0) * 256.0));
+            atomicAdd(counts.c[kCntEmitCmpN + 2u], uint(min(luma(mean), 4000.0) * 256.0));
         }
     } else {
         // (the mean of a slot that is not on the screen is kept as it was: a window across the street is a light whether the camera looks at it or not; the first run aged it to nothing in a minute)

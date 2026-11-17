@@ -297,6 +297,12 @@ struct Emitter {
     uint64_t mesh = 0;              // (the sprite's mesh: a flame that moves is found again by it)
     float width = 0, height = 0;    // (the proxy's semi-axes, metres)
     bool particle = false;          // (made from the live particles of a draw read from the game's records)
+    // (one emission value a surface, docs/ray-tracing.md, One emission value a surface: `record` is what this surface's emission record holds as the host knows it (a window's, a glass's, a pane's: the folded
+    // colour times the pane share, an ESTIMATE; a family's: the same, for ranking only, the record is the texture's mean times the draw's words), `slot_estimate` that the slot's record is an estimate and
+    // not a texture mean; a bulb's `radiance` is the drawn colour times the blend's weight, not capped: the list's ball radiates it whole)
+    float record[3]{}, radiance[3]{};
+    bool slot_estimate = false, glass_estimate = false;
+    float glass_record[3]{};
     float proxy_gain = 1.0f;        // (the proxy's radiance over the colour: 8 R^2 over the proxy's area)
     float moved = 0;                // (metres the flame has moved since it was first drawn, for the status)
 };
@@ -491,7 +497,7 @@ inline Verdict make_bulb(const BulbDraw& d, const Tuning& t, const float* eye, u
     e.radius = t.bulb_radius;
     float scale = 1.0f;
     if (cmax > t.colour_max) e.radius = t.bulb_radius * std::sqrt(cmax / t.colour_max), scale = t.colour_max / cmax;
-    for (int i = 0; i < 3; i++) e.colour[i] = c[i] * scale, e.shown[i] = d.rgb[i];
+    for (int i = 0; i < 3; i++) e.colour[i] = c[i] * scale, e.shown[i] = d.rgb[i], e.radiance[i] = c[i];
     const float p = peak(e);
     e.range = std::clamp(e.radius * std::sqrt(p / t.cutoff), 2.0f * e.radius, std::max(t.range_max, 2.0f * e.radius));
     e.kind = kBulb, e.program = program, e.key = key_of(e.place);
@@ -783,9 +789,25 @@ public:
     /// A light a draw now gives no colour (the time of day turned it off): gone; whether there was one
     bool drop(uint64_t key) { return by_key_.erase(key) != 0; }
     /// The material slot of the draw that made the lights `keys` (the scene knows it after the draw): the emissive list reads that slot's record
-    void set_slot(const uint64_t* keys, uint32_t n, uint32_t slot, bool has_record) {
+    void set_slot(const uint64_t* keys, uint32_t n, uint32_t slot, bool has_record, bool estimate) {
         for (uint32_t i = 0; i < n; i++)
-            if (const auto it = by_key_.find(keys[i]); it != by_key_.end()) it->second.slot = slot, it->second.slot_has_record = has_record;
+            if (const auto it = by_key_.find(keys[i]); it != by_key_.end()) it->second.slot = slot, it->second.slot_has_record = has_record, it->second.slot_estimate = estimate;
+    }
+    /// The brightest held bulb (not a flame) whose place lies within `reach` of `place`: a lantern's bulb inside the glass drawn now: its power is folded into the glass's record. false: none
+    bool bulb_near(const float place[3], float reach, float radiance[3], float* radius) const {
+        const Emitter* best = nullptr;
+        for (const auto& kv : by_key_) {
+            const Emitter& b = kv.second;
+            if (b.kind != kBulb || b.flame || !(b.drawn_radius > 0.0f)) continue;
+            const float dx = b.place[0] - place[0], dy = b.place[1] - place[1], dz = b.place[2] - place[2];
+            if (!(dx * dx + dy * dy + dz * dz <= reach * reach)) continue;
+            const float peak_b = std::max({b.radiance[0], b.radiance[1], b.radiance[2]});
+            if (!best || peak_b > std::max({best->radiance[0], best->radiance[1], best->radiance[2]})) best = &b;
+        }
+        if (!best) return false;
+        for (int c = 0; c < 3; c++) radiance[c] = best->radiance[c];
+        *radius = best->drawn_radius;
+        return true;
     }
     /// The panes (windows and flat glowing surfaces) go, the lights of the other kinds stay: `islandgap=` changed, the groups are made again from their draws; how many went
     uint32_t drop_panes() {
@@ -863,13 +885,16 @@ private:
                 if (!(dx * dx + dy * dy + dz * dz <= reach * reach)) continue;
                 b.e.stop = std::max(b.e.stop, g.e.bound);
                 g.e.absorbed = g.e.absorbed ? g.e.absorbed : b.e.key;
-                if (g.e.tris && !g.e.withheld && !b.e.glass_tris) b.e.glass_tris = g.e.tris, b.e.glass_slot = g.e.slot, b.e.glass_has_record = g.e.slot_has_record, b.e.glass_area = g.e.area;
+                if (g.e.tris && !g.e.withheld && !b.e.glass_tris) {
+                    b.e.glass_tris = g.e.tris, b.e.glass_slot = g.e.slot, b.e.glass_has_record = g.e.slot_has_record, b.e.glass_area = g.e.area, b.e.glass_estimate = g.e.slot_estimate;
+                    for (int c = 0; c < 3; c++) b.e.glass_record[c] = g.e.record[c];
+                }
             }
         }
         for (Row& a : rows) {
-            if (a.e.kind != kGlass || a.e.absorbed) continue;
+            if (!(a.e.kind == kGlass || is_pane(a.e)) || a.e.absorbed) continue;
             for (Row& b : rows) {
-                if (&a == &b || b.e.kind != kGlass || b.e.absorbed) continue;
+                if (&a == &b || b.e.kind != a.e.kind || b.e.absorbed) continue;   // (a window's two layers, its glass and the inner one, are one light too: the stronger stands)
                 const float dx = b.e.place[0] - a.e.place[0], dy = b.e.place[1] - a.e.place[1], dz = b.e.place[2] - a.e.place[2];
                 const float near_by = 0.25f * std::max(a.e.bound, b.e.bound);
                 if (!(dx * dx + dy * dy + dz * dz <= near_by * near_by)) continue;

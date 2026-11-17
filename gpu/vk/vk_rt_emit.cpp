@@ -782,11 +782,12 @@ bool glow_family_of(const NvnState& s, const Program& p, const DrawArgs& d, Lit&
         std::memcpy(&f, &u, 4);
         return std::isfinite(f) ? f : 0.0f;
     };
-    const float kf = w(79), jf = w(78), intensity = w(106), radius = std::clamp(w(72), 0.01f, 1.0f), power = w(75);
-    if (!(kf >= 0 && kf < 7 && jf >= 0 && jf < 64 && intensity > 0 && power > 0)) return false;
+    const float kf = w(79), jf = w(78), intensity = w(106), radius = w(72), power = w(75);   // (the raw radius word, as emission_note has it)
+    if (!(kf >= 0 && kf < 7 && jf >= 0 && jf < 64 && intensity > 0 && power > 0 && radius > 0.01f)) return false;
     const uint32_t j = static_cast<uint32_t>(jf);
     const float c[3] = {w(4 * j + 32), w(4 * j + 33), w(4 * j + 34)}, point[3] = {w(56), w(57), w(58)};
     if (!(c[0] > 0 || c[1] > 0 || c[2] > 0)) return false;
+    if (intensity == 1 && power == 1 && c[0] == 1 && c[1] == 1 && c[2] == 1) return false;   // (a default block, whatever its radius word: the same rule as emission_note's)
     // (the falloff is the geometry's and the words': read once for a mesh, radius and point)
     uint64_t fk = mesh_key(s, d);
     if (!fk) return false;

@@ -38,7 +38,7 @@ int main() {
                                    pt::live_word(l, "lightgain=3") && l.light_gain == 3.0f);
     CHECK("the signals' views", pt::view_from("diffuse") == pt::View::kDiffuse && pt::view_from("specular") == pt::View::kSpecular && pt::view_from("distance") == pt::View::kDistance &&
                                   pt::view_from("specalbedo") == pt::View::kSpecAlbedo && pt::view_from("diffalbedo") == pt::View::kDiffAlbedo && pt::view_from("nonsense") == pt::View::kNone &&
-                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::view_from("motion") == pt::View::kMotion && pt::view_from("history") == pt::View::kHistory && pt::view_from("fspecular") == pt::View::kFilteredSpecular && pt::kViews == 19 && pt::view_from("late") == pt::View::kLate && pt::kPlanes == 6 && pt::kPlaneSpecular < pt::kPlanes && pt::kPlaneStampB == pt::kPlanes - 1);
+                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::view_from("motion") == pt::View::kMotion && pt::view_from("history") == pt::View::kHistory && pt::view_from("fspecular") == pt::View::kFilteredSpecular && pt::kViews == 20 && pt::view_from("late") == pt::View::kLate && pt::kPlanes == 6 && pt::kPlaneSpecular < pt::kPlanes && pt::kPlaneStampB == pt::kPlanes - 1);
     CHECK("the bounces' words", l.depth == 2 && l.spec && l.rr_min == 0.1f && l.spec_rough == 0.4f && pt::live_word(l, "depth=99") && l.depth == 8 && pt::live_word(l, "depth=1") && l.depth == 1 &&
                                   pt::live_word(l, "rrmin=0.5") && l.rr_min == 0.5f && pt::live_word(l, "rrmin=0") && l.rr_min == 0.5f && pt::live_word(l, "spec=0") && !l.spec && pt::live_word(l, "specrough=0.2") && l.spec_rough == 0.2f);
     {
@@ -171,7 +171,7 @@ int main() {
         CHECK("asked for and not in use is said", pt::levers_text(q).find("at full size (1/2 asked for") != std::string::npos);
         q.scale = 2, q.scaled_w = 640, q.scaled_h = 360, q.sample_off[0] = 1, q.sample_off[1] = 1, q.ptjitter = true, q.sunacc = 8;
         const std::string t = pt::levers_text(q);
-        CHECK("in use is said, with the size and the sample", t.find("1/2 a side (640x360") != std::string::npos && t.find("moving through it, now at (1, 1)") != std::string::npos && t.find("told the jitter") != std::string::npos && t.find("running mean") != std::string::npos);
+        CHECK("in use is said, with the size and the sample", t.find("1/2 a side (640x360") != std::string::npos && t.find("moving through it, now at (1, 1)") != std::string::npos && t.find("told the jitter") != std::string::npos && t.find("kept per pixel across frames, through the motion vectors") != std::string::npos);
     }
     CHECK("the lights' words: off by default, the shares bounded", l.light_cut == 0.0f && l.light_floor == 0.0f && pt::live_word(l, "lightcut=0.05") && l.light_cut == 0.05f && pt::live_word(l, "lightcut=9") && l.light_cut == 0.05f &&
                                                                     pt::live_word(l, "lightfloor=0.005") && l.light_floor == 0.005f && pt::live_word(l, "lightfloor=-1") && l.light_floor == 0.005f && pt::live_word(l, "lightcut=0") && l.light_cut == 0.0f);
@@ -232,16 +232,16 @@ int main() {
         }
         {
             pt::Live l;
-            CHECK("emitsample: on by default with its words", l.emit_sample && l.emit_cands == 8 && l.emit_cut == 0.0f && pt::live_word(l, "emitsample=0") && !l.emit_sample && pt::live_word(l, "emitcands=99") && l.emit_cands == 16 && pt::live_word(l, "emitcands=0") && l.emit_cands == 1 && pt::live_word(l, "emitcut=0.5") && l.emit_cut == 0.5f && l.emit_gain == 1.0f && pt::live_word(l, "emitgain=3") && l.emit_gain == 3.0f &&
+            CHECK("emitsample: on by default with its words", l.emit_sample && l.emit_cands == 8 && l.emit_cut == 0.0f && pt::live_word(l, "emitsample=0") && !l.emit_sample && pt::live_word(l, "emitcands=99") && l.emit_cands == 16 && pt::live_word(l, "emitcands=0") && l.emit_cands == 1 && pt::live_word(l, "emitcut=0.5") && l.emit_cut == 0.5f && l.emit_gain == 0.0f && pt::glow_strength(3) == 4.0f && pt::glow_strength(7) == 16.0f && pt::live_word(l, "emitfull=0") && !l.emit_full && l.emit_acc == 32 && l.emit_hl == 6 && pt::live_word(l, "emitgain=3") && l.emit_gain == 3.0f &&
                                                                                       pt::view_from("emitdirect") == pt::View::kEmitDirect);
             pt::Snapshot es;
             es.emission = true, es.emit_sample = true, es.emit_cands = 4;
             pt::Counts ecn;
             ecn.w[pt::kCntEmitSampleReceivers] = 100, ecn.w[pt::kCntEmitSampleCands] = 350, ecn.w[pt::kCntEmitSampleNone] = 10, ecn.w[pt::kCntEmitSampleRays] = 90, ecn.w[pt::kCntEmitSampleLit] = 40, ecn.w[pt::kCntEmitSampleMany] = 60, ecn.w[pt::kCntEmitSampleSum] = 100 * 1024 / 10;
-            ecn.w[pt::kCntEmitSampleGuess] = ecn.w[pt::kCntEmitSampleSum] / 4, ecn.w[pt::kCntEmitSampleBounce] = ecn.w[pt::kCntEmitSampleSum] / 2;
+            ecn.w[pt::kCntEmitSrc] = ecn.w[pt::kCntEmitSampleSum] / 2, ecn.w[pt::kCntEmitSrc + 1] = ecn.w[pt::kCntEmitSampleSum] / 4, ecn.w[pt::kCntEmitSrc + 2] = ecn.w[pt::kCntEmitSampleSum] / 8, ecn.w[pt::kCntEmitSrc + 3] = ecn.w[pt::kCntEmitSampleSum] / 8, ecn.w[pt::kCntEmitSrc + 4] = 7, ecn.w[pt::kCntEmitSrc + 5] = 3, ecn.w[pt::kCntEmitSampleBounce] = ecn.w[pt::kCntEmitSampleSum] / 2;
             const std::string et = pt::status_line(es, ecn);
             CHECK("the emissive sampling is told: receivers, candidates, none, the cells with more emitters, rays, light and its sources", et.find("emissive sampling (emitsample on, 4 candidates): 100 receivers asked, 3.5 candidates each with triangles (the cell's emissive list, all of it when it has no more than the candidates), 10 gave nothing, 60 of them had an emissive list longer than the 4 drawn (60.0 %); 90 shadow rays, 40 reached the point; light added 0.1000 a receiver on average") != std::string::npos &&
-                                                                                                                          et.find("25.0 % from guesses") != std::string::npos && et.find("50.0 % at bounce hits") != std::string::npos);
+                                                                                                                          et.find("50.0 % records with a texture's mean, 25.0 % estimates (records made from the fold, not a texture's mean), 12.5 % bulbs, 12.5 % flames") != std::string::npos && et.find("7 on the emitter's back face, 3 on the receiver's far side") != std::string::npos && et.find("50.0 % at bounce hits") != std::string::npos);
         }
         const float gc[3] = {1.5f, 0.25f, 0.125f};
         std::memcpy(&c.w[pt::kCntProbe + 1], &gc[0], 4), std::memcpy(&c.w[pt::kCntProbe + 2], &gc[1], 4), std::memcpy(&c.w[pt::kCntProbe + 3], &gc[2], 4);
@@ -274,7 +274,7 @@ int main() {
         CHECK("the status says what the light is made of and the emission's counters", t.find("the light is made of the emission alone, no lights") != std::string::npos && t.find("40 hits carried one, 3.0000 on average (each held to 4 for the average; after the clamp of 200), the largest 90.0000") != std::string::npos &&
                                                                                            t.find("123 covered pixels showed their own") != std::string::npos);
         q.emis_measure = true;
-        c.w[pt::kCntEmitCmpN] = 4, c.w[pt::kCntEmitRec] = 4 * 16 * 10, c.w[pt::kCntEmitMeas] = 4 * 16 * 8;
+        c.w[pt::kCntEmitCmpN] = 4, c.w[pt::kCntEmitRec] = 4 * 256 * 10, c.w[pt::kCntEmitMeas] = 4 * 256 * 8;
         const std::string mt = pt::status_line(q, c);
         CHECK("the measured emission against #727's record is said", mt.find("4 slots of #727's glow family were measured this frame; their records' mean luminance 10.000, the measured 8.000 (ratio 0.80") != std::string::npos);
         CHECK("emismeasure is on by default and has its word", pt::Live{}.emis_measure);

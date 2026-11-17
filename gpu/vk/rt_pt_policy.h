@@ -31,10 +31,10 @@ inline Mode mode_from(const char* text) {
 inline const char* mode_name(Mode m) { return m == Mode::kProbe ? "probe" : m == Mode::kSun ? "sun" : "off"; }
 
 /// The views (written over the scene's colour for the covered pixels; the game's exposure and tone map run over them: the values are raised to 2.2 first, as the guide views are)
-enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion, kHistory, kValid, kFilteredDiffuse, kFilteredSpecular, kSun, kLate, kEmitDirect };   // (the last four are the denoiser's: rt_pd_policy.h view_of)
-inline constexpr int kViews = 19;
+enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion, kHistory, kValid, kFilteredDiffuse, kFilteredSpecular, kSun, kLate, kEmitDirect, kEmitFull };   // (the last four are the denoiser's: rt_pd_policy.h view_of)
+inline constexpr int kViews = 20;
 inline View view_from(const char* name) {
-    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion", "history", "valid", "fdiffuse", "fspecular", "sun", "late", "emitdirect"};
+    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion", "history", "valid", "fdiffuse", "fspecular", "sun", "late", "emitdirect", "emitfull"};
     if (name)
         for (int i = 0; i < kViews; i++)
             if (!std::strcmp(name, names[i])) return static_cast<View>(i);
@@ -45,6 +45,12 @@ inline View view_from(const char* name) {
 // The signals a denoiser takes (P5): this frame's samples, not accumulated, in the planes kPlaneDiffuse and kPlaneSpecular: the diffuse irradiance (the albedo taken out: radiance = albedo * it), the specular light
 // divided by the specular albedo (the split-sum fit of the BRDF's integral, F0 A + B), each with its hit distance in the alpha (metres; kNoHit where the ray met nothing or there was none). With the guides'
 // albedo and normal and roughness and the depth they are the inputs of a denoiser (NRD's, DLSS-RR's, FSR Ray Regeneration's).
+/// The Path tracing: glow strength row's steps (opts.rt_pt_glow): 0.5, 1, 2, 4, 6, 8, 12, 16; default 4 (index 3) until the owner has judged it
+inline float glow_strength(int step) {
+    static const float v[8] = {0.5f, 1.0f, 2.0f, 4.0f, 6.0f, 8.0f, 12.0f, 16.0f};
+    return v[step < 0 ? 0 : step > 7 ? 7 : step];
+}
+inline constexpr int kHistLayers = 6;   // (the sun's history image: layers by the run's parity; the emitters' direct light's histories will take the rest)
 inline constexpr int kPlaneColour = 0, kPlaneSurface = 1, kPlaneFlags = 2, kPlaneDiffuse = 3, kPlaneSpecular = 4, kPlaneStampB = 5, kPlanes = 6;   // (the surface stamps, kPlaneSurface and kPlaneStampB, alternate with the frame: this frame's in one, the frame before's in the other)
 inline constexpr float kNoHit = 1000.0f;
 
@@ -111,6 +117,7 @@ struct Live {
     bool spec = true;          // (one ray for the highlight's sky and surfaces on the smooth surfaces)
     float spec_rough = 0.4f;   // (the roughness below which a surface gets that ray)
     bool late_copy = true;     // (latecopy=0|1: the late draws' change of a covered pixel's colour (a decal, a glow, a shadow, a particle) is taken over into the mode's colour: the scene's colour before the first late draw is kept and compared)
+    bool late_surface = true;  // (latesurface=0|1: a pixel a surface layer painted (a blended lit draw that paints over the depth: a decal, a terrain blend) takes the late layers' change as a ratio, M x final / before, not as the difference added: the layer's game lighting is not carried over; 0: the old rule for every late draw)
     bool late_keep = false;    // (latekeep=1: a pixel a blended draw of a lit program touched after the face keeps the game's colour: its guide is taken out)
     float probe_x = -1.0f, probe_y = -1.0f;   // (probepixel=x,y, fractions of the picture's width and height (0 to 1): the status line says what the guides hold at that pixel, and the game's own colour there; -1 off)
     int late_probe = 0;        // (lateprobe=<frames>: the late probe logs the next frames: the draws before the fog's composite that write colour and store no guides; consumed when read)
@@ -122,7 +129,10 @@ struct Live {
     int emit_cands = 8;        // (emitcands=<1-16>: the cell's emissive list holds at most 8 lights: with 8 or more the reservoir takes all of them and is exact)
     bool emis_tint = false;    // (emistint=0|1: a tinted record (alpha 2: #727's sheen writer, the rupees' program and Link's gear) is shown, picked up and sampled as emission: off, it is a reflection term the mode's own specular stands for)
     bool bright_log = true;    // (brightlog=0|1: the programs of the bright covered pixels with no emission record, by instance: the scene keeps what each instance is made from while on)
-    float emit_gain = 1.0f;    // (emitgain=<x>: the sampled light's gain alone)
+    float emit_gain = 0.0f;    // (emitgain=<x>: the glow strength, the light the emitters cast (the sampled light and the emission met at hits), not what their own pixel shows; 0: the Path tracing: glow strength row's value, which this word wins over when written)
+    bool emit_full = true;     // (emitfull=0|1: the emitters' direct light at the pixel is a full-size term of the full-size pass, kept per pixel across frames outside the denoiser; 0: the half-size pass's primary vertex samples it, as before)
+    int emit_acc = 32;         // (emitacc=<frames>: the full-size term's diffuse history)
+    int emit_hl = 6;           // (emithl=<frames>: the full-size term's highlight history, standing: none where the pixel moved a third of a texel, the highlight moves with the eye)
     float emit_cut = 0.0f;     // (emitcut=<x>: a light whose target (luminance x area x cosines over distance squared plus area) is under this is not a candidate)
     bool emis_measure = true;  // (emismeasure=0|1: the game's own colour at the pixels of a glowing slot is measured into a running mean per slot: what a path that lands on a slot of alpha 3 (a glowing class with no mean of its own) takes)
     float emis_gain = 1.0f;    // (emisgain=<x>: the emission record's gain)
@@ -133,7 +143,7 @@ struct Live {
     // the indirect light at a lower resolution (denoise=2 only): a scale of 1, 2 or 4 a side
     int ptscale = 0;           // (ptscale=1|2|4; 0: the row's value, opts.rt_pt_scale)
     bool ptjitter = false;     // (ptjitter=1: the sample pixel of a block moves through it by frame, and the plug-in is told)
-    int sunacc = 0;            // (sunacc=<frames>: the sun's direct light, at full size, is a running mean of at most this many frames while the camera stands; 0: this frame's alone)
+    int sunacc = 12;           // (sunacc=<frames>: the sun's direct light, at full size, is kept per pixel across frames, through the motion vectors, a running mean of at most this many frames (6 where the pixel moved a texel; none under a skinned caster's shadow, nor right after one); 0 or 1: this frame's alone)
     // the cost levers: the cut-outs' test of the bounce's rays, the specular ray's, and the depth from which a hit is flat
     int sun_cards = 0;                            // (suncards=both|cascade|visible|offscreen: which instances the mode's rays meet: 0 both (the mask 0x9f: the camera's cards, kFoliage 0x10, and the cascades', kCascade 0x08 with kCaster), 1 cascade (kFoliage out: the game's shadow map holds only the cascades'), 3 offscreen (the mask of visible, and a second ray of the shadow-only classes 0x88 for a ray that reached the sky, counted only where its hit lies outside what the camera shows), 2 visible (neither the cascades' cards, 0x08, nor the remembered casters, 0x80: the mask without 0x88; what the camera draws stays). camera (the camera's cards only) cannot be a mask: the cascades' cards carry 0x88, which a 0x97 ray still meets by its 0x80)
     int sun_alpha = 0;                            // (sunalpha=exact|bits: the sun's ray, the lights' primary shadow ray and a pane's: the game's texture for a cut-out's candidate where the exact rows are (0), or the baked bits alone (1))
@@ -182,6 +192,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("hitsteps"))) l.hit_steps = std::min(std::max(std::atoi(v), 0), 128);
     else if ((v = value("hitlod"))) l.hit_lod = num(v, -4.0f, 8.0f, l.hit_lod);
     else if ((v = value("latecopy"))) l.late_copy = std::atoi(v) != 0;
+    else if ((v = value("latesurface"))) l.late_surface = std::atoi(v) != 0;
     else if ((v = value("latekeep"))) l.late_keep = std::atoi(v) != 0;
     else if ((v = value("probepixel"))) {
         float xy[2];
@@ -195,6 +206,9 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("emitsample"))) l.emit_sample = std::atoi(v) != 0;
     else if ((v = value("emitcands"))) l.emit_cands = std::min(std::max(std::atoi(v), 1), 16);
     else if ((v = value("emitgain"))) l.emit_gain = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 1000.0f);
+    else if ((v = value("emitfull"))) l.emit_full = std::atoi(v) != 0;
+    else if ((v = value("emitacc"))) l.emit_acc = std::min(std::max(std::atoi(v), 1), 256);
+    else if ((v = value("emithl"))) l.emit_hl = std::min(std::max(std::atoi(v), 1), 64);
     else if ((v = value("emitcut"))) l.emit_cut = std::max(static_cast<float>(std::atof(v)), 0.0f);
     else if ((v = value("reflskip"))) l.refl_skip = std::atoi(v) != 0;
     else if ((v = value("emisclamp"))) l.emis_clamp = num(v, 0.1f, 100000.0f, l.emis_clamp);
@@ -234,7 +248,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_SUNCARDS", "suncards"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMITSAMPLE", "emitsample"}, {"RX_VK_RT_PT_EMISTINT", "emistint"}, {"RX_VK_RT_PT_BRIGHTLOG", "brightlog"}, {"RX_VK_RT_PT_EMITCANDS", "emitcands"}, {"RX_VK_RT_PT_EMITCUT", "emitcut"}, {"RX_VK_RT_PT_EMITGAIN", "emitgain"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_SUNCARDS", "suncards"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATESURFACE", "latesurface"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMITSAMPLE", "emitsample"}, {"RX_VK_RT_PT_EMISTINT", "emistint"}, {"RX_VK_RT_PT_BRIGHTLOG", "brightlog"}, {"RX_VK_RT_PT_EMITCANDS", "emitcands"}, {"RX_VK_RT_PT_EMITCUT", "emitcut"}, {"RX_VK_RT_PT_EMITGAIN", "emitgain"}, {"RX_VK_RT_PT_EMITFULL", "emitfull"}, {"RX_VK_RT_PT_EMITACC", "emitacc"}, {"RX_VK_RT_PT_EMITHL", "emithl"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -477,9 +491,18 @@ enum : uint32_t {
     kCntShadowKind = 716,                      // (12 words: emissive shadow rays traced by the kind of light (bulb, pane, glass, window), 716..719; reached the point 720..723; candidates with no triangles 724, with no emission 725, with no target while they radiate (the receiver's side, the cut) 726; 727 unused)
     kCntProbeEye2 = 728,                       // (the probe's eye ray with the shadow-only classes 0x88: 3 | slot << 8, the instance, the distance)
     kCntEmitSampleEnd = kCntProbeEye2 + 2,
-    kCntWords = kCntEmitSampleEnd + 1,
+    kCntSunReused = 731,                       // (the sun's history: covered pixels that took history)
+    kCntSunFresh,                              // (... started afresh: no history (a new surface, the first frame))
+    kCntSunSkinned,                            // (... in a skinned caster's shadow: no history kept)
+    kCntSunEnd = kCntSunSkinned + 1,           // (734 free)
+    kCntEmitFull = 735,                        // (the full-size emitter term, 8 words: pixels asked, none kept, shadow rays, reached, diffuse light x 1024, highlight light x 1024, pixels shadowed by a skinned caster only, pixels that took diffuse history)
+    kCntEmitFullEnd = kCntEmitFull + 7,
+    kCntLateSurface = 743,                     // (the late layers: covered pixels a surface layer painted, taken by the ratio rule)
+    kCntEmitSrc = 744,                         // (8 words: the sampler's light by what the kept light radiates by x 1024: a texture's mean, an estimate, a bulb, a flame; then kept points on an emitter's back face refused before the ray, on the receiver's far side)
+    kCntEmitSrcEnd = kCntEmitSrc + 7,
+    kCntWords = kCntEmitSrcEnd + 1,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntWords == 731 && kCntWords <= 768, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntWords == 752 && kCntWords <= 768, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -546,7 +569,11 @@ struct Snapshot {
     bool refl_skip = false;                         // (reflskip on)
     bool emit_sample = false;                       // (emitsample on and emission on: the emissive triangles are sampled)
     bool emis_tint = false;
-    std::string bright_top;                         // (the programs of the bright covered pixels with no record, host-made)
+    bool emit_full = false;                         // (emitfull on)
+    int emit_acc = 0, emit_hl = 0;
+    float glow_strength = 1.0f;                     // (the glow strength in use: emitgain, or the menu row's)
+    std::string bright_top;
+    std::string slot_report;                        // (the slots on the screen: the stored record beside what the game shows there, host-made)                         // (the programs of the bright covered pixels with no record, host-made)
     bool eye2_hit = false;                          // (the probe's second eye ray, the shadow-only classes, met an instance)
     uint32_t eye2_instance = 0, eye2_slot = 0;
     float eye2_distance = 0.0f;
@@ -560,6 +587,8 @@ struct Snapshot {
     bool late_copy = false;                   // (latecopy on)
     uint32_t late_copies = 0, late_dirty = 0;   // (frames a copy was taken, frames that had a guided draw after it)
     bool late_keep = false;                   // (latekeep: the pixels blended lit draws touched keep the game's colour)
+    bool late_surface = false;                // (latesurface on)
+    uint32_t late_surface_pixels = 0;         // (covered pixels a surface layer painted this frame: the ratio rule took them)
     float probe_x = -1.0f, probe_y = -1.0f;   // (the pixel probe's place, fractions; -1 off)
     bool eye_hit = false, eye_known = false;   // (the probe's eye ray met an instance; the scene knows what it was made from)
     uint32_t eye_instance = 0, eye_slot = 0, eye_mask = 0, eye_triangles = 0;
@@ -590,7 +619,7 @@ inline std::string levers_text(const Snapshot& s) {
     if (s.flat_from > 0) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; hits flat (the instance's mean albedo) from bounce %d", s.flat_from);
     if (s.scale > 1)
         n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; indirect light at 1/%d a side (%ux%u, the sample pixel of a block %s (%d, %d)%s), the sun's direct light at full size%s", s.scale, s.scaled_w, s.scaled_h,
-                           s.ptjitter ? "moving through it, now at" : "at", s.sample_off[0], s.sample_off[1], s.ptjitter ? ", the plug-in told the jitter" : "", s.sunacc > 0 ? " (a running mean while the camera stands)" : "");
+                           s.ptjitter ? "moving through it, now at" : "at", s.sample_off[0], s.sample_off[1], s.ptjitter ? ", the plug-in told the jitter" : "", s.sunacc > 1 ? " (kept per pixel across frames, through the motion vectors)" : "");
     else if (s.scale_wanted > 1)
         n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; indirect light at full size (1/%d asked for: it needs denoise=2 with the plug-in running)", s.scale_wanted);
     if (s.late_keep) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; late layers: the pixels blended lit draws touched keep the game's colour (latekeep=1)");
@@ -698,13 +727,32 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       eyed, c.w[kCntEyeNone], c.w[kCntEyeZero], c.w[kCntEyeGlow], c.w[kCntEyeWin], c.w[kCntEyeBright], c.w[kCntKeptOnEmitter], c.w[kCntHitGlow], c.w[kCntHitWin], c.w[kCntHitWinZero], c.w[kCntWinFlagged], c.w[kCntWinMeasured], c.w[kCntWinHeld],
                       c.w[kCntWinHeld] ? static_cast<double>(c.w[kCntWinMean]) / 1024.0 / c.w[kCntWinHeld] : 0.0);
         at = static_cast<int>(std::strlen(buf));
+        if (!s.slot_report.empty() && static_cast<size_t>(at) < sizeof buf) {
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: the records beside the game's picture (slots on the screen, the most pixels first: the stored record rgb alpha, what the game shows at their pixels, the ratio of their luminances): %s", s.slot_report.c_str());
+            at = static_cast<int>(std::strlen(buf));
+        }
         if (!s.bright_top.empty() && static_cast<size_t>(at) < sizeof buf) {
             std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: the bright covered pixels with no emission record, by the program of their instance (the last sixteen frames' pixels, top five): %s", "\n", s.bright_top.c_str());
             at = static_cast<int>(std::strlen(buf));
         }
     }
+    if (s.sunacc > 1 && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        const double all = static_cast<double>(c.w[kCntSunReused]) + c.w[kCntSunFresh] + c.w[kCntSunSkinned];
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: the sun's history (sunacc=%d: a running mean of at most that many frames, 6 where the pixel moved a texel): %u covered pixels took history (%.1f %%), %u started afresh (a new surface, the first frame), %u are in a skinned caster's shadow and keep none",
+                      s.sunacc, c.w[kCntSunReused], all > 0.0 ? 100.0 * c.w[kCntSunReused] / all : 0.0, c.w[kCntSunFresh], c.w[kCntSunSkinned]);
+        at = static_cast<int>(std::strlen(buf));
+    }
     if (s.sun_cards == 3 && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: suncards=offscreen: %u second rays of the shadow-only classes traced, %u hit outside what the camera shows (blocked), %u inside (the camera's own card is the first ray's: stepped over)", c.w[kCntOffRays], c.w[kCntOffCounted], c.w[kCntOffIgnored]);
+        at = static_cast<int>(std::strlen(buf));
+    }
+    if (s.emission && s.emit_full && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        const double px = c.w[kCntEmitFull];
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "\nvk: rt path: the emitters' direct light at the pixel, full size (emitfull on, glow strength %.2f, diffuse history %d frames, highlight %d): %u pixels asked, %u gave nothing, %u shadow rays, %u reached the point (%.1f %%); light added a pixel on average %.4f diffuse (before the albedo) and %.4f highlight (held to 4); "
+                      "%u pixels shadowed by a skinned caster alone keep no history, %u took diffuse history; the half-size primary vertex samples none (it added %u in light x 1024 where this term is off), the bounce vertices %u; the term's cost is in the full-size pass: write emitfull=0 live and read the pass's time",
+                      static_cast<double>(s.glow_strength), s.emit_acc, s.emit_hl, c.w[kCntEmitFull], c.w[kCntEmitFull + 1], c.w[kCntEmitFull + 2], c.w[kCntEmitFull + 3], c.w[kCntEmitFull + 2] ? 100.0 * c.w[kCntEmitFull + 3] / c.w[kCntEmitFull + 2] : 0.0,
+                      px > 0.0 ? c.w[kCntEmitFull + 4] / 1024.0 / px : 0.0, px > 0.0 ? c.w[kCntEmitFull + 5] / 1024.0 / px : 0.0, c.w[kCntEmitFull + 6], c.w[kCntEmitFull + 7], c.w[kCntEmitSamplePrimary], c.w[kCntEmitSampleBounce]);
         at = static_cast<int>(std::strlen(buf));
     }
     if (s.emission && at > 0 && static_cast<size_t>(at) < sizeof buf) {
@@ -712,10 +760,10 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
         const double sum = static_cast<double>(c.w[kCntEmitSampleSum]);
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
                       "\nvk: rt path: emissive sampling (emitsample %s, %d candidates): %u receivers asked, %.1f candidates each with triangles (the cell's emissive list, all of it when it has no more than the candidates), %u gave nothing, %u of them had an emissive list longer than the %d drawn (%.1f %%); %u shadow rays, %u reached the point; "
-                      "light added %.4f a receiver on average (held to 4), of it %.1f %% from guesses (a pane with no record), %.1f %% from windows with no measured mean (the list's folded colour), %.1f %% at bounce hits",
+                      "light added %.4f a receiver on average (held to 4), by what the kept light radiates by: %.1f %% records with a texture's mean, %.1f %% estimates (records made from the fold, not a texture's mean), %.1f %% bulbs, %.1f %% flames; %.1f %% at bounce hits; kept points refused before the ray: %u on the emitter's back face, %u on the receiver's far side",
                       s.emit_sample ? "on" : "off", s.emit_cands, c.w[kCntEmitSampleReceivers], asked > 0.0 ? c.w[kCntEmitSampleCands] / asked : 0.0, c.w[kCntEmitSampleNone], c.w[kCntEmitSampleMany], s.emit_cands,
-                      asked > 0.0 ? 100.0 * c.w[kCntEmitSampleMany] / asked : 0.0, c.w[kCntEmitSampleRays], c.w[kCntEmitSampleLit], asked > 0.0 ? sum / 1024.0 / asked : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSampleGuess] / sum : 0.0,
-                      sum > 0.0 ? 100.0 * c.w[kCntEmitSampleFallback] / sum : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSampleBounce] / sum : 0.0);
+                      asked > 0.0 ? 100.0 * c.w[kCntEmitSampleMany] / asked : 0.0, c.w[kCntEmitSampleRays], c.w[kCntEmitSampleLit], asked > 0.0 ? sum / 1024.0 / asked : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSrc] / sum : 0.0,
+                      sum > 0.0 ? 100.0 * c.w[kCntEmitSrc + 1] / sum : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSrc + 2] / sum : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSrc + 3] / sum : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSampleBounce] / sum : 0.0, c.w[kCntEmitSrc + 4], c.w[kCntEmitSrc + 5]);
         at = static_cast<int>(std::strlen(buf));
         if (static_cast<size_t>(at) < sizeof buf) {
             std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: emissive shadow rays by the kind of light, traced / reached the point: bulbs %u / %u, panes %u / %u, glass %u / %u, windows %u / %u; candidates drawn that had no triangles %u, no emission %u, a target of nothing while they radiate (the receiver's side, the cut) %u",
@@ -727,7 +775,7 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
                       "\nvk: rt path: measured emission (the game's own colour at a glowing slot's pixels, a running mean a slot): %u slots of #727's glow family were measured this frame; their records' mean luminance %.3f, the measured %.3f (ratio %.2f: if they agree "
                       "the measurement can replace the record everywhere)",
-                      c.w[kCntEmitCmpN], c.w[kCntEmitCmpN] ? static_cast<double>(c.w[kCntEmitRec]) / 16.0 / c.w[kCntEmitCmpN] : 0.0, c.w[kCntEmitCmpN] ? static_cast<double>(c.w[kCntEmitMeas]) / 16.0 / c.w[kCntEmitCmpN] : 0.0,
+                      c.w[kCntEmitCmpN], c.w[kCntEmitCmpN] ? static_cast<double>(c.w[kCntEmitRec]) / 256.0 / c.w[kCntEmitCmpN] : 0.0, c.w[kCntEmitCmpN] ? static_cast<double>(c.w[kCntEmitMeas]) / 256.0 / c.w[kCntEmitCmpN] : 0.0,
                       c.w[kCntEmitRec] ? static_cast<double>(c.w[kCntEmitMeas]) / c.w[kCntEmitRec] : 0.0);
         at = static_cast<int>(std::strlen(buf));
     }
@@ -741,8 +789,8 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
     if (s.late_copy && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
                       "\nvk: rt path: late layers (latecopy): the scene's colour was copied before the first late draw in %u frames, %u frames had a guided draw after it and are left as they are; of %u covered pixels looked at, %u changed (%u scaled by final over before, "
-                      "%u with the difference added)",
-                      s.late_copies, s.late_dirty, c.w[kCntLateSeen], c.w[kCntLateChanged], c.w[kCntLateRatio], c.w[kCntLateAdd]);
+                      "%u with the difference added); surface layers (latesurface %s): %u pixels painted by a blended lit draw that paints over the depth were taken by the ratio rule in both directions, their game lighting not carried over",
+                      s.late_copies, s.late_dirty, c.w[kCntLateSeen], c.w[kCntLateChanged], c.w[kCntLateRatio], c.w[kCntLateAdd], s.late_surface ? "on" : "off", c.w[kCntLateSurface]);
         at = static_cast<int>(std::strlen(buf));
     }
     if (s.lights && at > 0 && static_cast<size_t>(at) < sizeof buf)

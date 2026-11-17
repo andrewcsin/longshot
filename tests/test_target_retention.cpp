@@ -21,6 +21,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../gpu/vk/drawn_writeback.h"
 #include "../gpu/vk/keep_rendered.h"
 #include "../gpu/vk/target_overlap.h"
 #include "../gpu/vk/vram_compact.h"
@@ -28,7 +29,7 @@
 namespace mkwvk {
 struct Texture {   // (the fields the pass and finalized_obsolete read)
     uint64_t gpu = 0, guest = 0, guest_size = 0, last_frame = 0, last_written = 0, first_written = 0, first_render_frame = 0, last_value = 0;
-    uint64_t bytes = 0, pad = 0;
+    uint64_t bytes = 0, pad = 0, written_back_for = 0;
     uint32_t levels = 1, layers = 1, depth = 1, width = 0, height = 0, id = 0, release_gen = 0;
     int nvn_format = 0;
     bool gpu_written = false, released = false;
@@ -76,10 +77,10 @@ static void reset() {
     textures.clear(), by_gpu.clear(), gpu_owned.clear(), written_since_release.clear();
     frame_no = 1, total_bytes = 0;
 }
-static Texture* make_tile(uint64_t gpu, uint64_t bytes, uint64_t pad) {   // (drawn this present, once)
+static Texture* make_tile(uint64_t gpu, uint64_t bytes, uint64_t pad, uint32_t levels) {   // (drawn this present, once)
     static uint32_t ids;
     auto t = std::make_unique<Texture>();
-    t->id = ++ids, t->gpu = t->guest = gpu, t->guest_size = t->bytes = bytes, t->pad = pad, t->width = t->height = 260, t->levels = 9;
+    t->id = ++ids, t->gpu = t->guest = gpu, t->guest_size = t->bytes = bytes, t->pad = pad, t->width = t->height = 260, t->levels = levels;
     t->nvn_format = 0xd, t->gpu_written = true;
     t->first_render_frame = t->first_written = t->last_written = t->last_frame = frame_no;
     Texture* p = t.get();
@@ -104,20 +105,28 @@ static void apply(const std::vector<Texture*>& gone) {   // (destroy_later, forg
 }
 
 /// `laps` laps of kPerLap tiles each at storage no lap uses again. `reused_after`: laps after which the game writes over a lap's
-/// storage (0: never), `written` of the bytes of each (a quarter, three quarters, all)
-static size_t run(int laps, uint64_t budget, int reused_after, double written = 1.0, uint64_t texels = kTexels, uint64_t pad = kPad) {
+/// storage (0: never), `written` of the bytes of each (a quarter, three quarters, all). `levels`: the mip chain of a tile (one level: a
+/// target the game bakes no map of). A tile drawn_writeback.h notes (a mip chain, up to 1 MB) has its texels written into memory two
+/// frames after the drawing (written_back_for), as drawn_writeback_finish does; the others never are
+static size_t run(int laps, uint64_t budget, int reused_after, double written = 1.0, uint64_t texels = kTexels, uint64_t pad = kPad,
+                  uint32_t levels = 9) {
     reset();
     uint64_t next = 0x10000000;
+    const uint64_t stride = std::max<uint64_t>(0x80000, (texels + 0xfffff) & ~0xfffffull);   // (no tile's storage overlaps another's)
     std::vector<std::vector<uint64_t>> lap_ids;   // (ids, not pointers: the pass frees the textures)
     for (int lap = 0; lap < laps; lap++) {
         std::vector<uint64_t> mine;
-        for (int i = 0; i < kPerLap; i++, next += 0x80000) mine.push_back(make_tile(next, texels, pad)->id);
+        for (int i = 0; i < kPerLap; i++, next += stride) mine.push_back(make_tile(next, texels, pad, levels)->id);
         lap_ids.push_back(mine);
         for (int f = 0; f < kLapFrames; f++) {
             frame_no++;
             for (uint64_t id : mine) {
                 const auto it = textures.find(id);
-                if (it != textures.end() && frame_no == it->second->first_written + 3) it->second->released = true, it->second->release_gen = 1;
+                if (it == textures.end()) continue;
+                Texture& t = *it->second;
+                if (drawn_writeback::noted(t.gpu, t.guest_size, t.levels) && frame_no == t.first_written + drawn_writeback::kFrames)
+                    t.written_back_for = t.last_written;
+                if (frame_no == t.first_written + 3) t.released = true, t.release_gen = 1;
             }
             if (reused_after && lap >= reused_after && f == 0)   // (the game writes over the storage of a lap long gone)
                 for (uint64_t id : lap_ids[lap - reused_after]) {
@@ -150,6 +159,14 @@ int main() {
     CHECK("half of it is not either", run(10, big, 2, 0.5) == 10 * kPerLap);
     CHECK("three quarters is", run(10, big, 2, 0.75) <= 3 * (size_t)kPerLap);
     CHECK("a texture of 16 KB is never judged by its pages", run(10, big, 2, 1.0, 16 * 1024, 48 * 1024) == 10 * kPerLap);
+
+    // (3) a texture whose texels never went into memory (no mip chain, or over 1 MB: drawn_writeback.h notes neither) has the rest of
+    // its image nowhere else: the quarter the game did not write over comes back from memory that never held it when the texture is
+    // made again. It goes once all of its storage is written over, as before it went with nothing drawn over it, never
+    CHECK("one level, three quarters written over: stays", run(10, big, 2, 0.75, kTexels, kPad, 1) == 10 * kPerLap);
+    CHECK("over 1 MB, three quarters written over: stays", run(10, big, 2, 0.75, 2ull << 20, kPad) == 10 * kPerLap);
+    CHECK("one level, all of it written over: goes", run(10, big, 2, 1.0, kTexels, kPad, 1) <= 3 * (size_t)kPerLap);
+    CHECK("over 1 MB, all of it written over: goes", run(10, big, 2, 1.0, 2ull << 20, kPad) <= 3 * (size_t)kPerLap);
 
     if (!fails) std::puts("PASS: a finalized render target goes once the game has written over its storage");
     return fails ? 1 : 0;

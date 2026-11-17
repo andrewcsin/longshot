@@ -11,7 +11,6 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 
 #include "rt_emit_islands.h"
 #include "rt_look.h"
@@ -56,15 +55,18 @@ struct State {
     float scene_light = 0;
     uint64_t light_frame = ~0ull;
     std::unordered_map<uint64_t, std::string> probes;
-    // (a window program's state this frame, for the path mode's emission records: vk_rt_scene.cpp window_emission asks window_state)
-    struct WindowNow {
-        uint64_t frame = 0;
-        bool on = false;
-        float bound[3]{}, flat = 1.0f, peak = 0.0f;
-    };
-    std::unordered_map<uint64_t, WindowNow> windows;
-    std::unordered_set<uint64_t> withheld;   // (programs whose panes are not planes or whose folded colour is above the bound: never flagged)
+    // (the draws withheld from the path mode's emission records, by program: what the first one looked like, for the status line)
+    std::unordered_map<uint64_t, std::string> withheld;
 };
+/// What the draw just looked at made of it, for the path mode's emission record (vk_rt_scene.cpp window_emission asks window_state right after emitters::draw, on the same thread): the panes the draw
+/// gave (the window class) and whether it also gave a lantern's glass, the most planar pane's flatness, the folded colour's peak and bound, and whether any pane is lit now
+struct DrawWindow {
+    uint64_t program = 0;
+    uint32_t windows = 0, glass = 0, shapes = 0;
+    bool on = false;
+    float bound[3]{}, flat = 0.0f, peak = 0.0f, area = 0.0f;
+};
+thread_local DrawWindow t_window;
 std::atomic<bool> g_pane_lights{true}, g_point{false}, g_block{false};
 std::atomic<uint64_t> g_order{0}, g_order_frame{~0ull};   // (the scene draws of the frame so far: where a program's draw stood in it)   // (live: the draws and the passes read them without the lock)
 std::atomic<uint32_t>& list_every() {   // (RX_VK_RT_EMITTER_LIST, or the control file's `list=`: every n-th frame the full list is told; 0 never)
@@ -331,17 +333,16 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         const rt_emitters::Verdict verdict = rt_emitters::make_pane(pd, tuning(), v.valid ? v.eye : nullptr, p.key, e);
         if (e.kind == rt_emitters::kWindow && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) {
             glass::note_program(p.key);   // (the program draws windows, lit or by day not: vk_rt_glass.h)
-            // (the window's state for the path mode's emission record: on while the same rule that makes it a light says so, the folded colour its upper bound, how flat its shape is)
-            State::WindowNow& w = S.windows[p.key];
-            if (w.frame != frame) w = {}, w.frame = frame;
-            const float nl = std::sqrt(pd.surface.sum[0] * pd.surface.sum[0] + pd.surface.sum[1] * pd.surface.sum[1] + pd.surface.sum[2] * pd.surface.sum[2]);
-            w.flat = std::min(w.flat, pd.surface.area > 0.0f ? nl / pd.surface.area : 0.0f);
-            for (int i = 0; i < 3; i++) w.peak = std::max(w.peak, pd.rgb[i]);
+            // (this draw's window state for the path mode's emission record: on while the same rule that makes it a light says so, the folded colour its upper bound, the most planar pane's flatness)
+            t_window.windows++, t_window.flat = std::max(t_window.flat, pd.pane_flat), t_window.area += pd.surface.area;
+            for (int i = 0; i < 3; i++) t_window.peak = std::max(t_window.peak, pd.rgb[i]);
             if (verdict == rt_emitters::kTaken) {
-                w.on = true;
-                for (int i = 0; i < 3; i++) w.bound[i] = std::max(w.bound[i], pd.rgb[i]);
+                t_window.on = true;
+                for (int i = 0; i < 3; i++) t_window.bound[i] = std::max(t_window.bound[i], pd.rgb[i]);
             }
         }
+        if (e.kind == rt_emitters::kGlass && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) t_window.glass++;   // (a lantern's glass: this draw is no window's)
+        t_window.shapes++;
         if (verdict == rt_emitters::kDim && make_lights) S.stats.dropped += S.list.drop(e.key) ? 1 : 0;   // (the draw words turned it off: by day)
         if (window) {   // (the counts of the status line: a view-dependent program's shapes that became windows, and why the others did not)
             if (verdict != rt_emitters::kTaken) S.stats.window_refused[verdict]++;
@@ -379,6 +380,8 @@ void draw(const NvnState& s, const Program& p, const DrawArgs& d) {
     const uint64_t f = texture_frame_no();
     if (g_order_frame.exchange(f) != f) g_order.store(0);
     g_order.fetch_add(1);
+    t_window = {};   // (this draw's window state starts again: window_state is asked about the draw just made)
+    t_window.program = p.key;
     const bool panes = tuning().panes && g_pane_lights.load();   // (`panelights=0|1` live over RX_VK_RT_PANES)
     if (s.color.blend_en & 1) {   // (a bulb is blended into the scene: unlit, a colour of draw words alone)
         bulb_draw(s, p, d, v);
@@ -468,21 +471,36 @@ uint32_t in_grid() {
 bool panes_point() { return g_point.load(); }
 
 WindowState window_state(uint64_t program) {
+    WindowState out;
+    const DrawWindow& w = t_window;
+    if (w.program != program || w.windows == 0 || w.glass != 0) return out;   // (not this draw, no window pane in it, or it also gave a lantern's glass: not a window's)
+    out.known = true;
+    out.withheld = !rt_emitters::window_emission_ok(w.flat, w.peak);
+    if (out.withheld) {
+        State& S = st();
+        std::lock_guard lk(S.mu);
+        if (S.withheld.size() < 64 && S.withheld.find(program) == S.withheld.end()) {
+            char text[260];
+            std::snprintf(text, sizeof text, "its most planar pane has |sum|/area %.2f (needs %.2f) and its folded colour peaks at %.4g (at most %.4g): %u panes' shapes of %.1f m2", static_cast<double>(w.flat),
+                          static_cast<double>(rt_emitters::kWindowFlatMin), static_cast<double>(w.peak), static_cast<double>(rt_emitters::kWindowBoundMax), w.windows, static_cast<double>(w.area));
+            S.withheld[program] = text;
+            logf("vk: rt emitters: window draw of program %016llx is withheld from the emission records: %s", static_cast<unsigned long long>(program), text);
+        }
+    }
+    out.on = w.on && !out.withheld;
+    for (int i = 0; i < 3; i++) out.bound[i] = rt_emitters::window_bound(w.bound[i]);
+    return out;
+}
+
+std::string withheld_summary() {
     State& S = st();
     std::lock_guard lk(S.mu);
-    WindowState out;
-    const auto it = S.windows.find(program);
-    if (it == S.windows.end() || texture_frame_no() > it->second.frame + 2) return out;   // (not a window program, or not drawn for a few frames)
-    out.known = true;
-    out.withheld = S.withheld.count(program) != 0;
-    if (!out.withheld && !rt_emitters::window_emission_ok(it->second.flat, it->second.peak)) {
-        S.withheld.insert(program), out.withheld = true;
-        logf("vk: rt emitters: window program %016llx is withheld from the emission records: its panes are %s (|sum|/area %.2f, needs %.2f) or its folded colour is above the bound (%.4g, at most %.4g)",
-             static_cast<unsigned long long>(program), it->second.flat < rt_emitters::kWindowFlatMin ? "not planes" : "planes", static_cast<double>(it->second.flat),
-             static_cast<double>(rt_emitters::kWindowFlatMin), static_cast<double>(it->second.peak), static_cast<double>(rt_emitters::kWindowBoundMax));
+    std::string out;
+    for (const auto& kv : S.withheld) {
+        char b[360];
+        std::snprintf(b, sizeof b, "%s%016llx (%s)", out.empty() ? "" : "; ", static_cast<unsigned long long>(kv.first), kv.second.c_str());
+        out += b;
     }
-    out.on = it->second.on && !out.withheld;
-    for (int i = 0; i < 3; i++) out.bound[i] = rt_emitters::window_bound(it->second.bound[i]);
     return out;
 }
 

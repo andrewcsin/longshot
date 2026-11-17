@@ -266,10 +266,10 @@ inline float weight(const Emitter& e) { return is_pane(e) && e.flat ? e.area : e
 inline void apply_gain(Emitter& e, float gain) {
     for (float& c : e.colour) c *= gain;
 }
-/// A window program's emission record for the path mode (alpha 3 in `materials.m[4096 + slot]`: "a glowing class that is on now and has no mean of its own": the pass measures the glow from the game's
+/// A window DRAW's emission record for the path mode (alpha 3 in `materials.m[4096 + slot]`: "a glowing class that is on now and has no mean of its own": the pass measures the glow from the game's
 /// own colour). The folded colour is an upper bound, which is exactly what the record's rgb is for; a program is WITHHELD (never flagged) when its panes are not planes (|sum of area-weighted normals| / area
 /// under kWindowFlatMin: cloth that billows is no window, the 7b79f case at 0.82 to 0.92 where the log's windows are 1.00) or its folded colour is above kWindowBoundMax (47 for 7b79f, the windows' are
-/// 0.1 to 5): neither is evidence of emission
+/// 0.1 to 5): neither is evidence of emission. Judged per DRAW and per PANE: a draw is withheld when none of its panes (islands) is a plane, not when its worst shape merged round a corner is not
 constexpr float kWindowFlatMin = 0.95f, kWindowBoundMax = 16.0f, kWindowBoundMargin = 1.25f;
 inline bool window_emission_ok(float flatness, float peak_rgb) { return flatness >= kWindowFlatMin && peak_rgb <= kWindowBoundMax; }
 /// The record's rgb: the folded upper bound per channel with a margin
@@ -474,6 +474,7 @@ struct PaneDraw {
     bool textured = true;                        // (a texture channel was taken as 1 in the colour: it is the program's way, and the folded colour says so)
     bool view = false;                           // (the program's colour depends on the view: the colour is the head-on value, rt_emit_eval.h fold_bound; a flat shape is a window)
     uint32_t pieces = 1;                         // (islands of the draw that are this shape: rt_emit_islands.h groups the ones that touch)
+    float pane_flat = 0.0f;                      // (the most planar of the shape's islands (each of at least kPaneAreaMin): |sum of its area-weighted normals| / its area; the shape's own, grouped, is surface.sum)
     Patch patches[kPatchesMax]{};                // (the shape's islands as rectangles: rt_emit_islands.h, the largest kPatchesMax by area)
     uint32_t n_patches = 0, patches_dropped = 0;
 };

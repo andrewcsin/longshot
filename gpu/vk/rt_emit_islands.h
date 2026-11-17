@@ -127,10 +127,18 @@ inline std::vector<PaneDraw> island_shapes(const std::vector<float>& world, bool
     // (each flat shape's islands as rectangles in the shape's plane, for the shadow ray of `panes=point`: the plane's basis from the shape's normal, an island's vertices' extent on it, its centre's
     // height the mean of its vertices'; the area is the island's triangles'. The largest kPatchesMax by area are kept, the rest counted)
     struct Rect {
-        float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f}, height = 0, area = 0;
+        float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f}, height = 0, area = 0, sum[3] = {0, 0, 0};   // (sum: the island's own area-weighted normals, for its flatness)
         uint32_t verts = 0;
     };
     std::vector<Rect> rect(n);
+    for (size_t t = 0; t < island_of.size(); t++) {   // (every island's own flatness, whatever its shape: the rectangles below are for the flat shapes)
+        const float* a = &world[t * 9];
+        const float e1[3] = {a[3] - a[0], a[4] - a[1], a[5] - a[2]}, e2[3] = {a[6] - a[0], a[7] - a[1], a[8] - a[2]};
+        float c[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+        if (!ccw) c[0] = -c[0], c[1] = -c[1], c[2] = -c[2];
+        Rect& r = rect[island_of[t]];
+        for (int k = 0; k < 3; k++) r.sum[k] += 0.5f * c[k];
+    }
     std::vector<std::array<float, 9>> basis(out.size());   // (n, u, v)
     std::vector<bool> flat(out.size(), false);
     for (size_t i = 0; i < out.size(); i++) {
@@ -162,6 +170,14 @@ inline std::vector<PaneDraw> island_shapes(const std::vector<float>& world, bool
         const float e1[3] = {a[3] - a[0], a[4] - a[1], a[5] - a[2]}, e2[3] = {a[6] - a[0], a[7] - a[1], a[8] - a[2]};
         const float cx = e1[1] * e2[2] - e1[2] * e2[1], cy = e1[2] * e2[0] - e1[0] * e2[2], cz = e1[0] * e2[1] - e1[1] * e2[0];
         r.area += 0.5f * std::sqrt(cx * cx + cy * cy + cz * cz);
+    }
+    // (a shape's best pane: the most planar of its islands of at least kPaneAreaMin: cloth that billows may hold a plane, a facade merged round a corner holds its planes)
+    for (uint32_t isl = 0; isl < n; isl++) {
+        const uint32_t i = shape_of[isl];
+        const Rect& r = rect[isl];
+        if (i >= out.size() || r.area < kPaneAreaMin) continue;
+        const float flat = std::sqrt(r.sum[0] * r.sum[0] + r.sum[1] * r.sum[1] + r.sum[2] * r.sum[2]) / r.area;
+        out[i].pane_flat = std::max(out[i].pane_flat, flat);
     }
     for (size_t i = 0; i < out.size(); i++) {
         if (!flat[i]) continue;

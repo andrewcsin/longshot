@@ -67,6 +67,7 @@ def main():
     need("owner->second != gh" in off and "S.emission_jobs.push_back(zero);" in off and "zero.scale[0] = zero.scale[1] = zero.scale[2] = zero.scale[3] = 0.0f;" in off and "already zero" in off,
          "only the slot's own geometry, only a record that is not zero already, the job's own texture")
     need("S.emission_job_last[slot] = job;" in note, "the job is kept for the zero")
+    need("void emission_note(State& S, const NvnState& s, const Stage& fs, Material& material, uint64_t gh, const Geo& g, uint64_t program) {" in scene, "emission_note is told the program")
     need(not (VK / "shaders" / "rt_scene_emission.comp").read_text(encoding="utf-8").count("glow off"), "#727's emission shader is as it was")
     # 4b. the probe says what the eye meets; glasspick adds that program
     need("describe_scene_instance(" in scene and "glass::note_instance(row, n.program, GeoHash{}(n.g), in.mask" in scene and "bool probing()" in glass and "void pick_resolve(uint32_t index)" in glass and "S.picked.insert(i.program)" in glass and "S.picked.count(program)" in function(glass, "bool passes("),
@@ -77,10 +78,18 @@ def main():
     need("emitters::window_state(p.key)" in wnd and "!w.on || w.withheld" in wnd and "S.emission_owner.find(material.slot)" in wnd and "owner->second == gh" in wnd, "window_emission asks the emitters, leaves the withheld and the family's slots")
     need("S.materials_next++" in wnd and "material.slot = own;" in wnd and "S.mean_jobs.push_back(t);" in wnd, "a window geometry has a slot of its own, with its albedo's mean")
     need("on ? 3.0f : 0.0f" in wnd, "the record's alpha is 3 while on and 0 when off")
-    need("if (m.slot && fs) window_emission(S, p, m, gh);" in scene and scene.index("if (m.slot && fs) emission_note(S, s, *fs, m, gh, g);") < scene.index("if (m.slot && fs) window_emission(S, p, m, gh);"), "after emission_note, in the same place")
+    need("if (m.slot && fs) window_emission(S, p, m, gh);" in scene and scene.index("if (m.slot && fs) emission_note(S, s, *fs, m, gh, g, p.key);") < scene.index("if (m.slot && fs) window_emission(S, p, m, gh);"), "after emission_note, in the same place")
     need("vkCmdUpdateBuffer(cmd, S.materials, (uint64_t)(kMaterials + r.first) * 16, 16, r.second.data());" in scene, "the records are written whole into the emission block")
     need("window_report(S)" in scene, "the status line")
-    need("S.windows[p.key]" in function(emitters, "void pane_draw(") and "window_emission_ok(it->second.flat, it->second.peak)" in emitters and "if (!make_lights) continue;" in emitters, "the emitters keep the windows' state, with or without the lights")
+    pd = function(emitters, "void pane_draw(")
+    need("t_window.flat = std::max(t_window.flat, pd.pane_flat)" in pd and "t_window.glass++" in pd and "if (!make_lights) continue;" in pd, "the emitters keep this draw's window state (the most planar pane, a lantern's glass), with or without the lights")
+    ws = function(emitters, "WindowState window_state(")
+    need("w.program != program || w.windows == 0 || w.glass != 0" in ws and "window_emission_ok(w.flat, w.peak)" in ws and "S.windows" not in emitters, "window_state is the draw just made: no glass in it, judged by its most planar pane and its folded colour, not by the program's worst shape")
+    need("t_window = {};" in function(emitters, "void draw("), "the draw's state starts again at every draw")
+    need("family.push_back(prog->second)" in function(scene, "void window_report(") and "withheld_summary()" in function(scene, "void window_report("), "the status lines: the family's nonzero records by program, the windows' flagged by program, the withheld with their numbers")
+    # 5b. the family's records are what #727 wrote while the glow is on: a draw that says off does not zero within 120 frames of a draw that said on
+    need("S.emission_on[slot] = frame, S.emission_program[slot] = program;" in note and "texture_frame_no() - on->second < 120" in off, "an off draw is not believed within 120 frames of an on draw of the slot's owner")
+    need("was->second = {{0.0f, 0.0f, 0.0f}, 0};" in off, "a zeroed record is not held back by the 8 frames")
     # 6. documented
     doc = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     for word in ("Emission and openings", "alpha 3", "withheld", "glasspass=", "glassprog=", "RX_VK_RT_GLASSPASS", "mask 0", "enclosed side", "undecided", "vk: rt glass:", "glasspick=", "probe pixel sees"):

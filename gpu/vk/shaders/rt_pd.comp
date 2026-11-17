@@ -246,7 +246,7 @@ void main() {
                 const float td = clamp((hd.a - lo_n) / (pc.fade - lo_n), 0.0, 1.0), ts = clamp((hs.a - lo_n) / (pc.fade - lo_n), 0.0, 1.0);
                 const vec3 diffuse = mix(fd.rgb, hd.rgb, td * td * (3.0 - 2.0 * td)), specular = mix(fs.rgb, hs.rgb, ts * ts * (3.0 - 2.0 * ts));   // (rt_pd_policy.h filter_share)
                 const vec3 spec_albedo = max(specular_albedo(f0, rough, max(dot(N, -dir), 1e-3)), vec3(0.02));
-                vec3 shown = max(albedo * diffuse + specular * spec_albedo, vec3(0.0));
+                vec3 shown = max(albedo * diffuse + specular * spec_albedo + max(imageLoad(accum, g).rgb, vec3(0.0)), vec3(0.0));   // (+ the surface's own emission, plane 0: the trace pass made it outside the signals)
                 if (pc.view == 12) shown = pow(vec3(min(hd.a / 64.0, 1.0), min(hs.a / 64.0, 1.0), 0.0), vec3(2.2));
                 else if (pc.view == 14) shown = pow(diffuse / (1.0 + diffuse), vec3(2.2));
                 else if (pc.view == 15) shown = pow(specular / (1.0 + specular), vec3(2.2));

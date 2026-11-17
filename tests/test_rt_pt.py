@@ -135,7 +135,7 @@ def main():
     need("vec3 sky_and_bounces(" in main_cs and "vec3 specular_ray(" in main_cs and "bool nearest_hit(" in main_cs and "square(g, 80u + uint(k)).x >= chance" in main_cs and "weight /= chance;" in main_cs and
          "k < int(pt.more.x)" in main_cs and "shared uint s_more[16];" in main_cs, "P4: the chain with its Russian roulette, the specular ray")
     need("kPlanes = 6" in policy and "static_cast<uint32_t>(pol::kPlanes) * width" in host and "g + ivec2(3 * pt.size.x, 0), vec4(diff, diff_t)" in main_cs and "g + ivec2(4 * pt.size.x, 0), vec4(spec / spec_albedo, spec_t)" in main_cs and
-         "vec3 specular_albedo(" in main_cs and "const vec3 colour = albedo * diff + spec;" in main_cs and "kPlaneDiffuse = 3, kPlaneSpecular = 4" in policy, "P5: the diffuse and specular signals, apart, in the accumulation image's planes 3 and 4")
+         "vec3 specular_albedo(" in main_cs and "const vec3 colour = albedo * diff + spec + own_emission;" in main_cs and "kPlaneDiffuse = 3, kPlaneSpecular = 4" in policy, "P5: the diffuse and specular signals, apart, in the accumulation image's planes 3 and 4")
     for view in ("diffuse", "specular", "distance", "specalbedo", "diffalbedo"):
         need('"%s"' % view in policy, "P5: the view " + view)
     need("pt.prev_view_proj * vec4(P, 1.0)" in main_cs and "float prev_view_proj[16];" in function(host, "struct Frame {") and "float prev_eye[4];" in function(host, "struct Frame {") and "std::memcpy(fr.prev_view_proj, v.prev_view_proj" in host and
@@ -178,6 +178,9 @@ def main():
     need("vec3 hit_emission(uint record)" in main_cs and "const vec4 e = materials.m[4096u + min(record, 4095u)];" in main_cs and "out_radiance += hit_emission(record);" in main_cs and "TEXTURED EMISSION (not built)" in main_cs and
          "atomicMax(s_emit[2]" in main_cs and "atomicMax(counts.c[kCntEmitHits + lid], s_emit[lid])" in main_cs and "vec4 emis;" in main_cs and "float emis[4];" in function(host, "struct Frame {") and "fr.emis[0] = k.live.emission" in host,
          "emission at a hit: a path that lands on a glowing surface takes the record's mean (the bounce hits and the specular ray's), clamped, counted; the textured emission's place is marked")
+    need("vec3 pixel_emission(vec3 P, float dist, vec3 game)" in main_cs and "dist * 1.003 + 0.02" in main_cs and "const vec3 own_emission = pixel_emission(P, dist, imageLoad(scene, g).rgb);" in main_cs and "const vec3 sun_rad = albedo * diff + spec + own_emission;" in main_cs and
+         "if (pt.emis.x <= 0.0 && on_emitter(P, cell0))" in main_cs and "imageStore(accum, g, vec4(finite ? own_emission : vec3(0.0), 1.0));" in main_cs and "max(imageLoad(accum, g).rgb, vec3(0.0))" in read(SH / "rt_pd.comp") and
+         "bool lights = false;" in policy, "the pixel's own emission: found by a ray from the eye (the instance's slot, no guide, no list), added outside the signals (the split's plane 0, the denoiser's composition, the mean), on_emitter only without the emission, the stand-in lights off")
     guides_cpp = read(VK / "vk_rt_guides.cpp")
     need("marked.image[2] = k.mark" in guides_cpp and "set = k.set_mark, k.none_set++" in guides_cpp and "im.mark = k.mark.view" in guides_cpp and "vkCmdClearColorImage(cmd, k.mark.image" in guides_cpp and "k.live.late_keep && guides.mark" in host and
          "RT_PT_MARK_COMP_SPV" in host and "build rt_pt_mark.comp rt_pt_mark_comp RT_PT_MARK_COMP_SPV" in read(SH / "rt_pt_build.sh") and "imageStore(guide_specular, g, vec4(0.0))" in read(SH / "rt_pt_mark.comp"),

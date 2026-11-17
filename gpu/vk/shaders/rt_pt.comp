@@ -239,6 +239,29 @@ bool sun_escapes(vec3 from, vec3 dir, uint am) {
     return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
 }
 
+/// The emission of the surface a covered pixel shows (emission=1): a short ray from the eye along the pixel's own ray, to just past its place, finds the instance there, whose custom index is its material slot; the slot's
+/// emission record (rt_scene_emission.comp: the mean of the glow, alpha 1 or 2) is the surface's own light, with no stand-in light and no light list. A patterned glow (a stained glass) keeps its pattern as the game's colour
+/// over the mean (emispattern: at most that many times; 0 the flat mean): a heuristic, which includes the game's lighting of the surface in the factor. Its luminance is held to emisclamp. Counted: the pixels that showed one
+vec3 pixel_emission(vec3 P, float dist, vec3 game) {
+    if (pt.emis.x <= 0.0) return vec3(0.0);
+    const vec3 dir = (P - pt.eye.xyz) / max(dist, 1e-4);
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, tlas, RAYS_NEAREST, kMaskSun, pt.eye.xyz, 0.0, dir, dist * 1.003 + 0.02);
+    PT_PROCEED(q, 1u)
+    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return vec3(0.0);
+    const vec4 e = materials.m[4096u + min(uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)), 4095u)];
+    if (!(e.a > 0.5)) return vec3(0.0);
+    vec3 le = e.rgb * pt.emis.w;
+    const float mean_luma = luma(le);
+    if (!(mean_luma > 1e-6) || isnan(mean_luma) || isinf(mean_luma)) return vec3(0.0);
+    const float gl = luma(game);
+    if (pt.emis.z > 0.0 && !isnan(gl) && !isinf(gl)) le *= clamp(gl / mean_luma, 0.0, pt.emis.z);
+    const float ll = luma(le);
+    if (ll > pt.emis.y) le *= pt.emis.y / ll;
+    atomicAdd(s_emit[3], 1u);
+    return le;
+}
+
 // ---- the game's lamp specular (rt_di_def.comp: fresnel, ggx, visibility, widened, lobe; read in the world program's text, lit-shader-lamps.md Q2) ----
 vec3 fresnel(vec3 f0, float v_dot_h) { return f0 + (1.0 - f0) * exp2(v_dot_h * (-5.55472994 * v_dot_h - 6.98316002)); }
 float ggx(float n_dot_h, float alpha) {
@@ -810,12 +833,13 @@ void main() {
                 if (picture) {
                     // a pixel on an emitter's own surface is the glow: the game's colour stays (the emitters are lit by the reservoir only)
                     const uvec2 cell0 = (pt.lights.y & 1) != 0 ? rt_grid_cell(P) : uvec2(0u);
-                    if (on_emitter(P, cell0)) {
+                    if (pt.emis.x <= 0.0 && on_emitter(P, cell0)) {   // (the stand-in lights' disc or panes: only without the materials' emission, for the A/B; with it the surface's own glow is its own)
                         atomicAdd(s_cnt[kCntEmissive], 1u);
                         imageStore(accum, g, vec4(0.0));
                         if (pt.mover.x > 0.0) imageStore(accum, g + ivec2(cur_plane * pt.size.x, 0), vec4(0.0));
                     } else {
                         // the picture: the sun's diffuse and highlight, the lights', the sky's diffuse; kept as two signals, the diffuse irradiance (the albedo taken out) and the specular light, the picture their sum
+                        const vec3 own_emission = pixel_emission(P, dist, imageLoad(scene, g).rgb);   // (the surface's own light: outside the signals, whole: the albedo and the denoiser do not touch it)
                         vec3 diff = pt.sun_col.rgb * (max(n_dot_l, 0.0) / kPi) * vis * factor * pt.sun_col.w, spec = vec3(0.0);
                         float diff_t = kNoHit, spec_t = kNoHit;
                         const float n_dot_v0 = max(dot(N, V), 1e-3);
@@ -831,11 +855,11 @@ void main() {
                             diff += d_i, spec += s_i;
                         }
                         const vec3 spec_albedo = max(specular_albedo(sp.rgb, rough, n_dot_v0), vec3(0.02));
-                        const vec3 colour = albedo * diff + spec;
+                        const vec3 colour = albedo * diff + spec + own_emission;
                         const bool finite = !any(isnan(colour)) && !any(isinf(colour)) && !any(isnan(diff)) && !any(isinf(diff)) && !any(isnan(spec)) && !any(isinf(spec));
                         if (scaled_mode) {
                             // the sun's direct light, at full size: albedo * its diffuse + its highlight, whole, into plane 0, a running mean of sunacc frames while the camera stands (cuts.w frames, 1 or 0: this frame's alone)
-                            const vec3 sun_rad = albedo * diff + spec;
+                            const vec3 sun_rad = albedo * diff + spec + own_emission;
                             vec4 sun_out = vec4(0.0, 0.0, 0.0, 1.0);
                             if (!any(isnan(sun_rad)) && !any(isinf(sun_rad))) {
                                 const uint cap = uint(max(pt.cuts.w, 1));
@@ -853,6 +877,7 @@ void main() {
                             atomicAdd(s_cnt[kCntWritten], 1u);
                         } else if ((pt.frame.z & 4) != 0) {
                             // D1: the two signals of this frame are all the pass keeps; the denoiser (rt_pd.comp) makes the picture of them. Zero where they are not finite
+                            imageStore(accum, g, vec4(finite ? own_emission : vec3(0.0), 1.0));   // (plane 0 holds the surface's own emission: the denoiser's composition adds it)
                             imageStore(accum, g + ivec2(3 * pt.size.x, 0), vec4(finite ? diff : vec3(0.0), diff_t));
                             imageStore(accum, g + ivec2(4 * pt.size.x, 0), vec4(finite ? spec / spec_albedo : vec3(0.0), spec_t));
                             if (view >= 6 && view <= 10) {

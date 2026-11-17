@@ -1430,6 +1430,7 @@ std::string water_report() {
         const WaterCount c = water_counts[key];
         char b[420];
         std::snprintf(b, sizeof b, "%s%016llx %s; %.1f draws a frame with the patched variant, %.1f with the game's lighting%s%s", out.empty() ? "" : "; ", static_cast<unsigned long long>(key), made.c_str(), static_cast<double>(c.patched) / static_cast<double>(frames),
+    for (const auto& kv : water_counts) water_made.try_emplace(kv.first, "no variant made yet (the program's module has not been through the patch)");   // (a water draw of a program the patch never saw is told too)
                       static_cast<double>(c.game) / static_cast<double>(frames), c.game ? " (" : "", c.game ? (c.why + ")").c_str() : "");
         out += b;
     }

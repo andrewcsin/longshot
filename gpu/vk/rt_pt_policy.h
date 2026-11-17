@@ -666,7 +666,7 @@ inline std::string levers_text(const Snapshot& s) {
 }
 /// The status as one text, its lines apart by newlines: the log cuts a line at about 1,030 characters, so each stays under kLineMost (the log's cut, with room). status_lines splits it
 inline std::string status_line(const Snapshot& s, const Counts& c) {
-    char buf[5200];
+    char buf[20000];
     const uint64_t pixels = c.w[kCntPixels];
     const auto pct = [&](uint32_t n) { return pixels ? 100.0 * static_cast<double>(n) / static_cast<double>(pixels) : 0.0; };
     uint32_t total[kBins];

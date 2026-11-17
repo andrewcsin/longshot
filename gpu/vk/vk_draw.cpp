@@ -7485,7 +7485,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
         const int64_t pipes_new = use_counters.pipes_new;
         // (ours, not #727's: a water program draws with its patched variant while the path-traced mode shows and the row and the word say the mode's lighting: the pipeline is looked up and built with a copy of the state that carries the mark)
-        if (p.rt_refl && rt::water_choice(p)) rt_water_copy = std::make_unique<NvnState>(s), rt_water_copy->rt_water = 1, rt_pipe_state = rt_water_copy.get();
+        if (rt::water_choice(p)) rt_water_copy = std::make_unique<NvnState>(s), rt_water_copy->rt_water = 1, rt_pipe_state = rt_water_copy.get();
         pe = graphics_pipeline(p, *rt_pipe_state, at, topo, types);
         if (use.on) use.pipeline(pe->ready.load(std::memory_order_acquire), use_counters.pipes_new != pipes_new);
     }

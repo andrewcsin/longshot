@@ -25,6 +25,7 @@
 #include <iterator>
 #include <deque>
 #include <array>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -39,6 +40,8 @@
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
 #include "oot_cheat_items.h"
+#include "progress_editor.h"   // (the Debug tools' Progress page: the editor that makes its lists from the game's files)
+#include "progress_page.h"     // (and its keys and navigation)
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_ui.h"
@@ -377,6 +380,9 @@ Row rows[] = {
      "Enter opens the inventory editor: unlock or relock equipment, items, upgrades and quest items, and change amounts.", nullptr, false, true, 10},
     {TAB_DEBUG, "Movement speed", nullptr, 0, 0, 0, nullptr,
      "How fast Link walks, runs and swims, as a multiple of his own speed. Choose with Left or Right.", nullptr, false, true, 11},
+    {TAB_DEBUG, "Progress", nullptr, 0, 0, 0, nullptr,
+     "Enter opens the progress editor: what the save has by area (chests, Gold Skulltulas, hearts, dungeon items, bosses), hearts, "
+     "rupees and the place Link starts. Set or clear one thing or a whole group; the game saves it.", nullptr, false, true, 12},
     {TAB_DEBUG, "Developer", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     // (its rows: gpu/vk/menu/pipeline_list.cpp's Save my pipeline list first, then the features' (framegen.cpp's Frame pacing,
     // threads.cpp, replay_cache.cpp, gpu.cpp's Robust buffers and ASTC as RGBA8, intel.cpp), laptop.cpp's last)
@@ -719,7 +725,20 @@ void choose_inventory_filter(int filter) {
     inventory_amount = false;
     inventory_reveal();
 }
-constexpr int kCheatRows = 12;   // (the debug tools' rows: Row::cheat 0 to 11)
+// the Progress page (progress_page.h; the editor, progress_editor.h): the game's flags as the host reads and changes them
+// (MkwVkHost progress_read, progress_apply, progress_state). The editor is made when the page is first opened
+struct HostFlags : progress::FlagIO {
+    bool read(const MkwVkFlag* flags, int n, int32_t* values) override {
+        return host && host->progress_read && host->progress_read(flags, n, values) >= 0;
+    }
+    int apply(const MkwVkProgressOp* ops, int n) override { return host && host->progress_apply ? host->progress_apply(ops, n) : 0; }
+    int state(int ticket) override { return host && host->progress_state ? host->progress_state(ticket) : -1; }
+};
+HostFlags progress_flags;
+std::unique_ptr<progress::Editor> progress_editor;
+progress::Page progress_page;
+int progress_visible = 8;   // (the rows that fit, as last drawn)
+constexpr int kCheatRows = 13;   // (the debug tools' rows: Row::cheat 0 to 12)
 /// A debug tool's value as its row shows it ("" an action: confirm does it)
 std::string cheat_value(int i) {
     char t[16];
@@ -742,12 +761,13 @@ bool age_shown(int i) { return i == 9 && link_age.load(std::memory_order_relaxed
 /// What confirm does on a tool's row, for its prompt (nullptr: nothing)
 const char* cheat_confirm(int i) {
     static const char* const says[kCheatRows] = {"Toggle", "Toggle", "Apply", "Apply", "Set", nullptr, "Apply", "Toggle", "Open list",
-                                                 "Switch", "Open", nullptr};
+                                                 "Switch", "Open", nullptr, "Open"};
     return i >= 0 && i < kCheatRows ? says[i] : nullptr;
 }
 /// The button label on an action tool's row ("": not a button action)
 const char* cheat_button_text(int i) {
-    static const char* const buttons[kCheatRows] = {"", "", "Mark", "Return", "", "", "", "", "Choose map", "Switch", "Edit items", ""};
+    static const char* const buttons[kCheatRows] = {"", "", "Mark", "Return", "", "", "", "", "Choose map", "Switch", "Edit items", "",
+                                                    "Edit progress"};
     return i >= 0 && i < kCheatRows ? buttons[i] : "";
 }
 
@@ -1852,8 +1872,8 @@ std::string restart_line(ui::Ctx& c, float px, float width) {
 /// and Change quantity are not shown (the Inventory page edits every amount)
 struct DebugGroup { const char* title; int from, to; };   // (debug_tools_order[from, to))
 // (-1 is the saved Damage taken option, not a cheat action: beside Heart protection in Player)
-constexpr int debug_tools_order[] = {0, -1, 1, 11, 9, 10, 8, 2, 3, 7, 4};
-constexpr DebugGroup debug_groups[] = {{"Player", 0, 6}, {"Travel", 6, 9}, {"Camera & world", 9, 11}};
+constexpr int debug_tools_order[] = {0, -1, 1, 11, 9, 10, 12, 8, 2, 3, 7, 4};
+constexpr DebugGroup debug_groups[] = {{"Player", 0, 7}, {"Travel", 7, 10}, {"Camera & world", 10, 12}};
 constexpr int kDebugGroups = sizeof debug_groups / sizeof debug_groups[0];
 constexpr int kDebugGeneralRows = 2;
 constexpr int kDebugTools = sizeof debug_tools_order / sizeof debug_tools_order[0];
@@ -2775,6 +2795,114 @@ void draw_inventory(ui::Ctx& c) {
     ui::prompt_bar(c, prompts, prompts_n);   // (the prompts, on top of the help and the cards)
 }
 
+/// (longshot) The Progress page: the editor's list under a banner with its title, one card a row (its name, what it holds, its
+/// value; a folder's have of total as a bar), the help box and the last change's note at the right, Clear all and Set all under
+/// the list when it or the chosen row has them. progress_page.h has the keys, progress_editor.h the rows
+void draw_progress(ui::Ctx& c) {
+    const float s = c.s;
+    progress::Source& src = *progress_editor;
+    const bool ready = src.state() == progress::State::Ready;
+    const progress::Path path = progress_page.path();
+    std::string title = "Progress";
+    std::vector<progress::Row> rows;
+    if (ready) rows = src.rows(path, &title);
+    char count_text[48] = "";
+    bool set_all_here = false;
+    if (ready && !path.empty()) {   // (the list's own row, in the list above it: its totals, and whether it has Set all)
+        const progress::Path parent(path.begin(), path.end() - 1);
+        const std::vector<progress::Row> up = src.rows(parent, nullptr);
+        if (path.back() < (int)up.size()) {
+            const progress::Row& r = up[(size_t)path.back()];
+            if (r.of > 0) snprintf(count_text, sizeof count_text, "%d of %d", r.have, r.of);
+            set_all_here = r.can_set_all;
+        }
+    }
+    const int n = (int)rows.size();
+    const float hh = title_banner(c, title.c_str(), count_text[0] ? count_text : nullptr);
+    float cx0, cx1, hx0, hx1;
+    bool narrow;
+    columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
+    column(c, cx0, cx1, hh);
+    const float bar = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
+    const float left = cx0 + 24 * s, right = cx1 - 24 * s, gap = 8 * s;
+    const float top = hh + 18 * s, pitch = 58 * s, strip = 58 * s, detail = bar - 14 * s - strip;
+    const float grid_bottom = std::max(top, detail - 8 * s);
+    progress_visible = std::max(1, (int)((grid_bottom - top + gap) / pitch));
+    progress_page.show(n, progress_visible);
+    const int sel = progress_page.selected(), first = progress_page.top();
+    const progress::Row* chosen = sel >= 0 && sel < n ? &rows[(size_t)sel] : nullptr;
+    if (chosen && chosen->can_set_all) set_all_here = true;
+    const std::string help = ready && chosen ? src.help(path, sel) : ready ? "" : src.status();
+    const std::string note = progress_page.note();
+    if (!narrow)
+        help_box(c, hx0, hx1, std::max(hh + 26 * s, c.h * .30f), chosen ? chosen->name.c_str() : title.c_str(), help.c_str(), nullptr,
+                 note.empty() ? nullptr : note.c_str(), 0, false, hh + 18 * s, bar - 12 * s);
+    if (!ready) {   // (the files being read, or why they could not be: the help box says the same at the right)
+        ui::diamond(c, ImVec2(left + 5 * s, top + 8 * s), 4 * s, ui::kGoldHi);
+        ui::para(c, c.f.body, 17 * s, ImVec2(left + 18 * s, top), ui::kSoft, src.status().c_str(), right - left - 18 * s);
+    }
+    c.d->PushClipRect(ImVec2(left - 12 * s, top - 12 * s), ImVec2(right + 12 * s, grid_bottom + 12 * s));
+    for (int i = first; i < std::min(n, first + progress_visible); ++i) {
+        const progress::Row& r = rows[(size_t)i];
+        const ImVec2 a(left, top + (i - first) * pitch), b(right, a.y + pitch - gap);
+        const bool complete = r.kind == progress::RowKind::Toggle ? r.on : r.of > 0 && r.have >= r.of;
+        const bool grey = !r.enabled, here = i == sel;
+        c.d->AddRectFilled(a, b, complete ? ui::kCellNameSel : ui::kCellName, 4 * s);
+        c.d->AddRect(a, b, complete ? ui::kAccent : ui::alpha(ui::kEdge, grey ? 0.5f : 1.0f), 4 * s, std::max(1.0f, s));
+        if (complete) c.d->AddRectFilled(a + ImVec2(0, 4 * s), ImVec2(a.x + 3 * s, b.y - 4 * s), ui::kAccent);
+        const float my = (a.y + b.y) * 0.5f;
+        float edge = b.x - 16 * s;   // (the value's right end: a folder's arrow after it, an adjust row's arrows around it)
+        const bool adjust = here && r.kind == progress::RowKind::Adjust && r.enabled;
+        if (r.kind == progress::RowKind::Folder && r.enabled) ui::triangle(c, ImVec2(edge - 4 * s, my), 8 * s, 1, ui::kSoft), edge -= 22 * s;
+        if (adjust) ui::triangle(c, ImVec2(edge - 4 * s, my), 8 * s, 1, ui::kGoldHi), edge -= 22 * s;
+        const float vw = ui::size_of(c.f.strong, 16 * s, r.value.c_str()).x;
+        const ImU32 vcol = grey ? ui::kDim : adjust ? ui::kGoldHi : r.kind == progress::RowKind::Toggle ? (r.on ? ui::kAccent : ui::kDim)
+                                                                                                      : complete ? ui::kAccent : ui::kInkBright;
+        ui::text_mid_right(c, c.f.strong, 16 * s, edge, my, vcol, r.value.c_str());
+        if (adjust) ui::triangle(c, ImVec2(edge - vw - 14 * s, my), 8 * s, 0, ui::kGoldHi);
+        c.d->PushClipRect(a + ImVec2(8 * s, 0), ImVec2(std::max(a.x + 60 * s, edge - vw - 28 * s), b.y), true);
+        ui::text_mid(c, c.f.strong, 16 * s, a.x + 14 * s, r.detail.empty() ? my : a.y + 17 * s, grey ? ui::kDim : ui::kInkBright, r.name.c_str());
+        if (!r.detail.empty()) ui::text_mid(c, c.f.body, 14 * s, a.x + 14 * s, a.y + 36 * s, ui::kDim, r.detail.c_str());
+        c.d->PopClipRect();
+        if (r.kind == progress::RowKind::Folder && r.of > 0) {   // (have of total as a bar along the card's foot)
+            const float x0 = a.x + 14 * s, x1 = b.x - 14 * s, y = b.y - 7 * s;
+            c.d->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + 3 * s), ui::alpha(ui::kEdge, 0.7f), 1.5f * s);
+            if (r.have > 0) c.d->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + (x1 - x0) * std::min(1.0f, (float)r.have / (float)r.of), y + 3 * s), ui::kAccent, 1.5f * s);
+        }
+        if (here) ui::glow(c, a, b);
+        if (a.y < grid_bottom) hits.add(a.x, a.y, b.x, std::min(b.y, grid_bottom), menu_hit::kListLine, i);
+    }
+    c.d->PopClipRect();
+    if (detail >= top) {   // (under the list: the rows shown of all, what is being applied, Clear all and Set all)
+        c.d->AddLine(ImVec2(left, detail), ImVec2(right, detail), ui::alpha(ui::kEdge, 0.8f));
+        const float my = detail + strip * 0.5f + 2 * s;
+        char range[64] = "";
+        if (progress_editor->busy()) snprintf(range, sizeof range, "Changing...");
+        else if (n > progress_visible) snprintf(range, sizeof range, "%d–%d of %d", first + 1, std::min(n, first + progress_visible), n);
+        if (range[0]) ui::text_mid(c, c.f.body, 15 * s, left, my, ui::kSoft, range);
+        if (set_all_here && ready) {
+            const int armed = progress_page.armed();
+            const char* set_text = armed == 1 ? "Press again: set all" : "Set all";
+            const char* clear_text = armed == 2 ? "Press again: clear all" : "Clear all";
+            const float bw = std::max(ui::size_of(c.f.strong, 18 * s, set_text).x, ui::size_of(c.f.strong, 18 * s, clear_text).x) + 36 * s;
+            const ImVec2 sa(right - bw, my - 17 * s), sb(right, my + 17 * s), ca(sa.x - bw - 12 * s, sa.y), cb(sa.x - 12 * s, sb.y);
+            ui::button(c, ca, cb, clear_text, armed == 2);
+            hits.add(ca.x, ca.y, cb.x, cb.y, menu_hit::kButton, 0);
+            ui::button(c, sa, sb, set_text, armed == 1);
+            hits.add(sa.x, sa.y, sb.x, sb.y, menu_hit::kButton, 1);
+        }
+    }
+    ui::Prompt prompts[6] = {{ui::kUpDown, "Move"}};
+    int prompts_n = 1;
+    if (ready && chosen && chosen->enabled) {
+        if (chosen->kind == progress::RowKind::Adjust) prompts[prompts_n++] = {ui::kLeftRight, "Change"};
+        else prompts[prompts_n++] = {ui::kConfirm, chosen->kind == progress::RowKind::Folder ? "Open" : chosen->kind == progress::RowKind::Toggle ? "Flip" : "Do"};
+    }
+    if (ready && set_all_here) prompts[prompts_n++] = {ui::kTabs, "Clear all / Set all"};
+    prompts[prompts_n++] = {ui::kBack, "Back"};
+    ui::prompt_bar(c, prompts, prompts_n);   // (the prompts, on top of the help and the cards)
+}
+
 void draw_teleport(ui::Ctx& c) {
     const float s = c.s;
     char count[32];
@@ -3008,6 +3136,7 @@ void draw_menu(ui::Ctx& c) {
     else if (page == 1) draw_controls(k);
     else if (page == 3) draw_teleport(k);
     else if (page == 4) draw_inventory(k);
+    else if (page == 6 && progress_editor) draw_progress(k);
     else if (quick_debug && cur_tab == TAB_DEBUG) draw_quick_debug(k);
     else if (tune_mode) draw_tune_bar(k);
     else draw_options(k);
@@ -4239,6 +4368,37 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
     return 1;
 }
 
+/// (longshot) The Progress page opened: the editor is made on the first visit and reads the game's files on a thread of its own
+void open_progress() {
+    if (!progress_editor) {
+        progress_editor = std::make_unique<progress::Editor>(&progress_flags);
+        const char* romfs = host && host->romfs_dir ? host->romfs_dir() : nullptr;
+        progress_editor->start(romfs ? romfs : "");
+    }
+    progress_page.open();
+    page = 6;
+}
+/// (longshot) the mouse on the Progress page: a click on a row chooses it and a second click on the chosen row does what Enter
+/// does; Clear all and Set all are Q and E (asked twice, as there); the wheel scrolls the list and leaves the choice where it is;
+/// a right click goes back
+void progress_mouse(const MkwVkPointer& ptr, int mx, int my, bool* press, bool& tab_left, bool& tab_right, bool& changed) {
+    const menu_hit::Hit hit = hits.at((float)mx, (float)my);
+    if (ptr.pressed & HOS_MOUSE_LEFT) {
+        if (hit.part == menu_hit::kListLine && hit.index >= 0) {
+            progress_page.click(*progress_editor, hit.index, hit.index == progress_page.selected());
+            changed = true;
+        } else if (hit.part == menu_hit::kButton && hit.index == 0) {
+            tab_left = true;
+        } else if (hit.part == menu_hit::kButton && hit.index == 1) {
+            tab_right = true;
+        }
+    }
+    if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
+    if (ptr.wheel && progress_editor->state() == progress::State::Ready) {
+        progress_page.scroll(-ptr.wheel, (int)progress_editor->rows(progress_page.path(), nullptr).size(), progress_visible);
+        changed = true;
+    }
+}
 /// (longshot) the mouse on the inventory: a section tab chooses it, a card the item (a click selects it, it does not edit),
 /// the page arrows turn the page with the choice, the action button and the amount's halves act; the wheel turns the page
 /// shown and leaves the choice where it is; a right click goes back
@@ -4307,6 +4467,7 @@ void cheat_press(int i, const bool* press, bool& changed) {
         changed = true;
     }
     if (press[7] && i == 8) page = 3, teleport_follow = true, changed = true;
+    if (press[7] && i == 12) open_progress(), changed = true;
     if (press[7] && i == 10) page = 4, choose_inventory_filter(0), changed = true;
     if (i == 9 && (press[3] || press[4])) {   // (Kid | Adult: Left Kid, Right Adult, a switch when Link is the other age)
         const int age = link_age.load(std::memory_order_relaxed);
@@ -4800,6 +4961,22 @@ void menu_tick() {
                 else cheat_action.store(OOT_CHEAT_ITEM_ACTION + item_choice * 256 + 200);   // (unlock or relock)
             }
             if (item_choice != chosen) inventory_reveal();   // (a click on a card: its page)
+        }
+    } else if (open_now.load() && page == 6 && progress_editor) {   // the progress editor (progress_page.h)
+        if (mouse) progress_mouse(ptr, mx, my, press, tab_left, tab_right, changed);
+        progress::PageKeys k;
+        k.up = press[1], k.down = press[2], k.left = press[3], k.right = press[4], k.back = press[5], k.confirm = press[7];
+        k.page_up = press[13], k.page_down = press[14], k.home = press[15], k.end = press[16];
+        k.tab_left = tab_left, k.tab_right = tab_right;
+        if (k.up || k.down || k.left || k.right || k.back || k.confirm || k.page_up || k.page_down || k.home || k.end || k.tab_left || k.tab_right) {
+            if (progress_page.press(*progress_editor, k, progress_visible) == progress::Page::Next::Leave) page = 0;   // (to the Debug tab, Progress still selected)
+            changed = true;
+        }
+        static int64_t progress_read_next = 0;   // (the flags of the list shown, twice a second; what a change did shows then)
+        const int64_t read_now = prof_now();
+        if (read_now >= progress_read_next) {
+            progress_read_next = read_now + 500000000LL;
+            if (progress_editor->refresh(progress_page.path())) changed = true;
         }
     } else if (open_now.load() && page == 3) {   // the teleport list
         if (mouse) teleport_mouse(ptr, mx, my, press, changed);

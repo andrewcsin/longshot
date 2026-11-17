@@ -43,7 +43,7 @@ RUN_ALL_SKIP = {"windows": "the links checked are Linux's (an archive's links ar
 # (the small text files the game reads at the start, each through hos_fopen_read: file -> how many. vk_draw.cpp: with
 # Longshot's own markers and lists; its pipeline caches are read by PipelineCacheFile::read, a regular file only too)
 BINARY_READS = {"gpu/vk/vk_draw.cpp": 28, "host/prompts.c": 5, "gpu/vk/vk_main.cpp": 1, "gpu/vk/vk_game_font.h": 1,
-                "host/hos_main.c": 2, "gpu/vk/vk_progcache.cpp": 2, "gpu/vk/load_default.h": 1,
+                "host/hos_main.c": 1, "gpu/vk/vk_progcache.cpp": 2, "gpu/vk/load_default.h": 1,
                 "gpu/vk/pcache_stamp.h": 1, "gpu/vk/module_ids.h": 1, "gpu/vk/vk_shader.cpp": 1}
 # (the caches, lists and markers, RX_VK_DRAW_STATS' trigger file; the prompt files and the game's prompt files read back;
 # the game's image, the shaders seed and the module identifiers)
@@ -81,8 +81,10 @@ REVIEWED = [
     ("gpu/vk/vk_shader.cpp", 'fopen(path, "wb")', "RX_VK_DUMP_SPV", "SPIR-V, into the folder the switch names"),
     ("gpu/vk/vk_shader.cpp", 'fopen(name, "wb")', "RX_VK_IR", "the SPIR-V of the programs the switch names"),
     ("gpu/vk/vk_shader.cpp", 'fopen(path, "wb")', "RX_VK_DUMP_MESH_SPV", "mesh SPIR-V, into the folder the switch names"),
-    ("gpu/vk/vk_replay.cpp", 'fopen(log_path("longshot_frames.csv").c_str(), "w")',
-     "RX_VK_FRAME_TRACE", "a line each frame, longshot_frames.csv in the game folder's logs/"),
+    ("gpu/vk/vk_replay.cpp",
+     'fopen(dir && *dir ? (std::string(dir) + "/frames.csv").c_str() : log_path("longshot_frames.csv").c_str(), "w")',
+     "RX_VK_FRAME_TRACE", "a line each frame, longshot_frames.csv in the game folder's logs/ (HOS_PROFILE=1: frames.csv in "
+     "that run's profile folder)"),
     ("gpu/vk/vk_replay.cpp", 'std::fopen(getenv("RX_VK_FRAME_LOG"), "w")', "RX_VK_FRAME_LOG", "the frame times"),
     ("gpu/vk/vk_replay.cpp", 'fopen(framelog_path(), "wb")', "RX_VK_FRAMELOG", "every frame shown, to the file the switch names"),
     ("gpu/vk/vk_replay.cpp", 'fopen(name, "w")', "RX_VK_FRAMELOG", "a dark frame's conditions, from the frame log only"),
@@ -103,7 +105,14 @@ REVIEWED = [
      "path is the link's target (realpath); on Windows a link at the name is written through on purpose, so that an options "
      "file kept in a synced folder stays linked"),
     ("host/hos_main.c", 'open("/dev/udmabuf", O_RDWR | O_CLOEXEC)', None, "a device, to ask whether udmabuf is there"),
+    ("host/hos_atomic_file.h", 'CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, '
+     'CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL)', None,
+     "a settings file written in place (hos_af_write_in_place), only where no stand-in can be made beside it: a link at its name, "
+     "kept a link and written through as tests/test_settings_atomic.py asks, or a folder that takes no new file. The stand-in "
+     "itself is made new (CREATE_NEW), never through a link"),
     ("gpu/vk/vk_memory.cpp", 'open("/dev/udmabuf", O_RDWR | O_CLOEXEC)', None, "a device: udmabuf's memory"),
+    ("gpu/vk/vk_gpu_clock.cpp", 'open(node_path, O_RDWR | O_CLOEXEC)', None,
+     "a device: the GPU's render node, /dev/dri/renderD<minor> of the Vulkan device, to read its clock"),
 ]
 
 CALL = re.compile(r'(?<![\w.>])(?:std::|::)?(fopen|_wfopen|fopen_s|_wfopen_s|freopen|_wfreopen|open|_open|_wopen|creat|'
@@ -208,6 +217,9 @@ def found_writes():
                 call = re.sub(r"\(\s+", "(", call)
                 found.append((rel, call, code.count("\n", 0, m.start()) + 1))
         for m in STREAM.finditer(code):
+            line_start = code.rfind("\n", 0, m.start()) + 1
+            if code[line_start:m.start()].strip().startswith("#include"):
+                continue   # (<fstream> for an ifstream: an include writes nothing)
             found.append((rel, m.group(0), code.count("\n", 0, m.start()) + 1))
     return found
 

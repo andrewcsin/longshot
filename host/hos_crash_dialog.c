@@ -1244,7 +1244,7 @@ static void lines_free(Lines *l) {
     memset(l, 0, sizeof *l);
 }
 static int crash_lines(const Shown *s, Lines *tail, Lines *crash) {
-    FILE *f = s->log->path[0] ? open_utf8(s->log->path, "rb") : NULL;
+    FILE *f = s->log->path[0] ? open_utf8(s->log->path) : NULL;
     if (!f) return 0;
     char line[4096], one[4096];
     Lines ring = {0};
@@ -1377,7 +1377,7 @@ static int sent_copy_path(const Shown *s, char *out, size_t cap) {
 /* (a line at the end of the run's log, the helper's own: the game has ended, so the log is no longer written by it. Nothing
    when the run's log was not found) */
 static void note_in_log(const Shown *s, const char *line) {
-    FILE *f = s->log->path[0] ? open_utf8(s->log->path, "ab") : NULL;
+    FILE *f = s->log->path[0] ? hos_fopen_write(s->log->path, "ab") : NULL;
     if (!f) return;
     fprintf(f, "%s\n", line);
     fclose(f);

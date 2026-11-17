@@ -23,7 +23,6 @@
 #include "vk_menu.h"
 #include "vk_paths.h"
 #include "../../host/hos_atomic_file.h"   // (language.txt is written whole or not at all)
-#include "../../host/hos_fopen_write.h"   // (language.txt: not through a link)
 
 namespace mkwvk::i18n {
 

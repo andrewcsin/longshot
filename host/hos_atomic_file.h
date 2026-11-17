@@ -18,6 +18,10 @@
    would replace the link, not the file it names), and a folder that takes no new file though the file itself may be written
    (hos_atomic_write only; a full disk is not that case: the file stays as it was).
 
+   "<path>.hosnew" is always made new (CREATE_NEW), whatever a kill or a game folder someone shared left at that name removed
+   first: a link there is never written through (tests/test_game_writes_no_links.py). A copy's source is a regular file only
+   (not a FIFO, which would wait for a writer).
+
    Tests: tests/test_settings_atomic.py kills a child at every HOS_AF_STEP; tests/test_options_path.py kills the options'
    one-time copy. Paths are UTF-8; / and \ are one separator. */
 #pragma once
@@ -37,6 +41,7 @@
 #include <windows.h>   /* (Linux: host/posix's) */
 #ifndef _WIN32
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -129,9 +134,10 @@ static inline int hos_af_copy_handle(HANDLE from, HANDLE to) {
     free(buf);
     return ok;
 }
-static inline HANDLE hos_af_open_new(const char *path) {
-    return CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                       CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+/* a stand-in made new at path: what was there removed first (a part file a kill left, or a link: never written through) */
+static inline HANDLE hos_af_open_new(const char *path, DWORD access, DWORD share) {
+    DeleteFileA(path);
+    return CreateFileA(path, access, share, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
 }
 /* a link (a symbolic link, a cloud placeholder): a file moved over it would replace the link, not the file it names */
 static inline int hos_af_is_link(const char *path) {
@@ -155,7 +161,7 @@ static inline int hos_atomic_write(const char *path, const void *data, size_t si
     char temp[HOS_AF_PATH];
     if (!hos_af_name(temp, sizeof temp, path, HOS_AF_NEW)) return 0;
     if (hos_af_is_link(path)) return hos_af_write_in_place(path, data, size);
-    HANDLE h = CreateFileA(temp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h = hos_af_open_new(temp, GENERIC_WRITE, 0);
     if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_ACCESS_DENIED ? hos_af_write_in_place(path, data, size) : 0;
     HOS_AF_STEP("write: temp made");
     int ok = hos_af_write_all(h, data, size);
@@ -172,10 +178,14 @@ static inline int hos_atomic_write(const char *path, const void *data, size_t si
 static inline int hos_atomic_copy_file(const char *from, const char *to) {
     char temp[HOS_AF_PATH];
     if (!hos_af_name(temp, sizeof temp, to, HOS_AF_NEW)) return 0;
+#ifndef _WIN32
+    struct stat st;
+    if (stat(from, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+#endif
     HANDLE in = CreateFileA(from, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                             FILE_ATTRIBUTE_NORMAL, NULL);
     if (in == INVALID_HANDLE_VALUE) return 0;
-    HANDLE out = hos_af_open_new(temp);
+    HANDLE out = hos_af_open_new(temp, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
     int ok = out != INVALID_HANDLE_VALUE && hos_af_copy_handle(in, out);
     HOS_AF_STEP("copy: temp written");
     if (out != INVALID_HANDLE_VALUE) ok = FlushFileBuffers(out) && CloseHandle(out) && ok;

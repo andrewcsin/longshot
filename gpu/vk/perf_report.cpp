@@ -29,6 +29,7 @@
 #include "vk_shader.h"
 #include "vk_texture.h"
 #include "upscaler_rows.h"
+#include "../../host/hos_fopen_write.h"   // (the pending summaries: not through a link)
 
 #include "perf_curl.h"
 
@@ -309,9 +310,11 @@ void write_summary(const std::filesystem::path& dir, const std::string& name, co
     fsys::create_directory(pending, ec);
     const fsys::path tmp = pending / (name + ".tmp"), path = pending / (name + ".json");
     bool ok;
-    {
-        std::ofstream f(tmp, std::ios::binary);
-        ok = f && f.write(json.data(), (std::streamsize)json.size()) && f.flush();
+    if (FILE* f = hos_fopen_write(tmp.string().c_str(), "wb")) {
+        ok = fwrite(json.data(), 1, json.size(), f) == json.size();
+        ok = fclose(f) == 0 && ok;
+    } else {
+        ok = false;
     }
     if (ok) fsys::rename(tmp, path, ec);
     if (!ok || ec) fsys::remove(tmp, ec);   // (whole or nothing: never send half a summary)

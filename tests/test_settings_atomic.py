@@ -198,6 +198,30 @@ def in_place(r, report):
     report.append("in place: " + ", ".join(lines) + ": written where the file is, the link kept")
 
 
+def no_follow(r, report):
+    """(longshot, #218) A link at the stand-in's name, as a game folder someone shared can hold one: the write and the copy make
+    their stand-in new, and the file the link names is not touched. A FIFO as the copy's source is refused at once, not waited on"""
+    if WINDOWS:   # (a link needs a privilege there; hos_fopen_write.h)
+        return
+    for mode, want in (("write", 2), ("copy", "copy")):
+        d = r.folder()
+        r.run("setup", 0, d)
+        elsewhere = d.parent / (d.name + "-elsewhere.txt")
+        elsewhere.write_bytes(b"the player's file")
+        (d / (SETTINGS + ".hosnew")).symlink_to(elsewhere)
+        assert r.run(mode, 0, d)[2] == 0, "%s with a link at the stand-in's name failed" % mode
+        assert elsewhere.read_bytes() == b"the player's file", "%s wrote through the link at the stand-in's name" % mode
+        assert kind((d / SETTINGS).read_bytes()) == want and not (d / SETTINGS).is_symlink(), "%s: settings.ini is not the new one" % mode
+        assert not state(d)[1], "stand-ins left"
+    d = r.folder()
+    r.run("setup", 0, d)
+    (d / "source.ini").unlink()
+    os.mkfifo(d / "source.ini")
+    assert r.run("copy", 0, d, timeout=10)[2] != 0, "a copy from a FIFO did not fail"
+    assert kind((d / SETTINGS).read_bytes()) == 1 and not state(d)[1], "a copy from a FIFO changed settings.ini"
+    report.append("no link followed: a link at the stand-in's name left alone by the write and the copy; a FIFO's copy refused")
+
+
 def control(r, report):
     torn = {}
     for mode in ("plain_write", "plain_copy"):
@@ -283,7 +307,7 @@ def main():
             lambda r, rep: sweep(r, rep, "write", "setup_new", None, 2, "first write"),
             lambda r, rep: sweep(r, rep, "copy", "setup", 1, "copy", "copy over a file"),
             lambda r, rep: sweep(r, rep, "copy", "setup_new", None, "copy", "copy to a new name"),
-            stale_cleanup, random_kills, in_place, control,
+            stale_cleanup, random_kills, in_place, no_follow, control,
         )
         for step in steps:
             try:

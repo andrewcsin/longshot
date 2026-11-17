@@ -24,6 +24,7 @@
 #include "hos.h"
 #include "hos_paths.h"
 #include "options_path.h"
+#include "hos_fopen_write.h"   /* (the profile's files: not through a link) */
 #include "../gpu/vk/compat/longshot_env.h"
 #include <stdarg.h>
 #include <stdint.h>
@@ -131,7 +132,7 @@ void hos_profiling_env(void) {
     if (!strcmp(getenv("HOS_SAMPLE_ALL"), path)) {   /* (sampling from the start: the sampler samples while <file>.go is there) */
         char go[MAX_PATH + 128];
         snprintf(go, sizeof go, "%s.go", path);
-        FILE *g = fopen(go, "w");
+        FILE *g = hos_fopen_write(go, "w");
         if (g) fclose(g);
     }
     in_dir(path, sizeof path, "presents.csv");
@@ -148,7 +149,7 @@ void hos_profiling_env(void) {
     set_default("RX_VK_PASS_TIMING", "1");
     set_default("RX_VK_SLOW_LOG", "50");
     in_dir(path, sizeof path, "process.json");
-    FILE *f = fopen(path, "w");
+    FILE *f = hos_fopen_write(path, "w");
     if (f) {
         fprintf(f, "{\"started\": \"%s\", \"os\": \"%s\", \"env\": {", stamp,
 #ifdef _WIN32
@@ -197,7 +198,7 @@ void hos_profiling_event(const char *fmt, ...) {
     if (!ev_file && ev_n == 0) {
         char path[MAX_PATH + 96];
         in_dir(path, sizeof path, "events.txt");
-        ev_file = fopen(path, "w");
+        ev_file = hos_fopen_write(path, "w");
     }
     if (ev_file && ev_n < 200000)   /* (no flush here: the caller holds the virtual cores' lock; cpu_thread flushes, every second) */
         fprintf(ev_file, "%lld %s\n", (long long)at, text);
@@ -275,7 +276,7 @@ void hos_profiling_start(void) {
     if (ini && *ini) {
         FILE *from = fopen(ini, "rb");
         in_dir(path, sizeof path, "longshot_options.ini");
-        FILE *to = from ? fopen(path, "wb") : NULL;
+        FILE *to = from ? hos_fopen_write(path, "wb") : NULL;
         char buf[4096];
         size_t got;
         while (to && (got = fread(buf, 1, sizeof buf, from)) > 0) fwrite(buf, 1, got, to);
@@ -283,7 +284,7 @@ void hos_profiling_start(void) {
         if (from) fclose(from);
     }
     in_dir(path, sizeof path, "cpu.csv");
-    FILE *f = fopen(path, "w");
+    FILE *f = hos_fopen_write(path, "w");
     if (f) CreateThread(NULL, 0, cpu_thread, f, 0, NULL);
     hos_log("prof: profiling mode (HOS_PROFILE=1): this run's profile is in %s", prof_dir);
 }

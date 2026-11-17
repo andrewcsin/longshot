@@ -8,6 +8,7 @@
    rate (a signal or a suspension per thread per sweep): a diagnostic, off by default, and not with HOS_SAMPLE_ALL (one
    sampler at a time). The log says each file written, with the frame's time. */
 #include "hos.h"
+#include "hos_fopen_write.h"   /* (the slow frames' files: not through a link) */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,7 +91,7 @@ void hos_slow_sweep_done(void) {
         const int64_t from = at - len - 250000000LL;
         char name[1024];
         snprintf(name, sizeof name, "%s-%d.txt", hos_slow_frames_path(), written + 1);
-        FILE *f = fopen(name, "w");
+        FILE *f = hos_fopen_write(name, "w");
         if (f) {
             const uint64_t n = slow_n < SLOW_RING ? slow_n : SLOW_RING;
             int lines = 0;

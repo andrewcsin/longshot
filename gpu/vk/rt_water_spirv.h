@@ -115,7 +115,9 @@ inline std::vector<std::pair<std::string, uint32_t>> names_of(const Module& m) {
 }  // namespace detail
 
 /// The patched module, or false (nothing found, or not a module this reads): `out` is then left empty
-inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, Report* report = nullptr) {
+/// zero_ambient: the baked ambient inputs' loads made zero too. Off by default (2026-11-17): the game weighs the traced reflection by the ambient's luminance (a specular occlusion: 0.0843 x attr13.x + 0.1655 x attr13.y + 0.0323 x attr13.z against the
+/// probe's brightest, in the three water programs read), so the zeroed ambient took the pond's whole reflection with it; the diffuse ambient is scaled by the draw's diffuse scale (c5 word 106), which is zeroed, and goes with it
+inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, Report* report = nullptr, bool zero_ambient = false) {
     using namespace detail;
     Report local;
     Report& r = report ? *report : local;
@@ -142,14 +144,14 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, R
         if (!p) continue;
         if (p->op == kOpVariable) {   // (a whole input)
             const auto it = kind.find(m.w[p->at + 2]);
-            if (it != kind.end() && it->second == 4) make_zero[k] = 4;
+            if (it != kind.end() && it->second == 4 && zero_ambient) make_zero[k] = 4;
             continue;
         }
         if (p->op != kOpAccessChain || p->n < 5) continue;
         const auto base = kind.find(m.w[p->at + 3]);
         if (base == kind.end()) continue;
         if (base->second == 4) {   // (a component of an ambient input)
-            make_zero[k] = 4;
+            if (zero_ambient) make_zero[k] = 4;
             continue;
         }
         if (p->n != 6) continue;   // (the member 0 and one index)

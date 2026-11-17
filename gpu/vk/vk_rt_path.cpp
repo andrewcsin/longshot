@@ -1546,7 +1546,8 @@ bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv) {
     rt_water_spirv::Report r;
     std::vector<uint32_t> out;
     char text[260];
-    const bool patched_ok = rt_water_spirv::patch(spirv, out, &r);
+    static const bool zero_ambient = getenv("RX_VK_RT_WATER_AMBIENT") && std::atoi(getenv("RX_VK_RT_WATER_AMBIENT")) != 0;   // (the baked ambient's loads zero too: off, it carries the reflection's weight)
+    const bool patched_ok = rt_water_spirv::patch(spirv, out, &r, zero_ambient);
     if (water_rule == 1 ? !rt_water_spirv::is_water_key(p.key) : !rt_water_spirv::is_water_program(p.key, r, guides_no_diffuse(p.key))) return false;   // (not a water program: its draws are not told)
     if (!patched_ok) {
         std::snprintf(text, sizeof text, "left on the game's lighting: %s", r.why.c_str());
@@ -1555,8 +1556,8 @@ bool water_module(Program& p, Stage& st, const std::vector<uint32_t>& spirv) {
             std::lock_guard lk(water_mu);
             water_vars[p.key].module = m;
         }
-        const bool whole = r.diffuse && r.lights && r.sun && r.ambient;
-        std::snprintf(text, sizeof text, "%s: its game lighting made zero in a variant: %u loads of the diffuse scale, %u of the light count, %u of the sun's colour, %u of the baked ambient%s", whole ? "patched" : "patched in part", r.diffuse, r.lights, r.sun, r.ambient,
+        const bool whole = r.diffuse && r.lights && r.sun;
+        std::snprintf(text, sizeof text, "%s: its game lighting made zero in a variant: %u loads of the diffuse scale, %u of the light count, %u of the sun's colour, %u of the baked ambient (kept unless RX_VK_RT_WATER_AMBIENT=1: the game weighs its reflection by it)%s", whole ? "patched" : "patched in part", r.diffuse, r.lights, r.sun, r.ambient,
                       whole ? "" : " (a term not found stays the game's)");
     } else {
         std::snprintf(text, sizeof text, "left on the game's lighting: the patched module was not made");

@@ -22,11 +22,17 @@ int main(int argc, char** argv) {
 
     std::vector<uint32_t> out;
     Report r;
-    const bool ok = patch(in, out, &r);
+    const bool ok = patch(in, out, &r, true);   // (the ambient made zero too: the structure of the whole patch)
     CHECK("the patch finds the stand-in's terms", ok && r.diffuse == 1 && r.lights == 1 && r.sun == 3 && r.ambient >= 3 && r.why.empty());
     if (argc > 2) {   // (the patched module written for the validator, tests/test_rt_*.py: spirv-val when it is on PATH)
         std::ofstream o(argv[2], std::ios::binary);
         o.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size() * 4));
+    }
+    {   // the default: the baked ambient's loads are kept (the game weighs its traced reflection by the ambient's luminance), the other three terms are made zero as before
+        std::vector<uint32_t> keep;
+        Report rk;
+        const bool okk = patch(in, keep, &rk);
+        CHECK("the default patch makes the other three terms zero and none of the ambient", okk && rk.diffuse == r.diffuse && rk.lights == r.lights && rk.sun == r.sun && rk.ambient == 0 && keep.size() <= out.size());
     }
     CHECK("a patched module is longer or as long", out.size() >= in.size());
 

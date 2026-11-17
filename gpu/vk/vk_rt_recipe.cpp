@@ -55,7 +55,8 @@ struct ProgramRecipe {
 struct Entry {
     rt_recipe::Folded f;
     uint32_t slot = rt_hitrec::kNoResid, gen = 0;
-    uint64_t used = 0;
+    uint64_t used = 0;    // (the last frame anything asked for it: a lit draw, or a kept record's turn, use_raw)
+    uint64_t drawn = 0;   // (the last frame a LIT DRAW asked for it: an entry used and not drawn is held by kept records alone)
 };
 struct Stashed {
     uint64_t id = 0;
@@ -85,7 +86,7 @@ struct State {
     std::vector<uint32_t> free_slots, slot_gen = std::vector<uint32_t>(kTableEntries, 0);   // (a slot's generation: counted up each time it is given)
     uint32_t cursor = 0, dirty_lo = kTableEntries, dirty_hi = 0;
     Window w;
-    uint64_t total_programs = 0, total_ready = 0, total_refused = 0;
+    uint64_t total_programs = 0, total_ready = 0, total_refused = 0, table_full_total = 0;
     std::map<uint32_t, uint64_t> refused_why;
     uint64_t alpha_told = 0, fold_told = 0;   // (folds the log has told: kFoldTold at most)
     std::mutex stash_mu;
@@ -290,7 +291,7 @@ Entry* entry_for(State& S, const ProgramRecipe& pr, const Program& p, uint64_t i
     if (found != S.cache.end()) {
         bool same = true;
         for (const rt_recipe::DynRead& d : found->second.f.dyn) same = same && words.frag(d.block, d.word) == d.value;
-        if (same) return S.w.hits++, found->second.used = frame, &found->second;
+        if (same) return S.w.hits++, found->second.used = frame, found->second.drawn = frame, &found->second;
         S.w.refolds++;
     }
     const auto t1 = Clock::now();
@@ -302,13 +303,13 @@ Entry* entry_for(State& S, const ProgramRecipe& pr, const Program& p, uint64_t i
     if (S.fold_told < kFoldTold) tell_fold(S, pr, p, fresh.f, made, words);
     if (made) {
         const uint32_t slot = take_slot(S, frame);
-        if (slot == rt_hitrec::kNoResid) return S.w.table_full++, nullptr;
+        if (slot == rt_hitrec::kNoResid) return S.w.table_full++, S.table_full_total++, nullptr;
         fresh.slot = slot, fresh.gen = S.slot_gen[slot];
         S.table[slot] = rt_recipe::pack(fresh.f);
         S.slot_key[slot] = key;
         S.dirty_lo = std::min(S.dirty_lo, slot), S.dirty_hi = std::max(S.dirty_hi, slot + 1);
     }
-    fresh.used = frame;
+    fresh.used = frame, fresh.drawn = frame;
     if (S.cache.size() >= kCacheMax) {   // (a cache of every fold there ever was: what nothing asked for in a second goes)
         for (auto it = S.cache.begin(); it != S.cache.end();) {
             if (it->second.used + 60 < frame) {
@@ -423,14 +424,14 @@ uint32_t put_raw(const uint32_t* words, uint64_t frame, uint32_t* gen) {
     for (uint32_t i = 0; i < rt_hitrec::kGroundWords; i++) key = mix(key, words[i]);
     const auto found = S.cache.find(key);
     if (found != S.cache.end() && found->second.slot != rt_hitrec::kNoResid && S.slot_key[found->second.slot] == key) {
-        found->second.used = frame;
+        found->second.used = frame, found->second.drawn = frame;
         *gen = found->second.gen;
         return found->second.slot;
     }
     const uint32_t slot = take_slot(S, frame);
     if (slot == rt_hitrec::kNoResid) return rt_hitrec::kNoResid;
     Entry fresh;
-    fresh.slot = slot, fresh.gen = S.slot_gen[slot], fresh.used = frame;
+    fresh.slot = slot, fresh.gen = S.slot_gen[slot], fresh.used = frame, fresh.drawn = frame;
     std::memcpy(&S.table[slot], words, sizeof(rt_hitrec::Resid));
     S.slot_key[slot] = key;
     S.dirty_lo = std::min(S.dirty_lo, slot), S.dirty_hi = std::max(S.dirty_hi, slot + 1);
@@ -439,10 +440,18 @@ uint32_t put_raw(const uint32_t* words, uint64_t frame, uint32_t* gen) {
     return slot;
 }
 
-uint32_t entries_used() {
+TableState table_state(uint64_t frame) {
     State& S = st();
     std::lock_guard lk(S.mu);
-    return kTableEntries - static_cast<uint32_t>(S.free_slots.size());
+    TableState t;
+    t.capacity = kTableEntries, t.entries = kTableEntries - static_cast<uint32_t>(S.free_slots.size()), t.refused = S.table_full_total;
+    // (an entry nothing used for 2 frames is given to another residual when the table is full: that is not held. Held: used within 2 frames; by kept records alone: and not asked for by a lit draw)
+    for (const auto& kv : S.cache)
+        if (kv.second.slot != rt_hitrec::kNoResid && kv.second.used + 2 >= frame) {
+            t.held++;
+            if (kv.second.drawn + 2 < frame) t.held_by_records++;
+        }
+    return t;
 }
 
 bool use_raw(uint32_t index, uint32_t gen, uint64_t frame) {

@@ -186,8 +186,17 @@ void inst_bound_pass(State& S, uint64_t now, uint64_t budget) {
     p.remembered = T.live_of(inst::kRemembered);
     p.blas_bytes = S.blas_bytes, p.blas_budget = budget;
     if (vram_usage(&used, &allowed)) p.vram_used = used, p.vram_allowed = allowed;
-    p.bindless_used = bindless::stats().used, p.bindless_capacity = bindless::capacity();
-    p.resid_used = hrec::residuals_used(&p.resid_capacity);
+    const bindless::Stats bs = bindless::stats(now);
+    const hrec::Residuals rs = hrec::residuals_state(now);
+    p.bindless_held = bs.held_by_records, p.bindless_capacity = bindless::capacity();
+    p.resid_held = rs.held_by_records, p.resid_capacity = rs.capacity;
+    p.table_starved = bs.full + rs.refused > S.tables_refused_seen;   // (a table said no since the last pass)
+    S.tables_refused_seen = bs.full + rs.refused;
+    const bool was_fired = S.table_guard.fired;
+    p.table_blocked = !S.table_guard.allowed(inst_limits(), T.tick(), p.resid_held, p.bindless_held);
+    if (p.table_blocked && was_fired)
+        logf("vk: rt inst: bounds: the tables are held by what the camera draws, not by kept records: letting some go did not lower them (the residuals' %u of %u, the bindless table's %u of %u held by records alone); "
+             "the table rule is silent for %llu ticks", p.resid_held, p.resid_capacity, p.bindless_held, p.bindless_capacity, (unsigned long long)inst_limits().table_pause);
     std::vector<std::pair<uint32_t, uint64_t>> slots;
     T.slots_of(inst::kRemembered, slots);
     std::vector<inst::bound::Cand> cands;
@@ -199,6 +208,7 @@ void inst_bound_pass(State& S, uint64_t now, uint64_t budget) {
         cands.push_back({slot, T.tick() - drawn, bytes});
     }
     const inst::bound::Pick pick = inst::bound::victims(inst_limits(), p, std::move(cands));
+    if (pick.by[inst::bound::kTable]) S.table_guard.fire(p.resid_held, p.bindless_held);
     for (const uint32_t slot : pick.slots) {
         Geo g{};
         bool known = false;
@@ -216,7 +226,7 @@ void inst_bound_pass(State& S, uint64_t now, uint64_t budget) {
     if (pick.by[inst::bound::kBlas] || pick.by[inst::bound::kVram]) S.bound_hold = T.tick() + 300;   // (no remembered model takes a slot for 300 ticks: it would be built again at once)
     static std::atomic<int> told{0};
     if (!pick.slots.empty() && told++ < 40)
-        logf("vk: rt inst: bounds: %zu remembered slots let go (%u too old, %u over the cap, %u for the bottom levels, %u for the video memory, %u for a table the records keep in use), freeing about %llu MB; "
+        logf("vk: rt inst: bounds: %zu remembered slots let go (%u too old, %u over the cap, %u for the bottom levels, %u for the video memory, %u for a table the records alone hold), freeing about %llu MB; "
              "%u remembered slots left, bottom levels %llu of %llu MB, video memory %llu of %llu MB",
              pick.slots.size(), pick.by[0], pick.by[1], pick.by[2], pick.by[3], pick.by[4], (unsigned long long)(pick.freed >> 20), T.live_of(inst::kRemembered), (unsigned long long)(S.blas_bytes >> 20),
              (unsigned long long)(budget >> 20), (unsigned long long)(p.vram_used >> 20), (unsigned long long)(p.vram_allowed >> 20));
@@ -233,6 +243,11 @@ void inst_bound_report(State& S, uint64_t now) {
         built++;
         if (!T.pinned(&kv.second) && now - kv.second.used > 2) held_by_nothing++;
     }
+    const bindless::Stats bs = bindless::stats(now);
+    const hrec::Residuals rs = hrec::residuals_state(now);
+    logf("vk: rt scene bound: the bindless table %u of %u slots in use (%u held by kept records alone), the residuals' table %u of %u entries given out (%u held within 2 frames, %u of them by kept records alone); "
+         "refused for room since the start: %llu slots, %llu entries", bs.used, bindless::capacity(), bs.held_by_records, rs.entries, rs.capacity, rs.held, rs.held_by_records, (unsigned long long)bs.full,
+         (unsigned long long)rs.refused);
     logf("vk: rt scene bound: %u stored slots (%u static shadow map casters, %u remembered models; the oldest remembered was drawn %llu ticks ago), bottom levels %zu entries, %u built, %llu of %llu MB, %u pinned by "
          "slots, %u held by nothing (idle, not yet let go); video memory %llu of %llu MB allowed; let go by the bounds since the last line: %llu too old, %llu over the cap, %llu for the bottom levels, "
          "%llu for the video memory, %llu for a table", T.live(), T.live_of(inst::kStatic), T.live_of(inst::kRemembered), (unsigned long long)T.oldest_age(inst::kRemembered), S.blas.size(), built,

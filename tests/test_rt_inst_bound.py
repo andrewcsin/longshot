@@ -35,10 +35,10 @@ def main():
     inc = (VK / "vk_rt_scene_inst.inc").read_text(encoding="utf-8")
     for want in ("inst_bound_pass(S, now, budget);", "inst_bound_report(S, texture_frame_no());", "T.tick() < S.bound_hold", 'env_int("RX_VK_RT_KEEP_AGE", (int)inst_limits().max_age)', "S.blas_budget = budget;"):
         need(want in scene, "vk_rt_scene.cpp has " + want)
-    for want in ("RX_VK_RT_INST_MAX", "RX_VK_RT_INST_AGE", "RX_VK_RT_INST_BOUND", "vk: rt scene: WARNING: the bottom levels use", "vk: rt scene: WARNING: video memory is", "vk: rt scene bound:", "S.bound_hold = T.tick() + 300"):
+    for want in ("RX_VK_RT_INST_MAX", "RX_VK_RT_INST_AGE", "RX_VK_RT_INST_BOUND", "vk: rt scene: WARNING: the bottom levels use", "vk: rt scene: WARNING: video memory is", "vk: rt scene bound:", "S.bound_hold = T.tick() + 300", "S.table_guard.allowed(", "S.table_guard.fire(", "held by kept records alone", "refused for room since the start"):
         need(want in inc, "vk_rt_scene_inst.inc has " + want)
     bound = (VK / "rt_inst_bound.h").read_text(encoding="utf-8")
-    need("uint32_t max_slots = 9000;" in bound and "uint64_t max_age = 9000;" in bound and "blas_high = 0.90" in bound and "vram_high = 0.85" in bound, "the defaults")
+    need("table_high = 0.50, table_low = 0.35" in bound and "struct TableGuard" in bound and "uint32_t max_slots = 9000;" in bound and "uint64_t max_age = 9000;" in bound and "blas_high = 0.90" in bound and "vram_high = 0.85" in bound, "the defaults")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("`RX_VK_RT_INST_MAX=<n>`" in docs and "vk: rt scene bound:" in docs and "WARNING" in docs, "docs/ray-tracing.md says the bounds, the switches and the line")
     print("ok: test_rt_inst_bound")

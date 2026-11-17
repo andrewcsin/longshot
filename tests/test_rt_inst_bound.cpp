@@ -66,9 +66,46 @@ int main() {
         p.blas_bytes = 0, p.vram_allowed = 100000, p.vram_used = 90000;
         pick = bound::victims(L, p, std::vector<bound::Cand>(c.begin(), c.begin() + 100));
         CHECK("video memory over 85 %: down to 80 %", pick.freed >= 10000 && pick.freed < 12000 && pick.by[bound::kVram] == pick.slots.size());
-        p.vram_used = 0, p.bindless_capacity = 8192, p.bindless_used = 7000;
-        pick = bound::victims(L, p, std::vector<bound::Cand>(c.begin(), c.begin() + 100));
-        CHECK("a table over 75 %: a twentieth, at least 16", pick.slots.size() == 16 && pick.by[bound::kTable] == 16);
+        p.vram_used = 0, p.bindless_capacity = 8192, p.bindless_held = 6000;
+        const std::vector<bound::Cand> hundred(c.begin(), c.begin() + 100);
+        CHECK("a table held by records but refusing nothing is no pressure", bound::victims(L, p, hundred).slots.empty());
+        p.table_starved = true;
+        pick = bound::victims(L, p, hundred);
+        CHECK("a table that refused, held over half by records: down to 35 %, a tenth of the slots at most and 16 at least", pick.slots.size() == 16 && pick.by[bound::kTable] == 16);
+        p.bindless_held = 3000;
+        CHECK("held under half: nothing", bound::victims(L, p, hundred).slots.empty());
+        p.bindless_held = 0, p.resid_capacity = 2048, p.resid_held = 1200;
+        pick = bound::victims(L, p, hundred);
+        CHECK("the residuals' table the same", pick.by[bound::kTable] == 16);
+        p.table_blocked = true;
+        CHECK("blocked by the guard: nothing", bound::victims(L, p, hundred).slots.empty());
+    }
+    // 1b. the guard: a table that stays full whatever is let go (held by what the camera draws) is released from once, then the rule is silent for table_pause ticks, and again after
+    {
+        bound::Limits L;
+        bound::TableGuard g;
+        uint64_t releases = 0, fired = 0, remembered = 9000;
+        for (tick = 64; tick <= 64 * 400; tick += 64) {   // (25,600 ticks of passes; the table's use never changes)
+            if (!g.allowed(L, tick, 1500, 0)) continue;
+            bound::Pressure p;
+            p.remembered = static_cast<uint32_t>(remembered), p.resid_capacity = 2048, p.resid_held = 1500, p.table_starved = true;
+            std::vector<bound::Cand> c;
+            for (uint32_t i = 0; i < remembered; i++) c.push_back({i, 100 + i, 1000});
+            const bound::Pick pick = bound::victims(L, p, c);
+            if (pick.by[bound::kTable]) g.fire(1500, 0), fired++, releases += pick.slots.size(), remembered -= pick.slots.size();
+        }
+        CHECK("the rule fired a few times in 25,600 ticks, not at every pass", fired >= 5 && fired <= 10);
+        CHECK("and let a bounded share go (a tenth each time at most), not the set", releases <= 9000 * 0.7 && remembered >= 3000);
+        // a release that helps keeps the rule going
+        bound::TableGuard h;
+        uint32_t held = 1500;
+        uint64_t helped = 0;
+        for (tick = 64; tick <= 64 * 20 && held > 700; tick += 64) {
+            if (!h.allowed(L, tick, held, 0)) break;
+            h.fire(held, 0);
+            held -= 100, helped++;
+        }
+        CHECK("a release that lowers the table is not stopped", helped >= 8);
     }
     // 2. the soak: a walk along a line at a quarter of a unit a tick, a model every quarter unit. The camera sees the models within 40 units of it; a model seen for 8 ticks is remembered (a slot, its
     // bottom level pinned); a pass every 64 ticks lets go by the bounds. 200,000 ticks, 250,000 models: far past what the budget and the cap hold, so that they bind

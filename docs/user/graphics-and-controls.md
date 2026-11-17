@@ -162,6 +162,14 @@ The **Debug** tab is for testing. Its **Debug tools** (or `HOS_OOT_CHEATS=1` in 
 camera, teleport, the inventory and the other tools below the row. Its **Developer** rows are workarounds to try when a
 helper asks you to.
 
+**Progress** (Debug tab, after **Inventory**) shows what the loaded save has by area, and changes it while you play: a
+chest opened, a Gold Skulltula taken, a piece of heart picked up, a dungeon's map, compass, boss key and small keys, a
+boss beaten (its whole end set, so it stays beaten), hearts, rupees, and the place Link starts. Enter opens a list and
+changes a row, Left and Right change a number, **Set all** and **Clear all** (E and Q) change a whole category and ask
+twice. The page makes its lists from your own game files the first time it opens (a few seconds) and the changes go
+through the game's own flag writes, so the pause screens and the game's save see them. See
+[the Progress editor](../dev/reference/progress-editor.md).
+
 ## About some settings
 
 - **Quality preset** sets Render resolution, Window scaling filter, Sharpness, Frame pacing, Game speed, Profile and

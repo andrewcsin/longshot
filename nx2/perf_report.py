@@ -399,7 +399,10 @@ def take_send_lock(folder):
             if _lock_holds(path):
                 return False   # (a running holder — us included, our heartbeat keeps that lease fresh; not our turn)
             # (expired, dead, or a form with no body (a directory): claim it. rename is atomic: exactly one taker
-            #  moves it aside; the new lock is then installed with link(), which fails if anyone made one meanwhile.)
+            #  moves the old lock aside; the new one then goes in with the same O_EXCL create as the ordinary path,
+            #  which fails if anyone made a fresh lock meanwhile. (link() was the first try and is dropped on
+            #  purpose: vfat and exfat, what a Deck's microSD game folder is formatted as, do not carry hard links,
+            #  and a failed install there means sending unlocked — the very double post this lock is for.)
             mine = "%s.%d" % (path, os.getpid())
             try:
                 os.rename(path, mine)
@@ -415,18 +418,26 @@ def take_send_lock(folder):
             except OSError:
                 pass
             try:
-                with open(mine, "wb") as f:
-                    f.write(_lock_body(os.getpid()))
-                os.link(mine, path)   # (atomic install: EEXIST if a healthy sender made a fresh lock meanwhile)
-                os.unlink(mine)
-                return True
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                return not _lock_holds(path)   # (someone else's fresh lock: refused; nothing holding there: ours
+                                               #  to make, and a claim is ours to finish — try the claim once more)
+            except OSError:
+                return True   # (the folder broke under us: send unsent, the old behavior)
+            try:
+                os.write(fd, _lock_body(os.getpid()))
             except OSError:
                 try:
-                    os.unlink(mine)   # (never leave our half-made body for someone else to read as theirs)
+                    os.close(fd)
                 except OSError:
                     pass
-                return not _lock_holds(path)   # (someone else's fresh lock: refused; a folder that broke under us:
-                                               #  send unsent, the old behavior)
+                try:
+                    os.remove(path)   # (a lock whose body didn't get written is nobody's; see the ordinary path's arm)
+                except OSError:
+                    pass
+                return True
+            os.close(fd)
+            return True
         except OSError:
             return True   # (no lock can be made at all: send unsent, the old behavior)
         try:

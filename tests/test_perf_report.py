@@ -443,9 +443,8 @@ def sender_switches(tmp):
             check(posted == [0, 1, 2, 3] and not pr.waiting(str(f)) and not (f / pr.PENDING / pr.LOCK).exists(),
                   "four senders race one folder: every summary posted exactly once, no lock left (%s, POSTs=%s)" % (results, posted))
         # (the takeover install is atomic by construction — link, not remove-then-rename — pinned with a rendezvous
-        #  inside the claim: taker A moves the expired lock aside and pauses exactly where a remove-then-rename
-        #  takeover would still delete a fresh lock made meanwhile; B (this process) makes its lock; A's install must
-        #  then FAIL against B's, not overwrite it (issue #1265, review))
+        #  inside the claim: taker A moves the expired lock aside and pauses; B (this process) makes its lock; A's
+        #  install must then FAIL against B's (O_EXCL create), not overwrite it (issue #1265, review))
         if ctx is not None:
             f = game_folder(tmp, "the claim rendezvous", summaries=1)
             lk = f / pr.PENDING / pr.LOCK
@@ -471,7 +470,7 @@ def sender_switches(tmp):
             kid.join(10)
             body_pid = int(lk.read_text().split()[0]) if lk.exists() else None
             check(b_ok and not a_ok and body_pid == os.getpid(),
-                  "taker A's install fails against B's fresh lock (link, not overwrite): A=%s B=%s lock owner=%s" % (a_ok, b_ok, body_pid))
+                  "taker A's install fails against B's fresh lock (O_EXCL create, not open-anything): A=%s B=%s lock owner=%s" % (a_ok, b_ok, body_pid))
             pr.release_send_lock(str(f))
         f = game_folder(tmp, "pid is the wall", summaries=1)
         lk = f / pr.PENDING / pr.LOCK
@@ -536,8 +535,9 @@ def sender_switches(tmp):
     assert "if not sending(folder):" in _send_these, \
         "send_these notices set_sending(False) mid-loop and re-sweeps (issue #1265, review)"
     _take = _inspect.getsource(pr.take_send_lock)
-    assert "os.link(" in _take and "os.rename(mine, path)" not in _take, \
-        "a takeover installs its lock by link (atomic), never remove-then-rename (issue #1265, review)"
+    assert "os.link(" not in _take and "O_CREAT | os.O_EXCL" in _take and "os.rename(mine, path)" not in _take, \
+        "a takeover claims by rename and installs by O_EXCL create (atomic everywhere: link() has no hard links on " \
+        "vfat/exfat, a Deck's microSD game folder), never remove-then-rename (issue #1265, review round three)"
     _rel = _inspect.getsource(pr.release_send_lock)
     assert "_lock_read(path)[0] != os.getpid()" in _rel, \
         "release removes only the lock whose body names the releaser (issue #1265, review)"

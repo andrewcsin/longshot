@@ -19,6 +19,10 @@
 //                      sum), [8..10] centre (the area-weighted centroid), [11] bounds radius, [12..14] the mean normal (unit, area-weighted; 0 for a closed object), [15] kind (0 bulb, 1 pane, 2 glass, 3 window)
 //   then               the TRIANGLES, kTriWords (12) words each: v0.xyz, area; v1.xyz, alias probability (a float); v2.xyz, alias (a triangle number WITHIN the light, as bits). The vertices are in the
 //                      winding the draw's front face says, so that cross(v1 - v0, v2 - v0) points out of the surface.
+//   at [8]             the CELL LISTS ([9] words, the grid's index list's length, laid out as it is: the cell the grid's rt_grid_cell gives, whose indices start at word x of the grid's index list, has its list at
+//                      [8] + (x - the index list's first word)): at most kCellMax light numbers, those that are ON and have triangles and are not wholly behind a one-sided pane's plane, by what they weigh in
+//                      the cell (power over the squared distance of the cell's nearest point plus the area), the heaviest first; the first word holds the count in its high 16 bits and the light's number in
+//                      the low 16. A few uniform draws among a list that short find the lights that matter; the grid's own list (stand-in lights, up to 24 a cell, most of them off or behind) is not it
 // THE ALIAS TABLE (Vose): a triangle is chosen by one uniform number to pick an entry k = floor(u0 n) and a second to take k (u1 < prob[k]) or its alias: O(1), exact, a pdf of area / total area, and
 // the point inside it uniform by the usual square-root mapping, so the pdf of a point is 1 / the light's area whichever triangle holds it. A CDF would be a search (log n) for the same thing; the
 // tables are built once per light, and the lights are static (a moving one is read again as today).
@@ -36,6 +40,7 @@ namespace mkwvk::rt_emissive {
 
 constexpr uint32_t kHeadWords = 16, kSlotWords = 128, kLightWords = 16, kTriWords = 12;
 constexpr uint32_t kNoSlot = 0xffffffffu;
+constexpr uint32_t kCellMax = 8;   // (the lights a grid cell lists for the path mode, the ones that weigh most there)
 constexpr uint32_t kTrisMax = 32768;   // (triangles the pool holds: 1.5 MB; the rest are counted)
 enum Flags : uint32_t {
     kOneSided = 1,    // (a pane: it radiates from its front side only)
@@ -45,8 +50,10 @@ enum Flags : uint32_t {
     kClosed = 16,     // (a closed object: radiates from every side)
 };
 
-/// The pool's size in bytes for a grid of `capacity` lights (after the pane region)
-inline uint64_t region_bytes(uint32_t capacity) { return (static_cast<uint64_t>(kHeadWords) + kSlotWords + static_cast<uint64_t>(capacity) * kLightWords + static_cast<uint64_t>(kTrisMax) * kTriWords) * 4; }
+/// The pool's size in bytes for a grid of `capacity` lights (after the pane region), with the cell lists' room (as long as the grid's largest index list)
+inline uint64_t region_bytes(uint32_t capacity, uint32_t index_max = 1u << 19) {
+    return (static_cast<uint64_t>(kHeadWords) + kSlotWords + static_cast<uint64_t>(capacity) * kLightWords + static_cast<uint64_t>(kTrisMax) * kTriWords + index_max) * 4;
+}
 
 /// Vose's alias method over `n` weights (areas): prob[k] in 0..1 and alias[k]; a pick of k uniform then a coin against prob[k] gives each i with probability w[i] / sum
 inline void alias_build(const float* w, uint32_t n, float* prob, uint32_t* alias) {
@@ -96,6 +103,32 @@ inline void icosphere(const float centre[3], float r, std::vector<float>& out) {
     }
 }
 
+/// What a light is for the cell lists: where it is, its area, power (the luminance of what it emits, the stand-in colour where the slot's record is not known here) and whether it has triangles
+struct Info {
+    float centre[3]{}, normal[3]{}, area = 0, power = 0;
+    bool one_sided = false, has_tris = false;
+};
+/// What a light weighs for the receivers of a cell (a box lo..hi): 0 when it is off, has no triangle or lies wholly behind a one-sided pane's plane; else power * area / (d2 + area), d the distance
+/// from the light's centre to the box's nearest point (an upper bound for any receiver in it). 0 under `cut`
+inline float listing_weight(const Info& l, const float lo[3], const float hi[3], float cut) {
+    if (!l.has_tris || !(l.power > 0.0f) || !(l.area > 0.0f)) return 0.0f;
+    float d2 = 0;
+    for (int k = 0; k < 3; k++) {
+        const float g = l.centre[k] < lo[k] ? lo[k] - l.centre[k] : l.centre[k] > hi[k] ? l.centre[k] - hi[k] : 0.0f;
+        d2 += g * g;
+    }
+    if (l.one_sided && (l.normal[0] != 0.0f || l.normal[1] != 0.0f || l.normal[2] != 0.0f)) {
+        bool front = false;
+        for (int c = 0; c < 8 && !front; c++) {
+            const float p[3] = {c & 1 ? hi[0] : lo[0], c & 2 ? hi[1] : lo[1], c & 4 ? hi[2] : lo[2]};
+            front = (p[0] - l.centre[0]) * l.normal[0] + (p[1] - l.centre[1]) * l.normal[1] + (p[2] - l.centre[2]) * l.normal[2] > 0.0f;
+        }
+        if (!front) return 0.0f;
+    }
+    const float w = l.power * l.area / (d2 + l.area);
+    return w >= cut ? w : 0.0f;
+}
+
 /// What a light adds to the pool: its triangles (world, outward, nine floats each), what it emits and what it is
 struct Source {
     const std::vector<float>* tris = nullptr;
@@ -110,6 +143,8 @@ struct Built {
     float area = 0;
     float area_by_kind[4]{};
     uint32_t tris_by_kind[4]{}, lights_by_kind[4]{};
+    uint32_t cells = 0, cells_capped = 0, cells_hist[kCellMax + 1]{};   // (the cell lists: cells, those whose list was cut at kCellMax, and how many have 0 .. kCellMax lights)
+    float cells_mean = 0;
 };
 
 inline void put_float(std::vector<uint32_t>& w, size_t at, float f) { std::memcpy(&w[at], &f, 4); }
@@ -183,6 +218,56 @@ inline Built build(const std::vector<Source>& lights) {
     put_float(out.words, 5, out.area);
     out.words[6] = out.left_out, out.words[7] = out.with_slot;
     return out;
+}
+
+/// What the records say each light is, for the cell lists (the stand-in colour in the record is the power's proxy)
+inline std::vector<Info> infos_of(const Built& b) {
+    std::vector<Info> out(b.lights);
+    const size_t rec = static_cast<size_t>(kHeadWords + kSlotWords);
+    for (uint32_t i = 0; i < b.lights; i++) {
+        const size_t r = rec + static_cast<size_t>(i) * kLightWords;
+        const auto f = [&](size_t k) {
+            float v;
+            std::memcpy(&v, &b.words[r + k], 4);
+            return v;
+        };
+        Info& o = out[i];
+        o.has_tris = b.words[r + 1] != 0;
+        o.area = f(7);
+        for (int c = 0; c < 3; c++) o.centre[c] = f(8 + static_cast<size_t>(c)), o.normal[c] = f(12 + static_cast<size_t>(c));
+        o.one_sided = (b.words[r + 3] & kOneSided) != 0;
+        o.power = 0.2126f * f(4) + 0.7152f * f(5) + 0.0722f * f(6);
+    }
+    return out;
+}
+
+/// The cell lists (header word 8): `cells` are the grid's cells in the order of its table's buckets, each with its box and the grid's index segment (first, count); the list of a cell goes to the same
+/// place in a copy of the index list, `index_words` long. Appended to the region
+struct CellBox {
+    float lo[3], hi[3];
+    uint32_t first, count;
+};
+inline void append_cells(Built& b, const std::vector<CellBox>& cells, const std::vector<uint32_t>& grid_indices, float cut) {
+    const std::vector<Info> info = infos_of(b);
+    std::vector<uint32_t> list(grid_indices.size(), 0u);
+    double sum = 0;
+    for (const CellBox& c : cells) {
+        std::vector<std::pair<float, uint32_t>> ranked;
+        for (uint32_t k = 0; k < c.count && c.first + k < grid_indices.size(); k++) {
+            const uint32_t light = grid_indices[c.first + k];
+            if (light >= info.size()) continue;
+            const float w = listing_weight(info[light], c.lo, c.hi, cut);
+            if (w > 0.0f) ranked.push_back({w, light});
+        }
+        std::stable_sort(ranked.begin(), ranked.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+        const uint32_t n = static_cast<uint32_t>(std::min<size_t>(ranked.size(), kCellMax));
+        b.cells++, b.cells_hist[n]++, sum += n;
+        if (ranked.size() > kCellMax) b.cells_capped++;
+        for (uint32_t k = 0; k < n && c.first + k < list.size(); k++) list[c.first + k] = ranked[k].second | (k == 0 ? n << 16 : 0u);
+    }
+    b.cells_mean = b.cells ? static_cast<float>(sum / b.cells) : 0.0f;
+    b.words[8] = static_cast<uint32_t>(b.words.size()), b.words[9] = static_cast<uint32_t>(list.size());
+    b.words.insert(b.words.end(), list.begin(), list.end());
 }
 
 /// The point of light `i` a pair of random numbers per step picks (the shader's rt_emissive_sample: the same arithmetic): xi.x picks the alias entry, xi.y the coin, xi.z and xi.w the point.

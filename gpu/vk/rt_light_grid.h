@@ -308,7 +308,8 @@ public:
             const auto it = at.find(e.key);
             if (it != at.end()) {
                 Entry& have = entries_[it->second];
-                if (have.e.slot != e.slot || have.e.slot_has_record != e.slot_has_record || have.e.withheld != e.withheld || have.e.tris != e.tris) emissive_dirty_ = true;   // (the emissive list is made again)
+                if (have.e.slot != e.slot || have.e.slot_has_record != e.slot_has_record || have.e.withheld != e.withheld || have.e.tris != e.tris ||
+                    have.e.glass_tris != e.glass_tris || have.e.glass_slot != e.glass_slot || have.e.glass_has_record != e.glass_has_record) emissive_dirty_ = true;   // (the emissive list is made again)
                 for (int c = 0; c < 3; c++)
                     if (std::fabs(e.colour[c] - have.emitted[c]) > 0.05f * std::max(have.emitted[c], 1e-3f)) colour_dirty_ = true;   // (the records' colours are patched)
                 have.e = e, have.leaving = false;
@@ -398,6 +399,20 @@ private:
             s.kind = e.kind;
             for (int c = 0; c < 3; c++) s.emission[c] = e.colour[c];
             if (e.withheld) continue;   // (no triangles: nothing to aim at)
+            if (e.kind == rt_emitters::kBulb && e.glass_tris) {
+                // (a lantern's bulb with its glass merged into it: the bulb is inside the glass, which is in the top level and blocks a ray to the ball, so the lantern is the GLASS's triangles. With a record on
+                // the glass's slot that is what it radiates; without one (the 0144a95e kind) the bulb's own power, the game's number for the lantern, spread over the glass: the colour times the ball's area over
+                // the glass's, flagged as a guess. The bulb is not also listed as a ball: that would count the lantern twice)
+                s.kind = rt_emitters::kGlass, s.tris = e.glass_tris.get(), s.flags = rt_emissive::kClosed;
+                if (e.glass_slot != rt_emissive::kNoSlot && e.glass_has_record) s.slot = e.glass_slot, s.flags |= rt_emissive::kHasSlot;
+                else {
+                    s.flags |= rt_emissive::kGuess | rt_emissive::kBulb;
+                    const float ball = 4.0f * 3.14159265f * e.drawn_radius * e.drawn_radius;
+                    const float share = e.glass_area > 0.0f ? std::min(ball / e.glass_area, 1.0f) : 1.0f;
+                    for (int c = 0; c < 3; c++) s.emission[c] = e.colour[c] * share;
+                }
+                continue;
+            }
             if (e.kind == rt_emitters::kBulb) {
                 if (!en.ball && e.drawn_radius > 0.0f) {
                     auto ball = std::make_shared<std::vector<float>>();
@@ -416,9 +431,27 @@ private:
             for (int c = 0; c < 3; c++) en.emitted[c] = en.e.colour[c];
         colour_dirty_ = false;
         rt_emissive::Built built = rt_emissive::build(sources);
+        append_emissive_cells(built);
         if (built.words != emissive_.words) emissive_version_++;
         emissive_ = std::move(built);
         if (emissive_version_ == 0) emissive_version_ = 1;
+    }
+    /// The cell lists for the path mode (rt_emissive.h): for each cell of the grid the lights that are on, have triangles and face it, by what they weigh there, at most kCellMax: from the grid's table
+    /// (the cell's coordinates are in its bucket) and index list
+    void append_emissive_cells(rt_emissive::Built& built) {
+        std::vector<rt_emissive::CellBox> cells;
+        float cell = 8.0f;
+        std::memcpy(&cell, &grid_.head[3], 4);
+        for (size_t b = 0; b + kBucketWords <= grid_.table.size(); b += kBucketWords) {
+            const uint32_t* w = &grid_.table[b];
+            if (w[1] == 0u) continue;
+            const int32_t c[3] = {static_cast<int16_t>(w[0] & 0xffffu), static_cast<int16_t>(w[0] >> 16), static_cast<int16_t>(w[1] & 0xffffu)};
+            rt_emissive::CellBox box;
+            for (int k = 0; k < 3; k++) box.lo[k] = static_cast<float>(c[k]) * cell, box.hi[k] = box.lo[k] + cell;
+            box.first = w[2], box.count = w[3];
+            cells.push_back(box);
+        }
+        rt_emissive::append_cells(built, cells, grid_.indices, 0.0f);
     }
     /// A light's colour moved (the hour moves a bulb's, a guess's): the records' emission words are written again, the triangles are not made again
     void patch_emissive_colours() {

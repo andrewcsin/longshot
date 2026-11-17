@@ -126,6 +126,7 @@ struct Live {
     bool spec = true;          // (one ray for the highlight's sky and surfaces on the smooth surfaces)
     float spec_rough = 0.4f;   // (the roughness below which a surface gets that ray)
     bool late_copy = true;     // (latecopy=0|1: the late draws' change of a covered pixel's colour (a decal, a glow, a shadow, a particle) is taken over into the mode's colour: the scene's colour before the first late draw is kept and compared)
+    bool mat_occ = true;       // (matocc=0|1: the game's own ambient occlusion, the red of its light mask at the pixel, multiplies the light that arrives by the sky and by bounces: the game's lit programs multiply their ambient by it, which the mode replaced)
     bool water_light = true;   // (waterlight=0|1: the water draws with its patched variant (its own game lighting made zero: the baked ambient, the sun, the light list, the diffuse scale) while the mode shows and the row says the mode's; 0: the game's own program)
     bool late_guide = true;    // (lateguide=0|1: a guided draw after the late copy no longer turns the frame's rule off: the copy is taken again at the next late draw (up to six times a frame) and a pixel whose albedo guide differs from the copy's was painted by a guided draw after it and is left to the mode; 0: the old rule, the frame is left as it is)
     int late_surface = 2;      // (latesurface=0|1|2: 0 the old rule for every late draw; 1 the decals; 2 (default) the depth-writing alpha layers too (terrain blends, cards, translucent surfaces): a pixel a surface layer painted (a blended lit draw that paints over the depth: a decal, a terrain blend) takes the late layers' change as a ratio, M x final / before, not as the difference added: the layer's game lighting is not carried over; 0: the old rule for every late draw)
@@ -206,6 +207,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("hitsteps"))) l.hit_steps = std::min(std::max(std::atoi(v), 0), 128);
     else if ((v = value("hitlod"))) l.hit_lod = num(v, -4.0f, 8.0f, l.hit_lod);
     else if ((v = value("latecopy"))) l.late_copy = std::atoi(v) != 0;
+    else if ((v = value("matocc"))) l.mat_occ = std::atoi(v) != 0;
     else if ((v = value("waterlight"))) l.water_light = std::atoi(v) != 0;
     else if ((v = value("lateguide"))) l.late_guide = std::atoi(v) != 0;
     else if ((v = value("latesurface"))) l.late_surface = std::min(std::max(std::atoi(v), 0), 2);
@@ -267,7 +269,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_SUNCARDS", "suncards"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATESURFACE", "latesurface"}, {"RX_VK_RT_PT_LATEGUIDE", "lateguide"}, {"RX_VK_RT_PT_WATERLIGHT", "waterlight"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMITSAMPLE", "emitsample"}, {"RX_VK_RT_PT_EMISTINT", "emistint"}, {"RX_VK_RT_PT_BRIGHTLOG", "brightlog"}, {"RX_VK_RT_PT_EMITCANDS", "emitcands"}, {"RX_VK_RT_PT_EMITCUT", "emitcut"}, {"RX_VK_RT_PT_EMITGAIN", "emitgain"}, {"RX_VK_RT_PT_EMITFULL", "emitfull"}, {"RX_VK_RT_PT_EMITACC", "emitacc"}, {"RX_VK_RT_PT_EMITREUSE", "emitreuse"}, {"RX_VK_RT_PT_HISTFETCH", "histfetch"}, {"RX_VK_RT_PT_EMITANIM", "emitanim"}, {"RX_VK_RT_PT_EMITHL", "emithl"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_SUNCARDS", "suncards"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATESURFACE", "latesurface"}, {"RX_VK_RT_PT_LATEGUIDE", "lateguide"}, {"RX_VK_RT_PT_WATERLIGHT", "waterlight"}, {"RX_VK_RT_PT_MATOCC", "matocc"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMITSAMPLE", "emitsample"}, {"RX_VK_RT_PT_EMISTINT", "emistint"}, {"RX_VK_RT_PT_BRIGHTLOG", "brightlog"}, {"RX_VK_RT_PT_EMITCANDS", "emitcands"}, {"RX_VK_RT_PT_EMITCUT", "emitcut"}, {"RX_VK_RT_PT_EMITGAIN", "emitgain"}, {"RX_VK_RT_PT_EMITFULL", "emitfull"}, {"RX_VK_RT_PT_EMITACC", "emitacc"}, {"RX_VK_RT_PT_EMITREUSE", "emitreuse"}, {"RX_VK_RT_PT_HISTFETCH", "histfetch"}, {"RX_VK_RT_PT_EMITANIM", "emitanim"}, {"RX_VK_RT_PT_EMITHL", "emithl"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -525,9 +527,11 @@ enum : uint32_t {
     kCntLateWriting = 761,                     // (the late layers: covered pixels a depth-writing alpha layer painted, taken by the ratio rule under latesurface=2)
     kCntEmitAnim = 762,                        // (4 words: the emitters' history scaled by the change of the lights' emission: pixels rescaled, the sum of the luminance ratios x 1024, pixels cut short because a light or the pixel moved, pixels that had the record to compare)
     kCntEmitAnimEnd = kCntEmitAnim + 3,
-    kCntWords = kCntEmitAnimEnd + 1,
+    kCntOcc = 766,                             // (2 words: matocc: covered primary surfaces that took the game's occlusion, the sum of its red x 1024)
+    kCntOccEnd = kCntOcc + 1,
+    kCntWords = kCntOccEnd + 1,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntEmitHist == 752 && kCntLateReguided == 760 && kCntLateWriting == 761 && kCntEmitAnim == 762 && kCntWords == 766 && kCntWords <= 768, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntEmitHist == 752 && kCntLateReguided == 760 && kCntLateWriting == 761 && kCntEmitAnim == 762 && kCntOcc == 766 && kCntWords == 768 && kCntWords <= 768, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -598,6 +602,7 @@ struct Snapshot {
     int emit_acc = 0, emit_hl = 0, emit_reuse = 0;
     bool hist_bilinear = true;
     bool emit_anim = false;
+    bool mat_occ = false;
     float glow_strength = 1.0f;                     // (the glow strength in use: emitgain, or the menu row's)
     std::string bright_top;
     std::string slot_report;                        // (the slots on the screen: the stored record beside what the game shows there, host-made)                         // (the programs of the bright covered pixels with no record, host-made)
@@ -785,6 +790,11 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       "%u pixels shadowed by a skinned caster alone keep no history, %u took diffuse history; the half-size primary vertex samples none (it added %u in light x 1024 where this term is off), the bounce vertices %u; the term's cost is in the full-size pass: write emitfull=0 live and read the pass's time",
                       static_cast<double>(s.glow_strength), s.emit_acc, s.emit_hl, c.w[kCntEmitFull], c.w[kCntEmitFull + 1], c.w[kCntEmitFull + 2], c.w[kCntEmitFull + 3], c.w[kCntEmitFull + 2] ? 100.0 * c.w[kCntEmitFull + 3] / c.w[kCntEmitFull + 2] : 0.0,
                       px > 0.0 ? c.w[kCntEmitFull + 4] / 1024.0 / px : 0.0, px > 0.0 ? c.w[kCntEmitFull + 5] / 1024.0 / px : 0.0, c.w[kCntEmitFull + 6], c.w[kCntEmitFull + 7], c.w[kCntEmitSamplePrimary], c.w[kCntEmitSampleBounce]);
+        at = static_cast<int>(std::strlen(buf));
+    }
+    if (s.mat_occ && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: the game's ambient occlusion (matocc on: the red of its light mask at the pixel multiplies the light that comes by the sky and by bounces): %u primary surfaces took it, its red %.3f on average (1 is none)",
+                      c.w[kCntOcc], c.w[kCntOcc] ? c.w[kCntOcc + 1] / 1024.0 / c.w[kCntOcc] : 1.0);
         at = static_cast<int>(std::strlen(buf));
     }
     if (s.emission && s.emit_full && s.emit_anim && at > 0 && static_cast<size_t>(at) < sizeof buf) {

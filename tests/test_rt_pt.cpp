@@ -235,6 +235,14 @@ int main() {
             CHECK("emitsample: on by default with its words", l.emit_sample && l.emit_cands == 8 && l.emit_cut == 0.0f && pt::live_word(l, "emitsample=0") && !l.emit_sample && pt::live_word(l, "emitcands=99") && l.emit_cands == 16 && pt::live_word(l, "emitcands=0") && l.emit_cands == 1 && pt::live_word(l, "emitcut=0.5") && l.emit_cut == 0.5f && l.emit_gain == 0.0f && pt::glow_strength(3) == 4.0f && pt::glow_strength(7) == 16.0f && pt::live_word(l, "emitfull=0") && !l.emit_full && l.emit_acc == 32 && l.emit_hl == 6 && pt::live_word(l, "emitgain=3") && l.emit_gain == 3.0f &&
                                                                                       pt::view_from("emitdirect") == pt::View::kEmitDirect);
             CHECK("emitreuse and histfetch: 20 and bilinear by default, their words", l.emit_reuse == 20 && l.hist_bilinear && pt::live_word(l, "emitreuse=0") && l.emit_reuse == 0 && pt::live_word(l, "histfetch=nearest") && !l.hist_bilinear && pt::live_word(l, "histfetch=bilinear") && l.hist_bilinear);
+            CHECK("matocc is on by default with its word", pt::Live{}.mat_occ && [] { pt::Live q; return pt::live_word(q, "matocc=0") && !q.mat_occ; }());
+            {
+                pt::Snapshot os;
+                os.mat_occ = true;
+                pt::Counts oc;
+                oc.w[pt::kCntOcc] = 100, oc.w[pt::kCntOcc + 1] = 100 * 1024 * 3 / 4;
+                CHECK("the occlusion's pixels and mean red are told", pt::status_line(os, oc).find("100 primary surfaces took it, its red 0.750 on average") != std::string::npos);
+            }
             CHECK("emitanim is on by default with its word", pt::Live{}.emit_anim && [] { pt::Live q; return pt::live_word(q, "emitanim=0") && !q.emit_anim; }());
             {
                 pt::Snapshot as;

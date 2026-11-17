@@ -210,6 +210,9 @@ struct Tune {
 };
 
 struct State {
+    Texture* pt_mask_tex = nullptr;   // (ours, not #727's: the combine's target of this frame: the light mask, for the path-traced mode's occlusion)
+    uint32_t pt_mask_level = 0, pt_mask_layer = 0;
+    uint64_t pt_mask_frame = 0;
     std::mutex mu;
     View view;
     bool have_last = false;
@@ -1120,6 +1123,7 @@ void mask_after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, c
     // writes r alone: no sun there, and the scene block's cascade matrices are the last area's)
     k.view.sun_shadows = (s.chmask.mask & 2) != 0;
     show_note_mask(at, k.depth_gen);   // (the Ray tracing: view row's own pictures, vk_rt_show.cpp)
+    k.pt_mask_tex = at.color[0], k.pt_mask_level = at.color_level[0], k.pt_mask_layer = at.color_layer[0], k.pt_mask_frame = texture_frame_no();   // (ours, not #727's: the path-traced mode reads the mask's red, the game's own ambient occlusion, at its pixels)
     run_pass(cmd, at, k.view.sun_shadows, false);
 }
 /// The same draw, before it is recorded: the AO into the game's SSAO image, which the combine is about to sample
@@ -1167,3 +1171,13 @@ void mask_present() {
 }
 
 } // namespace mkwvk::rt
+
+namespace mkwvk::rt {
+/// (ours, not #727's) The light mask of this frame (the combine's target: R the game's ambient occlusion), for the path-traced mode's pass at the fog's composite; false: the combine has not drawn this frame
+bool mask_target(Texture** tex, uint32_t* level, uint32_t* layer) {
+    State& k = st();
+    if (!k.pt_mask_tex || k.pt_mask_frame != texture_frame_no()) return false;
+    *tex = k.pt_mask_tex, *level = k.pt_mask_level, *layer = k.pt_mask_layer;
+    return true;
+}
+}  // namespace mkwvk::rt

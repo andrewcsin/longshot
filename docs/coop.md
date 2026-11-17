@@ -2894,7 +2894,20 @@ two-game proof of its round exists; **design** means this text is the contract t
   then `census names`, 24 distinct file names (31 characters of each) with their count and the state of the first, eight to a line, `census shaped like
   a breakable and not family-named`, and `nearest to Link`, the 12 actors in state 2 and above nearest to his place, six to a line. Every line stays under
   400 characters. `Link seen 1` (and `puppets` once a body is shown) is the proof that the walk reads the registry at all; `entries 0` says it read nothing.
-  The ordinary summary line carries the entries the last walk visited. The numbers decide nothing: nothing is listed, written or told because of them.
+  The ordinary summary line carries the entries the last walk visited and the last census's counters (`the last census in <area>: entries, in state 4,
+  family-named (in state 4), shaped like a breakable, Link seen`, or `no census taken` without the trace). The numbers decide nothing: nothing is
+  listed, written or told because of them.
+- **A break is written into the pot's life, and only a death already requested stops that.** A pot or a crate the room has broken is broken the game's own
+  way: its life value is written 0 and the game's own step starts the death. The one thing read from the death component's flags (at +0x20 of it) for
+  that is bit 14 (a death was requested: it breaks by itself, nothing is written) and the life already reading 0. No other bit is read for a decision:
+  the two real games of the second hold (h3) listed their pots with the word `0x0`, so bit 13 is **not** an "armed" flag (that was an inference from
+  reading the code, and the game disproved it: a write gated on it was refused and the pot fell back to the generic delete, with no drop and no effect).
+  What a sword, a bomb or a throw leaves in that word, in the life and in the registry is **not known yet**; with the trace on, the next run says it: each
+  time a listed breakable's death word or life differs from the walk before, `placement H: death word 0xA -> 0xB, life X -> Y` (also after the room's write);
+  a listed breakable that leaves the registry says `placement H: left the map (last seen: death word 0xA, life X, N ms before)`. While a listed
+  breakable's word or life changed in the last half second, or a room break is being carried out, the walk is every 33 ms instead of every 100 ms, so a
+  short death is seen. The `refused` counter counts only what the writer or the capability said no to (once for each breakable), not a write that was only
+  deferred and not a pot whose word reads 0.
 - **Difficulty by the number of players in the area** (rule 51 `coop_difficulty`, **built** in the layer: signed, 0 off and the default, 1 on;
   absent, negative or any other value is off): a shared enemy has 100% of its life plus 40% for each accepted member in the same area beyond
   the first (this game counted when it is fit), at most 400%: 2 players 140%, 3 players 180%, 4 players 220%, 8 players 380%, 9 or more 400%.

@@ -27,9 +27,15 @@
 
    What it does. A breakable the room has broken and this game has not (coop_world_room_broke) is broken the game's own way: its life value is written 0,
    which the game's own life step takes for a life that ran out (a death request, its drop, its effect, the game's own note that the placement is gone).
-   Only when that is not seen to start a death within APPLY_DELETE_MS is the actor removed with the game's generic delete (no drop, no effect). Both go
-   through the WORLD writer (durable capability: a normal save, the room accepted and backed up, never a temporary copy), so a revoked consent never
-   reaches the game, and only for an actor this game itself lists, never one a packet names.
+   Only a death that is already requested (bit 14 of the death flags) or a life that already reads 0 stops that write: no other bit of the death word is
+   read for any decision (see the death component below). Only when the write is not seen to start a death within APPLY_DELETE_MS is the actor removed
+   with the game's generic delete (no drop, no effect). Both go through the WORLD writer (durable capability: a normal save, the room accepted and backed
+   up, never a temporary copy), so a revoked consent never reaches the game, and only for an actor this game itself lists, never one a packet names.
+
+   What a run says about a break (HOS_COOP_TRACE). The walk is every WALK_MS, and every WALK_FAST_MS while a listed breakable's death word or life changed
+   in the last FAST_HOLD_MS or a room break is being carried out, so a short death is seen. Each time a listed breakable's death word or life differs from
+   the walk before, one line says both (`placement H: death word 0xA -> 0xB, life X -> Y`; also after the room's write); a listed breakable that leaves
+   the registry says its last word, its last life and how long before it was last seen. The summary line carries the last census's counters.
 
    The game's routines and structures (this build's addresses; the other players' adapter names the first two):
    - the actor system [0x84eb0d90]: its tree at +56 (a node's left at +0, right at +8), an entry is the node minus 8, the entry's actor at +40 and the
@@ -38,7 +44,10 @@
      the life component at +0x2b8), its instance record +0x3d8 (the placement hash at record +0x88, the record's flags at +0x14: bit 3 says the game keeps the
      placement's state by its hash, which is only logged here), its place +0x31c.
    - a life component: its vtable (0x84b6c460), its actor at +0x18, the pointer to its value cell at +0x1c10 (the value, quarter hearts, at cell +8).
-   - a death component: its flags at +0x20: bit 13 armed, bit 14 a death was requested, bits 1 to 3 the stage of it.
+   - a death component: its flags at +0x20. Bit 14 (0x4000) is a death that was requested: the game's own state for any break, which the adapter reads and
+     never writes a life over. No other bit is read for a decision. The h3 hold (two real games) showed an idle placed pot's word as 0x0, so bit 13 is not an
+     "armed" flag (that was an inference from reading the code, and the game disproved it); what a sword, a bomb or a throw leaves in the word is what the
+     change lines of the next run say.
    - the generic delete f_800c6490(actor, mode).
    Switches: HOS_COOP_WORLD_SHARE=0 or coop_world_share=0 in longshot_options.ini is the player's own opt-out (the environment wins). HOS_COOP_TRACE
    logs every listed, broken, applied and removed breakable. On another build of the game than e0f3ccfa, or when a routine is not in the image, the
@@ -71,7 +80,7 @@ enum {
     A_ID = 0x18, A_STATE = 0x2c, A_FILE = 0x260, A_PARTS = 0x270, A_RECORD = 0x3d8, A_POS = 0x31c, A_SIZE = 0x400,
     PARTS_DEATH = 0x1c0, PARTS_LIFE = 0x2b8, PARTS_DESTRUCTION = 0xf0, PARTS_DROP = 0x1c8, PARTS_TARGET = 0x418,
     LIFE_OWNER = 0x18, LIFE_CELL = 0x1c10, CELL_VALUE = 8,
-    DEATH_FLAGS = 0x20, DEATH_ARMED = 0x2000, DEATH_REQUESTED = 0x4000, DEATH_STAGE = 0xe,
+    DEATH_FLAGS = 0x20, DEATH_REQUESTED = 0x4000,
     RECORD_FLAGS = 0x14, RECORD_KEYED_BIT = 3,
     RECORD_HASH = 0x88,
     SYS_TREE = 56, ENTRY_ACTOR = 40, ENTRY_NEXT = 56,
@@ -88,7 +97,7 @@ enum {
     NEAR_PER_LINE = 6,     /* ... and says this many to a line (a log line stays under 400 characters) */
     APPLY_PER_WALK = 8     /* the room's breaks carried out in one walk: the guest thread is not flooded */
 };
-enum { WALK_MS = 100, BREAK_HOLD_MS = 700, APPLY_DELETE_MS = 1500, FORGET_MS = 5000, REFRESH_MS = 100, CENSUS_MS = 10000 };
+enum { WALK_MS = 100, WALK_FAST_MS = 33, FAST_HOLD_MS = 500, BREAK_HOLD_MS = 700, APPLY_DELETE_MS = 1500, FORGET_MS = 5000, REFRESH_MS = 100, CENSUS_MS = 10000 };
 #define BREAK_NEAR_M 3.0f
 #define BREAK_NEAR_MOVED_M 8.0f
 #define MOVED_M 0.5f
@@ -104,7 +113,8 @@ typedef struct {
     float first[3], pos[3];
     int32_t life;
     uint64_t seen_ms, gone_ms, tried_ms, applied_ms;
-    uint8_t used, listed, reported, applied, removed, dying, refused, death_said, left_said;
+    uint32_t flags;   /* the death word as the last walk that listed it read it */
+    uint8_t used, listed, reported, applied, removed, dying, refused, death_said, left_said, left_told;
 } Item;
 
 /* What one walk saw: the entries it visited, the actors a family's name picked out (in the map), and how many of them were listed and why each of the
@@ -135,7 +145,7 @@ static struct {
     SRWLOCK lock;                /* around the layer (the session's thread pushes, the game's thread does the rest) */
     SRWLOCK game_lock;           /* Link's update: one guest worker at a time */
     CoopWorld world;
-    uint64_t refresh_ms, walk_ms, said_ms, area_token;
+    uint64_t refresh_ms, walk_ms, said_ms, area_token, fast_until;   /* fast_until: the walks come every WALK_FAST_MS until then */
     char area[COOP_POS_TEXT + 1];
     Item item[ITEMS];
     unsigned full;               /* breakables not tracked for want of room */
@@ -304,11 +314,12 @@ static void census_trace(const Registry *k, const char *area) {
     }
 }
 
-/* One actor of the registry: 1 when it is a placed breakable in the map; its facts in out. dying: its death component says a death was requested.
-   armed: the death component is idle and armed, so a life that runs out starts a death. keyed: the record says the game keeps this placement's state by
-   its hash (only logged: a wrong guess at that bit must not take a pot out of the world). flags: the death component's word as it is (logged).
+/* One actor of the registry: 1 when it is a placed breakable in the map; its facts in out. dying: its death component says a death was requested (bit 14
+   of its word: the one bit read for a decision; an idle placed pot's word reads 0x0 in the real game, so no other bit means "armed"). keyed: the record says
+   the game keeps this placement's state by its hash (only logged: a wrong guess at that bit must not take a pot out of the world). flags: the death
+   component's word as it is (logged, and logged again when it changes).
    census (may be NULL): counts the actors a family's name picked out and why each was or was not listed. */
-typedef struct { uint64_t actor, hash; uint32_t number, flags; int32_t life; float pos[3]; uint8_t dying, armed, keyed; } Seen;
+typedef struct { uint64_t actor, hash; uint32_t number, flags; int32_t life; float pos[3]; uint8_t dying, keyed; } Seen;
 static int seen_of(Ctx *c, uint64_t actor, Seen *out, Census *census) {
     if (!actor_readable(actor) || actor_state(c, actor) != STATE_IN_MAP) return 0;
     char name[NAME_MAX_LEN + 1];
@@ -328,7 +339,6 @@ static int seen_of(Ctx *c, uint64_t actor, Seen *out, Census *census) {
     if (census) census->listed++;
     out->actor = actor, out->hash = hash, out->number = rd32(c, actor + A_ID), out->life = (int32_t)rd32(c, cell + CELL_VALUE), out->flags = flags;
     out->dying = (flags & DEATH_REQUESTED) != 0;
-    out->armed = (flags & (DEATH_ARMED | DEATH_REQUESTED)) == DEATH_ARMED && (flags & DEATH_STAGE) == 0;
     out->keyed = (uint8_t)(rd_ok(record + RECORD_FLAGS, 4) && (rd32(c, record + RECORD_FLAGS) >> RECORD_KEYED_BIT & 1));
     for (int i = 0; i < 3; i++) out->pos[i] = rdf(c, actor + A_POS + 4u * (unsigned)i);
     return 1;
@@ -376,7 +386,7 @@ static int world_write(void *game, const void *payload) {
     Seen s;
     if (!seen_of(c, w->actor, &s, NULL) || s.hash != w->hash || s.number != w->number) return 0;   /* the actor this game listed, still that one */
     if (w->mode == WRITE_LIFE) {
-        if (s.life <= 0 || s.dying || !s.armed) return 0;           /* already breaking, or not in a state a life that runs out starts a death in */
+        if (s.life <= 0 || s.dying) return 0;                       /* its life ran out already, or a death is already requested: it breaks by itself */
         const uint64_t cell = rd64(c, rd64(c, rd64(c, w->actor + A_PARTS) + PARTS_LIFE) + LIFE_CELL);
         recomp_store32(c, cell + CELL_VALUE, 0);
         return 1;
@@ -480,26 +490,41 @@ static int told_break(Item *it, const char *why, uint64_t now) {
     return fresh;
 }
 
-/* One walk's facts against what was listed before: new ones, ones that broke, ones that left. link: Link's place. */
+/* The walks come every WALK_FAST_MS until FAST_HOLD_MS from now (a death word or a life changed, or a room break is being carried out). */
+static void quicken(uint64_t now) { W.fast_until = now + FAST_HOLD_MS; }
+
+/* A listed breakable left the registry: what the last walk that listed it read, and how long before (what a break does to the word and the life). */
+static void say_left(const Item *it, uint64_t now) {
+    hos_log("coop: world: placement %016llx: left the map (last seen: death word 0x%x, life %d, %llu ms before)", (unsigned long long)it->hash,
+            (unsigned)it->flags, (int)it->life, (unsigned long long)(now - it->seen_ms));
+}
+
+/* One walk's facts against what was listed before: new ones, ones that broke, ones that left, a death word or a life that changed. link: Link's place. */
 static void note(const Seen *seen, unsigned n, const float link[3], uint64_t now) {
     for (unsigned i = 0; i < ITEMS; i++) W.item[i].listed = 0;
     for (unsigned k = 0; k < n; k++) {
         const Seen *s = &seen[k];
         Item *it = item_of(s->hash);
-        if (it && it->number != s->number) {   /* another actor with the same placement: a new one (the game put it back) */
+        if (it && it->number != s->number) {   /* another actor with the same placement: a new one (the game put it back); the old one left the registry */
+            if (W.trace && !it->left_told) say_left(it, now);
             memset(it, 0, sizeof *it);
             it->used = 1, it->hash = s->hash;
         }
         if (!it && !(it = item_new(s->hash))) continue;
-        if (!it->number) {
+        const int known = it->number != 0;
+        if (!known) {
             it->number = s->number;
             memcpy(it->first, s->pos, sizeof it->first);
             W.n.listed++;
-            if (W.trace) hos_log("coop: world: lists a breakable at %.2f %.2f %.2f (placement %016llx, life %d, %s, %s, death flags 0x%x)", s->pos[0], s->pos[1], s->pos[2],
-                                 (unsigned long long)s->hash, (int)s->life, s->keyed ? "kept by its placement" : "not kept by its placement",
-                                 s->armed ? "death armed" : "death not armed", (unsigned)s->flags);
+            if (W.trace) hos_log("coop: world: lists a breakable at %.2f %.2f %.2f (placement %016llx, life %d, %s, death flags 0x%x)", s->pos[0], s->pos[1], s->pos[2],
+                                 (unsigned long long)s->hash, (int)s->life, s->keyed ? "kept by its placement" : "not kept by its placement", (unsigned)s->flags);
         }
-        it->actor = s->actor, it->life = s->life, it->dying = s->dying, it->listed = 1, it->seen_ms = now, it->gone_ms = 0;
+        const int changed = known && (s->flags != it->flags || s->life != it->life);   /* (against the walk that listed it last) */
+        if (changed) quicken(now);
+        if (changed && W.trace)
+            hos_log("coop: world: placement %016llx: death word 0x%x -> 0x%x, life %d -> %d", (unsigned long long)s->hash, (unsigned)it->flags, (unsigned)s->flags,
+                    (int)it->life, (int)s->life);
+        it->actor = s->actor, it->life = s->life, it->flags = s->flags, it->dying = s->dying, it->listed = 1, it->seen_ms = now, it->gone_ms = 0, it->left_told = 0;
         memcpy(it->pos, s->pos, sizeof it->pos);
         if (W.trace && it->applied && s->dying && !it->death_said) {
             it->death_said = 1;
@@ -513,6 +538,10 @@ static void note(const Seen *seen, unsigned n, const float link[3], uint64_t now
         Item *it = &W.item[i];
         if (!it->used || it->listed) continue;
         if (!it->gone_ms) it->gone_ms = now;
+        if (W.trace && !it->left_told) {
+            it->left_told = 1;
+            say_left(it, now);
+        }
         if (W.trace && it->applied && !it->left_said) {
             it->left_said = 1;
             hos_log("coop: world: placement %016llx: left the map %llu ms after the write", (unsigned long long)it->hash, (unsigned long long)(now - it->applied_ms));
@@ -540,6 +569,7 @@ static void carry_out(Ctx *c, uint64_t now) {
         const int room = coop_world_room_broke(&W.world, (CoopObjectId){0, it->hash});
         ReleaseSRWLockExclusive(&W.lock);
         if (!room) continue;
+        quicken(now);   /* (a room break being carried out: the walks come faster until it is done) */
         WorldWrite w = {it->actor, it->hash, it->number, WRITE_LIFE};
         if (!it->tried_ms) it->tried_ms = now;
         if (!it->applied) {
@@ -551,7 +581,7 @@ static void carry_out(Ctx *c, uint64_t now) {
                 ReleaseSRWLockExclusive(&W.lock);
                 if (W.trace) hos_log("coop: world: the room broke placement %016llx: its life is written 0", (unsigned long long)it->hash);
             } else if (r == 0 && !it->refused) {
-                it->refused = 1, W.n.refused++;   /* (not armed yet, or the ticket just ended: tried again next walk; counted once) */
+                it->refused = 1, W.n.refused++;   /* (the capability or the writer said no: the consent just ended, the actor is not the one listed any more; tried again next walk, counted once) */
             }
         }
         if (now - it->tried_ms >= APPLY_DELETE_MS) {   /* no death started: it does not break by itself */
@@ -569,13 +599,19 @@ static void say(uint64_t now) {
     W.said_ms = now;
     if (!memcmp(&W.n, &W.said, sizeof W.n)) return;
     W.said = W.n;
+    char census[200];   /* the last census's counters: the registry's entries, the ones in the map, the family-named, the shaped, Link */
+    if (W.reg_ms)
+        snprintf(census, sizeof census, "the last census in %s: %u entries, %u in state 4, %u family-named (%u in state 4), %u shaped like a breakable, Link seen %u",
+                 W.reg_area[0] ? W.reg_area : "no map", W.reg.entries, W.reg.state_bin[3], W.reg.family, W.reg.family_bin[1], W.reg.shaped, W.reg.link_seen);
+    else
+        snprintf(census, sizeof census, "no census taken (HOS_COOP_TRACE is off)");
     hos_log("coop: world: breakables listed %u, broken here %u (%u left the map beside Link), the room's applied %u and removed %u, refused %u, "
             "%u walks, %u untracked for want of room; the layer pushed %u, took %u, refused %u, kept %u of the room's; "
             "the last walk saw %u named for a family (%u listed, %u with no placement, %u with no life component, %u with no death component); "
-            "the last walk visited %u registry entries (the last census: %u entries, Link seen %u)",
+            "the last walk visited %u registry entries; %s",
             W.n.listed, W.n.breaks, W.n.vanished, W.n.applied, W.n.deleted, W.n.refused, W.n.walks, W.full, W.world.stats.pushed, W.world.stats.taken,
             W.world.stats.refused, W.world.stats.breaks_known, W.census.named, W.census.listed, W.census.no_placement, W.census.no_life, W.census.no_death,
-            W.census.visited, W.reg.entries, W.reg.link_seen);
+            W.census.visited, census);
 }
 
 void hos_oot_coop_world_update(Ctx *c, uint64_t actor) {
@@ -594,7 +630,7 @@ void hos_oot_coop_world_update(Ctx *c, uint64_t actor) {
     coop_world_frame(&W.world, now);
     const int shared = coop_world_on(&W.world, COOP_WORLD_BREAKABLES);
     ReleaseSRWLockExclusive(&W.lock);
-    if (shared && W.ticketed && now - W.walk_ms >= WALK_MS) {
+    if (shared && W.ticketed && now - W.walk_ms >= (now < W.fast_until ? WALK_FAST_MS : WALK_MS)) {
         W.walk_ms = now;
         W.n.walks++;
         float link[3];
@@ -654,7 +690,7 @@ void hos_oot_coop_world_tick(int open) {
     coop_world_room(&W.world, NULL, coop_now_ms());
     ReleaseSRWLockExclusive(&W.lock);
     memset(W.item, 0, sizeof W.item);
-    W.ticketed = 0, W.refresh_ms = W.walk_ms = W.reg_ms = 0, W.area[0] = 0, W.reg_area[0] = 0;
+    W.ticketed = 0, W.refresh_ms = W.walk_ms = W.reg_ms = W.fast_until = 0, W.area[0] = 0, W.reg_area[0] = 0;
     ReleaseSRWLockExclusive(&W.game_lock);
     if (was && W.trace) hos_log("coop: world: the game is not being played: the shared world stops");
 }

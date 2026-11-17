@@ -5,10 +5,13 @@ made-up session, consent and a second game (the real layer as member 2): it star
 reads the opt-out; not playing, a temporary copy, an unaccepted room, the rule off or absent, a kind not acted on or the opt-out mean no walk and no write; it
 lists placed pots and crates in the map and nothing else; a pot that breaks (its life runs out, a thrown one lands, one that leaves the map beside Link) is told
 to the room once and never applied back; a break the room made is written into the pot's life and the game breaks it by itself, one that does not start to break
-is removed 1.5 s later; a break waits for consent; a break for an actor this game does not list, another placement or another area does nothing; 40 breaks are
-carried out 8 a walk; every guest register is as it was after every call. A census of the whole registry (HOS_COOP_TRACE: entries and nodes, unreadable actors,
-the states, printable names, Link's own actor, the other players' bodies, family-named actors by state, the breakable's shape, the nearest to Link) is counted
-step by step, once for each area and then every 10 s, with every line under 400 characters.
+is removed 1.5 s later; the write of a life is gated by a death already requested (bit 14) and by nothing else of the death word (a placed pot's idle word reads
+0x0 in the real game: no "armed" bit); a break waits for consent; a break for an actor this game does not list, another placement or another area does
+nothing; 40 breaks are carried out 8 a walk; every guest register is as it was after every call. With HOS_COOP_TRACE: a census of the whole registry
+(entries and nodes, unreadable actors, the states, printable names, Link's own actor, the other players' bodies, family-named actors by state, the
+breakable's shape, the nearest to Link) is counted step by step, once for each area and then every 10 s, with every line under 400 characters, the periodic
+summary carries its counters, a listed breakable's death word and life are logged once each time either changes, one that leaves the registry says its last
+word, life and time since it was seen, and the walk is every 100 ms, every 33 ms while a word or a life changes or a room break is carried out.
 
     python -I -B tests/test_oot_coop_world.py [--cc gcc] [--mutation NAME]
 """
@@ -29,7 +32,7 @@ MUTATIONS = {
     "no-death-signal": ("out->dying = (flags & DEATH_REQUESTED) != 0;", "out->dying = 0;"),
     "respawn-listed": ('return strstr(name, "Respawn") == NULL && strstr(name, "Dream") == NULL;', "return 1;"),
     "made-actor-listed": ("if (hash == ~0ULL || !hash) {", "if (!hash) {"),
-    "written-while-dying": ("if (s.life <= 0 || s.dying || !s.armed) return 0;", "if (s.life <= 0) return 0;"),
+    "written-while-dying": ("if (s.life <= 0 || s.dying) return 0;", "if (s.life <= 0) return 0;"),
     "stale-actor-written": ("if (!seen_of(c, w->actor, &s, NULL) || s.hash != w->hash || s.number != w->number) return 0;", "if (!seen_of(c, w->actor, &s, NULL)) return 0;"),
     "no-delete-fallback": ("if (now - it->tried_ms >= APPLY_DELETE_MS) {", "if (0) {"),
     "unloaded-is-a-break": ("if (dist(it->pos, link) <= near && W.area[0]) {", "if (1) {"),
@@ -77,6 +80,47 @@ MUTATIONS = {
     "walk-entry-chain-cut": ("static uint64_t entry_next(Ctx *c, uint64_t entry) { return rd64(c, entry + ENTRY_NEXT); }", "static uint64_t entry_next(Ctx *c, uint64_t entry) { return 0; }"),
     "walk-right-branch-lost": ("const uint64_t left = node_left(c, node), right = node_right(c, node);", "const uint64_t left = node_left(c, node), right = 0;"),
     "walk-state-gate": ("if (!actor_readable(actor) || actor_state(c, actor) != STATE_IN_MAP) return 0;", "if (!actor_readable(actor)) return 0;"),
+    # the write is gated by a death already requested (bit 14) and nothing else of the word (the real game's idle word reads 0x0, not "armed")
+    "armed-bit-required": ("if (s.life <= 0 || s.dying) return 0;", "if (s.life <= 0 || s.dying || !(s.flags & 0x2000)) return 0;"),
+    "stage-bits-gate": ("if (s.life <= 0 || s.dying) return 0;", "if (s.life <= 0 || s.dying || (s.flags & 0xe)) return 0;"),
+    "any-other-bit-gates": ("if (s.life <= 0 || s.dying) return 0;", "if (s.life <= 0 || s.dying || (s.flags & ~0x4000u)) return 0;"),
+    "death-bit-wrong": ("DEATH_FLAGS = 0x20, DEATH_REQUESTED = 0x4000,", "DEATH_FLAGS = 0x20, DEATH_REQUESTED = 0x2000,"),
+    # refused counts only what the capability or the writer said no to, once for each breakable
+    "refused-counted-every-try": ("} else if (r == 0 && !it->refused) {", "} else if (r == 0) {"),
+    "refused-not-counted": ("it->refused = 1, W.n.refused++;", "it->refused = 1;"),
+    "deferred-is-a-refusal": ("} else if (r == 0 && !it->refused) {", "} else if (r <= 0 && !it->refused) {"),
+    # what the next run learns: a changed death word or life, a breakable's last sight, the walk's period, the summary's census
+    "change-not-logged": ("if (changed && W.trace)", "if (0)"),
+    "change-at-first-sight": ("const int changed = known && (", "const int changed = ("),
+    "change-every-walk": ("const int changed = known && (s->flags != it->flags || s->life != it->life);", "const int changed = known;"),
+    "change-ignores-the-word": ("(s->flags != it->flags || s->life != it->life)", "(s->life != it->life)"),
+    "change-ignores-the-life": ("(s->flags != it->flags || s->life != it->life)", "(s->flags != it->flags)"),
+    "change-old-word-lost": ("(unsigned long long)s->hash, (unsigned)it->flags, (unsigned)s->flags,", "(unsigned long long)s->hash, (unsigned)s->flags, (unsigned)s->flags,"),
+    "change-old-life-lost": ("(int)it->life, (int)s->life);", "(int)s->life, (int)s->life);"),
+    "change-word-not-kept": ("it->life = s->life, it->flags = s->flags, ", "it->life = s->life, "),
+    "change-not-quick": ("if (changed) quicken(now);", ""),
+    "carry-out-not-quick": ("quicken(now);   /* (a room break", "/* (a room break"),
+    "quick-hold-none": ("static void quicken(uint64_t now) { W.fast_until = now + FAST_HOLD_MS; }", "static void quicken(uint64_t now) { W.fast_until = now; }"),
+    "quick-for-ever": ("static void quicken(uint64_t now) { W.fast_until = now + FAST_HOLD_MS; }", "static void quicken(uint64_t now) { W.fast_until = now + 100000000; }"),
+    "walk-never-quicker": ("WALK_FAST_MS = 33,", "WALK_FAST_MS = 100,"),
+    "walk-always-quick": ("(now < W.fast_until ? WALK_FAST_MS : WALK_MS)", "WALK_FAST_MS"),
+    "walk-never-quick": ("(now < W.fast_until ? WALK_FAST_MS : WALK_MS)", "WALK_MS"),
+    "left-not-said": ("if (W.trace && !it->left_told) {", "if (0) {"),
+    "left-said-only-after-a-write": ("if (W.trace && !it->left_told) {", "if (W.trace && it->applied && !it->left_told) {"),
+    "left-said-every-walk": ("            it->left_told = 1;\n", ""),
+    "left-time-from-leaving": ("(unsigned long long)(now - it->seen_ms));", "(unsigned long long)(now - it->gone_ms));"),
+    "left-word-lost": ("(unsigned)it->flags, (int)it->life, (unsigned long long)(now - it->seen_ms)", "0, (int)it->life, (unsigned long long)(now - it->seen_ms)"),
+    "left-life-lost": ("(unsigned)it->flags, (int)it->life, (unsigned long long)(now - it->seen_ms)", "(unsigned)it->flags, 0, (unsigned long long)(now - it->seen_ms)"),
+    "replaced-actor-left-unsaid": ("if (W.trace && !it->left_told) say_left(it, now);", ""),
+    "summary-census-entries": ("W.reg.entries, W.reg.state_bin[3],", "0, W.reg.state_bin[3],"),
+    "summary-census-state-4": ("W.reg.state_bin[3], W.reg.family,", "W.reg.state_bin[2], W.reg.family,"),
+    "summary-census-family": ("W.reg.family, W.reg.family_bin[1],", "W.reg.family_bin[1], W.reg.family_bin[1],"),
+    "summary-census-family-in-map": ("W.reg.family_bin[1], W.reg.shaped,", "W.reg.family_bin[0], W.reg.shaped,"),
+    "summary-census-shaped": ("W.reg.shaped, W.reg.link_seen);", "0, W.reg.link_seen);"),
+    "summary-census-link": ("W.reg.shaped, W.reg.link_seen);", "W.reg.shaped, 0);"),
+    "summary-census-area": ('W.reg_area[0] ? W.reg_area : "no map", W.reg.entries', '"no map", W.reg.entries'),
+    "summary-census-always": ("    if (W.reg_ms)\n", "    if (1)\n"),
+    "summary-census-never": ("    if (W.reg_ms)\n", "    if (0)\n"),
 }
 
 

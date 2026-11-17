@@ -91,6 +91,19 @@ static int logged(const char *text) {   /* (OOT_COOP_WORLD_DUMP=1 prints the who
     return found;
 }
 static void log_clear(void) { logat = 0, logbuf[0] = 0; }
+static const char *line_end(const char *p) { const char *e = strchr(p, '\n'); return e ? e : p + strlen(p); }
+static int line_has(const char *a, const char *b) {   /* a log line that has `a` and, after it, `b` */
+    for (const char *p = logbuf; *p;) {
+        const char *end = line_end(p), *x = strstr(p, a);
+        if (x && x < end) {
+            const char *y = strstr(x + strlen(a), b);
+            if (y && y < end) return 1;
+        }
+        p = *end ? end + 1 : end;
+    }
+    if (getenv("OOT_COOP_WORLD_DUMP")) fprintf(stderr, "---- no log line has \"%s\" and then \"%s\":\n%s----\n", a, b, logbuf);
+    return 0;
+}
 
 static uint64_t now_ms = 5000000;
 static uint64_t coop_now_ms(void) { return now_ms; }
@@ -152,7 +165,7 @@ static uint64_t add_actor(const char *file, uint64_t hash, int32_t life, float x
     stf(f->actor + 0x31c, x), stf(f->actor + 0x31c + 4, y), stf(f->actor + 0x31c + 8, z);
     st(f->record + 0x88, hash, 8), st(f->record + 0x14, f->keyed ? 8 : 0, 4);
     st(parts + 0x2b8, f->life, 8), st(parts + 0x1c0, f->death, 8);
-    st(f->death + 0x20, 0x2000, 4);   /* armed */
+    st(f->death + 0x20, 0, 4);   /* what the real game shows: an idle placed pot's death word reads 0x0 (the h3 hold: both pots of Kokiri Forest) */
     st(f->life, 0x84b6c460ull, 8), st(f->life + 0x18, f->actor, 8), st(f->life + 0x1c10, f->cell, 8);
     st(f->cell + 8, (uint64_t)(uint32_t)life, 4);
     f->entry = galloc(E_SIZE);
@@ -179,15 +192,15 @@ static void tree_remove(uint64_t actor) {
         last_node = node;
     }
 }
-/* The game's own step for what it holds: a life that ran out starts a death (bit 14 of the death flags, at once unless the pot ignores it), and a death
-   ends 300 ms later with the actor deleted. A throw that lands starts a death without touching the life: dying() does that. */
-static void dying(uint64_t actor) { FakeActor *f = fake_find(actor); st(f->death + 0x20, 0x2000 | 0x4000 | 0x2, 4); f->dying_at = now_ms; }
+/* The game's own step for what it holds: a life that ran out starts a death whatever the death word says (bit 14 of it, at once unless the pot ignores it:
+   `deaf`), and a death ends 300 ms later with the actor deleted. A throw that lands starts a death without touching the life: dying() does that. */
+static void dying(uint64_t actor) { FakeActor *f = fake_find(actor); st(f->death + 0x20, 0x4000 | 0x2, 4); f->dying_at = now_ms; }
 static void game_frame(void) {
     for (unsigned i = 0; i < nactors; i++) {
         FakeActor *f = &actors[i];
         if (!f->actor) continue;
         const uint32_t flags = (uint32_t)ld(f->death + 0x20, 4);
-        if (!(flags & 0x4000) && (int32_t)ld(f->cell + 8, 4) <= 0 && (flags & 0x2000) && !f->deaf) dying(f->actor);
+        if (!(flags & 0x4000) && (int32_t)ld(f->cell + 8, 4) <= 0 && !f->deaf) dying(f->actor);
         else if ((flags & 0x4000) && f->dying_at && now_ms - f->dying_at >= 300) tree_remove(f->actor);
     }
 }
@@ -238,7 +251,9 @@ int hos_oot_coop_gameplay_ticket(unsigned slot, unsigned member, CoopGameplayTic
     return coop_gameplay_ticket(&gameplay, slot, member, session, ticket);
 }
 static unsigned dispatch_refused;
+static int dispatch_busy;   /* the owner's lock is busy this frame: the answer is -1 (deferred, not a refusal) */
 int hos_oot_coop_gameplay_dispatch(const CoopGameplayTicket *ticket, const void *payload, size_t size, void *game) {
+    if (dispatch_busy) return -1;
     owner_context();
     const int r = coop_gameplay_dispatch(&gameplay, ticket, payload, size, game);
     if (!r) dispatch_refused++;
@@ -311,11 +326,11 @@ static void fresh(void) {
     memset(&W.item, 0, sizeof W.item);
     memset(&W.n, 0, sizeof W.n), memset(&W.said, 0, sizeof W.said), memset(&W.census, 0, sizeof W.census);
     memset(&W.reg, 0, sizeof W.reg), W.reg_ms = 0, W.reg_area[0] = 0;
-    W.full = 0, W.refresh_ms = W.walk_ms = W.said_ms = 0, W.area[0] = 0, W.ticketed = 0;
+    W.full = 0, W.refresh_ms = W.walk_ms = W.said_ms = W.fast_until = 0, W.area[0] = 0, W.ticketed = 0;
     coop_world_init(&W.world, &(CoopWorldSink){sink_datagram, sink_event, NULL, NULL});
     playing = 1, temporary = 0, offer_accepted = 1, member2_accepted = 1, rule_bits = 1;
     snprintf(map_name, sizeof map_name, "TestField");
-    outn = to_adapter_n = 0, deletes = 0, sent_to_others = 0, dispatch_refused = 0;
+    outn = to_adapter_n = 0, deletes = 0, sent_to_others = 0, dispatch_refused = 0, dispatch_busy = 0;
     W.share = 1;
     peer_start("TestField");
     log_clear();
@@ -437,8 +452,8 @@ static void walk_and_classify(void) {
     CHECK(W.n.listed == 3 && item_of(0xA001) && item_of(0xA002) && item_of(0xA00D));
     CHECK(!item_of(0xA003) && !item_of(0xA005) && !item_of(0xA006) && !item_of(0xA007) && !item_of(0xA009) && !item_of(0xA00A) && !item_of(0xA00B) &&
           !item_of(0xA00C));
-    CHECK(logged("placement 000000000000a001, life 1, kept by its placement, death armed, death flags 0x2000") &&
-          logged("placement 000000000000a00d, life 1, not kept by its placement"));
+    CHECK(logged("placement 000000000000a001, life 1, kept by its placement, death flags 0x0") &&
+          logged("placement 000000000000a00d, life 1, not kept by its placement, death flags 0x0") && !logged("armed"));
     /* the walk's census names how many actors had a family's name and why one was left out (what a first run in the real game reads when nothing is listed) */
     CHECK(logged("the last walk saw 8 named for a family (3 listed, 2 with no placement, 2 with no life component, 1 with no death component)"));
     CHECK(calls[FN_LOCK] == calls[FN_UNLOCK] && calls[FN_LOCK] > 5 && !locked);   /* the system's lock is held around each walk, and let go */
@@ -510,7 +525,8 @@ static void room_breaks(void) {
     step(2500, &ctx);
     CHECK(deletes == 0 && W.n.deleted == 0);                                     /* the game's own death took them out: nothing to delete */
     CHECK(!fake_find(a) || !fake_find(a)->actor);
-    CHECK(logged("placement 000000000000d001: left the map"));
+    CHECK(line_has("placement 000000000000d001: left the map (last seen: death word 0x4002, life 0, ", " ms before)"));   /* what a listed breakable's last walk saw */
+    CHECK(line_has("placement 000000000000d001: left the map ", " ms after the write") && line_has("placement 000000000000d002: left the map ", " ms after the write"));
     W.trace = 0;
     CHECK(W.n.breaks == 0);                                                      /* what the room did here is not this game's own break */
     CHECK(!coop_world_room_broke(&peer, idof(0xD003)) && life_of(keep) == 1);
@@ -520,26 +536,61 @@ static void room_breaks(void) {
 static void fallback_delete(void) {
     fresh();
     const uint64_t a = pot_at(0xE001, 1);
-    fake_find(a)->deaf = 1;                                                      /* the game does not start a death for it */
+    fake_find(a)->deaf = 1;                                                      /* the game does not start a death for it (its death word reads 0 like any idle pot's) */
     join_settle();
     coop_world_break(&peer, idof(0xE001), now_ms);
     step(1000, &ctx);
-    CHECK(life_of(a) == 0 && deletes == 0);                                      /* the life was written; no death started yet */
-    step(1000, &ctx);
+    CHECK(life_of(a) == 0 && deletes == 0 && W.n.applied == 1 && W.n.refused == 0);   /* the life was written; no death started yet */
+    const uint64_t tried = item_of(0xE001)->tried_ms;
+    while (!deletes && now_ms < tried + 3000) step(8, &ctx);
     CHECK(deletes == 1 && deleted_actor[0] == a && W.n.deleted == 1);            /* APPLY_DELETE_MS after the first try: removed, once */
+    CHECK(now_ms - tried >= 1500 && now_ms - tried <= 1500 + 110);
     step(1000, &ctx);
-    CHECK(deletes == 1);
-    /* a pot that is not armed (the death component is busy) is not written, and is removed all the same if it never breaks */
+    CHECK(deletes == 1 && W.n.applied == 1 && W.n.refused == 0);
+    puts("PASS world game side: a pot whose death never starts after the life write is removed with the game's delete 1.5 s after the first try, once");
+}
+
+/* What the real game shows: an idle placed pot's death word reads 0x0 (the h3 hold). The write of the life must not wait for any bit of it. */
+static void idle_word_is_written(void) {
     fresh();
-    const uint64_t b = pot_at(0xE002, 1);
-    st(fake_find(b)->death + 0x20, 0, 4);
+    W.trace = 1;
+    const uint64_t a = pot_at(0xE101, 1);
+    CHECK(ld(fake_find(a)->death + 0x20, 4) == 0);
     join_settle();
-    coop_world_break(&peer, idof(0xE002), now_ms);
-    step(1000, &ctx);
-    CHECK(life_of(b) == 1 && deletes == 0 && W.n.refused == 1);
-    step(1000, &ctx);
-    CHECK(life_of(b) == 1 && deletes == 1 && deleted_actor[0] == b);
-    puts("PASS world game side: a pot that does not start to break after the life write, or whose death is not armed, is removed with the game's delete 1.5 s after the first try, once");
+    CHECK(logged("lists a breakable at") && logged("(placement 000000000000e101, life 1, kept by its placement, death flags 0x0)"));
+    coop_world_break(&peer, idof(0xE101), now_ms);                               /* the other game broke it */
+    step(200, &ctx);
+    CHECK(life_of(a) == 0 && W.n.applied == 1 && W.n.refused == 0 && deletes == 0 && W.world.stats.breaks_applied == 1);   /* written, not refused, not deleted */
+    CHECK(logged("coop: world: the room broke placement 000000000000e101: its life is written 0") && !logged("did not start to break"));
+    step(300, &ctx);
+    CHECK(logged("placement 000000000000e101: the room's break started its death"));   /* and the game's own step breaks it */
+    step(3000, &ctx);
+    CHECK((!fake_find(a) || !fake_find(a)->actor) && deletes == 0 && W.n.deleted == 0 && W.n.refused == 0 && W.n.breaks == 0);
+    W.trace = 0;
+    puts("PASS world game side: a pot whose death word reads 0 gets the room's break written into its life, is not refused and breaks by itself with nothing deleted");
+}
+
+/* The write is gated by a death already requested (bit 14) and by a life that already ran out, and by nothing else of the word. */
+static void only_a_requested_death_stops_the_write(void) {
+    fresh();
+    const uint32_t free_words[] = {0x0, 0x2000, 0x2, 0xe, 0x1000, 0x8000, 0xa00e, 0x2002, 0x1fff};
+    for (unsigned i = 0; i < sizeof free_words / sizeof *free_words; i++) {
+        const uint64_t p = pot_at(0x9000 + i, 1);
+        st(fake_find(p)->death + 0x20, free_words[i], 4);
+        WorldWrite w = {p, 0x9000 + i, fake_find(p)->number, WRITE_LIFE};
+        CHECK(world_write(&ctx, &w) == 1 && life_of(p) == 0);
+        if (life_of(p) != 0) fprintf(stderr, "   (word 0x%x)\n", free_words[i]);
+        CHECK(world_write(&ctx, &w) == 0);                                       /* its life ran out: nothing more to write */
+    }
+    const uint32_t requested[] = {0x4000, 0x4002, 0x6000, 0xffff, 0x400e};
+    for (unsigned i = 0; i < sizeof requested / sizeof *requested; i++) {
+        const uint64_t p = pot_at(0x9100 + i, 1);
+        st(fake_find(p)->death + 0x20, requested[i], 4);
+        WorldWrite w = {p, 0x9100 + i, fake_find(p)->number, WRITE_LIFE};
+        CHECK(world_write(&ctx, &w) == 0 && life_of(p) == 1);                    /* a death is already requested: it breaks by itself */
+        if (life_of(p) != 1) fprintf(stderr, "   (word 0x%x)\n", requested[i]);
+    }
+    puts("PASS world game side: only a death already requested (bit 14) or a life that ran out stops the write of the life; no other bit of the death word does");
 }
 
 static void late_pot(void) {
@@ -588,6 +639,32 @@ static void refused_and_revoked(void) {
     set_life(b, 0);
     CHECK(!world_write(&ctx, &w));                                               /* already broken: nothing to write */
     puts("PASS world game side: a break waits for the consent and is carried out when it is back; a write for another actor, another placement or an unknown mode does nothing");
+}
+
+/* W.n.refused counts what the capability or the writer really said no to, once for each breakable: not a write that was only deferred (the owner's lock busy),
+   and not a pot whose death word reads 0 (the idle word of the real game). The break is held in the layer and carried out by hand, so no walk is in between. */
+static void real_refusals_only(void) {
+    fresh();
+    const uint64_t a = pot_at(0x1B01, 1);
+    join_settle();
+    coop_world_break(&peer, idof(0x1B01), now_ms);
+    for (unsigned i = 0; i < 50 && !coop_world_room_broke(&W.world, idof(0x1B01)); i++) W.walk_ms = now_ms, step(8, &ctx);   /* (no walk until the break is in) */
+    CHECK(coop_world_room_broke(&W.world, idof(0x1B01)) && W.n.applied == 0 && life_of(a) == 1);
+    dispatch_busy = 1;                                                           /* deferred: not a refusal, and tried again */
+    carry_out(&ctx, now_ms);
+    carry_out(&ctx, now_ms);
+    dispatch_busy = 0;
+    CHECK(W.n.refused == 0 && W.n.applied == 0 && life_of(a) == 1);
+    offer_accepted = 0;                                                          /* the consent is gone: a real refusal, counted once */
+    carry_out(&ctx, now_ms);
+    carry_out(&ctx, now_ms);
+    CHECK(W.n.refused == 1 && W.n.applied == 0 && life_of(a) == 1 && deletes == 0);
+    offer_accepted = 1;                                                          /* and when it is back (a new ticket: the old one died with the consent) the same pot is written (word 0) */
+    CoopWorldRoom room;
+    refresh(now_ms, 1, &room);
+    carry_out(&ctx, now_ms);
+    CHECK(W.n.refused == 1 && W.n.applied == 1 && life_of(a) == 0);
+    puts("PASS world game side: refused counts only what the capability or the writer said no to, once for each breakable; a deferred write and a pot whose death word reads 0 are not refusals");
 }
 
 static void area_changes(void) {
@@ -790,7 +867,7 @@ static void registry_census(void) {
                  "Obj_Pot_A_02 s3 4.00 m; Obj_Pot_A_03 s5 5.00 m"));
     CHECK(logged("coop: world: nearest to Link: Obj_Pot_A_04 s9 6.00 m; Obj_Grass s2 8.00 m; Obj_Secret_Box s4 9.00 m; (no text) s4 10.00 m; Enemy_Keese s4 11.00 m; "
                  "CoopPuppet_Member2 s4 20.00 m"));
-    CHECK(logged("the last walk visited 16 registry entries (the last census: 16 entries, Link seen 1)"));
+    CHECK(line_has("coop: world: breakables listed 3, ", "the last walk visited 16 registry entries; the last census in TestField: 16 entries, 9 in state 4, 7 family-named (4 in state 4), 2 shaped like a breakable, Link seen 1"));
     CHECK(longest_line("coop: world: census") < 400 && longest_line("coop: world: nearest") < 400);
     CHECK(W.n.listed == 3 && W.census.named == 3);                               /* what the walk lists is what it was: the pots in state 4 (the census decides nothing) */
     /* once for each area, then every 10 s: not every walk */
@@ -885,6 +962,162 @@ static void census_depth(void) {
     puts("PASS world game side: the census counts the tree's nodes and how deep the walk went when the tree has right branches");
 }
 
+/* ---- what the next run has to read: the death word and the life when they change, a breakable's last sight, the walk's period, the summary */
+
+static void changes_are_logged(void) {
+    fresh();
+    W.trace = 1;
+    const uint64_t a = pot_at(0xC101, 1);
+    pot_at(0xC102, 2);
+    join_settle();
+    CHECK(!logged("death word 0x"));                                             /* the first sight of a breakable is not a change */
+    log_clear();
+    step(300, &ctx);
+    CHECK(!logged("death word 0x"));                                             /* nothing changed: nothing said */
+    st(fake_find(a)->death + 0x20, 0x4, 4);                                      /* the word changes, the life does not */
+    step(300, &ctx);
+    CHECK(logged("coop: world: placement 000000000000c101: death word 0x0 -> 0x4, life 1 -> 1") && logged_count("placement 000000000000c101: death word") == 1);
+    CHECK(!logged("placement 000000000000c102: death word"));                    /* only the one that changed */
+    set_life(a, 5);                                                              /* the life changes, the word does not */
+    step(300, &ctx);
+    CHECK(logged("placement 000000000000c101: death word 0x4 -> 0x4, life 1 -> 5") && logged_count("placement 000000000000c101: death word") == 2);
+    st(fake_find(a)->death + 0x20, 0x6, 4), set_life(a, 2);                      /* both at once: one line */
+    step(300, &ctx);
+    CHECK(logged("placement 000000000000c101: death word 0x4 -> 0x6, life 5 -> 2") && logged_count("placement 000000000000c101: death word") == 3);
+    step(1000, &ctx);
+    CHECK(logged_count("placement 000000000000c101: death word") == 3);          /* once for each change, not for each walk */
+    W.trace = 0;                                                                 /* only with the trace on */
+    log_clear();
+    st(fake_find(a)->death + 0x20, 0x7, 4);
+    step(300, &ctx);
+    CHECK(!logged("death word"));
+    /* a break the room made: the life written, then each change of the word and the life on the walks that still list it */
+    fresh();
+    W.trace = 1;
+    const uint64_t d = pot_at(0xC201, 1);
+    fake_find(d)->deaf = 1;
+    join_settle();
+    coop_world_break(&peer, idof(0xC201), now_ms);
+    step(300, &ctx);
+    CHECK(life_of(d) == 0 && logged("coop: world: placement 000000000000c201: death word 0x0 -> 0x0, life 1 -> 0"));
+    st(fake_find(d)->death + 0x20, 0x8, 4);
+    step(100, &ctx);
+    CHECK(logged("placement 000000000000c201: death word 0x0 -> 0x8, life 0 -> 0"));
+    st(fake_find(d)->death + 0x20, 0x10, 4);
+    step(100, &ctx);
+    CHECK(logged("placement 000000000000c201: death word 0x8 -> 0x10, life 0 -> 0") && logged_count("placement 000000000000c201: death word") == 3);
+    CHECK(deletes == 0);
+    W.trace = 0;
+    puts("PASS world game side: with the trace on, a listed breakable's death word and life are logged once each time either changes between walks (not at the first sight), also after the room's write");
+}
+
+static unsigned ms_before(const char *prefix) {   /* the number that follows `prefix` in the log, or ~0u */
+    const char *p = strstr(logbuf, prefix);
+    return p ? (unsigned)strtoul(p + strlen(prefix), NULL, 10) : ~0u;
+}
+
+static void last_sight_when_it_leaves(void) {
+    fresh();
+    W.trace = 1;
+    link_actor = galloc(0x400);                                                  /* Link at 0 0 0: these pots are far away, a leave is no break */
+    const uint64_t a = pot_at(0xC301, 60), b = pot_at(0xC302, 61), c = pot_at(0xC303, 62);
+    join_settle();
+    st(fake_find(a)->death + 0x20, 0x6, 4), set_life(a, 3);
+    step(120, &ctx);                                                             /* seen: the last sight of it has the word 0x6 and the life 3 */
+    log_clear();
+    tree_remove(a);
+    step(120, &ctx);
+    CHECK(logged("coop: world: placement 000000000000c301: left the map (last seen: death word 0x6, life 3, "));
+    const unsigned quick = ms_before("placement 000000000000c301: left the map (last seen: death word 0x6, life 3, ");
+    CHECK(quick >= 33 && quick <= 48);                                           /* the time since the walk that saw it last (the walks are 33 ms apart just after a change) */
+    CHECK(line_has("placement 000000000000c301: left the map (last seen: death word 0x6, life 3, ", " ms before)"));
+    step(1000, &ctx);
+    CHECK(logged_count("placement 000000000000c301: left the map") == 1 && !logged("placement 000000000000c302: left the map"));   /* once, and only the one that left */
+    /* one that was never written to and never changed: the same line, the walks 100 ms apart */
+    step(800, &ctx);
+    log_clear();
+    tree_remove(b);
+    step(300, &ctx);
+    CHECK(logged("placement 000000000000c302: left the map (last seen: death word 0x0, life 1, "));
+    const unsigned idle = ms_before("placement 000000000000c302: left the map (last seen: death word 0x0, life 1, ");
+    CHECK(idle >= 100 && idle <= 112 && !logged("ms after the write"));
+    /* the game puts another actor in the place of one between two walks: the old one left */
+    log_clear();
+    tree_remove(c);
+    pot_at(0xC303, 62);
+    step(300, &ctx);
+    CHECK(logged("placement 000000000000c303: left the map (last seen: death word 0x0, life 1, ") && logged("lists a breakable at 62.00"));
+    /* without the trace, nothing */
+    W.trace = 0;
+    const uint64_t e = pot_at(0xC304, 63);
+    step(300, &ctx);
+    log_clear();
+    tree_remove(e);
+    step(300, &ctx);
+    CHECK(!logged("left the map"));
+    puts("PASS world game side: with the trace on, every listed breakable that leaves the registry is logged once with its last word, its last life and the time since it was last seen");
+}
+
+static unsigned walks_in(unsigned ms) {
+    const unsigned before = W.n.walks;
+    step(ms, &ctx);
+    return W.n.walks - before;
+}
+
+static void walk_period(void) {
+    /* every 100 ms (104 with the fixture's 8 ms steps) while nothing changes; every 33 ms (40) while a word or a life changes or a room break is carried out */
+    fresh();
+    const uint64_t a = pot_at(0xC501, 1);
+    join_settle();
+    const unsigned idle = walks_in(2000);
+    CHECK(idle >= 17 && idle <= 20);
+    st(fake_find(a)->death + 0x20, 0x2, 4);                                      /* the word changes: seen at the next walk, then the walks come faster */
+    step(112, &ctx);
+    const unsigned quick = walks_in(400);
+    CHECK(quick >= 9);
+    step(900, &ctx);                                                             /* nothing changes any more: back to every 100 ms */
+    const unsigned again = walks_in(2000);
+    CHECK(again >= 17 && again <= 20);
+    if (idle < 17 || idle > 20 || quick < 9 || again < 17 || again > 20) fprintf(stderr, "   (walks: idle %u, after a change %u, quiet again %u)\n", idle, quick, again);
+    /* a room break being carried out (a pot whose death never starts: the life written, nothing else changes after that) */
+    fresh();
+    const uint64_t d = pot_at(0xC601, 1);
+    fake_find(d)->deaf = 1;
+    join_settle();
+    coop_world_break(&peer, idof(0xC601), now_ms);
+    while (!item_of(0xC601)->tried_ms) step(8, &ctx);
+    const uint64_t tried = item_of(0xC601)->tried_ms;
+    while (now_ms < tried + 700) step(8, &ctx);                                  /* (the change of the life has been seen and is long past) */
+    CHECK(life_of(d) == 0 && deletes == 0);
+    const unsigned carrying = walks_in(600);
+    CHECK(carrying >= 13 && deletes == 0);
+    if (carrying < 13) fprintf(stderr, "   (walks while the room's break is carried out: %u)\n", carrying);
+    while (!deletes && now_ms < tried + 3000) step(8, &ctx);
+    CHECK(deletes == 1);
+    step(900, &ctx);                                                             /* carried out: back to every 100 ms */
+    const unsigned done = walks_in(2000);
+    CHECK(done >= 17 && done <= 20);
+    puts("PASS world game side: the walk is every 100 ms, every 33 ms while a death word or a life changes or a room break is carried out, and back to 100 ms after");
+}
+
+static void summary_carries_the_census(void) {
+    fresh();
+    W.trace = 1;
+    link_actor = add_actor("Player_Link", ~0ULL, 1, 0, 0, 0, 4);
+    pot_at(0xC701, 1);
+    add_actor("Obj_Pot_A_02", 0xC702, 1, 4, 0, 0, 3);                            /* family-named, not in the map */
+    add_actor("Obj_Pot_A_03", 0xC703, 1, 5, 0, 0, 5);
+    step(200, &ctx);
+    CHECK(line_has("coop: world: breakables listed 1, ", "the last census in TestField: 4 entries, 2 in state 4, 3 family-named (1 in state 4), 0 shaped like a breakable, Link seen 1"));
+    CHECK(!logged("(the last census: "));
+    fresh();                                                                     /* without the trace there is no census: the line says so */
+    W.trace = 0;
+    pot_at(0xC711, 1);
+    step(200, &ctx);
+    CHECK(line_has("coop: world: breakables listed 1, ", "no census taken (HOS_COOP_TRACE is off)"));
+    puts("PASS world game side: the periodic summary line carries the last census's counters (entries, state 4, family-named, shaped, Link) or says there is none");
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
@@ -904,8 +1137,11 @@ int main(int argc, char **argv) {
     vanish();
     room_breaks();
     fallback_delete();
+    idle_word_is_written();
+    only_a_requested_death_stops_the_write();
     late_pot();
     refused_and_revoked();
+    real_refusals_only();
     area_changes();
     stops_when_not_played();
     flood_of_breaks();
@@ -916,6 +1152,10 @@ int main(int argc, char **argv) {
     census_tables();
     census_beyond_the_cap();
     census_depth();
+    changes_are_logged();
+    last_sight_when_it_leaves();
+    walk_period();
+    summary_carries_the_census();
     if (failures) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;

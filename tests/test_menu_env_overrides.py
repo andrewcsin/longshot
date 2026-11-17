@@ -62,7 +62,9 @@ FIXTURE = r"""
 #include "longshot_env.h"   // (gpu/vk/compat: env_value_off, the switches' rule)
 #include "hos_wide_size.h"   // (host/: the output sizes the menu accepts, hos_output_size_valid)
 #include "display_modes.h"   // (gpu/vk/: the sizes the Output resolution offers)
+#include "vk_fsr4.h"
 using namespace mkwvk;
+namespace mkwvk { int fsr4_model_env() { return -1; } void fsr4_set_model(Fsr4Model) {} }
 // (the screen's display modes: HOS_DISPLAY_MODES names them here)
 std::vector<display_modes::Size> screen_modes() { return {}; }
 void outputs_sync() {}   // (the rows' ends and the Aspect ratio from the sizes read: not what this checks)

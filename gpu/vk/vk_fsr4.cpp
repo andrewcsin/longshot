@@ -18,6 +18,8 @@
 #include "vk_internal.h"
 #include "vk_temporal.h"
 
+#include "fsr4_models.h"
+
 #ifdef LONGSHOT_FSR
 #include <chrono>
 #include <condition_variable>
@@ -68,6 +70,10 @@ int env_switch(const char* name) {   // (-1: unset)
 }
 // (what is known of FSR on this device: -1 not yet, else an FsrWhy. Set when AMD's library has been asked)
 std::atomic<int> g_why{-1};
+// (the menu's live value, the env switch's fallback; the hook's selection is set from this before each context)
+std::atomic<int> g_model{FSR4_MODEL_AUTO};
+std::atomic<bool> g_lite_available{false};
+std::atomic<bool> g_lite_failed{false};
 }  // namespace
 
 FsrWhy fsr4_why() {
@@ -76,6 +82,31 @@ FsrWhy fsr4_why() {
     if (env_off) return FSR_ENV_OFF;
     const int w = g_why.load(std::memory_order_relaxed);
     return w < 0 ? FSR_OK : (FsrWhy)w;
+}
+
+int fsr4_model_env() {
+    static const int env = [] {
+        const char* e = getenv("RX_VK_FSR4_MODEL");
+        const int v = fsr4_models::parse_model_env(e);
+        if (e && *e && v < 0) logf("vk: AMD FSR 4: RX_VK_FSR4_MODEL=%s is not auto|lite; using Auto", e);
+        return e && *e && v < 0 ? (int)FSR4_MODEL_AUTO : v;
+    }();
+    return env;
+}
+
+Fsr4Model fsr4_model() {
+    if (!fsr4_built()) return FSR4_MODEL_AUTO;
+    const int env = fsr4_model_env();
+    if (env >= 0) return (Fsr4Model)env;
+    return (Fsr4Model)g_model.load(std::memory_order_relaxed);
+}
+
+bool fsr4_lite_available() {
+    return fsr4_built() && g_lite_available.load(std::memory_order_relaxed);
+}
+
+void fsr4_set_model(Fsr4Model model) {
+    g_model.store((int)model, std::memory_order_relaxed);
 }
 
 #ifdef LONGSHOT_FSR
@@ -124,6 +155,9 @@ struct Context {
     // the colour clamped to 1, cut every highlight at the paper white. Then it takes linear light, HDR, with AMD's own
     // exposure, and the chain does not clamp it: hdr())
     bool hdr = false;
+    Fsr4Model model = FSR4_MODEL_AUTO;      // (the requested model: the context key)
+    Fsr4Model effective = FSR4_MODEL_AUTO;  // (what AMD made: Auto when Lite fell back)
+    bool tuned = false;
     ~Context() {
         if (context) lib().destroy(&context, nullptr);
     }
@@ -174,6 +208,52 @@ void* symbol(const char* name) {
     return dlsym(lib().lib, name);
 #endif
 }
+
+#ifdef _WIN32
+std::vector<fsr4_models::ModuleScan> probe_models(const VkDeviceContext& device) {
+    const auto t0 = std::chrono::steady_clock::now();
+    auto modules = fsr4_models::scan_loaded_modules();
+    const double scan_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    size_t with_models = 0;
+    logf("vk: AMD FSR 4: models: GPU %s (vendor 0x%04x, device 0x%04x)",
+         dev.props.deviceName, dev.props.vendorID, dev.props.deviceID);
+    logf("vk: AMD FSR 4: models: scanned %zu loaded modules in %.1f ms", modules.size(), scan_ms);
+    for (const auto& m : modules) {
+        if (m.result.providers.empty()) {
+            if (m.result.reason && std::strcmp(m.result.reason, "no FSR 4 provider vtables") == 0)
+                logf("vk: AMD FSR 4: models: %s: %s", m.name.c_str(), m.result.reason);
+            continue;
+        }
+        with_models++;
+        logf("vk: AMD FSR 4: models: %s at %p (%zu bytes): %zu provider(s), shape %s, Lite %s, registry %s",
+             m.name.c_str(), (void*)m.base, m.size, m.result.providers.size(),
+             m.result.shape_ok ? "ok" : "not understood", m.result.lite_present ? "yes" : "no",
+             m.result.registry_found ? "found" : "not found");
+        for (const auto& p : m.result.providers)
+            logf("vk: AMD FSR 4: models: %s (%s) vtable %p IsSupported %p instance %p",
+                 fsr4_models::model_name(p.model), p.class_name ? p.class_name : "?",
+                 (void*)p.vtable, (void*)p.is_supported, p.instance);
+        if (m.result.shape_ok && m.result.registry_found) {
+            bool supported[fsr4_models::MODEL_COUNT] = {};
+            const auto native = fsr4_models::native_model(m.result, (void*)&device, supported);
+            fsr4_models::record_native_model(native);
+            for (int i = 0; i < fsr4_models::MODEL_COUNT; i++)
+                if (supported[i])
+                    logf("vk: AMD FSR 4: models: %s says yes for this device",
+                         fsr4_models::model_name((fsr4_models::Model)i));
+            logf("vk: AMD FSR 4: models: native model %s (device context %p)",
+                 fsr4_models::model_name(native), (const void*)&device);
+        } else {
+            logf("vk: AMD FSR 4: models: native model unknown (%s; device context %p)",
+                 !m.result.shape_ok ? "provider vtable shape not understood" : "provider registry not found",
+                 (const void*)&device);
+        }
+    }
+    if (!with_models)
+        logf("vk: AMD FSR 4: models: none of the %zu loaded modules carries the FSR 4 provider classes", modules.size());
+    return modules;
+}
+#endif
 
 /// AMD's passes tuned as the library makes them (fsr4_tune.h: measured gains, outputs bit for bit AMD's on Adrenalin 26.10.1):
 /// the device functions it is handed are ours where it makes and destroys buffers, layouts, shader modules and compute
@@ -300,6 +380,7 @@ Jobs& jobs() {
     return j;
 }
 std::atomic<bool> closing{false};   // (the window closed: no job starts, the one building leaves what it made)
+std::atomic<bool> suppressed{false};   // (the new context is built with AMD's shaders: the create hooks pass through)
 constexpr size_t kUnrollWords = 120000;              // (a layer unrolled to more than this is left rolled)
 constexpr uint64_t kBuildHeadroom = 8ull << 30;     // (memory to spare before a build starts)
 
@@ -307,6 +388,9 @@ bool on() {
     static const bool v = dev.policy.fsr4_tune;   // (device_policy.h: AMD's GPUs, unless the switch says off)
     return v;
 }
+/// The context being made is not tuned (forced Lite on a full-model card): create_buffer, create_shader_module and
+/// create_compute_pipelines pass through. cmd_dispatch is not gated: an older Auto context's tail is still served
+void suppress(bool on) { suppressed.store(on, std::memory_order_relaxed); }
 /// What the system can still commit: Windows' commit charge left (RAM and page file), Linux's available memory and free swap.
 /// True when unknown
 bool build_headroom(uint64_t* avail) {
@@ -342,6 +426,7 @@ void forget_locked(VkBuffer b) {
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL create_buffer(VkDevice d, const VkBufferCreateInfo* ci, const VkAllocationCallbacks* a, VkBuffer* b) {
+    if (suppressed.load(std::memory_order_relaxed)) return real_cb(d, ci, a, b);
     VkBufferCreateInfo c = *ci;
     const bool grow = (ci->usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) && ci->size > (64ull << 20);
     // (the tail is written with vkCmdUpdateBuffer: its buffer a transfer's destination, whatever the library asked)
@@ -543,6 +628,7 @@ bool make_layout(VkDevice d, const LayoutCopy& lc, VkPipelineLayout* layout, std
 
 VKAPI_ATTR VkResult VKAPI_CALL create_shader_module(VkDevice d, const VkShaderModuleCreateInfo* ci, const VkAllocationCallbacks* a,
                                                    VkShaderModule* m) {
+    if (suppressed.load(std::memory_order_relaxed)) return real_csm(d, ci, a, m);
     const uint32_t* code = ci->pCode;
     const size_t words = ci->codeSize / 4;
     const std::string entry = fsr4_tune::entry_name(code, words);
@@ -749,6 +835,7 @@ void build_unrolled(VkPipeline original, std::shared_ptr<const std::vector<uint3
 VKAPI_ATTR VkResult VKAPI_CALL create_compute_pipelines(VkDevice d, VkPipelineCache cache, uint32_t n,
                                                        const VkComputePipelineCreateInfo* ci, const VkAllocationCallbacks* a,
                                                        VkPipeline* p) {
+    if (suppressed.load(std::memory_order_relaxed)) return real_ccp(d, cache, n, ci, a, p);
     std::vector<VkComputePipelineCreateInfo> v(ci, ci + n);
     std::vector<VkPipelineShaderStageRequiredSubgroupSizeCreateInfo> lanes(n);
     std::vector<uint8_t> kind(n, 0);
@@ -1030,6 +1117,11 @@ bool load() {
         logf("vk: AMD FSR 4: the upscalers could not be listed");
         return no(FSR_NO_MODEL);
     }
+#ifdef _WIN32
+    const auto modules = probe_models(l.device_context);
+    for (const auto& m : modules)
+        if (!m.result.providers.empty()) fsr4_models::install(m.base, m.result);
+#endif
     std::string listed;
     unsigned best[3] = {0, 0, 0};
     for (uint64_t i = 0; i < count; i++) {
@@ -1048,6 +1140,12 @@ bool load() {
         return no(FSR_NO_MODEL);
     }
     logf("vk: AMD FSR 4: upscalers %s; using %u.%u.%u", listed.c_str(), best[0], best[1], best[2]);
+    g_lite_available = dev.props.vendorID == 0x1002 && fsr4_models::hook_installed() &&
+                       fsr4_models::has_model(fsr4_models::MODEL_LITE);
+    if (g_lite_available)
+        logf("vk: AMD FSR 4: model: Lite is available (RX_VK_FSR4_MODEL=lite selects it)");
+    else if (fsr4_models::has_model(fsr4_models::MODEL_LITE))
+        logf("vk: AMD FSR 4: model: Lite is present but its provider vtables were not hooked; Auto only");
     l.ok = true;
     g_why = FSR_OK;
     return true;
@@ -1055,9 +1153,28 @@ bool load() {
 
 /// A context for outputs of w x h, any render size up to that (the game's dynamic resolution and the Render resolution row
 /// change it every so often: one context takes them all)
-std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool hdr) {
+std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool hdr, Fsr4Model want) {
     Library& l = lib();
     auto c = std::make_shared<Context>();
+    c->model = want;
+    Fsr4Model effective = want;
+    if (effective == FSR4_MODEL_LITE && !g_lite_available.load(std::memory_order_relaxed)) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true))
+            logf("vk: AMD FSR 4: Lite was asked for but no Lite provider is hooked; using Auto");
+        effective = FSR4_MODEL_AUTO;
+    }
+    if (effective == FSR4_MODEL_LITE && g_lite_failed.load(std::memory_order_relaxed)) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true))
+            logf("vk: AMD FSR 4: Lite failed earlier in this run; using Auto");
+        effective = FSR4_MODEL_AUTO;
+    }
+    c->effective = effective;
+    const bool suppress = effective == FSR4_MODEL_LITE && fsr4_models::native_model() != fsr4_models::MODEL_LITE;
+    tune::suppress(suppress);
+    fsr4_models::set_model(effective == FSR4_MODEL_LITE ? fsr4_models::SELECT_LITE : fsr4_models::SELECT_AUTO);
+    c->tuned = tune::on() && !suppress;
     c->backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
     c->backend.deviceContext = l.device_context;
     c->version.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
@@ -1084,7 +1201,17 @@ std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool hdr) {
     c->upscale.maxUpscaleSize = {w, h};
     c->upscale.fpMessage = &on_message;
     const auto t0 = std::chrono::steady_clock::now();
-    const ffxReturnCode_t r = l.create(&c->context, &c->upscale.header, nullptr);
+    ffxReturnCode_t r = l.create(&c->context, &c->upscale.header, nullptr);
+    if ((r != FFX_API_RETURN_OK || !c->context) && effective == FSR4_MODEL_LITE && !g_lite_failed.exchange(true)) {
+        logf("vk: AMD FSR 4: AMD's library refused the Lite model; using Auto");
+        effective = FSR4_MODEL_AUTO;
+        c->effective = effective;
+        tune::suppress(false);
+        fsr4_models::set_model(fsr4_models::SELECT_AUTO);
+        c->tuned = tune::on();
+        c->context = nullptr;
+        r = l.create(&c->context, &c->upscale.header, nullptr);
+    }
     const double made_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     if (r != FFX_API_RETURN_OK || !c->context) {
         logf("vk: AMD FSR 4: its upscaler was not made (%d) for %ux%u", (int)r, w, h);
@@ -1100,6 +1227,10 @@ std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool hdr) {
     ffxQueryGetProviderVersion provider{};
     provider.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
     const bool known = l.query(&c->context, &provider.header) == FFX_API_RETURN_OK && provider.versionName;
+    const bool forced = effective == FSR4_MODEL_LITE && fsr4_models::native_model() != fsr4_models::MODEL_LITE;
+    logf("vk: AMD FSR 4: model: %s%s",
+         effective == FSR4_MODEL_LITE ? (forced ? "Lite (INT8, forced)" : "Lite (INT8, native)") : "Auto (AMD's)",
+         c->tuned ? ", tuned" : ", AMD's shaders");
     logf("vk: AMD FSR 4: FSR %s made for outputs of %ux%u (frame %llu, %.1f ms of CPU; its own %llu MB)%s",
          known ? provider.versionName : "?", w, h, (unsigned long long)texture_frame_no(), made_ms,
          (unsigned long long)(c->memory >> 20), hdr ? ", HDR colour, linear (the game's native HDR)" : "");
@@ -1172,15 +1303,17 @@ void release() {
 int prepare(VkCommandBuffer, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, bool /*native_aa*/,
             uint32_t* in_w, uint32_t* in_h, const char** why) {
     State& s = st();
+    const Fsr4Model want = fsr4_model();
     int made = 1;
     // (the game's native HDR: Context::hdr. What the game presents, not the option and the swapchain: with Native picked and
     // the game's picture not PQ, the scene is LDR. RX_VK_FSR4_HDR=0: the LDR context and the clamped colour with Native too)
     static const bool hdr_allowed = env_switch("RX_VK_FSR4_HDR") != 0;
     const bool hdr = hdr_allowed && present_native_pq.load(std::memory_order_relaxed);
-    if (!s.context || s.context->width != ow || s.context->height != oh || s.context->hdr != hdr) {
+    if (!s.context || s.context->width != ow || s.context->height != oh || s.context->hdr != hdr ||
+        s.context->model != want) {
         if (s.context && s.context->hdr != hdr) logf("vk: AMD FSR 4: made again: the game's native HDR turned %s", hdr ? "on" : "off");
         release();
-        s.context = make_context(ow, oh, hdr);
+        s.context = make_context(ow, oh, hdr, want);
         if (!s.context) return *why = "its upscaler was not made", -1;
         s.in_w = s.in_h = 0;
         made = 2;
@@ -1249,6 +1382,10 @@ bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
     barriers(cmd, out, 4);
     if (r != FFX_API_RETURN_OK) {
         logf("vk: AMD FSR 4: its dispatch failed (%d)", (int)r);
+        if (s.context->effective == FSR4_MODEL_LITE && !g_lite_failed.exchange(true)) {
+            logf("vk: AMD FSR 4: the Lite model's dispatch failed; using Auto");
+            release();   // (the next prepare makes an Auto context; the saved value stays Lite)
+        }
         return false;
     }
     // (the first evaluation, and the first resets: a camera cut each)

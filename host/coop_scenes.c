@@ -5,6 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#define strdup _strdup   /* (the Windows build for the MSVC target links without oldnames.lib, issue 439: the C runtime's own name) */
+#endif
+
 #define PLAYED_PREFIX "HavePlayedEvent."
 #define PLAYED_PREFIX_LEN (sizeof PLAYED_PREFIX - 1)
 #define MAX_FILES 200000u      /* far more than the folders scanned hold */

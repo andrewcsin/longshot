@@ -20,12 +20,14 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 HEAD = r"""
+#define _CRT_SECURE_NO_WARNINGS   // (the Windows target's CRT deprecates memcpy, which the pasted loop uses)
 #include <vulkan/vulkan.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -125,6 +127,7 @@ VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndirectCount(VkCommandBuffer, VkBuffer, VkD
 /* VERTEX_SET_SAME */
 /* INDEX_BIND_SAME */
 /* BIND_INDEX */
+/* VERTEX_BIND_RANGE */
 /* EXTENT */
 
 // ---- draw()'s vertex streams and its indirect branch, as they are in the source ----
@@ -332,6 +335,8 @@ def main():
             ("VERTEX_SET_SAME", "bool vertex_set_same("), ("INDEX_BIND_SAME", "bool index_bind_same("),
             ("BIND_INDEX", "void bind_index(")]:
         fixture = fixture.replace("/* " + token + " */", block(source, marker) + (";" if marker.startswith("struct ") else ""))
+    # (main's #590: the stream loop asks vertex_bind_range which of the 16 to bind; older sources have no such function)
+    fixture = fixture.replace("/* VERTEX_BIND_RANGE */", (block(source, "void vertex_bind_range(") + "\n") if "void vertex_bind_range(" in source else "")
     # (the helpers the two blocks bind through, where the source has them)
     extent = ""
     for marker in ("uint64_t index_extent(", "uint64_t vertex_whole_extent("):

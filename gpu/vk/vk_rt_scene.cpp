@@ -4495,7 +4495,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             logf("vk: rt inst: the camera jumped more than 30 m: the remembered models are let go but the preload set's %u", S.preloaded);
         }
         // (ours, not #727's: keptgone=0|1, RX_VK_RT_KEPT_GONE (default on), RX_VK_RT_KEPT_GONE_FRAMES (20): rt_kept_gone.h)
-        static const bool gone_env = env_int("RX_VK_RT_KEPT_GONE", 1) != 0;
+        static const bool gone_env = env_int("RX_VK_RT_KEPT_GONE", 0) != 0;   // (off since 2026-11-17: in view and not drawn is not "gone": the game culls what is hidden)
         static const uint32_t gone_frames = (uint32_t)std::clamp(env_int("RX_VK_RT_KEPT_GONE_FRAMES", 20), 4, 600);
         const int gone_word = casters::keptgone_word();
         const bool gone_on = (gone_word >= 0 ? gone_word != 0 : gone_env) && S.cam.valid;

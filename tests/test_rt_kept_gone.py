@@ -39,7 +39,7 @@ def main():
     judge = scene[scene.index("if (gone_on && r.sphere && r.seen != frame && r.frames >= 8) {"):]
     judge = judge[:judge.index("if (S.log_frame)")]
     need("kept_gone::superseded(kgv, kc)" in judge and "rem_erase();" in judge and "T.release(r.inst - 1)" in judge, "a replaced copy is released and erased, in the remembered loop")
-    need('env_int("RX_VK_RT_KEPT_GONE", 1)' in scene and "casters::keptgone_word()" in scene, "the word over the environment, default on")
+    need('env_int("RX_VK_RT_KEPT_GONE", 0)' in scene and "casters::keptgone_word()" in scene, "the word over the environment, default OFF")
     need("remembered copies let go as replaced by the game" in scene and "S.gone_by_program" in scene, "the status line counts them by program")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("Kept copies the game has replaced" in docs and "keptgone=0|1" in docs, "docs/ray-tracing.md says the rule")

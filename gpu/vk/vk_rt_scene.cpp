@@ -1618,6 +1618,8 @@ void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, 
     if (float t[3]; fs && s.ubo[0][1].addr && material_tint(s, *fs, p.key, t)) return tinted_material(S, s, *fs, p, gh, t);
     if (m.slot && fs) emission_note(S, s, *fs, m, gh, g, p.key);
     if (m.slot && fs) window_emission(S, p, m, gh);   // (ours, not #727's: a window program's slot, alpha 3 while its glow is on)
+    // (ours, not #727's: the lights this draw made stand on this material slot: the path mode's emissive list reads the slot's record, where it has one: the glow family's, or the window's own)
+    if (m.slot) emitters::note_draw_slot(m.slot, S.window_slots.count(gh) != 0 || (S.emission_owner.count(m.slot) != 0 && S.emission_owner[m.slot] == gh));
     if (m.slot) return void(S.st_mat[1]++);
     if (!fs || fs->info.texture_descriptors.empty()) return void(S.st_mat[2]++);   // (no textures: a depth-only draw of it)
     int mine = m.prog[0] == p.key ? 0 : m.prog[1] == p.key ? 1 : -1;

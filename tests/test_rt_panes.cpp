@@ -130,7 +130,7 @@ int main() {
         CHECK("the record's cone words say where they are and how many", g.type == rl::kTypeArea && at == 0 && count == 2);
         CHECK("the header says where the region is, after the largest index list", book.grid().head[7] == rg::pane_region_word(book.params()) &&
                                                                                    book.grid().head[7] == rg::kHeadWords + book.params().capacity * rg::kLightWords + rg::kTableMax * rg::kBucketWords + rg::kIndexMax);
-        CHECK("the buffer is that much larger", rg::buffer_bytes(book.params()) == (static_cast<uint64_t>(book.grid().head[7]) + static_cast<uint64_t>(book.params().capacity) * rg::kPaneLightWords) * 4);
+        CHECK("the buffer is that much larger", rg::buffer_bytes(book.params()) == (static_cast<uint64_t>(book.grid().head[7]) + static_cast<uint64_t>(book.params().capacity) * rg::kPaneLightWords) * 4 + mkwvk::rt_emissive::region_bytes(book.params().capacity));
         const uint64_t version = book.panes_version();
         book.update(in, 2.0f, 0.1);
         CHECK("a change of the gain is no change of the panes", book.panes_version() == version);

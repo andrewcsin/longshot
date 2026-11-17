@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <numeric>
 #include <unordered_map>
 #include <vector>
@@ -197,6 +198,31 @@ inline std::vector<PaneDraw> island_shapes(const std::vector<float>& world, bool
         out[i].n_patches = static_cast<uint32_t>(std::min<size_t>(list.size(), kPatchesMax));
         out[i].patches_dropped = static_cast<uint32_t>(list.size() - out[i].n_patches);
         for (uint32_t k = 0; k < out[i].n_patches; k++) out[i].patches[k] = list[k];
+    }
+    // (each shape's real triangles for the path mode to aim a ray at (rt_emissive.h): in the world, outward by the winding, the largest kTrisPerLight by area; shared with the cache of islands)
+    for (size_t i = 0; i < out.size(); i++) {
+        std::vector<std::pair<float, size_t>> by_area;   // (area, the triangle's first float)
+        for (size_t t = 0; t < island_of.size(); t++) {
+            if (shape_of[island_of[t]] != i) continue;
+            const float* a = &world[t * 9];
+            const float e1[3] = {a[3] - a[0], a[4] - a[1], a[5] - a[2]}, e2[3] = {a[6] - a[0], a[7] - a[1], a[8] - a[2]};
+            const float cx = e1[1] * e2[2] - e1[2] * e2[1], cy = e1[2] * e2[0] - e1[0] * e2[2], cz = e1[0] * e2[1] - e1[1] * e2[0];
+            by_area.push_back({0.5f * std::sqrt(cx * cx + cy * cy + cz * cz), t * 9});
+        }
+        if (by_area.size() > kTrisPerLight) {
+            std::stable_sort(by_area.begin(), by_area.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+            out[i].tris_dropped = static_cast<uint32_t>(by_area.size() - kTrisPerLight);
+            by_area.resize(kTrisPerLight);
+        }
+        auto tris = std::make_shared<std::vector<float>>();
+        tris->reserve(by_area.size() * 9);
+        for (const auto& x : by_area) {
+            const float* a = &world[x.second];
+            const int order[3] = {0, ccw ? 1 : 2, ccw ? 2 : 1};   // (a clockwise draw's triangles are turned: the normal is out of the front face)
+            for (const int k : order)
+                for (int c = 0; c < 3; c++) tris->push_back(a[k * 3 + c]);
+        }
+        out[i].tris = std::move(tris);
     }
     return out;
 }

@@ -65,6 +65,8 @@ struct DrawWindow {
     uint32_t windows = 0, glass = 0, shapes = 0;
     bool on = false;
     float bound[3]{}, flat = 0.0f, peak = 0.0f, area = 0.0f;
+    uint64_t keys[32]{};   // (the lights this draw made: the scene tells their material slot after it, note_draw_slot)
+    uint32_t nkeys = 0;
 };
 thread_local DrawWindow t_window;
 std::atomic<bool> g_pane_lights{true}, g_point{false}, g_block{false};
@@ -76,6 +78,17 @@ std::atomic<uint32_t>& list_every() {   // (RX_VK_RT_EMITTER_LIST, or the contro
 State& st() {
     static State& s = *new State;   // (never destroyed: draws may come while the process leaves)
     return s;
+}
+
+/// The draws withheld so far, one per program with the numbers of the first (S.mu held)
+std::string withheld_text(const State& S) {
+    std::string out;
+    for (const auto& kv : S.withheld) {
+        char b[360];
+        std::snprintf(b, sizeof b, "%s%016llx (%s)", out.empty() ? "" : "; ", static_cast<unsigned long long>(kv.first), kv.second.c_str());
+        out += b;
+    }
+    return out;
 }
 
 /// The status line, every kLogEvery frames with a hook call: the bulb draws by program, the lights made, merged, dropped by reason, held, the brightest
@@ -121,6 +134,20 @@ void tell(State& S, uint64_t frame) {
          "%.3f ms in all (the last %.3f ms)",
          S.list.size(), g.lights, r.lamped, r.merged, b.fading, S.book.over_capacity(), grid_params().capacity, g.cells, static_cast<double>(grid_params().cell), g.most, grid_params().per_cell, g.overflowed,
          g.dropped, g.table, g.table ? static_cast<double>(g.cells) / static_cast<double>(g.table) : 0.0, g.probes, g.indices, static_cast<double>(g.bytes) / 1048576.0, b.rebuilds, b.rebuild_ms, b.last_ms);
+    {
+        const rt_emissive::Built& em = S.book.emissive();
+        static const char* const kinds[4] = {"bulbs", "panes", "glass", "windows"};
+        std::string by_kind;
+        for (int k = 0; k < 4; k++) {
+            char b[120];
+            std::snprintf(b, sizeof b, "%s%s %u lights %u triangles %.2f m2", by_kind.empty() ? "" : "; ", kinds[k], em.lights_by_kind[k], em.tris_by_kind[k], static_cast<double>(em.area_by_kind[k]));
+            by_kind += b;
+        }
+        logf("vk: rt emitters: the emissive list (what the path mode aims rays at): %u lights, %u triangles, %.2f m2 (%s); %u with a material slot, %u triangles left out past the pool of %u; %.2f KB; "
+             "re-reads a frame are the islands line's misses; draws withheld: %s",
+             em.lights, em.triangles, static_cast<double>(em.area), by_kind.c_str(), em.with_slot, em.left_out, rt_emissive::kTrisMax, static_cast<double>(em.words.size() * 4) / 1024.0,
+             withheld_text(S).empty() ? "none" : withheld_text(S).c_str());
+    }
     logf("vk: rt emitters: islands: %llu draws' shapes taken from the cache, %llu made (%.2f ms in all, the vertices read once)", static_cast<unsigned long long>(S.cache_hits),
          static_cast<unsigned long long>(S.cache_misses), static_cast<double>(S.cache_ns) / 1.0e6);
     S.cache_hits = S.cache_misses = S.cache_ns = 0;
@@ -367,8 +394,11 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
                       static_cast<double>(e.normal[1]), static_cast<double>(e.normal[2]),
                       static_cast<double>(std::sqrt(pd.surface.sum[0] * pd.surface.sum[0] + pd.surface.sum[1] * pd.surface.sum[1] + pd.surface.sum[2] * pd.surface.sum[2]) / pd.surface.area),
                       pd.surface.tris, pd.pieces, shapes.size(), lit.cls, lit.dep, lit.exact ? "exact" : "texture taken as 1");
+        // (the path mode's emissive list: a window draw that is withheld from the emission records (cloth: no plane, a folded colour above the bound) or ruled out by paneflat= / panemax= is not in it)
+        e.withheld = e.kind == rt_emitters::kWindow && (!rt_emitters::window_emission_ok(pd.pane_flat, std::max({pd.rgb[0], pd.rgb[1], pd.rgb[2]})) || !rt_emitters::pane_allowed(e, S.live));
         if (!make_lights) continue;   // (panelights=0: the panes are no lights, the windows' state above is still kept)
         keep_light(S, frame, e, e.kind == rt_emitters::kGlass ? "a glass" : e.flat ? "a pane" : "a glowing object", detail);
+        if (t_window.nkeys < 32) t_window.keys[t_window.nkeys++] = e.key;
         if (S.probes.find(p.key) == S.probes.end() && S.probes.size() < 256) S.probes[p.key] = probe_of(s, p, d, lit, g_order.load(), pd);
     }
 }
@@ -429,6 +459,8 @@ void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io) {
         io.lights_version = S.book.lights_version(), io.grid_version = S.book.grid_version();
         io.panes_changed = io.panes_version != S.book.panes_version(), io.panes_version = S.book.panes_version();
         if (io.panes_changed) io.panes = S.book.panes();
+        io.emissive_changed = io.emissive_version != S.book.emissive_version(), io.emissive_version = S.book.emissive_version();
+        if (io.emissive_changed) io.emissive = S.book.emissive().words;
         io.capacity = grid_params().capacity;
         if (io.grid_changed) io.head.assign(g.head, g.head + rt_grid::kHeadWords), io.table = g.table, io.indices = g.indices;
         if (io.lights_changed) io.lights = S.book.lights();
@@ -470,6 +502,13 @@ uint32_t in_grid() {
 
 bool panes_point() { return g_point.load(); }
 
+void note_draw_slot(uint32_t slot, bool has_record) {
+    if (t_window.nkeys == 0) return;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    S.list.set_slot(t_window.keys, t_window.nkeys, slot, has_record);
+}
+
 WindowState window_state(uint64_t program) {
     WindowState out;
     const DrawWindow& w = t_window;
@@ -495,13 +534,7 @@ WindowState window_state(uint64_t program) {
 std::string withheld_summary() {
     State& S = st();
     std::lock_guard lk(S.mu);
-    std::string out;
-    for (const auto& kv : S.withheld) {
-        char b[360];
-        std::snprintf(b, sizeof b, "%s%016llx (%s)", out.empty() ? "" : "; ", static_cast<unsigned long long>(kv.first), kv.second.c_str());
-        out += b;
-    }
-    return out;
+    return withheld_text(S);
 }
 
 bool wants_light_block() { return g_block.load(); }

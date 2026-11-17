@@ -191,6 +191,10 @@ Lights lights(VkCommandBuffer cmd) {
             update_words(cmd, S.grid_buffer, io.head[7], io.panes.data(), io.panes.size());
             wrote = true;
         }
+        if (io.emissive_changed && !io.emissive.empty() && io.head.size() == 8) {   // (ours: the emissive triangles after the pane region, rt_emissive.h; the pool is written whole)
+            update_words(cmd, S.grid_buffer, io.head[7] + io.capacity * rt_emitters::kPatchesMax * rt_emitters::kPatchWords, io.emissive.data(), io.emissive.size());
+            wrote = true;
+        }
         if (io.lights_changed || io.grid_changed) {   // (a rebuilt grid has new numbers: the lights' words are made again with it)
             update_words(cmd, S.grid_buffer, 8, io.lights.data(), std::min<size_t>(io.lights.size(), static_cast<size_t>(io.count) * 20));
             wrote = true;

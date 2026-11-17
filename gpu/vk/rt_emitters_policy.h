@@ -61,6 +61,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -81,6 +82,7 @@ constexpr uint32_t kPaneTrisMax = 1024;    // (triangles a pane's draw may have)
 constexpr float kFlat = 0.6f;              // (|sum of area-weighted normals| / area at or above this: one-sided, a pane)
 constexpr uint32_t kPatchesMax = 8;        // (the panes of a group a light carries, for the shadow ray of `panes=point`: the largest by area; the rest are counted and not carried)
 constexpr uint32_t kPatchWords = 12;       // (a pane's words in the grid's buffer: centre and area, the half-axis u, the half-axis v, each a vec4)
+constexpr uint32_t kTrisPerLight = 512;   // (the real triangles a light carries for the path mode to aim at: the largest by area; the rest are counted)
 constexpr float kPaneFront = 0.05f;        // (metres: the shadow ray of `panes=point` ends this far in front of the pane's plane)
 constexpr float kGlassAreaMin = 0.02f;     // (square metres: a closed glowing object smaller than this is no lantern's glass; a lantern's is 0.1 and up)
 constexpr float kGlassRadiusMax = 1.5f;    // (metres: a closed object whose bounds are larger is the world's: the sphere of the same area, at its centroid)
@@ -254,6 +256,14 @@ struct Emitter {
     Patch patches[kPatchesMax]{};
     uint32_t n_patches = 0, patches_dropped = 0;
     float flatness = 1.0f;      // (a pane's |sum of area-weighted normals| / area: 1 a plane; the rule that makes it a pane is kFlat, `paneflat=` can ask for more)
+    // (the path mode's emissive triangles, rt_emissive.h: the real triangles of a pane's or a glass's shape in the world, nine floats each, outward by the winding, the largest kTrisPerLight by area;
+    // shared with the island cache; a bulb has none here, its ball is made from its place and drawn radius; the slot is the material slot of the draw's geometry once the scene has seen it)
+    std::shared_ptr<const std::vector<float>> tris;
+    uint32_t tris_dropped = 0;
+    uint32_t slot = 0xffffffffu;
+    bool slot_has_record = false;   // (the slot has an emission record to read: the glow family's, or a window's own)
+    bool withheld = false;          // (the draw is withheld from the emission records: cloth, not planes, a folded colour above the bound: not in the emissive list)
+    float drawn_radius = 0;         // (a bulb: the radius of the ball the game draws, not the light's chosen radius)
 };
 inline float peak(const Emitter& e) { return std::max({e.colour[0], e.colour[1], e.colour[2]}); }
 /// A pane's kinds: a window is a pane whose program depends on the view
@@ -441,6 +451,7 @@ inline Verdict make_bulb(const BulbDraw& d, const Tuning& t, const float* eye, u
     const float p = peak(e);
     e.range = std::clamp(e.radius * std::sqrt(p / t.cutoff), 2.0f * e.radius, std::max(t.range_max, 2.0f * e.radius));
     e.kind = kBulb, e.program = program, e.key = key_of(e.place);
+    e.drawn_radius = d.radius;
     out = e;
     return std::isfinite(e.range) ? kTaken : kNoPlace;
 }
@@ -474,6 +485,8 @@ struct PaneDraw {
     bool textured = true;                        // (a texture channel was taken as 1 in the colour: it is the program's way, and the folded colour says so)
     bool view = false;                           // (the program's colour depends on the view: the colour is the head-on value, rt_emit_eval.h fold_bound; a flat shape is a window)
     uint32_t pieces = 1;                         // (islands of the draw that are this shape: rt_emit_islands.h groups the ones that touch)
+    std::shared_ptr<const std::vector<float>> tris;   // (the shape's triangles: rt_emit_islands.h; see Emitter::tris)
+    uint32_t tris_dropped = 0;
     float pane_flat = 0.0f;                      // (the most planar of the shape's islands (each of at least kPaneAreaMin): |sum of its area-weighted normals| / its area; the shape's own, grouped, is surface.sum)
     Patch patches[kPatchesMax]{};                // (the shape's islands as rectangles: rt_emit_islands.h, the largest kPatchesMax by area)
     uint32_t n_patches = 0, patches_dropped = 0;
@@ -518,6 +531,7 @@ inline Verdict make_pane(const PaneDraw& d, const Tuning& t, const float* eye, u
     if (flat) {
         for (int i = 0; i < 3; i++) e.normal[i] = sf.sum[i] / nlen, e.colour[i] = l[i];
         std::copy(d.patches, d.patches + kPatchesMax, e.patches), e.n_patches = d.n_patches, e.patches_dropped = d.patches_dropped;
+        e.tris = d.tris, e.tris_dropped = d.tris_dropped;
         e.flatness = nlen / sf.area;
         e.radius = std::sqrt(sf.area / 3.14159265f);   // (the disc of the same area: the ray's stop)
         e.stop = std::max(e.radius, d.bound_radius);
@@ -528,6 +542,7 @@ inline Verdict make_pane(const PaneDraw& d, const Tuning& t, const float* eye, u
         // not smaller than the sphere of the same area, else that one: colour pi L)
         e.radius = glass ? std::max(d.bound_radius, disc) : disc;
         e.stop = glass ? d.bound_radius : 0.0f;
+        e.tris = d.tris, e.tris_dropped = d.tris_dropped;
         float cmax = 0.0f;
         for (int i = 0; i < 3; i++) e.colour[i] = 3.14159265f * l[i] * disc * disc / (e.radius * e.radius), cmax = std::max(cmax, e.colour[i]);
         if (cmax > t.colour_max) {
@@ -599,6 +614,11 @@ public:
     }
     /// A light a draw now gives no colour (the time of day turned it off): gone; whether there was one
     bool drop(uint64_t key) { return by_key_.erase(key) != 0; }
+    /// The material slot of the draw that made the lights `keys` (the scene knows it after the draw): the emissive list reads that slot's record
+    void set_slot(const uint64_t* keys, uint32_t n, uint32_t slot, bool has_record) {
+        for (uint32_t i = 0; i < n; i++)
+            if (const auto it = by_key_.find(keys[i]); it != by_key_.end()) it->second.slot = slot, it->second.slot_has_record = has_record;
+    }
     /// The panes (windows and flat glowing surfaces) go, the lights of the other kinds stay: `islandgap=` changed, the groups are made again from their draws; how many went
     uint32_t drop_panes() {
         uint32_t gone = 0;

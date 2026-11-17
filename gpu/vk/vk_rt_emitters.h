@@ -33,6 +33,9 @@ struct GridFrame {
     uint64_t panes_version = 0;   // (the pane region: rt_light_grid.h, shaders/rt_lights_panes.glsl; written when the set of lights or their panes changed)
     bool panes_changed = false;
     std::vector<uint32_t> panes;
+    uint64_t emissive_version = 0;   // (the emissive region: rt_emissive.h, written after the pane region)
+    bool emissive_changed = false;
+    std::vector<uint32_t> emissive;
 };
 void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io);
 /// `panes=point` (the control file, live; rt_emitters::Live): the Lamps picture and the deferred way send a pane's shadow ray to a point of one of the group's real panes
@@ -45,6 +48,9 @@ struct WindowState {
     float bound[3]{};
 };
 WindowState window_state(uint64_t program);
+/// The scene, after a lit draw's material is settled (vk_rt_scene.cpp material_note): the material slot of the geometry the lights this draw made stand on, and whether that slot has an emission
+/// record (the glow family's, or a window's own): the emissive list (rt_emissive.h) says so, the path mode reads the slot's record or its measured mean for the value
+void note_draw_slot(uint32_t slot, bool has_record);
 /// The draws withheld so far, one per program with the numbers of the first (the status line of the windows' records)
 std::string withheld_summary();
 /// `relcut=<share>` is on: the passes' hook gives the light block of the lit draws to note_light_block (once a frame), which reads the sun's colour and the ambient: the scene's light now

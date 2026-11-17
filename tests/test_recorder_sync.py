@@ -275,7 +275,9 @@ def test_loader():
     return text
 
 
-def build(cxx, headers, out, recorder_text, name, extra=(), work_text=None):
+def fixture_dir(out, name, recorder_text, work_text=None):
+    """A folder of the headers vk_recorder.h includes, for both fixtures (recorder_sync_test.cpp, recorder_exit_test.cpp): the
+    test's vk_loader.h, this vk_recorder.h, and the rest as the source has them"""
     d = out / name
     d.mkdir()
     (d / "vk_loader.h").write_text(test_loader(), encoding="utf-8")
@@ -283,6 +285,11 @@ def build(cxx, headers, out, recorder_text, name, extra=(), work_text=None):
     (d / "vk_recorder.h").write_text(recorder_text, encoding="utf-8")
     (d / "gpu_wait_stats.h").write_text((VK / "gpu_wait_stats.h").read_text(encoding="utf-8"), encoding="utf-8")
     (d / "vk_new.h").write_text((VK / "vk_new.h").read_text(encoding="utf-8"), encoding="utf-8")   # (NewNothrow, issue 1280)
+    return d
+
+
+def build(cxx, headers, out, recorder_text, name, extra=(), work_text=None):
+    d = fixture_dir(out, name, recorder_text, work_text)
     exe = d / "recorder_sync_test.exe"
     cmd = [cxx, "-std=c++20", "-include", ENV_ON_H, "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-missing-field-initializers", "-DVK_NO_PROTOTYPES",
            "-D_CRT_SECURE_NO_WARNINGS",
@@ -364,12 +371,7 @@ def exit_test(cxx, headers, out, recorder_text, name):
     """(Windows) recorder_exit_test.cpp's DLL and exe built with this vk_recorder.h; (ok, what it printed); None elsewhere"""
     if os.name != "nt":
         return None
-    d = out / name
-    d.mkdir()
-    (d / "vk_loader.h").write_text(test_loader(), encoding="utf-8")
-    (d / "vk_work.h").write_text((VK / "vk_work.h").read_text(encoding="utf-8"), encoding="utf-8")
-    (d / "vk_recorder.h").write_text(recorder_text, encoding="utf-8")
-    (d / "gpu_wait_stats.h").write_text((VK / "gpu_wait_stats.h").read_text(encoding="utf-8"), encoding="utf-8")
+    d = fixture_dir(out, name, recorder_text)
     src = str(ROOT / "tests" / "recorder_exit_test.cpp")
     flags = ["-std=c++20", "-include", ENV_ON_H, "-O2", "-Wall", "-Wextra", "-Werror", "-DVK_NO_PROTOTYPES", "-D_CRT_SECURE_NO_WARNINGS"]
     for cmd in ([cxx, *flags, "-shared", "-DRX_EXIT_DLL", "-I" + str(d), "-I" + str(headers), src, "-o", str(d / "rx_exit.dll")],

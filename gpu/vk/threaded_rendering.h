@@ -27,8 +27,20 @@ enum { AUTO = 0, ON = 1, OFF = 2 };   // (the row's values, in V-Sync's order: A
 /// it on: the game's large GPU-written tables (Hyrule Field's culling tables) can be read a frame old behind the game.
 constexpr bool kAutoEnabled = true;
 /// Auto's threshold: the logical processors the process may run on, from which it picks the render thread and the recorder
-/// thread (the game's own threads, the replay, the recorder and the parallel replay's workers beside one another)
-constexpr unsigned kAutoCpus = 12;
+/// thread (the game's own threads, the replay, the recorder and the parallel replay's workers beside one another).
+/// The game's own cores it runs on: the six virtual cores of its model (host/hos_thread.c vc_cores), the threads the
+/// game's own work is spread over.
+constexpr unsigned kGameCores = 6;
+/// Auto's threshold: the logical processors the process may run on, from which it picks the render thread and the recorder
+/// thread (the game's own threads, the replay, the recorder and the parallel replay's workers beside one another). A
+/// processor per game core, one for the replay thread and one for the recorder thread: the count at which the mode fits
+/// exactly. 12 was the same rule with a four-processor margin, and left 8-core CPUs that run it well on the serial replay.
+/// Measured on an i7-9700K (8 logical processors, RTX 3080 Ti, Windows 11): forcing the render thread on with
+/// RX_VK_ASYNC=1 beat Auto off by 5-8 % in two interleaved pairs of the Hyrule Field scene (72.2 -> 77.2 fps at 881-928
+/// draws, 70.4 -> 73.8 fps at 1,230-1,387 draws), and the rule change repeats it (74.4/72.8 -> 78.7/77.6 fps at matched
+/// draws, replay submit 8.78/9.15 -> 6.51/6.65 ms). The frame-lag caveat above (a GPU-written table read a frame old)
+/// applies to these CPUs as it does to the 12-processor ones.
+constexpr unsigned kAutoCpus = kGameCores + 2;
 
 enum class Why {
     On,            // the row says On
@@ -58,3 +70,4 @@ constexpr Choice choose(int setting, unsigned cpus, bool unsafe, bool auto_enabl
 }
 
 } // namespace mkwvk::threaded
+

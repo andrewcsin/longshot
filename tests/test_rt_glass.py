@@ -51,7 +51,7 @@ def main():
     need("if (glass::passes(n.program)) in.mask = 0;" in scene, "the scene gives the glass of a window program mask 0")
     mask = scene.index("if (glass::passes(n.program)) in.mask = 0;")
     need(scene.index("if (terrain_mask && n.terrain)") < mask < scene.index("in.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR"), "after the other rules, before the flags")
-    need(scene.count("glass::") == 6 and scene.count("vk_rt_glass.h") == 1, "hook lines in vk_rt_scene.cpp: poll, passes, report, the probe's probing and note_instance, describe_scene_instance's instance, and the include")
+    need(scene.count("glass::") == 7 and scene.count("vk_rt_glass.h") == 1, "hook lines in vk_rt_scene.cpp: poll, passes, report, the probe's probing and note_instance, describe_scene_instance's instance, note_mask, and the include")
     need("if (glass::poll() && persist) T.make_all_urgent();" in scene and scene.index("if (glass::poll() && persist)") < scene.index("if (inst::was_reset()) {"), "the store writes its rows again when the rule changes, before they are looked at")
     need("void make_all_urgent() {" in inst and "m.urgent = true;" in function(inst, "void make_all_urgent() {"), "the store's call")
     # 2. the emitters name the programs

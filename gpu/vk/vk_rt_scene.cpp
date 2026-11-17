@@ -3501,6 +3501,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         }
         hit::place(row, alpha);
         hit::tally(in.mask, alpha, why);
+        glass::note_mask(in.mask);   // (ours, not #727's: what the path mode's ray mask leaves out, counted)
         if (glass::probing()) glass::note_instance(row, n.program, GeoHash{}(n.g), in.mask, (uint32_t)n.g.count / 3, n.skinned ? 's' : n.terrain ? 't' : n.cascade ? 'c' : n.late ? 'l' : 'm');   // (ours, not #727's: what instance `row` is made of, for describe_scene_instance)
         if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
             hrec::place(row,

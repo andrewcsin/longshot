@@ -4,6 +4,7 @@
 #include "vk_rt_glass.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -27,6 +28,9 @@ struct State {
     struct Inst { uint64_t program = 0, geometry = 0; uint32_t mask = 0, triangles = 0; char kind = 0; };
     std::vector<Inst> insts;                 // (by row of the top level, while probing)
     bool probing = false, pick_now = false;
+    std::atomic<uint8_t> ray_mask{0x9f};
+    std::atomic<uint64_t> placed_now{0}, left_now{0};
+    uint64_t placed_last = 0, left_last = 0, placed_max = 0, left_max = 0;
     float pick_x = -1.0f, pick_y = -1.0f;
     uint64_t passed_frame = 0, passed_now = 0, passed_last = 0, instances_total = 0;
 };
@@ -76,6 +80,8 @@ bool poll() {
             }
         }
     }
+    S.placed_last = S.placed_now.exchange(0), S.left_last = S.left_now.exchange(0);   // (the frame's counts of what the rays' mask leaves out)
+    if (S.left_last > S.left_max) S.left_max = S.left_last, S.placed_max = S.placed_last;
     if (S.passed_frame != 0) S.passed_last = S.passed_now, S.passed_now = 0;   // (the frame's count restarts)
     S.passed_frame++;
     const bool changed = S.dirty;
@@ -91,6 +97,27 @@ bool passes(uint64_t program) {
     if (!S.windows.count(program) && !S.picked.count(program) && std::find(S.live.extra.begin(), S.live.extra.end(), program) == S.live.extra.end()) return false;
     S.passed_now++, S.instances_total++;
     return true;
+}
+
+void set_ray_mask(uint8_t mask) {
+    State& S = st();
+    if (S.ray_mask.exchange(mask) == mask) return;
+    std::lock_guard lk(S.mu);
+    S.dirty = true, S.left_max = 0, S.placed_max = 0;
+}
+
+void note_mask(uint8_t instance_mask) {
+    State& S = st();
+    const uint8_t now = S.ray_mask.load(std::memory_order_relaxed);
+    if (now == 0x9f) return;   // (the default: nothing counted)
+    S.placed_now++;
+    if ((instance_mask & 0x9f) != 0 && (instance_mask & now) == 0) S.left_now++;
+}
+
+void cards_counts(uint64_t* left, uint64_t* placed, uint64_t* left_max, uint64_t* placed_max) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    *left = S.left_last, *placed = S.placed_last, *left_max = S.left_max, *placed_max = S.placed_max;
 }
 
 void rules_changed() {

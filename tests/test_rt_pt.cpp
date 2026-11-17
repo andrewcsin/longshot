@@ -108,13 +108,15 @@ int main() {
         q.sun_alpha = 1;
         {
             pt::Live l;
-            CHECK("suncards: both by default, its words", l.sun_cards == 0 && pt::live_word(l, "suncards=cascade") && l.sun_cards == 1 && pt::live_word(l, "suncards=camera") && l.sun_cards == 2 && pt::live_word(l, "suncards=junk") && l.sun_cards == 2 && pt::live_word(l, "suncards=both") && l.sun_cards == 0);
+            CHECK("suncards: both by default, its words", l.sun_cards == 0 && pt::live_word(l, "suncards=cascade") && l.sun_cards == 1 && pt::live_word(l, "suncards=visible") && l.sun_cards == 2 && pt::live_word(l, "suncards=junk") && l.sun_cards == 2 && pt::live_word(l, "suncards=camera") && l.sun_cards == 2 && pt::live_word(l, "suncards=both") && l.sun_cards == 0);
             pt::Snapshot sc;
             CHECK("the default says nothing of the cards", pt::levers_text(sc).find("suncards") == std::string::npos);
             sc.sun_cards = 1;
             CHECK("cascade is said", pt::levers_text(sc).find("(suncards=cascade") != std::string::npos);
             sc.sun_cards = 2;
-            CHECK("camera is said", pt::levers_text(sc).find("(suncards=camera") != std::string::npos);
+            sc.cards_left = 12, sc.cards_placed = 40, sc.cards_left_max = 90, sc.cards_placed_max = 400;
+            const std::string vt = pt::levers_text(sc);
+            CHECK("visible is said, with what it leaves out", vt.find("(suncards=visible") != std::string::npos && vt.find("leaves out 12 of the 40 instances placed this frame (90 of 400 in the frame that placed the most") != std::string::npos);
         }
         CHECK("sunalpha=bits is said", pt::levers_text(q).find("baked bits alone (sunalpha=bits)") != std::string::npos);
         q.sun_alpha = 0;

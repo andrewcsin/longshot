@@ -113,7 +113,7 @@ def main():
 
     # 3b. P3: the bounce: marked blocks, one ray, the hit's colour from the reflection buffer's file, every object checked before the hit path
     hit_glsl = read(SH / "rt_refl_buf_hit.glsl")
-    need(main_cs.count("#ifdef BOUNCE") >= 2 and "bounce_radiance(" in main_cs and "RAYS_NEAREST, kMaskSun, from, 0.0, dir, pt.bounce.z" in main_cs and "rt_refl_hit_albedo(inst, prim, bary, Hp, width, area, albedo, src)" in main_cs,
+    need(main_cs.count("#ifdef BOUNCE") >= 2 and "bounce_radiance(" in main_cs and "RAYS_NEAREST, uint(pt.probe.w), from, 0.0, dir, pt.bounce.z" in main_cs and "rt_refl_hit_albedo(inst, prim, bary, Hp, width, area, albedo, src)" in main_cs,
          "the bounce: a nearest-hit ray and the hit's colour")
     need("#define hx pt" in main_cs and '#include "rt_refl_buf_hit.glsl"' in main_cs and "binding = HB + 0, std430" in hit_glsl and "#define HB 16" in main_cs and "#define HB 14" in main_cs, "the hit's file is the reflection buffer's, its bindings follow the alpha tables'")
     need("if (l > 32.0) out_radiance *= 32.0 / l;" in main_cs and "lights_reservoir(Hp, Hn, -dir, 1.0, vec3(0.04), false, g, 16u + salt, factor, diffuse_l, highlight_l, rays, had, am, 0.0);" in main_cs, "a hit has the sun and one reservoir light, a fire fly's cap")
@@ -188,8 +188,8 @@ def main():
          "if (show) k.shown_frame = now;" in host and "!reflbuf::wanted() && path::reflection_skipped(s, p, at)" in host and "bool reflection_skipped(" in path_h and "offset = skip ? 0u : k.block_offset" in refl_cpp and "return reflbuf::bind_set(cmd, p, at);" in refl_cpp and
          "rt::refl_bind_set(cmd, p, rt_guard.at, rt::refl_draw_skipped(s, p, rt_guard.at))" in read(VK / "vk_draw.cpp") and "bool guides_store(const NvnState& s, const Program& p, const DrawTargets& at) {" in read(VK / "vk_rt_guides.cpp") and "l.refl_skip = std::atoi(v) != 0;" in policy,
          "reflskip: a guided, unblended lit draw of the inline way binds the frame's block slot 0 (off) while the picture is shown and not hidden; the buffer way is left as it is; the rows are told")
-    need("k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards == 2 ? 0x97 : 0x9f" in host and "uint(pt.probe.w)" in function(main_cs, "bool escapes(") and "uint(pt.probe.w)" in function(main_cs, "bool sun_escapes(") and "k.live.sun_cards != was_sun_cards" in host and "l.sun_cards = " in policy,
-         "suncards: the sun's, the sky's and the lights' shadow rays' mask is the frame's word (0x9f both, 0x8f cascade, 0x97 camera), a change restarts")
+    need("k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards == 2 ? 0x17 : 0x9f" in host and "uint(pt.probe.w)" in function(main_cs, "bool escapes(") and main_cs.count("uint(pt.probe.w)") >= 4 and "glass::note_mask(in.mask);" in read(VK / "vk_rt_scene.cpp") and "uint(pt.probe.w)" in function(main_cs, "bool sun_escapes(") and "k.live.sun_cards != was_sun_cards" in host and "l.sun_cards = " in policy,
+         "suncards: the sun's, the sky's and the lights' shadow rays' mask is the frame's word (0x9f both, 0x8f cascade, 0x17 visible: the mask without 0x88), a change restarts")
     need("shared uint s_eye[8];" in main_cs and "atomicAdd(counts.c[kCntEyeNone + lid], s_eye[lid]);" in main_cs and "atomicAdd(s_eye[e.a > 2.5 ? 6 : 5], 1u);" in main_cs and "atomicAdd(s_emit[1], uint(min(ll, 4.0) * 1024.0));" in main_cs and "counts.c[kCntProbeRec + 3u] = floatBitsToUint(prec.a)" in main_cs and
          "const uint kCntEmitCmpN = 652u, kCntWin = 666u, kMeans = 16384u;" in slots_cs and "kCntEyeNone = 658," in policy and "kCntWinFlagged = 666," in policy and "kCntProbeRec = 670," in policy and "void rules_changed();" in read(VK / "vk_rt_glass.h"),
          "what the eye ray found at the covered pixels, the hits' kinds, the window slots' state and the probe's slot record are counted and told")

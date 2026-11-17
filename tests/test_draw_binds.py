@@ -39,7 +39,11 @@ def main():
     if source.count("vkCmdBindIndexBuffer(") != 1:
         raise SystemExit("an index buffer is bound from more than one place")
     begin = block(source, "void draw_begin_recording(")
-    if "vertex_set.on = false" not in begin or "last_ib.on = false" not in begin:
+    # (what the command buffer has bound is one object, CmdBound: a new recording forgets all of it with reset())
+    bound = block(source, "struct CmdBound {")
+    reset, keeping = block(bound, "void reset() {"), block(bound, "void reset_keeping_index() {")
+    if ("bound().reset();" not in begin or "reset_keeping_index();" not in reset or "ib.on = false" not in reset or
+            "vertex_set.on = false" not in keeping):
         raise SystemExit("a new command buffer keeps the vertex set and index buffer of the last one")
     # (the functions run below are draw_key.h's, which vk_draw.cpp includes: they were cut out of vk_draw.cpp by their text)
     key = (ROOT / "gpu" / "vk" / "draw_key.h").read_text(encoding="utf-8")

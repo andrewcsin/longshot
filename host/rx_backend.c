@@ -95,11 +95,11 @@ static inline int marks_clear_256(const uint8_t *m) {
     for (int i = 0; i < 32; i++) any |= w[i];
     return !any;
 }
-/* (the vector walk, on x86-64 and arm64: the marks read 64 to a test in vector loads from any page (SSE2's 16-byte loads,
-   AVX2's 32-byte ones in a build for AVX2, NEON's 16-byte ones on arm64), then each mark read set taken in turn. The word
-   loads (marks_clear_256, and collect_in's 32- and 8-mark tests) test only from a page aligned to their width: a range's
-   unaligned head and tail, and the pages around each set mark, go 32, 8 and 1 at a time. HOS_COLLECT_VECTOR=0: the word
-   walk, for a same-build A/B.
+/* (the vector walk, on x86-64 and arm64: the marks read 256 to a test while none is set, else 64 to a test, in vector loads
+   from any page (SSE2's 16-byte loads, AVX2's 32-byte ones in a build for AVX2, NEON's 16-byte ones on arm64), then each
+   mark read set taken in turn. The word loads (marks_clear_256, and collect_in's 32- and 8-mark tests) test only from a
+   page aligned to their width: a range's unaligned head and tail, and the pages around each set mark, go 32, 8 and 1 at a
+   time. HOS_COLLECT_VECTOR=0: the word walk, for a same-build A/B.
    The vector loads are the asm's own, not C accesses, so they race nothing in the C model (a memcpy of the marks is a
    plain read of bytes the writers store atomically): arm64's ld1 of .16b elements is sixteen single-copy atomic byte
    reads, and x86's movdqu and vmovdqu read each byte whole; the writers' granule. Like the word loads they order nothing:
@@ -170,6 +170,31 @@ static inline uint64_t marks_set64(const uint8_t *m) {
     return ~(za | zb << 16 | zc << 32 | zd << 48);   /* (the marks not 0) */
 #endif
 }
+/* (the 256 marks from m all clear? The widest step of the word walk (marks_clear_256) in the vector loads, from any page:
+   with 64 a test the long ranges, where nearly every mark is clear, were no faster than the word walk's 256, or slower
+   (SSE2: 0.9 times its speed game-free). Four accumulators, so the loads do not wait for each other) */
+static inline int marks_vclear_256(const uint8_t *m) {
+#if defined(__aarch64__)
+    marks16 a = marks_load16(m), b = marks_load16(m + 16), c = marks_load16(m + 32), d = marks_load16(m + 48);
+    for (int i = 64; i < 256; i += 64) {
+        a = vorrq_u8(a, marks_load16(m + i)), b = vorrq_u8(b, marks_load16(m + i + 16));
+        c = vorrq_u8(c, marks_load16(m + i + 32)), d = vorrq_u8(d, marks_load16(m + i + 48));
+    }
+    return !vmaxvq_u8(vorrq_u8(vorrq_u8(a, b), vorrq_u8(c, d)));
+#elif defined(__AVX2__)
+    __m256i a = marks_load32(m), b = marks_load32(m + 32);
+    for (int i = 64; i < 256; i += 64) a = _mm256_or_si256(a, marks_load32(m + i)), b = _mm256_or_si256(b, marks_load32(m + i + 32));
+    a = _mm256_or_si256(a, b);
+    return _mm256_testz_si256(a, a);
+#else
+    marks16 a = marks_load16(m), b = marks_load16(m + 16), c = marks_load16(m + 32), d = marks_load16(m + 48);
+    for (int i = 64; i < 256; i += 64) {
+        a = _mm_or_si128(a, marks_load16(m + i)), b = _mm_or_si128(b, marks_load16(m + i + 16));
+        c = _mm_or_si128(c, marks_load16(m + i + 32)), d = _mm_or_si128(d, marks_load16(m + i + 48));
+    }
+    return _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_or_si128(_mm_or_si128(a, b), _mm_or_si128(c, d)), _mm_setzero_si128())) == 0xFFFF;
+#endif
+}
 _Static_assert(A64_DIRTY_PAGES >= 64, "the vector walk reads 64 marks inside the array");
 /* (the marks of pages p, p + 1, ... below p1 read set: bit i for page p + i. With fewer than 64 left, the 64 marks that
    end at p1, or that begin at page 0, are read and those outside [p, p1) dropped: all inside the array, as
@@ -198,7 +223,7 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
         int unread = -1;
         vector = !(e && env_value_off(e));   /* (the switches' one rule: =0, false, off, no or empty turn it off) */
         if (__atomic_compare_exchange_n(&vector_on, &unread, vector, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-            hos_log("mem: the write marks' walk: %s", vector ? "64 marks a test, in " MARKS_LOADS " (HOS_COLLECT_VECTOR=0: word loads)"
+            hos_log("mem: the write marks' walk: %s", vector ? "256 marks a test, else 64, in " MARKS_LOADS " (HOS_COLLECT_VECTOR=0: word loads)"
                                                              : "word loads (HOS_COLLECT_VECTOR=0)");
     }
 #endif
@@ -213,8 +238,12 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
 #endif
         for (uint64_t p = lo >> 12; p < p1;) {
 #if HOS_MARKS_VECTOR
-            if (vector) {   /* (64 marks a test, from any page; then each mark read set, in order) */
+            if (vector) {   /* (256, else 64 marks a test, from any page; then each mark read set, in order) */
                 if (!set) {
+                    if (p + 256 <= p1 && __builtin_expect(marks_vclear_256(&a64_dirty[p]), 1)) {   /* (256 clear marks) */
+                        p += 256;
+                        continue;
+                    }
                     set = marks_from(p, p1);
                     at = p;
                     if (!set) {

@@ -2,14 +2,16 @@
 
 collect_in, its word mark test (marks_clear_256) and the vector walk's code are cut out of the source and compiled twice in
 one program against a small mark array: as the word walk (HOS_MARKS_VECTOR 0: the walk before the vector one, and the walk
-with HOS_COLLECT_VECTOR=0) and as built here (on x86-64 and arm64 the vector walk: 64 marks a test in SSE2's 16-byte loads,
-AVX2's 32-byte ones or NEON's 16-byte ones). For random marks and ranges (aligned or not, short, empty, overlapping, near
-page 0, at and past the array's end, past the guest's end, marks just outside each range, dense runs) each walk's pages
+with HOS_COLLECT_VECTOR=0) and as built here (on x86-64 and arm64 the vector walk: 256 marks a test while none is set, else 64,
+in SSE2's 16-byte loads, AVX2's 32-byte ones or NEON's 16-byte ones). For random marks and ranges (aligned or not,
+short, empty, overlapping, near page 0, at and past the array's end, past the guest's end, marks just outside each range,
+dense runs) each walk's pages
 found, their order and the marks it leaves must be a plain walk's, and the two walks' must be the same, with
-HOS_COLLECT_WIDE and HOS_COLLECT_VECTOR on and off. The fixture also checks that the steps are really taken (4096 clear
-marks: 16 tests of 256 in the word walk, 64 vector tests; 130 clear marks from page 5: 3 vector tests; 4096 set marks: 64
-vector tests, each window's marks taken from one read), that the walk is logged once with the walk and loads this run
-takes, and which vector walk is built.
+HOS_COLLECT_WIDE and HOS_COLLECT_VECTOR on and off (the switch's values by the on/off rule: off, false, no, 0 and empty turn
+the vector walk off). The fixture also checks that the steps are really taken (4096 clear marks: 16 tests of 256 in the
+word walk and in the vector walk, none of 64; 130 clear marks from page 5: 3 vector tests of 64; 600 from page 5: 2 of 256
+and 2 of 64; one mark at page 300 of 1024; 4096 set marks: 64 vector tests of 64, each window's marks taken from one read),
+that the walk is logged once with the walk and loads this run takes, and which vector walk is built.
 Each vector walk this CPU can have is built and run: on x86-64 SSE2's (built with -mno-avx2) and AVX2's (built with
 -mavx2; run where the CPU has AVX2), on arm64 NEON's. On another CPU only the word walk is built, and it is checked
 against the plain walk.
@@ -46,7 +48,7 @@ FIXTURE = r"""
 static uint8_t a64_dirty[A64_DIRTY_PAGES];
 static uint64_t guest_size = A64_DIRTY_PAGES << 12;
 static uint64_t hos_guest_size(void) { return guest_size; }
-static int word_wide_calls, wide_calls, vector_calls, logged;
+static int word_wide_calls, wide_calls, vector_calls, vector256_calls, logged;
 static char log_line[256];
 void hos_log(const char *fmt, ...) {   /* (not static: unused where the vector walk is not built) */
     va_list ap;
@@ -77,12 +79,14 @@ static int hos_ab_value(const char *name, int normal) { (void)name; return norma
 #if defined(HOS_MARKS_VECTOR) && HOS_MARKS_VECTOR
 #define BUILT 1
 #define marks_from(p, p1) (vector_calls++, marks_from(p, p1))
+#define marks_vclear_256(m) (vector256_calls++, marks_vclear_256(m))
 #else
 #define BUILT 0
 #endif
 @COLLECT_IN@
 #undef marks_clear_256
 #undef marks_from
+#undef marks_vclear_256
 
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
 static uint64_t rnd(void) {
@@ -181,34 +185,56 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    /* (the steps are taken: 4096 clear marks in 16 tests of 256, or in 64 vector tests; none with their switch off) */
+    /* (the steps are taken: 4096 clear marks in 16 tests of 256 in the word walk and in the vector walk, none with a switch
+       off; the vector walk's tests of 64 only where fewer than 256 are left) */
     memset(marks, 0, sizeof marks);
     guest_size = A64_DIRTY_PAGES << 12;
     ranges[0][0] = 0, ranges[0][1] = 4096ull << 12;
-    word_wide_calls = wide_calls = vector_calls = 0;
+    word_wide_calls = wide_calls = vector_calls = vector256_calls = 0;
     if (walk(word_collect_in, cranges, 1, got_word) != 0) return 1;
     if (walk(collect_in, cranges, 1, got) != 0) return 1;
     const int vector_on = BUILT && want_vector;
     if (word_wide_calls != (want_wide ? 16 : 0) || wide_calls != (want_wide && !vector_on ? 16 : 0) ||
-        vector_calls != (vector_on ? 64 : 0)) {
-        printf("4096 clear marks: %d and %d tests of 256, %d vector tests\n", word_wide_calls, wide_calls, vector_calls);
+        vector256_calls != (vector_on ? 16 : 0) || vector_calls != 0) {
+        printf("4096 clear marks: %d and %d word tests of 256, %d vector tests of 256, %d of 64\n", word_wide_calls, wide_calls,
+               vector256_calls, vector_calls);
         return 1;
     }
-    /* (from any page: 130 clear marks from page 5 in 3 vector tests, the last one the 64 marks that end at page 135) */
+    /* (from any page: 130 clear marks from page 5 in 3 vector tests of 64, the last one the 64 marks that end at page 135) */
     ranges[0][0] = 5ull << 12, ranges[0][1] = 135ull << 12;
-    vector_calls = 0;
+    vector_calls = vector256_calls = 0;
     if (walk(collect_in, cranges, 1, got) != 0) return 1;
-    if (vector_calls != (vector_on ? 3 : 0)) {
-        printf("130 clear marks from page 5: %d vector tests\n", vector_calls);
+    if (vector_calls != (vector_on ? 3 : 0) || vector256_calls != 0) {
+        printf("130 clear marks from page 5: %d vector tests of 64, %d of 256\n", vector_calls, vector256_calls);
         return 1;
     }
-    /* (and a dense run: 4096 set marks in 64 vector tests, each window's marks taken from one read) */
+    /* (600 clear marks from page 5: two tests of 256 from pages 5 and 261, then 88 marks in two tests of 64) */
+    ranges[0][0] = 5ull << 12, ranges[0][1] = 605ull << 12;
+    vector_calls = vector256_calls = 0;
+    if (walk(collect_in, cranges, 1, got) != 0) return 1;
+    if (vector_calls != (vector_on ? 2 : 0) || vector256_calls != (vector_on ? 2 : 0)) {
+        printf("600 clear marks from page 5: %d vector tests of 64, %d of 256\n", vector_calls, vector256_calls);
+        return 1;
+    }
+    /* (one mark, page 300 of 1024: tests of 256 from pages 0 (clear) and 256 (the mark), a test of 64 from 256 that takes it,
+       then tests of 256 from pages 301 and 557 (clear) and four of 64 for the last 211 marks) */
+    ranges[0][0] = 0, ranges[0][1] = 1024ull << 12;
+    memset(marks, 0, sizeof marks);
+    marks[300] = 1;
+    vector_calls = vector256_calls = 0;
+    if (walk(collect_in, cranges, 1, got) != 1 || got[0] != 300) return 1;
+    if (vector_calls != (vector_on ? 5 : 0) || vector256_calls != (vector_on ? 4 : 0)) {
+        printf("one mark at page 300 of 1024: %d vector tests of 64, %d of 256\n", vector_calls, vector256_calls);
+        return 1;
+    }
+    /* (and a dense run: 4096 set marks in 64 vector tests of 64, each window's marks taken from one read, after a test of
+       256 that finds a mark for each of the 61 windows with 256 left) */
     ranges[0][0] = 0, ranges[0][1] = 4096ull << 12;
     memset(marks, 1, 4096);
-    vector_calls = 0;
+    vector_calls = vector256_calls = 0;
     if (walk(collect_in, cranges, 1, got) != 4096) return 1;
-    if (vector_calls != (vector_on ? 64 : 0)) {
-        printf("4096 set marks: %d vector tests\n", vector_calls);
+    if (vector_calls != (vector_on ? 64 : 0) || vector256_calls != (vector_on ? 61 : 0)) {
+        printf("4096 set marks: %d vector tests of 64, %d of 256\n", vector_calls, vector256_calls);
         return 1;
     }
     if (logged != BUILT) {
@@ -217,7 +243,7 @@ int main(int argc, char **argv) {
     }
 #if BUILT
     /* (the line says which walk this run takes, and in which loads) */
-    const char *said = want_vector ? "mem: the write marks' walk: 64 marks a test, in " MARKS_LOADS " (HOS_COLLECT_VECTOR=0"
+    const char *said = want_vector ? "mem: the write marks' walk: 256 marks a test, else 64, in " MARKS_LOADS " (HOS_COLLECT_VECTOR=0"
                                    : "mem: the write marks' walk: word loads (HOS_COLLECT_VECTOR=0)";
     if (strncmp(log_line, said, strlen(said))) {
         printf("the walk's line: \"%s\", expected \"%s\"\n", log_line, said);

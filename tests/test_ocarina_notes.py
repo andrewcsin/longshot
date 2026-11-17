@@ -266,8 +266,18 @@ int main(int argc, char **argv) {
     oc_notes();
     const uint64_t a_word = oc_pad_word(1ULL << HOS_SW_A);   /* the A button: the low D, not the A note */
     CHECK((a_word & (1ULL << HOS_SW_L)) && !(a_word & (1ULL << HOS_SW_A)));
-    hos_oc_last_kind = 2;   /* the song lesson teaches the game's own buttons: A stays A there */
-    CHECK(oc_pad_word(1ULL << HOS_SW_A) & (1ULL << HOS_SW_A));
+    /* the Switch 2 note buttons play nothing there, other buttons pass */
+    const uint64_t sw_notes = 1ULL << HOS_SW_L | 1ULL << HOS_SW_R | 1ULL << HOS_SW_Y | 1ULL << HOS_SW_X;
+    CHECK(oc_pad_word(sw_notes) == 0);
+    CHECK(oc_pad_word(1ULL << HOS_SW_B) == 1ULL << HOS_SW_B);
+    hos_oc_last_kind = 2;   /* the song lesson too: the N64's layout, A the low D, L R Y X nothing */
+    CHECK(oc_pad_word(1ULL << HOS_SW_A) == 1ULL << HOS_SW_L);
+    CHECK(oc_pad_word(sw_notes) == 0);
+    hos_oc_beat++;
+    pad_raw_now = 1 << HOS_PAD_RS_UP;
+    oc_notes();
+    CHECK(oc_pad_word(1ULL << HOS_SW_X) == 1ULL << HOS_SW_X);   /* (the high D from the stick only) */
+    pad_raw_now = 0;
     hos_oc_last_kind = 1;
     hos_oc_beat++;
     pad_raw_now = 1 << HOS_PAD_RS_RIGHT;   /* the A note and the A button together: both notes */

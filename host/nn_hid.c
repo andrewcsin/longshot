@@ -989,6 +989,16 @@ static uint64_t oc_pad_word(uint64_t buttons) {
     if (rx_option(1, 0) || !game_in_front()) return buttons;
     static const uint64_t note_to[5] = {1ULL << HOS_SW_L, 1ULL << HOS_SW_R, 1ULL << HOS_SW_A,
                                         1ULL << HOS_SW_Y, 1ULL << HOS_SW_X};
+    /* (longshot) the Ocarina controls row's N64 / GameCube: only the N64's layout plays, in every wait, the song lesson's
+       too: the A button the low D (the L note), the right stick the other four (oc_notes), and note rows the player bound.
+       The Switch 2 note buttons play nothing, so a lesson can't take an L, R, Y or X pressed for something else */
+    if (rx_option(HOS_OPT_OCARINA_STICK, 0)) {
+        uint64_t w = buttons & ~(note_to[0] | note_to[1] | note_to[2] | note_to[3] | note_to[4]);
+        if (buttons & note_to[2]) w |= note_to[0];
+        for (int i = 0; i < 5; i++)
+            if (hos_oc_note_bits & (1ULL << i)) w |= note_to[i];
+        return w;
+    }
     uint64_t w = buttons;
     AcquireSRWLockShared(&pad_bind_lock);
     for (int i = 0; i < 5; i++) {
@@ -1003,12 +1013,6 @@ static uint64_t oc_pad_word(uint64_t buttons) {
         if (hos_oc_note_bits & (1ULL << i)) w |= note_to[i];
     }
     ReleaseSRWLockShared(&pad_bind_lock);
-    /* (the Ocarina controls row's N64 / GameCube: the A button plays the low D (the L note) as the N64's A did, and the
-       A note is the stick's, pushed right; the song lesson (kind 2) teaches the game's own buttons, so there A stays A) */
-    if (rx_option(HOS_OPT_OCARINA_STICK, 0) && hos_oc_last_kind != 2 && (buttons & note_to[2])) {
-        w |= note_to[0];
-        if (!(hos_oc_note_bits & (1ULL << 2))) w &= ~note_to[2];
-    }
     return w;
 }
 

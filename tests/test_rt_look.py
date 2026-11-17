@@ -120,8 +120,8 @@ def main():
 
     # 6. the parts: the emitter lights get the values when they are given (in the grid's book), #727's parts take a row only under their own switches and files
     frame = function(emitters, "void grid_frame(")
-    need("S.book.update(eligible, look::emitter_values(opts.rt_look), dt, tuning());" in frame, "grid_frame feeds the light grid the look values")
-    need("rt_emitters::apply_range(e, look, tuning)" in grid and "rt_emitters::apply_colour(e, look, entries_[i].fade)" in grid and "!rt_look::same_ranges(look, look_)" in grid,
+    need("S.book.update(eligible, look::emitter_values(opts.rt_look), dt, tuning(), rt_emitters::relative_cutoff(S.live.relcut, S.scene_light));" in frame, "grid_frame feeds the light grid the look values")
+    need("rt_emitters::apply_range(now.back(), look, tuning, relative_cutoff)" in grid and "rt_emitters::apply_colour(e, look, entries_[i].fade)" in grid and "!rt_look::same_ranges(look, look_)" in grid,
          "the grid's book shapes the ranges, rebuilds when they move, and puts the colours in the lights' words")
     need("* t.gain" not in policy and "kMinColour *" not in policy, "no light is made with a gain or a look setting: the lights are made as the game has them")
     need("rt::look::tint(e.colour, v.warmth)" in policy and "e.kind == kWindow ? v.lantern * v.window : v.lantern" in policy, "apply_colour: the window's strength is the lantern's times its own, then the warmth")

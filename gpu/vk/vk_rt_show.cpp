@@ -37,6 +37,7 @@
 #include "vk_gprof.h"    // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
 #include "vk_menu.h"     // (opts.rt_shown)
 #include "vk_rt_guides.h"   // (ours, not #727's: the guide buffers the Normal, Roughness, Albedo, F0 and Guide coverage views show)
+#include "vk_rt_emitters.h"   // (panes=point)
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -335,7 +336,7 @@ void draw_lamps(VkCommandBuffer cmd, State& k, Texture* color, const DrawTargets
     pc.stop[3] = list.frame == texture_frame_no() ? gain() : 0.0f;
     pc.size[0] = static_cast<int32_t>(at.width), pc.size[1] = static_cast<int32_t>(at.height);
     static const rt_show::LampFilter which = rt_show::lamp_filter_from(getenv("RX_VK_RT_SHOW_LAMPS"));   // (all, game or emitters)
-    pc.mask = rules.mask, pc.flags = static_cast<int32_t>(rt_show::lamp_flags(rules.fairy, which, rules.marks != 0));
+    pc.mask = rules.mask | (emitters::panes_point() ? 0x100u : 0u), pc.flags = static_cast<int32_t>(rt_show::lamp_flags(rules.fairy, which, rules.marks != 0));
     full_barrier(cmd, "barrier (rt show: before the picture)");   // (the scene's colour and depth, drawn before)
     {
         GprofSpan timed(cmd, "rt show: lamps picture");

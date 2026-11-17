@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdlib>
+#include <string>
 
 #include "rt_census_policy.h"
 #include "vk_rt.h"
@@ -37,6 +38,10 @@ struct Draw {
     uint32_t mesh_uv = 0;       // (mesh: the records' coordinate word, 0 when not a card)
     uint32_t mesh_tex = 0;      // (mesh: the alpha texture's handle)
 };
+
+/// The fragment stage's textures of a program as the census tells them (` tex(n): [c<buffer>+<offset> <type> #<texture> n<NVN format> i<image format> v<view format> <w>x<h>x<layers>/<levels> ...]`),
+/// for the list of the lantern lights (vk_rt_emitters.cpp), which tells a program's draw the first time it made a light
+std::string fragment_textures(const NvnState& s, const Program& p);
 
 /// A draw, before it is recorded. Only the sampled frames do anything
 void note(const NvnState& s, const Program& p, const Draw& d);

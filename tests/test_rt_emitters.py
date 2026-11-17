@@ -91,7 +91,7 @@ def main():
          "census: lit_of's program classes (solid; view; residue only on request), or its budget of reads a frame, changed")
     need("emit::lit_of(s, p, lit, accept & ~static_cast<uint32_t>(emit::kGlowFamily))" in function(part, "void pane_draw(") and "emit::glow_family_of(s, p, d, lit)" in function(part, "void pane_draw(") and 'getenv("RX_VK_RT_GLOW")' in part, "emitters: the glow classes are not the switch's")
     pane = function(part, "void pane_draw(")
-    need("emit::triangles_of(s, d, true, rt_emitters::kDrawTrisMax, world)" in pane and "rt_emitters::island_shapes(world, s.poly.front == NVN_FRONT_FACE_CCW, tuning().island_gap)" in pane and "emit::geometry_key(s, d)" in pane and
+    need("emit::triangles_of(s, d, true, rt_emitters::kDrawTrisMax, world)" in pane and "rt_emitters::island_shapes(world, s.poly.front == NVN_FRONT_FACE_CCW, gap)" in pane and "gap = gap_now(S);" in pane and "emit::geometry_key(s, d)" in pane and
          "S.list.drop(e.key)" in pane and "S.list.drop(e.key)" in function(part, "void bulb_draw("), "emitters: a pane is made of the draw's triangles with the origin, by the winding, and a dim draw drops the light")
     need("if (add_origin) m[3] += block[16], m[7] += block[17], m[11] += block[18];" in function(census, "bool triangles_of("), "census: triangles_of adds the origin only when asked")
     need('getenv("RX_VK_RT_PANE_SHARE")' in part and 'getenv("RX_VK_RT_PANES")' in part, "emitters: the panes' switches are not read")

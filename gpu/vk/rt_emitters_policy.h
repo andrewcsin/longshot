@@ -61,6 +61,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -78,6 +79,9 @@ constexpr float kPaneAreaMin = 0.04f;      // (square metres: a smaller surface 
 constexpr float kPaneAreaMax = 400.0f;     // (square metres: a larger one is the world's)
 constexpr uint32_t kPaneTrisMax = 1024;    // (triangles a pane's draw may have)
 constexpr float kFlat = 0.6f;              // (|sum of area-weighted normals| / area at or above this: one-sided, a pane)
+constexpr uint32_t kPatchesMax = 8;        // (the panes of a group a light carries, for the shadow ray of `panes=point`: the largest by area; the rest are counted and not carried)
+constexpr uint32_t kPatchWords = 12;       // (a pane's words in the grid's buffer: centre and area, the half-axis u, the half-axis v, each a vec4)
+constexpr float kPaneFront = 0.05f;        // (metres: the shadow ray of `panes=point` ends this far in front of the pane's plane)
 constexpr float kGlassAreaMin = 0.02f;     // (square metres: a closed glowing object smaller than this is no lantern's glass; a lantern's is 0.1 and up)
 constexpr float kGlassRadiusMax = 1.5f;    // (metres: a closed object whose bounds are larger is the world's: the sphere of the same area, at its centroid)
 constexpr float kGlassCell = 0.2f;         // (metres: glass within a cell is one lantern: its two layers are two draws)
@@ -199,6 +203,37 @@ inline float blend_weight(int src, int dst, float alpha) {
 /// looked at head-on, from the pane's own side: an area light like kPane's, told apart for the list, the marks and the counts
 enum Kind : uint32_t { kBulb = 0, kPane = 1, kGlass = 2, kWindow = 3 };
 inline const char* kind_name(uint32_t k) { return k == kBulb ? "bulb" : k == kPane ? "pane" : k == kGlass ? "glass" : k == kWindow ? "window" : "?"; }
+/// One real pane of a group (an island of the draw's triangles, seen as a rectangle in the group's plane): its centre, its two half-axes (vectors: the rectangle is
+/// centre + s u + t v, s and t in -1..1) and the area of the island's triangles, which is what a random pane is chosen by
+struct Patch {
+    float c[3]{}, u[3]{}, v[3]{}, area = 0;
+};
+/// The point of a pane's rectangle nearest to p (the shader's rt_pane_closest does the same), and the distance squared to it
+inline float patch_closest(const Patch& k, const float p[3], float out[3]) {
+    const float d[3] = {p[0] - k.c[0], p[1] - k.c[1], p[2] - k.c[2]};
+    const float uu = k.u[0] * k.u[0] + k.u[1] * k.u[1] + k.u[2] * k.u[2], vv = k.v[0] * k.v[0] + k.v[1] * k.v[1] + k.v[2] * k.v[2];
+    const float s = uu > 1e-12f ? std::clamp((d[0] * k.u[0] + d[1] * k.u[1] + d[2] * k.u[2]) / uu, -1.0f, 1.0f) : 0.0f;
+    const float t = vv > 1e-12f ? std::clamp((d[0] * k.v[0] + d[1] * k.v[1] + d[2] * k.v[2]) / vv, -1.0f, 1.0f) : 0.0f;
+    float d2 = 0;
+    for (int i = 0; i < 3; i++) {
+        out[i] = k.c[i] + s * k.u[i] + t * k.v[i];
+        d2 += (p[i] - out[i]) * (p[i] - out[i]);
+    }
+    return d2;
+}
+/// The pane a random number picks, by area (the shader's rt_pane_pick): the first whose running area passes pick * the total; -1 for none
+inline int patch_pick(const Patch* k, uint32_t n, float pick) {
+    float total = 0;
+    for (uint32_t i = 0; i < n; i++) total += std::max(k[i].area, 1e-6f);
+    if (n == 0) return -1;
+    float run = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        run += std::max(k[i].area, 1e-6f);
+        if (pick * total < run) return static_cast<int>(i);
+    }
+    return static_cast<int>(n) - 1;
+}
+
 struct Emitter {
     uint32_t kind = kBulb;
     float place[3]{};
@@ -215,6 +250,10 @@ struct Emitter {
     uint64_t key = 0;
     uint64_t seen = 0;          // (the frame of its last draw)
     float shown[3]{};           // (the colour it was drawn with, before the weights: for the log)
+    // (a flat pane's real panes, for `panes=point`: at most kPatchesMax, the largest by area; 40 bytes each, 320 in all, per light on the CPU; on the GPU 48 bytes each in the grid's pane region)
+    Patch patches[kPatchesMax]{};
+    uint32_t n_patches = 0, patches_dropped = 0;
+    float flatness = 1.0f;      // (a pane's |sum of area-weighted normals| / area: 1 a plane; the rule that makes it a pane is kFlat, `paneflat=` can ask for more)
 };
 inline float peak(const Emitter& e) { return std::max({e.colour[0], e.colour[1], e.colour[2]}); }
 /// A pane's kinds: a window is a pane whose program depends on the view
@@ -232,11 +271,23 @@ inline float flat_range(const Emitter& e, const Tuning& t) {
     const float reach = std::sqrt(std::max(peak(e) * e.area / t.cutoff - e.area, 0.0f));
     return std::clamp(reach, 2.0f * e.radius, std::max(t.range_max, 2.0f * e.radius));
 }
+/// A light's range for its colour and a cutoff (make_bulb's and make_pane's rules, with `t.cutoff` the cutoff asked: the sphere's irradiance C R^2 / d^2, or a flat pane's L A / (d^2 + A),
+/// fallen to it; at least two radii, at most the range cap)
+inline float range_for(const Emitter& e, const Tuning& t) {
+    if (e.kind == kPane || e.kind == kWindow ? e.flat : false) return flat_range(e, t);
+    return std::clamp(e.radius * std::sqrt(peak(e) / t.cutoff), 2.0f * e.radius, std::max(t.range_max, 2.0f * e.radius));
+}
 /// The look settings' (rt_look.h) say on a light's RANGE: a window's range follows its own strength (the window light row: the rule above for the colour it is given with, so a
 /// window turned up reaches further and one turned down less), then every light's range is scaled by the Light reach row (not under the radius). The lantern light and the warmth
 /// never change a range. The values at their defaults change nothing
-inline void apply_range(Emitter& e, const rt::look::EmitterValues& v, const Tuning& t) {
-    if (e.kind == kWindow && v.window != 1.0f && e.flat) {
+inline void apply_range(Emitter& e, const rt::look::EmitterValues& v, const Tuning& t, float relative_cutoff = 0.0f) {
+    if (relative_cutoff > 0.0f) {   // (`relcut=`: the range where the light gives that much, for the colour the passes get it with, not the fixed cutoff: see relative_cutoff)
+        Tuning relative = t;
+        relative.cutoff = relative_cutoff;
+        Emitter lit = e;
+        apply_gain(lit, e.kind == kWindow ? v.lantern * v.window : v.lantern);
+        e.range = range_for(lit, relative);
+    } else if (e.kind == kWindow && v.window != 1.0f && e.flat) {
         Emitter lit = e;
         for (float& c : lit.colour) c *= v.window;
         e.range = flat_range(lit, t);
@@ -249,6 +300,83 @@ inline void apply_colour(Emitter& e, const rt::look::EmitterValues& v, float fad
     apply_gain(e, (e.kind == kWindow ? v.lantern * v.window : v.lantern) * fade);
     rt::look::tint(e.colour, v.warmth);
 }
+// ---- the live words of the lamp shadows' control file (RX_VK_RT_LAMPS_CTL) that are the lights': what each is for is in docs/ray-tracing.md, Lantern lights in the picture ------------------
+/// `panes=centre|point` (the Lamps picture and the deferred way: where the shadow ray of a pane goes), `panelights=0|1` (RX_VK_RT_PANES), `islandgap=<x>` (RX_VK_RT_ISLAND_GAP), `relcut=<share>`,
+/// `keep=<frames>`. The defaults are today's behaviour: the centre, the panes lights, the environment's gap, no relative cut, no live keep
+struct Live {
+    bool point = false;         // (`panes=point`: a pane's shadow ray goes to a point of one of the group's real panes)
+    bool pane_lights = true;    // (`panelights=0|1`: the panes (windows and other flat glowing surfaces) are lights at all)
+    float island_gap = -1.0f;   // (`islandgap=`: -1 the environment's, else the value; a change makes the panes again from their draws)
+    float relcut = 0.0f;        // (`relcut=`: 0 the fixed numbers)
+    int keep = -1;              // (`keep=`: -1 not asked, the environment's RX_VK_RT_EMITTER_KEEP; 0 and up asked: 0 for the area as today)
+    float pane_flat = 0.0f;     // (`paneflat=<x>`: a pane needs |sum|/area of at least this to be a light, 0 the rule's kFlat only: a curved or crumpled surface (cloth, bunting) is no window)
+    float pane_max = 0.0f;      // (`panemax=<L>`: a pane whose radiance (before the gain) is above this is no light, 0 none: a glow that never changes with the time of day is no window)
+};
+/// One word: true when it is one of these words
+inline bool apply_live_word(const char* word, Live& live) {
+    if (!std::strncmp(word, "panes=", 6)) return live.point = !std::strcmp(word + 6, "point"), true;
+    if (!std::strncmp(word, "panelights=", 11)) return live.pane_lights = std::atoi(word + 11) != 0, true;
+    if (!std::strncmp(word, "islandgap=", 10)) {
+        const float v = static_cast<float>(std::atof(word + 10));
+        return live.island_gap = std::isfinite(v) && v >= 0.0f && v <= 100.0f ? v : -1.0f, true;
+    }
+    if (!std::strncmp(word, "relcut=", 7)) {
+        const float v = static_cast<float>(std::atof(word + 7));
+        return live.relcut = std::isfinite(v) && v > 0.0f ? std::min(v, 1.0f) : 0.0f, true;
+    }
+    if (!std::strncmp(word, "paneflat=", 9)) {
+        const float v = static_cast<float>(std::atof(word + 9));
+        return live.pane_flat = std::isfinite(v) && v > 0.0f ? std::min(v, 1.0f) : 0.0f, true;
+    }
+    if (!std::strncmp(word, "panemax=", 8)) {
+        const float v = static_cast<float>(std::atof(word + 8));
+        return live.pane_max = std::isfinite(v) && v > 0.0f ? v : 0.0f, true;
+    }
+    if (!std::strncmp(word, "keep=", 5)) {
+        const long v = std::strtol(word + 5, nullptr, 10);
+        return live.keep = v >= 0 && v < 10000000 ? static_cast<int>(v) : -1, true;
+    }
+    return false;
+}
+/// The file's whole text (blank-separated words): whether any of these changed
+inline bool apply_live_text(const char* text, Live& live) {
+    const Live before = live;
+    const char* gaps = " \r\n\t";
+    std::string all(text);
+    for (size_t at = all.find_first_not_of(gaps); at != std::string::npos;) {
+        const size_t end = all.find_first_of(gaps, at);
+        apply_live_word(all.substr(at, end == std::string::npos ? std::string::npos : end - at).c_str(), live);
+        at = end == std::string::npos ? end : all.find_first_not_of(gaps, end);
+    }
+    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max;
+}
+/// The scene's light now, in the units a lamp's colour has (the sun's colour is the unit): the luminance of the sun's colour plus that of the hemisphere's ambient times the game's
+/// ambient scale (the light block's words c6[20..22], c6[292..298], c6[272]: the baked probes' light is in no word of it, so by night and under cover this is the sun's or the moon's alone).
+/// 0: not read, and `relcut=` does nothing
+inline float scene_light_of(const float sun[3], const float sky[3], const float ground[3], float ambient_scale) {
+    const auto luma = [](const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
+    const float v = luma(sun) + 0.5f * (luma(sky) + luma(ground)) * ambient_scale;
+    return std::isfinite(v) && v > 0.0f ? v : 0.0f;
+}
+/// The irradiance a light must still give, by `relcut=<share>`: that share of the scene's light now; 0 (the fixed numbers: kMinColour, kPaneMin and the cutoff) when either is 0
+inline float relative_cutoff(float relcut, float scene_light) { return relcut > 0.0f && scene_light > 0.0f ? relcut * scene_light : 0.0f; }
+/// Whether a pane stays a light under `paneflat=` and `panemax=` (a light of another kind always does)
+inline bool pane_allowed(const Emitter& e, const Live& live) {
+    if (!is_pane(e) || !e.flat) return true;
+    if (live.pane_flat > 0.0f && e.flatness < live.pane_flat) return false;
+    if (live.pane_max > 0.0f && peak(e) > live.pane_max) return false;
+    return true;
+}
+/// Whether a light is on under a relative cutoff: the colour the passes get it with has a peak of at least that
+inline bool on_relative(const Emitter& lit, float cutoff) { return cutoff <= 0.0f || peak(lit) >= cutoff; }
+/// `keep=<frames>`: a held light whose draw has not come for `age` frames is as it is up to `keep`, then fades to nothing over the next quarter of that, and is let go after
+inline float keep_fade(uint64_t age, uint32_t keep) {
+    if (keep == 0 || age <= keep) return 1.0f;
+    const float quarter = 0.25f * static_cast<float>(keep);
+    return std::max(0.0f, 1.0f - static_cast<float>(age - keep) / quarter);
+}
+inline uint32_t keep_gone(uint32_t keep) { return keep + keep / 4 + 1; }
+
 /// What becomes of a held light when the grid is made: it is entered, or a game lamp is there, or another light stands for it
 enum class Fate : uint8_t { kGiven, kLamp, kMerged };
 inline const char* fate_name(Fate f) { return f == Fate::kGiven ? "yes (in the grid)" : f == Fate::kLamp ? "no (a game lamp is there)" : "no (merged)"; }
@@ -337,6 +465,8 @@ struct PaneDraw {
     bool textured = true;                        // (a texture channel was taken as 1 in the colour: it is the program's way, and the folded colour says so)
     bool view = false;                           // (the program's colour depends on the view: the colour is the head-on value, rt_emit_eval.h fold_bound; a flat shape is a window)
     uint32_t pieces = 1;                         // (islands of the draw that are this shape: rt_emit_islands.h groups the ones that touch)
+    Patch patches[kPatchesMax]{};                // (the shape's islands as rectangles: rt_emit_islands.h, the largest kPatchesMax by area)
+    uint32_t n_patches = 0, patches_dropped = 0;
 };
 /// The programs of the fairy that follows the player (the notebook: 2fd8c7ca964e5a1d, 2e3752b6acfa862a, 47bce1c7f3afec66, 48b1b70072b315bf, in every area, radius 4 to 10
 /// cm): her light is the game's lamp of type 100, not a glass
@@ -377,6 +507,8 @@ inline Verdict make_pane(const PaneDraw& d, const Tuning& t, const float* eye, u
     for (int i = 0; i < 3; i++) e.shown[i] = d.rgb[i];
     if (flat) {
         for (int i = 0; i < 3; i++) e.normal[i] = sf.sum[i] / nlen, e.colour[i] = l[i];
+        std::copy(d.patches, d.patches + kPatchesMax, e.patches), e.n_patches = d.n_patches, e.patches_dropped = d.patches_dropped;
+        e.flatness = nlen / sf.area;
         e.radius = std::sqrt(sf.area / 3.14159265f);   // (the disc of the same area: the ray's stop)
         e.stop = std::max(e.radius, d.bound_radius);
         // (where the unwindowed E = L A / (d^2 + A) has fallen to cutoff)
@@ -457,6 +589,15 @@ public:
     }
     /// A light a draw now gives no colour (the time of day turned it off): gone; whether there was one
     bool drop(uint64_t key) { return by_key_.erase(key) != 0; }
+    /// The panes (windows and flat glowing surfaces) go, the lights of the other kinds stay: `islandgap=` changed, the groups are made again from their draws; how many went
+    uint32_t drop_panes() {
+        uint32_t gone = 0;
+        for (auto it = by_key_.begin(); it != by_key_.end();) {
+            if (is_pane(it->second)) it = by_key_.erase(it), gone++;
+            else ++it;
+        }
+        return gone;
+    }
     /// Another area: every light goes; returns how many
     uint32_t clear() {
         const uint32_t n = static_cast<uint32_t>(by_key_.size());

@@ -219,6 +219,7 @@ static bool left;
 int driver_faults() { return faults; }
 bool prepare_left_workers() { return left; }
 std::string skipped_path() { return std::getenv("FIXTURE_SKIPPED"); }
+std::string precompile_in_flight() { return std::string(); }   // (ours: the stall line names the programs the workers are in; none in this fixture)
 '''
 
 WATCH_MAIN = r'''

@@ -1465,6 +1465,18 @@ void water_failed(const Program& p, int r) {
     logf("vk: rt water: the patched variant of program %016llx was refused by the driver (%d): the game's own program is drawn from now on", static_cast<unsigned long long>(p.key), r);
 }
 
+bool program_patched(const Program& p) { return p.rt_gi || p.rt_refl || p.rt_lamp || p.rt_guide || water_variant(p) != VK_NULL_HANDLE; }
+
+void precompile_report(size_t notes, size_t patched) {
+    logf("vk: precompile: the mode's pipelines: %zu of the %zu graphics notes are of programs the path-traced mode patched (guides, reflection, lamp or GI lookup, a water variant); %s", patched, notes,
+         patched ? "the preparation had the mode in its environment (RX_VK_RT with bit 64): their pipelines are built here, other ones in the pipeline cache than the game's own (keyed by the module's code)"
+                 : "none: this preparation had no mode in its environment, so the mode's pipelines (every lit program's, the water's) are made at first sight in play; prepare with RX_VK_RT=72 in the environment to have them");
+}
+
+void precompile_variants_report(size_t built) {
+    logf("vk: precompile: %zu water variants built (the mode's lighting, under their own keys)", built);
+}
+
 std::string water_report() {
     std::lock_guard lk(water_mu);
     const uint64_t now = texture_frame_no();

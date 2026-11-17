@@ -232,6 +232,11 @@ VkShaderModule water_variant(const Program& p);
 void water_failed(const Program& p, int r);
 /// The water draws since the last call by program: what the patch found, the draws a frame with the variant and with the game's lighting, and why the game's
 std::string water_report();
+/// (ours, not #727's) The preparation and the mode's pipelines. A program the mode patched (guides, reflection, lamp or GI lookup, a water variant) has other modules than the game's: its pipelines are other ones in the pipeline cache (keyed by the module's code),
+/// made when the preparation loaded the program with the mode in its environment (RX_VK_RT with bit 64), else at first sight in play
+bool program_patched(const Program& p);
+void precompile_report(size_t notes, size_t patched);
+void precompile_variants_report(size_t built);   // (the water programs' variants the preparation built)
 
 // ---- vk_rt_lights.cpp -------------------------------------------------------------------------------------------------
 /// The game's local lights (lamps, torches, the fairy), from the list it gives every lit draw (rt_lights_policy.h). RX_VK_RT_LIGHTS=1

@@ -9391,6 +9391,26 @@ void precompile_at_create() {
     predicted_check();
 }
 
+/// (ours, not #727's) The preparation of a water program's variant for a note's state: the mode's lighting, published under its own key. Counted for the log's line
+std::atomic<size_t> precompile_water_built{0};
+void precompile_water_variant(const Program& p, const PipeNote& n) {
+    if (!rt::water_variant(p)) return;
+    const auto ws = std::make_unique<NvnState>(n.s);
+    rt::water_mark(*ws);
+    const Targets wt = note_targets(n);
+    const auto wtopo = static_cast<VkPrimitiveTopology>(n.topo);
+    const uint64_t wkey = pipeline_key(p, *ws, wt, wtopo);
+    const VkPipeline wmade = build_graphics(p, *ws, wt, wtopo);
+    std::lock_guard wl(note_mu);
+    if (wmade && pipelines.find(wkey) == pipelines.end()) {
+        auto e = std::make_unique<PipeEntry>();
+        e->pipeline = wmade;
+        e->ready.store(true, std::memory_order_release);
+        pipelines.emplace(wkey, std::move(e));
+        precompile_water_built++;
+    } else if (wmade) vkDestroyPipeline(dev.device, wmade, nullptr);
+}
+
 void precompile_run(void (*progress)(size_t done, size_t total)) {
     // (longshot, RX_VK_LOAD=create: only once every note has been built into the pipeline cache, so that a load from the
     // caches alone never meets a pipeline the prepare should have compiled. The first start after a preparation builds them
@@ -9475,6 +9495,12 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         bool abandoned = false;
     };
     const size_t graphics_n = notes.size(), computes_n = computes.size(), fallbacks_n = fallbacks.size();
+    {   // (ours, not #727's: how many of the notes are of programs the path-traced mode patched: a preparation made without the mode in its environment holds none, and the mode's pipelines are made at first sight)
+        size_t patched = 0;
+        for (const auto& n : notes)
+            if (const Program* p = program_find(n->prog, n->variant)) patched += rt::program_patched(*p) ? 1 : 0;
+        rt::precompile_report(graphics_n, patched);
+    }
     Pre* pre = new Pre;
     pre->notes = std::move(notes), pre->computes = std::move(computes), pre->fallbacks = std::move(fallbacks);
     auto& next = pre->next;
@@ -9538,6 +9564,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                         e->ready.store(true, std::memory_order_release);
                         pipelines.emplace(n.key, std::move(e));
                     } else if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (unpublished: play or another note already owns the entry)
+                    precompile_water_variant(*p, n);   // (ours, not #727's: the water program's variant too, the mode's lighting, under its own key: play draws with it, and it was made at first sight)
                 }
             }
             pre->done++;
@@ -9571,7 +9598,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     }
     size_t cs_cached = 0, cs_compiled = 0, cs_failed = 0;
     const auto compute_counts = [&] {
-        cs_cached = pre->computes_cached.load(), cs_compiled = pre->computes_compiled.load(), cs_failed = pre->computes_failed.load();
+        cs_cached = pre->computes_cached.load(), cs_compiled = pre->computes_compiled.load(), cs_failed = pre->computes_failed.load()
     };
     if (gone_on) {
         compute_counts();   // (as far as they got: the stragglers go on)
@@ -9584,6 +9611,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     logf("vk: precompile: %zu programs, %zu graphics and %zu compute pipelines, %zu mesh fallback programs in %.0f ms (%.0f ms "
          "of it the caches opened, the notes and programs read)", programs_n, graphics_n, computes_n, fallbacks_n,
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), read_ms);
+    rt::precompile_variants_report(precompile_water_built.load());   // (ours, not #727's)
     logf("vk: precompile: compute pipelines: %zu kept ready (%zu from the pipeline caches, %zu compiled now), %zu not made",
          cs_cached + cs_compiled, cs_cached, cs_compiled, cs_failed);
     // (every note built, by a run that got to its end: RX_VK_LOAD=create may load them from the caches from the next start on)

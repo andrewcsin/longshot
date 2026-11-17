@@ -51,6 +51,8 @@ def main():
     need("bool water_choice(const Program& p) {" in host and "var.failed" in host and "water_vars" in host and "s.cs_push_n = kWaterMark" in host and "bool water_mode_now() { return wanted() && !hidden(mode(), opts.rt_shown) && st().live.water_light && opts.rt_pt_water == 0; }" in host and
          "rt::water_report()" in host and "the patch has not been through spirv-val" in host, "the choice: the mode shown, the word, the row, the refusal; the status by program; and it says it has not been through spirv-val")
     need('"Path tracing: water", &opts.rt_pt_water, 0, 1, 1, tx_pt_water' in read(VK / "vk_menu.cpp") and "int rt_pt_water = 0;" in read(VK / "vk_menu.h") and "l.water_light = std::atoi(v) != 0;" in read(VK / "rt_pt_policy.h"), "the row and the word")
+    need("precompile_water_variant(*p, n);" in draw and "void precompile_water_variant(const Program& p, const PipeNote& n) {" in draw and "rt::precompile_report(graphics_n, patched);" in draw and "rt::precompile_variants_report(" in draw and "bool program_patched(const Program& p)" in host,
+         "the preparation: the water variants built under their own keys, and the line that says how many notes are of patched programs")
     doc = read(ROOT / "docs" / "ray-tracing.md")
     for word in ("waterlight", "Path tracing: water", "spirv-val", "water_vars"):
         need(word in doc, "docs/ray-tracing.md: " + word)

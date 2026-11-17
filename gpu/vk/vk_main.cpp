@@ -1064,10 +1064,15 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     // NVIDIA surface: 6 images at 2x, its most, 8, from 3x up; at 4x, under two sets, the next set's later copies wait for
     // images). Under FIFO with one set's, the copies went to the GPU once the set before was shown, behind the game's next
     // frame, and the GPU's delay (vk_framegen.cpp pace_delay) grew with its own lateness. RX_VK_FG_TIMELINE=0 (the sets as
-    // before, display_main): one set's
+    // before, display_main): one set's. Under FIFO a set with more frames than the chain can ever hold spare (an NVIDIA
+    // surface, 8 images: 7x and 8x) is not presented ahead and goes out as it comes: two sets' images there only deepen
+    // FIFO's queue, two refreshes more delay (the review, 2026-11-17): one set's, as before. (present_image makes the chain
+    // again when the multiplier changes past 4x too)
     static const char* timeline_env = getenv("RX_VK_FG_TIMELINE");
     const bool timeline = !(timeline_env && env_value_off(timeline_env));
-    const uint32_t fg_sets = timeline ? 2 : 1;
+    const bool set_too_big = mode == VK_PRESENT_MODE_FIFO_KHR && caps.maxImageCount &&
+                             (uint32_t)std::max(opts.framegen, 0) > caps.maxImageCount - std::min(caps.maxImageCount, caps.minImageCount);
+    const uint32_t fg_sets = timeline && !set_too_big ? 2 : 1;
     // (at most kPresentSlotsMax over the least, present_image's frame slots: an image past them would share a slot with
     // the set still shown (docs/design.md section 13, rule 4) and cost video memory for nothing. swapchain_framegen stops at
     // 4, so two sets ask for 8 today; the cap keeps that so if it changes: HumanBean's review of #1362)

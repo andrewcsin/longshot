@@ -228,9 +228,10 @@ bool fixed_on_timeline(bool by_time, bool env_off) { return by_time && !env_off;
 /// refresh (refresh; 0: not known) after the time the frame before was given (slot; 0: none yet). The screen shows one a
 /// refresh at most, and frames presented sooner (the game's rate times the multiplier at or past the display's; a set's
 /// frames due together after it came late) waited in the swapchain, the next set's copies waiting for its images. The
-/// times a refresh apart from the last one given, as Auto's slots, not from when the thread presented it: woken late it
-/// would add that every frame and fall behind the display. A slot past by more than half a refresh (the thread held up)
-/// starts again at now
+/// times a refresh apart from the last one given, as Auto's slots, not from when the thread presented it: a wake up to a
+/// millisecond late is not added to every frame (display_main makes a present later than that the next one's slot). A
+/// slot past by more than half a refresh (the thread held up) gives now: the frame goes at once, as display_main does with
+/// any time already past
 int64_t fifo_slot(int64_t due, int64_t slot, int64_t refresh, int64_t now) {
     if (slot <= 0 || refresh <= 0) return due;
     const int64_t next = slot + refresh;
@@ -695,14 +696,15 @@ void display_main() {
         // delay (pace_delay), and keeps the even line or none, as before)
         s.line = line && s.ahead;
         s.timed = s.auto_timed || s.line;
-        // (fifo_slot's refresh; whether the swapchain is FIFO is read at each present: it is made again for a new mode)
-        const int mhz = s.line ? display_refresh_mhz() : 0;
-        s.refresh = mhz > 0 ? (int64_t)(1e12 / mhz) : 0;
         if (s.ahead) {
             static bool said;
             if (!said) said = true, logf("vk: present ahead: a set's copies submitted at once, its presents on time");
             copy_up_to(s, room);
         }
+        // (fifo_slot's refresh; whether the swapchain is FIFO is read at each present: it is made again for a new mode. Asked
+        // after the copies: once a second it asks Windows, which is not the first copy's time, taken in copy)
+        const int mhz = s.line ? display_refresh_mhz() : 0;
+        s.refresh = mhz > 0 ? (int64_t)(1e12 / mhz) : 0;
     };
     // (longshot) While a set on the game's timeline waits for its frames' times, the next one is taken as soon as it comes,
     // its copies to the GPU then for as many of its frames as the swapchain has images beside the ones this set still holds
@@ -772,14 +774,17 @@ void display_main() {
         const bool timed = s.timed;
         for (int k = 0; k < s.shown; k++) {
             int64_t due = timed ? j.set->due[k] : pace ? next_show : 0;
+            // (a frame on the game's timeline is late against its own time, below; under FIFO against its refresh slot, a
+            // refresh after the slot before, also where fifo_slot starts again from now: so a set late from the GPU or a
+            // held thread is counted, the review, 2026-11-17)
+            int64_t own = due;
             int64_t now = now_ns();
             if (s.refresh && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR) {   // (one a refresh at most)
+                if (slot > 0) own = std::max(due, slot + s.refresh);
                 const int64_t at = fifo_slot(due, slot, s.refresh, now);
                 stat.slotted += at > due && at > now;
                 due = at;
             }
-            // (a frame on the game's timeline is late against its own time, below: under FIFO its refresh slot's)
-            const int64_t own = due;
             if (due < now) due = now;
             if (!timed && due > j.at + interval + s.step) due = j.at + interval + s.step;
             if (timed && due > now + 100000000) due = now;   // (a game frame time gone wrong: not held back)

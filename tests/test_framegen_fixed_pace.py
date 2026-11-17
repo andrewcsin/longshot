@@ -124,7 +124,7 @@ static void count(const Run& r, int64_t close, int& late, int& together) {
    to be shown at a present; r.extra_max: the GPU's delay at its most over the second half */
 struct Fifo { int n, waiting, games; int64_t extra_max; int64_t present[8192], flip[8192], content[8192], game[2048]; };
 static void run_fifo(const int64_t* gaps, int sets, const int64_t* gpu, int made, int64_t refresh, int64_t screen,
-                     int64_t wake, Fifo& r) {
+                     int64_t wake, Fifo& r, bool feed = true) {
     int64_t last = 0, game_ns = 0, extra = 0, slot = 0, t = 0, done[3] = {0, 0, 0};
     r.n = 0, r.waiting = 0, r.games = 0, r.extra_max = 0;
     const auto waiting_at = [&](int64_t at) {
@@ -143,7 +143,7 @@ static void run_fifo(const int64_t* gaps, int sets, const int64_t* gpu, int made
         const bool held = t >= now + gpu[i];                               /* its copy done before the thread came */
         t = std::max(t, now + gpu[i]);                                     /* its first copy waited for */
         const int64_t at = held ? now + gpu[i] : t;
-        if (i > 0 && span * 2 <= game_ns * 3) extra = pace_delay(extra, set_extra + (at - due[0]) + 1000000, game_ns);
+        if (feed && i > 0 && span * 2 <= game_ns * 3) extra = pace_delay(extra, set_extra + (at - due[0]) + 1000000, game_ns);
         if (i >= sets / 2) r.extra_max = std::max(r.extra_max, extra);
         for (int k = 0; k <= made && i > 0; k++) {
             int64_t d = std::max(fifo_slot(due[k], slot, refresh, t), t);
@@ -310,14 +310,19 @@ int main() {
        the three sets hold the game at the display's 55 fps */
     static int64_t g1020[600];
     for (int i = 0; i < 600; i++) g1020[i] = i % 2 ? 20 * ms : 10 * ms;
-    run_fifo(g1020, 600, gpu5, 2, hz165, hz165, 300000, f);
-    CHECK(f.waiting == 0);
-    for (int i = f.n / 2; i < f.n; i++) CHECK(f.flip[i] == f.present[i] && f.flip[i] - f.flip[i - 1] >= hz165);
-    const double fps = (f.games / 2 - 1) * 1e9 / (double)(f.game[f.games - 1] - f.game[f.games / 2]);
-    CHECK(fps > 53.5 && fps < 55.1);
-    /* and the display, not the GPU, held the sets: the GPU's delay stays near the copies' own 5 ms and 1 to spare (it
-       rose to a whole game frame, 18.3 ms, when the time the thread came to a set was fed back) */
-    CHECK(f.extra_max <= 7 * ms);
+    /* each run twice: every set fed back, and none (display_main leaves a set out when its first copy waited, as_came:
+       at the refresh limit under FIFO it waits for FIFO's images, so every set is left out and the delay keeps its
+       value; the slots, later than any due time there, show the frames the same) */
+    for (const bool feed : {true, false}) {
+        run_fifo(g1020, 600, gpu5, 2, hz165, hz165, 300000, f, feed);
+        CHECK(f.waiting == 0);
+        for (int i = f.n / 2; i < f.n; i++) CHECK(f.flip[i] == f.present[i] && f.flip[i] - f.flip[i - 1] >= hz165);
+        const double fps = (f.games / 2 - 1) * 1e9 / (double)(f.game[f.games - 1] - f.game[f.games / 2]);
+        CHECK(fps > 53.5 && fps < 55.1);
+        /* and fed back, the display, not the GPU, held the sets: the GPU's delay stays near the copies' own 5 ms and 1 to
+           spare (it rose to a whole game frame, 18.3 ms, when the time the thread came to a set was fed back) */
+        CHECK(f.extra_max <= 7 * ms);
+    }
     /* 4x at 60 fps on a 239.5 Hz display taken as 240: the slots come a little faster than the screen, FIFO's images
        hold the thread back, and the screen shows them evenly at its own rate */
     static int64_t g16[600];
@@ -415,7 +420,8 @@ def check_sources(source, main_cpp):
         "display_main: a frame on the timeline is late against its own time"
 
     chain = block(main_cpp, "bool create_swapchain(", where="gpu/vk/vk_main.cpp")
-    assert "const uint32_t fg_sets = timeline ? 2 : 1;" in chain and \
+    assert "const uint32_t fg_sets = timeline && !set_too_big ? 2 : 1;" in chain and \
+        "const bool set_too_big = mode == VK_PRESENT_MODE_FIFO_KHR && caps.maxImageCount &&" in chain and \
         'getenv("RX_VK_FG_TIMELINE")' in chain and \
         "caps.minImageCount + std::min<uint32_t>(fg_sets * (uint32_t)swapchain_framegen()," in chain and \
         "(uint32_t)kPresentSlotsMax));" in chain, \

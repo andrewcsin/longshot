@@ -106,6 +106,16 @@ int main() {
         CHECK("the exact test in use is said", pt::levers_text(q).find("by the game's texture where the exact rows are") != std::string::npos);
         q.sun_exact = false;
         q.sun_alpha = 1;
+        {
+            pt::Live l;
+            CHECK("suncards: both by default, its words", l.sun_cards == 0 && pt::live_word(l, "suncards=cascade") && l.sun_cards == 1 && pt::live_word(l, "suncards=camera") && l.sun_cards == 2 && pt::live_word(l, "suncards=junk") && l.sun_cards == 2 && pt::live_word(l, "suncards=both") && l.sun_cards == 0);
+            pt::Snapshot sc;
+            CHECK("the default says nothing of the cards", pt::levers_text(sc).find("suncards") == std::string::npos);
+            sc.sun_cards = 1;
+            CHECK("cascade is said", pt::levers_text(sc).find("(suncards=cascade") != std::string::npos);
+            sc.sun_cards = 2;
+            CHECK("camera is said", pt::levers_text(sc).find("(suncards=camera") != std::string::npos);
+        }
         CHECK("sunalpha=bits is said", pt::levers_text(q).find("baked bits alone (sunalpha=bits)") != std::string::npos);
         q.sun_alpha = 0;
         q.bounce_alpha = pt::AlphaMode::kNone, q.flat_from = 2;

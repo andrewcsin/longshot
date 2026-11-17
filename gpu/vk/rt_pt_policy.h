@@ -129,6 +129,7 @@ struct Live {
     bool ptjitter = false;     // (ptjitter=1: the sample pixel of a block moves through it by frame, and the plug-in is told)
     int sunacc = 0;            // (sunacc=<frames>: the sun's direct light, at full size, is a running mean of at most this many frames while the camera stands; 0: this frame's alone)
     // the cost levers: the cut-outs' test of the bounce's rays, the specular ray's, and the depth from which a hit is flat
+    int sun_cards = 0;                            // (suncards=both|cascade|camera: which leaf cards the sun's, the sky's and the lights' shadow rays meet: 0 both (the mask 0x9f: the camera's cards, kFoliage 0x10, and the cascades', kCascade 0x08 with kCaster), 1 cascade (kFoliage out: the game's shadow map holds only the cascades'), 2 camera (kCascade out: the camera's cards only; the solid casters out of view, kCaster alone, stay))
     int sun_alpha = 0;                            // (sunalpha=exact|bits: the sun's ray, the lights' primary shadow ray and a pane's: the game's texture for a cut-out's candidate where the exact rows are (0), or the baked bits alone (1))
     AlphaMode bounce_alpha = AlphaMode::kBits;    // (bouncealpha: the diffuse bounce's rays at every depth and the shadow rays cast from their hits; bits: the baked bits, the way they were; exact: the texture too: costly)
     AlphaMode spec_alpha = AlphaMode::kBits;      // (specalpha: the specular ray and the shadow rays from its hit)
@@ -192,6 +193,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("ptscale"))) l.ptscale = std::atoi(v) == 1 || std::atoi(v) == 2 || std::atoi(v) == 4 ? std::atoi(v) : l.ptscale;
     else if ((v = value("ptjitter"))) l.ptjitter = std::atoi(v) != 0;
     else if ((v = value("sunacc"))) l.sunacc = std::min(std::max(std::atoi(v), 0), 1024);
+    else if ((v = value("suncards"))) l.sun_cards = !std::strcmp(v, "cascade") ? 1 : !std::strcmp(v, "camera") ? 2 : !std::strcmp(v, "both") ? 0 : l.sun_cards;
     else if ((v = value("sunalpha"))) l.sun_alpha = !std::strcmp(v, "bits") ? 1 : !std::strcmp(v, "exact") ? 0 : l.sun_alpha;
     else if ((v = value("bouncealpha"))) alpha_from(v, l.bounce_alpha);
     else if ((v = value("specalpha"))) alpha_from(v, l.spec_alpha);
@@ -220,7 +222,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_SUNCARDS", "suncards"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_REFLSKIP", "reflskip"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -493,6 +495,7 @@ struct Snapshot {
     int sunacc = 0;
     AlphaMode bounce_alpha = AlphaMode::kBits, spec_alpha = AlphaMode::kBits;   // (the levers' values)
     int sun_alpha = 0;
+    int sun_cards = 0;                              // (suncards: 0 both, 1 cascade, 2 camera)
     bool emis_measure = false;                      // (emismeasure on)
     bool refl_skip = false;                         // (reflskip on)
     uint64_t refl_skipped = 0;                      // (lit draws since the start whose reflection was skipped)
@@ -522,6 +525,8 @@ inline std::string levers_text(const Snapshot& s) {
     t[0] = 0;
     if (s.bounce_alpha != AlphaMode::kBits) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; cut-outs of the bounce's rays: %s", alpha_name(s.bounce_alpha));
     if (s.spec_alpha != AlphaMode::kBits) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; cut-outs of the specular ray's: %s", alpha_name(s.spec_alpha));
+    if (s.sun_cards == 1) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's rays meet the cascades' leaf cards only, not the camera's (suncards=cascade: the game's shadow map holds the cascades' alone)");
+    else if (s.sun_cards == 2) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's rays meet the camera's leaf cards only, not the cascades' (suncards=camera: a tree out of view casts no leaf shadow unless the store kept its cards)");
     if (s.sun_alpha == 1) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's cut-outs by the baked bits alone (sunalpha=bits)");
     else if (s.sun_exact) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's cut-outs by the game's texture where the exact rows are (sunalpha=exact)");
     else n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's cut-outs by the baked bits (the exact test is not in use: no exact rows, no hit records or no pipeline)");

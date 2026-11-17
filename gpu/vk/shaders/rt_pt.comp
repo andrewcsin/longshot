@@ -77,7 +77,7 @@ layout(binding = 10, std140, row_major) uniform PtFrame {
     vec4 mover;           // (the per-pixel reset: x on; y the frames a cut-short history keeps; z the change of the game's luminance, as a share, that cuts it short; w the change of the distance, as a share, that is another surface)
     mat4 prev_view_proj;  // (D0: the frame before's, as drawn: a world point to its place in that frame)
     ivec4 scaled;         // (x the indirect light's scale a side, 1 full size; y, z the sample pixel's offset in its block; w the pass: 0 the full-size pass with everything in it (denoise 0 and 1), 2 the full-size pass of denoise=2 (the sun's direct light alone, into plane 0), 1 the scaled indirect pass (the rest, at the scaled size, at 1 too))
-    ivec4 probe;          // (the pixel probe: x, y the scene pixel whose guides and game colour are written to words kCntProbe on, -1 none)
+    ivec4 probe;          // (the pixel probe: x, y the scene pixel whose guides and game colour are written to words kCntProbe on, -1 none; z: emismeasure; w: the shadow rays' instance mask, suncards: 0x9f, 0x8f or 0x97)
     vec4 emis;            // (the materials' emission: x on (emission=1), y the largest luminance one hit or pixel adds (emisclamp), z the most the game's colour over the mean emission scales it at a pixel (emispattern, 0: flat), w gain)
     vec4 lightx;          // (the lights' words: x panes=point (the lamp agent's, 1 or 0); y lightcut, the share of a pixel's lights' weight under which a kept light is traced by chance; z lightfloor, the share of the pixel's own colour under which its lights are left out; w spare)
     ivec4 cuts;           // (x: bouncealpha, the cut-outs' test for the rays of a diffuse bounce and of the bounce hits' shadow rays; y: specalpha, the same for the specular ray and its hit's; 0 exact, 1 bits (the same here), 2 none; z: flatfrom, the bounce depth from which a hit takes the instance's mean albedo, 0 never; w: the sun's direct light accumulates over this many frames in plane 0 (sunacc), 0 or 1 not)
@@ -213,7 +213,7 @@ bool pt_sun_solid(uint instance, uint prim, vec2 bary, uint seen, float t, vec3 
 /// 1 when nothing stands between from and infinity along dir (an instance of the sun's mask)
 bool escapes(vec3 from, vec3 dir, uint am) {
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, tlas, am == kAlphaNone ? RAYS_OPAQUE : RAYS, kMaskSun, from, 0.0, dir, 100000.0);
+    rayQueryInitializeEXT(q, tlas, am == kAlphaNone ? RAYS_OPAQUE : RAYS, uint(pt.probe.w), from, 0.0, dir, 100000.0);
     PT_PROCEED(q, am)
     return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
 }
@@ -222,7 +222,7 @@ bool escapes(vec3 from, vec3 dir, uint am) {
 /// the candidates it could not decide
 bool sun_escapes(vec3 from, vec3 dir, uint am) {
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, tlas, am == kAlphaNone ? RAYS_OPAQUE : RAYS, kMaskSun, from, 0.0, dir, 100000.0);
+    rayQueryInitializeEXT(q, tlas, am == kAlphaNone ? RAYS_OPAQUE : RAYS, uint(pt.probe.w), from, 0.0, dir, 100000.0);
     if (am == kAlphaNone) {
         while (rayQueryProceedEXT(q)) {}
     } else {

@@ -435,7 +435,8 @@ def main():
     if not re.search(r'if \(env_on\("HOS_HLE_STATS"\)\) \{\s*void hos_hle_stats_start\(void\);\s*hos_hle_stats_start\(\);',
                      main_c):
         raise SystemExit("FAIL: host/hos_main.c no longer starts the counters on HOS_HLE_STATS (env_on)")
-    if main_c.index('env_on("HOS_HLE_STATS")') > main_c.index("if (!reserve_guest())"):
+    # (the game's own reserve_guest is the last: --play-trace, which runs no game and returns, reserves before it)
+    if main_c.index('env_on("HOS_HLE_STATS")') > main_c.rindex("if (!reserve_guest())"):
         raise SystemExit("FAIL: host/hos_main.c starts the counters after the game's memory is set up")
 
     real = (header, hostcall, dispatch)

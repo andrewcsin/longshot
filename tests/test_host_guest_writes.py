@@ -13,7 +13,8 @@ function. Any other is on ALLOWED below with why its target is never memory the 
 What it finds, by the text: a memset, memcpy or memmove whose destination starts with a guest pointer (GP, A64_PTR,
 A64_MEM +, hos_guest_base() +, hos_guest_range, and nvn_native.c's P, PN, gw and g2h), or with a local the same
 function set from one of those (not a pointer to const). It is marked when HOS_WRITTEN, hos_mark_written or
-rx_backend.c's host_mark_written follows before the function's closing brace. What it cannot see: a write through a
+rx_backend.c's host_mark_written follows before the function's closing brace (in the trace player, which runs no game
+and answers the renderer's marks from a table of its own: its mark_pages(..., 1), OWN_MARKS). What it cannot see: a write through a
 pointer handed to another function, a store through G64 or G32 or an index, a read by the system into guest memory
 (ReadFile, a decoder), a pointer reached through another macro. Those were read one by one when this list was made.
 
@@ -41,6 +42,10 @@ DIRECT = re.compile(r"\s*" + CASTS + r"(?:" + ACCESSOR + r"\s*\(|(?:A64_MEM|hos_
 LOCAL = re.compile(r"\s*" + CASTS + r"([A-Za-z_]\w*)\b(?!\s*\()")
 ASSIGN = re.compile(r"(?<![\w.>])([A-Za-z_]\w*)\s*=\s*(?:[^;?]*\?\s*)?" + CASTS + ACCESSOR + r"\s*\(")
 MARK = re.compile(r"\b(?:HOS_WRITTEN|hos_mark_written|host_mark_written)\s*\(")
+# file -> its own mark. host/rx_trace_play.c (longshot --play-trace) puts a trace's memory into the guest window of a
+# process with no game: the renderer's marks are answered there from the player's table (play_host's collect_in), which
+# mark_pages(guest, n, 1) sets, and nothing reads the host's own. A write of its with no such mark still fails here.
+OWN_MARKS = {"host/rx_trace_play.c": re.compile(r"\bmark_pages\s*\([^;]*,\s*1\s*\)\s*;")}
 
 # file -> [(texts, reason)]: an unmarked write on a line holding one of the texts is allowed, for that reason.
 STACK = "the calling guest thread's stack, which the GPU never reads (the lifted code does not mark its stack stores either)"
@@ -110,7 +115,7 @@ ALLOWED = {
 }
 
 
-def scan(text):
+def scan(text, mark=MARK):
     """The bulk writes of guest memory in a C source's text: (line number, line, marked)"""
     lines = text.split("\n")
     found = []
@@ -132,7 +137,7 @@ def scan(text):
                 if DIRECT.match(dest) or (local and guest_locals.get(local.group(1), i + 1) <= i):
                     hit = True
             if hit:
-                found.append((i + 1, line.strip(), any(MARK.search(lines[j]) for j in range(i, end + 1))))
+                found.append((i + 1, line.strip(), any(mark.search(lines[j]) for j in range(i, end + 1))))
         start = end + 1
     return found
 
@@ -180,7 +185,7 @@ def main():
     for path in sorted((ROOT / "host").glob("*.c")):
         rel = "host/" + path.name
         allowed = ALLOWED.get(rel, [])
-        for number, line, marked in scan(path.read_text(encoding="utf-8")):
+        for number, line, marked in scan(path.read_text(encoding="utf-8"), OWN_MARKS.get(rel, MARK)):
             if marked:
                 continue
             hits = [(rel, text) for texts, _ in allowed for text in texts if text in line]

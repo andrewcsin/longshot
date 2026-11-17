@@ -173,6 +173,27 @@ int nvn_gpu_write(uint64_t gpu, const void *src, uint64_t n) {
     }
     return 1;
 }
+/* (longshot, HOS_RX_TRACE: host/rx_trace.c) The virtual pools' page tables as they are now, for a trace's player to
+   answer nvn_gpu_guest from with no game: for each live pool, as 64-bit words into out, its GPU address, its size and
+   the guest address of each of its VPAGE pages (0: not mapped). Returns how many words that is and the pools' count;
+   nothing is written when cap is less, and the caller asks again with that much room. */
+uint64_t nvn_vmap_snapshot(uint64_t *out, uint64_t cap, uint32_t *count) {
+    uint64_t need = 0;
+    uint32_t n = 0;
+    AcquireSRWLockShared(&vmap_lock);
+    for (const struct nvn_vmap *m = vmaps; m; m = m->next) need += 2 + m->size / VPAGE, n++;
+    if (need <= cap)
+        for (const struct nvn_vmap *m = vmaps; m; m = m->next) {
+            *out++ = m->gpu, *out++ = m->size;
+            memcpy(out, m->page, (size_t)(m->size / VPAGE) * sizeof *out);
+            out += m->size / VPAGE;
+        }
+    ReleaseSRWLockShared(&vmap_lock);
+    *count = n;
+    return need;
+}
+/* (the same trace's header: where the virtual pools' GPU addresses start and their page size) */
+void nvn_vmap_layout(uint64_t *vbase, uint64_t *vpage) { *vbase = VBASE, *vpage = VPAGE; }
 
 /* ---- device ---- */
 static volatile LONG depth_minus_w = 1;   /* (OoT's mode from the start: the shaders prepared before the game made its device were

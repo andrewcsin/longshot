@@ -6,8 +6,11 @@
    then the module's constructors), then nninitStartup and nnMain.
 
    Usage: <game>.exe [image.bin] [--romfs <dir>] [--user <dir>] [--trace] [--prepare-shaders] [--compile-shaders all|most]
+          <game>.exe --play-trace <file> [--frames N]   (no game: one recorded frame of the renderer's work, host/rx_trace_play.c)
    Environment: HOS_TRACE=1 (log HLE calls), HOS_MEMORY_MB (memory the game is told it has),
-                HOS_NVN_CONTINUE=1 (go on past nvnBootstrapLoader). */
+                HOS_NVN_CONTINUE=1 (go on past nvnBootstrapLoader),
+                HOS_RX_TRACE=<file> with HOS_RX_TRACE_AT=<present> (the frame after that present recorded for --play-trace,
+                host/rx_trace.c; game data: the file stays on this PC). */
 #include "hos.h"
 #ifdef TRACY_ENABLE
 #include "hos_tracy.h"
@@ -552,7 +555,8 @@ static int env_line_allowed(const char *name, const char *value) {
        the file select) */
     static const char *const by_name[] = {
         "HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_MODS", "HOS_INPUT_LIVE",
-        "HOS_INPUT_SCRIPT", "HOS_SAMPLE_ALL", "HOS_SLOW_FRAMES", "HOS_CHAIN", "HOS_WATCH", "HOS_CRASH_TEST", "LONGSHOT_BUILDER_HOME", "RX_VK_SHOTS", "RX_VK_SHOT_GO",
+        "HOS_INPUT_SCRIPT", "HOS_SAMPLE_ALL", "HOS_SLOW_FRAMES", "HOS_CHAIN", "HOS_WATCH", "HOS_CRASH_TEST", "HOS_RX_TRACE",
+        "LONGSHOT_BUILDER_HOME", "RX_VK_SHOTS", "RX_VK_SHOT_GO",
         "RX_VK_FRAMELOG", "RX_VK_HANG_DUMP", "RX_VK_DUMP", "RX_VK_DUMP_SPV", "RX_VK_DUMP_MESH_SPV", "RX_VK_DUMP_STAGES",
         "RX_VK_DUMP_FAILED", "RX_VK_IR", "RX_VK_MENU_SCRIPT"};
     for (size_t i = 0; i < sizeof by_name / sizeof *by_name; i++) names_file |= !strcmp(name, by_name[i]);
@@ -2251,7 +2255,8 @@ static int game_main(int argc, char **argv) {
        the guest, the renderer, the sound and the input; none for --prepare-shaders, HOS_HEADLESS or HOS_CRASH_WATCH=0 */
     void hos_crash_watch_start(int argc, char **argv);
     hos_crash_watch_start(argc, argv);
-    const char *image = NULL;
+    const char *image = NULL, *play_trace = NULL;
+    int play_frames = 1;
     /* (longshot) --compile-shaders all or most: what a preparation of this run builds (gpu/vk/vk_draw.cpp compile_all), over
        compile_shaders= in longshot_options.ini; as RX_VK_COMPILE_SHADERS, set before --prepare-shaders runs, wherever it stands */
     for (int i = 1; i + 1 < argc; i++)
@@ -2269,6 +2274,8 @@ static int game_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--compile-shaders") && i + 1 < argc) i++;   /* (taken above) */
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i];
         else if (!strcmp(argv[i], "--trace")) hos_trace = 1;
+        else if (!strcmp(argv[i], "--play-trace") && i + 1 < argc) play_trace = argv[++i];
+        else if (!strcmp(argv[i], "--frames") && i + 1 < argc) play_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--prepare-shaders")) {   /* (longshot) a build's last step: no game */
 #ifdef _WIN32
             _putenv("LONGSHOT_PREPARE_ONLY=1");
@@ -2284,6 +2291,16 @@ static int game_main(int argc, char **argv) {
             return 3;
         }
         else if (!image) image = argv[i];
+    }
+    if (play_trace) {   /* (longshot) --play-trace <file> [--frames N]: a frame HOS_RX_TRACE recorded played to the renderer, no
+                           game (host/rx_trace_play.c). The guest window alone is set up, where it always is: the trace's
+                           command records point into it */
+        if (!reserve_guest()) {
+            fprintf(stderr, "cannot reserve the guest window\n");
+            return 1;
+        }
+        int rx_trace_play(const char *path, int frames);
+        return rx_trace_play(play_trace, play_frames > 0 ? play_frames : 1);
     }
 #ifdef _WIN32
     {   /* (longshot) the Discord status (discord_rpc.c), a game run only (a --prepare-shaders run returned above). Linux starts
@@ -2592,7 +2609,8 @@ int main(int argc, char **argv) {
     game_argc = argc, game_argv = argv;
     int prepare_shaders = 0;
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--prepare-shaders")) prepare_shaders = 1;
+        /* (--play-trace, host/rx_trace_play.c: as a preparation here, the renderer with no window and no game) */
+        if (!strcmp(argv[i], "--prepare-shaders") || !strcmp(argv[i], "--play-trace")) prepare_shaders = 1;
         else if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--compile-shaders")) i++;
     }
     /* The builder's preparation worker needs Vulkan, but no SDL display. */

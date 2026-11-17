@@ -73,6 +73,13 @@ static int vulkan_quick(uint64_t gpu, uint64_t size) {
     CHECK(!cur || !enabled || cur->vc_held == 1);
     return quick_answer;
 }
+// (HOS_RX_TRACE's recorder, host/rx_trace.h: the wrapper tells it of the call while it records. It is off here, as in
+// every run that does not record, so the wrapper must not reach it)
+static int rx_trace_on;
+static void rx_trace_invalidate(uint64_t, uint64_t) {
+    std::fprintf(stderr, "FAIL: the recorder was called while it is off\n");
+    std::exit(1);
+}
 
 #include "actual_invalidate.inc"
 

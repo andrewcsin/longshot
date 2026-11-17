@@ -58,6 +58,7 @@ everyone. This page is what an agent does on top.
 | Measuring a change or a switch against `main` | the [measure skill](.claude/skills/measure/SKILL.md) |
 | The same input on every run (a bug again, a fix checked along a route) | [replay a recording](docs/dev/developing.md#replay-a-recording): record once, replay through the queue, read the log's `input: playback over` line |
 | Changing the GPU replay | [architecture](docs/dev/reference/architecture.md) and its rules |
+| Iterating on how a frame is drawn, with no game | [trace replay](docs/dev/reference/trace-replay.md): record one frame (`HOS_RX_TRACE`), play it (`longshot --play-trace`); when it fits and what it cannot test. A trace is game data: it never leaves the PC |
 | How a part works | the [reference pages](docs/dev/README.md#reference) |
 | Signing in, a fork, pull requests and reviews | [Tooling's docs/forge.md](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/docs/forge.md) |
 | Posting a claim, finding, PR, blocker or finished task | the [team-updates skill](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/team-updates/SKILL.md) |

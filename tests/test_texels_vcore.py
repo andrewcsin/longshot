@@ -31,6 +31,12 @@ typedef struct { int xoffset, yoffset, zoffset, width, height, depth; } NVNcopyR
 typedef struct { int kind, done; nvn_tex t; unsigned level, layer0; NVNcopyRegion r; size_t row, img; uint8_t *data; } early_call;
 static int started = 1;
 static int keep_early(early_call *c) { (void)c; return 0; }
+/* (HOS_RX_TRACE's recorder, host/rx_trace.h: the wrappers reach it only while it records, which is off here) */
+static int rx_trace_on;
+static void rx_trace_read_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst, size_t row,
+                                 size_t img) { (void)t, (void)level, (void)layer0, (void)r, (void)dst, (void)row, (void)img; }
+static void rx_trace_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src,
+                                  size_t row, size_t img) { (void)t, (void)level, (void)layer0, (void)r, (void)src, (void)row, (void)img; }
 static int nvn_fmt_bpb(int f, int *bw, int *bh) { (void)f; *bw = *bh = 1; return 4; }
 static int held = 1, during = -1, calls = 0;
 int hos_vcore_away(void) { if (!held) return 0; held = 0; return 1; }

@@ -109,6 +109,7 @@ def main():
         exe = Path(folder) / "picture.exe"
         src.write_text(HARNESS + '\n#include "control.h"\n'
                        + '\nstatic volatile LONG presents;\nstatic uint64_t control_picture;\n'
+                       + '\n/* (HOS_RX_TRACE, off: its recorder is reached only while it records) */\nstatic int rx_trace_on;\nstatic void rx_trace_present(const nvn_tex *t, const int c[4]) { (void)t, (void)c; }\nstatic void rx_trace_presented(void) {}\n'
                        + '\n'.join((observe, read, dispatch, stock, trial)) + CASES, encoding="utf-8")
         subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"),
                         str(src), "-o", str(exe)], check=True)

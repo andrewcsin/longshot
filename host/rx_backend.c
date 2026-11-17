@@ -16,6 +16,7 @@
 #include "control.h"
 #include "../gpu/vk/compat/longshot_env.h"   /* (env_value_off: the switches' one rule) */
 #include "audio_output_devices.h"
+#include "rx_trace.h"   /* (HOS_RX_TRACE: one frame of the calls below recorded, host/rx_trace.c) */
 int hos_monitor_count(void);
 int hos_monitor_info(int index, MkwVkMonitor *out);
 void hos_monitor_select(const char *id);
@@ -310,6 +311,11 @@ static int64_t host_collect(uint32_t **pages) {
 /* (only within the given guest ranges: the submit-time capture of the mirrored pools, a small part of the 20 ms the
    whole collection takes) */
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { return collect_in(ranges, n, pages); }
+/* (HOS_RX_TRACE's recorder, host/rx_trace.c) the same marks over every GPU-visible range, as host_collect takes them, into
+   the caller's own room for the ranges: host_collect's is the renderer's, which calls it from one thread at a time */
+int64_t rx_trace_collect(uint64_t (*ranges)[2], int max, uint32_t **pages) {
+    return collect_in(ranges, hos_gpu_guest_ranges(ranges, max), pages);
+}
 #else
 static int64_t host_collect(uint32_t **pages) {
     int64_t n = -1;
@@ -317,6 +323,7 @@ static int64_t host_collect(uint32_t **pages) {
     return n;
 }
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { (void)ranges, (void)n; *pages = 0; return 0; }
+int64_t rx_trace_collect(uint64_t (*ranges)[2], int max, uint32_t **pages) { (void)ranges, (void)max; *pages = 0; return -1; }
 #endif
 static void host_free_pages(uint32_t *pages) { free(pages); }
 static void host_mark_written(const void *p, uint64_t n) {
@@ -530,6 +537,7 @@ static const MkwVkHost vk_host = {
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
+static const MkwVkHost *host_given = &vk_host;   /* (what load_vulkan hands the back end: the game's, or a trace player's) */
 static HMODULE vk_module;   /* (the last back end loaded: rx_close_asked) */
 
 /* The game registers its first textures and samplers before the window's thread starts the renderer (NVN is up
@@ -621,7 +629,7 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
         hos_log("rx: %s has no mkwvk_init: nothing is drawn", path);
         return NULL;
     }
-    const MkwVkRenderer *r = init(&vk_host);
+    const MkwVkRenderer *r = init(host_given);
     if (!r) {
         hos_log("rx: mkwvk_init returned NULL: nothing is drawn");
         return NULL;
@@ -634,6 +642,7 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
 }
 
 int rx_start(void *hwnd) {
+    rx_trace_init();   /* (HOS_RX_TRACE: before the calls kept from before the start are handed over, so it sees them) */
     /* (longshot: Vulkan, the only renderer; RX_BACKEND, which once picked the WebGPU one, is not read) */
     const char *dll = "longshot_vk.dll";
     const MkwVkRenderer *r = load_vulkan(dll);
@@ -657,6 +666,12 @@ int rx_start(void *hwnd) {
 int rx_prepare_shaders(void) {
     const MkwVkRenderer *r = load_vulkan("longshot_vk.dll");
     return r && r->start(NULL);
+}
+/* (longshot) longshot --play-trace (host/rx_trace_play.c): the Vulkan back end loaded with the player's host functions
+   in place of the game's, for the player to start and call itself. NULL when it did not load (logged) */
+const MkwVkRenderer *rx_load_for_trace(const MkwVkHost *host) {
+    host_given = host;
+    return load_vulkan("longshot_vk.dll");
 }
 /* (longshot) the window is being closed: a back end still preparing its shaders stops and keeps what it made first (a few
    seconds at most). One without the export (an older one) has nothing to keep */
@@ -689,10 +704,15 @@ const char *rx_describe(void) { return vk ? vk->describe() : wgr_describe(); }
 void rx_stats(int64_t *draws, int64_t *skipped, int64_t *pipelines) {
     vk ? vk->stats(draws, skipped, pipelines) : wgr_stats(draws, skipped, pipelines);
 }
-void rx_nvn_submit(const uint64_t *handles, int n) { vk ? vk->nvn_submit(handles, n) : wgr_nvn_submit(handles, n); }
+void rx_nvn_submit(const uint64_t *handles, int n) {
+    if (rx_trace_on) rx_trace_submit(handles, n, 0, 0);
+    vk ? vk->nvn_submit(handles, n) : wgr_nvn_submit(handles, n);
+}
 void rx_nvn_submit_q(const uint64_t *handles, int n, uint64_t queue) {
-    if (vk && vk->nvn_submit_q) vk->nvn_submit_q(handles, n, queue);
-    else rx_nvn_submit(handles, n);
+    if (vk && vk->nvn_submit_q) {
+        if (rx_trace_on) rx_trace_submit(handles, n, queue, 1);
+        vk->nvn_submit_q(handles, n, queue);
+    } else rx_nvn_submit(handles, n);
 }
 uint64_t rx_nvn_fence(void) { return vk ? vk->nvn_fence() : wgr_nvn_fence(); }
 uint64_t rx_nvn_fence_q(uint64_t queue) { return vk && vk->nvn_fence_q ? vk->nvn_fence_q(queue) : rx_nvn_fence(); }
@@ -704,7 +724,10 @@ int rx_nvn_wait(uint64_t fence, uint64_t timeout_ns) {
 void rx_wait_writebacks_reading(const void *p, uint64_t n) {
     vk ? vk->wait_writebacks_reading(p, n) : wgr_wait_writebacks_reading(p, n);
 }
-void rx_nvn_finish(void) { vk ? vk->nvn_finish() : wgr_nvn_finish(); }
+void rx_nvn_finish(void) {
+    if (rx_trace_on) rx_trace_finish();
+    vk ? vk->nvn_finish() : wgr_nvn_finish();
+}
 static volatile LONG presents;   /* (the frames shown, for the camera jitter below) */
 static uint64_t control_picture;
 
@@ -731,6 +754,7 @@ static void nvn_present_with_generation(const nvn_tex *t, const int crop[4], uin
     hos_slow_frame_present();   /* (HOS_SLOW_FRAMES: a late frame's samples written out, host/slow_frames.c) */
     hos_ab_present();   /* (longshot) HOS_AB: the frame counted for its side (host/hos_ab.c) */
     if (hos_control_on) control_picture_note(t, crop);
+    if (rx_trace_on) rx_trace_present(t, crop);   /* (HOS_RX_TRACE: the snapshot at its present, the frame's end at the next) */
     if (vk && generation && vk->nvn_present_trial) vk->nvn_present_trial(t, crop, generation);
     else if (vk) vk->nvn_present(t, crop);
     else wgr_nvn_present(t, crop);
@@ -771,14 +795,25 @@ static void forward(const early_call *c) {
     switch (c->kind) {
     case 0: {
         const nvn_view *v = c->has_view ? &c->v : NULL;
+        if (rx_trace_on) rx_trace_register_texture(c->id, &c->t, v);
         vk ? vk->nvn_register_texture(c->id, &c->t, v) : wgr_nvn_register_texture(c->id, &c->t, v);
         break;
     }
-    case 1: vk ? vk->nvn_register_sampler(c->id, &c->p) : wgr_nvn_register_sampler(c->id, &c->p); break;
+    case 1:
+        if (rx_trace_on) rx_trace_register_sampler(c->id, &c->p);
+        vk ? vk->nvn_register_sampler(c->id, &c->p) : wgr_nvn_register_sampler(c->id, &c->p);
+        break;
     case 2: vk ? vk->nvn_set_texture_pool_size(c->id) : wgr_nvn_set_texture_pool_size(c->id); break;
-    case 3: vk ? vk->nvn_texture_released(&c->t) : wgr_nvn_texture_released(&c->t); break;
-    case 4: if (vk && vk->nvn_texture_created) vk->nvn_texture_created(&c->t); break;
+    case 3:
+        if (rx_trace_on) rx_trace_texture_released(&c->t);
+        vk ? vk->nvn_texture_released(&c->t) : wgr_nvn_texture_released(&c->t);
+        break;
+    case 4:
+        if (rx_trace_on) rx_trace_texture_created(&c->t);
+        if (vk && vk->nvn_texture_created) vk->nvn_texture_created(&c->t);
+        break;
     case 5:
+        if (rx_trace_on) rx_trace_write_texels(&c->t, c->level, c->layer0, &c->r, c->data, c->row, c->img);
         vk ? vk->nvn_write_texels(&c->t, c->level, c->layer0, &c->r, c->data, c->row, c->img)
            : wgr_nvn_write_texels(&c->t, c->level, c->layer0, &c->r, c->data, c->row, c->img);
         break;
@@ -791,6 +826,7 @@ void rx_nvn_register_texture(int id, const nvn_tex *t, const nvn_view *v) {
         if (v) c.v = *v, c.has_view = 1;
         if (keep_early(&c)) return;
     }
+    if (rx_trace_on) rx_trace_register_texture(id, t, v);
     vk ? vk->nvn_register_texture(id, t, v) : wgr_nvn_register_texture(id, t, v);
 }
 void rx_nvn_register_sampler(int id, const nvn_samp_par *p) {
@@ -799,6 +835,7 @@ void rx_nvn_register_sampler(int id, const nvn_samp_par *p) {
         c.p = *p;
         if (keep_early(&c)) return;
     }
+    if (rx_trace_on) rx_trace_register_sampler(id, p);
     vk ? vk->nvn_register_sampler(id, p) : wgr_nvn_register_sampler(id, p);
 }
 void rx_nvn_set_texture_pool_size(int n) {
@@ -814,6 +851,7 @@ void rx_nvn_texture_released(const nvn_tex *t) {
         c.t = *t;
         if (keep_early(&c)) return;
     }
+    if (rx_trace_on) rx_trace_texture_released(t);
     vk ? vk->nvn_texture_released(t) : wgr_nvn_texture_released(t);
 }
 int rx_output_preview_stage(const nvn_tex *targets) {
@@ -838,10 +876,15 @@ void rx_nvn_texture_created(const nvn_tex *t) {
         c.t = *t;
         if (keep_early(&c)) return;
     }
+    if (rx_trace_on) rx_trace_texture_created(t);
     if (vk && vk->nvn_texture_created) vk->nvn_texture_created(t);
 }
-void rx_nvn_program_released(const nvn_prog *p) { vk ? vk->nvn_program_released(p) : wgr_nvn_program_released(p); }
+void rx_nvn_program_released(const nvn_prog *p) {
+    if (rx_trace_on) rx_trace_program_released(p);
+    vk ? vk->nvn_program_released(p) : wgr_nvn_program_released(p);
+}
 void rx_nvn_program_created(const nvn_prog *p) {
+    if (rx_trace_on) rx_trace_program_created(p);
     if (vk && vk->nvn_program_created) vk->nvn_program_created(p);
 }
 /* (longshot) A texture's texels read or written by the CPU (nvnTextureReadTexels / WriteTexels) wait in the Vulkan back end
@@ -859,6 +902,7 @@ static int texels_keep_core(void) {
 }
 void rx_nvn_read_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst,
                         size_t row, size_t img) {
+    if (rx_trace_on) rx_trace_read_texels(t, level, layer0, r, dst, row, img);
     const int away = texels_keep_core() ? 0 : hos_vcore_away();
     vk ? vk->nvn_read_texels(t, level, layer0, r, dst, row, img) : wgr_nvn_read_texels(t, level, layer0, r, dst, row, img);
     if (away) hos_vcore_back();
@@ -883,12 +927,14 @@ void rx_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, cons
             }
         }
     }
+    if (rx_trace_on) rx_trace_write_texels(t, level, layer0, r, src, row, img);
     const int away = texels_keep_core() ? 0 : hos_vcore_away();   /* (the wait for the GPU: texels_keep_core above) */
     vk ? vk->nvn_write_texels(t, level, layer0, r, src, row, img)
        : wgr_nvn_write_texels(t, level, layer0, r, src, row, img);
     if (away) hos_vcore_back();
 }
 void rx_nvn_invalidate(uint64_t gpu, uint64_t size) {
+    if (rx_trace_on) rx_trace_invalidate(gpu, size);   /* (HOS_RX_TRACE: first, so the lock-free path below is recorded too) */
     /* (longshot) nothing there it can wait for (the back end's lock-free look: nothing ever written back, no texture the GPU
        wrote): done with the core kept, as on the console, where the call is a cache operation. OoT makes it per shape per
        view in its model work, each a release of the core and a wait for one again */
@@ -901,6 +947,7 @@ void rx_nvn_invalidate(uint64_t gpu, uint64_t size) {
 int rx_guest_imported(uint64_t lo, uint64_t hi) {
     /* (mkw-recomp 16bc3bc: it takes the back end's pool lock, which the replay holds at times: no virtual core held) */
     const int away = hos_vcore_away();
+    if (rx_trace_on) rx_trace_guest_freed(lo, hi);   /* (every caller frees [lo, hi) next: zeroed, or discarded) */
     const int r = vk && vk->guest_imported ? vk->guest_imported(lo, hi) : 0;
     if (away) hos_vcore_back();
     return r;
@@ -946,6 +993,7 @@ int rx_control_setting_set(const char *key, int value, HosControlSetting *out) {
     return r;
 }
 void rx_nvn_event_signal(uint64_t gpu, uint32_t value) {
+    if (rx_trace_on) rx_trace_event_signal(gpu, value);
     if (vk && vk->nvn_event_signal) vk->nvn_event_signal(gpu, value);
 }
 /* (nvn_native.c: virtual pages about to be unmapped or remapped) the Vulkan back end writes what the GPU drew there into
@@ -953,9 +1001,11 @@ void rx_nvn_event_signal(uint64_t gpu, uint32_t value) {
 void rx_nvn_vmap_changing(uint64_t gpu, uint64_t size) {
     /* (mkw-recomp 16bc3bc: it may wait for the replay and the GPU's texels: no virtual core held meanwhile) */
     const int away = hos_vcore_away();
+    if (rx_trace_on) rx_trace_vmap_changing(gpu, size);
     if (vk && vk->nvn_vmap_changing) vk->nvn_vmap_changing(gpu, size);
     if (away) hos_vcore_back();
 }
 void rx_nvn_pool_created(uint64_t gpu, uint64_t size) {
+    if (rx_trace_on) rx_trace_pool_created(gpu, size);
     if (vk && vk->nvn_pool_created) vk->nvn_pool_created(gpu, size);
 }

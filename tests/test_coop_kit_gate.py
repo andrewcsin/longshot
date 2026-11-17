@@ -9,6 +9,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = r'''
 #include <assert.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -36,7 +37,8 @@ static int TryAcquireSRWLockExclusive(int *lock) { (void)lock; if (busy) { if (b
 static void ReleaseSRWLockExclusive(int *lock) { (void)lock; assert(locked); locked = 0; }
 static uint64_t coop_now_ms(void) { return now_ms; }
 static void coop_sleep_ms(uint32_t ms) { sleeps++; now_ms += ms; }
-static void hos_log(const char *fmt, ...) { (void)fmt; }
+static char last_log[400];      /* the last line the game would have logged */
+static void hos_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vsnprintf(last_log, sizeof last_log, fmt, ap); va_end(ap); }
 int coop_profile_active(void) { return temporary; }
 void coop_view_get(CoopView *out) { *out = room; }
 void coop_sync_temporary(CoopSync *s, int active) { (void)s; (void)active; }
@@ -107,6 +109,9 @@ int main(void) {
     frame(&c,1); hos_oot_coop_kit_update(&c); assert(native_calls==1);
     current.presence_accepted=0; gameplay_revoke_locked(&room);
     assert(!hos_oot_coop_kit_ready(7,8) && G.kit.state==OOT_KIT_CANCELLED);
+    /* (hold n6: A's ready kit was cancelled with no line in its log, 11 s before its first Ready; the only other place that cancels a setup logs it) a kit cancelled by the
+       room's context says so and why */
+    assert(strstr(last_log,"coop: kit: setup cancelled") && strstr(last_log,"presence") && strstr(last_log,"restart a temporary baseline"));
     { /* (hold n4: after the other player left and came back and both accepted again, a Ready on both games said only "the kit's state is 4, not ready (2)": state 4 is
          CANCELLED, the setup does not come back by itself (the reaccept below gives nothing), and nobody was told what to do; hold n5: a map change cancels it the same
          way, so the words name it too) the words say the setup was cancelled when the room or the game changed (a player left or came back, a map change, a load)
@@ -134,6 +139,15 @@ int main(void) {
     setup(); current.presence_accepted=1; assert(hos_oot_coop_kit_token(stamp,sizeof stamp)); temporary=0;
     assert(!hos_oot_coop_kit_accept(stamp,7) && !hos_oot_coop_kit_token(stamp,sizeof stamp));
     CoopOffer o; assert(!offer_of(&o,1) && strstr(o.refusal,"Temporary save")); temporary=1; assert(offer_of(&o,1));
+    { /* (hold n7: both games stalled for 5 to 7 s in the same minute, the duel was interrupted for the play flag, and each kit was cancelled with the line "the kit's consent
+         no longer holds", which does not say which part of the consent) the line names the part: here the save's generation moved under a ready kit */
+        setup(); accept_kit(&c); hos_oot_coop_kit_update(&c); assert(native_calls==1 && hos_oot_coop_kit_ready(7,8));
+        G.save_generation++; gameplay_revoke_locked(&room);
+        assert(G.kit.state==OOT_KIT_CANCELLED && strstr(last_log,"setup cancelled") && strstr(last_log,"the save was loaded again or its tables were rebuilt"));
+        setup(); accept_kit(&c); hos_oot_coop_kit_update(&c); assert(native_calls==1 && hos_oot_coop_kit_ready(7,8));
+        G.kit_session++; gameplay_revoke_locked(&room);
+        assert(G.kit.state==OOT_KIT_CANCELLED && strstr(last_log,"the kit's consent was given in another room session"));
+    }
     puts("PASS: kit requires explicit copy consent; presence-only, wrong generation, normal save, epoch/session/leave, stale ticket, off, repeat and unsupported kit refuse");
 }
 '''

@@ -41,6 +41,7 @@ def main():
     judge = judge[:judge.index("if (gone_on && r.sphere")]
     need("kept_swap::replaces(eb, ea, S.codrawn)" in judge and "rem_erase();" in judge and "T.release(r.inst - 1)" in judge, "a replaced copy is released and erased, in the remembered loop")
     need("remembered copies let go as replaced by a level of detail" in scene, "the status line")
+    need("kv.second.sphere && kv.second.frames >= 8) swap_grid[" in scene, "a replacer is one the store places as a copy (8 frames), else the camera turning leaves a hole")
     need("RX_VK_RT_KEPT_SWAP_PROBE" in scene and "vk: rt scene swap probe:" in scene and "if (replaced && !swap_on) {" in scene, "the probe says what the rule would let go and lets nothing go")
     need("&& !S.codrawn.full()) S.codrawn.add(" in scene and "together.full() ||" in header, "a full history learns nothing and refuses every replacement")
     need("memory_read_as_submitted(g.ibuf + static_cast<uint64_t>(at) * isz, &index, isz)" in scene, "a copy's sphere is of the draw's own indices' vertices")

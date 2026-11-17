@@ -9,6 +9,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
@@ -212,7 +217,39 @@ bool image_compact_pass_end(uint64_t* freed_bytes, uint32_t* freed_blocks) {
     return compact_over(freed_bytes, freed_blocks);
 }
 
-bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& allocation, bool dedicated, bool target, bool textures) {
+// (ours) the ray tracing's allocations by the file that made them (std::source_location of the call): what the video memory holds of our parts. Only files named vk_rt_* are kept
+static std::mutex rt_own_mu;
+static std::unordered_map<VmaAllocation, std::pair<const char*, uint64_t>> rt_own;
+uint64_t allocation_size(VmaAllocation allocation);
+static void rt_track(VmaAllocation allocation, const std::source_location& from) {
+    const char* file = from.file_name();
+    if (!allocation || !file || !std::strstr(file, "vk_rt_")) return;
+    const uint64_t bytes = allocation_size(allocation);
+    std::lock_guard lk(rt_own_mu);
+    rt_own[allocation] = {file, bytes};
+}
+static bool rt_ok(VmaAllocation allocation, const std::source_location& from) {
+    rt_track(allocation, from);
+    return true;
+}
+static void rt_untrack(VmaAllocation allocation) {
+    std::lock_guard lk(rt_own_mu);
+    if (!rt_own.empty()) rt_own.erase(allocation);
+}
+std::vector<std::pair<std::string, uint64_t>> rt_memory_by_file() {
+    std::map<std::string, uint64_t> by;
+    {
+        std::lock_guard lk(rt_own_mu);
+        for (const auto& kv : rt_own) {
+            const char* slash = std::strrchr(kv.second.first, '/');
+            const char* back = std::strrchr(kv.second.first, '\\');
+            const char* base = slash && (!back || slash > back) ? slash + 1 : back ? back + 1 : kv.second.first;
+            by[base] += kv.second.second;
+        }
+    }
+    return {by.begin(), by.end()};
+}
+bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& allocation, bool dedicated, bool target, bool textures, std::source_location from) {
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     // (in VRAM or not at all: an image VMA puts in system memory when VRAM is full is read over PCIe every frame,
@@ -222,7 +259,7 @@ bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& al
     if (dedicated) {   // (a memory object of its own, which freeing gives back whole: a pool's block is kept by VMA when it empties)
         VmaAllocationCreateInfo dai = ai;
         dai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-        if (vmaCreateImage(vma, &ci, &dai, &image, &allocation, nullptr) == VK_SUCCESS) return true;
+        if (vmaCreateImage(vma, &ci, &dai, &image, &allocation, nullptr) == VK_SUCCESS) return rt_ok(allocation, from);
     }
     static const bool no_pool = env_on("RX_VK_NO_IMAGE_POOL");
     if (VmaPool pool = no_pool ? VK_NULL_HANDLE
@@ -231,15 +268,15 @@ bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& al
         VmaAllocationCreateInfo pai = ai;
         pai.pool = pool;
         pai.usage = VMA_MEMORY_USAGE_UNKNOWN;
-        if (vmaCreateImage(vma, &ci, &pai, &image, &allocation, nullptr) == VK_SUCCESS) return true;
+        if (vmaCreateImage(vma, &ci, &pai, &image, &allocation, nullptr) == VK_SUCCESS) return rt_ok(allocation, from);
     }
-    if (vmaCreateImage(vma, &ci, &ai, &image, &allocation, nullptr) == VK_SUCCESS) return true;
+    if (vmaCreateImage(vma, &ci, &ai, &image, &allocation, nullptr) == VK_SUCCESS) return rt_ok(allocation, from);
     if (ai.flags & VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT) {
         static std::atomic<int> told_budget{0};
         if (told_budget++ < 10) logf("vk: image over budget, retrying without WITHIN_BUDGET");
         VmaAllocationCreateInfo vai = ai;
         vai.flags &= ~VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
-        if (vmaCreateImage(vma, &ci, &vai, &image, &allocation, nullptr) == VK_SUCCESS) return true;
+        if (vmaCreateImage(vma, &ci, &vai, &image, &allocation, nullptr) == VK_SUCCESS) return rt_ok(allocation, from);
     }
     // (longshot) VRAM is full (a 4 GB card at a high resolution, #96): an image left unmade is a black screen, so it goes
     // to system memory instead, slow but drawn
@@ -249,9 +286,10 @@ bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& al
     if (vmaCreateImage(vma, &ci, &sai, &image, &allocation, nullptr) != VK_SUCCESS) return false;
     static std::atomic<int> told{0};
     if (told++ < 4) logf("vk: VRAM full: a %ux%u image (format %d) in system memory", ci.extent.width, ci.extent.height, (int)ci.format);
-    return true;
+    return rt_ok(allocation, from);
 }
 void destroy_image(VkImage image, VmaAllocation allocation) {
+    rt_untrack(allocation);
     vmaDestroyImage(vma, image, allocation);
 }
 uint64_t allocation_size(VmaAllocation allocation) {
@@ -259,8 +297,8 @@ uint64_t allocation_size(VmaAllocation allocation) {
     if (allocation) vmaGetAllocationInfo(vma, allocation, &info);
     return info.size;
 }
-bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, VkBuffer& buffer,
-                   VmaAllocation& allocation, void** mapped, bool dedicated) {
+static bool create_buffer_impl(uint64_t size, VkBufferUsageFlags usage, bool host_visible, VkBuffer& buffer,
+                               VmaAllocation& allocation, void** mapped, bool dedicated) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = size;
     bi.usage = usage;
@@ -317,10 +355,16 @@ bool flush_mapped_checked(VmaAllocation allocation, uint64_t size) {
 bool invalidate_mapped_checked(VmaAllocation allocation, uint64_t size) {
     return !size || vmaInvalidateAllocation(vma, allocation, 0, size) == VK_SUCCESS;
 }
+bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, VkBuffer& buffer, VmaAllocation& allocation, void** mapped, bool dedicated, std::source_location from) {
+    const bool ok = create_buffer_impl(size, usage, host_visible, buffer, allocation, mapped, dedicated);
+    if (ok) rt_track(allocation, from);
+    return ok;
+}
 void destroy_buffer(VkBuffer buffer, VmaAllocation allocation) {
+    rt_untrack(allocation);
     vmaDestroyBuffer(vma, buffer, allocation);
 }
-bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, bool dedicated) {
+static bool create_device_buffer_impl(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, bool dedicated) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = size;
     bi.usage = usage;
@@ -330,6 +374,11 @@ bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
     if (dev.memory_budget) ai.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
     if (dedicated) ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
     return vmaCreateBuffer(vma, &bi, &ai, &buffer, &allocation, nullptr) == VK_SUCCESS;
+}
+bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, bool dedicated, std::source_location from) {
+    const bool ok = create_device_buffer_impl(size, usage, buffer, allocation, dedicated);
+    if (ok) rt_track(allocation, from);
+    return ok;
 }
 /// (longshot, RX_VK_MIRROR_SPARSE) A buffer with sparse residency and no memory: its blocks are bound one by one
 /// (vk_memory.cpp, sparse_mirror.h). req: its size, block (alignment) and memory types

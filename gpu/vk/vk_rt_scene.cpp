@@ -522,7 +522,7 @@ struct State {
     uint64_t st_remembered = 0;
     uint32_t preloaded = 0;   // (ours, not #727's: remembered models marked as the preload set)
     bool vram_hot = false;    // (ours, not #727's: the video memory is over the bound: idle bottom levels are freed and no kept caster builds a new one, vram_idle_pass)
-    uint64_t st_idle_freed = 0, st_idle_bytes = 0, st_idle_freed_seen = 0, st_idle_bytes_seen = 0, st_build_held = 0;
+    uint64_t st_idle_freed = 0, st_idle_bytes = 0, st_idle_freed_seen = 0, st_idle_bytes_seen = 0, st_idle_spared = 0, st_idle_spared_bytes = 0;
     kept_swap::CoDrawn codrawn;   // (ours, not #727's: the pairs of geometries the camera drew in one frame where their spheres overlap: parts of one thing, never levels of detail of it)
     uint64_t st_swap = 0, st_swap_pairs = 0;
     std::unordered_map<uint64_t, uint32_t> swap_by_program;
@@ -4354,10 +4354,6 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (!b.shown) inst::store().bottom_changed(&b, false);   // (ours, not #727's: its caster slots are kCaster now, not kBlocker)
             b.shown = true;
         }
-        if (stale && !b.built && S.vram_hot && at >= own) {   // (ours, not #727's: the video memory is over the bound: no new bottom level for a kept caster (the static shadow map's, a carried draw's); the frame's own draws build)
-            S.st_build_held++;
-            continue;
-        }
         if (stale && b.queued != frame && frame >= b.retry) {
             const uint32_t prims = (uint32_t)g.count / 3;
             Build k{};
@@ -4579,7 +4575,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (frame - swap_grid_frame >= 4 || swap_grid.empty()) {
                 swap_grid.clear(), swap_grid_frame = frame;
                 for (const auto& kv : S.remembered)
-                    if (kv.second.sphere && kv.second.frames >= 4) swap_grid[cell_key(cell_of(kv.second.sc[0]), cell_of(kv.second.sc[1]), cell_of(kv.second.sc[2]))].push_back(kv.first);
+                    if (kv.second.sphere && kv.second.frames >= 8) swap_grid[cell_key(cell_of(kv.second.sc[0]), cell_of(kv.second.sc[1]), cell_of(kv.second.sc[2]))].push_back(kv.first);
             }
         }
         const bool check = frame % 16 == 0 || (persist && !persist_check);   // (ours, not #727's: a slot is looked at once in 16 frames, and then it is checked)
@@ -5776,6 +5772,7 @@ void scene_present() {
     if (S.presents % 600 == 0 && inst::active())
         casters::report_kept(S.presents, inst::stable(), [](uint32_t row) { return inst::store().kind(row) != inst::kFree; }, S.preloaded, inst_limits().max_preload);   // (ours, not #727's: real and drawn now, real and kept, shadow-only)
     cloth::end_frame(S.presents);   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, every 600 presents)
+    if (S.presents % 600 == 0) memory_report(S);   // (ours, not #727's: what our parts hold of the video memory, counted at our allocation sites)
     if (S.presents % 600 == 0 && (S.st_swap || S.st_swap_pairs)) {   // (ours, not #727's: the remembered copies a level of detail replaced, by program, the top few)
         std::vector<std::pair<uint32_t, uint64_t>> top;
         for (const auto& kv : S.swap_by_program) top.push_back({kv.second, kv.first});

@@ -1,6 +1,7 @@
-"""Idle bottom levels over the video memory's bound (vk_rt_scene_inst.inc vram_idle_pass, vk_rt_scene.cpp): a Market night run held 10,000 bottom levels nothing used (1,156 of 1,536 MB, under the bottom levels' own budget)
-while the video memory went to 12.4 of 13.4 GB and the watchdog closed the game. Over vram_high of what the driver allows the idle ones are freed at once, the oldest first, with the store or without it, no new bottom level
-of a kept caster is built meanwhile, and the status line says how many and how much. Text checks. No game, GPU or Vulkan.
+"""Bottom levels over the video memory's bound (vk_rt_scene_inst.inc vram_idle_pass and memory_report, vk_vma.cpp rt_memory_by_file): the first version freed every idle bottom level over 85 % and held back the builds of kept casters; in the Market
+(87 to 94 % of the allowed memory all the time) it threw away 19,000 bottom levels and the owner lost the shadows of off-screen casters, while the bottom levels are 3 % of the memory in use. Now only a bottom level NOTHING refers to (no store slot, no
+remembered copy, no static shadow map caster, no carried or late draw, no note of the frame) is freed, over RX_VK_RT_IDLE_FREE_AT (88 %), the oldest first; the referred-to ones are spared and counted; no build is ever held back; the store's own
+video-memory rule (which lets go of remembered casters) sits at 93 % (RX_VK_RT_VRAM_HIGH); and a line says what our parts hold, counted at our allocation sites. Text checks. No game, GPU or Vulkan.
 
 python -I -B tests/test_rt_vram_idle.py
 """
@@ -18,15 +19,25 @@ def need(ok, why):
 def main():
     inc = (VK / "vk_rt_scene_inst.inc").read_text(encoding="utf-8")
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
+    vma = (VK / "vk_vma.cpp").read_text(encoding="utf-8")
+    internal = (VK / "vk_internal.h").read_text(encoding="utf-8")
     fn = inc[inc.index("void vram_idle_pass(State& S, uint64_t now) {"):]
-    fn = fn[:fn.index("/// Every 64 presents (scene_present)")]
-    need("S.vram_hot = static_cast<double>(used) > L.vram_high * static_cast<double>(allowed);" in fn, "the bound is the store's vram_high")
-    need("now - kv.second.used > 2 && !inst::store().pinned(&kv.second)" in fn, "only what nothing holds: not pinned by a slot, unused for more than 2 frames")
-    need("return a.first < b.first;" in fn and "if (freed >= need) break;" in fn and "drop_blas(S, it->second);" in fn, "the oldest first, until the use is down to vram_low")
-    need("vram_idle_pass(S, now);" in scene and scene.index("vram_idle_pass(S, now);") < scene.index("inst_bound_pass(S, now, budget);"), "run every 64 presents, before the store's pass, and not only when the store is on")
+    fn = fn[:fn.index("void memory_report(State& S) {")]
+    need('env_int("RX_VK_RT_IDLE_FREE_AT", 88)' in fn, "the orphans' bound is 88 % unless asked")
+    need("now - kv.second.used <= 2 || inst::store().pinned(&kv.second)) continue;" in fn, "a pinned or recently used bottom level is not a candidate")
+    for what in ("S.remembered", "S.statics", "S.carried", "S.late", "S.notes"):
+        need("for " in fn and what in fn[fn.index("referred"):fn.index("orphans;")], "a bottom level named by " + what + " is in use")
+    need("if (referred.count(kv.first) || kv.second.built == now || kv.second.queued == now) spared++" in fn, "what is referred to is spared and counted")
+    need("if (freed >= need) break;" in fn and "return a.first < b.first;" in fn, "the oldest orphans first, down to the lower mark")
     need("if (!inst::active()) return;" not in fn, "not behind the store")
-    need("if (stale && !b.built && S.vram_hot && at >= own) {" in scene and "S.st_build_held++;" in scene, "no new bottom level for a kept caster while it is over")
-    need("idle bottom levels freed because the video memory was over" in inc, "the status line says the count and the bytes")
+    need("S.vram_hot" in inc and "st_build_held" not in scene + inc and "S.vram_hot && at >= own" not in scene, "no build is held back")
+    need("vram_idle_pass(S, now);" in scene and scene.index("vram_idle_pass(S, now);") < scene.index("inst_bound_pass(S, now, budget);"), "run every 64 presents, before the store's pass")
+    need('"RX_VK_RT_VRAM_HIGH") ? getenv("RX_VK_RT_VRAM_HIGH") : "93"' in inc, "the store's video-memory rule, which lets go of remembered casters, sits at 93 %")
+    need("if (S.presents % 600 == 0) memory_report(S);" in scene and "vk: rt memory: ours" in inc, "the memory line every 600 presents")
+    need("std::vector<std::pair<std::string, uint64_t>> rt_memory_by_file();" in internal and "std::source_location from = std::source_location::current()" in internal, "the allocation sites are counted by their source file")
+    need("static void rt_track(" in vma and "rt_untrack(allocation);" in vma and vma.count("rt_track(allocation, from);") == 3 and vma.count("return rt_ok(allocation, from);") >= 1, "create_buffer, create_device_buffer and create_image record, destroy_buffer and destroy_image forget")
+    docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
+    need("RX_VK_RT_IDLE_FREE_AT" in docs and "vk: rt memory:" in docs and "RX_VK_RT_VRAM_HIGH" in docs, "docs/ray-tracing.md says the rule, the line and the store's bound")
     print("ok: test_rt_vram_idle")
 
 

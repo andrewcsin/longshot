@@ -29,12 +29,17 @@ no physics, and nothing runs to a half state. Two things keep a rule from breaki
 - **Tied entries stay.** The layout is read once more when it begins to be registered (`host/oot_actor_ties.h`): an entry that an event
   actor, or a link whose type names an event, points at, or that is linked to or from a door, is kept whatever the rule says, unless the
   rule is forced (`force`, a trailing `!`).
-- **A group's leader stays, forced or not.** The Static layout's `AiGroups` (a logic module and the actors it works with) are read with
-  the ties: the first reference of a group that has another person or animal among its references leads it (Castle Town's street vendor
-  `Npc_Hylia_035_Child` leads its customers) and is kept whatever the rule says, `force` included. In the game, leaving that one actor
-  out stopped the Castle Town load for good (black screen, the game running one frame in many seconds), while leaving out any of its
-  customers, the cucco, the ungrouped people or the soldiers did not (one run each, Castle Town, `Market_Child`). The rule is read from
-  that one case: other areas were not tried, and it keeps more than it has to (46 of the game's areas have such leaders, 154 in all).
+- **A group's leader and an event group's people stay, forced or not.** The Static layout's `AiGroups` (a logic module and the actors it
+  works with) are read with the ties, for two cases. (1) The first reference of a group that has another person or animal among its
+  references leads it (Castle Town's street vendor `Npc_Hylia_035_Child` leads its customers) and is kept whatever the rule says,
+  `force` included: leaving that one actor out stopped the Castle Town load for good (black screen, the game running one frame in
+  many seconds). (2) When a group also names an event actor (`EventRequestActor`), every person and animal of the group is tied to
+  that event: Castle Town's guards `Npc_Hylia_Soldier_005_Child`, `_006_` and `_008_` each sit in a group with two event actors and
+  an area, and leaving them out froze the game's logic about a minute into play, when Link walked past that area (the screen stands
+  still, one game frame takes seconds). In the game the customers of the two street vendors, the cucco, the people in no group,
+  Malon and Talon, and a guard whose group has no event did not stop anything (one run each, Castle Town, `Market_Child`). Both rules
+  are read from those cases: other areas were not tried, and they keep more than they have to (the leaders are 154 actors in 46 of the
+  game's areas; the event groups tie people in every area that has guards or a scripted crowd).
 
 The log says what happened: `actors: reading the Static layout of <area>: <n> entries, <n> links`, `actors: <area>: left out <kind>` the first
 time each kind is left out in a layout, and a line a second after a load has finished (`actors: <area>: <n> families, <n> placed, <n> never

@@ -154,8 +154,9 @@ typedef struct MkwVkSetting {
 
 /* (version 38, longshot) one row of the Debug tab's Actors page: a family of the area's placed actors (MkwVkHost actors_list).
    name is the family's pattern ("Animal_Cucco_*": the first two words of the kinds' names and a *; a kind with fewer words
-   alone); total are placed in the area, tied of them are linked to an event or a door, or lead a behaviour group, and stay whatever the switch says, gone
-   were left out when the area last loaded; state is 0 on, 1 off (asked: it applies when the area loads again) */
+   alone); total are placed in the area, tied of them are linked to an event or a door, lead a behaviour group, or belong to one that
+   names an event actor, and stay whatever the switch says, gone were left out when the area last loaded; state is 0 on, 1 off
+   (asked: it applies when the area loads again) */
 typedef struct MkwVkActorRow {
     char name[64];
     int32_t total, tied, gone, state;

@@ -7,9 +7,12 @@
 
    - or it leads a behaviour group (OAF_TIE_LEADER): the first reference of an AiGroup (a logic module and the actors it works with, in the
      Static layout) whose other references include a person or an animal that the tool offers. Castle Town's street vendor is one (its
-     customers are the others); leaving it out stopped the whole load in the game, while leaving out its customers did not.
+     customers are the others); leaving it out stopped the whole load in the game, while leaving out its customers did not;
+   - or a behaviour group names an event actor among its references (OAF_TIE_ASKED): the people and animals of that group are asked for by
+     the event, when Link steps on the group's area. Castle Town's guards are such groups (a guard, two EventRequestActors, an area);
+     leaving a guard out froze the game's logic a minute into play, while leaving out the groups without an event did not.
 
-   The filter keeps a tied entry unless the rule is forced, and a leader whatever the rule says. A layout that cannot be read whole (not a BYML file, an entry without a
+   The filter keeps a tied entry unless the rule is forced, and a leader or an asked-for person whatever the rule says. A layout that cannot be read whole (not a BYML file, an entry without a
    kind or a hash, an offset outside the file) is refused: the filter then leaves that layout alone, so nothing is ever left out on a
    guess. The kinds in an OalEntry point into the file: they hold until the game frees it, so use them only while the layout is being read.
    Plain C but for malloc: tests/test_actor_ties.py compiles this file. */
@@ -122,9 +125,11 @@ static inline int oal_scan(const uint8_t *d, size_t n, OalScan *s) {
         }
     }
     free(order);
-    /* (the behaviour groups: the first reference leads when another reference is a person or an animal the tool offers; a group without
-       References, a reference that is not a hash, or a first reference the layout does not have is no leader, an AiGroups or a
-       References that is not an array, or a group that is not a dictionary, is a layout this reader does not understand) */
+    /* (the behaviour groups. Two ties: the first reference leads when another reference is a person or an animal the tool offers; and
+       when any reference is an event actor, every person and animal the tool offers among the references is tied to the event (the event
+       asks for them when Link steps on the group's area). A group without References, a reference that is not a hash, or a first
+       reference the layout does not have is no leader and ties nothing; an AiGroups or a References that is not an array, or a group that
+       is not a dictionary, is a layout this reader does not understand) */
     OVal groups;
     if (oby_dict_get(&b, root, k_ai, &groups)) {
         uint32_t ng;
@@ -137,19 +142,23 @@ static inline int oal_scan(const uint8_t *d, size_t n, OalScan *s) {
             if (!oby_array_len(&b, refs, &nr)) return oal_fail(s, "References is not an array");
             OalEntry *first = NULL;
             uint32_t peers = 0;
-            for (uint32_t r = 0; r < nr; r++) {
-                OVal e, hv;
-                uint64_t h;
-                if (!oby_array_at(&b, refs, r, &e) || !oby_dict_get(&b, e, k_ref, &hv) || !oby_u64(&b, hv, &h)) {
-                    if (!r) break;   /* (a first reference that cannot be read: no leader) */
-                    continue;
-                }
-                OalEntry *x = oal_find(s, h);
-                if (!r) {
-                    first = x && !oaf_refusal(x->kind) ? x : NULL;
-                    if (!first) break;
-                } else if (x && x != first && !oaf_refusal(x->kind)) {
-                    peers++;
+            int asks = 0;   /* (an event actor among the references) */
+            for (int pass = 0; pass < 2 && (!pass || asks); pass++) {   /* (pass 1 only for a group that asks) */
+                for (uint32_t r = 0; r < nr; r++) {
+                    OVal e, hv;
+                    uint64_t h;
+                    if (!oby_array_at(&b, refs, r, &e) || !oby_dict_get(&b, e, k_ref, &hv) || !oby_u64(&b, hv, &h)) continue;   /* (no first reference that can be read: no leader) */
+                    OalEntry *x = oal_find(s, h);
+                    if (!x) continue;
+                    if (pass) {
+                        if (!oaf_refusal(x->kind)) x->ties |= OAF_TIE_ASKED;
+                    } else if (oaf_is_event(x->kind)) {
+                        asks = 1;
+                    } else if (!r) {
+                        first = !oaf_refusal(x->kind) ? x : NULL;
+                    } else if (first && x != first && !oaf_refusal(x->kind)) {
+                        peers++;
+                    }
                 }
             }
             if (first && peers) first->ties |= OAF_TIE_LEADER;

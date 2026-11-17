@@ -130,7 +130,7 @@ def dynamic_layout():
 
 
 CROWD = {name: U64((1 << 63) + 0x2000000000000000 + 6151 * i) for i, name in enumerate(
-    ["vendor", "buyer1", "buyer2", "stall", "sensor", "guard", "mate", "lone", "prop", "talker1", "talker2", "ghost", "hen", "farmer", "event"])}
+    ["vendor", "buyer1", "buyer2", "stall", "sensor", "guard", "mate", "lone", "prop", "talker1", "talker2", "ghost", "hen", "farmer", "event", "sentry", "gofer", "alarm"])}
 
 
 def ref(name):
@@ -139,7 +139,8 @@ def ref(name):
 
 def crowd_layout(groups=None):
     """A Static layout with behaviour groups (AiGroups: a logic module and its References, by hash), as the Castle Town's has them. The first
-    reference of a group that has other people or animals among its references is its leader (OAF_TIE_LEADER)"""
+    reference of a group that has other people or animals among its references is its leader (OAF_TIE_LEADER); the people and animals of a
+    group that also names an event actor are asked for by it (OAF_TIE_ASKED): the event asks for them when Link steps on its area"""
     actors = [
         {"Gyaml": "Npc_Market_Vendor_Child", "Hash": CROWD["vendor"]},
         {"Gyaml": "Npc_Market_Buyer_001_Child", "Hash": CROWD["buyer1"]},
@@ -155,6 +156,9 @@ def crowd_layout(groups=None):
         {"Gyaml": "Animal_Hen_Meadow", "Hash": CROWD["hen"]},
         {"Gyaml": "Npc_Farmer_Child", "Hash": CROWD["farmer"]},
         {"Gyaml": "EventRequestActor", "Hash": CROWD["event"], "Links": [{"Src": CROWD["event"], "Dst": CROWD["vendor"], "Gyaml": "Reference", "Name": "x"}]},
+        {"Gyaml": "Npc_Soldier_D_Child", "Hash": CROWD["sentry"]},
+        {"Gyaml": "Npc_Market_Gofer_Child", "Hash": CROWD["gofer"]},
+        {"Gyaml": "EventRequestActor", "Hash": CROWD["alarm"]},
     ]
     if groups is None:
         groups = [
@@ -164,6 +168,7 @@ def crowd_layout(groups=None):
             {"Logic": "Logic/Module/Market_Prefab_d.logic.module.ain", "References": [ref("prop"), ref("talker1"), ref("talker2")]},    # a prop first: nothing to keep
             {"Logic": "Logic/Module/Market_Prefab_e.logic.module.ain", "References": [ref("ghost"), ref("farmer"), ref("hen")]},        # the first one is not in the layout
             {"Logic": "Logic/Module/Market_Prefab_f.logic.module.ain", "References": [ref("hen"), ref("farmer"), ref("hen")]},          # an animal and a person; the animal again is not a peer
+            {"Logic": "Logic/Module/Market_Prefab_h.logic.module.ain", "References": [ref("sensor"), ref("sentry"), ref("alarm"), ref("gofer")]},   # an area, a person, an event, a person: both people are asked for by the event
             {"Logic": "Logic/Module/Market_Prefab_g.logic.module.ain"},                                                                    # no References at all
         ]
     return {"FilePath": "Work/Banc/Scene/Market/Market_Child.bcett.json", "AiGroups": groups, "Actors": actors}
@@ -219,17 +224,19 @@ int main(int argc, char **argv) {
     assert(entry(&s, h[0] + 1, "EftLoc_Insects_Fly_00")->ties == 0);
     oal_free(&s);
 
-    /* a behaviour group's first reference is its leader when other people or animals are among its references: it stays, forced or not */
+    /* a behaviour group's first reference is its leader when other people or animals are among its references: it stays, forced or not;
+       the people and animals of a group that names an event actor are asked for by it, stay forced or not (Castle Town's guards: leaving one out froze the game
+       a minute into play, when Link stepped on the group's area and its event asked for the guard) */
     {
-        uint64_t c[15];
-        for (int i = 0; i < 15; i++) c[i] = cbase + cstep * (uint64_t)i;
-        assert(oal_scan(crowd, n_crowd, &s) == 1 && s.ok && s.is_static && s.n == 14 && s.links == 1);
+        uint64_t c[18];
+        for (int i = 0; i < 18; i++) c[i] = cbase + cstep * (uint64_t)i;
+        assert(oal_scan(crowd, n_crowd, &s) == 1 && s.ok && s.is_static && s.n == 17 && s.links == 1);
         assert(entry(&s, c[0], "Npc_Market_Vendor_Child")->ties == (OAF_TIE_EVENT | OAF_TIE_LEADER));   /* an event asks for it, and it leads its customers */
         assert(entry(&s, c[1], "Npc_Market_Buyer_001_Child")->ties == 0);                                  /* a customer is not */
         assert(entry(&s, c[2], "Npc_Market_Buyer_002_Child")->ties == 0);
         assert(entry(&s, c[3], "Obj_Stall_A_01")->ties == 0);
         assert(entry(&s, c[4], "Area")->ties == 0);
-        assert(entry(&s, c[5], "Npc_Soldier_A_Child")->ties == 0);       /* first, but the others are an event and an area */
+        assert(entry(&s, c[5], "Npc_Soldier_A_Child")->ties == OAF_TIE_ASKED);   /* first, and the group names an event: asked for (no other person: no leader) */
         assert(entry(&s, c[6], "Npc_Soldier_B_Child")->ties == 0);
         assert(entry(&s, c[7], "Npc_Soldier_C_Child")->ties == 0);       /* first and alone */
         assert(entry(&s, c[8], "Land_Stool_A_01")->ties == 0);           /* a prop first: never offered anyway */
@@ -239,6 +246,9 @@ int main(int argc, char **argv) {
         assert(entry(&s, c[12], "Animal_Hen_Meadow")->ties == OAF_TIE_LEADER);   /* an animal first, a person among the others (its own second mention is not a peer) */
         assert(entry(&s, c[13], "Npc_Farmer_Child")->ties == 0);
         assert(entry(&s, c[14], "EventRequestActor")->ties == 0);
+        assert(entry(&s, c[15], "Npc_Soldier_D_Child")->ties == OAF_TIE_ASKED);    /* after an area, before an event: the group names one */
+        assert(entry(&s, c[16], "Npc_Market_Gofer_Child")->ties == OAF_TIE_ASKED);  /* and every person of the group, not only the first */
+        assert(entry(&s, c[17], "EventRequestActor")->ties == 0);
         oal_free(&s);
     }
     /* groups that cannot be read (AiGroups not an array, a group that is not a dictionary): the layout is refused whole */
@@ -291,7 +301,7 @@ int main(int argc, char **argv) {
         if (oal_scan(copy, n_crowd, &s)) oal_free(&s);
         free(copy);
     }
-    printf("ties: 9 actors, 6 links, the behaviour groups' leaders, every cut and every changed byte of the files handled\n");
+    printf("ties: 9 actors, 6 links, the behaviour groups' leaders and event groups, every cut and every changed byte of the files handled\n");
     free(st);
     free(dy);
     free(crowd);

@@ -35,6 +35,7 @@ layout(binding = 2, r11f_g11f_b10f) uniform writeonly image2D color;
 #define RT_LIGHTS_BINDING 3
 #define RT_GRID_BINDING 4   // (ours: the light grid of the lights we make)
 #include "rt_lights.glsl"
+#include "rt_lights_panes.glsl"   // (ours: the panes of the lights we make, panes=point)
 #ifdef ALPHA
 layout(binding = 5, std430) readonly buffer AlphaTable { uvec4 rec[]; } rt_alpha_table;
 layout(binding = 6, std430) readonly buffer AlphaBits { uint w[]; } rt_alpha_bits;
@@ -80,9 +81,19 @@ float lamp_visible(vec3 from, vec3 to, float stop_x) {
     const float end = min(len - stop_x - pc.stop.y * len, pc.stop.z);
     if (!(end > start)) return 1.0;
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, tlas, RAYS, pc.mask, from, start, dir, end);
+    rayQueryInitializeEXT(q, tlas, RAYS, pc.mask & 0xffu, from, start, dir, end);   // (bit 8 of the mask is panes=point)
     RT_PROCEED(q);
     return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT ? 0.0 : 1.0;
+}
+
+/// The visibility of a light for the pixel P: `panes=point` (bit 8 of pc.mask) sends the ray of a light that carries panes to the nearest point of the nearest one, ended in front of it (no stop of
+/// the group's bounds: the wall, a shutter, a beam shadow it); else, and for every other light, to the light's place as it always did. The nearest point: this pass has no accumulation
+float light_visible(RtLight l, vec3 P, float stop_x) {
+    if ((pc.mask & 0x100u) != 0u) {
+        vec3 target;
+        if (rt_pane_target_closest(l, P, target)) return lamp_visible(P, target, 0.0);
+    }
+    return lamp_visible(P, l.position, stop_x);
 }
 
 /// One light's direct light at the pixel P of normal N with its traced shadow (0 when the light is not shown, or no light reaches the pixel: no ray)
@@ -94,7 +105,7 @@ vec3 lamp_light(RtLight l, vec3 P, vec3 N) {
     const vec3 e = rt_light_radiance(l, P, N);
     if (dot(e, e) <= 0.0) return vec3(0.0);   // (no light reaches the pixel: no ray)
     const float stop_x = ours && l.inv_radius > 0.0 ? max(pc.stop.x, max(1.0 / l.inv_radius, l.quad.y) + kEmitterMargin) : pc.stop.x;   // (rt_show_policy.h emitter_stop)
-    return e * lamp_visible(P, l.position, stop_x);
+    return e * light_visible(l, P, stop_x);
 }
 
 /// A light's mark under the camera's ray `dir` (rt_show_policy.h mark_hits): the nearest one wins

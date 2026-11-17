@@ -29,8 +29,16 @@ struct GridFrame {
     bool lights_changed = false, grid_changed = false;
     uint32_t capacity = 0, count = 0;                 // (the region's size in lights, and the lights in it)
     std::vector<uint32_t> head, lights, table, indices;
+    uint64_t panes_version = 0;   // (the pane region: rt_light_grid.h, shaders/rt_lights_panes.glsl; written when the set of lights or their panes changed)
+    bool panes_changed = false;
+    std::vector<uint32_t> panes;
 };
 void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io);
+/// `panes=point` (the control file, live; rt_emitters::Live): the Lamps picture and the deferred way send a pane's shadow ray to a point of one of the group's real panes
+bool panes_point();
+/// `relcut=<share>` is on: the passes' hook gives the light block of the lit draws to note_light_block (once a frame), which reads the sun's colour and the ambient: the scene's light now
+bool wants_light_block();
+void note_light_block(const NvnState& s);
 /// The grid buffer's size in bytes (the header, the lights' region, the largest table and index list)
 uint64_t grid_bytes();
 /// How many lights are held

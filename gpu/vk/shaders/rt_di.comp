@@ -69,7 +69,7 @@ float lamp_visible(vec3 from, vec3 to, float stop_x) {
     const float end = min(len - stop_x - pc.stop.y * len, pc.stop.z);
     if (!(end > start)) return 1.0;
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, tlas, RAYS, pc.mask, from, start, dir, end);
+    rayQueryInitializeEXT(q, tlas, RAYS, pc.mask & 0xffu, from, start, dir, end);   // (bit 8 of the mask is panes=point)
     RT_PROCEED(q);
     return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT ? 0.0 : 1.0;
 }

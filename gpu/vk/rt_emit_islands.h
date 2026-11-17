@@ -124,6 +124,64 @@ inline std::vector<PaneDraw> island_shapes(const std::vector<float>& world, bool
             out[i].bound_radius = std::max(out[i].bound_radius, std::sqrt(dx * dx + dy * dy + dz * dz));
         }
     }
+    // (each flat shape's islands as rectangles in the shape's plane, for the shadow ray of `panes=point`: the plane's basis from the shape's normal, an island's vertices' extent on it, its centre's
+    // height the mean of its vertices'; the area is the island's triangles'. The largest kPatchesMax by area are kept, the rest counted)
+    struct Rect {
+        float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f}, height = 0, area = 0;
+        uint32_t verts = 0;
+    };
+    std::vector<Rect> rect(n);
+    std::vector<std::array<float, 9>> basis(out.size());   // (n, u, v)
+    std::vector<bool> flat(out.size(), false);
+    for (size_t i = 0; i < out.size(); i++) {
+        const Surface& sf = out[i].surface;
+        const float nlen = std::sqrt(sf.sum[0] * sf.sum[0] + sf.sum[1] * sf.sum[1] + sf.sum[2] * sf.sum[2]);
+        if (!(sf.area > 0.0f) || !(nlen / sf.area >= kFlat)) continue;
+        flat[i] = true;
+        float* b = basis[i].data();
+        for (int k = 0; k < 3; k++) b[k] = sf.sum[k] / nlen;
+        float up[3] = {0, 1, 0};
+        if (std::fabs(b[1]) > 0.95f) up[0] = 1, up[1] = 0;
+        float u[3] = {up[1] * b[2] - up[2] * b[1], up[2] * b[0] - up[0] * b[2], up[0] * b[1] - up[1] * b[0]};
+        const float ul = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+        for (int k = 0; k < 3; k++) b[3 + k] = u[k] / ul;
+        b[6] = b[1] * b[5] - b[2] * b[4], b[7] = b[2] * b[3] - b[0] * b[5], b[8] = b[0] * b[4] - b[1] * b[3];
+    }
+    for (size_t t = 0; t < island_of.size(); t++) {
+        const uint32_t i = shape_of[island_of[t]];
+        if (i >= out.size() || !flat[i]) continue;
+        Rect& r = rect[island_of[t]];
+        const float* b = basis[i].data();
+        for (int k = 0; k < 3; k++) {
+            const float* p = &world[t * 9 + static_cast<size_t>(k) * 3];
+            const float su = p[0] * b[3] + p[1] * b[4] + p[2] * b[5], sv = p[0] * b[6] + p[1] * b[7] + p[2] * b[8];
+            r.lo[0] = std::min(r.lo[0], su), r.hi[0] = std::max(r.hi[0], su), r.lo[1] = std::min(r.lo[1], sv), r.hi[1] = std::max(r.hi[1], sv);
+            r.height += p[0] * b[0] + p[1] * b[1] + p[2] * b[2], r.verts++;
+        }
+        const float* a = &world[t * 9];
+        const float e1[3] = {a[3] - a[0], a[4] - a[1], a[5] - a[2]}, e2[3] = {a[6] - a[0], a[7] - a[1], a[8] - a[2]};
+        const float cx = e1[1] * e2[2] - e1[2] * e2[1], cy = e1[2] * e2[0] - e1[0] * e2[2], cz = e1[0] * e2[1] - e1[1] * e2[0];
+        r.area += 0.5f * std::sqrt(cx * cx + cy * cy + cz * cz);
+    }
+    for (size_t i = 0; i < out.size(); i++) {
+        if (!flat[i]) continue;
+        std::vector<Patch> list;
+        for (uint32_t isl = 0; isl < n; isl++) {
+            if (shape_of[isl] != i || rect[isl].verts == 0) continue;
+            const Rect& r = rect[isl];
+            const float* b = basis[i].data();
+            Patch k;
+            const float cu = 0.5f * (r.lo[0] + r.hi[0]), cv = 0.5f * (r.lo[1] + r.hi[1]), h = r.height / static_cast<float>(r.verts);
+            const float hu = std::max(0.5f * (r.hi[0] - r.lo[0]), 0.01f), hv = std::max(0.5f * (r.hi[1] - r.lo[1]), 0.01f);
+            for (int c = 0; c < 3; c++) k.c[c] = b[c] * h + b[3 + c] * cu + b[6 + c] * cv, k.u[c] = b[3 + c] * hu, k.v[c] = b[6 + c] * hv;
+            k.area = r.area;
+            list.push_back(k);
+        }
+        std::stable_sort(list.begin(), list.end(), [](const Patch& a, const Patch& c) { return a.area > c.area; });
+        out[i].n_patches = static_cast<uint32_t>(std::min<size_t>(list.size(), kPatchesMax));
+        out[i].patches_dropped = static_cast<uint32_t>(list.size() - out[i].n_patches);
+        for (uint32_t k = 0; k < out[i].n_patches; k++) out[i].patches[k] = list[k];
+    }
     return out;
 }
 

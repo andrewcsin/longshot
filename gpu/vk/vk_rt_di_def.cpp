@@ -349,7 +349,7 @@ rt_di::Why run(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images&
         std::memcpy(pc.bias, rules.bias, sizeof pc.bias), std::memcpy(pc.stop, rules.stop, sizeof rules.stop);
         pc.stop[3] = rt_di::kInjectScale;
         pc.size[0] = static_cast<int32_t>(v.width), pc.size[1] = static_cast<int32_t>(v.height);
-        pc.mask = rules.mask, pc.div = rt_di::pack_div(half ? div : 1, fallback, mid, cut, floor);
+        pc.mask = rules.mask | (emitters::panes_point() ? 0x100u : 0u), pc.div = rt_di::pack_div(half ? div : 1, fallback, mid, cut, floor);
         GprofSpan timed(cmd, "rt di: deferred, the lights on the guides");
         Writes w;
         w.structure(tlas);

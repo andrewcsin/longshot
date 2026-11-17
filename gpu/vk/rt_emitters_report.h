@@ -38,7 +38,7 @@ inline std::string format_list_head(uint64_t frame, size_t held, const Rank& r) 
 /// One held light, `index` its place in the list (by key)
 inline std::string format_light(uint32_t index, const Row& row) {
     const Emitter& e = row.e;
-    char b[760];
+    char b[800];
     int n = std::snprintf(b, sizeof b, "vk: rt emitters: light %u kind=%s%s prog=%016llx place=%.3f,%.3f,%.3f radius=%.3f range=%.2f colour=%.4g,%.4g,%.4g stop=%.3f src=%s gpu=%s str=%.4g", index,
                           kind_name(e.kind), is_pane(e) && !e.flat ? "(closed)" : "", static_cast<unsigned long long>(e.program), static_cast<double>(e.place[0]),
                           static_cast<double>(e.place[1]), static_cast<double>(e.place[2]), static_cast<double>(e.radius), static_cast<double>(e.range), static_cast<double>(e.colour[0]),
@@ -48,7 +48,8 @@ inline std::string format_light(uint32_t index, const Row& row) {
         n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " area=%.3f bound=%.3f shown=%.4g,%.4g,%.4g islands=%u/%u", static_cast<double>(e.area), static_cast<double>(e.bound), static_cast<double>(e.shown[0]),
                            static_cast<double>(e.shown[1]), static_cast<double>(e.shown[2]), e.pieces, e.groups);
     if (n > 0 && static_cast<size_t>(n) < sizeof b && is_pane(e) && e.flat)
-        n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " normal=%.2f,%.2f,%.2f", static_cast<double>(e.normal[0]), static_cast<double>(e.normal[1]), static_cast<double>(e.normal[2]));
+        n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " normal=%.2f,%.2f,%.2f flat=%.2f panes=%u(+%u not carried)", static_cast<double>(e.normal[0]), static_cast<double>(e.normal[1]),
+                           static_cast<double>(e.normal[2]), static_cast<double>(e.flatness), e.n_patches, e.patches_dropped);
     if (n > 0 && static_cast<size_t>(n) < sizeof b && e.absorbed)
         std::snprintf(b + n, sizeof b - static_cast<size_t>(n), " merged-into=%016llx", static_cast<unsigned long long>(e.absorbed));
     return b;

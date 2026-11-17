@@ -31,6 +31,7 @@ layout(binding = 5, std430) buffer Counts { uint cnt[8]; } counts;   // (pixels 
 #define RT_LIGHTS_BINDING 6                                         // (the game's list: declared by rt_lights.glsl, not read here)
 #define RT_GRID_BINDING 7
 #include "rt_lights.glsl"
+#include "rt_lights_panes.glsl"   // (ours: the panes of the lights we make, panes=point)
 #ifdef FULL
 layout(binding = 8, r11f_g11f_b10f) uniform image2D scene;          // (the scene's colour: read and written by the invocation of its pixel alone)
 #define ALPHA_TABLE_BINDING 9
@@ -94,9 +95,19 @@ float lamp_visible(vec3 from, vec3 to, float stop_x) {
     const float end = min(len - stop_x - pc.stop.y * len, pc.stop.z);
     if (!(end > start)) return 1.0;
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, tlas, RAYS, pc.mask, from, start, dir, end);
+    rayQueryInitializeEXT(q, tlas, RAYS, pc.mask & 0xffu, from, start, dir, end);   // (bit 8 of the mask is panes=point)
     RT_PROCEED(q);
     return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT ? 0.0 : 1.0;
+}
+
+/// The visibility of a light for the pixel P, as rt_show_lamps.comp's light_visible: panes=point (bit 8 of pc.mask) to the nearest point of the nearest of a pane light's real panes, else to its place.
+/// The nearest point: this pass has no accumulation (the game's own anti-aliasing is not ours to rely on)
+float light_visible(RtLight l, vec3 P, float stop_x) {
+    if ((pc.mask & 0x100u) != 0u) {
+        vec3 target;
+        if (rt_pane_target_closest(l, P, target)) return lamp_visible(P, target, 0.0);
+    }
+    return lamp_visible(P, l.position, stop_x);
 }
 
 // ---- the game's lamp specular (rt_di_policy.h: fresnel, ggx, visibility, widened, lobe; read in the world program's text, lit-shader-lamps.md Q2) ----
@@ -230,7 +241,7 @@ void main() {
                         vec3 dj, sj;
                         float stop_j;
                         lamp_terms(l, P, N, V, rough, f0, highlight, dj, sj, stop_j);
-                        const float vis = lamp_visible(P, l.position, stop_j);
+                        const float vis = light_visible(l, P, stop_j);
                         rays++;
                         diffuse += dj * vis, spec += sj * vis, traced_d += dj, traced_s += sj, wvis += w[j] * vis, wtraced += w[j];
                     }
@@ -243,7 +254,7 @@ void main() {
                         vec3 d1, s1;
                         float stop1;
                         if (lamp_terms(l, P, N, V, rough, f0, highlight, d1, s1, stop1)) {
-                            const float vis = lamp_visible(P, l.position, stop1);
+                            const float vis = light_visible(l, P, stop1);
                             rays++;
                             diffuse += d1 * vis, spec += s1 * vis;
                         }

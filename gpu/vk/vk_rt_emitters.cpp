@@ -5,9 +5,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 
 #include "rt_emit_islands.h"
@@ -15,6 +17,7 @@
 #include "rt_emitters_report.h"
 #include "rt_light_grid.h"
 #include "vk_menu.h"   // (opts.rt_look: the look settings, rt_look.h)
+#include "vk_rt_census.h"   // (a program's textures, for the list of a light made by a program we cannot place: probe_of)
 #include "vk_rt_emit.h"
 #include "vk_shader.h"
 #include "vk_texture.h"
@@ -45,7 +48,15 @@ struct State {
     std::unordered_map<uint64_t, std::vector<rt_emitters::PaneDraw>> islands;   // (a draw's islands by its geometry's key: the triangles of a static draw are read once)
     rt_emitters::Rank last_rank;       // (what the last grid update did: in the grid, with a game lamp, merged)
     uint64_t cache_hits = 0, cache_misses = 0, cache_ns = 0;   // (the islands' cache since the last status line: the misses cost their time)
+    // (the control file's words that are the lights': rt_emitters::Live; the scene's light now for `relcut=`; what a program's draw looked like the first time it made a pane)
+    rt_emitters::Live live;
+    std::string last_ctl;
+    float scene_light = 0;
+    uint64_t light_frame = ~0ull;
+    std::unordered_map<uint64_t, std::string> probes;
 };
+std::atomic<bool> g_pane_lights{true}, g_point{false}, g_block{false};
+std::atomic<uint64_t> g_order{0}, g_order_frame{~0ull};   // (the scene draws of the frame so far: where a program's draw stood in it)   // (live: the draws and the passes read them without the lock)
 std::atomic<uint32_t>& list_every() {   // (RX_VK_RT_EMITTER_LIST, or the control file's `list=`: every n-th frame the full list is told; 0 never)
     static std::atomic<uint32_t> n{rt_emitters::list_every_from(getenv("RX_VK_RT_EMITTER_LIST"))};
     return n;
@@ -112,8 +123,73 @@ void tell(State& S, uint64_t frame) {
 void frame_begin(State& S, uint64_t frame) {
     if (frame == S.frame) return;
     S.frame = frame;
-    S.stats.aged += S.list.age(frame, tuning().keep);
+    // (`keep=` live: a light not drawn for that many frames fades out over the next quarter and is let go after it; else RX_VK_RT_EMITTER_KEEP's at once)
+    S.stats.aged += S.live.keep >= 0 ? S.list.age(frame, S.live.keep > 0 ? rt_emitters::keep_gone(static_cast<uint32_t>(S.live.keep)) : 0u) : S.list.age(frame, tuning().keep);
     if (++S.frames >= rt_emitters::kLogEvery) S.frames = 0, tell(S, frame);
+}
+
+/// The island gap now (`islandgap=` over RX_VK_RT_ISLAND_GAP)
+float gap_now(const State& S) { return S.live.island_gap >= 0.0f ? S.live.island_gap : tuning().island_gap; }
+
+/// RX_VK_RT_LAMPS_CTL's words that are the lights' (rt_emitters::Live), read once a frame (S.mu held). Nothing is read without the file. A change is logged; a new island gap makes the panes
+/// again from their draws (the cache of islands is cleared and the held panes are let go: the ones out of view come back when they are seen), `relcut=` asks for the light block's reading
+void poll_ctl(State& S) {
+    static const char* const path = getenv("RX_VK_RT_LAMPS_CTL");
+    if (!path || !*path) return;
+    char text[256]{};
+    FILE* f = fopen(path, "rb");
+    if (!f) return;
+    const size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    if (S.last_ctl == std::string(text, n)) return;
+    S.last_ctl.assign(text, n);
+    const float gap_before = gap_now(S);
+    rt_emitters::Live now = S.live;
+    if (!rt_emitters::apply_live_text(text, now)) return;
+    S.live = now;
+    g_pane_lights.store(S.live.pane_lights), g_point.store(S.live.point), g_block.store(S.live.relcut > 0.0f);
+    if (gap_now(S) != gap_before) {
+        S.islands.clear();
+        const uint32_t gone = S.list.drop_panes();
+        logf("vk: rt emitters: the island gap is now %.2f: %u panes let go, they are made again from their draws", static_cast<double>(gap_now(S)), gone);
+    }
+    logf("vk: rt emitters: live words now: panes=%s panelights=%d islandgap=%s relcut=%g (scene light %g) keep=%s paneflat=%g panemax=%g", S.live.point ? "point" : "centre", S.live.pane_lights ? 1 : 0,
+         S.live.island_gap >= 0.0f ? std::to_string(static_cast<double>(S.live.island_gap)).c_str() : "env", static_cast<double>(S.live.relcut), static_cast<double>(S.scene_light),
+         S.live.keep >= 0 ? std::to_string(S.live.keep).c_str() : "env", static_cast<double>(S.live.pane_flat), static_cast<double>(S.live.pane_max));
+}
+
+/// The lights as grid_frame gives them with the live words applied: no pane under `panelights=0`, `paneflat=` and `panemax=`, and `keep=`'s fade of a light whose draw has not come for a while
+void apply_live(const State& S, uint64_t frame, std::vector<rt_emitters::Emitter>& lights) {
+    const rt_emitters::Live& v = S.live;
+    if (v.pane_lights && v.pane_flat <= 0.0f && v.pane_max <= 0.0f && v.keep <= 0) return;
+    std::vector<rt_emitters::Emitter> out;
+    out.reserve(lights.size());
+    for (rt_emitters::Emitter e : lights) {
+        if (rt_emitters::is_pane(e) && !v.pane_lights) continue;
+        if (!rt_emitters::pane_allowed(e, v)) continue;
+        if (v.keep > 0) {
+            const float fade = rt_emitters::keep_fade(frame > e.seen ? frame - e.seen : 0, static_cast<uint32_t>(v.keep));
+            if (!(fade > 0.0f)) continue;
+            for (float& c : e.colour) c *= fade;
+        }
+        out.push_back(e);
+    }
+    lights.swap(out);
+}
+
+/// A program's draw, as it looked the first time it made a pane: told with the list (`list=1`), for a program we cannot name (7b79f7353d5c033d: constant 47 / 24 / 1.5 by day and night)
+std::string probe_of(const NvnState& s, const Program& p, const DrawArgs& d, const emit::Lit& lit, uint64_t order, const rt_emitters::PaneDraw& pd) {
+    char b[1500];
+    const int n = std::snprintf(b, sizeof b,
+                                "draw %llu of the frame's scene draws before it: %d %s (%d triangles), %d instance(s), instanced %d; blend %s (src %d dst %d), depth test %d write %d; class %s dependence %s, the colour %.4g %.4g %.4g "
+                                "(%s); the shape: %.2f m2, %u triangles, %u islands, bounds radius %.2f m; textures: ",
+                                static_cast<unsigned long long>(order), d.count, d.indexed ? "indices" : "vertices", d.count / 3, d.instances, d.instances > 1 ? 1 : 0, (s.color.blend_en & 1) ? "on" : "off",
+                                static_cast<int>(s.blend[0].src_rgb), static_cast<int>(s.blend[0].dst_rgb), static_cast<int>(s.ds.dt), static_cast<int>(s.ds.dw), lit.cls, lit.dep,
+                                static_cast<double>(lit.rgb[0]), static_cast<double>(lit.rgb[1]), static_cast<double>(lit.rgb[2]), lit.exact ? "exact" : "texture taken as 1",
+                                static_cast<double>(pd.surface.area), pd.surface.tris, pd.pieces, static_cast<double>(pd.bound_radius));
+    std::string out(b, n > 0 ? static_cast<size_t>(std::min<int>(n, sizeof b - 1)) : 0);
+    out += census::fragment_textures(s, p);
+    return out;
 }
 
 void count_program(State& S, uint64_t key) {
@@ -212,7 +288,12 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         if (miss) {
             const int64_t t0 = prof_now();
             std::vector<float> world;
-            if (emit::triangles_of(s, d, true, rt_emitters::kDrawTrisMax, world)) built = rt_emitters::island_shapes(world, s.poly.front == NVN_FRONT_FACE_CCW, tuning().island_gap);
+            float gap;
+            {
+                std::lock_guard lk(S.mu);
+                gap = gap_now(S);
+            }
+            if (emit::triangles_of(s, d, true, rt_emitters::kDrawTrisMax, world)) built = rt_emitters::island_shapes(world, s.poly.front == NVN_FRONT_FACE_CCW, gap);
             const int64_t dt = prof_now() - t0;
             std::lock_guard lk(S.mu);
             if (S.islands.size() >= 512) S.islands.clear();
@@ -263,6 +344,7 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
                       static_cast<double>(std::sqrt(pd.surface.sum[0] * pd.surface.sum[0] + pd.surface.sum[1] * pd.surface.sum[1] + pd.surface.sum[2] * pd.surface.sum[2]) / pd.surface.area),
                       pd.surface.tris, pd.pieces, shapes.size(), lit.cls, lit.dep, lit.exact ? "exact" : "texture taken as 1");
         keep_light(S, frame, e, e.kind == rt_emitters::kGlass ? "a glass" : e.flat ? "a pane" : "a glowing object", detail);
+        if (S.probes.find(p.key) == S.probes.end() && S.probes.size() < 256) S.probes[p.key] = probe_of(s, p, d, lit, g_order.load(), pd);
     }
 }
 
@@ -270,11 +352,15 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
 
 void draw(const NvnState& s, const Program& p, const DrawArgs& d) {
     const View& v = view();
+    const uint64_t f = texture_frame_no();
+    if (g_order_frame.exchange(f) != f) g_order.store(0);
+    g_order.fetch_add(1);
+    const bool panes = tuning().panes && g_pane_lights.load();   // (`panelights=0|1` live over RX_VK_RT_PANES)
     if (s.color.blend_en & 1) {   // (a bulb is blended into the scene: unlit, a colour of draw words alone)
         bulb_draw(s, p, d, v);
-        if (!tuning().panes) return;
+        if (!panes) return;
     }
-    if (tuning().panes) pane_draw(s, p, d, v);
+    if (panes) pane_draw(s, p, d, v);
 }
 
 void camera(const float eye[3], uint64_t frame) {
@@ -302,16 +388,20 @@ void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io) {
             const auto now = std::chrono::steady_clock::now();
             const double dt = S.grid_frame == ~0ull ? 0.0 : std::min(std::chrono::duration<double>(now - S.grid_time).count(), 0.25);
             S.grid_frame = frame, S.grid_time = now;
+            poll_ctl(S);
             std::vector<rt_emitters::Emitter> eligible;
             S.list.eligible(lamps, eligible, &S.last_rank);
             S.lamped = S.last_rank.lamped;
-            S.book.update(eligible, look::emitter_values(opts.rt_look), dt, tuning());
+            apply_live(S, frame, eligible);   // (ours: the live words of the control file)
+            S.book.update(eligible, look::emitter_values(opts.rt_look), dt, tuning(), rt_emitters::relative_cutoff(S.live.relcut, S.scene_light));
             due = rt_emitters::list_due(list_every().load(), frame);
             if (due) S.list.rank(lamps, rows);
         }
         const rt_grid::Built& g = S.book.grid();
         io.lights_changed = io.lights_version != S.book.lights_version(), io.grid_changed = io.grid_version != S.book.grid_version();
         io.lights_version = S.book.lights_version(), io.grid_version = S.book.grid_version();
+        io.panes_changed = io.panes_version != S.book.panes_version(), io.panes_version = S.book.panes_version();
+        if (io.panes_changed) io.panes = S.book.panes();
         io.capacity = grid_params().capacity;
         if (io.grid_changed) io.head.assign(g.head, g.head + rt_grid::kHeadWords), io.table = g.table, io.indices = g.indices;
         if (io.lights_changed) io.lights = S.book.lights();
@@ -321,6 +411,18 @@ void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io) {
     logf("%s", rt_emitters::format_list_head(frame, rows.size(), S.last_rank).c_str());
     uint32_t i = 0;
     for (const rt_emitters::Row& r : rows) logf("%s", rt_emitters::format_light(i++, r).c_str());
+    std::vector<uint64_t> told;   // (each program that made a light in the list, once: how its draw looked the first time, so that a program with a number and no name can be read)
+    {
+        std::lock_guard lk(S.mu);
+        for (const rt_emitters::Row& r : rows) {
+            if (std::find(told.begin(), told.end(), r.e.program) != told.end()) continue;
+            told.push_back(r.e.program);
+            const auto it = S.probes.find(r.e.program);
+            if (it == S.probes.end()) continue;
+            for (size_t at = 0, part = 1; at < it->second.size(); at += 850, part++)   // (the log cuts a line at about 1,000 characters: in pieces)
+                logf("vk: rt emitters: program %016llx, its draw the first time (%zu): %s", static_cast<unsigned long long>(r.e.program), part, it->second.substr(at, 850).c_str());
+        }
+    }
 }
 
 uint64_t grid_bytes() { return rt_grid::buffer_bytes(grid_params()); }
@@ -337,6 +439,30 @@ uint32_t in_grid() {
     State& S = st();
     std::lock_guard lk(S.mu);
     return S.book.count();
+}
+
+bool panes_point() { return g_point.load(); }
+
+bool wants_light_block() { return g_block.load(); }
+
+void note_light_block(const NvnState& s) {
+    const uint64_t frame = texture_frame_no();
+    State& S = st();
+    {
+        std::lock_guard lk(S.mu);
+        if (S.light_frame == frame) return;
+    }
+    for (int i = 0; i < 8; i++) {   // (the lit programs' fragment light block: 0x4240 bytes in one of the stage's uniform buffers; vk_rt_gi.cpp probe_light_block finds it the same way)
+        const nvn_p_bind_buf& b = s.ubo[1][i];
+        if (!b.addr || b.size != 0x4240) continue;
+        float f[0x4c0 / 4];
+        if (!memory_read_as_submitted(b.addr, f, sizeof f)) return;
+        // (the sun's colour c6[20..22], the hemisphere's sky c6[292..294] and ground c6[296..298], the ambient scale c6[272]: float indices, docs/ray-tracing.md, Global illumination)
+        const float v = rt_emitters::scene_light_of(&f[20], &f[292], &f[296], f[272]);
+        std::lock_guard lk(S.mu);
+        S.light_frame = frame, S.scene_light = v;
+        return;
+    }
 }
 
 }   // namespace mkwvk::rt::emitters

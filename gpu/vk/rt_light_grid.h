@@ -9,11 +9,14 @@
 //
 // THE BUFFER (one GPU storage buffer, 32-bit words; shaders/rt_lights.glsl rt_grid_* reads it, the same arithmetic as find() below):
 //   words 0..7        the header: [0] table size (buckets, a power of 2; 0: no grid), [1] light count, [2] index count, [3] the cell size (a float's bits), [4] the table's first
-//                     word, [5] the index list's first word, [6] the most probes a look-up takes (the table's longest run), [7] reserved
+//                     word, [5] the index list's first word, [6] the most probes a look-up takes (the table's longest run), [7] the pane region's first word (below)
 //   from word 8       the lights, kLightWords (20) words each, rt_lights_policy.h's GpuLight, the lights' colours with the live gain and the fade in them: capacity lights (the region
 //                     is the same size whatever the count: it is written alone when only colours change)
 //   at [4]            the table: 4 words a bucket: [0] cx & 0xffff | (cy & 0xffff) << 16, [1] cz & 0xffff | 0x10000 (used), [2] the first index (of the index list), [3] the count
 //   at [5]            the index list: a light's number (its place among the lights) a word
+//   at [7]            the PANE region (after the largest index list, so it does not move): for light number i, kPatchesMax patches of kPatchWords (12) words from patch i * kPatchesMax: a pane's
+//                     centre and area (vec4), half-axis u (vec4), half-axis v (vec4: the last words 0). An area light's record says how many it has (its `cone` words, as bits: the first patch
+//                     and the count; shaders/rt_lights_panes.glsl). 48 bytes a patch, 384 a light at most (kPatchesMax 8), written only when the set of lights or their panes changed
 // The hash is hash_cell() (32-bit wrapping arithmetic, the same in the shader); a bucket is probed linearly from hash & (size - 1). A cell's coordinates are floor(p / size) in 16 bits
 // each (a world of 524 km at 8 m: the world is not that large; further out cells alias).
 //
@@ -47,6 +50,7 @@ constexpr float kTouchSlack = 0.001f;         // (metres: the touch test's margi
 constexpr uint32_t kHeadWords = 8, kLightWords = 20, kBucketWords = 4;
 constexpr uint32_t kTableMax = 1u << 16;      // (buckets)
 constexpr uint32_t kIndexMax = 1u << 19;      // (indices)
+constexpr uint32_t kPaneLightWords = rt_emitters::kPatchesMax * rt_emitters::kPatchWords;   // (a light's patches in the pane region)
 static_assert(kLightWords * 4 == sizeof(rt_lights::GpuLight), "the grid's light records are rt_lights::GpuLight's");
 
 struct Params {
@@ -85,7 +89,11 @@ inline Params params_from(const char* cell, const char* per_cell, const char* ca
     return p;
 }
 /// The buffer's size in bytes: the header, the lights' region, and the largest table and index list
-inline uint64_t buffer_bytes(const Params& p) { return (static_cast<uint64_t>(kHeadWords) + static_cast<uint64_t>(p.capacity) * kLightWords + static_cast<uint64_t>(kTableMax) * kBucketWords + kIndexMax) * 4; }
+inline uint64_t buffer_bytes(const Params& p) {
+    return (static_cast<uint64_t>(kHeadWords) + static_cast<uint64_t>(p.capacity) * kLightWords + static_cast<uint64_t>(kTableMax) * kBucketWords + kIndexMax + static_cast<uint64_t>(p.capacity) * kPaneLightWords) * 4;
+}
+/// The pane region's first word: after the lights, the largest table and the largest index list (so that it stays where it is whatever the grid's size)
+inline uint32_t pane_region_word(const Params& p) { return kHeadWords + p.capacity * kLightWords + kTableMax * kBucketWords + kIndexMax; }
 
 struct Stats {
     uint32_t lights = 0, cells = 0, most = 0, overflowed = 0, dropped = 0, table = 0, indices = 0, probes = 0;
@@ -208,7 +216,7 @@ inline Built build(const std::vector<Input>& in, const Params& p) {
     }
     out.head[0] = size, out.head[1] = static_cast<uint32_t>(in.size()), out.head[2] = static_cast<uint32_t>(out.indices.size());
     std::memcpy(&out.head[3], &p.cell, 4);
-    out.head[4] = kHeadWords + p.capacity * kLightWords, out.head[5] = out.head[4] + size * kBucketWords, out.head[6] = longest;
+    out.head[4] = kHeadWords + p.capacity * kLightWords, out.head[5] = out.head[4] + size * kBucketWords, out.head[6] = longest, out.head[7] = pane_region_word(p);
     out.stats.lights = static_cast<uint32_t>(in.size()), out.stats.cells = static_cast<uint32_t>(cells.size()), out.stats.table = size, out.stats.indices = static_cast<uint32_t>(out.indices.size());
     out.stats.probes = longest;
     out.stats.bytes = (static_cast<uint64_t>(kHeadWords) + static_cast<uint64_t>(p.capacity) * kLightWords + out.table.size() + out.indices.size()) * 4;
@@ -272,9 +280,20 @@ public:
     }
     /// The same with the look settings (rt_look.h): the window light and the light reach move the lights' RANGES (the grid is rebuilt when they change, so that the cells follow),
     /// the lantern light, the window light and the warmth their colours
-    void update(const std::vector<rt_emitters::Emitter>& lights, const rt_look::EmitterValues& look, double dt, const rt_emitters::Tuning& tuning = {}) {
-        std::vector<rt_emitters::Emitter> now = lights;
-        for (rt_emitters::Emitter& e : now) rt_emitters::apply_range(e, look, tuning);
+    /// `relative_cutoff` (`relcut=` of the control file times the scene's light, rt_emitters::relative_cutoff; 0: the fixed numbers): a light whose colour as the passes get it has a peak under it is not
+    /// entered (it fades out), and the others' ranges are where they give that much
+    void update(const std::vector<rt_emitters::Emitter>& lights, const rt_look::EmitterValues& look, double dt, const rt_emitters::Tuning& tuning = {}, float relative_cutoff = 0.0f) {
+        std::vector<rt_emitters::Emitter> now;
+        now.reserve(lights.size());
+        for (const rt_emitters::Emitter& light : lights) {
+            if (relative_cutoff > 0.0f) {
+                rt_emitters::Emitter lit = light;
+                rt_emitters::apply_gain(lit, light.kind == rt_emitters::kWindow ? look.lantern * look.window : look.lantern);
+                if (!rt_emitters::on_relative(lit, relative_cutoff)) continue;
+            }
+            now.push_back(light);
+            rt_emitters::apply_range(now.back(), look, tuning, relative_cutoff);
+        }
         std::unordered_map<uint64_t, size_t> at;
         for (size_t i = 0; i < entries_.size(); i++) at[entries_[i].e.key] = i;
         for (Entry& e : entries_) e.leaving = true;
@@ -319,6 +338,9 @@ public:
     /// The lights' words (capacity * 20 reserved, the first count * 20 used), and a number that changes when they do
     const std::vector<uint32_t>& lights() const { return lights_; }
     uint64_t lights_version() const { return lights_version_; }
+    /// The panes' words (kPaneLightWords a light, the first count lights' used), and a number that changes when they do (the set of lights or a light's panes: not the colours)
+    const std::vector<uint32_t>& panes() const { return panes_; }
+    uint64_t panes_version() const { return panes_version_; }
     /// The grid: the header, the table and the index list, and a number that changes when it is rebuilt
     const Built& grid() const { return grid_; }
     uint64_t grid_version() const { return grid_version_; }
@@ -352,21 +374,33 @@ private:
     /// The records: GpuLight's words, the colour times the gain and the fade; the region has the capacity's size
     void words(const rt_look::EmitterValues& look) {
         std::vector<uint32_t> w(static_cast<size_t>(p_.capacity) * kLightWords, 0u);
+        std::vector<uint32_t> pw(entries_.size() * kPaneLightWords, 0u);
         for (size_t i = 0; i < entries_.size(); i++) {
             rt_emitters::Emitter e = entries_[i].e;
             rt_emitters::apply_colour(e, look, entries_[i].fade);
-            const rt_lights::GpuLight g = rt_emitters::gpu_light(e);
+            rt_lights::GpuLight g = rt_emitters::gpu_light(e);
+            if (g.type == rt_lights::kTypeArea && e.n_patches > 0) {   // (a flat pane's patches: the record's cone words, as bits, say where they are and how many)
+                const uint32_t first = static_cast<uint32_t>(i) * rt_emitters::kPatchesMax, count = e.n_patches;
+                std::memcpy(&g.cone[0], &first, 4), std::memcpy(&g.cone[1], &count, 4);
+                for (uint32_t k = 0; k < count; k++) {
+                    const rt_emitters::Patch& pt = e.patches[k];
+                    float* o = reinterpret_cast<float*>(&pw[i * kPaneLightWords + k * rt_emitters::kPatchWords]);
+                    for (int c = 0; c < 3; c++) o[c] = pt.c[c], o[4 + c] = pt.u[c], o[8 + c] = pt.v[c];
+                    o[3] = pt.area;
+                }
+            }
             std::memcpy(&w[i * kLightWords], &g, sizeof g);
         }
         if (w != lights_) lights_ = std::move(w), lights_version_++;
+        if (pw != panes_) panes_ = std::move(pw), panes_version_++;
     }
     Params p_;
     rt_look::EmitterValues look_;
     std::vector<Entry> entries_;
     Built grid_;
     bool built_ = false;
-    std::vector<uint32_t> lights_;
-    uint64_t grid_version_ = 0, lights_version_ = 0;
+    std::vector<uint32_t> lights_, panes_;
+    uint64_t grid_version_ = 0, lights_version_ = 0, panes_version_ = 0;
     uint32_t over_capacity_ = 0;
     BookStats stats_;
 };

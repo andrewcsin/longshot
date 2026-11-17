@@ -86,6 +86,7 @@ void log_lamps(const State& S, uint64_t frame) {
 int lights_mode() { return settings().on ? 1 : 0; }
 
 void lights_note_draw(const NvnState& s, const Program& p, uint32_t colours, VkFormat colour_format, VkFormat depth_format) {
+    if (emitters::wants_light_block()) emitters::note_light_block(s);   // (ours, not #727's: `relcut=` of the control file compares a light with the scene's light now, read from the lit programs' light block)
     State& S = st();
     const uint64_t now = texture_frame_no();
     if (S.done.load(std::memory_order_relaxed) == now) return;
@@ -184,6 +185,10 @@ Lights lights(VkCommandBuffer cmd) {
             update_words(cmd, S.grid_buffer, 0, io.head.data(), 8);
             update_words(cmd, S.grid_buffer, io.head[4], io.table.data(), io.table.size());
             update_words(cmd, S.grid_buffer, io.head[5], io.indices.data(), io.indices.size());
+            wrote = true;
+        }
+        if (io.panes_changed && !io.panes.empty() && io.head.size() == 8) {   // (ours: the panes of the lights, the region at the header's word 7; the lights' words say where each light's are)
+            update_words(cmd, S.grid_buffer, io.head[7], io.panes.data(), io.panes.size());
             wrote = true;
         }
         if (io.lights_changed || io.grid_changed) {   // (a rebuilt grid has new numbers: the lights' words are made again with it)

@@ -89,6 +89,27 @@ def check_source():
     need("kRenderSpinUs" not in replay and "std::this_thread::yield();" not in block(replay, "void replay_thread_main() {"),
          "the render thread looks for a job before it sleeps again")
 
+    # (frame ahead: counters only. A part of the signal's job is tallied with what the mirror syncs took since the part before)
+    memory = (vk / "vk_memory.cpp").read_text(encoding="utf-8")
+    need("fa.tally.part({cap - fa.cap0, live - fa.live0});" in end and "if (fa_in_signal.load(" in end and "fa.tally.frame_end();" in noted,
+         "a part of the signal's job is not tallied with what it took, or the tally's frame does not end at the present")
+    sig = block(replay, "void fa_signal_begin() {")
+    need(sig.index("memory_capture_peek(&pages, &pools);") < sig.index("memory_sync_sources(&fa.cap0, &fa.live0);") <
+         sig.index("fa_in_signal.store(true"), "the signal's capture is not looked at, or the parts' counts do not start, before the job records")
+    job = replay[replay.index("case JOB_EVENT_SIGNAL:"):]
+    need(job.index("if (j.id) fa_signal_begin();") < job.index("memory_take_capture(j.queue, completed());") <
+         job.index("burst_end();") < job.index("fa_in_signal.store(false"),
+         "the signal's capture is looked at after it is taken, or the count runs on past the signal's job")
+    peek = block(memory, "void memory_capture_peek(int64_t* pages, int64_t* pools) {")
+    need("captures.front()->pages" in peek and "pop_front" not in peek and "std::move" not in peek,
+         "looking at the next capture takes it, or changes it")
+    need("*capture = st_sync_cap_pages, *live = st_sync_live_pages;" in block(memory, "void memory_sync_sources(int64_t* capture, int64_t* live) {"),
+         "the parts' counts are not mirror_sync's own (this submit's capture, guest memory as it is)")
+    need('"vk: frame ahead (600 presents): ' in block(replay, "void fo_log(double frames) {") and "vk: frame ahead (600 presents)" in page,
+         "the frame ahead line is gone from the log or from the page")
+    for word in ("part_end_wanted", "submit_recording(", "vkQueueSubmit", "split_part("):
+        need(word not in sig, "the frame ahead counters change what is recorded or submitted: " + word)
+
     # (the presenter thread: the swapchain is one thread's at a time)
     image = block(replay, "void present_image(")
     need(image.rindex("present_thread_drain();", 0, image.index("vkAcquireNextImageKHR(")) > image.index("frame_index = (slot + 1) % slots;"),

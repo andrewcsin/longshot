@@ -82,4 +82,44 @@ constexpr int gap_column(int working_before) {
     return working_before < 0 ? 0 : working_before >= kGapColumns ? kGapColumns - 1 : working_before;
 }
 
+// ---- Frame ahead: what the signal's job took that came with the signal (counters only; docs/development/frame-pipeline.md) ----
+// The frame's submits are in the render thread's hands ~2 ms before the CPU's signal, and its draws are recorded in the
+// signal's job. Could a part have been recorded when the last submit came? Not if it took something that came after it.
+// Counted per recording with a draw of the signal's job (a part):
+//  - signal_pages: pages of the signal's capture (written between the last submit's capture and the signal's) that were
+//    copied into a mirror in this part: a pool's dirty pages are copied when a part first binds the pool, so they are counted
+//    for the first part that uses the pool, whichever of its pages that part reads, and not again for a later part;
+//  - live_pages: dirty pages in no capture, copied from guest memory as it is at the replay.
+struct PartInputs {
+    int64_t signal_pages = 0, live_pages = 0;
+};
+/// Whether the part took nothing that came with the signal (of what is counted)
+constexpr bool part_final(const PartInputs& p) { return p.signal_pages == 0 && p.live_pages == 0; }
+/// The parts of the frames since the last log line
+struct AheadTally {
+    int64_t frames = 0;              // (frames with at least one part)
+    int64_t parts = 0, final_parts = 0;
+    int64_t by_signal = 0, by_live = 0;          // (parts not final, by what they took: a part may be in both)
+    int64_t signal_pages = 0, live_pages = 0;    // (the pages those parts took)
+    int64_t first_final = 0;         // (frames whose first part was final)
+    int64_t first_three_final = 0;   // (frames whose first three parts were all final; all of them, where it has fewer)
+    int index = 0;                   // (this frame's parts so far)
+    bool three = true;               // (and whether its first three were final so far)
+    constexpr void part(const PartInputs& p) {
+        const bool fin = part_final(p);
+        parts++, final_parts += fin;
+        by_signal += p.signal_pages > 0, by_live += p.live_pages > 0;
+        signal_pages += p.signal_pages, live_pages += p.live_pages;
+        if (index == 0) first_final += fin;
+        if (index < 3 && !fin) three = false;
+        index++;
+    }
+    constexpr void frame_end() {
+        if (index) frames++, first_three_final += three;
+        index = 0, three = true;
+    }
+};
+/// The share of the parts that were final, in percent (100 with no part)
+constexpr double final_share(const AheadTally& t) { return t.parts ? 100.0 * (double)t.final_parts / (double)t.parts : 100.0; }
+
 }   // namespace mkwvk::frame_overlap

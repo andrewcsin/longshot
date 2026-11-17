@@ -111,6 +111,44 @@ alone (descriptor reuse by section; a program-pick cache) are worth measuring ag
 - **Two presents ahead** (`RX_VK_PRESENTS_AHEAD=2`), **the presenter thread alone**, **early and late readbacks**
   (`RX_VK_READBACK_EARLY=1`, `RX_VK_READBACK_LATE=newest`): no change. `RX_VK_PARALLEL=4`: slower.
 
+## Recording ahead of the signal: the measurement (`vk: frame ahead`)
+
+The one project left with a real ceiling (~2.5 ms of 15.4 in Kokiri Forest) is to record a frame's parts before the CPU's
+signal into recordings that are not submitted, keep what each part read, and validate and submit at the signal: the
+frame's submits are in the render thread's hands 1.7 to 2.1 ms before it. It only works if what a part reads is nearly
+always final when the last submit is handed over. Two lines, every 600 presents, counters only (nothing is recorded early
+or submitted differently), say how often:
+
+- `vk: frame ahead (600 presents)`: the parts (recordings with a draw) made in the signal's job a frame; the share of them
+  that took nothing that came with the signal; of the others, how many a frame took *pages of the signal's capture into a
+  mirror* and how many *pages read as guest memory had them*, with the pages; and in how many frames the first part, and
+  the first three parts (the ones that would be recorded ahead first), took nothing.
+- `vk: frame ahead, what came with the signal`: the signal's capture (the pages written between the last submit's capture
+  and the signal's, and the pools they lie in), and the texture and sampler registrations, texture and program releases
+  and other CPU signals handed over between a frame's last submit and that signal.
+
+What can arrive with the signal, and whether it is counted:
+
+| What | Counted |
+|---|---|
+| The signal's capture: pages the game wrote after the last submit's capture | yes: its size, and per part the pages of it copied into a mirror. A pool's dirty pages are copied when a part first binds the pool, so they count for the first part that uses the pool (whichever of its pages it reads) and not again for a later one: exact by pool for the first part, a lower bound for later ones |
+| Dirty pages in no capture, read as guest memory has them at the replay | yes, per part |
+| Words the replay reads at record time through the captures (handle words, bind arrays, object fields: `submitted_read`) from a page of the signal's capture | no: by page they are in the signal's capture's size, not per part |
+| Registrations and releases queued in the window | per frame only, not by the part that uses the slot |
+| Other CPU signals in the window; the signal's own event value (always new) | per frame |
+| Occlusion results landing during the job (`occ_collect` at each recording's start) | no: they land at the replay's time whatever the signal does, and a count not known reads visible |
+| What the render thread itself changes in the window | nothing: under the frame gate it runs none of the frame's jobs before the present |
+
+**The decision rule.** About 90 % of the parts final in all three areas, and the first part final in nearly every frame:
+go on to the smallest real step, recording the first part ahead (expect the lead down ~0.9 ms with
+`RX_VK_PRESENT_THREAD=1`, and no flash in the Market). Most parts not final, or the first part rarely: nothing can be
+recorded before the signal without the game's cooperation, the lead is fixed, and the project is dropped. A signal's
+capture of hundreds of pages in many pools with a registration in most windows says the same even where the per-part
+share looks good, since those are the kinds not counted per part.
+
+Cost: two loads at each recording's end, and once a frame a walk of the signal's capture's page list (a few hundred
+pages): about 0.01 ms a frame.
+
 ## Not done: the six empty submits
 
 Before the signal's job the render thread runs the frame's six submits, ~0.9 ms in all. By the timeline four of them take
@@ -122,3 +160,18 @@ could see them go; but what they hold is not nothing (the memory work's mirror s
 clears before the wait into the recording), and keeping one recording open across jobs needs memory work inside an open
 recording, which the mirrors' bookkeeping (one submission, one epoch, one write-back) has never had. Not attempted
 without a measurement of where those 0.2 to 0.4 ms go.
+
+## Recording ahead of the signal: measured, and dropped
+
+The `vk: frame ahead` lines were added to decide whether a frame's parts could be recorded before the game's signal
+(its commands arrive about 2 ms earlier) and submitted at it. Measured standing in Kokiri Forest (RTX 3090, 1440p,
+about 10 parts a frame):
+
+```
+vk: frame ahead (600 presents): 9.91 parts a frame recorded in the signal's job, 69.6% of them took nothing that came with the signal; of the others, 3.01 a frame took pages of the signal's capture into a mirror (56.8 pages a frame) and 0.01 pages read as guest memory had them (0.3 pages a frame); a frame's first part took nothing in 0 of 595 frames, its first three in 0
+```
+
+The frame's first part was never final before the signal, so by the rule above the project is dropped. The count
+charges a pool's late pages to the first part that binds the pool, so it overstates what the first part reads; but the
+game writes about 57 pages just before its signal in every frame, which is what per-frame uniform data read by most
+draws would look like, and that defeats the idea whichever part is charged.

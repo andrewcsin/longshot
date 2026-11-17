@@ -102,7 +102,7 @@ def main():
     need(glsl.index("l.type == RT_LIGHT_AREA") < glsl.index("l.type >= RT_LIGHT_VOLUME"), "the area branch is after the volume types' (200 is above 100)")
 
     # 3. the hooks in the scene's file: an include and two lines behind the switch (the draw, the camera)
-    need(len(re.findall(r"(?<![\w])emitters::", scene)) == 9 and scene.count('#include "vk_rt_emitters.h"') == 1, "scene: more than the include, two hooks of the emitter lights and the windows' state and status (window_emission, window_report) and the slot of a draw's lights (note_draw_slot)")
+    need(len(re.findall(r"(?<![\w])emitters::", scene)) == 10 and scene.count('#include "vk_rt_emitters.h"') == 1, "scene: more than the include, two hooks of the emitter lights and the windows' state and status (window_emission, window_report) and the slot of a draw's lights (note_draw_slot) and the path mode's announcement (set_path_mode)")
     need("    if (scene && emit::on()) cost::timed(cost::kEmit, [&] { emit::draw(s, p, d, at); });" in scene and
          "    if (scene && emitters::wanted()) cost::timed(cost::kEmitters, [&] { emitters::draw(s, p, d); });" in scene and
          scene.index("emit::draw(s, p, d, at);") < scene.index("emitters::draw(s, p, d);") < scene.index("if (!s.ds.dw && !lit) return;"),

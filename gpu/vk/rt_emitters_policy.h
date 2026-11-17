@@ -357,6 +357,7 @@ struct Live {
     int keep = -1;              // (`keep=`: -1 not asked, the environment's RX_VK_RT_EMITTER_KEEP; 0 and up asked: 0 for the area as today)
     float pane_flat = 0.0f;     // (`paneflat=<x>`: a pane needs |sum|/area of at least this to be a light, 0 the rule's kFlat only: a curved or crumpled surface (cloth, bunting) is no window)
     int flames = 0;             // (`flames=0|1|2`: the flames of the textured unlit sprites are lights: 0 not (counted, by program), 1 the warm ones, 2 every hue; off by default: the classification has not met a torch yet)
+    bool flame_census = false;  // (`flamecensus=0|1`: the programs of blended, depth-testing draws that read storage blocks (a flame is a particle system) are counted and their records decoded: rt_flame_census.h)
     bool flame_lamp = false;    // (`flamelamp=1`: a flame next to a game lamp is kept: for the path mode, which does not use the game's lamps)
     float pane_max = 0.0f;      // (`panemax=<L>`: a pane whose radiance (before the gain) is above this is no light, 0 none: a glow that never changes with the time of day is no window)
 };
@@ -384,6 +385,7 @@ inline bool apply_live_word(const char* word, Live& live) {
         const long v = std::strtol(word + 7, nullptr, 10);
         return live.flames = v >= 0 && v <= 2 ? static_cast<int>(v) : 0, true;
     }
+    if (!std::strncmp(word, "flamecensus=", 12)) return live.flame_census = std::atoi(word + 12) != 0, true;
     if (!std::strncmp(word, "flamelamp=", 10)) return live.flame_lamp = std::atoi(word + 10) != 0, true;
     if (!std::strncmp(word, "keep=", 5)) {
         const long v = std::strtol(word + 5, nullptr, 10);
@@ -401,7 +403,7 @@ inline bool apply_live_text(const char* text, Live& live) {
         apply_live_word(all.substr(at, end == std::string::npos ? std::string::npos : end - at).c_str(), live);
         at = end == std::string::npos ? end : all.find_first_not_of(gaps, end);
     }
-    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max || live.flames != before.flames || live.flame_lamp != before.flame_lamp;
+    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max || live.flames != before.flames || live.flame_lamp != before.flame_lamp || live.flame_census != before.flame_census;
 }
 /// The scene's light now, in the units a lamp's colour has (the sun's colour is the unit): the luminance of the sun's colour plus that of the hemisphere's ambient times the game's
 /// ambient scale (the light block's words c6[20..22], c6[292..298], c6[272]: the baked probes' light is in no word of it, so by night and under cover this is the sun's or the moon's alone).

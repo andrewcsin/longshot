@@ -15,6 +15,7 @@
 #include "rt_emit_islands.h"
 #include "rt_look.h"
 #include "rt_emitters_report.h"
+#include "rt_flame_census.h"
 #include "rt_light_grid.h"
 #include "vk_menu.h"   // (opts.rt_look: the look settings, rt_look.h)
 #include "vk_rt_census.h"   // (a program's textures, for the list of a light made by a program we cannot place: probe_of)
@@ -36,6 +37,7 @@ struct State {
     State() { list.cap = grid_params().capacity; }
     std::mutex mu;
     rt_emitters::List list;
+    rt_flame_census::Census census;       // (`flamecensus=1`: the programs of the interval)
     uint32_t flames_told = 0;             // (flame candidates told in full while `flames=0`)
     rt_grid::Book book{grid_params()};   // (the lights the grid holds, with their fades)
     uint64_t grid_frame = ~0ull;          // (the frame the book was last updated for: the passes ask more than once a frame)
@@ -71,6 +73,10 @@ struct DrawWindow {
 };
 thread_local DrawWindow t_window;
 std::atomic<bool> g_pane_lights{true}, g_point{false}, g_block{false}, g_path_mode{false};
+std::atomic<bool> g_census{[] {
+    const char* e = getenv("RX_VK_RT_FLAME_CENSUS");
+    return e && *e && std::atoi(e) != 0;
+}()};   // (`flamecensus=` of the control file, or RX_VK_RT_FLAME_CENSUS: off by default)
 std::atomic<int> g_flames{0};   // (`flames=` of the control file: 0 the candidates are counted and not lights, 1 the warm ones, 2 every hue)
 std::atomic<uint64_t> g_order{0}, g_order_frame{~0ull};   // (the scene draws of the frame so far: where a program's draw stood in it)   // (live: the draws and the passes read them without the lock)
 std::atomic<uint32_t>& list_every() {   // (RX_VK_RT_EMITTER_LIST, or the control file's `list=`: every n-th frame the full list is told; 0 never)
@@ -91,6 +97,32 @@ std::string withheld_text(const State& S) {
         out += b;
     }
     return out;
+}
+
+/// The flames' status line, and the census' lines when it is on (S.mu held)
+void tell_flames(State& S) {
+    {
+        std::vector<rt_emitters::List::FlameRow> rows;
+        S.list.flame_rows(rows);
+        uint32_t moving = 0;
+        const uint32_t held = S.list.count_flames(&moving);
+        std::string by;
+        for (size_t i = 0; i < rows.size() && i < 8; i++) {
+            char b[120];
+            std::snprintf(b, sizeof b, " %016llx: %u (%u moving) power %.3g;", static_cast<unsigned long long>(rows[i].program), rows[i].n, rows[i].moving, static_cast<double>(rows[i].power));
+            by += b;
+        }
+        logf("vk: rt emitters: flames (flames=%d, kept beside a game lamp %d): %u held, %u of them moved (%llu moves followed), %u candidates told while off; textured additive world sprites the program refused: %llu "
+             "with storage blocks (particles), %llu lit, %llu screen-dependent; by program:%s",
+             g_flames.load(), S.list.flames_beside_lamps ? 1 : 0, held, moving, static_cast<unsigned long long>(S.stats.flame_follows), S.flames_told,
+             static_cast<unsigned long long>(S.stats.flame_refused[static_cast<size_t>(emit::SpriteAnswer::kStorage)]), static_cast<unsigned long long>(S.stats.flame_refused[static_cast<size_t>(emit::SpriteAnswer::kLit)]),
+             static_cast<unsigned long long>(S.stats.flame_refused[static_cast<size_t>(emit::SpriteAnswer::kScreen)]), by.empty() ? " none" : by.c_str());
+    }
+    for (const rt_flame_census::Row& r : S.census.rows()) {
+        logf("%s", rt_flame_census::format_row(r, rt_emitters::kLogEvery).c_str());
+        for (uint32_t k = 0; k < r.records.size(); k++) logf("%s", rt_flame_census::format_record(r.program, k, r.records[k]).c_str());
+    }
+    S.census.clear();
 }
 
 /// The status line, every kLogEvery frames with a hook call: the bulb draws by program, the lights made, merged, dropped by reason, held, the brightest
@@ -154,23 +186,7 @@ void tell(State& S, uint64_t frame) {
         logf("vk: rt emitters: the emissive cell lists (a few draws find the lights that matter): %u cells, mean %.2f lights, capped at %u (%u cells were cut); cells with 0..%u lights: %s", em.cells,
              static_cast<double>(em.cells_mean), rt_emissive::kCellMax, em.cells_capped, rt_emissive::kCellMax, hist.c_str());
     }
-    {
-        std::vector<rt_emitters::List::FlameRow> rows;
-        S.list.flame_rows(rows);
-        uint32_t moving = 0;
-        const uint32_t held = S.list.count_flames(&moving);
-        std::string by;
-        for (size_t i = 0; i < rows.size() && i < 8; i++) {
-            char b[120];
-            std::snprintf(b, sizeof b, " %016llx: %u (%u moving) power %.3g;", static_cast<unsigned long long>(rows[i].program), rows[i].n, rows[i].moving, static_cast<double>(rows[i].power));
-            by += b;
-        }
-        logf("vk: rt emitters: flames (flames=%d, kept beside a game lamp %d): %u held, %u of them moved (%llu moves followed), %u candidates told while off; textured additive world sprites the program refused: %llu "
-             "with storage blocks (particles), %llu lit, %llu screen-dependent; by program:%s",
-             g_flames.load(), S.list.flames_beside_lamps ? 1 : 0, held, moving, static_cast<unsigned long long>(S.stats.flame_follows), S.flames_told,
-             static_cast<unsigned long long>(S.stats.flame_refused[static_cast<size_t>(emit::SpriteAnswer::kStorage)]), static_cast<unsigned long long>(S.stats.flame_refused[static_cast<size_t>(emit::SpriteAnswer::kLit)]),
-             static_cast<unsigned long long>(S.stats.flame_refused[static_cast<size_t>(emit::SpriteAnswer::kScreen)]), by.empty() ? " none" : by.c_str());
-    }
+    tell_flames(S);
     logf("vk: rt emitters: islands: %llu draws' shapes taken from the cache, %llu made (%.2f ms in all, the vertices read once)", static_cast<unsigned long long>(S.cache_hits),
          static_cast<unsigned long long>(S.cache_misses), static_cast<double>(S.cache_ns) / 1.0e6);
     S.cache_hits = S.cache_misses = S.cache_ns = 0;
@@ -209,17 +225,17 @@ void poll_ctl(State& S) {
     rt_emitters::Live now = S.live;
     if (!rt_emitters::apply_live_text(text, now)) return;
     S.live = now;
-    g_pane_lights.store(S.live.pane_lights), g_point.store(S.live.point), g_block.store(S.live.relcut > 0.0f), g_flames.store(S.live.flames);
+    g_pane_lights.store(S.live.pane_lights), g_point.store(S.live.point), g_block.store(S.live.relcut > 0.0f), g_flames.store(S.live.flames), g_census.store(S.live.flame_census || (getenv("RX_VK_RT_FLAME_CENSUS") && std::atoi(getenv("RX_VK_RT_FLAME_CENSUS")) != 0));
     S.list.flames_beside_lamps = S.live.flame_lamp || g_path_mode.load();
     if (gap_now(S) != gap_before) {
         S.islands.clear();
         const uint32_t gone = S.list.drop_panes();
         logf("vk: rt emitters: the island gap is now %.2f: %u panes let go, they are made again from their draws", static_cast<double>(gap_now(S)), gone);
     }
-    logf("vk: rt emitters: live words now: panes=%s panelights=%d islandgap=%s relcut=%g (scene light %g) keep=%s paneflat=%g panemax=%g flames=%d flamelamp=%d", S.live.point ? "point" : "centre", S.live.pane_lights ? 1 : 0,
+    logf("vk: rt emitters: live words now: panes=%s panelights=%d islandgap=%s relcut=%g (scene light %g) keep=%s paneflat=%g panemax=%g flames=%d flamelamp=%d flamecensus=%d", S.live.point ? "point" : "centre", S.live.pane_lights ? 1 : 0,
          S.live.island_gap >= 0.0f ? std::to_string(static_cast<double>(S.live.island_gap)).c_str() : "env", static_cast<double>(S.live.relcut), static_cast<double>(S.scene_light),
          S.live.keep >= 0 ? std::to_string(S.live.keep).c_str() : "env", static_cast<double>(S.live.pane_flat), static_cast<double>(S.live.pane_max), S.live.flames,
-         S.live.flame_lamp ? 1 : 0);
+         S.live.flame_lamp ? 1 : 0, S.live.flame_census ? 1 : 0);
 }
 
 /// The lights as grid_frame gives them with the live words applied: no pane under `panelights=0`, `paneflat=` and `panemax=`, and `keep=`'s fade of a light whose draw has not come for a while
@@ -290,6 +306,52 @@ void keep_light(State& S, uint64_t frame, const rt_emitters::Emitter& e, const c
          static_cast<double>(e.colour[2]), static_cast<double>(e.radius), static_cast<double>(e.range), detail);
 }
 
+/// A blended draw that tests depth and does not write it, whose program reads storage blocks (a particle system's: a flame is one): counted by program, and once an interval each program's folded colour, its
+/// blocks and the first records of the draw decoded (`flamecensus=1`; rt_flame_census.h). Costs a read of the program and of a few records, once a program an interval
+void census_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
+    if (!(s.ds.dt && !s.ds.dw)) return;
+    State& S = st();
+    if (!emit::reads_storage(p)) return;
+    bool look = false;
+    {
+        std::lock_guard lk(S.mu);
+        frame_begin(S, texture_frame_no());
+        rt_flame_census::Row* r = S.census.row(p.key);
+        if (!r) return;
+        rt_flame_census::Census::add(*r, d.count > 0 ? static_cast<uint32_t>(d.count) : 0u, d.instances > 0 ? static_cast<uint32_t>(d.instances) : 0u, d.indexed, d.indirect != 0);
+        r->src = static_cast<int>(s.blend[0].src_rgb), r->dst = static_cast<int>(s.blend[0].dst_rgb), r->src_a = static_cast<int>(s.blend[0].src_a), r->dst_a = static_cast<int>(s.blend[0].dst_a);
+        r->depth_test = s.ds.dt != 0, r->depth_write = s.ds.dw != 0;
+        look = !r->looked;
+        r->looked = true;
+    }
+    if (!look) return;
+    rt_flame_census::Row mine;
+    emit::Unlit u;
+    switch (emit::sprite_of(s, p, u, true)) {
+        case emit::SpriteAnswer::kYes: mine.fragment = "unlit with textures", mine.folded = true, std::memcpy(mine.rgb, u.rgb, sizeof mine.rgb), mine.alpha = u.alpha; break;
+        case emit::SpriteAnswer::kLit: mine.fragment = "lit (a lighting loop)"; break;
+        case emit::SpriteAnswer::kScreen: mine.fragment = "unlit but screen-dependent"; break;
+        case emit::SpriteAnswer::kPending: mine.fragment = "not read yet"; break;
+        default: mine.fragment = "without textures"; break;
+    }
+    const emit::Bounds bounds = emit::bounds_of(s, d, false);
+    if (bounds.ok) {
+        mine.placed = true, mine.radius = bounds.radius;
+        for (int r = 0; r < 3; r++) mine.centre[r] = bounds.m[4 * r] * bounds.centre[0] + bounds.m[4 * r + 1] * bounds.centre[1] + bounds.m[4 * r + 2] * bounds.centre[2] + bounds.m[4 * r + 3];
+    }
+    emit::ParticleLook pl;
+    emit::particle_look(s, p, d, rt_flame_census::kRecordsMax, pl);
+    std::lock_guard lk(S.mu);
+    rt_flame_census::Row* r = S.census.row(p.key);
+    if (!r) return;
+    r->fragment = mine.fragment, r->folded = mine.folded, r->alpha = mine.alpha, r->placed = mine.placed, r->radius = mine.radius;
+    std::memcpy(r->rgb, mine.rgb, sizeof r->rgb), std::memcpy(r->centre, mine.centre, sizeof r->centre);
+    r->vs_blocks = pl.vs_blocks, r->fs_blocks = pl.fs_blocks, r->record_stride = pl.record_stride, r->table_stride = pl.table_stride;
+    std::memcpy(r->vs_bytes, pl.vs_bytes, sizeof r->vs_bytes), std::memcpy(r->fs_bytes, pl.fs_bytes, sizeof r->fs_bytes);
+    r->map = pl.map, r->records = pl.records;
+    if (pl.records.empty() && pl.map_ok) r->records.push_back("(the draw has no instance to read)");
+}
+
 /// A textured unlit additive draw that tests depth and does not write it (S.mu held): a flame, or why not. With `flames=0` it is counted, by program, and the first few are told in full: what the
 /// classification finds in front of a torch, so that one run says whether to turn the word on
 void flame_draw(State& S, const Program& p, const rt_emitters::BulbDraw& b, const View& v, uint64_t frame) {
@@ -317,6 +379,7 @@ void flame_draw(State& S, const Program& p, const rt_emitters::BulbDraw& b, cons
 void bulb_draw(const NvnState& s, const Program& p, const DrawArgs& d, const View& v) {
     emit::Unlit u;
     bool flame = false;
+    if (g_census.load()) census_draw(s, p, d);
     if (!emit::unlit_of(s, p, u)) {   // (a lit program, or one with a texture: the cheap tests are there; a textured unlit one is a flame's candidate)
         if (!(static_cast<int>(s.blend[0].dst_rgb) == rt_emitters::kBlendOne) || !(s.ds.dt && !s.ds.dw)) return;   // (not additive, or not a world sprite: nothing to say of it)
         const emit::SpriteAnswer answer = emit::sprite_of(s, p, u);

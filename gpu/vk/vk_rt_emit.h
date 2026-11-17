@@ -45,8 +45,25 @@ bool unlit_of(const NvnState& s, const Program& p, Unlit& out);
 
 /// A sprite's candidate: an unlit program (no lighting loop) with textures and nothing screen-dependent in its colour: a tint of draw words times a texture at the vertex stage's coordinates (a flame, a glow,
 /// a decal; the blend and the depth state tell which). `out.rgb` takes the texture channels as 1 (an upper bound: exact is false). kPending: the program has not been read yet (at most 3 programs a frame)
+/// What a particle system's draw reads, for the flame census (vk_rt_emitters.cpp, `flamecensus=1`): the storage blocks of the vertex and the fragment stage (their number and sizes as the draw has
+/// them bound), the layout the vertex stage's own reads give (rt_emit_records.h: the instance table, the record block, the record's stride and fields), and for up to `max_records` instances of the
+/// draw the record's bytes (the words raw) with each field the stage reads and, where the layout is one `place_of` knows, the place the stage would give the particle. `map_ok` false: no layout was found
+/// (`map` says why: a batch of quads picked by the vertex number, not by an instance, is that). Read on the CPU at the time of the draw, from the memory the game wrote
+struct ParticleLook {
+    bool map_ok = false, particle = false;
+    std::string map;
+    uint32_t record_stride = 0, table_stride = 0;
+    uint32_t vs_blocks = 0, fs_blocks = 0;
+    uint64_t vs_bytes[4]{}, fs_bytes[4]{};
+    std::vector<std::string> records;   // (a line a record: the instance, its index, the words and the fields' reading)
+};
+/// Whether either stage of the program reads a storage block (a particle system's records)
+bool reads_storage(const Program& p);
+bool particle_look(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t max_records, ParticleLook& out);
+
+/// (the storage rule: a program that reads storage blocks is a particle system's; `allow_storage` reads its folded colour and verdict anyway, for the census)
 enum class SpriteAnswer { kNo, kPending, kStorage, kLit, kScreen, kYes };
-SpriteAnswer sprite_of(const NvnState& s, const Program& p, Unlit& out);
+SpriteAnswer sprite_of(const NvnState& s, const Program& p, Unlit& out, bool allow_storage = false);
 
 /// What a lit program's emission with the lights off is for a draw (rt_emit_spirv.h: verdict emits; class solid with dependence solid: draw words, textures at the
 /// vertex stage's coordinates and nothing per pixel, so the same from every camera position), folded with the draw's words, the texture channels taken as 1.

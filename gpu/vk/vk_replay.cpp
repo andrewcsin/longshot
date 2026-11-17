@@ -1228,7 +1228,8 @@ bool ub_try_gap(size_t first, size_t lim, uint64_t addr, uint64_t n) {
 // it is kept while that gap covers it and its page is unstamped)
 struct UbWord {
     uint64_t addr = 0, rec = 0;
-    uint32_t page = 0, v = 0;
+    uint64_t page = 0;   // (its page's generation when noted: memory_page_stamp)
+    uint32_t v = 0;
     bool on = false;
 };
 thread_local UbWord ub_words[128];
@@ -1319,7 +1320,7 @@ bool ub_read(uint64_t addr, void* dst, uint64_t n) {
             return true;
         }
     }
-    const uint32_t page = n == 4 ? memory_page_stamp(addr) : 0;
+    const uint64_t page = n == 4 ? memory_page_stamp(addr) : 0;
     if (!memory_read_as_submitted(addr, dst, n)) return false;
     // (most words are not inside an inline update: the scan that finds that is kept for the gap, and the next words
     // in the gap do not walk the list. A word kept from that gap is the capture's own bytes)

@@ -47,12 +47,12 @@ bool panes_point();
 /// plane or its folded colour is above the bound, so this draw's geometry is not flagged (the 7b79f cloth)
 struct WindowState {
     bool known = false, on = false, withheld = false;
-    float bound[3]{};
+    float value[3]{};   // (the surface's emission value, an estimate: the folded colour times the pane share; a lantern's glass: its bulb's power spread over it)
 };
 WindowState window_state(uint64_t program);
 /// The scene, after a lit draw's material is settled (vk_rt_scene.cpp material_note): the material slot of the geometry the lights this draw made stand on, and whether that slot has an emission
 /// record (the glow family's, or a window's own): the emissive list (rt_emissive.h) says so, the path mode reads the slot's record or its measured mean for the value
-void note_draw_slot(uint32_t slot, bool has_record);
+void note_draw_slot(uint32_t slot, bool has_record, bool estimate);
 /// The draws withheld so far, one per program with the numbers of the first (the status line of the windows' records)
 std::string withheld_summary();
 /// `relcut=<share>` is on: the passes' hook gives the light block of the lit draws to note_light_block (once a frame), which reads the sun's colour and the ambient: the scene's light now

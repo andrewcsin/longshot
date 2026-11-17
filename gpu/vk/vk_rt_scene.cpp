@@ -1395,10 +1395,10 @@ void window_emission(State& S, const Program& p, Material& material, uint64_t gh
     State::WindowSlot& ws = it->second;
     const bool on = w.on && !w.withheld;
     bool same = ws.on == on && frame - ws.frame < 600;
-    for (int i = 0; i < 3; i++) same = same && std::fabs(ws.bound[i] - (on ? w.bound[i] : 0.0f)) <= 0.1f * std::max(ws.bound[i], 1e-3f);
+    for (int i = 0; i < 3; i++) same = same && std::fabs(ws.bound[i] - (on ? w.value[i] : 0.0f)) <= 0.1f * std::max(ws.bound[i], 1e-3f);
     if (same) return;
     ws.on = on, ws.frame = frame;
-    for (int i = 0; i < 3; i++) ws.bound[i] = on ? w.bound[i] : 0.0f;
+    for (int i = 0; i < 3; i++) ws.bound[i] = on ? w.value[i] : 0.0f;
     S.emission_direct.push_back({ws.slot, {ws.bound[0], ws.bound[1], ws.bound[2], on ? 3.0f : 0.0f}});
 }
 
@@ -1640,7 +1640,7 @@ void material_note(State& S, const NvnState& s, const Program& p, const Geo& g, 
     if (m.slot && fs) emission_note(S, s, *fs, m, gh, g, p.key);
     if (m.slot && fs) window_emission(S, p, m, gh);   // (ours, not #727's: a window program's slot, alpha 3 while its glow is on)
     // (ours, not #727's: the lights this draw made stand on this material slot: the path mode's emissive list reads the slot's record, where it has one: the glow family's, or the window's own)
-    if (m.slot) emitters::note_draw_slot(m.slot, S.window_slots.count(gh) != 0 || (S.emission_owner.count(m.slot) != 0 && S.emission_owner[m.slot] == gh));
+    if (m.slot) emitters::note_draw_slot(m.slot, S.window_slots.count(gh) != 0 || (S.emission_owner.count(m.slot) != 0 && S.emission_owner[m.slot] == gh), S.window_slots.count(gh) != 0);
     if (m.slot) return void(S.st_mat[1]++);
     if (!fs || fs->info.texture_descriptors.empty()) return void(S.st_mat[2]++);   // (no textures: a depth-only draw of it)
     int mine = m.prog[0] == p.key ? 0 : m.prog[1] == p.key ? 1 : -1;

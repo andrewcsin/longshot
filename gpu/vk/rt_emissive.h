@@ -45,7 +45,8 @@ constexpr uint32_t kTrisMax = 32768;   // (triangles the pool holds: 1.5 MB; the
 enum Flags : uint32_t {
     kOneSided = 1,    // (a pane: it radiates from its front side only)
     kHasSlot = 2,     // (the surface has a material slot with an emission record: read it)
-    kGuess = 4,       // (the emission is the folded colour times the pane share: no record to read)
+    kEstimate = 4,    // (the surface's record is an ESTIMATE (the folded colour times the pane share, or a flame's coverage), not a texture's mean: the status counts the light that comes of them)
+    kGuess = kEstimate,   // (the name it had)
     kBulb = 8,        // (the emission is the game's own drawn colour of an unlit ball, in no instance)
     kClosed = 16,     // (a closed object: radiates from every side)
 };
@@ -159,6 +160,7 @@ struct Source {
 struct Built {
     std::vector<uint32_t> words;
     uint32_t lights = 0, triangles = 0, left_out = 0, with_slot = 0;
+    uint32_t with_mean = 0, with_estimate = 0, bulbs = 0, flames = 0, no_record = 0;   // (the lights by what they radiate by: a record that is a texture's mean, a record that is an estimate, a bulb's drawn colour, a flame's estimate, and surfaces with no record: not in the list)
     float area = 0;
     float area_by_kind[4]{};
     uint32_t tris_by_kind[4]{}, lights_by_kind[4]{};
@@ -183,6 +185,9 @@ inline Built build(const std::vector<Source>& lights) {
         out.words[rec + 0] = tri_number, out.words[rec + 2] = s.slot, out.words[rec + 3] = s.flags, out.words[rec + 15] = kind;
         for (int c = 0; c < 3; c++) put_float(out.words, rec + 4 + static_cast<size_t>(c), s.emission[c]);
         out.lights_by_kind[kind]++;
+        if (s.flags & kHasSlot) (s.flags & kEstimate ? out.with_estimate : out.with_mean)++;
+        else if (s.flags & kBulb) (s.flags & kEstimate ? out.flames : out.bulbs)++;
+        else out.no_record++;
         if (s.slot != kNoSlot && s.slot < kSlotWords * 32) out.words[kHeadWords + s.slot / 32] |= 1u << (s.slot % 32), out.with_slot++;
         const uint32_t n = s.tris ? static_cast<uint32_t>(s.tris->size() / 9) : 0;
         if (n == 0) continue;

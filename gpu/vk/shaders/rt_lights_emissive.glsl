@@ -10,16 +10,17 @@
 //   bool  rt_emissive_sample(light, xi, point, normal, area, em)   a point of the light's real triangles, uniform by area; pdf of the point 1 / area
 //   float rt_emissive_target(em, emission, P, N, cut)              how much a receiver (P, N) wants this light, for choosing one among a cell's; 0 under `cut`
 //
-// What a point of the surface radiates: for a record with kHasSlot the slot's record or its measured mean (the value a hit or the pixel itself uses, so the three agree); otherwise em.emission:
-// the game's own drawn colour of a bulb (kBulb: honest at the hour it is drawn, 6.7 by night, 0.16 to 0.2 by day, and stale for a bulb out of view), or the folded colour times the pane share (kGuess:
-// an upper bound's half, not a measurement).
+// What a point of the surface radiates: ONE value a surface. For a record with kHasSlot (every surface: a window, a glass, a pane, a glow family's) the slot's emission record (materials.m[4096 + slot]),
+// the value the pixel and a hit use too; kEstimate says the record is an estimate (the folded colour times the pane share, not a texture's mean). A lantern is one emitter, its glass, whose record has the
+// bulb's power in it. A surface with no record is not in the list. Only a bulb (kBulb: the game's own drawn colour, honest at the hour it is drawn, not capped) and a flame (kBulb and kEstimate) have no
+// slot, and radiate em.emission.
 #ifndef RT_GRID_BINDING
 #error "rt_lights_emissive.glsl needs RT_GRID_BINDING (the light grid's buffer) defined before rt_lights.glsl"
 #endif
 const uint kEmissivePaneLight = 96u;   // (rt_light_grid.h kPaneLightWords: kPatchesMax * kPatchWords)
 const uint kEmissiveHead = 16u, kEmissiveSlotWords = 128u, kEmissiveLightWords = 16u, kEmissiveTriWords = 12u;
 const uint kEmissiveNoSlot = 0xffffffffu;
-const uint kEmissiveOneSided = 1u, kEmissiveHasSlot = 2u, kEmissiveGuess = 4u, kEmissiveBulb = 8u, kEmissiveClosed = 16u;   // (rt_emissive.h Flags)
+const uint kEmissiveOneSided = 1u, kEmissiveHasSlot = 2u, kEmissiveGuess = 4u, kEmissiveEstimate = 4u, kEmissiveBulb = 8u, kEmissiveClosed = 16u;   // (rt_emissive.h Flags)
 
 struct RtEmissive {
     uint first, count, slot, flags;   // (the first triangle's number, how many, the material slot or kEmissiveNoSlot, the flags)

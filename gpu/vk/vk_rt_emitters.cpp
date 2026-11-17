@@ -65,9 +65,10 @@ struct State {
 /// gave (the window class) and whether it also gave a lantern's glass, the most planar pane's flatness, the folded colour's peak and bound, and whether any pane is lit now
 struct DrawWindow {
     uint64_t program = 0;
-    uint32_t windows = 0, glass = 0, shapes = 0;
-    bool on = false;
+    uint32_t windows = 0, glass = 0, panes = 0, shapes = 0;
+    bool on = false, family = false;
     float bound[3]{}, flat = 0.0f, peak = 0.0f, area = 0.0f;
+    float estimate[3]{};   // (the surface's emission value: the folded colour times the pane share, per channel the largest of the draw's taken shapes; a lantern's glass with its bulb inside: the bulb's power spread over it)
     uint64_t keys[32]{};   // (the lights this draw made: the scene tells their material slot after it, note_draw_slot)
     uint32_t nkeys = 0;
 };
@@ -177,9 +178,9 @@ void tell(State& S, uint64_t frame) {
             std::snprintf(b, sizeof b, "%s%s %u lights %u triangles %.2f m2", by_kind.empty() ? "" : "; ", kinds[k], em.lights_by_kind[k], em.tris_by_kind[k], static_cast<double>(em.area_by_kind[k]));
             by_kind += b;
         }
-        logf("vk: rt emitters: the emissive list (what the path mode aims rays at): %u lights, %u triangles, %.2f m2 (%s); %u with a material slot, %u triangles left out past the pool of %u; %.2f KB; "
+        logf("vk: rt emitters: the emissive list (what the path mode aims rays at): %u lights, %u triangles, %.2f m2 (%s); %u with a material slot (%u by a record that is a texture's mean, %u by an estimate: the folded colour times the pane share), %u bulbs by their drawn colour, %u flames, %u surfaces with no record (not in the list); %u triangles left out past the pool of %u; %.2f KB; "
              "re-reads a frame are the islands line's misses; draws withheld: %s",
-             em.lights, em.triangles, static_cast<double>(em.area), by_kind.c_str(), em.with_slot, em.left_out, rt_emissive::kTrisMax, static_cast<double>(em.words.size() * 4) / 1024.0,
+             em.lights, em.triangles, static_cast<double>(em.area), by_kind.c_str(), em.with_slot, em.with_mean, em.with_estimate, em.bulbs, em.flames, em.no_record, em.left_out, rt_emissive::kTrisMax, static_cast<double>(em.words.size() * 4) / 1024.0,
              withheld_text(S).empty() ? "none" : withheld_text(S).c_str());
         std::string hist;
         for (uint32_t k = 0; k <= rt_emissive::kCellMax; k++) hist += (k ? " " : "") + std::to_string(em.cells_hist[k]);
@@ -537,15 +538,29 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         pd.textured = lit.assumed_textures > 0, pd.view = window;
         rt_emitters::Emitter e;
         const rt_emitters::Verdict verdict = rt_emitters::make_pane(pd, tuning(), v.valid ? v.eye : nullptr, p.key, e);
+        if (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim) {
+            // (one emission value a surface: the record this surface's slot gets: the folded colour times the pane share, an estimate (no texture's mean is read for these classes); a glass with a bulb
+            // inside it (the lantern): the bulb's power, the drawn colour times the ball's area over the glass's, which is what the lantern radiates: one emitter, one value)
+            for (int i = 0; i < 3; i++) e.record[i] = pd.rgb[i] * tuning().pane_share;
+            float radiance[3], ball = 0;
+            if (e.kind == rt_emitters::kGlass && S.list.bulb_near(e.place, e.bound + rt_emitters::kInsideSlack, radiance, &ball) && e.area > 0.0f) {
+                const float share = std::min(4.0f * 3.14159265f * ball * ball / e.area, 1.0f);
+                for (int i = 0; i < 3; i++) e.record[i] = radiance[i] * share;
+            }
+            t_window.family = t_window.family || std::strcmp(lit.cls, "family") == 0;
+            if (verdict == rt_emitters::kTaken) {
+                t_window.on = true;
+                for (int i = 0; i < 3; i++) t_window.estimate[i] = std::max(t_window.estimate[i], e.record[i]);
+            }
+            if (e.kind == rt_emitters::kPane) t_window.panes++;
+        }
         if (e.kind == rt_emitters::kWindow && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) {
             glass::note_program(p.key);   // (the program draws windows, lit or by day not: vk_rt_glass.h)
             // (this draw's window state for the path mode's emission record: on while the same rule that makes it a light says so, the folded colour its upper bound, the most planar pane's flatness)
             t_window.windows++, t_window.flat = std::max(t_window.flat, pd.pane_flat), t_window.area += pd.surface.area;
             for (int i = 0; i < 3; i++) t_window.peak = std::max(t_window.peak, pd.rgb[i]);
-            if (verdict == rt_emitters::kTaken) {
-                t_window.on = true;
+            if (verdict == rt_emitters::kTaken)
                 for (int i = 0; i < 3; i++) t_window.bound[i] = std::max(t_window.bound[i], pd.rgb[i]);
-            }
         }
         if (e.kind == rt_emitters::kGlass && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) t_window.glass++;   // (a lantern's glass: this draw is no window's)
         t_window.shapes++;
@@ -691,19 +706,20 @@ void set_path_mode(bool on) {
     S.list.flames_beside_lamps = S.live.flame_lamp || on;
 }
 
-void note_draw_slot(uint32_t slot, bool has_record) {
+void note_draw_slot(uint32_t slot, bool has_record, bool estimate) {
     if (t_window.nkeys == 0) return;
     State& S = st();
     std::lock_guard lk(S.mu);
-    S.list.set_slot(t_window.keys, t_window.nkeys, slot, has_record);
+    S.list.set_slot(t_window.keys, t_window.nkeys, slot, has_record, estimate);
 }
 
 WindowState window_state(uint64_t program) {
     WindowState out;
     const DrawWindow& w = t_window;
-    if (w.program != program || w.windows == 0 || w.glass != 0) return out;   // (not this draw, no window pane in it, or it also gave a lantern's glass: not a window's)
+    // (not this draw, or no surface light in it, or a glow-family draw (its own record stands). A window, a glass or a pane each get a record of their own now: one emission value a surface)
+    if (w.program != program || w.windows + w.glass + w.panes == 0 || w.family) return out;
     out.known = true;
-    out.withheld = !rt_emitters::window_emission_ok(w.flat, w.peak);
+    out.withheld = w.windows > 0 && w.glass == 0 && w.panes == 0 && !rt_emitters::window_emission_ok(w.flat, w.peak);
     if (out.withheld) {
         State& S = st();
         std::lock_guard lk(S.mu);
@@ -716,7 +732,7 @@ WindowState window_state(uint64_t program) {
         }
     }
     out.on = w.on && !out.withheld;
-    for (int i = 0; i < 3; i++) out.bound[i] = rt_emitters::window_bound(w.bound[i]);
+    for (int i = 0; i < 3; i++) out.value[i] = w.estimate[i];
     return out;
 }
 

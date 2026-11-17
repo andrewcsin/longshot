@@ -168,20 +168,36 @@ int main() {
         book.update(in, 1.0f, 0.1);
         book.update(in, 1.0f, 0.6);
         const rm::Built& b = book.emissive();
-        CHECK("two lights, a pane without a slot is a guess, a bulb is a bulb", b.lights == 2 && b.triangles == 2 + 80);
+        CHECK("two lights, a pane without a record is not in the list (no triangle), a bulb is a bulb", b.lights == 2 && b.triangles == 80);
         const size_t rec = rm::kHeadWords + rm::kSlotWords;
         uint32_t flags_a = b.words[rec + 3], flags_b = b.words[rec + rm::kLightWords + 3];
         // (the lights are in the grid's order, by key: the pane's key 11 first)
-        CHECK("flags", (flags_a & rm::kGuess) != 0 && (flags_a & rm::kOneSided) != 0 && (flags_b & rm::kBulb) != 0 && b.words[rec + 2] == rm::kNoSlot);
+        CHECK("flags", b.words[rec + 1] == 0 && (flags_b & rm::kBulb) != 0 && b.words[rec + 2] == rm::kNoSlot && flags_a == 0);
+        // (the pane gets its record: a slot and the estimate the host knows: it is in the list, flagged an estimate, radiating that value)
+        in[0].slot = 7, in[0].slot_has_record = true, in[0].slot_estimate = true, in[0].record[0] = 0.6f, in[0].record[1] = 0.3f;
+        book.update(in, 1.0f, 0.1);
+        const rm::Built& rb = book.emissive();
+        flags_a = rb.words[rec + 3];
+        CHECK("with a record: its triangles, its slot, an estimate, the record's value", rb.triangles == 2 + 80 && rb.words[rec + 2] == 7 && (flags_a & rm::kHasSlot) != 0 && (flags_a & rm::kEstimate) != 0 &&
+                                                                              (flags_a & rm::kOneSided) != 0 && near_to(rd(rb.words, rec + 4), 0.6f) && near_to(rd(rb.words, rec + 5), 0.3f));
+        in[0].slot_estimate = false;
+        book.update(in, 1.0f, 0.1);
+        CHECK("a record that is a texture's mean is no estimate", (book.emissive().words[rec + 3] & rm::kEstimate) == 0);
+        in[0].slot = 0xffffffffu, in[0].slot_has_record = false;
+        in[0].record[0] = in[0].record[1] = 0.0f;
+        in[0].colour[0] = 1.0f;
+        book.update(in, 1.0f, 0.1);
+        in[0].slot = 9, in[0].slot_has_record = true, in[0].record[0] = 1.0f;
+        book.update(in, 1.0f, 0.1);
         const uint64_t v = book.emissive_version();
         book.update(in, 3.0f, 0.1);
         CHECK("the gain is no change of the list", book.emissive_version() == v);
-        in[0].colour[0] = 1.02f;
+        in[0].record[0] = 1.02f;
         book.update(in, 1.0f, 0.1);
-        CHECK("a colour moved by 2 % is no change of the list", book.emissive_version() == v);
-        in[0].colour[0] = 2.0f;
+        CHECK("a value moved by 2 % is no change of the list", book.emissive_version() == v);
+        in[0].record[0] = 2.0f;
         book.update(in, 1.0f, 0.1);
-        CHECK("the record's colour follows the game's (the hour moves a bulb's): patched in place, the triangles not made again",
+        CHECK("the record's value follows the game's (the hour moves a bulb's): patched in place, the triangles not made again",
               book.emissive_version() != v && near_to(rd(book.emissive().words, rec + 4), 2.0f) && book.emissive().triangles == 2 + 80);
         const uint64_t v2 = book.emissive_version();
         in[0].slot = 42, in[0].slot_has_record = true;
@@ -254,14 +270,13 @@ int main() {
         book.update(in, 1.0f, 0.6);
         const rm::Built& b = book.emissive();
         const size_t rec = rm::kHeadWords + rm::kSlotWords;
-        CHECK("the lantern is the glass's triangles, not the ball's", b.lights == 1 && b.triangles == 4 && b.words[rec + 15] == 2);
-        const float ball = 4.0f * 3.14159265f * 0.05f * 0.05f;
-        CHECK("with no record: the bulb's power spread over the glass, a guess", (b.words[rec + 3] & rm::kGuess) != 0 && (b.words[rec + 3] & rm::kBulb) != 0 && (b.words[rec + 3] & rm::kHasSlot) == 0 &&
-                                                                                 near_to(rd(b.words, rec + 4), 6.7f * ball / 4.0f, 1e-4f));
-        in[0].glass_slot = 33, in[0].glass_has_record = true;
+        CHECK("a lantern whose glass has no record is not in the list (no ball, no guess)", b.lights == 1 && b.triangles == 0 && b.words[rec + 1] == 0);
+        in[0].glass_slot = 33, in[0].glass_has_record = true, in[0].glass_estimate = true, in[0].glass_record[0] = 2.5f, in[0].glass_record[1] = 1.0f;
         book.update(in, 1.0f, 0.1);
-        CHECK("with a record on the glass's slot: the slot, and the slot's bit", (book.emissive().words[rec + 3] & rm::kHasSlot) != 0 && book.emissive().words[rec + 2] == 33 &&
-                                                                              (book.emissive().words[rm::kHeadWords + 1] & (1u << 1)) != 0);
+        const rm::Built& g = book.emissive();
+        CHECK("the lantern is ONE emitter: the glass's triangles, not the ball's, by the glass's slot, an estimate, the glass record's value (the bulb's power is in it)",
+              g.lights == 1 && g.triangles == 4 && g.words[rec + 15] == 2 && (g.words[rec + 3] & rm::kHasSlot) != 0 && (g.words[rec + 3] & rm::kEstimate) != 0 && (g.words[rec + 3] & rm::kBulb) == 0 &&
+                  g.words[rec + 2] == 33 && (g.words[rm::kHeadWords + 1] & (1u << 1)) != 0 && near_to(rd(g.words, rec + 4), 2.5f) && near_to(rd(g.words, rec + 5), 1.0f));
         // (the cells: the bulb's cells list the lantern)
         CHECK("the cell lists exist for the grid's cells", book.emissive().cells > 0 && book.emissive().words[9] == book.grid().indices.size());
     }

@@ -311,9 +311,12 @@ public:
             if (it != at.end()) {
                 Entry& have = entries_[it->second];
                 if (have.e.slot != e.slot || have.e.slot_has_record != e.slot_has_record || have.e.withheld != e.withheld || have.e.tris != e.tris ||
-                    have.e.glass_tris != e.glass_tris || have.e.glass_slot != e.glass_slot || have.e.glass_has_record != e.glass_has_record) emissive_dirty_ = true;   // (the emissive list is made again)
+                    have.e.glass_tris != e.glass_tris || have.e.glass_slot != e.glass_slot || have.e.glass_has_record != e.glass_has_record || have.e.slot_estimate != e.slot_estimate ||
+                    have.e.glass_estimate != e.glass_estimate) emissive_dirty_ = true;   // (the emissive list is made again)
+                float base[3];
+                base_of(e, base);
                 for (int c = 0; c < 3; c++)
-                    if (std::fabs(e.colour[c] - have.emitted[c]) > 0.05f * std::max(have.emitted[c], 1e-3f)) colour_dirty_ = true;   // (the records' colours are patched)
+                    if (std::fabs(base[c] - have.emitted[c]) > 0.05f * std::max(have.emitted[c], 1e-3f)) colour_dirty_ = true;   // (the records' values are patched)
                 have.e = e, have.leaving = false;
             } else {
                 Entry n;
@@ -389,8 +392,19 @@ private:
         stats_.rebuilds++, stats_.rebuild_ms += grid_.stats.ms, stats_.last_ms = grid_.stats.ms;
         lights_.clear();   // (the numbers changed: the words are made again)
     }
-    /// The emissive list: for each light in the grid's numbers its triangles (a pane's or glass's real ones, a bulb's ball), the slot or the value it emits. A draw withheld from the emission records (cloth) has no
-    /// triangle: it is not in the list. The colours are the game's (gain 1: the lantern light row scales our stand-in lights, not a surface's emission)
+    /// The emission value of an entry as the list writes it, before the proxy's gain: one value a surface. A surface radiates what its record says (the host's copy of it: `record`, a window's, a glass's or
+    /// a pane's estimate, the folded colour times the pane share; a lantern's glass with its bulb inside: the bulb's power spread over it); a bulb its drawn colour whole (`radiance`, not capped: the stand-in
+    /// light's cap of 100 with its grown radius is the stand-in's)
+    static void base_of(const rt_emitters::Emitter& e, float out[3]) {
+        const auto sum = [](const float* v) { return v[0] + v[1] + v[2]; };
+        const float* from = e.colour;
+        if (e.kind == rt_emitters::kBulb) from = e.glass_tris ? e.glass_record : sum(e.radiance) > 0.0f ? e.radiance : e.colour;
+        else if (sum(e.record) > 0.0f) from = e.record;
+        for (int c = 0; c < 3; c++) out[c] = from[c];
+    }
+    /// The emissive list: for each light in the grid's numbers its triangles (a pane's or glass's real ones, a bulb's ball), the slot it radiates by, or the value of a bulb or a flame. **A surface with no
+    /// record is not in the list** (it has no triangle here: nothing to aim at): the list has no value of its own to fall back to. A draw withheld from the emission records (cloth) has none either. The
+    /// values are the game's (gain 1: the lantern light row scales our stand-in lights, not a surface's emission)
     void make_emissive() {
         emissive_dirty_ = false;
         std::vector<rt_emissive::Source> sources(entries_.size());
@@ -400,21 +414,14 @@ private:
             rt_emissive::Source& s = sources[i];
             s.kind = e.kind;
             en.gain = 1.0f;
-            for (int c = 0; c < 3; c++) s.emission[c] = e.colour[c];
+            base_of(e, s.emission);
             if (e.withheld) continue;   // (no triangles: nothing to aim at)
             if (e.kind == rt_emitters::kBulb && e.glass_tris) {
-                // (a lantern's bulb with its glass merged into it: the bulb is inside the glass, which is in the top level and blocks a ray to the ball, so the lantern is the GLASS's triangles. With a record on
-                // the glass's slot that is what it radiates; without one (the 0144a95e kind) the bulb's own power, the game's number for the lantern, spread over the glass: the colour times the ball's area over
-                // the glass's, flagged as a guess. The bulb is not also listed as a ball: that would count the lantern twice)
-                s.kind = rt_emitters::kGlass, s.tris = e.glass_tris.get(), s.flags = rt_emissive::kClosed;
-                if (e.glass_slot != rt_emissive::kNoSlot && e.glass_has_record) s.slot = e.glass_slot, s.flags |= rt_emissive::kHasSlot;
-                else {
-                    s.flags |= rt_emissive::kGuess | rt_emissive::kBulb;
-                    const float ball = 4.0f * 3.14159265f * e.drawn_radius * e.drawn_radius;
-                    const float share = e.glass_area > 0.0f ? std::min(ball / e.glass_area, 1.0f) : 1.0f;
-                    en.gain = share;
-                    for (int c = 0; c < 3; c++) s.emission[c] = e.colour[c] * share;
-                }
+                // (a lantern's bulb with its glass merged into it: the bulb is inside the glass, which is in the top level and blocks a ray to the ball, so the lantern is ONE emitter, the glass's triangles, and
+                // the value is the glass's record, with the bulb's power in it (emitters pane_draw). No record on the glass: the lantern is not in the list)
+                if (e.glass_slot == rt_emissive::kNoSlot || !e.glass_has_record) continue;
+                s.kind = rt_emitters::kGlass, s.tris = e.glass_tris.get(), s.flags = rt_emissive::kClosed | rt_emissive::kHasSlot, s.slot = e.glass_slot;
+                if (e.glass_estimate) s.flags |= rt_emissive::kEstimate;
                 continue;
             }
             if (e.kind == rt_emitters::kBulb) {
@@ -429,22 +436,20 @@ private:
                 }
                 s.tris = en.ball.get(), s.flags = rt_emissive::kBulb | rt_emissive::kClosed;
                 if (e.flame && en.ball) {
-                    // (a flame: the radiance that keeps the sprite's intensity from any side, 8 R^2 over the proxy's area; a guess in the texture's coverage)
+                    // (a flame: the radiance that keeps the sprite's intensity from any side, 8 R^2 over the proxy's area; an estimate: the texture's coverage is a constant)
                     const float area = rt_emissive::triangles_area(*en.ball);
-                    const float gain = area > 0.0f ? 8.0f * e.drawn_radius * e.drawn_radius / area : 1.0f;
-                    en.gain = gain;
-                    for (int c = 0; c < 3; c++) s.emission[c] = e.colour[c] * gain;
-                    s.flags |= rt_emissive::kGuess;
+                    en.gain = area > 0.0f ? 8.0f * e.drawn_radius * e.drawn_radius / area : 1.0f;
+                    for (int c = 0; c < 3; c++) s.emission[c] *= en.gain;
+                    s.flags |= rt_emissive::kEstimate;
                 }
                 continue;
             }
+            if (e.slot == rt_emissive::kNoSlot || !e.slot_has_record) continue;   // (a surface with no record is not in the list)
             s.tris = e.tris.get();
-            s.flags = e.flat ? rt_emissive::kOneSided : rt_emissive::kClosed;
-            if (e.slot != rt_emissive::kNoSlot && e.slot_has_record) s.slot = e.slot, s.flags |= rt_emissive::kHasSlot;
-            else s.flags |= rt_emissive::kGuess;
+            s.flags = (e.flat ? rt_emissive::kOneSided : rt_emissive::kClosed) | rt_emissive::kHasSlot, s.slot = e.slot;
+            if (e.slot_estimate) s.flags |= rt_emissive::kEstimate;
         }
-        for (Entry& en : entries_)
-            for (int c = 0; c < 3; c++) en.emitted[c] = en.e.colour[c];
+        for (Entry& en : entries_) base_of(en.e, en.emitted);
         colour_dirty_ = false;
         rt_emissive::Built built = rt_emissive::build(sources);
         append_emissive_cells(built);
@@ -474,9 +479,11 @@ private:
         colour_dirty_ = false;
         const size_t rec = rt_emissive::kHeadWords + rt_emissive::kSlotWords;
         for (size_t i = 0; i < entries_.size() && rec + (i + 1) * rt_emissive::kLightWords <= emissive_.words.size(); i++) {
+            float base[3];
+            base_of(entries_[i].e, base);
             for (int c = 0; c < 3; c++) {
-                rt_emissive::put_float(emissive_.words, rec + i * rt_emissive::kLightWords + 4 + static_cast<size_t>(c), entries_[i].e.colour[c] * entries_[i].gain);
-                entries_[i].emitted[c] = entries_[i].e.colour[c];
+                rt_emissive::put_float(emissive_.words, rec + i * rt_emissive::kLightWords + 4 + static_cast<size_t>(c), base[c] * entries_[i].gain);
+                entries_[i].emitted[c] = base[c];
             }
         }
         emissive_version_++;

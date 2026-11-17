@@ -81,12 +81,13 @@ void main() {
             const uint at = header + (tri + c) * pc.words;
             ok = ok && (captured || r.w[at] != 0u) && uintBitsToFloat(r.w[at + pc.pos + 3u]) != 0.0;
         }
-        // (each corner of the triangle to the world, this invocation's own kept: a captured draw (transform feedback: particles,
-        //  the falling leaves) is checked whole, since one corner a vertex stage parks off the view (a dead particle, a corner past
-        //  the far plane) unprojects to a finite place hundreds of metres away, and its triangle then spans the area: every ray
-        //  of the frame walks it and the sun's rays draw it as a huge shadow that comes and goes (Kokiri's falling leaves with
-        //  PR 227's Foliage distance at 125%: the AO and sun rays 0.45 -> 7.8 ms). An edge over kMostEdge metres: not a triangle
-        //  of a captured draw (2 m for a falling leaf's), left out.)
+        // (each corner of the triangle to the world, this invocation's own kept, and the triangle checked whole: one corner a stage
+        //  parks off the view (a dead particle, a mesh-shader foliage instance faded out at its distance, a corner past the far
+        //  plane) unprojects to a finite place hundreds of metres away, and its triangle then spans the area: every ray of the frame
+        //  walks it and the sun's rays draw it as a huge shadow that comes and goes. In Kokiri Forest with PR 227's Foliage distance
+        //  at 125% (the falling leaves' area and the mesh-shader foliage's reach grow) the AO and sun rays went 0.45 -> 7.8 ms. An edge
+        //  over kMostEdge metres (2 m for a falling leaf's draw): not a triangle of this geometry, left out. Meshlets and particles
+        //  have no triangle that long; the world's large surfaces are the notes' static draws, not built here.)
         const float kMostEdge = (pc.header & 0x10000000u) != 0u ? 2.0 : 30.0;   // (bit 28: a falling leaf's draw, small cards)
         vec3 corner[3];
         for (uint c = 0u; c < 3u; c++) {
@@ -99,7 +100,7 @@ void main() {
             ok = ok && p.w != 0.0 && !any(isinf(corner[c])) && !any(isnan(corner[c]));
         }
         world = corner[v - tri];
-        if (ok && captured)
+        if (ok && !pooled)   // (the static shadow map's pool is the world's own geometry: left as it is)
             ok = distance(corner[0], corner[1]) <= kMostEdge && distance(corner[1], corner[2]) <= kMostEdge &&
                  distance(corner[2], corner[0]) <= kMostEdge;
     }

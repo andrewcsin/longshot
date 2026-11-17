@@ -5,7 +5,11 @@
    - an actor of an event kind, or a link whose type names an event, links to it (OAF_TIE_EVENT): an event asks for it by link;
    - or a door kind links to it, or it links to a door kind (OAF_TIE_DOOR): a person at a door, a guard, a house's owner.
 
-   The filter keeps a tied entry unless the rule is forced. A layout that cannot be read whole (not a BYML file, an entry without a
+   - or it leads a behaviour group (OAF_TIE_LEADER): the first reference of an AiGroup (a logic module and the actors it works with, in the
+     Static layout) whose other references include a person or an animal that the tool offers. Castle Town's street vendor is one (its
+     customers are the others); leaving it out stopped the whole load in the game, while leaving out its customers did not.
+
+   The filter keeps a tied entry unless the rule is forced, and a leader whatever the rule says. A layout that cannot be read whole (not a BYML file, an entry without a
    kind or a hash, an offset outside the file) is refused: the filter then leaves that layout alone, so nothing is ever left out on a
    guess. The kinds in an OalEntry point into the file: they hold until the game frees it, so use them only while the layout is being read.
    Plain C but for malloc: tests/test_actor_ties.py compiles this file. */
@@ -57,7 +61,8 @@ static inline int oal_scan(const uint8_t *d, size_t n, OalScan *s) {
     if (!oby_open(&b, d, n)) return oal_fail(s, "not a little-endian BYML file, or damaged");
     const OVal root = oby_root(&b);
     const uint32_t k_actors = oby_key(&b, "Actors"), k_hash = oby_key(&b, "Hash"), k_kind = oby_key(&b, "Gyaml"),
-                   k_links = oby_key(&b, "Links"), k_dst = oby_key(&b, "Dst"), k_path = oby_key(&b, "FilePath");
+                   k_links = oby_key(&b, "Links"), k_dst = oby_key(&b, "Dst"), k_path = oby_key(&b, "FilePath"),
+                   k_ai = oby_key(&b, "AiGroups"), k_refs = oby_key(&b, "References"), k_ref = oby_key(&b, "Reference");
     OVal v, actors;
     uint32_t count;
     if (!oby_dict_get(&b, root, k_actors, &actors) || !oby_array_len(&b, actors, &count)) return oal_fail(s, "no Actors array");
@@ -117,6 +122,39 @@ static inline int oal_scan(const uint8_t *d, size_t n, OalScan *s) {
         }
     }
     free(order);
+    /* (the behaviour groups: the first reference leads when another reference is a person or an animal the tool offers; a group without
+       References, a reference that is not a hash, or a first reference the layout does not have is no leader, an AiGroups or a
+       References that is not an array, or a group that is not a dictionary, is a layout this reader does not understand) */
+    OVal groups;
+    if (oby_dict_get(&b, root, k_ai, &groups)) {
+        uint32_t ng;
+        if (!oby_array_len(&b, groups, &ng)) return oal_fail(s, "AiGroups is not an array");
+        for (uint32_t g = 0; g < ng; g++) {
+            OVal grp, refs;
+            uint32_t nr;
+            if (!oby_array_at(&b, groups, g, &grp) || grp.type != OBY_DICT) return oal_fail(s, "an AiGroups entry is not a dictionary");
+            if (!oby_dict_get(&b, grp, k_refs, &refs)) continue;
+            if (!oby_array_len(&b, refs, &nr)) return oal_fail(s, "References is not an array");
+            OalEntry *first = NULL;
+            uint32_t peers = 0;
+            for (uint32_t r = 0; r < nr; r++) {
+                OVal e, hv;
+                uint64_t h;
+                if (!oby_array_at(&b, refs, r, &e) || !oby_dict_get(&b, e, k_ref, &hv) || !oby_u64(&b, hv, &h)) {
+                    if (!r) break;   /* (a first reference that cannot be read: no leader) */
+                    continue;
+                }
+                OalEntry *x = oal_find(s, h);
+                if (!r) {
+                    first = x && !oaf_refusal(x->kind) ? x : NULL;
+                    if (!first) break;
+                } else if (x && x != first && !oaf_refusal(x->kind)) {
+                    peers++;
+                }
+            }
+            if (first && peers) first->ties |= OAF_TIE_LEADER;
+        }
+    }
     s->ok = 1;
     return 1;
 }

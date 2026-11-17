@@ -387,7 +387,7 @@ Row rows[] = {
     {TAB_DEBUG, "Actors in this area", nullptr, 0, 0, 0, nullptr,
      "Turns the people, animals and other actors placed in the area Link is in off or on, family by family. It applies when the "
      "area loads again (Reload area does it from the list). Doors, chests and areas are never offered, and entries tied to an "
-     "event or a door stay.", nullptr, false, true, 13},
+     "event, a door or a group stay.", nullptr, false, true, 13},
     {TAB_DEBUG, "Developer", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     // (its rows: gpu/vk/menu/pipeline_list.cpp's Save my pipeline list first, then the features' (framegen.cpp's Frame pacing,
     // threads.cpp, replay_cache.cpp, gpu.cpp's Robust buffers and ASTC as RGBA8, intel.cpp), laptop.cpp's last)
@@ -785,7 +785,7 @@ void actors_poll(bool force) {
     actors_choose(at >= 0 ? at : actor_choice);
 }
 /// The chosen family turned off (off 1) or on (0): the host keeps it for this area and applies it when the area loads again,
-/// and the list is read again at once. A family whose every actor is tied to an event or a door stays whatever is asked, and
+/// and the list is read again at once. A family whose every actor is tied to an event, a door or a group stays whatever is asked, and
 /// one that is as asked already has nothing to do: false for both
 bool actors_switch(int off) {
     if (actor_choice >= actor_shown) return false;
@@ -3079,14 +3079,14 @@ void draw_teleport(ui::Ctx& c) {
     ui::prompt_bar(c, prompts, 5);   // (the prompts, on top of the help and the cards)
 }
 
-/// A family's counts in words: how many are placed, how many are tied to an event or a door (they stay), how many were left
+/// A family's counts in words: how many are placed, how many are tied to an event, a door or a group (they stay), how many were left
 /// out when the area last loaded; a family tied all through says nothing can be turned off
 std::string actor_counts(const MkwVkActorRow& r) {
     char t[160];
     if (r.total > 0 && r.tied >= r.total)
-        snprintf(t, sizeof t, "%d placed · all tied to an event or a door: nothing can be turned off", (int)r.total);
+        snprintf(t, sizeof t, "%d placed · all tied to an event, a door or a group: nothing can be turned off", (int)r.total);
     else
-        snprintf(t, sizeof t, "%d placed · %d tied to an event or a door (stay) · %d left out at the last load", (int)r.total,
+        snprintf(t, sizeof t, "%d placed · %d tied to an event, a door or a group (stay) · %d left out at the last load", (int)r.total,
                  (int)r.tied, (int)r.gone);
     return t;
 }
@@ -3122,13 +3122,13 @@ void draw_actors(ui::Ctx& c) {
         for (const Row& r : rows)
             if (r.cheat == 13) help = r.help;
         if (row && row->total > 0 && row->tied >= row->total)
-            help = "Every actor of this family is tied to an event or a door, so it stays. Nothing can be turned off here.";
+            help = "Every actor of this family is tied to an event, a door or a group, so it stays. Nothing can be turned off here.";
         else if (row && row->state)
-            help = "Off: the next time this area loads, this family's placed actors are left out, except those tied to an event "
-                   "or a door. On puts them back.";
+            help = "Off: the next time this area loads, this family's placed actors are left out, except those tied to an event, "
+                   "a door or a group. On puts them back.";
         else if (row)
             help = "On: this family is placed as the game has it. Off leaves its placed actors out the next time this area "
-                   "loads, except those tied to an event or a door.";
+                   "loads, except those tied to an event, a door or a group.";
         help_box(c, hx0, hx1, std::max(hh + 26 * s, c.h * .30f), row ? row->name : "Actors in this area", help, nullptr, nullptr, 0,
                  false, hh + 18 * s, bar - 12 * s);
     }

@@ -129,6 +129,46 @@ def dynamic_layout():
             "Actors": [{"Gyaml": "EftLoc_Insects_Fly_00", "Hash": U64(HASHES["a"] + 1)}, {"Gyaml": "Animal_Hen_Meadow", "Hash": U64(HASHES["b"] + 1)}]}
 
 
+CROWD = {name: U64((1 << 63) + 0x2000000000000000 + 6151 * i) for i, name in enumerate(
+    ["vendor", "buyer1", "buyer2", "stall", "sensor", "guard", "mate", "lone", "prop", "talker1", "talker2", "ghost", "hen", "farmer", "event"])}
+
+
+def ref(name):
+    return {"Reference": CROWD[name] if name in CROWD else U64(777)}
+
+
+def crowd_layout(groups=None):
+    """A Static layout with behaviour groups (AiGroups: a logic module and its References, by hash), as the Castle Town's has them. The first
+    reference of a group that has other people or animals among its references is its leader (OAF_TIE_LEADER)"""
+    actors = [
+        {"Gyaml": "Npc_Market_Vendor_Child", "Hash": CROWD["vendor"]},
+        {"Gyaml": "Npc_Market_Buyer_001_Child", "Hash": CROWD["buyer1"]},
+        {"Gyaml": "Npc_Market_Buyer_002_Child", "Hash": CROWD["buyer2"]},
+        {"Gyaml": "Obj_Stall_A_01", "Hash": CROWD["stall"]},
+        {"Gyaml": "Area", "Hash": CROWD["sensor"]},
+        {"Gyaml": "Npc_Soldier_A_Child", "Hash": CROWD["guard"]},
+        {"Gyaml": "Npc_Soldier_B_Child", "Hash": CROWD["mate"]},
+        {"Gyaml": "Npc_Soldier_C_Child", "Hash": CROWD["lone"]},
+        {"Gyaml": "Land_Stool_A_01", "Hash": CROWD["prop"]},
+        {"Gyaml": "Npc_Market_Talker_001_Child", "Hash": CROWD["talker1"]},
+        {"Gyaml": "Npc_Market_Talker_002_Child", "Hash": CROWD["talker2"]},
+        {"Gyaml": "Animal_Hen_Meadow", "Hash": CROWD["hen"]},
+        {"Gyaml": "Npc_Farmer_Child", "Hash": CROWD["farmer"]},
+        {"Gyaml": "EventRequestActor", "Hash": CROWD["event"], "Links": [{"Src": CROWD["event"], "Dst": CROWD["vendor"], "Gyaml": "Reference", "Name": "x"}]},
+    ]
+    if groups is None:
+        groups = [
+            {"Logic": "Logic/Module/Market_Prefab_a.logic.module.ain", "References": [ref("vendor"), ref("buyer1"), ref("buyer2"), ref("sensor")]},   # a vendor and its customers
+            {"Logic": "Logic/Module/Market_Prefab_b.logic.module.ain", "References": [ref("guard"), ref("event"), ref("sensor")]},   # a guard, an event, an area: no other person
+            {"Logic": "Logic/Module/Market_Prefab_c.logic.module.ain", "References": [ref("lone")]},                                    # one of its own
+            {"Logic": "Logic/Module/Market_Prefab_d.logic.module.ain", "References": [ref("prop"), ref("talker1"), ref("talker2")]},    # a prop first: nothing to keep
+            {"Logic": "Logic/Module/Market_Prefab_e.logic.module.ain", "References": [ref("ghost"), ref("farmer"), ref("hen")]},        # the first one is not in the layout
+            {"Logic": "Logic/Module/Market_Prefab_f.logic.module.ain", "References": [ref("hen"), ref("farmer"), ref("hen")]},          # an animal and a person; the animal again is not a peer
+            {"Logic": "Logic/Module/Market_Prefab_g.logic.module.ain"},                                                                    # no References at all
+        ]
+    return {"FilePath": "Work/Banc/Scene/Market/Market_Child.bcett.json", "AiGroups": groups, "Actors": actors}
+
+
 FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
 #include "host/oot_actor_ties.h"
 #include <assert.h>
@@ -155,10 +195,10 @@ static const OalEntry *entry(const OalScan *s, uint64_t hash, const char *kind) 
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 4);
-    size_t n_static, n_dynamic;
-    uint8_t *st = slurp(argv[1], &n_static), *dy = slurp(argv[2], &n_dynamic);
-    const uint64_t base = strtoull(argv[3], NULL, 10), step = 7919;
+    assert(argc == 8);
+    size_t n_static, n_dynamic, n_crowd, n_badgroups;
+    uint8_t *st = slurp(argv[1], &n_static), *dy = slurp(argv[2], &n_dynamic), *crowd = slurp(argv[4], &n_crowd), *bad = slurp(argv[6], &n_badgroups);
+    const uint64_t base = strtoull(argv[3], NULL, 10), step = 7919, cbase = strtoull(argv[5], NULL, 10), cstep = 6151;
     uint64_t h[9];
     for (int i = 0; i < 9; i++) h[i] = base + step * (uint64_t)i;
     OalScan s;
@@ -179,6 +219,30 @@ int main(int argc, char **argv) {
     assert(entry(&s, h[0] + 1, "EftLoc_Insects_Fly_00")->ties == 0);
     oal_free(&s);
 
+    /* a behaviour group's first reference is its leader when other people or animals are among its references: it stays, forced or not */
+    {
+        uint64_t c[15];
+        for (int i = 0; i < 15; i++) c[i] = cbase + cstep * (uint64_t)i;
+        assert(oal_scan(crowd, n_crowd, &s) == 1 && s.ok && s.is_static && s.n == 14 && s.links == 1);
+        assert(entry(&s, c[0], "Npc_Market_Vendor_Child")->ties == (OAF_TIE_EVENT | OAF_TIE_LEADER));   /* an event asks for it, and it leads its customers */
+        assert(entry(&s, c[1], "Npc_Market_Buyer_001_Child")->ties == 0);                                  /* a customer is not */
+        assert(entry(&s, c[2], "Npc_Market_Buyer_002_Child")->ties == 0);
+        assert(entry(&s, c[3], "Obj_Stall_A_01")->ties == 0);
+        assert(entry(&s, c[4], "Area")->ties == 0);
+        assert(entry(&s, c[5], "Npc_Soldier_A_Child")->ties == 0);       /* first, but the others are an event and an area */
+        assert(entry(&s, c[6], "Npc_Soldier_B_Child")->ties == 0);
+        assert(entry(&s, c[7], "Npc_Soldier_C_Child")->ties == 0);       /* first and alone */
+        assert(entry(&s, c[8], "Land_Stool_A_01")->ties == 0);           /* a prop first: never offered anyway */
+        assert(entry(&s, c[9], "Npc_Market_Talker_001_Child")->ties == 0);
+        assert(entry(&s, c[10], "Npc_Market_Talker_002_Child")->ties == 0);
+        assert(!oal_find(&s, c[11]));                                    /* the first reference of the fifth group is not in the layout: nothing to keep */
+        assert(entry(&s, c[12], "Animal_Hen_Meadow")->ties == OAF_TIE_LEADER);   /* an animal first, a person among the others (its own second mention is not a peer) */
+        assert(entry(&s, c[13], "Npc_Farmer_Child")->ties == 0);
+        assert(entry(&s, c[14], "EventRequestActor")->ties == 0);
+        oal_free(&s);
+    }
+    /* groups that cannot be read (AiGroups not an array, a group that is not a dictionary): the layout is refused whole */
+    assert(!oal_scan(bad, n_badgroups, &s) && !s.ok && s.why);
     /* damaged files are refused, and nothing is read past the end the caller gave: every cut of the file, and every byte
        changed in turn (a heap block of exactly the size makes a read past it a fault under a checker) */
     for (size_t cut = 0; cut < n_static; cut++) {
@@ -207,9 +271,31 @@ int main(int argc, char **argv) {
     swapped[0] = 'B', swapped[1] = 'Y';   /* the other byte order: not read (the game's files are little endian) */
     assert(!oal_scan(swapped, n_static, &s) && s.why);
     free(swapped);
-    printf("ties: 9 actors, 6 links, every cut and every changed byte of the file handled\n");
+    /* the same for the file with groups */
+    for (size_t cut = 0; cut < n_crowd; cut++) {
+        uint8_t *copy = malloc(cut ? cut : 1);
+        memcpy(copy, crowd, cut);
+        int ok = oal_scan(copy, cut, &s);
+        if (ok) oal_free(&s);
+        free(copy);
+        assert(!ok);
+    }
+    for (size_t at = 0; at < n_crowd; at++) {
+        uint8_t *copy = malloc(n_crowd);
+        memcpy(copy, crowd, n_crowd);
+        copy[at] ^= 0xff;
+        if (oal_scan(copy, n_crowd, &s)) oal_free(&s);
+        copy[at] = 0x7f;
+        if (oal_scan(copy, n_crowd, &s)) oal_free(&s);
+        copy[at] = 0;
+        if (oal_scan(copy, n_crowd, &s)) oal_free(&s);
+        free(copy);
+    }
+    printf("ties: 9 actors, 6 links, the behaviour groups' leaders, every cut and every changed byte of the files handled\n");
     free(st);
     free(dy);
+    free(crowd);
+    free(bad);
     return 0;
 }
 '''
@@ -224,10 +310,15 @@ def main():
         tmp = Path(tmp)
         (tmp / "static.byml").write_bytes(build(static_layout()))
         (tmp / "dynamic.byml").write_bytes(build(dynamic_layout()))
+        (tmp / "crowd.byml").write_bytes(build(crowd_layout()))
+        bad = crowd_layout()
+        bad["AiGroups"] = 5   # (not an array)
+        (tmp / "badgroups.byml").write_bytes(build(bad))
         source, exe = tmp / "ties.c", tmp / "ties.exe"
         source.write_text(FIXTURE, encoding="utf-8")
         subprocess.run([args.cc, "-std=c99", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), str(source), "-o", str(exe)], check=True)
-        subprocess.run([str(exe), str(tmp / "static.byml"), str(tmp / "dynamic.byml"), str(int(HASHES["a"]))], check=True)
+        subprocess.run([str(exe), str(tmp / "static.byml"), str(tmp / "dynamic.byml"), str(int(HASHES["a"])), str(tmp / "crowd.byml"),
+                        str(int(CROWD["vendor"])), str(tmp / "badgroups.byml"), "x"], check=True)
 
 
 if __name__ == "__main__":

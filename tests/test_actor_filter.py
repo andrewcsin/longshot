@@ -96,6 +96,9 @@ static void rules(void) {
     assert(!oaf_wants_skip(&o, "Market_Child", "Animal_Hen_Meadow", OAF_TIE_DOOR | OAF_TIE_EVENT, 1));
     assert(oaf_rule_set(&o, "Market_Child", "Animal_Hen_*", 1, 1, 1) == 0 && o.nrules == 1);   /* the same rule, replaced */
     assert(oaf_wants_skip(&o, "Market_Child", "Animal_Hen_Meadow", OAF_TIE_EVENT, 1));
+    /* the leader of a behaviour group (OAF_TIE_LEADER) stays even when forced: leaving it out stopped the Castle Town load */
+    assert(!oaf_wants_skip(&o, "Market_Child", "Animal_Hen_Meadow", OAF_TIE_LEADER, 1));
+    assert(!oaf_wants_skip(&o, "Market_Child", "Animal_Hen_Meadow", OAF_TIE_LEADER | OAF_TIE_EVENT, 1));
     /* never a refused kind, however it is asked or forced */
     assert(oaf_rule_set(&o, "*", "*", 1, 1, 1) == 0);
     assert(!oaf_wants_skip(&o, "Market_Child", "Obj_Door_A_09", 0, 1));

@@ -29,9 +29,16 @@ no physics, and nothing runs to a half state. Two things keep a rule from breaki
 - **Tied entries stay.** The layout is read once more when it begins to be registered (`host/oot_actor_ties.h`): an entry that an event
   actor, or a link whose type names an event, points at, or that is linked to or from a door, is kept whatever the rule says, unless the
   rule is forced (`force`, a trailing `!`).
+- **A group's leader stays, forced or not.** The Static layout's `AiGroups` (a logic module and the actors it works with) are read with
+  the ties: the first reference of a group that has another person or animal among its references leads it (Castle Town's street vendor
+  `Npc_Hylia_035_Child` leads its customers) and is kept whatever the rule says, `force` included. In the game, leaving that one actor
+  out stopped the Castle Town load for good (black screen, the game running one frame in many seconds), while leaving out any of its
+  customers, the cucco, the ungrouped people or the soldiers did not (one run each, Castle Town, `Market_Child`). The rule is read from
+  that one case: other areas were not tried, and it keeps more than it has to (46 of the game's areas have such leaders, 154 in all).
 
 The log says what happened: `actors: reading the Static layout of <area>: <n> entries, <n> links`, `actors: <area>: left out <kind>` the first
 time each kind is left out in a layout, and a line a second after a load has finished (`actors: <area>: <n> families, <n> placed, <n> never
 offered, <n> tied, <n> left out (load <n>)`). A layout that cannot be read whole, or whose entries do not match its file, is counted and left
-alone, and the log says so. Not covered: actors the game makes while it plays (events, shots, the field's enemy spawners); and a member of a
-group the game keeps together (`SimultaneousGroups`) may take its group with it (not seen in a run yet).
+alone, and the log says so. Not covered: actors the game makes while it plays (events, shots, the field's enemy spawners). What leaving
+out the other members of a group does was only tried in Castle Town (the people, the cucco, the soldiers and Malon and Talon, each left
+out there without a stall), not in other areas.

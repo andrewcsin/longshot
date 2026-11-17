@@ -7,7 +7,8 @@
    (explicit) always does. Two things keep the tool from breaking the game, whatever a rule says:
    - a kind that is not a person, an animal, an enemy, a breakable or an effect, and any that names a door, a gate, a lock, a chest,
      a switch, an event, a warp, an entrance, an anchor, an area, a shop, a boss, the owl or the player, is never offered (oaf_refusal);
-   - an entry the layout ties to an event or a door (host/oot_actor_ties.h) stays unless the rule says force.
+   - an entry the layout ties to an event or a door (host/oot_actor_ties.h) stays unless the rule says force; the leader of a behaviour group
+     (the first reference of an AiGroup that has other people or animals) stays whatever the rule says.
    The layout's counts are kept per area, as the Actors page and the list command show them. */
 #pragma once
 #include <stdarg.h>
@@ -20,7 +21,7 @@
 #define OAF_RULES 128
 #define OAF_KINDS 256   /* kinds counted for one area (the kinds never offered are only counted, not kept) */
 #define OAF_MAPS 8      /* areas whose counts are kept: the oldest goes first */
-enum { OAF_TIE_EVENT = 1, OAF_TIE_DOOR = 2 };
+enum { OAF_TIE_EVENT = 1, OAF_TIE_DOOR = 2, OAF_TIE_LEADER = 4 };
 typedef enum { OAF_CMD_NONE, OAF_CMD_DONE, OAF_CMD_LIST, OAF_CMD_RELOAD, OAF_CMD_ERROR } OafCmd;
 
 typedef struct { char map[OAF_NAME], pattern[OAF_NAME]; uint8_t off, force, explicit_; } OafRule;
@@ -194,7 +195,7 @@ static inline int oaf_wants_skip(const Oaf *o, const char *map, const char *kind
         const OafRule *r = &o->rules[i];
         if (!r->explicit_ && !debug_on) continue;   /* the menu's, while the Debug tools are off */
         if (!oaf_glob(r->map, map) || !oaf_glob(r->pattern, kind)) continue;
-        return r->off && (!ties || r->force);
+        return r->off && (!ties || (r->force && !(ties & OAF_TIE_LEADER)));   /* (a leader is never forced out) */
     }
     return 0;
 }

@@ -4,7 +4,7 @@ area Link is in, by family, each switched off or on until the area loads again.
 A tool row of the Debug tab (Row::cheat 13, shown with the tools on, after Teleport in the tab's order) opens it, as Teleport
 and Inventory open theirs; back comes to the tab with the row still selected. The page reads the host's list while it is open
 (MkwVkHost actors_list, API version 38), keeps the chosen family by its name across a refresh, and turns a family off or on
-through actors_set (Left Off, Right On, confirm flips; a family whose every actor is tied to an event or a door ignores it).
+through actors_set (Left Off, Right On, confirm flips; a family whose every actor is tied to an event, a door or a group ignores it).
 Reload area (the tab keys, or its button) asks the host to load the area again: the menu closes only when it was sent. Every
 call of the three callbacks is behind the version and pointer check, so an older host shows the page with "Not available in
 this build". menu_actors_active tells the host the Debug tools are on (HOS_OPT_CHEAT_ACTORS). The settings page
@@ -47,7 +47,7 @@ def check_row():
     check(entry.endswith(", 13}"), "Actors in this area is not the tool with cheat index 13")
     strings = [t for t in literals(re.sub(r'"\s*\n\s*"', "", entry)) if t != "nullptr"]   # (adjacent literals joined, as the compiler does)
     help_text = strings[1]   # (the name, then the help)
-    for words in ("applies when the area loads again", "Reload area", "tied to an event or a door", "never offered"):
+    for words in ("applies when the area loads again", "Reload area", "tied to an event, a door or a group", "never offered"):
         check(words.lower() in help_text.lower(), "the row's help does not say: " + words)
     check("constexpr int kCheatRows = 14;" in MENU, "kCheatRows is not 14: the tool tables stop short of the new row")
     for table_name, last in (("says", '"Open list"'), ("buttons", '"Choose actors"')):
@@ -135,7 +135,7 @@ def check_draw():
     for text in ("Actors in this area", "Changes apply when this area loads again.", "Load a save and go into an area.",
                  "Nothing counted in this area yet: it is counted as the area loads.", "Not available in this build.",
                  "Never offered: %d placed (doors, chests, areas, anchors, geometry...)", "Reload area",
-                 "%d placed", "tied to an event or a door (stay)", "left out at the last load", "nothing can be turned off"):
+                 "%d placed", "tied to an event, a door or a group (stay)", "left out at the last load", "nothing can be turned off"):
         check(text in draw or text in block(MENU, "std::string actor_counts("), "the page does not say: " + text)
     check(re.search(r'\{ui::kUpDown, "Move"\}.*\{ui::kLeftRight, "Switch"\}.*\{ui::kTabs, "Reload area"\}.*\{ui::kBack, "Back"\}', draw, re.S),
           "the prompts are not Move, Switch, Reload area, Back")
@@ -151,7 +151,7 @@ def check_settings_page():
     para = PAGE[PAGE.index("**Actors in this area**"):]
     para = " ".join(para[:para.index("\n\n")].split())   # (the page wraps its lines)
     check("**Actors in this area**" in para, "the settings page does not describe the page")
-    for words in ("families", "tied to an event or a door", "applies when the area loads again", "**Reload area**",
+    for words in ("families", "tied to an event, a door or a group", "applies when the area loads again", "**Reload area**",
                   "never offered", "until the game closes", "does not touch actors the game makes while you play"):
         check(words.lower() in para.lower(), "the settings page's Actors in this area paragraph does not say: " + words)
     for words in ("Animal_Cucco_*",):

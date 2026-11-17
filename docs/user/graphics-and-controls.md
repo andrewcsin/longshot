@@ -172,7 +172,7 @@ through the game's own flag writes, so the pause screens and the game's save see
 
 **Actors in this area** (Debug tab, with the tools on) opens a list of the people, animals and other actors placed in
 the area Link is in. They are listed as families, such as `Animal_Cucco_*`, each with how many are placed, how many are
-tied to an event or a door (those stay whatever you choose) and how many were left out when the area last loaded. Left
+tied to an event, a door or a group (those stay whatever you choose) and how many were left out when the area last loaded. Left
 and Right (or a click on its state) turn a family Off or On, and Enter flips it; the change applies when the area loads
 again, and **Reload area** (<kbd>Q</kbd> or <kbd>E</kbd>, LB or RB on a controller, or its button) loads the area again
 at once, with Link at its entrance. Doors, chests, areas, anchors, shops, bosses and Link are never offered. The choice

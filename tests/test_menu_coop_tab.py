@@ -1042,6 +1042,7 @@ int hos_oot_coop_presentation(CoopRules *rules, uint32_t *members) {
     }
     return ok;
 }
+int hos_oot_coop_presentation_wait(CoopRules *rules, uint32_t *members, uint32_t wait_ms) { (void)wait_ms; return hos_oot_coop_presentation(rules, members); }   /* (the fixture's lock is never busy) */
 int hos_oot_coop_kit_token(char *out, size_t cap) {
     const int ok = temporary && sync_has && sync_offer.presence_accepted;
     snprintf(out, cap, "%s", ok ? "fixture-kit" : "");

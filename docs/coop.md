@@ -2122,7 +2122,7 @@ native readings and both bodies twice a second.
 
 **A duel never does nothing silently.** Every refusal is one log line with its reason: `coop: duel: Ready refused: ...` (a room that cannot hold a
 duel at all says why in the room's own words: accept the signed terms first, use a temporary save copy, exactly two present accepted players are
-required, so a third player in the room refuses a Ready and the line says so; no signed
+required, so a third player in the room refuses a Ready and the line says so; a room whose state is busy this moment (a Ready waits that out for 600 ms, as for the kit) says `The room's state is busy this moment; press Ready again`, never that the terms are not accepted; no signed
 terms; no native sword power yet, which a practice swing fixes; an unreadable shield or invulnerability reading; `Link is in the map 'X'
 and the arena is in 'Y'` (the descriptor is for one map, and the placement is position only, so a Ready in another map would put Link at the
 spawn's coordinates inside that map: it is refused before anything moves; a map change during a duel ends it with no point); `Link cannot be

@@ -18,7 +18,7 @@ MUTATIONS = {
     "arena-age": ("coop_arena.c", "a->age > 1", "a->age > 2"),
     "off": ("coop_duel_menu.c", "return env_on(\"HOS_COOP_HITS_TRACE\") || hos_oot_coop_pvp_enabled();", "return 1;"),
     "native-handoff": ("coop_duel_menu.c", "if (hos_oot_coop_pvp_enabled()) return hos_oot_coop_pvp_request();", "if (0) return hos_oot_coop_pvp_request();"),
-    "native-terms-room": ("coop_duel_menu.c", "if (!room_checks(&view, &offer, &reason)) { if (why) *why = reason; return 0; }",
+    "native-terms-room": ("coop_duel_menu.c", "if (!room_checks(&view, &offer, &reason, 0)) { if (why) *why = reason; return 0; }",
                           "if ((void)reason, 0) { if (why) *why = reason; return 0; }"),
     "native-terms-why-room": ("coop_duel_menu.c", "{ if (why) *why = reason; return 0; }", "{ return 0; }"),
     "native-terms-why-arena": ("coop_duel_menu.c", "if (why) *why = \"the arena descriptor or the signed rules did not make duel terms\"; return 0; }", "if (why) *why = NULL; return 0; }"),
@@ -28,7 +28,13 @@ MUTATIONS = {
     "kit-no-passes": ("coop_duel_menu.c", "KIT_WAIT_MS, why, sizeof why) != 1)", "KIT_WAIT_MS, why, sizeof why) < 0)"),
     "kit-why": ("coop_duel_menu.c", "this copy's sword-practice kit is not verified (%s); no fight started\", why);", "this copy's sword-practice kit is not verified (%s); no fight started\", \"\");"),
     "ready-room-why": ("coop_duel_menu.c", "hos_log(\"coop: duel: Ready refused: %s (no fight started)\", room_why);", "hos_log(\"coop: duel: Ready refused: %s (no fight started)\", \"terms, consent or participant sessions changed\");"),
-    "ready-room-gate": ("coop_duel_menu.c", "if (!room_checks(&view, &offer, &room_why)) { hos_log(", "if (0) { hos_log("),
+    "ready-room-gate": ("coop_duel_menu.c", "if (!room_checks(&view, &offer, &room_why, KIT_WAIT_MS)) { hos_log(", "if (0) { hos_log("),
+    # a Ready that finds the room's lock busy (hold A, PvP stage: said "Accept these signed terms first")
+    "busy-room-is-terms": ("coop_duel_menu.c", "if (presented < 0) {", "if (0) {"),
+    "ready-room-no-wait": ("coop_duel_menu.c", "room_checks(&view, &offer, &room_why, KIT_WAIT_MS)", "room_checks(&view, &offer, &room_why, 0)"),
+    "ready-view-no-wait": ("coop_duel_menu.c", "    view_with_wait(&menu, &view, &offer, KIT_WAIT_MS);\n    if (!menu.duel_diagnostic", "    view_with_wait(&menu, &view, &offer, 0);\n    if (!menu.duel_diagnostic"),
+    "live-view-no-wait": ("coop_duel_menu.c", "    view_with_wait(&menu, &view, &offer, KIT_WAIT_MS);\n    return hos_coop_duel_menu_ready(", "    view_with_wait(&menu, &view, &offer, 0);\n    return hos_coop_duel_menu_ready("),
+    "menu-draw-waits": ("coop_duel_menu.c", "{ view_with_wait(out, v, o, 0); }", "{ view_with_wait(out, v, o, KIT_WAIT_MS); }"),
     "chat-input": ("coop_duel_menu.c", "rx_option(HOS_OPT_CHAT_FOCUS, 0) || rx_option(1, 0)", "((void)rx_option(HOS_OPT_CHAT_FOCUS, 0), 0) || rx_option(1, 0)"),
     "menu-input": ("coop_duel_menu.c", "rx_option(HOS_OPT_CHAT_FOCUS, 0) || rx_option(1, 0)", "rx_option(HOS_OPT_CHAT_FOCUS, 0) || ((void)rx_option(1, 0), 0)"),
 }

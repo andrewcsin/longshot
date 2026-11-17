@@ -55,7 +55,7 @@ def main():
     markers = ["enum { PUB_CONTRIBUTORS", "static int send_fn(", "static int presentation_locked(",
                "static int kit_consent_locked(", "static const char *kit_consent_why(", "static void gameplay_revoke_locked(", "static void publish_members(",
                "static void on_message(", "static int offer_of(", "static int key_accepted(", "static uint32_t shown_of(",
-               "static void publish(", "int hos_oot_coop_presentation(", "static void publish_none(",
+               "static void publish(", "int hos_oot_coop_presentation_wait(", "int hos_oot_coop_presentation(", "static void publish_none(",
                "static int scenes_rule(", "static void offer_update(", "int hos_oot_coop_offer(", "int hos_oot_coop_save_accept(",
                "int hos_oot_coop_save_binding(", "static void on_tick(", "static void gameplay_context_locked("]
     with tempfile.TemporaryDirectory(prefix="coop-save-copy-") as directory:

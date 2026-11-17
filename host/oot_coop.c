@@ -1878,10 +1878,19 @@ int hos_oot_coop_hud_due(Ctx *c) {
     return __atomic_compare_exchange_n(&G.hud_at, &at, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
-int hos_oot_coop_presentation(CoopRules *rules, uint32_t *members) {
+int hos_oot_coop_presentation(CoopRules *rules, uint32_t *members) { return hos_oot_coop_presentation_wait(rules, members, 0) > 0; }
+
+/* The same look with a wait: 1 presented, 0 not presented, -1 the lock stayed busy for all of wait_ms (nothing was read, so a busy lock says nothing of the terms: the duel's Ready waits the
+   time it waits the kit's lock and then says "busy", never "not accepted"; the adapter's and the menu's looks give no wait and read a busy lock as 0 through the plain look above). */
+int hos_oot_coop_presentation_wait(CoopRules *rules, uint32_t *members, uint32_t wait_ms) {
     if (rules) memset(rules, 0, sizeof *rules);
     if (members) *members = 0;
-    if (!__atomic_load_n(&G.on, __ATOMIC_ACQUIRE) || !TryAcquireSRWLockExclusive(&G.lock)) return 0;
+    if (!__atomic_load_n(&G.on, __ATOMIC_ACQUIRE)) return 0;
+    const uint64_t start = coop_now_ms();
+    while (!TryAcquireSRWLockExclusive(&G.lock)) {
+        if (coop_now_ms() - start >= wait_ms) return -1;
+        coop_sleep_ms(1);
+    }
     CoopView view;
     CoopOffer offer;
     uint32_t mask = 0, terms = 0;

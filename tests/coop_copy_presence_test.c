@@ -37,6 +37,7 @@ static struct {
 } P;
 int coop_profile_active(void) { return temporary; }
 static uint64_t coop_now_ms(void) { return now; }
+static void coop_sleep_ms(uint32_t ms) { now += ms; }   /* (the fixture's lock is never busy: the presentation look's wait loop does not run) */
 static void AcquireSRWLockExclusive(int *lock) { (void)lock; }
 static void AcquireSRWLockShared(int *lock) { (void)lock; }
 static int TryAcquireSRWLockExclusive(int *lock) { (void)lock; return 1; }

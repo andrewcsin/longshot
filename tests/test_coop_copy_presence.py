@@ -78,7 +78,7 @@ def main():
         (folder / "coop_state.c").write_text(engine)
         markers = ["static int presentation_locked(", "static int kit_consent_locked(", "static const char *kit_consent_why(",
                    "static void gameplay_revoke_locked(", "static void publish_members(",
-                   "static int offer_of(", "int hos_oot_coop_presentation(", "int hos_oot_coop_gameplay_ticket(",
+                   "static int offer_of(", "int hos_oot_coop_presentation_wait(", "int hos_oot_coop_presentation(", "int hos_oot_coop_gameplay_ticket(",
                    "int hos_oot_coop_gameplay_dispatch(", "int hos_oot_coop_presence_accept(", "int hos_oot_coop_accept(",
                    "static void gameplay_context_locked("]
         production = "\n".join(piece(host, marker) for marker in markers)

@@ -45,6 +45,7 @@ int hos_oot_coop_presence(void);   /* accepted signed COOP_PRESENCE_* mask; 0 wh
 /* Live presentation consent and its signed rules/member mask. No durable or download permission. Every adapter
    checks its own explicitly present rule; native effects additionally use owner tickets below. NULL outputs allowed. */
 int hos_oot_coop_presentation(CoopRules *rules, uint32_t *members);
+int hos_oot_coop_presentation_wait(CoopRules *rules, uint32_t *members, uint32_t wait_ms);   /* 1 presented, 0 not, -1 the lock stayed busy for all of wait_ms */
 int hos_oot_coop_gameplay_register(const CoopGameplayWriter *writer);
 int hos_oot_coop_gameplay_ticket(unsigned slot, unsigned member, CoopGameplayTicket *ticket);   /* 1 given; 0 not given, which is also what a busy lock reads as */
 /* The same ticket, told apart: 1 given, 0 not available (a real answer: the capability is not there), -1 the lock is busy this moment (nothing was asked, so nothing is

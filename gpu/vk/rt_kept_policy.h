@@ -1,0 +1,63 @@
+// The kept class and the preload set's words (docs/ray-tracing.md, "A kept real model"): in the path-traced mode a remembered model, and a static shadow map caster whose geometry the camera has drawn,
+// carry their own camera class (kOpaque 0x01 or kCutout 0x02) instead of the caster's 0x80, so that a ray with mask 0x17 (the mode's suncards=visible) takes every real model, drawn now or kept, and
+// leaves the shadow-only instances (stand-ins, the cascades' cards) out. `keptclass=0|1` is the live word (the path mode's control file, RX_VK_RT_PT_CTL; RX_VK_RT_KEPTCLASS at the start), `keepall=1|0`
+// marks every model now remembered as the preload set (its own cap, no age, the first let go under memory pressure) or puts it back among the ordinary ones. Nothing of Vulkan here
+// (tests/test_rt_kept.cpp builds it).
+#pragma once
+
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+namespace mkwvk::rt::kept {
+
+constexpr uint8_t kOpaque = 0x01, kCutout = 0x02, kBlocker = 0x40, kCaster = 0x80;
+
+struct Live {
+    bool keptclass = false;   // (keptclass=1)
+    int keepall = -1;         // (the last keepall word: 1 mark, 0 unmark, -1 none yet; a word is an action, read when it changes)
+};
+
+/// The words of a control file's text (any words but these are not ours and are left alone); true when one of ours changed the state. `keepall_now` is set to the word's value when it was written
+inline bool apply_text(const std::string& text, Live& l, int* keepall_now = nullptr) {
+    bool changed = false;
+    size_t at = 0;
+    while (at < text.size()) {
+        while (at < text.size() && (text[at] == ' ' || text[at] == '\n' || text[at] == '\r' || text[at] == '\t' || text[at] == ';' || text[at] == ',')) at++;
+        size_t end = at;
+        while (end < text.size() && text[end] != ' ' && text[end] != '\n' && text[end] != '\r' && text[end] != '\t' && text[end] != ';') end++;
+        const std::string w = text.substr(at, end - at);
+        at = end;
+        if (w.rfind("keptclass=", 0) == 0) {
+            const bool on = std::atoi(w.c_str() + 10) != 0;
+            if (on != l.keptclass) l.keptclass = on, changed = true;
+        } else if (w.rfind("keepall=", 0) == 0) {
+            const int v = std::atoi(w.c_str() + 8) != 0 ? 1 : 0;
+            if (v != l.keepall) {
+                l.keepall = v, changed = true;
+                if (keepall_now) *keepall_now = v;
+            }
+        }
+    }
+    return changed;
+}
+
+/// The mask of an instance the scene made of a shadow pass's draw of geometry the camera has drawn (`shown`), where it would be a caster (0x80): a remembered model or a static shadow map caster (`kept_source`)
+/// takes the class of its own note (kOpaque, or kCutout) when the kept class is on and the path-traced mode runs; else the caster's
+inline uint8_t caster_mask(uint8_t note_mask, bool shown, bool path_mode, bool keptclass, bool kept_source) {
+    if (!shown) return kBlocker;
+    return path_mode && keptclass && kept_source ? (note_mask == kCutout ? kCutout : kOpaque) : kCaster;
+}
+
+/// Which kind of instance for the status: 0 real and drawn now (the camera's class, placed from a draw of this frame), 1 real and kept (a remembered model, a static shadow map caster of the camera's geometry),
+/// 2 shadow-only (a stand-in, a cascade's card or solid draw)
+enum Real : uint8_t { kDrawnNow = 0, kKept, kShadowOnly, kReals };
+inline const char* real_name(uint8_t r) { return r == kDrawnNow ? "real, drawn now" : r == kKept ? "real, kept" : "shadow-only"; }
+inline Real real_of(int source, bool shown, bool camera_draw) {
+    if (camera_draw) return kDrawnNow;
+    const bool remembered = source == 4, static_map = source == 3;   // (rt_caster_census.h Source: kStaticMap 3, kRemembered 4)
+    return remembered || (static_map && shown) ? kKept : kShadowOnly;
+}
+
+}  // namespace mkwvk::rt::kept

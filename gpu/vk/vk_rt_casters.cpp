@@ -1,6 +1,7 @@
 // (see vk_rt_casters.h)
 #include "vk_rt_casters.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -17,10 +18,16 @@ struct Row {
     int8_t source = -2;   // (-2: nothing kept; -1: the camera's)
     uint64_t seen = 0;
     bool mesh = false;
+    uint8_t real = kept::kShadowOnly;   // (rt_kept_policy.h Real)
+    uint64_t frame = 0;                 // (the present it was placed at: a fresh row is of this frame only)
 };
 struct State {
     std::mutex mu;
     bool collect = false;
+    kept::Live live;
+    std::string last_ctl;
+    int keepall_pending = -1;
+    uint64_t presents = 0;
     std::vector<Row> rows;
     Index camera, last_camera;
     // (the collecting frame's casters, resolved against the frame's camera instances at its end)
@@ -37,6 +44,7 @@ State& st() {
     static State& s = *new State;
     return s;
 }
+std::atomic<bool> g_status{false};
 bool census_env() {
     static const bool on = env_on("RX_VK_RT_CASTER_CENSUS");
     return on;
@@ -86,7 +94,46 @@ void report(State& S) {
 }  // namespace
 
 bool on() { return census_env(); }
-bool wanted() { return census_env() || glass::probing(); }
+bool wanted() { return census_env() || glass::probing() || g_status.load(std::memory_order_relaxed); }
+void set_status(bool path_mode) { g_status.store(path_mode, std::memory_order_relaxed); }
+
+bool keptclass() { return st().live.keptclass; }   // (read without the lock: a bool written by poll once a frame)
+
+bool poll(uint64_t presents) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    static const bool first = [&] {
+        if (const char* e = getenv("RX_VK_RT_KEPTCLASS")) S.live.keptclass = atoi(e) != 0;
+        return true;
+    }();
+    (void)first;
+    S.presents = presents;
+    if (presents % 30 != 0) return false;
+    static const char* const path = getenv("RX_VK_RT_PT_CTL");
+    if (!path || !*path) return false;
+    char text[1024]{};
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    const size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    const std::string now(text, n);
+    if (now == S.last_ctl) return false;
+    S.last_ctl = now;
+    const bool before = S.live.keptclass;
+    int keepall = -1;
+    kept::apply_text(now, S.live, &keepall);
+    if (keepall >= 0) S.keepall_pending = keepall;
+    if (S.live.keptclass != before) logf("vk: rt kept: keptclass is now %d (a remembered model and a static shadow map caster of the camera's geometry carry their own camera class in the path-traced mode)", S.live.keptclass ? 1 : 0);
+    return S.live.keptclass != before;
+}
+
+int take_keepall() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    const int v = S.keepall_pending;
+    S.keepall_pending = -1;
+    return v;
+}
 
 bool begin(uint64_t presents) {
     if (!wanted()) return false;
@@ -97,11 +144,11 @@ bool begin(uint64_t presents) {
     return S.collect;
 }
 
-void note(uint32_t row, int source, const Item& item, uint64_t seen) {
+void note(uint32_t row, int source, const Item& item, uint64_t seen, bool shown) {
     if (!wanted()) return;
     State& S = st();
     std::lock_guard lk(S.mu);
-    set_row(S, row, {item, static_cast<int8_t>(source), seen, false});
+    set_row(S, row, {item, static_cast<int8_t>(source), seen, false, kept::real_of(source, shown, source < 0), S.presents});
     if (source < 0) {
         S.camera.add(item);
         if (S.collect) S.total.camera_instances++, S.total.camera_tris += item.tris;
@@ -116,7 +163,7 @@ void note_mesh(uint32_t row, int source, uint32_t triangles, uint32_t mask, uint
     std::lock_guard lk(S.mu);
     Item it;
     it.tris = triangles, it.mask = mask, it.program = program;
-    set_row(S, row, {it, static_cast<int8_t>(source), 0, true});
+    set_row(S, row, {it, static_cast<int8_t>(source), 0, true, source < 0 ? kept::kDrawnNow : kept::kShadowOnly, S.presents});
     if (!S.collect) return;
     if (source < 0) S.camera_mesh_n++, S.camera_mesh_tris += triangles;
     else S.casters.push_back({static_cast<Source>(source), it, false});
@@ -136,6 +183,24 @@ void note_camera_models(uint64_t models, uint64_t missing_place, uint64_t missin
     std::lock_guard lk(S.mu);
     StaticSplit& x = S.total.statics;
     x.camera_models += models, x.camera_missing_place += missing_place, x.camera_missing_geometry += missing_geometry, x.frames++;
+}
+
+void report_kept(uint64_t presents, uint32_t inst_base, const std::function<bool(uint32_t)>& store_live, uint32_t preloaded, uint32_t preload_cap) {
+    if (!g_status.load(std::memory_order_relaxed)) return;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    uint64_t n[kept::kReals] = {}, with_class = 0, tris[kept::kReals] = {};
+    for (uint32_t row = 0; row < S.rows.size(); row++) {
+        const Row& r = S.rows[row];
+        if (r.source == -2) continue;
+        if (row >= inst_base ? r.frame + 1 < presents : !store_live(row)) continue;
+        n[r.real]++, tris[r.real] += r.item.tris;
+        if (r.real == kept::kKept && (r.item.mask & 3u)) with_class++;
+    }
+    logf("vk: rt kept: instances now: %llu real and drawn now (%llu triangles), %llu real and kept (%llu triangles; %llu of them carry the camera class 0x01 or 0x02, the rest 0x80), %llu shadow-only (%llu triangles); keptclass %d; "
+         "the preload set %u of its cap %u", static_cast<unsigned long long>(n[kept::kDrawnNow]), static_cast<unsigned long long>(tris[kept::kDrawnNow]), static_cast<unsigned long long>(n[kept::kKept]),
+         static_cast<unsigned long long>(tris[kept::kKept]), static_cast<unsigned long long>(with_class), static_cast<unsigned long long>(n[kept::kShadowOnly]), static_cast<unsigned long long>(tris[kept::kShadowOnly]),
+         S.live.keptclass ? 1 : 0, preloaded, preload_cap);
 }
 
 void end(uint64_t presents) {

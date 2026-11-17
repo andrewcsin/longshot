@@ -339,6 +339,7 @@ struct Remembered {
     uint64_t seen = 0;     // (the frame the camera's pass last drew it at this place)
     uint32_t frames = 0;   // (how many it has: what moves is at a place for one)
     uint32_t inst = 0;     // (ours, not #727's: the instance store's slot + 1 while it is kept there; kDormant: let go for the kept set's bound)
+    bool preload = false;  // (ours, not #727's: of the preload set: keepall=1; not aged, not let go for the distance, its own cap, the first let go for the memory)
     Note n;
 };
 
@@ -502,6 +503,7 @@ struct State {
     uint64_t static_mesh_asked = 0, static_mesh_done = 0;
     float remembered_eye[3]{};                             // (the camera's place the frame before: a jump is another place)
     uint64_t st_remembered = 0;
+    uint32_t preloaded = 0;   // (ours, not #727's: remembered models marked as the preload set)
     uint64_t st_bound[inst::bound::kReasons]{};   // (ours, not #727's: remembered slots let go by the store's bounds since the last status line, by reason)
     uint64_t bound_hold = 0;                      // (the store's tick before which no remembered model takes a slot again: a pass let go for the bottom levels or the video memory)
     uint64_t blas_budget = 0;                     // (the bottom levels' budget in bytes, from scene_present)
@@ -3439,6 +3441,11 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     const uint32_t inst_base = inst::stable();
     inst::Store& T = inst::store();
     // (ours, not #727's: RX_VK_RT_CASTER_CENSUS=1: one frame in 600 has every kept caster looked at again (each stored row written), so that the census sees them all; casters::note says what place() makes)
+    casters::set_status(pt_on());
+    const bool kept_changed = casters::poll(S.presents);   // (the live words keptclass= and keepall=: RX_VK_RT_PT_CTL)
+    if (kept_changed && persist) T.make_all_urgent();      // (the kept class changes the masks of the stored rows)
+    if (const int keepall = casters::take_keepall(); keepall >= 0) preload_mark(S, keepall != 0);
+    const bool path_mode = pt_on();
     const bool census_frame = casters::begin(S.presents);
     if (census_frame && persist) T.make_all_urgent();
     int census_src = -3;   // (what place() is placing: -1 the camera's draw, a casters::Source, -3 not counted: carried, late, skinned, terrain)
@@ -3560,7 +3567,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         in.mask = n.late && n.mask == kOpaque ? (uint8_t)kLate : n.cascade && n.mask != kCutout ? (uint8_t)kBlocker : n.mask;
         // (a cascade's draw of what the scene's pre-pass has drawn before is a thing of the world out of view now: a caster a
         // reflection may show. What only the cascades ever draw is the game's shadow blocker, to no eye)
-        if (in.mask == kBlocker && shown) in.mask = kCaster;
+        // (ours, not #727's: in the path-traced mode with keptclass=1 a remembered model and a static shadow map caster of the camera's own geometry keep the camera's class, rt_kept_policy.h)
+        if (in.mask == kBlocker && shown) in.mask = kept::caster_mask(n.mask, true, path_mode, casters::keptclass(), census_src == (int)casters::kRemembered || census_src == (int)casters::kStaticMap);
         // (RX_VK_RT_TERRAIN_MASK=<mask>, a test: the height-field ground under a mask of its own, to see it apart)
         static const int terrain_mask = env_int("RX_VK_RT_TERRAIN_MASK", 0);
         if (terrain_mask && n.terrain) in.mask = (uint8_t)terrain_mask;
@@ -3602,7 +3610,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             casters::Item item;
             item.object = n.object, item.geometry = GeoHash{}(n.g), item.tris = (uint32_t)n.g.count / 3, item.mask = in.mask, item.program = n.program;
             std::memcpy(item.m, m, sizeof item.m);
-            casters::note(row, census_src, item, cost_age >= 0 ? frame - (uint64_t)cost_age : 0);
+            casters::note(row, census_src, item, cost_age >= 0 ? frame - (uint64_t)cost_age : 0, shown);
         }
         if (glass::probing()) glass::note_instance(row, n.program, GeoHash{}(n.g), in.mask, (uint32_t)n.g.count / 3, n.skinned ? 's' : n.terrain ? 't' : n.cascade ? 'c' : n.late ? 'l' : 'm');   // (ours, not #727's: what instance `row` is made of, for describe_scene_instance)
         if (hrec::wanted())   // (where a hit's coordinate and colour texture are: vk_rt_hitrec.h; the cut family's matrix where cut_note found one)
@@ -4246,7 +4254,21 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         for (int i = 0; i < 3; i++) jump += (S.cam.eye[i] - S.remembered_eye[i]) * (S.cam.eye[i] - S.remembered_eye[i]);
         std::memcpy(S.remembered_eye, S.cam.eye, sizeof S.remembered_eye);
         if (emitters::wanted()) emitters::camera(S.cam.eye, frame);   // (another area lets our lights go)
-        if (!(jump <= 30.0f * 30.0f)) S.remembered.clear(), S.skin_notes.clear(), inst::release_logged(inst::kRemembered, "the camera jumped more than 30 m"), T.pending.clear(), T.dormant.clear();   // (the last: ours, not #727's)
+        if (!(jump <= 30.0f * 30.0f) && !S.preloaded) S.remembered.clear(), S.skin_notes.clear(), inst::release_logged(inst::kRemembered, "the camera jumped more than 30 m"), T.pending.clear(), T.dormant.clear();   // (the last: ours, not #727's)
+        else if (!(jump <= 30.0f * 30.0f)) {   // (ours, not #727's: the preload set stands: what the camera saw is let go, what was marked as the area's is not)
+            for (auto r = S.remembered.begin(); r != S.remembered.end();) {
+                if (r->second.preload) {
+                    ++r;
+                    continue;
+                }
+                if (r->second.inst && r->second.inst != kDormant) T.release(r->second.inst - 1);
+                r = S.remembered.erase(r);
+            }
+            S.skin_notes.clear(), T.pending.clear(), T.dormant.clear();
+            for (const auto& kv : S.remembered)
+                if (!kv.second.inst || kv.second.inst == kDormant) T.pending.push_back(kv.first);
+            logf("vk: rt inst: the camera jumped more than 30 m: the remembered models are let go but the preload set's %u", S.preloaded);
+        }
         const bool check = frame % 16 == 0 || (persist && !persist_check);   // (ours, not #727's: a slot is looked at once in 16 frames, and then it is checked)
         const int64_t cost_rem0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
         // (ours, not #727's: the kept set's bound. RX_VK_RT_KEEP_BOUND=<m>: a remembered model farther from the camera than that has no slot until it is near again; RX_VK_RT_KEEP_AGE=<frames>: one the
@@ -4277,7 +4299,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 rem_next();
                 continue;
             }
-            if (persist && (keep_bound > 0 || keep_age > 0) && r.frames >= 8) {   // (ours, not #727's: the kept set's bound, RX_VK_RT_KEEP_BOUND and _KEEP_AGE)
+            if (persist && (keep_bound > 0 || keep_age > 0) && r.frames >= 8 && !r.preload) {   // (ours, not #727's: the kept set's bound, RX_VK_RT_KEEP_BOUND and _KEEP_AGE)
                 if (keep_age > 0 && frame - r.seen > (uint64_t)keep_age) {   // (not drawn for so long: let go of whole)
                     if (r.inst && r.inst != kDormant) T.release(r.inst - 1);
                     rem_erase();
@@ -5345,6 +5367,8 @@ void scene_present() {
         std::memset(S.st_reasons, 0, sizeof S.st_reasons);
     }
     if (S.presents % 600 == 0) inst::report(), glass::report(), window_report(S);
+    if (S.presents % 600 == 0 && inst::active())
+        casters::report_kept(S.presents, inst::stable(), [](uint32_t row) { return inst::store().kind(row) != inst::kFree; }, S.preloaded, inst_limits().max_preload);   // (ours, not #727's: real and drawn now, real and kept, shadow-only)
     casters::end(S.presents);   // (ours, not #727's: the census's frame ends; its line every 600 presents)   // (ours, not #727's)
     if (S.presents % 600 == 0) inst_bound_report(S, texture_frame_no());   // (ours, not #727's: also with the store off, for the bottom levels and the video memory)
     if (cost::on() && S.presents % 600 == 0) cost::report(S.cost);   // (ours, not #727's)

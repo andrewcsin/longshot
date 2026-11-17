@@ -25,11 +25,13 @@ struct Limits {
     double blas_high = 0.90, blas_low = 0.80;
     double vram_high = 0.85, vram_low = 0.80;
     double table_high = 0.50, table_low = 0.35;
+    uint32_t max_preload = 9000;    // (the preload set's own cap: remembered models marked as the area's, keepall=1; they are not aged and do not count in max_slots)
     uint64_t table_pause = 3000;    // (ticks the table rule is silent after a pass that did not lower what the records hold)
 };
 
 struct Pressure {
     uint32_t remembered = 0;
+    uint32_t preloaded = 0;   // (of them, the ones marked as the preload set)
     uint64_t blas_bytes = 0, blas_budget = 0;
     uint64_t vram_used = 0, vram_allowed = 0;   // (0 allowed: not known)
     uint32_t bindless_held = 0, bindless_capacity = 0, resid_held = 0, resid_capacity = 0;   // (held by kept records alone)
@@ -47,6 +49,7 @@ struct Cand {
     uint32_t slot;
     uint64_t age;     // (ticks since the camera drew it)
     uint64_t bytes;   // (what letting it go frees: its bottom level's, divided among the slots that hold it)
+    bool preload = false;   // (of the preload set: not aged, its own cap, the first let go for the memory)
 };
 
 struct Pick {
@@ -74,14 +77,21 @@ struct TableGuard {
 /// The slots to let go now, oldest first
 inline Pick victims(const Limits& L, const Pressure& p, std::vector<Cand> cands) {
     Pick out;
-    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.age != b.age ? a.age > b.age : a.slot < b.slot; });
+    const auto older = [](const Cand& a, const Cand& b) { return a.age != b.age ? a.age > b.age : a.slot < b.slot; };
+    // (the preload set apart: not aged and not in the ordinary cap; its own cap; and, for the memory the bottom levels, the video memory and the tables, let go before the ordinary ones, the oldest first)
+    std::vector<Cand> pre, ord;
+    for (const Cand& c : cands) (c.preload ? pre : ord).push_back(c);
+    std::sort(pre.begin(), pre.end(), older);
+    std::sort(ord.begin(), ord.end(), older);
     // (what is needed besides the old ones: slots, bytes of bottom levels, bytes of video memory, slots for a table)
-    int64_t over_slots = 0, over_bytes = 0, over_vram = 0;
+    int64_t over_slots = 0, over_pre = 0, over_bytes = 0, over_vram = 0;
     int64_t table_slots = 0;
     uint32_t aged = 0;
-    for (const Cand& c : cands) aged += c.age > L.max_age;
-    const int64_t kept = static_cast<int64_t>(p.remembered) - aged;
+    for (const Cand& c : ord) aged += c.age > L.max_age;
+    const int64_t ordinary = std::max<int64_t>(0, static_cast<int64_t>(p.remembered) - static_cast<int64_t>(p.preloaded));
+    const int64_t kept = ordinary - aged;
     if (kept > static_cast<int64_t>(L.max_slots)) over_slots = kept - static_cast<int64_t>(L.max_slots * 0.95);
+    if (p.preloaded > L.max_preload) over_pre = static_cast<int64_t>(p.preloaded) - static_cast<int64_t>(L.max_preload * 0.95);
     if (p.blas_budget && static_cast<double>(p.blas_bytes) > L.blas_high * static_cast<double>(p.blas_budget))
         over_bytes = static_cast<int64_t>(p.blas_bytes) - static_cast<int64_t>(L.blas_low * static_cast<double>(p.blas_budget));
     if (p.vram_allowed && static_cast<double>(p.vram_used) > L.vram_high * static_cast<double>(p.vram_allowed))
@@ -93,7 +103,22 @@ inline Pick victims(const Limits& L, const Pressure& p, std::vector<Cand> cands)
         table_slots = std::max(over(p.bindless_held, p.bindless_capacity), over(p.resid_held, p.resid_capacity));
         if (table_slots > 0) table_slots = std::clamp<int64_t>(table_slots, 16, std::max<int64_t>(16, p.remembered / 10));
     }
-    for (const Cand& c : cands) {
+    const auto take = [&](const Cand& c, Reason why) {
+        out.slots.push_back(c.slot);
+        out.by[why]++;
+        out.freed += c.bytes;
+        over_bytes -= static_cast<int64_t>(c.bytes), over_vram -= static_cast<int64_t>(c.bytes), table_slots--;
+    };
+    for (const Cand& c : pre) {
+        Reason why;
+        if (over_pre > 0) why = kCap, over_pre--;
+        else if (over_vram > 0) why = kVram;
+        else if (over_bytes > 0) why = kBlas;
+        else if (table_slots > 0) why = kTable;
+        else break;
+        take(c, why);
+    }
+    for (const Cand& c : ord) {
         Reason why;
         if (c.age > L.max_age) why = kAge;
         else if (over_slots > 0) why = kCap;
@@ -101,11 +126,8 @@ inline Pick victims(const Limits& L, const Pressure& p, std::vector<Cand> cands)
         else if (over_bytes > 0) why = kBlas;
         else if (table_slots > 0) why = kTable;
         else break;
-        out.slots.push_back(c.slot);
-        out.by[why]++;
-        out.freed += c.bytes;
-        over_slots--, table_slots--;
-        over_bytes -= static_cast<int64_t>(c.bytes), over_vram -= static_cast<int64_t>(c.bytes);
+        over_slots--;
+        take(c, why);
     }
     return out;
 }

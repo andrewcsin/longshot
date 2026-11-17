@@ -4433,8 +4433,9 @@ uint64_t vk_retirement_value() {
         checkpoints_report();
     });
     // (the presents on a queue of their own: once an RTX 4090 on NVIDIA's 621.14 had a black screen with them, Hookshot issue
-    // 1161: the way back named where a player reads it)
-    static char lost[400];
+    // 1161: the way back named where a player reads it. A local array: device_lost can run on several threads at once, and
+    // replay_fatal uses the text before it ends the process)
+    char lost[400];
     std::snprintf(lost, sizeof lost, "%s%s",
                   why ? why
                       : "the GPU device was lost (VK_ERROR_DEVICE_LOST): the driver stopped or reset the GPU, and nothing sent "

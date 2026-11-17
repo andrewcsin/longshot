@@ -38,8 +38,15 @@ def main():
     if ("widen_u8 ? u8_indices_widened(d, restart_on)" not in draw or
             "widen_u8 ? u8_indices_widened(d, restart_on, !!cnt)" not in draw):
         raise SystemExit("a direct or an indirect indexed draw does not take the widened indices with its count-buffer limit")
+    if "widen_u8 ? u8_indices_widened(d, restart_on, !!cnt) : extent_bind(d.ibuf, index_extent(d), 4, \"index buffer\")" not in draw:
+        raise SystemExit("an indirect indexed draw lost its full index-buffer extent binding")
+    if ("const uint32_t unit = widen_u8 ? 2 :" not in draw or
+            "index_bind_base(ib.offset, unit, (uint32_t)d.count, !at_offset, &first)" not in draw or
+            "vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), first" not in draw):
+        raise SystemExit("a direct indexed draw does not use its element size for the first index")
     reads = block(source, "uint64_t u8_indices_read(")
     widened = block(source, "BufferRef u8_indices_widened(")
+    index_base = block(source, "uint64_t index_bind_base(")
     fixture = f'''#include <algorithm>
 #include <atomic>
 #include <cstddef>
@@ -78,7 +85,9 @@ struct DrawArgs {{
 }};
 static uint8_t guest[0x30000];
 static int reads_failed_at = -1, reads;
+static uint64_t max_read_bytes;
 bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {{
+    max_read_bytes = std::max(max_read_bytes, n);
     if (reads++ == reads_failed_at || gpu + n > sizeof guest) return false;
     std::memcpy(dst, guest + gpu, n);
     return true;
@@ -99,6 +108,7 @@ static int logged;
 void logf(const char*, ...) {{ logged++; }}
 {reads}
 {widened}
+{index_base}
 static void record(uint64_t at, uint32_t count, uint32_t instances, uint32_t first) {{
     const uint32_t w[5] = {{count, instances, first, 0, 0}};
     std::memcpy(guest + at, w, sizeof w);
@@ -112,6 +122,14 @@ int main() {{
     const uint16_t* out = (const uint16_t*)(stream_bytes + r.offset);
     for (int i = 0; i < 256; i++) CHECK(out[i] == i);
     CHECK(logged == 1);
+    uint32_t first = 99;
+    CHECK(index_bind_base(32, 2, 8, 1, &first) == 0 && first == 16);
+    first = 99;
+    CHECK(index_bind_base(33, 2, 8, 1, &first) == 33 && first == 0);
+    first = 99;
+    CHECK(index_bind_base(32, 2, 8, 0, &first) == 32 && first == 0);
+    first = 99;
+    CHECK(index_bind_base((uint64_t)UINT32_MAX * 2, 2, 1, 1, &first) == (uint64_t)UINT32_MAX * 2 && first == 0);
     r = u8_indices_widened(d, true);   // (0xFF a restart: the 16-bit one)
     out = (const uint16_t*)(stream_bytes + r.offset);
     CHECK(r && out[254] == 254 && out[255] == 0xFFFF);
@@ -179,6 +197,20 @@ int main() {{
     CHECK(r && r.size == 60008);
     out = (const uint16_t*)(stream_bytes + r.offset);
     CHECK(out[30003] == guest[0x18000 + 30003]);
+    // (The last record can be the only one with an active draw.)
+    for (uint32_t i = 0; i < 4096; i++) record(0x400 + (uint64_t)i * 20, 0, 1, 0);
+    record(0x400 + (uint64_t)4096 * 20, 4, 1, 30000);
+    d.count_addr = 0;
+    reads = 0, max_read_bytes = 0;
+    CHECK(u8_indices_read(d) == 30004);
+    CHECK(reads == 2 && max_read_bytes <= 64 * 1024);
+    d.count_addr = 0x2F000;
+    draws = 4096;
+    std::memcpy(guest + 0x2F000, &draws, 4);
+    CHECK(u8_indices_read(d) == 0);
+    draws = 4097;
+    std::memcpy(guest + 0x2F000, &draws, 4);
+    CHECK(u8_indices_read(d) == 30004);
     std::printf("PASS: 8-bit indices widen to 16 bits, restarts kept, as far as the draw reads\\n");
 }}
 '''

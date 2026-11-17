@@ -6110,6 +6110,20 @@ bool present_thread_drain() {
     return false;
 }
 
+/// (the one rule, so every path that would retire the chain agrees) may this swapchain be let go
+/// and made again now? The presenter thread copies the image index and the chain at the hand-off
+/// (presenter_loop), works away from the presenter's mutex for as long as its fence and its
+/// vkWaitForPresent run, and then reads dev.swap_rendered[index] — while retire clears that vector
+/// and destroys its semaphores and the chain under it. A present still in the making therefore
+/// keeps its chain: the caller waits for the next frame (a wedge of the GPU shows up as the frame
+/// not being shown, which is what a wedged GPU already means, not as the presenter presenting a
+/// destroyed chain). The close asks the same question the same way (vk_main.cpp)
+bool swapchain_made_ready() {
+    if (present_thread_drain()) return true;
+    logf("vk: a present of this swapchain is still in the making on the presenter thread: the chain waits for it");
+    return false;
+}
+
 
 namespace {
 

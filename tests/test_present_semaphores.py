@@ -62,6 +62,15 @@ start_guard_seq = main[guard_start:guard_end]
 WIN_LOCKED = '        std::lock_guard pi(present_image_mu);\n        if (dev.closing.load(std::memory_order_acquire)) return 0;\n        if (!create_swapchain((uint32_t)(r.right - r.left), (uint32_t)(r.bottom - r.top))) return 0;'
 assert WIN_LOCKED in main, "start(): the Windows initial chain is not under the close's lock and flag"
 assert SDL_LOCKED in main, "start(): the SDL initial chain is not under the close's lock and flag"
+# (longshot) and the create_swapchain guard: the real function answers not-made while a present is
+# in the making, instead of retiring the chain under the presenter thread (which copies the image
+# index at the hand-off and reads dev.swap_rendered[index] after its waits). The fixture's stub
+# stands in for the rest of the function, so this line pins the guard itself.
+assert 'bool create_swapchain(uint32_t width, uint32_t height) {\n    // (longshot, review)' in main and \
+       '    if (!swapchain_made_ready()) return false;' in main.split('bool create_swapchain(uint32_t width, uint32_t height) {')[1][:2000], \
+       "create_swapchain must answer not-made while a present is in the making"
+assert 'if (!swapchain_made_ready()) {' in main.split('bool invalidate_lost_surface(')[1][:700], \
+       "the lost-surface path must not let the chain go under a present in the making"
 commit_start = replay.index('bool present_commit(const PendingPresent& p)')
 commit = replay[commit_start:replay.index('\n}', commit_start) + 2]
 begin = present[present.index('{') + 1:present.index('    if (src) {')]
@@ -112,6 +121,7 @@ void reflex_swapchain_created(uint64_t sc) {cached.swapchain=sc;cached.latency=c
 template<class... T> void logf(const char*,T...) {}
 bool drain_says=true;   // (the source's present_thread_drain returns whether the presenter settled; the fixture answers)
 bool present_thread_drain() { return drain_says; }   // (RX_VK_PRESENT_THREAD off: nothing handed over)
+bool swapchain_made_ready() { return present_thread_drain(); }   // (vk_replay.cpp: the same rule, factored; the fixture answers through the drain)
 std::atomic<bool> presenter_surface_lost{false};   // (and nothing found lost by it)
 int vkCreateSwapchainKHR(int,const CreateInfo* ci,void*,uint64_t* out) {
     if(ci->oldSwapchain) {
@@ -158,6 +168,7 @@ unsigned called_width=0,called_height=0,acquires=0;
 bool preflight_fail=false,stale=false;uint64_t newer_resize=0;
 bool create_swapchain(unsigned width,unsigned height) {
     called_width=width;called_height=height;
+    if(!swapchain_made_ready())return false;   // (the real source's first statement, pinned by the assert above)
     if(newer_resize)dev.swap_resize.store(newer_resize);
     if(preflight_fail)return false;
     return recreate();

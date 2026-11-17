@@ -106,6 +106,7 @@
 #include "hos.h"
 #include "coop.h"
 #include "coop_gameplay.h"
+#include "coop_profile.h"
 #include "coop_world.h"
 #include "oot_coop.h"
 #include "oot_coop_hits.h"

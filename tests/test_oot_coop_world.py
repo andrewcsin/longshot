@@ -29,6 +29,10 @@ when no death starts, tells the kill once, hints the owner election and logs the
 empties the Baba list and the policy's table and turns the policy off while the world waits (it stays bound), a rule that is off on an accepted offer does the same and forgets the
 count; the summary's second line says what the Babas and the policy did.
 
+Before the fixture, host/oot_coop_world.c is compiled whole (syntax only, with a stand-in for the generated guest header and an implicit declaration an error): the fixture
+cuts the file at its first constant, so what comes before it (the includes) was never compiled, and the game's build (-Wno-everything) takes a call that no header declares
+as a function returning int, without a word. --mutation file-... breaks the file in one place and that compile must fail.
+
     python -I -B tests/test_oot_coop_world.py [--cc gcc] [--mutation NAME]
 """
 import argparse
@@ -370,6 +374,48 @@ for _reason in ("the game is not being played", "this game opted out", "a tempor
     MUTATIONS["reason-spelled-" + _reason.replace("'", "").replace(" ", "-")] = ('"%s");' % _reason, '"%s?");' % _reason)
 
 
+# A stand-in for the generated guest header (a64.h: Ctx, the guest's memory and the function table), enough for host/hos.h and this file to compile; the real one comes from the lift.
+A64_STAND_IN = """#pragma once
+#include <stdint.h>
+typedef struct { uint64_t x[32]; } Ctx;
+typedef void (*A64Fn)(Ctx *);
+A64Fn a64_lookup(uint64_t);
+#define A64_PTR(a) ((void *)(uintptr_t)(a))
+uint64_t recomp_load64(Ctx *, uint64_t);
+uint32_t recomp_load32(Ctx *, uint64_t);
+uint16_t recomp_load16(Ctx *, uint64_t);
+uint8_t recomp_load8(Ctx *, uint64_t);
+void recomp_store64(Ctx *, uint64_t, uint64_t);
+void recomp_store32(Ctx *, uint64_t, uint32_t);
+void recomp_store16(Ctx *, uint64_t, uint16_t);
+void recomp_store8(Ctx *, uint64_t, uint8_t);
+"""
+# Breaks of the whole file (the fixture is not compiled): the compile of compile_whole_file must fail.
+FILE_MUTATIONS = {
+    "file-no-profile-include": ('#include "coop_profile.h"\n', ""),
+}
+ALL_MUTATIONS = {**MUTATIONS, **FILE_MUTATIONS}
+
+
+def compile_whole_file(cc, host, text, mutation=None):
+    """A syntax-only compile of the whole of host/oot_coop_world.c as the game's build reads it, from a copy in a temporary folder: the exit code and the output."""
+    if mutation:
+        old, new = FILE_MUTATIONS[mutation]
+        if text.count(old) != 1:
+            raise SystemExit("mutation anchor missing or ambiguous: " + mutation)
+        text = text.replace(old, new, 1)
+    with tempfile.TemporaryDirectory(prefix="longshot-coop-world-file-") as temp:
+        temp = Path(temp)
+        (temp / "a64.h").write_text(A64_STAND_IN, encoding="utf-8")
+        (temp / "oot_coop_world.c").write_text(text, encoding="utf-8")
+        command = [cc, "-std=gnu11", "-fsyntax-only", "-D_CRT_SECURE_NO_WARNINGS", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
+                   "-Werror=implicit-function-declaration", "-I" + str(temp), "-I" + str(host), "-I" + str(host.parent / "gpu" / "vk" / "compat")]
+        if os.name != "nt":   # (on Windows the real windows.h is there; here host/posix's stands in for it)
+            command += ["-I" + str(host / "posix")]
+        r = subprocess.run(command + [str(temp / "oot_coop_world.c")], capture_output=True, text=True, timeout=120)
+        return r.returncode, r.stdout + r.stderr
+
+
 def life_types(host):
     """The two types the Life hook's policy is made of, cut from host/oot_coop_hits.h (the real header needs the guest runtime's Ctx, which the fixture
     stands in for), so the fixture and the header cannot drift apart."""
@@ -383,7 +429,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "gcc")
     p.add_argument("--source-root", type=Path, default=ROOT)
-    p.add_argument("--mutation", choices=sorted(MUTATIONS), help="deliberately break one production guard; the compiled fixture must fail")
+    p.add_argument("--mutation", choices=sorted(ALL_MUTATIONS), help="deliberately break one production guard; the compiled fixture (or, for file-..., the compile of the whole file) must fail")
     p.add_argument("--mutations", action="store_true", help="every mutation in turn; every one must fail the fixture")
     a = p.parse_args()
     host = a.source_root.resolve() / "host"
@@ -394,6 +440,9 @@ def main():
         return 1
 
     def run(mutation):
+        if mutation in FILE_MUTATIONS:
+            code, out = compile_whole_file(a.cc, host, text, mutation)
+            return subprocess.CompletedProcess([], code, out, "")
         body = text
         if mutation:
             old, new = MUTATIONS[mutation]
@@ -425,7 +474,7 @@ def main():
 
     if a.mutations:
         alive = []
-        for name in sorted(MUTATIONS):
+        for name in sorted(ALL_MUTATIONS):
             r = run(name)
             print("mutation %-26s %s" % (name, "killed" if r.returncode else "SURVIVED"))
             if not r.returncode:
@@ -433,12 +482,20 @@ def main():
         if alive:
             print("FAIL: the fixture passed with these guards broken: " + ", ".join(alive))
             return 1
-        print("PASS: the fixture fails with each of %d guards broken" % len(MUTATIONS))
+        print("PASS: the fixture fails with each of %d guards broken" % len(ALL_MUTATIONS))
         return 0
+    if not a.mutation:
+        code, out = compile_whole_file(a.cc, host, text)
+        if code:
+            print(out)
+            print("FAIL: host/oot_coop_world.c does not compile whole, as the game's build reads it")
+            return 1
+        print("PASS: host/oot_coop_world.c compiles whole: every call is declared by a header it includes")
     r = run(a.mutation)
     sys.stdout.write(r.stdout + r.stderr)
     if r.returncode:
-        print("FAIL: tests/oot_coop_world_test.c exited %d%s" % (r.returncode, " (mutation %s: expected)" % a.mutation if a.mutation else ""))
+        print("FAIL: %s%s" % ("host/oot_coop_world.c does not compile whole" if a.mutation in FILE_MUTATIONS else "tests/oot_coop_world_test.c exited %d" % r.returncode,
+                              " (mutation %s: expected)" % a.mutation if a.mutation else ""))
         return 1
     return 0
 

@@ -49,16 +49,23 @@ def base_name(n):
     """a frame's name without its parameter list (and a trailing const), as nm -C and llvm-cxxfilt write C++ names:
     "longshot_vk:mkwvk::(anonymous namespace)::wait(unsigned long long, unsigned long long)" ->
     "longshot_vk:mkwvk::(anonymous namespace)::wait". The parentheses of "(anonymous namespace)" and an operator()'s are
-    kept: only the balanced group that ends the name goes"""
+    kept: only the balanced group that ends the name goes. A lambda's body is named as the function it is written in
+    (issue 1337: a thread's lambda, "mkwvk::gpu_hang_watch_start()::$_0::operator()() const" as llvm-cxxfilt writes clang's,
+    "...::{lambda()#1}::operator()" as GCC's, is "mkwvk::gpu_hang_watch_start")"""
     n = n[:-6] if n.endswith(") const") else n
-    if not n.endswith(")"):
-        return n
-    depth = 0
-    for i in range(len(n) - 1, -1, -1):
-        depth += {")": 1, "(": -1}.get(n[i], 0)
-        if depth == 0:
-            return n[:i] if i and not n[:i].endswith("operator") else n
-    return n
+    if n.endswith(")"):
+        depth = 0
+        for i in range(len(n) - 1, -1, -1):
+            depth += {")": 1, "(": -1}.get(n[i], 0)
+            if depth == 0:
+                n = n[:i] if i and not n[:i].endswith("operator") else n
+                break
+    m = LAMBDA.match(n)
+    return base_name(m.group(1)) if m else n
+
+
+# (a lambda's operator(), its parameters gone: clang's $_<n>, GCC's {lambda(...)#<n>})
+LAMBDA = re.compile(r"^(.*)::(?:\$_\d+|\{lambda\(.*\)#\d+\})::operator\(\)$")
 
 
 def waiting(leaf_module, names):

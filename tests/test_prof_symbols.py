@@ -137,12 +137,17 @@ def waits_and_names(prof):
     check(prof.base_name("longshot:sleep_away") == "longshot:sleep_away", "base_name leaves a C name as it is")
     check(prof.base_name("longshot_vk:mkwvk::Queue::size() const") == "longshot_vk:mkwvk::Queue::size",
           "base_name drops a const method's parameters")
+    check(prof.base_name("longshot_vk:mkwvk::gpu_hang_watch_start()::$_0::operator()() const")
+          == "longshot_vk:mkwvk::gpu_hang_watch_start", "base_name names clang's lambda as its function")
+    check(prof.base_name("longshot:mkwvk::(anonymous namespace)::start(int)::{lambda()#1}::operator()() const")
+          == "longshot:mkwvk::(anonymous namespace)::start", "base_name names GCC's lambda as its function")
     waits = [
         ("ntdll.dll", ["ntdll.dll+a15e4", "longshot:sleep_away", "longshot:f_800998a0"]),
         ("ntdll.dll", ["ntdll.dll+a15e4", "longshot_vk:std::__1::__libcpp_condvar_wait(std::__1::condition_variable*, void*)"]),
         ("ntdll.dll", ["ntdll.dll+a15e4", "longshot_vk:std::__1::__libcpp_condvar_timedwait(void**, void*, timespec*)"]),
         ("ntdll.dll", ["ntdll.dll+a15e4", "longshot_vk:mkwvk::(anonymous namespace)::wait(unsigned long long, unsigned long long)"]),
-        ("ntdll.dll", ["ntdll.dll+a15e4", "longshot_vk:mkwvk::gpu_hang_watch_start()"]),
+        # (the hang watch's thread, named as the run named it: its lambda)
+        ("ntdll.dll", ["ntdll.dll+a15e4", "longshot_vk:mkwvk::gpu_hang_watch_start()::$_0::operator()() const"]),
         ("libc.so.6", ["libc.so.6+98d61", "longshot:std::condition_variable::wait(std::unique_lock<std::mutex>&)"]),
         ("ntdll.dll", ["ntdll.dll+a15e4", "longshot:hos_cv_sleep"]),
     ]
@@ -152,6 +157,7 @@ def waits_and_names(prof):
         ("ntdll.dll", ["ntdll.dll+1234", "longshot_vk:operator new(unsigned long long)"]),
         ("ntdll.dll", ["ntdll.dll+1234", "longshot_vk:std::__1::chrono::steady_clock::now()"]),
         ("ntdll.dll", ["ntdll.dll+1234", "longshot:discard_pages"]),
+        ("ntdll.dll", ["ntdll.dll+1234", "longshot_vk:mkwvk::Recorder::loop()::$_1::operator()() const"]),
         ("longshot.exe", ["longshot.exe+1000", "longshot:sleep_away"]),
     ]
     for leaf, names in running:

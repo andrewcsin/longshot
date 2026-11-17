@@ -210,6 +210,43 @@ inline const char* reset_name(Reset r) {
     return t[static_cast<int>(r)];
 }
 inline bool same(float a, float b, float tol) { return std::fabs(a - b) <= tol * (1.0f + std::fabs(a) + std::fabs(b)); }
+// ---- the light that moves: a slow change of the sun or of the lights shortens the history, a jump restarts it ----------------------------------------------------------------------------------
+// The game's clock moves the sun all the time (its colour changes in the fourth digit a minute), so a change is the rule, not a reason to start again. What a change does instead: the accumulation's memory is held to
+// the number of frames over which the light moves by an amount the picture can take (kSunTol of angle, kColourTol of colour), judged by the change a frame, smoothed. A jump (a time skip: the direction by more than
+// kSunJump, a colour component by more than kColourJump of itself) or an area change (the lights' counts) restarts; a small change of the lights' counts cuts the history to kLightsKeep frames once.
+inline constexpr float kSunJump = 0.0524f;     // (3 degrees)
+inline constexpr float kColourJump = 0.34f;    // (a component more than a third of itself away: a factor of 1.5)
+inline constexpr float kSunTol = 0.0017f;      // (0.1 degree: a shadow's edge a metre from its caster moves by under 2 millimetres)
+inline constexpr float kColourTol = 0.01f;     // (a hundredth of the colour)
+inline constexpr uint32_t kDriftFloor = 16;    // (the memory is never held below this)
+inline constexpr uint32_t kLightsKeep = 32;    // (the history a small change of the lights leaves: it blends in over about a second)
+inline float sun_angle(const float a[3], const float b[3]) {
+    const float la = a[0] * a[0] + a[1] * a[1] + a[2] * a[2], lb = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
+    if (la < 1e-6f || lb < 1e-6f) return la < 1e-6f && lb < 1e-6f ? 0.0f : 3.14159265f;   // (no direction known: the same as no direction, another than a known one)
+    const float cx = a[1] * b[2] - a[2] * b[1], cy = a[2] * b[0] - a[0] * b[2], cz = a[0] * b[1] - a[1] * b[0];   // (atan2 of the cross and the dot: exact for the tiny angles a slow sun makes, where acos's argument is 1)
+    return std::atan2(std::sqrt(cx * cx + cy * cy + cz * cz), a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
+}
+inline float colour_change(const float a[3], const float b[3]) {
+    float worst = 0.0f;
+    for (int i = 0; i < 3; i++) worst = std::max(worst, std::fabs(b[i] - a[i]) / std::max(std::max(std::fabs(a[i]), std::fabs(b[i])), 1e-3f));
+    return worst;
+}
+enum class LightsChange : uint8_t { kSame, kSmall, kBig };
+/// The lights' signature (Camera::lights: bit 0 lights on, the game's lamps from bit 1, the grid's lights from bit 12, bit 31 the bounce) between two frames: a switch or a list that appears or goes is big; a count that
+/// moves by at most a quarter (and at least two) is small
+inline LightsChange lights_change(uint32_t was, uint32_t now) {
+    if (was == now) return LightsChange::kSame;
+    if (((was ^ now) & (1u | (1u << 31))) != 0) return LightsChange::kBig;
+    const uint32_t wl = (was >> 1) & 0x7ffu, nl = (now >> 1) & 0x7ffu, wg = (was >> 12) & 0x7ffffu, ng = (now >> 12) & 0x7ffffu;
+    const uint32_t was_n = wl + wg, now_n = nl + ng;
+    if (was_n == 0 || now_n == 0) return LightsChange::kBig;
+    const uint32_t moved = (wl > nl ? wl - nl : nl - wl) + (wg > ng ? wg - ng : ng - wg);
+    return moved <= std::max(2u, was_n / 4) ? LightsChange::kSmall : LightsChange::kBig;
+}
+/// The light's change a frame, smoothed (an exponential mean over about ten frames)
+struct Drift {
+    float angle = 0.0f, colour = 0.0f;   // (radians, share of the colour a frame)
+};
 /// Whether the camera moved between two frames (the view, the eye, the projection's scales, as reset_between tells it)
 inline bool camera_moved(const Camera& was, const Camera& now) {
     for (int i = 0; i < 16; i++)
@@ -226,10 +263,19 @@ inline Reset reset_between(const Camera& was, const Camera& now, bool asked, boo
     if (asked) return Reset::kAsked;
     if (was.width != now.width || was.height != now.height) return Reset::kSize;
     if (camera_counts && camera_moved(was, now)) return Reset::kCamera;
-    for (int i = 0; i < 3; i++)
-        if (!same(was.sun[i], now.sun[i], 1e-4f) || !same(was.sun_colour[i], now.sun_colour[i], 1e-3f)) return Reset::kSun;
-    if (was.lights != now.lights) return Reset::kLights;
+    if (sun_angle(was.sun, now.sun) > kSunJump || colour_change(was.sun_colour, now.sun_colour) > kColourJump) return Reset::kSun;   // (a jump: a slow drift is drift_update's)
+    if (lights_change(was.lights, now.lights) == LightsChange::kBig) return Reset::kLights;
     return Reset::kNone;
+}
+/// The drift's update with this frame's light against the frame before's
+inline void drift_update(Drift& d, const Camera& was, const Camera& now) {
+    d.angle += 0.1f * (sun_angle(was.sun, now.sun) - d.angle);
+    d.colour += 0.1f * (colour_change(was.sun_colour, now.sun_colour) - d.colour);
+}
+/// The most frames the accumulation may remember while the light drifts at this rate: the frames in which it moves kSunTol (or its colour kColourTol), at least kDriftFloor and at most `cap`
+inline uint32_t drift_cap(const Drift& d, uint32_t cap) {
+    const float frames = std::min(kSunTol / std::max(d.angle, 1e-9f), kColourTol / std::max(d.colour, 1e-9f));
+    return std::min(cap, std::max(kDriftFloor, static_cast<uint32_t>(std::min(frames, 1e9f))));
 }
 /// The picture shows once the camera has stood `settle` frames (the frames since a reset, counting from 0)
 inline bool shows(uint32_t frames_since_reset, int settle) { return static_cast<int>(frames_since_reset) >= settle; }
@@ -333,6 +379,8 @@ struct Snapshot {
     bool grid = false, list = false;
     bool bounce = false, hit_pipe = false, movers = false, spec = false, camera_moved = false, denoise = false;
     int dn_passes = 0;
+    float drift_angle = 0.0f, drift_colour = 0.0f;   // (the sun's change a frame, smoothed: radians, share of its colour)
+    uint32_t memory_cap = 0, capped_frames = 0, light_cuts = 0, sun_drifts = 0;
     int depth = 1;
     const char* hit_why = "";
 };
@@ -389,6 +437,14 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       "\nvk: rt path: motion (camera %s): %u covered pixels have their place on the screen in the frame before, %u of them (%.1f %%) the same surface there, %u moved by over half a texel (%.2f texels on average)",
                       s.camera_moved ? "moved" : "still", c.w[kCntMotionOn], c.w[kCntMotionOk], c.w[kCntMotionOn] ? 100.0 * c.w[kCntMotionOk] / c.w[kCntMotionOn] : 0.0, c.w[kCntMotionMoved],
                       c.w[kCntMotionMoved] ? c.w[kCntMotionShift] / (16.0 * c.w[kCntMotionMoved]) : 0.0);
+    at = static_cast<int>(std::strlen(buf));
+    if (at > 0 && static_cast<size_t>(at) < sizeof buf)
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "\nvk: rt path: memory: the sun moves %.5f degrees a frame and its colour %.6f of itself (smoothed); the accumulation may remember %u of at most %u frames; %u frames it was held below that, "
+                      "%u frames the sun changed with no restart, %u small changes of the lights cut it to %u frames; restarts for a jump of the sun (over %.1f degrees or a colour component %.0f %% of itself away) %u, "
+                      "of the lights (a switch, a list appearing or going, or a count by over a quarter) %u",
+                      static_cast<double>(s.drift_angle) * 57.29577951, static_cast<double>(s.drift_colour), s.memory_cap, s.cap, s.capped_frames, s.sun_drifts, s.light_cuts, kLightsKeep, static_cast<double>(kSunJump) * 57.29577951,
+                      static_cast<double>(kColourJump) * 100.0, s.resets[3], s.resets[6]);
     at = static_cast<int>(std::strlen(buf));
     if (s.denoise && at > 0 && static_cast<size_t>(at) < sizeof buf) {
         const double cov = c.w[kCntPdCovered] ? c.w[kCntPdCovered] : 1.0;

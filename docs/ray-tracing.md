@@ -1308,6 +1308,14 @@ draw's light block and environment cube are read once a frame), the bit and two 
 - **The status is several lines.** The log cuts a line at about 1,030 characters, so the status (`rt_pt_policy.h status_lines`) is written as a line for each group, each under 900 characters and each starting with `vk: rt path:`:
   the coverage and the light block; the calibration; the game's own colour, the ambient and the fog; the picture and the resets by reason; the lights; the lantern pass and the bounce; the per-pixel reset; the paths and
   the hit distances; the motion; the memory of the accumulation (drift); the denoiser. The test builds the worst case and counts the characters.
+- **A light that moves is no restart.** The game's clock moves the sun all the time (its colour changed in the fourth digit a minute: 8.131, 8.122, 8.119), and the first rule (a relative 1e-4 of the direction, 1e-3 of the
+  colour) sent the whole picture back to one sample every few minutes. Now (`rt_pt_policy.h`, `reset_between`, `drift_update`, `drift_cap`, `lights_change`): **a jump restarts**: the direction by more than **3 degrees**
+  (`kSunJump`; a time skip) or a colour component by more than **a third of itself** (`kColourJump`, a factor of 1.5), the sun known and not known, an area change of the lights (a switch of the lights or the bounce,
+  a list or a grid that appears or goes, a count that moves by more than a quarter), a size change, an asked reset. **A slow change shortens the memory instead**: the change of the sun a frame is smoothed over about ten
+  frames, and the accumulation (and the denoiser's histories) may remember no more frames than those in which the light moves **0.1 degree** (`kSunTol`) or **a hundredth of its colour** (`kColourTol`), at least 16 (`kDriftFloor`)
+  and at most `cap`; at 1e-5 radians a frame that is about 170 frames, and the game's clock (a minute for 0.1 % of the colour) leaves all 1,024. **A small change of the lights** (a count by at most a quarter, at least two)
+  cuts the history to **32 frames** once (`kLightsKeep`), so the new light blends in over about a second. The status line's `memory:` line counts: the smoothed drift, the memory now, the frames it was held below the cap,
+  the frames the sun changed without a restart, the cuts for the lights, and the restarts for a jump of the sun and for the lights.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

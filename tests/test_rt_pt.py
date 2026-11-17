@@ -145,6 +145,8 @@ def main():
          '#include "rt_toggle.h"' in host and "k.was_hidden = true;" in at and "k.lights_picture = now" in at and at.index("if (hidden(mode(), opts.rt_shown))") < at.index("k.lights_picture = now"),
          "the Ray tracing: show row (and F8) hides the mode: before any of the pass, so no picture is written, no history is touched and the lantern lights' pass does not stand aside")
     need("(pt.frame.z & 8) == 0 ? 1 : 5" in main_cs and "((k.runs & 1) != 0 ? 8 : 0)" in host and "static_cast<int32_t>(k.runs & 1)" in host, "the stamps' and the history's parity follow the pass's own runs, so frames it stood aside for leave the last run the previous one")
+    need("memory = pol::drift_cap(k.drift, memory)" in at and "fr.frame[1] = static_cast<int32_t>(memory)" in host and "pd::cap_for(k.camera_moved, static_cast<int>(memory), k.dn)" in host and
+         "kSunJump = 0.0524f" in policy and "kColourJump = 0.34f" in policy and "kLightsKeep = 32" in policy, "a slow light shortens the memory (the trace pass's and the denoiser's), a jump restarts")
     menu = read(VK / "vk_menu.cpp")
     row = re.search(r'\{TAB_GRAPHICS, "Ray tracing: path-traced \(preview\)", &opts\.rt_pt, 0, 1, 1, tx_onoff,.*?nullptr, (\w+), (\w+)\}', menu, re.S)
     need(row and row.group(1) == "true" and row.group(2) == "true" and menu.count("&opts.rt_pt") == 1, "the row: Off / On, read once (a restart), the preset leaves it alone")

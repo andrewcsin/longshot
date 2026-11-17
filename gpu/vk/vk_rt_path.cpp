@@ -179,6 +179,8 @@ struct State {
     VkImageView dummy_cube_view = VK_NULL_HANDLE;
     Image hist, mom, filt;  // (D1: the signals' history by the frame's parity (RGBA32F, 4 layers: diffuse, specular), the luminance moments (RGBA16F, 2), the filter's two signals (RGBA16F, 4))
     bool dn_told = false, dn_failed = false, dn_in_use = false;
+    pol::Drift drift;            // (the sun's change a frame, smoothed)
+    uint32_t memory_cap = 0, capped_frames = 0, light_cuts = 0, sun_drifts = 0;   // (the memory the accumulation may have this frame; the frames it was held below the cap; the cuts for small changes of the lights; the frames the sun changed without a restart)
     bool was_hidden = false;     // (the game's own picture was shown since the last run: the Ray tracing: show row)
     bool dn_last_ran = false;    // (the last run had the denoiser: its history is the run before's)
     uint32_t runs = 0;           // (runs of the pass: the parity of the stamps and of the history by it, so that frames the pass stood aside for leave the run before's the previous one)
@@ -510,7 +512,7 @@ void read_log(State& k, uint64_t now) {
     s.sun_known = k.light.known && k.sun_dir_known;
     for (int i = 0; i < 3; i++) s.sun_colour[i] = k.light.sun[i], s.ambient[i] = k.light.sky[i], s.ground[i] = k.light.ground[i];
     s.ambient_scale = k.light.ambient_scale, s.lights = k.live.lights, s.cands = k.live.cands, s.game_lamps = k.game_lamps, s.grid_lights = k.grid_lights, s.di_aside = k.di_aside, s.grid = k.lights_grid, s.list = k.lights_list;
-    s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -680,8 +682,18 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     k.dn_in_use = dn_on;
     const pol::Reset why = !k.have_cam ? pol::Reset::kFirst : pol::reset_between(k.cam, cam, k.live.reset, !dn_on);
     k.live.reset = false;
-    if (why != pol::Reset::kNone) k.since_reset = 0, k.acc_frames = 0, k.need_clear = true, k.resets[static_cast<int>(why)]++;
+    if (why != pol::Reset::kNone) k.since_reset = 0, k.acc_frames = 0, k.need_clear = true, k.resets[static_cast<int>(why)]++, k.drift = pol::Drift{};
     else k.since_reset++;
+    // the light moves all the time: a slow change of the sun shortens the memory (what the picture can take of it, pol::drift_cap), a small change of the lights cuts the history once; only a jump restarted above
+    uint32_t memory = static_cast<uint32_t>(k.live.cap);
+    if (why == pol::Reset::kNone && k.have_cam) {
+        pol::drift_update(k.drift, k.cam, cam);
+        if (pol::sun_angle(k.cam.sun, cam.sun) > 0.0f || pol::colour_change(k.cam.sun_colour, cam.sun_colour) > 0.0f) k.sun_drifts++;
+        memory = pol::drift_cap(k.drift, memory);
+        if (memory < static_cast<uint32_t>(k.live.cap)) k.capped_frames++;
+        if (pol::lights_change(k.cam.lights, cam.lights) == pol::LightsChange::kSmall) memory = std::min(memory, pol::kLightsKeep), k.light_cuts++;
+    }
+    k.memory_cap = memory;
     k.camera_moved = k.have_cam && pol::camera_moved(k.cam, cam);
     k.still_frames = k.camera_moved ? 0 : k.still_frames + 1;
     for (int i = 0; i < 3; i++) k.prev_eye[i] = eye_before[i];
@@ -732,7 +744,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;
         fr.mover[0] = k.live.movers ? 1.0f : 0.0f, fr.mover[1] = static_cast<float>(k.live.move_keep), fr.mover[2] = k.live.move_luma, fr.mover[3] = k.live.move_dist;
-        fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = k.live.cap, fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0) | (dn_on ? 4 : 0) | ((k.runs & 1) != 0 ? 8 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
+        fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = static_cast<int32_t>(memory), fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0) | (dn_on ? 4 : 0) | ((k.runs & 1) != 0 ? 8 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
         const uint32_t fslot = static_cast<uint32_t>(now % kFrameSlots);
         std::memcpy(k.frames_at + static_cast<size_t>(fslot) * kFrameBytes, &fr, sizeof fr);
         Writes w;
@@ -763,7 +775,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         const struct Push {
             int32_t iter, step_width, par, cap, keep, reset, view, flags;
             float clamp_k, fade, sigma_l, sigma_z, sigma_n, virtual_rough, no_hit, dist_tol;
-        } base{0, 1, static_cast<int32_t>(k.runs & 1), pd::cap_for(k.camera_moved, k.live.cap, k.dn), pd::keep_for(k.camera_moved, k.still_frames, k.dn), (why != pol::Reset::kNone || !history_ok) ? 1 : 0,
+        } base{0, 1, static_cast<int32_t>(k.runs & 1), pd::cap_for(k.camera_moved, static_cast<int>(memory), k.dn), pd::keep_for(k.camera_moved, k.still_frames, k.dn), (why != pol::Reset::kNone || !history_ok) ? 1 : 0,
                static_cast<int32_t>(k.live.view), k.dn.virtual_motion ? 1 : 0, k.dn.clamp_k, static_cast<float>(k.dn.fade), k.dn.sigma_l, k.dn.sigma_z, k.dn.sigma_n, k.dn.virtual_rough, pol::kNoHit, k.live.motion_dist};
         static_assert(sizeof(Push) == 64, "rt_pd.comp's push constants");
         Writes w;

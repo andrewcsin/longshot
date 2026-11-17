@@ -143,6 +143,11 @@ capture inputs. It records the source revision, fixture hashes, compiler/library
 state. Preserve those records in the manifest when replacing an image. Recheck the dependency set when menu code
 changes: a successful old dependency hash check cannot detect an entirely new, unlisted dependency by itself.
 
+For a matched Screen-section comparison, add `--views graphics graphics-screen`. The optional
+`graphics-screen` view selects the maintained Fullscreen row by name on both revisions and fails if it is absent.
+It retains the same illustrative display, defaults and software renderer; no real monitor is probed. The standard
+`graphics` view stays at the first row and remains the canonical Quality-preset illustration.
+
 ## Launcher decision screens
 
 All six `launcher-*.png` images render the pinned release's maintained Avalonia views and view models with

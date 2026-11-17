@@ -13,18 +13,21 @@ layout(binding = 1, r11f_g11f_b10f) uniform readonly image2D after_img;
 layout(binding = 2, r11f_g11f_b10f) uniform image2D scene;
 layout(binding = 3, rgba32f) uniform readonly image2D accum;
 layout(binding = 4, std430) buffer Counts { uint c[768]; } counts;
-layout(binding = 5, rgba8) uniform readonly image2D mark_surface;   // (the guides' surface marker: a pixel a surface layer painted has a flags byte over 0 in the alpha)
+layout(binding = 5, rgba8) uniform readonly image2D mark_surface;
+layout(binding = 6, rgba8) uniform readonly image2D before_guide;   // (the albedo guide as it was at the last copy before a late draw)
+layout(binding = 7, rgba8) uniform readonly image2D guide_now;      // (the albedo guide now: a pixel a guided draw painted after the copy differs)   // (the guides' surface marker: a pixel a surface layer painted has a flags byte over 0 in the alpha)
 layout(push_constant) uniform Push {
     ivec2 size;
     int stamp_plane;   // (the plane of this frame's surface stamps in the trace pass's image)
     int view;          // (17: the mask of what the rule changed: red a channel scaled, green a channel added, yellow both, grey a covered pixel it left)
     int surface;       // (latesurface: 1 the surface layers' ratio rule, 0 the one rule for every late draw)
+    int guide;         // (lateguide: 1 a pixel whose albedo guide changed since the copy was painted by a guided draw after it: the rule leaves it alone, the mode lit it)
 } pc;
-const uint kCntLateSeen = 640u, kCntLateSurface = 743u;
-shared uint s_c[5];
+const uint kCntLateSeen = 640u, kCntLateSurface = 743u, kCntLateReguided = 760u;
+shared uint s_c[6];
 void main() {
     const uint lid = gl_LocalInvocationIndex;
-    if (lid < 5u) s_c[lid] = 0u;
+    if (lid < 6u) s_c[lid] = 0u;
     memoryBarrierShared();
     barrier();
     const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
@@ -33,6 +36,8 @@ void main() {
         const vec3 before = imageLoad(before_img, g).rgb, after = imageLoad(after_img, g).rgb, m = imageLoad(scene, g).rgb;
         if (any(isnan(before)) || any(isnan(after)) || any(isnan(m)) || any(isinf(after)) || any(isinf(before)) || any(isinf(m))) {
             // (nothing to compare)
+        } else if (pc.guide != 0 && any(notEqual(imageLoad(before_guide, g), imageLoad(guide_now, g)))) {
+            atomicAdd(s_c[5], 1u);   // (a guided draw painted this pixel after the copy: the mode lit it, the late rule has nothing to take over here)
         } else if (before != after) {
             bool scaled = false, added = false;
             vec3 result = m;
@@ -63,4 +68,5 @@ void main() {
     barrier();
     if (lid < 4u && s_c[lid] != 0u) atomicAdd(counts.c[kCntLateSeen + lid], s_c[lid]);
     if (lid == 4u && s_c[4] != 0u) atomicAdd(counts.c[kCntLateSurface], s_c[4]);
+    if (lid == 5u && s_c[5] != 0u) atomicAdd(counts.c[kCntLateReguided], s_c[5]);
 }

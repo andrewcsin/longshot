@@ -44,7 +44,8 @@ layout(binding = 8, std140, row_major) uniform PtFrame {
     ivec4 cuts;           // (x: bouncealpha, the cut-outs' test for the rays of a diffuse bounce and of the bounce hits' shadow rays; y: specalpha, the same for the specular ray and its hit's; 0 exact, 1 bits (the same here), 2 none; z: flatfrom, the bounce depth from which a hit takes the instance's mean albedo, 0 never; w: the sun's direct light accumulates over this many frames in plane 0 (sunacc), 0 or 1 not)
     vec4 prev_eye;        // (xyz: the camera's place in the frame before; w: the distance's tolerance where a pixel is looked for there)
     vec4 emit;            // (emitsample: x on, y the candidates a receiver draws, z the cut (a light whose target is under it is not a candidate), w the gain of the sampled light alone (emitgain: the stand-in lights' strength came from the game's lamp values, not from the glass's drawn colour))
-    vec4 emit2;           // (emitfull: x the full-size emitters' direct light on, y the frames its diffuse history holds (emitacc), z the frames its highlight's holds (emithl), w the glow strength is in emit.w)
+    vec4 emit2;           // (emitfull: x the full-size emitters' direct light on, y the frames its diffuse history holds (emitacc), z the frames its highlight's holds (emithl), w the frames the kept light's reuse is capped at (emitreuse, 0 off); the glow strength is in emit.w)
+    vec4 jit;             // (xy: the displacement of a static surface point between the frames by the game's jitter, in texels, in the convention of D0's shift: its motion is measured with this taken out; z: histfetch, 1 bilinear, 0 the nearest texel)
 } pt;
 layout(binding = 9, std430) buffer Counts { uint c[768]; } counts;
 layout(push_constant) uniform Push {

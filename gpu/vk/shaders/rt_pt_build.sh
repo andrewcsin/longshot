@@ -31,6 +31,7 @@ build rt_pt.comp rt_pt_hit_alpha_fetch_comp RT_PT_HIT_ALPHA_FETCH_COMP_SPV -DBOU
 build rt_pt_mark.comp rt_pt_mark_comp RT_PT_MARK_COMP_SPV
 # the late layers: the scene's colour copied before the first late draw and before the pass, and the last pass that takes a late draw's change over into the mode's colour (latecopy)
 build rt_pt_copy.comp rt_pt_copy_comp RT_PT_COPY_COMP_SPV
+build rt_pt_copy_guide.comp rt_pt_copy_guide_comp RT_PT_COPY_GUIDE_COMP_SPV
 build rt_pt_late.comp rt_pt_late_comp RT_PT_LATE_COMP_SPV
 # the exact test of the cut-outs' candidates in the game's texture (sunalpha=exact), the hit's builds with it: rt_alpha_exact_build.sh's way, the bindless table as set 1
 build rt_pt.comp rt_pt_hit_alpha_exact_comp RT_PT_HIT_ALPHA_EXACT_COMP_SPV -DBOUNCE -DHIT -DALPHA -DEXACT

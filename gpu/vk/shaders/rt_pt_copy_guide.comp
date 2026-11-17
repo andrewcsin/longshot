@@ -1,0 +1,12 @@
+#version 460
+// The path-traced mode's late layers (vk_rt_path.cpp, docs/ray-tracing.md, Path-traced mode, Late layers): the albedo guide copied, texel for texel, with the scene's colour at each copy before a late draw, so that the last pass can tell
+// the pixels a guided draw painted AFTER the copy (their guide differs now: the mode lights them and the late rule leaves them alone) from the ones only a late draw changed. Ours, not #727's.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) uniform readonly image2D src;
+layout(binding = 1, rgba8) uniform writeonly image2D dst;
+layout(push_constant) uniform Push { ivec2 size; } pc;
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size))) return;
+    imageStore(dst, g, imageLoad(src, g));
+}

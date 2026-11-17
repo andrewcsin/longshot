@@ -234,6 +234,15 @@ int main() {
             pt::Live l;
             CHECK("emitsample: on by default with its words", l.emit_sample && l.emit_cands == 8 && l.emit_cut == 0.0f && pt::live_word(l, "emitsample=0") && !l.emit_sample && pt::live_word(l, "emitcands=99") && l.emit_cands == 16 && pt::live_word(l, "emitcands=0") && l.emit_cands == 1 && pt::live_word(l, "emitcut=0.5") && l.emit_cut == 0.5f && l.emit_gain == 0.0f && pt::glow_strength(3) == 4.0f && pt::glow_strength(7) == 16.0f && pt::live_word(l, "emitfull=0") && !l.emit_full && l.emit_acc == 32 && l.emit_hl == 6 && pt::live_word(l, "emitgain=3") && l.emit_gain == 3.0f &&
                                                                                       pt::view_from("emitdirect") == pt::View::kEmitDirect);
+            CHECK("emitreuse and histfetch: 20 and bilinear by default, their words", l.emit_reuse == 20 && l.hist_bilinear && pt::live_word(l, "emitreuse=0") && l.emit_reuse == 0 && pt::live_word(l, "histfetch=nearest") && !l.hist_bilinear && pt::live_word(l, "histfetch=bilinear") && l.hist_bilinear);
+            {
+                pt::Snapshot hs;
+                hs.emission = true, hs.emit_full = true, hs.emit_acc = 32, hs.emit_hl = 6, hs.emit_reuse = 20, hs.hist_bilinear = true, hs.camera_moved = false;
+                pt::Counts hc;
+                hc.w[pt::kCntEmitHist] = 100, hc.w[pt::kCntEmitHist + 1] = 3100, hc.w[pt::kCntEmitHist + 2] = 90, hc.w[pt::kCntEmitHist + 3] = 600, hc.w[pt::kCntEmitHist + 4] = 80, hc.w[pt::kCntEmitHist + 5] = 70, hc.w[pt::kCntEmitHist + 6] = 50, hc.w[pt::kCntEmitHist + 7] = 40;
+                const std::string ht = pt::status_line(hs, hc);
+                CHECK("the histories' lengths and the cap's share are told", ht.find("(camera standing, histfetch bilinear, diffuse cap 32, highlight cap 6, reuse cap 20): 100 pixels, the diffuse history 31.0 frames long on average with 90.0 % of the pixels at the cap, the highlight's 6.0 with 80.0 % at its cap; the kept light of the frame before was among the candidates of 70 pixels (70.0 %), chosen again by 50, boosted as lit for 40") != std::string::npos);
+            }
             pt::Snapshot es;
             es.emission = true, es.emit_sample = true, es.emit_cands = 4;
             pt::Counts ecn;

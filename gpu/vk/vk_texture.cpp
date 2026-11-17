@@ -5583,7 +5583,7 @@ void texture_frame(uint64_t completed) {
     static uint64_t n_dead, b_dead, dead_logged_at;
     // (longshot) the textures to go are chosen first and destroyed after; the write-backs among them go to the GPU in a few
     // batches (flush_textures), not one submission and one wait each: a sweep of 500 at a scene load stalled for seconds
-    struct Evict { Texture* tex; bool flush, shifted, overwritten; };
+    struct Evict { Texture* tex; bool flush, shifted, overwritten, obsolete; };
     std::vector<Evict> evict;
     uint64_t pending_bytes = 0;   // (chosen below, their bytes not yet off total_bytes)
     // (longshot, RX_VK_COMPACT) a pass the compaction's hold asked for (evict_to) lets go of the dead render targets as a sweep
@@ -5670,7 +5670,7 @@ void texture_frame(uint64_t completed) {
         // (a texture the GPU drew that still holds the game's content goes into the game's memory first: made again later, it is
         // uploaded from there with what the GPU drew. Evicted without it, it comes back empty or stale: a terrain chunk dark, a
         // tiled pattern over the Deku Tree's planks and Hyrule Field's path)
-        evict.push_back({tex, !overwritten && tex->gpu_written && !tex->released && flushable(*tex), shifted, overwritten || obsolete});
+        evict.push_back({tex, !overwritten && tex->gpu_written && !tex->released && flushable(*tex), shifted, overwritten, obsolete});
         pending_bytes += tex->bytes + tex->pad;
         if (by_hold && !overwritten && !obsolete) hold_live += tex->bytes + tex->pad;
     }
@@ -5723,11 +5723,11 @@ void texture_frame(uint64_t completed) {
         if (flush_later.count(tex)) continue;
         if (e.shifted) n_dead++, b_dead += tex->bytes;
         {   // (longshot) why it goes, and whether its texels go with it (evict_reason.h). The flush above can fail: then they did
-            const bool lost = evict_reason::texels_lost(tex->gpu_written, e.overwritten, e.flush && flushed_ok.count(tex));
-            tally.add(evict_reason::classify(e.shifted, e.overwritten), lost, tex->bytes, tex->released);
+            const bool lost = evict_reason::texels_lost(tex->gpu_written, e.overwritten || e.obsolete, e.flush && flushed_ok.count(tex));
+            tally.add(evict_reason::classify(e.shifted, e.overwritten, e.obsolete), lost, tex->bytes, tex->released);
             static int lost_logged;
             if (lost && lost_logged++ < 100)
-                // (always over the budget: a sweep lets only drawn-over textures go, and those lose nothing)
+                // (always over the budget: a sweep lets only drawn-over and obsolete textures go, and those lose nothing)
                 logf("vk: texture #%u %#llx %ux%ux%u x%u NVN %#x the GPU drew goes with no copy of its texels (%s, unused for %llu "
                      "frames, over the budget): made again over this storage, it starts empty", tex->id, (unsigned long long)tex->gpu,
                      tex->width, tex->height, tex->depth, tex->layers, tex->nvn_format, tex->released ? "finalized" : "live",
@@ -5762,7 +5762,7 @@ void texture_frame(uint64_t completed) {
     }
     const size_t n = order.size() - textures.size();
     if (n) {
-        char why[160];
+        char why[192];
         evict_reason::describe(tally, why, sizeof why);
         logf("vk: %zu textures retired (%zu left, %llu MB): %s", n, textures.size(), (unsigned long long)(total_bytes >> 20), why);
     }

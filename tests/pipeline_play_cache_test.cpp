@@ -52,6 +52,7 @@ struct {
     int device = 1;
     struct { bool pipelineCreationCacheControl = true; } vk13;
     struct { unsigned vendorID = 0; } props;
+    uint32_t driver_id = 0;   // (not NVIDIA's own driver: pcache_load_off reads the file unless RX_VK_PCACHE_LOAD says not to)
     // (dev.policy, which pcache_fetch_lock_on and serial_builds_on read: gpu/vk/device_policy.h makes the two of the GPU's
     // driver and their switches. Here, not Intel's Windows driver: the fetch lock only with RX_VK_PCACHE_FETCH_LOCK=1, the
     // case lock-users, and the builds not serial)
@@ -63,6 +64,7 @@ struct {
         bool compute_builds_serial = false;
     } policy;
 } dev;
+constexpr uint32_t VK_DRIVER_ID_NVIDIA_PROPRIETARY = 4;
 VkPipelineCache pcache = nullptr;
 bool pcache_no_save = false;   // (pcache_init sets this in the renderer)
 bool pcache_file_rejected = false;   // (pcache_init: the cache's file was another driver's)
@@ -248,6 +250,10 @@ using mkwvk::PipelineCacheFile;
 struct { std::atomic<int64_t> play_from_driver{0}, play_from_start{0}, play_compiled{0}; } census;
 thread_local struct { uint8_t made_how = 0; } use_counters;
 #include "pipeline_play_cache.inc"
+[[maybe_unused]] static void helper_thread_start() {}   // (vk_texture.cpp: registers a thread made inside a ReplayPin on Linux)
+// (vk_draw.cpp: what the last save on this thread did, for the precompile's line before the title)
+#include "precompile_save.h"
+thread_local precompile_save::Outcome pcache_save_outcome;
 #include "pipeline_cache_save.inc"
 
 std::string cache_path(const char*) { return pcache_dir; }
@@ -257,6 +263,12 @@ struct Dropped { size_t files; uint64_t bytes; };
 Dropped check(const std::string&, uint64_t) { return {0, 0}; }
 }
 // (init's conditional read uses the read-result stub; play writes keep the real mapped-file writer)
+// (pcache_load_off, at the start of the cut: issue 388's rule, pcache_load.h, with programs loaded before the title)
+#include "pcache_load.h"
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+bool programs_load_at_create() { return false; }
 #define PipelineCacheFile ReadPart
 #include "pcache_init.inc"
 #undef PipelineCacheFile
@@ -316,12 +328,6 @@ CacheFiles cache_files() {
         files[e.path().filename().string()] = {std::istreambuf_iterator<char>(in), {}};
     }
     return files;
-}
-// (vk_draw.cpp's forced save as far as pcache_saved_now sees it: nothing under RX_VK_PCACHE_LOAD=0, else the whole cache in
-// the file. The real one is not extracted)
-void pipeline_cache_save(bool) {
-    if (!pcache || pcache_no_save) return;
-    write_file(pcache_path, "FAKE", keys_of(pcache));
 }
 #include "pcache_saved_now.inc"
 
@@ -581,6 +587,7 @@ int run(const std::string& name) {
         pipeline_cache_save(false);
         CHECK(wait_for([&] { return destroys.load() == destroyed + 2; }));
         pipeline_cache_save(true);   // (a forced save, Restart now: after the background one; nothing built since, nothing freed)
+        CHECK(pcache_save_outcome.what == precompile_save::Outcome::kOff);   // (on this thread: the file off, not "written")
         CHECK(!g->cache && !g2->cache && destroys == destroyed + 2 && play_cache.load()->cache);
         CHECK(file_keys(pcache_path) == (std::set<uint64_t>{1, 2, 3}));   // (the file as it was)
         int files = 0;

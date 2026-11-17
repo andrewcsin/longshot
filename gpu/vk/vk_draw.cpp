@@ -4375,6 +4375,7 @@ void device_fault_report() {
     for (const auto& a : addrs)   // (longshot: which buffer it was, the ray tracing's records keep addresses of the game's memory: rt_addr_guard.h)
         if (a.addressType == VK_DEVICE_FAULT_ADDRESS_TYPE_READ_INVALID_EXT || a.addressType == VK_DEVICE_FAULT_ADDRESS_TYPE_WRITE_INVALID_EXT)
             logf("vk:   address: %s", gpu_address_describe(a.reportedAddress).c_str());
+    if (const std::string hint = texture_fault_hint(); !hint.empty()) logf("vk:   textures: %s (an image's memory has no device address: a fault in none of the buffers may be one)", hint.c_str());
     for (const auto& v : vendor)
         logf("vk:   vendor: %s (code %#llx, data %#llx)", v.description, (unsigned long long)v.vendorFaultCode,
              (unsigned long long)v.vendorFaultData);

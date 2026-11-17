@@ -64,8 +64,18 @@ def main():
     need("gpu_address_describe(a.reportedAddress)" in draw and "vk:   address: %s" in draw, "the device fault's report says where its address is")
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     need("std::string describe_scene_address(uint64_t address) {" in scene, "the scene says whether an address is in one of its buffers")
+    # textures: the bindless table's descriptors name the views of textures that moved (the VRAM compaction) or went; they are pointed at the dummy when the texture side says so,
+    # before the old view and image are let go
+    texture = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
+    need(texture.count("rt::bindless::texture_gone(") == 2, "vk_texture.cpp tells the bindless table of a texture that went (destroy_later) and of one the compaction moved")
+    move = texture[texture.index("t->image = image;"):]
+    need(move.index("texture_gone(t->id)") < move.index("compact.moved++"), "a moved texture is told before the pass goes on")
+    need("compact.old_views.push_back(kv.second);" in texture and texture.index("texture_gone(t->id)") > texture.index("compact.old_views.push_back(kv.second);") - 1, "the old views are queued as before")
+    need("std::string texture_fault_hint() {" in texture and "texture_fault_hint()" in draw, "the fault report names a compaction or textures that went lately")
+    bindless = (VK / "vk_rt_bindless.cpp").read_text(encoding="utf-8")
+    need(bindless.count("drain_gone(s);") >= 4 and "write_dummy(s, slot, 1);" in bindless and "listening" in bindless, "the bindless table points the slots of a texture that went at the dummy at its next call (prepare, slot_for, touch, frame)")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
-    need("A record never names memory that is gone" in docs and "vk:   address:" in docs and "records withdrawn" in docs, "docs/ray-tracing.md says the rule and the lines")
+    need("A record never names memory that is gone" in docs and "a texture that moved or went" in docs and "VRAM compaction" in docs and "vk:   address:" in docs and "records withdrawn" in docs, "docs/ray-tracing.md says the rule and the lines")
     print("ok: test_rt_addr_guard")
 
 

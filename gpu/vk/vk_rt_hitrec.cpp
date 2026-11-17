@@ -107,7 +107,7 @@ struct State {
     };
     std::vector<RowMeta> meta;   // (by row, as `records`)
     bool table_new = false;      // (the table was made new this frame: every row is written)
-    uint64_t given_seen = 0, st_withdrawn = 0;   // (the last of the replay's given-back ranges looked at; records written as "in no buffer" because their buffer was given back, since the last line)
+    uint64_t given_seen = 0, st_withdrawn = 0, st_looks = 0, st_ranges_tested = 0, st_rows_tested = 0, st_lost = 0;   // (the last of the replay's given-back ranges looked at; records written as "in no buffer" because their buffer was given back, since the last line)
     std::unordered_map<uint64_t, Cached> addresses;   // (this frame's: a range of guest memory as this recording binds it)
     VkBuffer table = VK_NULL_HANDLE;
     VmaAllocation table_memory = nullptr;
@@ -621,9 +621,13 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
     bool given_lost = false;
     S.given_seen = gpu_given_back_since(S.given_seen, &given_back, &given_lost);
     bool withdrawn = false;
-    if (given_lost || !given_back.empty())
-        for (size_t i = 0; i < S.records.size(); i++)
+    if (given_lost || !given_back.empty()) {
+        S.st_looks++, S.st_ranges_tested += given_back.size(), S.st_lost += given_lost;
+        for (size_t i = 0; i < S.records.size(); i++) {
+            S.st_rows_tested += addr_guard::names_address(S.records[i]);
             if (addr_guard::names_gone(S.records[i], given_back, given_lost)) S.records[i] = addr_guard::withdrawn(S.records[i]), S.st_withdrawn++, withdrawn = true;
+        }
+    }
     full_barrier(cmd, "barrier (rt hit: before the instances' records)");   // (the rays of the frames before have read them)
     const auto write = [&](uint32_t first, uint32_t count) {
         for (uint32_t at = first; at < first + count; at += kRecordsPerUpdate) {   // (65536 bytes an update at most)
@@ -672,9 +676,13 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
         logf("vk: rt hit: mesh instances with no card coordinates in the last 600 frames: %llu solid draws, %llu leaf shapes, %llu not captured here", static_cast<unsigned long long>(S.st_mesh_kind[kSolid]),
              static_cast<unsigned long long>(S.st_mesh_kind[kShape]), static_cast<unsigned long long>(S.st_mesh_kind[kUnseen]));
         std::memset(S.st_mesh_kind, 0, sizeof S.st_mesh_kind);
-        logf("vk: rt hit: %llu records withdrawn in the last 600 frames (they named a buffer the replay gave back; written as in no buffer until their slot is made again), %llu given-back ranges seen in all",
-             static_cast<unsigned long long>(S.st_withdrawn), static_cast<unsigned long long>(S.given_seen));
-        S.st_withdrawn = 0;
+        uint64_t holding = 0;
+        for (const rt_hitrec::Rec& r : S.records) holding += addr_guard::names_address(r);
+        logf("vk: rt hit: %llu records withdrawn in the last 600 frames (they named a buffer the replay gave back; written as in no buffer until their slot is made again); the guard looked %llu times "
+             "(%llu ranges tested, %llu rows with an address tested, %llu overruns of the ring), %llu given-back ranges seen in all; %zu rows now, %llu of them name an address",
+             static_cast<unsigned long long>(S.st_withdrawn), static_cast<unsigned long long>(S.st_looks), static_cast<unsigned long long>(S.st_ranges_tested), static_cast<unsigned long long>(S.st_rows_tested),
+             static_cast<unsigned long long>(S.st_lost), static_cast<unsigned long long>(S.given_seen), S.records.size(), static_cast<unsigned long long>(holding));
+        S.st_withdrawn = S.st_looks = S.st_ranges_tested = S.st_rows_tested = S.st_lost = 0;
         logf("vk: rt hit: %llu instances had a vertex colour stream in another buffer than their coordinate's, left out", static_cast<unsigned long long>(S.st_vcol_other));
         S.st_vcol_other = 0;
         std::vector<std::pair<uint64_t, NoColour>> top(S.no_colour.begin(), S.no_colour.end());

@@ -66,6 +66,14 @@ int main() {
         CHECK("an unknown range withdraws", ag::names_gone(textured(0x2000, 0x8000), unknown, false));
         CHECK("a lost ring withdraws", ag::names_gone(textured(0x2000, 0x8000), {}, true));
     }
+    // the self-check's count: a record names an address unless it is a card's soup alone or has none
+    {
+        CHECK("names an address", ag::names_address(textured(0x4000, 0x8000)));
+        hr::Rec card = textured(0x4010, 0x4020);
+        card.flags = hr::flags_of(hr::kKindCard, false, 0, 0, hr::kMesh);
+        CHECK("a card names none of the game's", !ag::names_address(card));
+        CHECK("withdrawn names none", !ag::names_address(ag::withdrawn(textured(0x4000, 0x8000))));
+    }
     // the withdrawn record: in no buffer, the programs' key kept, no address left
     {
         const hr::Rec r = ag::withdrawn(textured(0x4800, 0x8000));

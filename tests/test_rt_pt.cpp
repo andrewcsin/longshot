@@ -38,8 +38,8 @@ int main() {
                                    pt::live_word(l, "lightgain=3") && l.light_gain == 3.0f);
     CHECK("the signals' views", pt::view_from("diffuse") == pt::View::kDiffuse && pt::view_from("specular") == pt::View::kSpecular && pt::view_from("distance") == pt::View::kDistance &&
                                   pt::view_from("specalbedo") == pt::View::kSpecAlbedo && pt::view_from("diffalbedo") == pt::View::kDiffAlbedo && pt::view_from("nonsense") == pt::View::kNone &&
-                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::view_from("motion") == pt::View::kMotion && pt::view_from("history") == pt::View::kHistory && pt::view_from("fspecular") == pt::View::kFilteredSpecular && pt::kViews == 16 && pt::kPlanes == 6 && pt::kPlaneSpecular < pt::kPlanes && pt::kPlaneStampB == pt::kPlanes - 1);
-    CHECK("the bounces' words", l.depth == 3 && l.spec && l.rr_min == 0.1f && l.spec_rough == 0.4f && pt::live_word(l, "depth=99") && l.depth == 8 && pt::live_word(l, "depth=1") && l.depth == 1 &&
+                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::view_from("motion") == pt::View::kMotion && pt::view_from("history") == pt::View::kHistory && pt::view_from("fspecular") == pt::View::kFilteredSpecular && pt::kViews == 17 && pt::kPlanes == 6 && pt::kPlaneSpecular < pt::kPlanes && pt::kPlaneStampB == pt::kPlanes - 1);
+    CHECK("the bounces' words", l.depth == 2 && l.spec && l.rr_min == 0.1f && l.spec_rough == 0.4f && pt::live_word(l, "depth=99") && l.depth == 8 && pt::live_word(l, "depth=1") && l.depth == 1 &&
                                   pt::live_word(l, "rrmin=0.5") && l.rr_min == 0.5f && pt::live_word(l, "rrmin=0") && l.rr_min == 0.5f && pt::live_word(l, "spec=0") && !l.spec && pt::live_word(l, "specrough=0.2") && l.spec_rough == 0.2f);
     {
         pt::Camera a, b;
@@ -105,6 +105,44 @@ int main() {
         q.bounce_alpha = pt::AlphaMode::kNone, q.flat_from = 2;
         const std::string t = pt::levers_text(q);
         CHECK("the levers off their defaults are named", t.find("bounce's rays: none") != std::string::npos && t.find("from bounce 2") != std::string::npos && t.find("specular") == std::string::npos);
+    }
+    {
+        // the indirect light at a lower resolution
+        CHECK("the scale: the word if given, else the row (Full, Half, Quarter)", pt::scale_of(0, 0) == 1 && pt::scale_of(0, 1) == 2 && pt::scale_of(0, 2) == 4 && pt::scale_of(4, 0) == 4 && pt::scale_of(3, 1) == 2 && pt::scale_of(1, 2) == 1);
+        CHECK("the scaled size is rounded up", pt::scaled_extent(1280, 2) == 640 && pt::scaled_extent(1707, 2) == 854 && pt::scaled_extent(1707, 4) == 427 && pt::scaled_extent(960, 4) == 240 && pt::scaled_extent(721, 4) == 181 && pt::scaled_extent(7, 1) == 7);
+        int off[2];
+        pt::sample_offset(2, 5, false, off);
+        CHECK("the sample is the block's centre-most pixel", off[0] == 1 && off[1] == 1);
+        pt::sample_offset(4, 77, false, off);
+        CHECK("the same in a block of four", off[0] == 2 && off[1] == 2);
+        pt::sample_offset(1, 3, true, off);
+        CHECK("no block, no offset", off[0] == 0 && off[1] == 0);
+        int seen[4][4] = {};
+        bool inside = true;
+        for (uint64_t f = 0; f < 64; f++) {
+            pt::sample_offset(4, f, true, off);
+            inside = inside && off[0] >= 0 && off[0] < 4 && off[1] >= 0 && off[1] < 4;
+            seen[off[1]][off[0]]++;
+        }
+        int distinct = 0;
+        for (auto& r : seen)
+            for (int c : r) distinct += c > 0;
+        CHECK("jittered, the sample goes through the whole block", inside && distinct >= 14);
+        float j[2];
+        const int centre[2] = {2, 2}, corner[2] = {0, 3};
+        pt::offset_jitter(4, centre, j);
+        CHECK("a sample at the block's centre-most pixel is an eighth of a scaled pixel off the centre", near(j[0], 0.125f) && near(j[1], 0.125f));
+        pt::offset_jitter(4, corner, j);
+        CHECK("the corners are nearer the edge of the scaled pixel's cell", near(j[0], -0.375f) && near(j[1], 0.375f));
+        CHECK("the words", pt::live_word(l, "ptscale=4") && l.ptscale == 4 && pt::live_word(l, "ptscale=3") && l.ptscale == 4 && pt::live_word(l, "ptjitter=1") && l.ptjitter && pt::live_word(l, "sunacc=99999") && l.sunacc == 1024 &&
+                           pt::live_word(l, "sunacc=0") && l.sunacc == 0 && pt::live_word(l, "ptscale=1") && l.ptscale == 1);
+        pt::Snapshot q;
+        CHECK("full size, nothing said", pt::levers_text(q).find("indirect light") == std::string::npos);
+        q.scale_wanted = 2;
+        CHECK("asked for and not in use is said", pt::levers_text(q).find("at full size (1/2 asked for") != std::string::npos);
+        q.scale = 2, q.scaled_w = 640, q.scaled_h = 360, q.sample_off[0] = 1, q.sample_off[1] = 1, q.ptjitter = true, q.sunacc = 8;
+        const std::string t = pt::levers_text(q);
+        CHECK("in use is said, with the size and the sample", t.find("1/2 a side (640x360") != std::string::npos && t.find("moving through it, now at (1, 1)") != std::string::npos && t.find("told the jitter") != std::string::npos && t.find("running mean") != std::string::npos);
     }
     CHECK("the motion's tolerance word", l.motion_dist == 0.03f && pt::live_word(l, "motiondist=0.1") && l.motion_dist == 0.1f);
     CHECK("the per-pixel reset is on, with its words", l.movers && l.move_keep == 8 && pt::live_word(l, "movers=0") && !l.movers && pt::live_word(l, "movekeep=99999") && l.move_keep == 1024 &&

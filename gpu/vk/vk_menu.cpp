@@ -132,6 +132,13 @@ const char* tx_framegen(int v) {
     return t[v];
 }
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
+/// (ours, not #727's) the other Ray tracing rows' line while the path-traced row is On: they do not run (the mode's picture has their light itself, rt_di_policy.h path_run_bits)
+const char* hn_pt_aside(int, int variant) {
+    static const char* const text = "Not running while Ray tracing: path-traced (preview) is On: that picture traces this light itself. Turn that row Off to use this one.";
+    if (variant < 0) return rt_di::path_aside_now(opts.rt_pt, getenv("RX_VK_RT"), getenv("RX_VK_RT_PT_ALSO")) ? text : nullptr;
+    return variant == 0 ? text : nullptr;
+}
+const char* tx_pt_scale(int v) { return v <= 0 ? "Full" : v == 1 ? "Half" : "Quarter"; }   // (ours, not #727's: the path-traced mode's indirect resolution)
 const char* tx_fps_level(int v) { return fps_stats::level_name(v); }
 const char* tx_fps_corner(int v) { return fps_stats::corner_name(v); }   // (the FPS counter row: Off, FPS, Frame time, Graph, Breakdown)
 const char* tx_profile(int v) { return v ? "Handheld" : "Docked"; }   // (opts.handheld: the Profile row)
@@ -1338,34 +1345,39 @@ Row rows[] = {
      "Contact shadows in corners, under characters and plants, traced against the scene in place of the game's screen-space "
      "occlusion. Ultra traces every pixel with all its rays; High halves the rays, Medium traces at half the resolution and "
      "Low does both, for less GPU time. Needs a GPU with ray tracing. Between Off and the others after a restart; between "
-     "the others at once.", nullptr, true, true},
+     "the others at once.", hn_pt_aside, true, true},
     {TAB_GRAPHICS, "Ray-traced sun shadows", &opts.rt_shadows, 0, 1, 1, tx_onoff,
      "The sun's shadows traced in place of the game's, for the world, the characters, the leaves and the grass: sharp at "
-     "their caster and softer further away. Needs a GPU with ray tracing. Applies after a restart.", nullptr, true, true},
+     "their caster and softer further away. Needs a GPU with ray tracing. Applies after a restart.", hn_pt_aside, true, true},
     {TAB_GRAPHICS, "Ray-traced global illumination", &opts.rt_gi, 0, 1, 1, tx_onoff,
      "Light bounced from lit surfaces into the shade, coloured by what it bounced off, on top of the game's baked light. Needs "
-     "a GPU with ray tracing. Applies after a restart.", nullptr, true, true},
+     "a GPU with ray tracing. Applies after a restart.", hn_pt_aside, true, true},
     {TAB_GRAPHICS, "Ray-traced reflections", &opts.rt_refl, 0, 1, 1, tx_onoff,
      "Water, metal and polished floors reflect the scene itself where the game shows its environment map. Needs a GPU with ray "
-     "tracing. Applies after a restart.", nullptr, true, true},
+     "tracing. Applies after a restart.", hn_pt_aside, true, true},
     {TAB_GRAPHICS, "Reflections: max roughness", &opts.rt_refl_rough, 0, 3, 1, tx_refl_rough,
      "With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep the game's "
      "environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for more GPU time: High and Max "
-     "also trace rough metal with several rays. Low keeps them to water, glass and polished metal.", nullptr, false, true},
+     "also trace rough metal with several rays. Low keeps them to water, glass and polished metal.", hn_pt_aside, false, true},
     {TAB_GRAPHICS, "Ray-traced lamp shadows", &opts.rt_lamps, 0, 1, 1, tx_onoff,
      "Lamps, lanterns and torches cast shadows: a ray from each lit pixel to the lamp that lights it, where the game lights the world "
-     "from them with no shadow at all. Not the sun's. Needs a GPU with ray tracing. Applies after a restart.", nullptr, true, true},
+     "from them with no shadow at all. Not the sun's. Needs a GPU with ray tracing. Applies after a restart.", hn_pt_aside, true, true},
     {TAB_GRAPHICS, "Ray-traced lantern lights", &opts.rt_di, 0, 4, 1, tx_ao_quality,
      "The lanterns' bulbs and glass and the windows' panes light the world and cast shadows, which the game gives no lamp for: a ray from each lit pixel to the light. "
      "The light is added after the lit draws, with the surface's normal maps and a highlight, and needs only a GPU with ray tracing; started with RX_VK_RT_DI_WAY=inject it needs Ray-traced global illumination, and has neither. "
      "Quality: Low works at half the picture's size and traces a shadow only for the lights that matter at a pixel (cut 0.10, about a quarter of the rays of Ultra's); Medium the same with a finer cut (0.05); "
      "High works at the full size (more rays, sharper shadow edges); Ultra traces every light for every pixel, the most GPU time. Between Off and the others after a restart; between the others at once. "
-     "\"Ray tracing: lantern light\" sets how strong the light is.", nullptr, true, true},
+     "\"Ray tracing: lantern light\" sets how strong the light is.", hn_pt_aside, true, true},
     {TAB_GRAPHICS, "Ray tracing: path-traced (preview)", &opts.rt_pt, 0, 1, 1, tx_onoff,   // (ours, not #727's: RX_VK_RT's bit 64, vk_rt_path.cpp)
-     "A preview of a path-traced picture: the sun, the sky, the lamps and one bounce of light, traced for every pixel and added up frame after frame while the camera stands still. "
-     "While the camera moves the picture is the game's own, and a second or two after it stops the traced one fades in and gets cleaner. A character or a moving thing that walks through restarts its own pixels, "
-     "so it is grainy for a moment, not smeared. Left out: reflections of the sky in smooth surfaces, water, glass and particles (the game's own), pixels the game gives no surface for, and any noise filter, so the picture is grainy at first. "
-     "Needs a GPU with ray tracing, uses the game's textures for the light that bounces (a little more memory and CPU time), and takes the lantern lights' place. Applies after a restart.", nullptr, true, true},
+     "A preview of a path-traced picture: the sun, the sky, the lamps and bounces of light, traced for every pixel (or for some of them, see Path tracing: indirect resolution) and cleaned by a denoiser, "
+     "so it stays sharp while the camera moves and cleaner the longer it stands still. The ambient occlusion, sun shadows, global illumination, reflections, lamp shadows and lantern lights rows do not run while this is On: "
+     "this picture has all of that light itself, and the Ray tracing: show row and F8 then show the game's own picture. Left out: reflections of the sky in smooth surfaces, water, glass and particles (the game's own), "
+     "pixels the game gives no surface for. Needs a GPU with ray tracing; uses the game's textures for the light that bounces (a little more memory and CPU time). Applies after a restart.", nullptr, true, true},
+    {TAB_GRAPHICS, "Path tracing: indirect resolution", &opts.rt_pt_scale, 0, 2, 1, tx_pt_scale,   // (ours, not #727's: vk_rt_path.cpp)
+     "How many pixels the path-traced picture's bounced light is traced for. Full traces it for every pixel; Half for one pixel of every four (a quarter of the rays); Quarter for one of every sixteen. "
+     "The sun's own light and its shadows are always traced for every pixel, and the bounced light is cleaned and spread over the pixels around it by the denoiser, so the picture loses little where the light is soft "
+     "and a little detail in small corners and thin shadows of the bounced light. It saves most of the cost of the path-traced mode. Applies at once, and only while the denoiser plug-in is working "
+     "(otherwise the picture is traced for every pixel).", nullptr, false, true},
     {TAB_GRAPHICS, "Ray tracing: show", &opts.rt_shown, 0, 1, 1, tx_onoff,
      "For comparing: Off shows the game's own picture while the game runs, On the ray-traced one. F8 does the same. Applies at "
      "once, does nothing while the rows above are all Off, and is On again at every start (it is not saved).", nullptr, false, true},

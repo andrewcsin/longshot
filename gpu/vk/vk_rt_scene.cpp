@@ -131,8 +131,9 @@ int mode() {
     // device is made and its extensions chosen, the first call. Read once: every part decides at the start)
     static const int m = [] {
         const char* e = getenv("RX_VK_RT");
-        const int asked = e ? atoi(e) : (opts.rt_ao ? kAO : 0) | (opts.rt_shadows ? kShadow : 0) | (opts.rt_gi ? kGI : 0) | (opts.rt_refl ? kRefl : 0) | (opts.rt_lamps ? kLamp : 0) |
+        const int asked_rows = e ? atoi(e) : (opts.rt_ao ? kAO : 0) | (opts.rt_shadows ? kShadow : 0) | (opts.rt_gi ? kGI : 0) | (opts.rt_refl ? kRefl : 0) | (opts.rt_lamps ? kLamp : 0) |
                                   (opts.rt_di ? kDI : 0) | (opts.rt_pt ? kPath : 0);   // (ours, not #727's: the lantern lights' bit, the path-traced mode's)
+        const int asked = (rt_di::path_asked_bits() = asked_rows, rt_di::path_run_bits(asked_rows, getenv("RX_VK_RT_PT_ALSO")));   // (ours, not #727's: with the path-traced mode on the other parts do not run, rt_di_policy.h path_run_bits)
         if (rt_di::refused(asked)) logf("vk: rt di: RX_VK_RT bit 32 (the lantern lights in the picture) is only possible injected (RX_VK_RT_DI_WAY=inject, or RX_VK_RT_GUIDES=0), and the injected way needs bit 4 (global illumination), which is not on: they are off; the deferred way, the default, needs no other bit");   // (ours, not #727's)
         return rt_di::gate(asked);   // (ours, not #727's: bit 32 only with bit 4)
     }();

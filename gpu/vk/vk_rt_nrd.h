@@ -15,7 +15,11 @@ namespace mkwvk::rt::nrd {
 struct Inputs {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     uint64_t frame = 0;                      // (texture_frame_no())
-    uint32_t width = 0, height = 0;
+    uint32_t width = 0, height = 0;          // (the size of the signals and of the plug-in's images: the scene's, or a scale of it)
+    uint32_t full_width = 0, full_height = 0;   // (the scene's size; 0: the same as width and height)
+    int scale = 1;                           // (the signals' scale a side against the scene's: one sample for each block of scale x scale pixels)
+    int offset[2]{0, 0};                     // (the sample pixel's place in its block)
+    float sample_jitter[2]{0.0f, 0.0f};      // (where the sample sits against its scaled pixel's centre, in scaled pixels, x right and y down: told to the plug-in as part of the jitter)
     VkImageView depth = VK_NULL_HANDLE, guide_normal = VK_NULL_HANDLE, guide_albedo = VK_NULL_HANDLE, guide_specular = VK_NULL_HANDLE;   // (sampled)
     VkImageView accum = VK_NULL_HANDLE, scene = VK_NULL_HANDLE;   // (stored: the trace pass's image, the scene's colour)
     uint32_t stamp_plane = 1;                // (the plane of this frame's surface stamps in the trace pass's image)

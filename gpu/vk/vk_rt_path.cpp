@@ -76,6 +76,8 @@ namespace pd = mkwvk::rt_pd;
 constexpr uint64_t kFog = 0x1a7482c0ec9991eaull;   // (the fog's composite: the opaque scene is lit before its first draw)
 constexpr uint32_t kLightBlock = 0x4240, kSceneBlock = 0x3500;   // (the fragment stage's light block and the scene's block, by their sizes: docs/ray-tracing.md)
 constexpr uint32_t kCountersBytes = 640 * 4, kFrameBytes = 512, kFrameSlots = 8, kDummyBytes = 256;
+/// A frame's block in the ring: two for each frame, the full-size pass's (kind 0) and the scaled indirect pass's (kind 1)
+constexpr uint64_t frame_offset(uint64_t frame, uint32_t kind) { return (static_cast<uint64_t>(frame % kFrameSlots) * 2 + kind) * kFrameBytes; }
 constexpr VkDescriptorType kSampler = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kStorage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kBuffer = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                            kUniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kStructure = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
 
@@ -156,11 +158,12 @@ struct Frame {
     int32_t lights[4];
     float hit[4], bounce[4], more[4], mover[4];
     float prev_view_proj[16];
+    int32_t scaled[4];
     int32_t cuts[4];
     float prev_eye[4];
 };
 static_assert(sizeof(Frame) <= kFrameBytes);
-static_assert(sizeof(Frame) == 400, "rt_pt.comp's block");
+static_assert(sizeof(Frame) == 416, "rt_pt.comp's block");
 
 struct State {
     std::mutex mu;
@@ -191,6 +194,9 @@ struct State {
     uint32_t dn_idle = 0, off_idle = 0;   // (frames the denoiser's images have had no use, the mode has been off)
     Image hist, mom, filt;  // (D1: the signals' history by the frame's parity (RGBA32F, 4 layers: diffuse, specular), the luminance moments (RGBA16F, 2), the filter's two signals (RGBA16F, 4))
     bool dn_told = false, dn_failed = false, dn_in_use = false;
+    bool told_bits = false;      // (the bits asked and run, said once)
+    int scale_in_use = 1, sample_at[2]{};   // (the scale the frame's trace pass used, and its sample pixel in a block)
+    int scale_last = 1;           // (the indirect light's scale of the frame before: a change restarts)
     uint32_t nrd_retries = 0;
     bool nrd_told = false, nrd_in_use = false;   // (denoise=2: its refusal said once; the plug-in ran the frame before)
     uint8_t dn_engine = 0;                       // (the engine that made the last run's history: 0 none, 1 the mode's own, 2 the plug-in)
@@ -429,9 +435,9 @@ bool make_once(VkCommandBuffer cmd, State& k) {
     k.calib_at = static_cast<float*>(at);
     std::memset(k.calib_at, 0, 64);
     at = nullptr;
-    if (!create_buffer(static_cast<uint64_t>(kFrameSlots) * kFrameBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, k.frames, k.frames_memory, &at) || !at) return false;
+    if (!create_buffer(static_cast<uint64_t>(kFrameSlots) * 2 * kFrameBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, k.frames, k.frames_memory, &at) || !at) return false;
     k.frames_at = static_cast<uint8_t*>(at);
-    std::memset(k.frames_at, 0, static_cast<size_t>(kFrameSlots) * kFrameBytes);
+    std::memset(k.frames_at, 0, static_cast<size_t>(kFrameSlots) * 2 * kFrameBytes);
     at = nullptr;
     if (create_buffer(kDummyBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, k.dummy, k.dummy_memory, &at) && at) std::memset(at, 0, kDummyBytes);
     else return logf("vk: rt path: the stand-in buffer was not made"), false;
@@ -556,7 +562,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -574,6 +580,15 @@ void read_log(State& k, uint64_t now) {
 bool wanted() {
     static const bool w = [] { return (mode() & pol::kBit) != 0 && pol::mode_from(getenv("RX_VK_RT_PT")) != pol::Mode::kOff; }();
     return w;
+}
+
+/// RX_VK_RT's bits as words, for the status line that says once which were asked for and which run
+std::string bits_text(int bits) {
+    static const struct { int bit; const char* name; } names[] = {{1, "ambient occlusion"}, {2, "sun shadows"}, {4, "global illumination"}, {8, "reflections"}, {16, "lamp shadows"}, {32, "lantern lights"}, {64, "path-traced"}};
+    std::string out;
+    for (const auto& n : names)
+        if (bits & n.bit) out += (out.empty() ? "" : ", ") + std::string(n.name);
+    return out.empty() ? "none" : out;
 }
 
 /// RX_VK_RT_PT_LATE=<frames>: for that many frames, at the fog's composite, the draws before it that write colour, grouped by program and state (read once)
@@ -712,6 +727,12 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
             logf("vk: rt path: the accumulation's and the denoiser's images let go (the mode off for 300 frames)");
         }
     }
+    if (!k.told_bits) {
+        k.told_bits = true;
+        const int asked = rt_di::path_asked_bits(), run = mode();
+        logf("vk: rt path: RX_VK_RT bits asked for %d (%s), running %d (%s)%s", asked, bits_text(asked).c_str(), run, bits_text(run).c_str(),
+             asked == run ? "" : ": the path-traced picture has the others' light itself, so they stand aside (RX_VK_RT_PT_ALSO=1 keeps them beside it for a comparison; the Ray tracing: show row and F8 then show the game's own picture)");
+    }
     if (k.live.mode == pol::Mode::kOff || !scene_supported() || !guides.valid) return;
     Texture* color = at.n > 0 ? at.color[0] : nullptr;
     const View& v = view();
@@ -782,7 +803,15 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     // D1: the denoiser carries the history through the camera's motion, so a camera that moved is no reason to restart; it needs its images and pipelines (said once when it cannot run)
     const bool dn_wanted = k.live.mode == pol::Mode::kSun && k.dn.on;
     // denoise=2: the plug-in, when it is there and made its objects for this size; else the mode's own denoiser, said once
-    const bool use_nrd = dn_wanted && k.dn.plugin && !nrd::failed() && nrd::prepare(cmd, v.width, v.height);
+    // the indirect light at a lower resolution (ptscale, the Graphics tab's row): only while the plug-in denoises; the plug-in's objects are made for the scaled size
+    const int scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale);
+    const bool use_nrd = dn_wanted && k.dn.plugin && !nrd::failed() && nrd::prepare(cmd, pol::scaled_extent(v.width, scale_wanted), pol::scaled_extent(v.height, scale_wanted));
+    const int scale = use_nrd ? scale_wanted : 1;
+    const uint32_t scaled_w = pol::scaled_extent(v.width, scale), scaled_h = pol::scaled_extent(v.height, scale);
+    int sample_at[2];
+    pol::sample_offset(scale, k.runs, k.live.ptjitter, sample_at);
+    k.scale_in_use = scale, k.sample_at[0] = sample_at[0], k.sample_at[1] = sample_at[1];
+    if (scale != k.scale_last) k.live.reset = true, k.scale_last = scale;   // (the picture changes: the accumulation and the plug-in's history start again)
     if (dn_wanted && k.dn.plugin && !use_nrd && !k.nrd_told) k.nrd_told = true, logf("vk: rt path: denoise=2 (the plug-in) cannot run: denoise=1 (the mode's own denoiser) takes its place");
     const bool dn_on = dn_wanted && (use_nrd || (make_denoiser_images(cmd, k) && make_denoise_pipes(k)));
     if (dn_wanted && !dn_on && !k.dn_told) k.dn_told = true, logf("vk: rt path: the denoiser cannot run (%s): the picture shows only while the camera stands", k.dn_failed ? "its images were not made" : "its pipelines were not made");
@@ -848,39 +877,60 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         fr.bounce[0] = use_bounce ? 1.0f : 0.0f, fr.bounce[1] = 2.0f / (std::max(std::fabs(v.proj[5]), 1e-3f) * static_cast<float>(v.height)), fr.bounce[2] = 300.0f, fr.bounce[3] = 1.0f;
         fr.more[0] = use_bounce ? static_cast<float>(k.live.depth) : 1.0f, fr.more[1] = k.live.rr_min, fr.more[2] = k.live.spec ? 1.0f : 0.0f, fr.more[3] = k.live.spec_rough;
         std::memcpy(fr.prev_view_proj, v.prev_view_proj, sizeof fr.prev_view_proj);
-        fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha), fr.cuts[1] = static_cast<int32_t>(k.live.spec_alpha), fr.cuts[2] = k.live.flat_from, fr.cuts[3] = 0;
+        fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha), fr.cuts[1] = static_cast<int32_t>(k.live.spec_alpha), fr.cuts[2] = k.live.flat_from, fr.cuts[3] = k.live.sunacc > 1 && !k.camera_moved ? std::min(k.live.sunacc, static_cast<int>(memory)) : 0;
+        fr.scaled[0] = scale, fr.scaled[1] = sample_at[0], fr.scaled[2] = sample_at[1], fr.scaled[3] = 0;
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;
         fr.mover[0] = k.live.movers ? 1.0f : 0.0f, fr.mover[1] = static_cast<float>(k.live.move_keep), fr.mover[2] = k.live.move_luma, fr.mover[3] = k.live.move_dist;
         fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = static_cast<int32_t>(memory), fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0) | (dn_on ? 4 : 0) | ((k.runs & 1) != 0 ? 8 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
-        const uint32_t fslot = static_cast<uint32_t>(now % kFrameSlots);
-        std::memcpy(k.frames_at + static_cast<size_t>(fslot) * kFrameBytes, &fr, sizeof fr);
-        Writes w;
-        w.structure(tlas);
-        w.sampled(k.point, depth);
-        w.sampled(k.point, guides.normal);
-        w.sampled(k.point, guides.albedo);
-        w.sampled(k.point, guides.specular);
-        w.stored(scene);
-        w.stored(k.accum.view);
-        w.storage_buffer(k.counters, static_cast<VkDeviceSize>(slot) * kCountersBytes, kCountersBytes);
-        w.storage_buffer(k.calib, 0, 64);
-        w.sampled(k.linear, cube_view ? cube_view : k.dummy_cube_view);
-        w.uniform_buffer(k.frames, static_cast<VkDeviceSize>(fslot) * kFrameBytes, kFrameBytes);
-        w.storage_buffer(have_list ? list.buffer : k.dummy, 0, have_list ? VK_WHOLE_SIZE : kDummyBytes);
-        w.storage_buffer(have_grid ? list.grid : k.dummy, 0, have_grid ? VK_WHOLE_SIZE : kDummyBytes);
-        w.storage_buffer(materials ? materials : k.dummy, 0, materials ? VK_WHOLE_SIZE : kDummyBytes);
-        if (bits) w.storage_buffer(hit::table(), 0, VK_WHOLE_SIZE), w.storage_buffer(hit::bits(), 0, VK_WHOLE_SIZE);
-        if (use_hit) w.storage_buffer(records, 0, VK_WHOLE_SIZE), w.storage_buffer(resids, 0, VK_WHOLE_SIZE);
-        GprofSpan timed(cmd, use_hit ? "rt path: the sun, the lights, the sky and a bounce (the game's textures)" : use_bounce ? "rt path: the sun, the lights, the sky and a bounce" : show ? "rt path: the sun, the lights and the sky on the guides" : "rt path: the guides' coverage and the calibration");
-        run(cmd, use_hit ? k.hit : use_bounce ? k.bounce : k.main, w, v.width, v.height, nullptr, 0, use_hit ? bindless::set() : VK_NULL_HANDLE);
+        // the frame's two blocks: the full-size pass's, and the scaled indirect pass's (the same but for its kind)
+        std::memcpy(k.frames_at + frame_offset(now, 0), &fr, sizeof fr);
+        Frame fr_scaled = fr;
+        fr_scaled.scaled[3] = 1;
+        std::memcpy(k.frames_at + frame_offset(now, 1), &fr_scaled, sizeof fr_scaled);
+        const auto bind = [&](Writes& w, uint32_t kind) {
+            w.structure(tlas);
+            w.sampled(k.point, depth);
+            w.sampled(k.point, guides.normal);
+            w.sampled(k.point, guides.albedo);
+            w.sampled(k.point, guides.specular);
+            w.stored(scene);
+            w.stored(k.accum.view);
+            w.storage_buffer(k.counters, static_cast<VkDeviceSize>(slot) * kCountersBytes, kCountersBytes);
+            w.storage_buffer(k.calib, 0, 64);
+            w.sampled(k.linear, cube_view ? cube_view : k.dummy_cube_view);
+            w.uniform_buffer(k.frames, frame_offset(now, kind), kFrameBytes);
+            w.storage_buffer(have_list ? list.buffer : k.dummy, 0, have_list ? VK_WHOLE_SIZE : kDummyBytes);
+            w.storage_buffer(have_grid ? list.grid : k.dummy, 0, have_grid ? VK_WHOLE_SIZE : kDummyBytes);
+            w.storage_buffer(materials ? materials : k.dummy, 0, materials ? VK_WHOLE_SIZE : kDummyBytes);
+            if (bits) w.storage_buffer(hit::table(), 0, VK_WHOLE_SIZE), w.storage_buffer(hit::bits(), 0, VK_WHOLE_SIZE);
+            if (use_hit) w.storage_buffer(records, 0, VK_WHOLE_SIZE), w.storage_buffer(resids, 0, VK_WHOLE_SIZE);
+        };
+        const VkDescriptorSet second = use_hit ? bindless::set() : VK_NULL_HANDLE;
+        const Pipe& pipe = use_hit ? k.hit : use_bounce ? k.bounce : k.main;
+        {
+            Writes w;
+            bind(w, 0);
+            GprofSpan timed(cmd, use_hit ? "rt path: the sun, the lights, the sky and a bounce (the game's textures)" : use_bounce ? "rt path: the sun, the lights, the sky and a bounce" : show ? "rt path: the sun, the lights and the sky on the guides" : "rt path: the guides' coverage and the calibration");
+            run(cmd, pipe, w, v.width, v.height, nullptr, 0, second);
+        }
+        if (scale > 1) {
+            // the indirect light at a scaled size: one sample for each block, its pixels the guides of the block's sample pixel (rt_pt.comp scaled_pass); the full-size pass has stamped the covered pixels
+            full_barrier(cmd, "barrier (rt path: the full-size pass, before the scaled one)");
+            Writes w;
+            bind(w, 1);
+            GprofSpan timed(cmd, "rt path: the indirect light at a scaled size");
+            run(cmd, pipe, w, scaled_w, scaled_h, nullptr, 0, second);
+        }
     }
     full_barrier(cmd, "barrier (rt path: the pass, before the calibration)");
     bool nrd_ran = false;
     if (dn_on && use_nrd) {
         // denoise=2: the same two signals through the plug-in (vk_rt_nrd.cpp): its inputs, its dispatches, the albedos back
         nrd::Inputs ni;
-        ni.cmd = cmd, ni.frame = now, ni.width = v.width, ni.height = v.height;
+        ni.cmd = cmd, ni.frame = now, ni.width = scaled_w, ni.height = scaled_h, ni.full_width = v.width, ni.full_height = v.height;
+        ni.scale = scale, ni.offset[0] = sample_at[0], ni.offset[1] = sample_at[1];
+        pol::offset_jitter(scale, sample_at, ni.sample_jitter);
         ni.depth = depth, ni.guide_normal = guides.normal, ni.guide_albedo = guides.albedo, ni.guide_specular = guides.specular, ni.accum = k.accum.view, ni.scene = scene;
         ni.stamp_plane = (k.runs & 1) != 0 ? 5 : 1, ni.restart = why != pol::Reset::kNone || !(k.dn_last_ran && k.dn_engine == 2 && !(shown_again && k.camera_moved)), ni.view = static_cast<int>(k.live.view);
         ni.view_mat = v.view_mat, ni.proj = v.proj, ni.inv_view_proj = v.inv_view_proj, ni.eye = v.eye, ni.jitter = v.jitter;
@@ -889,7 +939,6 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     }
     if (dn_on && !use_nrd) {
         // D1: the two signals of this frame, to a picture: temporal pass, the filter's steps, composition (rt_pd.comp)
-        const uint32_t fslot = static_cast<uint32_t>(now % kFrameSlots);
         const bool history_ok = k.dn_last_ran && k.dn_engine == 1 && !(shown_again && k.camera_moved);   // (the last run's histories are the frame before's, and the view is the one they are of)
         const struct Push {
             int32_t iter, step_width, par, cap, keep, reset, view, flags;
@@ -906,7 +955,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         w.stored(k.mom.view);
         w.stored(k.filt.view);
         w.stored(scene);
-        w.uniform_buffer(k.frames, static_cast<VkDeviceSize>(fslot) * kFrameBytes, kFrameBytes);
+        w.uniform_buffer(k.frames, frame_offset(now, 0), kFrameBytes);
         w.storage_buffer(k.counters, static_cast<VkDeviceSize>(slot) * kCountersBytes, kCountersBytes);
         {
             GprofSpan timed(cmd, "rt path denoiser: the temporal pass");

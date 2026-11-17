@@ -31,10 +31,10 @@ inline Mode mode_from(const char* text) {
 inline const char* mode_name(Mode m) { return m == Mode::kProbe ? "probe" : m == Mode::kSun ? "sun" : "off"; }
 
 /// The views (written over the scene's colour for the covered pixels; the game's exposure and tone map run over them: the values are raised to 2.2 first, as the guide views are)
-enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion, kHistory, kValid, kFilteredDiffuse, kFilteredSpecular };   // (the last four are the denoiser's: rt_pd_policy.h view_of)
-inline constexpr int kViews = 16;
+enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion, kHistory, kValid, kFilteredDiffuse, kFilteredSpecular, kSun };   // (the last four are the denoiser's: rt_pd_policy.h view_of)
+inline constexpr int kViews = 17;
 inline View view_from(const char* name) {
-    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion", "history", "valid", "fdiffuse", "fspecular"};
+    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion", "history", "valid", "fdiffuse", "fspecular", "sun"};
     if (name)
         for (int i = 0; i < kViews; i++)
             if (!std::strcmp(name, names[i])) return static_cast<View>(i);
@@ -47,6 +47,24 @@ inline View view_from(const char* name) {
 // albedo and normal and roughness and the depth they are the inputs of a denoiser (NRD's, DLSS-RR's, FSR Ray Regeneration's).
 inline constexpr int kPlaneColour = 0, kPlaneSurface = 1, kPlaneFlags = 2, kPlaneDiffuse = 3, kPlaneSpecular = 4, kPlaneStampB = 5, kPlanes = 6;   // (the surface stamps, kPlaneSurface and kPlaneStampB, alternate with the frame: this frame's in one, the frame before's in the other)
 inline constexpr float kNoHit = 1000.0f;
+
+// ---- the indirect light at a lower resolution ------------------------------------------------------------------------------------------------------------------------------------------------
+/// The scale in use: the live word if it was given, else the Graphics tab's row (0 Full, 1 Half, 2 Quarter: 1, 2, 4 a side)
+inline int scale_of(int word, int row) { return word == 1 || word == 2 || word == 4 ? word : (row <= 0 ? 1 : row == 1 ? 2 : 4); }
+/// The scaled picture's size: rounded up
+inline uint32_t scaled_extent(uint32_t full, int scale) { return (full + static_cast<uint32_t>(scale) - 1) / static_cast<uint32_t>(scale); }
+/// The sample pixel of a block of scale x scale pixels in a frame, as an offset in the block: the block's centre-most pixel, or with jitter an R2 low-discrepancy order through the block by frame
+inline void sample_offset(int scale, uint64_t frame, bool jitter, int out[2]) {
+    if (scale <= 1) return void(out[0] = out[1] = 0);
+    if (!jitter) return void(out[0] = out[1] = scale / 2);
+    const double a = std::fmod(0.5 + static_cast<double>(frame % 1024) * 0.7548776662466927, 1.0), b = std::fmod(0.5 + static_cast<double>(frame % 1024) * 0.5698402909980532, 1.0);
+    out[0] = std::min(static_cast<int>(a * scale), scale - 1), out[1] = std::min(static_cast<int>(b * scale), scale - 1);
+}
+/// Where the sample sits against the scaled pixel's centre, in scaled pixels (x right, y down): what the plug-in is told as the jitter of its pixel, added to the game's own (rt_nrd_policy.h jitter_pixels)
+inline void offset_jitter(int scale, const int off[2], float out[2]) {
+    out[0] = (static_cast<float>(off[0]) + 0.5f - 0.5f * static_cast<float>(scale)) / static_cast<float>(scale);
+    out[1] = (static_cast<float>(off[1]) + 0.5f - 0.5f * static_cast<float>(scale)) / static_cast<float>(scale);
+}
 
 // ---- the live words (RX_VK_RT_PT_CTL, read once a frame; the same names are the environment's at the start: RX_VK_RT_PT_<WORD>) ----------------------------------------------------------
 /// The cut-outs' test of a class of rays. exact and bits are the same in this pass (the baked bits decide, a candidate loop; the pass has no texture lookup in it); none: the ray is opaque to a cut-out
@@ -88,10 +106,14 @@ struct Live {
     int hit_steps = 128;
     float hit_lod = 0.0f;
     // P4: the further bounces and the specular ray
-    int depth = 3;             // (the bounces a path may have: 1 is P3's one; 2 and more by a Russian roulette)
+    int depth = 2;             // (the bounces a path may have: 1 is P3's one; 2 and more by a Russian roulette)
     float rr_min = 0.1f;       // (the Russian roulette's least chance of a path going on, 0.02..1)
     bool spec = true;          // (one ray for the highlight's sky and surfaces on the smooth surfaces)
     float spec_rough = 0.4f;   // (the roughness below which a surface gets that ray)
+    // the indirect light at a lower resolution (denoise=2 only): a scale of 1, 2 or 4 a side
+    int ptscale = 0;           // (ptscale=1|2|4; 0: the row's value, opts.rt_pt_scale)
+    bool ptjitter = false;     // (ptjitter=1: the sample pixel of a block moves through it by frame, and the plug-in is told)
+    int sunacc = 0;            // (sunacc=<frames>: the sun's direct light, at full size, is a running mean of at most this many frames while the camera stands; 0: this frame's alone)
     // the cost levers: the cut-outs' test of the bounce's rays, the specular ray's, and the depth from which a hit is flat
     AlphaMode bounce_alpha = AlphaMode::kExact;   // (bouncealpha: the diffuse bounce's rays at every depth and the shadow rays cast from their hits)
     AlphaMode spec_alpha = AlphaMode::kExact;     // (specalpha: the specular ray and the shadow rays from its hit)
@@ -137,6 +159,9 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("hit"))) l.hit = std::min(std::max(std::atoi(v), 0), 2);
     else if ((v = value("hitsteps"))) l.hit_steps = std::min(std::max(std::atoi(v), 0), 128);
     else if ((v = value("hitlod"))) l.hit_lod = num(v, -4.0f, 8.0f, l.hit_lod);
+    else if ((v = value("ptscale"))) l.ptscale = std::atoi(v) == 1 || std::atoi(v) == 2 || std::atoi(v) == 4 ? std::atoi(v) : l.ptscale;
+    else if ((v = value("ptjitter"))) l.ptjitter = std::atoi(v) != 0;
+    else if ((v = value("sunacc"))) l.sunacc = std::min(std::max(std::atoi(v), 0), 1024);
     else if ((v = value("bouncealpha"))) alpha_from(v, l.bounce_alpha);
     else if ((v = value("specalpha"))) alpha_from(v, l.spec_alpha);
     else if ((v = value("flatfrom"))) l.flat_from = std::min(std::max(std::atoi(v), 0), 8);
@@ -164,7 +189,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -407,6 +432,11 @@ struct Snapshot {
     uint64_t bl_given = 0, bl_expired = 0, bl_full = 0, bl_refused = 0, bl_stale = 0;
     uint32_t memory_cap = 0, capped_frames = 0, light_cuts = 0, sun_drifts = 0;
     int depth = 1;
+    int scale_wanted = 1, scale = 1;   // (the indirect light's scale asked for, and the one in use: 1 when the plug-in is not the denoiser)
+    uint32_t scaled_w = 0, scaled_h = 0;
+    int sample_off[2]{};
+    bool ptjitter = false;
+    int sunacc = 0;
     AlphaMode bounce_alpha = AlphaMode::kExact, spec_alpha = AlphaMode::kExact;   // (the levers' values)
     int flat_from = 0;
     const char* hit_why = "";
@@ -414,12 +444,17 @@ struct Snapshot {
 inline double mean_luma(const Counts& c, uint32_t sum_at, uint32_t n_at) { return c.w[n_at] ? static_cast<double>(c.w[sum_at]) / kLumaScale / c.w[n_at] : 0.0; }
 /// The levers that are not at their defaults, for the paths' line: empty when none is
 inline std::string levers_text(const Snapshot& s) {
-    char t[240];
+    char t[480];
     int n = 0;
     t[0] = 0;
     if (s.bounce_alpha != AlphaMode::kExact) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; cut-outs of the bounce's rays: %s", alpha_name(s.bounce_alpha));
     if (s.spec_alpha != AlphaMode::kExact) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; cut-outs of the specular ray's: %s", alpha_name(s.spec_alpha));
     if (s.flat_from > 0) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; hits flat (the instance's mean albedo) from bounce %d", s.flat_from);
+    if (s.scale > 1)
+        n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; indirect light at 1/%d a side (%ux%u, the sample pixel of a block %s (%d, %d)%s), the sun's direct light at full size%s", s.scale, s.scaled_w, s.scaled_h,
+                           s.ptjitter ? "moving through it, now at" : "at", s.sample_off[0], s.sample_off[1], s.ptjitter ? ", the plug-in told the jitter" : "", s.sunacc > 0 ? " (a running mean while the camera stands)" : "");
+    else if (s.scale_wanted > 1)
+        n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; indirect light at full size (1/%d asked for: it needs denoise=2 with the plug-in running)", s.scale_wanted);
     return t;
 }
 /// The status as one text, its lines apart by newlines: the log cuts a line at about 1,030 characters, so each stays under kLineMost (the log's cut, with room). status_lines splits it

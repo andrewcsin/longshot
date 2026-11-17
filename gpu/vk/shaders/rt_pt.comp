@@ -75,7 +75,8 @@ layout(binding = 10, std140, row_major) uniform PtFrame {
     vec4 more;            // (P4: x the bounces a path may have, 1 is P3's; y the Russian roulette's least chance; z the specular ray on; w the roughness below which a surface gets one)
     vec4 mover;           // (the per-pixel reset: x on; y the frames a cut-short history keeps; z the change of the game's luminance, as a share, that cuts it short; w the change of the distance, as a share, that is another surface)
     mat4 prev_view_proj;  // (D0: the frame before's, as drawn: a world point to its place in that frame)
-    ivec4 cuts;           // (x: bouncealpha, the cut-outs' test for the rays of a diffuse bounce and of the bounce hits' shadow rays; y: specalpha, the same for the specular ray and its hit's; 0 exact, 1 bits (the same here), 2 none; z: flatfrom, the bounce depth from which a hit takes the instance's mean albedo, 0 never)
+    ivec4 scaled;         // (the indirect light at a lower resolution: x the scale a side, 1 full size; y, z the sample pixel's offset in its block; w the pass: 0 the full-size pass, 1 the scaled indirect pass)
+    ivec4 cuts;           // (x: bouncealpha, the cut-outs' test for the rays of a diffuse bounce and of the bounce hits' shadow rays; y: specalpha, the same for the specular ray and its hit's; 0 exact, 1 bits (the same here), 2 none; z: flatfrom, the bounce depth from which a hit takes the instance's mean albedo, 0 never; w: the sun's direct light accumulates over this many frames in plane 0 (sunacc), 0 or 1 not)
     vec4 prev_eye;        // (xyz: the camera's place in the frame before; w: the distance's tolerance where a pixel is looked for there)
 } pt;
 #define RT_LIGHTS_SET 0
@@ -425,6 +426,79 @@ vec3 specular_ray(vec3 from, vec3 N, vec3 V, float rough, vec3 f0, ivec2 g, floa
 }
 #endif
 
+/// The light that is not the sun's, at a surface: the lights' (the reservoir and its shadow ray), the sky's diffuse with its bounces and the specular ray. diff: the diffuse irradiance, the albedo not in it; spec: the specular
+/// light, the specular albedo not yet out of it; their hit distances. gseed: the pixel the random numbers are drawn for (the scaled pixel in the scaled pass)
+void indirect_light(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, vec3 from, float dist, ivec2 gseed, float factor, out vec3 diff, out vec3 spec, out float diff_t, out float spec_t) {
+    diff = vec3(0.0), spec = vec3(0.0), diff_t = kNoHit, spec_t = kNoHit;
+    {
+        vec3 diffuse_l, highlight_l;
+        uint ray_l;
+        bool had_l;
+        lights_reservoir(P, N, V, rough, f0, true, gseed, 8u, factor, diffuse_l, highlight_l, ray_l, had_l, 0u);
+        diff += diffuse_l, spec += highlight_l;
+        if (had_l) {
+            atomicAdd(s_cnt[kCntLightPicks], 1u);
+            atomicAdd(s_cnt[kCntLightRays], ray_l);
+            atomicAdd(s_cnt[kCntPaths], ray_l);
+        }
+    }
+    {
+        const vec3 dir = cosine_dir(N, square(gseed, 2u));
+        atomicAdd(s_cnt[kCntPaths], 1u);
+#ifdef BOUNCE
+        if (pt.bounce.x > 0.0) {
+            vec3 bounce_part;
+            diff += sky_and_bounces(from, dir, gseed, factor, dist, bounce_part, diff_t) + pt.lunit.z * bounce_part;
+            if (pt.more.z > 0.0 && rough < pt.more.w) spec += specular_ray(from, N, V, rough, f0, gseed, factor, dist, spec_t);
+        } else
+#endif
+        {
+            if (escapes(from, dir, 0u)) diff += sky_radiance(dir);
+            else atomicAdd(s_cnt[kCntSkyHit], 1u);
+        }
+    }
+}
+
+/// The scaled pass: one invocation for a block of scale x scale pixels, at the block's sample pixel (pt.scaled.yz): the indirect light into the two signals at the scaled pixel gs, the planes the plug-in's front pass reads
+/// (rt_pt_policy.h kPlaneDiffuse, kPlaneSpecular, at the scaled coordinates). A sample pixel the full-size pass did not cover (no guide, the sky, an emitter) gets nothing
+void scaled_pass(ivec2 gs) {
+    const int S = pt.scaled.x, W = pt.size.x;
+    if (any(greaterThanEqual(gs, (pt.size.xy + (S - 1)) / S))) return;
+    const ivec2 g = min(gs * S + pt.scaled.yz, pt.size.xy - 1);
+    const int cur_plane = (pt.frame.z & 8) == 0 ? 1 : 5;
+    const vec4 st = imageLoad(accum, g + ivec2(cur_plane * W, 0));
+    vec4 out_d = vec4(0.0, 0.0, 0.0, kNoHit), out_s = vec4(0.0, 0.0, 0.0, kNoHit);
+    if (st.x > 0.0) {
+        const vec4 nr = texelFetch(guide_normal, g, 0);
+        const vec3 N = nr.xyz / max(length(nr.xyz), 1e-4);
+        const vec3 albedo = texelFetch(guide_albedo, g, 0).rgb;
+        const vec4 sp = texelFetch(guide_specular, g, 0);
+        const vec3 P = world_of(g, texelFetch(scene_depth, g, 0).r);
+        const float dist = st.x, rough = clamp(nr.w, 0.0, 1.0);
+        const vec3 V = normalize(pt.eye.xyz - P);
+        const vec3 from = P + N * (0.01 + 0.002 * dist);
+        const float factor = pt.decode.w > 0.0 ? pt.decode.w : (calib.v[0] > 0.0 ? calib.v[0] : 1.0);
+        vec3 diff, spec;
+        float diff_t, spec_t;
+        indirect_light(P, N, V, rough, sp.rgb, from, dist, gs, factor, diff, spec, diff_t, spec_t);
+        const vec3 spec_albedo = max(specular_albedo(sp.rgb, rough, max(dot(N, V), 1e-3)), vec3(0.02));
+        const bool finite = !any(isnan(diff)) && !any(isinf(diff)) && !any(isnan(spec)) && !any(isinf(spec));
+        if (finite) out_d = vec4(diff, diff_t), out_s = vec4(spec / spec_albedo, spec_t);
+        const int view = pt.size.w;
+        if (view >= 6 && view <= 10) {   // (the traced signals, each a block of its pixel's size: what the plug-in is given)
+            const vec3 raw = view == 6 ? out_d.rgb : view == 7 ? out_s.rgb : view == 8 ? vec3(1.0 / (1.0 + diff_t), 1.0 / (1.0 + spec_t), 0.0) : view == 9 ? spec_albedo : albedo;
+            const vec3 shown = pow(max(view >= 8 ? raw : raw / (1.0 + raw), vec3(0.0)), vec3(2.2));
+            for (int j = 0; j < S; j++)
+                for (int i = 0; i < S; i++) {
+                    const ivec2 q = gs * S + ivec2(i, j);
+                    if (all(lessThan(q, pt.size.xy))) imageStore(scene, q, vec4(shown, 1.0));
+                }
+        }
+    }
+    imageStore(accum, gs + ivec2(3 * W, 0), out_d);
+    imageStore(accum, gs + ivec2(4 * W, 0), out_s);
+}
+
 void main() {
     const uint lid = gl_LocalInvocationIndex;
     if (lid < 32u) s_cnt[lid] = 0u;
@@ -435,12 +509,15 @@ void main() {
     memoryBarrierShared();
     barrier();
     const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
-    if (all(lessThan(g, pt.size.xy))) {
+    if (pt.scaled.w == 1) {
+        scaled_pass(g);
+    } else if (all(lessThan(g, pt.size.xy))) {
         atomicAdd(s_cnt[kCntPixels], 1u);
         const float d = texelFetch(scene_depth, g, 0).r;
         const int view = pt.size.w;
         const bool picture = pt.size.z == 1 && (pt.frame.z & 2) != 0;
         const int cur_plane = (pt.frame.z & 8) == 0 ? 1 : 5, prev_plane = 6 - cur_plane;   // (the surface stamps: this frame's plane and the frame before's)
+        const bool scaled_mode = pt.scaled.x > 1;   // (the indirect light is the scaled pass's: this pass makes the sun's direct light, at full size, into plane 0)
         if (d > 0.999) atomicAdd(s_cnt[kCntFar3], 1u);
         if (d > 0.9999) atomicAdd(s_cnt[kCntFar4], 1u);
         if (d >= 1.0) {
@@ -582,37 +659,33 @@ void main() {
                             const float alpha = rough * rough;
                             spec += pt.sun_col.rgb * fresnel(sp.rgb, v_dot_h) * (ggx(n_dot_h, alpha) * visibility(n_dot_l, n_dot_v, rough) * n_dot_l) * factor * pt.sun_col.w;
                         }
-                        {
-                            vec3 diffuse_l, highlight_l;
-                            uint ray_l;
-                            bool had_l;
-                            lights_reservoir(P, N, V, rough, sp.rgb, true, g, 8u, factor, diffuse_l, highlight_l, ray_l, had_l, 0u);
-                            diff += diffuse_l, spec += highlight_l;
-                            if (had_l) {
-                                atomicAdd(s_cnt[kCntLightPicks], 1u);
-                                atomicAdd(s_cnt[kCntLightRays], ray_l);
-                                atomicAdd(s_cnt[kCntPaths], ray_l);
-                            }
-                        }
-                        {
-                            const vec3 dir = cosine_dir(N, square(g, 2u));
-                            atomicAdd(s_cnt[kCntPaths], 1u);
-#ifdef BOUNCE
-                            if (pt.bounce.x > 0.0) {
-                                vec3 bounce_part;
-                                diff += sky_and_bounces(from, dir, g, factor, dist, bounce_part, diff_t) + pt.lunit.z * bounce_part;
-                                if (pt.more.z > 0.0 && rough < pt.more.w) spec += specular_ray(from, N, V, rough, sp.rgb, g, factor, dist, spec_t);
-                            } else
-#endif
-                            {
-                                if (escapes(from, dir, 0u)) diff += sky_radiance(dir);
-                                else atomicAdd(s_cnt[kCntSkyHit], 1u);
-                            }
+                        if (!scaled_mode) {
+                            vec3 d_i, s_i;
+                            indirect_light(P, N, V, rough, sp.rgb, from, dist, g, factor, d_i, s_i, diff_t, spec_t);
+                            diff += d_i, spec += s_i;
                         }
                         const vec3 spec_albedo = max(specular_albedo(sp.rgb, rough, n_dot_v0), vec3(0.02));
                         const vec3 colour = albedo * diff + spec;
                         const bool finite = !any(isnan(colour)) && !any(isinf(colour)) && !any(isnan(diff)) && !any(isinf(diff)) && !any(isnan(spec)) && !any(isinf(spec));
-                        if ((pt.frame.z & 4) != 0) {
+                        if (scaled_mode) {
+                            // the sun's direct light, at full size: albedo * its diffuse + its highlight, whole, into plane 0, a running mean of sunacc frames while the camera stands (cuts.w frames, 1 or 0: this frame's alone)
+                            const vec3 sun_rad = albedo * diff + spec;
+                            vec4 sun_out = vec4(0.0, 0.0, 0.0, 1.0);
+                            if (!any(isnan(sun_rad)) && !any(isinf(sun_rad))) {
+                                const uint cap = uint(max(pt.cuts.w, 1));
+                                const vec4 old = imageLoad(accum, g);
+                                uint n = cap > 1u && old.a > 0.0 ? uint(old.a + 0.5) : 0u;
+                                if (n > 0u) {
+                                    const vec4 was = imageLoad(accum, g + ivec2(prev_plane * pt.size.x, 0));
+                                    if (was.x <= 0.0 || abs(dist - was.x) > pt.mover.w * dist || length(N.xy - was.yz) > 0.2 || abs(luma(albedo) - was.w) > 0.12) n = 0u;
+                                }
+                                const uint n_new = min(n + 1u, cap);
+                                sun_out = vec4(n == 0u ? sun_rad : mix(old.rgb, sun_rad, 1.0 / float(n_new)), float(n_new));
+                            }
+                            imageStore(accum, g, sun_out);
+                            if (view == 16) imageStore(scene, g, vec4(max(sun_out.rgb, vec3(0.0)), 1.0));
+                            atomicAdd(s_cnt[kCntWritten], 1u);
+                        } else if ((pt.frame.z & 4) != 0) {
                             // D1: the two signals of this frame are all the pass keeps; the denoiser (rt_pd.comp) makes the picture of them. Zero where they are not finite
                             imageStore(accum, g + ivec2(3 * pt.size.x, 0), vec4(finite ? diff : vec3(0.0), diff_t));
                             imageStore(accum, g + ivec2(4 * pt.size.x, 0), vec4(finite ? spec / spec_albedo : vec3(0.0), spec_t));

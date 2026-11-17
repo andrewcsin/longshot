@@ -23,6 +23,12 @@ struct Row {
     uint8_t real = kept::kShadowOnly;   // (rt_kept_policy.h Real)
     uint64_t frame = 0;                 // (the present it was placed at: a fresh row is of this frame only)
 };
+/// A row made field by field: a positional initializer of Row put the swaying-cloth flag before `real` once, `real` took the present's number (a byte that indexed the report's arrays past their end: a crash in report_kept)
+Row make_row(const Item& item, int source, uint64_t seen, bool mesh, uint8_t real, uint64_t frame) {
+    Row r;
+    r.item = item, r.source = static_cast<int8_t>(source), r.seen = seen, r.mesh = mesh, r.real = real < kept::kReals ? real : static_cast<uint8_t>(kept::kShadowOnly), r.frame = frame;
+    return r;
+}
 struct State {
     std::mutex mu;
     bool collect = false;
@@ -153,7 +159,7 @@ void note(uint32_t row, int source, const Item& item, uint64_t seen, bool shown)
     if (!wanted()) return;
     State& S = st();
     std::lock_guard lk(S.mu);
-    set_row(S, row, {item, static_cast<int8_t>(source), seen, false, kept::real_of(source, shown, source < 0), S.presents});
+    set_row(S, row, make_row(item, source, seen, false, kept::real_of(source, shown, source < 0), S.presents));
     if (source < 0) {
         S.camera.add(item);
         if (S.collect) S.total.camera_instances++, S.total.camera_tris += item.tris;
@@ -174,7 +180,7 @@ void note_mesh(uint32_t row, int source, uint32_t triangles, uint32_t mask, uint
     std::lock_guard lk(S.mu);
     Item it;
     it.tris = triangles, it.mask = mask, it.program = program;
-    set_row(S, row, {it, static_cast<int8_t>(source), 0, true, source < 0 ? kept::kDrawnNow : kept::kShadowOnly, S.presents});
+    set_row(S, row, make_row(it, source, 0, true, source < 0 ? kept::kDrawnNow : kept::kShadowOnly, S.presents));
     if (!S.collect) return;
     if (source < 0) S.camera_mesh_n++, S.camera_mesh_tris += triangles;
     else S.casters.push_back({static_cast<Source>(source), it, false});
@@ -205,7 +211,8 @@ void report_kept(uint64_t presents, uint32_t inst_base, const std::function<bool
         const Row& r = S.rows[row];
         if (r.source == -2) continue;
         if (row >= inst_base ? r.frame + 1 < presents : !store_live(row)) continue;
-        n[r.real]++, tris[r.real] += r.item.tris;
+        const size_t k = std::min<size_t>(r.real, kept::kReals - 1);   // (a row made field by field: never past the arrays)
+        n[k]++, tris[k] += r.item.tris;
         if (r.real == kept::kKept && (r.item.mask & 3u)) with_class++;
     }
     logf("vk: rt kept: instances now: %llu real and drawn now (%llu triangles), %llu real and kept (%llu triangles; %llu of them carry the camera class 0x01 or 0x02, the rest 0x80), %llu shadow-only (%llu triangles); keptclass %d; "

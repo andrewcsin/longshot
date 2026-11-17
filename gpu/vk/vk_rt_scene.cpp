@@ -3062,7 +3062,7 @@ bool xfb_cloth_note(State& S, const NvnState& s, const Program& p, const DrawArg
     x.cloth = true, x.cloth_cascade = cascade, x.note = n;
     xfb_pending = x;
     xfb_wanted = true;
-    cloth::fix_taken((uint32_t)d.count / 3, cascade, n.mask == kCutout);
+    cloth::fix_taken(static_cast<uint32_t>(d.count) / 3, cascade, n.mask == kCutout);
     return true;
 }
 

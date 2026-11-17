@@ -945,6 +945,12 @@ class Safety(Case):
 
 
 class Listings(Case):
+    def test_the_switch_the_tool_reads_is_in_the_development_guide(self):
+        source = (ROOT / "scripts" / "longshot_save_editor.py").read_text(encoding="utf-8")
+        docs = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
+        for name in sorted(set(re.findall(r'environ\.get\("(LONGSHOT_[A-Z_]+)"', source))):
+            self.assertIn("| `%s=" % name, docs, "%s has no row in docs/development.md's switch table" % name)
+
     def test_targets_items_and_places(self):
         make_save_folder(self.save, self.game)
         code, out, _ = self.run_main("targets")

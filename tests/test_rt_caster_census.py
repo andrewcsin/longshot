@@ -41,6 +41,9 @@ def main():
     place = scene[scene.index("const auto place = [&]("):]
     need(place.index("in.mask = n.late") < place.index("casters::note(row, census_src, item,"), "the census is told what place() made, after the mask is set")
     casters = (VK / "vk_rt_casters.cpp").read_text(encoding="utf-8")
+    # a row is made field by field: a positional initializer of Row put a field before `real`, `real` took the present's number and indexed report_kept's arrays past their end (the check1 build's crash)
+    need("set_row(S, row, make_row(" in casters and casters.count("make_row(") == 3 and "S.presents});" not in casters, "rows are made by make_row, never by a positional initializer")
+    need("const size_t k = std::min<size_t>(r.real, kept::kReals - 1);" in casters and "r.real = real < kept::kReals ? real :" in casters, "a row's class is clamped where it is made and where it indexes")
     need('env_on("RX_VK_RT_CASTER_CENSUS")' in casters and "presents % 600 == 599" in casters and "report(S)" in casters, "the census is behind RX_VK_RT_CASTER_CENSUS and logs every 600 presents")
     policy = (VK / "rt_pt_policy.h").read_text(encoding="utf-8")
     shader = (VK / "shaders" / "rt_pt.comp").read_text(encoding="utf-8")

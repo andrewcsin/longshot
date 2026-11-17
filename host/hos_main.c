@@ -57,13 +57,30 @@ const char *hos_version(void) { return LONGSHOT_VERSION; }   /* (discord_rpc.c's
    through MkwVkHost perf_info): "" while no save is loaded (before one, and back at the title) */
 static SRWLOCK map_lock = SRWLOCK_INIT;
 static char map_now[100];
+static SRWLOCK perf_pose_lock = SRWLOCK_INIT;
+static float perf_pose_now[5];
+static int perf_pose_valid;
+static volatile LONG perf_pose_enabled;
 void hos_movie_stats(int64_t out[5]);   /* nn_video.c */
-const char *hos_perf_info(char *map, int cap, int64_t movie[5]) {
+const char *hos_perf_info(char *map, int cap, int64_t movie[5], float pose[5], int *has_pose) {
     AcquireSRWLockShared(&map_lock);
     snprintf(map, (size_t)cap, "%s", map_now);
     ReleaseSRWLockShared(&map_lock);
     hos_movie_stats(movie);
+    AcquireSRWLockShared(&perf_pose_lock);
+    *has_pose = perf_pose_valid;
+    if (perf_pose_valid) memcpy(pose, perf_pose_now, sizeof perf_pose_now);
+    ReleaseSRWLockShared(&perf_pose_lock);
     return LONGSHOT_VERSION;
+}
+
+void hos_perf_tracking(int enabled) {
+    InterlockedExchange(&perf_pose_enabled, enabled != 0);
+    if (!enabled) {
+        AcquireSRWLockExclusive(&perf_pose_lock);
+        perf_pose_valid = 0;
+        ReleaseSRWLockExclusive(&perf_pose_lock);
+    }
 }
 
 #ifdef A64_MEM_ZERO
@@ -1342,6 +1359,31 @@ static float oot_load_float(Ctx *c, uint64_t addr) {
     return value;
 }
 
+/* The opt-in performance sample's latest Link position and gameplay camera angles. No game memory is read while unticked. */
+static void oot_perf_pose(Ctx *c, uint64_t actor) {
+    if (!InterlockedCompareExchange(&perf_pose_enabled, 0, 0)) return;
+    const uint64_t view = oot_gameplay_view(c);
+    if (!view) {
+        AcquireSRWLockExclusive(&perf_pose_lock);
+        perf_pose_valid = 0;
+        ReleaseSRWLockExclusive(&perf_pose_lock);
+        return;
+    }
+    float pose[5] = {oot_load_float(c, actor + 796), oot_load_float(c, actor + 800), oot_load_float(c, actor + 804),
+                     oot_load_float(c, view + 0x1a4), oot_load_float(c, view + 0x18c)};
+    for (int i = 0; i < 5; i++)
+        if (!isfinite(pose[i])) {
+            AcquireSRWLockExclusive(&perf_pose_lock);
+            perf_pose_valid = 0;
+            ReleaseSRWLockExclusive(&perf_pose_lock);
+            return;
+        }
+    AcquireSRWLockExclusive(&perf_pose_lock);
+    memcpy(perf_pose_now, pose, sizeof pose);
+    perf_pose_valid = 1;
+    ReleaseSRWLockExclusive(&perf_pose_lock);
+}
+
 static _Thread_local uint64_t flight_transform_controller;
 static _Thread_local uint64_t flight_pose_actor;
 static _Thread_local float flight_transform_yaw;
@@ -1391,6 +1433,7 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     static uint64_t flying_actor, marked_actor, marked_controller;
     static int64_t last_tick, last_player_tick;
     static float target[3], velocity[3], mark[3], yaw;
+    oot_perf_pose(c, actor);
     int flying = rx_option(HOS_OPT_CHEAT_FLIGHT, 0) > 0;
     /* An event that takes Link (a map change he flew into, the age toggle's, a cutscene) waits for him to stand, and the
        flight holds him in the air: the screen the event had faded stayed black until the flight was switched off, and a

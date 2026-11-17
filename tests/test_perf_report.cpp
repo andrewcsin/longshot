@@ -87,7 +87,9 @@ int main() {
         mc.driver = "radv Mesa 25.2.4", mc.cpu = "AMD Ryzen 7 7800X3D", mc.upscaler = "FSR 3.1", mc.preset = "High";
         mc.vram_gb = 16, mc.ram_gb = 32, mc.fps_cap = 60;
         pr::Memory mem{5.25, 15.5, 7.75};
-        const std::string j = pr::summary_json(mc, true, 312.5, "Kokiri Forest (child)", &mem, maps);
+        std::vector<pr::PositionSample> samples(1);
+        samples[0] = {"Kokiri Forest (child)", -123.5, 4, 98.25, -1.2, 0.25, 60, 59, 2, 1000, 800};
+        const std::string j = pr::summary_json(mc, true, 312.5, "Kokiri Forest (child)", &mem, maps, samples);
         CHECK("version 1", j.rfind("{\"v\":1,", 0) == 0);
         CHECK("quotes escaped", j.find("\"AMD \\\"Radeon\\\" RX 7800 XT\"") != std::string::npos);
         CHECK("the map", j.find("\"Kokiri Forest (child)\":{\"new\":true,") != std::string::npos);
@@ -96,7 +98,12 @@ int main() {
         CHECK("hitches", j.find("\"hitches\":{\"pipeline_wait\":1,") != std::string::npos);
         CHECK("memory", j.find("\"memory\":{\"vram_used_gb\":5.25,\"vram_allowed_gb\":15.5,\"ram_used_gb\":7.75}") != std::string::npos);
         CHECK("numbers", j.find("\"session_s\":312.5,") != std::string::npos && j.find("\"fps_cap\":60,") != std::string::npos);
+        CHECK("per-second position and view", j.find("\"samples\":[{\"map\":\"Kokiri Forest (child)\",\"x\":-123.5,\"y\":4,\"z\":98.25,\"yaw\":-1.2,\"pitch\":0.25,\"frames\":60,\"frame_ms\":1000,\"gpu_frames\":59,\"gpu_ms\":800,\"hitches\":2}") != std::string::npos);
         CHECK("closed", j.back() == '}' && std::count(j.begin(), j.end(), '{') == std::count(j.begin(), j.end(), '}'));
+
+        std::vector<pr::PositionSample> five_minutes(300, samples[0]);
+        const std::string batch = pr::summary_json(mc, true, 312.5, "Kokiri Forest (child)", &mem, maps, five_minutes);
+        CHECK("five-minute one-second batch fits the sender and API limits", batch.size() < 60 * 1024);
     }
 
     // the kernel out of the Bug report's system line

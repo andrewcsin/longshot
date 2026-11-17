@@ -1,6 +1,6 @@
 /* (longshot) The performance summary (perf_report.cpp gathers it, the launcher sends it: nx2/perf_report.py): what a
    player who ticked "Send performance statistics" in the launcher sends about their frames, split by the map they were
-   on. Every few minutes and at the end the game writes one summary, the counts since the one before, into the game folder's
+   on. Frame totals are sampled every second with Link's position and camera view. Every few minutes and at the end the game writes one summary into the game folder's
    perf_pending folder; the launcher sends them to the perf relay (Longshot-api's telemetry, /telemetry/perf: telemetry/perf there, whose
    format this is) at its next start, and deletes them.
 
@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "fps_stats.h"
 
@@ -117,6 +118,14 @@ struct MapTotals {
     }
 };
 
+/// One second of performance at a map position and gameplay camera angle.
+struct PositionSample {
+    std::string map;
+    double x = 0, y = 0, z = 0, yaw = 0, pitch = 0;
+    uint64_t frames = 0, gpu_frames = 0, hitches = 0;
+    double frame_ms = 0, gpu_ms = 0;
+};
+
 /// usual_ms: the recent average frame. A hitch is measured against the longer of it and the target: a game the GPU holds
 /// at 20 fps under a 60 cap has slow frames, not stutters (its fps says so), and each of its frames would be one otherwise
 inline void add_frame(MapTotals& m, const fps_stats::Frame& f, const Waits& w, double target_ms, double last_ms,
@@ -167,6 +176,15 @@ inline std::string json_num(double v) {
     return s;
 }
 
+inline std::string json_signed_num(double v) {
+    char b[32];
+    snprintf(b, sizeof b, "%.3f", v);
+    std::string s = b;
+    s.erase(s.find_last_not_of('0') + 1);
+    if (s.back() == '.') s.pop_back();
+    return s;
+}
+
 template <class T, size_t N>
 std::string json_list(const T (&v)[N]) {
     std::string out = "[";
@@ -176,7 +194,7 @@ std::string json_list(const T (&v)[N]) {
 
 /// The summary, as the relay takes it (version 1)
 inline std::string summary_json(const Machine& m, bool first, double session_s, const std::string& map, const Memory* mem,
-                                const std::map<std::string, MapTotals>& maps) {
+                                const std::map<std::string, MapTotals>& maps, const std::vector<PositionSample>& samples = {}) {
     std::string o = "{\"v\":1,\"version\":" + json_text(m.version, 40) + ",\"release\":" + (m.release ? "true" : "false") +
                     ",\"first\":" + (first ? "true" : "false") + ",\"session_s\":" + json_num(session_s) +
                     ",\"os\":" + json_text(m.os, 60) + ",\"kernel\":" + json_text(m.kernel, 60) +
@@ -207,7 +225,16 @@ inline std::string summary_json(const Machine& m, bool first, double session_s, 
              ",\"fallbacks\":" + std::to_string(t.movie_fallbacks) + "}}";
         comma = true;
     }
-    return o + "}}";
+    o += "},\"samples\":[";
+    for (size_t i = 0; i < samples.size(); i++) {
+        const auto& s = samples[i];
+        o += std::string(i ? "," : "") + "{\"map\":" + json_text(s.map) + ",\"x\":" + json_signed_num(s.x) +
+             ",\"y\":" + json_signed_num(s.y) + ",\"z\":" + json_signed_num(s.z) + ",\"yaw\":" + json_signed_num(s.yaw) +
+             ",\"pitch\":" + json_signed_num(s.pitch) + ",\"frames\":" + std::to_string(s.frames) +
+             ",\"frame_ms\":" + json_num(s.frame_ms) + ",\"gpu_frames\":" + std::to_string(s.gpu_frames) +
+             ",\"gpu_ms\":" + json_num(s.gpu_ms) + ",\"hitches\":" + std::to_string(s.hitches) + "}";
+    }
+    return o + "]}";
 }
 
 /// "6.12.3-arch1-1" out of uname's release, "10.0.26100" out of Windows' version: the relay cuts them to major.minor

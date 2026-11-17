@@ -4796,9 +4796,12 @@ void reuse_retire_frame() {
         else ++it;
     }
 }
-/// (longshot) A finalized texture the GPU drew whose storage the game has since written over (the CPU wrote three quarters of it or more
-/// since it was finalized): its image holds nothing that memory holds on the console, and a draw that sampled it would take the
-/// memory's contents over its texels (texture_touch). Only a texture of 32 KB or more: a small one shares its pages with what the game
+/// (longshot) A finalized texture the GPU drew whose storage the game has since written over (the CPU wrote all of it since it was
+/// finalized, or three quarters of it where drawn_writeback.h dealt with its texels): its image holds nothing that memory holds on the
+/// console, and a draw that sampled it would take the memory's contents over its texels (texture_touch). The quarter the game did not
+/// write over is in memory only for a texture whose write-back was done for this drawing (written_back_for: a mip chain, up to 1 MB;
+/// written, or the memory was the CPU's already); one that write-back never covers (one level, or larger) has it only in its image, so
+/// it goes when all of its storage is written over. Only a texture of 32 KB or more: a small one shares its pages with what the game
 /// keeps beside it, and a write there says nothing of it. The eviction pass lets such a texture go whatever the budget says
 bool finalized_obsolete(const Texture& t) {
     if (!t.released || !t.gpu_written || t.gpu >= (1ull << 40) || t.guest_size < (32ull << 10)) return false;
@@ -4807,7 +4810,7 @@ bool finalized_obsolete(const Texture& t) {
     memory_written_runs(t.guest, t.guest_size, t.release_gen, written);
     uint64_t sum = 0;
     for (const auto& r : written) sum += r.second - r.first;
-    return sum * 4 >= t.guest_size * 3;
+    return t.written_back_for == t.last_written ? sum * 4 >= t.guest_size * 3 : sum >= t.guest_size;
 }
 void texture_complete_writes(uint64_t completed) {
     std::lock_guard lk(gpu_wrote_mu);

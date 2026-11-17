@@ -117,6 +117,7 @@ struct Live {
     // the materials' own emission (the glow of a surface the light lands on: emission=1, the default)
     bool emission = true;      // (emission=0|1: a path that lands on a glowing surface takes its glow, and a covered pixel that shows one has it: rt_scene_emission.comp's record, the mean of the glow)
     float emis_clamp = 200.0f; // (emisclamp=<luminance>: the most one hit or pixel adds: a firefly's cap, generous)
+    bool emis_measure = true;  // (emismeasure=0|1: the game's own colour at the pixels of a glowing slot is measured into a running mean per slot: what a path that lands on a slot of alpha 3 (a glowing class with no mean of its own) takes)
     float emis_gain = 1.0f;    // (emisgain=<x>: the emission record's gain)
     float emis_pattern = 2.0f; // (emispattern=<x>: a pixel's own emission is the mean times the game's colour over the mean, at most this many times: a stained glass keeps its pattern; 0: the flat mean)
     // the lights' relative cut and floor (the deferred way's, rt_di_policy.h), default off
@@ -180,6 +181,7 @@ inline bool live_word(Live& l, const char* w) {
         else l.probe_x = l.probe_y = -1.0f;
     } else if ((v = value("lateprobe"))) l.late_probe = std::min(std::max(std::atoi(v), 0), 1000);
     else if ((v = value("emission"))) l.emission = std::atoi(v) != 0;
+    else if ((v = value("emismeasure"))) l.emis_measure = std::atoi(v) != 0;
     else if ((v = value("emisclamp"))) l.emis_clamp = num(v, 0.1f, 100000.0f, l.emis_clamp);
     else if ((v = value("emisgain"))) l.emis_gain = num(v, 0.0f, 1000.0f, l.emis_gain);
     else if ((v = value("emispattern"))) l.emis_pattern = num(v, 0.0f, 100.0f, l.emis_pattern);
@@ -216,7 +218,7 @@ inline Live live_from_env() {
                                                                   {"RX_VK_RT_PT_SETTLE", "settle"},   {"RX_VK_RT_PT_LOG", "log"},       {"RX_VK_RT_PT_SKYCOLOR", "skycolor"},
                                                                   {"RX_VK_RT_PT_LIGHTS", "lights"},   {"RX_VK_RT_PT_CANDS", "cands"}, {"RX_VK_RT_PT_LIGHTGAIN", "lightgain"}, {"RX_VK_RT_PT_BOUNCE", "bounce"},
                                                                   {"RX_VK_RT_PT_BOUNCEGAIN", "bouncegain"}, {"RX_VK_RT_PT_BOUNCEAMB", "bounceamb"}, {"RX_VK_RT_PT_HIT", "hit"},
-                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
+                                                                  {"RX_VK_RT_PT_DEPTH", "depth"}, {"RX_VK_RT_PT_SUNALPHA", "sunalpha"}, {"RX_VK_RT_PT_BOUNCEALPHA", "bouncealpha"}, {"RX_VK_RT_PT_PTSCALE", "ptscale"}, {"RX_VK_RT_PT_LATEKEEP", "latekeep"}, {"RX_VK_RT_PT_LATECOPY", "latecopy"}, {"RX_VK_RT_PT_PROBEPIXEL", "probepixel"}, {"RX_VK_RT_PT_EMISSION", "emission"}, {"RX_VK_RT_PT_EMISMEASURE", "emismeasure"}, {"RX_VK_RT_PT_EMISCLAMP", "emisclamp"}, {"RX_VK_RT_PT_EMISGAIN", "emisgain"}, {"RX_VK_RT_PT_EMISPATTERN", "emispattern"}, {"RX_VK_RT_PT_LIGHTCUT", "lightcut"}, {"RX_VK_RT_PT_LIGHTFLOOR", "lightfloor"}, {"RX_VK_RT_PT_PTJITTER", "ptjitter"}, {"RX_VK_RT_PT_SUNACC", "sunacc"}, {"RX_VK_RT_PT_SPECALPHA", "specalpha"}, {"RX_VK_RT_PT_FLATFROM", "flatfrom"}, {"RX_VK_RT_PT_RRMIN", "rrmin"}, {"RX_VK_RT_PT_SPEC", "spec"}, {"RX_VK_RT_PT_SPECROUGH", "specrough"},
                                                                   {"RX_VK_RT_PT_MOVERS", "movers"}, {"RX_VK_RT_PT_MOVEKEEP", "movekeep"}, {"RX_VK_RT_PT_MOVELUMA", "moveluma"}, {"RX_VK_RT_PT_MOVEDIST", "movedist"}, {"RX_VK_RT_PT_MOTIONDIST", "motiondist"}};
     for (const auto& m : map) {
         const char* e = std::getenv(m.env);
@@ -422,9 +424,12 @@ enum : uint32_t {
     kCntEmitSum,                               // (their luminance, after the clamp, summed x 16)
     kCntEmitMax,                               // (the largest one, before the clamp, x 16)
     kCntEmitPixels,                            // (covered pixels that showed their own surface's emission)
+    kCntEmitCmpN = 652,                        // (slots of #727's glow family measured this frame: compared with their record)
+    kCntEmitRec,                               // (their records' luminance summed x 16)
+    kCntEmitMeas,                              // (their measured luminance summed x 16)
     kCntWords,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntWords == 652 && kCntWords <= 704, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntWords == 655 && kCntWords <= 704, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -485,6 +490,7 @@ struct Snapshot {
     int sunacc = 0;
     AlphaMode bounce_alpha = AlphaMode::kBits, spec_alpha = AlphaMode::kBits;   // (the levers' values)
     int sun_alpha = 0;
+    bool emis_measure = false;                      // (emismeasure on)
     bool emission = false;                          // (emission on)
     float emis_clamp = 0.0f;
     bool sun_exact = false;   // (the sun's rays had the game's texture for the cut-outs' candidates this frame)
@@ -573,6 +579,14 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       "%u covered pixels showed their own surface's emission",
                       s.lights ? "the stand-in lights and the emission" : "the emission alone, no lights", c.w[kCntEmitHits], c.w[kCntEmitHits] ? static_cast<double>(c.w[kCntEmitSum]) / 16.0 / c.w[kCntEmitHits] : 0.0, static_cast<double>(s.emis_clamp),
                       static_cast<double>(c.w[kCntEmitMax]) / 16.0, c.w[kCntEmitPixels]);
+        at = static_cast<int>(std::strlen(buf));
+    }
+    if (s.emission && s.emis_measure && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
+                      "\nvk: rt path: measured emission (the game's own colour at a glowing slot's pixels, a running mean a slot): %u slots of #727's glow family were measured this frame; their records' mean luminance %.3f, the measured %.3f (ratio %.2f: if they agree "
+                      "the measurement can replace the record everywhere)",
+                      c.w[kCntEmitCmpN], c.w[kCntEmitCmpN] ? static_cast<double>(c.w[kCntEmitRec]) / 16.0 / c.w[kCntEmitCmpN] : 0.0, c.w[kCntEmitCmpN] ? static_cast<double>(c.w[kCntEmitMeas]) / 16.0 / c.w[kCntEmitCmpN] : 0.0,
+                      c.w[kCntEmitRec] ? static_cast<double>(c.w[kCntEmitMeas]) / c.w[kCntEmitRec] : 0.0);
         at = static_cast<int>(std::strlen(buf));
     }
     if (c.w[kCntAlphaCand] > 0 && at > 0 && static_cast<size_t>(at) < sizeof buf) {

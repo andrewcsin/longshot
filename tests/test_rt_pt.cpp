@@ -207,6 +207,11 @@ int main() {
         const std::string t = pt::status_line(q, c);
         CHECK("the status says what the light is made of and the emission's counters", t.find("the light is made of the emission alone, no lights") != std::string::npos && t.find("40 hits carried one, 5.000 on average (after the clamp of 200), the largest 90.000") != std::string::npos &&
                                                                                            t.find("123 covered pixels showed their own") != std::string::npos);
+        q.emis_measure = true;
+        c.w[pt::kCntEmitCmpN] = 4, c.w[pt::kCntEmitRec] = 4 * 16 * 10, c.w[pt::kCntEmitMeas] = 4 * 16 * 8;
+        const std::string mt = pt::status_line(q, c);
+        CHECK("the measured emission against #727's record is said", mt.find("4 slots of #727's glow family were measured this frame; their records' mean luminance 10.000, the measured 8.000 (ratio 0.80") != std::string::npos);
+        CHECK("emismeasure is on by default and has its word", pt::Live{}.emis_measure);
         q.lights = true;
         CHECK("with the stand-in lights it says so", pt::status_line(q, c).find("the stand-in lights and the emission") != std::string::npos);
     }

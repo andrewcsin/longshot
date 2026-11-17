@@ -1653,6 +1653,19 @@ draw's light block and environment cube are read once a frame), the bit and two 
   cure. **Check (b), the sun's direction**: it is the game's own (`mask_note_draw`: the cascades' matrices in the scene's block, minus the depth row, turned to the world; the same as the light direction the mask's combine reads from its
   fragment buffer); the sky the cube shows is the game's, drawn by its own sky parameters, which are not read here: that the two agree is likely (the same time of day) and not proved; the status line's `sun read (colour ...)` and
   `view=sky` beside the shadows show it.
+- **Measured emission** (`emismeasure=0|1`, default 1; the interface written against, not yet provided by the scene). The emission record is written only by #727's glow family and the rupees; our window class (about 90 % of the Market's
+  emissive area) has none, and its fold is an upper bound, not a mean. **The game's own picture says how bright a glowing material is**: for each covered pixel whose material slot has an emission record (`a > 0.5`),
+  `pixel_emission` adds the game's colour at the pixel to the slot's sums (the calibration buffer's words after its 16 floats: 4096 slots x four words, red, green and blue x 16 as fixed point and the pixel count, then 4096 x four
+  words of running means and a weight); `rt_pt_slots.comp`, after the trace pass, one thread a slot, folds them into the slot's running mean (a fifth of the new mean while the slot was on the screen, all of it the first time), keeps
+  the mean of a slot that was not (its weight ages 0.5 % a frame, to nothing in about 800 frames) and clears the sums; the means are read by the hits (`measured_emission`). **The interface the scene must provide**: in the record
+  `materials.m[4096 + slot]`, **alpha 3 = "a glowing class that is on now and has no mean of its own"** (our window-program set, while the emitters' own rule says its glow is on: not dropped as dim), **rgb = an upper bound for
+  the class per channel (0 = none)**; **alpha 0 when it is off** (the time of day, as the lamp agent already does for a dead glow). For a slot of alpha 3: a hit takes the slot's measured mean (times its weight, each channel held to the
+  bound), and a covered pixel takes **the game's colour at the pixel itself** (the pattern for free), held to the bound. The glow family keeps its record (alpha 1 or 2), and **the status line compares the two** for the family slots
+  measured this frame (`measured emission:` line: the records' mean luminance, the measured one, their ratio): if they agree the measurement can replace the record everywhere. **The error**: the game's colour of a lit window holds
+  the game's lighting of the glass too, `albedo x ambient` (and a sun glint on the glass, which is why the pixel's emission is held to the bound and to `emisclamp`); at night, with the glow several units against an ambient of a
+  few tenths and a glass albedo of 0.1 to 0.3, that is a few percent of the glow and **subtracting it is not worth it**; at dusk it is larger and the class gate (alpha 3 only while the glow is on) is what keeps a sunlit
+  window by day from being measured: **a surface that is merely bright in the sun is never measured as emission, because nothing but a slot the scene marked alpha 3 takes the game's colour as its glow** (the sums go to every record
+  slot for the comparison, but only alpha 3 uses them). Unlit glows that are in no instance (bulbs, flames) stay out: they are the step after the triangles.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

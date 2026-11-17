@@ -1,0 +1,37 @@
+#version 460
+// The path-traced mode's measured emission (vk_rt_path.cpp, docs/ray-tracing.md, Path-traced mode, measured emission): the game's own picture says how bright a glowing material is. The trace pass adds, for each covered pixel
+// whose material slot has an emission record, the game's colour at the pixel to that slot's sums (the calibration buffer's words after its 16 floats: four words a slot, red, green, blue as fixed point x 16 and the pixels, then
+// the running means, four words a slot, red, green, blue as floats and a weight). This pass, one thread a slot, after the trace pass: folds the frame's sums into the slot's running mean (a fifth of the new mean while the
+// slot was on the screen, all of it the first time), keeps the mean of a slot that was not (its weight ages by 0.5 % a frame to nothing), clears the sums, and, for a slot of #727's glow family (the record's alpha 1 or 2) that
+// was measured this frame, adds its record's luminance and the measured one to the counters, to compare. Ours, not #727's.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std430) buffer Calib { float v[16]; uint s[]; } calib;
+layout(binding = 1, std430) readonly buffer Materials { vec4 m[]; } materials;
+layout(binding = 2, std430) buffer Counts { uint c[704]; } counts;
+const uint kCntEmitCmpN = 652u, kMeans = 16384u;
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+void main() {
+    const uint t = gl_GlobalInvocationID.y * 64u + gl_GlobalInvocationID.x;
+    if (t >= 4096u) return;
+    const uint at = t * 4u, mean_at = kMeans + t * 4u;
+    const uint n = calib.s[at + 3u];
+    const vec3 sum = vec3(float(calib.s[at]), float(calib.s[at + 1u]), float(calib.s[at + 2u])) / 16.0;
+    calib.s[at] = 0u, calib.s[at + 1u] = 0u, calib.s[at + 2u] = 0u, calib.s[at + 3u] = 0u;
+    vec3 mean = vec3(uintBitsToFloat(calib.s[mean_at]), uintBitsToFloat(calib.s[mean_at + 1u]), uintBitsToFloat(calib.s[mean_at + 2u]));
+    float weight = uintBitsToFloat(calib.s[mean_at + 3u]);
+    if (n > 0u) {
+        const vec3 now = sum / float(n);
+        mean = weight > 0.0 ? mix(mean, now, 0.2) : now;
+        weight = 1.0;
+        const vec4 rec = materials.m[4096u + t];
+        if (rec.a > 0.5 && rec.a < 2.5 && luma(rec.rgb) > 0.0) {   // (a slot of the glow family: its record and the measurement side by side)
+            atomicAdd(counts.c[kCntEmitCmpN], 1u);
+            atomicAdd(counts.c[kCntEmitCmpN + 1u], uint(min(luma(rec.rgb), 4000.0) * 16.0));
+            atomicAdd(counts.c[kCntEmitCmpN + 2u], uint(min(luma(mean), 4000.0) * 16.0));
+        }
+    } else {
+        weight *= 0.995;
+        if (weight < 0.02) weight = 0.0;
+    }
+    calib.s[mean_at] = floatBitsToUint(mean.r), calib.s[mean_at + 1u] = floatBitsToUint(mean.g), calib.s[mean_at + 2u] = floatBitsToUint(mean.b), calib.s[mean_at + 3u] = floatBitsToUint(weight);
+}

@@ -55,7 +55,8 @@ layout(binding = 4) uniform sampler2D guide_specular;   // (RGBA8: F0; the flags
 layout(binding = 5, r11f_g11f_b10f) uniform image2D scene;   // (the scene's colour: read and written by the invocation of its pixel alone)
 layout(binding = 6, rgba32f) uniform image2D accum;     // (six planes of the scene's width, rt_pt_policy.h kPlanes: the running mean's rgb and the frames it holds; at +width and at +5 width the surface stamps, this frame's and the frame before's in turn by the frame's parity (distance, normal x y, albedo's luminance); at +2 width (a restart's flag, the game's luminance); at +3 width this frame's diffuse irradiance and its hit distance; at +4 width its specular light over the specular albedo and its hit distance)
 layout(binding = 7, std430) buffer Counts { uint c[704]; } counts;      // (this frame's slot: rt_pt_policy.h kCnt*, then the histograms from kHistAt)
-layout(binding = 8, std430) readonly buffer Calib { float v[16]; } calib;   // (v[0]: the factor the median pass measured)
+layout(binding = 8, std430) buffer Calib { float v[16]; uint s[]; } calib;   // (v[0]: the factor the median pass measured; s: the measured emission's sums and means per material slot, rt_pt_slots.comp)
+const uint kSlotMeans = 16384u;   // (the words of the means, after the 4096 slots' sums)
 layout(binding = 9) uniform samplerCube sky_cube;       // (the game's environment cube, or a 1 x 1 stand-in: flags.z bit 0 says which)
 layout(binding = 10, std140, row_major) uniform PtFrame {
     mat4 inv_view_proj;   // (this frame's, as drawn: a texel and its depth to the world)
@@ -239,6 +240,16 @@ bool sun_escapes(vec3 from, vec3 dir, uint am) {
     return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
 }
 
+/// The measured mean of a slot's emission (the running mean of the game's own colour at the slot's pixels, rt_pt_slots.comp), times its weight (it ages out when the slot is not on the screen); each channel held to the
+/// record's rgb when that is above 0 (the scene's upper bound for the class)
+vec3 measured_emission(uint slot, vec3 bound) {
+    const uint at = kSlotMeans + slot * 4u;
+    const float w = uintBitsToFloat(calib.s[at + 3u]);
+    if (!(w > 0.0)) return vec3(0.0);
+    vec3 m = vec3(uintBitsToFloat(calib.s[at]), uintBitsToFloat(calib.s[at + 1u]), uintBitsToFloat(calib.s[at + 2u])) * w;
+    if (any(greaterThan(bound, vec3(0.0)))) m = min(m, bound);
+    return any(isnan(m)) || any(isinf(m)) ? vec3(0.0) : m;
+}
 /// The emission of the surface a covered pixel shows (emission=1): a short ray from the eye along the pixel's own ray, to just past its place, finds the instance there, whose custom index is its material slot; the slot's
 /// emission record (rt_scene_emission.comp: the mean of the glow, alpha 1 or 2) is the surface's own light, with no stand-in light and no light list. A patterned glow (a stained glass) keeps its pattern as the game's colour
 /// over the mean (emispattern: at most that many times; 0 the flat mean): a heuristic, which includes the game's lighting of the surface in the factor. Its luminance is held to emisclamp. Counted: the pixels that showed one
@@ -249,13 +260,26 @@ vec3 pixel_emission(vec3 P, float dist, vec3 game) {
     rayQueryInitializeEXT(q, tlas, RAYS_NEAREST, kMaskSun, pt.eye.xyz, 0.0, dir, dist * 1.003 + 0.02);
     PT_PROCEED(q, 1u)
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return vec3(0.0);
-    const vec4 e = materials.m[4096u + min(uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)), 4095u)];
+    const uint slot = min(uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)), 4095u);
+    const vec4 e = materials.m[4096u + slot];
     if (!(e.a > 0.5)) return vec3(0.0);
-    vec3 le = e.rgb * pt.emis.w;
-    const float mean_luma = luma(le);
-    if (!(mean_luma > 1e-6) || isnan(mean_luma) || isinf(mean_luma)) return vec3(0.0);
     const float gl = luma(game);
-    if (pt.emis.z > 0.0 && !isnan(gl) && !isinf(gl)) le *= clamp(gl / mean_luma, 0.0, pt.emis.z);
+    const bool game_ok = !isnan(gl) && !isinf(gl);
+    if (pt.probe.z != 0 && game_ok) {   // (emismeasure: this pixel's game colour goes to its slot's sums, for the running mean the hits read: rt_pt_slots.comp)
+        const vec3 gm = clamp(game, vec3(0.0), vec3(400.0));
+        atomicAdd(calib.s[slot * 4u], uint(gm.r * 16.0)), atomicAdd(calib.s[slot * 4u + 1u], uint(gm.g * 16.0)), atomicAdd(calib.s[slot * 4u + 2u], uint(gm.b * 16.0)), atomicAdd(calib.s[slot * 4u + 3u], 1u);
+    }
+    vec3 le = e.rgb * pt.emis.w;
+    if (e.a > 2.5) {
+        // alpha 3: a glowing class that is on and has no mean of its own: the game's colour at the pixel is its emission (the pattern for free), held to the record's rgb where that is above 0
+        if (!game_ok) return vec3(0.0);
+        le = clamp(game, vec3(0.0), vec3(400.0)) * pt.emis.w;
+        if (any(greaterThan(e.rgb, vec3(0.0)))) le = min(le, e.rgb * pt.emis.w);
+    } else {
+        const float mean_luma = luma(le);
+        if (!(mean_luma > 1e-6) || isnan(mean_luma) || isinf(mean_luma)) return vec3(0.0);
+        if (pt.emis.z > 0.0 && game_ok) le *= clamp(gl / mean_luma, 0.0, pt.emis.z);
+    }
     const float ll = luma(le);
     if (ll > pt.emis.y) le *= pt.emis.y / ll;
     atomicAdd(s_emit[3], 1u);
@@ -450,6 +474,7 @@ vec3 hit_emission(uint record) {
     const vec4 e = materials.m[4096u + min(record, 4095u)];
     if (!(e.a > 0.5)) return vec3(0.0);
     vec3 le = e.rgb * pt.emis.w;
+    if (e.a > 2.5) le = measured_emission(min(record, 4095u), e.rgb) * pt.emis.w;   // (alpha 3: a glowing class that is on, with no mean of its own: the slot's measured mean)
     float ll = luma(le);
     if (!(ll > 0.0) || isnan(ll) || isinf(ll)) return vec3(0.0);
     const float counted = ll;

@@ -35,3 +35,5 @@ build rt_pt_late.comp rt_pt_late_comp RT_PT_LATE_COMP_SPV
 # the exact test of the cut-outs' candidates in the game's texture (sunalpha=exact), the hit's builds with it: rt_alpha_exact_build.sh's way, the bindless table as set 1
 build rt_pt.comp rt_pt_hit_alpha_exact_comp RT_PT_HIT_ALPHA_EXACT_COMP_SPV -DBOUNCE -DHIT -DALPHA -DEXACT
 build rt_pt.comp rt_pt_hit_alpha_exact_fetch_comp RT_PT_HIT_ALPHA_EXACT_FETCH_COMP_SPV -DBOUNCE -DHIT -DALPHA -DEXACT -DFETCH
+# the measured emission: the slots' sums folded into their running means, one thread a slot, after the pass (emismeasure)
+build rt_pt_slots.comp rt_pt_slots_comp RT_PT_SLOTS_COMP_SPV

@@ -7233,21 +7233,21 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     if (p.fallback_task) {
         {   // (#2245 measurement, RX_VK_PASS_TIMING) the task stage as compute: named, per program, so the
             // grass/trees/ferns cull-and-emit cost shows in the RX_VK_PASS_TIMING report as itself.
-            char glab[96];
-            snprintf(glab, sizeof glab, "fb task prog %016llx", (unsigned long long)p.key);
+            char glab[96] = {};   // (only written when profiling is on; the span reads the label only then)
+            if (gprof_on()) snprintf(glab, sizeof glab, "fb task prog %016llx", (unsigned long long)p.key);
             GprofSpan gp_task(cmd, glab);
             if (!send(stages[0], false)) return false;
         }
         full_barrier(cmd);
         {   // (#2245 measurement) the mesh stage as compute: the geometry emission + per-corner record export
-            char glab[96];
-            snprintf(glab, sizeof glab, "fb mesh prog %016llx", (unsigned long long)p.key);
+            char glab[96] = {};
+            if (gprof_on()) snprintf(glab, sizeof glab, "fb mesh prog %016llx", (unsigned long long)p.key);
             GprofSpan gp_mesh(cmd, glab);
             if (!send(stages[1], true)) return false;
         }
     } else {
-        char glab[96];
-        snprintf(glab, sizeof glab, "fb mesh prog %016llx", (unsigned long long)p.key);
+        char glab[96] = {};
+        if (gprof_on()) snprintf(glab, sizeof glab, "fb mesh prog %016llx", (unsigned long long)p.key);
         GprofSpan gp_mesh(cmd, glab);
         if (!send(stages[0], true)) return false;
     }

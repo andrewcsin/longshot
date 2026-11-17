@@ -804,7 +804,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         k.told_bits = true;
         const int asked = rt_di::path_asked_bits(), run = mode();
         logf("vk: rt path: RX_VK_RT bits asked for %d (%s), running %d (%s)%s", asked, bits_text(asked).c_str(), run, bits_text(run).c_str(),
-             asked == run ? "" : ": the path-traced picture has the others' light itself, so they stand aside (RX_VK_RT_PT_ALSO=1 keeps them beside it for a comparison; the Ray tracing: show row and F8 then show the game's own picture)");
+             asked == run ? "" : ": the path-traced picture has the others' light itself, so they stand aside, but the reflections (bit 8), which keep running beside it for the water (a blended surface the mode does not light yet) (RX_VK_RT_PT_ALSO=1 keeps all of them for a comparison; the Ray tracing: show row and F8 then show the game's own picture)");
     }
     if (k.live.mode == pol::Mode::kOff || !scene_supported() || !guides.valid) return;
     Texture* color = at.n > 0 ? at.color[0] : nullptr;

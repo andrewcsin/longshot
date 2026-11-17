@@ -32,12 +32,13 @@ inline int gate(int mode) { return gate(mode, std::getenv("RX_VK_RT_DI_WAY"), st
 inline bool refused(int mode, const char* way, const char* guides) { return (mode & kBit) != 0 && (mode & kGiBit) == 0 && !deferred_possible(way, guides); }
 inline bool refused(int mode) { return refused(mode, std::getenv("RX_VK_RT_DI_WAY"), std::getenv("RX_VK_RT_GUIDES")); }
 
-/// The path-traced mode (bit 64) has the picture of every other part itself: its sun ray is the sun shadows' and the ambient occlusion's, its bounces the global illumination's, its specular ray the reflections', its
-/// reservoir the lamps' and the lantern lights'. With it on, the bits it does not need are not run (the passes, the patched lit programs, their rays), unless RX_VK_RT_PT_ALSO is on, which keeps them beside it for
+/// The path-traced mode (bit 64) has the picture of the other parts itself but the reflections': its sun ray is the sun shadows' and the ambient occlusion's, its bounces the global illumination's, its
+/// reservoir the lamps' and the lantern lights'; its specular ray is the reflections' on the surfaces it lights, but not on water (a blended surface it does not light). With it on, the bits it does not need are not run (the passes, the patched lit programs, their rays), unless RX_VK_RT_PT_ALSO is on, which keeps them beside it for
 /// a comparison. What the mode itself reads is made under its own bit or none: the lamp list and the grid (lamp_list_wanted), the guides and the hit records (bit 64), the scene's top level, the instance store, the
 /// cut-outs' bits and the bindless table (the scene's own switches)
 inline bool path_also(const char* also) { return also && *also && std::atoi(also) != 0; }
-inline int path_run_bits(int asked, const char* also) { return (asked & 64) != 0 && !path_also(also) ? 64 : asked; }
+/// (bit 8, the reflections, stays when it was asked for: the water is a blended lit surface the mode does not light, so it keeps the game's picture with the traced reflections, until the mode traces water itself)
+inline int path_run_bits(int asked, const char* also) { return (asked & 64) != 0 && !path_also(also) ? 64 | (asked & 8) : asked; }
 /// The bits asked for before the path-traced mode took the others' places (vk_rt_scene.cpp mode() records it, for the status line's first words)
 inline int& path_asked_bits() {
     static int bits = 0;

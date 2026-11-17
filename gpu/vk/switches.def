@@ -276,6 +276,8 @@ SW(RX_VK_LOWER_SKIP, diag, string, "empty: none skipped", "Comma list of program
 SW(RX_VK_LOW_SPEC, attempt, bool, "off", "Opt-in low-VRAM profile: first run starts on preset 1 without upscale filter, no staging blocks kept, no capture copy helpers.")
 SW(RX_VK_LOW_VRAM_MIPS, hw, bool, "on at Minimum's settings when the driver allows 4.5 GiB or less, or on an integrated GPU with 16 GB of RAM...", "=0 turns off the smaller texture limits (1024 wide, 8 MB) used on low-VRAM PCs at Minimum.")
 SW(RX_VK_MALLOC_TRIM_MB, tune, int, "192 MB free in the heap (64 while Linux memory pressure is on)", "Sets how many MB of free malloc arena memory trigger a malloc_trim on a worker; 0 never trims.")
+SW(RX_VK_MARK_AUDIT, diag, int, "off: no content oracle", "Every Nth submit, compares a window of synced pages with guest memory and logs a page that changed while its mark was clear.")
+SW(RX_VK_MARK_AUDIT_MB, tune, int, "64 MB", "How many MB of the synced ranges each content-oracle audit compares.")
 SW(RX_VK_MARKERS_V205, attempt, bool, "off: markers avoid the registers the current lowering reserves", "Lowering picks marker registers as v2.0.5 did, avoiding only the native high registers: an A/B for the AMD stripes report.")
 SW(RX_VK_MASK_BLEND, attempt, float, "0: off", "Blends a mask with its history at that weight (0-0.95) to stabilise streaks.")
 SW(RX_VK_MASK_RADIUS, tune, int, "0: unbounded history", "Bounds the mask history to a (2r+1)^2 neighbourhood, r from 0 to 4.")

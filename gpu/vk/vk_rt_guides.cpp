@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <unordered_set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -318,7 +319,7 @@ bool guides_on() { return guides::on(); }
 
 // ---- the way out: the lit programs' fragment modules, their set, and what is bound there ------------------------------------
 
-uint32_t guides_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint32_t refl_set, uint32_t lamp_set) {
+uint32_t guides_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint32_t refl_set, uint32_t lamp_set, uint64_t key) {
     if (!guides::on()) return 0;
     State& k = st();
     const uint32_t set = rt_guide::set_index(after_gi, refl_set, lamp_set);
@@ -340,6 +341,12 @@ uint32_t guides_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint
     rt_guide_spirv::Result r;
     if (!rt_guide_spirv::patch(spirv, out, set, r)) {
         if (r.why != rt_guide_spirv::Reason::kNoSpecular) k.unpatched++;   // (a module with no specular lookup is no lit program: not counted as one with no guides)
+        if (key && r.why != rt_guide_spirv::Reason::kNoSpecular) {   // (ours: which program keeps no guide stores, and why, once each: the census names the ones that remain)
+            static std::mutex told_mu;
+            static std::unordered_set<uint64_t> told;
+            std::lock_guard tl(told_mu);
+            if (told.insert(key).second) logf("vk: rt guides: program %016llx keeps no guide stores: %s", static_cast<unsigned long long>(key), rt_guide_spirv::reason_text(r.why));
+        }
         k.refused[static_cast<int>(r.why)]++;
         return 0;
     }

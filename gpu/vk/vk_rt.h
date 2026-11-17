@@ -280,7 +280,7 @@ void pt_note_draw(const NvnState& s, const Program& p);
 // The guide buffers: the shading normal, the roughness, the diffuse albedo and F0 the lit programs store beside their colour (rt_guide_policy.h, docs/ray-tracing.md, Guide buffers)
 /// A fragment stage's SPIR-V as read from the program cache, after the lamps' patch and before its module is made (vk_progcache.cpp). With the guides on, the stores are added where the program
 /// has the cube lookups; returns the descriptor set the program then takes (Program::rt_guide: after the sets the other parts took, 0: left alone)
-uint32_t guides_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint32_t refl_set, uint32_t lamp_set);
+uint32_t guides_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint32_t refl_set, uint32_t lamp_set, uint64_t key = 0);
 /// That set of a program with the stores (vk_draw.cpp ensure_layout)
 VkDescriptorSetLayout guides_set_layout();
 /// Before a draw is recorded, with the recording (its pass may be open: ended here when something is recorded)

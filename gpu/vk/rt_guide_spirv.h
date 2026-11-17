@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <unordered_map>
@@ -27,6 +28,7 @@
 #include <vector>
 
 #include "rt_guide_policy.h"
+#include "rt_guide_sh.h"
 #include "rt_roles_spirv.h"
 
 namespace rt_guide_spirv {
@@ -69,8 +71,9 @@ enum : uint32_t {
     OpCapability = 17, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23, OpTypeImage = 25, OpTypeSampledImage = 27, OpTypePointer = 32, OpConstant = 43, OpConstantComposite = 44,
     OpFunction = 54, OpVariable = 59, OpLoad = 61, OpAccessChain = 65, OpDecorate = 71, OpMemberDecorate = 72, OpVectorShuffle = 79, OpCompositeConstruct = 80,
     OpCompositeExtract = 81, OpSampledImage = 86, OpImageSampleExplicitLod = 88, OpImageWrite = 99, OpImageQuerySize = 104, OpConvertFToS = 110, OpCopyObject = 83, OpBitcast = 124, OpFNegate = 127, OpISub = 130,
-    OpFAdd = 129, OpFMul = 133, OpExtInst = 12, OpEntryPoint = 15, OpExecutionMode = 16, OpLabel = 248,
+    OpPhi = 245, OpFAdd = 129, OpFMul = 133, OpExtInst = 12, OpEntryPoint = 15, OpExecutionMode = 16, OpLabel = 248,
 };
+constexpr uint32_t kShL0 = 0x3e906ec1u;   // (0.282095: the harmonics' L0 factor, in the ground programs that light by them)
 constexpr uint32_t kF0 = 0x3d23d70au, kNegF0 = 0xbd23d70au, kOne = 0x3f800000u;   // (0.04f, -0.04f, 1.0f)
 
 struct Out {
@@ -91,6 +94,8 @@ inline uint32_t type_of(const rr::detail::Mod& m, uint32_t id) {
 }   // namespace detail
 
 /// in: a fragment module. out: the same with the stores added (true); else out is left alone and r.why says what was missing. `set`: the descriptor set the three images are in
+/// (ours, not #727's: RX_VK_RT_GUIDE_SH=0 turns the harmonics' ground programs' guides off)
+inline const bool g_sh_on = !std::getenv("RX_VK_RT_GUIDE_SH") || std::atoi(std::getenv("RX_VK_RT_GUIDE_SH")) != 0;
 inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, uint32_t set, Result& r) {
     using namespace detail;
     namespace rrd = rr::detail;
@@ -98,15 +103,17 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, u
     const auto refuse = [&](Reason why) { return r.why = why, false; };
     if (in.size() < 6 || in[0] != kMagic) return refuse(Reason::kNotSpirv);
     if (in[1] < 0x10400) return refuse(Reason::kOldSpirv);
+    bool sh_candidate = false;
     {   // (a module with no cube image is no lit program: told before the module is read, which most of the cache's are)
         bool cube = false;
         for (size_t at = 5; at < in.size() && !cube;) {
             const uint32_t n = in[at] >> 16, code = in[at] & 0xffff;
             if (!n || at + n > in.size()) return refuse(Reason::kBroken);
             cube = code == OpTypeImage && n >= 9 && in[at + 3] == kCube;
+            sh_candidate |= code == OpConstant && n == 4 && in[at + 3] == kShL0;
             at += n;
         }
-        if (!cube) return refuse(Reason::kNoSpecular);
+        if (!cube && !(sh_candidate && g_sh_on)) return refuse(Reason::kNoSpecular);   // (ours, not #727's: or the harmonics' constant 0.282095: the ground programs with no cube, rt_guide_sh.h)
     }
     rrd::Mod m;
     if (rrd::read_module(in.data(), in.size(), m) != rr::Reason::kFound) return refuse(Reason::kBroken);
@@ -225,13 +232,18 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, u
             }
         }
     }
-    if (specular.empty()) return refuse(Reason::kNoSpecular);
-    if (diffuse.empty()) return refuse(Reason::kNoNormal);
+    rt_guide_sh::Found sh;
+    bool sh_mode = false;
+    if (specular.empty() && sh_candidate && g_sh_on && rt_guide_sh::find(m, c, sh)) sh_mode = true, fixed_f0 = true;
+    if (!sh_mode) {
+        if (specular.empty()) return refuse(Reason::kNoSpecular);
+        if (diffuse.empty()) return refuse(Reason::kNoNormal);
+    }
 
     // ---- the albedo: the three invariant factors of the diffuse accumulators (rt_roles_spirv.h's find_triple without the lifting)
     rrd::Triple best;
     Reason albedo_why = Reason::kNoLoop;
-    {
+    if (!sh_mode) {
         uint32_t loops = 0, total = 0;
         for (uint32_t b = 0; b < c.b.size(); b++) {
             if (c.b[b].merge_op != rd::OpLoopMerge) continue;
@@ -280,11 +292,26 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, u
     struct Site {
         uint32_t at, coord, rough;
         bool albedo, f0;
+        bool sh = false;                 // (the harmonics' ground program: the normal and the albedo from the ids below, the roughness 1)
+        uint32_t alb[3]{}, nrm[3]{};
     };
     std::vector<Site> sites;
     bool types_ok = true, any_albedo_missing = false;
     std::unordered_set<uint32_t> placed;
-    for (const Look& s : specular) {
+    if (sh_mode) {
+        uint32_t at = 0;
+        for (const uint32_t id : {sh.albedo[0], sh.albedo[1], sh.albedo[2], sh.normal[0], sh.normal[1], sh.normal[2]}) at = std::max(at, static_cast<uint32_t>(m.def_of(id)));
+        while (at + 1 < count && m.op(at + 1) == OpPhi) at++;   // (the stores go after the phis of the block, not between them)
+        bool ok = c.block_of[at] != rr::kNone;
+        for (const uint32_t id : {sh.albedo[0], sh.albedo[1], sh.albedo[2], sh.normal[0], sh.normal[1], sh.normal[2]}) ok = ok && scalar_ok(id) && (static_cast<uint32_t>(m.def_of(id)) == at || avail(id, at));   // (the stores go after the last of them: that one is defined at the site itself)
+        if (ok) {
+            Site st{at, 0, 0, true, false};
+            st.sh = true;
+            std::copy(sh.albedo, sh.albedo + 3, st.alb), std::copy(sh.normal, sh.normal + 3, st.nrm);
+            sites.push_back(st);
+            best.found = true, best.ordered = true;
+        }
+    } else for (const Look& s : specular) {
         if (!scalar_ok(s.rough)) { types_ok = false; continue; }
         // (the nearest diffuse lookup with its direction and the roughness defined at the later of the two: the stores go after that one. The game's programs have either first)
         const Look* pick = nullptr;
@@ -371,23 +398,27 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, u
         o.op(OpISub, {s32x2, size_m1, size, one2});
         o.op(OpExtInst, {s32x2, p, m.glsl, kSMin, xy, size_m1});   // (the pixel, held inside the image: a scratch image of one texel for a draw into any other target)
         const uint32_t dx = bound++, dy = bound++, dz = bound++, nz = bound++, v = bound++, n = bound++, nr = bound++;
-        o.op(OpCompositeExtract, {f32, dx, s.coord, 0});
-        o.op(OpCompositeExtract, {f32, dy, s.coord, 1});
-        o.op(OpCompositeExtract, {f32, dz, s.coord, 2});
-        o.op(OpFNegate, {f32, nz, dz});
-        o.op(OpCompositeConstruct, {f32x3, v, dx, dy, nz});
-        o.op(OpExtInst, {f32x3, n, m.glsl, kNormalize, v});
         const auto as_float = [&](uint32_t id) {   // (the id as a float: itself, or its bits cast)
             if (type_of(m, id) == f32) return id;
             const uint32_t cast = bound++;
             o.op(OpBitcast, {f32, cast, id});
             return cast;
         };
-        o.op(OpCompositeConstruct, {f32x4, nr, n, as_float(s.rough)});
+        if (s.sh) {   // (the harmonics' program: the normal is the three results of its matrix, made a unit vector here; no flip: they are the space its harmonics are in)
+            o.op(OpCompositeConstruct, {f32x3, v, as_float(s.nrm[0]), as_float(s.nrm[1]), as_float(s.nrm[2])});
+        } else {
+            o.op(OpCompositeExtract, {f32, dx, s.coord, 0});
+            o.op(OpCompositeExtract, {f32, dy, s.coord, 1});
+            o.op(OpCompositeExtract, {f32, dz, s.coord, 2});
+            o.op(OpFNegate, {f32, nz, dz});
+            o.op(OpCompositeConstruct, {f32x3, v, dx, dy, nz});
+        }
+        o.op(OpExtInst, {f32x3, n, m.glsl, kNormalize, v});
+        o.op(OpCompositeConstruct, {f32x4, nr, n, s.sh ? c_one : as_float(s.rough)});
         o.op(OpImageWrite, {img_nr, p, nr});
         const uint32_t img_albedo = bound++, albedo = bound++;
         o.op(OpLoad, {image_rgba8, img_albedo, var_albedo});
-        if (all_albedo) o.op(OpCompositeConstruct, {f32x4, albedo, as_float(best.id[0]), as_float(best.id[1]), as_float(best.id[2]), c_one});   // (a vec4 of a scalar each: three and the 1)
+        if (all_albedo) o.op(OpCompositeConstruct, {f32x4, albedo, as_float(s.sh ? s.alb[0] : best.id[0]), as_float(s.sh ? s.alb[1] : best.id[1]), as_float(s.sh ? s.alb[2] : best.id[2]), c_one});   // (a vec4 of a scalar each: three and the 1)
         else o.op(OpCompositeConstruct, {f32x4, albedo, c_zero, c_zero, c_zero, c_one});   // (no albedo: rgb written as 0, the flags tell it is none)
         o.op(OpImageWrite, {img_albedo, p, albedo});
         const uint32_t img_f0 = bound++, f0 = bound++;

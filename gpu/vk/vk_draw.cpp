@@ -6894,6 +6894,9 @@ uint64_t mesh_ring_at = 0;
 thread_local VkBuffer mesh_conv_buf = VK_NULL_HANDLE;   // (the converted records for the draw in progress)
 thread_local uint64_t mesh_conv_off = 0;
 bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
+    // (#2245 measurement, RX_VK_PASS_TIMING) the fill-and-copy that turns NVN2's {task count, first task} records into
+    // {n,1,1} dispatch arguments, on the GPU: until now its cost sat in unnamed gaps of the recording buffer.
+    GprofSpan gp_args(cmd, "fb args (mesh records -> dispatch words)");
     mesh_conv_buf = VK_NULL_HANDLE;
     static const bool raw = getenv("RX_VK_MESH_IND_RAW") && atoi(getenv("RX_VK_MESH_IND_RAW")) != 0;
     static const uint32_t word = getenv("RX_VK_MESH_IND_COUNT_WORD") ? (uint32_t)atoi(getenv("RX_VK_MESH_IND_COUNT_WORD")) & 3 : 0;
@@ -7278,10 +7281,24 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
         return true;
     };
     if (p.fallback_task) {
-        if (!send(stages[0], false)) return false;
+        {   // (#2245 measurement, RX_VK_PASS_TIMING) the task stage as compute: named, per program, so the
+            // grass/trees/ferns cull-and-emit cost shows in the RX_VK_PASS_TIMING report as itself.
+            char glab[96];
+            snprintf(glab, sizeof glab, "fb task prog %016llx", (unsigned long long)p.key);
+            GprofSpan gp_task(cmd, glab);
+            if (!send(stages[0], false)) return false;
+        }
         full_barrier(cmd);
-        if (!send(stages[1], true)) return false;
+        {   // (#2245 measurement) the mesh stage as compute: the geometry emission + per-corner record export
+            char glab[96];
+            snprintf(glab, sizeof glab, "fb mesh prog %016llx", (unsigned long long)p.key);
+            GprofSpan gp_mesh(cmd, glab);
+            if (!send(stages[1], true)) return false;
+        }
     } else {
+        char glab[96];
+        snprintf(glab, sizeof glab, "fb mesh prog %016llx", (unsigned long long)p.key);
+        GprofSpan gp_mesh(cmd, glab);
         if (!send(stages[0], true)) return false;
     }
     full_barrier(cmd);   // (the records and the draw's command, which the draw reads as indirect arguments)

@@ -8,13 +8,16 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0, std430) buffer Calib { float v[16]; uint s[]; } calib;
 layout(binding = 1, std430) readonly buffer Materials { vec4 m[]; } materials;
 layout(binding = 2, std430) buffer Counts { uint c[704]; } counts;
-const uint kCntEmitCmpN = 652u, kMeans = 16384u;
+const uint kCntEmitCmpN = 652u, kCntWin = 666u, kMeans = 16384u;
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 void main() {
     const uint t = gl_GlobalInvocationID.y * 64u + gl_GlobalInvocationID.x;
     if (t >= 4096u) return;
     const uint at = t * 4u, mean_at = kMeans + t * 4u;
     const uint n = calib.s[at + 3u];
+    const bool window = materials.m[4096u + t].a > 2.5;   // (a slot of alpha 3: the window class, flagged on by the scene)
+    if (window) atomicAdd(counts.c[kCntWin], 1u);
+    if (window && n > 0u) atomicAdd(counts.c[kCntWin + 1u], 1u);
     const vec3 sum = vec3(float(calib.s[at]), float(calib.s[at + 1u]), float(calib.s[at + 2u])) / 16.0;
     calib.s[at] = 0u, calib.s[at + 1u] = 0u, calib.s[at + 2u] = 0u, calib.s[at + 3u] = 0u;
     vec3 mean = vec3(uintBitsToFloat(calib.s[mean_at]), uintBitsToFloat(calib.s[mean_at + 1u]), uintBitsToFloat(calib.s[mean_at + 2u]));
@@ -33,5 +36,6 @@ void main() {
         weight *= 0.995;
         if (weight < 0.02) weight = 0.0;
     }
+    if (window && weight > 0.0) atomicAdd(counts.c[kCntWin + 2u], 1u), atomicAdd(counts.c[kCntWin + 3u], uint(min(luma(mean) * weight, 8.0) * 1024.0));
     calib.s[mean_at] = floatBitsToUint(mean.r), calib.s[mean_at + 1u] = floatBitsToUint(mean.g), calib.s[mean_at + 2u] = floatBitsToUint(mean.b), calib.s[mean_at + 3u] = floatBitsToUint(weight);
 }

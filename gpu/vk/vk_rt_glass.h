@@ -13,6 +13,15 @@ void note_program(uint64_t program);
 bool poll();
 /// The scene, for each instance it makes: it has mask 0 (the glass of a window program, under `glasspass=all`). Counted for the status line
 bool passes(uint64_t program);
+/// The scene, when something that an instance row was made from changed after the row was stored (a window geometry took a slot of its own: the row's instance custom index is the old shared one): the stored rows are written
+/// again at the next frame, as for a changed rule
+void rules_changed();
+/// The path mode's rays' instance mask (suncards): a change makes the stored rows be placed again, so that the count below is complete a frame later
+void set_ray_mask(uint8_t mask);
+/// The scene, for each instance it places: counted against the mask (taken by the old rays, 0x9f, and not by the new)
+void note_mask(uint8_t instance_mask);
+/// Instances this frame's choice leaves out, of those placed this frame; and the same for the frame that placed the most since the choice changed
+void cards_counts(uint64_t* left, uint64_t* placed, uint64_t* left_max, uint64_t* placed_max);
 /// The path mode's probe (vk_rt_path.cpp): whether the scene is to keep what each instance is (program, geometry, mask, triangles) for describe_scene_instance. Turning it on makes the stored rows
 /// be placed again (poll says so), so the table is complete a frame later
 void set_probing(bool on);

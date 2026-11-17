@@ -632,6 +632,7 @@ void read_log(State& k, uint64_t now) {
         if (rt::describe_scene_instance(s.eye_instance, &si)) s.eye_known = true, s.eye_program = si.program, s.eye_geometry = si.geometry, s.eye_mask = si.mask, s.eye_triangles = si.triangles, s.eye_kind = si.kind;
     }
     if (k.probe_at[slot][2] > 0.5f) glass::pick_resolve((c.w[pol::kCntProbeEye] & 2u) != 0u ? c.w[pol::kCntProbeEye + 1] : 0xffffffffu);   // (glasspick: the instance under its pixel)
+    glass::cards_counts(&s.cards_left, &s.cards_placed, &s.cards_left_max, &s.cards_placed_max);
     s.refl_skip = k.live.refl_skip, s.refl_skipped = k.refl_skipped, s.refl_rows = rt::refl_rows_text();
     for (const std::string& line : pol::status_lines(s, c)) logf("%s", line.c_str());   // (the log cuts a line at about 1,030 characters: one logf for each of the status's lines)
     k.written[slot] = 0;
@@ -1033,10 +1034,11 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         float probe_fx = k.live.probe_x, probe_fy = k.live.probe_y, pick_fx = 0.0f, pick_fy = 0.0f;
         const bool picking = glass::pick_pending(&pick_fx, &pick_fy);   // (glasspick=x,y: its pixel is the probe's until the instance under it is known)
         if (picking) probe_fx = pick_fx, probe_fy = pick_fy;
+        glass::set_ray_mask(k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards == 2 ? 0x17 : 0x9f);   // (the scene counts what the choice leaves out)
         glass::set_probing(probe_fx >= 0.0f);   // (the scene keeps what each instance is made from while the probe is on)
         k.probe_now[0] = probe_fx, k.probe_now[1] = probe_fy, k.probe_now[2] = picking ? 1.0f : 0.0f;
         fr.probe[0] = probe_fx >= 0.0f ? std::min(static_cast<int32_t>(probe_fx * static_cast<float>(v.width)), static_cast<int32_t>(v.width) - 1) : -1,
-        fr.probe[1] = probe_fy >= 0.0f ? std::min(static_cast<int32_t>(probe_fy * static_cast<float>(v.height)), static_cast<int32_t>(v.height) - 1) : -1, fr.probe[2] = k.live.emission && k.live.emis_measure ? 1 : 0, fr.probe[3] = k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards == 2 ? 0x97 : 0x9f;   // (the sun's, the sky's and the lights' shadow rays' instance mask: suncards)
+        fr.probe[1] = probe_fy >= 0.0f ? std::min(static_cast<int32_t>(probe_fy * static_cast<float>(v.height)), static_cast<int32_t>(v.height) - 1) : -1, fr.probe[2] = k.live.emission && k.live.emis_measure ? 1 : 0, fr.probe[3] = k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards == 2 ? 0x17 : 0x9f;   // (the mode's rays' instance mask: suncards)
         fr.scaled[0] = scale, fr.scaled[1] = sample_at[0], fr.scaled[2] = sample_at[1], fr.scaled[3] = split ? 2 : 0;
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;

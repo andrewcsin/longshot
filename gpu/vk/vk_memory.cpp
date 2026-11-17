@@ -38,6 +38,7 @@
 #include "mirror_budget.h"   // (mirror_budget's rule, by the card)
 #include "mirror_trim.h"
 #include "wb_learn.h"
+#include "mem_check.h"   // (RX_VK_MEM_CHECK: the memory sync's rules, counted)
 #include "mirror_inherit.h"
 #include "retired_give_back.h"
 #include "sparse_mirror.h"
@@ -801,6 +802,52 @@ void memory_collect_written() {
 uint32_t memory_generation() {
     return gen_now;
 }
+
+// ---- RX_VK_MEM_CHECK=1 (mem_check.h): the memory sync's rules counted, off by default ----
+// The check is told what happens at the places below where a rule could break: a capture made and taken, the written
+// pages collected, a GPU write noted, a mirror sync's page. Each of those calls sits behind mem_check_on(), a flag read
+// from the environment once: unset, a hook costs that one test and changes nothing.
+namespace {
+bool mem_check_on() {
+    static const bool on = env_on("RX_VK_MEM_CHECK");
+    return on;
+}
+mem_check::Check& mem_checker() {
+    static mem_check::Check check([](const char* line) { logf("%s", line); });
+    return check;
+}
+bool mem_check_recording_open();   // (below, beside mirror_upload: a submission is being recorded)
+// (a capture and its take are paired by their place in a queue alone. The check gives each capture a number: the
+// submitting thread's last one is kept here, the submission's job carries it to the replay's thread, and the replay
+// says before the job's take which capture it expects)
+thread_local uint64_t mem_check_made_seq = 0;
+thread_local uint64_t mem_check_expected_seq = 0;
+thread_local bool mem_check_expected_known = false;
+void mem_check_gpu_wrote(uint64_t guest, uint64_t size) {
+    mem_checker().gpu_wrote(guest >> kPageShift, (guest + size - 1) >> kPageShift, mem_rec_value);
+}
+void mem_check_gpu_only(uint64_t guest, uint64_t size) {
+    mem_checker().gpu_only(guest >> kPageShift, (guest + size - 1) >> kPageShift);
+}
+} // namespace
+/// (RX_VK_MEM_CHECK) The number of the capture this thread's last memory_capture_submit queued (0: it made none, or the
+/// check is off), for the submission's job to carry
+uint64_t memory_check_capture_seq() {
+    return mem_check_on() ? mem_check_made_seq : 0;
+}
+/// (RX_VK_MEM_CHECK) The replay, before a submission's take on this thread: the capture its submit made (0: none)
+void memory_check_expect_capture(uint64_t seq) {
+    if (!mem_check_on()) return;
+    mem_check_expected_seq = seq, mem_check_expected_known = true;
+}
+/// (RX_VK_MEM_CHECK) A submission's memory work is done (its take and its collection): the collection is checked
+/// against the recording, the generation counter's speed noted, and every 600 submits the summary line logged
+void memory_check_submit(uint64_t value) {
+    if (!mem_check_on()) return;
+    mem_checker().collect(mem_check_recording_open(), value);
+    mem_checker().submit(gen_now, std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                      std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 bool memory_written_since(uint64_t guest, uint64_t size, uint32_t gen) {
     if (!size) return false;
     const uint64_t p0 = guest >> kPageShift, p1 = std::min((guest + size - 1) >> kPageShift, kPages - 1);
@@ -904,6 +951,7 @@ void memory_stamp_gpu(uint64_t guest, uint64_t size) {
     if (!size) return;
     memory_gpu_writes_note(guest, size);
     memory_stamp(guest, size);
+    if (mem_check_on()) mem_check_gpu_wrote(guest, size);   // (RX_VK_MEM_CHECK: the page's newest GPU write)
     if (!gpu_pages_on()) return;
     std::lock_guard lk(gpu_pages_mu);
     const uint64_t p0 = guest >> kPageShift, p1 = (guest + size - 1) >> kPageShift;
@@ -1002,6 +1050,7 @@ struct Capture {
     size_t stage_bytes = 0;
     std::vector<int32_t> sidx;
     bool buf_cached = false;   // (its capture buffer's memory is HOST_CACHED: for the staging log line)
+    uint64_t check_seq = 0;    // (RX_VK_MEM_CHECK: its number, for the take to match with the submit that made it; 0: off)
 };
 // (the staging blocks, kept for the next capture: a fresh 20 MB block is ~5000 page faults on the game's thread)
 std::mutex stage_mu;   // (a leaf lock)
@@ -1911,6 +1960,8 @@ void shadow_free(Pool& p);
 void shadow_forget(Pool& p, uint64_t at, uint64_t len);   // (the write-back's diff, below: a range its shadow no longer knows)
 void memory_capture_submit() {
     std::unique_ptr<Capture> c = capture_make();
+    // (RX_VK_MEM_CHECK: numbered as it is queued; the callers queue their captures and their jobs under one lock)
+    if (mem_check_on()) mem_check_made_seq = c ? (c->check_seq = mem_checker().capture_made()) : 0;
     if (!c) return;
     std::lock_guard lk(cap_mu);
     captures.push_back(std::move(c));
@@ -3182,16 +3233,31 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     }
     return true;
 }
+namespace {
+/// (RX_VK_MEM_CHECK) A take, of capture c (null: the queue was empty): not while a recording is open, the capture the
+/// submission's own submit made (memory_check_expect_capture), and its pages for the mirror syncs' checks
+void mem_check_take(const Capture* c, uint64_t value) {
+    const bool known = mem_check_expected_known;
+    mem_check_expected_known = false;
+    mem_checker().take(c ? c->check_seq : 0, known, mem_check_expected_seq, mem_check_recording_open(), value);
+    if (c)
+        mem_checker().take_pages(c->pages.data(), c->pages.size(), c->copied.data(), c->copied.size(), c->late.data(),
+                                 c->late.size(), c->late_done);
+}
+} // namespace
 bool memory_take_capture(uint64_t value, uint64_t completed) {
     if (completed > mem_completed) mem_completed = completed;
     if (!capture_on()) return false;
     std::unique_ptr<Capture> c;
     {
         std::lock_guard lk(cap_mu);
-        if (captures.empty()) return false;
-        c = std::move(captures.front());
-        captures.pop_front();
+        if (!captures.empty()) {
+            c = std::move(captures.front());
+            captures.pop_front();
+        }
     }
+    if (mem_check_on()) mem_check_take(c.get(), value);
+    if (!c) return false;
     return take_capture(std::move(c), value, completed);
 }
 /// (longshot) A capture made and taken at once, for a submission going on from a wait the CPU's signal met
@@ -3199,6 +3265,11 @@ bool memory_take_capture(uint64_t value, uint64_t completed) {
 bool memory_capture_now(uint64_t value, uint64_t completed) {
     if (completed > mem_completed) mem_completed = completed;
     std::unique_ptr<Capture> c = capture_make();
+    if (c && mem_check_on()) {   // (RX_VK_MEM_CHECK: made and taken here, its own pair)
+        c->check_seq = mem_checker().capture_made();
+        mem_check_expected_seq = c->check_seq, mem_check_expected_known = true;
+        mem_check_take(c.get(), value);
+    }
     return c && take_capture(std::move(c), value, completed);
 }
 
@@ -3621,6 +3692,7 @@ uint64_t mirror_budget() {
 }
 uint64_t mirror_bytes = 0, mirror_epoch = 0;
 bool mirror_upload = false;   // (a submission is being recorded: its upload command buffer takes the syncs)
+bool mem_check_recording_open() { return mirror_upload; }   // (RX_VK_MEM_CHECK: read where a take or a collection begins)
 std::vector<Pool*> mirror_wanted, mirror_synced;
 struct WriteBack {
     Pool* pool;
@@ -4107,6 +4179,7 @@ void mirror_sync(Pool& p) {
                         {(uint64_t)e.slot * 4096 + (ga - (page << kPageShift)), ga - p.lo, gb - ga});
                     b->second.last_use = std::max(b->second.last_use, cur_cap_value);
                     (e.gen == cur_cap_gen ? st_sync_cap_pages : st_sync_old_pages)++;
+                    if (mem_check_on()) mem_checker().sync_page(page, true, p.lo);   // (RX_VK_MEM_CHECK: over a newer GPU write?)
                     page++;
                     continue;
                 }
@@ -4115,6 +4188,11 @@ void mirror_sync(Pool& p) {
         if (dirty) {
             st_sync_live_pages++;   // (dirty, not in this submit's capture: guest memory as it is now)
             live_by_pool[p.lo]++;
+            if (mem_check_on()) {   // (RX_VK_MEM_CHECK: a live read, by why no capture had the page)
+                const CapEntry e = cap_entry(page);
+                mem_checker().sync_page(page, false, p.lo);
+                mem_checker().live_read(page, pg, e.gen, e.gen && cap_bufs.count(e.gen));
+            }
             {   // (RX_VK_LOG_LIVE=1: why, 300 lines: the page's generation, its entry's, the newest capture's)
                 static const bool log_live = env_on("RX_VK_LOG_LIVE");
                 static int logged;
@@ -4301,6 +4379,7 @@ void memory_note_gpu_write(uint64_t gpu, uint64_t size) {
         guest = host->gpu_guest(gpu);
     }
     memory_gpu_writes_note(guest, size);   // (RX_VK_UB_SNAPSHOT's guard: a uniform range among them is bound in place)
+    if (mem_check_on()) mem_check_gpu_only(guest, size);   // (RX_VK_MEM_CHECK: these pages' GPU words are in the mirror alone)
     std::lock_guard lk(pools_mu);
     rb_hazard_locked(guest, guest + size);
     // and RX_VK_READBACK_EARLY's writers: a bare storage pointer's guessed range or a wide binding is written in

@@ -79,9 +79,10 @@ def check_source(mt):
     if readers != ["vk_texture.cpp"] or tex.count("mem_account::collect(") != 1:
         fail.append("the accountant's totals are read outside texture_frame's log line (%s): it only counts" % ", ".join(readers))
     # (nor unqualified, in a file that names the namespace: vk_memory.cpp registers its pools with `using namespace mem_account`)
+    # (a free call: another object's member of the same name, vk_memory.cpp's mem_checker().collect(...), is not the accountant's)
     for p in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h")):
         text = p.read_text(encoding="utf-8")
-        if p.name != "mem_account.h" and "namespace mem_account" in text and re.search(r"(?<![\w:])(collect|registry|ask)\(", text):
+        if p.name != "mem_account.h" and "namespace mem_account" in text and re.search(r"(?<![\w:.>])(collect|registry|ask)\(", text):
             fail.append("%s reads the accountant's registry or totals unqualified: it only counts" % p.name)
         # (the images' counter is read by the sample alone: nothing sizes or frees anything by it)
         for counter in ("images_made_bytes(", "buffers_made_bytes("):

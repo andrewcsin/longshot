@@ -10,6 +10,9 @@ namespace mkwvk::rt::big {
 
 /// Something here is asked for: the hooks do their work
 bool wanted();
+/// Something here needs the instances' numbers now: a list of the biggest (RX_VK_RT_SCENE_BIG), a leave rule or sun probes (the environment's, or the control file's words now). A control file that is set and holds
+/// none of them (the usual idle one) needs none: the instance store may stay on and the instances are not listed
+bool active();
 
 /// A draw of the scene, of a sun cascade or of the static shadow map, as scene_note_draw sees it. `key` is the geometry's key (vk_rt_scene.cpp's GeoHash, the `geo` of the
 /// logged frame's placed lines), for a mesh-shader draw its program's key. `pass` is rt_big::Pass

@@ -64,7 +64,7 @@ def main():
     need(present.count("big::present(S.presents);") == 1, "the present hook")
     for line in scene.splitlines():
         if "big::" in line and "ours, not #727's" not in line:
-            need(any(w in line for w in ("big::Placed bp;", "big::Verdict", "bp.", "if (verdict", "return verdict", "const auto verdict", "if (!big::wanted())")), "an unmarked line with a hook: " + line.strip())
+            need(any(w in line for w in ("big::Placed bp;", "big::Verdict", "bp.", "if (verdict", "return verdict", "const auto verdict", "if (!big::wanted())", "if (!big::active())")), "an unmarked line with a hook: " + line.strip())
 
     # 2b. the sun probes: one hook in the mask part after its rays' dispatch, one in the present; the pass is the mask part's ray on the mask part's own parameters
     mask = (VK / "vk_rt_mask.cpp").read_text(encoding="utf-8")

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -163,7 +164,12 @@ void read_ctl(State& S) {
     const std::string now(text, n);
     if (S.ctl_seen && now == S.ctl_last) return;
     S.ctl_seen = true, S.ctl_last = now;
-    if (pol::apply_text(now, S.live))
+    const bool before_active = !S.live.leave.empty() || S.live.who.n > 0;
+    const bool changed_words = pol::apply_text(now, S.live);
+    g_live_active.store(!S.live.leave.empty() || S.live.who.n > 0, std::memory_order_relaxed);
+    if (before_active != (!S.live.leave.empty() || S.live.who.n > 0))
+        logf("vk: rt scene big: the control file %s a leave rule or sun probes: the instance store is %s (it lists instances by number only while there is one)", before_active ? "has no" : "now has", before_active ? "back on" : "off");
+    if (changed_words)
         logf("vk: rt scene big: the control file now leaves %zu geometries and %zu programs out of the top level%s%s%s, and has %d sun probes", S.live.leave.geo.size(), S.live.leave.prog.size(),
              S.live.leave.mesh ? ", every mesh-shader instance" : "", S.live.leave.nobox ? ", every instance with no box" : "", S.live.leave.classes ? ", classes" : "", S.live.who.n);
 }
@@ -206,6 +212,12 @@ bool wanted() {
     return w;
 }
 
+std::atomic<bool> g_live_active{false};   // (the control file's words now: a leave rule or sun probes)
+bool active() {
+    static const bool env = top_count() || !leave_env().empty() || !who_env().empty();
+    return env || g_live_active.load(std::memory_order_relaxed);
+}
+
 void drew(uint64_t key, uint64_t program, uint8_t pass, bool blend, bool depth_write, bool depth_test, uint32_t indices, bool mesh) {
     if (!wanted() || !key) return;
     State& S = st();
@@ -218,7 +230,7 @@ void drew(uint64_t key, uint64_t program, uint8_t pass, bool blend, bool depth_w
 }
 
 Verdict place(const Placed& p) {
-    if (!wanted()) return Verdict::kKeep;
+    if (!wanted() || !active()) return Verdict::kKeep;   // (an idle control file: nothing to leave, nothing to list)
     State& S = st();
     std::lock_guard lk(S.mu);
     env_leave(S);

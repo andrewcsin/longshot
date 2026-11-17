@@ -3446,7 +3446,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     S.tlas_frame = frame, S.tlas_ok = false;
     big::frame(S.cam.eye, S.cam.valid);   // (ours, not #727's: the frame's list of the biggest instances starts again)
     // (ours, not #727's: the instance store, RX_VK_RT_PERSIST. What lists instances by their number in the array keeps it off)
-    inst::frame_begin(frame, big::wanted() ? "RX_VK_RT_SCENE_BIG, _LEAVE, _CTL or _WHO is on (they list instances by number)"   // (ours, not #727's)
+    inst::frame_begin(frame, big::active() ? "RX_VK_RT_SCENE_BIG, _LEAVE or _WHO is on, or the control file has a leave rule or sun probes (they list instances by number)"   // (ours, not #727's)
                              : debug_mode() ? "RX_VK_RT_DEBUG is on (its picture names instances by number)"
                                             : nullptr);
     const bool persist = inst::active(), persist_check = inst::checking();
@@ -3589,7 +3589,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         static const int terrain_mask = env_int("RX_VK_RT_TERRAIN_MASK", 0);
         if (terrain_mask && n.terrain) in.mask = (uint8_t)terrain_mask;
         if (glass::passes(n.program)) in.mask = 0;   // (ours, not #727's: the glass of a window under glasspass=all is taken by no ray: the sun and the sky come in)
-        if (big::wanted()) {   // (ours, not #727's: the biggest instances told, the leave list: vk_rt_scene_big.h)
+        if (big::active()) {   // (ours, not #727's: the biggest instances told, the leave list: vk_rt_scene_big.h)
             big::Placed bp;
             bp.key = GeoHash{}(n.g), bp.program = n.program, bp.mask = in.mask, bp.tris = (uint32_t)n.g.count / 3;
             bp.has_geom = true, bp.g = {n.g.vbuf, n.g.vsize, n.g.ibuf, n.g.stride, n.g.pos, n.g.count, n.g.base_vertex, n.g.itype, n.g.half};
@@ -4682,7 +4682,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     const size_t frame_draws = S.mesh_draws.size();
     // (ours, not #727's: a mesh draw's instance told or left out, as the others', vk_rt_scene_big.h; true: left out)
     const auto mesh_big = [&](const MeshDraw& md, const MeshEntry& e, VkAccelerationStructureInstanceKHR& in) {
-        if (!big::wanted()) return false;
+        if (!big::active()) return false;
         big::Placed bp;
         bp.key = md.key, bp.program = e.program, bp.mask = in.mask, bp.tris = md.cap / 3, bp.mesh = true, bp.cascade = e.cascade, bp.kept = md.kept;
         const big::Verdict verdict = big::place(bp);

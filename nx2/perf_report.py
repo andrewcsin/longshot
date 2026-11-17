@@ -481,7 +481,12 @@ def _heartbeat(folder, stop):
             mine = "%s.%d" % (path, os.getpid())
             with open(mine, "wb") as f:
                 f.write(_lock_body(os.getpid()))
-            os.replace(mine, path)   # (ours by the check above; the rename carries a fresh lease AND mtime)
+            os.replace(mine, path)   # (ours by the check above; the rename carries a fresh lease AND mtime. The
+                                     #  check-then-replace has a window: a taker that finds us wedged (our last beat
+                                     #  120+ s past, our pid alive) could install between them. Accepted, not papered
+                                     #  over: reaching it needs a send stalled on a stuck file system for two whole
+                                     #  minutes — there the file system is failing anyway, and the cost is at most
+                                     #  one summary posted twice, the same floor as the broken-folder arm.)
         except OSError:
             pass
 

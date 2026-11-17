@@ -3,6 +3,11 @@ again on that file. When the file cannot be opened (a logs/ folder left by a run
 the game keeps the stderr it was started with: the C library's freopen closes stderr when its open fails, and the
 next file the game opened (the guest memory's memfd) then took its descriptor, 2.
 
+Steam's Gaming mode hands a non-Steam game its own log pipe on stderr (measured on Deck hardware 2026-11-17: fd/2 is
+an anonymous FIFO drained into Steam's console-linux.txt, a sink the player cannot see). That is not an stderr the
+player controls: the game writes its own log anyway, keyed on Steam's own environment markers — the case the
+steam-pipe and shell-pipe runs check here (#1259).
+
 The code is cut out of hos_main.c and run with stubs for the Windows calls it makes. The log's path is made unopenable
 by a file named logs where the folder would be, which no user, root included, can open a file under; the fixture checks
 that before it runs the code. A second run with a real logs/ folder checks that the log is opened there at all.
@@ -39,8 +44,10 @@ typedef void *HANDLE;
 #define CHECK(x) do { if (!(x)) { printf("FAIL: %s (%s)\n", #x, why); return 1; } } while (0)
 static const char *game_exe;
 static int startup_stderr = -1;
+static int file_type = FILE_TYPE_UNKNOWN;   /* (what the run says stderr is: an icon run's /dev/null, or Steam's log pipe) */
+#define FILE_TYPE_PIPE 3
 static HANDLE GetStdHandle(DWORD which) { (void)which; return (HANDLE)&startup_stderr; }
-static DWORD GetFileType(HANDLE h) { (void)h; return FILE_TYPE_UNKNOWN; }   /* (started from an icon: /dev/null) */
+static DWORD GetFileType(HANDLE h) { (void)h; return (DWORD)file_type; }
 static DWORD hos_game_path_a(char *out, DWORD size) { snprintf(out, size, "%s", game_exe); return (DWORD)strlen(out); }
 static DWORD GetFileAttributesA(const char *p) { struct stat st; return stat(p, &st) ? INVALID_FILE_ATTRIBUTES : 0; }
 static int MoveFileExA(const char *from, const char *to, DWORD flags) { (void)flags; return rename(from, to) == 0; }
@@ -51,14 +58,27 @@ static void open_log(void) {
 int main(int argc, char **argv) {
     const char *why = "";
     game_exe = argv[1];
-    const int unopenable = !strcmp(argv[2], "unopenable");
+    const char *mode = argv[2];
+    const int unopenable = !strcmp(mode, "unopenable");
+    const int steampipe = !strcmp(mode, "steam-pipe");
+    const int shellpipe = !strcmp(mode, "shell-pipe");
     char log[MAX_PATH];
     snprintf(log, sizeof log, "%s", game_exe);
     *strrchr(log, '/') = 0;
     strcat(log, "/logs/longshot_log.txt");
-    const int null = open("/dev/null", O_WRONLY);   /* (stderr as a desktop launcher leaves it) */
-    why = "set up";
-    CHECK(null >= 0 && dup2(null, 2) == 2 && close(null) == 0);
+    if (steampipe || shellpipe) {
+        /* (stderr as a pipe, like Steam's srt-logger FIFO or a shell's `game | tee`. Steam sets its marker variable in
+           everything it starts; the game's own log replaces an invisible Steam pipe (#1259) and leaves a chosen pipe alone) */
+        int fds[2];
+        why = "pipe"; CHECK(pipe(fds) == 0);
+        why = "stderr is the pipe"; CHECK(dup2(fds[1], 2) == 2 && close(fds[1]) == 0);
+        file_type = FILE_TYPE_PIPE;
+        if (steampipe) setenv("SteamGameId", "14308674106319437824", 1);   /* (a real non-Steam tile id from the Deck) */
+    } else {
+        const int null = open("/dev/null", O_WRONLY);   /* (stderr as a desktop launcher leaves it) */
+        why = "set up";
+        CHECK(null >= 0 && dup2(null, 2) == 2 && close(null) == 0);
+    }
     if (unopenable) {
         FILE *f = fopen(log, "w");
         why = "the log must not be openable for this case";
@@ -73,6 +93,23 @@ int main(int argc, char **argv) {
         const int next = open("/dev/null", O_RDONLY);
         CHECK(next != 2);
         printf("PASS: an unopenable log leaves the stderr the game was started with\n");
+    } else if (steampipe || shellpipe) {
+        FILE *f = fopen(log, "r");
+        char line[64] = "";
+        struct stat st;
+        if (steampipe) {
+            why = "Steam's log pipe is not an stderr the player can see: the game must write its own log anyway";
+            CHECK(f && fgets(line, sizeof line, f) && !strcmp(line, "the line after\n"));
+            fclose(f);
+            why = "and stderr is the log now, so the crash record's readlink of fd/2 finds the file";
+            CHECK(fstat(2, &st) == 0 && S_ISREG(st.st_mode));
+            printf("PASS: a Steam gaming-mode log pipe still gets the game's own longshot_log.txt\n");
+        } else {
+            why = "a pipe the player chose (game | tee) is an external stderr: no file, stderr still the pipe";
+            CHECK(!f);
+            CHECK(fstat(2, &st) == 0 && S_ISFIFO(st.st_mode));
+            printf("PASS: a shell-piped stderr is left exactly as the player made it\n");
+        }
     } else {
         FILE *f = fopen(log, "r");
         char line[64] = "";
@@ -100,10 +137,10 @@ def main():
         subprocess.run([a.cc, "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-Werror", str(src), "-o", str(exe)],
                        check=True)
         failed = 0
-        for case in ("openable", "unopenable"):
+        for case in ("openable", "unopenable", "steam-pipe", "shell-pipe"):
             game = tmp / case
             game.mkdir()
-            if case == "openable":
+            if case != "unopenable":
                 (game / "logs").mkdir()
             else:
                 (game / "logs").write_text("a file where the logs folder would be\n", encoding="utf-8")

@@ -1908,7 +1908,18 @@ static int game_main(int argc, char **argv) {
         }
 #endif
         HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-        if (!err || err == INVALID_HANDLE_VALUE || GetFileType(err) == FILE_TYPE_UNKNOWN) {
+        const DWORD err_kind = (!err || err == INVALID_HANDLE_VALUE) ? FILE_TYPE_UNKNOWN : GetFileType(err);
+        /* (Steam's Gaming mode hands the game its own log pipe on stderr — measured on Deck hardware 2026-11-17: fd/2 is an
+           anonymous FIFO shared with Steam, drained into Steam's console-linux.txt. The player cannot see that sink, and a
+           Gaming-mode crash report came with no game log (#1259): the game saw "external stderr" and wrote no file, while
+           the report collector read the game folder's logs/ and found nothing. A pipe from STEAM counts as nowhere-to-log-to
+           like /dev/null does: the game writes its own log, and the collector's readlink of fd/2 then finds a regular file,
+           exactly as in Desktop mode. Steam sets these variables in everything it starts (they are its own bootstrap's
+           markers); a pipe from the player's own shell carries neither, so a developer piping the game's output somewhere
+           deliberate keeps their pipe, a terminal still streams live, and a redirect to a real file (DISK) is honored as it
+           was) */
+        if (err_kind == FILE_TYPE_UNKNOWN ||
+            (err_kind == FILE_TYPE_PIPE && (getenv("SteamGameId") || getenv("SteamAppId")))) {
             char path[MAX_PATH + 32];
             DWORD n = hos_game_path_a(path, MAX_PATH);
             while (n && path[n - 1] != 92 && path[n - 1] != 47) n--;

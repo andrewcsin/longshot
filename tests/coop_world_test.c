@@ -27,6 +27,7 @@ static uint64_t clock_ms;
 static CoopWorld *world[GAMES + 1];
 static CoopWorldRoom room[GAMES + 1];
 static int present[GAMES + 1];       /* the game is in the room at all */
+static int frozen[GAMES + 1];        /* the game is stopped (a stall, a hold): its world is not called, so nothing is listed, sent or taken in; what is pushed to it waits in its ring */
 static unsigned difficulty;          /* the rule 51 value every simulated game's room says */
 static int drop_damage;              /* the session loses every damage total (a hand-over's state is then the only way a total travels) */
 static int no_loss;                  /* the session loses no datagram (a test about what happens to one list, not about losing lists) */
@@ -93,6 +94,7 @@ static void refresh_rooms(void) {   /* who accepts whom follows who is in the ro
 static void reset(void) {
     if (!net) net = calloc(net_cap, sizeof *net);
     net_n = 0, net_full = 0, clock_ms = 1000, difficulty = 0, drop_damage = 0, no_loss = 0;
+    memset(frozen, 0, sizeof frozen);
     memcpy(SESSION, SESSION0, sizeof SESSION);
     memset(events_to, 0, sizeof events_to), memset(datagrams_to, 0, sizeof datagrams_to);
     memset(batches_sent, 0, sizeof batches_sent), memset(batch_entries, 0, sizeof batch_entries), memset(batches_to, 0, sizeof batches_to);
@@ -117,7 +119,7 @@ static void step(unsigned ms) {
             if (present[p.to] && present[p.from]) coop_world_push(world[p.to], p.event, p.from, SESSION[p.from], p.bytes, p.n, clock_ms);
         }
         for (int g = 1; g <= GAMES; g++)
-            if (present[g]) {
+            if (present[g] && !frozen[g]) {
                 coop_world_room(world[g], &room[g], clock_ms);
                 coop_world_frame(world[g], clock_ms);
                 if (clock_ms - walk_ms[g] >= 96) {
@@ -775,7 +777,7 @@ static void election(void) {
     }
     uint32_t epoch = 0;
     assert(coop_owner_owner(&world[1]->owner, foe(0), &epoch) == 1 && epoch == 1);
-    /* and it stays so: the owner's batches say it is there (without them the engine takes it for silent after 2.5 s and the two games swap the enemy) */
+    /* and it stays so: the owner's batches say it is there (without them the engine takes it for silent after COOP_OWNER_SILENT_MS, 5 s, and the two games swap the enemy) */
     step(20000);
     for (unsigned k = 0; k < 3; k++) assert(owner_of(1, k) == 1 && owner_of(2, k) == 1);
     assert(coop_owner_owner(&world[2]->owner, foe(0), &epoch) == 1 && epoch == 1 && world[1]->owner.stats.claims[COOP_CLAIM_SILENT] == 0 &&
@@ -1595,6 +1597,160 @@ static void present_counter_survives_a_stop(void) {
     puts("PASS world: a stop (the rule off, a wait that ends in a stop, a game not played) keeps the counter of the member's session too");
 }
 
+/* ---- an owner whose game freezes, holds or waits for a few seconds keeps its enemies
+   (d12, the Baba hold h-baba-3: A's game froze for 2.4 s, its gate closed and its world waited 0.6 s, and 0.6 s after it ran A claimed its enemies again; B's game stalled for 1.5 s in the
+   same seconds and, at its first frame, took all nine at epoch 2 because A's last batch was about 3.8 s old: the two games swapped the enemies. The life is the ledger's and nothing is lost by a swap,
+   but a game that is only slow is not gone. A stopped game sends no batch and no list; its peer cannot tell a stall from a leave, so only a silence of COOP_OWNER_SILENT_MS counts.) */
+
+enum { GRACE_FOES = 3 };
+
+static unsigned claims_total(int g) {
+    unsigned n = 0;
+    for (unsigned r = 0; r < sizeof world[g]->owner.stats.claims / sizeof world[g]->owner.stats.claims[0]; r++) n += world[g]->owner.stats.claims[r];
+    return n;
+}
+
+/* A owns three enemies (epoch 1) and B shows them; nothing is lost on the way. `phase` moves the pause against the batches (every 250 ms) and the lists (every 2 s). */
+static void grace_pair(unsigned phase) {
+    join_all(BOTH, BOTH, AREA_X, AREA_X);
+    no_loss = 1;
+    for (unsigned k = 0; k < GRACE_FOES; k++) load(1, k, LIFE4), load(2, k, LIFE4);
+    step(5000 + phase);
+    assert(coop_world_players(world[1]) == 2 && coop_world_players(world[2]) == 2);
+    for (unsigned k = 0; k < GRACE_FOES; k++) assert(owner_of(1, k) == 1 && owner_of(2, k) == 1);
+}
+
+/* still A's, at epoch 1, in both games, and B never claimed anything */
+static void a_still_owns(void) {
+    for (unsigned k = 0; k < GRACE_FOES; k++) {
+        uint32_t e1 = 0, e2 = 0;
+        assert(coop_owner_owner(&world[1]->owner, foe(k), &e1) == 1 && coop_owner_owner(&world[2]->owner, foe(k), &e2) == 1 && e1 == 1 && e2 == 1);
+    }
+    assert(claims_total(2) == 0 && !world[1]->owner.stats.claims[COOP_CLAIM_SILENT]);
+}
+
+static void owner_that_freezes_keeps_its_enemies(void) {
+    static const unsigned pauses[] = {2650, 3500, COOP_OWNER_SILENT_MS - 500};   /* the stall of the hold, a long one, and one just under the limit (less a batch's 250 ms and the lag) */
+    for (unsigned i = 0; i < sizeof pauses / sizeof pauses[0]; i++)
+        for (unsigned phase = 0; phase < 2000; phase += 250) {
+            grace_pair(phase);
+            frozen[1] = 1;
+            step(pauses[i]);
+            for (unsigned k = 0; k < GRACE_FOES; k++) assert(owner_of(2, k) == 1);   /* B has not taken them */
+            frozen[1] = 0;
+            step(6000);
+            a_still_owns();
+        }
+    puts("PASS world enemies: an owner whose game freezes for 2.65 s, 3.5 s or just under COOP_OWNER_SILENT_MS keeps its enemies at their epoch; the peer takes none");
+}
+
+static void owner_whose_world_waits_keeps_its_enemies(void) {
+    static const unsigned waits[] = {600, 3000, 3500};   /* a hint's hold, the user's example of a pause, and a long one (the wait, then 0.6 s to claim again and the batch before it) */
+    for (unsigned i = 0; i < sizeof waits / sizeof waits[0]; i++)
+        for (unsigned phase = 0; phase < 2000; phase += 250) {
+            grace_pair(phase);
+            a_waits(waits[i]);                                                      /* the gate is closed: A's engine is dropped */
+            a_runs();
+            step(64);
+            assert(coop_world_players(world[1]) == 2 && coop_world_in_area(world[1]) == 1u << 2);   /* A knows where B is at once, not after B's next list */
+            step(6000);
+            a_still_owns();
+        }
+    puts("PASS world enemies: an owner whose world waits for 0.6 s, 3 s or 3.5 s (its engine dropped and made again) keeps its enemies: the peer hears its first claim at once");
+}
+
+static void owner_that_freezes_and_waits_while_the_peer_stalls_keeps_its_enemies(void) {   /* the evidence of h-baba-3, in that order */
+    for (unsigned phase = 0; phase < 2000; phase += 250) {
+        grace_pair(phase);
+        frozen[1] = 1;
+        step(2400);                                                                 /* A's game froze for 2.4 s */
+        frozen[1] = 0;
+        frozen[2] = 1;                                                              /* ... B's game for 1.5 s from the moment A's gate closed */
+        a_waits(600);
+        a_runs();
+        step(900);                                                                  /* (A's claim, 0.6 s after it ran, waits in B's ring) */
+        frozen[2] = 0;
+        step(6000);
+        a_still_owns();
+    }
+    puts("PASS world enemies: the pattern of the Baba hold (A froze 2.4 s, waited 0.6 s, claimed again 0.6 s after; B stalled 1.5 s meanwhile) leaves every enemy with A at epoch 1");
+}
+
+static void owner_gone_for_good_is_replaced(void) {
+    /* a game that is stopped for longer than COOP_OWNER_SILENT_MS is gone: the other takes its enemies at epoch 2, and the game that runs again follows */
+    grace_pair(0);
+    frozen[1] = 1;
+    step(COOP_OWNER_SILENT_MS + 1000);
+    for (unsigned k = 0; k < GRACE_FOES; k++) {
+        uint32_t e = 0;
+        assert(coop_owner_owner(&world[2]->owner, foe(k), &e) == 2 && e == 2);
+    }
+    assert(world[2]->owner.stats.claims[COOP_CLAIM_SILENT] == GRACE_FOES);
+    frozen[1] = 0;
+    step(3000);
+    for (unsigned k = 0; k < GRACE_FOES; k++) assert(owner_of(1, k) == 2 && owner_of(2, k) == 2);
+    /* the same when its world waits for that long */
+    grace_pair(0);
+    a_waits(COOP_OWNER_SILENT_MS + 2000);
+    a_runs();
+    step(6000);
+    for (unsigned k = 0; k < GRACE_FOES; k++) {
+        uint32_t e1 = 0, e2 = 0;
+        assert(coop_owner_owner(&world[1]->owner, foe(k), &e1) == 2 && coop_owner_owner(&world[2]->owner, foe(k), &e2) == 2 && e1 == 2 && e2 == 2);
+    }
+    puts("PASS world enemies: a game stopped or waiting for longer than COOP_OWNER_SILENT_MS is gone: the other takes its enemies at epoch 2 and it follows");
+}
+
+static void leaving_owner_is_replaced_at_once_after_a_pause(void) {
+    grace_pair(0);
+    frozen[1] = 1;
+    step(1500);                                                                     /* silent for 1.5 s: still the owner */
+    for (unsigned k = 0; k < GRACE_FOES; k++) assert(owner_of(2, k) == 1);
+    leave(1);                                                                       /* ... and it leaves: nothing waits for the grace */
+    step(100);
+    for (unsigned k = 0; k < GRACE_FOES; k++) {
+        uint32_t e = 0;
+        assert(coop_owner_owner(&world[2]->owner, foe(k), &e) == 2 && e == 2);
+    }
+    puts("PASS world enemies: an owner that leaves after a pause of 1.5 s is replaced within 100 ms, not after the grace");
+}
+
+static void a_world_that_runs_again_knows_nothing_it_should_not(void) {
+    /* what a wait gives back is where the members were: another occupant of a member's number, a new session of this game, or a stop starts knowing nobody, and the member's own list is what says its status */
+    grace_pair(0);
+    a_waits(500);
+    SESSION[2] = 808;                                                               /* another game took B's number while A waited */
+    refresh_rooms();
+    room[1].bits = 0, room[1].holding = 1;
+    step(100);
+    a_runs();
+    step(8);
+    assert(world[1]->running && coop_world_in_area(world[1]) == 0 && coop_world_players(world[1]) == 1);
+    grace_pair(0);
+    a_waits(500);
+    SESSION[1] = 909;                                                               /* A joined another room under another session while it waited */
+    refresh_rooms();
+    room[1].bits = 0, room[1].holding = 1;
+    step(100);
+    a_runs();
+    step(8);
+    assert(world[1]->running && coop_world_in_area(world[1]) == 0 && coop_world_players(world[1]) == 1);
+    reset();                                                                        /* a stop (not a wait) forgets it too */
+    no_loss = 1;
+    present[1] = present[2] = 1;
+    set_room(1, 1, BOTH, AREA_X), set_room(2, 1, BOTH, AREA_X);
+    refresh_rooms();
+    step(6000);
+    assert(coop_world_in_area(world[1]) == 1u << 2);
+    room[1].bits = 0;
+    step(100);
+    assert(!world[1]->running && !world[1]->kept);
+    a_runs();
+    step(8);
+    assert(world[1]->running && coop_world_in_area(world[1]) == 0);
+    puts("PASS world enemies: only a wait gives back where the members were: another session or a stop starts knowing nobody");
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);   /* (the lines that passed survive an assertion that aborts) */
     rule();
@@ -1636,6 +1792,12 @@ int main(void) {
     a_new_session_starts_its_counter_again();
     a_new_member_id_or_no_session_starts_its_counter_again();
     present_counter_survives_a_stop();
+    owner_that_freezes_keeps_its_enemies();
+    owner_whose_world_waits_keeps_its_enemies();
+    owner_that_freezes_and_waits_while_the_peer_stalls_keeps_its_enemies();
+    owner_gone_for_good_is_replaced();
+    leaving_owner_is_replaced_at_once_after_a_pause();
+    a_world_that_runs_again_knows_nothing_it_should_not();
     puts("PASS: the shared world's layer");
     return 0;
 }

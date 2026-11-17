@@ -25,6 +25,12 @@ last list it sent, so the peer takes its first list at once (its replays do not 
 count for two players), also after two waits, a wait across the 2 s list cadence or past the 6 s quiet window, and a stop; another session, another member id or no session at all
 starts at 1 as before.
 
+An owner whose game freezes, holds or waits for a few seconds keeps its enemies (d12, the Baba hold h-baba-3: a stall of 2.4 s, the gate closed and the world waited 0.6 s, and the peer, stalled
+for 1.5 s itself, took all nine enemies at epoch 2): a frozen game for 2.65 s, 3.5 s or just under COOP_OWNER_SILENT_MS (5 s), a world that waits 0.6 s, 3 s or 3.5 s (its engine dropped and made
+again, told where the members were: coop_owner_recall), and the pattern of the hold itself leave every enemy with its owner at epoch 1 and the peer without a claim, at every phase of the 250 ms batches
+and the 2 s lists; a game gone for longer than COOP_OWNER_SILENT_MS is replaced at epoch 2 and follows when it runs again; an owner that leaves after a pause is replaced within 100 ms; another session or
+a stop gives nothing back.
+
     python -I -B tests/test_coop_world.py [--cc gcc] [--mutation NAME | --mutations]
 
 --mutation breaks one production rule on purpose: the compiled fixture must fail. --mutations does that for every rule below, one
@@ -226,6 +232,12 @@ MUTATIONS = {
     "batch-entry-with-unknown-flags": [("coop_world.c", " || (b->e[i].flags & ~COOP_OBJ_FLAGS)) return 0;", ") return 0;")],
     "totals-not-told-again-to-a-newcomer": [("coop_world.c", "if (coop_world_on(w, COOP_WORLD_ENEMIES) && (in & ~w->in_seen))", "if (0)")],
     "totals-told-again-every-frame": [("coop_world.c", "    w->in_seen = in;\n", "")],
+    "silence-back-to-2500": [("coop_owner.h", "COOP_OWNER_SILENT_MS = 5000,", "COOP_OWNER_SILENT_MS = 2500,")],
+    "silence-only-3000": [("coop_owner.h", "COOP_OWNER_SILENT_MS = 5000,", "COOP_OWNER_SILENT_MS = 3000,")],
+    "own-listing-lapses-in-3-s": [("coop_owner.h", "COOP_OWNER_SELF_TTL_MS = 6000,", "COOP_OWNER_SELF_TTL_MS = 3000,")],
+    "wait-forgets-where-members-were": [("coop_world.c", "        w->recalls = 1;\n", "")],
+    "recall-not-given-back": [("coop_world.c", "    if (w->recalls) {   /* the engine made again after a wait:", "    if (0) {   /* the engine made again after a wait:")],
+    "recall-for-another-occupant": [("coop_world.c", "coop_owner_recall(&w->owner, m, w->recall[m].session, w->recall[m].area,", "coop_owner_recall(&w->owner, m, r->session[m], w->recall[m].area,")],
 }
 
 

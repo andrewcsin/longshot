@@ -33,7 +33,7 @@ static CoopObjectId idk(uint64_t k) { return k >= MADE_FROM ? made(SESS[1], k) :
 typedef struct { int type, member; uint64_t key; uint32_t epoch; size_t state_n; uint8_t state[16]; } Ev;
 typedef struct {
     CoopOwner e;
-    int up, mute, ask_auto;     // ask_auto: answer COOP_OWNER_EV_ASKED at once with "ST" and the asker's number
+    int up, mute, ask_auto, frozen, tick_first;   // ask_auto: answer COOP_OWNER_EV_ASKED at once with "ST" and the asker's number. frozen: the game is stopped: it lists, samples, ticks and takes in nothing, what is sent to it waits. tick_first: the timers run before the walk lists
     uint64_t lists;             // bit k: this game's walk lists object k
     uint8_t flags[KEYS];
     uint64_t last_layer, last_sample;
@@ -155,7 +155,7 @@ static void deliver(void) {
     for (;;) {
         int pick = -1;
         for (int i = 0; i < nnet; i++)
-            if (net[i].due <= T && (pick < 0 || net[i].due < net[pick].due || (net[i].due == net[pick].due && net[i].seq < net[pick].seq))) pick = i;
+            if (net[i].due <= T && !P[net[i].to].frozen && (pick < 0 || net[i].due < net[pick].due || (net[i].due == net[pick].due && net[i].seq < net[pick].seq))) pick = i;
         if (pick < 0) return;
         const Pkt p = net[pick];
         memmove(&net[pick], &net[pick + 1], (size_t)(nnet - pick - 1) * sizeof net[0]);
@@ -205,9 +205,14 @@ static void step(unsigned ms, unsigned gran) {
         T += gran;
         if (!keep_net) deliver();
         for (int i = 1; i <= NP; i++) {
-            if (!P[i].up) continue;
-            layer(&P[i]);
-            coop_owner_tick(&P[i].e, T);
+            if (!P[i].up || P[i].frozen) continue;
+            if (P[i].tick_first) {   // the adapter's order: the world's frame (the engine's timers) runs, then the actor walk lists
+                coop_owner_tick(&P[i].e, T);
+                layer(&P[i]);
+            } else {
+                layer(&P[i]);
+                coop_owner_tick(&P[i].e, T);
+            }
         }
     }
 }
@@ -260,10 +265,13 @@ static int present_msg(int to, int from, uint32_t seq, uint64_t area, unsigned s
 
 // ---- codecs
 
-// The numbers of the rules as docs/coop.md and the plan state them: silence 2.5 s, the hand-over rule 30 m / 10 m / 40 m / 20 m held 3 s,
+// The numbers of the rules as docs/coop.md and the plan state them: silence 5 s (a game that freezes, holds or waits for 3 s is not gone, and the owner needs up to 1.5 s more to speak
+// again; less than the 6 s a listing lasts), the hand-over rule 30 m / 10 m / 40 m / 20 m held 3 s,
 // 5 s between changes, fights 12 s and 60 s, a chase of 500 ms, an answer in 500 ms, a list repeated every 2 s and kept three repeats.
 static void test_numbers(void) {
-    assert(COOP_OWNER_SILENT_MS == 2500 && COOP_OWNER_ASK_MS == 500 && COOP_OWNER_HOLD_MS == 3000 && COOP_OWNER_COOLDOWN_MS == 5000);
+    assert(COOP_OWNER_SILENT_MS == 5000 && COOP_OWNER_ASK_MS == 500 && COOP_OWNER_HOLD_MS == 3000 && COOP_OWNER_COOLDOWN_MS == 5000);
+    assert(COOP_OWNER_SILENT_MS < COOP_OWNER_LIST_TTL_MS && COOP_OWNER_SILENT_MS >= 3000 + 1500);   // a 3 s pause and the 1.5 s the owner needs to speak again fit in it
+    assert(COOP_OWNER_SELF_TTL_MS >= COOP_OWNER_SILENT_MS);   // and a game that stopped that long still lists what it owns when its timers look at it again
     assert(COOP_OWNER_FIGHT_MS == 12000 && COOP_OWNER_BOSS_FIGHT_MS == 60000 && COOP_OWNER_CHASE_MS == 500);
     assert(COOP_OWNER_NEAR_M == 30.0f && COOP_OWNER_MARGIN_M == 10.0f && COOP_OWNER_OWNER_FAR_M == 40.0f && COOP_OWNER_CHASE_NEAR_M == 20.0f);
     assert(COOP_OWNER_PRESENT_MS == 2000 && COOP_OWNER_LIST_TTL_MS == 3 * COOP_OWNER_PRESENT_MS && COOP_OWNER_QUIET_MS == COOP_OWNER_LIST_TTL_MS);
@@ -648,9 +656,9 @@ static void test_silence(void) {
     const uint64_t heard = rec(2, 1)->heard_ms;
     assert(heard <= T && T - heard <= 100);
     while (T < heard + COOP_OWNER_SILENT_MS - 1) run(1);
-    assert(owner_of(2, 1) == 1 && epoch_of(2, 1) == 1 && !P[2].e.stats.claims[COOP_CLAIM_SILENT]);   // 2499 ms: not yet
+    assert(owner_of(2, 1) == 1 && epoch_of(2, 1) == 1 && !P[2].e.stats.claims[COOP_CLAIM_SILENT]);   // 1 ms short: not yet
     run(1);
-    assert(owner_of(2, 1) == 2 && epoch_of(2, 1) == 2 && P[2].e.stats.claims[COOP_CLAIM_SILENT] == 1);   // 2500 ms: epoch + 1
+    assert(owner_of(2, 1) == 2 && epoch_of(2, 1) == 2 && P[2].e.stats.claims[COOP_CLAIM_SILENT] == 1);   // COOP_OWNER_SILENT_MS: epoch + 1
     run(10);
     assert(owner_of(1, 1) == 2 && count_ev(&P[1], COOP_OWNER_EV_LOST) == 1 && last_ev(&P[1], COOP_OWNER_EV_LOST)->member == 2);
     // the deposed owner's batch, late, names the old epoch: not shown, and it is told
@@ -682,7 +690,163 @@ static void test_silence(void) {
     run(300);
     agree(1, 1, 1);
     assert(!P[2].e.stats.claims[COOP_CLAIM_SILENT] && !P[2].e.stats.claims[COOP_CLAIM_ELECTED]);
-    puts("PASS owner: epoch+1 after exactly 2.5 s of silence; an owner back in time or alone keeps the object; a deposed owner is told");
+    puts("PASS owner: epoch+1 after exactly COOP_OWNER_SILENT_MS (5 s) of silence; an owner back in time or alone keeps the object; a deposed owner is told");
+}
+
+// ---- the grace
+
+// d12, the Baba hold h-baba-3: the owner's game froze for 2.4 s, B's engine took its nine enemies at epoch 2 and the two games swapped them. A frozen game sends no batch and no list
+// and takes nothing in; to its peer that is silence, whether the game thread stalled, a hint held the game or it was paused. So the owner counts as gone only after
+// COOP_OWNER_SILENT_MS of silence, a pause of a few seconds is not leaving, and what really ends an ownership (the owner leaves, releases, changes area, loses consent) is not delayed by it.
+
+static unsigned claims_of(int peer) {
+    unsigned n = 0;
+    for (unsigned r = 0; r < sizeof P[peer].e.stats.claims / sizeof P[peer].e.stats.claims[0]; r++) n += P[peer].e.stats.claims[r];
+    return n;
+}
+
+// 1. the pauses of the evidence (2.65 s: the stall of h-baba-3 and the batch before it), a long one, and one just under the limit: the owner speaks again and keeps the object at its epoch
+static void test_grace_pauses(void) {
+    static const unsigned pauses[] = {2650, 3500, COOP_OWNER_SILENT_MS - 150};
+    for (unsigned i = 0; i < sizeof pauses / sizeof pauses[0]; i++) {
+        world(2);
+        own_by_1();
+        const unsigned claims1 = claims_of(1), claims2 = claims_of(2), changed = count_ev(&P[2], COOP_OWNER_EV_CHANGED);
+        P[1].tick_first = P[2].tick_first = 1;                                                  // (as the adapter calls them: the frame, then the walk: a listing that lapsed in the pause is not renewed before the timers look at it)
+        P[1].frozen = 1;
+        run(pauses[i]);
+        assert(owner_of(2, 1) == 1 && epoch_of(2, 1) == 1 && !P[2].e.stats.claims[COOP_CLAIM_SILENT]);   // the peer still shows game 1 as the owner
+        P[1].frozen = 0;
+        run(300);
+        agree(1, 1, 1);
+        assert(claims_of(1) == claims1 && claims_of(2) == claims2 && count_ev(&P[2], COOP_OWNER_EV_CHANGED) == changed && !count_ev(&P[1], COOP_OWNER_EV_LOST));
+        run(COOP_OWNER_SILENT_MS + 1000);                                                       // and it goes on: nothing was left in the peer that takes it later
+        agree(1, 1, 1);
+        assert(claims_of(2) == claims2 && !P[2].e.stats.claims[COOP_CLAIM_SILENT]);
+    }
+    puts("PASS owner: an owner that is silent for 2.65 s, 3.5 s or just under COOP_OWNER_SILENT_MS and speaks again keeps the object at its epoch, with no claim and no change of owner on either side");
+}
+
+// 2. the silence counts from the last time the owner was heard, not from the first batch missed: a pause, a word, a pause (10 s from the first miss to the last) loses nothing
+static void test_grace_counts_from_the_last_word(void) {
+    world(2);
+    own_by_1();
+    for (int k = 0; k < 3; k++) {
+        P[1].frozen = 1;
+        run(2650);
+        P[1].frozen = 0;
+        run(700);
+        agree(1, 1, 1);
+    }
+    run(COOP_OWNER_SILENT_MS);
+    agree(1, 1, 1);
+    assert(!P[2].e.stats.claims[COOP_CLAIM_SILENT] && !count_ev(&P[2], COOP_OWNER_EV_GAINED));
+    puts("PASS owner: the silence is counted from the last word of the owner: three pauses of 2.65 s, each followed by a word, lose nothing");
+}
+
+// 3. a pause that passes the limit is a loss, as before: the next lister takes the object at epoch+1, once, and the owner that runs again is told and follows
+static void test_grace_ends(void) {
+    world(2);
+    own_by_1();
+    P[1].frozen = 1;
+    run(COOP_OWNER_SILENT_MS + 100);
+    assert(owner_of(2, 1) == 2 && epoch_of(2, 1) == 2 && P[2].e.stats.claims[COOP_CLAIM_SILENT] == 1);
+    P[1].frozen = 0;
+    run(300);
+    agree(1, 2, 2);
+    assert(count_ev(&P[1], COOP_OWNER_EV_LOST) == 1 && last_ev(&P[1], COOP_OWNER_EV_LOST)->member == 2 && P[2].e.stats.claims[COOP_CLAIM_SILENT] == 1);
+    puts("PASS owner: a silence of COOP_OWNER_SILENT_MS and a little more is a loss: epoch+1 once, and the owner that runs again follows");
+}
+
+// 4. what ends an ownership at once is not delayed by the grace: after 1.5 s of silence (the object is still game 1's, game 3 would take it as the lowest session) the roster no
+// longer lists game 1, its consent is taken back, it releases the object, changes area, or says it is loading or paused: the next lister has the object within 100 ms
+static void test_grace_does_not_delay_a_leave(void) {
+    for (int cause = 0; cause < 6; cause++) {   // leaves, consent, release, area, loading, paused
+        world(3);
+        own_by_1();
+        P[1].frozen = 1;
+        run(1500);
+        assert(owner_of(3, 1) == 1 && owner_of(2, 1) == 1 && epoch_of(3, 1) == 1);               // not gone yet: only 1.5 s
+        const uint64_t at = T;
+        if (cause == 0) {
+            for (int m = 2; m <= 3; m++) {
+                uint64_t s[COOP_OWNER_MEMBERS + 1] = {0, 0, SESS[2], SESS[3]};
+                coop_owner_roster(&P[m].e, s, 1u << 2 | 1u << 3, T);
+            }
+        } else if (cause == 1) {
+            for (int m = 2; m <= 3; m++) roster_for(m, 1u << 2 | 1u << 3);
+        } else {
+            P[1].frozen = 0;                                                                     // the game runs again and says what happened
+            if (cause == 2) unlist(1, 1);
+            else if (cause == 3) coop_owner_self(&P[1].e, AREA2, 0, T);
+            else coop_owner_self(&P[1].e, AREA, cause == 4 ? COOP_OWNER_ST_LOADING : COOP_OWNER_ST_PAUSED, T);
+        }
+        run(60);
+        assert(owner_of(3, 1) == 3 && epoch_of(3, 1) == 2 && owner_of(2, 1) == 3 && epoch_of(2, 1) == 2 && T - at <= 100);
+        assert(P[3].e.stats.claims[COOP_CLAIM_ELECTED] == 1 && !P[3].e.stats.claims[COOP_CLAIM_SILENT] && !P[2].e.stats.claims[COOP_CLAIM_SILENT]);
+    }
+    puts("PASS owner: a leave, a taken consent, a release, an area change, loading and pause hand the object over at once, also from an owner that was silent for 1.5 s");
+}
+
+// A game that waits (the layer drops its engine) and runs again knows no member's area until each member's next list: its claim and its owner's batch reach nobody, which is
+// silence to the peer on top of the wait. coop_owner_recall gives back what the dropped engine knew: where a member was and when its list was last taken.
+static void remake_1(uint32_t accepted) {   // game 1's engine dropped and made again, as a wait does it: the roster and its own area are given, nothing else is known
+    CoopOwnerSink sink = {sink_send, sink_event, &P[1]};
+    memset(&P[1].e, 0, sizeof P[1].e);
+    coop_owner_init(&P[1].e, 1, &sink);
+    roster_for(1, accepted);
+    coop_owner_self(&P[1].e, AREA, 0, T);
+}
+
+static void test_recall(void) {
+    const uint32_t both = 1u << 1 | 1u << 2;
+    world(2);
+    own_by_1();
+    run(100);
+    const uint64_t seen = P[1].e.m[2].seq_at;
+    const uint32_t seq = P[1].e.seq;
+    assert(seen && P[1].e.m[2].area == AREA && P[1].e.m[2].seq);
+    remake_1(both);
+    coop_owner_resume(&P[1].e, seq);
+    assert(P[1].e.m[2].accepted && !P[1].e.m[2].area && coop_owner_area_members(&P[1].e, AREA) == 0);   // blind: nobody is known to be in the area
+    coop_owner_recall(&P[1].e, 2, SESS[2], AREA, seen, T);
+    assert(P[1].e.m[2].area == AREA && P[1].e.m[2].seq_at == seen && !P[1].e.m[2].status && !P[1].e.m[2].seq);
+    assert(coop_owner_area_members(&P[1].e, AREA) == 1u << 2);
+    // its first claim, when the settle is over, goes to game 2 at once: game 2 hears the owner and its silence starts again (without the recall it would wait for game 2's next list, up to 2 s).
+    // (the batch is muted: only the claim can say it)
+    P[1].mute = 1;
+    const uint64_t heard_before = rec(2, 1)->heard_ms;
+    run(COOP_OWNER_SETTLE_MS + 150);
+    assert(owner_of(1, 1) == 1 && epoch_of(1, 1) == 1);
+    assert(rec(2, 1)->heard_ms > heard_before && T - rec(2, 1)->heard_ms <= 200 && owner_of(2, 1) == 1 && epoch_of(2, 1) == 1);
+    P[1].mute = 0;
+
+    // what is not given back
+    remake_1(both);                                                                                // another occupant of the number
+    coop_owner_recall(&P[1].e, 2, SESS[2] + 1, AREA, T - 100, T);
+    assert(!P[1].e.m[2].area);
+    coop_owner_recall(&P[1].e, 2, 0, AREA, T - 100, T);                                            // no session
+    assert(!P[1].e.m[2].area);
+    coop_owner_recall(&P[1].e, 1, SESS[1], AREA, T - 100, T);                                      // this game itself
+    assert(!P[1].e.m[1].seq_at);
+    coop_owner_recall(&P[1].e, 0, SESS[2], AREA, T - 100, T);                                      // a number out of range
+    coop_owner_recall(&P[1].e, COOP_OWNER_MEMBERS + 1, SESS[2], AREA, T - 100, T);
+    coop_owner_recall(&P[1].e, 2, SESS[2], 0, T - 100, T);                                         // no area known
+    coop_owner_recall(&P[1].e, 2, SESS[2], AREA, 0, T);                                            // no time known
+    coop_owner_recall(&P[1].e, 2, SESS[2], AREA, T + 5, T);                                        // a time that has not come
+    coop_owner_recall(&P[1].e, 2, SESS[2], AREA, T - COOP_OWNER_LIST_TTL_MS, T);                   // as old as a listing lasts
+    assert(!P[1].e.m[2].area && !P[1].e.m[2].seq_at);
+    remake_1(1u << 1);                                                                             // a member that is not accepted
+    coop_owner_recall(&P[1].e, 2, SESS[2], AREA, T - 100, T);
+    assert(!P[1].e.m[2].area && !P[1].e.m[2].accepted);
+    remake_1(both);                                                                                // one younger than that, then one that has been heard from since
+    coop_owner_recall(&P[1].e, 2, SESS[2], AREA, T - COOP_OWNER_LIST_TTL_MS + 1, T);
+    assert(P[1].e.m[2].area == AREA && P[1].e.m[2].seq_at == T - COOP_OWNER_LIST_TTL_MS + 1);
+    remake_1(both);
+    assert(present_msg(1, 2, 1, AREA2, COOP_OWNER_ST_PAUSED, NULL, 0) == COOP_OWNER_APPLIED);      // the member's own list: its area and status are what it says
+    coop_owner_recall(&P[1].e, 2, SESS[2], AREA, T - 100, T);
+    assert(P[1].e.m[2].area == AREA2 && P[1].e.m[2].seq_at == T && P[1].e.m[2].status == COOP_OWNER_ST_PAUSED);
+    puts("PASS owner: an engine made again is given back where a member was and when its list was taken, for an accepted member of the same session not heard from since, not older than a listing lasts");
 }
 
 // ---- the floor of a record without an owner
@@ -1398,6 +1562,11 @@ int main(void) {
     test_made_objects();
     test_stale_claimer_is_told();
     test_silence();
+    test_grace_pauses();
+    test_grace_counts_from_the_last_word();
+    test_grace_ends();
+    test_grace_does_not_delay_a_leave();
+    test_recall();
     test_floor_told_to_the_owner();
     test_floor_dropped_owner();
     test_floor_two_claims_one_release();

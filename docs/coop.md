@@ -2797,11 +2797,11 @@ owner batch, type 8) and ride kinds 11 and 12 above.
   what a hand-over history explains (1,024) or wrap; a made object's maker holds it at epoch 1.
 - An object nobody owns goes to the lowest accepted session (then the lowest member) among the members in the same area that list it
   and are fit (not loading, paused for 6 s, dead for 10 s or downed: the sender's own game counts the time and says so in PRESENT, so
-  POS needs no status field for ownership). The next in that order waits 400 ms longer, a first listing waits 600 ms for the others'
+  POS needs no status field for ownership; the game side sends no status at all, the adapter never sets `CoopWorldRoom.status`, so a frozen, held or paused owner is not unfit by a status: it is silent, and the silence rule below covers it). The next in that order waits 400 ms longer, a first listing waits 600 ms for the others'
   lists and for the answer (OWNERS) that tells a newcomer who already owns what.
 - Ownership is sticky. It ends when the owner leaves, changes area, is no longer accepted, becomes unfit, unloads the object (RELEASE) or
-  is silent for 2.5 s (its batch names every object it owns at least once a second); the next lister claims epoch+1 at once (after the
-  silence: 2.5 s). A game that has no owner for an object keeps the epoch of the last as a floor (a late message of an owner that is gone
+  is silent for `COOP_OWNER_SILENT_MS` (5 s: a game that freezes, holds or waits for 3 s is not gone, see "An owner whose game freezes" below; its batch names every object it owns at least once a second); the next lister claims epoch+1 at once (after the
+  silence: 5 s). A game that has no owner for an object keeps the epoch of the last as a floor (a late message of an owner that is gone
   must not bring it back). It tells a claimer that is fit, as far as it can tell, and at or below the floor (a CLAIM with reason 6, the
   floor: not a claim), at most every 500 ms per object, and an owner that gets that claims one above (no event: the batch carries the
   epoch). Without this a game whose copy is not ready, which cannot be elected, stays without an owner for good when it dropped the
@@ -2846,10 +2846,10 @@ two-game proof of its round exists; **design** means this text is the contract t
   takes, the player's own death, drops and pickups (a pot's rupee is rolled in each game; sharing drops is a later change), progress
   sync's pools and counts, anything a player moves without breaking it, platform timing, enemy shots and bombs, cutscenes.
 - **One owner per shared object, no host.** An enemy or boss has one owner at a time, chosen by the rules of "Owner election" above: the
-  lowest accepted session among the members in the same area that list it and are fit, epoch+1 after 2.5 s of silence or at once when
+  lowest accepted session among the members in the same area that list it and are fit, epoch+1 after 5 s of silence or at once when
   the owner leaves, changes area, loads or is downed; a nearer player may ask for it out of a fight. A hand-over carries every
   player's damage total, so it never heals. A broken thing has **no owner**: a break is true for everyone the moment anyone does it. A copy
-  hears that its owner is still there from the owner's **batch** (every 250 ms, to the members in the area): without it the 2.5 s silence rule
+  hears that its owner is still there from the owner's **batch** (every 250 ms, to the members in the area): without it the 5 s silence rule
   would pass an enemy back and forth between two games that are both there.
 - **Damage is counted once** by the cumulative totals of "Ledgers": each player's running total per enemy life, merged by the highest,
   then summed, applied by the owner through the game's own life step; a copy that a player hits is held at 1 life until the owner's sum
@@ -2981,12 +2981,29 @@ two-game proof of its round exists; **design** means this text is the contract t
   rule and the 6 s quiet window are as they were. The other counters of the family were read and left: the ledger's totals and generations merge by the highest and survive a wait,
   the batch (type 8) carries no counter but the per-object epoch, and the epochs of an engine made again do start again (a Baba that the game owned at epoch 3 is claimed at 1, below the
   peer's record, and such a claim is stale), but that is not the stuck state of the list counter: a game that waits is silent as an owner for the wait plus the election's 600 ms settle, and a peer
-  replaces an owner it has not heard for `COOP_OWNER_SILENT_MS` (2.5 s), so a Baba that the waiting game owned can pass to the other game about 2.4 s after the wait began (measured in the fixture: a wait of
-  1.7 s, the peer's claim 0.7 s after the run), with its totals, which are the ledger's; that is the election working as designed and is not changed here. The tests (`tests/coop_world_test.c`, `tests/coop_owner_test.c`) run two games over a network that loses nothing: A says
+  replaces an owner it has not heard for `COOP_OWNER_SILENT_MS`, which was 2.5 s when this was written (a Baba that the waiting game owned could pass to the other game about 2.4 s after the wait began, measured in the fixture: a wait of
+  1.7 s, the peer's claim 0.7 s after the run, with its totals, which are the ledger's) and is 5 s since the grace below. The tests (`tests/coop_world_test.c`, `tests/coop_owner_test.c`) run two games over a network that loses nothing: A says
   paused, waits 1.7 s and runs again, and B takes A's first list (its `replays` does not rise), counts two players at once, no longer sees A's status, and starts a Baba life at
-  the count for two players (329 left of 400, not 300); the same with two waits, with waits of 2.4, 5.9 and 7 s, and across a stop; another session or member id starts again. **Not changed:** the
-  game that ran again has an empty record of the others too (the wait zeroed the engine), and learns each member from its next list, 2 s later at most (measured: 1,992 ms in the fixture), so a life
-  it starts or copies in that window counts one player.
+  the count for two players (329 left of 400, not 300); the same with two waits, with waits of 2.4, 5.9 and 7 s, and across a stop; another session or member id starts again. **Left then, done in the grace below:** the
+  game that ran again has an empty record of the others too (the wait zeroed the engine), and learned each member from its next list, 2 s later at most (measured: 1,992 ms in the fixture), so a life
+  it started or copied in that window counted one player; it is now given where each member was (`coop_owner_recall`).
+- **An owner whose game freezes, holds or waits for a few seconds keeps its enemies (`COOP_OWNER_SILENT_MS` 5 s; the Baba hold h-baba-3).** The rule decided for the shared world: an owner counts as gone only after a few seconds of pause, not at once.
+  The evidence: in h-baba-3 (`sw-baba-on`) B took all nine enemies of A's room at epoch 2 about 7 s before its first hit (`owned by member 0 (epoch 1)`, then `owned by member 2 (epoch 2)`) and A followed. No status was involved: the adapter never sets
+  `CoopWorldRoom.status` (and the engine's rule is that the sender counts a pause for 6 s before it says it). A's game had frozen for 2.36 s (`A/present.csv`: one interval of 2,361 ms), its gate closed (the play clock was older than 2.5 s: `game paused` and 0.6 s later
+  `game running` in the sync log), the world waited 0.6 s (`the game is not being played: the shared world waits`, then `runs`), so its engine was dropped and made again, and A claimed its enemies again 0.6 s after that (the election's settle). No batch left A in those seconds:
+  A's claim came about 3.8 s after the last batch B had taken, and B, whose own game stalled for 1.5 s at the same time (`present.csv`: 1,497 ms), looked at the silence at its first frame after the stall, found more than 2.5 s and claimed. A frozen, held or waiting game sends nothing,
+  to its peer that is silence whatever its cause, and the silence rule covers it; the status path is not touched, and what ends an ownership by what the owner or the roster says (a leave, a RELEASE, an area change, lost consent, a status) is still handled at once and does not wait for the grace.
+  **The number.** A pause of F seconds costs the peer F plus the owner's way back: the last batch before it (up to 250 ms old), the gate's reopening (0.6 s in that hold), the 600 ms settle and the lag, about F + 1.1 s and F + 2 s at the worst. The example of a pause is 3 s,
+  so the limit is **5 s** (it was 2.5 s; 4 s would clear the 2.65 s first assumed for the hold but not the 3.7 to 4.1 s B really counted, and left a 3 s pause with 50 ms to spare at the worst). It stays below `COOP_OWNER_LIST_TTL_MS` (6 s: a listing that is not repeated
+  that long is gone, and the owner is then replaced anyway). A crashed owner is now replaced after 5 s, not 2.5 s; nothing is lost meanwhile (an enemy's life and kills are the ledger's, and the copy stands where it was).
+  **What had to follow it, because it cut a pause short.** (1) `COOP_OWNER_SELF_TTL_MS`, how long a game's own listing lasts when its walk does not renew it, 3 s to 6 s: the adapter runs the engine's timers in the frame before the walk lists, so a game that had been stopped for more than 3 s dropped
+  everything it owned at its first frame (a RELEASE; the peer took it and the owner got it back at epoch 2). (2) A world that waits drops its engine, which then knew no member's area until that member's next list (2 s at most): its first claim and its batch go to the members known to be in the area, so
+  they reached nobody for that long and the peer's silence grew by it. The layer now keeps where each member was and when its list was taken (`CoopWorld.recall`, filled when the world starts to wait, forgotten by a stop) and gives it to the engine made again (`coop_owner_recall`, after the roster) for a
+  member that is accepted, in the same session, and not heard from since; the status and the listings are not given back (the member's next list says them), and a record as old as a listing lasts (`COOP_OWNER_LIST_TTL_MS`) is not either. A game that runs again also counts the others in the area at once now, not 2 s later.
+  Measured in the fixture (two games, nothing lost, 24 phases of the 250 ms batches and the 2 s lists): a world that waits 3 s moved the Baba in 17 phases with a limit of 4 s and none with 5 s and the recall (3 s with 5 s and no recall: 3 phases; 3.5 s: 9); the longest silence the peer saw after a wait of 3 s was 3.92 s, of 4 s 4.90 s.
+  **No wire change:** a timeout is not a message, so the co-op version stays 7 (`r24`); a build with the old 2.5 s and one with 5 s still play together, and the one with the shorter limit takes the enemy first (the other follows its claim). **Not changed:** the peer's own stall is not credited (the messages that arrived while its game was
+  stopped are taken, up to 24 a frame, before its timers run, so it hears the owner's claim first); a game gone for longer than the limit is replaced as before; the hand-over rule. Tests: `tests/coop_owner_test.c` (pauses of 2.65 s, 3.5 s and just under the limit, the silence counted from the last word, a longer silence, a leave that is not delayed, the conditions of `coop_owner_recall`) and
+  `tests/coop_world_test.c` (two layers: a game frozen, a world that waits, the pattern of the hold with the peer's stall, a game gone for good, a leave after a pause, what a wait does not give back), with their mutations (`tests/test_coop_owner.py`, `tests/test_coop_world.py`).
 - **A first run says what the walk sees (`HOS_COOP_TRACE=1`).** The game side finds its pots and crates by walking the game's live-actor registry from
   Link's own update. With the trace on, the first walk in each area and then one walk every 10 s is a **census** of the whole registry, whatever the walk
   lists, counted step by step so that a run that lists nothing says which step fails: `census in <area>: locked, nodes (depth), entries (bounded), unreadable,

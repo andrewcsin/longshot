@@ -3,7 +3,8 @@
 tests/coop_owner_test.c runs a fake roster, a fake clock and a fake network between up to four engines, each fed by a fake actor
 walk: every message codec and its refusals; the first lister, the lowest session, the stagger and every way an owner stops being one;
 the highest (epoch, lowest member) kept against reordered, repeated, replayed, stale, jumping, made-up and other-area claims;
-epoch+1 after exactly 2.5 s of silence; the hand-over rule (distance, hold, cooldown, fight locks, chase), the ask / state / ack flow,
+epoch+1 after exactly COOP_OWNER_SILENT_MS (5 s) of silence, counted from the owner's last word; an owner whose game freezes, holds or waits for 2.65 s, 3.5 s or just under that keeps the object
+at its epoch (with no claim by the peer), and what really ends an ownership (a leave, a release, an area change, lost consent, loading, pause) is not delayed by it; the hand-over rule (distance, hold, cooldown, fight locks, chase), the ask / state / ack flow,
 the timeout, refusals and forged answers; made objects; list counters (an engine made again goes on above its last one: the peer takes its first list at once); bounds; and 100 random three-game worlds that lose, repeat and
 reorder datagrams, cut links, pause games, change areas and take consent back, which must agree on every object once they heal.
 tests/coop_world_loopback_test.c (tests/test_coop_world_loopback.py) runs the same engine over real sealed sessions.
@@ -28,7 +29,14 @@ ROOT = Path(__file__).resolve().parents[1]
 # name: (file under host/, text, replacement). The text must occur exactly once.
 MUTATIONS = {
     "no-settle": ("coop_owner.h", "COOP_OWNER_SETTLE_MS = 600,", "COOP_OWNER_SETTLE_MS = 0,"),
-    "silence-too-short": ("coop_owner.h", "COOP_OWNER_SILENT_MS = 2500,", "COOP_OWNER_SILENT_MS = 1500,"),
+    "silence-too-short": ("coop_owner.h", "COOP_OWNER_SILENT_MS = 5000,", "COOP_OWNER_SILENT_MS = 1500,"),
+    "silence-back-to-2500": ("coop_owner.h", "COOP_OWNER_SILENT_MS = 5000,", "COOP_OWNER_SILENT_MS = 2500,"),
+    "silence-only-3000": ("coop_owner.h", "COOP_OWNER_SILENT_MS = 5000,", "COOP_OWNER_SILENT_MS = 3000,"),
+    "silence-from-the-first-missed-batch": ("coop_owner.c", "if (live) b->heard_ms = now;", "if (live && now - b->heard_ms < 250) b->heard_ms = now;"),
+    "silence-starts-a-batch-late": ("coop_owner.c", "now - b->heard_ms >= COOP_OWNER_SILENT_MS) vacate", "now - b->heard_ms >= COOP_OWNER_SILENT_MS + 250) vacate"),
+    "leave-waits-for-the-grace": ("coop_owner.c", "if (!fit(o, b, b->owner, now)) vacate(o, b, now, now, 0);",
+                                  "if (!fit(o, b, b->owner, now) && now - b->heard_ms >= COOP_OWNER_SILENT_MS) vacate(o, b, now, now, 0);"),
+    "own-listing-lapses-in-3-s": ("coop_owner.h", "COOP_OWNER_SELF_TTL_MS = 6000,", "COOP_OWNER_SELF_TTL_MS = 3000,"),
     "no-stagger": ("coop_owner.h", "COOP_OWNER_STAGGER_MS = 400,", "COOP_OWNER_STAGGER_MS = 0,"),
     "election-by-member-number": ("coop_owner.c", "return x < y || (x == y && a < b);", "return a < b;"),
     "lower-epoch-wins": ("coop_owner.c", "if (epoch > b->epoch) return 1;", "if (epoch != b->epoch) return 1;"),
@@ -75,6 +83,12 @@ MUTATIONS = {
     "resume-does-nothing": ("coop_owner.c", "    if (seq > o->seq) o->seq = seq;", "    (void)seq;"),
     "resume-goes-back": ("coop_owner.c", "    if (seq > o->seq) o->seq = seq;", "    o->seq = seq;"),
     "resume-one-short": ("coop_owner.c", "    if (seq > o->seq) o->seq = seq;", "    if (seq > o->seq) o->seq = seq - 1;"),
+    "recall-does-nothing": ("coop_owner.c", "    x->area = area, x->seq_at = seq_at;", "    (void)area, (void)seq_at;"),
+    "recall-gives-the-counter": ("coop_owner.c", "    x->area = area, x->seq_at = seq_at;", "    x->area = area, x->seq_at = seq_at, x->seq = 1;"),
+    "recall-without-acceptance": ("coop_owner.c", "if (!x->accepted || !session || x->session != session ||", "if (!session || x->session != session ||"),
+    "recall-of-another-session": ("coop_owner.c", "if (!x->accepted || !session || x->session != session ||", "if (!x->accepted || !session ||"),
+    "recall-over-what-was-heard": ("coop_owner.c", "x->area || x->seq || !area || !seq_at) return;", "!area || !seq_at) return;"),
+    "recall-of-an-old-record": ("coop_owner.c", "    if (now - seq_at >= COOP_OWNER_LIST_TTL_MS) return;", ""),
 }
 
 

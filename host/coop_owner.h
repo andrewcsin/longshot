@@ -10,7 +10,8 @@
        that list it and are fit to run it, one epoch above the last. The next in that order waits COOP_OWNER_STAGGER_MS longer, so
        a peer that fails to claim is replaced without a collision.
      - Ownership is sticky. It ends when the owner leaves, changes area, is no longer accepted, says it is loading, paused, dead or
-       downed, stops listing the object, says so (RELEASE), or stays silent for COOP_OWNER_SILENT_MS; the next lister claims epoch+1.
+       downed, stops listing the object, says so (RELEASE), or stays silent for COOP_OWNER_SILENT_MS (5 s: a game that freezes, holds or waits for a few seconds is not gone);
+       the next lister claims epoch+1.
        A game without an owner keeps the epoch of the last as a floor (a late message of an owner that is gone cannot bring it back) and
        tells a fit claimer at or below it (COOP_CLAIM_FLOOR); an owner that gets that claims one above, so that a game that cannot take
        the object itself (its copy is not ready) is not left without an owner when a game dropped the owner on its own judgment, or a
@@ -43,8 +44,8 @@ enum {
     COOP_OWNER_PRESENT_MS = 2000,      /* a member repeats its list */
     COOP_OWNER_PRESENT_MIN_MS = 250,   /* but not faster when it changes */
     COOP_OWNER_LIST_TTL_MS = 6000,     /* another member's listing not repeated this long is gone (three repeats) */
-    COOP_OWNER_SELF_TTL_MS = 3000,     /* this game's own listing, refreshed by its actor walk */
-    COOP_OWNER_SILENT_MS = 2500,       /* an owner not heard this long loses the object */
+    COOP_OWNER_SELF_TTL_MS = 6000,     /* this game's own listing, refreshed by its actor walk: it outlasts COOP_OWNER_SILENT_MS, so a game that stopped for the grace does not drop what it owns at its first frame */
+    COOP_OWNER_SILENT_MS = 5000,       /* an owner not heard this long loses the object (less than COOP_OWNER_LIST_TTL_MS): a game that freezes, holds or waits for 3 s is not gone */
     COOP_OWNER_SETTLE_MS = 600,        /* a first listing waits this long for the others' lists and OWNERS before it claims */
     COOP_OWNER_STAGGER_MS = 400,       /* each place down the order waits this much longer */
     COOP_OWNER_ASK_MS = 500,           /* an owner has this long to answer a hand-over ask */
@@ -172,6 +173,11 @@ void coop_owner_init(CoopOwner *o, int self, const CoopOwnerSink *sink);
    is a game whose lists the peer ignores as replays for that long, keeping its last area, status and listings. Call it right after coop_owner_init, for the same member
    id and session only (a peer starts the counter of another session again: coop_owner_roster); a `seq` that is not above the counter changes nothing (it never goes back). */
 void coop_owner_resume(CoopOwner *o, uint32_t seq);
+/* What this game knew of a member before its engine was dropped (the layer's wait) and made again: the area the member was in and when this game last took a list of it. Given back for a member
+   that is accepted, in the same session as then, and not heard from since (call after coop_owner_roster); a record older than COOP_OWNER_LIST_TTL_MS is not. Without it a game that runs again
+   knows no member's area until that member's next list (up to COOP_OWNER_PRESENT_MS): its claims and its owner's batches go to nobody, so an owner that waited a few seconds would be silent to
+   its peers for that long on top of the wait. The member's status and listings are not given back (what was said before the wait is not true after it): its next list says them. */
+void coop_owner_recall(CoopOwner *o, int member, uint64_t session, uint64_t area, uint64_t seq_at, uint64_t now);
 /* The room as consent and the roster say it: sessions[m] (0 for no member) and the bit of each accepted member. Call whenever either
    changes; a member whose session changed or who is no longer accepted loses its listings and its objects at once. */
 void coop_owner_roster(CoopOwner *o, const uint64_t sessions[COOP_OWNER_MEMBERS + 1], uint32_t accepted_mask, uint64_t now);

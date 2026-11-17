@@ -412,6 +412,15 @@ void coop_owner_resume(CoopOwner *o, uint32_t seq) {
     if (seq > o->seq) o->seq = seq;
 }
 
+void coop_owner_recall(CoopOwner *o, int member, uint64_t session, uint64_t area, uint64_t seq_at, uint64_t now) {
+    now = clock_of(o, now);
+    if (member < 1 || member > COOP_OWNER_MEMBERS || member == o->self) return;
+    Mem *x = &o->m[member];
+    if (!x->accepted || !session || x->session != session || x->area || x->seq || !area || !seq_at) return;
+    if (now - seq_at >= COOP_OWNER_LIST_TTL_MS) return;   /* (a time that has not come wraps, and is refused too) */
+    x->area = area, x->seq_at = seq_at;
+}
+
 static void drop_listings(CoopOwner *o, int m) {
     for (unsigned i = 0; i < COOP_OWNER_OBJECTS; i++) {
         Obj *b = &o->o[i];

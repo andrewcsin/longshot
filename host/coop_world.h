@@ -68,10 +68,10 @@ enum {
 };
 enum { COOP_DIFFICULTY_OFF = 0, COOP_DIFFICULTY_AUTO = 1 };
 /* milliseconds */
-enum { COOP_WORLD_WAIT_MS = 3000, COOP_WORLD_BATCH_MS = 250 };   /* (ten batches in a row lost, at one in five lost, to make a live owner silent for 2.5 s) */
+enum { COOP_WORLD_WAIT_MS = 3000, COOP_WORLD_BATCH_MS = 250 };   /* (twenty batches in a row lost, 5 s of them, to make a live owner silent for COOP_OWNER_SILENT_MS: at one in five lost, one chance in about 10^14) */
 
 /* The owner's batch (a datagram of kind 11, type 8 beside the engines' 1..7 and 16..20): every enemy the sender owns, named at least every
-   COOP_WORLD_BATCH_MS, with its epoch and what the sender says of it. The owner engine takes an owner that is not heard for COOP_OWNER_SILENT_MS (2.5 s)
+   COOP_WORLD_BATCH_MS, with its epoch and what the sender says of it. The owner engine takes an owner that is not heard for COOP_OWNER_SILENT_MS (5 s)
    for gone, so without it ownership would pass back and forth between two games that are both there; a batch is also where the state of an enemy that
    moves will ride (a later round: this one shares the life and the death of enemies that stand still). u8 version (COOP_WORLD_VERSION), u8 type
    COOP_WORLD_BATCH, u64 area, u8 n (1..COOP_WORLD_BATCH_MAX), n x (id, u32 epoch, u8 flags COOP_OBJ_*). Every parser takes exactly its length. */
@@ -128,6 +128,9 @@ typedef struct { CoopObjectId id; int member; } CoopWorldAsk;
 /* the owner engine's list counter (PRESENT) and the member id and session it belongs to, as they were when a running engine was dropped (a wait, a stop): the engine made again
    for the same member in the same session goes on from `last`, so the peers take its lists at once (coop_owner_resume) */
 typedef struct { int self; uint64_t session; uint32_t last; } CoopWorldPresentSeq;
+/* what the owner engine knew of one member (its session, the area it was in, when this game last took its list) when a running engine was dropped by a wait: given back to the engine made again
+   (coop_owner_recall), once, so that its claims and its owner's batches reach the member at once and not after the member's next list */
+typedef struct { uint64_t session, area, seq_at; } CoopWorldRecall;
 
 typedef struct {
     CoopWorldSink sink;
@@ -137,6 +140,8 @@ typedef struct {
     int kept_self;
     uint64_t kept_session;
     CoopWorldPresentSeq present_seq;             /* survives a wait and a stop, as the sink and the statistics do */
+    CoopWorldRecall recall[COOP_OWNER_MEMBERS + 1];   /* what a wait took from the engine, for the start that follows it (a stop forgets it) */
+    int recalls;
     CoopOwner owner;
     CoopLedger ledger;
     /* what the session's thread pushed and the game's thread has not taken yet, oldest first from `head` */
@@ -166,7 +171,9 @@ unsigned coop_world_rule_bits(const CoopRules *rules);
    without holding, another member id, no members or room NULL stops the engines and forgets everything the layer kept; bits 0 with holding
    (the room waits for its acceptance) stops them and keeps the breaks, for the same member id and own session; a new roster, area or status goes
    to the engines. Whatever stopped the engines (a wait or a stop), the list counter of the engine that ran (PRESENT) goes on when the same member id runs again
-   in the same session: the peers take a list only above the last they took, so an engine that started at 1 again would be ignored by them for 6 s. */
+   in the same session: the peers take a list only above the last they took, so an engine that started at 1 again would be ignored by them for 6 s. A wait (not a stop) also gives the engine
+   made again where each member was and when its list was taken (coop_owner_recall), so that its first claim and its owner's batch reach the members at once, not after each one's next list:
+   an owner that waits a few seconds is then silent to its peers for the wait and the election's settle only, and COOP_OWNER_SILENT_MS (5 s) is longer than that. */
 void coop_world_room(CoopWorld *w, const CoopWorldRoom *room, uint64_t now);
 /* From the session's thread: a message of kind 11 (event 0) or a reliable event of kind 12 (event 1) from member `from` whose session is
    `session` (the session's own). 1 when kept, 0 when the world is off, the bytes are not an engine message or the ring is full. */

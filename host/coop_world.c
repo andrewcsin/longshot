@@ -175,7 +175,9 @@ static void stop(CoopWorld *w) {
    this game's own breaks and kills stay for this member id and this session, with what a life needs of the enemies (its percentage, that it is dead).
    What was only listed, and the questions waiting for an answer, are dropped: the next walk lists again. Another session (or none) while waiting forgets
    them. A member that arrives changes the count of players, and a life that started with another count must keep its percentage: that is why a started
-   life is kept. The engine's list counter is kept too (note_seq): the game that runs again is the same member in the same session, whose lists the peers must take at once. */
+   life is kept. The engine's list counter is kept too (note_seq): the game that runs again is the same member in the same session, whose lists the peers must take at once.
+   So is where each member was and when this game took its list (recall): the engine made again knows nobody's area, so its first claim and its owner's batch would reach no one until
+   each member's next list, up to COOP_OWNER_PRESENT_MS later, and the peers would count that silence against an owner that waited a few seconds (coop_owner_recall, COOP_OWNER_SILENT_MS). */
 static void wait(CoopWorld *w, int self, uint64_t session) {
     if (w->running) {
         note_seq(w);
@@ -185,6 +187,12 @@ static void wait(CoopWorld *w, int self, uint64_t session) {
             if (e->started) e->gone = 1;
             else memset(e, 0, sizeof *e);
         }
+        memset(w->recall, 0, sizeof w->recall);   /* where each member was, as far as this game knew: the engine made again starts with that, not with nobody (coop_owner_recall) */
+        for (int m = 1; m <= COOP_OWNER_MEMBERS; m++) {
+            const CoopOwnerMember *x = &w->owner.m[m];
+            if (m != w->room.self && x->accepted && x->area) w->recall[m].session = x->session, w->recall[m].area = x->area, w->recall[m].seq_at = x->seq_at;
+        }
+        w->recalls = 1;
         memset(w->ask, 0, sizeof w->ask);
         w->asks = 0;
         memset(&w->owner, 0, sizeof w->owner);
@@ -242,6 +250,10 @@ void coop_world_room(CoopWorld *w, const CoopWorldRoom *r, uint64_t now) {
     else if (same && (w->room.bits & COOP_WORLD_ENEMIES) && !(bits & COOP_WORLD_ENEMIES)) enemies_drop(w, 1, now);   /* the room stops sharing enemies */
     w->room = *r, w->room.bits = bits;
     coop_owner_roster(&w->owner, r->session, r->accepted, now);
+    if (w->recalls) {   /* the engine made again after a wait: it knows the members' areas as the last one did, so its first claim and batch reach them */
+        for (int m = 1; m <= COOP_OWNER_MEMBERS; m++) coop_owner_recall(&w->owner, m, w->recall[m].session, w->recall[m].area, w->recall[m].seq_at, now);
+        memset(w->recall, 0, sizeof w->recall), w->recalls = 0;
+    }
     coop_ledger_roster(&w->ledger, r->session, r->accepted, now);
     coop_owner_self(&w->owner, r->area, r->status, now);
     coop_ledger_area(&w->ledger, r->area, now);

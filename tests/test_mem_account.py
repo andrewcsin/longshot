@@ -9,10 +9,18 @@ line puts the largest pools first, sums the ones under 1 MB as "others", leaves 
 what no pool reports as the driver's count less the sum, below zero when the pools count more, and "n/a" when the driver
 gives no count.
 
+And the arbiter, which asks the pools for memory back near what the driver allows: its two lines are the ones the texture
+cache's 90% rule and the target pool read before (pressure past 90% of the allowance, the count past 97%), the pools are
+asked in their order whatever order they registered in, each for what the ones before left, a pool that costs a stall to
+refill gives only as the pressure begins (and a count that sways across the line does not begin it again), and nobody is
+asked below the line.
+
 Then the source: texture_frame logs the line beside `vk: VRAM:` from the driver's count and allowance it already has, the
-pools are registered in vk_texture.cpp and vk_memory.cpp, and the accountant is only counted with: nothing but that line
-reads it, so no eviction, limit or allocation can follow it. And scripts/memtour.py reads the line the header writes into
-its mem.csv, with a column for every pool the renderer registers.
+pools are registered in vk_texture.cpp and vk_memory.cpp, and what was counted is only printed: nothing but that line reads
+a pool's figures, so no eviction, limit or allocation can follow them. texture_frame takes one look at the lines each pass,
+asks the pools only past them, and takes what they gave off the 90% rule's excess alone; the four pools that give stand in
+the order the header's comment states. And scripts/memtour.py reads the line the header writes into its mem.csv, with a
+column for every pool the renderer registers.
 
 python -I -B tests/test_mem_account.py [--cxx g++]
 """
@@ -67,30 +75,62 @@ def check_source(mt):
         if '#include "mem_account.h"' not in text:
             fail.append(name + " no longer includes mem_account.h")
     readers = [p.name for p in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h"))
-               if p.name != "mem_account.h" and re.search(r"mem_account::(collect|registry|format)", p.read_text(encoding="utf-8"))]
+               if p.name != "mem_account.h" and re.search(r"mem_account::(collect|registry|format|ask)\b", p.read_text(encoding="utf-8"))]
     if readers != ["vk_texture.cpp"] or tex.count("mem_account::collect(") != 1:
         fail.append("the accountant's totals are read outside texture_frame's log line (%s): it only counts" % ", ".join(readers))
     # (nor unqualified, in a file that names the namespace: vk_memory.cpp registers its pools with `using namespace mem_account`)
     for p in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h")):
         text = p.read_text(encoding="utf-8")
-        if p.name != "mem_account.h" and "namespace mem_account" in text and re.search(r"(?<![\w:])(collect|registry)\(", text):
+        if p.name != "mem_account.h" and "namespace mem_account" in text and re.search(r"(?<![\w:])(collect|registry|ask)\(", text):
             fail.append("%s reads the accountant's registry or totals unqualified: it only counts" % p.name)
         # (the images' counter is read by the sample alone: nothing sizes or frees anything by it)
-        n = text.count("images_made_bytes(")
-        if n != {"vk_vma.cpp": 1, "vk_internal.h": 1, "vk_texture.cpp": 1}.get(p.name, 0):
-            fail.append("%s: images_made_bytes( appears %d times (its definition, its declaration, and account_sample's one read)"
-                        % (p.name, n))
-    if "images_made_bytes(" not in block(tex, "void account_sample(uint64_t block_free)"):
-        fail.append("vk_texture.cpp reads images_made_bytes outside account_sample")
+        for counter in ("images_made_bytes(", "buffers_made_bytes("):
+            n = text.count(counter)
+            if n != {"vk_vma.cpp": 1, "vk_internal.h": 1, "vk_texture.cpp": 1}.get(p.name, 0):
+                fail.append("%s: %s appears %d times (its definition, its declaration, and account_sample's one read)"
+                            % (p.name, counter, n))
+    for counter in ("images_made_bytes(", "buffers_made_bytes(", "memory_account_sample("):
+        if counter not in block(tex, "void account_sample(uint64_t block_free)"):
+            fail.append("vk_texture.cpp no longer reads %s in account_sample" % counter)
+    if tex.count("memory_account_sample(") != 1:
+        fail.append("vk_texture.cpp reads vk_memory.cpp's figures outside account_sample")
     figures = lambda text: len(re.findall(r"\baccount\.\w", text))   # (the sample's fields; not "mem_account.h")
     if figures(frame):   # (texture_frame calls account_sample, and reads nothing of what it took)
         fail.append("texture_frame reads the accountant's sample (account.): it only counts")
     for name, text in (("vk_texture.cpp", tex), ("vk_memory.cpp", mem)):   # (what was counted is read by the report functions alone)
         inside = block(text, "const bool account_registered = [] {")
         own = block(text, "void account_sample(uint64_t block_free)") if name == "vk_texture.cpp" else block(
-            text, "void account_publish(uint64_t live_bytes, uint64_t retired_bytes)")
+            text, "void account_publish(uint64_t live_bytes, uint64_t retired_bytes)") + block(
+            text, "void memory_account_sample(uint64_t known[2])")
         if figures(text) != figures(inside) + figures(own):
             fail.append(name + ": the accountant's figures (account.) are read outside its sample and its report functions")
+    # (the arbiter: one look a pass at the lines the 90% rule and the target pool read before; the pools asked only past them,
+    # before the textures' rules; what they gave taken off the 90% rule's excess, and off nothing else)
+    look = "const mem_account::Ask asked = arbiter.look(pressure, used, known ? allowed : 0);"
+    asking = "const uint64_t given_back = asked.level ? account_ask(asked, used, allowed) : 0;"
+    for needle in (look, asking, "pool_pressure = (uint8_t)asked.level;", "if (known && pressure > allowed / 10 * 9) {",
+                   "if (const uint64_t left = over - std::min(over, given_back)) {"):
+        if needle not in frame:
+            fail.append("texture_frame no longer has: " + needle)
+    if not fail and not frame.index(look) < frame.index(asking) < frame.index("uint64_t rule_budget = budget;"):
+        fail.append("texture_frame asks the pools after the textures' own rules have taken their excess")
+    if frame.count("given_back") != 2 or frame.count("account_ask(") != 1 or tex.count("account_ask(") != 2:
+        fail.append("what the pools gave back is used beyond the 90% rule's excess, or they are asked in a second place")
+    if "inline constexpr uint64_t kNearTenths = 9, kLinePct = 97;" not in header:
+        fail.append("mem_account.h: the arbiter's lines are no longer 90% of the allowance and 97% of it")
+    order = {}
+    for name, text in (("vk_texture.cpp", tex), ("vk_memory.cpp", mem)):
+        for m in re.finditer(r"\}, (\d+),\n\s+\[\]\(const Ask& a\) -> uint64_t \{", text):
+            order[registered(text[:m.start()])[-1]] = int(m[1])
+    if order != {"capture spares": 1, "staging": 2, "blocks free": 3, "target pool": 4}:
+        fail.append("the pools that give memory back, and their order, are %s" % order)
+    for give, trim in (("target pool", "pool_trim();"), ("capture spares", "cap_free_trim(32ull << 20);"),
+                       ("staging", "linux_entered_pressure = true;"), ("blocks free", "compact.next_check = std::min(")):
+        text = tex if give != "capture spares" else mem
+        inside = block(text, "const bool account_registered = [] {")
+        at = inside.index('add({"%s",' % give)
+        if trim not in block(inside[at:], "[](const Ask& a) -> uint64_t {", unique=False):
+            fail.append("the %s no longer gives back by the trim it had (%s)" % (give, trim))
     # (every pool the renderer registers has a column in memtour's mem.csv)
     names = registered(tex) + registered(mem)
     if len(names) < 10 or len(set(names)) != len(names):
@@ -135,7 +175,11 @@ def check_memtour(mt, line):
             f.write(b"vk: memory: working set 1 MB\n" + older.encode() + b"\n" + line.encode()[:40])   # (the newest: half written)
         need(reader.newest().get("vram_sum") == 4000, "the newest whole budget line is not the one read")
         with open(log, "ab") as f:
-            f.write(line.encode()[40:] + b"\nvk: textures: decoded ASTC 1 MB\n")
+            # (and the arbiter's lines after it start with "vk: budget:" too: they are not the pools' line)
+            f.write(line.encode()[40:] + b"\nvk: textures: decoded ASTC 1 MB\n"
+                    b"vk: budget: gave back 300 MB from target pool at 92% of the allowance\n")
+        need(mt.parse_budget("vk: budget: gave back 300 MB from target pool at 92% of the allowance") is None,
+             "the arbiter's line is taken for the pools'")
         need(reader.newest().get("vram_sum") == 4121, "a line finished since the last look is not read")
         need(reader.newest().get("vram_sum") == 4121, "with nothing new in the log the last line's columns are lost")
         need(mt.BudgetLog(None).newest() == {}, "no log gives columns")

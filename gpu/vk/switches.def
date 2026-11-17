@@ -467,7 +467,7 @@ SW(RX_VK_MESH_NO_ZERO, kill, bool, "off: the mesh stage buffer's map and attribu
 SW(RX_VK_MESH_OPT, hw, bool, "task/mesh programs built without the driver's optimizer on AMD cards unless the driver is RADV; with it els...", "1 builds task and mesh programs with the driver's optimizer on AMD too.")
 SW(RX_VK_MESH_SHADERS, hw, enum, "Automatic: native mesh shaders where the GPU has them, compute fallback where not and with Mesa RADV (and per-GPU rules)", "native or compute forces how the game's task and mesh programs run; any other value is Automatic.")
 SW(RX_VK_MIRROR, hw, bool, "on for discrete GPUs, off for integrated ones", "0 turns off the VRAM mirrors of the game's buffer pools; 1 forces them on.")
-SW(RX_VK_MIRROR_MB, hw, int, "by VRAM: min(1700 MB, a third) on cards of 6.5 GB or less, else mirror_budget.h's rule (a quarter, 2-3 GB cap)", "Sets the VRAM mirrors' budget in MB.")
+SW(RX_VK_MIRROR_MB, hw, int, "by VRAM, mirror_budget.h's rule: a quarter (2-3 GB cap); min(1700 MB, a third) on cards of 6.5 GB or less; min(256 MB, an eighth) on cards of 4.5 GB or less", "Sets the VRAM mirrors' budget in MB.")
 SW(RX_VK_MIRROR_SPARSE, kill, bool, "on where the device has strict sparse residency for buffers; whole mirrors elsewhere", "0 goes back to whole VRAM mirrors instead of sparse ones with memory only where a game pool is.")
 SW(RX_VK_MIRROR_TIGHT, attempt, bool, "off", "Refuses new pool mirrors (and trims) while VRAM is over 90% full.")
 SW(RX_VK_MISS_LOG, diag, bool, "off: no miss buffer, no section in the frame log", "Compute programs record global memory addresses no binding held in a buffer at c0+0xff0, listed in the frame log.")

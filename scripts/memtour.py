@@ -42,9 +42,10 @@ DEFAULT_DESTS = "13,1,2,3,0,7,9,11"
 # (the renderer's pools by the ledger they can be in, as gpu/vk/vk_texture.cpp and vk_memory.cpp register them:
 # tests/test_mem_account.py checks that every registered name is here)
 BUDGET_VRAM = ["textures", "sparse textures", "target pool", "dead images", "dead buffers", "other images", "blocks free",
-               "mirrors", "shadows", "staging", "captures", "capture spares", "imports", "retired imports"]
+               "mirrors", "shadows", "staging", "captures", "capture spares", "imports", "retired imports", "other buffers"]
 BUDGET_RAM = ["imports", "retired imports", "retired records", "captures", "capture spares", "capture staging spares",
-              "capture table", "staging", "textures in RAM", "target pool", "dead images", "dead buffers", "other images"]
+              "capture table", "staging", "textures in RAM", "target pool", "dead images", "dead buffers", "other images",
+              "other buffers"]
 BUDGET_COLUMNS = (["vram_sum", "vram_allowed", "vram_driver", "vram_unaccounted"]
                   + ["vram_" + n.replace(" ", "_") for n in BUDGET_VRAM] + ["vram_others", "ram_sum", "ram_private"]
                   + ["ram_" + n.replace(" ", "_") for n in BUDGET_RAM] + ["ram_others"])
@@ -128,9 +129,10 @@ class BudgetLog:
             return self.last
         lines = data.split(b"\n")
         self.rest = lines.pop()   # (a line still being written: read whole at the next call)
-        for line in reversed(lines):
-            if b"vk: budget:" in line:
-                self.last = parse_budget(line.decode("utf-8", "replace")) or self.last
+        for line in reversed(lines):   # (the pools' line, not the arbiter's "vk: budget: gave back ..." ones)
+            row = parse_budget(line.decode("utf-8", "replace")) if b"vk: budget: VRAM" in line else None
+            if row:
+                self.last = row
                 break
         return self.last
 

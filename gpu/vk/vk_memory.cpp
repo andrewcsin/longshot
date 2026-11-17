@@ -3612,14 +3612,10 @@ uint64_t device_vram_bytes() {
 }
 namespace {
 uint64_t mirror_budget() {
-    // (a quarter of the card, at most 2 GB under 15 GB, else 3 GB; at most 256 MB on cards of 4.5 GB or less: mirror_budget.h.
-    // No menu row or Quality preset sets it; RX_VK_MIRROR_MB=<MB> for a test)
+    // (by the card, the one rule: mirror_budget.h. No menu row or Quality preset sets it; RX_VK_MIRROR_MB=<MB> for a test)
     static const uint64_t b = [] {
         if (const char* e = getenv("RX_VK_MIRROR_MB")) return (uint64_t)atoi(e) << 20;
-        const uint64_t vram = device_vram_bytes();
-        // Cards of 6 GB or less: allocate up to 1700 MB to hold open-area peaks without falling back to PCIe reads.
-        if (vram && vram <= (6ull << 30) + (512ull << 20)) return std::min<uint64_t>(1700ull << 20, vram / 3);
-        return mirror_rule::auto_bytes(vram);
+        return mirror_rule::auto_bytes(device_vram_bytes());
     }();
     return b;
 }
@@ -4784,15 +4780,17 @@ retired_give_back::Mode retired_mode() {
 }
 // (mem_account.h) What the pools here hold, for the budget line. texture_frame logs it without pools_mu, so the counters that
 // lock guards are copied here at each submission, with it held (retired_imports_give_back); the capture spares and the staging
-// blocks kept are read under their own leaf locks when the line is made, every 600 presents. Not counted, so in the line's
-// "unaccounted": a mirror or a shadow given back until the GPU is past it (dead_mirrors, dead_sparse, dead_shadows), a
-// capture's buffer and staging block while the capture is being taken
+// blocks kept are read under their own leaf locks when the line is made, every 600 presents. Counted by no pool here, and so
+// in the line's "other buffers" (vk_texture.cpp account_sample: every buffer made, less the ones a pool reports): a mirror or
+// a shadow given back until the GPU is past it (dead_mirrors, dead_sparse, dead_shadows), a capture's buffer while the capture
+// is being taken, the page table, the stamp blocks. A capture's staging block in use is plain memory and in no figure
 extern uint64_t shadow_bytes, evicted_import_bytes;   // (below)
 namespace {
 struct {
     std::atomic<uint64_t> imports{0}, imports_going{0}, retired_imports{0}, retired_records{0}, mirrors{0}, shadows{0}, captures{0},
         cap_table{0};
     std::atomic<bool> captures_in_vram{false};
+    uint64_t spares[mem_account::kLedgers]{};   // (memory_account_sample's look; texture_frame's thread alone)
 } account;
 void account_publish(uint64_t live_bytes, uint64_t retired_bytes) {   // (pools_mu held)
     const auto set = [](std::atomic<uint64_t>& a, uint64_t v) { a.store(v, std::memory_order_relaxed); };
@@ -4820,15 +4818,20 @@ void account_publish(uint64_t live_bytes, uint64_t retired_bytes) {   // (pools_
     add({"mirrors", [](Report& r) { r.held[VRAM] = get(account.mirrors); }});
     add({"shadows", [](Report& r) { r.held[VRAM] = get(account.shadows); }});
     add({"captures", [](Report& r) { r.held[account.captures_in_vram ? VRAM : RAM] = get(account.captures); }});
-    add({"capture spares", [](Report& r) {
-             // (cap_buf_get holds the lock while it makes a buffer, ~100 ms of vkAllocateMemory on AMD's driver: the line does
-             // not wait for that, it says what the spares held at the last look)
-             static uint64_t last[kLedgers];
-             if (std::unique_lock lk(cap_free_mu, std::try_to_lock); lk.owns_lock()) {
-                 last[VRAM] = last[RAM] = 0;
-                 for (const FreeBuf& f : cap_free) last[allocation_in_vram(f.alloc) ? VRAM : RAM] += f.size;
-             }
-             for (const auto l : {VRAM, RAM}) r.held[l] = r.reuse[l] = last[l];
+    // (asked first when the card is near its allowance, mem_account.h's arbiter: a spare is a buffer nothing uses. Only where
+    // the spares are the device's memory, an integrated GPU's one heap: on a card with a system heap they are RAM, and giving
+    // them back gives the card nothing. Once as the pressure begins, down to the 32 MB Linux's memory pressure leaves them
+    // (imports_give_back): a spare taken away is made again at the next large capture, ~100 ms on AMD's driver)
+    add({"capture spares", [](Report& r) { for (const auto l : {VRAM, RAM}) r.held[l] = r.reuse[l] = account.spares[l]; }, 1,
+         [](const Ask& a) -> uint64_t {
+             if (a.ledger != VRAM || !a.entered || !account.captures_in_vram) return 0;
+             const auto held = [] {
+                 std::lock_guard lk(cap_free_mu);
+                 return cap_free_bytes;
+             };
+             const uint64_t before = held();
+             cap_free_trim(32ull << 20);
+             return before - std::min(before, held());
          }});
     add({"capture staging spares", [](Report& r) {
              std::lock_guard lk(stage_mu);
@@ -4838,6 +4841,19 @@ void account_publish(uint64_t live_bytes, uint64_t retired_bytes) {   // (pools_
     return true;
 }();
 }  // namespace
+void memory_account_sample(uint64_t known[2]) {
+    using namespace mem_account;
+    // (cap_buf_get holds the lock while it makes a buffer, ~100 ms of vkAllocateMemory on AMD's driver: the line does not wait
+    // for that, it says what the spares held at the last look)
+    if (std::unique_lock lk(cap_free_mu, std::try_to_lock); lk.owns_lock()) {
+        account.spares[VRAM] = account.spares[RAM] = 0;
+        for (const FreeBuf& f : cap_free) account.spares[allocation_in_vram(f.alloc) ? VRAM : RAM] += f.size;
+    }
+    // (the buffers the pools here report: the mirrors, sparse ones' blocks too, the shadows, the captures kept and spare)
+    known[VRAM] += account.mirrors.load(std::memory_order_relaxed) + account.shadows.load(std::memory_order_relaxed) + account.spares[VRAM];
+    known[RAM] += account.spares[RAM];
+    known[account.captures_in_vram ? VRAM : RAM] += account.captures.load(std::memory_order_relaxed);
+}
 void retired_imports_give_back() {   // (pools_mu held)
     using retired_give_back::Mode;
     const Mode mode = retired_mode();

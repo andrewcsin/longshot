@@ -443,6 +443,11 @@ uint64_t allocation_size(VmaAllocation allocation);
 /// and whether the device has a heap that is not device-local (an integrated GPU with one heap has none: the driver counts all
 /// the renderer holds as the device's)
 uint64_t images_made_bytes(bool in_vram);
+/// (and the same of every buffer made by create_buffer, create_buffer_cached and create_device_buffer, and of the sparse
+/// mirrors' blocks. vk_memory.cpp: what its pools hold of those is added to known, by ledger ([0] VRAM, [1] system memory),
+/// and the capture spares are looked at for it)
+uint64_t buffers_made_bytes(bool in_vram);
+void memory_account_sample(uint64_t known[2]);
 bool allocation_in_vram(VmaAllocation allocation);
 bool system_heap_exists();
 /// (dedicated: its own memory object, not a share of a 64 MB block: for the 16 to 32 MB ones that fit two to a block and leave

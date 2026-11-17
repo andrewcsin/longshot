@@ -553,7 +553,8 @@ def check_source():
         ("vk_texture.cpp", "void texture_frame(uint64_t completed)",
          ("if (dev.policy.set(Sw::staging_keep)) return dev.policy.staging_keep;",
           "return policy_rule::staging_keep(vram_usage(&used, &allowed) ? allowed : 0);",
-          "policy_rule::squeeze_damped(allowed) ? (over / 4) : over;",
+          # (of what is left of the excess once the pools gave theirs back: the budget's arbiter, account_ask)
+          "policy_rule::squeeze_damped(allowed) ? (left / 4) : left;",
           "own = policy_rule::integrated_texture_budget(driver_budget, system_ram);")),
         ("vk_replay.cpp", "bool batch_on() {", ("const bool v = dev.policy.batch_submits;",)),
         ("vk_replay.cpp", "bool occ_copy_wanted() {", ("if (par_threads() != 0) return false;", "return dev.policy.occ_copy;")),

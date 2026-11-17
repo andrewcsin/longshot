@@ -3,9 +3,14 @@
 // and a log line of its own, at its own time, and nothing added them up: what the driver counted past the sum of the pools (its own
 // objects, pipelines, an upscaler's library) was a number nobody had.
 //
-// Counting only. No eviction, limit or allocation reads these numbers: the pools keep their own rules. A pool is a name and a
-// function that fills a Report; what a later step needs of a pool (giving memory back when asked, asking before it grows) is more
-// fields in Pool, and more in Report, with what is registered here unchanged.
+// The figures are counted only: no eviction, limit or allocation reads a Report. A pool is a name and a function that fills one.
+//
+// And one place asks the pools for memory back (the arbiter, below): near what the driver allows, each pool that keeps memory
+// only to use it again is asked, in a stated order, before the texture cache evicts textures the game is using. Only the texture
+// cache answered every such signal; the target pool had a rule of its own for the same line, the staging arenas and the capture
+// spares answered Linux's memory pressure and nothing of the card's. The signal and its lines are the texture cache's own
+// (vk_texture.cpp texture_frame); what a pool does when asked is the trim it already had. Below the line nobody is asked and
+// nothing here runs but two comparisons.
 //
 // No Vulkan here, and no lock of its own: a report function reads an atomic its pool published, a sample its own thread took, or
 // a short list under that list's leaf lock (vk_memory.cpp). tests/test_mem_account.py
@@ -33,9 +38,25 @@ struct Report {
     uint64_t pending[kLedgers]{};
 };
 
+/// What the arbiter asks of a pool: up to `want` bytes of `ledger`, at `level` 1 (near the allowance) or 2 (at the driver's own
+/// line). `entered`: the level has just risen past the highest since memory was last calm; a pool whose memory costs a stall to
+/// make again (a staging arena, a capture's spare buffer) gives it then and not at every look after, or it would be made and
+/// freed in turn for as long as the card stays full
+struct Ask {
+    Ledger ledger = VRAM;
+    uint64_t want = 0;
+    int level = 0;
+    bool entered = false;
+};
+
 struct Pool {
     const char* name;           // (a string literal, short: it is printed and parsed, scripts/memtour.py)
     void (*report)(Report&);    // (callable from the thread that logs, and never waiting long there)
+    /// Where the pool stands when memory is asked back: 1 first; 0: never asked. The cheapest to lose first
+    int order = 0;
+    /// Gives back what it keeps for reuse, up to a.want, by the trim it already has, and returns the bytes it let go of now
+    /// (0 for what only goes later). Called on the thread that owns texture_frame, at its eviction pass, only at level 1 or 2
+    uint64_t (*give_back)(const Ask& a) = nullptr;
 };
 
 inline constexpr size_t kMaxPools = 48;
@@ -80,6 +101,81 @@ inline Totals collect(const Registry& r) {
         t.n++;
     }
     return t;
+}
+
+// ---- the arbiter ----
+
+/// The lines, as the texture cache's squeeze and the target pool's rule read them before this (vk_texture.cpp texture_frame):
+/// near the allowance is `pressure` past 90% of it, where pressure is the driver's count less the free space the textures can
+/// still take (the budget's "90% rule", and the pool's "halve"); at the driver's line is the count itself past 97% (the pool's
+/// "flush": past there the driver pages VRAM out). 0 with no allowance known
+inline constexpr uint64_t kNearTenths = 9, kLinePct = 97;
+inline uint64_t near_line(uint64_t allowed) { return allowed / 10 * kNearTenths; }
+inline uint64_t count_line(uint64_t allowed) { return allowed / 100 * kLinePct; }
+inline int level(uint64_t pressure, uint64_t used, uint64_t allowed) {
+    if (!allowed) return 0;
+    return used > count_line(allowed) ? 2 : pressure > near_line(allowed) ? 1 : 0;
+}
+/// What is asked back: the excess over the line that was crossed (the larger, at level 2)
+inline uint64_t excess(uint64_t pressure, uint64_t used, uint64_t allowed) {
+    if (!allowed) return 0;
+    const uint64_t over = pressure > near_line(allowed) ? pressure - near_line(allowed) : 0;   // (not "near": a macro on Windows)
+    return std::max(over, used > count_line(allowed) ? used - count_line(allowed) : 0);
+}
+
+/// One look at the lines, every eviction pass (10 presents). Memory is calm again after kCalmLooks looks in a row at level 0
+/// (600 presents: the time the compaction rests between runs when nothing presses, vram_compact::rest), and until then a
+/// level reached before is not entered anew: a count that sways across a line asks the stall-costing pools once
+struct Arbiter {
+    static constexpr int kCalmLooks = 60;
+    int peak = 0, calm = 0;
+    Ask look(uint64_t pressure, uint64_t used, uint64_t allowed) {
+        Ask a;
+        a.level = level(pressure, used, allowed);
+        a.want = excess(pressure, used, allowed);
+        if (!a.level) {
+            if (peak && ++calm >= kCalmLooks) peak = calm = 0;
+            return a;
+        }
+        calm = 0;
+        a.entered = a.level > peak;
+        peak = std::max(peak, a.level);
+        return a;
+    }
+};
+
+/// What one pool gave
+struct Given {
+    const char* name;
+    uint64_t bytes;
+};
+/// The pools asked, in their order (equal ones as registered), each for what the ones before left of a.want, until it is
+/// covered; nobody at level 0. The pools that gave something go to out (at most cap of them); returns the bytes given in all
+inline uint64_t ask(const Registry& r, const Ask& a, Given* out, size_t cap, size_t* count) {
+    if (count) *count = 0;
+    if (a.level <= 0 || !a.want) return 0;
+    size_t by_order[kMaxPools];
+    size_t n = 0;
+    for (size_t i = 0; i < r.n; i++)
+        if (r.pools[i].order > 0 && r.pools[i].give_back) by_order[n++] = i;
+    std::stable_sort(by_order, by_order + n, [&](size_t x, size_t y) { return r.pools[x].order < r.pools[y].order; });
+    uint64_t given = 0;
+    for (size_t i = 0; i < n && given < a.want; i++) {
+        Ask left = a;
+        left.want = a.want - given;
+        const uint64_t g = r.pools[by_order[i]].give_back(left);
+        if (!g) continue;
+        given += g;
+        if (out && count && *count < cap) out[(*count)++] = {r.pools[by_order[i]].name, g};
+    }
+    return given;
+}
+/// "vk: budget: gave back <MB> MB from <pool> at <P>% of the allowance": P is the driver's count against it
+inline size_t format_given(char* out, size_t cap, const Given& g, uint64_t used, uint64_t allowed) {
+    if (!cap) return 0;
+    const int w = std::snprintf(out, cap, "vk: budget: gave back %llu MB from %s at %llu%% of the allowance",
+                                (unsigned long long)(g.bytes >> 20), g.name, (unsigned long long)(allowed ? used * 100 / allowed : 0));
+    return w < 0 ? 0 : std::min((size_t)w, cap - 1);
 }
 
 /// What the driver counts less what the pools hold: negative when the pools count more than the driver does

@@ -286,6 +286,16 @@ bool system_heap_exists() {
         if (!(dev.memory.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) return true;
     return false;
 }
+// (mem_account.h) and what every buffer made here takes, and every sparse mirror's block: [0] in a device-local heap, [1] in
+// system memory. With the images' count these are all the allocator holds for the renderer, so what the budget line leaves
+// "unaccounted" is what the allocator never made. The pools take the buffers they know off it; the rest is "other buffers"
+static std::atomic<uint64_t> buffer_bytes[2]{};
+static void buffer_count(VmaAllocation allocation, bool made) {
+    std::atomic<uint64_t>& n = buffer_bytes[allocation_in_vram(allocation) ? 0 : 1];
+    if (made) n.fetch_add(allocation_size(allocation), std::memory_order_relaxed);
+    else n.fetch_sub(allocation_size(allocation), std::memory_order_relaxed);
+}
+uint64_t buffers_made_bytes(bool in_vram) { return buffer_bytes[in_vram ? 0 : 1].load(std::memory_order_relaxed); }
 bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, VkBuffer& buffer,
                    VmaAllocation& allocation, void** mapped, bool dedicated) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -299,6 +309,7 @@ bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, V
     if (dedicated) ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
     VmaAllocationInfo info{};
     if (vmaCreateBuffer(vma, &bi, &ai, &buffer, &allocation, &info) != VK_SUCCESS) return false;
+    buffer_count(allocation, true);
     if (mapped) *mapped = info.pMappedData;
     return true;
 }
@@ -315,6 +326,7 @@ bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
     if (dedicated) ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;   // (its own memory object: no part of a 64 MB block left unused)
     VmaAllocationInfo info{};
     if (vmaCreateBuffer(vma, &bi, &ai, &buffer, &allocation, &info) != VK_SUCCESS) return false;
+    buffer_count(allocation, true);
     if (mapped) *mapped = info.pMappedData;
     return true;
 }
@@ -344,6 +356,7 @@ bool invalidate_mapped_checked(VmaAllocation allocation, uint64_t size) {
     return !size || vmaInvalidateAllocation(vma, allocation, 0, size) == VK_SUCCESS;
 }
 void destroy_buffer(VkBuffer buffer, VmaAllocation allocation) {
+    if (allocation) buffer_count(allocation, false);
     vmaDestroyBuffer(vma, buffer, allocation);
 }
 bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, bool dedicated) {
@@ -355,7 +368,9 @@ bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
     ai.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     if (dev.memory_budget) ai.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
     if (dedicated) ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-    return vmaCreateBuffer(vma, &bi, &ai, &buffer, &allocation, nullptr) == VK_SUCCESS;
+    if (vmaCreateBuffer(vma, &bi, &ai, &buffer, &allocation, nullptr) != VK_SUCCESS) return false;
+    buffer_count(allocation, true);
+    return true;
 }
 /// (longshot, RX_VK_MIRROR_SPARSE) A buffer with sparse residency and no memory: its blocks are bound one by one
 /// (vk_memory.cpp, sparse_mirror.h). req: its size, block (alignment) and memory types
@@ -385,12 +400,13 @@ bool alloc_sparse_block(const VkMemoryRequirements& req, VmaAllocation& allocati
         allocation = nullptr;
         return false;
     }
+    buffer_count(allocation, true);
     memory = info.deviceMemory;
     offset = info.offset;
     return true;
 }
 void free_sparse_block(VmaAllocation allocation) {
-    if (allocation) vmaFreeMemory(vma, allocation);
+    if (allocation) buffer_count(allocation, false), vmaFreeMemory(vma, allocation);
 }
 void destroy_sparse_buffer(VkBuffer buffer) {   // (its blocks' memory is the caller's to free, after)
     if (buffer) vkDestroyBuffer(dev.device, buffer, nullptr);

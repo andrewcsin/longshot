@@ -116,6 +116,14 @@ int main() {
             sc.sun_cards = 2;
             sc.cards_left = 12, sc.cards_placed = 40, sc.cards_left_max = 90, sc.cards_placed_max = 400;
             const std::string vt = pt::levers_text(sc);
+            CHECK("offscreen has its word and is said", pt::live_word(l, "suncards=offscreen") && l.sun_cards == 3 && [&] { pt::Snapshot o; o.sun_cards = 3; return pt::levers_text(o).find("(suncards=offscreen)") != std::string::npos; }());
+            {
+                pt::Snapshot o;
+                o.sun_cards = 3;
+                pt::Counts oc;
+                oc.w[pt::kCntOffRays] = 50, oc.w[pt::kCntOffCounted] = 30, oc.w[pt::kCntOffIgnored] = 20;
+                CHECK("the second rays are counted in the status", pt::status_line(o, oc).find("suncards=offscreen: 50 second rays of the shadow-only classes traced, 30 hit outside what the camera shows (blocked), 20 inside") != std::string::npos);
+            }
             CHECK("visible is said, with what it leaves out", vt.find("(suncards=visible") != std::string::npos && vt.find("leaves out 12 of the 40 instances placed this frame (90 of 400 in the frame that placed the most") != std::string::npos);
         }
         CHECK("sunalpha=bits is said", pt::levers_text(q).find("baked bits alone (sunalpha=bits)") != std::string::npos);

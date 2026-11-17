@@ -133,7 +133,7 @@ struct Live {
     bool ptjitter = false;     // (ptjitter=1: the sample pixel of a block moves through it by frame, and the plug-in is told)
     int sunacc = 0;            // (sunacc=<frames>: the sun's direct light, at full size, is a running mean of at most this many frames while the camera stands; 0: this frame's alone)
     // the cost levers: the cut-outs' test of the bounce's rays, the specular ray's, and the depth from which a hit is flat
-    int sun_cards = 0;                            // (suncards=both|cascade|visible: which instances the mode's rays meet: 0 both (the mask 0x9f: the camera's cards, kFoliage 0x10, and the cascades', kCascade 0x08 with kCaster), 1 cascade (kFoliage out: the game's shadow map holds only the cascades'), 2 visible (neither the cascades' cards, 0x08, nor the remembered casters, 0x80: the mask without 0x88; what the camera draws stays). camera (the camera's cards only) cannot be a mask: the cascades' cards carry 0x88, which a 0x97 ray still meets by its 0x80)
+    int sun_cards = 0;                            // (suncards=both|cascade|visible|offscreen: which instances the mode's rays meet: 0 both (the mask 0x9f: the camera's cards, kFoliage 0x10, and the cascades', kCascade 0x08 with kCaster), 1 cascade (kFoliage out: the game's shadow map holds only the cascades'), 3 offscreen (the mask of visible, and a second ray of the shadow-only classes 0x88 for a ray that reached the sky, counted only where its hit lies outside what the camera shows), 2 visible (neither the cascades' cards, 0x08, nor the remembered casters, 0x80: the mask without 0x88; what the camera draws stays). camera (the camera's cards only) cannot be a mask: the cascades' cards carry 0x88, which a 0x97 ray still meets by its 0x80)
     int sun_alpha = 0;                            // (sunalpha=exact|bits: the sun's ray, the lights' primary shadow ray and a pane's: the game's texture for a cut-out's candidate where the exact rows are (0), or the baked bits alone (1))
     AlphaMode bounce_alpha = AlphaMode::kBits;    // (bouncealpha: the diffuse bounce's rays at every depth and the shadow rays cast from their hits; bits: the baked bits, the way they were; exact: the texture too: costly)
     AlphaMode spec_alpha = AlphaMode::kBits;      // (specalpha: the specular ray and the shadow rays from its hit)
@@ -201,7 +201,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("ptscale"))) l.ptscale = std::atoi(v) == 1 || std::atoi(v) == 2 || std::atoi(v) == 4 ? std::atoi(v) : l.ptscale;
     else if ((v = value("ptjitter"))) l.ptjitter = std::atoi(v) != 0;
     else if ((v = value("sunacc"))) l.sunacc = std::min(std::max(std::atoi(v), 0), 1024);
-    else if ((v = value("suncards"))) l.sun_cards = !std::strcmp(v, "cascade") ? 1 : !std::strcmp(v, "visible") ? 2 : !std::strcmp(v, "both") ? 0 : l.sun_cards;
+    else if ((v = value("suncards"))) l.sun_cards = !std::strcmp(v, "cascade") ? 1 : !std::strcmp(v, "visible") ? 2 : !std::strcmp(v, "offscreen") ? 3 : !std::strcmp(v, "both") ? 0 : l.sun_cards;
     else if ((v = value("sunalpha"))) l.sun_alpha = !std::strcmp(v, "bits") ? 1 : !std::strcmp(v, "exact") ? 0 : l.sun_alpha;
     else if ((v = value("bouncealpha"))) alpha_from(v, l.bounce_alpha);
     else if ((v = value("specalpha"))) alpha_from(v, l.spec_alpha);
@@ -466,10 +466,13 @@ enum : uint32_t {
     kCntEmitSampleFallback,                    // (... of it from a window with no measured mean (the folded colour of the list))
     kCntEmitSamplePrimary,                     // (... at primary surfaces)
     kCntEmitSampleBounce,                      // (... at bounce hits)
-    kCntEmitSampleEnd = 712,
+    kCntOffRays = 713,                         // (suncards=offscreen: second rays of the shadow-only classes traced (a ray that reached the sky pays one for each card it steps over))
+    kCntOffCounted,                            // (... whose hit lay outside what the camera shows: the ray is blocked)
+    kCntOffIgnored,                            // (... whose hit lay inside: the camera's own card is the first ray's, the cascade's copy is stepped over)
+    kCntEmitSampleEnd = kCntOffIgnored,
     kCntWords = kCntEmitSampleEnd + 1,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntEmitSampleEnd == 712 && kCntWords == 713 && kCntWords <= 768, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntOffRays == 713 && kCntEmitSampleEnd == 715 && kCntWords == 716 && kCntWords <= 768, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -530,7 +533,7 @@ struct Snapshot {
     int sunacc = 0;
     AlphaMode bounce_alpha = AlphaMode::kBits, spec_alpha = AlphaMode::kBits;   // (the levers' values)
     int sun_alpha = 0;
-    int sun_cards = 0;                              // (suncards: 0 both, 1 cascade, 2 visible)
+    int sun_cards = 0;                              // (suncards: 0 both, 1 cascade, 2 visible, 3 offscreen)
     uint64_t cards_left = 0, cards_placed = 0, cards_left_max = 0, cards_placed_max = 0;   // (instances this frame's choice leaves out, of those placed; the most of either since the word changed: the frame all rows are placed again)
     bool emis_measure = false;                      // (emismeasure on)
     bool refl_skip = false;                         // (reflskip on)
@@ -566,6 +569,7 @@ inline std::string levers_text(const Snapshot& s) {
     if (s.spec_alpha != AlphaMode::kBits) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; cut-outs of the specular ray's: %s", alpha_name(s.spec_alpha));
     if (s.sun_cards == 1) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's rays meet the cascades' leaf cards only, not the camera's (suncards=cascade: the game's shadow map holds the cascades' alone)");
     else if (s.sun_cards == 2) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the mode's rays take no instance that exists only for the shadow map, neither the cascades' cards nor the remembered casters (suncards=visible: everything the camera does not show, now or never, casts and bounces nothing)");
+    if (s.sun_cards == 3) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the mode's rays take the real models first (mask 0x17) and, only for a ray that reached the sky, the shadow-only classes (0x88) where their hit lies outside what the camera shows, a 5 %% band inside the screen's edge counting as outside (suncards=offscreen)");
     if (s.sun_cards != 0) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the choice leaves out %llu of the %llu instances placed this frame (%llu of %llu in the frame that placed the most since the word changed: all rows placed again)", static_cast<unsigned long long>(s.cards_left),
                                              static_cast<unsigned long long>(s.cards_placed), static_cast<unsigned long long>(s.cards_left_max), static_cast<unsigned long long>(s.cards_placed_max));
     if (s.sun_alpha == 1) n += std::snprintf(t + n, sizeof t - static_cast<size_t>(n), "; the sun's cut-outs by the baked bits alone (sunalpha=bits)");
@@ -673,6 +677,10 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       "path hits by kind: %u on a glow-family slot, %u on a window slot (%u of them with no measured mean: the slot was not on the screen lately); window slots: %u flagged alpha 3, %u measured this frame, %u hold a mean, their mean luminance %.4f",
                       eyed, c.w[kCntEyeNone], c.w[kCntEyeZero], c.w[kCntEyeGlow], c.w[kCntEyeWin], c.w[kCntEyeBright], c.w[kCntHitGlow], c.w[kCntHitWin], c.w[kCntHitWinZero], c.w[kCntWinFlagged], c.w[kCntWinMeasured], c.w[kCntWinHeld],
                       c.w[kCntWinHeld] ? static_cast<double>(c.w[kCntWinMean]) / 1024.0 / c.w[kCntWinHeld] : 0.0);
+        at = static_cast<int>(std::strlen(buf));
+    }
+    if (s.sun_cards == 3 && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: suncards=offscreen: %u second rays of the shadow-only classes traced, %u hit outside what the camera shows (blocked), %u inside (the camera's own card is the first ray's: stepped over)", c.w[kCntOffRays], c.w[kCntOffCounted], c.w[kCntOffIgnored]);
         at = static_cast<int>(std::strlen(buf));
     }
     if (s.emission && at > 0 && static_cast<size_t>(at) < sizeof buf) {

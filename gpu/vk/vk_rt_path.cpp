@@ -1061,11 +1061,11 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         float probe_fx = k.live.probe_x, probe_fy = k.live.probe_y, pick_fx = 0.0f, pick_fy = 0.0f;
         const bool picking = glass::pick_pending(&pick_fx, &pick_fy);   // (glasspick=x,y: its pixel is the probe's until the instance under it is known)
         if (picking) probe_fx = pick_fx, probe_fy = pick_fy;
-        glass::set_ray_mask(k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards == 2 ? 0x17 : 0x9f);   // (the scene counts what the choice leaves out)
+        glass::set_ray_mask(k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards >= 2 ? 0x17 : 0x9f);   // (the scene counts what the choice leaves out)
         glass::set_probing(probe_fx >= 0.0f);   // (the scene keeps what each instance is made from while the probe is on)
         k.probe_now[0] = probe_fx, k.probe_now[1] = probe_fy, k.probe_now[2] = picking ? 1.0f : 0.0f;
         fr.probe[0] = probe_fx >= 0.0f ? std::min(static_cast<int32_t>(probe_fx * static_cast<float>(v.width)), static_cast<int32_t>(v.width) - 1) : -1,
-        fr.probe[1] = probe_fy >= 0.0f ? std::min(static_cast<int32_t>(probe_fy * static_cast<float>(v.height)), static_cast<int32_t>(v.height) - 1) : -1, fr.probe[2] = k.live.emission && k.live.emis_measure ? 1 : 0, fr.probe[3] = k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards == 2 ? 0x17 : 0x9f;   // (the mode's rays' instance mask: suncards)
+        fr.probe[1] = probe_fy >= 0.0f ? std::min(static_cast<int32_t>(probe_fy * static_cast<float>(v.height)), static_cast<int32_t>(v.height) - 1) : -1, fr.probe[2] = k.live.emission && k.live.emis_measure ? 1 : 0, fr.probe[3] = k.live.sun_cards == 1 ? 0x8f : k.live.sun_cards == 2 ? 0x17 : k.live.sun_cards == 3 ? 0x117 : 0x9f;   // (the mode's rays' instance mask: suncards; offscreen: bit 8 asks for the second ray)
         fr.scaled[0] = scale, fr.scaled[1] = sample_at[0], fr.scaled[2] = sample_at[1], fr.scaled[3] = split ? 2 : 0;
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;

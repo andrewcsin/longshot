@@ -12,8 +12,9 @@ let through, one more only while its weight fits and the memory is there, never 
 its turn, a stop that ends a wait.
 And the source: every compile of a game compute program goes through the gate (cached_compute, and prepare_run's own call),
 a create call that only asks the caches takes no turn, and the gate is on by default on Mesa's Intel driver and on RADV
-with an integrated GPU alone (#1398: a Radeon 760M PC with 12 GB killed for memory at a first start), RADV's compiles weighed
-by their phis.
+with an integrated GPU on a PC with under 13 GB of RAM alone (#1398: a Radeon 760M PC with 12 GB killed for memory at a first
+start; not the Steam Deck), RADV's compiles weighed by their phis, and the memory available is the least of the system's
+and the process's cgroup limits.
 No game or GPU is needed.
 
 python -I -B tests/test_compute_gate.py [--cxx g++]
@@ -108,14 +109,22 @@ def check_source():
                          "fallback stage")):
         if needle not in weigh:
             raise SystemExit(why)
+    avail = function(draw, "uint64_t memory_available_mb() {")
+    if "cgroup_available_mb()" not in avail:
+        raise SystemExit("the memory available is the system's alone: a cgroup's limit (memory.max) is not seen")
+    cgroup = function(draw, "uint64_t cgroup_available_mb() {")
+    for needle in ('"/proc/self/cgroup"', "/memory.max", "/memory.current", "compute_gate::cgroup_room_mb("):
+        if needle not in cgroup:
+            raise SystemExit("cgroup_available_mb does not read " + needle)
     gate = function(draw, "compute_gate::Gate& compute_compiles() {")
     for needle, why in (('getenv("RX_VK_COMPUTE_AT_ONCE")', "the switch is gone"),
                         ("gate.set(n, false);", "an asked limit also looks at the memory"),
                         ("} else if (dev.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) {",
                          "the gate's default is no longer Mesa's Intel driver's, where it was measured"),
                         # (#1398: a Radeon 760M's first start killed for memory while it compiled the mesh fallback's stages)
-                        ("} else if (dev.facts.radv() && dev.facts.integrated()) {",
-                         "the gate's default is no longer RADV's on an integrated GPU, whose memory is the system's"),
+                        ("} else if (dev.facts.radv() && compute_gate::radv_by_memory(dev.facts.integrated(), dev.facts.ram >> 20)) {",
+                         "the gate's default is no longer RADV's on an integrated GPU with little RAM (radv_by_memory), whose "
+                         "memory is the system's"),
                         ("gate.set(0, true, budget);", "the default does not look at the memory"),
                         ("compute_gate::budget_for(avail)", "the default budget is not the memory's")):
         if needle not in gate:

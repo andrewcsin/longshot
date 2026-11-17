@@ -32,13 +32,18 @@
 // freed memory back when it leaves (trims(), glibc's malloc_trim; nothing on other C libraries).
 //
 // On by default on Mesa's Intel driver, where it was measured, and on RADV with an integrated GPU, whose memory is the
-// system's: an AMD Radeon 760M PC with 12 GB and 2 GB of swap (Mesa 25.2.8, 12 threads, #1398) was killed for memory at a
-// game's first start, while it made the mesh fallback's compute pipelines on every CPU (precompile_at_create). RADV weighs
-// them by fallback_size_policy.h's measurements: about 2.9 GB and 14 s for the two stages of 80,000 phis on GFX9 and later,
-// under 700 MB for those up to 29,400 phis; the rest, far smaller, are taken at what Mesa's Intel compiler took for most of
-// them, under 200 MB (weight_radv: kRadvBigMB, kRadvMidMB, kRadvMB). Where the memory is there, as many run as before (up to
-// kMost); where it is short, the large ones run alone and the others wait for it. RX_VK_COMPUTE_AT_ONCE=<n>: at most n at
-// once on any GPU, whatever the memory; 0: no limit, as before. tests/test_compute_gate.py.
+// system's, on a PC with under kRadvSmallRamMB of RAM (radv_by_memory): an AMD Radeon 760M PC with 12 GB and 2 GB of swap
+// (Mesa 25.2.8, 12 threads, #1398) was killed for memory at a game's first start, while it made the mesh fallback's compute
+// pipelines on every CPU (precompile_at_create). The Steam Deck (16 GB, about 14.5 GB of it the system's) and the 16 GB APUs
+// work on main and keep its rule: nobody has run the gate there. RADV weighs a compile by its phis, at twice what
+// fallback_size_policy.h measured, as the Intel weights are twice theirs: about 2.9 GB for the two stages of 80,000 phis on
+// GFX9 and later, under 700 MB for those up to 29,400 phis (both on discrete cards); the rest, far smaller, at twice what
+// Mesa's Intel compiler took for most of them, under 200 MB (weight_radv: kRadvBigMB, kRadvMidMB, kRadvMB). None of the three
+// was measured on an APU (RDNA 2 or 3). Where the memory is there, as many run as before (up to kMost); where it is short,
+// the large ones run alone and the others wait for it. What is available is the system's (MemAvailable on Linux), or less
+// where the process's cgroup sets a limit (memory.max: a systemd slice with MemoryMax, a container), whose OOM killer ends
+// the game whatever the system has (cgroup_room_mb). RX_VK_COMPUTE_AT_ONCE=<n>: at most n at once on any GPU, whatever the
+// memory; 0: no limit, as before. tests/test_compute_gate.py.
 #pragma once
 
 #include <algorithm>
@@ -58,12 +63,15 @@ constexpr uint64_t kFreeMB = 512;       // (one at the lanes the driver chooses:
 constexpr unsigned kMost = 16;
 constexpr uint64_t kUnknownMB = UINT64_MAX;   // (the system does not say what is available: one at a time)
 constexpr int64_t kTrimAfterMs = 1000;        // (a compile this long held memory worth handing back; the short ones did not)
-// (RADV: the two mesh fallback stages of 80,000 phis took 2.9 GB, those up to 29,400 under 700 MB: fallback_size_policy.h)
+// (RADV: the two mesh fallback stages of 80,000 phis took 2.9 GB, those up to 29,400 under 700 MB, on discrete cards:
+// fallback_size_policy.h. Each weighs twice that, as kPinnedMB and kMeshMB are twice their measured peaks; not measured on
+// an APU)
 constexpr uint32_t kRadvBigPhis = 40000;
-constexpr uint64_t kRadvBigMB = 3072;
+constexpr uint64_t kRadvBigMB = 6144;
 constexpr uint32_t kRadvMidPhis = 10000;
-constexpr uint64_t kRadvMidMB = 768;
-constexpr uint64_t kRadvMB = 256;
+constexpr uint64_t kRadvMidMB = 1536;
+constexpr uint64_t kRadvMB = 512;   // (twice the under 200 MB Mesa's Intel compiler took for most: not RADV's own figure)
+constexpr uint64_t kRadvSmallRamMB = 13312;   // (#1398's 12 GB is under it; a 16 GB PC or a Steam Deck, about 14.5 GB, is not)
 
 /// A compile's weight: held to 32 lanes or not, how many phis its SPIR-V has, and whether it is a mesh fallback stage
 inline uint64_t weight(bool pinned, uint32_t phis, bool mesh_fallback = false) {
@@ -73,6 +81,20 @@ inline uint64_t weight(bool pinned, uint32_t phis, bool mesh_fallback = false) {
 /// A compile's weight on RADV: by its SPIR-V's phis alone (its compiler's memory grows with them, whatever the lanes)
 inline uint64_t weight_radv(uint32_t phis) {
     return phis >= kRadvBigPhis ? kRadvBigMB : phis >= kRadvMidPhis ? kRadvMidMB : kRadvMB;
+}
+
+/// Whether RADV's compiles are gated by the memory by default: an integrated GPU (its memory is the system's) on a PC with
+/// under kRadvSmallRamMB of RAM, ram_mb as the system reports it (0: not known, no gate)
+inline bool radv_by_memory(bool integrated, uint64_t ram_mb) { return integrated && ram_mb && ram_mb < kRadvSmallRamMB; }
+
+/// What a cgroup's limit leaves, in MB: memory.max's text less memory.current's bytes; 0 at or past the limit. No limit
+/// ("max") or text that is not a number: kUnknownMB, no bound from it. memory.current counts the page cache too, which the
+/// kernel takes back first: the safe side
+inline uint64_t cgroup_room_mb(const char* max_text, uint64_t current_bytes) {
+    if (!max_text || *max_text < '0' || *max_text > '9') return kUnknownMB;
+    uint64_t max = 0;
+    for (const char* c = max_text; *c >= '0' && *c <= '9'; c++) max = max * 10 + (uint64_t)(*c - '0');
+    return max > current_bytes ? (max - current_bytes) >> 20 : 0;
 }
 
 /// What the compiles may hold together, with avail_mb available when the first one starts: what is past kReserveMB.

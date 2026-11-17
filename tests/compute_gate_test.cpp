@@ -62,32 +62,59 @@ void rules() {
     expect(compute_gate::trims(true, compute_gate::kTrimAfterMs) && compute_gate::trims(true, 600000), "a long one does");
 
     // (RADV, an integrated GPU: #1398, a Radeon 760M with 12 GB killed for memory while its first start compiled the mesh
-    // fallback's stages on 12 threads. By the phis alone: the 80,000-phi stages took 2.9 GB, those up to 29,400 under 700 MB)
+    // fallback's stages on 12 threads. By the phis alone, at twice what was measured on discrete cards, as the Intel weights
+    // are: the 80,000-phi stages took 2.9 GB, those up to 29,400 under 700 MB)
     using compute_gate::weight_radv;
     expect(weight_radv(79947) == compute_gate::kRadvBigMB && weight_radv(compute_gate::kRadvBigPhis) == compute_gate::kRadvBigMB &&
-               compute_gate::kRadvBigMB >= 2900,
-           "RADV: a stage of 80,000 phis weighs less than its measured 2.9 GB");
+               compute_gate::kRadvBigMB >= 2 * 2900,
+           "RADV: a stage of 80,000 phis weighs less than twice its measured 2.9 GB");
     expect(weight_radv(29372) == compute_gate::kRadvMidMB && weight_radv(compute_gate::kRadvBigPhis - 1) == compute_gate::kRadvMidMB &&
-               compute_gate::kRadvMidMB >= 700,
-           "RADV: a stage of up to 29,400 phis weighs less than its measured 700 MB");
+               compute_gate::kRadvMidMB >= 2 * 700,
+           "RADV: a stage of up to 29,400 phis weighs less than twice its measured 700 MB");
     expect(weight_radv(0) == compute_gate::kRadvMB && weight_radv(compute_gate::kRadvMidPhis - 1) == compute_gate::kRadvMB &&
-               compute_gate::kRadvMB < compute_gate::kRadvMidMB && compute_gate::kRadvMidMB < compute_gate::kRadvBigMB,
-           "RADV: a small stage weighs the least");
-    // (the 760M's PC at its first start, say 7 GB available: 3 GB past the reserve. The large stage runs alone, the small ones
+               compute_gate::kRadvMB >= 2 * 200 && compute_gate::kRadvMB < compute_gate::kRadvMidMB &&
+               compute_gate::kRadvMidMB < compute_gate::kRadvBigMB,
+           "RADV: a small stage weighs the least, and not under twice 200 MB");
+    // (the 760M's PC at its first start, say 7 GB available: 3 GB past the reserve. The large stages run alone, the small ones
     // side by side, up to what fits; with plenty of memory, as many as before)
     {
         const uint64_t avail = 7 * 1024, b = budget_for(avail);
         expect(!may_start(1, compute_gate::kRadvMB, compute_gate::kRadvBigMB, 0, true, b, avail) &&
                    may_start(0, 0, compute_gate::kRadvBigMB, 0, true, b, avail),
                "RADV, 7 GB available: a stage of 80,000 phis starts beside another");
-        expect(may_start(10, 10 * compute_gate::kRadvMB, compute_gate::kRadvMB, 0, true, b, avail) &&
-                   !may_start(12, 12 * compute_gate::kRadvMB, compute_gate::kRadvMB, 0, true, b, avail),
-               "RADV, 7 GB available: not about 11 small stages at once, or more");
+        expect(may_start(1, compute_gate::kRadvMidMB, compute_gate::kRadvMidMB, 0, true, b, avail) &&
+                   !may_start(2, 2 * compute_gate::kRadvMidMB, compute_gate::kRadvMidMB, 0, true, b, avail),
+               "RADV, 7 GB available: three stages of 10,000 phis or more at once");
+        expect(may_start(5, 5 * compute_gate::kRadvMB, compute_gate::kRadvMB, 0, true, b, avail) &&
+                   !may_start(6, 6 * compute_gate::kRadvMB, compute_gate::kRadvMB, 0, true, b, avail),
+               "RADV, 7 GB available: not 6 small stages at once, or more");
         expect(!may_start(3, 3 * compute_gate::kRadvMB, compute_gate::kRadvMB, 0, true, b, kReserveMB + compute_gate::kRadvMB - 1),
                "RADV: one more starts with the memory gone meanwhile");
         const uint64_t lots = 32 * 1024;
         expect(may_start(kMost - 1, (kMost - 1) * compute_gate::kRadvMB, compute_gate::kRadvMB, 0, true, budget_for(lots), lots),
                "RADV, 32 GB available: fewer small stages at once than kMost");
+    }
+    // (where RADV's gate is on by default: an integrated GPU on a PC with under 13 GB of RAM, as #1398's 12 GB. The Steam Deck
+    // (16 GB, about 14.5 GB the system's) and 16 GB APUs keep main's rule: nobody has run the gate there)
+    {
+        using compute_gate::radv_by_memory;
+        expect(radv_by_memory(true, 11 * 1024) && radv_by_memory(true, 7 * 1024), "RADV, integrated, 12 or 8 GB: gated");
+        expect(!radv_by_memory(true, 14848), "RADV, the Steam Deck (about 14.5 GB of RAM to the system): not gated, as on main");
+        expect(!radv_by_memory(true, 15 * 1024) && !radv_by_memory(true, 32 * 1024), "RADV, integrated, 16 GB or more: not gated");
+        expect(!radv_by_memory(false, 8 * 1024), "RADV, a discrete card: not gated, whatever the RAM");
+        expect(!radv_by_memory(true, 0), "RADV, integrated, the RAM not known: not gated, as on main");
+    }
+    // (a cgroup's limit: what memory.max leaves past memory.current. None set: no bound from it)
+    {
+        using compute_gate::cgroup_room_mb;
+        expect(cgroup_room_mb("max\n", 1ull << 30) == compute_gate::kUnknownMB, "cgroup: no limit (max): no bound");
+        expect(cgroup_room_mb("", 0) == compute_gate::kUnknownMB && cgroup_room_mb(nullptr, 0) == compute_gate::kUnknownMB &&
+                   cgroup_room_mb("junk", 0) == compute_gate::kUnknownMB,
+               "cgroup: nothing read, or not a number: no bound");
+        expect(cgroup_room_mb("17179869184\n", 12ull << 30) == 4096, "cgroup: a 16 GB limit with 12 GB in use leaves 4 GB");
+        expect(cgroup_room_mb("8589934592\n", 9ull << 30) == 0, "cgroup: past its limit leaves nothing");
+        expect(budget_for(std::min<uint64_t>(30 * 1024, cgroup_room_mb("17179869184", 12ull << 30))) == 0,
+               "cgroup: a host with 30 GB free in a slice with 4 GB left compiles one at a time");
     }
 }
 

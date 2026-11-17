@@ -166,12 +166,13 @@ struct Frame {
     float prev_view_proj[16];
     int32_t scaled[4];
     int32_t probe[4];
+    float emis[4];
     float lightx[4];
     int32_t cuts[4];
     float prev_eye[4];
 };
 static_assert(sizeof(Frame) <= kFrameBytes);
-static_assert(sizeof(Frame) == 448, "rt_pt.comp's block");
+static_assert(sizeof(Frame) == 464, "rt_pt.comp's block");
 
 struct State {
     std::mutex mu;
@@ -538,10 +539,14 @@ void read_ctl(State& k) {
     const int was_flat = k.live.flat_from;
     const float was_cut = k.live.light_cut, was_floor = k.live.light_floor;
     const bool was_late = k.live.late_keep;
+    const bool was_emission = k.live.emission, was_lights = k.live.lights;
+    const float was_eclamp = k.live.emis_clamp, was_egain = k.live.emis_gain, was_epattern = k.live.emis_pattern;
     const int was_sun_alpha = k.live.sun_alpha;
     for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) any |= pol::live_word(k.live, w) || pd::word(k.dn, w) || nrd::word(w);
     if (k.live.late_probe > 0) k.late_left = k.live.late_probe, k.live.late_probe = 0;   // (lateprobe=<frames>: the probe logs the next frames)
-    if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat || k.live.light_cut != was_cut || k.live.light_floor != was_floor || k.live.late_keep != was_late || k.live.sun_alpha != was_sun_alpha) k.live.reset = true;   // (the cost levers change the picture: the accumulation starts again)
+    if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat || k.live.light_cut != was_cut || k.live.light_floor != was_floor || k.live.late_keep != was_late || k.live.sun_alpha != was_sun_alpha || k.live.emission != was_emission || k.live.lights != was_lights || k.live.emis_clamp != was_eclamp ||
+        k.live.emis_gain != was_egain || k.live.emis_pattern != was_epattern)
+        k.live.reset = true;   // (the cost levers change the picture: the accumulation starts again)
     if (any)
         logf("vk: rt path: switches now: %s, view %d, sun gain %.3f, sky gain %.3f, factor %.4g (0: measured; the factor's quantile %.2f), sky level %.1f, cone %.3f degrees, cap %d, settle %d, log %d",
              pol::mode_name(k.live.mode), static_cast<int>(k.live.view), static_cast<double>(k.live.sun), static_cast<double>(k.live.sky), static_cast<double>(k.live.factor), static_cast<double>(k.live.calpct),
@@ -603,7 +608,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.sun_alpha = k.live.sun_alpha, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.live.probe_x, s.probe_y = k.live.probe_y, s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? k.live.depth : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.sun_alpha = k.live.sun_alpha, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.live.probe_x, s.probe_y = k.live.probe_y, s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -993,6 +998,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         fr.more[0] = use_bounce ? static_cast<float>(k.live.depth) : 1.0f, fr.more[1] = k.live.rr_min, fr.more[2] = k.live.spec ? 1.0f : 0.0f, fr.more[3] = k.live.spec_rough;
         std::memcpy(fr.prev_view_proj, v.prev_view_proj, sizeof fr.prev_view_proj);
         fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha), fr.cuts[1] = static_cast<int32_t>(k.live.spec_alpha), fr.cuts[2] = k.live.flat_from, fr.cuts[3] = k.live.sunacc > 1 && !k.camera_moved ? std::min(k.live.sunacc, static_cast<int>(memory)) : 0;
+        fr.emis[0] = k.live.emission ? 1.0f : 0.0f, fr.emis[1] = k.live.emis_clamp, fr.emis[2] = k.live.emis_pattern, fr.emis[3] = k.live.emis_gain;
         fr.lightx[0] = emitters::panes_point() ? 1.0f : 0.0f, fr.lightx[1] = k.live.light_cut, fr.lightx[2] = k.live.light_floor, fr.lightx[3] = k.live.sun_alpha != 0 ? 1.0f : 0.0f;
         fr.probe[0] = k.live.probe_x >= 0.0f ? std::min(static_cast<int32_t>(k.live.probe_x * static_cast<float>(v.width)), static_cast<int32_t>(v.width) - 1) : -1,
         fr.probe[1] = k.live.probe_y >= 0.0f ? std::min(static_cast<int32_t>(k.live.probe_y * static_cast<float>(v.height)), static_cast<int32_t>(v.height) - 1) : -1, fr.probe[2] = fr.probe[3] = 0;

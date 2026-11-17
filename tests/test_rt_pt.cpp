@@ -196,6 +196,20 @@ int main() {
         const std::string t = pt::status_line(q, c);
         CHECK("the late layers' counters are said", t.find("copied before the first late draw in 590 frames, 3 frames had a guided draw after it") != std::string::npos && t.find("of 800000 covered pixels looked at, 900 changed (600 scaled by final over before, 350 with the difference added)") != std::string::npos);
     }
+    {
+        pt::Live m;
+        CHECK("the emission is on by default, the stand-in lights off, and the words", m.emission && !m.lights && m.emis_clamp == 200.0f && m.emis_gain == 1.0f && m.emis_pattern == 2.0f && pt::live_word(m, "emission=0") && !m.emission && pt::live_word(m, "emisclamp=50") && m.emis_clamp == 50.0f &&
+                                                                                          pt::live_word(m, "emisclamp=0") && m.emis_clamp == 50.0f && pt::live_word(m, "emisgain=2") && m.emis_gain == 2.0f && pt::live_word(m, "emispattern=0") && m.emis_pattern == 0.0f && pt::live_word(m, "lights=1") && m.lights);
+        pt::Counts c;
+        pt::Snapshot q;
+        q.emission = true, q.emis_clamp = 200.0f;
+        c.w[pt::kCntEmitHits] = 40, c.w[pt::kCntEmitSum] = 40 * 16 * 5, c.w[pt::kCntEmitMax] = 16 * 90, c.w[pt::kCntEmitPixels] = 123;
+        const std::string t = pt::status_line(q, c);
+        CHECK("the status says what the light is made of and the emission's counters", t.find("the light is made of the emission alone, no lights") != std::string::npos && t.find("40 hits carried one, 5.000 on average (after the clamp of 200), the largest 90.000") != std::string::npos &&
+                                                                                           t.find("123 covered pixels showed their own") != std::string::npos);
+        q.lights = true;
+        CHECK("with the stand-in lights it says so", pt::status_line(q, c).find("the stand-in lights and the emission") != std::string::npos);
+    }
     CHECK("the motion's tolerance word", l.motion_dist == 0.03f && pt::live_word(l, "motiondist=0.1") && l.motion_dist == 0.1f);
     CHECK("the per-pixel reset is on, with its words", l.movers && l.move_keep == 8 && pt::live_word(l, "movers=0") && !l.movers && pt::live_word(l, "movekeep=99999") && l.move_keep == 1024 &&
                                                           pt::live_word(l, "moveluma=0.5") && l.move_luma == 0.5f && pt::live_word(l, "movedist=7") && l.move_dist == 0.01f);

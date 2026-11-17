@@ -1592,6 +1592,15 @@ draw's light block and environment cube are read once a frame), the bit and two 
   a triangle out of range, a word past the arena: the shader counts these (`confirmed solid for want of bits`). (3) **A texture the table refused**: an exact row with no slot (the texture not uploaded, a cube, sparse) or of a kind with
   none: the bits decide, coarsely (`with an exact row and no texture the table could lend`), counted; and `no exact row` (a cell the bits cover but the draw has no record) is counted too. The status's `the sun's cut-out
   candidates` line says how many of each the sun's rays met (the candidates they met, so a class (1) card, which gives none, shows only in the census).
+- **Emission at a hit** (step 2b of the PT's lighting by the materials' own glow; `emission=0|1`, default **1**; `emisclamp=<luminance>` 200, `emisgain=<x>` 1; `RX_VK_RT_PT_EMISSION`, `_EMISCLAMP`, `_EMISGAIN`). The owner's
+  decision (2026-11-17): a path tracer lights by the emissive materials, not by stand-in lights. A path that lands on a glowing surface takes its glow: at **every bounce hit and at the specular ray's hit**
+  `hit_emission(record)` adds `throughput x Le`, `Le` being **the emission record** `materials.m[4096 + record]` (`rt_scene_emission.comp`: the glow's colour from the draw's words times the mean of its mask texture, `a` 1 a glowing
+  material, 2 a tinted program's: both are taken, a record with `a` 0 is none), times the gain, its luminance **held to `emisclamp`**; the hit's lit part keeps the old 32 cap and the emission is added after it (the
+  throughput is what the path carries: the first hit's has none, a further one's is the albedos' product, as the lit part's). The record is a mean (A1 of the lamp agent's fact sheet): the **textured emission is not built**;
+  `hit_emission` marks the place, where the hit pipe has a recipe for the record, for the second residual (the emission tree, class `solid`) evaluated at the hit's coordinate. **Counters** (the status's `the light is made of`
+  line): the hits that carried emission, their mean luminance after the clamp, the largest single value before it, the covered pixels that showed their own. **NRD's anti-firefly** (`nrdfirefly=0|1`, the plug-in's setting;
+  the default is the plug-in's own, not read here): a spatial outlier filter on the noisy input that limits a pixel much brighter than its neighbours to their range; it takes the isolated spike a small bright emitter gives, and
+  with it some of the energy of a source that is rare by nature, so it makes a lantern-lit night darker as it makes it calmer; `emisclamp` is the cap that is ours and keeps the energy under it.
 - **Left out of P1 on purpose**: bounces (P3), the lamps, the grid's lights and emission (P2), reflections of the sky in smooth surfaces, water, glass and particles (the game's), pixels with no guide (the game's colour: mixed lighting at the seams),
   any filter, the menu row.
 

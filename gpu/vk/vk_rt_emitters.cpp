@@ -584,7 +584,10 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
 
 }  // namespace
 
-void draw(const NvnState& s, const Program& p, const DrawArgs& d) {
+void draw(const NvnState& s, const Program& p, const DrawArgs& d, bool skinned) {
+    // (a skinned draw (Link, the characters) has no fixed triangles: its vertices are in the model's frame, placed by the bones, and read through the object block's matrix they stand at the actor's origin. No
+    // light comes of them)
+    if (skinned) return;
     const View& v = view();
     const uint64_t f = texture_frame_no();
     if (g_order_frame.exchange(f) != f) g_order.store(0);

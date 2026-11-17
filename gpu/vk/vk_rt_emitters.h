@@ -19,7 +19,7 @@ const rt_emitters::Tuning& tuning();
 void set_path_mode(bool on);
 inline bool wanted() { return tuning().on; }
 /// A draw into the scene's colour (vk_rt_scene.cpp scene_note_draw, before it is recorded): a light when it is a bulb. Called with the switch on only
-void draw(const NvnState& s, const Program& p, const DrawArgs& d);
+void draw(const NvnState& s, const Program& p, const DrawArgs& d, bool skinned);
 
 /// The scene's camera at `frame` (vk_rt_scene.cpp scene_tlas): another area (the camera jumped, or frames passed with no scene) lets every light go
 void camera(const float eye[3], uint64_t frame);

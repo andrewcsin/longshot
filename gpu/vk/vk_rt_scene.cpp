@@ -1275,7 +1275,21 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
         std::memcpy(&f, &u, 4);
         return std::isfinite(f) ? f : 0.0f;
     };
-    const float kf = w(79), jf = w(78), intensity = w(106), radius = std::clamp(w(72), 0.01f, 1.0f), power = w(75);
+    // (ours, not #727's: the raw radius word is used, not the clamped one: the falloff of the game's glow is computed with the word it has; a word of 0.01 or less is no glow, a clamp to 0.01 made it a
+    // grey of 1 / 0.0001 x the falloff)
+    const float kf = w(79), jf = w(78), intensity = w(106), radius_raw = w(72), radius = radius_raw, power = w(75);
+    // (ours, not #727's: the raw words of each program's first draw told once, with whether the block is a default: the suspect grey records of the review (slots with radius 0.01) are settled by this line)
+    {
+        static std::mutex told_mu;
+        static std::vector<uint64_t> told;
+        std::lock_guard lk(told_mu);
+        if (told.size() < 96 && std::find(told.begin(), told.end(), program) == told.end()) {
+            told.push_back(program);
+            const uint32_t jj = jf >= 0 && jf < 64 ? (uint32_t)jf : 0;
+            logf("vk: rt scene: glow family program %016llx: raw words radius %g, intensity %g, power %g, colour %u = %g %g %g, mask %g (a default block: intensity 1, power 1, colour 1 1 1, whatever the radius)",
+                 static_cast<unsigned long long>(program), radius_raw, intensity, power, jj, w(4 * jj + 32), w(4 * jj + 33), w(4 * jj + 34), kf);
+        }
+    }
     // (ours, not #727's: a glow that is off now (the game's time of day turns the words to 0) zeroes the record this geometry wrote: it was left at the night's value. Only a slot this geometry owns)
     const auto glow_off = [&] {
         const auto owner = S.emission_owner.find(slot), last = S.emission_owner.end();
@@ -1299,7 +1313,9 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
     // (a block whose glow words are all their defaults, intensity, power, radius and the colour exactly 1, is no light: Link
     // and the Know-It-All house's trunk carry one and glowed grey. RX_VK_RT_EMISSION_DEFAULTS=1 takes them as before)
     static const bool defaults = env_int("RX_VK_RT_EMISSION_DEFAULTS", 0) != 0;
-    if (!defaults && intensity == 1 && power == 1 && w(72) == 1 && c[0] == 1 && c[1] == 1 && c[2] == 1) return glow_off();
+    // (ours, not #727's: a default block is one whatever its radius word: Link's carried a radius that was not exactly 1 and passed #727's equality; a radius of 0.01 or less is no glow)
+    if (!defaults && intensity == 1 && power == 1 && c[0] == 1 && c[1] == 1 && c[2] == 1) return glow_off();
+    if (!(radius_raw > 0.01f)) return glow_off();
     // (the falloff over the surface, from the geometry; the wrapped N.L taken as a half)
     const float point[3] = {w(56), w(57), w(58)};
     const float falloff = glow_falloff(S, g, radius, point);
@@ -1324,8 +1340,8 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
         S.slot_mean[own] = t;
         material.slot = slot = own;
     }
-    S.emission_owner[slot] = gh;
-    S.emission_on[slot] = frame, S.emission_program[slot] = program;   // (ours, not #727's)
+    // (ours, not #727's: the slot's owner is set once a record is written, below: a geometry that returns before it (no mask texture, a screen buffer) owns nothing, and the emitters do not say it has a record)
+    if (const auto owner = S.emission_owner.find(slot); owner != S.emission_owner.end() && owner->second == gh) S.emission_on[slot] = frame, S.emission_program[slot] = program;
     const auto last = S.emission_last.find(slot);
     if (last != S.emission_last.end()) {
         float change = 0, size = 1e-6f, now = 0;
@@ -1341,6 +1357,7 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
     job.slot = slot;
     std::memcpy(job.scale, scale, sizeof scale);
     S.emission_jobs.push_back(job);
+    S.emission_owner[slot] = gh, S.emission_on[slot] = frame, S.emission_program[slot] = program;   // (ours, not #727's: the owner, now that a record is written)
     S.emission_job_last[slot] = job;   // (ours, not #727's)
     S.emission_last[slot] = {{scale[0], scale[1], scale[2]}, frame};
     static std::atomic<int> told{0};
@@ -3038,7 +3055,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     // answers at once)
     const bool lit = scene;
     if (scene && emit::on()) cost::timed(cost::kEmit, [&] { emit::draw(s, p, d, at); });   // (the timed: ours, not #727's)   // (RX_VK_RT_EMIT_CENSUS: the emission census, vk_rt_emit.cpp)
-    if (scene && emitters::wanted()) cost::timed(cost::kEmitters, [&] { emitters::draw(s, p, d); });   // (a lantern's bulb is a light of ours: vk_rt_emitters.cpp)
+    if (scene && emitters::wanted()) cost::timed(cost::kEmitters, [&] { emitters::draw(s, p, d, skinned(s) >= 0); });   // (a lantern's bulb is a light of ours: vk_rt_emitters.cpp)
     if (!s.ds.dw && !lit) return;
     static const bool cascades = env_int("RX_VK_RT_CASCADES", 1) != 0;
     const bool cascade = !scene && cascades && at.n == 0 && at.depth_format == VK_FORMAT_D16_UNORM;   // (one of the sun's)

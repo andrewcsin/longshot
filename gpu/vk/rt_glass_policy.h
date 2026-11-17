@@ -22,6 +22,9 @@
 
 namespace mkwvk::rt_glass {
 
+constexpr int kCensusFrames = 120;   // (`glasscensus=1`: the frames the census collects)
+constexpr int kTrialWindow = 120;    // (`glasspanes=2`: the frames over which a geometry has no caster copy to be camera-only)
+constexpr int kCensusLines = 24;     // (the groups the census lists)
 enum class Mode : uint8_t { kOff, kAll, kCamera };
 inline Mode mode_from(const char* text) {
     if (!text) return Mode::kOff;
@@ -38,7 +41,9 @@ struct Live {
     Mode mode = Mode::kOff;
     std::vector<uint64_t> extra;   // (`glassprog=`)
     float pick_x = -1.0f, pick_y = -1.0f;   // (`glasspick=x,y`: -1 none)
-    bool operator==(const Live& o) const { return mode == o.mode && extra == o.extra && pick_x == o.pick_x && pick_y == o.pick_y; }
+    int census = 0;                         // (`glasscensus=<frames>`: the camera-only static instances listed for that many frames (1: 120), then once; 0 off)
+    int panes = -1;                         // (`glasspanes=0|1|2`, the emitters' word, read here for the trial: 2 adds every camera-only static instance to the glass set; -1 not asked)
+    bool operator==(const Live& o) const { return mode == o.mode && extra == o.extra && pick_x == o.pick_x && pick_y == o.pick_y && census == o.census && panes == o.panes; }
 };
 inline std::vector<uint64_t> programs_from(const char* text) {
     std::vector<uint64_t> out;
@@ -55,6 +60,11 @@ inline std::vector<uint64_t> programs_from(const char* text) {
 inline bool apply_word(const char* word, Live& live) {
     if (!std::strncmp(word, "glasspass=", 10)) return live.mode = mode_from(word + 10), true;
     if (!std::strncmp(word, "glassprog=", 10)) return live.extra = programs_from(word + 10), true;
+    if (!std::strncmp(word, "glasscensus=", 12)) {
+        const int v = std::atoi(word + 12);
+        return live.census = v <= 0 ? 0 : v == 1 ? kCensusFrames : v > 6000 ? 6000 : v, true;
+    }
+    if (!std::strncmp(word, "glasspanes=", 11)) return live.panes = std::atoi(word + 11) < 0 ? 0 : std::atoi(word + 11) > 2 ? 2 : std::atoi(word + 11), true;
     if (!std::strncmp(word, "glasspick=", 10)) {
         float xy[2]{-1.0f, -1.0f};
         if (std::sscanf(word + 10, "%f,%f", &xy[0], &xy[1]) == 2 && xy[0] >= 0.0f && xy[0] <= 1.0f && xy[1] >= 0.0f && xy[1] <= 1.0f) live.pick_x = xy[0], live.pick_y = xy[1];

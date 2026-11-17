@@ -55,6 +55,9 @@ struct DrawTargets {
 /// Every draw, before it is recorded (its pass may be open: record nothing here). The scene part takes the ones that are
 /// the world's geometry (the depth pre-pass's, the skinned ones) and keeps what a bottom level needs
 void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at);
+/// (ours, not #727's) the scene's key of the geometry a draw makes (the hash of its vertex stream, index buffer and counts, the one the scene names an instance's geometry by: the glass probe's, the census's), 0 when
+/// the scene would not make an instance of the draw (not a list of triangles, instanced, a layout it does not read). For the emitters, whose own geometry key is of another kind
+uint64_t scene_geometry_hash(const NvnState& s, const DrawArgs& d);
 /// This frame's top level, built (or updated) on the first call of the frame. Call outside a render pass (end_pass first):
 /// it records the builds into cmd. VK_NULL_HANDLE: none (no ray tracing on this device, nothing noted yet, a build failed)
 VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd);

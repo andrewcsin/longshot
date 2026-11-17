@@ -387,7 +387,7 @@ struct Live {
     bool flame_census_all = false;   // (`flamecensus=2`: every blended draw is counted, not only the depth-tested ones that read storage blocks)
     bool flame_census = false;  // (`flamecensus=0|1`: the programs of blended, depth-testing draws that read storage blocks (a flame is a particle system) are counted and their records decoded: rt_flame_census.h)
     bool flame_lamp = false;    // (`flamelamp=1`: a flame next to a game lamp is kept: for the path mode, which does not use the game's lamps)
-    int glass_panes = -1;       // (`glasspanes=0|1`: an opaque glass pane of the glass set (rt_glass: found by the emitters, `glassprog=`, `glasspick=`) is a window of the emissive list; -1 not asked: on)
+    int glass_panes = -1;       // (`glasspanes=0|1|2`: 2 is the trial, see vk_rt_glass.h; an opaque glass pane of the glass set (rt_glass: found by the emitters, `glassprog=`, `glasspick=`) is a window of the emissive list; -1 not asked: on)
     float window_share = 0.0f;  // (`windowshare=<x>`: the share of what arrives on a window pane's other face that it lets through, 0 the shader's 0.5)
     float pane_max = 0.0f;      // (`panemax=<L>`: a pane whose radiance (before the gain) is above this is no light, 0 none: a glow that never changes with the time of day is no window)
 };
@@ -411,7 +411,7 @@ inline bool apply_live_word(const char* word, Live& live) {
         const float v = static_cast<float>(std::atof(word + 8));
         return live.pane_max = std::isfinite(v) && v > 0.0f ? v : 0.0f, true;
     }
-    if (!std::strncmp(word, "glasspanes=", 11)) return live.glass_panes = std::atoi(word + 11) != 0 ? 1 : 0, true;
+    if (!std::strncmp(word, "glasspanes=", 11)) return live.glass_panes = std::min(std::max(std::atoi(word + 11), 0), 2), true;
     if (!std::strncmp(word, "windowshare=", 12)) {
         const float v = static_cast<float>(std::atof(word + 12));
         return live.window_share = std::isfinite(v) && v > 0.0f ? std::min(v, 4.0f) : 0.0f, true;

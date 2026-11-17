@@ -19,6 +19,11 @@ int main() {
     CHECK("the start is today's", live.mode == rg::Mode::kOff && live.extra.empty());
     CHECK("glasspass=all", rg::apply_text("glasspass=all", live) && live.mode == rg::Mode::kAll && !rg::apply_text("glasspass=all", live));
     CHECK("glassprog", rg::apply_text("glassprog=7b79f7353d5c033d,6aaa30c5e1ef7654", live) && live.extra.size() == 2 && live.extra[0] == 0x7b79f7353d5c033dull && live.extra[1] == 0x6aaa30c5e1ef7654ull);
+    {
+        rg::Live c;
+        CHECK("glasscensus: 1 is the default window, other values are frames, off is 0", rg::apply_text("glasscensus=1", c) && c.census == rg::kCensusFrames && rg::apply_text("glasscensus=30", c) && c.census == 30 && rg::apply_text("glasscensus=0", c) && c.census == 0 && rg::apply_text("glasscensus=99999", c) && c.census == 6000);
+        CHECK("glasspanes: 0, 1 and the trial 2, held to that range", rg::apply_text("glasspanes=2", c) && c.panes == 2 && rg::apply_text("glasspanes=7", c) == false && c.panes == 2 && rg::apply_text("glasspanes=1", c) && c.panes == 1 && rg::apply_text("glasspanes=-3", c) && c.panes == 0);
+    }
     CHECK("glasspick", rg::apply_text("glasspick=0.25,0.5", live) && live.pick_x == 0.25f && live.pick_y == 0.5f && rg::apply_text("glasspick=off", live) && live.pick_x < 0.0f && !rg::apply_text("glasspick=off", live) && rg::apply_text("glasspick=3,3", live) == false && live.pick_x < 0.0f);
     CHECK("none clears the list", rg::apply_text("glassprog=none", live) && live.extra.empty());
     CHECK("the other words of the file are the others'", !rg::apply_text("off bias=0.1 di=0 panes=point relcut=0.02 keep=600 list=1", live));

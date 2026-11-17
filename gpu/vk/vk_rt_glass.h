@@ -12,6 +12,17 @@ void note_program(uint64_t program);
 /// pane a light of the emissive list (vk_rt_emitters.cpp pane_draw, `glasspanes=`)
 bool is_window_program(uint64_t program);
 bool is_window_geometry(uint64_t geometry);
+/// One instance the scene placed (vk_rt_scene.cpp place), for the census (`glasscensus=`) and the trial (`glasspanes=2`): what it is made from. `mask_note` is the class the draw gave it (vk_rt.h kOpaque, kCutout,
+/// kFoliage ...), `shown` that the camera drew it this frame (not a remembered copy)
+struct Placed {
+    uint64_t program = 0, geometry = 0;
+    uint32_t tris = 0;
+    uint8_t mask = 0, mask_note = 0;
+    bool skinned = false, terrain = false, cascade = false, late = false, shown = false;
+};
+/// Whether the census or the trial wants the instances (an atomic: asked at every placement)
+bool collecting();
+void note_placed(const Placed& p);
 /// The scene, once a frame (vk_rt_scene.cpp scene_tlas): the control file's words are read; whether anything that sets an instance's mask changed since the frame before (the word, the
 /// extra programs, a window program found), so that the instance store writes its rows again
 bool poll();

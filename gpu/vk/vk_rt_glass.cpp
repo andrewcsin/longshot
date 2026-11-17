@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -34,6 +35,19 @@ struct State {
     uint64_t placed_last = 0, left_last = 0, placed_max = 0, left_max = 0;
     float pick_x = -1.0f, pick_y = -1.0f;
     uint64_t passed_frame = 0, passed_now = 0, passed_last = 0, instances_total = 0;
+    // (the census and the trial, `glasscensus=` and `glasspanes=2`: what the scene placed over a window of frames, by geometry and program)
+    std::atomic<bool> collect{false};
+    struct Group {
+        uint64_t program = 0, geometry = 0, stamp = 0;
+        uint32_t tris = 0, in_frame = 0, most = 0, frames = 0;
+    };
+    std::unordered_map<uint64_t, Group> groups;      // (the camera's static opaque instances, by program and geometry)
+    std::unordered_set<uint64_t> casters;            // (geometries that also have a copy in the sun's cascades, or as a blocker or caster)
+    uint64_t left[6]{};                              // (left out: cut-out or foliage, late, caster copies, skinned, terrain, remembered and not drawn this frame)
+    int window_frames = 0, census_left = 0;
+    bool census_done = false;
+    std::unordered_set<uint64_t> trial_set;          // (the camera-only geometries of the last window: `glasspanes=2` takes them as glass)
+    uint64_t trial_instances = 0, trial_windows = 0;
 };
 State& st() {
     static State& s = *new State;   // (never destroyed: the game's threads may come while the process leaves)
@@ -48,6 +62,62 @@ void note_program(uint64_t program) {
     if (!S.windows.insert(program).second) return;
     if (rt_glass::passes_under(S.live.mode)) S.dirty = true;   // (its instances placed before are written again)
     logf("vk: rt glass: program %016llx is a window program (a flat lit pane whose colour depends on the view): %zu known", static_cast<unsigned long long>(program), S.windows.size());
+}
+
+namespace {
+/// The window's end: the camera-only groups (no caster copy over the window) are the trial's glass set, and the census, when asked, lists them (S.mu held)
+void finish_window(State& S, bool census) {
+    std::vector<const State::Group*> only;
+    uint64_t instances = 0, tris = 0, with_caster = 0;
+    std::unordered_set<uint64_t> geometries;
+    for (const auto& kv : S.groups) {
+        const State::Group& g = kv.second;
+        if (S.casters.count(g.geometry)) {
+            with_caster++;
+            continue;
+        }
+        only.push_back(&g), instances += g.most, tris += static_cast<uint64_t>(g.tris) * g.most, geometries.insert(g.geometry);
+    }
+    std::sort(only.begin(), only.end(), [](const State::Group* a, const State::Group* b) { return static_cast<uint64_t>(a->tris) * a->most > static_cast<uint64_t>(b->tris) * b->most; });
+    if (S.live.panes == 2) {
+        S.trial_set = geometries.size() <= 4096 ? geometries : std::unordered_set<uint64_t>{};
+        S.trial_instances = instances, S.trial_windows++;
+    }
+    if (census) {
+        logf("vk: rt glass census (%d frames): camera-only static instances (drawn by the camera, no copy in the sun's cascades, mask 0x1 alone): %zu geometries in %zu groups, %llu instances (the most in a frame), %llu triangles; "
+             "%llu groups also have a caster copy; left out by class: cut-out or foliage %llu, late %llu, caster copies %llu, skinned %llu, terrain %llu, remembered and not drawn %llu (the sky and the water are no scene instances); "
+             "whether a group was the near surface of a pixel is not counted: the frames it was drawn in are",
+             S.window_frames, geometries.size(), only.size(), static_cast<unsigned long long>(instances), static_cast<unsigned long long>(tris), static_cast<unsigned long long>(with_caster),
+             static_cast<unsigned long long>(S.left[0]), static_cast<unsigned long long>(S.left[1]), static_cast<unsigned long long>(S.left[2]), static_cast<unsigned long long>(S.left[3]),
+             static_cast<unsigned long long>(S.left[4]), static_cast<unsigned long long>(S.left[5]));
+        for (size_t i = 0; i < only.size() && i < static_cast<size_t>(rt_glass::kCensusLines); i++)
+            logf("vk: rt glass census:   program %016llx geometry %016llx: %u triangles, %u instances, drawn in %u of %d frames", static_cast<unsigned long long>(only[i]->program),
+                 static_cast<unsigned long long>(only[i]->geometry), only[i]->tris, only[i]->most, only[i]->frames, S.window_frames);
+        S.census_done = true;
+    }
+    S.groups.clear(), S.casters.clear(), S.window_frames = 0;
+    std::fill(std::begin(S.left), std::end(S.left), 0ull);
+}
+}  // namespace
+
+bool collecting() { return st().collect.load(); }
+
+void note_placed(const Placed& p) {
+    State& S = st();
+    if (!S.collect.load()) return;
+    std::lock_guard lk(S.mu);
+    constexpr uint8_t kOpaque = 0x01, kCutout = 0x02, kFoliage = 0x10, kLate = 0x20, kBlocker = 0x40, kCaster = 0x80;
+    if (p.skinned) return void(S.left[3]++);
+    if (p.terrain) return void(S.left[4]++);
+    if (p.late || p.mask == kLate) return void(S.left[1]++);
+    if (p.cascade || p.mask == kBlocker || p.mask == kCaster || p.mask_note == kBlocker || p.mask_note == kCaster) return S.casters.insert(p.geometry), void(S.left[2]++);
+    if (p.mask_note == kCutout || (p.mask_note & kFoliage)) return void(S.left[0]++);
+    if (p.mask_note != kOpaque || p.mask != kOpaque) return;   // (another class: not a camera static opaque instance)
+    if (!p.shown) return void(S.left[5]++);
+    if (S.groups.size() >= 16384) return;
+    State::Group& g = S.groups[p.geometry * 0x9e3779b97f4a7c15ull ^ p.program];
+    if (g.stamp != S.passed_frame) g.stamp = S.passed_frame, g.in_frame = 0, g.frames++;
+    g.program = p.program, g.geometry = p.geometry, g.tris = p.tris, g.in_frame++, g.most = std::max(g.most, g.in_frame);
 }
 
 bool poll() {
@@ -85,6 +155,15 @@ bool poll() {
     if (S.left_last > S.left_max) S.left_max = S.left_last, S.placed_max = S.placed_last;
     if (S.passed_frame != 0) S.passed_last = S.passed_now, S.passed_now = 0;   // (the frame's count restarts)
     S.passed_frame++;
+    // (ours: the census and the trial: a window of frames of what the scene placed, rolled over here)
+    {
+        const bool census_on = S.live.census > 0 && !S.census_done, trial_on = S.live.panes == 2;
+        if (S.live.census == 0) S.census_done = false;
+        S.collect.store(census_on || trial_on);
+        if ((census_on || trial_on) && ++S.window_frames >= (census_on ? S.live.census : rt_glass::kTrialWindow)) finish_window(S, census_on);
+        if (!census_on && !trial_on && (!S.groups.empty() || !S.casters.empty())) S.groups.clear(), S.casters.clear(), S.window_frames = 0, std::fill(std::begin(S.left), std::end(S.left), 0ull);
+        if (!trial_on && !S.trial_set.empty()) S.trial_set.clear(), S.trial_instances = 0;
+    }
     const bool changed = S.dirty;
     S.dirty = false;
     return changed;
@@ -109,7 +188,7 @@ bool is_window_program(uint64_t program) {
 bool is_window_geometry(uint64_t geometry) {
     State& S = st();
     std::lock_guard lk(S.mu);
-    return geometry && S.picked_geometry.count(geometry);
+    return geometry && (S.picked_geometry.count(geometry) || (S.live.panes == 2 && S.trial_set.count(geometry)));
 }
 
 void set_ray_mask(uint8_t mask) {
@@ -200,6 +279,7 @@ void pick_resolve(uint32_t index) {
 void report() {
     State& S = st();
     std::lock_guard lk(S.mu);
+    if (S.live.panes == 2) logf("vk: rt glass: glasspanes=2 (trial): %zu geometries, %llu instances of the camera-only static ones joined the glass set this interval (the window is %d frames, %llu windows so far); whether they are panes is the shader's closed-in test", S.trial_set.size(), static_cast<unsigned long long>(S.trial_instances), rt_glass::kTrialWindow, static_cast<unsigned long long>(S.trial_windows));
     if (S.windows.empty() && S.live.extra.empty() && S.live.mode == rt_glass::Mode::kOff) return;
     logf("vk: rt glass: glasspass %s; %zu window programs found by the emitters, %zu named; %llu instances had mask 0 on the last frame (%llu in all)", rt_glass::mode_name(S.live.mode),
          S.windows.size(), S.live.extra.size(), static_cast<unsigned long long>(S.passed_last), static_cast<unsigned long long>(S.instances_total));

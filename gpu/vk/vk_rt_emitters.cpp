@@ -774,7 +774,7 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
     if (answer == emit::LitAnswer::kNo && (accept & ~static_cast<uint32_t>(emit::kGlowFamily))) answer = emit::lit_of(s, p, lit, accept & ~static_cast<uint32_t>(emit::kGlowFamily));
     // (an OPAQUE GLASS pane: the draw is of a program or a geometry the glass set holds (the emitters' windows, `glassprog=`, `glasspick=`, vk_rt_glass.h) and has no glow of its own: its flat islands are windows of
     // the emissive list. The game draws the glass as a lit opaque surface; what the window passes is not in its record (it has none): the shader decides by the receiver's side what arrives on its far side)
-    const bool glass_pane = answer == emit::LitAnswer::kNo && g_glass_panes.load() && (glass::is_window_program(p.key) || glass::is_window_geometry(emit::geometry_key(s, d)));
+    const bool glass_pane = answer == emit::LitAnswer::kNo && g_glass_panes.load() && (glass::is_window_program(p.key) || glass::is_window_geometry(scene_geometry_hash(s, d)));
     if (glass_pane) lit = emit::Lit{}, lit.cls = "glass", lit.dep = "view", lit.assumed_textures = 1, lit.rgb[0] = lit.rgb[1] = lit.rgb[2] = kGlassBound, answer = emit::LitAnswer::kYes;
     if (answer == emit::LitAnswer::kNo) return;
     State& S = st();

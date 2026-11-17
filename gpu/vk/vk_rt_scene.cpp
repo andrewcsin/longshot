@@ -3251,6 +3251,20 @@ VkBufferUsageFlags scene_buffer_usage() {
 
 // ---- the frame's draws --------------------------------------------------------------------------------------------------
 
+uint64_t scene_geometry_hash(const NvnState& s, const DrawArgs& d) {
+    if (d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d.count < 3 || d.instances != 1 || (d.itype != 1 && d.itype != 2) || s.nvattr < 1) return 0;
+    const nvn_va_st pos = attr(s, 0);
+    if (pos.fmt != NVN_FORMAT_RGB32F && pos.fmt != NVN_FORMAT_RGBA16F) return 0;
+    const bool half = pos.fmt == NVN_FORMAT_RGBA16F;
+    const uint32_t stream = pos.stream & 15, stride = s.vstream[stream].stride, unit = half ? 2 : 4;
+    const uint64_t vbuf = s.vbuf[stream].address, vsize = s.vbuf[stream].size;
+    if (!vbuf || !stride || stride % unit || pos.offset % unit || vbuf % unit || s.vstream[stream].divisor || vsize < stride || d.base_vertex < 0 || !d.ibuf || d.ibuf % (static_cast<uint64_t>(1) << d.itype)) return 0;
+    Geo g;
+    g.vbuf = vbuf, g.vsize = vsize, g.ibuf = d.ibuf, g.stride = stride, g.pos = pos.offset;
+    g.count = d.count - d.count % 3, g.base_vertex = d.base_vertex, g.itype = static_cast<uint8_t>(d.itype), g.half = half;
+    return GeoHash{}(g);
+}
+
 void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at) {
     if (!scene_supported()) return;
     if (emitters::measure_wanted() && !(at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && at.depth && at.depth_format == VK_FORMAT_D32_SFLOAT)) emitters::draw_offscreen(s, p, d);   // (ours, not #727's: a named flame drawn into a particle layer)
@@ -3882,6 +3896,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         hit::place(row, alpha);
         hit::tally(in.mask, alpha, why);
         glass::note_mask(in.mask);   // (ours, not #727's: what the path mode's ray mask leaves out, counted)
+        if (glass::collecting()) glass::note_placed({n.program, GeoHash{}(n.g), static_cast<uint32_t>(n.g.count) / 3, in.mask, n.mask, n.skinned, n.terrain, n.cascade, n.late, shown});   // (ours, not #727's: the glass census and the trial)
         if (casters::wanted() && census_src != -3 && !n.skinned && !n.terrain) {   // (ours, not #727's: the census and the probe's account of what the instance was made from)
             casters::Item item;
             item.object = n.object, item.geometry = GeoHash{}(n.g), item.tris = static_cast<uint32_t>(n.g.count) / 3, item.mask = in.mask, item.program = n.program;

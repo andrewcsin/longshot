@@ -47,3 +47,14 @@ no page-console errors or HTTP 404s; no desktop input, game or user profile was 
 The catalogue-fixture preview is layout evidence, not a passing production build. Its `npm run check` stops on the
 existing progress-feed validation failure before reaching the complete Node suite. Neither production guard is
 disabled or relaxed by this PR. Those gates and unavailable runtime/backend coverage remain explicit in the PR.
+
+## Retention after rebase onto 8e9cfc3a
+
+Source review at 0aa01320 retains the original 54d25c79 captures and their exact PNG/capture identities.
+Compiler preprocessing confirms the same dependency set. The four changed inputs are upscaler_rows.h
+(optional DLSS CNN choices), vk_api.h (main-thread timing and appended monitor callbacks, ABI 28), vk_fps.h
+(frame-trace declarations) and vk_menu.cpp (DLSS model choices and an Intel compiler hint outside this view).
+The illustrated first Graphics view and Screen controls/defaults/help are unchanged. Reviewed-source hashes
+advance to the inspected content; no capture, website preview, game build or runtime test is relabeled as new.
+The SDL2 retarget correction changes host behavior, not the illustrated menu. The earlier native measurements
+remain evidence for their original instrumented e335bd5c base, not fresh FPS measurements of the newer renderer.

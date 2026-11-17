@@ -7,7 +7,7 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0, std430) buffer Calib { float v[16]; uint s[]; } calib;
 layout(binding = 1, std430) readonly buffer Materials { vec4 m[]; } materials;
-layout(binding = 2, std430) buffer Counts { uint c[704]; } counts;
+layout(binding = 2, std430) buffer Counts { uint c[768]; } counts;
 const uint kCntEmitCmpN = 652u, kCntWin = 666u, kMeans = 16384u;
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 void main() {

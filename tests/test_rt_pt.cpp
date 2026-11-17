@@ -38,7 +38,7 @@ int main() {
                                    pt::live_word(l, "lightgain=3") && l.light_gain == 3.0f);
     CHECK("the signals' views", pt::view_from("diffuse") == pt::View::kDiffuse && pt::view_from("specular") == pt::View::kSpecular && pt::view_from("distance") == pt::View::kDistance &&
                                   pt::view_from("specalbedo") == pt::View::kSpecAlbedo && pt::view_from("diffalbedo") == pt::View::kDiffAlbedo && pt::view_from("nonsense") == pt::View::kNone &&
-                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::view_from("motion") == pt::View::kMotion && pt::view_from("history") == pt::View::kHistory && pt::view_from("fspecular") == pt::View::kFilteredSpecular && pt::kViews == 18 && pt::view_from("late") == pt::View::kLate && pt::kPlanes == 6 && pt::kPlaneSpecular < pt::kPlanes && pt::kPlaneStampB == pt::kPlanes - 1);
+                                  static_cast<int>(pt::View::kDiffAlbedo) == 10 && pt::view_from("motion") == pt::View::kMotion && pt::view_from("history") == pt::View::kHistory && pt::view_from("fspecular") == pt::View::kFilteredSpecular && pt::kViews == 19 && pt::view_from("late") == pt::View::kLate && pt::kPlanes == 6 && pt::kPlaneSpecular < pt::kPlanes && pt::kPlaneStampB == pt::kPlanes - 1);
     CHECK("the bounces' words", l.depth == 2 && l.spec && l.rr_min == 0.1f && l.spec_rough == 0.4f && pt::live_word(l, "depth=99") && l.depth == 8 && pt::live_word(l, "depth=1") && l.depth == 1 &&
                                   pt::live_word(l, "rrmin=0.5") && l.rr_min == 0.5f && pt::live_word(l, "rrmin=0") && l.rr_min == 0.5f && pt::live_word(l, "spec=0") && !l.spec && pt::live_word(l, "specrough=0.2") && l.spec_rough == 0.2f);
     {
@@ -221,6 +221,19 @@ int main() {
             CHECK("the eye ray's classes, the hits' kinds and the window slots are told", t.find("covered pixels that were asked (18): no instance 3, a slot with no emission record 4, a glow-family record 5, a window record (alpha 3) 6; 7 pixels the game shows bright") != std::string::npos &&
                                                                                        t.find("8 on a glow-family slot, 9 on a window slot (2 of them with no measured mean") != std::string::npos && t.find("54 flagged alpha 3, 11 measured this frame, 20 hold a mean, their mean luminance 0.0498") != std::string::npos);
             CHECK("a small average is not truncated to nothing", t.find("4 hits carried one, 0.0498 on average") != std::string::npos);
+        }
+        {
+            pt::Live l;
+            CHECK("emitsample: on by default with its words", l.emit_sample && l.emit_cands == 4 && l.emit_cut == 0.0f && pt::live_word(l, "emitsample=0") && !l.emit_sample && pt::live_word(l, "emitcands=99") && l.emit_cands == 16 && pt::live_word(l, "emitcands=0") && l.emit_cands == 1 && pt::live_word(l, "emitcut=0.5") && l.emit_cut == 0.5f && l.emit_gain == 1.0f && pt::live_word(l, "emitgain=3") && l.emit_gain == 3.0f &&
+                                                                                      pt::view_from("emitdirect") == pt::View::kEmitDirect);
+            pt::Snapshot es;
+            es.emission = true, es.emit_sample = true, es.emit_cands = 4;
+            pt::Counts ecn;
+            ecn.w[pt::kCntEmitSampleReceivers] = 100, ecn.w[pt::kCntEmitSampleCands] = 350, ecn.w[pt::kCntEmitSampleNone] = 10, ecn.w[pt::kCntEmitSampleRays] = 90, ecn.w[pt::kCntEmitSampleLit] = 40, ecn.w[pt::kCntEmitSampleMany] = 60, ecn.w[pt::kCntEmitSampleSum] = 100 * 1024 / 10;
+            ecn.w[pt::kCntEmitSampleGuess] = ecn.w[pt::kCntEmitSampleSum] / 4, ecn.w[pt::kCntEmitSampleBounce] = ecn.w[pt::kCntEmitSampleSum] / 2;
+            const std::string et = pt::status_line(es, ecn);
+            CHECK("the emissive sampling is told: receivers, candidates, none, the cells with more emitters, rays, light and its sources", et.find("emissive sampling (emitsample on, 4 candidates): 100 receivers asked, 3.5 candidates each with triangles, 10 gave nothing, 60 of them had a cell holding more emitters than the 4 looked at (60.0 %); 90 shadow rays, 40 reached the point; light added 0.1000 a receiver on average") != std::string::npos &&
+                                                                                                                          et.find("25.0 % from guesses") != std::string::npos && et.find("50.0 % at bounce hits") != std::string::npos);
         }
         const float gc[3] = {1.5f, 0.25f, 0.125f};
         std::memcpy(&c.w[pt::kCntProbe + 1], &gc[0], 4), std::memcpy(&c.w[pt::kCntProbe + 2], &gc[1], 4), std::memcpy(&c.w[pt::kCntProbe + 3], &gc[2], 4);

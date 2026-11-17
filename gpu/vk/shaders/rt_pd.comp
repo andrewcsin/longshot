@@ -43,8 +43,9 @@ layout(binding = 8, std140, row_major) uniform PtFrame {
     vec4 lightx;          // (the lights' words: x panes=point (the lamp agent's, 1 or 0); y lightcut, the share of a pixel's lights' weight under which a kept light is traced by chance; z lightfloor, the share of the pixel's own colour under which its lights are left out; w spare)
     ivec4 cuts;           // (x: bouncealpha, the cut-outs' test for the rays of a diffuse bounce and of the bounce hits' shadow rays; y: specalpha, the same for the specular ray and its hit's; 0 exact, 1 bits (the same here), 2 none; z: flatfrom, the bounce depth from which a hit takes the instance's mean albedo, 0 never; w: the sun's direct light accumulates over this many frames in plane 0 (sunacc), 0 or 1 not)
     vec4 prev_eye;        // (xyz: the camera's place in the frame before; w: the distance's tolerance where a pixel is looked for there)
+    vec4 emit;            // (emitsample: x on, y the candidates a receiver draws, z the cut (a light whose target is under it is not a candidate), w the gain of the sampled light alone (emitgain: the stand-in lights' strength came from the game's lamp values, not from the glass's drawn colour))
 } pt;
-layout(binding = 9, std430) buffer Counts { uint c[704]; } counts;
+layout(binding = 9, std430) buffer Counts { uint c[768]; } counts;
 layout(push_constant) uniform Push {
     int iter;          // (ATROUS: this step's number, 0 on; COMPOSE: the steps made)
     int step_width;    // (ATROUS: the step's width in texels)
@@ -231,7 +232,7 @@ void main() {
             imageStore(filt, ivec3(g, lo), out_d);
             imageStore(filt, ivec3(g, 2 + lo), out_s);
 #elif defined(COMPOSE)
-            if (pc.view >= 1 && pc.view <= 11 || pc.view == 13) {
+            if (pc.view >= 1 && pc.view <= 11 || pc.view == 13 || pc.view == 18) {
                 // (the trace pass's own views and the validity view are in the scene already)
             } else {
                 const vec4 nr = texelFetch(guide_normal, g, 0);

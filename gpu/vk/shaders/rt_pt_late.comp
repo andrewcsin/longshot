@@ -10,7 +10,7 @@ layout(binding = 0, r11f_g11f_b10f) uniform readonly image2D before_img;
 layout(binding = 1, r11f_g11f_b10f) uniform readonly image2D after_img;
 layout(binding = 2, r11f_g11f_b10f) uniform image2D scene;
 layout(binding = 3, rgba32f) uniform readonly image2D accum;
-layout(binding = 4, std430) buffer Counts { uint c[704]; } counts;
+layout(binding = 4, std430) buffer Counts { uint c[768]; } counts;
 layout(push_constant) uniform Push {
     ivec2 size;
     int stamp_plane;   // (the plane of this frame's surface stamps in the trace pass's image)

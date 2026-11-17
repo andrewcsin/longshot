@@ -48,7 +48,7 @@ def main():
     need("xi.y < uintBitsToFloat(rt_grid[wk + 7u]) ? k : rt_grid[wk + 11u]" in glsl and "xi[1] < prob ? k : b.words[tri(k) + 11]" in head, "the alias pick is the C++'s")
     need("const float r = sqrt(xi.z), u = 1.0 - r, t3 = xi.w * r, t2 = r - t3;" in glsl and "const float r = std::sqrt(xi[2]), u = 1.0f - r, w = xi[3] * r, t = r - w;" in head, "the point in the triangle is the C++'s")
     need("(rt_grid[e + kEmissiveHead + slot / 32u] >> (slot % 32u)) & 1u" in glsl and "out.words[kHeadWords + s.slot / 32] |= 1u << (s.slot % 32)" in head, "the slot bits")
-    need("rt_lights_emissive" not in (SH / "rt_pt.comp").read_text(encoding="utf-8"), "rt_pt.comp is the path agent's: nothing calls the include yet")
+    need('#include "rt_lights_emissive.glsl"' in (SH / "rt_pt.comp").read_text(encoding="utf-8"), "rt_pt.comp (the path agent's) includes it after the panes' and calls rt_emissive_sample (emitsample)")
     # 2. the data: where it is made, written and given
     need("S.emissive" not in em and "io.emissive = S.book.emissive().words;" in em and "update_words(cmd, S.grid_buffer, io.head[7] + io.capacity * rt_emitters::kPatchesMax * rt_emitters::kPatchWords, io.emissive.data(), io.emissive.size());" in lights,
          "the region is written into the grid's buffer when it changed")

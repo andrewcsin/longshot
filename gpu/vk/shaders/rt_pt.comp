@@ -54,7 +54,7 @@ layout(binding = 3) uniform sampler2D guide_albedo;     // (RGBA8: the diffuse a
 layout(binding = 4) uniform sampler2D guide_specular;   // (RGBA8: F0; the flags byte over 255: rt_guide_policy.h kFlag*)
 layout(binding = 5, r11f_g11f_b10f) uniform image2D scene;   // (the scene's colour: read and written by the invocation of its pixel alone)
 layout(binding = 6, rgba32f) uniform image2D accum;     // (six planes of the scene's width, rt_pt_policy.h kPlanes: the running mean's rgb and the frames it holds; at +width and at +5 width the surface stamps, this frame's and the frame before's in turn by the frame's parity (distance, normal x y, albedo's luminance); at +2 width (a restart's flag, the game's luminance); at +3 width this frame's diffuse irradiance and its hit distance; at +4 width its specular light over the specular albedo and its hit distance)
-layout(binding = 7, std430) buffer Counts { uint c[704]; } counts;      // (this frame's slot: rt_pt_policy.h kCnt*, then the histograms from kHistAt)
+layout(binding = 7, std430) buffer Counts { uint c[768]; } counts;      // (this frame's slot: rt_pt_policy.h kCnt*, then the histograms from kHistAt)
 layout(binding = 8, std430) buffer Calib { float v[16]; uint s[]; } calib;   // (v[0]: the factor the median pass measured; s: the measured emission's sums and means per material slot, rt_pt_slots.comp)
 const uint kSlotMeans = 16384u;   // (the words of the means, after the 4096 slots' sums)
 layout(binding = 9) uniform samplerCube sky_cube;       // (the game's environment cube, or a 1 x 1 stand-in: flags.z bit 0 says which)
@@ -82,12 +82,14 @@ layout(binding = 10, std140, row_major) uniform PtFrame {
     vec4 lightx;          // (the lights' words: x panes=point (the lamp agent's, 1 or 0); y lightcut, the share of a pixel's lights' weight under which a kept light is traced by chance; z lightfloor, the share of the pixel's own colour under which its lights are left out; w spare)
     ivec4 cuts;           // (x: bouncealpha, the cut-outs' test for the rays of a diffuse bounce and of the bounce hits' shadow rays; y: specalpha, the same for the specular ray and its hit's; 0 exact, 1 bits (the same here), 2 none; z: flatfrom, the bounce depth from which a hit takes the instance's mean albedo, 0 never; w: the sun's direct light accumulates over this many frames in plane 0 (sunacc), 0 or 1 not)
     vec4 prev_eye;        // (xyz: the camera's place in the frame before; w: the distance's tolerance where a pixel is looked for there)
+    vec4 emit;            // (emitsample: x on, y the candidates a receiver draws, z the cut (a light whose target is under it is not a candidate), w the gain of the sampled light alone (emitgain: the stand-in lights' strength came from the game's lamp values, not from the glass's drawn colour))
 } pt;
 #define RT_LIGHTS_SET 0
 #define RT_LIGHTS_BINDING 11   // (the game's list)
 #define RT_GRID_BINDING 12     // (the light grid of the lights we make)
 #include "rt_lights.glsl"
 #include "rt_lights_panes.glsl"   // (the lamp agent's: the panes of the lights we make, for `panes=point`)
+#include "rt_lights_emissive.glsl"   // (the lamp agent's: the emissive triangles of the same lights, for emitsample)
 layout(binding = 13, std430) readonly buffer Materials { vec4 m[]; } materials;   // (the instances' mean albedo at [record], their emission at [4096 + record])
 #if defined(EXACT) && (!defined(ALPHA) || !defined(HIT))
 #error "EXACT is for the cut-outs' build with the hit's colour: it needs the bindless table (set 1) the hit's build has"
@@ -130,7 +132,7 @@ const int kBins = 96, kClasses = 4;
 const float kLo = -16.0, kStep = 0.25, kLitMin = 0.3, kLumaScale = 8.0, kLumaMax = 16.0;
 const uint kCntPixels = 0u, kCntSky = 1u, kCntNone = 2u, kCntShading = 3u, kCntFull = 4u, kCntClass0 = 5u, kCntLit = 9u, kCntShadowed = 10u, kCntWritten = 11u, kCntPaths = 12u, kCntSkyHit = 13u, kCntFar3 = 14u, kCntFar4 = 15u,
                 kCntLightRays = 20u, kCntLightPicks = 21u, kCntLightNone = 22u, kCntEmissive = 23u, kCntBounceHit = 24u, kCntBounceSun = 25u, kCntBounceLight = 26u, kCntGameLuma = 27u, kCntGameN = 28u, kCntHitRecord = 29u, kCntHitTexture = 30u, kCntHitMean = 31u, kHistAt = 32u, kAmbHistAt = 416u, kCubeHistAt = 512u, kCntMoved = 608u, kCntNear = 609u, kCntLumaShort = 610u,
-                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u, kCntEmitHits = 648u, kCntEmitSum = 649u, kCntEmitMax = 650u, kCntEmitPixels = 651u, kCntAlphaCand = 644u, kCntAlphaNoBits = 645u, kCntAlphaNoExact = 646u, kCntAlphaNoTex = 647u, kCntLightFloored = 630u, kCntLightGave = 631u, kCntLightCut = 632u, kCntLightPane = 633u, kCntProbe = 634u, kCntProbeEye = 655u, kCntEyeNone = 658u, kCntProbeRec = 670u, kCntProbeSun = 675u, kCntMotionOn = 618u, kCntMotionOk = 619u, kCntMotionMoved = 620u, kCntMotionShift = 621u;
+                kCntBounceMore = 611u, kCntRouletteKilled = 612u, kCntRouletteKept = 613u, kCntSpecRays = 614u, kCntSpecMet = 615u, kCntDiffDist = 616u, kCntSpecDist = 617u, kCntEmitHits = 648u, kCntEmitSum = 649u, kCntEmitMax = 650u, kCntEmitPixels = 651u, kCntAlphaCand = 644u, kCntAlphaNoBits = 645u, kCntAlphaNoExact = 646u, kCntAlphaNoTex = 647u, kCntLightFloored = 630u, kCntLightGave = 631u, kCntLightCut = 632u, kCntLightPane = 633u, kCntProbe = 634u, kCntProbeEye = 655u, kCntEyeNone = 658u, kCntEmitSampleReceivers = 701u, kCntProbeRec = 670u, kCntProbeSun = 675u, kCntMotionOn = 618u, kCntMotionOk = 619u, kCntMotionMoved = 620u, kCntMotionShift = 621u;
 const float kPi = 3.14159265359;
 const float kNoHit = 1000.0;   // (the hit distance of a ray that met nothing, or of a pixel with no ray of that kind)
 // The cut-outs' test of a ray (sunalpha, bouncealpha, specalpha: rt_pt_policy.h AlphaMode): 0 exact (the baked bits, and in a build with EXACT the game's texture where the exact rows are), 1 bits (the baked bits alone), 2 none: the ray is opaque to a cut-out (the Opaque flag, and in a build with micromaps without theirs), no candidate is offered
@@ -142,6 +144,7 @@ shared uint s_hist[kClasses * kBins];
 shared uint s_amb[kBins], s_cubeh[kBins];
 shared uint s_gsum, s_gn;
 shared uint s_light[4];
+shared uint s_es[12];     // (emitsample's counters: receivers, candidates, none kept, rays, rays unblocked, receivers whose cell holds more emitters than the candidates, light added x 1024 (held to 4 a receiver), of it from a guess, from the fallback, at primary surfaces, at bounce hits; flushed to kCntEmitSampleReceivers on)
 shared uint s_eye[8];     // (the eye ray's classes of covered pixels and the hits' kinds: no instance, a slot with no record, a glow-family record (alpha 1, 2), a window class's (alpha 3), bright pixels with no record, hits on alpha 1 or 2, on alpha 3, on alpha 3 with no measured mean; flushed to kCntEyeNone on)
 shared uint s_emit[4];    // (the emission's counters: hits that carried one, their luminance summed (x 16), the largest one (x 16), pixels that showed their own)
 shared uint s_alpha[4];   // (the sun rays' cut-out candidates: kCntAlphaCand, kCntAlphaNoBits, kCntAlphaNoExact, kCntAlphaNoTex)   // (the lights' counters: kCntLightFloored, kCntLightGave, kCntLightCut, kCntLightPane)
@@ -474,6 +477,91 @@ void lights_reservoir(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool spec, i
     }
 }
 
+/// What a point of an emitter's real triangles radiates (the same value a hit and the pixel itself use): a record's slot: its emission record's mean, or for a window class (alpha 3) the slot's measured mean (the fallback, the
+/// folded colour of the lamp agent's list, where the slot has not been on the screen lately); a bulb: its own drawn colour; a pane with no record: the folded guess. Times the gain, its luminance held to the clamp. kind: 0 a record or
+/// a bulb, 1 a guess, 2 the fallback of a window with no measured mean
+vec3 g_emit_direct = vec3(0.0);   // (the last emissive_direct of a primary surface: the view's picture)
+vec3 emitter_emission(RtEmissive em, out uint kind) {
+    kind = (em.flags & kEmissiveGuess) != 0u ? 1u : 0u;
+    vec3 e = em.emission;
+    if ((em.flags & kEmissiveHasSlot) != 0u && em.slot != kEmissiveNoSlot) {
+        const uint slot = min(em.slot, 4095u);
+        const vec4 rec = materials.m[4096u + slot];
+        if (rec.a > 2.5) {
+            const vec3 m = measured_emission(slot, rec.rgb);
+            if (luma(m) > 0.0) e = m, kind = 0u;
+            else kind = 2u;
+        } else if (rec.a > 0.5) {
+            e = rec.rgb, kind = 0u;
+        } else if (kind != 1u) {
+            e = vec3(0.0);   // (a slot with no record: off)
+        }
+    }
+    e *= pt.emis.w;
+    const float l = luma(e);
+    if (l > pt.emis.y) e *= pt.emis.y / l;
+    return any(isnan(e)) || any(isinf(e)) ? vec3(0.0) : e;
+}
+/// emitsample: the light of the emissive triangles at a receiver (P, N): a reservoir of pt.emit.y candidates drawn uniformly from the grid cell's lights, kept by rt_emissive_target (the luminance of what the light radiates
+/// times its area over distance squared plus area, times the cosines; 0 under the cut), a point of the kept one's real triangles (uniform by area), one shadow ray to it (from the receiver to the point and 5 cm out of the surface,
+/// the lamp shadows' rules), and the point's own light: emission x cos at the receiver x cos at the emitter x area / distance squared / pi, weighed by the reservoir's weight. To be times the receiver's albedo, as the
+/// reservoir's diffuse is. primary: the receiver is the pixel's own surface (counted apart from a bounce's)
+vec3 emissive_direct(vec3 P, vec3 N, vec3 from, ivec2 g, uint salt, uint am, bool primary) {
+    if (pt.emit.x <= 0.0) return vec3(0.0);
+    const uvec2 cell = (pt.lights.y & 1) != 0 ? rt_grid_cell(P) : uvec2(0u);
+    if (cell.y == 0u || rt_emissive_lights() == 0u) return vec3(0.0);
+    const int m = max(int(pt.emit.y), 1);
+    atomicAdd(s_es[0], 1u);
+    if (cell.y > uint(m)) atomicAdd(s_es[5], 1u);
+    uint kept = 0u;
+    float kept_target = 0.0, sum_target = 0.0;
+    RtEmissive kept_em;
+    vec3 kept_e = vec3(0.0);
+    uint kept_kind = 0u;
+    for (int j = 0; j < m; j++) {
+        const vec2 xi = square(g, salt + uint(j) * 2u);
+        const uint light = rt_grid[cell.x + min(uint(xi.x * float(cell.y)), cell.y - 1u)];
+        const RtEmissive em = rt_emissive(light);
+        if (em.count == 0u) continue;
+        atomicAdd(s_es[1], 1u);
+        uint kind;
+        const vec3 e = emitter_emission(em, kind);
+        const float target = rt_emissive_target(em, e, P, N, pt.emit.z);
+        if (!(target > 0.0)) continue;
+        sum_target += target;
+        if (square(g, salt + uint(j) * 2u + 1u).y * sum_target < target) kept = light, kept_target = target, kept_em = em, kept_e = e, kept_kind = kind;
+    }
+    if (!(kept_target > 0.0)) {
+        atomicAdd(s_es[2], 1u);
+        return vec3(0.0);
+    }
+    vec3 point, np;
+    float area;
+    RtEmissive em2;
+    if (!rt_emissive_sample(kept, vec4(square(g, salt + 40u), square(g, salt + 41u)), point, np, area, em2)) return vec3(0.0);
+    const vec3 d = point - P;
+    const float d2 = max(dot(d, d), 0.0025);   // (5 cm: the geometry term's nearest distance)
+    const vec3 Lv = d * inversesqrt(max(dot(d, d), 1e-12));
+    const float cos_r = dot(N, Lv);
+    const float cos_e = (kept_em.flags & kEmissiveOneSided) != 0u ? dot(np, -Lv) : abs(dot(np, -Lv));
+    if (!(cos_r > 0.0) || !(cos_e > 0.0)) return vec3(0.0);
+    atomicAdd(s_es[3], 1u);
+    const float vis = pane_visible(from, point + np * 0.05, am);
+    if (vis <= 0.0) return vec3(0.0);
+    atomicAdd(s_es[4], 1u);
+    const float scale = float(cell.y) * sum_target / float(m) / kept_target;
+    vec3 out_l = kept_e * (cos_r * cos_e * area / d2 * (1.0 / kPi)) * scale * pt.emit.w;
+    const float ll = luma(out_l);
+    if (ll > 32.0) out_l *= 32.0 / ll;   // (a fire fly's cap, as the bounce's)
+    if (any(isnan(out_l)) || any(isinf(out_l))) return vec3(0.0);
+    const uint add = uint(min(luma(out_l), 4.0) * 1024.0);
+    atomicAdd(s_es[6], add);
+    if (kept_kind == 1u) atomicAdd(s_es[7], add);
+    if (kept_kind == 2u) atomicAdd(s_es[8], add);
+    atomicAdd(s_es[primary ? 9 : 10], add);
+    return out_l;
+}
+
 #ifdef BOUNCE
 /// The light a bounce hit sends back, in the picture's units: its colour (the game's, from the records, else the instance's mean albedo) lit by the sun (one ray to a point of its disc) and one light of the
 /// reservoir (one ray), plus the share of the sky's ambient `pt.lunit.y` along its normal; the primary's diffuse is its own albedo times this. t: the ray's length; from: its start; dir: its direction
@@ -534,6 +622,7 @@ vec3 bounce_radiance(uint record, vec3 from, vec3 dir, float t, vec3 corner_norm
     lights_reservoir(Hp, Hn, -dir, 1.0, vec3(0.04), false, g, 16u + salt, factor, diffuse_l, highlight_l, rays, had, am, 0.0);
     atomicAdd(s_cnt[kCntBounceLight], rays);
     radiance += diffuse_l;
+    radiance += emissive_direct(Hp, Hn, start, g, 1000u + salt, am, false);   // (emitsample: the direct light of the emissive triangles at the hit)
     if (pt.lunit.y > 0.0 && (pt.frame.z & 1) != 0) {
         const vec4 c = textureLod(sky_cube, vec3(Hn.x, Hn.y, -Hn.z), 7.0);
         radiance += c.rgb * pow(abs(c.a), pt.decode.y) * pt.decode.x * pt.sky_col.w * pt.lunit.y;
@@ -541,7 +630,8 @@ vec3 bounce_radiance(uint record, vec3 from, vec3 dir, float t, vec3 corner_norm
     vec3 out_radiance = albedo * radiance;
     const float l = luma(out_radiance);
     if (l > 32.0) out_radiance *= 32.0 / l;   // (a fire fly's cap: one path a pixel, a hit on a light's surface)
-    out_radiance += hit_emission(record);
+    // (no light twice: a diffuse bounce (depth above 0) that lands on a surface sampled directly takes none of its emission, the sampling has it; a specular ray's hit (depth 0) does, a mirror cannot be reached by the sampling)
+    if (!(depth > 0u && pt.emit.x > 0.0 && rt_emissive_slot_sampled(min(record, 4095u)))) out_radiance += hit_emission(record);
     return out_radiance;
 }
 
@@ -647,6 +737,8 @@ void indirect_light(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, vec3 from, flo
         bool had_l;
         lights_reservoir(P, N, V, rough, f0, true, gseed, 8u, factor, diffuse_l, highlight_l, ray_l, had_l, pt.lightx.w > 0.5 ? 1u : 0u, own_luma);   // (the primary shadow ray, a pane's too: sunalpha's mode)
         diff += diffuse_l, spec += highlight_l;
+        g_emit_direct = emissive_direct(P, N, from, gseed, 2000u, pt.lightx.w > 0.5 ? 1u : 0u, true);   // (emitsample: the emissive triangles' direct light at the surface, the diffuse part)
+        diff += g_emit_direct;
         // the pixels whose light gave something: at least lightfloor of the pixel's own colour (a hundredth when there is no floor), which "a light kept" does not say (it counts any cell with a light)
         if (had_l && own_luma > 0.0 && rt_light_luma(albedo * diffuse_l + highlight_l) >= (pt.lightx.z > 0.0 ? pt.lightx.z : 0.01) * own_luma) atomicAdd(s_light[1], 1u);
         if (had_l) {
@@ -701,9 +793,9 @@ void scaled_pass(ivec2 gs) {
         const bool finite = !any(isnan(diff)) && !any(isinf(diff)) && !any(isnan(spec)) && !any(isinf(spec));
         if (finite) out_d = vec4(diff, diff_t), out_s = vec4(spec / spec_albedo, spec_t);
         const int view = pt.size.w;
-        if (view >= 6 && view <= 10) {   // (the traced signals, each a block of its pixel's size: what the plug-in is given)
-            const vec3 raw = view == 6 ? out_d.rgb : view == 7 ? out_s.rgb : view == 8 ? vec3(1.0 / (1.0 + diff_t), 1.0 / (1.0 + spec_t), 0.0) : view == 9 ? spec_albedo : albedo;
-            const vec3 shown = pow(max(view >= 8 ? raw : raw / (1.0 + raw), vec3(0.0)), vec3(2.2));
+        if ((view >= 6 && view <= 10) || view == 18) {   // (the traced signals, each a block of its pixel's size: what the plug-in is given; 18: the emissive triangles' direct light alone)
+            const vec3 raw = view == 18 ? g_emit_direct * albedo : view == 6 ? out_d.rgb : view == 7 ? out_s.rgb : view == 8 ? vec3(1.0 / (1.0 + diff_t), 1.0 / (1.0 + spec_t), 0.0) : view == 9 ? spec_albedo : albedo;
+            const vec3 shown = pow(max((view >= 8 && view != 18) ? raw : raw / (1.0 + raw), vec3(0.0)), vec3(2.2));
             for (int j = 0; j < S; j++)
                 for (int i = 0; i < S; i++) {
                     const ivec2 q = gs * S + ivec2(i, j);
@@ -721,6 +813,7 @@ void main() {
     if (lid < 16u) s_more[lid] = 0u;
     if (lid < 4u) s_light[lid] = 0u, s_alpha[lid] = 0u, s_emit[lid] = 0u;
     if (lid < 8u) s_eye[lid] = 0u;
+    if (lid < 12u) s_es[lid] = 0u;
     for (uint i = lid; i < uint(kClasses * kBins); i += 64u) s_hist[i] = 0u;
     for (uint i = lid; i < uint(kBins); i += 64u) s_amb[i] = 0u, s_cubeh[i] = 0u;
     if (lid == 0u) s_gsum = 0u, s_gn = 0u;
@@ -1022,6 +1115,7 @@ void main() {
     if (lid < 4u && s_light[lid] != 0u) atomicAdd(counts.c[kCntLightFloored + lid], s_light[lid]);
     if (lid < 4u && s_alpha[lid] != 0u) atomicAdd(counts.c[kCntAlphaCand + lid], s_alpha[lid]);
     if (lid < 8u && s_eye[lid] != 0u) atomicAdd(counts.c[kCntEyeNone + lid], s_eye[lid]);
+    if (lid < 12u && s_es[lid] != 0u) atomicAdd(counts.c[kCntEmitSampleReceivers + lid], s_es[lid]);
     if (lid < 4u && s_emit[lid] != 0u) {
         if (lid == 2u) atomicMax(counts.c[kCntEmitHits + lid], s_emit[lid]);
         else atomicAdd(counts.c[kCntEmitHits + lid], s_emit[lid]);

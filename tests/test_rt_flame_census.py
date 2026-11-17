@@ -39,7 +39,7 @@ def main():
     need("RX_VK_RT_FLAME_CENSUS" in em and 'flamecensus=' in pol, "the switch: the environment's word and the control file's")
     need("flame census: program" in (VK / "rt_flame_census.h").read_text(encoding="utf-8") and "S.census.clear();" in em, "the lines are told once an interval and the rows start again")
     need("memory_read_as_submitted(addr + at, rec, bytes)" in emit and "bool particle_look(" in emit, "the records are read on the CPU as the census of the instanced draws reads them")
-    need("particle_flame_draw(s, p, d, v)) return;" in em and "bool particle_places(" in emit and "make_particle_flame(pd, tuning()" in em, "a particle system's draw is read for its live particles and made a flame or refused")
+    need("return void(particle_flame_draw(s, p, d, v));" in em and "bool particle_places(" in emit and "make_particle_flame(pd, tuning()" in em, "a particle system's draw is read for its live particles and made a flame or refused")
     need("the particle flame table" in docs.lower() and "a2debe06673a442c" in docs, "the torch run's table is documented")
     need("flamecensus=1" in docs and "flame census: program" in docs, "the census is documented")
     print("PASS flame census: the lines, the cap, the hooks and the switch documented")

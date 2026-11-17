@@ -339,6 +339,19 @@ def entry(name, on, **more):
     return dict({"id": "local/" + name, "enabled": on}, **more)
 
 
+def no_mods(built, tmp):
+    # no mods folder, and a mods folder with nothing in it: nothing counts as changed since the start (the menu asked to
+    # restart at every close), and nothing is written
+    for name, make in (("none", False), ("empty", True)):
+        g = Game(built, tmp / ("nomods-" + name), [])
+        if make:
+            (g.dir / "mods").mkdir()
+        start, end, log = g.run()
+        need(start == end == [] and "changed 0" in log, "no mods (%s): the mods count as changed:\n%s" % (name, log))
+        need(not (g.dir / "mods.json").exists() and not (g.dir / "modcache").exists(),
+             "no mods (%s): something was written: %r" % (name, sorted(p.name for p in g.dir.iterdir())))
+
+
 def where_and_round_trip(built, tmp):
     # started by itself: the list beside the game, written at a change, read at the next start; the build reads the same
     g = Game(built, tmp / "beside", ["b", "a", "c"])
@@ -849,6 +862,7 @@ def main():
         tmp = Path(tmp)
         built, plain = build(cc, tmp)
         where_and_round_trip(built, tmp)
+        no_mods(built, tmp)
         unknown_kept(built, tmp)
         launcher_meanwhile(built, tmp)
         migration(built, tmp)

@@ -83,7 +83,8 @@ int main(int argc, char **argv) {
         char cache[1100];
         snprintf(cache, sizeof cache, "%s/modcache", argv[1]);
         CHECK(GetFileAttributesA(cache) == INVALID_FILE_ATTRIBUTES);
-        printf("PASS: no mods: nothing served, nothing written\n");
+        CHECK(hos_mods_changed() == 0);   /* (the menu asked to restart at every close) */
+        printf("PASS: no mods: nothing served, nothing written, nothing changed\n");
         return 0;
     }
     CHECK(hos_mods_romfs(table, out, sizeof out) && strstr(out, "modcache/rsizetable.zs"));

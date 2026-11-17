@@ -141,6 +141,15 @@ void box_of(State& S, Item& it) {
     it.e.box = pol::world_box(f->second, it.e.m);
 }
 
+const pol::Box* local_box(State& S, uint64_t key, const Geom& g) {
+    auto f = S.boxes.find(key);
+    if (f == S.boxes.end()) {
+        if (S.boxes.size() >= pol::kKeysMax) S.boxes.clear();
+        f = S.boxes.emplace(key, read_box(g)).first;
+    }
+    return &f->second;
+}
+
 const pol::Rec* rec_of(const State& S, uint64_t key) {
     const auto f = S.recs.find(key);
     return f == S.recs.end() ? nullptr : &f->second;
@@ -229,6 +238,15 @@ void drew(uint64_t key, uint64_t program, uint8_t pass, bool blend, bool depth_w
     pol::add_draw(S.recs[key], sig, indices, mesh);
 }
 
+bool world_box(uint64_t key, const Geom& g, const float m[12], float lo[3], float hi[3]) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    const pol::Box w = pol::world_box(*local_box(S, key, g), m);
+    if (!w.ok()) return false;
+    for (int k = 0; k < 3; k++) lo[k] = w.lo[k], hi[k] = w.hi[k];
+    return true;
+}
+
 Verdict place(const Placed& p) {
     if (!wanted() || !active()) return Verdict::kKeep;   // (an idle control file: nothing to leave, nothing to list)
     State& S = st();
@@ -239,6 +257,7 @@ Verdict place(const Placed& p) {
     it.e.key = p.key, it.e.program = p.program, it.e.tris = p.tris, it.e.mask = p.mask;
     it.e.mesh = p.mesh, it.e.terrain = p.terrain, it.e.skinned = p.skinned, it.e.cascade = p.cascade, it.e.late = p.late, it.e.shown = p.shown, it.e.kept = p.kept;
     it.e.cut_tex = p.cut_tex, it.e.thr_raw = p.thr_raw, it.e.thr_used = p.thr_used, it.e.age = p.age;
+    it.e.fade_share = p.fade_share, it.e.fade_near = p.fade_near, it.e.fade_far = p.fade_far, it.e.fade_words = p.fade_words, it.e.fade_hidden = p.fade_hidden;
     std::memcpy(it.e.m, p.m, sizeof it.e.m);
     it.g = p.g, it.has_geom = p.has_geom && !p.terrain && !p.skinned && !p.mesh;
     const pol::Leave& l = S.live.leave;

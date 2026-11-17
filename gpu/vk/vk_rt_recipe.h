@@ -12,6 +12,10 @@
 #include "rt_recipe_fold.h"
 #include "vk_rt.h"
 
+namespace mkwvk {
+struct Stage;   // (vk_progcache.h)
+}
+
 namespace mkwvk::rt::recipe {
 
 /// The residuals the table keeps (a draw's residual is one of them: its index is Use::resid)
@@ -36,6 +40,9 @@ struct Use {
 
 /// RX_VK_RT_HIT, as vk_rt_hitrec.h reads it
 bool wanted();
+
+/// A stage's SPIR-V as the program cache file has it (a program read from the cache). False: it is not there (a program translated in this run has no place in the file until the next start)
+bool stage_from_cache(const Program& p, const Stage& stage, std::vector<uint32_t>& out);
 
 /// A frame begins: this frame's analysis budget
 void begin(uint64_t frame);

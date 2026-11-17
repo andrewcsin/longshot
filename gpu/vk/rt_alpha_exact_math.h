@@ -144,6 +144,7 @@ struct Tune {
     float lod_max = 6.0f;
     bool holes = true;            // (holes=0|1: a terrain patch is open at the game's holes; off, it is placed solid whole, as it was: vk_rt_holes.h)
     bool fade = true;             // (fade=0|1: a cut-out's alpha reference is read as the game reads it, rt_fade_policy.h; 0: the old rule, only (0, 1])
+    bool fadeout = false;         // (fadeout=0|1: a cut-out the game fades out by a distance or noise term it discards the most of is taken by no ray, rt_fade_rule.h; 0: as before)
     float blocker_near = 50.0f;   // (metres: the sun's rays from a receiver within this of the camera do not meet kBlocker; 0: the rule is off)
 };
 
@@ -175,6 +176,7 @@ inline bool apply_word(Tune& t, const char* w) {
     else if ((v = value("lodmax"))) t.lod_max = clamp(static_cast<float>(std::atof(v)), 0.0f, 16.0f);
     else if ((v = value("holes"))) t.holes = std::atoi(v) != 0;
     else if ((v = value("fade"))) t.fade = std::atoi(v) != 0;
+    else if ((v = value("fadeout"))) t.fadeout = std::atoi(v) != 0;
     else if ((v = value("blockernear"))) t.blocker_near = clamp(static_cast<float>(std::atof(v)), 0.0f, 100000.0f);
     else return false;
     return true;

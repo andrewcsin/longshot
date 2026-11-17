@@ -1392,7 +1392,9 @@ void emission_note(State& S, const NvnState& s, const Stage& fs, Material& mater
     // and the Know-It-All house's trunk carry one and glowed grey. RX_VK_RT_EMISSION_DEFAULTS=1 takes them as before)
     static const bool defaults = env_int("RX_VK_RT_EMISSION_DEFAULTS", 0) != 0;
     // (ours, not #727's: a default block is one whatever its radius word: Link's carried a radius that was not exactly 1 and passed #727's equality; a radius of 0.01 or less is no glow)
-    if (!defaults && intensity == 1 && power == 1 && c[0] == 1 && c[1] == 1 && c[2] == 1) return glow_off();
+    // (ours, not #727's, from the day run's window frames: a block whose chosen colour is EXACTLY white (1 1 1) has no glow colour at all, whatever its intensity, power, radius and mask: the colour table's neutral
+    // entry, as a painted frame's or a wall's block has it (slot 236: intensity 0.8, power 1, radius 0.4, colour 1 1 1, mask 1: a record of 1.3 grey over the white frames of a window by day). A lantern's glow has a hue)
+    if (!defaults && c[0] == 1 && c[1] == 1 && c[2] == 1) return glow_off();
     if (!(radius_raw > 0.01f)) return glow_off();
     // (the falloff over the surface, from the geometry; the wrapped N.L taken as a half)
     const float point[3] = {w(56), w(57), w(58)};

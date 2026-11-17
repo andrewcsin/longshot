@@ -473,7 +473,7 @@ def arrow_note(size, way):
     r = big * 0.26   # (the triangle's half length and half width)
     tip = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}[way]
     side = (-tip[1], tip[0])
-    cx, cy = big / 2 + tip[0] * r / 3, big / 2 + tip[1] * r / 3   # (its weight, a third from the base, on the disc's centre)
+    cx, cy = big / 2 + tip[0] * r / 6, big / 2 + tip[1] * r / 6   # (between its outline's centre and its weight's: looks centred)
     pts = [(cx + tip[0] * r, cy + tip[1] * r),
            (cx - tip[0] * r + side[0] * r, cy - tip[1] * r + side[1] * r),
            (cx - tip[0] * r - side[0] * r, cy - tip[1] * r - side[1] * r)]

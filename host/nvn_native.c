@@ -1683,12 +1683,35 @@ NV(nvnCommandBufferGetCommandMemorySize) { RET(CB(P(0))->game_size); }
 NV(nvnCommandBufferGetCommandMemoryUsed) { const nvn_cmd *o = CB(P(0)); RET(o->hw_used < o->game_size ? o->hw_used : o->game_size); }
 NV(nvnCommandBufferGetCommandMemoryFree) { const nvn_cmd *o = CB(P(0)); RET(o->game_size - (o->hw_used < o->game_size ? o->hw_used : o->game_size)); }
 
+/* (longshot) HOS_NVN_REC_HANDOFF=1 (opt-in): a finished recording that fills at least half of its command buffer's segment
+   is not copied: the segment itself becomes the handle and the command buffer takes a fresh segment of the same size from
+   the pool. EndRecording's copy of the recorded commands (flatten) was 2.8 % of the main thread's time in the Market and 3.6 %
+   in Hyrule Field by day (RTX 3090, 5900X; cpu-profile.md's candidate 4). The segment keeps room for a copy's prefix at its
+   start (rec_begin), so a recording handed off is laid out as flatten's copy is: prefix, then the commands, and freed the same
+   way (its pool class in the prefix). Under half full it is copied as before: copies live until their control memory is added
+   again (~40,000 to 80,000 at once), and a segment is at least 64 KB. Unset: as before, byte for byte */
+static int rec_handoff_on(void) {
+    static int v = -1;
+    if (v < 0) v = env_on("HOS_NVN_REC_HANDOFF");
+    return v;
+}
+#define REC_PREFIX sizeof(copy_prefix)
+#define REC_BEGUN 0x4e55474542434552ull   /* (in the prefix's room while a recording that rec_begin started is made) */
+/* a recording starts: at the segment's start, or after a copy's prefix with the hand-off on */
+static void rec_begin(cmd_rec *r) {
+    r->cur = r->seg;
+    if (!rec_handoff_on()) return;
+    cmd_reserve_rec(r, REC_PREFIX);
+    const uint64_t begun = REC_BEGUN;
+    memcpy(r->seg, &begun, sizeof begun);
+    r->cur += REC_PREFIX;
+}
 NV(nvnCommandBufferBeginRecording) {
     nvn_cmd *o = CB(P(0));
     if (o->recording) hos_log("nvn: BeginRecording while recording");
     o->recording = 1;
     cmd_rec *r = cmd_host(o);
-    r->cur = r->seg;
+    rec_begin(r);
     o->rec_start = o->cmd_used;
     uint8_t *p = cmd_alloc(o, 8);
     put_hdr(p, NOP_BEGIN, 8);
@@ -1706,6 +1729,33 @@ static uint8_t *flatten(const uint8_t *p, size_t n) {
     pre->bytes = sizeof(copy_prefix) + n;
     InterlockedAdd64(&copy_bytes, (LONG64)pre->bytes);
     return out + sizeof(copy_prefix);
+}
+/* the recording made in r (BEGIN to END) as a handle: the segment handed over (rec_handoff_on, at least half of it used),
+   or a copy. Only a recording rec_begin started (its mark in the prefix's room, taken off here) has the room; any other
+   end is copied from the segment's start, as before */
+static uint8_t *rec_end(cmd_rec *r) {
+    size_t off = 0;
+    if (rec_handoff_on() && r->seg && r->cur >= r->seg + REC_PREFIX) {
+        uint64_t mark;
+        memcpy(&mark, r->seg, sizeof mark);
+        if (mark == REC_BEGUN) {
+            off = REC_PREFIX;
+            memset(r->seg, 0, sizeof mark);
+        }
+    }
+    const size_t n = r->seg ? (size_t)(r->cur - r->seg) - off : 0;
+    const size_t cap = r->seg ? (size_t)(r->end - r->seg) : 0;
+    if (!off || (REC_PREFIX + n) * 2 < cap) return flatten(r->seg + off, n);
+    unsigned got;
+    uint8_t *fresh = (uint8_t *)pool_get(cap, &got, "native NVN: recording buffer");
+    copy_prefix *pre = (copy_prefix *)r->seg;
+    pre->cls = pool_off() ? POOL_MAX + 1 : pool_class(cap);   /* (as cmd_release would give the segment back) */
+    pre->magic = COPY_MAGIC;
+    pre->bytes = REC_PREFIX + n;
+    InterlockedAdd64(&copy_bytes, (LONG64)pre->bytes);
+    uint8_t *h = r->seg + REC_PREFIX;
+    r->seg = fresh, r->cur = fresh, r->end = fresh + cap;   /* (seg_bytes, seg_count: one segment for another of its size) */
+    return h;
 }
 /* (the watches below) the guest's call chain, by frame pointers: "lr < caller < ..." */
 static void guest_chain(Ctx *c, char *b, size_t cap) {
@@ -1737,8 +1787,7 @@ NV(nvnCommandBufferEndRecording) {
     put_hdr(p, NOP_END, 8);
     o->hw_used -= 8;
     o->recording = 0;
-    const cmd_rec *r = cmd_host(o);
-    uint8_t *copy = flatten(r->seg, (size_t)(r->cur - r->seg));
+    uint8_t *copy = rec_end(cmd_host(o));
     /* the copy is tied to the control memory position the console driver's descriptor would take */
     const uint64_t at = o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
     o->ctl_used += 64;

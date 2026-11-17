@@ -37,7 +37,7 @@ struct State {
     uint64_t frames = 0;
     // (the capture's: this frame's budget and the sums since the last line)
     uint64_t fix_frame = ~0ull, fix_used = 0;
-    uint64_t fix_taken_n[2] = {}, fix_tris[2] = {}, fix_far = 0, fix_cap = 0, fix_not_ready_n = 0, fix_frames = 0, fix_unknown = 0;
+    uint64_t fix_taken_n[2] = {}, fix_tris[2] = {}, fix_far = 0, fix_cap = 0, fix_not_ready_n = 0, fix_frames = 0, fix_unknown = 0, fix_cut_refused_n = 0;
     std::atomic<bool> cache_started{false}, cache_done{false};
     size_t scanned_total = 0;
 };
@@ -134,6 +134,12 @@ void fix_not_ready() {
     S.fix_not_ready_n++;
 }
 
+void fix_cut_refused() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    S.fix_cut_refused_n++;
+}
+
 void fix_taken(uint32_t triangles, bool cascade) {
     State& S = st();
     std::lock_guard lk(S.mu);
@@ -147,10 +153,10 @@ void fix_report(uint64_t presents) {
     if (!S.fix_frames) return;
     const double f = static_cast<double>(S.fix_frames);
     logf("vk: rt cloth: capture %s: a frame has %.1f draws of the swaying cloth taken (%.0f triangles; pre-pass %.1f, cascades %.1f), %.1f left out for the cap, %.1f for the distance, %.1f asked and not captured (the "
-         "capturing vertex stage was not ready), %.1f draws of programs not scanned yet", fix_on() ? "on" : "off", static_cast<double>(S.fix_taken_n[0] + S.fix_taken_n[1]) / f,
+         "capturing vertex stage was not ready), %.1f cut-outs left to their rest shape (their cut does not go with the capture: bits not made yet, or not bits), %.1f draws of programs not scanned yet", fix_on() ? "on" : "off", static_cast<double>(S.fix_taken_n[0] + S.fix_taken_n[1]) / f,
          static_cast<double>(S.fix_tris[0] + S.fix_tris[1]) / f, static_cast<double>(S.fix_taken_n[0]) / f, static_cast<double>(S.fix_taken_n[1]) / f, static_cast<double>(S.fix_cap) / f,
-         static_cast<double>(S.fix_far) / f, static_cast<double>(S.fix_not_ready_n) / f, static_cast<double>(S.fix_unknown) / f);
-    S.fix_taken_n[0] = S.fix_taken_n[1] = S.fix_tris[0] = S.fix_tris[1] = S.fix_cap = S.fix_far = S.fix_not_ready_n = S.fix_frames = S.fix_unknown = 0;
+         static_cast<double>(S.fix_far) / f, static_cast<double>(S.fix_not_ready_n) / f, static_cast<double>(S.fix_cut_refused_n) / f, static_cast<double>(S.fix_unknown) / f);
+    S.fix_taken_n[0] = S.fix_taken_n[1] = S.fix_tris[0] = S.fix_tris[1] = S.fix_cap = S.fix_far = S.fix_not_ready_n = S.fix_frames = S.fix_unknown = S.fix_cut_refused_n = 0;
 }
 
 void program_translated(uint64_t key, uint64_t variant, const std::vector<uint32_t>& vertex_spirv) {

@@ -380,6 +380,8 @@ struct MeshEntry {
     bool cascade = false;            // (a draw of one of the sun's cascades: a caster as the sun sees it)
     bool xfb = false;                // (captured by transform feedback: scene_xfb_end)
     bool pooled = false;             // (a mesh draw of the static shadow map: its triangles in the area's pool, capture_static_mesh)
+    bool has_note = false, cloth_cascade = false;   // (ours, not #727's: a swaying cloth draw taken by transform feedback: the note its rest shape would have had, kept to place the captured bottom level by the same place())
+    Note note;
     bool leaf = false;               // (a falling leaf's draw, leaf_note: kBlocker, cut by its quad's micromap)
     uint64_t leaf_cut = 0;           // (that micromap's key in State::leaf_cuts; 0: whole triangles)
     bool leaf_omm = false;           // (its bottom level was made with that micromap)
@@ -633,7 +635,7 @@ struct State {
         bool leaf = false;         // (a falling leaf's, leaf_note)
         uint64_t leaf_cut = 0;
         bool cloth = false, cloth_cascade = false;   // (ours, not #727's: a draw whose vertex stage moves the position by a sine of a uniform, xfb_cloth_note; a sun cascade's or the pre-pass's)
-        uint32_t material = 0;                         // (its geometry's slot in the materials, where the lit draw has told it)
+        Note note;                                     // (the note the draw's rest shape would have had: its cut-out, fade, material, class and hit record, placed with the captured bottom level)
     };   // (one a thread: xfb_pending, before xfb_note)
     struct XfbModule {
         VkShaderModule module = VK_NULL_HANDLE;
@@ -2441,49 +2443,6 @@ bool xfb_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, 
     return true;
 }
 
-/// (ours, not #727's) A draw whose vertex stage moves the position by a sine of a uniform-fed value (the swaying banners, bunting and ropes: vk_rt_cloth.h finds them in the SPIR-V) is taken by transform feedback as the
-/// particles are, each frame, so that its bottom level follows the game's own vertex stage; the view-projection is the vertex stage's own camera block's, as the mesh draws' (view: words 0 to 11, projection: 28 to 43 of
-/// uniform block 0). It needs the capturing vertex stage made (scene_xfb_module): until then, and when the frame's budget is spent or the draw is far, the draw is left to the static note (its rest shape). True: taken
-bool xfb_cloth_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame, bool cascade, const float* m, uint32_t material) {
-    if (!xfb_ok || d.mesh || !d.indexed || d.indirect || d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d.count < 3 || d.instances != 1 || d.count > 3 * 40000) return false;
-    // (the pre-pass's draws: each capture ends the scene's pass and opens it again; RX_VK_RT_CLOTH_PRE=0 leaves the pre-pass's copy of the cloth in its rest shape and takes the cascades' alone)
-    static const bool pre_pass = env_int("RX_VK_RT_CLOTH_PRE", 1) != 0;
-    if (!cascade && !pre_pass) return false;
-    const Stage* vs = nullptr;
-    for (const Stage& st : p.stages) {
-        if (st.vk_stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT | VK_SHADER_STAGE_GEOMETRY_BIT)) return false;
-        if (st.nvn_stage == 0) vs = &st;
-    }
-    if (!vs) return false;
-    const nvn_p_bind_buf& block = s.ubo[0][0];
-    float c[0xb0 / 4];
-    if (!block.addr || block.size < sizeof c || !ub_read(block.addr, c, sizeof c)) return false;
-    const float* proj = c + 0x70 / 4;
-    const float view[16] = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], 0, 0, 0, 1};
-    State::XfbPending x;
-    for (int r = 0; r < 4; r++)
-        for (int k = 0; k < 4; k++) {
-            float sum = 0;
-            for (int i = 0; i < 4; i++) sum += proj[r * 4 + i] * view[i * 4 + k];
-            if (!std::isfinite(sum)) return false;
-            x.vp[r * 4 + k] = sum;
-        }
-    float inv[16];
-    if (!invert4(x.vp, inv) || !make_xfb(S)) return false;
-    if (!scene_xfb_module(p)) return cloth::fix_not_ready(), false;   // (its capturing vertex stage is not made yet: the rest shape stands meanwhile)
-    float dist2 = 0;
-    if (S.cam.valid)
-        for (int i = 0; i < 3; i++) dist2 += (m[i * 4 + 3] - S.cam.eye[i]) * (m[i * 4 + 3] - S.cam.eye[i]);
-    if (cloth::admit(frame, std::sqrt(dist2), (uint32_t)d.count / 3) != 0) return false;
-    const uint64_t pk = mix(p.key, 0xfeedbacc0ull);
-    x.on = true, x.pk = pk, x.corners = (uint32_t)d.count / 3 * 3, x.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
-    x.cloth = true, x.cloth_cascade = cascade, x.material = material;
-    xfb_pending = x;
-    xfb_wanted = true;
-    cloth::fix_taken((uint32_t)d.count / 3, cascade);
-    return true;
-}
-
 constexpr uint64_t kLeafCorners = 3 * 100000;           // (the most corners a leaf draw may have)
 constexpr uint64_t kLeafIndexBytes = kLeafCorners / 3 * 2;  // (16-bit micromap indices, one a triangle)
 /// The falling leaves' arena (32 MB, RX_VK_RT_LEAF_MB) and the micromaps' index stream (0, 1, 0, 1 ... as 16-bit indices: a
@@ -2915,6 +2874,58 @@ void debug_counters_log(State& S) {
 }
 
 }  // namespace
+
+hit::Region cut_bits(const Note& n, uint64_t frame, hit::Why* why = nullptr);   // (defined below, with the notes)
+/// (ours, not #727's) A draw whose vertex stage moves the position by a sine of a uniform-fed value (the swaying banners, bunting and ropes: vk_rt_cloth.h finds them in the SPIR-V) is taken by transform feedback as the
+/// particles are, each frame, so that its bottom level follows the game's own vertex stage; the view-projection is the vertex stage's own camera block's, as the mesh draws' (view: words 0 to 11, projection: 28 to 43 of
+/// uniform block 0). It needs the capturing vertex stage made (scene_xfb_module): until then, and when the frame's budget is spent or the draw is far, the draw is left to the static note (its rest shape). True: taken
+bool xfb_cloth_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame, bool cascade, const Note& n) {
+    const float* m = n.m;
+    if (!xfb_ok || d.mesh || !d.indexed || d.indirect || d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d.count < 3 || d.instances != 1 || d.count > 3 * 40000) return false;
+    // (the pre-pass's draws: each capture ends the scene's pass and opens it again; RX_VK_RT_CLOTH_PRE=0 leaves the pre-pass's copy of the cloth in its rest shape and takes the cascades' alone)
+    static const bool pre_pass = env_int("RX_VK_RT_CLOTH_PRE", 1) != 0;
+    if (!cascade && !pre_pass) return false;
+    // (a cut-out is taken only where its cut goes with it: the baked bits, made for the rest shape's triangles, are the captured triangles' too (the capture writes the draw's corners in its index order, so triangle t is
+    // the same card), and the instance is placed by the same place() as the rest shape's note, with its texture, alpha reference, fade, material and class. Where the cut is not bits (a device with micromaps), or its bits are not
+    // made yet, or the game draws none of it, the draw is left to the rest shape's note: its leaves are better than a moving solid card)
+    if (n.mask == kCutout) {
+        const bool cut_known = scene_alpha() && n.c.format && n.c.format != kHoles && n.c.threshold < rt_fade::kHidden && !n.fade.hidden;
+        if (!cut_known || !cut_bits(n, frame)) return cloth::fix_cut_refused(), false;
+    }
+    const Stage* vs = nullptr;
+    for (const Stage& st : p.stages) {
+        if (st.vk_stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT | VK_SHADER_STAGE_GEOMETRY_BIT)) return false;
+        if (st.nvn_stage == 0) vs = &st;
+    }
+    if (!vs) return false;
+    const nvn_p_bind_buf& block = s.ubo[0][0];
+    float c[0xb0 / 4];
+    if (!block.addr || block.size < sizeof c || !ub_read(block.addr, c, sizeof c)) return false;
+    const float* proj = c + 0x70 / 4;
+    const float view[16] = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], 0, 0, 0, 1};
+    State::XfbPending x;
+    for (int r = 0; r < 4; r++)
+        for (int k = 0; k < 4; k++) {
+            float sum = 0;
+            for (int i = 0; i < 4; i++) sum += proj[r * 4 + i] * view[i * 4 + k];
+            if (!std::isfinite(sum)) return false;
+            x.vp[r * 4 + k] = sum;
+        }
+    float inv[16];
+    if (!invert4(x.vp, inv) || !make_xfb(S)) return false;
+    if (!scene_xfb_module(p)) return cloth::fix_not_ready(), false;   // (its capturing vertex stage is not made yet: the rest shape stands meanwhile)
+    float dist2 = 0;
+    if (S.cam.valid)
+        for (int i = 0; i < 3; i++) dist2 += (m[i * 4 + 3] - S.cam.eye[i]) * (m[i * 4 + 3] - S.cam.eye[i]);
+    if (cloth::admit(frame, std::sqrt(dist2), (uint32_t)d.count / 3) != 0) return false;
+    const uint64_t pk = mix(p.key, 0xfeedbacc0ull);
+    x.on = true, x.pk = pk, x.corners = (uint32_t)d.count / 3 * 3, x.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
+    x.cloth = true, x.cloth_cascade = cascade, x.note = n;
+    xfb_pending = x;
+    xfb_wanted = true;
+    cloth::fix_taken((uint32_t)d.count / 3, cascade);
+    return true;
+}
 
 /// (longshot) Which of the scene's own buffers a device address is in (a device fault's report: the bottom levels' arena, the skinned and mesh arenas, the instances
 /// and the rest); "" for none
@@ -3474,13 +3485,12 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     if (!n.skinned && !late && cloth::fix_on() && !p.fallback && !p.mesh && cloth::flagged(p.key, p.variant) == 1) {   // (ours, not #727's: the swaying cloth, xfb_cloth_note)
         S.cloth_keys.insert(p.key);
         if (static_map) return leave(R_TAKEN);   // (drawn once, while the area loads, with the wind of that moment: not kept; the cascades' own draws of it each frame follow the wind)
-        const auto mat = S.geo_material.find(GeoHash{}(n.g));
-        if (xfb_cloth_note(S, s, p, d, frame, cascade, n.m, mat != S.geo_material.end() ? mat->second.slot : 0)) return leave(R_TAKEN);
     }
     if (cutout && (!n.skinned || skinned_bits())) cut_note(s, p, n.c);
     if (cutout && !n.skinned && !cascade && !static_map && !late)   // (ours, not #727's: the discard's terms beyond the alpha, read from the program's SPIR-V: only with fadeout=1 or a scene probe)
         n.fade = fadeout::note(s, p, GeoHash{}(n.g), {n.g.vbuf, n.g.vsize, n.g.ibuf, n.g.stride, n.g.pos, n.g.count, n.g.base_vertex, n.g.itype, n.g.half}, n.m);
     if (hrec::wanted()) n.tex_uv = hrec::uv_of(s);
+    if (!n.skinned && !late && !static_map && S.cloth_keys.count(p.key) && cloth::fix_on() && xfb_cloth_note(S, s, p, d, frame, cascade, n)) return leave(R_TAKEN);   // (ours, not #727's: the swaying cloth, with the note it would have had)
     if (late) {
         // (a skinned one's palette as it is now: the game may write that memory again before the next frame's top level)
         if (n.skinned) {
@@ -3499,7 +3509,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
 
 // ---- the top level ------------------------------------------------------------------------------------------------------
 /// An alpha-tested model's bits for the rays, where the device has no micromaps (vk_rt_hit.h): none for any other draw
-hit::Region cut_bits(const Note& n, uint64_t frame, hit::Why* why = nullptr) {
+hit::Region cut_bits(const Note& n, uint64_t frame, hit::Why* why) {
     if (why) *why = hit::Why::kNone;   // (a draw that is not a cut-out needs none)
     if (n.mask != kCutout || !scene_alpha()) return {};
     if (why) *why = n.skinned && !skinned_bits() ? hit::Why::kSkinned : hit::Why::kNotInFamily;
@@ -4906,6 +4916,16 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         scratch_used += b.scratch;
         builds.push_back(k);
         b.built = frame;
+        if (e.has_note) {   // (ours, not #727's: a swaying cloth draw taken by transform feedback: its bottom level is the captured triangles, in world space, in the rest shape's triangle order; placed as its rest shape's note is)
+            static const float world[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+            hit::Why why;
+            const hit::Region bits = cut_bits(e.note, frame, &why);
+            census_src = e.cloth_cascade ? (int)casters::kCascadeDraw : -1;
+            place(e.note, world, b.address, false, e.cloth_cascade, 0, bits, why);
+            census_src = -3;
+            S.st_foliage++;
+            continue;
+        }
         VkAccelerationStructureInstanceKHR in{};
         in.transform.matrix[0][0] = in.transform.matrix[1][1] = in.transform.matrix[2][2] = 1.0f;
         // (a falling leaf: the sun's rays alone)
@@ -5194,7 +5214,7 @@ void scene_xfb_end(VkCommandBuffer cmd) {
     if (!x.on || !x.begun) return;
     MeshEntry& e = M.meshes[mix(x.pk, M.mesh_nth[x.pk]++)];
     e.cascade = x.cloth ? x.cloth_cascade : !x.leaf, e.ccw = x.ccw, e.program = x.pk, e.xfb = true, e.leaf = x.leaf, e.leaf_cut = x.leaf_cut;
-    if (x.cloth) e.material = x.material;   // (ours, not #727's: the swaying cloth's geometry's slot, as the lit draw gave it)
+    if (x.cloth) e.has_note = true, e.cloth_cascade = x.cloth_cascade, e.note = x.note;   // (ours, not #727's: the swaying cloth: placed by place() with its rest shape's note)
     if (!e.slot) {
         if (M.mesh_slots + 1 >= kMeshSlots) return;
         e.slot = ++M.mesh_slots;

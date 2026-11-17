@@ -20,17 +20,28 @@ def main():
     cloth = (VK / "vk_rt_cloth.cpp").read_text(encoding="utf-8")
     need("bool xfb_cloth_note(State& S" in scene, "the capture's note exists")
     note = scene[scene.index("bool xfb_cloth_note(State& S"):]
-    note = note[:note.index("constexpr uint64_t kLeafCorners")]
+    note = note[:note.index("/// (longshot) Which of the scene's own buffers")]
     need("const float* proj = c + 0x70 / 4;" in note and "s.ubo[0][0]" in note, "the view-projection is the vertex stage's own camera block's, as the mesh draws'")
     need("if (!scene_xfb_module(p)) return cloth::fix_not_ready(), false;" in note, "a draw whose capturing vertex stage is not made is left to the static note")
     need("cloth::admit(frame," in note and "!= 0) return false;" in note, "a draw over the cap or too far is left to the static note")
     need("RX_VK_RT_CLOTH_PRE" in note and "x.cloth = true, x.cloth_cascade = cascade" in note, "the pre-pass's copy has its own switch, and the pass is told")
     need("mix(p.key, 0xfeedbacc0ull)" in note, "the key scene_xfb_wanted asks for")
-    hook = scene[scene.index("cloth::flagged(p.key, p.variant) == 1) {"):]
-    hook = hook[:hook.index("if (cutout && (!n.skinned || skinned_bits()))")]
-    need("if (static_map) return leave(R_TAKEN);" in hook and "xfb_cloth_note(S, s, p, d, frame, cascade, n.m," in hook, "taken in the note path; the static shadow map's copy is not kept")
-    need(scene.index("cloth::flagged(p.key, p.variant) == 1) {") < scene.index("if (static_map) keep_static(n);"), "before a note is made of the draw")
-    need("e.cascade = x.cloth ? x.cloth_cascade : !x.leaf" in scene and "if (x.cloth) e.material = x.material;" in scene, "the captured entry is a cascade's or the pre-pass's, with its material")
+    # the captured draw keeps everything its rest shape's note had: the note is made whole (cut-out, fade, hit record's coordinates) BEFORE the capture is asked for, is stored with the capture, and is placed by the same
+    # place() as every other note, with the bits made for the rest shape's triangles (the captured corners are in the draw's index order)
+    first = scene.index("cloth::flagged(p.key, p.variant) == 1) {")
+    hook = scene[first:scene.index("if (cutout && (!n.skinned || skinned_bits())) cut_note(s, p, n.c);", first)]
+    need("if (static_map) return leave(R_TAKEN);" in hook and "xfb_cloth_note(" not in hook, "the first hook only marks the program and drops the static shadow map's copy")
+    call = scene.index("xfb_cloth_note(S, s, p, d, frame, cascade, n)")
+    need(scene.rindex("cut_note(s, p, n.c);", 0, call) < call and scene.rindex("n.fade = fadeout::note(", 0, call) < call and scene.rindex("n.tex_uv = hrec::uv_of(s);", 0, call) < call,
+         "the capture is asked for after the note has its cut-out, its fade terms and its hit record's coordinates")
+    need(call < scene.index("if (static_map) keep_static(n);"), "before a note is made of the draw")
+    need("x.cloth = true, x.cloth_cascade = cascade, x.note = n;" in note and "e.has_note = true, e.cloth_cascade = x.cloth_cascade, e.note = x.note;" in scene, "the whole note goes with the capture")
+    mesh = scene[scene.index("if (e.has_note) {"):]
+    mesh = mesh[:mesh.index("VkAccelerationStructureInstanceKHR in{};")]
+    need("cut_bits(e.note, frame, &why)" in mesh and "place(e.note, world, b.address, false, e.cloth_cascade, 0, bits, why);" in mesh and "continue;" in mesh, "the captured bottom level is placed by place() with its note's bits: the class, mask, material, two-sided flag, fade and hit record come from it")
+    need("n.mask == kCutout" in note and "scene_alpha() && n.c.format && n.c.format != kHoles && n.c.threshold < rt_fade::kHidden && !n.fade.hidden" in note and "cloth::fix_cut_refused(), false" in note,
+         "a cut-out whose cut does not go with the capture is left to its rest shape, and counted")
+    need(note.index("n.mask == kCutout") < note.index("scene_xfb_module(p)"), "refused before the capturing vertex stage is even asked for")
     need("S.cloth_keys.count(n.program)" in scene and "S.cloth_keys.count(r.n.program)" in scene, "kept copies of a taken program are not placed")
     need("particles || (cloth::fix_on() && cloth::flagged(p.key, p.variant) == 1)" in scene, "the capturing vertex stage of a translated program is kept for the cloth too")
     need("cloth::fix_report(S.presents);" in scene, "the line every 600 presents")

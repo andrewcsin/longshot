@@ -75,3 +75,11 @@ outputs, and an appended `perf_tracking` callback turns the opt-in per-second sa
 recorded menu input or capture helper calls either. The illustrated first Graphics view, its rows, values and help
 are unchanged. The reviewed-source hash advances to the inspected content; the capture revision, fixture and PNG
 identities remain unchanged. No new image capture, game build, runtime check or performance measurement is claimed.
+
+## Retention after the perf sample follow-up
+
+The only changed input is `gpu/vk/vk_api.h`, and only in comments: `perf_info`'s comment now gives the pose's order and
+units and when `has_pose` is 0, and `perf_tracking`'s says when it is called. No declaration, value or recorded menu
+input changes. The illustrated first Graphics view, its rows, values and help are unchanged. The reviewed-source hash
+advances to the inspected content; the capture revision, fixture and PNG identities remain unchanged. No new image
+capture, game build, runtime check or performance measurement is claimed.

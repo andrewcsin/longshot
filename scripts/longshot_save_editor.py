@@ -112,7 +112,7 @@ class Names:
                     have = sorted(n.split(".")[0] for n in os.listdir(files.path("Mals")) if n.endswith(".sarc.zs"))
                 except OSError:
                     have = []
-                raise Fail("the game has no text archive Mals/%s.Product.*.sarc.zs (languages: %s)" % (language, ", ".join(have) or "none"))
+                raise Fail("the game has no text archive Mals/%s.Product.*.sarc.zs (languages: %s)" % (language, ", ".join(have) or "none"), code="no_language")
             return
         members = files.sarc(archive)
         for member in ("ActorMsg/PouchContent.msbt", "ActorMsg/Enemy.msbt"):
@@ -321,13 +321,13 @@ class Item(Entry):
 
     def set_amount(self, sav, n):
         if not self.counted:
-            raise Fail("%s is not counted: give %s, without a number" % (self.label, self.ident))
+            raise Fail("%s is not counted: give %s, without a number" % (self.label, self.ident), code="out_of_range")
         cap = self.cap(sav)
         if cap is not None and not 0 <= n <= cap:
-            raise Fail("%s holds 0 to %d now%s (not %d)" % (self.label, cap, self.caps.needs(self, sav), n))
+            raise Fail("%s holds 0 to %d now%s (not %d)" % (self.label, cap, self.caps.needs(self, sav), n), code="needs_bag" if self.caps.needs(self, sav) else "out_of_range")
         sav.set(self.get, n > 0 or bool(sav.get(self.get)))
         if self.stock is None or not sav.has(self.stock):
-            raise Fail("%s has no amount in this save" % self.label)
+            raise Fail("%s has no amount in this save" % self.label, code="unsupported_save")
         sav.set(self.stock, n)
 
     def describe(self, sav):
@@ -413,7 +413,7 @@ class Placements:
         self.files, self.folder = files, {}
         base = files.path("Banc")
         if not os.path.isdir(base):
-            raise Fail("the game folder %s has no Banc folder (the maps' placements)" % files.root)
+            raise Fail("the game folder %s has no Banc folder (the maps' placements)" % files.root, code="no_game")
         for d in sorted(os.listdir(base)):
             if os.path.isdir(os.path.join(base, d)):
                 for n in os.listdir(os.path.join(base, d)):
@@ -677,7 +677,7 @@ class Catalogue:
 
     def category(self, ident):
         if ident not in self.cats:
-            raise Fail("no category %r (see: targets): %s" % (ident, ", ".join(self.cats)))
+            raise Fail("no category %r (see: targets): %s" % (ident, ", ".join(self.cats)), code="unknown_target")
         return self.cats[ident]
 
     def find(self, item):
@@ -692,8 +692,8 @@ class Catalogue:
                 if len(hits) == 1:
                     return hits[0]
                 if len(hits) > 1:
-                    raise Fail("%r is %d items: %s" % (item, len(hits), ", ".join(e.ident for e in hits[:8])))
-        raise Fail("no item called %r (see: items)" % item)
+                    raise Fail("%r is %d items: %s" % (item, len(hits), ", ".join(e.ident for e in hits[:8])), code="ambiguous_item")
+        raise Fail("no item called %r (see: items)" % item, code="unknown_item")
 
     def select(self, target):
         """The entries a TARGET names: all, a category, a category and area, one entry id."""
@@ -713,7 +713,7 @@ class Catalogue:
         try:
             return [self.find(target)]     # (an item by its row id or its name)
         except Fail:
-            raise Fail("nothing called %r (see: targets)" % target) from None
+            raise Fail("nothing called %r (see: targets)" % target, code="unknown_target") from None
 
 
 # --------------------------------------------------------------------------------------------------------------- slots
@@ -742,7 +742,7 @@ def slot_numbers(folder):
 def parse_slot(text):
     m = re.fullmatch(r"(?:slot_)?(\d{1,3})", str(text).strip().lower())
     if not m:
-        raise Fail("%r is not a slot: 0, 03 or slot_03" % text)
+        raise Fail("%r is not a slot: 0, 03 or slot_03" % text, code="bad_slot")
     return int(m.group(1))
 
 
@@ -850,30 +850,6 @@ def render(report, missing_only=False):
 # ------------------------------------------------------------------------------------------------------------- editing
 # the version of the JSON this tool prints (--json): raised when a key is taken away or changes meaning, never for a key added
 SCHEMA = 1
-# why a command refused, as a code a program can switch on: the first pattern that matches the message
-ERROR_CODES = (
-    (r"close .* first", "running"), (r"NX2navi still has a save waiting", "nx2navi_pending"), (r"is a link", "link"),
-    (r"outside the (target )?save folder", "backup_inside_save"), (r"reads back different", "write_failed"),
-    (r"holds no game files|--game is needed|has no Banc folder|the game folder .* has no", "no_game"),
-    (r"needs zstd|a zstd dictionary", "no_zstd"), (r"no text archive", "no_language"),
-    (r"no folder at|no Ocarina of Time save|save found|has no profile", "no_save"), (r"so pick one with", "pick_profile"),
-    (r"another game version", "other_version"), (r"is not a slot", "bad_slot"),
-    (r"has no slot|no slot_\d+ in", "no_slot"), (r"already holds a save", "would_overwrite"), (r"same slot", "same_slot"),
-    (r"nothing called", "unknown_target"), (r"no item called|is \d+ items", "unknown_item"),
-    (r"\(no .* bag: give|give a wallet first", "needs_bag"), (r"is not a flag of this save|no such flag", "unknown_flag"),
-    (r"give its value|^give hearts=N", "needs_value"),
-    (r"holds 0 to|hearts: 1 to|rupees: 0 to|small keys, not|no small keys|is not counted|is outside", "out_of_range"),
-    (r"is for .* Link, not", "wrong_age"), (r"no placement files|no Banc/GameBancParam", "not_loadable"),
-    (r"no area|has no start|is in .*: write AREA|^start .* is in", "unknown_place"),
-    (r"no save header|not a save file|data offset|key table|bytes:", "damaged"),
-    (r"not a value of that enum|is longer than", "bad_value"), (r"not a save this tool knows", "unsupported_save"),
-)
-
-
-def error_code(message):
-    return next((code for pattern, code in ERROR_CODES if re.search(pattern, message)), "error")
-
-
 class Edit:
     """What one command did: the lines it says (said) and the same as data (changes)."""
 
@@ -912,9 +888,9 @@ def do_targets(game, slot, edit, targets, on):
             h = game.data.hash_of(name)
             if not sav.has(h):
                 raise Fail("%s is not a flag of this save (the game's flag list has %s)"
-                           % (name, "it, but the file does not" if h in game.data else "no such flag"))
+                           % (name, "it, but the file does not" if h in game.data else "no such flag"), code="unknown_flag")
             if not text and sav.type(h) != "Bool":
-                raise Fail("%s is a %s flag: give its value, flag:%s=VALUE" % (name, sav.type(h), name))
+                raise Fail("%s is a %s flag: give its value, flag:%s=VALUE" % (name, sav.type(h), name), code="needs_value")
             value = parse_value(game, sav, h, text) if text else on
             before = sav.get(h)
             sav.set(h, value)
@@ -962,11 +938,11 @@ def do_give(game, slot, edit, gives):
         if low == "hearts":
             entries = cat.cats["hearts"].entries if "hearts" in cat.cats else []
             if not entries or not n:
-                raise Fail("give hearts=N" if entries else "this game's flag list has no hearts flag")
+                raise Fail("give hearts=N" if entries else "this game's flag list has no hearts flag", code="needs_value" if entries else "unsupported_save")
             e, hearts = entries[0], int(n)
             if not 1 <= hearts <= e.of:
                 raise Fail("hearts: 1 to %d (%d to start, %d heart containers, %d heart pieces)"
-                           % (e.of, e.start, cat.hearts["containers"], cat.hearts["pieces"]))
+                           % (e.of, e.start, cat.hearts["containers"], cat.hearts["pieces"]), code="out_of_range")
             sav.set(e.life, 4 * hearts)
             if e.now is not None:
                 sav.set(e.now, 4 * hearts)
@@ -975,12 +951,12 @@ def do_give(game, slot, edit, gives):
         elif low == "rupees":
             entries = cat.cats["rupees"].entries if "rupees" in cat.cats else []
             if not entries:
-                raise Fail("this game's flag list has no rupee flag")
+                raise Fail("this game's flag list has no rupee flag", code="unsupported_save")
             e = entries[0]
             cap = e.size(sav)
             amount = cap if not n else int(n)
             if not 0 <= amount <= cap:
-                raise Fail("rupees: 0 to %d (what Link's wallet holds%s)" % (cap, "" if cap else ": he has none, give a wallet first (see: items)"))
+                raise Fail("rupees: 0 to %d (what Link's wallet holds%s)" % (cap, "" if cap else ": he has none, give a wallet first (see: items)"), code="out_of_range" if cap else "needs_bag")
             sav.set(e.flag, amount)
             edit.say("rupees: %d" % amount)
             edit.record(give="rupees", value=amount)
@@ -988,10 +964,10 @@ def do_give(game, slot, edit, gives):
             dungeon = low[:-5]
             hit = [e for e in cat.cats.get("small-keys", Category("small-keys")).entries if e.area.lower() == dungeon]
             if not hit:
-                raise Fail("no small keys in %r: %s" % (dungeon, ", ".join(e.area for e in cat.cats["small-keys"].entries)))
+                raise Fail("no small keys in %r: %s" % (dungeon, ", ".join(e.area for e in cat.cats["small-keys"].entries)), code="out_of_range")
             e, amount = hit[0], int(n) if n else hit[0].of
             if not 0 <= amount <= e.of:
-                raise Fail("%s has %d small keys, not %s" % (humanize(e.area), e.of, amount))
+                raise Fail("%s has %d small keys, not %s" % (humanize(e.area), e.of, amount), code="out_of_range")
             sav.set(e.found, max(sav.get(e.found) or 0, amount))
             sav.set(e.held, amount)
             edit.say("%s: %d small keys in hand" % (humanize(e.area), amount))
@@ -1027,8 +1003,8 @@ def pick_banc(game, area, age):
         return "%s_%s" % (area, age.capitalize())
     options = [b for b in table if b.startswith(area + "_") and age_of(b)]
     if options:
-        raise Fail("%s is one of %s: give --age or the full name" % (area, ", ".join(options)))
-    raise Fail("no area %r (see: places)" % area)
+        raise Fail("%s is one of %s: give --age or the full name" % (area, ", ".join(options)), code="needs_age")
+    raise Fail("no area %r (see: places)" % area, code="unknown_place")
 
 
 def resolve_start(game, spec, age):
@@ -1038,11 +1014,11 @@ def resolve_start(game, spec, age):
         name = "" if name == "(default)" else name
         banc = pick_banc(game, area, age)
         if name not in table[banc]:
-            raise Fail("%s has no start %r: %s" % (banc, name, " ".join(n or "(default)" for n in sorted(table[banc]))))
+            raise Fail("%s has no start %r: %s" % (banc, name, " ".join(n or "(default)" for n in sorted(table[banc]))), code="unknown_place")
     else:
         found = [b for b, p in table.items() if spec in p and (not age or age_of(b) in (None, age))]
         if len(found) != 1:
-            raise Fail("start %r is in %s: write AREA/%s" % (spec, ", ".join(found) or "no area", spec))
+            raise Fail("start %r is in %s: write AREA/%s" % (spec, ", ".join(found) or "no area", spec), code="unknown_place")
         banc, name = found[0], spec
     p = table[banc][name]
     rot = p["Rot"]
@@ -1060,26 +1036,26 @@ def do_start(game, slot, edit, spec, age):
     sav = slot.progress
     banc, pos, yaw, place = resolve_start(game, spec, age)
     if banc not in game.placements.folder:
-        raise Fail("%s has a start list but no placement files in this game folder: it cannot be loaded" % banc)
+        raise Fail("%s has a start list but no placement files in this game folder: it cannot be loaded" % banc, code="not_loadable")
     param = bancparam(game, banc)
     if param is None:
-        raise Fail("%s has no Banc/GameBancParam entry: the game has no area of that name" % banc)
+        raise Fail("%s has no Banc/GameBancParam entry: the game has no area of that name" % banc, code="not_loadable")
     lo, hi = param.get("WorldAabbMin"), param.get("WorldAabbMax")
     if lo and hi:
         for i, ax in enumerate("XYZ"):
             if not lo[ax] <= pos[i] <= hi[ax]:
-                raise Fail("%s = %.1f is outside %s (%s to %s)" % (ax.lower(), pos[i], banc, lo[ax], hi[ax]))
+                raise Fail("%s = %.1f is outside %s (%s to %s)" % (ax.lower(), pos[i], banc, lo[ax], hi[ax]), code="out_of_range")
     forced = age_of(banc) or ("adult" if param.get("IsChildWhenChangeBanc") is False else "child")
     chosen = age or forced
     if chosen != forced:
         if age_of(banc):
-            raise Fail("%s is for %s Link, not %s" % (banc, forced, chosen))
+            raise Fail("%s is for %s Link, not %s" % (banc, forced, chosen), code="wrong_age")
         edit.say("note: the game makes Link %s when he enters %s" % (forced, banc))
     st, data = cat.flags, game.data
     missing = [n for n in ("Sequence_CurrentBanc", "System_CurrentBancIndex", "PlayerStatus.SavePos", "PlayerStatus.SavePosRadY",
                            "Player_Pos_For_Map", "Player_Rot_For_Map", "Sequence_IsChildhood") if st[n] is None or not sav.has(st[n])]
     if missing:
-        raise Fail("this save has no %s: it is not a save this tool knows how to move" % ", ".join(missing))
+        raise Fail("this save has no %s: it is not a save this tool knows how to move" % ", ".join(missing), code="unsupported_save")
     sav.set(st["Sequence_CurrentBanc"], banc)
     sav.set(st["System_CurrentBancIndex"], param["AreaIndex"])
     sav.set(st["PlayerStatus.SavePos"], pos)
@@ -1131,19 +1107,19 @@ def commit(args, folder, game, files):
         running = saves.running_games()
         if running:
             refusal = Fail("close %s first: a running game writes its save again on exit and undoes the edit (--force to go on)"
-                           % " and ".join(running))
-            refusal.extra = {"games": running}
+                           % " and ".join(running), code="running")
+            refusal.extra["games"] = running
             raise refusal
         if saves.pending_commit(folder):
-            raise Fail("NX2navi still has a save waiting in %s: start and quit it first (--force to go on)" % saves.pending_commit(folder))
-    saves.refuse_links(folder)       # (the backup and the writes would follow a link into some other folder)
+            raise Fail("NX2navi still has a save waiting in %s: start and quit it first (--force to go on)" % saves.pending_commit(folder), code="nx2navi_pending")
+    from_saves("link", saves.refuse_links, folder)       # (the backup and the writes would follow a link into some other folder)
     backup_dir = args.backup_dir or saves.default_backup_dir()
     try:
         inside = os.path.commonpath([os.path.realpath(backup_dir), os.path.realpath(folder)]) == os.path.realpath(folder)
     except ValueError:      # (another drive: Windows)
         inside = False
     if inside:
-        raise Fail("choose a --backup-dir outside the save folder (%s)" % folder)
+        raise Fail("choose a --backup-dir outside the save folder (%s)" % folder, code="backup_inside_save")
     where = backup(folder, backup_dir, os.path.basename(os.path.normpath(folder))[:16] or "save")
     written = []
     try:
@@ -1152,7 +1128,7 @@ def commit(args, folder, game, files):
             written.append(path)
             osf.write_atomic(path, data)
             if read_bytes(path) != data:
-                raise Fail("%s reads back different from what was written" % path)
+                raise Fail("%s reads back different from what was written" % path, code="write_failed")
             osf.SaveFile(data, game.data, path)     # (it still parses)
     except BaseException as failure:
         for path in written:
@@ -1174,31 +1150,39 @@ def commit(args, folder, game, files):
     return where
 
 
+def from_saves(code, call, *args):
+    """A call into longshot_saves.py: what it refuses with comes out as ours, with the reason code the caller names."""
+    try:
+        return call(*args)
+    except saves.Fail as e:
+        raise Fail(str(e), code=code) from None
+
+
 def open_save(args):
     """(save folder, its profile id) from --save, --longshot and --profile."""
     if args.save:
-        found = saves.locate(saves.FOLDER, args.save, "--save")[1]
-        profile, folder = saves.pick(found, "the folder", "--profile <id>", args.profile)
+        found = from_saves("no_save", saves.locate, saves.FOLDER, args.save, "--save")[1]
+        profile, folder = from_saves("pick_profile", saves.pick, found, "the folder", "--profile <id>", args.profile)
     else:
-        profile, folder = saves.pick(saves.locate(saves.LONGSHOT, args.longshot, "--longshot")[1], "Longshot",
-                                     "--longshot <the user id folder>", args.profile)
+        found = from_saves("no_save", saves.locate, saves.LONGSHOT, args.longshot, "--longshot")[1]
+        profile, folder = from_saves("pick_profile", saves.pick, found, "Longshot", "--longshot <the user id folder>", args.profile)
     return folder, profile
 
 
 def need_game(args):
     path = args.game or os.environ.get("LONGSHOT_GAME") or (os.getcwd() if os.path.isdir(os.path.join(os.getcwd(), "romfs")) else None)
     if not path:
-        raise Fail("--game is needed: your game folder (the one with its romfs folder), or LONGSHOT_GAME")
+        raise Fail("--game is needed: your game folder (the one with its romfs folder), or LONGSHOT_GAME", code="no_game")
     return Game(path, args.language)
 
 
 def load_slot(folder, game, number, need_caption=False):
     slot = Slot(folder, number, game)
     if slot.progress is None:
-        raise Fail("%s has no slot_%02d (slots: %s)" % (folder, number, ", ".join("%02d" % n for n in slot_numbers(folder)) or "none"))
+        raise Fail("%s has no slot_%02d (slots: %s)" % (folder, number, ", ".join("%02d" % n for n in slot_numbers(folder)) or "none"), code="no_slot")
     problem = slot.progress.revision_problem()
     if problem:
-        raise Fail(problem + ": edit it with the game version that wrote it")
+        raise Fail(problem + ": edit it with the game version that wrote it", code="other_version")
     return slot
 
 
@@ -1206,14 +1190,14 @@ def load_slot(folder, game, number, need_caption=False):
 def cmd_report(args, game, folder):
     numbers = [parse_slot(args.slot)] if args.slot else slot_numbers(folder)
     if not numbers:
-        raise Fail("%s has no slot" % folder)
+        raise Fail("%s has no slot" % folder, code="no_slot")
     cat = game.catalogue
     reports = []
     for n in numbers:
         try:
             slot = Slot(folder, n, game)
             if slot.progress is None:
-                raise Fail("no slot_%02d in %s" % (n, folder))
+                raise Fail("no slot_%02d in %s" % (n, folder), code="no_slot")
             reports.append(evaluate(game, cat, slot))
         except Fail as e:
             if args.slot:
@@ -1294,11 +1278,11 @@ def finish(args, game, folder, slot, edit, before):
 def cmd_copy(args, game, folder):
     src, dst = parse_slot(args.src), parse_slot(args.dst)
     if src == dst:
-        raise Fail("that is the same slot")
+        raise Fail("that is the same slot", code="same_slot")
     source = load_slot(folder, game, src)
     target = os.path.join(folder, "slot_%02d" % dst)
     if os.path.exists(os.path.join(target, "progress.sav")) and not args.overwrite:
-        raise Fail("slot_%02d already holds a save: --overwrite replaces it (the backup keeps it)" % dst)
+        raise Fail("slot_%02d already holds a save: --overwrite replaces it (the backup keeps it)" % dst, code="would_overwrite")
     files = collections.OrderedDict()   # (the caption first: a slot exists once its progress.sav does)
     for name in ("caption.sav", "progress.sav"):
         p = os.path.join(source.dir, name)
@@ -1442,7 +1426,7 @@ def refuse(args, e, code=None):
     if not args.json:
         print("error: %s" % e, file=sys.stderr)
         return 1
-    error = {"code": code or error_code(str(e)), "message": str(e)}
+    error = {"code": code or getattr(e, "code", "error"), "message": str(e)}
     error.update(getattr(e, "extra", {}))
     print(json.dumps({"schema": SCHEMA, "command": args.command, "ok": False, "error": error}, indent=2))
     return 1

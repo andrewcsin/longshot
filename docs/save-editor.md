@@ -149,9 +149,10 @@ unchanged. Every object has `"schema"` (now `1`: raised only when a key is remov
 | `places` | `places` (`area`, `name`, `default`, `spec` for `start`, `age`, `loadable`) |
 
 A command that refuses exits 1 and prints `{"schema", "command", "ok": false, "error": {"code", "message"}}` (`error.games` for
-`running`, `error.backup` for `write_failed`, whose files were put back). The code is for a program to switch on, the message is
-for a person: `running`, `nx2navi_pending`, `link`, `backup_inside_save`, `write_failed`, `io_error`, `no_game`, `no_zstd`,
-`no_language`, `no_save`, `pick_profile`, `other_version`, `bad_slot`, `no_slot`, `would_overwrite`, `same_slot`,
-`unknown_target`, `unknown_item`, `needs_bag`, `unknown_flag`, `needs_value`, `out_of_range`, `wrong_age`, `not_loadable`,
-`unknown_place`, `damaged`, `bad_value`, `unsupported_save`, and `error` for anything else. A usage mistake (a missing
+`running`, `error.backup` for `write_failed`, whose files were put back). The code is for a program to switch on and is given where the tool refuses, never read from the words of the message, so a
+rewording cannot change it: `running`, `nx2navi_pending`, `link`, `backup_inside_save`, `write_failed`, `io_error`, `no_game`,
+`no_zstd`, `no_language`, `unsupported_game_file`, `no_save`, `pick_profile`, `other_version`, `bad_slot`, `no_slot`,
+`would_overwrite`, `same_slot`, `unknown_target`, `unknown_item`, `ambiguous_item`, `needs_bag`, `unknown_flag`,
+`needs_value`, `out_of_range`, `bad_value`, `wrong_age`, `needs_age`, `not_loadable`, `unknown_place`, `damaged`,
+`unsupported_save`; `error` is only the fallback for a refusal nobody thought of. A usage mistake (a missing
 argument) is still argparse's own text.

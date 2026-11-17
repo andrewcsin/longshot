@@ -633,6 +633,33 @@ int hos_oot_trace_save(Ctx *c) {
 }
 
 volatile int hos_oot_live_action;   /* (test runs) the live input file's "!cheat <action>": host/nn_hid.c */
+/* !pos handoff: begin */
+/* (test runs) the live input file's "!pos X Y Z" (host/nn_hid.c). The newest request waits here as ONE value until Link's next update
+   takes it. The HID reader and Link's update run on different threads, so the three numbers and the flag are written, and copied and
+   cleared, under this one lock: a second line read while the first is being taken lands before or after the whole copy, never between
+   two of its three numbers (three plain floats and a release store let it leave X of one request with Y and Z of the next). The lock
+   is a spin on one int held for a copy of twelve bytes; the guest call is made from the caller's local copy, after it is released. */
+static struct { int lock; int ask; float v[3]; } pos_ask;
+
+void hos_oot_pos_ask(const float v[3]) {
+    while (__atomic_exchange_n(&pos_ask.lock, 1, __ATOMIC_ACQUIRE)) {}
+    memcpy(pos_ask.v, v, sizeof pos_ask.v);
+    pos_ask.ask = 1;
+    __atomic_store_n(&pos_ask.lock, 0, __ATOMIC_RELEASE);
+}
+
+/* Link's update: 1 with the request's three numbers in v when one waits (and the request cleared), else 0 and v is left alone */
+static int oot_pos_take(float v[3]) {
+    int asked;
+    while (__atomic_exchange_n(&pos_ask.lock, 1, __ATOMIC_ACQUIRE)) {}
+    if ((asked = pos_ask.ask)) {
+        memcpy(v, pos_ask.v, sizeof pos_ask.v);
+        pos_ask.ask = 0;
+    }
+    __atomic_store_n(&pos_ask.lock, 0, __ATOMIC_RELEASE);
+    return asked;
+}
+/* !pos handoff: end */
 
 int hos_oot_hearts_enabled(void) {
     int rx_option(int id, int otherwise);
@@ -1537,6 +1564,10 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     last_player_tick = now;
     int action = rx_option(HOS_OPT_CHEAT_ACTION, 0);
     if (!action) action = __atomic_exchange_n(&hos_oot_live_action, 0, __ATOMIC_RELAXED);
+    /* "!pos X Y Z": Link goes to that position (metres, this map's frame) by the return to mark below, with the asked position as the mark */
+    float asked_xyz[3];   /* (the request's numbers, copied once as one value under the handoff's lock: the guest calls below use this copy) */
+    const int asked_pos = !action && oot_pos_take(asked_xyz);
+    if (asked_pos) action = 3;
     int bridge_ticket = 0;   /* (the control bridge's teleport or age switch, host/control.c: what came of it is kept for its reply) */
     int bridge_adult = -1;   /* (the bridge's age switch: the age wanted, 1 the adult) */
     if (!action) {
@@ -1575,6 +1606,11 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     A64Fn change_position = a64_lookup(0x806d2530ULL);
     if (!change_position) return;
 
+    if (asked_pos) {
+        for (unsigned i = 0; i < 3; i++) mark[i] = asked_xyz[i];
+        marked_actor = actor;
+        marked_controller = controller;
+    }
     if (action == 2) {
         for (unsigned i = 0; i < 3; i++) {
             const uint32_t bits = recomp_load32(c, actor + 796 + i * 4);

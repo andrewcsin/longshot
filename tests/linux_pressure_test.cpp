@@ -69,6 +69,10 @@ inline uint32_t spirv_phis(const uint32_t* words, size_t n) { return n ? words[0
 inline uint32_t spirv_calls(const uint32_t*, size_t) { return 0; }
 }
 
+namespace fallback_lanes {
+inline bool spirv_lane_free(const uint32_t*, size_t) { return false; }
+}
+
 namespace mkwvk {
 
 struct Dev {

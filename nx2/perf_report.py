@@ -361,15 +361,13 @@ def _pid_gone(pid):
 
 
 def _lock_holds(path):
-    """True while the lock at path stands for a sender that may still act. The protocol wall: a lock whose body
-    names a running pid is NEVER stale — no takeover, no matter how far its lease ran out. That one rule closes the
-    four claim/release windows a round-three review reproduced on 81926bf5 (a taker judging the lock before B's fresh
-    takeover, an empty mid-create body, a heartbeat beat landing after release, a release's remove hitting a
-    successor's lock): all four need a *live holder's* lock to be claimable, and under the wall none is. The lease
-    is liveness only where the pid itself is evidence we cannot read: a body an older sender wrote (no pid form we
-    know), a pid we cannot signal (another user's: PermissionError), and Windows. A holder whose pid is certainly
-    gone (ProcessLookupError) is NOT holding anything, lease or no lease — the one wall a clock that jumps backwards
-    can't move (issue #1265, reviews)."""
+    """True while the lock at path stands for a sender that may still act. Two pieces of evidence, neither of them
+    the wall clock's age alone: a holder whose pid is CERTAINLY gone (ProcessLookupError) holds nothing, lease or
+    no lease; and a holder whose lease ran out is judged by whether it is still working — a live sender's heartbeat
+    touches the lock every BEAT, so its mtime walks with its beats and the lock keeps holding, while a dead one (or
+    a pid recycled by an unrelated process) goes quiet and is claimable once 2*BEAT pass without a touch. The round-
+    three review's four windows on 81926bf5 all needed a live, working holder's lock to read stale; under these two
+    rules none can. (issue #1265, reviews)"""
     pid, lease = _lock_read(path)
     if pid is None:
         # (a body we cannot parse. A directory (older or broken form): not a holder. A regular file whose body is
@@ -386,17 +384,19 @@ def _lock_holds(path):
             return False
     if _pid_gone(pid):
         return False
-    if pid > 1 and os.name == "posix":
-        # (a live, nameable holder: the wall. Its sender unwinds to release even when a send wedges, and a wedged
-        #  file system makes take_send_lock's own arm proceed unsent anyway — blocking others costs nothing there,
-        #  and a live holder being taken over costs the exact double post this lock exists to prevent.)
-        return True
-    if lease:
-        return time.time() < lease + STALL
+    if lease and time.time() < lease + STALL:
+        return True   # (a running holder with a lease that runs: never claimable. The windows a round-three review
+                      #  reproduced on 81926bf5 all needed a live holder's lock to read stale; none can.)
+    # (the lease ran out — or it's a body an older sender wrote. Is the holder still working? Its heartbeat touches
+    #  the lock every BEAT: a live sender's mtime walks with its beats, whatever the clock or a wedged file system
+    #  does to the lease. A dead holder's mtime goes stale within a beat or two of its death; so does the pid of a
+    #  dead holder recycled by an unrelated process — that one is checked by mtime, never by the pid alone, or a
+    #  reused pid would shut out sending forever.)
     try:
-        return time.time() - os.stat(path).st_mtime < LEGACY
+        age = time.time() - os.stat(path).st_mtime
     except OSError:
         return False
+    return age < (2 * BEAT if lease else LEGACY)
 
 
 def take_send_lock(folder):

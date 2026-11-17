@@ -487,12 +487,17 @@ def sender_switches(tmp):
         #  wall none of them has anything to claim (issue #1265, review round three).)
         f = game_folder(tmp, "the wall over a wedged sender", summaries=1)
         lk = f / pr.PENDING / pr.LOCK
+        import os as _os
         lk.write_text("%d %d\n" % (os.getppid(), int(pr.time.time()) - pr.STALL - 600))   # (alive, lease long gone:
         check(not pr.take_send_lock(str(f)),                                              #  a send wedged on a stuck FS)
-              "a live holder wedged long past lease+STALL: still never taken over — the wall, not the clock")
+              "a live holder wedged long past lease+STALL: holds while its mtime walks with its beats — a clock "
+              "jump forward cannot evict a working sender (issue #1265, review round three)")
+        _os.utime(str(lk), (pr.time.time() - 2 * pr.BEAT - 5, pr.time.time() - 2 * pr.BEAT - 5))   # (same live pid,
+        check(pr.take_send_lock(str(f)),                                                   #  but silent past 2 beats:
+              "a live-pid holder that has gone quiet past 2*BEAT is claimable — no permanent wedge, and a pid "     #  dead or recycled)
+              "recycled by an unrelated process cannot shut out sending forever (%s)")
         lk.write_text("")   # (an empty body mid-create: a sender may be writing the pid this instant; not claimable
         (f / pr.PENDING / pr.LOCK).touch()                                    #  until it ages past LEGACY)
-        import os as _os
         _os.utime(str(lk), (pr.time.time() - 1, pr.time.time() - 1))          # (a fresh empty body: holds)
         check(not pr.take_send_lock(str(f)), "an empty lock body younger than LEGACY: a mid-create sender holds; "
                                              "claiming through it double-posted in the round-three review")

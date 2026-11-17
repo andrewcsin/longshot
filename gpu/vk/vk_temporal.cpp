@@ -1423,9 +1423,13 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
         logf("vk: upscaler: the scene's camera: near %.3f, far %.1f, vertical field of view %.1f degrees", cam.near_z,
              cam.far_z, cam.fov_y * 57.29578f);
     }
+    static int previous_nr_stage=-1;
+    const int nr_stage=dlss_nr_stage();
+    f.nr_stage=nr_stage; f.nr_scale=dlss_nr_scale();
+    if (previous_nr_stage!=nr_stage) f.reset=true, previous_nr_stage=nr_stage;
     TemporalImage nr_picture;
     bool nr_debug=false;
-    const bool nr_pre = !upscaler_rows::is_dlss(mode) && dlss_nr_chain(cmd,f,hdr,nr_picture,nr_debug);
+    const bool nr_pre = (!upscaler_rows::is_dlss(mode) || f.nr_scale < 100) && dlss_nr_chain(cmd,f,false,hdr,nr_picture,nr_debug);
     const TemporalImage original_color=f.color;
     if (nr_pre && !nr_debug) f.color=nr_picture;
     if (!(nr_pre && nr_debug) && !engine.e->evaluate(cmd, f)) {
@@ -1439,9 +1443,11 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
     }
     f.color=original_color;
     full_barrier(cmd);
+    TemporalImage final_picture=f.output;
+    if (!(nr_pre && nr_debug) && dlss_nr_chain(cmd,f,true,hdr,nr_picture,nr_debug)) final_picture=nr_picture;
     {
         const int32_t opc[2] = {(int32_t)ow, (int32_t)oh};
-        const VkDescriptorImageInfo info[2] = {{native ? s.linear : s.point, f.output.view, VK_IMAGE_LAYOUT_GENERAL},
+        const VkDescriptorImageInfo info[2] = {{native ? s.linear : s.point, final_picture.view, VK_IMAGE_LAYOUT_GENERAL},
                                                {VK_NULL_HANDLE, out_view, VK_IMAGE_LAYOUT_GENERAL}};
         VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
         w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;

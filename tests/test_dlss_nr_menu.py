@@ -53,7 +53,7 @@ int override_enable=-1,override_intensity=-1;
 void env_override(int* value,int v) { *value=v; if(value==&opts.dlss5) override_enable=v; else override_intensity=v; }
 bool env_value_off(const char* s) { return !strcmp(s,"0"); }
 struct Row { int* value; int lo,hi; };
-Row rows[]={{&opts.dlss5,0,1},{&opts.dlss5_intensity,0,200},{&opts.dlss5_debug,0,5},{&opts.game_lang,0,13},{&opts.volume,0,100}};
+Row rows[]={{&opts.dlss5,0,1},{&opts.dlss5_intensity,0,200},{&opts.dlss5_stage,0,1},{&opts.dlss5_scale,25,100},{&opts.dlss5_debug,0,5},{&opts.game_lang,0,13},{&opts.volume,0,100}};
 KEY
 const char* ini_key(const Row& r) { return r.value==&opts.volume ? "volume" : nr_ini_key(r.value); }
 int parse_output(const char* s) { return atoi(s); }
@@ -87,13 +87,19 @@ int main() {
     assert(published.model.style==0 && !published.history && published.color==100);
     for(const char* invalid : {"", "abc", "NaN", "1.5x"}) { environment(invalid); assert(opts.dlss5_intensity==35); }
     environment("1.5"); assert(opts.dlss5_intensity==150);
+    load("dlss5_scale=50"); load("dlss5_stage=1"); nr_publish();
+    assert(published.scale==50 && published.stage==1);
     opts.dlss5_debug=4;
     nr_compare_enter(); assert(comparison_open && override_value==1 && !opts.dlss5_debug);
+    opts.dlss5_stage=0; opts.dlss5_scale=75;
+    assert(nr_persisted_value(&opts.dlss5_stage)==1 && nr_persisted_value(&opts.dlss5_scale)==50);
     opts.dlss5_intensity=80; nr_comparison.toggle();
     assert(nr_persisted_value(&opts.dlss5_intensity)==150 && nr_persisted_value(&opts.dlss5)==1);
     nr_compare_leave(false); assert(opts.dlss5_intensity==150 && opts.dlss5==1 && opts.dlss5_debug==4 && !saves);
-    nr_compare_enter(); opts.dlss5_intensity=60; nr_comparison.toggle(); nr_compare_leave(true);
+    assert(opts.dlss5_stage==1 && opts.dlss5_scale==50);
+    nr_compare_enter(); opts.dlss5_stage=0; opts.dlss5_scale=100; opts.dlss5_intensity=60; nr_comparison.toggle(); nr_compare_leave(true);
     assert(saves==1 && opts.dlss5==0 && opts.dlss5_intensity==60 && override_value==-1 && !comparison_open);
+    assert(published.stage==0 && published.scale==100);
     issue=dlss_nr::Issue::missing_runtime; nr_compare_enter(); assert(!comparison_open);
 }
 """

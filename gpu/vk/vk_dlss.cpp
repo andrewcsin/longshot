@@ -42,6 +42,7 @@
 #include "shaders/dlss_nr_composite_comp_spv.h"
 #include "shaders/dlss_nr_inputs_comp_spv.h"
 #include "perf_report.h"
+#include "shaders/dlss_nr_hdr_proxy_comp_spv.h"
 #include "upscaler_rows.h"
 #include "vk_fps.h"
 #include "vk_internal.h"
@@ -80,6 +81,8 @@ std::atomic<dlss_nr::Issue> g_nr_issue{dlss_nr::Issue::none};
 std::atomic<int> g_nr_compare{-1};
 namespace {
 std::atomic<bool> nr_refresh{false};
+std::atomic<int> nr_stage_choice{0};
+std::atomic<int> nr_scale_choice{100};
 std::atomic<bool> nr_resources{false};
 dlss_nr::Metrics nr_metrics;
 std::mutex nr_controls_mutex;
@@ -88,8 +91,12 @@ DlssNrControls nr_controls;
 void dlss_nr_publish(const DlssNrControls& controls) {
     std::lock_guard lock(nr_controls_mutex);
     nr_controls = controls;
+    nr_controls.stage = std::clamp(controls.stage, 0, 1);
+    nr_controls.scale = std::clamp(controls.scale, 25, 100);
+    nr_scale_choice.store(nr_controls.scale,std::memory_order_relaxed);
+    nr_stage_choice.store(nr_controls.stage, std::memory_order_relaxed);
     nr_metrics.requested.store(controls.requested, std::memory_order_relaxed);
-    nr_metrics.bypass.store(controls.debug == 1 || controls.debug >= 4 || controls.native_hdr, std::memory_order_relaxed);
+    nr_metrics.bypass.store(controls.debug == 1 || controls.debug >= 4, std::memory_order_relaxed);
 }
 dlss_nr::MetricsView dlss_nr_metrics() {
     dlss_nr::MetricsView out;
@@ -104,6 +111,8 @@ dlss_nr::MetricsView dlss_nr_metrics() {
     out.timing_valid = nr_metrics.read_timing(out.gpu_ns, out.samples);
     return out;
 }
+int dlss_nr_scale() { return nr_scale_choice.load(std::memory_order_relaxed); }
+int dlss_nr_stage() { return nr_stage_choice.load(std::memory_order_relaxed); }
 DlssNrStatus dlss_nr_status() { return g_nr_status.load(std::memory_order_relaxed); }
 dlss_nr::Issue dlss_nr_issue() { return g_nr_issue.load(std::memory_order_relaxed); }
 void dlss_nr_compare(int value) { g_nr_compare = std::clamp(value, -1, 1); }
@@ -151,10 +160,19 @@ struct State {
     std::shared_ptr<NrTimer> nr_timer;
     Image nr_output;
     Image nr_composed;
+    Image nr_hdr_proxy;
+    TemporalImage nr_hdr_original;
+    bool nr_hdr_active = false;
+    bool nr_scaled = false;
+    uint32_t nr_original_w=0,nr_original_h=0;
+    VkDescriptorSetLayout nr_proxy_set = VK_NULL_HANDLE;
+    VkPipelineLayout nr_proxy_layout = VK_NULL_HANDLE;
+    VkPipeline nr_proxy_pipe = VK_NULL_HANDLE;
     Image nr_depth, nr_motion;
     VkDescriptorSetLayout nr_inputs_set = VK_NULL_HANDLE;
     VkPipelineLayout nr_inputs_layout = VK_NULL_HANDLE;
     VkPipeline nr_inputs = VK_NULL_HANDLE;
+    bool nr_stage_after = false;
     VkDescriptorSetLayout nr_set = VK_NULL_HANDLE;
     VkPipelineLayout nr_layout = VK_NULL_HANDLE;
     VkPipeline nr_comp = VK_NULL_HANDLE;
@@ -236,7 +254,7 @@ bool make_image(VkCommandBuffer cmd, Image& im, VkFormat format, uint32_t w, uin
     }
     im.format = format, im.width = w, im.height = h;
     State& owner = st();
-    if (&im == &owner.nr_output || &im == &owner.nr_composed || &im == &owner.nr_depth || &im == &owner.nr_motion) {
+    if (&im == &owner.nr_output || &im == &owner.nr_composed || &im == &owner.nr_depth || &im == &owner.nr_motion || &im == &owner.nr_hdr_proxy) {
         im.nr_bytes = allocation_size(im.memory);
         nr_metrics.owned_bytes.fetch_add(im.nr_bytes, std::memory_order_relaxed);
     }
@@ -253,8 +271,8 @@ bool make_image(VkCommandBuffer cmd, Image& im, VkFormat format, uint32_t w, uin
 }
 
 // Community-documented NGX feature 18. The public SDK names this slot Reserved18; the driver
-// dispatches it through the existing NGX API and runtime search policy. No alternate
-// DLL loader or patched-runtime provider is included. See docs/dlss5-neural-rendering.md.
+// dispatches it to nvngx_dlssnr.dll. All calls go through NGX's normal API, with NVIDIA-signed
+// runtimes; no snippet patching or third-party injection is used. See docs/dlss5-neural-rendering.md.
 dlss_nr::Issue nr_check_locked(bool refresh);
 bool nr_preflight() {
     State& s = st();
@@ -294,6 +312,13 @@ void drop_nr() {
             if (params) NVSDK_NGX_VULKAN_DestroyParameters(params);
         });
         s.nr_feature = nullptr, s.nr_params = nullptr;
+    }
+    drop_image(s.nr_hdr_proxy);
+    s.nr_hdr_original = {};
+    if (s.nr_proxy_pipe) {
+        const auto p=s.nr_proxy_pipe; const auto l=s.nr_proxy_layout; const auto d=s.nr_proxy_set;
+        temporal_later([p,l,d] { vkDestroyPipeline(dev.device,p,nullptr); vkDestroyPipelineLayout(dev.device,l,nullptr); vkDestroyDescriptorSetLayout(dev.device,d,nullptr); });
+        s.nr_proxy_pipe=VK_NULL_HANDLE; s.nr_proxy_layout=VK_NULL_HANDLE; s.nr_proxy_set=VK_NULL_HANDLE;
     }
     s.nr_timer.reset(); // Deferred timing callbacks keep their query pool alive.
     drop_image(s.nr_output);
@@ -514,7 +539,7 @@ bool neural_render(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool& r
     }
     if (++s.nr_frames == 1 || s.nr_frames % 600 == 0)
         logf("vk: DLSS 5 Neural Rendering evaluated: %llu frames at %ux%u %s (HUD excluded)",
-             (unsigned long long)s.nr_frames, width, height, "before upscaler");
+             (unsigned long long)s.nr_frames, width, height, s.nr_stage_after ? "after upscaler" : "before upscaler");
     return true;
 }
 
@@ -738,8 +763,7 @@ dlss_nr::Issue nr_check_locked(bool refresh) {
     default: break;
     }
     if (const Issue issue = dlss_nr::prerequisite(requirements); issue != Issue::none) return issue;
-    // (longshot) This first port is SDR-only. Native HDR composition is a separate follow-up.
-    { std::lock_guard controls(nr_controls_mutex); if (nr_controls.native_hdr) return Issue::native_hdr; }
+    // Native HDR uses a bounded proxy and a residual composite after the upscaler.
     if (refresh || s.nr_version.empty()) {
         s.nr_version = "unknown";
 #ifdef _WIN32
@@ -835,8 +859,8 @@ bool make_pipeline(const uint32_t* code, size_t size, const VkDescriptorType* ty
 bool nr_composite(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool neural, const TemporalImage& output) {
     State& s = st();
     const VkDescriptorType types[] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
-    if (!s.nr_comp && !make_pipeline(BUILTIN_SPV_ARGS(DLSS_NR_COMPOSITE_COMP_SPV), types, 5, 24,
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
+    if (!s.nr_comp && !make_pipeline(BUILTIN_SPV_ARGS(DLSS_NR_COMPOSITE_COMP_SPV), types, 6, 28,
                                     s.nr_set, s.nr_layout, s.nr_comp)) return false;
     if (!s.point) {
         VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -844,26 +868,28 @@ bool nr_composite(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool neu
         info.addressModeU = info.addressModeV = info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         if (vkCreateSampler(dev.device, &info, nullptr, &s.point) != VK_SUCCESS) return false;
     }
+    const bool use_original=s.nr_hdr_active || s.nr_scaled;
     const bool separate = !s.nr_controls.debug || output.view == s.color.view;
-    if (separate && !make_image(cmd, s.nr_composed, VK_FORMAT_R16G16B16A16_SFLOAT, s.color.width, s.color.height)) return false;
+    if (separate && !make_image(cmd, s.nr_composed, VK_FORMAT_R16G16B16A16_SFLOAT, use_original ? s.nr_hdr_original.width : s.color.width, use_original ? s.nr_hdr_original.height : s.color.height)) return false;
     const TemporalImage& target = separate ? static_cast<const TemporalImage&>(s.nr_composed) : output;
-    const uint32_t dw = s.nr_controls.debug ? output.width : width, dh = s.nr_controls.debug ? output.height : height;
-    struct Push { int32_t w, h, iw, ih; float color; int32_t debug; } pc{(int32_t)dw, (int32_t)dh, (int32_t)width, (int32_t)height,
-        std::clamp(s.nr_controls.color, 0, 100) / 100.0f, s.nr_controls.debug};
+    const uint32_t dw = s.nr_controls.debug ? output.width : use_original ? s.nr_original_w : width, dh = s.nr_controls.debug ? output.height : use_original ? s.nr_original_h : height;
+    struct Push { int32_t w, h, iw, ih; float color; int32_t debug; int32_t hdr; } pc{(int32_t)dw, (int32_t)dh, (int32_t)width, (int32_t)height,
+        std::clamp(s.nr_controls.color, 0, 100) / 100.0f, s.nr_controls.debug, s.nr_hdr_active ? 1 : s.nr_scaled ? 2 : 0};
     if (!neural && (pc.debug == 2 || pc.debug == 3)) pc.debug = 1;
     const VkDescriptorImageInfo info[] = {{s.point, s.color.view, VK_IMAGE_LAYOUT_GENERAL},
         {s.point, neural ? s.nr_output.view : s.color.view, VK_IMAGE_LAYOUT_GENERAL},
         {s.point, s.depth.view, VK_IMAGE_LAYOUT_GENERAL}, {s.point, s.motion.view, VK_IMAGE_LAYOUT_GENERAL},
-        {VK_NULL_HANDLE, target.view, VK_IMAGE_LAYOUT_GENERAL}};
-    VkWriteDescriptorSet writes[5]{};
-    for (unsigned i = 0; i < 5; ++i) {
+        {VK_NULL_HANDLE, target.view, VK_IMAGE_LAYOUT_GENERAL},
+        {s.point, use_original ? s.nr_hdr_original.view : s.color.view, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet writes[6]{};
+    for (unsigned i = 0; i < 6; ++i) {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstBinding = i, writes[i].descriptorCount = 1, writes[i].descriptorType = types[i];
         writes[i].pImageInfo = &info[i];
     }
     full_barrier(cmd);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.nr_comp);
-    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.nr_layout, 0, 5, writes);
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.nr_layout, 0, 6, writes);
     vkCmdPushConstants(cmd, s.nr_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cmd, (dw + 7) / 8, (dh + 7) / 8, 1);
     full_barrier(cmd);
@@ -1019,16 +1045,19 @@ bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
     State& s = st();
     std::lock_guard lock(s.mu);
     { std::lock_guard controls_lock(nr_controls_mutex); s.nr_controls = nr_controls; }
+    if (!s.feature_hdr && !f.nr_stage && f.nr_scale>=100 && s.nr_stage_after) { drop_nr(); s.nr_stage_after=false; }
     // Native HDR NR is evaluated only by the independent post-upscaler adapter.
     if (s.feature_hdr) s.nr_controls.debug = 0;
+    if (!s.feature_hdr && s.nr_hdr_active) { drop_nr(); s.nr_hdr_active=false; }
+    if(!s.feature_hdr && !f.nr_stage && f.nr_scale>=100)s.nr_scaled=false;
     s.color = f.color, s.depth = f.depth, s.motion = f.motion;
     s.nr_jitter[0] = f.jitter[0], s.nr_jitter[1] = f.jitter[1];
     bool reset = f.reset;
     if (s.nr_last_debug != s.nr_controls.debug) reset = true, s.nr_last_debug = s.nr_controls.debug;
     const bool buffer_view = s.nr_controls.debug == 1 || s.nr_controls.debug >= 4;
-    const bool neural = !s.feature_hdr && !buffer_view && neural_render(cmd, f.render_w, f.render_h, reset);
-    if (buffer_view) { reset |= s.nr_running; s.nr_running = false; g_nr_status = NR_WAITING; }
-    const bool needs_composite = !s.feature_hdr && (s.nr_controls.debug || (neural && s.nr_controls.color != 100));
+    const bool neural = !s.feature_hdr && !f.nr_stage && f.nr_scale>=100 && !buffer_view && neural_render(cmd, f.render_w, f.render_h, reset);
+    if (!f.nr_stage && f.nr_scale>=100 && buffer_view) { reset |= s.nr_running; s.nr_running = false; g_nr_status = NR_WAITING; }
+    const bool needs_composite = !s.feature_hdr && !f.nr_stage && f.nr_scale>=100 && (s.nr_controls.debug || (neural && s.nr_controls.color != 100));
     const bool composed = needs_composite && nr_composite(cmd, f.render_w, f.render_h, neural, f.output);
     if (needs_composite && !composed) {
         nr_issue_set(dlss_nr::Issue::render_failed);
@@ -1037,7 +1066,7 @@ bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
         drop_nr();
     }
     // Debug buffers are written directly into the engine output, never processed by NR or SR.
-    if (s.nr_controls.debug && composed) return true;
+    if (!f.nr_stage && f.nr_scale>=100 && s.nr_controls.debug && composed) return true;
     NVSDK_NGX_Resource_VK color = resource(composed ? static_cast<const TemporalImage&>(s.nr_composed) :
         neural && !needs_composite ? static_cast<const TemporalImage&>(s.nr_output) : f.color, false),
         depth = resource(f.depth, false), mv = resource(f.motion, false), output = resource(f.output, true);
@@ -1126,43 +1155,47 @@ void dlss_nr_idle() {
     if (!temporal_wanted() && texture_frame_no()-st().nr_last_eval>120) drop_nr();
 }
 // No SR feature is needed: the chain supplies real inputs, regardless of its selected engine.
-bool dlss_nr_chain(VkCommandBuffer cmd, TemporalFrame& f, bool native_hdr, TemporalImage& result, bool& debug) {
+bool dlss_nr_chain(VkCommandBuffer cmd, TemporalFrame& f, bool after, bool native_hdr, TemporalImage& result, bool& debug) {
     State& s=st();
     std::lock_guard lock(s.mu);
     { std::lock_guard controls(nr_controls_mutex); s.nr_controls=nr_controls; }
-    if (native_hdr) {
-        nr_issue_set(dlss_nr::Issue::native_hdr);
-        if (nr_resources.load(std::memory_order_relaxed)) drop_nr();
-        return false;
-    }
+    const bool hdr_route = native_hdr;
+    if ((hdr_route ? true : f.nr_stage != 0) != after) return false;
     const int compare=g_nr_compare.load(std::memory_order_relaxed);
     const bool requested=compare>=0 ? compare!=0 : s.nr_controls.requested;
     if (!requested && !s.nr_controls.debug) {
-        if (nr_resources.load(std::memory_order_relaxed)) { bool reset=f.reset; neural_render(cmd,1,1,reset); f.reset=reset; }
+        if (nr_resources.load(std::memory_order_relaxed)) { bool reset=f.reset; neural_render(cmd,1,1,reset); if (!after) f.reset=reset; }
         return false; // NR Off performs no preprocessing, allocation or dispatch.
     }
+    if (s.nr_hdr_active != hdr_route) { drop_nr(); s.nr_hdr_active=hdr_route; f.reset=true; }
     const auto failed = [&](dlss_nr::Issue issue, const char* operation) {
         logf("vk: DLSS 5 Neural Rendering: %s failed; original upscaler output retained", operation);
         s.nr_failed=true;
         nr_issue_set(issue);
         drop_nr();
-        f.reset=true;
+        if (!after) f.reset=true;
         return false;
     };
+    if (s.nr_stage_after != after) { drop_nr(); s.nr_stage_after=after; }
     if (!nr_preflight()) {
-        f.reset |= s.nr_running;
+        if (!after) f.reset |= s.nr_running;
         if (s.nr_feature) drop_nr();
         return false;
     }
     nr_resources.store(true,std::memory_order_relaxed);
-    s.color=f.color;
-    const uint32_t full_w=f.render_w, full_h=f.render_h;
-    const uint32_t w=full_w, h=full_h;
+    s.color=after ? f.output : f.color;
+    const uint32_t full_w=after ? f.output.width : f.render_w, full_h=after ? f.output.height : f.render_h;
+    const uint32_t scale=std::clamp(f.nr_scale,25,100);
+    const uint32_t w=scale==100 ? full_w : std::min(full_w,std::max(8u,((full_w*scale/100)+7u)&~7u));
+    const uint32_t h=scale==100 ? full_h : std::min(full_h,std::max(8u,((full_h*scale/100)+7u)&~7u));
+    s.nr_scaled=w!=full_w || h!=full_h;
+    s.nr_original_w=full_w;s.nr_original_h=full_h;
+    s.nr_hdr_original=s.color;
     if (!w || !h || !f.render_w || !f.render_h || !s.color.view || !f.depth.view || !f.motion.view ||
         w>s.color.width || h>s.color.height || f.render_w>f.depth.width || f.render_h>f.depth.height ||
         f.render_w>f.motion.width || f.render_h>f.motion.height)
         return failed(dlss_nr::Issue::render_failed,"invalid chain inputs");
-    s.nr_jitter[0]=f.jitter[0]; s.nr_jitter[1]=f.jitter[1];
+    s.nr_jitter[0]=after ? 0 : f.jitter[0]; s.nr_jitter[1]=after ? 0 : f.jitter[1];
     // Real depth/motion are resampled at the pass extent. Motion remains in pixels of that extent.
     const VkDescriptorType types[]={VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
@@ -1184,17 +1217,32 @@ bool dlss_nr_chain(VkCommandBuffer cmd, TemporalFrame& f, bool native_hdr, Tempo
     vkCmdPushConstants(cmd,s.nr_inputs_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof push,&push);
     vkCmdDispatch(cmd,(w+7)/8,(h+7)/8,1); full_barrier(cmd);
     s.depth=s.nr_depth; s.motion=s.nr_motion;
+    if (hdr_route || s.nr_scaled) {
+        s.nr_hdr_original = s.color;
+        const VkDescriptorType pt[]={VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+        if (!s.nr_proxy_pipe && !make_pipeline(BUILTIN_SPV_ARGS(DLSS_NR_HDR_PROXY_COMP_SPV),pt,2,20,s.nr_proxy_set,s.nr_proxy_layout,s.nr_proxy_pipe)) return failed(dlss_nr::Issue::render_failed,"HDR proxy pipeline");
+        if (!make_image(cmd,s.nr_hdr_proxy,VK_FORMAT_R16G16B16A16_SFLOAT,w,h)) return failed(dlss_nr::Issue::out_of_memory,"HDR proxy image");
+        const VkDescriptorImageInfo pi[]={{s.point,s.nr_hdr_original.view,VK_IMAGE_LAYOUT_GENERAL},{VK_NULL_HANDLE,s.nr_hdr_proxy.view,VK_IMAGE_LAYOUT_GENERAL}};
+        VkWriteDescriptorSet pw[2]{};
+        for(unsigned i=0;i<2;++i) {pw[i]={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};pw[i].dstBinding=i;pw[i].descriptorCount=1;pw[i].descriptorType=pt[i];pw[i].pImageInfo=&pi[i];}
+        const int extent[]={int(w),int(h),int(full_w),int(full_h),hdr_route ? 1 : 0};
+        full_barrier(cmd);vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,s.nr_proxy_pipe);
+        vkCmdPushDescriptorSetKHR(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,s.nr_proxy_layout,0,2,pw);
+        vkCmdPushConstants(cmd,s.nr_proxy_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof extent,extent);
+        vkCmdDispatch(cmd,(w+7)/8,(h+7)/8,1);full_barrier(cmd);
+        s.color=s.nr_hdr_proxy;
+    }
     bool reset=f.reset;
     if (s.nr_controls.debug!=s.nr_last_debug) reset=true, s.nr_last_debug=s.nr_controls.debug;
     debug=s.nr_controls.debug!=0;
     const bool buffer_view=s.nr_controls.debug==1 || s.nr_controls.debug>=4;
     const bool neural=!buffer_view && neural_render(cmd,w,h,reset);
-    f.reset=reset;
+    if (!after) f.reset=reset;
     if (s.nr_failed) return false;
     if (buffer_view) s.nr_running=false;
-    if (debug || (neural && s.nr_controls.color!=100)) {
+    if (debug || (neural && (hdr_route || s.nr_scaled || s.nr_controls.color!=100))) {
         if (!nr_composite(cmd,w,h,neural,f.output)) return failed(dlss_nr::Issue::render_failed,"compositing");
-        result=debug ? f.output : static_cast<const TemporalImage&>(s.nr_composed);
+        result=debug && !after ? f.output : static_cast<const TemporalImage&>(s.nr_composed);
         return true;
     }
     if (neural) result=s.nr_output;
@@ -1876,7 +1924,7 @@ void dlss_fg_close() {
 
 void dlss_nr_idle() {}
 bool dlss_nr_pending() { return false; }
-bool dlss_nr_chain(VkCommandBuffer, TemporalFrame&, bool, TemporalImage&, bool&) { return false; }
+bool dlss_nr_chain(VkCommandBuffer, TemporalFrame&, bool, bool, TemporalImage&, bool&) { return false; }
 bool dlss_built() { return false; }
 dlss_nr::Issue dlss_nr_check(bool) { nr_issue_set(dlss_nr::Issue::not_built); return dlss_nr::Issue::not_built; }
 void dlss_nr_retry() { nr_issue_set(dlss_nr::Issue::not_built); }

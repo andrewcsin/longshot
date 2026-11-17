@@ -45,6 +45,8 @@ struct Options {
                           // (second-generation transformer), 3 NVIDIA's default (upscaler_rows.h model_preset; vk_dlss.cpp).
                           // RX_VK_DLSS_PRESET over it
     int sharpness = 0;    // 0 to 100
+    int dlss5_scale = 100; // NR pass dimensions, independent of render/output resolution.
+    int dlss5_stage = 0;   // Before SR; Native HDR always runs after SR.
     int dlss5 = 0;       // Experimental Neural Rendering request.
     int dlss5_intensity = 35;
     int dlss5_debug = 0; // Session-only RX_VK_DLSS_NR_DEBUG, never persisted.

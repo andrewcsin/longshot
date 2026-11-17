@@ -78,7 +78,7 @@ uint64_t allocation_size(VmaAllocation) { ++allocation_reads; return 64; }
     fixture = fixture.replace('#include "gpu/vk/nr_metrics.h"', '#include "gpu/vk/nr_metrics.h"\n#include "gpu/vk/dlss_nr_support.h"')
     fixture += block(source, "struct Image :") + ";\n"
     fixture += block(source, "struct NrTimer {") + ";\n" + block(source, "struct NrSpan {") + ";\n"
-    fixture += "struct State { std::shared_ptr<NrTimer> nr_timer; Image nr_output, nr_composed, nr_depth, nr_motion; } state; State& st() { return state; }\n"
+    fixture += "struct State { std::shared_ptr<NrTimer> nr_timer; Image nr_output, nr_composed, nr_depth, nr_motion, nr_hdr_proxy; } state; State& st() { return state; }\n"
     fixture += block(source, "NrSpan nr_time_begin(") + "\n" + block(source, "void nr_time_end(")
     fixture += "\n" + block(source, "dlss_nr::MetricsView dlss_nr_metrics() {")
     fixture += "\n" + block(source, "void drop_image(Image& im) {")
@@ -119,7 +119,10 @@ int main() {
     assert(allocation_reads==1); // Reading the overlay performs no allocator query.
     drop_image(im); assert(!im.image && nr_metrics.owned_bytes==64 && image_frees==0);
     collect(); assert(nr_metrics.owned_bytes==0 && image_frees==1);
-    Image shared; shared.image=2; account(shared); assert(allocation_reads==1);
+    auto& proxy=state.nr_hdr_proxy; proxy.image=3; account(proxy);
+    assert(nr_metrics.owned_bytes==64 && allocation_reads==2);
+    drop_image(proxy); collect(); assert(nr_metrics.owned_bytes==0);
+    Image shared; shared.image=2; account(shared); assert(allocation_reads==2);
     drop_image(shared); collect(); assert(nr_metrics.owned_bytes==0); // Shared SR inputs are not NR memory.
     assert(nr_time_begin(1).slot==-1 && creates==0 && writes==0);
     fps_level_now=fps_stats::kDev;

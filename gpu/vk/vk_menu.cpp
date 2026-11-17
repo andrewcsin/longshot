@@ -108,8 +108,8 @@ enum MenuTab {
 };
 
 
-bool nr_slider(const int* value) { return value == &opts.dlss5_intensity; }
-bool nr_control(const int* value) { return nr_slider(value); }
+bool nr_slider(const int* value) { return value == &opts.dlss5_intensity || value == &opts.dlss5_scale; }
+bool nr_control(const int* value) { return nr_slider(value) || value == &opts.dlss5_stage; }
 const char* tx_nr(int v) {
     if (!v) return "Off";
     if (dlss_nr::blocking(dlss_nr_issue())) return "On (unavailable)";
@@ -134,13 +134,15 @@ const char* tx_nr_strength(int v) {
     return b;
 }
 
+const char* tx_nr_scale(int v) { static thread_local char text[16]; snprintf(text,sizeof text,"%d%%",v); return text; }
+const char* tx_nr_stage(int v) { return v ? "After upscaler" : "Before upscaler"; }
 dlss_nr::Settings nr_model() {
     dlss_nr::Settings model;
     model.intensity = opts.dlss5_intensity;
     return model;
 }
 void nr_publish() {
-    dlss_nr_publish({opts.dlss5 != 0, nr_model(), 100, 0, opts.dlss5_debug, opts.hdr == 2});
+    dlss_nr_publish({opts.dlss5 != 0, nr_model(), 100, 0, opts.dlss5_debug, opts.hdr == 2, opts.dlss5_stage, opts.dlss5_scale});
 }
 
 struct Row {
@@ -1631,6 +1633,8 @@ Row rows[] = {
     {TAB_DLSS5, "Neural Rendering", &opts.dlss5, 0, 1, 1, tx_nr, "Saved request and actual runtime state. Needs DLSS/DLAA/FSR and your own ngx/nvngx_dlssnr.dll. Errors stay here.", nullptr, false, true, -1, false},
 #endif
     {TAB_DLSS5, "Intensity", &opts.dlss5_intensity, 0, 200, 5, tx_nr_strength, "Native model strength. Original default: 35%. Model edits apply after slider release and a short pause.", nullptr, false, true, -1, false},
+    {TAB_DLSS5, "NR resolution scale", &opts.dlss5_scale, 25, 100, 5, tx_nr_scale, "Resolution of the neural-rendering pass only. Lower values reduce its GPU cost and fine detail; game render resolution, output resolution and HUD stay unchanged. Applies immediately.", nullptr, false, true, -1, false},
+    {TAB_DLSS5, "Stage", &opts.dlss5_stage, 0, 1, 1, tx_nr_stage, "Before: process the render-size scene. After: process the upscaled scene before the HUD. Experimental; requires a temporal upscaler on NVIDIA.", nullptr, false, true, -1, false},
     {TAB_DLSS5, "Compare", nullptr, 0, 0, 0, nullptr, "Select or Right opens the comparison toolbar. Use its NR control to compare. Save confirms; Cancel restores.", nullptr, false, true, -1, false},
 #if defined(__linux__) && !defined(_WIN32)
     {TAB_DLSS5, "Retry detection", nullptr, 0, 0, 0, nullptr, "Recheck native NGX capability. A changed driver/runtime or the Linux opt-in environment setting requires a restart.", nullptr, false, true, -1, false},
@@ -2239,6 +2243,8 @@ std::string ini_path() { return options_path(); }   // (the user folder's when -
 const char* nr_ini_key(const int* value) {
     if (value == &opts.dlss5) return "dlss5";
     if (value == &opts.dlss5_intensity) return "dlss5_intensity";
+    if (value == &opts.dlss5_stage) return "dlss5_stage";
+    if (value == &opts.dlss5_scale) return "dlss5_scale";
     return nullptr;
 }
 const char* ini_key(const Row& r) {
@@ -3294,11 +3300,13 @@ int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 
 dlss_nr::Comparison nr_comparison;
 std::atomic<bool> comparison_open{false};
 std::atomic<bool> comparison_release{false};
-struct NrSaved { int requested, intensity, debug; } nr_saved;
+struct NrSaved { int requested, intensity, debug, stage, scale; } nr_saved;
 int nr_persisted_value(const int* value) {
     if (nr_comparison.active) {
         if (value == &opts.dlss5) return nr_saved.requested;
         if (value == &opts.dlss5_intensity) return nr_saved.intensity;
+        if (value == &opts.dlss5_stage) return nr_saved.stage;
+        if (value == &opts.dlss5_scale) return nr_saved.scale;
     }
     return saved_value(const_cast<int*>(value));
 }
@@ -3306,7 +3314,7 @@ int nr_compare_selected = 0;
 bool nr_compare_dragging = false;
 void nr_compare_enter() {
     if (dlss_nr::blocking(dlss_nr_check())) { menu_refresh = true; return; }
-    nr_saved = {opts.dlss5, opts.dlss5_intensity, opts.dlss5_debug};
+    nr_saved = {opts.dlss5, opts.dlss5_intensity, opts.dlss5_debug, opts.dlss5_stage, opts.dlss5_scale};
     nr_comparison.enter(opts.dlss5 != 0);
     opts.dlss5_debug = 0;
     comparison_open = true;
@@ -3317,7 +3325,10 @@ void nr_compare_enter() {
 }
 void nr_compare_leave(bool commit) {
     if (commit) opts.dlss5 = nr_comparison.on;
-    else opts.dlss5 = nr_saved.requested, opts.dlss5_intensity = nr_saved.intensity;
+    else {
+        opts.dlss5 = nr_saved.requested, opts.dlss5_intensity = nr_saved.intensity;
+        opts.dlss5_stage = nr_saved.stage, opts.dlss5_scale = nr_saved.scale;
+    }
     opts.dlss5_debug = nr_saved.debug;
     nr_comparison.leave();
     comparison_open = false;

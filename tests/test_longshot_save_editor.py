@@ -213,6 +213,7 @@ def flag_list():
     add("Step_QuestA", "Enum", h("NotReady"), RawValues=["NotReady", "Ready", "Step01", "Complete"])
     add("Step_QuestB", "Enum", h("Ready"), RawValues=["Ready", "Step01"])
     add("Step_Mini", "Enum", h("Ready"), RawValues=["Ready", "Playing", "Complete"])
+    add("CaptionData.Item.Item_Melody_ZeldaLullaby", "Bool", False)
     add("Sequence_CurrentBanc", "String64", "")
     add("CaptionData.LocationName", "String64", "")
     for n in ("PlayerStatus.SavePos", "Player_Pos_For_Map", "CaptionData.Pos"):
@@ -251,7 +252,7 @@ def make_game(root):
          "Steps": [{"Name": "Ready"}, {"Name": "Step01"}]},
         {"__RowId": "Work/Challenge/QuestB.game__challenge__Challenge.gyml", "Category": h("Sub"),
          "Steps": [{"Name": "Ready"}, {"Name": "Step01"}]},
-        {"__RowId": "Work/Challenge/Mini.game__challenge__Challenge.gyml", "Steps": [{"Name": "Ready"}]}]))
+        {"__RowId": "Work/Challenge/Mini.game__challenge__Challenge.gyml", "Steps": [{"Name": "Ready"}, {"Name": "Playing"}]}]))
     chest = lambda hash_, drop, **k: actor("Obj_TBox_A_01", hash_, (1.0, 2.0, 3.0), Drop__DropActor=drop, **k)
     link = lambda src, dst: [{"Src": src, "Dst": dst, "Gyaml": "Reference", "Name": "Reference"}]
     anchors = [dict(actor("HeartPieceAnchor", 0xA1), Dynamic={"HeartPieceAnchor_GameDataPath": "HeartPiece_Fishing"}),
@@ -504,7 +505,10 @@ class CatalogueTest(Case):
         self.assertEqual([(e.area, e.ident) for e in self.cat().cats["bosses"].entries], [("TestTemple", "Testa")])
         self.assertEqual([e.ident for e in self.cat().cats["enemies"].entries], ["Enemy_Test"])    # (a statue with no counter is no entry)
         self.assertEqual([e.ident for e in self.cat().cats["story"].entries], ["QuestA"])
-        self.assertEqual([e.ident for e in self.cat().cats["side-quests"].entries], ["QuestB"])    # (the quest with no kind is left out)
+        self.assertEqual([e.ident for e in self.cat().cats["side-quests"].entries], ["QuestB"])
+        self.assertEqual([e.ident for e in self.cat().cats["mini-games"].entries], ["Mini"])       # (the quest with no kind)
+        self.assertFalse(self.cat().cats["mini-games"].counted)
+        self.assertTrue(all(c.counted for k, c in self.cat().cats.items() if k != "mini-games"))
 
     def test_names_come_from_the_games_text(self):
         self.assertEqual(self.cat().by_id["equipment/weapon_sword_master"].label, "Master Sword")
@@ -521,7 +525,7 @@ class CatalogueTest(Case):
 
     def test_select_takes_all_a_category_an_area_and_an_entry(self):
         c = self.cat()
-        self.assertEqual(len(c.select("all")), sum(len(x.entries) for x in c.cats.values()))
+        self.assertEqual(len(c.select("all")), sum(len(x.entries) for x in c.cats.values() if x.counted))      # (not the mini-games)
         self.assertEqual(len(c.select("skulltulas")), 3)
         self.assertEqual(len(c.select("skulltulas/TestArea")), 2)
         self.assertEqual([e.ident for e in c.select("skulltulas/testarea/1")], ["1"])
@@ -649,6 +653,20 @@ class Commands(Case):
         self.assertEqual(s.get(h("PouchData.Item_Hookshot.StockNum")), 0)
         self.assertEqual(self.game.data.enum_name(h("Step_QuestA"), s.get(h("Step_QuestA"))), "NotReady")
 
+    def test_mini_games_are_listed_but_never_count_for_100_percent_or_for_all(self):
+        self.run_main("set", "0", "all")
+        r = self.report()
+        mini = self.category(r, "mini-games")
+        self.assertEqual((mini["have"], mini["of"], mini["counted"]), (0, 1, False))     # (`all` leaves them alone)
+        self.assertTrue(r["complete"])
+        self.assertEqual(self.run_main("set", "0", "mini-games")[0], 0)                  # (by name they are set like any category)
+        self.assertEqual(self.category(self.report(), "mini-games")["have"], 1)
+        code, out, _ = self.run_main("report", "0", "--missing")
+        self.assertNotIn("Mini-games", out)
+
+    def cat_ids(self):
+        return list(self.game.catalogue.cats)
+
     def test_set_all_then_clear_all_leaves_a_save_with_nothing_but_the_start(self):
         self.assertEqual(self.run_main("set", "0", "all")[0], 0)
         self.assertEqual(self.run_main("clear", "0", "all")[0], 0)
@@ -721,6 +739,31 @@ class Commands(Case):
         self.assertEqual(self.slot().get(h("PlayerStatus.MPMax")), 48)
         self.run_main("clear", "0", "Item_FairyBless_MP")
         self.assertEqual(self.slot().get(h("PlayerStatus.MPMax")), 0)
+
+    def test_a_boss_takes_its_heart_container_and_boss_key_with_it(self):
+        self.run_main("set", "0", "bosses")
+        s = self.slot()
+        self.assertEqual(s.get(h("DefeatedEnemyNum.Enemy_DungeonBoss_Testa")), 1)
+        self.assertTrue(s.has_key(CONTAINER) and s.get(h("DungeonInfo.TestTemple.IsGetBossKey")))
+        self.run_main("clear", "0", "bosses")
+        s = self.slot()
+        self.assertFalse(s.has_key(CONTAINER) or s.get(h("DungeonInfo.TestTemple.IsGetBossKey")))
+
+    def test_a_higher_tier_keeps_the_lower_ones(self):
+        make_save_folder(self.save, self.game, slots=(2,))
+        self.assertEqual(self.run_main("give", "2", "Item_BombBag_Medium")[0], 0)
+        s = self.slot(2)
+        for tier in ("Small", "Medium"):
+            self.assertTrue(s.get(h("IsGet.Item_BombBag_%s" % tier)) and s.get(h("PouchData.Item_BombBag_%s.StockNum" % tier)) == 1)
+        self.run_main("clear", "2", "Item_BombBag_Small")      # (taking the small one takes the bigger ones with it)
+        s = self.slot(2)
+        self.assertFalse(s.get(h("IsGet.Item_BombBag_Small")) or s.get(h("IsGet.Item_BombBag_Medium")))
+
+    def test_the_slot_card_mirrors_the_items_it_draws(self):
+        self.run_main("set", "0", "songs")
+        self.assertTrue(self.caption().get(h("CaptionData.Item.Item_Melody_ZeldaLullaby")))
+        self.run_main("clear", "0", "songs")
+        self.assertFalse(self.caption().get(h("CaptionData.Item.Item_Melody_ZeldaLullaby")))
 
     def test_give_small_keys(self):
         self.assertEqual(self.run_main("give", "0", "TestTemple-keys=2")[0], 0)

@@ -47,9 +47,10 @@ entry with its **id** (the thing to give `set` or `clear`), what it is and where
 | Chests opened | every chest the game places: the game keeps a flag for each. The entry says what the chest holds and where |
 | Gold Skulltulas | every one the game places (the child's and the adult's map share them, so each counts once) |
 | Dungeon maps, compasses and boss keys; Small keys | the dungeons the game keeps a record for, and what each really has: a map, a compass or a boss key only where a chest drops one; the small keys found against the keys the dungeon places |
-| Bosses beaten | the kill counter of each dungeon boss and of Ganondorf and Ganon |
+| Bosses beaten | the kill counter of each dungeon boss and of Ganondorf and Ganon (Koume and Kotake count as Twinrova) |
 | Hall of Fallen Foes | the kill counter of every enemy the Hall has a statue and a counter for |
-| Story, Side quests | the game's own quest list: done at its last step. Mini-games and tutorials are left out: they go back to the start each time and are never "finished" |
+| Story, Side quests | the game's own quest list: done at its last step (`Complete`, or the last step the quest lists) |
+| Mini-games | the quests the game gives no kind: they go back to the start each time, so they are listed but **never count toward 100%**, and `all` leaves them alone (name the category to set or clear them) |
 
 A save is **100%** when every line is complete. The game itself has no percentage; this is the tool's, made from the lists
 above, and it counts what the file can say. A real finished game can still lack entries (a chest that holds rupees may be closed
@@ -87,9 +88,10 @@ the old one; its place, hearts and rupees follow the edit.
 `copy 3 4` copies a slot's files to another slot; it refuses to replace a slot that holds a save unless you say `--overwrite`.
 
 **What an edit does not do.** It writes the flags the game's own lists name and nothing more, and the game does not check them
-against each other. `set` on a boss writes the boss's kill counter: it does not set what the boss fight itself sets (its door,
-its warp, its reward), so the boss may still be in its room. A quest set to its last step does not hand out what the quest
-gives. A heart piece set in the report does not raise the hearts: give them with `hearts=N`. Items are not equipped for you.
+against each other. `set` on a boss writes the boss's kill counter, its heart container and its dungeon's boss key: it does not set what the boss
+fight itself sets (its events, its door, its warp, the sage), so the boss may still be in its room. A quest set to its last step does not hand out what the quest
+gives. A heart piece set in the report does not raise the hearts: give them with `hearts=N`. Items are not equipped for you. A bigger bag, quiver or wallet keeps the smaller ones (as a real save has them), and the Load
+card's songs, stones and medallions follow the edit.
 Edit what you mean to change and play on from a copy first.
 
 ## What keeps your save safe

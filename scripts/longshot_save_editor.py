@@ -185,17 +185,20 @@ class KeyEntry(Entry):
 
 
 class CountEntry(Entry):
-    """An Int the game counts up (a boss's kills): 1 or more is having it."""
+    """An Int the game counts up (a boss's kills): 1 or more is having it. companions go with it: a boss's heart container and
+    boss key (the rest of what the boss fight sets is the game's to write: see docs/save-editor.md)."""
 
-    def __init__(self, cat, area, ident, label, flag):
+    def __init__(self, cat, area, ident, label, flag, companions=()):
         super().__init__(cat, area, ident, label)
-        self.flag = flag
+        self.flag, self.companions = flag, list(companions)
 
     def have(self, sav):
         return int((sav.get(self.flag) or 0) >= 1) if sav.has(self.flag) else None
 
     def put(self, sav, on):
         sav.set(self.flag, max(sav.get(self.flag) or 0, 1) if on else 0)
+        for entry in self.companions:
+            entry.put(sav, on)
 
 
 class StepEntry(Entry):
@@ -286,6 +289,7 @@ class Item(Entry):
         self.fixed = row.get("FixedMaxNum")
         self.counted = bool(row.get("PouchStockable")) and (self.group is not None or self.fixed is not None)
         self.of = 1
+        self.mirror = None      # (the flag of caption.sav that draws it on the slot card, when there is one)
 
     def have(self, sav):
         return int(bool(sav.get(self.get))) if sav.has(self.get) else None
@@ -306,6 +310,13 @@ class Item(Entry):
                 sav.set(self.stock, min(1, self.cap(sav)) if self.cap(sav) is not None and self.counted else 1)
             elif not on:
                 sav.set(self.stock, 0)
+        size = self.row.get("AfterExpansionMaxNum")
+        for other, get, _ in self.caps.bags.get(self.group, ()) if size else ():
+            if (other < size) if on else (other > size):     # (a bigger bag, quiver or wallet keeps the smaller ones, as a real save has them)
+                sav.set(get, bool(on))
+                stock = self.caps.stock_of.get(get)
+                if stock is not None and sav.has(stock):
+                    sav.set(stock, 1 if on else 0)
         self.caps.settle(self, sav)
 
     def set_amount(self, sav, n):
@@ -332,12 +343,14 @@ class Caps:
         self.game = game
         self.bags = collections.defaultdict(list)   # group -> [(size, IsGet flag, row id)]
         self.magic = []                             # [(meter, IsGet flag)]
+        self.stock_of = {}                          # IsGet flag -> the row's StockNum flag
         for row in rows:
             get = game.data.find("IsGet." + row["__RowId"])
             if get is None:
                 continue
             if row.get("AfterExpansionMaxNum") and row.get("MaxNumGameData"):
                 self.bags[row["MaxNumGameData"]].append((row["AfterExpansionMaxNum"], get, row["__RowId"]))
+                self.stock_of[get] = game.data.find("PouchData.%s.StockNum" % row["__RowId"])
             if row.get("MPMax"):
                 self.magic.append((row["MPMax"], get))
         self.meter = game.data.find("PlayerStatus.MPMax")
@@ -370,7 +383,7 @@ CATEGORY_TITLES = collections.OrderedDict([
     ("heart-pieces", "Heart pieces"), ("rupees", "Rupees"), ("chests", "Chests opened"), ("skulltulas", "Gold Skulltulas"),
     ("dungeons", "Dungeon maps, compasses and boss keys"), ("small-keys", "Small keys"), ("bosses", "Bosses beaten"),
     ("enemies", "Hall of Fallen Foes (enemies defeated)"),
-    ("story", "Story"), ("side-quests", "Side quests"),
+    ("story", "Story"), ("side-quests", "Side quests"), ("mini-games", "Mini-games"),
 ])
 # what the game's RSDB/Challenge calls its two kinds of quest (the hash of the word; no other kind is named)
 QUEST_KIND = {murmur3("Main"): "story", murmur3("Sub"): "side-quests"}
@@ -384,6 +397,7 @@ ITEM_ROWS = ("Item_", "Weapon_", "Armor_")   # (the other rows of the game's pou
 class Category:
     def __init__(self, ident):
         self.id, self.title, self.entries = ident, CATEGORY_TITLES[ident], []
+        self.counted = ident != "mini-games"     # (they go back to Ready each time: listed, never part of 100%)
 
     def areas(self):
         out = collections.OrderedDict()
@@ -512,7 +526,9 @@ class Catalogue:
                     cat = "equipment"
                 else:
                     cat = "items"
-            self.cats[cat].entries.append(Item(cat, row, game.names.of(name), get, stock, self.caps))
+            item = Item(cat, row, game.names.of(name), get, stock, self.caps)
+            item.mirror = data.find("CaptionData.Item." + name)
+            self.cats[cat].entries.append(item)
         for cat in ("equipment", "items", "masks", "upgrades", "songs", "quest"):
             self.cats[cat].entries.sort(key=lambda e: e.label.lower())
 
@@ -621,8 +637,11 @@ class Catalogue:
                 flag = data.find("DefeatedEnemyNum." + gy)
                 if flag is not None:
                     seen.add(m.group(1))
+                    area = area_of(banc)
+                    companions = [e for e in self.cats["heart-containers"].entries if e.area == area]
+                    companions += [e for e in self.cats["dungeons"].entries if e.area == area and e.ident == "bosskey"]
                     self.cats["bosses"].entries.append(
-                        CountEntry("bosses", area_of(banc), m.group(1), game.names.of(gy), flag))
+                        CountEntry("bosses", area, m.group(1), game.names.of(gy), flag, companions))
         self.cats["bosses"].entries.sort(key=lambda e: (e.area, e.ident))
         # the Hall of Fallen Foes: one statue for each enemy the game counts the defeats of (the bosses are the ones above)
         done = set()
@@ -642,12 +661,10 @@ class Catalogue:
             flag = game.data.find("Step_" + name)
             if flag is None or not game.enum_values(flag):
                 continue
-            kind = QUEST_KIND.get(row.get("Category"))
-            if kind is None:
-                continue          # (the mini-games and tutorials: state machines that go back to Ready, never finished)
-            self.cats[kind].entries.append(StepEntry(kind, "", name, humanize(re.sub(r"^(SubEvent|Minigame)_", "", name)), flag, game,
+            kind = QUEST_KIND.get(row.get("Category"), "mini-games")
+            self.cats[kind].entries.append(StepEntry(kind, "", name, humanize(re.sub(r"^(SubEvent|Mini[Gg]ame)_", "", name)), flag, game,
                                                      (row.get("Steps") or [{}])[-1].get("Name")))
-        for kind in ("story", "side-quests"):
+        for kind in ("story", "side-quests", "mini-games"):
             self.cats[kind].entries.sort(key=lambda e: e.ident)
 
     # -- the status flags the tool reads and writes by name
@@ -682,7 +699,7 @@ class Catalogue:
         """The entries a TARGET names: all, a category, a category and area, one entry id."""
         t = target.strip().strip("/").lower()
         if t == "all":
-            return [e for c in self.cats.values() for e in c.entries]
+            return [e for c in self.cats.values() if c.counted for e in c.entries]     # (the mini-games are asked for by name)
         if t in self.by_id:
             return [self.by_id[t]]
         parts = t.split("/")
@@ -782,9 +799,12 @@ def evaluate(game, cat, slot):
         row = {"id": c.id, "title": c.title, "have": have, "of": of, "note": None,
                "areas": [{"area": k, "have": v[0], "of": v[1]} for k, v in areas.items() if k],
                "missing": missing, "unreadable": unreadable}
-        if row["have"] < row["of"]:
+        if c.counted and row["have"] < row["of"]:
             complete = False
             missing_total += row["of"] - row["have"]
+        row["counted"] = c.counted
+        if not c.counted:
+            row["note"] = "not counted for 100%: they go back to the start each time"
         rows.append(row)
     out["categories"] = rows
     out["complete"] = complete
@@ -813,7 +833,7 @@ def render(report, missing_only=False):
         if not c["of"] and not c["unreadable"]:
             continue
         done = c["have"] >= c["of"]
-        if missing_only and done:
+        if missing_only and (done or not c.get("counted", True)):
             continue
         lines.append("  %-38s %s of %s%s" % (c["title"], c["have"], c["of"], "" if not c.get("note") else "   (%s)" % c["note"]))
         if not done:
@@ -852,6 +872,9 @@ def sync_caption(cat, slot):
         h, v = murmur3(name), sav.get(cat.flags[flag]) if cat.flags[flag] is not None else None
         if cap.has(h) and v is not None:
             cap.set(h, v)
+    for e in (e for c in cat.cats.values() for e in c.entries if isinstance(e, Item) and e.mirror is not None):
+        if cap.has(e.mirror) and sav.has(e.get):
+            cap.set(e.mirror, bool(sav.get(e.get)))
 
 
 def do_targets(game, slot, edit, targets, on):

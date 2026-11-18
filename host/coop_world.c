@@ -826,7 +826,7 @@ static void restart_life(CoopWorldEnemy *e, uint32_t gen) {
    so this is a boss that only unready copies list): nobody can decide its death. */
 static int orphaned(const CoopWorld *w, const CoopWorldEnemy *e) {
     if (!e->started) return 0;
-    return (coop_owner_listers(&w->owner, e->id) & 1u << w->room.self) && !coop_owner_ready_listers(&w->owner, e->id);
+    return (coop_owner_listers(&w->owner, e->id) & 1u << w->room.self) && !coop_owner_ready_listers(&w->owner, e->id) && !coop_owner_downed_listers(&w->owner, e->id);
 }
 
 /* Once a frame, after the engines: a life the room ended leaves the election (the engine is told once), a life that ended without a death starts over, a life

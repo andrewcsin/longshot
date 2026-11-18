@@ -134,6 +134,13 @@ MUTATIONS = {
     "damage-rule-another-rule-taken": [("coop_world.c", "if (p[0] != COOP_RULE_DAMAGE) continue;", "")],
     "damage-rule-without-epoch-taken": [("coop_world.c", "if (!rules || !rules->epoch) return 0;   /* rules with no epoch are no rules */", "if (!rules) return 0;")],
     "damage-rule-count-unchecked": [("coop_world.c", "    if (rules->features.count > COOP_FEATURE_MAX) return 0;   /* (read as coop_world_difficulty reads rule 51) */\n", "")],
+    # ---- K11: a ready member that is downed holds a boss's fight
+    "downed-lister-not-counted": [("coop_world.c", " && !coop_owner_ready_listers(&w->owner, e->id) && !coop_owner_downed_listers(&w->owner, e->id);", " && !coop_owner_ready_listers(&w->owner, e->id);")],
+    "downed-lister-dead-counted": [("coop_owner.c", "(x->status & COOP_OWNER_ST_DOWNED) && !(x->status & COOP_OWNER_ST_DEAD) &&", "(x->status & COOP_OWNER_ST_DOWNED) &&")],
+    "downed-lister-unready-counted": [("coop_owner.c", "listed(o, b, m, o->now) &&\n                !(b->flags[m] & COOP_OBJ_UNREADY))\n                mask |= 1u << m;\n        }", "listed(o, b, m, o->now))\n                mask |= 1u << m;\n        }")],
+    "downed-lister-unlisted-counted": [("coop_owner.c", "(x->status & COOP_OWNER_ST_DOWNED) && !(x->status & COOP_OWNER_ST_DEAD) && listed(o, b, m, o->now) &&", "(x->status & COOP_OWNER_ST_DOWNED) && !(x->status & COOP_OWNER_ST_DEAD) &&")],
+    "downed-lister-any-status-counted": [("coop_owner.c", "(x->status & COOP_OWNER_ST_DOWNED) && !(x->status & COOP_OWNER_ST_DEAD) &&", "x->status && !(x->status & COOP_OWNER_ST_DEAD) &&")],
+    "downed-lister-up-still-held": [("coop_owner.c", "(x->status & COOP_OWNER_ST_DOWNED) && !(x->status & COOP_OWNER_ST_DEAD) &&", "!(x->status & COOP_OWNER_ST_DEAD) &&")],
     # ---- enemies: listing, the first number, the cap
     "enemy-bit-ignored-when-listing": [("coop_world.c", "if (!coop_world_on(w, boss ? COOP_WORLD_BOSSES : COOP_WORLD_ENEMIES) || id.session || !id.key", "if (id.session || !id.key")],
     "made-object-listed": [("coop_world.c", "|| id.session || !id.key || !base_life ||", "|| !id.key || !base_life ||")],
@@ -275,9 +282,9 @@ MUTATIONS = {
     # ---- the owner's seed to a game that lists an enemy
     # ---- a boss's life that nobody that is ready is in ends without a death (abandon, RESET)
     "orphan-before-the-life-starts": [("coop_world.c", "if (!e->started) return 0;", "if (0) return 0;")],
-    "orphan-not-listed-by-this-game": [("coop_world.c", "return (coop_owner_listers(&w->owner, e->id) & 1u << w->room.self) && !coop_owner_ready_listers(&w->owner, e->id);", "return !coop_owner_ready_listers(&w->owner, e->id);")],
-    "orphan-with-a-ready-member-there": [("coop_world.c", "return (coop_owner_listers(&w->owner, e->id) & 1u << w->room.self) && !coop_owner_ready_listers(&w->owner, e->id);", "return (coop_owner_listers(&w->owner, e->id) & 1u << w->room.self) != 0;")],
-    "orphan-counts-the-unready-members": [("coop_world.c", "return (coop_owner_listers(&w->owner, e->id) & 1u << w->room.self) && !coop_owner_ready_listers(&w->owner, e->id);", "return (coop_owner_listers(&w->owner, e->id) & 1u << w->room.self) && !(coop_owner_listers(&w->owner, e->id) & ~(1u << w->room.self));")],
+    "orphan-not-listed-by-this-game": [("coop_world.c", "return (coop_owner_listers(&w->owner, e->id) & 1u << w->room.self) && !coop_owner_ready_listers(&w->owner, e->id) && !coop_owner_downed_listers(&w->owner, e->id);", "return !coop_owner_ready_listers(&w->owner, e->id) && !coop_owner_downed_listers(&w->owner, e->id);")],
+    "orphan-with-a-ready-member-there": [("coop_world.c", "return (coop_owner_listers(&w->owner, e->id) & 1u << w->room.self) && !coop_owner_ready_listers(&w->owner, e->id) && !coop_owner_downed_listers(&w->owner, e->id);", "return (coop_owner_listers(&w->owner, e->id) & 1u << w->room.self) != 0;")],
+    "orphan-counts-the-unready-members": [("coop_world.c", "return (coop_owner_listers(&w->owner, e->id) & 1u << w->room.self) && !coop_owner_ready_listers(&w->owner, e->id) && !coop_owner_downed_listers(&w->owner, e->id);", "return (coop_owner_listers(&w->owner, e->id) & 1u << w->room.self) && !(coop_owner_listers(&w->owner, e->id) & ~(1u << w->room.self));")],
     "abandon-timer-never-restarts": [("coop_world.c", "        } else {\n            e->orphan_ms = 0;\n        }\n    }\n}", "        }\n    }\n}")],
     "abandon-timer-never-starts": [("coop_world.c", "e->orphan_ms = now ? now : 1;", "e->orphan_ms = 0;")],
     "abandon-after-10-s": [("coop_world.h", "COOP_WORLD_ABANDON_MS = 20000", "COOP_WORLD_ABANDON_MS = 10000")],

@@ -2259,6 +2259,91 @@ static void abandon_waits_while_a_ready_member_is_there(void) {
     puts("PASS world bosses: the 20 s start again with a ready member, and a ready game, a game that does not list it, a life that has not started and an ordinary enemy are never abandoned; two unready games end it once");
 }
 
+static void abandon_waits_while_a_ready_member_is_downed(void) {
+    /* K11: a ready member that is downed owns nothing (it is unfit) but is not gone: it may be got up, so the 20 s do not start while it bleeds out. A dead one, one that
+       left and a downed one that lists it unready do not hold the fight: the old rule, where nobody is downed, is the one the tests above pin */
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss_unready(2, 5, LIFE21);
+    step(4000);
+    assert(hit(1, 5, 1) == 2050);
+    step(1000);
+    assert(view_of(2, 5).started && !view_of(2, 5).ready);
+    room[1].status = COOP_OWNER_ST_DOWNED;
+    step(60000);                                                                                 /* a bleed-out of 45 s and more: A is there, ready, and may get up */
+    assert(resets_sent(2) == 0 && view_of(2, 5).gen == 1 && view_of(2, 5).started && total_of(2, 5) == 50);
+    room[1].status = 0;                                                                          /* A is up: fit again, the fight goes on */
+    step(30000);
+    assert(resets_sent(2) == 0 && view_of(2, 5).gen == 1 && view_of(2, 5).started && view_of(2, 5).total == 50);
+    room[1].status = COOP_OWNER_ST_DOWNED;
+    step(1000);
+    leave(1);                                                                                    /* A leaves while it is downed: nobody is there, the 20 s run out */
+    step(19000);
+    assert(resets_sent(2) == 0 && view_of(2, 5).gen == 1 && view_of(2, 5).started);
+    step(2000);
+    assert(resets_sent(2) == 1 && view_of(2, 5).gen == 2 && !view_of(2, 5).started);
+    /* a dead member does not hold it */
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss_unready(2, 5, LIFE21);
+    step(4000);
+    assert(hit(1, 5, 1) == 2050);
+    step(1000);
+    room[1].status = COOP_OWNER_ST_DEAD | COOP_OWNER_ST_DOWNED;                                  /* (a downed player that died says both) */
+    step(19000);
+    assert(resets_sent(2) == 0 && view_of(2, 5).gen == 1);
+    step(3000);
+    assert(resets_sent(2) == 1 && view_of(2, 5).gen == 2 && !view_of(2, 5).started);
+    /* a paused one (unfit, as before) does not hold it either: only a downed one is a player that may be got up */
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss_unready(2, 5, LIFE21);
+    step(4000);
+    assert(hit(1, 5, 1) == 2050);
+    step(1000);
+    room[1].status = COOP_OWNER_ST_PAUSED;
+    step(19000);
+    assert(resets_sent(2) == 0 && view_of(2, 5).gen == 1);
+    step(3000);
+    assert(resets_sent(2) == 1 && view_of(2, 5).gen == 2 && !view_of(2, 5).started);
+    /* a downed member whose copy is unready does not hold it either (it is no more in the fight than the game that waits) */
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss_unready(2, 5, LIFE21);
+    step(4000);
+    assert(hit(1, 5, 1) == 2050);
+    step(1000);
+    unload(1, 5), load_boss_unready(1, 5, LIFE21);
+    step(2000);
+    room[1].status = COOP_OWNER_ST_DOWNED;
+    step(30000);
+    assert(resets_sent(2) + resets_sent(1) >= 1 && view_of(2, 5).gen == 2);
+    /* a downed member that stops listing it (the copy is gone) does not hold it */
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss_unready(2, 5, LIFE21);
+    step(4000);
+    assert(hit(1, 5, 1) == 2050);
+    step(1000);
+    room[1].status = COOP_OWNER_ST_DOWNED;
+    unload(1, 5);
+    step(8000);
+    assert(resets_sent(2) == 0 && view_of(2, 5).gen == 1);
+    step(30000);
+    assert(resets_sent(2) == 1 && view_of(2, 5).gen == 2 && !view_of(2, 5).started);
+    puts("PASS world bosses: a ready member that is downed holds the fight (no abandon while it bleeds out, nor after it is up); one that left, one that is dead and one whose copy is unready do not");
+}
+
 static void a_restarted_life_is_told_again(void) {
     /* a ready owner whose ledger learns that its life ended (the abandoned generation reached it) starts over, and tells a lister that never left the new life as it
        told it the first: its marks are not kept for a life that has not started (white box: the abandon is put into the owner's own ledger) */
@@ -2901,6 +2986,7 @@ int main(void) {
     handover_state_carries_the_percentage();
     abandon_an_orphaned_boss();
     abandon_waits_while_a_ready_member_is_there();
+    abandon_waits_while_a_ready_member_is_downed();
     reset_proof_at_the_receiver();
     a_restarted_life_is_told_again();
     waiting_keeps_lives();

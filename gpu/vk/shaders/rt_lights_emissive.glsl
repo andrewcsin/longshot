@@ -20,7 +20,7 @@
 const uint kEmissivePaneLight = 96u;   // (rt_light_grid.h kPaneLightWords: kPatchesMax * kPatchWords)
 const uint kEmissiveHead = 16u, kEmissiveSlotWords = 128u, kEmissiveLightWords = 16u, kEmissiveTriWords = 12u;
 const uint kEmissiveNoSlot = 0xffffffffu;
-const uint kEmissiveOneSided = 1u, kEmissiveHasSlot = 2u, kEmissiveGuess = 4u, kEmissiveEstimate = 4u, kEmissiveBulb = 8u, kEmissiveClosed = 16u, kEmissiveTwoSided = 32u;   // (rt_emissive.h Flags)
+const uint kEmissiveOneSided = 1u, kEmissiveHasSlot = 2u, kEmissiveGuess = 4u, kEmissiveEstimate = 4u, kEmissiveBulb = 8u, kEmissiveClosed = 16u, kEmissiveTwoSided = 32u, kEmissiveBothFaces = 64u;   // (rt_emissive.h Flags)
 
 struct RtEmissive {
     uint first, count, slot, flags;   // (the first triangle's number, how many, the material slot or kEmissiveNoSlot, the flags)
@@ -129,7 +129,7 @@ float rt_emissive_target(RtEmissive em, vec3 emission, vec3 P, vec3 N, float cut
     const float s = min(em.radius / max(dist, 1e-4), 1.0);
     const bool inside = dist <= em.radius;
     const float cos_r = inside ? 1.0 : rt_emissive_cos_bound(dot(N, L), s);
-    const bool two_sided = (em.flags & (kEmissiveClosed | kEmissiveTwoSided)) != 0u || dot(em.normal, em.normal) < 0.5;
+    const bool two_sided = (em.flags & (kEmissiveClosed | kEmissiveTwoSided | kEmissiveBothFaces)) != 0u || dot(em.normal, em.normal) < 0.5;
     const float cos_e = two_sided || inside ? 1.0 : rt_emissive_cos_bound(dot(em.normal, -L), s);
     const float t = dot(emission, vec3(0.2126, 0.7152, 0.0722)) * em.area * cos_r * cos_e / (d2 + em.area);
     return t >= cut ? t : 0.0;
@@ -139,6 +139,7 @@ float rt_emissive_target(RtEmissive em, vec3 emission, vec3 P, vec3 N, float cut
 /// radiance the sprite shows face on, so a sprite that faces the camera does not light the room as a flat panel that faces the camera, and one seen edge on does not go dark; for any other light the cosine by
 /// its sign (rt_emissive_cos_e). The one function the direction rule lives in
 float rt_emissive_cos_emit(uint flags, vec3 np, vec3 Lv) {
+    if ((flags & kEmissiveBothFaces) != 0u) return abs(dot(np, Lv));   // (a glass pane: either face radiates, with its cosine)
     return (flags & kEmissiveTwoSided) != 0u ? 1.0 : max(dot(np, -Lv), 0.0);
 }
 

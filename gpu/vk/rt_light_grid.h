@@ -502,7 +502,7 @@ private:
             }
             if (e.slot == rt_emissive::kNoSlot || !e.slot_has_record) continue;   // (a surface with no record is not in the list)
             s.tris = e.tris.get();
-            s.flags = (e.flat ? rt_emissive::kOneSided : rt_emissive::kClosed) | rt_emissive::kHasSlot, s.slot = e.slot;
+            s.flags = (e.glass ? rt_emissive::kBothFaces : e.flat ? rt_emissive::kOneSided : rt_emissive::kClosed) | rt_emissive::kHasSlot, s.slot = e.slot;
             if (e.slot_estimate) s.flags |= rt_emissive::kEstimate;
         }
         for (Entry& en : entries_) base_of(en.e, en.emitted);

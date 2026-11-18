@@ -1,13 +1,13 @@
 #version 460
-// What a flame draw adds to the picture (vk_rt_path.cpp flame_measure_hook; docs/ray-tracing.md, The flame as a mesh, with its colour measured). The flame programs of the game that are meshes (the torch's
-// a2debe06673a442c) have a fragment stage that is a ramp over a density read from screen-space buffers: no point of their mesh can be asked for a colour, the picture says it. Three modes, one dispatch
-// each, around the draw:
-//   0 copy     the scene's colour into the copy (the draw has not been drawn yet), the sums to zero
-//   1 reduce   (after the draw) the rise of every channel against the copy, held to 0 .. kClamp, of the pixels where one channel rose by more than kChange: summed (fixed point, 1/kScale) with a count
-//   2 finish   one invocation: the mean over the counted pixels is the flame's emission record (alpha 1) in the slot. With fewer than kMinPixels changed the flame is covered (Link in front of it, the draw's
-//              pixels failing the depth test): the record of the last good frame STANDS (a flame that is covered still burns); mode 3 is the old rule, the record off then (flamehold=0). The mean, the count
-//              and the slot are also written to the host-visible result, read back some frames later (the light's ranking and the status line)
-//   3 finish   as 2, with the record off when fewer than kMinPixels changed
+// What the measured draws of a run add to the picture (vk_rt_path.cpp flame_measure_hook; docs/ray-tracing.md, The general rule for emitters). A draw that writes a colour of its own that no point of its mesh can be asked
+// for (the torch's ramp over a density from screen-space buffers) is measured from the picture. ONE measurement serves all the measured draws of a run of consecutive draws: the colour is copied before the first of
+// them and compared after the last. Each draw has a rectangle of the picture (its mesh's projection); the draws whose rectangles overlap are one group (a flame's body and its glow), and a pixel belongs to the one
+// group whose rectangle holds it. Modes, one dispatch each:
+//   0 copy     the picture into the copy, all the groups' sums to zero
+//   1 reduce   the rise of every channel against the copy, held to 0 .. kClamp, of the pixels where one channel rose by more than kChange: summed (fixed point, 1/kScale) with a count, for the group of the pixel
+//   2 finish   one invocation a draw: the mean over its group's counted pixels, times the draw's share of the group, is its emission record (alpha 1). With fewer pixels than the group's `need` (kPartial of what
+//              a fully seen flame changes: covered, or only its dim edge left) the last record STANDS; mode 3 is the old rule, the record off below kMinPixels (flamehold=0). The mean, the group's pixels and the
+//              slot are also written to the host-visible result, read back some frames later
 // The numbers are rt_flame_mesh.h's (tests/test_rt_flame_mesh.cpp has the same reduction on the CPU).
 layout(local_size_x = 8, local_size_y = 8) in;
 #ifdef RGBA16F
@@ -18,49 +18,65 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0, FMT) uniform image2D scene;
 layout(binding = 1, FMT) uniform image2D copy;
 layout(binding = 2, std430) buffer Materials { vec4 m[]; } materials;
-layout(binding = 3, std430) buffer Sums { uint s[8]; } sums;
+layout(binding = 3, std430) buffer Sums { uint s[64]; } sums;         // (16 groups of red, green, blue, pixels)
 layout(binding = 4, std430) buffer Result { uint r[]; } res;
-layout(push_constant) uniform Push { int mode; uint slot; uint res_at; int width; int height; uint need; } pc;
+layout(binding = 5, std430) readonly buffer Groups { vec4 rect[16]; uvec4 need[4]; } groups;                       // (rectangles in fractions of the picture; the pixels a group must change)
+layout(binding = 6, std430) readonly buffer Jobs { uvec4 a[16]; vec4 b[16]; } jobs;                              // (a: slot, group, the result's place, valid; b: the draw's share of its group, the group's area)
+layout(push_constant) uniform Push { int mode; int width; int height; int njobs; int ngroups; } pc;
 
 const float kChange = 1.0e-4, kScale = 256.0, kClamp = 8.0;
 const uint kMinPixels = 4u;
 
-shared uint s_sum[4];
+shared uint s_sum[64];
 
 void main() {
     const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    if (pc.mode >= 2) {   // finish (2: a covered flame keeps its record; 3: it goes off)
-        if (p != ivec2(0)) return;
-        const uint n = sums.s[3];
+    if (pc.mode >= 2) {   // finish: one invocation of the first row a draw
+        if (p.y != 0 || p.x >= pc.njobs) return;
+        const uvec4 a = jobs.a[p.x];
+        if (a.w == 0u) return;
+        const uint g = min(a.y, 15u);
+        const uint n = sums.s[g * 4u + 3u];
         vec3 mean = vec3(0.0);
-        if (n >= kMinPixels) mean = vec3(float(sums.s[0]), float(sums.s[1]), float(sums.s[2])) / (kScale * float(n));
+        if (n >= kMinPixels) mean = vec3(float(sums.s[g * 4u]), float(sums.s[g * 4u + 1u]), float(sums.s[g * 4u + 2u])) / (kScale * float(n));
         uint n_ok = n;
         if (any(isnan(mean)) || any(isinf(mean))) mean = vec3(0.0), n_ok = 0u;
-        // (mode 2: the frame replaces the record only when it saw the flame in full: at least pc.need pixels, the share of what a fully visible flame changes scaled by its projected area now; fewer (Link covers
-        // most of it: the pixels left are its dim edge) and the last full record stands. Mode 3: the old rule, any 4 pixels, and the record off below that)
-        const uint least = pc.mode == 2 ? max(pc.need, kMinPixels) : kMinPixels;
+        const float share = jobs.b[p.x].x;
+        const vec3 record = mean * share;
+        // (mode 2: the frame replaces the record only when it saw the flame in full: at least the group's `need` pixels (the share of what a fully visible flame changes, scaled by its projected area now); fewer
+        // and the last full record stands. Mode 3: the old rule, any 4 pixels, and the record off below that)
+        const uint need = groups.need[g >> 2u][g & 3u];
+        const uint least = pc.mode == 2 ? max(need, kMinPixels) : kMinPixels;
         const bool on = n_ok >= least && any(greaterThan(mean, vec3(0.0)));
-        if (on) materials.m[4096u + min(pc.slot, 4095u)] = vec4(clamp(mean, vec3(0.0), vec3(1000.0)), 1.0);
-        else if (pc.mode == 3) materials.m[4096u + min(pc.slot, 4095u)] = vec4(0.0);
-        res.r[pc.res_at] = floatBitsToUint(mean.r), res.r[pc.res_at + 1u] = floatBitsToUint(mean.g), res.r[pc.res_at + 2u] = floatBitsToUint(mean.b);
-        res.r[pc.res_at + 3u] = n, res.r[pc.res_at + 4u] = pc.slot;
+        const uint slot = min(a.x, 4095u);
+        if (on) materials.m[4096u + slot] = vec4(clamp(record, vec3(0.0), vec3(1000.0)), 1.0);
+        else if (pc.mode == 3) materials.m[4096u + slot] = vec4(0.0);
+        const uint at = a.z;
+        res.r[at] = floatBitsToUint(record.r), res.r[at + 1u] = floatBitsToUint(record.g), res.r[at + 2u] = floatBitsToUint(record.b);
+        res.r[at + 3u] = n, res.r[at + 4u] = a.x, res.r[at + 5u] = floatBitsToUint(jobs.b[p.x].y);
         return;
     }
     const bool inside = p.x < pc.width && p.y < pc.height;
     if (pc.mode == 0) {   // copy
         if (inside) imageStore(copy, p, imageLoad(scene, p));
-        if (p == ivec2(0)) sums.s[0] = 0u, sums.s[1] = 0u, sums.s[2] = 0u, sums.s[3] = 0u;
+        if (p.y == 0 && p.x < 64) sums.s[p.x] = 0u;
         return;
     }
     // reduce
-    if (gl_LocalInvocationIndex < 4u) s_sum[gl_LocalInvocationIndex] = 0u;
+    if (gl_LocalInvocationIndex < 64u) s_sum[gl_LocalInvocationIndex] = 0u;
     barrier();
     if (inside) {
-        const vec3 d = clamp(imageLoad(scene, p).rgb - imageLoad(copy, p).rgb, vec3(0.0), vec3(kClamp));
-        if (d.r > kChange || d.g > kChange || d.b > kChange) {
-            atomicAdd(s_sum[0], uint(d.r * kScale)), atomicAdd(s_sum[1], uint(d.g * kScale)), atomicAdd(s_sum[2], uint(d.b * kScale)), atomicAdd(s_sum[3], 1u);
+        const vec2 f = (vec2(p) + 0.5) / vec2(float(pc.width), float(pc.height));
+        for (int g = 0; g < pc.ngroups && g < 16; g++) {
+            const vec4 r = groups.rect[g];
+            if (f.x < r.x || f.x >= r.z || f.y < r.y || f.y >= r.w) continue;
+            const vec3 d = clamp(imageLoad(scene, p).rgb - imageLoad(copy, p).rgb, vec3(0.0), vec3(kClamp));
+            if (d.r > kChange || d.g > kChange || d.b > kChange) {
+                atomicAdd(s_sum[g * 4 + 0], uint(d.r * kScale)), atomicAdd(s_sum[g * 4 + 1], uint(d.g * kScale)), atomicAdd(s_sum[g * 4 + 2], uint(d.b * kScale)), atomicAdd(s_sum[g * 4 + 3], 1u);
+            }
+            break;   // (the groups' rectangles are disjoint)
         }
     }
     barrier();
-    if (gl_LocalInvocationIndex < 4u && s_sum[gl_LocalInvocationIndex] != 0u) atomicAdd(sums.s[gl_LocalInvocationIndex], s_sum[gl_LocalInvocationIndex]);
+    if (gl_LocalInvocationIndex < 64u && s_sum[gl_LocalInvocationIndex] != 0u) atomicAdd(sums.s[gl_LocalInvocationIndex], s_sum[gl_LocalInvocationIndex]);
 }

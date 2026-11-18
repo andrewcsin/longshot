@@ -16,7 +16,9 @@ The modules register into it, and the order their additions go in is written her
     not), joins(state, text, dead) whether an instruction joins the run, region(lifter, state, run) the C of a finished run;
   - START: called with (lifter, entry) before a function is written;
   - HEAD: lines put right after a function's head ("void f_X(Ctx ...) {"), in HEAD_ORDER: entry_hooks' call first, then
-    lift_fixes' goto, as the two wrappers left them. A hook returns its line, or None for none;
+    lift_fixes' goto, as the two wrappers left them. A hook returns its line, or None for none. They go in before the
+    kit's localize_regs declares the register locals after the head, so with local registers the locals are loaded
+    before a goto among them (the wrappers put them before the declarations, and the goto jumped over the loads);
   - TEXT: passes over a function's finished text, in TEXT_ORDER.
 install() puts emit in place of the kit's method, once. The lift's new processes (nx2/chunks.py spawn_emit) run nx2/lift.py's
 module level again and register the same hooks; fingerprint() is what nx2/chunks.py's _identities compares.
@@ -76,16 +78,19 @@ def fp_is_frame(text):
 
 
 def emit(self, e, texts):
-    """C text of one function, and the set of C names it calls: emit_function's, with the START, HEAD and TEXT hooks"""
+    """C text of one function, and the set of C names it calls: emit_function's, with the START, HEAD and TEXT hooks.
+    The head lines go in before the kit's localize_regs declares the register locals after the head (emit_function puts
+    them in its lines): a goto among them, lift_fixes' to the entry, then comes after the locals' loads and does not jump
+    over them. A PLT stub, which emit_function writes and returns before that, gets them in its finished text"""
     for f in _lists["start"]:
         f(self, e)
+    self.head_lines = [line for line in (f(self, e) for f in _lists["head"]) if line is not None] or None
     text, refs = emit_function(self, e, texts)
-    if _lists["head"]:
-        lines = [line for line in (f(self, e) for f in _lists["head"]) if line is not None]
-        if lines:
-            head = "void f_%08x(Ctx *__restrict A64_NOESC c) {\n" % e
-            at = text.index(head) + len(head)
-            text = text[:at] + "".join(line + "\n" for line in lines) + text[at:]
+    if self.head_lines:   # (not taken: a PLT stub)
+        head = "void f_%08x(Ctx *__restrict A64_NOESC c) {\n" % e
+        at = text.index(head) + len(head)
+        text = text[:at] + "".join(line + "\n" for line in self.head_lines) + text[at:]
+        self.head_lines = None
     for f in _lists["text"]:
         text = f(self, e, text)
     return text, refs
@@ -235,6 +240,10 @@ def emit_function(self, e, texts):
         if falls and (i + 1 == len(pcs) or pcs[i + 1] != nxt):
             out.append(self.transfer(pc, nxt, labels, body))
     flush()  # (emit)
+    # (emit's head lines right after the head, before localize_regs below declares the register locals there)  # (emit)
+    if getattr(self, "head_lines", None):  # (emit)
+        out[1:1] = self.head_lines  # (emit)
+        self.head_lines = None  # (emit)
     out.append("}")
     text = "\n".join(out)
     if frame:

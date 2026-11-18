@@ -143,10 +143,21 @@ def source(tour, a):
     # the lists the tour moves aside and reads: the notes and play's lists in the game folder's cache/, the shipped one beside the
     # game (and a build from before's loose ones, which the game's start moves into cache/)
     draw, paths, layout = text("gpu/vk/vk_draw.cpp"), text("gpu/vk/vk_paths.h"), text("host/game_layout.c")
-    if 'return strstr(name, "_shipped") ? game_folder_path() + name : cache_path(name);' not in draw or \
-            'std::string pipe_notes_path() { return cache_path("longshot_pipelines.bin"); }' not in draw or \
-            'cache_path(const char* name) { return game_sub_path("cache", name); }' not in paths:
-        fail("the pipeline notes and lists are no longer in the game folder's cache/ (vk_draw.cpp, vk_paths.h)")
+    store, src = text("gpu/vk/shader_store.h"), text("scripts/pipeline_tour.py")
+    # (they go through the shader cache store's paths, which are the game folder's cache/ with the store off: the tour's games
+    # run with LONGSHOT_SHADER_CACHE=0, set after --env and the shell's, so nothing can turn it back on)
+    if 'return strstr(name, "_shipped") ? game_folder_path() + name : shared_cache_path(name);' not in draw or \
+            'std::string pipe_notes_path() { return shader_cache_path("longshot_pipelines.bin"); }' not in draw or \
+            'cache_path(const char* name) { return game_sub_path("cache", name); }' not in paths or \
+            "return (s.stamped == Where::Store ? s.stamp_dir : s.cache_dir) + name;" not in store or \
+            "return (s.shared == Where::Store ? s.shared_dir : s.cache_dir) + name;" not in store or \
+            'if (!value || !*value || !strcmp(value, "0")) return {};' not in store:
+        fail("the pipeline notes and lists are no longer in the game folder's cache/ with the store off (vk_draw.cpp, vk_paths.h, "
+             "shader_store.h)")
+    start = re.search(r"\ndef start_game\(.*?\n(?=def )", src, re.S).group(0)
+    if not re.search(r'full\.update\(\{[^}]*"LONGSHOT_SHADER_CACHE": "0"', start) or \
+            start.find('"LONGSHOT_SHADER_CACHE": "0"') < start.find("full = run_environ(os.environ, env)"):
+        fail("the tour's games may use the shader cache store, whose notes and lists the tour does not move aside (start_game)")
     if tour.LIST != "cache/longshot_pipeline_states.bin" or tour.LIST not in tour.STATE_FILES:
         fail("the tour's list is not cache/longshot_pipeline_states.bin: %s" % tour.LIST)
     if "for (const uint64_t key : computes_read())" not in draw:

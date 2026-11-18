@@ -18,6 +18,8 @@
 #pragma once
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -132,27 +134,39 @@ inline std::string root_from_env(const char* value) {
 /// can tell a folder in use the same way whatever it calls the path (the launcher before it lets a stamp go, scripts/shader_store.py):
 /// on Windows kept open with no sharing (another open of it fails), elsewhere locked with flock. Elsewhere a lock taken on a .lock
 /// whose folder was renamed aside meanwhile (let_go: opened before the rename, locked after it) is not that folder's: the folder is
-/// made again and its new .lock taken
+/// made again and its new .lock taken. A lock only looked at (held_elsewhere, scripts/shader_store.py ls and prune, another game's
+/// let_go: each holds it for a moment) is tried again for about a second, rather than this run falling back to its own cache/ and,
+/// with an empty one, preparing everything; a running game holds it for good, and costs a start that second
 inline bool hold(const std::string& dir) {
+    constexpr int kTries = 10;   // (100 ms apart)
 #ifdef _WIN32
-    const HANDLE held = CreateFileA((dir + ".lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
-                                    FILE_ATTRIBUTE_NORMAL, nullptr);
-    return held != INVALID_HANDLE_VALUE;   // (the handle stays open: the folder is this process's until it ends)
+    for (int i = 0; i < kTries; i++) {
+        if (i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const HANDLE held = CreateFileA((dir + ".lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (held != INVALID_HANDLE_VALUE) return true;   // (the handle stays open: the folder is this process's until it ends)
+        if (GetLastError() != ERROR_SHARING_VIOLATION) return false;
+    }
+    return false;
 #else
-    for (int tries = 0; tries < 2; tries++) {
+    for (int busy = 0, aside = 0; busy < kTries && aside < 2;) {
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         const std::string lock = dir + ".lock";
         const int fd = open(lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
         if (fd < 0) return false;
         if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            const bool held_now = errno == EWOULDBLOCK;   // (before close, which may set errno)
             close(fd);
-            return false;
+            if (!held_now) return false;
+            if (++busy < kTries) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
         }
         struct stat held, there;
         if (fstat(fd, &held) == 0 && stat(lock.c_str(), &there) == 0 && held.st_dev == there.st_dev && held.st_ino == there.st_ino)
             return true;
         close(fd);   // (the folder it was in went aside: try the one at dir)
+        aside++;
     }
     return false;
 #endif
@@ -243,6 +257,44 @@ inline std::string free_play_name(const std::string& dir) {
     }
 }
 
+/// (consume) cache/'s caches made for another stamp: the program cache (its head's stamp at 8) and the driver's pipeline cache (its
+/// stamp file), the two that a start without the store drops in place when the translator changed (vk_progcache.cpp disk_init,
+/// vk_draw.cpp pcache_drop_stale). With the store the game reads neither from cache/, so after an update that changes the
+/// translator and turns the store on together they stayed there for good, 8 GB on a Steam Deck, unsaid. They go, as without the
+/// store, and the log says how much. A file whose stamp cannot be read (0) is left: nothing says it is another translator's
+inline void drop_other_stamp(State& s) {
+    const std::string& from = s.cache_dir;
+    uintmax_t bytes = 0;
+    size_t files = 0;
+    const auto drop = [&](const std::string& name) {
+        std::error_code ec;
+        const uintmax_t n = std::filesystem::file_size(from + name, ec);
+        if (!ec && std::filesystem::remove(from + name, ec)) bytes += n, files++;
+    };
+    for (const char* bin : {"longshot_programs.bin", "longshot_programs.zst.bin"}) {
+        const uint64_t made_for = read_u64(from + bin, 8);
+        if (made_for && made_for != s.stamp) {
+            const std::string idx = std::string(bin, strlen(bin) - 3) + "idx";   // (its index goes with it)
+            drop(bin), drop(idx);
+        }
+    }
+    const uint64_t pipelines_for = read_u64(from + "longshot_vk_pipelines.stamp", 0);
+    if (pipelines_for && pipelines_for != s.stamp) {
+        drop("longshot_vk_pipelines.bin");
+        std::error_code ec;
+        std::vector<std::string> play;
+        for (std::filesystem::directory_iterator i(from, ec), end; !ec && i != end; i.increment(ec)) {
+            const std::string name = i->path().filename().string();
+            if (name.rfind(kPlayPrefix, 0) == 0) play.push_back(name);
+        }
+        for (const auto& name : play) drop(name);
+        drop("longshot_vk_pipelines.stamp");
+    }
+    if (files)
+        s.said.push_back("dropped " + std::to_string(files) + " files made for another translator from " + from + " (" +
+                         std::to_string(bytes >> 20) + " MB), as a start without the store does");
+}
+
 /// (consume) A game folder's cache/ files of this stamp into the store's folder, when that is this process's. The program-side
 /// files (the programs, their index, the module ids, the notes and what goes with them, the prepare's record) move when the
 /// cache/'s program cache was made for this stamp (its head's 8 bytes at 8, vk_progcache.cpp disk_init), and only where the store
@@ -253,6 +305,7 @@ inline std::string free_play_name(const std::string& dir) {
 /// pipeline cache) goes with the notes only: notes merged in are built only when their pipeline cache comes in too, so without
 /// it the store's record goes (as state_list_prepare's notes without pipelines do) and the next start builds them
 inline void consume(State& s) {
+    drop_other_stamp(s);
     const std::string& from = s.cache_dir;
     const std::string& to = s.stamp_dir;
     int moved = 0, pipelines_in = 0;
@@ -379,10 +432,16 @@ inline std::string game_of(const std::string& cache_dir) {
     return cut == std::string::npos ? std::string() : g.substr(0, cut + 1);
 }
 
-/// Where a game folder's marker goes in a stamp's users/: named by the folder's path, holding it
+/// Where a game folder's marker goes in a stamp's users/: named by the folder's path, holding it. On Windows a path's case and
+/// its separators name the same folder, so they are folded; elsewhere /games/A/ and /games/a/ (and a backslash in a name) are other
+/// folders, each its own marker: folded there, one folder's move to another stamp took the other's marker, and its stamp went
 inline std::string user_marker(const std::string& stamp_dir, const std::string& game) {
     uint64_t h = 0xCBF29CE484222325ull;
+#ifdef _WIN32
     for (const char ch : game) h = (h ^ (uint8_t)(ch == '\\' ? '/' : tolower((unsigned char)ch))) * 1099511628211ull;
+#else
+    for (const char ch : game) h = (h ^ (uint8_t)ch) * 1099511628211ull;
+#endif
     return stamp_dir + kUsers + "/" + hex(h);
 }
 

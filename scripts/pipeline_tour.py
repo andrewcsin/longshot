@@ -909,7 +909,11 @@ def start_game(game, run_dir, data, env, prefix=(), timeout=900, ctl=None):
     no_env = os.path.join(run_dir, "empty-env.txt")   # (HOS_ENV_FILE: not the folder's longshot_env.txt, as longshot_ctl's test profile)
     open(no_env, "w").close()
     full = run_environ(os.environ, env)
-    full.update({"XDG_DATA_HOME": data, "HOS_INPUT_LIVE": live, "HOS_CONTROL": sock, "HOS_ENV_FILE": no_env})
+    # (LONGSHOT_SHADER_CACHE=0: the shader cache store off, whatever the shell or dev_packs.py set. The tour moves the game folder's
+    # cache/ notes and lists aside and counts what the run adds there (STATE_FILES); with the store on, the game would read the
+    # store's notes and write its lists there, so a run would start with every earlier note in place and its list would be missed)
+    full.update({"XDG_DATA_HOME": data, "HOS_INPUT_LIVE": live, "HOS_CONTROL": sock, "HOS_ENV_FILE": no_env,
+                 "LONGSHOT_SHADER_CACHE": "0"})
     exe = game_exe(game)
     with open(os.path.join(run_dir, "log.txt"), "wb") as logf:   # (the game has its own copy of the handle)
         proc = subprocess.Popen(list(prefix) + [exe, "--user", user], cwd=game, env=full, stdout=logf, stderr=subprocess.STDOUT,

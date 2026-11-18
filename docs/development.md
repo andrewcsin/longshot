@@ -1152,7 +1152,12 @@ What the game does with it:
 
 - **One game at a time on each part.** A game holds `<stamp>/.lock` and `shared/.lock` while it runs; a second run of the same
   stamp (two folders at once, an A/B) keeps that part's files in its own `cache/`, and the store takes them in at a later start.
-  Such a run leaves the folder's record as it was, so the stamp it used before is still let go at that later start.
+  Such a run leaves the folder's record as it was, so the stamp it used before is still let go at that later start. A lock that
+  something only looks at (`shader_store.py ls`, another game letting a stamp go) is tried again for about a second before a
+  start falls back to its `cache/`.
+- **Another translator's caches leave `cache/`.** The program cache and the driver's pipeline cache that a start without the
+  store drops in place when the translator changed are dropped by the first start that holds the store too (the log says how
+  much), rather than staying in `cache/` unread: an update that changes the translator and turns the store on together.
 - **It takes in a game folder's `cache/`** of the same stamp: the files the store has none of are moved in (a rename on the same
   drive, else a copy); the pipeline notes and the lists the store has get the records it lacks; a pipeline cache goes in as a
   play file, merged at the next start. So the first start with the store moves an existing `cache/` in rather than preparing
@@ -1175,6 +1180,11 @@ For an A/B of two translators at once, the stamps differ, so each keeps its own 
 run keeps its own in its `cache/` until a later start. Two runtimes of one base each register in their own stamp, and the
 base keeps its own; for one game folder switching between two translators, start it with `--shader-cache-keep` so neither
 is let go. To keep them apart from the store altogether, start one with `--shader-cache 0`, or give each a store of its own.
+`scripts/pipeline_tour.py` starts its games with the store off (`LONGSHOT_SHADER_CACHE=0`): it moves the game folder's own notes
+and lists aside and reads what the run adds there.
+
+A game folder's marker in `<stamp>/users/` is named by its path, folded for case and separators on Windows only: on Linux
+`/games/A` and `/games/a` are two folders, each with its own marker.
 
 ### Build times
 

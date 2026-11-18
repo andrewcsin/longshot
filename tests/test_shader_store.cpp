@@ -181,17 +181,37 @@ int main(int argc, char** argv) {
         CHECK(!fs::exists(cache + "longshot_pipelines.bin.built"));
     }
 
-    {   // (another stamp's cache/: nothing of it moves; notes of another stamp are not merged)
+    {   // (another stamp's cache/: nothing of it moves; notes of another stamp are not merged. Its program cache and its driver's
+        // pipeline cache, which a start without the store drops in place, are dropped here too, and said)
         shader_store::state() = {};
         const std::string store3 = top + "store3/", cache = top + "c/cache/", dir = store3 + shader_store::hex(shader_store::folder_key(stamp)) + "/";
         write(cache + "longshot_programs.bin", programs(other));
+        write(cache + "longshot_programs.idx", {'i'});
         write(cache + "longshot_prepared.bin", {'r'});
+        write(cache + "longshot_vk_pipelines.bin", std::vector<char>(32, 'v'));
+        write(cache + "longshot_vk_pipelines_play_3.bin", {'p'});
+        write(cache + "longshot_vk_pipelines.stamp", std::vector<char>((char*)&other, (char*)&other + 8));
         write(dir + "longshot_pipelines.bin", notes(stamp, {0}));
         write(cache + "longshot_pipelines.bin", notes(other, {5}));
-        shader_store::open_stamped(store3.c_str(), cache, stamp);
-        CHECK(fs::exists(cache + "longshot_programs.bin") && !fs::exists(dir + "longshot_programs.bin"));
+        auto& s = shader_store::open_stamped(store3.c_str(), cache, stamp);
+        CHECK(!fs::exists(cache + "longshot_programs.bin") && !fs::exists(cache + "longshot_programs.idx"));
+        CHECK(!fs::exists(dir + "longshot_programs.bin"));
+        CHECK(!fs::exists(cache + "longshot_vk_pipelines.bin") && !fs::exists(cache + "longshot_vk_pipelines_play_3.bin"));
+        CHECK(!fs::exists(cache + "longshot_vk_pipelines.stamp") && !fs::exists(dir + "longshot_vk_pipelines.bin"));
         CHECK(fs::exists(cache + "longshot_prepared.bin"));
         CHECK(records(dir + "longshot_pipelines.bin", 16, 24) == 1);
+        bool said = false;
+        for (const auto& line : s.said) said |= line.rfind("dropped 5 files made for another translator from " + cache, 0) == 0;
+        CHECK(said);
+    }
+    {   // (a program cache whose stamp cannot be read, and a pipeline cache with no stamp file: nothing says another translator
+        // made them, so they stay)
+        shader_store::state() = {};
+        const std::string store7 = top + "store7/", cache = top + "c7/cache/";
+        write(cache + "longshot_programs.bin", {'x', 'y'});
+        write(cache + "longshot_vk_pipelines.bin", std::vector<char>(32, 'v'));
+        shader_store::open_stamped(store7.c_str(), cache, stamp);
+        CHECK(fs::exists(cache + "longshot_programs.bin") && fs::exists(cache + "longshot_vk_pipelines.bin"));
     }
 
     {   // (a part another holds: this run's files of that part stay in cache/, and the record is left as it was, naming the stamp
@@ -288,6 +308,38 @@ int main(int argc, char** argv) {
         shader_store::open_stamped(root.c_str(), cache, stamp);
         CHECK(fs::exists(root + prev_name + "/longshot_programs.bin"));
         CHECK(gone_soon(root));
+    }
+    {   // (a folder's marker: on Windows every spelling of one path is one folder; elsewhere a path's case and a backslash in a name
+        // make other folders, each its own marker, and one moving to another stamp leaves the other's stamp where it is)
+#ifdef _WIN32
+        CHECK(shader_store::user_marker(top, "C:\\Games\\Longshot\\") == shader_store::user_marker(top, "c:/games/longshot/"));
+#else
+        CHECK(shader_store::user_marker(top, "/games/A/") != shader_store::user_marker(top, "/games/a/"));
+        CHECK(shader_store::user_marker(top, "/games/a\\b/") != shader_store::user_marker(top, "/games/a/b/"));
+        shader_store::state() = {};
+        auto [root, cache] = setup("h7");   // (its game folder: <top>h7-g1/)
+        other_user(root, "H7-g1", true);    // (the same name in capitals: another folder here, still on the stamp)
+        shader_store::open_stamped(root.c_str(), cache, moved_to);
+        CHECK(fs::exists(root + prev_name + "/longshot_programs.bin"));
+        CHECK(fs::exists(shader_store::user_marker(root + prev_name + "/", top + "H7-g1/")));
+#endif
+    }
+
+    {   // (a lock only looked at for a moment, as scripts/shader_store.py ls does: hold waits it out instead of falling back)
+        const std::string dir = top + "w1/";
+        fs::create_directories(dir);
+#ifdef _WIN32
+        const HANDLE peek = CreateFileA((dir + ".lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(peek != INVALID_HANDLE_VALUE);
+        std::thread done([peek] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); CloseHandle(peek); });
+#else
+        const int peek = open((dir + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+        CHECK(peek >= 0 && flock(peek, LOCK_EX | LOCK_NB) == 0);
+        std::thread done([peek] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); close(peek); });
+#endif
+        CHECK(shader_store::hold(dir));
+        done.join();
     }
 
     {   // (merge_records: different heads, nothing; a record cut short is not taken)

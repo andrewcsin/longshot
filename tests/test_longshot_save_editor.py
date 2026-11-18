@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -942,6 +943,98 @@ class Safety(Case):
             self.run_main("give", "0", "hearts=4")
         self.assertEqual(seen, ["progress.sav", "caption.sav"])
         self.assertEqual(sorted(p.name for p in (self.save / "slot_00").iterdir()), ["caption.sav", "progress.sav"])
+
+    # -- a save that moves on while a command works (a game saves and quits, another editor writes)
+    def disk_moves_on(self, relative, data):
+        """The file is replaced after the command has read its slot and prepared the edit, just before it commits."""
+        real = editor.commit
+
+        def commit(*args, **kw):
+            (self.save / relative).parent.mkdir(exist_ok=True)
+            (self.save / relative).write_bytes(data)
+            return real(*args, **kw)
+
+        return mock.patch.object(editor, "commit", commit)
+
+    def test_a_file_that_changed_since_it_was_read_is_never_written_over(self):
+        newer = make_sav(self.game, values={"PlayerStatus.CurrentRupee": 55})
+        newer_card = make_sav(self.game, caption=True, values={"CaptionData.Date.Year": 2027})
+        cases = [(("set", "0", "skulltulas"), "slot_00/progress.sav", newer),
+                 (("set", "0", "skulltulas"), "slot_00/caption.sav", newer_card),    # (the card moved on, not the progress)
+                 (("give", "0", "hearts=4"), "slot_00/progress.sav", newer),
+                 (("start", "0", "TestTemple/EntrancePos"), "slot_00/progress.sav", newer),
+                 (("copy", "0", "3"), "slot_03/progress.sav", newer),                # (the destination appeared)
+                 (("copy", "0", "1", "--overwrite"), "slot_01/progress.sav", newer), # (the destination moved on)
+                 (("copy", "0", "3"), "slot_00/progress.sav", newer),                # (the source moved on)
+                 (("set", "0", "skulltulas", "--force"), "slot_00/progress.sav", newer)]    # (--force is for the process check only)
+        for args, relative, data in cases:
+            with self.subTest(args=args, changed=relative):
+                shutil.rmtree(self.save, ignore_errors=True)
+                shutil.rmtree(self.backups, ignore_errors=True)
+                make_save_folder(self.save, self.game, slots=(0, 1))
+                expected = self.tree()
+                expected[str(Path(relative))] = data
+                with self.disk_moves_on(relative, data):
+                    code, out, err = self.run_main(*args, "--json")
+                doc = json.loads(out)
+                self.assertEqual((code, doc["ok"], doc.get("error", {}).get("code")), (1, False, "changed_meanwhile"), doc)
+                self.assertEqual(self.tree(), expected)         # (the newer file is still there, nothing else was touched)
+                self.assertFalse(self.backups.exists())
+
+    def test_the_refusal_to_write_over_a_newer_save_is_said_in_text_too(self):
+        newer = make_sav(self.game, values={"PlayerStatus.CurrentRupee": 55})
+        with self.disk_moves_on("slot_00/progress.sav", newer):
+            code, out, err = self.run_main("give", "0", "hearts=4")
+        self.assertEqual(code, 1)
+        self.assertIn("slot_00/progress.sav changed since this command read it", err)
+        self.assertEqual((self.save / "slot_00" / "progress.sav").read_bytes(), newer)
+
+    def test_a_game_that_starts_while_the_command_works_is_seen_before_anything_is_written(self):
+        before = self.tree()
+        for args in (("set", "0", "all"), ("give", "0", "hearts=4"), ("start", "0", "TestTemple/EntrancePos"), ("copy", "0", "3")):
+            with self.subTest(args=args):
+                self.running.side_effect = [[], ["Longshot"]]    # (no game when the slot is read, one by the time it is written)
+                code, out, err = self.run_main(*args, "--json")
+                self.assertEqual((code, json.loads(out).get("error", {}).get("code")), (1, "running"), args)
+                self.assertEqual(self.tree(), before)
+                self.assertFalse(self.backups.exists())
+
+    def test_the_running_game_check_comes_before_the_slot_is_read(self):
+        for args in (("set", "0", "skulltulas"), ("give", "0", "hearts=4"), ("start", "0", "TestTemple/EntrancePos"), ("copy", "0", "3")):
+            with self.subTest(args=args):
+                order, real = [], editor.SaveFileOrNone
+                self.running.side_effect = lambda order=order: (order.append("running"), [])[1]
+                with mock.patch.object(editor, "SaveFileOrNone", lambda path, game, order=order: (order.append("read"), real(path, game))[1]):
+                    self.assertEqual(self.run_main(*args)[0], 0, args)
+                self.assertEqual(order[0], "running", (args, order))
+
+    def test_a_file_that_changes_while_the_backup_is_made_is_not_written_over_either(self):
+        newer = make_sav(self.game, values={"PlayerStatus.CurrentRupee": 55})
+        real = editor.backup
+
+        def backup_then_the_game_saves(*args, **kw):
+            where = real(*args, **kw)
+            (self.save / "slot_00" / "progress.sav").write_bytes(newer)
+            return where
+
+        with mock.patch.object(editor, "backup", backup_then_the_game_saves):
+            code, out, err = self.run_main("give", "0", "hearts=4", "--json")
+        self.assertEqual((code, json.loads(out).get("error", {}).get("code")), (1, "changed_meanwhile"))
+        self.assertEqual((self.save / "slot_00" / "progress.sav").read_bytes(), newer)
+
+    def test_a_card_that_is_gone_when_the_edit_is_finished_is_a_changed_file(self):
+        real = editor.sync_caption
+
+        def card_removed(cat, slot):
+            os.unlink(self.save / "slot_00" / "caption.sav")
+            real(cat, slot)
+
+        expected = self.tree()
+        del expected[str(Path("slot_00/caption.sav"))]
+        with mock.patch.object(editor, "sync_caption", card_removed):
+            code, out, err = self.run_main("give", "0", "hearts=4", "--json")
+        self.assertEqual((code, json.loads(out).get("error", {}).get("code")), (1, "changed_meanwhile"))
+        self.assertEqual(self.tree(), expected)
 
 
 class Listings(Case):

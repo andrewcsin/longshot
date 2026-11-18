@@ -94,7 +94,7 @@ int main() {
         std::vector<pr::PositionSample> samples(1);
         samples[0] = {"Kokiri Forest (child)", -123.5, 4, 98.25, -1.2, 0.25, 60, 59, 2, 1000, 800};
         const std::string j = pr::summary_json(mc, true, 312.5, "Kokiri Forest (child)", &mem, maps, samples);
-        CHECK("version 1", j.rfind("{\"v\":1,", 0) == 0);
+        CHECK("version 2", j.rfind("{\"v\":2,", 0) == 0);
         CHECK("client identity before the game version", j.find("\"client\":\"Longshot\",\"version\":") != std::string::npos);
         CHECK("quotes escaped", j.find("\"AMD \\\"Radeon\\\" RX 7800 XT\"") != std::string::npos);
         CHECK("the map", j.find("\"Kokiri Forest (child)\":{\"new\":true,") != std::string::npos);
@@ -157,6 +157,25 @@ int main() {
                                                      std::string::npos);
         CHECK("closed when thinned", big.substr(big.size() - 2) == "]}" &&
                                          std::count(big.begin(), big.end(), '{') == std::count(big.begin(), big.end(), '}'));
+    }
+
+    // the render thread's replay phases: a separate object, so the relay's strict parts_ms stays as it is
+    CHECK("phases", pr::kPhases == 13 && std::string(pr::phase_name(pr::kSubmit)) == "submit" &&
+                        std::string(pr::phase_name(pr::kDesc)) == "descriptors" &&
+                        std::string(pr::phase_name(pr::kSlotWait)) == "slot_wait" &&
+                        std::string(pr::phase_name(pr::kPhases)).empty());
+    {
+        pr::MapTotals m;
+        m.seconds = 1;
+        for (int p = 0; p < pr::kPhases; p++) m.phase[p] = p + 1;
+        pr::Machine mc;
+        mc.version = "v3.0.0";
+        mc.present_mode = "mailbox", mc.vsync = "off", mc.framegen = "on";
+        const std::string j = pr::summary_json(mc, false, 1, "Kokiri Forest (child)", nullptr, {{"Kokiri Forest (child)", m}});
+        CHECK("phases_ms", j.find("\"phases_ms\":{\"submit\":1,\"present\":2,\"draw\":3,\"descriptors\":4,") != std::string::npos &&
+                               j.find("\"slot_wait\":13}") != std::string::npos);
+        CHECK("present labels", j.find("\"fps_cap\":0,\"present_mode\":\"mailbox\",\"vsync\":\"off\",\"framegen\":\"on\"") !=
+                                    std::string::npos);
     }
 
     // the kernel out of the Bug report's system line

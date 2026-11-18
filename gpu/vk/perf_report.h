@@ -43,6 +43,17 @@ inline const char* cause_name(int c) {
     return c >= 0 && c < kCauses ? t[c] : "other";
 }
 
+/// A frame's replay time by phase (vk_internal.h PROF_*): where the render thread's milliseconds went. The relay's PHASES,
+/// in this order; keep both together. `game` and `gpu_wait` in parts_ms are the game's and the GPU's own time, these are
+/// the renderer's work inside `render`
+enum Phase { kSubmit, kPresent, kDraw, kDesc, kTexGet, kUpload, kPipe, kProgram, kCmds, kDispatch, kMemSync, kQSubmit,
+             kSlotWait, kPhases };
+inline const char* phase_name(int p) {
+    static const char* const t[] = {"submit", "present", "draw", "descriptors", "texture_lookups", "uploads", "pipelines",
+                                    "programs", "commands", "dispatch", "memsync", "queue_submit", "slot_wait"};
+    return p >= 0 && p < kPhases ? t[p] : "";
+}
+
 /// The "map" before the game is in one: the start-up screen preparing the shaders, then the intro, title and file select
 /// (the crash report names them the same: host/hos_crash_dialog.h)
 constexpr const char* kPreparingShaders = "Preparing shaders";
@@ -114,6 +125,7 @@ struct MapTotals {
     int64_t gpu[kGpuBucketCount] = {};
     double gpu_sum = 0;
     double part[fps_stats::kParts] = {};
+    double phase[kPhases] = {};   // (ms of the render thread in each phase, summed over the frames since the last summary)
     int64_t hitch[kCauses] = {};
     int64_t pacing_misses = 0, left_out = 0;
     int64_t event[kEvents] = {};
@@ -156,6 +168,8 @@ struct Machine {
     bool release = false;
     double vram_gb = 0, ram_gb = 0;
     int fps_cap = 0;   // (0: uncapped)
+    // (version 2: the report's missing labels — present mode, V-Sync and frame generation change what a frame means)
+    std::string present_mode, vsync, framegen;
 };
 
 struct Memory {
@@ -222,14 +236,16 @@ inline std::string sample_json(const PositionSample& s) {
 /// kMaxBody, else an even spread of them that does (a long RX_VK_PERF_INTERVAL, or many maps with long names)
 inline std::string summary_json(const Machine& m, bool first, double session_s, const std::string& map, const Memory* mem,
                                 const std::map<std::string, MapTotals>& maps, const std::vector<PositionSample>& samples = {}) {
-    std::string o = "{\"v\":1,\"client\":\"Longshot\",\"version\":" + json_text(m.version, 40) + ",\"release\":" + (m.release ? "true" : "false") +
+    std::string o = "{\"v\":2,\"client\":\"Longshot\",\"version\":" + json_text(m.version, 40) + ",\"release\":" + (m.release ? "true" : "false") +
                     ",\"first\":" + (first ? "true" : "false") + ",\"session_s\":" + json_num(session_s) +
                     ",\"os\":" + json_text(m.os, 60) + ",\"kernel\":" + json_text(m.kernel, 60) +
                     ",\"renderer\":" + json_text(m.renderer, 40) + ",\"gpu\":" + json_text(m.gpu) +
                     ",\"driver\":" + json_text(m.driver, 60) + ",\"vram_gb\":" + json_num(m.vram_gb) +
                     ",\"cpu\":" + json_text(m.cpu) + ",\"ram_gb\":" + json_num(m.ram_gb) +
                     ",\"upscaler\":" + json_text(m.upscaler, 40) + ",\"preset\":" + json_text(m.preset, 40) +
-                    ",\"fps_cap\":" + std::to_string(m.fps_cap) + ",\"map\":" + json_text(map);
+                    ",\"fps_cap\":" + std::to_string(m.fps_cap) + ",\"present_mode\":" + json_text(m.present_mode, 20) +
+                    ",\"vsync\":" + json_text(m.vsync, 20) + ",\"framegen\":" + json_text(m.framegen, 20) +
+                    ",\"map\":" + json_text(map);
     if (mem)
         o += ",\"memory\":{\"vram_used_gb\":" + json_num(mem->vram_used_gb) + ",\"vram_allowed_gb\":" +
              json_num(mem->vram_allowed_gb) + ",\"ram_used_gb\":" + json_num(mem->ram_used_gb) + "}";
@@ -242,7 +258,9 @@ inline std::string summary_json(const Machine& m, bool first, double session_s, 
              json_num(t.frame_sum) + ",\"gpu_ms\":" + json_list(t.gpu) + ",\"gpu_ms_sum\":" + json_num(t.gpu_sum) +
              ",\"parts_ms\":{\"game\":" + json_num(t.part[fps_stats::kGame]) + ",\"render\":" +
              json_num(t.part[fps_stats::kRender]) + ",\"gpu_wait\":" + json_num(t.part[fps_stats::kGpuWait]) + ",\"pace\":" +
-             json_num(t.part[fps_stats::kPace]) + "},\"hitches\":{";
+             json_num(t.part[fps_stats::kPace]) + "},\"phases_ms\":{";
+        for (int p = 0; p < kPhases; p++) o += std::string(p ? "," : "") + "\"" + phase_name(p) + "\":" + json_num(t.phase[p]);
+        o += "},\"hitches\":{";
         for (int c = 0; c < kCauses; c++) o += std::string(c ? "," : "") + "\"" + cause_name(c) + "\":" + std::to_string(t.hitch[c]);
         o += "},\"pacing_misses\":" + std::to_string(t.pacing_misses) + ",\"draws_left_out\":" + std::to_string(t.left_out) +
              ",\"events\":{";

@@ -22,6 +22,7 @@
 #include "vk_bug_report.h"
 #include "vk_draw.h"
 #include "vk_fps.h"
+#include "vk_framegen.h"
 #include "vk_internal.h"
 #include "vk_menu.h"
 #include "vk_paths.h"
@@ -39,6 +40,10 @@
 #include <unistd.h>
 #endif
 
+#ifndef _WIN32
+extern "C" char** environ;   // (POSIX: posix_spawn's environment; at file scope so it keeps the C symbol's linkage)
+#endif
+
 namespace mkwvk {
 
 std::atomic<bool> perf_measure{false};
@@ -49,6 +54,7 @@ bool shaders_preparing();  // (vk_main.cpp: the start-up screen's shader prepara
 namespace {
 
 namespace pr = perf_report;
+static_assert(PROF_COUNT == pr::kPhases, "perf_report's phases must name the renderer's PROF_* in the same order");
 namespace fs = fps_stats;
 
 double period = pr::kPeriodDefault;   // (seconds of play between summaries: RX_VK_PERF_INTERVAL, perf_report_init)
@@ -70,6 +76,7 @@ pr::Machine machine;
 std::string send_url;                 // perf_reports= from the game folder's longshot_version.txt (the launcher stamps it)
 std::string stamp_source, game_source; // (the release flag, the launcher's Python sender used to fill in)
 bool keep_sent = true;                // keep_sent=0 in longshot_perf.ini turns off the copies (the launcher's setting)
+std::mutex send_mu;                   // one curl at a time: a start's retry can't meet a short interval's send
 std::filesystem::path folder;   // (the game folder: vk_paths.h, wide on Windows)
 std::atomic<int64_t> events[pr::kEvents];
 int64_t started_ns = 0, last_movie[5] = {};
@@ -156,6 +163,18 @@ void read_settings() {
     machine.upscaler = upscaler_name(opts.dlss);
     machine.preset = preset_name(opts.preset);
     machine.fps_cap = menu_fps_cap();
+    // (version 2 labels: the report's finding that nothing said how a frame was presented)
+    switch (dev.swap_mode) {
+        case VK_PRESENT_MODE_IMMEDIATE_KHR: machine.present_mode = "immediate"; break;
+        case VK_PRESENT_MODE_MAILBOX_KHR: machine.present_mode = "mailbox"; break;
+        case VK_PRESENT_MODE_FIFO_KHR: machine.present_mode = "fifo"; break;
+        case VK_PRESENT_MODE_FIFO_RELAXED_KHR: machine.present_mode = "fifo_relaxed"; break;
+        default: machine.present_mode = "other"; break;
+    }
+    static const char* const v[] = {"auto", "on", "off"};
+    const int setting = menu_vsync();
+    machine.vsync = setting >= 0 && setting < 3 ? v[setting] : "other";
+    machine.framegen = framegen_on() ? "on" : "off";
 }
 
 /// The map from the host, and the movies' totals since the last ask, onto the map they played on. True when Link is on a map
@@ -266,7 +285,6 @@ static bool run_curl(const std::string& curl, const std::vector<std::string>& ar
     CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
     return waited == WAIT_OBJECT_0;
 #else
-    extern char** environ;
     std::vector<char*> argv;
     argv.push_back(const_cast<char*>(curl.c_str()));
     for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
@@ -296,6 +314,7 @@ static std::string u8(const std::filesystem::path& p) {
 /// the next summary. --disable first so a player's .curlrc can't add a redirect, a proxy or an insecure option
 void send_summary(const std::string& name) {
     namespace fsys = std::filesystem;
+    std::lock_guard lk(send_mu);
     if (send_url.empty()) return;
     std::string curl;
     if (!find_curl(curl)) return;
@@ -510,6 +529,9 @@ void perf_frame(const fs::Frame& f, double wait_ms) {
     avg_ms = usual * 0.98 + f.ms * 0.02;
     const double cap_ms = menu_target_ms();
     const double target = cap_ms > 0 ? cap_ms : usual;
+    // (the render thread's time in each phase, the same intervals as the waits above, summed for the summary)
+    if (primed)
+        for (int p = 0; p < pr::kPhases; p++) current->phase[p] += dp(p);
     const bool hitch = pr::add_frame(*current, f, w, target, last_ms, usual);
     if (collecting_pose_valid) {
         collecting.frames++;

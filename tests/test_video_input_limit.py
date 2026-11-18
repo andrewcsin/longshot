@@ -88,6 +88,8 @@ static int64_t movie_totals[5];   /* (nn_video.c's: the performance summary's co
 static void hos_log(const char *f, ...) { (void)f; }
 static int64_t clock_ns = 1000000000;
 static int64_t hos_now_ns(void) { return clock_ns; }
+static int hos_frame_state_enabled(void) { return 0; }
+static void hos_frame_state_decoder(int *active, int decoded) { (void)active; (void)decoded; }
 static void *hos_guest_range(uint64_t a, uint64_t n) { (void)n; return GP(a); }
 static void AcquireSRWLockExclusive(SRWLOCK *l) { l->locked = 1; }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { l->locked = 0; }

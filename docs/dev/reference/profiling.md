@@ -91,6 +91,10 @@ Read the GPU numbers as shares, not as an unprofiled frame's time, and never tak
 
 `RX_VK_FRAME_LOG=<csv>` is a lighter alternative: frame, seconds and frame time per present (it works headless too).
 
+Set `HOS_FRAME_STATE_TRACE=<csv>` for local state and interval samples at host present entry. Use stable
+`gameplay`, `insert_menu`, `game_menu`, `movie`, and `loading` intervals independently. `unknown` marks
+missing evidence and `transition` marks mixed boundaries. See the [frame state contract](frame-record-contract.md#local-frame-state-trace).
+
 ## Reading the renderer's log lines
 
 - `vk: <n> presents, <fps> fps; a frame: ...` gives draws, dispatches, passes, submits and uploads a frame. Its

@@ -12,6 +12,7 @@
    free registered buffer (host memory: the pool's guest memory is not used). The video service itself (nn::gsv) is
    not emulated: nn::codec::video::Initialize does nothing. */
 #include "hos.h"
+#include "frame_state.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -138,6 +139,7 @@ typedef struct {
     int qhead, qn;
     int eos;                         /* the last submission is in and decoded: an empty queue is the end */
     int stopped;                     /* (longshot) Stop or Flush since the last submission: no picture is coming (dec_acquire) */
+    int frame_state_active;          /* (local trace: a decoded picture has reached the guest in this stream) */
     Pending *phead, *ptail;          /* submissions not decoded yet, oldest first */
     int64_t submits, acquires;
     int clock_set;                   /* (longshot) the movie's clock: the picture at clock_pts was due at clock_ns */
@@ -406,6 +408,7 @@ static void ready_event_give_back(uint64_t event);
 static void dec_finalize(Ctx *c) {
     Dec *d = (Dec *)host_of(ARG(0), DEC_MAGIC);
     if (!d) return;
+    if (d->frame_state_active) hos_frame_state_decoder(&d->frame_state_active, 0);
     movie_report(d);
     pending_free(d);
     ready_event_give_back(d->ready);
@@ -730,6 +733,7 @@ static void dec_flush(Ctx *c, const char *what) {
         d->eos = 0;
         d->clock_set = 0;
         d->stopped = 1;   /* (longshot: until the next submission, dec_acquire has nothing to wait for) */
+        if (d->frame_state_active) hos_frame_state_decoder(&d->frame_state_active, 0);
         for (int i = 0; i < MAX_SLOTS; i++) d->slot_last[i] = 0;
         input_room(d);   /* (emptied: there is room again) */
         ReleaseSRWLockExclusive(&d->lock);
@@ -865,6 +869,7 @@ static void dec_acquire(Ctx *c) {
     d->slot_pts[slot] = d->last_pts = p->pts;
     d->slot_last[slot] = p->last;
     d->busy[slot] = 1;
+    if (ok && w > 0 && h > 0 && hos_frame_state_enabled()) hos_frame_state_decoder(&d->frame_state_active, 1);
     {   /* (longshot) the time since the picture before it, for the movie's report */
         const int64_t now = hos_now_ns(), gap = d->out_ns ? now - d->out_ns : 0;
         if (gap > d->gap_worst_ns) d->gap_worst_ns = gap;

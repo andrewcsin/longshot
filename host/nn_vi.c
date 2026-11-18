@@ -2,6 +2,7 @@
    layer, and the display's vsync event, signaled at 60 Hz by a host thread. HDR and VRR are reported unsupported,
    so the game takes its SDR path. Frames are paced at the native NVN layer's window acquire (the end of this file). */
 #include "hos.h"
+#include "frame_state.h"
 #include "../gpu/vk/vk_api.h"   /* (HOS_OPT_HDR_*, HOS_OPT_CAMERA_SPEED: the Insert menu's HDR and Camera speed, answered by the renderer) */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -333,6 +334,7 @@ uint32_t hos_movie_frames(uint64_t player) {
        thing, before the frame time is read: at the console's cap the bits are 0 and the return below is the movie's
        normal path - it still needs the pacing) */
     __atomic_store_n(&movie_seen_at, (uint64_t)hos_now_ns(), __ATOMIC_RELAXED);
+    if (hos_frame_state_enabled()) hos_frame_state_note(HOS_FRAME_MOVIE_TICK);
     const uint32_t bits = __atomic_load_n(&hos_frame_seconds_bits, __ATOMIC_RELAXED);   /* (realtime_step writes it at each present) */
     if (!bits) return 1;
     static SRWLOCK lock = SRWLOCK_INIT;

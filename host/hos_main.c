@@ -9,6 +9,7 @@
    Environment: HOS_TRACE=1 (log HLE calls), HOS_MEMORY_MB (memory the game is told it has),
                 HOS_NVN_CONTINUE=1 (go on past nvnBootstrapLoader). */
 #include "hos.h"
+#include "frame_state.h"
 #ifdef TRACY_ENABLE
 #include "hos_tracy.h"
 #endif
@@ -517,7 +518,7 @@ static int env_line_allowed(const char *name, const char *value) {
        resolves in the game's folder (HOS_SAMPLE_FILE=longshot_vk.dll emptied the renderer) */
     const size_t nl = strlen(name);
     int names_file = (nl > 5 && (!strcmp(name + nl - 5, "_FILE") || !strcmp(name + nl - 4, "_DIR"))) ||
-                     !strcmp(name, "RX_VK_FRAME_LOG") || !strcmp(name, "HOS_PRESENT_TRACE");
+                     !strcmp(name, "RX_VK_FRAME_LOG") || !strcmp(name, "HOS_PRESENT_TRACE") || !strcmp(name, "HOS_FRAME_STATE_TRACE");
     /* (longshot) and the test switches whose value is a file or folder under another name (HOS_AUDIO_DUMP=image.bin
        overwrote the game's image), or that press buttons and menu keys on a timer (a shared file erased a save from
        the file select) */
@@ -1812,6 +1813,18 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     // Link can be updated by different guest workers on successive frames.
     static SRWLOCK cheats_lock = SRWLOCK_INIT;
     if (!TryAcquireSRWLockExclusive(&cheats_lock)) return;
+    if (hos_frame_state_enabled()) {
+        int loading = 0;
+        if (!oot_gamedata_bool(c, 0xef2b60c2u, &loading)) hos_frame_state_note(HOS_FRAME_UNVERIFIED);
+        else if (loading) hos_frame_state_note(HOS_FRAME_LOADING);
+        else {
+            const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);
+            const uint64_t view = oot_gameplay_view(c);
+            hos_frame_state_note(events && !recomp_load64(c, events + 104) && view &&
+                                 recomp_load64(c, view) == 0x84c18a88ULL
+                                 ? HOS_FRAME_PLAY : HOS_FRAME_UNVERIFIED);
+        }
+    }
     oot_update_player_cheats(c, actor, components);
     void hos_oot_state_tap(uint64_t actor);   /* the control bridge's copied snapshot and per-connection samples */
     hos_oot_state_tap(actor);

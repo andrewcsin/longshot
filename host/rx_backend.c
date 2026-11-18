@@ -6,6 +6,7 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
@@ -15,6 +16,7 @@
 #include "../gpu/vk/dlss_math.h"
 #include "control.h"
 #include "audio_output_devices.h"
+#include "frame_state.h"
 int hos_monitor_count(void);
 int hos_monitor_info(int index, MkwVkMonitor *out);
 void hos_monitor_select(const char *id);
@@ -476,11 +478,95 @@ void rx_wait_writebacks_reading(const void *p, uint64_t n) {
     vk ? vk->wait_writebacks_reading(p, n) : wgr_wait_writebacks_reading(p, n);
 }
 void rx_nvn_finish(void) { vk ? vk->nvn_finish() : wgr_nvn_finish(); }
+static uint64_t frame_state_evidence;
+
+int hos_frame_state_enabled(void) {
+    static int enabled = -1;
+    int value = __atomic_load_n(&enabled, __ATOMIC_RELAXED);
+    if (value < 0) {
+#ifdef _WIN32
+        const wchar_t *path = _wgetenv(L"HOS_FRAME_STATE_TRACE");
+#else
+        const char *path = getenv("HOS_FRAME_STATE_TRACE");
+#endif
+        value = path && *path;
+        __atomic_store_n(&enabled, value, __ATOMIC_RELAXED);
+    }
+    return value;
+}
+
+void hos_frame_state_note(unsigned hints) {
+    __atomic_fetch_or(&frame_state_evidence, hints, __ATOMIC_RELAXED);
+}
+
+/* Each decoder owns its active flag under its lock, or at finalization. The
+   shared count and frame hints change together, including across a flush. */
+void hos_frame_state_decoder(int *active, int decoded) {
+    if (*active == decoded) {
+        if (decoded) hos_frame_state_note(HOS_FRAME_DECODED);
+        return;
+    }
+    *active = decoded;
+    uint64_t old = __atomic_load_n(&frame_state_evidence, __ATOMIC_RELAXED);
+    uint64_t next;
+    do {
+        next = decoded ? old + HOS_FRAME_ONE_DECODER : old - HOS_FRAME_ONE_DECODER;
+        next |= HOS_FRAME_VIDEO_CHANGE;
+        if (decoded) next |= HOS_FRAME_DECODED;
+    } while (!__atomic_compare_exchange_n(&frame_state_evidence, &old, next, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
+
+static const char *frame_state_name(HosFrameState state) {
+    static const char *const names[] = {"unknown", "gameplay", "insert_menu", "game_menu", "movie", "loading", "transition"};
+    return names[state];
+}
+
+static void frame_state_present(void) {
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static FILE *file;
+    static uint64_t sequence;
+    static int opened;
+    static HosFrameBoundary previous;
+    AcquireSRWLockExclusive(&lock);
+    if (!opened) {
+        opened = 1;
+#ifdef _WIN32
+        const wchar_t *path = _wgetenv(L"HOS_FRAME_STATE_TRACE");
+        if (path && *path) file = _wfopen(path, L"wx");
+#else
+        const char *path = getenv("HOS_FRAME_STATE_TRACE");
+        if (path && *path) file = fopen(path, "wx");
+#endif
+        if (file) fputs("frame,entry_ns,frame_state,interval_ns,interval_state,insert_open,hints,active_decoders,cut_begin_ns,uncertain_ns\n", file);
+        else hos_log("frame state: could not create a new HOS_FRAME_STATE_TRACE file");
+    }
+    if (file) {
+        const int64_t begin = hos_now_ns();
+        const int insert_before = vk->option ? vk->option(1) : -1;
+        const uint64_t evidence = __atomic_fetch_and(&frame_state_evidence, ~(uint64_t)HOS_FRAME_HINT_MASK, __ATOMIC_RELAXED);
+        const int insert_after = vk->option ? vk->option(1) : -1;
+        const int64_t end = hos_now_ns();
+        const int stable = insert_before == insert_after;
+        const HosFrameBoundary sample = {end, stable && end >= begin
+            ? hos_frame_state_classify(insert_after, evidence) : HOS_STATE_TRANSITION};
+        const HosFrameInterval interval = hos_frame_state_interval(previous, sample, begin, evidence);
+        fprintf(file, "%llu,%lld,%s,%lld,%s,%d,%u,%llu,%lld,%lld\n", (unsigned long long)++sequence, (long long)sample.at_ns,
+                frame_state_name(sample.state), (long long)interval.ns, frame_state_name(interval.state), stable ? insert_after : -1,
+                (unsigned)(evidence & HOS_FRAME_HINT_MASK), (unsigned long long)(evidence / HOS_FRAME_ONE_DECODER),
+                (long long)begin, (long long)interval.uncertain_ns);
+        if (end >= previous.at_ns) previous = sample;
+        else previous.state = HOS_STATE_UNKNOWN;
+        if (sequence % 64 == 0) fflush(file);
+    }
+    ReleaseSRWLockExclusive(&lock);
+}
+
 static volatile LONG presents;   /* (the frames shown, for the camera jitter below) */
 void rx_nvn_present(const nvn_tex *t, const int crop[4]) {
     InterlockedIncrement(&presents);
     hos_slow_frame_present();   /* (HOS_SLOW_FRAMES: a late frame's samples written out, host/slow_frames.c) */
     hos_ab_present();   /* (longshot) HOS_AB: the frame counted for its side (host/hos_ab.c) */
+    if (vk && hos_frame_state_enabled()) frame_state_present();
     vk ? vk->nvn_present(t, crop) : wgr_nvn_present(t, crop);
 }
 /* (longshot, nx2/oot_jitter.py) the temporal upscaler's camera jitter (NVIDIA DLSS, AMD FSR 4: gpu/vk/vk_temporal.cpp): this frame's sub-pixel offset of the scene's projection, in clip

@@ -65,6 +65,9 @@ volatile uint32_t hos_frame_seconds_bits;
 static volatile uint64_t movie_seen_at;   /* (the host's: the extracted code reads and writes it) */
 static int64_t clock_ns = 1000000000LL;
 static int64_t hos_now_ns(void) { return clock_ns; }
+static int hos_frame_state_enabled(void) { return 0; }
+static void hos_frame_state_note(unsigned hints) { (void)hints; }
+#include "frame_state.h"
 @HOST@
 /* (the lifted update with the patch, on a small guest: the count at +760 of the player) */
 typedef struct { uint64_t x[31]; } Ctx;
@@ -226,7 +229,9 @@ def main():
         c = Path(tmp) / "fixture.c"
         exe = Path(tmp) / "fixture.exe"
         c.write_text(fixture, encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+        compile_flags = [a.cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror",
+                         "-I", str(ROOT / "host")]
+        subprocess.run([*compile_flags, str(c), "-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
         subprocess.run([str(exe)], env=env, check=True)
         subprocess.run([str(exe)], env=dict(env, HOS_FPS_MOVIE="1"), check=True)   # (read by its value: 1 is on)
@@ -237,7 +242,7 @@ def main():
         plain = Path(tmp) / "plain.c"
         plain.write_text(FIXTURE.replace("@HOST@", block(vi, HOST_ANCHOR)).replace("@LIFTED@", oot_patches.MOVIE_OLD + STORE),
                          encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(plain), "-o", str(exe)], check=True)
+        subprocess.run([*compile_flags, "-Wno-unused-function", str(plain), "-o", str(exe)], check=True)
         r = subprocess.run([str(exe)], env=env, capture_output=True, text=True)
         check(r.returncode != 0 and "FAIL:" in r.stderr, "the unpatched count passes the checks: they prove nothing")
 

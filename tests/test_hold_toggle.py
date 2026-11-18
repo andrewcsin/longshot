@@ -21,6 +21,7 @@ def main():
 typedef struct { int unused; } Ctx;
 static int clears;
 void hos_input_clear_toggles(void) { clears++; }
+static void note_game_menu(uint64_t screen) { (void)screen; }
 // LINUX_MENU
 int main(void) {
     hos_oot_menu_focus(0, 0, 0, 0);

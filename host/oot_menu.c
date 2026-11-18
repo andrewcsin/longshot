@@ -13,15 +13,28 @@
    and hands it to the focus manager (*(screen+32)+96, its vtable +48), when the manager takes the player's input.
    HOS_MENU_TRACE=1: the focus changes, the screens and what the mouse does logged. */
 #include "hos.h"
+#include "frame_state.h"
+#include <string.h>
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+/* The game calls the screen update on both platforms. The mouse's retained
+   focus is independent of this frame's observation. */
+static void note_game_menu(uint64_t screen) {
+    if (screen < 0x100000 || !hos_frame_state_enabled()) return;
+    const uint64_t *vtable = hos_guest_range(screen, sizeof *vtable);
+    if (!vtable) return;
+    uint64_t vt;
+    memcpy(&vt, vtable, sizeof vt);
+    if (vt == 0x84c0bc18ULL || vt == 0x84c07798ULL || vt == 0x84c04a18ULL || vt == 0x84c08aa0ULL)
+        hos_frame_state_note(HOS_FRAME_GUEST_MENU);
+}
+
 #if defined(_WIN32)
 #include <windows.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include "../gpu/vk/vk_api.h"   /* (HOS_MOUSE_*) */
 
 /* A guest read, of the pointers the game's objects hold: inside the guest's space (below 1 MB: a null pointer's), it is
@@ -765,6 +778,7 @@ static Seen *screen_seen(uint64_t screen, int64_t now) {
 }
 
 void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
+    note_game_menu(screen);
     if (!screen) return;
     if (trace < 0) trace = env_on("HOS_MENU_TRACE");
     const int64_t now = hos_now_ns();
@@ -827,5 +841,5 @@ void hos_oot_menu_focus(Ctx *c, uint64_t screen, uint64_t pane, uint64_t lr) {
     (void)c, (void)screen, (void)pane, (void)lr;
     hos_input_clear_toggles();
 }
-void hos_oot_menu_tick(Ctx *c, uint64_t screen) { (void)c, (void)screen; }
+void hos_oot_menu_tick(Ctx *c, uint64_t screen) { (void)c; note_game_menu(screen); }
 #endif

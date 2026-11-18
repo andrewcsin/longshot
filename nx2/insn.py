@@ -223,6 +223,7 @@ def dot(w):
             % (T, rn, rm, rd, lanes, mb, rd, rd, lanes * 4))
 
 
+# doc: docs/design.md#14-the-lifted-codes-contract-with-the-host-as-rules   (rule 5)
 def ldar_stlr(w):
     """LDAR / STLR (and the LO forms LDLAR / STLLR) as host atomics.
 

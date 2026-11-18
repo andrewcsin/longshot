@@ -77,6 +77,7 @@ def fp_is_frame(text):
     return f
 
 
+# doc: docs/design.md#14-the-lifted-codes-contract-with-the-host-as-rules   (rules 2 and 6: the head lines)
 def emit(self, e, texts):
     """C text of one function, and the set of C names it calls: emit_function's, with the START, HEAD and TEXT hooks.
     The head lines go in before the kit's localize_regs declares the register locals after the head (emit_function puts

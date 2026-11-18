@@ -356,3 +356,36 @@ rate. `tests/test_framegen_fixed_pace.py` runs the timing functions through a mo
    with NVIDIA's driver 621.24 and newer on Windows, where it was measured; Hookshot issue 1161, before the fork (an
    RTX 4090 on NVIDIA's 621.14 had a black screen with it on), was never placed, so older drivers, other drivers and
    Linux keep the replay's queue until they are measured, and `=0` is the way back.
+
+## 14. The lifted code's contract with the host, as rules
+
+The lifted game code and the host meet in a few places, and each side relies on the other keeping them. The functions that
+keep a rule carry `// doc:` (or `# doc:`) to this section; a change to one side of a rule changes the other in the same
+pull request.
+
+1. **The context.** Each guest thread has one `GuestContext` (`Ctx`): the kit's `rt/a64.h` as `nx2/rtgen.py` writes it
+   next to the lifted code, with `poll` added. Every lifted function takes it as `Ctx *__restrict A64_NOESC c`; the host
+   reads it through `host/hos.h`, which includes the same header, and the emulator shim (`nx2/rt/eden_shim.c`) checks
+   its fields one by one.
+2. **Registers.** A guest register lives in the context, or, with local registers (`A64_LOCAL_REGS`, `A64_LOCAL_FLAGS`),
+   in a C local that the kit's `localize_regs` writes back at every context mark: calls, returns, SVCs, atomics,
+   traps. A function whose C something edits by its text (the game patches, C spliced after an instruction, an entry
+   hook) keeps its registers in the context (`Lifter.no_local`). Lines put first in a function (an entry hook's call,
+   the goto to an entry with code below it) come after the locals' declarations, which load them (`nx2/emit.py`).
+3. **Polls and cores.** `A64_POLL` sits before each backward goto (`nx2/poll.py`). A thread that waits for a virtual
+   core sets the holder's `poll` (`host/hos_thread.c`); the holder's next poll clears it and gives the core up at
+   `hos_vcore_checkpoint` (`host/mkw_glue.c`'s `a64_poll_cur`), as every `nn::os` call and SVC also does. Between two
+   of those a thread keeps its core, so a host call that runs long checkpoints itself between its pieces. No checkpoint
+   is taken while a host lock is held: a core given up there can stall the lock's next taker until the escape.
+4. **Page marks.** Every guest store outside the stack and frame marks the pages it wrote after its data (`A64_MARK`,
+   release stores, `nx2/rtgen.py`), and every host write into guest memory marks after its last write
+   (`HOS_WRITTEN`). The renderer takes the marks with an acquire exchange (`host/rx_backend.c`'s `collect_in`), so a
+   page it sees marked holds the data. The grouping of marks (the kit's `mark_groups`) joins them only in straight-line
+   runs: a label, a goto, a return, a call it does not know, an atomic or a barrier ends a run.
+5. **Barriers and atomics.** `LDAR` and `STLR` are sequentially consistent, `LDAPR` an acquire load, the LSE forms, `SWP`,
+   `CAS` and `CASP` sequentially consistent read-modify-writes (`nx2/insn.py`). Every `DMB`, whatever its kind, a `DSB` and an
+   `ISB` are `recomp_barrier()`, a sequentially consistent fence: lifting the load-only and store-only `DMB`s as an
+   acquire and a release fence alone, which x86-64 needs no instruction for, made OoT crash at its start (#1507).
+6. **Replaced SDK functions and entry hooks.** An `HLE(sym)` function in `host/` replaces the SDK's `sym` whole; an
+   `ENTRY_HOOK_SYM(sym)` hook is called first in the lifted `sym` and may decline (`nx2/entry_hooks.py`). The lift
+   finds both by reading `host/*.c`, so their names are in the lift key.

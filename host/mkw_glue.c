@@ -959,6 +959,7 @@ void hos_gpu_queue_submit(int channel_fd, const uint64_t *entries, uint32_t n, i
    compiler keeps guest registers in host registers across the loop header (a call handed the context could change any
    of it). The thread's context is the running one's (hos_ctx: a fiber's while it runs one), which is where the kick
    (hos_thread.c) set the flag; nothing here reads it */
+// doc: docs/design.md#14-the-lifted-codes-contract-with-the-host-as-rules   (rule 3)
 void a64_poll_cur(void) {
     void hos_vcore_checkpoint(void);
     hos_vcore_checkpoint();

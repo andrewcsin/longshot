@@ -20,7 +20,15 @@ ANCHOR = re.compile(r"(?://|#)\s*doc: (\S+?)(?:#([^\s)]+))?(?=[\s)]|$)")
 # or definition starts with, the anchor's target)
 RULES = "docs/design.md#4-the-lessons-from-mkw-as-rules-here"
 FG_RULES = "docs/design.md#13-frame-generations-presents-as-rules"
+CONTRACT = "docs/design.md#14-the-lifted-codes-contract-with-the-host-as-rules"
 REQUIRED = [
+    ("nx2/emit.py", 'def emit(self, e, texts):', CONTRACT),
+    ("nx2/poll.py", 'def add_polls(text):', CONTRACT),
+    ("nx2/rtgen.py", 'MARK_NATIVE_64 = r"""', CONTRACT),
+    ("nx2/insn.py", 'def ldar_stlr(w):', CONTRACT),
+    ("host/rx_backend.c", 'static int64_t collect_in(', CONTRACT),
+    ("host/mkw_glue.c", 'void a64_poll_cur(void) {', CONTRACT),
+    ("host/hos_thread.c", 'static void vc_acquire(HosThread *t) {', CONTRACT),
     ("gpu/vk/vk_replay.cpp", "/// A submit on the replay thread: replayed as far", RULES),
     ("gpu/vk/vk_memory.cpp", "// (and the game's pools up to RX_VK_CAPTURE_POOL_MB", RULES),
     ("gpu/vk/vk_replay.cpp", "void register_texture_queued(", RULES),

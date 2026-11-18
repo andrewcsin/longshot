@@ -57,6 +57,7 @@ MARK_NATIVE = r"""extern uint8_t a64_dirty[1u << 20];
    game threads +1.1 ms a frame, the code 18 MB bigger. Not kept.) */
 #define A64_MARK(a, n) (__atomic_store_n(&a64_dirty[(uint32_t)(a) >> 12], 1, __ATOMIC_RELEASE), \
                         __atomic_store_n(&a64_dirty[(uint32_t)((a) + (n) - 1) >> 12], 1, __ATOMIC_RELEASE))"""
+# doc: docs/design.md#14-the-lifted-codes-contract-with-the-host-as-rules   (rule 4: the marks' order)
 MARK_NATIVE_64 = r"""extern uint8_t a64_dirty[A64_DIRTY_PAGES];
 /* (Tried 2026-10-21: reading a mark first and writing it only when clear, against cache lines moving between cores:
    game threads +1.1 ms a frame, the code 18 MB bigger. Not kept.) */

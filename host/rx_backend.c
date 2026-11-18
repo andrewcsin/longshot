@@ -94,6 +94,7 @@ static inline int marks_clear_256(const uint8_t *m) {
     for (int i = 0; i < 32; i++) any |= w[i];
     return !any;
 }
+// doc: docs/design.md#14-the-lifted-codes-contract-with-the-host-as-rules   (rule 4: the marks taken)
 static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
     /* (HOS_COLLECT_WIDE=0: 32 marks a step at most, as before; the pages found are the same either way) */
     static int wide = -1;

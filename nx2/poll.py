@@ -32,6 +32,7 @@ LABEL = re.compile(r"^L_([0-9a-f]{8}):;", re.M)
 GOTO = re.compile(r"goto L_([0-9a-f]{8});")
 
 
+# doc: docs/design.md#14-the-lifted-codes-contract-with-the-host-as-rules   (rule 3)
 def add_polls(text):
     """A64_POLL before every backward goto (the loop's back-edge), as a block: `{ A64_POLL(c); goto L_x; }` is a
     statement wherever the goto was. Returns the text and the number of polls added."""

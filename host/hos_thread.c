@@ -1809,6 +1809,7 @@ static void vc_long_wait(HosThread *t, int64_t waited, int how, unsigned m) {
     hos_profiling_event("vcore_wait %.1f ms from %lld: %s (priority %d) waited for a core: %s; the cores it may use now:%s",
                         waited / 1e6, (long long)(now - waited), t->name, t->priority, by, who);
 }
+// doc: docs/design.md#14-the-lifted-codes-contract-with-the-host-as-rules   (rule 3: the kick)
 static void vc_acquire(HosThread *t) {
     static int64_t esc_better = -1, esc_eq, slice, starve;
     if (esc_better < 0) {

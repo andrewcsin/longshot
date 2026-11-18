@@ -897,7 +897,7 @@ def do_targets(game, slot, edit, targets, on):
                            % (name, "it, but the file does not" if h in game.data else "no such flag"), code="unknown_flag")
             if not text and sav.type(h) != "Bool":
                 raise Fail("%s is a %s flag: give its value, flag:%s=VALUE" % (name, sav.type(h), name), code="needs_value")
-            value = parse_value(game, sav, h, text) if text else on
+            value = parse_value(game, sav, h, text, name) if text else on
             before = sav.get(h)
             sav.set(h, value)
             edit.say("%s: %s -> %s" % (name, before, sav.get(h)))
@@ -916,21 +916,34 @@ def do_targets(game, slot, edit, targets, on):
     return changed
 
 
-def parse_value(game, sav, h, text):
+def number(text, what):
+    """The whole number a command line gave for `what`, or a refusal (bad_value): int() alone raises ValueError."""
+    try:
+        return int(text)
+    except ValueError:
+        raise Fail("%s: %r is not a whole number" % (what, text), code="bad_value") from None
+
+
+def parse_value(game, sav, h, text, name):
+    """The value `text` stands for, for the flag h called `name`: a refusal (bad_value) when it is not one the type takes."""
     tn = sav.type(h)
-    if tn == "Bool":
-        return text.lower() in ("1", "true", "yes", "on")
-    if tn in ("Int", "UInt", "UInt64", "Int64"):
-        return int(text, 0)
-    if tn == "Float":
-        return float(text)
-    if tn == "Vector3":
-        return tuple(float(v) for v in text.split(","))
-    if tn in ("IntArray", "UIntArray", "EnumArray"):
-        i, _, v = text.partition(":")
-        return int(i), (v if tn == "EnumArray" and not v.lstrip("-").isdigit() else int(v, 0))
-    if tn == "Enum" and re.fullmatch(r"\d+|0x[0-9a-fA-F]+", text):
-        return int(text, 0)
+    try:
+        if tn == "Bool":
+            return text.lower() in ("1", "true", "yes", "on")
+        if tn in ("Int", "UInt", "UInt64", "Int64"):
+            return int(text, 0)
+        if tn == "Float":
+            return float(text)
+        if tn == "Vector3":
+            return tuple(float(v) for v in text.split(","))        # (SaveFile.set refuses a vector that is not three numbers)
+        if tn in ("IntArray", "UIntArray", "EnumArray"):
+            i, _, v = text.partition(":")
+            return int(i), (v if tn == "EnumArray" and not v.lstrip("-").isdigit() else int(v, 0))
+        if tn == "Enum" and re.fullmatch(r"\d+|0x[0-9a-fA-F]+", text):
+            return int(text, 0)
+    except ValueError:
+        raise Fail("%s is a %s flag: %r is not a value it takes%s"
+                   % (name, tn, text, " (an element: INDEX:VALUE, as 1:7)" if tn.endswith("Array") else ""), code="bad_value") from None
     return text
 
 
@@ -945,7 +958,7 @@ def do_give(game, slot, edit, gives):
             entries = cat.cats["hearts"].entries if "hearts" in cat.cats else []
             if not entries or not n:
                 raise Fail("give hearts=N" if entries else "this game's flag list has no hearts flag", code="needs_value" if entries else "unsupported_save")
-            e, hearts = entries[0], int(n)
+            e, hearts = entries[0], number(n, "hearts")
             if not 1 <= hearts <= e.of:
                 raise Fail("hearts: 1 to %d (%d to start, %d heart containers, %d heart pieces)"
                            % (e.of, e.start, cat.hearts["containers"], cat.hearts["pieces"]), code="out_of_range")
@@ -960,7 +973,7 @@ def do_give(game, slot, edit, gives):
                 raise Fail("this game's flag list has no rupee flag", code="unsupported_save")
             e = entries[0]
             cap = e.size(sav)
-            amount = cap if not n else int(n)
+            amount = cap if not n else number(n, "rupees")
             if not 0 <= amount <= cap:
                 raise Fail("rupees: 0 to %d (what Link's wallet holds%s)" % (cap, "" if cap else ": he has none, give a wallet first (see: items)"), code="out_of_range" if cap else "needs_bag")
             sav.set(e.flag, amount)
@@ -971,7 +984,7 @@ def do_give(game, slot, edit, gives):
             hit = [e for e in cat.cats.get("small-keys", Category("small-keys")).entries if e.area.lower() == dungeon]
             if not hit:
                 raise Fail("no small keys in %r: %s" % (dungeon, ", ".join(e.area for e in cat.cats["small-keys"].entries)), code="out_of_range")
-            e, amount = hit[0], int(n) if n else hit[0].of
+            e, amount = hit[0], number(n, "%s-keys" % hit[0].area) if n else hit[0].of
             if not 0 <= amount <= e.of:
                 raise Fail("%s has %d small keys, not %s" % (humanize(e.area), e.of, amount), code="out_of_range")
             sav.set(e.found, max(sav.get(e.found) or 0, amount))
@@ -981,9 +994,10 @@ def do_give(game, slot, edit, gives):
         else:
             item = cat.find(key)
             if n:
-                item.set_amount(sav, int(n))
-                edit.say("%s: %d" % (item.label, int(n)))
-                edit.record(give=item.ident, value=int(n))
+                amount = number(n, item.label)
+                item.set_amount(sav, amount)
+                edit.say("%s: %d" % (item.label, amount))
+                edit.record(give=item.ident, value=amount)
             else:
                 item.put(sav, True)
                 if item.counted and item.cap(sav):

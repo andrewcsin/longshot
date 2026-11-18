@@ -98,8 +98,12 @@ def main():
 
     glass_cpp = (VK / "vk_rt_glass.cpp").read_text(encoding="utf-8")
     need("if (glass::collecting()) glass::note_placed({n.program, GeoHash{}(n.g)" in scene and "uint64_t scene_geometry_hash(const NvnState& s, const DrawArgs& d) {" in scene, "the scene tells the glass module what it places while the census or the trial is on, and gives the emitters its geometry hash")
-    need("glass::is_window_geometry(scene_geometry_hash(s, d))" in emitters, "the pick is matched with the scene's geometry key")
+    need("glass::is_window_geometry(gh)" in emitters and "const uint64_t gh = scene_geometry_hash(s, d);" in emitters, "the pick is matched with the scene's geometry key")
     need("S.casters.count(g.geometry)" in glass_cpp and "S.live.panes == 2 && S.trial_set.count(geometry)" in glass_cpp, "camera-only is no caster copy over the window; the trial's set is its geometries")
+    need("SceneDrawFacts scene_last_draw(uint64_t program) {" in scene and "uint8_t scene_instance_class(uint64_t geometry) {" in scene and "S.late_geos.insert(gh);" in scene and "t_facts.solid = solid, t_facts.late = late;" in scene, "the scene keeps what its intake did with the last draw and tells a geometry's instance class")
+    need("scene_instance_class(gh) != 1" in emitters and "glass_mode >= 3" in emitters, "glasspanes=3: a lit draw whose geometry has no ordinary instance")
+    path_cpp = (VK / "vk_rt_path.cpp").read_text(encoding="utf-8")
+    need("glass::pick_draw(pick_geo, pick_prog)" in path_cpp and "scene intake: geometry" in path_cpp and "e.facts = scene_last_draw(key)" in path_cpp, "the pixel history says what the intake did with each draw, and glassdraw= picks the glass")
     need("glasscensus=" in doc and "glasspanes=2" in doc and "scene_geometry_hash" in doc, "docs/ray-tracing.md: the census, the trial and the hash")
 
 if __name__ == "__main__":

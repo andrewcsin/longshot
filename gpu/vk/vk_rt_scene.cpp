@@ -485,6 +485,7 @@ struct State {
     std::vector<Note> notes;
     std::vector<Note> late, carried;   // (drawn after this frame's top level was built; and those of the frame before, for this one's)
     std::unordered_set<uint64_t> geos; // (the geometries noted this frame, outside the cascades)
+    std::unordered_set<uint64_t> late_geos;   // (ours, not #727's: the geometries of this frame's late instances: asked by scene_instance_class)
     uint64_t cam_block = 0;            // (the scene's camera block: a layer of the scene is drawn with the same)
     VkBuffer palettes = VK_NULL_HANDLE;   // (the carried skinned draws' palettes, written each frame they are used)
     VmaAllocation palettes_memory = nullptr;
@@ -2842,7 +2843,7 @@ void begin_frame(State& S, uint64_t frame) {
     if (frame != S.frame + 1)
         S.remembered.clear(), S.skin_notes.clear(), S.gap_from = S.scene_frame, S.gap_at = frame, S.gap_stale = 0;
     if (frame != S.frame + 1) inst::gap();   // (ours, not #727's: the remembered slots go, every row is written again)
-    S.late.clear(), S.geos.clear(), S.cam_block = 0, S.cascade_blocks.clear();
+    S.late.clear(), S.geos.clear(), S.late_geos.clear(), S.cam_block = 0, S.cascade_blocks.clear();
     S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.mesh_pending = false, S.omm_arena_used = 0;
     S.xfb_used = 0;
     // (the falling leaves captured after the frame before's top level: this frame's to place. Their arena is written again
@@ -3251,6 +3252,23 @@ VkBufferUsageFlags scene_buffer_usage() {
 
 // ---- the frame's draws --------------------------------------------------------------------------------------------------
 
+namespace {
+thread_local SceneDrawFacts t_facts;   // (ours, not #727's: scene_last_draw)
+}  // namespace
+
+SceneDrawFacts scene_last_draw(uint64_t program) {
+    SceneDrawFacts f = t_facts;
+    if (!f.known || f.program != program) return SceneDrawFacts{};
+    if (f.geometry) f.instance = scene_instance_class(f.geometry);
+    return f;
+}
+
+uint8_t scene_instance_class(uint64_t geometry) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.geos.count(geometry) ? 1 : S.late_geos.count(geometry) ? 2 : 0;
+}
+
 uint64_t scene_geometry_hash(const NvnState& s, const DrawArgs& d) {
     if (d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d.count < 3 || d.instances != 1 || (d.itype != 1 && d.itype != 2) || s.nvattr < 1) return 0;
     const nvn_va_st pos = attr(s, 0);
@@ -3267,6 +3285,7 @@ uint64_t scene_geometry_hash(const NvnState& s, const DrawArgs& d) {
 
 void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at) {
     if (!scene_supported()) return;
+    t_facts = SceneDrawFacts{}, t_facts.known = true, t_facts.program = p.key, t_facts.geometry = scene_geometry_hash(s, d), t_facts.dw = s.ds.dw != 0, t_facts.blended = (s.color.blend_en & 1) != 0;   // (ours, not #727's: what the intake does with this draw, scene_last_draw)
     if (emitters::measure_wanted() && !(at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && at.depth && at.depth_format == VK_FORMAT_D32_SFLOAT)) emitters::draw_offscreen(s, p, d, at.width, at.height, static_cast<uint32_t>(at.n >= 1 ? at.color_format[0] : 0));   // (ours, not #727's: a named flame drawn into a particle layer)
     // (the scene's depth pre-pass and whatever else writes its depth: the forward lighting's draws test it and leave it)
     if (!at.depth || !s.ds.dt || s.raster_discard) return;
@@ -3279,11 +3298,13 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     // with the mask part running most of the lighting's were not asked at all; a draw whose fragment stage has no textures
     // answers at once)
     const bool lit = scene;
+    t_facts.scene = scene, t_facts.lit = lit;
     if (scene && emit::on()) cost::timed(cost::kEmit, [&] { emit::draw(s, p, d, at); });   // (the timed: ours, not #727's)   // (RX_VK_RT_EMIT_CENSUS: the emission census, vk_rt_emit.cpp)
     if (scene && emitters::wanted()) cost::timed(cost::kEmitters, [&] { emitters::draw(s, p, d, skinned(s) >= 0); });   // (a lantern's bulb is a light of ours: vk_rt_emitters.cpp)
     if (!s.ds.dw && !lit) return;
     static const bool cascades = env_int("RX_VK_RT_CASCADES", 1) != 0;
     const bool cascade = !scene && cascades && at.n == 0 && at.depth_format == VK_FORMAT_D16_UNORM;   // (one of the sun's)
+    t_facts.cascade = cascade;
     // (the depth-only draws into targets of 4096 and more, counted for the log: the game's static sun shadow map is 12288 x
     // 12288. Whether its draws are among the cascades' (D16) or apart, and how often they come)
     if (at.n == 0 && (at.width >= 4096 || at.depth->width >= 4096) && s.ds.dw) {
@@ -3367,6 +3388,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     const bool blended = scene && (s.color.blend_en & 1) != 0;
     const bool late = built && s.ds.dw && !cascade && !blended;
     const bool solid = s.ds.dw && !blended && (!built || late);
+    t_facts.solid = solid, t_facts.late = late;
     // (a falling leaf: captured by transform feedback for the sun's rays alone, leaf_note)
     if (scene && !cascade && area == S.area && S.area && leaf_program(p.key)) return void(leaf_note(S, s, p, d, frame));
     // (a draw into another target of the scene's size is asked for its material only: with the mask part running the
@@ -3424,6 +3446,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         }
     }
     const auto leave = [&](Reason why) {
+        t_facts.reason = static_cast<uint8_t>(why);
         // (a caster of a cascade with a vertex rule not known here: by transform feedback, when its stage is of the family)
         if (static_map) return void(S.static_left[why]++);   // (not counted with the cascades': a batch of thousands, once an area)
         if (cascade && solid && !material_only && !late && (why == R_INSTANCED || why == R_FORMAT || why == R_LAYOUT) &&
@@ -3603,6 +3626,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     const uint64_t gh = GeoHash{}(n.g);
     if (late) {
         if (S.geos.count(gh) || S.late.size() >= 4096) return;   // (in this frame's already: the lighting's draw of it)
+        S.late_geos.insert(gh);   // (ours, not #727's: a late instance of this geometry is made: scene_instance_class)
     } else if (!cascade) {
         S.geos.insert(gh);
     }

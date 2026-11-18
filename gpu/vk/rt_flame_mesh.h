@@ -84,6 +84,26 @@ inline Why build(const std::vector<float>& places, uint32_t count, bool strip, M
     return Why::kOk;
 }
 
+/// The mesh's projected area on the screen in pixels (the triangles' areas summed, front and back layers both: only ratios of it are used), from the world-to-clip matrix (row major) and the picture's size; a
+/// triangle with a vertex behind the camera is left out
+inline float projected_area_px(const std::vector<float>& tris, const float vp[16], float width, float height) {
+    double sum = 0;
+    for (size_t t = 0; t + 9 <= tris.size(); t += 9) {
+        float sx[3], sy[3];
+        bool ok = true;
+        for (int k = 0; k < 3 && ok; k++) {
+            const float* p = &tris[t + static_cast<size_t>(k) * 3];
+            float c[4];
+            for (int i = 0; i < 4; i++) c[i] = vp[4 * i] * p[0] + vp[4 * i + 1] * p[1] + vp[4 * i + 2] * p[2] + vp[4 * i + 3];
+            if (!(c[3] > 0.05f)) ok = false;
+            else sx[k] = (c[0] / c[3] * 0.5f + 0.5f) * width, sy[k] = (c[1] / c[3] * 0.5f + 0.5f) * height;
+        }
+        if (!ok) continue;
+        sum += 0.5 * std::fabs(static_cast<double>((sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0])));
+    }
+    return static_cast<float>(sum);
+}
+
 /// The colour the draw added, over the pixels it changed: the sums the GPU keeps (fixed point, red, green, blue, the pixels counted)
 struct Sums {
     uint32_t s[4]{};

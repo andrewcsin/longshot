@@ -90,22 +90,37 @@ int main() {
         list.note(100, e, stats);
         const auto in_view = [](const float*) { return true; };
         const auto out_of_view = [](const float*) { return false; };
-        for (uint64_t f = 101; f < 101 + 500; f++) list.release_held(f, out_of_view, stats);   // (out of view: held however long)
+        const auto never = [](const float*) { return false; };
+        const auto always = [](const float*) { return true; };
+        for (uint64_t f = 101; f < 101 + 500; f++) list.release_held(f, out_of_view, never, stats);   // (out of view: held however long)
         uint32_t held = 0;
         list.held_keys([&](uint64_t) { held++; });
         CHECK("held out of view", held == 1 && stats.hold_released == 0 && stats.hold_unseen > 400);
-        for (uint64_t f = 700; f < 700 + mkwvk::rt_emitters::kHoldAbsent + 2; f++) list.release_held(f, in_view, stats);   // (in view, no draw: let go)
+        for (uint64_t f = 700; f < 700 + mkwvk::rt_emitters::kHoldAbsent + 2; f++) list.release_held(f, in_view, never, stats);   // (in view, no draw, no lamp: let go)
         held = 0;
         list.held_keys([&](uint64_t) { held++; });
         CHECK("let go when seen empty", held == 0 && stats.hold_released == 1);
+        e.key = 9, list.note(2000, e, stats);   // (in view with no draw, but a game lamp stands where it stood: kept however long)
+        for (uint64_t f = 2002; f < 2002 + 500; f++) list.release_held(f, in_view, always, stats);
+        held = 0;
+        list.held_keys([&](uint64_t) { held++; });
+        CHECK("a lamp keeps a held flame", held == 1 && stats.hold_lamp > 400);
+        {   // (the projected area, and the share of a fully seen flame a frame must show)
+            const float vp[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1};   // (clip w = z + 1)
+            const std::vector<float> tri = {-1, -1, 4, 1, -1, 4, -1, 1, 4};           // (a triangle with legs of 2 m at 4 m: w = 5, ndc +-0.2: 200 px legs on a 1000 px picture: 20000 px2)
+            const float a = fm::projected_area_px(tri, vp, 1000.0f, 1000.0f);
+            CHECK("the projected area", std::fabs(a - 20000.0f) < 200.0f);
+            CHECK("behind the camera is none", fm::projected_area_px(std::vector<float>{-1, -1, -4, 1, -1, -4, -1, 1, -4}, vp, 1000.0f, 1000.0f) == 0.0f);
+            CHECK("the share", mkwvk::rt_emitters::kPartial > 0.4f && mkwvk::rt_emitters::kPartial < 0.9f);
+        }
         e.key = 8, list.note(1000, e, stats);
         for (uint64_t f = 1001; f < 1001 + 100; f++) {   // (drawn every other frame, the draw after the hook: never let go)
             if (f % 2) list.note(f, e, stats);
-            list.release_held(f, in_view, stats);
+            list.release_held(f, in_view, never, stats);
         }
         held = 0;
         list.held_keys([&](uint64_t) { held++; });
-        CHECK("a drawn flame stays", held == 1);
+        CHECK("a drawn flame stays (and the lamp-kept one)", held == 2);
     }
     std::puts("ok");
     return 0;

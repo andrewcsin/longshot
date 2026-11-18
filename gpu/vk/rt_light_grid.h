@@ -373,6 +373,15 @@ public:
     /// The lights' words (capacity * 20 reserved, the first count * 20 used), and a number that changes when they do
     const std::vector<uint32_t>& lights() const { return lights_; }
     uint64_t lights_version() const { return lights_version_; }
+    /// The triangles the emissive list holds for the light of this key (0: it has none there), or ~0u when the grid holds no light of that key (over its capacity, or not entered yet)
+    uint32_t emissive_triangles_of(uint64_t key) const {
+        for (size_t i = 0; i < entries_.size(); i++) {
+            if (entries_[i].e.key != key) continue;
+            const size_t rec = static_cast<size_t>(rt_emissive::kHeadWords + rt_emissive::kSlotWords) + i * rt_emissive::kLightWords;
+            return rec + 1 < emissive_.words.size() ? emissive_.words[rec + 1] : 0u;
+        }
+        return ~0u;
+    }
     /// The emissive triangles of the lights (rt_emissive.h), in the grid's light numbers, and a number that changes when the list does (the set of lights, a slot or a withheld draw: not a colour)
     const rt_emissive::Built& emissive() const { return emissive_; }
     uint64_t emissive_version() const { return emissive_version_; }

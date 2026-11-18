@@ -223,6 +223,8 @@ struct State {
         uint64_t frame = 0, key = 0, target = 0;
         uint32_t slot = 0, src = 0, dst = 0, blended = 0, depth_test = 0, depth_write = 0, depth_func = 0, patched = 0, mask = 0;
         bool after_fog = false, closing = false;
+        uint64_t geometry = 0;   // (ours: the scene's hash of the draw's geometry, and what the intake did with it: SceneDrawFacts)
+        SceneDrawFacts facts;
     };
     Pipe pixel;
     // (ours, not #727's: a flame mesh's colour measured, flame_measure_hook: the scene's colour before the draw in `fm_copy`, the sums, the host-visible result)
@@ -236,7 +238,7 @@ struct State {
     struct FmJob {   // (a measured draw: the target's view and size, its format, the slot of the light's record and the place of its result)
         VkImageView view = VK_NULL_HANDLE;
         bool half = false;
-        uint32_t slot = 0, res_at = 0, width = 0, height = 0;
+        uint32_t slot = 0, res_at = 0, width = 0, height = 0, need = 0;   // (need: the pixels a frame must change to replace the record, emitters::measure_take)
     };
     struct FmPending {
         bool on = false;
@@ -259,6 +261,7 @@ struct State {
     uint32_t pix_n = 0;
     uint64_t pix_frame = ~0ull;
     bool pix_dirty = false, pix_failed = false;
+    bool pix_glass = false;   // (ours: the pixel history under way is a glass pick, `glassdraw=`)
     VkImageView pix_view = VK_NULL_HANDLE;
     std::vector<PixEntry> pix_entries;
     Image before, after, before_guide;   // (before_guide: the albedo guide at the last copy, RGBA8)
@@ -908,6 +911,7 @@ void pixhist_sample(VkCommandBuffer cmd, State& k, uint64_t now, const State::Cu
     full_barrier(cmd, "barrier (rt path: the pixel history's copy, done)");
     State::PixEntry e;
     e.frame = now, e.key = key, e.target = target, e.slot = slot, e.closing = closing, e.after_fog = k.fog_frame == now;
+    if (key) e.facts = scene_last_draw(key), e.geometry = e.facts.geometry;
     e.src = d.src, e.dst = d.dst, e.blended = d.blended, e.depth_test = d.depth_test, e.depth_write = d.depth_write, e.depth_func = d.depth_func, e.patched = d.patched, e.mask = d.mask;
     k.pix_entries.push_back(e);
     k.pix_dirty = !closing;
@@ -922,6 +926,7 @@ void pixhist_report(State& k, uint64_t now) {
         invalidate_mapped(k.pix_mem, static_cast<uint64_t>(kPixFrames) * kPixMax * 16);
         const auto rgb = [&](const State::PixEntry& e) { return k.pix_at + static_cast<size_t>(e.slot) * 4; };
         uint32_t changed = 0;
+        uint64_t pick_geo = 0, pick_prog = 0;
         std::string lines;
         for (size_t i = 0; i + 1 < end; i++) {
             const State::PixEntry& e = k.pix_entries[i];
@@ -936,7 +941,19 @@ void pixhist_report(State& k, uint64_t now) {
                           e.patched ? "patched, stores guides" : "not patched (stores no guides)", e.mask, static_cast<unsigned long long>(e.target), static_cast<double>(a[0]), static_cast<double>(a[1]), static_cast<double>(a[2]), static_cast<double>(b[0]),
                           static_cast<double>(b[1]), static_cast<double>(b[2]));
             lines += t;
+            if (e.facts.known) {   // (ours: what the scene's intake did with this draw and what it holds of its geometry: why a drawn surface is or is not an instance)
+                static const char* const reasons[] = {"taken", "a mesh draw", "indirect", "not indexed", "not a list of triangles", "instanced", "8-bit indices", "position format", "layout", "skinned", "no object block", "capture"};
+                char f[360];
+                std::snprintf(f, sizeof f, "
+      scene intake: geometry %016llx, %s%s, depth write %d, blended %d, %ssolid (an instance is made from a solid draw: depth write, not blended%s), left out for: %s; the scene holds of this geometry: %s",
+                              static_cast<unsigned long long>(e.facts.geometry), e.facts.scene ? "into the scene's colour" : e.facts.cascade ? "a cascade's" : "another target", e.facts.lit ? ", lit" : "", e.facts.dw ? 1 : 0, e.facts.blended ? 1 : 0,
+                              e.facts.solid ? "" : "NOT ", e.facts.late ? "; late: after the top level was built, class 0x20" : "", e.facts.reason < 12 ? reasons[e.facts.reason] : "nothing said",
+                              e.facts.instance == 1 ? "an ordinary instance" : e.facts.instance == 2 ? "a LATE instance (class 0x20, which the rays' mask 0x9f leaves out)" : "NO instance this frame");
+                lines += f;
+                if (k.pix_glass && !e.after_fog && !e.blended && e.facts.lit && e.facts.geometry) pick_geo = e.facts.geometry, pick_prog = e.key;
+            }
         }
+        if (k.pix_glass && pick_geo) glass::pick_draw(pick_geo, pick_prog), k.pix_glass = false;
         logf("vk: rt pixhist: frame %llu, pixel (%d, %d) of %dx%d: %zu samples (one before each scene draw and one at the end of the run), %u of them changed the pixel, in order:%s%s", static_cast<unsigned long long>(frame), k.pix_px, k.pix_py, k.pix_w, k.pix_h,
              end, changed, lines.c_str(), end >= kPixMax ? "\n  (the buffer's slots ran out: later draws are not told)" : "");
         k.pix_entries.erase(k.pix_entries.begin(), k.pix_entries.begin() + static_cast<std::ptrdiff_t>(end));
@@ -947,6 +964,7 @@ void pixhist_report(State& k, uint64_t now) {
 void pixhist_hook(VkCommandBuffer cmd, State& k, const Program& p, const DrawTargets& at, uint64_t now) {
     if (k.live.pixhist_frames > 0 && k.pix_left <= 0) {
         k.pix_x = k.live.pixhist_x, k.pix_y = k.live.pixhist_y, k.pix_left = k.live.pixhist_frames, k.live.pixhist_frames = 0, k.pix_frame = ~0ull;
+        k.pix_glass = k.live.pix_glass, k.live.pix_glass = false;
         logf("vk: rt pixhist: on for %d frames at (%.3f, %.3f) of the picture", k.pix_left, static_cast<double>(k.pix_x), static_cast<double>(k.pix_y));
     }
     if (!k.pix_entries.empty() || k.pix_left > 0) pixhist_report(k, now);
@@ -974,8 +992,8 @@ constexpr uint32_t kFmDraws = 8, kFmWords = 8;   // (measured draws a frame, wor
 bool fm_make(State& k, bool half) {
     if (k.fm_failed) return false;
     Pipe& pipe = half ? k.fm_pipe16 : k.fm_pipe;
-    if (!pipe.pipeline && !(half ? make_pipe(pipe, RT_FLAME_MEASURE16_COMP_SPV, sizeof RT_FLAME_MEASURE16_COMP_SPV, {kStorage, kStorage, kBuffer, kBuffer, kBuffer}, 20, "flame measurement pass (half floats)")
-                                 : make_pipe(pipe, RT_FLAME_MEASURE_COMP_SPV, sizeof RT_FLAME_MEASURE_COMP_SPV, {kStorage, kStorage, kBuffer, kBuffer, kBuffer}, 20, "flame measurement pass"))) return k.fm_failed = true, false;
+    if (!pipe.pipeline && !(half ? make_pipe(pipe, RT_FLAME_MEASURE16_COMP_SPV, sizeof RT_FLAME_MEASURE16_COMP_SPV, {kStorage, kStorage, kBuffer, kBuffer, kBuffer}, 24, "flame measurement pass (half floats)")
+                                 : make_pipe(pipe, RT_FLAME_MEASURE_COMP_SPV, sizeof RT_FLAME_MEASURE_COMP_SPV, {kStorage, kStorage, kBuffer, kBuffer, kBuffer}, 24, "flame measurement pass"))) return k.fm_failed = true, false;
     if (!k.fm_sums && !create_device_buffer(32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, k.fm_sums, k.fm_sums_mem)) return k.fm_failed = true, false;
     if (!k.fm_res) {
         void* at = nullptr;
@@ -996,7 +1014,7 @@ void fm_dispatch(VkCommandBuffer cmd, State& k, const State::FmJob& j, int mode)
     w.storage_buffer(materials, 0, VK_WHOLE_SIZE);
     w.storage_buffer(k.fm_sums, 0, 32);
     w.storage_buffer(k.fm_res, 0, static_cast<VkDeviceSize>(pol::kSlots) * kFmDraws * kFmWords * 4);
-    const int32_t pc[5] = {mode, static_cast<int32_t>(j.slot), static_cast<int32_t>(j.res_at), static_cast<int32_t>(j.width), static_cast<int32_t>(j.height)};
+    const int32_t pc[6] = {mode, static_cast<int32_t>(j.slot), static_cast<int32_t>(j.res_at), static_cast<int32_t>(j.width), static_cast<int32_t>(j.height), static_cast<int32_t>(j.need)};
     run(cmd, j.half ? k.fm_pipe16 : k.fm_pipe, w, mode >= 2 ? 1 : j.width, mode >= 2 ? 1 : j.height, pc, sizeof pc);
 }
 /// The measured results that are old enough are read and handed to the emitters (k.mu held)
@@ -1010,7 +1028,7 @@ void fm_report(State& k, uint64_t now) {
         float rgb[3];
         std::memcpy(rgb, r, sizeof rgb);
         if (r[4] != e.slot) continue;   // (written by another draw since: the slot says)
-        emitters::measure_result(e.slot, rgb, r[3]);
+        emitters::measure_result(e.slot, rgb, r[3], e.frame);
     }
 }
 /// The hook before every draw while a measured flame is named (k.mu held): the draw after a measured one finishes it (what it added to the scene's colour, into the light's record), a measured draw is copied
@@ -1037,12 +1055,12 @@ void flame_measure_hook(VkCommandBuffer cmd, State& k, const Program& p, const D
             k.fm_entries.push_back({now, done.job.slot, done.job.res_at});
         }
     }
-    uint32_t slot = 0;
+    uint32_t slot = 0, need = 0;
     // (the draw's own target: the scene's colour for the torch, a particle layer for a flame the game composites after: its format is the scene's or half floats, its size its own)
     const bool half = at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_R16G16B16A16_SFLOAT;
     const bool plain = at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     if (!emitters::measure_wanted() || !(half || plain) || at.width == 0 || at.height == 0 || !(at.color[0]->usage & VK_IMAGE_USAGE_STORAGE_BIT) || !dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return;
-    if (!emitters::measure_take(p.key, &slot) || k.fm_n >= kFmDraws) return;
+    if (!emitters::measure_take(p.key, &slot, &need) || k.fm_n >= kFmDraws) return;
     if (!fm_make(k, half)) return;
     disturbed.on = true;
     end_pass(cmd);
@@ -1055,7 +1073,7 @@ void flame_measure_hook(VkCommandBuffer cmd, State& k, const Program& p, const D
     if (!src) return;
     full_barrier(cmd, "barrier (rt path: a flame's colour, before the draw)");
     const uint32_t res_at = (static_cast<uint32_t>(now % pol::kSlots) * kFmDraws + k.fm_n++) * kFmWords;
-    const State::FmJob job{src, half, slot, res_at, at.width, at.height};
+    const State::FmJob job{src, half, slot, res_at, at.width, at.height, need};
     fm_dispatch(cmd, k, job, 0);
     full_barrier(cmd, "barrier (rt path: a flame's colour, copied)");
     k.fm_pending = {true, now, cmd, job};

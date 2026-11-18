@@ -132,6 +132,7 @@ struct Live {
     int late_surface = 2;      // (latesurface=0|1|2: 0 the old rule for every late draw; 1 the decals; 2 (default) the depth-writing alpha layers too (terrain blends, cards, translucent surfaces): a pixel a surface layer painted (a blended lit draw that paints over the depth: a decal, a terrain blend) takes the late layers' change as a ratio, M x final / before, not as the difference added: the layer's game lighting is not carried over; 0: the old rule for every late draw)
     bool late_keep = false;    // (latekeep=1: a pixel a blended draw of a lit program touched after the face keeps the game's colour: its guide is taken out)
     float pixhist_x = -1.0f, pixhist_y = -1.0f;   // (pixhist=x,y[,frames]: the pixel history probe: fractions of the picture; the draws that changed that pixel's colour in the scene, in order, in the next frames (3 by default): vk_rt_path.cpp, docs/ray-tracing.md)
+    bool pix_glass = false;                       // (`glassdraw=x,y`: the pixel history's report picks the glass: see above)
     int pixhist_frames = 0;                       // (the frames asked for, consumed when the probe starts)
     float probe_x = -1.0f, probe_y = -1.0f;   // (probepixel=x,y, fractions of the picture's width and height (0 to 1): the status line says what the guides hold at that pixel, and the game's own colour there; -1 off)
     int late_probe = 0;        // (lateprobe=<frames>: the late probe logs the next frames: the draws before the fog's composite that write colour and store no guides; consumed when read)
@@ -218,6 +219,9 @@ inline bool live_word(Live& l, const char* w) {
         float xy[2];
         if (std::sscanf(v, "%f,%f", &xy[0], &xy[1]) == 2 && xy[0] >= 0.0f && xy[0] <= 1.0f && xy[1] >= 0.0f && xy[1] <= 1.0f) l.probe_x = xy[0], l.probe_y = xy[1];
         else l.probe_x = l.probe_y = -1.0f;
+    } else if ((v = value("glassdraw"))) {   // (ours: the draw pick: a pixel history of 3 frames at x,y whose report adds the geometry of the last lit draw before the fog that changed the pixel to the glass set, vk_rt_glass.h pick_draw)
+        float xy[2];
+        if (std::sscanf(v, "%f,%f", &xy[0], &xy[1]) == 2 && xy[0] >= 0.0f && xy[0] <= 1.0f && xy[1] >= 0.0f && xy[1] <= 1.0f) l.pixhist_x = xy[0], l.pixhist_y = xy[1], l.pixhist_frames = 3, l.pix_glass = true;
     } else if ((v = value("pixhist"))) {
         float xy[2];
         int frames = 3;

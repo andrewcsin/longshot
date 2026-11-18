@@ -58,6 +58,16 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
 /// (ours, not #727's) the scene's key of the geometry a draw makes (the hash of its vertex stream, index buffer and counts, the one the scene names an instance's geometry by: the glass probe's, the census's), 0 when
 /// the scene would not make an instance of the draw (not a list of triangles, instanced, a layout it does not read). For the emitters, whose own geometry key is of another kind
 uint64_t scene_geometry_hash(const NvnState& s, const DrawArgs& d);
+/// (ours, not #727's) what the scene's intake did with the draw it was last asked about on this thread (vk_rt_scene.cpp scene_note_draw), for the pixel history and the draw pick (`glassdraw=x,y`): the program, the
+/// geometry's hash, whether the draw was into the scene's colour or a cascade, lit, solid (depth write, not blended: what an instance is made from), late (after the top level was built: class 0x20), its state, the
+/// reason the intake left it out when it did (rt scene's Reason: 255 none given), and what the scene holds of the geometry: 0 no instance this frame, 1 an ordinary one, 2 a late one
+struct SceneDrawFacts {
+    uint64_t program = 0, geometry = 0;
+    uint8_t reason = 255, instance = 0;
+    bool scene = false, cascade = false, lit = false, solid = false, late = false, dw = false, blended = false, known = false;
+};
+SceneDrawFacts scene_last_draw(uint64_t program);
+uint8_t scene_instance_class(uint64_t geometry);
 /// This frame's top level, built (or updated) on the first call of the frame. Call outside a render pass (end_pass first):
 /// it records the builds into cmd. VK_NULL_HANDLE: none (no ray tracing on this device, nothing noted yet, a build failed)
 VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd);

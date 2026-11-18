@@ -63,7 +63,21 @@
    it (oot_cloth_seconds): the cloth keeps the clock with the same number of solves, each substep that much longer, and at 18 fps
    the cap settles faster and flares less, much as at 60. Above 60 fps (a step under 1) the cloth still steps a 60th a frame and
    runs fast; that is not changed here. (Substeps of a 60th's length instead, the count multiplied by the step, looked the same
-   at 18 fps and cost every cloth's solve that many times: about +11 ms of CPU a frame on a desktop CPU in Kokiri Forest at four.) */
+   at 18 fps and cost every cloth's solve that many times: about +11 ms of CPU a frame on a desktop CPU in Kokiri Forest at four.)
+
+   Above 60 fps, with HOS_FPS_CLOTH_60=1 (off by default for now), the cloth is solved at most 60 times a second. Its solve runs
+   as a job on the game's job workers (f_81b47080, under the job runner f_8016b620), once a frame for each cloth near the camera,
+   and each solve steps a 60th: at 240 fps four solves where the console makes one, so the cloth ran four times too fast and cost
+   four times the CPU. Near King Zora in Zora's Domain (his robe) that held the frame at about 55 fps under a cap of 240, the
+   main thread waiting for the workers (issue #1485: the solve 45.7 % of the workers' game code there, about 10.5 ms of CPU a
+   frame, against 15 % and about 2 ms on the path below). On a frame whose step is under 1, the job solves only when the game
+   clock (the double f_80706be0 adds each frame's step to, in 60ths: hos_step_probe + 0xd58) has crossed a whole 60th since the
+   frame before (oot_cloth_gate); otherwise it returns at once with its own result, 0, before it saves anything, and the cloth
+   keeps its last pose. Every job that sees one clock value makes the same choice, so the cloth of one frame solves or holds
+   together. A clock that went back (a load) solves and starts again. At a step of 1 or more (60 fps and below, #1384's case),
+   at a cap of 60 and for a step that is not a number, every frame solves, as the game has it. The solve job calls only the
+   cloth's own code, timer scopes (nn::os::GetSystemTick), thread-local lookups and a scratch buffer of its own: no job is
+   started or signalled from it and no memory the setup made is freed in it (read from the lift). */
 #pragma once
 #include <math.h>
 #include <stdint.h>
@@ -161,4 +175,26 @@ static inline uint32_t oot_cloth_seconds(uint32_t seconds_bits, uint32_t step_bi
     const float step = oot_bits_float(step_bits);
     if (!on || !(step > 1.0f && step <= 8.0f)) return seconds_bits;   /* (the host's longest step is 4) */
     return oot_float_bits(oot_bits_float(seconds_bits) * step);
+}
+
+typedef struct {
+    double clock;   /* (the game clock of the last frame seen, in 60ths) */
+    int solve;      /* (that frame's choice, for its other jobs) */
+    int have;       /* (0: no frame seen since the gate last stood aside) */
+} OotClothGate;
+#define OOT_CLOTH_GATE_INIT {0.0, 1, 0}
+
+/* 1: solve the cloth now, 0: hold it this frame. clock (the game clock, 60ths), step (the game's frame step), on
+   (HOS_FPS_CLOTH_60), timed (a cap above 60: the frame's own time given) */
+static inline int oot_cloth_gate(OotClothGate *g, double clock, float step, int on, int timed) {
+    if (!on || !timed || !(step > 0.0f && step < 1.0f) || !(clock == clock)) {   /* (as the game has it: every frame) */
+        g->have = 0;
+        return 1;
+    }
+    if (g->have && clock == g->clock) return g->solve;   /* (another job of the same frame) */
+    const int solve = !g->have || clock < g->clock || floor(clock) != floor(g->clock);
+    g->clock = clock;
+    g->solve = solve;
+    g->have = 1;
+    return solve;
 }

@@ -1029,6 +1029,63 @@ static int oot_gamedata_string(Ctx *c, uint32_t hash, char *buf, size_t size) {
     return 1;
 }
 
+/* (HOS_OOT_BOOT_SAVE, host/oot_boot_save.c) The pick a save card makes on the save list, made for slot: SaveCard_Pick
+   (f_833ee110, analysis's save-list page) writes the picked caption record's slot (+4) into the game data's CaptionData
+   struct (murmur3 0x46926d32), field SelectedSavePathIndex (0xd13d898b), through the blackboard at [0x84ea42a8]:
+   f_809d3eb0 finds the struct, f_809d39e0 sets the int. Waits (0) until the title's graph has started
+   (UI_Debug_IsOpenedTitle, 0x3e302b4c, set by its first node) and the caption manager ([0x84e98e38]) has the slot's record
+   loaded and usable (CaptionMgr_Record, f_833cd490: +640 bit 1 and a screenshot at +240, as SaveCard_Fill asks). -1: the
+   game's functions are not there, or no usable record of that slot (logged). On the thread that reads the controllers,
+   with its registers kept. */
+int hos_oot_boot_save_write(unsigned slot) {
+    Ctx *c = hos_ctx();
+    if (!c) return 0;
+    int opened = 0;
+    if (!oot_gamedata_bool(c, 0x3e302b4cu, &opened) || !opened) return 0;
+    A64Fn record = a64_lookup(0x833cd490ULL), find_struct = a64_lookup(0x809d3eb0ULL), set_int = a64_lookup(0x809d39e0ULL);
+    const uint64_t captions = recomp_load64(c, 0x84e98e38ULL), blackboard = recomp_load64(c, 0x84ea42a8ULL);
+    if (!record || !find_struct || !set_int || !blackboard) {
+        hos_log("boot save: the save list's functions are not there: the save is not picked");
+        return -1;
+    }
+    if (!captions) return 0;
+    const Ctx saved = *c;
+    const uint64_t sp = (c->x[31] - 0x100) & ~0xfULL;
+    int ready = 0, found = 0;
+    for (unsigned i = 0; i < 6 && !found; i++) {   /* (the caption manager's 6 records, CaptionMgr_Construct) */
+        recomp_store64_sp(c, sp + 0x40, 0);
+        c->x[31] = sp;
+        c->x[0] = captions, c->x[1] = sp + 0x40, c->x[2] = i;
+        record(c);
+        if (!(c->x[0] & 1)) break;   /* (not loaded yet, or past the records there are) */
+        ready = 1;
+        const uint64_t rec = recomp_load64(c, sp + 0x40);
+        found = rec && recomp_load32(c, rec + 4) == slot && (recomp_load8(c, rec + 640) & 2) &&
+                recomp_load64(c, rec + 240) != ~0ULL;
+    }
+    int result = 0;
+    if (found) {
+        recomp_store64_sp(c, sp, 0), recomp_store32_sp(c, sp + 8, 0), recomp_store8_sp(c, sp + 12, 0);
+        c->x[31] = sp;
+        c->x[0] = blackboard, c->x[1] = sp, c->x[2] = 0x46926d32u;   /* CaptionData */
+        find_struct(c);
+        if (c->x[0] & 1) {
+            c->x[31] = sp;
+            c->x[0] = blackboard, c->x[1] = slot, c->x[2] = sp, c->x[3] = 0xd13d898bu;   /* SelectedSavePathIndex */
+            set_int(c);
+            result = 1;
+        } else {
+            hos_log("boot save: the game data has no CaptionData: the save is not picked");
+            result = -1;
+        }
+    } else if (ready) {
+        hos_log("boot save: the caption manager has no usable record of slot_%02u: the save is not picked", slot);
+        result = -1;
+    }
+    *c = saved;
+    return result;
+}
+
 /* One argument of an EventRequestArg: the array of 200-byte entries at arg+8, capacity arg+0, count arg+16.
    Entry: +0 type (1 string pointer, 4 bool), +8 name buffer, +16 its capacity, +152 the value. As
    QueryBancChangeEventRequestArg (f_829df380) fills them. A string value is a pointer the request does not copy. */

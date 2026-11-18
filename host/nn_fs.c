@@ -6,6 +6,7 @@
    hos_romfs_dir and hos_user_dir are set by hos_main.c. Reads are positional (ReadFile with an offset), so any number
    of guest threads can read one file at once. Results: switchbrew "Error codes" (module 2 = fs). */
 #include "hos.h"
+#include "oot_boot_save.h"   /* (HOS_OOT_BOOT_SAVE: read_at hands it the title's graph) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -478,6 +479,10 @@ static uint64_t read_at(Ctx *c, uint64_t id, int64_t off, uint64_t buf, uint64_t
         done += got;
     }
     if (away) hos_vcore_back();
+    if (off == 0 && !fh->writable && hos_oot_boot_save_wants(fh->path)) {   /* (HOS_OOT_BOOT_SAVE: the title's graph) */
+        LARGE_INTEGER whole;
+        if (GetFileSizeEx(fh->h, &whole)) hos_oot_boot_save_file(fh->path, GP(buf), done, off, (uint64_t)whole.QuadPart);
+    }
     HOS_WRITTEN(GP(buf), (size_t)done);   /* (into guest memory: the GPU may read it) */
     {   /* HOS_FS_WATCH=<lo hex>:<hi hex> (debugging): reads into that guest range, with the file */
         static int on = -1;

@@ -10,6 +10,7 @@
    test's script do. They begin 20 s after the game's first controller read (the intro and title), every 2 s, and stop as
    soon as the player is running (host/hos_main.c: the lifted player's movement) or after 120 s. */
 #include "oot_autoload.h"
+#include "oot_boot_save.h"   /* (HOS_OOT_BOOT_SAVE: its start leaves no presses to make) */
 #include "../gpu/vk/vk_api.h"   /* (HOS_OPT_SKIP_TITLE) */
 #include <string.h>
 #include <sys/stat.h>
@@ -178,6 +179,12 @@ void hos_oot_autoload_reset(void) {
 }
 
 void hos_oot_autoload_input(void) {
+    /* (HOS_OOT_BOOT_SAVE, host/oot_boot_save.c: the game starts in the save with no title screen, and no press is wanted) */
+    static int boot_logged;   /* (not started: should the graph's change be refused, the row's presses start as ever) */
+    if (hos_oot_boot_save_tick()) {
+        if (!boot_logged) boot_logged = 1, hos_log("skip title: HOS_OOT_BOOT_SAVE starts the game in its save: no presses");
+        return;
+    }
     const int64_t now = hos_now_ns() / 1000000;
     if (!started) {
         started = 1;

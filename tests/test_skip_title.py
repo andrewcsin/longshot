@@ -37,7 +37,7 @@ HARNESS = r"""
 #include "vk_api.h"
 
 static int64_t fake_now_ns;
-static int option, menu, player, taps;
+static int option, menu, player, taps, boot_save;
 static int64_t tap_at[128];
 const char *hos_user_dir = "";
 
@@ -53,6 +53,7 @@ void hos_hid_tap(const char *presses) {
     if (taps < (int)(sizeof tap_at / sizeof tap_at[0])) tap_at[taps++] = fake_now_ns / 1000000;
 }
 void hos_log(const char *fmt, ...) { (void)fmt; }
+int hos_oot_boot_save_tick(void) { return boot_save; }   /* (host/oot_boot_save.c: HOS_OOT_BOOT_SAVE carries the start) */
 
 static int failures;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); failures++; } } while (0)
@@ -118,6 +119,18 @@ int main(int argc, char **argv) {
     at(0), hos_oot_autoload_input();
     at(120000), hos_oot_autoload_input();
     CHECK(taps == 0);
+
+    /* HOS_OOT_BOOT_SAVE carries the start (host/oot_boot_save.c): the row presses nothing, and starts as ever should the
+       switch let go (its change to the title refused) */
+    hos_user_dir = argv[1], option = 1, boot_save = 1, hos_oot_autoload_reset(), taps = 0;
+    at(0), hos_oot_autoload_input();
+    at(20000), hos_oot_autoload_input();
+    at(22000), hos_oot_autoload_input();
+    CHECK(taps == 0);
+    boot_save = 0, at(23000), hos_oot_autoload_input();
+    at(43000), hos_oot_autoload_input();
+    CHECK(taps == 1 && tap_at[0] == 43000);
+    boot_save = 0;
 
     return failures ? 1 : 0;
 }

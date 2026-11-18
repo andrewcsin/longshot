@@ -92,13 +92,18 @@ uint64_t held_from(VkBuffer b, uint64_t offset) {   // (the bytes the bound buff
 }
 
 // ---- the draw's bind state, and recorded Vulkan ----
+struct Program;
 /* LAST_VB */
-LastVb last_vb{};
-bool last_vb_valid = false;
 /* VERTEX_SET */
-VertexSet vertex_set{};
 /* INDEX_BIND */
-IndexBind last_ib{};
+/* DYN_CONSTS */
+/* DYN_STATE */
+/* DYN_FAST */
+/* DESC_BOUND */
+/* CMD_BOUND */
+CmdBound bound_state{};
+CmdBound& bound() { return bound_state; }   // (vk_draw.cpp's TLS_OBJECT accessor; draw() reads it as `cb`)
+CmdBound& cb = bound_state;
 /* KEPT_VERTEX */
 KeptVertex kept_vb[16]{};
 VkBuffer zero_buffer = reinterpret_cast<VkBuffer>(uintptr_t{0xEE00});
@@ -158,7 +163,7 @@ uint64_t may_read_vertices(uint64_t addr) {
     return p ? p->hi - addr : 1;
 }
 void fresh() {
-    binds.clear(), logged.clear(), skips = 0, draws = 0, vertex_binds = 0, ib_bound = VK_NULL_HANDLE, last_ib.on = false;
+    binds.clear(), logged.clear(), skips = 0, draws = 0, vertex_binds = 0, ib_bound = VK_NULL_HANDLE, cb.ib.on = false;
     device_limit = UINT64_MAX;
 }
 bool too_large_asked() {
@@ -270,7 +275,7 @@ int main() {
     {
         const size_t had = binds.size();
         const int asked = pool_end_asks;
-        vertex_set.on = false, last_vb_valid = false;
+        cb.vertex_set.on = false, cb.vb_valid = false;
         draw_binds(cmd, s, plain);
         std::snprintf(detail, sizeof detail, "%zu lookups and %d pool ends asked again", binds.size() - had - 1,
                       pool_end_asks - asked);
@@ -283,7 +288,7 @@ int main() {
         NvnState w{};
         const uint64_t v = pools[1].lo + 0x300;
         w.vbuf[0] = {v, 0}, w.vstream[0].stride = 16;
-        vertex_set.on = false, stamp++;
+        cb.vertex_set.on = false, stamp++;
         draw_binds(cmd, w, plain);
         std::snprintf(detail, sizeof detail, "%zu lines logged, %s", logged.size(),
                       too_large_asked() ? "an import over 1 GB asked for" : "no import over 1 GB asked for");
@@ -329,14 +334,21 @@ def main():
     draw = block(source, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     fixture = HEAD.replace("/* BUFFER_REF */", block(internal, "struct BufferRef {") + ";")
     fixture = fixture.replace("/* DRAW_ARGS */", block(header, "struct DrawArgs {") + ";")
+    # (the stream and index bind-state helpers are in gpu/vk/draw_key.h on a main that has #1484, in vk_draw.cpp before it)
+    key = (vk / "draw_key.h").read_text(encoding="utf-8") if (vk / "draw_key.h").exists() else ""
+    def helper(marker):
+        return block(source if marker in source else key, marker)
     for token, marker in [
             ("LAST_VB", "struct LastVb {"), ("VERTEX_SET", "struct VertexSet {"), ("INDEX_BIND", "struct IndexBind {"),
-            ("KEPT_VERTEX", "struct KeptVertex {"), ("VERTEX_BIND_REUSE", "bool vertex_bind_reuse("),
+            ("KEPT_VERTEX", "struct KeptVertex {"), ("DYN_STATE", "struct DynState {"), ("DYN_FAST", "struct DynFast {"),
+            ("DESC_BOUND", "struct DescBound {"), ("CMD_BOUND", "struct CmdBound {"), ("VERTEX_BIND_REUSE", "bool vertex_bind_reuse("),
             ("VERTEX_SET_SAME", "bool vertex_set_same("), ("INDEX_BIND_SAME", "bool index_bind_same("),
             ("BIND_INDEX", "void bind_index(")]:
-        fixture = fixture.replace("/* " + token + " */", block(source, marker) + (";" if marker.startswith("struct ") else ""))
+        fixture = fixture.replace("/* " + token + " */", helper(marker) + (";" if marker.startswith("struct ") else ""))
+    at = source.index("constexpr int kDynF")   # (DynFast's sizes are the line before it)
+    fixture = fixture.replace("/* DYN_CONSTS */", source[at:source.index("\n", at)])
     # (main's #590: the stream loop asks vertex_bind_range which of the 16 to bind; older sources have no such function)
-    fixture = fixture.replace("/* VERTEX_BIND_RANGE */", (block(source, "void vertex_bind_range(") + "\n") if "void vertex_bind_range(" in source else "")
+    fixture = fixture.replace("/* VERTEX_BIND_RANGE */", (helper("void vertex_bind_range(") + "\n") if "void vertex_bind_range(" in source + key else "")
     # (the helpers the two blocks bind through, where the source has them)
     extent = ""
     for marker in ("uint64_t index_extent(", "uint64_t vertex_whole_extent("):

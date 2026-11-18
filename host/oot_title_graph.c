@@ -127,9 +127,9 @@ int hos_oot_title_graph_patch(uint8_t *data, size_t size, char *why, size_t why_
     uint64_t true_record = 0;
     uint32_t true_target = 0, dest = 0;
     if (!locate(data, size, &g, &true_record, &true_target, &dest, why, why_size)) return 0;
-    if (true_target == dest) {
+    if (true_target == dest) {   /* (a file that came changed: nothing of ours to undo later, so title_node is not set) */
         if (why) snprintf(why, why_size, "already changed");
-        return 1;
+        return 2;
     }
     if (node_kind(&g, true_target) != KIND_SEQUENTIAL) {
         if (why) snprintf(why, why_size, "the selector's True child is not the title screen's Sequential");

@@ -989,6 +989,15 @@ static uint64_t oot_singleton(Ctx *c, uint64_t slot) {
     return holder ? recomp_load64(c, holder) : 0;
 }
 
+/* The registers put back after calling the game's own functions on a thread's Ctx, keeping a kick the core scheduler set
+   meanwhile (host/hos_thread.c stores poll from another thread to make the core's holder yield: copied back with the
+   rest, it was lost, and the scheduler sends no second one while that kick is pending) */
+static void oot_ctx_restore(Ctx *c, const Ctx *saved) {
+    const __typeof__(c->poll) kicked = __atomic_load_n(&c->poll, __ATOMIC_RELAXED);
+    *c = *saved;
+    if (kicked) __atomic_store_n(&c->poll, kicked, __ATOMIC_RELAXED);
+}
+
 /* GameDataMgr getters by MurMur3 name hash: f_8022d9c0 (bool) and f_80cd0ea0 (String64). 1 when found. */
 static int oot_gamedata_bool(Ctx *c, uint32_t hash, int *value) {
     const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
@@ -1002,7 +1011,7 @@ static int oot_gamedata_bool(Ctx *c, uint32_t hash, int *value) {
     get(c);
     const int found = (int)(c->x[0] & 1);
     *value = recomp_load8(c, out) & 1;
-    *c = saved;
+    oot_ctx_restore(c, &saved);
     return found;
 }
 
@@ -1050,11 +1059,11 @@ int hos_oot_boot_save_write(unsigned slot) {
     if (!oot_gamedata_bool(c, 0x3e302b4cu, &opened) || !opened) return 0;
     A64Fn record = a64_lookup(0x833cd490ULL), find_struct = a64_lookup(0x809d3eb0ULL), set_int = a64_lookup(0x809d39e0ULL);
     const uint64_t captions = recomp_load64(c, 0x84e98e38ULL), blackboard = recomp_load64(c, 0x84ea42a8ULL);
-    if (!record || !find_struct || !set_int || !blackboard) {
+    if (!record || !find_struct || !set_int) {
         hos_log("boot save: the save list's functions are not there: the save is not picked");
         return -1;
     }
-    if (!captions) return 0;
+    if (!captions || !blackboard) return 0;   /* (not made yet: asked again; hos_oot_boot_save_tick gives up in time) */
     const Ctx saved = *c;
     const uint64_t sp = (c->x[31] - 0x100) & ~0xfULL;
     int ready = 0, found = 0;
@@ -1088,7 +1097,7 @@ int hos_oot_boot_save_write(unsigned slot) {
         hos_log("boot save: the caption manager has no usable record of slot_%02u: the save is not picked", slot);
         result = -1;
     }
-    *c = saved;
+    oot_ctx_restore(c, &saved);
     return result;
 }
 
@@ -1721,6 +1730,11 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     *c = saved;
     if (returning) hos_log("cheats: returned to %.2f %.2f %.2f", mark[0], mark[1], mark[2]);
 }
+#else
+/* (HOS_OOT_BOOT_SAVE elsewhere: the title's graph is never seen to start, and no pick is made, so the start gives up in time
+   and the title shows) */
+int hos_oot_title_opened(void) { return 0; }
+int hos_oot_boot_save_write(unsigned slot) { (void)slot; return -1; }
 #endif
 
 /* (host/discord_rpc.c) when Link's update last ran (hos_now_ns), 0 never: the place in the Discord status is his map's while

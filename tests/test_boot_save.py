@@ -78,10 +78,11 @@ SEL, SEQ, CLS = 7, 2, 0
 EXIST, TITLE_WAIT, LOAD = "SeqQueryIsExistSave", "SeqExecuteWaitScreenButtonInput", "TitleToMainWithLoadSave.module"
 
 
-def title_graph(*, fed=True, loads=1, true_kind=SEQ):
+def title_graph(*, fed=True, loads=1, true_kind=SEQ, trues=1, false=True, feeder=EXIST, selector=SEL):
+    children = [(2, "True")] * trues + ([(3, "False")] if false else [])
     nodes = [
-        (CLS, EXIST, {}),                                                     # 0
-        (SEL, "", {0: [(0, "Input")] if fed else [], 2: [(2, "True"), (3, "False")]}),   # 1
+        (CLS, feeder, {}),                                                    # 0
+        (selector, "", {0: [(0, "Input")] if fed else [], 2: children}),     # 1
         (true_kind, "", {2: [(4, "")]}),                                      # 2: the title screen
         (SEQ, "", {}),                                                        # 3: the title with no save
         (CLS, TITLE_WAIT, {}),                                                # 4
@@ -108,7 +109,8 @@ int hos_oot_boot_save_write(unsigned slot) { writes++, written_slot = slot; retu
 static int title_opened;
 int hos_oot_title_opened(void) { return title_opened; }
 /* (host/oot_autoload.c is linked for hos_oot_newest_save: its other needs) */
-int64_t hos_now_ns(void) { return 0; }
+static int64_t now_ns = 1000000000;
+int64_t hos_now_ns(void) { return now_ns; }
 int rx_option(int id, int otherwise) { (void)id; return otherwise; }
 static int player;
 int hos_oot_player_seen(void) { return player; }
@@ -154,7 +156,8 @@ int main(int argc, char **argv) {
     size_t changed = 0;
     for (size_t i = 0; i < n; i++) changed += d[i] != before[i];
     CHECK(changed == 1);   /* (2 -> 5: one byte of the little-endian u32) */
-    CHECK(hos_oot_title_graph_patch(d, n, why, sizeof why, NULL) == 1 && strstr(why, "already"));
+    was = 99;
+    CHECK(hos_oot_title_graph_patch(d, n, why, sizeof why, &was) == 2 && strstr(why, "already") && was == 99);
 
     /* undone: the bytes as they were; only on that graph with the change in it, and back to a Sequential */
     {
@@ -188,7 +191,8 @@ int main(int argc, char **argv) {
     CHECK(made < (int)n / 2);   /* (most cuts lose what it reads) */
 
     /* the graphs it must leave alone */
-    static const char *const refused[] = {"unfed.ainb", "two_loads.ainb", "no_load.ainb", "version.ainb", "true_kind.ainb"};
+    static const char *const refused[] = {"unfed.ainb", "two_loads.ainb", "no_load.ainb", "version.ainb", "true_kind.ainb",
+                                          "two_true.ainb", "no_false.ainb", "other_feeder.ainb", "not_selector.ainb"};
     for (size_t k = 0; k < sizeof refused / sizeof *refused; k++) {
         snprintf(path, sizeof path, "%s/%s", argv[1], refused[k]);
         size_t m;
@@ -203,7 +207,12 @@ int main(int argc, char **argv) {
     CHECK(hos_oot_boot_save_slot(argv[2], "1") == 2);
     CHECK(hos_oot_boot_save_slot(argv[2], "slot_00") == 0);
     CHECK(hos_oot_boot_save_slot(argv[2], "slot_04") == -1);   /* (no save there) */
-    CHECK(hos_oot_boot_save_slot(argv[2], "slot_4") == -1);
+    CHECK(hos_oot_boot_save_slot(argv[2], "slot_4") == -1 && hos_oot_boot_save_slot(argv[2], "slot_001") == -1);
+    {   /* (a slot with no caption.sav: the save list could not pick it) */
+        char nocap[1024];
+        snprintf(nocap, sizeof nocap, "%s/nocap", argv[5]);
+        CHECK(hos_oot_boot_save_slot(nocap, "1") == -1 && hos_oot_boot_save_slot(nocap, "slot_00") == -1);
+    }
     CHECK(hos_oot_boot_save_slot(argv[2], "2") == -1);
     CHECK(hos_oot_boot_save_slot(argv[2], "0") == -1 && hos_oot_boot_save_slot(argv[2], "off") == -1);
     CHECK(hos_oot_boot_save_slot(argv[2], "") == -1 && hos_oot_boot_save_slot(argv[2], NULL) == -1);
@@ -218,6 +227,8 @@ int main(int argc, char **argv) {
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", d, n, 0, n);
     CHECK(!memcmp(d, before, n) && !hos_oot_boot_save_tick() && !writes);
     CHECK(!strcmp(hos_oot_boot_save_state(), "off"));
+    SET(NULL), hos_oot_boot_save_reset();
+    CHECK(!strcmp(hos_oot_boot_save_state(), "off"));   /* (unset, asked before anything chose: off, never waiting) */
 
     /* on: it carries the start before the file is read, changes a whole read, then picks the slot once; the bridge's
        state says each step, and asking it chooses nothing (the user folder may not be known yet) */
@@ -229,11 +240,17 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(hos_oot_boot_save_state(), "waiting"));
     CHECK(!hos_oot_boot_save_wants("rom:/Sequence/Title.module.ainb"));
     CHECK(hos_oot_boot_save_wants("rom:/Sequence/NormalTitle.module.ainb"));
+    CHECK(hos_oot_boot_save_wants("ROM:\\Sequence\\NORMALTITLE.module.AINB"));   /* (any case, either separator) */
+    CHECK(!hos_oot_boot_save_wants("rom:/Sequence/XNormalTitle.module.ainb") && !hos_oot_boot_save_wants(NULL));
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", d, n, 16, n);   /* (not from the start) */
     CHECK(!memcmp(d, before, n));
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", d, n, 0, n);
     CHECK(u32(d, true_at) == 5);
     CHECK(!strcmp(hos_oot_boot_save_state(), "picked"));
+    uint8_t *copy2 = malloc(n);   /* (a second whole read before the pick: changed too, and put back too) */
+    memcpy(copy2, before, n);
+    hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", copy2, n, 0, n);
+    CHECK(u32(copy2, true_at) == 5);
     CHECK(hos_oot_boot_save_tick() == 1 && writes == 1);   /* (the game not ready: asked again) */
     CHECK(!strcmp(hos_oot_boot_save_state(), "picked"));
     write_result = 1;
@@ -250,9 +267,44 @@ int main(int argc, char **argv) {
     /* in play: the graph the game keeps is as it shipped again (a later title from it is the title), once */
     CHECK(u32(d, true_at) == 5);
     player = 1;
-    CHECK(hos_oot_boot_save_tick() == 1 && !memcmp(d, before, n));
+    CHECK(hos_oot_boot_save_tick() == 1 && !memcmp(d, before, n) && !memcmp(copy2, before, n));
     CHECK(hos_oot_boot_save_tick() == 1 && !memcmp(d, before, n) && writes == 2);
     player = 0;
+    free(copy2);
+
+    /* a file that came changed (a mod's): the start goes on, and nothing of it is "put back" (not ours) */
+    SET("1"), hos_oot_boot_save_reset(), writes = 0, write_result = 1;
+    {
+        uint8_t *modded = malloc(n);
+        memcpy(modded, before, n);
+        CHECK(hos_oot_title_graph_patch(modded, n, why, sizeof why, NULL) == 1);
+        uint8_t *as_shipped = malloc(n);
+        memcpy(as_shipped, modded, n);
+        hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", modded, n, 0, n);
+        CHECK(!strcmp(hos_oot_boot_save_state(), "picked") && hos_oot_boot_save_tick() == 1 && writes == 1);
+        player = 1;
+        CHECK(hos_oot_boot_save_tick() == 1 && !memcmp(modded, as_shipped, n));
+        player = 0;
+        free(modded), free(as_shipped);
+    }
+
+    /* the pick never made (the game's records never ready): failed 90 s after the change, not before */
+    SET("1"), hos_oot_boot_save_reset(), writes = 0, write_result = 0;
+    memcpy(d, before, n);
+    hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", d, n, 0, n);
+    now_ns += 89000000000LL;
+    CHECK(hos_oot_boot_save_tick() == 1 && !strcmp(hos_oot_boot_save_state(), "picked"));
+    now_ns += 2000000000LL;
+    CHECK(hos_oot_boot_save_tick() == 1 && !strcmp(hos_oot_boot_save_state(), "failed"));
+    write_result = 1;
+
+    /* the graph never read (and the title never seen to start): refused 90 s after the game's first controller read */
+    SET("1"), hos_oot_boot_save_reset(), writes = 0;
+    CHECK(hos_oot_boot_save_tick() == 1);
+    now_ns += 89000000000LL;
+    CHECK(hos_oot_boot_save_tick() == 1 && !strcmp(hos_oot_boot_save_state(), "waiting"));
+    now_ns += 2000000000LL;
+    CHECK(hos_oot_boot_save_tick() == 0 && !strcmp(hos_oot_boot_save_state(), "refused") && !writes);
 
     /* the pick cannot be made: failed, and not asked again */
     SET("1"), hos_oot_boot_save_reset(), writes = 0, write_result = -1;
@@ -314,7 +366,7 @@ def check_source():
                         ("0xd13d898bu", "SelectedSavePathIndex"), ("0x833cd490ULL", "CaptionMgr_Record"),
                         ("0x809d3eb0ULL", "the struct lookup"), ("0x809d39e0ULL", "the int setter"),
                         ("0x84e98e38ULL", "the caption manager"), ("0x84ea42a8ULL", "the blackboard"),
-                        ("*c = saved;", "the registers put back")):
+                        ("oot_ctx_restore(c, &saved);", "the registers put back, the scheduler's kick kept")):
         if token not in write:
             raise SystemExit(f"host/hos_main.c: hos_oot_boot_save_write lost {what} ({token})")
 
@@ -334,17 +386,23 @@ def main():
         (graphs / "two_loads.ainb").write_bytes(title_graph(loads=2))
         (graphs / "no_load.ainb").write_bytes(title_graph(loads=0))
         (graphs / "true_kind.ainb").write_bytes(title_graph(true_kind=CLS))
+        (graphs / "two_true.ainb").write_bytes(title_graph(trues=2))
+        (graphs / "no_false.ainb").write_bytes(title_graph(false=False))
+        (graphs / "other_feeder.ainb").write_bytes(title_graph(feeder="SeqQueryIsExistSaveX"))
+        (graphs / "not_selector.ainb").write_bytes(title_graph(selector=SEQ))
         (graphs / "version.ainb").write_bytes(title[:4] + struct.pack("<I", 0x407) + title[8:])
         # the True link's record: node 1's first child record (body + 0xa4 + 4 * links, then 8 bytes per link: input, True)
         body = struct.unpack_from("<I", title, 0x74 + 24 + 60 + 20)[0]
         true_at = body + 0xa4 + 4 * 3 + 8 * 1
 
-        def tree(name, slots):
+        def tree(name, slots, caption=True):
             profile = root / name / "save" / ("0" * 32)
             for slot, age in slots:
                 d = profile / slot
                 d.mkdir(parents=True)
                 (d / "progress.sav").write_bytes(b"save")
+                if caption:
+                    (d / "caption.sav").write_bytes(b"caption")
                 when = time.time() - age
                 os.utime(d / "progress.sav", (when, when))
             (root / name / "save").mkdir(parents=True, exist_ok=True)
@@ -353,6 +411,7 @@ def main():
         saves = tree("saves", (("slot_00", 30), ("slot_02", 5), ("slot_01", 60)))
         mq = tree("mq", (("slot_01", 30), ("slot_07", 5)))
         empty = tree("empty", ())
+        tree("nocap", (("slot_00", 5),), caption=False)
         src, exe = root / "boot_save_test.c", root / "boot_save_test"
         src.write_text(HARNESS, encoding="utf-8")
         windows = os.name == "nt"

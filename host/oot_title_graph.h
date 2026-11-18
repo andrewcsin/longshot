@@ -10,8 +10,9 @@
    game with a save goes from the title's setup to the save's load, and one without keeps its title (the "False" child is
    left alone).
    Both nodes are found by what they are (their kinds, names and links), not by their numbers; when either is not found
-   exactly once, nothing is changed. 1: changed (or already changed), 0: not, with the reason in why. title_node (when not
-   NULL) is set to the node the save branch went to before, for hos_oot_title_graph_unpatch. */
+   exactly once, nothing is changed. 1: changed, 2: it came changed (a mod's file; nothing done), 0: not, with the reason
+   in why. title_node (when not NULL) is set, on 1 only, to the node the save branch went to before, for
+   hos_oot_title_graph_unpatch. */
 int hos_oot_title_graph_patch(uint8_t *data, size_t size, char *why, size_t why_size, uint32_t *title_node);
 
 /* The patch undone: the save branch back on the title screen's node title_node (as hos_oot_title_graph_patch gave it).

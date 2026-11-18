@@ -80,6 +80,10 @@ key out of the file). `give` is for amounts:
 - `give 3 hearts=10` the maximum life (1 to what the game can give); `give 3 rupees=500` within his wallet, `rupees` alone fills it;
 - `give 3 ForestTemple-keys=3` small keys in hand, up to the dungeon's.
 
+A value that is not a number (`hearts=abc`), does not fit the flag (a 32-bit flag takes -2147483648 to 2147483647, a 64-bit one
+its own range) or has the wrong shape (a vector is `x,y,z`, an array element `INDEX:VALUE`) is refused with the reason code
+`bad_value` or `out_of_range`, and nothing is written.
+
 `start 3 AREA/NAME` puts Link at one of the game's named start places (`places` lists them, with the area's age: give
 `--age child` or `--age adult` for an area both ages have). The tool checks the place is inside the area and that the game has
 the area's placement files, and says when the game will make Link the other age. The slot's picture on the Load screen stays
@@ -133,6 +137,7 @@ The save file's layout (what the tool reads and writes, from the table to the li
 | `was saved by another game version` | the save was written by a build with another flag list: edit it with that build's game folder |
 | `no item called ...` / `... is N items` | `items` lists the names; give the id, or more of the name |
 | `holds 0 to N now (no ... bag: give ... first)` | counted items need their bag, quiver or wallet: give it first |
+| `is not a whole number` / `does not fit` / `is not a value ... takes` | the value was refused and nothing was written: give a number the flag can hold, in the shape above |
 | the report's totals look wrong for your game | say which game version, without posting the save or the lists |
 
 ## What was tested

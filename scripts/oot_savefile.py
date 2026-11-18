@@ -272,7 +272,10 @@ class GameData:
 
     def hash_of(self, name):
         """The hash a flag name or a number (0x1234abcd, or decimal) stands for."""
-        return int(name, 16) if name.lower().startswith("0x") else int(name) if name.isdigit() else murmur3(name)
+        try:
+            return int(name, 16) if name.lower().startswith("0x") else int(name) if name.isdigit() else murmur3(name)
+        except ValueError:
+            raise Fail("%r is not a flag's hash: 0x and hexadecimal digits, or decimal digits" % name, code="bad_value") from None
 
     def find(self, name):
         """The hash of a flag called name, if the game has one; the name is then remembered for display."""
@@ -434,23 +437,35 @@ class SaveFile:
         raise Fail("%s: a %s flag is not one this tool reads" % (self.game.name(h), tn), code="unsupported_save")
 
     def set(self, h, value):
+        """Changes a flag's value in place. A value that does not fit the flag's type is a refusal (out_of_range or bad_value),
+        never a struct, int or float exception, and then nothing in the file has changed."""
+        try:
+            self._store(h, value)
+        except (struct.error, OverflowError):      # (a number too big for 32 or 64 bits, a float too large for 32)
+            raise Fail("%s: %r does not fit a %s flag" % (self.game.name(h), value, self.type(h)), code="out_of_range") from None
+        except (ValueError, TypeError):            # (text that is no number or cannot be written as UTF-8, a value of the wrong shape)
+            raise Fail("%s: %r is not a value a %s flag takes" % (self.game.name(h), value, self.type(h)), code="bad_value") from None
+
+    def _store(self, h, value):
         if not self.has(h):
             raise Fail("%s is not in %s" % (self.game.name(h), self.name), code="unknown_flag")
         tn, o, w = self.type(h), self.at[h] + 4, self._word(h)
         if tn == "Bool":
-            struct.pack_into("<I", self.b, o, 1 if value else 0)
+            self._put("<I", o, 1 if value else 0)
         elif tn == "Int":
-            struct.pack_into("<i", self.b, o, int(value))
+            self._put("<i", o, int(value))
         elif tn == "UInt":
-            struct.pack_into("<I", self.b, o, int(value) & 0xFFFFFFFF)
+            self._put("<I", o, int(value) & 0xFFFFFFFF)
         elif tn == "Enum":
-            struct.pack_into("<I", self.b, o, value if isinstance(value, int) else self.game.enum_hash(h, value))
+            self._put("<I", o, value if isinstance(value, int) else self.game.enum_hash(h, value))
         elif tn == "Float":
-            struct.pack_into("<f", self.b, o, float(value))
+            self._put("<f", o, float(value))
         elif tn in ("UInt64", "Int64"):
-            struct.pack_into("<Q" if tn == "UInt64" else "<q", self.b, w, int(value))
+            self._put("<Q" if tn == "UInt64" else "<q", w, int(value))
         elif tn == "Vector3":
-            struct.pack_into("<3f", self.b, w, *map(float, value))
+            if len(value) != 3:
+                raise Fail("%s is a vector: three numbers, x, y, z (not %r)" % (self.game.name(h), value), code="bad_value")
+            self._put("<3f", w, *map(float, value))
         elif tn.startswith("String") and not tn.endswith("Array"):
             n, raw = int(tn[6:]), str(value).encode()
             if len(raw) >= n:
@@ -463,9 +478,14 @@ class SaveFile:
                 raise Fail("index %d is outside the %d elements of %s" % (idx, n, self.game.name(h)), code="out_of_range")
             if tn == "EnumArray" and not isinstance(v, int):
                 v = self.game.enum_hash(h, v)
-            struct.pack_into("<i" if tn == "IntArray" else "<I", self.b, w + 4 + 4 * idx, v)
+            self._put("<i" if tn == "IntArray" else "<I", w + 4 + 4 * idx, v)
         else:
             raise Fail("%s is a %s flag; this tool does not write that type" % (self.game.name(h), tn), code="unsupported_save")
+
+    def _put(self, fmt, offset, *values):
+        """struct.pack_into, but a value that does not fit raises before a byte has changed (pack_into writes its low bytes first)."""
+        data = struct.pack(fmt, *values)
+        self.b[offset:offset + len(data)] = data
 
     # -- the 64-bit keys
     def has_key(self, key):

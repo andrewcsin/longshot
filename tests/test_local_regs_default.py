@@ -10,8 +10,9 @@ A64_LOCAL_FLAGS), written back only at calls, returns, atomics and the like. Che
   3. spliced_functions(): every function with C spliced in after one of its instructions (Lifter.after) keeps the
      context: that C hands the context to the host (host/oot_shadow.c reads and writes c->x[23]).
   4. Every module in nx2/ whose text holds lifted C's register or flag names is a patch module (PATCH_MODULES), splices
-     its C through Lifter.after, or is one of the translator's own (KNOWN below): a new patch module must be added to
-     PATCH_MODULES, or its functions break when their registers are locals.
+     its C through Lifter.after, puts the functions it edits in Lifter.no_local itself (entry_hooks.py), or is one of the
+     translator's own (KNOWN below): a new patch module must be added to PATCH_MODULES, or its functions break when their
+     registers are locals.
 
     python -I -B tests/test_local_regs_default.py
 """
@@ -93,8 +94,9 @@ for path in sorted((ROOT / "nx2").glob("*.py")):
         continue
     splices = re.search(r"\.after\[", text) is not None
     listed = path.name in ns.get("PATCH_MODULES", ())
-    check(splices or listed, "nx2/%s writes lifted C's register names: a patch module (PATCH_MODULES) or a splice "
-          "(Lifter.after)" % path.name)
+    keeps = re.search(r"no_local\.(add|update)\(|no_local \|=", text) is not None   # (entry_hooks.py: its own no_local)
+    check(splices or listed or keeps, "nx2/%s writes lifted C's register names: a patch module (PATCH_MODULES), a splice "
+          "(Lifter.after), or one that keeps its functions in the context itself (Lifter.no_local)" % path.name)
 
 print("local registers default: " + ("ok" if not failed else "%d failed" % len(failed)))
 sys.exit(1 if failed else 0)

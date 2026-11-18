@@ -3350,10 +3350,11 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     t_facts = SceneDrawFacts{}, t_facts.known = true, t_facts.program = p.key, t_facts.geometry = scene_geometry_hash(s, d), t_facts.dw = s.ds.dw != 0, t_facts.blended = (s.color.blend_en & 1) != 0;   // (ours, not #727's: what the intake does with this draw, scene_last_draw)
     if (emitters::measure_wanted() && !(at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && at.depth && at.depth_format == VK_FORMAT_D32_SFLOAT)) emitters::draw_offscreen(s, p, d, skinned(s) >= 0, at.width, at.height, static_cast<uint32_t>(at.n >= 1 ? at.color_format[0] : 0));   // (ours, not #727's: a named flame drawn into a particle layer)
     // (the scene's depth pre-pass and whatever else writes its depth: the forward lighting's draws test it and leave it)
-    if (!at.depth || !s.ds.dt || s.raster_discard) return;
+    if (!at.depth || !s.ds.dt || s.raster_discard) return emitters::note_not_scene(p, !at.depth ? "the draw has no depth target" : !s.ds.dt ? "no depth test: the sky dome, a screen effect or the interface" : "raster discard");   // (ours, not #727's: the emission census says why a draw never came to the emitters' look)
     const bool color = at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     const bool d32 = at.depth_format == VK_FORMAT_D32_SFLOAT;
     const bool scene = color && d32;
+    if (!scene) emitters::note_not_scene(p, "target is not the scene's colour and depth (a shadow map, a particle layer, the interface): the offscreen route's, flames=1");   // (ours, not #727's)
     // (the forward lighting's draws write the scene's colour: their textures say what the geometry's material is. They write
     // the depth again too, equal to the pre-pass's: the same geometry at the same place, in the top level once)
     // (any draw into the scene's colour is asked: the channel mask did not tell the lighting's draws from the pre-pass's, and

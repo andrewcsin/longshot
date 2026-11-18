@@ -61,6 +61,7 @@ enum Hook : int {
     kEmList,        // (inside emitters::draw's frame: the emissive list's and its cell lists' rebuild, Book::update)
     kEmAsk,         // (inside emitters::draw: the opening evidence's asking: the lookup of a draw, the table of those left alone)
     kEmMeasure,     // (the measurement's results taken into the emitters' bookkeeping, measure_result)
+    kEmOffscreen,   // (the emitters' look at the draws into other targets: the particle layers, the shadow maps; scene_note_draw's, not emitters::draw's: with emitauto every blended one is looked at, bounded by 3 ms a frame)
     kMaterial,      // (material_note: a lit draw's material, its tint, emission and window records, the emitters' slot note; inside scene_note_draw's time)
     kClothFlag,     // (cloth::flagged, asked of each draw; inside scene_note_draw's time)
     kHookCount

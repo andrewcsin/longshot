@@ -1435,7 +1435,7 @@ def output_size_file(s, name):
 
 
 def touches(text):
-    """(nx2/locals.py) Whether the edits here would change this text: one lifted function, written with its registers and
+    """(nx2/guest_locals.py) Whether the edits here would change this text: one lifted function, written with its registers and
     flags in the context, which is the text the patches find their places in and the context the host code they call
     reads. Such a function is left that way by the lift; the rest get locals. Asked of every function as it is
     written (about 40 microseconds each: a second of a lift), so no list of patched functions is kept by hand"""
@@ -1449,7 +1449,7 @@ _ADDRESS = re.compile(r"(?:void f_|L_|0x)(8[0-9a-fA-F]{7})(?![0-9a-fA-F])")
 
 
 def mentioned_addresses():
-    """(nx2/locals.py) Every guest code address this file names: a function's head (void f_8...), a label (L_8...), a hex
+    """(nx2/guest_locals.py) Every guest code address this file names: a function's head (void f_8...), a label (L_8...), a hex
     address (a call's return address 0x8...ULL, the tables of sites, an entry given as a number). An edit here pins its place by such an address, so a function that
     holds one is a function an edit may change, whatever else that edit wants to see before it acts (the line its
     declaration goes under, its other functions): the lift leaves each such function as the edits expect it. An address

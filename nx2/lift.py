@@ -31,8 +31,8 @@ import kit
 import nso2  # noqa: F401  (DT_RELR)
 import insn
 import fastvec   # (longshot) TBL/EXT, vector loads, DUP and FMUL by element as single vector instructions
-import oot_patches   # (longshot) the game's patches: asked which functions they change (nx2/locals.py)
-import locals as local_regs   # (longshot) registers and flags as C locals (A64_LOCAL_REGS, A64_LOCAL_FLAGS): nx2/locals.py
+import oot_patches   # (longshot) the game's patches: asked which functions they change (nx2/guest_locals.py)
+import guest_locals as local_regs   # (longshot) registers and flags as C locals (A64_LOCAL_REGS, A64_LOCAL_FLAGS): nx2/guest_locals.py
 import fastfp   # (longshot) fast float regions (A64_FASTFP): its emit_function, under lift_fixes' and poll's wrappers
 import dead_flags   # (longshot) the kit's dead_flags, answered at once for a function that writes no flag
 import walk   # (longshot) the kit's walk, with one shared entry per plain op's word
@@ -238,7 +238,7 @@ def main():
         # (made in a process of their own while the C is edited: 4-8 s that waited for the edits. Where there is no fork, after them)
         side = chunks.start_side(tables)
         chunks.edit_c(gen, L.stats, a.standalone and main_build == oot_patches.LIFE_BUILD_ID, whole=not a.max_func, took=took)
-        if a64_lift.local_regs() or a64_lift.local_flags():   # (nx2/locals.py: the patched functions kept the context)
+        if a64_lift.local_regs() or a64_lift.local_flags():   # (nx2/guest_locals.py: the patched functions kept the context)
             print("locals: %d functions kept in the context for the patches; %d patched functions checked in the written C" % (
                 L.stats["locals_kept_for_patches"], local_regs.check_patched(gen)))
             took("locals check")

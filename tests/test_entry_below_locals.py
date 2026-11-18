@@ -1,4 +1,4 @@
-"""A function whose code starts below its entry gets no local registers (nx2/locals.py keep_entered_below).
+"""A function whose code starts below its entry gets no local registers (nx2/guest_locals.py keep_entered_below).
 
 nx2/lift_fixes.py writes `goto L_<entry>;` right after the head of such a function. With A64_LOCAL_REGS or
 A64_LOCAL_FLAGS the kit's localize_regs puts the locals' declarations, which load them from the context, at that same
@@ -36,9 +36,9 @@ def _body(*pcs):
 class EnteredBelow(unittest.TestCase):
     def setUp(self):
         try:
-            import locals as guest
+            import guest_locals as guest
         except ImportError as e:   # (the kit's Python packages are not there: the lift cannot be loaded)
-            self.skipTest("nx2/locals.py does not import here: %s" % e)
+            self.skipTest("nx2/guest_locals.py does not import here: %s" % e)
         self.guest = guest
 
     def test_rule(self):
@@ -63,7 +63,7 @@ class EnteredBelow(unittest.TestCase):
         fixes = (ROOT / "nx2" / "lift_fixes.py").read_text(encoding="utf-8")
         self.assertIn("if e in self.plt or min(body) == e:", fixes)
         self.assertIn('"goto L_%08x;\\n" % e', fixes)
-        source = (ROOT / "nx2" / "locals.py").read_text(encoding="utf-8")
+        source = (ROOT / "nx2" / "guest_locals.py").read_text(encoding="utf-8")
         self.assertIn("e not in lifter.plt and body and min(body) != e", source)
 
     def test_the_lift_asks_before_it_writes(self):

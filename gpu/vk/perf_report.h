@@ -18,19 +18,9 @@
 #include <vector>
 
 #include "fps_stats.h"
+#include "perf_report_schema.h"   // (generated from Longshot-api's telemetry/perf/schema.go)
 
 namespace mkwvk::perf_report {
-
-/// Frame times around the usual refresh rates (240, 144, 120, 90, 60, 50, 40, 30, 20 fps) and the stutters past them, ms
-constexpr double kFrameBuckets[] = {4.17, 6.94, 8.33, 11.1, 16.7, 20, 25, 33.3, 50, 100, 250, 1000};
-constexpr int kFrameBucketCount = sizeof kFrameBuckets / sizeof kFrameBuckets[0] + 1;   // (+Inf last)
-/// Version 3 adds a finer set around a 60 Hz cap: the coarse 16.7-20 ms bucket reads 49-50 fps on perfectly paced 60 fps
-/// play, so the field dashboard's 1% low is misleading. These boundaries keep 16.7 and split either side of it
-constexpr double kFineBuckets[] = {4.17, 6.94, 8.33, 11.1, 13.9, 15.5, 16.0, 16.7, 17.5, 18.5, 20, 22, 25, 33.3, 50, 100, 250, 1000};
-constexpr int kFineBucketCount = sizeof kFineBuckets / sizeof kFineBuckets[0] + 1;
-/// The GPU's own time a frame, ms
-constexpr double kGpuBuckets[] = {2, 4, 6, 8.33, 11.1, 16.7, 25, 33.3, 50, 100};
-constexpr int kGpuBucketCount = sizeof kGpuBuckets / sizeof kGpuBuckets[0] + 1;
 
 template <size_t N>
 inline int bucket_of(double ms, const double (&bounds)[N]) {

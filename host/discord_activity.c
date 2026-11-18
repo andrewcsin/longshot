@@ -3,7 +3,7 @@
    Discord shows the application's name in bold ("Playing Longshot": the Discord application of discord_app_id=, its
    name and its art; host/discord_rpc.c), and under it the status's two lines. Those are the player's to write in
    longshot_options.ini (the menu's saves keep these lines):
-     discord_status=      the two lines, a template (discord_activity.h); default:
+     discord_text=        the two lines, a template (discord_activity.h); default:
                             {location|{location} - {age}{break}}Longshot {version} {build} {commit}
                           so in a map "Kakariko Village - Adult" over "Longshot v3.0.0 RC7 25-g7a029028", and on the title
                           (no location) "Longshot v3.0.0 RC7 25-g7a029028" alone
@@ -12,7 +12,7 @@
      discord_image_text=  the picture's hover text, a template (default: Longshot {version} {build} [{commit}])
    An empty part takes with it the brackets around it, its extra space and a dash it leaves at a line's end ("Longshot
    {version} {build} [{commit}]" on a release: "Longshot v3.0.0"). Discord takes 2 to 128 letters a line; a shorter line
-   is left out, a longer one cut. */
+   is left out, a longer one cut. (Not discord_status=: that is the Insert menu's own row, Discord status on or off.) */
 #include "discord_activity.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -30,7 +30,7 @@ void discord_settings_default(DiscordSettings *s) {
 
 int discord_settings_line(DiscordSettings *s, const char *line) {
     static const struct { const char *key; size_t at; size_t size; } keys[] = {
-        {"discord_status=", offsetof(DiscordSettings, status), sizeof s->status},
+        {"discord_text=", offsetof(DiscordSettings, status), sizeof s->status},
         {"discord_image=", offsetof(DiscordSettings, image), sizeof s->image},
         {"discord_image_text=", offsetof(DiscordSettings, image_text), sizeof s->image_text},
     };

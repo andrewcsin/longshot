@@ -809,7 +809,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 
   | Line | What it sets | Default |
   |---|---|---|
-  | `discord_status=` | the status's two lines | `{location\|{location} - {age}{break}}Longshot {version} {build} {commit}` |
+  | `discord_text=` | the status's two lines | `{location\|{location} - {age}{break}}Longshot {version} {build} {commit}` |
   | `discord_image=` | the large picture: an art asset's name in the Discord application, or an `https://` link to a picture | `longshot` |
   | `discord_image_text=` | the picture's text, shown on hover | `Longshot {version} {build} [{commit}]` |
   | `discord_app_id=` | the Discord application: the bold name ("Playing Longshot") and its art; Discord shows no other name there | Longshot's |
@@ -822,10 +822,10 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   location (any of the names works: `{commit| [{commit}]}`), and these nest. A part that is empty also takes its brackets
   and extra space with it, so `Longshot {version} {build} [{commit}]` reads "Longshot v3.0.0 RC7 [25-g7a029028]" on a test
   build and "Longshot v3.0.0" on a release. Write a brace as `{{`. For example:
-  - `discord_status={location|{location}{break}}Longshot {version} {build}`: the place without the age, and the version
+  - `discord_text={location|{location}{break}}Longshot {version} {build}`: the place without the age, and the version
     without the commit;
-  - `discord_status={location|{location} - {age}}`: the place and the age only, nothing on the title screen;
-  - `discord_status=`: no text, the picture and the time played only.
+  - `discord_text={location|{location} - {age}}`: the place and the age only, nothing on the title screen;
+  - `discord_text=`: no text, the picture and the time played only.
 - **Send performance statistics** (a tick on the launcher's page, off by default): the game counts how its frames,
   hitches and movies went on each map, with one-second samples of Link's X/Y/Z position and camera yaw/pitch. The
   launcher sends five-minute batches to the team at its next start, with the GPU, driver, CPU, OS and renderer but no

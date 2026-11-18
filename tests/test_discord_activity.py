@@ -2,7 +2,7 @@
 player's template.
 
 host/oot_area_names.c names each of the game's maps (the 80 of the supported build, by their names alone: no game file)
-in English, and spells out one it does not know. host/discord_activity.c reads the discord_status=, discord_image= and
+in English, and spells out one it does not know. host/discord_activity.c reads the discord_text=, discord_image= and
 discord_image_text= lines of the options file and fills the status's template: its fields ({location}, {age}, {map},
 {version}, {build}, {commit}, {release}), {break} between its two lines, {name|text} only when name is not empty
 (nesting), {{ }} braces; what an empty part leaves ("[]", spaces, a dash) taken off; a line cut to Discord's 128 bytes at
@@ -139,11 +139,14 @@ int main(int argc, char **argv) {
 
     /* the settings */
     discord_settings_default(&s);
-    CHECK(discord_settings_line(&s, "discord_status={location}{break}x\r\n") && !strcmp(s.status, "{location}{break}x"));
+    CHECK(discord_settings_line(&s, "discord_text={location}{break}x\r\n") && !strcmp(s.status, "{location}{break}x"));
     CHECK(discord_settings_line(&s, "discord_image=\n") && !s.image[0]);
     CHECK(!discord_settings_line(&s, "discord_app_id=123\n") && !discord_settings_line(&s, "game_frame_rate_cap=2\n"));
-    CHECK(!discord_settings_line(&s, " discord_status=y\n") && !strcmp(s.status, "{location}{break}x"));
-    CHECK(discord_settings_line(&s, "discord_status=a\x1e" "b") && !strcmp(s.status, "a b"));   /* (no stray break) */
+    /* (the Insert menu's own row, Discord status on or off, is discord_status=1: never the text) */
+    CHECK(!discord_settings_line(&s, "discord_status=1\n") && !discord_settings_line(&s, "discord_status=0\n"));
+    CHECK(!strcmp(s.status, "{location}{break}x"));
+    CHECK(!discord_settings_line(&s, " discord_text=y\n") && !strcmp(s.status, "{location}{break}x"));
+    CHECK(discord_settings_line(&s, "discord_text=a\x1e" "b") && !strcmp(s.status, "a b"));   /* (no stray break) */
 
     /* the in-map rule */
     CHECK(discord_in_map(1, 1000, 1000 + DISCORD_IN_MAP_NS - 1) && !discord_in_map(1, 1000, 1000 + DISCORD_IN_MAP_NS));
@@ -153,12 +156,12 @@ int main(int argc, char **argv) {
     discord_settings_default(&s);
     printf("JSON play %s\n", discord_activity_json(&s, &play, 7, 42, 1700000000, out, sizeof out) ? out : "-");
     printf("JSON title %s\n", discord_activity_json(&s, &title, 8, 42, 1700000000, out, sizeof out) ? out : "-");
-    discord_settings_line(&s, "discord_status=\"quoted\" \\ back\tslash {location}{break}x");   /* (a second line under 2: left out) */
+    discord_settings_line(&s, "discord_text=\"quoted\" \\ back\tslash {location}{break}x");   /* (a second line under 2: left out) */
     discord_settings_line(&s, "discord_image=https://example.org/pic.png");
     discord_settings_line(&s, "discord_image_text=");
     printf("JSON custom %s\n", discord_activity_json(&s, &play, 9, 42, 1700000000, out, sizeof out) ? out : "-");
     discord_settings_line(&s, "discord_image=not a key!");
-    discord_settings_line(&s, "discord_status=");
+    discord_settings_line(&s, "discord_text=");
     printf("JSON bare %s\n", discord_activity_json(&s, &play, 10, 42, 1700000000, out, sizeof out) ? out : "-");
     CHECK(!discord_activity_json(&s, &play, 10, 42, 1700000000, out, 40) && !out[0]);   /* (too small: nothing) */
     return failures ? 1 : 0;

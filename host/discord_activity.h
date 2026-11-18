@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The status's text, from longshot_options.ini (discord_status=, discord_image=, discord_image_text=; see
+/* The status's text, from longshot_options.ini (discord_text=, discord_image=, discord_image_text=; see
    discord_activity.c). The texts are templates:
      {location}  the place Link is (Kakariko Village), empty when he is not in a map (the title)
      {age}       Child or Adult, {map} the game's own name for the map: both empty when not in a map
@@ -29,7 +29,7 @@ typedef struct {
 void discord_version_parts(const char *raw, char *version, char *build, char *commit, char *release, size_t cap);
 
 void discord_settings_default(DiscordSettings *s);
-/* One line of the options file: a discord_status=, discord_image= or discord_image_text= line sets it (an empty status:
+/* One line of the options file: a discord_text=, discord_image= or discord_image_text= line sets it (an empty status:
    none shown but the picture); any other line is left alone. 1 when the line was one of these. */
 int discord_settings_line(DiscordSettings *s, const char *line);
 

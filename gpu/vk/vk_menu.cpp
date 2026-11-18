@@ -151,12 +151,6 @@ const char* tx_framegen(int v) {
     return t[framegen_capped(v, dlss_fg_most())];
 }
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
-const char* tx_fps_level(int v) { return fps_stats::level_name(v); }
-const char* tx_fps_corner(int v) { return fps_stats::corner_name(v); }
-const char* tx_fps_size(int v) {   // (the FPS counter size row: Auto, then the Menu size row's names)
-    static const char* t[] = {"Auto", "Small", "Medium", "Large"};
-    return v >= 0 && v <= 3 ? t[v] : t[0];
-}
 const char* tx_profile(int v) { return v ? "Handheld" : "Docked"; }   // (opts.handheld: the Profile row)
 const char* tx_menu_shortcut(int v) {
     // (F1 is never turned off: the menu is always one key away. Esc as well, as a PC game's pause menu)
@@ -846,11 +840,6 @@ const char* hn_ultrawide(int v, int variant) {
     const double r = shapes.empty() ? 16.0 / 9.0 : shapes[std::clamp(v, 0, (int)shapes.size() - 1)].r, game = 16.0 / 9.0;
     return r > game * 1.01 ? t[2] : r < game * 0.99 ? t[3] : t[1];
 }
-/// Anisotropic filtering: the game's own, or 2x to 16x (vk_draw.cpp aniso_override)
-const char* tx_anisotropy(int v) {
-    static const char* t[] = {"Game's", "2x", "4x", "8x", "16x"};
-    return (unsigned)v < 5 ? t[v] : t[4];
-}
 const char* tx_speed(int v) { return v ? "Real time" : "Per frame"; }
 const char* tx_text_speed(int v) {
     static const char* t[] = {"Normal", "2x", "4x", "Instant"};
@@ -870,18 +859,6 @@ const char* tx_fov(int v) { return v == 100 ? "100% (original)" : tx_percent(v);
 // (longshot) Walk mode: how the Walk key (the Controls page) makes Link walk with the movement keys (host/nn_hid.c walk_held)
 const char* tx_walk_mode(int v) { return v == 1 ? "Toggle" : "Hold"; }
 MENU_HINTS(hn_walk_mode, 0, "Link walks while the Walk key is held.", "One press of the Walk key walks, the next runs again.")
-/// Shadow resolution: the sun's cascades at the game's own sizes (host/oot_shadow.c). Auto, the default, takes the size
-/// for the card's memory (menu_shadow_res)
-const char* tx_shadow_res(int v) {
-    static const char* t[] = {"Auto", "Game's", "High", "Highest"};
-    return (unsigned)v < 4 ? t[v] : t[0];
-}
-MENU_HINTS(hn_shadow_res, 0,
-           "Chosen from the graphics card's memory: the game's size on 4 and 6 GB, High on 8 GB, Highest on 12 GB or "
-           "more.",
-           "1600 pixels a side, the console's. About 31 MB of video memory.",
-           "2200 pixels a side. About 58 MB of video memory.",
-           "3072 pixels a side, the game's own highest. About 113 MB of video memory.")
 const char* tx_prompts(int v) {
     static const char* t[HOS_PROMPT_N + 1] = {"Auto", "Switch", "Xbox", "PlayStation 4", "PlayStation 5", "Steam Deck",
                                               "Keyboard"};
@@ -1468,14 +1445,6 @@ const char* hn_intel_compiles(int v, int variant) {
     return hint_in(t, 3, 0, v, variant);
 }
 MENU_HINTS(hn_robust, 0, "On, on every card.", "Can be faster on some NVIDIA cards.", "Always on.")
-MENU_HINTS(hn_fps, 0, nullptr, "The frame rate. With frame generation on, the game's own rate too.",
-           "And the game's frame time, with its 1% low: the mean time of its slowest 1% of frames over the last 10 seconds.",
-           "And a graph of the last 4 seconds' frame times, with a line at the Game frame rate cap's.",
-           "And where each frame's time goes, as colours in the graph: the game, the renderer, its waits on the render thread "
-           "and the GPU, pacing (frame rate cap, vsync); with threaded rendering, a lane for the render thread's time; the "
-           "GPU's own time; red marks where shaders were built or draws left out.",
-           "And, for debugging, the version, the CPU, GPU and driver, and the renderer's own numbers: video memory, textures, draws, "
-           "dispatches and render passes a frame, draws skipped, texture uploads and pipelines built.")
 MENU_HINTS(hn_menu_size, 1, "Smaller, for a desk.", "The usual size.", "Larger, for a TV across the room.")
 MENU_HINTS(hn_speed, 0, "A step each frame: the game slows down whenever it runs below 60 fps.",
            "Normal speed down to 15 fps, by taking longer steps.")
@@ -1625,7 +1594,6 @@ const char* nfc_scan_says(int variant) {
     }
 }
 
-const char* const kFpsDevLineHelp = "Whether the FPS counter's Dev level shows this line.";   // (the details page's rows)
 // (#1633) This file's own rows: the core module's (MENU_MODULE(core) below). The menu draws `rows`, these and the rows
 // modules describe, in the order the model works out
 namespace core {
@@ -1707,14 +1675,6 @@ Row rows[] = {
      "On a screen that is not 16:9: where the hearts, buttons and minimap sit. Ultrawide menus places the menus; this, the "
      "HUD in play. At 16:9 both are the same. Changes at once.", hn_hud_layout, false, true},
     // (the HDR section: gpu/vk/menu/hdr.cpp, after Screen)
-    {TAB_GRAPHICS, "Detail", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
-    {TAB_GRAPHICS, "Anisotropic filtering", &opts.anisotropy, 0, 4, 1, tx_anisotropy,
-     "Keeps textures sharp on surfaces seen at a slant, such as the ground ahead: higher is sharper in the distance, for a "
-     "little GPU time. Game's is the console's own (1x or 2x).", nullptr, false, true},
-    {TAB_GRAPHICS, "Shadow resolution", &opts.shadow_res, 0, 3, 1, tx_shadow_res,
-     "The size of the sun's shadow maps: higher keeps the shadows of thin things near you, such as chains, fences and "
-     "leaves, smooth instead of stair-stepped, for more video memory and a little GPU time. Applies at once.",
-     hn_shadow_res},
     // (the rows to change when something is wrong, or on a card short of memory: last)
     {TAB_GRAPHICS, "GPU and memory", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,
@@ -1723,11 +1683,6 @@ Row rows[] = {
     // switch now, RX_VK_MESH_SHADERS: gpu/vk/mesh_mode.h)
 
     // Audio
-    {TAB_AUDIO, "Volume", &opts.volume, 0, 100, 5, tx_percent,
-     "How loud the game plays. The game's own sound settings and Windows' volume still apply.", nullptr, false, true},
-    {TAB_AUDIO, "Mute in background", &opts.mute_background, 0, 1, 1, tx_onoff,
-     "Silences the game while another window has the focus. The sound comes back when you switch to the game.", nullptr,
-     false, true},
     {TAB_AUDIO, "Output device", &output_pick, 0, 0, 1, tx_output_device,
      "Where the game plays sound. Changes apply without restarting the game.", hn_output_device, false, true},
     {TAB_AUDIO, "Speaker layout", &opts.audio_output, 0, 3, 1, tx_audio_output,
@@ -1743,33 +1698,6 @@ Row rows[] = {
      "Leaving Audio, closing the menu or selecting Off stops the test; the game can still use the mic."},
 
     // Gameplay
-    {TAB_GAMEPLAY, "FPS counter", &opts.show_fps, 0, fps_stats::kLevels - 1, 1, tx_fps_level,
-     "Frames per second in the top right corner, and as much more as you choose.", hn_fps, false, true},
-    {TAB_GAMEPLAY, "FPS counter position", &opts.fps_corner, 0, 3, 1, tx_fps_corner,
-     "The corner the FPS counter shows in. While this menu is open it shows at the top right.", nullptr, false, true},
-    {TAB_GAMEPLAY, "FPS counter size", &opts.fps_size, 0, 3, 1, tx_fps_size,
-     "How large the FPS counter is drawn. Auto grows with the window, as the menu does; Small, Medium and Large keep one size "
-     "whatever the window, the size Auto has in a 720p, 1080p and 1440p window.", nullptr, false, true},
-    {TAB_GAMEPLAY, "FPS counter details", nullptr, 0, 0, 0, nullptr,   // (longshot: opens its page, the TAB_FPS_DEV rows)
-     "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level."},
-    // (longshot) the FPS counter details page: the version at every level, then each of the Dev level's lines (opts.fps_dev_show:
-    // fps_stats.h's DevLine order, then the CPU, GPU and driver)
-    {TAB_FPS_DEV, "Version and hardware at every level", &opts.fps_version_always, 0, 1, 1, tx_onoff,
-     "The version, as this menu's banner shows it, and the CPU, the GPU and its driver at the foot of the FPS counter at every "
-     "level, not only at Dev: for screenshots and recordings. The CPU and GPU lines row below still turns those off.", nullptr,
-     false, true},
-    {TAB_FPS_DEV, "VRAM line", &opts.fps_dev_show[0], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
-    {TAB_FPS_DEV, "Textures line", &opts.fps_dev_show[1], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
-    {TAB_FPS_DEV, "Draws line", &opts.fps_dev_show[2], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
-    {TAB_FPS_DEV, "Dispatches line", &opts.fps_dev_show[3], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
-    {TAB_FPS_DEV, "Render passes line", &opts.fps_dev_show[4], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
-    {TAB_FPS_DEV, "Draws skipped line", &opts.fps_dev_show[5], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
-    {TAB_FPS_DEV, "Texture uploads line", &opts.fps_dev_show[6], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
-    {TAB_FPS_DEV, "Pipelines built line", &opts.fps_dev_show[7], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
-    {TAB_FPS_DEV, "GPU slot waits line", &opts.fps_dev_show[8], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
-    {TAB_FPS_DEV, "Queue submits line", &opts.fps_dev_show[9], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
-    {TAB_FPS_DEV, "Write-backs line", &opts.fps_dev_show[10], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
-    {TAB_FPS_DEV, "CPU and GPU lines", &opts.fps_dev_show[11], 0, 1, 1, tx_onoff, kFpsDevLineHelp, nullptr, false, true},
     {TAB_GAMEPLAY, "Menu size", &opts.menu_size, 1, 3, 1, tx_menu_size,
      "How large this menu, the FPS counter and the start-up screen are drawn.", hn_menu_size, false, true},
     {TAB_GAMEPLAY, "Game speed", &opts.realtime, 0, 1, 1, tx_speed, "How the game keeps time when it runs below 60 fps. 30 FPS always uses real-time game speed, even when Game speed is Per frame.",
@@ -2531,9 +2459,9 @@ constexpr int64_t kMarqueeStep = 150000000LL, kMarqueeRest = 1200000000LL;   // 
 int hover_tab = -1;
 int drag_row = -1;
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
-bool is_slider(const Row& r) { return (r.setting && r.setting->kind == menu::Kind::Slider) || !strcmp(r.name, "Microphone gain") || r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
+bool is_slider(const Row& r) { return (r.setting && r.setting->kind == menu::Kind::Slider) || !strcmp(r.name, "Microphone gain") || r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.camera_speed || r.value == &opts.fov; }
 /// (a scale: the arrows and a click stop at its ends; Rumble strength would go from Off to its strongest)
-bool stops_at_ends(const Row& r) { return (r.setting && (r.setting->kind == menu::Kind::Slider || r.setting->stops_at_ends)) || !strcmp(r.name, "Microphone gain") || r.value == &opts.ultrawide || r.value == &opts.mouse_sens || r.value == &opts.rumble || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
+bool stops_at_ends(const Row& r) { return (r.setting && (r.setting->kind == menu::Kind::Slider || r.setting->stops_at_ends)) || !strcmp(r.name, "Microphone gain") || r.value == &opts.ultrawide || r.value == &opts.mouse_sens || r.value == &opts.rumble || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.camera_speed || r.value == &opts.fov; }
 /// (the ini's Vibration strength, rumble_strength=, on the menu's steps: 25 to 200, the nearest 25. 0 was Off before the
 /// Vibration row, which menu_init turns into Vibration Off)
 int rumble_step(int v) { return (std::min(std::max(v, 25), 200) + 12) / 25 * 25; }
@@ -2612,31 +2540,11 @@ const char* ini_key(const Row& r) {
         {"CRT lines", "crt_lines"},
         {"Ultrawide menus", "ultrawide_menus"},
         {"HUD layout", "hud_layout"},
-        {"Anisotropic filtering", "anisotropic_filtering"},
-        {"Shadow resolution", "shadow_resolution"},
         {"GPU device", "gpu_device"},
-        {"Volume", "volume"},
-        {"Mute in background", "mute_in_background"},
         {"Output device", "output_device"},
         {"Speaker layout", "audio_output"},
         {"Microphone", "microphone"},
         {"Microphone gain", "microphone_gain"},
-        {"FPS counter", "fps_counter"},
-        {"FPS counter position", "fps_counter_position"},
-        {"FPS counter size", "fps_counter_size"},
-        {"Version and hardware at every level", "version_and_hardware_at_every_level"},
-        {"VRAM line", "vram_line"},
-        {"Textures line", "textures_line"},
-        {"Draws line", "draws_line"},
-        {"Dispatches line", "dispatches_line"},
-        {"Render passes line", "render_passes_line"},
-        {"Draws skipped line", "draws_skipped_line"},
-        {"Texture uploads line", "texture_uploads_line"},
-        {"Pipelines built line", "pipelines_built_line"},
-        {"GPU slot waits line", "gpu_slot_waits_line"},
-        {"Queue submits line", "queue_submits_line"},
-        {"Write-backs line", "write-backs_line"},
-        {"CPU and GPU lines", "cpu_and_gpu_lines"},
         {"Menu size", "menu_size"},
         {"Game speed", "game_speed"},
         {"Field of view", "field_of_view"},

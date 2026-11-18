@@ -60,7 +60,9 @@ class InstallTests(unittest.TestCase):
         replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
         self.assertIn("HOS_OPT_SHADOW_RES = 56", api)
         self.assertIn("int shadow_res = 0;", options)
-        self.assertIn('"Shadow resolution", &opts.shadow_res, 0, 3, 1, tx_shadow_res', menu)
+        detail = (ROOT / "gpu/vk/menu/detail.cpp").read_text(encoding="utf-8")   # (the row's module, #1633)
+        self.assertRegex(detail, r'(?s)\.label = "Shadow resolution",.*?\.value = &opts\.shadow_res,\s*\.lo = 0, \.hi = 3,.*?'
+                                 r'tx_shadow_res\(v\)')
         self.assertIn("if (id == HOS_OPT_SHADOW_RES) return menu_shadow_res();", replay)
 
     def test_auto_follows_the_cards_memory(self):

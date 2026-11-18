@@ -50,7 +50,8 @@ def menu_model_member(root=None):
 
 def menu_sources(root=None):
     vk = _vk(root)
-    return "\n".join(p.read_text(encoding="utf-8") for p in [vk / "vk_menu.cpp"] + sorted((vk / "menu").glob("*.cpp")))
+    return "\n".join(p.read_text(encoding="utf-8") for p in [vk / "vk_menu.cpp", vk / "menu_module.h"] +
+                     sorted((vk / "menu").glob("*.cpp")))
 
 
 def core_rows(menu):
@@ -94,6 +95,7 @@ def core_module(menu):
                 key = "@" + name
                 out.append('      b.row({.key = "%s", .label = "%s", .kind = menu::Kind::Action});' % (key, name))
             values[key] = value
+        out.append("      (void)b;")   # (a page whose rows all moved to modules)
         out.append("    }")
     out.append("}")
     return "\n".join(out), values
@@ -118,7 +120,8 @@ def compile_menu(cxx, main_cpp, tmp, root=None):
     (Path(tmp) / "menu_module.h").write_text(module_header(root), encoding="utf-8")
     (Path(tmp) / "main.cpp").write_text(main_cpp.replace("// CORE", core), encoding="utf-8")
     exe = Path(tmp) / "menu"
-    subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I" + str(tmp), str(Path(tmp) / "main.cpp")] +
+    # (the stand-in menu_module.h first, then gpu/vk for a module's own includes: fps_stats.h)
+    subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I" + str(tmp), "-I" + str(vk), str(Path(tmp) / "main.cpp")] +
                    [str(m) for m in sorted((vk / "menu").glob("*.cpp"))] + [str(vk / "menu_model.cpp"), "-o", str(exe)],
                    check=True)
     return exe

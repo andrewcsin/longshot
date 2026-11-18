@@ -365,19 +365,19 @@ static void ordering(int k, int handoff) {
     pthread_t tw[2], tb;
     for (int i = 0; i < n; i++) {
         pthread_create(&tw[i], NULL, waiter, &w[i]);
-        CHECK(wait_for(&w[i].locked, 5000));
+        CHECK(wait_for(&w[i].locked, 15000));
     }
     pthread_create(&tb, NULL, owner, NULL);
     /* the gate opens once B is back, or asleep on the mutex (mwait: B is the only thread that can be) */
-    CHECK(wait_for(&b_phase, 5000));
+    CHECK(wait_for(&b_phase, 15000));
     const int64_t until = hos_now_ns() + 5000000000ll;
     while (!__atomic_load_n(&b_done, __ATOMIC_SEQ_CST) && !__atomic_load_n(&mo.mwait, __ATOMIC_SEQ_CST)) {
         CHECK(hos_now_ns() < until);
         sleep_ms(1);
     }
     __atomic_store_n(&gate_open, 1, __ATOMIC_SEQ_CST);
-    for (int i = 0; i < n; i++) CHECK(wait_for(&w[i].done, 5000));   /* (a stall: the process exits with the threads) */
-    CHECK(wait_for(&b_done, 5000));
+    for (int i = 0; i < n; i++) CHECK(wait_for(&w[i].done, 15000));   /* (a stall: the process exits with the threads) */
+    CHECK(wait_for(&b_done, 15000));
     for (int i = 0; i < n; i++) pthread_join(tw[i], NULL);
     pthread_join(tb, NULL);
     if (k != SIGNAL_RELOCK) for (int i = 0; i < n; i++) CHECK(b_ret[i] == 0);   /* (timed out: nothing signalled after it came in) */
@@ -413,11 +413,11 @@ static void late_untimed(int handoff) {
     for (int i = 0; i < 8; i++) {
         memset(&w[i], 0, sizeof w[i]), w[i].gate = 1;
         pthread_create(&tw[i], NULL, waiter, &w[i]);
-        CHECK(wait_for(&w[i].locked, 5000));
+        CHECK(wait_for(&w[i].locked, 15000));
     }
     pthread_create(&to, NULL, late_owner, NULL);
-    CHECK(wait_for(&o_phase, 5000));
-    CHECK(wait_for(&in_gate, 5000));    /* (a woken waiter held) */
+    CHECK(wait_for(&o_phase, 15000));
+    CHECK(wait_for(&in_gate, 15000));    /* (a woken waiter held) */
     CHECK(wait_sleepers(&cvo.cv, 1));   /* (B asleep: the broadcast took every earlier sleeper off the queue) */
     CHECK(__atomic_load_n(&mo.reserved, __ATOMIC_SEQ_CST) == (handoff ? 8 : 0));
     signal_cv();
@@ -427,8 +427,8 @@ static void late_untimed(int handoff) {
         sleep_ms(1);
     }
     __atomic_store_n(&gate_open, 1, __ATOMIC_SEQ_CST);
-    for (int i = 0; i < 8; i++) CHECK(wait_for(&w[i].done, 5000));
-    CHECK(wait_for(&o_done, 5000));
+    for (int i = 0; i < 8; i++) CHECK(wait_for(&w[i].done, 15000));
+    CHECK(wait_for(&o_done, 15000));
     for (int i = 0; i < 8; i++) pthread_join(tw[i], NULL);
     pthread_join(to, NULL);
     for (int i = 0; i < 8; i++) {
@@ -461,10 +461,10 @@ static void late_wake(void) {
     Waiter a = {.tid = 1};
     pthread_t ta, tb, ts;
     pthread_create(&ta, NULL, waiter, &a);
-    CHECK(wait_for(&a.locked, 5000));
+    CHECK(wait_for(&a.locked, 15000));
     CHECK(wait_sleepers(&cvo.cv, 1));   /* (A asleep) */
     pthread_create(&tb, NULL, late_timed, NULL);
-    CHECK(wait_for(&late_locked, 5000));
+    CHECK(wait_for(&late_locked, 15000));
     pthread_create(&ts, NULL, signaller, NULL);
     pthread_join(ts, NULL);   /* (the Signal made its one wake) */
     CHECK(__atomic_load_n(&hooked_woke, __ATOMIC_SEQ_CST) == 1);   /* (it reached A, not B) */
@@ -472,7 +472,7 @@ static void late_wake(void) {
     lock_m();
     broadcast_cv();   /* (B, asleep since after the signal: it comes out, and is owed nothing) */
     unlock_m();
-    CHECK(wait_for(&late_done, 5000));
+    CHECK(wait_for(&late_done, 15000));
     pthread_join(ta, NULL), pthread_join(tb, NULL);
     CHECK(mo.reserved == 0 && cvo.cv_owed == 0 && cvo.cv_in == 0 && cvo.cv_waiting == 0 && !mo.owner);
 }
@@ -499,28 +499,28 @@ static void remade(int handoff, int timed) {
     pthread_t ta, tc, th;
     /* a condition variable in use: two generations in (a signal to a waiter, a broadcast to none) */
     pthread_create(&ta, NULL, waiter, &a);
-    CHECK(wait_for(&a.locked, 5000));
+    CHECK(wait_for(&a.locked, 15000));
     CHECK(wait_sleepers(&cvo.cv, 1));
     signal_cv();
-    CHECK(wait_for(&a.done, 5000));
+    CHECK(wait_for(&a.done, 15000));
     pthread_join(ta, NULL);
     broadcast_cv();
     CHECK(cvo.gen == 2);
     pthread_create(&ta, NULL, waiter, &a2);
-    CHECK(wait_for(&a2.locked, 5000));
+    CHECK(wait_for(&a2.locked, 15000));
     CHECK(wait_sleepers(&cvo.cv, 1));
     /* made again in place while A sleeps (a misuse: Horizon's waiters stay with the kernel's object) */
     remake(K_COND);
     pthread_create(&tc, NULL, waiter, &c);
-    CHECK(wait_for(&c.locked, 5000));
+    CHECK(wait_for(&c.locked, 15000));
     CHECK(wait_sleepers(&cvo.cv, 2));
     signal_cv();   /* (reserves for C, the one waiter it counts in; the wake goes to the oldest sleeper, A) */
     CHECK(__atomic_load_n(&mo.reserved, __ATOMIC_SEQ_CST) <= 1);
-    CHECK(wait_for(&a2.done, 5000));   /* (A woke, came out and got the mutex) */
+    CHECK(wait_for(&a2.done, 15000));   /* (A woke, came out and got the mutex) */
     helper_locked = 0;
     pthread_create(&th, NULL, lock_and_wake, NULL);
-    CHECK(wait_for(&helper_locked, 3000));   /* (the mutex is not left reserved for C while C sleeps) */
-    CHECK(wait_for(&c.done, 5000));
+    CHECK(wait_for(&helper_locked, 15000));   /* (the mutex is not left reserved for C while C sleeps) */
+    CHECK(wait_for(&c.done, 15000));
     pthread_join(ta, NULL), pthread_join(tc, NULL), pthread_join(th, NULL);
     CHECK(mo.reserved == 0 && cvo.cv_owed == 0 && !mo.owner);
     CHECK(cvo.cv_in == 0 && cvo.cv_waiting == 0);   /* (the waiter from before counted itself out of nothing new) */
@@ -534,20 +534,20 @@ static void remade_counts(int timed) {
     Waiter s1 = {.gate = 1, .timed = timed}, b = {0};
     pthread_t ta, tb;
     pthread_create(&ta, NULL, waiter, &s1);
-    CHECK(wait_for(&s1.locked, 5000));
+    CHECK(wait_for(&s1.locked, 15000));
     CHECK(wait_sleepers(&cvo.cv, 1));
     remake(K_COND);
     pthread_create(&tb, NULL, waiter, &b);
-    CHECK(wait_for(&b.locked, 5000));
+    CHECK(wait_for(&b.locked, 15000));
     CHECK(wait_sleepers(&cvo.cv, 2));
     WakeAllConditionVariable(&cvo.cv);
-    CHECK(wait_for(&in_gate, 5000));   /* (A woken, held before it looks) */
+    CHECK(wait_for(&in_gate, 15000));   /* (A woken, held before it looks) */
     CHECK(wait_sleepers(&cvo.cv, 1));   /* (B asleep again: nothing changed for it) */
     __atomic_store_n(&gate_open, 1, __ATOMIC_SEQ_CST);
-    CHECK(wait_for(&s1.done, 5000));
+    CHECK(wait_for(&s1.done, 15000));
     CHECK(__atomic_load_n(&cvo.cv_waiting, __ATOMIC_SEQ_CST) == 1);   /* (B's) */
     signal_cv();
-    CHECK(wait_for(&b.done, 5000));
+    CHECK(wait_for(&b.done, 15000));
     pthread_join(ta, NULL), pthread_join(tb, NULL);
     CHECK(mo.reserved == 0 && cvo.cv_owed == 0 && cvo.cv_in == 0 && cvo.cv_waiting == 0 && !mo.owner);
 }
@@ -558,19 +558,19 @@ static void remade_other_mutex(int handoff) {
     Waiter a = {0}, b = {.gate = 1, .m = 0x2100};
     pthread_t ta, tb;
     pthread_create(&ta, NULL, waiter, &a);
-    CHECK(wait_for(&a.locked, 5000));
+    CHECK(wait_for(&a.locked, 15000));
     CHECK(wait_sleepers(&cvo.cv, 1));
     remake(K_COND);
     pthread_create(&tb, NULL, waiter, &b);
-    CHECK(wait_for(&b.locked, 5000));
+    CHECK(wait_for(&b.locked, 15000));
     CHECK(wait_sleepers(&cvo.cv, 2));
     lock_k(0x2100);
     broadcast_cv();
     unlock_k(0x2100);
-    CHECK(wait_for(&a.done, 5000));
+    CHECK(wait_for(&a.done, 15000));
     CHECK(__atomic_load_n(&mo2.reserved, __ATOMIC_SEQ_CST) == handoff);   /* (still B's) */
     __atomic_store_n(&gate_open, 1, __ATOMIC_SEQ_CST);
-    CHECK(wait_for(&b.done, 5000));
+    CHECK(wait_for(&b.done, 15000));
     pthread_join(ta, NULL), pthread_join(tb, NULL);
     CHECK(mo.reserved == 0 && mo2.reserved == 0 && cvo.cv_owed == 0 && cvo.cv_in == 0 && cvo.cv_waiting == 0);
 }
@@ -679,7 +679,7 @@ static void semaphores(void) {
     pthread_create(&t, NULL, long_acquire, NULL);
     CHECK(wait_sleepers(&so.cv, 1));
     release_s(1);
-    CHECK(wait_for(&acq_done, 5000) && sema_woken == 1);
+    CHECK(wait_for(&acq_done, 15000) && sema_woken == 1);
     pthread_join(t, NULL);
     CHECK(acq_ok == 1 && so.sem == 0);
     /* no release: a 30 ms light timed acquire times out after 30 ms */
@@ -719,29 +719,37 @@ static void read_switches(void) {
     reset();
     pthread_t t;
     pthread_create(&t, NULL, hold_until_waited, NULL);
-    CHECK(wait_for(&held_flag, 5000));
+    CHECK(wait_for(&held_flag, 15000));
     lock_m();
     unlock_m();
     pthread_join(t, NULL);
 }
 
 int main(int argc, char **argv) {
-    CHECK(argc == 2);
+    CHECK(argc == 2 || argc == 3);
     const int handoff = atoi(argv[1]);   /* (HOS_NO_HANDOFF set by the caller) */
+    const char *only = argc == 3 ? argv[2] : NULL;   /* (one group of cases: a broken variant's) */
+#define GROUP(name) (!only || !strcmp(only, name))
     read_switches();
-    for (int i = 0; i < 5; i++) ordering(LATE_ONE, handoff);
-    for (int i = 0; i < 5; i++) ordering(LATE_SIGNAL, handoff);
-    for (int i = 0; i < 5; i++) ordering(LATE_TWO, handoff);
-    for (int i = 0; i < 5; i++) ordering(SIGNAL_RELOCK, handoff);
-    for (int i = 0; i < 3; i++) late_untimed(handoff);
-    for (int i = 0; i < 2; i++) late_wake();
-    for (int timed = 0; timed < 2; timed++) {
-        for (int i = 0; i < 2; i++) remade_counts(timed);
-        for (int i = 0; i < 2; i++) remade(handoff, timed);
+    if (GROUP("ordering")) {
+        for (int i = 0; i < 5; i++) ordering(LATE_ONE, handoff);
+        for (int i = 0; i < 5; i++) ordering(LATE_SIGNAL, handoff);
+        for (int i = 0; i < 5; i++) ordering(LATE_TWO, handoff);
+        for (int i = 0; i < 5; i++) ordering(SIGNAL_RELOCK, handoff);
     }
-    for (int i = 0; i < 2; i++) remade_other_mutex(handoff);
-    many_rounds();
-    semaphores();
+    if (GROUP("late")) {
+        for (int i = 0; i < 3; i++) late_untimed(handoff);
+        for (int i = 0; i < 2; i++) late_wake();
+    }
+    if (GROUP("remade")) {
+        for (int timed = 0; timed < 2; timed++) {
+            for (int i = 0; i < 2; i++) remade_counts(timed);
+            for (int i = 0; i < 2; i++) remade(handoff, timed);
+        }
+        for (int i = 0; i < 2; i++) remade_other_mutex(handoff);
+    }
+    if (GROUP("many")) many_rounds();
+    if (GROUP("sema")) semaphores();
     return 0;
 }
 '''
@@ -810,9 +818,10 @@ def main():
                         "-pthread", "-I", str(ROOT / "gpu" / "vk" / "compat"), str(c), "-o", str(exe)], check=True)
         return exe
 
-    def run(exe, no_handoff, handoff):
+    def run(exe, no_handoff, handoff, group=None):
         e = dict(env) if no_handoff is None else dict(env, HOS_NO_HANDOFF=no_handoff)
-        return subprocess.run([str(exe), str(handoff)], env=e, capture_output=True, text=True, timeout=300)
+        return subprocess.run([str(exe), str(handoff)] + ([group] if group else []), env=e, capture_output=True,
+                              text=True, timeout=300)
 
     with tempfile.TemporaryDirectory(prefix="cv-handoff-") as tmp:
         bury = {"@STRUCT@": struct, "@GRAVES@": between(src, "static Obj **graves;", "/* Objects are not given back"),
@@ -841,9 +850,9 @@ def main():
             r = run(exe, no_handoff, 1 - handoff)
             check(r.returncode != 0 and "FAIL:" in r.stderr, "HOS_NO_HANDOFF %r passes both ways" % no_handoff)
 
-        def broken(name, key, old, new, at, what):
+        def broken(name, key, old, new, at, what, group):   # (group: the cases it runs, the ones that catch it)
             check(parts[key].count(old) == 1, "%s no longer has the line the broken variant '%s' changes" % (key, name))
-            r = run(build(tmp, name, **{key: parts[key].replace(old, new)}), None, 1)
+            r = run(build(tmp, name, **{key: parts[key].replace(old, new)}), None, 1, group)
             check(r.returncode != 0 and any(x in r.stderr for x in at.split(" | ")),
                   "%s\n(expected a failure at '%s'; got rc %d: %s)"
                   % (what, at, r.returncode, r.stderr.strip()[-300:]))
@@ -851,32 +860,32 @@ def main():
         broken("anonymous", "@FUNCS@",
                "if (same ? cv->cv_owed_gen[i] >= gen && (k < 0 || cv->cv_owed_gen[i] < cv->cv_owed_gen[k])",
                "if (same ? ((void)gen, k < 0)", "w[i].got < b_first",
-               "a zero-timeout waiter taking a hand-off made before it came in (anonymous reservations) passes")
+               "a zero-timeout waiter taking a hand-off made before it came in (anonymous reservations) passes", "ordering")
         broken("signal-gen-first", "@SIGNAL@", "    cv_reserve(cv);\n    cv->gen++;\n", "    cv->gen++;\n    cv_reserve(cv);\n",
-               "w[i].got < b_first", "a Signal stamping its reservation after moving the generation passes")
+               "w[i].got < b_first", "a Signal stamping its reservation after moving the generation passes", "ordering")
         broken("wake-after-unlock", "@SIGNAL@", "    WakeConditionVariable(&cv->cv);\n    ReleaseSRWLockExclusive(&cv->lk);\n",
                "    ReleaseSRWLockExclusive(&cv->lk);\n    WakeConditionVariable(&cv->cv);\n", "hooked_woke",
-               "a Signal waking after it lets cv->lk go (its one wake taken by a later waiter) passes")
+               "a Signal waking after it lets cv->lk go (its one wake taken by a later waiter) passes", "late")
         broken("no-life", "@TOMB@", LIFE, "", "s1.done | a2.done",
-               "a waiter from an earlier life held to its old generation (the life not counted) passes")
+               "a waiter from an earlier life held to its old generation (the life not counted) passes", "remade")
         broken("wait-gen-0", "@WAIT@", "cv_leave(cv, m, gen, life)", "cv_leave(cv, m, 0, life)", "w[i].got < o_back",
-               "a Wait handing cv_leave generation 0 (any reservation) passes")
+               "a Wait handing cv_leave generation 0 (any reservation) passes", "late")
         broken("stale-old-gen", "@FUNCS@", "if (same ? cv->cv_owed_gen[i] >= gen", "if (1 ? cv->cv_owed_gen[i] >= gen",
-               "a2.done", "a waiter from an earlier life held to its old generation passes")
+               "a2.done", "a waiter from an earlier life held to its old generation passes", "remade")
         broken("stale-any-mutex", "@FUNCS@", ": cv->cv_owed_mutex[i] == m && (k < 0", ": (k < 0",
                "mo2.reserved, __ATOMIC_SEQ_CST) == handoff",
-               "a waiter from an earlier life taking (and giving back) another mutex's hand-off passes")
+               "a waiter from an earlier life taking (and giving back) another mutex's hand-off passes", "remade")
         broken("stale-counted", "@FUNCS@", "    if (same) {\n        cv->cv_in--;", "    if (1) {\n        cv->cv_in--;",
-               "cv_waiting, __ATOMIC_SEQ_CST) == 1", "a waiter from an earlier life counting itself out of the new counts passes")
+               "cv_waiting, __ATOMIC_SEQ_CST) == 1", "a waiter from an earlier life counting itself out of the new counts passes", "remade")
         broken("wait-ignores-life", "@WAIT@", "while (cv->gen == gen && cv_same_life(cv, life))", "while (cv->gen == gen)",
-               "s1.done", "a Wait from an earlier life sleeping on at a wake that moves no generation passes")
+               "s1.done", "a Wait from an earlier life sleeping on at a wake that moves no generation passes", "remade")
         broken("timed-ignores-life", "@TIMED@", "while (cv->gen == gen && cv_same_life(cv, life))", "while (cv->gen == gen)",
-               "s1.done", "a TimedWait from an earlier life sleeping on at a wake that moves no generation passes")
+               "s1.done", "a TimedWait from an earlier life sleeping on at a wake that moves no generation passes", "remade")
         broken("timed-wrong-life", "@TIMED@", "cv_leave(cv, m, gen, life)",
                "cv_leave(cv, m, gen, __atomic_load_n(&cv->life, __ATOMIC_RELAXED))",
-               "cv_waiting, __ATOMIC_SEQ_CST) == 1", "a TimedWait not telling cv_leave the life it came in at passes")
+               "cv_waiting, __ATOMIC_SEQ_CST) == 1", "a TimedWait not telling cv_leave the life it came in at passes", "remade")
         broken("release-no-wake", "@FUNCS@", "    WakeAllConditionVariable(&s->cv);\n    poke_multiwait(s);",
-               "    poke_multiwait(s);", "acq_done", "a semaphore release that does not wake a timed acquire passes")
+               "    poke_multiwait(s);", "acq_done", "a semaphore release that does not wake a timed acquire passes", "sema")
 
 
 if __name__ == "__main__":

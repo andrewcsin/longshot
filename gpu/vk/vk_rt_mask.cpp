@@ -119,6 +119,7 @@
 //                                  pass's own AO / shadow bits), read again every 20 frames: tuning without a restart
 //   RX_VK_RT_PROBE=<frames>        every that many frames, what the mask's programs are drawn with, logged
 // Free when RX_VK_RT is unset: the hooks are not called (rt::on()).
+#include "rt_scene_gate.h"   // (ours: which target may become the scene)
 #include "vk_rt.h"
 
 #include <algorithm>
@@ -220,10 +221,7 @@ struct State {
     float last_jitter[2]{};
     uint64_t last_frame = 0;
     uint64_t depth_gen = 0;   // (texture_destroy_generation when the depth was taken)
-    // (ours: the scene-formatted targets with a depth by size, the draws a frame and the frame before's: a target of another size than the established scene is taken as the scene only when it was drawn into by 64 draws
-    // the frame before and the established scene by under 16: a loading screen, the map or a menu at the output's size holds a few draws and never becomes the scene)
-    struct SizeCount { uint64_t area = 0; uint32_t now_n = 0, prev_n = 0; } size_counts[6];
-    uint64_t size_frame = 0, size_refused = 0;
+    SceneGate gate;   // (ours: which target may become the scene: rt_scene_gate.h)
     uint64_t big_area = 0;    // (ours: the largest scene-formatted target with a depth seen so far: the main scene's; a target a quarter of it or less, the game's small 128 x 128 scene, is never the view)
     bool told = false;
     // (the pass)
@@ -1032,38 +1030,18 @@ void mask_note_draw(const NvnState& s, const Program& p, const DrawArgs&, const 
     State& k = st();
     const uint64_t now = texture_frame_no();
     const uint64_t area = static_cast<uint64_t>(at.width) * at.height;
-    {   // (ours: the draws a frame by target size, and the gate that keeps a target with no world from becoming the scene)
-        if (k.size_frame != now) {
-            for (State::SizeCount& c : k.size_counts) c.prev_n = k.size_frame + 1 == now ? c.now_n : 0, c.now_n = 0;
-            k.size_frame = now;
-        }
-        State::SizeCount* mine = nullptr;
-        for (State::SizeCount& c : k.size_counts)
-            if (c.area == area) mine = &c;
-        if (!mine)
-            for (State::SizeCount& c : k.size_counts)
-                if (!c.area || (!c.now_n && !c.prev_n)) {
-                    c = State::SizeCount{};
-                    c.area = area, mine = &c;
-                    break;
-                }
-        if (mine) mine->now_n++;
-        if (k.view.valid && now <= k.view.frame + 120) {
-            const uint64_t est = static_cast<uint64_t>(k.view.width) * k.view.height;
-            if (area != est) {
-                uint32_t mine_prev = 0, est_prev = 0;
-                for (const State::SizeCount& c : k.size_counts) {
-                    if (c.area == area) mine_prev = c.prev_n;
-                    if (c.area == est) est_prev = c.prev_n;
-                }
-                if (!(mine_prev >= 64 && est_prev < 16)) {
-                    if (k.size_refused++ % 600 == 0)
-                        logf("vk: rt: a scene-formatted target of %ux%u (%u draws the frame before) is not taken as the scene while the established one, %ux%u, is drawn into (%u draws the frame before): it needs 64 draws and the established scene under 16; %llu such draws refused so far",
-                             at.width, at.height, mine_prev, k.view.width, k.view.height, est_prev, static_cast<unsigned long long>(k.size_refused));
-                    return;
-                }
-            }
-        }
+    static const bool gate_set = [] {
+        if (const char* e = getenv("RX_VK_RT_SCENE_GATE"); e && *e) st().gate.need = static_cast<uint32_t>(std::max(0, atoi(e))), st().gate.gone = std::max<uint32_t>(1, st().gate.need / 3);
+        return true;
+    }();
+    (void)gate_set;
+    k.gate.note(area, now);   // (ours: the draws a frame by target size, and the gate that keeps a target with no world from becoming the scene: rt_scene_gate.h)
+    if (!k.gate.allow(area, k.view.valid, k.view.frame, static_cast<uint64_t>(k.view.width) * k.view.height, now)) {
+        if (k.gate.refused % 600 == 1)
+            logf("vk: rt: a scene-formatted target of %ux%u (%u draws the frame before) is not taken as the scene while the established one, %ux%u, is drawn into (%u draws the frame before): it needs %u draws and the established scene under %u (RX_VK_RT_SCENE_GATE=<draws>, 0 off); %llu such draws refused so far",
+                 at.width, at.height, k.gate.drawn_before(area), k.view.width, k.view.height, k.gate.drawn_before(static_cast<uint64_t>(k.view.width) * k.view.height), k.gate.need, k.gate.gone,
+                 static_cast<unsigned long long>(k.gate.refused));
+        return;
     }
     if (k.big_area > 0 && k.view.valid && now > k.view.frame + 120) k.big_area = 0;   // (no main scene for two seconds: the scene became smaller (a lower resolution): the largest is told again)
     if (k.big_area > 0 && area * 4 <= k.big_area) return;   // (ours: the game's small scene is no view: the mode's images and passes follow the main scene's, which the small one drawn before it in a frame had taken away, the guides' images made again by turns)

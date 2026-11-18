@@ -929,7 +929,8 @@ void refl_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, 
         State::Vote votes[4]{};
         uint32_t lit = 0;
     } tally;
-    if (k.frame == now && k.ready && k.captured && k.asked && p.key != kFog && !tune().debug && !(reflbuf::wanted() && reflbuf::view_mode()) && (!reflbuf::wanted() || k.fast_frame == now)) {
+    static const bool fast_on = [] { const char* e = getenv("RX_VK_RT_REFL_FAST"); return e && atoi(e) != 0; }();   // (ours: off by default: the full6 run showed no gain, refl_before_draw 1.3 to 1.7 ms against 1.4; the original under the lock is what runs)
+    if (fast_on && k.frame == now && k.ready && k.captured && k.asked && p.key != kFog && !tune().debug && !(reflbuf::wanted() && reflbuf::view_mode()) && (!reflbuf::wanted() || k.fast_frame == now)) {
         cost::timed(cost::kReflFast, [&] {
             const bool lit = p.rt_refl != 0;
             const bool sized = scene_sized(at);

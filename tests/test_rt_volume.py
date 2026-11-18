@@ -88,6 +88,13 @@ def main():
         s = slice_of(d, near, far, expo, scale)
         need(s > prev and s <= scale + 1e-9, "the slice is not monotonic")
         prev = s
+    fillc = read(VK / "shaders" / "rt_volume_fill.comp")
+    hdr = read(VK / "rt_volume_math.h")
+    for glsl_part, cpp_part in (("const float h = max(0.5 * cell, 0.01 * d);", "const float h = std::max(0.5f * cell, 0.01f * p.d);"), ("min(dot(dt, vec3(1.0 / 3.0)) / length_ray, 32.0)", "std::min(mean(dt) / length_ray, 32.0f)"),
+                                ("min(dot(0.5 * (t0 + t1), vec3(1.0 / 3.0)), 6.0)", "std::min(mean((t0 + t1) * 0.5f), 6.0f)"), ("exp2(tau_mid)", "std::exp2(tau_mid)"), ("min(iota, vec3(64.0))", "std::min(nv.iota.r, 64.0f)"),
+                                ("mix(value, vec4(iota, kappa), pc.mix_.x)", "old.iota * (1 - mix) + nv.iota * mix"), ("(d1 - d0) * length(x - pc.eye.xyz) / max(d, 1e-3)", "(d1 - d0) * ray_stretch(cam, p.u, p.v)")):
+        need(glsl_part in fillc and cpp_part in hdr, "the fill shader and the CPU model differ at: " + glsl_part)
+    need("const float lit = seg > 1e-4 ? (1.0 - exp(-seg)) / (kappa * 0.6931472) : ds;" in glsl and "(1.0f - std::exp(-seg)) / (tx->kappa * 0.6931472f) : ds" in hdr and "T *= exp2(-kappa * ds);" in glsl and "std::exp2(-tx->kappa * ds)" in hdr, "the march and the CPU model differ")
     # the energy rule, the words, the view, the counters
     need(len(re.findall(r"rt_volume_march\(", pt)) == 4 and "rt_volume_march(from, dir, h.t, 2u, tp, vs1)" in pt, "the march is called from sky_and_bounces' segments alone")
     need("g_vol_part = vs1 * pt.vol0.w;" in pt and "diff += g_vol_part;" in pt and "return sky_radiance(dir) * vt;" in pt and "bounce = tp * bounce_radiance(" in pt, "L_hit x T + S into the diffuse sample")
@@ -109,8 +116,26 @@ def main():
     need("hx.em1.w > 0.5" in trace and "g_dbg_albedo" in trace and "g_dbg_light" in trace and "g_dbg_seen" in trace, "view=reflhit: the hit's parts, three panels")
     need("reflection_view() == 2" in refl_buf and "bool show_view(" in refl_buf and "show_buffer(cmd, k)" in read(VK / "vk_rt_refl.cpp"), "the buffer way draws the views at the debug picture's moment")
     need("const float dither = hx.em0.x > 1.5 ? 0.0 : dither_in;" in trace and "ivec3(floor(at * 32.0))" in trace and 'value("hitseed")' in read(VK / "rt_refl_buf_policy.h"), "hitseed: the hit's light is drawn from its place by default")
+    # hitseed: a model of the shader's draw (rt_em_hash, rt_em_xi), run on the CPU: with the seed from the place alone (dither 0), a hit jittered by a millimetre (inside its 3 cm cell) draws the same, another cell another
+    M = 0xffffffff
+    def em_hash(v):
+        x, y, z = [(c * 1664525 + 1013904223) & M for c in v]
+        x = (x + y * z) & M; y = (y + z * x) & M; z = (z + x * y) & M
+        x ^= x >> 16; y ^= y >> 16; z ^= z >> 16
+        x = (x + y * z) & M; y = (y + z * x) & M
+        return x, y
+    def xi(at, dither_bits, salt):
+        q = [int(math.floor(c * 32.0)) & M for c in at]
+        h = em_hash((q[0], q[1] ^ salt, q[2] ^ dither_bits))
+        return ((h[0] & 0xffffff) / 16777216.0, (h[1] & 0xffffff) / 16777216.0)
+    need("uvec2 rt_em_hash(uvec3 v) {" in trace and "v = v * 1664525u + 1013904223u;" in trace and "v.x += v.y * v.z, v.y += v.z * v.x, v.z += v.x * v.y;" in trace and "v ^= v >> 16u;" in trace and "v.x += v.y * v.z, v.y += v.z * v.x;" in trace, "the hash the model runs is the shader's")
+    base_at = (12.3456, 1.2345, -7.8912)
+    same = [xi((base_at[0] + dx, base_at[1] + dy, base_at[2] + dz), 0, salt) for dx, dy, dz in ((0, 0, 0), (0.0005, -0.0004, 0.0003)) for salt in (0, 1, 40)]
+    need(same[0] == same[3] and same[1] == same[4] and same[2] == same[5], "hitseed: a hit jittered by half a millimetre (inside its 3 cm cell) draws the same")
+    need(xi((base_at[0] + 0.05, base_at[1], base_at[2]), 0, 0) != xi(base_at, 0, 0), "hitseed: another 3 cm cell draws another")
+    need(xi(base_at, 0x3f800000, 0) != xi(base_at, 0, 0), "hitseed=0: a frame's own dither changes the draw")
     mask = read(VK / "vk_rt_mask.cpp")
-    need("it needs 64 draws and the established scene under 16" in mask and "mine_prev >= 64 && est_prev < 16" in mask, "a target of another size becomes the scene only with 64 draws and the established scene gone")
+    need("k.gate.allow(area," in mask and "k.gate.note(area, now);" in mask and "kNeedDraws = 24" in read(VK / "rt_scene_gate.h"), "the scene gate is applied (tests/test_rt_scene_gate.py runs its rules)")
     if bad:
         for b in bad:
             print("FAIL: " + b)

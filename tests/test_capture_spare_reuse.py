@@ -121,9 +121,6 @@ std::atomic<unsigned> destroyed{0};
 static uint64_t cap_spare_max() { return 64*MB; }
 static uint64_t linux_pressure_shortfall() { return shortfall.load(); }
 static void destroy_buffer(VkBuffer, VmaAllocation) { ++destroyed; }
-// (the capture-free worker, RX_VK_CAP_FREE_BG, is not part of this check: a buffer that is not kept is destroyed at once)
-std::atomic<int> cap_kill_busy{0};
-static void cap_buf_destroy(VkBuffer b, VmaAllocation a, void*, uint64_t, bool) { destroy_buffer(b, a); }
 static bool env_on(const char*) { return false; }
 static unsigned cap_usage() { return 1; }
 static void logf(const char*, ...) {}

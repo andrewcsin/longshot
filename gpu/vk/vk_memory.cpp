@@ -1176,60 +1176,6 @@ uint64_t cap_spare_max() {
     }();
     return v;
 }
-// (longshot) A capture buffer that is not kept as a spare is destroyed on a thread of its own, not where it is given back.
-// The replay gives a retired capture's buffer back inside a submit's memory work (take_capture); with the spares full that
-// was vmaDestroyBuffer on the render thread: single takes of 24.6 and 26.9 ms ("old captures retired", one buffer each) in
-// Castle Town at 4K, a 43 ms frame in steady play. RX_VK_CAP_FREE_BG=0: destroyed where it is given back, as before.
-// Either way a destroy or a wait for cap_free_mu over 2 ms is logged ("vk: capture buffer ...").
-std::mutex cap_kill_mu;
-std::condition_variable cap_kill_cv;
-std::deque<FreeBuf> cap_kill;   // (cap_kill_mu)
-std::atomic<int> cap_kill_busy{0};
-bool cap_free_bg_on() {
-    static const bool v = [] {
-        const char* e = getenv("RX_VK_CAP_FREE_BG");
-        const bool on = !e || atoi(e) != 0;
-        logf("vk: capture buffers past the spares are destroyed on a worker: %s (RX_VK_CAP_FREE_BG)", on ? "on" : "off");
-        return on;
-    }();
-    return v;
-}
-void cap_destroy_timed(const FreeBuf& f, const char* where) {
-    const auto t0 = std::chrono::steady_clock::now();
-    destroy_buffer(f.buffer, f.alloc);
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    static std::atomic<int> told{0};
-    if (ms > 2.0 && told++ < 200)
-        logf("vk: capture buffer of %llu MB destroyed in %.1f ms %s", (unsigned long long)(f.size >> 20), ms, where);
-}
-void cap_kill_main() {
-    SetThreadDescription(GetCurrentThread(), L"mkw_vk capture free");
-    for (;;) {
-        FreeBuf f;
-        {
-            std::unique_lock lk(cap_kill_mu);
-            cap_kill_cv.wait(lk, [] { return !cap_kill.empty(); });
-            f = cap_kill.front();
-            cap_kill.pop_front();
-            cap_kill_busy++;
-        }
-        if (!cap_shutting_down.load()) cap_destroy_timed(f, "on the worker (RX_VK_CAP_FREE_BG)");   // (at the exit the memory goes with the process)
-        cap_kill_busy--;
-    }
-}
-// A buffer cap_buf_free does not keep: handed to the capture-free worker, or (from a worker, at the exit, RX_VK_CAP_FREE_BG=0)
-// destroyed here
-void cap_buf_destroy(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size, bool from_worker) {
-    if (!from_worker && cap_free_bg_on() && !cap_shutting_down.load()) {
-        std::lock_guard<std::mutex> kk(cap_kill_mu);
-        static bool started;
-        if (!started) started = true, std::thread(cap_kill_main).detach();
-        cap_kill.push_back({buffer, alloc, map, size});
-        cap_kill_cv.notify_one();
-        return;
-    }
-    destroy_buffer(buffer, alloc);
-}
 void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size, bool from_worker = false) {
     {
         std::lock_guard lk(cap_free_mu);
@@ -1245,9 +1191,7 @@ void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size
             return;
         }
     }
-    // not kept as a spare: destroyed on the capture-free worker, not on the render thread inside a submit's memory work
-    // (RX_VK_CAP_FREE_BG=0: here, as before)
-    cap_buf_destroy(buffer, alloc, map, size, from_worker);
+    destroy_buffer(buffer, alloc);
 }
 void cap_buf_retire(std::map<uint32_t, CapBuf>::iterator it) {
     cap_bytes -= it->second.size;
@@ -1313,8 +1257,6 @@ void cap_exit_note() {
 #ifdef _WIN32
     // ExitProcess has already terminated the DLL's other threads, possibly inside this mutex.
     cap_shutting_down = true;
-    // (longshot: a destroy the capture-free worker is inside ends before the device may go; at most 300 ms)
-    for (int i = 0; i < 300 && cap_kill_busy.load() > 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 #else
     std::unique_lock lk(cap_free_mu);
     cap_shutting_down = true;
@@ -1444,7 +1386,6 @@ void refresh_pool_ranges_locked() {   // (cap_ranges_mu held)
     static std::vector<std::array<uint64_t, 2>> list(8192);
     const int n = host->gpu_pools(reinterpret_cast<uint64_t(*)[2]>(list.data()), (int)list.size());
     std::vector<std::pair<uint64_t, uint64_t>> v;
-    v.reserve((size_t)std::max(n, 0));
     std::unordered_map<uint64_t, uint64_t> seen;
     v.reserve((size_t)std::max(n, 0));
     if (expiry) seen.reserve((size_t)std::max(n, 0));
@@ -3275,27 +3216,14 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     HT_SCOPE("take_capture");
 #endif
     const auto tk0 = std::chrono::steady_clock::now();
-    // (longshot: a take over 5 ms is logged with its steps, "vk: slow capture take": the memory-sync spikes of 15-60 ms)
-    const size_t dbg_pages = c->pages.size(), dbg_copied = c->copied.size();
-    size_t dbg_retired = 0, dbg_pairs = 0, dbg_shadow0 = 0;
-    bool dbg_sweep256 = false, dbg_sweepmax = false;
-    double dbg_fix_ms = 0, dbg_split_ms = 0, dbg_gpu_wait_ms = 0, dbg_late_copy_ms = 0;
-    size_t dbg_late = c->late.size();
-    int dbg_fixed = 0;
     bool fixed = false;   // (the late pages fixed on the GPU, no wait: late_fix_take)
     static thread_local std::vector<uint32_t> deferred;   // (indices into c->pages: late pages left to their reads)
     static thread_local std::vector<uint64_t> deferred_pv;   // (and the write-back each missed)
     deferred.clear(), deferred_pv.clear();
     if (c->late_value && c->map) {   // (the pages a submission still on the GPU writes back: see capture_make)
-      const auto dbg_a = std::chrono::steady_clock::now();
-      fixed = late_fix_take(*c);
-      dbg_fix_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dbg_a).count();
-      dbg_fixed = fixed ? 1 : 0;
-      if (!fixed) {
+      if (!(fixed = late_fix_take(*c))) {
         uint64_t wait = c->late_value;
-        const auto dbg_b = std::chrono::steady_clock::now();
         if (late_defer_on() && c->late_pv.size() == c->late.size()) wait = late_defer_split(*c, deferred, deferred_pv);
-        dbg_split_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dbg_b).count();
         // (timed apart: the replay thread waits here for the GPU, the more often the fewer pools have a mirror. With
         // RX_VK_MIRROR_MB=1024 on an 8 GB card it was most of a capture's 2.4-3 ms, six submits a frame: Hyrule Field at
         // 35-45 fps instead of 55, issue 995)
@@ -3306,9 +3234,6 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
             st_late_wait_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tw).count(),
                                       std::memory_order_relaxed);   // (longshot: the frame trace's late_wait_ms)
             st_tk_late_n++;
-            dbg_gpu_wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
-            const auto dbg_c = std::chrono::steady_clock::now();
-            struct DbgCopy { std::chrono::steady_clock::time_point t; double& out; ~DbgCopy() { out = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); } } dbg_copy{dbg_c, dbg_late_copy_ms};
             uint8_t* const base = (uint8_t*)host->guest_base();
             size_t d = 0;   // (deferred: in c->late's order)
             for (uint32_t i : c->late) {
@@ -3331,9 +3256,7 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
         const bool over = cap_bufs.size() > kKeep || cap_bytes > kCapBytesMax;
         if (!over || std::max(oldest->second.value, oldest->second.last_use) > completed) break;
         cap_buf_retire(oldest);
-        dbg_retired++;
     }
-    const auto tk_ret = std::chrono::steady_clock::now();
     uint32_t g = 0;
     if (!c->pages.empty()) {
         g = ++gen_now;
@@ -3348,16 +3271,11 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
         late_index.assign(c->pages.size(), 0);
         for (uint32_t i : deferred) late_index[i] = 1;
     }
-    const auto tk_sh = std::chrono::steady_clock::now();
-    auto tk_sh_locked = tk_sh, tk_sh_swept = tk_sh, tk_sh_copy0 = tk_sh;
     if (!c->pages.empty() && tex_capture_on()) {   // (the texture storage it took: the shadow, as of this submit)
         std::lock_guard sk(shadow_mu);
-        tk_sh_locked = std::chrono::steady_clock::now();
-        dbg_shadow0 = shadow_n.load(std::memory_order_relaxed);
         shadow_seq++;
         // (the copies of pages no capture took in the last 256 submits go, over 32 MB of them, every 256 captures: such a page is what guest
         // memory holds (a write drops its copy), and the cap's sweep below came only at 256 MB)
-        if (shadow_seq % 256 == 0 && shadow_n.load(std::memory_order_relaxed) > 8192) dbg_sweep256 = true;
         if (shadow_seq % 256 == 0 && shadow_n.load(std::memory_order_relaxed) > 8192)
             for (auto it = shadow.begin(); it != shadow.end();) {
                 if (it->second.seq + 256 >= shadow_seq) { ++it; continue; }
@@ -3366,7 +3284,6 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
                 it = shadow.erase(it);
                 shadow_n--;
             }
-        tk_sh_swept = tk_sh_copy0 = std::chrono::steady_clock::now();
         if (!tex_merged.empty()) {
             // (every page written since the last capture: its old copy is stale; the ones copied now replace it)
             // (longshot: those copied now are overwritten in place below, their buffers kept: erasing every written page and
@@ -3401,7 +3318,6 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
                 if (shadow_n.load(std::memory_order_relaxed) >= kShadowMax && !shadow.count(p)) {
                     if (swept) break;
                     swept = true;
-                    dbg_sweepmax = true;
                     for (auto it = shadow.begin(); it != shadow.end();) {
                         if (it->second.seq + 64 >= shadow_seq) { ++it; continue; }
                         auto r = shadow_regions.find(it->first >> 9);
@@ -3424,8 +3340,6 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
                 else pairs.push_back({slot.b.get(), (const uint8_t*)c->map + (uint64_t)c->slots[i] * 4096}), from_map++;
             }
             // (shadow_mu still held: no slot taken here goes before its copy; the sweep above drops only older ones)
-            tk_sh_copy0 = std::chrono::steady_clock::now();
-            dbg_pairs = pairs.size();
             if (!pairs.empty()) copy_pairs(pairs.data(), (int64_t)pairs.size());
             st_from_stage += from_stage, st_from_map += from_map, st_cached += c->buf_cached ? 1 : 0;
             if (++st_takes % 600 == 0) {
@@ -3468,21 +3382,6 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
         static int64_t n;
         st_tk_stamp += std::chrono::duration<double, std::milli>(tk1 - tk_locked).count();
         st_tk_all += std::chrono::duration<double, std::milli>(tk2 - tk0).count();
-        {
-            const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-            static int dbg_logged;
-            if (ms(tk0, tk2) > 5.0 && dbg_logged < 300) {
-                dbg_logged++;
-                logf("vk: slow capture take %.1f ms (fence %llu): before the lock (late pages) %.1f [%zu late pages: fix on the GPU %.1f "
-                     "(fixed %d), split %.1f, wait for the GPU %.1f, copy after it %.1f], pools lock wait %.1f, old captures "
-                     "retired %.1f (%zu), page stamps %.1f (%zu pages), shadow lock wait %.1f, shadow sweep %.1f (every-256th %d, %zu "
-                     "copies held), shadow slots %.1f (cap sweep %d), shadow copies %.1f (%zu), keeping the buffer and the rest %.1f "
-                     "(%zu copied pages)", ms(tk0, tk2), (unsigned long long)value, ms(tk0, tl), dbg_late, dbg_fix_ms, dbg_fixed, dbg_split_ms,
-                     dbg_gpu_wait_ms, dbg_late_copy_ms, ms(tl, tk_locked), ms(tk_locked, tk_ret),
-                     dbg_retired, ms(tk_ret, tk_sh), dbg_pages, ms(tk_sh, tk_sh_locked), ms(tk_sh_locked, tk_sh_swept), (int)dbg_sweep256,
-                     dbg_shadow0, ms(tk_sh_swept, tk_sh_copy0), (int)dbg_sweepmax, ms(tk_sh_copy0, tk1), dbg_pairs, ms(tk1, tk2), dbg_copied);
-            }
-        }
         if (++n % 600 == 0) {
             logf("vk: a capture taken (ms): all %.3f; GPU wait for late pages %.3f (%lld of 600 takes), pools lock %.3f, retires "
                  "and stamps %.3f, bytes copied %.3f; %zu kept (%llu MB), %zu spare buffers, %zu texture pages copied (%llu MB)",

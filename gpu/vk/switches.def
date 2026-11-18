@@ -263,7 +263,6 @@ SW(RX_VK_CAPTURE_POOL_MB, tune, int, "64 MB", "Largest game pool, in MB, that jo
 SW(RX_VK_CAPTURE_THREADS, hw, int, "4 helper threads with 12 or more CPU threads, else 2; 0 with RX_VK_LOW_SPEC", "Number of helper threads (0-4) that share a capture's page copies with the submitting thread.")
 SW(RX_VK_CAPTURE_WAIT, kill, enum, "2: the replay handles a capture's late pages, the game's thread does not wait", "1 makes the game's thread wait for write-backs of a capture's late pages; 0 does no wait at all.")
 SW(RX_VK_CAP_BLOCKS, attempt, bool, "off: capture buffers of 16 MB and up each get dedicated memory", "1 allocates large capture buffers from shared memory blocks instead of dedicated memory.")
-SW(RX_VK_CAP_FREE_BG, kill, bool, "on: a capture buffer that is not kept as a spare is destroyed on a worker thread", "0 destroys it where the replay gives it back, on the render thread inside a submit's memory work, as before.")
 SW(RX_VK_CAP_MIN_MB, tune, int, "2 MB", "The smallest capture buffer size class in MB; 16 is the old behaviour.")
 SW(RX_VK_CAP_SPARE_MB, hw, int, "32 MB of spare capture buffers on cards allowing 6.5 GB or less; no byte limit elsewhere", "Sets how many MB of spare capture buffers are kept for reuse; 0 means no limit, as before.")
 SW(RX_VK_CASCADE_BIAS, tune, string, "0,0: nothing added", "Adds a depth bias <units>,<slope> to the sun's shadow cascades.")

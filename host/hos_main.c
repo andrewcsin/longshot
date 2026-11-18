@@ -2614,7 +2614,7 @@ static void linux_mfg_autoload(char **argv) {
         fprintf(stderr, "DLSS MFG: build marker exists but companion is missing: %s\n", path);
         return;
     }
-    if (getenv("LONGSHOT_DLSSG_AUTOLOADED")) {
+    if (env_on("LONGSHOT_DLSSG_AUTOLOADED")) {
         setenv("LONGSHOT_DLSSG_UNLOCK", "1", 1);
         setenv("LONGSHOT_DLSSG_MFG_PROBE", "1", 1);
         return;

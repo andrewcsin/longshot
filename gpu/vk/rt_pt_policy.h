@@ -31,10 +31,10 @@ inline Mode mode_from(const char* text) {
 inline const char* mode_name(Mode m) { return m == Mode::kProbe ? "probe" : m == Mode::kSun ? "sun" : "off"; }
 
 /// The views (written over the scene's colour for the covered pixels; the game's exposure and tone map run over them: the values are raised to 2.2 first, as the guide views are)
-enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion, kHistory, kValid, kFilteredDiffuse, kFilteredSpecular, kSun, kLate, kEmitDirect, kEmitFull, kVolume };   // (the last four are the denoiser's: rt_pd_policy.h view_of)
-inline constexpr int kViews = 21;
+enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion, kHistory, kValid, kFilteredDiffuse, kFilteredSpecular, kSun, kLate, kEmitDirect, kEmitFull, kVolume, kReflection, kReflHit };   // (the last four are the denoiser's: rt_pd_policy.h view_of)
+inline constexpr int kViews = 23;
 inline View view_from(const char* name) {
-    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion", "history", "valid", "fdiffuse", "fspecular", "sun", "late", "emitdirect", "emitfull", "volume"};
+    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion", "history", "valid", "fdiffuse", "fspecular", "sun", "late", "emitdirect", "emitfull", "volume", "reflection", "reflhit"};
     if (name)
         for (int i = 0; i < kViews; i++)
             if (!std::strcmp(name, names[i])) return static_cast<View>(i);

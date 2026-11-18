@@ -99,7 +99,7 @@ layout(binding = HB + 2, std140) uniform HitExtra {
     vec4 bias;     // (the lamp shadows' ray rules, vk_rt_show.h LampRules: x metres, y per metre from the camera, z per metre of the ray, w the most)
     vec4 stop;     // (x: metres short of the lamp, y: share of the ray short of it, z: the longest ray)
     uvec4 misc;    // (x: the rays' instance mask of the lamp shadows)
-    vec4 em0;      // (ours: the mode's own estimator at a hit, rt_pt.comp emissive_core: x 1 = on (lights.x is 2), y: the candidates drawn, z: the cut under which a light is not worth a ray, w: the glow strength (pt.emit.w))
+    vec4 em0;      // (ours: the mode's own estimator at a hit, rt_pt.comp emissive_core: x 1 = on (lights.x is 2) with each frame's own sample, 2 = on with the hit's place's own (hitseed), y: the candidates drawn, z: the cut under which a light is not worth a ray, w: the glow strength (pt.emit.w))
     vec4 em1;      // (x: the emission gain (pt.emis.w), y: the luminance a record is held to (pt.emis.y), z: 1 = a tinted record is an emission (emistint), w: the first word's flame gain is the grid's)
     vec4 gate;     // (x: the lights only at a reflecting surface of less roughness than this: a mirror shows a lit wall, a rough surface barely does; y: a light weighing less than this share of the hit's
                    //  own sun and ambient colour is not walked on; w: the lights' sum is held to this times the bound of near.w too, 0 not; z: how many of a cell's lights are looked at at most; y of lights: how many get a shadow ray, 0: none, the heaviest two unshadowed)
@@ -191,7 +191,8 @@ uvec2 rt_em_hash(uvec3 v) {
     return v.xy;
 }
 vec2 rt_em_xi(vec3 at, float dither, uint salt) {
-    const uvec2 h = rt_em_hash(uvec3(floatBitsToUint(at.x), floatBitsToUint(at.y) ^ salt, floatBitsToUint(at.z) ^ floatBitsToUint(dither)));
+    const ivec3 q = ivec3(floor(at * 32.0));   // (a place to 3 cm: the sub-millimetre jitter of a hit between frames, the upscaler's, must not change the draw)
+    const uvec2 h = rt_em_hash(uvec3(uint(q.x), uint(q.y) ^ salt, uint(q.z) ^ floatBitsToUint(dither)));
     return vec2(float(h.x & 0xffffffu), float(h.y & 0xffffffu)) * (1.0 / 16777216.0);
 }
 bool rt_em_window(RtEmissive em) { return em.kind == 3u && (em.flags & kEmissiveHasSlot) != 0u && (em.flags & kEmissiveOneSided) != 0u; }
@@ -227,7 +228,10 @@ float rt_em_visible(vec3 from, vec3 to) {
     return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT ? 0.0 : 1.0;
 }
 /// The light before the hit's albedo (the same as emissive_direct's result)
-vec3 rt_buf_hit_emissive(vec3 P, vec3 N, vec3 from, float dither) {
+vec3 rt_buf_hit_emissive(vec3 P, vec3 N, vec3 from, float dither_in) {
+    // (hitseed=1, the default: the choice of the light and of the point on it is made from the hit's place alone, the same every frame: the reflection has no history to even a different sample each frame out, and the
+    // water flickered with it; hitseed=0 draws each frame's own, as the mode's own pixels do and accumulate)
+    const float dither = hx.em0.x > 1.5 ? 0.0 : dither_in;
     const uvec2 cell = rt_grid_cell(P);
     if (cell.y == 0u || rt_emissive_lights() == 0u) return vec3(0.0);
     const uint n_list = rt_emissive_cell_count(cell);
@@ -378,6 +382,10 @@ float rt_refl_march(vec3 o, vec3 d, float t_end, float dither, out vec2 at) {
 
 /// One ray from o along r: rgb the radiance found, a its share against the game's own lookup (0: nothing found).
 /// kind: 0 nothing, 1 the top level's hit lit flat, 2 the march's hit lit flat, 3 the kept picture; t: the hit's distance
+#ifdef HIT
+vec3 g_dbg_albedo = vec3(0.0), g_dbg_light = vec3(0.0);   // (ours: the hit's parts for view=reflhit: its albedo, the light it received before the albedo, the kept picture's share)
+float g_dbg_seen = 0.0;
+#endif
 vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out float t) {
     const float reach = rf.tune.z;
     t = reach, kind = 0;
@@ -448,6 +456,7 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
             rt_refl_src = 7u;
             if (hx.hit.x != 0.0)
                 albedo = rt_refl_hit_albedo(hit_instance, hit_prim, hit_bary, at, width + (distance(o, rf.eye.xyz) + t) / max(rf.march.w, 1.0), hit_area, albedo, rt_refl_src);
+            g_dbg_albedo = albedo;
 #else
             const vec3 albedo = rt_refl_materials.m[min(record, 4095u)].rgb;
 #endif
@@ -484,10 +493,12 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
 #ifdef HIT   // (ours, not #727's: the lights of our world light grid at the hit, shadowed for the heaviest; after the bound, which is on the sun's and the ambient's light)
             if (hx.lights.x > 1.5) {   // (ours: the mode's own estimator: the emissive list through its sampler, one shadow ray, its units; the grid's sum is not the picture's light, and the reflection of a cave was lit orange)
                 if (pc.count != 0) atomicAdd(s_count[7], 1u);
-                flat_light += albedo * rt_buf_hit_emissive(at, face, at + face * (0.01 + 0.002 * (distance(o, rf.eye.xyz) + t)), dither);
+                g_dbg_light = rt_buf_hit_emissive(at, face, at + face * (0.01 + 0.002 * (distance(o, rf.eye.xyz) + t)), dither);
+                flat_light += albedo * g_dbg_light;
             } else if (hx.lights.x != 0.0 && rough < hx.gate.x) {
                 if (pc.count != 0) atomicAdd(s_count[7], 1u);
-                flat_light += albedo * rt_buf_hit_lights(at, face, albedo, dot(flat_light, vec3(0.2126, 0.7152, 0.0722)));
+                g_dbg_light = rt_buf_hit_lights(at, face, albedo, dot(flat_light, vec3(0.2126, 0.7152, 0.0722)));
+                flat_light += albedo * g_dbg_light;
                 if (hx.gate.w > 0.0 && picture_bound > 0.0) {   // (the eye sees the lit picture there: a hit that took more of the grid's lights than the picture around it shows was lit orange in a dark cave, the owner's Deku Tree water)
                     const float lit = dot(flat_light, vec3(0.2126, 0.7152, 0.0722)), limit = picture_bound * hx.gate.w;
                     if (lit > limit) flat_light *= limit / lit;
@@ -505,6 +516,9 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
             flat_light = rt_refl_level() * 0.3;
         }
         light = mix(flat_light, seen.rgb, seen.a);
+#ifdef HIT
+        g_dbg_seen = seen.a;
+#endif
     } else {
         kind = 3;
     }
@@ -655,6 +669,12 @@ void main() {
             if (any(isnan(found)) || any(isinf(found))) found = vec4(0.0);
             const float depth = (pc.req_view_proj * vec4(o, 1.0)).w;
             b = vec4(min(found.rgb, vec3(65000.0)), min(found.a, 1.0));
+#ifdef HIT
+            if (hx.em1.w > 0.5) {   // (ours: view=reflhit: the hit's parts, three panels by the pixel's x)
+                const int panel = min(t.x * 3 / max(pass_size.x, 1), 2);
+                b = vec4(panel == 0 ? g_dbg_albedo : panel == 1 ? g_dbg_light : vec3(g_dbg_seen), 1.0);
+            }
+#endif
             b2 = vec4(min(hit_t, 65000.0), max(depth, 1e-3), oct_encode(r));
         }
         imageStore(rt_refl_out_b, t, b);

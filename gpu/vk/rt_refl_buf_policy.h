@@ -62,6 +62,7 @@ struct Live {
     bool virtual_on = true;
     int hit = 1, hit_lights = 2,   // (hit_lights: 0 none, 1 the grid's heaviest lights (the lantern pass's estimator), 2 the path-traced mode's own estimator when the mode runs, the grid's otherwise)
          hit_rays = 1, hit_steps = 128;
+    bool hit_seed = true;      // (hitseed=0|1: the mode's estimator at a hit draws its light and point from the hit's place alone (1, default: no flicker) or from each frame's noise (0, as the mode's own pixels, which accumulate))
     float hit_bound = 0.0f;   // (the lights at a hit count in the bound near.w puts on its light: no brighter than this times that bound, 0 none: the grid's lights are not the picture's, and a hit the eye sees dark was lit orange)
     float hit_rough = 0.35f, hit_floor = 0.05f;   // (the lights at a hit only for a reflecting surface under this roughness; a light under this share of the hit's own light is passed over)
     int hit_walk = 12;                            // (the most lights of a cell looked at)
@@ -77,6 +78,7 @@ inline Live live_from_env() {
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHTS")) && *e) l.hit_lights = std::min(std::max(std::atoi(e), 0), 2);
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_PIPE")) && *e) l.hit_pipe = std::atoi(e) != 0;
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHT_ROUGH")) && *e) l.hit_rough = std::min(std::max(static_cast<float>(std::atof(e)), 0.0f), 1.0f);
+    if ((e = std::getenv("RX_VK_RT_REFL_HIT_SEED")) && *e) l.hit_seed = std::atoi(e) != 0;
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHT_BOUND")) && *e) l.hit_bound = std::min(std::max(static_cast<float>(std::atof(e)), 0.0f), 64.0f);
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHT_FLOOR")) && *e) l.hit_floor = std::min(std::max(static_cast<float>(std::atof(e)), 0.0f), 4.0f);
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_WALK")) && *e) l.hit_walk = std::min(std::max(std::atoi(e), 1), 32);
@@ -102,6 +104,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("hitlights"))) l.hit_lights = std::min(std::max(std::atoi(v), 0), 2);
     else if ((v = value("hitpipe"))) l.hit_pipe = std::atoi(v) != 0;
     else if ((v = value("hitlightrough"))) l.hit_rough = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 1.0f);
+    else if ((v = value("hitseed"))) l.hit_seed = std::atoi(v) != 0;
     else if ((v = value("hitbound"))) l.hit_bound = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 64.0f);
     else if ((v = value("hitfloor"))) l.hit_floor = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 4.0f);
     else if ((v = value("hitwalk"))) l.hit_walk = std::min(std::max(std::atoi(v), 1), 32);

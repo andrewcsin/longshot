@@ -42,6 +42,7 @@
 #include "vk_texture.h"
 
 #include "shaders/rt_refl_buf_count_comp_spv.h"
+#include "shaders/rt_refl_buf_view_comp_spv.h"
 #include "shaders/rt_refl_buf_lookup_frag_spv.h"
 #include "shaders/rt_refl_buf_trace_alpha_comp_spv.h"
 #include "shaders/rt_refl_buf_trace_alpha_fetch_comp_spv.h"
@@ -97,7 +98,7 @@ struct State {
     VkDescriptorSet set_none = VK_NULL_HANDLE, ring[kSets]{}, set_real = VK_NULL_HANDLE;
     uint32_t turn = 0;
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
-    Pipe count, trace, trace_hit;
+    Pipe count, trace, trace_hit, view;
     VkBuffer hit_extra = VK_NULL_HANDLE;   // (the hit pass's block, a slot a frame in turn: rt_refl_buf_trace.comp HitExtra)
     VmaAllocation hit_extra_memory = nullptr;
     uint8_t* hit_extra_at = nullptr;
@@ -461,8 +462,16 @@ void read_ctl(State& k) {
     if (k.ctl_last == std::string(text, n)) return;
     k.ctl_last.assign(text, n);
     bool ours = false;
-    static const char* const gaps = " \r\n\t";
-    for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) ours |= pol::live_word(k.live, w);
+    static const char* const gaps = " 
+	";
+    std::string all, taken;   // (every word of the file, and the ones the buffer way took: a word nobody takes is no word of this file's other readers' either, which this line lets the reader see)
+    for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) {
+        const bool took = pol::live_word(k.live, w);
+        ours |= took;
+        all += (all.empty() ? "" : " ") + std::string(w);
+        if (took) taken += (taken.empty() ? "" : " ") + std::string(w);
+    }
+    logf("vk: rt refl buffer: the control file (RX_VK_RT_REFL_CTL) was read: words [%s], taken by the buffer way [%s]", all.c_str(), taken.c_str());   // (ours: every change confirmed, whatever the words)
     if (ours)
         logf("vk: rt refl buffer: switches now: virtual position %d, search %d, vector %.1f degrees, hit %d, hit lights %d (%d shadow rays; walk at most %d lights, floor %.2f, below roughness %.2f), at most %d ops, level bias %.1f", k.live.virtual_on ? 1 : 0, k.live.search,
              static_cast<double>(k.live.vector_deg), k.live.hit, k.live.hit_lights, k.live.hit_rays, k.live.hit_walk, static_cast<double>(k.live.hit_floor), static_cast<double>(k.live.hit_rough), k.live.hit_steps, static_cast<double>(k.live.hit_lod));
@@ -557,7 +566,8 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
             float est[6]{};
             const bool mode_est = k.live.hit_lights >= 2 && path::hit_estimator(est);
             k.hit_estimator = !(k.live.hit_lights && list.buffer && list.grid) ? 0 : mode_est ? 2 : 1;   // (what the hits use: for the status line)
-            if (mode_est) hx.em0[0] = 1.0f, hx.em0[1] = est[0], hx.em0[2] = est[1], hx.em0[3] = est[2], hx.em1[0] = est[3], hx.em1[1] = est[4], hx.em1[2] = est[5];
+            if (mode_est) hx.em0[0] = k.live.hit_seed ? 2.0f : 1.0f, hx.em0[1] = est[0], hx.em0[2] = est[1], hx.em0[3] = est[2], hx.em1[0] = est[3], hx.em1[1] = est[4], hx.em1[2] = est[5];
+            hx.em1[3] = path::reflection_view() == 2 ? 1.0f : 0.0f;   // (ours: view=reflhit: the trace writes the hit's parts into the buffer)
             hx.lights[0] = static_cast<float>(k.hit_estimator), hx.lights[1] = static_cast<float>(k.live.hit_rays), hx.lights[2] = rt_di::kInjectScale, hx.lights[3] = counting ? 1.0f : 0.0f;
             std::memcpy(hx.bias, rules.bias, sizeof hx.bias), std::memcpy(hx.stop, rules.stop, sizeof rules.stop);
             hx.misc[0] = rules.mask;
@@ -605,6 +615,21 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
 }
 
 }  // namespace
+
+int view_mode() { return path::reflection_view(); }
+
+bool show_view(VkCommandBuffer cmd, VkImageView scene, uint32_t width, uint32_t height) {
+    State& k = st();
+    std::lock_guard lk(k.mu);
+    if (!k.ready || !k.buf.image || !scene || !k.set_real) return false;
+    if (!make_pipe(k.view, RT_REFL_BUF_VIEW_COMP_SPV, sizeof RT_REFL_BUF_VIEW_COMP_SPV, {kSampler, kStorage}, 16, "reflection view")) return false;
+    Writes w;
+    w.sampled(k.nearest, k.buf.view);
+    w.stored(scene);
+    const int32_t pc[4] = {static_cast<int32_t>(width), static_cast<int32_t>(height), path::reflection_view() == 2 ? 1 : 0, 0};
+    w.run(cmd, k.view, width, height, pc, sizeof pc);
+    return true;
+}
 
 bool wanted() {
     static const bool w = [] {

@@ -30,6 +30,9 @@ int layer_guides();   // (layerguides: 0, 1 the decals' class, 2 the depth-writi
 /// (ours) The path-traced mode's own light estimator at a bounce hit (emitsample: the emissive list through its sampler), for the reflection buffer's hits to use the same: true when the mode runs with emission and
 /// emitsample on; out: {the candidates drawn, the cut, the glow strength, the emission gain, the luminance clamp, tinted records are emissions (0|1)}
 bool hit_estimator(float out[6]);
+/// (ours) The reflection debug views of the path-traced control file (`view=reflection|reflhit`): 0 none, 1 what the reflection rays returned at each pixel, 2 the hit's parts apart; the reflection buffer
+/// (vk_rt_refl_buf.cpp) draws them over the scene's colour. They need the mode on (RX_VK_RT bit 64) and RX_VK_RT_REFL_WAY=buffer
+int reflection_view();
 /// (ours) Whether the water draws with its patched variant now: the path-traced mode on and shown, waterlight=1 and the Path tracing: water row on the mode's lighting
 bool water_mode_now();
 /// A lit draw of a program with the traced reflection: its reflection is not traced, the mode lights the pixels itself (vk_rt.h refl_draw_skipped)

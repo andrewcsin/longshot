@@ -1,0 +1,21 @@
+#version 460
+// The reflection debug views (ours, not #727's; vk_rt_refl_buf.cpp show_view, docs/ray-tracing.md, Reflection views): the reflection buffer over the scene's colour. view=reflection: what the trace returned at each
+// pixel, the radiance the buffer way hands the surface before the surface's own weighting (the buffer's rgb), black where no request was stored there. view=reflhit: the trace pass wrote the hit's parts instead,
+// three panels by the pixel's x (left third the hit's albedo, middle the light the hit received (the mode's emissive estimator, before the albedo), right the kept picture's share as grey).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D rt_buffer;                 // (the buffer: rgb the radiance, a the share)
+layout(binding = 1, r11f_g11f_b10f) uniform image2D scene;
+layout(push_constant) uniform P {
+    ivec2 size;     // (the scene's size)
+    int panel_lines;   // (1: draw thin separators between the three panels)
+    int pad;
+} pc;
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size))) return;
+    const vec2 uv = (vec2(g) + 0.5) / vec2(pc.size);
+    vec4 b = textureLod(rt_buffer, uv, 0.0);
+    vec3 c = any(isnan(b)) || any(isinf(b)) ? vec3(0.0) : max(b.rgb, vec3(0.0));
+    if (pc.panel_lines != 0 && (g.x * 3 / pc.size.x != (g.x + 1) * 3 / pc.size.x)) c = vec3(0.4);
+    imageStore(scene, g, vec4(c, 1.0));
+}

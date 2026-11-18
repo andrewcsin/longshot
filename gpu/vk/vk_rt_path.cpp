@@ -1104,6 +1104,11 @@ void read_log(State& k, uint64_t now) {
 
 int late_surface() { return st().live.late_surface; }
 int layer_guides() { return st().live.layer_guides; }
+int reflection_view() {
+    if (!wanted()) return 0;
+    const pol::View v = st().live.view;
+    return v == pol::View::kReflection ? 1 : v == pol::View::kReflHit ? 2 : 0;
+}
 bool hit_estimator(float out[6]) {
     if (!wanted()) return false;
     State& k = st();

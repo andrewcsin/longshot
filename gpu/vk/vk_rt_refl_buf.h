@@ -9,6 +9,10 @@ namespace mkwvk::rt::reflbuf {
 
 /// RX_VK_RT_REFL_WAY=buffer, and the reflections' bit. Read once
 bool wanted();
+/// (ours) The reflection debug view asked for now (the path-traced control file's view=reflection | reflhit): 0 none, 1 the radiance the trace returned, 2 the hit's parts
+int view_mode();
+/// (ours) Draws it over the scene's colour (vk_rt_refl.cpp's debug hook, after the bloom's first target): true when it drew
+bool show_view(VkCommandBuffer cmd, VkImageView scene, uint32_t width, uint32_t height);
 
 /// What vk_rt_refl.cpp's frame holds, handed over at the end of refl_before_draw (it holds its own lock: nothing here may call back into it)
 struct Frame {

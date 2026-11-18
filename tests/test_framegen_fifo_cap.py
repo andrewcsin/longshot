@@ -49,6 +49,8 @@ static bool fg_on = true;
 static int mhz = 165000;
 static FgMaker maker = FgMaker::Dlss;
 bool framegen_on() { return fg_on; }
+static int runtime_most = 0;   /* (DLSS FG's runtime's most + 1, #1486: 0 no cap) */
+int framegen_now() { return runtime_most && opts.framegen > runtime_most ? runtime_most : opts.framegen; }
 FgMaker framegen_maker() { return maker; }
 int display_refresh_mhz() { return mhz; }
 bool env_value_off(const char* v) { return v && v[0] == '0'; }
@@ -69,6 +71,10 @@ int main(int argc, char** argv) {
     mhz = 60000; opts.framegen = 2; CHECK(fifo_min_interval_us() == 33899);   /* 60 Hz: 59 out */
     mhz = 144000; opts.framegen = 3; CHECK(fifo_min_interval_us() == 21702);   /* 144 Hz: 138.2 out */
     mhz = 165000;
+    /* the multiplier as it runs: 8x saved, DLSS FG's runtime at most 6x (#1486), held as 6x */
+    opts.framegen = 8; runtime_most = 6;
+    CHECK(fifo_min_interval_us() == (uint32_t)std::ceil(1e6 * 6 / (165.0 - 165.0 * 165.0 / 3600.0)));
+    opts.framegen = 3; runtime_most = 0;
     maker = FgMaker::BuiltIn; CHECK(fifo_min_interval_us() == 19056);   /* any maker */
     maker = FgMaker::Fsr3; CHECK(fifo_min_interval_us() == 19056);
     /* none: no frames made lately (DLSS-G paused: menus, movies), not FIFO, Auto or Off, off, the refresh not known */

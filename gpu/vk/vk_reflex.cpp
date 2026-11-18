@@ -115,13 +115,14 @@ uint32_t fifo_min_interval_us() {
     // catch-up alone, vk_framegen.cpp fifo_catch_up)
     static const char* cap_env = getenv("RX_VK_FG_FIFO_CAP");
     if (!cap_env || !*cap_env || env_value_off(cap_env)) return 0;
-    if (dev.swap_mode != VK_PRESENT_MODE_FIFO_KHR || opts.framegen < 2 || !framegen_on()) return 0;
+    const int framegen = framegen_now();   // (the multiplier as it runs: DLSS FG's runtime caps a saved 8x at 6x, #1486)
+    if (dev.swap_mode != VK_PRESENT_MODE_FIFO_KHR || framegen < 2 || !framegen_on()) return 0;
     const FgMaker made_by = framegen_maker();
     if (made_by == FgMaker::None || made_by == FgMaker::DlssPaused) return 0;
     const int mhz = display_refresh_mhz();
     if (mhz <= 0) return 0;
     const double hz = mhz / 1000.0, most = hz - hz * hz / 3600.0;
-    return (uint32_t)std::ceil(1e6 * opts.framegen / most);
+    return (uint32_t)std::ceil(1e6 * framegen / most);
 }
 
 /// With r.mu held: the sleep mode the menu's row asks for, with that minimum (fifo_min_interval_us, from before the lock)

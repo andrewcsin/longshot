@@ -28,10 +28,12 @@ ROOT = Path(__file__).resolve().parents[1]
 def fixture():
     source = (ROOT / "gpu" / "vk" / "perf_report.cpp").read_text(encoding="utf-8")
     summary = re.search(r"^(?:void|pr::SendResult) send_summary\(const std::string& name\)\s*\{", source, re.M)
-    pending = re.search(r"^void send_pending\(\)\s*\{", source, re.M)
-    if not summary or not pending:
-        raise SystemExit("perf_report.cpp: send_summary/send_pending were renamed or reshaped: cut them by hand here")
-    cut = "\n\n".join(block(source, m.group(0)[:-1].rstrip()) for m in (summary, pending))
+    pending = re.search(r"^void send_pending\([^)]*\)\s*\{", source, re.M)
+    wrote = re.search(r"^void write_summary\(const std::filesystem::path& dir, const std::string& name, "
+                      r"const std::string& json\)\s*\{", source, re.M)
+    if not summary or not pending or not wrote:
+        raise SystemExit("perf_report.cpp: send_summary/send_pending/write_summary were renamed: cut them by hand here")
+    cut = "\n\n".join(block(source, m.group(0)[:-1].rstrip()) for m in (summary, pending, wrote))
     return r'''#include "perf_report.h"
 #include <algorithm>
 #include <atomic>
@@ -55,6 +57,7 @@ static std::string send_url = "https://relay/telemetry/perf";
 static std::mutex send_mu;
 static bool keep_sent = false;
 static std::atomic<bool> shutting_down{false};
+constexpr int kMaxPending = 48, kDrainPerSummary = 12;
 static int post_status = 429, posts = 0;
 static void logf(const char*, ...) {}
 
@@ -62,7 +65,7 @@ namespace mkwvk { namespace perf_curl {
 int post(const fsys::path&, const fsys::path&, const fsys::path&, const std::string&) { posts++; return post_status; }
 }}
 
-''' + "namespace mkwvk {\n" + cut + "\n}\nusing mkwvk::send_summary;\nusing mkwvk::send_pending;\n" + r'''
+''' + "namespace mkwvk {\n" + cut + "\n}\nusing mkwvk::send_summary;\nusing mkwvk::send_pending;\nusing mkwvk::write_summary;\n" + r'''
 
 static void queue(const char* name) {
     fsys::create_directory(folder / "perf_pending");
@@ -115,7 +118,41 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::printf("PASS: a busy relay stops the retry pass, the exit send never waits for a curl\n");
+    /* a full queue with a recovered relay: the periodic writer drains older files and keeps the new one */
+    {
+        for (int i = 0; i < kMaxPending; i++) {
+            char n[16];
+            std::snprintf(n, sizeof n, "old%03d", i);
+            queue(n);
+        }
+        post_status = 200, posts = 0;
+        keep_sent = true;
+        write_summary(folder, "fresh", "{}");
+        keep_sent = false;
+        const bool kept = fsys::exists(folder / "perf_sent" / "fresh.json");
+        if (!kept || left() >= kMaxPending || posts <= kDrainPerSummary) {
+            std::fprintf(stderr, "FAIL: a full queue kept %d waiting with %d POSTs, fresh kept=%d\n", left(), posts, kept);
+            return 1;
+        }
+        fsys::remove_all(folder / "perf_sent");
+    }
+
+    /* the same full queue while the relay is busy: one attempt, not one per queued file */
+    {
+        for (int i = 0; left() < kMaxPending; i++) {
+            char n[16];
+            std::snprintf(n, sizeof n, "extra%03d", i);
+            queue(n);
+        }
+        post_status = 429, posts = 0;
+        write_summary(folder, "later", "{}");
+        if (posts > 1) {
+            std::fprintf(stderr, "FAIL: a busy relay got %d POSTs from the periodic drain (want 1)\n", posts);
+            return 1;
+        }
+    }
+
+    std::printf("PASS: a busy relay stops the retry pass, the exit send never waits, a full queue drains when the relay recovers\n");
     return 0;
 }
 '''

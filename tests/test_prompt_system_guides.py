@@ -84,9 +84,9 @@ def main():
     with mock.patch.object(P, "layout_copies", return_value=[(0, 0x2000), (0x2000, 0x4000)]), \
          mock.patch.object(P, "layout_panes", return_value={"Pa_Controller_00": 0x100, "N_ZL_00": 0x200}):
         runs = P.page_entries(b"\0" * 0x4000, "keyboard")
-    check(len(runs) == 4, f"keyboard page: {len(runs)} runs, want two per copy")
-    check(struct.unpack("<f", runs[0][1])[0] == 10000.0 and struct.unpack("<f", runs[1][1])[0] == -340.0,
-          "keyboard page: the picture was not moved off and the label not moved in")
+    check(len(runs) == 2, f"keyboard page: {len(runs)} runs, want the hidden pane in both copies")
+    check(all(struct.unpack("<f", r[1])[0] == 10000.0 for r in runs),
+          "keyboard page: a pane was not moved off the page")
 
     print(f"ok: {len(P.GUIDES)} guide textures, {len(prompt_faces.FACES)} faces x {nslots} slots x "
           f"{len(P.PADS)} inputs, and a keyboard page variant")

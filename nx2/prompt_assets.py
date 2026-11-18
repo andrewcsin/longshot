@@ -811,12 +811,14 @@ def guide_page_lines(b, tex, face, page="system"):
         return []
     game = [decode(b, tex[n]) for n in GUIDES]
     where, size = parts(face), game[0].size
-    stays = []   # (one image per texture: the label bars and the lines already drawn, which later slots keep off)
+    stays = []   # (one image per texture: the bars and this texture's lines, to keep inside written blocks)
+    avoid = Image.new("L", size, 0)   # (all textures' lines: the game draws them together, so routes keep off them too)
     for im in game:
         k = Image.new("L", size, 0)
         k.paste(im.crop((0, 0, BARS[0], size[1])), (0, 0))
         k.paste(im.crop((BARS[1], 0, size[0], size[1])), (BARS[1], 0))
         stays.append(k)
+        avoid = ImageChops.lighter(avoid, k)
     entries = []
     for tx, bar, row, sw, group in GUIDE_PAGES[page]:
         if sw not in SW or override(face, GUIDES[tx] + ".png"):
@@ -826,9 +828,9 @@ def guide_page_lines(b, tex, face, page="system"):
             if pad not in where:
                 continue
             if group and pad in GUIDE_GROUPS[group]:
-                line = guide_frame(size, bar, row, where, GUIDE_GROUPS[group], stays[tx])
+                line = guide_frame(size, bar, row, where, GUIDE_GROUPS[group], avoid)
             else:
-                line = guide_line(size, bar, row, where, pad, stays[tx])
+                line = guide_line(size, bar, row, where, pad, avoid)
             if not line.getbbox():
                 continue
             full = ImageChops.lighter(stays[tx], line)   # (keep the bars and earlier lines inside each written block)
@@ -838,6 +840,7 @@ def guide_page_lines(b, tex, face, page="system"):
                 drawn.append(line)
         for line in drawn:
             stays[tx] = ImageChops.lighter(stays[tx], line)
+            avoid = ImageChops.lighter(avoid, line)
     return entries
 
 
@@ -909,11 +912,16 @@ def write_guide(path, entries):
 PAGE_LAYOUTS = {
     "keyboard": {
         "system": {
+            # the label groups keep their game positions: their icon pane is a child with its own offset, so moving the
+            # parent would put the key icon on top of the text. Only the controller picture and its lines are hidden.
             "hide": ("Pa_Controller_00", "P_ControllerGuide_00", "N_CapGuide_00", "N_CapGuideSh_00", "P_ReCapGuide_00",
                      "P_Guide_00", "P_Guide_01", "N_Guide_00"),
-            "x": {"N_ZL_00": -340.0, "N_ZR_00": 340.0, "N_L_00": -340.0, "N_R_00": 340.0,
-                  "N_Minus_00": -340.0, "N_Plus_00": 340.0, "N_LStick_00": -340.0, "N_ABXY_00": 340.0,
-                  "N_CrossKey_00": -340.0, "N_RStick_00": 340.0},
+            # wide key icons need room beside their label; the game reserves only a Switch glyph's width
+            "dx": {"Pa_BtnZL_00": 40.0, "Pa_BtnL_00": 40.0, "Pa_BtnMinus_00": 40.0, "Pa_BtnLStick_00": 130.0,
+                   "Pa_BtnUp_00": 40.0, "Pa_BtnLeft_00": 40.0, "Pa_BtnRight_00": 40.0, "Pa_BtnDown_00": 40.0,
+                   "Pa_BtnZR_00": -40.0, "Pa_BtnR_00": -40.0, "Pa_BtnPlus_00": -40.0,
+                   "Pa_BtnA_00": -80.0, "Pa_BtnB_00": -80.0, "Pa_BtnX_00": -80.0, "Pa_BtnY_00": -80.0,
+                   "Pa_BtnRStick_00": -80.0},
         },
     },
 }
@@ -935,17 +943,24 @@ def page_entries(blarc, face, page="system"):
         return []
     out = []
     for a, z in layout_copies(blarc, "PaSystemController_00"):
-        panes = layout_panes(blarc[a:z])
+        lay_bytes = blarc[a:z]
+        panes = layout_panes(lay_bytes)
         for name in spec["hide"]:
             if name in panes:
                 at = a + panes[name] + 0x1c
                 if at + 4 <= z:
                     out.append((at, struct.pack("<f", 10000.0)))   # (well off the page)
-        for name, x in spec["x"].items():
+        for key, values in (("x", spec.get("x", {})), ("y", spec.get("y", {}))):
+            for name, value in values.items():
+                if name in panes:
+                    at = a + panes[name] + (0x1c if key == "x" else 0x20)
+                    if at + 4 <= z:
+                        out.append((at, struct.pack("<f", value)))
+        for name, delta in spec.get("dx", {}).items():
             if name in panes:
                 at = a + panes[name] + 0x1c
                 if at + 4 <= z:
-                    out.append((at, struct.pack("<f", x)))
+                    out.append((at, struct.pack("<f", struct.unpack_from("<f", lay_bytes, at - a)[0] + delta)))
     return out
 
 
@@ -1077,6 +1092,81 @@ def dump(out, face, b, tex, layers):
         game = os.path.join(out, "game", layer.texture + ".png")
         if not os.path.exists(game):
             decode(b, tex[layer.texture]).save(game)
+
+
+# data-only, never written into the game: one colour per pad input, so an author can see which part a line targets.
+BUTTON_COLORS = {
+    "south": (255, 80, 80), "east": (255, 160, 40), "west": (255, 220, 40), "north": (220, 255, 60),
+    "back": (60, 255, 120), "guide": (60, 255, 200), "start": (60, 200, 255),
+    "lstick": (80, 120, 255), "rstick": (160, 80, 255),
+    "lshoulder": (255, 80, 200), "rshoulder": (255, 80, 120),
+    "up": (120, 255, 80), "down": (80, 255, 160), "left": (200, 255, 80), "right": (80, 255, 220),
+    "ltrigger": (255, 120, 60), "rtrigger": (255, 60, 180),
+}
+
+
+def button_map_image(face, picture=None):
+    """an invisible-to-the-game map of this face's picture: each pad input is a filled colour disc (a box for a screen,
+    touchpad or other keep-out) and its name. Data for authors/checks, not a texture written to the game."""
+    from PIL import Image, ImageDraw
+    size = (picture.width, picture.height) if picture else (1160, 680)
+    im = (picture.copy().convert("RGBA") if picture else Image.new("RGBA", size, (0, 0, 0, 0)))
+    d = ImageDraw.Draw(im)
+    for pad, part in parts(face).items():
+        if len(part) == 4:
+            x0, y0, x1, y1 = part
+            d.rectangle((x0, y0, x1, y1), outline=(180, 180, 180, 255), width=2)
+            d.text((x0 + 4, y0 + 4), pad, fill=(180, 180, 180, 255))
+            continue
+        x, y, r = part
+        c = BUTTON_COLORS.get(pad, (255, 255, 255))
+        d.ellipse((x - r, y - r, x + r, y + r), fill=c + (160,), outline=(0, 0, 0, 255), width=2)
+        d.text((x - 8, y - 5), pad[:4], fill=(0, 0, 0, 255))
+    return im
+
+
+def heatmaps(out, b, tex, faces):
+    """for each face, a picture with the button map and the line of every slot for its default binding drawn in the
+    target input's colour. The endpoint squares let a reviewer see at once if a label points at the wrong control.
+    Also a harsh case: every slot bound to one pad input, so all lines must end there. Written only for --heatmap."""
+    from PIL import Image, ImageDraw, ImageChops
+    os.makedirs(out, exist_ok=True)
+    for face in faces:
+        if face not in PICTURE_FACES():
+            continue
+        where = parts(face)
+        picture = decode(b, tex[PICTURES[0]]).convert("RGBA")
+        if override(face, PICTURES[0] + ".png"):
+            picture = Image.open(override(face, PICTURES[0] + ".png")).convert("RGBA")
+        base = Image.blend(Image.new("RGBA", picture.size, (25, 25, 25, 255)), picture, 0.55)
+        base.alpha_composite(button_map_image(face))
+        button_map_image(face).save(os.path.join(out, face + "-ButtonMap.png"))
+        for case, bind in (("default", {}), ("all-to-lstick", {sw: "lstick" for sw in SW})):
+            im = base.copy()
+            stays = [Image.new("L", (1555, 1511), 0) for _ in GUIDES]
+            for s in stays:
+                for x in BARS:
+                    ImageDraw.Draw(s).rectangle((x - 1, 250, x + 1, 1400), fill=255)
+            for _tx, bar, row, sw, group in GUIDE_PAGES["system"]:
+                pad = bind.get(sw, DEFAULT[SW[sw]])
+                if pad not in where:
+                    continue
+                if group and pad in GUIDE_GROUPS[group]:
+                    line = guide_frame((1555, 1511), bar, row, where, GUIDE_GROUPS[group], stays[_tx])
+                else:
+                    line = guide_line((1555, 1511), bar, row, where, pad, stays[_tx])
+                stays[_tx] = ImageChops.lighter(stays[_tx], line)
+                c = BUTTON_COLORS.get(pad, (255, 255, 255))
+                # guide pixels -> picture pixels (the build's GUIDE_SCALE/GUIDE_AT, inverted)
+                x0, y0 = GUIDE_AT
+                box = (round(x0), round(y0), round(x0 + im.width * GUIDE_SCALE), round(y0 + im.height * GUIDE_SCALE))
+                mask = line.crop(box).resize(im.size, Image.BOX)
+                im.paste(Image.new("RGBA", im.size, c + (255,)), (0, 0), mask)
+            im.save(os.path.join(out, face + "-" + case + ".png"))
+
+
+def PICTURE_FACES():
+    return [f for f in ALL_FACES if f in FACES]
 
 
 PROMPT_KEY = ".prompt_key"
@@ -1485,6 +1575,8 @@ def generate(a):
     for face in faces:
         if face not in drawn:
             print(f"prompts: {face}", file=sys.stderr)
+    if a.heatmap and textures:
+        heatmaps(a.heatmap, textures, tex, faces)
     made_pages = []
     for face in faces:
         runs = page_entries(blarc, face)
@@ -1516,6 +1608,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--faces", default=",".join(ALL_FACES))
     ap.add_argument("--no-textures", action="store_true")
+    ap.add_argument("--heatmap", help="write button maps and line-target heatmaps (data only, not part of the game)")
     ap.add_argument("--dump", help="also write every face's images as PNG into <dir>/<face>/ (the names nx2/prompt_faces/<face>/ "
                     "takes in their place), and the game's textures they go into into <dir>/game/")
     ap.add_argument("--incremental", action="store_true", help="keep complete, unchanged output (make_game.py's builds)")

@@ -19,6 +19,15 @@ Status: design and implementation on `fix/system-guide-lines` (based on upstream
 **Still open:** moving labels to the physical order of each face (the lines no longer cross a
 wrong part, but a crossing can remain where the face's order differs) and art for other faces.
 
+## Control rebind page (F1 menu): per-row "reset to default"
+
+Planned with the bindings panel: every row of the control rebind page gets a **Reset to default**
+button for that row alone, next to the key/pad input it shows. It restores only that Switch
+button's default binding (`host/nn_hid.c` `pad_default`/`key_default`), leaves the other rows and
+the active face untouched, and is applied through the same live layout/font/texture update path as
+a rebind. The row's icon and its System-page guide line follow the restored binding at once.
+This is a separate change to the F1 menu layout; it does not change the System page's routing.
+
 ## Problem
 
 On Pause menu -> System (controller picture / basic controls), leader lines are built from fixed

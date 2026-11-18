@@ -781,7 +781,7 @@ inline bool has_lamp(const float place[3], const std::vector<rt_lights::Lamp>& l
 
 /// The counts of the status line, since the last one
 struct Stats {
-    uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0, flame_follows = 0, flames_gone = 0, flame_refused[6]{}, hold_unseen = 0, hold_released = 0, hold_covered = 0, hold_partial = 0, hold_lamp = 0;   // (flame_refused: a textured additive world sprite the program told no flame, by emit::SpriteAnswer)
+    uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0, flame_follows = 0, flames_gone = 0, flame_refused[6]{}, hold_unseen = 0, hold_released = 0, hold_covered = 0, hold_partial = 0, hold_lamp = 0, hold_merged = 0;   // (flame_refused: a textured additive world sprite the program told no flame, by emit::SpriteAnswer)
     uint64_t window_shapes = 0, window_new = 0, window_refused[kVerdicts]{};   // (the shapes of view-dependent programs' draws: given a light, new, and refused by reason)
 };
 
@@ -808,6 +808,28 @@ public:
         if (!again || strength(e) > strength(have)) have = e;
         have.seen = frame;
         return kTaken;
+    }
+    /// The held flame of this program nearest to `place` within `radius` (centres: a flicker moves a flame's mesh by a few decimetres, never by a torch's spacing): its key, and any other held flame of the program
+    /// within the radius is let go (the same flame held again each time it was seen from a new anchor, and kept by a game lamp: stacked copies, a hot spot). false: none
+    bool claim_held(uint64_t program, const float place[3], float radius, uint64_t* key, uint32_t* merged) {
+        const Emitter* best = nullptr;
+        float best_d2 = radius * radius;
+        for (const auto& kv : by_key_) {
+            const Emitter& h = kv.second;
+            if (!h.hold || h.program != program) continue;
+            const float dx = h.place[0] - place[0], dy = h.place[1] - place[1], dz = h.place[2] - place[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= best_d2 && (!best || h.seen > best->seen || (h.seen == best->seen && d2 < best_d2))) best = &h, best_d2 = std::min(best_d2, d2);
+        }
+        if (!best) return false;
+        *key = best->key;
+        for (auto it = by_key_.begin(); it != by_key_.end();) {
+            const Emitter& h = it->second;
+            const float dx = h.place[0] - place[0], dy = h.place[1] - place[1], dz = h.place[2] - place[2];
+            if (h.hold && h.program == program && h.key != *key && dx * dx + dy * dy + dz * dz <= radius * radius) it = by_key_.erase(it), ++*merged;
+            else ++it;
+        }
+        return true;
     }
     /// Each held flame mesh (hold), for the status
     template <class F>

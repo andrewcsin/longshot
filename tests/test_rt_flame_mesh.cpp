@@ -105,6 +105,27 @@ int main() {
         held = 0;
         list.held_keys([&](uint64_t) { held++; });
         CHECK("a lamp keeps a held flame", held == 1 && stats.hold_lamp > 400);
+        {   // (stacked copies of one flame: a new anchor each time it was seen again, kept by a lamp: claimed into one)
+            mkwvk::rt_emitters::List stack;
+            mkwvk::rt_emitters::Stats st2;
+            mkwvk::rt_emitters::Emitter f;
+            f.flame = f.sprite = f.hold = true, f.program = 77;
+            for (uint64_t k = 1; k <= 5; k++) {
+                f.key = k, f.place[0] = -12.9f + 0.05f * static_cast<float>(k), f.place[1] = 80.5f, f.place[2] = -10.4f;
+                stack.note(100 + k, f, st2);
+            }
+            f.key = 99, f.program = 77, f.place[0] = 5.0f;   // (another torch, far away)
+            stack.note(105, f, st2);
+            const float here[3] = {-12.8f, 80.5f, -10.4f};
+            uint64_t key = 0;
+            uint32_t merged = 0;
+            CHECK("the nearest, most recent copy is claimed", stack.claim_held(77, here, 0.8f, &key, &merged) && key == 5 && merged == 4);
+            uint32_t n = 0;
+            stack.held_keys([&](uint64_t) { n++; });
+            CHECK("the copies are one and the far torch stays", n == 2);
+            const float nowhere[3] = {50.0f, 0.0f, 0.0f};
+            CHECK("no flame near is none", !stack.claim_held(77, nowhere, 0.8f, &key, &merged));
+        }
         {   // (the projected area, and the share of a fully seen flame a frame must show)
             const float vp[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1};   // (clip w = z + 1)
             const std::vector<float> tri = {-1, -1, 4, 1, -1, 4, -1, 1, 4};           // (a triangle with legs of 2 m at 4 m: w = 5, ndc +-0.2: 200 px legs on a 1000 px picture: 20000 px2)

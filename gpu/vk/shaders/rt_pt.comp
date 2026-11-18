@@ -733,7 +733,9 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
         kept_e = pane_final_emission(kept_em, emitter_emission(kept_em, kk), P, point, np, am, pane_factor, g, salt);
     }
     const vec3 d = point - P;
-    const float d2 = max(dot(d, d), 0.0025);   // (5 cm: the geometry term's nearest distance)
+    float d2 = max(dot(d, d), 0.0025);   // (5 cm: the geometry term's nearest distance)
+    // (a flame is a thick, two-sided emitter of the size of its mesh: near it the point-to-point term area / d2 has no bound (a receiver a few centimetres from one of its triangles got 100 times its radiance: the bright spot on the torch's bowl); the disc form area / (d2 + area / pi) holds the irradiance to pi x its radiance there and is the same far away)
+    if ((kept_em.flags & kEmissiveTwoSided) != 0u && (kept_em.flags & kEmissiveHasSlot) != 0u) d2 = dot(d, d) + area * (1.0 / kPi);
     const vec3 Lv = d * inversesqrt(max(dot(d, d), 1e-12));
     const float cos_r = dot(N, Lv);
     const float cos_e = rt_emissive_cos_emit(kept_em.flags, np, Lv);   // (rt_lights_emissive.glsl: the sign for a pane and a closed emitter: a back face is no light and the test below refuses it before the ray; 1 for a flame's quad: both sides, no cosine)

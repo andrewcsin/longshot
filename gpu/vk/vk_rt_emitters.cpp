@@ -223,10 +223,10 @@ void tell_flames(State& S) {
             logf("vk: rt emitters: flame lights in the emissive list now (the list the path mode samples): drawn this or the last frame %u (%u with triangles in the list), held while unseen %u (%u with triangles in the list); %u not in the grid at all, %u with no triangles kept, %u whose last measurement was partial (an older record stands)",
                  drawn, tris_drawn, unseen, tris_unseen, none_in_grid, no_tris_ptr, partial_rec);
         }
-        logf("vk: rt emitters: flame holding (flamehold=%d): held while covered (the draw was made and fewer than %u pixels changed: the last record stands) %llu measurements; held while PARTLY covered (fewer than %.0f %% of the pixels a fully seen flame changes: the few left are its dim edge, the last full record stands) %llu; held while unseen (the draw was not made: the last triangles and record stand) %llu light-frames, of which %llu with a game lamp where the flame stood; let go because their place was in view for %u frames with no flame drawn there and no lamp: %llu",
+        logf("vk: rt emitters: flame holding (flamehold=%d): held while covered (the draw was made and fewer than %u pixels changed: the last record stands) %llu measurements; held while PARTLY covered (fewer than %.0f %% of the pixels a fully seen flame changes: the few left are its dim edge, the last full record stands) %llu; held while unseen (the draw was not made: the last triangles and record stand) %llu light-frames, of which %llu with a game lamp where the flame stood; let go because their place was in view for %u frames with no flame drawn there and no lamp: %llu; copies of the same flame merged into one (a new anchor each time it was seen again): %llu",
              g_flame_hold.load() ? 1 : 0, rt_flame_mesh::kMinPixels, static_cast<unsigned long long>(S.stats.hold_covered), static_cast<double>(rt_emitters::kPartial * 100.0f), static_cast<unsigned long long>(S.stats.hold_partial), static_cast<unsigned long long>(S.stats.hold_unseen), static_cast<unsigned long long>(S.stats.hold_lamp), rt_emitters::kHoldAbsent,
-             static_cast<unsigned long long>(S.stats.hold_released));
-        S.stats.hold_covered = S.stats.hold_unseen = S.stats.hold_released = S.stats.hold_partial = S.stats.hold_lamp = 0;
+             static_cast<unsigned long long>(S.stats.hold_released), static_cast<unsigned long long>(S.stats.hold_merged));
+        S.stats.hold_covered = S.stats.hold_unseen = S.stats.hold_released = S.stats.hold_partial = S.stats.hold_lamp = S.stats.hold_merged = 0;
         S.mesh.draws = S.mesh.lights = 0, S.mesh.results = S.mesh.off = 0, S.mesh.no_slot = 0;
         std::fill(std::begin(S.mesh.refused), std::end(S.mesh.refused), 0ull);
     }
@@ -676,7 +676,9 @@ void measured_flame_draw(const NvnState& s, const Program& p, const DrawArgs& d,
     if (!got.live.empty() && rt_flame_sprite::finite3(got.live[0].origin)) std::memcpy(origin, got.live[0].origin, sizeof origin);
     uint64_t anchor = p.key * 0x9e3779b97f4a7c15ull;
     for (int c = 0; c < 3; c++) anchor = (anchor ^ static_cast<uint64_t>(static_cast<int64_t>(std::llround(origin[c] * 2.0f)))) * 0x100000001b3ull;
-    const uint64_t lane_key = (anchor ^ 0x4d455348ull) * 0x9e3779b97f4a7c15ull;
+    uint64_t lane_key = (anchor ^ 0x4d455348ull) * 0x9e3779b97f4a7c15ull;
+    uint32_t merged = 0;
+    if (g_flame_hold.load() && S.list.claim_held(p.key, mesh.centre, 0.8f, &lane_key, &merged)) S.stats.hold_merged += merged;   // (the same flame as a held one: its key, its slot; the stacked copies are let go)
     const uint32_t slot = lane_slot(S, lane_key, frame);
     if (!slot) return void(ms.no_slot++);
     rt_emitters::Emitter e;

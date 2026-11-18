@@ -49,6 +49,7 @@ def main():
     pt = (SH / "rt_pt.comp").read_text(encoding="utf-8")
     need("e *= rt_emissive_flame_gain();" in pt and "float rt_emissive_flame_gain()" in (SH / "rt_lights_emissive.glsl").read_text(encoding="utf-8"), "the flames' own strength beside the glow strength")
     need("emitters::measure_take(p.key, &slot, &need)" in path and "rt_flame_mesh::projected_area_px(mesh.tris, v.view_proj" in em and "rt_emitters::has_lamp(p, lamps, nullptr, nullptr, rt_emitters::kFlameConfirm)" in em, "a partly covered flame holds its last full record; a game lamp keeps a held flame")
+    need("S.list.claim_held(p.key, mesh.centre, 0.8f, &lane_key, &merged)" in em and "d2 = dot(d, d) + area * (1.0 / kPi);" in (SH / "rt_pt.comp").read_text(encoding="utf-8"), "the same flame is claimed, not stacked; the flame's near field is bounded by the disc form")
     need("kBuiltinMeshFlames[] = {0xa2debe06673a442cull, 0xc9e980fbc3f581c6ull, 0xba32962d41ba50faull}" in em, "the torch's program is a flame mesh without a word")
     print("the pieces are where they are read")
 

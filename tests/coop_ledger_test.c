@@ -268,6 +268,17 @@ static void test_codecs(void) {
     x.e[0].value = x.e[1].value = 1; assert(coop_ledger_delta_pack(db, sizeof db, &x));
     x = m, x.n = 17; assert(!coop_ledger_delta_pack(db, sizeof db, &x));
     x = m, x.e[1].id.key = 0; assert(!coop_ledger_delta_pack(db, sizeof db, &x));
+    // a RESET: a generation that ended without a death (kind 4); the flag the kill set keeps is never on the wire of a DELTA
+    x = m, x.kind = COOP_LEDGER_RESET; assert(coop_ledger_delta_pack(db, sizeof db, &x) == COOP_LEDGER_DELTA_HEAD + 40);
+    assert(coop_ledger_delta_parse(db, COOP_LEDGER_DELTA_HEAD + 40, &mq) && mq.kind == COOP_LEDGER_RESET && mq.e[0].value == 3);
+    for (size_t i = 0; i < COOP_LEDGER_DELTA_HEAD + 40; i++) assert(!coop_ledger_delta_parse(db, i, &mq));
+    x = m, x.kind = COOP_LEDGER_RESET, x.e[0].value = 0; assert(!coop_ledger_delta_pack(db, sizeof db, &x));
+    x = m, x.kind = COOP_LEDGER_RESET, x.e[0].value = COOP_LEDGER_GEN_MAX + 1; assert(!coop_ledger_delta_pack(db, sizeof db, &x));
+    x = m, x.kind = COOP_LEDGER_RESET, x.e[0].value = 3u | (1u << 30); assert(!coop_ledger_delta_pack(db, sizeof db, &x));
+    x = m, x.e[0].value = 3u | (1u << 30); assert(!coop_ledger_delta_pack(db, sizeof db, &x));          // (nor a kill's)
+    x = m, x.kind = 5; assert(!coop_ledger_delta_pack(db, sizeof db, &x));
+    x = m, x.kind = 6; assert(!coop_ledger_delta_pack(db, sizeof db, &x));
+    x = m, x.kind = 8; assert(!coop_ledger_delta_pack(db, sizeof db, &x));
 
     CoopLedgerSetAsk a, aq;
     uint8_t ab[COOP_LEDGER_SET_ASK_BYTES + 2];
@@ -339,6 +350,18 @@ static void test_set_head(void) {
     n = set_bytes(b, AREA, 2, 0, 1, 1);
     b[COOP_LEDGER_SET_HEAD + 20 + 16] = 0; b[COOP_LEDGER_SET_HEAD + 20 + 17] = 0;                      // (the second entry's value is 0)
     assert(!coop_ledger_set_head(b, n, &h));
+    // a kill entry may be the flagged one of an abandoned generation (the flag is bit 30 of the value), never a generation 0 or a stray bit
+    CoopLedgerSetHead hh;
+    n = set_bytes(b, AREA, 1, 2, 1, (1u << 30) | 2);
+    assert(coop_ledger_set_head(b, n, &hh) && hh.kills == 2);
+    n = set_bytes(b, AREA, 1, 2, 1, 1u << 30);
+    assert(!coop_ledger_set_head(b, n, &hh));
+    n = set_bytes(b, AREA, 1, 2, 1, (1u << 31) | 2);
+    assert(!coop_ledger_set_head(b, n, &hh));
+    n = set_bytes(b, AREA, 1, 2, 1, (1u << 30) | (COOP_LEDGER_GEN_MAX + 1));
+    assert(!coop_ledger_set_head(b, n, &hh));
+    n = set_bytes(b, AREA, 2, 0, (1u << 30) | 1, 1);                                                   // (a break's value is 1 and nothing else)
+    assert(!coop_ledger_set_head(b, n, &hh));
     puts("PASS ledger: a SET is exact, its counts and every entry valid, or it is refused whole");
 }
 
@@ -540,6 +563,92 @@ static void test_generations(void) {
     for (unsigned i = 0; i < COOP_LEDGER_AHEAD; i++) held += P[1].l.ahead[i].used;
     assert(held == COOP_LEDGER_AHEAD);
     puts("PASS ledger: a kill ends the totals of a life; the next life is the generation above; a total of a life not yet known to be next is held until its kill");
+}
+
+// ---- a life that ends without a death
+
+static int delta_into(int to, int from, uint64_t area, int kind, CoopObjectId id, uint32_t value);
+
+static void test_abandon(void) {
+    world(3);
+    CoopLedgerDamageMsg d;
+    uint8_t b[COOP_LEDGER_DAMAGE_HEAD + 12];
+    // the life ends: the next generation starts for everyone, its totals are gone, nothing was killed
+    assert(coop_ledger_hit(&P[1].l, E1, 4, T) == 4 && coop_ledger_hit(&P[2].l, E1, 3, T) == 3);
+    step(200);
+    assert(coop_ledger_total(&P[3].l, E1) == 7 && coop_ledger_gen(&P[3].l, E1) == 1 && coop_ledger_abandoned(&P[3].l, E1) == 0);
+    assert(coop_ledger_kill(&P[2].l, E1, 1u | (1u << 30), T) == 0 && coop_ledger_abandoned(&P[2].l, E1) == 0 && coop_ledger_killed(&P[2].l, E1) == 0);   // (a kill's generation never carries the flag)
+    assert(coop_ledger_abandon(&P[2].l, E1, T) == 1);
+    assert(coop_ledger_gen(&P[2].l, E1) == 2 && coop_ledger_abandoned(&P[2].l, E1) == 1 && coop_ledger_killed(&P[2].l, E1) == 0 && coop_ledger_total(&P[2].l, E1) == 0);
+    quiet();
+    step(200);
+    for (int i = 1; i <= 3; i++)
+        assert(coop_ledger_gen(&P[i].l, E1) == 2 && coop_ledger_abandoned(&P[i].l, E1) == 1 && coop_ledger_killed(&P[i].l, E1) == 0 && coop_ledger_total(&P[i].l, E1) == 0);
+    assert(count_ap(1, COOP_LEDGER_RESET) == 1 && count_ap(3, COOP_LEDGER_RESET) == 1 && count_ap(3, COOP_LEDGER_KILL) == 0);   // (the sink is told a RESET, not a kill)
+    assert(sent_types[COOP_LEDGER_DELTA] == 1 && count_ap(1, COOP_LEDGER_KILL) == 0);                    // one DELTA (sent as a RESET), and it is no kill to anyone
+    assert(coop_ledger_abandon(&P[2].l, E1, T) == 1 && coop_ledger_gen(&P[2].l, E1) == 3);            // (a second life can end the same way)
+    world(3);
+    assert(coop_ledger_hit(&P[1].l, E1, 4, T) == 4);
+    step(200);
+    assert(coop_ledger_abandon(&P[1].l, E1, T) == 1);
+    step(200);
+    // a total of the old life that arrives late moves nothing; the new life counts from zero
+    memset(&d, 0, sizeof d);
+    d.area = AREA, d.id = E1, d.gen = 1, d.n = 1, d.e[0].session = SESS[1], d.e[0].total = 9;
+    size_t n = coop_ledger_damage_pack(b, sizeof b, &d);
+    const uint32_t obsolete = P[2].l.stats.obsolete;
+    assert(coop_ledger_receive(&P[2].l, 1, b, n, T) == COOP_LEDGER_IGNORED && coop_ledger_total(&P[2].l, E1) == 0 && P[2].l.stats.obsolete == obsolete + 1);
+    assert(coop_ledger_hit(&P[1].l, E1, 2, T) == 2);
+    step(200);
+    assert(coop_ledger_total(&P[2].l, E1) == 2 && coop_ledger_gen(&P[2].l, E1) == 2);
+    // a kill beside it: the generation is one more than the higher of the two, each is an entry of its own, and a kill of an older life changes nothing
+    assert(coop_ledger_kill(&P[1].l, E1, 2, T) == 1 && coop_ledger_killed(&P[1].l, E1) == 2 && coop_ledger_abandoned(&P[1].l, E1) == 1 && coop_ledger_gen(&P[1].l, E1) == 3);
+    assert(coop_ledger_abandon(&P[1].l, E1, T) == 1 && coop_ledger_killed(&P[1].l, E1) == 2 && coop_ledger_abandoned(&P[1].l, E1) == 3 && coop_ledger_gen(&P[1].l, E1) == 4);
+    assert(coop_ledger_count(&P[1].l, COOP_LEDGER_KILL) == 2);
+    step(200);
+    for (int i = 2; i <= 3; i++)
+        assert(coop_ledger_killed(&P[i].l, E1) == 2 && coop_ledger_abandoned(&P[i].l, E1) == 3 && coop_ledger_gen(&P[i].l, E1) == 4 && coop_ledger_count(&P[i].l, COOP_LEDGER_KILL) == 2);
+    assert(delta_into(2, 1, AREA, COOP_LEDGER_RESET, E1, 2) == COOP_LEDGER_IGNORED && delta_into(2, 1, AREA, COOP_LEDGER_RESET, E1, 3) == COOP_LEDGER_IGNORED);   // (repeated or older: nothing new)
+    assert(delta_into(2, 1, AREA, COOP_LEDGER_RESET, E1, 4) == COOP_LEDGER_APPLIED && coop_ledger_gen(&P[2].l, E1) == 5);
+    // a total of the next life that comes before the RESET that makes it next is held, and counts when it arrives
+    world(3);
+    d.gen = 2, d.e[0].total = 5;
+    n = coop_ledger_damage_pack(b, sizeof b, &d);
+    assert(coop_ledger_receive(&P[3].l, 1, b, n, T) == COOP_LEDGER_IGNORED && coop_ledger_total(&P[3].l, E1) == 0 && P[3].l.stats.ahead == 1);
+    assert(delta_into(3, 1, AREA, COOP_LEDGER_RESET, E1, 1) == COOP_LEDGER_APPLIED);
+    assert(coop_ledger_gen(&P[3].l, E1) == 2 && coop_ledger_total(&P[3].l, E1) == 5);
+    d.gen = 3, d.e[0].total = 7;                                                                       // (and the same for a second RESET that raises the entry the first made)
+    n = coop_ledger_damage_pack(b, sizeof b, &d);
+    assert(coop_ledger_receive(&P[3].l, 1, b, n, T) == COOP_LEDGER_IGNORED && coop_ledger_total(&P[3].l, E1) == 5);
+    assert(delta_into(3, 1, AREA, COOP_LEDGER_RESET, E1, 2) == COOP_LEDGER_APPLIED);
+    assert(coop_ledger_gen(&P[3].l, E1) == 3 && coop_ledger_total(&P[3].l, E1) == 7);
+    // a game in another area while it happens is told by its newcomer's SET, and the generation is kept across an area left and come back to (the totals are not)
+    world(3);
+    coop_ledger_area(&P[3].l, AREA2, T);
+    assert(coop_ledger_hit(&P[1].l, E1, 4, T) == 4);
+    step(200);
+    assert(coop_ledger_abandon(&P[1].l, E1, T) == 1);
+    step(200);
+    coop_ledger_area(&P[3].l, AREA, T);
+    step(1500);
+    assert(coop_ledger_gen(&P[3].l, E1) == 2 && coop_ledger_abandoned(&P[3].l, E1) == 1 && coop_ledger_killed(&P[3].l, E1) == 0);
+    assert(count_ap(3, COOP_LEDGER_RESET) == 1 && count_ap(3, COOP_LEDGER_KILL) == 0);
+    assert(coop_ledger_hit(&P[3].l, E1, 6, T) == 6);
+    coop_ledger_area(&P[3].l, AREA2, T);
+    coop_ledger_area(&P[3].l, AREA, T);
+    step(1500);
+    assert(coop_ledger_gen(&P[3].l, E1) == 2);
+    // a RESET the session lost is found by the comparison of the sets
+    world(3);
+    assert(coop_ledger_hit(&P[1].l, E1, 4, T) == 4);
+    step(200);
+    drop_type = COOP_LEDGER_DELTA, drop_left = 2;
+    assert(coop_ledger_abandon(&P[1].l, E1, T) == 1);
+    step(200);
+    assert(coop_ledger_gen(&P[2].l, E1) == 1 && coop_ledger_gen(&P[3].l, E1) == 1 && coop_ledger_gen(&P[1].l, E1) == 2);
+    step(4 * COOP_LEDGER_SYNC_MS);
+    assert(coop_ledger_gen(&P[2].l, E1) == 2 && coop_ledger_gen(&P[3].l, E1) == 2 && coop_ledger_abandoned(&P[2].l, E1) == 1 && coop_ledger_killed(&P[2].l, E1) == 0);
+    puts("PASS ledger: a life ends without a death: the next generation, no totals, a late total of the old life moves nothing, one early for the next waits for it, kill and abandon are entries of their own, a newcomer and the comparison repair a lost RESET");
 }
 
 // ---- sets
@@ -974,6 +1083,7 @@ int main(void) {
     test_damage_sources_and_caps();
     test_damage_send();
     test_generations();
+    test_abandon();
     test_sets();
     test_areas();
     test_newcomer();

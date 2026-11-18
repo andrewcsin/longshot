@@ -364,6 +364,25 @@ static size_t proven_kills(CoopWorld *w, int from, const uint8_t *bytes, size_t 
     return ok.n ? coop_ledger_delta_pack(out, cap, &ok) : 0;
 }
 
+/* The RESET entries of a DELTA that this game can believe now (a RESET ends the life of a boss without a death, so it heals: the sender says no ready member lists
+   it, and this game checks that with what it knows): only for an enemy this game lists, of the life it has or an earlier one, that no fit member lists ready (this
+   game included: a ready boss and an ordinary enemy are listed ready, so a RESET is believed for a boss only unready copies list). Any other is counted (resets_unproven) and not kept; a game that does not list the boss gets the abandoned generation
+   from the comparison of the sets (every 5 s, one member in turn). */
+static size_t proven_resets(CoopWorld *w, const uint8_t *bytes, size_t n, uint8_t *out, size_t cap) {
+    CoopLedgerDeltaMsg m, ok;
+    if (!coop_ledger_delta_parse(bytes, n, &m)) return 0;
+    memset(&ok, 0, sizeof ok);
+    ok.area = m.area, ok.kind = m.kind;
+    for (unsigned i = 0; i < m.n; i++) {
+        const CoopWorldEnemy *e = enemy_find(w, m.e[i].id);
+        const int proven = e && !e->gone && m.e[i].value <= e->gen &&
+                           !coop_owner_ready_listers(&w->owner, e->id);
+        if (proven) ok.e[ok.n++] = m.e[i];
+        else w->stats.resets_unproven++;
+    }
+    return ok.n ? coop_ledger_delta_pack(out, cap, &ok) : 0;
+}
+
 /* A SEED: the owner of an enemy this game lists tells it every player's total of the life and the life's percentage. Taken only from the member this game knows as the
    owner of an enemy it lists (until the owner's claim has reached this game it waits, like a total from a member whose list has not: COOP_WORLD_WAIT_MS), of the
    life it has, with a percentage its class allows; the totals merge by the highest and the percentage becomes this game's for the life. */
@@ -429,6 +448,9 @@ static int deliver(CoopWorld *w, int from, uint64_t session, const uint8_t *byte
         if (type_l == COOP_LEDGER_DELTA && kind == COOP_LEDGER_KILL) {   /* (a break needs no proof: it is one-way and ends nothing) */
             n = proven_kills(w, from, bytes, n, proven, sizeof proven), bytes = proven;
             if (!n) return DROPPED;
+        } else if (type_l == COOP_LEDGER_DELTA && kind == COOP_LEDGER_RESET) {
+            n = proven_resets(w, bytes, n, proven, sizeof proven), bytes = proven;
+            if (!n) return DROPPED;
         }
     }
     w->stats.taken++;
@@ -476,7 +498,7 @@ static void batch_send(CoopWorld *w, uint64_t now) {
 }
 
 static void answer_asks(CoopWorld *w, uint64_t now);
-static void enemies_frame(CoopWorld *w);
+static void enemies_frame(CoopWorld *w, uint64_t now);
 static void seeds_frame(CoopWorld *w);
 
 /* A member that enters this game's area (or is heard again after this game waited) was not told the totals sent before it came, and the ledger sends a
@@ -514,7 +536,7 @@ void coop_world_frame(CoopWorld *w, uint64_t now) {
     coop_ledger_tick(&w->ledger, now, coop_owner_area_members(&w->owner, w->room.area), coop_owner_area_lead(&w->owner, w->room.area, w->room.self));
     batch_send(w, now);
     answer_asks(w, now);
-    enemies_frame(w);
+    enemies_frame(w, now);
     seeds_frame(w);
 }
 
@@ -661,7 +683,7 @@ int coop_world_enemy_list(CoopWorld *w, CoopObjectId id, uint32_t base_life, uns
     } else if (e->gone) {
         e->gone = 0;
         if (enemy_killed(w, e)) {   /* listed again after its life ended and this game's actor left: a respawn, the next life */
-            e->gen = coop_ledger_gen(&w->ledger, id), e->started = 0, e->pct = 0, e->forgot = 0, e->seeded = 0;
+            e->gen = coop_ledger_gen(&w->ledger, id), e->started = 0, e->pct = 0, e->forgot = 0;
             fresh = 1;
         }
     }
@@ -701,7 +723,7 @@ int coop_world_enemy_view(const CoopWorld *w, CoopObjectId id, CoopWorldEnemyVie
     const CoopWorldEnemy *e = enemies_on(w) ? enemy_find(w, id) : NULL;
     if (!e || e->gone || !out) return 0;
     const int owner = coop_owner_owner(&w->owner, id, NULL), killed = enemy_killed(w, e);
-    out->owner = owner, out->mine = owner == w->room.self, out->boss = e->boss, out->ready = e->ready, out->started = e->started, out->killed = killed;
+    out->owner = owner, out->mine = owner == w->room.self, out->boss = e->boss, out->ready = e->ready, out->started = e->started, out->killed = killed, out->gen = e->gen;
     out->pct = e->started ? e->pct : default_pct(w, e);
     out->listers = popcount(coop_owner_listers(&w->owner, id)), out->carry = e->started ? e->carry : 0;
     out->total = killed ? 0 : coop_ledger_total(&w->ledger, id);
@@ -767,16 +789,41 @@ static void answer_asks(CoopWorld *w, uint64_t now) {
     w->asks = 0;
 }
 
-/* Once a frame, after the engines: a life the room ended leaves the election (the engine is told once), and a life another game began (its first total
-   arrived) starts here at the count this game sees now. */
-static void enemies_frame(CoopWorld *w) {
+/* A life this game lists that ended without a death (this game's own abandon or another game's RESET) starts over here: the next generation and no life yet (its
+   first total, own or remote, or a SEED, starts it with its own percentage). The game side's readiness is a fact of the actor and stays. */
+static void restart_life(CoopWorldEnemy *e, uint32_t gen) {
+    e->gen = gen, e->started = 0;
+}
+
+/* An enemy this game lists, with a life that has totals, that no fit member lists ready (this game included: an ordinary enemy and a ready boss are listed ready,
+   so this is a boss that only unready copies list): nobody can decide its death. */
+static int orphaned(const CoopWorld *w, const CoopWorldEnemy *e) {
+    if (!e->started) return 0;
+    return (coop_owner_listers(&w->owner, e->id) & 1u << w->room.self) && !coop_owner_ready_listers(&w->owner, e->id);
+}
+
+/* Once a frame, after the engines: a life the room ended leaves the election (the engine is told once), a life that ended without a death starts over, a life
+   another game began (its first total arrived) starts here at the count this game sees now, and a boss that has been orphaned for COOP_WORLD_ABANDON_MS is
+   abandoned: its life ends here and everyone is told (a RESET), so that a game that comes back to a Gohma of full life does not meet the totals of a fight
+   nobody is in. */
+static void enemies_frame(CoopWorld *w, uint64_t now) {
     for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++) {
         CoopWorldEnemy *e = &w->enemy[i];
         if (!e->used) continue;
         if (enemy_killed(w, e)) {
             if (!e->forgot) coop_owner_forget(&w->owner, e->id), e->forgot = 1;
+        } else if (coop_ledger_gen(&w->ledger, e->id) > e->gen) {
+            restart_life(e, coop_ledger_gen(&w->ledger, e->id));
         } else if (!e->started && coop_ledger_total(&w->ledger, e->id) > 0) {
             start_life(w, e, 0);
+        } else if (orphaned(w, e)) {
+            if (!e->orphan_ms) {
+                e->orphan_ms = now ? now : 1;
+            } else if (now - e->orphan_ms >= COOP_WORLD_ABANDON_MS) {
+                if (coop_ledger_abandon(&w->ledger, e->id, now)) w->stats.resets_sent++;   /* (the next frame sees the generation and starts the life over) */
+            }
+        } else {
+            e->orphan_ms = 0;
         }
     }
 }
@@ -790,8 +837,8 @@ static void seeds_frame(CoopWorld *w) {
     if (!enemies_on(w)) return;
     for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++) {
         CoopWorldEnemy *e = &w->enemy[i];
-        if (!e->used || e->gone || !e->started || enemy_killed(w, e)) continue;
-        if (coop_owner_owner(&w->owner, e->id, NULL) != w->room.self) {
+        if (!e->used || e->gone || enemy_killed(w, e)) continue;
+        if (!e->started || coop_owner_owner(&w->owner, e->id, NULL) != w->room.self) {   /* (a copy tells nobody, and a life that starts again tells again) */
             e->seeded = 0;
             continue;
         }

@@ -54,7 +54,7 @@ enum {
     COOP_LEDGER_SYNC_MS = 5000         /* once settled, one member at a time (in turn) is asked whether its sets are the same: a reliable event
                                           that missed a member (it was between areas) is found by comparing digests, not by trusting it arrived */
 };
-enum { COOP_LEDGER_BREAK = 1, COOP_LEDGER_KILL = 2 };   /* the two sets; a mask of both is 3 */
+enum { COOP_LEDGER_BREAK = 1, COOP_LEDGER_KILL = 2, COOP_LEDGER_RESET = 4 };   /* the two sets; a mask of both is 3 (SET_ASK). RESET is a DELTA kind only: a generation that ended without a death, which the kill set keeps flagged */
 
 /* message types (the owner engine's are 1..7; the version byte and the type byte come first in every message) */
 enum { COOP_LEDGER_DAMAGE = 16, COOP_LEDGER_DELTA = 17, COOP_LEDGER_SET_ASK = 18, COOP_LEDGER_SET = 19, COOP_LEDGER_MADE_ASK = 20, COOP_LEDGER_SEED = 21 };
@@ -87,8 +87,8 @@ typedef struct {
 size_t coop_ledger_seed_msg_pack(uint8_t *out, size_t cap, const CoopLedgerSeedMsg *m);   /* 0 when it does not fit or is not valid */
 int coop_ledger_seed_msg_parse(const uint8_t *bytes, size_t n, CoopLedgerSeedMsg *out);
 
-/* u8 version, u8 type, u64 area, u8 kind (COOP_LEDGER_BREAK or _KILL), u8 n (1..16), n x (id, u32 value). A break's value is 1, a kill's the
-   generation that died. */
+/* u8 version, u8 type, u64 area, u8 kind (COOP_LEDGER_BREAK, _KILL or _RESET), u8 n (1..16), n x (id, u32 value). A break's value is 1, a kill's the
+   generation that died, a RESET's the generation that ended without a death (never a flag: the kill set keeps it flagged, which only a SET carries). */
 typedef struct {
     uint64_t area;
     uint8_t kind, n;
@@ -187,9 +187,14 @@ void coop_ledger_area(CoopLedger *l, uint64_t area, uint64_t now);
 /* ---- the sets (this game's own area) */
 int coop_ledger_break(CoopLedger *l, CoopObjectId id, uint64_t now);                  /* 1 when new: recorded and sent; 0 when known or refused */
 int coop_ledger_kill(CoopLedger *l, CoopObjectId id, uint32_t gen, uint64_t now);     /* gen: the generation that died (coop_ledger_gen before it) */
+/* The life of the enemy that is alive ends without a death (a boss whose fight nobody that is ready is in any more): the next generation starts, its totals are
+   gone and a stale total of the old one moves nothing. Recorded in the kill set beside the kills (a newcomer's SET and the comparison carry it) and sent once as a
+   RESET. 1 when new and recorded, 0 when the generation cannot go higher or the area is not set. */
+int coop_ledger_abandon(CoopLedger *l, CoopObjectId id, uint64_t now);
 int coop_ledger_broken(const CoopLedger *l, CoopObjectId id);
 uint32_t coop_ledger_killed(const CoopLedger *l, CoopObjectId id);                    /* the highest generation recorded dead, 0 for none */
-uint32_t coop_ledger_gen(const CoopLedger *l, CoopObjectId id);                       /* the generation alive: one more than the highest dead */
+uint32_t coop_ledger_abandoned(const CoopLedger *l, CoopObjectId id);                 /* the highest generation recorded abandoned (ended without a death), 0 for none */
+uint32_t coop_ledger_gen(const CoopLedger *l, CoopObjectId id);                       /* the generation alive: one more than the highest dead or abandoned */
 unsigned coop_ledger_count(const CoopLedger *l, int kind);
 
 /* ---- damage totals (this game's own area) */

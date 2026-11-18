@@ -2057,6 +2057,236 @@ static void handover_state_carries_the_percentage(void) {
     puts("PASS world seed: a hand-over's state is the same seed: every player's total and the life's percentage");
 }
 
+/* ---- a boss's life that nobody that is ready is in any more ends without a death (RESET) */
+
+static uint32_t resets_sent(int g) { return world[g]->stats.resets_sent; }
+static uint32_t abandoned_of(int g, unsigned k) { return coop_ledger_abandoned(&world[g]->ledger, foe(k)); }
+static uint32_t killed_of(int g, unsigned k) { return coop_ledger_killed(&world[g]->ledger, foe(k)); }
+
+static void abandon_an_orphaned_boss(void) {
+    /* A is ready and fights; B passed the door but its Gohma has not woken (unready, its copy keeps full life). A leaves: nobody that is ready is in the fight */
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss_unready(2, 5, LIFE21);
+    step(4000);
+    assert(view_of(1, 5).listers == 2 && view_of(1, 5).gen == 1 && hit(1, 5, 1) == 2050 && hit(1, 5, 1) == 2000);
+    step(1000);
+    CoopWorldEnemyView v = view_of(2, 5);
+    assert(v.started && !v.ready && v.total == 100 && v.gen == 1 && v.pct == 200 && v.owner == 1);
+    leave(1);
+    step(19000);
+    assert(resets_sent(2) == 0 && view_of(2, 5).started && view_of(2, 5).gen == 1 && total_of(2, 5) == 100 && abandoned_of(2, 5) == 0);
+    step(1500);
+    assert(resets_sent(2) == 1);
+    v = view_of(2, 5);
+    assert(v.gen == 2 && !v.started && v.total == 0 && v.remaining == 2100 && v.pct == 100 && v.carry == 0 && !v.killed && !v.ready);
+    assert(abandoned_of(2, 5) == 1 && killed_of(2, 5) == 0);
+    step(30000);                                                                                 /* a life with no totals is not abandoned again */
+    assert(resets_sent(2) == 1 && view_of(2, 5).gen == 2);
+    /* the area is left and entered again: the generation is kept (the totals are not) */
+    room[2].area = AREA_Y;
+    step(500);
+    room[2].area = AREA_X;
+    step(500);
+    assert(view_of(2, 5).gen == 2 && !view_of(2, 5).started && total_of(2, 5) == 0);
+    /* A comes back as a new game of its own: the comparison of the sets tells it the life ended, and its hit starts a new life of full capacity */
+    present[1] = 1;
+    refresh_rooms();
+    restart(1);
+    step(16);
+    load_boss(1, 5, LIFE21);
+    step(4000);
+    v = view_of(1, 5);
+    assert(v.gen == 2 && !v.started && v.total == 0 && v.remaining == 2100 && abandoned_of(1, 5) == 1 && killed_of(1, 5) == 0);
+    assert(hit(1, 5, 1) == 2050);
+    step(1000);
+    v = view_of(2, 5);
+    assert(v.started && v.total == 50 && v.gen == 2 && v.pct == 200 && resets_sent(2) == 1 && resets_sent(1) == 0);
+    puts("PASS world bosses: a boss that only an unready game still lists ends its life without a death after 20 s (a RESET), nothing is killed, the generation is kept across an area and a game that comes back is told");
+}
+
+static void abandon_waits_while_a_ready_member_is_there(void) {
+    /* the 20 s start again whenever a ready member lists it, and a game that is ready, a life that has not started and an ordinary enemy are never abandoned */
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss_unready(2, 5, LIFE21);
+    step(4000);
+    assert(hit(1, 5, 1) == 2050);
+    step(1000);
+    assert(view_of(2, 5).started && !view_of(2, 5).ready);
+    leave(1);
+    step(15000);
+    set_room(3, 1, BOSSES, AREA_X);
+    refresh_rooms();
+    step(16);
+    load_boss(3, 5, LIFE21);
+    step(10000);                                                                                 /* 25 s since A left, a ready game has been there for 10 */
+    assert(resets_sent(2) == 0 && view_of(2, 5).gen == 1 && view_of(2, 5).started);
+    leave(3);
+    step(19000);
+    assert(resets_sent(2) == 0 && view_of(2, 5).gen == 1 && view_of(2, 5).started);
+    step(2000);
+    assert(resets_sent(2) == 1 && view_of(2, 5).gen == 2 && !view_of(2, 5).started);
+    /* a ready game that is alone with its fight keeps it: the other game left */
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss(2, 5, LIFE21);
+    step(4000);
+    assert(hit(1, 5, 1) == 2050);
+    step(1000);
+    leave(2);
+    step(40000);
+    assert(resets_sent(1) == 0 && view_of(1, 5).gen == 1 && view_of(1, 5).started && view_of(1, 5).total == 50);
+    /* nobody has hit: no life has started, nothing to end */
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
+    refresh_rooms();
+    step(16);
+    load_boss_unready(1, 5, LIFE21), load_boss_unready(2, 5, LIFE21);
+    step(40000);
+    assert(resets_sent(1) == 0 && resets_sent(2) == 0 && view_of(1, 5).gen == 1 && view_of(2, 5).gen == 1 && !view_of(1, 5).started);
+    /* an ordinary enemy is never abandoned: its owner leaves and the next lister owns the life */
+    join_lossless(ENEMIES_AND_BOSSES, ENEMIES_AND_BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load(1, 0, LIFE4), load(2, 0, LIFE4);
+    step(4000);
+    assert(hit(1, 0, 1) == 329);
+    step(1000);
+    leave(1);
+    step(40000);
+    assert(resets_sent(2) == 0 && view_of(2, 0).gen == 1 && view_of(2, 0).started && owner_of(2, 0) == 2 && total_of(2, 0) == 71);
+    /* a game whose walk no longer lists the boss does not end its life */
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss_unready(2, 5, LIFE21);
+    step(4000);
+    assert(hit(1, 5, 1) == 2050);
+    step(1000);
+    assert(view_of(2, 5).started);
+    unload(2, 5);
+    leave(1);
+    step(40000);
+    assert(resets_sent(2) == 0 && abandoned_of(2, 5) == 0 && killed_of(2, 5) == 0);
+    /* two games that are both unready and alone with it end it each (the same generation: nothing is ended twice) */
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    set_room(3, 1, BOSSES, AREA_X);
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss_unready(2, 5, LIFE21), load_boss_unready(3, 5, LIFE21);
+    step(4000);
+    assert(hit(1, 5, 1) == 2067);                                                                /* 300%: 33 units */
+    step(1000);
+    assert(view_of(2, 5).started && view_of(3, 5).started && view_of(2, 5).pct == 300);
+    leave(1);
+    step(19000);
+    assert(resets_sent(2) == 0 && resets_sent(3) == 0 && view_of(2, 5).gen == 1 && view_of(3, 5).gen == 1);
+    step(2500);
+    for (int g = 2; g <= 3; g++)
+        assert(view_of(g, 5).gen == 2 && !view_of(g, 5).started && total_of(g, 5) == 0 && abandoned_of(g, 5) == 1 && killed_of(g, 5) == 0);
+    assert(resets_sent(2) + resets_sent(3) >= 1);
+    puts("PASS world bosses: the 20 s start again with a ready member, and a ready game, a game that does not list it, a life that has not started and an ordinary enemy are never abandoned; two unready games end it once");
+}
+
+static void a_restarted_life_is_told_again(void) {
+    /* a ready owner whose ledger learns that its life ended (the abandoned generation reached it) starts over, and tells a lister that never left the new life as it
+       told it the first: its marks are not kept for a life that has not started (white box: the abandon is put into the owner's own ledger) */
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss(2, 5, LIFE21);
+    step(4000);
+    assert(hit(1, 5, 1) == 2050);
+    step(1500);
+    const uint32_t before = seeds_sent(1);
+    assert(before >= 1 && view_of(1, 5).owner == 1 && view_of(2, 5).total == 50);
+    assert(coop_ledger_abandon(&world[1]->ledger, foe(5), clock_ms) == 1);
+    step(200);
+    assert(view_of(1, 5).gen == 2 && !view_of(1, 5).started && view_of(1, 5).total == 0 && seeds_sent(1) == before);
+    assert(world[2]->stats.resets_unproven == 1 && view_of(2, 5).gen == 1);                      /* (B is ready: it is in a fight, and does not take it) */
+    assert(hit(1, 5, 1) == 2050);
+    step(1500);
+    assert(seeds_sent(1) == before + 1);
+    puts("PASS world bosses: a life that starts over is told to its listers again");
+}
+
+static void reset_proof_at_the_receiver(void) {
+    uint8_t b[400];
+    /* A (ready) fights, B (unready) has the life: a RESET from anyone is refused while a ready member lists the boss, for a life this game does not have, for an
+       ordinary enemy, a boss it does not list and a boss it has said is ready */
+    join_lossless(ENEMIES_AND_BOSSES, ENEMIES_AND_BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss_unready(2, 5, LIFE21);
+    load(1, 0, LIFE4), load(2, 0, LIFE4);
+    step(4000);
+    assert(hit(1, 5, 1) == 2050 && hit(1, 0, 1) == 329);
+    step(1000);
+    assert(view_of(2, 5).started && view_of(2, 5).gen == 1 && view_of(2, 0).started);
+    size_t n = delta_of(b, sizeof b, AREA_X, COOP_LEDGER_RESET, 0x7005, 1);
+    assert(n && push_to(2, 1, 1, b, n));
+    step(50);
+    assert(world[2]->stats.resets_unproven == 1 && view_of(2, 5).gen == 1 && view_of(2, 5).started && abandoned_of(2, 5) == 0);   /* (A is ready and lists it) */
+    n = delta_of(b, sizeof b, AREA_X, COOP_LEDGER_RESET, 0x7000, 1);                            /* an ordinary enemy */
+    assert(n && push_to(2, 1, 1, b, n));
+    step(50);
+    assert(world[2]->stats.resets_unproven == 2 && view_of(2, 0).gen == 1 && view_of(2, 0).started && abandoned_of(2, 0) == 0);
+    n = delta_of(b, sizeof b, AREA_X, COOP_LEDGER_RESET, 0x7007, 1);                            /* a boss this game does not list */
+    assert(n && push_to(2, 1, 1, b, n));
+    step(50);
+    assert(world[2]->stats.resets_unproven == 3 && abandoned_of(2, 7) == 0);
+    /* A stops listing it (the engine forgets its listing after a few seconds): a RESET of a life this game does not have is still refused, then the life's own is taken */
+    unload(1, 5);
+    step(8000);
+    assert(resets_sent(2) == 0 && view_of(2, 5).started && view_of(2, 5).gen == 1);
+    n = delta_of(b, sizeof b, AREA_X, COOP_LEDGER_RESET, 0x7005, 2);
+    assert(n && push_to(2, 1, 1, b, n));
+    step(50);
+    assert(world[2]->stats.resets_unproven == 4 && view_of(2, 5).gen == 1 && abandoned_of(2, 5) == 0);
+    n = delta_of(b, sizeof b, AREA_X, COOP_LEDGER_RESET, 0x7005, 1);
+    assert(n && push_to(2, 1, 1, b, n));
+    step(50);
+    assert(world[2]->stats.resets_unproven == 4 && view_of(2, 5).gen == 2 && !view_of(2, 5).started && total_of(2, 5) == 0 && abandoned_of(2, 5) == 1 && killed_of(2, 5) == 0);
+    assert(resets_sent(2) == 0 && view_of(2, 0).gen == 1);                                      /* (this game told nobody: it was told) */
+    n = damage_of(b, sizeof b, AREA_X, 5, 1, SESSION[1], 900);                                  /* a total of the old life that arrives late changes nothing */
+    assert(n && push_to(2, 1, 1, b, n));
+    step(50);
+    assert(total_of(2, 5) == 0 && view_of(2, 5).gen == 2 && !view_of(2, 5).started);
+    /* a game that has said it is ready does not believe a RESET: a boss it fights is not a life nobody is in */
+    load_boss(2, 6, LIFE21);
+    step(4000);
+    assert(hit(2, 6, 1) == 2100 - 100 && view_of(2, 6).started);
+    n = delta_of(b, sizeof b, AREA_X, COOP_LEDGER_RESET, 0x7006, 1);
+    assert(n && push_to(2, 1, 1, b, n));
+    step(50);
+    assert(world[2]->stats.resets_unproven == 5 && view_of(2, 6).gen == 1 && view_of(2, 6).started && abandoned_of(2, 6) == 0);
+    /* a boss this game's walk no longer lists (its life is remembered) is not one it lists: a RESET for it is refused */
+    load_boss(1, 8, LIFE21), load_boss_unready(2, 8, LIFE21);
+    step(4000);
+    assert(hit(1, 8, 1) == 2050);
+    step(1000);
+    assert(view_of(2, 8).started);
+    unload(1, 8), unload(2, 8);
+    step(8000);
+    n = delta_of(b, sizeof b, AREA_X, COOP_LEDGER_RESET, 0x7008, 1);
+    assert(n && push_to(2, 1, 1, b, n));
+    step(50);
+    assert(world[2]->stats.resets_unproven == 6 && abandoned_of(2, 8) == 0);
+    puts("PASS world bosses: a RESET is believed only for a boss this game lists unready, of its life or an earlier one, when no other member lists it ready");
+}
+
 static void waiting_keeps_lives(void) {
     join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
     difficulty = COOP_DIFFICULTY_AUTO;
@@ -2607,6 +2837,10 @@ int main(void) {
     seed_reliable_once_and_again();
     seed_forged_and_held();
     handover_state_carries_the_percentage();
+    abandon_an_orphaned_boss();
+    abandon_waits_while_a_ready_member_is_there();
+    reset_proof_at_the_receiver();
+    a_restarted_life_is_told_again();
     waiting_keeps_lives();
     owner_batch();
     late_totals();

@@ -1432,6 +1432,12 @@ static void test_listers(void) {
     list(1, 1, COOP_OBJ_BOSS), list(2, 1, COOP_OBJ_BOSS | COOP_OBJ_UNREADY);
     run(400);                                                                                     // the lists have gone round
     for (int i = 1; i <= 4; i++) assert(listers_of(i, 1) == (1u << 1 | 1u << 2));                   // this game's own listing counts, and a copy that is not ready counts too
+    for (int i = 1; i <= 4; i++) assert(coop_owner_ready_listers(&P[i].e, idk(1)) == 1u << 1);       // the ones that are ready: not the copy that lists it UNREADY
+    list(2, 1, COOP_OBJ_BOSS);                                                                    // it says ready
+    run(400);
+    for (int i = 1; i <= 4; i++) assert(coop_owner_ready_listers(&P[i].e, idk(1)) == (1u << 1 | 1u << 2) && coop_owner_ready_listers(&P[i].e, idk(2)) == 0);
+    list(2, 1, COOP_OBJ_BOSS | COOP_OBJ_UNREADY);
+    run(400);
     list(3, 1, 0), list(4, 2, 0);
     run(400);
     for (int i = 1; i <= 4; i++) assert(listers_of(i, 1) == (1u << 1 | 1u << 2 | 1u << 3) && listers_of(i, 2) == 1u << 4);   // each object has its own

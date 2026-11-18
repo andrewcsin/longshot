@@ -70,7 +70,8 @@ enum {
 };
 enum { COOP_DIFFICULTY_OFF = 0, COOP_DIFFICULTY_AUTO = 1 };
 /* milliseconds */
-enum { COOP_WORLD_WAIT_MS = 3000, COOP_WORLD_BATCH_MS = 250 };   /* (twenty batches in a row lost, 5 s of them, to make a live owner silent for COOP_OWNER_SILENT_MS: at one in five lost, one chance in about 10^14) */
+enum { COOP_WORLD_WAIT_MS = 3000, COOP_WORLD_BATCH_MS = 250,   /* (twenty batches in a row lost, 5 s of them, to make a live owner silent for COOP_OWNER_SILENT_MS: at one in five lost, one chance in about 10^14) */
+       COOP_WORLD_ABANDON_MS = 20000 };   /* a boss this game lists unready, with a life that has totals, that no ready member lists for this long: its fight is over without a death */
 
 /* The owner's batch (a datagram of kind 11, type 8 beside the engines' 1..7 and 16..20): every enemy the sender owns, named at least every
    COOP_WORLD_BATCH_MS, with its epoch and what the sender says of it. The owner engine takes an owner that is not heard for COOP_OWNER_SILENT_MS (5 s)
@@ -116,6 +117,7 @@ typedef struct {
     uint32_t pushed, lost, taken, refused, waited, expired, limited, breaks_sent, breaks_known, breaks_applied, own_full;
     uint32_t enemy_hits, kills_sent, kills_refused, kills_unproven, handovers_given, handovers_taken, asks_declined, asks_lost;
     uint32_t seeds_sent, seeds_taken, seeds_unproven;   /* the owner's totals and percentage told to a member that lists the enemy: sent, taken, refused (not from the owner) */
+    uint32_t resets_sent, resets_unproven;   /* a boss's life this game ended without a death (an orphaned fight, see COOP_WORLD_ABANDON_MS): told; a RESET from another game this game could not believe */
 } CoopWorldStats;
 
 typedef struct { uint8_t event, from; uint16_t n; uint64_t session, at_ms; uint8_t bytes[COOP_WORLD_SLOT_BYTES]; } CoopWorldSlot;
@@ -127,8 +129,9 @@ typedef struct { uint64_t area; CoopObjectId id; uint32_t gen; uint8_t kill; } C
    percentage that life started with, and the facts a life keeps while this game's listing does not: gone (the walk unlisted it: a started or dead life is
    remembered, any other is freed), forgot (the owner engine was told the life is over). boss: its class is the first listing's (COOP_OBJ_BOSS); ready: a boss's
    latched readiness; flags: what the last walk said; carry: a boss's remainder of the scaled damage of this game's own hits (see coop_world_scaled_damage_carry);
-   seeded: bit m when this game, as owner, has told member m the life's totals and percentage (coop_ledger_seed_pack) since m listed it */
-typedef struct { CoopObjectId id; uint32_t base, pct, gen; uint16_t carry, seeded; uint8_t used, started, gone, forgot, boss, ready, flags; } CoopWorldEnemy;
+   seeded: bit m when this game, as owner, has told member m the life's totals and percentage (coop_ledger_seed_pack) since m listed it; orphan_ms: since when a boss
+   has had no ready member listing it while this game lists it unready (0 for not now), see COOP_WORLD_ABANDON_MS */
+typedef struct { CoopObjectId id; uint32_t base, pct, gen; uint16_t carry, seeded; uint8_t used, started, gone, forgot, boss, ready, flags; uint64_t orphan_ms; } CoopWorldEnemy;
 typedef struct { CoopObjectId id; int member; } CoopWorldAsk;
 /* the owner engine's list counter (PRESENT) and the member id and session it belongs to, as they were when a running engine was dropped (a wait, a stop): the engine made again
    for the same member in the same session goes on from `last`, so the peers take its lists at once (coop_owner_resume) */
@@ -245,6 +248,7 @@ typedef struct {
     int boss;            /* it is a boss (listed with COOP_OBJ_BOSS) */
     int ready;           /* a boss: this game's game side said it is ready (coop_world_enemy_ready; latched for the visit); 0 for an ordinary enemy */
     int started;         /* its life has started (a first total above 0): pct is fixed from then on */
+    uint32_t gen;        /* the generation of the life this game has: one more than every life that ended (by a death or without one, see coop_ledger_abandon) */
     int killed;          /* a kill of its life is recorded (by anyone, this game included): the life is over */
     unsigned pct;        /* the percentage a hit counts against: the life's own once started, else the one a hit now would start it with */
     unsigned listers;    /* the fit members (this game included) that list it now: a boss's life percentage counts them when the life starts */

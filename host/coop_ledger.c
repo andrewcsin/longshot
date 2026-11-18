@@ -99,10 +99,17 @@ int coop_ledger_seed_msg_parse(const uint8_t *bytes, size_t n, CoopLedgerSeedMsg
     return 1;
 }
 
+/* a kill-set entry's value: the generation, and ABANDONED when that generation ended without a death (coop_ledger_abandon; sent as a RESET) */
+enum { ABANDONED = 1u << 30 };
+static uint32_t gen_part(uint32_t value) { return value & ~(uint32_t)ABANDONED; }
+
+/* the value of an entry of a SET: a break's 1, a kill's or an abandoned generation's (the flag is allowed there only) */
+static int set_value_ok(int kind, uint32_t v) { return kind == COOP_LEDGER_BREAK ? v == 1 : gen_part(v) >= 1 && gen_part(v) <= COOP_LEDGER_GEN_MAX; }
+
 static int value_ok(int kind, uint32_t v) { return kind == COOP_LEDGER_BREAK ? v == 1 : v >= 1 && v <= COOP_LEDGER_GEN_MAX; }
 
 static int delta_ok(const CoopLedgerDeltaMsg *m) {
-    if (!m->area || (m->kind != COOP_LEDGER_BREAK && m->kind != COOP_LEDGER_KILL) || !m->n || m->n > COOP_LEDGER_DAMAGE_MAX) return 0;
+    if (!m->area || (m->kind != COOP_LEDGER_BREAK && m->kind != COOP_LEDGER_KILL && m->kind != COOP_LEDGER_RESET) || !m->n || m->n > COOP_LEDGER_DAMAGE_MAX) return 0;
     for (unsigned i = 0; i < m->n; i++)
         if (!id_ok(m->e[i].id) || !value_ok(m->kind, m->e[i].value)) return 0;
     return 1;
@@ -165,7 +172,7 @@ int coop_ledger_set_head(const uint8_t *bytes, size_t n, CoopLedgerSetHead *out)
     for (unsigned i = 0; i < (unsigned)h.breaks + h.kills; i++) {
         const CoopObjectId id = rdid(&r);
         const uint32_t v = rd32(&r);
-        if (!id_ok(id) || !value_ok(i < h.breaks ? COOP_LEDGER_BREAK : COOP_LEDGER_KILL, v)) return 0;
+        if (!id_ok(id) || !set_value_ok(i < h.breaks ? COOP_LEDGER_BREAK : COOP_LEDGER_KILL, v)) return 0;
     }
     *out = h;
     return 1;
@@ -282,11 +289,12 @@ static uint64_t digest_of(const CoopLedgerArea *a, int kinds) {
     return d;
 }
 
-static CoopLedgerEntry *set_find(const CoopLedgerArea *a, int kind, CoopObjectId id) {
+
+static CoopLedgerEntry *set_find(const CoopLedgerArea *a, int kind, CoopObjectId id, uint32_t flag) {
     const CoopLedgerEntry *s = kind == COOP_LEDGER_BREAK ? a->b : a->k;
     const unsigned n = kind == COOP_LEDGER_BREAK ? a->nb : a->nk;
     for (unsigned i = 0; i < n; i++)
-        if (s[i].id.key == id.key && s[i].id.session == id.session) return (CoopLedgerEntry *)&s[i];
+        if (s[i].id.key == id.key && s[i].id.session == id.session && (kind == COOP_LEDGER_BREAK || (s[i].value & ABANDONED) == flag)) return (CoopLedgerEntry *)&s[i];
     return NULL;
 }
 
@@ -301,43 +309,53 @@ static void damage_forget(CoopLedger *l, uint64_t area, CoopObjectId id, uint32_
 static void ahead_release(CoopLedger *l, uint64_t area, CoopObjectId id, uint32_t gen);
 enum { PUT_FULL = -1, PUT_SAME = 0, PUT_NEW = 1, PUT_RAISED = 2 };
 static int set_put(CoopLedger *l, CoopLedgerArea *a, int kind, CoopObjectId id, uint32_t value) {
-    CoopLedgerEntry *e = set_find(a, kind, id);
+    const uint32_t flag = kind == COOP_LEDGER_KILL ? value & ABANDONED : 0;   /* a generation that ended without a death is an entry of its own beside the kill of the same enemy */
+    CoopLedgerEntry *e = set_find(a, kind, id, flag);
     if (e) {
-        if (value <= e->value) return PUT_SAME;
+        if (gen_part(value) <= gen_part(e->value)) return PUT_SAME;
         e->value = value;
-        if (kind == COOP_LEDGER_KILL) damage_forget(l, a->area, id, value), ahead_release(l, a->area, id, value + 1);
+        if (kind == COOP_LEDGER_KILL) damage_forget(l, a->area, id, gen_part(value)), ahead_release(l, a->area, id, gen_part(value) + 1);
         return PUT_RAISED;
     }
     if (kind == COOP_LEDGER_BREAK ? a->nb >= COOP_LEDGER_BREAKS : a->nk >= COOP_LEDGER_KILLS) return l->stats.full++, PUT_FULL;
     e = kind == COOP_LEDGER_BREAK ? &a->b[a->nb++] : &a->k[a->nk++];
     e->id = id, e->value = value, e->pending = 0;
-    if (kind == COOP_LEDGER_KILL) damage_forget(l, a->area, id, value), ahead_release(l, a->area, id, value + 1);
+    if (kind == COOP_LEDGER_KILL) damage_forget(l, a->area, id, gen_part(value)), ahead_release(l, a->area, id, gen_part(value) + 1);
     return PUT_NEW;
 }
 
 int coop_ledger_broken(const CoopLedger *l, CoopObjectId id) {
     const CoopLedgerArea *a = l->area ? area_find(l, l->area) : NULL;
-    return a && set_find(a, COOP_LEDGER_BREAK, id) != NULL;
+    return a && set_find(a, COOP_LEDGER_BREAK, id, 0) != NULL;
 }
 
 uint32_t coop_ledger_killed(const CoopLedger *l, CoopObjectId id) {
     const CoopLedgerArea *a = l->area ? area_find(l, l->area) : NULL;
-    const CoopLedgerEntry *e = a ? set_find(a, COOP_LEDGER_KILL, id) : NULL;
+    const CoopLedgerEntry *e = a ? set_find(a, COOP_LEDGER_KILL, id, 0) : NULL;
     return e ? e->value : 0;
 }
 
-uint32_t coop_ledger_gen(const CoopLedger *l, CoopObjectId id) { return coop_ledger_killed(l, id) + 1; }
+uint32_t coop_ledger_abandoned(const CoopLedger *l, CoopObjectId id) {
+    const CoopLedgerArea *a = l->area ? area_find(l, l->area) : NULL;
+    const CoopLedgerEntry *e = a ? set_find(a, COOP_LEDGER_KILL, id, ABANDONED) : NULL;
+    return e ? gen_part(e->value) : 0;
+}
+
+uint32_t coop_ledger_gen(const CoopLedger *l, CoopObjectId id) {
+    const uint32_t dead = coop_ledger_killed(l, id), gone = coop_ledger_abandoned(l, id);
+    return (dead > gone ? dead : gone) + 1;
+}
 
 unsigned coop_ledger_count(const CoopLedger *l, int kind) {
     const CoopLedgerArea *a = l->area ? area_find(l, l->area) : NULL;
     return !a ? 0 : kind == COOP_LEDGER_BREAK ? a->nb : kind == COOP_LEDGER_KILL ? a->nk : 0;
 }
 
-/* Send this game's own new entries of the current area, up to 16 of a kind at a time. An entry stays pending until the session had room. */
+/* Send this game's own new entries of the current area, up to 16 of a kind at a time (a kill set's abandoned generations go as RESET). An entry stays pending until the session had room. */
 static void flush_sets(CoopLedger *l) {
     CoopLedgerArea *a = l->area ? area_find(l, l->area) : NULL;
     if (!a || !l->sink.send) return;
-    for (int kind = COOP_LEDGER_BREAK; kind <= COOP_LEDGER_KILL; kind++) {
+    for (int kind = COOP_LEDGER_BREAK; kind <= COOP_LEDGER_RESET; kind <<= 1) {
         CoopLedgerEntry *s = kind == COOP_LEDGER_BREAK ? a->b : a->k;
         const unsigned n = kind == COOP_LEDGER_BREAK ? a->nb : a->nk;
         for (;;) {
@@ -347,7 +365,8 @@ static void flush_sets(CoopLedger *l) {
             memset(&m, 0, sizeof m);
             m.area = a->area, m.kind = (uint8_t)kind;
             for (unsigned i = 0; i < n && m.n < COOP_LEDGER_DAMAGE_MAX; i++)
-                if (s[i].pending) picked[m.n] = &s[i], m.e[m.n].id = s[i].id, m.e[m.n].value = s[i].value, m.n++;
+                if (s[i].pending && (kind == COOP_LEDGER_BREAK || ((s[i].value & ABANDONED) != 0) == (kind == COOP_LEDGER_RESET)))
+                    picked[m.n] = &s[i], m.e[m.n].id = s[i].id, m.e[m.n].value = gen_part(s[i].value), m.n++;
             if (!m.n) break;
             const size_t len = coop_ledger_delta_pack(buf, sizeof buf, &m);
             if (!len || !l->sink.send(l->sink.user, 0, a->area, 1, buf, len)) return;   /* no room: the rest waits for the next tick */
@@ -358,16 +377,20 @@ static void flush_sets(CoopLedger *l) {
 
 static int local_put(CoopLedger *l, int kind, CoopObjectId id, uint32_t value, uint64_t now) {
     now = clock_of(l, now);
-    CoopLedgerArea *a = l->area && id_ok(id) && value_ok(kind, value) ? area_get(l, l->area, now) : NULL;
+    CoopLedgerArea *a = l->area && id_ok(id) && set_value_ok(kind, value) ? area_get(l, l->area, now) : NULL;
     if (!a) return 0;
     const int r = set_put(l, a, kind, id, value);
     if (r == PUT_FULL || r == PUT_SAME) return 0;
-    set_find(a, kind, id)->pending = 1;   /* sent with the others made this tick, as one DELTA of up to 16 (the session queues only 8 events) */
+    set_find(a, kind, id, kind == COOP_LEDGER_KILL ? value & ABANDONED : 0)->pending = 1;   /* sent with the others made this tick, as one DELTA of up to 16 (the session queues only 8 events) */
     return 1;
 }
 
 int coop_ledger_break(CoopLedger *l, CoopObjectId id, uint64_t now) { return local_put(l, COOP_LEDGER_BREAK, id, 1, now); }
-int coop_ledger_kill(CoopLedger *l, CoopObjectId id, uint32_t gen, uint64_t now) { return local_put(l, COOP_LEDGER_KILL, id, gen, now); }
+int coop_ledger_kill(CoopLedger *l, CoopObjectId id, uint32_t gen, uint64_t now) { return gen & ABANDONED ? 0 : local_put(l, COOP_LEDGER_KILL, id, gen, now); }   /* (a generation, never the flag of an abandoned one) */
+int coop_ledger_abandon(CoopLedger *l, CoopObjectId id, uint64_t now) {
+    const uint32_t gen = coop_ledger_gen(l, id);
+    return gen > COOP_LEDGER_GEN_MAX ? 0 : local_put(l, COOP_LEDGER_KILL, id, gen | ABANDONED, now);
+}
 
 void coop_ledger_area(CoopLedger *l, uint64_t area, uint64_t now) {
     now = clock_of(l, now);
@@ -582,7 +605,8 @@ static int recv_delta(CoopLedger *l, const uint8_t *bytes, size_t n) {
     l->stats.delta_in++;
     int fresh = 0;
     for (unsigned i = 0; i < m.n; i++) {
-        const int r = set_put(l, a, m.kind, m.e[i].id, m.e[i].value);
+        const int reset = m.kind == COOP_LEDGER_RESET;   /* an abandoned generation is an entry of the kill set, flagged */
+        const int r = set_put(l, a, reset ? COOP_LEDGER_KILL : m.kind, m.e[i].id, reset ? m.e[i].value | ABANDONED : m.e[i].value);
         if (r != PUT_NEW && r != PUT_RAISED) continue;
         fresh++, l->stats.delta_new++;
         if (l->sink.set) l->sink.set(l->sink.user, a->area, m.kind, m.e[i].id, m.e[i].value);
@@ -631,7 +655,7 @@ static int recv_set(CoopLedger *l, int from, const uint8_t *bytes, size_t n) {
         const int p = set_put(l, a, kind, id, value);
         if (p != PUT_NEW && p != PUT_RAISED) continue;
         fresh++, l->stats.set_new++;
-        if (l->sink.set) l->sink.set(l->sink.user, a->area, kind, id, value);
+        if (l->sink.set) l->sink.set(l->sink.user, a->area, kind == COOP_LEDGER_KILL && (value & ABANDONED) ? COOP_LEDGER_RESET : kind, id, gen_part(value));
     }
     l->ask_state = ASK_DONE, l->sync_ms = l->now;
     return fresh ? COOP_LEDGER_APPLIED : COOP_LEDGER_IGNORED;

@@ -796,19 +796,22 @@ unsigned coop_owner_owned(const CoopOwner *o, CoopObjectId *ids, uint32_t *epoch
     return n;
 }
 
-/* a record's members that are fit now (this game's own clock: the last time any call gave the engine) */
-uint32_t coop_owner_listers(const CoopOwner *o, CoopObjectId id) {
+/* the fit members of a record, with or without the unready ones (this game's own clock: the last time any call gave the engine) */
+static uint32_t listers_mask(const CoopOwner *o, CoopObjectId id, int with_unready) {
     const uint64_t area = self_area(o);
     uint32_t mask = 0;
     for (unsigned i = 0; area && i < COOP_OWNER_OBJECTS; i++) {
         const Obj *b = &o->o[i];
         if (!b->used || b->area != area || b->id.key != id.key || b->id.session != id.session) continue;
         for (int m = 1; m <= COOP_OWNER_MEMBERS; m++)
-            if (fit(o, b, m, o->now)) mask |= 1u << m;
+            if (fit(o, b, m, o->now) && (with_unready || !(b->flags[m] & COOP_OBJ_UNREADY))) mask |= 1u << m;
         break;
     }
     return mask;
 }
+
+uint32_t coop_owner_listers(const CoopOwner *o, CoopObjectId id) { return listers_mask(o, id, 1); }
+uint32_t coop_owner_ready_listers(const CoopOwner *o, CoopObjectId id) { return listers_mask(o, id, 0); }
 
 int coop_owner_area_lead(const CoopOwner *o, uint64_t area, int exclude) {
     int lead = 0;

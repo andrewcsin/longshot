@@ -163,7 +163,7 @@ def check_docs():
     row8 = re.search(r"^\|\s*8\s*\|\s*r25\s*\|(.*)\|\s*$", section, re.M)
     if number < 8 or len(rows) != 9 or rows[8][1] != "r25" or not row8:
         raise SystemExit("FAIL: docs/coop.md: version 8 must be r25, the shared world's SEED in one row (got %r)" % rows)
-    for text in ("SEED", "percentage", "type 21", "DAMAGE", "hand-over", "r24", "refuse each other"):
+    for text in ("SEED", "percentage", "type 21", "DAMAGE", "hand-over", "r24", "refuse each other", "RESET", "kind 4"):
         if text not in row8.group(1):
             raise SystemExit("FAIL: docs/coop.md: the row of version 8 (r25) does not say %r" % text)
     # the words, as the game says them (tests/coop_proto_test.c pins the game's side of the same strings)

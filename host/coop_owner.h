@@ -222,6 +222,8 @@ unsigned coop_owner_owned(const CoopOwner *o, CoopObjectId *ids, uint32_t *epoch
    copy counts). Bit m of the mask is member m (this game's own member included, bits 1..8). 0 for an object nobody lists or this game does not know, and when this
    game is in no area. At the engine's own clock: the last time any call gave it. */
 uint32_t coop_owner_listers(const CoopOwner *o, CoopObjectId id);
+/* The same without the copies that list it UNREADY: the members that could own it now (fit and ready). */
+uint32_t coop_owner_ready_listers(const CoopOwner *o, CoopObjectId id);
 /* The member in `area` that leads it: the lowest session, then the lowest member, among accepted members that are in that area and fit
    (this game included when it is there), except `exclude` (0 for none). 0 when there is none. The sole answerer of a newcomer's ask. */
 int coop_owner_area_lead(const CoopOwner *o, uint64_t area, int exclude);

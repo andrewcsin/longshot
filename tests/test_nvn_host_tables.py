@@ -39,7 +39,8 @@ def main():
     block = helpers.block
     nvn = (ROOT / "host/nvn_native.c").read_text(encoding="utf-8")
     hos = (ROOT / "host/hos.h").read_text(encoding="utf-8")
-    start = nvn.index("typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; } cmd_rec;")
+    # (the slot table's declarations: from the cmd_rec typedef to cmd_slot, the segment size hints among them)
+    start = nvn.rindex("typedef struct {", 0, nvn.index("} cmd_rec;"))
     table_decls = nvn[start:nvn.index("static cmd_rec *cmd_slot(", start)]
     live_decls_start = nvn.index("static uint64_t *live_handles;")
     live_decls = nvn[live_decls_start:nvn.index("static void live_handle_add(", live_decls_start)]
@@ -47,6 +48,7 @@ def main():
         block(hos, "static inline void *hos_guest_range("),
         block(nvn, "static void *gw("),
         block(nvn, "static const void *in_window("),
+        block(nvn, "static int rec_old("),
         table_decls,
         block(nvn, "static cmd_rec *cmd_slot("),
         block(nvn, "static cmd_rec *cmd_adopt("),
@@ -83,6 +85,8 @@ static LONG64 InterlockedAdd64(volatile LONG64 *v, LONG64 d) { return *v += d; }
 static LONG64 InterlockedIncrement64(volatile LONG64 *v) { return ++*v; }
 static LONG64 InterlockedDecrement64(volatile LONG64 *v) { return --*v; }
 static void hos_log(const char *f, ...) { (void)f; }
+static int env_on(const char *name) { (void)name; return 0; }   /* (rec_old: the segment size hints on) */
+static int hos_ab_value(const char *name, int normal) { (void)name; return normal; }   /* (host/hos_ab.c: no A/B) */
 static jmp_buf died;
 static int dying;
 static void die(const char *fmt, ...) { (void)fmt; if (dying) longjmp(died, 1); fprintf(stderr, "unexpected die\n"); exit(3); }

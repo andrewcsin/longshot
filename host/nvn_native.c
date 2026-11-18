@@ -1343,17 +1343,56 @@ static void pool_put(void *b, unsigned cls) {
     if (!keep) free(b);
 }
 
+/* (longshot) HOS_NVN_REC_OLD=1: the command buffers' segments and the recordings' copies as before 18 Nov, for A/B: every
+   segment starts at 64 KiB, every recording is copied at EndRecording, the copies let go go back to the pool and a sweep's
+   slice runs with copy_lock held, as before, and no handle is prefetched. What the game sees is the same either way. */
+static int rec_old(void) {
+    static int v = -1;
+    if (v < 0) v = env_on("HOS_NVN_REC_OLD");
+    /* (longshot) HOS_AB can flip it mid-run (host/hos_ab.c): each use decides alone, and what either way made (hints, copies,
+       segments, the dead list, the sweep's next slice) is what the other takes */
+    return hos_ab_value("HOS_NVN_REC_OLD", v);
+}
+/* A recording's handle is the host address of its BEGIN record, in a block that starts with this prefix. (longshot) The
+   prefix is also the copy's entry in its bucket (rec_buckets) and, once the replay has passed it, in the list of copies to
+   free: a node of its own was malloc'ed for each copy at EndRecording and freed one by one with copy_lock held
+   exclusively (~98 recordings a frame in the Market, 4 cores, 18 Nov). A command buffer's segment keeps room for it at its
+   start (REC_HEAD), so that the segment itself can become the copy (end_copy). */
+#define COPY_MAGIC 0x59504f43444d43ull   /* "CMDCOPY" */
+typedef struct copy_prefix {
+    uint64_t magic, bytes, cls;   /* (bytes: the prefix and the recording; cls: the block's pool class) */
+    uint64_t ctl;                 /* the control memory position its descriptor takes (~0: none) */
+    struct copy_prefix *next;     /* (its bucket's list while live; the copies to free once taken off the dead list) */
+    uint64_t marked;              /* its mark is written in the descriptor's place (sweep_buckets) */
+} copy_prefix;
+#define REC_HEAD sizeof(copy_prefix)   /* (a segment's records start after it) */
+
 /* (longshot) A command buffer's recording buffer lives in host memory, and its pointers in this table, not in the
    object (guest memory). The object holds its slot's number; a slot names the object it belongs to, so a slot number
    that is not the object's own is not used: the object gets a new slot, as an object never initialized does. Slots are
-   in chunks that are never freed, so a lookup needs no lock (a command buffer records on one thread at a time). */
-typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; } cmd_rec;
+   in chunks that are never freed, so a lookup needs no lock (a command buffer records on one thread at a time).
+   hint: the capacity its next new segment starts at (0: 64 KiB); peak: the most bytes its recordings needed in this life
+   (seg_hints). */
+typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; size_t hint, peak; } cmd_rec;
 #define CMD_CHUNK_BITS 10
 #define CMD_CHUNKS 4096u                     /* (4M command buffers at once) */
 static cmd_rec *volatile cmd_chunks[CMD_CHUNKS];
 static SRWLOCK cmd_lock = SRWLOCK_INIT;
 static uint32_t cmd_next = 1, *cmd_free;     /* (slot 0: none) */
 static size_t ncmd_free, cap_cmd_free;
+/* (longshot) A command buffer's first segment starts at the size its last life needed, by its guest address, not at 64 KiB:
+   the game Initializes, records and Finalizes its draw contexts' command buffers every frame at the same addresses
+   (f_80665980 DrawContexts_Run), and each of their segments grew again by doubling from 64 KiB, its records copied at each
+   step (cmd_reserve_rec: 21 % of CallCommands' host time in the Market, 4 cores, 18 Nov). One address a slot: another
+   address takes the slot over. Off with HOS_NVN_REC_OLD=1. (cmd_lock) */
+#define SEG_HINTS 1024u
+static struct { uint64_t owner; size_t cap; } seg_hints[SEG_HINTS];
+static unsigned seg_hint_at(uint64_t owner) { return (unsigned)((owner * 0x9E3779B97F4A7C15ull) >> 54); }
+static size_t seg_cap_for(size_t need) {   /* a segment's capacity for need bytes: 64 KiB, doubled until they fit */
+    size_t cap = 64 << 10;
+    while (need > cap) cap *= 2;
+    return cap;
+}
 static cmd_rec *cmd_slot(uint32_t s) {
     if (!s || (s >> CMD_CHUNK_BITS) >= CMD_CHUNKS) return NULL;
     cmd_rec *k = cmd_chunks[s >> CMD_CHUNK_BITS];
@@ -1371,6 +1410,7 @@ static cmd_rec *cmd_adopt(nvn_cmd *o) {
     cmd_rec *r = cmd_slot(s);
     memset(r, 0, sizeof *r);
     r->owner = me;
+    if (!rec_old() && seg_hints[seg_hint_at(me)].owner == me) r->hint = seg_hints[seg_hint_at(me)].cap;
     ReleaseSRWLockExclusive(&cmd_lock);
     o->slot = s;
     return r;
@@ -1396,6 +1436,11 @@ static void cmd_release(nvn_cmd *o) {   /* the object's slot and recording buffe
         pool_put(r->seg, pool_off() ? POOL_MAX + 1 : pool_class((size_t)(r->end - r->seg)));
     }
     AcquireSRWLockExclusive(&cmd_lock);
+    if (!rec_old() && r->peak) {   /* (its next life's first segment: seg_hints) */
+        const unsigned k = seg_hint_at(r->owner);
+        seg_hints[k].owner = r->owner;
+        seg_hints[k].cap = seg_cap_for(r->peak);
+    }
     memset(r, 0, sizeof *r);
     if (ncmd_free == cap_cmd_free) {
         cap_cmd_free = cap_cmd_free ? cap_cmd_free * 2 : 256;
@@ -1431,9 +1476,8 @@ NV(nvnCommandBufferSetDebugLabel) {}
 static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) { nvn_op_hdr h = {op, size}; memcpy(p, &h, sizeof h); }
 static void cmd_reserve_rec(cmd_rec *o, size_t need) {
     if (o->seg && need + OP_RESERVE <= (size_t)(o->end - o->cur)) return;
-    const size_t used = o->seg ? (size_t)(o->cur - o->seg) : 0;
-    size_t cap = o->seg ? (size_t)(o->end - o->seg) : 0;
-    if (!cap) cap = 64 << 10;
+    const size_t used = o->seg ? (size_t)(o->cur - o->seg) : REC_HEAD;   /* (a new segment: its records after REC_HEAD) */
+    size_t cap = o->seg ? (size_t)(o->end - o->seg) : o->hint ? o->hint : 64 << 10;
     while (used + need + OP_RESERVE > cap) cap *= 2;
     unsigned cls;
     uint8_t *b = (uint8_t *)pool_get(cap, &cls, "native NVN: recording buffer");
@@ -1476,18 +1520,16 @@ NV(nvnCommandBufferAddCommandMemory) {
 /* live copies by the 64 KiB block of their control memory position: AddControlMemory releases a range's copies without
    looking at the others (a scan of every copy at each call was ~4% of TOTK's frame threads: ~22000 live copies). By
    4 KiB page a 2 MiB range walked ~500 buckets under the exclusive lock the recording threads also take
-   (totk-pc-recomp dc69797: 1.4.3 field walk 72-77 -> 78-80 fps with 64 KiB blocks). HOS_NVN_REC_SHIFT=12: by page. */
-typedef struct rec_node { uint64_t ctl; uint8_t *copy; struct rec_node *next; int marked; } rec_node;
+   (totk-pc-recomp dc69797: 1.4.3 field walk 72-77 -> 78-80 fps with 64 KiB blocks). HOS_NVN_REC_SHIFT=12: by page.
+   A bucket is a list of the copies' prefixes (copy_prefix.next). */
 #define REC_BUCKETS 65536u
-static rec_node **rec_buckets;
+static copy_prefix **rec_buckets;
 static size_t ncopies;
 static size_t npins;   /* (tex_copy: the texture copies, logged with the recordings) */
 static unsigned rec_shift = 16;   /* (set when the buckets are made) */
 static unsigned rec_bucket(uint64_t ctl) { return (unsigned)(((ctl >> rec_shift) * 0x9E3779B97F4A7C15ull) >> 48) & (REC_BUCKETS - 1); }
 static SRWLOCK copy_lock = SRWLOCK_INIT;
 static volatile LONG64 copy_bytes;
-#define COPY_MAGIC 0x59504f43444d43ull   /* "CMDCOPY" */
-typedef struct { uint64_t magic, bytes, cls; } copy_prefix;   /* (cls: its pool class) */
 /* released copies wait until the replay passed every submit made before their release (the replay runs behind) */
 typedef struct { copy_prefix *p; uint64_t after; } dead_copy;
 static dead_copy *dead;
@@ -1560,14 +1602,21 @@ static void live_handle_remove(uint64_t h) {   /* (copy_lock held exclusively; b
 /* (longshot) The least `after` of the dead copies (UINT64_MAX: none): every AddControlMemory went through all of them under the
    exclusive lock, though none could go before the replay passed that one */
 static uint64_t dead_first = UINT64_MAX;
-static void free_dead_copies(void) {   /* (copy_lock held) */
+/* (longshot) The dead copies the replay has passed, taken off the list and chained by their next (copy_lock held). The caller
+   gives them back to the pool once it has let copy_lock go (copies_free): they went back one by one with the lock held
+   exclusively, each through pool_lock as well, while the recording threads queued on copy_lock (AddControlMemory 0.78 ms a
+   frame, 82 % of it blocked, in the Market, 4 cores, 18 Nov). Nothing names a copy taken off: its magic is 0, it is in no
+   bucket and not in the live set, and the replay has passed every submit made before it was let go. */
+static copy_prefix *take_dead_copies(void) {   /* (copy_lock held) */
     const uint64_t done = rx_nvn_replayed();
-    if (done < dead_first) return;
+    if (done < dead_first) return NULL;
+    copy_prefix *gone = NULL;
     uint64_t first = UINT64_MAX;
     for (size_t i = 0; i < ndead;) {
         if (dead[i].after <= done) {
             InterlockedAdd64(&copy_bytes, -(LONG64)dead[i].p->bytes);
-            pool_put(dead[i].p, (unsigned)dead[i].p->cls);
+            dead[i].p->next = gone;
+            gone = dead[i].p;
             dead[i] = dead[--ndead];
         } else {
             if (dead[i].after < first) first = dead[i].after;
@@ -1575,6 +1624,14 @@ static void free_dead_copies(void) {   /* (copy_lock held) */
         }
     }
     dead_first = first;
+    return gone;
+}
+static void copies_free(copy_prefix *p) {   /* (take_dead_copies' list; copy_lock not held, but with HOS_NVN_REC_OLD) */
+    while (p) {
+        copy_prefix *next = p->next;
+        pool_put(p, (unsigned)p->cls);
+        p = next;
+    }
 }
 static void dead_copy_add(copy_prefix *p, uint64_t after) {   /* (copy_lock held) */
     if (ndead == cap_dead) {
@@ -1586,32 +1643,36 @@ static void dead_copy_add(copy_prefix *p, uint64_t after) {   /* (copy_lock held
     ndead++;
     if (after < dead_first) dead_first = after;
 }
+/* a live copy let go, already out of its bucket (copy_lock held exclusively): freed once the replay has passed `after` */
+static void copy_let_go(copy_prefix *p, uint64_t after) {
+    p->magic = 0;   /* (no submit names it any more) */
+    live_handle_remove((uint64_t)(uintptr_t)(p + 1));
+    dead_copy_add(p, after);
+    ncopies--;
+}
 static void release_copies(uint64_t lo, uint64_t hi) {
     if (hi <= lo || !rec_buckets) return;
     const uint64_t after = rx_nvn_pushed() + held_count();   /* (held submits name them too) */
     AcquireSRWLockExclusive(&copy_lock);
-    free_dead_copies();
+    copy_prefix *gone = take_dead_copies();
+    if (rec_old()) copies_free(gone), gone = NULL;
     /* (a range over 4 GiB: every bucket once instead of every block) */
     const uint64_t pages = ((hi - 1) >> rec_shift) - (lo >> rec_shift) + 1;
     const uint64_t steps = pages > REC_BUCKETS ? REC_BUCKETS : pages;
     for (uint64_t k = 0; k < steps; k++) {
         const unsigned b = pages > REC_BUCKETS ? (unsigned)k : rec_bucket(((lo >> rec_shift) + k) << rec_shift);
-        for (rec_node **pn = &rec_buckets[b]; *pn;) {
-            rec_node *n = *pn;
-            if (n->ctl < lo || n->ctl >= hi) {
-                pn = &n->next;
+        for (copy_prefix **pn = &rec_buckets[b]; *pn;) {
+            copy_prefix *p = *pn;
+            if (p->ctl < lo || p->ctl >= hi) {
+                pn = &p->next;
                 continue;
             }
-            copy_prefix *p = (copy_prefix *)n->copy - 1;
-            p->magic = 0;   /* (no submit names it any more) */
-            live_handle_remove((uint64_t)(uintptr_t)n->copy);
-            dead_copy_add(p, after);
-            *pn = n->next;
-            free(n);
-            ncopies--;
+            *pn = p->next;
+            copy_let_go(p, after);
         }
     }
     ReleaseSRWLockExclusive(&copy_lock);
+    copies_free(gone);
 }
 /* Copies whose control memory the game reused for other data: the console driver's handle is a descriptor written in
    the 64 bytes of control memory a recording takes; a mark written there in its place (the copy's address, and a magic)
@@ -1625,49 +1686,76 @@ static void release_copies(uint64_t lo, uint64_t hi) {
    or calling a recording waited behind it */
 #define SWEEP_EVERY 1024u
 #define SWEEP_SLICE 2688u   /* (65536 / 2688 * 1024: every bucket once in ~25,000 recordings) */
-static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
+/* (longshot) And a slice SWEEP_BATCH buckets at a time, copy_lock taken anew for each batch, once the EndRecording that made
+   it due has let the lock go (sweep_slice): a slice (~2,800 marks read, scattered in guest memory) was swept inside that
+   EndRecording's own hold of the lock, while the other recording threads queued on it. HOS_NVN_REC_OLD=1: as before */
+#define SWEEP_BATCH 128u    /* (21 batches a slice) */
+static unsigned sweep_next;   /* (copy_lock) the next slice's first bucket */
+static int sweep_off(void) {
     static int off = -1;
     if (off < 0) off = env_on("HOS_NVN_NO_SWEEP");
-    if (off || !rec_buckets) return 0;
-    free_dead_copies();
-    const uint64_t after = rx_nvn_pushed() + held_count();
+    return off;
+}
+/* the copies of count buckets from `from` whose mark the game has overwritten, let go; how many (copy_lock held exclusively) */
+static size_t sweep_buckets(unsigned from, unsigned count, uint64_t after) {
     size_t swept = 0;
-    static unsigned next_slice;   /* (the next slice's first bucket) */
-    const unsigned from = next_slice;
-    next_slice = (next_slice + SWEEP_SLICE) % REC_BUCKETS;
-    for (unsigned s = 0; s < SWEEP_SLICE; s++) {
+    for (unsigned s = 0; s < count; s++) {
         const unsigned b = (from + s) % REC_BUCKETS;
-        for (rec_node **pn = &rec_buckets[b]; *pn;) {
-            rec_node *n = *pn;
+        for (copy_prefix **pn = &rec_buckets[b]; *pn;) {
+            copy_prefix *p = *pn;
             uint64_t mark[2];
-            if (!n->marked) {
-                pn = &n->next;
+            if (!p->marked) {
+                pn = &p->next;
                 continue;
             }
-            void *at = hos_guest_range(n->ctl, sizeof mark);
+            void *at = hos_guest_range(p->ctl, sizeof mark);
             if (!at) {
-                pn = &n->next;
+                pn = &p->next;
                 continue;
             }
             memcpy(mark, at, sizeof mark);
-            if (mark[0] == COPY_MARK && mark[1] == (uint64_t)(uintptr_t)n->copy) {
-                pn = &n->next;
+            if (mark[0] == COPY_MARK && mark[1] == (uint64_t)(uintptr_t)(p + 1)) {
+                pn = &p->next;
                 continue;
             }
-            copy_prefix *pre = (copy_prefix *)n->copy - 1;
-            pre->magic = 0;
-            live_handle_remove((uint64_t)(uintptr_t)n->copy);
-            dead_copy_add(pre, after);
-            *pn = n->next;
-            free(n);
-            ncopies--;
+            *pn = p->next;
+            copy_let_go(p, after);
             swept++;
         }
     }
-    static int logged;
-    if (!swept || logged == 12) return 0;
-    logged++;
     return swept;
+}
+/* a sweep's count for the log: 0 but for the first 12 that let copies go (EndRecording writes the line once it has let
+   copy_lock and its virtual core go) */
+static size_t sweep_logged(size_t swept) {
+    static volatile LONG logged;
+    return swept && InterlockedIncrement(&logged) <= 12 ? swept : 0;
+}
+/* the slice due, the dead copies the replay has passed freed first; the count to log (copy_lock held: HOS_NVN_REC_OLD=1, the
+   whole slice in this hold of it) */
+static size_t sweep_overwritten_copies(void) {
+    if (sweep_off() || !rec_buckets) return 0;
+    copies_free(take_dead_copies());
+    const uint64_t after = rx_nvn_pushed() + held_count();
+    const unsigned from = sweep_next;
+    sweep_next = (sweep_next + SWEEP_SLICE) % REC_BUCKETS;
+    return sweep_logged(sweep_buckets(from, SWEEP_SLICE, after));
+}
+/* the slice from `from`, SWEEP_BATCH buckets a hold of copy_lock (not held when called); the count to log, and in *live the
+   copies live after it */
+static size_t sweep_slice(unsigned from, size_t *live) {
+    size_t swept = 0;
+    for (unsigned s = 0; s < SWEEP_SLICE; s += SWEEP_BATCH) {
+        const unsigned count = SWEEP_SLICE - s < SWEEP_BATCH ? SWEEP_SLICE - s : SWEEP_BATCH;
+        const uint64_t after = rx_nvn_pushed() + held_count();
+        AcquireSRWLockExclusive(&copy_lock);
+        copy_prefix *gone = s ? NULL : take_dead_copies();
+        swept += sweep_buckets(from + s, count, after);
+        *live = ncopies;
+        ReleaseSRWLockExclusive(&copy_lock);
+        copies_free(gone);
+    }
+    return sweep_logged(swept);
 }
 NV(nvnCommandBufferAddControlMemory) {
     nvn_cmd *o = CB(P(0));
@@ -1688,7 +1776,7 @@ NV(nvnCommandBufferBeginRecording) {
     if (o->recording) hos_log("nvn: BeginRecording while recording");
     o->recording = 1;
     cmd_rec *r = cmd_host(o);
-    r->cur = r->seg;
+    r->cur = r->seg ? r->seg + REC_HEAD : NULL;   /* (none: cmd_alloc starts one) */
     o->rec_start = o->cmd_used;
     uint8_t *p = cmd_alloc(o, 8);
     put_hdr(p, NOP_BEGIN, 8);
@@ -1706,6 +1794,32 @@ static uint8_t *flatten(const uint8_t *p, size_t n) {
     pre->bytes = sizeof(copy_prefix) + n;
     InterlockedAdd64(&copy_bytes, (LONG64)pre->bytes);
     return out + sizeof(copy_prefix);
+}
+/* (longshot) The finished recording as its handle's copy (r: its command buffer's segment, BEGIN at REC_HEAD, END last).
+   The segment itself becomes the copy, in place, when its block is of the pool class flatten's copy would take: the same
+   memory as before, without copying the recording (EndRecording took 0.62 ms a frame in the Market, 4 cores, 18 Nov; most
+   of it this copy, of the frame's large recordings; docs/cpu-profile.md's "Each recorded command buffer copied when its
+   recording ends"). The command buffer's next recording starts a new segment at the size its recordings needed so far
+   (r->hint). A recording that leaves over half of its segment unused (under 32 KiB: segments start at 64 KiB) is copied,
+   as before, and the segment stays with the command buffer; so is one ended without a BeginRecording (begun 0: the API
+   misused, the segment left as it was). HOS_NVN_REC_OLD=1: always copied */
+static uint8_t *end_copy(cmd_rec *r, int begun) {
+    const size_t used = (size_t)(r->cur - r->seg), n = used - REC_HEAD, cap = (size_t)(r->end - r->seg);
+    if (rec_old()) return flatten(r->seg + REC_HEAD, n);
+    if (used + OP_RESERVE > r->peak) r->peak = used + OP_RESERVE;   /* (what cmd_reserve_rec grew the segment to fit) */
+    const unsigned cls = pool_class(cap);
+    if (!begun || pool_off() || cls > POOL_MAX || cls != pool_class(sizeof(copy_prefix) + n))
+        return flatten(r->seg + REC_HEAD, n);
+    copy_prefix *pre = (copy_prefix *)r->seg;
+    pre->cls = cls;
+    pre->magic = COPY_MAGIC;
+    pre->bytes = sizeof(copy_prefix) + n;
+    InterlockedAdd64(&copy_bytes, (LONG64)pre->bytes);
+    InterlockedAdd64(&seg_bytes, -(LONG64)cap);
+    InterlockedDecrement64(&seg_count);
+    r->seg = r->cur = r->end = NULL;
+    r->hint = seg_cap_for(r->peak);
+    return (uint8_t *)(pre + 1);
 }
 /* (the watches below) the guest's call chain, by frame pointers: "lr < caller < ..." */
 static void guest_chain(Ctx *c, char *b, size_t cap) {
@@ -1736,44 +1850,54 @@ NV(nvnCommandBufferEndRecording) {
     uint8_t *p = cmd_alloc(o, 8);
     put_hdr(p, NOP_END, 8);
     o->hw_used -= 8;
+    const int begun = o->recording != 0;
     o->recording = 0;
-    const cmd_rec *r = cmd_host(o);
-    uint8_t *copy = flatten(r->seg, (size_t)(r->cur - r->seg));
+    uint8_t *copy = end_copy(cmd_host(o), begun);
+    copy_prefix *pre = (copy_prefix *)copy - 1;
     /* the copy is tied to the control memory position the console driver's descriptor would take */
     const uint64_t at = o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
     o->ctl_used += 64;
-    rec_node *n = (rec_node *)malloc(sizeof *n);
-    n->ctl = o->ctl ? at : ~0ull;
-    n->copy = copy;
-    n->marked = 0;
-    if (o->ctl && o->ctl_used <= o->ctl_size) {   /* (the mark in the descriptor's place: see sweep_overwritten_copies) */
+    pre->ctl = o->ctl ? at : ~0ull;
+    pre->marked = 0;
+    if (o->ctl && o->ctl_used <= o->ctl_size) {   /* (the mark in the descriptor's place: see sweep_buckets) */
         const uint64_t mark[2] = {COPY_MARK, (uint64_t)(uintptr_t)copy};
         memcpy(gw(at, sizeof mark), mark, sizeof mark);
-        n->marked = 1;
+        pre->marked = 1;
     }
     AcquireSRWLockExclusive(&copy_lock);
     if (!rec_buckets) {
         const char *e = getenv("HOS_NVN_REC_SHIFT");
         if (e && atoi(e) >= 12 && atoi(e) <= 24) rec_shift = (unsigned)atoi(e);
-        rec_buckets = (rec_node **)calloc(REC_BUCKETS, sizeof *rec_buckets);
+        rec_buckets = (copy_prefix **)calloc(REC_BUCKETS, sizeof *rec_buckets);
     }
-    const unsigned b = rec_bucket(n->ctl);
-    n->next = rec_buckets[b];
-    rec_buckets[b] = n;
+    const unsigned b = rec_bucket(pre->ctl);
+    pre->next = rec_buckets[b];
+    rec_buckets[b] = pre;
     ncopies++;
     live_handle_add((uint64_t)(uintptr_t)copy);
     static uint64_t made;
     const uint64_t recording = ++made;
-    const size_t swept = recording % SWEEP_EVERY == 0 ? sweep_overwritten_copies() : 0;
+    size_t swept = 0;
+    unsigned sweep_from = ~0u;   /* (a slice due: swept once the lock is let go, but with HOS_NVN_REC_OLD=1) */
+    if (recording % SWEEP_EVERY == 0) {
+        if (rec_old()) {
+            swept = sweep_overwritten_copies();
+        } else if (!sweep_off()) {
+            sweep_from = sweep_next;
+            sweep_next = (sweep_next + SWEEP_SLICE) % REC_BUCKETS;
+        }
+    }
     const int report = recording % 50000 == 0;
     const size_t live_copies = (report || swept) ? ncopies : 0;
     ReleaseSRWLockExclusive(&copy_lock);
+    size_t swept_live = live_copies;
+    if (sweep_from != ~0u) swept = sweep_slice(sweep_from, &swept_live);
     if (report || swept) {
         /* stderr can block for hundreds of milliseconds. Other recorders and guests pinned to
            this thread's virtual core must be able to run while the line is being written. */
         const int away = hos_vcore_away();
         if (swept)
-            hos_log_at(HOS_LOG_DEBUG, "nvn: %zu copies of recordings whose control memory was reused let go (%zu live)", swept, live_copies);
+            hos_log_at(HOS_LOG_DEBUG, "nvn: %zu copies of recordings whose control memory was reused let go (%zu live)", swept, swept_live);
         if (report)
             hos_log("nvn: %llu recordings made, %zu live copies (%.1f MB), %zu texture copies; %lld command buffers' segments "
                     "(%.1f MB)", (unsigned long long)recording, live_copies, __atomic_load_n(&copy_bytes, __ATOMIC_RELAXED) / 1048576.0,
@@ -1793,8 +1917,17 @@ NV(nvnCommandBufferIsRecording) { RET(CB(P(0))->recording != 0); }
    for it (EndRecording, AddControlMemory) the callers slept on it, about 5% of the time of the job workers on the frame's path in
    the Market (RTX 3090, 7900X, Linux: the SRW lock is a pthread rwlock). A miss is asked again under the lock, as before. A hit
    beside a removal of the same handle (the game calling a recording whose control memory it is adding again) reads the copy's
-   magic, which the removal cleared first; the copy itself is freed only once the replay passes the submits made before it */
+   magic, which the removal cleared first; the copy itself is freed only once the replay passes the submits made before it.
+   (longshot, 18 Nov) The prefix is asked for before the set is looked at (handle_prefetch), so that the two cache misses
+   overlap instead of following each other: nothing is read from it before the set says the handle is live. */
+static void handle_prefetch(uint64_t h, int slot) {   /* (a prefetch never faults, whatever the address; slot: the set's too) */
+    if (rec_old()) return;
+    __builtin_prefetch((const void *)(uintptr_t)(h - sizeof(copy_prefix)));
+    const live_table *t = slot ? __atomic_load_n(&live_pub, __ATOMIC_ACQUIRE) : NULL;
+    if (t) __builtin_prefetch(&t->slots[live_at(h, t->cap)]);
+}
 static void check_handle(uint64_t h) {
+    handle_prefetch(h, 0);
     int live = live_handle_seen(h);
     if (!live) {
         AcquireSRWLockShared(&copy_lock);
@@ -1820,9 +1953,11 @@ static void inline_recording(nvn_cmd *o, uint64_t h) {
     o->hw_used += n;
     o->last_rec = 0;
 }
+/* (longshot) the next handle's prefix and set slot are asked for while this one is copied (handle_prefetch) */
 NV(nvnCommandBufferCallCommands) {
     const uint64_t *h = (const uint64_t *)PN(2, 8ull * (uint32_t)I(1));
     for (int i = 0; i < I(1); i++) {
+        if (i + 1 < I(1)) handle_prefetch(h[i + 1], 1);
         if (nwatch_handles) watch_handle_called(c, h[i], "called");
         inline_recording(CB(P(0)), h[i]);
     }
@@ -1830,6 +1965,7 @@ NV(nvnCommandBufferCallCommands) {
 NV(nvnCommandBufferCopyCommands) {
     const uint64_t *h = (const uint64_t *)PN(2, 8ull * (uint32_t)I(1));
     for (int i = 0; i < I(1); i++) {
+        if (i + 1 < I(1)) handle_prefetch(h[i + 1], 1);
         if (nwatch_handles) watch_handle_called(c, h[i], "copied");
         inline_recording(CB(P(0)), h[i]);
     }

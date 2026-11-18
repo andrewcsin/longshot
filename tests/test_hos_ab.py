@@ -16,6 +16,7 @@ It checks:
   that share the table's slots, copies of the name at other addresses);
 - the wired switch flips with the side: HOS_COLLECT_WIDE (1 and 0), both ways round (the switch set in the environment and
   an A/B value of 1);
+- HOS_NVN_REC_OLD flips with it the same way (0 and 1, both ways round; its reader rec_old cut from host/nvn_native.c);
 - the host's sums: frames of 16 ms on side 0 and 18 ms on side 1 give exactly those means and +12.50 %, transitions counted
   apart, the end line written once, and its note when no reader named the switch.
 Then broken variants of host/hos_ab.c must fail: the warm-up ignored, the sides swapped, no settle time after a flip, a frame
@@ -24,6 +25,8 @@ across a flip not a transition, the name not checked, a period of 0 accepted, a 
 The wiring's safety under flips, with the existing check of that switch run while hos_ab_value flips at every call:
 tests/test_collect_wide.py's 400 rounds of random marks and ranges (every walk's pages, their order and the marks left those
 of a plain walk, the 256-mark step and the 32-mark one taking turns).
+HOS_NVN_REC_OLD's: tests/test_nvn_recording_copies.py's six threads with hos_ab_value flipping every 16 reads (every call's
+bytes the callee's, every handle live, nothing left at the end: segments, copies, the dead list).
 The places of the calls (hos_ab_start before the game's threads, hos_ab_present in rx_nvn_present, hos_ab_end in
 hos_close_finish, hos_ab_frame last in vk_host) and the list of wired switches are read from the source.
 
@@ -142,6 +145,7 @@ static int collect_wide(void) {
 @COLLECT_WIDE@
     return wide;
 }
+@REC_OLD@
 
 #define T0 5000000000LL
 #define S(x) ((int64_t)((x) * 1e9 + 0.5))
@@ -265,9 +269,12 @@ static void wired(const char *mode) {
     /* (the normal values, cached by each reader at its first call: before any A/B) */
     const int wide0 = !inverse;
     CHECK(collect_wide() == wide0);
+    const int rec0 = inverse;
+    CHECK(rec_old() == rec0);
     /* (a row a wired switch: its plan, its reader, its two sides) */
     struct { const char *plan; int (*read)(void); int side0, side1; } w[] = {
         {inverse ? "HOS_COLLECT_WIDE=1" : "HOS_COLLECT_WIDE=0", collect_wide, wide0, !wide0},
+        {inverse ? "HOS_NVN_REC_OLD=0" : "HOS_NVN_REC_OLD=1", rec_old, rec0, !rec0},
     };
     const int nw = (int)(sizeof w / sizeof w[0]);
     for (int k = 0; k < nw; k++) {
@@ -342,6 +349,9 @@ BROKEN_C = [
 WIRED = {
     # (read at each walk of the write marks; the pages found, their order and the marks cleared are the same either way)
     "HOS_COLLECT_WIDE": "host/rx_backend.c",
+    # (read at each use; what either way made, the size hints, copies, segments, the dead list and the sweep's next slice,
+    # is what the other takes, and the recordings and what the game is told are the same either way)
+    "HOS_NVN_REC_OLD": "host/nvn_native.c",
     # (read at each barrier sleep and each OR's wake; the game's loop looks at its masks again after a wait or a sleep alike,
     # and a wake skipped while off costs a waiter its 1 ms timeout at most)
     "HOS_OOT_BARRIER_WAIT": "host/oot_barrier.c",
@@ -395,9 +405,12 @@ def c_fixture(cc, tmp):
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     wide = between(backend, "    static int wide_set = -1;", 'hos_ab_value("HOS_COLLECT_WIDE"')
     fixture = FIXTURE.replace("@COLLECT_WIDE@", wide)
+    fixture = fixture.replace("@REC_OLD@", block((ROOT / "host/nvn_native.c").read_text(encoding="utf-8"), "static int rec_old(void) {"))
     source = (ROOT / "host/hos_ab.c").read_text(encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
-    runs = (("main", {}), ("inverse", {"HOS_COLLECT_WIDE": "0"}))
+    runs = (("main", {}),
+            ("inverse", {"HOS_COLLECT_WIDE": "0",
+                         "HOS_NVN_REC_OLD": "1"}))
 
     def build(name, ab_source, broken=False):
         d = Path(tmp) / name
@@ -461,6 +474,41 @@ def flips_collect(cc, tmp):
     if reads != 401 or old != 201:
         fail("the walk's flips: %d reads, %d of them the old walk (401 and 201 expected)" % (reads, old))
     print("write marks' walk flipping between 256 and 32 marks a step at every walk: every walk right (%d reads, %d old)"
+          % (reads, old))
+
+
+def flips_recordings(cc, tmp):
+    """test_nvn_recording_copies.py's six threads with hos_ab_value flipping HOS_NVN_REC_OLD every 16 reads"""
+    t = load("test_nvn_recording_copies")
+    nvn = (ROOT / "host/nvn_native.c").read_text(encoding="utf-8")
+    hos = (ROOT / "host/hos.h").read_text(encoding="utf-8")
+    pieces = [block(hos, "static inline void *hos_guest_range("), block(nvn, "static void *gw("),
+              t.region(nvn, "#define CB(p) ((nvn_cmd *)(p))", "NV(nvnCommandBufferCopyCommands)"),
+              block(nvn, "static void *rec(nvn_cmd *o, uint32_t op, size_t payload)")]
+    text = t.FIXTURE.replace("@PIECES@", "\n".join(pieces))
+    stub = re.compile(r"^static int hos_ab_value\(const char \*name, int normal\) \{[^\n]*$", re.M)
+    main_old = "    frames();\n    lifetime();\n    sweep();\n    threads();\n    finish();\n"
+    if len(stub.findall(text)) != 1 or text.count(main_old) != 1:
+        fail("tests/test_nvn_recording_copies.py's fixture has no hos_ab_value stub or main to change: update the test")
+    text = stub.sub(lambda m: "static volatile long long ab_calls, ab_old;\nstatic int hos_ab_value(const char *name, int normal) {\n"
+                              "    (void)name;\n    if (!((__atomic_add_fetch(&ab_calls, 1, __ATOMIC_RELAXED) >> 4) & 1)) return normal;\n"
+                              "    __atomic_add_fetch(&ab_old, 1, __ATOMIC_RELAXED);\n    return 1;\n}", text)
+    # (the six threads and the end only: the other parts check what one mode does)
+    text = text.replace(main_old, "    threads();\n    finish();\n    printf(\"ab: %lld reads, %lld old\\n\", ab_calls, ab_old);\n")
+    c, exe = Path(tmp) / "rec_flips.c", Path(tmp) / "rec_flips.exe"
+    c.write_text(text, encoding="utf-8")
+    flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter",
+             "-Wno-sign-compare", "-Wno-missing-field-initializers", "-D_CRT_SECURE_NO_WARNINGS"]
+    subprocess.run([cc] + flags + ["-I", str(ROOT / "gpu/render"), str(c), "-o", str(exe)] + ([] if os.name == "nt" else ["-lpthread"]),
+                   check=True, timeout=180)
+    r = subprocess.run([str(exe), "new"], capture_output=True, text=True, timeout=300)
+    m = re.search(r"ab: (\d+) reads, (\d+) old", r.stdout)
+    if r.returncode or not m:
+        fail("the recordings with HOS_NVN_REC_OLD flipping every 16 reads:\n%s%s" % (r.stdout, r.stderr))
+    reads, old = int(m.group(1)), int(m.group(2))
+    if reads < 10000 or not 0.4 < old / reads < 0.6:
+        fail("the recordings' flips: %d reads, %d of them old" % (reads, old))
+    print("recordings with HOS_NVN_REC_OLD flipping every 16 reads: six threads right, nothing left (%d reads, %d old)"
           % (reads, old))
 
 
@@ -589,6 +637,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="hos-ab-") as tmp:
         c_fixture(cc, tmp)
         flips_collect(cc, tmp)
+        flips_recordings(cc, tmp)
         summary_checks(tmp)
     print("PASS: the A/B's parser, schedule, frames, cheap path and sums; the wired switch flips with it and stays right when "
           "flipped at every call; perf.py ab's sides, transitions, warm-up, trims and interval")

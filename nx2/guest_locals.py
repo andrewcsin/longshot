@@ -42,7 +42,11 @@ def local_regs():
 
 
 def local_flags():
-    """the four flags as locals, unless A64_LOCAL_FLAGS=0"""
+    """the four flags as locals, unless A64_LOCAL_FLAGS=0, or the kit's A64_PACKED_FLAGS experiment is set (any value,
+    as the kit's pack_flags reads it): it folds a flag-setting instruction's four stores into a64_set_nzcv(c, ...),
+    which writes the context where localize_regs does not see it, so a later B.EQ would read a stale local Z"""
+    if os.environ.get("A64_PACKED_FLAGS"):
+        return False
     return os.environ.get("A64_LOCAL_FLAGS", "1")[:1] != "0"
 
 

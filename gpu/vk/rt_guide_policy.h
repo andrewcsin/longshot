@@ -33,7 +33,7 @@ inline bool surface_layer(bool depth_test, bool depth_write, uint32_t src_rgb, u
 /// vegetation cards, a translucent surface: alpha blend, depth tested and written). `latesurface=1` takes class 1 as a surface, `latesurface=2` both
 inline uint32_t surface_class(bool depth_test, bool depth_write, uint32_t src_rgb, uint32_t dst_rgb) { return !depth_test || src_rgb != 5 || dst_rgb != 6 ? 0u : depth_write ? 2u : 1u; }
 
-constexpr uint32_t kBindings = 3;   // (the set's storage images: the normal, the albedo, the specular)
+constexpr uint32_t kBindings = 4;   // (the set's storage images: the normal, the albedo, the specular, and (ours, the emission guide: rt_guide_emission.h) the emission, R11G11B10, 0 where no program stored one)
 
 /// The flags byte (the specular image's alpha, flags / 255). 0: no guide
 enum : uint32_t {

@@ -861,6 +861,31 @@ int main() {
         lit.flames_beside_lamps = true;
         lit.eligible(lamps, kept);
         CHECK("with the lamps unused (the path mode): the flame is kept", kept.size() == 1);
+        // sprites are lit only while drawn: a bulb drawn in fewer than kAnchorFrames distinct frames has no light when its draw ends; an anchored bulb (a lantern's, drawn in every frame) is kept while unseen
+        {
+            re::List sprites;
+            re::Stats st;
+            re::Emitter ember, lantern;
+            ember.kind = lantern.kind = re::kBulb;
+            lantern.key = 777, lantern.colour[0] = 1.0f;
+            for (uint64_t frame = 1; frame <= 100; frame++) {   // (the lantern is drawn all 100 frames; each frame a new ember, at a new place: a new key)
+                ember = re::Emitter{};
+                ember.kind = re::kBulb, ember.key = 1000 + frame, ember.colour[0] = 3.0f, ember.place[0] = static_cast<float>(frame) * 0.2f;
+                sprites.note(frame, ember, st), sprites.note(frame, lantern, st);
+                sprites.drop_sprites(frame, st);
+                CHECK("while the ember is drawn its light exists, and the lantern's", sprites.size() == 2 || frame == 1 ? sprites.size() >= 1 : sprites.size() == 2);
+            }
+            CHECK("100 frames of embers: each was dropped with its draw (99 of them: the last is drawn now)", st.sprites_dropped == 99 && sprites.size() == 2);
+            sprites.drop_sprites(101, st);   // (the last ember's draw has ended)
+            CHECK("the last ember is gone, the lantern is kept", sprites.size() == 1 && st.sprites_dropped == 100);
+            CHECK("the lantern, drawn in 100 frames, is anchored: kept while unseen for good", [&] { sprites.drop_sprites(1000, st); return sprites.size() == 1; }());
+            re::List brief;
+            re::Stats st2;
+            lantern.key = 888;
+            for (uint64_t frame = 1; frame <= 10; frame++) brief.note(frame, lantern, st2);
+            brief.drop_sprites(20, st2);
+            CHECK("a bulb drawn in only ten frames is a sprite's: no light when its draw ends", brief.size() == 0 && st2.sprites_dropped == 1);
+        }
         // the control file's words
         re::Live live;
         CHECK("flames is not asked until written (-1: the path mode's default, 1, else 0)", live.flames == -1 && !live.flame_lamp);

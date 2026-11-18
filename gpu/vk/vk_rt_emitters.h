@@ -81,6 +81,10 @@ bool flame_hold();
 /// `rect`: the draw's mesh on the target in fractions of its width and height (x0 y0 x1 y1, rows down), `area` its projected area in pixels of the scene's size (the group of draws whose rectangles overlap is measured
 /// together, vk_rt_path.cpp); a steady draw is not asked for in most frames
 bool measure_take(uint64_t program, uint32_t* slot, uint32_t* need, float rect[4], float* area, bool* behind);
+/// (ours, the EMISSION GUIDE) The draw `measure_take` just handed out is measured on the guide image (the program's own emission term), not on the scene's colour: asked right after it, on the same thread
+bool measure_is_guide();
+/// (ours, the unlit card route) The same for an opaque unlit draw: measured by the colour it wrote, not by a rise
+bool measure_is_after();
 void measure_result(uint32_t slot, const float rgb[3], uint32_t pixels, uint64_t frame, float group_area);
 /// The scene, after a lit draw's material is settled (vk_rt_scene.cpp material_note): the material slot of the geometry the lights this draw made stand on, and whether that slot has an emission
 /// record (the glow family's, or a window's own): the emissive list (rt_emissive.h) says so, the path mode reads the slot's record or its measured mean for the value

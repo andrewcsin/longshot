@@ -149,6 +149,7 @@ struct Live {
     bool emission = true;      // (emission=0|1: a path that lands on a glowing surface takes its glow, and a covered pixel that shows one has it: rt_scene_emission.comp's record, the mean of the glow)
     float emis_clamp = 200.0f; // (emisclamp=<luminance>: the most one hit or pixel adds: a firefly's cap, generous)
     bool refl_skip = true;     // (reflskip=0|1: a lit draw whose pixels the mode covers (it stores guides) does not trace its reflection while the mode is on and shown: the mode overwrites them)
+    bool pane_twin = false;    // (ours: panetwin=0|1: a window pane's rays cross the pane's own surface and its twins (the depth pre-pass model of the glass, its lattice, its frame) and end 5 cm out, the sun's from the far face 2 cm; off: the ends 30 cm out, as before. Not tried in the game yet)
     bool emit_sample = true;   // (emitsample=0|1: step 4: at the primary surface and at each bounce hit, one shadow ray to a point of an emissive light's real triangles, chosen by a reservoir of emitcands candidates of the cell's lights; with emission=1)
     int emit_cands = 8;        // (emitcands=<1-16>: the cell's emissive list holds at most 8 lights: with 8 or more the reservoir takes all of them and is exact)
     bool emis_tint = false;    // (emistint=0|1: a tinted record (alpha 2: #727's sheen writer, the rupees' program and Link's gear) is shown, picked up and sampled as emission: off, it is a reflection term the mode's own specular stands for)
@@ -249,6 +250,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("emistint"))) l.emis_tint = std::atoi(v) != 0;
     else if ((v = value("brightlog"))) l.bright_log = std::atoi(v) != 0;
     else if ((v = value("emitsample"))) l.emit_sample = std::atoi(v) != 0;
+    else if ((v = value("panetwin"))) l.pane_twin = std::atoi(v) != 0;
     else if ((v = value("emitcands"))) l.emit_cands = std::min(std::max(std::atoi(v), 1), 16);
     else if ((v = value("emitgain"))) l.emit_gain = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 1000.0f);
     else if ((v = value("emitfull"))) l.emit_full = std::atoi(v) != 0;
@@ -562,9 +564,11 @@ enum : uint32_t {
     kCntVolFill = 776,                         // (4 words, the fill pass's: cells the frustum updated this frame, cells kept from earlier frames, cells that changed hands (the window moved, or cleared), of those the ones left empty)
     kCntPaneTwin = 780,                        // (4 words, ours: the pane's shadow rays that reached it by crossing its own surface or twins of it (the depth pre-pass model of the glass, its lattice, its frame; the old end 30 cm out stopped these), those stopped by something else (a real blocker); the sun's rays from a pane's far face, the same two)
     kCntPaneTwinEnd = kCntPaneTwin + 3,
-    kCntWords = kCntPaneTwinEnd + 1,
+    kCntEmitGuide = 784,                       // (2 words, ours: the emission guide: covered pixels that took the guide's emission as their own, and the sum of its luminance x 1024)
+    kCntEmitGuideEnd = kCntEmitGuide + 1,
+    kCntWords = kCntEmitGuideEnd + 1,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntEmitHist == 752 && kCntLateReguided == 760 && kCntLateWriting == 761 && kCntEmitAnim == 762 && kCntOcc == 766 && kCntVolume == 768 && kCntVolFill == 776 && kCntPaneTwin == 780 && kCntWords == 784 && kCntWords <= 832, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntEmitHist == 752 && kCntLateReguided == 760 && kCntLateWriting == 761 && kCntEmitAnim == 762 && kCntOcc == 766 && kCntVolume == 768 && kCntVolFill == 776 && kCntPaneTwin == 780 && kCntEmitGuide == 784 && kCntWords == 786 && kCntWords <= 832, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -871,6 +875,11 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
         if (static_cast<size_t>(at) < sizeof buf) {   // (ours, not #727's: a pane's own surface and its twins are crossed: the rays that reached it only by that (the old end 30 cm out stopped them), those stopped by a real blocker)
             std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: window panes' rays cross the pane's own surface and its twins (within %.2f m of its plane, inside its bounds): shadow rays to the pane that reached it through twins %u (stopped by a twin before this), stopped by a real blocker %u; the sun's rays from a pane's far face that reached the sky through twins %u, stopped by a real blocker %u",
                           0.22, c.w[kCntPaneTwin], c.w[kCntPaneTwin + 1], c.w[kCntPaneTwin + 2], c.w[kCntPaneTwin + 3]);
+            at = static_cast<int>(std::strlen(buf));
+        }
+        if (static_cast<size_t>(at) < sizeof buf) {   // (ours, the EMISSION GUIDE: the covered pixels that took the guide's emission as their own)
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: emission guide: %u covered pixels took the emission their program stored (mean luminance %.3f)",
+                          "\n", c.w[kCntEmitGuide], c.w[kCntEmitGuide] ? static_cast<double>(c.w[kCntEmitGuide + 1]) / 1024.0 / c.w[kCntEmitGuide] : 0.0);
             at = static_cast<int>(std::strlen(buf));
         }
     }

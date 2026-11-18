@@ -445,7 +445,7 @@ void test_refusals() {
 }
 
 void test_policy() {
-    check(pol::kBindings == 3, "three images");
+    check(pol::kBindings == 4, "four images (the emission guide is the fourth)");
     check(pol::kFlagKnown == 31 && (pol::kFlagShading | pol::kFlagAlbedo | pol::kFlagF0Fixed | pol::kFlagOrderGuess | pol::kFlagF0Read) == 31, "five flag bits, a byte holds them");
     for (uint32_t f = 0; f < 32; f++) check(pol::flags_of_alpha(pol::flags_to_alpha(f)) == f, "a flags byte survives RGBA8 UNORM");
     check(pol::kind_of(0) == pol::Kind::kNone && pol::kind_of(pol::kFlagShading) == pol::Kind::kShadingOnly && pol::kind_of(3) == pol::Kind::kFull, "kinds");

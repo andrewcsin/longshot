@@ -33,6 +33,8 @@ bool passes(uint64_t program);
 /// The scene, when something that an instance row was made from changed after the row was stored (a window geometry took a slot of its own: the row's instance custom index is the old shared one): the stored rows are written
 /// again at the next frame, as for a changed rule
 void rules_changed();
+/// (ours) How many times what is glass changed (a pick, the words): the emitters' cache of a draw's islands is made again when it moves
+uint64_t epoch();
 /// The path mode's rays' instance mask (suncards): a change makes the stored rows be placed again, so that the count below is complete a frame later
 void set_ray_mask(uint8_t mask);
 /// The scene, for each instance it places: counted against the mask (taken by the old rays, 0x9f, and not by the new)

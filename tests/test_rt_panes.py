@@ -95,7 +95,7 @@ def main():
     need(frame.index("poll_ctl(S);") < frame.index("S.list.eligible(") < frame.index("apply_live(S, frame, eligible);") < frame.index("S.book.update("), "once a frame, before the lights are given")
     need("rt_emitters::relative_cutoff(S.live.relcut, S.scene_light)" in frame, "the relative cutoff reaches the grid's book")
     need("const bool panes = tuning().panes && g_pane_lights.load();" in function(em, "void draw("), "panelights= is live over RX_VK_RT_PANES")
-    need("gap_now(S)" in function(em, "void pane_draw(") and "S.islands.clear();" in function(em, "void poll_ctl(") and "drop_panes()" in function(em, "void poll_ctl("), "islandgap= is live: the panes are made again")
+    need("gap_now(S)" in function(em, "void pane_draw(") and "clear_islands(S);" in function(em, "void poll_ctl(") and "S.islands.clear(), S.evidence.clear();" in em and "drop_panes()" in function(em, "void poll_ctl("), "islandgap= is live: the panes are made again")
     need("S.live.keep >= 0 ? S.list.age(frame, S.live.keep > 0 ? rt_emitters::keep_gone(static_cast<uint32_t>(S.live.keep)) : 0u) : S.list.age(frame, tuning().keep)" in em, "keep= over the environment's")
     lights = (VK / "vk_rt_lights.cpp").read_text(encoding="utf-8")
     need("if (emitters::wants_light_block()) emitters::note_light_block(s);" in function(lights, "void lights_note_draw("), "the light block is read for relcut= only when it is asked for")

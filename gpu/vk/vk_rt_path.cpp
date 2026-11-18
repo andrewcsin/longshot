@@ -243,7 +243,7 @@ struct State {
         rt_flame_mesh::Job job;
     };
     struct FmBatch {   // (the measured draws of a run of consecutive draws into one target: one copy before the first, one reduction after the last)
-        bool on = false, half = false, behind = false;   // (behind: the draws are a glass pane's: the colour before them is what is measured)
+        bool on = false, half = false, behind = false, after = false;   // (behind: the draws are a glass pane's: the colour before them is what is measured; after: opaque unlit draws': the colour they wrote)
         uint64_t frame = 0;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
@@ -545,6 +545,7 @@ bool make_pipes(State& k) {
     b.push_back(kStorage);   // (the sun's history)
     b.push_back(kSampler);   // (the game's light mask: the occlusion, the last binding)
     b.push_back(kSampler);   // (ours: the fog volume's store, after it)
+    b.push_back(kSampler);   // (ours, the EMISSION GUIDE: its image, after that)
     const bool ok = scene_alpha()  ? make_pipe(k.main, RT_PT_ALPHA_COMP_SPV, sizeof RT_PT_ALPHA_COMP_SPV, b, 0, "pass, cut-outs by their bits")
                     : scene_cuts() ? make_pipe(k.main, RT_PT_OMM_COMP_SPV, sizeof RT_PT_OMM_COMP_SPV, b, 0, "pass, micromaps")
                                    : make_pipe(k.main, RT_PT_COMP_SPV, sizeof RT_PT_COMP_SPV, b, 0, "pass");
@@ -572,6 +573,7 @@ bool make_bounce_pipe(State& k, bool with_hit) {
     b.push_back(kStorage);   // (the sun's history)
     b.push_back(kSampler);   // (the game's light mask: the occlusion, the last binding)
     b.push_back(kSampler);   // (ours: the fog volume's store, after it)
+    b.push_back(kSampler);   // (ours, the EMISSION GUIDE: its image, after that)
     VkDescriptorSetLayout second = VK_NULL_HANDLE;
     if (with_hit && !(second = bindless::layout())) return p.tried = true, false;
     const bool fetch = scene_position_fetch();
@@ -603,6 +605,7 @@ bool make_exact_pipe(State& k) {
     b.push_back(kStorage);   // (the sun's history)
     b.push_back(kSampler);   // (the game's light mask: the occlusion, the last binding)
     b.push_back(kSampler);   // (ours: the fog volume's store, after it)
+    b.push_back(kSampler);   // (ours, the EMISSION GUIDE: its image, after that)
     return scene_position_fetch() ? make_pipe(p, RT_PT_HIT_ALPHA_EXACT_FETCH_COMP_SPV, sizeof RT_PT_HIT_ALPHA_EXACT_FETCH_COMP_SPV, b, 0, "pass with the bounce, the hit's colour and the exact test, position fetch", second)
                                   : make_pipe(p, RT_PT_HIT_ALPHA_EXACT_COMP_SPV, sizeof RT_PT_HIT_ALPHA_EXACT_COMP_SPV, b, 0, "pass with the bounce, the hit's colour and the exact test", second);
 }
@@ -928,6 +931,7 @@ void read_ctl(State& k) {
     const bool was_late = k.live.late_keep;
     const bool was_emission = k.live.emission, was_lights = k.live.lights, was_esample = k.live.emit_sample, was_tint = k.live.emis_tint;
     const int was_ecands = k.live.emit_cands;
+    const bool was_ptwin = k.live.pane_twin;
     const float was_ecut = k.live.emit_cut, was_egain2 = k.live.emit_gain;
     const bool was_efull = k.live.emit_full;
     const int was_eacc = k.live.emit_acc, was_ehl = k.live.emit_hl, was_ereuse = k.live.emit_reuse;
@@ -940,7 +944,7 @@ void read_ctl(State& k) {
     for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) any |= pol::live_word(k.live, w) || pd::word(k.dn, w) || nrd::word(w);
     if (k.live.late_probe > 0) k.late_left = k.live.late_probe, k.live.late_probe = 0;   // (lateprobe=<frames>: the probe logs the next frames)
     if (k.live.bounce_alpha != was_bounce || k.live.spec_alpha != was_spec || k.live.flat_from != was_flat || k.live.light_cut != was_cut || k.live.light_floor != was_floor || k.live.late_keep != was_late || k.live.late_surface != was_lsurf || k.live.late_guide != was_lguide || k.live.sun_alpha != was_sun_alpha || k.live.sun_cards != was_sun_cards || k.live.emission != was_emission || k.live.lights != was_lights || k.live.emis_clamp != was_eclamp ||
-        k.live.emis_gain != was_egain || k.live.emis_pattern != was_epattern || k.live.emit_sample != was_esample || k.live.emit_cands != was_ecands || k.live.emit_cut != was_ecut || k.live.emit_gain != was_egain2 || k.live.emit_full != was_efull || k.live.emit_acc != was_eacc || k.live.emit_hl != was_ehl || k.live.emit_reuse != was_ereuse || k.live.hist_bilinear != was_hbil || k.live.mat_occ != was_matocc || k.live.emit_anim != was_eanim || k.live.emis_tint != was_tint)
+        k.live.emis_gain != was_egain || k.live.emis_pattern != was_epattern || k.live.emit_sample != was_esample || k.live.pane_twin != was_ptwin || k.live.emit_cands != was_ecands || k.live.emit_cut != was_ecut || k.live.emit_gain != was_egain2 || k.live.emit_full != was_efull || k.live.emit_acc != was_eacc || k.live.emit_hl != was_ehl || k.live.emit_reuse != was_ereuse || k.live.hist_bilinear != was_hbil || k.live.mat_occ != was_matocc || k.live.emit_anim != was_eanim || k.live.emis_tint != was_tint)
         k.live.reset = true;   // (the cost levers change the picture: the accumulation starts again)
     if (any)
         logf("vk: rt path: switches now: %s, view %d, sun gain %.3f, sky gain %.3f, factor %.4g (0: measured; the factor's quantile %.2f), sky level %.1f, cone %.3f degrees, cap %d, settle %d, log %d",
@@ -1355,13 +1359,13 @@ void fm_finish(VkCommandBuffer cmd, State& k, uint64_t now) {
     float jdata[16 * 4 * 2]{};
     uint32_t* ja = reinterpret_cast<uint32_t*>(jdata);
     for (uint32_t i = 0; i < b.n; i++) {
-        ja[i * 4] = b.jobs[i].slot, ja[i * 4 + 1] = g.group_of[i], ja[i * 4 + 2] = b.jobs[i].res_at, ja[i * 4 + 3] = b.behind ? 3u : 1u;
+        ja[i * 4] = b.jobs[i].slot, ja[i * 4 + 1] = g.group_of[i], ja[i * 4 + 2] = b.jobs[i].res_at, ja[i * 4 + 3] = b.behind ? 3u : b.after ? 5u : 1u;
         jdata[64 + i * 4] = g.share[i], jdata[64 + i * 4 + 1] = g.area[g.group_of[i]];
     }
     vkCmdUpdateBuffer(cmd, k.fm_groups, 0, sizeof gdata, gdata);
     vkCmdUpdateBuffer(cmd, k.fm_jobs, 0, sizeof jdata, jdata);
     full_barrier(cmd, "barrier (rt path: the measured draws' rectangles)");
-    fm_dispatch(cmd, k, b, 1, g.count);
+    fm_dispatch(cmd, k, b, 1, g.count | (b.after ? 256u : 0u));   // (bit 8 of the groups' count: the sums are of the colour written)
     full_barrier(cmd, "barrier (rt path: the measured draws, reduced)");
     fm_dispatch(cmd, k, b, emitters::flame_hold() ? 2 : 3, g.count);
     full_barrier(cmd, "barrier (rt path: the measured draws, written)");
@@ -1398,17 +1402,21 @@ void flame_measure_hook(VkCommandBuffer cmd, State& k, const Program& p, const D
     const bool half = at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_R16G16B16A16_SFLOAT;
     const bool plain = at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     uint32_t slot = 0, need = 0;
-    bool behind = false;
+    bool behind = false, after = false;
     float rect[4] = {0, 0, 0, 0}, area = 0.0f;
     VkImageView src = VK_NULL_HANDLE;
     bool mine = emitters::measure_wanted() && (half || plain) && at.width != 0 && at.height != 0 && (at.color[0]->usage & VK_IMAGE_USAGE_STORAGE_BIT) && dev.push_descriptor && vkCmdPushDescriptorSetKHR &&
                 emitters::measure_take(p.key, &slot, &need, rect, &area, &behind);
     if (mine) {
-        src = game_view(k, at.color[0], VK_IMAGE_ASPECT_COLOR_BIT, at.color_level[0], at.color_layer[0]);
+        if (emitters::measure_is_guide()) {   // (ours, the EMISSION GUIDE: the draw is measured on the guide image, which this frame's patched draws store the program's own emission into, not on the scene's colour: the copy before and the rise after are of it)
+            const guides::Images gi = guides::frame_images();
+            src = gi.valid && gi.emission ? gi.emission : VK_NULL_HANDLE;
+        } else src = game_view(k, at.color[0], VK_IMAGE_ASPECT_COLOR_BIT, at.color_level[0], at.color_layer[0]);
         if (!src || k.fm_n >= kFmDraws) mine = false;
     }
     State::FmBatch& b = k.fm_batch;
-    if (b.on && !(mine && b.frame == now && b.cmd == cmd && b.view == src && b.behind == behind && b.n < rt_flame_mesh::kJobsMax)) {   // (the run of measured draws is over, or this draw is of another target or recording)
+    after = mine && emitters::measure_is_after();   // (ours: an opaque unlit draw's colour, as it wrote it)
+    if (b.on && !(mine && b.frame == now && b.cmd == cmd && b.view == src && b.behind == behind && b.after == after && b.n < rt_flame_mesh::kJobsMax)) {   // (the run of measured draws is over, or this draw is of another target or recording)
         if (b.frame == now && b.cmd == cmd && k.fm_copy.view) {
             disturbed.on = true;
             end_pass(cmd);
@@ -1428,7 +1436,7 @@ void flame_measure_hook(VkCommandBuffer cmd, State& k, const Program& p, const D
             k.fm_format = at.color_format[0];
         }
         full_barrier(cmd, "barrier (rt path: the measured draws' colour, before the run)");
-        b.on = true, b.behind = behind, b.frame = now, b.cmd = cmd, b.view = src, b.half = half, b.width = at.width, b.height = at.height, b.n = 0;
+        b.on = true, b.behind = behind, b.after = after, b.frame = now, b.cmd = cmd, b.view = src, b.half = half, b.width = at.width, b.height = at.height, b.n = 0;
         fm_dispatch(cmd, k, b, 0, 0);
         full_barrier(cmd, "barrier (rt path: the measured draws' colour, copied)");
         if (k.fm_total++ == 0) logf("vk: rt path: measured draws' colour is read from the picture: the target's colour is copied before the first draw of a run of measured draws and compared after the last (program %016llx, slot %u, %ux%u, %s)", static_cast<unsigned long long>(p.key), slot, at.width, at.height, half ? "half floats: a particle layer" : "the scene's colour format");
@@ -1816,7 +1824,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         fr.prev_eye[3] = k.live.motion_dist;
         fr.vol0[0] = k.vol.ran ? static_cast<float>(k.live.volume) : 0.0f, fr.vol0[1] = static_cast<float>(k.live.vol_steps), fr.vol0[2] = k.live.vol_cell, fr.vol0[3] = k.live.vol_gain, fr.vol1[0] = k.vol.known ? k.vol.c4[1] : 0.0f;
         fr.mover[0] = k.live.movers ? 1.0f : 0.0f, fr.mover[1] = static_cast<float>(k.live.move_keep), fr.mover[2] = k.live.move_luma, fr.mover[3] = k.live.move_dist;
-        fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = static_cast<int32_t>(memory), fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0) | (dn_on ? 4 : 0) | ((k.runs & 1) != 0 ? 8 : 0) | (mask_view ? 16 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
+        fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = static_cast<int32_t>(memory), fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0) | (dn_on ? 4 : 0) | ((k.runs & 1) != 0 ? 8 : 0) | (mask_view ? 16 : 0) | (guides.emission ? 32 : 0) | (k.live.pane_twin ? 64 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
         // the frame's two blocks: the full-size pass's, and the scaled indirect pass's (the same but for its kind)
         std::memcpy(k.frames_at + frame_offset(now, 0), &fr, sizeof fr);
         Frame fr_scaled = fr;
@@ -1843,6 +1851,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
             w.stored(k.sunh.view);   // (the sun's history)
             w.sampled(k.point, mask_view ? mask_view : guides.albedo);   // (the game's light mask, scene size: its red the game's occlusion; the albedo guide stands in where there is none, and the frame's bit says not to read it)
             w.sampled(k.point, k.vol.ran && k.vol_store.view ? k.vol_store.view : (k.vol_dummy.view ? k.vol_dummy.view : guides.albedo));   // (ours: the fog volume's store, or its stand-in)
+            w.sampled(k.point, guides.emission ? guides.emission : guides.albedo);   // (ours, the EMISSION GUIDE: its image, or the albedo's as a stand-in; frame bit 32 says whether it is read)
         };
         const VkDescriptorSet second = use_hit ? bindless::set() : VK_NULL_HANDLE;
         const Pipe& pipe = use_exact ? k.hit_exact : use_hit ? k.hit : use_bounce ? k.bounce : k.main;

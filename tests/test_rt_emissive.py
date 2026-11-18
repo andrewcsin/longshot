@@ -53,7 +53,7 @@ def main():
     need("S.emissive" not in em and "io.emissive = S.book.emissive().words;" in em and "update_words(cmd, S.grid_buffer, io.head[7] + io.capacity * rt_emitters::kPatchesMax * rt_emitters::kPatchWords, io.emissive.data(), io.emissive.size());" in lights,
          "the region is written into the grid's buffer when it changed")
     need("emitters::note_draw_slot(m.slot," in scene and "S.window_slots.count(gh) != 0 || (S.emission_owner.count(m.slot) != 0 && S.emission_owner[m.slot] == gh)" in scene, "the scene tells the slot of the draw's lights, and whether it has a record")
-    need("e.withheld = e.kind == rt_emitters::kWindow && (!rt_emitters::window_emission_ok(pd.pane_flat" in em and "if (e.withheld) continue;" in grid, "a withheld draw is not in the list")
+    need("e.withheld = !guided && e.kind == rt_emitters::kWindow && (!rt_emitters::window_emission_ok(pd.pane_flat" in em and "if (e.withheld) continue;" in grid, "a withheld draw is not in the list")
     need("rt_emissive::icosphere(e.place, e.drawn_radius, *ball);" in grid and "e.drawn_radius = d.radius;" in (VK / "rt_emitters_policy.h").read_text(encoding="utf-8"), "a bulb's ball is made from its place and drawn radius")
     need("the emissive list (what the path mode aims rays at)" in em, "the status line")
     need("float rt_emissive_cos_bound(float a, float s)" in glsl and "rt_emissive_cos_bound(dot(N, L), s)" in glsl and "rt_emissive_cos_bound(dot(em.normal, -L), s)" in glsl, "the target's cosines are bounded over the light's extent")

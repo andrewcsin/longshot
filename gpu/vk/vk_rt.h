@@ -254,6 +254,9 @@ std::string water_report();
 bool program_patched(const Program& p);
 /// The guide patch found a specular lookup in the program's fragment module and no diffuse environment lookup (the forward-lit family's mark: its ambient is baked in the vertex attributes)
 bool guides_no_diffuse(uint64_t key);
+/// (ours, the emission guide, rt_guide_emission.h) A lit program whose fragment module stores its own emission term into the guide set's fourth image; else why not (the patch's reason, "" when it was never a lit program with guides)
+bool guides_emission_program(uint64_t key, std::string* why = nullptr);
+std::string guides_emission_summary();
 /// The guide image sets made since the start by scene size ("1280x720 1, 128x128 0"): one each, and no more, when the guides follow the main scene alone
 std::string guides_sets_made();
 /// The surface layers' draws that stored into the real guides since the start

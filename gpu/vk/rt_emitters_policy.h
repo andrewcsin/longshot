@@ -111,6 +111,7 @@ constexpr float kFlameFollow = 0.75f;      // (metres: a flame of the same mesh 
 constexpr uint32_t kParticleSample = 8;     // (instances of a draw read a frame: spread over its instances)
 constexpr float kParticleSpread = 1.5f;     // (metres: the live particles of a draw lie within this radius of their centre: a torch, a stick's flame; a trail of sparks or a dust cloud is wider)
 constexpr float kFairyReach = 0.5f;         // (metres: a particle system whose place is this near a game lamp of the fairy's type is Navi's)
+constexpr uint32_t kAnchorFrames = 45;      // (a bulb drawn in fewer distinct frames than this is a particle's (an ember, a spark, a mote: its place changes, so does its key) and has no light when its draw ends; an anchored emitter (a lantern's bulb) is drawn in all of them and is kept while unseen)
 constexpr uint64_t kFlameGrace = 3;         // (frames a flame's draw may be missing before its light starts to fade: a draw skipped for a frame or two (a partly culled torch, a particle system's burst) must not blink it)
 constexpr uint64_t kFlameFade = 6;          // (frames it then fades over before it is let go: a flame whose draw stopped (a stick burned out) is gone 9 frames after its last draw, about 0.2 s at 43 fps)
 constexpr float kGlassPaneAreaMax = 6.0f;    // (square metres: an island of an opaque glass pane (glasspanes=) larger than this is a wall's face or a floor, not a pane: a window of the temple is about 1 x 2 m)
@@ -286,6 +287,7 @@ struct Emitter {
     uint64_t program = 0;
     uint64_t key = 0;
     uint64_t seen = 0;          // (the frame of its last draw)
+    uint32_t frames_drawn = 0;  // (ours: the distinct frames it was drawn in: a sprite of a particle system is drawn in a few, a lantern's bulb in all of them)
     float shown[3]{};           // (the colour it was drawn with, before the weights: for the log)
     // (a flat pane's real panes, for `panes=point`: at most kPatchesMax, the largest by area; 40 bytes each, 320 in all, per light on the CPU; on the GPU 48 bytes each in the grid's pane region)
     Patch patches[kPatchesMax]{};
@@ -398,6 +400,7 @@ struct Live {
     bool flame_census_all = false;   // (`flamecensus=2`: every blended draw is counted, not only the depth-tested ones that read storage blocks)
     bool flame_census = false;  // (`flamecensus=0|1`: the programs of blended, depth-testing draws that read storage blocks (a flame is a particle system) are counted and their records decoded: rt_flame_census.h)
     bool flame_lamp = false;    // (`flamelamp=1`: a flame next to a game lamp is kept: for the path mode, which does not use the game's lamps)
+    int list_level = 0;         // (`listlevel=0|1`: the emissive cell lists' cut follows the picture's level and a window is weighed by the daylight it passes: not tried in the game yet, 0 the old cut)
     int emit_auto = -1;         // (`emitauto=0|1`: the general rule decides which draws are emitters by the game's own data, not a list: -1 not asked: off, until the census has been looked at)
     int emit_census = 0;        // (`emitcensus=<frames>`: every draw the rule takes and every draw it refuses, with the reason, for that many frames, then once)
     int flame_hold = -1;        // (`flamehold=0|1`: a flame mesh's light is held while its flame is covered and while it is out of view; -1 not asked: on)
@@ -426,6 +429,7 @@ inline bool apply_live_word(const char* word, Live& live) {
         const float v = static_cast<float>(std::atof(word + 8));
         return live.pane_max = std::isfinite(v) && v > 0.0f ? v : 0.0f, true;
     }
+    if (!std::strncmp(word, "listlevel=", 10)) return live.list_level = std::atoi(word + 10) != 0 ? 1 : 0, true;
     if (!std::strncmp(word, "emitauto=", 9)) return live.emit_auto = std::atoi(word + 9) != 0 ? 1 : 0, true;
     if (!std::strncmp(word, "emitcensus=", 11)) return live.emit_census = std::min(std::max(std::atoi(word + 11), 0), 6000), true;
     if (!std::strncmp(word, "flamehold=", 10)) return live.flame_hold = std::atoi(word + 10) != 0 ? 1 : 0, true;
@@ -468,7 +472,7 @@ inline bool apply_live_text(const char* text, Live& live) {
         apply_live_word(all.substr(at, end == std::string::npos ? std::string::npos : end - at).c_str(), live);
         at = end == std::string::npos ? end : all.find_first_not_of(gaps, end);
     }
-    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max || live.flames != before.flames || live.flame_lamp != before.flame_lamp || live.flame_census != before.flame_census || live.flame_census_all != before.flame_census_all || live.window_share != before.window_share || live.glass_panes != before.glass_panes || live.flame_hold != before.flame_hold || live.emit_auto != before.emit_auto || live.emit_census != before.emit_census || live.flame_gain != before.flame_gain || std::memcmp(live.flame_prog, before.flame_prog, sizeof live.flame_prog) != 0;
+    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max || live.flames != before.flames || live.flame_lamp != before.flame_lamp || live.flame_census != before.flame_census || live.flame_census_all != before.flame_census_all || live.window_share != before.window_share || live.glass_panes != before.glass_panes || live.flame_hold != before.flame_hold || live.emit_auto != before.emit_auto || live.list_level != before.list_level || live.emit_census != before.emit_census || live.flame_gain != before.flame_gain || std::memcmp(live.flame_prog, before.flame_prog, sizeof live.flame_prog) != 0;
 }
 /// The scene's light now, in the units a lamp's colour has (the sun's colour is the unit): the luminance of the sun's colour plus that of the hemisphere's ambient times the game's
 /// ambient scale (the light block's words c6[20..22], c6[292..298], c6[272]: the baked probes' light is in no word of it, so by night and under cover this is the sun's or the moon's alone).
@@ -790,7 +794,7 @@ inline bool has_lamp(const float place[3], const std::vector<rt_lights::Lamp>& l
 
 /// The counts of the status line, since the last one
 struct Stats {
-    uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0, flame_follows = 0, flames_gone = 0, flame_refused[6]{}, hold_unseen = 0, hold_released = 0, hold_covered = 0, hold_partial = 0, hold_lamp = 0, hold_merged = 0, below_floor = 0;   // (flame_refused: a textured additive world sprite the program told no flame, by emit::SpriteAnswer)
+    uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0, flame_follows = 0, flames_gone = 0, flame_refused[6]{}, hold_unseen = 0, hold_released = 0, hold_covered = 0, hold_partial = 0, hold_lamp = 0, hold_merged = 0, below_floor = 0, sprites_dropped = 0;   // (flame_refused: a textured additive world sprite the program told no flame, by emit::SpriteAnswer)
     uint64_t window_shapes = 0, window_new = 0, window_refused[kVerdicts]{};   // (the shapes of view-dependent programs' draws: given a light, new, and refused by reason)
 };
 
@@ -805,6 +809,7 @@ public:
         const auto it = by_key_.find(e.key);
         if (it == by_key_.end()) {
             if (by_key_.size() >= cap) return kCapped;
+            e.frames_drawn = 1;
             by_key_.emplace(e.key, e);
             stats.created++;
             if (is_new) *is_new = true;
@@ -814,8 +819,9 @@ public:
         const bool again = have.seen == frame;   // (a second draw of the frame: the stronger stands)
         if (again) stats.merged++;
         if (e.flame) e.moved = std::max(e.moved, have.moved);
+        const uint32_t drawn = have.frames_drawn + (again ? 0u : 1u);
         if (!again || strength(e) > strength(have)) have = e;
-        have.seen = frame;
+        have.seen = frame, have.frames_drawn = drawn;
         return kTaken;
     }
     /// The held flame of this program nearest to `place` within `radius` (centres: a flicker moves a flame's mesh by a few decimetres, never by a torch's spacing): its key, and any other held flame of the program
@@ -888,6 +894,19 @@ public:
     }
     /// A flame exists only while its draw is made: one not drawn for kFlameGrace frames fades over kFlameFade more and is let go (counted in `stats.flames_gone`), unless a game lamp (not the fairy's) within
     /// kFlameConfirm CONFIRMS it stands where it was seen (a wall torch is not drawn while it is out of view; its lamp is in the list all the same): then it is kept. The lamp is never the light
+    /// A sprite's light exists while its draw is made (ours): a bulb that was drawn in fewer than kAnchorFrames distinct frames and not in this one is a particle's, and is let go at once (counted in stats.sprites_dropped); one drawn in
+    /// that many is anchored (a lantern's bulb, a brazier's) and is kept while unseen as before
+    void drop_sprites(uint64_t frame, Stats& stats) {
+        for (auto it = by_key_.begin(); it != by_key_.end();) {
+            const Emitter& e = it->second;
+            if (e.kind == kBulb && !e.flame && !e.sprite && !e.hold && e.frames_drawn < kAnchorFrames && frame > e.seen) {
+                it = by_key_.erase(it);
+                stats.sprites_dropped++;
+                continue;
+            }
+            ++it;
+        }
+    }
     void age_flames(uint64_t frame, const std::vector<rt_lights::Lamp>& lamps, Stats& stats) {
         for (auto it = by_key_.begin(); it != by_key_.end();) {
             Emitter& e = it->second;

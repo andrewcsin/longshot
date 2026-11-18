@@ -31,6 +31,7 @@ struct State {
     std::vector<Inst> insts;                 // (by row of the top level, while probing)
     bool probing = false, pick_now = false;
     std::atomic<uint8_t> ray_mask{0x9f};
+    uint64_t epoch = 0;   // (ours: counts the changes of what is glass: the pick, the words; the emitters' cache of a geometry's islands follows it)
     std::atomic<uint64_t> placed_now{0}, left_now{0};
     uint64_t placed_last = 0, left_last = 0, placed_max = 0, left_max = 0;
     float pick_x = -1.0f, pick_y = -1.0f;
@@ -222,6 +223,13 @@ void rules_changed() {
     State& S = st();
     std::lock_guard lk(S.mu);
     S.dirty = true;
+    S.epoch++;
+}
+
+uint64_t epoch() {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.epoch;
 }
 
 void set_probing(bool on) {
@@ -286,6 +294,7 @@ void pick_draw(uint64_t geometry, uint64_t program) {
     State& S = st();
     std::lock_guard lk(S.mu);
     const bool is_new = S.picked_geometry.insert(geometry).second;
+    if (is_new) S.epoch++;   // (ours: what the emitters kept of a geometry's draws before it was in the set is read again)
     logf("vk: rt glass: glassdraw: the lit draw of program %016llx, geometry %016llx wrote the picked pixel last before the fog: %s", static_cast<unsigned long long>(program), static_cast<unsigned long long>(geometry),
          is_new ? "its geometry is added to the glass set (the emitters' flat window-sized islands of it become windows, glasspanes=1 or more)" : "already in the glass set");
 }

@@ -529,6 +529,8 @@ struct State {
     uint64_t tot_swap = 0, tot_gone = 0, tot_cloth_copies = 0, tot_bound[inst::bound::kReasons]{};   // (ours, not #727's: remembered copies let go since the start, by rule: the line casters_taken_report prints)
     uint64_t warp_frame = 0, st_warp_freed = 0, st_warp_bytes = 0;   // (ours, not #727's: the frame the camera last jumped, and what warp_free_pass freed)
     bool warp_pending = false;
+    uint64_t st_jump_kept = 0, st_jump_cleared = 0, tot_jump_kept = 0, st_cloth_kept = 0, tot_cloth_kept = 0, st_thrash = 0, st_thrash_quick = 0, tot_thrash = 0, tot_thrash_quick = 0, tot_freed_by_us = 0;   // (ours, not #727's: the jumps with no loading screen, the unseen swaying draws placed from their last capture, the bottom levels we freed and built again)
+    std::unordered_map<Geo, uint64_t, GeoHash> freed_at;   // (the geometries our passes freed, and the frame: a build of one is a thrash)
     std::unordered_map<uint64_t, uint32_t> swap_coarser_by_program;   // (ours: the copies kept for a coarser replacer, by program)
     std::unordered_map<uint64_t, uint32_t> swap_by_program;
     uint64_t st_gone = 0, st_gone_proof = 0, st_gone_spared = 0;   // (ours, not #727's: remembered copies let go as replaced by the game since the last line, and by program)
@@ -2838,6 +2840,12 @@ constexpr bool statics_orphaned(uint64_t frame, uint64_t gap_at, uint64_t gap_fr
     return statics && gap_stale && static_frame <= gap_from && frame >= gap_at + kStaticWait;
 }
 
+/// (ours, not #727's) clothkeep=0|1, RX_VK_RT_CLOTH_KEEP=<frames> (default 3600, 0 off): how long a swaying draw's last captured shape stays a caster after the camera's passes stopped issuing it
+uint64_t cloth_keep_frames() {
+    static const uint64_t env = static_cast<uint64_t>(std::clamp(env_int("RX_VK_RT_CLOTH_KEEP", 3600), 0, 600000));
+    return casters::clothkeep_word() == 0 ? 0 : env;
+}
+
 void begin_frame(State& S, uint64_t frame) {
     // (what the frame before drew too late for its own top level is this frame's to place)
     if (frame == S.frame + 1) S.carried = std::move(S.late);
@@ -2845,6 +2853,7 @@ void begin_frame(State& S, uint64_t frame) {
     // (frames with no scene between: a loading screen, another area, whose models stand at the same coordinates)
     if (frame != S.frame + 1)
         S.remembered.clear(), S.skin_notes.clear(), S.gap_from = S.scene_frame, S.gap_at = frame, S.gap_stale = 0;
+    if (frame != S.frame + 1) S.warp_frame = frame, S.warp_pending = true;   // (ours, not #727's: a loading screen is a warp, warp_free_pass)
     if (frame != S.frame + 1) inst::gap();   // (ours, not #727's: the remembered slots go, every row is written again)
     S.late.clear(), S.geos.clear(), S.cam_block = 0, S.cascade_blocks.clear();
     S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.mesh_pending = false, S.omm_arena_used = 0;
@@ -4362,6 +4371,13 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         }
         Blas& b = S.blas[g];
         b.used = frame;
+        if (!b.as && !S.freed_at.empty()) {   // (ours, not #727's: a geometry our passes freed, wanted again: counted, and how soon)
+            if (const auto fr = S.freed_at.find(g); fr != S.freed_at.end()) {
+                S.st_thrash++, S.tot_thrash++;
+                if (frame - fr->second <= 1800) S.st_thrash_quick++, S.tot_thrash_quick++;
+                S.freed_at.erase(fr);
+            }
+        }
         bool stale = !b.built;
         if (b.built && b.queued != frame &&
             (memory_written_since(guest_of(g.vbuf), g.vsize, b.gen) || memory_written_since(guest_of(g.ibuf), ibytes, b.gen)))
@@ -4556,8 +4572,11 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         for (int i = 0; i < 3; i++) jump += (S.cam.eye[i] - S.remembered_eye[i]) * (S.cam.eye[i] - S.remembered_eye[i]);
         std::memcpy(S.remembered_eye, S.cam.eye, sizeof S.remembered_eye);
         if (emitters::wanted()) emitters::camera(S.cam.eye, frame);   // (another area lets our lights go)
-        if (!(jump <= 30.0f * 30.0f)) S.warp_frame = frame, S.warp_pending = true;   // (ours, not #727's: warp_free_pass)
-        if (!(jump <= 30.0f * 30.0f) && !S.preloaded) S.remembered.clear(), S.skin_notes.clear(), inst::release_logged(inst::kRemembered, "the camera jumped more than 30 m"), T.pending.clear(), T.dormant.clear();   // (the last: ours, not #727's)
+        static const bool jump_clear_env = env_int("RX_VK_RT_JUMP_CLEAR", 0) != 0;
+        const int jump_word = casters::jumpclear_word();
+        const bool jump_clear = jump_word >= 0 ? jump_word != 0 : jump_clear_env;   // (ours, not #727's: jumpclear=1 lets the remembered models go at a 30 m jump with no loading screen, as it did: a free camera, a cut between two views of one place is not another area)
+        if (!(jump <= 30.0f * 30.0f) && !jump_clear) S.st_jump_kept++, S.tot_jump_kept += S.remembered.size();
+        else if (!(jump <= 30.0f * 30.0f) && !S.preloaded) S.st_jump_cleared++, S.remembered.clear(), S.skin_notes.clear(), inst::release_logged(inst::kRemembered, "the camera jumped more than 30 m"), T.pending.clear(), T.dormant.clear();   // (the last: ours, not #727's)
         else if (!(jump <= 30.0f * 30.0f)) {   // (ours, not #727's: the preload set stands: what the camera saw is let go, what was marked as the area's is not)
             for (auto r = S.remembered.begin(); r != S.remembered.end();) {
                 if (r->second.preload) {
@@ -5235,6 +5254,22 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (debug_mode()) S.placed_now.push_back({e.program, (int32_t)md.cap, in.mask, 'g', {}});
         S.st_foliage++;
     }
+    {   // (ours, not #727's: clothkeep=0|1, RX_VK_RT_CLOTH_KEEP=<frames> (3600; 0 off): a swaying draw is captured only while the camera's passes issue it; unseen, its last captured shape stays a caster, and is replaced by the next capture)
+        if (cloth_keep_frames() && !S.meshes.empty()) {
+            std::unordered_set<uint64_t> issued;
+            for (size_t mi = 0; mi < frame_draws; mi++) issued.insert(S.mesh_draws[mi].key);
+            for (auto& [key, e] : S.meshes) {
+                if (!e.has_note || !e.b.as || !e.b.built || issued.count(key) || frame - e.b.used > cloth_keep_frames()) continue;
+                static const float world[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+                hit::Why why;
+                const hit::Region bits = cut_bits(e.note, frame, &why);
+                census_src = e.cloth_cascade ? static_cast<int>(casters::kCascadeDraw) : -1;
+                place(e.note, world, e.b.address, false, e.cloth_cascade, 0, bits, why);
+                census_src = -3;
+                S.st_cloth_kept++, S.tot_cloth_kept++;
+            }
+        }
+    }
     if (!skin_jobs.empty()) {
         full_barrier(cmd, "barrier (rt scene: before the skinning)");   // (the game's vertex streams and palettes, as this frame has them)
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.skin);
@@ -5727,7 +5762,7 @@ void scene_present() {
             }
         }
         for (auto it = S.meshes.begin(); it != S.meshes.end();) {
-            if (now - it->second.b.used > 120 && it->second.b.as) drop_blas(S, it->second.b), drop_micromap(S, it->second);
+            if (now - it->second.b.used > (it->second.has_note && cloth_keep_frames() ? cloth_keep_frames() : 120) && it->second.b.as) drop_blas(S, it->second.b), drop_micromap(S, it->second);
             ++it;
         }
         S.blas_budget = budget;

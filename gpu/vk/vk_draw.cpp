@@ -7203,6 +7203,7 @@ static void rt_capture_draw(VkCommandBuffer cmd, NvnState& s, Program& p, const 
 
 /// A draw captured by transform feedback for the ray tracing scene (vk_rt.h scene_xfb_wanted): the draw's own pipeline with
 /// the vertex module the scene part made of its vertex stage (build_graphics takes rt_xfb_vertex in its place), a state each
+static std::atomic<size_t> rt_xfb_pipelines_made{0};   // (ours, not #727's: the capture pipelines alive)
 static VkPipeline rt_xfb_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, VkShaderModule m) {
     static std::mutex mu;
     static std::unordered_map<uint64_t, VkPipeline> made;   // (null: it could not be made, not tried again)
@@ -7223,6 +7224,7 @@ static VkPipeline rt_xfb_pipeline(const Program& p, const NvnState& s, const Tar
     std::lock_guard lk(mu);
     const auto [it, fresh] = made.emplace(key, pl);
     if (!fresh && pl) vkDestroyPipeline(dev.device, pl, nullptr);   // (another thread made it first)
+    else if (pl) rt_xfb_pipelines_made++;
     return it->second;
 }
 /// The same indexed draw once more, nothing rasterized, its positions into the scene part's buffer
@@ -9463,6 +9465,14 @@ void precompile_water_variant(const Program& p, const PipeNote& n) {
     } else if (wmade) vkDestroyPipeline(dev.device, wmade, nullptr);
 }
 
+size_t vk_graphics_pipelines_made(size_t* cloth_capture) {   // (ours, not #727's: vk_internal.h)
+    if (cloth_capture) *cloth_capture = rt_xfb_pipelines_made.load();
+    std::lock_guard lk(note_mu);
+    size_t n = 0;
+    for (const auto& kv : pipelines) n += kv.second && kv.second->pipeline ? 1 : 0;
+    return n;
+}
+
 /// (ours, not #727's) The swaying cloth's capture pipeline for a note whose program the cloth scan flagged: the game's state with the capturing vertex stage (rt_xfb_pipeline), made in the preparation as the capture asks for it in play (the pipeline cache keeps it by the module's code).
 /// It never stops the preparation: no lock of the preparation is held here, a program with no stage is passed over, one whose pipeline the driver refuses is counted with its key, and RX_VK_RT_CLOTH_PREPARE_MAX (6000) pipelines at most are made
 std::atomic<size_t> precompile_cloth_built{0}, precompile_cloth_failed{0}, precompile_cloth_over{0}, precompile_cloth_objects{0};
@@ -9578,6 +9588,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             if (const Program* p = program_find(n->prog, n->variant)) patched += rt::program_patched(*p) ? 1 : 0;
         rt::precompile_report(graphics_n, patched);
     }
+    const VmaSplit split_before = vma_memory_split();   // (ours, not #727's: what the driver holds outside VMA before the notes' pipelines are made, and after)
     size_t cloth_ready = 0;
     if (rt::cloth::prepare_on()) {
         std::vector<std::pair<uint64_t, uint64_t>> note_programs;
@@ -9702,6 +9713,16 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
          "of it the caches opened, the notes and programs read)", programs_n, graphics_n, computes_n, fallbacks_n,
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), read_ms);
     rt::precompile_variants_report(precompile_water_built.load());   // (ours, not #727's)
+    {   // (ours, not #727's: the driver's memory outside VMA, before the notes' pipelines and after: its share per pipeline, and the cloth capture's by that share)
+        const VmaSplit after = vma_memory_split();
+        const int64_t outside_before = static_cast<int64_t>(split_before.used) - static_cast<int64_t>(split_before.blocks), outside_after = static_cast<int64_t>(after.used) - static_cast<int64_t>(after.blocks);
+        size_t cloth_made = 0;
+        const size_t graphics_made = vk_graphics_pipelines_made(&cloth_made);
+        const int64_t grown = outside_after - outside_before;
+        logf("vk: precompile: the driver holds %lld MB outside VMA's blocks before the notes' pipelines and %lld MB after (%+lld MB) with %zu graphics pipelines alive, %zu of them the cloth's capture pipelines, %zu water variants: about %.0f KB a pipeline, the cloth capture's share about %.0f MB (an estimate by count)",
+             static_cast<long long>(outside_before >> 20), static_cast<long long>(outside_after >> 20), static_cast<long long>(grown >> 20), graphics_made, cloth_made, precompile_water_built.load(),
+             graphics_made ? static_cast<double>(grown) / 1024.0 / static_cast<double>(graphics_made) : 0.0, graphics_made ? static_cast<double>(grown) / (1024.0 * 1024.0) * static_cast<double>(cloth_made) / static_cast<double>(graphics_made) : 0.0);
+    }
     logf("vk: precompile: the swaying cloth's capture: %zu capturing vertex stages made, %zu capture pipelines built, %zu not made, %zu over the caps (%zu of the built are of programs fed by an object's own words: RX_VK_RT_CLOTH_PREPARE_OBJECTS 1500, RX_VK_RT_CLOTH_PREPARE_MAX 6000) (the capture is %s, its preparation %s in this environment)", cloth_ready, precompile_cloth_built.load(), precompile_cloth_failed.load(), precompile_cloth_over.load(), precompile_cloth_objects.load(), rt::cloth::fix_on() ? "on" : "off", rt::cloth::prepare_on() ? "on" : "off (RX_VK_RT_CLOTH_PREPARE=0)");   // (ours, not #727's)
     logf("vk: precompile: compute pipelines: %zu kept ready (%zu from the pipeline caches, %zu compiled now), %zu not made",
          cs_cached + cs_compiled, cs_cached, cs_compiled, cs_failed);

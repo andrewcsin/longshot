@@ -27,6 +27,9 @@ int cloth_word();
 int clothscan_word();
 /// The live word warpfree=0|1 (the same file): -1 when it was not said
 int warpfree_word();
+int clothkeep_word();
+int jumpclear_word();
+int idlekeep_word();   // (-1 when not said)
 /// The live word keptgone=0|1: -1 when it was not said
 int keptgone_word();
 /// The live word keptswap=0|1: -1 when it was not said

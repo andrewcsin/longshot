@@ -120,6 +120,11 @@ struct RuntimeInfo {
     /// (longshot) how the fallback's mesh stage lays out its records and its vertex stage reads them
     /// (Backend::SPIRV::MeshFallbackLayout, RX_VK_MESH_FB_LAYOUT); 0: record after record
     u32 mesh_fallback_layout{};
+    /// (#1477 BC-0, RX_VK_MESH_FB_NO_EXPORT=1, test builds only, never on by default) the fallback epilogue keeps the
+    /// records' validity words and the draw's counts but leaves the attribute lines unwritten: the mesh program still runs,
+    /// so the run's frame time says how much of the fallback is the game's decode and how much is our record-export traffic.
+    /// The picture is garbage by design (the vertex stage reads stale payload); a timing instrument, not a rendering mode.
+    bool mesh_fallback_no_export{};
 
     TessPrimitive tess_primitive{};
     TessSpacing tess_spacing{};

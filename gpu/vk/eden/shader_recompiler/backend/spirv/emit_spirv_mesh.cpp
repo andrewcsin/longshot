@@ -238,11 +238,18 @@ void WriteFallbackLines(EmitContext& ctx, Id base, Id taken) {
     const Id records{PushU64(ctx, ctx.mesh_fallback_records_member_index)};
     const Id first{ctx.OpIAdd(ctx.U32[1], ctx.Const(MESH_FALLBACK_HEADER_WORDS), base)};   // (line 0 of record base)
     Loop(ctx, ctx.mesh_fallback_epilogue_word, LocalInvocation(ctx), taken, ctx.mesh_threads, [&](Id k) {
+        const Id at{ctx.OpIAdd(first, k)};   // (line 0 of record base + k)
+        if (ctx.runtime_info.mesh_fallback_no_export) {
+            // (#1477 BC-0, RX_VK_MESH_FB_NO_EXPORT=1, test builds only) the validity word stays and the payload lines do not:
+            // the slots keep the previous frame's payload, so the picture is one frame stale while the run's frame time splits
+            // the game's decode from our record-export traffic
+            StoreWord(ctx, BufferWordAt(ctx, records, at), ctx.Const(1U));
+            return;
+        }
         // (an index byte the program left unwritten is held to the vertex count)
         const Id vertex{Clamped(ctx, ctx.OpLoad(ctx.U32[1], SharedWord(ctx, ctx.mesh_map, ctx.OpIAdd(ctx.U32[1], k, ctx.Const(4U)))),
                                 mesh.max_vertices)};
         const Id primitive{corners == 1 ? k : ctx.OpUDiv(ctx.U32[1], k, ctx.Const(corners))};
-        const Id at{ctx.OpIAdd(ctx.U32[1], first, k)};
         Loop(ctx, ctx.mesh_fallback_epilogue_line, ctx.u32_zero_value, ctx.Const(words), 1, [&](Id word) {
             // (word 0 the validity, 1 .. vertex_lines its vertex's lines, then its primitive's: one load, its index clamped into
             // the region, as word 0 and the lines of the other kind ask for one past it)
@@ -330,6 +337,16 @@ void MeshFallbackEpilogue(EmitContext& ctx) {
         // (record r is corner r % corners of primitive r / corners: its index byte is the map's byte 4 + r)
         const Id record{ctx.OpUDiv(ctx.U32[1], at, ctx.Const(words))};
         const Id word{ctx.OpISub(ctx.U32[1], at, ctx.OpIMul(ctx.U32[1], record, ctx.Const(words)))};
+        // (#1477 BC-0, RX_VK_MESH_FB_NO_EXPORT=1, test builds only) as in the Soa form: the validity word stays, the payload
+        // lines are left as they were. The loop and its arithmetic stay (part of what the arms' difference measures); the
+        // shared-memory load and the VRAM store are what go. An emit-time fork, so only one path exists in the module
+        const bool stub{ctx.runtime_info.mesh_fallback_no_export};
+        if (stub) {
+            If(ctx, ctx.OpIEqual(ctx.U1, word, ctx.u32_zero_value), [&] {
+                StoreWord(ctx, BufferWordAt(ctx, records, ctx.OpIAdd(first, at)), ctx.Const(1U));
+            });
+        }
+        if (!stub) {
         const Id primitive{ctx.OpUDiv(ctx.U32[1], record, ctx.Const(corners))};
         // (an index byte the program left unwritten is held to the vertex count)
         const Id vertex{Clamped(
@@ -347,6 +364,7 @@ void MeshFallbackEpilogue(EmitContext& ctx) {
         const Id line_value{ctx.OpLoad(ctx.U32[1], SharedWord(ctx, ctx.mesh_attributes, index))};
         const Id value{ctx.OpSelect(ctx.U32[1], ctx.OpIEqual(ctx.U1, word, ctx.u32_zero_value), ctx.Const(1U), line_value)};
         StoreWord(ctx, BufferWordAt(ctx, records, ctx.OpIAdd(ctx.U32[1], first, at)), value);
+        }
         ctx.OpBranch(next);
         ctx.AddLabel(next);
         ctx.OpStore(at_var, ctx.OpIAdd(ctx.U32[1], at, ctx.Const((std::max)(ctx.mesh_threads, 1U))));

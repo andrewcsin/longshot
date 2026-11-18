@@ -466,6 +466,7 @@ SW(RX_VK_MENU_SCRIPT, diag, string, "no script", "Plays timed Insert menu key pr
 SW(RX_VK_MESH_ARGS, attempt, bool, "off", "Rewrites indirect mesh draw arguments as {count,1,1,first} outside the pass, replacing the conversion.")
 SW(RX_VK_MESH_COUNT_WORD, tune, int, "0", "Picks which word of an indirect mesh record is copied as the count in the RX_VK_MESH_ARGS rewrite.")
 SW(RX_VK_MESH_FB_LAYOUT, kill, enum, "soa (records line after line)", "aos stores the compute mesh fallback's vertex records one after another instead of line by line.")
+SW(RX_VK_MESH_FB_NO_EXPORT, diag, bool, "off: every record's words are written", "=1 (measurement builds, #1477 BC-0) leaves the fallback records' attribute lines unwritten while their validity words and the draw's counts stay: the picture runs one frame stale, and the arms' difference splits the game's decode from the emulator's record-export traffic. Never on for a player.")
 SW(RX_VK_MESH_FIRST, attempt, bool, "off: task programs do not read the draw's first workgroup", "Native task programs read the draw's first task workgroup through a pushed address (with RX_VK_MESH_ARGS=1).")
 SW(RX_VK_MESH_FIRST_WORD, tune, int, "1", "Picks which word of an indirect mesh record is copied as the first in the RX_VK_MESH_ARGS rewrite.")
 SW(RX_VK_MESH_IND_COUNT_WORD, tune, int, "0", "Picks which word (0-3) of an indirect mesh record holds the count for the conversion.")

@@ -1204,6 +1204,18 @@ uint32_t mesh_fallback_layout() {
     }();
     return layout;
 }
+bool mesh_fb_no_export() {
+    // (#1477 BC-0) the fallback epilogue keeps the records' validity words and the draw's counts but leaves the attribute
+    // lines unwritten, so a run's frame time splits the game's decode from our record-export traffic. The picture is garbage
+    // by design: a timing instrument for test builds, never on for a player, and the name is under the stamp's RX_VK_MESH
+    // sweep so a stubbed module is never read back by a run that did not ask for it
+    static const bool on = [] {
+        const bool v = getenv("RX_VK_MESH_FB_NO_EXPORT") && atoi(getenv("RX_VK_MESH_FB_NO_EXPORT")) != 0;
+        if (v) logf("vk: mesh fallback record export is stubbed (RX_VK_MESH_FB_NO_EXPORT): a measurement build; the picture is garbage");
+        return v;
+    }();
+    return on;
+}
 namespace {
 
 bool reads_c3_2320_bit4(const Shader::IR::Value& v) {   // (BitwiseAnd32 of #4 and GetCbufU32 #3, #2320, through Identity)
@@ -1634,6 +1646,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
             rt.previous_stage_stores.mask.set();
             rt.mesh_fallback = fallback;
             rt.mesh_fallback_capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
+            rt.mesh_fallback_no_export = mesh_fb_no_export();
             const std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_TASK_BIT_EXT), rt, task_t->program, bindings);
             kept.push_back(spirv);
             Stage st;
@@ -1671,6 +1684,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
         mrt.mesh_fallback_task = task_t != nullptr;
         mrt.mesh_fallback_task_threads = task_t ? task_t->program.workgroup_size[0] : 0;
         mrt.mesh_fallback_layout = fallback ? mesh_fallback_layout() : 0;
+        mrt.mesh_fallback_no_export = fallback && mesh_fb_no_export();
         const std::vector<uint32_t> mspirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_MESH_BIT_EXT), mrt, mesh_t->program, bindings);
         kept.push_back(mspirv);
         Stage ms;

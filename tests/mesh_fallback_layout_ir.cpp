@@ -140,8 +140,10 @@ struct Body {
     }
 };
 
-/// layout: -1 leaves RuntimeInfo's unset
-std::vector<u32> Emit(const Shape& s, int layout, bool vertex_stage) {
+/// layout: -1 leaves RuntimeInfo's unset. no_export is #1477 BC-0 (RX_VK_MESH_FB_NO_EXPORT): the epilogue keeps each
+/// record's validity word and the draw's counts and leaves the payload lines unwritten, so the stub fork's SPIR-V must
+/// compile, validate, and emit strictly fewer stores than its full twin
+std::vector<u32> Emit(const Shape& s, int layout, bool vertex_stage, bool no_export = false) {
     ObjectPool<IR::Inst> inst_pool;
     IR::Block block{inst_pool};
     IR::Program program;
@@ -182,6 +184,7 @@ std::vector<u32> Emit(const Shape& s, int layout, bool vertex_stage) {
     rt.mesh_fallback_task = s.task;
     rt.mesh_fallback_task_threads = s.task ? kThreads : 0;
     if (layout >= 0) rt.mesh_fallback_layout = static_cast<u32>(layout);
+    rt.mesh_fallback_no_export = no_export;
     Backend::Bindings bindings{};
     if (!vertex_stage) return EmitSPIRV(profile, rt, program, bindings);
     RuntimeInfo vrt{};
@@ -223,6 +226,40 @@ int main(int argc, char** argv) {
                 const std::string path = std::string(argv[1]) + "/" + s.name + "-" + layout_name + (v ? "-vertex" : "-mesh") + ".spv";
                 std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(code.data()), code.size() * 4);
                 std::printf("%s-%s-%s: %zu words, %zu stores\n", s.name, layout_name, v ? "vertex" : "mesh", code.size(), stores);
+                if (v == 0 && layout_name != std::string("default")) {
+                    // (#1477 BC-0) the stub fork of the same shape and layout: it must compile, validate, and lose the
+                    // shared-memory loads the payload export does (the map's index byte and the attribute region's lines;
+                    // the store count can stay equal: the validity word's store remains, and in aos one OpStore instruction
+                    // served both kinds). The vertex stage is untouched by the switch, so no twin there
+                    const std::vector<u32> stub = Emit(s, layout, false, true);
+                    if (stub.size() < 5 || stub[0] != spv::MagicNumber) {
+                        std::fprintf(stderr, "FAIL: %s %s noexport: no module\n", s.name, layout_name);
+                        return 1;
+                    }
+                    size_t stub_stores = 0, stub_loads = 0, loads = 0;
+                    for (size_t at = 5; at < code.size();) {
+                        const u32 n = code[at] >> 16;
+                        if (!n) return 1;
+                        loads += (code[at] & 0xffff) == u32(spv::Op::OpLoad);
+                        at += n;
+                    }
+                    for (size_t at = 5; at < stub.size();) {
+                        const u32 n = stub[at] >> 16;
+                        if (!n) return 1;
+                        stub_stores += (stub[at] & 0xffff) == u32(spv::Op::OpStore);
+                        stub_loads += (stub[at] & 0xffff) == u32(spv::Op::OpLoad);
+                        at += n;
+                    }
+                    if (stub_stores > stores || stub_loads >= loads) {
+                        std::fprintf(stderr, "FAIL: %s %s noexport: %zu stores/%zu loads, not fewer-loads than the full %zu/%zu\n",
+                                     s.name, layout_name, stub_stores, stub_loads, stores, loads);
+                        return 1;
+                    }
+                    const std::string stub_path = std::string(argv[1]) + "/" + s.name + "-" + layout_name + "-noexport-mesh.spv";
+                    std::ofstream(stub_path, std::ios::binary).write(reinterpret_cast<const char*>(stub.data()), stub.size() * 4);
+                    std::printf("%s-%s-noexport-mesh: %zu words, %zu stores %zu loads (full: %zu stores %zu loads)\n",
+                                s.name, layout_name, stub.size(), stub_stores, stub_loads, stores, loads);
+                }
             }
         }
     }

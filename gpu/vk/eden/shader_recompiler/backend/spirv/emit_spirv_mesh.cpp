@@ -238,7 +238,7 @@ void WriteFallbackLines(EmitContext& ctx, Id base, Id taken) {
     const Id records{PushU64(ctx, ctx.mesh_fallback_records_member_index)};
     const Id first{ctx.OpIAdd(ctx.U32[1], ctx.Const(MESH_FALLBACK_HEADER_WORDS), base)};   // (line 0 of record base)
     Loop(ctx, ctx.mesh_fallback_epilogue_word, LocalInvocation(ctx), taken, ctx.mesh_threads, [&](Id k) {
-        const Id at{ctx.OpIAdd(first, k)};   // (line 0 of record base + k)
+        const Id at{ctx.OpIAdd(ctx.U32[1], first, k)};   // (line 0 of record base + k)
         if (ctx.runtime_info.mesh_fallback_no_export) {
             // (#1477 BC-0, RX_VK_MESH_FB_NO_EXPORT=1, test builds only) the validity word stays and the payload lines do not:
             // the slots keep the previous frame's payload, so the picture is one frame stale while the run's frame time splits
@@ -343,7 +343,7 @@ void MeshFallbackEpilogue(EmitContext& ctx) {
         const bool stub{ctx.runtime_info.mesh_fallback_no_export};
         if (stub) {
             If(ctx, ctx.OpIEqual(ctx.U1, word, ctx.u32_zero_value), [&] {
-                StoreWord(ctx, BufferWordAt(ctx, records, ctx.OpIAdd(first, at)), ctx.Const(1U));
+                StoreWord(ctx, BufferWordAt(ctx, records, ctx.OpIAdd(ctx.U32[1], first, at)), ctx.Const(1U));
             });
         }
         if (!stub) {

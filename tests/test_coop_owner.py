@@ -65,6 +65,7 @@ MUTATIONS = {
     "owners-answer-proves-life": ("coop_owner.c", "if (live) b->heard_ms = now;", "b->heard_ms = now;"),
     "unfit-member-may-own": ("coop_owner.c", "return accepted(o, m) && x->area == b->area && !x->status && listed(o, b, m, now);",
                              "return accepted(o, m) && x->area == b->area && listed(o, b, m, now);"),
+    "unready-may-own": ("coop_owner.c", "return m != b->excluded && fit(o, b, m, now) && !(b->flags[m] & COOP_OBJ_UNREADY);", "return m != b->excluded && fit(o, b, m, now);"),
     "no-listing-cap": ("coop_owner.c", "if (listed_by(o, by, now) >= COOP_OWNER_LIST_CAP) return o->stats.full++, NULL;", ""),
     "epoch-wraps": ("coop_owner.c", "if (b->epoch >= COOP_OWNER_EPOCH_MAX) return;   /* an exhausted epoch never wraps */", ""),
     "area-lead-ignores-status": ("coop_owner.c", "|| o->m[m].area != area || o->m[m].status || !area) continue;", "|| o->m[m].area != area || !area) continue;"),

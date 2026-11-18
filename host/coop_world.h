@@ -122,8 +122,9 @@ typedef struct { uint64_t session, at_ms; uint32_t tokens; } CoopWorldBucket;
 typedef struct { uint64_t area; CoopObjectId id; uint32_t gen; uint8_t kill; } CoopWorldOwn;
 /* an enemy this game lists: the capacity it was listed with (game life points times COOP_WORLD_LIFE_UNIT), the life (generation) it is of, the life
    percentage that life started with, and the facts a life keeps while this game's listing does not: gone (the walk unlisted it: a started or dead life is
-   remembered, any other is freed), forgot (the owner engine was told the life is over). boss: its class is the first listing's (COOP_OBJ_BOSS) */
-typedef struct { CoopObjectId id; uint32_t base, pct, gen; uint8_t used, started, gone, forgot, boss; } CoopWorldEnemy;
+   remembered, any other is freed), forgot (the owner engine was told the life is over). boss: its class is the first listing's (COOP_OBJ_BOSS); ready: a boss's
+   latched readiness; flags: what the last walk said */
+typedef struct { CoopObjectId id; uint32_t base, pct, gen; uint8_t used, started, gone, forgot, boss, ready, flags; } CoopWorldEnemy;
 typedef struct { CoopObjectId id; int member; } CoopWorldAsk;
 /* the owner engine's list counter (PRESENT) and the member id and session it belongs to, as they were when a running engine was dropped (a wait, a stop): the engine made again
    for the same member in the same session goes on from `last`, so the peers take its lists at once (coop_owner_resume) */
@@ -207,6 +208,7 @@ unsigned coop_world_difficulty(const CoopRules *rules);
    placement hash), the game life points it has when it is whole (1..COOP_WORLD_BASE_LIFE_MAX; the first listing's number stands), flags COOP_OBJ_*.
    Its class is the first listing's: a listing with COOP_OBJ_BOSS is a boss (needs COOP_WORLD_BOSSES, and not COOP_WORLD_ENEMIES), any other an ordinary
    enemy (needs COOP_WORLD_ENEMIES, and not COOP_WORLD_BOSSES); a later listing cannot change it, and the owner engine is told the class whatever the flags say.
+   A boss is listed UNREADY until coop_world_enemy_ready says otherwise (below).
    1 when listed, 0 when the room does not share its class, the id, the life or the flags are not valid or
    the table is full. A first listing makes the enemy known to the owner election (whoever lists it can come to own it) and caps any one player's total at
    twice the life. A listing of a life that is over (the room killed it) is 1 and is not offered to the election. An enemy that was unlisted (below) after
@@ -215,10 +217,19 @@ int coop_world_enemy_list(CoopWorld *w, CoopObjectId id, uint32_t base_life, uns
 /* This game no longer has it (the area unloaded it, the actor is gone): an owner says so and the next lister takes it. The totals stay, and a life that
    started or ended is remembered (its percentage; that a listing again is a respawn): call it when the actor leaves, not before. */
 void coop_world_enemy_unlist(CoopWorld *w, CoopObjectId id, uint64_t now);
+/* A boss's readiness, one way: the game side says each walk whether ITS OWN copy of the boss is in the fight (the observation of the adapter: it was seen in
+   the pre-battle state this visit and is out of it). Until it says `ready` the layer lists the boss to the election with COOP_OBJ_UNREADY, whatever flags the
+   walk passed: an unready game is never elected owner, never asked for the object and its copy is held at 1 like any other. Saying ready latches it for the
+   visit and tells the election at once; a later `ready` of 0, a walk's own UNREADY bit and any word of another game (its list, its owner's batch: they describe
+   that game) change nothing. The latch ends with the actor (coop_world_enemy_unlist: a boss that comes back is a new actor), the area, the room's bit or the world;
+   a wait (a member arrives or leaves) does not end it. 1 when the boss is ready now, 0 when it is not, or is not a listed, living boss (an ordinary enemy has no
+   readiness). */
+int coop_world_enemy_ready(CoopWorld *w, CoopObjectId id, int ready, uint64_t now);
 typedef struct {
     int owner;           /* the member that owns it, 0 for none yet (or for a dead one) */
     int mine;            /* this game owns it */
     int boss;            /* it is a boss (listed with COOP_OBJ_BOSS) */
+    int ready;           /* a boss: this game's game side said it is ready (coop_world_enemy_ready; latched for the visit); 0 for an ordinary enemy */
     int started;         /* its life has started (a first total above 0): pct is fixed from then on */
     int killed;          /* a kill of its life is recorded (by anyone, this game included): the life is over */
     unsigned pct;        /* the percentage a hit counts against: the life's own once started, else the one a hit now would start it with */

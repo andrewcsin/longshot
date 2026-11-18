@@ -582,9 +582,13 @@ static void unload(int g, unsigned k) {                /* the actor is gone from
     walking[g][k] = 0;
     coop_world_enemy_unlist(world[g], foe(k), clock_ms);
 }
-static void load_boss(int g, unsigned k, uint32_t base) {   /* this game's walk lists boss k (the class COOP_OBJ_BOSS) from now on */
+static void load_boss_unready(int g, unsigned k, uint32_t base) {   /* this game's walk lists boss k (the class COOP_OBJ_BOSS) from now on; its game side has not said it is ready */
     walking[g][k] = base, walk_flags[g][k] = COOP_OBJ_BOSS;
     coop_world_enemy_list(world[g], foe(k), base, COOP_OBJ_BOSS, clock_ms);
+}
+static void load_boss(int g, unsigned k, uint32_t base) {   /* ... and has said it is ready (the walk then lists it without UNREADY) */
+    load_boss_unready(g, k, base);
+    assert(coop_world_enemy_ready(world[g], foe(k), 1, clock_ms) == 1);
 }
 static uint32_t hit(int g, unsigned k, uint32_t damage) { return coop_world_enemy_hit(world[g], foe(k), damage, 0, clock_ms); }
 static CoopWorldEnemyView view_of(int g, unsigned k) {
@@ -602,6 +606,10 @@ static CoopOwnerObject *object_of(int g, unsigned k) {   /* the owner engine's r
     for (unsigned i = 0; i < COOP_OWNER_OBJECTS; i++)
         if (world[g]->owner.o[i].used && world[g]->owner.o[i].id.key == foe(k).key) return &world[g]->owner.o[i];
     return NULL;
+}
+static int says_unready(int g, unsigned k, int member) {   /* what game g's owner engine has of member's listing of enemy k */
+    const CoopOwnerObject *o = object_of(g, k);
+    return o && (o->flags[member] & COOP_OBJ_UNREADY);
 }
 static uint32_t total_of(int g, unsigned k) { return coop_ledger_total(&world[g]->ledger, foe(k)); }
 static uint32_t own_total(int g, unsigned k) { return coop_ledger_player_total(&world[g]->ledger, foe(k), SESSION[g]); }
@@ -1268,6 +1276,11 @@ enum { LIFE21 = 21, BOSSES = COOP_WORLD_BOSSES, ENEMIES_AND_BOSSES = COOP_WORLD_
 
 static void boss_class_and_bit(void) {
     CoopWorldEnemyView v;
+    /* an ordinary enemy that a later walk lists as a boss in a room that shares only enemies is still the ordinary enemy (listed, not refused as a boss) */
+    join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    step(16);
+    assert(coop_world_enemy_list(world[1], foe(3), LIFE4, 0, clock_ms) == 1 && coop_world_enemy_list(world[1], foe(3), LIFE4, COOP_OBJ_BOSS, clock_ms) == 1);
+    assert(has_view(1, 3) && !view_of(1, 3).boss);
     /* a room that signs bit 32 only shares bosses and nothing else: no ordinary enemy, no pot */
     join_all(BOSSES, BOSSES, AREA_X, AREA_X);
     step(16);
@@ -1279,6 +1292,8 @@ static void boss_class_and_bit(void) {
     assert(object_of(2, 1) && object_of(2, 1)->owner == 0);
     assert(hit(2, 1, 1) == 2000 && object_of(2, 1)->fight_until_ms >= clock_ms + COOP_OWNER_BOSS_FIGHT_MS);
     load_boss(1, 1, LIFE21);
+    /* a boss that a later walk lists without the flag is the same boss: its class is the first listing's, not this walk's */
+    assert(coop_world_enemy_list(world[1], foe(1), LIFE21, 0, clock_ms) == 1 && view_of(1, 1).boss);
     load_boss(1, 2, LIFE21), load_boss(2, 2, LIFE21);
     step(4000);
     v = view_of(1, 1);
@@ -1357,6 +1372,109 @@ static void boss_class_and_bit(void) {
     coop_world_room(world[1], &room[1], clock_ms);
     assert(!has_view(1, 3) && !has_view(1, 4) && object_of(1, 3)->listed_ms[1] == 0 && object_of(1, 4)->listed_ms[1] == 0);
     puts("PASS world bosses: bit 32 shares bosses alone or beside enemies, a boss is listed only by its own bit, its class is the first listing's, it keeps its owner for 60 s, never asks for a hand-over by distance, and leaves the election when the bit goes");
+}
+
+/* ---- bosses (round 3): a game lists its boss UNREADY until its game side says its copy is in the fight; the election never takes an unready game */
+
+static void boss_readiness(void) {
+    CoopWorldEnemyView v;
+    /* A has the lowest session and lists unready, B lists ready: B owns the boss and A never claims it */
+    join_all(BOSSES, BOSSES, AREA_X, AREA_X);
+    step(16);
+    load_boss_unready(1, 1, LIFE21);
+    load_boss(2, 1, LIFE21);
+    assert((object_of(1, 1)->flags[1] & COOP_OBJ_UNREADY) && (object_of(1, 1)->flags[1] & COOP_OBJ_BOSS));
+    assert(!(object_of(2, 1)->flags[2] & COOP_OBJ_UNREADY) && (object_of(2, 1)->flags[2] & COOP_OBJ_BOSS));   /* the election is told at once, not at the next walk */
+    step(4000);
+    v = view_of(1, 1);
+    assert(v.boss && !v.ready && view_of(2, 1).ready);
+    assert(says_unready(1, 1, 1) && !says_unready(1, 1, 2) && says_unready(2, 1, 1) && !says_unready(2, 1, 2));   /* each engine hears both lists */
+    assert(owner_of(1, 1) == 2 && owner_of(2, 1) == 2 && world[1]->owner.stats.claims[COOP_CLAIM_ELECTED] == 0);
+    /* the game that becomes ready later does not take the boss from its owner: the owner changes only on loss */
+    assert(coop_world_enemy_ready(world[1], foe(1), 1, clock_ms) == 1 && view_of(1, 1).ready);
+    step(8000);
+    assert(!says_unready(2, 1, 1) && owner_of(1, 1) == 2 && owner_of(2, 1) == 2 && world[1]->owner.stats.claims[COOP_CLAIM_ELECTED] == 0);
+    leave(2);                                                                    /* and when the owner leaves, the ready game owns it */
+    step(4000);
+    assert(owner_of(1, 1) == 1);
+
+    /* nobody ready: nobody owns the boss; the first game that says it is ready is elected at once, though it has the higher session */
+    join_all(BOSSES, BOSSES, AREA_X, AREA_X);
+    step(16);
+    load_boss_unready(1, 2, LIFE21), load_boss_unready(2, 2, LIFE21);
+    step(10000);
+    assert(owner_of(1, 2) == 0 && owner_of(2, 2) == 0 && world[1]->owner.stats.claims[COOP_CLAIM_ELECTED] == 0 && world[2]->owner.stats.claims[COOP_CLAIM_ELECTED] == 0);
+    assert(coop_world_enemy_ready(world[2], foe(2), 1, clock_ms) == 1);
+    step(1500);
+    assert(owner_of(1, 2) == 2 && owner_of(2, 2) == 2);
+
+    /* ready is latched: a later "not ready" and a walk that still says UNREADY clear nothing; a ready word from the other game (its list, its owner's batch) makes
+       no game ready, and a game that sees an owner is not ready by that */
+    walk_flags[2][2] = COOP_OBJ_BOSS | COOP_OBJ_UNREADY;
+    assert(coop_world_enemy_ready(world[2], foe(2), 0, clock_ms) == 1);
+    step(1000);
+    assert(view_of(2, 2).ready && !says_unready(2, 2, 2) && !says_unready(1, 2, 2) && owner_of(1, 2) == 2);
+    step(5000);
+    assert(!view_of(1, 2).ready && says_unready(1, 2, 1) && !says_unready(1, 2, 2) && says_unready(2, 2, 1));
+
+    /* the visit: a wait (a member arrives or leaves) keeps it; the actor leaving, the game leaving the area, the world stopping and a new life each start it again */
+    hold_rooms(300);
+    accept_rooms(BOSSES);
+    step(600);
+    assert(view_of(2, 2).ready && !says_unready(2, 2, 2));
+    assert(hit(2, 2, 1) == 2000);                          /* (a life that started: its entry is kept when the actor leaves) */
+    unload(2, 2);
+    load_boss_unready(2, 2, LIFE21);
+    step(300);
+    assert(has_view(2, 2) && !view_of(2, 2).ready && view_of(2, 2).started && says_unready(2, 2, 2));
+    assert(coop_world_enemy_ready(world[2], foe(2), 1, clock_ms) == 1 && view_of(2, 2).ready);
+    room[2].area = AREA_Y;
+    step(300);
+    room[2].area = AREA_X;
+    step(500);
+    assert(has_view(2, 2) && !view_of(2, 2).ready);
+    assert(coop_world_enemy_ready(world[2], foe(2), 1, clock_ms) == 1 && view_of(2, 2).ready);
+    room[2].bits = 0, room[2].holding = 0;
+    step(100);
+    assert(!world[2]->running);
+    room[2].bits = BOSSES;
+    step(500);
+    assert(world[2]->running && has_view(2, 2) && !view_of(2, 2).ready);
+    join_all(BOSSES, BOSSES, AREA_X, AREA_X);
+    step(16);
+    load_boss(2, 3, LIFE21);
+    step(1000);
+    assert(hit(2, 3, 21) == 0 && coop_world_enemy_kill(world[2], foe(3), clock_ms) == 1);
+    unload(2, 3);
+    load_boss_unready(2, 3, LIFE21);                       /* the next life of the boss: a new actor */
+    step(300);
+    v = view_of(2, 3);
+    assert(!v.killed && !v.started && !v.ready);
+
+    /* an ordinary enemy has no readiness (its walk's UNREADY goes to the election as it always did); an unlisted, gone or dead boss has none to latch */
+    join_all(ENEMIES_AND_BOSSES, ENEMIES_AND_BOSSES, AREA_X, AREA_X);
+    step(16);
+    /* saying ready tells the election the walk's own flags again (a fight stays a fight), now without UNREADY */
+    assert(coop_world_enemy_list(world[1], foe(9), LIFE21, COOP_OBJ_BOSS | COOP_OBJ_FIGHTING, clock_ms) == 1);
+    assert(object_of(1, 9)->flags[1] == (COOP_OBJ_BOSS | COOP_OBJ_FIGHTING | COOP_OBJ_UNREADY));
+    assert(coop_world_enemy_ready(world[1], foe(9), 1, clock_ms) == 1 && object_of(1, 9)->flags[1] == (COOP_OBJ_BOSS | COOP_OBJ_FIGHTING));
+    assert(coop_world_enemy_list(world[1], foe(4), LIFE4, COOP_OBJ_UNREADY, clock_ms) == 1);
+    assert(coop_world_enemy_ready(world[1], foe(4), 1, clock_ms) == 0 && !view_of(1, 4).ready && says_unready(1, 4, 1));
+    assert(coop_world_enemy_ready(world[1], foe(5), 1, clock_ms) == 0);
+    load_boss(1, 6, LIFE21);
+    unload(1, 6);                                          /* (not started: the entry is forgotten) */
+    assert(coop_world_enemy_ready(world[1], foe(6), 1, clock_ms) == 0);
+    load_boss(1, 8, LIFE21);
+    assert(hit(1, 8, 1) == 2000);
+    unload(1, 8);                                          /* (started: remembered, not listed) */
+    assert(coop_world_enemy_ready(world[1], foe(8), 1, clock_ms) == 0);
+    load_boss_unready(1, 7, LIFE21);
+    assert(hit(1, 7, 21) == 0 && coop_world_enemy_kill(world[1], foe(7), clock_ms) == 1);
+    assert(coop_world_enemy_ready(world[1], foe(7), 1, clock_ms) == 0 && !view_of(1, 7).ready);
+    join_all(0, 0, AREA_X, AREA_X);
+    step(500);
+    assert(!world[1]->running && coop_world_enemy_ready(world[1], foe(1), 1, clock_ms) == 0);
+    puts("PASS world bosses: a boss is listed UNREADY until the game side says ready, an unready game is never elected, ready is latched for the visit (a later not-ready, a walk's UNREADY and another game's word change nothing) and starts again with a new actor, area or world, not with a wait");
 }
 
 static void waiting_keeps_lives(void) {
@@ -1897,6 +2015,7 @@ int main(void) {
     forged_enemy_messages();
     enemy_bit_and_area_changes();
     boss_class_and_bit();
+    boss_readiness();
     waiting_keeps_lives();
     owner_batch();
     late_totals();

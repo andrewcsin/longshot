@@ -2900,6 +2900,12 @@ two-game proof of its round exists; **design** means this text is the contract t
   (`coop_world_enemy_hint` answers 0 and sends no ask: each game's boss has its own body and its own AI toward its own Link, there is no pose for a nearer
   player to take over, and the owner changes only on loss: it leaves the area, loads, is silent for 5 s or no longer lists the boss). A room that stops
   sharing one of the two bits drops that class from the election and keeps the other, and both come back with their totals when the bit does.
+  **Readiness.** A boss is listed `UNREADY` until the game side says that its own copy is in the fight (`coop_world_enemy_ready`: the adapter saw it in its
+  pre-battle state this visit and it is out of it). The election only takes a game that is fit and not unready, so an unready game is never owner and never
+  asked for the object (its copy is held at 1 like every copy); nobody ready means no owner and nothing decided, and the first game that says it is ready is
+  elected at once. Ready is latched for the visit: a later "not ready", the walk's own flag and any word of another game (its list, its owner's batch: they
+  describe that game) change nothing, and it is read from the actor, never from a flag that progress sync could bring. It ends with the actor leaving (a boss
+  that comes back is a new actor), the area, the room's bit or the world stopping; a wait (a member arrives or leaves) does not end it.
 - **A forged death must not become progress.** A kill or a break is applied only when the signed room rule is present and on for that kind,
   this game has not opted out, the room is accepted and backed up on a normal save (never a temporary copy), the sender is a current
   accepted session in this game's area and fit, the object exists in this game's own listing, and, for a kill, the sender owns the object or

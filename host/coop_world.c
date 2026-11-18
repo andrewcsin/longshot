@@ -187,7 +187,7 @@ static void wait(CoopWorld *w, int self, uint64_t session) {
         for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++) {
             CoopWorldEnemy *e = &w->enemy[i];
             if (!e->used || enemy_killed(w, e)) continue;
-            if (e->started) e->gone = 1;
+            if (e->started || e->ready) e->gone = 1;   /* (a boss that is ready is kept as well: a wait is not a new visit) */
             else memset(e, 0, sizeof *e);
         }
         memset(w->recall, 0, sizeof w->recall);   /* where each member was, as far as this game knew: the engine made again starts with that, not with nobody (coop_owner_recall) */
@@ -559,13 +559,19 @@ static CoopWorldEnemy *enemy_slot(CoopWorld *w) {
     return NULL;
 }
 
+/* What the owner engine is told of an enemy this game lists: the walk's flags with the class: an ordinary enemy is never a boss to the engine, a boss always is, and
+   it is UNREADY until this game says it is ready (coop_world_enemy_ready; the walk's own UNREADY bit is not a boss's readiness, the latch is). */
+static unsigned flags_of(const CoopWorldEnemy *e) {
+    if (!e->boss) return e->flags & ~COOP_OBJ_BOSS;
+    return (e->flags & ~COOP_OBJ_UNREADY) | COOP_OBJ_BOSS | (e->ready ? 0 : COOP_OBJ_UNREADY);
+}
+
 int coop_world_enemy_list(CoopWorld *w, CoopObjectId id, uint32_t base_life, unsigned flags, uint64_t now) {
     CoopWorldEnemy *e = enemy_find(w, id);
     const int boss = e ? e->boss : (flags & COOP_OBJ_BOSS) != 0;   /* its class is the first listing's */
     if (!coop_world_on(w, boss ? COOP_WORLD_BOSSES : COOP_WORLD_ENEMIES) || id.session || !id.key || !base_life || base_life > COOP_WORLD_BASE_LIFE_MAX ||
         (flags & ~COOP_OBJ_FLAGS))
         return 0;
-    flags = boss ? flags | COOP_OBJ_BOSS : flags & ~COOP_OBJ_BOSS;   /* the owner engine is told that class, whatever this walk says */
     int created = 0, fresh = 0;
     if (!e) {   /* the first listing: its life is the one alive (or the one that ended, for a game that learns of a kill it has not seen) */
         if (!(e = enemy_slot(w))) return 0;
@@ -585,7 +591,8 @@ int coop_world_enemy_list(CoopWorld *w, CoopObjectId id, uint32_t base_life, uns
         coop_ledger_cap(&w->ledger, id, 2 * e->base, now);   /* no player's total can be more than twice the life */
         if (coop_ledger_total(&w->ledger, id) > 0) start_life(w, e, 0);   /* the others hit it before this game listed it */
     }
-    if (!coop_owner_list(&w->owner, id, flags, now)) {
+    e->flags = (uint8_t)flags;
+    if (!coop_owner_list(&w->owner, id, flags_of(e), now)) {
         if (created) memset(e, 0, sizeof *e);
         return 0;
     }
@@ -596,15 +603,26 @@ void coop_world_enemy_unlist(CoopWorld *w, CoopObjectId id, uint64_t now) {
     CoopWorldEnemy *e = w->running ? enemy_find(w, id) : NULL;
     if (!e) return;
     coop_owner_unlist(&w->owner, id, now);
+    e->ready = 0;   /* readiness belongs to the actor's body: a boss listed again is a new visit */
     if (e->started || enemy_killed(w, e)) e->gone = 1;   /* a life that started or ended is remembered (its percentage; whether a listing again is a respawn) */
     else memset(e, 0, sizeof *e);
+}
+
+int coop_world_enemy_ready(CoopWorld *w, CoopObjectId id, int ready, uint64_t now) {
+    CoopWorldEnemy *e = enemies_on(w) ? enemy_find(w, id) : NULL;
+    if (!e || !e->boss || e->gone || enemy_killed(w, e)) return 0;   /* (only a listed, living boss has a readiness) */
+    if (ready && !e->ready) {
+        e->ready = 1;   /* latched: nothing below clears it until the actor, the area, the room or the life ends */
+        coop_owner_list(&w->owner, id, flags_of(e), now);   /* the election hears it with the next list, not with the next walk */
+    }
+    return e->ready;
 }
 
 int coop_world_enemy_view(const CoopWorld *w, CoopObjectId id, CoopWorldEnemyView *out) {
     const CoopWorldEnemy *e = enemies_on(w) ? enemy_find(w, id) : NULL;
     if (!e || e->gone || !out) return 0;
     const int owner = coop_owner_owner(&w->owner, id, NULL), killed = enemy_killed(w, e);
-    out->owner = owner, out->mine = owner == w->room.self, out->boss = e->boss, out->started = e->started, out->killed = killed;
+    out->owner = owner, out->mine = owner == w->room.self, out->boss = e->boss, out->ready = e->ready, out->started = e->started, out->killed = killed;
     out->pct = e->started ? e->pct : coop_world_life_pct(w->room.difficulty, coop_world_players(w));
     out->total = killed ? 0 : coop_ledger_total(&w->ledger, id);
     out->remaining = killed ? 0 : remaining_of(w, e);

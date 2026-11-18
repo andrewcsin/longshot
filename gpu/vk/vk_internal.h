@@ -354,7 +354,7 @@ void memory_note_gpu_write(uint64_t gpu, uint64_t size);
 uint64_t vk_timeline_completed();
 /// A future submission completion covering images retired during replay; zero: no safe value.
 uint64_t vk_retirement_value();
-void vk_timeline_wait(uint64_t v);
+void vk_timeline_wait(uint64_t v, std::source_location from = std::source_location::current());   // (from: ours, not #727's: the caller, for the waits by caller line)
 /// (vk_replay.cpp) Waits (at most timeout_ns) for one part of a submission recorded so far (Recording::part, as memory_recording_part
 /// gives it) to be done on the GPU: 1 when it is, 0 when the wait ran out, -1 when that part cannot be waited for (the recordings
 /// have no timeline of their own, RX_VK_PER_QUEUE_FENCES=0, no part number, or the part is not known)
@@ -439,6 +439,9 @@ struct VmaSplit {
 VmaSplit vma_memory_split();
 /// (ours, not #727's) The graphics pipelines made so far (the notes', the first sight's) and, of them, the swaying cloth's capture pipelines: what the driver holds outside VMA is mostly their code
 size_t vk_graphics_pipelines_made(size_t* cloth_capture, size_t* cloth_let_go = nullptr);
+/// (ours, not #727's) vk_texture.cpp: the sparse textures' memory chunks alive (64 MB at least each, outside VMA)
+int64_t vk_sparse_chunks_alive();
+void vk_sparse_chunk_delta(int n);
 /// (ours, not #727's) vk_rt_casters.cpp: the textures' squeeze line in the path-traced mode (vramline=<pct>, RX_VK_RT_VRAM_LINE 86), and what the lower line took: passes, MB over it
 uint64_t rt_vram_line_pct(uint64_t base_pct, uint64_t used, uint64_t allowed);
 void rt_vram_line_stats(uint64_t* passes, uint64_t* excess_mb);   // (the image pools' blocks: what they hold, and their free ranges)

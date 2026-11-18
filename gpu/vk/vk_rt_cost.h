@@ -3,18 +3,28 @@
 // instances by distance from the camera, class and age. Off by default: with it off every hook is one load. Ours, not #727's.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 
 #include "vk_internal.h"
 
 namespace mkwvk::rt::cost {
 
-/// RX_VK_RT_COST=1, read once
-bool on_read();
-inline bool on() {
-    static const bool v = on_read();
-    return v;
+/// RX_VK_RT_COST: unset (the default) times one frame in 8 and says the means every 600 presents in one line, sorted (the sampled frames only: the flag changes at a present, so a frame is timed whole or not at all); 1 every frame; 0 none.
+/// With a frame not timed every hook is one load
+int mode_read();
+inline bool enabled() {
+    static const int m = mode_read();
+    return m != 0;
 }
+inline std::atomic<bool>& frame_flag() {
+    static std::atomic<bool> f{false};
+    return f;
+}
+/// Whether this frame is timed
+inline bool on() { return frame_flag().load(std::memory_order_relaxed); }
+/// At a frame's end (scene_present): decides whether the next one is timed
+void frame_next(uint64_t presents);
 
 /// The time scene_tlas took inside a hook (the first call of the frame is made from mask_before_draw's): the hook's time is without it
 inline int64_t& nested() {
@@ -41,6 +51,7 @@ enum Hook : int {
     kXfb,           // (scene_xfb_wanted, asked of each draw)
     kDispatch,      // (mask, gi and reflections after a compute dispatch)
     kPresent,       // (scene_present, mask_present, gi_present: a frame's end)
+    kCloth,         // (xfb_cloth_note: the swaying cloth's capture asked of a draw; inside scene_note_draw's time)
     kHookCount
 };
 void add(Hook h, int64_t ns);
@@ -62,6 +73,7 @@ struct Acc {
     int64_t hooks = 0;       // (of it: hit::place, hit::tally, hrec::place)
     int64_t flush = 0;       // (the instances' upload and hit::flush, hrec::flush)
     int64_t total = 0;       // (scene_tlas)
+    int64_t cloth_keep = 0;  // (ours: the unseen swaying draws placed from their last capture)
     uint64_t near_calls = 0, near_kept = 0, placed = 0, flush_bytes = 0, frames = 0;
     uint64_t own = 0, statics = 0, remembered_n = 0;   // (entries looked at in a frame: notes and carried, statics, the remembered map)
     uint64_t dist[4][6]{};   // (kept instances placed, by class (caster, blocker, cutout, other) and distance from the eye: 25, 50, 100, 200, 400 m, over)

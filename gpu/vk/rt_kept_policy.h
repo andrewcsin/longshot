@@ -28,13 +28,14 @@ struct Live {
     int vramline = -1;        // (vramline=<pct>: the driver's count, in percent of what it allows, above which the textures give up the excess in the path-traced mode, 50 to 99; -1 not said: RX_VK_RT_VRAM_LINE, default 86; 0 leaves the replay's own line)
     int glassintake = -1;     // (glassintake=0|1: a lit draw of a window program that writes no depth is taken as an ordinary camera instance, vk_rt_scene.cpp; -1 not said: RX_VK_RT_GLASS_INTAKE, default on)
     int preupgrade = -1;      // (preupgrade=0|1: a lit draw with a cut-out gives its cut-out to the instances of its geometry the pre-pass made as solid; -1 not said: RX_VK_RT_PRE_UPGRADE, default on)
+    int budgetkeep = -1;      // (budgetkeep=0|1: over the bottom levels' budget only the bottom levels nothing refers to are freed, up to a quarter more than the budget; -1 not said: RX_VK_RT_BUDGET_KEEP, default on)
     int cloth = -1;           // (cloth=0|1: the swaying cloth's capture, vk_rt_cloth.h; -1 not said: the environment's, default on)
 };
 
 /// Whether two states of the words are the same (the line that confirms a changed word)
 inline bool same(const Live& a, const Live& b) {
     return a.keptclass == b.keptclass && a.keepall == b.keepall && a.keptswap == b.keptswap && a.keptgone == b.keptgone && a.clothscan == b.clothscan && a.warpfree == b.warpfree && a.clothkeep == b.clothkeep &&
-           a.jumpclear == b.jumpclear && a.idlekeep == b.idlekeep && a.cloth == b.cloth && a.vramline == b.vramline && a.glassintake == b.glassintake && a.preupgrade == b.preupgrade;
+           a.jumpclear == b.jumpclear && a.idlekeep == b.idlekeep && a.cloth == b.cloth && a.vramline == b.vramline && a.glassintake == b.glassintake && a.preupgrade == b.preupgrade && a.budgetkeep == b.budgetkeep;
 }
 
 /// The words of a control file's text (any words but these are not ours and are left alone); true when one of ours changed the state. `keepall_now` is set to the word's value when it was written
@@ -80,6 +81,9 @@ inline bool apply_text(const std::string& text, Live& l, int* keepall_now = null
         } else if (w.rfind("preupgrade=", 0) == 0) {
             const int v = std::atoi(w.c_str() + 11) != 0 ? 1 : 0;
             if (v != l.preupgrade) l.preupgrade = v, changed = true;
+        } else if (w.rfind("budgetkeep=", 0) == 0) {
+            const int v = std::atoi(w.c_str() + 11) != 0 ? 1 : 0;
+            if (v != l.budgetkeep) l.budgetkeep = v, changed = true;
         } else if (w.rfind("cloth=", 0) == 0) {
             const int v = std::atoi(w.c_str() + 6) != 0 ? 1 : 0;
             if (v != l.cloth) l.cloth = v, changed = true;

@@ -21,6 +21,7 @@ struct Row {
     uint64_t seen = 0;
     bool mesh = false;
     bool captured = false;   // (a swaying-cloth draw taken by transform feedback)
+    int captured_cut = 0;    // (ours, not #727's: its note: 0 solid (no cut-out), 1 a cut-out with its baked bits, 2 a cut-out without bits, 3 kept from its last capture: not drawn this frame)
     uint8_t real = kept::kShadowOnly;   // (rt_kept_policy.h Real)
     uint64_t frame = 0;                 // (the present it was placed at: a fresh row is of this frame only)
 };
@@ -116,6 +117,7 @@ int jumpclear_word() { return st().live.jumpclear; }
 int idlekeep_word() { return st().live.idlekeep; }
 int vramline_word() { return st().live.vramline; }
 int glassintake_word() { return st().live.glassintake; }
+int budgetkeep_word() { return st().live.budgetkeep; }
 int preupgrade_word() { return st().live.preupgrade; }   // (read without the lock: an int written by poll once a frame)
 bool keptclass() { return st().live.keptclass; }   // (read without the lock: a bool written by poll once a frame)
 
@@ -123,7 +125,8 @@ bool poll(uint64_t presents) {
     State& S = st();
     std::lock_guard lk(S.mu);
     static const bool first = [&] {
-        if (const char* e = getenv("RX_VK_RT_KEPTCLASS")) S.live.keptclass = atoi(e) != 0;
+        const char* e = getenv("RX_VK_RT_KEPTCLASS");
+        S.live.keptclass = e && *e ? atoi(e) != 0 : true;   // (default ON since the pond of 2026-11-18: with it off a kept model carries the caster class 0x80, which the reflection rays (mask 0x17) do not take, so the models the mirror sees and the camera does not drew in and out; keptclass=0 or RX_VK_RT_KEPTCLASS=0 turns it off)
         return true;
     }();
     (void)first;
@@ -144,8 +147,8 @@ bool poll(uint64_t presents) {
     int keepall = -1;
     kept::apply_text(now, S.live, &keepall);
     if (!kept::same(was, S.live))   // (every word of ours is confirmed: -1 is not said; the words belong in RX_VK_RT_PT_CTL's file, not in the scene's leave.ctl)
-        logf("vk: rt kept: the path mode's control file now says: keptclass=%d keepall=%d keptswap=%d keptgone=%d cloth=%d clothscan=%d clothkeep=%d warpfree=%d jumpclear=%d idlekeep=%d vramline=%d glassintake=%d preupgrade=%d (-1: not said, the environment's)", S.live.keptclass ? 1 : 0, S.live.keepall, S.live.keptswap,
-             S.live.keptgone, S.live.cloth, S.live.clothscan, S.live.clothkeep, S.live.warpfree, S.live.jumpclear, S.live.idlekeep, S.live.vramline, S.live.glassintake, S.live.preupgrade);
+        logf("vk: rt kept: the path mode's control file now says: keptclass=%d keepall=%d keptswap=%d keptgone=%d cloth=%d clothscan=%d clothkeep=%d warpfree=%d jumpclear=%d idlekeep=%d vramline=%d glassintake=%d preupgrade=%d budgetkeep=%d (-1: not said, the environment's)", S.live.keptclass ? 1 : 0, S.live.keepall, S.live.keptswap,
+             S.live.keptgone, S.live.cloth, S.live.clothscan, S.live.clothkeep, S.live.warpfree, S.live.jumpclear, S.live.idlekeep, S.live.vramline, S.live.glassintake, S.live.preupgrade, S.live.budgetkeep);
     if (keepall >= 0) S.keepall_pending = keepall;
     if (S.live.keptclass != before) logf("vk: rt kept: keptclass is now %d (a remembered model and a static shadow map caster of the camera's geometry carry their own camera class in the path-traced mode)", S.live.keptclass ? 1 : 0);
     return S.live.keptclass != before;
@@ -181,10 +184,10 @@ void note(uint32_t row, int source, const Item& item, uint64_t seen, bool shown)
     }
 }
 
-void mark_captured(uint32_t row) {
+void mark_captured(uint32_t row, int cut) {
     State& S = st();
     std::lock_guard lk(S.mu);
-    if (row < S.rows.size()) S.rows[row].captured = true;
+    if (row < S.rows.size()) S.rows[row].captured = true, S.rows[row].captured_cut = cut;
 }
 
 void note_mesh(uint32_t row, int source, uint32_t triangles, uint32_t mask, uint64_t program) {
@@ -257,7 +260,7 @@ std::string describe(uint32_t row, uint64_t now, bool brief) {
     char text[900];
     int at = 0;
     const auto put = [&](const char* fmt, auto... a) { at += std::snprintf(text + at, sizeof text - static_cast<size_t>(at), fmt, a...); };
-    if (r.captured) put("a swaying-cloth draw taken by transform feedback this frame, its bottom level the captured triangles (the rest shape's cut-out bits go with it); ");
+    if (r.captured) put(r.captured_cut == 3 ? "a swaying-cloth draw NOT drawn this frame: its last captured shape stands (clothkeep), with its note's cut-out bits if it had them; " : r.captured_cut == 1 ? "a swaying-cloth draw taken by transform feedback this frame, a CUT-OUT with its baked bits; " : r.captured_cut == 2 ? "a swaying-cloth draw taken by transform feedback this frame, a cut-out WITHOUT bits (whole triangles); " : "a swaying-cloth draw taken by transform feedback this frame, a SOLID note (no cut-out: whole triangles); ");
     if (r.source < 0) put("placed as the camera's draw%s", r.mesh ? " (a mesh-shader draw: no object block or matrix)" : "");
     else {
         put("placed as %s", source_name(static_cast<uint8_t>(r.source)));

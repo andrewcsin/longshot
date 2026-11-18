@@ -312,6 +312,7 @@ void queue_flush_poll() {
 } // namespace
 namespace {
 void wait_value(uint64_t v) {
+    const gpu_wait_stats::Tag tag(__FILE__, __LINE__);   // (ours, not #727's)
     queue_flush_for(FR_VALUE);
     VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
     wi.semaphoreCount = 1;
@@ -322,8 +323,9 @@ void wait_value(uint64_t v) {
 bool wait_recorded(uint64_t f, uint64_t timeout_ns, int* ok);
 } // namespace
 uint64_t vk_timeline_completed() { return timeline ? completed() : 0; }
-void vk_timeline_wait(uint64_t v) {   // (at most 250 ms: a submission held back behind the caller's thread goes on without it)
+void vk_timeline_wait(uint64_t v, std::source_location from) {   // (at most 250 ms: a submission held back behind the caller's thread goes on without it)
     if (!timeline || completed() >= v) return;
+    const gpu_wait_stats::Tag tag(from.file_name(), from.line());   // (ours, not #727's: the waits by caller)
     // (a burst recording whose write-back stamped wb_pages with burst_value does not advance `timeline` while an older queue
     // submission is stopped at an event wait; wait on `rec_timeline` where that recording actually signalled completion)
     int ok = 0;
@@ -3026,6 +3028,7 @@ static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {
     wi.pSemaphores = &rec_timeline;
     wi.pValues = &seq;
     {
+        const gpu_wait_stats::Tag tag(__FILE__, __LINE__);   // (ours, not #727's: wait_recorded)
         FpsWait fw(fps_stats::kGpuWait);   // (the FPS counter's Breakdown)
         *ok = vkWaitSemaphores(dev.device, &wi, timeout_ns) == VK_SUCCESS;
     }
@@ -3109,6 +3112,7 @@ int wait(uint64_t f, uint64_t timeout_ns) {
     queue_flush_for(FR_WAIT);
     VkResult res;
     {
+        const gpu_wait_stats::Tag tag(__FILE__, __LINE__);   // (ours, not #727's)
         FpsWait fw(fps_stats::kGpuWait);
         res = vkWaitSemaphores(dev.device, &wi, timeout_ns);
     }
@@ -3208,6 +3212,7 @@ bool readback_wait_value(uint64_t v) {
     wi.semaphoreCount = 1;
     wi.pSemaphores = &timeline;
     wi.pValues = &v;
+    const gpu_wait_stats::Tag tag(__FILE__, __LINE__);   // (ours, not #727's: the capture's wait)
     if (vkWaitSemaphores(dev.device, &wi, (uint64_t)limit_ms * 1000000ull) != VK_TIMEOUT) return true;
     static std::atomic<int> logged{0};
     if (logged++ < 8)
@@ -4014,6 +4019,20 @@ void log_frame_stats() {
                   waits[gpu_wait_stats::kQuery]) * scale,
                  waits[gpu_wait_stats::kFence] * scale, waits[gpu_wait_stats::kTimeline] * scale,
                  waits[gpu_wait_stats::kIdle] * scale, waits[gpu_wait_stats::kQuery] * scale);
+            {   // (ours, not #727's: the same waits by caller, the longest first: ms a frame (sum across threads), waits a frame, the longest single wait in ms)
+                auto rows = gpu_wait_stats::take_sites();
+                std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.ns > b.ns; });
+                std::string line;
+                for (size_t i = 0; i < 8 && rows[i].ns > 0; i++) {
+                    const char* name = rows[i].file ? rows[i].file : "?";
+                    for (const char* c = name; *c; c++)
+                        if (*c == '/' || *c == '\\') name = c + 1;
+                    char one[200];
+                    std::snprintf(one, sizeof one, "%s%s:%u %.2f ms (%.1f waits, longest %.1f ms)", line.empty() ? "" : "; ", name, rows[i].line, static_cast<double>(rows[i].ns) * scale, static_cast<double>(rows[i].waits) / 120.0, static_cast<double>(rows[i].longest) / 1e6);
+                    line += one;
+                }
+                logf("vk: host waits by caller: %s", line.empty() ? "none" : line.c_str());
+            }
         }
         draw_skip_report(120.0);
         {   // (longshot: the full barriers recorded and the ones left out as the second of two in a row, RX_VK_BARRIER_DEDUPE_OFF=1)

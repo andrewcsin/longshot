@@ -123,7 +123,7 @@ void note_placed(const Placed& p) {
 bool is_window(uint64_t program) {   // (ours, not #727's: the scene's pane intake)
     State& S = st();
     std::lock_guard lk(S.mu);
-    return S.windows.count(program) != 0;
+    return S.windows.count(program) != 0 || S.picked.count(program) != 0 || std::find(S.live.extra.begin(), S.live.extra.end(), program) != S.live.extra.end();   // (the programs the emitters found, a glasspick's and the control file's extra list, whatever the glass mode says: the pane intake takes their lit draws)
 }
 
 bool poll() {

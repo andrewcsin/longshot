@@ -219,9 +219,13 @@ static int bt_gives(ProgressWrite *w, uint32_t hash) {
     const CoopApply a = {0, COOP_CAT_PROGRESS, hash, 1};
     return progress_write(w, &a);
 }
-static int bt_ask(ProgressWrite *w) {
+static int bt_ask_here(ProgressWrite *w) {   /* in the scene the flags came in: no scene has loaded since */
     const CoopApply a = {.cat = COOP_CAT_N, .hash = BOSS_ASK};
     return progress_write(w, &a);
+}
+static int bt_ask(ProgressWrite *w) {         /* after the next scene has loaded (a load counts a scene change, area_generation) */
+    G.area_generation++;
+    return bt_ask_here(w);
 }
 
 /* the sets one frame must make for b now: its proof flags and the rest of its end set not at the value the end leaves them at, in the order
@@ -345,6 +349,23 @@ static void check_boss(Ctx *c, const BossT *b) {
     CHECK_B(bt_gives(&w, b->proof[0].hash) == 0 && bt_ask(&w) == 0 && nsets == made, b);   /* given once: the room's value of a flag the game shows is not held again */
     CHECK_B(bt_lines("its end set is given in one frame") == 1, b);
 
+    /* never in the scene the proof became whole in (K6): the end set waits for the next scene to load, then is given whole, once; a last flag that comes after a load waits for the one after */
+    bt_world(c, (BossWorld){0});
+    for (int i = 0; i < np; i++) bt_gives(&w, b->proof[i].hash);
+    for (int k = 0; k < 6; k++) CHECK_B(bt_ask_here(&w) == 0 && nsets == 0, b);
+    CHECK_B(!strstr(logbuf, "given in one frame") || bt_lines("its end set is given in one frame") == 1, b);
+    G.area_generation++;
+    const int k6 = bt_expected(b, 1, want);
+    CHECK_B(bt_ask_here(&w) == 1 && bt_made(want, k6), b);
+    const int k6made = nsets;
+    CHECK_B(bt_ask_here(&w) == 0 && nsets == k6made, b);
+    bt_world(c, (BossWorld){0});
+    for (int i = 0; i + 1 < np; i++) bt_gives(&w, b->proof[i].hash);
+    G.area_generation++;
+    CHECK_B(bt_gives(&w, b->proof[np - 1].hash) == 0 && bt_ask_here(&w) == 0 && nsets == 0, b);
+    G.area_generation++;
+    CHECK_B(bt_ask_here(&w) == 1, b);
+
     /* the other end flags: an appear flag still set (the fight began and was left) goes back to 0 with the set, an intro played stays */
     bt_world(c, (BossWorld){0});
     for (int k = 0; k < bt_n(b->members, BT_MEMBERS); k++)
@@ -360,6 +381,7 @@ static void check_boss(Ctx *c, const BossT *b) {
         }
 
     /* only outside the boss's dungeon and in no event: a game in the fight keeps its fight, one that fights later is not handed a dead boss in it */
+    logat = 0, logbuf[0] = 0;   /* (what the scenarios above said is not this one's: the wait is said once for each world) */
     bt_world(c, (BossWorld){0});
     for (int i = 0; i < np; i++) bt_gives(&w, b->proof[i].hash);
     char waits[160];

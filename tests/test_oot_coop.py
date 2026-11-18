@@ -310,6 +310,13 @@ MUTATIONS = {
     "room-change-kept": ("if (G.boss_session != G.gameplay.context.room_session || G.boss_save != G.save_generation) {   /* the room or the save it came from is gone */",
                          "if (0) {   /* the room or the save it came from is gone */"),
     "bind-keeps-the-proof": ("boss_clear();    /* nor what it gave of a boss's end set */", "(void)0;"),
+    # K6: a beaten boss's end set is written only once a scene has loaded since its proof was whole, never in the scene it came in
+    "boss-scene-gate-removed": ("!known || G.boss_gen == G.area_generation || !strcmp(map, s->scene)", "!known || !strcmp(map, s->scene)"),
+    "boss-scene-gate-always": ("!known || G.boss_gen == G.area_generation || !strcmp(map, s->scene)", "!known || G.boss_gen == G.boss_gen || !strcmp(map, s->scene)"),
+    "boss-scene-not-noted": ("G.boss_save = G.save_generation, G.boss_gen = G.area_generation;", "G.boss_save = G.save_generation;"),
+    "boss-scene-noted-by-the-first-flag-only": ("G.boss_save = G.save_generation, G.boss_gen = G.area_generation;", "G.boss_save = G.save_generation; if (!G.boss_wait) G.boss_gen = G.area_generation;"),
+    "boss-scene-gate-on-the-wrong-count": ("!known || G.boss_gen == G.area_generation || !strcmp(map, s->scene)", "!known || G.boss_gen == G.save_generation || !strcmp(map, s->scene)"),
+    "boss-scene-gate-needs-a-whole-count": ("!known || G.boss_gen == G.area_generation || !strcmp(map, s->scene)", "!known || G.boss_gen + 1 >= G.area_generation || !strcmp(map, s->scene)"),
     "fights-shared": ("COOP_FLAG_IN(unshared_flags, h) || boss_own(h)) return k;", "COOP_FLAG_IN(unshared_flags, h)) return k;"),
     # each breaks one rule of the hints, tutorials and first talks (the markers of the "seen it" structs: each player's own unless something reads them)
     "hints-shared": ("else if (hset_has(&s->hints, h) && !coop_scenes_named(s->scenes, h) && !COOP_FLAG_IN(code_read_hints, h)) k.scene = SCENE_HINT;",

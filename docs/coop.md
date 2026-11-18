@@ -1451,7 +1451,9 @@ end set that are not at their end value, in the order of the list, then the ques
 queues have no room for all of it, it waits for the next frame and writes none. If this game's data lacks a flag of the set or the quest's step, or
 holds a step the quest does not list, the whole set is skipped, counted, and said once; nothing of it is written. A game that fought and won
 itself is not given it again, and one that has part of it from its own fight is given the rest. A game inside the dungeon gets nothing until it
-leaves: a game in the fight keeps its fight, and one that fights later is not handed a dead boss in it. A save played anew, or another room,
+leaves: a game in the fight keeps its fight, and one that fights later is not handed a dead boss in it. The set is also never written in the scene
+in which the last flag of the proof came: it waits for the next scene to load (any load or area change counts), so what the game has already read
+of that scene is not changed under it; a last flag that comes after a load waits for the one after. A save played anew, or another room,
 forgets what the room gave: the proof must come again.
 
 **Each game's own.** The flags only the fight and the warp set stay each game's own: in no register, and never written but by the set itself: where one player

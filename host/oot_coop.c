@@ -548,7 +548,7 @@ static struct {
     uint64_t applied_log_at;
     uint32_t boss_have[BOSS_N];       /* each boss's proof flags the room gave this game and it holds back (a bit each; boss_hold) */
     unsigned boss_wait, boss_said, boss_skipped;   /* the bosses with proof held and no end set given yet; the bosses whose wait was said (a bit each); end sets skipped as a whole since the start */
-    uint64_t boss_session, boss_save;              /* the room's session and the save generation what is held came in: another room or save forgets it */
+    uint64_t boss_session, boss_save, boss_gen;    /* the room's session and the save generation what is held came in: another room or save forgets it; the scene count (area_generation) when the last flag came */
     uint32_t schema;        /* of the table: games merge only with the same */
     int probed;
 
@@ -1211,7 +1211,7 @@ static int boss_hold(uint32_t hash) {
     const int b = boss_proof_of(hash, &bit);
     if (b < 0) return 0;
     if (G.boss_wait && (G.boss_session != G.gameplay.context.room_session || G.boss_save != G.save_generation)) boss_clear();
-    G.boss_session = G.gameplay.context.room_session, G.boss_save = G.save_generation;
+    G.boss_session = G.gameplay.context.room_session, G.boss_save = G.save_generation, G.boss_gen = G.area_generation;
     G.boss_have[b] |= 1u << bit, G.boss_wait |= 1u << b;
     return 1;
 }
@@ -1266,10 +1266,10 @@ static int boss_apply(Ctx *c, uint64_t mgr) {
             hos_log("coop: boss: %s was beaten in the room, but %08x of its end set is not in this game's data: it is skipped as a whole (%u so far)", s->name, lacks, G.boss_skipped);
             continue;
         }
-        if (!events_idle(c) || !known || !strcmp(map, s->scene) || !strcmp(map, "DreamWorld")) {
+        if (!events_idle(c) || !known || G.boss_gen == G.area_generation || !strcmp(map, s->scene) || !strcmp(map, "DreamWorld")) {
             if (!(G.boss_said >> b & 1)) {
                 G.boss_said |= 1u << b;
-                hos_log("coop: boss: %s was beaten in the room: its end set (%u flags and the quest step) waits until this game is outside %s and no event plays", s->name, np + nm, s->scene);
+                hos_log("coop: boss: %s was beaten in the room: its end set (%u flags and the quest step) waits until this game is outside %s and no event plays (and, when the proof came in this scene, until the next scene loads)", s->name, np + nm, s->scene);
             }
             continue;
         }

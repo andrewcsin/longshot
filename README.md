@@ -802,14 +802,14 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   from the game's own fonts for them, with Windows' (Yu Gothic, Microsoft YaHei, Microsoft JhengHei, Malgun Gothic) or
   Linux's Noto CJK where a game font lacks one.
 - **Discord status** shows "Playing Longshot" in bold, and under it where Link is and his age while you play
-  (Kakariko Village - Adult, Inside the Deku Tree - Child, Fighting Queen Gohma - Child) with the Longshot version below
-  that, or the version alone on the title screen, and the time played. It is on by default and does nothing unless a
+  (Kakariko Village - Adult, Inside the Deku Tree - Child, Fighting Queen Gohma - Child) with the version below that
+  ("Playing Longshot" already names it), or the version alone on the title screen, and the time played. It is on by default and does nothing unless a
   Discord client is running on this PC; with the row Off nothing is sent to it. What it says is yours to change in
   `longshot_options.ini` (the menu keeps these lines):
 
   | Line | What it sets | Default |
   |---|---|---|
-  | `discord_text=` | the status's two lines | `{location\|{location} - {age}{break}}Longshot {version} {build} {commit}` |
+  | `discord_text=` | the status's two lines | `{location\|{location} - {age}{break}}{version} {build} {commit}` |
   | `discord_image=` | the large picture: an art asset's name in the Discord application, or an `https://` link to a picture | `longshot` |
   | `discord_image_text=` | the picture's text, shown on hover | `Longshot {version} {build} [{commit}]` |
   | `discord_app_id=` | the Discord application: the bold name ("Playing Longshot") and its art; Discord shows no other name there | Longshot's |

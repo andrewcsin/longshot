@@ -4,9 +4,9 @@
    name and its art; host/discord_rpc.c), and under it the status's two lines. Those are the player's to write in
    longshot_options.ini (the menu's saves keep these lines):
      discord_text=        the two lines, a template (discord_activity.h); default:
-                            {location|{location} - {age}{break}}Longshot {version} {build} {commit}
-                          so in a map "Kakariko Village - Adult" over "Longshot v3.0.0 RC7 25-g7a029028", and on the title
-                          (no location) "Longshot v3.0.0 RC7 25-g7a029028" alone
+                            {location|{location} - {age}{break}}{version} {build} {commit}
+                          so in a map "Kakariko Village - Adult" over "v3.0.0 RC7 25-g7a029028", and on the title (no
+                          location) "v3.0.0 RC7 25-g7a029028" alone: the bold name above already says Longshot
      discord_image=       the large picture: an art asset's key of the Discord application, or an https:// link to a
                           picture (default: longshot, the application's art)
      discord_image_text=  the picture's hover text, a template (default: Longshot {version} {build} [{commit}])
@@ -18,7 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define DEFAULT_STATUS "{location|{location} - {age}{break}}Longshot {version} {build} {commit}"
+#define DEFAULT_STATUS "{location|{location} - {age}{break}}{version} {build} {commit}"
 #define BREAK '\x1e'   /* ({break} in an expanded template: no text has it, the options file's lines being text) */
 
 void discord_settings_default(DiscordSettings *s) {

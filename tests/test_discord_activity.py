@@ -86,9 +86,9 @@ int main(int argc, char **argv) {
     const DiscordFields none = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
     DiscordSettings s;
     discord_settings_default(&s);
-    CHECK(lines(s.status, &play, "Kakariko Village - Adult", "Longshot v3.0.0 RC7 25-g7a029028"));
-    CHECK(lines(s.status, &title, "Longshot v3.0.0 RC7 25-g7a029028", ""));   /* (no location: the first part left out) */
-    CHECK(lines(s.status, &release, "Kakariko Village - Adult", "Longshot v3.0.0"));
+    CHECK(lines(s.status, &play, "Kakariko Village - Adult", "v3.0.0 RC7 25-g7a029028"));
+    CHECK(lines(s.status, &title, "v3.0.0 RC7 25-g7a029028", ""));   /* (no location: the first part left out) */
+    CHECK(lines(s.status, &release, "Kakariko Village - Adult", "v3.0.0"));
     CHECK(lines(s.image_text, &release, "Longshot v3.0.0", "") && lines(s.image_text, &play, "Longshot v3.0.0 RC7 [25-g7a029028]", ""));
     CHECK(lines("{location} - {age}{break}Longshot {version} {build} [{commit}]", &title, "", "Longshot v3.0.0 RC7 [25-g7a029028]"));
     CHECK(lines("{location|At {location}{age| as {age} Link}}", &play, "At Kakariko Village as Adult Link", ""));   /* (nesting) */
@@ -217,9 +217,9 @@ def main():
     act = {k: v["args"]["activity"] for k, v in js.items()}
     stamp = {"start": 1700000000}
     want = {
-        "play": {"details": "Kakariko Village - Adult", "state": "Longshot v3.0.0 RC7 25-g7a029028", "timestamps": stamp,
+        "play": {"details": "Kakariko Village - Adult", "state": "v3.0.0 RC7 25-g7a029028", "timestamps": stamp,
                  "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0 RC7 [25-g7a029028]"}},
-        "title": {"details": "Longshot v3.0.0 RC7 25-g7a029028", "timestamps": stamp,
+        "title": {"details": "v3.0.0 RC7 25-g7a029028", "timestamps": stamp,
                   "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0 RC7 [25-g7a029028]"}},
         "custom": {"details": "\"quoted\" \\ back slash Kakariko Village", "timestamps": stamp,
                    "assets": {"large_image": "https://example.org/pic.png"}},

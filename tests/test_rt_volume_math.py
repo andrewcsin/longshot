@@ -136,6 +136,23 @@ int main() {
         const March m = march(st, far_eye, across_from, up_dir, 6.0f, 48, 0.5f, 200.0f);
         CHECK(m.steps_outside == 48 && m.S.r == 0.0f);
     }
+    // G. the march's cost: the steps a segment is worth (one for two cells of the finest level, at most volsteps, half of that at full size)
+    {
+        CHECK(march_steps(0.2f, 0.5f, 5, 4) == 1 && march_steps(1.0f, 0.5f, 5, 4) == 1 && march_steps(3.0f, 0.5f, 5, 4) == 3 && march_steps(10.0f, 0.5f, 5, 4) == 5 && march_steps(10.0f, 0.5f, 16, 2) == 10 && march_steps(100.0f, 0.5f, 16, 4) == 16);
+        CHECK(march_steps(10.0f, 0.5f, 5, 1) == 3 && march_steps(0.2f, 0.5f, 5, 1) == 1 && march_steps(100.0f, 0.5f, 16, 1) == 8);   // (at full size half, rounded up, never under 1)
+        for (float len = 0.1f; len < 300; len *= 1.7f)
+            for (int s = 1; s <= 16; s++)
+                for (int sc : {1, 2, 4}) {
+                    const int n = march_steps(len, 0.5f, s, sc);
+                    CHECK(n >= 1 && n <= s);
+                    if (sc == 1) CHECK(n <= (s + 1) / 2);
+                }
+        CHECK(kEscapeCap == 96.0f);
+        // (the cap holds an escaping ray's march: a ray of 500 m takes the same steps as one of 96)
+        const float dir[3] = {0, 0, 1};
+        const March a = march(st, eye, eye, dir, 500.0f, march_steps(96.0f, 0.5f, 5, 4), 0.5f, kEscapeCap), b = march(st, eye, eye, dir, 96.0f, march_steps(96.0f, 0.5f, 5, 4), 0.5f, kEscapeCap);
+        CHECK(std::fabs(a.S.r - b.S.r) < 1e-6f);
+    }
     // F. the slice mapping
     {
         CHECK(std::fabs(slice_of(c, 1.0f)) < 1e-3f && std::fabs(slice_of(c, 200.0f) - 1.0f) < 1e-5f);

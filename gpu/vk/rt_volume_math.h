@@ -177,6 +177,13 @@ inline const Texel* texel_at(const Store& st, const float eye[3], const float x[
     const float cell = st.cell(l);
     return &st.texels[Store::slot(l, static_cast<int>(std::floor(x[0] / cell)), static_cast<int>(std::floor(x[1] / cell)), static_cast<int>(std::floor(x[2] / cell)))];
 }
+/// rt_volume_march's steps for a segment of `len` metres: one for each two cells of the finest level, at most `steps`, half of that (rounded up) where the indirect light is traced at full size (`scale` 1)
+inline int march_steps(float len, float cell0, int steps, int scale) {
+    int n = std::min(std::max(static_cast<int>(std::ceil(len / (2.0f * cell0))), 1), std::min(std::max(steps, 1), 16));
+    if (scale <= 1) n = std::max(1, (n + 1) / 2);
+    return n;
+}
+constexpr float kEscapeCap = 96.0f;   // (the longest march of an escaping ray, metres)
 struct March {
     Rgb T{1, 1, 1}, S;
     uint32_t steps_fresh = 0, steps_stale = 0, steps_outside = 0;

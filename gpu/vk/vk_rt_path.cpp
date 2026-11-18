@@ -333,6 +333,8 @@ struct State {
         std::string why = "no fog composite seen";
         bool ran = false, told = false, clear_next = true;
         uint64_t fills = 0, cleared = 0, dump_frame = 0, dumps = 0;
+        uint64_t cleared_jump = 0, cleared_gap = 0, cleared_ids = 0;   // (what cleared the store: a camera jump over 50 m, a gap of over 1800 frames with no fog composite, volumes that are neither of the two pairs the game swaps between)
+        uint64_t pair_ids[2][2]{};                                     // (the two pairs of volumes the game swaps between frame by frame: their texture ids)
         std::string refused;         // (the last reason the fill did not run, told once each time it changes)
         float eye_last[3]{};
         uint64_t eye_frame = 0;
@@ -742,7 +744,14 @@ void note_volume(const NvnState& s, const Program& p) {
     k.vol.known = block && tex[0] && tex[1];
     if (k.vol.known) {
         const uint64_t id0 = tex[0]->id, id1 = tex[1]->id;
-        // (the two pairs of volumes alternate frame by frame (ids 499/498 and 502/501 in the Deku Tree: the game's temporal history): a change of ids is no change of place)
+        // (the two pairs of volumes alternate frame by frame (ids 499/498 and 502/501 in the Deku Tree: the game's temporal history): a change of ids between the two pairs is no change of place; a pair that is neither is
+        // new volumes (another area, a new size): the store starts empty)
+        const bool pair0 = id0 == k.vol.pair_ids[0][0] && id1 == k.vol.pair_ids[0][1], pair1 = id0 == k.vol.pair_ids[1][0] && id1 == k.vol.pair_ids[1][1];
+        if (!pair0 && !pair1) {
+            if (k.vol.pair_ids[0][0] != 0 || k.vol.pair_ids[1][0] != 0) k.vol.clear_next = true, k.vol.cleared_ids++;
+            k.vol.pair_ids[1][0] = k.vol.pair_ids[0][0], k.vol.pair_ids[1][1] = k.vol.pair_ids[0][1];
+            k.vol.pair_ids[0][0] = id0, k.vol.pair_ids[0][1] = id1;
+        }
         k.vol.texture_ids[0] = id0, k.vol.texture_ids[1] = id1;
         k.vol.tau = tex[0], k.vol.ins = tex[1];
         for (int i = 0; i < 2; i++) k.vol.nt[i] = nt[i], k.vol.nv[i] = nv[i], k.vol.has_view[i] = has_view[i];
@@ -767,9 +776,11 @@ void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uin
     if (!volume_make(cmd, k, made)) return refuse("the store's pieces could not be made: " + made);
     if (k.vol.eye_frame + 1 == now) {
         const float dx = v.eye[0] - k.vol.eye_last[0], dy = v.eye[1] - k.vol.eye_last[1], dz = v.eye[2] - k.vol.eye_last[2];
-        if (dx * dx + dy * dy + dz * dz > 50.0f * 50.0f) k.vol.clear_next = true;   // (a teleport: the loading screen's other place)
+        if (dx * dx + dy * dy + dz * dz > 50.0f * 50.0f) k.vol.clear_next = true, k.vol.cleared_jump++;   // (a teleport: the loading screen's other place)
     } else if (k.vol.eye_frame != 0) {
-        k.vol.clear_next = true;   // (frames passed with no fog composite: the area may have changed)
+        // (frames with no fog composite (a pause, a menu, a door's cut) are no change of place: the camera's jump and a new pair of volumes say that; only a very long gap clears, the 13 clears of the temple's look were these gaps)
+        const float dx = v.eye[0] - k.vol.eye_last[0], dy = v.eye[1] - k.vol.eye_last[1], dz = v.eye[2] - k.vol.eye_last[2];
+        if (now > k.vol.eye_frame + 1800 || dx * dx + dy * dy + dz * dz > 50.0f * 50.0f) k.vol.clear_next = true, (dx * dx + dy * dy + dz * dz > 50.0f * 50.0f ? k.vol.cleared_jump : k.vol.cleared_gap)++;
     }
     k.vol.eye_last[0] = v.eye[0], k.vol.eye_last[1] = v.eye[1], k.vol.eye_last[2] = v.eye[2], k.vol.eye_frame = now;
     VkFormat f0 = VK_FORMAT_UNDEFINED, f1 = VK_FORMAT_UNDEFINED;
@@ -846,10 +857,10 @@ std::vector<std::string> volume_lines(State& k, const pol::Counts& c) {
     const State::Volume& vo = k.vol;
     if (vo.known) {
         std::snprintf(buf, sizeof buf,
-                      "vk: rt path: the fog volume (volume=%d, steps %d, gain %.2f, store %s, finest cell %.2f m): the composite's block reads near %.4g far %.4g exponent %.4g, u scale %.4g v scale %.4g slice scale %.4g; the optical depth is texture #%u %ux%ux%u (%u layers, %s, format %d), the in-scatter #%u %ux%ux%u (%u layers, %s, format %d); store fills %llu, cleared %llu times",
+                      "vk: rt path: the fog volume (volume=%d, steps %d, gain %.2f, store %s, finest cell %.2f m): the composite's block reads near %.4g far %.4g exponent %.4g, u scale %.4g v scale %.4g slice scale %.4g; the optical depth is texture #%u %ux%ux%u (%u layers, %s, format %d), the in-scatter #%u %ux%ux%u (%u layers, %s, format %d); store fills %llu, cleared %llu times (%llu camera jumps over 50 m, %llu gaps of over 1800 frames, %llu new pairs of volumes)",
                       k.live.volume, k.live.vol_steps, static_cast<double>(k.live.vol_gain), k.live.vol_store ? "on" : "off", static_cast<double>(k.live.vol_cell), static_cast<double>(vo.c4[0]), static_cast<double>(vo.c4[1]),
                       static_cast<double>(vo.c4[2]), static_cast<double>(vo.c4[3]), static_cast<double>(vo.c4[4]), static_cast<double>(vo.c4[5]), vo.tau->id, vo.tau->width, vo.tau->height, vo.tau->depth, vo.tau->layers, vo.tau->type == VK_IMAGE_TYPE_3D ? "3D" : "2D", static_cast<int>(vo.tau->format),
-                      vo.ins->id, vo.ins->width, vo.ins->height, vo.ins->depth, vo.ins->layers, vo.ins->type == VK_IMAGE_TYPE_3D ? "3D" : "2D", static_cast<int>(vo.ins->format), static_cast<unsigned long long>(vo.fills), static_cast<unsigned long long>(vo.cleared));
+                      vo.ins->id, vo.ins->width, vo.ins->height, vo.ins->depth, vo.ins->layers, vo.ins->type == VK_IMAGE_TYPE_3D ? "3D" : "2D", static_cast<int>(vo.ins->format), static_cast<unsigned long long>(vo.fills), static_cast<unsigned long long>(vo.cleared), static_cast<unsigned long long>(vo.cleared_jump), static_cast<unsigned long long>(vo.cleared_gap), static_cast<unsigned long long>(vo.cleared_ids));
         if (!vo.refused.empty()) std::strncat(buf, (std::string("; NOT FILLED: ") + vo.refused).c_str(), sizeof buf - std::strlen(buf) - 1);
     } else {
         std::snprintf(buf, sizeof buf, "vk: rt path: the fog volume (volume=%d): not read: %s", k.live.volume, vo.why.c_str());
@@ -1849,7 +1860,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         fr.lights[0] = k.live.lights && (have_list || have_grid) ? k.live.cands : 0, fr.lights[1] = (have_grid ? 1 : 0) | (have_list ? 2 : 0), fr.lights[2] = static_cast<int32_t>(rules.mask), fr.lights[3] = static_cast<int32_t>(list.count);
         fr.hit[0] = use_hit ? static_cast<float>(k.live.hit) : 0.0f, fr.hit[1] = static_cast<float>(k.live.hit_steps), fr.hit[2] = k.live.hit_lod, fr.hit[3] = static_cast<float>(bindless::capacity());
         fr.bounce[0] = use_bounce ? 1.0f : 0.0f, fr.bounce[1] = 2.0f / (std::max(std::fabs(v.proj[5]), 1e-3f) * static_cast<float>(v.height)), fr.bounce[2] = 300.0f, fr.bounce[3] = 1.0f;
-        fr.more[0] = use_bounce ? static_cast<float>(pol::depth_of(k.live.depth, opts.rt_pt_depth)) : 1.0f, fr.more[1] = k.live.rr_min, fr.more[2] = k.live.spec ? 1.0f : 0.0f, fr.more[3] = k.live.spec_rough;
+        fr.more[0] = use_bounce ? static_cast<float>(pol::depth_of(k.live.depth, opts.rt_pt_depth)) : 1.0f, fr.more[1] = k.live.rr_min, fr.more[2] = k.live.spec ? 1.0f : 0.0f, fr.more[3] = pol::spec_rough_of(k.live.spec_rough, opts.rt_refl_rough);
         std::memcpy(fr.prev_view_proj, v.prev_view_proj, sizeof fr.prev_view_proj);
         fr.cuts[0] = static_cast<int32_t>(k.live.bounce_alpha), fr.cuts[1] = static_cast<int32_t>(k.live.spec_alpha), fr.cuts[2] = k.live.flat_from, fr.cuts[3] = k.live.sunacc > 1 ? std::min(k.live.sunacc, static_cast<int>(memory)) : 0;
         fr.emit[0] = k.live.emission && k.live.emit_sample ? 1.0f : 0.0f, fr.emit[1] = static_cast<float>(k.live.emit_cands), fr.emit[2] = k.live.emit_cut, fr.emit[3] = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow);
@@ -1868,7 +1879,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         fr.scaled[0] = scale, fr.scaled[1] = sample_at[0], fr.scaled[2] = sample_at[1], fr.scaled[3] = split ? 2 : 0;
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;
-        fr.vol0[0] = k.vol.ran ? static_cast<float>(k.live.volume) : 0.0f, fr.vol0[1] = static_cast<float>(k.live.vol_steps), fr.vol0[2] = k.live.vol_cell, fr.vol0[3] = k.live.vol_gain, fr.vol1[0] = k.vol.known ? k.vol.c4[1] : 0.0f;
+        fr.vol0[0] = k.vol.ran ? static_cast<float>(k.live.volume) : 0.0f, fr.vol0[1] = static_cast<float>(k.live.vol_steps), fr.vol0[2] = k.live.vol_cell, fr.vol0[3] = k.live.vol_gain, fr.vol1[0] = k.vol.known ? k.vol.c4[1] : 0.0f, fr.vol1[1] = k.live.vol_hit ? 1.0f : 0.0f;
         fr.mover[0] = k.live.movers ? 1.0f : 0.0f, fr.mover[1] = static_cast<float>(k.live.move_keep), fr.mover[2] = k.live.move_luma, fr.mover[3] = k.live.move_dist;
         fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = static_cast<int32_t>(memory), fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0) | (dn_on ? 4 : 0) | ((k.runs & 1) != 0 ? 8 : 0) | (mask_view ? 16 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
         // the frame's two blocks: the full-size pass's, and the scaled indirect pass's (the same but for its kind)

@@ -38,9 +38,11 @@ vec4 rt_volume_at(vec3 x, out vec4 raw) {
 }
 void rt_volume_march(vec3 from, vec3 dir, float len, uint salt, out vec3 T, out vec3 S) {
     T = vec3(1.0), S = vec3(0.0);
-    len = min(len, pt.vol1.x);
+    len = min(len, min(pt.vol1.x, 96.0));   // (an escaping ray's march is held to 96 m: the fog's far plane is 200 to 500)
     if (pt.vol0.x < 0.5 || !(len > 0.0)) return;
-    const int steps = clamp(int(pt.vol0.y), 1, 16);
+    // (the steps the segment is worth: one for each two cells of the finest level it crosses, at most volsteps; at full size (the indirect light traced for every pixel) half of those: the march rides on every ray)
+    int steps = clamp(int(ceil(len / (2.0 * pt.vol0.z))), 1, clamp(int(pt.vol0.y), 1, 16));
+    if (pt.scaled.x <= 1) steps = max(1, (steps + 1) / 2);
     const float ds = len / float(steps);
     const float jitter = fract(sin(dot(from.xz + vec2(float(salt)), vec2(12.9898, 78.233))) * 43758.5453);   // (a dither for the steps' place: the denoiser and the accumulation even it out)
     atomicAdd(s_vol[0], 1u);

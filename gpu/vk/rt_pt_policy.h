@@ -65,6 +65,12 @@ inline constexpr float kNoHit = 1000.0f;
 
 // ---- the indirect light at a lower resolution ------------------------------------------------------------------------------------------------------------------------------------------------
 /// The scale in use: the live word if it was given, else the Graphics tab's row (0 Full, 1 Half, 2 Quarter: 1, 2, 4 a side)
+/// The roughness below which a surface gets the mode's own specular ray: the word's, else the menu's Reflections: max roughness row (Low 0.2, Medium 0.35, High 0.5, Max 1.0: vk_rt_refl.cpp apply_menu's limits), so that the row
+/// holds for the mode's ray as it does for the lookup's (the default was a fixed 0.4 whatever the row said)
+inline float spec_rough_of(float word, int row) {
+    static const float rows[4] = {0.2f, 0.35f, 0.5f, 1.0f};
+    return word >= 0.0f ? word : rows[row < 0 ? 0 : row > 3 ? 3 : row];
+}
 inline int scale_of(int word, int row) { return word == 1 || word == 2 || word == 4 ? word : (row <= 0 ? 1 : row == 1 ? 2 : 4); }
 /// The scaled picture's size: rounded up
 inline uint32_t scaled_extent(uint32_t full, int scale) { return (full + static_cast<uint32_t>(scale) - 1) / static_cast<uint32_t>(scale); }
@@ -124,7 +130,7 @@ struct Live {
     int depth = 0;             // (depth=<1-8>: the bounces a path may have: 1 is P3's one; 2 and more by a Russian roulette; wins over the Path tracing: bounces row's when written; 0: the row's, default 2)
     float rr_min = 0.1f;       // (the Russian roulette's least chance of a path going on, 0.02..1)
     bool spec = true;          // (one ray for the highlight's sky and surfaces on the smooth surfaces)
-    float spec_rough = 0.4f;   // (the roughness below which a surface gets that ray)
+    float spec_rough = -1.0f;   // (specrough=<0..1>: the roughness below which a surface gets the mode's own specular ray; unset (-1): the Reflections: max roughness row's limit, spec_rough_of)
     bool late_copy = true;     // (latecopy=0|1: the late draws' change of a covered pixel's colour (a decal, a glow, a shadow, a particle) is taken over into the mode's colour: the scene's colour before the first late draw is kept and compared)
     bool mat_occ = true;       // (matocc=0|1: the game's own ambient occlusion, the red of its light mask at the pixel, multiplies the light that arrives by the sky and by bounces: the game's lit programs multiply their ambient by it, which the mode replaced)
     bool water_light = true;   // (waterlight=0|1: the water draws with its patched variant (its own game lighting made zero: the baked ambient, the sun, the light list, the diffuse scale) while the mode shows and the row says the mode's; 0: the game's own program)
@@ -136,6 +142,7 @@ struct Live {
     int volume = 0;            // (volume=0|1|2: 1 the bounce and sky rays gather the in-scatter and are attenuated by the extinction, from a path vertex on; 2 the emitters' shadow rays are attenuated too)
     int vol_steps = 5;         // (volsteps=<1..16>: the steps of a ray's march)
     float vol_gain = 1.0f;     // (volgain=<x>: the in-scatter's gain)
+    bool vol_hit = false;      // (volhit=0|1: a specular ray's hit is lit like a primary pixel by the fog volume too: one more ray from the hit)
     bool vol_store = true;     // (volstore=0|1: 0 the froxels of this frame alone: no light from beyond the frustum)
     float vol_cell = 0.5f;     // (volcell=<metres>: the finest level's cell; the others 4 and 16 times it)
     int layer_guides = 2;  // (layerguides=0|1|2: a surface layer of class 1 (terrain blend, decal) stores into the real guides, over the surface under it; 2: the depth-writing alpha layers of class 2 too (Link's eyes, lashes, hair cards: the eye was a dark hole outdoors at night, the socket under it lit); 0: into the marker alone, as before)
@@ -240,6 +247,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("volume"))) l.volume = std::min(std::max(std::atoi(v), 0), 2);
     else if ((v = value("volsteps"))) l.vol_steps = std::min(std::max(std::atoi(v), 1), 16);
     else if ((v = value("volgain"))) l.vol_gain = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 100.0f);
+    else if ((v = value("volhit"))) l.vol_hit = std::atoi(v) != 0;
     else if ((v = value("volstore"))) l.vol_store = std::atoi(v) != 0;
     else if ((v = value("volcell"))) l.vol_cell = std::min(std::max(static_cast<float>(std::atof(v)), 0.05f), 8.0f);
     else if ((v = value("terrainalb"))) l.terrain_alb = std::min(std::max(std::atoi(v), 0), 2);

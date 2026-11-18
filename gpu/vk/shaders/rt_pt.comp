@@ -85,7 +85,7 @@ layout(binding = 10, std140, row_major) uniform PtFrame {
     vec4 emit;            // (emitsample: x on, y the candidates a receiver draws, z the cut (a light whose target is under it is not a candidate), w the gain of the sampled light alone (emitgain: the stand-in lights' strength came from the game's lamp values, not from the glass's drawn colour))
     vec4 emit2;           // (emitfull: x the full-size emitters' direct light on, y the frames its diffuse history holds (emitacc), z the frames its highlight's holds (emithl), w the frames the kept light's reuse is capped at (emitreuse, 0 off); the glow strength is in emit.w)
     vec4 vol0;            // (ours: the fog volume, rt_volume.glsl: x the mode (0 off, 1 the bounce and sky rays gather it, 2 the emitters' shadow rays are attenuated too), y the steps, z the finest cell in metres, w the in-scatter's gain)
-    vec4 vol1;            // (x: the volume's far plane in metres, the longest segment a march takes; yzw: 0)
+    vec4 vol1;            // (x: the volume's far plane in metres, the longest segment a march takes; y: volhit, 1 a specular ray's hit is lit by the volume too; zw: 0)
     vec4 jit;             // (w: emitanim, 1 the history is scaled by the change of the lights' emission and cut short by their movement; xy: the displacement of a static surface point between the frames by the game's jitter, in texels, in the convention of D0's shift: its motion is measured with this taken out; z: histfetch, 1 bilinear, 0 the nearest texel)
 } pt;
 #define RT_LIGHTS_SET 0
@@ -1027,6 +1027,18 @@ vec3 sky_and_bounces(vec3 from, vec3 dir, ivec2 g, float factor, float dist, out
 }
 /// One ray for a smooth surface's highlight of what the sun and the lights do not give it: the mirror's direction jittered by a GGX half vector (sampled by its distribution), the sky where it escapes, a hit
 /// surface's light where it meets one; the weight is the BRDF over its pdf, F G v.h / (n.v n.h). Returns the radiance to add (not times the albedo)
+/// (ours, not #727's) The fog volume's light at a surface: one cosine ray from it, the real visibility (the ray stops at the first surface it meets: a shaft behind a wall gives nothing), the in-scatter of the cells it crosses
+/// (rt_volume_march), times volgain. For the emitters' full-size term (outside NRD, with the emitters' own history) and for a specular ray's hit. Not times the emissive rows: the caller does
+vec3 volume_ray_light(vec3 from, vec3 N, ivec2 g, uint salt) {
+    if (pt.vol0.x < 0.5) return vec3(0.0);
+    const vec3 dir = cosine_dir(N, square(g, salt));
+    const uint am = uint(pt.cuts.x);
+    NearHit vh;
+    const float len = nearest_hit(from, dir, am, vh) ? vh.t : min(pt.vol1.x, 96.0);
+    vec3 vt, vs;
+    rt_volume_march(from, dir, len, salt + 1u, vt, vs);
+    return vs * pt.vol0.w;
+}
 vec3 specular_ray(vec3 from, vec3 N, vec3 V, float rough, vec3 f0, ivec2 g, float factor, float dist, out float ray_t) {
     ray_t = kNoHit;
     const float alpha = max(rough * rough, 1e-3);
@@ -1043,12 +1055,21 @@ vec3 specular_ray(vec3 from, vec3 N, vec3 V, float rough, vec3 f0, ivec2 g, floa
     atomicAdd(s_cnt[kCntPaths], 1u);
     const uint am = uint(pt.cuts.y);   // (specalpha: the specular ray and the shadow rays from its hit)
     NearHit h;
-    if (!nearest_hit(from, L, am, h)) return weight * sky_radiance(L);
+    if (!nearest_hit(from, L, am, h)) {
+        vec3 vt, vs;
+        rt_volume_march(from, L, pt.vol1.x, 7u, vt, vs);   // (ours: the specular ray through the fog volume as the diffuse rays are: the sky attenuated, the in-scatter of the way, the emitters' light)
+        return weight * (sky_radiance(L) * vt + vs * pt.vol0.w * pt.emit.w);
+    }
     ray_t = h.t;
     atomicAdd(s_more[kCntSpecDist - kCntBounceMore], uint(min(h.t, kNoHit) * 100.0));
     atomicAdd(s_more[kCntSpecMet - kCntBounceMore], 1u);
     vec3 hp, hn, ha;
-    return weight * bounce_radiance(h.record, from, L, h.t, h.face, h.area, h.inst, h.prim, h.bary, g, factor, dist, 160u, am, 0u, hp, hn, ha) * pt.lunit.z;   // (the light that arrives by a bounce: the bounce strength too, as the diffuse path's)
+    vec3 st, ss;
+    rt_volume_march(from, L, h.t, 8u, st, ss);   // (ours: the segment to the hit: T on the hit's light, S the way's in-scatter)
+    vec3 hit_light = bounce_radiance(h.record, from, L, h.t, h.face, h.area, h.inst, h.prim, h.bary, g, factor, dist, 160u, am, 0u, hp, hn, ha) * pt.lunit.z;
+    // (ours: volhit=1: the hit is lit like a primary pixel of the mode by the fog volume too: one more ray from it, the real visibility, its albedo times what it gathers)
+    if (pt.vol1.y > 0.5) hit_light += ha * volume_ray_light(hp + hn * 0.02, hn, g, 170u) * pt.emit.w;
+    return weight * (st * hit_light + ss * pt.vol0.w * pt.emit.w);   // (the light that arrives by a bounce: the bounce strength too, as the diffuse path's)
 }
 #endif
 
@@ -1092,7 +1113,9 @@ void indirect_light(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, vec3 from, flo
             diff += occ * (sky_and_bounces(from, dir, gseed, factor, dist, bounce_part, diff_t) + pt.lunit.z * bounce_part);
             // (ours: the fog volume's in-scatter along the segments is the emitters' light as the mode accounts it: scaled by the glow strength (pt.emit.w: the emissive rows), not by the bounce strength, no occlusion, in the
             // emitters' signal (g_emit_direct: view=emitdirect shows it, the denoiser gets it with the diffuse signal the emitters' direct light is in), apart from volgain (pt.vol0.w, in g_vol_part)
-            const vec3 vol_light = g_vol_part * pt.emit.w;
+            // (while the emitters' full-size term is on (emitfull), the volume's light is taken there, outside the denoiser and with the emitters' history: not added here again)
+            const bool vol_in_full = pt.emit2.x > 0.0 && pt.emit.x > 0.0;
+            const vec3 vol_light = vol_in_full ? vec3(0.0) : g_vol_part * pt.emit.w;
             diff += vol_light;
             g_emit_direct += vol_light;
             if (pt.more.z > 0.0 && rough < pt.more.w) spec += specular_ray(from, N, V, rough, f0, gseed, factor, dist, spec_t);
@@ -1469,7 +1492,12 @@ void main() {
                                 bool esk, klit;
                                 uint klight;
                                 float g_now;
-                                const vec3 ed = emissive_core(P, N, V, rough, sp.rgb, true, from, g, 3000u, pt.lightx.w > 0.5 ? 1u : 0u, false, prev_light, prev_boost, klight, klit, s_now, g_now, ehl, esk);
+                                vec3 ed = emissive_core(P, N, V, rough, sp.rgb, true, from, g, 3000u, pt.lightx.w > 0.5 ? 1u : 0u, false, prev_light, prev_boost, klight, klit, s_now, g_now, ehl, esk);
+#ifdef BOUNCE
+                                // (ours, not #727's: the fog volume's light is an emitter's, taken here at full size, outside the denoiser: one cosine ray from the surface with its real visibility, the in-scatter of the cells it crosses (rt_volume_march),
+                                // in the emitters' own history (emitacc frames), times the emissive rows (the glow strength). The indirect pass does not add it again while this term is on (indirect_light))
+                                ed += volume_ray_light(from, N, g, 4000u) * pt.emit.w;
+#endif
                                 const uint dcap = uint(max(pt.emit2.y, 1.0)), hcap = uint(max(pt.emit2.z, 1.0));
                                 uint dn = 0u, hn = 0u;
                                 vec3 dold = vec3(0.0), hold = vec3(0.0);

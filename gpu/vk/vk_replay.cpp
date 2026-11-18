@@ -5788,8 +5788,19 @@ struct HeldImage {
     bool ahead = false;
 };
 static HeldImage held_image;
-// (the window's image: what the presents waited for it, the acquire and its fence, said every 600 presents; and what became
-// of the images asked for a present ahead. present_image_mu)
+/// RX_VK_ACQUIRE_AHEAD's value, read once (0, off, no, false or unset: off) and logged at the first present
+static bool acquire_ahead_set() {
+    static const bool on = [] {
+        const bool v = env_on("RX_VK_ACQUIRE_AHEAD");
+        logf("vk: acquire ahead: %s", v ? "on: the next image asked for right after each present (RX_VK_ACQUIRE_AHEAD=1; "
+                                          "measured so far on AMD's Windows driver in a window)"
+                                        : "off (RX_VK_ACQUIRE_AHEAD=1: on)");
+        return v;
+    }();
+    return on;
+}
+// (RX_VK_ACQUIRE_AHEAD=1 only: what the presents waited for the window's image, the acquire and its fence, said every 600
+// presents; and what became of the images asked for a present ahead. present_image_mu)
 struct ImageWaits {
     int64_t ns = 0;
     uint32_t presents = 0, ahead = 0, ahead_free = 0, ahead_waited = 0, ahead_dropped = 0, ahead_not_given = 0;
@@ -5934,7 +5945,8 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
     if (!was_held && !acquire_fence_ready()) return;   // (no fence to acquire with: the frame is not shown)
     if (was_held) index = held_image.index;   // (acquired at an earlier present, not free then: no other acquire meanwhile)
     VkResult res = VK_SUCCESS;
-    const int64_t image_t0 = fps_clock();   // (the window's image: its acquire and its fence, image_waits)
+    const bool image_count = acquire_ahead_set();   // (image_waits: with the switch only, so that off costs nothing)
+    const int64_t image_t0 = image_count ? fps_clock() : 0;
     if (!was_held) res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, VK_NULL_HANDLE, acquire_fence, &index);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (acquire_t0) fps_wait(fps_stats::kPace, fps_clock() - acquire_t0);
@@ -5946,6 +5958,7 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
     }
 #ifndef _WIN32
     if (res == VK_TIMEOUT || res == VK_NOT_READY) {
+        if (image_count) image_waits_note(fps_clock() - image_t0);   // (the 100 ms waited, though no frame is shown)
         if (!unseen) logf("vk: the window is not shown (no image back in 100 ms): frames are not shown until it is");
         unseen = true;
         return;
@@ -5974,7 +5987,7 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
             ready = image_free(was_held ? 0 : kImageFreeNs);
         }
         if (free_t0) fps_wait(fps_stats::kPace, fps_clock() - free_t0);
-        image_waits_note(fps_clock() - image_t0);
+        if (image_count) image_waits_note(fps_clock() - image_t0);
         static int said;     // (the first 16 holds are said, and their ends)
         static bool told;    // (this hold was said)
         if (!ready) {
@@ -6161,14 +6174,7 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
 // - Not while frame generation runs (its presents ahead hold images of their own), with the presenter thread on, or under
 //   FIFO (V-Sync On, or a driver's only mode: the acquire is what paces there): each image asked for at its present, as before.
 static bool acquire_ahead_wanted() {
-    static const bool wanted = [] {
-        const bool on = env_on("RX_VK_ACQUIRE_AHEAD");
-        logf("vk: acquire ahead: %s", on ? "on: the next image asked for right after each present (RX_VK_ACQUIRE_AHEAD=1; "
-                                           "measured so far on AMD's Windows driver in a window)"
-                                         : "off (RX_VK_ACQUIRE_AHEAD=1: on)");
-        return on;
-    }();
-    if (!wanted) return false;
+    if (!acquire_ahead_set()) return false;
     const int why = framegen_on() ? 1 : present_thread_on() ? 2
                     : dev.swap_mode != VK_PRESENT_MODE_IMMEDIATE_KHR && dev.swap_mode != VK_PRESENT_MODE_MAILBOX_KHR ? 3 : 0;
     static int told = -1;

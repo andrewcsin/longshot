@@ -14,7 +14,8 @@ source's _WIN32 lines is compiled on its own. The fixture runs with RX_VK_ACQUIR
 
 - unset and =0: one acquire in each present, before its copy, waited for there (#1458's order);
 - =1: the acquire for present k+1 made after present k's vkQueuePresentKHR, with the queue's lock let go and a timeout of 0;
-  never two images out; present k+1 does not wait when the fence was signaled meanwhile; the counter line says so;
+  never two images out; present k+1 does not wait when the fence was signaled meanwhile; the counter line says so
+  (and unset or =0 logs none: the switch costs nothing while off);
 - =1, the image still not free at its present: waited for up to kImageFreeNs, shown, no frame dropped;
 - =1, #1458's own case (the window hidden): no copy waits on the GPU for the image, no copy into an image not given back,
   no other acquire while it is held, and the frames are shown again once it is given back;
@@ -29,7 +30,8 @@ source's _WIN32 lines is compiled on its own. The fixture runs with RX_VK_ACQUIR
 Broken variants that must fail: the ahead acquire before the present is queued; the wait at the present removed (a late
 image dropped); the drop at a new swapchain removed; the FIFO gate removed; the ahead acquire with a timeout; the frame
 generation gate removed; the presenter thread's gate removed; an out-of-date answer to the ahead acquire taken as an image;
-the present's wait for a hidden window's image not bounded at 250 ms; the switch's value ignored (run unset).
+the present's wait for a hidden window's image not bounded at 250 ms; the switch's value ignored (run unset); the
+image-wait counter run with the switch off (run unset).
 
 No GPU.
 
@@ -268,13 +270,12 @@ int main() {
     {
         const std::string* l = last_log("vk: the window's image (600 presents): waited for ");
         double ms = -1;
-        if (!l || std::sscanf(l->c_str(), "vk: the window's image (600 presents): waited for %lf", &ms) != 1)
-            problem("no counter line for the window's image after 600 presents");
-        else if (!on && (ms < 2.99 || ms > 3.01)) problem("switch off: the counter line does not say the 3 ms the presents waited");
+        if (!on && l) problem("switch off: a counter line for the window's image (the switch must cost nothing while off)");
+        else if (on && (!l || std::sscanf(l->c_str(), "vk: the window's image (600 presents): waited for %lf", &ms) != 1))
+            problem("switch on: no counter line for the window's image after 600 presents");
         else if (on && (ms > 0.01 || l->find("asked for a present ahead") == std::string::npos ||
                         l->find(" 0 waited for there") == std::string::npos))
             problem("switch on: the counter line does not say the images were asked for ahead and found free");
-        else if (!on && l->find("ahead") != std::string::npos) problem("switch off: the counter line speaks of ahead acquires");
     }
     // 2. the image back 20 ms after its acquire, frames of 10 ms, the presents on a queue of their own: none dropped
     delay_ns = 20 * kMs, present_unlocks = true;
@@ -420,8 +421,12 @@ BROKEN = [
      "constexpr uint64_t kImageFreeNs = 250000000ull;",
      "constexpr uint64_t kImageFreeNs = 30000000000ull;"),
     ("the switch's value ignored (run unset)",
-     'const bool on = env_on("RX_VK_ACQUIRE_AHEAD");\n        logf(',
-     'const bool on = true;\n        logf(',
+     'const bool v = env_on("RX_VK_ACQUIRE_AHEAD");\n        logf(',
+     'const bool v = true;\n        logf(',
+     (None,)),
+    ("the image-wait counter run with the switch off (run unset)",
+     "const bool image_count = acquire_ahead_set();",
+     "const bool image_count = true;",
      (None,)),
 ]
 

@@ -577,6 +577,53 @@ class Document(unittest.TestCase):
         doc["names"][hex8(H("PlayerStatus.MaxLife"))] = "Some.Other.Name"
         self.assertTrue(any("Some.Other.Name" in w for w in text.document_problems(text.loads(json.dumps(doc)))))
 
+    # -- a String64 the game left with no end is not text: it stays raw bytes and the summary does not read it
+    def raw_files(self, location="KokiriForest", maps=(), area="KokiriForest/Made_Child"):
+        """One slot whose strings are given as bytes (text is padded to 64; anything else is used as it is)."""
+        pad = lambda s: padded(s, 64) if isinstance(s, str) else s
+        caption = made_caption(jpeg=oot.grey_jpeg(543, 306),
+                               groups={17: [(H("CaptionData.LocationName"), pad(location))] + [(H("Made.Caption.Map.%d" % i), pad(m)) for i, m in enumerate(maps)]})
+        progress = made_progress(groups={17: [(H("Sequence_CurrentBanc"), pad(area)), (H("Made.String64"), padded("", 64))]})
+        return progress, caption, {"slots": {0: (progress, caption)}, "account": None, "options": None}
+
+    def test_a_raw_string_in_a_caption_is_kept_and_the_document_comes_back_as_the_file(self):
+        progress, caption, files = self.raw_files(maps=[b"a" * 64])          # (no end: not a string)
+        doc = make(files=files, keep_date=True)                               # (no KeyError)
+        strings = dict(doc["slots"][0]["caption"]["flags"]["String64"])
+        self.assertEqual(strings[hex8(H("Made.Caption.Map.0"))], {"raw": (b"a" * 64).hex()})
+        self.assertEqual(doc["slots"][0]["summary"]["place"], {"scene": "KokiriForest"})
+        self.assertNotIn("raw", json.dumps(doc["slots"][0]["summary"]))
+        again = text.document_files(text.loads(text.dumps(doc)), PICTURES)
+        self.assertEqual(again.slots[0], (progress, caption))                # (native to document to native: the same bytes)
+
+    def test_a_decoded_map_beside_a_raw_one_is_still_the_map(self):
+        progress, caption, files = self.raw_files(maps=[b"a" * 64, "KokiriForest/Made_Child"])
+        doc = make(files=files, keep_date=True)
+        self.assertEqual(doc["slots"][0]["summary"]["place"], {"scene": "KokiriForest", "map": "KokiriForest/Made_Child"})
+
+    def test_a_raw_location_and_a_raw_area_are_left_out_of_the_summary_and_kept_in_the_flags(self):
+        progress, caption, files = self.raw_files(location=b"b" * 64, maps=["KokiriForest/Made_Child"], area=b"c" * 64)
+        doc = make(files=files, keep_date=True)
+        summary = doc["slots"][0]["summary"]
+        self.assertNotIn("area", summary)
+        self.assertNotIn("place", summary)
+        self.assertNotIn("raw", json.dumps(summary))
+        self.assertEqual(text.document_problems(text.loads(text.dumps(doc))), [])
+        self.assertEqual(text.document_files(text.loads(text.dumps(doc)), PICTURES).slots[0], (progress, caption))
+
+    def test_the_summary_of_a_text_with_strings_that_are_not_text_holds_no_place_and_no_area(self):
+        names = {hex8(H("Sequence_CurrentBanc")), hex8(H("CaptionData.LocationName"))}
+        for odd in ({"raw": "61" * 64}, 5, ["x"], {"string": 5, "residue": ""}):
+            doc = json.loads(text.dumps(make()))
+            for member in ("progress", "caption"):
+                for item in doc["slots"][0][member]["flags"]["String64"]:
+                    if item[0] in names:
+                        item[1] = odd
+            summary = text.summary(doc["slots"][0]["progress"], doc["slots"][0]["caption"])
+            self.assertNotIn("area", summary, odd)
+            self.assertNotIn("place", summary, odd)
+            self.assertNotIn("raw", json.dumps(summary))
+
     def test_loading_text(self):
         for bad, why in (("", "not JSON"), ("[1]", "an object"), ("{", "not JSON"), ('{"a": 1, "a": 2}', "twice"),
                          ('{"version": NaN}', "not JSON"), ("\xef\xbb\xbf{}", "not JSON")):
@@ -720,6 +767,16 @@ class Commands(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no Hookshot save found", err)
         self.assertFalse((self.tmp / "y.json").exists())
+
+    def test_to_text_and_check_text_take_a_save_with_a_raw_string_in_its_caption(self):
+        make_save(self.longshot, slots=(0,))
+        caption = made_caption(groups={17: [(H("CaptionData.LocationName"), padded("KokiriForest", 64)), (H("Made.Caption.Map"), b"a" * 64)]})
+        (self.longshot / "slot_00" / "caption.sav").write_bytes(caption)
+        code, out, err = self.run_main("to-text", "--out", str(self.out))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(("61" * 64), self.out.read_text())             # (kept, as raw bytes)
+        code, out, err = self.run_main("check-text", str(self.out))
+        self.assertEqual((code, err), (0, ""))
 
     def test_to_text_refuses_a_damaged_slot_and_names_it(self):
         make_save(self.longshot)

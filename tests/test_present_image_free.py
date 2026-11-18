@@ -84,6 +84,7 @@ namespace gpu_wait_stats { struct Exclude { Exclude() {} }; }   // (vk_work.h: a
 void fps_wait(int, int64_t) {}
 int64_t fps_clock() { return 0; }
 template<class... T> void logf(const char*, T...) {}
+bool env_on(const char*) { return false; }   // (RX_VK_ACQUIRE_AHEAD unset: #1458's order, which this test checks)
 void present_thread_drain() {}
 bool invalidate_lost_surface(VkResult) { return true; }
 bool create_swapchain(uint32_t, uint32_t) { return true; }

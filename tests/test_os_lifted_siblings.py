@@ -13,8 +13,8 @@ sema_acquire_for) over stubs: counted lock pairs and wake calls, and a fake cloc
   holds the mutex, broadcasts, then waits with a zero timeout (it times out and leaves first) is owed nothing, and the
   waiters the broadcast woke keep theirs; twice in a row too, and after a Signal. Each waiter takes the oldest it may,
   so one that came in between two signals still finds the newer one. A condition variable made again (obj_lookup's
-  clear) hands off as before, and a waiter still in from before it, handed 0 by the waits (cv_gen_of), may take the
-  hand-off of one that came after (tests/test_cv_handoff_threads.py runs that through the waits on the real struct).
+  clear) hands off as before, and a waiter still in from before it (an earlier life) may take the hand-off of one that
+  came after and is not counted out of the new counts (tests/test_cv_handoff_threads.py runs that through the waits).
 - Semaphore: a count is taken at once, a zero timeout never waits, a release inside the timeout is taken, and the
   deadline ends the wait.
 - wait_until (cut on its own, over a fake clock): a finite wait sleeps in whole ms rounded up, in steps below INFINITE
@@ -38,7 +38,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 PARTS = {"@HANDOFF@": "static int handoff_on(void) {", "@COUNTIN@": "static void cv_count_in(Obj *cv) {",
          "@ENTER@": "static void cv_enter(Obj *cv, Obj *m) {",
-         "@LEAVE@": "static int cv_leave(Obj *cv, Obj *m, uint64_t gen) {", "@RESERVE@": "static void cv_reserve(Obj *cv) {",
+         "@SAME@": "static int cv_same_life(Obj *cv, unsigned life) {", "@LEAVE@": "static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {", "@RESERVE@": "static void cv_reserve(Obj *cv) {",
          "@BROADCAST@": "HLE(_ZN2nn2os26BroadcastConditionVariableEPNS0_21ConditionVariableTypeE) {",
          "@SEMA@": "static int sema_acquire_for(Obj *s, int64_t ns) {"}
 # (each acquire the guest SDK would otherwise run, as one line calling sema_acquire_for)
@@ -51,6 +51,9 @@ def block(source, marker):
     if marker not in source:
         raise SystemExit("FAIL: host/nn_os_sync.c has no '%s'" % marker.strip())
     start = source.index(marker)
+    line = source[start:source.index("\n", start)]
+    if line.rstrip().endswith("}"):   # (a function on one line)
+        return line
     return source[start:start + re.search(r"^}", source[start:], re.M).end()]
 
 
@@ -78,6 +81,7 @@ typedef struct Obj {
     uint64_t key;
     SRWLOCK lk;
     CONDITION_VARIABLE cv;
+    unsigned life;
     uint64_t gen;   /* (from here on: what obj_lookup clears, remake) */
     int cv_waiting, cv_in, cv_owed, cv_mixed;
     struct Obj *cv_mutex, *cv_owed_mutex[8];
@@ -115,6 +119,7 @@ static int wait_until(Obj *o, int64_t deadline) {   /* (host/nn_os_sync.c's: 0 o
 @HANDOFF@
 @COUNTIN@
 @ENTER@
+@SAME@
 @LEAVE@
 @RESERVE@
 @BROADCAST@
@@ -137,7 +142,7 @@ static uint64_t enter(Obj *m) {
 }
 /* one waiter out: whether it was owed its mutex (an owed one takes it, as mutex_take_owed does) */
 static int leave(Obj *m, uint64_t g) {
-    const int owed = cv_leave(&cvo, m, g);
+    const int owed = cv_leave(&cvo, m, g, cvo.life);
     if (owed) m->reserved--;
     return owed;
 }
@@ -151,8 +156,8 @@ static int leave_all(Obj *m, const uint64_t *g, int n) {
     CHECK(cvo.cv_owed == 0 && m->reserved == 0);
     return owed;
 }
-/* made again in place, as obj_lookup does: the condition variable's fields cleared */
-static void remake(void) { memset(&cvo.gen, 0, sizeof cvo - offsetof(Obj, gen)); }
+/* made again in place, as obj_lookup does: the condition variable's fields cleared, its life counted */
+static void remake(void) { memset(&cvo.gen, 0, sizeof cvo - offsetof(Obj, gen)); cvo.life++; }
 /* the thread that holds the mutex waits with a zero timeout after its signal: in, and at once out (TimedWait's timeout) */
 static int late_timeout(Obj *m) { return leave(m, enter(m)); }
 static int acquire(int sem, int64_t ns, int64_t release_after) {
@@ -256,18 +261,19 @@ int main(int argc, char **argv) {
     broadcast();
     CHECK(late_timeout(&mo) == 0);
     CHECK(leave_all(&mo, g, 1) == (handoff ? 1 : 0));
-    /* made again with a waiter still in (a misuse): the one from before hands cv_leave 0 (cv_gen_of: another life), so
-       it may take the hand-off made for the waiter that came after, as any waiter could before, and nothing is left
-       owed */
+    /* made again with a waiter still in (a misuse): the one from before (its life an earlier one) may take the hand-off
+       made for the waiter that came after, as any waiter could before, and is not counted out of the new counts */
     g[0] = enter(&mo);
     CHECK(g[0] > 0);   /* (held to it, it could take no reservation of the new life: gen starts at 0 again) */
+    const unsigned old_life = cvo.life;
     remake();
     g[1] = enter(&mo);
     broadcast();
     CHECK(mo.reserved == (handoff ? 1 : 0));
-    CHECK(leave(&mo, 0) == handoff && leave(&mo, g[1]) == 0);
-    CHECK(mo.reserved == 0 && cvo.cv_owed == 0);
-    remake();   /* (the counts went below 0 with the waiter from before, as obj_lookup leaves them) */
+    const int stale_owed = cv_leave(&cvo, &mo, g[0], old_life);
+    if (stale_owed) mo.reserved--;
+    CHECK(stale_owed == handoff && cvo.cv_in == 1 && cvo.cv_waiting == 1);
+    CHECK(leave_all(&mo, g + 1, 1) == 0);
 
     /* semaphore: a count there is taken at once */
     CHECK(acquire(2, 0, 0) == 1 && so.sem == 1 && waits == 0);

@@ -30,7 +30,7 @@ typedef struct Obj {
     SRWLOCK lk;
     CONDITION_VARIABLE cv;
     /* how many times the address was made again (obj_lookup), kept like lk and cv: a condition variable's waiter still
-       in from an earlier one (a misuse) is told apart by it (cv_leave) */
+       in from an earlier one (a misuse) is told apart by it (cv_same_life) */
     unsigned life;
     /* mutex / rwlock */
     HosThread *owner;
@@ -499,13 +499,19 @@ static void cv_enter(Obj *cv, Obj *m) {
    relock ahead of the waiter the mutex is owed to. Of the reservations it may take, the oldest: a waiter that came
    in later can take only newer ones, so each reservation is left to a waiter that can still take it. Every
    reservation has one: each signal wakes a waiter that was in when it was made (Signal wakes under cv->lk, Broadcast
-   wakes all), and that waiter comes out. A waiter still in from before the condition variable was made again (its
-   generation from another life: cv_gen_of) passes 0 and may take any, as every waiter could before. A reservation
-   made on another mutex is given back: never left owed to nobody (all the waiters a reservation is made for wait
-   with one mutex: cv_mixed) */
-static int cv_leave(Obj *cv, Obj *m, uint64_t gen) {
-    cv->cv_in--;
-    __atomic_sub_fetch(&cv->cv_waiting, 1, __ATOMIC_SEQ_CST);   /* (counted in by cv_count_in) */
+   wakes all), and that waiter comes out. A waiter still in from before the condition variable was made again (life,
+   the one it came in at: a misuse) was counted in the counts obj_lookup cleared, so it does not count itself out of
+   the new ones, and it may take any reservation, as every waiter could before. A reservation made on another mutex
+   is given back: never left owed to nobody (all the waiters a reservation is made for wait with one mutex:
+   cv_mixed) */
+static int cv_same_life(Obj *cv, unsigned life) { return __atomic_load_n(&cv->life, __ATOMIC_RELAXED) == life; }
+static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {
+    if (cv_same_life(cv, life)) {
+        cv->cv_in--;
+        __atomic_sub_fetch(&cv->cv_waiting, 1, __ATOMIC_SEQ_CST);   /* (counted in by cv_count_in) */
+    } else {
+        gen = 0;
+    }
     int k = -1;
     for (int i = 0; i < cv->cv_owed; i++)
         if (cv->cv_owed_gen[i] >= gen && (k < 0 || cv->cv_owed_gen[i] < cv->cv_owed_gen[k])) k = i;
@@ -517,11 +523,6 @@ static int cv_leave(Obj *cv, Obj *m, uint64_t gen) {
     if (r == m) return 1;
     __atomic_sub_fetch(&r->reserved, 1, __ATOMIC_SEQ_CST);
     return 0;
-}
-/* the generation a waiter that came in at gen in life `life` hands cv_leave: 0 (any reservation) when the condition
-   variable was made again since (obj_lookup clears gen and the reservations, so its gen means nothing now) */
-static uint64_t cv_gen_of(Obj *cv, uint64_t gen, unsigned life) {
-    return __atomic_load_n(&cv->life, __ATOMIC_RELAXED) == life ? gen : 0;
 }
 /* a signal (cv->lk held, before it moves gen): the mutex reserved for a waiter it wakes. At most one per waiter in:
    every waiter in came in at this generation or before, so each reservation has a waiter that may take it */
@@ -721,8 +722,10 @@ HLE(_ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTyp
                   (unsigned long long)c->x[30]);
 #endif
     HOS_CHAIN(HOS_CHAIN_WAIT, cv->key);
-    while (cv->gen == gen) hos_cv_sleep(&cv->cv, &cv->lk, INFINITE);
-    const int owed = cv_leave(cv, m, cv_gen_of(cv, gen, life));
+    /* (a waiter from an earlier life comes out at its next wake: gen was cleared under it, and only a wake that
+       reaches it ends its wait now) */
+    while (cv->gen == gen && cv_same_life(cv, life)) hos_cv_sleep(&cv->cv, &cv->lk, INFINITE);
+    const int owed = cv_leave(cv, m, gen, life);
     ReleaseSRWLockExclusive(&cv->lk);
 #ifdef TRACY_ENABLE
     HT_ZONE_END(tz);
@@ -1453,10 +1456,10 @@ HLE(_ZN2nn2os26TimedWaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9Mut
                   (unsigned long long)c->x[30]);
 #endif
     HOS_CHAIN(HOS_CHAIN_WAIT, cv->key);
-    while (cv->gen == gen) {
+    while (cv->gen == gen && cv_same_life(cv, life)) {   /* (an earlier life's waiter: as in WaitConditionVariable) */
         if (!wait_until(cv, deadline) || hos_now_ns() >= deadline) { signaled = cv->gen != gen; break; }
     }
-    const int owed = cv_leave(cv, m, cv_gen_of(cv, gen, life));
+    const int owed = cv_leave(cv, m, gen, life);
     ReleaseSRWLockExclusive(&cv->lk);
 #ifdef TRACY_ENABLE
     HT_ZONE_END(tz);

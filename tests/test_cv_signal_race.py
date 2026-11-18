@@ -30,9 +30,9 @@ WAIT = "HLE(_ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9
 TIMED = "HLE(_ZN2nn2os26TimedWaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTypeENS_8TimeSpanE) {"
 PARTS = {"@HANDOFF@": "static int handoff_on(void) {", "@ALWAYS@": "static int cv_signal_always(void) {",
          "@COUNT@": "static void cv_count_in(Obj *cv) {", "@ENTER@": "static void cv_enter(Obj *cv, Obj *m) {",
-         "@LEAVE@": "static int cv_leave(Obj *cv, Obj *m, uint64_t gen) {", "@RESERVE@": "static void cv_reserve(Obj *cv) {",
+         "@LEAVE@": "static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {", "@RESERVE@": "static void cv_reserve(Obj *cv) {",
          "@UNTIL@": "static int wait_until(Obj *o, int64_t deadline) {",
-         "@GENOF@": "static uint64_t cv_gen_of(Obj *cv, uint64_t gen, unsigned life) {",
+         "@SAME@": "static int cv_same_life(Obj *cv, unsigned life) {",
          "@SIGNAL@": "HLE(_ZN2nn2os23SignalConditionVariableEPNS0_21ConditionVariableTypeE) {", "@WAIT@": WAIT, "@TIMED@": TIMED}
 OPTIONAL = {"@COUNT@"}   # (absent before the waiters were counted in before cv->lk: the fixture must then fail)
 HOOK_AT = "uint64_t gen = cv->gen;\n"
@@ -40,6 +40,9 @@ HOOK_AT = "uint64_t gen = cv->gen;\n"
 
 def block(source, marker):
     start = source.index(marker)
+    line = source[start:source.index("\n", start)]
+    if line.rstrip().endswith("}"):   # (a function on one line)
+        return line
     return source[start:start + re.search(r"^}", source[start:], re.M).end()]
 
 
@@ -123,9 +126,9 @@ static void window_hook(void) { if (hook_on) { __atomic_store_n(&in_window, 1, _
 @ALWAYS@
 @COUNT@
 @ENTER@
+@SAME@
 @LEAVE@
 @RESERVE@
-@GENOF@
 @UNTIL@
 @SIGNAL@
 @WAIT@

@@ -62,10 +62,11 @@ def check_host_callbacks(api, backend):
                 'main_thread_times': 'host_main_thread_times', 'out_of_memory': 'host_out_of_memory',
                 'monitor_count': 'hos_monitor_count',
                 'monitor_info': 'hos_monitor_info', 'monitor_select': 'hos_monitor_select',
-                'perf_tracking': 'hos_perf_tracking', 'wide_ui_scale': 'hos_wide_ui_scale'}
+                'perf_tracking': 'hos_perf_tracking'}
     assert len(fields) == len(table), 'Host interface/initializer lengths differ'
-    assert fields[-len(expected):] == list(expected), \
-        'Append monitor callbacks after out-of-memory without shifting earlier callbacks; then the Window callback'
+    start = fields.index('take_text')   # (later versions append their own after these)
+    assert fields[start:start + len(expected)] == list(expected), 'Append monitor callbacks after out-of-memory without shifting earlier callbacks'
+    assert fields[-1] == 'wide_ui_scale' and table[-1] == 'hos_wide_ui_scale', 'Window appends its callback last'
     for field, value in expected.items():
         assert table[fields.index(field)] == value, 'Wrong host callback slot: ' + field
 
@@ -77,7 +78,8 @@ PARSER = r'''
 #include "audio_output_devices.h"
 #include "gpu/vk/vk_api.h"
 _Static_assert(MKWVK_API_VERSION >= 26, "performance info needs a new ABI version");
-_Static_assert(MKWVK_API_VERSION == 31, "Window appends its callback after the version-30 pose sampling");
+_Static_assert(MKWVK_API_VERSION >= 30, "opt-in pose sampling extends the performance ABI");
+_Static_assert(MKWVK_API_VERSION >= 34, "Window appends its callback after the version-33 NFC scan");
 _Static_assert(offsetof(MkwVkHost, options_path) == offsetof(MkwVkHost, take_text) + sizeof(((MkwVkHost *)0)->take_text),
                "keep the version-23 settings path after text input");
 _Static_assert(offsetof(MkwVkHost, audio_output_count) == offsetof(MkwVkHost, options_path) + sizeof(((MkwVkHost *)0)->options_path),
@@ -96,10 +98,10 @@ _Static_assert(offsetof(MkwVkHost, monitor_info) == offsetof(MkwVkHost, monitor_
                "monitor info slot follows monitor count");
 _Static_assert(offsetof(MkwVkHost, monitor_select) == offsetof(MkwVkHost, monitor_info) + sizeof(((MkwVkHost *)0)->monitor_info),
                "monitor select slot follows monitor info");
+_Static_assert(offsetof(MkwVkHost, wide_ui_scale) == offsetof(MkwVkHost, nfc_scan_name) + sizeof(((MkwVkHost *)0)->nfc_scan_name),
+               "append Window after the version-33 NFC scan");
 _Static_assert(offsetof(MkwVkHost, perf_tracking) == offsetof(MkwVkHost, monitor_select) + sizeof(((MkwVkHost *)0)->monitor_select),
                "pose sampling follows monitor select");
-_Static_assert(offsetof(MkwVkHost, wide_ui_scale) == offsetof(MkwVkHost, perf_tracking) + sizeof(((MkwVkHost *)0)->perf_tracking),
-               "append Window after the version-30 pose sampling");
 int main(void) {
     char id[HOS_OUTPUT_ID_CAP] = "old";
     assert(audio_output_copy_id(id, sizeof id, "opaque=id") && !strcmp(id, "opaque=id"));

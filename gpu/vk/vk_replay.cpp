@@ -71,6 +71,9 @@ int64_t presents_now;   // (the presents so far, for SlowWatch)
 /// frame reaching the screen: written by the presenter thread, taken by the frame trace. -1 when no present was waited
 /// for (no extension, or not FIFO), so a row says whether it has a presentation clock at all
 std::atomic<int64_t> shown_wait_us{-1};
+/// (longshot) The host clock at which the last present was confirmed *shown*, for the frame trace's single
+/// presentation clock: 0 when the driver gave no confirmation. Same gate as shown_wait_us
+std::atomic<int64_t> shown_at_ns{0};
 /// (longshot) Running total and count of present-to-shown confirmations, drained by perf_report.cpp into the next
 /// summary so the relay can show the presentation clock in the field, not only in the local frame-trace CSV
 std::atomic<int64_t> shown_sum_us{0}, shown_count{0};
@@ -4938,7 +4941,7 @@ void status_tick() {
         if (f) fprintf(f, "frame,ms,pipe_waits,pipe_wait_ms,left_out,translate_ms,uploads,upload_mb,textures,memsync_ms,pipelines_ms,"
                           "uploads_ms,programs_ms,slot_wait_ms,gpu_behind_ms,draw_ms,desc_ms,cmds_ms,tex_lookup_ms,textures_gone,"
                           "late_wait_ms,readback_wait_ms,tex_frame_ms,game_ms,render_ms,gpu_wait_ms,pace_ms,wait_render_ms,"
-                          "wait_gpu_ms,wait_main_ms,main_cpu_ms,main_blocked_ms,main_vcore_ms,shown_ms,at_ns\n");
+                          "wait_gpu_ms,wait_main_ms,main_cpu_ms,main_blocked_ms,main_vcore_ms,shown_ms,shown_at_ns,at_ns\n");
         return f;
     }();
 #ifdef TRACY_ENABLE
@@ -4967,18 +4970,19 @@ void status_tick() {
         // (one clock at the frame's arrival: -1 when the driver gave no present-wait confirmation, so the row says so)
         const int64_t shown_us = shown_wait_us.exchange(-1);
         const double shown_ms = shown_us < 0 ? -1 : shown_us / 1000.0;
+        const int64_t shown_at = shown_at_ns.exchange(0);   // (the same confirmation, on the host clock)
         static int64_t l_mt[3];
         int64_t mt[3] = {0, 0, 0};
         if (host->main_thread_times) host->main_thread_times(mt);
         fprintf(trace, "%llu,%.2f,%lld,%.2f,%lld,%.1f,%lld,%.2f,%zu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%llu,%.2f,%.2f,%.2f,"
-                       "%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%lld\n",
+                       "%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%lld,%lld\n",
                 (unsigned long long)frames, (now_ns - last_ns) / 1e6, (long long)(pw - l_pw), pwms - l_pwms, (long long)(ps - l_ps),
                 tr - l_tr, (long long)(up - l_up), (upb - l_upb) / 1048576.0, texture_count(), dp(PROF_MEMSYNC), dp(PROF_PIPE),
                 dp(PROF_UPLOAD), dp(PROF_PROGRAM), dp(PROF_SLOTWAIT), (st_wait_ns - l_wait) / 1e6, dp(PROF_DRAW), dp(PROF_DESC),
                 dp(PROF_CMDS), dp(PROF_TEXGET), (unsigned long long)(gone - l_gone), (late - l_late) / 1e6, (rb - l_rb) / 1e6,
                 (tf - l_tf) / 1e6, ff.part[fps_stats::kGame], ff.part[fps_stats::kRender], ff.part[fps_stats::kGpuWait],
                 ff.part[fps_stats::kPace], ff.part[fps_stats::kWaitRender], ff.part[fps_stats::kWaitGpu], ff.part[fps_stats::kWaitMain],
-                (mt[2] - l_mt[2]) / 1e6, (mt[1] - l_mt[1]) / 1e6, (mt[0] - l_mt[0]) / 1e6, shown_ms,
+                (mt[2] - l_mt[2]) / 1e6, (mt[1] - l_mt[1]) / 1e6, (mt[0] - l_mt[0]) / 1e6, shown_ms, shown_at,
                 // (at_ns: this present on the host's clock, hos_now_ns: the clock of the profile's samples, presents.csv and
                 // events.txt, so a frame is found in them)
                 (long long)(host->now_ns ? host->now_ns() : 0));
@@ -6311,6 +6315,7 @@ void presenter_loop() {
                     // (no bookkeeping at all when neither consumer is on: the perf tick or the frame trace)
                     if (perf_measure.load(std::memory_order_relaxed) || frame_trace_on) {
                         shown_wait_us.store(wait_us);                      // (the frame trace's presentation clock)
+                        shown_at_ns.store(host->now_ns ? host->now_ns() : fps_clock());
                         shown_sum_us.fetch_add(wait_us), shown_count.fetch_add(1);   // (the perf summary's)
                     }
                 }

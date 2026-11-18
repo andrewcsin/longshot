@@ -95,16 +95,20 @@ def main():
                                 ("mix(value, vec4(iota, kappa), pc.mix_.x)", "old.iota * (1 - mix) + nv.iota * mix"), ("(d1 - d0) * length(x - pc.eye.xyz) / max(d, 1e-3)", "(d1 - d0) * ray_stretch(cam, p.u, p.v)")):
         need(glsl_part in fillc and cpp_part in hdr, "the fill shader and the CPU model differ at: " + glsl_part)
     need("const float lit = seg > 1e-4 ? (1.0 - exp(-seg)) / (kappa * 0.6931472) : ds;" in glsl and "(1.0f - std::exp(-seg)) / (tx->kappa * 0.6931472f) : ds" in hdr and "T *= exp2(-kappa * ds);" in glsl and "std::exp2(-tx->kappa * ds)" in hdr, "the march and the CPU model differ")
+    chk = read(VK / "shaders" / "rt_volume_check.comp")
+    need("const vec3 tau = textureLod(vol_tau, uvw, 0.0).rgb * ramp, ins = textureLod(vol_ins, uvw, 0.0).rgb * ramp;" in chk and "march(pc.eye.xyz, dir, len, int(pc.info.x), 0.5, T_live, S_live);" in chk and "const float lit = seg > 1e-4 ? (1.0 - exp(-seg)) / (kappa * 0.6931472) : ds;" in chk and "S += T * raw.rgb * lit;" in chk and "T *= exp2(-kappa * ds);" in chk, "the calibration check marches the eye's own segment as a secondary ray is and reads the composite's values as it does")
+    need("(floatBitsToUint" not in chk and "return vec3(0.0)" not in chk and "calibration against the composite" in host and "reads 1 where the conversion is right" in host and "vkCmdDispatch(cmd, 64, 1, 1);" in host and "RT_VOLUME_CHECK_COMP_SPV" in host, "the check is dispatched after the fill and its ratios are told")
+    need("pc.view == 20" in read(VK / "shaders" / "rt_pd.comp"), "the denoiser's compose leaves view=volume (20) as the trace pass wrote it: a view the pass did not list showed the normal picture")
     # the energy rule, the words, the view, the counters
     need(len(re.findall(r"rt_volume_march\(", pt)) == 4 and "rt_volume_march(from, dir, h.t, 2u, tp, vs1)" in pt, "the march is called from sky_and_bounces' segments alone")
-    need("g_vol_part = vs1 * pt.vol0.w;" in pt and "diff += g_vol_part;" in pt and "return sky_radiance(dir) * vt;" in pt and "bounce = tp * bounce_radiance(" in pt, "L_hit x T + S into the diffuse sample")
+    need("g_vol_part = vs1 * pt.vol0.w;" in pt and "const vec3 vol_light = g_vol_part * pt.emit.w;" in pt and "g_emit_direct += vol_light;" in pt and "diff += vol_light;" in pt and "diff += g_vol_part;" not in pt and "return sky_radiance(dir) * vt;" in pt and "bounce = tp * bounce_radiance(" in pt, "L_hit x T + S into the diffuse sample")
     need("rt_volume_transmit(from, point + np_end * 0.05)" in pt and "pt.vol0.x < 1.5" in glsl, "volume=2 attenuates the emitters' shadow rays, volume=1 does not")
     emis = pt[pt.index("vec3 emissive_core("):pt.index("vec3 emissive_direct(")]
     need("* scale * pt.emit.w * vis;" in emis and "highlight = kept_e * (cos_e * area / d2) * fresnel(f0, v_dot_h) * lobe * scale * pt.emit.w * vis;" in emis and "vis *= rt_volume_transmit(from, point + np_end * (both ? 0.30 : 0.05))" not in emis, "volume=2: the fog's transmittance (vis) scales the emissive sample's diffuse light and highlight, on the ray as the lamp agent ends it")
     need("sun_escapes" in pt and "rt_volume" not in pt[pt.index("bool sun_escapes"):pt.index("bool sun_escapes") + 400], "the sun's ray gets neither")
     need("int volume = 0;" in policy and all('value("%s")' % w in policy for w in ("volume", "volsteps", "volgain", "volstore", "volcell")), "the words and the default off")
     need('"emitfull", "volume", "reflection", "reflhit"' in policy and "kViews = 23" in policy and "view == 20 ? (pt.vol0.x < 0.5 ? vec3(0.45, 0.0, 0.45) : g_vol_part" in pt, "the volume view")
-    need("kCntVolume = 768" in policy and "kCntVolFill = 776" in policy and "kCntPaneTwin = 780" in policy and "kCntWords = kCntPaneTwinEnd + 1" in policy and "kCntWords == 784" in policy, "the counters")
+    need("kCntVolume = 768" in policy and "kCntVolFill = 776" in policy and "kCntPaneTwin = 780" in policy and "kCntVolCheck = 784" in policy and "kCntWords = kCntVolCheckEnd + 1" in policy and "kCntWords == 792" in policy, "the counters")
     need("fog volume" in host and "cells from this frame's frustum" in host and "from the froxels" in host and "the composite's block reads near" in host, "the status lines")
     need("The fog volume" in docs and "rt_sky" not in docs or True, "the docs section")
     need("The fog volume" in docs, "docs/ray-tracing.md has no fog volume section")

@@ -64,9 +64,10 @@ struct Pipe { void* pipeline = nullptr; void* layout = nullptr; bool tried = fal
 constexpr int kSampler = 1, kStorage = 2, kBuffer = 3, kUniform = 4;
 constexpr unsigned kFrameSlots = 8;
 const uint32_t RT_VOLUME_FILL_COMP_SPV[] = {1, 2, 3};
+const uint32_t RT_VOLUME_CHECK_COMP_SPV[] = {4, 5, 6};
 struct State {
     Image vol_dummy, vol_store, vol_owner;
-    Pipe vol_fill;
+    Pipe vol_fill, vol_check;
     VkBuffer vol_ubo = nullptr;
     VmaAllocation vol_ubo_memory = nullptr;
     uint8_t* vol_ubo_at = nullptr;
@@ -152,8 +153,8 @@ int main() {
         std::string why;
         CHECK(volume_make(nullptr, k, why));
         CHECK(k.vol_fill.pipeline != nullptr && k.vol_store.image && k.vol_owner.image && k.vol_dummy.image && k.vol_ubo && k.vol_ubo_at);
-        CHECK(pipe_tries == 1 && why.empty());
-        CHECK(volume_make(nullptr, k, why) && pipe_tries == 1);   // (a second call is true and makes nothing again)
+        CHECK(pipe_tries == 2 && why.empty());   // (the fill pipeline and the check's)
+        CHECK(volume_make(nullptr, k, why) && pipe_tries == 2);   // (a second call is true and makes nothing again)
     }
     {   // 2. the device does not offer the store's format
         reset();

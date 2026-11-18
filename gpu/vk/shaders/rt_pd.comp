@@ -236,7 +236,7 @@ void main() {
             imageStore(filt, ivec3(g, lo), out_d);
             imageStore(filt, ivec3(g, 2 + lo), out_s);
 #elif defined(COMPOSE)
-            if (pc.view >= 1 && pc.view <= 11 || pc.view == 13 || pc.view == 18 || pc.view == 19) {
+            if (pc.view >= 1 && pc.view <= 11 || pc.view == 13 || pc.view == 18 || pc.view == 19 || pc.view == 20) {
                 // (the trace pass's own views and the validity view are in the scene already)
             } else {
                 const vec4 nr = texelFetch(guide_normal, g, 0);

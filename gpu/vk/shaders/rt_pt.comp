@@ -54,7 +54,7 @@ layout(binding = 3) uniform sampler2D guide_albedo;     // (RGBA8: the diffuse a
 layout(binding = 4) uniform sampler2D guide_specular;   // (RGBA8: F0; the flags byte over 255: rt_guide_policy.h kFlag*)
 layout(binding = 5, r11f_g11f_b10f) uniform image2D scene;   // (the scene's colour: read and written by the invocation of its pixel alone)
 layout(binding = 6, rgba32f) uniform image2D accum;     // (six planes of the scene's width, rt_pt_policy.h kPlanes: the running mean's rgb and the frames it holds; at +width and at +5 width the surface stamps, this frame's and the frame before's in turn by the frame's parity (distance, normal x y, albedo's luminance); at +2 width (a restart's flag, the game's luminance); at +3 width this frame's diffuse irradiance and its hit distance; at +4 width its specular light over the specular albedo and its hit distance)
-layout(binding = 7, std430) buffer Counts { uint c[784]; } counts;      // (this frame's slot: rt_pt_policy.h kCnt*, then the histograms from kHistAt)
+layout(binding = 7, std430) buffer Counts { uint c[792]; } counts;      // (this frame's slot: rt_pt_policy.h kCnt*, then the histograms from kHistAt)
 layout(binding = 8, std430) buffer Calib { float v[16]; uint s[]; } calib;   // (v[0]: the factor the median pass measured; s: the measured emission's sums and means per material slot, rt_pt_slots.comp)
 const uint kSlotMeans = 16384u, kBrightAt = 32768u;   // (kBrightAt: a counter an instance of the top level, 16384 of them: covered pixels the game shows bright whose slot has no record; decays in rt_pt_slots.comp)   // (the words of the means, after the 4096 slots' sums)
 layout(binding = 9) uniform samplerCube sky_cube;       // (the game's environment cube, or a 1 x 1 stand-in: flags.z bit 0 says which)
@@ -1090,7 +1090,11 @@ void indirect_light(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, vec3 from, flo
                 atomicAdd(s_oc[0], 1u), atomicAdd(s_oc[1], uint(occ * 1024.0));
             }
             diff += occ * (sky_and_bounces(from, dir, gseed, factor, dist, bounce_part, diff_t) + pt.lunit.z * bounce_part);
-            diff += g_vol_part;   // (ours: the fog volume's in-scatter along the segments, no occlusion and no bounce strength: it is the fog's own light)
+            // (ours: the fog volume's in-scatter along the segments is the emitters' light as the mode accounts it: scaled by the glow strength (pt.emit.w: the emissive rows), not by the bounce strength, no occlusion, in the
+            // emitters' signal (g_emit_direct: view=emitdirect shows it, the denoiser gets it with the diffuse signal the emitters' direct light is in), apart from volgain (pt.vol0.w, in g_vol_part)
+            const vec3 vol_light = g_vol_part * pt.emit.w;
+            diff += vol_light;
+            g_emit_direct += vol_light;
             if (pt.more.z > 0.0 && rough < pt.more.w) spec += specular_ray(from, N, V, rough, f0, gseed, factor, dist, spec_t);
         } else
 #endif

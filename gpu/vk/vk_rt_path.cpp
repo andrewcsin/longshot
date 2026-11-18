@@ -54,6 +54,7 @@
 #include "shaders/rt_pd_compose_comp_spv.h"
 #include "shaders/rt_pd_temporal_comp_spv.h"
 #include "shaders/rt_volume_fill_comp_spv.h"
+#include "shaders/rt_volume_check_comp_spv.h"
 #include "shaders/rt_pt_alpha_comp_spv.h"
 #include "shaders/rt_pt_bounce_alpha_comp_spv.h"
 #include "shaders/rt_pt_bounce_alpha_fetch_comp_spv.h"
@@ -340,7 +341,7 @@ struct State {
     VkBuffer vol_ubo = VK_NULL_HANDLE;
     VmaAllocation vol_ubo_memory = nullptr;
     uint8_t* vol_ubo_at = nullptr;
-    Pipe vol_fill;
+    Pipe vol_fill, vol_check;
     std::string vol_made_why;   // (why the store's pieces could not be made, once: volume_make)
     float ambient_scale = 0.0f;
     // the frame
@@ -628,11 +629,12 @@ bool volume_make(VkCommandBuffer cmd, State& k, std::string& why) {
     if (!k.vol_store.image && !make_image3d(cmd, k.vol_store, VK_FORMAT_R16G16B16A16_SFLOAT, 64, 64, 192, 8)) return fail("the store image (rgba16f 64 x 64 x 192) was not made (create_image or its view failed)");
     if (!k.vol_owner.image && !make_image3d(cmd, k.vol_owner, VK_FORMAT_R32_UINT, 64, 64, 192, 4)) return fail("the owner stamps' image (r32ui 64 x 64 x 192) was not made (create_image or its view failed)");
     void* at = nullptr;
-    if (!k.vol_ubo && (!create_buffer(static_cast<uint64_t>(kFrameSlots) * 256, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, k.vol_ubo, k.vol_ubo_memory, &at) || !at)) return fail("the fill block's buffer was not made");
-    if (at) k.vol_ubo_at = static_cast<uint8_t*>(at), std::memset(at, 0, static_cast<size_t>(kFrameSlots) * 256);
+    if (!k.vol_ubo && (!create_buffer(static_cast<uint64_t>(kFrameSlots) * 512, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, k.vol_ubo, k.vol_ubo_memory, &at) || !at)) return fail("the fill block's buffer was not made");
+    if (at) k.vol_ubo_at = static_cast<uint8_t*>(at), std::memset(at, 0, static_cast<size_t>(kFrameSlots) * 512);
     // (make_pipe tries a pipe once itself and says why it failed: its own `tried` is not set here, which made every call after it refuse without a word)
     if (!make_pipe(k.vol_fill, RT_VOLUME_FILL_COMP_SPV, sizeof RT_VOLUME_FILL_COMP_SPV, {kSampler, kSampler, kStorage, kStorage, kBuffer, kUniform}, 0, "fog volume store")) return fail("the fill pipeline was not made (its set layout, layout, module or pipeline: the line `vk: rt path: the fog volume store ...` above says which)");
-    logf("vk: rt path: the fog volume: the store (64 x 64 x 192 rgba16f), its stamps, the fill pipeline and its block are made");
+    if (!make_pipe(k.vol_check, RT_VOLUME_CHECK_COMP_SPV, sizeof RT_VOLUME_CHECK_COMP_SPV, {kSampler, kSampler, kSampler, kSampler, kBuffer, kUniform}, 0, "fog volume check")) return fail("the calibration check's pipeline was not made (the line `vk: rt path: the fog volume check ...` above says which)");
+    logf("vk: rt path: the fog volume: the store (64 x 64 x 192 rgba16f), its stamps, the fill pipeline, the calibration check's pipeline and the block are made");
     return true;
 }
 
@@ -747,7 +749,7 @@ void note_volume(const NvnState& s, const Program& p) {
 }
 
 /// The fill pass (k.mu held; outside a render pass; the counters' slot cleared): the volumes' densities into the store's cells that the frustum holds
-void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uint32_t slot) {
+void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uint32_t slot, VkImageView depth) {
     k.vol.ran = false;
     if (k.live.volume <= 0) return;
     // (a refusal is said once each time its reason changes: a fill that does not run says why, never in silence)
@@ -782,7 +784,7 @@ void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uin
     fill.uvs[0] = k.vol.c4[3], fill.uvs[1] = k.vol.c4[4], fill.uvs[2] = k.live.vol_cell, fill.uvs[3] = k.vol.clear_next ? 1.0f : 0.0f;
     fill.mix[0] = 0.3f, fill.mix[1] = 1.0f, fill.mix[2] = k.live.vol_store ? 1.0f : 0.0f;
     if (!k.live.vol_store) fill.uvs[3] = 1.0f;   // (volstore=0: nothing is kept: every cell starts empty each frame, the frustum's cells alone)
-    const uint64_t at = (now % kFrameSlots) * 256;
+    const uint64_t at = (now % kFrameSlots) * 512;
     std::memcpy(k.vol_ubo_at + at, &fill, sizeof fill);
     if (k.vol.clear_next) k.vol.cleared++;
     k.vol.clear_next = false;
@@ -801,6 +803,31 @@ void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uin
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.vol_fill.pipeline);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.vol_fill.layout, 0, w.n, w.w);
         vkCmdDispatch(cmd, 16, 16, 48);
+    }
+    full_barrier(cmd, "barrier (rt path: the fog volume's store, before the check)");
+    if (depth) {   // (the calibration check against the composite, on 4096 pixels: what the eye's own segment gathers through the store against what the composite adds there; counters, the status line says the ratio)
+        struct Check {
+            float inv_view_proj[16], view[16], eye[4], slice[4], uvs[4], info[4];
+        } check{};
+        std::memcpy(check.inv_view_proj, v.inv_view_proj, sizeof check.inv_view_proj), std::memcpy(check.view, v.view_mat, sizeof check.view);
+        for (int i = 0; i < 3; i++) check.eye[i] = v.eye[i];
+        check.slice[0] = k.vol.c4[0], check.slice[1] = k.vol.c4[1], check.slice[2] = k.vol.c4[2], check.slice[3] = k.vol.c4[5];
+        check.uvs[0] = k.vol.c4[3], check.uvs[1] = k.vol.c4[4], check.uvs[2] = k.live.vol_cell, check.uvs[3] = static_cast<float>(now % 100000);
+        check.info[0] = static_cast<float>(k.live.vol_steps), check.info[1] = 32.0f;
+        std::memcpy(k.vol_ubo_at + at + 256, &check, sizeof check);
+        Writes cw;
+        cw.sampled(k.linear, tau);
+        cw.sampled(k.linear, ins);
+        cw.sampled(k.point, k.vol_store.view);
+        cw.sampled(k.point, depth);
+        cw.storage_buffer(k.counters, static_cast<VkDeviceSize>(slot) * kCountersBytes, kCountersBytes);
+        cw.uniform_buffer(k.vol_ubo, at + 256, 256);
+        if (!cw.overflow) {
+            GprofSpan timed(cmd, "rt path: the fog volume's check");
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.vol_check.pipeline);
+            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.vol_check.layout, 0, cw.n, cw.w);
+            vkCmdDispatch(cmd, 64, 1, 1);
+        }
     }
     full_barrier(cmd, "barrier (rt path: the fog volume's store, before the pass)");
     k.vol.ran = true;
@@ -832,6 +859,19 @@ std::vector<std::string> volume_lines(State& k, const pol::Counts& c) {
                       steps ? 100.0 * c.w[pol::kCntVolume + 1] / static_cast<double>(steps) : 0.0, steps ? 100.0 * c.w[pol::kCntVolume + 2] / static_cast<double>(steps) : 0.0, steps ? 100.0 * c.w[pol::kCntVolume + 3] / static_cast<double>(steps) : 0.0,
                       100.0 * lf / lt, 100.0 * ls / lt, 0.0, c.w[pol::kCntVolume + 6], c.w[pol::kCntVolume + 6] ? c.w[pol::kCntVolume + 7] / 1024.0 / c.w[pol::kCntVolume + 6] : 0.0);
         out.push_back(buf);
+        // (the calibration check: the eye's own segment through the store against what the composite adds, on the pixels where it adds something)
+        const double n = c.w[pol::kCntVolCheck];
+        if (n > 0) {
+            const double sum_i = c.w[pol::kCntVolCheck + 1] / 4096.0, sum_live = c.w[pol::kCntVolCheck + 2] / 4096.0, sum_dense = c.w[pol::kCntVolCheck + 3] / 4096.0;
+            const double mean_r = c.w[pol::kCntVolCheck + 4] / 1024.0 / n, mean_r2 = c.w[pol::kCntVolCheck + 5] / 256.0 / n, spread = std::sqrt(std::max(mean_r2 - mean_r * mean_r, 0.0));
+            std::snprintf(buf, sizeof buf,
+                          "vk: rt path: the fog volume's calibration against the composite, %u pixels where it adds light (mean %.4f): the eye's own segment marched through the store gathers %.3f of what the composite adds (%d steps: %.3f), per pixel %.3f +- %.3f; its transmittance is %.3f of the composite's (reads 1 where the conversion is right: a factor is a unit)",
+                          c.w[pol::kCntVolCheck], sum_i / n, sum_i > 0 ? sum_dense / sum_i : 0.0, k.live.vol_steps, sum_i > 0 ? sum_live / sum_i : 0.0, mean_r, spread,
+                          c.w[pol::kCntVolCheck + 6] > 0 ? static_cast<double>(c.w[pol::kCntVolCheck + 7]) / c.w[pol::kCntVolCheck + 6] : 0.0);
+            out.push_back(buf);
+        } else {
+            out.push_back("vk: rt path: the fog volume's calibration: no pixel of the sampled frame where the composite adds light and the store holds the segment (the check is told when there is one)");
+        }
     }
     return out;
 }
@@ -1750,7 +1790,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     const uint32_t slot = static_cast<uint32_t>(now % pol::kSlots);
     clear_slot(cmd, k, slot);
     full_barrier(cmd, "barrier (rt path: the lit colour and the guides, the counters cleared)");   // (the lit draws' colour and stores)
-    volume_fill(cmd, k, v, now, slot);   // (ours: the game's fog volume into the world-space store the rays gather from)
+    volume_fill(cmd, k, v, now, slot, depth);   // (ours: the game's fog volume into the world-space store the rays gather from)
     // latecopy: the scene's colour as it is now (the game's final colour of the frame, before the pass writes over it) is copied; with the copy taken before the first late draw, the last pass takes the late draws' change
     // over into the mode's colour (rt_pt_late.comp). Not when a guided draw came after the first copy (the frame's rule is off), nor when the picture is not shown
     const bool late_use = k.live.late_copy && show && k.late_frame == now && k.late_taken && (!k.late_stale || (k.live.late_guide && k.late_guide_copied)) && k.before.image && k.after.image && k.before_guide.image && k.before.width == v.width && k.before.height == v.height &&

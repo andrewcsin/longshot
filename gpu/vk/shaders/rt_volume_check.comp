@@ -1,0 +1,91 @@
+#version 460
+// The fog volume's calibration check against the composite (ours, not #727's; vk_rt_path.cpp volume_fill, docs/ray-tracing.md, The fog volume): right after the store's fill, a few thousand pixels of the frame (4096, a
+// different set each frame) take the eye's OWN segment, from the camera to the surface the depth buffer holds there, marched through the store exactly as a secondary ray is (rt_volume.glsl), and compare it with
+// what the composite adds on that pixel: the game's cumulative volumes at the pixel's own (u, v, depth), tau and I, times the near ramp, which is its colour = scene * exp2(-tau) + I. Where the conversion and the
+// march are right the two agree: S_march / I = 1, T_march / exp2(-tau) = 1, whatever the volumes hold. The sums are in the counters (kCntVolCheck), the status line prints the ratios.
+//   only pixels where the composite adds something (mean I over 0.002) are counted: n; sums x 4096 (the light) or x 1024 (the ratios, each held to 0 .. 8) so that a mean and a spread come out
+layout(local_size_x = 64) in;
+layout(binding = 0) uniform sampler3D vol_tau;     // (the game's fs_tex2_28)
+layout(binding = 1) uniform sampler3D vol_ins;     // (the game's fs_tex2_20)
+layout(binding = 2) uniform sampler3D vol_store;   // (rt_volume_fill.comp's store)
+layout(binding = 3) uniform sampler2D scene_depth;
+layout(binding = 4, std430) buffer Counts { uint c[792]; } counts;
+layout(binding = 5, std140, row_major) uniform Check {
+    mat4 inv_view_proj;
+    mat4 view;
+    vec4 eye;     // (xyz)
+    vec4 slice;   // (x near c4[380], y far c4[381], z the exponent c4[382], w the slice scale c4[386])
+    vec4 uvs;     // (x c4[384], y c4[385], z the finest cell in metres, w the frame)
+    vec4 info;    // (x the steps the live march takes, y the denser march's steps)
+} pc;
+float slice_of(float d) {
+    const float s = (log2(clamp(d, pc.slice.x, pc.slice.y)) - log2(pc.slice.x)) / (log2(pc.slice.y) - log2(pc.slice.x));
+    return exp2(log2(max(s, 1e-6)) / pc.slice.z) * pc.slice.w;
+}
+// (rt_volume.glsl's level choice and march, with this block's words: the same arithmetic)
+int level_of(vec3 x, out float cell) {
+    cell = pc.uvs.z;
+    for (int l = 0; l < 3; l++) {
+        const vec3 d = abs(x - pc.eye.xyz);
+        if (max(d.x, max(d.y, d.z)) < 30.0 * cell) return l;
+        cell *= 4.0;
+    }
+    return -1;
+}
+void march(vec3 from, vec3 dir, float len, int steps, float jitter, out vec3 T, out vec3 S) {
+    T = vec3(1.0), S = vec3(0.0);
+    len = min(len, pc.slice.y);
+    if (!(len > 0.0)) return;
+    const float ds = len / float(steps);
+    for (int i = 0; i < steps; i++) {
+        const vec3 x = from + dir * (ds * (float(i) + jitter));
+        float cell;
+        const int l = level_of(x, cell);
+        if (l < 0) continue;
+        const ivec3 c = ivec3(floor(x / cell));
+        const vec4 raw = texelFetch(vol_store, ivec3(c.x & 63, c.y & 63, l * 64 + (c.z & 63)), 0);
+        const float kappa = abs(raw.a);
+        const float seg = kappa * ds * 0.6931472;
+        const float lit = seg > 1e-4 ? (1.0 - exp(-seg)) / (kappa * 0.6931472) : ds;
+        S += T * raw.rgb * lit;
+        T *= exp2(-kappa * ds);
+    }
+}
+uint hash(uint x) {
+    x ^= x >> 16u, x *= 0x7feb352du, x ^= x >> 15u, x *= 0x846ca68bu, x ^= x >> 16u;
+    return x;
+}
+void main() {
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= 4096u) return;
+    const uint h1 = hash(id * 2u + uint(pc.uvs.w) * 7919u), h2 = hash(id * 2u + 1u + uint(pc.uvs.w) * 104729u);
+    const vec2 uv = vec2(float(h1 & 0xffffu), float(h2 & 0xffffu)) * (1.0 / 65536.0);
+    const float depth = textureLod(scene_depth, uv, 0.0).r;
+    if (!(depth < 0.9999)) return;
+    const vec4 w = pc.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth * 2.0 - 1.0, 1.0);
+    const vec3 P = w.xyz / w.w;
+    const float d = -(pc.view * vec4(P, 1.0)).z;
+    if (!(d > pc.slice.x && d < pc.slice.y)) return;
+    // what the composite adds at this pixel
+    const vec3 uvw = vec3(clamp(uv, 0.0, 1.0) * pc.uvs.xy, slice_of(d));
+    const float ramp = clamp(d / pc.slice.x, 0.0, 1.0);
+    const vec3 tau = textureLod(vol_tau, uvw, 0.0).rgb * ramp, ins = textureLod(vol_ins, uvw, 0.0).rgb * ramp;
+    const float I = dot(ins, vec3(1.0 / 3.0)), t_exp = exp2(-dot(tau, vec3(1.0 / 3.0)));
+    if (!(I > 0.002)) return;
+    const vec3 to = P - pc.eye.xyz;
+    const float len = length(to);
+    const vec3 dir = to / len;
+    vec3 T_live, S_live, T_dense, S_dense;
+    march(pc.eye.xyz, dir, len, int(pc.info.x), 0.5, T_live, S_live);
+    march(pc.eye.xyz, dir, len, int(pc.info.y), 0.5, T_dense, S_dense);
+    const float s_live = dot(S_live, vec3(1.0 / 3.0)), s_dense = dot(S_dense, vec3(1.0 / 3.0)), t_dense = dot(T_dense, vec3(1.0 / 3.0));
+    const float r = clamp(s_dense / I, 0.0, 8.0);
+    atomicAdd(counts.c[784], 1u);
+    atomicAdd(counts.c[785], uint(min(I, 16.0) * 4096.0));
+    atomicAdd(counts.c[786], uint(min(s_live, 16.0) * 4096.0));
+    atomicAdd(counts.c[787], uint(min(s_dense, 16.0) * 4096.0));
+    atomicAdd(counts.c[788], uint(r * 1024.0));
+    atomicAdd(counts.c[789], uint(r * r * 256.0));
+    atomicAdd(counts.c[790], uint(clamp(t_exp, 0.0, 1.0) * 1024.0));
+    atomicAdd(counts.c[791], uint(clamp(t_dense, 0.0, 1.0) * 1024.0));
+}

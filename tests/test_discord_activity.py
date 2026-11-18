@@ -84,7 +84,7 @@ int main(int argc, char **argv) {
     const DiscordFields title = {"", "", "", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "", "", "", "", ""};
     const DiscordFields release = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "", "", "v3.0.0", "", "", "", "", ""};
     const DiscordFields none = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
-    const DiscordFields stats = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "2\xc2\xbe", "3", "120", "12", "2"};
+    const DiscordFields stats = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "2.75", "3", "120", "12", "2"};
     const DiscordFields no_tokens = {"Kokiri Forest", "KokiriForest_Child", "Child", "v3.0.0", "", "", "v3.0.0", "3", "3", "0", "", ""};
     DiscordSettings s;
     discord_settings_default(&s);
@@ -101,16 +101,16 @@ int main(int argc, char **argv) {
     CHECK(lines("{!unknown|x}", &play, "{!unknown|x}", "") && lines("{!location}", &play, "{!location}", ""));   /* (not a negation: text) */
     /* (the stats: hearts and tokens with their emoji, a part that is not known left out with its middle dot) */
     CHECK(lines(s.status, &stats, "Kakariko Village - Adult",
-                "\xe2\x9d\xa4\xef\xb8\x8f 2\xc2\xbe/3 \xc2\xb7 \xf0\x9f\x95\xb7\xef\xb8\x8f 12 \xc2\xb7 \xf0\x9f\x92\x97 2"));
+                "\xe2\x9d\xa4\xef\xb8\x8f 2.75/3 \xc2\xb7 \xf0\x9f\x95\xb7\xef\xb8\x8f 12 \xc2\xb7 \xf0\x9f\x92\x97 2"));
     CHECK(lines(s.status, &no_tokens, "Kokiri Forest - Child", "\xe2\x9d\xa4\xef\xb8\x8f 3/3"));
     CHECK(lines("{rupees} \xc2\xb7 {skulltulas}", &no_tokens, "0", ""));   /* (a dot left at the end goes) */
     CHECK(lines("\xc2\xb7 {skulltulas} \xc2\xb7", &no_tokens, "", ""));
     {
         char h[16];
         discord_hearts_text(12, h, sizeof h); CHECK(!strcmp(h, "3"));
-        discord_hearts_text(11, h, sizeof h); CHECK(!strcmp(h, "2\xc2\xbe"));
-        discord_hearts_text(2, h, sizeof h); CHECK(!strcmp(h, "\xc2\xbd"));
-        discord_hearts_text(1, h, sizeof h); CHECK(!strcmp(h, "\xc2\xbc"));
+        discord_hearts_text(11, h, sizeof h); CHECK(!strcmp(h, "2.75"));
+        discord_hearts_text(2, h, sizeof h); CHECK(!strcmp(h, "0.5"));
+        discord_hearts_text(1, h, sizeof h); CHECK(!strcmp(h, "0.25"));
         discord_hearts_text(0, h, sizeof h); CHECK(!strcmp(h, "0"));
         discord_hearts_text(80, h, sizeof h); CHECK(!strcmp(h, "20"));
         discord_hearts_text(-1, h, sizeof h); CHECK(!h[0]);

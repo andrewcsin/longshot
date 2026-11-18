@@ -8,7 +8,7 @@
    discord_activity.c). The texts are templates:
      {location}  the place Link is (Kakariko Village), empty when he is not in a map (the title)
      {age}       Child or Adult, {map} the game's own name for the map: both empty when not in a map
-     {hearts} 2¾, {max_hearts} 3: Link's hearts (quarters as ¼ ½ ¾); {rupees} 120; {skulltulas} the Gold Skulltula
+     {hearts} 2.75, {max_hearts} 3: Link's hearts (quarters as .25 .5 .75); {rupees} 120; {skulltulas} the Gold Skulltula
                  tokens; {heart_pieces} his pieces of heart: all empty when not in a map
      {version} v3.0.0, {build} RC7, {commit} 25-g7a029028, {release} v3.0.0-rc.7-25-g7a029028: Longshot's version
      {break}     the end of the status's first line: what follows is its second, smaller line
@@ -26,7 +26,7 @@ typedef struct {
     const char *hearts, *max_hearts, *rupees, *skulltulas, *heart_pieces;
 } DiscordFields;
 
-/* Life in quarter hearts as hearts, the quarters as fractions: 12 "3", 11 "2¾", 2 "½"; "" for a negative (not known). */
+/* Life in quarter hearts as hearts, in plain digits: 12 "3", 11 "2.75", 2 "0.5"; "" for a negative (not known). */
 void discord_hearts_text(int quarters, char *out, size_t cap);
 
 /* Longshot's version ("v3.0.0-rc.7-25-g7a029028-dirty (source ...)", git describe's) in parts: version "v3.0.0", build

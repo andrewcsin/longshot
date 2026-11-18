@@ -7,7 +7,7 @@
                             {location|{location} - {age}{break}{hearts|❤️ {hearts}/{max_hearts} · }
                             {skulltulas|🕷️ {skulltulas} · }{heart_pieces|💗 {heart_pieces}}}
                             {!location|{version} {build}{!version| {commit}}}   (one line)
-                          so in a map "Kakariko Village - Adult" over "❤️ 2¾/3 · 🕷️ 12 · 💗 2", the version on the picture's
+                          so in a map "Kakariko Village - Adult" over "❤️ 2.75/3 · 🕷️ 12 · 💗 2", the version on the picture's
                           hover text; with no location (the title screen) the version, "v3.0.0 RC7": the bold name above
                           already says Longshot. The commit only on a build with no version number (a nightly, "N486
                           09a20cd6"; a checkout with no tag), where it is what tells two builds apart
@@ -265,15 +265,13 @@ size_t discord_activity_json(const DiscordSettings *s, const DiscordFields *f, u
 }
 
 void discord_hearts_text(int quarters, char *out, size_t cap) {
-    static const char *const parts[4] = {"", "\xc2\xbc", "\xc2\xbd", "\xc2\xbe"};   /* (¼ ½ ¾) */
+    static const char *const parts[4] = {"", ".25", ".5", ".75"};   /* (in plain digits: ¼ is too small to read there) */
     if (!cap) return;
     if (quarters < 0) {
         out[0] = 0;
         return;
     }
-    const int whole = quarters / 4, q = quarters % 4;
-    if (whole || !q) snprintf(out, cap, "%d%s", whole, parts[q]);
-    else snprintf(out, cap, "%s", parts[q]);
+    snprintf(out, cap, "%d%s", quarters / 4, parts[quarters % 4]);
 }
 
 int discord_in_map(int map_known, int64_t link_seen_ns, int64_t now_ns) {

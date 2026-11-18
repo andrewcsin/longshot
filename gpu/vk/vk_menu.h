@@ -86,6 +86,8 @@ struct Options {
     int transition_autosave = 1;
     int damage_taken = 1; // 0 Half, 1 Normal, 2 Double, 3 Quadruple (host/oot_damage.c)
     int fov = 100;        // vertical gameplay field of view, 50..150% of the game's current angle (host/oot_fov.c)
+    int gfx_foliage = 100, gfx_objects = 100, gfx_shadows = 100;   // (longshot) view distances, % of the game's (host/oot_gfx.c)
+    int gfx_contact_shadows = 1, gfx_uncapped = 0;   // (Contact shadows 1 on; uncapped: Debug's, the distances past their caps)
     int text_size = 0;    // dialogue and signs' text size: 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% (host/oot_text_size.c,
                           // nx2/oot_patches.py; HOS_TEXT_SIZE)
     int camera_speed = 100;   // (longshot) the right stick's camera turn in percent of the game's, 50 to 400 (host/nn_vi.c, nx2/oot_patches.py: HOS_OPT_CAMERA_SPEED, 48)

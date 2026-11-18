@@ -161,6 +161,7 @@ void restart() {
     CHECK(has_options && !has_output && has_memory_budget);
 }
 void apply_pad_layout(int) {}
+void gfx_limits() {}   // (the view distance rows' ends: not what this checks)
 int detect_pad_layout() { return opts.pad_layout; }
 namespace mr { constexpr int kMax = 8; struct State { void note(const int*) {} }; }
 mr::State restart_state;

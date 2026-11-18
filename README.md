@@ -471,6 +471,10 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA and shared-chain FSR 3.1 upscaling run automatically; `RX_VK_PSYCHOV35_DLSS=0` disables that compatibility route. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once | Auto |
+| | Foliage distance | 25% to 150% (400% uncapped), in steps of 25; applies at once | 100% (original) |
+| | Object detail | 100% to 250% (400% uncapped), in steps of 25; applies at once | 100% (original) |
+| | Shadow distance | 25% to 200% (400% uncapped), in steps of 25; applies at once | 100% (original) |
+| | Contact shadows | On, Off | On |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
 | | Mute in background | Off, On | Off |
@@ -527,6 +531,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Developer: Descriptor reuse | Off, On (changes at once) | On |
 | | Developer: Sampler cache | Off, On (changes at once) | Off |
 | | Developer: Robust buffers | Auto, Off, On (after a restart) | Auto |
+| | Developer: Uncap detail sliders | Off, On: Foliage distance, Object detail and Shadow distance past their safe maximum | Off |
 | | Developer: ASTC as RGBA8 | Off, On (after a restart) | Off |
 | | Developer: Intel shader compiles | Auto, Side by side, One at a time (after a restart; Intel graphics on Windows only) | Auto |
 
@@ -676,6 +681,11 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   default, picks by the card's memory, the Quality preset's tier or else the one Auto (this PC) chose: the game's size on
   Minimum and Low (4 and 6 GB), High on Balanced (8 GB), Highest from High (12 GB) up. Choosing a preset puts the row back
   on Auto. It applies at once and is saved as `shadow_resolution`.
+- **Foliage distance**, **Object detail**, **Shadow distance** and **Contact shadows** change how far the game draws its
+  small plants, its detailed models and its shadows, at once. They are hotoni's Graphics-Menu mod for the console (an
+  `exefs` mod, which Longshot cannot load: see Mods) written again for Longshot, by AnnoyedDev for Hookshot. Farther costs
+  CPU and GPU time. The rows stop where the game starts to break: far foliage flickers past 150%, shadows move in steps
+  past 200%; Debug > Developer > Uncap detail sliders lifts the caps. At their defaults nothing of the game is changed.
 - **Upscaler Off** (`dlss=6` in `longshot_options.ini`) is for slow GPUs and for measuring: no DLSS, no FSR, and not the
   game's own network either, which otherwise runs on every frame (at the game's usual 3/4 share it scales the 3D up and
   smooths its edges; at 100% a pass of the same kind still smooths them). In its place the 3D is stretched to the output
@@ -947,8 +957,9 @@ folder's `texts` folder, and the game reads those instead. A mod's own text file
 `longshot_env.txt` shows the game's own.
 
 Only RomFS mods are loaded. `exefs` patches (`.pchtxt`, `.ips`) are left out: Longshot compiles the game's code ahead
-of time, so patching its instructions would need a rebuild. The log (`longshot_log.txt`) names each mod and the files
-read from it.
+of time, so patching its instructions would need a rebuild. Graphics-Menu's view distances are built in instead
+(Graphics > Detail); its RomFS part is only for its own in-game menu and need not be installed. The log
+(`longshot_log.txt`) names each mod and the files read from it.
 
 A mod file larger than the game's own does not load unless the resource size table allows for it:
 `System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs` gives each file the memory the game sets

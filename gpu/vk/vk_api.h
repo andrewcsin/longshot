@@ -89,6 +89,10 @@ enum { HOS_OPT_MOUSE_INVERT_X = 61 };
    screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
    member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
 enum { HOS_OPT_HUD_LAYOUT = 71 };
+/* (HOS_OPT_GFX_*, 72 to 75: Graphics' view distances, host/oot_gfx.c reads them each frame by their numbers: Foliage
+   distance, Object detail and Shadow distance in percent of the game's (100: the game's), Contact shadows 1 on (the
+   game's) or 0 off. The existing option callback: no new member.) */
+enum { HOS_OPT_GFX_FOLIAGE = 72, HOS_OPT_GFX_OBJECTS, HOS_OPT_GFX_SHADOWS, HOS_OPT_GFX_CONTACT_SHADOWS };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

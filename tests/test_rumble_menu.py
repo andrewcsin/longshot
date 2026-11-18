@@ -66,6 +66,7 @@ bool menu_refresh = false;
 int saves = 0, presets = 0;
 void save() { saves++; }
 void apply_pad_layout(int) {}
+void gfx_limits() {}   // (the view distance rows' ends: not what this checks)
 int detect_pad_layout() { return opts.pad_layout; }
 void apply_preset(int) { presets++; }
 void env_release(const int*) {}   // (the environment's hold on a row: none here)

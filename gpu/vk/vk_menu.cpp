@@ -847,6 +847,15 @@ MENU_HINTS(hn_shadow_res, 0,
            "1600 pixels a side, the console's. About 31 MB of video memory.",
            "2200 pixels a side. About 58 MB of video memory.",
            "3072 pixels a side, the game's own highest. About 113 MB of video memory.")
+/// (longshot) the view distances (host/oot_gfx.c), capped where the game starts to break: far foliage flickers past 150%
+/// (its instance budget), shadows move in steps past 200% (the shadow map keeps its size). Debug's Uncap detail sliders
+/// lifts the caps: gfx_limits
+constexpr int kCapFoliage = 150, kCapObjects = 250, kCapShadows = 200;
+#define GFX_HINT(fn, cap) \
+    const char* fn(int v, int variant) { return variant <= 0 && v > cap ? "May be unstable." : nullptr; }
+GFX_HINT(hn_foliage, kCapFoliage)
+GFX_HINT(hn_objects, kCapObjects)
+GFX_HINT(hn_shadows, kCapShadows)
 const char* tx_prompts(int v) {
     static const char* t[HOS_PROMPT_N + 1] = {"Auto", "Switch", "Xbox", "PlayStation 4", "PlayStation 5", "Steam Deck",
                                               "Keyboard"};
@@ -1653,6 +1662,16 @@ Row rows[] = {
      "The size of the sun's shadow maps: higher keeps the shadows of thin things near you, such as chains, fences and "
      "leaves, smooth instead of stair-stepped, for more video memory and a little GPU time. Applies at once.",
      hn_shadow_res},
+    {TAB_GRAPHICS, "Foliage distance", &opts.gfx_foliage, 25, kCapFoliage, 25, tx_fov,
+     "How far away small trees, bushes and flowers are drawn. Higher costs CPU and GPU time. Changes apply at once.",
+     hn_foliage, false, true},
+    {TAB_GRAPHICS, "Object detail", &opts.gfx_objects, 100, kCapObjects, 25, tx_fov,
+     "How far away 3D objects keep their detailed models. Changes apply at once.", hn_objects, false, true},
+    {TAB_GRAPHICS, "Shadow distance", &opts.gfx_shadows, 25, kCapShadows, 25, tx_fov,
+     "How far away scenery and characters cast shadows (160 m and 30 m in the game). Changes apply at once.",
+     hn_shadows, false, true},
+    {TAB_GRAPHICS, "Contact shadows", &opts.gfx_contact_shadows, 0, 1, 1, tx_onoff,
+     "The small screen-space shadows where objects touch. Off saves a little GPU time.", nullptr, false, true},
     // (the rows to change when something is wrong, or on a card short of memory: last)
     {TAB_GRAPHICS, "GPU and memory", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,
@@ -1879,6 +1898,9 @@ Row rows[] = {
     {TAB_DEBUG, "Robust buffers", &opts.robust, 0, 2, 1, tx_robust,
      "Bounds-checked buffer reads: a read past a buffer's end is dropped instead of stopping the GPU. Applies after a "
      "restart.", hn_robust, true, true},
+    {TAB_DEBUG, "Uncap detail sliders", &opts.gfx_uncapped, 0, 1, 1, tx_onoff,
+     "Lets Foliage distance, Object detail and Shadow distance go past their safe maximum. Past it, far foliage can "
+     "flicker and shadows move in steps.", nullptr, false, true},
     // (longshot) the presents' own queue (vk_main.cpp create_device; RX_VK_PRESENT_QUEUE over it): off by default since #1549,
     // here so a player can try it without editing a file and say which way the game runs. Read once, at the start
     {TAB_DEBUG, "Present queue", &opts.present_queue, 0, 1, 1, tx_onoff,
@@ -2088,6 +2110,16 @@ const char* cheat_button_text(int i) {
     return i >= 0 && i < kCheatRows ? buttons[i] : "";
 }
 constexpr int kRows = sizeof rows / sizeof rows[0];
+
+/// (longshot) The view distance rows' ends: their caps, or 400% with Debug's Uncap detail sliders on. A value past the cap
+/// comes back to it (after the options file is read, and when the Debug row is turned off)
+void gfx_limits() {
+    static const struct { int* v; int cap; } caps[] = {
+        {&opts.gfx_foliage, kCapFoliage}, {&opts.gfx_objects, kCapObjects}, {&opts.gfx_shadows, kCapShadows}};
+    for (Row& r : rows)
+        for (const auto& k : caps)
+            if (r.value == k.v) r.hi = opts.gfx_uncapped ? 400 : k.cap, *k.v = std::min(*k.v, r.hi);
+}
 bool is_nfc_tap(const Row& r) { return r.tab == TAB_NFC && !r.value && !strcmp(r.name, "Tap tag"); }
 bool is_nfc_remove(const Row& r) { return r.tab == TAB_NFC && !r.value && !strcmp(r.name, "Remove tag"); }
 bool is_nfc_scan(const Row& r) { return r.tab == TAB_NFC && !r.value && !strcmp(r.name, "Scan tag on controller"); }
@@ -2259,9 +2291,9 @@ constexpr int64_t kMarqueeStep = 150000000LL, kMarqueeRest = 1200000000LL;   // 
 int hover_tab = -1;
 int drag_row = -1;
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
-bool is_slider(const Row& r) { return !strcmp(r.name, "Microphone gain") || r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
+bool is_slider(const Row& r) { return !strcmp(r.name, "Microphone gain") || r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov || r.value == &opts.gfx_foliage || r.value == &opts.gfx_objects || r.value == &opts.gfx_shadows; }
 /// (a scale: the arrows and a click stop at its ends; Rumble strength would go from Off to its strongest)
-bool stops_at_ends(const Row& r) { return !strcmp(r.name, "Microphone gain") || r.value == &opts.ultrawide || r.value == &opts.mouse_sens || r.value == &opts.rumble || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
+bool stops_at_ends(const Row& r) { return !strcmp(r.name, "Microphone gain") || r.value == &opts.ultrawide || r.value == &opts.mouse_sens || r.value == &opts.rumble || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov || r.value == &opts.gfx_foliage || r.value == &opts.gfx_objects || r.value == &opts.gfx_shadows; }
 /// (the ini's Rumble strength on the menu's steps: 0 to 150, the nearest 25)
 int rumble_step(int v) { return (std::min(std::max(v, 0), 150) + 12) / 25 * 25; }
 // (longshot) A run's environment over a saved row (RX_VK_PACE=1, HOS_OUTPUT_RES=...): for that run only. save() writes the
@@ -3155,6 +3187,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
         apply_preset(*r.value);
     } else {
         *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;   // (Game language: written when the row is left, game_lang_tick)
+        if (r.value == &opts.gfx_uncapped) gfx_limits();
         // (another shape: the Output resolution moves to one of its sizes, the screen's own when it has that shape)
         if (r.value == &opts.ultrawide) {
             const int out = output_for_aspect(*r.value);
@@ -5521,6 +5554,7 @@ void menu_init() {
         env_override(&opts.output_res, parse_output(e));
     }
     outputs_sync();   // (the Aspect ratio follows the size read)
+    gfx_limits();   // (the view distances' ends, after the options file: an uncapped value it holds loads)
     restart_init();   // (what this run started with: the rows that take a restart differ from it once changed)
 }
 

@@ -59,10 +59,12 @@ class EnteredBelow(unittest.TestCase):
         self.assertEqual(lifter.no_local, {0x1000, 0x2010})
 
     def test_same_rule_as_the_goto(self):
-        """lift_fixes writes its goto for `e not in self.plt and min(body) != e`: the same test, read from its source"""
+        """lift_fixes writes its goto for `e not in lifter.plt and min(body) != e` (below_entry, nx2/emit.py's head hook):
+        the same test, read from its source"""
         fixes = (ROOT / "nx2" / "lift_fixes.py").read_text(encoding="utf-8")
-        self.assertIn("if e in self.plt or min(body) == e:", fixes)
-        self.assertIn('"goto L_%08x;\\n" % e', fixes)
+        self.assertIn("return e not in lifter.plt and min(body) != e", fixes)
+        self.assertIn("if not below_entry(lifter, e):", fixes)
+        self.assertIn('return "goto L_%08x;" % e', fixes)
         source = (ROOT / "nx2" / "guest_locals.py").read_text(encoding="utf-8")
         self.assertIn("e not in lifter.plt and body and min(body) != e", source)
 

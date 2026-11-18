@@ -25,9 +25,11 @@
    (main+0x165ab04). On build e0f3ccfa 26 functions are like that, 25 of them in libcurl, and each began at an
    instruction that was not its first. Such a function now starts with `goto L_<entry>;` (stats: entry_gotos).
    Found with ExeFS patches applied when the game is built: a patch routine in a code cave that goes on in spare
-   code at a lower address was run from there, without its first instructions.
+   code at a lower address was run from there, without its first instructions. The label and the goto are nx2/emit.py's
+   start and head hooks (entry_label, entry_goto).
 """
 import a64_lift
+import emit
 
 _installed = False
 
@@ -123,17 +125,26 @@ def install():
 
     a64_lift.Lifter.jump_table = jump_table
 
-    base_emit_function = a64_lift.Lifter.emit_function
+    emit.install()
+    emit.add("start", "entry_label", entry_label)
+    emit.add("head", "entry_goto", entry_goto)
 
-    def emit_function(self, e, texts):
-        body, labels = self.funcs[e]
-        if e in self.plt or min(body) == e:   # (a PLT stub is written without its body)
-            return base_emit_function(self, e, texts)
-        labels.add(e)   # (the base writes "L_<entry>:;" at an entry that is a label)
-        text, refs = base_emit_function(self, e, texts)
-        head = "void f_%08x(Ctx *__restrict A64_NOESC c) {\n" % e
-        at = text.index(head) + len(head)
-        self.stats["entry_gotos"] += 1
-        return text[:at] + "goto L_%08x;\n" % e + text[at:], refs
 
-    a64_lift.Lifter.emit_function = emit_function
+def below_entry(lifter, e):
+    """Whether function e has code below its entry (fix 4). A PLT stub is written without its body"""
+    body, _ = lifter.funcs[e]
+    return e not in lifter.plt and min(body) != e
+
+
+def entry_label(lifter, e):
+    """(nx2/emit.py's start) the entry of such a function a label: emit_function writes "L_<entry>:;" at it"""
+    if below_entry(lifter, e):
+        lifter.funcs[e][1].add(e)
+
+
+def entry_goto(lifter, e):
+    """(nx2/emit.py's head) such a function starts with a goto to its entry"""
+    if not below_entry(lifter, e):
+        return None
+    lifter.stats["entry_gotos"] += 1
+    return "goto L_%08x;" % e

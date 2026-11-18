@@ -3,10 +3,10 @@ to fit the game's patches. A function's most used guest registers (6) and the fo
 to the context only where something else may read them (the kit's context marks), where the lifted code otherwise
 loads and stores the context around every instruction.
 
-The kit's files are not edited (third_party/: CONTRIBUTING.md). install(), called from nx2/lift.py after fastfp's, and
+The kit's files are not edited (third_party/: CONTRIBUTING.md). install(), called from nx2/lift.py after fastfp's (which puts nx2/emit.py's emit_function in place), and
 the keep_* functions lift.py asks before the functions are written change these from outside:
 
-  - the defaults: a64_lift.local_regs / local_flags (and fastfp's imported local_regs) answer 6 registers and flags on
+  - the defaults: a64_lift.local_regs / local_flags (and the names nx2/emit.py's copy of emit_function imported) answer 6 registers and flags on
     with the variables unset; A64_LOCAL_REGS=0 and A64_LOCAL_FLAGS=0 turn each off (the kit took any A64_LOCAL_FLAGS
     value, "0" too, as on). Lift-time switches: the lift key holds them.
   - a function that keeps its registers in the context (Lifter.no_local) keeps its flags there too. The kit keeps the
@@ -149,14 +149,15 @@ _installed = False
 
 
 def install(touched=None):
-    """the defaults, and localize_regs and emit_function wrapped. Once; after fastfp.install(), whose emit_function this
-    wraps. touched(text): whether the game's patches would change this function, given with the context kept"""
+    """the defaults, and localize_regs and emit_function wrapped. Once; after fastfp.install(), which puts nx2/emit.py's
+    emit_function in place: this wraps it. touched(text): whether the game's patches would change this function, given
+    with the context kept"""
     global _installed
     if _installed:
         return
     _installed = True
-    import fastfp
-    a64_lift.local_regs = fastfp.local_regs = local_regs
+    import emit
+    a64_lift.local_regs = emit.local_regs = local_regs
     a64_lift.local_flags = local_flags
     base_localize = a64_lift.localize_regs
     base_emit = a64_lift.Lifter.emit_function
@@ -189,7 +190,7 @@ def install(touched=None):
             if _kept[0]:
                 self.stats["locals_kept_for_patches"] += 1
 
-    a64_lift.localize_regs = fastfp.localize_regs = localize_regs
+    a64_lift.localize_regs = emit.localize_regs = localize_regs
     a64_lift.Lifter.emit_function = emit_function
 
 

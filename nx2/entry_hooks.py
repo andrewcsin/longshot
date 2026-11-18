@@ -12,7 +12,8 @@ window, the SDK's own (lifted) code for anything else and with HOS_GUEST_LIBC=1.
 this splice: nothing in the lift named them.
 
 add() finds each hooked symbol where the sdk module defines it (the image's symbol table, as the HLE set is found) and
-records the call for its lifted function; install() wraps the lifter's emit so that function's C starts with it:
+records the call for its lifted function; install() registers entry_call at nx2/emit.py's head, so that function's C
+starts with it:
 
     void f_<address>(Ctx *__restrict A64_NOESC c) {
         { extern int entry_sym_memcpy(Ctx *A64_NOESC); if (entry_sym_memcpy(c)) return; }   /* (nx2/entry_hooks.py) */
@@ -26,9 +27,9 @@ processes with the others (nx2/chunks.py EMIT_TABLES); the functions keep their 
 import os
 import re
 
-import a64_lift
+import emit
 
-HOST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "host")
+HOST =os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "host")
 # (the module whose definitions are hooked: the SDK's. A game module defining a symbol of the same name keeps its own)
 MODULE = "sdk"
 # ENTRY_HOOK_SYM(sym), or ENTRY_HOOK_SYM_FROM(sym, min): called only when x2 (the size) is min or more, tested in the line
@@ -94,24 +95,22 @@ def add(lifter, img, host=HOST):
     return found
 
 
+def entry_call(lifter, e):
+    """(nx2/emit.py's head) the recorded hook's call, the first line of its function: before anything of the function's
+    own, a goto to its entry included (emit.HEAD_ORDER)"""
+    hook = (getattr(lifter, "entry_hooks", None) or {}).get(e)
+    if hook is None:
+        return None
+    lifter.stats["entry_hooks"] += 1
+    return hook
+
+
 def install():
-    """Wrap the lifter's emit: a function with a recorded hook starts with its call (after the head, before anything of
-    the function's own, a goto to its entry included). Once, at nx2/lift.py's module level, so the emit's new processes
-    wrap it the same way (nx2/chunks.py _identities)"""
+    """A function with a recorded hook starts with its call: entry_call at nx2/emit.py's head. Once, at nx2/lift.py's
+    module level, so the emit's new processes register it the same way (nx2/chunks.py _identities)"""
     global _installed
     if _installed:
         return
     _installed = True
-    base_emit_function = a64_lift.Lifter.emit_function
-
-    def emit_function(self, e, texts):
-        text, refs = base_emit_function(self, e, texts)
-        hook = (getattr(self, "entry_hooks", None) or {}).get(e)
-        if hook is None:
-            return text, refs
-        head = "void f_%08x(Ctx *__restrict A64_NOESC c) {\n" % e
-        at = text.index(head) + len(head)
-        self.stats["entry_hooks"] += 1
-        return text[:at] + hook + "\n" + text[at:], refs
-
-    a64_lift.Lifter.emit_function = emit_function
+    emit.install()
+    emit.add("head", "entry_call", entry_call)

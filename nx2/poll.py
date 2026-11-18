@@ -21,11 +21,12 @@ So the poll goes before each backward goto. One poll an iteration either way. a6
 polls work with A64_LOCAL_REGS too. The emulator-hosted DLL build keeps a64_poll(c), whose host's poll takes the
 context (A64_POLL_CTX, build.py).
 
-install() wraps Lifter.emit_function; functions with no loop are unchanged.
+install() registers add_polls as a pass over each function's finished text (nx2/emit.py's text hooks, after the head
+lines); functions with no loop are unchanged.
 """
 import re
 
-import a64_lift
+import emit
 
 LABEL = re.compile(r"^L_([0-9a-f]{8}):;", re.M)
 GOTO = re.compile(r"goto L_([0-9a-f]{8});")
@@ -55,19 +56,19 @@ _installed = False
 stats = {"functions": 0, "polls": 0}
 
 
+def polls(lifter, e, text):
+    """(nx2/emit.py's text pass) the function's text with its polls, counted in stats"""
+    text, n = add_polls(text)
+    if n:
+        stats["functions"] += 1
+        stats["polls"] += n
+    return text
+
+
 def install():
     global _installed
     if _installed:
         return
     _installed = True
-    base = a64_lift.Lifter.emit_function
-
-    def emit_function(self, e, texts):
-        text, refs = base(self, e, texts)
-        text, n = add_polls(text)
-        if n:
-            stats["functions"] += 1
-            stats["polls"] += n
-        return text, refs
-
-    a64_lift.Lifter.emit_function = emit_function
+    emit.install()
+    emit.add("text", "polls", polls)

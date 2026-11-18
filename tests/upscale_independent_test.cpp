@@ -127,7 +127,12 @@ void pass(int, const Pipe& p, std::initializer_list<std::pair<VkImageView, VkSam
     dispatched_side = pc.side; dispatched_x0 = pc.x0; dispatched_x1 = pc.x1;
     dispatched_w = w; dispatched_h = h; sampled_view = b.begin()->first; dispatched_pipe = p.pipe;
 }
-void logf(const char*, ...) { CHECK(dispatches > 0); ++logs; }
+int colour_lines = 0;   // (the pass's "colour filter in the picture" line: once a change of filter, after its dispatch)
+void logf(const char* fmt, ...) {
+    CHECK(dispatches > 0);
+    if (std::strncmp(fmt, "vk: colour filter in the picture:", 33) == 0) { ++colour_lines; return; }
+    ++logs;
+}
 // This spy covers the production scaler's routing into CRT, not the shader's pixels/resources.
 int crt_calls = 0, crt_after_dispatches = 0;
 uint32_t crt_sw = 0, crt_sh = 0, crt_dw = 0, crt_dh = 0;
@@ -157,6 +162,7 @@ int main() {
         CHECK(draw() && dispatches == 1 && image_calls == 1);
         opts.colour_filter = 0; CHECK(!draw() && dispatches == 1); // live Off restores the bypass
     }
+    CHECK(colour_lines > 0); // the pass said which filter the picture got (test_colour_filter.py checks its wording)
     reset(); opts.hdr = 2; opts.colour_filter = 1;
     CHECK(!draw(nullptr, 2560, 1440, true) && dispatches == 0); // only actual PQ bypasses correction
     opts.upscale = 1; CHECK(draw(nullptr, 2560, 1440, true)); // Native HDR still scales with identity

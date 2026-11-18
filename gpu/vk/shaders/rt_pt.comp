@@ -1063,7 +1063,7 @@ void scaled_pass(ivec2 gs) {
         if (finite) out_d = vec4(diff, diff_t), out_s = vec4(spec / spec_albedo, spec_t);
         const int view = pt.size.w;
         if ((view >= 6 && view <= 10) || view == 18 || view == 20) {   // (the traced signals, each a block of its pixel's size: what the plug-in is given; 18: the emissive triangles' direct light alone)
-            const vec3 raw = view == 20 ? g_vol_part : view == 18 ? g_emit_direct * albedo : view == 6 ? out_d.rgb : view == 7 ? out_s.rgb : view == 8 ? vec3(1.0 / (1.0 + diff_t), 1.0 / (1.0 + spec_t), 0.0) : view == 9 ? spec_albedo : albedo;
+            const vec3 raw = view == 20 ? (pt.vol0.x < 0.5 ? vec3(0.45, 0.0, 0.45) : g_vol_part * 8.0 + vec3(0.0, 0.0, 0.01)) : view == 18 ? g_emit_direct * albedo : view == 6 ? out_d.rgb : view == 7 ? out_s.rgb : view == 8 ? vec3(1.0 / (1.0 + diff_t), 1.0 / (1.0 + spec_t), 0.0) : view == 9 ? spec_albedo : albedo;
             const vec3 shown = pow(max((view >= 8 && view != 18) ? raw : raw / (1.0 + raw), vec3(0.0)), vec3(2.2));
             for (int j = 0; j < S; j++)
                 for (int i = 0; i < S; i++) {

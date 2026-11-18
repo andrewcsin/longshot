@@ -331,7 +331,8 @@ struct State {
         float c4[6]{};               // (c4[380] near, c4[381] far, c4[382] the slice exponent, c4[384] and c4[385] the textures' scale of u and v, c4[386] the slice scale)
         std::string why = "no fog composite seen";
         bool ran = false, told = false, clear_next = true;
-        uint64_t fills = 0, cleared = 0;
+        uint64_t fills = 0, cleared = 0, dump_frame = 0, dumps = 0;
+        std::string refused;         // (the last reason the fill did not run, told once each time it changes)
         float eye_last[3]{};
         uint64_t eye_frame = 0;
     } vol;
@@ -657,12 +658,70 @@ void note_volume(const NvnState& s, const Program& p) {
             if (tex[which] && !tex[which]->image) tex[which] = nullptr, why = "a volume's texture has no image";
         }
     }
+    // what the composite's draw has bound, once at first, then every 600 frames (and for the first three): every texture of the fragment stage and the first 64 words of the constant blocks, as hex and as floats,
+    // so that a run names the volumes and the block's layout for certain
+    bool dump = false;
+    {
+        std::lock_guard lk(k.mu);
+        dump = k.vol.dumps < 3 || now >= k.vol.dump_frame + 600;
+        if (dump) k.vol.dump_frame = now, k.vol.dumps++;
+    }
+    if (dump) {
+        for (const Stage& st : p.stages) {
+            if (st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) continue;
+            int i = 0;
+            for (const auto& td : st.info.texture_descriptors) {
+                const uint32_t handle = stage_cbuf_word(s, st, td.cbuf_index, td.cbuf_offset);
+                nvn_tex dn{};
+                nvn_view dv{};
+                bool dh = false;
+                const bool reg = (handle & 0xFFFFF) && texture_of(static_cast<int>(handle & 0xFFFFF), &dn, &dv, &dh);
+                Texture* t = reg ? texture_get(&dn, false) : nullptr;
+                if (t)
+                    logf("vk: rt path: fog composite texture %d: shader type %d, c%u+0x%x, handle %#x, texture #%u %s %ux%ux%u, %u layers, %u levels, format %d", i, static_cast<int>(td.type), td.cbuf_index, td.cbuf_offset, handle, t->id,
+                         t->type == VK_IMAGE_TYPE_3D ? "3D" : t->type == VK_IMAGE_TYPE_1D ? "1D" : "2D", t->width, t->height, t->depth, t->layers, t->levels, static_cast<int>(t->format));
+                else
+                    logf("vk: rt path: fog composite texture %d: shader type %d, c%u+0x%x, handle %#x: %s", i, static_cast<int>(td.type), td.cbuf_index, td.cbuf_offset, handle, reg ? "no image" : "not a registered texture");
+                i++;
+            }
+            for (uint32_t idx = 0; idx < 6; idx++) {   // (the shader's constant buffer numbers: c3 holds the camera, c4 the fog's block)
+                for (uint32_t half = 0; half < 2; half++) {
+                    char hex[400], fl[400];
+                    int a = 0, b = 0;
+                    hex[0] = fl[0] = 0;
+                    for (uint32_t w = half * 32; w < half * 32 + 32; w++) {
+                        const uint32_t v = stage_cbuf_word(s, st, idx, w * 4);
+                        float f;
+                        std::memcpy(&f, &v, 4);
+                        a += std::snprintf(hex + a, sizeof hex - static_cast<size_t>(a), "%x ", v);
+                        b += std::snprintf(fl + b, sizeof fl - static_cast<size_t>(b), "%.3g ", std::isfinite(f) ? static_cast<double>(f) : 0.0);
+                    }
+                    logf("vk: rt path: fog composite c%u words %u..%u as hex: %s", idx, half * 32, half * 32 + 31, hex);
+                    logf("vk: rt path: fog composite c%u words %u..%u as floats: %s", idx, half * 32, half * 32 + 31, fl);
+                }
+            }
+            for (uint32_t w0 = 376; w0 < 392; w0 += 16) {   // (the words the composite's constants are read from: c4[376 .. 391])
+                char fl[400];
+                int b = 0;
+                fl[0] = 0;
+                for (uint32_t w = w0; w < w0 + 16; w++) {
+                    const uint32_t v = stage_cbuf_word(s, st, 4, w * 4);
+                    float f;
+                    std::memcpy(&f, &v, 4);
+                    b += std::snprintf(fl + b, sizeof fl - static_cast<size_t>(b), "[%u]=%.4g(%x) ", w, std::isfinite(f) ? static_cast<double>(f) : 0.0, v);
+                }
+                logf("vk: rt path: fog composite c4 around the volume's words: %s", fl);
+            }
+            for (int bind = 0; bind < 16; bind++)
+                if (s.ubo[1][bind].addr) logf("vk: rt path: fog composite fragment block %d: address %#llx, %u bytes", bind, static_cast<unsigned long long>(s.ubo[1][bind].addr), static_cast<unsigned>(s.ubo[1][bind].size));
+        }
+    }
     std::lock_guard lk(k.mu);
     k.vol.frame = now;
     k.vol.known = block && tex[0] && tex[1];
     if (k.vol.known) {
         const uint64_t id0 = tex[0]->id, id1 = tex[1]->id;
-        if (id0 != k.vol.texture_ids[0] || id1 != k.vol.texture_ids[1]) k.vol.clear_next = true;   // (other textures: another place, the loading screen: the store starts empty)
+        // (the two pairs of volumes alternate frame by frame (ids 499/498 and 502/501 in the Deku Tree: the game's temporal history): a change of ids is no change of place)
         k.vol.texture_ids[0] = id0, k.vol.texture_ids[1] = id1;
         k.vol.tau = tex[0], k.vol.ins = tex[1];
         for (int i = 0; i < 2; i++) k.vol.nt[i] = nt[i], k.vol.nv[i] = nv[i], k.vol.has_view[i] = has_view[i];
@@ -676,7 +735,14 @@ void note_volume(const NvnState& s, const Program& p) {
 /// The fill pass (k.mu held; outside a render pass; the counters' slot cleared): the volumes' densities into the store's cells that the frustum holds
 void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uint32_t slot) {
     k.vol.ran = false;
-    if (k.live.volume <= 0 || !k.vol.known || k.vol.frame != now || !volume_make(cmd, k)) return;
+    if (k.live.volume <= 0) return;
+    // (a refusal is said once each time its reason changes: a fill that does not run says why, never in silence)
+    const auto refuse = [&](const std::string& why) {
+        if (k.vol.refused != why) k.vol.refused = why, logf("vk: rt path: the fog volume's store was not filled: %s", why.c_str());
+    };
+    if (!k.vol.known) return refuse("the composite's block or its two volumes were not read: " + k.vol.why);
+    if (k.vol.frame != now) return refuse("the composite did not draw in this frame before the pass (its draw was noted in frame " + std::to_string(k.vol.frame) + ", this is " + std::to_string(now) + ")");
+    if (!volume_make(cmd, k)) return refuse(std::string("the store, its stamps or the fill pass could not be made") + (k.vol_fill.tried ? " (the pipeline was tried)" : ""));
     if (k.vol.eye_frame + 1 == now) {
         const float dx = v.eye[0] - k.vol.eye_last[0], dy = v.eye[1] - k.vol.eye_last[1], dz = v.eye[2] - k.vol.eye_last[2];
         if (dx * dx + dy * dy + dz * dz > 50.0f * 50.0f) k.vol.clear_next = true;   // (a teleport: the loading screen's other place)
@@ -689,8 +755,9 @@ void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uin
     const VkImageView ins = texture_view(k.vol.ins, &k.vol.nt[1], k.vol.has_view[1] ? &k.vol.nv[1] : nullptr, VK_IMAGE_VIEW_TYPE_3D, ViewUse::Sample, &f1);
     if (!tau || !ins) {
         k.vol.why = "a volume's 3D view was not made";
-        return;
+        return refuse(std::string("a volume's 3D view was not made (optical depth ") + (tau ? "ok" : "none") + ", in-scatter " + (ins ? "ok" : "none") + "; texture types " + (k.vol.tau->type == VK_IMAGE_TYPE_3D ? "3D" : "not 3D") + ", " + (k.vol.ins->type == VK_IMAGE_TYPE_3D ? "3D" : "not 3D") + ")");
     }
+    if (k.vol.tau->type != VK_IMAGE_TYPE_3D || k.vol.ins->type != VK_IMAGE_TYPE_3D) return refuse("the textures c2+0x28 and c2+0x20 are not 3D images (see the `fog composite texture` lines): " + std::string(k.vol.tau->type == VK_IMAGE_TYPE_3D ? "3D" : "2D") + " and " + (k.vol.ins->type == VK_IMAGE_TYPE_3D ? "3D" : "2D"));
     struct Fill {
         float view_proj[16], view[16], eye[4], slice[4], uvs[4], mix[4];
     } fill{};
@@ -712,7 +779,8 @@ void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uin
     w.stored(k.vol_owner.view);
     w.storage_buffer(k.counters, static_cast<VkDeviceSize>(slot) * kCountersBytes, kCountersBytes);
     w.uniform_buffer(k.vol_ubo, at, 256);
-    if (w.overflow) return;
+    if (w.overflow) return refuse("the fill pass's writes overflow");
+    k.vol.refused.clear();
     {
         GprofSpan timed(cmd, "rt path: the fog volume's store");
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.vol_fill.pipeline);
@@ -731,10 +799,11 @@ std::vector<std::string> volume_lines(State& k, const pol::Counts& c) {
     const State::Volume& vo = k.vol;
     if (vo.known) {
         std::snprintf(buf, sizeof buf,
-                      "vk: rt path: the fog volume (volume=%d, steps %d, gain %.2f, store %s, finest cell %.2f m): the composite's block reads near %.4g far %.4g exponent %.4g, u scale %.4g v scale %.4g slice scale %.4g; the optical depth is texture #%u %ux%u (%u layers, format %d), the in-scatter #%u %ux%u (%u layers, format %d); store fills %llu, cleared %llu times",
+                      "vk: rt path: the fog volume (volume=%d, steps %d, gain %.2f, store %s, finest cell %.2f m): the composite's block reads near %.4g far %.4g exponent %.4g, u scale %.4g v scale %.4g slice scale %.4g; the optical depth is texture #%u %ux%ux%u (%u layers, %s, format %d), the in-scatter #%u %ux%ux%u (%u layers, %s, format %d); store fills %llu, cleared %llu times",
                       k.live.volume, k.live.vol_steps, static_cast<double>(k.live.vol_gain), k.live.vol_store ? "on" : "off", static_cast<double>(k.live.vol_cell), static_cast<double>(vo.c4[0]), static_cast<double>(vo.c4[1]),
-                      static_cast<double>(vo.c4[2]), static_cast<double>(vo.c4[3]), static_cast<double>(vo.c4[4]), static_cast<double>(vo.c4[5]), vo.tau->id, vo.tau->width, vo.tau->height, vo.tau->layers, static_cast<int>(vo.tau->format),
-                      vo.ins->id, vo.ins->width, vo.ins->height, vo.ins->layers, static_cast<int>(vo.ins->format), static_cast<unsigned long long>(vo.fills), static_cast<unsigned long long>(vo.cleared));
+                      static_cast<double>(vo.c4[2]), static_cast<double>(vo.c4[3]), static_cast<double>(vo.c4[4]), static_cast<double>(vo.c4[5]), vo.tau->id, vo.tau->width, vo.tau->height, vo.tau->depth, vo.tau->layers, vo.tau->type == VK_IMAGE_TYPE_3D ? "3D" : "2D", static_cast<int>(vo.tau->format),
+                      vo.ins->id, vo.ins->width, vo.ins->height, vo.ins->depth, vo.ins->layers, vo.ins->type == VK_IMAGE_TYPE_3D ? "3D" : "2D", static_cast<int>(vo.ins->format), static_cast<unsigned long long>(vo.fills), static_cast<unsigned long long>(vo.cleared));
+        if (!vo.refused.empty()) std::strncat(buf, (std::string("; NOT FILLED: ") + vo.refused).c_str(), sizeof buf - std::strlen(buf) - 1);
     } else {
         std::snprintf(buf, sizeof buf, "vk: rt path: the fog volume (volume=%d): not read: %s", k.live.volume, vo.why.c_str());
     }

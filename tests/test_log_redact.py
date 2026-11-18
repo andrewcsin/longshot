@@ -276,7 +276,7 @@ def source_checks():
     fatal = threads[threads.index("void hos_fatal("):threads.index("void a64_on_trap(")]
     assert fatal.index("hos_log_redact(clean, sizeof clean, buf);") < fatal.index('"[hos %s] FATAL: %s"')
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
-    assert main.index("MOVEFILE_REPLACE_EXISTING);") < main.index("hos_log_redact_file(to, NULL);") < main.index('freopen(path, "w", stderr)')
+    assert main.index("MOVEFILE_REPLACE_EXISTING);") < main.index("hos_log_redact_file(to, NULL);") < main.index('hos_freopen_write(path, "w", stderr)')
     dialog = (ROOT / "host/hos_crash_dialog.c").read_text(encoding="utf-8")
     helper = dialog[dialog.index("static int helper(const HosCrashArgs *a) {"):]
     assert helper.index("hos_log_redact_file(log->path, run_id);") < helper.index("read_log(log, &s.who);")

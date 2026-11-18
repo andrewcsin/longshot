@@ -161,7 +161,7 @@ int hos_log_redact_file(const char *path, const char *run_id) {
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, WHO_TEXT * 2) <= 0) return -1;
     /* (shared for everything, delete too: a start may rotate it while it is open here) */
     HANDLE f = CreateFileW(wpath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);   /* (a link: itself, not followed) */
     if (f == INVALID_HANDLE_VALUE) return -1;
     OVERLAPPED whole;
     memset(&whole, 0, sizeof whole);
@@ -178,7 +178,7 @@ int hos_log_redact_file(const char *path, const char *run_id) {
         got += k;
     }
 #else
-    int f = open(path, O_RDWR | O_CLOEXEC);
+    int f = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);   /* (a link at its name: refused) */
     if (f < 0) return -1;
 #ifndef __EMSCRIPTEN__
     if (flock(f, LOCK_EX) != 0) { close(f); return -1; }

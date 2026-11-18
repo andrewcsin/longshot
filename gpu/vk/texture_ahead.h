@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "../../host/hos_fopen_write.h"   // (the drawn list: not through a link at its name)
 
 namespace mkwvk::texture_ahead {
 
@@ -177,7 +178,7 @@ inline bool load_drawn(const char* path, std::unordered_set<uint64_t>* set) {
 /// `set` written to the file, whole, through a file beside it: a run cut off while it writes leaves the old one
 inline bool save_drawn(const char* path, const std::unordered_set<uint64_t>& set) {
     const std::string tmp = std::string(path) + ".tmp";
-    std::FILE* f = std::fopen(tmp.c_str(), "wb");
+    std::FILE* f = hos_fopen_write(tmp.c_str(), "wb");
     if (!f) return false;
     const uint32_t head[2] = {kDrawnMagic, kDrawnVersion};
     const uint64_t count = set.size();

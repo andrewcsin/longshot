@@ -86,6 +86,10 @@ REVIEWED = [
      "RX_VK_FRAME_TRACE", "a line each frame, longshot_frames.csv in the game folder's logs/ (HOS_PROFILE=1: frames.csv in "
      "that run's profile folder)"),
     ("gpu/vk/vk_replay.cpp", 'std::fopen(getenv("RX_VK_FRAME_LOG"), "w")', "RX_VK_FRAME_LOG", "the frame times"),
+    ("gpu/vk/vk_framegen.cpp", 'std::fopen(getenv("RX_VK_FG_LATENCY_LOG"), "w")', "RX_VK_FG_LATENCY_LOG",
+     "frame generation's presents, to the file the switch names"),
+    ("gpu/vk/vk_framegen.cpp", 'std::fopen(shown.c_str(), "w")', "RX_VK_FG_LATENCY_LOG",
+     "when each present was shown, beside the file the switch names"),
     ("gpu/vk/vk_replay.cpp", 'fopen(framelog_path(), "wb")', "RX_VK_FRAMELOG", "every frame shown, to the file the switch names"),
     ("gpu/vk/vk_replay.cpp", 'fopen(name, "w")', "RX_VK_FRAMELOG", "a dark frame's conditions, from the frame log only"),
     ("gpu/vk/vk_hangdump.cpp", 'fopen(path, "w")', "RX_VK_HANG_DUMP", "the threads' stacks of a hang, to the file the switch names"),
@@ -105,6 +109,12 @@ REVIEWED = [
      "path is the link's target (realpath); on Windows a link at the name is written through on purpose, so that an options "
      "file kept in a synced folder stays linked"),
     ("host/hos_main.c", 'open("/dev/udmabuf", O_RDWR | O_CLOEXEC)', None, "a device, to ask whether udmabuf is there"),
+    ("host/hos_relaunch.c", 'open("/dev/null", O_WRONLY | O_CLOEXEC)', None,
+     "a device: /dev/null as a relaunched game's stderr, where it was given none"),
+    ("host/pad_switch2.c", 'CreateFileW(usb_path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, '
+     'OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL)', None, "a device: a Switch 2 controller's USB interface, by the path Windows lists"),
+    ("host/pad_switch2.c", 'CreateFileW(hid_path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, '
+     'OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL)', None, "a device: a Switch 2 controller's HID interface, by the path Windows lists"),
     ("host/hos_atomic_file.h", 'CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, '
      'CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL)', None,
      "a settings file written in place (hos_af_write_in_place), only where no stand-in can be made beside it: a link at its name, "
@@ -627,6 +637,7 @@ def main():
     keyed = re.search(r'vdeps \+= b"".join\(open\(os\.path\.join\(HOST, h\), "rb"\)\.read\(\) for h in \(([^)]*)\)\)', build)
     keyed = set(re.findall(r'"([\w.]+)"', keyed.group(1))) if keyed else set()
     keyed |= set(re.findall(r'open\(os\.path\.join\(HOST, "([\w.]+)"\), "rb"\)\.read\(\)', build))   # (keyed alone)
+    keyed |= set(re.findall(r'with open\(os\.path\.join\(HOST, "([\w.]+)"\), "rb"\) as f:', build))   # (or its hash in a flag: hos_tracy.h)
     if not included or not included <= keyed:
         sys.exit("nx2/build.py: the back end's object keys leave out the host headers it includes: %s"
                  % ", ".join(sorted(included - keyed)))

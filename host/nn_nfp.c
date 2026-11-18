@@ -18,6 +18,7 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include "hos_paths.h"
+#include "hos_fopen_write.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -86,12 +87,13 @@ const char *hos_nfc_dir(void) {
 }
 
 static FILE *open_utf8(const char *path, const char *mode) {
+    if (mode[0] != 'r') return hos_fopen_write(path, mode);   /* (a tag written: not through a link at its name) */
 #ifdef _WIN32
-    wchar_t w[700], m[8];
-    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 700) || !MultiByteToWideChar(CP_UTF8, 0, mode, -1, m, 8)) return NULL;
-    return _wfopen(w, m);
+    wchar_t w[700];
+    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 700)) return NULL;
+    return _wfopen(w, L"rb");
 #else
-    return fopen(path, mode);
+    return fopen(path, "rb");
 #endif
 }
 

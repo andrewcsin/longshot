@@ -29,6 +29,9 @@ typedef struct Obj {
     int kind;
     SRWLOCK lk;
     CONDITION_VARIABLE cv;
+    /* condvar: its generation, kept when the object is made again (obj_lookup clears the fields from owner on): a waiter
+       still in from before compares its own with it, and it never goes back to one a waiter or a reservation holds */
+    uint64_t gen;
     /* mutex / rwlock */
     HosThread *owner;
     int count, readers;
@@ -41,8 +44,6 @@ typedef struct Obj {
     /* queue */
     uint64_t *q;
     int qcap, qhead, qlen;
-    /* condvar */
-    uint64_t gen;
     /* (EvilOOT) Horizon's handoff: mutex: condition variable waiters a signal has woken that the mutex is owed to;
        condvar: its waiters, those a signal has given the mutex to and not yet out, the mutex they wait with
        (cv_mixed: waiters with more than one: no handoff); each owed mutex with the generation its signal was made at
@@ -492,9 +493,11 @@ static void cv_enter(Obj *cv, Obj *m) {
    cv_reserve, under the same lock). A waiter that came in after it, as one that broadcasts and then waits with a zero
    timeout while still holding the mutex, never takes it: it was not woken by that signal, and taking it would let it
    relock ahead of the waiter the mutex is owed to. Of the reservations it may take, the oldest: a waiter that came
-   in later can take only newer ones, so each reservation is left to a waiter that can still take it (every waiter in
-   when it was made has woken and will come out). A reservation made on another mutex is given back: never left owed
-   to nobody (all the waiters a reservation is made for wait with one mutex: cv_mixed) */
+   in later can take only newer ones, so each reservation is left to a waiter that can still take it. Every
+   reservation has one: each signal wakes a waiter that was in when it was made (Signal wakes under cv->lk, Broadcast
+   wakes all), and that waiter comes out. A waiter still in from before the condition variable was made again holds an
+   older generation (gen is kept) and may take any, as before. A reservation made on another mutex is given back:
+   never left owed to nobody (all the waiters a reservation is made for wait with one mutex: cv_mixed) */
 static int cv_leave(Obj *cv, Obj *m, uint64_t gen) {
     cv->cv_in--;
     __atomic_sub_fetch(&cv->cv_waiting, 1, __ATOMIC_SEQ_CST);   /* (counted in by cv_count_in) */
@@ -665,8 +668,11 @@ HLE(_ZN2nn2os23SignalConditionVariableEPNS0_21ConditionVariableTypeE) {
     AcquireSRWLockExclusive(&cv->lk);
     cv_reserve(cv);
     cv->gen++;
-    ReleaseSRWLockExclusive(&cv->lk);
+    /* (the one wake made under cv->lk: it goes to a waiter that was in before this signal. Made after the unlock, a
+       waiter that came in meanwhile could take it, find its generation unchanged and sleep again, while the waiter
+       the signal was for, and the mutex reserved for it, slept on: the host's wake order is not the order of entry) */
     WakeConditionVariable(&cv->cv);
+    ReleaseSRWLockExclusive(&cv->lk);
 }
 /* (longshot) Broadcast: every waiter wakes. Left to the guest SDK, it signals the kernel key at cv+4, which no HLE waiter
    sleeps on, so its waiters slept on until some Signal (the movie framework's reply and buffer queues, NVIDIA's OS layer:

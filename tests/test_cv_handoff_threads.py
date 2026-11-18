@@ -23,8 +23,8 @@ order is decided by the code, not by the scheduler:
   relocks after the eight.
 With HOS_NO_HANDOFF=1 there are no reservations, and B gets the mutex first in all of them (the switch works).
 - The one wake of a Signal: A waits; B locks the mutex; a thread without it Signals; B comes in right after the signal
-  (a timed wait), and the wake is made once B is either the newest sleeper or blocked on cv->lk. A must wake and get
-  the mutex, and B must not be left waiting for a mutex reserved for A while A sleeps on.
+  (a timed wait), and the wake is made once B is either the newest sleeper or blocked on cv->lk. The wake must reach
+  A (the modelled condition variable says whom it woke), and A must get the mutex.
 - Made again with a waiter in (a misuse; obj_lookup's own branch for it, cut from the source: the generation, counts
   and reservations cleared, the life counted), each with the old waiter in a Wait and in a TimedWait:
   - A sleeps; made again; B waits; a wake that moves no generation reaches both: A comes out, B sleeps again, and A
@@ -126,27 +126,37 @@ static void AcquireSRWLockExclusive(SRWLOCK *l) {
 }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { pthread_mutex_unlock(l); }
 /* (the Win32 condition variable: its sleepers queued, newest at the head; a wake takes the newest, or the oldest) */
-typedef struct CvNode { struct CvNode *next; int woken; pthread_cond_t c; } CvNode;
+static _Thread_local int tid;   /* (a thread's number in a case, 0 when it has none) */
+typedef struct CvNode { struct CvNode *next; int woken, tid; pthread_cond_t c; } CvNode;
 typedef struct { CvNode *head; int sleepers; } CONDITION_VARIABLE;
 static pthread_mutex_t cvq = PTHREAD_MUTEX_INITIALIZER;   /* (every queue; never held while a lock is taken) */
 static int wake_oldest;
 static int sleepers(CONDITION_VARIABLE *cv) { pthread_mutex_lock(&cvq); const int n = cv->sleepers; pthread_mutex_unlock(&cvq); return n; }
-static void wake_hook(CONDITION_VARIABLE *cv);
-static void cv_wake(CONDITION_VARIABLE *cv, int n) {
+static int wake_hook(CONDITION_VARIABLE *cv);
+static int hooked_woke = -1;   /* (the number of the thread the hooked wake reached, 0 none) */
+static int cv_wake(CONDITION_VARIABLE *cv, int n) {   /* the first woken thread's number */
+    int first = 0;
     pthread_mutex_lock(&cvq);
-    while (n-- > 0 && cv->head) {
+    for (int i = 0; i < n && cv->head; i++) {
         CvNode **pp = &cv->head;
         if (wake_oldest) while ((*pp)->next) pp = &(*pp)->next;
         CvNode *w = *pp;
         *pp = w->next, w->woken = 1, cv->sleepers--;
+        if (!i) first = w->tid;
         pthread_cond_signal(&w->c);
     }
     pthread_mutex_unlock(&cvq);
+    return first;
 }
-static void WakeConditionVariable(CONDITION_VARIABLE *cv) { wake_hook(cv); cv_wake(cv, 1); }
+static void WakeConditionVariable(CONDITION_VARIABLE *cv) {
+    const int hooked = wake_hook(cv);
+    const int woke = cv_wake(cv, 1);
+    if (hooked) __atomic_store_n(&hooked_woke, woke, __ATOMIC_SEQ_CST);
+}
 static void WakeAllConditionVariable(CONDITION_VARIABLE *cv) { cv_wake(cv, 1 << 30); }
 static int cv_sleep(CONDITION_VARIABLE *cv, SRWLOCK *lk, unsigned ms) {   /* 1 when woken, 0 at its timeout */
     CvNode me = {0};
+    me.tid = tid;
     clockid_t clock = CLOCK_REALTIME;
 #if defined(__linux__)
     pthread_condattr_t attr;   /* (the deadline on the monotonic clock: a wall-clock step does not stretch it) */
@@ -230,16 +240,16 @@ static int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
 }
 /* the late-waiter hook: a Signal's wake waits until the waiter that came in after the signal is either asleep (the
    newest sleeper, so the wake finds it) or blocked on a lock (a Signal that wakes under cv->lk keeps it out) */
-static int late_hook, in_wake, hook_done;
-static void wake_hook(CONDITION_VARIABLE *cv) {
-    if (cv != &cvo.cv || !__atomic_exchange_n(&late_hook, 0, __ATOMIC_SEQ_CST)) return;
+static int late_hook, in_wake;
+static int wake_hook(CONDITION_VARIABLE *cv) {   /* 1 for the hooked wake */
+    if (cv != &cvo.cv || !__atomic_exchange_n(&late_hook, 0, __ATOMIC_SEQ_CST)) return 0;
     __atomic_store_n(&in_wake, 1, __ATOMIC_SEQ_CST);
     const int64_t until = hos_now_ns() + 10000000000ll;
     while (sleepers(cv) < 2 && !__atomic_load_n(&late_blocked, __ATOMIC_SEQ_CST)) {
         CHECK(hos_now_ns() < until);
         sleep_ms(1);
     }
-    __atomic_store_n(&hook_done, 1, __ATOMIC_SEQ_CST);
+    return 1;
 }
 
 @FUNCS@
@@ -303,11 +313,11 @@ static int wait_sleepers(CONDITION_VARIABLE *cv, int n) {
 /* ---- the ordering cases ---- */
 enum { LATE_ONE, LATE_SIGNAL, LATE_TWO, SIGNAL_RELOCK };
 /* (timed: a 60 s TimedWait, not a Wait; m: its mutex, 0 for mo) */
-typedef struct { int locked, got, done, gate, timed; uint64_t m; } Waiter;
+typedef struct { int locked, got, done, gate, timed, tid; uint64_t m; } Waiter;
 static void *waiter(void *p) {
     Waiter *w = (Waiter *)p;
     const uint64_t m = w->m ? w->m : 0x2000;
-    gated = w->gate;
+    gated = w->gate, tid = w->tid;
     lock_k(m);
     __atomic_store_n(&w->locked, 1, __ATOMIC_SEQ_CST);
     if (w->timed) {
@@ -435,7 +445,7 @@ static void *late_timed(void *p) {   /* (B: it holds the mutex before the signal
     lock_m();
     __atomic_store_n(&late_locked, 1, __ATOMIC_SEQ_CST);
     CHECK(wait_for(&in_wake, 5000));   /* (the signal moved the generation and is making its wake) */
-    is_late = 1;
+    is_late = 1, tid = 2;
     (void)timed_cv(60000000000ll);   /* (ended by the broadcast once A is done) */
     is_late = 0;
     CHECK(owns_m());
@@ -446,9 +456,9 @@ static void *late_timed(void *p) {   /* (B: it holds the mutex before the signal
 static void *signaller(void *p) { (void)p; signal_cv(); return NULL; }   /* (without the mutex) */
 static void late_wake(void) {
     reset();
-    late_done = in_wake = late_locked = late_blocked = hook_done = 0;
+    late_done = in_wake = late_locked = late_blocked = 0, hooked_woke = -1;
     __atomic_store_n(&late_hook, 1, __ATOMIC_SEQ_CST);
-    Waiter a = {0};
+    Waiter a = {.tid = 1};
     pthread_t ta, tb, ts;
     pthread_create(&ta, NULL, waiter, &a);
     CHECK(wait_for(&a.locked, 5000));
@@ -456,10 +466,9 @@ static void late_wake(void) {
     pthread_create(&tb, NULL, late_timed, NULL);
     CHECK(wait_for(&late_locked, 5000));
     pthread_create(&ts, NULL, signaller, NULL);
-    CHECK(wait_for(&hook_done, 15000));   /* (the wake is being made: from here A has 3 s) */
-    const int a_woke = wait_for(&a.done, 3000);
-    CHECK(a_woke);   /* (the signal's wake reached A, and A got the mutex) */
-    pthread_join(ts, NULL);
+    pthread_join(ts, NULL);   /* (the Signal made its one wake) */
+    CHECK(__atomic_load_n(&hooked_woke, __ATOMIC_SEQ_CST) == 1);   /* (it reached A, not B) */
+    CHECK(wait_for(&a.done, 60000));   /* (and A got the mutex) */
     lock_m();
     broadcast_cv();   /* (B, asleep since after the signal: it comes out, and is owed nothing) */
     unlock_m();
@@ -846,7 +855,7 @@ def main():
         broken("signal-gen-first", "@SIGNAL@", "    cv_reserve(cv);\n    cv->gen++;\n", "    cv->gen++;\n    cv_reserve(cv);\n",
                "w[i].got < b_first", "a Signal stamping its reservation after moving the generation passes")
         broken("wake-after-unlock", "@SIGNAL@", "    WakeConditionVariable(&cv->cv);\n    ReleaseSRWLockExclusive(&cv->lk);\n",
-               "    ReleaseSRWLockExclusive(&cv->lk);\n    WakeConditionVariable(&cv->cv);\n", "a_woke",
+               "    ReleaseSRWLockExclusive(&cv->lk);\n    WakeConditionVariable(&cv->cv);\n", "hooked_woke",
                "a Signal waking after it lets cv->lk go (its one wake taken by a later waiter) passes")
         broken("no-life", "@TOMB@", LIFE, "", "s1.done | a2.done",
                "a waiter from an earlier life held to its old generation (the life not counted) passes")

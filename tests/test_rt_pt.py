@@ -239,7 +239,7 @@ def main():
          "run(cmd, k.slots, w, 64, 64, nullptr, 0);" in host and "build rt_pt_slots.comp rt_pt_slots_comp RT_PT_SLOTS_COMP_SPV" in read(SH / "rt_pt_build.sh") and "kCntEmitCmpN = 652" in policy,
          "the measured emission: a slot's sums from the pixels, folded into a running mean by a pass of 4096 threads, the calibration buffer's words after its 16 floats, read by the hits of a slot of alpha 3, compared with #727's records")
     guides_cpp = read(VK / "vk_rt_guides.cpp")
-    need("marked.image[2] = k.mark" in guides_cpp and "set = k.set_mark_surface && cls == 1u ? k.set_mark_surface : k.set_mark_writing && cls == 2u && mode >= 2 ? k.set_mark_writing : k.set_mark;" in guides_cpp and "im.mark = k.mark.view" in guides_cpp and "vkCmdClearColorImage(cmd, k.mark.image" in guides_cpp and "k.live.late_keep && guides.mark" in host and
+    need("marked.image[2] = k.mark" in guides_cpp and "set = cls == 1u && path::layer_guides() ? k.set_real : k.set_mark_surface && cls == 1u ? k.set_mark_surface : k.set_mark_writing && cls == 2u && mode >= 2 ? k.set_mark_writing : k.set_mark;" in guides_cpp and "im.mark = k.mark.view" in guides_cpp and "vkCmdClearColorImage(cmd, k.mark.image" in guides_cpp and "k.live.late_keep && guides.mark" in host and
          "RT_PT_MARK_COMP_SPV" in host and "build rt_pt_mark.comp rt_pt_mark_comp RT_PT_MARK_COMP_SPV" in read(SH / "rt_pt_build.sh") and "imageStore(guide_specular, g, vec4(0.0))" in read(SH / "rt_pt_mark.comp"),
          "the late layers: a blended lit draw marks the pixels it touches (a set of its own), latekeep=1 takes the guide out under them before the pass")
     need("kCntProbe = 634u" in main_cs and "all(equal(g, pt.probe.xy))" in main_cs and "fr.probe[0] = probe_fx >= 0.0f" in host and "ivec4 probe;" in main_cs and "kCntProbe," in policy, "the pixel probe: the guides and the game's colour at a pixel, in the status")
@@ -280,6 +280,8 @@ def main():
     need("dot(nm, nb) < 0.95" in late_cs and "result = after;" in late_cs, "a layer over a surface whose colour has another hue than the game's before it keeps the game's colour after it")
     need("if (k.big_area > 0 && area * 4 <= k.big_area) return;" in read(VK / "vk_rt_mask.cpp") and "std::string guides_sets_made() {" in read(VK / "vk_rt_guides.cpp") and "guide image sets made since the start, by scene size" in policy,
          "the game's small scene is never the view (the guides' images follow the main scene alone), and the status counts the guide image sets made by size")
+    need('value("layerguides")' in policy and "bool layer_guides = true;" in policy and "cls == 1u && path::layer_guides() ? k.set_real" in read(VK / "vk_rt_guides.cpp") and "guides_layer_real" in host and "surface layers (class 1) that stored into the real guides" in policy,
+         "a class-1 surface layer stores into the real guides (layerguides, default on), counted in the status")
     # 6. documented
     doc = read(ROOT / "docs" / "ray-tracing.md")
     for word in ("## Path-traced mode", "RX_VK_RT_PT", "RX_VK_RT_PT_CTL", "vk: rt path:", "rt_pt_build.sh", "probe", "calibration", "the environment cube", "the fog"):

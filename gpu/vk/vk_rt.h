@@ -246,6 +246,8 @@ bool program_patched(const Program& p);
 bool guides_no_diffuse(uint64_t key);
 /// The guide image sets made since the start by scene size ("1280x720 1, 128x128 0"): one each, and no more, when the guides follow the main scene alone
 std::string guides_sets_made();
+/// The surface layers' draws that stored into the real guides since the start
+uint64_t guides_layer_real();
 void precompile_report(size_t notes, size_t patched);
 void precompile_variants_report(size_t built);   // (the water programs' variants the preparation built)
 

@@ -72,6 +72,7 @@ struct State {
     VkDescriptorSet set_none = VK_NULL_HANDLE, set_real = VK_NULL_HANDLE, ring[kSets]{};   // (the images' set is the next of a ring when the images are made again: a resize)
     uint32_t turn = 0;
     std::map<uint64_t, uint32_t> sets_made;   // (ours: the image sets made since the start, by scene size: one each when the guides follow the main scene alone)
+    uint64_t layer_real = 0;   // (ours: the draws of surface layers (class 1) that stored into the real guides, since the start)
     std::mutex mu_no_diffuse;   // (ours: the programs the patch found no diffuse environment lookup in)
     std::unordered_set<uint64_t> no_diffuse;
     std::mutex mu_programs;   // (ours: the blended lit draws by program and class since the last report)
@@ -321,6 +322,12 @@ Images frame_images() {
 
 bool guides_on() { return guides::on(); }
 
+uint64_t guides_layer_real() {
+    State& k = st();
+    std::lock_guard lk(k.mu);
+    return k.layer_real;
+}
+
 std::string guides_sets_made() {
     State& k = st();
     std::lock_guard lk(k.mu);
@@ -407,7 +414,9 @@ void guides_bind_set(VkCommandBuffer cmd, const NvnState& s, const Program& p, c
         {   // (ours: a blended lit draw's class for the late rule (rt_guide_policy.h surface_class): a decal marks its pixels in the surface marker, a depth-writing alpha layer in the writing marker, an effect in the plain one; the draws are counted by program)
             const int mode = path::late_surface();
             const uint32_t cls = mode > 0 ? rt_guide::surface_class(s.ds.dt, s.ds.dw, s.blend[0].src_rgb, s.blend[0].dst_rgb) : 0u;
-            set = k.set_mark_surface && cls == 1u ? k.set_mark_surface : k.set_mark_writing && cls == 2u && mode >= 2 ? k.set_mark_writing : k.set_mark;
+            // (ours: a surface layer of class 1 (a terrain blend, a decal: depth tested, not written, the standard alpha) is the surface the game shows where it lies: its stores go into the real guides, over the opaque draw's under it, and the late rule leaves those pixels to the mode (their guide changed after the copy: lateguide). Before, its stores went to the marker alone and the guides kept the surface UNDER it, which the mode lit (Hyrule Field's path: the dark violet) while the game shows the layer's brown; `layerguides=0` brings the marker back)
+            set = cls == 1u && path::layer_guides() ? k.set_real : k.set_mark_surface && cls == 1u ? k.set_mark_surface : k.set_mark_writing && cls == 2u && mode >= 2 ? k.set_mark_writing : k.set_mark;
+            if (cls == 1u && set == k.set_real) k.layer_real++;
             k.none_set++;
             if (cls != 0u) {
                 std::lock_guard lk(k.mu_programs);

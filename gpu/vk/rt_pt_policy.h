@@ -131,6 +131,7 @@ struct Live {
     bool late_guide = true;    // (lateguide=0|1: a guided draw after the late copy no longer turns the frame's rule off: the copy is taken again at the next late draw (up to six times a frame) and a pixel whose albedo guide differs from the copy's was painted by a guided draw after it and is left to the mode; 0: the old rule, the frame is left as it is)
     int late_surface = 2;      // (latesurface=0|1|2: 0 the old rule for every late draw; 1 the decals; 2 (default) the depth-writing alpha layers too (terrain blends, cards, translucent surfaces): a pixel a surface layer painted (a blended lit draw that paints over the depth: a decal, a terrain blend) takes the late layers' change as a ratio, M x final / before, not as the difference added: the layer's game lighting is not carried over; 0: the old rule for every late draw)
     bool late_keep = false;    // (latekeep=1: a pixel a blended draw of a lit program touched after the face keeps the game's colour: its guide is taken out)
+    bool layer_guides = true;  // (layerguides=0|1: a surface layer of class 1 (terrain blend, decal) stores into the real guides, over the surface under it; 0: into its marker alone, as before)
     int terrain_alb = 1;       // (terrainalb=0|1|2: the harmonics' ground programs' albedo guide: 0 as the program stored it, 1 (default) its luminance with the hue of the game's own colour at the pixel, 2 its luminance alone: rt_pt_albedo.comp)
     float pixhist_x = -1.0f, pixhist_y = -1.0f;   // (pixhist=x,y[,frames]: the pixel history probe: fractions of the picture; the draws that changed that pixel's colour in the scene, in order, in the next frames (3 by default): vk_rt_path.cpp, docs/ray-tracing.md)
     int pixhist_frames = 0;                       // (the frames asked for, consumed when the probe starts)
@@ -224,7 +225,8 @@ inline bool live_word(Live& l, const char* w) {
         int frames = 3;
         const int got = std::sscanf(v, "%f,%f,%d", &xy[0], &xy[1], &frames);
         if (got >= 2 && xy[0] >= 0.0f && xy[0] <= 1.0f && xy[1] >= 0.0f && xy[1] <= 1.0f) l.pixhist_x = xy[0], l.pixhist_y = xy[1], l.pixhist_frames = std::min(std::max(frames, 1), 6);
-    } else if ((v = value("terrainalb"))) l.terrain_alb = std::min(std::max(std::atoi(v), 0), 2);
+    } else if ((v = value("layerguides"))) l.layer_guides = std::atoi(v) != 0;
+    else if ((v = value("terrainalb"))) l.terrain_alb = std::min(std::max(std::atoi(v), 0), 2);
     else if ((v = value("lateprobe"))) l.late_probe = std::min(std::max(std::atoi(v), 0), 1000);
     else if ((v = value("emission"))) l.emission = std::atoi(v) != 0;
     else if ((v = value("emismeasure"))) l.emis_measure = std::atoi(v) != 0;
@@ -633,6 +635,7 @@ struct Snapshot {
     int late_surface = 0;                     // (latesurface: 0 off, 1 decals, 2 and the depth-writing layers)
     uint32_t late_writing_pixels = 0;         // (covered pixels a depth-writing alpha layer painted: the ratio rule took them under latesurface=2)
     std::string unguided_report;              // (the opaque draws into the scene of programs the guide patch did not take, by program and draws: the pixels of their triangles are the game's own colour in the mode's picture)
+    uint64_t layer_real = 0;                  // (the surface layers' draws that stored into the real guides since the start)
     std::string guide_sets;                   // (the guide image sets made since the start, by scene size)
     std::string water_report;                 // (the water programs: what the patch found, the draws with the variant and with the game's lighting, and why)
     std::string surface_programs;             // (the blended lit draws since the last status, by program and class)
@@ -859,6 +862,10 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       "\nvk: rt path: the sun's cut-out candidates: %u met; %u confirmed solid for want of bits (no table entry, a level or a triangle out of range, past the cap of 64, no word: a card whose bits are not baked), "
                       "%u decided by the bits with no exact row, %u with an exact row and no texture the table could lend (the bits decided)",
                       c.w[kCntAlphaCand], c.w[kCntAlphaNoBits], c.w[kCntAlphaNoExact], c.w[kCntAlphaNoTex]);
+        at = static_cast<int>(std::strlen(buf));
+    }
+    if (s.layer_real > 0 && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: surface layers (class 1) that stored into the real guides, over the surface under them (layerguides): %llu draws since the start; the pixels they painted over a guided surface are the late rule's 'painted by a guided draw after the copy' above, left to the mode", static_cast<unsigned long long>(s.layer_real));
         at = static_cast<int>(std::strlen(buf));
     }
     if (!s.guide_sets.empty() && at > 0 && static_cast<size_t>(at) < sizeof buf) {

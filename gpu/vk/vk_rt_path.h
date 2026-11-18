@@ -25,6 +25,8 @@ void after_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
 void before_late_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at);
 /// The late layers' rule for surface layers is on (`latesurface=1|2`, 2 the default): a blended lit draw that paints over the depth (rt_guide_policy.h surface_layer) marks its pixels in the surface marker
 int late_surface();
+/// (ours) layerguides=0|1 (default 1): a surface layer of class 1 stores into the real guides
+bool layer_guides();
 /// (ours) Whether the water draws with its patched variant now: the path-traced mode on and shown, waterlight=1 and the Path tracing: water row on the mode's lighting
 bool water_mode_now();
 /// A lit draw of a program with the traced reflection: its reflection is not traced, the mode lights the pixels itself (vk_rt.h refl_draw_skipped)

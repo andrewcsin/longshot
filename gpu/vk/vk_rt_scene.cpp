@@ -106,6 +106,7 @@
 #include "vk_rt_scene_big.h"
 #include "vk_rt_scene_who.h"
 #include "vk_rt_holes.h"   // (ours, not #727's: a terrain patch open at the game's holes, without micromaps)
+#include "rt_sunpass.h"   // (ours, not #727's: the sun through a confirmed opening)
 #include "vk_rt_cost.h"   // (ours, not #727's: RX_VK_RT_COST, where the top level's CPU time goes)
 #include "vk_rt_inst.h"   // (ours, not #727's: RX_VK_RT_PERSIST, the instances that keep their slot in the top level)
 #include "vk_rt_bindless.h"   // (ours, not #727's: the store's bound looks at the bindless table the records keep in use)
@@ -3995,6 +3996,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (path_mode && (census_src == -1 || census_src == static_cast<int>(casters::kRemembered)) && !n.skinned && !n.terrain && (n.mask == kOpaque || n.mask == kCutout) && n.g.count >= 900)   // (ours, not #727's: a model of the camera's, its box for the estimate of being inside a building: vk_rt_temple.h)
             temple::note_model(GeoHash{}(n.g), {n.g.vbuf, n.g.vsize, n.g.ibuf, n.g.stride, n.g.pos, n.g.count, n.g.base_vertex, n.g.itype, n.g.half}, m);
         if (glass::passes(n.program)) in.mask = 0;   // (ours, not #727's: the glass of a window under glasspass=all is taken by no ray: the sun and the sky come in)
+        // THE SUN THROUGH A CONFIRMED OPENING (ours, not #727's: the emitters' sunpass=1, rt_sunpass.h, docs/ray-tracing.md): an instance of an opening's object block that stands in the opening's footprint (its pre-pass twin, its frame: not a door of the
+        // same block, which stands elsewhere) has the pass mask 0x20, which the sun's, the sky's, the lights' and the eye's rays leave out; the pane drops the sun's part of its far-face term, so the sun is counted once. The rows are written again when the set changes
+        if (n.object && !n.skinned && !n.terrain && emitters::sun_pass_active()) {
+            float lo[3], hi[3];
+            if (big::world_box(GeoHash{}(n.g), {n.g.vbuf, n.g.vsize, n.g.ibuf, n.g.stride, n.g.pos, n.g.count, n.g.base_vertex, n.g.itype, n.g.half}, m, lo, hi) && emitters::sun_passes_box(n.object, lo, hi)) in.mask = rt_sunpass::kPassMask, emitters::note_sun_instance();   // (ours, not #727's: the sun through a confirmed opening)
+        }
         if (big::active()) {   // (ours, not #727's: the biggest instances told, the leave list: vk_rt_scene_big.h)
             big::Placed bp;
             bp.key = GeoHash{}(n.g), bp.program = n.program, bp.mask = in.mask, bp.tris = static_cast<uint32_t>(n.g.count) / 3;

@@ -76,6 +76,12 @@ void note_stand_in_pixels(uint64_t pixels);
 void note_picture(float level, float sun_luma, float sky_luma);
 /// (ours) The emission census: a draw the scene's intake turned away before the emitters' look, and why (a program that never appears in the census was turned away here or never drawn)
 void note_not_scene(const Program& p, const char* why);
+/// (ours, sunpass and the emission guide) The words and the set: sunpass=1; a confirmed opening's object block and the instance's world box (the intake asks, once an instance); emitguide=0 from the path's words
+bool sun_pass_on();
+bool sun_pass_active();
+bool sun_passes_box(uint64_t object_block, const float lo[3], const float hi[3]);
+void note_sun_instance();
+void set_guide_on(bool on);
 bool measure_wanted();
 /// The flame lights' own words (the control file's `flamehold=`, `flamegain=`): whether a flame mesh's light is held while covered and while unseen
 bool flame_hold();

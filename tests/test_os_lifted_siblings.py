@@ -12,9 +12,10 @@ sema_acquire_for) over stubs: counted lock pairs and wake calls, and a fake cloc
 - Whose hand-off it is (cv_leave): a reservation goes only to a waiter that was in when it was made. A thread that
   holds the mutex, broadcasts, then waits with a zero timeout (it times out and leaves first) is owed nothing, and the
   waiters the broadcast woke keep theirs; twice in a row too, and after a Signal. Each waiter takes the oldest it may,
-  so one that came in between two signals still finds the newer one. A condition variable made again (obj_lookup's
-  clear, which keeps the generation) hands off as before, and a waiter still in from before it may take the hand-off of
-  one that came after, as before the per-waiter rule (tests/test_cv_handoff_threads.py runs that on the real struct).
+  so one that came in between two signals still finds the newer one. A condition variable made again (obj_lookup keeps
+  its generation, moved on, and its waiters' counts and hand-offs) hands off as before; a waiter still in from before it
+  may take the hand-off of one that came after, and one owed from before is still taken
+  (tests/test_cv_handoff_threads.py runs obj_lookup's own branch on the real struct).
 - Semaphore: a count is taken at once, a zero timeout never waits, a release inside the timeout is taken, and the
   deadline ends the wait.
 - wait_until (cut on its own, over a fake clock): a finite wait sleeps in whole ms rounded up, in steps below INFINITE
@@ -78,12 +79,12 @@ typedef struct Obj {
     uint64_t key;
     SRWLOCK lk;
     CONDITION_VARIABLE cv;
-    uint64_t gen;   /* (the real Obj's gen comes before the fields obj_lookup clears: remake) */
-    int sem;
-    int reserved;
+    uint64_t gen;   /* (in the real Obj, the condition variable's fields come before those obj_lookup clears: remake) */
     int cv_waiting, cv_in, cv_owed, cv_mixed;
     struct Obj *cv_mutex, *cv_owed_mutex[8];
     uint64_t cv_owed_gen[8];
+    int sem;
+    int reserved;
 } Obj;
 static Obj cvo, so, mo, mo2;
 enum { K_COND = 2, K_SEMA = 4 };
@@ -151,8 +152,9 @@ static int leave_all(Obj *m, const uint64_t *g, int n) {
     CHECK(cvo.cv_owed == 0 && m->reserved == 0);
     return owed;
 }
-/* made again in place, as obj_lookup does (the fields after the generation cleared) */
-static void remake(void) { memset(&cvo.sem, 0, sizeof cvo - offsetof(Obj, sem)); }
+/* made again in place, as obj_lookup does: the other fields cleared, the condition variable's kept, its generation
+   moved on */
+static void remake(void) { memset(&cvo.sem, 0, sizeof cvo - offsetof(Obj, sem)); cvo.gen++; }
 /* the thread that holds the mutex waits with a zero timeout after its signal: in, and at once out (TimedWait's timeout) */
 static int late_timeout(Obj *m) { return leave(m, enter(m)); }
 static int acquire(int sem, int64_t ns, int64_t release_after) {
@@ -255,16 +257,21 @@ int main(int argc, char **argv) {
     broadcast();
     CHECK(late_timeout(&mo) == 0);
     CHECK(leave_all(&mo, g, 1) == (handoff ? 1 : 0));
-    /* made again with a waiter still in (a misuse): the one from before holds an older generation, so it may take the
-       hand-off made for the waiter that came after (the wake may reach it), and nothing is left owed */
+    /* made again with a waiter still in (a misuse): it is still counted in, so a broadcast owes both; the one from
+       before holds an older generation, so it may take either, and nothing is left owed */
     g[0] = enter(&mo);
     remake();
     g[1] = enter(&mo);
+    CHECK(cvo.cv_in == 2 && cvo.cv_waiting == 2 && g[1] > g[0]);
     broadcast();
-    CHECK(mo.reserved == (handoff ? 1 : 0));
-    CHECK(leave(&mo, g[0]) == handoff && leave(&mo, g[1]) == 0);
-    CHECK(mo.reserved == 0 && cvo.cv_owed == 0);
-    remake();   /* (the counts went below 0 with the waiter from before) */
+    CHECK(mo.reserved == (handoff ? 2 : 0));
+    CHECK(leave(&mo, g[0]) == handoff && leave(&mo, g[1]) == handoff);
+    CHECK(mo.reserved == 0 && cvo.cv_owed == 0 && cvo.cv_in == 0 && cvo.cv_waiting == 0);
+    /* made again with a hand-off still owed (its waiter woken, not yet out): the waiter takes it after, as before */
+    g[0] = enter(&mo);
+    broadcast();
+    remake();
+    CHECK(leave_all(&mo, g, 1) == (handoff ? 1 : 0));
 
     /* semaphore: a count there is taken at once */
     CHECK(acquire(2, 0, 0) == 1 && so.sem == 1 && waits == 0);

@@ -5522,6 +5522,17 @@ void menu_init() {
     if (const char* e = getenv("RX_VK_PRESENT_QUEUE"); e && *e) env_override(&opts.present_queue, !env_value_off(e));
     if (const char* e = getenv("RX_VK_NO_INTEL_SERIAL")) env_override(&opts.intel_compiles, env_value_off(e) ? 2 : 1);
     if (const char* e = getenv("RX_VK_COMPUTE_QUICK_FIRST")) env_override(&opts.intel_quick, !env_value_off(e));
+    // (one run's Colour filter, as a test plan sets it on one side only; the log line says which one this run has)
+    if (const char* e = getenv("RX_VK_COLOUR_FILTER")) {
+        char* end = nullptr;
+        const long v = strtol(e, &end, 10);
+        if (end != e && !*end && v >= 0 && v <= 3) {
+            env_override(&opts.colour_filter, (int)v);
+            logf("vk: Colour filter %s for this run (RX_VK_COLOUR_FILTER=%ld), over the options file", tx_colour_filter((int)v), v);
+        } else {
+            logf("vk: RX_VK_COLOUR_FILTER=%s is not 0 (Off) to 3 (Tritanopia): ignored", e);
+        }
+    }
     if (const char* e = getenv("HOS_OUTPUT_RES")) {
         player_custom_output = custom_output;   // (parse_output replaces the player's own size with the environment's)
         env_override(&opts.output_res, parse_output(e));

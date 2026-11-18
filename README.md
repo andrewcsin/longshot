@@ -673,8 +673,9 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   Tritanopia; Off keeps the original picture. It is correction, not simulation, and cannot replace non-colour cues.
   It works in SDR and Expanded HDR. Only an actual Native HDR/PQ picture bypasses it; selecting Native on an SDR
   display still permits correction. The saved option is `colour_filter=0` (Off), `1` (Protanopia), `2`
-  (Deuteranopia) or `3` (Tritanopia), independent of quality presets. With CRT enabled, colour correction runs
-  after window scaling and sharpening, before the CRT filter; Off leaves the CRT path unchanged.
+  (Deuteranopia) or `3` (Tritanopia), independent of quality presets; `RX_VK_COLOUR_FILTER=<0..3>` sets it for one
+  run. With CRT enabled, colour correction runs after window scaling and sharpening, before the CRT filter; Off leaves
+  the CRT path unchanged.
 - **Shadow resolution** sets the size of the sun's shadow maps. The game draws them 1600 pixels a side, which at a PC's
   resolutions turns the shadows of thin things near Link (the drawbridge's chains, fences, ivy) into stair steps. High
   (2200) and Highest (3072) are the game's own larger sizes, from its own table: by their size, Highest takes about
@@ -1265,7 +1266,8 @@ in a file named by `HOS_ENV_FILE`.
 A switch set in the environment the game is started with (a shell's `HOS_FULLSCREEN=0 ./longshot`, a launcher's own)
 goes over the same name in the file, and the log says so; within the file, a later line replaces an earlier one. A
 switch that stands in for a menu row (`RX_VK_PACE`, `RX_VK_UPSCALE`, `RX_VK_FRAMEGEN_MULT`, `HOS_REALTIME_STEP`,
-`HOS_DYNRES`, `HOS_OUTPUT_RES`) applies to that run only: `longshot_options.ini` keeps the value chosen in the menu.
+`HOS_DYNRES`, `HOS_OUTPUT_RES`, `RX_VK_COLOUR_FILTER`) applies to that run only: `longshot_options.ini` keeps the
+value chosen in the menu.
 
 To enable the debug tools, turn **Debug tools** on in the menu's Debug tab (or add `HOS_OOT_CHEATS=1` to
 `longshot_env.txt` in the game folder). The tools then show below it on the same tab. **Damage taken** is in the

@@ -1,7 +1,7 @@
 """An environment switch over a menu row lasts for its run: longshot_options.ini keeps the player's value.
 
-RX_VK_FRAMEGEN_MULT, RX_VK_PACE, RX_VK_UPSCALE, HOS_REALTIME_STEP, HOS_DYNRES and HOS_OUTPUT_RES are applied to the
-rows in menu_init. They used to be copied into the rows as if chosen, so the next save (any row changed in the menu)
+RX_VK_FRAMEGEN_MULT, RX_VK_PACE, RX_VK_UPSCALE, HOS_REALTIME_STEP, HOS_DYNRES, HOS_OUTPUT_RES and RX_VK_COLOUR_FILTER
+are applied to the rows in menu_init (RX_VK_COLOUR_FILTER also logs the filter the run has, or that its value was ignored). They used to be copied into the rows as if chosen, so the next save (any row changed in the menu)
 wrote them into the player's options for good. Compile the menu's real save() and the overrides' part of menu_init with
 small stand-ins and check what the file gets. No game or GPU is needed.
 """
@@ -38,6 +38,7 @@ def definition(text, name):
 FIXTURE = r"""
 #include <algorithm>
 #include <cctype>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -79,6 +80,7 @@ Options opts;
 /* ROW */
 /* OUTPUTS */
 const char* tx(int) { return ""; }
+/* TX_COLOUR */
 Row rows[] = {
     {TAB_GRAPHICS, "Frame generation", &opts.framegen, 0, 8, 1, tx, ""},
     {TAB_GRAPHICS, "Frame pacing", &opts.pace, 0, 1, 1, tx, ""},
@@ -86,6 +88,7 @@ Row rows[] = {
     {TAB_GRAPHICS, "Render resolution", &opts.resolution, 0, 6, 1, tx, ""},
     {TAB_GRAPHICS, "Window scaling filter", &opts.upscale, 0, 2, 1, tx, ""},
     {TAB_GRAPHICS, "Sharpness", &opts.sharpness, 0, 100, 10, tx, ""},
+    {TAB_GRAPHICS, "Colour filter", &opts.colour_filter, 0, 3, 1, tx_colour_filter, ""},
     {TAB_GAMEPLAY, "Game speed", &opts.realtime, 0, 1, 1, tx, ""},
 };
 std::string ini_file;
@@ -107,7 +110,16 @@ constexpr int HOS_KEY_OC_NOTE_L = 1, HOS_KEY_OC_NOTE_X = 1;   /* (the note rows:
 const char* const bind_names[1] = {"a"};
 struct Host { int (*binding)(int, int, int); } host_value{nullptr}, *host = &host_value;
 bool can_bind() { return host->binding != nullptr; }
-void logf(const char*, ...) {}   // (save()'s line when the file cannot be written)
+std::string logged;   // (what logf said: save()'s line when the file cannot be written, the overrides' lines)
+void logf(const char* fmt, ...) {
+    char line[512];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(line, sizeof line, fmt, args);
+    va_end(args);
+    logged += line;
+    logged += "\n";
+}
 /* INI_KEY */
 /* SAVE */
 void env_part() {
@@ -143,7 +155,11 @@ int main(int argc, char** argv) {
     setenv("RX_VK_FRAMEGEN_MULT", "4", 1);
     setenv("HOS_OUTPUT_RES", "2400x1350", 1);
     setenv("RX_VK_ASTC_RGBA8", "1", 1);
+    opts.colour_filter = 0;   // (the player's: Off)
+    setenv("RX_VK_COLOUR_FILTER", "2", 1);
     env_part();
+    CHECK(opts.colour_filter == 2);
+    CHECK(logged.find("vk: Colour filter Deuteranopia for this run (RX_VK_COLOUR_FILTER=2)") != std::string::npos);
     CHECK(opts.astc_rgba8 == 1);
     // This run follows the environment
     CHECK(opts.pace == 1 && opts.realtime == 1 && opts.resolution == 0 && opts.upscale == 2 && opts.framegen == 4);
@@ -159,6 +175,7 @@ int main(int argc, char** argv) {
     CHECK(has("upscaling=0\n"));
     CHECK(has("frame_generation=3\n"));
     CHECK(has("output_res=3000x1688\n"));
+    CHECK(has("colour_filter=0\n") && opts.colour_filter == 2);   // (the player's Off saved; the run keeps Deuteranopia)
     CHECK(opts.pace == 1 && opts.framegen == 4);   // (and the run still has the environment's)
     // The player changes an overridden row: theirs from then on, also when it comes back to the environment's value
     opts.pace = 0;
@@ -189,6 +206,17 @@ int main(int argc, char** argv) {
     opts.hold_toggle = 1;
     save();
     CHECK(has("toggle_a=1\n") && !has("toggle_a=0\n"));
+    // A value outside the row is not taken, and the log says so (the Test Farm reads that line as "ignored")
+    for (const char* bad : {"7", "-1", "2x", ""}) {
+        const int before = opts.colour_filter;
+        logged.clear();
+        setenv("RX_VK_COLOUR_FILTER", bad, 1);
+        env_part();
+        if (!std::getenv("RX_VK_COLOUR_FILTER")) continue;   // (Windows: an empty value removes the name)
+        CHECK(opts.colour_filter == before);
+        CHECK(logged.find("is not 0 (Off) to 3 (Tritanopia): ignored") != std::string::npos);
+        CHECK(logged.find("for this run (RX_VK_COLOUR_FILTER") == std::string::npos);
+    }
     std::puts("PASS: the environment's rows last for the run; the options file keeps the player's");
 }
 """
@@ -211,7 +239,7 @@ def fixture(source):
     env_to = init.index("restart_init();", env_from)
     env = init[env_from:env_to]
     for name in ("RX_VK_FRAMEGEN_MULT", "RX_VK_PACE", "RX_VK_UPSCALE", "HOS_REALTIME_STEP", "HOS_DYNRES", "HOS_OUTPUT_RES",
-                 "RX_VK_ASTC_RGBA8"):
+                 "RX_VK_ASTC_RGBA8", "RX_VK_COLOUR_FILTER"):
         if '"%s"' % name not in env:
             raise SystemExit("menu_init no longer reads %s with the other overrides" % name)
     if re.search(r"opts\.\w+\s*=", env):
@@ -224,6 +252,7 @@ def fixture(source):
         "/* INI_KEY */": definition(menu, "const char* ini_key"),
         "/* SAVE */": menu[helpers_from:menu.index("std::string ini_path() {")] + save,
         "/* ENV */": env,
+        "/* TX_COLOUR */": definition(menu, "const char* tx_colour_filter"),
     }
     result = FIXTURE
     for marker, value in replacements.items():

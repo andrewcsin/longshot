@@ -270,6 +270,7 @@ SW(RX_VK_CHECKPOINTS, kill, enum, "on: NVIDIA diagnostic checkpoints before each
 SW(RX_VK_CHECK_BANKS, diag, bool, "off: no check", "Compares each constant-bank fill against the per-word path and logs up to 20 mismatches.")
 SW(RX_VK_CHUNK, tune, int, "240 draws and dispatches a part", "Draws and dispatches per part a long submission is cut into; 0 sends it whole.")
 SW(RX_VK_CLEAR_CPU_MAX, tune, int, "256 bytes", "Largest buffer clear also applied on the CPU in stream order; 0 leaves every clear to the GPU.")
+SW(RX_VK_COLOUR_FILTER, player, int, "the menu's Colour filter row (colour_filter=)", "Sets the Colour filter for one run (0 Off, 1 Protanopia, 2 Deuteranopia, 3 Tritanopia), over the options file; the log says which.")
 SW(RX_VK_COMMIT_RESERVE_MB, tune, int, "2560 MB (Windows commit rule); Linux pressure uses linux_pressure.h's own default", "Sets how many MB of commit (or swap, on Linux) the textures leave free for the rest of the system; 0 turns the rule off.")
 SW(RX_VK_COMPACT, kill, bool, "on: sampled textures in a pool of their own, compacted", "=0 (or empty) turns off the texture pool's compaction and its separate pool.")
 SW(RX_VK_COMPACT_MB, hw, int, "a sixteenth of the driver's VRAM allowance, clamped to 64-512 MB (512 when unknown)", "Sets how many MB must be free in the textures' pool before a VRAM compaction run starts.")

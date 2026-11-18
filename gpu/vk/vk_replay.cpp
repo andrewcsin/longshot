@@ -5250,8 +5250,9 @@ void do_present(const nvn_tex* t, const int crop[4]) {
             if (dev.offscreen) {
                 image_barrier(r.cmd, off_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
                 // No swapchain exists here. Exercise the same output effects on every frame, at the
-                // requested capture size, not only when a screenshot is due. Off keeps the original blit.
-                if (opts.crt_filter && tex)
+                // requested capture size, not only when a screenshot is due. Off keeps the original blit. The Colour
+                // filter too: a run without a window (the Test Farm's) then measures and shows it.
+                if ((opts.crt_filter || opts.colour_filter) && tex)
                     headless_fx = framegen_scale(r.cmd, texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample),
                                                  src, sw, sh, crop, kShotW, kShotH,
                                                  present_native_pq.load(std::memory_order_relaxed));

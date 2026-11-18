@@ -1179,6 +1179,15 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
     pc.mode = opts.upscale; pc.sharp = opts.sharpness / 100.0f;
     pc.x0 = wide.x0; pc.x1 = 1.0f - wide.x0; pc.side = wide.side;
     colour_filter_matrix(colour, pc.colour);
+    {   // (the filter the picture got, said once a change: the readback that a run's Colour filter reached the pass)
+        static std::atomic<int> said{-1};
+        const int now = pq && opts.colour_filter ? 4 : colour;
+        if (said.exchange(now, std::memory_order_relaxed) != now) {
+            static const char* const names[] = {"Off", "Protanopia", "Deuteranopia", "Tritanopia",
+                                                "Off (bypassed: Native HDR's PQ picture)"};
+            logf("vk: colour filter in the picture: %s (%ux%u)", names[now], dw, dh);
+        }
+    }
     if (wide.side == 1) {   // (the blurred sides: first the picture at 1/8, each pixel the mean of its 8 x 8, which they blur)
         // (from #1448's checked source rectangle, as the crop above: the picture src now holds)
         const uint32_t smw = std::max(1u, source.w / 8), smh = std::max(1u, source.h / 8);

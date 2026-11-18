@@ -997,7 +997,7 @@ void fm_dispatch(VkCommandBuffer cmd, State& k, const State::FmJob& j, int mode)
     w.storage_buffer(k.fm_sums, 0, 32);
     w.storage_buffer(k.fm_res, 0, static_cast<VkDeviceSize>(pol::kSlots) * kFmDraws * kFmWords * 4);
     const int32_t pc[5] = {mode, static_cast<int32_t>(j.slot), static_cast<int32_t>(j.res_at), static_cast<int32_t>(j.width), static_cast<int32_t>(j.height)};
-    run(cmd, j.half ? k.fm_pipe16 : k.fm_pipe, w, mode == 2 ? 1 : j.width, mode == 2 ? 1 : j.height, pc, sizeof pc);
+    run(cmd, j.half ? k.fm_pipe16 : k.fm_pipe, w, mode >= 2 ? 1 : j.width, mode >= 2 ? 1 : j.height, pc, sizeof pc);
 }
 /// The measured results that are old enough are read and handed to the emitters (k.mu held)
 void fm_report(State& k, uint64_t now) {
@@ -1032,7 +1032,7 @@ void flame_measure_hook(VkCommandBuffer cmd, State& k, const Program& p, const D
             full_barrier(cmd, "barrier (rt path: a flame's colour, after the draw)");
             fm_dispatch(cmd, k, done.job, 1);
             full_barrier(cmd, "barrier (rt path: a flame's colour, reduced)");
-            fm_dispatch(cmd, k, done.job, 2);
+            fm_dispatch(cmd, k, done.job, emitters::flame_hold() ? 2 : 3);
             full_barrier(cmd, "barrier (rt path: a flame's colour, written)");
             k.fm_entries.push_back({now, done.job.slot, done.job.res_at});
         }

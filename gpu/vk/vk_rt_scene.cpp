@@ -3267,7 +3267,7 @@ uint64_t scene_geometry_hash(const NvnState& s, const DrawArgs& d) {
 
 void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, const DrawTargets& at) {
     if (!scene_supported()) return;
-    if (emitters::measure_wanted() && !(at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && at.depth && at.depth_format == VK_FORMAT_D32_SFLOAT)) emitters::draw_offscreen(s, p, d);   // (ours, not #727's: a named flame drawn into a particle layer)
+    if (emitters::measure_wanted() && !(at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && at.depth && at.depth_format == VK_FORMAT_D32_SFLOAT)) emitters::draw_offscreen(s, p, d, at.width, at.height, static_cast<uint32_t>(at.n >= 1 ? at.color_format[0] : 0));   // (ours, not #727's: a named flame drawn into a particle layer)
     // (the scene's depth pre-pass and whatever else writes its depth: the forward lighting's draws test it and leave it)
     if (!at.depth || !s.ds.dt || s.raster_discard) return;
     const bool color = at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32;

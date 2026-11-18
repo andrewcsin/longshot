@@ -43,6 +43,11 @@ float rt_emissive_window_share() {
     const uint e = rt_emissive_base();
     return e == 0u ? 0.5 : (rt_grid[e + 10u] == 0u ? 0.5 : uintBitsToFloat(rt_grid[e + 10u]));
 }
+/// The flames' own strength (the control file's `flamegain=`, default 1), written by the host in the region's header word 11: a flame's record times it, beside the glow strength
+float rt_emissive_flame_gain() {
+    const uint e = rt_emissive_base();
+    return e == 0u ? 1.0 : (rt_grid[e + 11u] == 0u ? 1.0 : uintBitsToFloat(rt_grid[e + 11u]));
+}
 uint rt_emissive_lights() {
     const uint e = rt_emissive_base();
     return e == 0u ? 0u : rt_grid[e];

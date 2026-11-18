@@ -654,6 +654,7 @@ vec3 emitter_emission(RtEmissive em, out uint kind) {
         else e = vec3(0.0);   // (a slot with no record, or one that is off: not a light)
     }
     e *= pt.emis.w;
+    if ((em.flags & kEmissiveTwoSided) != 0u && (em.flags & kEmissiveHasSlot) != 0u) e *= rt_emissive_flame_gain();   // (a flame's quad or mesh (the entries that radiate both sides): its own strength beside the glow strength, flamegain=)
     const float l = luma(e);
     if (l > pt.emis.y) e *= pt.emis.y / l;
     return any(isnan(e)) || any(isinf(e)) ? vec3(0.0) : e;

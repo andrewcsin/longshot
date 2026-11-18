@@ -4,8 +4,10 @@
 // each, around the draw:
 //   0 copy     the scene's colour into the copy (the draw has not been drawn yet), the sums to zero
 //   1 reduce   (after the draw) the rise of every channel against the copy, held to 0 .. kClamp, of the pixels where one channel rose by more than kChange: summed (fixed point, 1/kScale) with a count
-//   2 finish   one invocation: the mean over the counted pixels is the flame's emission record (alpha 1) in the slot, or the record is off (alpha 0) when fewer than kMinPixels changed; the mean, the count
+//   2 finish   one invocation: the mean over the counted pixels is the flame's emission record (alpha 1) in the slot. With fewer than kMinPixels changed the flame is covered (Link in front of it, the draw's
+//              pixels failing the depth test): the record of the last good frame STANDS (a flame that is covered still burns); mode 3 is the old rule, the record off then (flamehold=0). The mean, the count
 //              and the slot are also written to the host-visible result, read back some frames later (the light's ranking and the status line)
+//   3 finish   as 2, with the record off when fewer than kMinPixels changed
 // The numbers are rt_flame_mesh.h's (tests/test_rt_flame_mesh.cpp has the same reduction on the CPU).
 layout(local_size_x = 8, local_size_y = 8) in;
 #ifdef RGBA16F
@@ -27,7 +29,7 @@ shared uint s_sum[4];
 
 void main() {
     const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    if (pc.mode == 2) {   // finish
+    if (pc.mode >= 2) {   // finish (2: a covered flame keeps its record; 3: it goes off)
         if (p != ivec2(0)) return;
         const uint n = sums.s[3];
         vec3 mean = vec3(0.0);
@@ -35,7 +37,8 @@ void main() {
         uint n_ok = n;
         if (any(isnan(mean)) || any(isinf(mean))) mean = vec3(0.0), n_ok = 0u;
         const bool on = n_ok >= kMinPixels && any(greaterThan(mean, vec3(0.0)));
-        materials.m[4096u + min(pc.slot, 4095u)] = on ? vec4(clamp(mean, vec3(0.0), vec3(1000.0)), 1.0) : vec4(0.0);
+        if (on) materials.m[4096u + min(pc.slot, 4095u)] = vec4(clamp(mean, vec3(0.0), vec3(1000.0)), 1.0);
+        else if (pc.mode == 3 || n_ok >= kMinPixels) materials.m[4096u + min(pc.slot, 4095u)] = vec4(0.0);   // (mode 2: covered, fewer pixels than the least, the last record stands)
         res.r[pc.res_at] = floatBitsToUint(mean.r), res.r[pc.res_at + 1u] = floatBitsToUint(mean.g), res.r[pc.res_at + 2u] = floatBitsToUint(mean.b);
         res.r[pc.res_at + 3u] = n, res.r[pc.res_at + 4u] = pc.slot;
         return;

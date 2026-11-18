@@ -34,6 +34,8 @@ struct Row {
     uint64_t frag_hash = 0;                // (the fragment stage's words' FNV-1a: the flip-book flame family's is rt_emitters::kFlipbookHash)
     std::vector<std::string> sprites;      // (a flip-book program's first sprites as the vertex stage puts them in the world this frame: rt_spv_vm.h)
     bool looked = false;
+    bool offscreen = false;                // (drawn into a target that is not the scene's colour: a particle layer the game composites after, the stick's flame)
+    uint32_t target_w = 0, target_h = 0, target_format = 0;
 };
 
 /// The rows of an interval, by program
@@ -82,6 +84,10 @@ inline std::string format_row(const Row& r, uint32_t frames) {
                   static_cast<unsigned long long>(r.instances), r.instances_max, r.count_max, r.src, r.dst, r.src_a, r.dst_a, r.depth_test ? 1 : 0, r.depth_write ? 1 : 0, r.fragment.c_str(), code, r.vs_blocks,
                   bytes_text(r.vs_blocks, r.vs_bytes).c_str(), r.fs_blocks, bytes_text(r.fs_blocks, r.fs_bytes).c_str(), r.map.empty() ? "not looked at" : r.map.c_str(), r.record_stride, r.table_stride);
     std::string s = b;
+    if (r.offscreen) {
+        std::snprintf(b, sizeof b, "; DRAWN INTO A TARGET OF %ux%u (format %u), not the scene's colour", r.target_w, r.target_h, r.target_format);
+        s += b;
+    }
     if (r.folded) {
         std::snprintf(b, sizeof b, "; the folded colour (textures as 1) %.4g %.4g %.4g alpha %.3g", static_cast<double>(r.rgb[0]), static_cast<double>(r.rgb[1]), static_cast<double>(r.rgb[2]),
                       static_cast<double>(r.alpha));

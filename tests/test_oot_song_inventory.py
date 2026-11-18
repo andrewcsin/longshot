@@ -32,8 +32,10 @@ FIXTURE = r'''
 #include <map>
 #include <string>
 #include "gpu/vk/oot_cheat_items.h"
+#include "gpu/vk/console_core.h"   // (ConStatus: the edit answers the command registry's request with one)
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 struct Ctx {};
+static char oot_edit_note[200];   // (host/hos_main.c: what the last edit came to, in words)
 static std::map<std::string, int> pouch;
 static std::map<uint32_t, int> flags;
 static int pouch_reads, pouch_writes, flag_writes;
@@ -131,7 +133,7 @@ def main():
     helpers += [function(source, signature) for signature in (
         "static int oot_mask_alias(",
         "static int oot_item_count(Ctx *c, const char *name) {",
-        "static void oot_inventory_edit(",
+        "static ConStatus oot_inventory_edit(",
     )]
     with tempfile.TemporaryDirectory(prefix="oot-song-inventory-") as tmp:
         src, exe = Path(tmp) / "songs.cpp", Path(tmp) / "songs.exe"

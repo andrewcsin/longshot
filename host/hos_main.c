@@ -20,6 +20,7 @@
 #include "game_layout.h"
 #include "options_path.h"
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
+#include "console.h"   /* (the command registry: Link's update takes its requests, host/console.c) */
 #include "../gpu/vk/vk_api.h"
 #include "../gpu/vk/oot_cheat_items.h"
 #include <math.h>
@@ -520,12 +521,13 @@ static int env_line_allowed(const char *name, const char *value) {
                      !strcmp(name, "RX_VK_FRAME_LOG") || !strcmp(name, "HOS_PRESENT_TRACE");
     /* (longshot) and the test switches whose value is a file or folder under another name (HOS_AUDIO_DUMP=image.bin
        overwrote the game's image), or that press buttons and menu keys on a timer (a shared file erased a save from
-       the file select) */
+       the file select), or that lets the live input file and the control bridge change what a co-op room shares
+       (HOS_CONSOLE_ROOM=allow: host/console.h; the co-op runner sets it in the environment, a file players pass around does not) */
     static const char *const by_name[] = {
         "HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_MODS", "HOS_INPUT_LIVE",
         "HOS_INPUT_SCRIPT", "HOS_SAMPLE_ALL", "HOS_SLOW_FRAMES", "HOS_CHAIN", "HOS_WATCH", "HOS_CRASH_TEST", "LONGSHOT_BUILDER_HOME", "RX_VK_SHOTS", "RX_VK_SHOT_GO",
         "RX_VK_FRAMELOG", "RX_VK_HANG_DUMP", "RX_VK_DUMP", "RX_VK_DUMP_SPV", "RX_VK_DUMP_MESH_SPV", "RX_VK_DUMP_STAGES",
-        "RX_VK_DUMP_FAILED", "RX_VK_IR", "RX_VK_MENU_SCRIPT"};
+        "RX_VK_DUMP_FAILED", "RX_VK_IR", "RX_VK_MENU_SCRIPT", "HOS_CONSOLE_ROOM"};
     for (size_t i = 0; i < sizeof by_name / sizeof *by_name; i++) names_file |= !strcmp(name, by_name[i]);
     /* RX_VK_DLSS_DIR: a folder on this PC, not a share (\\server\x or //server/x) or a device path */
     if (!strcmp(name, "RX_VK_DLSS_DIR"))
@@ -632,35 +634,6 @@ int hos_oot_trace_save(Ctx *c) {
     return 0;
 }
 
-volatile int hos_oot_live_action;   /* (test runs) the live input file's "!cheat <action>": host/nn_hid.c */
-/* !pos handoff: begin */
-/* (test runs) the live input file's "!pos X Y Z" (host/nn_hid.c). The newest request waits here as ONE value until Link's next update
-   takes it. The HID reader and Link's update run on different threads, so the three numbers and the flag are written, and copied and
-   cleared, under this one lock: a second line read while the first is being taken lands before or after the whole copy, never between
-   two of its three numbers (three plain floats and a release store let it leave X of one request with Y and Z of the next). The lock
-   is a spin on one int held for a copy of twelve bytes; the guest call is made from the caller's local copy, after it is released. */
-static struct { int lock; int ask; float v[3]; } pos_ask;
-
-void hos_oot_pos_ask(const float v[3]) {
-    while (__atomic_exchange_n(&pos_ask.lock, 1, __ATOMIC_ACQUIRE)) {}
-    memcpy(pos_ask.v, v, sizeof pos_ask.v);
-    pos_ask.ask = 1;
-    __atomic_store_n(&pos_ask.lock, 0, __ATOMIC_RELEASE);
-}
-
-/* Link's update: 1 with the request's three numbers in v when one waits (and the request cleared), else 0 and v is left alone */
-static int oot_pos_take(float v[3]) {
-    int asked;
-    while (__atomic_exchange_n(&pos_ask.lock, 1, __ATOMIC_ACQUIRE)) {}
-    if ((asked = pos_ask.ask)) {
-        memcpy(v, pos_ask.v, sizeof pos_ask.v);
-        pos_ask.ask = 0;
-    }
-    __atomic_store_n(&pos_ask.lock, 0, __ATOMIC_RELEASE);
-    return asked;
-}
-/* !pos handoff: end */
-
 int hos_oot_hearts_enabled(void) {
     int rx_option(int id, int otherwise);
     const int menu = rx_option(HOS_OPT_CHEAT_HEARTS, -1);
@@ -748,15 +721,27 @@ static int oot_pouch_count(Ctx *c, const char *name) {
     return n;
 }
 
-static void oot_edit_pouch(Ctx *c, int action) {
+/* what the last Debug tab edit came to (the pouch's, the inventory's), in words: the command registry's answer to the request */
+static char oot_edit_note[200];
+
+static ConStatus oot_edit_pouch(Ctx *c, int action) {
     static const char *const items[] = {
         "Item_DekuSeed", "Item_DekuNut", "Item_DekuStick", "Item_Bomb", "Item_Arrow_Normal"
     };
     const unsigned item = (unsigned)(action - 200) / 32;
     const int delta = (action - 200) % 32 - 10;
-    if (item >= sizeof items / sizeof items[0] || !delta || delta < -10 || delta > 10) return;
+    if (item >= sizeof items / sizeof items[0] || !delta || delta < -10 || delta > 10) {
+        snprintf(oot_edit_note, sizeof oot_edit_note, "no such pouch change");
+        return CS_FAILED;
+    }
     const int result = oot_pouch_change(c, items[item], delta);
-    if (result >= 0) hos_log("cheats: pouch %s %+d (event status %d)", items[item], delta, result);
+    if (result < 0) {
+        snprintf(oot_edit_note, sizeof oot_edit_note, "the pouch is not ready (no save loaded?)");
+        return CS_UNAVAILABLE;
+    }
+    snprintf(oot_edit_note, sizeof oot_edit_note, "pouch %s %+d (event status %d)", items[item], delta, result);
+    hos_log("cheats: %s", oot_edit_note);
+    return CS_OK;
 }
 
 /* The Inventory page (gpu/vk/oot_cheat_items.h): counts go to the menu twice a second, edits come back as actions. */
@@ -869,27 +854,42 @@ static int oot_item_count(Ctx *c, const char *name) {
     return n > m ? n : m;
 }
 
-static void oot_inventory_edit(Ctx *c, int action) {
+static ConStatus oot_inventory_edit(Ctx *c, int action) {
     const unsigned item = (unsigned)(action - OOT_CHEAT_ITEM_ACTION) / 256, op = (unsigned)(action - OOT_CHEAT_ITEM_ACTION) % 256;
-    if (item >= OOT_ITEM_COUNT) return;
+    if (item >= OOT_ITEM_COUNT) {
+        snprintf(oot_edit_note, sizeof oot_edit_note, "the Inventory page has no such item");
+        return CS_FAILED;
+    }
     const char *name = oot_item_names[item];
     const int have = oot_item_count(c, name);
     const uint32_t song = oot_song_flag(name);
     if (song) {
-        if (op != 200 || have < 0) return;   /* songs have no editable quantity */
+        if (op != 200 || have < 0) {   /* songs have no editable quantity */
+            snprintf(oot_edit_note, sizeof oot_edit_note, have < 0 ? "%s: the learned flag is not readable (no save loaded?)" : "%s has no quantity: unlock or relock it", name);
+            return have < 0 ? CS_UNAVAILABLE : CS_FAILED;
+        }
         if (!oot_gamedata_set_bool(c, song, !have)) {
             hos_log("cheats: song %s: learned flag unavailable", name);
-            return;
+            snprintf(oot_edit_note, sizeof oot_edit_note, "song %s: learned flag unavailable", name);
+            return CS_FAILED;
         }
-        hos_log("cheats: song %s %s (had %d, now %d)", name, have ? "relocked" : "unlocked", have, oot_item_count(c, name));
-        return;
+        snprintf(oot_edit_note, sizeof oot_edit_note, "song %s %s (had %d, now %d)", name, have ? "relocked" : "unlocked", have, oot_item_count(c, name));
+        hos_log("cheats: %s", oot_edit_note);
+        return CS_OK;
     }
     char alias[64];
     const int is_mask = oot_mask_alias(name, alias, sizeof alias);
     int delta = 0;
     if (op == 200) delta = have > 0 ? -have : 1;   /* unlock / relock */
     else if (op < 128) delta = (int)op - 64;
-    if (!delta || have < 0) return;
+    if (have < 0) {
+        snprintf(oot_edit_note, sizeof oot_edit_note, "the pouch is not ready (no save loaded?)");
+        return CS_UNAVAILABLE;
+    }
+    if (!delta) {
+        snprintf(oot_edit_note, sizeof oot_edit_note, "%s: nothing to change", name);
+        return CS_FAILED;
+    }
     if (is_mask && delta > 0) {   /* return whichever mask is in the slot first */
         for (unsigned i = 0; i < OOT_ITEM_COUNT; i++) {
             char other_alias[64];
@@ -912,17 +912,19 @@ static void oot_inventory_edit(Ctx *c, int action) {
     } else {
         result = oot_pouch_change(c, is_mask ? alias : name, delta);   /* (masks are added as Item_Mask_X, as the shop does) */
     }
-    hos_log("cheats: inventory %s %+d (had %d, now %d, event status %d)", name, delta, have, oot_item_count(c, name), result);
+    snprintf(oot_edit_note, sizeof oot_edit_note, "inventory %s %+d (had %d, now %d, event status %d)", name, delta, have, oot_item_count(c, name), result);
+    hos_log("cheats: %s", oot_edit_note);
+    return result >= 0 ? CS_OK : CS_FAILED;
 }
 
-static void oot_set_time(Ctx *c, unsigned hour) {
+static int oot_set_time(Ctx *c, unsigned hour) {
     // ExecuteWmSetTime passes seconds since midnight to the world manager.
     const uint64_t singleton = recomp_load64(c, 0x84c9e898ULL);
     const uint64_t world = singleton ? recomp_load64(c, singleton) : 0;
     A64Fn set_time = a64_lookup(0x834722d0ULL);
     if (!set_time || !world || !recomp_load64(c, world + 0x510)) {
         hos_log("cheats: world clock unavailable");
-        return;
+        return 0;
     }
     const Ctx saved = *c;
     c->x[0] = world;
@@ -930,6 +932,7 @@ static void oot_set_time(Ctx *c, unsigned hour) {
     set_time(c);
     *c = saved;
     hos_log("cheats: requested %02u:00", hour);
+    return 1;
 }
 
 /* Cross-map teleport (build e0f3ccfa). Map changes in this game only run through an event: an entrance actor
@@ -1545,6 +1548,18 @@ static int oot_flight_moved_away(Ctx *c, uint64_t actor, const float held[3]) {
     return apart > 2.0f * 2.0f;
 }
 
+/* The command registry's request that Link's update took (host/console.c) is answered once, by its ticket: what came of it, in words */
+static void con_answer(int *ticket, ConStatus status, const char *fmt, ...) {
+    char text[240];
+    va_list args;
+    if (!*ticket) return;
+    va_start(args, fmt);
+    vsnprintf(text, sizeof text, fmt, args);
+    va_end(args);
+    hos_console_done(*ticket, status, text);
+    *ticket = 0;
+}
+
 static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components) {
     int rx_option(int id, int otherwise);
     static uint64_t flying_actor, marked_actor, marked_controller;
@@ -1563,13 +1578,17 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     if (marked_actor != actor || now - last_player_tick > 2000000000LL) marked_controller = 0;
     last_player_tick = now;
     int action = rx_option(HOS_OPT_CHEAT_ACTION, 0);
-    if (!action) action = __atomic_exchange_n(&hos_oot_live_action, 0, __ATOMIC_RELAXED);
-    /* "!pos X Y Z": Link goes to that position (metres, this map's frame) by the return to mark below, with the asked position as the mark */
-    float asked_xyz[3];   /* (the request's numbers, copied once as one value under the handoff's lock: the guest calls below use this copy) */
-    const int asked_pos = !action && oot_pos_take(asked_xyz);
-    if (asked_pos) action = 3;
+    /* The command registry's oldest request (host/console.c: a line of the live input file, "!pos X Y Z", "!cheat <n>"...) when no menu
+       action waits: the Debug tab's action number it comes to (host/oot_console.c) and the position a "pos" carries. It is answered by
+       its ticket where it ends below. */
+    ConRequest request;
+    OotConAction typed;
+    int con_ticket = 0;
+    memset(&typed, 0, sizeof typed);
+    typed.adult = -1;
+    if (!action && hos_console_take(&request) && hos_oot_console_action(&request, &typed)) action = typed.action, con_ticket = request.ticket;
     int bridge_ticket = 0;   /* (the control bridge's teleport or age switch, host/control.c: what came of it is kept for its reply) */
-    int bridge_adult = -1;   /* (the bridge's age switch: the age wanted, 1 the adult) */
+    int bridge_adult = typed.adult;   /* (the age switch's age wanted, the bridge's or the registry's: 1 the adult, 0 the child, -1 the other) */
     if (!action) {
         const int asked = oot_bridge_teleport_take(&bridge_ticket);
         if (asked & OOT_BRIDGE_AGE) action = OOT_AGE_ACTION, bridge_adult = asked & 1;
@@ -1580,34 +1599,48 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     oot_player_speed(c, components);
     oot_map_refresh(c, now);
     if (action >= OOT_CHEAT_ITEM_ACTION && action < OOT_CHEAT_ITEM_ACTION + 256 * (int)OOT_ITEM_COUNT) {
-        oot_inventory_edit(c, action);
+        const ConStatus edited = oot_inventory_edit(c, action);
+        con_answer(&con_ticket, edited, "%s", oot_edit_note);
     } else if (action == OOT_AGE_ACTION) {
-        int child = 1;   /* (the bridge's: Link's age now, not its sample's; already the age wanted, nothing to flip) */
+        int child = 1;   /* (the bridge's or the registry's: Link's age now, not its sample's; already the age wanted, nothing to flip) */
         if (bridge_adult >= 0 && oot_gamedata_bool(c, 0xcea220d3u, &child) && !child == bridge_adult) {
             hos_log("cheats: age toggle: Link is the %s already", child ? "child" : "adult");
-            oot_bridge_teleport_done(bridge_ticket, 2);
+            if (bridge_ticket) oot_bridge_teleport_done(bridge_ticket, 2);
+            con_answer(&con_ticket, CS_OK, "Link is the %s already: nothing was done", child ? "child" : "adult");
         } else {
             const int sent = oot_toggle_age(c, actor);
             if (bridge_ticket) oot_bridge_teleport_done(bridge_ticket, sent);
+            if (sent) con_answer(&con_ticket, CS_OK, "age switch sent: the map %s reloads", teleport.banc ? teleport.banc : "");
+            else con_answer(&con_ticket, CS_REFUSED, "%s", teleport.why ? teleport.why : "the age switch was not sent");
         }
     } else if (action >= OOT_TELEPORT_ACTION) {
         const int sent = oot_teleport(c, actor, (unsigned)(action - OOT_TELEPORT_ACTION));
         if (bridge_ticket) oot_bridge_teleport_done(bridge_ticket, sent);
+        if (sent) con_answer(&con_ticket, CS_OK, "teleport sent to %s (the event manager %s it)", teleport.banc ? teleport.banc : "?", teleport.result ? "took" : "did not take");
+        else con_answer(&con_ticket, CS_REFUSED, "%s", teleport.why ? teleport.why : "the teleport was not sent");
     } else if (action >= 200) {
-        oot_edit_pouch(c, action);
+        const ConStatus edited = oot_edit_pouch(c, action);
+        con_answer(&con_ticket, edited, "%s", oot_edit_note);
     } else if (action >= 100 && action < 124) {
-        oot_set_time(c, action - 100);
+        if (oot_set_time(c, action - 100)) con_answer(&con_ticket, CS_OK, "the clock is set to %02d:00", action - 100);
+        else con_answer(&con_ticket, CS_UNAVAILABLE, "the world clock is not there yet");
     }
     if (!flying && action != 2 && action != 3) return;
 
     // Follow OneShotPhysicsCctChangePosition to Link's controller.
     const uint64_t controller = oot_player_controller(c, components);
-    if (!controller || recomp_load64(c, 0x84c54f10ULL + 0xe8) != 0x806d2530ULL) return;
+    if (!controller || recomp_load64(c, 0x84c54f10ULL + 0xe8) != 0x806d2530ULL) {
+        con_answer(&con_ticket, CS_UNAVAILABLE, "Link has no player controller yet");
+        return;
+    }
     A64Fn change_position = a64_lookup(0x806d2530ULL);
-    if (!change_position) return;
+    if (!change_position) {
+        con_answer(&con_ticket, CS_UNAVAILABLE, "the game's position routine is not there");
+        return;
+    }
 
-    if (asked_pos) {
-        for (unsigned i = 0; i < 3; i++) mark[i] = asked_xyz[i];
+    if (typed.has_pos) {   /* "pos X Y Z": the asked position is the mark that the return below goes to */
+        for (unsigned i = 0; i < 3; i++) mark[i] = typed.pos[i];
         marked_actor = actor;
         marked_controller = controller;
     }
@@ -1619,9 +1652,13 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
         marked_actor = actor;
         marked_controller = controller;
         hos_log("cheats: marked position %.2f %.2f %.2f", mark[0], mark[1], mark[2]);
+        con_answer(&con_ticket, CS_OK, "marked %.2f %.2f %.2f", (double)mark[0], (double)mark[1], (double)mark[2]);
     }
     const int returning = action == 3 && marked_controller == controller;
-    if (action == 3 && !returning) hos_log("cheats: no mark for this player controller");
+    if (action == 3 && !returning) {
+        hos_log("cheats: no mark for this player controller");
+        con_answer(&con_ticket, CS_FAILED, "no mark for this player controller: mark a position first");
+    }
     if (!flying && !returning) return;
     const int64_t elapsed = now - last_tick;
     if (flying_actor != actor)
@@ -1692,7 +1729,10 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     change_position(c);
     flight_transform_controller = 0;
     *c = saved;
-    if (returning) hos_log("cheats: returned to %.2f %.2f %.2f", mark[0], mark[1], mark[2]);
+    if (returning) {
+        hos_log("cheats: returned to %.2f %.2f %.2f", mark[0], mark[1], mark[2]);
+        con_answer(&con_ticket, CS_OK, "returned to %.2f %.2f %.2f", (double)mark[0], (double)mark[1], (double)mark[2]);
+    }
 }
 #endif
 

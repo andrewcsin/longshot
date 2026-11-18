@@ -1,0 +1,435 @@
+/* (longshot) The developer console's registry on the host: binds a handler to each row of the command table
+   (gpu/vk/console_schema.h), runs a door's line through the shared parser and checks (gpu/vk/console_core.h) and the room gate,
+   keeps the queue of requests for Link's update with their tickets, and writes one log line for what a door sent. host/console.h
+   has the rules and the interface; docs/dev/reference/console.md the commands. No guest memory is touched here: what has to happen in the game
+   is a request that host/hos_main.c's update takes (host/oot_console.c says what each one is).
+
+   Standalone: this file needs only the log, the clock and the host calls the legacy lines make (declared below), so
+   tests/console_registry_test.c builds it with stand-ins for them. */
+#include "console.h"
+#include "../gpu/vk/vk_api.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void hos_log(const char *fmt, ...);   /* host/hos_thread.c */
+int64_t hos_now_ns(void);             /* host/hos.h */
+int hos_oot_destination(int index, const char **child, const char **adult);   /* host/hos_main.c: the teleport table, 0 past its end */
+
+/* ---- the request queue (any thread) ---- */
+
+enum { SLOT_FREE, SLOT_QUEUED, SLOT_TAKEN, SLOT_DONE };
+typedef struct Slot {
+    int ticket, state;
+    ConRequest req;
+    int64_t at;   /* when it entered its state */
+    ConStatus status;
+    int door, door_id, log;   /* log: write the log line when it ends (a door that has no other answer) */
+    char line[208];
+    char text[256];
+} Slot;
+typedef struct Finished {
+    int door, door_id;
+    ConStatus status;
+    char line[208];
+    char text[256];
+} Finished;
+
+static Slot slots[CON_SLOTS];
+static int next_ticket, waiting;   /* waiting: requests queued and not taken (read without the lock by Link's update) */
+static int q_lock;
+
+/* a spin on one int, held for a few copies and scans of a table of 32, never over a log line or a call out */
+static void q_enter(void) { while (__atomic_exchange_n(&q_lock, 1, __ATOMIC_ACQUIRE)) {} }
+static void q_leave(void) { __atomic_store_n(&q_lock, 0, __ATOMIC_RELEASE); }
+
+static void door_label(int door, int id, char *out, size_t cap) {
+    if (door == CON_DOOR_UI) snprintf(out, cap, "ui");
+    else if (door == CON_DOOR_LIVE) snprintf(out, cap, "live");
+    else snprintf(out, cap, "bridge#%d", id);
+}
+
+/* a line as the log shows it: its control characters dropped, at most 200 bytes */
+static void clean_line(const char *line, char *out, size_t cap) {
+    size_t n = 0;
+    for (; *line && n + 1 < cap && n < 200; line++)
+        if ((unsigned char)*line >= 0x20 && (unsigned char)*line < 0x7f) out[n++] = *line;
+    while (n && out[n - 1] == ' ') n--;
+    out[n] = 0;
+}
+
+static void log_reply(int door, int door_id, const char *line, ConStatus status, const char *text) {
+    char label[24], head[300];
+    size_t n = strcspn(text, "\n");
+    const char *rest = text[n] ? text + n + 1 : "";
+    int lines = 0;
+    if (n >= sizeof head) n = sizeof head - 1;
+    memcpy(head, text, n);
+    head[n] = 0;
+    door_label(door, door_id, label, sizeof label);
+    hos_log("console: %s: %s -> %s%s%s", label, line, con_status_name(status), *head ? ": " : "", head);
+    for (; door != CON_DOOR_BRIDGE && *rest && lines < 40; lines++) {   /* (the live file has no answer but the log: every line of it) */
+        n = strcspn(rest, "\n");
+        hos_log("console: %s: | %.*s", label, (int)(n > 300 ? 300 : n), rest);
+        rest += n + (rest[n] ? 1 : 0);
+    }
+}
+
+static void log_finished(const Finished *f, int count) {
+    for (int i = 0; i < count; i++) log_reply(f[i].door, f[i].door_id, f[i].line, f[i].status, f[i].text);
+}
+
+static void finish_locked(Slot *s, ConStatus status, const char *text, int64_t now, Finished *out, int *count) {
+    if (s->state == SLOT_QUEUED) __atomic_fetch_sub(&waiting, 1, __ATOMIC_RELAXED);
+    s->state = SLOT_DONE, s->status = status, s->at = now;
+    snprintf(s->text, sizeof s->text, "%s", text);
+    if (s->log && *count < CON_SLOTS) {
+        Finished *f = &out[(*count)++];
+        f->door = s->door, f->door_id = s->door_id, f->status = status;
+        memcpy(f->line, s->line, sizeof f->line);
+        memcpy(f->text, s->text, sizeof f->text);
+    }
+    s->log = 0;
+}
+
+/* withdraws what waited too long, forgets the answers kept long enough */
+static void sweep_locked(int64_t now, Finished *out, int *count) {
+    for (int i = 0; i < CON_SLOTS; i++) {
+        Slot *s = &slots[i];
+        const int64_t age = now - s->at;
+        if (s->state == SLOT_QUEUED && age > (int64_t)CON_WAIT_MS * 1000000)
+            finish_locked(s, CS_TIMEOUT, "Link was not updated for 10 s: the request was withdrawn", now, out, count);
+        else if (s->state == SLOT_TAKEN && age > (int64_t)CON_WAIT_MS * 1000000)
+            finish_locked(s, CS_FAILED, "the game did not answer", now, out, count);
+        else if (s->state == SLOT_DONE && age > (int64_t)CON_KEEP_MS * 1000000)
+            s->state = SLOT_FREE, s->ticket = 0;
+    }
+}
+
+void hos_console_poll(void) {
+    Finished fin[CON_SLOTS];
+    int count = 0;
+    q_enter();
+    sweep_locked(hos_now_ns(), fin, &count);
+    q_leave();
+    log_finished(fin, count);
+}
+
+/* 1 with the request queued and its ticket, 0 when CON_SLOTS are in use */
+static int enqueue(const ConRequest *req, int door, int door_id, int log, const char *line, int *ticket) {
+    Finished fin[CON_SLOTS];
+    int count = 0, ok = 0;
+    const int64_t now = hos_now_ns();
+    q_enter();
+    sweep_locked(now, fin, &count);
+    Slot *pick = NULL;
+    for (int i = 0; i < CON_SLOTS; i++) {
+        Slot *s = &slots[i];
+        if (s->state == SLOT_FREE) { pick = s; break; }
+        if (s->state == SLOT_DONE && (!pick || s->at < pick->at)) pick = s;   /* (the oldest answer goes first) */
+    }
+    if (pick) {
+        memset(pick, 0, sizeof *pick);
+        pick->ticket = ++next_ticket;
+        if (pick->ticket <= 0) pick->ticket = next_ticket = 1;
+        pick->state = SLOT_QUEUED, pick->at = now, pick->req = *req, pick->req.ticket = pick->ticket;
+        pick->door = door, pick->door_id = door_id, pick->log = log;
+        snprintf(pick->line, sizeof pick->line, "%s", line);
+        __atomic_fetch_add(&waiting, 1, __ATOMIC_RELAXED);
+        *ticket = pick->ticket;
+        ok = 1;
+    }
+    q_leave();
+    log_finished(fin, count);
+    return ok;
+}
+
+int hos_console_take(ConRequest *out) {
+    Finished fin[CON_SLOTS];
+    int count = 0, found = 0;
+    if (!__atomic_load_n(&waiting, __ATOMIC_RELAXED)) return 0;   /* (the common case: one load per update of Link) */
+    const int64_t now = hos_now_ns();
+    q_enter();
+    sweep_locked(now, fin, &count);
+    Slot *oldest = NULL;
+    for (int i = 0; i < CON_SLOTS; i++)
+        if (slots[i].state == SLOT_QUEUED && (!oldest || slots[i].ticket < oldest->ticket)) oldest = &slots[i];
+    if (oldest) {
+        oldest->state = SLOT_TAKEN, oldest->at = now;
+        __atomic_fetch_sub(&waiting, 1, __ATOMIC_RELAXED);
+        *out = oldest->req;
+        found = 1;
+    }
+    q_leave();
+    log_finished(fin, count);
+    return found;
+}
+
+void hos_console_done(int ticket, ConStatus status, const char *text) {
+    Finished fin[CON_SLOTS];
+    int count = 0;
+    const int64_t now = hos_now_ns();
+    q_enter();
+    for (int i = 0; i < CON_SLOTS; i++)
+        if (slots[i].ticket == ticket && ticket > 0 && slots[i].state == SLOT_TAKEN) {
+            finish_locked(&slots[i], status, text ? text : "", now, fin, &count);
+            break;
+        }
+    q_leave();
+    log_finished(fin, count);
+}
+
+ConStatus hos_console_result(int ticket, ConReply *reply) {
+    Finished fin[CON_SLOTS];
+    int count = 0, found = 0;
+    ConStatus status = CS_CANCELLED;
+    char text[256] = "no such ticket (an answer is kept for 30 s)";
+    q_enter();
+    sweep_locked(hos_now_ns(), fin, &count);
+    for (int i = 0; i < CON_SLOTS && ticket > 0; i++)
+        if (slots[i].ticket == ticket && slots[i].state != SLOT_FREE) {
+            found = 1;
+            status = slots[i].state == SLOT_DONE ? slots[i].status : CS_PENDING;
+            snprintf(text, sizeof text, "%s", slots[i].state == SLOT_DONE ? slots[i].text : "waiting for Link's update");
+            break;
+        }
+    (void)found;
+    q_leave();
+    log_finished(fin, count);
+    memset(reply, 0, sizeof *reply);
+    reply->status = status;
+    snprintf(reply->text, sizeof reply->text, "%s", text);
+    return status;
+}
+
+/* ---- the handlers ---- */
+
+typedef struct ConCall {
+    const ConCommand *row;
+    const ConLine *line;
+    const ConParsed *p;
+    ConEnv env;
+} ConCall;
+/* answers at once (the reply's text), or fills *req and returns CS_PENDING to have Link's update do it */
+typedef ConStatus (*ConHandler)(const ConCall *call, ConReply *r, ConRequest *req);
+
+static ConStatus say(ConReply *r, ConStatus status, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(r->text, sizeof r->text, fmt, args);
+    va_end(args);
+    return status;
+}
+
+static ConStatus h_help(const ConCall *c, ConReply *r, ConRequest *req) {
+    int n;
+    const ConCommand *rows = con_commands(&n);
+    (void)req;
+    const long w = con_help(rows, n, &c->env, c->line->argc ? c->line->argv[0] : NULL, r->text, sizeof r->text);
+    if (w < 0) memcpy(r->text + sizeof r->text - 4, "...", 4);   /* (cut: the whole table is the renderer's, through console_core.h) */
+    return CS_OK;
+}
+
+static ConStatus h_pos(const ConCall *c, ConReply *r, ConRequest *req) {
+    req->op = CON_OP_POS;
+    for (int i = 0; i < 3; i++) req->pos[i] = (float)c->p->num[i];
+    return say(r, CS_PENDING, "put Link at %g %g %g", (double)req->pos[0], (double)req->pos[1], (double)req->pos[2]);
+}
+static ConStatus h_mark(const ConCall *c, ConReply *r, ConRequest *req) {
+    (void)c;
+    req->op = CON_OP_MARK;
+    return say(r, CS_PENDING, "mark Link's position");
+}
+static ConStatus h_return(const ConCall *c, ConReply *r, ConRequest *req) {
+    (void)c;
+    req->op = CON_OP_RETURN;
+    return say(r, CS_PENDING, "return Link to the mark");
+}
+
+/* a map's index by its name as the teleport table spells it (the child's or the adult's), or -1; count: how many there are */
+static int destination_index(const char *name, int *count) {
+    const char *child, *adult;
+    int found = -1, n = 0;
+    for (; hos_oot_destination(n, &child, &adult); n++)
+        if (found < 0 && ((child && con_name_eq(child, name)) || (adult && con_name_eq(adult, name)))) found = n;
+    *count = n;
+    return found;
+}
+static ConStatus h_teleport(const ConCall *c, ConReply *r, ConRequest *req) {
+    long long index;
+    int count;
+    const char *word = c->line->argv[0];
+    if (!con_parse_int(word, &index)) {
+        index = destination_index(word, &count);
+        if (index < 0) return say(r, CS_USAGE, "INDEX|MAP: no destination is called %s (0 to %d)\nusage: teleport INDEX|MAP", word, count - 1);
+    } else {
+        destination_index("", &count);
+        if (index < 0 || index >= count) return say(r, CS_USAGE, "INDEX|MAP: no destination %lld (0 to %d)\nusage: teleport INDEX|MAP", index, count - 1);
+    }
+    req->op = CON_OP_TELEPORT, req->n[0] = (int)index;
+    return say(r, CS_PENDING, "teleport to destination %d", (int)index);
+}
+static ConStatus h_age(const ConCall *c, ConReply *r, ConRequest *req) {
+    static const char *const names[] = {"the child", "the adult", "the other age"};
+    req->op = CON_OP_AGE, req->n[0] = c->p->choice[0];
+    return say(r, CS_PENDING, "switch Link to %s", names[c->p->choice[0]]);
+}
+
+/* the live file's old "!cheat N": a Debug tab action number, as the request it is (the gate has seen its class already) */
+static ConStatus h_cheat(const ConCall *c, ConReply *r, ConRequest *req) {
+    const ConCheat d = con_cheat_decode(c->p->ival[0]);
+    if (!d.ok) return say(r, CS_USAGE, "N: no Debug tab action has the number %lld", c->p->ival[0]);
+    req->op = d.op, req->n[0] = d.n0, req->n[1] = d.n1;
+    return say(r, CS_PENDING, "Debug tab action %lld", c->p->ival[0]);
+}
+
+/* the host's own old lines: their effects are in other host files, as nn_hid.c called them */
+static ConStatus h_bind(const ConCall *c, ConReply *r, ConRequest *req) {
+    void hos_bind(int set, int button, int slot, int code);   /* host/nn_hid.c: as the Controls page binds */
+    (void)req;
+    hos_bind(HOS_BIND_PAD, (int)c->p->ival[0], 0, (int)c->p->ival[1]);
+    return say(r, CS_OK, "bound button %d to pad input %d", (int)c->p->ival[0], (int)c->p->ival[1]);
+}
+static ConStatus h_prompts(const ConCall *c, ConReply *r, ConRequest *req) {
+    extern volatile int hos_prompts_row;   /* host/prompts.c */
+    (void)req;
+    __atomic_store_n(&hos_prompts_row, (int)c->p->ival[0], __ATOMIC_RELAXED);
+    return say(r, CS_OK, "button prompts row %d", (int)c->p->ival[0]);
+}
+static ConStatus h_shots(const ConCall *c, ConReply *r, ConRequest *req) {
+    int rx_set_screenshot_ms(int64_t ms);   /* 1 when the renderer takes timed pictures (the WebGPU renderer's), 0 when it has none: host/posix/linux_stubs.c, host/rx_nowgpu.c */
+    (void)req;
+    if (!rx_set_screenshot_ms((int64_t)c->p->ival[0]))
+        return say(r, CS_UNAVAILABLE, "no effect: this renderer takes no timed pictures; RX_VK_SHOTS (with RX_VK_SHOT_EVERY) sets pictures when the game starts");
+    return say(r, CS_OK, "a picture every %lld ms", c->p->ival[0]);
+}
+static ConStatus h_rdoc(const ConCall *c, ConReply *r, ConRequest *req) {
+    void rx_request_rdoc_capture(int frames);
+    const int frames = c->line->argc ? (int)c->p->ival[0] : 0;
+    (void)req;
+    rx_request_rdoc_capture(frames);
+    return say(r, CS_OK, "capture of %d frames requested", frames);
+}
+static ConStatus h_dump(const ConCall *c, ConReply *r, ConRequest *req) {
+    void rx_request_frame_dump(void);
+    (void)c, (void)req;
+    rx_request_frame_dump();
+    return say(r, CS_OK, "frame dump requested");
+}
+static ConStatus h_synclog(const ConCall *c, ConReply *r, ConRequest *req) {
+    extern volatile int hos_nvn_sync_log_on;   /* host/nvn_native.c */
+    (void)c, (void)req;
+    hos_nvn_sync_log_on = 1;
+    return say(r, CS_OK, "NVN sync log on");
+}
+static ConStatus h_flasharm(const ConCall *c, ConReply *r, ConRequest *req) {
+    void rx_flash_dark_arm(void);
+    (void)c, (void)req;
+    rx_flash_dark_arm();
+    return say(r, CS_OK, "flash dump armed");
+}
+
+static const struct { const char *id; ConHandler fn; } handlers[] = {
+    {"help", h_help}, {"pos.set", h_pos}, {"mark", h_mark}, {"return", h_return}, {"teleport.go", h_teleport}, {"age.set", h_age},
+    {"cheat", h_cheat}, {"bind", h_bind}, {"prompts", h_prompts}, {"shots", h_shots}, {"rdoc", h_rdoc}, {"dump", h_dump},
+    {"synclog", h_synclog}, {"flasharm", h_flasharm},
+};
+
+const char *hos_console_handler_id(int i) { return i >= 0 && i < (int)(sizeof handlers / sizeof handlers[0]) ? handlers[i].id : NULL; }
+
+static ConHandler handler_for(const char *id) {
+    for (size_t i = 0; i < sizeof handlers / sizeof handlers[0]; i++)
+        if (!strcmp(handlers[i].id, id)) return handlers[i].fn;
+    return NULL;
+}
+
+/* ---- running a line ---- */
+
+static int room_override(void) {
+    const char *e = getenv("HOS_CONSOLE_ROOM");   /* (the environment only: host/hos_main.c keeps it out of longshot_env.txt) */
+    return e && con_name_eq(e, "allow");
+}
+
+ConStatus hos_console_run(ConDoor door, int door_id, int debug_tools, const char *line, ConReply *reply, int *ticket) {
+    int n, row, t, cls = -1, queued = 0;
+    const ConCommand *rows = con_commands(&n);
+    ConLine ln;
+    ConParsed p;
+    ConStatus st = CS_FAILED;
+    char shown[208], why[CON_TEXT_MAX];
+    const char *gate_why = "";
+    ConCall call;
+    if (ticket) *ticket = 0;
+    memset(reply, 0, sizeof *reply);
+    hos_console_poll();
+    clean_line(line, shown, sizeof shown);
+    t = con_tokenize(line, &ln);
+    if (t == CT_EMPTY) return reply->status = CS_OK;
+    if (t != CT_OK) {
+        st = say(reply, t == CT_BAD_NAME ? CS_UNKNOWN : CS_USAGE, "%s", con_tokenize_error(t));
+        goto out;
+    }
+    row = con_find(rows, n, &ln, &p, why, sizeof why);
+    if (row == -1) {
+        st = say(reply, CS_UNKNOWN, "no command %s: help lists them", ln.name);
+        goto out;
+    }
+    if (row == -2) {
+        st = say(reply, CS_USAGE, "%s", why);
+        if (door == CON_DOOR_LIVE && !strcmp(ln.name, "pos"))   /* (the line #1351's "!pos" logged: the test player reads it) */
+            hos_log("hid: !pos takes exactly X Y Z (three finite numbers, metres): line ignored");
+        goto out;
+    }
+    {
+        ConCommand effective = rows[row];   /* (the gate sees an old "!cheat N" as the command N stands for) */
+        cls = rows[row].cls;
+        if (!strcmp(rows[row].id, "cheat")) {
+            const ConCheat d = con_cheat_decode(p.ival[0]);
+            if (!d.ok) {
+                st = say(reply, CS_USAGE, "N: no Debug tab action has the number %lld\nusage: cheat N", p.ival[0]);
+                goto out;
+            }
+            effective.cls = d.cls, effective.room_why = d.why, effective.journey = d.journey;
+            cls = d.cls;
+        }
+        memset(&call.env, 0, sizeof call.env);
+        call.env.door = door, call.env.debug_tools = debug_tools, call.env.room = hos_console_room(), call.env.room_override = room_override();
+        st = con_gate(&effective, &call.env, &gate_why);
+        if (st != CS_OK) {
+            say(reply, st, "%s", gate_why);
+            goto out;
+        }
+    }
+    {
+        const ConHandler fn = handler_for(rows[row].id);
+        ConRequest req;
+        memset(&req, 0, sizeof req);
+        call.row = &rows[row], call.line = &ln, call.p = &p;
+        if (!fn) {
+            st = say(reply, CS_FAILED, "no handler for %s", rows[row].id);
+            goto out;
+        }
+        st = fn(&call, reply, &req);
+        if (st == CS_PENDING) {
+            if (req.op == CON_OP_NONE) {
+                st = say(reply, CS_FAILED, "the command named nothing to do");
+            } else if (!enqueue(&req, door, door_id, door != CON_DOOR_BRIDGE, shown, &t)) {
+                st = say(reply, CS_REFUSED, "busy: %d requests are waiting for Link's update", CON_SLOTS);
+            } else {
+                if (ticket) *ticket = t;
+                queued = 1;
+            }
+        }
+    }
+out:
+    reply->status = st;
+    if (!queued && (door != CON_DOOR_BRIDGE || cls != CON_READ)) log_reply(door, door_id, shown, st, reply->text);
+    return st;
+}
+
+void hos_console_live(const char *line) {
+    ConReply reply;
+    hos_console_run(CON_DOOR_LIVE, 0, 0, line, &reply, NULL);
+}

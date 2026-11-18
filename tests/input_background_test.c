@@ -24,7 +24,7 @@ typedef struct { uint64_t x[32]; } Ctx;
 enum { GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x8000000,
        VK_MENU = 0x12, VK_CAPITAL = 0x14, VK_RETURN = 0x0d, VK_LEFT = 0x25, VK_UP, VK_RIGHT, VK_DOWN,
        VK_LBUTTON = 1, VK_RBUTTON = 2, VK_MBUTTON = 4, VK_XBUTTON1 = 5, VK_XBUTTON2 = 6 };
-static int front, menu_background, menu_open, bridge_active, bootstrap_polls, pad_merges, key_queries, mouse_queries, focus_queries, commands;
+static int front, menu_background, menu_open, bridge_active, bootstrap_polls, pad_merges, key_queries, mouse_queries, focus_queries;
 static uint64_t bridge_buttons;
 typedef int64_t LONG64;
 volatile LONG64 hos_present_count = 1000;
@@ -57,7 +57,6 @@ static int origin_logs, script_logs;
 static long long logged_origin;
 volatile int64_t hos_hid_last_read;
 volatile uint64_t hos_hid_buttons;   /* (host/cheats.c reads it) */
-volatile int hos_nvn_sync_log_on;
 int hos_control_input(uint64_t *buttons, int32_t stick[4]) { (void)stick; *buttons |= bridge_buttons; return bridge_active; }
 static void *at(uint64_t address) { CHECK(address <= 512 - 8); return memory + address; }
 #define GP(a) at(a)
@@ -73,12 +72,8 @@ int rx_option(int id, int otherwise) {
 }
 int64_t hos_now_ns(void) { return now_ns; }
 void hos_prompts_live(void) {}   /* (host/prompts.c: the button prompts follow the controls) */
-volatile int hos_prompts_row = -1;   /* (host/prompts.c: "!prompts" in the live input) */
-static unsigned pos_asks;            /* (host/hos_main.c hos_oot_pos_ask: "!pos X Y Z" in the live input, handed over as one value) */
-static float pos_v[3];
-void hos_oot_pos_ask(const float v[3]) { pos_asks++; memcpy(pos_v, v, sizeof pos_v); }
-static unsigned pos_refusals;        /* (how many times the host logged that a "!pos" line was refused) */
-void hos_bind(int set, int button, int slot, int code) { (void)set, (void)button, (void)slot, (void)code; }   /* ("!bind") */
+static unsigned console_lines, console_polls;   /* (host/console.c: the "!" lines of the live input, handed to the command registry as they were read) */
+static char console_last[4200];
 void hos_log(const char *format, ...) {
     va_list args; va_start(args, format); vsnprintf(last_log, sizeof last_log, format, args); va_end(args);
     if (!strncmp(last_log, "hid: input script of ", 21)) {
@@ -93,10 +88,6 @@ void hos_log(const char *format, ...) {
         CHECK(sscanf(last_log, "hid: input frame clock origin=%lld native presents; rate=60", &logged_origin) == 1);
         CHECK(logged_origin == 1000);
         CHECK(!strcmp(last_log, "hid: input frame clock origin=1000 native presents; rate=60"));
-    }
-    if (!strncmp(last_log, "hid: !pos ", 10)) {
-        pos_refusals++;
-        CHECK(!strcmp(last_log, "hid: !pos takes exactly X Y Z (three finite numbers, metres): line ignored"));
     }
 }
 HWND GetForegroundWindow(void) { focus_queries++; return (HWND)(uintptr_t)(front ? 1 : 2); }
@@ -136,10 +127,8 @@ void hos_mouse_native_stick(int held) { (void)held; }
 static void mouse_setup(void) {}
 static void mouse_sens_keys(void) {}
 int mouse_stick(int32_t *x, int32_t *y, int held) { (void)x; (void)y; mouse_pointing = held; mouse_queries++; return 0; }
-void rx_request_frame_dump(void) { commands++; }
-void rx_set_screenshot_ms(int64_t ms) { (void)ms; commands++; }
-void rx_request_rdoc_capture(int frames) { (void)frames; commands++; }
-void rx_flash_dark_arm(void) { commands++; }
+void hos_console_live(const char *line) { console_lines++; snprintf(console_last, sizeof console_last, "%s", line); }
+void hos_console_poll(void) { console_polls++; }
 
 #include "input_actual.inc"
 
@@ -163,7 +152,6 @@ static void packet(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx) {
         CHECK(G32(address + 32) == ATTR_CONNECTED && G32(address + 36) == 0);
     }
     for (int i = 0; i < 8; i++) CHECK(memory[64 + 2 * STATE_SIZE + i] == 0xa5);
-    CHECK(commands == 0);
 }
 
 /* The real Npad writer, with the control socket boundary providing exclusive logical presses. */
@@ -448,50 +436,28 @@ int main(int argc, char **argv) {
         free(memory);
         return 0;
     }
-    if (!strcmp(name, "live-pos")) {
+    if (!strcmp(name, "live-command")) {
         packet(0, 0, 0, 0);
-        const struct { const char *line; float v[3]; } good[] = {
-            {"!pos 1.5 2 -3.25\n", {1.5f, 2.0f, -3.25f}},
-            {"!pos   7\t8   9  \r\n", {7.0f, 8.0f, 9.0f}},              /* blanks and tabs between, a CRLF line end */
-            {"!pos\t-12.5 0.25 4096\n", {-12.5f, 0.25f, 4096.0f}},     /* a tab after the name */
-            {"!pos 1e2 -2.5E1 0\n", {100.0f, -25.0f, 0.0f}},           /* exponents */
-        };
-        unsigned asks = 0;
-        for (unsigned i = 0; i < sizeof good / sizeof good[0]; i++) {
-            append_live(good[i].line); now_ns += 30000000;
+        CHECK(console_polls > 0 && console_lines == 0);   /* (the registry is polled whenever the file is: a request nobody took is withdrawn) */
+        const char *const lines[] = {"!pos 1.5 2 -3.25\n", "!pos   7\t8   9  \r\n", "!cheat 3\n", "!dump\n", "!posx 1 2 3\n", "!\n", "!pos 1 2\n", "!shots 500\n"};
+        unsigned seen = 0;
+        for (unsigned i = 0; i < sizeof lines / sizeof lines[0]; i++) {
+            append_live(lines[i]); now_ns += 30000000;
             packet(0, 0, 0, 0);
-            CHECK(pos_asks == ++asks);                                   /* (one hand-over per good line, with the three numbers as one value) */
-            for (unsigned k = 0; k < 3; k++) CHECK(pos_v[k] == good[i].v[k]);
+            CHECK(console_lines == ++seen && !strcmp(console_last, lines[i]));   /* (every "!" line goes to the registry once, as it was read: it parses it) */
+            CHECK(!strncmp(last_log, "hid: live command at ", 21));              /* (and the reader logs it after the registry has run it) */
             now_ns += 30000000;
             packet(0, 0, 0, 0);
-            CHECK(pos_asks == asks);                                     /* (once: a line is not read again) */
+            CHECK(console_lines == seen);                                         /* (once: a line is not read again) */
         }
-        CHECK(pos_refusals == 0);                                        /* (a good line logs no refusal) */
-        const struct { const char *line; int logged; } refused[] = {
-            {"!pos\n", 1}, {"!pos 1\n", 1}, {"!pos 1 2\n", 1},                                   /* 0, 1 and 2 numbers */
-            {"!pos 1 2 3 4\n", 1}, {"!pos 1 2 3 4 5\n", 1}, {"!pos 1 2 3 4 5 6\n", 1},           /* 4, 5 and 6: the angles form is not taken */
-            {"!pos 1 2 3 4 5 6 7\n", 1},                                                         /* 7 */
-            {"!pos nan 1 2\n", 1}, {"!pos 1 inf 2\n", 1}, {"!pos 1 2 -inf\n", 1}, {"!pos 1e999 0 0\n", 1},   /* not finite */
-            {"!pos a b c\n", 1}, {"!pos 1 2 x\n", 1},                                            /* not numbers */
-            {"!pos 1 2 3 x\n", 1}, {"!pos 1 2 3x\n", 1}, {"!pos 1 2 3,4\n", 1}, {"!pos 1;2 3 4\n", 1},   /* text after the numbers */
-            {"!pos 1-2 3\n", 1}, {"!pos 4 5.5.5\n", 1},                                         /* two numbers glued together read as three by strtof alone */
-            {"!posx 1 2 3\n", 0}, {"!position 1 2 3\n", 0}, {"!pos1 2 3\n", 0},                 /* another command's name: not this one's to log */
-            {"!place 1 2 3\n", 0},                                                               /* the command's first name: gone, no alias */
-        };
-        unsigned logged = 0;
-        for (unsigned i = 0; i < sizeof refused / sizeof refused[0]; i++) {
-            append_live(refused[i].line); now_ns += 30000000;
-            packet(0, 0, 0, 0);
-            CHECK(pos_asks == asks);                                     /* (a refused line hands nothing over) */
-            CHECK(pos_v[0] == 100.0f && pos_v[1] == -25.0f && pos_v[2] == 0.0f);   /* (and the numbers kept are the last good line's) */
-            logged += (unsigned)refused[i].logged;
-            CHECK(pos_refusals == logged);                               /* (a refused !pos line says so; no other line does) */
-        }
-        append_live("!pos 0 0 0\n"); now_ns += 30000000;                 /* (a refused line did not stop the file: the next good one is read) */
+        append_live("!mark\n!return\n"); now_ns += 30000000;                      /* (two lines in one write: both go, in order) */
         packet(0, 0, 0, 0);
-        CHECK(pos_asks == asks + 1 && pos_v[0] == 0.0f && pos_v[1] == 0.0f && pos_v[2] == 0.0f);
-        CHECK(pos_refusals == logged);
-        puts("PASS: the live input's !pos takes exactly three finite numbers and asks once; every other line is ignored, a refused !pos line is logged");
+        CHECK(console_lines == seen + 2 && !strcmp(console_last, "!return\n"));
+        seen += 2;
+        append_live("0:A/50\n"); now_ns += 30000000;                              /* (a line of presses is not a command: the registry does not see it) */
+        packet(1ULL << B_A, 0, 0, 0);
+        CHECK(console_lines == seen && !strncmp(last_log, "hid: live input at ", 19));
+        puts("PASS: the live input's \"!\" lines go to the command registry, each once and in order; a line of presses does not");
         free(memory);
         return 0;
     }

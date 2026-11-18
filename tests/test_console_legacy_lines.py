@@ -8,11 +8,13 @@ pos 1 2 3...): the Debug tab's action table is written out once, in the fixture,
 that is ever put behind this file. Each line's log line, "hid: live command at N.0 s: <line>", and the refusal line of a
 "!pos" with the wrong numbers are compared too.
 
-The table is the behaviour of the reader as it was before the command registry: this check passed there first. Where the
-registry changes a line on purpose (SOME_DIFFERENCES below: exact command words, case, one poll's lines all run in order, a
-number that is not a number is refused), the line says what it does now and why.
+The table is the behaviour of the reader as it was before the command registry: this check passed there first. With the registry
+behind the file (host/console.c) the same table runs against it, and every line does what it did, except the lines of
+DIFFERENCES below, which change on purpose and say why: a command's name is the whole word (no prefix), case does not matter, a
+number that is not a whole number or is followed by more is refused instead of read as far as it goes (atoi), and the lines of one
+poll all run in order instead of the last winning.
 
-python -I -B tests/test_console_legacy_lines.py [--cc gcc] [--show] [--reader FILE]
+python -I -B tests/test_console_legacy_lines.py [--cc gcc] [--show] [--source-root OTHER_CHECKOUT] [--reader FILE]
 """
 import argparse
 import os
@@ -45,14 +47,21 @@ class Case:
     def __init__(self, raw, imm=(), drained=(), refusal=False, parts=None):
         self.raw, self.imm, self.drained, self.refusal, self.parts = raw, tuple(imm), tuple(drained), refusal, parts
 
-    def expected(self, k):
+    def expected(self, k, registry=False):
+        change = DIFFERENCES.get(self.raw, {}) if registry else {}
         out = []
         for part in self.parts or [self]:
-            if part.refusal:
+            change_part = DIFFERENCES.get(part.raw, {}) if registry and self.parts else {}
+            if change_part.get("refusal", part.refusal):
                 out.append(REFUSAL)
-            out += effects(*part.imm)
+            if not self.parts:
+                out += effects(*change.get("imm", part.imm))
+            else:
+                out += effects(*part.imm)
             out.append(hid_log(k, part.raw[:-1]))
-        return out + effects(*self.drained)
+        if not self.parts and change.get("refusal", False) and not self.refusal:
+            out.insert(0, REFUSAL)
+        return out + effects(*change.get("drained", self.drained))
 
 
 def multi(*parts, drained=()):
@@ -117,23 +126,57 @@ def table():
     return c
 
 
-# What the registry does differently on purpose, by the line: (the new effects, imm; the new drained effects; why).
+# What the registry does differently on purpose, by the raw bytes of the poll: the keys it changes (imm, drained, refusal) and why.
 # A line not here does exactly what the table says.
-SOME_DIFFERENCES = {}
+WORD = "a command's name is the whole word: the old reader took anything that started with it"
+NUMBER = "a number that is not a whole number, or is followed by more, is refused: the old reader read as far as it could (atoi)"
+POLL = "the lines of one poll all run, in the order they were written: the old reader kept only the last"
+DIFFERENCES = {
+    "!dumpfoo\n": dict(imm=[], why=WORD),
+    "!synclogging\n": dict(drained=[], why=WORD),
+    "!rdoc3\n": dict(imm=[], why=WORD),
+    "!flasharmed\n": dict(imm=[], why=WORD),
+    "!shots 12abc\n": dict(imm=[], why=NUMBER),
+    "!shots abc\n": dict(imm=[], why=NUMBER),
+    "!rdoc x\n": dict(imm=[], why=NUMBER),
+    "!bind 3 7 9\n": dict(imm=[], why="a line with more arguments than the command takes is refused: the old reader ignored the rest"),
+    "!prompts 1 2\n": dict(drained=[], why="a line with more arguments than the command takes is refused: the old reader ignored the rest"),
+    "!prompts x\n": dict(drained=[], why=NUMBER),
+    "!cheat 3x\n": dict(drained=[], why=NUMBER),
+    "!cheat 122x\n": dict(drained=[], why=NUMBER),
+    "!cheat\t3\n": dict(drained=["return"], why="a tab separates words as a blank does: the old reader wanted a blank after !cheat"),
+    "!cheat 3 4\n": dict(drained=[], why="a line with more arguments than the command takes is refused: the old reader ignored the rest"),
+    "!pos 0x10 0 0\n": dict(drained=[], refusal=True, why="a number is decimal: the old reader took hexadecimal too (strtof)"),
+    "!DUMP\n": dict(imm=["dump"], why="case does not matter in a command's name"),
+    "!Cheat 3\n": dict(drained=["return"], why="case does not matter in a command's name"),
+    "!teleport 3\n": dict(drained=["teleport 3"], why="teleport is a command of the registry now (the fixture's table has five destinations)"),
+    "!cheat 122\n!cheat 3\n": dict(drained=["time 22", "return"], why=POLL),
+    "!pos 1 2 3\n!pos 4 5 6\n": dict(drained=["pos 1 2 3", "pos 4 5 6"], why=POLL),
+    "!pos 1 2 3\n!cheat 2\n": dict(drained=["pos 1 2 3", "mark"], why=POLL),
+}
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
     p.add_argument("--show", action="store_true", help="print the fixture's whole output")
-    p.add_argument("--reader", type=Path, default=ROOT / "host" / "nn_hid.c", help="cut the live reader out of this file (a mutant, for the mutation runs)")
+    p.add_argument("--source-root", type=Path, default=ROOT, help="read the reader and build the registry from this checkout (the mutation runs use a copy)")
+    p.add_argument("--reader", type=Path, default=None, help="cut the live reader out of this file instead of the source root's host/nn_hid.c (a mutant)")
     a = p.parse_args()
-    hid = a.reader.read_text(encoding="utf-8")
-    if "hos_console_live(" in hid:
-        raise SystemExit("FAIL: host/nn_hid.c reads its live lines through the registry, and this check does not know that reader yet")
-    reader = "\n".join((block(hid, "static int64_t script_elapsed_ms("), block(hid, "static int is_pos_command("),
-                        block(hid, "static int parse_pos("), block(hid, "static void live_input(")))
-    for need in ('"!cheat "', '"!dump"', '"!synclog"', '"!shots "', '"!rdoc"', '"!flasharm"', '"!bind "', '"!prompts "', "is_pos_command(line)"):
+    root = a.source_root.resolve()
+    hid = (a.reader or root / "host" / "nn_hid.c").read_text(encoding="utf-8")
+    registry = "hos_console_live(" in hid   # (the reader hands its "!" lines to the command registry: host/console.c)
+    if registry:
+        reader = "\n".join((block(hid, "static int64_t script_elapsed_ms("), block(hid, "static void live_input(")))
+        needs = ("hos_console_live(line)", "hos_console_poll()")
+        for old in ("is_pos_command", '"!cheat "', '"!dump"', '"!bind "'):
+            if old in reader:
+                raise SystemExit("FAIL: the reader still compares command names itself (%s): the registry parses them" % old)
+    else:
+        reader = "\n".join((block(hid, "static int64_t script_elapsed_ms("), block(hid, "static int is_pos_command("),
+                            block(hid, "static int parse_pos("), block(hid, "static void live_input(")))
+        needs = ('"!cheat "', '"!dump"', '"!synclog"', '"!shots "', '"!rdoc"', '"!flasharm"', '"!bind "', '"!prompts "', "is_pos_command(line)")
+    for need in needs:
         if need not in reader:
             raise SystemExit("FAIL: the cut reader has no %s: the check does not cut the live input's chain" % need)
     cases = table()
@@ -145,8 +188,11 @@ def main():
         live = tmp / "live.txt"
         live.write_bytes(b"")
         exe = tmp / "legacy.exe"
-        subprocess.run([a.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-D_CRT_SECURE_NO_WARNINGS",
-                        "-I" + str(tmp), "-I" + str(ROOT / "host"), str(ROOT / "tests" / "console_legacy_lines_test.c"), "-o", str(exe)],
+        sources = [str(ROOT / "tests" / "console_legacy_lines_test.c")]
+        if registry:   # (the registry itself, as the host builds it: only the host calls it makes are the fixture's)
+            sources += [str(root / "host" / "console.c"), str(root / "host" / "oot_console.c")]
+        subprocess.run([a.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-D_CRT_SECURE_NO_WARNINGS"]
+                       + (["-DLIVE_NEW"] if registry else []) + ["-I" + str(tmp), "-I" + str(root)] + sources + ["-o", str(exe)],
                        check=True, creationflags=flags)
         run = subprocess.run([str(exe), str(tmp / "cases.bin"), str(live)], capture_output=True, timeout=120, creationflags=flags)
         out = run.stdout.decode("utf-8", "replace")   # (bytes: the log keeps the carriage return of a CRLF line)
@@ -155,22 +201,26 @@ def main():
         if run.returncode:
             sys.stderr.write(out + run.stderr.decode("utf-8", "replace"))
             raise SystemExit("FAIL: the fixture exited %d" % run.returncode)
-    got, current = {}, None
+    got, current, console_lines = {}, None, 0
     for line in out.split("\n"):
         if line.startswith("CASE "):
             current = int(line.split()[1])
             got[current] = []
+        elif line.startswith("LOG console: "):   # (the registry's own answer line: its text is the registry's tests')
+            console_lines += 1
         elif line and line != "END":
             got[current].append(line)
     failed = 0
     for k, case in enumerate(cases, 1):
-        want = case.expected(k)
+        want = case.expected(k, registry)
         if got.get(k) != want:
             failed += 1
             print("FAIL: %r\n  expected: %s\n  got:      %s" % (case.raw, want, got.get(k)))
     if failed or len(got) != len(cases):
         raise SystemExit("FAIL: %d of %d polls differ (%d read)" % (failed, len(cases), len(got)))
-    print("PASS: %d polls of the live file: every \"!\" line does what the table says, with the log lines it had" % len(cases))
+    changed = sum(1 for case in cases if case.raw in DIFFERENCES)
+    print("PASS: %d polls of the live file: every \"!\" line does what the table says, with the log lines it had%s" % (
+        len(cases), " (the registry: %d lines differ on purpose, %d console: lines written)" % (changed, console_lines) if registry else ""))
 
 
 if __name__ == "__main__":

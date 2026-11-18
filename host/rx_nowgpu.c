@@ -45,6 +45,6 @@ uint32_t *rx_collect_written(int64_t *count) { *count = -1; return NULL; }
 
 /* the live-input file's !commands that only the WebGPU renderer implemented (nn_hid.c) */
 void rx_request_frame_dump(void) { hos_log("rx: !dump was the WebGPU renderer's: not in this build (Vulkan: RX_VK_DUMP)"); }
-void rx_set_screenshot_ms(int64_t ms) { (void)ms; hos_log("rx: !shots was the WebGPU renderer's: not in this build (Vulkan: RX_VK_SHOTS)"); }
+int rx_set_screenshot_ms(int64_t ms) { (void)ms; hos_log("rx: !shots was the WebGPU renderer's: not in this build (Vulkan: RX_VK_SHOTS)"); return 0; }
 void rx_request_rdoc_capture(int frames) { (void)frames; hos_log("rx: !rdoc was the WebGPU renderer's: not in this build"); }
 void rx_flash_dark_arm(void) { hos_log("rx: !flasharm was the WebGPU renderer's: not in this build (Vulkan: RX_VK_FLASH)"); }

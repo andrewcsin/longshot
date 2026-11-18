@@ -8,14 +8,17 @@
    Every effect and every log line is printed as one line, "EFFECT <text>" and "LOG <text>", and the case's start as "CASE <n>".
    An effect is written in words, not in the numbers the reader stored: legacy_effect() below is the Debug tab's action table
    (docs/development.md, "Debug tools") written out on its own, so the same table checks the old reader and the registry. */
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS   /* (before the first include, as the Windows-target check wants) */
+#endif
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "../gpu/vk/vk_api.h"
-#include "../gpu/vk/oot_cheat_items.h"
+#include "gpu/vk/vk_api.h"
+#include "gpu/vk/oot_cheat_items.h"
 
 #define OOT_ITEM_ONE(label, name, kind) + 1
 #define OOT_NO_SECTION(name)
@@ -51,7 +54,7 @@ void hos_log(const char *format, ...) {
 /* the effects the reader has outside the game's update: the renderer's and the host's own */
 void rx_request_frame_dump(void) { effect("dump"); }
 volatile int hos_nvn_sync_log_on;
-void rx_set_screenshot_ms(int64_t ms) { effect("shots %lld", (long long)ms); }
+int rx_set_screenshot_ms(int64_t ms) { effect("shots %lld", (long long)ms); return 1; }
 void rx_request_rdoc_capture(int frames) { effect("rdoc %d", frames); }
 void rx_flash_dark_arm(void) { effect("flasharm"); }
 void hos_bind(int set, int button, int slot, int code) { effect("bind %d %d %d %d", set, button, slot, code); }
@@ -59,7 +62,14 @@ void hos_bind(int set, int button, int slot, int code) { effect("bind %d %d %d %
 volatile int hos_prompts_row = PROMPTS_UNSET;
 
 #ifdef LIVE_NEW
-#include "../host/console.h"
+#include "host/console.h"
+/* the teleport table's five stand-in destinations ("teleport 3" is a command now: it is checked against the table) */
+int hos_oot_destination(int index, const char **child, const char **adult) {
+    static const char *const maps[] = {"Alpha_Child", "Beta_Child", "Gamma_Child", "Delta_Child", "Epsilon_Child"};
+    if (index < 0 || index >= 5) return 0;
+    *child = maps[index], *adult = NULL;
+    return 1;
+}
 #else
 volatile int hos_oot_live_action;
 static int pos_waiting;
@@ -124,7 +134,11 @@ int main(int argc, char **argv) {
     const size_t size = fread(cases, 1, sizeof cases - 1, in);
     fclose(in);
     cases[size] = 0;
+#ifdef _WIN32
+    _putenv_s("HOS_INPUT_LIVE", argv[2]);
+#else
     setenv("HOS_INPUT_LIVE", argv[2], 1);
+#endif
     int number = 0;
     for (size_t at = 0; at < size;) {
         const char *text = cases + at;

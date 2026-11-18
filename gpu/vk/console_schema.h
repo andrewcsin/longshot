@@ -1,6 +1,6 @@
 /* (longshot) The developer console's command table: DATA ONLY, no function pointers, so the renderer can include it to validate,
    complete and describe a line without asking the host (gpu/vk/console_core.h does that), and the host binds each row's handler
-   by its id (host/console.c). docs/console.md is made from it (tests/test_console_docs.py checks that it is).
+   by its id (host/console.c). docs/dev/reference/console.md is made from it (tests/test_console_docs.py checks that it is).
 
    One row is one FORM of a command: a command whose forms differ in what they may touch has a row for each, told apart by the
    arguments ("pos" and "pos X Y Z"; later "flag get" and "flag set": a choice argument first). A line takes the first row of its
@@ -19,7 +19,7 @@
 #define CON_TEXT_MAX 4096    /* a reply's text, lines separated by \n (help --all of a table of twenty rows fits) */
 #define CON_JSON_MAX 1024    /* a reply's typed answer (an object) */
 
-/* What a command may touch (docs/console.md "Who may run what"): READ changes nothing; LOCAL changes this PC's game only (Link's
+/* What a command may touch (docs/dev/reference/console.md "Who may run what"): READ changes nothing; LOCAL changes this PC's game only (Link's
    position and age, the view, the log); WORLD is what a co-op room's sync would carry to the other players (the shared clock, the
    save), so a room refuses it */
 typedef enum { CON_READ, CON_LOCAL, CON_WORLD } ConClass;

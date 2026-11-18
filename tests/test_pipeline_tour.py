@@ -95,9 +95,10 @@ def source(tour, a):
         transient = any(w in why for w in ("event is playing", "map is loading", "in progress", "not there yet"))
         if permanent == transient:
             fail("a teleport refusal neither asked again nor given up on, or both: %r" % why)
-    # the live input: "!cheat <action>", the Debug tab's actions (the inventory)
-    if not re.search(r'if \(!strncmp\(line, "!cheat ", 7\)\) __atomic_store_n\(&hos_oot_live_action, atoi\(line \+ 7\)', hid):
-        fail("host/nn_hid.c's live input no longer reads \"!cheat <action>\"")
+    # the live input: "!cheat <action>", the Debug tab's actions (the inventory): the command registry's hidden "cheat" row
+    if "hos_console_live(line)" not in hid or '{"cheat", "cheat"' not in text("gpu/vk/console_schema.h") or \
+            "static ConStatus h_cheat(" not in text("host/console.c"):
+        fail("the live input no longer reads \"!cheat <action>\" through the command registry (host/nn_hid.c, host/console.c)")
     if "cheat_action.store(1000 + teleport_choice)" not in menu or a["teleport"] != 1000:
         fail("the menu's teleport action and OOT_TELEPORT_ACTION (%d) differ" % a["teleport"])
     if "cheat_action.store(999)" not in menu or a["age"] != 999:
@@ -115,7 +116,7 @@ def source(tour, a):
         fail("the destinations' maps and the teleport list differ")
     if not 0 < a["dungeons"] < len(a["teleports"]):
         fail("the teleport list's Dungeons section not found (vk_menu.cpp teleport_sections)")
-    main_time = re.search(r"action >= (\d+) && action < (\d+)\) \{\s*oot_set_time\(c, action - (\d+)\)", main_c)
+    main_time = re.search(r"action >= (\d+) && action < (\d+)\) \{\s*if \(oot_set_time\(c, action - (\d+)\)\)", main_c)
     if not main_time or int(main_time.group(1)) != route.TIME_ACTION or int(main_time.group(2)) < route.TIME_ACTION + 23:
         fail("host/hos_main.c's clock action is not TIME_ACTION + hour")
     # the inventory: the item list's order is the action's index; kinds 0 (unlock) and 1 (a quantity)

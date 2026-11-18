@@ -1,11 +1,24 @@
-"""The developer console's core (gpu/vk/console_core.h) and its command table (gpu/vk/console_schema.h), with no game, no GPU and no window.
+"""The developer console's registry: its core (gpu/vk/console_core.h, console_schema.h), its host side (host/console.c) and the game
+side's request mapping (host/oot_console.c), with no game, no GPU and no window.
 
-tests/console_registry_test.c is built and run twice: as C and as C++ (the renderer includes the header as C++). It checks the
-tokenizer, the number and argument checks, usage, help, completion, the hint and the status names. The gate's table is checked here, from
-the other side: the program prints every combination of door, Debug tools, room state, override and command class, and this file holds
-the rules in its own words (who may run what, docs/console.md) and compares each line: the refusal, the reason it gives, and which
-reason wins when two apply (Debug tools, then the room, then a Go to friend journey). The command table is also printed as JSON
-(help --json), parsed, and compared with the design's table (each row's name, class, needs, journey bit and the live line it replaces).
+Two C programs are built and run: tests/console_registry_test.c (the tokenizer, the number and argument checks, usage, help,
+completion, the hint, status names; compiled as C and as C++, the renderer includes the header as C++) and tests/console_host_test.c
+(host/console.c and host/oot_console.c as the host builds them, with the host calls replaced: every command and the request it
+queues, tickets and their answers, the queue's order, bound, withdrawal after 10 s and 30 s of kept answers, one log line per line a
+door sent, the old "!pos" refusal line, the room gate and its environment override, and every Debug tab action number from -50 past
+the Inventory page's last as the request it decodes to and the action number the game's update runs).
+
+The gate's table is checked here, from the other side: both programs print every combination of door, Debug tools, room state,
+override and command class (the host's one per command of the table, and per number a "!cheat" can stand for), and this file holds the rules
+in its own words (who may run what, docs/dev/reference/console.md) and compares each line: the refusal, and the reason it gives, and which
+reason wins when two apply (Debug tools, then the room, then a Go to friend journey).
+
+The command table is also printed as JSON (help --json), parsed, and compared with the source text of console_schema.h: every
+row's name, class and arguments, the room reasons, and that the table's names never repeat but through forms of one command.
+
+Source text checks: the live file's reader holds no command names (the registry parses them), nothing but the registry feeds Link's
+update from the live file (the old integer and the "!pos" handoff are gone), HOS_CONSOLE_ROOM is read from the environment only,
+and every new host file is in a place the build picks up.
 
 python -I -B tests/test_console_registry.py [--cc gcc] [--cxx c++] [--source-root OTHER_CHECKOUT]
 """
@@ -25,6 +38,14 @@ DEBUG_WHY = "the console needs Debug tools: turn it on in the Insert menu's Debu
 JOURNEY_WHY = "a Go to friend journey is running and would fight it: wait until it ends"
 UI, LIVE, BRIDGE = 0, 1, 2
 READ, LOCAL, WORLD = 0, 1, 2
+# the commands whose handler hands Link's update a request (the rest answer at once)
+QUEUES = {"pos", "mark", "return", "teleport", "tp", "age", "cheat"}
+# what a "!cheat" number stands for: (class, journey, which reason), by the numbers the old reader took
+CHEAT_CLASSES = {2: (LOCAL, 0, None), 3: (LOCAL, 1, None), 100: (WORLD, 0, "TIME"), 123: (WORLD, 0, "TIME"), 200: (WORLD, 0, "SAVE"),
+                 220: (WORLD, 0, "SAVE"), 999: (LOCAL, 0, None), 1000: (LOCAL, 1, None), 1004: (LOCAL, 1, None), 3000: (WORLD, 0, "SAVE"),
+                 3064: (WORLD, 0, "SAVE")}
+
+
 # The table as the design gives it (reports/DevConsole.md, section 4 and 6.1): id -> (name, alias, class, needs, journey, hidden, live line).
 # Kept here in its own words, so a row's class, needs or journey bit cannot change without this list saying so.
 ROWS = {
@@ -46,7 +67,7 @@ ROWS = {
 
 
 def rule(door, debug, room, override, cls, journey, room_why):
-    """Who may run what, as docs/console.md says it: ('ok', '-') or ('refused', why). The console needs Debug tools; a world command is
+    """Who may run what, as docs/dev/reference/console.md says it: ('ok', '-') or ('refused', why). The console needs Debug tools; a world command is
     refused in a room unless the live file or the bridge (never the console) was told HOS_CONSOLE_ROOM=allow; a position writer is
     refused while a Go to friend journey runs, override or not. When two apply the first of these is the reason shown."""
     in_room, on_journey = bool(room & 1), bool(room & 2)
@@ -98,6 +119,35 @@ def check_core_gate(lines, why):
     return seen
 
 
+def check_host_gate(lines, rows, why):
+    by_name = {}
+    for r in rows:
+        by_name.setdefault(r["name"], r)
+        if r["alias"]:
+            by_name.setdefault(r["alias"], r)
+    seen, kinds = 0, set()
+    for line in lines:
+        if not line.startswith("host-gate "):
+            continue
+        text, combo, status, reason = [x.strip() for x in line[len("host-gate "):].split(" | ")]
+        door, debug, room, over = map(int, combo.split())
+        words = text.split()
+        row = by_name[words[0]]
+        if words[0] == "cheat":
+            cls, journey, which = CHEAT_CLASSES[int(words[1])]
+            room_why = why[which] if which else None
+        else:
+            cls, journey, room_why = {"read": READ, "local": LOCAL, "world": WORLD}[row["class"]], int(row["journey"]), row["room_why"]
+        verdict, reason_want = rule(door, debug, room, over, cls, journey, room_why)
+        want = ("pending" if words[0] in QUEUES else "ok", "-") if verdict == "ok" else ("refused", reason_want)
+        if (status, reason) != want:
+            raise SystemExit("FAIL: %r through door %d, Debug tools %d, room %d, override %d is %r, the rules say %r" % (
+                text, door, debug, room, over, (status, reason), want))
+        seen += 1
+        kinds.add((words[0] if words[0] != "cheat" else "cheat " + words[1]))
+    return seen, len(kinds)
+
+
 def check_json(rows, schema_text):
     ids = [r["id"] for r in rows]
     if len(set(ids)) != len(ids):
@@ -132,6 +182,52 @@ def check_json(rows, schema_text):
     print("PASS: help --json: %d rows, one table" % len(rows))
 
 
+def check_sources(root):
+    hid = (root / "host/nn_hid.c").read_text(encoding="utf-8")
+    main = (root / "host/hos_main.c").read_text(encoding="utf-8")
+    console = (root / "host/console.c").read_text(encoding="utf-8")
+    start = hid.index("static void live_input(void) {")
+    live = hid[start:hid.index("\n}\n", start)]
+    for name in ('"!cheat', '"!pos', '"!dump', '"!synclog', '"!shots', '"!rdoc', '"!flasharm', '"!bind', '"!prompts', "atoi(", "sscanf("):
+        if name in live:
+            raise SystemExit("FAIL: the live reader still compares or parses %s itself: the registry does" % name)
+    if "hos_console_live(line)" not in live:
+        raise SystemExit("FAIL: the live reader does not hand its \"!\" lines to the registry")
+    for gone in ("hos_oot_live_action", "hos_oot_pos_ask", "oot_pos_take", "is_pos_command", "parse_pos"):
+        if gone in hid or gone in main:
+            raise SystemExit("FAIL: %s is still in host/nn_hid.c or host/hos_main.c: the registry's queue is the one way" % gone)
+    if "hos_console_take(&request)" not in main or "hos_oot_console_action(&request, &typed)" not in main:
+        raise SystemExit("FAIL: Link's update does not take its requests from the registry")
+    if main.count("hos_console_take(") != 1:
+        raise SystemExit("FAIL: more than one place takes from the registry's queue")
+    # (every request is answered where it ends: an answer for each return of the update after the take)
+    update = main[main.index("static void oot_update_player_cheats("):]
+    update = update[:update.index("\n}\n")]
+    for needed in ("con_answer(&con_ticket, edited,", "marked %.2f", "returned to %.2f", "no mark for this player controller",
+                   "Link has no player controller yet", "the clock is set to", "teleport sent to", "age switch sent"):
+        if needed not in update:
+            raise SystemExit("FAIL: Link's update does not answer a request with %r" % needed)
+    # the environment only
+    allowed = main[main.index("static int env_line_allowed("):main.index("static void load_longshot_env(")]
+    if '"HOS_CONSOLE_ROOM"' not in allowed:
+        raise SystemExit("FAIL: longshot_env.txt can set HOS_CONSOLE_ROOM (a file players pass around must not lift the room gate)")
+    if console.count('getenv("HOS_CONSOLE_ROOM")') != 1:
+        raise SystemExit("FAIL: host/console.c does not read HOS_CONSOLE_ROOM in exactly one place")
+    for folder in ("host", "gpu/vk"):   # (no other source reads it: one function decides, and it asks the environment)
+        for path in sorted((root / folder).rglob("*")):
+            if path.suffix in (".c", ".cpp", ".h") and "eden" not in path.parts and path.name not in ("console.c", "hos_main.c", "console.h", "console_core.h"):
+                if "HOS_CONSOLE_ROOM" in path.read_text(encoding="utf-8", errors="replace"):
+                    raise SystemExit("FAIL: %s mentions HOS_CONSOLE_ROOM: only host/console.c reads it" % path.relative_to(root))
+    dev = (root / "docs/development.md").read_text(encoding="utf-8")
+    if "HOS_CONSOLE_ROOM" not in dev or "`HOS_CONSOLE_ROOM=allow`" not in dev:
+        raise SystemExit("FAIL: docs/development.md does not list HOS_CONSOLE_ROOM=allow")
+    # (host files are all compiled by nx2/build.py's listing of host/*.c)
+    build = (root / "nx2/build.py").read_text(encoding="utf-8")
+    if 'f.endswith(".c")' not in build:
+        raise SystemExit("FAIL: nx2/build.py no longer compiles every host/*.c: host/console.c and host/oot_console.c would not be built")
+    print("PASS: sources: the live reader holds no command names, one queue feeds Link's update, the room override is environment only")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
@@ -152,6 +248,17 @@ def main():
         print("PASS: the gate, core: %d combinations match the rules" % check_core_gate(run(core_c, "gate").stdout.splitlines(), why))
         rows = json.loads(run(core_c, "json").stdout)["commands"]
         check_json(rows, schema_text)
+        # the host side: console.c and oot_console.c as the host builds them (oot_console.c's room stub renamed: the fixture's is the room)
+        oot = tmp / "oot_console.o"
+        subprocess.run([a.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I" + str(root), "-c", str(root / "host/oot_console.c"),
+                        "-Dhos_console_room=oot_room_stub", "-o", str(oot)], check=True)
+        host = tmp / "host"
+        compile_run(a.cc, [str(ROOT / "tests/console_host_test.c"), str(root / "host/console.c"), str(oot)], host, ["-std=gnu11", "-pthread"], root, tmp)
+        r = run(host)
+        sys.stdout.write(r.stdout)
+        seen, kinds = check_host_gate(run(host, "gate").stdout.splitlines(), rows, why)
+        print("PASS: the gate, host: %d lines (%d commands and numbers x 3 doors x Debug tools x 4 room states x override) match the rules" % (seen, kinds))
+    check_sources(root)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,69 @@
+/* (longshot) The developer console's game side (host/console.h): what a request is as the game's update runs it, and the room.
+
+   The registry (host/console.c) queues requests; Link's update (host/hos_main.c oot_update_player_cheats) takes the oldest and
+   runs it through the routines the Debug tab's actions already use, by the action number that tab sends (docs/development.md,
+   "Debug tools"): hos_oot_console_action turns a request into that number, and into the position a "pos" carries. Nothing here
+   touches guest memory. */
+#include "console.h"
+#include "../gpu/vk/oot_cheat_items.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* The Inventory page's rows (gpu/vk/oot_cheat_items.h), as host/hos_main.c counts them */
+#define OOT_ITEM_ONE(label, name, kind) + 1
+#define OOT_NO_SECTION(name)
+enum { OOT_CONSOLE_ITEMS = 0 OOT_CHEAT_ITEMS(OOT_NO_SECTION, OOT_ITEM_ONE) };
+
+/* The room. Main has no co-op code, so no game is in a room and no journey runs: the co-op hook (docs/dev/reference/console.md, "The room")
+   replaces this with Co-op's own state (CON_ROOM_IN while joined or reconnecting, CON_ROOM_JOURNEY while a Go to friend
+   journey is not idle). It is the only place the registry asks. */
+unsigned hos_console_room(void) { return 0; }
+
+int hos_oot_console_action(const ConRequest *r, OotConAction *a) {
+    const char *why = NULL;
+    memset(a, 0, sizeof *a);
+    a->adult = -1;
+    switch (r->op) {
+    case CON_OP_MARK:
+        a->action = 2;
+        break;
+    case CON_OP_RETURN:
+        a->action = 3;
+        break;
+    case CON_OP_POS:
+        a->action = 3, a->has_pos = 1;
+        memcpy(a->pos, r->pos, sizeof a->pos);
+        break;
+    case CON_OP_TELEPORT:   /* (1000 + the destination: the table has far fewer than the 2000 the number can hold) */
+        if (r->n[0] < 0 || r->n[0] >= 2000) why = "no such destination";
+        else a->action = 1000 + r->n[0];
+        break;
+    case CON_OP_AGE:
+        a->action = 999;
+        a->adult = r->n[0] == 2 ? -1 : r->n[0] ? 1 : 0;
+        break;
+    case CON_OP_TIME:   /* (whole hours: the update's dispatch takes 100 + the hour) */
+        if (r->n[0] < 0 || r->n[0] >= 24 * 3600 || r->n[0] % 3600) why = "the clock is set to a whole hour";
+        else a->action = 100 + r->n[0] / 3600;
+        break;
+    case CON_OP_POUCH:
+        if (r->n[0] < 0 || r->n[0] >= CON_POUCH_ITEMS || !r->n[1] || r->n[1] < -10 || r->n[1] > 10) why = "no such pouch change";
+        else a->action = 200 + r->n[0] * 32 + r->n[1] + 10;
+        break;
+    case CON_OP_INVENTORY:
+        if (r->n[0] < 0 || r->n[0] >= OOT_CONSOLE_ITEMS) why = "the Inventory page has no such item";
+        else if (r->n[1] < 0 || r->n[1] > 255) why = "no such inventory operation";
+        else a->action = OOT_CHEAT_ITEM_ACTION + r->n[0] * 256 + r->n[1];
+        break;
+    default:
+        why = "not a request the game can run";
+        break;
+    }
+    if (why) {
+        hos_console_done(r->ticket, CS_FAILED, why);
+        memset(a, 0, sizeof *a);
+        return 0;
+    }
+    return 1;
+}

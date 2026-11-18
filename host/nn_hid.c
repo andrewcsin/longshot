@@ -347,32 +347,6 @@ static void parse_script(void) {
                 script_end_ms / 1000.0, (long long)script_t0);
 }
 
-/* Whether a live line that starts with "!pos" is that command: its name ends at a blank or at the line's end, so a command that starts
-   the same ("!posx", "!position") is not this one */
-static int is_pos_command(const char *line) {
-    return !strncmp(line, "!pos", 4) && (!line[4] || line[4] == ' ' || line[4] == '\t' || line[4] == '\r' || line[4] == '\n');
-}
-
-/* The numbers of a "!pos" line after its name: exactly three finite numbers (metres, the frame of the control bridge's pos), with
-   blanks, tabs and the line's end around them and nothing else. 1 and the numbers in v, or 0 for any other line (v is left alone) */
-static int parse_pos(const char *s, float v[3]) {
-    float got[3];
-    unsigned n = 0;
-    for (;;) {
-        while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
-        if (!*s) break;
-        if (n == 3) return 0;   /* (a fourth thing: facing and camera angles are not this command's) */
-        char *end;
-        const float f = strtof(s, &end);
-        if (end == s || f - f != 0 || (*end && *end != ' ' && *end != '\t' && *end != '\r' && *end != '\n')) return 0;   /* (not a number, not finite (inf, nan), or text stuck to it) */
-        got[n++] = f;
-        s = end;
-    }
-    if (n != 3) return 0;
-    memcpy(v, got, sizeof got);
-    return 1;
-}
-
 static void live_input(void) {
     static const char *path;
     static int64_t next_check, offset;
@@ -382,6 +356,8 @@ static void live_input(void) {
     const int64_t now = hos_now_ns();
     if (now < next_check) return;
     next_check = now + 30000000;
+    void hos_console_poll(void);   /* host/console.c: a request Link's update never took is withdrawn after 10 s, whatever else happens */
+    hos_console_poll();
     FILE *f = fopen(path, "rb");
     if (!f) return;
     if (fseek(f, (long)offset, SEEK_SET) == 0) {
@@ -391,32 +367,9 @@ static void live_input(void) {
             if (!n || line[n - 1] != '\n') break;   /* a line still being written: read it next time */
             offset += (int64_t)n;
             const int64_t at = script_elapsed_ms(now);
-            if (line[0] == '!') {   /* commands: !dump = a frame dump of the next frame (as RX_DUMP_AT) */
-                void rx_request_frame_dump(void);   /* the WebGPU renderer's, gone: host/rx_nowgpu.c, host/posix/linux_stubs.c say so */
-                if (!strncmp(line, "!dump", 5)) rx_request_frame_dump();
-                extern volatile int hos_nvn_sync_log_on;   /* nvn_native.c: "!synclog" */
-                if (!strncmp(line, "!synclog", 8)) hos_nvn_sync_log_on = 1;
-                void rx_set_screenshot_ms(int64_t ms);   /* (as !dump): "!shots <ms>" */
-                if (!strncmp(line, "!shots ", 7)) rx_set_screenshot_ms(atoll(line + 7));
-                void rx_request_rdoc_capture(int frames);   /* (as !dump): "!rdoc [frames]" */
-                if (!strncmp(line, "!rdoc", 5)) rx_request_rdoc_capture(atoi(line + 5));
-                void rx_flash_dark_arm(void);   /* (as !dump): armed RX_FLASH_DARK_DUMP (RX_FLASH_DARK_AFTER=-1) */
-                if (!strncmp(line, "!flasharm", 9)) rx_flash_dark_arm();
-                extern volatile int hos_oot_live_action;   /* host/hos_main.c: "!cheat <action>", as the Cheats page sends */
-                if (!strncmp(line, "!cheat ", 7)) __atomic_store_n(&hos_oot_live_action, atoi(line + 7), __ATOMIC_RELAXED);
-                void hos_oot_pos_ask(const float v[3]);   /* host/hos_main.c: "!pos X Y Z" puts Link there by the return-to-mark path; handed over as one value under a lock */
-                if (is_pos_command(line)) {
-                    float pos[3];
-                    if (parse_pos(line + 4, pos)) hos_oot_pos_ask(pos);
-                    else hos_log("hid: !pos takes exactly X Y Z (three finite numbers, metres): line ignored");
-                }
-                void hos_bind(int set, int button, int slot, int code);   /* "!bind <HOS_SW_*> <HOS_PAD_*>", as the Controls page */
-                int bind_b = -1, bind_pad = -2;
-                if (!strncmp(line, "!bind ", 6) && sscanf(line + 6, "%d %d", &bind_b, &bind_pad) == 2 &&
-                    bind_b >= 0 && bind_b < HOS_SW_N)
-                    hos_bind(HOS_BIND_PAD, bind_b, 0, bind_pad);
-                extern volatile int hos_prompts_row;   /* host/prompts.c: "!prompts <0 Auto, HOS_PROMPT_* + 1>", as the row */
-                if (!strncmp(line, "!prompts ", 9)) __atomic_store_n(&hos_prompts_row, atoi(line + 9), __ATOMIC_RELAXED);
+            if (line[0] == '!') {   /* commands: the registry's (host/console.c, docs/dev/reference/console.md): !pos X Y Z, !cheat <n>, !dump, !shots <ms>... */
+                void hos_console_live(const char *line);   /* the line as read; the answer is the log's "console:" line (and the old lines each command logged) */
+                hos_console_live(line);
                 hos_log("hid: live command at %.1f s: %.*s", at / 1000.0, (int)(n > 1 ? n - 1 : 0), line);
                 continue;
             }

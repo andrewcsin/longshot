@@ -137,6 +137,7 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 | `HOS_ENV_FILE=<path>`, `HOS_OPTIONS_FILE=<path>` | A test's own switches and settings files |
 | `HOS_SKIP_OPENING=1` | Skip the new-game opening |
 | `HOS_OOT_CHEATS=1` | The Debug tab's tools (flight, free camera, teleport, inventory) |
+| `HOS_CONSOLE_ROOM=allow` | In a co-op room the developer console's registry refuses the commands that would change what the room shares (the clock, the save: `!cheat` numbers 100 to 123, 200 to 359 and 3000 on, and the commands that take their place) at every door. This lets the live input file and the control bridge run them, as the co-op runner's proof drivers do; the console in the game never may. Read from the environment only: `longshot_env.txt` cannot set it. No game here has a room until the co-op hook fills in `hos_console_room()`, so today it changes nothing ([the console](console.md#who-may-run-what)) |
 | `HOS_FIXED_TIME=<POSIX seconds>` | The game's clock starts there, so runs compare |
 | `HOS_LANGUAGE=<code>` | The game's language for this run |
 | `HOS_DISPLAY_MODES=<w>x<h>,...` | Pretend the screen has these modes, to check the size rows for a screen you lack |

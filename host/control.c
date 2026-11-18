@@ -931,6 +931,10 @@ static void status_reply(int ci, const char *id, const char *sample, int64_t now
     else buf_puts(&b, "null");
     buf_puts(&b, ",\"game\":");
     status_game(&b, sample);
+    if (G.game->boot_save) {   /* (HOS_OOT_BOOT_SAVE: a test's driver presses through the title only when it shows) */
+        buf_puts(&b, ",\"boot_save\":");
+        buf_str(&b, G.game->boot_save());
+    }
     buf_puts(&b, ",\"version\":");
     buf_str(&b, G.game->version ? G.game->version : "unknown");
     const char *r = G.game->renderer ? G.game->renderer() : NULL;
@@ -2521,6 +2525,7 @@ void hos_oot_sample_cancel(uint64_t ticket);
 int hos_oot_sample(uint64_t ticket, char *out, size_t cap);
 void hos_oot_watch(int slot, const HosControlOotWatch *watch);
 int hos_oot_poll(int slot, char *out, size_t cap);
+const char *hos_oot_boot_save_state(void);   /* (oot_boot_save.c) */
 static HosControlGame game = {
     .frame = game_frame, .frame_info = rx_control_frame_info, .shot = rx_control_shot, .setting = rx_control_setting,
     .setting_set = rx_control_setting_set, .mem_region = game_mem_region, .mem_read = game_mem_read,
@@ -2530,7 +2535,7 @@ static HosControlGame game = {
     .teleport_cancel = hos_oot_teleport_cancel, .age = hos_oot_age_ask, .oot_state = hos_oot_state,
     .oot_sample_ask = hos_oot_sample_ask, .oot_sample_cancel = hos_oot_sample_cancel,
     .oot_sample = hos_oot_sample, .oot_watch = hos_oot_watch, .oot_poll = hos_oot_poll,
-    .relaunch = game_relaunch};
+    .relaunch = game_relaunch, .boot_save = hos_oot_boot_save_state};
 
 void hos_control_start(const char *version) {
     const char *path = getenv("HOS_CONTROL");

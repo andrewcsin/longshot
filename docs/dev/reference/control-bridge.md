@@ -174,6 +174,7 @@ listed.
 | `stalled` | No frame for a second |
 | `map` | The last map known (`Sequence_CurrentBanc`), read every 250 ms in Link's update; kept through loads; `null` until Link is first seen |
 | `game` | The game's snapshot from Link's update (below), or `null` |
+| `boot_save` | How `HOS_OOT_BOOT_SAVE`'s start stands ([scripted input](../developing.md#scripted-input)): `off` (unset, or no save it can load: the title as always), `waiting` (the title's graph not read yet), `picked` (its save branch goes to the load), `loaded` (the game loads the save with no title screen), `refused` (the graph left as it is: the title shows) or `failed` (the graph changed but the pick could not be made). A driver waits with no presses while it is `waiting`, `picked` or `loaded`, and presses through the title when it is missing (an older build), `off`, `refused` or `failed` |
 
 `state` is a guess from draws a frame; a new state must hold 300 ms before it is taken (leaving `boot` or `unknown`
 happens at once):

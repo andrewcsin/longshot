@@ -198,26 +198,44 @@ int main(int argc, char **argv) {
     memcpy(d, before, n);
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", d, n, 0, n);
     CHECK(!memcmp(d, before, n) && !hos_oot_boot_save_tick() && !writes);
+    CHECK(!strcmp(hos_oot_boot_save_state(), "off"));
 
-    /* on: it carries the start before the file is read, changes a whole read, then picks the slot once */
+    /* on: it carries the start before the file is read, changes a whole read, then picks the slot once; the bridge's
+       state says each step, and asking it chooses nothing (the user folder may not be known yet) */
     SET("1"), hos_oot_boot_save_reset(), writes = 0, write_result = 0;
+    hos_user_dir = "";
+    CHECK(!strcmp(hos_oot_boot_save_state(), "waiting"));
+    hos_user_dir = argv[2];
     CHECK(hos_oot_boot_save_tick() == 1 && !writes);
+    CHECK(!strcmp(hos_oot_boot_save_state(), "waiting"));
     CHECK(!hos_oot_boot_save_wants("rom:/Sequence/Title.module.ainb"));
     CHECK(hos_oot_boot_save_wants("rom:/Sequence/NormalTitle.module.ainb"));
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", d, n, 16, n);   /* (not from the start) */
     CHECK(!memcmp(d, before, n));
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", d, n, 0, n);
     CHECK(u32(d, true_at) == 5);
+    CHECK(!strcmp(hos_oot_boot_save_state(), "picked"));
     CHECK(hos_oot_boot_save_tick() == 1 && writes == 1);   /* (the game not ready: asked again) */
+    CHECK(!strcmp(hos_oot_boot_save_state(), "picked"));
     write_result = 1;
     CHECK(hos_oot_boot_save_tick() == 1 && writes == 2 && written_slot == 2);
     CHECK(hos_oot_boot_save_tick() == 1 && writes == 2);   /* (once) */
+    CHECK(!strcmp(hos_oot_boot_save_state(), "loaded"));
+
+    /* the pick cannot be made: failed, and not asked again */
+    SET("1"), hos_oot_boot_save_reset(), writes = 0, write_result = -1;
+    memcpy(d, before, n);
+    hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", d, n, 0, n);
+    CHECK(hos_oot_boot_save_tick() == 1 && hos_oot_boot_save_tick() == 1 && writes == 1);
+    CHECK(!strcmp(hos_oot_boot_save_state(), "failed"));
+    write_result = 1;
 
     /* a read in parts is left as it is, and the Skip title row's presses go on */
     SET("1"), hos_oot_boot_save_reset(), writes = 0;
     memcpy(d, before, n);
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", d, n / 2, 0, n);
     CHECK(!memcmp(d, before, n) && hos_oot_boot_save_tick() == 0 && !writes);
+    CHECK(!strcmp(hos_oot_boot_save_state(), "refused"));
 
     /* a graph it cannot change: the same */
     snprintf(path, sizeof path, "%s/unfed.ainb", argv[1]);
@@ -226,12 +244,14 @@ int main(int argc, char **argv) {
     SET("1"), hos_oot_boot_save_reset(), writes = 0;
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", g, m, 0, m);
     CHECK(hos_oot_boot_save_tick() == 0 && !writes);
+    CHECK(!strcmp(hos_oot_boot_save_state(), "refused"));
 
     /* a slot that is not there: off */
     SET("slot_04"), hos_oot_boot_save_reset(), writes = 0;
     memcpy(d, before, n);
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", d, n, 0, n);
     CHECK(!memcmp(d, before, n) && hos_oot_boot_save_tick() == 0);
+    CHECK(!strcmp(hos_oot_boot_save_state(), "off"));
 
     return failures ? 1 : 0;
 }

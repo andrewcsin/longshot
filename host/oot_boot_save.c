@@ -27,9 +27,9 @@ extern int hos_oot_boot_save_write(unsigned slot);   /* (host/hos_main.c: 1 writ
 enum { SLOTS = 6 };   /* (the game's own slots, slot_00 to slot_05; Master Quest's are 06 to 11) */
 
 static int slot_chosen = -2;   /* (-2 not yet read; -1 off) */
-static int patched, written, refused;
+static int patched, written, refused, failed;
 
-void hos_oot_boot_save_reset(void) { slot_chosen = -2, patched = written = refused = 0; }
+void hos_oot_boot_save_reset(void) { slot_chosen = -2, patched = written = refused = failed = 0; }
 
 /* The NN of the last "slot_NN" folder in path, or -1. */
 static int slot_of(const char *path) {
@@ -112,10 +112,26 @@ int hos_oot_boot_save_tick(void) {
     if (!__atomic_load_n(&patched, __ATOMIC_RELAXED) || written) return 1;
     const int r = hos_oot_boot_save_write((unsigned)slot_chosen);
     if (r > 0) {
-        written = 1;
+        __atomic_store_n(&written, 1, __ATOMIC_RELAXED);
         hos_log("boot save: slot_%02d is the picked save; the game loads it", slot_chosen);
     } else if (r < 0) {
-        written = 1;   /* (logged by hos_oot_boot_save_write; the graph goes on with what the list last held) */
+        /* (logged by hos_oot_boot_save_write; the graph goes on with what the list last held) */
+        __atomic_store_n(&failed, 1, __ATOMIC_RELAXED), __atomic_store_n(&written, 1, __ATOMIC_RELAXED);
     }
     return 1;
+}
+
+const char *hos_oot_boot_save_state(void) {
+    /* (asked from the control bridge's thread, maybe before the host knows its user folder: the slot is not chosen here) */
+    const int slot = __atomic_load_n(&slot_chosen, __ATOMIC_RELAXED);
+    if (slot == -1) return "off";
+    if (__atomic_load_n(&refused, __ATOMIC_RELAXED)) return "refused";
+    if (__atomic_load_n(&failed, __ATOMIC_RELAXED)) return "failed";
+    if (__atomic_load_n(&written, __ATOMIC_RELAXED)) return "loaded";
+    if (__atomic_load_n(&patched, __ATOMIC_RELAXED)) return "picked";
+    if (slot == -2) {
+        const char *v = getenv("HOS_OOT_BOOT_SAVE");
+        if (!v || !*v || !strcmp(v, "0") || !strcmp(v, "off")) return "off";
+    }
+    return "waiting";
 }

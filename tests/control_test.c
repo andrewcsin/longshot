@@ -162,6 +162,7 @@ static void fake_relaunch(void) {   /* (relaunch_case's child: its own exit code
 #endif
 }
 static const char *fake_renderer(void) { return "fake"; }
+static const char *fake_boot_save(void) { return "loaded"; }   /* (HOS_OOT_BOOT_SAVE's start, host/oot_boot_save.c) */
 static char save_root[1100];   /* (a fake save folder, made by the saves case; empty: not opened yet) */
 static int fake_save_root(char *out, size_t cap) {
     if (!save_root[0]) return 0;
@@ -249,7 +250,7 @@ static HosControlGame game = {
     .renderer = fake_renderer, .version = "test", .map = fake_map, .destination = fake_destination,
     .teleport = fake_teleport, .teleport_result = fake_teleport_result, .teleport_cancel = fake_teleport_cancel,
     .age = fake_age, .oot_state = fake_state, .oot_sample_ask = fake_sample_ask,
-    .oot_sample_cancel = fake_sample_cancel, .oot_sample = fake_sample};
+    .oot_sample_cancel = fake_sample_cancel, .oot_sample = fake_sample, .boot_save = fake_boot_save};
 
 static void *game_thread(void *unused) {
     (void)unused;
@@ -757,6 +758,7 @@ int main(int argc, char **argv) {
     ask(c, "{\"id\":1,\"cmd\":\"status\"}\n", "1", line, sizeof line, 2000);
     CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"frame\":") && strstr(line, "\"version\":\"test\"") &&
           strstr(line, "\"renderer\":\"fake\"") && strstr(line, "\"window\":{\"width\":1280,\"height\":720}"));
+    CHECK(strstr(line, "\"boot_save\":\"loaded\""));   /* (a test's driver presses through the title only when it shows) */
     puts("PASS: status");
 
     /* malformed requests: an error, and the connection goes on */

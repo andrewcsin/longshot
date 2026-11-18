@@ -95,6 +95,10 @@ typedef struct HosControlGame {
     /* the game started again as the Insert menu's Restart now does it (host/hos_relaunch.c: the same command and the
        environment it started with, so the bridge comes back on the same socket); does not return. NULL: no restart here */
     void (*relaunch)(void);
+    /* (OoT) HOS_OOT_BOOT_SAVE's start (host/oot_boot_save.h): "off", "waiting" (the title's graph not read yet),
+       "picked" (its save branch goes to the load; the save is picked once the graph starts), "loaded" (picked: the game
+       loads it), "refused" (the title stays), "failed" (changed, but the pick could not be made). NULL: no such start */
+    const char *(*boot_save)(void);
 } HosControlGame;
 
 /* Listens on path and serves on a thread of its own. 0 when it could not (logged) */

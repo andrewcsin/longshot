@@ -57,8 +57,9 @@ def main():
         with mock.patch.object(P, "decode", side_effect=decode), mock.patch.object(P, "runs", return_value=[(0, b"x")]), \
              mock.patch.object(P, "guide_line", side_effect=dummy), mock.patch.object(P, "guide_frame", side_effect=dummy):
             entries = P.guide_page_lines(b"", tex, face)
-        check(len(entries) == nslots * len(P.PADS), f"{face}: {len(entries)} guide entries, "
-              f"want {nslots} slots x {len(P.PADS)} inputs")
+        want = sum(len({s} | ({P.PAD_SW[p] for p in P.GUIDE_GROUPS[g] if p in P.PAD_SW} | {s}) if g else {s})
+                   for _t, _b, _r, s, g in P.GUIDE_PAGES["system"]) * len(P.PADS)
+        check(len(entries) == want, f"{face}: {len(entries)} guide entries, want {want} (group lines under every member)")
         chosen = {(sw, pad) for sw, pad, _ in entries}
         for _tx, _bar, _row, sw, _group in P.GUIDE_PAGES["system"]:
             for pad in P.PADS:

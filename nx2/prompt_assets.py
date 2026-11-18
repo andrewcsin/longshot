@@ -560,6 +560,9 @@ GUIDE_PAGES = {
 # the lines' router: a grid of GUIDE_GRID pixels; a bend costs GUIDE_BEND pixels of length, crossing a line that stays GUIDE_CROSS,
 # coming to a part other than from above GUIDE_SIDE; a line keeps GUIDE_CLEAR pixels off the other parts (the sticks GUIDE_CLEAR / 2)
 GUIDE_GRID, GUIDE_BEND, GUIDE_CROSS, GUIDE_SIDE, GUIDE_CLEAR = 8, 64, 40, 48, 16
+# a group's line is one image, but the game selects it by the Switch button of whichever label it is showing. Emit the
+# same line under every member's Switch button, so a rebind of any of them picks this line instead of the game's fixed one.
+PAD_SW = {DEFAULT[SW[sw]]: sw for sw in SW}
 
 
 def guide_at(part):
@@ -823,6 +826,9 @@ def guide_page_lines(b, tex, face, page="system"):
     for tx, bar, row, sw, group in GUIDE_PAGES[page]:
         if sw not in SW or override(face, GUIDES[tx] + ".png"):
             continue   # (a hand-made guide image owns this texture: keep it whole, no generated lines over it)
+        sws = [sw]
+        if group:
+            sws += [PAD_SW[p] for p in GUIDE_GROUPS[group] if p in PAD_SW and PAD_SW[p] not in sws]
         drawn = []
         for pad in PADS:
             if pad not in where:
@@ -836,7 +842,8 @@ def guide_page_lines(b, tex, face, page="system"):
             full = ImageChops.lighter(stays[tx], line)   # (keep the bars and earlier lines inside each written block)
             rs = runs(tex[GUIDES[tx]], full, mask=line)
             if rs:
-                entries.append((SW[sw], PADS.index(pad), rs))
+                for s in sws:
+                    entries.append((SW[s], PADS.index(pad), rs))
                 drawn.append(line)
         for line in drawn:
             stays[tx] = ImageChops.lighter(stays[tx], line)

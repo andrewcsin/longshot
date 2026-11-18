@@ -89,6 +89,62 @@ static int map_floor(uint64_t va) {
     }
     return hi;
 }
+#ifdef A64_GPU_DIRTY_FILTER
+#include <errno.h>
+#include <linux/membarrier.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static int filter_on;
+static int mark_fence(void) {
+    long result;
+    do {
+        result = syscall(SYS_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0);
+    } while (result < 0 && errno == EINTR);
+    return result == 0;
+}
+void hos_mark_filter_init(void) {
+    if (!env_on("HOS_GPU_DIRTY_FILTER")) return;
+    if (syscall(SYS_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0) || !mark_fence()) {
+        hos_log("memory: GPU dirty mark filter unavailable; tracking all stores");
+        return;
+    }
+    /* Runs before the guest starts. Zero is the normal, unfiltered setting. */
+    memset(a64_skip_marks, 1, sizeof(uint8_t) * (A64_DIRTY_PAGES / A64_MARK_GROUP_PAGES));
+    filter_on = 1;
+    hos_log("memory: filtering lifted store marks outside GPU-mapped groups");
+}
+/* All mapping changes hold lock. Before publishing a new group, make earlier
+   guest stores visible even if their thread saw the old skip flag, then mark
+   its initial contents. Already published groups stay tracked across unmap. */
+static int track_store_range(uint64_t guest, uint64_t size) {
+    const uint64_t limit = (uint64_t)A64_DIRTY_PAGES << 12;
+    if (!filter_on || !size || guest >= limit) return 1;
+    if (size > limit - guest) size = limit - guest;
+    const uint64_t first = (guest >> 12) / A64_MARK_GROUP_PAGES;
+    const uint64_t last = ((guest + size - 1) >> 12) / A64_MARK_GROUP_PAGES;
+    int changed = 0;
+    for (uint64_t g = first; g <= last; ++g) {
+        /* State 2 is unpublished: stores keep being tracked while a failed
+           fence is retried. Bit zero alone is the skip bit. */
+        if (__atomic_load_n(&a64_skip_marks[g], __ATOMIC_RELAXED) != 0) {
+            __atomic_store_n(&a64_skip_marks[g], 2, __ATOMIC_RELEASE);
+            changed = 1;
+        }
+    }
+    if (!changed) return 1;
+    if (!mark_fence()) return 0;
+    for (uint64_t g = first; g <= last; ++g) {
+        if (__atomic_load_n(&a64_skip_marks[g], __ATOMIC_RELAXED) != 2) continue;
+        for (uint64_t i = 0; i < A64_MARK_GROUP_PAGES; ++i)
+            __atomic_store_n(&a64_dirty[g * A64_MARK_GROUP_PAGES + i], 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&a64_skip_marks[g], 0, __ATOMIC_RELEASE);
+    }
+    return 1;
+}
+#else
+static int track_store_range(uint64_t guest, uint64_t size) { (void)guest; (void)size; return 1; }
+#endif
+
 /* a new mapping replaces whatever started inside its range (a remap of the same VA, sparse rebinding) */
 static volatile LONG maps_changed = 1;   /* the mappings changed since hos_gpu_guest_ranges last merged them */
 volatile LONG maps_generation = 1;   /* bumped by every change (hos_gpu_ptr's per-thread cache, the renderer's gpu_read) */
@@ -145,9 +201,10 @@ uint32_t hos_gpu_maps_generation(void) { return (uint32_t)maps_generation; }
 typedef struct { uint64_t lo, hi; int n; } Tracked;
 static Tracked *tracked;
 static int ntracked, captracked;
-void hos_gpu_track(uint64_t guest, uint64_t size, int on) {
+int hos_gpu_track(uint64_t guest, uint64_t size, int on) {
     const uint64_t lo = guest & ~0xFFFULL, hi = (guest + size + 0xFFF) & ~0xFFFULL;
     LOCK();
+    if (on && !track_store_range(guest, size)) { UNLOCK(); return 0; }
     if (on) map_add(guest, size, guest);
     else map_remove(guest);
     int i = 0;
@@ -167,6 +224,7 @@ void hos_gpu_track(uint64_t guest, uint64_t size, int on) {
     maps_changed = 1;
     InterlockedIncrement(&maps_generation);
     UNLOCK();
+    return 1;
 }
 
 /* The guest memory the GPU can reach (every mapping's guest range, merged, page aligned), for the renderer's change
@@ -421,6 +479,7 @@ static uint32_t ioctl_as_gpu(uint32_t nr, uint64_t p, uint64_t size) {
         uint64_t off = G64(p + 16), sz = G64(p + 24);
         if (!sz) sz = h->size - off;
         LOCK();
+        if (!track_store_range(h->address + off, sz)) { UNLOCK(); return NV_BAD_VALUE; }
         uint64_t va = (flags & 1) ? G64(p + 32) : va_alloc(sz, G32(p + 12) ? G32(p + 12) : 0x10000);
         MAP_LOG("nvdrv: map buffer ex flags %#x kind %#x handle align %#x page size %#x size %#llx -> %#llx", flags,
                 G32(p + 4), h->align, G32(p + 12), (unsigned long long)sz, (unsigned long long)va);
@@ -438,15 +497,29 @@ static uint32_t ioctl_as_gpu(uint32_t nr, uint64_t p, uint64_t size) {
         return NV_OK;
     }
     case 0x14: {               /* REMAP: an array of {u16 flags, kind; u32 handle, handle_offset_bp, as_offset_bp, big_pages} */
+        LOCK();
+#ifdef A64_GPU_DIRTY_FILTER
+        if (filter_on) {
+            /* Preflight the whole sparse bind before changing any GPU mapping. */
+            for (uint64_t e = p; e + 20 <= p + size; e += 20) {
+                Handle *h = handle(G32(e + 4));
+                const uint64_t offset = (uint64_t)G32(e + 8) << 16;
+                const uint64_t length = (uint64_t)G32(e + 16) << 16;
+                if (h && !track_store_range(h->address + offset, length)) {
+                    UNLOCK();
+                    return NV_BAD_VALUE;
+                }
+            }
+        }
+#endif
         for (uint64_t e = p; e + 20 <= p + size; e += 20) {
             Handle *h = handle(G32(e + 4));
             uint64_t bp = 0x10000;
             uint64_t va = (uint64_t)G32(e + 12) * bp, sz = (uint64_t)G32(e + 16) * bp;
-            LOCK();
             if (h) map_add(va, sz, h->address + (uint64_t)G32(e + 8) * bp);
             else map_remove(va);   /* handle 0: unmap (sparse) */
-            UNLOCK();
         }
+        UNLOCK();
         return NV_OK;
     }
     }

@@ -34,7 +34,7 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 uint64_t hos_hostcall(const char *name, void (*fn)(Ctx *, void *), void *user);   /* hos_hostcall.c */
-void hos_gpu_track(uint64_t guest, uint64_t size, int on);                          /* nvdrv.c */
+int hos_gpu_track(uint64_t guest, uint64_t size, int on);                          /* nvdrv.c */
 
 /* ---- calling convention: arguments from the guest registers ---- */
 #define NV(name) static void n_##name(Ctx *c, void *u_)
@@ -312,9 +312,13 @@ NV(nvnMemoryPoolInitialize) {
     }
     if (!b->mem) die("memory pool without storage (flags %#x size %#llx)", o->flags, (unsigned long long)o->size);
     gw(b->mem, o->size);   /* (longshot: the storage lies in guest memory) */
+    if (!hos_gpu_track(b->mem, o->size, 1)) {
+        memset(o, 0, sizeof *o);
+        RET(0);
+        return;
+    }
     o->mem = b->mem;
-    o->gpu = b->mem;
-    hos_gpu_track(o->gpu, o->size, 1);   /* (the CPU's writes to it reach the renderer through write watch) */
+    o->gpu = b->mem;   /* (the CPU's writes to it reach the renderer through write watch) */
     rx_nvn_pool_created(o->gpu, o->size);
     void hos_prompts_pool(uint64_t mem, uint64_t size);   /* (longshot, prompts.c: the button prompts' textures, changed in place) */
     hos_prompts_pool(o->mem, o->size);
@@ -2689,7 +2693,11 @@ NV(nvnNativeImageInitialize) {
     o->format = b->format, o->width = NVN_WINDOW_W, o->height = NVN_WINDOW_H;
     o->size = (uint64_t)NVN_WINDOW_W * NVN_WINDOW_H * 4;
     o->storage = hos_region_alloc(o->size, 0x10000);
-    if (o->storage) hos_gpu_track(o->storage, o->size, 1);
+    if (o->storage && !hos_gpu_track(o->storage, o->size, 1)) {
+        void hos_region_free(uint64_t addr);
+        hos_region_free(o->storage);
+        o->storage = 0;
+    }
     hos_log("nvn: native image %dx%d format %#x (handle %#llx) at %#llx", o->width, o->height, o->format,
             (unsigned long long)b->handle, (unsigned long long)o->storage);
     RET(o->storage != 0);

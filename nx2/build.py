@@ -1109,7 +1109,7 @@ def ffmpeg_version_key():
 # the soft write watch (rt/a64.h A64_MARK): lifted stores mark their 4 KB page, and the renderer reads the marks
 # instead of Windows' write watch (GetWriteWatch over the 6 GB MKW's GPU sees took ~20 ms a scan, in one thread or
 # four: the race's replay waited ~12 ms a frame for it). Always: the guest window is not write-watched
-WRITE_TRACK = ["-DA64_WRITE_TRACK"]
+WRITE_TRACK = ["-DA64_WRITE_TRACK"] + (["-DA64_GPU_DIRTY_FILTER"] if LINUX and sys.platform.startswith("linux") else [])
 
 # (longshot) the host CPU the lifted game and the runtime are built for: x86-64-v3 (AVX2, FMA, BMI1/2, LZCNT,
 # MOVBE; Haswell and Zen 1 on). With FMA the FPX1 fast paths cover double-precision FMA (RECOMP_FPX_FMA64; it took

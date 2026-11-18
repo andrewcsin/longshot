@@ -61,8 +61,25 @@ MARK_NATIVE_64 = r"""extern uint8_t a64_dirty[A64_DIRTY_PAGES];
 /* (Tried 2026-10-21: reading a mark first and writing it only when clear, against cache lines moving between cores:
    game threads +1.1 ms a frame, the code 18 MB bigger. Not kept.) */
 #define A64_DIRTY_AT(a) (((uint64_t)(a) >> 12) & (A64_DIRTY_PAGES - 1))
+#if defined(A64_GPU_DIRTY_FILTER)
+#define A64_MARK_GROUP_PAGES 16
+extern uint8_t a64_skip_marks[A64_DIRTY_PAGES / A64_MARK_GROUP_PAGES];
+static inline __attribute__((always_inline)) void a64_mark_endpoints(uint64_t address, uint64_t size) {
+    const uint64_t first = A64_DIRTY_AT(address), last = A64_DIRTY_AT(address + size - 1);
+    const uint64_t group = first / A64_MARK_GROUP_PAGES, end = last / A64_MARK_GROUP_PAGES;
+    /* The registering thread issues a process-wide barrier. Keep the guest
+       payload store before this probe even on the path that skips the mark. */
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    if ((__atomic_load_n(&a64_skip_marks[group], __ATOMIC_ACQUIRE) & 1) &&
+        (group == end || (__atomic_load_n(&a64_skip_marks[end], __ATOMIC_ACQUIRE) & 1))) return;
+    __atomic_store_n(&a64_dirty[first], 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&a64_dirty[last], 1, __ATOMIC_RELEASE);
+}
+#define A64_MARK(a, n) a64_mark_endpoints((a), (n))
+#else
 #define A64_MARK(a, n) (__atomic_store_n(&a64_dirty[A64_DIRTY_AT(a)], 1, __ATOMIC_RELEASE), \
-                        __atomic_store_n(&a64_dirty[A64_DIRTY_AT((a) + (n) - 1)], 1, __ATOMIC_RELEASE))"""
+                        __atomic_store_n(&a64_dirty[A64_DIRTY_AT((a) + (n) - 1)], 1, __ATOMIC_RELEASE))
+#endif"""
 
 SUBST = {
     "a64.h": [
@@ -75,7 +92,7 @@ SUBST = {
     "a64_rt.c": [
         (LOOKUP, "#if A64_ADDR64\n    if (addr >> 32) return NULL;   /* (code lies below 4 GB: never a truncated match) */\n"
                  "#endif\n" + LOOKUP),
-        ("uint8_t a64_dirty[1u << 20];", "uint8_t a64_dirty[A64_DIRTY_PAGES];"),
+        ("uint8_t a64_dirty[1u << 20];", "uint8_t a64_dirty[A64_DIRTY_PAGES];\n#if defined(A64_GPU_DIRTY_FILTER)\nuint8_t a64_skip_marks[A64_DIRTY_PAGES / A64_MARK_GROUP_PAGES];\n#endif\n"),
     ],
 }
 

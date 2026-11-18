@@ -1938,6 +1938,10 @@ static int game_main(int argc, char **argv) {
     load_longshot_env();
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
 #endif
+#ifdef A64_GPU_DIRTY_FILTER
+    void hos_mark_filter_init(void);
+    hos_mark_filter_init();
+#endif
     /* (the settings file, in the user folder: chosen before the crash window's helper, the Discord status and the renderer read
        it, and after longshot_env.txt, which may set HOS_OPTIONS_FILE; Linux's main chose it already: host/options_path.c) */
     hos_options_choose(argc, argv);

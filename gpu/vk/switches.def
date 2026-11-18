@@ -52,6 +52,7 @@ SW(HOS_FULLSCREEN, player, bool, "the options file's fullscreen=", "Starts fulls
 SW(HOS_GAME_INTERVAL, kill, bool, "off: a frame is shown as soon as it is ready (with Game speed Real time)", "=1 paces presents to the 1-4 vsync interval the game asks for, as before.")
 SW(HOS_GPU_ALLOC_RETRY, kill, bool, "on: a failed material-block allocation is retried in the heap's parents", "=0: allocations from a full heap are not retried in its parents, as shipped.")
 SW(HOS_GPU_ALLOC_TEST_FAIL, diag, string, "0: nothing refused", "Refuses the first n of those allocations (n or gpu,cpu) so the retry runs: fault injection.")
+SW(HOS_GPU_DIRTY_FILTER, attempt, bool, "off: all translated stores publish dirty marks", "Linux: skip marks for 64 KB groups until their first GPU mapping.")
 SW(HOS_GRAPHICS_SCALE, attempt, float, "1.0", "Another value returned by nn::oe::GetCurrentGraphicsScale, a test of whether the game sizes its picture by it.")
 SW(HOS_GUEST_LIBC, kill, bool, "off: host versions of memcpy and the other libc hooks run", "The host's libc entry hooks step aside and the game's own recompiled memcpy and friends run.")
 SW(HOS_GUEST_MEMFD, hw, bool, "Linux: a shared memfd where /dev/udmabuf can be opened, else anonymous memory", "0 keeps the guest window anonymous memory as before; 1 uses the memfd even without udmabuf.")

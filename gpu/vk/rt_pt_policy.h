@@ -31,10 +31,10 @@ inline Mode mode_from(const char* text) {
 inline const char* mode_name(Mode m) { return m == Mode::kProbe ? "probe" : m == Mode::kSun ? "sun" : "off"; }
 
 /// The views (written over the scene's colour for the covered pixels; the game's exposure and tone map run over them: the values are raised to 2.2 first, as the guide views are)
-enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion, kHistory, kValid, kFilteredDiffuse, kFilteredSpecular, kSun, kLate, kEmitDirect, kEmitFull };   // (the last four are the denoiser's: rt_pd_policy.h view_of)
-inline constexpr int kViews = 20;
+enum class View : uint8_t { kNone, kCover, kRatio, kAlbedoSun, kSky, kVisible, kDiffuse, kSpecular, kDistance, kSpecAlbedo, kDiffAlbedo, kMotion, kHistory, kValid, kFilteredDiffuse, kFilteredSpecular, kSun, kLate, kEmitDirect, kEmitFull, kVolume };   // (the last four are the denoiser's: rt_pd_policy.h view_of)
+inline constexpr int kViews = 21;
 inline View view_from(const char* name) {
-    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion", "history", "valid", "fdiffuse", "fspecular", "sun", "late", "emitdirect", "emitfull"};
+    static const char* const names[] = {"none", "cover", "ratio", "albedosun", "sky", "visible", "diffuse", "specular", "distance", "specalbedo", "diffalbedo", "motion", "history", "valid", "fdiffuse", "fspecular", "sun", "late", "emitdirect", "emitfull", "volume"};
     if (name)
         for (int i = 0; i < kViews; i++)
             if (!std::strcmp(name, names[i])) return static_cast<View>(i);
@@ -131,7 +131,14 @@ struct Live {
     bool late_guide = true;    // (lateguide=0|1: a guided draw after the late copy no longer turns the frame's rule off: the copy is taken again at the next late draw (up to six times a frame) and a pixel whose albedo guide differs from the copy's was painted by a guided draw after it and is left to the mode; 0: the old rule, the frame is left as it is)
     int late_surface = 2;      // (latesurface=0|1|2: 0 the old rule for every late draw; 1 the decals; 2 (default) the depth-writing alpha layers too (terrain blends, cards, translucent surfaces): a pixel a surface layer painted (a blended lit draw that paints over the depth: a decal, a terrain blend) takes the late layers' change as a ratio, M x final / before, not as the difference added: the layer's game lighting is not carried over; 0: the old rule for every late draw)
     bool late_keep = false;    // (latekeep=1: a pixel a blended draw of a lit program touched after the face keeps the game's colour: its guide is taken out)
-    bool layer_guides = true;  // (layerguides=0|1: a surface layer of class 1 (terrain blend, decal) stores into the real guides, over the surface under it; 0: into its marker alone, as before)
+    // the game's fog volume for the mode's secondary rays (ours, docs/ray-tracing.md, The fog volume): the composite 1a7482c0ec9991ea takes the beams from two 3D textures of the camera's frustum; the bounce and
+    // sky rays gather them too, from a world-space store of ours (rt_volume.glsl). Off until a run has shown what it gives
+    int volume = 0;            // (volume=0|1|2: 1 the bounce and sky rays gather the in-scatter and are attenuated by the extinction, from a path vertex on; 2 the emitters' shadow rays are attenuated too)
+    int vol_steps = 5;         // (volsteps=<1..16>: the steps of a ray's march)
+    float vol_gain = 1.0f;     // (volgain=<x>: the in-scatter's gain)
+    bool vol_store = true;     // (volstore=0|1: 0 the froxels of this frame alone: no light from beyond the frustum)
+    float vol_cell = 0.5f;     // (volcell=<metres>: the finest level's cell; the others 4 and 16 times it)
+    int layer_guides = 2;  // (layerguides=0|1|2: a surface layer of class 1 (terrain blend, decal) stores into the real guides, over the surface under it; 2: the depth-writing alpha layers of class 2 too (Link's eyes, lashes, hair cards: the eye was a dark hole outdoors at night, the socket under it lit); 0: into the marker alone, as before)
     int terrain_alb = 1;       // (terrainalb=0|1|2: the harmonics' ground programs' albedo guide: 0 as the program stored it, 1 (default) its luminance with the hue of the game's own colour at the pixel, 2 its luminance alone: rt_pt_albedo.comp)
     float pixhist_x = -1.0f, pixhist_y = -1.0f;   // (pixhist=x,y[,frames]: the pixel history probe: fractions of the picture; the draws that changed that pixel's colour in the scene, in order, in the next frames (3 by default): vk_rt_path.cpp, docs/ray-tracing.md)
     bool pix_glass = false;                       // (`glassdraw=x,y`: the pixel history's report picks the glass: see above)
@@ -229,7 +236,12 @@ inline bool live_word(Live& l, const char* w) {
         int frames = 3;
         const int got = std::sscanf(v, "%f,%f,%d", &xy[0], &xy[1], &frames);
         if (got >= 2 && xy[0] >= 0.0f && xy[0] <= 1.0f && xy[1] >= 0.0f && xy[1] <= 1.0f) l.pixhist_x = xy[0], l.pixhist_y = xy[1], l.pixhist_frames = std::min(std::max(frames, 1), 6);
-    } else if ((v = value("layerguides"))) l.layer_guides = std::atoi(v) != 0;
+    } else if ((v = value("layerguides"))) l.layer_guides = std::min(std::max(std::atoi(v), 0), 2);
+    else if ((v = value("volume"))) l.volume = std::min(std::max(std::atoi(v), 0), 2);
+    else if ((v = value("volsteps"))) l.vol_steps = std::min(std::max(std::atoi(v), 1), 16);
+    else if ((v = value("volgain"))) l.vol_gain = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 100.0f);
+    else if ((v = value("volstore"))) l.vol_store = std::atoi(v) != 0;
+    else if ((v = value("volcell"))) l.vol_cell = std::min(std::max(static_cast<float>(std::atof(v)), 0.05f), 8.0f);
     else if ((v = value("terrainalb"))) l.terrain_alb = std::min(std::max(std::atoi(v), 0), 2);
     else if ((v = value("lateprobe"))) l.late_probe = std::min(std::max(std::atoi(v), 0), 1000);
     else if ((v = value("emission"))) l.emission = std::atoi(v) != 0;
@@ -546,9 +558,11 @@ enum : uint32_t {
     kCntEmitAnimEnd = kCntEmitAnim + 3,
     kCntOcc = 766,                             // (2 words: matocc: covered primary surfaces that took the game's occlusion, the sum of its red x 1024)
     kCntOccEnd = kCntOcc + 1,
-    kCntWords = kCntOccEnd + 1,
+    kCntVolume = 768,                          // (ours: the fog volume's marches, 8 words: rays that marched, steps in cells the frustum gave this frame, steps in cells of the store from earlier frames, steps outside the store, the light gathered x 1024 from each of the first two, shadow rays attenuated, the sum of their transmittance's luminance x 1024)
+    kCntVolFill = 776,                         // (4 words, the fill pass's: cells the frustum updated this frame, cells kept from earlier frames, cells that changed hands (the window moved, or cleared), of those the ones left empty)
+    kCntWords = kCntVolFill + 4,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntEmitHist == 752 && kCntLateReguided == 760 && kCntLateWriting == 761 && kCntEmitAnim == 762 && kCntOcc == 766 && kCntWords == 768 && kCntWords <= 768, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntEmitHist == 752 && kCntLateReguided == 760 && kCntLateWriting == 761 && kCntEmitAnim == 762 && kCntOcc == 766 && kCntVolume == 768 && kCntVolFill == 776 && kCntWords == 780, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 

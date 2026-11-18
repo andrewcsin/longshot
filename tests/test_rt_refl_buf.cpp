@@ -21,7 +21,7 @@ int main() {
     CHECK("the size's divisor and extent", rb::size_div(rb::Size::kFull) == 1 && rb::size_div(rb::Size::kHalf) == 2 && rb::size_of(1707, 2) == 854 && rb::size_of(960, 2) == 480 && rb::size_of(7, 1) == 7);
     // the live words: ours are applied, others of #727's control file are left to its own reader
     rb::Live live;
-    CHECK("the defaults: virtual position on, search 2, hit on, lights on", live.virtual_on && live.search == 2 && live.hit == 1 && live.hit_lights == 1 && live.hit_rays == 1 && live.hit_walk == 12 && live.hit_floor == 0.05f && live.hit_rough == 0.35f && live.vector_deg == 10.0f);
+    CHECK("the defaults: virtual position on, search 2, hit on, lights on", live.virtual_on && live.search == 2 && live.hit == 1 && live.hit_lights == 2 && live.hit_bound == 0.0f && live.hit_rays == 1 && live.hit_walk == 12 && live.hit_floor == 0.05f && live.hit_rough == 0.35f && live.vector_deg == 10.0f);
     CHECK("virtual=0", rb::live_word(live, "virtual=0") && !live.virtual_on && rb::live_word(live, "virtual=1") && live.virtual_on);
     CHECK("search is held", rb::live_word(live, "search=9") && live.search == 3 && rb::live_word(live, "search=0") && live.search == 0);
     CHECK("vector=", rb::live_word(live, "vector=25") && live.vector_deg == 25.0f && rb::live_word(live, "vector=0") && live.vector_deg == 10.0f);

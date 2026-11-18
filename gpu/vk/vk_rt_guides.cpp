@@ -415,8 +415,9 @@ void guides_bind_set(VkCommandBuffer cmd, const NvnState& s, const Program& p, c
             const int mode = path::late_surface();
             const uint32_t cls = mode > 0 ? rt_guide::surface_class(s.ds.dt, s.ds.dw, s.blend[0].src_rgb, s.blend[0].dst_rgb) : 0u;
             // (ours: a surface layer of class 1 (a terrain blend, a decal: depth tested, not written, the standard alpha) is the surface the game shows where it lies: its stores go into the real guides, over the opaque draw's under it, and the late rule leaves those pixels to the mode (their guide changed after the copy: lateguide). Before, its stores went to the marker alone and the guides kept the surface UNDER it, which the mode lit (Hyrule Field's path: the dark violet) while the game shows the layer's brown; `layerguides=0` brings the marker back)
-            set = cls == 1u && path::layer_guides() ? k.set_real : k.set_mark_surface && cls == 1u ? k.set_mark_surface : k.set_mark_writing && cls == 2u && mode >= 2 ? k.set_mark_writing : k.set_mark;
-            if (cls == 1u && set == k.set_real) k.layer_real++;
+            const int layer_real = path::layer_guides();
+            set = (cls == 1u && layer_real >= 1) || (cls == 2u && layer_real >= 2) ? k.set_real : k.set_mark_surface && cls == 1u ? k.set_mark_surface : k.set_mark_writing && cls == 2u && mode >= 2 ? k.set_mark_writing : k.set_mark;
+            if (cls != 0u && set == k.set_real) k.layer_real++;
             k.none_set++;
             if (cls != 0u) {
                 std::lock_guard lk(k.mu_programs);

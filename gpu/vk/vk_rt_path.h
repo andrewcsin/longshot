@@ -26,7 +26,10 @@ void before_late_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& 
 /// The late layers' rule for surface layers is on (`latesurface=1|2`, 2 the default): a blended lit draw that paints over the depth (rt_guide_policy.h surface_layer) marks its pixels in the surface marker
 int late_surface();
 /// (ours) layerguides=0|1 (default 1): a surface layer of class 1 stores into the real guides
-bool layer_guides();
+int layer_guides();   // (layerguides: 0, 1 the decals' class, 2 the depth-writing alpha layers' too)
+/// (ours) The path-traced mode's own light estimator at a bounce hit (emitsample: the emissive list through its sampler), for the reflection buffer's hits to use the same: true when the mode runs with emission and
+/// emitsample on; out: {the candidates drawn, the cut, the glow strength, the emission gain, the luminance clamp, tinted records are emissions (0|1)}
+bool hit_estimator(float out[6]);
 /// (ours) Whether the water draws with its patched variant now: the path-traced mode on and shown, waterlight=1 and the Path tracing: water row on the mode's lighting
 bool water_mode_now();
 /// A lit draw of a program with the traced reflection: its reflection is not traced, the mode lights the pixels itself (vk_rt.h refl_draw_skipped)

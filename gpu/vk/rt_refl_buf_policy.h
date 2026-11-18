@@ -60,7 +60,9 @@ struct Live {
     float vector_deg = kVectorDegrees;
     int search = kSearchDefault;
     bool virtual_on = true;
-    int hit = 1, hit_lights = 1, hit_rays = 1, hit_steps = 128;
+    int hit = 1, hit_lights = 2,   // (hit_lights: 0 none, 1 the grid's heaviest lights (the lantern pass's estimator), 2 the path-traced mode's own estimator when the mode runs, the grid's otherwise)
+         hit_rays = 1, hit_steps = 128;
+    float hit_bound = 0.0f;   // (the lights at a hit count in the bound near.w puts on its light: no brighter than this times that bound, 0 none: the grid's lights are not the picture's, and a hit the eye sees dark was lit orange)
     float hit_rough = 0.35f, hit_floor = 0.05f;   // (the lights at a hit only for a reflecting surface under this roughness; a light under this share of the hit's own light is passed over)
     int hit_walk = 12;                            // (the most lights of a cell looked at)
     bool hit_pipe = false;   // (the hit pass's pipeline even with the hit's colour and the lights both off: to time what the variant costs by itself)
@@ -72,9 +74,10 @@ inline Live live_from_env() {
     if ((e = std::getenv("RX_VK_RT_REFL_BUF_VIRTUAL")) && *e) l.virtual_on = std::atoi(e) != 0;
     if ((e = std::getenv("RX_VK_RT_REFL_BUF_SEARCH")) && *e) l.search = std::min(std::max(std::atoi(e), 0), kSearchMax);
     if ((e = std::getenv("RX_VK_RT_REFL_HIT")) && *e) l.hit = std::min(std::max(std::atoi(e), 0), 2);
-    if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHTS")) && *e) l.hit_lights = std::atoi(e) != 0;
+    if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHTS")) && *e) l.hit_lights = std::min(std::max(std::atoi(e), 0), 2);
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_PIPE")) && *e) l.hit_pipe = std::atoi(e) != 0;
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHT_ROUGH")) && *e) l.hit_rough = std::min(std::max(static_cast<float>(std::atof(e)), 0.0f), 1.0f);
+    if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHT_BOUND")) && *e) l.hit_bound = std::min(std::max(static_cast<float>(std::atof(e)), 0.0f), 64.0f);
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHT_FLOOR")) && *e) l.hit_floor = std::min(std::max(static_cast<float>(std::atof(e)), 0.0f), 4.0f);
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_WALK")) && *e) l.hit_walk = std::min(std::max(std::atoi(e), 1), 32);
     l.vector_deg = [&] {
@@ -96,9 +99,10 @@ inline bool live_word(Live& l, const char* w) {
         const double d = std::atof(v);
         l.vector_deg = d >= 0.5 && d <= 90.0 ? static_cast<float>(d) : kVectorDegrees;
     } else if ((v = value("hit"))) l.hit = std::min(std::max(std::atoi(v), 0), 2);
-    else if ((v = value("hitlights"))) l.hit_lights = std::atoi(v) != 0;
+    else if ((v = value("hitlights"))) l.hit_lights = std::min(std::max(std::atoi(v), 0), 2);
     else if ((v = value("hitpipe"))) l.hit_pipe = std::atoi(v) != 0;
     else if ((v = value("hitlightrough"))) l.hit_rough = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 1.0f);
+    else if ((v = value("hitbound"))) l.hit_bound = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 64.0f);
     else if ((v = value("hitfloor"))) l.hit_floor = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 4.0f);
     else if ((v = value("hitwalk"))) l.hit_walk = std::min(std::max(std::atoi(v), 1), 32);
     else if ((v = value("hitrays"))) l.hit_rays = std::min(std::max(std::atoi(v), 0), 8);
@@ -204,8 +208,9 @@ constexpr uint32_t kCntRequests = 0,   // (requests: pixels that hold one)
                    kCntTaken = 6,      // (requests that took their leader's answer: the quad sharing)
                    kCntMissed = 7,     // (requests whose ray found nothing)
                    kCntSrc = 8,        // (8 .. 15: the hits lit flat, by where their colour came from, kSrc*)
+                   kCntEm = 32,   // (ours: 32 .. 39: the mode's estimator at hits: hits that drew, candidates, hits with a light kept, shadow rays, reached, windows left out, own emissions added, luminance x1024)
                    kCntLightRays = 27, kCntLightHits = 28, kCntLightWalked = 29, kCntLightFloored = 30, kCntLightHits2 = 31,   // (the shadow rays of the grid's lights at hits, and the hits that had a light that reaches them)
-                   kOutcomeAt = 16, kCntWords = 32;
+                   kOutcomeAt = 16, kCntWords = 40;
 /// Where a flat-lit hit's colour came from (the hit branch's numbers): the counters' words kCntSrc + n
 constexpr uint32_t kSrcNone = 0, kSrcExact = 1, kSrcApprox = 2, kSrcTexture = 3, kSrcCard = 4, kSrcGround = 5, kSrcUnused = 6, kSrcOff = 7;
 /// Whether this frame is a sampled one: the first frame the buffer is made for, then every kSampleEvery
@@ -247,7 +252,7 @@ struct Draws {
 };
 
 /// `vk: rt refl buffer: way buffer, trace <full|half> (<w>x<h>); draws a frame: ...; sampled frame <n>: ...`
-inline std::string status_line(Size size, uint32_t width, uint32_t height, const Draws& d, uint64_t sample_frame, uint64_t pixels, const Counts& c, bool traced, float vector_deg, bool hit = false) {
+inline std::string status_line(Size size, uint32_t width, uint32_t height, const Draws& d, uint64_t sample_frame, uint64_t pixels, const Counts& c, bool traced, float vector_deg, bool hit = false, int estimator = 0) {
     char buf[1400];
     const auto o = [&](uint32_t k) { return static_cast<unsigned long long>(c.w[kOutcomeAt + k]); };
     std::snprintf(buf, sizeof buf,
@@ -272,6 +277,15 @@ inline std::string status_line(Size size, uint32_t width, uint32_t height, const
                       c.w[kCntSrc + kSrcExact], c.w[kCntSrc + kSrcApprox], c.w[kCntSrc + kSrcTexture], c.w[kCntSrc + kSrcCard], c.w[kCntSrc + kSrcGround], c.w[kCntSrc + kSrcUnused], c.w[kCntSrc + kSrcNone],
                       c.w[kCntSrc + kSrcOff], c.w[kCntLightHits2], c.w[kCntLightWalked], c.w[kCntLightFloored], c.w[kCntLightRays], c.w[kCntLightHits]);
         s += buf;
+        if (estimator == 2) {   // (ours: the hits' lights are the path-traced mode's own: the emissive list through its sampler, one shadow ray a hit)
+            std::snprintf(buf, sizeof buf,
+                          "; the hits' lights: the mode's own estimator (emissive sampling): %u hits drew, %u candidates with triangles, %u hits kept a light (%u shadow rays, %u reached the point), %u window candidates left out, %u own emissions added, light added %.4f a hit on average",
+                          c.w[kCntEm], c.w[kCntEm + 1], c.w[kCntEm + 2], c.w[kCntEm + 3], c.w[kCntEm + 4], c.w[kCntEm + 5], c.w[kCntEm + 6],
+                          c.w[kCntEm] ? static_cast<double>(c.w[kCntEm + 7]) / 1024.0 / static_cast<double>(c.w[kCntEm]) : 0.0);
+            s += buf;
+        } else {
+            s += estimator == 1 ? "; the hits' lights: the grid's heaviest lights (the lantern pass's estimator)" : "; the hits' lights: none";
+        }
     }
     return s;
 }

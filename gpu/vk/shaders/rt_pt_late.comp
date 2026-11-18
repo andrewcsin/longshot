@@ -61,7 +61,10 @@ void main() {
             if (layer) {   // (a layer over a surface whose guide the game's own colour does not agree with: the mode's colour there has another hue than the game's colour under the layer (the Hyrule Field path: an opaque draw's albedo guide was a dark violet pattern, the layer on top the game's brown), so the ratio of the two would carry the wrong hue: the game's colour after the layer stands)
                 const vec3 nm = normalize(max(m, vec3(1e-6))), nb = normalize(max(before, vec3(1e-6)));
                 if (dot(nm, nb) < 0.95) {
-                    result = after;
+                    // the game's hue, the mode's brightness: the game's colour after the layer is lit by the game's lights (Navi, its ambient), which a cave the mode leaves dark does not have: taken whole it was a pair of eyes that shone
+                    // in the dark beside a dark face (the owner's Deku Tree). The ratio rule's result says how bright the layer is in the mode's light; the game's colour says what hue it is
+                    const float want = dot(result, vec3(0.2126, 0.7152, 0.0722)), have = dot(after, vec3(0.2126, 0.7152, 0.0722));
+                    result = have > 1e-5 ? after * (want / have) : result;
                     scaled = true;
                     added = false;
                 }

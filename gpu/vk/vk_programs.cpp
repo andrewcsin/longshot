@@ -108,6 +108,8 @@ struct LoadJob {
     std::condition_variable cv;
     std::vector<std::pair<uint64_t, std::unique_ptr<Program>>> made;
     bool published = false;
+    uint64_t pipes = 0;   // (what the work made ahead of a first draw: graphics pipelines kept ready, compute pipelines; the unit's Held)
+    int64_t bytes = 0;    // (what the work read from the program cache and the pipeline notes)
 };
 std::mutex jobs_mu;
 std::condition_variable jobs_cv;
@@ -215,7 +217,7 @@ void load_work(LoadJob& job) {
                     if (const VkPipeline pl = compute_pipeline_by_module_id(*p, id.bytes, id.n)) {
                         p->compute_pipeline = pl;
                         p->compute_state.store(2, std::memory_order_release);
-                        census.load_programs++, census.load_light++, census.load_computes++, census.load_by_id++;
+                        census.load_programs++, census.load_light++, census.load_computes++, census.load_by_id++, job.pipes++;
                         job.made.push_back({key, std::move(p)});
                         continue;
                     }
@@ -240,7 +242,7 @@ void load_work(LoadJob& job) {
                 if (const VkPipeline pl = source.compute(*p)) {
                     p->compute_pipeline = pl;
                     p->compute_state.store(2, std::memory_order_release);
-                    census.load_computes++;
+                    census.load_computes++, job.pipes++;
                 } else {
                     census.load_computes_cold++;   // (its first dispatch asks again, and compiles on a worker: as before)
                 }
@@ -255,8 +257,10 @@ void load_work(LoadJob& job) {
                         bytes += (int64_t)sizeof(PipeNote);
                         // The draw may have arrived during the disk read.
                         if (!job.draw_waiting.load(std::memory_order_relaxed)) {
-                            if (const VkPipeline pl = source.graphics(*p, *note)) census.load_pipes += pipeline_keep_ready(n.key, pl), built++;
-                            else census.load_pipes_cold++, left++;
+                            if (const VkPipeline pl = source.graphics(*p, *note)) {
+                                const bool kept = pipeline_keep_ready(n.key, pl);   // (false: its key was kept already and this one was destroyed)
+                                census.load_pipes += kept, job.pipes += kept, built++;
+                            } else census.load_pipes_cold++, left++;
                             continue;
                         }
                     }
@@ -272,6 +276,7 @@ void load_work(LoadJob& job) {
     }
     const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count();
     census.load_ns += ns, census.load_bytes += bytes;
+    job.bytes = bytes;
     if (programs_life_flag)   // (the life log: every load, when it began and how long it took, with what it was)
         logf("vk: program life: load unit %016llx t %.3f ms %.2f %s keys %zu programs %zu bytes %lld by %s", (unsigned long long)job.unit,
              secs(t0), ns / 1e6, job.compute ? "compute" : "graphics", job.keys.size(), job.made.size(), (long long)bytes,
@@ -284,7 +289,7 @@ void load_done(LoadJob& job) {
     const bool any = !job.made.empty();
     {
         std::lock_guard lk(life_mu);
-        table.loaded(job.unit, any);
+        table.loaded(job.unit, any, program_life::Held{(uint64_t)job.made.size(), job.pipes, (uint64_t)job.bytes});
     }
     census.units_loaded += any;
     {
@@ -510,7 +515,7 @@ void load_at_create(const nvn_prog& prog, const CreatedProgram& made) {
     {
         std::lock_guard lk(life_mu);
         if (const program_life::Unit* u = table.find(unit); u && u->state != program_life::State::Released) {
-            table.create(prog.serial, unit, false);   // (stages met before: loaded, loading, or nothing kept for them)
+            table.create(prog.serial, unit, false, game_presents.load(std::memory_order_relaxed));   // (stages met before: loaded, loading, or nothing kept for them)
             return;
         }
     }
@@ -531,7 +536,7 @@ void load_at_create(const nvn_prog& prog, const CreatedProgram& made) {
     bool queue;
     {
         std::lock_guard lk(life_mu);
-        queue = table.create(prog.serial, unit, !keys.empty());
+        queue = table.create(prog.serial, unit, !keys.empty(), game_presents.load(std::memory_order_relaxed));
         if (queue) table.loading(unit);
     }
     if (!queue) return void(census.units_nothing += keys.empty());
@@ -623,7 +628,7 @@ void programs_freed(const nvn_prog* p) {
     const auto now = Clock::now();
     program_created_forget(p->serial);
     std::lock_guard lk(life_mu);
-    if (load) table.free(p->serial);
+    if (load) table.free(p->serial, game_presents.load(std::memory_order_relaxed));
     if (!life) return;
     while (!freed_serials.empty() && std::chrono::duration<double>(now - freed_serials.front().first).count() > kFreedKeepS) {
         lives.erase(freed_serials.front().second);
@@ -670,6 +675,8 @@ void ProgramUse::end() {
     bool known = false;
     {
         std::lock_guard lk(life_mu);
+        // (the unit's first draw or dispatch, for the stock census's "drawn" and the release rule's pick: nothing else reads it)
+        if (const uint64_t unit = table.unit_of(serial)) table.use(unit);
         const auto it = lives.find(serial);
         if (it != lives.end()) {
             if (it->second.used) return;   // (another thread's first use of it came first)
@@ -756,6 +763,28 @@ void programs_census_log(const char* when) {
         logf("vk: program loads at create (%s): %lld shader modules let go once their programs' noted pipelines were built, %lld "
              "programs' modules made again for a new pipeline state (RX_VK_DROP_LOADED_MODULES=0 keeps them)",
              when, n(c.load_modules_dropped), (long long)program_cache_remade());
+    // (the shader stock: what the loads hold, how much of it the game has freed and how much the release rule would pick: program_life.h.
+    // With RX_VK_LOG_PROGRAM_LIFE=1 only: it walks the whole programs map under shader_mu, which a default run need not pay every 600 presents)
+    if (programs_life_on()) {
+        program_life::Lists lists;
+        {
+            // (try_lock: a pick or a translation holding the programs' lock is not waited for, and the line says it was busy)
+            std::unique_lock sk(shader_mu, std::try_to_lock);
+            if (sk.owns_lock()) {
+                lists.keys = (long long)programs.size(), lists.variants = 0;
+                for (const auto& kv : programs) lists.variants += (long long)kv.second.size();
+            }
+        }
+        int64_t draws = 0, left_out = 0, dispatches = 0, built = 0;
+        draw_stats(&draws, &left_out, &dispatches, &built);
+        lists.pipelines_built = built;
+        program_life::Stock stock;
+        {
+            std::lock_guard lk(life_mu);
+            stock = table.stock(0, game_presents.load(std::memory_order_relaxed));
+        }
+        for (const std::string& line : program_life::stock_lines(when, stock, programs_life_flag, lists)) logf("%s", line.c_str());
+    }
     if (ids_on.load(std::memory_order_acquire))
         logf("vk: module identifiers (%s): %zu known, %lld learned in this run; %lld compute pipelines made by them at a create "
              "call, %lld asked that way were in no cache (their code read, as before)",

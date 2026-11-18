@@ -73,6 +73,7 @@ void load_work(LoadJob& job) {
         job.made.push_back({key, std::move(p)});
     }
     CHECK(bytes == (reads.load() - reads_before) * (int64_t)sizeof(PipeNote));
+    job.bytes = bytes;   // (what the real load_work does at its end: the bytes the loop read are the job's)
 }
 void load_wait_note(int64_t) {}   // (the safety net of the default, gpu/vk/vk_programs.cpp: not here)
 #include "load_functions.inc"
@@ -118,6 +119,7 @@ int main() {
     CHECK(works == 1 && census.units_run_by_draw == 1 && census.units_waited == 0 && census.units_loaded == 1);
     CHECK(jobs_in_flight == 0 && job_by_key.empty());
     CHECK(table.find(1)->state == program_life::State::Ready);
+    CHECK(table.find(1)->held.programs == 2 && table.find(1)->held.pipelines == 0 && table.find(1)->held.bytes == 0);   // (what the job made and read is the unit's: a draw ran it, so every pipeline was left for the draw and nothing was read for one)
     worker_takes(a);   // (the worker reaches it in the queue later: nothing to do, nothing published twice)
     CHECK(works == 1 && programs[11].size() == 1 && programs[12].size() == 1);
     {
@@ -145,12 +147,14 @@ int main() {
     CHECK(probes == 1 && census.load_pipes_deferred == 7);  // The worker finished its in-flight probe and published both keys.
     CHECK(works == 2 && census.units_waited == 1 && census.units_run_by_draw == 1 && programs[21].size() == 1);
     CHECK(census.units_loaded == 2 && jobs_in_flight == 0 && job_by_key.empty());
+    CHECK(table.find(2)->held.programs == 2 && table.find(2)->held.pipelines == 1 && table.find(2)->held.bytes == (int64_t)sizeof(PipeNote));   // (one pipeline was made before the draw came, and one note read for it: the held counts are the real loop's)
     // a job a worker finished before any draw asked: ready, and what it read stays the job's (the worker took no lock of the
     // picks') until a pick asks for the key, which then finds it at once, with no wait counted
     auto c = queue_job(3, {31});
     worker_takes(c);
     CHECK(probes == 3);  // With no draw waiting the worker warmed both pipelines.
     CHECK(works == 3 && census.units_loaded == 3 && table.find(3)->state == program_life::State::Ready);
+    CHECK(table.find(3)->held.programs == 1 && table.find(3)->held.pipelines == 2 && table.find(3)->held.bytes == 2 * (int64_t)sizeof(PipeNote));   // (both pipelines made ahead, two notes read)
     CHECK(programs.count(31) == 0 && jobs_in_flight == 1);
     {
         std::lock_guard lk(shader_mu);
@@ -162,6 +166,7 @@ int main() {
     auto d = queue_job(4, {});
     worker_takes(d);
     CHECK(table.find(4)->state == program_life::State::Created && table.use(4) == program_life::Use::Miss && census.units_loaded == 3);
+    CHECK(table.find(4)->held.programs == 0 && table.find(4)->held.pipelines == 0 && table.find(4)->held.bytes == 0);   // (a job that read nothing holds nothing)
     // A draw arriving during disk I/O can request that exact pipeline later, without a speculative driver call here.
     auto e = queue_job(5, {51});
     const int before = reads.load();
@@ -180,6 +185,7 @@ int main() {
     finish_read.join();
     CHECK(reads == before + 1 && probes == 3 && census.load_pipes_deferred == 9);
     CHECK(deferred_keys == std::vector<uint64_t>({1, 2, 1, 2, 2, 1, 2, 1, 2}));
+    CHECK(table.find(5)->held.programs == 1 && table.find(5)->held.pipelines == 0 && table.find(5)->held.bytes == (int64_t)sizeof(PipeNote));   // (one note read, then the draw came: nothing made ahead)
     std::printf("program_load_wait: ok\n");
     return 0;
 }

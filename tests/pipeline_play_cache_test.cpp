@@ -33,6 +33,7 @@ constexpr VkResult VK_SUCCESS = 0, VK_ERROR_UNKNOWN = -13, VK_PIPELINE_COMPILE_R
 constexpr unsigned VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT = 0x100;
 constexpr unsigned VK_PIPELINE_CREATE_LIBRARY_BIT_KHR = 0x800;
 enum { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO = 17 };
+enum VkDriverId { VK_DRIVER_ID_NVIDIA_PROPRIETARY = 4 };
 struct FakeCache {
     std::mutex mu;
     std::set<uint64_t> keys;
@@ -52,6 +53,7 @@ struct {
     int device = 1;
     struct { bool pipelineCreationCacheControl = true; } vk13;
     struct { unsigned vendorID = 0; } props;
+    VkDriverId driver_id{};   // (not NVIDIA's own driver: pcache_load_off's automatic rule reads the file, as a switch unset does)
     // (dev.policy, which pcache_fetch_lock_on and serial_builds_on read: gpu/vk/device_policy.h makes the two of the GPU's
     // driver and their switches. Here, not Intel's Windows driver: the fetch lock only with RX_VK_PCACHE_FETCH_LOCK=1, the
     // case lock-users, and the builds not serial)
@@ -81,6 +83,9 @@ std::atomic<int> cache_reads{0}, cache_data_writes{0}, cache_publications{0}, pi
 // builds with it take turns; off here unless RX_VK_PCACHE_FETCH_LOCK=1, the case lock-users)
 #include "compat/longshot_env.h"
 #include "pcache_fetch_lock.inc"
+#include "pcache_load.h"   // (the rule the extracted pcache_load_off asks: no Vulkan in it)
+bool programs_load_at_create() { return true; }
+void helper_thread_start() {}   // (vk_texture.h: the background save's thread names itself)
 
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
@@ -248,6 +253,9 @@ using mkwvk::PipelineCacheFile;
 struct { std::atomic<int64_t> play_from_driver{0}, play_from_start{0}, play_compiled{0}; } census;
 thread_local struct { uint8_t made_how = 0; } use_counters;
 #include "pipeline_play_cache.inc"
+// (vk_draw.cpp: what the last save on this thread did, which the extracted pipeline_cache_save records; precompile_save.h)
+#include "precompile_save.h"
+thread_local precompile_save::Outcome pcache_save_outcome;
 #include "pipeline_cache_save.inc"
 
 std::string cache_path(const char*) { return pcache_dir; }
@@ -317,12 +325,7 @@ CacheFiles cache_files() {
     }
     return files;
 }
-// (vk_draw.cpp's forced save as far as pcache_saved_now sees it: nothing under RX_VK_PCACHE_LOAD=0, else the whole cache in
-// the file. The real one is not extracted)
-void pipeline_cache_save(bool) {
-    if (!pcache || pcache_no_save) return;
-    write_file(pcache_path, "FAKE", keys_of(pcache));
-}
+// (pcache_saved_now's forced save is the real pipeline_cache_save, extracted above)
 #include "pcache_saved_now.inc"
 
 int run(const std::string& name) {
@@ -582,6 +585,7 @@ int run(const std::string& name) {
         CHECK(wait_for([&] { return destroys.load() == destroyed + 2; }));
         pipeline_cache_save(true);   // (a forced save, Restart now: after the background one; nothing built since, nothing freed)
         CHECK(!g->cache && !g2->cache && destroys == destroyed + 2 && play_cache.load()->cache);
+        CHECK(pcache_save_outcome.what == precompile_save::Outcome::kOff);   // (on this thread: the file off, not "written")
         CHECK(file_keys(pcache_path) == (std::set<uint64_t>{1, 2, 3}));   // (the file as it was)
         int files = 0;
         for (const auto& e : std::filesystem::directory_iterator(pcache_dir)) {

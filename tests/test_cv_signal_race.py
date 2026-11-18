@@ -32,6 +32,7 @@ PARTS = {"@HANDOFF@": "static int handoff_on(void) {", "@ALWAYS@": "static int c
          "@COUNT@": "static void cv_count_in(Obj *cv) {", "@ENTER@": "static void cv_enter(Obj *cv, Obj *m) {",
          "@LEAVE@": "static int cv_leave(Obj *cv, Obj *m, uint64_t gen) {", "@RESERVE@": "static void cv_reserve(Obj *cv) {",
          "@UNTIL@": "static int wait_until(Obj *o, int64_t deadline) {",
+         "@GENOF@": "static uint64_t cv_gen_of(Obj *cv, uint64_t gen, unsigned life) {",
          "@SIGNAL@": "HLE(_ZN2nn2os23SignalConditionVariableEPNS0_21ConditionVariableTypeE) {", "@WAIT@": WAIT, "@TIMED@": TIMED}
 OPTIONAL = {"@COUNT@"}   # (absent before the waiters were counted in before cv->lk: the fixture must then fail)
 HOOK_AT = "uint64_t gen = cv->gen;\n"
@@ -83,6 +84,7 @@ typedef struct Obj {
     uint64_t key;
     SRWLOCK lk;
     CONDITION_VARIABLE cv;
+    unsigned life;
     uint64_t gen;
     int reserved;
     int cv_waiting, cv_in, cv_owed, cv_mixed;
@@ -123,6 +125,7 @@ static void window_hook(void) { if (hook_on) { __atomic_store_n(&in_window, 1, _
 @ENTER@
 @LEAVE@
 @RESERVE@
+@GENOF@
 @UNTIL@
 @SIGNAL@
 @WAIT@

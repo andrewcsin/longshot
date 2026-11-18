@@ -29,16 +29,9 @@ typedef struct Obj {
     int kind;
     SRWLOCK lk;
     CONDITION_VARIABLE cv;
-    /* condvar: its generation and its waiters, (EvilOOT) Horizon's handoff: those a signal has given the mutex to and not
-       yet out, the mutex they wait with (cv_mixed: waiters with more than one: no handoff); each owed mutex with the
-       generation its signal was made at (cv_owed_gen: only a waiter that came in at that generation or before, one the
-       signal woke, may take it). They belong to the threads asleep on this object's lk and cv, so they are kept when the
-       address is made again (obj_lookup clears the fields from owner on, and moves gen on: a waiter still in from before
-       comes out at its next wake, counts itself out, and may take a hand-off made before or after). */
-    uint64_t gen;
-    int cv_waiting, cv_in, cv_owed, cv_mixed;   /* (cv_waiting: counted before cv->lk, read by Signal without it; cv_in: under cv->lk) */
-    struct Obj *cv_mutex, *cv_owed_mutex[8];
-    uint64_t cv_owed_gen[8];
+    /* how many times the address was made again (obj_lookup), kept like lk and cv: a condition variable's waiter still
+       in from an earlier one (a misuse) is told apart by it (cv_leave) */
+    unsigned life;
     /* mutex / rwlock */
     HosThread *owner;
     int count, readers;
@@ -51,8 +44,16 @@ typedef struct Obj {
     /* queue */
     uint64_t *q;
     int qcap, qhead, qlen;
-    /* (EvilOOT) Horizon's handoff: mutex: condition variable waiters a signal has woken that the mutex is owed to */
+    /* condvar */
+    uint64_t gen;
+    /* (EvilOOT) Horizon's handoff: mutex: condition variable waiters a signal has woken that the mutex is owed to;
+       condvar: its waiters, those a signal has given the mutex to and not yet out, the mutex they wait with
+       (cv_mixed: waiters with more than one: no handoff); each owed mutex with the generation its signal was made at
+       (cv_owed_gen: only a waiter that came in at that generation or before, one the signal woke, may take it) */
     int reserved;
+    int cv_waiting, cv_in, cv_owed, cv_mixed;   /* (cv_waiting: counted before cv->lk, read by Signal without it; cv_in: under cv->lk) */
+    struct Obj *cv_mutex, *cv_owed_mutex[8];
+    uint64_t cv_owed_gen[8];
     /* multi-wait holder: its event; multi-wait: linked holders */
     uint64_t event;
     struct Obj **links;
@@ -111,9 +112,7 @@ static void bury_locked(Obj *o) {
         Obj *d = graves[grave_head];
         grave_head = (grave_head + 1) % grave_cap;
         grave_count--;
-        /* (not one with condition variable waiters still in: its lock and condition variable would be made again under
-           them) */
-        if (!d->kind && !d->mw && !d->nlinks && !__atomic_load_n(&d->cv_waiting, __ATOMIC_SEQ_CST)) {
+        if (!d->kind && !d->mw && !d->nlinks) {
             free(d->q);
             free(d->links);
             d->q = NULL;
@@ -250,20 +249,19 @@ static Obj *obj_lookup(uint64_t key, int kind) {
     o = find_locked(key);
     if (o && o->kind != kind) { __atomic_store_n(&o->kind, 0, __ATOMIC_RELEASE); o = NULL; }   /* memory reused for another kind of object */
     if (!o && (o = find_dead_locked(key))) {
-        /* the same address initialized again (an object on a stack, every frame): its own tombstone, as new. The lock
-           and condition variable stay as they are, and so do the condition variable's waiters (a misuse: initialized
-           again with a thread still in): its generation moves on, so each comes out at its next wake, whatever kind
-           of object wakes it now */
+        /* the same address initialized again (an object on a stack, every frame): its own tombstone, as new (the
+           lock and condition variable stay as they are: nothing holds them now) */
         free(o->q);
         free(o->links);
         memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
-        o->gen++;
+        __atomic_store_n(&o->life, o->life + 1, __ATOMIC_RELAXED);   /* (writers hold table_lock) */
         __atomic_store_n(&o->kind, kind, __ATOMIC_RELEASE);
     }
     if (!o) {
         if ((o = spares)) {   /* (its old address's caches see the new key: see spares) */
             spares = o->spare;
-            memset(&o->gen, 0, sizeof *o - offsetof(Obj, gen));   /* (no waiter in: bury_locked) */
+            memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
+            __atomic_store_n(&o->life, o->life + 1, __ATOMIC_RELAXED);   /* (writers hold table_lock) */
             __atomic_store_n(&o->kind, 0, __ATOMIC_RELAXED);
         } else {
             o = (Obj *)calloc(1, sizeof *o);
@@ -501,10 +499,10 @@ static void cv_enter(Obj *cv, Obj *m) {
    relock ahead of the waiter the mutex is owed to. Of the reservations it may take, the oldest: a waiter that came
    in later can take only newer ones, so each reservation is left to a waiter that can still take it. Every
    reservation has one: each signal wakes a waiter that was in when it was made (Signal wakes under cv->lk, Broadcast
-   wakes all), and that waiter comes out. A waiter still in from before the condition variable was made again holds an
-   older generation (gen and the waiters are kept, see Obj) and may take any, as before. A reservation made on another
-   mutex is given back: never left owed to nobody (all the waiters a reservation is made for wait with one mutex:
-   cv_mixed) */
+   wakes all), and that waiter comes out. A waiter still in from before the condition variable was made again (its
+   generation from another life: cv_gen_of) passes 0 and may take any, as every waiter could before. A reservation
+   made on another mutex is given back: never left owed to nobody (all the waiters a reservation is made for wait
+   with one mutex: cv_mixed) */
 static int cv_leave(Obj *cv, Obj *m, uint64_t gen) {
     cv->cv_in--;
     __atomic_sub_fetch(&cv->cv_waiting, 1, __ATOMIC_SEQ_CST);   /* (counted in by cv_count_in) */
@@ -519,6 +517,11 @@ static int cv_leave(Obj *cv, Obj *m, uint64_t gen) {
     if (r == m) return 1;
     __atomic_sub_fetch(&r->reserved, 1, __ATOMIC_SEQ_CST);
     return 0;
+}
+/* the generation a waiter that came in at gen in life `life` hands cv_leave: 0 (any reservation) when the condition
+   variable was made again since (obj_lookup clears gen and the reservations, so its gen means nothing now) */
+static uint64_t cv_gen_of(Obj *cv, uint64_t gen, unsigned life) {
+    return __atomic_load_n(&cv->life, __ATOMIC_RELAXED) == life ? gen : 0;
 }
 /* a signal (cv->lk held, before it moves gen): the mutex reserved for a waiter it wakes. At most one per waiter in:
    every waiter in came in at this generation or before, so each reservation has a waiter that may take it */
@@ -708,6 +711,7 @@ HLE(_ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTyp
     cv_count_in(cv);
     AcquireSRWLockExclusive(&cv->lk);
     uint64_t gen = cv->gen;
+    const unsigned life = __atomic_load_n(&cv->life, __ATOMIC_RELAXED);
     cv_enter(cv, m);
     /* release the guest mutex fully while holding the condvar's lock: a signal cannot slip in between */
     const int count = mutex_release_all(m);
@@ -718,7 +722,7 @@ HLE(_ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTyp
 #endif
     HOS_CHAIN(HOS_CHAIN_WAIT, cv->key);
     while (cv->gen == gen) hos_cv_sleep(&cv->cv, &cv->lk, INFINITE);
-    const int owed = cv_leave(cv, m, gen);
+    const int owed = cv_leave(cv, m, cv_gen_of(cv, gen, life));
     ReleaseSRWLockExclusive(&cv->lk);
 #ifdef TRACY_ENABLE
     HT_ZONE_END(tz);
@@ -1439,6 +1443,7 @@ HLE(_ZN2nn2os26TimedWaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9Mut
     cv_count_in(cv);
     AcquireSRWLockExclusive(&cv->lk);
     uint64_t gen = cv->gen;
+    const unsigned life = __atomic_load_n(&cv->life, __ATOMIC_RELAXED);
     cv_enter(cv, m);
     const int count = mutex_release_all(m);
     int signaled = 1;
@@ -1451,7 +1456,7 @@ HLE(_ZN2nn2os26TimedWaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9Mut
     while (cv->gen == gen) {
         if (!wait_until(cv, deadline) || hos_now_ns() >= deadline) { signaled = cv->gen != gen; break; }
     }
-    const int owed = cv_leave(cv, m, gen);
+    const int owed = cv_leave(cv, m, cv_gen_of(cv, gen, life));
     ReleaseSRWLockExclusive(&cv->lk);
 #ifdef TRACY_ENABLE
     HT_ZONE_END(tz);

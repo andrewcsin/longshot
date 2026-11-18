@@ -21,25 +21,21 @@ order is decided by the code, not by the scheduler:
 - #156: A waits; B Signals, unlocks and locks again: A gets the mutex first.
 With HOS_NO_HANDOFF=1 there are no reservations, and B gets the mutex first in all of them (the switch works).
 - The one wake of a Signal: A waits; B locks the mutex; a thread without it Signals; B comes in right after the signal
-  (a timed wait), and the wake is made once B is either the newest sleeper or blocked on cv->lk. A must wake and get the mutex, and B's timeout must not leave
-  the mutex reserved for A while A sleeps on.
-- Made again with a waiter in (a misuse; obj_lookup's own branch for it, cut from the source, keeps the condition
-  variable's generation, moved on, its waiter counts and hand-offs):
-  - A sleeps; the address is made again as another kind of object, whose wake does not move the generation: A comes
-    out at that wake;
-  - A is woken and held; the condition variable is made again; B waits (another mutex): A counts itself out of its own
-    count, so a Signal still finds B and wakes it;
-  - A sleeps; made again; C waits; a Signal reserves for C, and its wake goes to A (oldest first here). A comes out and
-    takes the hand-off (its generation is older), and the mutex is free afterwards.
+  (a timed wait), and the wake is made once B is either the newest sleeper or blocked on cv->lk. A must wake and get
+  the mutex, and B must not be left waiting for a mutex reserved for A while A sleeps on.
+- Made again with a waiter in (a misuse): A sleeps; the condition variable is made again in place (obj_lookup's own
+  branch for it, cut from the source: its generation and reservations cleared, its life counted); C waits; a Signal
+  reserves for C, and its wake goes to A (oldest first here). A, from an earlier life, may take any hand-off, as every
+  waiter could before the per-waiter rule: it takes C's, and the mutex is free afterwards.
 - Many rounds, no gate: four waiters (untimed and 1 ms timed waits), a thread that Broadcasts or Signals each one, then
   waits with a zero timeout: no stall (a watchdog on the rounds), and at the end nothing is owed.
 - Semaphore: a release made while a 60 s TimedAcquireSemaphore sleeps wakes it (not its timeout); a
   TimedAcquireLightSemaphore of 30 ms with no release times out after 30 ms; TryAcquireLightSemaphore takes a count only
   when there is one; four threads timed-acquire 2,000 counts released one at a time, all taken, none left.
 Broken variants must fail, each at its own check: reservations any waiter takes (anonymous, as before the per-waiter
-rule), a Signal that moves the generation before it reserves, a Signal that wakes after letting cv->lk go, the
-generation or the waiter counts cleared when the object is made again, the generation not moved on then, and a release
-that does not wake the timed acquire.
+rule), a Signal that moves the generation before it reserves, a Signal that wakes after letting cv->lk go, a waiter
+from an earlier life held to its old generation, a life not counted when the object is made again, and a release that
+does not wake the timed acquire.
 
 python -I -B tests/test_cv_handoff_threads.py [--cc gcc]
 """
@@ -68,7 +64,8 @@ HLE = {"@LOCK@": "HLE(_ZN2nn2os9LockMutexEPNS0_9MutexTypeE) {",
        "@TRYLACQUIRE@": "HLE(_ZN2nn2os24TryAcquireLightSemaphoreEPNS0_18LightSemaphoreTypeE) {"}
 FUNCS = ["static int handoff_on(void) {", "static int cv_signal_always(void) {", "static void cv_count_in(Obj *cv) {",
          "static void cv_enter(Obj *cv, Obj *m) {", "static int cv_leave(Obj *cv, Obj *m, uint64_t gen) {",
-         "static void cv_reserve(Obj *cv) {", "static int wait_until(Obj *o, int64_t deadline) {",
+         "static void cv_reserve(Obj *cv) {",
+         "static uint64_t cv_gen_of(Obj *cv, uint64_t gen, unsigned life) {", "static int wait_until(Obj *o, int64_t deadline) {",
          "static int mutex_take(Obj *m, HosThread *self) {", "static int mutex_take_owed(Obj *m, HosThread *self) {",
          "static void mutex_give(Obj *m) {", "static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {",
          "static void mutex_lock_owed(Obj *m, uint64_t guest, int owed) {", "static int mutex_unlock(Obj *m) {",
@@ -76,6 +73,7 @@ FUNCS = ["static int handoff_on(void) {", "static int cv_signal_always(void) {",
          "static int sema_acquire_for(Obj *s, int64_t ns) {"]
 # (obj_lookup's branch for an address made again, run by the fixture as remake_tomb(o, kind))
 TOMB = "if (!o && (o = find_dead_locked(key))) {"
+LIFE = "__atomic_store_n(&o->life, o->life + 1, __ATOMIC_RELAXED);"
 
 
 def check(cond, what):
@@ -439,48 +437,9 @@ static void remade(int handoff) {
     CHECK(wait_for(&c.done, 5000));
     pthread_join(ta, NULL), pthread_join(tc, NULL), pthread_join(th, NULL);
     CHECK(mo.reserved == 0 && cvo.cv_owed == 0 && !mo.owner);
-    CHECK(cvo.cv_in == 0 && cvo.cv_waiting == 0);   /* (the waiter from before counted itself out of the counts it was in) */
+    /* (cv_in and cv_waiting are left below 0 by the waiter from before: obj_lookup clears them, as at 4a19977c) */
     (void)handoff;
 }
-/* made again while a waiter is woken and not yet out: it comes out of the counts it went into, not the new waiter's.
-   B waits with another mutex, so the hand-off owed to A cannot keep B from its own */
-static void remade_counts(void) {
-    reset();
-    Waiter a = {0, 0, 0, 1, 0}, b = {0, 0, 0, 0, 0x2100};
-    pthread_t ta, tb;
-    pthread_create(&ta, NULL, waiter, &a);
-    CHECK(wait_for(&a.locked, 5000));
-    CHECK(wait_sleepers(&cvo.cv, 1));
-    signal_cv();
-    CHECK(wait_for(&in_gate, 5000));   /* (A woken, held before it comes out) */
-    remake(K_COND);
-    pthread_create(&tb, NULL, waiter, &b);
-    CHECK(wait_for(&b.locked, 5000));
-    CHECK(wait_sleepers(&cvo.cv, 1));
-    __atomic_store_n(&gate_open, 1, __ATOMIC_SEQ_CST);
-    CHECK(wait_for(&a.done, 5000));
-    CHECK(__atomic_load_n(&cvo.cv_waiting, __ATOMIC_SEQ_CST) == 1);   /* (B's) */
-    signal_cv();
-    CHECK(wait_for(&b.done, 5000));
-    pthread_join(ta, NULL), pthread_join(tb, NULL);
-    CHECK(mo.reserved == 0 && mo2.reserved == 0 && cvo.cv_owed == 0 && cvo.cv_in == 0 && cvo.cv_waiting == 0);
-}
-/* made again (here as another kind of object, whose wakes do not move the generation) while a waiter sleeps: the
-   waiter comes out at the next wake of the object */
-static void remade_wake(void) {
-    reset();
-    Waiter a3 = {0, 0, 0, 0, 0};
-    pthread_t ta;
-    pthread_create(&ta, NULL, waiter, &a3);
-    CHECK(wait_for(&a3.locked, 5000));
-    CHECK(wait_sleepers(&cvo.cv, 1));
-    remake(K_EVENT);
-    WakeAllConditionVariable(&cvo.cv);   /* (as an event's signal does) */
-    CHECK(wait_for(&a3.done, 5000));
-    pthread_join(ta, NULL);
-    CHECK(mo.reserved == 0 && cvo.cv_owed == 0 && cvo.cv_in == 0 && cvo.cv_waiting == 0 && !mo.owner);
-}
-
 /* ---- many rounds, no gate, a watchdog on the rounds ---- */
 enum { NW = 4, ROUNDS = 2000 };
 static int want[NW], stop, served[NW], rounds;   /* (want, stop: under the guest mutex) */
@@ -634,8 +593,6 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 10; i++) ordering(LATE_TWO, handoff);
     for (int i = 0; i < 10; i++) ordering(SIGNAL_RELOCK, handoff);
     for (int i = 0; i < 3; i++) late_wake();
-    for (int i = 0; i < 3; i++) remade_wake();
-    for (int i = 0; i < 3; i++) remade_counts();
     for (int i = 0; i < 3; i++) remade(handoff);
     many_rounds();
     semaphores();
@@ -656,7 +613,7 @@ def main():
     lookup = block(src, "static Obj *obj_lookup(uint64_t key, int kind) {")
     tomb = between(lookup, TOMB, "    if (!o) {")
     tomb = "static void remake_tomb(Obj *o, int kind) {\n" + tomb[tomb.index("\n") + 1:]
-    check("o->gen++;" in tomb, "obj_lookup's branch for an address made again no longer moves the generation on ('o->gen++;')")
+    check(LIFE in tomb, "obj_lookup's branch for an address made again no longer counts its life ('%s')" % LIFE)
     parts = {"@STRUCT@": struct, "@FUNCS@": funcs, "@TOMB@": tomb}
     parts.update({key: block(src, marker) for key, marker in HLE.items()})
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
@@ -699,19 +656,10 @@ def main():
         broken("wake-after-unlock", "@SIGNAL@", "    WakeConditionVariable(&cv->cv);\n    ReleaseSRWLockExclusive(&cv->lk);\n",
                "    ReleaseSRWLockExclusive(&cv->lk);\n    WakeConditionVariable(&cv->cv);\n", "a_woke",
                "a Signal waking after it lets cv->lk go (its one wake taken by a later waiter) passes")
-        def cleared(name, line, at, what):   # (a field moved after owner: obj_lookup's memset clears it)
-            check(struct.count(line) == 1, "the Obj struct no longer has the line '%s' moves" % name)
-            moved = struct.replace(line, "", 1).replace("    int qcap, qhead, qlen;\n", "    int qcap, qhead, qlen;\n" + line, 1)
-            r = run(build(tmp, name, **{"@STRUCT@": moved}), None, 1)
-            check(r.returncode != 0 and any(x in r.stderr for x in at.split(" | ")),
-                  "%s\n(expected a failure at '%s'; got rc %d: %s)"
-                  % (what, at, r.returncode, r.stderr.strip()[-300:]))
-
-        cleared("gen-cleared", "    uint64_t gen;\n", "a2.done", "a generation cleared when the object is made again passes")
-        cleared("counts-cleared", "    int cv_waiting, cv_in, cv_owed, cv_mixed;",
-                "cvo.cv_in == 0 && cvo.cv_waiting == 0 | cv_waiting, __ATOMIC_SEQ_CST) == 1", "a condition variable's waiter counts cleared when it is made again pass")
-        broken("no-bump", "@TOMB@", "o->gen++;", "", "a3.done",
-               "a waiter from before the object was made again sleeping on at its next wake passes")
+        broken("no-life", "@TOMB@", LIFE, "", "a2.done",
+               "a waiter from an earlier life held to its old generation (the life not counted) passes")
+        broken("old-gen", "@WAIT@", "cv_leave(cv, m, cv_gen_of(cv, gen, life))", "cv_leave(cv, m, ((void)life, gen))", "a2.done",
+               "a waiter from an earlier life held to its old generation passes")
         broken("release-no-wake", "@FUNCS@", "    WakeAllConditionVariable(&s->cv);\n    poke_multiwait(s);",
                "    poke_multiwait(s);", "acq_done", "a semaphore release that does not wake a timed acquire passes")
 

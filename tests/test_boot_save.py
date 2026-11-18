@@ -78,7 +78,7 @@ SEL, SEQ, CLS = 7, 2, 0
 EXIST, TITLE_WAIT, LOAD = "SeqQueryIsExistSave", "SeqExecuteWaitScreenButtonInput", "TitleToMainWithLoadSave.module"
 
 
-def title_graph(*, fed=True, loads=1, true_kind=SEQ, trues=1, false=True, feeder=EXIST, selector=SEL):
+def title_graph(*, fed=True, loads=1, true_kind=SEQ, trues=1, false=True, feeder=EXIST, selector=SEL, pad=0):
     children = [(2, "True")] * trues + ([(3, "False")] if false else [])
     nodes = [
         (CLS, feeder, {}),                                                    # 0
@@ -90,7 +90,8 @@ def title_graph(*, fed=True, loads=1, true_kind=SEQ, trues=1, false=True, feeder
     for _ in range(loads):
         nodes.append((SEQ, "", {2: [(len(nodes) + 1, "")]}))                  # the load's Sequential
         nodes.append((CLS, LOAD, {}))
-    return graph(nodes)
+    shifted = [(k, n, {kind: [(t + pad, ln) for t, ln in links] for kind, links in ls.items()}) for k, n, ls in nodes]
+    return graph([(SEQ, "", {})] * pad + shifted)
 
 
 HARNESS = r"""
@@ -251,6 +252,8 @@ int main(int argc, char **argv) {
     memcpy(copy2, before, n);
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", copy2, n, 0, n);
     CHECK(u32(copy2, true_at) == 5);
+    CHECK(hos_oot_boot_save_tick() == 1 && writes == 0);   /* (the title's graph not started: no pick yet) */
+    title_opened = 1;
     CHECK(hos_oot_boot_save_tick() == 1 && writes == 1);   /* (the game not ready: asked again) */
     CHECK(!strcmp(hos_oot_boot_save_state(), "picked"));
     write_result = 1;
@@ -269,34 +272,56 @@ int main(int argc, char **argv) {
     player = 1;
     CHECK(hos_oot_boot_save_tick() == 1 && !memcmp(d, before, n) && !memcmp(copy2, before, n));
     CHECK(hos_oot_boot_save_tick() == 1 && !memcmp(d, before, n) && writes == 2);
-    player = 0;
+    player = 0, title_opened = 0;
     free(copy2);
 
     /* a file that came changed (a mod's): the start goes on, and nothing of it is "put back" (not ours) */
     SET("1"), hos_oot_boot_save_reset(), writes = 0, write_result = 1;
     {
-        uint8_t *modded = malloc(n);
-        memcpy(modded, before, n);
-        CHECK(hos_oot_title_graph_patch(modded, n, why, sizeof why, NULL) == 1);
-        uint8_t *as_shipped = malloc(n);
-        memcpy(as_shipped, modded, n);
-        hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", modded, n, 0, n);
+        size_t pn;
+        snprintf(path, sizeof path, "%s/title_pad.ainb", argv[1]);
+        uint8_t *modded = load(path, &pn);
+        CHECK(hos_oot_title_graph_patch(modded, pn, why, sizeof why, NULL) == 1);
+        uint8_t *as_shipped = malloc(pn);
+        memcpy(as_shipped, modded, pn);
+        hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", modded, pn, 0, pn);
+        title_opened = 1;
         CHECK(!strcmp(hos_oot_boot_save_state(), "picked") && hos_oot_boot_save_tick() == 1 && writes == 1);
         player = 1;
-        CHECK(hos_oot_boot_save_tick() == 1 && !memcmp(modded, as_shipped, n));
-        player = 0;
+        CHECK(hos_oot_boot_save_tick() == 1 && !memcmp(modded, as_shipped, pn));   /* (not ours: never put back) */
+        player = 0, title_opened = 0;
         free(modded), free(as_shipped);
     }
 
-    /* the pick never made (the game's records never ready): failed 90 s after the change, not before */
+    /* more copies than it can put back: the fifth is left as it is */
+    SET("1"), hos_oot_boot_save_reset(), writes = 0;
+    {
+        uint8_t *copies[5];
+        for (int k = 0; k < 5; k++) {
+            copies[k] = malloc(n);
+            memcpy(copies[k], before, n);
+            hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", copies[k], n, 0, n);
+        }
+        for (int k = 0; k < 4; k++) CHECK(u32(copies[k], true_at) == 5);
+        CHECK(!memcmp(copies[4], before, n));
+        for (int k = 0; k < 5; k++) free(copies[k]);
+    }
+
+    /* the pick never made (the game's records never ready): failed 90 s after the title's graph started, not before,
+       and the time between the change and that start (a slow title's setup) is not counted */
     SET("1"), hos_oot_boot_save_reset(), writes = 0, write_result = 0;
     memcpy(d, before, n);
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", d, n, 0, n);
+    CHECK(hos_oot_boot_save_tick() == 1);
+    now_ns += 200000000000LL;
+    CHECK(hos_oot_boot_save_tick() == 1 && !strcmp(hos_oot_boot_save_state(), "picked") && !writes);
+    title_opened = 1;
+    CHECK(hos_oot_boot_save_tick() == 1 && !strcmp(hos_oot_boot_save_state(), "picked"));
     now_ns += 89000000000LL;
     CHECK(hos_oot_boot_save_tick() == 1 && !strcmp(hos_oot_boot_save_state(), "picked"));
     now_ns += 2000000000LL;
     CHECK(hos_oot_boot_save_tick() == 1 && !strcmp(hos_oot_boot_save_state(), "failed"));
-    write_result = 1;
+    write_result = 1, title_opened = 0;
 
     /* the graph never read (and the title never seen to start): refused 90 s after the game's first controller read */
     SET("1"), hos_oot_boot_save_reset(), writes = 0;
@@ -310,9 +335,10 @@ int main(int argc, char **argv) {
     SET("1"), hos_oot_boot_save_reset(), writes = 0, write_result = -1;
     memcpy(d, before, n);
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", d, n, 0, n);
+    title_opened = 1;
     CHECK(hos_oot_boot_save_tick() == 1 && hos_oot_boot_save_tick() == 1 && writes == 1);
     CHECK(!strcmp(hos_oot_boot_save_state(), "failed"));
-    write_result = 1;
+    write_result = 1, title_opened = 0;
 
     /* a read in parts is left as it is, and the Skip title row's presses go on */
     SET("1"), hos_oot_boot_save_reset(), writes = 0;
@@ -360,6 +386,15 @@ def check_source():
     if body.find("hos_oot_boot_save_tick()") < 0 or body.find("hos_oot_boot_save_tick()") > body.find("hos_hid_tap("):
         raise SystemExit("host/oot_autoload.c: the Skip title row does not stand down for HOS_OOT_BOOT_SAVE first")
     main = (HOST / "hos_main.c").read_text(encoding="utf-8")
+    gamedata = main[main.index("static int oot_gamedata_bool(Ctx *c, uint32_t hash, int *value) {"):]
+    gamedata = gamedata[:gamedata.index("\n}\n")]
+    if "oot_ctx_restore(c, &saved);" not in gamedata or "*c = saved;" in gamedata:
+        raise SystemExit("host/hos_main.c: oot_gamedata_bool (asked at every controller read while the start waits) does not "
+                         "keep the core scheduler's kick (oot_ctx_restore)")
+    restore_fn = main[main.index("static void oot_ctx_restore(Ctx *c, const Ctx *saved) {"):]
+    restore_fn = restore_fn[:restore_fn.index("\n}\n")]
+    if "__atomic_store_n(&c->poll" not in restore_fn:
+        raise SystemExit("host/hos_main.c: oot_ctx_restore no longer puts a pending kick back")
     write = main[main.index("int hos_oot_boot_save_write(unsigned slot) {"):]
     write = write[:write.index("\n}\n")]
     for token, what in (("0x3e302b4cu", "UI_Debug_IsOpenedTitle"), ("0x46926d32u", "CaptionData"),
@@ -390,6 +425,7 @@ def main():
         (graphs / "no_false.ainb").write_bytes(title_graph(false=False))
         (graphs / "other_feeder.ainb").write_bytes(title_graph(feeder="SeqQueryIsExistSaveX"))
         (graphs / "not_selector.ainb").write_bytes(title_graph(selector=SEQ))
+        (graphs / "title_pad.ainb").write_bytes(title_graph(pad=1))
         (graphs / "version.ainb").write_bytes(title[:4] + struct.pack("<I", 0x407) + title[8:])
         # the True link's record: node 1's first child record (body + 0xa4 + 4 * links, then 8 bytes per link: input, True)
         body = struct.unpack_from("<I", title, 0x74 + 24 + 60 + 20)[0]

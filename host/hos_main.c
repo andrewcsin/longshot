@@ -1731,10 +1731,10 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     if (returning) hos_log("cheats: returned to %.2f %.2f %.2f", mark[0], mark[1], mark[2]);
 }
 #else
-/* (HOS_OOT_BOOT_SAVE elsewhere: the title's graph is never seen to start, and no pick is made, so the start gives up in time
-   and the title shows) */
+/* (for the link only: HOS_OOT_BOOT_SAVE is off on other platforms, host/oot_boot_save.c's chosen(), so these are never
+   asked) */
 int hos_oot_title_opened(void) { return 0; }
-int hos_oot_boot_save_write(unsigned slot) { (void)slot; return -1; }
+int hos_oot_boot_save_write(unsigned slot) { (void)slot; return 0; }
 #endif
 
 /* (host/discord_rpc.c) when Link's update last ran (hos_now_ns), 0 never: the place in the Discord status is his map's while

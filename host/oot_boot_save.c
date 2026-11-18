@@ -41,8 +41,12 @@ enum { SLOTS = 6, GRAPHS = 4 };   /* (the game's own slots, slot_00 to slot_05; 
 #define GIVE_UP_NS 90000000000LL
 
 static int slot_chosen = -2;   /* (-2 not yet read; -1 off) */
-static int patched, written, refused, failed, restored, graphs_n;
-static int64_t first_tick_ns, patched_ns;
+/* The start's one state word, moved only by compare-exchange: NONE (the graph not changed yet), CHANGED (changed, the pick
+   to make), LOADED (picked), FAILED (changed, but no pick made: no title, an unknown save loads), REFUSED (the graph never
+   changed: the title shows). A change that loses the race with a refusal is undone at once, so the two never meet. */
+enum { NONE, CHANGED, LOADED, FAILED, REFUSED };
+static int stage, restored, graphs_n;
+static int64_t first_tick_ns, opened_ns;
 /* (each copy of the title's graph changed, in guest memory, and the node its save branch had) */
 static struct { uint8_t *data; size_t size; uint32_t title_node; } graphs[GRAPHS];
 static int graphs_lock;   /* (the list's: two loader threads may add at once, and the restore reads it whole) */
@@ -52,10 +56,15 @@ static void graphs_give(void) { __atomic_store_n(&graphs_lock, 0, __ATOMIC_RELEA
 #define LOAD(x) __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
 #define STORE(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELEASE)
 
+/* stage from `from` to `to`; 1 when it moved */
+static int move(int from, int to) {
+    return __atomic_compare_exchange_n(&stage, &from, to, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
 void hos_oot_boot_save_reset(void) {
     STORE(slot_chosen, -2);
-    patched = written = refused = failed = restored = graphs_n = 0;
-    first_tick_ns = patched_ns = 0;
+    stage = restored = graphs_n = 0;
+    first_tick_ns = opened_ns = 0;
     memset(graphs, 0, sizeof graphs);
 }
 
@@ -104,7 +113,10 @@ int hos_oot_boot_save_slot(const char *user_dir, const char *value) {
     char caption[1024];
     const char *sep = strrchr(newest, '/'), *bsep = strrchr(newest, '\\');
     if (bsep > sep) sep = bsep;
-    if (!sep || (size_t)(sep - newest) + sizeof "/caption.sav" > sizeof caption) return -1;
+    if (!sep || (size_t)(sep - newest) + sizeof "/caption.sav" > sizeof caption) {
+        hos_log("boot save: the save's path is too long: the title screen stays");
+        return -1;
+    }
     snprintf(caption, sizeof caption, "%.*s%ccaption.sav", (int)(sep - newest), newest, *sep);
     if (!is_file(caption)) {
         hos_log("boot save: slot_%02d has no caption.sav, so the save list could not pick it: the title screen stays", slot);
@@ -115,6 +127,9 @@ int hos_oot_boot_save_slot(const char *user_dir, const char *value) {
 }
 
 static int chosen(void) {
+#if !defined(_WIN32) && !defined(__linux__)
+    return -1;   /* (the game's side, host/hos_main.c, is there only on Windows and Linux: elsewhere the title as always) */
+#else
     int slot = LOAD(slot_chosen);
     if (slot == -2) {
         slot = hos_oot_boot_save_slot(hos_user_dir, getenv("HOS_OOT_BOOT_SAVE"));
@@ -122,6 +137,7 @@ static int chosen(void) {
         if (!__atomic_compare_exchange_n(&slot_chosen, &expected, slot, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) slot = expected;
     }
     return slot;
+#endif
 }
 
 static int ends_with(const char *s, const char *tail) {
@@ -143,23 +159,37 @@ int hos_oot_boot_save_wants(const char *guest_path) {
 
 void hos_oot_boot_save_file(const char *guest_path, uint8_t *data, uint64_t got, int64_t offset, uint64_t file_size) {
     if (offset != 0 || !hos_oot_boot_save_wants(guest_path)) return;
-    if (LOAD(written) || LOAD(refused)) {
+    const int at = LOAD(stage);
+    if (at != NONE && at != CHANGED) {
         /* (the start is made, or given up: a title the game opens again later, Back to title, is the title) */
         hos_log("boot save: %s read again: left as it is", guest_path);
         return;
     }
     if (got != file_size) {
-        hos_log("boot save: %s was read in parts (%llu of %llu bytes): left as it is, the title screen stays", guest_path,
-                (unsigned long long)got, (unsigned long long)file_size);
-        if (!LOAD(patched)) STORE(refused, 1);
+        hos_log("boot save: %s was read in parts (%llu of %llu bytes): left as it is", guest_path, (unsigned long long)got,
+                (unsigned long long)file_size);
+        if (move(NONE, REFUSED)) hos_log("boot save: the title screen stays");
+        return;
+    }
+    graphs_take();
+    const int room = graphs_n < GRAPHS;
+    graphs_give();
+    if (!room) {   /* (a copy that could not be put back later is not changed) */
+        hos_log("boot save: %s: more copies of the title's graph than %d: left as it is", guest_path, GRAPHS);
         return;
     }
     char why[200];
     uint32_t was = 0;
     const int ok = hos_oot_title_graph_patch(data, (size_t)got, why, sizeof why, &was);
-    hos_log("boot save: %s: %s%s", guest_path, why, ok ? "" : ": left as it is, the title screen stays");
+    hos_log("boot save: %s: %s%s", guest_path, why, ok ? "" : ": left as it is");
     if (!ok) {
-        if (!LOAD(patched)) STORE(refused, 1);
+        if (move(NONE, REFUSED)) hos_log("boot save: the title screen stays");
+        return;
+    }
+    if (!move(NONE, CHANGED) && LOAD(stage) != CHANGED) {
+        /* (given up meanwhile: the title it chose must show, so this copy is undone at once) */
+        if (ok == 1) hos_oot_title_graph_unpatch(data, (size_t)got, was);
+        hos_log("boot save: %s: the start was given up meanwhile: undone", guest_path);
         return;
     }
     if (ok == 1) {   /* (ours: kept to put back once in play; a file that came changed is not ours to undo) */
@@ -167,7 +197,6 @@ void hos_oot_boot_save_file(const char *guest_path, uint8_t *data, uint64_t got,
         if (graphs_n < GRAPHS) graphs[graphs_n].data = data, graphs[graphs_n].size = (size_t)got, graphs[graphs_n++].title_node = was;
         graphs_give();
     }
-    if (!LOAD(patched)) __atomic_store_n(&patched_ns, hos_now_ns(), __ATOMIC_RELAXED), STORE(patched, 1);
 }
 
 /* Each copy of the graph changed, put back once in play (only where its bytes are still that graph with the change in
@@ -185,7 +214,7 @@ static void restore(void) {
 }
 
 int hos_oot_boot_save_tick(void) {
-    if (chosen() < 0 || LOAD(refused)) return 0;
+    if (chosen() < 0) return 0;
     const int64_t now = hos_now_ns();
     int64_t first = __atomic_load_n(&first_tick_ns, __ATOMIC_RELAXED);
     if (!first) {
@@ -193,30 +222,39 @@ int hos_oot_boot_save_tick(void) {
         first = now ? now : 1;
         if (!__atomic_compare_exchange_n(&first_tick_ns, &zero, first, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) first = zero;
     }
-    if (!LOAD(patched)) {
+    switch (LOAD(stage)) {
+    case REFUSED: return 0;
+    case LOADED: case FAILED:
+        if (hos_oot_player_seen()) restore();
+        return 1;
+    case NONE: {
         /* (the title's graph started and its file was never changed: read some other way than whole through the host's
            file reads; or it never came. The title shows, so the start is given back: the Skip title row and a test's
-           driver press through it) */
+           driver press through it. The game reads no controller while it prepares its pipelines: not counted) */
         const int opened = hos_oot_title_opened();
         if (!opened && now - first < GIVE_UP_NS) return 1;
+        if (!move(NONE, REFUSED)) return 1;   /* (changed meanwhile: carried on at the next tick) */
         hos_log(opened ? "boot save: the title's graph started unchanged (its file was not read whole through the host): "
                          "the title screen stays"
                        : "boot save: the title's graph was not read within 90 s of the game's start: the title screen stays");
-        STORE(refused, 1);
         return 0;
     }
-    if (LOAD(written)) {
-        if (hos_oot_player_seen()) restore();
-        return 1;
+    default: break;
+    }
+    /* (CHANGED: the pick, once the graph has started; its 90 s count from then, so a slow title's setup is not counted) */
+    if (!hos_oot_title_opened()) return 1;
+    int64_t opened = __atomic_load_n(&opened_ns, __ATOMIC_RELAXED);
+    if (!opened) {
+        int64_t zero = 0;
+        opened = now ? now : 1;
+        if (!__atomic_compare_exchange_n(&opened_ns, &zero, opened, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) opened = zero;
     }
     const int r = hos_oot_boot_save_write((unsigned)chosen());
     if (r > 0) {
-        STORE(written, 1);
-        hos_log("boot save: slot_%02d is the picked save; the game loads it", chosen());
-    } else if (r < 0 || now - __atomic_load_n(&patched_ns, __ATOMIC_RELAXED) >= GIVE_UP_NS) {
+        if (move(CHANGED, LOADED)) hos_log("boot save: slot_%02d is the picked save; the game loads it", chosen());
+    } else if (r < 0 || now - opened >= GIVE_UP_NS) {
         /* (hos_oot_boot_save_write logged why; the graph goes on with what the list last held) */
-        if (r == 0) hos_log("boot save: the save could not be picked within 90 s of the title's change");
-        STORE(failed, 1), STORE(written, 1);
+        if (move(CHANGED, FAILED) && r == 0) hos_log("boot save: the save could not be picked within 90 s of the title's start");
     }
     return 1;
 }
@@ -225,13 +263,20 @@ const char *hos_oot_boot_save_state(void) {
     /* (asked from the control bridge's thread, maybe before the host knows its user folder: the slot is not chosen here) */
     const int slot = LOAD(slot_chosen);
     if (slot == -1) return "off";
-    if (LOAD(refused)) return "refused";
-    if (LOAD(failed)) return "failed";
-    if (LOAD(written)) return "loaded";
-    if (LOAD(patched)) return "picked";
+    switch (LOAD(stage)) {
+    case REFUSED: return "refused";
+    case FAILED: return "failed";
+    case LOADED: return "loaded";
+    case CHANGED: return "picked";
+    default: break;
+    }
     if (slot == -2) {
+#if !defined(_WIN32) && !defined(__linux__)
+        return "off";
+#else
         const char *v = getenv("HOS_OOT_BOOT_SAVE");
         if (!v || !*v || !strcmp(v, "0") || !strcmp(v, "off")) return "off";
+#endif
     }
     return "waiting";
 }

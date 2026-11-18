@@ -109,8 +109,8 @@ Every command that changes a save:
    destination from what it held, or from holding nothing). Before the backup, and again after it, the files are compared with
    those bytes; a file that is different (a game saved and quit while the command worked, or another program wrote) stops the
    command with nothing written, and `--force` does not skip this: run the command again;
-3. **copies the whole save folder first**, to `oot-save-backups/edit-<profile>-<date>-<time>` (the folder
-   [the save script](saves-script.md) uses; `--backup-dir` changes it). To undo an edit, close the game and put the backup's
+3. **copies the whole save folder first**, to `edit-<profile>-<date>-<time>` in the backup folder [the save script](saves-script.md)
+   uses (its guide says where that is; `--backup-dir` changes it). To undo an edit, close the game and put the backup's
    files back;
 4. writes each file **whole beside its place and swaps it in with a rename**, so a file is either the old one or the new one;
 5. **reads every file back** and parses it again, and if that fails, or a later write fails, puts the files back and reads each

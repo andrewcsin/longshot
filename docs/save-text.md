@@ -27,7 +27,7 @@ python -I scripts/longshot_saves.py from-text slot3.ootsave.json --to-zip for-nx
 `NAME` is any program [`import` and `export` take](saves-script.md#the-script): `longshot` (the default), `hookshot`,
 `relink`, `nx2navi` or an emulator; `--from DIR` and `--to DIR` name any folder instead, as there. `from-text` has the
 guards every copy has: it refuses while a game runs and while NX2navi has a save waiting, backs up what it replaces
-(`oot-save-backups/from-text-<name>-<date>-<time>`), writes beside the target and swaps in, and `--dry-run` changes nothing.
+(`from-text-<name>-<date>-<time>`, in [the save script's backup folder](saves-script.md#the-script)), writes beside the target and swaps in, and `--dry-run` changes nothing.
 
 | Option | What it does |
 |---|---|

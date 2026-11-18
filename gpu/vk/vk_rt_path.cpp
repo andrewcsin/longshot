@@ -701,18 +701,18 @@ void read_log(State& k, uint64_t now) {
             const uint32_t* w = &c.w[pol::kCntProbeSun + list * pol::kCntProbeSunWords];
             const uint32_t n = std::min<uint32_t>(w[0] & 255u, 6u);
             char head[160];
-            std::snprintf(head, sizeof head, "\nvk: rt path: probe pixel's sun ray, %s (mask %#x): %u instances met in order (cut-outs as whole triangles)%s", list == 0 ? "with the shadow rays' mask" : "without the casters' bit 0x80", list == 0 ? mask : mask & ~0x80u, n, n ? ":" : ": none, the ray reaches the sky");
+            std::snprintf(head, sizeof head, "\nvk: rt path: probe pixel's sun ray, %s (mask %#x): %u different instances met in order of their first hit (cut-outs as whole triangles; each once with how often the ray met it, 24 hits looked at)%s", list == 0 ? "with the shadow rays' mask" : "without the casters' bit 0x80", list == 0 ? mask : mask & ~0x80u, n, n ? ":" : ": none, the ray reaches the sky");
             s.sun_lines += head;
             for (uint32_t i = 0; i < n; i++) {
                 float t = 0.0f;
                 std::memcpy(&t, &w[2 + i * 2], sizeof t);
                 rt::SceneInstance si;
-                const uint32_t id = w[1 + i * 2];
+                const uint32_t id = w[1 + i * 2] & 0xffffffu, met = w[1 + i * 2] >> 24;   // (the instance's number, and how often the ray met it: each is listed once)
                 char one[260];
                 if (rt::describe_scene_instance(id, &si))
-                    std::snprintf(one, sizeof one, " [#%u at %.2f m, mask %#x, program %016llx, %u triangles, %s]", id, static_cast<double>(t), si.mask, static_cast<unsigned long long>(si.program), si.triangles, rt::describe_scene_instance_sources(id, true).c_str());
+                    std::snprintf(one, sizeof one, " [#%u x%u, first at %.2f m, mask %#x, program %016llx, %u triangles, %s]", id, met, static_cast<double>(t), si.mask, static_cast<unsigned long long>(si.program), si.triangles, rt::describe_scene_instance_sources(id, true).c_str());
                 else
-                    std::snprintf(one, sizeof one, " [#%u at %.2f m, not known to the scene yet]", id, static_cast<double>(t));
+                    std::snprintf(one, sizeof one, " [#%u x%u, first at %.2f m, not known to the scene yet]", id, met, static_cast<double>(t));
                 s.sun_lines += one;
             }
         }

@@ -4,6 +4,7 @@
 #include "../gpu/vk/rt_inst_bound.h"
 #include "../gpu/vk/rt_inst_policy.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <unordered_map>
@@ -40,6 +41,37 @@ struct Model {
 
 int main() {
     uint64_t tick = 0;
+    // 0. the order of giving up under memory pressure (the Market's close: 12,252 of 13,453 MB, 888 casters let go by age alone, the building lost): a table of casters by distance and age in, the order out.
+    // Casters within near_m of the camera are never given up for the video memory, the bottom levels' budget or a table; the far ones go farthest first (the oldest first at one distance); the aged and over-the-cap
+    // reasons are as before (the oldest first)
+    {
+        bound::Limits L;
+        L.near_m = 80.0f, L.max_age = 100000;
+        std::vector<bound::Cand> c;
+        // slot, age, bytes, preload, distance: near and old (the building), near and young, far and young, far and old, farthest, a far preloaded one
+        c.push_back({1, 5000, 4000000, false, 20.0f});
+        c.push_back({2, 10, 4000000, false, 30.0f});
+        c.push_back({3, 20, 4000000, false, 150.0f});
+        c.push_back({4, 4000, 4000000, false, 150.0f});
+        c.push_back({5, 30, 4000000, false, 400.0f});
+        c.push_back({6, 40, 4000000, true, 300.0f});
+        bound::Pressure p;
+        p.remembered = 6, p.preloaded = 1, p.vram_used = 95, p.vram_allowed = 100;   // (over 93 %: 6 MB wanted back at the low mark, a few casters of 4 MB)
+        bound::Limits L2 = L;
+        L2.vram_high = 0.93, L2.vram_low = 0.89;
+        p.vram_used = 95000000ull, p.vram_allowed = 100000000ull;   // (the video memory over its high mark by 2 MB past the low mark: 6 MB over, two casters of 4 MB)
+        const bound::Pick pick = bound::victims(L2, p, c);
+        CHECK("no near caster is given up for the video memory", std::find(pick.slots.begin(), pick.slots.end(), 1u) == pick.slots.end() && std::find(pick.slots.begin(), pick.slots.end(), 2u) == pick.slots.end());
+        CHECK("the near casters are counted as spared", pick.near_spared >= 2);
+        CHECK("the farthest preloaded one goes first, then the farthest of the ordinary ones", pick.slots.size() >= 2 && pick.slots[0] == 6 && pick.slots[1] == 5);
+        // with no near rule and a pressure that needs every caster, the order is still the farthest first, the near ones last: 6 (preloaded), 5 (400 m), 4 and 3 (150 m, the older first), 2, 1
+        bound::Limits L3 = L2;
+        L3.near_m = 0.0f;
+        bound::Pressure big = p;
+        big.vram_used = 125000000ull;
+        const bound::Pick all = bound::victims(L3, big, c);
+        CHECK("every caster in the order of distance", all.slots.size() == 6 && all.slots[0] == 6 && all.slots[1] == 5 && all.slots[2] == 4 && all.slots[3] == 3 && all.slots[4] == 2 && all.slots[5] == 1);
+    }
     // 1. the policy's pick, by itself: the oldest first, the aged whatever the pressure, each reason's amount
     {
         bound::Limits L;
